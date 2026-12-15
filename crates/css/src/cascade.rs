@@ -1,0 +1,568 @@
+//! Cascada: de las declaraciones aplicables a un elemento a su estilo computado.
+
+use crate::color::Color;
+use crate::context::{Ctx, ElementCx};
+use crate::custom::{CustomMap, Substitution};
+use crate::declaration::{CssWide, DeclId, DeclarationBlock, RawValue, Value};
+use crate::device::Device;
+use crate::parser::Parser;
+use crate::properties::{ComputedStyle, Font, LonghandId, PropertyValue, parse_value};
+use crate::shorthand;
+use crate::stylist::Origin;
+use crate::token::tokenize;
+use crate::util::FastMap;
+use crate::values::*;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Bloque de declaraciones aplicable, con su posicion en la cascada.
+#[derive(Clone)]
+pub(crate) struct Applied {
+    pub block: Rc<DeclarationBlock>,
+    /// De este bloque se toman las declaraciones `!important` (o las normales).
+    pub important: bool,
+    pub origin: Origin,
+    /// Posicion de la capa; 0 para los atributos de presentacion.
+    pub layer: u32,
+    pub specificity: u32,
+    pub order: u32,
+    /// Procede del atributo `style`: gana a cualquier regla de su mismo origen e importancia.
+    pub attached: bool,
+}
+
+impl Applied {
+    /// Clave de orden: mayor gana.
+    fn key(&self) -> (u8, bool, u32, u32, u32) {
+        let tier = match (self.important, self.origin) {
+            (false, Origin::UserAgent) => 0,
+            (false, Origin::User) => 1,
+            (false, Origin::Author) => 2,
+            (true, Origin::Author) => 4,
+            (true, Origin::User) => 5,
+            (true, Origin::UserAgent) => 6,
+        };
+        // Entre declaraciones importantes, el orden de las capas se invierte.
+        let layer = if self.important { u32::MAX - self.layer } else { self.layer };
+        (tier, self.attached, layer, self.specificity, self.order)
+    }
+
+    /// Ordena de mayor a menor prioridad.
+    pub fn sort(list: &mut [Applied]) {
+        list.sort_by_key(|a| std::cmp::Reverse(a.key()));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Decl(&'a Value),
+    /// Valor impuesto por una animacion o transicion en curso.
+    Direct(&'a PropertyValue),
+}
+
+#[derive(Clone, Copy)]
+struct Winner<'a> {
+    /// Propiedad declarada; si es logica, se aplica sobre su fisica.
+    declared: LonghandId,
+    source: Source<'a>,
+    /// Orden en que se encontro: menor es mas prioritario.
+    rank: u32,
+    important: bool,
+}
+
+/// Suelo que deja `revert` o `revert-layer`: solo valen declaraciones por debajo de el.
+#[derive(Clone, Copy)]
+struct Floor {
+    origin: Origin,
+    /// `Some` para `revert-layer`.
+    layer: Option<u32>,
+    /// El `revert-layer` estaba en un atributo `style`: vuelve a las reglas de su origen.
+    attached: bool,
+}
+
+impl Floor {
+    fn allows(&self, a: &Applied) -> bool {
+        match self.layer {
+            _ if a.origin < self.origin => true,
+            Some(_) if a.origin == self.origin && self.attached => !a.attached,
+            Some(l) => a.origin == self.origin && !a.attached && a.layer < l,
+            None => false,
+        }
+    }
+}
+
+/// Datos del entorno que no cambian durante una pasada.
+pub(crate) struct CascadeEnv<'a> {
+    pub device: &'a Device,
+    pub initial: &'a Rc<ComputedStyle>,
+    /// Estilo del que hereda el elemento raiz.
+    pub base: &'a Rc<ComputedStyle>,
+    /// Presupuesto de bytes para expansiones grandes de `var()`.
+    pub var_budget: &'a Cell<usize>,
+    pub viewport_used: &'a Cell<bool>,
+}
+
+pub(crate) struct ElementInput<'a> {
+    pub parent: Option<&'a Rc<ComputedStyle>>,
+    /// Fuente del elemento raiz; `None` si el elemento es la raiz.
+    pub root_font: Option<&'a Rc<Font>>,
+    pub container: (Option<f32>, Option<f32>),
+    pub animated: Option<&'a [PropertyValue]>,
+    /// Es un pseudoelemento: no se le aplican los ajustes propios de elementos.
+    pub pseudo: bool,
+}
+
+/// Memoria de trabajo que se reutiliza entre elementos.
+pub(crate) struct Scratch {
+    floors: Vec<Option<Floor>>,
+    /// Por propiedad, posicion mas uno de su ganadora en la lista de la pasada; 0 si no hay.
+    slots: Vec<u32>,
+    touched: Vec<LonghandId>,
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self {
+            floors: vec![None; LonghandId::COUNT],
+            slots: vec![0; LonghandId::COUNT],
+            touched: Vec::new(),
+        }
+    }
+}
+
+/// Ganadoras de la cascada por propiedad. Solo guarda las que hay; el indice por propiedad
+/// vive en [`Scratch`] para no reservar ni limpiar una tabla entera por elemento.
+struct Winners<'a, 's> {
+    list: Vec<Winner<'a>>,
+    slots: &'s mut [u32],
+}
+
+impl<'a> Winners<'a, '_> {
+    fn get(&self, id: LonghandId) -> Option<Winner<'a>> {
+        let slot = self.slots[id.index()];
+        (slot != 0).then(|| self.list[slot as usize - 1])
+    }
+
+    fn set(&mut self, id: LonghandId, w: Winner<'a>) {
+        let slot = &mut self.slots[id.index()];
+        if *slot == 0 {
+            self.list.push(w);
+            *slot = self.list.len() as u32;
+        } else {
+            self.list[*slot as usize - 1] = w;
+        }
+    }
+}
+
+/// Propiedades que deben calcularse antes que el resto, en este orden, porque otras
+/// dependen de ellas: esquema de color, modo de escritura y fuente.
+const EARLY: [LonghandId; 12] = [
+    LonghandId::color_scheme,
+    LonghandId::writing_mode,
+    LonghandId::direction,
+    LonghandId::font_family,
+    LonghandId::font_weight,
+    LonghandId::font_style,
+    LonghandId::font_stretch,
+    LonghandId::font_size,
+    LonghandId::font_variant_caps,
+    LonghandId::font_kerning,
+    LonghandId::font_optical_sizing,
+    // Ultima: sus porcentajes y `em` se refieren al tamano de fuente ya calculado.
+    LonghandId::line_height,
+];
+
+fn is_monospace(font: &Font) -> bool {
+    matches!(&*font.font_family, [FontFamily::Generic(GenericFamily::Monospace)])
+}
+
+/// Calcula las propiedades personalizadas del elemento, con deteccion de ciclos.
+fn compute_custom(
+    winners: Vec<(&Rc<str>, &Value)>,
+    parent: &Rc<CustomMap>,
+    budget: &Cell<usize>,
+) -> Rc<CustomMap> {
+    let mut own: HashMap<Rc<str>, Option<Rc<str>>> = HashMap::new();
+    let mut pending: Vec<(&Rc<str>, &RawValue)> = Vec::new();
+    for (name, value) in winners {
+        match value {
+            Value::Wide(CssWide::Initial) => {
+                own.insert(name.clone(), None);
+            }
+            Value::Raw(r) if r.has_vars => pending.push((name, r)),
+            Value::Raw(r) => {
+                own.insert(name.clone(), Some(r.text.clone()));
+            }
+            _ => {}
+        }
+    }
+    if !pending.is_empty() {
+        let index: HashMap<&str, usize> =
+            pending.iter().enumerate().map(|(i, p)| (&**p.0, i)).collect();
+        // 0 sin visitar, 1 en curso, 2 resuelta.
+        let mut state = vec![0u8; pending.len()];
+        for start in 0..pending.len() {
+            // Recorrido en profundidad con pila explicita: (propiedad, siguiente dependencia).
+            let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+            while let Some(&(cur, dep_i)) = stack.last() {
+                if state[cur] == 2 {
+                    stack.pop();
+                    continue;
+                }
+                state[cur] = 1;
+                let raw = pending[cur].1;
+                let next = raw.deps[dep_i..]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, d)| index.get(&**d).map(|i| (dep_i + k, *i)))
+                    .find(|(_, i)| state[*i] != 2);
+                match next {
+                    Some((k, dep)) if state[dep] == 0 => {
+                        if let Some(top) = stack.last_mut() {
+                            top.1 = k + 1;
+                        }
+                        stack.push((dep, 0));
+                    }
+                    Some((_, dep)) => {
+                        // Ciclo: todas las propiedades que lo forman quedan invalidas.
+                        let from = stack.iter().position(|s| s.0 == dep).unwrap_or(0);
+                        for (i, _) in &stack[from..] {
+                            state[*i] = 2;
+                            own.insert(pending[*i].0.clone(), None);
+                        }
+                    }
+                    None => {
+                        let lookup = |name: &str| match own.get(name) {
+                            Some(v) => v.clone(),
+                            None => parent.get(name).cloned(),
+                        };
+                        let sub = Substitution { lookup: &lookup, budget };
+                        let value = sub.run(&raw.text).map(|s| Rc::from(s.trim()));
+                        own.insert(pending[cur].0.clone(), value);
+                        state[cur] = 2;
+                        stack.pop();
+                    }
+                }
+            }
+        }
+    }
+    if own.is_empty() {
+        return parent.clone();
+    }
+    // Sin cambios respecto al padre, se comparte su mapa.
+    if own.iter().all(|(k, v)| parent.get(k) == v.as_ref()) {
+        return parent.clone();
+    }
+    Rc::new(CustomMap::child(parent, own))
+}
+
+struct Computer<'a> {
+    env: &'a CascadeEnv<'a>,
+    parent: &'a ComputedStyle,
+    style: ComputedStyle,
+    /// Shorthands con `var()` ya expandidos para este elemento.
+    expanded: FastMap<*const RawValue, Option<Rc<shorthand::Expanded>>>,
+}
+
+impl Computer<'_> {
+    /// Interpreta un valor pendiente con los datos del elemento.
+    fn compute_raw(
+        &mut self,
+        id: LonghandId,
+        raw: &Rc<RawValue>,
+        cx: &ElementCx,
+    ) -> Option<PropertyValue> {
+        if let Some(sh) = raw.shorthand {
+            let key = Rc::as_ptr(raw);
+            if !self.expanded.contains_key(&key) {
+                let v = self.with_text(raw, cx, |p, ctx| shorthand::parse(sh, p, ctx)).map(Rc::new);
+                self.expanded.insert(key, v);
+            }
+            let list = self.expanded.get(&key)?.as_ref()?;
+            return list.iter().find(|e| e.0 == id).map(|e| e.1.clone());
+        }
+        self.with_text(raw, cx, |p, ctx| parse_value(id, p, ctx).filter(|_| p.at_end()))
+    }
+
+    fn with_text<T>(
+        &self,
+        raw: &RawValue,
+        cx: &ElementCx,
+        f: impl FnOnce(&mut Parser, &Ctx) -> Option<T>,
+    ) -> Option<T> {
+        let substituted;
+        let text: &str = if raw.has_vars {
+            let custom = &self.style.custom;
+            let lookup = |name: &str| custom.get(name).cloned();
+            let sub = Substitution { lookup: &lookup, budget: self.env.var_budget };
+            substituted = sub.run(&raw.text)?;
+            &substituted
+        } else {
+            &raw.text
+        };
+        let toks = tokenize(text);
+        let ctx = Ctx::computed(cx, raw.quirks, raw.base.as_ref());
+        f(&mut Parser::new(text, &toks), &ctx)
+    }
+
+    fn apply(&mut self, id: LonghandId, w: &Winner, cx: &ElementCx) {
+        let value = match w.source {
+            Source::Direct(v) => Some(v.clone()),
+            Source::Decl(Value::Parsed(v)) => Some(v.clone()),
+            Source::Decl(Value::Raw(r)) => self.compute_raw(w.declared, r, cx),
+            Source::Decl(Value::Wide(k)) => {
+                let inherit = match k {
+                    CssWide::Inherit => true,
+                    CssWide::Initial => false,
+                    _ => id.is_inherited(),
+                };
+                if inherit {
+                    self.style.copy_from(id, self.parent);
+                } else {
+                    self.style.copy_from(id, self.env.initial);
+                }
+                return;
+            }
+        };
+        match value {
+            // `currentcolor` en `color` equivale a heredar.
+            Some(PropertyValue::color(Color::Current)) => self.style.copy_from(id, self.parent),
+            Some(v) => self.style.set(v.retarget(id)),
+            // Invalido al computarse: como `unset`.
+            None if id.is_inherited() => self.style.copy_from(id, self.parent),
+            None => self.style.copy_from(id, self.env.initial),
+        }
+    }
+
+    /// Ajustes que el estandar aplica tras la cascada.
+    fn adjust(&mut self, input: &ElementInput, font_size_set: bool) {
+        let s = &mut self.style;
+        // Al entrar o salir de una familia monoespaciada sin tamano propio, el tamano se
+        // escala segun el predeterminado de cada tipo de fuente.
+        let (mono, parent_mono) = (is_monospace(&s.font), is_monospace(&self.parent.font));
+        if !font_size_set && mono != parent_mono {
+            let d = self.env.device;
+            let ratio = d.default_monospace_size / d.default_font_size.max(1.0);
+            let size = s.font.font_size.0 * if mono { ratio } else { 1.0 / ratio.max(0.01) };
+            s.set(PropertyValue::font_size(Length(size)));
+        }
+        {
+            let l = &s.layout;
+            let out_of_flow = matches!(l.position, Position::Absolute | Position::Fixed);
+            if out_of_flow && l.float != Float::None {
+                s.set(PropertyValue::float(Float::None));
+            }
+            let l = &s.layout;
+            let is_root = input.parent.is_none();
+            let parent_display = self.parent.layout.display;
+            let blockify = out_of_flow
+                || l.float != Float::None
+                || is_root
+                || (input.parent.is_some() && parent_display.is_flex_or_grid());
+            let mut display = if blockify { l.display.blockified() } else { l.display };
+            if is_root && display == Display::Contents {
+                display = Display::Block;
+            }
+            s.set(PropertyValue::display(display));
+        }
+        // Un borde sin estilo no ocupa.
+        let sr = &s.surround;
+        let hidden = |b: BorderStyle| matches!(b, BorderStyle::None | BorderStyle::Hidden);
+        let widths = [
+            (hidden(sr.border_top_style), sr.border_top_width, LonghandId::border_top_width),
+            (hidden(sr.border_right_style), sr.border_right_width, LonghandId::border_right_width),
+            (
+                hidden(sr.border_bottom_style),
+                sr.border_bottom_width,
+                LonghandId::border_bottom_width,
+            ),
+            (hidden(sr.border_left_style), sr.border_left_width, LonghandId::border_left_width),
+        ];
+        for (off, width, id) in widths {
+            if off && width.0 != 0.0 {
+                s.set(PropertyValue::border_top_width(Length(0.0)).retarget(id));
+            }
+        }
+        if s.surround.outline_style == OutlineStyle::None && s.surround.outline_width.0 != 0.0 {
+            s.set(PropertyValue::outline_width(Length(0.0)));
+        }
+        if hidden(s.misc.column_rule_style) && s.misc.column_rule_width.0 != 0.0 {
+            s.set(PropertyValue::column_rule_width(Length(0.0)));
+        }
+        // `visible` y `clip` solo se conservan si lo son los dos ejes.
+        let (x, y) = (s.layout.overflow_x, s.layout.overflow_y);
+        let fix = |v: Overflow| match v {
+            Overflow::Visible => Overflow::Auto,
+            Overflow::Clip => Overflow::Hidden,
+            v => v,
+        };
+        if x.is_scroll_container() != y.is_scroll_container() {
+            s.set(PropertyValue::overflow_x(fix(x)));
+            s.set(PropertyValue::overflow_y(fix(y)));
+        }
+    }
+}
+
+/// Datos del elemento para resolver valores relativos. De `style` solo se leen los valores
+/// ya calculados en la primera fase.
+fn element_cx<'b>(
+    env: &'b CascadeEnv,
+    parent: &'b ComputedStyle,
+    style: &ComputedStyle,
+    font: &'b Font,
+    input: &'b ElementInput,
+) -> ElementCx<'b> {
+    ElementCx {
+        device: env.device,
+        font,
+        root_font: input.root_font.map_or(font, |f| &**f),
+        parent_font: &parent.font,
+        vertical: style.text.writing_mode.is_vertical(),
+        dark: style.inherited.color_scheme.use_dark(env.device.prefers_dark),
+        monospace: is_monospace(&style.font),
+        viewport_used: Cell::new(false),
+        container: input.container,
+    }
+}
+
+/// Aplica la cascada sobre `applied`, ya ordenado de mayor a menor prioridad.
+pub(crate) fn cascade(
+    applied: &[Applied],
+    input: &ElementInput,
+    env: &CascadeEnv,
+    scratch: &mut Scratch,
+) -> ComputedStyle {
+    let parent: &ComputedStyle = input.parent.map_or(&**env.base, |p| &**p);
+    let mut winners = Winners { list: Vec::with_capacity(32), slots: &mut scratch.slots };
+    let mut custom: HashMap<&Rc<str>, Option<&Value>> = HashMap::new();
+    let mut custom_floors: HashMap<&Rc<str>, Floor> = HashMap::new();
+    let mut rank = 0;
+    scratch.touched.clear();
+    for a in applied {
+        for d in a.block.declarations().iter().rev().filter(|d| d.important == a.important) {
+            let floor_of = |k: &CssWide| match k {
+                CssWide::Revert => Some(Floor { origin: a.origin, layer: None, attached: false }),
+                CssWide::RevertLayer => {
+                    Some(Floor { origin: a.origin, layer: Some(a.layer), attached: a.attached })
+                }
+                _ => None,
+            };
+            match &d.id {
+                DeclId::Longhand(l) => {
+                    let i = l.index();
+                    if winners.slots[i] != 0 || scratch.floors[i].is_some_and(|f| !f.allows(a)) {
+                        continue;
+                    }
+                    if scratch.floors[i].is_none() {
+                        scratch.touched.push(*l);
+                    }
+                    if let Value::Wide(k) = &d.value
+                        && let Some(f) = floor_of(k)
+                    {
+                        scratch.floors[i] = Some(f);
+                        continue;
+                    }
+                    rank += 1;
+                    let w = Winner {
+                        declared: *l,
+                        source: Source::Decl(&d.value),
+                        rank,
+                        important: a.important,
+                    };
+                    winners.set(*l, w);
+                }
+                DeclId::Custom(name) => {
+                    if custom.contains_key(name)
+                        || custom_floors.get(name).is_some_and(|f| !f.allows(a))
+                    {
+                        continue;
+                    }
+                    if let Value::Wide(k) = &d.value
+                        && let Some(f) = floor_of(k)
+                    {
+                        custom_floors.insert(name, f);
+                        continue;
+                    }
+                    custom.insert(name, Some(&d.value));
+                }
+            }
+        }
+    }
+    for id in &scratch.touched {
+        scratch.floors[id.index()] = None;
+    }
+    // Animaciones: por encima de todo lo normal, por debajo de lo importante.
+    for v in input.animated.unwrap_or(&[]) {
+        let id = v.id();
+        let current = winners.get(id);
+        if current.is_none_or(|w| !w.important) {
+            if current.is_none() {
+                scratch.touched.push(id);
+            }
+            let w = Winner { declared: id, source: Source::Direct(v), rank: 0, important: false };
+            winners.set(id, w);
+        }
+    }
+
+    let mut style = ComputedStyle::inheriting(parent, env.initial);
+    if !custom.is_empty() {
+        let list = custom.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+        style.custom = compute_custom(list, &parent.custom, env.var_budget);
+    }
+    let mut c = Computer { env, parent, style, expanded: FastMap::default() };
+
+    // Fase 1: propiedades de las que dependen las demas. Los `em` se refieren al padre.
+    let parent_font = parent.font.clone();
+    for (n, id) in EARLY.iter().enumerate() {
+        let Some(w) = winners.get(*id) else { continue };
+        let own_font;
+        let font: &Font = if n + 1 == EARLY.len() {
+            own_font = c.style.font.clone();
+            &own_font
+        } else {
+            &parent_font
+        };
+        let cx = element_cx(env, parent, &c.style, font, input);
+        c.apply(*id, &w, &cx);
+        env.viewport_used.set(env.viewport_used.get() | cx.viewport_used.get());
+    }
+    let font_size_set = winners.get(LonghandId::font_size).is_some();
+
+    // Las logicas compiten con sus fisicas segun el orden de la cascada.
+    let (mode, dir) = (c.style.text.writing_mode, c.style.text.direction);
+    let mut i = 0;
+    while i < scratch.touched.len() {
+        let id = scratch.touched[i];
+        i += 1;
+        if id.logical().is_none() {
+            continue;
+        }
+        let Some(w) = winners.get(id) else { continue };
+        let phys = id.physical(mode, dir);
+        let current = winners.get(phys);
+        if current.is_none_or(|p| w.rank < p.rank) {
+            if current.is_none() {
+                scratch.touched.push(phys);
+            }
+            winners.set(phys, w);
+        }
+    }
+
+    // Fase 2: el resto, con la fuente propia ya conocida.
+    let font = c.style.font.clone();
+    let cx = element_cx(env, parent, &c.style, &font, input);
+    for id in &scratch.touched {
+        if id.logical().is_some() || EARLY.contains(id) {
+            continue;
+        }
+        if let Some(w) = winners.get(*id) {
+            c.apply(*id, &w, &cx);
+        }
+    }
+    env.viewport_used.set(env.viewport_used.get() | cx.viewport_used.get());
+    for id in &scratch.touched {
+        winners.slots[id.index()] = 0;
+    }
+    c.adjust(input, font_size_set);
+    c.style
+}

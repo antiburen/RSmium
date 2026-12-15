@@ -1,0 +1,962 @@
+//! Selectores de nivel 4: estructura, analisis, especificidad y serializacion.
+
+use crate::limits::MAX_SELECTOR_PARTS;
+use crate::parser::Parser;
+use crate::token::Token;
+use crate::util::{lower, name_hash, write_ident, write_string};
+use rsm_dom::{Atom, Namespace};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Combinator {
+    Descendant,
+    Child,
+    NextSibling,
+    LaterSibling,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PseudoElement {
+    Before,
+    After,
+    Marker,
+    Placeholder,
+    Selection,
+    FirstLine,
+    FirstLetter,
+    Backdrop,
+    FileSelectorButton,
+    /// Pseudoelemento `::-webkit-*` desconocido: valido, pero no coincide con nada.
+    Unknown,
+}
+
+impl PseudoElement {
+    pub const ALL: [PseudoElement; 9] = [
+        Self::Before,
+        Self::After,
+        Self::Marker,
+        Self::Placeholder,
+        Self::Selection,
+        Self::FirstLine,
+        Self::FirstLetter,
+        Self::Backdrop,
+        Self::FileSelectorButton,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Before => "before",
+            Self::After => "after",
+            Self::Marker => "marker",
+            Self::Placeholder => "placeholder",
+            Self::Selection => "selection",
+            Self::FirstLine => "first-line",
+            Self::FirstLetter => "first-letter",
+            Self::Backdrop => "backdrop",
+            Self::FileSelectorButton => "file-selector-button",
+            Self::Unknown => "-webkit-unknown",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = lower(name);
+        if let Some(p) = Self::ALL.into_iter().find(|p| p.name() == &*name) {
+            return Some(p);
+        }
+        match &*name {
+            "-webkit-input-placeholder" | "-moz-placeholder" => Some(Self::Placeholder),
+            "-webkit-file-upload-button" => Some(Self::FileSelectorButton),
+            "-moz-selection" => Some(Self::Selection),
+            n if n.starts_with("-webkit-") => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+
+macro_rules! pseudo_classes {
+    ($($v:ident = $s:literal $(| $alias:literal)*),+ $(,)?) => {
+        /// Pseudoclases sin argumentos.
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+        pub enum PseudoClass { $($v),+ }
+
+        impl PseudoClass {
+            pub fn name(self) -> &'static str {
+                match self { $(Self::$v => $s),+ }
+            }
+            fn from_name(s: &str) -> Option<Self> {
+                Some(match s { $($s $(| $alias)* => Self::$v,)+ _ => return None })
+            }
+        }
+    };
+}
+
+pseudo_classes! {
+    Hover = "hover", Active = "active", Focus = "focus", FocusVisible = "focus-visible"
+        | "-moz-focusring", FocusWithin = "focus-within", Link = "link", Visited = "visited",
+    AnyLink = "any-link" | "-webkit-any-link", Target = "target", Checked = "checked",
+    Indeterminate = "indeterminate", Disabled = "disabled", Enabled = "enabled",
+    Required = "required", Optional = "optional", ReadOnly = "read-only" | "-moz-read-only",
+    ReadWrite = "read-write" | "-moz-read-write", PlaceholderShown = "placeholder-shown",
+    Default = "default", Valid = "valid", Invalid = "invalid", InRange = "in-range",
+    OutOfRange = "out-of-range", UserValid = "user-valid", UserInvalid = "user-invalid",
+    Root = "root", Empty = "empty", FirstChild = "first-child", LastChild = "last-child",
+    OnlyChild = "only-child", FirstOfType = "first-of-type", LastOfType = "last-of-type",
+    OnlyOfType = "only-of-type", Scope = "scope", Defined = "defined",
+    Fullscreen = "fullscreen" | "-webkit-full-screen", Modal = "modal",
+    PopoverOpen = "popover-open", Open = "open", Autofill = "autofill" | "-webkit-autofill",
+    Playing = "playing", Paused = "paused",
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AttrOp {
+    Exists,
+    Equals,
+    /// `~=`
+    Includes,
+    /// `|=`
+    DashMatch,
+    Prefix,
+    Suffix,
+    Substring,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct AttrSelector {
+    /// Nombre tal como se escribio y en minusculas (el que vale en elementos HTML).
+    pub name: Atom,
+    pub name_lower: Atom,
+    pub op: AttrOp,
+    pub value: Box<str>,
+    /// `Some(true)` con `i`, `Some(false)` con `s`.
+    pub ignore_case: Option<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NthKind {
+    Child,
+    LastChild,
+    OfType,
+    LastOfType,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Nth {
+    pub kind: NthKind,
+    pub a: i32,
+    pub b: i32,
+    /// Lista tras `of`.
+    pub of: Option<SelectorList>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Simple {
+    Universal,
+    Type {
+        name: Atom,
+        name_lower: Atom,
+    },
+    /// Restriccion de espacio de nombres: `None` exige que el elemento no tenga ninguno,
+    /// cosa que en este DOM no ocurre nunca.
+    Namespace(Option<Namespace>),
+    /// Espacio de nombres predeterminado de la hoja, aplicado a un selector de tipo.
+    DefaultNamespace(Namespace),
+    Id(Box<str>),
+    Class(Box<str>),
+    Attr(Box<AttrSelector>),
+    Pseudo(PseudoClass),
+    Lang(Box<[Box<str>]>),
+    /// `:dir()`: `true` para `rtl`.
+    Dir(bool),
+    Is(SelectorList),
+    Where(SelectorList),
+    Not(SelectorList),
+    Has(Box<[RelativeSelector]>),
+    Nth(Box<Nth>),
+    /// `&`: los selectores de la regla que anida a esta; sin ella equivale a `:scope`.
+    Parent(Option<SelectorList>),
+    /// Elemento respecto al que se evalua un `:has()`. Solo lo genera el analizador.
+    HasAnchor,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct RelativeSelector {
+    /// El selector termina en un compuesto [`Simple::HasAnchor`] unido por el combinador
+    /// inicial.
+    pub selector: Selector,
+    pub combinator: Combinator,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Compound {
+    pub parts: Box<[Simple]>,
+    /// Relacion con el compuesto situado a su izquierda (el siguiente del vector).
+    pub combinator: Combinator,
+}
+
+/// Selector complejo. Los compuestos van de derecha a izquierda: el primero es el sujeto.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Selector {
+    pub compounds: Box<[Compound]>,
+    pub pseudo_element: Option<PseudoElement>,
+    pub specificity: u32,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct SelectorList(pub Rc<[Selector]>);
+
+/// Clave por la que se indexa una regla segun su compuesto sujeto.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bucket {
+    Id(u32),
+    Class(u32),
+    Tag(u32),
+    /// Nombre de atributo en minusculas.
+    Attr(u32),
+    Universal,
+}
+
+const SPEC_MAX: u32 = 1023;
+
+fn add_specificity(a: u32, b: u32) -> u32 {
+    let part = |shift: u32| (((a >> shift) & SPEC_MAX) + ((b >> shift) & SPEC_MAX)).min(SPEC_MAX);
+    part(20) << 20 | part(10) << 10 | part(0)
+}
+
+impl SelectorList {
+    fn max_specificity(&self) -> u32 {
+        self.0.iter().map(|s| s.specificity).max().unwrap_or(0)
+    }
+
+    pub fn to_css(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out
+    }
+
+    pub fn write(&self, out: &mut String) {
+        for (i, s) in self.0.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            s.write(out);
+        }
+    }
+}
+
+impl Simple {
+    fn specificity(&self) -> u32 {
+        match self {
+            Self::Universal
+            | Self::Namespace(_)
+            | Self::DefaultNamespace(_)
+            | Self::Where(_)
+            | Self::HasAnchor => 0,
+            Self::Type { .. } => 1,
+            Self::Id(_) => 1 << 20,
+            Self::Class(_) | Self::Attr(_) | Self::Pseudo(_) | Self::Lang(_) | Self::Dir(_) => {
+                1 << 10
+            }
+            Self::Is(l) | Self::Not(l) => l.max_specificity(),
+            Self::Parent(l) => l.as_ref().map_or(1 << 10, SelectorList::max_specificity),
+            Self::Has(l) => l.iter().map(|r| r.selector.specificity).max().unwrap_or(0),
+            Self::Nth(n) => {
+                add_specificity(1 << 10, n.of.as_ref().map_or(0, SelectorList::max_specificity))
+            }
+        }
+    }
+
+    fn write(&self, out: &mut String) {
+        let list = |name: &str, l: &SelectorList, out: &mut String| {
+            out.push_str(name);
+            l.write(out);
+            out.push(')');
+        };
+        match self {
+            Self::Universal => out.push('*'),
+            Self::Type { name, .. } => write_ident(&name.as_str(), out),
+            Self::Namespace(None) => out.push('|'),
+            Self::Namespace(Some(ns)) => out.push_str(match ns {
+                Namespace::Html => "html|",
+                Namespace::Svg => "svg|",
+                Namespace::MathMl => "math|",
+            }),
+            Self::Id(i) => {
+                out.push('#');
+                write_ident(i, out);
+            }
+            Self::Class(c) => {
+                out.push('.');
+                write_ident(c, out);
+            }
+            Self::Attr(a) => {
+                out.push('[');
+                write_ident(&a.name.as_str(), out);
+                let op = match a.op {
+                    AttrOp::Exists => "",
+                    AttrOp::Equals => "=",
+                    AttrOp::Includes => "~=",
+                    AttrOp::DashMatch => "|=",
+                    AttrOp::Prefix => "^=",
+                    AttrOp::Suffix => "$=",
+                    AttrOp::Substring => "*=",
+                };
+                if a.op != AttrOp::Exists {
+                    out.push_str(op);
+                    write_string(&a.value, out);
+                    out.push_str(match a.ignore_case {
+                        Some(true) => " i",
+                        Some(false) => " s",
+                        None => "",
+                    });
+                }
+                out.push(']');
+            }
+            Self::Pseudo(p) => {
+                out.push(':');
+                out.push_str(p.name());
+            }
+            Self::Lang(l) => {
+                out.push_str(":lang(");
+                for (i, x) in l.iter().enumerate() {
+                    out.push_str(if i > 0 { ", " } else { "" });
+                    write_ident(x, out);
+                }
+                out.push(')');
+            }
+            Self::Dir(rtl) => out.push_str(if *rtl { ":dir(rtl)" } else { ":dir(ltr)" }),
+            Self::Is(l) => list(":is(", l, out),
+            Self::Where(l) => list(":where(", l, out),
+            Self::Not(l) => list(":not(", l, out),
+            Self::Has(rel) => {
+                out.push_str(":has(");
+                for (i, r) in rel.iter().enumerate() {
+                    out.push_str(if i > 0 { ", " } else { "" });
+                    r.selector.write_until_anchor(out);
+                }
+                out.push(')');
+            }
+            Self::Nth(n) => {
+                out.push_str(match n.kind {
+                    NthKind::Child => ":nth-child(",
+                    NthKind::LastChild => ":nth-last-child(",
+                    NthKind::OfType => ":nth-of-type(",
+                    NthKind::LastOfType => ":nth-last-of-type(",
+                });
+                match (n.a, n.b) {
+                    (0, b) => out.push_str(&b.to_string()),
+                    (a, b) => {
+                        match a {
+                            1 => out.push('n'),
+                            -1 => out.push_str("-n"),
+                            a => out.push_str(&format!("{a}n")),
+                        }
+                        if b != 0 {
+                            out.push_str(&format!("{b:+}"));
+                        }
+                    }
+                }
+                if let Some(of) = &n.of {
+                    out.push_str(" of ");
+                    of.write(out);
+                }
+                out.push(')');
+            }
+            Self::Parent(_) => out.push('&'),
+            Self::HasAnchor | Self::DefaultNamespace(_) => {}
+        }
+    }
+}
+
+impl Selector {
+    fn new(compounds: Vec<Compound>, pseudo_element: Option<PseudoElement>) -> Self {
+        let mut specificity = u32::from(pseudo_element.is_some());
+        for s in compounds.iter().flat_map(|c| c.parts.iter()) {
+            specificity = add_specificity(specificity, s.specificity());
+        }
+        Self { compounds: compounds.into(), pseudo_element, specificity }
+    }
+
+    /// Especificidad como (ids, clases, tipos).
+    pub fn specificity_parts(&self) -> (u32, u32, u32) {
+        let s = self.specificity;
+        (s >> 20, (s >> 10) & SPEC_MAX, s & SPEC_MAX)
+    }
+
+    pub fn to_css(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out
+    }
+
+    pub fn write(&self, out: &mut String) {
+        self.write_compounds(self.compounds.len(), out);
+        if let Some(p) = self.pseudo_element {
+            out.push_str("::");
+            out.push_str(p.name());
+        }
+    }
+
+    fn write_until_anchor(&self, out: &mut String) {
+        let n = self.compounds.len() - 1;
+        let lead = match self.compounds[n - 1].combinator {
+            Combinator::Descendant => "",
+            Combinator::Child => "> ",
+            Combinator::NextSibling => "+ ",
+            Combinator::LaterSibling => "~ ",
+        };
+        out.push_str(lead);
+        self.write_compounds(n, out);
+    }
+
+    fn write_compounds(&self, n: usize, out: &mut String) {
+        for i in (0..n).rev() {
+            let c = &self.compounds[i];
+            let start = out.len();
+            for p in c.parts.iter() {
+                p.write(out);
+            }
+            if out.len() == start {
+                out.push('*');
+            }
+            if i > 0 {
+                out.push_str(match self.compounds[i - 1].combinator {
+                    Combinator::Descendant => " ",
+                    Combinator::Child => " > ",
+                    Combinator::NextSibling => " + ",
+                    Combinator::LaterSibling => " ~ ",
+                });
+            }
+        }
+    }
+
+    /// Claves bajo las que indexar la regla. Varias cuando el sujeto es `:is()` o `&`.
+    pub(crate) fn buckets(&self, out: &mut Vec<Bucket>) {
+        let start = out.len();
+        if !compound_buckets(&self.compounds[0], out, 0) {
+            out.truncate(start);
+            out.push(Bucket::Universal);
+        }
+    }
+
+    /// Hasta cuatro hashes de nombres que algun ancestro del sujeto debe tener.
+    pub(crate) fn ancestor_hashes(&self) -> [u32; 4] {
+        let mut hashes = [0; 4];
+        let mut n = 0;
+        for i in 1..self.compounds.len() {
+            if !matches!(
+                self.compounds[i - 1].combinator,
+                Combinator::Descendant | Combinator::Child
+            ) {
+                continue;
+            }
+            for p in self.compounds[i].parts.iter() {
+                let h = match p {
+                    Simple::Id(s) | Simple::Class(s) => name_hash(s),
+                    Simple::Type { name_lower, .. } => name_hash(&name_lower.as_str()),
+                    _ => continue,
+                };
+                if n < 4 {
+                    // El cero marca hueco libre.
+                    hashes[n] = h.max(1);
+                    n += 1;
+                }
+            }
+        }
+        hashes
+    }
+}
+
+fn compound_buckets(c: &Compound, out: &mut Vec<Bucket>, depth: u8) -> bool {
+    let mut best: Option<Bucket> = None;
+    for p in c.parts.iter() {
+        let b = match p {
+            Simple::Id(s) => Bucket::Id(name_hash(s)),
+            Simple::Class(s) => Bucket::Class(name_hash(s)),
+            Simple::Type { name_lower, .. } => Bucket::Tag(name_hash(&name_lower.as_str())),
+            Simple::Attr(a) => Bucket::Attr(name_hash(&a.name_lower.as_str())),
+            _ => continue,
+        };
+        let rank = |b: &Bucket| match b {
+            Bucket::Id(_) => 4,
+            Bucket::Class(_) => 3,
+            Bucket::Tag(_) => 2,
+            _ => 1,
+        };
+        if best.as_ref().is_none_or(|x| rank(&b) > rank(x)) {
+            best = Some(b);
+        }
+    }
+    if let Some(b) = best {
+        out.push(b);
+        return true;
+    }
+    // Sin clave propia: se usa la de cada alternativa de `:is()` o `&`, si todas tienen.
+    if depth > 4 {
+        return false;
+    }
+    for p in c.parts.iter() {
+        let (Simple::Is(l) | Simple::Parent(Some(l))) = p else { continue };
+        if l.0.is_empty() || l.0.len() > 16 {
+            continue;
+        }
+        let start = out.len();
+        if l.0.iter().all(|s| compound_buckets(&s.compounds[0], out, depth + 1)) {
+            return true;
+        }
+        out.truncate(start);
+    }
+    false
+}
+
+/// Contexto de analisis de selectores.
+pub struct SelectorParser<'a> {
+    /// Selectores de la regla que contiene a esta, para resolver `&`.
+    pub parent: Option<&'a SelectorList>,
+    /// La regla esta anidada: admite selectores relativos y asume `&` si falta.
+    pub nested: bool,
+    /// Prefijos declarados con `@namespace`; la entrada de prefijo vacio es el predeterminado.
+    pub namespaces: &'a [(Box<str>, Option<Namespace>)],
+    parts: usize,
+}
+
+impl<'a> SelectorParser<'a> {
+    pub fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self {
+        Self { parent, nested, namespaces: &[], parts: 0 }
+    }
+
+    /// Lista de selectores; un solo selector invalido invalida la lista entera.
+    pub fn parse_list(&mut self, p: &mut Parser) -> Option<SelectorList> {
+        let list = p.comma_list(|p| {
+            // El limite de partes es por selector complejo, con todo lo que anide.
+            self.parts = 0;
+            self.complex(p, self.nested)
+        })?;
+        p.finish()?;
+        Some(SelectorList(list.into()))
+    }
+
+    /// Lista tolerante (`:is()`, `:where()`): descarta los selectores invalidos.
+    fn forgiving_list(&mut self, p: &mut Parser) -> SelectorList {
+        let mut list = Vec::new();
+        while !p.at_end() {
+            let mut item = p.until(|t| *t == Token::Comma);
+            if let Some(s) = self.complex(&mut item, false).filter(|_| item.at_end()) {
+                list.push(s);
+            }
+            p.comma();
+        }
+        SelectorList(list.into())
+    }
+
+    fn combinator(p: &mut Parser) -> Option<Combinator> {
+        let space = p.peek_raw() == Some(&Token::Whitespace);
+        let c = match p.peek()? {
+            Token::Delim('>') => Combinator::Child,
+            Token::Delim('+') => Combinator::NextSibling,
+            Token::Delim('~') => Combinator::LaterSibling,
+            Token::Comma => return None,
+            _ => return space.then_some(Combinator::Descendant),
+        };
+        p.next();
+        Some(c)
+    }
+
+    /// Selector complejo. Con `relative`, puede empezar por un combinador y se le antepone `&`.
+    fn complex(&mut self, p: &mut Parser, relative: bool) -> Option<Selector> {
+        // Se construye de izquierda a derecha y se invierte al final.
+        let mut compounds: Vec<Compound> = Vec::new();
+        let mut pseudo = None;
+        let mut has_parent_ref = false;
+        let lead = if relative {
+            p.skip_ws();
+            match p.peek() {
+                Some(Token::Delim('>' | '+' | '~')) => Self::combinator(p),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let mut pending = lead;
+        loop {
+            let (parts, pe, refs) = self.compound(p)?;
+            has_parent_ref |= refs;
+            // `combinator` se rellena despues: aqui guarda de momento el que lo precede.
+            compounds.push(Compound {
+                parts: parts.into(),
+                combinator: pending.unwrap_or(Combinator::Descendant),
+            });
+            if pe.is_some() {
+                pseudo = pe;
+                break;
+            }
+            match Self::combinator(p) {
+                Some(c) if !p.at_end() && p.peek() != Some(&Token::Comma) => pending = Some(c),
+                Some(Combinator::Descendant) | None => break,
+                Some(_) => return None,
+            }
+        }
+        if relative && (lead.is_some() || !has_parent_ref) {
+            let parent = Simple::Parent(self.parent.cloned());
+            let first = compounds.first_mut()?;
+            first.combinator = lead.unwrap_or(Combinator::Descendant);
+            compounds.insert(
+                0,
+                Compound { parts: Box::new([parent]), combinator: Combinator::Descendant },
+            );
+        }
+        Some(Selector::new(reverse(compounds), pseudo))
+    }
+
+    /// Selector relativo de `:has()`.
+    fn relative(&mut self, p: &mut Parser) -> Option<RelativeSelector> {
+        p.skip_ws();
+        let lead = match p.peek() {
+            Some(Token::Delim('>' | '+' | '~')) => Self::combinator(p)?,
+            _ => Combinator::Descendant,
+        };
+        let inner = self.complex(p, false)?;
+        if inner.pseudo_element.is_some() {
+            return None;
+        }
+        let mut compounds = inner.compounds.into_vec();
+        compounds.last_mut()?.combinator = lead;
+        compounds.push(Compound {
+            parts: Box::new([Simple::HasAnchor]),
+            combinator: Combinator::Descendant,
+        });
+        let mut selector = Selector::new(compounds, None);
+        selector.specificity = inner.specificity;
+        Some(RelativeSelector { selector, combinator: lead })
+    }
+
+    fn count(&mut self) -> Option<()> {
+        self.parts += 1;
+        (self.parts <= MAX_SELECTOR_PARTS).then_some(())
+    }
+
+    fn namespace(&self, prefix: &str) -> Option<Option<Namespace>> {
+        self.namespaces.iter().find(|n| &*n.0 == prefix).map(|n| n.1)
+    }
+
+    /// Selector de tipo o universal, con prefijo de espacio de nombres opcional.
+    fn type_selector(&mut self, p: &mut Parser, parts: &mut Vec<Simple>) -> Option<bool> {
+        let bar = |p: &mut Parser| {
+            let mut q = p.clone();
+            (q.next_raw() == Some(&Token::Delim('|'))
+                && matches!(q.peek_raw(), Some(Token::Ident(_) | Token::Delim('*'))))
+            .then(|| *p = q)
+            .is_some()
+        };
+        let name = |parts: &mut Vec<Simple>, t: &Token| match t {
+            Token::Ident(n) => {
+                parts.push(Simple::Type { name: Atom::new(n), name_lower: Atom::new(&lower(n)) });
+            }
+            _ => parts.push(Simple::Universal),
+        };
+        let mut explicit_ns = true;
+        match p.peek_raw() {
+            Some(Token::Delim('|')) if bar(p) => parts.push(Simple::Namespace(None)),
+            Some(first @ (Token::Ident(_) | Token::Delim('*'))) => {
+                p.next_raw();
+                if bar(p) {
+                    // `first` era el prefijo; `*|` admite cualquier espacio de nombres.
+                    if let Token::Ident(prefix) = first {
+                        parts.push(Simple::Namespace(self.namespace(prefix)?));
+                    }
+                } else {
+                    name(parts, first);
+                    explicit_ns = false;
+                }
+            }
+            _ => return Some(false),
+        }
+        if explicit_ns {
+            name(parts, p.next_raw()?);
+        } else if let Some(Some(ns)) = self.namespace("") {
+            parts.insert(parts.len() - 1, Simple::DefaultNamespace(ns));
+        }
+        self.count()?;
+        Some(true)
+    }
+
+    /// Devuelve las partes, el pseudoelemento que cierra el selector y si aparece `&`.
+    fn compound(&mut self, p: &mut Parser) -> Option<(Vec<Simple>, Option<PseudoElement>, bool)> {
+        p.skip_ws();
+        let mut parts = Vec::new();
+        let mut refs = false;
+        let mut any = self.type_selector(p, &mut parts)?;
+        loop {
+            match p.peek_raw() {
+                Some(Token::Hash { value, id: true }) => parts.push(Simple::Id((&**value).into())),
+                Some(Token::Delim('.')) => {
+                    p.next_raw();
+                    let Some(Token::Ident(c)) = p.peek_raw() else { return None };
+                    parts.push(Simple::Class((&**c).into()));
+                }
+                Some(Token::Delim('&')) => {
+                    refs = true;
+                    parts.push(Simple::Parent(self.parent.cloned()));
+                }
+                Some(Token::SquareOpen) => {
+                    p.next_raw();
+                    let mut inner = p.nested();
+                    parts.push(Simple::Attr(attribute(&mut inner)?.into()));
+                    self.count()?;
+                    any = true;
+                    continue;
+                }
+                Some(Token::Colon) => {
+                    p.next_raw();
+                    let double = p.peek_raw() == Some(&Token::Colon);
+                    if double {
+                        p.next_raw();
+                    }
+                    match p.next_raw()? {
+                        Token::Ident(name) => {
+                            let class = PseudoClass::from_name(&lower(name)).filter(|_| !double);
+                            if let Some(c) = class {
+                                parts.push(Simple::Pseudo(c));
+                            } else {
+                                let legacy = matches!(
+                                    &*lower(name),
+                                    "before" | "after" | "first-line" | "first-letter"
+                                );
+                                if !double && !legacy {
+                                    return None;
+                                }
+                                let pe = PseudoElement::from_name(name)?;
+                                self.count()?;
+                                return Some((parts, Some(pe), refs));
+                            }
+                        }
+                        Token::Function(name) if !double => {
+                            let mut inner = p.nested();
+                            parts.push(self.functional(&lower(name), &mut inner)?);
+                        }
+                        _ => return None,
+                    }
+                    self.count()?;
+                    any = true;
+                    continue;
+                }
+                _ => break,
+            }
+            p.next_raw();
+            self.count()?;
+            any = true;
+        }
+        any.then_some((parts, None, refs))
+    }
+
+    fn functional(&mut self, name: &str, p: &mut Parser) -> Option<Simple> {
+        let simple = match name {
+            "is" | "matches" | "-webkit-any" | "-moz-any" => Simple::Is(self.forgiving_list(p)),
+            "where" => Simple::Where(self.forgiving_list(p)),
+            "not" => {
+                let list = p.comma_list(|p| self.complex(p, false))?;
+                Simple::Not(SelectorList(list.into()))
+            }
+            "has" => Simple::Has(p.comma_list(|p| self.relative(p))?.into()),
+            "lang" => {
+                let langs = p.comma_list(|p| match p.next()? {
+                    Token::Ident(s) | Token::Str(s) => Some(s.to_ascii_lowercase().into()),
+                    _ => None,
+                })?;
+                Simple::Lang(langs.into())
+            }
+            "dir" => match &*lower(p.ident()?) {
+                "ltr" => Simple::Dir(false),
+                "rtl" => Simple::Dir(true),
+                _ => return None,
+            },
+            "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+                let kind = match name {
+                    "nth-child" => NthKind::Child,
+                    "nth-last-child" => NthKind::LastChild,
+                    "nth-of-type" => NthKind::OfType,
+                    _ => NthKind::LastOfType,
+                };
+                let mut formula =
+                    p.until(|t| matches!(t, Token::Ident(i) if i.eq_ignore_ascii_case("of")));
+                let (a, b) = an_plus_b(&mut formula)?;
+                let of = if p.keyword("of") {
+                    if matches!(kind, NthKind::OfType | NthKind::LastOfType) {
+                        return None;
+                    }
+                    let list = p.comma_list(|p| self.complex(p, false))?;
+                    Some(SelectorList(list.into()))
+                } else {
+                    None
+                };
+                Simple::Nth(Nth { kind, a, b, of }.into())
+            }
+            _ => return None,
+        };
+        p.finish()?;
+        Some(simple)
+    }
+}
+
+fn reverse(mut compounds: Vec<Compound>) -> Vec<Compound> {
+    // Cada compuesto guardaba el combinador que lo precede; al invertir, ese combinador pasa
+    // a ser la relacion del compuesto de su derecha con el.
+    compounds.reverse();
+    for i in 0..compounds.len() {
+        compounds[i].combinator = if i + 1 < compounds.len() {
+            // El combinador que precedia al compuesto i (visto de izquierda a derecha).
+            compounds[i].combinator
+        } else {
+            Combinator::Descendant
+        };
+    }
+    compounds
+}
+
+fn attribute(p: &mut Parser) -> Option<AttrSelector> {
+    // Se admite y se ignora un prefijo de espacio de nombres (`*|` o `|`).
+    p.skip_ws();
+    if p.delim('*') {
+        p.delim('|').then_some(())?;
+    } else {
+        let mut q = p.clone();
+        if q.delim('|') && q.peek_ident().is_some() {
+            *p = q;
+        }
+    }
+    let name = p.ident()?;
+    let (name, name_lower) = (Atom::new(name), Atom::new(&lower(name)));
+    if p.at_end() {
+        return Some(AttrSelector {
+            name,
+            name_lower,
+            op: AttrOp::Exists,
+            value: "".into(),
+            ignore_case: None,
+        });
+    }
+    let op = match p.next()? {
+        Token::Delim('=') => AttrOp::Equals,
+        Token::Delim(c) => {
+            let op = match c {
+                '~' => AttrOp::Includes,
+                '|' => AttrOp::DashMatch,
+                '^' => AttrOp::Prefix,
+                '$' => AttrOp::Suffix,
+                '*' => AttrOp::Substring,
+                _ => return None,
+            };
+            (p.next_raw() == Some(&Token::Delim('='))).then_some(op)?
+        }
+        _ => return None,
+    };
+    let value: Box<str> = match p.next()? {
+        Token::Ident(s) | Token::Str(s) => (&**s).into(),
+        _ => return None,
+    };
+    let ignore_case = match p.ident().map(lower).as_deref() {
+        Some("i") => Some(true),
+        Some("s") => Some(false),
+        Some(_) => return None,
+        None => None,
+    };
+    p.finish()?;
+    Some(AttrSelector { name, name_lower, op, value, ignore_case })
+}
+
+/// Atributos cuyo valor no distingue mayusculas en documentos HTML.
+pub(crate) fn is_case_insensitive_attr(name: &str) -> bool {
+    const NAMES: [&str; 46] = [
+        "accept",
+        "accept-charset",
+        "align",
+        "alink",
+        "axis",
+        "bgcolor",
+        "charset",
+        "checked",
+        "clear",
+        "codetype",
+        "color",
+        "compact",
+        "declare",
+        "defer",
+        "dir",
+        "direction",
+        "disabled",
+        "enctype",
+        "face",
+        "frame",
+        "hreflang",
+        "http-equiv",
+        "lang",
+        "language",
+        "link",
+        "media",
+        "method",
+        "multiple",
+        "nohref",
+        "noresize",
+        "noshade",
+        "nowrap",
+        "readonly",
+        "rel",
+        "rev",
+        "rules",
+        "scope",
+        "scrolling",
+        "selected",
+        "shape",
+        "target",
+        "text",
+        "type",
+        "valign",
+        "valuetype",
+        "vlink",
+    ];
+    NAMES.binary_search(&name).is_ok()
+}
+
+/// Microsintaxis `An+B`.
+fn an_plus_b(p: &mut Parser) -> Option<(i32, i32)> {
+    let text: String = {
+        let r = p.rest();
+        p.exhaust();
+        r.chars().filter(|c| !c.is_ascii_whitespace()).collect::<String>().to_ascii_lowercase()
+    };
+    // Los espacios solo se admiten alrededor del signo que separa los terminos.
+    match text.as_str() {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
+    }
+    let int = |s: &str| -> Option<i32> {
+        let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(
+            s.parse::<i64>().map_or(i32::MAX, |v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
+        )
+    };
+    let Some((a, b)) = text.split_once('n') else { return Some((0, int(&text)?)) };
+    let a = match a {
+        "" | "+" => 1,
+        "-" => -1,
+        a => int(a)?,
+    };
+    let b = if b.is_empty() {
+        0
+    } else {
+        b.starts_with(['+', '-']).then_some(())?;
+        int(b)?
+    };
+    Some((a, b))
+}
+
+/// Interpreta una lista de selectores suelta, como la de `querySelector`.
+pub fn parse_selector_list(text: &str) -> Option<SelectorList> {
+    let src = crate::token::preprocess(text);
+    let toks = crate::token::tokenize(&src);
+    let mut p = Parser::new(&src, &toks);
+    SelectorParser::new(None, false).parse_list(&mut p)
+}

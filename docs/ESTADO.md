@@ -11,6 +11,7 @@
 | net | HTTP/1.1 y HTTP/2 sobre TLS, cookies, caché, HSTS, CORS y políticas de privacidad |
 | text | Fuentes OpenType (TrueType, CFF, variables, color, WOFF/WOFF2), base de fuentes, shaping, bidi, saltos de línea y rasterizado de glifos |
 | gfx | Display list con formato binario validado y rasterizador por software en paralelo, por tiles y por zonas dañadas |
+| css | Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA |
 | el resto | En desarrollo o pendiente |
 
 ## html
@@ -21,7 +22,6 @@ Los 4 fallos son casos `<?...` que el estándar actual trata como instrucciones 
 No soportado:
 - Codificaciones CJK heredadas (gbk, gb18030, big5, euc-jp, iso-2022-jp, shift_jis, euc-kr): esas páginas se leen como windows-1252.
 - Shadow DOM declarativo (`shadowrootmode`), custom elements, sanitizer y parseo especulativo.
-- Asociación de controles con su formulario durante el parseo.
 - Informe de errores de parseo.
 - A partir de 512 elementos abiertos, el contenido más profundo se aplana como hermanos.
 
@@ -95,3 +95,17 @@ No soportado o pendiente:
 - Sin aceleración por GPU: todo el rasterizado es por software.
 - Bordes `dotted`, `dashed`, `groove` y `ridge` aproximados; las uniones de trazos pueden oscurecerse ligeramente.
 - Los glifos de color rotados o sesgados se dibujan como contorno en el color del texto.
+
+## css
+
+Cifras con 50 000 elementos y 5 000 reglas: primer cálculo 400 ms, cambio de clase en un elemento menos de 0,1 ms,
+777 bytes de estilo por elemento. `:visited` solo afecta a colores de pintura y nunca es visible para los scripts.
+
+No soportado o pendiente:
+- `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
+- `mask-*`, propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
+- Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
+- Selectores de Shadow DOM.
+- Los valores se releen normalizados (`red` como `rgb(255, 0, 0)`), no como se escribieron.
+- Con `:has()` en alguna hoja, insertar o quitar nodos recalcula todo el documento.
+- En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.

@@ -1,0 +1,497 @@
+//! Invalidacion incremental y uso compartido de estilos.
+
+mod common;
+use common::*;
+use rsm_css::*;
+use rsm_dom::{Document, NodeId};
+use std::rc::Rc;
+
+fn engine_with(doc: &Document, css: &str) -> StyleEngine {
+    let mut e = StyleEngine::new(Device::default());
+    e.add_sheet(sheet(css), Origin::Author);
+    e.restyle(doc, &NoState);
+    e
+}
+
+/// Compara el resultado incremental con el de recalcular todo desde cero.
+fn assert_matches_full_restyle(
+    doc: &Document,
+    e: &StyleEngine,
+    css: &str,
+    state: &dyn ElementState,
+) {
+    let mut fresh = StyleEngine::new(Device::default());
+    fresh.add_sheet(sheet(css), Origin::Author);
+    fresh.restyle(doc, state);
+    for n in doc.descendants(doc.root()) {
+        if doc.element(n).is_none() {
+            continue;
+        }
+        let (a, b) = (e.style(n), fresh.style(n));
+        assert_eq!(a.is_some(), b.is_some(), "presencia de estilo en {:?}", doc.attr(n, "id"));
+        if let (Some(a), Some(b)) = (a, b) {
+            assert!(*a == *b, "estilo distinto en {:?}: {:?}", doc.attr(n, "id"), a.diff(&b));
+        }
+    }
+}
+
+/// Separa un nodo y avisa al motor con sus antiguos hermanos.
+fn remove(doc: &mut Document, e: &mut StyleEngine, node: NodeId, free: bool) {
+    let n = doc.get(node).unwrap();
+    let (parent, prev, next) = (n.parent().unwrap(), n.prev_sibling(), n.next_sibling());
+    if free {
+        doc.free_subtree(node);
+    } else {
+        doc.detach(node);
+    }
+    e.node_removed(doc, parent, node, prev, next);
+}
+
+fn set_attr(doc: &mut Document, e: &mut StyleEngine, node: NodeId, name: &str, value: &str) {
+    let old = doc.attr(node, name).map(str::to_string);
+    doc.set_attr(node, name, value);
+    e.attribute_changed(doc, node, name, old.as_deref());
+}
+
+const LIST: &str = "<html><body id=body><div id=box class=box><p id=p1 class=item>a</p><p id=p2 class=item>b</p>\
+    <p id=p3 class=item><span id=s>c</span></p></div><div id=other><i id=i></i></div></body></html>";
+
+#[test]
+fn nothing_dirty_means_no_work() {
+    let doc = dom(LIST);
+    let mut e = engine_with(&doc, ".item { top: 1px }");
+    assert_eq!(e.restyle(&doc, &NoState), RestyleStats::default());
+}
+
+#[test]
+fn class_change_restyles_only_the_element() {
+    let css = ".item { top: 1px } .on { top: 2px; color: red } .unrelated .x { left: 1px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let (p2, s) = (by_id(&doc, "p2"), by_id(&doc, "s"));
+    let before_s = e.style(s).unwrap();
+    let before_p1 = e.style(by_id(&doc, "p1")).unwrap();
+    set_attr(&mut doc, &mut e, p2, "class", "item on");
+    let stats = e.restyle(&doc, &NoState);
+    assert_eq!(stats.elements, 1);
+    assert_eq!(value(&doc, &e, "p2", "top"), "2px");
+    // Los estilos no afectados conservan el mismo `Rc`.
+    assert!(Rc::ptr_eq(&before_s, &e.style(s).unwrap()));
+    assert!(Rc::ptr_eq(&before_p1, &e.style(by_id(&doc, "p1")).unwrap()));
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn inherited_change_propagates_to_descendants() {
+    let css = ".on { color: red } span { width: 1em } .big { font-size: 40px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let p3 = by_id(&doc, "p3");
+    set_attr(&mut doc, &mut e, p3, "class", "item on");
+    assert_eq!(e.restyle(&doc, &NoState).elements, 2);
+    assert_eq!(value(&doc, &e, "s", "color"), "rgb(255, 0, 0)");
+    set_attr(&mut doc, &mut e, p3, "class", "item big");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s", "width"), "40px");
+    assert_eq!(value(&doc, &e, "s", "color"), "rgb(0, 0, 0)");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn ancestor_class_restyles_matching_descendants() {
+    let css = ".dark span { color: white } .dark .item { top: 9px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let (bx, i) = (by_id(&doc, "box"), by_id(&doc, "i"));
+    let other = e.style(i).unwrap();
+    set_attr(&mut doc, &mut e, bx, "class", "box dark");
+    let stats = e.restyle(&doc, &NoState);
+    assert_eq!(stats.elements, 5);
+    assert_eq!(value(&doc, &e, "s", "color"), "rgb(255, 255, 255)");
+    assert_eq!(value(&doc, &e, "p1", "top"), "9px");
+    assert!(Rc::ptr_eq(&other, &e.style(i).unwrap()));
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Una clase que ningun selector menciona solo cuesta recalcular el propio elemento.
+    set_attr(&mut doc, &mut e, bx, "class", "box dark whatever");
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1);
+}
+
+#[test]
+fn sibling_combinators() {
+    let css = ".sel + p { top: 1px } .sel ~ p span { left: 2px } p:first-child { right: 3px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let p1 = by_id(&doc, "p1");
+    set_attr(&mut doc, &mut e, p1, "class", "item sel");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p2", "top"), "1px");
+    assert_eq!(value(&doc, &e, "p3", "top"), "auto");
+    assert_eq!(value(&doc, &e, "s", "left"), "2px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn id_and_attribute_changes() {
+    let css = "#hot { top: 1px } [data-x=y] > span { left: 2px } [title] { right: 3px } #hot span { bottom: 4px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let p3 = by_id(&doc, "p3");
+    set_attr(&mut doc, &mut e, p3, "data-x", "y");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s", "left"), "2px");
+    set_attr(&mut doc, &mut e, p3, "id", "hot");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "hot", "top"), "1px");
+    assert_eq!(value(&doc, &e, "s", "bottom"), "4px");
+    let old = doc.attr(p3, "data-x").map(str::to_string);
+    doc.remove_attr(p3, "data-x");
+    e.attribute_changed(&doc, p3, "data-x", old.as_deref());
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s", "left"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn inline_style_and_presentational_attribute_changes() {
+    let mut doc = dom(
+        "<html><body><table id=t><tr><td id=td></td><td></td></tr></table><p id=p></p></body></html>",
+    );
+    let mut e = engine_with(&doc, "");
+    let (p, t) = (by_id(&doc, "p"), by_id(&doc, "t"));
+    set_attr(&mut doc, &mut e, p, "style", "top: 4px");
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1);
+    assert_eq!(value(&doc, &e, "p", "top"), "4px");
+    set_attr(&mut doc, &mut e, t, "width", "300");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "t", "width"), "300px");
+    // `cellpadding` de la tabla llega a sus celdas.
+    set_attr(&mut doc, &mut e, t, "cellpadding", "9");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "td", "padding"), "9px");
+    // Tambien a las que no tienen ningun atributo.
+    let bare = doc.get(by_id(&doc, "td")).unwrap().next_sibling().unwrap();
+    assert_eq!(e.style(bare).unwrap().property_value("padding"), "9px");
+    assert_matches_full_restyle(&doc, &e, "", &NoState);
+}
+
+#[test]
+fn state_changes() {
+    let css = "p:hover { top: 1px } div:hover span { left: 2px } :focus-within > p { right: 3px } input:checked + i { bottom: 4px }";
+    let doc = dom(
+        "<html><body><div id=d><p id=p><span id=s></span></p></div><input id=c type=checkbox><i id=i></i></body></html>",
+    );
+    let mut e = engine_with(&doc, css);
+    let mut st = States::default();
+    let (d, p, c) = (by_id(&doc, "d"), by_id(&doc, "p"), by_id(&doc, "c"));
+    // Un estado que ningun selector consulta no provoca nada.
+    e.state_changed(&doc, p, StateFlags::TARGET);
+    assert_eq!(e.restyle(&doc, &st).elements, 0);
+    st.0.insert(p, StateFlags::HOVER);
+    st.0.insert(d, StateFlags::HOVER | StateFlags::FOCUS_WITHIN);
+    e.state_changed(&doc, p, StateFlags::HOVER);
+    e.state_changed(&doc, d, StateFlags::HOVER | StateFlags::FOCUS_WITHIN);
+    e.restyle(&doc, &st);
+    assert_eq!(value(&doc, &e, "p", "top"), "1px");
+    assert_eq!(value(&doc, &e, "s", "left"), "2px");
+    assert_eq!(value(&doc, &e, "p", "right"), "3px");
+    assert_matches_full_restyle(&doc, &e, css, &st);
+    st.0.clear();
+    e.state_changed(&doc, p, StateFlags::HOVER);
+    e.state_changed(&doc, d, StateFlags::HOVER | StateFlags::FOCUS_WITHIN);
+    st.0.insert(c, StateFlags::CHECKED | StateFlags::CHECKED_DIRTY);
+    e.state_changed(&doc, c, StateFlags::CHECKED | StateFlags::CHECKED_DIRTY);
+    e.restyle(&doc, &st);
+    assert_eq!(value(&doc, &e, "p", "top"), "auto");
+    assert_eq!(value(&doc, &e, "i", "bottom"), "4px");
+    assert_matches_full_restyle(&doc, &e, css, &st);
+}
+
+#[test]
+fn tree_changes() {
+    let css = "p { top: 1px } p:first-child { left: 2px } p:last-child { right: 3px } p:nth-child(even) { bottom: 4px } div:empty { width: 5px } .box > p > b { height: 6px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let bx = by_id(&doc, "box");
+    // Insercion al principio: cambian las posiciones de todos los hermanos.
+    let new = doc.create_element("p");
+    doc.set_attr(new, "id", "new");
+    let b = doc.create_element("b");
+    doc.set_attr(b, "id", "b");
+    doc.append(new, b).unwrap();
+    let first = doc.get(bx).unwrap().first_child();
+    doc.insert_before(bx, new, first).unwrap();
+    e.node_inserted(&doc, new);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "new", "left"), "2px");
+    assert_eq!(value(&doc, &e, "p1", "left"), "auto");
+    assert_eq!(value(&doc, &e, "p1", "bottom"), "4px");
+    assert_eq!(value(&doc, &e, "b", "height"), "6px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Retirada del ultimo.
+    let p3 = by_id(&doc, "p3");
+    let s = by_id(&doc, "s");
+    remove(&mut doc, &mut e, p3, false);
+    e.restyle(&doc, &NoState);
+    assert!(e.style(p3).is_none() && e.style(s).is_none());
+    assert_eq!(value(&doc, &e, "p2", "right"), "3px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Vaciar un elemento activa `:empty`.
+    let other = by_id(&doc, "other");
+    let i = by_id(&doc, "i");
+    remove(&mut doc, &mut e, i, true);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "other", "width"), "5px");
+    let t = doc.create_text("x");
+    doc.append(other, t).unwrap();
+    e.text_changed(&doc, other);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "other", "width"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn nodes_freed_before_the_notification_are_swept() {
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, "p { top: 1px }");
+    let (bx, p3) = (by_id(&doc, "box"), by_id(&doc, "p3"));
+    let before = e.memory_usage().0;
+    remove(&mut doc, &mut e, p3, true);
+    e.restyle(&doc, &NoState);
+    e.invalidate_subtree(bx);
+    e.restyle(&doc, &NoState);
+    assert_eq!(e.memory_usage().0, before - 2);
+    // Un id reutilizado por otro nodo no hereda el estilo del anterior.
+    let n = doc.create_element("p");
+    assert!(e.style(n).is_none());
+}
+
+#[test]
+fn has_dependencies_fall_back_to_a_full_restyle() {
+    let css = "div:has(.on) { top: 1px } body:has(> div > p:hover) i { left: 2px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let p2 = by_id(&doc, "p2");
+    set_attr(&mut doc, &mut e, p2, "class", "item on");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "box", "top"), "1px");
+    let mut st = States::default();
+    st.0.insert(p2, StateFlags::HOVER);
+    e.state_changed(&doc, p2, StateFlags::HOVER);
+    e.restyle(&doc, &st);
+    assert_eq!(value(&doc, &e, "i", "left"), "2px");
+    assert_matches_full_restyle(&doc, &e, css, &st);
+}
+
+#[test]
+fn display_none_toggles_drop_and_rebuild_subtrees() {
+    let css = ".hide { display: none } span { top: 1px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let (bx, s) = (by_id(&doc, "box"), by_id(&doc, "s"));
+    let all = e.memory_usage().0;
+    set_attr(&mut doc, &mut e, bx, "class", "box hide");
+    e.restyle(&doc, &NoState);
+    assert!(e.style(s).is_none());
+    assert_eq!(value(&doc, &e, "box", "display"), "none");
+    assert_eq!(e.memory_usage().0, all - 4);
+    // Cambios dentro del subarbol oculto no cuestan nada.
+    set_attr(&mut doc, &mut e, s, "class", "x");
+    assert_eq!(e.restyle(&doc, &NoState).elements, 0);
+    set_attr(&mut doc, &mut e, bx, "class", "box");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s", "top"), "1px");
+    assert_eq!(e.memory_usage().0, all);
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn sheet_changes_restyle_everything() {
+    let mut doc = dom(LIST);
+    let mut e = StyleEngine::new(Device::default());
+    let id = e.add_sheet(sheet("p { top: 1px }"), Origin::Author);
+    e.restyle(&doc, &NoState);
+    let extra = e.add_sheet(sheet("#p1 { top: 2px }"), Origin::Author);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p1", "top"), "2px");
+    assert!(e.remove_sheet(extra).is_some());
+    assert!(e.remove_sheet(extra).is_none());
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p1", "top"), "1px");
+    // Edicion por CSSOM de una regla ya registrada.
+    let s = e.sheet_mut(id).unwrap();
+    s.insert_rule(".item { left: 7px }", 1).unwrap();
+    let CssRule::Style(rule) = &mut s.rules[0] else { panic!() };
+    assert!(rule.block_mut().set_property("top", "9px", false, &ParseOptions::default()));
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p2", "top"), "9px");
+    assert_eq!(value(&doc, &e, "p2", "left"), "7px");
+    // Las hojas pueden insertarse antes de otra para respetar el orden del documento.
+    let first = e.insert_sheet_before(sheet("p { top: 100px; right: 5px }"), Origin::Author, id);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p2", "top"), "9px");
+    assert_eq!(value(&doc, &e, "p2", "right"), "5px");
+    assert!(e.sheet(first).is_some());
+    let p1 = by_id(&doc, "p1");
+    set_attr(&mut doc, &mut e, p1, "class", "");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p1", "left"), "auto");
+}
+
+#[test]
+fn equal_elements_share_one_style() {
+    let mut markup = String::from("<html><body><ul id=ul>");
+    for i in 0..200 {
+        markup.push_str(&format!(
+            "<li class='row {}'><a href=x><b>t</b></a></li>",
+            if i % 2 == 0 { "even" } else { "odd" }
+        ));
+    }
+    markup.push_str("</ul></body></html>");
+    let doc = dom(&markup);
+    let mut e = StyleEngine::new(Device::default());
+    e.add_sheet(sheet(".row { padding: 4px } .even { background: #eee } .row a { color: navy } b { font-weight: 600 }"), Origin::Author);
+    let stats = e.restyle(&doc, &NoState);
+    assert_eq!(stats.elements, 603);
+    // Solo se calculan desde cero unos pocos estilos; el resto se reutiliza.
+    assert!(stats.shared >= 590, "compartidos: {}", stats.shared);
+    let ul = by_id(&doc, "ul");
+    let items: Vec<NodeId> = doc.children(ul).collect();
+    let style = |n: NodeId| e.style(n).unwrap();
+    assert!(Rc::ptr_eq(&style(items[0]), &style(items[2])));
+    assert!(Rc::ptr_eq(&style(items[1]), &style(items[199])));
+    assert!(!Rc::ptr_eq(&style(items[0]), &style(items[1])));
+    // Pares e impares difieren solo en el fondo: comparten los demas grupos.
+    let (even, odd) = (style(items[0]), style(items[1]));
+    assert!(Rc::ptr_eq(&even.surround, &odd.surround));
+    assert!(Rc::ptr_eq(&even.font, &odd.font));
+    assert!(!Rc::ptr_eq(&even.background, &odd.background));
+    // Lo heredado se comparte con el padre, y lo no tocado con el estilo inicial.
+    let link = doc.children(items[0]).next().unwrap();
+    assert!(Rc::ptr_eq(&style(link).font, &even.font));
+    assert!(Rc::ptr_eq(&style(link).effects, &ComputedStyle::initial().effects));
+    let (count, bytes) = e.memory_usage();
+    assert_eq!(count, 603);
+    assert!(bytes / count < 200, "{} bytes por elemento", bytes / count);
+}
+
+#[test]
+fn stable_styles_keep_their_identity_across_full_restyles() {
+    let doc = dom(LIST);
+    let mut e = engine_with(&doc, ".item { top: 1px }");
+    let before = e.style(by_id(&doc, "s")).unwrap();
+    e.invalidate_all();
+    assert!(e.restyle(&doc, &NoState).elements > 0);
+    assert!(Rc::ptr_eq(&before, &e.style(by_id(&doc, "s")).unwrap()));
+}
+
+#[test]
+fn root_font_change_reaches_rem_users() {
+    // `body` fija su tamano, asi que nada cambia en el; pero sus hijos usan `rem`.
+    let css = "body { font-size: 10px } span { width: 2rem } i { height: 1rem }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let html = doc.document_element().unwrap();
+    set_attr(&mut doc, &mut e, html, "style", "font-size: 30px");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s", "width"), "60px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn attribute_selectors_on_class_and_id_are_indexed() {
+    let (doc, e) =
+        styled(LIST, "[class] { top: 1px } [id=s] { left: 2px } [class~=item] { right: 3px }");
+    assert_eq!(value(&doc, &e, "box", "top"), "1px");
+    assert_eq!(value(&doc, &e, "s", "left"), "2px");
+    assert_eq!(value(&doc, &e, "p1", "right"), "3px");
+}
+
+#[test]
+fn many_sibling_changes_in_one_batch() {
+    let css = "p:last-child { top: 1px } p:first-child { left: 2px } .on ~ p { right: 3px }";
+    let mut doc = dom("<html><body id=body></body></html>");
+    let mut e = engine_with(&doc, css);
+    let body = by_id(&doc, "body");
+    let mut nodes = Vec::new();
+    for _ in 0..20_000 {
+        let n = doc.create_element("p");
+        doc.append(body, n).unwrap();
+        e.node_inserted(&doc, n);
+        nodes.push(n);
+    }
+    let first = doc.create_element("p");
+    doc.insert_before(body, first, Some(nodes[0])).unwrap();
+    e.node_inserted(&doc, first);
+    e.restyle(&doc, &NoState);
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    for n in &nodes {
+        set_attr(&mut doc, &mut e, *n, "class", "on");
+    }
+    for n in &nodes[10_000..] {
+        remove(&mut doc, &mut e, *n, false);
+    }
+    e.restyle(&doc, &NoState);
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn random_mutations_match_a_full_restyle() {
+    // Contraste general: tras cada lote de cambios al azar, lo incremental debe coincidir
+    // con calcularlo todo de nuevo.
+    let css = ".a { color: red } .b > .c { margin: 1em } .a .c { font-size: 1.2em } .c + .b { top: 1px }
+        .a ~ .b .c { left: 1px } p:first-child { right: 1px } p:last-of-type .a { bottom: 1px }
+        p:nth-child(2n+1) { width: 2rem } div:empty { height: 3px } .d { display: none }
+        .b:not(.a) > p { z-index: 2 } p:nth-child(2 of .a .c) { left: 8px } :nth-last-child(1 of .a + p) b { top: 9px } :is(.a, .d) + p { order: 3 } p:nth-last-child(2 of .b) { opacity: 0.5 }
+        p:hover .b { flex-grow: 2 } .c:hover + p { flex-shrink: 3 } [title] > p { float: left }
+        .b::before { content: 'x' } .e { display: flex } :only-child.c { cursor: help }";
+    for seed in [1, 2, 3, 4] {
+        random_round(css, 0x1234_5678_9abc_def1_u64.wrapping_mul(2 * seed + 1));
+    }
+}
+
+fn random_round(css: &str, mut seed: u64) {
+    let mut rnd = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as usize % n
+    };
+    let mut doc = dom("<html><body id=body></body></html>");
+    let body = by_id(&doc, "body");
+    let mut e = engine_with(&doc, css);
+    let mut st = States::default();
+    for _ in 0..250 {
+        for _ in 0..1 + rnd(5) {
+            let all: Vec<NodeId> =
+                doc.descendants(body).filter(|n| doc.element(*n).is_some()).collect();
+            let pick = if all.is_empty() { body } else { all[rnd(all.len())] };
+            match rnd(10) {
+                0..=3 => {
+                    let n = doc.create_element(["p", "div", "span"][rnd(3)]);
+                    let class = ["a", "b", "c", "a c", "b c", "d", "e b", ""][rnd(8)];
+                    doc.set_attr(n, "class", class);
+                    let reference = doc.children(pick).nth(rnd(4));
+                    doc.insert_before(pick, n, reference).unwrap();
+                    e.node_inserted(&doc, n);
+                }
+                4..=6 => {
+                    let class = ["a", "b", "c", "a b", "b c", "d", "e", ""][rnd(8)];
+                    set_attr(&mut doc, &mut e, pick, "class", class);
+                }
+                7 if pick != body => {
+                    let free = rnd(2) == 0;
+                    remove(&mut doc, &mut e, pick, free);
+                }
+                8 => set_attr(&mut doc, &mut e, pick, "title", "x"),
+                _ => {
+                    if st.0.remove(&pick).is_none() {
+                        st.0.insert(pick, StateFlags::HOVER);
+                    }
+                    e.state_changed(&doc, pick, StateFlags::HOVER);
+                }
+            }
+        }
+        e.restyle(&doc, &st);
+        assert_matches_full_restyle(&doc, &e, css, &st);
+    }
+}

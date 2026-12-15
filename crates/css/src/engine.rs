@@ -1,0 +1,1253 @@
+//! Motor de estilos: mantiene las hojas, calcula el estilo de cada elemento y recalcula solo
+//! lo afectado por cada cambio. Todos los recorridos del arbol usan pilas explicitas.
+
+use crate::cascade::{Applied, CascadeEnv, ElementInput, Scratch, cascade};
+use crate::color::{AbsColor, Color};
+use crate::declaration::{DeclarationBlock, ParseOptions, PropertyId};
+use crate::device::Device;
+use crate::hints::presentational_hints;
+use crate::limits::*;
+use crate::matching::{ElementState, MatchContext, Names, StateFlags, VisitedMode};
+use crate::properties::{ComputedStyle, Font, LonghandId, PropertyValue};
+use crate::selector::PseudoElement;
+use crate::shorthand;
+use crate::stylesheet::{FontFaceRule, KeyframesRule, StyleSheet};
+use crate::stylist::*;
+use crate::util::{FastHasher, FastMap};
+use crate::values::*;
+use rsm_dom::{Attribute, Document, Element, NodeId, QuirksMode};
+use std::cell::Cell;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::Hasher;
+use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SheetId(u32);
+
+/// Cifras de una pasada de [`StyleEngine::restyle`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RestyleStats {
+    /// Elementos cuyo estilo se recalculo.
+    pub elements: usize,
+    /// De ellos, cuantos reutilizaron un estilo ya calculado para las mismas declaraciones.
+    pub shared: usize,
+    /// Selectores comparados tras pasar los indices y el filtro de ancestros.
+    pub selectors_tested: usize,
+    /// Reglas que se aplicaron.
+    pub rules_matched: usize,
+}
+
+struct ElementData {
+    style: Rc<ComputedStyle>,
+    /// Estilo con los enlaces visitados a la vista. Solo sirve para pintar colores.
+    visited: Option<Rc<ComputedStyle>>,
+    pseudos: Vec<(PseudoElement, Rc<ComputedStyle>)>,
+    stamp: u32,
+    /// En esa pasada se recalculo tambien todo su subarbol.
+    forced: bool,
+}
+
+/// Colores con los que se pinta un elemento que esta dentro de un enlace visitado. No deben
+/// llegar nunca a los scripts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisitedColors {
+    pub color: AbsColor,
+    pub background_color: AbsColor,
+    pub border_colors: [AbsColor; 4],
+    pub outline_color: AbsColor,
+    pub text_decoration_color: AbsColor,
+    pub column_rule_color: AbsColor,
+    pub caret_color: Option<AbsColor>,
+}
+
+struct CacheEntry {
+    parent: Option<Rc<ComputedStyle>>,
+    blocks: Vec<(Rc<DeclarationBlock>, bool)>,
+    extra: u64,
+    style: Rc<ComputedStyle>,
+}
+
+/// Estilos ya calculados, por el conjunto de declaraciones aplicadas y el estilo del padre.
+#[derive(Default)]
+struct StyleCache {
+    map: FastMap<u64, CacheEntry>,
+    /// Ultimos estilos calculados desde cero: los nuevos comparten con ellos los grupos
+    /// que resulten iguales.
+    recent: VecDeque<Rc<ComputedStyle>>,
+}
+
+/// Estilos recientes con los que se comparan los grupos de cada estilo nuevo.
+const RECENT_STYLES: usize = 16;
+
+#[derive(Default)]
+struct InlineCache {
+    map: HashMap<Rc<str>, Rc<DeclarationBlock>>,
+    bytes: usize,
+}
+
+impl InlineCache {
+    fn get(&mut self, text: &str, quirks: bool) -> Rc<DeclarationBlock> {
+        if let Some(b) = self.map.get(text) {
+            return b.clone();
+        }
+        let block = Rc::new(DeclarationBlock::parse(text, &ParseOptions { quirks, base: None }));
+        if self.map.len() >= MAX_CACHE_ENTRIES || self.bytes + text.len() > MAX_INLINE_CACHE_BYTES {
+            self.map.clear();
+            self.bytes = 0;
+        }
+        // Los textos enormes no se guardan.
+        if text.len() <= MAX_INLINE_CACHE_BYTES / 64 {
+            self.bytes += text.len();
+            self.map.insert(text.into(), block.clone());
+        }
+        block
+    }
+}
+
+#[derive(Default)]
+struct Dirty {
+    all: bool,
+    /// `true` si hay que recalcular tambien los descendientes.
+    nodes: FastMap<NodeId, bool>,
+    /// Padres cuyos hijos ya se recorrieron por un cambio entre hermanos. Con `true` hubo
+    /// mas de uno, y se marcan todos a la vez al calcular: asi, muchos cambios seguidos bajo
+    /// un mismo padre no cuestan un recorrido cada uno.
+    parents: FastMap<NodeId, bool>,
+}
+
+pub struct StyleEngine {
+    device: Device,
+    sheets: Vec<(SheetId, Rc<StyleSheet>, Origin)>,
+    next_sheet: u32,
+    stylist: Option<Rc<Stylist>>,
+    stylist_quirks: bool,
+    data: FastMap<NodeId, ElementData>,
+    dirty: Dirty,
+    cache: StyleCache,
+    inline: InlineCache,
+    containers: FastMap<NodeId, (f32, f32)>,
+    animated: FastMap<NodeId, Rc<[PropertyValue]>>,
+    base: Rc<ComputedStyle>,
+    stamp: u32,
+    viewport_used: bool,
+    needs_sweep: bool,
+}
+
+thread_local! {
+    static UA_SHEETS: (Rc<StyleSheet>, Rc<StyleSheet>) = (
+        Rc::new(StyleSheet::parse(include_str!("ua.css"), ParseOptions::default())),
+        Rc::new(StyleSheet::parse(
+            include_str!("quirks.css"),
+            ParseOptions { quirks: true, base: None },
+        )),
+    );
+}
+
+/// Hoja de estilos del agente de usuario para HTML y su complemento para el modo quirks.
+pub fn ua_stylesheets() -> (Rc<StyleSheet>, Rc<StyleSheet>) {
+    UA_SHEETS.with(Clone::clone)
+}
+
+fn base_style(device: &Device) -> Rc<ComputedStyle> {
+    let mut s = (*ComputedStyle::initial()).clone();
+    s.set(PropertyValue::font_size(Length(device.default_font_size)));
+    Rc::new(s)
+}
+
+enum Work {
+    Enter(NodeId, bool),
+    Leave(NodeId),
+}
+
+struct Pass<'a> {
+    doc: &'a Document,
+    stylist: &'a Stylist,
+    state: &'a dyn ElementState,
+    cx: MatchContext<'a>,
+    cx_visited: MatchContext<'a>,
+    env: CascadeEnv<'a>,
+    quirks: bool,
+    cache: &'a mut StyleCache,
+    inline: &'a mut InlineCache,
+    containers: &'a FastMap<NodeId, (f32, f32)>,
+    animated: &'a FastMap<NodeId, Rc<[PropertyValue]>>,
+    filter: AncestorFilter,
+    use_filter: bool,
+    scratch: Scratch,
+    candidates: Vec<u32>,
+    matched: Vec<(Option<PseudoElement>, u32)>,
+    root_font: Option<Rc<Font>>,
+    stats: RestyleStats,
+    names: Names,
+}
+
+/// Estilos de los que hereda un elemento.
+#[derive(Clone, Default)]
+struct ParentStyles {
+    style: Option<Rc<ComputedStyle>>,
+    visited: Option<Rc<ComputedStyle>>,
+}
+
+impl Pass<'_> {
+    /// Contenedor de consultas mas cercano con ese nombre: (ancho, alto, eje en linea vertical).
+    fn container(
+        &self,
+        data: &FastMap<NodeId, ElementData>,
+        node: NodeId,
+        name: Option<&str>,
+    ) -> Option<(Option<f32>, Option<f32>, bool)> {
+        for a in self.doc.ancestors(node) {
+            let Some(d) = data.get(&a) else { continue };
+            let l = &d.style.layout;
+            if l.container_type == ContainerType::Normal
+                || name.is_some_and(|n| !l.container_name.0.iter().any(|c| &*c.0 == n))
+            {
+                continue;
+            }
+            let size = self.containers.get(&a);
+            let vertical = d.style.is_vertical();
+            // Con `inline-size` solo se conoce el eje en linea.
+            let both = l.container_type == ContainerType::Size;
+            let w = size.map(|s| s.0).filter(|_| both || !vertical);
+            let h = size.map(|s| s.1).filter(|_| both || vertical);
+            return Some((w, h, vertical));
+        }
+        None
+    }
+
+    fn match_rules(
+        &mut self,
+        data: &FastMap<NodeId, ElementData>,
+        node: NodeId,
+        e: &Element,
+        visited: bool,
+    ) {
+        self.matched.clear();
+        let stylist = self.stylist;
+        stylist.candidates(e, self.names, &mut self.candidates);
+        let cx = if visited { &self.cx_visited } else { &self.cx };
+        for &i in &self.candidates {
+            let rule = &stylist.rules[i as usize];
+            if self.use_filter && !self.filter.may_match(&rule.hashes) {
+                continue;
+            }
+            if rule.container != 0 {
+                let chain = &stylist.containers[rule.container as usize];
+                let ok = chain.iter().all(|c| {
+                    self.container(data, node, c.name.as_deref())
+                        .is_some_and(|(w, h, vertical)| c.matches(w, h, vertical))
+                });
+                if !ok {
+                    continue;
+                }
+            }
+            self.stats.selectors_tested += 1;
+            if cx.matches(rule.selector(), node) {
+                self.matched.push((rule.pseudo, i));
+            }
+        }
+    }
+
+    fn applied(&self, pseudo: Option<PseudoElement>, extra: &[Applied]) -> Vec<Applied> {
+        let mut list: Vec<Applied> = extra.to_vec();
+        for (p, i) in &self.matched {
+            if *p != pseudo {
+                continue;
+            }
+            let rule = &self.stylist.rules[*i as usize];
+            for important in [false, true] {
+                if if important { rule.has_important } else { rule.has_normal } {
+                    list.push(Applied {
+                        block: rule.block.clone(),
+                        important,
+                        origin: rule.origin,
+                        layer: rule.layer,
+                        specificity: rule.specificity,
+                        order: rule.order,
+                        attached: false,
+                    });
+                }
+            }
+        }
+        Applied::sort(&mut list);
+        list
+    }
+
+    fn style_from(
+        &mut self,
+        applied: &[Applied],
+        input: &ElementInput,
+        visited: bool,
+    ) -> Rc<ComputedStyle> {
+        let root_size = input.root_font.map_or(0, |f| f.font_size.0.to_bits());
+        let bits = |v: Option<f32>| v.map_or(u64::MAX, |v| u64::from(v.to_bits()));
+        let extra = u64::from(root_size)
+            ^ (u64::from(input.pseudo) << 32)
+            ^ (u64::from(visited) << 33)
+            ^ bits(input.container.0).rotate_left(34)
+            ^ bits(input.container.1).rotate_left(17);
+        let mut h = FastHasher::default();
+        h.write_usize(input.parent.map_or(0, |p| Rc::as_ptr(p) as usize));
+        h.write_u64(extra);
+        for a in applied {
+            h.write_usize(Rc::as_ptr(&a.block) as usize);
+            h.write_u8(a.important.into());
+        }
+        let key = h.finish();
+        let cacheable = input.animated.is_none();
+        if cacheable
+            && let Some(e) = self.cache.map.get(&key)
+            && e.extra == extra
+            && e.parent.as_ref().map(Rc::as_ptr) == input.parent.map(Rc::as_ptr)
+            && e.blocks.len() == applied.len()
+            && e.blocks
+                .iter()
+                .zip(applied)
+                .all(|(b, a)| Rc::ptr_eq(&b.0, &a.block) && b.1 == a.important)
+        {
+            self.stats.shared += 1;
+            return e.style.clone();
+        }
+        let mut style = cascade(applied, input, &self.env, &mut self.scratch);
+        for recent in &self.cache.recent {
+            style.share_groups(recent);
+        }
+        let style = Rc::new(style);
+        if self.cache.recent.len() >= RECENT_STYLES {
+            self.cache.recent.pop_front();
+        }
+        self.cache.recent.push_back(style.clone());
+        if cacheable {
+            if self.cache.map.len() >= MAX_CACHE_ENTRIES {
+                self.cache.map.clear();
+            }
+            let entry = CacheEntry {
+                parent: input.parent.cloned(),
+                blocks: applied.iter().map(|a| (a.block.clone(), a.important)).collect(),
+                extra,
+                style: style.clone(),
+            };
+            self.cache.map.insert(key, entry);
+        }
+        style
+    }
+
+    /// Calcula el estilo de un elemento y de sus pseudoelementos.
+    fn compute(
+        &mut self,
+        data: &FastMap<NodeId, ElementData>,
+        node: NodeId,
+        e: &Element,
+        parents: &ParentStyles,
+        extra_block: Option<&Rc<DeclarationBlock>>,
+    ) -> ElementData {
+        self.stats.elements += 1;
+        // Declaraciones propias del elemento: atributos de presentacion y `style`.
+        let mut own: Vec<Applied> = Vec::new();
+        let author = |block: Rc<DeclarationBlock>, attached: bool, order: u32| {
+            let has = |i: bool| block.declarations().iter().any(|d| d.important == i);
+            let present = [(false, has(false)), (true, has(true))];
+            present.into_iter().filter(|p| p.1).map(move |(important, _)| Applied {
+                block: block.clone(),
+                important,
+                origin: Origin::Author,
+                // Los atributos de presentacion van por debajo de cualquier capa.
+                layer: if attached { UNLAYERED } else { 0 },
+                specificity: 0,
+                order,
+                attached,
+            })
+        };
+        let names = self.names;
+        // La mayoria de elementos solo lleva atributos que nunca son de presentacion. Las
+        // celdas van aparte: dependen de los de su tabla.
+        let plain =
+            |a: &Attribute| [names.class, names.id, names.style, names.href].contains(&a.name);
+        let cell = e.name == names.td || e.name == names.th;
+        let hints = if !cell && e.attributes.iter().all(plain) {
+            String::new()
+        } else {
+            presentational_hints(self.doc, node, e)
+        };
+        if !hints.is_empty() {
+            own.extend(author(self.inline.get(&hints, self.quirks), false, 0));
+        }
+        if let Some(text) = Names::attr(e, names.style).filter(|t| !t.trim().is_empty()) {
+            own.extend(author(self.inline.get(text, self.quirks), true, 0));
+        }
+        if let Some(b) = extra_block {
+            own.extend(author(b.clone(), true, 1));
+        }
+        let container = if self.containers.is_empty() {
+            (None, None)
+        } else {
+            self.container(data, node, None).map_or((None, None), |c| (c.0, c.1))
+        };
+        let animated = self.animated.get(&node).cloned();
+        let root_font = self.root_font.clone();
+        let is_root = parents.style.is_none();
+
+        self.match_rules(data, node, e, false);
+        self.stats.rules_matched += self.matched.len();
+        let applied = self.applied(None, &own);
+        let input = ElementInput {
+            parent: parents.style.as_ref(),
+            root_font: root_font.as_ref().filter(|_| !is_root),
+            container,
+            animated: animated.as_deref(),
+            pseudo: false,
+        };
+        let style = self.style_from(&applied, &input, false);
+        if is_root {
+            self.root_font = Some(style.font.clone());
+        }
+
+        let mut pseudos = Vec::new();
+        if self.stylist.has_pseudo_rules && self.matched.iter().any(|m| m.0.is_some()) {
+            for pseudo in PseudoElement::ALL {
+                // Solo se calculan los pseudoelementos que el elemento puede tener.
+                let applies = match pseudo {
+                    PseudoElement::Marker => style.layout.display == Display::ListItem,
+                    PseudoElement::Placeholder => e.is_html("input") || e.is_html("textarea"),
+                    PseudoElement::FileSelectorButton => e.is_html("input"),
+                    PseudoElement::Backdrop => {
+                        e.is_html("dialog")
+                            || e.attr("popover").is_some()
+                            || self.state.state(node).contains(StateFlags::FULLSCREEN)
+                    }
+                    _ => true,
+                };
+                if !applies || !self.matched.iter().any(|m| m.0 == Some(pseudo)) {
+                    continue;
+                }
+                let applied = self.applied(Some(pseudo), &[]);
+                let root_font = self.root_font.clone();
+                let input = ElementInput {
+                    parent: Some(&style),
+                    root_font: root_font.as_ref(),
+                    container,
+                    animated: None,
+                    pseudo: true,
+                };
+                let ps = self.style_from(&applied, &input, false);
+                // Sin contenido, `::before` y `::after` no generan caja.
+                let generated = matches!(pseudo, PseudoElement::Before | PseudoElement::After);
+                if !generated || matches!(ps.misc.content, Content::Items(_)) {
+                    pseudos.push((pseudo, ps));
+                }
+            }
+        }
+
+        // Segundo calculo, solo para pintar, dentro de enlaces visitados.
+        let is_visited_link =
+            self.state.state(node).contains(StateFlags::VISITED) && names.is_link(e);
+        let visited = if is_visited_link || parents.visited.is_some() {
+            self.match_rules(data, node, e, true);
+            let applied = self.applied(None, &own);
+            let input = ElementInput {
+                parent: parents.visited.as_ref().or(parents.style.as_ref()),
+                root_font: root_font.as_ref().filter(|_| !is_root),
+                container,
+                animated: animated.as_deref(),
+                pseudo: false,
+            };
+            Some(self.style_from(&applied, &input, true))
+        } else {
+            None
+        };
+        ElementData { style, visited, pseudos, stamp: 0, forced: false }
+    }
+}
+
+impl StyleEngine {
+    /// Motor con la hoja del agente de usuario ya incluida.
+    pub fn new(device: Device) -> Self {
+        Self {
+            base: base_style(&device),
+            device,
+            sheets: Vec::new(),
+            next_sheet: 0,
+            stylist: None,
+            stylist_quirks: false,
+            data: FastMap::default(),
+            dirty: Dirty { all: true, ..Dirty::default() },
+            cache: StyleCache::default(),
+            inline: InlineCache::default(),
+            containers: FastMap::default(),
+            animated: FastMap::default(),
+            stamp: 0,
+            viewport_used: false,
+            needs_sweep: false,
+        }
+    }
+
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    /// Cambia viewport o preferencias. Solo fuerza a recalcular si alguna consulta de medios
+    /// cambia de resultado o hay valores que dependen de lo que cambio.
+    pub fn set_device(&mut self, device: Device) {
+        let old = std::mem::replace(&mut self.device, device);
+        let d = &self.device;
+        let only_size = old.media == d.media
+            && old.dppx == d.dppx
+            && old.prefers_dark == d.prefers_dark
+            && old.forced_colors == d.forced_colors
+            && old.default_font_size == d.default_font_size
+            && old.default_monospace_size == d.default_monospace_size
+            && match (&old.font_metrics, &d.font_metrics) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                _ => false,
+            };
+        let old_media = self.stylist.take().map(|s| s.media_results.clone());
+        self.base = base_style(&self.device);
+        if only_size && !self.viewport_used && old_media.is_some() {
+            let quirks = self.stylist_quirks;
+            let new = self.build_stylist(quirks);
+            let same = old_media.as_ref() == Some(&new.media_results);
+            self.stylist = Some(Rc::new(new));
+            if same {
+                return;
+            }
+        }
+        self.invalidate_all();
+    }
+
+    /// Anade una hoja al final de las de su origen (el orden de insercion es el del documento).
+    pub fn add_sheet(&mut self, sheet: Rc<StyleSheet>, origin: Origin) -> SheetId {
+        let id = SheetId(self.next_sheet);
+        self.next_sheet += 1;
+        self.sheets.push((id, sheet, origin));
+        self.sheets_changed();
+        id
+    }
+
+    /// Inserta una hoja antes de otra ya registrada.
+    pub fn insert_sheet_before(
+        &mut self,
+        sheet: Rc<StyleSheet>,
+        origin: Origin,
+        before: SheetId,
+    ) -> SheetId {
+        let id = SheetId(self.next_sheet);
+        self.next_sheet += 1;
+        let at = self.sheets.iter().position(|s| s.0 == before).unwrap_or(self.sheets.len());
+        self.sheets.insert(at, (id, sheet, origin));
+        self.sheets_changed();
+        id
+    }
+
+    pub fn remove_sheet(&mut self, id: SheetId) -> Option<Rc<StyleSheet>> {
+        let at = self.sheets.iter().position(|s| s.0 == id)?;
+        self.sheets_changed();
+        Some(self.sheets.remove(at).1)
+    }
+
+    pub fn sheet(&self, id: SheetId) -> Option<&Rc<StyleSheet>> {
+        self.sheets.iter().find(|s| s.0 == id).map(|s| &s.1)
+    }
+
+    /// Acceso para modificar una hoja (CSSOM). Invalida todos los estilos.
+    pub fn sheet_mut(&mut self, id: SheetId) -> Option<&mut StyleSheet> {
+        self.sheets_changed();
+        self.sheets.iter_mut().find(|s| s.0 == id).map(|s| Rc::make_mut(&mut s.1))
+    }
+
+    fn sheets_changed(&mut self) {
+        self.stylist = None;
+        self.invalidate_all();
+    }
+
+    fn build_stylist(&self, quirks: bool) -> Stylist {
+        let (ua, ua_quirks) = ua_stylesheets();
+        let mut all = vec![(ua, Origin::UserAgent)];
+        if quirks {
+            all.push((ua_quirks, Origin::UserAgent));
+        }
+        all.extend(self.sheets.iter().map(|s| (s.1.clone(), s.2)));
+        Stylist::build(&all, &self.device)
+    }
+
+    fn ensure_stylist(&mut self, doc: &Document) -> Rc<Stylist> {
+        let quirks = doc.quirks_mode == QuirksMode::Quirks;
+        if self.stylist.is_none() || self.stylist_quirks != quirks {
+            self.stylist = Some(Rc::new(self.build_stylist(quirks)));
+            self.stylist_quirks = quirks;
+            self.dirty.all = true;
+        }
+        self.stylist.clone().unwrap_or_default()
+    }
+
+    // --- Invalidacion ---
+
+    pub fn invalidate_all(&mut self) {
+        self.dirty.all = true;
+        self.dirty.nodes.clear();
+        self.dirty.parents.clear();
+    }
+
+    pub fn invalidate_subtree(&mut self, node: NodeId) {
+        self.mark(node, true);
+    }
+
+    fn mark(&mut self, node: NodeId, subtree: bool) {
+        if !self.dirty.all {
+            *self.dirty.nodes.entry(node).or_insert(false) |= subtree;
+        }
+    }
+
+    /// `true` si toca recorrer ahora los hermanos bajo `parent`; si no, queda apuntado.
+    fn should_walk_siblings(&mut self, parent: NodeId) -> bool {
+        if self.dirty.all {
+            return false;
+        }
+        match self.dirty.parents.entry(parent) {
+            Entry::Vacant(e) => {
+                e.insert(false);
+                true
+            }
+            Entry::Occupied(mut e) => {
+                e.insert(true);
+                false
+            }
+        }
+    }
+
+    fn apply_flags(&mut self, doc: &Document, node: NodeId, flags: u8) {
+        if flags & DEP_HAS != 0 {
+            return self.invalidate_all();
+        }
+        if flags & DEP_ALL_SIBLINGS != 0
+            && !self.dirty.all
+            && let Some(parent) = doc.get(node).and_then(|n| n.parent())
+        {
+            self.dirty.parents.insert(parent, true);
+        }
+        if flags & DEP_SIBLINGS != 0
+            && let Some(parent) = doc.get(node).and_then(|n| n.parent())
+            && self.should_walk_siblings(parent)
+        {
+            let mut next = doc.get(node).and_then(|n| n.next_sibling());
+            while let Some(s) = next {
+                if doc.element(s).is_some() {
+                    self.mark(s, true);
+                }
+                next = doc.get(s).and_then(|n| n.next_sibling());
+            }
+        }
+        if flags & (DEP_SELF | DEP_SUBTREE) != 0 {
+            self.mark(node, flags & DEP_SUBTREE != 0);
+        }
+    }
+
+    /// Avisa de que cambio un atributo (ya aplicado en el DOM). `old` es su valor anterior.
+    pub fn attribute_changed(
+        &mut self,
+        doc: &Document,
+        node: NodeId,
+        name: &str,
+        old: Option<&str>,
+    ) {
+        let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
+        let deps = &stylist.deps;
+        let new = doc.attr(node, name);
+        // El propio elemento siempre: el atributo puede ser de presentacion o `style`.
+        let mut flags = DEP_SELF | deps.attr(&name.to_ascii_lowercase());
+        match name {
+            "class" => {
+                let (old, new) = (old.unwrap_or(""), new.unwrap_or(""));
+                let has = |set: &str, c: &str| set.split_ascii_whitespace().any(|x| x == c);
+                let changed = old
+                    .split_ascii_whitespace()
+                    .filter(|c| !has(new, c))
+                    .chain(new.split_ascii_whitespace().filter(|c| !has(old, c)));
+                for c in changed.take(MAX_SELECTOR_PARTS) {
+                    flags |= deps.class(c);
+                }
+            }
+            "id" => flags |= deps.id(old.unwrap_or("")) | deps.id(new.unwrap_or("")),
+            // Atributos que heredan los descendientes o que estos consultan.
+            "cellpadding" | "dir" | "lang" => flags |= DEP_SUBTREE,
+            _ => {}
+        }
+        self.apply_flags(doc, node, flags);
+    }
+
+    /// Avisa de que cambiaron los indicadores de estado de un elemento.
+    pub fn state_changed(&mut self, doc: &Document, node: NodeId, changed: StateFlags) {
+        let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
+        let flags = stylist.deps.state(changed);
+        self.apply_flags(doc, node, flags);
+    }
+
+    /// Marca los hermanos a los que puede afectar que cambie lo que hay entre `prev` y
+    /// `next` (un nodo insertado o retirado), y al padre si depende de su contenido.
+    fn structure_changed(
+        &mut self,
+        doc: &Document,
+        parent: Option<NodeId>,
+        prev: Option<NodeId>,
+        next: Option<NodeId>,
+    ) {
+        let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
+        let deps = &stylist.deps;
+        if deps.has {
+            return self.invalidate_all();
+        }
+        if deps.empty
+            && let Some(p) = parent.filter(|p| doc.element(*p).is_some())
+        {
+            self.mark(p, false);
+        }
+        if !(deps.forward || deps.backward) || !parent.is_some_and(|p| self.should_walk_siblings(p))
+        {
+            return;
+        }
+        let subtree = deps.sibling_subtree;
+        let mut walk = |start: Option<NodeId>, forward: bool| {
+            let mut cur = start;
+            while let Some(n) = cur {
+                if doc.element(n).is_some() {
+                    self.mark(n, subtree);
+                }
+                cur = doc
+                    .get(n)
+                    .and_then(|x| if forward { x.next_sibling() } else { x.prev_sibling() });
+            }
+        };
+        if deps.forward {
+            walk(next, true);
+        }
+        if deps.backward {
+            walk(prev, false);
+        }
+    }
+
+    /// Avisa de que un nodo (con su subarbol) se inserto en el arbol.
+    pub fn node_inserted(&mut self, doc: &Document, node: NodeId) {
+        let Some(n) = doc.get(node) else { return };
+        if n.as_element().is_some() {
+            self.mark(node, true);
+        }
+        self.structure_changed(doc, n.parent(), n.prev_sibling(), n.next_sibling());
+    }
+
+    /// Avisa de que un nodo se separo de `parent`, donde estaba entre `prev` y `next` (sus
+    /// antiguos hermanos, si los tenia). Puede llamarse antes o despues de liberarlo.
+    pub fn node_removed(
+        &mut self,
+        doc: &Document,
+        parent: NodeId,
+        node: NodeId,
+        prev: Option<NodeId>,
+        next: Option<NodeId>,
+    ) {
+        if doc.get(node).is_some() {
+            self.data.remove(&node);
+            for d in doc.descendants(node) {
+                self.data.remove(&d);
+            }
+        } else {
+            self.needs_sweep = true;
+        }
+        self.structure_changed(doc, Some(parent), prev, next);
+    }
+
+    /// Avisa de que cambio el texto contenido directamente en `parent` (afecta a `:empty`).
+    pub fn text_changed(&mut self, doc: &Document, parent: NodeId) {
+        let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
+        if stylist.deps.has {
+            return self.invalidate_all();
+        }
+        if stylist.deps.empty && doc.element(parent).is_some() {
+            self.mark(parent, false);
+        }
+    }
+
+    /// Tamano de la caja de contenido de un contenedor de consultas, que conoce el layout.
+    /// `None` cuando deja de conocerse.
+    pub fn set_container_size(&mut self, node: NodeId, size: Option<(f32, f32)>) {
+        let changed = match size {
+            Some(s) => self.containers.insert(node, s) != Some(s),
+            None => self.containers.remove(&node).is_some(),
+        };
+        if changed {
+            self.mark(node, true);
+        }
+    }
+
+    /// Valores impuestos por animaciones o transiciones en curso sobre un elemento.
+    pub fn set_animated(&mut self, node: NodeId, values: Option<Rc<[PropertyValue]>>) {
+        match values {
+            Some(v) => self.animated.insert(node, v),
+            None => self.animated.remove(&node),
+        };
+        self.mark(node, false);
+    }
+
+    // --- Calculo ---
+
+    /// Nodos pendientes por los que empezar, de menor a mayor profundidad. Si recorrer sus
+    /// ancestros saldria demasiado caro, se pasa al recalculo completo.
+    fn dirty_roots(&mut self, doc: &Document) -> Vec<(usize, NodeId, bool)> {
+        let mut roots = Vec::new();
+        let mut steps = 0;
+        for (n, subtree) in &self.dirty.nodes {
+            let depth = doc.ancestors(*n).count();
+            steps += depth;
+            if steps > MAX_INCREMENTAL_STEPS {
+                self.invalidate_all();
+                return Vec::new();
+            }
+            roots.push((depth, *n, *subtree));
+        }
+        roots.sort_unstable_by_key(|r| (r.0, r.1));
+        roots
+    }
+
+    /// Recalcula los estilos pendientes. Con el motor recien creado, los de todo el documento.
+    pub fn restyle(&mut self, doc: &Document, state: &dyn ElementState) -> RestyleStats {
+        let stylist = self.ensure_stylist(doc);
+        for (parent, repeated) in std::mem::take(&mut self.dirty.parents) {
+            if repeated {
+                for c in doc.children(parent).filter(|c| doc.element(*c).is_some()) {
+                    self.mark(c, true);
+                }
+            }
+        }
+        if !self.dirty.all && self.dirty.nodes.is_empty() {
+            return RestyleStats::default();
+        }
+        let mut roots = self.dirty_roots(doc);
+        if self.needs_sweep || self.dirty.all {
+            self.containers.retain(|n, _| doc.get(*n).is_some());
+            self.animated.retain(|n, _| doc.get(*n).is_some());
+            self.data.retain(|n, _| doc.get(*n).is_some());
+            self.needs_sweep = false;
+        }
+        self.stamp = self.stamp.wrapping_add(1);
+        let stamp = self.stamp;
+        let dirty = std::mem::take(&mut self.dirty);
+        if dirty.all {
+            self.cache.map.clear();
+            self.cache.recent.clear();
+            self.viewport_used = false;
+        }
+        let initial = ComputedStyle::initial();
+        let var_budget = Cell::new(MAX_PASS_VAR_BYTES);
+        let viewport_used = Cell::new(false);
+        let quirks = doc.quirks_mode == QuirksMode::Quirks;
+        let mut cx_visited = MatchContext::new(doc, state);
+        cx_visited.visited = VisitedMode::Revealed;
+        let root = doc.document_element();
+        let mut pass = Pass {
+            doc,
+            stylist: &stylist,
+            state,
+            cx: MatchContext::new(doc, state),
+            cx_visited,
+            env: CascadeEnv {
+                device: &self.device,
+                initial: &initial,
+                base: &self.base,
+                var_budget: &var_budget,
+                viewport_used: &viewport_used,
+            },
+            quirks,
+            cache: &mut self.cache,
+            inline: &mut self.inline,
+            containers: &self.containers,
+            animated: &self.animated,
+            filter: AncestorFilter::default(),
+            use_filter: true,
+            scratch: Scratch::default(),
+            candidates: Vec::new(),
+            matched: Vec::new(),
+            root_font: root.and_then(|r| self.data.get(&r)).map(|d| d.style.font.clone()),
+            stats: RestyleStats::default(),
+            names: Names::get(),
+        };
+        let data = &mut self.data;
+
+        // En la pasada completa los estilos anteriores siguen ahi para reutilizar los que no
+        // cambien; al final se retiran los de elementos que ya no se visitaron.
+        if dirty.all {
+            roots = root.map(|r| (0, r, true)).into_iter().collect();
+        }
+
+        let mut stack: Vec<Work> = Vec::new();
+        for (_, start, subtree) in roots {
+            // Ya recalculado en esta pasada al propagar un cambio de su padre.
+            if data.get(&start).is_some_and(|d| d.stamp == stamp && (d.forced || !subtree)) {
+                continue;
+            }
+            let Some(parent) = doc.get(start).and_then(|n| n.parent()) else { continue };
+            if !doc.is_connected(start) {
+                continue;
+            }
+            // Dentro de un subarbol sin caja no se calcula nada.
+            let parent_is_element = doc.element(parent).is_some();
+            let parent_shown =
+                data.get(&parent).is_some_and(|d| d.style.layout.display != Display::None);
+            if parent_is_element && !parent_shown {
+                continue;
+            }
+            pass.filter.clear();
+            for a in doc.ancestors(start) {
+                if let Some(e) = doc.element(a) {
+                    pass.filter.push(e);
+                }
+            }
+            stack.push(Work::Enter(start, subtree));
+            while let Some(work) = stack.pop() {
+                let (node, force) = match work {
+                    Work::Enter(n, f) => (n, f),
+                    Work::Leave(n) => {
+                        if let Some(e) = doc.element(n) {
+                            pass.filter.pop(e);
+                        }
+                        continue;
+                    }
+                };
+                let Some(e) = doc.element(node) else { continue };
+                let parents =
+                    match doc.get(node).and_then(|n| n.parent()).and_then(|p| data.get(&p)) {
+                        Some(p) => ParentStyles {
+                            style: Some(p.style.clone()),
+                            visited: p.visited.clone(),
+                        },
+                        None => ParentStyles::default(),
+                    };
+                let mut new = pass.compute(data, node, e, &parents, None);
+                new.stamp = stamp;
+                let old = data.get(&node);
+                // Si nada cambio se conserva el `Rc` anterior: quien compare punteros no ve cambio.
+                if let Some(old) = old {
+                    if *old.style == *new.style {
+                        new.style = old.style.clone();
+                    }
+                    if let (Some(a), Some(b)) = (&old.visited, &new.visited)
+                        && **a == **b
+                    {
+                        new.visited = Some(a.clone());
+                    }
+                }
+                let same =
+                    |a: &Option<Rc<ComputedStyle>>, b: &Option<Rc<ComputedStyle>>| match (a, b) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                        _ => false,
+                    };
+                let changed = old.is_none_or(|o| {
+                    !Rc::ptr_eq(&o.style, &new.style) || !same(&o.visited, &new.visited)
+                });
+                // Las unidades `rem` de todo el documento dependen de la fuente de la raiz.
+                let force = force
+                    || (root == Some(node) && old.is_some_and(|o| o.style.font != new.style.font));
+                new.forced = force;
+                let was_shown = old.is_some_and(|o| o.style.layout.display != Display::None);
+                let shown = new.style.layout.display != Display::None;
+                data.insert(node, new);
+                if !shown {
+                    if was_shown {
+                        for d in doc.descendants(node) {
+                            data.remove(&d);
+                        }
+                    }
+                    continue;
+                }
+                if force || changed {
+                    pass.filter.push(e);
+                    stack.push(Work::Leave(node));
+                    let first = stack.len();
+                    // Un hijo sin estilo previo (por ejemplo, recien mostrado) arrastra su subarbol.
+                    stack.extend(
+                        doc.children(node)
+                            .filter(|c| doc.element(*c).is_some())
+                            .map(|c| Work::Enter(c, force || !was_shown)),
+                    );
+                    stack[first..].reverse();
+                }
+            }
+        }
+        let stats = pass.stats;
+        self.viewport_used |= viewport_used.get();
+        if dirty.all {
+            // Lo que no se visito en la pasada completa ya no esta en el arbol o no tiene caja.
+            self.data.retain(|_, d| d.stamp == stamp);
+        }
+        stats
+    }
+
+    /// Estilo computado de un elemento con caja. `None` para nodos que no son elementos, para
+    /// los que estan dentro de un subarbol `display: none` o si falta llamar a `restyle`.
+    pub fn style(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
+        self.data.get(&node).map(|d| d.style.clone())
+    }
+
+    /// Estilo de un pseudoelemento. `::before` y `::after` solo existen si generan contenido;
+    /// `::marker` siempre que el elemento sea un elemento de lista.
+    pub fn pseudo_style(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>> {
+        let d = self.data.get(&node)?;
+        if let Some(p) = d.pseudos.iter().find(|p| p.0 == pseudo) {
+            return Some(p.1.clone());
+        }
+        let implied = match pseudo {
+            PseudoElement::Marker => d.style.layout.display == Display::ListItem,
+            PseudoElement::Before | PseudoElement::After | PseudoElement::Unknown => false,
+            _ => true,
+        };
+        implied.then(|| Rc::new(ComputedStyle::inheriting(&d.style, &ComputedStyle::initial())))
+    }
+
+    /// Colores con los que pintar un elemento afectado por `:visited`. `None` si no lo esta.
+    /// El alfa es siempre el del estilo normal, para que no revele nada.
+    pub fn visited_colors(&self, node: NodeId) -> Option<VisitedColors> {
+        let d = self.data.get(&node)?;
+        let (v, n) = (d.visited.as_ref()?, &d.style);
+        let pick = |get: fn(&ComputedStyle) -> &crate::color::Color| {
+            let visited = v.resolve_color(get(v));
+            AbsColor { alpha: n.resolve_color(get(n)).alpha, ..visited }
+        };
+        let caret = |s: &ComputedStyle| match &s.inherited.caret_color {
+            AutoColor::Auto => None,
+            AutoColor::Color(c) => Some(s.resolve_color(c)),
+        };
+        Some(VisitedColors {
+            color: pick(|s| &s.text.color),
+            background_color: pick(|s| &s.background.background_color),
+            border_colors: [
+                pick(|s| &s.surround.border_top_color),
+                pick(|s| &s.surround.border_right_color),
+                pick(|s| &s.surround.border_bottom_color),
+                pick(|s| &s.surround.border_left_color),
+            ],
+            outline_color: pick(|s| &s.surround.outline_color),
+            text_decoration_color: pick(|s| &s.misc.text_decoration_color),
+            column_rule_color: pick(|s| &s.misc.column_rule_color),
+            caret_color: caret(v)
+                .map(|c| AbsColor { alpha: caret(n).map_or(c.alpha, |n| n.alpha), ..c }),
+        })
+    }
+
+    /// Estilo computado de cualquier elemento conectado, aunque no tenga caja. Para
+    /// `getComputedStyle`; no guarda el resultado. Siempre trata los enlaces como no visitados.
+    pub fn computed_style(
+        &mut self,
+        doc: &Document,
+        state: &dyn ElementState,
+        node: NodeId,
+        extra: Option<&Rc<DeclarationBlock>>,
+    ) -> Option<Rc<ComputedStyle>> {
+        doc.element(node)?;
+        if extra.is_none()
+            && let Some(d) = self.data.get(&node)
+        {
+            return Some(d.style.clone());
+        }
+        if !doc.is_connected(node) {
+            return None;
+        }
+        let stylist = self.ensure_stylist(doc);
+        // Ancestros sin estilo, del mas lejano al propio nodo.
+        let mut chain = vec![node];
+        for a in doc.ancestors(node) {
+            if doc.element(a).is_none() || self.data.contains_key(&a) {
+                break;
+            }
+            chain.push(a);
+        }
+        let initial = ComputedStyle::initial();
+        let var_budget = Cell::new(MAX_PASS_VAR_BYTES);
+        let viewport_used = Cell::new(false);
+        let quirks = doc.quirks_mode == QuirksMode::Quirks;
+        let root = doc.document_element();
+        let mut pass = Pass {
+            doc,
+            stylist: &stylist,
+            state,
+            cx: MatchContext::new(doc, state),
+            cx_visited: MatchContext::new(doc, state),
+            env: CascadeEnv {
+                device: &self.device,
+                initial: &initial,
+                base: &self.base,
+                var_budget: &var_budget,
+                viewport_used: &viewport_used,
+            },
+            quirks,
+            cache: &mut self.cache,
+            inline: &mut self.inline,
+            containers: &self.containers,
+            animated: &self.animated,
+            filter: AncestorFilter::default(),
+            use_filter: false,
+            scratch: Scratch::default(),
+            candidates: Vec::new(),
+            matched: Vec::new(),
+            root_font: root.and_then(|r| self.data.get(&r)).map(|d| d.style.font.clone()),
+            stats: RestyleStats::default(),
+            names: Names::get(),
+        };
+        let top = *chain.last()?;
+        let mut parents = ParentStyles {
+            style: doc
+                .get(top)
+                .and_then(|n| n.parent())
+                .and_then(|p| self.data.get(&p))
+                .map(|d| d.style.clone()),
+            visited: None,
+        };
+        let mut result = None;
+        for n in chain.into_iter().rev() {
+            let e = doc.element(n)?;
+            let block = extra.filter(|_| n == node);
+            let d = pass.compute(&self.data, n, e, &parents, block);
+            parents.style = Some(d.style.clone());
+            result = Some(d.style);
+        }
+        result
+    }
+
+    // --- Recursos ---
+
+    pub fn keyframes(&self, name: &str) -> Option<Rc<KeyframesRule>> {
+        self.stylist.as_ref()?.keyframes.get(name).cloned()
+    }
+
+    /// Reglas `@font-face` activas, en orden de aparicion. Disponible tras `restyle`.
+    pub fn font_faces(&self) -> Vec<Rc<FontFaceRule>> {
+        self.stylist.as_ref().map(|s| s.font_faces.clone()).unwrap_or_default()
+    }
+
+    /// URL de las imagenes que usan los estilos calculados, sin repetir.
+    pub fn referenced_images(&self) -> Vec<UrlRef> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let mut styles: HashSet<*const ComputedStyle> = HashSet::new();
+        for d in self.data.values() {
+            for s in std::iter::once(&d.style).chain(d.pseudos.iter().map(|p| &p.1)) {
+                if styles.insert(Rc::as_ptr(s)) {
+                    s.image_urls(&mut |u| {
+                        if seen.insert(u.clone()) {
+                            out.push(u.clone());
+                        }
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Numero de elementos con estilo y bytes aproximados que ocupan sus estilos, contando
+    /// una sola vez cada estilo y cada grupo compartido.
+    pub fn memory_usage(&self) -> (usize, usize) {
+        let mut styles: HashSet<*const ComputedStyle> = HashSet::new();
+        let mut groups: HashSet<usize> = HashSet::new();
+        let mut bytes = self.data.len() * std::mem::size_of::<(NodeId, ElementData)>();
+        let mut add = |s: &Rc<ComputedStyle>| {
+            if styles.insert(Rc::as_ptr(s)) {
+                bytes += std::mem::size_of::<ComputedStyle>() + 16;
+                s.for_each_group(&mut |ptr, size| {
+                    if groups.insert(ptr) {
+                        bytes += size + 16;
+                    }
+                });
+            }
+        };
+        for d in self.data.values() {
+            add(&d.style);
+            d.visited.iter().for_each(&mut add);
+            d.pseudos.iter().for_each(|p| add(&p.1));
+        }
+        (self.data.len(), bytes)
+    }
+}
+
+impl ComputedStyle {
+    /// Llama a `f` con cada imagen referenciada por URL.
+    pub fn image_urls(&self, f: &mut dyn FnMut(&UrlRef)) {
+        let mut image = |i: &Image| {
+            if let Image::Url(u) = i {
+                f(u);
+            }
+        };
+        self.background.background_image.iter().for_each(&mut image);
+        image(&self.inherited.list_style_image);
+        image(&self.surround.border_image_source);
+        if let Content::Items(items) = &self.misc.content {
+            for item in items.iter() {
+                if let ContentItem::Image(i) = item {
+                    image(i);
+                }
+            }
+        }
+        for (u, _) in self.inherited.cursor.images.iter() {
+            f(u);
+        }
+    }
+
+    /// Valor computado serializado de una propiedad, shorthand o propiedad personalizada.
+    /// Cadena vacia si el nombre no se reconoce.
+    pub fn property_value(&self, name: &str) -> String {
+        self.serialize(name, &|v| v)
+    }
+
+    /// Como [`Self::property_value`], con `currentcolor` sustituido en las propiedades de
+    /// color, que es lo que devuelve `getComputedStyle`. Los tamanos y margenes usados los
+    /// conoce el layout, no este crate.
+    pub fn resolved_value(&self, name: &str) -> String {
+        use PropertyValue as V;
+        self.serialize(name, &|v| {
+            let c = |c: &Color| Color::Abs(self.resolve_color(c));
+            match &v {
+                V::background_color(x) => V::background_color(c(x)),
+                V::border_top_color(x) => V::border_top_color(c(x)),
+                V::border_right_color(x) => V::border_right_color(c(x)),
+                V::border_bottom_color(x) => V::border_bottom_color(c(x)),
+                V::border_left_color(x) => V::border_left_color(c(x)),
+                V::outline_color(x) => V::outline_color(c(x)),
+                V::column_rule_color(x) => V::column_rule_color(c(x)),
+                V::text_decoration_color(x) => V::text_decoration_color(c(x)),
+                V::webkit_text_fill_color(x) => V::webkit_text_fill_color(c(x)),
+                _ => v,
+            }
+        })
+    }
+
+    fn serialize(&self, name: &str, map: &dyn Fn(PropertyValue) -> PropertyValue) -> String {
+        let base = |l: LonghandId| Some(map(self.get(l)).retarget(l.logical().map_or(l, |x| x.0)));
+        match PropertyId::parse(name) {
+            Some(PropertyId::Longhand(l)) => map(self.get(l)).to_css(),
+            Some(PropertyId::Shorthand(s)) => shorthand::serialize(s, &base).unwrap_or_default(),
+            Some(PropertyId::Custom(n)) => {
+                self.custom.get(&n).map(|v| v.to_string()).unwrap_or_default()
+            }
+            None => String::new(),
+        }
+    }
+}
+
+/// Valor intermedio de una animacion. Las propiedades que no se pueden interpolar saltan de
+/// un valor a otro a mitad de camino.
+pub fn interpolate(from: &PropertyValue, to: &PropertyValue, t: f32) -> PropertyValue {
+    if let (PropertyValue::visibility(a), PropertyValue::visibility(b)) = (from, to) {
+        // `visible` domina mientras dure la transicion.
+        let v = match (a, b) {
+            (Visibility::Visible, _) if t < 1.0 => *a,
+            (_, Visibility::Visible) if t > 0.0 => *b,
+            _ => {
+                if t < 0.5 {
+                    *a
+                } else {
+                    *b
+                }
+            }
+        };
+        return PropertyValue::visibility(v);
+    }
+    from.lerp(to, t).unwrap_or_else(|| if t < 0.5 { from.clone() } else { to.clone() })
+}

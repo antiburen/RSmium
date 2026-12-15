@@ -1,0 +1,276 @@
+//! Atributos de presentacion de HTML (`width`, `bgcolor`, `align`...) traducidos a CSS.
+//!
+//! Se generan como texto y pasan por el mismo analizador y la misma cache que los atributos
+//! `style`. En la cascada cuentan como reglas de autor de especificidad cero.
+
+use crate::color::named_color;
+use rsm_dom::{Document, Element, Namespace, NodeId};
+use std::fmt::Write;
+
+/// Dimension de HTML: entero o decimal no negativo, con `%` opcional.
+fn dimension(v: &str, allow_zero: bool) -> Option<String> {
+    let v = v.trim_start();
+    let digits = v.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+    let n: f32 = v[..digits].parse().ok()?;
+    if !n.is_finite() || (n == 0.0 && !allow_zero) {
+        return None;
+    }
+    let unit = if v[digits..].starts_with('%') { "%" } else { "px" };
+    Some(format!("{n}{unit}"))
+}
+
+fn integer(v: &str) -> Option<i32> {
+    let v = v.trim();
+    let end = v
+        .bytes()
+        .enumerate()
+        .take_while(|(i, b)| b.is_ascii_digit() || (*i == 0 && matches!(b, b'+' | b'-')))
+        .count();
+    v[..end].parse().ok()
+}
+
+/// "Rules for parsing a legacy colour value" de HTML.
+fn legacy_color(v: &str) -> Option<String> {
+    let v = v.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("transparent") {
+        return None;
+    }
+    if named_color(&v.to_ascii_lowercase()).is_some() {
+        return Some(v.to_ascii_lowercase());
+    }
+    let hex = |c: char| c.is_ascii_hexdigit();
+    if let Some(h) = v.strip_prefix('#')
+        && h.len() == 3
+        && h.chars().all(hex)
+    {
+        return Some(v.into());
+    }
+    // Lo que no es hexadecimal cuenta como 0; se rellena y se parte en tres componentes.
+    let mut s: String = v
+        .chars()
+        .take(128)
+        .map(|c| if c as u32 > 0xffff { "00".into() } else { c.to_string() })
+        .collect();
+    if let Some(r) = s.strip_prefix('#') {
+        s = r.into();
+    }
+    let mut s: String = s.chars().map(|c| if hex(c) { c } else { '0' }).collect();
+    while s.is_empty() || !s.len().is_multiple_of(3) {
+        s.push('0');
+    }
+    let len = s.len() / 3;
+    let mut parts: Vec<&str> = (0..3).map(|i| &s[i * len..(i + 1) * len]).collect();
+    if len > 8 {
+        parts = parts.iter().map(|p| &p[len - 8..]).collect();
+    }
+    let mut len = parts[0].len();
+    while len > 2 && parts.iter().all(|p| p.starts_with('0')) {
+        parts = parts.iter().map(|p| &p[1..]).collect();
+        len -= 1;
+    }
+    let two: Vec<&str> = parts.iter().map(|p| &p[..len.min(2)]).collect();
+    Some(format!("#{:0>2}{:0>2}{:0>2}", two[0], two[1], two[2]))
+}
+
+/// URL como token `url("...")` con los escapes necesarios.
+fn url(v: &str) -> String {
+    let mut s = String::from("url(");
+    crate::util::write_string(v.trim(), &mut s);
+    s.push(')');
+    s
+}
+
+/// Declaraciones equivalentes a los atributos de presentacion del elemento, o cadena vacia.
+pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) -> String {
+    let mut css = String::new();
+    if e.namespace != Namespace::Html {
+        return css;
+    }
+    let name = e.name.as_str();
+    let name = &*name;
+    let attr = |n: &str| e.attr(n);
+    let mut put = |prop: &str, value: Option<String>| {
+        if let Some(v) = value {
+            let _ = write!(css, "{prop}:{v};");
+        }
+    };
+    let dim = |n: &str| attr(n).and_then(|v| dimension(v, true));
+    let nonzero = |n: &str| attr(n).and_then(|v| dimension(v, false));
+    let color = |n: &str| attr(n).and_then(legacy_color);
+    let px = |n: &str| attr(n).and_then(integer).filter(|v| *v >= 0).map(|v| format!("{v}px"));
+    let lower = |n: &str| attr(n).map(|v| v.trim().to_ascii_lowercase());
+    let cell = matches!(name, "td" | "th");
+    let row_group = matches!(name, "tr" | "thead" | "tbody" | "tfoot");
+    match name {
+        "body" => {
+            put("background-color", color("bgcolor"));
+            put("color", color("text"));
+            put("background-image", attr("background").filter(|v| !v.trim().is_empty()).map(url));
+            for (side, names) in [
+                ("top", ["marginheight", "topmargin"]),
+                ("bottom", ["marginheight", "bottommargin"]),
+                ("left", ["marginwidth", "leftmargin"]),
+                ("right", ["marginwidth", "rightmargin"]),
+            ] {
+                put(&format!("margin-{side}"), names.iter().find_map(|n| px(n)));
+            }
+        }
+        "table" => {
+            put("width", nonzero("width"));
+            put("height", dim("height"));
+            put("background-color", color("bgcolor"));
+            put("border-color", color("bordercolor"));
+            put("background-image", attr("background").filter(|v| !v.trim().is_empty()).map(url));
+            put("border-spacing", px("cellspacing"));
+            if let Some(b) = attr("border") {
+                // Un valor no numerico equivale a 1.
+                let w = integer(b).filter(|v| *v >= 0).unwrap_or(1);
+                put("border-width", Some(format!("{w}px")));
+                put("border-style", Some("outset".into()));
+            }
+            match lower("align").as_deref() {
+                Some("center") => put("margin-inline", Some("auto".into())),
+                Some(a @ ("left" | "right")) => put("float", Some(a.into())),
+                _ => {}
+            }
+        }
+        _ if cell || row_group || matches!(name, "col" | "colgroup" | "caption") => {
+            if cell || matches!(name, "col" | "colgroup") {
+                put("width", nonzero("width"));
+            }
+            if cell || name == "tr" {
+                put("height", nonzero("height"));
+                put(
+                    "background-image",
+                    attr("background").filter(|v| !v.trim().is_empty()).map(url),
+                );
+            }
+            put("background-color", color("bgcolor"));
+            if cell && attr("nowrap").is_some() {
+                put("white-space", Some("nowrap".into()));
+            }
+            match lower("align").as_deref() {
+                Some(a @ ("left" | "right" | "justify")) => put("text-align", Some(a.into())),
+                Some("center" | "middle") => put("text-align", Some("-webkit-center".into())),
+                Some("top" | "bottom") if name == "caption" => put("caption-side", lower("align")),
+                _ => {}
+            }
+            if let Some(v @ ("top" | "middle" | "bottom" | "baseline")) = lower("valign").as_deref()
+            {
+                put("vertical-align", Some(v.into()));
+            }
+            if cell {
+                // `cellpadding` de la tabla que contiene a la celda.
+                let table = doc
+                    .ancestors(node)
+                    .take(3)
+                    .find_map(|a| doc.element(a).filter(|a| a.is_html("table")));
+                put(
+                    "padding",
+                    table
+                        .and_then(|t| t.attr("cellpadding"))
+                        .and_then(integer)
+                        .filter(|v| *v >= 0)
+                        .map(|v| format!("{v}px")),
+                );
+            }
+        }
+        "img" | "object" | "embed" | "video" | "canvas" | "iframe" | "input" | "marquee"
+        | "source" => {
+            if name != "input" || lower("type").as_deref() == Some("image") {
+                put("width", dim("width"));
+                put("height", dim("height"));
+            }
+            if matches!(name, "img" | "video" | "canvas" | "input") {
+                let ratio = |n: &str| attr(n).and_then(integer).filter(|v| *v > 0);
+                if let (Some(w), Some(h)) = (ratio("width"), ratio("height")) {
+                    put("aspect-ratio", Some(format!("auto {w} / {h}")));
+                }
+            }
+            put("margin-inline", px("hspace"));
+            put("margin-block", px("vspace"));
+            if matches!(name, "img" | "object" | "input")
+                && let Some(b) = attr("border").and_then(integer).filter(|v| *v > 0)
+            {
+                put("border", Some(format!("{b}px solid")));
+            }
+            if name == "iframe" && matches!(lower("frameborder").as_deref(), Some("0" | "no")) {
+                put("border", Some("none".into()));
+            }
+            match lower("align").as_deref() {
+                Some(a @ ("left" | "right")) => put("float", Some(a.into())),
+                Some(a @ ("top" | "middle" | "bottom" | "baseline")) => {
+                    put("vertical-align", Some(a.into()));
+                }
+                Some("texttop") => put("vertical-align", Some("text-top".into())),
+                Some("absmiddle" | "abscenter") => put("vertical-align", Some("middle".into())),
+                Some("absbottom") => put("vertical-align", Some("bottom".into())),
+                _ => {}
+            }
+        }
+        "font" => {
+            put("color", color("color"));
+            if let Some(face) = attr("face").filter(|f| !f.trim().is_empty()) {
+                // Solo nombres que no rompan la declaracion.
+                let safe = face.chars().all(|c| c.is_alphanumeric() || " ,-_'\"".contains(c));
+                put("font-family", safe.then(|| face.into()));
+            }
+            if let Some(size) = attr("size") {
+                let s = size.trim();
+                let relative = s.starts_with(['+', '-']);
+                if let Some(n) = integer(s) {
+                    let n = if relative { n.saturating_add(3) } else { n }.clamp(1, 7);
+                    let kw =
+                        ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
+                    put("font-size", Some(kw[(n - 1) as usize].into()));
+                }
+            }
+        }
+        "hr" => {
+            put("width", dim("width"));
+            put("color", color("color"));
+            match lower("align").as_deref() {
+                Some("left") => put("margin-left", Some("0".into())),
+                Some("right") => put("margin-right", Some("0".into())),
+                _ => {}
+            }
+            if let Some(size) = attr("size").and_then(integer).filter(|v| *v >= 0) {
+                // Con borde de 1px por lado, la altura es el resto.
+                put("height", Some(format!("{}px", (size - 2).max(0))));
+                if size <= 1 {
+                    put("border-bottom-width", Some("0".into()));
+                }
+            }
+            if attr("noshade").is_some() || attr("color").is_some() {
+                put("border-style", Some("solid".into()));
+            }
+        }
+        "ul" | "ol" | "li" => {
+            let ty = attr("type").map(str::trim).and_then(|t| {
+                Some(match t {
+                    "1" => "decimal",
+                    "a" => "lower-alpha",
+                    "A" => "upper-alpha",
+                    "i" => "lower-roman",
+                    "I" => "upper-roman",
+                    _ => match t.to_ascii_lowercase().as_str() {
+                        "disc" => "disc",
+                        "circle" => "circle",
+                        "square" => "square",
+                        "none" => "none",
+                        _ => return None,
+                    },
+                })
+            });
+            put("list-style-type", ty.map(Into::into));
+        }
+        "br" => {
+            if let Some(c @ ("left" | "right" | "both" | "all")) = lower("clear").as_deref() {
+                put("clear", Some(if c == "all" { "both" } else { c }.into()));
+            }
+        }
+        "pre" if attr("wrap").is_some() => put("white-space", Some("pre-wrap".into())),
+        _ => {}
+    }
+    css
+}

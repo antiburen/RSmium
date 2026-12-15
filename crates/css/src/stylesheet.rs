@@ -1,0 +1,947 @@
+//! Hojas de estilo: reglas, analisis con recuperacion de errores y anidamiento, y CSSOM.
+
+use crate::context::Ctx;
+use crate::declaration::{Declaration, DeclarationBlock, ParseOptions, parse_declaration};
+use crate::limits::*;
+use crate::media::{Condition, ContainerCondition, MediaList};
+use crate::parser::Parser;
+use crate::selector::{SelectorList, SelectorParser};
+use crate::token::{Token, close_open_constructs, preprocess, tokenize};
+use crate::util::{lower, write_ident, write_string};
+use crate::values::{CssValue, FontStretch, FontStyle, FontWeight, UrlRef};
+use rsm_dom::Namespace;
+use std::rc::Rc;
+
+/// Nombre de capa con sus segmentos (`a.b.c`).
+pub type LayerName = Vec<Box<str>>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CssRule {
+    Style(StyleRule),
+    /// Declaraciones sueltas dentro de una regla anidada, tras otras reglas o dentro de un
+    /// grupo condicional. Se aplican a los mismos elementos que la regla que las contiene.
+    NestedDeclarations(Rc<DeclarationBlock>),
+    Media {
+        media: MediaList,
+        rules: Vec<CssRule>,
+    },
+    Supports {
+        condition: Box<str>,
+        enabled: bool,
+        rules: Vec<CssRule>,
+    },
+    /// Bloque `@layer`; sin nombre, la capa es anonima.
+    Layer {
+        name: Option<LayerName>,
+        rules: Vec<CssRule>,
+    },
+    /// `@layer a, b;`: solo fija el orden.
+    LayerStatement(Vec<LayerName>),
+    Container {
+        condition: Rc<ContainerCondition>,
+        rules: Vec<CssRule>,
+    },
+    Import(ImportRule),
+    Namespace {
+        prefix: Box<str>,
+        url: Box<str>,
+    },
+    FontFace(Rc<FontFaceRule>),
+    Keyframes(Rc<KeyframesRule>),
+    Page {
+        selector: Box<str>,
+        block: Rc<DeclarationBlock>,
+    },
+    /// Regla no soportada: se conserva su texto y no tiene efecto.
+    Unknown {
+        name: Box<str>,
+        prelude: Box<str>,
+        block: Option<Box<str>>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleRule {
+    pub selectors: SelectorList,
+    pub block: Rc<DeclarationBlock>,
+    /// Reglas anidadas.
+    pub rules: Vec<CssRule>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportRule {
+    pub url: UrlRef,
+    /// `Some(None)` es `layer` sin nombre (capa anonima).
+    pub layer: Option<Option<LayerName>>,
+    /// Resultado de `supports()`, si lo hay.
+    pub supports: Option<bool>,
+    pub media: MediaList,
+    /// Hoja importada. La carga el integrador y la entrega con
+    /// [`StyleSheet::resolve_import`].
+    pub sheet: Option<Rc<StyleSheet>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FontSource {
+    Url { url: UrlRef, format: Option<Box<str>> },
+    Local(Rc<str>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FontDisplay {
+    #[default]
+    Auto,
+    Block,
+    Swap,
+    Fallback,
+    Optional,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontFaceRule {
+    pub family: Rc<str>,
+    pub sources: Vec<FontSource>,
+    /// Rango de pesos que cubre.
+    pub weight: (f32, f32),
+    pub style: FontStyle,
+    /// Rango de anchuras, en porcentaje.
+    pub stretch: (f32, f32),
+    /// Rangos de puntos de codigo, ambos extremos incluidos. Vacio: todos.
+    pub unicode_range: Vec<(u32, u32)>,
+    pub display: FontDisplay,
+    /// Descriptores tal como se escribieron.
+    pub descriptors: Vec<(Box<str>, Box<str>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keyframe {
+    /// Posiciones entre 0 y 1.
+    pub offsets: Vec<f32>,
+    pub block: Rc<DeclarationBlock>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyframesRule {
+    pub name: Rc<str>,
+    pub frames: Vec<Keyframe>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct StyleSheet {
+    pub rules: Vec<CssRule>,
+    pub options: ParseOptions,
+    /// Consulta de medios de quien enlaza la hoja (`<link media>`).
+    pub media: MediaList,
+    pub disabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssError {
+    /// El texto no es una regla valida, o no puede ir en esa posicion.
+    Syntax,
+    IndexSize,
+}
+
+struct SheetParser<'a> {
+    opts: &'a ParseOptions,
+    namespaces: Vec<(Box<str>, Option<Namespace>)>,
+    depth: usize,
+    /// Aun se admiten `@import` (solo antes de cualquier otra regla).
+    imports_allowed: bool,
+    namespaces_allowed: bool,
+}
+
+fn namespace_of(url: &str) -> Option<Namespace> {
+    match url {
+        "http://www.w3.org/1999/xhtml" => Some(Namespace::Html),
+        "http://www.w3.org/2000/svg" => Some(Namespace::Svg),
+        "http://www.w3.org/1998/Math/MathML" => Some(Namespace::MathMl),
+        _ => None,
+    }
+}
+
+fn layer_name(p: &mut Parser) -> Option<LayerName> {
+    let mut name: LayerName = vec![p.ident()?.into()];
+    // Los segmentos van pegados: `a.b`, sin espacios.
+    while p.peek_raw() == Some(&Token::Delim('.')) {
+        p.next_raw();
+        match p.next_raw()? {
+            Token::Ident(i) => name.push((&**i).into()),
+            _ => return None,
+        }
+    }
+    let reserved = |s: &str| {
+        ["initial", "inherit", "unset", "revert", "revert-layer", "default"]
+            .iter()
+            .any(|k| s.eq_ignore_ascii_case(k))
+    };
+    (!name.iter().any(|s| reserved(s))).then_some(name)
+}
+
+/// Evalua una condicion de `@supports`.
+fn supports(p: &mut Parser, opts: &ParseOptions) -> Option<bool> {
+    let mut leaf = |p: &mut Parser| -> Option<bool> {
+        let name = p.ident()?;
+        p.colon().then_some(())?;
+        let ok = parse_declaration(name, p, opts, &mut Vec::new());
+        p.exhaust();
+        Some(ok)
+    };
+    let mut function = |name: &str, p: &mut Parser| -> Option<bool> {
+        match name {
+            "selector" => {
+                let ok = SelectorParser::new(None, false).parse_list(p).is_some();
+                Some(ok)
+            }
+            "font-format" => {
+                let f = lower(p.ident()?);
+                Some(matches!(&*f, "truetype" | "opentype" | "woff" | "woff2"))
+            }
+            "font-tech" => Some(false),
+            _ => None,
+        }
+    };
+    let c = Condition::parse(p, &mut leaf, &mut function)?;
+    p.finish()?;
+    Some(c.eval(&|v| Some(*v)).unwrap_or(false))
+}
+
+impl SheetParser<'_> {
+    /// Lista de reglas donde no caben declaraciones: nivel superior o un grupo fuera de una
+    /// regla de estilo.
+    fn rule_list(&mut self, p: &mut Parser, top: bool) -> Vec<CssRule> {
+        let mut rules = Vec::new();
+        loop {
+            match p.peek() {
+                None => break,
+                Some(Token::Cdo | Token::Cdc) if top => {
+                    p.next();
+                }
+                Some(Token::AtKeyword(name)) => {
+                    p.next();
+                    if let Some(r) = self.at_rule(name, p, None, false) {
+                        rules.push(r);
+                    }
+                }
+                Some(_) => {
+                    let mut prelude = p.until(|t| *t == Token::CurlyOpen);
+                    if p.next() != Some(&Token::CurlyOpen) {
+                        break;
+                    }
+                    let mut block = p.nested();
+                    self.imports_allowed = false;
+                    self.namespaces_allowed = false;
+                    if let Some(r) = self.style_rule(&mut prelude, &mut block, None, false) {
+                        rules.push(r);
+                    }
+                }
+            }
+        }
+        rules
+    }
+
+    fn style_rule(
+        &mut self,
+        prelude: &mut Parser,
+        block: &mut Parser,
+        parent: Option<&SelectorList>,
+        nested: bool,
+    ) -> Option<CssRule> {
+        if self.depth >= MAX_RULE_DEPTH {
+            return None;
+        }
+        let mut sp = SelectorParser::new(parent, nested);
+        sp.namespaces = &self.namespaces;
+        let selectors = sp.parse_list(prelude)?;
+        self.depth += 1;
+        let (decls, rules) = self.block_contents(block, Some(&selectors));
+        self.depth -= 1;
+        let block = Rc::new(DeclarationBlock::from_declarations(decls));
+        Some(CssRule::Style(StyleRule { selectors, block, rules }))
+    }
+
+    /// Contenido de una regla de estilo o de un grupo anidado en ella: declaraciones y reglas
+    /// mezcladas. Devuelve las declaraciones iniciales y las reglas; las declaraciones que
+    /// siguen a una regla van dentro de la lista, como `NestedDeclarations`.
+    fn block_contents(
+        &mut self,
+        p: &mut Parser,
+        parent: Option<&SelectorList>,
+    ) -> (Vec<Declaration>, Vec<CssRule>) {
+        let mut leading = Vec::new();
+        let mut rules: Vec<CssRule> = Vec::new();
+        let mut pending: Vec<Declaration> = Vec::new();
+        let flush = |pending: &mut Vec<Declaration>, rules: &mut Vec<CssRule>| {
+            if !pending.is_empty() {
+                let block = DeclarationBlock::from_declarations(std::mem::take(pending));
+                rules.push(CssRule::NestedDeclarations(block.into()));
+            }
+        };
+        loop {
+            match p.peek() {
+                None => break,
+                Some(Token::Semicolon) => {
+                    p.next();
+                }
+                Some(Token::AtKeyword(name)) => {
+                    p.next();
+                    if let Some(r) = self.at_rule(name, p, parent, true) {
+                        flush(&mut pending, &mut rules);
+                        rules.push(r);
+                    }
+                }
+                Some(first) => {
+                    let start = p.clone();
+                    if let Token::Ident(name) = first {
+                        p.next();
+                        if p.colon() {
+                            let value = p.until(|t| *t == Token::Semicolon);
+                            let target = if rules.is_empty() { &mut leading } else { &mut pending };
+                            if parse_declaration(name, &value, self.opts, target) {
+                                continue;
+                            }
+                        }
+                        *p = start;
+                    }
+                    // No es una declaracion valida: se intenta como regla anidada.
+                    let mut prelude = p.until(|t| matches!(t, Token::CurlyOpen | Token::Semicolon));
+                    if p.next() != Some(&Token::CurlyOpen) {
+                        continue;
+                    }
+                    let mut block = p.nested();
+                    if let Some(r) = self.style_rule(&mut prelude, &mut block, parent, true) {
+                        flush(&mut pending, &mut rules);
+                        rules.push(r);
+                    }
+                }
+            }
+        }
+        flush(&mut pending, &mut rules);
+        (leading, rules)
+    }
+
+    /// Contenido de un grupo condicional, este o no dentro de una regla de estilo.
+    fn group(
+        &mut self,
+        block: &mut Parser,
+        parent: Option<&SelectorList>,
+        in_style: bool,
+    ) -> Vec<CssRule> {
+        if self.depth >= MAX_RULE_DEPTH {
+            return Vec::new();
+        }
+        self.depth += 1;
+        let rules = if in_style {
+            let (decls, mut rules) = self.block_contents(block, parent);
+            if !decls.is_empty() {
+                let block = DeclarationBlock::from_declarations(decls);
+                rules.insert(0, CssRule::NestedDeclarations(block.into()));
+            }
+            rules
+        } else {
+            self.rule_list(block, false)
+        };
+        self.depth -= 1;
+        rules
+    }
+
+    fn at_rule(
+        &mut self,
+        name: &str,
+        p: &mut Parser,
+        parent: Option<&SelectorList>,
+        in_style: bool,
+    ) -> Option<CssRule> {
+        let name = lower(name);
+        let mut prelude = p.until(|t| matches!(t, Token::CurlyOpen | Token::Semicolon));
+        let mut block = match p.next() {
+            Some(Token::CurlyOpen) => Some(p.nested()),
+            _ => None,
+        };
+        let (imports, namespaces) = (self.imports_allowed, self.namespaces_allowed);
+        // Solo `@charset`, `@import` y `@layer a;` pueden preceder a un `@import`.
+        let statement_layer = &*name == "layer" && block.is_none();
+        if !matches!(&*name, "charset" | "import") && !statement_layer {
+            self.imports_allowed = false;
+            if &*name != "namespace" {
+                self.namespaces_allowed = false;
+            }
+        }
+        let prelude_text: Box<str> = prelude.rest().into();
+        let pre = &mut prelude;
+        match (&*name, block.as_mut()) {
+            ("charset", _) => None,
+            ("import", None) if imports && !in_style => {
+                let url = match pre.next()? {
+                    Token::Url(u) | Token::Str(u) => {
+                        UrlRef { url: (&**u).into(), base: self.opts.base.clone() }
+                    }
+                    Token::Function(f) if f.eq_ignore_ascii_case("url") => {
+                        let mut inner = pre.nested();
+                        UrlRef { url: inner.string()?.into(), base: self.opts.base.clone() }
+                    }
+                    _ => return None,
+                };
+                let layer = if pre.keyword("layer") {
+                    Some(None)
+                } else if let Some(mut f) = pre.function("layer") {
+                    let n = layer_name(&mut f)?;
+                    f.finish()?;
+                    Some(Some(n))
+                } else {
+                    None
+                };
+                let supports = match pre.function("supports") {
+                    Some(mut f) => {
+                        // Admite una condicion o una declaracion suelta.
+                        let mut decl = f.clone();
+                        let direct = decl
+                            .ident()
+                            .filter(|_| decl.colon())
+                            .map(|n| parse_declaration(n, &decl, self.opts, &mut Vec::new()));
+                        Some(direct.or_else(|| supports(&mut f, self.opts)).unwrap_or(false))
+                    }
+                    None => None,
+                };
+                let media = MediaList::parse(pre);
+                Some(CssRule::Import(ImportRule { url, layer, supports, media, sheet: None }))
+            }
+            ("namespace", None) if namespaces && !in_style => {
+                let prefix: Box<str> = pre.ident().unwrap_or("").into();
+                let url: Box<str> = match pre.next()? {
+                    Token::Url(u) | Token::Str(u) => (&**u).into(),
+                    Token::Function(f) if f.eq_ignore_ascii_case("url") => {
+                        pre.nested().string()?.into()
+                    }
+                    _ => return None,
+                };
+                pre.finish()?;
+                if self.namespaces.len() >= MAX_NAMESPACES {
+                    return None;
+                }
+                self.namespaces.retain(|n| n.0 != prefix);
+                self.namespaces.push((prefix.clone(), namespace_of(&url)));
+                Some(CssRule::Namespace { prefix, url })
+            }
+            ("media", Some(b)) => {
+                let media = MediaList::parse(pre);
+                Some(CssRule::Media { media, rules: self.group(b, parent, in_style) })
+            }
+            ("supports", Some(b)) => {
+                let enabled = supports(pre, self.opts).unwrap_or(false);
+                let rules = self.group(b, parent, in_style);
+                Some(CssRule::Supports { condition: prelude_text, enabled, rules })
+            }
+            ("container", Some(b)) => {
+                let condition = ContainerCondition::parse(pre)?.into();
+                Some(CssRule::Container { condition, rules: self.group(b, parent, in_style) })
+            }
+            ("layer", Some(b)) => {
+                let name = if pre.at_end() { None } else { Some(layer_name(pre)?) };
+                pre.finish()?;
+                Some(CssRule::Layer { name, rules: self.group(b, parent, in_style) })
+            }
+            ("layer", None) if !in_style => {
+                let names = pre.comma_list(layer_name)?;
+                pre.finish()?;
+                Some(CssRule::LayerStatement(names))
+            }
+            ("font-face", Some(b)) if !in_style => {
+                font_face(b, self.opts).map(|f| CssRule::FontFace(f.into()))
+            }
+            ("keyframes" | "-webkit-keyframes" | "-moz-keyframes", Some(b)) if !in_style => {
+                let name: Rc<str> = match pre.next()? {
+                    Token::Ident(i) if !i.eq_ignore_ascii_case("none") => (&**i).into(),
+                    Token::Str(s) => (&**s).into(),
+                    _ => return None,
+                };
+                pre.finish()?;
+                Some(CssRule::Keyframes(KeyframesRule { name, frames: self.keyframes(b) }.into()))
+            }
+            ("page", Some(b)) if !in_style => {
+                let mut decls = Vec::new();
+                parse_declarations_only(b, self.opts, &mut decls);
+                let block = DeclarationBlock::from_declarations(decls).into();
+                Some(CssRule::Page { selector: prelude_text, block })
+            }
+            // Dentro de una regla de estilo solo se conservan los grupos condicionales.
+            _ if in_style => None,
+            (_, b) => Some(CssRule::Unknown {
+                name: (&*name).into(),
+                prelude: prelude_text,
+                block: b.map(|b| b.rest().into()),
+            }),
+        }
+    }
+
+    fn keyframes(&mut self, p: &mut Parser) -> Vec<Keyframe> {
+        let mut frames = Vec::new();
+        while !p.at_end() {
+            let mut prelude = p.until(|t| *t == Token::CurlyOpen);
+            if p.next() != Some(&Token::CurlyOpen) {
+                break;
+            }
+            let mut block = p.nested();
+            let offsets = prelude.comma_list(|p| match p.next()? {
+                Token::Ident(i) if i.eq_ignore_ascii_case("from") => Some(0.0),
+                Token::Ident(i) if i.eq_ignore_ascii_case("to") => Some(1.0),
+                Token::Percentage(v) if (0.0..=100.0).contains(v) => Some(v / 100.0),
+                _ => None,
+            });
+            let Some(offsets) = offsets.filter(|_| prelude.at_end()) else { continue };
+            let mut decls = Vec::new();
+            parse_declarations_only(&mut block, self.opts, &mut decls);
+            // `!important` no vale dentro de un fotograma.
+            decls.retain(|d| !d.important);
+            let block = DeclarationBlock::from_declarations(decls).into();
+            frames.push(Keyframe { offsets, block });
+        }
+        frames
+    }
+}
+
+/// Lee solo declaraciones, saltando cualquier otra cosa hasta el siguiente `;`.
+pub(crate) fn parse_declarations_only(
+    p: &mut Parser,
+    opts: &ParseOptions,
+    out: &mut Vec<Declaration>,
+) {
+    for (name, value) in descriptors(p) {
+        parse_declaration(name, &value, opts, out);
+    }
+}
+
+/// Pares `nombre: valor` de un bloque, sin interpretar el valor.
+fn descriptors<'t>(p: &mut Parser<'t>) -> Vec<(&'t str, Parser<'t>)> {
+    let mut out = Vec::new();
+    while !p.at_end() {
+        let mut item = p.until(|t| *t == Token::Semicolon);
+        p.next();
+        if let Some(name) = item.ident()
+            && item.colon()
+        {
+            out.push((name, item));
+        }
+    }
+    out
+}
+
+fn unicode_range(text: &str) -> Option<Vec<(u32, u32)>> {
+    text.split(',')
+        .map(|part| {
+            let part = part.trim().to_ascii_lowercase();
+            let body = part.strip_prefix("u+")?;
+            let hex = |s: &str| u32::from_str_radix(s, 16).ok().filter(|_| s.len() <= 6);
+            let (a, b) = match body.split_once('-') {
+                Some((a, b)) => (hex(a)?, hex(b)?),
+                None if body.contains('?') => {
+                    (hex(&body.replace('?', "0"))?, hex(&body.replace('?', "f"))?)
+                }
+                None => (hex(body)?, hex(body)?),
+            };
+            (a <= b && b <= 0x10ffff).then_some((a, b))
+        })
+        .collect()
+}
+
+fn font_face(p: &mut Parser, opts: &ParseOptions) -> Option<FontFaceRule> {
+    let cx = Ctx::parse_time(false, opts.base.as_ref());
+    let mut face = FontFaceRule {
+        family: "".into(),
+        sources: Vec::new(),
+        weight: (400.0, 400.0),
+        style: FontStyle::Normal,
+        stretch: (100.0, 100.0),
+        unicode_range: Vec::new(),
+        display: FontDisplay::Auto,
+        descriptors: Vec::new(),
+    };
+    fn range<T>(p: &mut Parser, mut one: impl FnMut(&mut Parser) -> Option<T>) -> Option<(T, T)>
+    where
+        T: Copy + PartialOrd,
+    {
+        let a = one(p)?;
+        let b = one(p).unwrap_or(a);
+        p.finish()?;
+        Some(if a <= b { (a, b) } else { (b, a) })
+    }
+    for (name, mut v) in descriptors(p) {
+        let text: Box<str> = v.rest().into();
+        let name = lower(name);
+        let ok = match &*name {
+            "font-family" => {
+                let fam = match v.string() {
+                    Some(s) => Some(s.to_string()),
+                    None => {
+                        let mut words = Vec::new();
+                        while let Some(w) = v.ident() {
+                            words.push(w);
+                        }
+                        (!words.is_empty()).then(|| words.join(" "))
+                    }
+                };
+                fam.filter(|_| v.at_end()).map(|f| face.family = f.into()).is_some()
+            }
+            "src" => {
+                // Las fuentes que no se entienden se descartan una a una.
+                let mut sources = Vec::new();
+                while !v.at_end() {
+                    let mut item = v.until(|t| *t == Token::Comma);
+                    v.comma();
+                    let src = if let Some(mut f) = item.function("local") {
+                        let name = f.string().map(str::to_string).or_else(|| {
+                            let mut words = Vec::new();
+                            while let Some(w) = f.ident() {
+                                words.push(w);
+                            }
+                            (!words.is_empty()).then(|| words.join(" "))
+                        });
+                        name.map(|n| FontSource::Local(n.into()))
+                    } else if let Some(url) = UrlRef::parse(&mut item, &cx) {
+                        let mut format = None;
+                        let mut supported = true;
+                        while let Some((name, mut f)) = item.any_function() {
+                            match &*lower(name) {
+                                "format" => {
+                                    let fmt = lower(match f.next() {
+                                        Some(Token::Str(s) | Token::Ident(s)) => s,
+                                        _ => "",
+                                    });
+                                    supported &= matches!(
+                                        &*fmt,
+                                        "truetype"
+                                            | "opentype"
+                                            | "woff"
+                                            | "woff2"
+                                            | "truetype-variations"
+                                            | "opentype-variations"
+                                            | "woff-variations"
+                                            | "woff2-variations"
+                                    );
+                                    format = Some((&*fmt).into());
+                                }
+                                "tech" => {}
+                                _ => supported = false,
+                            }
+                        }
+                        (supported && item.at_end()).then_some(FontSource::Url { url, format })
+                    } else {
+                        None
+                    };
+                    sources.extend(src);
+                }
+                face.sources = sources;
+                !face.sources.is_empty()
+            }
+            "font-weight" => {
+                if v.keyword("auto") {
+                    face.weight = (1.0, 1000.0);
+                    true
+                } else {
+                    range(&mut v, |p| FontWeight::parse(p, &cx).map(|w| w.0))
+                        .map(|r| face.weight = r)
+                        .is_some()
+                }
+            }
+            "font-stretch" | "font-width" => {
+                if v.keyword("auto") {
+                    face.stretch = (50.0, 200.0);
+                    true
+                } else {
+                    range(&mut v, |p| FontStretch::parse(p, &cx).map(|w| w.0))
+                        .map(|r| face.stretch = r)
+                        .is_some()
+                }
+            }
+            "font-style" => {
+                // De un rango `oblique a b` se conserva el primer angulo.
+                let style = if v.keyword("auto") {
+                    Some(FontStyle::Normal)
+                } else {
+                    FontStyle::parse(&mut v, &cx)
+                };
+                v.exhaust();
+                style.map(|s| face.style = s).is_some()
+            }
+            "unicode-range" => unicode_range(&text).map(|r| face.unicode_range = r).is_some(),
+            "font-display" => {
+                let d = match v.ident().map(lower).as_deref() {
+                    Some("auto") => Some(FontDisplay::Auto),
+                    Some("block") => Some(FontDisplay::Block),
+                    Some("swap") => Some(FontDisplay::Swap),
+                    Some("fallback") => Some(FontDisplay::Fallback),
+                    Some("optional") => Some(FontDisplay::Optional),
+                    _ => None,
+                };
+                d.map(|d| face.display = d).is_some()
+            }
+            // Descriptores validos que no se interpretan.
+            "font-feature-settings"
+            | "font-variation-settings"
+            | "ascent-override"
+            | "descent-override"
+            | "line-gap-override"
+            | "size-adjust"
+            | "font-named-instance"
+            | "font-language-override" => true,
+            _ => false,
+        };
+        if ok {
+            face.descriptors.retain(|d| *d.0 != *name);
+            face.descriptors.push(((&*name).into(), text));
+        }
+    }
+    // Sin familia o sin fuentes, la regla no define nada.
+    (!face.family.is_empty() && !face.sources.is_empty()).then_some(face)
+}
+
+impl StyleSheet {
+    pub fn parse(text: &str, options: ParseOptions) -> Self {
+        let mut end = text.len().min(MAX_SHEET_BYTES);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let src = preprocess(&text[..end]);
+        let toks = tokenize(&src);
+        let mut parser = SheetParser {
+            opts: &options,
+            namespaces: Vec::new(),
+            depth: 0,
+            imports_allowed: true,
+            namespaces_allowed: true,
+        };
+        let rules = parser.rule_list(&mut Parser::new(&src, &toks), true);
+        Self { rules, options, media: MediaList::default(), disabled: false }
+    }
+
+    /// `@import` de primer nivel que aun no tienen hoja, con su indice de regla.
+    pub fn pending_imports(&self) -> Vec<(usize, &ImportRule)> {
+        self.rules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| match r {
+                CssRule::Import(imp) if imp.sheet.is_none() => Some((i, imp)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Entrega la hoja cargada para el `@import` de la regla `index`.
+    pub fn resolve_import(&mut self, index: usize, sheet: Rc<StyleSheet>) -> bool {
+        match self.rules.get_mut(index) {
+            Some(CssRule::Import(imp)) => {
+                imp.sheet = Some(sheet);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `insertRule()`.
+    pub fn insert_rule(&mut self, text: &str, index: usize) -> Result<usize, CssError> {
+        if index > self.rules.len() {
+            return Err(CssError::IndexSize);
+        }
+        let mut parsed = Self::parse(text, self.options.clone()).rules;
+        if parsed.len() != 1 {
+            return Err(CssError::Syntax);
+        }
+        let rule = parsed.remove(0);
+        // Los `@import` van antes que todo lo demas, y nada puede colarse entre ellos.
+        let is_import = |r: &CssRule| matches!(r, CssRule::Import(_));
+        let before_ok = self.rules[..index]
+            .iter()
+            .all(|r| is_import(r) || matches!(r, CssRule::LayerStatement(_)));
+        let after_import = self.rules[index..].iter().any(is_import);
+        if (is_import(&rule) && !before_ok) || (!is_import(&rule) && after_import) {
+            return Err(CssError::Syntax);
+        }
+        self.rules.insert(index, rule);
+        Ok(index)
+    }
+
+    /// `deleteRule()`.
+    pub fn delete_rule(&mut self, index: usize) -> Result<(), CssError> {
+        if index >= self.rules.len() {
+            return Err(CssError::IndexSize);
+        }
+        self.rules.remove(index);
+        Ok(())
+    }
+
+    pub fn css_text(&self) -> String {
+        let mut out = String::new();
+        write_rules(&self.rules, 0, &mut out);
+        out
+    }
+}
+
+impl StyleRule {
+    /// Cambia `selectorText`. `false` si el texto no es una lista de selectores valida.
+    pub fn set_selector_text(&mut self, text: &str) -> bool {
+        match crate::selector::parse_selector_list(text) {
+            Some(list) => {
+                self.selectors = list;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Declaraciones de la regla, para modificarlas.
+    pub fn block_mut(&mut self) -> &mut DeclarationBlock {
+        Rc::make_mut(&mut self.block)
+    }
+}
+
+impl CssRule {
+    pub fn css_text(&self) -> String {
+        let mut out = String::new();
+        write_rule(self, 0, &mut out);
+        out
+    }
+
+    /// Reglas hijas, si es un grupo.
+    pub fn child_rules(&self) -> &[CssRule] {
+        match self {
+            Self::Style(StyleRule { rules, .. })
+            | Self::Media { rules, .. }
+            | Self::Supports { rules, .. }
+            | Self::Layer { rules, .. }
+            | Self::Container { rules, .. } => rules,
+            _ => &[],
+        }
+    }
+}
+
+fn write_rules(rules: &[CssRule], indent: usize, out: &mut String) {
+    for r in rules {
+        // La profundidad de las reglas esta acotada al leerlas.
+        write_rule(r, indent, out);
+        out.push('\n');
+    }
+}
+
+fn write_layer(name: &LayerName, out: &mut String) {
+    for (i, part) in name.iter().enumerate() {
+        out.push_str(if i > 0 { "." } else { "" });
+        write_ident(part, out);
+    }
+}
+
+fn write_rule(rule: &CssRule, indent: usize, out: &mut String) {
+    let pad = "  ".repeat(indent.min(MAX_RULE_DEPTH));
+    out.push_str(&pad);
+    let group = |head: &str, rules: &[CssRule], out: &mut String| {
+        out.push_str(head.trim_end());
+        out.push_str(" {\n");
+        write_rules(rules, indent + 1, out);
+        out.push_str(&pad);
+        out.push('}');
+    };
+    match rule {
+        CssRule::Style(s) => {
+            s.selectors.write(out);
+            out.push_str(" { ");
+            let text = s.block.css_text();
+            out.push_str(&text);
+            if s.rules.is_empty() {
+                out.push_str(if text.is_empty() { "}" } else { " }" });
+            } else {
+                out.push('\n');
+                write_rules(&s.rules, indent + 1, out);
+                out.push_str(&pad);
+                out.push('}');
+            }
+        }
+        CssRule::NestedDeclarations(b) => out.push_str(&b.css_text()),
+        CssRule::Media { media, rules } => group(&format!("@media {}", media.text), rules, out),
+        CssRule::Supports { condition, rules, .. } => {
+            group(&format!("@supports {condition}"), rules, out);
+        }
+        CssRule::Container { condition, rules } => {
+            group(&format!("@container {}", condition.text), rules, out);
+        }
+        CssRule::Layer { name, rules } => {
+            let mut head = String::from("@layer ");
+            if let Some(n) = name {
+                write_layer(n, &mut head);
+            }
+            group(&head, rules, out);
+        }
+        CssRule::LayerStatement(names) => {
+            out.push_str("@layer ");
+            for (i, n) in names.iter().enumerate() {
+                out.push_str(if i > 0 { ", " } else { "" });
+                write_layer(n, out);
+            }
+            out.push(';');
+        }
+        CssRule::Import(imp) => {
+            out.push_str("@import ");
+            imp.url.write(out);
+            match &imp.layer {
+                Some(Some(n)) => {
+                    out.push_str(" layer(");
+                    write_layer(n, out);
+                    out.push(')');
+                }
+                Some(None) => out.push_str(" layer"),
+                None => {}
+            }
+            if !imp.media.text.is_empty() {
+                out.push(' ');
+                out.push_str(&imp.media.text);
+            }
+            out.push(';');
+        }
+        CssRule::Namespace { prefix, url } => {
+            out.push_str("@namespace ");
+            if !prefix.is_empty() {
+                write_ident(prefix, out);
+                out.push(' ');
+            }
+            out.push_str("url(");
+            write_string(url, out);
+            out.push_str(");");
+        }
+        CssRule::FontFace(f) => {
+            out.push_str("@font-face {");
+            for (name, value) in &f.descriptors {
+                out.push_str(&format!(" {name}: {value};"));
+            }
+            out.push_str(" }");
+        }
+        CssRule::Keyframes(k) => {
+            out.push_str("@keyframes ");
+            write_ident(&k.name, out);
+            out.push_str(" {\n");
+            for f in &k.frames {
+                out.push_str(&pad);
+                out.push_str("  ");
+                for (i, o) in f.offsets.iter().enumerate() {
+                    out.push_str(if i > 0 { ", " } else { "" });
+                    crate::util::write_unit(o * 100.0, "%", out);
+                }
+                out.push_str(&format!(" {{ {} }}\n", f.block.css_text()));
+            }
+            out.push_str(&pad);
+            out.push('}');
+        }
+        CssRule::Page { selector, block } => {
+            let head = format!("@page {selector}");
+            out.push_str(&format!("{} {{ {} }}", head.trim_end(), block.css_text()));
+        }
+        CssRule::Unknown { name, prelude, block } => {
+            // El preludio o el bloque pudieron quedar sin cerrar al final de la hoja.
+            out.push('@');
+            write_ident(name, out);
+            out.push(' ');
+            out.push_str(&close_open_constructs(prelude));
+            match block {
+                Some(b) => out.push_str(&format!(" {{ {} }}", close_open_constructs(b))),
+                None => out.push(';'),
+            }
+        }
+    }
+}

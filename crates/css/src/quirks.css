@@ -1,0 +1,26 @@
+/* Reglas adicionales del agente de usuario en modo quirks, segun la seccion "Rendering"
+   del estandar HTML. */
+
+@namespace url(http://www.w3.org/1999/xhtml);
+
+/* Las tablas no heredan las propiedades de texto de su contexto. */
+table {
+  font-weight: initial;
+  font-style: initial;
+  font-variant: initial;
+  font-size: initial;
+  line-height: initial;
+  white-space: initial;
+  text-align: initial;
+}
+
+input:not([type=image i]), textarea { box-sizing: border-box; }
+
+form { margin-block-end: 1em; }
+
+img[align=left i] { margin-right: 3px; }
+img[align=right i] { margin-left: 3px; }
+
+/* Un elemento de lista sin lista que lo contenga lleva la vineta dentro. */
+li { list-style-position: inside; }
+:is(dir, menu, ol, ul) > li { list-style-position: outside; }

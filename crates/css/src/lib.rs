@@ -1,1 +1,60 @@
-//! Parser CSS, selectores, cascada y estilos computados
+//! Parser CSS, selectores, cascada y estilos computados.
+//!
+//! Recorrido habitual del integrador:
+//! 1. [`StyleSheet::parse`] por cada hoja y [`StyleEngine::add_sheet`].
+//! 2. [`StyleEngine::restyle`] con el [`rsm_dom::Document`] y un [`ElementState`].
+//! 3. [`StyleEngine::style`] por cada elemento; los grupos del [`ComputedStyle`] se comparten
+//!    con `Rc` entre elementos.
+//! 4. Tras cada cambio del DOM, el aviso correspondiente (`attribute_changed`,
+//!    `state_changed`, `node_inserted`, `node_removed`...) y de nuevo `restyle`.
+
+mod calc;
+mod cascade;
+mod color;
+mod context;
+mod custom;
+mod declaration;
+mod device;
+mod engine;
+mod hints;
+pub mod limits;
+mod matching;
+mod media;
+mod named_colors;
+mod parser;
+mod properties;
+mod selector;
+mod shorthand;
+mod stylesheet;
+mod stylist;
+mod token;
+mod util;
+pub mod values;
+
+pub use calc::{CalcNode, LengthPercentage, MathFn};
+pub use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod};
+pub use context::{FontMetrics, FontMetricsProvider};
+pub use custom::CustomMap;
+pub use declaration::{
+    CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value,
+};
+pub use device::{Contrast, Device, MediaType};
+pub use engine::{RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets};
+pub use matching::{
+    ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector,
+    query_selector_all,
+};
+pub use media::{
+    Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery,
+};
+pub use properties::*;
+pub use selector::{
+    AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement,
+    RelativeSelector, Selector, SelectorList, Simple, parse_selector_list,
+};
+pub use shorthand::ShorthandId;
+pub use stylesheet::{
+    CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule,
+    LayerName, StyleRule, StyleSheet,
+};
+pub use stylist::Origin;

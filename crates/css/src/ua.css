@@ -1,0 +1,467 @@
+/* Hoja de estilos del agente de usuario para HTML.
+   Escrita a partir de la seccion "Rendering" del estandar HTML. */
+
+@namespace url(http://www.w3.org/1999/xhtml);
+@namespace svg url(http://www.w3.org/2000/svg);
+@namespace math url(http://www.w3.org/1998/Math/MathML);
+
+/* --- Elementos ocultos --- */
+
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script,
+style, template, title {
+  display: none;
+}
+
+[hidden]:not([hidden=until-found i]) { display: none; }
+[hidden=until-found i] { content-visibility: hidden; }
+embed[hidden] { display: inline; height: 0; width: 0; }
+input[type=hidden i] { display: none !important; }
+
+@media (scripting) {
+  noscript { display: none !important; }
+}
+
+/* --- La pagina --- */
+
+html, body { display: block; }
+:root { color: CanvasText; }
+body { margin: 8px; }
+
+/* --- Contenido de flujo --- */
+
+address, blockquote, center, dialog, div, figure, figcaption, footer, form, header, hr,
+legend, listing, main, p, plaintext, pre, search, xmp {
+  display: block;
+}
+
+blockquote, figure, listing, p, plaintext, pre, xmp {
+  margin-block: 1em;
+}
+
+blockquote, figure { margin-inline: 40px; }
+
+address { font-style: italic; }
+listing, plaintext, pre, xmp {
+  font-family: monospace;
+  white-space: pre;
+}
+
+dialog:not([open]) { display: none; }
+dialog {
+  position: absolute;
+  inset-inline: 0;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
+  border: solid;
+  padding: 1em;
+  background-color: Canvas;
+  color: CanvasText;
+}
+dialog:modal {
+  position: fixed;
+  overflow: auto;
+  inset-block: 0;
+  max-width: calc(100% - 6px - 2em);
+  max-height: calc(100% - 6px - 2em);
+}
+::backdrop { background: rgba(0, 0, 0, 0.1); }
+
+[popover]:not(:popover-open):not(dialog[open]) { display: none; }
+dialog:popover-open { display: block; }
+[popover] {
+  position: fixed;
+  inset: 0;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
+  border: solid;
+  padding: 0.25em;
+  overflow: auto;
+  color: CanvasText;
+  background-color: Canvas;
+}
+
+slot { display: contents; }
+
+/* --- Contenido de texto --- */
+
+cite, dfn, em, i, var { font-style: italic; }
+b, strong { font-weight: bolder; }
+code, kbd, samp, tt { font-family: monospace; }
+big { font-size: larger; }
+small { font-size: smaller; }
+
+sub { vertical-align: sub; }
+sup { vertical-align: super; }
+sub, sup { line-height: normal; font-size: smaller; }
+
+ruby { display: ruby; }
+rt { display: ruby-text; font-size: 50%; }
+
+:link { color: LinkText; }
+:visited { color: VisitedText; }
+:link:active, :visited:active { color: ActiveText; }
+:link, :visited { text-decoration: underline; cursor: pointer; }
+
+:focus-visible { outline: auto; }
+
+mark { background: Mark; color: MarkText; }
+
+abbr[title], acronym[title] { text-decoration: dotted underline; }
+ins, u { text-decoration: underline; }
+del, s, strike { text-decoration: line-through; }
+
+q::before { content: open-quote; }
+q::after { content: close-quote; }
+
+nobr { white-space: nowrap; }
+nobr wbr { white-space: normal; }
+
+/* --- Direccion y aislamiento bidireccional --- */
+
+[dir]:dir(ltr), bdi:dir(ltr), input[type=tel i]:dir(ltr) { direction: ltr; }
+[dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
+
+address, blockquote, center, dialog, div, figure, figcaption, footer, form, header, hr,
+legend, listing, main, p, plaintext, pre, search, summary, xmp, article, aside, h1, h2,
+h3, h4, h5, h6, hgroup, nav, section, table, caption, colgroup, col, thead, tbody, tfoot,
+tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output, [dir=ltr i], [dir=rtl i],
+[dir=auto i] {
+  unicode-bidi: isolate;
+}
+
+bdo, bdo[dir] { unicode-bidi: isolate-override; }
+
+input[dir=auto i]:is([type=search i], [type=tel i], [type=url i], [type=email i]),
+textarea[dir=auto i], pre[dir=auto i] {
+  unicode-bidi: plaintext;
+}
+
+/* --- Secciones y encabezados --- */
+
+article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section { display: block; }
+
+h1 { margin-block: 0.67em; font-size: 2.00em; font-weight: bold; }
+h2 { margin-block: 0.83em; font-size: 1.50em; font-weight: bold; }
+h3 { margin-block: 1.00em; font-size: 1.17em; font-weight: bold; }
+h4 { margin-block: 1.33em; font-size: 1.00em; font-weight: bold; }
+h5 { margin-block: 1.67em; font-size: 0.83em; font-weight: bold; }
+h6 { margin-block: 2.33em; font-size: 0.67em; font-weight: bold; }
+
+/* --- Listas --- */
+
+dir, dd, dl, dt, menu, ol, ul { display: block; }
+li { display: list-item; text-align: match-parent; }
+
+dir, dl, menu, ol, ul { margin-block: 1em; }
+
+:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-block: 0; }
+
+dd { margin-inline-start: 40px; }
+dir, menu, ol, ul { padding-inline-start: 40px; }
+
+ol, ul, menu { counter-reset: list-item; }
+ol { list-style-type: decimal; }
+
+dir, menu, ul { list-style-type: disc; }
+:is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square; }
+
+::marker {
+  unicode-bidi: isolate;
+  text-transform: none;
+  text-indent: 0;
+}
+
+/* --- Tablas --- */
+
+table { display: table; }
+caption { display: table-caption; }
+colgroup, colgroup[hidden] { display: table-column-group; }
+col, col[hidden] { display: table-column; }
+thead, thead[hidden] { display: table-header-group; }
+tbody, tbody[hidden] { display: table-row-group; }
+tfoot, tfoot[hidden] { display: table-footer-group; }
+tr, tr[hidden] { display: table-row; }
+td, th { display: table-cell; }
+
+colgroup[hidden], col[hidden], thead[hidden], tbody[hidden], tfoot[hidden], tr[hidden] {
+  visibility: collapse;
+}
+
+table {
+  box-sizing: border-box;
+  border-spacing: 2px;
+  border-collapse: separate;
+  text-indent: initial;
+}
+td, th { padding: 1px; }
+th { font-weight: bold; }
+
+caption { text-align: center; }
+thead, tbody, tfoot, table > tr { vertical-align: middle; }
+tr, td, th { vertical-align: inherit; }
+
+thead, tbody, tfoot, tr { border-color: inherit; }
+table, td, th { border-color: gray; }
+th { text-align: -webkit-center; }
+
+table[rules=none i], table[rules=groups i], table[rules=rows i], table[rules=cols i],
+table[rules=all i], table[frame=void i], table[frame=above i], table[frame=below i],
+table[frame=hsides i], table[frame=lhs i], table[frame=rhs i], table[frame=vsides i],
+table[frame=box i], table[frame=border i] {
+  border-style: hidden;
+  border-collapse: collapse;
+}
+table[border] { border-style: outset; }
+table[frame=void i] { border-style: hidden; }
+table[frame=above i] { border-style: outset hidden hidden hidden; }
+table[frame=below i] { border-style: hidden hidden outset hidden; }
+table[frame=hsides i] { border-style: outset hidden outset hidden; }
+table[frame=lhs i] { border-style: hidden hidden hidden outset; }
+table[frame=rhs i] { border-style: hidden outset hidden hidden; }
+table[frame=vsides i] { border-style: hidden outset; }
+table[frame=box i], table[frame=border i] { border-style: outset; }
+
+table[border]:not([border="0"]) > tr > :is(td, th),
+table[border]:not([border="0"]) > :is(thead, tbody, tfoot) > tr > :is(td, th) {
+  border-width: 1px;
+  border-style: inset;
+}
+table[rules=none i] > tr > :is(td, th),
+table[rules=none i] > :is(thead, tbody, tfoot) > tr > :is(td, th),
+table[rules=groups i] > tr > :is(td, th),
+table[rules=groups i] > :is(thead, tbody, tfoot) > tr > :is(td, th),
+table[rules=rows i] > tr > :is(td, th),
+table[rules=rows i] > :is(thead, tbody, tfoot) > tr > :is(td, th) {
+  border-width: 1px;
+  border-style: none;
+}
+table[rules=cols i] > tr > :is(td, th),
+table[rules=cols i] > :is(thead, tbody, tfoot) > tr > :is(td, th) {
+  border-width: 1px;
+  border-block-style: none;
+  border-inline-style: solid;
+}
+table[rules=all i] > tr > :is(td, th),
+table[rules=all i] > :is(thead, tbody, tfoot) > tr > :is(td, th) {
+  border-width: 1px;
+  border-style: solid;
+}
+table[rules=groups i] > colgroup {
+  border-inline-width: 1px;
+  border-inline-style: solid;
+}
+table[rules=groups i] > :is(thead, tbody, tfoot) {
+  border-block-width: 1px;
+  border-block-style: solid;
+}
+table[rules=rows i] > tr, table[rules=rows i] > :is(thead, tbody, tfoot) > tr {
+  border-block-width: 1px;
+  border-block-style: solid;
+}
+
+table[align=left i] { float: left; }
+table[align=right i] { float: right; }
+table[align=center i] { margin-inline: auto; }
+:is(thead, tbody, tfoot, tr, td, th)[align=absmiddle i] { text-align: center; }
+
+caption[align=bottom i] { caption-side: bottom; }
+p[align=left i], :is(h1, h2, h3, h4, h5, h6)[align=left i] { text-align: left; }
+p[align=right i], :is(h1, h2, h3, h4, h5, h6)[align=right i] { text-align: right; }
+p[align=center i], :is(h1, h2, h3, h4, h5, h6)[align=center i] { text-align: center; }
+p[align=justify i], :is(h1, h2, h3, h4, h5, h6)[align=justify i] { text-align: justify; }
+
+center, div[align=center i], div[align=middle i] { text-align: -webkit-center; }
+div[align=left i] { text-align: -webkit-left; }
+div[align=right i] { text-align: -webkit-right; }
+
+:is(td, th)[nowrap] { white-space: nowrap; }
+pre[wrap] { white-space: pre-wrap; }
+
+/* --- Formularios --- */
+
+input, select, button, textarea {
+  display: inline-block;
+  letter-spacing: initial;
+  word-spacing: initial;
+  line-height: initial;
+  text-transform: initial;
+  text-indent: initial;
+  text-shadow: initial;
+  text-align: initial;
+  appearance: auto;
+}
+
+input, select, textarea { box-sizing: border-box; }
+
+input, select, button, textarea {
+  font: 13.3333px system-ui;
+  color: FieldText;
+}
+
+input:not([type=image i], [type=range i], [type=checkbox i], [type=radio i], [type=hidden i],
+    [type=button i], [type=submit i], [type=reset i], [type=file i], [type=color i]),
+textarea {
+  background-color: Field;
+  border: 2px inset ButtonBorder;
+  padding: 1px 2px;
+  cursor: text;
+  overflow: clip;
+}
+textarea {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: auto;
+  resize: both;
+  font-family: monospace;
+  padding: 2px;
+}
+
+button, input:is([type=button i], [type=submit i], [type=reset i]), ::file-selector-button {
+  box-sizing: border-box;
+  color: ButtonText;
+  background-color: ButtonFace;
+  border: 2px outset ButtonBorder;
+  padding: 1px 6px;
+  text-align: center;
+  white-space: pre;
+  cursor: default;
+}
+button { white-space: normal; }
+
+input:is([type=checkbox i], [type=radio i]) {
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  margin: 3px 3px 3px 4px;
+}
+input[type=radio i] { margin: 3px 3px 0 5px; border-radius: 50%; }
+input[type=range i] { width: 129px; height: 16px; margin: 2px; }
+input[type=color i] {
+  box-sizing: border-box;
+  width: 50px;
+  height: 27px;
+  padding: 1px 2px;
+  border: 1px solid ButtonBorder;
+  background-color: ButtonFace;
+}
+input[type=file i] { color: CanvasText; }
+input[type=image i] { appearance: none; }
+
+select {
+  background-color: Field;
+  border: 1px solid ButtonBorder;
+  white-space: pre;
+  cursor: default;
+}
+select:is([multiple], [size]:not([size="0"], [size="1"])) {
+  overflow-y: scroll;
+  vertical-align: text-bottom;
+}
+optgroup { display: block; font-weight: bolder; }
+option { display: block; padding: 0 2px 1px; white-space: nowrap; min-height: 1.2em; }
+select:is([multiple], [size]) option:checked {
+  background-color: SelectedItem;
+  color: SelectedItemText;
+}
+
+:is(button, input, select, textarea, optgroup, option):disabled { color: GrayText; }
+::placeholder { color: GrayText; opacity: 1; }
+:autofill { background-color: Field; }
+
+fieldset {
+  display: block;
+  margin-inline: 2px;
+  border: groove 2px ThreeDFace;
+  padding-block: 0.35em 0.625em;
+  padding-inline: 0.75em;
+  min-inline-size: min-content;
+}
+legend { padding-inline: 2px; }
+legend[align=left i] { justify-self: left; }
+legend[align=center i] { justify-self: center; }
+legend[align=right i] { justify-self: right; }
+
+label { cursor: default; }
+
+meter, progress {
+  display: inline-block;
+  appearance: auto;
+  box-sizing: border-box;
+  width: 10em;
+  height: 1em;
+  vertical-align: -0.2em;
+}
+output { display: inline; }
+
+/* --- Elementos interactivos --- */
+
+details, summary { display: block; }
+details > summary:first-of-type {
+  display: list-item;
+  counter-increment: list-item 0;
+  list-style: disclosure-closed inside;
+  cursor: default;
+}
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
+details:not([open]) > :not(summary:first-of-type) { display: none; }
+
+/* --- Regla horizontal --- */
+
+hr {
+  color: gray;
+  border-style: inset;
+  border-width: 1px;
+  margin-block: 0.5em;
+  margin-inline: auto;
+  overflow: hidden;
+}
+
+/* --- Contenido incrustado --- */
+
+iframe { border: 2px inset; }
+video { object-fit: contain; }
+img, video, canvas, embed, object, iframe, audio { overflow: clip; }
+audio:not([controls]) { display: none !important; }
+
+img[align=left i], object[align=left i], embed[align=left i], iframe[align=left i] {
+  float: left;
+}
+img[align=right i], object[align=right i], embed[align=right i], iframe[align=right i] {
+  float: right;
+}
+
+marquee {
+  display: inline-block;
+  text-align: initial;
+  overflow: hidden !important;
+}
+
+/* --- Conjuntos de marcos --- */
+
+frameset, frame { display: block; }
+
+/* --- Impresion --- */
+
+@media print {
+  :link, :visited { text-decoration: underline; }
+  thead { break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+}
+
+/* --- SVG y MathML incrustados --- */
+
+svg|svg { overflow: hidden; }
+svg|svg:root { overflow: visible; }
+svg|defs, svg|desc, svg|title, svg|metadata, svg|symbol, svg|clipPath, svg|mask,
+svg|linearGradient, svg|radialGradient, svg|pattern, svg|filter, svg|marker, svg|style,
+svg|script {
+  display: none;
+}
+svg|foreignObject { display: block; overflow: hidden; }
+svg|a:any-link { cursor: pointer; }
+
+math|math { display: inline; font-family: math; }
+math|math[display=block i] { display: block; text-align: center; }
