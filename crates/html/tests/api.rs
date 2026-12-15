@@ -1,0 +1,292 @@
+use rsm_dom::{Document, NodeData, NodeId, QuirksMode};
+use rsm_html::{
+    parse_bytes, parse_document, parse_fragment, serialize, serialize_outer, Encoding, Notification,
+    ParseEvent, Parser, ParserOptions,
+};
+
+fn opts() -> ParserOptions {
+    ParserOptions::default()
+}
+
+fn html_of(doc: &Document) -> String {
+    serialize(doc, doc.root())
+}
+
+fn body(doc: &Document) -> NodeId {
+    let html = doc.document_element().unwrap();
+    doc.children(html).find(|&n| doc.element(n).is_some_and(|e| e.is_html("body"))).unwrap()
+}
+
+fn run_to_end(p: &mut Parser) {
+    loop {
+        match p.run() {
+            ParseEvent::Script(_) => p.script_finished(),
+            ParseEvent::Done => return,
+            ParseEvent::NeedInput => panic!("faltan datos"),
+            e => panic!("evento inesperado {e:?}"),
+        }
+    }
+}
+
+/// Procesa lo disponible sin terminar, ejecutando (ignorando) los scripts.
+fn pump(p: &mut Parser) {
+    loop {
+        match p.run() {
+            ParseEvent::Script(_) => p.script_finished(),
+            ParseEvent::NeedInput => return,
+            e => panic!("evento inesperado {e:?}"),
+        }
+    }
+}
+
+const SAMPLES: &[&str] = &[
+    "<!DOCTYPE html><html><head><title>T &amp; t</title></head><body><p>Hola\r\nmundo &notin; &notit; &#x41;&#65</p></body></html>",
+    "<!doctype HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\"><table><tr><td>a<b>b</td>c<i>x</table>",
+    "<p><b><i>1</b>2</i>3<a href='x&ampy'>q<div>w</a>e</div>",
+    "<svg><foreignObject><p>x</p></foreignObject><![CDATA[a]]b]]>c]]></svg><math><mi>z</mi></math>",
+    "<script>if (a < b && c) { x = '<!--' + \"<script>\" }</script><style>a>b{}</style><textarea>\n\nq</textarea>",
+    "<template><tr><td>t</td></tr></template><select><option>A<option>B</select><!-- c --><?pi data?>",
+    "texto con acentos: \u{e1}\u{e9}\u{ed} y emoji \u{1F600} &Aacute; <pre>\nx</pre><plaintext>a<b>",
+];
+
+#[test]
+fn result_does_not_depend_on_chunking() {
+    for src in SAMPLES {
+        let whole = html_of(&parse_document(src, opts()));
+        let bytes = src.as_bytes();
+        for size in [1usize, 2, 3, 5, 7, 64] {
+            // Texto por trozos (respetando limites de caracter).
+            let mut p = Parser::new(opts());
+            let mut start = 0;
+            while start < src.len() {
+                let mut end = (start + size).min(src.len());
+                while !src.is_char_boundary(end) {
+                    end += 1;
+                }
+                p.feed_str(&src[start..end]);
+                pump(&mut p);
+                start = end;
+            }
+            p.finish();
+            run_to_end(&mut p);
+            assert_eq!(html_of(p.document()), whole, "texto en trozos de {size}: {src}");
+            // Bytes por trozos con transporte UTF-8.
+            let mut p = Parser::for_bytes(Some("utf-8"), opts());
+            for c in bytes.chunks(size) {
+                p.feed(c);
+                pump(&mut p);
+            }
+            p.finish();
+            run_to_end(&mut p);
+            assert_eq!(html_of(p.document()), whole, "bytes en trozos de {size}: {src}");
+        }
+    }
+}
+
+#[test]
+fn every_split_point_gives_the_same_tree() {
+    let src = "<!DOCTYPE html><p class=\"a&amp;b\">x&lt;y&notin;z\r\n<!--c--></p><script><!--<script></script>--></script>&#128512;";
+    let whole = html_of(&parse_document(src, opts()));
+    for i in 0..=src.len() {
+        if !src.is_char_boundary(i) {
+            continue;
+        }
+        let mut p = Parser::new(opts());
+        p.feed_str(&src[..i]);
+        pump(&mut p);
+        p.feed_str(&src[i..]);
+        p.finish();
+        run_to_end(&mut p);
+        assert_eq!(html_of(p.document()), whole, "corte en {i}");
+    }
+}
+
+#[test]
+fn script_pause_and_document_write() {
+    let mut p = Parser::new(opts());
+    p.feed_str("<p>a<script>uno</script>b<script>dos</script>c");
+    p.finish();
+    let ParseEvent::Script(s) = p.run() else { panic!() };
+    assert_eq!(p.document().text_content(s), "uno");
+    // El documento esta disponible y completo hasta el script.
+    assert!(html_of(p.document()).ends_with("<p>a<script>uno</script></p></body></html>"));
+    assert!(p.write("<i>w</i>"));
+    assert_eq!(p.run(), ParseEvent::InsertionPoint);
+    assert!(html_of(p.document()).contains("<i>w</i>"), "lo escrito ya esta en el arbol");
+    p.script_finished();
+    let ParseEvent::Script(s2) = p.run() else { panic!() };
+    assert_eq!(p.document().text_content(s2), "dos");
+    // Escritura anidada: el texto escrito contiene otro script.
+    assert!(p.write("<script>tres</script>Z"));
+    let ParseEvent::Script(s3) = p.run() else { panic!() };
+    assert_eq!(p.document().text_content(s3), "tres");
+    assert!(p.write("Q"));
+    assert_eq!(p.run(), ParseEvent::InsertionPoint);
+    p.script_finished();
+    assert_eq!(p.run(), ParseEvent::InsertionPoint);
+    p.script_finished();
+    assert_eq!(p.run(), ParseEvent::Done);
+    assert!(!p.write("tarde"));
+    let doc = p.document();
+    assert_eq!(
+        serialize(doc, body(doc)),
+        "<p>a<script>uno</script><i>w</i>b<script>dos</script><script>tres</script>QZc</p>"
+    );
+}
+
+#[test]
+fn split_markup_across_writes() {
+    let mut p = Parser::new(opts());
+    p.feed_str("<script>s</script>fin");
+    p.finish();
+    assert!(matches!(p.run(), ParseEvent::Script(_)));
+    p.write("<di");
+    assert_eq!(p.run(), ParseEvent::InsertionPoint);
+    p.write("v id=x>&am");
+    assert_eq!(p.run(), ParseEvent::InsertionPoint);
+    p.write("p;</div>");
+    assert_eq!(p.run(), ParseEvent::InsertionPoint);
+    p.script_finished();
+    run_to_end(&mut p);
+    let doc = p.document();
+    assert_eq!(serialize(doc, body(doc)), "<div id=\"x\">&amp;</div>fin");
+}
+
+#[test]
+fn notifications_report_inserted_elements() {
+    let mut p = Parser::new(opts());
+    p.feed_str("<img src=a><template><img src=b></template><link rel=x>");
+    p.finish();
+    run_to_end(&mut p);
+    let notes = p.take_notifications();
+    let doc = p.document();
+    let inserted: Vec<String> = notes
+        .iter()
+        .filter_map(|n| match n {
+            Notification::ElementInserted(id) => doc.element(*id).map(|e| e.name.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inserted, ["html", "head", "body", "img", "template", "link"]);
+    assert!(notes.iter().any(|n| matches!(n, Notification::ElementClosed(_))));
+}
+
+#[test]
+fn encoding_detection() {
+    // BOM UTF-8 gana a la cabecera.
+    let doc = parse_bytes(b"\xEF\xBB\xBF<p>\xC3\xA1", Some("windows-1252"), opts());
+    assert_eq!(serialize(&doc, body(&doc)), "<p>\u{e1}</p>");
+    // UTF-16LE con BOM.
+    let mut b = vec![0xFF, 0xFE];
+    for u in "<p>\u{e9}".encode_utf16() {
+        b.extend_from_slice(&u.to_le_bytes());
+    }
+    let doc = parse_bytes(&b, None, opts());
+    assert_eq!(serialize(&doc, body(&doc)), "<p>\u{e9}</p>");
+    // Prescan de <meta>.
+    let doc = parse_bytes(b"<meta charset=utf-8><p>\xC3\xA1", None, opts());
+    assert_eq!(serialize(&doc, body(&doc)), "<p>\u{e1}</p>");
+    // Sin informacion: windows-1252.
+    let doc = parse_bytes(b"<p>\x80\xE1", None, opts());
+    assert_eq!(serialize(&doc, body(&doc)), "<p>\u{20AC}\u{e1}</p>");
+    // Cabecera de transporte.
+    let doc = parse_bytes(b"<p>\xE1", Some("iso-8859-7"), opts());
+    assert_eq!(serialize(&doc, body(&doc)), "<p>\u{3B1}</p>");
+}
+
+#[test]
+fn late_meta_switches_on_the_fly_or_asks_for_restart() {
+    let pad = format!("<!--{}-->", "x".repeat(2000));
+    // Prefijo ASCII: cambio al vuelo, igual con cualquier troceado.
+    let src = format!("{pad}<meta charset=utf-8><p>\u{e1}");
+    for size in [1, 100, 5000] {
+        let mut p = Parser::for_bytes(None, opts());
+        for c in src.as_bytes().chunks(size) {
+            p.feed(c);
+            assert!(!matches!(p.run(), ParseEvent::EncodingChange(_)));
+        }
+        p.finish();
+        run_to_end(&mut p);
+        assert_eq!(p.encoding(), Some(Encoding::Utf8));
+        let doc = p.document();
+        assert_eq!(serialize(doc, body(doc)), "<p>\u{e1}</p>");
+    }
+    // Con texto no ASCII ya analizado hay que reiniciar.
+    let mut bytes = format!("{pad}<p>").into_bytes();
+    bytes.extend_from_slice(b"\xC3\xA1<meta charset=utf-8>");
+    let mut p = Parser::for_bytes(None, opts());
+    p.feed(&bytes);
+    p.finish();
+    assert_eq!(p.run(), ParseEvent::EncodingChange(Encoding::Utf8));
+    let doc = parse_bytes(&bytes, Some("utf-8"), opts());
+    assert_eq!(doc.text_content(body(&doc)), "\u{e1}");
+}
+
+#[test]
+fn quirks_modes() {
+    assert_eq!(parse_document("<p>", opts()).quirks_mode, QuirksMode::Quirks);
+    assert_eq!(parse_document("<!DOCTYPE html>", opts()).quirks_mode, QuirksMode::NoQuirks);
+    let d = parse_document(
+        "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"x\">",
+        opts(),
+    );
+    assert_eq!(d.quirks_mode, QuirksMode::LimitedQuirks);
+    let srcdoc = ParserOptions { iframe_srcdoc: true, ..opts() };
+    assert_eq!(parse_document("<p>", srcdoc).quirks_mode, QuirksMode::NoQuirks);
+}
+
+#[test]
+fn fragments_and_serialization() {
+    let mut doc = parse_document("<!DOCTYPE html><table><tr><td id=c></td></tr></table><form id=f><div id=d></div></form>", opts());
+    let td = doc.element_by_id("c").unwrap();
+    let f = parse_fragment(&mut doc, td, "<b>x</td>y<tr>z", true);
+    // Con contexto `td` en la raiz el modo es "in body": `</td>` y `<tr>` se ignoran.
+    assert_eq!(serialize(&doc, f), "<b>xyz</b>");
+    let div = doc.element_by_id("d").unwrap();
+    let f = parse_fragment(&mut doc, div, "<p>a<p>b<input><form><i>", true);
+    assert_eq!(serialize(&doc, f), "<p>a</p><p>b<input><i></i></p>");
+    // Contexto RAWTEXT.
+    let style = doc.create_element("style");
+    let f = parse_fragment(&mut doc, style, "a<b>&amp;</style>", true);
+    assert_eq!(doc.text_content(f), "a<b>&amp;</style>");
+    // innerHTML de un fragmento en el propio arbol.
+    doc.insert_before(div, f, None).unwrap();
+    assert_eq!(serialize(&doc, div), "a&lt;b&gt;&amp;amp;&lt;/style&gt;");
+    assert_eq!(serialize_outer(&doc, div), "<div id=\"d\">a&lt;b&gt;&amp;amp;&lt;/style&gt;</div>");
+}
+
+#[test]
+fn serializer_rules() {
+    let doc = parse_document(
+        "<!DOCTYPE html><div title='a\"b&<>\u{a0}'>x<br>&lt;\u{a0}<script>a<b</script><template><i>t</i></template>\
+         <svg xlink:href=u xml:lang=es><path/></svg><!--c--><?t d?></div>",
+        opts(),
+    );
+    let html = serialize(&doc, doc.root());
+    assert_eq!(
+        html,
+        "<!DOCTYPE html><html><head></head><body><div title=\"a&quot;b&amp;&lt;&gt;&nbsp;\">x<br>&lt;&nbsp;\
+         <script>a<b</script><template><i>t</i></template><svg xlink:href=\"u\" xml:lang=\"es\"><path></path></svg>\
+         <!--c--><?t d?></div></body></html>"
+    );
+    // Reanalizar lo serializado da el mismo resultado.
+    assert_eq!(serialize(&parse_document(&html, opts()), parse_document(&html, opts()).root()), html);
+}
+
+#[test]
+fn scripts_and_dom_changes_are_tolerated() {
+    let mut p = Parser::new(opts());
+    p.feed_str("<table><tr><td>a<script>s</script>b</td></tr></table><p>c");
+    p.finish();
+    let ParseEvent::Script(s) = p.run() else { panic!() };
+    // El script elimina la tabla entera del documento.
+    let doc = p.document_mut();
+    let table = doc.descendants(doc.root()).find(|&n| doc.element(n).is_some_and(|e| e.is_html("table"))).unwrap();
+    doc.free_subtree(table);
+    assert!(doc.get(s).is_none());
+    p.script_finished();
+    run_to_end(&mut p);
+    let doc = p.document();
+    assert_eq!(serialize(doc, body(doc)), "<p>c</p>");
+    assert!(doc.descendants(doc.root()).all(|n| !matches!(doc.get(n).unwrap().data, NodeData::Document)));
+}

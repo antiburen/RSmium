@@ -1,0 +1,283 @@
+//! Controlador incremental: bytes -> codificacion -> texto -> tokenizador -> arbol.
+
+use rsm_dom::{Document, NodeId};
+
+use crate::encoding::{prescan, sniff_bom, Decoder, Encoding};
+use crate::input::Input;
+use crate::tokenizer::{Run, Tokenizer};
+use crate::tree_builder::{Notification, TreeBuilder};
+
+/// Bytes que se esperan antes de decidir la codificacion sin informacion externa.
+const SNIFF_BYTES: usize = 1024;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ParserOptions {
+    /// Scripting habilitado (afecta a `<noscript>`).
+    pub scripting: bool,
+    /// Documento `srcdoc` de un iframe (no entra en modo quirks por falta de DOCTYPE).
+    pub iframe_srcdoc: bool,
+    /// Generar avisos de elementos insertados y cerrados.
+    pub notifications: bool,
+    /// Codificacion si no hay BOM, cabecera ni `<meta>`.
+    pub fallback_encoding: Encoding,
+}
+
+impl Default for ParserOptions {
+    fn default() -> Self {
+        Self {
+            scripting: true,
+            iframe_srcdoc: false,
+            notifications: true,
+            fallback_encoding: Encoding::Windows1252,
+        }
+    }
+}
+
+/// Lo que devuelve [`Parser::run`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ParseEvent {
+    /// Todo lo recibido esta procesado; hace falta `feed` o `finish`.
+    NeedInput,
+    /// Se llego al punto de insercion de `document.write`: el texto escrito esta procesado.
+    InsertionPoint,
+    /// Se cerro un `<script>` (HTML o SVG), ya sacado de la pila. Hay punto de insercion activo
+    /// hasta que se llame a [`Parser::script_finished`].
+    Script(NodeId),
+    /// Un `<meta>` tardio pide otra codificacion y el texto ya analizado no es compatible: el
+    /// integrador debe volver a empezar con [`Parser::with_encoding`]. Si sigue llamando a `run`,
+    /// el analisis continua con la codificacion actual.
+    EncodingChange(Encoding),
+    /// Fin del documento.
+    Done,
+}
+
+enum Bytes {
+    /// Se alimenta con texto: la codificacion no aplica.
+    Text,
+    Sniffing { buf: Vec<u8>, transport: Option<Encoding> },
+    Decoding { decoder: Decoder, tentative: Option<Vec<u8>> },
+}
+
+/// Parser de documento incremental.
+pub struct Parser {
+    doc: Document,
+    tok: Tokenizer,
+    tb: TreeBuilder,
+    input: Input,
+    bytes: Bytes,
+    fallback: Encoding,
+    done: bool,
+}
+
+impl Parser {
+    /// Parser al que se le pasa texto ya decodificado con [`Parser::feed_str`].
+    pub fn new(opts: ParserOptions) -> Self {
+        let mut tb = TreeBuilder::new(opts.scripting);
+        tb.set_iframe_srcdoc(opts.iframe_srcdoc);
+        tb.notify = opts.notifications;
+        Self {
+            doc: Document::new(),
+            tok: Tokenizer::new(),
+            tb,
+            input: Input::new(),
+            bytes: Bytes::Text,
+            fallback: opts.fallback_encoding,
+            done: false,
+        }
+    }
+
+    /// Parser de bytes. `transport_charset` es el parametro `charset` de `Content-Type`.
+    pub fn for_bytes(transport_charset: Option<&str>, opts: ParserOptions) -> Self {
+        let mut p = Self::new(opts);
+        let transport = transport_charset.and_then(|l| Encoding::for_label(l.as_bytes()));
+        p.bytes = Bytes::Sniffing { buf: Vec::new(), transport };
+        p
+    }
+
+    /// Parser de bytes con codificacion cierta (por ejemplo, al reiniciar tras
+    /// [`ParseEvent::EncodingChange`]). Un BOM sigue teniendo prioridad.
+    pub fn with_encoding(encoding: Encoding, opts: ParserOptions) -> Self {
+        Self::for_bytes(Some(encoding.name()), opts)
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.doc
+    }
+
+    /// Acceso mutable para los scripts. El parser tolera nodos movidos o liberados.
+    pub fn document_mut(&mut self) -> &mut Document {
+        &mut self.doc
+    }
+
+    pub fn into_document(self) -> Document {
+        self.doc
+    }
+
+    /// Codificacion en uso, si ya se ha decidido.
+    pub fn encoding(&self) -> Option<Encoding> {
+        match &self.bytes {
+            Bytes::Decoding { decoder, .. } => Some(decoder.encoding()),
+            _ => None,
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// Avisos acumulados desde la ultima llamada.
+    pub fn take_notifications(&mut self) -> Vec<Notification> {
+        std::mem::take(&mut self.tb.notes)
+    }
+
+    pub fn feed_str(&mut self, s: &str) {
+        self.input.push_main(s);
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) {
+        match &mut self.bytes {
+            Bytes::Text => {
+                let mut d = Decoder::new(Encoding::Utf8);
+                let mut s = String::new();
+                d.decode(bytes, false, &mut s);
+                self.bytes = Bytes::Decoding { decoder: d, tentative: None };
+                self.input.push_main(&s);
+            }
+            Bytes::Sniffing { buf, transport } => {
+                buf.extend_from_slice(bytes);
+                let ready = buf.len() >= SNIFF_BYTES || (transport.is_some() && buf.len() >= 3);
+                if ready {
+                    self.decide(false);
+                }
+            }
+            Bytes::Decoding { decoder, tentative } => {
+                let mut s = String::new();
+                decoder.decode(bytes, false, &mut s);
+                if let Some(raw) = tentative {
+                    raw.extend_from_slice(bytes);
+                }
+                self.input.push_main(&s);
+            }
+        }
+    }
+
+    /// No llegaran mas datos.
+    pub fn finish(&mut self) {
+        match &mut self.bytes {
+            Bytes::Sniffing { .. } => self.decide(true),
+            Bytes::Decoding { decoder, .. } => {
+                let mut s = String::new();
+                decoder.decode(&[], true, &mut s);
+                self.input.push_main(&s);
+            }
+            Bytes::Text => {}
+        }
+        self.input.finish();
+    }
+
+    fn decide(&mut self, last: bool) {
+        let Bytes::Sniffing { buf, transport } = &mut self.bytes else { return };
+        let buf = std::mem::take(buf);
+        let (encoding, skip, certain) = if let Some((e, n)) = sniff_bom(&buf) {
+            (e, n, true)
+        } else if let Some(e) = *transport {
+            (e, 0, true)
+        } else if let Some(e) = prescan(&buf[..buf.len().min(SNIFF_BYTES)]) {
+            (e, 0, false)
+        } else {
+            (self.fallback, 0, false)
+        };
+        let mut decoder = Decoder::new(encoding);
+        let mut s = String::new();
+        decoder.decode(&buf[skip..], last, &mut s);
+        self.input.push_main(&s);
+        let tentative = if certain { None } else { Some(buf[skip..].to_vec()) };
+        self.bytes = Bytes::Decoding { decoder, tentative };
+    }
+
+    /// Cambio de codificacion pedido por un `<meta>` durante el analisis.
+    fn change_encoding(&mut self, label: &str) -> Option<ParseEvent> {
+        let Bytes::Decoding { decoder, tentative } = &mut self.bytes else { return None };
+        let raw = tentative.as_ref()?;
+        let mut enc = Encoding::for_label(label.as_bytes())?;
+        enc = match enc {
+            Encoding::Utf16Le | Encoding::Utf16Be => Encoding::Utf8,
+            Encoding::XUserDefined => Encoding::Windows1252,
+            e => e,
+        };
+        if enc == decoder.encoding() {
+            *tentative = None;
+            return None;
+        }
+        let (consumed, ascii) = self.input.main_consumed();
+        if ascii && consumed <= raw.len() {
+            // Lo ya leido es ASCII y se interpreta igual: se cambia al vuelo.
+            let mut d = Decoder::new(enc);
+            let mut s = String::new();
+            d.decode(&raw[consumed..], self.input.is_finished(), &mut s);
+            self.input.replace_main_rest(&s);
+            *decoder = d;
+            *tentative = None;
+            return None;
+        }
+        *tentative = None;
+        Some(ParseEvent::EncodingChange(enc))
+    }
+
+    /// Inserta texto en el punto de insercion (`document.write`). Falso si no hay ninguno
+    /// (el integrador decide entonces, p. ej. un `document.open` implicito).
+    pub fn write(&mut self, text: &str) -> bool {
+        self.input.write(text)
+    }
+
+    /// El script devuelto en [`ParseEvent::Script`] ya se ejecuto (o se descarto): cierra su
+    /// punto de insercion.
+    pub fn script_finished(&mut self) {
+        self.input.pop_marker();
+    }
+
+    /// Procesa lo disponible. Con un punto de insercion activo solo avanza hasta el.
+    pub fn run(&mut self) -> ParseEvent {
+        loop {
+            if self.done {
+                return ParseEvent::Done;
+            }
+            while let Some(token) = self.tok.pop_token() {
+                self.tb.process(&mut self.doc, token);
+                if let Some(s) = self.tb.tokenizer_state.take() {
+                    self.tok.set_state(s);
+                }
+                self.tok.allow_cdata = self.tb.adjusted_current_is_foreign();
+                if let Some(label) = self.tb.charset_request.take()
+                    && let Some(ev) = self.change_encoding(&label)
+                {
+                    self.tb.flush_text(&mut self.doc);
+                    return ev;
+                }
+                if self.tb.stopped {
+                    self.tb.flush_text(&mut self.doc);
+                    self.done = true;
+                    return ParseEvent::Done;
+                }
+                if let Some(script) = self.tb.script.take() {
+                    self.tb.flush_text(&mut self.doc);
+                    self.input.push_marker();
+                    return ParseEvent::Script(script);
+                }
+            }
+            if self.tok.eof_emitted() {
+                self.tb.flush_text(&mut self.doc);
+                self.done = true;
+                return ParseEvent::Done;
+            }
+            if self.tok.run(&mut self.input) == Run::Starved {
+                self.tb.flush_text(&mut self.doc);
+                return if self.input.has_marker() {
+                    ParseEvent::InsertionPoint
+                } else {
+                    ParseEvent::NeedInput
+                };
+            }
+        }
+    }
+}
