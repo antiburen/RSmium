@@ -1,0 +1,324 @@
+//! Peticiones: metodo, cabeceras, cuerpo y el contexto que necesita la politica de Fetch.
+
+use crate::headers::Headers;
+use rsm_url::{Origin, Site, Url};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Delete,
+    Options,
+    Patch,
+    /// Otro metodo; debe ser un token. CONNECT, TRACE y TRACK se rechazan.
+    Other(String),
+}
+
+impl Method {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Method::Get => "GET",
+            Method::Head => "HEAD",
+            Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Delete => "DELETE",
+            Method::Options => "OPTIONS",
+            Method::Patch => "PATCH",
+            Method::Other(s) => s,
+        }
+    }
+
+    /// Normaliza como Fetch: los metodos conocidos se pasan a mayusculas.
+    pub fn parse(s: &str) -> Option<Method> {
+        if !crate::headers::is_token(s) {
+            return None;
+        }
+        let up = s.to_ascii_uppercase();
+        Some(match up.as_str() {
+            "GET" => Method::Get,
+            "HEAD" => Method::Head,
+            "POST" => Method::Post,
+            "PUT" => Method::Put,
+            "DELETE" => Method::Delete,
+            "OPTIONS" => Method::Options,
+            "PATCH" => Method::Patch,
+            "CONNECT" | "TRACE" | "TRACK" => return None,
+            _ => Method::Other(s.to_string()),
+        })
+    }
+
+    pub fn is_safe(&self) -> bool {
+        matches!(self, Method::Get | Method::Head | Method::Options)
+    }
+
+    pub(crate) fn is_cors_safelisted(&self) -> bool {
+        matches!(self, Method::Get | Method::Head | Method::Post)
+    }
+}
+
+/// Modo de la peticion (Fetch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Navigate,
+    SameOrigin,
+    NoCors,
+    Cors,
+}
+
+/// Modo de credenciales (cookies y autenticacion HTTP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialsMode {
+    Omit,
+    SameOrigin,
+    Include,
+}
+
+/// Destino de la peticion; decide `Accept`, `Sec-Fetch-Dest` y `nosniff`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    /// Navegacion de nivel superior.
+    Document,
+    /// Navegacion de un marco anidado.
+    Iframe,
+    Script,
+    Style,
+    Image,
+    Font,
+    Media,
+    Worker,
+    Manifest,
+    /// `fetch()` o XHR.
+    Empty,
+}
+
+impl Destination {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Destination::Document => "document",
+            Destination::Iframe => "iframe",
+            Destination::Script => "script",
+            Destination::Style => "style",
+            Destination::Image => "image",
+            Destination::Font => "font",
+            Destination::Media => "video",
+            Destination::Worker => "worker",
+            Destination::Manifest => "manifest",
+            Destination::Empty => "empty",
+        }
+    }
+
+    pub fn is_navigation(self) -> bool {
+        matches!(self, Destination::Document | Destination::Iframe)
+    }
+
+    pub(crate) fn is_script_like(self) -> bool {
+        matches!(self, Destination::Script | Destination::Worker)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedirectMode {
+    Follow,
+    Error,
+    /// Devuelve la redireccion al integrador sin seguirla.
+    Manual,
+}
+
+/// Modo de cache (Fetch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheMode {
+    Default,
+    NoStore,
+    Reload,
+    NoCache,
+    ForceCache,
+    OnlyIfCached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferrerPolicy {
+    NoReferrer,
+    NoReferrerWhenDowngrade,
+    SameOrigin,
+    Origin,
+    StrictOrigin,
+    OriginWhenCrossOrigin,
+    StrictOriginWhenCrossOrigin,
+    UnsafeUrl,
+}
+
+impl ReferrerPolicy {
+    pub fn parse(s: &str) -> Option<ReferrerPolicy> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "no-referrer" => ReferrerPolicy::NoReferrer,
+            "no-referrer-when-downgrade" => ReferrerPolicy::NoReferrerWhenDowngrade,
+            "same-origin" => ReferrerPolicy::SameOrigin,
+            "origin" => ReferrerPolicy::Origin,
+            "strict-origin" => ReferrerPolicy::StrictOrigin,
+            "origin-when-cross-origin" => ReferrerPolicy::OriginWhenCrossOrigin,
+            "strict-origin-when-cross-origin" => ReferrerPolicy::StrictOriginWhenCrossOrigin,
+            "unsafe-url" => ReferrerPolicy::UnsafeUrl,
+            _ => return None,
+        })
+    }
+
+    /// Politica de una cabecera `Referrer-Policy`: el ultimo valor reconocido gana.
+    pub fn from_header(v: &str) -> Option<ReferrerPolicy> {
+        crate::headers::split_list(v).into_iter().filter_map(ReferrerPolicy::parse).next_back()
+    }
+}
+
+/// Espacio de direcciones (Private Network Access). Orden: `Local` < `Private` < `Public`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AddressSpace {
+    /// Loopback.
+    Local,
+    /// Redes privadas, enlace local, ULA.
+    Private,
+    Public,
+}
+
+/// Cuerpo de la peticion. Se guarda entero para poder repetirlo en 307/308 y reintentos.
+#[derive(Debug, Clone, Default)]
+pub enum Body {
+    #[default]
+    Empty,
+    Bytes(Arc<[u8]>),
+}
+
+impl Body {
+    pub fn len(&self) -> usize {
+        match self {
+            Body::Empty => 0,
+            Body::Bytes(b) => b.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Body::Empty => &[],
+            Body::Bytes(b) => b,
+        }
+    }
+}
+
+impl From<Vec<u8>> for Body {
+    fn from(v: Vec<u8>) -> Body {
+        Body::Bytes(v.into())
+    }
+}
+
+impl From<&str> for Body {
+    fn from(v: &str) -> Body {
+        Body::Bytes(v.as_bytes().into())
+    }
+}
+
+/// Peticion de red. Los campos son publicos; los constructores fijan valores razonables.
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub method: Method,
+    pub url: Url,
+    /// Cabeceras del autor. Las prohibidas por Fetch se descartan al enviar.
+    pub headers: Headers,
+    pub body: Body,
+    /// Origen que inicia la peticion. `None` = el usuario (omnibox, marcadores).
+    pub initiator: Option<Origin>,
+    /// Sitio de nivel superior de la pestana. `None` en navegaciones de nivel superior
+    /// (se toma el de la propia URL en cada salto).
+    pub top_level_site: Option<Site>,
+    /// Espacio de direcciones del documento iniciador (lo da `ResponseHead::address_space`).
+    pub initiator_address_space: AddressSpace,
+    pub mode: Mode,
+    pub credentials: CredentialsMode,
+    pub destination: Destination,
+    pub redirect: RedirectMode,
+    pub cache: CacheMode,
+    /// URL del documento que hace la peticion; se recorta segun `referrer_policy`.
+    pub referrer: Option<Url>,
+    /// `None` = `strict-origin-when-cross-origin`.
+    pub referrer_policy: Option<ReferrerPolicy>,
+    /// Navegacion provocada por un gesto del usuario (habilita `file:` y `Sec-Fetch-User`).
+    pub user_activated: bool,
+    /// El integrador autoriza volver a HTTP si HTTPS falla en esta peticion.
+    pub allow_http_fallback: bool,
+    /// El integrador autoriza el acceso a la red local para esta peticion.
+    pub allow_local_network: bool,
+    /// Plazo total. `None` = el de la configuracion.
+    pub timeout: Option<Duration>,
+}
+
+impl Request {
+    /// Peticion generica: GET, `no-cors`, sin iniciador.
+    pub fn get(url: Url) -> Request {
+        Request {
+            method: Method::Get,
+            url,
+            headers: Headers::new(),
+            body: Body::Empty,
+            initiator: None,
+            top_level_site: None,
+            initiator_address_space: AddressSpace::Public,
+            mode: Mode::NoCors,
+            credentials: CredentialsMode::Include,
+            destination: Destination::Empty,
+            redirect: RedirectMode::Follow,
+            cache: CacheMode::Default,
+            referrer: None,
+            referrer_policy: None,
+            user_activated: false,
+            allow_http_fallback: false,
+            allow_local_network: false,
+            timeout: None,
+        }
+    }
+
+    /// Navegacion de nivel superior escrita por el usuario.
+    pub fn navigate(url: Url) -> Request {
+        Request {
+            mode: Mode::Navigate,
+            destination: Destination::Document,
+            user_activated: true,
+            ..Request::get(url)
+        }
+    }
+
+    /// Subrecurso pedido por un documento.
+    pub fn subresource(url: Url, document: &Url, destination: Destination, top_level_site: Site) -> Request {
+        Request {
+            initiator: Some(document.origin()),
+            top_level_site: Some(top_level_site),
+            destination,
+            credentials: CredentialsMode::SameOrigin,
+            referrer: Some(document.clone()),
+            ..Request::get(url)
+        }
+    }
+
+    /// `fetch()` con modo CORS.
+    pub fn cors(method: Method, url: Url, document: &Url, top_level_site: Site) -> Request {
+        Request {
+            method,
+            mode: Mode::Cors,
+            credentials: CredentialsMode::SameOrigin,
+            ..Request::subresource(url, document, Destination::Empty, top_level_site)
+        }
+    }
+
+    /// Sitio de nivel superior efectivo para `url` (la navegacion de nivel superior usa el suyo).
+    pub(crate) fn effective_top_site(&self, url: &Url) -> Site {
+        match (&self.top_level_site, self.destination) {
+            (_, Destination::Document) => Site::from_url(url),
+            (Some(s), _) => s.clone(),
+            (None, _) => Site::from_url(url),
+        }
+    }
+}

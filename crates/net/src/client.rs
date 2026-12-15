@@ -1,0 +1,370 @@
+//! `Client`: configuracion, estado compartido (cookies, HSTS, cache, pool) e hilos acotados.
+
+use crate::cache::HttpCache;
+use crate::cookies::CookieJar;
+use crate::error::NetError;
+use crate::hsts::HstsStore;
+use crate::pool::Pool;
+use crate::request::Request;
+use crate::response::{Event, Fetch};
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Eventos que se acumulan por peticion antes de frenar al hilo de red.
+pub(crate) const EVENT_QUEUE: usize = 64;
+const COOKIE_FILE: &str = "cookies.bin";
+const HSTS_FILE: &str = "hsts.bin";
+const CACHE_DIR: &str = "cache";
+const COOKIE_ENTROPY: &[u8] = b"rsmium-net-cookies-v1";
+const HSTS_ENTROPY: &[u8] = b"rsmium-net-hsts-v1";
+/// Intervalo minimo entre escrituras automaticas del estado.
+const SAVE_INTERVAL: Duration = Duration::from_secs(10);
+/// Tiempo que un hilo de trabajo ocioso espera antes de terminar.
+const WORKER_IDLE: Duration = Duration::from_secs(30);
+
+/// Proxy HTTP explicito (CONNECT para HTTPS, forma absoluta para HTTP).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proxy {
+    pub host: String,
+    pub port: u16,
+}
+
+/// Configuracion del cliente.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub user_agent: String,
+    pub accept_language: String,
+    /// Sin escrituras en disco: cookies, HSTS y cache solo en memoria.
+    pub incognito: bool,
+    /// Directorio del perfil (cookies, HSTS, cache). `None` = solo memoria.
+    pub profile_dir: Option<PathBuf>,
+    /// Hilos de trabajo maximos (cada peticion activa ocupa uno).
+    pub max_workers: usize,
+    /// Peticiones en cola maximas antes de rechazar nuevas.
+    pub max_queued: usize,
+    pub max_connections_per_host: usize,
+    pub max_idle_connections: usize,
+    pub idle_timeout: Duration,
+    pub dns_timeout: Duration,
+    pub connect_timeout: Duration,
+    /// Plazo hasta recibir la cabecera de la respuesta.
+    pub response_timeout: Duration,
+    /// Plazo maximo sin recibir bytes del cuerpo.
+    pub read_timeout: Duration,
+    /// Plazo total por defecto de una peticion.
+    pub total_timeout: Duration,
+    /// Bytes maximos de un cuerpo ya descomprimido.
+    pub max_body_bytes: u64,
+    pub memory_cache_bytes: usize,
+    pub disk_cache_bytes: u64,
+    pub block_third_party_cookies: bool,
+    pub proxy: Option<Proxy>,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            user_agent: crate::policy::default_user_agent(),
+            accept_language: "en-US,en;q=0.9".into(),
+            incognito: false,
+            profile_dir: None,
+            max_workers: 32,
+            max_queued: 4096,
+            max_connections_per_host: 6,
+            max_idle_connections: 64,
+            idle_timeout: Duration::from_secs(90),
+            dns_timeout: Duration::from_secs(15),
+            connect_timeout: Duration::from_secs(30),
+            response_timeout: Duration::from_secs(60),
+            read_timeout: Duration::from_secs(60),
+            total_timeout: Duration::from_secs(30 * 60),
+            max_body_bytes: 1 << 30,
+            memory_cache_bytes: 32 << 20,
+            disk_cache_bytes: 256 << 20,
+            block_third_party_cookies: true,
+            proxy: None,
+        }
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Hilos de trabajo acotados con cola.
+struct Executor {
+    queue: Mutex<VecDeque<Job>>,
+    cv: Condvar,
+    threads: AtomicUsize,
+    idle: AtomicUsize,
+    max: usize,
+    max_queued: usize,
+    shutdown: AtomicBool,
+}
+
+impl Executor {
+    fn submit(self: &Arc<Executor>, job: Job) -> Result<(), Job> {
+        let mut q = match self.queue.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if q.len() >= self.max_queued {
+            return Err(job);
+        }
+        q.push_back(job);
+        let spawn = self.idle.load(Ordering::Acquire) < q.len() && self.threads.load(Ordering::Acquire) < self.max;
+        drop(q);
+        if spawn {
+            self.threads.fetch_add(1, Ordering::AcqRel);
+            let me = self.clone();
+            if std::thread::Builder::new().name("rsm-net".into()).spawn(move || me.work()).is_err() {
+                self.threads.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        self.cv.notify_one();
+        Ok(())
+    }
+
+    fn work(self: Arc<Executor>) {
+        loop {
+            let job = {
+                let mut q = match self.queue.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                loop {
+                    if let Some(j) = q.pop_front() {
+                        break Some(j);
+                    }
+                    if self.shutdown.load(Ordering::Acquire) {
+                        break None;
+                    }
+                    self.idle.fetch_add(1, Ordering::AcqRel);
+                    let (g, to) = match self.cv.wait_timeout(q, WORKER_IDLE) {
+                        Ok(r) => r,
+                        Err(p) => p.into_inner(),
+                    };
+                    self.idle.fetch_sub(1, Ordering::AcqRel);
+                    q = g;
+                    if to.timed_out() && q.is_empty() {
+                        break None;
+                    }
+                }
+            };
+            match job {
+                Some(j) => j(),
+                None => {
+                    self.threads.fetch_sub(1, Ordering::AcqRel);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+pub(crate) struct Inner {
+    pub config: Config,
+    pub cookies: CookieJar,
+    pub hsts: HstsStore,
+    pub cache: HttpCache,
+    pub pool: Arc<Pool>,
+    exec: Arc<Executor>,
+    /// Hosts para los que el integrador autorizo HTTP sin cifrar.
+    pub http_allowed: Mutex<HashSet<String>>,
+    /// Origenes iniciadores autorizados a pedir a la red local.
+    pub local_allowed: Mutex<HashSet<String>>,
+    pub preflight: Mutex<Vec<PreflightEntry>>,
+    last_save: Mutex<Instant>,
+    persist_dir: Option<PathBuf>,
+}
+
+/// Resultado de un preflight guardado.
+pub(crate) struct PreflightEntry {
+    pub key: String,
+    pub method: String,
+    pub headers: Vec<String>,
+    pub expires: i64,
+}
+
+/// Entradas maximas de la cache de preflight.
+pub(crate) const MAX_PREFLIGHT_ENTRIES: usize = 1024;
+
+impl Inner {
+    pub(crate) fn maybe_persist(&self) {
+        if self.persist_dir.is_none() {
+            return;
+        }
+        let due = {
+            let mut g = match self.last_save.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if g.elapsed() >= SAVE_INTERVAL {
+                *g = Instant::now();
+                true
+            } else {
+                false
+            }
+        };
+        if due {
+            let _ = self.persist();
+        }
+    }
+
+    fn persist(&self) -> Result<(), NetError> {
+        let Some(dir) = &self.persist_dir else { return Ok(()) };
+        if let Some(snap) = self.cookies.take_dirty_snapshot()
+            && let Err(e) = crate::store::save(&dir.join(COOKIE_FILE), COOKIE_ENTROPY, &snap) {
+                self.cookies.mark_dirty();
+                return Err(e);
+            }
+        if let Some(snap) = self.hsts.take_dirty_snapshot() {
+            crate::store::save(&dir.join(HSTS_FILE), HSTS_ENTROPY, &snap)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_http_allowed(&self, host: &str) -> bool {
+        match self.http_allowed.lock() {
+            Ok(g) => g.contains(host),
+            Err(p) => p.into_inner().contains(host),
+        }
+    }
+
+    pub(crate) fn is_local_allowed(&self, origin: &str) -> bool {
+        match self.local_allowed.lock() {
+            Ok(g) => g.contains(origin),
+            Err(p) => p.into_inner().contains(origin),
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let _ = self.persist();
+        self.exec.shutdown.store(true, Ordering::Release);
+        self.exec.cv.notify_all();
+        self.pool.clear_idle();
+    }
+}
+
+/// Cliente de red. Barato de clonar y compartible entre hilos.
+#[derive(Clone)]
+pub struct Client {
+    pub(crate) inner: Arc<Inner>,
+}
+
+impl Client {
+    /// Crea el cliente. Con perfil (y sin incognito) carga cookies y HSTS cifrados y abre la cache de disco.
+    pub fn new(config: Config) -> Result<Client, NetError> {
+        let persist_dir = if config.incognito { None } else { config.profile_dir.clone() };
+        let mut cache_dir = None;
+        if let Some(dir) = &persist_dir {
+            std::fs::create_dir_all(dir).map_err(|e| NetError::Io(e.kind()))?;
+            let c = dir.join(CACHE_DIR);
+            if config.disk_cache_bytes > 0 && std::fs::create_dir_all(&c).is_ok() {
+                cache_dir = Some(c);
+            }
+        }
+        let cookies = CookieJar::new(config.block_third_party_cookies);
+        let hsts = HstsStore::new();
+        if let Some(dir) = &persist_dir {
+            // Un archivo ilegible (otro usuario, corrupto) no impide arrancar: se empieza de cero.
+            if let Ok(Some(data)) = crate::store::load(&dir.join(COOKIE_FILE), COOKIE_ENTROPY) {
+                cookies.load_snapshot(&data);
+            }
+            if let Ok(Some(data)) = crate::store::load(&dir.join(HSTS_FILE), HSTS_ENTROPY) {
+                hsts.load_snapshot(&data);
+            }
+        }
+        let cache = HttpCache::new(config.memory_cache_bytes, if cache_dir.is_some() { config.disk_cache_bytes } else { 0 }, cache_dir);
+        let pool = Pool::new(config.max_connections_per_host, config.max_idle_connections, config.idle_timeout);
+        let exec = Arc::new(Executor {
+            queue: Mutex::new(VecDeque::new()),
+            cv: Condvar::new(),
+            threads: AtomicUsize::new(0),
+            idle: AtomicUsize::new(0),
+            max: config.max_workers.max(1),
+            max_queued: config.max_queued.max(1),
+            shutdown: AtomicBool::new(false),
+        });
+        Ok(Client {
+            inner: Arc::new(Inner {
+                config,
+                cookies,
+                hsts,
+                cache,
+                pool,
+                exec,
+                http_allowed: Mutex::new(HashSet::new()),
+                local_allowed: Mutex::new(HashSet::new()),
+                preflight: Mutex::new(Vec::new()),
+                last_save: Mutex::new(Instant::now()),
+                persist_dir,
+            }),
+        })
+    }
+
+    /// Lanza una peticion. Los eventos llegan por el `Fetch` devuelto; soltarlo la cancela.
+    pub fn fetch(&self, request: Request) -> Fetch {
+        let (tx, rx) = mpsc::sync_channel(EVENT_QUEUE);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let inner = self.inner.clone();
+        let c2 = cancel.clone();
+        let tx2 = tx.clone();
+        let job: Job = Box::new(move || crate::fetch::run(inner, request, tx2, c2));
+        if self.inner.exec.submit(job).is_err() {
+            let _ = tx.try_send(Event::Error(NetError::TooLarge("cola de peticiones")));
+        }
+        Fetch { rx, cancel, finished: false }
+    }
+
+    /// El integrador autoriza HTTP sin cifrar para `host` (tras avisar al usuario).
+    pub fn allow_http(&self, host: &str) {
+        if let Ok(mut g) = self.inner.http_allowed.lock() {
+            g.insert(host.to_ascii_lowercase());
+        }
+    }
+
+    /// Retira la autorizacion de HTTP para `host`.
+    pub fn revoke_http(&self, host: &str) {
+        if let Ok(mut g) = self.inner.http_allowed.lock() {
+            g.remove(&host.to_ascii_lowercase());
+        }
+    }
+
+    /// El integrador autoriza a `initiator` a pedir recursos de la red local.
+    pub fn allow_local_network(&self, initiator: &rsm_url::Origin) {
+        if let Ok(mut g) = self.inner.local_allowed.lock() {
+            g.insert(initiator.serialize());
+        }
+    }
+
+    pub fn cookies(&self) -> &CookieJar {
+        &self.inner.cookies
+    }
+
+    pub fn hsts(&self) -> &HstsStore {
+        &self.inner.hsts
+    }
+
+    pub fn cache(&self) -> &HttpCache {
+        &self.inner.cache
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.inner.config
+    }
+
+    /// Cierra las conexiones en reposo (p. ej. al cambiar de red).
+    pub fn close_idle_connections(&self) {
+        self.inner.pool.clear_idle();
+    }
+
+    /// Guarda ya cookies y HSTS en el perfil (no hace nada en incognito).
+    pub fn flush(&self) -> Result<(), NetError> {
+        self.inner.persist()
+    }
+}

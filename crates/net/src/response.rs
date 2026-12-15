@@ -1,0 +1,193 @@
+//! Respuesta por eventos y datos de seguridad de la conexion.
+
+use crate::error::NetError;
+use crate::headers::Headers;
+use crate::request::AddressSpace;
+use rsm_sys::tls::ConnectionInfo;
+use rsm_url::Url;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpVersion {
+    Http11,
+    Http2,
+    /// Respuestas sin red: `data:`, `file:` o cache sin revalidar.
+    None,
+}
+
+/// Tipo de respuesta segun Fetch. El integrador no debe exponer el cuerpo de una opaca a scripts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseType {
+    Basic,
+    Cors,
+    Opaque,
+    OpaqueRedirect,
+}
+
+/// Seguridad de la conexion que sirvio la respuesta.
+#[derive(Debug, Clone, Default)]
+pub struct SecurityInfo {
+    /// Datos TLS (version, cifrado, ALPN y cadena de certificados). `None` si no hubo TLS.
+    pub tls: Option<ConnectionInfo>,
+    /// La URL se paso a HTTPS por HSTS.
+    pub hsts_upgraded: bool,
+    /// La URL se paso a HTTPS por la politica de HTTPS primero.
+    pub https_first_upgraded: bool,
+    /// Se volvio a HTTP con autorizacion del integrador tras fallar HTTPS.
+    pub http_fallback: bool,
+}
+
+/// Cabecera de la respuesta final.
+#[derive(Debug, Clone)]
+pub struct ResponseHead {
+    /// URL final tras redirecciones.
+    pub url: Url,
+    /// Todas las URL recorridas, la primera es la pedida.
+    pub url_list: Vec<Url>,
+    pub status: u16,
+    pub status_text: String,
+    /// Cabeceras tal como llegaron (filtrar para scripts es cosa del integrador segun `response_type`).
+    pub headers: Headers,
+    pub version: HttpVersion,
+    pub response_type: ResponseType,
+    pub from_cache: bool,
+    pub remote_addr: Option<SocketAddr>,
+    /// Espacio de direcciones del servidor; los documentos lo pasan a sus subrecursos.
+    pub address_space: AddressSpace,
+    pub security: SecurityInfo,
+    /// Longitud del cuerpo codificado si se conoce.
+    pub content_length: Option<u64>,
+    /// `Referrer-Policy` de la respuesta, si la hay.
+    pub referrer_policy: Option<crate::request::ReferrerPolicy>,
+}
+
+/// Evento de una peticion en curso.
+#[derive(Debug)]
+pub enum Event {
+    /// Siempre el primero en una respuesta correcta.
+    Head(Box<ResponseHead>),
+    /// Trozo del cuerpo ya descomprimido.
+    Data(Vec<u8>),
+    /// Progreso en bytes recibidos de la red (comprimidos) y total si se conoce.
+    Progress { received: u64, total: Option<u64> },
+    /// Fin correcto; trailers si los hubo.
+    Done { trailers: Headers },
+    /// Fin con error. Puede llegar antes o despues de `Head`.
+    Error(NetError),
+}
+
+/// Peticion en curso. Soltarla la cancela.
+pub struct Fetch {
+    pub(crate) rx: Receiver<Event>,
+    pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) finished: bool,
+}
+
+impl Fetch {
+    /// Siguiente evento, bloqueando. `None` cuando ya no hay mas.
+    pub fn recv(&mut self) -> Option<Event> {
+        if self.finished {
+            return None;
+        }
+        match self.rx.recv() {
+            Ok(ev) => Some(self.track(ev)),
+            Err(_) => {
+                self.finished = true;
+                None
+            }
+        }
+    }
+
+    /// Como `recv` con plazo; `Err(())` si vence sin eventos.
+    #[allow(clippy::result_unit_err)]
+    pub fn recv_timeout(&mut self, d: Duration) -> Result<Option<Event>, ()> {
+        if self.finished {
+            return Ok(None);
+        }
+        match self.rx.recv_timeout(d) {
+            Ok(ev) => Ok(Some(self.track(ev))),
+            Err(RecvTimeoutError::Timeout) => Err(()),
+            Err(RecvTimeoutError::Disconnected) => {
+                self.finished = true;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Evento disponible sin bloquear.
+    pub fn try_recv(&mut self) -> Option<Event> {
+        if self.finished {
+            return None;
+        }
+        match self.rx.try_recv() {
+            Ok(ev) => Some(self.track(ev)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.finished = true;
+                None
+            }
+        }
+    }
+
+    fn track(&mut self, ev: Event) -> Event {
+        if matches!(ev, Event::Done { .. } | Event::Error(_)) {
+            self.finished = true;
+        }
+        ev
+    }
+
+    /// Cancela la peticion. Los eventos pendientes se descartan.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Manejador para cancelar desde otro hilo.
+    pub fn canceller(&self) -> Canceller {
+        Canceller(self.cancel.clone())
+    }
+
+    /// Consume todos los eventos y devuelve la respuesta completa (comodidad para pruebas).
+    pub fn collect(mut self) -> Result<(ResponseHead, Vec<u8>, Headers), NetError> {
+        let mut head = None;
+        let mut body = Vec::new();
+        while let Some(ev) = self.recv() {
+            match ev {
+                Event::Head(h) => head = Some(*h),
+                Event::Data(d) => body.extend_from_slice(&d),
+                Event::Progress { .. } => {}
+                Event::Done { trailers } => {
+                    return head.map(|h| (h, body, trailers)).ok_or(NetError::ConnectionClosed);
+                }
+                Event::Error(e) => return Err(e),
+            }
+        }
+        Err(NetError::Cancelled)
+    }
+}
+
+impl Drop for Fetch {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Iterator for Fetch {
+    type Item = Event;
+    fn next(&mut self) -> Option<Event> {
+        self.recv()
+    }
+}
+
+/// Permite cancelar una peticion desde otro hilo.
+#[derive(Clone)]
+pub struct Canceller(Arc<AtomicBool>);
+
+impl Canceller {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}

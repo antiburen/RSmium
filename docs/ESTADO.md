@@ -6,6 +6,9 @@
 | html | Parser HTML completo (tokenizador, construcción del árbol, fragmentos, serialización, codificaciones) |
 | url | URL Standard completo, IDNA, orígenes y sitios (Public Suffix List) |
 | sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer, TLS (Schannel), CNG y DPAPI |
+| codec | inflate, zlib, gzip, brotli (de una vez y en streaming), compresor deflate, CRC32, Adler32, base64 |
+| image | PNG y APNG, JPEG, GIF, WebP, BMP e ICO; animaciones bajo demanda; codificador PNG |
+| net | HTTP/1.1 y HTTP/2 sobre TLS, cookies, caché, HSTS, CORS y políticas de privacidad |
 | el resto | En desarrollo o pendiente |
 
 ## html
@@ -41,3 +44,30 @@ No soportado o pendiente:
 - El renderer recibe en su entorno las rutas del perfil del usuario (no puede acceder a ellas).
 - Lanzar dos procesos a la vez puede filtrar un handle de tubería al otro hijo.
 - Mica, color de título y bordes solo en Windows 11.
+
+## codec
+
+Contrastado con implementaciones independientes de brotli y zlib: 1518 casos de descompresión y 200 de compresión.
+
+No soportado: brotli de ventana grande y zlib con diccionario preestablecido.
+
+## image
+
+Contrastado con un decodificador independiente: PNG, GIF, BMP, ICO y WebP coinciden; JPEG dentro de ±3 por canal.
+
+No soportado o pendiente:
+- JPEG aritmético, jerárquico, sin pérdida y de 12 bits.
+- Perfiles de color ICC (PNG, JPEG, WebP); de PNG solo se expone gAMA.
+- La decodificación reducida de JPEG difiere de otras implementaciones en bordes duros.
+- Los límites acotan el lienzo, no todos los buffers internos (JPEG y WebP sin pérdida usan memoria adicional).
+
+## net
+
+Probado con servidores locales hostiles (cabeceras infinitas, bombas de compresión, HTTP/2 malformado).
+
+No soportado o pendiente:
+- HTTP/3, autenticación HTTP, peticiones de rango y respuestas 206 en caché.
+- Cuerpos de subida en streaming y progreso de subida.
+- Cookies `Partitioned`, lista de precarga HSTS, ORB/CORB y Client Hints.
+- Proxy del sistema: solo proxy HTTP explícito, y con proxy no se aplica la protección de red local.
+- HTTPS primero se aplica también a `localhost` y a direcciones IP.

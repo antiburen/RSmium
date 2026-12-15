@@ -1,0 +1,158 @@
+//! Errores tipados de la red.
+
+use rsm_sys::tls::{CertificateInfo, TlsError};
+use std::fmt;
+
+/// Motivo concreto de un certificado rechazado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertErrorKind {
+    Expired,
+    NameMismatch,
+    UntrustedRoot,
+    Revoked,
+    /// Otro fallo de validacion; el codigo es el de Windows (CERT_E_*, TRUST_E_*...).
+    Invalid(u32),
+}
+
+/// Fase en la que vencio un plazo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeoutPhase {
+    Dns,
+    Connect,
+    Tls,
+    /// Esperando la cabecera de respuesta.
+    Response,
+    /// Sin recibir bytes del cuerpo durante el plazo de inactividad.
+    Body,
+    /// Plazo total de la peticion.
+    Total,
+}
+
+/// Politica que bloqueo una peticion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockReason {
+    /// Contenido mixto: recurso inseguro pedido desde un contexto seguro.
+    MixedContent,
+    /// Peticion a la red local o loopback desde un contexto mas publico, sin autorizacion.
+    LocalNetwork,
+    /// Puerto vetado por Fetch ("bad port").
+    BadPort,
+    /// CORS fallo; el texto explica que comprobacion.
+    Cors(String),
+    /// Cross-Origin-Resource-Policy.
+    Corp,
+    /// `X-Content-Type-Options: nosniff` con un tipo MIME incompatible con el destino.
+    Nosniff,
+    /// `file:` solo se sirve en navegaciones iniciadas por el usuario.
+    FileNotAllowed,
+    /// El esquema no se puede usar para este tipo de peticion.
+    Scheme,
+    /// Credenciales incrustadas en la URL donde Fetch no las admite.
+    UrlCredentials,
+}
+
+/// Error de una peticion.
+#[derive(Debug, Clone)]
+pub enum NetError {
+    InvalidUrl,
+    UnsupportedScheme(String),
+    /// No se pudo resolver el nombre.
+    Dns(String),
+    /// Fallo al conectar con todas las direcciones.
+    Connect(std::io::ErrorKind),
+    Timeout(TimeoutPhase),
+    /// Certificado rechazado. La validacion no es opcional: no hay forma de saltarse este error.
+    Certificate { kind: CertErrorKind, cert: Option<Box<CertificateInfo>> },
+    /// Error de TLS no relacionado con el certificado (codigo SECURITY_STATUS).
+    Tls(u32),
+    /// HTTPS fallo y el integrador no autorizo volver a HTTP para este host.
+    HttpsUpgradeFailed(Box<NetError>),
+    /// Respuesta HTTP que no respeta el protocolo.
+    Protocol(String),
+    /// La respuesta supera un limite (cabeceras, cuerpo, descompresion...).
+    TooLarge(&'static str),
+    /// Fallo al descomprimir el cuerpo.
+    Decode(String),
+    TooManyRedirects,
+    /// `redirect: error` y la respuesta era una redireccion.
+    RedirectNotAllowed,
+    Blocked(BlockReason),
+    /// `only-if-cached` sin entrada en cache.
+    NotInCache,
+    /// Error de E/S local (archivos) o del socket.
+    Io(std::io::ErrorKind),
+    /// Cancelada por el integrador.
+    Cancelled,
+    /// El conector se cerro antes de terminar la respuesta.
+    ConnectionClosed,
+    /// Error de configuracion o de perfil.
+    Config(String),
+}
+
+impl NetError {
+    pub(crate) fn from_tls(e: TlsError) -> NetError {
+        match e {
+            TlsError::Expired(c) => NetError::Certificate { kind: CertErrorKind::Expired, cert: c },
+            TlsError::NameMismatch(c) => NetError::Certificate { kind: CertErrorKind::NameMismatch, cert: c },
+            TlsError::UntrustedRoot(c) => NetError::Certificate { kind: CertErrorKind::UntrustedRoot, cert: c },
+            TlsError::Revoked(c) => NetError::Certificate { kind: CertErrorKind::Revoked, cert: c },
+            TlsError::InvalidCertificate { code, cert } => {
+                NetError::Certificate { kind: CertErrorKind::Invalid(code), cert }
+            }
+            TlsError::Handshake(code) => NetError::Tls(code),
+            TlsError::Io(e) => NetError::from_io(&e, TimeoutPhase::Tls),
+            TlsError::Protocol(m) => NetError::Protocol(format!("TLS: {m}")),
+        }
+    }
+
+    pub(crate) fn from_io(e: &std::io::Error, phase: TimeoutPhase) -> NetError {
+        use std::io::ErrorKind::*;
+        match e.kind() {
+            TimedOut | WouldBlock => NetError::Timeout(phase),
+            UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe => NetError::ConnectionClosed,
+            k => NetError::Io(k),
+        }
+    }
+
+    /// Errores tras los que tiene sentido reintentar en una conexion nueva
+    /// (conexion reutilizada que el servidor ya habia cerrado).
+    pub(crate) fn is_stale_connection(&self) -> bool {
+        matches!(self, NetError::ConnectionClosed | NetError::Io(_))
+    }
+
+    pub fn is_certificate_error(&self) -> bool {
+        match self {
+            NetError::Certificate { .. } => true,
+            NetError::HttpsUpgradeFailed(inner) => inner.is_certificate_error(),
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for NetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NetError::InvalidUrl => write!(f, "URL no valida"),
+            NetError::UnsupportedScheme(s) => write!(f, "esquema no soportado: {s}"),
+            NetError::Dns(h) => write!(f, "no se pudo resolver {h}"),
+            NetError::Connect(k) => write!(f, "no se pudo conectar: {k:?}"),
+            NetError::Timeout(p) => write!(f, "tiempo agotado ({p:?})"),
+            NetError::Certificate { kind, .. } => write!(f, "certificado rechazado: {kind:?}"),
+            NetError::Tls(c) => write!(f, "error TLS 0x{c:08x}"),
+            NetError::HttpsUpgradeFailed(e) => write!(f, "HTTPS no disponible: {e}"),
+            NetError::Protocol(m) => write!(f, "error de protocolo: {m}"),
+            NetError::TooLarge(w) => write!(f, "limite superado: {w}"),
+            NetError::Decode(m) => write!(f, "error al descomprimir: {m}"),
+            NetError::TooManyRedirects => write!(f, "demasiadas redirecciones"),
+            NetError::RedirectNotAllowed => write!(f, "redireccion no permitida"),
+            NetError::Blocked(r) => write!(f, "bloqueada: {r:?}"),
+            NetError::NotInCache => write!(f, "no esta en cache"),
+            NetError::Io(k) => write!(f, "E/S: {k:?}"),
+            NetError::Cancelled => write!(f, "cancelada"),
+            NetError::ConnectionClosed => write!(f, "conexion cerrada"),
+            NetError::Config(m) => write!(f, "configuracion: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for NetError {}

@@ -1,0 +1,725 @@
+//! Cookies segun RFC 6265bis: analisis de `Set-Cookie`, almacen con limites, SameSite,
+//! prefijos `__Secure-`/`__Host-`, rechazo de sufijos publicos y bloqueo de terceros.
+
+use crate::time;
+use rsm_url::{Host, Site, Url};
+use std::sync::Mutex;
+
+/// Bytes maximos de nombre + valor.
+pub const MAX_NAME_VALUE: usize = 4096;
+/// Bytes maximos del valor de un atributo.
+pub const MAX_ATTRIBUTE_VALUE: usize = 1024;
+/// Cookies maximas por dominio registrable (como Chromium).
+pub const MAX_PER_SITE: usize = 180;
+/// Cookies maximas en total.
+pub const MAX_TOTAL: usize = 3000;
+/// Caducidad maxima: 400 dias.
+pub const MAX_AGE_SECS: i64 = 400 * 24 * 3600;
+/// Cabeceras `Set-Cookie` que se procesan por respuesta.
+pub const MAX_SET_COOKIE_PER_RESPONSE: usize = 128;
+/// Bytes maximos de una linea `Set-Cookie`.
+const MAX_SET_COOKIE_LINE: usize = 8192;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameSite {
+    Strict,
+    Lax,
+    None,
+    /// Sin atributo: se trata como Lax.
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    /// Dominio canonico, sin punto inicial.
+    pub domain: String,
+    pub host_only: bool,
+    pub path: String,
+    /// Segundos Unix; `None` = cookie de sesion.
+    pub expires: Option<i64>,
+    pub secure: bool,
+    pub http_only: bool,
+    pub same_site: SameSite,
+    pub creation: i64,
+    pub last_access: i64,
+    /// Orden de creacion para desempatar.
+    seq: u64,
+}
+
+/// Contexto SameSite de una peticion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameSiteContext {
+    /// Peticion del mismo sitio: se envian todas.
+    SameSite,
+    /// Navegacion de nivel superior entre sitios con metodo seguro: Lax y None.
+    LaxNavigation,
+    /// Entre sitios: solo None.
+    CrossSite,
+}
+
+/// Datos de la peticion que deciden que cookies se leen o se guardan.
+#[derive(Debug, Clone)]
+pub struct CookieContext<'a> {
+    pub url: &'a Url,
+    pub top_level_site: &'a Site,
+    pub same_site: SameSiteContext,
+    /// `true` para HTTP; `false` para `document.cookie` (no ve ni crea HttpOnly).
+    pub http_api: bool,
+}
+
+fn is_secure_url(url: &Url) -> bool {
+    url.origin().is_potentially_trustworthy()
+}
+
+fn canonical_host(url: &Url) -> Option<String> {
+    match url.host()? {
+        Host::Domain(d) => Some(d.to_ascii_lowercase()),
+        Host::Ipv4(ip) => Some(ip.to_string()),
+        Host::Ipv6(ip) => Some(format!("[{ip}]")),
+        _ => None,
+    }
+}
+
+fn is_ip_host(h: &str) -> bool {
+    h.starts_with('[') || h.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+/// Coincidencia de dominio (seccion 5.1.3).
+pub fn domain_match(host: &str, domain: &str) -> bool {
+    if host == domain {
+        return true;
+    }
+    !is_ip_host(host) && host.len() > domain.len() && host.ends_with(domain) && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+}
+
+/// Ruta por defecto (seccion 5.1.4).
+fn default_path(url: &Url) -> String {
+    let p = url.path();
+    if !p.starts_with('/') {
+        return "/".into();
+    }
+    match p.rfind('/') {
+        Some(0) | None => "/".into(),
+        Some(i) => p[..i].to_string(),
+    }
+}
+
+/// Coincidencia de ruta (seccion 5.1.4).
+pub fn path_match(req_path: &str, cookie_path: &str) -> bool {
+    req_path == cookie_path
+        || (req_path.starts_with(cookie_path)
+            && (cookie_path.ends_with('/') || req_path.as_bytes().get(cookie_path.len()) == Some(&b'/')))
+}
+
+#[derive(Debug, Default)]
+struct Parsed {
+    name: String,
+    value: String,
+    expires: Option<i64>,
+    max_age: Option<i64>,
+    domain: Option<String>,
+    path: Option<String>,
+    secure: bool,
+    http_only: bool,
+    same_site: Option<SameSite>,
+}
+
+fn trim_wsp(s: &str) -> &str {
+    s.trim_matches([' ', '\t'])
+}
+
+/// Analisis de `Set-Cookie` (seccion 5.6). `None` si la cookie debe ignorarse.
+fn parse_set_cookie(line: &str, now: i64) -> Option<Parsed> {
+    if line.len() > MAX_SET_COOKIE_LINE {
+        return None;
+    }
+    if line.chars().any(|c| (c < ' ' && c != '\t') || c == '\x7f') {
+        return None;
+    }
+    let (nv, attrs) = match line.find(';') {
+        Some(i) => (&line[..i], &line[i + 1..]),
+        None => (line, ""),
+    };
+    let (name, value) = match nv.find('=') {
+        Some(i) => (trim_wsp(&nv[..i]), trim_wsp(&nv[i + 1..])),
+        None => ("", trim_wsp(nv)),
+    };
+    if (name.is_empty() && value.is_empty()) || name.len() + value.len() > MAX_NAME_VALUE {
+        return None;
+    }
+    let mut p = Parsed { name: name.into(), value: value.into(), ..Default::default() };
+    for av in attrs.split(';') {
+        let (k, v) = match av.find('=') {
+            Some(i) => (trim_wsp(&av[..i]), trim_wsp(&av[i + 1..])),
+            None => (trim_wsp(av), ""),
+        };
+        if v.len() > MAX_ATTRIBUTE_VALUE {
+            continue;
+        }
+        match k.to_ascii_lowercase().as_str() {
+            "expires" => {
+                if let Some(t) = time::parse_cookie_date(v) {
+                    p.expires = Some(t);
+                }
+            }
+            "max-age" => {
+                let ok = v.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+                    && v.chars().skip(1).all(|c| c.is_ascii_digit());
+                if ok {
+                    let secs = v.parse::<i64>().unwrap_or(if v.starts_with('-') { i64::MIN } else { i64::MAX });
+                    p.max_age = Some(if secs <= 0 { i64::MIN } else { now.saturating_add(secs) });
+                }
+            }
+            "domain" => {
+                if !v.is_empty() {
+                    p.domain = Some(v.trim_start_matches('.').to_ascii_lowercase());
+                }
+            }
+            "path" => {
+                p.path = if v.starts_with('/') { Some(v.into()) } else { None };
+            }
+            "secure" => p.secure = true,
+            "httponly" => p.http_only = true,
+            "samesite" => {
+                p.same_site = Some(match v.to_ascii_lowercase().as_str() {
+                    "strict" => SameSite::Strict,
+                    "lax" => SameSite::Lax,
+                    "none" => SameSite::None,
+                    _ => SameSite::Default,
+                })
+            }
+            _ => {}
+        }
+    }
+    Some(p)
+}
+
+#[derive(Debug, Default)]
+struct Store {
+    cookies: Vec<Cookie>,
+    seq: u64,
+    dirty: bool,
+}
+
+/// Almacen de cookies compartible entre hilos.
+#[derive(Debug, Default)]
+pub struct CookieJar {
+    inner: Mutex<Store>,
+    /// Bloqueo de cookies de terceros (activo por defecto).
+    block_third_party: bool,
+}
+
+fn registrable_or_host(host: &str) -> String {
+    if is_ip_host(host) {
+        return host.to_string();
+    }
+    rsm_url::psl::registrable_domain(host).unwrap_or(host).to_string()
+}
+
+impl CookieJar {
+    pub fn new(block_third_party: bool) -> CookieJar {
+        CookieJar { inner: Mutex::new(Store::default()), block_third_party }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
+        match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        }
+    }
+
+    /// `true` si la peticion es de terceros y se bloquea.
+    fn blocked(&self, ctx: &CookieContext<'_>) -> bool {
+        self.block_third_party && Site::from_url(ctx.url) != *ctx.top_level_site
+    }
+
+    /// Guarda las cookies de una respuesta. Devuelve cuantas se aceptaron.
+    pub fn store_response<'h>(&self, ctx: &CookieContext<'_>, set_cookies: impl Iterator<Item = &'h str>) -> usize {
+        if self.blocked(ctx) {
+            return 0;
+        }
+        let now = time::now();
+        let mut accepted = 0;
+        for line in set_cookies.take(MAX_SET_COOKIE_PER_RESPONSE) {
+            if self.set_one(ctx, line, now) {
+                accepted += 1;
+            }
+        }
+        accepted
+    }
+
+    /// `document.cookie = ...` (sin HttpOnly).
+    pub fn set_from_script(&self, url: &Url, top_level_site: &Site, line: &str) -> bool {
+        let ctx = CookieContext { url, top_level_site, same_site: SameSiteContext::SameSite, http_api: false };
+        if self.blocked(&ctx) {
+            return false;
+        }
+        self.set_one(&ctx, line, time::now())
+    }
+
+    fn set_one(&self, ctx: &CookieContext<'_>, line: &str, now: i64) -> bool {
+        let url = ctx.url;
+        if !matches!(url.scheme(), "http" | "https") {
+            return false;
+        }
+        let Some(p) = parse_set_cookie(line, now) else { return false };
+        let Some(host) = canonical_host(url) else { return false };
+        let secure_origin = is_secure_url(url);
+
+        // Dominio.
+        let (domain, host_only) = match &p.domain {
+            Some(d) => {
+                let d = match rsm_url::idna::domain_to_ascii(d, false) {
+                    Ok(a) => a,
+                    Err(_) => return false,
+                };
+                if d.is_empty() {
+                    return false;
+                }
+                if rsm_url::psl::is_public_suffix(&d) {
+                    if d == host {
+                        (host.clone(), true)
+                    } else {
+                        return false;
+                    }
+                } else {
+                    if !domain_match(&host, &d) {
+                        return false;
+                    }
+                    if is_ip_host(&host) && d != host {
+                        return false;
+                    }
+                    (d, false)
+                }
+            }
+            None => (host.clone(), true),
+        };
+        let path = p.path.clone().unwrap_or_else(|| default_path(url));
+
+        if p.secure && !secure_origin {
+            return false;
+        }
+        if p.http_only && !ctx.http_api {
+            return false;
+        }
+        let same_site = p.same_site.unwrap_or(SameSite::Default);
+        // SameSite=None exige Secure.
+        if same_site == SameSite::None && !p.secure {
+            return false;
+        }
+        // Desde un contexto entre sitios solo se aceptan SameSite=None.
+        if ctx.same_site != SameSiteContext::SameSite && same_site != SameSite::None {
+            // Las navegaciones de nivel superior entre sitios si pueden fijar Lax/Default (5.7, paso 14).
+            if ctx.same_site != SameSiteContext::LaxNavigation {
+                return false;
+            }
+        }
+        // Prefijos (comparacion sin distinguir mayusculas, como el borrador actual).
+        let lname = p.name.to_ascii_lowercase();
+        if lname.starts_with("__secure-") && !(p.secure && secure_origin) {
+            return false;
+        }
+        if lname.starts_with("__host-") && !(p.secure && secure_origin && p.domain.is_none() && path == "/") {
+            return false;
+        }
+        if p.name.is_empty() {
+            let lv = p.value.to_ascii_lowercase();
+            if lv.starts_with("__secure-") || lv.starts_with("__host-") {
+                return false;
+            }
+        }
+
+        let expires = match (p.max_age, p.expires) {
+            (Some(t), _) => Some(t),
+            (None, Some(t)) => Some(t),
+            (None, None) => None,
+        }
+        .map(|t| t.min(now.saturating_add(MAX_AGE_SECS)));
+
+        let mut st = self.lock();
+        // Una cookie no segura no puede pisar una segura que coincida (seccion 5.7, paso 16).
+        if !p.secure {
+            let clash = st.cookies.iter().any(|c| {
+                c.secure
+                    && c.name == p.name
+                    && (domain_match(&domain, &c.domain) || domain_match(&c.domain, &domain))
+                    && path_match(&path, &c.path)
+            });
+            if clash {
+                return false;
+            }
+        }
+        let mut creation = now;
+        if let Some(i) =
+            st.cookies.iter().position(|c| c.name == p.name && c.domain == domain && c.host_only == host_only && c.path == path)
+        {
+            if st.cookies[i].http_only && !ctx.http_api {
+                return false;
+            }
+            creation = st.cookies[i].creation;
+            st.cookies.remove(i);
+            st.dirty = true;
+        }
+        if let Some(e) = expires
+            && e <= now {
+                // Caducada: solo sirve para borrar.
+                return true;
+            }
+        st.seq += 1;
+        let seq = st.seq;
+        st.cookies.push(Cookie {
+            name: p.name,
+            value: p.value,
+            domain: domain.clone(),
+            host_only,
+            path,
+            expires,
+            secure: p.secure,
+            http_only: p.http_only,
+            same_site,
+            creation,
+            last_access: now,
+            seq,
+        });
+        st.dirty = true;
+        Self::enforce_limits(&mut st, &domain, now);
+        true
+    }
+
+    fn enforce_limits(st: &mut Store, domain: &str, now: i64) {
+        st.cookies.retain(|c| c.expires.is_none_or(|e| e > now));
+        let site = registrable_or_host(domain);
+        let mut same: Vec<usize> =
+            (0..st.cookies.len()).filter(|&i| registrable_or_host(&st.cookies[i].domain) == site).collect();
+        if same.len() > MAX_PER_SITE {
+            // Primero las no seguras, luego las menos usadas.
+            same.sort_by_key(|&i| (st.cookies[i].secure, st.cookies[i].last_access, st.cookies[i].seq));
+            let mut drop: Vec<usize> = same[..same.len() - MAX_PER_SITE].to_vec();
+            drop.sort_unstable_by(|a, b| b.cmp(a));
+            for i in drop {
+                st.cookies.remove(i);
+            }
+        }
+        if st.cookies.len() > MAX_TOTAL {
+            let mut idx: Vec<usize> = (0..st.cookies.len()).collect();
+            idx.sort_by_key(|&i| (st.cookies[i].last_access, st.cookies[i].seq));
+            let mut drop: Vec<usize> = idx[..st.cookies.len() - MAX_TOTAL].to_vec();
+            drop.sort_unstable_by(|a, b| b.cmp(a));
+            for i in drop {
+                st.cookies.remove(i);
+            }
+        }
+    }
+
+    /// Valor de la cabecera `Cookie` para una peticion, o `None` si no hay ninguna.
+    pub fn cookie_header(&self, ctx: &CookieContext<'_>) -> Option<String> {
+        let list = self.matching(ctx);
+        if list.is_empty() {
+            return None;
+        }
+        Some(
+            list.iter()
+                .map(|c| if c.name.is_empty() { c.value.clone() } else { format!("{}={}", c.name, c.value) })
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    }
+
+    /// Cookies que se enviarian (seccion 5.8.3), ordenadas por ruta mas larga y antiguedad.
+    pub fn matching(&self, ctx: &CookieContext<'_>) -> Vec<Cookie> {
+        if self.blocked(ctx) || !matches!(ctx.url.scheme(), "http" | "https") {
+            return Vec::new();
+        }
+        let Some(host) = canonical_host(ctx.url) else { return Vec::new() };
+        let secure = is_secure_url(ctx.url);
+        let path = ctx.url.path().to_string();
+        let now = time::now();
+        let mut st = self.lock();
+        let before = st.cookies.len();
+        st.cookies.retain(|c| c.expires.is_none_or(|e| e > now));
+        if st.cookies.len() != before {
+            st.dirty = true;
+        }
+        let mut out = Vec::new();
+        for c in st.cookies.iter_mut() {
+            let host_ok = if c.host_only { host == c.domain } else { domain_match(&host, &c.domain) };
+            if !host_ok || !path_match(&path, &c.path) || (c.secure && !secure) || (c.http_only && !ctx.http_api) {
+                continue;
+            }
+            let ss_ok = match ctx.same_site {
+                SameSiteContext::SameSite => true,
+                SameSiteContext::LaxNavigation => c.same_site != SameSite::Strict,
+                SameSiteContext::CrossSite => c.same_site == SameSite::None,
+            };
+            if !ss_ok {
+                continue;
+            }
+            c.last_access = now;
+            out.push(c.clone());
+        }
+        out.sort_by(|a, b| b.path.len().cmp(&a.path.len()).then(a.creation.cmp(&b.creation)).then(a.seq.cmp(&b.seq)));
+        out
+    }
+
+    /// Todas las cookies (para la interfaz de ajustes).
+    pub fn all(&self) -> Vec<Cookie> {
+        self.lock().cookies.clone()
+    }
+
+    /// Borra todas las cookies.
+    pub fn clear(&self) {
+        let mut st = self.lock();
+        st.cookies.clear();
+        st.dirty = true;
+    }
+
+    /// Borra las cookies cuyo dominio pertenece al sitio registrable de `host`.
+    pub fn clear_site(&self, host: &str) {
+        let site = registrable_or_host(host);
+        let mut st = self.lock();
+        st.cookies.retain(|c| registrable_or_host(&c.domain) != site);
+        st.dirty = true;
+    }
+
+    pub fn len(&self) -> usize {
+        self.lock().cookies.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Serializa las cookies persistentes si hubo cambios desde la ultima vez.
+    pub(crate) fn take_dirty_snapshot(&self) -> Option<Vec<u8>> {
+        let mut st = self.lock();
+        if !st.dirty {
+            return None;
+        }
+        st.dirty = false;
+        let now = time::now();
+        let mut out = String::new();
+        for c in st.cookies.iter().filter(|c| c.expires.is_some_and(|e| e > now)) {
+            let ss = match c.same_site {
+                SameSite::Strict => "s",
+                SameSite::Lax => "l",
+                SameSite::None => "n",
+                SameSite::Default => "d",
+            };
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                crate::store::escape(&c.name),
+                crate::store::escape(&c.value),
+                c.domain,
+                c.host_only as u8,
+                crate::store::escape(&c.path),
+                c.expires.unwrap_or(0),
+                c.secure as u8,
+                c.http_only as u8,
+                ss,
+                c.creation,
+                c.last_access
+            ));
+        }
+        Some(out.into_bytes())
+    }
+
+    pub(crate) fn mark_dirty(&self) {
+        self.lock().dirty = true;
+    }
+
+    /// Carga lo guardado por `take_dirty_snapshot`. Las lineas invalidas se ignoran.
+    pub(crate) fn load_snapshot(&self, data: &[u8]) {
+        let text = String::from_utf8_lossy(data);
+        let now = time::now();
+        let mut st = self.lock();
+        for line in text.lines().take(MAX_TOTAL) {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() != 11 {
+                continue;
+            }
+            let num = |s: &str| s.parse::<i64>().ok();
+            let (Some(exp), Some(creation), Some(last)) = (num(f[5]), num(f[9]), num(f[10])) else { continue };
+            if exp <= now {
+                continue;
+            }
+            let same_site = match f[8] {
+                "s" => SameSite::Strict,
+                "l" => SameSite::Lax,
+                "n" => SameSite::None,
+                _ => SameSite::Default,
+            };
+            let name = crate::store::unescape(f[0]);
+            let value = crate::store::unescape(f[1]);
+            if name.len() + value.len() > MAX_NAME_VALUE {
+                continue;
+            }
+            st.seq += 1;
+            let seq = st.seq;
+            st.cookies.push(Cookie {
+                name,
+                value,
+                domain: f[2].to_ascii_lowercase(),
+                host_only: f[3] == "1",
+                path: crate::store::unescape(f[4]),
+                expires: Some(exp.min(now.saturating_add(MAX_AGE_SECS))),
+                secure: f[6] == "1",
+                http_only: f[7] == "1",
+                same_site,
+                creation,
+                last_access: last,
+                seq,
+            });
+        }
+        st.dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    fn ctx<'a>(url: &'a Url, top: &'a Site) -> CookieContext<'a> {
+        CookieContext { url, top_level_site: top, same_site: SameSiteContext::SameSite, http_api: true }
+    }
+
+    fn set(jar: &CookieJar, url: &str, line: &str) -> bool {
+        let url = u(url);
+        let top = Site::from_url(&url);
+        jar.store_response(&ctx(&url, &top), std::iter::once(line)) == 1
+    }
+
+    fn get(jar: &CookieJar, url: &str) -> Option<String> {
+        let url = u(url);
+        let top = Site::from_url(&url);
+        jar.cookie_header(&ctx(&url, &top))
+    }
+
+    #[test]
+    fn basic_set_and_get() {
+        let jar = CookieJar::new(true);
+        assert!(set(&jar, "https://www.example.com/a/b", "id=1"));
+        assert!(set(&jar, "https://www.example.com/", "x=2; Path=/; Domain=example.com"));
+        assert_eq!(get(&jar, "https://www.example.com/a/c").as_deref(), Some("id=1; x=2"));
+        assert_eq!(get(&jar, "https://www.example.com/").as_deref(), Some("x=2"));
+        assert_eq!(get(&jar, "https://sub.example.com/").as_deref(), Some("x=2"));
+        assert_eq!(get(&jar, "https://other.com/"), None);
+    }
+
+    #[test]
+    fn public_suffix_and_foreign_domains_rejected() {
+        let jar = CookieJar::new(true);
+        assert!(!set(&jar, "https://www.example.com/", "a=1; Domain=com"));
+        assert!(!set(&jar, "https://foo.github.io/", "a=1; Domain=github.io"));
+        assert!(!set(&jar, "https://www.example.com/", "a=1; Domain=other.com"));
+        // Dominio igual al sufijo publico que es el propio host: cookie de host.
+        assert!(set(&jar, "https://github.io/", "a=1; Domain=github.io"));
+        assert!(jar.all()[0].host_only);
+    }
+
+    #[test]
+    fn secure_and_prefixes() {
+        let jar = CookieJar::new(true);
+        assert!(!set(&jar, "http://example.com/", "a=1; Secure"));
+        assert!(!set(&jar, "https://example.com/", "__Secure-a=1"));
+        assert!(set(&jar, "https://example.com/", "__Secure-a=1; Secure"));
+        assert!(!set(&jar, "https://example.com/", "__Host-b=1; Secure; Path=/; Domain=example.com"));
+        assert!(!set(&jar, "https://example.com/x/", "__Host-b=1; Secure"));
+        assert!(set(&jar, "https://example.com/", "__Host-b=1; Secure; Path=/"));
+        assert!(!set(&jar, "https://example.com/", "__host-c=1"));
+        assert!(!set(&jar, "https://example.com/", "=__Host-x"));
+        // Una cookie no segura no pisa una segura.
+        assert!(set(&jar, "https://example.com/", "s=1; Secure"));
+        assert!(!set(&jar, "http://example.com/", "s=2"));
+        assert_eq!(get(&jar, "http://example.com/"), None);
+    }
+
+    #[test]
+    fn http_only_and_script() {
+        let jar = CookieJar::new(true);
+        assert!(set(&jar, "https://example.com/", "h=1; HttpOnly"));
+        let url = u("https://example.com/");
+        let top = Site::from_url(&url);
+        assert!(!jar.set_from_script(&url, &top, "h=2"));
+        assert!(!jar.set_from_script(&url, &top, "j=2; HttpOnly"));
+        assert!(jar.set_from_script(&url, &top, "j=2"));
+        let script = CookieContext { http_api: false, ..ctx(&url, &top) };
+        assert_eq!(jar.cookie_header(&script).as_deref(), Some("j=2"));
+    }
+
+    #[test]
+    fn samesite_rules() {
+        let jar = CookieJar::new(true);
+        assert!(set(&jar, "https://a.com/", "strict=1; SameSite=Strict"));
+        assert!(set(&jar, "https://a.com/", "lax=1; SameSite=Lax"));
+        assert!(set(&jar, "https://a.com/", "def=1"));
+        assert!(set(&jar, "https://a.com/", "none=1; SameSite=None; Secure"));
+        assert!(!set(&jar, "https://a.com/", "bad=1; SameSite=None"));
+        let url = u("https://a.com/");
+        let top = Site::from_url(&url);
+        let nav = CookieContext { same_site: SameSiteContext::LaxNavigation, ..ctx(&url, &top) };
+        assert_eq!(jar.cookie_header(&nav).as_deref(), Some("lax=1; def=1; none=1"));
+        let cross = CookieContext { same_site: SameSiteContext::CrossSite, ..ctx(&url, &top) };
+        assert_eq!(jar.cookie_header(&cross).as_deref(), Some("none=1"));
+    }
+
+    #[test]
+    fn third_party_blocked() {
+        let jar = CookieJar::new(true);
+        assert!(set(&jar, "https://tracker.com/", "t=1; SameSite=None; Secure"));
+        let url = u("https://tracker.com/pixel");
+        let top = Site::from_url(&u("https://news.com/"));
+        let c = CookieContext { same_site: SameSiteContext::CrossSite, ..ctx(&url, &top) };
+        assert_eq!(jar.cookie_header(&c), None);
+        assert_eq!(jar.store_response(&c, std::iter::once("t2=1; SameSite=None; Secure")), 0);
+        let open = CookieJar::new(false);
+        assert_eq!(open.store_response(&c, std::iter::once("t2=1; SameSite=None; Secure")), 1);
+    }
+
+    #[test]
+    fn expiry_and_limits() {
+        let jar = CookieJar::new(true);
+        assert!(set(&jar, "https://a.com/", "x=1; Max-Age=100"));
+        assert!(set(&jar, "https://a.com/", "x=1; Max-Age=0"));
+        assert_eq!(get(&jar, "https://a.com/"), None);
+        assert!(set(&jar, "https://a.com/", "y=1; Expires=Wed, 21 Oct 2099 07:28:00 GMT"));
+        let c = &jar.all()[0];
+        assert!(c.expires.unwrap() <= time::now() + MAX_AGE_SECS);
+        for i in 0..(MAX_PER_SITE + 20) {
+            assert!(set(&jar, "https://a.com/", &format!("c{i}=v")));
+        }
+        assert_eq!(jar.len(), MAX_PER_SITE);
+        let big = format!("n={}", "v".repeat(MAX_NAME_VALUE));
+        assert!(!set(&jar, "https://a.com/", &big));
+        assert!(!set(&jar, "https://a.com/", "a=b\x01c"));
+    }
+
+    #[test]
+    fn path_rules() {
+        assert!(path_match("/a/b", "/a"));
+        assert!(path_match("/a/b", "/a/"));
+        assert!(!path_match("/ab", "/a"));
+        assert_eq!(default_path(&u("https://a.com/x/y/z")), "/x/y");
+        assert_eq!(default_path(&u("https://a.com/x")), "/");
+        assert!(domain_match("a.b.com", "b.com"));
+        assert!(!domain_match("ab.com", "b.com"));
+    }
+
+    #[test]
+    fn snapshot_roundtrip() {
+        let jar = CookieJar::new(true);
+        assert!(set(&jar, "https://a.com/", "p=1\tq; Max-Age=1000; HttpOnly"));
+        assert!(set(&jar, "https://a.com/", "session=1"));
+        let snap = jar.take_dirty_snapshot().unwrap();
+        assert!(jar.take_dirty_snapshot().is_none());
+        let j2 = CookieJar::new(true);
+        j2.load_snapshot(&snap);
+        assert_eq!(j2.len(), 1);
+        assert!(j2.all()[0].http_only);
+    }
+}

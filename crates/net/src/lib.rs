@@ -1,1 +1,39 @@
 //! Red: HTTP, cookies, cache, HSTS y politica de privacidad
+//!
+//! Cliente HTTP/1.1 y HTTP/2 sobre `std::net` y TLS de Schannel (`rsm-sys`). El integrador crea un
+//! [`Client`], lanza [`Request`]s con [`Client::fetch`] y recibe [`Event`]s por el [`Fetch`] devuelto.
+//!
+//! Politica por defecto: HTTPS primero (HTTP solo con autorizacion del integrador), HSTS,
+//! contenido mixto bloqueado, cookies de terceros bloqueadas, `strict-origin-when-cross-origin`,
+//! proteccion de red local sobre la IP resuelta y ninguna peticion que no pida el integrador.
+
+pub mod cache;
+mod client;
+mod connect;
+pub mod cookies;
+mod decode;
+mod error;
+mod fetch;
+mod h1;
+mod h2;
+pub mod headers;
+pub mod hsts;
+mod policy;
+mod pool;
+mod request;
+mod response;
+mod schemes;
+mod store;
+pub mod time;
+
+pub use client::{Client, Config, Proxy};
+pub use connect::address_space;
+pub use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase};
+pub use headers::Headers;
+pub use policy::{CHROME_MAJOR, compute_referrer, default_user_agent};
+pub use request::{
+    AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request,
+};
+pub use response::{Canceller, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
+pub use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion};
+pub use schemes::{DataUrl, parse_data_url};

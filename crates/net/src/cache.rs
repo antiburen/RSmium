@@ -1,0 +1,637 @@
+//! Cache HTTP privada (RFC 9111) en memoria y disco, con presupuesto en bytes y particionada
+//! por sitio de nivel superior.
+
+use crate::headers::Headers;
+use crate::time;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+/// Fraccion del tiempo desde Last-Modified usada como frescura heuristica (RFC 9111, 4.2.2).
+const HEURISTIC_FRACTION: i64 = 10;
+/// Frescura heuristica maxima: una semana.
+const HEURISTIC_MAX: i64 = 7 * 24 * 3600;
+/// Bytes maximos de una entrada en disco (cabeceras incluidas) al leerla.
+const MAX_DISK_ENTRY: u64 = 64 * 1024 * 1024;
+/// Entradas maximas del indice de disco.
+const MAX_DISK_ENTRIES: usize = 100_000;
+
+/// Codigos cacheables por defecto (RFC 9110, 15.1).
+fn heuristically_cacheable(status: u16) -> bool {
+    matches!(status, 200 | 203 | 204 | 300 | 301 | 308 | 404 | 405 | 410 | 414 | 501)
+}
+
+/// Directivas de `Cache-Control`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CacheControl {
+    pub max_age: Option<i64>,
+    pub no_store: bool,
+    pub no_cache: bool,
+    pub must_revalidate: bool,
+    pub public: bool,
+    pub private: bool,
+    pub immutable: bool,
+    pub only_if_cached: bool,
+    pub max_stale: Option<i64>,
+    pub min_fresh: Option<i64>,
+}
+
+impl CacheControl {
+    pub fn parse(h: &Headers) -> CacheControl {
+        let mut cc = CacheControl::default();
+        for item in h.get_list("cache-control") {
+            let (k, v) = match item.find('=') {
+                Some(i) => (item[..i].trim().to_ascii_lowercase(), Some(item[i + 1..].trim().trim_matches('"').to_string())),
+                None => (item.trim().to_ascii_lowercase(), None),
+            };
+            let secs = |v: &Option<String>| -> Option<i64> {
+                let v = v.as_ref()?;
+                if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                Some(v.parse::<i64>().unwrap_or(i64::MAX / 4).min(i64::MAX / 4))
+            };
+            match k.as_str() {
+                "max-age" => {
+                    // Valores repetidos o invalidos: se trata como caducada (RFC 9111, 4.2.1).
+                    cc.max_age = Some(if cc.max_age.is_some() { 0 } else { secs(&v).unwrap_or(0) });
+                }
+                "no-store" => cc.no_store = true,
+                "no-cache" => cc.no_cache = true,
+                "must-revalidate" | "proxy-revalidate" => cc.must_revalidate = true,
+                "public" => cc.public = true,
+                "private" => cc.private = true,
+                "immutable" => cc.immutable = true,
+                "only-if-cached" => cc.only_if_cached = true,
+                "max-stale" => cc.max_stale = Some(secs(&v).unwrap_or(i64::MAX / 4)),
+                "min-fresh" => cc.min_fresh = secs(&v),
+                _ => {}
+            }
+        }
+        if h.get_list("pragma").iter().any(|p| p.eq_ignore_ascii_case("no-cache")) && !h.contains("cache-control") {
+            cc.no_cache = true;
+        }
+        cc
+    }
+}
+
+/// Respuesta guardada. El cuerpo va tal como llego (con su Content-Encoding).
+#[derive(Debug, Clone)]
+pub struct CachedResponse {
+    /// Clave completa (particion + URL); sirve para detectar colisiones en disco.
+    pub url: String,
+    pub status: u16,
+    pub reason: String,
+    pub headers: Headers,
+    pub body: Arc<Vec<u8>>,
+    pub request_time: i64,
+    pub response_time: i64,
+    /// Valores de las cabeceras de peticion nombradas en `Vary`.
+    pub vary: Vec<(String, Option<String>)>,
+}
+
+impl CachedResponse {
+    fn size(&self) -> usize {
+        self.body.len() + self.headers.byte_size() + self.url.len() + 128
+    }
+
+    /// Edad actual (RFC 9111, 4.2.3).
+    pub fn current_age(&self, now: i64) -> i64 {
+        let date = self.headers.get("date").and_then(time::parse_http_date).unwrap_or(self.response_time);
+        let age_value = self.headers.get("age").and_then(|a| a.trim().parse::<i64>().ok()).unwrap_or(0).max(0);
+        let apparent = (self.response_time - date).max(0);
+        let delay = (self.response_time - self.request_time).max(0);
+        let corrected_initial = apparent.max(age_value.saturating_add(delay));
+        corrected_initial.saturating_add((now - self.response_time).max(0))
+    }
+
+    /// Tiempo de frescura (RFC 9111, 4.2.1).
+    pub fn freshness_lifetime(&self) -> i64 {
+        let cc = CacheControl::parse(&self.headers);
+        if let Some(m) = cc.max_age {
+            return m;
+        }
+        let date = self.headers.get("date").and_then(time::parse_http_date).unwrap_or(self.response_time);
+        if let Some(exp) = self.headers.get("expires") {
+            // Expires invalido = ya caducada.
+            return time::parse_http_date(exp).map(|e| (e - date).max(0)).unwrap_or(0);
+        }
+        if heuristically_cacheable(self.status)
+            && let Some(lm) = self.headers.get("last-modified").and_then(time::parse_http_date) {
+                return ((date - lm).max(0) / HEURISTIC_FRACTION).min(HEURISTIC_MAX);
+            }
+        0
+    }
+
+    pub fn is_fresh(&self, now: i64, req_cc: &CacheControl) -> bool {
+        let cc = CacheControl::parse(&self.headers);
+        if cc.no_cache {
+            return false;
+        }
+        let mut lifetime = self.freshness_lifetime();
+        if let Some(m) = req_cc.max_age {
+            lifetime = lifetime.min(m);
+        }
+        let age = self.current_age(now) + req_cc.min_fresh.unwrap_or(0);
+        if age < lifetime {
+            return true;
+        }
+        !cc.must_revalidate && req_cc.max_stale.is_some_and(|s| age < lifetime.saturating_add(s))
+    }
+
+    pub fn has_validator(&self) -> bool {
+        self.headers.contains("etag") || self.headers.contains("last-modified")
+    }
+
+    /// Cabeceras condicionales para revalidar.
+    pub fn conditional_headers(&self) -> Vec<(&'static str, String)> {
+        let mut v = Vec::new();
+        if let Some(e) = self.headers.get("etag") {
+            v.push(("if-none-match", e.to_string()));
+        }
+        if let Some(l) = self.headers.get("last-modified") {
+            v.push(("if-modified-since", l.to_string()));
+        }
+        v
+    }
+
+    /// Combina las cabeceras de un 304 (RFC 9111, 3.2).
+    pub fn updated_with(&self, fresh: &Headers, request_time: i64, response_time: i64) -> CachedResponse {
+        let mut headers = self.headers.clone();
+        for (n, _) in fresh.iter() {
+            if matches!(n, "content-length" | "content-encoding" | "transfer-encoding" | "content-range" | "set-cookie") {
+                continue;
+            }
+            headers.remove(n);
+        }
+        for (n, v) in fresh.iter() {
+            if matches!(n, "content-length" | "content-encoding" | "transfer-encoding" | "content-range" | "set-cookie") {
+                continue;
+            }
+            headers.push_raw(n.to_string(), v.to_string());
+        }
+        CachedResponse { headers, request_time, response_time, ..self.clone() }
+    }
+}
+
+/// Clave: particion (sitio de nivel superior) + URL sin fragmento.
+pub fn cache_key(partition: &str, url: &str) -> String {
+    format!("{partition} {url}")
+}
+
+/// Cabeceras de la peticion seleccionadas por `Vary`. `None` si Vary es `*`.
+pub fn vary_values(resp_headers: &Headers, req_headers: &Headers) -> Option<Vec<(String, Option<String>)>> {
+    let mut out = Vec::new();
+    for name in resp_headers.get_list("vary") {
+        if name == "*" {
+            return None;
+        }
+        let n = name.to_ascii_lowercase();
+        let v = req_headers.get_combined(&n);
+        out.push((n, v));
+    }
+    Some(out)
+}
+
+/// Si una respuesta se puede guardar (RFC 9111, seccion 3).
+pub fn is_storable(status: u16, req_headers: &Headers, resp_headers: &Headers, had_authorization: bool) -> bool {
+    let rcc = CacheControl::parse(req_headers);
+    let cc = CacheControl::parse(resp_headers);
+    if rcc.no_store || cc.no_store || status == 206 || (100..200).contains(&status) {
+        return false;
+    }
+    if had_authorization && !(cc.public || cc.must_revalidate) {
+        return false;
+    }
+    if resp_headers.get_list("vary").iter().any(|v| v == "*") {
+        return false;
+    }
+    let explicit = cc.max_age.is_some() || resp_headers.contains("expires") || cc.public;
+    let validator = resp_headers.contains("etag") || resp_headers.contains("last-modified");
+    explicit || (heuristically_cacheable(status) && validator)
+}
+
+struct MemEntry {
+    resp: Arc<CachedResponse>,
+    size: usize,
+    tick: u64,
+}
+
+struct DiskEntry {
+    size: u64,
+    tick: u64,
+}
+
+struct Inner {
+    mem: HashMap<String, MemEntry>,
+    mem_lru: BTreeMap<u64, String>,
+    mem_bytes: usize,
+    disk: HashMap<String, DiskEntry>,
+    disk_lru: BTreeMap<u64, String>,
+    disk_bytes: u64,
+    tick: u64,
+}
+
+/// Cache HTTP. Sin directorio, solo memoria (modo incognito).
+pub struct HttpCache {
+    inner: Mutex<Inner>,
+    mem_budget: usize,
+    disk_budget: u64,
+    dir: Option<PathBuf>,
+    pub(crate) max_entry: usize,
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+impl HttpCache {
+    pub fn new(mem_budget: usize, disk_budget: u64, dir: Option<PathBuf>) -> HttpCache {
+        let max_entry = (mem_budget / 4).max((disk_budget / 8).min(usize::MAX as u64) as usize).min(32 * 1024 * 1024);
+        let cache = HttpCache {
+            inner: Mutex::new(Inner {
+                mem: HashMap::new(),
+                mem_lru: BTreeMap::new(),
+                mem_bytes: 0,
+                disk: HashMap::new(),
+                disk_lru: BTreeMap::new(),
+                disk_bytes: 0,
+                tick: 0,
+            }),
+            mem_budget,
+            disk_budget,
+            dir,
+            max_entry,
+        };
+        cache.scan_disk();
+        cache
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        }
+    }
+
+    /// Construye el indice del disco a partir de los archivos (mas recientes primero en conservar).
+    fn scan_disk(&self) {
+        let Some(dir) = &self.dir else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut files: Vec<(String, u64, std::time::SystemTime)> = Vec::new();
+        for e in rd.flatten().take(MAX_DISK_ENTRIES) {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if let Ok(m) = e.metadata() {
+                files.push((name, m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)));
+            }
+        }
+        files.sort_by_key(|f| f.2);
+        let mut g = self.lock();
+        for (name, size, _) in files {
+            g.tick += 1;
+            let t = g.tick;
+            g.disk_bytes += size;
+            g.disk_lru.insert(t, name.clone());
+            g.disk.insert(name, DiskEntry { size, tick: t });
+        }
+        self.evict_disk(&mut g);
+    }
+
+    fn file_name(key: &str) -> Option<String> {
+        rsm_sys::crypto::sha256(key.as_bytes()).ok().map(|h| hex(&h))
+    }
+
+    pub fn lookup(&self, key: &str) -> Option<Arc<CachedResponse>> {
+        let mut g = self.lock();
+        g.tick += 1;
+        let t = g.tick;
+        if let Some(e) = g.mem.get_mut(key) {
+            let old = e.tick;
+            e.tick = t;
+            let resp = e.resp.clone();
+            g.mem_lru.remove(&old);
+            g.mem_lru.insert(t, key.to_string());
+            return Some(resp);
+        }
+        let dir = self.dir.as_ref()?;
+        let name = Self::file_name(key)?;
+        let old = g.disk.get(&name)?.tick;
+        drop(g);
+        let path = dir.join(&name);
+        let resp = std::fs::metadata(&path)
+            .ok()
+            .filter(|m| m.len() <= MAX_DISK_ENTRY)
+            .and_then(|_| std::fs::read(&path).ok())
+            .and_then(|data| decode_entry(&data))
+            .filter(|r| r.url == key);
+        let mut g = self.lock();
+        match resp {
+            Some(r) => {
+                if let Some(e) = g.disk.get_mut(&name) {
+                    e.tick = t;
+                }
+                g.disk_lru.remove(&old);
+                g.disk_lru.insert(t, name);
+                let r = Arc::new(r);
+                self.insert_mem(&mut g, key, r.clone());
+                Some(r)
+            }
+            None => {
+                self.remove_disk(&mut g, &name);
+                None
+            }
+        }
+    }
+
+    fn insert_mem(&self, g: &mut Inner, key: &str, resp: Arc<CachedResponse>) {
+        let size = resp.size();
+        if size > self.mem_budget {
+            return;
+        }
+        if let Some(old) = g.mem.remove(key) {
+            g.mem_bytes -= old.size;
+            g.mem_lru.remove(&old.tick);
+        }
+        g.tick += 1;
+        let t = g.tick;
+        g.mem_bytes += size;
+        g.mem_lru.insert(t, key.to_string());
+        g.mem.insert(key.to_string(), MemEntry { resp, size, tick: t });
+        while g.mem_bytes > self.mem_budget {
+            let Some((&t, _)) = g.mem_lru.iter().next() else { break };
+            if let Some(k) = g.mem_lru.remove(&t)
+                && let Some(e) = g.mem.remove(&k) {
+                    g.mem_bytes -= e.size;
+                }
+        }
+    }
+
+    pub fn store(&self, key: &str, resp: CachedResponse) {
+        if resp.size() > self.max_entry {
+            return;
+        }
+        let resp = Arc::new(resp);
+        let mut g = self.lock();
+        self.insert_mem(&mut g, key, resp.clone());
+        let (Some(dir), Some(name)) = (&self.dir, Self::file_name(key)) else { return };
+        if g.disk.len() >= MAX_DISK_ENTRIES && !g.disk.contains_key(&name)
+            && let Some((_, n)) = g.disk_lru.iter().next().map(|(a, b)| (*a, b.clone())) {
+                self.remove_disk(&mut g, &n);
+            }
+        drop(g);
+        let data = encode_entry(key, &resp);
+        let path = dir.join(&name);
+        let tmp = dir.join(format!("{name}.tmp"));
+        if std::fs::write(&tmp, &data).is_err() || std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+        let mut g = self.lock();
+        if let Some(old) = g.disk.remove(&name) {
+            g.disk_bytes -= old.size;
+            g.disk_lru.remove(&old.tick);
+        }
+        g.tick += 1;
+        let t = g.tick;
+        g.disk_bytes += data.len() as u64;
+        g.disk_lru.insert(t, name.clone());
+        g.disk.insert(name, DiskEntry { size: data.len() as u64, tick: t });
+        self.evict_disk(&mut g);
+    }
+
+    fn remove_disk(&self, g: &mut Inner, name: &str) {
+        if let Some(e) = g.disk.remove(name) {
+            g.disk_bytes -= e.size;
+            g.disk_lru.remove(&e.tick);
+        }
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+
+    fn evict_disk(&self, g: &mut Inner) {
+        while g.disk_bytes > self.disk_budget {
+            let Some(name) = g.disk_lru.values().next().cloned() else { break };
+            self.remove_disk(g, &name);
+        }
+    }
+
+    pub fn remove(&self, key: &str) {
+        let mut g = self.lock();
+        if let Some(e) = g.mem.remove(key) {
+            g.mem_bytes -= e.size;
+            g.mem_lru.remove(&e.tick);
+        }
+        if let Some(name) = Self::file_name(key)
+            && g.disk.contains_key(&name) {
+                self.remove_disk(&mut g, &name);
+            }
+    }
+
+    /// Vacia memoria y disco.
+    pub fn clear(&self) {
+        let mut g = self.lock();
+        g.mem.clear();
+        g.mem_lru.clear();
+        g.mem_bytes = 0;
+        let names: Vec<String> = g.disk.keys().cloned().collect();
+        for n in names {
+            self.remove_disk(&mut g, &n);
+        }
+    }
+
+    /// Bytes usados en memoria y en disco.
+    pub fn usage(&self) -> (usize, u64) {
+        let g = self.lock();
+        (g.mem_bytes, g.disk_bytes)
+    }
+}
+
+const DISK_MAGIC: &[u8] = b"RSMC1\n";
+
+fn encode_entry(key: &str, r: &CachedResponse) -> Vec<u8> {
+    use crate::store::escape;
+    let mut head = String::new();
+    head.push_str(&escape(key));
+    head.push('\n');
+    head.push_str(&format!("{}\n{}\n{}\n{}\n", r.status, escape(&r.reason), r.request_time, r.response_time));
+    head.push_str(&format!("{}\n", r.vary.len()));
+    for (n, v) in &r.vary {
+        match v {
+            Some(v) => head.push_str(&format!("{}\t1\t{}\n", escape(n), escape(v))),
+            None => head.push_str(&format!("{}\t0\t\n", escape(n))),
+        }
+    }
+    head.push_str(&format!("{}\n", r.headers.len()));
+    for (n, v) in r.headers.iter() {
+        head.push_str(&format!("{}\t{}\n", n, escape(v)));
+    }
+    let hb = head.into_bytes();
+    let mut out = Vec::with_capacity(DISK_MAGIC.len() + 8 + hb.len() + r.body.len());
+    out.extend_from_slice(DISK_MAGIC);
+    out.extend_from_slice(&(hb.len() as u64).to_le_bytes());
+    out.extend_from_slice(&hb);
+    out.extend_from_slice(&r.body);
+    out
+}
+
+fn decode_entry(data: &[u8]) -> Option<CachedResponse> {
+    use crate::store::unescape;
+    let rest = data.strip_prefix(DISK_MAGIC)?;
+    let hl = u64::from_le_bytes(rest.get(..8)?.try_into().ok()?) as usize;
+    let head = std::str::from_utf8(rest.get(8..8usize.checked_add(hl)?)?).ok()?;
+    let body = rest.get(8 + hl..)?.to_vec();
+    let mut lines = head.split('\n');
+    let key = unescape(lines.next()?);
+    let status: u16 = lines.next()?.parse().ok()?;
+    let reason = unescape(lines.next()?);
+    let request_time: i64 = lines.next()?.parse().ok()?;
+    let response_time: i64 = lines.next()?.parse().ok()?;
+    let nv: usize = lines.next()?.parse().ok()?;
+    let mut vary = Vec::new();
+    for _ in 0..nv.min(64) {
+        let l = lines.next()?;
+        let f: Vec<&str> = l.splitn(3, '\t').collect();
+        if f.len() != 3 {
+            return None;
+        }
+        vary.push((unescape(f[0]), if f[1] == "1" { Some(unescape(f[2])) } else { None }));
+    }
+    let nh: usize = lines.next()?.parse().ok()?;
+    let mut headers = Headers::new();
+    for _ in 0..nh.min(1024) {
+        let l = lines.next()?;
+        let (n, v) = l.split_once('\t')?;
+        headers.push_raw(n.to_string(), unescape(v));
+    }
+    // La URL no se guarda aparte: la clave lleva particion + URL.
+    let url = key;
+    Some(CachedResponse { url, status, reason, headers, body: Arc::new(body), request_time, response_time, vary })
+}
+
+/// Comprueba si las cabeceras de la peticion coinciden con las guardadas por `Vary`.
+pub fn vary_matches(stored: &CachedResponse, req_headers: &Headers) -> bool {
+    stored.vary.iter().all(|(n, v)| req_headers.get_combined(n).as_deref() == v.as_deref())
+}
+
+/// URL de las cabeceras `Location`/`Content-Location` de la respuesta para invalidar.
+pub fn invalidation_targets(resp: &Headers) -> Vec<String> {
+    let mut v = Vec::new();
+    for n in ["location", "content-location"] {
+        if let Some(l) = resp.get(n) {
+            v.push(l.to_string());
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(pairs: &[(&str, &str)]) -> Headers {
+        let mut x = Headers::new();
+        for (n, v) in pairs {
+            x.append(n, v);
+        }
+        x
+    }
+
+    fn resp(headers: Headers, body: &[u8]) -> CachedResponse {
+        let now = time::now();
+        CachedResponse {
+            url: "p https://a.com/".into(),
+            status: 200,
+            reason: "OK".into(),
+            headers,
+            body: Arc::new(body.to_vec()),
+            request_time: now,
+            response_time: now,
+            vary: vec![],
+        }
+    }
+
+    #[test]
+    fn freshness() {
+        let now = time::now();
+        let r = resp(h(&[("cache-control", "max-age=60")]), b"x");
+        assert!(r.is_fresh(now, &CacheControl::default()));
+        assert!(!r.is_fresh(now + 61, &CacheControl::default()));
+        let r = resp(h(&[("cache-control", "max-age=60, no-cache")]), b"x");
+        assert!(!r.is_fresh(now, &CacheControl::default()));
+        let date = time::format_http_date(now);
+        let lm = time::format_http_date(now - 1000);
+        let r = resp(h(&[("date", &date), ("last-modified", &lm)]), b"x");
+        assert_eq!(r.freshness_lifetime(), 100);
+        let r = resp(h(&[("date", &date), ("expires", "0")]), b"x");
+        assert_eq!(r.freshness_lifetime(), 0);
+        let r = resp(h(&[("cache-control", "max-age=10"), ("age", "20")]), b"x");
+        assert!(!r.is_fresh(now, &CacheControl::default()));
+    }
+
+    #[test]
+    fn storability() {
+        let empty = Headers::new();
+        assert!(is_storable(200, &empty, &h(&[("cache-control", "max-age=1")]), false));
+        assert!(!is_storable(200, &empty, &h(&[("cache-control", "no-store")]), false));
+        assert!(!is_storable(200, &h(&[("cache-control", "no-store")]), &h(&[("cache-control", "max-age=1")]), false));
+        assert!(!is_storable(200, &empty, &h(&[("cache-control", "max-age=1")]), true));
+        assert!(is_storable(200, &empty, &h(&[("etag", "\"a\"")]), false));
+        assert!(!is_storable(500, &empty, &h(&[("etag", "\"a\"")]), false));
+        assert!(!is_storable(200, &empty, &h(&[("cache-control", "max-age=1"), ("vary", "*")]), false));
+    }
+
+    #[test]
+    fn memory_budget_and_disk_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("rsm-net-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = HttpCache::new(20_000, 40_000, Some(dir.clone()));
+        for i in 0..20 {
+            let mut r = resp(h(&[("cache-control", "max-age=60")]), &vec![b'a'; 3000]);
+            r.url = format!("p https://a.com/{i}");
+            c.store(&r.url.clone(), r);
+        }
+        let (mem, disk) = c.usage();
+        assert!(mem <= 20_000);
+        assert!(disk <= 40_000);
+        // La ultima sigue; la primera ya no.
+        assert!(c.lookup("p https://a.com/19").is_some());
+        assert!(c.lookup("p https://a.com/0").is_none());
+        // Nueva instancia: lee del disco.
+        let c2 = HttpCache::new(20_000, 40_000, Some(dir.clone()));
+        let r = c2.lookup("p https://a.com/19").unwrap();
+        assert_eq!(r.body.len(), 3000);
+        assert_eq!(r.headers.get("cache-control"), Some("max-age=60"));
+        c2.clear();
+        assert_eq!(c2.usage(), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_disk_entries_are_dropped() {
+        assert!(decode_entry(b"RSMC1\n\xff\xff\xff\xff\xff\xff\xff\xff").is_none());
+        assert!(decode_entry(b"garbage").is_none());
+        let r = resp(h(&[("a", "b")]), b"body");
+        let enc = encode_entry("p https://a.com/", &r);
+        let d = decode_entry(&enc).unwrap();
+        assert_eq!(d.body.as_slice(), b"body");
+        // Truncada en la cabecera: se rechaza sin panics.
+        assert!(decode_entry(&enc[..12]).is_none());
+    }
+
+    #[test]
+    fn vary_and_304_merge() {
+        let mut r = resp(h(&[("vary", "accept-language"), ("etag", "\"1\""), ("content-length", "4")]), b"body");
+        r.vary = vary_values(&r.headers, &h(&[("accept-language", "en")])).unwrap();
+        assert!(vary_matches(&r, &h(&[("accept-language", "en")])));
+        assert!(!vary_matches(&r, &h(&[("accept-language", "es")])));
+        let u = r.updated_with(&h(&[("etag", "\"2\""), ("content-length", "0")]), 1, 2);
+        assert_eq!(u.headers.get("etag"), Some("\"2\""));
+        assert_eq!(u.headers.get("content-length"), Some("4"));
+        assert_eq!(r.conditional_headers()[0].0, "if-none-match");
+    }
+}

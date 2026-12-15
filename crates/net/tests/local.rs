@@ -1,0 +1,576 @@
+//! Pruebas con servidores locales propios sobre `std::net`, incluidas respuestas hostiles.
+
+use rsm_net::*;
+use rsm_url::{Site, Url};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Peticion recibida por el servidor de pruebas.
+#[derive(Debug, Clone)]
+struct Req {
+    head: String,
+    body: Vec<u8>,
+}
+
+impl Req {
+    fn line(&self) -> &str {
+        self.head.lines().next().unwrap_or("")
+    }
+    fn header(&self, name: &str) -> Option<String> {
+        self.head.lines().skip(1).find_map(|l| {
+            let (n, v) = l.split_once(':')?;
+            n.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        })
+    }
+}
+
+fn read_req(s: &mut TcpStream) -> Option<Req> {
+    let mut buf = Vec::new();
+    let mut b = [0u8; 1];
+    while !buf.ends_with(b"\r\n\r\n") {
+        match s.read(&mut b) {
+            Ok(1) => buf.push(b[0]),
+            _ => return None,
+        }
+        if buf.len() == 1 && buf[0] == 0x16 {
+            // ClientHello de TLS contra un servidor en claro: se corta.
+            return None;
+        }
+        if buf.len() > 1 << 20 {
+            return None;
+        }
+    }
+    let head = String::from_utf8_lossy(&buf).to_string();
+    let len = head
+        .lines()
+        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+        .unwrap_or(0);
+    let mut body = vec![0u8; len];
+    s.read_exact(&mut body).ok()?;
+    Some(Req { head, body })
+}
+
+type Handler = dyn Fn(&mut TcpStream, &Req, usize) -> bool + Send + Sync;
+
+struct Server {
+    addr: SocketAddr,
+    reqs: Arc<Mutex<Vec<Req>>>,
+    conns: Arc<AtomicUsize>,
+}
+
+impl Server {
+    fn url(&self, path: &str) -> Url {
+        Url::parse(&format!("http://{}{}", self.addr, path)).unwrap()
+    }
+    fn count(&self) -> usize {
+        self.reqs.lock().unwrap().len()
+    }
+}
+
+/// Servidor HTTP/1.1: `handler(stream, req, indice)` responde; devuelve si mantener la conexion.
+fn serve(handler: impl Fn(&mut TcpStream, &Req, usize) -> bool + Send + Sync + 'static) -> Server {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let reqs = Arc::new(Mutex::new(Vec::new()));
+    let conns = Arc::new(AtomicUsize::new(0));
+    let handler: Arc<Handler> = Arc::new(handler);
+    let (r2, c2) = (reqs.clone(), conns.clone());
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            c2.fetch_add(1, Ordering::SeqCst);
+            let (h, r) = (handler.clone(), r2.clone());
+            std::thread::spawn(move || {
+                while let Some(req) = read_req(&mut s) {
+                    let idx = {
+                        let mut g = r.lock().unwrap();
+                        g.push(req.clone());
+                        g.len() - 1
+                    };
+                    if !h(&mut s, &req, idx) {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Server { addr, reqs, conns }
+}
+
+fn respond(s: &mut TcpStream, status: &str, headers: &[(&str, &str)], body: &[u8]) -> bool {
+    let mut out = format!("HTTP/1.1 {status}\r\n");
+    for (n, v) in headers {
+        out.push_str(&format!("{n}: {v}\r\n"));
+    }
+    out.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+    let mut data = out.into_bytes();
+    data.extend_from_slice(body);
+    s.write_all(&data).is_ok()
+}
+
+fn client() -> Client {
+    Client::new(Config { response_timeout: Duration::from_secs(5), read_timeout: Duration::from_secs(5), ..Config::default() })
+        .unwrap()
+}
+
+/// Cliente que ya autorizo HTTP en 127.0.0.1.
+fn http_client() -> Client {
+    let c = client();
+    c.allow_http("127.0.0.1");
+    c
+}
+
+#[test]
+fn get_keepalive_and_headers() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[("Content-Type", "text/plain")], b"hola"));
+    let c = http_client();
+    for _ in 0..3 {
+        let (head, body, _) = c.fetch(Request::navigate(srv.url("/a?b=1"))).collect().unwrap();
+        assert_eq!(head.status, 200);
+        assert_eq!(body, b"hola");
+        assert_eq!(head.version, HttpVersion::Http11);
+        assert_eq!(head.address_space, AddressSpace::Local);
+        assert!(head.security.tls.is_none());
+    }
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 1, "keep-alive debe reutilizar la conexion");
+    let r = &srv.reqs.lock().unwrap()[0];
+    assert_eq!(r.line(), "GET /a?b=1 HTTP/1.1");
+    let ua = r.header("user-agent").unwrap();
+    assert!(ua.starts_with("Mozilla/5.0 (Windows NT 10.0; Win64; x64)") && ua.contains("Chrome/"));
+    assert_eq!(r.header("accept-encoding").as_deref(), Some("gzip, deflate, br"));
+    assert_eq!(r.header("upgrade-insecure-requests").as_deref(), Some("1"));
+    // Sin metadatos Sec-Fetch para destinos no confiables... 127.0.0.1 si es confiable.
+    assert_eq!(r.header("sec-fetch-site").as_deref(), Some("none"));
+}
+
+#[test]
+fn https_first_requires_authorization() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[], b"x"));
+    let c = client();
+    let e = c.fetch(Request::navigate(srv.url("/"))).collect().unwrap_err();
+    assert!(matches!(e, NetError::HttpsUpgradeFailed(_)), "{e:?}");
+    // Con permiso para esta peticion: HTTPS falla y se vuelve a HTTP.
+    let mut r = Request::navigate(srv.url("/"));
+    r.allow_http_fallback = true;
+    let (head, body, _) = c.fetch(r).collect().unwrap();
+    assert_eq!(body, b"x");
+    assert!(head.security.http_fallback);
+}
+
+#[test]
+fn chunked_trailers_and_gzip() {
+    let srv = serve(|s, req, _| {
+        if req.line().contains("/gz") {
+            let gz = rsm_codec::deflate::gzip_compress(&b"comprimido ".repeat(1000));
+            return respond(s, "200 OK", &[("Content-Encoding", "gzip")], &gz);
+        }
+        let body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: x-t\r\n\r\n5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nx-t: fin\r\n\r\n";
+        s.write_all(body).is_ok()
+    });
+    let c = http_client();
+    let (_, body, trailers) = c.fetch(Request::get(srv.url("/ch"))).collect().unwrap();
+    assert_eq!(body, b"hello world");
+    assert_eq!(trailers.get("x-t"), Some("fin"));
+    let (_, body, _) = c.fetch(Request::get(srv.url("/gz"))).collect().unwrap();
+    assert_eq!(body, b"comprimido ".repeat(1000));
+    // La conexion siguio viva tras chunked.
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn hostile_infinite_headers() {
+    let srv = serve(|s, _, _| {
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\n");
+        let line = format!("X-Junk: {}\r\n", "a".repeat(1000));
+        for _ in 0..10_000 {
+            if s.write_all(line.as_bytes()).is_err() {
+                break;
+            }
+        }
+        false
+    });
+    let e = http_client().fetch(Request::get(srv.url("/"))).collect().unwrap_err();
+    assert!(matches!(e, NetError::TooLarge(_)), "{e:?}");
+}
+
+#[test]
+fn hostile_many_small_headers() {
+    let srv = serve(|s, _, _| {
+        let mut out = b"HTTP/1.1 200 OK\r\n".to_vec();
+        for i in 0..5000 {
+            out.extend_from_slice(format!("h{i}: v\r\n").as_bytes());
+        }
+        out.extend_from_slice(b"\r\n");
+        let _ = s.write_all(&out);
+        false
+    });
+    let e = http_client().fetch(Request::get(srv.url("/"))).collect().unwrap_err();
+    assert!(matches!(e, NetError::TooLarge(_)), "{e:?}");
+}
+
+#[test]
+fn hostile_compression_bomb() {
+    let zeros = vec![0u8; 64 << 20];
+    let gz = Arc::new(rsm_codec::deflate::gzip_compress(&zeros));
+    let g2 = gz.clone();
+    let srv = serve(move |s, _, _| respond(s, "200 OK", &[("Content-Encoding", "gzip")], &g2));
+    let c = Client::new(Config { max_body_bytes: 4 << 20, ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let e = c.fetch(Request::get(srv.url("/"))).collect().unwrap_err();
+    assert!(matches!(e, NetError::TooLarge(_)), "{e:?}");
+    assert!(gz.len() < 1 << 20);
+}
+
+#[test]
+fn hostile_bad_framing() {
+    let srv = serve(|s, req, _| {
+        let raw: &[u8] = if req.line().contains("/cl") {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab"
+        } else if req.line().contains("/short") {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc"
+        } else if req.line().contains("/chunk") {
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"
+        } else if req.line().contains("/status") {
+            b"HTTP/1.1 2000 OK\r\n\r\n"
+        } else {
+            b"\x00\x01garbage\r\n\r\n"
+        };
+        let _ = s.write_all(raw);
+        false
+    });
+    let c = http_client();
+    for p in ["/cl", "/short", "/chunk", "/status", "/garbage"] {
+        let r = c.fetch(Request::get(srv.url(p))).collect();
+        assert!(r.is_err(), "{p}");
+    }
+}
+
+#[test]
+fn slow_server_times_out() {
+    let srv = serve(|_, _, _| {
+        std::thread::sleep(Duration::from_secs(3));
+        false
+    });
+    let c = Client::new(Config { response_timeout: Duration::from_millis(500), ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let e = c.fetch(Request::get(srv.url("/"))).collect().unwrap_err();
+    assert!(matches!(e, NetError::Timeout(TimeoutPhase::Response)), "{e:?}");
+}
+
+#[test]
+fn redirects_follow_fetch_rules() {
+    let srv = serve(|s, req, _| {
+        let line = req.line().to_string();
+        if line.starts_with("POST /r302") {
+            respond(s, "302 Found", &[("Location", "/final")], b"")
+        } else if line.contains("/loop") {
+            respond(s, "301 Moved", &[("Location", "/loop")], b"")
+        } else if line.contains("/todata") {
+            respond(s, "302 Found", &[("Location", "data:,x")], b"")
+        } else {
+            respond(s, "200 OK", &[], line.as_bytes())
+        }
+    });
+    let c = http_client();
+    let mut r = Request::get(srv.url("/r302"));
+    r.method = Method::Post;
+    r.body = Body::from("a=1");
+    r.headers.append("content-type", "application/x-www-form-urlencoded");
+    let (head, body, _) = c.fetch(r).collect().unwrap();
+    assert_eq!(body, b"GET /final HTTP/1.1");
+    assert_eq!(head.url_list.len(), 2);
+    {
+        let reqs = srv.reqs.lock().unwrap();
+        assert_eq!(reqs[0].body, b"a=1");
+        assert!(reqs[1].body.is_empty() && reqs[1].header("content-type").is_none());
+    }
+    let e = c.fetch(Request::get(srv.url("/loop"))).collect().unwrap_err();
+    assert!(matches!(e, NetError::TooManyRedirects));
+    let e = c.fetch(Request::get(srv.url("/todata"))).collect().unwrap_err();
+    assert!(matches!(e, NetError::Blocked(BlockReason::Scheme)));
+    let mut m = Request::get(srv.url("/loop"));
+    m.redirect = RedirectMode::Manual;
+    let (head, _, _) = c.fetch(m).collect().unwrap();
+    assert_eq!(head.response_type, ResponseType::OpaqueRedirect);
+    let mut er = Request::get(srv.url("/loop"));
+    er.redirect = RedirectMode::Error;
+    assert!(matches!(c.fetch(er).collect(), Err(NetError::RedirectNotAllowed)));
+}
+
+#[test]
+fn cookies_roundtrip_and_third_party_block() {
+    let srv = serve(|s, req, _| {
+        if req.line().contains("/set") {
+            respond(s, "200 OK", &[("Set-Cookie", "sid=abc; Path=/; HttpOnly"), ("Set-Cookie", "bad=1; Domain=com")], b"")
+        } else {
+            let c = req.header("cookie").unwrap_or_default();
+            respond(s, "200 OK", &[], c.as_bytes())
+        }
+    });
+    let c = http_client();
+    c.fetch(Request::navigate(srv.url("/set"))).collect().unwrap();
+    let (_, body, _) = c.fetch(Request::navigate(srv.url("/get"))).collect().unwrap();
+    assert_eq!(body, b"sid=abc");
+    // Peticion de terceros: el sitio de nivel superior es otro.
+    let doc = Url::parse("https://news.example/").unwrap();
+    let mut r = Request::subresource(srv.url("/get"), &doc, Destination::Image, Site::from_url(&doc));
+    r.credentials = CredentialsMode::Include;
+    r.allow_local_network = true;
+    let (_, body, _) = c.fetch(r).collect().unwrap();
+    assert_eq!(body, b"", "las cookies de terceros no se envian");
+}
+
+#[test]
+fn http_cache_fresh_and_revalidation() {
+    let srv = serve(|s, req, _| {
+        if req.line().contains("/fresh") {
+            respond(s, "200 OK", &[("Cache-Control", "max-age=600")], b"fresh")
+        } else if req.header("if-none-match").as_deref() == Some("\"v1\"") {
+            let _ = s.write_all(b"HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n");
+            true
+        } else {
+            respond(s, "200 OK", &[("ETag", "\"v1\""), ("Cache-Control", "no-cache")], b"etag")
+        }
+    });
+    let c = http_client();
+    for _ in 0..3 {
+        let (_, b, _) = c.fetch(Request::get(srv.url("/fresh"))).collect().unwrap();
+        assert_eq!(b, b"fresh");
+    }
+    assert_eq!(srv.count(), 1);
+    let (h1, b1, _) = c.fetch(Request::get(srv.url("/e"))).collect().unwrap();
+    let (_, b2, _) = c.fetch(Request::get(srv.url("/e"))).collect().unwrap();
+    assert_eq!((b1.as_slice(), b2.as_slice()), (&b"etag"[..], &b"etag"[..]));
+    assert!(!h1.from_cache);
+    assert_eq!(srv.count(), 3);
+    // Otra particion (otro sitio de nivel superior) no comparte cache.
+    let doc = Url::parse("https://other.example/").unwrap();
+    let mut r = Request::subresource(srv.url("/fresh"), &doc, Destination::Image, Site::from_url(&doc));
+    r.allow_local_network = true;
+    c.fetch(r).collect().unwrap();
+    assert_eq!(srv.count(), 4);
+    let mut oc = Request::get(srv.url("/nada"));
+    oc.cache = CacheMode::OnlyIfCached;
+    assert!(matches!(c.fetch(oc).collect(), Err(NetError::NotInCache)));
+}
+
+#[test]
+fn local_network_protection() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[("Access-Control-Allow-Origin", "*")], b"ok"));
+    let c = http_client();
+    let doc = Url::parse("https://public.example/page").unwrap();
+    let r = Request::subresource(srv.url("/"), &doc, Destination::Image, Site::from_url(&doc));
+    let e = c.fetch(r.clone()).collect().unwrap_err();
+    assert!(matches!(e, NetError::Blocked(BlockReason::LocalNetwork)), "{e:?}");
+    assert_eq!(srv.count(), 0, "no debe salir ni una peticion");
+    // Un documento que ya es local si puede.
+    let mut local = r.clone();
+    local.initiator_address_space = AddressSpace::Local;
+    assert!(c.fetch(local).collect().is_ok());
+    // Autorizacion del integrador.
+    c.allow_local_network(&doc.origin());
+    assert!(c.fetch(r).collect().is_ok());
+}
+
+#[test]
+fn cors_and_preflight() {
+    let srv = serve(|s, req, _| {
+        let line = req.line().to_string();
+        if line.starts_with("OPTIONS") {
+            return respond(
+                s,
+                "204 No Content",
+                &[
+                    ("Access-Control-Allow-Origin", "https://app.example"),
+                    ("Access-Control-Allow-Methods", "PUT"),
+                    ("Access-Control-Allow-Headers", "x-token"),
+                ],
+                b"",
+            );
+        }
+        if line.contains("/open") || line.starts_with("PUT") {
+            respond(s, "200 OK", &[("Access-Control-Allow-Origin", "https://app.example")], b"ok")
+        } else {
+            respond(s, "200 OK", &[], b"secret")
+        }
+    });
+    let c = http_client();
+    let doc = Url::parse("https://app.example/").unwrap();
+    let mk = |m: Method, p: &str| {
+        let mut r = Request::cors(m, srv.url(p), &doc, Site::from_url(&doc));
+        r.allow_local_network = true;
+        r
+    };
+    assert!(matches!(c.fetch(mk(Method::Get, "/closed")).collect(), Err(NetError::Blocked(BlockReason::Cors(_)))));
+    let (h, b, _) = c.fetch(mk(Method::Get, "/open")).collect().unwrap();
+    assert_eq!((h.response_type, b.as_slice()), (ResponseType::Cors, &b"ok"[..]));
+    let mut put = mk(Method::Put, "/x");
+    put.headers.append("x-token", "1");
+    assert!(c.fetch(put).collect().is_ok());
+    let reqs = srv.reqs.lock().unwrap().clone();
+    let pre = reqs.iter().find(|r| r.line().starts_with("OPTIONS")).unwrap();
+    assert_eq!(pre.header("access-control-request-method").as_deref(), Some("PUT"));
+    assert_eq!(pre.header("origin").as_deref(), Some("https://app.example"));
+    assert!(pre.header("cookie").is_none());
+    let mut bad = mk(Method::Put, "/x");
+    bad.headers.append("x-other", "1");
+    assert!(matches!(c.fetch(bad).collect(), Err(NetError::Blocked(BlockReason::Cors(_)))));
+}
+
+#[test]
+fn nosniff_and_corp() {
+    let srv = serve(|s, req, _| {
+        if req.line().contains("/corp") {
+            respond(s, "200 OK", &[("Cross-Origin-Resource-Policy", "same-origin")], b"x")
+        } else {
+            respond(s, "200 OK", &[("Content-Type", "text/html"), ("X-Content-Type-Options", "nosniff")], b"<p>")
+        }
+    });
+    let c = http_client();
+    let doc = Url::parse("https://app.example/").unwrap();
+    let mut s = Request::subresource(srv.url("/js"), &doc, Destination::Script, Site::from_url(&doc));
+    s.allow_local_network = true;
+    assert!(matches!(c.fetch(s).collect(), Err(NetError::Blocked(BlockReason::Nosniff))));
+    let mut i = Request::subresource(srv.url("/corp"), &doc, Destination::Image, Site::from_url(&doc));
+    i.allow_local_network = true;
+    assert!(matches!(c.fetch(i).collect(), Err(NetError::Blocked(BlockReason::Corp))));
+}
+
+#[test]
+fn mixed_content_blocked() {
+    let c = client();
+    c.allow_http("insecure.example");
+    let doc = Url::parse("https://secure.example/").unwrap();
+    let r = Request::subresource(Url::parse("http://insecure.example/a.js").unwrap(), &doc, Destination::Script, Site::from_url(&doc));
+    assert!(matches!(c.fetch(r).collect(), Err(NetError::Blocked(BlockReason::MixedContent))));
+}
+
+#[test]
+fn data_and_file_schemes() {
+    let c = client();
+    let (h, b, _) = c.fetch(Request::get(Url::parse("data:text/plain;base64,aG9sYQ==").unwrap())).collect().unwrap();
+    assert_eq!(b, b"hola");
+    assert_eq!(h.headers.get("content-type"), Some("text/plain"));
+    let dir = std::env::temp_dir().join(format!("rsm-net-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("t.txt");
+    std::fs::write(&f, b"local").unwrap();
+    let url = Url::parse(&format!("file:///{}", f.to_string_lossy().replace('\\', "/"))).unwrap();
+    let (_, b, _) = c.fetch(Request::navigate(url.clone())).collect().unwrap();
+    assert_eq!(b, b"local");
+    // Una pagina no puede leer archivos locales.
+    let doc = Url::parse("https://evil.example/").unwrap();
+    let r = Request::subresource(url, &doc, Destination::Image, Site::from_url(&doc));
+    assert!(matches!(c.fetch(r).collect(), Err(NetError::Blocked(BlockReason::FileNotAllowed))));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancellation_stops_transfer() {
+    let srv = serve(|s, _, _| {
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\n");
+        let chunk = vec![b'a'; 65536];
+        while s.write_all(&chunk).is_ok() {}
+        false
+    });
+    let c = http_client();
+    let mut f = c.fetch(Request::get(srv.url("/")));
+    let mut got = 0;
+    while let Some(ev) = f.recv() {
+        if let Event::Data(d) = ev {
+            got += d.len();
+            if got > 200_000 {
+                break;
+            }
+        }
+    }
+    let canceller = f.canceller();
+    canceller.cancel();
+    drop(f);
+    // La siguiente peticion no queda bloqueada por la cancelada.
+    let srv2 = serve(|s, _, _| respond(s, "200 OK", &[], b"ok"));
+    assert!(c.fetch(Request::get(srv2.url("/"))).collect().is_ok());
+}
+
+#[test]
+fn progress_events() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[], &vec![b'z'; 100_000]));
+    let c = http_client();
+    let mut f = c.fetch(Request::get(srv.url("/")));
+    let mut last = 0;
+    let mut total = None;
+    while let Some(ev) = f.recv() {
+        if let Event::Progress { received, total: t } = ev {
+            last = received;
+            total = t;
+        }
+    }
+    assert_eq!((last, total), (100_000, Some(100_000)));
+}
+
+#[test]
+fn persistence_and_incognito() {
+    let base = std::env::temp_dir().join(format!("rsm-net-prof-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let srv = serve(|s, req, _| {
+        if req.line().contains("/set") {
+            respond(s, "200 OK", &[("Set-Cookie", "keep=1; Max-Age=3600"), ("Cache-Control", "max-age=600")], b"")
+        } else {
+            let c = req.header("cookie").unwrap_or_default();
+            respond(s, "200 OK", &[], c.as_bytes())
+        }
+    });
+    {
+        let c = Client::new(Config { profile_dir: Some(base.join("p")), ..Config::default() }).unwrap();
+        c.allow_http("127.0.0.1");
+        c.fetch(Request::navigate(srv.url("/set"))).collect().unwrap();
+        c.flush().unwrap();
+    }
+    let raw = std::fs::read(base.join("p").join("cookies.bin")).unwrap();
+    assert!(!raw.windows(6).any(|w| w == b"keep=1" || w == b"keep\t1"), "las cookies van cifradas");
+    {
+        let c = Client::new(Config { profile_dir: Some(base.join("p")), ..Config::default() }).unwrap();
+        c.allow_http("127.0.0.1");
+        let (_, b, _) = c.fetch(Request::navigate(srv.url("/get"))).collect().unwrap();
+        assert_eq!(b, b"keep=1");
+    }
+    {
+        let c = Client::new(Config { profile_dir: Some(base.join("inc")), incognito: true, ..Config::default() }).unwrap();
+        c.allow_http("127.0.0.1");
+        c.fetch(Request::navigate(srv.url("/set"))).collect().unwrap();
+        c.flush().unwrap();
+    }
+    assert!(!base.join("inc").exists(), "incognito no escribe en disco");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn explicit_proxy_absolute_form() {
+    let srv = serve(|s, req, _| respond(s, "200 OK", &[], req.line().as_bytes()));
+    let c = Client::new(Config {
+        proxy: Some(Proxy { host: "127.0.0.1".into(), port: srv.addr.port() }),
+        ..Config::default()
+    })
+    .unwrap();
+    c.allow_http("origin.example");
+    let (_, b, _) = c.fetch(Request::get(Url::parse("http://origin.example/p?q").unwrap())).collect().unwrap();
+    assert_eq!(b, b"GET http://origin.example/p?q HTTP/1.1");
+}
+
+#[test]
+fn many_parallel_requests_bounded() {
+    let srv = serve(|s, _, _| {
+        std::thread::sleep(Duration::from_millis(20));
+        respond(s, "200 OK", &[], b"p")
+    });
+    let c = Client::new(Config { max_workers: 4, ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let fetches: Vec<_> = (0..40).map(|i| c.fetch(Request::get(srv.url(&format!("/{i}"))))).collect();
+    for f in fetches {
+        assert_eq!(f.collect().unwrap().1, b"p");
+    }
+    assert!(srv.conns.load(Ordering::SeqCst) <= 6, "maximo 6 conexiones por host");
+}

@@ -1,0 +1,969 @@
+//! Algoritmo principal de Fetch: esquemas, HSTS y HTTPS primero, politicas, cache, red,
+//! redirecciones y entrega del cuerpo por eventos.
+
+use crate::cache::{self, CacheControl, CachedResponse};
+use crate::client::{Inner, MAX_PREFLIGHT_ENTRIES, PreflightEntry};
+use crate::connect::{self, Stream};
+use crate::cookies::{CookieContext, SameSiteContext};
+use crate::decode::BodyDecoder;
+use crate::error::{BlockReason, NetError, TimeoutPhase};
+use crate::h1::{self, BodyReader, Conn, Ctx};
+use crate::h2::{H2Conn, H2Stream};
+use crate::headers::{Headers, is_forbidden_request_header};
+use crate::policy;
+use crate::pool::{Acquired, Lease, PoolKey};
+use crate::request::{Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request};
+use crate::response::{Event, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
+use crate::time;
+use rsm_sys::tls::{ConnectionInfo, TlsStream};
+use rsm_url::{Site, Url};
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError};
+use std::time::{Duration, Instant};
+
+/// Redirecciones maximas (Fetch).
+const MAX_REDIRECTS: usize = 20;
+/// Trozo maximo que se lee de un archivo local.
+const FILE_CHUNK: usize = 64 * 1024;
+/// Bytes maximos de la respuesta de un proxy a CONNECT.
+const MAX_PROXY_RESPONSE: usize = 16 * 1024;
+/// ALPN que se ofrece.
+const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
+
+/// Canal hacia el integrador con contrapresion y cancelacion.
+struct Sink {
+    tx: SyncSender<Event>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Sink {
+    fn send(&self, mut ev: Event) -> Result<(), NetError> {
+        loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(NetError::Cancelled);
+            }
+            match self.tx.try_send(ev) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(e)) => {
+                    ev = e;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(TrySendError::Disconnected(_)) => return Err(NetError::Cancelled),
+            }
+        }
+    }
+}
+
+/// Punto de entrada desde el hilo de trabajo.
+pub(crate) fn run(inner: Arc<Inner>, req: Request, tx: SyncSender<Event>, cancel: Arc<AtomicBool>) {
+    let sink = Sink { tx, cancel: cancel.clone() };
+    let total = req.timeout.unwrap_or(inner.config.total_timeout);
+    let ctx = Ctx { cancel, idle: inner.config.read_timeout, deadline: Instant::now() + total };
+    let mut f = Fetcher::new(inner.clone(), req, ctx);
+    if let Err(e) = f.main(&sink)
+        && (!matches!(e, NetError::Cancelled) || !sink.cancel.load(Ordering::Relaxed)) {
+            let _ = sink.send(Event::Error(e));
+        }
+    inner.maybe_persist();
+}
+
+/// Cuerpo de una respuesta en curso.
+enum BodySrc {
+    None,
+    H1 { reader: Box<BodyReader>, lease: Option<Lease> },
+    H2(H2Stream),
+    Mem(Arc<Vec<u8>>, usize),
+    File(std::fs::File),
+}
+
+impl BodySrc {
+    fn next(&mut self, ctx: &Ctx) -> Result<Option<Vec<u8>>, NetError> {
+        match self {
+            BodySrc::None => Ok(None),
+            BodySrc::H1 { reader, lease } => match reader.next_chunk(ctx)? {
+                Some(c) => Ok(Some(c)),
+                None => {
+                    if let Some(l) = lease.take() {
+                        let c = reader.take_reusable();
+                        let ok = c.is_some();
+                        l.release(c, ok);
+                    }
+                    Ok(None)
+                }
+            },
+            BodySrc::H2(s) => s.next_chunk(ctx),
+            BodySrc::Mem(data, pos) => {
+                if *pos >= data.len() {
+                    return Ok(None);
+                }
+                let end = (*pos + FILE_CHUNK).min(data.len());
+                let out = data[*pos..end].to_vec();
+                *pos = end;
+                Ok(Some(out))
+            }
+            BodySrc::File(f) => {
+                ctx.check()?;
+                let mut buf = vec![0u8; FILE_CHUNK];
+                let n = f.read(&mut buf).map_err(|e| NetError::Io(e.kind()))?;
+                if n == 0 {
+                    return Ok(None);
+                }
+                buf.truncate(n);
+                Ok(Some(buf))
+            }
+        }
+    }
+
+    fn trailers(&self) -> Headers {
+        match self {
+            BodySrc::H1 { reader, .. } => reader.trailers.clone(),
+            BodySrc::H2(s) => s.trailers.clone(),
+            _ => Headers::new(),
+        }
+    }
+}
+
+/// Respuesta de un salto (red, cache o esquema local).
+struct Resp {
+    status: u16,
+    reason: String,
+    headers: Headers,
+    version: HttpVersion,
+    remote: Option<SocketAddr>,
+    tls: Option<ConnectionInfo>,
+    from_cache: bool,
+    body: BodySrc,
+    /// Plan para guardar en cache al terminar el cuerpo.
+    store: Option<StorePlan>,
+}
+
+struct StorePlan {
+    key: String,
+    vary: Vec<(String, Option<String>)>,
+    request_time: i64,
+    response_time: i64,
+}
+
+impl Resp {
+    fn local(status: u16, mime: &str, body: BodySrc) -> Resp {
+        let mut headers = Headers::new();
+        headers.append("content-type", mime);
+        Resp {
+            status,
+            reason: "OK".into(),
+            headers,
+            version: HttpVersion::None,
+            remote: None,
+            tls: None,
+            from_cache: false,
+            body,
+            store: None,
+        }
+    }
+
+    fn from_cache(c: &CachedResponse) -> Resp {
+        Resp {
+            status: c.status,
+            reason: c.reason.clone(),
+            headers: c.headers.clone(),
+            version: HttpVersion::None,
+            remote: None,
+            tls: None,
+            from_cache: true,
+            body: BodySrc::Mem(c.body.clone(), 0),
+            store: None,
+        }
+    }
+}
+
+struct Fetcher {
+    inner: Arc<Inner>,
+    req: Request,
+    ctx: Ctx,
+    url: Url,
+    method: Method,
+    body: Body,
+    author_headers: Headers,
+    url_list: Vec<Url>,
+    tainted: bool,
+    fetch_site: &'static str,
+    referrer_policy: Option<ReferrerPolicy>,
+    /// URL pasadas a HTTPS por la politica de HTTPS primero (para detectar bucles).
+    upgraded: Vec<String>,
+    security: SecurityInfo,
+    /// `redirect: manual` y la respuesta es una redireccion.
+    manual_redirect: bool,
+}
+
+fn is_upgrade_failure(e: &NetError) -> bool {
+    matches!(
+        e,
+        NetError::Connect(_)
+            | NetError::Timeout(TimeoutPhase::Connect | TimeoutPhase::Tls | TimeoutPhase::Response)
+            | NetError::Certificate { .. }
+            | NetError::Tls(_)
+            | NetError::ConnectionClosed
+            | NetError::Protocol(_)
+            | NetError::Io(_)
+    )
+}
+
+impl Fetcher {
+    fn new(inner: Arc<Inner>, req: Request, ctx: Ctx) -> Fetcher {
+        let mut author_headers = Headers::new();
+        for (n, v) in req.headers.iter() {
+            if !is_forbidden_request_header(n) {
+                author_headers.append(n, v);
+            }
+        }
+        let fetch_site = policy::fetch_site(req.initiator.as_ref(), &req.url);
+        Fetcher {
+            url: req.url.clone(),
+            method: req.method.clone(),
+            body: req.body.clone(),
+            url_list: vec![req.url.clone()],
+            referrer_policy: req.referrer_policy,
+            inner,
+            req,
+            ctx,
+            author_headers,
+            tainted: false,
+            fetch_site,
+            upgraded: Vec::new(),
+            security: SecurityInfo::default(),
+            manual_redirect: false,
+        }
+    }
+
+    fn main(&mut self, sink: &Sink) -> Result<(), NetError> {
+        if let Method::Other(m) = &self.method
+            && Method::parse(m).is_none() {
+                return Err(NetError::Protocol("metodo no valido".into()));
+            }
+        if self.req.url.has_credentials() && self.req.mode == Mode::Cors {
+            return Err(NetError::Blocked(BlockReason::UrlCredentials));
+        }
+        loop {
+            self.ctx.check()?;
+            let url = self.url.clone();
+            let resp = match url.scheme() {
+                "about" => {
+                    if url.path() != "blank" {
+                        return Err(NetError::UnsupportedScheme(url.as_str().into()));
+                    }
+                    Resp::local(200, "text/html;charset=utf-8", BodySrc::None)
+                }
+                "data" => {
+                    let d = crate::schemes::parse_data_url(&url).ok_or(NetError::InvalidUrl)?;
+                    Resp::local(200, &d.mime, BodySrc::Mem(Arc::new(d.body), 0))
+                }
+                "file" => self.file_response(&url)?,
+                "http" | "https" => self.http_step(&url)?,
+                other => return Err(NetError::UnsupportedScheme(other.into())),
+            };
+            if let Some(resp) = self.process(resp)? {
+                return self.deliver(resp, sink);
+            }
+        }
+    }
+
+    fn file_response(&self, url: &Url) -> Result<Resp, NetError> {
+        // `file:` solo en navegaciones de nivel superior iniciadas por el usuario.
+        if !(self.req.destination == Destination::Document && self.req.user_activated && self.req.initiator.is_none() && self.url_list.len() == 1) {
+            return Err(NetError::Blocked(BlockReason::FileNotAllowed));
+        }
+        let path = crate::schemes::file_path(url)?;
+        let meta = std::fs::metadata(&path).map_err(|e| NetError::Io(e.kind()))?;
+        if meta.is_dir() {
+            let html = crate::schemes::directory_listing(&path, url)?;
+            return Ok(Resp::local(200, "text/html;charset=utf-8", BodySrc::Mem(Arc::new(html), 0)));
+        }
+        let f = std::fs::File::open(&path).map_err(|e| NetError::Io(e.kind()))?;
+        let mut r = Resp::local(200, crate::schemes::mime_for_path(&path), BodySrc::File(f));
+        r.headers.append("content-length", &meta.len().to_string());
+        Ok(r)
+    }
+
+    /// HSTS, HTTPS primero, contenido mixto y salto de red con vuelta a HTTP si se autorizo.
+    fn http_step(&mut self, original: &Url) -> Result<Resp, NetError> {
+        if policy::is_bad_port(original) {
+            return Err(NetError::Blocked(BlockReason::BadPort));
+        }
+        let host = original.host_str().unwrap_or("").to_ascii_lowercase();
+        let mut url = original.clone();
+        let mut https_first = false;
+        if url.scheme() == "http" {
+            if self.inner.hsts.is_known(&host) {
+                set_https(&mut url)?;
+                self.security.hsts_upgraded = true;
+            } else if !self.inner.is_http_allowed(&host) {
+                if self.upgraded.iter().any(|u| u == original.as_str()) {
+                    // El sitio redirige de HTTPS a HTTP: bucle. Solo se sigue si hay permiso.
+                    if !self.req.allow_http_fallback {
+                        return Err(NetError::HttpsUpgradeFailed(Box::new(NetError::TooManyRedirects)));
+                    }
+                    self.security.http_fallback = true;
+                } else {
+                    set_https(&mut url)?;
+                    https_first = true;
+                    self.upgraded.push(original.as_str().to_string());
+                    self.security.https_first_upgraded = true;
+                }
+            }
+        }
+        if url.scheme() == "http" && policy::is_mixed_content(self.req.initiator.as_ref(), self.req.destination, &url) {
+            return Err(NetError::Blocked(BlockReason::MixedContent));
+        }
+        match self.fetch_url(&url) {
+            Ok(r) => {
+                self.url = url.clone();
+                if let Some(last) = self.url_list.last_mut() {
+                    *last = url;
+                }
+                Ok(r)
+            }
+            Err(e) if https_first && is_upgrade_failure(&e) => {
+                if !self.req.allow_http_fallback {
+                    return Err(NetError::HttpsUpgradeFailed(Box::new(e)));
+                }
+                if policy::is_mixed_content(self.req.initiator.as_ref(), self.req.destination, original) {
+                    return Err(NetError::Blocked(BlockReason::MixedContent));
+                }
+                self.security.https_first_upgraded = false;
+                self.security.http_fallback = true;
+                let r = self.fetch_url(original)?;
+                self.url = original.clone();
+                Ok(r)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn top_site(&self, url: &Url) -> Site {
+        self.req.effective_top_site(url)
+    }
+
+    fn partition(&self, url: &Url) -> String {
+        self.top_site(url).serialize()
+    }
+
+    /// Envia credenciales (cookies) segun el modo (Fetch 4.5, paso 8).
+    fn include_credentials(&self, url: &Url) -> bool {
+        match self.req.credentials {
+            CredentialsMode::Include => true,
+            CredentialsMode::Omit => false,
+            CredentialsMode::SameOrigin => match &self.req.initiator {
+                None => true,
+                Some(o) => !self.tainted && o.same_origin(&url.origin()),
+            },
+        }
+    }
+
+    fn same_site_ctx(&self, url: &Url) -> SameSiteContext {
+        let url_site = Site::from_url(url);
+        if url_site != self.top_site(url) {
+            return SameSiteContext::CrossSite;
+        }
+        match &self.req.initiator {
+            None => SameSiteContext::SameSite,
+            Some(o) if Site::from_origin(o) == url_site => SameSiteContext::SameSite,
+            Some(_) if self.req.destination == Destination::Document && self.method.is_safe() => SameSiteContext::LaxNavigation,
+            Some(_) => SameSiteContext::CrossSite,
+        }
+    }
+
+    fn origin_header(&self, url: &Url) -> Option<String> {
+        let init = self.req.initiator.as_ref()?;
+        let cors = self.req.mode == Mode::Cors;
+        if !cors && matches!(self.method, Method::Get | Method::Head) {
+            return None;
+        }
+        if self.tainted || init.is_opaque() {
+            return Some("null".into());
+        }
+        let ser = init.serialize();
+        if cors {
+            return Some(ser);
+        }
+        let downgrade = init.is_potentially_trustworthy() && !policy::is_trustworthy(url);
+        let cross = !init.same_origin(&url.origin());
+        let null = match self.referrer_policy.unwrap_or(ReferrerPolicy::StrictOriginWhenCrossOrigin) {
+            ReferrerPolicy::NoReferrer => true,
+            ReferrerPolicy::NoReferrerWhenDowngrade | ReferrerPolicy::StrictOrigin | ReferrerPolicy::StrictOriginWhenCrossOrigin => downgrade,
+            ReferrerPolicy::SameOrigin => cross,
+            _ => false,
+        };
+        Some(if null { "null".into() } else { ser })
+    }
+
+    /// Cabeceras completas de una peticion a `url`.
+    fn build_headers(&self, url: &Url) -> Headers {
+        let cfg = &self.inner.config;
+        let mut h = Headers::new();
+        h.append("host", &url.host_port());
+        let ua = self.author_headers.get("user-agent").map(str::to_string).unwrap_or_else(|| cfg.user_agent.clone());
+        h.append("user-agent", &ua);
+        if !self.author_headers.contains("accept") {
+            h.append("accept", policy::default_accept(self.req.destination));
+        }
+        if !self.author_headers.contains("accept-language") && !cfg.accept_language.is_empty() {
+            h.append("accept-language", &cfg.accept_language);
+        }
+        h.append("accept-encoding", "gzip, deflate, br");
+        if let Some(r) = policy::compute_referrer(self.req.referrer.as_ref(), url, self.referrer_policy) {
+            h.append("referer", &r);
+        }
+        if let Some(o) = self.origin_header(url) {
+            h.append("origin", &o);
+        }
+        if self.include_credentials(url) {
+            let top = self.top_site(url);
+            let cctx = CookieContext { url, top_level_site: &top, same_site: self.same_site_ctx(url), http_api: true };
+            if let Some(c) = self.inner.cookies.cookie_header(&cctx) {
+                h.append("cookie", &c);
+            }
+        }
+        if policy::is_trustworthy(url) {
+            h.append("sec-fetch-site", self.fetch_site);
+            h.append("sec-fetch-mode", policy::mode_str(self.req.mode));
+            if self.req.destination.is_navigation() && self.req.user_activated {
+                h.append("sec-fetch-user", "?1");
+            }
+            h.append("sec-fetch-dest", self.req.destination.as_str());
+        }
+        if self.req.destination.is_navigation() {
+            h.append("upgrade-insecure-requests", "1");
+        }
+        for (n, v) in self.author_headers.iter() {
+            if n != "user-agent" {
+                h.append(n, v);
+            }
+        }
+        h
+    }
+
+    /// Cache HTTP + red (HTTP-network-or-cache fetch).
+    fn fetch_url(&mut self, url: &Url) -> Result<Resp, NetError> {
+        self.preflight(url)?;
+        let headers = self.build_headers(url);
+        let partition = self.partition(url);
+        let key = cache::cache_key(&partition, url.without_fragment().as_str());
+        let mut mode = self.req.cache;
+        let conditional_author = ["if-modified-since", "if-none-match", "if-unmodified-since", "if-match", "if-range"]
+            .iter()
+            .any(|n| self.author_headers.contains(n));
+        if mode == CacheMode::Default && conditional_author {
+            mode = CacheMode::NoStore;
+        }
+        let req_cc = CacheControl::parse(&self.author_headers);
+        if mode == CacheMode::Default && req_cc.no_cache {
+            mode = CacheMode::NoCache;
+        }
+        if req_cc.no_store {
+            mode = CacheMode::NoStore;
+        }
+        let cacheable = self.method == Method::Get;
+        let mut revalidate: Option<Arc<CachedResponse>> = None;
+        if cacheable && !matches!(mode, CacheMode::NoStore | CacheMode::Reload) {
+            if let Some(entry) = self.inner.cache.lookup(&key).filter(|e| cache::vary_matches(e, &headers)) {
+                let now = time::now();
+                match mode {
+                    CacheMode::ForceCache | CacheMode::OnlyIfCached => return Ok(Resp::from_cache(&entry)),
+                    CacheMode::Default if entry.is_fresh(now, &req_cc) => return Ok(Resp::from_cache(&entry)),
+                    _ if entry.has_validator() => revalidate = Some(entry),
+                    _ => {}
+                }
+            }
+            if mode == CacheMode::OnlyIfCached && revalidate.is_none() {
+                return Err(NetError::NotInCache);
+            }
+        }
+        let mut send = headers.clone();
+        if let Some(e) = &revalidate {
+            for (n, v) in e.conditional_headers() {
+                send.set(n, &v);
+            }
+        }
+        let request_time = time::now();
+        let body = self.body.clone();
+        let method = self.method.clone();
+        let mut resp = self.network(url, &method, &send, &body)?;
+        let response_time = time::now();
+        if let Some(entry) = revalidate
+            && resp.status == 304 {
+                let updated = entry.updated_with(&resp.headers, request_time, response_time);
+                if cache::is_storable(updated.status, &self.author_headers, &updated.headers, false) {
+                    self.inner.cache.store(&key, updated.clone());
+                }
+                let mut r = Resp::from_cache(&updated);
+                // Las cookies del 304 si se procesan.
+                for v in resp.headers.get_all("set-cookie") {
+                    r.headers.push_raw("set-cookie".into(), v.to_string());
+                }
+                r.from_cache = false;
+                r.tls = resp.tls.take();
+                r.remote = resp.remote;
+                r.version = resp.version;
+                return Ok(r);
+            }
+        if !self.method.is_safe() && resp.status < 400 {
+            self.inner.cache.remove(&key);
+            for target in cache::invalidation_targets(&resp.headers) {
+                if let Ok(t) = url.join(&target)
+                    && t.origin().same_origin(&url.origin()) {
+                        self.inner.cache.remove(&cache::cache_key(&partition, t.without_fragment().as_str()));
+                    }
+            }
+        }
+        if cacheable
+            && mode != CacheMode::NoStore
+            && cache::is_storable(resp.status, &self.author_headers, &resp.headers, self.author_headers.contains("authorization"))
+            && let Some(vary) = cache::vary_values(&resp.headers, &headers) {
+                resp.store = Some(StorePlan { key, vary, request_time, response_time });
+            }
+        Ok(resp)
+    }
+
+    fn preflight(&mut self, url: &Url) -> Result<(), NetError> {
+        if self.req.mode != Mode::Cors {
+            return Ok(());
+        }
+        let Some(init) = self.req.initiator.clone() else { return Ok(()) };
+        if !self.tainted && init.same_origin(&url.origin()) {
+            return Ok(());
+        }
+        if !policy::needs_preflight(&self.method, &self.author_headers) {
+            return Ok(());
+        }
+        let unsafe_h = policy::unsafe_request_headers(&self.author_headers);
+        let origin = if self.tainted { "null".to_string() } else { init.serialize() };
+        let cred = self.req.credentials == CredentialsMode::Include;
+        let pkey = format!("{}|{}|{}|{}", self.partition(url), origin, url.as_str(), cred);
+        let now = time::now();
+        {
+            let mut g = match self.inner.preflight.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            g.retain(|e| e.expires > now);
+            let hit = g.iter().any(|e| {
+                e.key == pkey
+                    && (self.method.is_cors_safelisted() || e.method == self.method.as_str())
+                    && unsafe_h.iter().all(|h| e.headers.contains(h))
+            });
+            if hit {
+                return Ok(());
+            }
+        }
+        let mut h = Headers::new();
+        h.append("host", &url.host_port());
+        h.append("user-agent", &self.inner.config.user_agent);
+        h.append("accept", "*/*");
+        h.append("accept-language", &self.inner.config.accept_language);
+        h.append("origin", &origin);
+        h.append("access-control-request-method", self.method.as_str());
+        if !unsafe_h.is_empty() {
+            h.append("access-control-request-headers", &unsafe_h.join(","));
+        }
+        if let Some(r) = policy::compute_referrer(self.req.referrer.as_ref(), url, self.referrer_policy) {
+            h.append("referer", &r);
+        }
+        if policy::is_trustworthy(url) {
+            h.append("sec-fetch-site", self.fetch_site);
+            h.append("sec-fetch-mode", "cors");
+            h.append("sec-fetch-dest", "empty");
+        }
+        let resp = self.network(url, &Method::Options, &h, &Body::Empty)?;
+        let age = policy::check_preflight(&origin, self.req.credentials, &self.method, &unsafe_h, resp.status, &resp.headers)
+            .map_err(NetError::Blocked)?;
+        drop(resp);
+        if age > 0 {
+            let mut g = match self.inner.preflight.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if g.len() >= MAX_PREFLIGHT_ENTRIES {
+                g.remove(0);
+            }
+            g.push(PreflightEntry { key: pkey, method: self.method.as_str().into(), headers: unsafe_h, expires: now + age });
+        }
+        Ok(())
+    }
+
+    /// Proteccion de red local sobre la IP ya resuelta.
+    fn ip_allowed(&self, ip: IpAddr) -> bool {
+        let Some(init) = &self.req.initiator else { return true };
+        if self.req.allow_local_network {
+            return true;
+        }
+        if connect::address_space(ip) >= self.req.initiator_address_space {
+            return true;
+        }
+        self.inner.is_local_allowed(&init.serialize())
+    }
+
+    fn network(&self, url: &Url, method: &Method, headers: &Headers, body: &Body) -> Result<Resp, NetError> {
+        let https = url.scheme() == "https";
+        let host = url.host_str().ok_or(NetError::InvalidUrl)?.to_string();
+        let port = url.port_or_default().ok_or(NetError::InvalidUrl)?;
+        let key = PoolKey { https, host, port, partition: self.partition(url) };
+        let ip_ok = |ip: IpAddr| self.ip_allowed(ip);
+        let mut last_err = NetError::ConnectionClosed;
+        for attempt in 0..2 {
+            let acq = self.inner.pool.acquire(&key, attempt > 0, &self.ctx.cancel, self.ctx.deadline, &ip_ok)?;
+            let res = match acq {
+                Acquired::H2(conn) => {
+                    let r = self.send_h2(&conn, url, method, headers, body);
+                    if !conn.is_usable() {
+                        self.inner.pool.remove_h2(&key, &conn);
+                    }
+                    r
+                }
+                Acquired::H1(lease) => self.send_h1(lease, url, method, headers, body),
+                Acquired::Connect(permit) => {
+                    let stream = self.open_stream(url)?;
+                    let is_h2 = matches!(&stream, Stream::Tls(t) if t.info().alpn.as_deref() == Some(b"h2"));
+                    if is_h2 {
+                        let conn = H2Conn::start(stream, self.inner.config.idle_timeout)?;
+                        self.inner.pool.add_h2(&key, conn.clone());
+                        drop(permit);
+                        self.send_h2(&conn, url, method, headers, body)
+                    } else {
+                        let lease = permit.into_lease(Conn::new(stream));
+                        self.send_h1(lease, url, method, headers, body)
+                    }
+                }
+            };
+            match res {
+                Ok(r) => return Ok(r),
+                Err((e, true)) => last_err = e,
+                Err((e, false)) => return Err(e),
+            }
+        }
+        Err(last_err)
+    }
+
+    /// Resuelve, conecta (Happy Eyeballs), atraviesa el proxy y negocia TLS.
+    fn open_stream(&self, url: &Url) -> Result<Stream, NetError> {
+        let cfg = &self.inner.config;
+        let host = url.host_str().ok_or(NetError::InvalidUrl)?;
+        let bare = host.trim_start_matches('[').trim_end_matches(']').to_string();
+        let port = url.port_or_default().ok_or(NetError::InvalidUrl)?;
+        let https = url.scheme() == "https";
+        let proxy = cfg.proxy.clone();
+        let (chost, cport) = match &proxy {
+            Some(p) => (p.host.clone(), p.port),
+            None => (bare.clone(), port),
+        };
+        let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &self.ctx.cancel)?;
+        let ip_ok = |ip: IpAddr| proxy.is_some() || self.ip_allowed(ip);
+        let tcp = connect::connect(addrs, cfg.connect_timeout, &self.ctx.cancel, &ip_ok)?;
+        let _ = tcp.set_read_timeout(Some(cfg.connect_timeout));
+        let _ = tcp.set_write_timeout(Some(cfg.connect_timeout));
+        let mut tcp = tcp;
+        if proxy.is_some() && https {
+            proxy_connect(&mut tcp, &url.host_port())?;
+        }
+        if !https {
+            return Ok(Stream::Plain(tcp));
+        }
+        self.ctx.check()?;
+        let tls = TlsStream::connect(tcp, &bare, ALPN).map_err(NetError::from_tls)?;
+        let _ = tls.get_ref().set_write_timeout(Some(cfg.read_timeout));
+        Ok(Stream::Tls(Box::new(tls)))
+    }
+
+    fn send_h1(&self, mut lease: Lease, url: &Url, method: &Method, headers: &Headers, body: &Body) -> Result<Resp, (NetError, bool)> {
+        let Some(mut conn) = lease.conn.take() else { return Err((NetError::ConnectionClosed, true)) };
+        let reused = conn.reused;
+        let mut list: Vec<(String, String)> = headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
+        if !body.is_empty() || matches!(method, Method::Post | Method::Put | Method::Patch) {
+            list.push(("content-length".into(), body.len().to_string()));
+        }
+        let target = if self.inner.config.proxy.is_some() && url.scheme() == "http" {
+            url.without_fragment().as_str().to_string()
+        } else {
+            url.path_and_query().to_string()
+        };
+        let data = h1::serialize_request(method.as_str(), &target, &list, body.bytes());
+        let retry = |e: NetError| {
+            let r = reused && e.is_stale_connection();
+            (e, r)
+        };
+        conn.write_all(&data).map_err(retry)?;
+        let head = h1::read_head(&mut conn, &self.ctx, self.inner.config.response_timeout).map_err(retry)?;
+        let (framing, reusable) = h1::framing(&head, *method == Method::Head).map_err(|e| (e, false))?;
+        let remote = conn.stream.tcp().peer_addr().ok();
+        let tls = match &conn.stream {
+            Stream::Tls(t) => Some(t.info().clone()),
+            Stream::Plain(_) => None,
+        };
+        let reader = BodyReader::new(conn, framing, reusable);
+        Ok(Resp {
+            status: head.status,
+            reason: head.reason,
+            headers: head.headers,
+            version: HttpVersion::Http11,
+            remote,
+            tls,
+            from_cache: false,
+            body: BodySrc::H1 { reader: Box::new(reader), lease: Some(lease) },
+            store: None,
+        })
+    }
+
+    fn send_h2(&self, conn: &Arc<H2Conn>, url: &Url, method: &Method, headers: &Headers, body: &Body) -> Result<Resp, (NetError, bool)> {
+        let mut fields: Vec<(Vec<u8>, Vec<u8>)> = vec![
+            (b":method".to_vec(), method.as_str().as_bytes().to_vec()),
+            (b":scheme".to_vec(), url.scheme().as_bytes().to_vec()),
+            (b":authority".to_vec(), url.host_port().into_bytes()),
+            (b":path".to_vec(), url.path_and_query().as_bytes().to_vec()),
+        ];
+        for (n, v) in headers.iter() {
+            if matches!(n, "host" | "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade" | "te") {
+                continue;
+            }
+            fields.push((n.as_bytes().to_vec(), crate::headers::isomorphic_encode(v)));
+        }
+        if !body.is_empty() || matches!(method, Method::Post | Method::Put | Method::Patch) {
+            fields.push((b"content-length".to_vec(), body.len().to_string().into_bytes()));
+        }
+        let data: Arc<[u8]> = Arc::from(body.bytes());
+        let mut stream = conn.open(fields, data).map_err(|e| (e, true))?;
+        let (status, headers) = stream
+            .wait_head(&self.ctx, self.inner.config.response_timeout)
+            .map_err(|e| (e.error, e.retryable))?;
+        Ok(Resp {
+            status,
+            reason: String::new(),
+            headers,
+            version: HttpVersion::Http2,
+            remote: conn.remote,
+            tls: conn.tls.clone(),
+            from_cache: false,
+            body: BodySrc::H2(stream),
+            store: None,
+        })
+    }
+
+    fn response_tainting(&self, url: &Url) -> ResponseType {
+        match (&self.req.initiator, self.req.mode) {
+            (None, _) | (_, Mode::Navigate) => ResponseType::Basic,
+            (Some(o), mode) => {
+                if !self.tainted && o.same_origin(&url.origin()) {
+                    ResponseType::Basic
+                } else if mode == Mode::Cors {
+                    ResponseType::Cors
+                } else if url.scheme() == "data" {
+                    ResponseType::Basic
+                } else {
+                    ResponseType::Opaque
+                }
+            }
+        }
+    }
+
+    /// Procesa un salto: cookies, HSTS y redirecciones. `Some` si es la respuesta final.
+    fn process(&mut self, resp: Resp) -> Result<Option<Resp>, NetError> {
+        let url = self.url.clone();
+        if !resp.from_cache && matches!(url.scheme(), "http" | "https") {
+            if self.include_credentials(&url) {
+                let top = self.top_site(&url);
+                let cctx = CookieContext { url: &url, top_level_site: &top, same_site: self.same_site_ctx(&url), http_api: true };
+                self.inner.cookies.store_response(&cctx, resp.headers.get_all("set-cookie"));
+            }
+            if url.scheme() == "https"
+                && let (Some(v), Some(h)) = (resp.headers.get("strict-transport-security"), url.host_str()) {
+                    self.inner.hsts.observe(h, v);
+                }
+        }
+        if let Some(p) = resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v))
+            && matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+                self.referrer_policy = Some(p);
+            }
+        let is_redirect = matches!(resp.status, 301 | 302 | 303 | 307 | 308) && resp.headers.contains("location");
+        if !is_redirect || !matches!(url.scheme(), "http" | "https") {
+            return Ok(Some(resp));
+        }
+        match self.req.redirect {
+            RedirectMode::Error => return Err(NetError::RedirectNotAllowed),
+            RedirectMode::Manual => {
+                self.manual_redirect = true;
+                return Ok(Some(resp));
+            }
+            RedirectMode::Follow => {}
+        }
+        let loc = resp.headers.get("location").unwrap_or("").to_string();
+        let next = url.join(&loc).map_err(|_| NetError::InvalidUrl)?;
+        if !matches!(next.scheme(), "http" | "https") {
+            return Err(NetError::Blocked(BlockReason::Scheme));
+        }
+        if self.url_list.len() > MAX_REDIRECTS {
+            return Err(NetError::TooManyRedirects);
+        }
+        if let Some(init) = &self.req.initiator {
+            let tainting = self.response_tainting(&url);
+            if (self.req.mode == Mode::Cors || tainting == ResponseType::Cors)
+                && next.has_credentials()
+                && !init.same_origin(&next.origin())
+            {
+                return Err(NetError::Blocked(BlockReason::UrlCredentials));
+            }
+            if tainting == ResponseType::Cors {
+                let origin = if self.tainted { "null".into() } else { init.serialize() };
+                policy::cors_check(&origin, self.req.credentials, &resp.headers).map_err(NetError::Blocked)?;
+            }
+            if !url.origin().same_origin(&next.origin()) && !init.same_origin(&url.origin()) {
+                self.tainted = true;
+            }
+        }
+        let to_get = (matches!(resp.status, 301 | 302) && self.method == Method::Post)
+            || (resp.status == 303 && !matches!(self.method, Method::Get | Method::Head));
+        if to_get {
+            self.method = Method::Get;
+            self.body = Body::Empty;
+            for h in ["content-encoding", "content-language", "content-location", "content-type"] {
+                self.author_headers.remove(h);
+            }
+        }
+        if !url.origin().same_origin(&next.origin()) {
+            self.author_headers.remove("authorization");
+        }
+        self.fetch_site = policy::worse_site(self.fetch_site, policy::fetch_site(self.req.initiator.as_ref(), &next));
+        drop(resp);
+        self.url = next.clone();
+        self.url_list.push(next);
+        Ok(None)
+    }
+
+    fn head(&self, resp: &Resp, response_type: ResponseType) -> ResponseHead {
+        let mut security = self.security.clone();
+        security.tls = resp.tls.clone();
+        let content_length = resp.headers.get("content-length").and_then(|v| v.trim().parse::<u64>().ok());
+        ResponseHead {
+            url: self.url.clone(),
+            url_list: self.url_list.clone(),
+            status: resp.status,
+            status_text: resp.reason.clone(),
+            headers: resp.headers.clone(),
+            version: resp.version,
+            response_type,
+            from_cache: resp.from_cache,
+            remote_addr: resp.remote,
+            address_space: resp.remote.map(|a| connect::address_space(a.ip())).unwrap_or(crate::request::AddressSpace::Local),
+            security,
+            content_length,
+            referrer_policy: resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v)),
+        }
+    }
+
+    /// Comprobaciones finales y entrega del cuerpo.
+    fn deliver(&mut self, mut resp: Resp, sink: &Sink) -> Result<(), NetError> {
+        let url = self.url.clone();
+        if self.manual_redirect {
+            // Respuesta "opaque-redirect": cabecera completa para que el integrador decida, sin cuerpo.
+            let head = self.head(&resp, ResponseType::OpaqueRedirect);
+            drop(resp);
+            sink.send(Event::Head(Box::new(head)))?;
+            return sink.send(Event::Done { trailers: Headers::new() });
+        }
+        let tainting = self.response_tainting(&url);
+        if self.req.mode == Mode::SameOrigin && tainting != ResponseType::Basic {
+            return Err(NetError::Blocked(BlockReason::Cors("modo same-origin".into())));
+        }
+        if tainting == ResponseType::Cors {
+            let origin = match (&self.req.initiator, self.tainted) {
+                (Some(o), false) => o.serialize(),
+                _ => "null".into(),
+            };
+            policy::cors_check(&origin, self.req.credentials, &resp.headers).map_err(NetError::Blocked)?;
+        }
+        policy::check_corp(self.req.initiator.as_ref(), self.req.mode, &url, &resp.headers).map_err(NetError::Blocked)?;
+        policy::check_mime(self.req.destination, &resp.headers).map_err(NetError::Blocked)?;
+        let head = self.head(&resp, tainting);
+        let total = head.content_length;
+        let max_body = self.inner.config.max_body_bytes;
+        let mut decoder = BodyDecoder::new(&resp.headers, max_body)?;
+        sink.send(Event::Head(Box::new(head)))?;
+        let mut received: u64 = 0;
+        let mut tee: Option<Vec<u8>> = resp.store.as_ref().map(|_| Vec::new());
+        let max_entry = self.inner.cache.max_entry;
+        let mut emit = |v: Vec<u8>| sink.send(Event::Data(v));
+        let body_ctx = Ctx { idle: self.inner.config.read_timeout, ..self.ctx.clone() };
+        loop {
+            let chunk = resp.body.next(&body_ctx)?;
+            let Some(chunk) = chunk else { break };
+            received += chunk.len() as u64;
+            if decoder.is_identity() && received > max_body {
+                return Err(NetError::TooLarge("cuerpo"));
+            }
+            if let Some(t) = &mut tee {
+                if t.len() + chunk.len() > max_entry {
+                    tee = None;
+                } else {
+                    t.extend_from_slice(&chunk);
+                }
+            }
+            decoder.feed(&chunk, &mut emit)?;
+            sink.send(Event::Progress { received, total })?;
+        }
+        if received > 0 {
+            decoder.finish(&mut emit)?;
+        }
+        let trailers = resp.body.trailers();
+        if let (Some(plan), Some(body)) = (resp.store.take(), tee) {
+            let mut headers = resp.headers.clone();
+            headers.remove("set-cookie");
+            self.inner.cache.store(
+                &plan.key,
+                CachedResponse {
+                    url: plan.key.clone(),
+                    status: resp.status,
+                    reason: resp.reason.clone(),
+                    headers,
+                    body: Arc::new(body),
+                    request_time: plan.request_time,
+                    response_time: plan.response_time,
+                    vary: plan.vary,
+                },
+            );
+        }
+        sink.send(Event::Done { trailers })
+    }
+}
+
+fn set_https(url: &mut Url) -> Result<(), NetError> {
+    let port = url.port();
+    url.set_scheme("https").map_err(|_| NetError::InvalidUrl)?;
+    if port == Some(80) {
+        let _ = url.set_port(None);
+    }
+    Ok(())
+}
+
+/// Abre un tunel con CONNECT a traves del proxy.
+fn proxy_connect(tcp: &mut std::net::TcpStream, authority: &str) -> Result<(), NetError> {
+    let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+    tcp.write_all(req.as_bytes()).map_err(|e| NetError::from_io(&e, TimeoutPhase::Connect))?;
+    let mut buf = Vec::new();
+    let mut b = [0u8; 1];
+    // Byte a byte para no consumir lo que venga despues de la cabecera.
+    while !buf.ends_with(b"\r\n\r\n") {
+        if buf.len() > MAX_PROXY_RESPONSE {
+            return Err(NetError::TooLarge("respuesta del proxy"));
+        }
+        match tcp.read(&mut b) {
+            Ok(0) => return Err(NetError::ConnectionClosed),
+            Ok(_) => buf.push(b[0]),
+            Err(e) => return Err(NetError::from_io(&e, TimeoutPhase::Connect)),
+        }
+    }
+    let ok = buf.starts_with(b"HTTP/1.1 2") || buf.starts_with(b"HTTP/1.0 2");
+    if !ok {
+        return Err(NetError::Protocol("el proxy rechazo CONNECT".into()));
+    }
+    Ok(())
+}
