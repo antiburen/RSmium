@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "podria heredar handles de un renderer en creacion; los procesos se lanzan con rsm_sys::sandbox::launch" },
+]

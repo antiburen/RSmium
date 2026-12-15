@@ -494,12 +494,15 @@ pub fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     let child_pipe_value = inheritable.as_raw_handle() as usize;
 
     let mut vars: Vec<(OsString, OsString)> = Vec::new();
-    // CreateProcess reescribe LOCALAPPDATA/TEMP/TMP a la carpeta del AppContainer y falla
-    // (ERROR_ENVVAR_NOT_FOUND) si no existen en el bloque.
-    for k in ["SystemRoot", "windir", "LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE"] {
+    for k in ["SystemRoot", "windir"] {
         if let Some(v) = std::env::var_os(k) {
             vars.push((k.into(), v));
         }
+    }
+    // CreateProcess exige que existan (ERROR_ENVVAR_NOT_FOUND) y reescribe algunas. Se dan con
+    // un valor neutro para no entregar al hijo las rutas del perfil, que incluyen el usuario.
+    for k in ["LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE"] {
+        vars.push((k.into(), sysdir.clone().into_os_string()));
     }
     vars.push((ENV_MARK.into(), "1".into()));
     vars.push((ENV_IPC.into(), child_pipe_value.to_string().into()));

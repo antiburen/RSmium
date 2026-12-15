@@ -89,7 +89,12 @@ fn child_body(chan: &Channel) {
     let r = std::fs::write(&target, b"fuga");
     send(chan, "escribir_carpeta_usuario", r.is_err(), r.map(|_| "escrito".to_string()).unwrap_or_else(|e| e.to_string()));
 
+    for (k, v) in std::env::vars_os() {
+        let _ = chan.send(format!("entorno|{}|{}", k.to_string_lossy(), v.to_string_lossy()).as_bytes());
+    }
+
     // Procesos.
+    #[allow(clippy::disallowed_methods)] // se comprueba justo que aqui falla
     let r = std::process::Command::new(PathBuf::from(get("sysdir")).join("cmd.exe")).args(["/c", "exit", "0"]).spawn();
     let detail = match r {
         Ok(mut c) => {
@@ -245,6 +250,13 @@ fn sandboxed_child_is_contained() {
         "abrir_proceso_padre",
         "leer_portapapeles",
     ];
+    // Ninguna ruta del perfil (contienen el nombre de usuario) llega al entorno del hijo.
+    let user = home.to_string_lossy().to_lowercase();
+    let env: Vec<_> = results.iter().filter(|(n, _, _)| n == "entorno").collect();
+    assert!(!env.is_empty());
+    for (_, k, v) in env {
+        assert!(!v.to_lowercase().contains(&user), "{k} expone el perfil");
+    }
     for name in expect_blocked {
         let r = results.iter().find(|(n, _, _)| n == name).unwrap_or_else(|| panic!("falta {name}"));
         assert_eq!(r.1, "bloqueado", "{name}: {}", r.2);

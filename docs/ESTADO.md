@@ -43,8 +43,7 @@ No soportado o pendiente:
 - Diálogos de archivo modernos (se usa el diálogo clásico).
 - Certificados de cliente, pinning y Certificate Transparency.
 - La renegociación de TLS 1.2 no está probada contra un servidor real.
-- El renderer recibe en su entorno las rutas del perfil del usuario (no puede acceder a ellas).
-- Lanzar dos procesos a la vez puede filtrar un handle de tubería al otro hijo.
+- El renderer no recibe las rutas del perfil en su entorno, pero sí la del ejecutable, que puede contener el nombre de usuario si se instala en su carpeta.
 - Mica, color de título y bordes solo en Windows 11.
 
 ## codec
