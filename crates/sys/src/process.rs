@@ -1,0 +1,155 @@
+//! Procesos: memoria por proceso, apertura de otros procesos y prioridad en segundo plano.
+
+use crate::w32::{self, k32};
+use std::io;
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, OwnedHandle};
+
+/// Handle (pseudo-handle) del proceso actual; no hace falta cerrarlo.
+pub fn current_process() -> BorrowedHandle<'static> {
+    // SAFETY: el pseudo-handle del proceso actual es valido durante toda la vida del proceso y
+    // `BorrowedHandle` admite explicitamente el valor -1.
+    unsafe { BorrowedHandle::borrow_raw(k32::GetCurrentProcess()) }
+}
+
+pub fn current_pid() -> u32 {
+    k32::GetCurrentProcessId()
+}
+
+/// Memoria de un proceso en bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryUsage {
+    /// Memoria privada comprometida (no compartible con otros procesos).
+    pub private_bytes: u64,
+    /// Paginas residentes en RAM (incluye las compartidas).
+    pub working_set: u64,
+    pub peak_working_set: u64,
+}
+
+/// Memoria de `process` (requiere PROCESS_QUERY_LIMITED_INFORMATION).
+pub fn memory_usage(process: BorrowedHandle<'_>) -> io::Result<MemoryUsage> {
+    let mut c = k32::PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<k32::PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+    // SAFETY: `c` es escribible y su tamano va en `cb`.
+    w32::check(unsafe { k32::K32GetProcessMemoryInfo(process.as_raw_handle(), &mut c, c.cb) })?;
+    Ok(MemoryUsage {
+        private_bytes: c.PrivateUsage as u64,
+        working_set: c.WorkingSetSize as u64,
+        peak_working_set: c.PeakWorkingSetSize as u64,
+    })
+}
+
+pub fn current_memory_usage() -> io::Result<MemoryUsage> {
+    memory_usage(current_process())
+}
+
+/// Derechos con los que abrir otro proceso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessAccess {
+    /// Consultar memoria y estado.
+    QueryLimited,
+    /// Consultar y leer su memoria.
+    QueryAndRead,
+    /// Consultar, cambiar prioridad y terminar.
+    Manage,
+}
+
+/// Otro proceso abierto por PID.
+#[derive(Debug)]
+pub struct Process {
+    handle: OwnedHandle,
+    pid: u32,
+}
+
+impl Process {
+    pub fn open(pid: u32, access: ProcessAccess) -> io::Result<Process> {
+        let rights = match access {
+            ProcessAccess::QueryLimited => k32::PROCESS_QUERY_LIMITED_INFORMATION,
+            ProcessAccess::QueryAndRead => k32::PROCESS_QUERY_INFORMATION | k32::PROCESS_VM_READ,
+            ProcessAccess::Manage => {
+                k32::PROCESS_QUERY_LIMITED_INFORMATION | k32::PROCESS_SET_INFORMATION | k32::PROCESS_TERMINATE | k32::SYNCHRONIZE
+            }
+        };
+        // SAFETY: sin herencia; un PID invalido solo produce error.
+        let h = unsafe { k32::OpenProcess(rights, 0, pid) };
+        Ok(Process { handle: w32::owned_or_null(h)?, pid })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn memory_usage(&self) -> io::Result<MemoryUsage> {
+        memory_usage(self.handle.as_handle())
+    }
+
+    pub fn set_background(&self, background: bool) -> io::Result<()> {
+        set_background(self.handle.as_handle(), background)
+    }
+}
+
+impl AsHandle for Process {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.handle.as_handle()
+    }
+}
+
+/// Pasa un proceso a segundo plano (prioridad baja y EcoQoS) o lo devuelve a primer plano.
+/// Requiere PROCESS_SET_INFORMATION.
+pub fn set_background(process: BorrowedHandle<'_>, background: bool) -> io::Result<()> {
+    let h = process.as_raw_handle();
+    let class = if background { k32::IDLE_PRIORITY_CLASS } else { k32::NORMAL_PRIORITY_CLASS };
+    // SAFETY: `h` es un handle de proceso valido.
+    w32::check(unsafe { k32::SetPriorityClass(h, class) })?;
+    let state = k32::PROCESS_POWER_THROTTLING_STATE {
+        Version: k32::PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: k32::PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: if background { k32::PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+    };
+    // SAFETY: estructura valida con su tamano exacto.
+    w32::check(unsafe {
+        k32::SetProcessInformation(
+            h,
+            k32::ProcessPowerThrottling,
+            (&raw const state).cast(),
+            size_of::<k32::PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    })
+}
+
+/// Clase de prioridad actual (valor Win32, p. ej. 0x40 = idle, 0x20 = normal).
+pub fn priority_class(process: BorrowedHandle<'_>) -> io::Result<u32> {
+    // SAFETY: `process` es un handle valido.
+    let c = unsafe { k32::GetPriorityClass(process.as_raw_handle()) };
+    if c == 0 { Err(io::Error::last_os_error()) } else { Ok(c) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_memory() {
+        let m = current_memory_usage().unwrap();
+        assert!(m.working_set > 0 && m.private_bytes > 0);
+        let p = Process::open(current_pid(), ProcessAccess::QueryLimited).unwrap();
+        assert!(p.memory_usage().unwrap().working_set > 0);
+        assert!(Process::open(0xFFFF_FFF0, ProcessAccess::QueryLimited).is_err());
+    }
+
+    #[test]
+    fn background_child() {
+        // Proceso propio y efimero: se lanza, se pasa a segundo plano y se termina.
+        let sys = crate::system::system_directory().unwrap();
+        let mut child = std::process::Command::new(sys.join("PING.EXE"))
+            .args(["-n", "3", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let p = Process::open(child.id(), ProcessAccess::Manage).unwrap();
+        p.set_background(true).unwrap();
+        assert_eq!(priority_class(p.as_handle()).unwrap(), k32::IDLE_PRIORITY_CLASS);
+        p.set_background(false).unwrap();
+        assert_eq!(priority_class(p.as_handle()).unwrap(), k32::NORMAL_PRIORITY_CLASS);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}

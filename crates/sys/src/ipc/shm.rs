@@ -1,0 +1,284 @@
+﻿use crate::w32::{self, k32};
+use std::io;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+/// Tamano maximo de una region compartida.
+pub const MAX_SHARED_BYTES: usize = 1 << 30;
+
+/// Permisos con los que se entrega una region a otro proceso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedAccess {
+    ReadOnly,
+    ReadWrite,
+}
+
+/// Valor de un handle valido dentro de otro proceso concreto. Se envia por IPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedHandle(pub u64);
+
+/// Region de memoria compartida mapeada en este proceso.
+///
+/// Otro proceso puede modificarla en cualquier momento, asi que la API no presta nunca
+/// `&[u8]`: solo copia ([`read`](Self::read), [`write`](Self::write)) o accesos atomicos
+/// alineados. El contenido leido debe validarse como hostil (puede estar a medio escribir).
+pub struct SharedMemory {
+    handle: OwnedHandle,
+    ptr: NonNull<u8>,
+    len: usize,
+    access: SharedAccess,
+}
+
+// SAFETY: la region solo se toca con copias y atomicos; el puntero es valido mientras vive
+// el valor y no hay estado interno no sincronizado.
+unsafe impl Send for SharedMemory {}
+// SAFETY: igual que `Send`: todos los accesos son copias o atomicos.
+unsafe impl Sync for SharedMemory {}
+
+fn map(handle: &OwnedHandle, access: SharedAccess) -> io::Result<(NonNull<u8>, usize)> {
+    let flags = match access {
+        SharedAccess::ReadOnly => k32::FILE_MAP_READ,
+        SharedAccess::ReadWrite => k32::FILE_MAP_READ | k32::FILE_MAP_WRITE,
+    };
+    // SAFETY: `handle` es un handle valido; tamano 0 mapea la seccion completa.
+    let p = unsafe { k32::MapViewOfFile(handle.as_raw_handle(), flags, 0, 0, 0) };
+    let p = NonNull::new(p.cast::<u8>()).ok_or_else(io::Error::last_os_error)?;
+    let mut info = std::mem::MaybeUninit::<k32::MEMORY_BASIC_INFORMATION>::zeroed();
+    // SAFETY: `p` es una vista recien mapeada; `info` es escribible.
+    let n = unsafe { k32::VirtualQuery(p.as_ptr().cast(), info.as_mut_ptr(), size_of::<k32::MEMORY_BASIC_INFORMATION>()) };
+    if n == 0 {
+        let e = io::Error::last_os_error();
+        // SAFETY: `p` es la base de una vista mapeada arriba.
+        unsafe { k32::UnmapViewOfFile(p.as_ptr().cast()) };
+        return Err(e);
+    }
+    // SAFETY: VirtualQuery relleno la estructura.
+    let region = unsafe { info.assume_init() }.RegionSize;
+    Ok((p, region))
+}
+
+impl SharedMemory {
+    /// Crea una region anonima de `len` bytes (a cero) con acceso de lectura y escritura.
+    pub fn create(len: usize) -> io::Result<SharedMemory> {
+        if len == 0 || len > MAX_SHARED_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "tamano de memoria compartida fuera de limites"));
+        }
+        let len64 = len as u64;
+        // SAFETY: seccion anonima respaldada por el archivo de paginacion, sin nombre ni herencia.
+        let h = unsafe {
+            k32::CreateFileMappingW(
+                w32::INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                k32::PAGE_READWRITE | k32::SEC_COMMIT,
+                (len64 >> 32) as u32,
+                len64 as u32,
+                std::ptr::null(),
+            )
+        };
+        let handle = w32::owned_or_null(h)?;
+        let (ptr, region) = map(&handle, SharedAccess::ReadWrite)?;
+        debug_assert!(region >= len);
+        Ok(SharedMemory { handle, ptr, len, access: SharedAccess::ReadWrite })
+    }
+
+    /// Toma un handle recibido de otro proceso (que lo duplico aqui con [`share_with`]).
+    /// Si `value` no es una seccion mapeable con `access` o es menor que `len`, no se toma
+    /// posesion del handle y se devuelve error.
+    ///
+    /// [`share_with`]: Self::share_with
+    pub fn open_received(value: SharedHandle, len: usize, access: SharedAccess) -> io::Result<SharedMemory> {
+        if len == 0 || len > MAX_SHARED_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "tamano de memoria compartida fuera de limites"));
+        }
+        let raw = usize::try_from(value.0).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))? as w32::HANDLE;
+        if raw.is_null() || raw == w32::INVALID_HANDLE_VALUE {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        // SAFETY: se construye temporalmente para mapear; si falla se olvida sin cerrar, de modo
+        // que un valor ajeno nunca se cierra por error.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        match map(&handle, access) {
+            Ok((ptr, region)) if region >= len => Ok(SharedMemory { handle, ptr, len, access }),
+            Ok((ptr, _)) => {
+                // SAFETY: `ptr` es la base de la vista recien mapeada.
+                unsafe { k32::UnmapViewOfFile(ptr.as_ptr().cast()) };
+                std::mem::forget(handle);
+                Err(io::Error::new(io::ErrorKind::InvalidData, "la seccion es menor que lo anunciado"))
+            }
+            Err(e) => {
+                std::mem::forget(handle);
+                Err(e)
+            }
+        }
+    }
+
+    /// Duplica el handle en `process` (que debe tener PROCESS_DUP_HANDLE) con solo los
+    /// derechos de `access`. El valor devuelto es valido unicamente en ese proceso.
+    pub fn share_with(&self, process: BorrowedHandle<'_>, access: SharedAccess) -> io::Result<SharedHandle> {
+        if access == SharedAccess::ReadWrite && self.access != SharedAccess::ReadWrite {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "no se puede ampliar el acceso"));
+        }
+        let rights = match access {
+            SharedAccess::ReadOnly => k32::FILE_MAP_READ,
+            SharedAccess::ReadWrite => k32::FILE_MAP_READ | k32::FILE_MAP_WRITE,
+        };
+        let mut out: w32::HANDLE = std::ptr::null_mut();
+        // SAFETY: handles validos; el destino recibe un handle no heredable con `rights`.
+        w32::check(unsafe {
+            k32::DuplicateHandle(
+                k32::GetCurrentProcess(),
+                self.handle.as_raw_handle(),
+                process.as_raw_handle(),
+                &mut out,
+                rights,
+                0,
+                0,
+            )
+        })?;
+        Ok(SharedHandle(out as usize as u64))
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn access(&self) -> SharedAccess {
+        self.access
+    }
+
+    fn range(&self, offset: usize, n: usize) -> io::Result<()> {
+        match offset.checked_add(n) {
+            Some(end) if end <= self.len => Ok(()),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "fuera de la region compartida")),
+        }
+    }
+
+    /// Copia `dst.len()` bytes desde `offset`.
+    pub fn read(&self, offset: usize, dst: &mut [u8]) -> io::Result<()> {
+        self.range(offset, dst.len())?;
+        // SAFETY: el rango esta dentro de la vista mapeada (comprobado) y `dst` no la solapa.
+        // Otro proceso puede escribir a la vez: el resultado puede estar mezclado, pero la
+        // memoria es siempre legible mientras la vista exista.
+        unsafe { std::ptr::copy_nonoverlapping(self.ptr.as_ptr().add(offset), dst.as_mut_ptr(), dst.len()) };
+        Ok(())
+    }
+
+    /// Copia `src` a partir de `offset`. Falla si la region es de solo lectura.
+    pub fn write(&self, offset: usize, src: &[u8]) -> io::Result<()> {
+        if self.access != SharedAccess::ReadWrite {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "region de solo lectura"));
+        }
+        self.range(offset, src.len())?;
+        // SAFETY: rango comprobado, vista escribible y `src` no la solapa.
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), self.ptr.as_ptr().add(offset), src.len()) };
+        Ok(())
+    }
+
+    /// Lectura atomica de un `u32` alineado.
+    pub fn load_u32(&self, offset: usize) -> io::Result<u32> {
+        Ok(self.atomic32(offset)?.load(Ordering::Acquire))
+    }
+
+    /// Lectura atomica de un `u64` alineado.
+    pub fn load_u64(&self, offset: usize) -> io::Result<u64> {
+        Ok(self.atomic64(offset)?.load(Ordering::Acquire))
+    }
+
+    /// Atomico `u32` alineado dentro de una region escribible.
+    pub fn atomic_u32(&self, offset: usize) -> io::Result<&AtomicU32> {
+        if self.access != SharedAccess::ReadWrite {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "region de solo lectura"));
+        }
+        self.atomic32(offset)
+    }
+
+    /// Atomico `u64` alineado dentro de una region escribible.
+    pub fn atomic_u64(&self, offset: usize) -> io::Result<&AtomicU64> {
+        if self.access != SharedAccess::ReadWrite {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "region de solo lectura"));
+        }
+        self.atomic64(offset)
+    }
+
+    fn atomic32(&self, offset: usize) -> io::Result<&AtomicU32> {
+        self.range(offset, 4)?;
+        if !offset.is_multiple_of(4) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "desplazamiento no alineado"));
+        }
+        // SAFETY: dentro de rango, alineado a 4 (la vista esta alineada a pagina) y vivo mientras
+        // `self`. Los atomicos son la forma correcta de acceder a memoria modificada por otro.
+        Ok(unsafe { AtomicU32::from_ptr(self.ptr.as_ptr().add(offset).cast()) })
+    }
+
+    fn atomic64(&self, offset: usize) -> io::Result<&AtomicU64> {
+        self.range(offset, 8)?;
+        if !offset.is_multiple_of(8) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "desplazamiento no alineado"));
+        }
+        // SAFETY: como en `atomic32`, con alineacion a 8.
+        Ok(unsafe { AtomicU64::from_ptr(self.ptr.as_ptr().add(offset).cast()) })
+    }
+}
+
+impl Drop for SharedMemory {
+    fn drop(&mut self) {
+        // SAFETY: `ptr` es la base de la vista mapeada por este valor; ningun prestamo la
+        // sobrevive porque todos estan ligados a `&self`.
+        unsafe { k32::UnmapViewOfFile(self.ptr.as_ptr().cast()) };
+    }
+}
+
+impl std::fmt::Debug for SharedMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedMemory").field("len", &self.len).field("access", &self.access).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::io::AsHandle;
+
+    #[test]
+    fn create_rw_and_bounds() {
+        let m = SharedMemory::create(10_000).unwrap();
+        m.write(9_990, &[1; 10]).unwrap();
+        assert!(m.write(9_991, &[1; 10]).is_err());
+        assert!(m.read(usize::MAX, &mut [0; 1]).is_err());
+        let mut b = [0u8; 10];
+        m.read(9_990, &mut b).unwrap();
+        assert_eq!(b, [1; 10]);
+        m.atomic_u32(0).unwrap().store(5, Ordering::Release);
+        assert_eq!(m.load_u32(0).unwrap(), 5);
+        assert!(m.atomic_u32(2).is_err());
+        assert!(SharedMemory::create(0).is_err());
+        assert!(SharedMemory::create(MAX_SHARED_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn share_into_self_readonly() {
+        // Compartir con el propio proceso ejercita DuplicateHandle con derechos minimos.
+        let m = SharedMemory::create(4096).unwrap();
+        m.write(0, b"abc").unwrap();
+        let proc_handle = crate::process::current_process();
+        let h = m.share_with(proc_handle.as_handle(), SharedAccess::ReadOnly).unwrap();
+        let ro = SharedMemory::open_received(h, 4096, SharedAccess::ReadOnly).unwrap();
+        let mut b = [0u8; 3];
+        ro.read(0, &mut b).unwrap();
+        assert_eq!(&b, b"abc");
+        assert!(ro.write(0, b"x").is_err());
+        assert!(ro.atomic_u32(0).is_err());
+        drop(ro);
+        // Un handle de solo lectura no puede abrirse para escritura.
+        let h2 = m.share_with(proc_handle.as_handle(), SharedAccess::ReadOnly).unwrap();
+        assert!(SharedMemory::open_received(h2, 4096, SharedAccess::ReadWrite).is_err());
+        // Anunciar mas tamano del real falla.
+        let h3 = m.share_with(proc_handle.as_handle(), SharedAccess::ReadOnly).unwrap();
+        assert!(SharedMemory::open_received(h3, 1 << 20, SharedAccess::ReadOnly).is_err());
+    }
+}

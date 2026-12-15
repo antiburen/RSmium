@@ -1,0 +1,682 @@
+use crate::w32::{self, HANDLE, k32};
+use std::collections::VecDeque;
+use std::fmt;
+use std::io;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+/// Tamano del bloque de lectura y escritura: la memoria del receptor crece por bloques.
+const CHUNK: usize = 64 * 1024;
+/// Tamano de los buferes del kernel de la tuberia.
+const PIPE_BUFFER: u32 = 64 * 1024;
+const HEADER: usize = 4;
+
+/// Limites de un canal. Todos son explicitos y aplican a cada extremo por separado.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Tamano maximo de un mensaje (sin cabecera). Se recorta a `u32::MAX`.
+    pub max_message: usize,
+    /// Bytes maximos encolados para escritura en [`AsyncChannel`].
+    pub max_queued_bytes: usize,
+    /// Tiempo maximo que puede tardar en salir un mensaje. Si el otro extremo no lee, el
+    /// canal se rompe en lugar de bloquear para siempre. `None`: sin limite.
+    pub write_timeout: Option<Duration>,
+    /// Tiempo maximo esperando un mensaje completo. `None`: sin limite.
+    pub read_timeout: Option<Duration>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_message: 16 << 20,
+            max_queued_bytes: 64 << 20,
+            write_timeout: Some(Duration::from_secs(10)),
+            read_timeout: None,
+        }
+    }
+}
+
+/// Error de un canal IPC.
+#[derive(Debug)]
+pub enum IpcError {
+    /// El mensaje supera el maximo. En recepcion el canal queda roto.
+    TooLarge { len: usize, max: usize },
+    /// El otro extremo cerro en mitad de una trama.
+    Truncated,
+    /// El otro extremo cerro el canal limpiamente (entre tramas).
+    Disconnected,
+    /// Un error previo dejo el flujo desincronizado; el canal ya no es utilizable.
+    Broken,
+    /// La cola de escritura asincrona esta llena.
+    QueueFull,
+    /// Se agoto un tiempo limite; el canal queda roto.
+    TimedOut,
+    /// Este extremo se cerro.
+    Closed,
+    Io(io::Error),
+}
+
+impl fmt::Display for IpcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IpcError::TooLarge { len, max } => write!(f, "mensaje de {len} bytes supera el maximo de {max}"),
+            IpcError::Truncated => f.write_str("trama truncada"),
+            IpcError::Disconnected => f.write_str("el otro extremo se desconecto"),
+            IpcError::Broken => f.write_str("canal roto"),
+            IpcError::QueueFull => f.write_str("cola de escritura llena"),
+            IpcError::TimedOut => f.write_str("tiempo agotado"),
+            IpcError::Closed => f.write_str("canal cerrado"),
+            IpcError::Io(e) => write!(f, "E/S: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for IpcError {}
+
+fn map_io(e: io::Error) -> IpcError {
+    match e.raw_os_error() {
+        Some(k32::ERROR_BROKEN_PIPE | k32::ERROR_NO_DATA | k32::ERROR_PIPE_NOT_CONNECTED) => IpcError::Disconnected,
+        Some(k32::ERROR_OPERATION_ABORTED) => IpcError::Closed,
+        _ => IpcError::Io(e),
+    }
+}
+
+fn new_event() -> io::Result<OwnedHandle> {
+    // SAFETY: sin atributos ni nombre; evento de reinicio manual, no senalado.
+    w32::owned_or_null(unsafe { k32::CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) })
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn timeout_ms(t: Option<Duration>) -> u32 {
+    match t {
+        None => k32::INFINITE,
+        Some(d) => u32::try_from(d.as_millis()).unwrap_or(k32::INFINITE - 1).min(k32::INFINITE - 1),
+    }
+}
+
+/// Crea los dos extremos conectados de una tuberia duplex anonima de hecho (nombre aleatorio,
+/// una sola instancia, sin clientes remotos). Ambos son overlapped y no heredables.
+pub(crate) fn pipe_pair() -> io::Result<(OwnedHandle, OwnedHandle)> {
+    let name = format!(r"\\.\pipe\rsm-{}-{:016x}{:016x}", k32::GetCurrentProcessId(), w32::random_u64()?, w32::random_u64()?);
+    let wname = w32::wide(&name)?;
+    // SAFETY: nombre valido terminado en NUL; sin atributos de seguridad (DACL por defecto del
+    // token, solo este usuario); FIRST_PIPE_INSTANCE impide que otro proceso lo haya creado antes.
+    let server = w32::owned_or_invalid(unsafe {
+        k32::CreateNamedPipeW(
+            wname.as_ptr(),
+            k32::PIPE_ACCESS_DUPLEX | k32::FILE_FLAG_OVERLAPPED | k32::FILE_FLAG_FIRST_PIPE_INSTANCE,
+            k32::PIPE_TYPE_BYTE | k32::PIPE_READMODE_BYTE | k32::PIPE_WAIT | k32::PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            PIPE_BUFFER,
+            PIPE_BUFFER,
+            0,
+            std::ptr::null(),
+        )
+    })?;
+    // SAFETY: igual que arriba; el cliente solo permite identificacion (no suplantacion).
+    let client = w32::owned_or_invalid(unsafe {
+        k32::CreateFileW(
+            wname.as_ptr(),
+            k32::GENERIC_READ | k32::GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            k32::OPEN_EXISTING,
+            k32::FILE_FLAG_OVERLAPPED | k32::SECURITY_SQOS_PRESENT | k32::SECURITY_IDENTIFICATION,
+            std::ptr::null_mut(),
+        )
+    })?;
+    // El cliente ya esta conectado: ConnectNamedPipe debe responder ERROR_PIPE_CONNECTED.
+    let ev = new_event()?;
+    let mut ov = k32::OVERLAPPED { Internal: 0, InternalHigh: 0, Offset: 0, OffsetHigh: 0, hEvent: ev.as_raw_handle() };
+    // SAFETY: `server` es valido y `ov` vive hasta que la operacion termina (se espera abajo).
+    let ok = unsafe { k32::ConnectNamedPipe(server.as_raw_handle(), &mut ov) };
+    if ok == 0 {
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(k32::ERROR_PIPE_CONNECTED) => {}
+            Some(k32::ERROR_IO_PENDING) => {
+                let mut n = 0;
+                // SAFETY: espera a que termine la operacion que usa `ov`.
+                w32::check(unsafe { k32::GetOverlappedResult(server.as_raw_handle(), &mut ov, &mut n, 1) })?;
+            }
+            _ => return Err(e),
+        }
+    }
+    Ok((server, client))
+}
+
+struct Inner {
+    pipe: OwnedHandle,
+    stop: OwnedHandle,
+    rd: Mutex<OwnedHandle>,
+    wr: Mutex<OwnedHandle>,
+    broken: AtomicBool,
+    limits: Limits,
+}
+
+impl Inner {
+    /// Una operacion overlapped que se puede cancelar con `stop` o por tiempo.
+    fn transfer(&self, ev: HANDLE, write: bool, ptr: *mut u8, len: u32, timeout: Option<Duration>) -> Result<usize, IpcError> {
+        let h = self.pipe.as_raw_handle();
+        let mut ov = k32::OVERLAPPED { Internal: 0, InternalHigh: 0, Offset: 0, OffsetHigh: 0, hEvent: ev };
+        // SAFETY: `ptr` apunta a `len` bytes validos que el llamante mantiene vivos; `ov` vive en
+        // esta pila y no se sale de la funcion hasta que el kernel termina con ambos.
+        let ok = unsafe {
+            if write {
+                k32::WriteFile(h, ptr, len, std::ptr::null_mut(), &mut ov)
+            } else {
+                k32::ReadFile(h, ptr, len, std::ptr::null_mut(), &mut ov)
+            }
+        };
+        if ok == 0 {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(k32::ERROR_IO_PENDING) {
+                return Err(map_io(e));
+            }
+        }
+        let handles = [ev, self.stop.as_raw_handle()];
+        // SAFETY: dos handles de evento validos.
+        let w = unsafe { k32::WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms(timeout)) };
+        let mut n = 0u32;
+        if w != k32::WAIT_OBJECT_0 {
+            let err = match w {
+                k32::WAIT_TIMEOUT => IpcError::TimedOut,
+                1 => IpcError::Closed,
+                _ => IpcError::Io(io::Error::last_os_error()),
+            };
+            // SAFETY: cancela la operacion de `ov` y espera a que el kernel deje de usar `ov` y
+            // el bufer antes de devolver.
+            unsafe {
+                k32::CancelIoEx(h, &mut ov);
+                k32::GetOverlappedResult(h, &mut ov, &mut n, 1);
+            }
+            self.broken.store(true, Ordering::Release);
+            return Err(err);
+        }
+        // SAFETY: la operacion termino (evento senalado); solo se recoge el resultado.
+        if unsafe { k32::GetOverlappedResult(h, &mut ov, &mut n, 0) } == 0 {
+            return Err(map_io(io::Error::last_os_error()));
+        }
+        Ok(n as usize)
+    }
+
+    /// Lee exactamente `buf.len()` bytes. Devuelve cuantos se leyeron si falla.
+    fn read_exact(&self, ev: HANDLE, buf: &mut [u8], timeout: Option<Duration>) -> Result<(), (IpcError, usize)> {
+        let mut done = 0;
+        while done < buf.len() {
+            let want = (buf.len() - done).min(CHUNK) as u32;
+            // SAFETY de los datos: el subrango `done..done+want` esta dentro de `buf`.
+            match self.transfer(ev, false, buf[done..].as_mut_ptr(), want, timeout) {
+                Ok(n) => done += n,
+                Err(e) => return Err((e, done)),
+            }
+        }
+        Ok(())
+    }
+
+    fn write_all(&self, ev: HANDLE, buf: &[u8], timeout: Option<Duration>) -> Result<(), IpcError> {
+        let mut done = 0;
+        while done < buf.len() {
+            let want = (buf.len() - done).min(CHUNK) as u32;
+            // WriteFile no escribe en el bufer: el puntero mutable solo satisface la firma comun.
+            let n = self.transfer(ev, true, buf[done..].as_ptr().cast_mut(), want, timeout)?;
+            if n == 0 {
+                return Err(IpcError::Disconnected);
+            }
+            done += n;
+        }
+        Ok(())
+    }
+}
+
+/// Canal duplex bloqueante. Lecturas y escrituras pueden hacerse a la vez desde hilos
+/// distintos (`Channel` es `Send + Sync`). Para no bloquear el hilo de interfaz, use
+/// [`Channel::spawn`].
+pub struct Channel {
+    inner: Arc<Inner>,
+}
+
+impl Channel {
+    /// Dos extremos conectados dentro del mismo proceso.
+    pub fn pair() -> io::Result<(Channel, Channel)> {
+        Self::pair_with(Limits::default())
+    }
+
+    pub fn pair_with(limits: Limits) -> io::Result<(Channel, Channel)> {
+        let (a, b) = pipe_pair()?;
+        Ok((Channel::from_pipe(a, limits)?, Channel::from_pipe(b, limits)?))
+    }
+
+    /// Envuelve el extremo de una tuberia abierta en modo overlapped.
+    pub(crate) fn from_pipe(pipe: OwnedHandle, mut limits: Limits) -> io::Result<Channel> {
+        limits.max_message = limits.max_message.min(u32::MAX as usize);
+        Ok(Channel {
+            inner: Arc::new(Inner {
+                pipe,
+                stop: new_event()?,
+                rd: Mutex::new(new_event()?),
+                wr: Mutex::new(new_event()?),
+                broken: AtomicBool::new(false),
+                limits,
+            }),
+        })
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.inner.limits
+    }
+
+    /// Envia un mensaje completo. Bloquea hasta entregarlo al kernel o hasta `write_timeout`.
+    pub fn send(&self, msg: &[u8]) -> Result<(), IpcError> {
+        let inner = &self.inner;
+        let max = inner.limits.max_message;
+        if msg.len() > max {
+            return Err(IpcError::TooLarge { len: msg.len(), max });
+        }
+        if inner.broken.load(Ordering::Acquire) {
+            return Err(IpcError::Broken);
+        }
+        let ev = lock(&inner.wr);
+        let header = (msg.len() as u32).to_le_bytes();
+        let t = inner.limits.write_timeout;
+        let r = inner.write_all(ev.as_raw_handle(), &header, t).and_then(|()| inner.write_all(ev.as_raw_handle(), msg, t));
+        if r.is_err() {
+            inner.broken.store(true, Ordering::Release);
+        }
+        r
+    }
+
+    /// Recibe el siguiente mensaje completo.
+    pub fn recv(&self) -> Result<Vec<u8>, IpcError> {
+        let inner = &self.inner;
+        if inner.broken.load(Ordering::Acquire) {
+            return Err(IpcError::Broken);
+        }
+        let ev = lock(&inner.rd);
+        let ev = ev.as_raw_handle();
+        let t = inner.limits.read_timeout;
+        let mut header = [0u8; HEADER];
+        if let Err((e, got)) = inner.read_exact(ev, &mut header, t) {
+            inner.broken.store(true, Ordering::Release);
+            return Err(match e {
+                IpcError::Disconnected if got > 0 => IpcError::Truncated,
+                e => e,
+            });
+        }
+        let len = u32::from_le_bytes(header) as usize;
+        let max = inner.limits.max_message;
+        if len > max {
+            inner.broken.store(true, Ordering::Release);
+            return Err(IpcError::TooLarge { len, max });
+        }
+        // Nunca se reserva `len` de golpe: se crece por bloques segun llegan los bytes.
+        let mut out: Vec<u8> = Vec::new();
+        while out.len() < len {
+            let start = out.len();
+            let want = (len - start).min(CHUNK);
+            out.resize(start + want, 0);
+            if let Err((e, _)) = inner.read_exact(ev, &mut out[start..], t) {
+                inner.broken.store(true, Ordering::Release);
+                return Err(match e {
+                    IpcError::Disconnected => IpcError::Truncated,
+                    e => e,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Cierra este extremo: desbloquea cualquier `send`/`recv` en curso en otros hilos.
+    pub fn close(&self) {
+        self.inner.broken.store(true, Ordering::Release);
+        // SAFETY: `stop` es un evento valido propiedad de `inner`.
+        unsafe { k32::SetEvent(self.inner.stop.as_raw_handle()) };
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.inner.broken.load(Ordering::Acquire)
+    }
+
+    /// Mueve el canal a dos hilos propios: uno lee y llama a `on_message` (en ese hilo) y otro
+    /// escribe desde una cola acotada en bytes. Nada bloquea al hilo que llama a `send`.
+    /// Tras un error, `on_message` recibe ese error una vez y el hilo lector termina.
+    pub fn spawn<F>(self, mut on_message: F) -> io::Result<AsyncChannel>
+    where
+        F: FnMut(Result<Vec<u8>, IpcError>) + Send + 'static,
+    {
+        let queue = Arc::new(WriteQueue { state: Mutex::new(QueueState::default()), cv: Condvar::new() });
+        let chan = Arc::new(self);
+        let rchan = Arc::clone(&chan);
+        let reader = thread::Builder::new().name("rsm-ipc-read".into()).spawn(move || {
+            loop {
+                match rchan.recv() {
+                    Ok(m) => on_message(Ok(m)),
+                    Err(IpcError::Closed) => break,
+                    Err(e) => {
+                        on_message(Err(e));
+                        break;
+                    }
+                }
+            }
+        })?;
+        let wchan = Arc::clone(&chan);
+        let wq = Arc::clone(&queue);
+        let writer = thread::Builder::new().name("rsm-ipc-write".into()).spawn(move || {
+            loop {
+                let msg = {
+                    let mut st = lock(&wq.state);
+                    loop {
+                        if st.closed {
+                            return;
+                        }
+                        if let Some(m) = st.msgs.pop_front() {
+                            break m;
+                        }
+                        st = wq.cv.wait(st).unwrap_or_else(|p| p.into_inner());
+                    }
+                };
+                let r = wchan.send(&msg);
+                let mut st = lock(&wq.state);
+                st.bytes -= msg.len();
+                if r.is_err() {
+                    st.closed = true;
+                    st.failed = true;
+                    st.msgs.clear();
+                    st.bytes = 0;
+                    return;
+                }
+            }
+        });
+        let writer = match writer {
+            Ok(w) => w,
+            Err(e) => {
+                chan.close();
+                let _ = reader.join();
+                return Err(e);
+            }
+        };
+        Ok(AsyncChannel { chan, queue, reader: Some(reader), writer: Some(writer) })
+    }
+}
+
+impl fmt::Debug for Channel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Channel").field("broken", &self.is_broken()).finish()
+    }
+}
+
+#[derive(Default)]
+struct QueueState {
+    msgs: VecDeque<Vec<u8>>,
+    bytes: usize,
+    closed: bool,
+    failed: bool,
+}
+
+struct WriteQueue {
+    state: Mutex<QueueState>,
+    cv: Condvar,
+}
+
+/// Canal servido por dos hilos. Al soltarlo se cierra el canal y se esperan los hilos.
+pub struct AsyncChannel {
+    chan: Arc<Channel>,
+    queue: Arc<WriteQueue>,
+    reader: Option<JoinHandle<()>>,
+    writer: Option<JoinHandle<()>>,
+}
+
+impl AsyncChannel {
+    /// Encola un mensaje sin bloquear.
+    pub fn send(&self, msg: Vec<u8>) -> Result<(), IpcError> {
+        let limits = self.chan.limits();
+        if msg.len() > limits.max_message {
+            return Err(IpcError::TooLarge { len: msg.len(), max: limits.max_message });
+        }
+        let mut st = lock(&self.queue.state);
+        if st.failed {
+            return Err(IpcError::Broken);
+        }
+        if st.closed {
+            return Err(IpcError::Closed);
+        }
+        if st.bytes.saturating_add(msg.len()) > limits.max_queued_bytes {
+            return Err(IpcError::QueueFull);
+        }
+        st.bytes += msg.len();
+        st.msgs.push_back(msg);
+        self.queue.cv.notify_one();
+        Ok(())
+    }
+
+    /// Bytes pendientes de escribir (incluido el mensaje en curso).
+    pub fn queued_bytes(&self) -> usize {
+        lock(&self.queue.state).bytes
+    }
+
+    pub fn is_alive(&self) -> bool {
+        !self.chan.is_broken() && !lock(&self.queue.state).failed
+    }
+
+    pub fn close(&self) {
+        {
+            let mut st = lock(&self.queue.state);
+            st.closed = true;
+            st.msgs.clear();
+        }
+        self.queue.cv.notify_all();
+        self.chan.close();
+    }
+}
+
+impl Drop for AsyncChannel {
+    fn drop(&mut self) {
+        self.close();
+        let me = thread::current().id();
+        for h in [self.reader.take(), self.writer.take()].into_iter().flatten() {
+            // Si se suelta desde el propio callback del lector no se puede esperar a si mismo.
+            if h.thread().id() != me {
+                let _ = h.join();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn raw_write(c: &Channel, bytes: &[u8]) {
+        let ev = lock(&c.inner.wr);
+        c.inner.write_all(ev.as_raw_handle(), bytes, None).unwrap();
+    }
+
+    #[test]
+    fn roundtrip_and_empty() {
+        let (a, b) = Channel::pair().unwrap();
+        a.send(b"hola").unwrap();
+        a.send(b"").unwrap();
+        assert_eq!(b.recv().unwrap(), b"hola");
+        assert_eq!(b.recv().unwrap(), b"");
+        b.send(b"respuesta").unwrap();
+        assert_eq!(a.recv().unwrap(), b"respuesta");
+    }
+
+    #[test]
+    fn large_message_concurrent() {
+        let (a, b) = Channel::pair().unwrap();
+        let msg: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        let expected = msg.clone();
+        let t = thread::spawn(move || a.send(&msg).map(|_| a));
+        assert_eq!(b.recv().unwrap(), expected);
+        t.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn header_above_max_is_rejected_without_allocating() {
+        let (a, b) = Channel::pair().unwrap();
+        raw_write(&a, &u32::MAX.to_le_bytes());
+        match b.recv() {
+            Err(IpcError::TooLarge { len, .. }) => assert_eq!(len, u32::MAX as usize),
+            r => panic!("esperaba TooLarge, {r:?}"),
+        }
+        assert!(matches!(b.recv(), Err(IpcError::Broken)));
+    }
+
+    #[test]
+    fn send_above_max_is_refused_locally() {
+        let limits = Limits { max_message: 1024, ..Limits::default() };
+        let (a, b) = Channel::pair_with(limits).unwrap();
+        assert!(matches!(a.send(&[0u8; 1025]), Err(IpcError::TooLarge { len: 1025, max: 1024 })));
+        a.send(&[1u8; 1024]).unwrap();
+        assert_eq!(b.recv().unwrap().len(), 1024);
+        assert!(!a.is_broken());
+    }
+
+    #[test]
+    fn truncated_body() {
+        let (a, b) = Channel::pair().unwrap();
+        let mut frame = 100u32.to_le_bytes().to_vec();
+        frame.extend_from_slice(&[1u8; 10]);
+        raw_write(&a, &frame);
+        drop(a);
+        assert!(matches!(b.recv(), Err(IpcError::Truncated)));
+    }
+
+    #[test]
+    fn truncated_header() {
+        let (a, b) = Channel::pair().unwrap();
+        raw_write(&a, &[5, 0]);
+        drop(a);
+        assert!(matches!(b.recv(), Err(IpcError::Truncated)));
+    }
+
+    #[test]
+    fn clean_disconnect() {
+        let (a, b) = Channel::pair().unwrap();
+        a.send(b"x").unwrap();
+        drop(a);
+        assert_eq!(b.recv().unwrap(), b"x");
+        assert!(matches!(b.recv(), Err(IpcError::Disconnected)));
+        assert!(matches!(b.send(b"y"), Err(IpcError::Broken | IpcError::Disconnected)));
+    }
+
+    #[test]
+    fn garbage_stream_never_panics() {
+        // Bytes arbitrarios: o mensajes validos o un error, nunca panico ni reserva enorme.
+        let limits = Limits { max_message: 4096, ..Limits::default() };
+        let (a, b) = Channel::pair_with(limits).unwrap();
+        let mut x: u32 = 0x1234_5678;
+        let mut junk = Vec::new();
+        for _ in 0..20_000 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            junk.push(x as u8);
+        }
+        let t = thread::spawn(move || {
+            raw_write(&a, &junk);
+            drop(a);
+        });
+        let mut msgs = 0;
+        let end = loop {
+            match b.recv() {
+                Ok(m) => {
+                    assert!(m.len() <= 4096);
+                    msgs += 1;
+                }
+                Err(e) => break e,
+            }
+        };
+        t.join().unwrap();
+        assert!(matches!(end, IpcError::TooLarge { .. } | IpcError::Truncated | IpcError::Disconnected), "{end:?} tras {msgs}");
+    }
+
+    #[test]
+    fn close_unblocks_recv() {
+        let (a, b) = Channel::pair().unwrap();
+        let b = Arc::new(b);
+        let b2 = Arc::clone(&b);
+        let t = thread::spawn(move || b2.recv());
+        thread::sleep(Duration::from_millis(50));
+        b.close();
+        assert!(matches!(t.join().unwrap(), Err(IpcError::Closed)));
+        drop(a);
+    }
+
+    #[test]
+    fn read_timeout_breaks_channel() {
+        let limits = Limits { read_timeout: Some(Duration::from_millis(50)), ..Limits::default() };
+        let (a, b) = Channel::pair_with(limits).unwrap();
+        raw_write(&a, &10u32.to_le_bytes());
+        assert!(matches!(b.recv(), Err(IpcError::TimedOut)));
+        assert!(b.is_broken());
+    }
+
+    #[test]
+    fn hostile_peer_that_never_reads_cannot_block_sender() {
+        let limits = Limits {
+            max_message: 1 << 20,
+            max_queued_bytes: 4 << 20,
+            write_timeout: Some(Duration::from_millis(300)),
+            read_timeout: None,
+        };
+        let (a, _peer_never_reads) = Channel::pair_with(limits).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let ac = a
+            .spawn(move |m| {
+                let _ = tx.send(m.is_ok());
+            })
+            .unwrap();
+        let start = std::time::Instant::now();
+        let mut full = false;
+        for _ in 0..64 {
+            match ac.send(vec![0u8; 1 << 20]) {
+                Ok(()) => {}
+                Err(IpcError::QueueFull | IpcError::Broken) => {
+                    full = true;
+                    break;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert!(full, "la cola debe acotarse");
+        assert!(start.elapsed() < Duration::from_millis(250), "send no debe bloquear");
+        // El escritor se rinde por tiempo y el canal queda roto.
+        let t0 = std::time::Instant::now();
+        while ac.is_alive() && t0.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!ac.is_alive());
+        drop(ac);
+        drop(rx);
+    }
+
+    #[test]
+    fn async_roundtrip() {
+        let (a, b) = Channel::pair().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let ab = b
+            .spawn(move |m| {
+                let _ = tx.send(m);
+            })
+            .unwrap();
+        let aa = a.spawn(|_| {}).unwrap();
+        for i in 0..100u32 {
+            aa.send(i.to_le_bytes().to_vec()).unwrap();
+        }
+        for i in 0..100u32 {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), i.to_le_bytes());
+        }
+        drop(aa);
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Err(IpcError::Disconnected)));
+        drop(ab);
+    }
+}

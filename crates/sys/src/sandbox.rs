@@ -1,0 +1,758 @@
+﻿//! Sandbox del renderer: relanza el propio ejecutable dentro de un AppContainer sin
+//! capacidades, con token restringido, integridad baja, job object y mitigaciones.
+//!
+//! Falla cerrado: si cualquier paso no se puede aplicar, el hijo no llega a ejecutar ni una
+//! instruccion (se crea suspendido y se termina) y [`launch`] devuelve error. Ademas el hijo
+//! debe llamar a [`verify_current`] al arrancar y negarse a seguir si no esta aislado.
+
+use crate::ipc::{Channel, Limits, pipe_pair};
+use crate::w32::gui::Userenv;
+use crate::w32::{self, HANDLE, PSID, k32};
+use std::ffi::{OsStr, OsString, c_void};
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// Variable de entorno con el valor del handle del canal en el hijo.
+const ENV_IPC: &str = "RSM_SANDBOX_IPC";
+/// Variable de entorno que marca un proceso lanzado por [`launch`].
+const ENV_MARK: &str = "RSM_SANDBOX";
+
+/// Mitigaciones aplicadas al crear el hijo (PROCESS_CREATION_MITIGATION_POLICY_*).
+const MITIGATIONS_1: u64 = (1 << 8)  // FORCE_RELOCATE_IMAGES_ALWAYS_ON
+    | (1 << 12) // HEAP_TERMINATE_ALWAYS_ON
+    | (1 << 16) // BOTTOM_UP_ASLR_ALWAYS_ON
+    | (1 << 20) // HIGH_ENTROPY_ASLR_ALWAYS_ON
+    | (1 << 24) // STRICT_HANDLE_CHECKS_ALWAYS_ON
+    | (1 << 28) // WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON
+    | (1 << 32) // EXTENSION_POINT_DISABLE_ALWAYS_ON
+    | (1 << 36) // PROHIBIT_DYNAMIC_CODE_ALWAYS_ON
+    | (1 << 40) // CONTROL_FLOW_GUARD_ALWAYS_ON
+    | (1 << 44) // BLOCK_NON_MICROSOFT_BINARIES_ALWAYS_ON
+    | (1 << 48) // FONT_DISABLE_ALWAYS_ON
+    | (1 << 52) // IMAGE_LOAD_NO_REMOTE_ALWAYS_ON
+    | (1 << 56) // IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON
+    | (1 << 60); // IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON
+const MITIGATIONS_2: u64 = (1 << 12) // MODULE_TAMPERING_PROTECTION_ALWAYS_ON
+    | (1 << 16) // RESTRICT_INDIRECT_BRANCH_PREDICTION_ALWAYS_ON
+    | (1 << 24); // SPECULATIVE_STORE_BYPASS_DISABLE_ALWAYS_ON
+
+/// Configuracion del proceso aislado.
+#[derive(Clone, Debug)]
+pub struct SandboxConfig {
+    /// Argumentos tras la ruta del ejecutable.
+    pub args: Vec<OsString>,
+    /// Variables de entorno adicionales. El hijo solo recibe estas, `SystemRoot` y las propias.
+    pub env: Vec<(OsString, OsString)>,
+    /// Limite de memoria comprometida del proceso.
+    pub memory_limit: usize,
+    /// Nombre del AppContainer (se deriva su SID; no se crea perfil).
+    pub app_container: String,
+    /// AppContainer de privilegios reducidos (sin acceso de "ALL APPLICATION PACKAGES").
+    pub less_privileged: bool,
+    /// Limites del canal del lado del padre.
+    pub limits: Limits,
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        SandboxConfig {
+            args: Vec::new(),
+            env: Vec::new(),
+            memory_limit: 4 << 30,
+            app_container: "RSmium.Renderer".into(),
+            less_privileged: true,
+            limits: Limits::default(),
+        }
+    }
+}
+
+/// Hijo aislado. Al soltarlo se cierra el job y el sistema termina el proceso.
+#[derive(Debug)]
+pub struct SandboxedProcess {
+    process: OwnedHandle,
+    job: OwnedHandle,
+    pid: u32,
+}
+
+impl SandboxedProcess {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Espera a que termine. `None` si sigue vivo al agotar `timeout`.
+    pub fn wait(&self, timeout: Option<Duration>) -> io::Result<Option<u32>> {
+        let ms = timeout.map_or(k32::INFINITE, |d| u32::try_from(d.as_millis()).unwrap_or(k32::INFINITE - 1).min(k32::INFINITE - 1));
+        // SAFETY: handle de proceso valido.
+        match unsafe { k32::WaitForSingleObject(self.process.as_raw_handle(), ms) } {
+            k32::WAIT_OBJECT_0 => {
+                let mut code = 0;
+                // SAFETY: handle valido, `code` escribible.
+                w32::check(unsafe { k32::GetExitCodeProcess(self.process.as_raw_handle(), &mut code) })?;
+                Ok(Some(code))
+            }
+            k32::WAIT_TIMEOUT => Ok(None),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    pub fn kill(&self) -> io::Result<()> {
+        // SAFETY: handle de proceso valido con PROCESS_TERMINATE.
+        w32::check(unsafe { k32::TerminateProcess(self.process.as_raw_handle(), 1) })
+    }
+
+    pub fn memory_usage(&self) -> io::Result<crate::process::MemoryUsage> {
+        crate::process::memory_usage(self.process.as_handle())
+    }
+
+    pub fn set_background(&self, background: bool) -> io::Result<()> {
+        crate::process::set_background(self.process.as_handle(), background)
+    }
+}
+
+impl AsHandle for SandboxedProcess {
+    /// Handle del proceso, p. ej. para [`crate::ipc::SharedMemory::share_with`].
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.process.as_handle()
+    }
+}
+
+impl Drop for SandboxedProcess {
+    fn drop(&mut self) {
+        // El job tiene KILL_ON_JOB_CLOSE; se termina explicitamente por si el job hubiera
+        // sido duplicado en otro sitio.
+        let _ = self.kill();
+        let _ = &self.job;
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Utilidades de SID y token
+// ---------------------------------------------------------------------------------------
+
+/// SID en un bufer alineado.
+struct SidBuf([u32; 17]);
+
+impl SidBuf {
+    fn well_known(kind: i32) -> io::Result<SidBuf> {
+        let mut b = SidBuf([0; 17]);
+        let mut size = k32::SECURITY_MAX_SID_SIZE as u32;
+        // SAFETY: el bufer tiene SECURITY_MAX_SID_SIZE bytes y esta alineado a 4.
+        w32::check(unsafe { k32::CreateWellKnownSid(kind, std::ptr::null_mut(), b.0.as_mut_ptr().cast(), &mut size) })?;
+        Ok(b)
+    }
+    fn ptr(&self) -> PSID {
+        self.0.as_ptr().cast_mut().cast()
+    }
+}
+
+/// SID derivado del nombre del AppContainer (se libera con FreeSid).
+struct AppContainerSid(PSID);
+
+impl AppContainerSid {
+    fn derive(name: &str) -> io::Result<AppContainerSid> {
+        if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "nombre de AppContainer invalido"));
+        }
+        let api = Userenv::get()?;
+        let w = w32::wide(name)?;
+        let mut sid: PSID = std::ptr::null_mut();
+        // El sistema necesita el perfil (y su directorio de objetos) para crear el proceso:
+        // se crea la primera vez, sin capacidades; si ya existe se deriva el SID.
+        // SAFETY: cadenas validas terminadas en NUL; sin capacidades; `sid` recibe un SID
+        // que se libera con FreeSid.
+        // La creacion concurrente del mismo perfil devuelve E_UNEXPECTED: se serializa.
+        static PROFILE_LOCK: Mutex<()> = Mutex::new(());
+        let _g = PROFILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let hr = unsafe { (api.CreateAppContainerProfile)(w.as_ptr(), w.as_ptr(), w.as_ptr(), std::ptr::null(), 0, &mut sid) };
+        const HR_ALREADY_EXISTS: i32 = 0x8007_00B7u32 as i32;
+        const HR_UNEXPECTED: i32 = 0x8000_FFFFu32 as i32;
+        if hr == HR_ALREADY_EXISTS || hr == HR_UNEXPECTED {
+            sid = std::ptr::null_mut();
+            // SAFETY: igual que arriba.
+            w32::check_hr(unsafe { (api.DeriveAppContainerSidFromAppContainerName)(w.as_ptr(), &mut sid) })?;
+        } else {
+            w32::check_hr(hr)?;
+        }
+        if sid.is_null() {
+            return Err(io::Error::other("SID de AppContainer nulo"));
+        }
+        Ok(AppContainerSid(sid))
+    }
+}
+
+impl Drop for AppContainerSid {
+    fn drop(&mut self) {
+        // SAFETY: SID devuelto por DeriveAppContainerSidFromAppContainerName.
+        unsafe { k32::FreeSid(self.0) };
+    }
+}
+
+fn sid_eq(a: PSID, b: PSID) -> bool {
+    // SAFETY: ambos punteros apuntan a SID validos.
+    unsafe { k32::EqualSid(a, b) != 0 }
+}
+
+fn sid_len(s: PSID) -> u32 {
+    // SAFETY: `s` es un SID valido.
+    unsafe { k32::GetLengthSid(s) }
+}
+
+/// Informacion de un token en un bufer alineado a 8.
+fn token_info(token: HANDLE, class: i32) -> io::Result<Vec<u64>> {
+    let mut len = 0u32;
+    // SAFETY: consulta de tamano con bufer nulo.
+    unsafe { k32::GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut len) };
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    // SAFETY: `buf` tiene al menos `len` bytes.
+    w32::check(unsafe { k32::GetTokenInformation(token, class, buf.as_mut_ptr().cast(), len, &mut len) })?;
+    Ok(buf)
+}
+
+/// Grupos de un bufer TOKEN_GROUPS.
+fn token_groups(buf: &[u64]) -> &[k32::SID_AND_ATTRIBUTES] {
+    #[repr(C)]
+    struct Hdr {
+        count: u32,
+        first: k32::SID_AND_ATTRIBUTES,
+    }
+    let count = (buf[0] & 0xFFFF_FFFF) as usize;
+    let off = std::mem::offset_of!(Hdr, first);
+    let max = (buf.len() * 8).saturating_sub(off) / size_of::<k32::SID_AND_ATTRIBUTES>();
+    // SAFETY: el sistema escribio `count` entradas a partir de `off`; se acota al bufer.
+    unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>().add(off).cast(), count.min(max)) }
+}
+
+fn integrity_rid(token: HANDLE) -> io::Result<u32> {
+    let buf = token_info(token, k32::TokenIntegrityLevel)?;
+    // SAFETY: TOKEN_MANDATORY_LABEL empieza por un SID_AND_ATTRIBUTES con un SID valido.
+    unsafe {
+        let sid = buf.as_ptr().cast::<k32::SID_AND_ATTRIBUTES>().read().Sid;
+        let n = *k32::GetSidSubAuthorityCount(sid);
+        if n == 0 {
+            return Err(io::Error::other("SID de integridad sin subautoridades"));
+        }
+        Ok(*k32::GetSidSubAuthority(sid, u32::from(n) - 1))
+    }
+}
+
+fn token_u32(token: HANDLE, class: i32) -> io::Result<u32> {
+    let buf = token_info(token, class)?;
+    Ok((buf[0] & 0xFFFF_FFFF) as u32)
+}
+
+/// Token restringido: sin privilegios, todos los grupos (y el usuario) solo para denegar
+/// salvo Everyone/Users/logon, y SIDs restrictivos Everyone, Users, RESTRICTED y logon.
+fn restricted_token(app_sid: PSID) -> io::Result<OwnedHandle> {
+    let mut raw: HANDLE = std::ptr::null_mut();
+    // SAFETY: pseudo-handle del proceso actual; `raw` recibe un handle nuevo.
+    w32::check(unsafe {
+        k32::OpenProcessToken(
+            k32::GetCurrentProcess(),
+            k32::TOKEN_DUPLICATE | k32::TOKEN_QUERY | k32::TOKEN_ASSIGN_PRIMARY | k32::TOKEN_ADJUST_DEFAULT,
+            &mut raw,
+        )
+    })?;
+    let token = w32::owned_or_null(raw)?;
+    let th = token.as_raw_handle();
+
+    let everyone = SidBuf::well_known(k32::WinWorldSid)?;
+    let users = SidBuf::well_known(k32::WinBuiltinUsersSid)?;
+    let restricted = SidBuf::well_known(k32::WinRestrictedCodeSid)?;
+    let system = SidBuf::well_known(k32::WinLocalSystemSid)?;
+
+    let user_buf = token_info(th, k32::TokenUser)?;
+    // SAFETY: TOKEN_USER empieza por SID_AND_ATTRIBUTES.
+    let user = unsafe { user_buf.as_ptr().cast::<k32::SID_AND_ATTRIBUTES>().read() };
+    let groups_buf = token_info(th, k32::TokenGroups)?;
+    let groups = token_groups(&groups_buf);
+
+    let mut deny = vec![k32::SID_AND_ATTRIBUTES { Sid: user.Sid, Attributes: 0 }];
+    let mut logon: Option<PSID> = None;
+    for g in groups {
+        if g.Attributes & k32::SE_GROUP_INTEGRITY != 0 {
+            continue;
+        }
+        if g.Attributes & k32::SE_GROUP_LOGON_ID == k32::SE_GROUP_LOGON_ID {
+            logon = Some(g.Sid);
+            continue;
+        }
+        if sid_eq(g.Sid, everyone.ptr()) || sid_eq(g.Sid, users.ptr()) {
+            continue;
+        }
+        deny.push(k32::SID_AND_ATTRIBUTES { Sid: g.Sid, Attributes: 0 });
+    }
+    let mut restrict = vec![
+        k32::SID_AND_ATTRIBUTES { Sid: everyone.ptr(), Attributes: 0 },
+        k32::SID_AND_ATTRIBUTES { Sid: users.ptr(), Attributes: 0 },
+        k32::SID_AND_ATTRIBUTES { Sid: restricted.ptr(), Attributes: 0 },
+    ];
+    if let Some(l) = logon {
+        restrict.push(k32::SID_AND_ATTRIBUTES { Sid: l, Attributes: 0 });
+    }
+    let mut new_raw: HANDLE = std::ptr::null_mut();
+    // SAFETY: listas validas de SID que viven durante la llamada.
+    w32::check(unsafe {
+        k32::CreateRestrictedToken(
+            th,
+            k32::DISABLE_MAX_PRIVILEGE,
+            deny.len() as u32,
+            deny.as_ptr(),
+            0,
+            std::ptr::null(),
+            restrict.len() as u32,
+            restrict.as_ptr(),
+            &mut new_raw,
+        )
+    })?;
+    let new_token = w32::owned_or_null(new_raw)?;
+
+    // DACL por defecto: los objetos que cree el hijo deben ser accesibles para el propio
+    // hijo (pasa la comprobacion restringida) y para SYSTEM; el usuario completo no.
+    let mut sids: Vec<PSID> = vec![system.ptr(), restricted.ptr(), app_sid];
+    if let Some(l) = logon {
+        sids.push(l);
+    }
+    let acl_len: u32 = 8 + sids.iter().map(|&s| 8 + sid_len(s)).sum::<u32>();
+    let mut acl = vec![0u32; (acl_len as usize).div_ceil(4)];
+    let acl_ptr = acl.as_mut_ptr().cast::<k32::ACL>();
+    // SAFETY: `acl` tiene `acl_len` bytes alineados a 4.
+    w32::check(unsafe { k32::InitializeAcl(acl_ptr, acl_len, k32::ACL_REVISION) })?;
+    for s in &sids {
+        // SAFETY: ACL inicializada con espacio para cada ACE; `s` es un SID valido.
+        w32::check(unsafe { k32::AddAccessAllowedAce(acl_ptr, k32::ACL_REVISION, k32::GENERIC_ALL, *s) })?;
+    }
+    let dacl = k32::TOKEN_DEFAULT_DACL { DefaultDacl: acl_ptr };
+    // SAFETY: estructura valida que apunta a la ACL viva.
+    w32::check(unsafe {
+        k32::SetTokenInformation(
+            new_token.as_raw_handle(),
+            k32::TokenDefaultDacl,
+            (&raw const dacl).cast(),
+            size_of::<k32::TOKEN_DEFAULT_DACL>() as u32,
+        )
+    })?;
+    Ok(new_token)
+}
+
+fn create_job(memory_limit: usize) -> io::Result<OwnedHandle> {
+    // SAFETY: job anonimo sin atributos.
+    let job = w32::owned_or_null(unsafe { k32::CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
+    let mut info = k32::JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = k32::JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | k32::JOB_OBJECT_LIMIT_PROCESS_MEMORY
+        | k32::JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+        | k32::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    info.BasicLimitInformation.ActiveProcessLimit = 1;
+    info.ProcessMemoryLimit = memory_limit;
+    // SAFETY: estructura valida con su tamano.
+    w32::check(unsafe {
+        k32::SetInformationJobObject(
+            job.as_raw_handle(),
+            k32::JobObjectExtendedLimitInformation,
+            (&raw const info).cast(),
+            size_of::<k32::JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    })?;
+    let ui: u32 = k32::JOB_OBJECT_UILIMIT_ALL;
+    // SAFETY: JOBOBJECT_BASIC_UI_RESTRICTIONS es un DWORD.
+    w32::check(unsafe { k32::SetInformationJobObject(job.as_raw_handle(), k32::JobObjectBasicUIRestrictions, (&raw const ui).cast(), 4) })?;
+    Ok(job)
+}
+
+/// Lista de atributos de creacion de proceso.
+struct AttrList {
+    buf: Vec<u64>,
+}
+
+impl AttrList {
+    fn new(count: u32) -> io::Result<AttrList> {
+        let mut size = 0usize;
+        // SAFETY: consulta de tamano con lista nula (falla con ERROR_INSUFFICIENT_BUFFER).
+        unsafe { k32::InitializeProcThreadAttributeList(std::ptr::null_mut(), count, 0, &mut size) };
+        if size == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buf = vec![0u64; size.div_ceil(8)];
+        // SAFETY: `buf` tiene `size` bytes.
+        w32::check(unsafe { k32::InitializeProcThreadAttributeList(buf.as_mut_ptr().cast(), count, 0, &mut size) })?;
+        Ok(AttrList { buf })
+    }
+
+    fn ptr(&mut self) -> *mut c_void {
+        self.buf.as_mut_ptr().cast()
+    }
+
+    /// # Seguridad (interna)
+    /// `value` debe seguir vivo mientras se use la lista: los llamantes lo garantizan
+    /// manteniendo los valores en la pila de `launch` hasta despues de crear el proceso.
+    fn set(&mut self, attr: usize, value: *const c_void, size: usize) -> io::Result<()> {
+        let p = self.ptr();
+        // SAFETY: lista inicializada; `value` apunta a `size` bytes que sobreviven a su uso.
+        w32::check(unsafe { k32::UpdateProcThreadAttribute(p, 0, attr, value, size, std::ptr::null_mut(), std::ptr::null_mut()) })
+    }
+}
+
+impl Drop for AttrList {
+    fn drop(&mut self) {
+        let p = self.ptr();
+        // SAFETY: lista inicializada por InitializeProcThreadAttributeList.
+        unsafe { k32::DeleteProcThreadAttributeList(p) };
+    }
+}
+
+/// Anade un argumento con las reglas de CommandLineToArgvW.
+fn push_arg(cmd: &mut Vec<u16>, arg: &OsStr) {
+    let units: Vec<u16> = arg.encode_wide().collect();
+    let needs_quotes = units.is_empty() || units.iter().any(|&c| c == b' ' as u16 || c == b'\t' as u16 || c == b'"' as u16 || c == b'\n' as u16);
+    if !cmd.is_empty() {
+        cmd.push(b' ' as u16);
+    }
+    if !needs_quotes {
+        cmd.extend_from_slice(&units);
+        return;
+    }
+    cmd.push(b'"' as u16);
+    let mut backslashes = 0usize;
+    for &c in &units {
+        if c == b'\\' as u16 {
+            backslashes += 1;
+        } else {
+            if c == b'"' as u16 {
+                cmd.extend(std::iter::repeat_n(b'\\' as u16, backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        cmd.push(c);
+    }
+    cmd.extend(std::iter::repeat_n(b'\\' as u16, backslashes));
+    cmd.push(b'"' as u16);
+}
+
+fn env_block(vars: &[(OsString, OsString)]) -> io::Result<Vec<u16>> {
+    let mut sorted: Vec<&(OsString, OsString)> = vars.iter().collect();
+    sorted.sort_by_key(|(k, _)| k.to_string_lossy().to_uppercase());
+    let mut out = Vec::new();
+    for (k, v) in sorted {
+        let k: Vec<u16> = k.encode_wide().collect();
+        let v: Vec<u16> = v.encode_wide().collect();
+        if k.is_empty() || k.contains(&0) || k.contains(&(b'=' as u16)) || v.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "variable de entorno invalida"));
+        }
+        out.extend_from_slice(&k);
+        out.push(b'=' as u16);
+        out.extend_from_slice(&v);
+        out.push(0);
+    }
+    out.push(0);
+    if out.len() == 1 {
+        out.push(0);
+    }
+    Ok(out)
+}
+
+fn ctx(step: &str, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{step}: {e}"))
+}
+
+/// Serializa la creacion de hijos mientras exista un handle heredable temporal.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+/// Lanza el propio ejecutable aislado. Devuelve el proceso y el extremo del canal del padre.
+pub fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
+    let exe = std::env::current_exe()?;
+    let sysdir = crate::system::system_directory()?;
+    let app = AppContainerSid::derive(&cfg.app_container).map_err(|e| ctx("AppContainer", e))?;
+    let token = restricted_token(app.0).map_err(|e| ctx("token restringido", e))?;
+    let job = create_job(cfg.memory_limit).map_err(|e| ctx("job", e))?;
+    let (server, client) = pipe_pair().map_err(|e| ctx("tuberia", e))?;
+
+    let guard = SPAWN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // Copia heredable del extremo del hijo, solo durante la creacion. La lista de handles
+    // garantiza que el hijo no hereda ningun otro.
+    let mut inheritable: HANDLE = std::ptr::null_mut();
+    // SAFETY: handles validos; se crea una copia heredable propiedad de este proceso.
+    w32::check(unsafe {
+        k32::DuplicateHandle(
+            k32::GetCurrentProcess(),
+            client.as_raw_handle(),
+            k32::GetCurrentProcess(),
+            &mut inheritable,
+            0,
+            1,
+            k32::DUPLICATE_SAME_ACCESS,
+        )
+    })?;
+    let inheritable = w32::owned_or_null(inheritable)?;
+    drop(client);
+    let child_pipe_value = inheritable.as_raw_handle() as usize;
+
+    let mut vars: Vec<(OsString, OsString)> = Vec::new();
+    // CreateProcess reescribe LOCALAPPDATA/TEMP/TMP a la carpeta del AppContainer y falla
+    // (ERROR_ENVVAR_NOT_FOUND) si no existen en el bloque.
+    for k in ["SystemRoot", "windir", "LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE"] {
+        if let Some(v) = std::env::var_os(k) {
+            vars.push((k.into(), v));
+        }
+    }
+    vars.push((ENV_MARK.into(), "1".into()));
+    vars.push((ENV_IPC.into(), child_pipe_value.to_string().into()));
+    for (k, v) in &cfg.env {
+        if k.eq_ignore_ascii_case(ENV_IPC) || k.eq_ignore_ascii_case(ENV_MARK) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "variable reservada"));
+        }
+        vars.push((k.clone(), v.clone()));
+    }
+    let env = env_block(&vars)?;
+
+    let mut cmd = Vec::new();
+    push_arg(&mut cmd, exe.as_os_str());
+    for a in &cfg.args {
+        push_arg(&mut cmd, a);
+    }
+    cmd.push(0);
+    let exe_w = w32::wide(&exe)?;
+    let cwd_w = w32::wide(&sysdir)?;
+
+    // Valores apuntados por la lista de atributos: viven hasta despues de CreateProcess.
+    let handle_list: [HANDLE; 1] = [inheritable.as_raw_handle()];
+    let job_list: [HANDLE; 1] = [job.as_raw_handle()];
+    let mut caps = k32::SECURITY_CAPABILITIES {
+        AppContainerSid: app.0,
+        Capabilities: std::ptr::null_mut(),
+        CapabilityCount: 0,
+        Reserved: 0,
+    };
+    let mitigations: [u64; 2] = [MITIGATIONS_1, MITIGATIONS_2];
+    let child_policy: u32 = 1; // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
+    let lpac_policy: u32 = 1; // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
+
+    let mut attrs = AttrList::new(if cfg.less_privileged { 6 } else { 5 })?;
+    attrs.set(k32::PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handle_list.as_ptr().cast(), size_of_val(&handle_list))?;
+    attrs.set(k32::PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, (&raw mut caps).cast_const().cast(), size_of::<k32::SECURITY_CAPABILITIES>())?;
+    attrs.set(k32::PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, mitigations.as_ptr().cast(), size_of_val(&mitigations))?;
+    attrs.set(k32::PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, (&raw const child_policy).cast(), 4)?;
+    attrs.set(k32::PROC_THREAD_ATTRIBUTE_JOB_LIST, job_list.as_ptr().cast(), size_of_val(&job_list))?;
+    if cfg.less_privileged {
+        attrs.set(k32::PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, (&raw const lpac_policy).cast(), 4)?;
+    }
+
+    // SAFETY: estructuras a cero son validas para STARTUPINFOEXW.
+    let mut si: k32::STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    si.StartupInfo.cb = size_of::<k32::STARTUPINFOEXW>() as u32;
+    // Handles estandar nulos: el hijo no recibe la consola ni las tuberias del padre.
+    si.StartupInfo.dwFlags = k32::STARTF_USESTDHANDLES;
+    si.lpAttributeList = attrs.ptr();
+    // SAFETY: se rellena por CreateProcessAsUserW.
+    let mut pi: k32::PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: todos los punteros (lineas de comando, entorno, atributos y lo que estos
+    // referencian) viven durante la llamada; el token es una restriccion del token propio.
+    let ok = unsafe {
+        k32::CreateProcessAsUserW(
+            token.as_raw_handle(),
+            exe_w.as_ptr(),
+            cmd.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+            k32::EXTENDED_STARTUPINFO_PRESENT | k32::CREATE_SUSPENDED | k32::CREATE_UNICODE_ENVIRONMENT | k32::DETACHED_PROCESS,
+            env.as_ptr().cast(),
+            cwd_w.as_ptr(),
+            &si.StartupInfo,
+            &mut pi,
+        )
+    };
+    let create_err = io::Error::last_os_error();
+    drop(attrs);
+    drop(inheritable);
+    drop(guard);
+    if ok == 0 {
+        return Err(ctx("CreateProcessAsUserW", create_err));
+    }
+    // SAFETY: handles nuevos devueltos por CreateProcessAsUserW, propiedad nuestra.
+    let (process, thread) = unsafe { (OwnedHandle::from_raw_handle(pi.hProcess), OwnedHandle::from_raw_handle(pi.hThread)) };
+    let child = SandboxedProcess { process, job, pid: pi.dwProcessId };
+
+    // Falla cerrado: comprobar desde fuera antes de dejar correr al hijo. Si algo no cuadra,
+    // `child` se suelta y el proceso suspendido se termina.
+    verify_child(&child)?;
+    // SAFETY: hilo principal suspendido del hijo.
+    if unsafe { k32::ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    let channel = Channel::from_pipe(server, cfg.limits)?;
+    Ok((child, channel))
+}
+
+fn verify_child(child: &SandboxedProcess) -> io::Result<()> {
+    let mut raw: HANDLE = std::ptr::null_mut();
+    // SAFETY: handle de proceso con acceso completo; `raw` recibe un handle nuevo.
+    w32::check(unsafe { k32::OpenProcessToken(child.process.as_raw_handle(), k32::TOKEN_QUERY, &mut raw) })?;
+    let tok = w32::owned_or_null(raw)?;
+    let th = tok.as_raw_handle();
+    let app = token_u32(th, k32::TokenIsAppContainer)? != 0;
+    // SAFETY: token valido con TOKEN_QUERY.
+    let restricted = unsafe { k32::IsTokenRestricted(th) } != 0;
+    let il = integrity_rid(th)?;
+    let mut in_job = 0;
+    // SAFETY: handles validos.
+    w32::check(unsafe { k32::IsProcessInJob(child.process.as_raw_handle(), child.job.as_raw_handle(), &mut in_job) })?;
+    if !app || !restricted || il > 0x1000 || in_job == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("sandbox incompleto (appcontainer={app}, restringido={restricted}, integridad=0x{il:x}, job={})", in_job != 0),
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Lado del hijo
+// ---------------------------------------------------------------------------------------
+
+/// Si este proceso fue lanzado por [`launch`] (no prueba que este aislado: ver
+/// [`verify_current`]).
+pub fn is_sandboxed_child() -> bool {
+    std::env::var_os(ENV_MARK).is_some()
+}
+
+static CHANNEL_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// Toma el canal heredado del padre. Solo funciona una vez por proceso.
+pub fn child_channel(limits: Limits) -> io::Result<Channel> {
+    let v = std::env::var(ENV_IPC).map_err(|_| io::Error::new(io::ErrorKind::NotFound, "sin canal heredado"))?;
+    let value: usize = v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "valor de canal invalido"))?;
+    if value == 0 || CHANNEL_TAKEN.swap(true, Ordering::AcqRel) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "canal ya tomado o invalido"));
+    }
+    let raw = value as HANDLE;
+    let mut flags = 0u32;
+    // SAFETY: solo consulta; si el valor no es un handle valido devuelve error.
+    w32::check(unsafe { k32::GetHandleInformation(raw, &mut flags) })?;
+    // SAFETY: el padre hereda exactamente este handle (lista de handles) y lo anuncia en la
+    // variable; se toma posesion una sola vez gracias a CHANNEL_TAKEN.
+    let h = unsafe { OwnedHandle::from_raw_handle(raw) };
+    Channel::from_pipe(h, limits)
+}
+
+/// Estado de aislamiento del proceso actual.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SandboxStatus {
+    pub app_container: bool,
+    pub restricted_token: bool,
+    /// RID de integridad: 0 untrusted, 0x1000 baja, 0x2000 media.
+    pub integrity_rid: u32,
+    pub in_job: bool,
+    pub win32k_disabled: bool,
+    pub dynamic_code_prohibited: bool,
+    pub strict_handle_checks: bool,
+    pub extension_points_disabled: bool,
+    pub no_remote_images: bool,
+    pub no_low_label_images: bool,
+    pub prefer_system32: bool,
+    pub child_processes_blocked: bool,
+    pub microsoft_signed_only: bool,
+    pub cfg: bool,
+    pub force_relocate_images: bool,
+    pub high_entropy_aslr: bool,
+    pub font_loading_disabled: bool,
+}
+
+fn policy(p: i32) -> u32 {
+    let mut v = [0u32; 2];
+    // SAFETY: bufer de 8 bytes; las estructuras de politica consultadas ocupan 4 (u 8 en DEP).
+    let ok = unsafe { k32::GetProcessMitigationPolicy(k32::GetCurrentProcess(), p, v.as_mut_ptr().cast(), if p == 0 { 8 } else { 4 }) };
+    if ok == 0 { 0 } else { v[0] }
+}
+
+pub fn current_status() -> io::Result<SandboxStatus> {
+    let mut raw: HANDLE = std::ptr::null_mut();
+    // SAFETY: pseudo-handle del proceso actual; `raw` recibe un handle nuevo.
+    w32::check(unsafe { k32::OpenProcessToken(k32::GetCurrentProcess(), k32::TOKEN_QUERY, &mut raw) })?;
+    let tok = w32::owned_or_null(raw)?;
+    let th = tok.as_raw_handle();
+    let mut in_job = 0;
+    // SAFETY: job nulo pregunta por cualquier job.
+    w32::check(unsafe { k32::IsProcessInJob(k32::GetCurrentProcess(), std::ptr::null_mut(), &mut in_job) })?;
+    let aslr = policy(k32::ProcessASLRPolicy);
+    let image = policy(k32::ProcessImageLoadPolicy);
+    Ok(SandboxStatus {
+        app_container: token_u32(th, k32::TokenIsAppContainer)? != 0,
+        // SAFETY: token valido con TOKEN_QUERY.
+        restricted_token: unsafe { k32::IsTokenRestricted(th) } != 0,
+        integrity_rid: integrity_rid(th)?,
+        in_job: in_job != 0,
+        win32k_disabled: policy(k32::ProcessSystemCallDisablePolicy) & 1 != 0,
+        dynamic_code_prohibited: policy(k32::ProcessDynamicCodePolicy) & 1 != 0,
+        strict_handle_checks: policy(k32::ProcessStrictHandleCheckPolicy) & 1 != 0,
+        extension_points_disabled: policy(k32::ProcessExtensionPointDisablePolicy) & 1 != 0,
+        no_remote_images: image & 1 != 0,
+        no_low_label_images: image & 2 != 0,
+        prefer_system32: image & 4 != 0,
+        child_processes_blocked: policy(k32::ProcessChildProcessPolicy) & 1 != 0,
+        microsoft_signed_only: policy(k32::ProcessSignaturePolicy) & 1 != 0,
+        cfg: policy(k32::ProcessControlFlowGuardPolicy) & 1 != 0,
+        force_relocate_images: aslr & 2 != 0,
+        high_entropy_aslr: aslr & 4 != 0,
+        font_loading_disabled: policy(k32::ProcessFontDisablePolicy) & 1 != 0,
+    })
+}
+
+/// Falla si el proceso actual no esta completamente aislado. El renderer debe llamarla
+/// antes de procesar ninguna entrada.
+pub fn verify_current() -> io::Result<SandboxStatus> {
+    let s = current_status()?;
+    let ok = s.app_container
+        && s.restricted_token
+        && s.integrity_rid <= 0x1000
+        && s.in_job
+        && s.win32k_disabled
+        && s.dynamic_code_prohibited
+        && s.strict_handle_checks
+        && s.extension_points_disabled
+        && s.no_remote_images
+        && s.child_processes_blocked;
+    if ok { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso no aislado: {s:?}"))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quoted(args: &[&str]) -> String {
+        let mut c = Vec::new();
+        for a in args {
+            push_arg(&mut c, OsStr::new(a));
+        }
+        String::from_utf16(&c).unwrap()
+    }
+
+    #[test]
+    fn command_line_quoting() {
+        assert_eq!(quoted(&["a", "b c", ""]), r#"a "b c" """#);
+        assert_eq!(quoted(&[r#"x"y"#]), r#""x\"y""#);
+        assert_eq!(quoted(&[r"C:\dir with space\"]), r#""C:\dir with space\\""#);
+        assert_eq!(quoted(&[r"a\\b"]), r"a\\b");
+    }
+
+    #[test]
+    fn env_block_rules() {
+        let b = env_block(&[("B".into(), "2".into()), ("a".into(), "1".into())]).unwrap();
+        assert_eq!(String::from_utf16(&b).unwrap(), "a=1\0B=2\0\0");
+        assert!(env_block(&[("A=B".into(), "x".into())]).is_err());
+    }
+
+    #[test]
+    fn current_process_is_not_sandboxed() {
+        let s = current_status().unwrap();
+        assert!(!s.app_container);
+        assert!(verify_current().is_err());
+        assert!(child_channel(Limits::default()).is_err());
+    }
+}
