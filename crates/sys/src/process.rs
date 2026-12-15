@@ -136,6 +136,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // en pruebas no hay renderers en creacion
     fn background_child() {
         // Proceso propio y efimero: se lanza, se pasa a segundo plano y se termina.
         let sys = crate::system::system_directory().unwrap();
