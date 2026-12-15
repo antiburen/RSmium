@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rsm_dom::{Atom, Attribute, Document, Element, Namespace, NodeData, NodeId, QuirksMode};
+use rsm_dom::{XLINK_NAMESPACE, XML_NAMESPACE, XMLNS_NAMESPACE, Atom, Attribute, Document, Element, Namespace, NodeData, NodeId, QuirksMode};
 
 use crate::tags::{adjust_foreign_attr, adjust_svg_attr, adjust_svg_tag, N};
 use crate::tokenizer::{Attr, Doctype, State, Tag, Token};
@@ -592,7 +592,15 @@ impl TreeBuilder {
                     None => (None, a.name.as_str()),
                 }
             };
+            let namespace = match (prefix, local) {
+                (Some("xlink"), _) => Some(XLINK_NAMESPACE),
+                (Some("xml"), _) => Some(XML_NAMESPACE),
+                (Some("xmlns"), _) => Some(XMLNS_NAMESPACE),
+                (None, "xmlns") if ns != Namespace::Html => Some(XMLNS_NAMESPACE),
+                _ => None,
+            };
             el.attributes.push(Attribute {
+                namespace: namespace.map(Atom::new),
                 prefix: prefix.map(Atom::new),
                 name: Atom::new(local),
                 value: a.value.as_str().into(),
@@ -638,6 +646,19 @@ impl TreeBuilder {
         }
         let (id, entry) = self.create_element(doc, tag, ns);
         let loc = self.place(doc, None);
+        // Asociacion con el formulario en curso, aunque el control quede fuera de el en el arbol.
+        if let Some(form) = self.form
+            && ns == Namespace::Html
+            && matches!(
+                tag.name.as_str(),
+                "button" | "fieldset" | "input" | "object" | "output" | "select" | "textarea" | "img"
+            )
+            && (tag.name == "img" || tag.attr("form").is_none())
+            && !self.has(N::Template)
+            && same_tree(doc, form, loc.0)
+        {
+            doc.set_parser_form_owner(id, Some(form));
+        }
         let inserted = self.insert_node_at(doc, id, loc);
         if inserted && self.notify && !self.inside_template() && self.fragment_root.is_none() {
             self.notes.push(Notification::ElementInserted(id));
@@ -748,11 +769,7 @@ impl TreeBuilder {
         let Some(e) = doc.element_mut(id) else { return };
         for a in &tag.attrs {
             if !e.attributes.iter().any(|x| x.prefix.is_none() && x.name == *a.name.as_str()) {
-                e.attributes.push(Attribute {
-                    prefix: None,
-                    name: Atom::new(&a.name),
-                    value: a.value.as_str().into(),
-                });
+                e.attributes.push(Attribute::new(a.name.as_str(), &a.value));
             }
         }
     }
@@ -2718,4 +2735,10 @@ fn doctype_quirks(d: &Doctype) -> QuirksMode {
         return QuirksMode::LimitedQuirks;
     }
     QuirksMode::NoQuirks
+}
+
+/// Si dos nodos comparten raiz.
+fn same_tree(doc: &Document, a: NodeId, b: NodeId) -> bool {
+    let root = |n| doc.ancestors(n).last().unwrap_or(n);
+    root(a) == root(b)
 }

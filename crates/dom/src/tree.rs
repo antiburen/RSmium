@@ -111,6 +111,7 @@ impl Document {
         while let Some(n) = stack.pop() {
             stack.extend(self.children(n));
             stack.extend(self.element(n).and_then(|e| e.template_contents));
+            self.form_owners.remove(&n);
             let slot = &mut self.slots[n.index as usize];
             if slot.generation == n.generation && slot.node.take().is_some() {
                 // Un hueco con la generacion agotada se retira en vez de repetir ids.

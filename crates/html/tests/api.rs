@@ -290,3 +290,31 @@ fn scripts_and_dom_changes_are_tolerated() {
     assert_eq!(serialize(doc, body(doc)), "<p>c</p>");
     assert!(doc.descendants(doc.root()).all(|n| !matches!(doc.get(n).unwrap().data, NodeData::Document)));
 }
+
+#[test]
+fn controls_keep_the_form_the_parser_saw() {
+    // El `form` dentro de `table` queda vacio: el control se asocia, pero no es descendiente.
+    let d = parse_document(
+        "<table><form id=f><tr><td><input id=a><input id=b form=otro></table><input id=c>",
+        ParserOptions::default(),
+    );
+    let id = |s| d.element_by_id(s).unwrap();
+    assert!(!d.ancestors(id("a")).any(|n| n == id("f")));
+    assert_eq!(d.parser_form_owner(id("a")), Some(id("f")));
+    assert_eq!(d.parser_form_owner(id("b")), None);
+}
+
+#[test]
+fn foreign_attributes_have_namespace() {
+    let d = parse_document(
+        "<p xmlns=x id=p><svg id=s xmlns='http://www.w3.org/2000/svg' xlink:href='#a'>",
+        ParserOptions::default(),
+    );
+    let ns = |id: &str, name: &str| {
+        let e = d.element(d.element_by_id(id).unwrap()).unwrap();
+        e.attributes.iter().find(|a| a.name == *name).unwrap().namespace.map(|n| n.as_str().to_string())
+    };
+    assert_eq!(ns("p", "xmlns"), None);
+    assert_eq!(ns("s", "xmlns").as_deref(), Some(rsm_dom::XMLNS_NAMESPACE));
+    assert_eq!(ns("s", "href").as_deref(), Some(rsm_dom::XLINK_NAMESPACE));
+}

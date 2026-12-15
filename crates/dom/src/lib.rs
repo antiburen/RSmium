@@ -7,14 +7,28 @@
 mod atom;
 mod tree;
 
-pub use atom::Atom;
+pub use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS};
 pub use tree::{Ancestors, Children, Descendants};
+
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct NodeId {
     index: u32,
     generation: u32,
 }
+
+impl NodeId {
+    /// Hueco del nodo en la arena, para tablas laterales densas. Se reutiliza al liberar el nodo:
+    /// la tabla debe guardar tambien el `NodeId` y compararlo.
+    pub fn index(self) -> usize {
+        self.index as usize
+    }
+}
+
+pub const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
+pub const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+pub const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Namespace {
@@ -33,11 +47,20 @@ pub enum QuirksMode {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Attribute {
+    /// URI del espacio de nombres; `None` en los atributos corrientes.
+    pub namespace: Option<Atom>,
     /// Prefijo de espacio de nombres (`xlink`, `xml`, `xmlns`), si lo hay.
     pub prefix: Option<Atom>,
     /// Nombre local.
     pub name: Atom,
     pub value: Box<str>,
+}
+
+impl Attribute {
+    /// Atributo corriente, sin prefijo ni espacio de nombres.
+    pub fn new(name: impl Into<Atom>, value: &str) -> Self {
+        Self { namespace: None, prefix: None, name: name.into(), value: value.into() }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -146,6 +169,8 @@ pub struct Document {
     free: Vec<u32>,
     root: NodeId,
     version: u64,
+    /// Formulario que el parser asocio a cada control. Aparte porque pocos nodos lo tienen.
+    form_owners: HashMap<NodeId, NodeId>,
     pub quirks_mode: QuirksMode,
 }
 
@@ -163,6 +188,7 @@ impl Document {
             free: Vec::new(),
             root,
             version: 0,
+            form_owners: HashMap::new(),
             quirks_mode: QuirksMode::default(),
         };
         doc.create(NodeData::Document);
@@ -242,7 +268,7 @@ impl Document {
         match e.attributes.iter_mut().find(|a| a.prefix.is_none() && a.name == *name) {
             Some(a) => a.value = value.into(),
             None => {
-                e.attributes.push(Attribute { prefix: None, name: name.into(), value: value.into() })
+                e.attributes.push(Attribute::new(name, value))
             }
         }
     }
@@ -250,6 +276,23 @@ impl Document {
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
         if let Some(e) = self.element_mut(id) {
             e.attributes.retain(|a| a.prefix.is_some() || a.name != *name);
+        }
+    }
+
+    /// Formulario asociado por el parser a un control, si ambos siguen vivos.
+    pub fn parser_form_owner(&self, control: NodeId) -> Option<NodeId> {
+        self.form_owners.get(&control).copied().filter(|&f| self.get(f).is_some())
+    }
+
+    /// Asocia un control a su formulario, o lo desasocia con `None`.
+    pub fn set_parser_form_owner(&mut self, control: NodeId, form: Option<NodeId>) {
+        match form {
+            Some(f) if self.get(control).is_some() => {
+                self.form_owners.insert(control, f);
+            }
+            _ => {
+                self.form_owners.remove(&control);
+            }
         }
     }
 

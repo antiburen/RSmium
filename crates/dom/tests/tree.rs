@@ -1,4 +1,4 @@
-use rsm_dom::{Document, DomError, NodeData, NodeId};
+use rsm_dom::{Atom, Document, DomError, MAX_ATOMS, NodeData, NodeId};
 
 fn tree() -> (Document, NodeId, [NodeId; 3]) {
     let mut d = Document::new();
@@ -110,4 +110,31 @@ fn attributes() {
     assert_eq!(d.element(e).unwrap().classes().collect::<Vec<_>>(), ["x", "y"]);
     d.remove_attr(e, "id");
     assert_eq!(d.element_by_id("uno"), None);
+}
+
+#[test]
+fn atom_table_is_bounded() {
+    // En un hilo propio: la tabla es por hilo y esta prueba la llena.
+    std::thread::spawn(|| {
+        let div = Atom::new("div");
+        for i in 0..MAX_ATOMS + 1000 {
+            Atom::new(&format!("x-{i}"));
+        }
+        assert_eq!(Atom::new("otro-nombre"), Atom::OVERFLOW);
+        assert_eq!(Atom::new("div"), div);
+        assert_eq!(Atom::OVERFLOW.as_str(), Atom::new("y").as_str());
+        assert!(div == "div" && Atom::OVERFLOW != "div");
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn form_owner_does_not_outlive_nodes() {
+    let mut d = Document::new();
+    let (form, input) = (d.create_element("form"), d.create_element("input"));
+    d.set_parser_form_owner(input, Some(form));
+    assert_eq!(d.parser_form_owner(input), Some(form));
+    d.free_subtree(form);
+    assert_eq!(d.parser_form_owner(input), None);
 }
