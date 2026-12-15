@@ -9,6 +9,8 @@
 | codec | inflate, zlib, gzip, brotli (de una vez y en streaming), compresor deflate, CRC32, Adler32, base64 |
 | image | PNG y APNG, JPEG, GIF, WebP, BMP e ICO; animaciones bajo demanda; codificador PNG |
 | net | HTTP/1.1 y HTTP/2 sobre TLS, cookies, caché, HSTS, CORS y políticas de privacidad |
+| text | Fuentes OpenType (TrueType, CFF, variables, color, WOFF/WOFF2), base de fuentes, shaping, bidi, saltos de línea y rasterizado de glifos |
+| gfx | Display list con formato binario validado y rasterizador por software en paralelo, por tiles y por zonas dañadas |
 | el resto | En desarrollo o pendiente |
 
 ## html
@@ -74,3 +76,23 @@ No soportado o pendiente:
 - Cookies `Partitioned`, lista de precarga HSTS, ORB/CORB y Client Hints.
 - Proxy del sistema: solo proxy HTTP explícito, y con proxy no se aplica la protección de red local.
 - HTTPS primero se aplica también a `localhost` y a direcciones IP.
+
+## text
+
+Conformidad con los archivos de prueba de Unicode 17.0: grafemas, palabras, saltos de línea y bidi al 100 %.
+
+No soportado o pendiente:
+- Shaping de escrituras índicas, jemer y birmano; saltos de línea de tailandés, lao y jemer.
+- Hinting (el texto se dibuja en escala de grises sin hinting) y texto vertical.
+- Emoji en formatos `sbix`, `CBDT` y `SVG`; variaciones de COLRv1; `MVAR` y `avar` v2.
+- Colecciones dentro de WOFF2. La reconstrucción de `glyf` en WOFF2 y CFF2 con `blend` no están probados con archivos reales.
+- Las fuentes se cargan enteras en memoria, dentro de un presupuesto.
+
+## gfx
+
+Cifras medidas a 1920×1080 con texto denso (13 000 glifos): 1,9 ms por fotograma con 16 hilos y 5,7 ms con uno.
+
+No soportado o pendiente:
+- Sin aceleración por GPU: todo el rasterizado es por software.
+- Bordes `dotted`, `dashed`, `groove` y `ridge` aproximados; las uniones de trazos pueden oscurecerse ligeramente.
+- Los glifos de color rotados o sesgados se dibujan como contorno en el color del texto.

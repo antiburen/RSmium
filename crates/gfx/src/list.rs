@@ -1,0 +1,412 @@
+//! Display list: ordenes de dibujo y constructor comodo.
+
+use crate::geom::{Color, Point, Rect, Transform};
+use crate::path::{Path, Radii, Stroke};
+use rsm_text::Font;
+use rsm_text::raster::FillRule;
+use std::sync::{Arc, OnceLock};
+
+/// Imagen BGRA8 premultiplicada.
+#[derive(Debug)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub data: Arc<[u8]>,
+    pub(crate) mips: OnceLock<Vec<(u32, u32, Vec<u8>)>>,
+}
+
+impl Image {
+    /// Crea una imagen; devuelve None si las dimensiones no casan con los datos.
+    pub fn new(width: u32, height: u32, data: Vec<u8>) -> Option<Arc<Image>> {
+        if width == 0 || height == 0 || width > crate::MAX_IMAGE_DIM || height > crate::MAX_IMAGE_DIM {
+            return None;
+        }
+        if (width as usize).checked_mul(height as usize)?.checked_mul(4)? != data.len() {
+            return None;
+        }
+        Some(Arc::new(Image { width, height, data: data.into(), mips: OnceLock::new() }))
+    }
+    /// Desde RGBA8 no premultiplicado.
+    pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<Image>> {
+        let mut d = Vec::with_capacity(rgba.len());
+        for p in rgba.as_chunks::<4>().0.iter() {
+            let a = p[3] as u32;
+            let m = |c: u8| ((c as u32 * a + 127) / 255) as u8;
+            d.extend_from_slice(&[m(p[2]), m(p[1]), m(p[0]), p[3]]);
+        }
+        Image::new(width, height, d)
+    }
+    pub fn bytes(&self) -> usize {
+        self.data.len() + self.mips.get().map(|m| m.iter().map(|x| x.2.len()).sum()).unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Spread {
+    #[default]
+    Pad,
+    Repeat,
+    Reflect,
+}
+
+/// Geometria de un gradiente (en el espacio de usuario).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GradientKind {
+    Linear { start: Point, end: Point },
+    /// Radial de dos circulos (CSS radial = c0 == c1, r0 = 0). La elipse se logra con `transform`.
+    Radial { c0: Point, r0: f32, c1: Point, r1: f32 },
+    /// Conico: angulo inicial y final en grados (0 = arriba, sentido horario, como CSS).
+    Conic { center: Point, start_angle: f32, end_angle: f32 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gradient {
+    pub kind: GradientKind,
+    /// (posicion 0..1, color) ordenadas.
+    pub stops: Vec<(f32, Color)>,
+    pub spread: Spread,
+    /// Transformacion adicional del gradiente (espacio del gradiente -> usuario).
+    pub transform: Transform,
+}
+
+impl Gradient {
+    pub fn linear(start: Point, end: Point, stops: Vec<(f32, Color)>) -> Gradient {
+        Gradient { kind: GradientKind::Linear { start, end }, stops, spread: Spread::Pad, transform: Transform::IDENTITY }
+    }
+    /// Radial CSS: elipse de radios (rx, ry) centrada en `c`.
+    pub fn radial(c: Point, rx: f32, ry: f32, stops: Vec<(f32, Color)>) -> Gradient {
+        let rx = rx.max(1e-3);
+        let t = Transform::translate(c.x, c.y).pre(&Transform::scale(1.0, ry.max(1e-3) / rx));
+        Gradient { kind: GradientKind::Radial { c0: Point::new(0.0, 0.0), r0: 0.0, c1: Point::new(0.0, 0.0), r1: rx }, stops, spread: Spread::Pad, transform: t }
+    }
+    pub fn conic(center: Point, start_angle: f32, stops: Vec<(f32, Color)>) -> Gradient {
+        Gradient { kind: GradientKind::Conic { center, start_angle, end_angle: start_angle + 360.0 }, stops, spread: Spread::Repeat, transform: Transform::IDENTITY }
+    }
+    pub fn repeating(mut self) -> Gradient {
+        self.spread = Spread::Repeat;
+        self
+    }
+}
+
+/// Pintura de relleno.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Paint {
+    Solid(Color),
+    Gradient(Arc<Gradient>),
+}
+
+impl From<Color> for Paint {
+    fn from(c: Color) -> Paint {
+        Paint::Solid(c)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BorderStyle {
+    None,
+    Hidden,
+    Dotted,
+    Dashed,
+    #[default]
+    Solid,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
+}
+
+/// Lados en orden: arriba, derecha, abajo, izquierda.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BorderSide {
+    pub width: f32,
+    pub color: Color,
+    pub style: BorderStyle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImageQuality {
+    /// Vecino mas cercano (image-rendering: pixelated).
+    Pixelated,
+    /// Bilineal sin mipmaps.
+    Low,
+    /// Bilineal con mipmaps al reducir.
+    #[default]
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+    PlusLighter,
+}
+
+impl BlendMode {
+    pub const ALL: [BlendMode; 17] = [
+        BlendMode::Normal,
+        BlendMode::Multiply,
+        BlendMode::Screen,
+        BlendMode::Overlay,
+        BlendMode::Darken,
+        BlendMode::Lighten,
+        BlendMode::ColorDodge,
+        BlendMode::ColorBurn,
+        BlendMode::HardLight,
+        BlendMode::SoftLight,
+        BlendMode::Difference,
+        BlendMode::Exclusion,
+        BlendMode::Hue,
+        BlendMode::Saturation,
+        BlendMode::Color,
+        BlendMode::Luminosity,
+        BlendMode::PlusLighter,
+    ];
+}
+
+/// Filtros CSS aplicados a una capa.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Filter {
+    /// Desviacion tipica en pixeles.
+    Blur(f32),
+    DropShadow { offset: Point, blur: f32, color: Color },
+    Brightness(f32),
+    Contrast(f32),
+    Grayscale(f32),
+    HueRotate(f32),
+    Invert(f32),
+    Opacity(f32),
+    Saturate(f32),
+    Sepia(f32),
+}
+
+/// Glifo colocado (posicion de su origen en la linea base).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GlyphInstance {
+    pub id: u16,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FontId(pub u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ImageId(pub u32);
+
+/// Una orden de la display list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Rect { rect: Rect, paint: Paint },
+    RoundedRect { rect: Rect, radii: Radii, paint: Paint },
+    Border { rect: Rect, radii: Radii, sides: [BorderSide; 4] },
+    FillPath { path: Arc<Path>, rule: FillRule, paint: Paint },
+    StrokePath { path: Arc<Path>, stroke: Arc<Stroke>, paint: Paint },
+    Image { image: ImageId, dest: Rect, src: Rect, quality: ImageQuality },
+    Glyphs { font: FontId, size: f32, color: Color, bold: bool, italic: bool, glyphs: Arc<[GlyphInstance]> },
+    BoxShadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool },
+    PushClipRect(Rect),
+    PushClipRoundedRect(Rect, Radii),
+    PushClipPath(Arc<Path>, FillRule),
+    PopClip,
+    PushTransform(Transform),
+    PopTransform,
+    PushLayer { opacity: f32, blend: BlendMode, filters: Vec<Filter> },
+    PopLayer,
+}
+
+/// Lista de dibujo con sus recursos.
+#[derive(Debug, Clone, Default)]
+pub struct DisplayList {
+    pub items: Vec<Item>,
+    pub fonts: Vec<Font>,
+    pub images: Vec<Arc<Image>>,
+    /// Color de fondo con el que se limpia cada zona antes de pintar.
+    pub background: Color,
+}
+
+impl DisplayList {
+    pub fn new() -> DisplayList {
+        DisplayList::default()
+    }
+    /// Memoria aproximada (sin contar fuentes compartidas).
+    pub fn bytes(&self) -> usize {
+        let mut n = self.items.capacity() * std::mem::size_of::<Item>();
+        for it in &self.items {
+            n += match it {
+                Item::Glyphs { glyphs, .. } => glyphs.len() * std::mem::size_of::<GlyphInstance>(),
+                Item::FillPath { path, .. } | Item::StrokePath { path, .. } | Item::PushClipPath(path, _) => path.points.len() * 8 + path.verbs.len(),
+                _ => 0,
+            };
+        }
+        n + self.images.iter().map(|i| i.bytes()).sum::<usize>()
+    }
+}
+
+/// Constructor con pilas comprobadas.
+#[derive(Default)]
+pub struct Builder {
+    list: DisplayList,
+    /// Pila combinada: 0 recorte, 1 transformacion, 2 capa.
+    stack: Vec<u8>,
+}
+
+impl Builder {
+    pub fn new() -> Builder {
+        Builder::default()
+    }
+    pub fn with_background(mut self, c: Color) -> Builder {
+        self.list.background = c;
+        self
+    }
+    /// Registra una fuente (sin repetir por clave).
+    pub fn font(&mut self, f: &Font) -> FontId {
+        if let Some(i) = self.list.fonts.iter().position(|x| x.key() == f.key()) {
+            return FontId(i as u32);
+        }
+        self.list.fonts.push(f.clone());
+        FontId(self.list.fonts.len() as u32 - 1)
+    }
+    pub fn image(&mut self, img: &Arc<Image>) -> ImageId {
+        if let Some(i) = self.list.images.iter().position(|x| Arc::ptr_eq(x, img)) {
+            return ImageId(i as u32);
+        }
+        self.list.images.push(img.clone());
+        ImageId(self.list.images.len() as u32 - 1)
+    }
+    pub fn push(&mut self, item: Item) -> &mut Self {
+        self.list.items.push(item);
+        self
+    }
+    pub fn rect(&mut self, rect: Rect, paint: impl Into<Paint>) -> &mut Self {
+        self.push(Item::Rect { rect, paint: paint.into() })
+    }
+    pub fn rounded_rect(&mut self, rect: Rect, radii: Radii, paint: impl Into<Paint>) -> &mut Self {
+        if radii.is_zero() {
+            return self.rect(rect, paint);
+        }
+        self.push(Item::RoundedRect { rect, radii, paint: paint.into() })
+    }
+    pub fn gradient_rect(&mut self, rect: Rect, g: Gradient) -> &mut Self {
+        self.push(Item::Rect { rect, paint: Paint::Gradient(Arc::new(g)) })
+    }
+    pub fn border(&mut self, rect: Rect, radii: Radii, sides: [BorderSide; 4]) -> &mut Self {
+        self.push(Item::Border { rect, radii, sides })
+    }
+    /// Borde uniforme.
+    pub fn border_uniform(&mut self, rect: Rect, radii: Radii, width: f32, color: Color, style: BorderStyle) -> &mut Self {
+        let s = BorderSide { width, color, style };
+        self.border(rect, radii, [s; 4])
+    }
+    pub fn fill_path(&mut self, path: Path, rule: FillRule, paint: impl Into<Paint>) -> &mut Self {
+        self.push(Item::FillPath { path: Arc::new(path), rule, paint: paint.into() })
+    }
+    pub fn stroke_path(&mut self, path: Path, stroke: Stroke, paint: impl Into<Paint>) -> &mut Self {
+        self.push(Item::StrokePath { path: Arc::new(path), stroke: Arc::new(stroke), paint: paint.into() })
+    }
+    pub fn line(&mut self, a: Point, b: Point, width: f32, color: Color) -> &mut Self {
+        let mut p = Path::new();
+        p.move_to(a.x, a.y).line_to(b.x, b.y);
+        self.stroke_path(p, Stroke { width, ..Default::default() }, color)
+    }
+    pub fn draw_image(&mut self, img: &Arc<Image>, dest: Rect, quality: ImageQuality) -> &mut Self {
+        let id = self.image(img);
+        let src = Rect::new(0.0, 0.0, img.width as f32, img.height as f32);
+        self.push(Item::Image { image: id, dest, src, quality })
+    }
+    pub fn draw_image_part(&mut self, img: &Arc<Image>, src: Rect, dest: Rect, quality: ImageQuality) -> &mut Self {
+        let id = self.image(img);
+        self.push(Item::Image { image: id, dest, src, quality })
+    }
+    pub fn glyphs(&mut self, font: &Font, size: f32, color: Color, glyphs: Vec<GlyphInstance>) -> &mut Self {
+        let f = self.font(font);
+        self.push(Item::Glyphs { font: f, size, color, bold: false, italic: false, glyphs: glyphs.into() })
+    }
+    /// Dibuja un tramo con forma de rsm-text con origen en la linea base.
+    pub fn shaped_run(&mut self, run: &rsm_text::ShapedRun, origin: Point, color: Color) -> &mut Self {
+        let mut x = origin.x;
+        let mut y = origin.y;
+        let mut v = Vec::with_capacity(run.glyphs.len());
+        for g in &run.glyphs {
+            v.push(GlyphInstance { id: g.id, x: x + g.x_offset, y: y + g.y_offset });
+            x += g.x_advance;
+            y += g.y_advance;
+        }
+        let f = self.font(&run.font);
+        self.push(Item::Glyphs { font: f, size: run.size, color, bold: run.synthesis.bold, italic: run.synthesis.italic, glyphs: v.into() })
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn box_shadow(&mut self, rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool) -> &mut Self {
+        self.push(Item::BoxShadow { rect, radii, offset, blur, spread, color, inset })
+    }
+    fn open(&mut self, kind: u8, item: Item) -> &mut Self {
+        self.stack.push(kind);
+        self.push(item)
+    }
+    /// Cierra hasta el ultimo elemento de tipo `kind` (cerrando los internos).
+    fn close(&mut self, kind: u8) -> &mut Self {
+        if !self.stack.contains(&kind) {
+            return self;
+        }
+        while let Some(k) = self.stack.pop() {
+            let it = match k {
+                0 => Item::PopClip,
+                1 => Item::PopTransform,
+                _ => Item::PopLayer,
+            };
+            self.list.items.push(it);
+            if k == kind {
+                break;
+            }
+        }
+        self
+    }
+    pub fn push_clip_rect(&mut self, r: Rect) -> &mut Self {
+        self.open(0, Item::PushClipRect(r))
+    }
+    pub fn push_clip_rounded_rect(&mut self, r: Rect, radii: Radii) -> &mut Self {
+        self.open(0, Item::PushClipRoundedRect(r, radii))
+    }
+    pub fn push_clip_path(&mut self, p: Path, rule: FillRule) -> &mut Self {
+        self.open(0, Item::PushClipPath(Arc::new(p), rule))
+    }
+    pub fn pop_clip(&mut self) -> &mut Self {
+        self.close(0)
+    }
+    pub fn push_transform(&mut self, t: Transform) -> &mut Self {
+        self.open(1, Item::PushTransform(t))
+    }
+    pub fn pop_transform(&mut self) -> &mut Self {
+        self.close(1)
+    }
+    pub fn push_layer(&mut self, opacity: f32, blend: BlendMode, filters: Vec<Filter>) -> &mut Self {
+        self.open(2, Item::PushLayer { opacity, blend, filters })
+    }
+    pub fn push_opacity(&mut self, opacity: f32) -> &mut Self {
+        self.push_layer(opacity, BlendMode::Normal, Vec::new())
+    }
+    pub fn pop_layer(&mut self) -> &mut Self {
+        self.close(2)
+    }
+    /// Cierra lo que quede abierto y devuelve la lista.
+    pub fn finish(mut self) -> DisplayList {
+        while let Some(&k) = self.stack.last() {
+            self.close(k);
+        }
+        self.list
+    }
+}

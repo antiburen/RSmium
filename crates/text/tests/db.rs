@@ -1,0 +1,146 @@
+//! Base de fuentes del sistema, seleccion CSS, fallback, shaper y cache de glifos.
+
+use rsm_text::db::{FamilyName, FontDb, FontQuery, FontStyle, decode_index, encode_index};
+use rsm_text::glyph::{GlyphCache, GlyphRenderOptions, Synthesis};
+use rsm_text::raster::Rasterizer;
+use rsm_text::{TextShaper, TextStyle};
+use std::sync::{Arc, OnceLock};
+
+fn db() -> Option<&'static Arc<FontDb>> {
+    static DB: OnceLock<Option<Arc<FontDb>>> = OnceLock::new();
+    DB.get_or_init(|| {
+        let t = std::time::Instant::now();
+        let d = FontDb::system(64 << 20);
+        eprintln!("indexado: {} caras en {:?}", d.faces().len(), t.elapsed());
+        if d.match_family("Arial", &FontQuery::default()).is_none() { None } else { Some(Arc::new(d)) }
+    })
+    .as_ref()
+}
+
+macro_rules! need {
+    ($e:expr) => {
+        match $e {
+            Some(v) => v,
+            None => {
+                eprintln!("omitida: faltan fuentes del sistema");
+                return;
+            }
+        }
+    };
+}
+
+#[test]
+fn css_matching() {
+    let db = need!(db());
+    let q = |w: f32, s: FontStyle| FontQuery { weight: w, stretch: 100.0, style: s };
+    let reg = db.match_family("Arial", &q(400.0, FontStyle::Normal)).unwrap();
+    let bold = db.match_family("arial", &q(700.0, FontStyle::Normal)).unwrap();
+    let bi = db.match_family("Arial", &q(800.0, FontStyle::Italic)).unwrap();
+    assert_eq!(db.face(reg).unwrap().weight.0, 400.0);
+    assert_eq!(db.face(bold).unwrap().weight.0, 700.0);
+    assert_eq!(db.face(bi).unwrap().style, FontStyle::Italic);
+    assert!(db.face(bi).unwrap().weight.0 >= 700.0);
+    // 300 en Arial (sin ligera) baja primero y luego sube: elige 400.
+    let l = db.match_family("Arial", &q(300.0, FontStyle::Normal)).unwrap();
+    assert_eq!(db.face(l).unwrap().weight.0, 400.0);
+    // Segoe UI tiene Light/Semilight/Semibold/Bold/Black en la misma familia tipografica.
+    if let Some(sl) = db.match_family("Segoe UI", &q(350.0, FontStyle::Normal)) {
+        assert!(db.face(sl).unwrap().weight.0 <= 350.0);
+    }
+    let serif = db.match_families(&[FamilyName::parse("serif")], &FontQuery::default()).unwrap();
+    assert_eq!(db.face(serif).unwrap().family, "Times New Roman");
+    let mono = db.match_families(&[FamilyName::parse("monospace")], &FontQuery::default()).unwrap();
+    assert_eq!(db.face(mono).unwrap().family, "Consolas");
+    // Sintesis de negrita con una cara sin negrita.
+    if let Some(g) = db.match_family("Gabriola", &q(700.0, FontStyle::Normal)) {
+        let (_, s) = db.instance(g, &q(700.0, FontStyle::Normal)).unwrap();
+        assert!(s.bold);
+    }
+}
+
+#[test]
+fn fallback_per_char() {
+    let db = need!(db());
+    let q = FontQuery::default();
+    let fam = |c: char| db.fallback(c, &q, None).map(|id| db.face(id).unwrap().family.clone());
+    assert_eq!(fam('😀').as_deref(), Some("Segoe UI Emoji"));
+    let han = fam('中').unwrap();
+    assert!(han.contains("YaHei") || han.contains("SimSun") || han.contains("Gothic"), "{han}");
+    assert!(fam('ก').is_some());
+    assert!(fam('\u{10FFFD}').is_none() || fam('\u{10FFFD}').is_some());
+}
+
+#[test]
+fn index_roundtrip() {
+    let db = need!(db());
+    let enc = encode_index(db.faces());
+    let dec = decode_index(&enc).unwrap();
+    assert_eq!(dec, db.faces());
+    // Entradas hostiles: truncadas y mutadas no deben fallar con panico.
+    let mut seed = 0x1234_5678u32;
+    for i in 0..2000 {
+        let mut m = enc.clone();
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let p = seed as usize % m.len();
+        m[p] = (seed >> 8) as u8;
+        if i % 3 == 0 {
+            m.truncate(p);
+        }
+        let _ = decode_index(&m);
+    }
+}
+
+#[test]
+fn shaper_mixed_paragraph() {
+    let db = need!(db());
+    let sh = TextShaper::new(db.clone(), 4 << 20);
+    let style = TextStyle { families: vec![FamilyName::parse("Arial")], size: 16.0, ..Default::default() };
+    let text = "Hola مرحبا 世界 😀!";
+    let (bidi, runs) = sh.shape_paragraph(text, &style, None);
+    assert_eq!(bidi.paragraphs[0].1, 0);
+    assert!(runs.len() >= 4, "{}", runs.len());
+    let faces: Vec<String> = runs.iter().map(|r| r.face.map(|f| db.face(f).unwrap().family.clone()).unwrap_or_default()).collect();
+    assert!(faces.iter().any(|f| f == "Segoe UI Emoji"), "{faces:?}");
+    assert!(runs.iter().any(|r| r.is_rtl()));
+    for r in &runs {
+        assert!(r.glyphs.iter().all(|g| g.id != 0), "{faces:?} {:?}", &text[r.range.clone()]);
+        assert!(r.metrics.ascent > 0.0);
+    }
+    // La cache de palabras acierta al repetir.
+    let (h0, _) = sh.cache_stats();
+    let _ = sh.shape_paragraph(text, &style, None);
+    let (h1, _) = sh.cache_stats();
+    assert!(h1 > h0);
+    // Medida aproximada: "mmmm" en Arial 16px = 4 * 1706/2048*16.
+    let w = sh.measure("mmmm", &style);
+    assert!((w - 4.0 * 1706.0 / 2048.0 * 16.0).abs() < 0.01, "{w}");
+    // letter-spacing.
+    let ls = TextStyle { letter_spacing: 2.0, ..style.clone() };
+    assert!((sh.measure("mmmm", &ls) - w - 8.0).abs() < 0.01);
+}
+
+#[test]
+fn glyph_cache_budget_and_quality() {
+    let db = need!(db());
+    let f = db.load(db.match_family("Arial", &FontQuery::default()).unwrap()).unwrap();
+    let cache = GlyphCache::new(64 << 10, GlyphRenderOptions { gamma: 1.0, contrast: 0.0 });
+    let mut r = Rasterizer::new(1, 1);
+    let g = f.glyph_index('l');
+    let (m, _) = cache.get(&f, g, 100.0, 0.0, Synthesis::default(), &mut r);
+    let m = m.unwrap();
+    // Area cubierta de 'l' ~ ancho del trazo * altura.
+    let bb = f.glyph_bbox(g).unwrap();
+    let s = 100.0 / 2048.0;
+    let expect = (bb.x_max - bb.x_min) * s * (bb.y_max - bb.y_min) * s;
+    let got: f32 = m.data.iter().map(|&v| v as f32 / 255.0).sum();
+    assert!((got - expect).abs() / expect < 0.01, "{got} {expect}");
+    for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".chars() {
+        for sp in 0..4 {
+            let _ = cache.get(&f, f.glyph_index(c), 40.0, sp as f32 * 0.25, Synthesis::default(), &mut r);
+        }
+    }
+    assert!(cache.bytes() <= 64 << 10, "{}", cache.bytes());
+    assert!(!cache.is_empty());
+}

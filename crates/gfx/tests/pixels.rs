@@ -1,0 +1,338 @@
+//! Pixeles esperados en formas basicas, recortes, capas, imagenes, sombras, desplazamiento,
+//! codec y mutaciones aleatorias de display lists.
+
+use rsm_gfx::list::{Gradient, ImageId};
+use rsm_gfx::*;
+
+const W: u32 = 64;
+const H: u32 = 64;
+
+fn renderer(threads: usize) -> Renderer {
+    Renderer::new(RenderOptions { threads, tile_width: 32, tile_height: 16 }, 1 << 20, 1 << 20)
+}
+
+fn draw(list: &DisplayList) -> Vec<u8> {
+    let mut px = vec![0u8; (W * H * 4) as usize];
+    renderer(2).render(list, &mut px, W, H, W as usize * 4, &[]);
+    px
+}
+
+fn at(px: &[u8], x: u32, y: u32) -> [u8; 4] {
+    let o = ((y * W + x) * 4) as usize;
+    [px[o], px[o + 1], px[o + 2], px[o + 3]]
+}
+
+fn white() -> Builder {
+    Builder::new().with_background(Color::WHITE)
+}
+
+#[test]
+fn rect_aligned_and_fractional() {
+    let mut b = white();
+    b.rect(Rect::new(10.0, 10.0, 20.0, 20.0), Color::rgb(255, 0, 0));
+    b.rect(Rect::new(40.5, 10.0, 10.0, 10.0), Color::rgb(0, 0, 255));
+    let px = draw(&b.finish());
+    assert_eq!(at(&px, 15, 15), [0, 0, 255, 255]);
+    assert_eq!(at(&px, 10, 10), [0, 0, 255, 255]);
+    assert_eq!(at(&px, 29, 29), [0, 0, 255, 255]);
+    assert_eq!(at(&px, 30, 15), [255, 255, 255, 255]);
+    assert_eq!(at(&px, 9, 15), [255, 255, 255, 255]);
+    // Borde a medio pixel: mezcla al 50%.
+    let p = at(&px, 40, 12);
+    assert!((p[0] as i32 - 255).abs() <= 1 && (p[1] as i32 - 128).abs() <= 2 && (p[2] as i32 - 128).abs() <= 2, "{p:?}");
+    assert_eq!(at(&px, 45, 12), [255, 0, 0, 255]);
+}
+
+#[test]
+fn circle_area_and_rounded_corners() {
+    let mut b = Builder::new();
+    b.fill_path(Path::ellipse(Point::new(32.0, 32.0), 20.0, 20.0), FillRule::NonZero, Color::BLACK);
+    let px = draw(&b.finish());
+    let area: f32 = px.as_chunks::<4>().0.iter().map(|p| p[3] as f32 / 255.0).sum();
+    let expect = std::f32::consts::PI * 400.0;
+    assert!((area - expect).abs() / expect < 0.01, "{area} {expect}");
+    let mut b = white();
+    b.rounded_rect(Rect::new(8.0, 8.0, 48.0, 48.0), Radii::uniform(16.0), Color::BLACK);
+    let px = draw(&b.finish());
+    assert_eq!(at(&px, 8, 8), [255, 255, 255, 255]);
+    assert_eq!(at(&px, 32, 8), [0, 0, 0, 255]);
+    assert_eq!(at(&px, 32, 32), [0, 0, 0, 255]);
+    let mid = at(&px, 12, 12);
+    assert!(mid[0] > 5 && mid[0] < 250, "{mid:?}");
+}
+
+#[test]
+fn even_odd_hole() {
+    let mut p = Path::rect(Rect::new(8.0, 8.0, 48.0, 48.0));
+    p.move_to(20.0, 20.0).line_to(44.0, 20.0).line_to(44.0, 44.0).line_to(20.0, 44.0).close();
+    let mut b = white();
+    b.fill_path(p.clone(), FillRule::EvenOdd, Color::BLACK);
+    let px = draw(&b.finish());
+    assert_eq!(at(&px, 32, 32), [255, 255, 255, 255]);
+    assert_eq!(at(&px, 12, 12), [0, 0, 0, 255]);
+    let mut b = white();
+    b.fill_path(p, FillRule::NonZero, Color::BLACK);
+    assert_eq!(at(&draw(&b.finish()), 32, 32), [0, 0, 0, 255]);
+}
+
+#[test]
+fn gradients() {
+    let mut b = Builder::new();
+    b.gradient_rect(Rect::new(0.0, 0.0, 64.0, 64.0), Gradient::linear(Point::new(0.0, 0.0), Point::new(64.0, 0.0), vec![(0.0, Color::rgb(255, 0, 0)), (1.0, Color::rgb(0, 0, 255))]));
+    let px = draw(&b.finish());
+    let l = at(&px, 0, 30);
+    let r = at(&px, 63, 30);
+    let m = at(&px, 32, 30);
+    assert!(l[2] > 250 && l[0] < 5, "{l:?}");
+    assert!(r[0] > 250 && r[2] < 5, "{r:?}");
+    assert!((m[0] as i32 - 128).abs() < 6 && (m[2] as i32 - 128).abs() < 6, "{m:?}");
+    let mut b = Builder::new();
+    b.gradient_rect(Rect::new(0.0, 0.0, 64.0, 64.0), Gradient::radial(Point::new(32.0, 32.0), 32.0, 32.0, vec![(0.0, Color::WHITE), (1.0, Color::BLACK)]));
+    let px = draw(&b.finish());
+    assert!(at(&px, 32, 32)[0] > 245);
+    assert!(at(&px, 63, 32)[0] < 10);
+    let mut b = Builder::new();
+    b.gradient_rect(Rect::new(0.0, 0.0, 64.0, 64.0), Gradient::conic(Point::new(32.0, 32.0), 0.0, vec![(0.0, Color::rgb(255, 0, 0)), (1.0, Color::rgb(0, 0, 255))]));
+    let px = draw(&b.finish());
+    // Justo a la derecha del centro (90 grados): un cuarto del recorrido.
+    let p = at(&px, 60, 32);
+    assert!(p[2] > 170 && p[2] < 210, "{p:?}");
+}
+
+#[test]
+fn clips_layers_and_blend() {
+    let mut b = white();
+    b.push_clip_rect(Rect::new(0.0, 0.0, 32.0, 64.0));
+    b.rect(Rect::new(0.0, 0.0, 64.0, 64.0), Color::BLACK);
+    b.pop_clip();
+    b.push_clip_rounded_rect(Rect::new(32.0, 0.0, 32.0, 32.0), Radii::uniform(16.0));
+    b.rect(Rect::new(0.0, 0.0, 64.0, 64.0), Color::rgb(0, 255, 0));
+    b.pop_clip();
+    let px = draw(&b.finish());
+    assert_eq!(at(&px, 10, 10), [0, 0, 0, 255]);
+    assert_eq!(at(&px, 40, 40), [255, 255, 255, 255]);
+    assert_eq!(at(&px, 48, 16), [0, 255, 0, 255]);
+    assert_eq!(at(&px, 33, 1), [255, 255, 255, 255]);
+    // Capa con opacidad 0.5.
+    let mut b = white();
+    b.push_opacity(0.5);
+    b.rect(Rect::new(0.0, 0.0, 64.0, 64.0), Color::BLACK);
+    b.rect(Rect::new(0.0, 0.0, 32.0, 64.0), Color::BLACK);
+    b.pop_layer();
+    let px = draw(&b.finish());
+    let p = at(&px, 10, 10);
+    assert!((p[0] as i32 - 127).abs() <= 2, "{p:?}");
+    // Multiply sobre rojo.
+    let mut b = Builder::new().with_background(Color::rgb(255, 0, 0));
+    b.push_layer(1.0, BlendMode::Multiply, vec![]);
+    b.rect(Rect::new(0.0, 0.0, 64.0, 64.0), Color::rgb(128, 255, 255));
+    b.pop_layer();
+    let p = at(&draw(&b.finish()), 5, 5);
+    assert!(p[2] >= 127 && p[2] <= 129 && p[1] == 0 && p[0] == 0, "{p:?}");
+    // Filtro de escala de grises.
+    let mut b = white();
+    b.push_layer(1.0, BlendMode::Normal, vec![Filter::Grayscale(1.0)]);
+    b.rect(Rect::new(0.0, 0.0, 64.0, 64.0), Color::rgb(255, 0, 0));
+    b.pop_layer();
+    let p = at(&draw(&b.finish()), 5, 5);
+    assert!(p[0] == p[1] && p[1] == p[2], "{p:?}");
+}
+
+#[test]
+fn strokes_and_transforms() {
+    let mut b = white();
+    b.line(Point::new(4.0, 10.0), Point::new(60.0, 10.0), 2.0, Color::BLACK);
+    b.push_transform(Transform::translate(20.0, 30.0));
+    b.rect(Rect::new(0.0, 0.0, 4.0, 4.0), Color::rgb(0, 0, 255));
+    b.pop_transform();
+    let px = draw(&b.finish());
+    assert_eq!(at(&px, 30, 9), [0, 0, 0, 255]);
+    assert_eq!(at(&px, 30, 10), [0, 0, 0, 255]);
+    assert_eq!(at(&px, 30, 11), [255, 255, 255, 255]);
+    assert_eq!(at(&px, 21, 31), [255, 0, 0, 255]);
+    assert_eq!(at(&px, 19, 31), [255, 255, 255, 255]);
+}
+
+#[test]
+fn images_scaled() {
+    let img = Image::from_rgba(2, 2, &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]).unwrap();
+    let mut b = Builder::new();
+    b.draw_image(&img, Rect::new(0.0, 0.0, 32.0, 32.0), ImageQuality::Pixelated);
+    b.draw_image(&img, Rect::new(32.0, 32.0, 32.0, 32.0), ImageQuality::High);
+    let px = draw(&b.finish());
+    assert_eq!(at(&px, 4, 4), [0, 0, 255, 255]);
+    assert_eq!(at(&px, 28, 4), [0, 255, 0, 255]);
+    assert_eq!(at(&px, 4, 28), [255, 0, 0, 255]);
+    // Bilineal: el centro mezcla los cuatro.
+    let c = at(&px, 48, 48);
+    assert!(c.iter().take(3).all(|&v| v > 80 && v < 180), "{c:?}");
+    // Reduccion con mipmaps: un tablero 64x64 reducido a 8x8 queda gris.
+    let mut d = Vec::new();
+    for y in 0..64 {
+        for x in 0..64 {
+            let v = if (x + y) % 2 == 0 { 255 } else { 0 };
+            d.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let chk = Image::from_rgba(64, 64, &d).unwrap();
+    let mut b = Builder::new();
+    b.draw_image(&chk, Rect::new(0.0, 0.0, 8.0, 8.0), ImageQuality::High);
+    let p = at(&draw(&b.finish()), 4, 4);
+    assert!((p[0] as i32 - 128).abs() < 8, "{p:?}");
+}
+
+#[test]
+fn box_shadow_outset_inset() {
+    let mut b = white();
+    b.box_shadow(Rect::new(16.0, 16.0, 32.0, 32.0), Radii::uniform(4.0), Point::new(0.0, 0.0), 8.0, 0.0, Color::BLACK, false);
+    let px = draw(&b.finish());
+    // Bajo la caja no hay sombra (la caja no se pinta).
+    assert_eq!(at(&px, 32, 32), [255, 255, 255, 255]);
+    let near = at(&px, 14, 32);
+    let far = at(&px, 2, 32);
+    assert!(near[0] < 200, "{near:?}");
+    assert!(far[0] > near[0]);
+    let mut b = white();
+    b.box_shadow(Rect::new(8.0, 8.0, 48.0, 48.0), Radii::default(), Point::new(0.0, 0.0), 6.0, 0.0, Color::BLACK, true);
+    let px = draw(&b.finish());
+    assert_eq!(at(&px, 4, 4), [255, 255, 255, 255]);
+    assert!(at(&px, 9, 32)[0] < at(&px, 32, 32)[0]);
+}
+
+fn rich_list() -> DisplayList {
+    let mut b = Builder::new().with_background(Color::rgb(250, 250, 250));
+    b.rect(Rect::new(1.0, 1.0, 20.0, 10.0), Color::rgb(200, 10, 10));
+    b.rounded_rect(Rect::new(5.0, 20.0, 30.0, 20.0), Radii::uniform(6.0), Color::rgb(10, 200, 10));
+    b.border_uniform(Rect::new(30.0, 5.0, 30.0, 30.0), Radii::uniform(5.0), 3.0, Color::rgb(0, 0, 200), BorderStyle::Dashed);
+    b.gradient_rect(Rect::new(0.0, 40.0, 64.0, 24.0), Gradient::linear(Point::new(0.0, 0.0), Point::new(64.0, 0.0), vec![(0.0, Color::BLACK), (1.0, Color::WHITE)]));
+    b.push_layer(0.7, BlendMode::Screen, vec![Filter::Blur(1.5), Filter::Sepia(0.5)]);
+    let mut p = Path::new();
+    p.move_to(2.0, 2.0).quad_to(30.0, 60.0, 60.0, 2.0).cubic_to(40.0, 10.0, 20.0, 50.0, 2.0, 2.0).close();
+    b.fill_path(p.clone(), FillRule::EvenOdd, Color::rgba(0, 0, 0, 128));
+    b.stroke_path(p.clone(), Stroke { width: 2.0, dashes: vec![3.0, 2.0], cap: LineCap::Round, ..Default::default() }, Color::rgb(255, 0, 255));
+    b.push_clip_path(p, FillRule::NonZero);
+    b.push_transform(Transform::rotate(0.3));
+    b.box_shadow(Rect::new(10.0, 10.0, 20.0, 20.0), Radii::uniform(3.0), Point::new(2.0, 2.0), 4.0, 1.0, Color::rgba(0, 0, 0, 100), false);
+    let img = Image::from_rgba(2, 1, &[255, 0, 0, 255, 0, 0, 255, 128]).unwrap();
+    b.draw_image(&img, Rect::new(0.0, 0.0, 20.0, 20.0), ImageQuality::High);
+    b.pop_transform();
+    b.pop_clip();
+    b.pop_layer();
+    b.finish()
+}
+
+#[test]
+fn codec_roundtrip_and_threads_equal() {
+    let list = rich_list();
+    let enc = codec::encode(&list);
+    let dec = codec::decode(&enc, &|_| None).unwrap();
+    assert_eq!(dec.items, list.items);
+    let a = draw(&list);
+    let b = draw(&dec);
+    assert_eq!(a, b);
+    // Mismo resultado con 1 y con 8 hilos y con otros tiles.
+    let mut p1 = vec![0u8; (W * H * 4) as usize];
+    Renderer::new(RenderOptions { threads: 1, tile_width: 64, tile_height: 64 }, 1 << 20, 1 << 20).render(&list, &mut p1, W, H, W as usize * 4, &[]);
+    let mut p8 = vec![0u8; (W * H * 4) as usize];
+    Renderer::new(RenderOptions { threads: 8, tile_width: 16, tile_height: 8 }, 1 << 20, 1 << 20).render(&list, &mut p8, W, H, W as usize * 4, &[]);
+    assert_eq!(p1, p8);
+    assert_eq!(p1, a);
+}
+
+#[test]
+fn damage_and_scroll_match_full_repaint() {
+    let base = rich_list();
+    let shifted = |dy: f32| {
+        let mut l = base.clone();
+        let mut items = vec![Item::PushTransform(Transform::translate(0.0, dy))];
+        items.append(&mut l.items);
+        items.push(Item::PopTransform);
+        l.items = items;
+        l
+    };
+    let r = renderer(4);
+    let mut px = vec![0u8; (W * H * 4) as usize];
+    r.render(&shifted(0.0), &mut px, W, H, W as usize * 4, &[]);
+    let exposed = scroll(&mut px, W, H, W as usize * 4, IRect::new(0, 0, W as i32, H as i32), 0, -10);
+    assert_eq!(exposed, vec![IRect::new(0, 54, 64, 10)]);
+    r.render(&shifted(-10.0), &mut px, W, H, W as usize * 4, &exposed);
+    let mut full = vec![0u8; (W * H * 4) as usize];
+    r.render(&shifted(-10.0), &mut full, W, H, W as usize * 4, &[]);
+    assert_eq!(px, full);
+    // Dano parcial: solo cambia la zona indicada.
+    let mut b = Builder::new().with_background(Color::WHITE);
+    b.rect(Rect::new(0.0, 0.0, 64.0, 64.0), Color::BLACK);
+    let mut px2 = vec![7u8; (W * H * 4) as usize];
+    r.render(&b.finish(), &mut px2, W, H, W as usize * 4, &[IRect::new(10, 10, 5, 5)]);
+    assert_eq!(at(&px2, 12, 12), [0, 0, 0, 255]);
+    assert_eq!(at(&px2, 20, 20), [7, 7, 7, 7]);
+}
+
+#[test]
+fn decode_rejects_bad_input() {
+    let enc = codec::encode(&rich_list());
+    assert!(codec::decode(&enc[..enc.len() - 1], &|_| None).is_err());
+    assert!(codec::decode(b"XXXX", &|_| None).is_err());
+    // Indice de imagen fuera de rango.
+    let mut b = Builder::new();
+    b.push(Item::Image { image: ImageId(3), dest: Rect::new(0.0, 0.0, 1.0, 1.0), src: Rect::new(0.0, 0.0, 1.0, 1.0), quality: ImageQuality::High });
+    assert_eq!(codec::decode(&codec::encode(&b.finish()), &|_| None).err(), Some(codec::DecodeError::BadIndex));
+    // Pila desequilibrada.
+    let mut b = Builder::new();
+    b.push(Item::PopLayer);
+    assert_eq!(codec::decode(&codec::encode(&b.finish()), &|_| None).err(), Some(codec::DecodeError::Unbalanced));
+    // Imagen con tamano declarado enorme y pocos bytes: sin reserva y con error.
+    let mut d = Vec::new();
+    d.extend_from_slice(b"RSDL");
+    d.extend_from_slice(&1u32.to_le_bytes());
+    d.extend_from_slice(&[0; 4]);
+    d.extend_from_slice(&0u32.to_le_bytes());
+    d.extend_from_slice(&1u32.to_le_bytes());
+    d.extend_from_slice(&0u32.to_le_bytes());
+    d.extend_from_slice(&30000u32.to_le_bytes());
+    d.extend_from_slice(&30000u32.to_le_bytes());
+    assert!(codec::decode(&d, &|_| None).is_err());
+}
+
+#[test]
+fn fuzz_display_lists() {
+    let enc = codec::encode(&rich_list());
+    let r = renderer(2);
+    let mut seed = 0x9E37_79B9u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut ok = 0;
+    for i in 0..3000 {
+        let mut m = enc.clone();
+        let n = 1 + next() % 4;
+        for _ in 0..n {
+            let p = next() as usize % m.len();
+            m[p] = next() as u8;
+        }
+        if i % 7 == 0 {
+            let cut = next() as usize % m.len();
+            m.truncate(cut);
+        }
+        if let Ok(list) = codec::decode(&m, &|_| None) {
+            ok += 1;
+            let mut px = vec![0u8; 32 * 32 * 4];
+            r.render(&list, &mut px, 32, 32, 128, &[]);
+        }
+    }
+    eprintln!("listas mutadas validas: {ok}");
+    // Listas construidas con valores extremos.
+    let mut b = Builder::new();
+    b.rect(Rect::new(-1e7, -1e7, 2e7, 2e7), Color::BLACK);
+    b.push_transform(Transform::new(1e6, 0.0, 0.0, 1e-6, 0.0, 0.0));
+    b.rounded_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Radii::uniform(1e9), Color::BLACK);
+    b.pop_transform();
+    b.push_layer(f32::NAN, BlendMode::Hue, vec![Filter::Blur(1e9), Filter::DropShadow { offset: Point::new(1e9, -1e9), blur: 1e9, color: Color::BLACK }]);
+    b.stroke_path(Path::rect(Rect::new(0.0, 0.0, 5.0, 5.0)), Stroke { width: 1e6, dashes: vec![0.0, 0.0], ..Default::default() }, Color::BLACK);
+    b.pop_layer();
+    let mut px = vec![0u8; 32 * 32 * 4];
+    r.render(&b.finish(), &mut px, 32, 32, 128, &[]);
+}
