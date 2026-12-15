@@ -4,6 +4,7 @@ description = "Arbol DOM en arena con identificadores generacionales"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 

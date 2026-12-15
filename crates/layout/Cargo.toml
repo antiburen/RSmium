@@ -4,6 +4,7 @@ description = "Layout: bloque, inline, flex, grid y tablas"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 rsm-dom.workspace = true

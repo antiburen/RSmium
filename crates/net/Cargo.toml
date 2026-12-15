@@ -4,6 +4,7 @@ description = "Red: HTTP, cookies, cache, HSTS y politica de privacidad"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 rsm-sys.workspace = true

@@ -4,6 +4,7 @@ description = "Motor: une DOM, estilo, layout, pintura y scripts"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 rsm-url.workspace = true

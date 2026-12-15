@@ -4,6 +4,7 @@ description = "Display list y rasterizador 2D por software"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 rsm-text.workspace = true

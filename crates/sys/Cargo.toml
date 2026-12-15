@@ -4,5 +4,6 @@ description = "Unico crate con unsafe: FFI propia a Win32 tras APIs seguras"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
