@@ -1,0 +1,113 @@
+use rsm_dom::{Document, DomError, NodeData, NodeId};
+
+fn tree() -> (Document, NodeId, [NodeId; 3]) {
+    let mut d = Document::new();
+    let p = d.create_element("div");
+    d.append(d.root(), p).unwrap();
+    let kids = ["a", "b", "c"].map(|t| {
+        let n = d.create_element(t);
+        d.append(p, n).unwrap();
+        n
+    });
+    (d, p, kids)
+}
+
+fn kids(d: &Document, p: NodeId) -> Vec<NodeId> {
+    let forward: Vec<_> = d.children(p).collect();
+    let mut back = Vec::new();
+    let mut n = d.get(p).unwrap().last_child();
+    while let Some(id) = n {
+        back.push(id);
+        n = d.get(id).unwrap().prev_sibling();
+    }
+    back.reverse();
+    assert_eq!(forward, back, "enlaces en ambos sentidos");
+    forward
+}
+
+#[test]
+fn insert_and_move() {
+    let (mut d, p, [a, b, c]) = tree();
+    assert_eq!(kids(&d, p), [a, b, c]);
+    d.insert_before(p, c, Some(a)).unwrap();
+    assert_eq!(kids(&d, p), [c, a, b]);
+    d.insert_before(p, a, Some(a)).unwrap();
+    assert_eq!(kids(&d, p), [c, a, b]);
+    d.detach(a);
+    assert_eq!(kids(&d, p), [c, b]);
+    assert!(!d.is_connected(a) && d.is_connected(b));
+}
+
+#[test]
+fn rejects_cycles_and_bad_references() {
+    let (mut d, p, [a, b, _]) = tree();
+    assert_eq!(d.append(a, p), Err(DomError::HierarchyRequest));
+    assert_eq!(d.append(a, a), Err(DomError::HierarchyRequest));
+    assert_eq!(d.insert_before(a, b, Some(b)), Err(DomError::NotFound));
+    let t = d.create_text("x");
+    assert_eq!(d.append(t, a), Err(DomError::HierarchyRequest));
+}
+
+#[test]
+fn fragment_moves_its_children() {
+    let (mut d, p, [a, b, c]) = tree();
+    let f = d.create(NodeData::DocumentFragment);
+    let (x, y) = (d.create_text("x"), d.create_text("y"));
+    d.append(f, x).unwrap();
+    d.append(f, y).unwrap();
+    d.insert_before(p, f, Some(b)).unwrap();
+    assert_eq!(kids(&d, p), [a, x, y, b, c]);
+    assert_eq!(kids(&d, f), []);
+    assert_eq!(d.text_content(p), "xy");
+}
+
+#[test]
+fn stale_ids_do_not_resolve_after_reuse() {
+    let (mut d, p, [a, b, c]) = tree();
+    let before = d.len();
+    d.free_subtree(a);
+    let n = d.create_text("nuevo");
+    assert_eq!(d.len(), before);
+    assert!(d.get(a).is_none() && d.get(n).is_some());
+    assert_eq!(d.append(p, a), Err(DomError::StaleNode));
+    assert_eq!(kids(&d, p), [b, c]);
+}
+
+#[test]
+fn descendants_stay_inside_subtree() {
+    let (mut d, p, [a, b, c]) = tree();
+    let deep = d.create_text("t");
+    d.append(a, deep).unwrap();
+    assert_eq!(d.descendants(p).collect::<Vec<_>>(), [a, deep, b, c]);
+    assert_eq!(d.descendants(a).collect::<Vec<_>>(), [deep]);
+    assert_eq!(d.descendants(b).count(), 0);
+}
+
+#[test]
+fn very_deep_tree_is_safe() {
+    let mut d = Document::new();
+    let top = d.create_element("div");
+    d.append(d.root(), top).unwrap();
+    let mut cur = top;
+    for _ in 0..200_000 {
+        let n = d.create_element("div");
+        d.append(cur, n).unwrap();
+        cur = n;
+    }
+    assert_eq!(d.descendants(d.root()).count(), 200_001);
+    d.free_subtree(top);
+    assert_eq!(d.len(), 1);
+}
+
+#[test]
+fn attributes() {
+    let mut d = Document::new();
+    let e = d.create_element("p");
+    d.append(d.root(), e).unwrap();
+    d.set_attr(e, "id", "uno");
+    d.set_attr(e, "class", " x  y ");
+    assert_eq!(d.element_by_id("uno"), Some(e));
+    assert_eq!(d.element(e).unwrap().classes().collect::<Vec<_>>(), ["x", "y"]);
+    d.remove_attr(e, "id");
+    assert_eq!(d.element_by_id("uno"), None);
+}

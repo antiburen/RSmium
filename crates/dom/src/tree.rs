@@ -1,0 +1,198 @@
+//! Estructura del arbol: insercion, separacion, liberacion y recorridos.
+
+use crate::{Document, DomError, NodeData, NodeId};
+
+impl Document {
+    pub fn append(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError> {
+        self.insert_before(parent, child, None)
+    }
+
+    /// Inserta `child` antes de `reference`, o al final si es `None`. Si ya estaba en el arbol,
+    /// lo mueve. Un `DocumentFragment` no se inserta: se insertan sus hijos y queda vacio.
+    pub fn insert_before(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+        reference: Option<NodeId>,
+    ) -> Result<(), DomError> {
+        let parent_node = self.get(parent).ok_or(DomError::StaleNode)?;
+        let child_node = self.get(child).ok_or(DomError::StaleNode)?;
+        if !matches!(
+            parent_node.data,
+            NodeData::Document | NodeData::DocumentFragment | NodeData::Element(_)
+        ) || matches!(child_node.data, NodeData::Document)
+            || parent == child
+            || (child_node.first_child.is_some() && self.ancestors(parent).any(|a| a == child))
+        {
+            return Err(DomError::HierarchyRequest);
+        }
+        if let Some(r) = reference
+            && self.get(r).ok_or(DomError::StaleNode)?.parent != Some(parent)
+        {
+            return Err(DomError::NotFound);
+        }
+        if matches!(child_node.data, NodeData::DocumentFragment) {
+            while let Some(c) = self.get(child).and_then(|n| n.first_child) {
+                self.detach(c);
+                self.link(parent, c, reference);
+            }
+            return Ok(());
+        }
+        // Insertar un nodo antes de si mismo equivale a insertarlo antes de su siguiente hermano.
+        let reference =
+            if reference == Some(child) { child_node.next } else { reference };
+        self.detach(child);
+        self.link(parent, child, reference);
+        Ok(())
+    }
+
+    fn link(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) {
+        let prev = match reference {
+            Some(r) => self.get(r).and_then(|n| n.prev),
+            None => self.get(parent).and_then(|n| n.last_child),
+        };
+        if let Some(n) = self.node_mut(child) {
+            n.parent = Some(parent);
+            n.prev = prev;
+            n.next = reference;
+        }
+        match prev.and_then(|p| self.node_mut(p)) {
+            Some(p) => p.next = Some(child),
+            None => {
+                if let Some(p) = self.node_mut(parent) {
+                    p.first_child = Some(child);
+                }
+            }
+        }
+        match reference.and_then(|r| self.node_mut(r)) {
+            Some(r) => r.prev = Some(child),
+            None => {
+                if let Some(p) = self.node_mut(parent) {
+                    p.last_child = Some(child);
+                }
+            }
+        }
+        self.version += 1;
+    }
+
+    /// Separa el nodo de su padre conservando su subarbol. No libera memoria.
+    pub fn detach(&mut self, id: NodeId) {
+        let Some(node) = self.node_mut(id) else { return };
+        let Some(parent) = node.parent.take() else { return };
+        let (prev, next) = (node.prev.take(), node.next.take());
+        match prev.and_then(|p| self.node_mut(p)) {
+            Some(p) => p.next = next,
+            None => {
+                if let Some(p) = self.node_mut(parent) {
+                    p.first_child = next;
+                }
+            }
+        }
+        match next.and_then(|n| self.node_mut(n)) {
+            Some(n) => n.prev = prev,
+            None => {
+                if let Some(p) = self.node_mut(parent) {
+                    p.last_child = prev;
+                }
+            }
+        }
+        self.version += 1;
+    }
+
+    /// Separa y libera el nodo con todo su subarbol, incluido el contenido de `<template>`.
+    /// Quien llama garantiza que nadie (por ejemplo JS) sigue usando esos nodos. El nodo
+    /// documento no se puede liberar.
+    pub fn free_subtree(&mut self, id: NodeId) {
+        if id == self.root {
+            return;
+        }
+        self.detach(id);
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            stack.extend(self.children(n));
+            stack.extend(self.element(n).and_then(|e| e.template_contents));
+            let slot = &mut self.slots[n.index as usize];
+            if slot.generation == n.generation && slot.node.take().is_some() {
+                // Un hueco con la generacion agotada se retira en vez de repetir ids.
+                if let Some(g) = slot.generation.checked_add(1) {
+                    slot.generation = g;
+                    self.free.push(n.index);
+                }
+            }
+        }
+        self.version += 1;
+    }
+
+    pub fn children(&self, id: NodeId) -> Children<'_> {
+        Children { doc: self, next: self.get(id).and_then(|n| n.first_child) }
+    }
+
+    /// Ancestros, del padre a la raiz, sin incluir el propio nodo.
+    pub fn ancestors(&self, id: NodeId) -> Ancestors<'_> {
+        Ancestors { doc: self, next: self.get(id).and_then(|n| n.parent) }
+    }
+
+    /// Descendientes en orden de documento, sin incluir el propio nodo.
+    pub fn descendants(&self, id: NodeId) -> Descendants<'_> {
+        Descendants { doc: self, top: id, next: self.get(id).and_then(|n| n.first_child) }
+    }
+
+    pub fn is_connected(&self, id: NodeId) -> bool {
+        id == self.root || self.ancestors(id).any(|a| a == self.root)
+    }
+}
+
+pub struct Children<'a> {
+    doc: &'a Document,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Children<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        let id = self.next?;
+        self.next = self.doc.get(id).and_then(|n| n.next);
+        Some(id)
+    }
+}
+
+pub struct Ancestors<'a> {
+    doc: &'a Document,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Ancestors<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        let id = self.next?;
+        self.next = self.doc.get(id).and_then(|n| n.parent);
+        Some(id)
+    }
+}
+
+pub struct Descendants<'a> {
+    doc: &'a Document,
+    top: NodeId,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Descendants<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        let id = self.next?;
+        let mut node = self.doc.get(id)?;
+        self.next = node.first_child;
+        let mut current = id;
+        while self.next.is_none() && current != self.top {
+            self.next = node.next;
+            match node.parent {
+                Some(p) if self.next.is_none() => {
+                    current = p;
+                    node = self.doc.get(p)?;
+                }
+                _ => break,
+            }
+        }
+        Some(id)
+    }
+}

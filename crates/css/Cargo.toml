@@ -1,0 +1,12 @@
+[package]
+name = "rsm-css"
+description = "Parser CSS, selectores, cascada y estilos computados"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsm-dom.workspace = true
+
+[lints]
+workspace = true

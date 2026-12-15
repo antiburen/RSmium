@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Regla del proyecto: aqui solo puede haber dependencias `path` internas.
+[workspace.dependencies]
+rsm-sys = { path = "crates/sys" }
+rsm-codec = { path = "crates/codec" }
+rsm-url = { path = "crates/url" }
+rsm-net = { path = "crates/net" }
+rsm-dom = { path = "crates/dom" }
+rsm-html = { path = "crates/html" }
+rsm-css = { path = "crates/css" }
+rsm-js = { path = "crates/js" }
+rsm-image = { path = "crates/image" }
+rsm-text = { path = "crates/text" }
+rsm-gfx = { path = "crates/gfx" }
+rsm-layout = { path = "crates/layout" }
+rsm-engine = { path = "crates/engine" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+strip = "debuginfo"

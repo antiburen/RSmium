@@ -1,0 +1,12 @@
+[package]
+name = "rsm-text"
+description = "Fuentes, shaping y rasterizado de glifos"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsm-codec.workspace = true
+
+[lints]
+workspace = true

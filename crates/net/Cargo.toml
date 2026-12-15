@@ -1,0 +1,14 @@
+[package]
+name = "rsm-net"
+description = "Red: HTTP, cookies, cache, HSTS y politica de privacidad"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsm-sys.workspace = true
+rsm-codec.workspace = true
+rsm-url.workspace = true
+
+[lints]
+workspace = true

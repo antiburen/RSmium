@@ -1,0 +1,22 @@
+# RSmium
+
+Navegador web escrito desde cero en Rust: motor, JavaScript, red e interfaz propios, sin crates de terceros.
+Toma Chromium como referencia de arquitectura y de experiencia de uso, no como base de código.
+
+**Estado: en desarrollo temprano. Todavía no es un navegador utilizable.**
+
+- Privacidad y seguridad obligatorias: sin telemetría, renderizado aislado por sitio y cookies de terceros bloqueadas.
+- Uso de RAM medido y con presupuestos explícitos.
+- La criptografía y la validación de certificados usan las API del sistema operativo.
+
+Estos puntos son objetivos de diseño; lo que ya funciona se detalla en [docs/ESTADO.md](docs/ESTADO.md).
+
+## Compilar
+
+Windows 11, Rust estable (edición 2024) y Visual Studio Build Tools:
+
+```
+cargo test --workspace
+```
+
+Consulta [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) y [docs/NORMAS.md](docs/NORMAS.md).

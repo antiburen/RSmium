@@ -1,0 +1,11 @@
+[package]
+name = "rsm-dom"
+description = "Arbol DOM en arena con identificadores generacionales"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

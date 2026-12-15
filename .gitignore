@@ -1,0 +1,9 @@
+target/
+*.pdb
+*.log
+*.dmp
+.env*
+*.pem
+*.pfx
+*.key
+/perfil/

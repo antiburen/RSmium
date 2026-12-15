@@ -1,0 +1,30 @@
+# Arquitectura
+
+## Procesos
+- **Navegador** (privilegiado): ventana, pestanas, omnibox, perfil, red y politica de privacidad.
+- **Renderer** (uno por sitio, en sandbox): HTML, CSS, JS, layout y pintura. Sin red ni disco:
+  todo lo pide por IPC y el navegador valida cada mensaje como hostil.
+
+Las paginas se pintan en memoria compartida que el navegador compone. Un renderer caido deja
+la pestana en error sin afectar al resto.
+
+## Crates (cada uno solo depende de los anteriores que se indican)
+| Crate | Depende de | Funcion |
+|---|---|---|
+| sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox |
+| codec | - | inflate, gzip, zlib, brotli, checksums, base64 |
+| url | - | URL Standard, origenes, sitio registrable |
+| net | sys, codec, url | HTTP/1.1 y HTTP/2, cookies, cache, HSTS |
+| dom | - | arbol en arena |
+| html | dom | tokenizador y construccion del arbol |
+| css | dom | parser, selectores, cascada, valores computados |
+| js | - | parser, bytecode, VM y GC, sin conocer el DOM |
+| image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
+| text | codec | TrueType/CFF, shaping, rasterizado de glifos |
+| gfx | text | display list y rasterizador |
+| layout | dom, css, text | arbol de cajas y fragmentos |
+| engine | los del renderer | ciclo de vida de la pagina y bindings JS-DOM |
+| rsmium | todos | aplicacion, interfaz y orquestacion de procesos |
+
+## Flujo
+bytes -> html -> DOM -> css -> layout -> display list (gfx) -> pixeles -> memoria compartida -> ventana
