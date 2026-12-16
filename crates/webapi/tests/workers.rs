@@ -1,0 +1,301 @@
+//! Workers dedicados: hilos propios, mensajes, red a traves de la pagina, errores, limites.
+
+mod common;
+use common::*;
+use rsm_webapi::*;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// Recursos que sirve la red de mentira: URL -> (tipo, cuerpo).
+type Net = HashMap<String, (&'static str, String)>;
+
+/// Atiende la red y las tareas hasta que `done` diga que basta (o falla al agotar el tiempo).
+fn pump(w: &mut Window, sh: &Shared, net: &Net, served: &mut usize, mut done: impl FnMut(&mut Window) -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        w.run_tasks(1000);
+        let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow()[*served..].to_vec();
+        *served += reqs.len();
+        for (id, r) in reqs {
+            match net.get(&r.url) {
+                Some((ct, body)) => {
+                    let head = ResponseHead { url: r.url.clone(), status: 200, status_text: "OK".into(), headers: vec![("Content-Type".into(), ct.to_string())], response_type: "basic".into(), redirected: false };
+                    w.fetch_response(id, &head);
+                    w.fetch_data(id, body.as_bytes());
+                    w.fetch_finished(id, true);
+                }
+                None if r.url.ends_with("/lento") => {}
+                None => w.fetch_finished(id, false),
+            }
+        }
+        if done(w) {
+            return;
+        }
+        assert!(Instant::now() < end, "tiempo agotado; consola: {:?}", sh.console.borrow());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn log_len(w: &mut Window) -> usize {
+    js(w, "String(log.length)").parse().unwrap_or(0)
+}
+
+fn wait_log(w: &mut Window, sh: &Shared, net: &Net, served: &mut usize, n: usize) -> String {
+    pump(w, sh, net, served, |w| log_len(w) >= n);
+    js(w, "log.join('|')")
+}
+
+#[test]
+fn eco_y_ambito_del_worker() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const src = `
+          const r = [];
+          r.push(typeof document, typeof window, self === globalThis, self instanceof WorkerGlobalScope, self instanceof DedicatedWorkerGlobalScope);
+          r.push(navigator.userAgent === ${JSON.stringify(navigator.userAgent)}, navigator.hardwareConcurrency, navigator.language, String(navigator instanceof WorkerNavigator));
+          r.push(location.protocol, typeof location.href, name, typeof Worker, typeof SharedWorker, typeof importScripts, typeof localStorage);
+          r.push(new TextEncoder().encode('hé').length, new URL('a', 'https://x.test/b/').href, typeof crypto.getRandomValues(new Uint8Array(4))[0]);
+          r.push(typeof performance.now(), typeof fetch, typeof XMLHttpRequest, typeof Blob, structuredClone(new Map([[1, 2]])).get(1), btoa('hi'));
+          onmessage = e => postMessage([e.data * 2, r.join(',')]);
+        `;
+        const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { name: 'calc' });
+        w.onmessage = e => log.push(e.data[0], e.data[1]);
+        w.postMessage(21);
+        "#,
+    );
+    let r = wait_log(&mut w, &sh, &net, &mut served, 2);
+    assert_eq!(r, "42|undefined,undefined,true,true,true,true,4,en-US,true,blob:,string,calc,undefined,undefined,function,undefined,3,https://x.test/b/a,number,number,function,function,function,2,aGk=");
+    assert_eq!(check_names(&mut w), "Worker:function|WorkerGlobalScope:undefined|WorkerNavigator:undefined|SharedWorker:undefined");
+}
+
+fn check_names(w: &mut Window) -> String {
+    js(w, "['Worker', 'WorkerGlobalScope', 'WorkerNavigator', 'SharedWorker'].map(n => n + ':' + typeof window[n]).join('|')")
+}
+
+#[test]
+fn worker_por_red_con_fetch_xhr_e_import_scripts() {
+    let (mut w, sh) = window();
+    let mut net = Net::new();
+    net.insert("https://example.test/dir/w.js".into(), ("text/javascript", "importScripts('lib.js'); fetch('datos.json').then(r => r.json()).then(j => { const x = new XMLHttpRequest(); x.open('GET', 'texto.txt'); x.onload = () => postMessage(suma(j.a, 1) + ':' + x.responseText + ':' + location.pathname); x.send(); });".into()));
+    net.insert("https://example.test/dir/lib.js".into(), ("text/javascript", "function suma(a, b) { return a + b; }".into()));
+    net.insert("https://example.test/dir/datos.json".into(), ("application/json", "{\"a\": 41}".into()));
+    net.insert("https://example.test/dir/texto.txt".into(), ("text/plain", "hola".into()));
+    let mut served = 0;
+    js(&mut w, "window.log = []; new Worker('w.js').onmessage = e => log.push(e.data);");
+    let r = wait_log(&mut w, &sh, &net, &mut served, 1);
+    assert_eq!(r, "42:hola:/dir/w.js");
+    // Todas las peticiones pasaron por el `Host` de la pagina.
+    let urls: Vec<String> = sh.fetches.borrow().iter().map(|f| f.1.url.clone()).collect();
+    assert_eq!(urls.len(), 4, "{urls:?}");
+}
+
+#[test]
+fn worker_de_modulo() {
+    let (mut w, sh) = window();
+    let mut net = Net::new();
+    net.insert("https://example.test/dir/m.js".into(), ("text/javascript", "import { doble } from './dep.js'; onmessage = e => postMessage(doble(e.data) + ':' + typeof importScripts + ':' + (() => { try { importScripts('x.js'); return 'no'; } catch (e) { return e.name; } })());".into()));
+    net.insert("https://example.test/dir/dep.js".into(), ("text/javascript", "export const doble = x => x * 2;".into()));
+    let mut served = 0;
+    js(&mut w, "window.log = []; const m = new Worker('m.js', { type: 'module' }); m.onmessage = e => log.push(e.data); m.postMessage(5);");
+    let r = wait_log(&mut w, &sh, &net, &mut served, 1);
+    assert_eq!(r, "10:function:TypeError");
+}
+
+#[test]
+fn errores_y_carga_fallida() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const a = new Worker('data:text/javascript,setTimeout(() => { throw new RangeError("mal") }, 0)');
+        a.onerror = e => { log.push('err:' + e.constructor.name + ':' + e.message + ':' + e.lineno); e.preventDefault(); };
+        const b = new Worker('no-existe.js');
+        b.onerror = e => log.push('carga:' + e.constructor.name);
+        const c = new Worker('data:text/javascript,self.onerror = () => true; throw 1');
+        c.onerror = () => log.push('no debe llegar');
+        "#,
+    );
+    let r = wait_log(&mut w, &sh, &net, &mut served, 2);
+    let mut parts: Vec<&str> = r.split('|').collect();
+    parts.sort();
+    assert_eq!(parts, ["carga:Event", "err:ErrorEvent:Uncaught RangeError: mal:1"]);
+    std::thread::sleep(Duration::from_millis(50));
+    w.run_tasks(100);
+    assert_eq!(log_len(&mut w), 2);
+    check(
+        &mut w,
+        r#"
+        throws(() => new Worker('https://otro.test/w.js'), 'SecurityError');
+        throws(() => new Worker('http://[mal'), 'SyntaxError');
+        throws(() => new Worker('data:,', { type: 'raro' }), 'TypeError');
+        "#,
+    );
+}
+
+#[test]
+fn csp_worker_src() {
+    let opts = WindowOptions { url: "https://example.test/p.html".into(), csp: vec!["worker-src 'self'; script-src 'unsafe-inline'".into()], ..Default::default() };
+    let (mut w, _) = window_with("<!DOCTYPE html><p>", opts);
+    check(
+        &mut w,
+        r#"
+        new Worker('w.js');
+        throws(() => new Worker('data:text/javascript,1'), 'SecurityError');
+        throws(() => new Worker(URL.createObjectURL(new Blob(['1']))), 'SecurityError');
+        "#,
+    );
+}
+
+#[test]
+fn transferencias_y_clonado() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const w = new Worker('data:text/javascript,onmessage = e => { const d = e.data; postMessage({ n: d.buf.byteLength, v: new Uint8Array(d.buf)[3], cyc: d.self === d, map: d.m.get("k").size, date: d.date.getTime(), re: d.re.flags, big: typeof d.big, err: d.err instanceof TypeError && d.err.message, blob: d.blob.size + d.blob.type, view: d.view[1] }, [d.buf]); }');
+        const buf = new ArrayBuffer(1 << 20); new Uint8Array(buf)[3] = 7;
+        const msg = { buf, m: new Map([['k', new Set([1, 2])]]), date: new Date(5), re: /x/gi, big: 10n, err: new TypeError('t'), blob: new Blob(['abc'], { type: 'text/x' }), view: new Int16Array(buf, 0, 4) };
+        msg.self = msg;
+        w.postMessage(msg, [buf]);
+        log.push('enviado:' + buf.byteLength);
+        w.onmessage = e => log.push(JSON.stringify(e.data));
+        try { w.postMessage(() => 1); } catch (e) { log.push(e.name); }
+        try { w.postMessage(document.body); } catch (e) { log.push(e.name); }
+        try { w.postMessage(1, [new ArrayBuffer(1), 5]); } catch (e) { log.push(e.name); }
+        "#,
+    );
+    let r = wait_log(&mut w, &sh, &net, &mut served, 5);
+    assert_eq!(r, "enviado:0|DataCloneError|DataCloneError|DataCloneError|{\"n\":1048576,\"v\":7,\"cyc\":true,\"map\":2,\"date\":5,\"re\":\"gi\",\"big\":\"bigint\",\"err\":\"t\",\"blob\":\"3text/x\",\"view\":1792}");
+}
+
+#[test]
+fn terminate_corta_un_bucle_infinito_y_una_peticion() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(&mut w, "window.a = new Worker('data:text/javascript,postMessage(1); for (;;) {}'); window.log = []; a.onmessage = e => log.push(e.data);");
+    wait_log(&mut w, &sh, &net, &mut served, 1);
+    js(&mut w, "a.terminate()");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+    // A mitad de una peticion: la de la pagina se aborta.
+    js(&mut w, "window.b = new Worker('data:text/javascript,fetch(\"https://example.test/lento\"); postMessage(2)'); b.onmessage = e => log.push(e.data);");
+    wait_log(&mut w, &sh, &net, &mut served, 2);
+    pump(&mut w, &sh, &net, &mut served, |_| sh.fetches.borrow().iter().any(|f| f.1.url.ends_with("/lento")));
+    js(&mut w, "b.terminate(); b.postMessage('tarde')");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+    let lento = sh.fetches.borrow().iter().find(|f| f.1.url.ends_with("/lento")).map(|f| f.0).expect("peticion");
+    assert!(sh.aborted.borrow().contains(&lento));
+    // Una respuesta tardia para el worker terminado no rompe nada.
+    w.fetch_finished(lento, true);
+    // `close()` desde dentro.
+    js(&mut w, "window.c = new Worker('data:text/javascript,close(); postMessage(\"tras close\")');");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+}
+
+#[test]
+fn hostil_miles_de_workers() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(&mut w, "window.log = []; window.ws = []; for (let i = 0; i < 2000; i++) { const x = new Worker('data:text/javascript,onmessage = () => postMessage(1)'); x.onerror = () => log.push('e'); ws.push(x); }");
+    assert!(w.worker_threads() <= MAX_WORKERS);
+    wait_log(&mut w, &sh, &net, &mut served, 2000 - MAX_WORKERS);
+    js(&mut w, "ws.forEach(x => x.terminate()); ws = null;");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+}
+
+#[test]
+fn hostil_mensajes_en_bucle() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    // El worker inunda: la cola acotada lo hace esperar, y aun asi se puede terminar.
+    js(&mut w, "window.n = 0; window.log = []; window.f = new Worker('data:text/javascript,for (;;) postMessage(new ArrayBuffer(1 << 20))'); f.onmessage = () => { if (++n === 100) log.push(n); };");
+    wait_log(&mut w, &sh, &net, &mut served, 1);
+    js(&mut w, "f.terminate()");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+    // La pagina inunda a un worker que no lee: se descartan mensajes con aviso.
+    js(&mut w, "window.g = new Worker('data:text/javascript,for (;;) {}'); for (let i = 0; i < 100; i++) g.postMessage(new ArrayBuffer(1 << 20));");
+    assert!(sh.console.borrow().iter().any(|c| c.1.contains("dropped")));
+    js(&mut w, "g.terminate()");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+}
+
+#[test]
+fn memoria_tras_crear_y_descartar_workers() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(&mut w, "window.log = [];");
+    let base = {
+        w.collect_garbage();
+        w.js_heap_bytes()
+    };
+    for round in 0..5 {
+        js(&mut w, "for (let i = 0; i < 5; i++) { const x = new Worker('data:text/javascript,postMessage(new Uint8Array(1000)); close()'); x.onmessage = () => log.push(1); }");
+        wait_log(&mut w, &sh, &net, &mut served, (round + 1) * 5);
+        pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+        w.run_tasks(1000);
+    }
+    w.collect_garbage();
+    let after = w.js_heap_bytes();
+    assert!(after < base + (1 << 20), "heap de la pagina: {base} -> {after}");
+}
+
+#[test]
+fn puertos_entre_hilos() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        // La ventana da un puerto a un worker; el worker crea un canal y devuelve otro puerto.
+        const a = new Worker('data:text/javascript,onmessage = e => { const p = e.ports[0]; p.onmessage = m => p.postMessage("eco:" + m.data); const ch = new MessageChannel(); ch.port1.onmessage = m => ch.port1.postMessage("w2:" + m.data); postMessage("toma", [ch.port2]); }');
+        const ch = new MessageChannel();
+        ch.port1.onmessage = e => log.push(e.data);
+        a.postMessage('puerto', [ch.port2]);
+        a.onmessage = e => { const q = e.ports[0]; q.onmessage = m => log.push(m.data); q.postMessage('hola'); ch.port1.postMessage('uno'); };
+        // Entre dos workers, a traves de la ventana.
+        const b = new Worker('data:text/javascript,onmessage = e => { e.ports[0].postMessage("desde b"); }');
+        const c = new Worker('data:text/javascript,onmessage = e => { e.ports[0].onmessage = m => postMessage("c recibio " + m.data); }');
+        const bc = new MessageChannel();
+        c.postMessage(0, [bc.port2]);
+        b.postMessage(0, [bc.port1]);
+        c.onmessage = e => log.push(e.data);
+        try { a.postMessage(0, [ch.port2]); } catch (e) { log.push(e.name); }
+        "#,
+    );
+    let r = wait_log(&mut w, &sh, &net, &mut served, 4);
+    let mut parts: Vec<&str> = r.split('|').collect();
+    parts.sort();
+    assert_eq!(parts, ["DataCloneError", "c recibio desde b", "eco:uno", "w2:hola"]);
+}
+
+#[test]
+#[ignore]
+fn mide_arranque() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    let t = Instant::now();
+    js(&mut w, "window.log = []; for (let i = 0; i < 8; i++) new Worker('data:text/javascript,postMessage(1)').onmessage = () => log.push(1);");
+    wait_log(&mut w, &sh, &net, &mut served, 8);
+    eprintln!("8 workers hasta su primer mensaje: {:?}; heap de la ventana {} KiB", t.elapsed(), w.js_heap_bytes() >> 10);
+    let t = Instant::now();
+    js(&mut w, "window.n = 0; window.e = new Worker('data:text/javascript,onmessage = e => postMessage(e.data)'); e.onmessage = m => { if (++n < 1000) e.postMessage(n); else log.push(n); }; e.postMessage(0);");
+    wait_log(&mut w, &sh, &net, &mut served, 9);
+    eprintln!("1000 idas y vueltas: {:?}", t.elapsed());
+}

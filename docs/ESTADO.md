@@ -223,7 +223,22 @@ Módulos: se descargan en paralelo con CORS, cada uno pasa por la CSP y por `int
 los que fallan por la red se pueden reintentar. Límites por página: 10 000 módulos, 1 000 niveles, 32 MiB por módulo y
 128 MiB en total. No admiten CSS (`type: "css"`) y la CSP no se vuelve a comprobar tras una redirección.
 
+Workers dedicados (`new Worker(url, {type, name, credentials})`, clásicos y de módulo, desde URL del mismo origen,
+`blob:` y `data:`): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
+32 MiB de heap y 60 s por tarea. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
+que la ventana), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
+`TextEncoder`... (las mismas clases de la ventana, sin las del documento). Toda su red pasa por el `Host` de la página.
+Mensajes con clonado estructurado entre hilos y transferencia de `ArrayBuffer` (sin copia) y `MessagePort` (también entre
+dos workers); errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
+una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
+Límites por página: 16 workers vivos y 512 MiB de heap entre todos (los que pasan del límite reciben `error`); colas de
+mensajes de 64 MiB o 65 536 mensajes por sentido (el worker espera; la página descarta con aviso). Medido: 8 workers
+arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap.
+
 No soportado (las API ausentes faltan de verdad, no son simulacros):
+- Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers, CSP propia del worker
+  (hereda la de la página) y mensajes encolados en un puerto antes de transferirlo (se pierden). Un `Worker` sin
+  terminar sigue vivo aunque el script ya no lo alcance.
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
   (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.
@@ -234,7 +249,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   navegación son los del cambio de `readyState`. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
 - Web Animations, fullscreen y popover.
-- `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
+- `WebSocket`, `EventSource`, `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
 - Contextos de canvas, WebGL, reproducción de medios, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Iframes sin documento propio; XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).

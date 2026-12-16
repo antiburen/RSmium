@@ -624,7 +624,7 @@ fn network_error(cx: &Cx, rt: &mut Runtime) -> Value {
     cx.type_error(rt, "Failed to fetch")
 }
 
-fn local_response(cx: &Cx, rt: &mut Runtime, url: &Url) -> Res<Option<(Vec<u8>, String)>> {
+pub(crate) fn local_response(cx: &Cx, rt: &mut Runtime, url: &Url) -> Res<Option<(Vec<u8>, String)>> {
     match url.scheme() {
         "data" => {
             let s = url.as_str()[5..].to_string();

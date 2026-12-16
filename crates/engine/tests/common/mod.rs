@@ -124,7 +124,21 @@ pub struct Services {
     pub cookies: Vec<String>,
 }
 
+/// Criptografia de mentira para los workers de las pruebas.
+pub struct TestCrypto;
+impl rsm_engine::host::ThreadCrypto for TestCrypto {
+    fn random_bytes(&self, out: &mut [u8]) {
+        out.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(17).wrapping_add(3));
+    }
+    fn digest(&self, _alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
+        Some(vec![data.len() as u8; 4])
+    }
+}
+
 impl ScriptServices for Services {
+    fn thread_crypto(&mut self) -> Option<std::sync::Arc<dyn rsm_engine::host::ThreadCrypto>> {
+        Some(std::sync::Arc::new(TestCrypto))
+    }
     fn random_bytes(&mut self, out: &mut [u8]) {
         out.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(31).wrapping_add(7));
     }

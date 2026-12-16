@@ -403,6 +403,12 @@ pub enum StorageError {
     Denied,
 }
 
+/// Aleatoriedad y resumenes que se pueden usar desde otros hilos (los workers).
+pub trait ThreadCrypto: Send + Sync {
+    fn random_bytes(&self, out: &mut [u8]);
+    fn digest(&self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>;
+}
+
 /// Servicios que los scripts necesitan con respuesta inmediata. El motor los llama mientras
 /// corre un script, asi que no pueden esperar al proceso navegador: quien los implementa
 /// responde con lo que ya tiene (una cache que el navegador valida y corrige despues).
@@ -423,6 +429,10 @@ pub trait ScriptServices {
     }
     fn history_length(&mut self) -> u32 {
         1
+    }
+    /// Criptografia para los workers. Sin ella la pagina no puede crear workers.
+    fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>> {
+        None
     }
 }
 

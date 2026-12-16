@@ -2,7 +2,8 @@
 //! (`script-src-elem`, `script-src-attr`, `default-src`), `'self'`, `'none'`,
 //! esquemas, hosts con comodin, `'unsafe-inline'`, `'unsafe-hashes'`,
 //! `'unsafe-eval'` (solo para temporizadores con cadena), `'strict-dynamic'`,
-//! nonces y hashes. Solo sirve para negar: el navegador aplica el resto.
+//! nonces y hashes, y `worker-src` (con `child-src` de respaldo) para los workers.
+//! Solo sirve para negar: el navegador aplica el resto.
 
 use crate::host::{DigestAlgorithm, Host};
 use rsm_url::Url;
@@ -94,6 +95,18 @@ impl Policy {
         }
         // Con nonce, hash o strict-dynamic, 'unsafe-inline' se ignora.
         Self::has(list, "'unsafe-inline'") && !Self::has_nonce_or_hash(list) && !Self::has(list, "'strict-dynamic'")
+    }
+
+    /// Script de un worker: `worker-src`, con `child-src`, `script-src` y `default-src` de respaldo.
+    /// Las URL `blob:` y `data:` solo pasan si la lista nombra su esquema.
+    pub(crate) fn allows_worker(&self, url: &Url, doc: &Url) -> bool {
+        let order = ["worker-src", "child-src", "script-src", "default-src"];
+        let Some(list) = order.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice())) else { return true };
+        if matches!(url.scheme(), "blob" | "data") {
+            let want = format!("{}:", url.scheme());
+            return list.iter().any(|s| s.eq_ignore_ascii_case(&want));
+        }
+        list.iter().any(|s| source_matches(s, url, doc))
     }
 
     /// Script externo.
