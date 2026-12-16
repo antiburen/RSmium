@@ -67,6 +67,8 @@ struct View {
     unseen: bool,
     /// Posicion ya comunicada a la pagina.
     told: ((f32, f32), u32),
+    /// Donde estan los marcos del documento segun lo ultimo que se dijo al navegador.
+    placed: Vec<rsm_engine::compose::PlacedFrame>,
     /// Fotogramas desde el ultimo resumen: duraciones, e inicio del ultimo para medir huecos.
     times: Vec<f32>,
     gaps: Vec<f32>,
@@ -170,6 +172,7 @@ impl Compositor {
                     wants_tick: false,
                     unseen: false,
                     told: ((0.0, 0.0), 0),
+                    placed: Vec::new(),
                     times: Vec::new(),
                     gaps: Vec::new(),
                     last: None,
@@ -184,6 +187,7 @@ impl Compositor {
                     v.doc = doc;
                     v.composer.reset();
                     v.told = ((0.0, 0.0), 0);
+                    v.placed.clear();
                     if std::mem::take(&mut v.unseen) {
                         let _ = self.main.send(Wake::Shown(page));
                     }
@@ -256,6 +260,17 @@ impl Compositor {
         let mut ask = v.wants_tick;
         if v.visible && v.token && (v.composer.dirty() || v.composer.gliding()) {
             v.composer.animate(now);
+            // Los marcos se colocan antes que el fotograma en el que cambian de sitio.
+            let placed = v.composer.frames();
+            if placed != v.placed {
+                let rect = |r: &IRect| Rect::new(r.x, r.y, r.w.max(0), r.h.max(0));
+                let frames = placed.iter().take(rsm_protocol::limits::MAX_FRAMES_PER_DOCUMENT).map(|f| rsm_protocol::FramePlacement { frame: f.key, rect: rect(&f.rect), clip: rect(&f.clip), covers: f.covers.iter().map(rect).collect() });
+                let m = ToBrowser::FramePlacements { page, frames: frames.collect() };
+                if m.validate().is_ok() {
+                    let _ = self.chan.send(&m.encode());
+                }
+                v.placed = placed;
+            }
             let out = paint(&self.raster, page, v);
             match out {
                 Painted::Blocked => {}

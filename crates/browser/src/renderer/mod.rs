@@ -292,6 +292,32 @@ impl EngineHost for PageCtx {
     fn reload(&mut self) {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
+    fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace } = req;
+        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace });
+    }
+    fn frame_detach(&mut self, frame: u32) {
+        self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
+    }
+    fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>) {
+        if data.len() <= limits::MAX_MESSAGE && !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
+            self.out.push(ToBrowser::PostMessage { page: self.id, doc: self.doc, target, target_origin: target_origin.into(), data: Bytes(data) });
+        }
+    }
+    fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest) {
+        self.out.push(ToBrowser::NavigateFrame {
+            page: self.id,
+            doc: self.doc,
+            window,
+            name: name.chars().filter(|c| !c.is_control()).take(256).collect(),
+            url: req.url,
+            method: req.method,
+            body: req.body.map(Bytes),
+            content_type: req.content_type,
+            user_gesture: req.user_gesture,
+            replace: req.replace,
+        });
+    }
 }
 
 struct Page {
@@ -443,6 +469,9 @@ impl Process {
             | T::CookieReply { page, .. }
             | T::StorageReply { page, .. }
             | T::ScriptContext { page, .. }
+            | T::FrameContext { page, .. }
+            | T::FrameLoaded { page, .. }
+            | T::FrameMessage { page, .. }
             | T::RestoreSameDocument { page, .. } => *page,
         };
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
@@ -478,6 +507,9 @@ impl Process {
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
             T::RestoreSameDocument { doc, url, .. } if doc == h.doc => e.restore_same_document(h, &url),
+            T::FrameContext { doc, depth, origin, base, sandbox, name, cookies_blocked, .. } => e.frame_context(h, engine::FrameContext { doc, depth, origin, base, sandbox, name, cookies_blocked }),
+            T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
+            T::FrameMessage { doc, source, origin, data, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0),
             T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {
                 e.script_context(h, ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms });
             }

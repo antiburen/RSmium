@@ -34,6 +34,15 @@ pub struct WindowOptions {
     pub cookies_allowed: bool,
     /// Milisegundos desde la epoca Unix al inicio de la navegacion.
     pub time_origin: f64,
+    /// Profundidad en el arbol de marcos: 0 en la ventana de nivel superior.
+    pub frame_depth: u8,
+    /// `window.name` inicial (el atributo `name` del marco).
+    pub frame_name: String,
+    /// Origen serializado que el navegador fijo para el documento, si no es el de su URL
+    /// (`about:srcdoc`, `about:blank`, marcos aislados); `null` es un origen opaco.
+    pub origin: Option<String>,
+    /// URL base de un documento `about:` (la del documento que lo contiene).
+    pub base_url: Option<String>,
 }
 impl Default for WindowOptions {
     fn default() -> Self {
@@ -48,6 +57,10 @@ impl Default for WindowOptions {
             csp: Vec::new(),
             cookies_allowed: true,
             time_origin: 0.0,
+            frame_depth: 0,
+            frame_name: String::new(),
+            origin: None,
+            base_url: None,
         }
     }
 }
@@ -255,6 +268,10 @@ impl Window {
         page.languages = o.languages.clone();
         page.time_origin = o.time_origin;
         page.cookies_allowed = o.cookies_allowed;
+        page.frame.depth = o.frame_depth;
+        page.window_name = o.frame_name.clone();
+        page.frame.base = o.base_url.as_deref().and_then(|b| Url::parse(b).ok());
+        page.frame.origin = o.origin.as_deref().map(|s| Url::parse(s).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
         page.scripts.policies = o.csp.iter().map(|h| crate::csp::Policy::parse(h)).collect();
         let mut rt = Runtime::new(o.limits);
         rt.set_time_budget(Some(o.task_time_limit));
@@ -749,6 +766,14 @@ impl Window {
             if cx.with_host(|h, d| h.image_state(d, node)).complete {
                 cx.page.borrow_mut().ev.held_images.remove(&node);
             }
+        });
+    }
+    /// Mensaje de otra ventana (`postMessage`). `origin` es el del remitente segun el
+    /// navegador y `data`, lo que serializo [`Host::post_message`] en su ventana.
+    pub fn message_from(&mut self, source: crate::WindowRef, origin: &str, data: &[u8]) {
+        let (origin, data) = (origin.to_string(), data.to_vec());
+        self.run(move |cx, rt| {
+            let _ = crate::frames::receive(cx, rt, source, &origin, &data);
         });
     }
     /// Un `<img>` no tiene nada que cargar por ahora: ya no hace falta mantenerlo vivo.

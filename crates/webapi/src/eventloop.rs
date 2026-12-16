@@ -346,7 +346,7 @@ pub(crate) fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Va
     call_fn(cx, rt, f, &[v, transfer])
 }
 
-fn deliver_message(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value) -> Res<()> {
+pub(crate) fn deliver_message(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value) -> Res<()> {
     let t = events::target_of(cx, rt, target)?;
     let (ev, d) = events::new_event(cx, rt, "MessageEvent", "message", false, false)?;
     events::with_event(cx, d, |e| {
@@ -422,7 +422,7 @@ fn window_post_message(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
     } else {
         (opt_str(cx, rt, call.arg(1))?.unwrap_or_else(|| "/".into()), call.arg(2))
     };
-    let origin = cx.page.borrow().url.origin();
+    let origin = cx.page.borrow().origin();
     if target_origin != "*" && target_origin != "/" {
         match rsm_url::Url::parse(&target_origin) {
             Ok(u) => {

@@ -16,7 +16,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Limites semanticos de los mensajes.
 pub mod limits {
@@ -48,6 +48,19 @@ pub mod limits {
     pub const MAX_TIME_CHANGES: usize = 1024;
     /// Longitud de una URL de la lista de enlaces visitados; las mas largas no se envian.
     pub const MAX_VISITED_URL: usize = 2048;
+
+    /// Marcos de un documento y profundidad del arbol de marcos de una pestana.
+    pub const MAX_FRAMES_PER_DOCUMENT: usize = 256;
+    pub const MAX_FRAME_DEPTH: u32 = 12;
+    /// Zonas que tapan un marco; si hay mas, el renderer las une.
+    pub const MAX_FRAME_COVERS: usize = 32;
+    pub const MAX_FRAME_NAME: usize = 1024;
+    /// Origen serializado.
+    pub const MAX_ORIGIN: usize = 2048;
+    /// Bytes del atributo `srcdoc`.
+    pub const MAX_SRCDOC: usize = 4 << 20;
+    /// Bytes de un `postMessage` entre ventanas, ya serializado.
+    pub const MAX_MESSAGE: usize = 4 << 20;
 
     pub const MIN_SCALE: f32 = 0.5;
     pub const MAX_SCALE: f32 = 8.0;

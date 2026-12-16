@@ -48,6 +48,10 @@ pub(crate) struct Queue {
     /// Cambios de URL dentro del documento: (URL, reemplaza).
     pub history: Vec<(String, bool)>,
     pub go: Vec<i32>,
+    /// `postMessage` a otras ventanas: (destino, origen exigido, datos).
+    pub messages: Vec<(w::WindowRef, String, Vec<u8>)>,
+    /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
+    pub window_navs: Vec<(w::WindowRef, String, bool, bool)>,
     pub title: Option<String>,
     pub frame: bool,
     /// Elementos insertados, o cuyo recurso cambio.
@@ -101,7 +105,7 @@ impl Script {
     /// Crea la ventana, que se queda con el parser. `doc` es (URL, tipo, codificacion) del
     /// documento y `clock`, el origen de su reloj y el adelanto actual. Falla si el motor JS
     /// no arranca.
-    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration)) -> Result<Script, String> {
+    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration), frame: Option<&host::FrameOptions>) -> Result<Script, String> {
         let ((url, content_type, charset), (start, ahead)) = (doc, clock);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
@@ -118,6 +122,10 @@ impl Script {
             csp,
             cookies_allowed: o.cookies_allowed,
             time_origin: o.time_origin_ms,
+            frame_depth: frame.map_or(0, |f| f.depth.max(1)),
+            frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
+            origin: frame.map(|f| f.origin.clone()),
+            base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
         };
         let mut window = w::Window::with_parser(Box::new(bridge), options, parser)?;
         let zone: Vec<(i64, i32)> = o.time_zone.iter().map(|c| (c.from_ms, c.offset_min)).collect();
@@ -484,6 +492,20 @@ impl w::Host for Bridge {
     }
     fn reload(&mut self) {
         self.q.borrow_mut().reload = true;
+    }
+    fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>) {
+        let mut q = self.q.borrow_mut();
+        // Un script que escribe sin parar a otra ventana no acumula memoria aqui.
+        let queued: usize = q.messages.iter().map(|m| m.2.len()).sum();
+        if q.messages.len() < MAX_QUEUED && queued + data.len() <= 2 * crate::limits::MAX_MESSAGE {
+            q.messages.push((target, target_origin.to_string(), data));
+        }
+    }
+    fn navigate_window(&mut self, target: w::WindowRef, url: &str, replace: bool, user_gesture: bool) {
+        let mut q = self.q.borrow_mut();
+        if q.window_navs.len() < 16 {
+            q.window_navs.push((target, url.to_string(), replace, user_gesture));
+        }
     }
     fn history_update(&mut self, url: &str, replace: bool) {
         let mut q = self.q.borrow_mut();

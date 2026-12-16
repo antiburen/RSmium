@@ -889,11 +889,11 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("window", |_, rt, _| Ok(rt.global_object()))
         .getter("self", |_, rt, _| Ok(rt.global_object()))
         .getter("frames", |_, rt, _| Ok(rt.global_object()))
-        .getter("top", |_, rt, _| Ok(rt.global_object()))
-        .getter("parent", |_, rt, _| Ok(rt.global_object()))
+        .getter("top", |cx, rt, _| crate::frames::top(cx, rt))
+        .getter("parent", |cx, rt, _| crate::frames::parent(cx, rt))
         .getter("opener", |_, _, _| Ok(Value::NULL))
         .getter("frameElement", |_, _, _| Ok(Value::NULL))
-        .getter("length", |_, _, _| num(0.0))
+        .getter("length", |cx, _, _| num(f64::from(crate::frames::frame_count(cx))))
         .getter("closed", |_, _, _| boolean(false))
         .accessor(
             "name",
@@ -922,7 +922,7 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("isSecureContext", |cx, _, _| boolean(crate::page::secure_context(cx)))
         .getter("crossOriginIsolated", |_, _, _| boolean(false))
         .getter("origin", |cx, rt, _| {
-            let o = cx.page.borrow().url.origin().serialize();
+            let o = cx.page.borrow().origin().serialize();
             sv(rt, &o)
         })
         .getter("innerWidth", |cx, _, _| num(cx.host().viewport().width.floor()))

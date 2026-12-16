@@ -173,6 +173,18 @@ pub struct ResponseHead {
     pub redirected: bool,
 }
 
+/// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador
+/// la resuelve contra el arbol que solo el conoce.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WindowRef {
+    Top,
+    Parent,
+    /// Marco de este documento, por la clave de su elemento (ver [`crate::frame_key`]).
+    Child(u32),
+    /// Otro marco del arbol, por el identificador que le dio el navegador.
+    Frame(u32),
+}
+
 /// Navegacion pedida por la pagina (enlace, formulario, `location`, `window.open`).
 #[derive(Clone, Debug)]
 pub struct NavigationRequest {
@@ -333,6 +345,15 @@ pub trait Host {
     // ---- navegacion e historial ----
     fn navigate(&mut self, request: NavigationRequest) {
         let _ = request;
+    }
+    /// `postMessage` a otra ventana, ya serializado. `target_origin` es `*` o un origen. El
+    /// origen del remitente lo pone el navegador.
+    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>) {
+        let _ = (target, target_origin, data);
+    }
+    /// Navega otra ventana (`otra.location = url`).
+    fn navigate_window(&mut self, target: WindowRef, url: &str, replace: bool, user_gesture: bool) {
+        let _ = (target, url, replace, user_gesture);
     }
     fn reload(&mut self) {}
 

@@ -1,0 +1,251 @@
+//! Marcos: lo que un documento pide para los suyos, el hueco que les deja al pintar y los
+//! mensajes con otras ventanas.
+
+mod common;
+use common::*;
+use rsm_engine::host::*;
+
+#[test]
+fn message_changes_are_painted() {
+    let mut t = Test::scripted_composited();
+    t.load("<!DOCTYPE html><body><p id=p></p><script>addEventListener('message', e => { document.getElementById('p').textContent = 'dicho: ' + e.data + ' ' + e.origin; });</script>");
+    assert!(t.page.commit(&mut t.host).is_some_and(|c| c.frame.is_some()));
+    assert!(t.page.commit(&mut t.host).is_some_and(|c| c.frame.is_none()));
+    t.host.damage.clear();
+    t.page.frame_message(&mut t.host, WindowRef::Child(3), "https://otro.test", b"\"hola\"");
+    assert_eq!(t.js("document.getElementById('p').textContent"), "dicho: hola https://otro.test");
+    assert!(!t.host.damage.is_empty());
+    assert!(t.page.commit(&mut t.host).is_some_and(|c| c.frame.is_some()));
+}
+
+/// Un cambio que solo toca texto (sin estilos que dependan de el) tambien se coloca y se pinta.
+#[test]
+fn text_only_changes_are_laid_out() {
+    for composited in [true, false] {
+        for html in ["<!DOCTYPE html><body><p id=p></p>", "<!DOCTYPE html><body><p id=p>a</p>"] {
+            let mut t = if composited { Test::scripted_composited() } else { Test::scripted() };
+            t.load(html);
+            if composited {
+                t.page.commit(&mut t.host);
+                t.page.commit(&mut t.host);
+            } else {
+                t.paint();
+            }
+            t.host.damage.clear();
+            t.js("document.getElementById('p').textContent = 'un texto bastante mas largo'");
+            assert!(!t.host.damage.is_empty(), "{html} composited={composited}");
+            assert!(t.rect("p")[3] > 0.0);
+            t.host.damage.clear();
+            t.js("document.getElementById('p').firstChild.data = 'otro'; ");
+            assert!(!t.host.damage.is_empty(), "{html} composited={composited}");
+            t.host.damage.clear();
+            t.js("document.getElementById('p').firstChild.remove()");
+            assert!(!t.host.damage.is_empty(), "{html} composited={composited}");
+            assert_eq!(t.rect("p")[3], 0.0);
+        }
+    }
+}
+
+/// Carga un documento sin esperar a que termine: con marcos sin resolver no termina.
+fn open(t: &mut Test, html: &str) {
+    let h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    t.page.document_data(&mut t.host, html.as_bytes());
+    t.page.document_end(&mut t.host, false);
+    for _ in 0..3 {
+        t.serve();
+        t.tick(0);
+    }
+}
+
+fn frame_url(t: &Test, i: usize) -> &str {
+    &t.host.frame_loads[i].1.url
+}
+
+/// Lo que el documento pide al anfitrion para cada `<iframe>`: que cargar, con que nombre y
+/// aislamiento, y cuando deja de existir.
+#[test]
+fn iframes_ask_the_host_for_their_documents() {
+    let mut t = Test::scripted();
+    open(&mut t, "<!DOCTYPE html><meta name=referrer content=no-referrer><body>
+         <iframe id=a src='/mapa?x=1' name=mapa sandbox='allow-scripts allow-forms'></iframe>
+         <iframe id=b srcdoc='<p>hola</p>' src='https://ignorada.test/'></iframe>
+         <iframe id=c></iframe>
+         <iframe id=d src='javascript:alert(1)'></iframe>
+         <iframe id=e src='data:text/html,<b>x</b>' referrerpolicy=origin></iframe>
+         <iframe id=f src='ftp://viejo.test/'></iframe>");
+    let urls: Vec<&str> = (0..6).map(|i| frame_url(&t, i)).collect();
+    assert_eq!(urls, ["https://example.test/mapa?x=1", "about:srcdoc", "about:blank", "about:blank", "data:text/html,<b>x</b>", "about:blank"]);
+    let a = &t.host.frame_loads[0].1;
+    assert_eq!((a.name.as_str(), a.sandbox.as_deref(), a.srcdoc.as_deref()), ("mapa", Some("allow-scripts allow-forms"), None));
+    assert_eq!(a.referrer_policy, Some(ReferrerPolicy::NoReferrer));
+    assert_eq!(t.host.frame_loads[1].1.srcdoc.as_deref(), Some("<p>hola</p>"));
+    assert_eq!(t.host.frame_loads[4].1.referrer_policy, Some(ReferrerPolicy::Origin));
+    // Cada marco tiene su clave, la misma con la que `contentWindow` habla de el.
+    let mut keys: Vec<u32> = t.host.frame_loads.iter().map(|f| f.0).collect();
+    keys.dedup();
+    assert_eq!(keys.len(), 6);
+
+    // El `load` de la ventana espera a los marcos; el de cada elemento llega con el aviso.
+    assert_ne!(t.host.states.last(), Some(&LoadState::Complete));
+    t.js("window.cargas = []; for (const f of document.querySelectorAll('iframe')) f.addEventListener('load', () => cargas.push(f.id)); addEventListener('load', () => cargas.push('ventana'));");
+    for k in keys.clone() {
+        t.page.frame_loaded(&mut t.host, k);
+    }
+    t.settle();
+    assert_eq!(t.js("cargas.join()"), "a,b,c,d,e,f,ventana");
+    assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
+
+    // Cambiar `src` vuelve a cargar; otro atributo, no. Quitar el elemento retira el marco.
+    let n = t.host.frame_loads.len();
+    t.js("document.getElementById('a').className = 'x'; document.getElementById('c').setAttribute('src', 'otra.html')");
+    assert_eq!(t.host.frame_loads.len(), n + 1);
+    assert_eq!((t.host.frame_loads[n].0, frame_url(&t, n)), (keys[2], "https://example.test/dir/otra.html"));
+    assert!(!t.host.frame_loads[n].1.replace);
+    t.js("document.getElementById('a').remove()");
+    assert_eq!(t.host.frame_detached, [keys[0]]);
+    // Un marco creado por script, y uno que nunca entra en el documento.
+    t.js("const s = document.createElement('iframe'); s.src = 'https://otro.test/x'; window.suelto = document.createElement('iframe'); suelto.src = '/nunca'; document.body.append(s)");
+    assert_eq!(frame_url(&t, n + 1), "https://otro.test/x");
+    assert_eq!(t.host.frame_loads.len(), n + 2);
+    assert_eq!(t.js("String(suelto.contentWindow) + ' ' + (s.contentWindow !== null) + ' ' + s.contentDocument + ' ' + length"), "null true null 6");
+}
+
+/// Sin scripts tambien hay marcos; `loading=lazy` espera a estar cerca de lo visible.
+#[test]
+fn lazy_frames_wait_until_near_the_viewport() {
+    let mut t = Test::new();
+    open(&mut t, "<!DOCTYPE html><iframe src='/a' loading=lazy></iframe>");
+    assert_eq!(t.host.frame_loads.len(), 1, "sin scripts no se aplaza nada");
+    let mut t = Test::scripted();
+    open(&mut t, "<!DOCTYPE html><body style='margin:0'><iframe id=cerca src='/cerca' loading=lazy></iframe><div style='height:6000px'></div><iframe id=lejos src='/lejos' loading=lazy></iframe>");
+    assert_eq!(t.host.frame_loads.len(), 1);
+    assert_eq!(frame_url(&t, 0), "https://example.test/cerca");
+    t.js("scrollTo(0, 5800)");
+    t.tick(50).paint();
+    t.tick(50);
+    assert_eq!(t.host.frame_loads.len(), 2);
+    assert_eq!(frame_url(&t, 1), "https://example.test/lejos");
+}
+
+/// El hueco del marco en lo grabado: su caja de contenido, lo que la recorta y lo que el
+/// documento pinta encima, que se mueve con el desplazamiento si no es fijo.
+#[test]
+fn frame_slots_follow_scroll_and_report_covers() {
+    use rsm_engine::compose::Composer;
+    use rsm_gfx::IRect;
+    let mut t = Test::composited();
+    open(&mut t, "<!DOCTYPE html><body style='margin:0'>
+         <div style='height:100px'></div>
+         <div style='width:250px;height:120px;overflow:hidden;margin-left:50px'>
+           <iframe src='/a' style='display:block;border:5px solid black;padding:10px;width:300px;height:200px'></iframe>
+         </div>
+         <div style='position:fixed;left:0;top:0;width:800px;height:120px;background:green'></div>
+         <div style='position:absolute;left:60px;top:150px;width:20px;height:20px;background:blue'></div>
+         <div style='height:3000px'></div>");
+    let key = t.host.frame_loads[0].0;
+    let frame = t.page.commit(&mut t.host).and_then(|c| c.frame).expect("fotograma");
+    let mut c = Composer::default();
+    let now = std::time::Instant::now();
+    c.commit(frame, None, now);
+    let placed = c.frames();
+    assert_eq!(placed.len(), 1);
+    let f = &placed[0];
+    // La caja de contenido: sin el borde ni el relleno.
+    assert_eq!((f.key, f.rect), (key, IRect::new(65, 115, 300, 200)));
+    // Recortada por el ancestro con `overflow: hidden`.
+    assert_eq!(f.clip, IRect::new(65, 115, 235, 105));
+    // Encima tiene la barra fija (5 px) y el cuadro azul; las marcas llevan un pixel de margen.
+    let covered = |x: i32, y: i32| f.covers.iter().any(|r| x >= r.x && y >= r.y && x < r.right() && y < r.bottom());
+    assert!(covered(100, 117) && covered(70, 160) && !covered(200, 180), "{:?}", f.covers);
+
+    // Al desplazar el documento el marco sube; la barra fija no, y lo tapa mas.
+    c.order(rsm_engine::compose::ScrollOrder { serial: 1, to: (0.0, 60.0), glide: None }, now);
+    let f = &c.frames()[0];
+    assert_eq!(f.rect, IRect::new(65, 55, 300, 200));
+    let covered = |x: i32, y: i32| f.covers.iter().any(|r| x >= r.x && y >= r.y && x < r.right() && y < r.bottom());
+    assert!(covered(200, 100) && covered(70, 100) && !covered(200, 150), "{:?}", f.covers);
+    // Sin marcos no hay nada que colocar ni que calcular.
+    let mut t = Test::composited();
+    t.load("<!DOCTYPE html><p>sin marcos");
+    let mut c = Composer::default();
+    c.commit(t.page.commit(&mut t.host).and_then(|c| c.frame).unwrap(), None, now);
+    assert!(c.frames().is_empty());
+}
+
+/// `postMessage` a otras ventanas sale serializado hacia el anfitrion, con el destino y el
+/// origen exigido; lo que no se puede clonar lanza `DataCloneError`.
+#[test]
+fn messages_to_other_windows_go_through_the_host() {
+    let mut t = Test::scripted();
+    open(&mut t, "<!DOCTYPE html><iframe id=f src='/a'></iframe><script>var f = document.getElementById('f');</script>");
+    let key = t.host.frame_loads[0].0;
+    // En la ventana de nivel superior, `parent` y `top` son ella misma.
+    assert_eq!(t.js("(parent === window) + ' ' + (top === self) + ' ' + (f.contentWindow === f.contentWindow) + ' ' + (f.contentWindow.parent === window) + ' ' + (f.contentWindow.top === window)"), "true true true true true");
+    t.js("f.contentWindow.postMessage({ n: 1, lista: [true, null, 'x'] }, 'https://otro.test/ruta'); f.contentWindow.postMessage('todos', '*'); f.contentWindow.postMessage('mio')");
+    let m = &t.host.messages;
+    assert_eq!(m.len(), 3);
+    assert_eq!((m[0].0, m[0].1.as_str()), (WindowRef::Child(key), "https://otro.test"));
+    assert_eq!(String::from_utf8_lossy(&m[0].2), r#"["o",["n",1,"lista",["a",[true,null,"x"]]]]"#);
+    assert_eq!((m[1].1.as_str(), m[2].1.as_str()), ("*", "https://example.test"));
+    for bad in ["() => 1", "Symbol('s')", "document.body", "window"] {
+        assert_eq!(t.js(&format!("try {{ f.contentWindow.postMessage({bad}, '*'); 'paso' }} catch (e) {{ e.name }}")), "DataCloneError", "{bad}");
+    }
+    assert_eq!(t.js("try { f.contentWindow.postMessage(1, 'no es un origen'); 'paso' } catch (e) { e.name }"), "SyntaxError");
+    assert_eq!(t.js("try { f.contentWindow.postMessage(1, '*', [new ArrayBuffer(4)]); 'paso' } catch (e) { e.name }"), "DataCloneError");
+    assert_eq!(t.host.messages.len(), 3);
+
+    // Lo recibido se reconstruye: tipos, referencias repetidas y ciclos.
+    t.js("f.contentWindow.postMessage((() => { const o = { f: new Date(7), m: new Map([['k', new Set([1])]]), b: new Uint8Array([1, 2, 255]).buffer, g: 12n, u: undefined, nan: NaN, e: new RangeError('mal') }; o.yo = o; o.dos = [o.f, o.f]; return o; })(), '*')");
+    let data = t.host.messages.pop().unwrap().2;
+    t.js("window.visto = null; addEventListener('message', e => { visto = e; })");
+    t.page.frame_message(&mut t.host, WindowRef::Child(key), "https://otro.test", &data);
+    assert_eq!(
+        t.js("const d = visto.data; [visto.origin, visto.source === f.contentWindow, d.f.getTime(), d.m.get('k').has(1), new Uint8Array(d.b).join(), d.g === 12n, 'u' in d && d.u === undefined, Number.isNaN(d.nan), d.e instanceof RangeError && d.e.message, d.yo === d, d.dos[0] === d.f && d.dos[1] === d.f, visto.isTrusted].join(' ')"),
+        "https://otro.test true 7 true 1,2,255 true true true mal true true true"
+    );
+    // Basura de un renderer hostil: se descarta sin romper nada.
+    t.page.frame_message(&mut t.host, WindowRef::Top, "https://otro.test", b"[\"t\",\"NoExiste\",[\"b\",\"00\"],0,1]");
+    t.page.frame_message(&mut t.host, WindowRef::Top, "https://otro.test", &[0xff, 0xfe]);
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+
+    // Navegar otra ventana y los destinos con nombre los resuelve el anfitrion.
+    t.js("f.contentWindow.location = '/nueva'; f.contentWindow.location.replace('https://otro.test/b')");
+    let n = &t.host.frame_navigations;
+    assert_eq!((n[0].0, n[0].2.url.as_str(), n[0].2.replace), (Some(WindowRef::Child(key)), "https://example.test/nueva", false));
+    assert_eq!((n[1].2.url.as_str(), n[1].2.replace), ("https://otro.test/b", true));
+}
+
+/// Dentro de un marco: `parent` y `top` son otras ventanas, el origen es el que dice el
+/// anfitrion y el lienzo no tiene fondo propio.
+#[test]
+fn a_page_that_is_a_frame() {
+    let mut t = Test::scripted();
+    t.page.set_frame(FrameOptions { depth: 2, origin: "https://padre.test".into(), base: "https://padre.test/dir/pagina".into(), name: "caja".into(), forms_blocked: true });
+    t.load_as("about:srcdoc", "text/html", b"<!DOCTYPE html><a id=a href='rel'>x</a><form id=fo method=post action='/envio'><button id=bo>enviar</button></form><a id=arriba target=_top href='/fuera'>salir</a><script>parent.postMessage('hola', '*'); top.postMessage('arriba', 'https://cima.test');</script>");
+    assert_eq!(
+        t.js("[origin, name, parent !== window, top !== window, parent !== top, parent.parent === top, top.top === top, frameElement, document.getElementById('a').href, typeof parent.document, parent.closed].join(' ')"),
+        "https://padre.test caja true true true true true  https://padre.test/dir/rel undefined false"
+    );
+    let m = &t.host.messages;
+    assert_eq!((m[0].0, m[0].1.as_str(), m[1].0, m[1].1.as_str()), (WindowRef::Parent, "*", WindowRef::Top, "https://cima.test"));
+    // Sin fondo propio: deja ver lo que hay debajo.
+    assert_eq!(t.paint().background, rsm_gfx::Color::TRANSPARENT);
+    // `allow-forms` ausente: el envio no sale.
+    t.js("document.getElementById('fo').submit()");
+    t.tick(10);
+    assert!(t.host.navigations.is_empty() && t.host.frame_navigations.is_empty());
+    assert!(t.host.warnings.iter().any(|w| w.contains("allow-forms")), "{:?}", t.host.warnings);
+    // `target=_top` se pide al anfitrion, que decide si el marco puede.
+    t.js("document.getElementById('arriba').click()");
+    t.tick(10);
+    let n = &t.host.frame_navigations;
+    assert_eq!((n[0].0, n[0].1.as_str(), n[0].2.url.as_str()), (None, "_top", "https://padre.test/fuera"));
+    // En un marco de primer nivel, el padre es la ventana superior.
+    let mut t = Test::scripted();
+    t.page.set_frame(FrameOptions { depth: 1, origin: "null".into(), ..FrameOptions::default() });
+    t.load_as("https://aislado.test/", "text/html", b"<!DOCTYPE html><script>parent.postMessage(1, '*')</script>");
+    assert_eq!(t.js("[origin, parent === top, parent !== window].join(' ')"), "null true true");
+    assert_eq!(t.host.messages[0].0, WindowRef::Top);
+    assert_eq!(t.js("try { localStorage.x = 1; 'paso' } catch (e) { e.name }"), "SecurityError");
+}

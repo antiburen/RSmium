@@ -13,7 +13,7 @@
 //! llevan un numero creciente; el compositor adopta la ultima y, al informar de donde esta,
 //! repite su numero, de modo que la pagina descarta los avisos anteriores a su orden.
 
-use crate::display::{Mark, Zones, damage};
+use crate::display::{Mark, Slot, Zones, damage};
 use rsm_gfx::{DisplayList, IRect, Point};
 use rsm_layout::Sticky;
 use std::sync::Arc;
@@ -72,6 +72,8 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub(crate) marks: Vec<Mark>,
+    /// Huecos de los marcos del documento.
+    pub(crate) slots: Vec<Slot>,
     pub(crate) spaces: Vec<Space>,
     pub(crate) moves: Vec<Move>,
     /// Desplazamiento con el que se grabo.
@@ -100,6 +102,7 @@ impl Frame {
             width,
             height,
             marks: Vec::new(),
+            slots: Vec::new(),
             spaces: Vec::new(),
             moves: Vec::new(),
             scroll: (0.0, 0.0),
@@ -199,6 +202,21 @@ impl Glide {
         ((x.0, y.0), (x.1, y.1), false)
     }
 }
+
+/// Donde queda un marco del documento en lo que se muestra, en pixeles de la superficie.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacedFrame {
+    pub key: u32,
+    /// Caja de contenido; puede salirse de la superficie.
+    pub rect: IRect,
+    /// Parte que dejan ver los recortes de sus ancestros.
+    pub clip: IRect,
+    /// Zonas en las que el documento pinta por encima del marco.
+    pub covers: Vec<IRect>,
+}
+
+/// Zonas que tapan un marco que se detallan una a una; con mas, se unen en una sola.
+const MAX_COVERS: usize = 32;
 
 /// Como obtener el siguiente fotograma a partir del anterior.
 pub struct Composition {
@@ -351,6 +369,37 @@ impl Composer {
             (Some(_), None) => true,
             (Some(f), Some((s, at))) => !Arc::ptr_eq(f, s) || *at != self.at,
         }
+    }
+
+    /// Marcos del documento con el desplazamiento actual. Lo que el documento pinta despues
+    /// de un marco lo tapa: el anfitrion no debe mostrar ni dar entrada al marco en esas zonas.
+    pub fn frames(&self) -> Vec<PlacedFrame> {
+        let Some(f) = self.frame.as_ref().filter(|f| !f.slots.is_empty()) else { return Vec::new() };
+        let shifts: Vec<(i32, i32)> = (0..f.spaces.len()).map(|s| f.shift(s as u16, self.at)).collect();
+        let of = |s: u16| shifts.get(usize::from(s)).copied().unwrap_or_default();
+        let full = IRect::new(0, 0, f.width as i32, f.height as i32);
+        let place = |s: &Slot| {
+            let d = of(s.space);
+            let rect = s.rect.translate(d.0, d.1);
+            let clip = s.clip.translate(d.0, d.1).intersect(&full);
+            let mut covers: Vec<IRect> = Vec::new();
+            if !clip.is_empty() {
+                for m in f.marks.iter().skip(s.mark as usize) {
+                    let d = of(m.space);
+                    let b = m.bounds.translate(d.0, d.1).intersect(&clip);
+                    if b.is_empty() || covers.iter().any(|c| c.contains(&b)) {
+                        continue;
+                    }
+                    covers.retain(|c| !b.contains(c));
+                    covers.push(b);
+                }
+                if covers.len() > MAX_COVERS {
+                    covers = vec![covers.iter().skip(1).fold(covers[0], |a, b| a.union(b))];
+                }
+            }
+            PlacedFrame { key: s.key, rect, clip, covers }
+        };
+        f.slots.iter().map(place).collect()
     }
 
     /// Prepara el siguiente fotograma, que a partir de aqui se da por mostrado. `None` si no

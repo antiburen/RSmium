@@ -52,6 +52,8 @@ pub(crate) struct Env {
     pub scripting: bool,
     /// Un compositor del anfitrion desplaza el documento (ver [`crate::compose`]).
     pub composited: bool,
+    /// La pagina es un marco dentro de otra: su lienzo no tiene fondo propio.
+    pub subframe: bool,
 }
 
 impl Env {
@@ -429,6 +431,8 @@ impl View {
             self.layout.children_changed(doc, p);
         }
         self.dirty = true;
+        // Un nodo de texto no cambia ningun estilo, pero si lo que hay que colocar.
+        self.relayout = true;
         self.check_fonts = true;
     }
 
@@ -436,6 +440,7 @@ impl View {
         self.styles.node_removed(doc, parent, node, prev, next);
         self.layout.children_changed(doc, parent);
         self.dirty = true;
+        self.relayout = true;
         let gone = |n: &NodeId| !doc.is_connected(*n);
         self.ui.hover.retain(|n| !gone(n));
         self.ui.active.retain(|n| !gone(n));
@@ -471,6 +476,7 @@ impl View {
             }
         }
         self.dirty = true;
+        self.relayout = true;
         self.check_fonts = true;
     }
 

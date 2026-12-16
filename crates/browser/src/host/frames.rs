@@ -1,0 +1,1302 @@
+//! Arbol de marcos de cada pestana. Solo existe aqui, en el navegador.
+//!
+//! Un marco (`<iframe>`) es una pagina mas de un renderer: la del sitio de su documento, asi
+//! que un marco de otro sitio nunca comparte proceso con quien lo contiene, y los del mismo
+//! sitio si. Los documentos sin red (`about:srcdoc`, `data:`) van en el proceso de quien los
+//! escribio. El renderer que contiene un marco solo sabe su clave; el que lo aloja, que es un
+//! marco y a que profundidad. Todo lo demas lo decide el navegador con lo que el mismo sabe:
+//!
+//! - **Origen y particion**: el origen de cada documento sale de la URL que el navegador
+//!   pidio (u opaco si el marco esta aislado); el sitio de nivel superior, del de la pestana.
+//!   Cookies, almacenamiento y peticiones del marco usan esos datos, no los del renderer.
+//! - **Incrustacion**: `X-Frame-Options`, `frame-ancestors` y `frame-src` se comprueban aqui
+//!   (ver [`super::embed`]) antes de entregar un solo byte al renderer.
+//! - **Mensajes**: un `postMessage` nombra a su destino con una referencia relativa
+//!   ([`WindowRef`]) que se resuelve contra este arbol; el origen del remitente lo pone el
+//!   navegador y el origen exigido al destino se compara con el que el navegador conoce.
+//! - **Pintado**: cada marco pinta en su superficie. El documento que lo contiene dice donde
+//!   va, que parte dejan ver sus recortes y que zonas tapa el mismo con lo que pinta encima;
+//!   el navegador compone los marcos sobre la pagina respetando las tres cosas.
+//! - **Entrada**: el raton va al marco que el navegador ve bajo el puntero, y solo donde
+//!   nada del documento contenedor lo tapa. Lo que el usuario ve es lo que recibe el clic: un
+//!   renderer no puede tapar un marco ajeno y hacer que el clic le llegue, ni inventar
+//!   entrada para el. El teclado va al marco que recibio la ultima pulsacion.
+//! - **Caidas y bloqueos**: si cae el renderer de un marco, el marco queda vacio y la pagina
+//!   sigue; un renderer que solo aloja marcos y deja de responder se termina.
+//!
+//! Ademas, los marcos de otro sitio llevan el sitio de nivel superior en su clave de proceso
+//! ([`SiteKey::for_frame`]), y la politica de contenido de quien escribe un documento sin red
+//! rige tambien para el.
+//!
+//! No soportado: historial conjunto (navegar dentro de un marco no anade entradas), mover el
+//! foco entre marcos con el tabulador, buscar dentro de los marcos, pantalla completa,
+//! transformaciones, opacidad y esquinas del elemento del marco (se muestra recto y opaco), rueda
+//! encadenada al padre, permisos en
+//! marcos (se deniegan) y descargas iniciadas en un marco.
+
+use super::broker::{self, DocContext};
+use super::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, USER_ACTIVATION, embed, image_bytes_mut, push_console};
+use rsm_net::{Canceller, Event, Fetch, Request};
+use rsm_protocol::{
+    Bytes, Cursor, Disposition, DocumentId, FrameId, FramePlacement, InputEvent, LoadState, NetErrorCode, PageId, Rect, ReferrerPolicy, ToRenderer,
+    WindowRef, limits, sandbox,
+};
+use rsm_url::{Origin, Site, Url};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Marcos por pestana, contando todos los niveles.
+pub const MAX_FRAMES_PER_TAB: usize = 256;
+/// Procesos que pueden ocupar los marcos de otros sitios de una pestana.
+const MAX_FRAME_PROCESSES: usize = 24;
+/// Bytes de un documento de marco.
+const MAX_FRAME_DOCUMENT: usize = 64 << 20;
+/// Tamano de un marco que aun no se sabe donde va.
+const DEFAULT_SIZE: (u32, u32) = (300, 150);
+/// Un marco no pinta mas que esto por lado respecto a la pagina de nivel superior, ni todos
+/// juntos mas que esta area respecto a la suya.
+const MAX_SIDE_RATIO: u32 = 4;
+const MAX_AREA_RATIO: u64 = 12;
+
+/// Un marco de un documento.
+pub(super) struct Frame {
+    /// Pagina del documento que lo contiene, y clave que eligio para el.
+    parent: PageId,
+    key: u32,
+    top: PageId,
+    depth: u8,
+    name: String,
+    /// Permisos efectivos: los del atributo, limitados por los de quien lo contiene.
+    sandbox: u32,
+    referrer_policy: ReferrerPolicy,
+    /// Pagina que muestra su documento; `None` si esta vacio (`about:blank`, bloqueado, caido).
+    page: Option<PageId>,
+    /// Navegacion en curso.
+    nav: Option<(u64, Canceller)>,
+    /// Bytes entregados del documento en curso.
+    received: usize,
+    /// El documento que lo contiene espera el aviso de fin de carga.
+    pending_load: bool,
+}
+
+/// Lo que una pagina sabe del arbol: su lugar y sus marcos.
+#[derive(Default)]
+pub(super) struct Node {
+    /// La pagina es el documento de este marco.
+    pub link: Option<FrameId>,
+    /// Marcos de su documento.
+    pub children: Vec<FrameId>,
+    /// Donde los muestra, segun su compositor.
+    placements: Vec<FramePlacement>,
+    /// Cabeceras `Content-Security-Policy` de su documento.
+    csp: Vec<String>,
+    /// Ultimo cursor que pidio.
+    cursor: Option<Cursor>,
+    // --- Solo en la pagina de nivel superior ---
+    /// Su contenido con los marcos encima; solo existe si tiene alguno.
+    pub composed: Option<Arc<rsm_gfx::Image>>,
+    /// Pagina bajo el raton, la que recibio la pulsacion en curso y la que tiene el teclado.
+    pointer: Option<PageId>,
+    capture: Option<PageId>,
+    focus: Option<PageId>,
+    /// Pagina del dialogo abierto.
+    dialog: Option<PageId>,
+}
+
+pub(super) enum FrameEv {
+    Head(Box<rsm_net::ResponseHead>),
+    Data(Vec<u8>),
+    Done,
+    Error(rsm_net::NetError),
+}
+
+/// De donde sale el documento de un marco.
+enum Source {
+    Blank,
+    Srcdoc(String),
+    Net { url: Url, method: String, body: Option<Vec<u8>>, content_type: Option<String> },
+}
+
+fn irect(r: &Rect) -> rsm_gfx::IRect {
+    rsm_gfx::IRect::new(r.x, r.y, r.width, r.height)
+}
+
+fn inside(r: &Rect, x: i32, y: i32) -> bool {
+    x >= r.x && y >= r.y && x < r.x.saturating_add(r.width) && y < r.y.saturating_add(r.height)
+}
+
+/// Cabeceras con las que un documento sin red recibe la politica que hereda.
+fn csp_headers(csp: &[String]) -> Vec<(String, String)> {
+    csp.iter().filter(|c| c.len() <= limits::MAX_HEADER_VALUE).map(|c| ("content-security-policy".to_string(), c.clone())).collect()
+}
+
+/// Copia `src` (BGRA premultiplicado) sobre `dst` en `at`, dentro de `clip` y fuera de `holes`.
+#[allow(clippy::too_many_arguments)]
+fn blit(dst: &mut [u8], dw: u32, dh: u32, src: &rsm_gfx::Image, at: (i32, i32), clip: rsm_gfx::IRect, holes: &[rsm_gfx::IRect]) {
+    let area = rsm_gfx::IRect::new(at.0, at.1, src.width as i32, src.height as i32).intersect(&clip).intersect(&rsm_gfx::IRect::new(0, 0, dw as i32, dh as i32));
+    if area.is_empty() {
+        return;
+    }
+    let mut spans: Vec<(i32, i32)> = Vec::with_capacity(8);
+    for y in area.y..area.bottom() {
+        spans.clear();
+        spans.push((area.x, area.right()));
+        for h in holes.iter().filter(|h| y >= h.y && y < h.bottom()) {
+            let mut next = Vec::with_capacity(spans.len() + 1);
+            for &(a, b) in &spans {
+                if h.right() <= a || h.x >= b {
+                    next.push((a, b));
+                    continue;
+                }
+                if h.x > a {
+                    next.push((a, h.x));
+                }
+                if h.right() < b {
+                    next.push((h.right(), b));
+                }
+            }
+            spans = next;
+        }
+        for &(a, b) in &spans {
+            let n = (b - a) as usize * 4;
+            let s0 = ((y - at.1) as usize * src.width as usize + (a - at.0) as usize) * 4;
+            let d0 = (y as usize * dw as usize + a as usize) * 4;
+            let (Some(s), Some(d)) = (src.data.get(s0..s0 + n), dst.get_mut(d0..d0 + n)) else { continue };
+            for (sp, dp) in s.as_chunks::<4>().0.iter().zip(d.as_chunks_mut::<4>().0) {
+                match sp[3] {
+                    255 => dp.copy_from_slice(sp),
+                    0 => {}
+                    alpha => {
+                        let k = 255 - u32::from(alpha);
+                        for i in 0..4 {
+                            dp[i] = (u32::from(sp[i]) + (u32::from(dp[i]) * k + 127) / 255).min(255) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn pump(mut fetch: Fetch, inbox: Arc<crate::inbox::Inbox<HostMsg>>, frame: FrameId, nav: u64) {
+    let mut sent = 0usize;
+    loop {
+        let ev = match fetch.recv() {
+            Some(Event::Head(h)) => FrameEv::Head(h),
+            Some(Event::Data(d)) => {
+                sent += d.len();
+                if sent > MAX_FRAME_DOCUMENT {
+                    inbox.push(HostMsg::Frame { frame, nav, ev: FrameEv::Done });
+                    return;
+                }
+                // La interfaz no debe acumular un documento entero si va mas lenta que la red.
+                while inbox.len() > 512 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                FrameEv::Data(d)
+            }
+            Some(Event::Progress { .. }) => continue,
+            Some(Event::Done { .. }) => FrameEv::Done,
+            Some(Event::Error(e)) => FrameEv::Error(e),
+            None => return,
+        };
+        let last = matches!(ev, FrameEv::Done | FrameEv::Error(_));
+        inbox.push(HostMsg::Frame { frame, nav, ev });
+        if last {
+            return;
+        }
+    }
+}
+
+impl Processes {
+    // ---- consultas del arbol ----
+
+    fn frame_of(&self, page: PageId) -> Option<(FrameId, &Frame)> {
+        let id = self.pages.get(&page)?.tree.link?;
+        Some((id, self.frames.get(&id)?))
+    }
+
+    /// Pagina de nivel superior del arbol de `page` (ella misma si lo es).
+    pub fn top_of(&self, page: PageId) -> PageId {
+        self.frame_of(page).map_or(page, |f| f.1.top)
+    }
+
+    fn child_frame(&self, page: PageId, key: u32) -> Option<FrameId> {
+        self.pages.get(&page)?.tree.children.iter().copied().find(|f| self.frames.get(f).is_some_and(|x| x.key == key))
+    }
+
+    /// Paginas de los marcos de una pestana (diagnostico y pruebas): (pagina, profundidad, URL).
+    pub fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)> {
+        let mut v: Vec<(PageId, u8, String)> = self
+            .frames
+            .values()
+            .filter(|f| f.top == top)
+            .filter_map(|f| {
+                let p = f.page?;
+                Some((p, f.depth, self.pages.get(&p)?.ctx.as_ref().map_or(String::new(), |c| c.url.as_str().to_string())))
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Origen de los documentos que contienen a `page`, del padre al de nivel superior.
+    fn ancestor_origins(&self, mut page: PageId) -> Vec<Origin> {
+        let mut out = Vec::new();
+        for _ in 0..=limits::MAX_FRAME_DEPTH {
+            if let Some(c) = self.pages.get(&page).and_then(|p| p.ctx.as_ref()) {
+                out.push(c.origin.clone());
+            }
+            match self.frame_of(page) {
+                Some((_, f)) => page = f.parent,
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// Esquina del contenido de `page` dentro de la pagina de nivel superior.
+    fn origin_in_top(&self, mut page: PageId) -> Option<(i32, i32)> {
+        let (mut x, mut y) = (0i32, 0i32);
+        for _ in 0..=limits::MAX_FRAME_DEPTH {
+            let Some((_, f)) = self.frame_of(page) else { return Some((x, y)) };
+            let r = self.pages.get(&f.parent)?.tree.placements.iter().find(|p| p.frame == f.key)?.rect;
+            x = x.saturating_add(r.x);
+            y = y.saturating_add(r.y);
+            page = f.parent;
+        }
+        None
+    }
+
+    /// El documento de `page` es de otro sitio que el de nivel superior o que alguno intermedio.
+    pub(super) fn cross_site(&self, page: PageId) -> bool {
+        let Some(ctx) = self.pages.get(&page).and_then(|p| p.ctx.as_ref()) else { return false };
+        if self.frame_of(page).is_none() {
+            return false;
+        }
+        let own = Site::from_origin(&ctx.origin);
+        ctx.origin.is_opaque() || own != ctx.top_site || self.ancestor_origins(page).iter().skip(1).any(|o| o.is_opaque() || !o.same_site(&ctx.origin))
+    }
+
+    // ---- vida de los marcos ----
+
+    fn notify_loaded(&mut self, id: FrameId) {
+        let Some(f) = self.frames.get_mut(&id) else { return };
+        if !std::mem::take(&mut f.pending_load) {
+            return;
+        }
+        let (parent, key) = (f.parent, f.key);
+        if let Some(doc) = self.pages.get(&parent).map(|p| p.doc) {
+            self.send_page(parent, ToRenderer::FrameLoaded { page: parent, doc, frame: key });
+        }
+    }
+
+    /// Quita el documento de un marco: su pagina y todo lo que colgaba de ella.
+    fn empty_frame(&mut self, id: FrameId) {
+        if let Some((_, c)) = self.frames.get_mut(&id).and_then(|f| f.nav.take()) {
+            c.cancel();
+        }
+        self.close_frame_page(id);
+    }
+
+    /// Cierra la pagina del marco, sin tocar la navegacion que tenga en curso.
+    fn close_frame_page(&mut self, id: FrameId) {
+        let Some(f) = self.frames.get_mut(&id) else { return };
+        if let Some(page) = f.page.take() {
+            let top = f.top;
+            if let Some(p) = self.pages.get_mut(&page) {
+                p.tree.link = None;
+            }
+            self.forget_page(top, page);
+            self.close_page(page);
+        }
+    }
+
+    /// Ninguna pagina de nivel superior debe seguir apuntando a una pagina que se va.
+    fn forget_page(&mut self, top: PageId, page: PageId) {
+        if let Some(t) = self.pages.get_mut(&top) {
+            for slot in [&mut t.tree.pointer, &mut t.tree.capture, &mut t.tree.focus, &mut t.tree.dialog] {
+                if *slot == Some(page) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    fn remove_frame(&mut self, id: FrameId) {
+        self.empty_frame(id);
+        if let Some(f) = self.frames.remove(&id)
+            && let Some(p) = self.pages.get_mut(&f.parent)
+        {
+            p.tree.children.retain(|c| *c != id);
+        }
+    }
+
+    /// El documento de `page` cambia o desaparece: sus marcos dejan de existir.
+    pub(super) fn drop_frames(&mut self, page: PageId) {
+        let Some(p) = self.pages.get_mut(&page) else { return };
+        p.tree.placements.clear();
+        for id in std::mem::take(&mut p.tree.children) {
+            self.remove_frame(id);
+        }
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.tree.composed = None;
+        }
+    }
+
+    /// La pagina se cierra: si era el documento de un marco, el marco queda vacio.
+    pub(super) fn page_closing(&mut self, page: PageId) {
+        self.drop_frames(page);
+        if let Some((id, top)) = self.frame_of(page).map(|f| (f.0, f.1.top)) {
+            if let Some(f) = self.frames.get_mut(&id) {
+                f.page = None;
+            }
+            self.forget_page(top, page);
+        }
+    }
+
+    /// El renderer de `page` cayo o fue expulsado. Devuelve `true` si era un marco: la
+    /// pestana sigue, con el marco vacio.
+    pub(super) fn page_lost(&mut self, page: PageId, out: &mut Vec<PageEvent>) -> bool {
+        self.drop_frames(page);
+        let Some((id, top)) = self.frame_of(page).map(|f| (f.0, f.1.top)) else { return false };
+        if let Some(f) = self.frames.get_mut(&id) {
+            f.page = None;
+            if let Some((_, c)) = f.nav.take() {
+                c.cancel();
+            }
+            f.pending_load = true;
+        }
+        self.forget_page(top, page);
+        self.notify_loaded(id);
+        if let Some(t) = self.pages.get_mut(&top) {
+            push_console(t, crate::strings::FRAME_CRASHED.to_string());
+        }
+        self.recompose_all(top, out);
+        true
+    }
+
+    /// Renderers que no responden y solo alojan marcos: se terminan sin preguntar. Los que
+    /// alojan alguna pestana siguen el camino normal (aviso al usuario).
+    pub(super) fn only_hosts_frames(&self, host: u32) -> bool {
+        self.hosts.get(&host).is_some_and(|h| !h.pages.is_empty() && h.pages.iter().all(|p| self.frame_of(*p).is_some()))
+    }
+
+    pub(super) fn is_frame_page(&self, page: PageId) -> bool {
+        self.pages.get(&page).is_some_and(|p| p.tree.link.is_some())
+    }
+
+    // ---- navegacion de marcos ----
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn on_frame_navigate(&mut self, page: PageId, key: u32, url: &str, srcdoc: Option<String>, name: String, flags: u32, policy: ReferrerPolicy) {
+        let Some(p) = self.pages.get(&page) else { return };
+        if p.ctx.is_none() {
+            return;
+        }
+        let doc = p.doc;
+        let (top, depth, parent_flags) = match self.frame_of(page) {
+            Some((_, f)) => (f.top, f.depth, f.sandbox),
+            None => (page, 0, 0),
+        };
+        let id = match self.child_frame(page, key) {
+            Some(id) => id,
+            None => {
+                let in_tab = self.frames.values().filter(|f| f.top == top).count();
+                let in_doc = p.tree.children.len();
+                if u32::from(depth) >= limits::MAX_FRAME_DEPTH || in_tab >= MAX_FRAMES_PER_TAB || in_doc >= limits::MAX_FRAMES_PER_DOCUMENT {
+                    if let Some(t) = self.pages.get_mut(&top) {
+                        push_console(t, crate::strings::FRAME_LIMIT.to_string());
+                    }
+                    self.send_page(page, ToRenderer::FrameLoaded { page, doc, frame: key });
+                    return;
+                }
+                let id = self.next_frame;
+                self.next_frame = self.next_frame.wrapping_add(1).max(1);
+                self.frames.insert(
+                    id,
+                    Frame { parent: page, key, top, depth: depth + 1, name: String::new(), sandbox: 0, referrer_policy: policy, page: None, nav: None, received: 0, pending_load: false },
+                );
+                if let Some(p) = self.pages.get_mut(&page) {
+                    p.tree.children.push(id);
+                }
+                id
+            }
+        };
+        if let Some(f) = self.frames.get_mut(&id) {
+            f.name = name;
+            f.sandbox = sandbox::inherit(parent_flags, flags);
+            f.referrer_policy = policy;
+            f.pending_load = true;
+        }
+        let source = match (srcdoc, Url::parse(url)) {
+            (Some(s), _) => Source::Srcdoc(s),
+            (None, Ok(u)) if matches!(u.scheme(), "http" | "https" | "data") => Source::Net { url: u, method: "GET".into(), body: None, content_type: None },
+            _ => Source::Blank,
+        };
+        self.start_frame_load(id, source, page, false);
+    }
+
+    pub(super) fn on_frame_detach(&mut self, page: PageId, key: u32, out: &mut Vec<PageEvent>) {
+        if let Some(id) = self.child_frame(page, key) {
+            let top = self.frames.get(&id).map_or(page, |f| f.top);
+            self.remove_frame(id);
+            self.recompose_all(top, out);
+        }
+    }
+
+    /// Bloquea la carga de un marco: queda vacio y la consola de la pestana dice por que.
+    fn block_frame(&mut self, id: FrameId, url: &str, why: &str) {
+        let Some(top) = self.frames.get(&id).map(|f| f.top) else { return };
+        self.empty_frame(id);
+        if let Some(t) = self.pages.get_mut(&top) {
+            let shown: String = url.chars().take(200).collect();
+            push_console(t, format!("{}: {shown} ({why})", crate::strings::FRAME_BLOCKED));
+        }
+        if self.cfg.log_console {
+            eprintln!("marco bloqueado: {why}");
+        }
+        self.notify_loaded(id);
+    }
+
+    /// Empieza a cargar `source` en el marco, por encargo del documento de `initiator`.
+    fn start_frame_load(&mut self, id: FrameId, source: Source, initiator: PageId, user_gesture: bool) {
+        let Some(f) = self.frames.get_mut(&id) else { return };
+        if let Some((_, c)) = f.nav.take() {
+            c.cancel();
+        }
+        f.received = 0;
+        let (parent, top, policy) = (f.parent, f.top, f.referrer_policy);
+        let Some(pp) = self.pages.get(&parent) else { return };
+        let Some(pctx) = pp.ctx.as_ref() else { return };
+        let net = pp.net.clone();
+        match source {
+            Source::Blank => {
+                self.empty_frame(id);
+                self.notify_loaded(id);
+            }
+            Source::Srcdoc(text) => {
+                // La politica de quien lo escribio rige tambien para el: si no, un `srcdoc`
+                // inyectado serviria para saltarsela.
+                let csp = pp.tree.csp.clone();
+                let head = rsm_protocol::ResponseHead {
+                    url: "about:srcdoc".into(),
+                    status: 200,
+                    status_text: "OK".into(),
+                    content_type: "text/html; charset=utf-8".into(),
+                    headers: csp_headers(&csp),
+                    kind: rsm_protocol::ResponseKind::Basic,
+                    redirected: false,
+                };
+                let ctx = DocContext { url: Url::parse("about:srcdoc").expect("valida"), origin: pctx.origin.clone(), top_site: pctx.top_site.clone(), address_space: pctx.address_space };
+                let Some((page, doc)) = self.commit_frame(id, ctx, head, csp, true) else { return self.notify_loaded(id) };
+                self.document_data(page, doc, text.as_bytes());
+                self.document_end(page, doc, None);
+            }
+            Source::Net { url, method, body, content_type } => {
+                let Some(ictx) = self.pages.get(&initiator).and_then(|p| p.ctx.as_ref()) else { return };
+                // Un documento no se incrusta a si mismo sin fin.
+                let mut up = parent;
+                let mut seen = 0;
+                for _ in 0..=limits::MAX_FRAME_DEPTH {
+                    if self.pages.get(&up).and_then(|p| p.ctx.as_ref()).is_some_and(|c| c.url.without_fragment().as_str() == url.without_fragment().as_str()) {
+                        seen += 1;
+                    }
+                    match self.frame_of(up) {
+                        Some((_, f)) => up = f.parent,
+                        None => break,
+                    }
+                }
+                if seen >= 2 {
+                    return self.block_frame(id, url.as_str(), "se contiene a si mismo");
+                }
+                if !embed::frame_src_allowed(&pp.tree.csp, &pctx.network_url().unwrap_or_else(|| pctx.url.clone()), &url) {
+                    return self.block_frame(id, url.as_str(), "frame-src");
+                }
+                let mut r = Request::navigate(url.clone());
+                r.destination = rsm_net::Destination::Iframe;
+                r.initiator = Some(ictx.origin.clone());
+                r.initiator_address_space = ictx.address_space;
+                r.top_level_site = Some(pctx.top_site.clone());
+                r.referrer = Some(ictx.url.clone());
+                r.referrer_policy = broker::referrer_policy(policy);
+                r.user_activated = user_gesture;
+                // HTTPS primero tambien aqui: solo se vuelve a HTTP si la pestana ya es HTTP.
+                r.allow_http_fallback = self.pages.get(&top).and_then(|p| p.ctx.as_ref()).is_some_and(|c| c.url.scheme() == "http");
+                r.allow_local_network = false;
+                if let Some(m) = rsm_net::Method::parse(&method) {
+                    r.method = m;
+                }
+                if let Some(b) = body {
+                    r.body = rsm_net::Body::from(b);
+                }
+                if let Some(ct) = &content_type {
+                    r.headers.set("content-type", ct);
+                }
+                let fetch = net.client.fetch(r);
+                let nav = self.next_doc;
+                self.next_doc += 1;
+                if let Some(f) = self.frames.get_mut(&id) {
+                    f.nav = Some((nav, fetch.canceller()));
+                }
+                let inbox = self.inbox.clone();
+                let spawned = std::thread::Builder::new().name("rsm-marco".into()).stack_size(256 << 10).spawn(move || pump(fetch, inbox, id, nav));
+                if spawned.is_err() {
+                    self.block_frame(id, url.as_str(), "sin hilos");
+                }
+            }
+        }
+    }
+
+    /// Pone un documento nuevo en el marco: elige proceso, fija lo que el navegador sabe de
+    /// el y lo anuncia al renderer. Devuelve su pagina y su documento.
+    fn commit_frame(&mut self, id: FrameId, mut ctx: DocContext, response: rsm_protocol::ResponseHead, csp: Vec<String>, inherits_process: bool) -> Option<(PageId, DocumentId)> {
+        let f = self.frames.get(&id)?;
+        let (parent, top, depth, flags, name, old) = (f.parent, f.top, f.depth, f.sandbox, f.name.clone(), f.page);
+        let isolated = flags & sandbox::ON != 0 && flags & sandbox::SAME_ORIGIN == 0;
+        if isolated {
+            ctx.origin = Origin::new_opaque();
+        }
+        let pp = self.pages.get(&parent)?;
+        let parent_url = pp.ctx.as_ref()?.url.clone();
+        let (net, scale, zoom) = (pp.net.clone(), pp.scale, pp.zoom);
+        let key = if inherits_process { self.page_key(parent)?.clone() } else { SiteKey::for_frame(&ctx.url, &ctx.top_site, net.incognito) };
+        if !self.by_key.contains_key(&key) {
+            let hosts: std::collections::HashSet<u32> = self.frames.values().filter(|f| f.top == top).filter_map(|f| Some(self.pages.get(&f.page?)?.host)).collect();
+            if hosts.len() >= MAX_FRAME_PROCESSES {
+                return None;
+            }
+        }
+        // Mismo proceso: la pagina del marco sirve para el documento nuevo.
+        let page = match old.filter(|o| self.page_key(*o) == Some(&key)) {
+            Some(p) => {
+                self.drop_frames(p);
+                p
+            }
+            None => {
+                let (w, h) = old.and_then(|o| self.pages.get(&o)).map_or(DEFAULT_SIZE, |o| (o.width, o.height));
+                let visible = old.and_then(|o| self.pages.get(&o)).is_some_and(|o| o.visible);
+                self.close_frame_page(id);
+                let page = self.create_page(PageOptions { key, net, width: w, height: h, scale, zoom, visible }).ok()?;
+                self.pages.get_mut(&page)?.tree.link = Some(id);
+                self.frames.get_mut(&id)?.page = Some(page);
+                self.layout_children(parent);
+                page
+            }
+        };
+        let doc = self.next_doc;
+        self.next_doc += 1;
+        let scripts_allowed = sandbox::allows(flags, sandbox::SCRIPTS);
+        // Lo que decide el usuario sobre scripts sigue al documento de la red; los que no
+        // vienen de ella siguen al que los contiene.
+        let policy_url = if matches!(ctx.url.scheme(), "http" | "https") { ctx.url.clone() } else { parent_url.clone() };
+        let enabled = scripts_allowed && self.scripts.allows(&policy_url);
+        let origin = ctx.origin.serialize();
+        let secure = ctx.origin.is_potentially_trustworthy() && self.pages.get(&top).and_then(|t| t.ctx.as_ref()).is_some_and(|c| c.origin.is_potentially_trustworthy());
+        let base = if ctx.url.scheme() == "about" { parent_url.as_str().to_string() } else { String::new() };
+        let p = self.pages.get_mut(&page)?;
+        for c in p.fetches.values() {
+            c.cancel();
+        }
+        p.fetches.clear();
+        p.doc = doc;
+        p.dialog_open = false;
+        p.pending_edit = None;
+        p.tree.csp = csp;
+        p.ctx = Some(ctx);
+        let p = self.pages.get(&page)?;
+        let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, String::new(), 1);
+        // Donde las cookies de terceros estan bloqueadas, el documento ni las ve ni las escribe;
+        // si hay otro sitio por medio, solo ve las que admiten uso entre sitios.
+        let cross = self.cross_site(page);
+        let (mut third_party, mut seen) = (false, None);
+        if let Some((c, url)) = p.ctx.as_ref().and_then(|c| Some((c, c.network_url()?))) {
+            use rsm_net::cookies::{CookieContext, SameSiteContext};
+            let cc = CookieContext { url: &url, top_level_site: &c.top_site, same_site: if cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite }, http_api: false };
+            third_party = p.net.client.cookies().blocks(&cc);
+            seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
+        }
+        let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque());
+        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, .. } = &mut context {
+            *cookies_allowed = enabled && !opaque;
+            *e = enabled;
+            *cookies = seen.filter(|_| *cookies_allowed && !third_party).unwrap_or_default();
+        }
+        self.send_page(page, context);
+        let name: String = name.chars().take(256).collect();
+        self.send_page(page, ToRenderer::FrameContext { page, doc, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party });
+        self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some((page, doc))
+    }
+
+    pub(super) fn on_frame_event(&mut self, id: FrameId, nav: u64, ev: FrameEv, out: &mut Vec<PageEvent>) {
+        let Some(f) = self.frames.get(&id) else { return };
+        if f.nav.as_ref().is_none_or(|n| n.0 != nav) {
+            return;
+        }
+        let (parent, page) = (f.parent, f.page);
+        match ev {
+            FrameEv::Head(head) => {
+                let url = head.url.clone();
+                let ancestors = self.ancestor_origins(parent);
+                if let Err(why) = embed::embedding_allowed(&head.headers.iter().collect::<Vec<_>>(), &url, &ancestors) {
+                    return self.block_frame(id, url.as_str(), why);
+                }
+                // Tras una redireccion, la politica de quien incrusta vale para el destino final.
+                let parent_csp = self.pages.get(&parent).map(|p| p.tree.csp.clone()).unwrap_or_default();
+                if head.url_list.len() > 1 && !self.pages.get(&parent).and_then(|p| p.ctx.as_ref()).is_some_and(|c| embed::frame_src_allowed(&parent_csp, &c.network_url().unwrap_or_else(|| c.url.clone()), &url)) {
+                    return self.block_frame(id, url.as_str(), "frame-src");
+                }
+                let mime = broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
+                let shown = mime.is_empty() || mime == "text/html" || mime == "application/xhtml+xml" || mime.starts_with("text/") || mime.starts_with("image/") || mime == "application/json";
+                let attachment = head.headers.get("content-disposition").is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("attachment"));
+                if !shown || attachment {
+                    return self.block_frame(id, url.as_str(), "no se puede mostrar en un marco");
+                }
+                let Some(top_site) = self.pages.get(&parent).and_then(|p| p.ctx.as_ref()).map(|c| c.top_site.clone()) else { return };
+                let ctx = DocContext { origin: url.origin(), top_site, address_space: head.address_space, url: url.clone() };
+                let mut csp: Vec<String> = head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect();
+                let mut doc_head = broker::to_document_head(&head);
+                // Los documentos `data:` van en el proceso de quien los escribio, con su politica.
+                let inherits = url.scheme() == "data";
+                if inherits {
+                    doc_head.headers.extend(csp_headers(&parent_csp));
+                    doc_head.headers.truncate(limits::MAX_HEADERS);
+                    csp = parent_csp;
+                }
+                if self.commit_frame(id, ctx, doc_head, csp, inherits).is_none() {
+                    self.block_frame(id, url.as_str(), "sin proceso");
+                }
+                self.recompose_all(self.frames.get(&id).map_or(parent, |f| f.top), out);
+            }
+            FrameEv::Data(data) => {
+                let Some((page, doc)) = page.and_then(|p| Some((p, self.pages.get(&p)?.doc))) else { return };
+                if let Some(f) = self.frames.get_mut(&id) {
+                    f.received += data.len();
+                }
+                self.document_data(page, doc, &data);
+            }
+            FrameEv::Done => {
+                if let Some(f) = self.frames.get_mut(&id) {
+                    f.nav = None;
+                }
+                if let Some((page, doc)) = page.and_then(|p| Some((p, self.pages.get(&p)?.doc))) {
+                    self.document_end(page, doc, None);
+                }
+            }
+            FrameEv::Error(e) => {
+                let committed = self.frames.get(&id).is_some_and(|f| f.received > 0 || f.page.is_some() && f.nav.is_some());
+                if let Some(f) = self.frames.get_mut(&id) {
+                    f.nav = None;
+                }
+                match page.and_then(|p| Some((p, self.pages.get(&p)?.doc))) {
+                    // Cortado a medias: el documento se queda con lo que llego.
+                    Some((page, doc)) if committed && self.frames.get(&id).is_some_and(|f| f.received > 0) => self.document_end(page, doc, Some(NetErrorCode::Failed)),
+                    _ => {
+                        let why = format!("{e}");
+                        self.block_frame(id, "", &why);
+                        self.recompose_all(self.frames.get(&id).map_or(parent, |f| f.top), out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// El documento de un marco cambio de estado de carga: quien lo contiene se entera del fin.
+    pub(super) fn frame_load_state(&mut self, page: PageId, state: LoadState) {
+        if matches!(state, LoadState::Complete | LoadState::Failed)
+            && let Some((id, _)) = self.frame_of(page)
+        {
+            self.notify_loaded(id);
+        }
+    }
+
+    /// Resuelve una referencia a otra ventana desde `page`. Solo dentro de su mismo arbol.
+    fn resolve(&self, page: PageId, w: &WindowRef) -> Option<PageId> {
+        let own = self.frame_of(page);
+        match w {
+            WindowRef::Top {} => Some(own.map_or(page, |f| f.1.top)),
+            WindowRef::Parent {} => Some(own.map_or(page, |f| f.1.parent)),
+            WindowRef::Child { frame } => self.frames.get(&self.child_frame(page, *frame)?)?.page,
+            WindowRef::Frame { id } => {
+                let f = self.frames.get(id)?;
+                (f.top == self.top_of(page)).then_some(f.page).flatten()
+            }
+        }
+    }
+
+    /// Marco (no pagina) al que apunta una referencia: existe aunque este vacio.
+    fn resolve_frame(&self, page: PageId, w: &WindowRef) -> Option<FrameId> {
+        match w {
+            WindowRef::Child { frame } => self.child_frame(page, *frame),
+            WindowRef::Frame { id } => self.frames.get(id).filter(|f| f.top == self.top_of(page)).map(|_| *id),
+            WindowRef::Parent {} => self.frame_of(self.frame_of(page)?.1.parent).map(|f| f.0),
+            WindowRef::Top {} => None,
+        }
+    }
+
+    /// `postMessage` entre ventanas. El origen que ve el destino es el que el navegador
+    /// conoce del remitente, y el destino solo lo recibe si su origen es el exigido.
+    pub(super) fn on_post_message(&mut self, page: PageId, target: &WindowRef, target_origin: &str, data: Bytes) {
+        let Some(to) = self.resolve(page, target) else { return };
+        let (Some(from), Some(dest)) = (self.pages.get(&page).and_then(|p| p.ctx.as_ref()), self.pages.get(&to)) else { return };
+        let Some(dctx) = dest.ctx.as_ref() else { return };
+        if target_origin != "*" {
+            let wanted = Url::parse(target_origin).map(|u| u.origin());
+            if !wanted.is_ok_and(|o| !o.is_opaque() && o.same_origin(&dctx.origin)) {
+                return;
+            }
+        }
+        // Como ve el destino a quien se lo envia.
+        let sender = self.frame_of(page);
+        let source = match (sender, self.frame_of(to)) {
+            (_, Some((_, t))) if t.parent == page => WindowRef::Parent {},
+            (None, _) => WindowRef::Top {},
+            (Some((_, s)), _) if s.parent == to => WindowRef::Child { frame: s.key },
+            (Some((id, _)), _) => WindowRef::Frame { id },
+        };
+        let m = ToRenderer::FrameMessage { page: to, doc: dest.doc, source, origin: from.origin.serialize(), data };
+        self.send_page(to, m);
+    }
+
+    fn find_named(&self, top: PageId, name: &str) -> Option<FrameId> {
+        let mut ids: Vec<FrameId> = self.frames.iter().filter(|(_, f)| f.top == top && f.name == name).map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids.first().copied()
+    }
+
+    /// `page` es `ancestor` o esta dentro de alguno de sus marcos.
+    fn page_within(&self, mut page: PageId, ancestor: PageId) -> bool {
+        for _ in 0..=limits::MAX_FRAME_DEPTH {
+            if page == ancestor {
+                return true;
+            }
+            match self.frame_of(page) {
+                Some((_, f)) => page = f.parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Navegacion de un marco pedida por su propio documento (`location`, enlaces, envios).
+    pub(super) fn navigate_own_frame(&mut self, page: PageId, url: Url, method: String, body: Option<Vec<u8>>, content_type: Option<String>, gesture: bool) {
+        let Some((id, _)) = self.frame_of(page) else { return };
+        if let Some(f) = self.frames.get_mut(&id) {
+            f.pending_load = true;
+        }
+        self.start_frame_load(id, Source::Net { url, method, body, content_type }, page, gesture);
+    }
+
+    /// Navegacion de otra ventana, por referencia o por nombre.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn on_navigate_frame(
+        &mut self,
+        page: PageId,
+        window: Option<WindowRef>,
+        name: &str,
+        url: &str,
+        method: String,
+        body: Option<Vec<u8>>,
+        content_type: Option<String>,
+        user_gesture: bool,
+        replace: bool,
+        out: &mut Vec<PageEvent>,
+    ) {
+        let Ok(url) = Url::parse(url) else { return };
+        let Some(p) = self.pages.get(&page) else { return };
+        let Some(ctx) = p.ctx.as_ref() else { return };
+        let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+        let (initiator, referrer) = (ctx.origin.clone(), ctx.url.clone());
+        let own = self.frame_of(page).map(|f| (f.0, f.1.sandbox));
+        let top = self.top_of(page);
+        let flags = own.map_or(0, |o| o.1);
+        let method = method.to_ascii_uppercase();
+        if !matches!(method.as_str(), "GET" | "POST") {
+            return;
+        }
+        // Destino: la pestana entera (`None`) o un marco.
+        enum To {
+            Tab,
+            Frame(FrameId),
+            NewTab,
+        }
+        let to = match &window {
+            Some(WindowRef::Top {}) => To::Tab,
+            Some(w) => match self.resolve_frame(page, w) {
+                Some(f) => To::Frame(f),
+                None if matches!(w, WindowRef::Parent {}) => To::Tab,
+                None => return,
+            },
+            None if name.eq_ignore_ascii_case("_top") => To::Tab,
+            None if name.eq_ignore_ascii_case("_parent") => match own.and_then(|o| self.frames.get(&o.0)).and_then(|f| self.frame_of(f.parent)) {
+                Some((f, _)) => To::Frame(f),
+                None => To::Tab,
+            },
+            None => match self.find_named(top, name) {
+                Some(f) => To::Frame(f),
+                None => To::NewTab,
+            },
+        };
+        let blocked = |s: &mut Self, why: &str| {
+            if let Some(t) = s.pages.get_mut(&top) {
+                push_console(t, format!("{}: {why}", crate::strings::NAV_BLOCKED_FRAME));
+            }
+        };
+        match to {
+            To::Tab | To::NewTab => {
+                if !matches!(url.scheme(), "http" | "https") {
+                    return;
+                }
+                let new_tab = matches!(to, To::NewTab);
+                if new_tab {
+                    // Una ventana nueva desde un marco aislado heredaria su aislamiento, que no
+                    // existe para pestanas: solo se abre si puede salir de el.
+                    if !sandbox::allows(flags, sandbox::POPUPS) || !sandbox::allows(flags, sandbox::POPUPS_ESCAPE) {
+                        return blocked(self, "sandbox sin allow-popups");
+                    }
+                    if !gesture {
+                        out.push(PageEvent::PopupBlocked { page: top, url });
+                        return;
+                    }
+                } else if own.is_some() {
+                    // Un marco solo saca a la pestana de su pagina si su sandbox lo permite y,
+                    // siendo de otro origen, si el usuario acaba de actuar en el.
+                    let by_user = flags & sandbox::TOP_NAVIGATION_BY_USER != 0 && gesture;
+                    if !(sandbox::allows(flags, sandbox::TOP_NAVIGATION) || by_user) {
+                        return blocked(self, "sandbox sin allow-top-navigation");
+                    }
+                    let same = self.pages.get(&top).and_then(|t| t.ctx.as_ref()).is_some_and(|t| t.origin.same_origin(&initiator));
+                    if !same && !gesture {
+                        return blocked(self, "un marco de otro origen sin gesto del usuario no puede navegar la pestana");
+                    }
+                }
+                let nav = PageNavigation {
+                    url,
+                    initiator,
+                    referrer,
+                    body: if method == "POST" { body } else { None },
+                    method,
+                    content_type,
+                    disposition: if new_tab { Disposition::NewForegroundTab } else { Disposition::CurrentTab },
+                    user_gesture: gesture,
+                    replace,
+                };
+                out.push(PageEvent::Navigate { page: top, nav: Box::new(nav) });
+            }
+            To::Frame(id) => {
+                let Some(f) = self.frames.get(&id) else { return };
+                // Puede navegarlo quien lo contiene (a cualquier nivel), el mismo, o un
+                // documento del mismo origen que el que muestra o que quien lo contiene.
+                let target_origin = f.page.and_then(|p| self.pages.get(&p)).and_then(|p| p.ctx.as_ref()).map(|c| c.origin.clone());
+                let parent_origin = self.pages.get(&f.parent).and_then(|p| p.ctx.as_ref()).map(|c| c.origin.clone());
+                let same = |o: &Option<Origin>| o.as_ref().is_some_and(|o| o.same_origin(&initiator));
+                let allowed = self.page_within(f.parent, page) || f.page == Some(page) || same(&target_origin) || same(&parent_origin);
+                if !allowed {
+                    return blocked(self, "el marco no es de quien lo quiere navegar");
+                }
+                let source = match url.scheme() {
+                    "http" | "https" | "data" => Source::Net { url, body: if method == "POST" { body } else { None }, method, content_type },
+                    "about" => Source::Blank,
+                    _ => return,
+                };
+                if let Some(f) = self.frames.get_mut(&id) {
+                    f.pending_load = true;
+                }
+                self.start_frame_load(id, source, page, gesture);
+            }
+        }
+    }
+
+    // ---- pintado ----
+
+    pub(super) fn on_placements(&mut self, page: PageId, frames: Vec<FramePlacement>, out: &mut Vec<PageEvent>) {
+        let top = self.top_of(page);
+        let Some((tw, th)) = self.pages.get(&top).map(|t| (t.width, t.height)) else { return };
+        let Some(p) = self.pages.get_mut(&page) else { return };
+        let old = std::mem::replace(&mut p.tree.placements, frames.clone());
+        self.layout_children(page);
+        // Se repinta donde estaban y donde quedan.
+        let Some((ox, oy)) = self.origin_in_top(page) else { return };
+        let mut damage: Vec<Rect> = Vec::new();
+        for x in old.iter().chain(frames.iter()) {
+            let moved = old.iter().find(|o| o.frame == x.frame) != frames.iter().find(|n| n.frame == x.frame);
+            if moved && let Some(r) = Rect::new(x.rect.x.saturating_add(ox), x.rect.y.saturating_add(oy), x.rect.width, x.rect.height).clip(tw, th) {
+                damage.push(r);
+            }
+        }
+        if !damage.is_empty() {
+            if damage.len() > limits::MAX_DAMAGE_RECTS / 2 {
+                damage = vec![Rect::new(0, 0, tw as i32, th as i32)];
+            }
+            self.recompose(top, &damage);
+            out.push(PageEvent::Frame { page: top, damage });
+        }
+    }
+
+    /// Da a las paginas de los marcos de `page` el tamano y la visibilidad que les toca segun
+    /// donde los coloca su documento.
+    fn layout_children(&mut self, page: PageId) {
+        let top = self.top_of(page);
+        let Some((tw, th, tvisible, scale)) = self.pages.get(&top).map(|t| (t.width, t.height, t.visible, t.scale)) else { return };
+        let Some(p) = self.pages.get(&page) else { return };
+        let (frames, children) = (p.tree.placements.clone(), p.tree.children.clone());
+        let (max_w, max_h) = (tw.saturating_mul(MAX_SIDE_RATIO).min(rsm_protocol::MAX_SIDE), th.saturating_mul(MAX_SIDE_RATIO).min(rsm_protocol::MAX_SIDE));
+        let budget = u64::from(tw) * u64::from(th) * MAX_AREA_RATIO;
+        // Lo que ya ocupan los marcos de los demas documentos de la pestana.
+        let mut used: u64 = self.frames.values().filter(|f| f.top == top && f.parent != page).filter_map(|f| self.pages.get(&f.page?)).map(|p| u64::from(p.width) * u64::from(p.height)).sum();
+        for id in children {
+            let Some(f) = self.frames.get(&id) else { continue };
+            let Some(child) = f.page else { continue };
+            let place = frames.iter().find(|x| x.frame == f.key);
+            let mut shown = place.is_some_and(|x| x.clip.width > 0 && x.clip.height > 0) && tvisible;
+            if let Some(x) = place {
+                let (w, h) = ((x.rect.width.max(1) as u32).min(max_w.max(1)), (x.rect.height.max(1) as u32).min(max_h.max(1)));
+                let area = u64::from(w) * u64::from(h);
+                if used + area <= budget {
+                    used += area;
+                    self.resize(child, w, h, scale);
+                } else {
+                    shown = false;
+                }
+            }
+            self.set_visible(child, shown);
+        }
+    }
+
+    fn has_frame_pages(&self, top: PageId) -> bool {
+        self.frames.values().any(|f| f.top == top && f.page.is_some())
+    }
+
+    fn recompose_all(&mut self, top: PageId, out: &mut Vec<PageEvent>) {
+        let Some((w, h)) = self.pages.get(&top).map(|t| (t.width, t.height)) else { return };
+        if self.pages.get(&top).is_some_and(|t| t.tree.composed.is_none()) && !self.has_frame_pages(top) {
+            return;
+        }
+        let full = vec![Rect::new(0, 0, w as i32, h as i32)];
+        self.recompose(top, &full);
+        out.push(PageEvent::Frame { page: top, damage: full });
+    }
+
+    /// Rehace `damage` en la imagen compuesta de la pestana: su contenido y, encima, los marcos.
+    fn recompose(&mut self, top: PageId, damage: &[Rect]) {
+        let Some(t) = self.pages.get_mut(&top) else { return };
+        let Some(content) = t.content.clone() else {
+            t.tree.composed = None;
+            return;
+        };
+        let (w, h) = (content.width, content.height);
+        let mut composed = match t.tree.composed.take().filter(|c| c.width == w && c.height == h) {
+            Some(c) => c,
+            None => {
+                if !self.has_frame_pages(top) {
+                    return;
+                }
+                // Imagen nueva: hay que rehacerla entera.
+                let Some(c) = rsm_gfx::Image::new(w, h, content.data.to_vec()) else { return };
+                let full = [Rect::new(0, 0, w as i32, h as i32)];
+                let mut c = c;
+                self.paint_frames(top, image_bytes_mut(&mut c), w, h, &full);
+                if let Some(t) = self.pages.get_mut(&top) {
+                    t.tree.composed = Some(c);
+                }
+                return;
+            }
+        };
+        if !self.has_frame_pages(top) {
+            // Ya no queda ningun marco con contenido: vuelve a valer el de la pagina.
+            return;
+        }
+        {
+            let dst = image_bytes_mut(&mut composed);
+            let stride = w as usize * 4;
+            for r in damage.iter().filter_map(|r| r.clip(w, h)) {
+                for y in r.y..r.y + r.height {
+                    let off = y as usize * stride + r.x as usize * 4;
+                    let len = r.width as usize * 4;
+                    if let (Some(d), Some(s)) = (dst.get_mut(off..off + len), content.data.get(off..off + len)) {
+                        d.copy_from_slice(s);
+                    }
+                }
+            }
+            self.paint_frames(top, dst, w, h, damage);
+        }
+        if let Some(t) = self.pages.get_mut(&top) {
+            t.tree.composed = Some(composed);
+        }
+    }
+
+    fn paint_frames(&self, top: PageId, dst: &mut [u8], w: u32, h: u32, damage: &[Rect]) {
+        for r in damage.iter().filter_map(|r| r.clip(w, h)) {
+            self.paint_children(top, dst, w, h, (0, 0), irect(&r), &[], 0);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_children(&self, page: PageId, dst: &mut [u8], w: u32, h: u32, at: (i32, i32), clip: rsm_gfx::IRect, holes: &[rsm_gfx::IRect], depth: u32) {
+        let Some(p) = self.pages.get(&page) else { return };
+        if depth > limits::MAX_FRAME_DEPTH {
+            return;
+        }
+        for place in &p.tree.placements {
+            let Some(child) = self.child_frame(page, place.frame).and_then(|f| self.frames.get(&f)?.page) else { continue };
+            let Some(cp) = self.pages.get(&child) else { continue };
+            let origin = (at.0.saturating_add(place.rect.x), at.1.saturating_add(place.rect.y));
+            let area = irect(&place.clip).translate(at.0, at.1).intersect(&clip);
+            if area.is_empty() {
+                continue;
+            }
+            let mut all: Vec<rsm_gfx::IRect> = holes.to_vec();
+            all.extend(place.covers.iter().map(|c| irect(c).translate(at.0, at.1)));
+            if let Some(img) = &cp.content {
+                blit(dst, w, h, img, origin, area, &all);
+            }
+            self.paint_children(child, dst, w, h, origin, area, &all, depth + 1);
+        }
+    }
+
+    /// Un renderer entrego pixeles nuevos de `page` en `rects`. Devuelve el evento para la
+    /// interfaz, que siempre habla de la pagina de nivel superior.
+    pub(super) fn frame_painted(&mut self, page: PageId, rects: Vec<Rect>, out: &mut Vec<PageEvent>) {
+        let top = self.top_of(page);
+        if top == page {
+            if self.pages.get(&page).is_some_and(|p| p.tree.composed.is_some() || !p.tree.children.is_empty()) {
+                self.recompose(top, &rects);
+            }
+            out.push(PageEvent::Frame { page, damage: rects });
+            return;
+        }
+        let Some((ox, oy)) = self.origin_in_top(page) else { return };
+        let Some((tw, th)) = self.pages.get(&top).map(|t| (t.width, t.height)) else { return };
+        let damage: Vec<Rect> = rects.iter().filter_map(|r| Rect::new(r.x.saturating_add(ox), r.y.saturating_add(oy), r.width, r.height).clip(tw, th)).collect();
+        if damage.is_empty() {
+            return;
+        }
+        self.recompose(top, &damage);
+        out.push(PageEvent::Frame { page: top, damage });
+    }
+
+    /// La pestana cambio de tamano, escala, zoom o visibilidad: sus marcos la siguen.
+    pub(super) fn tab_changed(&mut self, top: PageId) {
+        let Some(t) = self.pages.get(&top) else { return };
+        if t.tree.link.is_some() || t.tree.children.is_empty() {
+            return;
+        }
+        let (visible, zoom, scale) = (t.visible, t.zoom, t.scale);
+        let pages: Vec<(PageId, bool)> = self
+            .frames
+            .values()
+            .filter(|f| f.top == top)
+            .filter_map(|f| {
+                let placed = self.pages.get(&f.parent)?.tree.placements.iter().any(|x| x.frame == f.key && x.clip.width > 0 && x.clip.height > 0);
+                Some((f.page?, placed))
+            })
+            .collect();
+        for (p, placed) in pages {
+            let Some(c) = self.pages.get(&p) else { continue };
+            let (w, h, was_zoom) = (c.width, c.height, c.zoom);
+            self.set_visible(p, visible && placed);
+            if was_zoom != zoom {
+                if let Some(c) = self.pages.get_mut(&p) {
+                    c.zoom = zoom;
+                }
+                self.send_page(p, ToRenderer::Zoom { page: p, factor: zoom });
+            }
+            self.resize(p, w, h, scale);
+        }
+        if let Some(t) = self.pages.get_mut(&top) {
+            // El tamano pudo cambiar: la imagen compuesta se rehace con el proximo fotograma.
+            if t.tree.composed.as_ref().is_some_and(|c| t.content.as_ref().is_none_or(|x| x.width != c.width || x.height != c.height)) {
+                t.tree.composed = None;
+            }
+        }
+    }
+
+    // ---- entrada ----
+
+    /// Pagina que el usuario ve en el punto (`x`, `y`) de la pestana: el marco mas profundo
+    /// que no esta recortado ni tapado ahi por quien lo contiene.
+    pub fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32)) {
+        let (mut page, mut at) = (top, (0i32, 0i32));
+        for _ in 0..=limits::MAX_FRAME_DEPTH {
+            let Some(p) = self.pages.get(&page) else { break };
+            let (lx, ly) = (x - at.0, y - at.1);
+            let hit = p.tree.placements.iter().rev().find_map(|pl| {
+                let child = self.frames.get(&self.child_frame(page, pl.frame)?)?.page?;
+                (inside(&pl.clip, lx, ly) && inside(&pl.rect, lx, ly) && !pl.covers.iter().any(|c| inside(c, lx, ly))).then_some((child, pl.rect))
+            });
+            match hit {
+                Some((child, r)) => {
+                    page = child;
+                    at = (at.0.saturating_add(r.x), at.1.saturating_add(r.y));
+                }
+                None => break,
+            }
+        }
+        (page, at)
+    }
+
+    /// Reparte la entrada de la pestana entre su pagina y sus marcos. Devuelve `false` si la
+    /// pestana no tiene marcos y el evento sigue el camino de siempre.
+    pub(super) fn route_input(&mut self, top: PageId, event: &InputEvent, out: &mut Vec<PageEvent>) -> bool {
+        let Some(t) = self.pages.get(&top) else { return false };
+        if t.tree.link.is_some() || (t.tree.children.is_empty() && t.tree.focus.is_none() && t.tree.pointer.is_none() && t.tree.capture.is_none()) {
+            return false;
+        }
+        let (pointer, capture, focus) = (t.tree.pointer.unwrap_or(top), t.tree.capture, t.tree.focus.unwrap_or(top));
+        let shift = |s: &Self, page: PageId, x: i32, y: i32| s.origin_in_top(page).map_or((x, y), |o| (x - o.0, y - o.1));
+        let now = Instant::now();
+        let send = |s: &mut Self, page: PageId, event: InputEvent| {
+            if matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
+                && let Some(p) = s.pages.get_mut(&page)
+            {
+                p.last_input = Some(now);
+            }
+            s.send_page(page, ToRenderer::Input { page, event });
+        };
+        let enter = |s: &mut Self, page: PageId, out: &mut Vec<PageEvent>| {
+            if page != pointer {
+                s.send_page(pointer, ToRenderer::Input { page: pointer, event: InputEvent::MouseLeave {} });
+                if let Some(t) = s.pages.get_mut(&top) {
+                    t.tree.pointer = Some(page);
+                }
+                // El cursor y el enlace bajo el raton son los de la pagina nueva.
+                let cursor = s.pages.get(&page).and_then(|p| p.tree.cursor).unwrap_or(Cursor::Arrow);
+                out.push(PageEvent::Cursor { page: top, cursor });
+                out.push(PageEvent::HoverLink { page: top, url: None });
+            }
+        };
+        match event.clone() {
+            InputEvent::MouseMove { x, y, buttons, mods } => {
+                let page = capture.unwrap_or_else(|| self.page_at(top, x, y).0);
+                enter(self, page, out);
+                let (x, y) = shift(self, page, x, y);
+                send(self, page, InputEvent::MouseMove { x, y, buttons, mods });
+            }
+            InputEvent::MouseDown { button, x, y, clicks, mods } => {
+                let page = self.page_at(top, x, y).0;
+                enter(self, page, out);
+                if let Some(t) = self.pages.get_mut(&top) {
+                    t.tree.capture = Some(page);
+                    t.tree.focus = Some(page);
+                }
+                if page != focus {
+                    send(self, focus, InputEvent::Focus { focused: false });
+                    send(self, page, InputEvent::Focus { focused: true });
+                    if page != top {
+                        out.push(PageEvent::TextInput { page: top, editable: false, caret: Rect::default() });
+                    }
+                }
+                let (x, y) = shift(self, page, x, y);
+                send(self, page, InputEvent::MouseDown { button, x, y, clicks, mods });
+            }
+            InputEvent::MouseUp { button, x, y, mods } => {
+                let page = capture.unwrap_or_else(|| self.page_at(top, x, y).0);
+                if let Some(t) = self.pages.get_mut(&top) {
+                    t.tree.capture = None;
+                }
+                let (x, y) = shift(self, page, x, y);
+                send(self, page, InputEvent::MouseUp { button, x, y, mods });
+            }
+            InputEvent::MouseLeave {} => {
+                if let Some(t) = self.pages.get_mut(&top) {
+                    t.tree.pointer = None;
+                }
+                send(self, pointer, InputEvent::MouseLeave {});
+            }
+            InputEvent::Wheel { x, y, dx, dy, precise, mods } => {
+                let page = self.page_at(top, x, y).0;
+                let (x, y) = shift(self, page, x, y);
+                send(self, page, InputEvent::Wheel { x, y, dx, dy, precise, mods });
+            }
+            InputEvent::Focus { focused } => {
+                send(self, focus, InputEvent::Focus { focused });
+            }
+            other => send(self, focus, other),
+        }
+        true
+    }
+
+    /// Pagina que recibe las ordenes de edicion y el teclado de la pestana.
+    pub(super) fn focus_page(&self, top: PageId) -> PageId {
+        self.pages.get(&top).and_then(|t| t.tree.focus).filter(|p| self.pages.contains_key(p)).unwrap_or(top)
+    }
+
+    pub(super) fn pointer_page(&self, top: PageId) -> PageId {
+        self.pages.get(&top).and_then(|t| t.tree.pointer).unwrap_or(top)
+    }
+
+    pub(super) fn note_cursor(&mut self, page: PageId, cursor: Cursor) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.tree.cursor = Some(cursor);
+        }
+    }
+
+    pub(super) fn set_dialog_owner(&mut self, top: PageId, page: Option<PageId>) -> Option<PageId> {
+        let t = self.pages.get_mut(&top)?;
+        std::mem::replace(&mut t.tree.dialog, page)
+    }
+
+    pub(super) fn frame_sandbox(&self, page: PageId) -> u32 {
+        self.frame_of(page).map_or(0, |f| f.1.sandbox)
+    }
+
+    pub(super) fn set_csp(&mut self, page: PageId, csp: Vec<String>) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.tree.csp = csp;
+        }
+    }
+
+    /// Traslada un punto del contenido de `page` al de la pestana.
+    pub(super) fn to_top(&self, page: PageId, x: i32, y: i32) -> (i32, i32) {
+        self.origin_in_top(page).map_or((x, y), |o| (x.saturating_add(o.0), y.saturating_add(o.1)))
+    }
+
+    /// Recarga el documento de un marco (`location.reload()` dentro de el).
+    pub(super) fn reload_frame(&mut self, page: PageId) {
+        let Some(url) = self.pages.get(&page).and_then(|p| p.ctx.as_ref()).map(|c| c.url.clone()) else { return };
+        if matches!(url.scheme(), "http" | "https" | "data") {
+            self.navigate_own_frame(page, url, "GET".into(), None, None, false);
+        }
+    }
+
+}
+
+/// Motivo con el que se termina un renderer que solo aloja marcos y no responde.
+pub(super) fn hung_reason() -> GoneReason {
+    GoneReason::Killed(crate::strings::FRAME_HUNG.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(w: u32, h: u32, px: [u8; 4]) -> Arc<rsm_gfx::Image> {
+        rsm_gfx::Image::new(w, h, px.repeat((w * h) as usize)).unwrap()
+    }
+
+    #[test]
+    fn blit_respects_clip_and_covers() {
+        let mut dst = [10u8, 10, 10, 255].repeat(8 * 4);
+        let src = image(4, 4, [200, 0, 0, 255]);
+        // Marco en (2,0), recortado a las columnas 2..5 y tapado en la fila 1.
+        blit(&mut dst, 8, 4, &src, (2, 0), rsm_gfx::IRect::new(2, 0, 3, 4), &[rsm_gfx::IRect::new(0, 1, 8, 1)]);
+        let px = |d: &[u8], x: usize, y: usize| d[(y * 8 + x) * 4];
+        assert_eq!((px(&dst, 1, 0), px(&dst, 2, 0), px(&dst, 4, 0), px(&dst, 5, 0)), (10, 200, 200, 10));
+        assert_eq!((px(&dst, 2, 1), px(&dst, 4, 1)), (10, 10), "lo que el documento pinta encima no se pisa");
+        assert_eq!(px(&dst, 3, 3), 200);
+        // Fuera de la imagen de destino no se escribe.
+        blit(&mut dst, 8, 4, &src, (6, 2), rsm_gfx::IRect::new(-50, -50, 500, 500), &[]);
+        assert_eq!((px(&dst, 7, 3), px(&dst, 5, 3)), (200, 10));
+    }
+
+    #[test]
+    fn blit_blends_transparent_frames() {
+        let mut dst = [100u8, 100, 100, 255].repeat(4);
+        // Mitad transparente, premultiplicado; y un pixel del todo transparente.
+        let src = rsm_gfx::Image::new(2, 2, [[50, 0, 0, 128], [0, 0, 0, 0], [255, 255, 255, 255], [0, 0, 0, 0]].concat()).unwrap();
+        blit(&mut dst, 2, 2, &src, (0, 0), rsm_gfx::IRect::new(0, 0, 2, 2), &[]);
+        assert_eq!(&dst[0..4], &[100, 50, 50, 255]);
+        assert_eq!(&dst[4..8], &[100, 100, 100, 255], "un marco sin fondo deja ver la pagina");
+        assert_eq!(&dst[8..12], &[255, 255, 255, 255]);
+    }
+}

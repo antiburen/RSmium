@@ -176,12 +176,40 @@ No soportado o pendiente:
 - Los enlaces visitados no se guardan entre sesiones.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
-- iframes en proceso aparte, `blob:` y esquemas externos como `mailto:`.
+- `blob:` y esquemas externos como `mailto:`.
 - Imprimir, guardar página, ver código fuente y herramientas de desarrollo.
 - Volver a una página enviada por POST la pide por GET.
 - `localStorage` y los permisos se borran enteros, sin intervalo de tiempo.
 - Las descargas interrumpidas solo se reanudan en la misma sesión: al salir se borran sus temporales.
 - La interfaz solo está en español (el idioma de las peticiones sale de Windows).
+
+### Marcos (`<iframe>`)
+
+Funcionan `src`, `srcdoc`, `data:`, `name` y `target`, marcos creados y quitados por script, `loading=lazy`, evento `load`,
+navegación dentro del marco, `postMessage` con clonado estructurado, `sandbox`, `referrerpolicy`, `X-Frame-Options`,
+`frame-ancestors` y `frame-src`. Un marco de otro sitio va en otro proceso, distinto también del de las pestañas de ese sitio; los
+del mismo sitio de una página comparten uno. Si el proceso de un marco cae o se cuelga, el marco queda vacío y la pestaña sigue.
+Límites: 256 marcos por documento y por pestaña, 12 niveles y 24 procesos de marcos por pestaña.
+
+Medido en release con 5 cargas alternas: una página sin marcos carga en 26-39 ms (25-36 ms antes; una carga de las cinco tardó
+82 ms) y su renderer ocupa lo mismo (10,4-10,6 MB; antes 10,4-10,7 MB). Un marco de otro sitio sencillo añade de 2 a 7 MB de
+memoria privada.
+
+No soportado o pendiente:
+- Acceso síncrono entre ventanas del mismo origen: `contentDocument` es `null` y `contentWindow`, `parent` y `top` solo ofrecen lo
+  que se permite entre orígenes distintos (`postMessage`, `location`, `parent`, `top`). Un marco en blanco no tiene documento ni
+  globales (`contentWindow.eval`, `contentWindow.Array`). Exige varios realms por runtime en `rsm-js`. `frameElement` es `null`.
+- Transferir puertos o buffers a otra ventana, `frames[i]`, `window.open` con `opener`.
+- Historial: navegar un marco no añade entradas. `<frame>`, `<object>` y `<embed>` con documentos.
+- El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la
+  página pinta encima de un marco se respeta por rectángulos.
+- La rueda no pasa a la página al llegar al final de un marco; el tabulador no cruza de un marco a otro; la búsqueda no entra en
+  los marcos; sin pantalla completa.
+- `allow`, `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan.
+- Cookies de terceros: bloqueadas también en marcos. `rsm-net` admite una excepción por sitio, pero aún no hay dónde activarla en la
+  interfaz. Sin Storage Access API.
+- Descargas iniciadas en un marco. Un marco aislado solo abre pestañas con `allow-popups-to-escape-sandbox`.
+- Sin medir con web-platform-tests.
 
 ## layout
 
@@ -236,7 +264,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Web Animations, fullscreen y popover.
 - `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
 - Contextos de canvas, WebGL, reproducción de medios, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
-- Iframes sin documento propio; XHR síncrono; `document.write` fuera del análisis.
+- Documento y globales de otras ventanas (ver Marcos, en rsmium); XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.
@@ -251,7 +279,8 @@ diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 
 compila 68 módulos; The Guardian, 2,5 s), `load` entre 175 ms y 1,1 s (The Guardian, 4,3 s), 18 a 126 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
 con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. The Guardian monta ya sus
 componentes con módulos. GitHub muestra la lista de archivos y el README, y DuckDuckGo sus resultados (los dos exigen
-`Intl`). Stack Overflow no pasa de la verificación de Cloudflare, que necesita iframes.
+`Intl`). Stack Overflow no pasa de la verificación de Cloudflare, que usa los globales
+de un marco en blanco (`contentWindow.eval`).
 
 El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su
 código, y las consultas de geometría y estilo que hace un script ven sus propios cambios.
@@ -265,7 +294,7 @@ No soportado o pendiente:
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
-- iframes, `<object>`, `<embed>`, `<meta name=viewport>` y hojas alternativas.
+- `<object>`, `<embed>`, `<meta name=viewport>` y hojas alternativas.
 - Desplazamiento: lo anima y lo pinta un hilo compositor del renderer con una lista grabada de varias pantallas (con
   presupuesto en bytes), al ritmo del refresco del monitor y sin esperar a scripts ni a layout. Solo el del documento:
   las cajas con barra propia y las páginas con fondos fijos o `sticky` dentro de transformaciones los mueve la página.

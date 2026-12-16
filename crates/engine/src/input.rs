@@ -632,7 +632,7 @@ impl Doc {
                     && self.dispatch(t, DomEvent::Mouse { kind: "auxclick", x, y, button: 1, clicks: 1 })
                     && let Some((a, url)) = self.link_of(t)
                 {
-                    self.follow(host, a, url, Disposition::BackgroundTab);
+                    self.follow(host, a, url, Disposition::BackgroundTab, None);
                 }
             }
             _ => {}
@@ -706,7 +706,8 @@ impl Doc {
                 }
             }
             if let Some((a, url)) = self.link_of(n).filter(|l| l.0 == n) {
-                let blank = doc.attr(a, "target").or(self.default_target.as_deref()).is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
+                let target = doc.attr(a, "target").or(self.default_target.as_deref()).map(str::to_string);
+                let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
                 let d = if mods.ctrl {
                     Disposition::BackgroundTab
                 } else if mods.shift {
@@ -716,7 +717,7 @@ impl Doc {
                 } else {
                     Disposition::CurrentTab
                 };
-                return self.follow(host, a, url, d);
+                return self.follow(host, a, url, d, target.as_deref());
             }
         }
     }
@@ -734,7 +735,7 @@ impl Doc {
         self.dispatch(n, DomEvent::Simple("change"));
     }
 
-    fn follow(&mut self, host: &mut dyn Host, link: NodeId, url: Url, disposition: Disposition) {
+    fn follow(&mut self, host: &mut dyn Host, link: NodeId, url: Url, disposition: Disposition, target: Option<&str>) {
         if !matches!(url.scheme(), "http" | "https") {
             if url.scheme() != "javascript" {
                 host.warn("enlace con un esquema no soportado", url.scheme());
@@ -751,7 +752,7 @@ impl Doc {
             }
             return;
         }
-        host.navigate(NavigationRequest { url: url.into_string(), method: "GET", body: None, content_type: None, disposition, user_gesture: true, replace: false });
+        self.go(host, target, NavigationRequest { url: url.into_string(), method: "GET", body: None, content_type: None, disposition, user_gesture: true, replace: false });
     }
 
     /// Marca y muestra el destino del fragmento de `url`.
@@ -817,8 +818,12 @@ impl Doc {
         if !Url::parse(&s.url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
             return;
         }
-        let blank = s.target.as_deref().or(self.default_target.as_deref()).is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
-        host.navigate(NavigationRequest {
+        if self.frame.as_ref().is_some_and(|f| f.forms_blocked) {
+            return host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
+        }
+        let target = s.target.clone().or(self.default_target.clone());
+        let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
+        let req = NavigationRequest {
             url: s.url,
             method: s.method,
             body: s.body,
@@ -826,7 +831,8 @@ impl Doc {
             disposition: if blank { Disposition::ForegroundTab } else { Disposition::CurrentTab },
             user_gesture: true,
             replace: false,
-        });
+        };
+        self.go(host, target.as_deref(), req);
     }
 
     fn wheel_event(&mut self, x: f32, y: f32, dx: f32, dy: f32, hit: Option<NodeId>) -> bool {

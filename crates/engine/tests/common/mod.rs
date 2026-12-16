@@ -40,6 +40,12 @@ pub struct Fake {
     pub alerts: Vec<String>,
     pub history: Vec<i32>,
     pub reloads: u32,
+    /// Lo que el documento pide para sus marcos: (clave, peticion), claves retiradas,
+    /// mensajes a otras ventanas y navegaciones de otras ventanas.
+    pub frame_loads: Vec<(u32, FrameRequest)>,
+    pub frame_detached: Vec<u32>,
+    pub messages: Vec<(WindowRef, String, Vec<u8>)>,
+    pub frame_navigations: Vec<(Option<WindowRef>, String, NavigationRequest)>,
     /// Recursos por URL: (tipo, bytes).
     pub resources: HashMap<String, (String, Vec<u8>)>,
     served: usize,
@@ -113,6 +119,18 @@ impl Host for Fake {
     }
     fn reload(&mut self) {
         self.reloads += 1;
+    }
+    fn frame_navigate(&mut self, key: u32, req: FrameRequest) {
+        self.frame_loads.push((key, req));
+    }
+    fn frame_detach(&mut self, key: u32) {
+        self.frame_detached.push(key);
+    }
+    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>) {
+        self.messages.push((target, target_origin.into(), data));
+    }
+    fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest) {
+        self.frame_navigations.push((window, name.into(), req));
     }
 }
 

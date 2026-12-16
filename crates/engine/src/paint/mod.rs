@@ -210,7 +210,7 @@ impl View {
         p.run();
         let Painter { rec, canvas: c, missing, .. } = p;
         canvas = c;
-        let Recorded { list, marks, spaces, moves, rigid } = rec.finish();
+        let Recorded { list, marks, slots, spaces, moves, rigid } = rec.finish();
         self.shared.images.borrow_mut().end_frame();
         missing.iter().for_each(|k| self.request_image(k));
         let client = root.map(|r| self.layout.client_rect(r)).unwrap_or_default();
@@ -219,6 +219,7 @@ impl View {
             width: self.env.width,
             height: self.env.height,
             marks,
+            slots,
             spaces,
             moves,
             scroll: (m.left * s, m.top * s),
@@ -244,6 +245,10 @@ impl View {
     /// Color del lienzo sin fondo propio.
     fn backdrop(&self, doc: &Document) -> Color {
         let root = doc.document_element().and_then(|r| self.styles.style(r));
+        if self.env.subframe {
+            // Un marco sin fondo propio deja ver el documento que lo contiene.
+            return Color::TRANSPARENT;
+        }
         if root.is_some_and(|s| s.inherited.color_scheme.use_dark(self.env.dark)) { Color::rgb(18, 18, 18) } else { Color::WHITE }
     }
 
@@ -625,6 +630,8 @@ impl<'a> Painter<'a> {
             _ if e.is_html("img") => controls::paint_broken(self, i.rect, st, e.attr("alt")),
             _ if e.is_html("progress") || e.is_html("meter") => controls::paint_meter(self, n, i.rect, st),
             _ if e.is_html("video") => self.rec.rect(self.snap(i.rect), Color::BLACK),
+            // El contenido de un marco lo pinta su propio documento: aqui solo va el hueco.
+            _ if crate::frames::is_frame(e) => self.rec.frame_slot(crate::frames::key(n), &self.snap(i.rect)),
             _ => {}
         }
     }

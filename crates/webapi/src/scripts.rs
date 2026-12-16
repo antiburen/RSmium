@@ -198,7 +198,7 @@ pub(crate) fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res
         prepare_module(cx, rt, n, parser, Ok(&url))?;
         return Ok(ScriptOutcome::Continue);
     }
-    let doc_url = crate::page::doc_url(cx);
+    let doc_url = crate::page::policy_url(cx);
     let csp_ok = cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(&url, &doc_url, &nonce, parser));
     if !csp_ok {
         cx.console(ConsoleLevel::Error, &format!("Refused to load the script '{}' because it violates the Content Security Policy.", url.as_str()));

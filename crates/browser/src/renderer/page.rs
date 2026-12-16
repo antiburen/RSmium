@@ -65,6 +65,7 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         timing: None,
         environment: init.environment,
         context: None,
+        frame: None,
         services: Rc::new(RefCell::new(Services::default())),
         cookie_request: None,
         cookies_at: now,
@@ -81,6 +82,8 @@ struct Engine {
     environment: Arc<Environment>,
     /// Lo concedido al documento que esta por llegar.
     context: Option<ScriptContext>,
+    /// Si la pagina es un marco, lo que el navegador decidio del documento que esta por llegar.
+    frame: Option<super::engine::FrameContext>,
     services: Rc<RefCell<Services>>,
     /// Peticion de la copia de cookies en curso.
     cookie_request: Option<p::RequestId>,
@@ -288,17 +291,7 @@ impl e::Host for Bridge<'_> {
             e::Credentials::SameOrigin => p::Credentials::SameOrigin,
             e::Credentials::Include => p::Credentials::Include,
         };
-        req.referrer_policy = match r.referrer_policy {
-            None => p::ReferrerPolicy::Default,
-            Some(e::ReferrerPolicy::NoReferrer) => p::ReferrerPolicy::NoReferrer,
-            Some(e::ReferrerPolicy::NoReferrerWhenDowngrade) => p::ReferrerPolicy::NoReferrerWhenDowngrade,
-            Some(e::ReferrerPolicy::SameOrigin) => p::ReferrerPolicy::SameOrigin,
-            Some(e::ReferrerPolicy::Origin) => p::ReferrerPolicy::Origin,
-            Some(e::ReferrerPolicy::StrictOrigin) => p::ReferrerPolicy::StrictOrigin,
-            Some(e::ReferrerPolicy::OriginWhenCrossOrigin) => p::ReferrerPolicy::OriginWhenCrossOrigin,
-            Some(e::ReferrerPolicy::StrictOriginWhenCrossOrigin) => p::ReferrerPolicy::StrictOriginWhenCrossOrigin,
-            Some(e::ReferrerPolicy::UnsafeUrl) => p::ReferrerPolicy::UnsafeUrl,
-        };
+        req.referrer_policy = referrer(r.referrer_policy);
         self.0.fetch(req)
     }
     fn cancel_fetch(&mut self, id: e::RequestId) {
@@ -426,6 +419,52 @@ impl e::Host for Bridge<'_> {
     fn reload(&mut self) {
         self.0.reload();
     }
+    fn frame_navigate(&mut self, key: u32, r: e::FrameRequest) {
+        let sandbox = p::sandbox::parse(r.sandbox.as_deref());
+        let policy = referrer(r.referrer_policy);
+        self.0.frame_navigate(key, super::engine::FrameNavigation { url: r.url, srcdoc: r.srcdoc, name: r.name, sandbox, referrer_policy: policy, replace: r.replace });
+    }
+    fn frame_detach(&mut self, key: u32) {
+        self.0.frame_detach(key);
+    }
+    fn post_message(&mut self, target: e::WindowRef, target_origin: &str, data: Vec<u8>) {
+        self.0.post_message(window_ref(target), target_origin, data);
+    }
+    fn navigate_frame(&mut self, window: Option<e::WindowRef>, name: &str, r: e::NavigationRequest) {
+        let req = NavigationRequest {
+            url: r.url,
+            method: r.method.to_string(),
+            body: r.body,
+            content_type: r.content_type,
+            disposition: p::Disposition::CurrentTab,
+            user_gesture: r.user_gesture,
+            replace: r.replace,
+        };
+        self.0.navigate_frame(window.map(window_ref), name, req);
+    }
+}
+
+fn window_ref(w: e::WindowRef) -> p::WindowRef {
+    match w {
+        e::WindowRef::Top => p::WindowRef::Top {},
+        e::WindowRef::Parent => p::WindowRef::Parent {},
+        e::WindowRef::Child(frame) => p::WindowRef::Child { frame },
+        e::WindowRef::Frame(id) => p::WindowRef::Frame { id },
+    }
+}
+
+fn referrer(r: Option<e::ReferrerPolicy>) -> p::ReferrerPolicy {
+    match r {
+        None => p::ReferrerPolicy::Default,
+        Some(e::ReferrerPolicy::NoReferrer) => p::ReferrerPolicy::NoReferrer,
+        Some(e::ReferrerPolicy::NoReferrerWhenDowngrade) => p::ReferrerPolicy::NoReferrerWhenDowngrade,
+        Some(e::ReferrerPolicy::SameOrigin) => p::ReferrerPolicy::SameOrigin,
+        Some(e::ReferrerPolicy::Origin) => p::ReferrerPolicy::Origin,
+        Some(e::ReferrerPolicy::StrictOrigin) => p::ReferrerPolicy::StrictOrigin,
+        Some(e::ReferrerPolicy::OriginWhenCrossOrigin) => p::ReferrerPolicy::OriginWhenCrossOrigin,
+        Some(e::ReferrerPolicy::StrictOriginWhenCrossOrigin) => p::ReferrerPolicy::StrictOriginWhenCrossOrigin,
+        Some(e::ReferrerPolicy::UnsafeUrl) => p::ReferrerPolicy::UnsafeUrl,
+    }
 }
 
 fn head(h: &p::ResponseHead) -> e::ResponseHead {
@@ -552,6 +591,23 @@ impl PageEngine for Engine {
     fn script_context(&mut self, _host: &mut dyn EngineHost, ctx: ScriptContext) {
         self.context = Some(ctx);
     }
+    fn frame_context(&mut self, _host: &mut dyn EngineHost, ctx: super::engine::FrameContext) {
+        self.frame = Some(ctx);
+    }
+    fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {
+        self.page.frame_loaded(&mut Bridge(host), frame);
+        self.after(host);
+    }
+    fn frame_message(&mut self, host: &mut dyn EngineHost, source: p::WindowRef, origin: &str, data: &[u8]) {
+        let source = match source {
+            p::WindowRef::Top {} => e::WindowRef::Top,
+            p::WindowRef::Parent {} => e::WindowRef::Parent,
+            p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
+            p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
+        };
+        self.page.frame_message(&mut Bridge(host), source, origin, data);
+        self.after(host);
+    }
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {
         if env.reduced_motion != self.environment.reduced_motion {
             self.page.set_reduced_motion(&mut Bridge(host), env.reduced_motion);
@@ -563,7 +619,14 @@ impl PageEngine for Engine {
         // Lo que quedara del documento anterior ya no se envia en nombre del nuevo.
         self.cookie_request = None;
         let ctx = self.context.take().filter(|c| c.doc == doc);
-        let origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
+        let mut origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
+        let mut cookies_blocked = false;
+        if let Some(f) = self.frame.take().filter(|f| f.doc == doc) {
+            cookies_blocked = f.cookies_blocked;
+            // El origen de un marco lo fija el navegador: puede ser opaco o el de quien lo contiene.
+            origin = Some(rsm_url::Url::parse(&f.origin).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
+            self.page.set_frame(e::FrameOptions { depth: f.depth, origin: f.origin, base: f.base, name: f.name, forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS) });
+        }
         let script = {
             let mut s = self.services.borrow_mut();
             s.out.clear();
@@ -575,8 +638,9 @@ impl PageEngine for Engine {
                     self.page.set_visited_links(c.visited);
                     s.origin = origin.as_ref().map(|o| o.serialize()).unwrap_or_default();
                     s.storage_allowed = c.enabled && origin.as_ref().is_some_and(|o| !o.is_opaque());
-                    s.cookies_allowed = c.cookies_allowed;
-                    s.cookies = c.cookies;
+                    // Bloqueadas por ser de terceros: el script las ve vacias y no escribe.
+                    s.cookies_allowed = c.cookies_allowed && !cookies_blocked;
+                    s.cookies = if cookies_blocked { String::new() } else { c.cookies };
                     s.history_length = c.history_length;
                     s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
                     s.local = c.local.into_iter().collect();

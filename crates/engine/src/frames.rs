@@ -1,0 +1,164 @@
+//! Marcos (`<iframe>`): lo que un documento sabe de los suyos.
+//!
+//! El contenido de un marco es otra [`crate::Page`], que el anfitrion crea donde le parezca
+//! (otro proceso si es de otro sitio). Este documento solo pide que se cargue algo en el marco
+//! de un elemento ([`Host::frame_navigate`]), avisa cuando el elemento se va
+//! ([`Host::frame_detach`]) y deja en la lista grabada el hueco donde va su contenido (ver
+//! [`crate::compose::Composer::frames`]). El marco de un elemento se identifica por una clave
+//! que sale de su nodo ([`key`]): la misma que usa `contentWindow` en `rsm-webapi`.
+//!
+//! El evento `load` del elemento llega cuando el anfitrion avisa con
+//! [`crate::Page::frame_loaded`], haya ido bien o mal la carga (un documento no puede saber
+//! si el de otro origen fallo), y el `load` de la ventana espera a sus marcos.
+//!
+//! No soportado: `<frame>`/`<frameset>`, `<object>` y `<embed>` con documentos, y
+//! `allowfullscreen` (no hay pantalla completa).
+
+use crate::host::*;
+use crate::limits::*;
+use crate::page::Doc;
+use crate::util::trim;
+use rsm_dom::{Element, NodeId};
+use std::collections::HashMap;
+
+/// El elemento aloja otro documento.
+pub(crate) fn is_frame(e: &Element) -> bool {
+    e.is_html("iframe")
+}
+
+/// Clave del marco de un elemento ante el anfitrion.
+pub(crate) fn key(n: NodeId) -> u32 {
+    rsm_webapi::frame_key(n)
+}
+
+struct Live {
+    /// Lo ultimo que se pidio: URL y `srcdoc`.
+    wanted: (String, Option<String>),
+    loading: bool,
+}
+
+/// Marcos del documento que tienen (o esperan) contenido.
+#[derive(Default)]
+pub(crate) struct Frames {
+    live: HashMap<NodeId, Live>,
+    /// Con `loading=lazy` y aun lejos de lo visible.
+    lazy: Vec<NodeId>,
+}
+
+impl Frames {
+    /// Algun marco sigue cargando: el `load` de la ventana lo espera.
+    pub fn loading(&self) -> bool {
+        self.live.values().any(|f| f.loading)
+    }
+    pub fn has_lazy(&self) -> bool {
+        !self.lazy.is_empty()
+    }
+}
+
+impl Doc {
+    /// Un `<iframe>` entro en el documento o cambio lo que debe mostrar.
+    pub(crate) fn frame_changed(&mut self, host: &mut dyn Host, n: NodeId, scripted: bool) {
+        let doc = self.dom.doc();
+        let Some(e) = doc.element(n).filter(|e| is_frame(e)) else { return };
+        if !doc.is_connected(n) {
+            return;
+        }
+        let srcdoc = e.attr("srcdoc").filter(|s| s.len() <= MAX_SRCDOC).map(str::to_string);
+        let src = e.attr("src").map(trim).filter(|s| !s.is_empty());
+        let url = match (&srcdoc, src) {
+            (Some(_), _) => "about:srcdoc".to_string(),
+            (None, Some(s)) => match self.base.join(s) {
+                Ok(u) if matches!(u.scheme(), "http" | "https" | "data") && u.as_str().len() <= MAX_URL => u.into_string(),
+                _ => "about:blank".into(),
+            },
+            (None, None) => "about:blank".into(),
+        };
+        let wanted = (url, srcdoc);
+        match self.frames.live.get(&n) {
+            // Un cambio de otro atributo no vuelve a cargar el marco.
+            Some(l) if l.wanted == wanted => return,
+            None if self.frames.live.len() >= MAX_FRAMES => return host.warn("demasiados marcos en el documento", ""),
+            _ => {}
+        }
+        let lazy = e.attr("loading").is_some_and(|l| trim(l).eq_ignore_ascii_case("lazy")) && self.dom.scripted();
+        if lazy && !self.frames.live.contains_key(&n) && !self.view.near_viewport(n) {
+            if !self.frames.lazy.contains(&n) {
+                self.frames.lazy.push(n);
+            }
+            return;
+        }
+        self.frames.lazy.retain(|x| *x != n);
+        let e = self.dom.doc().element(n).expect("es un elemento");
+        let req = FrameRequest {
+            url: wanted.0.clone(),
+            srcdoc: wanted.1.clone(),
+            name: e.attr("name").unwrap_or("").chars().take(256).collect(),
+            sandbox: e.attr("sandbox").map(|s| s.chars().take(1024).collect()),
+            referrer_policy: e.attr("referrerpolicy").and_then(ReferrerPolicy::parse).or(self.policy),
+            replace: !scripted || !self.frames.live.contains_key(&n),
+        };
+        self.frames.live.insert(n, Live { wanted, loading: true });
+        host.frame_navigate(key(n), req);
+    }
+
+    /// Los marcos cuyo elemento ya no esta en el documento dejan de existir.
+    pub(crate) fn sweep_frames(&mut self, host: &mut dyn Host) {
+        if self.frames.live.is_empty() && self.frames.lazy.is_empty() {
+            return;
+        }
+        let doc = self.dom.doc();
+        let gone: Vec<NodeId> = self.frames.live.keys().copied().filter(|n| !doc.is_connected(*n)).collect();
+        self.frames.lazy.retain(|n| doc.is_connected(*n));
+        for n in gone {
+            self.frames.live.remove(&n);
+            host.frame_detach(key(n));
+        }
+    }
+
+    /// Los marcos con `loading=lazy` que ya estan cerca de lo visible empiezan a cargar.
+    pub(crate) fn start_lazy_frames(&mut self, host: &mut dyn Host) {
+        let doc = self.dom.doc();
+        let near: Vec<NodeId> = self.frames.lazy.iter().copied().filter(|n| doc.is_connected(*n) && self.view.near_viewport(*n)).collect();
+        for n in near {
+            self.frames.lazy.retain(|x| *x != n);
+            // Ya no espera: se pide como si acabara de entrar.
+            let lazy = self.dom.scripted();
+            if lazy {
+                self.load_frame_now(host, n);
+            }
+        }
+    }
+
+    fn load_frame_now(&mut self, host: &mut dyn Host, n: NodeId) {
+        // Marcado como vivo para que `frame_changed` no lo vuelva a aplazar.
+        self.frames.live.insert(n, Live { wanted: (String::new(), None), loading: false });
+        self.frame_changed(host, n, false);
+    }
+
+    /// El anfitrion termino de cargar el marco `key` (bien o mal).
+    pub(crate) fn frame_loaded(&mut self, key_: u32) {
+        let Some((n, l)) = self.frames.live.iter_mut().find(|(n, _)| key(**n) == key_) else { return };
+        l.loading = false;
+        let n = *n;
+        if self.dom.scripted() && self.dom.doc().is_connected(n) {
+            self.loads.push((n, true));
+        }
+    }
+
+    /// Navega segun `target`: este documento, una pestana nueva u otro marco. `blank` es la
+    /// disposicion de una pestana nueva.
+    pub(crate) fn go(&mut self, host: &mut dyn Host, target: Option<&str>, mut req: NavigationRequest) {
+        let t = target.map(trim).unwrap_or("");
+        let named = !t.is_empty() && !t.eq_ignore_ascii_case("_self") && !t.eq_ignore_ascii_case("_blank");
+        if named && req.disposition == Disposition::CurrentTab {
+            // `_parent`, `_top` o el nombre de un marco: lo resuelve quien conoce el arbol. Si
+            // nadie se llama asi, es una pestana nueva.
+            if !t.eq_ignore_ascii_case("_parent") && !t.eq_ignore_ascii_case("_top") {
+                req.disposition = Disposition::ForegroundTab;
+            }
+            let name: String = t.chars().take(256).collect();
+            return host.navigate_frame(None, &name, req);
+        }
+        host.navigate(req);
+    }
+}

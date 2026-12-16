@@ -142,6 +142,37 @@ pub trait EngineHost {
     fn history_go(&mut self, delta: i32);
     /// `location.reload()` de la pagina.
     fn reload(&mut self);
+    /// Carga algo en el marco `frame` del documento.
+    fn frame_navigate(&mut self, frame: u32, req: FrameNavigation);
+    fn frame_detach(&mut self, frame: u32);
+    /// `postMessage` a otra ventana del arbol de marcos.
+    fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>);
+    /// Navegacion de otra ventana, por referencia o por nombre.
+    fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest);
+}
+
+/// Lo que un documento pide cargar en uno de sus marcos.
+#[derive(Debug, Clone)]
+pub struct FrameNavigation {
+    pub url: String,
+    pub srcdoc: Option<String>,
+    pub name: String,
+    /// Bits de [`rsm_protocol::sandbox`].
+    pub sandbox: u32,
+    pub referrer_policy: ReferrerPolicy,
+    pub replace: bool,
+}
+
+/// Lo que el navegador decidio de una pagina que es un marco.
+#[derive(Debug, Clone)]
+pub struct FrameContext {
+    pub doc: DocumentId,
+    pub depth: u8,
+    pub origin: String,
+    pub base: String,
+    pub sandbox: u32,
+    pub name: String,
+    pub cookies_blocked: bool,
 }
 
 /// Motor de una pagina. Los metodos por defecto no hacen nada.
@@ -170,6 +201,12 @@ pub trait PageEngine {
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str) {}
+    /// Llega antes del `load_document` del documento `ctx.doc` cuando la pagina es un marco.
+    fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext) {}
+    /// El marco `frame` del documento termino de cargar.
+    fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {}
+    /// `postMessage` de otra ventana; el origen lo puso el navegador.
+    fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8]) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.
     fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext) {}
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {}

@@ -181,6 +181,36 @@ pub struct NavigationRequest {
     pub replace: bool,
 }
 
+pub use rsm_webapi::WindowRef;
+
+/// Lo que un documento pide cargar en uno de sus marcos.
+#[derive(Debug, Clone)]
+pub struct FrameRequest {
+    /// `http`, `https`, `data`, `about:blank` o `about:srcdoc`.
+    pub url: String,
+    pub srcdoc: Option<String>,
+    pub name: String,
+    /// Valor del atributo `sandbox`, si lo lleva.
+    pub sandbox: Option<String>,
+    pub referrer_policy: Option<ReferrerPolicy>,
+    /// No anade una entrada al historial (la primera carga del marco).
+    pub replace: bool,
+}
+
+/// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
+#[derive(Debug, Clone, Default)]
+pub struct FrameOptions {
+    /// Profundidad en el arbol de marcos; 1 si la contiene la pagina de nivel superior.
+    pub depth: u8,
+    /// Origen serializado del documento (`null` si es opaco). Lo fija el anfitrion.
+    pub origin: String,
+    /// URL base de un documento `about:`; vacia en los demas.
+    pub base: String,
+    pub name: String,
+    /// El atributo `sandbox` del marco impide enviar formularios.
+    pub forms_blocked: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Cursor {
     #[default]
@@ -360,6 +390,27 @@ pub trait Host {
     }
     /// `location.reload()`.
     fn reload(&mut self) {}
+    /// Carga algo en el marco `key` del documento, creandolo si no existia. El anfitrion
+    /// avisa con [`crate::Page::frame_loaded`] al terminar.
+    fn frame_navigate(&mut self, key: u32, req: FrameRequest) {
+        let _ = (key, req);
+    }
+    /// El elemento del marco `key` salio del documento.
+    fn frame_detach(&mut self, key: u32) {
+        let _ = key;
+    }
+    /// `postMessage` a otra ventana. El origen del remitente lo pone el anfitrion.
+    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>) {
+        let _ = (target, target_origin, data);
+    }
+    /// Navegacion de otra ventana: `window`, o la que se llame `name` (`_parent`, `_top` o un
+    /// marco). Sin arbol de marcos, es una navegacion corriente.
+    fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest) {
+        let _ = name;
+        if window.is_none() {
+            self.navigate(req);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

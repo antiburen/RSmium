@@ -7,7 +7,9 @@
 //! malformado o imposible expulsa al renderer.
 
 pub mod broker;
+pub mod embed;
 pub mod fonts;
+mod frames;
 pub mod scripts;
 mod vsync;
 
@@ -108,6 +110,10 @@ pub struct NetContext {
 pub struct SiteKey {
     pub site: String,
     pub incognito: bool,
+    /// Sitio de nivel superior, si el documento es un marco de otro sitio. Un sitio incrustado
+    /// no comparte proceso con sus propias pestanas ni con el mismo incrustado en otra parte:
+    /// su almacenamiento esta particionado y su memoria tambien debe estarlo.
+    pub within: Option<String>,
 }
 
 impl SiteKey {
@@ -120,7 +126,15 @@ impl SiteKey {
         } else {
             site.serialize()
         };
-        SiteKey { site: s, incognito }
+        SiteKey { site: s, incognito, within: None }
+    }
+
+    /// Clave del documento de un marco dentro de una pestana de `top`.
+    pub fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey {
+        let k = SiteKey::for_url(url, incognito);
+        let top = top.serialize();
+        let within = (k.site != top).then_some(top);
+        SiteKey { within, ..k }
     }
 }
 
@@ -191,6 +205,8 @@ pub struct ProcessInfo {
 enum HostMsg {
     Renderer { host: u32, msg: Result<Vec<u8>, String> },
     FetchDone { host: u32, page: PageId, request: RequestId },
+    /// Novedad de la descarga del documento de un marco.
+    Frame { frame: rsm_protocol::FrameId, nav: u64, ev: frames::FrameEv },
 }
 
 #[derive(Default)]
@@ -240,6 +256,8 @@ struct PageState {
     pending_edit: Option<(u32, Instant)>,
     dialog_open: bool,
     console: VecDeque<String>,
+    /// Lugar de la pagina en el arbol de marcos de su pestana.
+    tree: frames::Node,
 }
 
 /// Opciones de una pagina nueva.
@@ -274,6 +292,11 @@ pub struct Processes {
     /// Expulsiones registradas (diagnostico y pruebas).
     pub violations: Vec<String>,
     vsync: vsync::Vsync,
+    /// Marcos de todas las pestanas (ver [`frames`]).
+    frames: HashMap<rsm_protocol::FrameId, frames::Frame>,
+    next_frame: rsm_protocol::FrameId,
+    /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
+    deferred: Vec<PageEvent>,
 }
 
 /// Mensajes maximos procesados por llamada a `poll`.
@@ -320,6 +343,9 @@ impl Processes {
             scripts: scripts::ScriptPolicy::default(),
             violations: Vec::new(),
             vsync: vsync::Vsync::new(),
+            frames: HashMap::new(),
+            next_frame: 1,
+            deferred: Vec::new(),
         }
     }
 
@@ -425,6 +451,7 @@ impl Processes {
                 pending_edit: None,
                 dialog_open: false,
                 console: VecDeque::new(),
+                tree: frames::Node::default(),
             },
         );
         if let Some(h) = self.hosts.get_mut(&host) {
@@ -442,6 +469,7 @@ impl Processes {
 
     /// Cierra una pagina; si el renderer se queda sin paginas, termina.
     pub fn close_page(&mut self, page: PageId) {
+        self.page_closing(page);
         let Some(p) = self.pages.remove(&page) else { return };
         for c in p.fetches.values() {
             c.cancel();
@@ -489,12 +517,20 @@ impl Processes {
         h.chan.close();
         let _ = h.process.kill();
         for page in h.pages {
+            if !self.pages.contains_key(&page) {
+                // Era un marco de otra pagina de este renderer, que ya se llevo por delante.
+                continue;
+            }
+            // Si era un marco, la pestana que lo contiene sigue con el marco vacio.
+            let frame = self.page_lost(page, out);
             if let Some(p) = self.pages.remove(&page) {
                 for c in p.fetches.values() {
                     c.cancel();
                 }
             }
-            out.push(PageEvent::Gone { page, reason: reason.clone() });
+            if !frame {
+                out.push(PageEvent::Gone { page, reason: reason.clone() });
+            }
         }
     }
 
@@ -540,7 +576,8 @@ impl Processes {
 
     /// Contenido actual de una pagina visible (BGRA premultiplicado).
     pub fn content(&self, page: PageId) -> Option<&Arc<rsm_gfx::Image>> {
-        self.pages.get(&page).and_then(|p| p.content.as_ref())
+        // Con marcos, lo que se muestra es la pagina con ellos encima.
+        self.pages.get(&page).and_then(|p| p.tree.composed.as_ref().or(p.content.as_ref()))
     }
 
     pub fn has_page(&self, page: PageId) -> bool {
@@ -575,6 +612,9 @@ impl Processes {
     pub fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId> {
         let doc = self.next_doc;
         self.next_doc += 1;
+        // Los marcos del documento anterior se van con el.
+        self.drop_frames(page);
+        self.set_csp(page, head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect());
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
             c.cancel();
@@ -604,6 +644,12 @@ impl Processes {
     }
 
     pub fn input(&mut self, page: PageId, event: InputEvent) {
+        let mut deferred = std::mem::take(&mut self.deferred);
+        let routed = self.route_input(page, &event, &mut deferred);
+        self.deferred = deferred;
+        if routed {
+            return;
+        }
         if let Some(p) = self.pages.get_mut(&page)
             && matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
         {
@@ -628,6 +674,7 @@ impl Processes {
         if visible && size_changed {
             self.make_surface(page);
         }
+        self.tab_changed(page);
     }
 
     pub fn set_visible(&mut self, page: PageId, visible: bool) {
@@ -646,6 +693,7 @@ impl Processes {
             self.make_surface(page);
         }
         self.update_priority(host);
+        self.tab_changed(page);
     }
 
     pub fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool) {
@@ -663,6 +711,7 @@ impl Processes {
             p.zoom = factor;
         }
         self.send_page(page, ToRenderer::Zoom { page, factor });
+        self.tab_changed(page);
     }
 
     pub fn stop(&mut self, page: PageId) {
@@ -671,6 +720,8 @@ impl Processes {
 
     /// Ejecuta una orden de edicion; `text` es el portapapeles al pegar.
     pub fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>) {
+        // Las ordenes de edicion van al marco que tiene el teclado.
+        let page = self.focus_page(page);
         let id = self.next_edit;
         self.next_edit += 1;
         if let Some(p) = self.pages.get_mut(&page) {
@@ -682,6 +733,8 @@ impl Processes {
     }
 
     pub fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>) {
+        // El dialogo pudo abrirlo un marco de la pestana.
+        let page = self.set_dialog_owner(page, None).filter(|p| self.pages.contains_key(p)).unwrap_or(page);
         if let Some(p) = self.pages.get_mut(&page) {
             p.dialog_open = false;
         }
@@ -702,7 +755,10 @@ impl Processes {
                 let m = h.process.memory_usage().ok();
                 ProcessInfo {
                     pid: h.process.pid(),
-                    site: h.key.site.clone(),
+                    site: match &h.key.within {
+                        Some(top) => format!("{} en {top}", h.key.site),
+                        None => h.key.site.clone(),
+                    },
                     pages: h.pages.len(),
                     private_bytes: m.as_ref().map_or(0, |m| m.private_bytes),
                     working_set: m.as_ref().map_or(0, |m| m.working_set),
@@ -733,6 +789,7 @@ impl Processes {
 
     /// Procesa mensajes pendientes y la vigilancia periodica.
     pub fn poll(&mut self, out: &mut Vec<PageEvent>) {
+        out.append(&mut self.deferred);
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
         for m in msgs {
             match m {
@@ -753,6 +810,7 @@ impl Processes {
                         h.fetches = h.fetches.saturating_sub(1);
                     }
                 }
+                HostMsg::Frame { frame, nav, ev } => self.on_frame_event(frame, nav, ev, out),
             }
         }
         if !self.inbox.is_empty() {
@@ -798,6 +856,11 @@ impl Processes {
             }
         }
         for (id, hung) in hung_change {
+            if hung && self.only_hosts_frames(id) {
+                // Nadie puede decidir por un marco colgado: se termina y queda vacio.
+                self.kill_host(id, frames::hung_reason(), out);
+                continue;
+            }
             self.emit_hung(id, hung, out);
         }
         if now.duration_since(self.last_memory_check) >= Duration::from_secs(2) {
@@ -816,7 +879,7 @@ impl Processes {
 
     fn emit_hung(&mut self, host: u32, hung: bool, out: &mut Vec<PageEvent>) {
         if let Some(h) = self.hosts.get(&host) {
-            for &page in &h.pages {
+            for &page in h.pages.iter().filter(|p| !self.is_frame_page(**p)) {
                 out.push(PageEvent::Unresponsive { page, hung });
             }
         }
@@ -892,7 +955,12 @@ impl Processes {
             | B::Fetch { page, doc, .. }
             | B::HistoryGo { page, doc, .. }
             | B::Reload { page, doc, .. }
+            | B::FrameNavigate { page, doc, .. }
+            | B::FrameDetach { page, doc, .. }
+            | B::PostMessage { page, doc, .. }
+            | B::NavigateFrame { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. } => (*page, Some(*doc)),
+            B::FramePlacements { page, .. } => (*page, None),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => return,
         };
         let Some(p) = self.pages.get(&page) else {
@@ -913,6 +981,35 @@ impl Processes {
                 // Mensaje tardio de un documento anterior.
                 return;
             }
+        }
+        // Si la pagina es un marco, la interfaz solo oye hablar de su pestana (`top`), y lo
+        // que es de la pestana entera (titulo, icono, busqueda) no sale de el.
+        let framed = p.tree.link.is_some();
+        let top = self.top_of(page);
+        let cross = framed && self.cross_site(page);
+        let same_site = if cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite };
+        let frame_flags = if framed { self.frame_sandbox(page) } else { 0 };
+        if framed {
+            match &m {
+                B::TitleChanged { .. } | B::FaviconChanged { .. } | B::FindResult { .. } => return,
+                B::LoadStateChanged { state, .. } => return self.frame_load_state(page, *state),
+                B::PermissionRequest { request, .. } => {
+                    let _ = self.send(host_id, ToRenderer::PermissionReply { page, request: *request, granted: false });
+                    return;
+                }
+                B::Reload { .. } => return self.reload_frame(page),
+                _ => {}
+            }
+        }
+        match m {
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, .. } => return self.on_frame_navigate(page, frame, &url, srcdoc, name, sandbox, referrer_policy),
+            B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
+            B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
+            B::PostMessage { target, target_origin, data, .. } => return self.on_post_message(page, &target, &target_origin, data),
+            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, .. } => {
+                return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, user_gesture, replace, out);
+            }
+            _ => {}
         }
         let p = self.pages.get_mut(&page).expect("pagina existe");
         match m {
@@ -935,7 +1032,7 @@ impl Processes {
                     }
                 }
                 let _ = self.send(host_id, ToRenderer::SurfaceAck { page, surface, buffer });
-                out.push(PageEvent::Frame { page, damage: rects });
+                self.frame_painted(page, rects, out);
             }
             B::FrameRequest { .. } => {
                 if let Some(h) = self.hosts.get(&host_id) {
@@ -956,10 +1053,18 @@ impl Processes {
                     out.push(PageEvent::Favicon { page, image });
                 }
             }
-            B::CursorChanged { cursor, .. } => out.push(PageEvent::Cursor { page, cursor }),
+            B::CursorChanged { cursor, .. } => {
+                // Solo manda el cursor de la pagina que esta bajo el raton.
+                self.note_cursor(page, cursor);
+                if self.pointer_page(top) == page {
+                    out.push(PageEvent::Cursor { page: top, cursor });
+                }
+            }
             B::HoverLink { url, .. } => {
                 let url = url.and_then(|u| Url::parse(&u).ok());
-                out.push(PageEvent::HoverLink { page, url });
+                if self.pointer_page(top) == page {
+                    out.push(PageEvent::HoverLink { page: top, url });
+                }
             }
             B::Navigate { url, method, body, content_type, disposition, user_gesture, replace, .. } => {
                 let Some(ctx) = &p.ctx else { return };
@@ -974,8 +1079,17 @@ impl Processes {
                     return;
                 }
                 let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                if framed {
+                    if disposition == Disposition::CurrentTab {
+                        // Un marco que navega se navega a si mismo: la pestana no se entera.
+                        return self.navigate_own_frame(page, url, method, body.map(|b| b.0), content_type, gesture);
+                    }
+                    if !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS) || !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS_ESCAPE) {
+                        return;
+                    }
+                }
                 if disposition != Disposition::CurrentTab && !gesture {
-                    out.push(PageEvent::PopupBlocked { page, url });
+                    out.push(PageEvent::PopupBlocked { page: top, url });
                     return;
                 }
                 if gesture && !p.net.incognito {
@@ -994,23 +1108,31 @@ impl Processes {
                     user_gesture: gesture,
                     replace,
                 };
-                out.push(PageEvent::Navigate { page, nav: Box::new(nav) });
+                out.push(PageEvent::Navigate { page: top, nav: Box::new(nav) });
             }
             B::Dialog { dialog, kind, message, default_text, .. } => {
                 let Some(ctx) = &p.ctx else { return };
-                if p.dialog_open {
-                    let _ = self.send(host_id, ToRenderer::DialogReply { page, dialog, accepted: false, text: None });
+                let origin = ctx.origin.serialize();
+                let refuse = ToRenderer::DialogReply { page, dialog, accepted: false, text: None };
+                // Uno a la vez por pestana, y ninguno desde un marco aislado sin `allow-modals`.
+                let busy = self.pages.iter().any(|(id, x)| x.dialog_open && self.top_of(*id) == top);
+                let modal = rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::MODALS);
+                if busy || !modal || self.pages.get(&page).is_none_or(|p| p.dialog_open) {
+                    let _ = self.send(host_id, refuse);
                     return;
                 }
-                p.dialog_open = true;
-                let origin = ctx.origin.serialize();
-                out.push(PageEvent::Dialog { page, dialog, kind, message, default_text, origin });
+                if let Some(p) = self.pages.get_mut(&page) {
+                    p.dialog_open = true;
+                }
+                self.set_dialog_owner(top, framed.then_some(page));
+                out.push(PageEvent::Dialog { page: top, dialog, kind, message, default_text, origin });
             }
             B::ContextMenu { mut info, .. } => {
                 let ok = |u: &Option<String>| u.as_ref().and_then(|s| Url::parse(s).ok()).filter(|u| matches!(u.scheme(), "http" | "https" | "data")).map(|u| u.as_str().to_string());
                 info.link_url = ok(&info.link_url);
                 info.src_url = ok(&info.src_url);
-                out.push(PageEvent::ContextMenu { page, info });
+                (info.x, info.y) = self.to_top(page, info.x, info.y);
+                out.push(PageEvent::ContextMenu { page: top, info });
             }
             B::LoadStateChanged { state, progress, .. } => out.push(PageEvent::LoadState { page, state, progress }),
             B::FindResult { find_id, matches, active, final_update, .. } => out.push(PageEvent::FindResult { page, find_id, matches, active, final_update }),
@@ -1019,15 +1141,16 @@ impl Processes {
                     .ctx
                     .as_ref()
                     .and_then(|c| {
-                        let ctx = CookieContext { url: &c.url, top_level_site: &c.top_site, same_site: SameSiteContext::SameSite, http_api: false };
+                        let url = c.network_url()?;
+                        let ctx = CookieContext { url: &url, top_level_site: &c.top_site, same_site, http_api: false };
                         p.net.client.cookies().cookie_header(&ctx)
                     })
                     .unwrap_or_default();
                 let _ = self.send(host_id, ToRenderer::CookieReply { page, request, cookies });
             }
             B::SetCookie { line, .. } => {
-                if let Some(c) = &p.ctx {
-                    p.net.client.cookies().set_from_script(&c.url, &c.top_site, &line);
+                if let Some((c, url)) = p.ctx.as_ref().and_then(|c| Some((c, c.network_url()?))) {
+                    p.net.client.cookies().set_from_script(&url, &c.top_site, &line);
                 }
             }
             B::Storage { request, op, .. } => {
@@ -1041,6 +1164,13 @@ impl Processes {
                 let text = format!("[{level:?}] {source}:{line} {message}");
                 if self.cfg.log_console {
                     eprintln!("consola {page}: {text}");
+                }
+                if framed {
+                    let line = format!("[marco] {text}");
+                    if let Some(t) = self.pages.get_mut(&top) {
+                        push_console(t, line);
+                    }
+                    return;
                 }
                 push_console(p, text);
             }
@@ -1087,26 +1217,35 @@ impl Processes {
             }
             B::ClipboardWrite { command_id, text, .. } => {
                 if p.pending_edit.take().is_some_and(|(id, t)| id == command_id && t.elapsed() < USER_ACTIVATION) {
-                    out.push(PageEvent::Clipboard { page, text });
+                    out.push(PageEvent::Clipboard { page: top, text });
                 }
             }
             B::SameDocumentNavigation { url, replace, .. } => {
                 let Some(ctx) = p.ctx.as_mut() else { return };
                 let Ok(url) = Url::parse(&url) else { return };
-                if !url.origin().same_origin(&ctx.origin) {
+                if !ctx.may_become(&url) {
                     return self.violation(host_id, "navegacion en el documento a otro origen".into(), out);
                 }
                 ctx.url = url.clone();
-                out.push(PageEvent::SameDocument { page, url, replace });
+                if !framed {
+                    out.push(PageEvent::SameDocument { page, url, replace });
+                }
             }
-            B::TextInputState { editable, caret, .. } => out.push(PageEvent::TextInput { page, editable, caret }),
+            B::TextInputState { editable, mut caret, .. } => {
+                // Solo cuenta el campo de la pagina que tiene el teclado.
+                if self.focus_page(top) == page {
+                    (caret.x, caret.y) = self.to_top(page, caret.x, caret.y);
+                    out.push(PageEvent::TextInput { page: top, editable, caret });
+                }
+            }
             B::HistoryGo { delta, .. } => {
                 if delta != 0 {
-                    out.push(PageEvent::HistoryGo { page, delta });
+                    out.push(PageEvent::HistoryGo { page: top, delta });
                 }
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
+            B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
         }
     }
 }

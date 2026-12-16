@@ -63,6 +63,9 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             history_length: 3,
             time_origin_ms: 1_700_000_000_000,
         },
+        ToRenderer::FrameContext { page: 4, doc: 9, depth: 1, origin: "https://b.example".into(), base: String::new(), sandbox: sandbox::ON | sandbox::SCRIPTS, name: "mapa".into(), cookies_blocked: true },
+        ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
+        ToRenderer::FrameMessage { page: 1, doc: 2, source: WindowRef::Child { frame: 3 }, origin: "null".into(), data: Bytes(vec![1, 2]) },
     ]
 }
 
@@ -132,6 +135,20 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::HistoryGo { page: 1, doc: 2, delta: -1 },
         ToBrowser::Reload { page: 1, doc: 2 },
         ToBrowser::FrameRequest { page: 1 },
+        ToBrowser::FrameNavigate {
+            page: 1, doc: 2, frame: 3, url: "about:srcdoc".into(), srcdoc: Some("<p>hola".into()), name: "n".into(),
+            sandbox: sandbox::parse(Some("allow-scripts allow-forms")), referrer_policy: ReferrerPolicy::NoReferrer, replace: false,
+        },
+        ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
+        ToBrowser::FramePlacements {
+            page: 1,
+            frames: vec![FramePlacement { frame: 3, rect: Rect::new(10, -20, 300, 150), clip: Rect::new(10, 0, 300, 130), covers: vec![Rect::new(0, 0, 50, 20)] }],
+        },
+        ToBrowser::PostMessage { page: 1, doc: 2, target: WindowRef::Parent {}, target_origin: "*".into(), data: Bytes(vec![7; 16]) },
+        ToBrowser::NavigateFrame {
+            page: 1, doc: 2, window: Some(WindowRef::Frame { id: 8 }), name: String::new(), url: "https://a.example/".into(), method: "GET".into(),
+            body: None, content_type: None, user_gesture: true, replace: false,
+        },
     ]
 }
 
@@ -303,4 +320,33 @@ fn surface_layout() {
     assert!(SurfaceLayout::new(16_384, 16_384).is_none(), "2 GiB supera el maximo");
     assert_eq!(Rect::new(-5, -5, 10, 10).clip(3, 3), Some(Rect::new(0, 0, 3, 3)));
     assert_eq!(Rect::new(5, 5, 10, 10).clip(3, 3), None);
+}
+
+#[test]
+fn frame_messages_are_bounded() {
+    let nav = |name: &str, sandbox: u32| ToBrowser::FrameNavigate {
+        page: 1, doc: 1, frame: 1, url: "about:blank".into(), srcdoc: None, name: name.into(), sandbox, referrer_policy: ReferrerPolicy::Default, replace: false,
+    };
+    assert!(nav("ok", 0).validate().is_ok());
+    assert!(nav(&"n".repeat(limits::MAX_FRAME_NAME + 1), 0).validate().is_err());
+    assert!(nav("ok", sandbox::ALL + 1).validate().is_err());
+    let place = |n: usize, covers: usize| ToBrowser::FramePlacements {
+        page: 1,
+        frames: (0..n).map(|i| FramePlacement { frame: i as u32, rect: Rect::new(0, 0, 1, 1), clip: Rect::new(0, 0, 1, 1), covers: vec![Rect::new(0, 0, 1, 1); covers] }).collect(),
+    };
+    assert!(place(limits::MAX_FRAMES_PER_DOCUMENT, 1).validate().is_ok());
+    assert!(place(limits::MAX_FRAMES_PER_DOCUMENT + 1, 0).validate().is_err());
+    assert!(place(1, limits::MAX_FRAME_COVERS + 1).validate().is_err());
+    let post = |origin: &str| ToBrowser::PostMessage { page: 1, doc: 1, target: WindowRef::Top {}, target_origin: origin.into(), data: Bytes(Vec::new()) };
+    assert!(post("*").validate().is_ok() && post("").validate().is_err());
+    // El atributo `sandbox`: vacio lo quita todo; sin atributo no hay aislamiento.
+    assert_eq!(sandbox::parse(None), 0);
+    assert_eq!(sandbox::parse(Some("")), sandbox::ON);
+    assert!(sandbox::allows(0, sandbox::SCRIPTS) && !sandbox::allows(sandbox::ON, sandbox::SCRIPTS));
+    assert!(sandbox::allows(sandbox::parse(Some("ALLOW-SCRIPTS otra")), sandbox::SCRIPTS));
+    // Un marco anidado nunca gana permisos sobre el que lo contiene.
+    let (outer, inner) = (sandbox::parse(Some("allow-scripts")), sandbox::parse(Some("allow-scripts allow-forms")));
+    assert_eq!(sandbox::inherit(outer, inner), outer);
+    assert_eq!(sandbox::inherit(outer, 0), outer);
+    assert_eq!(sandbox::inherit(0, inner), inner);
 }

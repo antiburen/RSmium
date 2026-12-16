@@ -62,3 +62,9 @@ pub const MAX_URL: usize = 2 << 20;
 pub const MAX_SCRIPT: usize = 64 << 20;
 /// Elementos de un subarbol insertado por un script que se revisan en busca de recursos.
 pub const MAX_INSERTED: usize = 200_000;
+/// Marcos (`<iframe>`) con contenido por documento; los demas se quedan vacios.
+pub const MAX_FRAMES: usize = 256;
+/// Bytes de un mensaje entre ventanas (`postMessage`), ya serializado.
+pub const MAX_MESSAGE: usize = 4 << 20;
+/// Bytes del atributo `srcdoc` de un marco.
+pub const MAX_SRCDOC: usize = 4 << 20;
