@@ -352,7 +352,113 @@ fn list_len(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<f64> {
     Ok(get(cx, rt, a, "length")?.as_number().unwrap_or(0.0))
 }
 
+/// `prop: value` es una declaracion que el motor de estilos entiende.
+fn supports_declaration(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(';');
+    if text.contains([';', '{', '}']) || !text.contains(':') {
+        return false;
+    }
+    // Las propiedades personalizadas admiten cualquier valor.
+    text.starts_with("--") || !DeclarationBlock::parse(text, &ParseOptions::default()).declarations().is_empty()
+}
+
+/// Trozos de `s` separados por la palabra `word` fuera de parentesis.
+fn split_keyword<'a>(s: &'a str, word: &str) -> Vec<&'a str> {
+    let (mut out, mut depth, mut start, b) = (Vec::new(), 0i32, 0, s.as_bytes());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b' ' if depth == 0 && s[i + 1..].len() > word.len() && s[i + 1..i + 1 + word.len()].eq_ignore_ascii_case(word) && b[i + 1 + word.len()] == b' ' => {
+                out.push(&s[start..i]);
+                start = i + 2 + word.len();
+                i = start;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// Evalua una condicion de `@supports`: declaraciones entre parentesis con `not`, `and` y
+/// `or`. Lo que no se reconoce (`selector()`, `font-tech()`...) es falso.
+pub(crate) fn supports_condition(text: &str, depth: u32) -> bool {
+    let t = text.trim();
+    if depth > 32 || t.is_empty() || t.len() > 4096 {
+        return false;
+    }
+    if t.len() > 4 && t[..4].eq_ignore_ascii_case("not ") {
+        return !supports_condition(&t[4..], depth + 1);
+    }
+    let any = split_keyword(t, "or");
+    if any.len() > 1 {
+        return any.iter().any(|p| supports_condition(p, depth + 1));
+    }
+    let all = split_keyword(t, "and");
+    if all.len() > 1 {
+        return all.iter().all(|p| supports_condition(p, depth + 1));
+    }
+    let Some(inner) = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')) else { return supports_declaration(t) && !t.contains('(') || (depth == 0 && supports_declaration(t)) };
+    // Los parentesis deben ser el mismo par: `(a) and (b)` ya se partio arriba.
+    let mut level = 0i32;
+    for c in inner.chars() {
+        match c {
+            '(' => level += 1,
+            ')' => level -= 1,
+            _ => {}
+        }
+        if level < 0 {
+            return false;
+        }
+    }
+    if inner.trim_start().starts_with('(') || inner.trim_start().get(..4).is_some_and(|p| p.eq_ignore_ascii_case("not ")) {
+        return supports_condition(inner, depth + 1);
+    }
+    supports_declaration(inner)
+}
+
+/// `CSS.escape`: serializa un identificador.
+pub(crate) fn escape_ident(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    let first = s.chars().next();
+    for (i, c) in s.chars().enumerate() {
+        let digit_start = c.is_ascii_digit() && (i == 0 || (i == 1 && first == Some('-')));
+        match c {
+            '\0' => out.push('\u{fffd}'),
+            '\u{1}'..='\u{1f}' | '\u{7f}' => out.push_str(&format!("\\{:x} ", c as u32)),
+            _ if digit_start => out.push_str(&format!("\\{:x} ", c as u32)),
+            '-' if i == 0 && s.len() == 1 => out.push_str("\\-"),
+            c if c as u32 >= 0x80 || c == '-' || c == '_' || c.is_ascii_alphanumeric() => out.push(c),
+            c => {
+                out.push('\\');
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    Cls::new(cx, "CSS")
+        .static_method("supports", 1, |cx, rt, call| {
+            need(cx, rt, call, 1, "CSS.supports")?;
+            let a = arg_str(cx, rt, call, 0)?;
+            if call.args.len() >= 2 {
+                let v = arg_str(cx, rt, call, 1)?;
+                return boolean(!a.contains([':', ';', '(', '{']) && supports_declaration(&format!("{a}:{v}")));
+            }
+            boolean(supports_condition(&a, 0))
+        })
+        .static_method("escape", 1, |cx, rt, call| {
+            need(cx, rt, call, 1, "CSS.escape")?;
+            let s = arg_str(cx, rt, call, 0)?;
+            sv(rt, &escape_ident(&s))
+        })
+        .plain(rt, reg);
     Cls::new(cx, "CSSStyleDeclaration")
         .accessor(
             "cssText",

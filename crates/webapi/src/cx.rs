@@ -54,12 +54,27 @@ pub(crate) mod slot {
     pub const HANDLERS: &str = "h";
 }
 
-/// Documento de la ventana: propio o prestado al parser mientras analiza.
-pub(crate) enum DocSlot {
+/// Arbol de una ventana: el documento, o el parser que lo esta construyendo.
+///
+/// Vive en la ventana mientras corre su codigo. Un integrador que necesite leerlo entre
+/// llamada y llamada sin pasar por [`crate::Window::document`] puede quedarselo y prestarselo
+/// a la ventana solo durante cada llamada, con [`crate::Window::swap_tree`].
+pub enum DocSlot {
     Owned(Box<Document>),
     Parsing(Box<Parser>),
 }
 impl DocSlot {
+    /// Arbol vacio, para intercambiarlo por el de una ventana.
+    pub fn empty() -> DocSlot {
+        DocSlot::Owned(Box::new(Document::new()))
+    }
+    /// El parser, mientras el documento se esta analizando.
+    pub fn parser(&mut self) -> Option<&mut Parser> {
+        match self {
+            DocSlot::Owned(_) => None,
+            DocSlot::Parsing(p) => Some(p),
+        }
+    }
     pub fn get(&self) -> &Document {
         match self {
             DocSlot::Owned(d) => d,

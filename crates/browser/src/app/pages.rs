@@ -469,7 +469,9 @@ fn settings(g: &mut Pg, sh: &Shared) {
     g.button(Rect::new(card.right() - 120.0, card.y + 11.0, 104.0, 30.0), s::CHANGE, PageAction::ChooseDownloadDir, false);
     g.toggle(Rect::new(card.x, card.y + 48.0, cw, 44.0), s::SET_ASK_DOWNLOAD, st.ask_download_location, PageAction::Setting(SettingChange::AskDownload(!st.ask_download_location)));
     // Privacidad.
-    let card = section(g, x, &mut y, cw, s::SET_PRIVACY, 3);
+    let card = section(g, x, &mut y, cw, s::SET_PRIVACY, 4);
+    let js = sh.procs.scripts.enabled;
+    g.toggle(Rect::new(card.x, card.y + 4.0 + 132.0, cw, 44.0), s::SET_JAVASCRIPT, js, PageAction::Setting(SettingChange::Javascript(!js)));
     let row = Rect::new(card.x, card.y + 4.0, cw, 44.0);
     if g.act(row, PageAction::Open(Internal::ClearData.url().into())) {
         g.p.rect(row, t.menu_hover);
@@ -590,7 +592,9 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
     let cookies = if host.is_empty() { 0 } else { sh.ctx(w.incognito).client.cookies().all().iter().filter(|c| host.ends_with(c.domain.as_str())).count() };
     let perms: Vec<(String, bool)> = sh.profile.settings.permissions.iter().filter(|(o, _)| *o == origin).map(|(_, k)| (s::permission_short(k >> 1), k & 1 == 1)).collect();
     let body_lines = if body.is_empty() { Vec::new() } else { crate::ui::wrap(p.fonts, body, 12.0, wdt - 70.0) };
-    let h = 64.0 + body_lines.len() as f32 * 18.0 + lines.len() as f32 * 20.0 + 16.0 + 40.0 + perms.len() as f32 * 22.0 + if perms.is_empty() { 0.0 } else { 40.0 } + if (tab.zoom - 1.0).abs() > 0.001 { 40.0 } else { 0.0 } + 50.0;
+    // JavaScript solo se decide para paginas de la red.
+    let scripts = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.procs.scripts.allows(u));
+    let h = 64.0 + body_lines.len() as f32 * 18.0 + lines.len() as f32 * 20.0 + 16.0 + 40.0 + perms.len() as f32 * 22.0 + if perms.is_empty() { 0.0 } else { 40.0 } + if (tab.zoom - 1.0).abs() > 0.001 { 40.0 } else { 0.0 } + if scripts.is_some() { 40.0 } else { 0.0 } + 50.0;
     let r = Rect::new(x, y, wdt, h);
     p.shadow(r, 10.0, 18.0, t.shadow);
     p.rrect(r, 10.0, t.menu);
@@ -633,6 +637,11 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
     if (tab.zoom - 1.0).abs() > 0.001 {
         p.text_in(&format!("{} {} %", s::ZOOM, (tab.zoom * 100.0).round()), Rect::new(x + 50.0, yy, 120.0, 32.0), 13.0, t.text, false, Align::Left);
         site_button(p, w, t, Rect::new(x + 180.0, yy + 1.0, 130.0, 30.0), s::RESET, Hit::BubbleAction(2));
+        yy += 40.0;
+    }
+    if let Some(on) = scripts {
+        p.text_in(&format!("{}: {}", s::JAVASCRIPT, if on { s::ALLOWED } else { s::BLOCKED }), Rect::new(x + 50.0, yy, 150.0, 32.0), 13.0, t.text, false, Align::Left);
+        site_button(p, w, t, Rect::new(x + 200.0, yy + 1.0, 170.0, 30.0), if on { s::BLOCK_HERE } else { s::ALLOW_HERE }, Hit::BubbleAction(3));
         yy += 40.0;
     }
     if !host.is_empty() {

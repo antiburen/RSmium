@@ -1,0 +1,789 @@
+//! Puente con `rsm-webapi`: la ventana de scripts de un documento y el `Host` que le da el
+//! motor.
+//!
+//! Mientras corre un script la vista esta prestada a [`Bridge`] (ver [`crate::dom::Lent`]):
+//! con ella responde en el acto geometria, estilos, desplazamiento y `matchMedia`, y le aplica
+//! las mutaciones del DOM, de modo que una lectura de layout tras un cambio ve el cambio. Lo
+//! que necesita al anfitrion del motor (red, navegacion, consola, titulo) o al propio
+//! documento del motor (hojas de estilo e imagenes de elementos nuevos) se anota en [`Queue`]
+//! y se atiende al volver, en `Doc::drain`.
+//!
+//! Decisiones:
+//! - `alert` se muestra sin esperar; `confirm` devuelve `false` y `prompt` `null` al momento,
+//!   como un dialogo suprimido, con un aviso en la consola. Ningun dialogo bloquea la pagina.
+//! - `:hover` y `:active` salen de la vista; `:visited` nunca llega a los scripts.
+//!
+//! No soportado: la seleccion hecha por scripts no se pinta; `IntersectionObserver` no
+//! descuenta los recortes de los ancestros con `overflow`; los valores usados de
+//! `getComputedStyle` solo cubren `width` y `height`.
+
+use crate::dom::Loan;
+use crate::hooks::DomEvent;
+use crate::host::{self, ConsoleLevel, Key, ScriptOptions, ScriptServices, StorageOp, StorageReply};
+use crate::view::View;
+use rsm_css::{MediaList, PseudoElement, StateFlags};
+use rsm_dom::{Document, NodeId};
+use rsm_html::Parser;
+use rsm_url::Url;
+use rsm_webapi as w;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// Mensajes de consola que se guardan entre dos vaciados.
+const MAX_CONSOLE: usize = 256;
+/// Peticiones, navegaciones y demas avisos que se guardan entre dos vaciados.
+const MAX_QUEUED: usize = 4096;
+
+/// Lo que los scripts pidieron y aun no se ha atendido.
+#[derive(Default)]
+pub(crate) struct Queue {
+    pub console: Vec<(ConsoleLevel, String, String, u32)>,
+    pub console_dropped: u32,
+    pub alerts: Vec<String>,
+    pub fetches: Vec<(u64, w::FetchRequest)>,
+    pub aborts: Vec<u64>,
+    pub navigations: Vec<w::NavigationRequest>,
+    pub reload: bool,
+    /// Cambios de URL dentro del documento: (URL, reemplaza).
+    pub history: Vec<(String, bool)>,
+    pub go: Vec<i32>,
+    pub title: Option<String>,
+    pub frame: bool,
+    /// Elementos insertados, o cuyo recurso cambio.
+    pub resources: Vec<NodeId>,
+    /// Se quito algun nodo.
+    pub removed: bool,
+    /// Elementos cuyo texto cambio.
+    pub texts: Vec<NodeId>,
+    /// Controles cuyo valor o marca cambiaron los scripts.
+    pub controls: Vec<NodeId>,
+    pub focus: Option<Option<NodeId>>,
+    /// (elemento, alineacion vertical al centro).
+    pub reveal: Vec<(NodeId, bool)>,
+    pub scrolled: bool,
+    next_fetch: u64,
+}
+
+impl Queue {
+    /// Saca lo pendiente. El contador de peticiones sigue: sus identificadores no se repiten.
+    pub fn take(&mut self) -> Queue {
+        let next_fetch = self.next_fetch;
+        std::mem::replace(self, Queue { next_fetch, ..Queue::default() })
+    }
+}
+
+struct Clock {
+    start: Instant,
+    ahead: Cell<Duration>,
+}
+
+impl Clock {
+    fn now(&self) -> Instant {
+        Instant::now() + self.ahead.get()
+    }
+    fn ms(&self) -> f64 {
+        self.now().saturating_duration_since(self.start).as_secs_f64() * 1000.0
+    }
+}
+
+/// Ventana de scripts de un documento, con lo que comparte con su `Host`.
+pub(crate) struct Script {
+    pub window: w::Window,
+    pub loan: Loan<View>,
+    pub q: Rc<RefCell<Queue>>,
+    clock: Rc<Clock>,
+}
+
+impl Script {
+    /// Crea la ventana, que se queda con el parser. `doc` es (URL, tipo, codificacion) del
+    /// documento y `clock`, el origen de su reloj y el adelanto actual. Falla si el motor JS
+    /// no arranca.
+    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration)) -> Result<Script, String> {
+        let ((url, content_type, charset), (start, ahead)) = (doc, clock);
+        let loan: Loan<View> = Rc::default();
+        let q: Rc<RefCell<Queue>> = Rc::default();
+        let clock = Rc::new(Clock { start, ahead: Cell::new(ahead) });
+        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), warned: false };
+        let options = w::WindowOptions {
+            url: url.as_str().to_string(),
+            referrer: o.referrer.clone(),
+            content_type: content_type.to_string(),
+            charset: charset.to_string(),
+            languages: o.languages.clone(),
+            limits: rsm_js::Limits { heap_bytes: o.heap_bytes, ..rsm_js::Limits::default() },
+            task_time_limit: o.task_time,
+            csp,
+            cookies_allowed: o.cookies_allowed,
+            time_origin: o.time_origin_ms,
+        };
+        let mut window = w::Window::with_parser(Box::new(bridge), options, parser)?;
+        let zone: Vec<(i64, i32)> = o.time_zone.iter().map(|c| (c.from_ms, c.offset_min)).collect();
+        window.runtime().set_timezone(&zone);
+        Ok(Script { window, loan, q, clock })
+    }
+
+    pub fn set_ahead(&self, ahead: Duration) {
+        self.clock.ahead.set(ahead);
+    }
+
+    /// Milisegundos del reloj de los scripts.
+    pub fn now_ms(&self) -> f64 {
+        self.clock.ms()
+    }
+
+    /// Instante del reloj del motor que corresponde a `ms` del de los scripts.
+    pub fn instant(&self, ms: f64) -> Instant {
+        self.clock.start + Duration::from_secs_f64((ms.max(0.0) / 1000.0).min(1e9))
+    }
+}
+
+fn level(l: w::ConsoleLevel) -> ConsoleLevel {
+    match l {
+        w::ConsoleLevel::Log => ConsoleLevel::Log,
+        w::ConsoleLevel::Debug => ConsoleLevel::Debug,
+        w::ConsoleLevel::Info => ConsoleLevel::Info,
+        w::ConsoleLevel::Warn => ConsoleLevel::Warn,
+        w::ConsoleLevel::Error => ConsoleLevel::Error,
+    }
+}
+
+fn rect(r: rsm_layout::Rect) -> w::Rect {
+    w::Rect { x: f64::from(r.x), y: f64::from(r.y), width: f64::from(r.w), height: f64::from(r.h) }
+}
+
+/// Longitud en px de un valor resuelto como `12px`.
+fn px(st: &rsm_css::ComputedStyle, property: &str) -> f32 {
+    st.resolved_value(property).strip_suffix("px").and_then(|v| v.parse().ok()).unwrap_or(0.0)
+}
+
+/// Posicion en bytes de un desplazamiento en unidades UTF-16.
+fn utf16_to_byte(s: &str, units: u32) -> usize {
+    let mut left = units as usize;
+    for (i, c) in s.char_indices() {
+        if left == 0 {
+            return i;
+        }
+        left = left.saturating_sub(c.len_utf16());
+    }
+    s.len()
+}
+
+struct Bridge {
+    view: Loan<View>,
+    q: Rc<RefCell<Queue>>,
+    services: Rc<RefCell<dyn ScriptServices>>,
+    clock: Rc<Clock>,
+    /// Ya se aviso de que los dialogos no bloquean.
+    warned: bool,
+}
+
+impl Bridge {
+    /// Usa la vista prestada. Fuera de un prestamo (no deberia ocurrir) responde `d`.
+    fn view<R>(&mut self, d: R, f: impl FnOnce(&mut View, Instant) -> R) -> R {
+        let now = self.clock.now();
+        match self.view.borrow_mut().as_deref_mut() {
+            Some(v) => f(v, now),
+            None => d,
+        }
+    }
+
+    /// Como [`Bridge::view`], con estilos y layout al dia.
+    fn fresh<R>(&mut self, doc: &Document, d: R, f: impl FnOnce(&mut View) -> R) -> R {
+        self.view(d, |v, now| {
+            v.flush(doc, now);
+            f(v)
+        })
+    }
+
+    fn services<R>(&mut self, d: R, f: impl FnOnce(&mut dyn ScriptServices) -> R) -> R {
+        match self.services.try_borrow_mut() {
+            Ok(mut s) => f(&mut *s),
+            Err(_) => d,
+        }
+    }
+
+    fn storage(&mut self, kind: w::StorageKind, op: StorageOp<'_>) -> Result<StorageReply, w::StorageError> {
+        let session = kind == w::StorageKind::Session;
+        self.services(Err(host::StorageError::Denied), |s| s.storage(session, op)).map_err(|e| match e {
+            host::StorageError::Quota => w::StorageError::Quota,
+            host::StorageError::Denied => w::StorageError::Denied,
+        })
+    }
+
+    fn dialog_warning(&mut self, what: &str) {
+        if !std::mem::replace(&mut self.warned, true) {
+            w::Host::console(self, w::ConsoleLevel::Warn, &format!("{what}() does not block in this browser: it returns at once as a dismissed dialog."), "", 0);
+        }
+    }
+
+    /// Caja de contenido de un elemento: (ancho, alto), a partir de su caja de borde.
+    fn content_size(v: &View, node: NodeId) -> Option<(rsm_layout::Rect, f32, f32)> {
+        let b = v.layout.bounding_client_rect(node)?;
+        let st = v.styles.style(node)?;
+        let w = b.w - px(&st, "border-left-width") - px(&st, "border-right-width") - px(&st, "padding-left") - px(&st, "padding-right");
+        let h = b.h - px(&st, "border-top-width") - px(&st, "border-bottom-width") - px(&st, "padding-top") - px(&st, "padding-bottom");
+        Some((b, w.max(0.0), h.max(0.0)))
+    }
+}
+
+impl w::Host for Bridge {
+    fn now(&mut self) -> f64 {
+        self.clock.ms()
+    }
+
+    fn console(&mut self, l: w::ConsoleLevel, message: &str, source: &str, line: u32) {
+        let mut q = self.q.borrow_mut();
+        if q.console.len() >= MAX_CONSOLE {
+            q.console_dropped += 1;
+            return;
+        }
+        q.console.push((level(l), crate::util::truncate(message, 4096).to_string(), crate::util::truncate(source, 1024).to_string(), line));
+    }
+    fn alert(&mut self, message: &str) {
+        let mut q = self.q.borrow_mut();
+        if q.alerts.len() < 4 {
+            q.alerts.push(crate::util::truncate(message, 4096).to_string());
+        }
+    }
+    fn confirm(&mut self, _message: &str) -> bool {
+        self.dialog_warning("confirm");
+        false
+    }
+    fn prompt(&mut self, _message: &str, _default: &str) -> Option<String> {
+        self.dialog_warning("prompt");
+        None
+    }
+
+    fn viewport(&mut self) -> w::Viewport {
+        self.view(w::Viewport::default(), |v, _| {
+            let (width, height) = v.env.css_size();
+            let (x, y) = v.root.map(|r| v.layout.scroll_metrics(r)).map_or((0.0, 0.0), |m| (m.left, m.top));
+            w::Viewport { width: f64::from(width), height: f64::from(height), scroll_x: f64::from(x), scroll_y: f64::from(y), device_pixel_ratio: f64::from(v.env.px()) }
+        })
+    }
+    fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<w::Rect> {
+        self.fresh(doc, Vec::new(), |v| v.layout.client_rects(node).into_iter().map(rect).collect())
+    }
+    fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<w::Rect> {
+        self.fresh(doc, Vec::new(), |v| {
+            let text = |n: NodeId| doc.get(n).and_then(|x| x.as_text()).map(|t| t.to_string());
+            if start.0 == end.0 {
+                return match text(start.0) {
+                    Some(t) => v.layout.range_rects(start.0, utf16_to_byte(&t, start.1)..utf16_to_byte(&t, end.1)).into_iter().map(rect).collect(),
+                    None => v.layout.client_rects(start.0).into_iter().map(rect).collect(),
+                };
+            }
+            // Entre nodos distintos: el trozo de cada extremo y las cajas del ancestro comun.
+            let mut out = Vec::new();
+            if let Some(t) = text(start.0) {
+                out.extend(v.layout.range_rects(start.0, utf16_to_byte(&t, start.1)..t.len()).into_iter().map(rect));
+            }
+            if let Some(t) = text(end.0) {
+                out.extend(v.layout.range_rects(end.0, 0..utf16_to_byte(&t, end.1)).into_iter().map(rect));
+            }
+            if out.is_empty() {
+                let up: Vec<NodeId> = std::iter::once(start.0).chain(doc.ancestors(start.0)).collect();
+                if let Some(c) = std::iter::once(end.0).chain(doc.ancestors(end.0)).find(|n| up.contains(n)) {
+                    out.extend(v.layout.client_rects(c).into_iter().map(rect));
+                }
+            }
+            out
+        })
+    }
+    fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> w::ScrollMetrics {
+        self.fresh(doc, w::ScrollMetrics::default(), |v| {
+            let root = doc.document_element();
+            let Some(n) = node.or(root) else { return w::ScrollMetrics::default() };
+            let m = v.layout.scroll_metrics(n);
+            let c = v.layout.client_rect(n);
+            let (cw, ch) = if Some(n) == root {
+                let (vw, vh) = v.env.css_size();
+                (vw - (c.w - c.w.min(vw)).max(0.0), vh)
+            } else {
+                (c.w, c.h)
+            };
+            w::ScrollMetrics {
+                scroll_left: f64::from(m.left),
+                scroll_top: f64::from(m.top),
+                scroll_width: f64::from(m.width.max(cw)),
+                scroll_height: f64::from(m.height.max(ch)),
+                client_left: if Some(n) == root { 0.0 } else { f64::from(c.x) },
+                client_top: if Some(n) == root { 0.0 } else { f64::from(c.y) },
+                client_width: f64::from(cw),
+                client_height: f64::from(ch),
+            }
+        })
+    }
+    fn offset_box(&mut self, doc: &Document, node: NodeId) -> w::OffsetBox {
+        self.fresh(doc, w::OffsetBox::default(), |v| {
+            let Some(r) = v.layout.offset_rect(doc, node) else { return w::OffsetBox::default() };
+            w::OffsetBox { parent: v.layout.offset_parent(doc, node), left: f64::from(r.x.round()), top: f64::from(r.y.round()), width: f64::from(r.w.round()), height: f64::from(r.h.round()) }
+        })
+    }
+    fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: w::ScrollBehavior) {
+        let Some(n) = node.or(doc.document_element()) else { return };
+        self.q.borrow_mut().scrolled = true;
+        self.view((), |v, now| {
+            v.flush(doc, now);
+            let (x, y) = (if x.is_finite() { x as f32 } else { 0.0 }, if y.is_finite() { y as f32 } else { 0.0 });
+            if behavior == w::ScrollBehavior::Smooth {
+                v.glide_to(doc, n, x, y, now, Duration::from_millis(300));
+            } else {
+                v.stop_glide(n);
+                v.scroll_to(doc, n, x, y);
+            }
+        });
+    }
+    fn scroll_into_view(&mut self, _doc: &Document, node: NodeId, block: &str, _inline: &str, _behavior: w::ScrollBehavior) {
+        let mut q = self.q.borrow_mut();
+        if q.reveal.len() < 64 {
+            q.reveal.push((node, block == "center"));
+        }
+    }
+    fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
+        self.fresh(doc, None, |v| v.layout.hit_test(x as f32, y as f32).map(|h| h.element))
+    }
+    fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<w::BoxSizes> {
+        self.fresh(doc, None, |v| {
+            let (b, cw, ch) = Bridge::content_size(v, node)?;
+            let s = f64::from(v.env.px());
+            let (cw, ch) = (f64::from(cw), f64::from(ch));
+            Some(w::BoxSizes {
+                content: w::Rect { x: 0.0, y: 0.0, width: cw, height: ch },
+                border_box: (f64::from(b.w), f64::from(b.h)),
+                content_box: (cw, ch),
+                device_pixel_content_box: ((cw * s).round(), (ch * s).round()),
+            })
+        })
+    }
+    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<w::Intersection> {
+        self.fresh(doc, None, |v| {
+            let b = v.layout.bounding_client_rect(target)?;
+            let (vw, vh) = v.env.css_size();
+            let r = match root {
+                Some(r) => v.layout.bounding_client_rect(r)?,
+                None => rsm_layout::Rect::new(0.0, 0.0, vw, vh),
+            };
+            let m = margin.map(|x| if x.is_finite() { x as f32 } else { 0.0 });
+            let r = rsm_layout::Rect::new(r.x - m[3], r.y - m[0], (r.w + m[1] + m[3]).max(0.0), (r.h + m[0] + m[2]).max(0.0));
+            let (x0, y0) = (b.x.max(r.x), b.y.max(r.y));
+            let (x1, y1) = ((b.x + b.w).min(r.x + r.w), (b.y + b.h).min(r.y + r.h));
+            // Tocarse por un borde tambien cuenta.
+            let hit = x1 >= x0 && y1 >= y0;
+            let i = if hit { rsm_layout::Rect::new(x0, y0, x1 - x0, y1 - y0) } else { rsm_layout::Rect::new(0.0, 0.0, 0.0, 0.0) };
+            Some(w::Intersection { bounding: rect(b), root_bounds: rect(r), intersection: rect(i), is_intersecting: hit })
+        })
+    }
+    fn image_natural_size(&mut self, _doc: &Document, node: NodeId) -> Option<(u32, u32)> {
+        self.view(None, |v, _| {
+            let (i, status, size) = v.shared.node_image(node)?;
+            let s = size.filter(|_| status == crate::images::Status::Ready)?;
+            Some(((s.width? * i.density).round() as u32, (s.height? * i.density).round() as u32))
+        })
+    }
+
+    fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
+        self.fresh(doc, None, |v| match pseudo {
+            None => v.styles.style(node),
+            Some(p) => {
+                let p = match p.trim_start_matches(':') {
+                    "before" => PseudoElement::Before,
+                    "after" => PseudoElement::After,
+                    "marker" => PseudoElement::Marker,
+                    "placeholder" => PseudoElement::Placeholder,
+                    _ => return None,
+                };
+                v.styles.pseudo_style(node, p)
+            }
+        })
+    }
+    fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
+        if pseudo.is_some() || !matches!(property, "width" | "height") {
+            return None;
+        }
+        self.fresh(doc, None, |v| {
+            let (b, cw, ch) = Bridge::content_size(v, node)?;
+            let st = v.styles.style(node)?;
+            // Las cajas en linea no tienen ancho ni alto propios.
+            if st.resolved_value("display") == "inline" {
+                return None;
+            }
+            let border = st.resolved_value("box-sizing") == "border-box";
+            let x = match (property, border) {
+                ("width", true) => b.w,
+                ("width", false) => cw,
+                (_, true) => b.h,
+                (_, false) => ch,
+            };
+            Some(format!("{}px", (f64::from(x) * 1000.0).round() / 1000.0))
+        })
+    }
+    fn media_matches(&mut self, query: &str) -> bool {
+        self.view(false, |v, _| MediaList::parse_str(query).matches(v.styles.device()))
+    }
+    fn style_sheets(&mut self, _doc: &Document) -> Vec<w::SheetInfo> {
+        self.view(Vec::new(), |v, _| {
+            let list = v.slots.iter().enumerate().filter(|(_, s)| s.id.is_some());
+            list.map(|(i, s)| w::SheetInfo { id: i as u64, owner: s.owner, href: s.href.clone(), title: None, media: s.media.clone().unwrap_or_default(), disabled: s.id.and_then(|id| v.styles.sheet(id)).is_some_and(|x| x.disabled) }).collect()
+        })
+    }
+    fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>> {
+        self.view(None, |v, _| v.slots.get(usize::try_from(id).ok()?)?.id.and_then(|id| v.styles.sheet(id)).cloned())
+    }
+    fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool {
+        self.view(false, |v, _| {
+            let Some(sid) = usize::try_from(id).ok().and_then(|i| v.slots.get(i)).and_then(|s| s.id) else { return false };
+            let Some(s) = v.styles.sheet_mut(sid) else { return false };
+            f(s);
+            v.sheets_changed();
+            true
+        })
+    }
+
+    fn fetch(&mut self, request: w::FetchRequest) -> Option<w::RequestId> {
+        let mut q = self.q.borrow_mut();
+        if q.fetches.len() >= MAX_QUEUED {
+            return None;
+        }
+        q.next_fetch += 1;
+        let id = q.next_fetch;
+        q.fetches.push((id, request));
+        Some(id)
+    }
+    fn abort_fetch(&mut self, id: w::RequestId) {
+        let mut q = self.q.borrow_mut();
+        let before = q.fetches.len();
+        q.fetches.retain(|f| f.0 != id);
+        if q.fetches.len() == before && q.aborts.len() < MAX_QUEUED {
+            q.aborts.push(id);
+        }
+    }
+
+    fn navigate(&mut self, request: w::NavigationRequest) {
+        let mut q = self.q.borrow_mut();
+        if q.navigations.len() < 16 {
+            q.navigations.push(request);
+        }
+    }
+    fn reload(&mut self) {
+        self.q.borrow_mut().reload = true;
+    }
+    fn history_update(&mut self, url: &str, replace: bool) {
+        let mut q = self.q.borrow_mut();
+        // De una rafaga de cambios solo interesa el ultimo que no reemplaza y el estado final.
+        if replace && q.history.last().is_some() {
+            if let Some(last) = q.history.last_mut() {
+                last.0 = url.to_string();
+            }
+        } else if q.history.len() < 64 {
+            q.history.push((url.to_string(), replace));
+        }
+    }
+    fn history_go(&mut self, delta: i32) {
+        let mut q = self.q.borrow_mut();
+        if q.go.len() < 16 {
+            q.go.push(delta);
+        }
+    }
+    fn history_length(&mut self) -> u32 {
+        self.services(1, |s| s.history_length())
+    }
+
+    fn storage_get(&mut self, kind: w::StorageKind, key: &str) -> Result<Option<String>, w::StorageError> {
+        match self.storage(kind, StorageOp::Get(key))? {
+            StorageReply::Value(v) => Ok(v),
+            _ => Ok(None),
+        }
+    }
+    fn storage_set(&mut self, kind: w::StorageKind, key: &str, value: &str) -> Result<(), w::StorageError> {
+        self.storage(kind, StorageOp::Set(key, value)).map(|_| ())
+    }
+    fn storage_remove(&mut self, kind: w::StorageKind, key: &str) -> Result<(), w::StorageError> {
+        self.storage(kind, StorageOp::Remove(key)).map(|_| ())
+    }
+    fn storage_clear(&mut self, kind: w::StorageKind) -> Result<(), w::StorageError> {
+        self.storage(kind, StorageOp::Clear).map(|_| ())
+    }
+    fn storage_keys(&mut self, kind: w::StorageKind) -> Result<Vec<String>, w::StorageError> {
+        match self.storage(kind, StorageOp::Keys)? {
+            StorageReply::Keys(k) => Ok(k),
+            _ => Ok(Vec::new()),
+        }
+    }
+    fn cookie_get(&mut self) -> String {
+        self.services(String::new(), |s| s.cookies())
+    }
+    fn cookie_set(&mut self, cookie: &str) {
+        self.services((), |s| s.set_cookie(cookie));
+    }
+
+    fn title_changed(&mut self, title: &str) {
+        self.q.borrow_mut().title = Some(title.to_string());
+    }
+    fn request_animation_frame(&mut self) {
+        self.q.borrow_mut().frame = true;
+    }
+
+    fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>) {
+        self.q.borrow_mut().focus = Some(node);
+        self.view((), |v, _| {
+            let text = node.is_some_and(|n| v.shared.forms.borrow().kind(n).is_some_and(crate::forms::Kind::is_text));
+            let visible = text || (v.ui.focus_visible && v.ui.focus.is_some());
+            v.set_focus(doc, node, visible);
+        });
+    }
+    fn has_focus(&mut self) -> bool {
+        self.view(true, |v, _| v.ui.window_focus)
+    }
+    fn interaction_state(&self, node: NodeId) -> StateFlags {
+        let Ok(slot) = self.view.try_borrow() else { return StateFlags::NONE };
+        let Some(v) = slot.as_deref() else { return StateFlags::NONE };
+        let mut f = StateFlags::NONE;
+        if v.ui.hover.contains(&node) {
+            f = f | StateFlags::HOVER;
+        }
+        if v.ui.active.contains(&node) {
+            f = f | StateFlags::ACTIVE;
+        }
+        if v.ui.target == Some(node) {
+            f = f | StateFlags::TARGET;
+        }
+        f
+    }
+
+    fn random_bytes(&mut self, out: &mut [u8]) {
+        self.services((), |s| s.random_bytes(out));
+    }
+    fn digest(&mut self, algorithm: w::DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
+        let alg = match algorithm {
+            w::DigestAlgorithm::Sha1 => host::DigestAlg::Sha1,
+            w::DigestAlgorithm::Sha256 => host::DigestAlg::Sha256,
+            w::DigestAlgorithm::Sha384 => host::DigestAlg::Sha384,
+            w::DigestAlgorithm::Sha512 => host::DigestAlg::Sha512,
+        };
+        self.services(None, |s| s.digest(alg, data))
+    }
+
+    fn node_inserted(&mut self, doc: &Document, node: NodeId) {
+        self.view((), |v, _| v.node_inserted(doc, node));
+        let mut q = self.q.borrow_mut();
+        if q.resources.len() < MAX_QUEUED {
+            q.resources.push(node);
+        }
+    }
+    fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>) {
+        self.view((), |v, _| v.node_removed(doc, parent, node, prev, next));
+        let mut q = self.q.borrow_mut();
+        q.removed = true;
+        if q.texts.len() < MAX_QUEUED {
+            q.texts.push(parent);
+        }
+    }
+    fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
+        if name.is_empty() {
+            // Cambio de estado de un control (valor, marca, opcion elegida).
+            self.view((), |v, _| v.control_changed(doc, node));
+            let mut q = self.q.borrow_mut();
+            if q.controls.len() < MAX_QUEUED && q.controls.last() != Some(&node) {
+                q.controls.push(node);
+            }
+            return;
+        }
+        self.view((), |v, _| v.attribute_changed(doc, node, name, old));
+    }
+    fn text_changed(&mut self, doc: &Document, parent: NodeId) {
+        self.view((), |v, _| v.text_changed(doc, parent));
+        let mut q = self.q.borrow_mut();
+        if q.texts.len() < MAX_QUEUED && q.texts.last() != Some(&parent) {
+            q.texts.push(parent);
+        }
+    }
+    fn resource_element_changed(&mut self, _doc: &Document, node: NodeId) {
+        let mut q = self.q.borrow_mut();
+        if q.resources.len() < MAX_QUEUED {
+            q.resources.push(node);
+        }
+    }
+}
+
+// --- Eventos del usuario ---
+
+fn mods(m: host::Modifiers) -> w::Modifiers {
+    w::Modifiers { ctrl: m.ctrl, shift: m.shift, alt: m.alt, meta: m.meta }
+}
+
+/// `KeyboardEvent.key`, `.code` y `keyCode` de una tecla. `vk` es el codigo virtual de
+/// Windows; las letras y cifras se nombran por el, con la distribucion de teclado de EE. UU.
+/// para el resto de signos.
+fn key_names(key: Key, vk: u16, shift: bool) -> (String, String, u32) {
+    let named = |k: &str, code: &str, kc: u32| (k.to_string(), code.to_string(), kc);
+    match key {
+        Key::Tab => named("Tab", "Tab", 9),
+        Key::Enter => named("Enter", "Enter", 13),
+        Key::Escape => named("Escape", "Escape", 27),
+        Key::Space => named(" ", "Space", 32),
+        Key::Backspace => named("Backspace", "Backspace", 8),
+        Key::Delete => named("Delete", "Delete", 46),
+        Key::Left => named("ArrowLeft", "ArrowLeft", 37),
+        Key::Right => named("ArrowRight", "ArrowRight", 39),
+        Key::Up => named("ArrowUp", "ArrowUp", 38),
+        Key::Down => named("ArrowDown", "ArrowDown", 40),
+        Key::Home => named("Home", "Home", 36),
+        Key::End => named("End", "End", 35),
+        Key::PageUp => named("PageUp", "PageUp", 33),
+        Key::PageDown => named("PageDown", "PageDown", 34),
+        Key::F4 => named("F4", "F4", 115),
+        Key::Other => match vk {
+            0x41..=0x5a => {
+                let c = char::from(vk as u8);
+                (if shift { c.to_string() } else { c.to_ascii_lowercase().to_string() }, format!("Key{c}"), u32::from(vk))
+            }
+            0x30..=0x39 => {
+                let c = char::from(vk as u8);
+                let k = if shift { [')', '!', '@', '#', '$', '%', '^', '&', '*', '('][usize::from(vk - 0x30)] } else { c };
+                (k.to_string(), format!("Digit{c}"), u32::from(vk))
+            }
+            0x60..=0x69 => (char::from(b'0' + (vk - 0x60) as u8).to_string(), format!("Numpad{}", vk - 0x60), u32::from(vk)),
+            0x70..=0x7b => (format!("F{}", vk - 0x6f), format!("F{}", vk - 0x6f), u32::from(vk)),
+            0x10 => named("Shift", "ShiftLeft", 16),
+            0x11 => named("Control", "ControlLeft", 17),
+            0x12 => named("Alt", "AltLeft", 18),
+            0x5b | 0x5c => named("Meta", "MetaLeft", 91),
+            0x14 => named("CapsLock", "CapsLock", 20),
+            0x2d => named("Insert", "Insert", 45),
+            0xba => named(if shift { ":" } else { ";" }, "Semicolon", 186),
+            0xbb => named(if shift { "+" } else { "=" }, "Equal", 187),
+            0xbc => named(if shift { "<" } else { "," }, "Comma", 188),
+            0xbd => named(if shift { "_" } else { "-" }, "Minus", 189),
+            0xbe => named(if shift { ">" } else { "." }, "Period", 190),
+            0xbf => named(if shift { "?" } else { "/" }, "Slash", 191),
+            0xc0 => named(if shift { "~" } else { "`" }, "Backquote", 192),
+            0xdb => named(if shift { "{" } else { "[" }, "BracketLeft", 219),
+            0xdc => named(if shift { "|" } else { "\\" }, "Backslash", 220),
+            0xdd => named(if shift { "}" } else { "]" }, "BracketRight", 221),
+            0xde => named(if shift { "\"" } else { "'" }, "Quote", 222),
+            _ => named("Unidentified", "", u32::from(vk)),
+        },
+    }
+}
+
+/// Traduce un evento del motor al de confianza que despacha la ventana. `m` son las teclas
+/// modificadoras pulsadas y `left` si el boton izquierdo sigue abajo.
+pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::TrustedEvent {
+    use w::TrustedEvent as T;
+    let mouse = |x: f32, y: f32, button: u8, clicks: u8, related: Option<NodeId>| w::MouseData {
+        client_x: f64::from(x),
+        client_y: f64::from(y),
+        screen_x: f64::from(x),
+        screen_y: f64::from(y),
+        button: i16::from(button),
+        buttons: u16::from(left),
+        detail: i32::from(clicks),
+        modifiers: mods(m),
+        related,
+        ..w::MouseData::default()
+    };
+    match e {
+        DomEvent::Mouse { kind, x, y, button, clicks } => {
+            let data = mouse(*x, *y, *button, *clicks, None);
+            if matches!(*kind, "click" | "auxclick" | "contextmenu") || kind.starts_with("pointer") {
+                T::Pointer { kind: (*kind).into(), data, pointer_id: 1, pointer_type: "mouse".into(), width: 1.0, height: 1.0, pressure: if left { 0.5 } else { 0.0 }, is_primary: true }
+            } else {
+                T::Mouse { kind: (*kind).into(), data }
+            }
+        }
+        DomEvent::Hover { kind, x, y, related } => T::Mouse { kind: (*kind).into(), data: mouse(*x, *y, 0, 0, *related) },
+        DomEvent::Wheel { x, y, dx, dy } => T::Wheel { data: mouse(*x, *y, 0, 0, None), delta_x: f64::from(*dx), delta_y: f64::from(*dy), delta_z: 0.0, delta_mode: 0 },
+        DomEvent::Key { kind, key, vk } => {
+            let (name, code, key_code) = key_names(*key, *vk, m.shift);
+            T::Keyboard { kind: (*kind).into(), key: name, code, location: 0, repeat: false, is_composing: false, modifiers: mods(m), key_code, char_code: 0 }
+        }
+        DomEvent::KeyPress(c) => {
+            T::Keyboard { kind: "keypress".into(), key: c.to_string(), code: String::new(), location: 0, repeat: false, is_composing: false, modifiers: mods(m), key_code: *c as u32, char_code: *c as u32 }
+        }
+        DomEvent::BeforeInput(text) => T::Input { kind: "beforeinput".into(), data: Some(text.clone()), input_type: "insertText".into(), is_composing: false },
+        DomEvent::Simple("input") => T::Input { kind: "input".into(), data: None, input_type: "insertText".into(), is_composing: false },
+        DomEvent::Simple(kind) => {
+            let bubbles = !matches!(*kind, "load" | "error" | "toggle");
+            let cancelable = matches!(*kind, "submit" | "reset");
+            T::Simple { kind: (*kind).into(), bubbles, cancelable }
+        }
+    }
+}
+
+/// Peticion de un script en los terminos del anfitrion del motor.
+pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
+    use host::{CacheMode as C, Credentials as K, RedirectMode as R, RequestMode as M};
+    host::FetchRequest {
+        url: r.url.clone(),
+        destination: match r.destination {
+            w::Destination::Script => host::Destination::Script,
+            w::Destination::Style => host::Destination::Style,
+            w::Destination::Image => host::Destination::Image,
+            w::Destination::Empty | w::Destination::Document => host::Destination::Empty,
+        },
+        mode: match r.mode.as_str() {
+            "no-cors" => M::NoCors,
+            "same-origin" => M::SameOrigin,
+            _ => M::Cors,
+        },
+        credentials: match r.credentials.as_str() {
+            "omit" => K::Omit,
+            "include" => K::Include,
+            _ => K::SameOrigin,
+        },
+        referrer_policy: host::ReferrerPolicy::parse(&r.referrer_policy),
+        method: r.method.clone(),
+        headers: r.headers.clone(),
+        body: r.body.as_ref().map(|b| b.to_vec()),
+        cache: match r.cache.as_str() {
+            "no-store" => C::NoStore,
+            "reload" => C::Reload,
+            "no-cache" => C::NoCache,
+            "force-cache" => C::ForceCache,
+            "only-if-cached" => C::OnlyIfCached,
+            _ => C::Default,
+        },
+        redirect: match r.redirect.as_str() {
+            "error" => R::Error,
+            "manual" => R::Manual,
+            _ => R::Follow,
+        },
+    }
+}
+
+/// Cabecera de respuesta tal como la ve el script.
+pub(crate) fn response_head(h: &host::ResponseHead) -> w::ResponseHead {
+    w::ResponseHead {
+        url: h.url.clone(),
+        status: h.status,
+        status_text: h.status_text.clone(),
+        headers: h.headers.clone(),
+        response_type: if h.opaque { "opaque" } else if h.cors { "cors" } else { "basic" }.into(),
+        redirected: h.redirected,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_have_dom_names() {
+        assert_eq!(key_names(Key::Enter, 13, false), ("Enter".into(), "Enter".into(), 13));
+        assert_eq!(key_names(Key::Other, 0x41, false), ("a".into(), "KeyA".into(), 65));
+        assert_eq!(key_names(Key::Other, 0x41, true).0, "A");
+        assert_eq!(key_names(Key::Other, 0x31, true).0, "!");
+        assert_eq!(key_names(Key::Other, 0xbf, false), ("/".into(), "Slash".into(), 191));
+        assert_eq!(key_names(Key::Other, 0x07, false).0, "Unidentified");
+    }
+
+    #[test]
+    fn utf16_offsets_map_to_bytes() {
+        assert_eq!(utf16_to_byte("añ😀b", 0), 0);
+        assert_eq!(utf16_to_byte("añ😀b", 2), 3);
+        assert_eq!(utf16_to_byte("añ😀b", 4), 7);
+        assert_eq!(utf16_to_byte("añ😀b", 99), 8);
+    }
+}

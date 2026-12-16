@@ -16,8 +16,8 @@
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
-| webapi | API web para scripts: DOM, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento; aún sin conectar al motor |
-| engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios y animaciones CSS; **aún sin JavaScript** |
+| webapi | API web para scripts: DOM, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
+| engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos |
 
 ## html
 
@@ -126,7 +126,7 @@ No soportado o pendiente:
 - `Intl`, `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y varios realms por runtime.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
 - RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
-- `Date` usa un desplazamiento horario fijo, sin cambio de horario de verano.
+- `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo. No conoce nombres de zona.
 - El límite de memoria es una estimación del motor, no contrastada con la RAM real del proceso.
 
 ## rsmium
@@ -134,7 +134,20 @@ No soportado o pendiente:
 Medido en release: arranque en 64 ms; 14 MB de memoria privada en reposo y 50 MB con 10 pestañas
 (medido antes de conectar el motor de páginas).
 
+JavaScript se puede desactivar en Configuración (general) y por sitio desde la información del sitio; las páginas
+internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts necesitan del navegador:
+- Cookies y `localStorage`: copia en el renderer, enviada con cada documento; las escrituras se aplican a la copia y las
+  valida el navegador. Las cookies se vuelven a pedir tras cada escritura y cada petición de red.
+- Diálogos: `alert` se muestra sin bloquear; `confirm` devuelve `false` y `prompt` `null` al momento. `beforeunload` no retiene.
+- Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
+- Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
+- Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
+- Un script colgado se corta a los 20 s; a los 8 s el navegador ya ofrece esperar o salir. Heap de 384 MB por página.
+
 No soportado o pendiente:
+- `document.referrer` llega vacío y `history.length` vale 1; `sessionStorage` se pierde si la pestaña cambia de sitio.
+- Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
+- Los enlaces visitados no se guardan entre sesiones.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
 - iframes en proceso aparte, `blob:` y esquemas externos como `mailto:`.
@@ -168,10 +181,13 @@ Contra la huella digital: `navigator` y `screen` dan valores genéricos y redond
 0,1 ms de resolución y no existen `deviceMemory`, `connection`, `getBattery` ni `userAgentData`.
 
 No soportado (las API ausentes faltan de verdad, no son simulacros):
+- Acceso a los elementos por `id` como variables globales, `PerformanceObserver`, `document.fonts`, `navigator.sendBeacon`
+  y `visualViewport`.
 - Shadow DOM, custom elements, Web Animations, fullscreen y popover.
 - `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
 - Contextos de canvas, WebGL, reproducción de medios, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Iframes sin documento propio; módulos ES sin evaluar; XHR síncrono; `document.write` fuera del análisis.
+- `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.
 
@@ -179,15 +195,28 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 
 Comparado a la vista con Chrome 159 sin JavaScript: example.org, Hacker News, DuckDuckGo lite, rust-lang.org,
 Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde el logotipo en color y varios iconos.
-Medido en release: primer pintado entre 5 y 240 ms desde la cabecera, 7 a 65 MB de memoria privada por página
-y unos 2 ms por fotograma al desplazar Wikipedia.
+
+Con scripts (clásicos, en el orden del estándar: bloqueantes, `defer`, `async`, `document.write`), medido en release en
+diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (The Guardian, 5,8 s), `load` entre 150 ms y
+1,1 s, 18 a 124 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
+con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. Cinco de los diez
+sitios cargan módulos ES que no se ejecutan (GitHub, MDN, DuckDuckGo, El País, The Guardian): se ve su contenido
+estático; DuckDuckGo cae a su versión HTML. docs.rs necesita custom elements.
+
+El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su
+código, y las consultas de geometría y estilo que hace un script ven sus propios cambios.
 
 No soportado o pendiente:
-- JavaScript (el enlace con `webapi` está previsto pero sin conectar) y `Content-Security-Policy`.
+- Con scripts: los scripts no esperan a las hojas de estilo pendientes; las hojas que añade un script van al final de la
+  cascada; `scroll` solo se avisa para el documento; los eventos de transición no llevan `propertyName`; la selección
+  hecha por scripts no se pinta; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
+  `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
+- `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
+- Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
 - iframes, `<object>`, `<embed>`, `<meta name=viewport>` y hojas alternativas.
 - `backdrop-filter`, filtros SVG, `border-image`, `background-blend-mode`; máscaras solo como icono de un color.
 - SVG: filtros, máscaras, patrones, marcadores, `<image>`, `foreignObject`, `textPath` y animaciones.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
 - Arrastrar y soltar, `contenteditable`, `accesskey` y desplazamiento automático al seleccionar.
-- `:visited` solo marca los enlaces seguidos en el propio documento; `prefers-reduced-motion` no se consulta.
+- `:visited` marca los enlaces seguidos en el propio documento y los que indique el anfitrión.
 - La página no pide `/favicon.ico` si no lo declara.

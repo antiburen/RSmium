@@ -173,3 +173,15 @@ fn window_api_b64(b: &[u8]) -> String {
     }
     out
 }
+
+#[test]
+fn document_write_se_analiza_en_el_acto() {
+    let (mut w, sh) = window_with(
+        "<body><script>document.write('<p id=a>uno</p><script>window.anidado = document.getElementById(\\'a\\') !== null<\\/script><p id=b>dos</p>'); \
+         window.visto = document.getElementById('b') !== null && window.anidado === true;</script><p id=c>tres</p>",
+        WindowOptions::default(),
+    );
+    assert_eq!(js(&mut w, "String(visto)"), "true");
+    assert_eq!(js(&mut w, "[...document.querySelectorAll('p')].map(p => p.id).join()"), "a,b,c");
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}

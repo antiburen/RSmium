@@ -957,6 +957,11 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             // Sin acceso a la otra ventana (como con `noopener`).
             Ok(Value::NULL)
         })
+        .method("reportError", 1, |cx, rt, call| {
+            need(cx, rt, call, 1, "reportError")?;
+            crate::events::report_exception(cx, rt, call.arg(0))?;
+            UNDEF
+        })
         .method("btoa", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "btoa")?;
             let s = rt.value_to_utf16(call.arg(0)).map_err(|e| cx.jerr(e))?;

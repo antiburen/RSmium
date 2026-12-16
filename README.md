@@ -3,7 +3,7 @@
 Navegador web escrito desde cero en Rust: motor, JavaScript, red e interfaz propios, sin crates de terceros.
 Toma Chromium como referencia de arquitectura y de experiencia de uso, no como base de código.
 
-**Estado: en desarrollo temprano. Muestra páginas reales sin JavaScript; no está listo para uso diario ni ha pasado una auditoría de seguridad.**
+**Estado: en desarrollo temprano. Muestra páginas reales y ejecuta sus scripts clásicos (aún sin módulos ES); no está listo para uso diario ni ha pasado una auditoría de seguridad.**
 
 - Privacidad y seguridad obligatorias: sin telemetría, renderizado aislado por sitio y cookies de terceros bloqueadas.
 - Uso de RAM medido y con presupuestos explícitos.

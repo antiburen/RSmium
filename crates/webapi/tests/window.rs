@@ -125,3 +125,55 @@ fn foco() {
     );
     assert!(sh.focus.borrow().is_none());
 }
+
+#[test]
+fn estado_de_controles_para_el_integrador() {
+    let (mut w, _) = window_with("<input id=t value=a><input id=c type=checkbox><select id=s><option>x<option id=o>y</select><p id=p>", WindowOptions::default());
+    let id = |w: &Window, id: &str| w.document().element_by_id(id).unwrap();
+    assert_eq!(w.control_state(id(&w, "t")).unwrap().value, "a");
+    assert!(w.control_state(id(&w, "p")).is_none());
+    check(&mut w, "document.getElementById('t').value = 'b'; document.getElementById('c').checked = true; document.getElementById('s').value = 'y';");
+    assert_eq!(w.control_state(id(&w, "t")).unwrap().value, "b");
+    assert!(w.control_state(id(&w, "c")).unwrap().checked);
+    let s = w.control_state(id(&w, "s")).unwrap();
+    assert_eq!((s.value.as_str(), s.selected), ("y", vec![id(&w, "o")]));
+}
+
+#[test]
+fn arbol_prestado_por_el_integrador() {
+    let (mut w, _) = window_with("<p id=a>uno</p>", WindowOptions::default());
+    // El integrador se queda con el arbol y lo lee sin pasar por la ventana.
+    let mut tree = Tree::empty();
+    w.swap_tree(&mut tree);
+    let a = tree.get().element_by_id("a").unwrap();
+    assert_eq!(tree.get().text_content(a), "uno");
+    assert!(tree.parser().is_none());
+    // Lo presta para una llamada y ve despues lo que cambio el script.
+    w.swap_tree(&mut tree);
+    check(&mut w, "document.getElementById('a').textContent = 'dos'; document.body.appendChild(document.createElement('b')).id = 'n';");
+    w.swap_tree(&mut tree);
+    assert_eq!(tree.get().text_content(a), "dos");
+    assert!(tree.get().element_by_id("n").is_some());
+    // Soltar la ventana sin el arbol no rompe nada: sus envoltorios apuntan a nodos ajenos.
+    w.collect_garbage();
+    drop(w);
+    assert_eq!(tree.get().text_content(a), "dos");
+}
+
+#[test]
+fn css_supports_escape_y_report_error() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        assert(CSS.supports('display', 'grid')); assert(!CSS.supports('display', 'rejilla')); assert(!CSS.supports('no-existe', '1px'));
+        assert(CSS.supports('(display: flex)')); assert(CSS.supports('display: flex')); assert(!CSS.supports('(display: nada)'));
+        assert(CSS.supports('(display: flex) and (color: red)')); assert(!CSS.supports('(display: flex) and (color: nada)'));
+        assert(CSS.supports('(display: nada) or (color: red)')); assert(CSS.supports('not (display: nada)')); assert(CSS.supports('((display: flex))'));
+        assert(CSS.supports('--mi-variable', 'lo que sea')); assert(!CSS.supports('selector(:has(a))')); assert(!CSS.supports('(display: flex'));
+        eq(CSS.escape('a.b#c'), 'a\\.b\\#c'); eq(CSS.escape('1a'), '\\31 a'); eq(CSS.escape('-'), '\\-'); eq(CSS.escape('ñ_-x'), 'ñ_-x');
+        window.visto = 0; addEventListener('error', e => { visto++; e.preventDefault(); }); reportError(new Error('avisado')); eq(visto, 1);
+        "#,
+    );
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}

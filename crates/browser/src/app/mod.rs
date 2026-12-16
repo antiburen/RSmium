@@ -208,7 +208,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     };
     let normal = net_context(&profile, false);
     let cfg = HostConfig { log_console: opts.log_console, ..HostConfig::default() };
-    let procs = Processes::new(cfg, fonts.clone(), waker.clone());
+    let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
+    procs.scripts.load(&profile.settings.permissions, &rsm_sys::system::preferred_languages().unwrap_or_default());
     let test = opts.test_script.is_some();
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 4 << 20, 1 << 20);
     let s = Shared {
@@ -1162,6 +1163,8 @@ impl App {
             | PageEvent::SameDocument { page, .. }
             | PageEvent::TextInput { page, .. }
             | PageEvent::Unresponsive { page, .. }
+            | PageEvent::HistoryGo { page, .. }
+            | PageEvent::Reload { page }
             | PageEvent::Gone { page, .. } => *page,
         };
         let Some((w, t)) = self.find_page(page) else { return };
@@ -1320,6 +1323,8 @@ impl App {
                     }
                 }
             }
+            PageEvent::HistoryGo { delta, .. } => self.go_history(w, t, delta),
+            PageEvent::Reload { .. } => self.reload(w, t, false),
             PageEvent::Unresponsive { hung, .. } => {
                 self.windows[w].tabs[t].hung = hung;
                 self.windows[w].redraw();
@@ -1659,6 +1664,17 @@ impl App {
                     self.s.profile.dirty_settings = true;
                 }
             }
+            Cmd::ToggleSiteScripts => {
+                let active = self.windows[w].active;
+                if let Some(u) = self.windows[w].tab().url().filter(|u| matches!(u.scheme(), "http" | "https")) {
+                    let allow = !self.s.procs.scripts.allows(u);
+                    let host = u.host_str().unwrap_or("").to_string();
+                    self.s.procs.scripts.set_site(&mut self.s.profile.settings.permissions, &host, allow);
+                    self.s.profile.dirty_settings = true;
+                    // El cambio vale para el documento siguiente: se recarga este.
+                    self.reload(w, active, false);
+                }
+            }
             Cmd::OpenPopup => {
                 if let Some(u) = self.windows[w].tab_mut().opener_popup_blocked.take() {
                     let t = self.new_tab(w, active + 1, true);
@@ -1695,6 +1711,7 @@ impl App {
             SettingChange::Engine(v) => st.search_engine = v,
             SettingChange::Startup(v) => st.startup = v,
             SettingChange::AskDownload(v) => st.ask_download_location = v,
+            SettingChange::Javascript(v) => self.s.procs.scripts.set_enabled(&mut st.permissions, v),
         }
         self.s.profile.dirty_settings = true;
         if theme {
@@ -1812,8 +1829,10 @@ impl App {
             // `localStorage` y los permisos no guardan fechas: se borran enteros.
             ctx.storage.clear();
             if !incognito {
-                self.s.profile.settings.permissions.clear();
+                // La preferencia de JavaScript es un ajuste, no un dato de navegacion.
+                self.s.profile.settings.permissions.retain(|(k, _)| crate::host::scripts::ScriptPolicy::is_preference(k));
                 self.s.profile.dirty_settings = true;
+                self.s.procs.scripts.clear_visited();
             }
         }
         if flags & 4 != 0 {

@@ -896,6 +896,7 @@ impl BrowserWindow {
                     (Some(Overlay::SiteInfo), 0) => Some(Cmd::ClearSiteData),
                     (Some(Overlay::SiteInfo), 1) => Some(Cmd::ResetPermissions),
                     (Some(Overlay::SiteInfo), 2) => Some(Cmd::ZoomReset),
+                    (Some(Overlay::SiteInfo), 3) => Some(Cmd::ToggleSiteScripts),
                     _ => None,
                 };
                 self.close_overlay();

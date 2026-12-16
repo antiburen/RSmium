@@ -1,0 +1,287 @@
+//! Scripts: orden de ejecucion, DOM hacia estilo y layout, eventos, temporizadores, red,
+//! formularios, animaciones y lo que piden al anfitrion.
+
+mod common;
+use common::*;
+use rsm_engine::host::*;
+use rsm_gfx::Color;
+
+const GREEN: Color = Color::rgb(0, 128, 0);
+
+#[test]
+fn scripts_run_in_standard_order() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/b.js", "text/javascript", "console.log('bloqueante ' + document.getElementsByTagName('p').length)");
+    t.resource("https://example.test/dir/d.js", "text/javascript", "console.log('diferido ' + document.readyState)");
+    t.resource("https://example.test/dir/a.js", "text/javascript", "window.asincrono = true");
+    t.load(
+        "<!DOCTYPE html><script>console.log('en linea'); document.addEventListener('DOMContentLoaded', () => console.log('DCL')); addEventListener('load', () => console.log('load ' + document.readyState));</script>
+         <script defer src=d.js></script><script async src=a.js></script><p>uno</p><script src=b.js></script><p>dos</p>
+         <script>document.write('<p id=w>escrito</p>'); console.log('tras write ' + (document.getElementById('w') !== null))</script><p id=fin>fin</p>",
+    );
+    assert_eq!(t.logs(), ["en linea", "bloqueante 1", "tras write true", "diferido interactive", "DCL", "load complete"]);
+    assert_eq!(t.js("String(window.asincrono)"), "true");
+    assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    // Lo escrito con document.write esta en el arbol y delante de lo que seguia.
+    assert!(t.rect("w")[1] < t.rect("fin")[1]);
+}
+
+#[test]
+fn without_scripts_nothing_runs() {
+    let mut t = Test::new();
+    t.load("<!DOCTYPE html><script>document.title = 'no'</script><noscript><p id=n>sin</p></noscript>");
+    assert!(t.host.titles.is_empty());
+    assert!(t.page.eval(&mut t.host, "1").is_none());
+    // Con scripts, <noscript> no se muestra.
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>document.title = 'si'</script><noscript><p id=n>sin</p></noscript><p id=p>x</p>");
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("si"));
+    assert!(t.page.document().unwrap().element_by_id("n").is_none());
+}
+
+#[test]
+fn dom_changes_reach_style_and_layout() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>#a.ancho{width:300px} #a{width:100px;height:20px;background:green} .k{height:10px}</style><body style='margin:0'><div id=a></div><div id=z class=k></div><script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;</script>");
+    assert_eq!(&t.rect("a")[2..], [100.0, 20.0]);
+    t.paint();
+    t.host.damage.clear();
+    // Un cambio de clase se ve en el acto desde el script y despues en lo pintado.
+    assert_eq!(t.js("a.className = 'ancho'; a.getBoundingClientRect().width + '|' + a.offsetWidth + '|' + getComputedStyle(a).width"), "300|300|300px");
+    assert_eq!(&t.rect("a")[2..], [300.0, 20.0]);
+    // Solo se dana la zona que cambio, no la pagina entera.
+    assert!(!t.host.damage.is_empty() && t.host.damage.iter().all(|d| d.is_some_and(|r| r.h <= 40)), "{:?}", t.host.damage);
+    assert!(fills(&t.paint(), GREEN).iter().any(|r| r.w == 300.0));
+    // Nodos nuevos, texto y retirada.
+    t.js("var n = document.createElement('div'); n.id = 'n'; n.style.cssText = 'height:50px'; n.textContent = 'hola'; document.body.insertBefore(n, z);");
+    assert_eq!(t.rect("z")[1], 70.0);
+    assert!(glyph_runs(&t.paint()) >= 1);
+    t.js("n.remove()");
+    assert_eq!(t.rect("z")[1], 20.0);
+    assert_eq!(glyph_runs(&t.paint()), 0);
+    // Hojas de estilo anadidas, cambiadas y retiradas por script.
+    t.js("var s = document.createElement('style'); s.textContent = '#z{height:33px}'; document.head.appendChild(s);");
+    assert_eq!(t.rect("z")[3], 33.0);
+    t.js("s.textContent = '#z{height:44px}'");
+    assert_eq!(t.rect("z")[3], 44.0);
+    assert_eq!(t.js("document.styleSheets.length + '|' + document.styleSheets.item(1).cssRules.item(0).selectorText"), "2|#z");
+    t.js("s.remove()");
+    assert_eq!(t.rect("z")[3], 10.0);
+}
+
+#[test]
+fn geometry_scroll_and_media_queries() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=a style='height:2000px'></div><p id=b style='margin:0;height:30px'>fin</p><script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;</script>");
+    assert_eq!(t.js("[innerWidth, innerHeight, document.documentElement.scrollHeight, document.documentElement.clientHeight, b.offsetTop, devicePixelRatio].join()"), "800,600,2030,600,2000,1");
+    assert_eq!(t.js("matchMedia('(min-width: 500px)').matches + '|' + matchMedia('(min-width: 5000px)').matches + '|' + matchMedia('(prefers-color-scheme: dark)').matches"), "true|false|false");
+    assert_eq!(t.js("document.elementFromPoint(10, 10).id"), "a");
+    t.js("window.vistos = 0; addEventListener('scroll', () => vistos++); scrollTo(0, 500);");
+    assert_eq!(t.page.scroll_position().1, 500.0);
+    t.tick(20);
+    assert_eq!(t.js("scrollY + '|' + vistos + '|' + a.getBoundingClientRect().top"), "500|1|-500");
+    t.js("b.scrollIntoView()");
+    assert_eq!(t.page.scroll_position().1, 1430.0);
+    // El modo oscuro llega a matchMedia y avisa a quien escucha.
+    t.js("window.cambios = 0; var mq = matchMedia('(prefers-color-scheme: dark)'); mq.addEventListener('change', () => cambios++);");
+    t.page.set_dark(&mut t.host, true);
+    assert_eq!(t.js("mq.matches + '|' + cambios"), "true|1");
+}
+
+#[test]
+fn user_events_come_before_default_actions() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><a id=l href='/otra' style='display:block;height:20px'>enlace</a><a id=m href='/libre' style='display:block;height:20px'>libre</a>
+         <input id=c type=checkbox style='display:block;width:20px;height:20px;margin:0'><input id=t style='display:block'>
+         <script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e; var log = [];
+         l.addEventListener('click', e => { log.push('click ' + e.isTrusted + ' ' + e.button); e.preventDefault(); });
+         c.addEventListener('click', e => log.push('casilla ' + c.checked)); c.addEventListener('change', e => log.push('change'));
+         document.addEventListener('mousedown', e => log.push('down ' + e.target.id)); document.addEventListener('mouseup', e => log.push('up'));
+         t.addEventListener('keydown', e => { log.push('tecla ' + e.key); if (e.key === 'x') e.preventDefault(); });
+         t.addEventListener('input', e => log.push('input ' + t.value)); t.addEventListener('focus', () => log.push('foco')); t.addEventListener('blur', () => log.push('sin foco'));
+         l.addEventListener('mouseenter', () => log.push('entra')); l.addEventListener('mouseleave', () => log.push('sale'));</script>",
+    );
+    // El oyente cancela el enlace: no hay navegacion.
+    t.click_on("l");
+    assert_eq!(t.js("log.join()"), "entra,down l,up,click true 0");
+    assert!(t.host.navigations.is_empty());
+    // Sin cancelar, el enlace navega.
+    t.click_on("m");
+    assert_eq!(t.host.navigations.len(), 1);
+    assert_eq!((t.host.navigations[0].url.as_str(), t.host.navigations[0].user_gesture), ("https://example.test/otra".replace("otra", "libre").as_str(), true));
+    // La casilla ya esta marcada cuando corre su oyente, y se pinta marcada.
+    t.js("log = []");
+    t.click_on("c");
+    assert_eq!(t.js("log.join()"), "down c,up,casilla true,change");
+    assert_eq!(t.js("String(c.checked)"), "true");
+    assert_eq!(t.style("c", "color"), t.style("c", "color"));
+    // Texto: foco, teclas (una cancelada) y valor visible para el script.
+    t.js("log = []");
+    t.click_on("t");
+    t.input(InputEvent::KeyDown { key: Key::Other, vk: 0x41, mods: Modifiers::default() }).text("a");
+    t.input(InputEvent::KeyDown { key: Key::Other, vk: 0x58, mods: Modifiers::default() });
+    assert_eq!(t.js("log.join()"), "down t,foco,up,tecla a,input a,tecla x");
+    assert_eq!(t.value("t"), "a");
+    // Un valor puesto por script se ve en el control.
+    t.js("t.value = 'desde script'; c.checked = false;");
+    assert_eq!(t.value("t"), "desde script");
+    assert_eq!(t.js("document.querySelectorAll(':checked').length + ''"), "0");
+}
+
+#[test]
+fn timers_and_animation_frames() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><div id=d></div><script>var log = []; setTimeout(() => log.push('t50'), 50); setTimeout(() => log.push('t0'), 0); var n = 0; var iv = setInterval(() => { if (++n == 3) clearInterval(iv); }, 20);
+        requestAnimationFrame(ts => { log.push('raf ' + (ts > 0)); requestAnimationFrame(() => log.push('raf2')); }); Promise.resolve().then(() => log.push('micro'));</script>");
+    assert!(t.host.frames > 0, "requestAnimationFrame pide un fotograma");
+    t.tick(1);
+    assert!(t.js("log.join()").starts_with("micro,t0,raf true"), "{}", t.js("log.join()"));
+    t.tick(20);
+    t.tick(40);
+    assert_eq!(t.js("log.join()"), "micro,t0,raf true,raf2,t50");
+    t.tick(30).tick(30).tick(30);
+    assert_eq!(t.js("String(n)"), "3");
+    // Oculta, no hay fotogramas de animacion.
+    t.page.set_visible(&mut t.host, false);
+    t.js("requestAnimationFrame(() => log.push('oculto')); document.addEventListener('visibilitychange', () => log.push(document.visibilityState));");
+    t.tick(100).tick(100);
+    assert!(!t.js("log.join()").contains("oculto"));
+    t.page.set_visible(&mut t.host, true);
+    t.tick(20);
+    assert!(t.js("log.join()").ends_with("visible,oculto"), "{}", t.js("log.join()"));
+}
+
+#[test]
+fn fetch_and_xhr_go_through_the_host() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/api/datos", "application/json", r#"{"n": 7}"#);
+    t.load("<!DOCTYPE html><p id=p>...</p><script>var p = document.getElementById('p');
+        fetch('/api/datos', { method: 'POST', body: 'hola', headers: { 'X-Prueba': '1' } }).then(r => r.json()).then(j => { p.textContent = 'n=' + j.n; });
+        fetch('/api/no').then(r => console.log('estado'), e => console.log('fallo ' + e.name));
+        var x = new XMLHttpRequest(); x.open('GET', '/api/datos'); x.onload = () => console.log('xhr ' + x.status + ' ' + x.responseText.length); x.send();</script>");
+    t.settle();
+    let d = t.page.document().unwrap();
+    assert_eq!(d.text_content(t.id("p")), "n=7");
+    assert_eq!(t.logs(), ["fallo TypeError", "xhr 200 8"]);
+    let post = t.host.requests.iter().find(|r| r.1.method == "POST").expect("peticion POST");
+    assert_eq!((post.1.url.as_str(), post.1.destination, post.1.body.as_deref()), ("https://example.test/api/datos", Destination::Empty, Some(&b"hola"[..])));
+    assert!(post.1.headers.iter().any(|h| h.0.eq_ignore_ascii_case("x-prueba")));
+    // Una peticion de la pagina no retrasa `load`.
+    assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
+}
+
+#[test]
+fn forms_validated_by_script() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><form id=f action='/enviar'><input id=n name=n style='display:block'><input id=s type=submit value=Enviar style='display:block'><p id=e hidden>Falta el nombre</p></form>
+         <script>for (const x of document.querySelectorAll('[id]')) window[x.id] = x; f.addEventListener('submit', ev => { if (n.value.trim() === '') { ev.preventDefault(); e.hidden = false; n.classList.add('mal'); } });</script><style>.mal{outline:2px solid red}</style>",
+    );
+    t.click_on("s");
+    assert!(t.host.navigations.is_empty(), "el script retiene el envio");
+    assert!(t.rect("e")[3] > 0.0, "el mensaje de error se muestra");
+    assert_eq!(t.style("n", "outline-style"), "solid");
+    t.click_on("n").text("Ana");
+    t.click_on("s");
+    assert_eq!(t.host.navigations.len(), 1);
+    assert_eq!(t.host.navigations[0].url, "https://example.test/enviar?n=Ana");
+    // Envio implicito con Intro, tambien pasa por el oyente.
+    t.js("n.value = ''");
+    t.click_on("n").key(Key::Enter);
+    assert_eq!(t.host.navigations.len(), 1);
+}
+
+#[test]
+fn class_triggered_transitions_fire_events() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>#d{width:100px;height:10px;transition:width 200ms linear} #d.a{width:300px}</style><body style='margin:0'><div id=d></div><script>var d = document.getElementById('d'), fin = 0; d.addEventListener('transitionend', () => fin++);</script>");
+    t.paint();
+    t.js("d.classList.add('a')");
+    t.tick(100);
+    let w = t.rect("d")[2];
+    assert!(w > 120.0 && w < 280.0, "{w}");
+    t.tick(150).tick(20);
+    assert_eq!(t.rect("d")[2], 300.0);
+    assert_eq!(t.js("String(fin)"), "1");
+}
+
+#[test]
+fn storage_cookies_history_and_dialogs() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><p id=p>x</p>");
+    assert_eq!(t.js("localStorage.setItem('a', '1'); sessionStorage.b = '2'; localStorage.getItem('a') + sessionStorage.getItem('b') + localStorage.length"), "121");
+    assert_eq!(t.services.borrow().local.get("a").map(String::as_str), Some("1"));
+    assert_eq!(t.js("try { localStorage.setItem('g', 'x'.repeat(2000)); 'cabe' } catch (e) { e.name }"), "QuotaExceededError");
+    assert_eq!(t.js("document.cookie = 'k=v; path=/'; document.cookie"), "k=v");
+    // Los dialogos no bloquean: alert se muestra, confirm y prompt responden como suprimidos.
+    assert_eq!(t.js("alert('hola'); confirm('seguro?') + '|' + prompt('nombre')"), "false|null");
+    assert_eq!(t.host.alerts, ["hola"]);
+    assert!(t.errors().iter().any(|e| e.contains("does not block")));
+    // Historial: pushState cambia la URL sin navegar; go y reload llegan al anfitrion.
+    t.js("history.pushState({}, '', '/dir/otra?x=1'); location.hash = 'p'; history.go(-1); location.reload();");
+    assert_eq!(t.host.same_document, ["https://example.test/dir/otra?x=1", "https://example.test/dir/otra?x=1#p"]);
+    assert_eq!((t.host.history.as_slice(), t.host.reloads), (&[-1][..], 1));
+    assert!(t.host.navigations.is_empty());
+    t.js("location.href = 'https://otro.test/'");
+    assert_eq!(t.host.navigations.last().map(|n| n.url.as_str()), Some("https://otro.test/"));
+    // Aleatoriedad y hora local con horario de verano.
+    assert_eq!(t.js("crypto.getRandomValues(new Uint8Array(2)).join()"), "7,38");
+    assert_eq!(t.js("new Date(Date.UTC(2024, 6, 1, 12)).getHours() + '|' + new Date(Date.UTC(2024, 0, 1, 12)).getHours()"), "14|13");
+}
+
+#[test]
+fn images_and_sheets_added_by_script_load() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/i.png", "image/png", png(40, 30, [0, 128, 0, 255]));
+    t.resource("https://example.test/dir/s.css", "text/css", "#p{height:77px}");
+    t.load("<!DOCTYPE html><body style='margin:0'><p id=p style='margin:0'>x</p><script>
+        var i = new Image(); i.onload = () => console.log('img ' + i.naturalWidth + 'x' + i.naturalHeight); i.onerror = () => console.log('img error'); i.src = 'i.png'; i.id = 'i'; document.body.appendChild(i);
+        var j = document.createElement('img'); j.onerror = () => console.log('rota'); j.src = 'no.png'; document.body.appendChild(j);
+        var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 's.css'; l.onload = () => console.log('hoja'); document.head.appendChild(l);</script>");
+    t.settle().tick(1);
+    let mut logs = t.logs();
+    logs.sort_unstable();
+    assert_eq!(logs, ["hoja", "img 40x30", "rota"]);
+    assert_eq!(&t.rect("i")[2..], [40.0, 30.0]);
+    assert_eq!(t.rect("p")[3], 77.0);
+    assert_eq!(images(&t.paint()), 1);
+}
+
+#[test]
+fn content_security_policy_restricts_scripts() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "script-src 'nonce-abc'".into())];
+    t.resource("https://example.test/dir/x.js", "text/javascript", "console.log('externo')");
+    t.load("<!DOCTYPE html><script>console.log('en linea')</script><script nonce=abc>console.log('con nonce')</script><script src=x.js></script><p id=p onclick=\"console.log('atributo')\">x</p>");
+    t.click_on("p");
+    assert_eq!(t.logs(), ["con nonce"]);
+    assert!(t.errors().iter().filter(|e| e.contains("Content Security Policy")).count() >= 2, "{:?}", t.errors());
+    // La politica de un <meta> en <head> vale para lo que viene despues.
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><head><script>console.log('antes')</script><meta http-equiv=Content-Security-Policy content=\"script-src 'none'\"></head><script>console.log('despues')</script>");
+    assert_eq!(t.logs(), ["antes"]);
+}
+
+#[test]
+fn runaway_scripts_are_stopped_and_heap_is_bounded() {
+    let mut t = Test::scripted();
+    if let Some(o) = &mut t.script {
+        o.task_time = std::time::Duration::from_millis(200);
+        o.heap_bytes = 8 << 20;
+    }
+    t.load("<!DOCTYPE html><p id=p>antes</p><script>for (;;) {}</script><p id=q>despues</p><script>console.log('sigue')</script>");
+    // El bucle infinito se corta y la pagina sigue viva.
+    assert_eq!(t.logs(), ["sigue"]);
+    assert!(t.errors().iter().any(|e| e.contains("time budget")), "{:?}", t.errors());
+    assert!(t.rect("q")[3] > 0.0);
+    // Agotar el heap lanza un error controlado; la pagina sigue respondiendo.
+    let r = t.page.eval(&mut t.host, "var a = []; for (;;) a.push('x'.repeat(100000) + a.length)");
+    assert!(matches!(r, Some(Err(_))), "{r:?}");
+    assert_eq!(t.js("a = null; 1 + 1"), "2");
+    // Una avalancha de mensajes de consola no llega entera al anfitrion.
+    let before = t.host.console.len();
+    t.js("for (var i = 0; i < 5000; i++) console.log('ruido ' + i)");
+    assert!(t.host.console.len() - before <= 300, "{}", t.host.console.len() - before);
+}

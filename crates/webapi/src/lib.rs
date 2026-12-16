@@ -7,6 +7,11 @@
 //! almacenamiento, dialogos, reloj, foco) se pide al integrador a traves del
 //! trait [`Host`].
 //!
+//! El integrador puede dejar el arbol dentro de la ventana y leerlo con
+//! [`Window::document`], o quedarselo y prestarlo en cada llamada con
+//! [`Window::swap_tree`] (asi lo hace `rsm-engine`). El valor y la marca de los
+//! controles de formulario segun los scripts se leen con [`Window::control_state`].
+//!
 //! Solo usa `std`, no contiene `unsafe` y trata los scripts como hostiles:
 //! limites de nodos, profundidad, oyentes, temporizadores y tareas, y un
 //! presupuesto de tiempo por tarea.
@@ -69,8 +74,9 @@ mod window;
 mod window_api;
 
 pub use csp::Policy as CspPolicy;
+pub use cx::DocSlot as Tree;
 pub use host::*;
 pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use scripts::ScriptOutcome;
-pub use window::{Window, WindowOptions};
+pub use window::{ControlState, Window, WindowOptions};
 pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT};

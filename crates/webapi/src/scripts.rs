@@ -419,9 +419,37 @@ fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResul
     if !ok {
         // Sin punto de insercion (documento ya cargado o script asincrono): se ignora.
         cx.console(ConsoleLevel::Warn, "document.write() outside of the parser is ignored.");
+        return UNDEF;
     }
+    // Lo escrito se analiza en el acto, hasta el punto de insercion: el script que sigue ya
+    // lo encuentra en el arbol. Un script en linea escrito asi se ejecuta aqui mismo; uno
+    // externo deja el analisis detenido hasta que el integrador lo ejecute.
+    cx.page.borrow_mut().scripts.write_depth += 1;
+    let r = pump_written(cx, rt);
+    cx.page.borrow_mut().scripts.write_depth -= 1;
+    r?;
     UNDEF
 }
+fn pump_written(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    loop {
+        if has_blocking(cx) {
+            return Ok(());
+        }
+        let ev = match &mut *cx.doc.borrow_mut() {
+            crate::cx::DocSlot::Parsing(p) => p.run(),
+            crate::cx::DocSlot::Owned(_) => return Ok(()),
+        };
+        let rsm_html::ParseEvent::Script(n) = ev else { return Ok(()) };
+        mark_parser_inserted(cx, n);
+        if prepare(cx, rt, n, true)? == ScriptOutcome::Blocking {
+            return Ok(());
+        }
+        if let crate::cx::DocSlot::Parsing(p) = &mut *cx.doc.borrow_mut() {
+            p.script_finished();
+        }
+    }
+}
+
 pub(crate) fn document_write(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     write(cx, rt, call, false)
 }

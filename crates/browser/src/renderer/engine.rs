@@ -31,6 +31,30 @@ pub struct EngineInit {
     pub scheme: ColorScheme,
     /// Despierta al hilo principal desde otro hilo: provoca un `tick` de las paginas.
     pub waker: Arc<dyn Fn() + Send + Sync>,
+    pub environment: Arc<Environment>,
+}
+
+/// Preferencias del usuario que ven las paginas.
+#[derive(Debug, Clone, Default)]
+pub struct Environment {
+    pub reduced_motion: bool,
+    /// Cambios de desplazamiento de la zona horaria: (ms UTC desde 1970, minutos al este).
+    pub time_zone: Vec<(i64, i32)>,
+    pub languages: Vec<String>,
+}
+
+/// Lo que el navegador concede a los scripts del proximo documento de una pagina.
+#[derive(Debug, Clone)]
+pub struct ScriptContext {
+    pub doc: DocumentId,
+    pub enabled: bool,
+    pub cookies_allowed: bool,
+    pub cookies: String,
+    pub local: Vec<(String, String)>,
+    pub visited: Vec<String>,
+    pub referrer: String,
+    pub history_length: u32,
+    pub time_origin_ms: i64,
 }
 
 /// Crea el motor de una pagina.
@@ -122,6 +146,10 @@ pub trait EngineHost {
     fn invalidate(&mut self, rect: Option<Rect>);
     /// Pide un `tick` en el proximo fotograma.
     fn request_animation_frame(&mut self);
+    /// `history.go(delta)` de la pagina.
+    fn history_go(&mut self, delta: i32);
+    /// `location.reload()` de la pagina.
+    fn reload(&mut self);
 }
 
 /// Motor de una pagina. Los metodos por defecto no hacen nada.
@@ -150,6 +178,9 @@ pub trait PageEngine {
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str) {}
+    /// Llega antes del `load_document` del documento `ctx.doc`.
+    fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext) {}
+    fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {}
     /// Temporizadores y animaciones. Devuelve cuando quiere el siguiente `tick`.
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         None

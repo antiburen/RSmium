@@ -1552,6 +1552,18 @@ fn set_value(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()> {
 }
 
 /// El integrador cambia el valor por una accion del usuario (ya validada).
+/// Estado de un control tal como lo ven los scripts, para que el integrador lo pinte.
+pub(crate) fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState> {
+    let d = cx.doc();
+    let name = local(&d, n);
+    if !d.element(n).is_some_and(|e| e.namespace == rsm_dom::Namespace::Html) || !matches!(name.as_str(), "input" | "textarea" | "select") {
+        return None;
+    }
+    let s = cx.s.borrow();
+    let selected = if name == "select" { select_options(&d, n).into_iter().filter(|&o| option_selected_in(&d, &s, o)).collect() } else { Vec::new() };
+    Some(crate::ControlState { value: control_value_in(&d, &s, n), checked: name == "input" && checked_in(&d, &s, n), selected })
+}
+
 pub(crate) fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()> {
     set_value(cx, rt, n, v)
 }

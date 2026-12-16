@@ -1,26 +1,31 @@
 //! Ciclo de vida de un documento: analisis incremental, hojas de estilo, recursos, estado de
 //! carga, temporizadores y pintura.
 //!
-//! No soportado: `Content-Security-Policy` (sin scripts no hay nada que ejecutar, pero tampoco
-//! se restringen las imagenes ni los estilos), marcos (`<iframe>`, `<frame>`), `<object>` y
+//! Con scripts ([`ScriptOptions`]), el documento pasa a ser de la ventana de `rsm-webapi` y
+//! este modulo solo lo lee; lo que los scripts provocan se atiende en `scripted.rs`.
+//!
+//! No soportado: `Content-Security-Policy` fuera de los scripts (no restringe imagenes ni
+//! estilos), marcos (`<iframe>`, `<frame>`), `<object>` y
 //! `<embed>`, `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
 //! alternativas y el icono implicito `/favicon.ico`, que la pagina no pide.
 
 use crate::controls;
 use crate::fonts::FontRequest;
-use crate::hooks::{ScriptOutcome, Scripting, Stage};
+use crate::dom::{Dom, Lent};
 use crate::host::*;
 use crate::images::looks_like_svg;
 use crate::input::InputState;
 use crate::limits::*;
 use crate::svg;
 use crate::util::{self, collapse, trim};
-use crate::view::{Env, View, allowed};
-use rsm_css::{MediaList, Origin, SheetId, StyleSheet};
+use crate::script::Script;
+use crate::view::{Env, SheetSlot, View, allowed};
+use rsm_css::{MediaList, Origin, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::{DisplayList, IRect};
 use rsm_html::encoding::{Decoder, sniff_bom};
 use rsm_html::{Encoding, Notification, ParseEvent, Parser, ParserOptions};
+use rsm_webapi as w;
 use rsm_url::Url;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -39,7 +44,10 @@ enum DocKind {
 }
 
 /// A que pertenece una peticion en curso.
-enum Fetch {
+pub(crate) enum Fetch {
+    /// Peticion de un script: su identificador en la ventana, si retrasa `load` (es de un
+    /// `<script src>`) y el `integrity` que debe cumplir.
+    Script(u64, bool, Option<String>),
     /// Hoja de un `<link>` o de un `@import`.
     Sheet(u32),
     Image(Rc<str>),
@@ -61,20 +69,30 @@ struct Loading {
     integrity: Option<String>,
 }
 
-/// Hoja de estilo del documento, en orden.
-struct Slot {
-    id: Option<SheetId>,
-    loading: bool,
-}
-
 pub(crate) struct Doc {
-    pub parser: Parser,
-    pub view: View,
+    pub dom: Dom,
+    pub view: Lent<View>,
     pub url: Url,
     pub base: Url,
     pub default_target: Option<String>,
     pub input: InputState,
-    pub scripting: Option<Box<dyn Scripting>>,
+    /// Con lo que se crean los scripts, por si hay que volver a empezar el documento.
+    script_options: Option<ScriptOptions>,
+    /// Cabeceras `Content-Security-Policy` de la respuesta.
+    csp: Vec<String>,
+    /// Elementos cuyo recurso termino: falta avisar a los scripts con `load` o `error`.
+    pub(crate) loads: Vec<(NodeId, bool)>,
+    /// Ultimo fotograma ofrecido a `requestAnimationFrame`.
+    pub(crate) frame_at: Option<Instant>,
+    /// Desplazamiento del documento ya comunicado con `scroll`.
+    pub(crate) scroll_seen: (f32, f32),
+    /// Estilos ya ofrecidos a los observadores de tamano e interseccion.
+    pub(crate) observed: (u64, (f32, f32)),
+    /// Cupo de mensajes de consola: instante de la ultima reposicion y cuantos quedan.
+    pub(crate) console_quota: (Instant, f32),
+    /// Ya se esta atendiendo la cola de los scripts.
+    pub(crate) draining: bool,
+    visited: Rc<std::collections::HashSet<String>>,
     kind: DocKind,
     decoder: Option<Decoder>,
     raw: Option<Vec<u8>>,
@@ -85,15 +103,17 @@ pub(crate) struct Doc {
     stopped: bool,
     failed: bool,
     /// El parser espera a un script.
-    blocked: bool,
-    base_set: bool,
+    pub(crate) blocked: bool,
+    /// Scripts ya ejecutados cuyo punto de insercion sigue abierto porque escribieron otro
+    /// script externo que aun no ha corrido.
+    pub(crate) open_scripts: u32,
+    pub(crate) base_set: bool,
     title: Option<String>,
     policy: Option<ReferrerPolicy>,
-    slots: Vec<Slot>,
     loading: HashMap<u32, Loading>,
     next_load: u32,
     sheets: usize,
-    fetches: HashMap<RequestId, Fetch>,
+    pub(crate) fetches: HashMap<RequestId, Fetch>,
     queue: VecDeque<(FetchRequest, Fetch)>,
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
@@ -109,7 +129,7 @@ pub(crate) struct Doc {
     last: Option<NodeId>,
     fragment_pending: bool,
     pub caret_at: Instant,
-    ahead: Duration,
+    pub(crate) ahead: Duration,
 }
 
 /// Una pagina: como mucho un documento a la vez.
@@ -117,6 +137,8 @@ pub struct Page {
     env: Env,
     /// Adelanto del reloj que dicta `tick` sobre el del sistema.
     ahead: Duration,
+    /// Enlaces que el anfitrion da por visitados para los documentos siguientes.
+    visited: Rc<std::collections::HashSet<String>>,
     pub(crate) doc: Option<Doc>,
 }
 
@@ -156,21 +178,28 @@ impl Page {
             reduced_motion: o.reduced_motion,
             fonts: o.fonts,
             waker: o.waker,
+            scripting: false,
         };
-        Page { env, ahead: Duration::ZERO, doc: None }
+        Page { env, ahead: Duration::ZERO, visited: Rc::default(), doc: None }
     }
 
-    /// Empieza un documento. `scripting` conecta los scripts; sin el, la pagina se comporta
-    /// como con JavaScript desactivado.
-    pub fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, scripting: Option<Box<dyn Scripting>>) {
+    /// Enlaces que se pintan como visitados en los documentos que se carguen a partir de
+    /// ahora. El anfitrion decide cuales: el motor no tiene otra fuente, y a los scripts
+    /// `:visited` nunca les llega (ver `rsm-css`).
+    pub fn set_visited_links(&mut self, urls: Vec<String>) {
+        self.visited = Rc::new(urls.into_iter().take(MAX_VISITED).collect());
+    }
+
+    /// Empieza un documento. `script` permite ejecutar sus scripts; sin el, la pagina se
+    /// comporta como con JavaScript desactivado.
+    pub fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>) {
         if let Some(mut old) = self.doc.take() {
             old.cancel_all(host);
-            if let Some(s) = &mut old.scripting {
-                s.stage(old.parser.document_mut(), Stage::Unload);
-            }
+            old.unload(host);
         }
         host.set_cursor(Cursor::Arrow);
-        let d = Doc::new(self.env.clone(), head, scripting, None, self.ahead);
+        let mut d = Doc::new(self.env.clone(), head, script, None, self.ahead);
+        d.visited = self.visited.clone();
         self.doc = Some(d);
         let d = self.doc.as_mut().expect("recien creado");
         d.begin(host, head);
@@ -182,9 +211,10 @@ impl Page {
         let Some(d) = &mut self.doc else { return };
         if let Some(enc) = d.data(host, data) {
             // Un `<meta charset>` tardio: se vuelve a empezar con esa codificacion.
-            let (head, raw, scripting) = (d.head(), d.raw.take().unwrap_or_default(), d.scripting.take());
+            let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
             d.cancel_all(host);
-            let mut n = Doc::new(self.env.clone(), &head, scripting, Some(enc), self.ahead);
+            let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.ahead);
+            n.visited = self.visited.clone();
             n.begin(host, &head);
             n.data(host, &raw);
             self.doc = Some(n);
@@ -221,7 +251,18 @@ impl Page {
     }
 
     pub fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32) {
+        let same = (self.env.width, self.env.height, self.env.scale) == (width, height, scale);
         (self.env.width, self.env.height, self.env.scale) = (width, height, scale);
+        self.env_changed(host);
+        if let Some(d) = self.doc.as_mut().filter(|_| !same) {
+            d.js(|w| w.resized());
+        }
+        self.sync(host);
+    }
+
+    /// Preferencia de movimiento reducido del usuario.
+    pub fn set_reduced_motion(&mut self, host: &mut dyn Host, reduced: bool) {
+        self.env.reduced_motion = reduced;
         self.env_changed(host);
     }
 
@@ -237,8 +278,10 @@ impl Page {
 
     fn env_changed(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {
-            d.view.environment_changed(self.env.clone());
+            let env = Env { scripting: d.view.env.scripting, ..self.env.clone() };
+            d.view.environment_changed(env);
             d.view.canvas.forget();
+            d.js(|w| w.media_changed());
         }
         host.invalidate(None);
     }
@@ -246,10 +289,9 @@ impl Page {
     pub fn set_visible(&mut self, host: &mut dyn Host, visible: bool) {
         self.env.visible = visible;
         if let Some(d) = &mut self.doc {
-            d.view.set_visible(visible, d.now());
-            if let Some(s) = &mut d.scripting {
-                s.stage(d.parser.document_mut(), if visible { Stage::Visible } else { Stage::Hidden });
-            }
+            let now = d.now();
+            d.view.set_visible(visible, now);
+            d.js(move |w| w.set_hidden(!visible));
         }
         if visible {
             host.invalidate(None);
@@ -304,6 +346,8 @@ impl Page {
         {
             d.go_to_fragment(&u);
             d.url = u;
+            let url = url.to_string();
+            d.js(move |w| w.history_traversed(&url));
         }
         self.sync(host);
     }
@@ -322,6 +366,7 @@ impl Page {
     /// Pone al dia estilos y layout y avisa al anfitrion de las zonas que cambiaron.
     fn sync(&mut self, host: &mut dyn Host) {
         let Some(d) = &mut self.doc else { return };
+        d.drain(host);
         d.start_wanted(host);
         if !self.env.visible {
             return;
@@ -338,7 +383,7 @@ impl Page {
             return;
         }
         d.prepare(host, now);
-        match d.view.frame(d.parser.document(), now) {
+        match d.view.frame(d.dom.doc(), now) {
             None => host.invalidate(None),
             Some(zones) => zones.into_iter().for_each(|z| host.invalidate(Some(z))),
         }
@@ -360,7 +405,7 @@ impl Page {
             return blank(false);
         }
         d.prepare(host, now);
-        let (list, scroll) = d.view.present(d.parser.document(), now);
+        let (list, scroll) = d.view.present(d.dom.doc(), now);
         if !d.painted {
             d.painted = true;
             d.fragment_pending = d.url.fragment().is_some();
@@ -372,8 +417,13 @@ impl Page {
         Painted { list, scroll }
     }
 
+    /// El documento actual ejecuta scripts.
+    pub fn scripted(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.dom.scripted())
+    }
+
     pub fn memory_bytes(&self) -> usize {
-        self.doc.as_ref().map_or(0, |d| d.view.memory() + d.raw.as_ref().map_or(0, Vec::capacity) + d.parser.document().len() * 160)
+        self.doc.as_ref().map_or(0, |d| d.view.memory() + d.raw.as_ref().map_or(0, Vec::capacity) + d.dom.doc().len() * 160 + d.dom.js_bytes())
     }
 
     // --- Consultas, para pruebas y diagnostico ---
@@ -384,32 +434,43 @@ impl Page {
     }
 
     pub fn document(&self) -> Option<&Document> {
-        self.doc.as_ref().map(|d| d.parser.document())
+        self.doc.as_ref().map(|d| d.dom.doc())
+    }
+
+    /// Ejecuta codigo en la pagina y devuelve su resultado como texto, o el mensaje de la
+    /// excepcion. Para pruebas y diagnostico; `None` si el documento no tiene scripts.
+    pub fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>> {
+        let src = source.to_string();
+        let r = self.doc.as_mut()?.js(move |w| w.eval(&src, "rsm:eval"));
+        self.sync(host);
+        r
     }
 
     /// Caja de un nodo en px CSS del viewport: (x, y, ancho, alto).
     pub fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]> {
         let d = self.doc.as_mut()?;
-        d.view.flush(d.parser.document(), d.now());
+        let now = d.now();
+        d.view.flush(d.dom.doc(), now);
         d.view.layout.bounding_client_rect(node).map(|r| [r.x, r.y, r.w, r.h])
     }
 
     /// Desplazamiento del documento en px CSS.
     pub fn scroll_position(&self) -> (f32, f32) {
-        self.doc.as_ref().map_or((0.0, 0.0), |d| d.view.root_scroll(d.parser.document()))
+        self.doc.as_ref().map_or((0.0, 0.0), |d| d.view.root_scroll(d.dom.doc()))
     }
 
     /// Valor actual de un control de formulario.
     pub fn control_value(&self, node: NodeId) -> Option<String> {
         let d = self.doc.as_ref()?;
         let forms = d.view.shared.forms.borrow();
-        forms.get(node).map(|_| forms.value(d.parser.document(), node))
+        forms.get(node).map(|_| forms.value(d.dom.doc(), node))
     }
 
     /// Valor computado de una propiedad de un elemento.
     pub fn computed(&mut self, node: NodeId, property: &str) -> Option<String> {
         let d = self.doc.as_mut()?;
-        d.view.flush(d.parser.document(), d.now());
+        let now = d.now();
+        d.view.flush(d.dom.doc(), now);
         d.view.styles.style(node).map(|s| s.resolved_value(property))
     }
 
@@ -420,7 +481,7 @@ impl Page {
 }
 
 impl Doc {
-    fn new(env: Env, head: &ResponseHead, scripting: Option<Box<dyn Scripting>>, forced: Option<Encoding>, ahead: Duration) -> Doc {
+    fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, ahead: Duration) -> Doc {
         let url = Url::parse(&head.url).or_else(|_| Url::parse("about:blank")).expect("about:blank es valida");
         let mime = head.mime();
         let kind = match &*mime {
@@ -428,23 +489,45 @@ impl Doc {
             m if m.starts_with("image/") => DocKind::Image,
             _ => DocKind::Text,
         };
-        let opts = ParserOptions { scripting: scripting.is_some(), ..ParserOptions::default() };
+        // Solo los documentos HTML de la red ejecutan scripts.
+        let script = script.filter(|_| kind == DocKind::Html && matches!(url.scheme(), "http" | "https"));
         let charset = forced.map(|e| e.name().to_string()).or_else(|| head.charset());
-        let parser = match (kind, forced) {
-            (DocKind::Html, Some(e)) => Parser::with_encoding(e, opts),
-            (DocKind::Html, None) => Parser::for_bytes(charset.as_deref(), opts),
-            _ => Parser::new(opts),
+        let parser = |scripting: bool| {
+            let opts = ParserOptions { scripting, ..ParserOptions::default() };
+            match (kind, forced) {
+                (DocKind::Html, Some(e)) => Parser::with_encoding(e, opts),
+                (DocKind::Html, None) => Parser::for_bytes(charset.as_deref(), opts),
+                _ => Parser::new(opts),
+            }
         };
         let now = Instant::now() + ahead;
+        let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
+        let window = script.as_ref().and_then(|o| {
+            let content_type = if mime.is_empty() { "text/html" } else { &mime };
+            Script::new(o, parser(true), (&url, content_type, charset.as_deref().unwrap_or("UTF-8")), csp.clone(), (now, ahead)).ok()
+        });
+        let dom = match window {
+            Some(s) => Dom::scripted_with(s),
+            None => Dom::plain(parser(false)),
+        };
+        env.scripting = dom.scripted();
         Doc {
             ahead,
-            parser,
-            view: View::new(env, &url),
+            script_options: script,
+            csp,
+            loads: Vec::new(),
+            frame_at: None,
+            scroll_seen: (0.0, 0.0),
+            observed: (u64::MAX, (0.0, 0.0)),
+            console_quota: (now, crate::scripted::CONSOLE_BURST),
+            draining: false,
+            visited: Rc::default(),
+            dom,
+            view: Lent::new(View::new(env, &url)),
             base: url.clone(),
             url,
             default_target: None,
             input: InputState::default(),
-            scripting,
             kind,
             decoder: None,
             raw: (kind == DocKind::Html && forced.is_none()).then(Vec::new),
@@ -455,10 +538,10 @@ impl Doc {
             stopped: false,
             failed: false,
             blocked: false,
+            open_scripts: 0,
             base_set: false,
             title: None,
             policy: head.header("referrer-policy").and_then(ReferrerPolicy::parse),
-            slots: Vec::new(),
             loading: HashMap::new(),
             next_load: 0,
             sheets: 0,
@@ -481,11 +564,8 @@ impl Doc {
 
     /// Cabecera con la que se puede volver a crear el documento.
     fn head(&self) -> ResponseHead {
-        ResponseHead { url: self.url.as_str().into(), status: 200, content_type: "text/html".into(), headers: Vec::new(), opaque: false }
-    }
-
-    pub fn doc(&self) -> &Document {
-        self.parser.document()
+        let headers = self.csp.iter().map(|c| ("content-security-policy".to_string(), c.clone())).collect();
+        ResponseHead { url: self.url.as_str().into(), status: 200, content_type: "text/html".into(), headers, ..ResponseHead::default() }
     }
 
     /// Instante actual segun el reloj que marca `tick`.
@@ -502,7 +582,7 @@ impl Doc {
             DocKind::Html => {}
             DocKind::Text => {
                 self.decoder = Some(Decoder::new(self.charset.as_deref().and_then(|c| Encoding::for_label(c.as_bytes())).unwrap_or(Encoding::Utf8)));
-                self.parser.feed_str("<!DOCTYPE html><html><head><meta name=\"color-scheme\" content=\"light dark\"></head><body><pre style=\"word-wrap: break-word; white-space: pre-wrap;\">");
+                self.dom.feed_str("<!DOCTYPE html><html><head><meta name=\"color-scheme\" content=\"light dark\"></head><body><pre style=\"word-wrap: break-word; white-space: pre-wrap;\">");
             }
             DocKind::Image => {
                 let mut key = self.url.clone();
@@ -513,8 +593,8 @@ impl Doc {
                 html.push_str("</title></head><body style=\"margin:0;height:100%;background:#0e0e0e;display:flex;align-items:center;justify-content:center\"><img style=\"max-width:100%;max-height:100%;background:#fff\" src=\"");
                 escape(key.as_str(), &mut html);
                 html.push_str("\">");
-                self.parser.feed_str(&html);
-                self.parser.finish();
+                self.dom.feed_str(&html);
+                self.dom.finish();
             }
         }
         self.pump(host);
@@ -536,7 +616,7 @@ impl Doc {
                         self.raw = None;
                     }
                 }
-                self.parser.feed(data);
+                self.dom.feed(data);
             }
             DocKind::Text => {
                 if self.received <= MAX_PLAIN_TEXT
@@ -545,7 +625,7 @@ impl Doc {
                     let (mut text, mut html) = (String::new(), String::new());
                     dec.decode(data, false, &mut text);
                     escape(&text, &mut html);
-                    self.parser.feed_str(&html);
+                    self.dom.feed_str(&html);
                 }
             }
             DocKind::Image => {
@@ -581,11 +661,20 @@ impl Doc {
                 host.set_title(&format!("{name} ({w}\u{00d7}{h})"));
             }
         } else {
-            self.parser.finish();
+            self.dom.finish();
         }
-        self.blocked = false;
+        // Si el parser espera a un script, seguira cuando llegue (`resume`).
         self.pump(host);
         self.report(host);
+    }
+
+    pub(crate) fn pump_more(&mut self, host: &mut dyn Host) {
+        // Un cambio de codificacion a estas alturas ya no puede rehacer el documento.
+        self.pump(host);
+    }
+
+    pub(crate) fn set_title(&mut self, title: String) {
+        self.title = Some(title);
     }
 
     /// Avanza el analisis con lo recibido.
@@ -594,8 +683,8 @@ impl Doc {
             return None;
         }
         loop {
-            let ev = self.parser.run();
-            for n in self.parser.take_notifications() {
+            let ev = self.dom.run();
+            for n in self.dom.take_notifications() {
                 match n {
                     Notification::ElementInserted(n) => self.inserted(host, n),
                     Notification::ElementClosed(n) => self.closed(host, n),
@@ -604,17 +693,24 @@ impl Doc {
             match ev {
                 ParseEvent::NeedInput | ParseEvent::InsertionPoint => break,
                 ParseEvent::Script(node) => {
-                    // Punto de enganche de los scripts: el parser se detiene aqui.
-                    let outcome = match &mut self.scripting {
-                        Some(s) => s.parser_script(self.parser.document_mut(), node),
-                        None => ScriptOutcome::Continue,
-                    };
-                    self.apply_script_changes();
-                    if outcome == ScriptOutcome::Block {
+                    // El parser se detiene aqui hasta que el script haya corrido.
+                    let outcome = self.js(move |w| w.parser_script(node));
+                    if outcome == Some(w::ScriptOutcome::Blocking) {
+                        // Se reanuda en `resume`, cuando llegue su codigo.
                         self.blocked = true;
+                        self.drain(host);
                         break;
                     }
-                    self.parser.script_finished();
+                    if self.dom.script().is_some_and(|s| s.window.has_blocking_script()) {
+                        // El script escribio con `document.write` otro externo: el suyo sigue
+                        // abierto hasta que ese haya corrido.
+                        self.blocked = true;
+                        self.open_scripts += 1;
+                        self.drain(host);
+                        break;
+                    }
+                    self.drain(host);
+                    self.dom.script_finished();
                 }
                 ParseEvent::EncodingChange(e) => {
                     if self.raw.is_some() {
@@ -624,17 +720,15 @@ impl Doc {
                 ParseEvent::Done => {
                     self.parsed = true;
                     self.raw = None;
-                    if let Some(s) = &mut self.scripting {
-                        s.stage(self.parser.document_mut(), Stage::Parsed);
-                    }
-                    self.apply_script_changes();
+                    self.js(|w| w.finish_parsing());
+                    self.drain(host);
                     break;
                 }
             }
         }
         // Los elementos que siguen abiertos pueden haber recibido texto.
         if let Some(last) = self.last {
-            let doc = self.parser.document();
+            let doc = self.dom.doc();
             for a in std::iter::once(last).chain(doc.ancestors(last)) {
                 self.view.content_appended(doc, a);
             }
@@ -644,9 +738,15 @@ impl Doc {
 
     fn inserted(&mut self, host: &mut dyn Host, n: NodeId) {
         self.last = Some(n);
-        let doc = self.parser.document();
+        self.view.node_inserted(self.dom.doc(), n);
+        self.element_added(host, n, false);
+    }
+
+    /// Un elemento entro en el documento: lo que carga o registra segun su etiqueta.
+    /// `scripted` indica que lo inserto (o lo cambio) un script.
+    pub(crate) fn element_added(&mut self, host: &mut dyn Host, n: NodeId, scripted: bool) {
+        let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return };
-        self.view.node_inserted(doc, n);
         if e.namespace != Namespace::Html {
             return;
         }
@@ -667,16 +767,35 @@ impl Doc {
                 let content = e.attr("content").unwrap_or("").to_string();
                 if e.attr("http-equiv").is_some_and(|h| trim(h).eq_ignore_ascii_case("refresh")) {
                     self.set_refresh(&content);
+                } else if e.attr("http-equiv").is_some_and(|h| trim(h).eq_ignore_ascii_case("content-security-policy")) {
+                    // Solo vale la que el parser encuentra dentro de `<head>`.
+                    let head = doc.ancestors(n).any(|a| doc.element(a).is_some_and(|e| e.is_html("head")));
+                    if head && !scripted {
+                        self.js(move |w| w.add_csp(&content));
+                    }
                 } else if e.attr("name").is_some_and(|h| trim(h).eq_ignore_ascii_case("referrer")) {
                     self.policy = ReferrerPolicy::parse(&content).or(self.policy);
                 }
             }
-            "link" => self.link(host, n),
-            "img" | "video" => self.image(n),
+            "a" | "area" if !self.visited.is_empty() => {
+                let url = e.attr("href").and_then(|h| self.base.join(trim(h)).ok());
+                if url.is_some_and(|u| self.visited.contains(u.as_str())) {
+                    self.view.set_visited(doc, n);
+                }
+            }
+            "link" => {
+                if scripted {
+                    self.drop_sheets(n);
+                }
+                self.link(host, n)
+            }
+            "img" | "video" => {
+                self.image(n)
+            }
             "input" | "select" | "textarea" | "button" => {
                 self.view.shared.forms.borrow_mut().register(doc, n);
                 let picture = e.attr("type").is_some_and(|t| trim(t).eq_ignore_ascii_case("image"));
-                if e.attr("autofocus").is_some() && self.view.ui.focus.is_none() {
+                if e.attr("autofocus").is_some() && self.view.ui.focus.is_none() && !scripted {
                     self.view.set_focus(doc, Some(n), true);
                 }
                 if picture {
@@ -689,14 +808,24 @@ impl Doc {
 
     fn closed(&mut self, host: &mut dyn Host, n: NodeId) {
         self.last = Some(n);
-        let doc = self.parser.document();
+        self.view.content_appended(self.dom.doc(), n);
+        self.element_closed(host, n, false);
+    }
+
+    /// El contenido de un elemento esta completo (o lo cambio un script).
+    pub(crate) fn element_closed(&mut self, host: &mut dyn Host, n: NodeId, scripted: bool) {
+        let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return };
-        self.view.content_appended(doc, n);
         if e.namespace != Namespace::Html {
             return;
         }
+        if scripted && e.is_html("style") {
+            self.drop_sheets(n);
+        }
+        let doc = self.dom.doc();
+        let Some(e) = doc.element(n) else { return };
         match &*e.name.as_str() {
-            "title" if self.title.is_none() && self.kind != DocKind::Image => {
+            "title" if (self.title.is_none() || scripted) && self.kind != DocKind::Image => {
                 let svg = doc.ancestors(n).any(|a| doc.element(a).is_some_and(|e| e.namespace == Namespace::Svg));
                 let t = collapse(&doc.text_content(n));
                 if !svg {
@@ -709,7 +838,7 @@ impl Doc {
                 let text = doc.text_content(n);
                 if css && !text.trim().is_empty() {
                     let media = e.attr("media").map(str::to_string);
-                    let slot = self.slot();
+                    let slot = self.slot(Some(n), None, media.clone());
                     let url: Rc<str> = self.base.as_str().into();
                     let id = self.new_loading(Loading { slot: Some(slot), parent: None, sheet: None, pending: 0, depth: 0, url, media, integrity: None });
                     self.parse_sheet(host, id, &text);
@@ -745,11 +874,22 @@ impl Doc {
             Some(c) if c == "use-credentials" => (RequestMode::Cors, Credentials::Include),
             Some(_) => (RequestMode::Cors, Credentials::SameOrigin),
         };
-        FetchRequest { url: url.to_string(), destination, mode, credentials, referrer_policy: policy.and_then(ReferrerPolicy::parse).or(self.policy) }
+        FetchRequest {
+            url: url.to_string(),
+            destination,
+            mode,
+            credentials,
+            referrer_policy: policy.and_then(ReferrerPolicy::parse).or(self.policy),
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: None,
+            cache: CacheMode::Default,
+            redirect: RedirectMode::Follow,
+        }
     }
 
     /// Pide un recurso, o lo deja en cola si ya hay demasiados en curso.
-    fn start(&mut self, host: &mut dyn Host, req: FetchRequest, what: Fetch) {
+    pub(crate) fn start(&mut self, host: &mut dyn Host, req: FetchRequest, what: Fetch) {
         self.counts.0 += 1;
         if req.url.starts_with("data:") {
             // No sale de la maquina: se resuelve aqui, sin pasar por el navegador.
@@ -757,7 +897,8 @@ impl Doc {
             self.fetches.insert(id, what);
             match util::data_url(&req.url) {
                 Some((mime, bytes)) => {
-                    let head = ResponseHead { url: String::new(), status: 200, content_type: mime, headers: Vec::new(), opaque: false };
+                    let headers = vec![("content-type".to_string(), mime.clone())];
+                    let head = ResponseHead { url: String::new(), status: 200, content_type: mime, headers, status_text: "OK".into(), ..ResponseHead::default() };
                     self.response(host, id, &head);
                     self.body(id, &bytes);
                     self.end(host, id, true);
@@ -775,20 +916,36 @@ impl Doc {
     }
 
     fn cancel_all(&mut self, host: &mut dyn Host) {
-        for (id, _) in self.fetches.drain() {
+        let mut scripts = Vec::new();
+        for (id, what) in self.fetches.drain() {
             if id < RequestId::MAX / 2 {
                 host.cancel_fetch(id);
             }
+            if let Fetch::Script(sid, ..) = what {
+                scripts.push(sid);
+            }
+        }
+        // Los scripts que esperaban esas respuestas las dan por fallidas.
+        for sid in scripts {
+            self.js(move |w| w.fetch_finished(sid, false));
         }
         self.counts.1 = self.counts.0;
         self.queue.clear();
         self.buffers.clear();
         self.loading.clear();
-        self.slots.iter_mut().for_each(|s| s.loading = false);
+        self.view.slots.iter_mut().for_each(|s| s.loading = false);
     }
 
-    fn response(&mut self, _host: &mut dyn Host, id: RequestId, head: &ResponseHead) {
+    pub(crate) fn response(&mut self, _host: &mut dyn Host, id: RequestId, head: &ResponseHead) {
         match self.fetches.get(&id) {
+            // Con `integrity`, el script no ve nada hasta comprobar el cuerpo entero.
+            Some(Fetch::Script(_, _, Some(_))) => {
+                self.buffers.insert(id, (head.clone(), Vec::new()));
+            }
+            Some(Fetch::Script(sid, _, None)) => {
+                let (sid, head) = (*sid, crate::script::response_head(head));
+                self.js(move |w| w.fetch_response(sid, &head));
+            }
             Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Image(_)) => {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
@@ -801,8 +958,19 @@ impl Doc {
         }
     }
 
-    fn body(&mut self, id: RequestId, data: &[u8]) {
+    pub(crate) fn body(&mut self, id: RequestId, data: &[u8]) {
         match self.fetches.get(&id) {
+            Some(Fetch::Script(_, _, Some(_))) => {
+                if let Some((_, b)) = self.buffers.get_mut(&id)
+                    && b.len() + data.len() <= MAX_SCRIPT
+                {
+                    b.extend_from_slice(data);
+                }
+            }
+            Some(Fetch::Script(sid, _, None)) => {
+                let (sid, data) = (*sid, data.to_vec());
+                self.js(move |w| w.fetch_data(sid, &data));
+            }
             Some(Fetch::Sheet(_) | Fetch::Icon) => {
                 if let Some((_, b)) = self.buffers.get_mut(&id)
                     && b.len() + data.len() <= MAX_SHEET
@@ -823,17 +991,38 @@ impl Doc {
         }
     }
 
-    fn end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool) {
+    pub(crate) fn end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool) {
         let Some(what) = self.fetches.remove(&id) else { return };
         self.counts.1 += 1;
         let buffered = self.buffers.remove(&id);
+        if let Fetch::Script(sid, _, integrity) = what {
+            let mut ok = ok;
+            if let Some((head, bytes)) = buffered {
+                // Peticion con `integrity`: se entrega entera si el resumen coincide.
+                ok = ok && self.integrity(host, integrity.as_deref(), &bytes, &head);
+                if ok {
+                    let head = crate::script::response_head(&head);
+                    self.js(move |w| {
+                        w.fetch_response(sid, &head);
+                        w.fetch_data(sid, &bytes);
+                    });
+                } else {
+                    host.warn("recurso rechazado: no cumple su atributo integrity", &head.url);
+                }
+            }
+            self.js(move |w| w.fetch_finished(sid, ok));
+            self.resume(host);
+            self.next_queued(host);
+            return self.report(host);
+        }
         let ok = ok && buffered.as_ref().is_none_or(|b| b.0.ok());
         match what {
+            Fetch::Script(..) => {}
             Fetch::Sheet(load) => {
                 let (head, bytes) = buffered.unwrap_or_default();
-                let quirks = self.doc().quirks_mode == rsm_dom::QuirksMode::Quirks;
+                let quirks = self.dom.doc().quirks_mode == rsm_dom::QuirksMode::Quirks;
                 let css = head.mime() == "text/css" || (quirks && !head.opaque && !head.url.is_empty());
-                let trusted = self.loading.get(&load).is_none_or(|l| self.integrity(host, l, &bytes, &head));
+                let trusted = self.loading.get(&load).is_none_or(|l| self.integrity(host, l.integrity.as_deref(), &bytes, &head));
                 if ok && css && trusted {
                     if let Some(l) = self.loading.get_mut(&load)
                         && let Ok(u) = Url::parse(&head.url)
@@ -854,9 +1043,14 @@ impl Doc {
                 let svg = buffered.as_ref().is_some_and(|b| b.0.mime() == "image/svg+xml");
                 self.view.shared.images.borrow_mut().finish(&key, ok, svg);
                 self.image_changed(&key);
+                if self.dom.scripted() {
+                    let nodes = self.view.shared.nodes.borrow();
+                    self.loads.extend(nodes.iter().filter(|(_, i)| *i.key == *key).map(|(n, _)| (*n, ok)).take(MAX_IMAGES));
+                }
             }
             Fetch::Font(i) => {
-                if let Some(next) = self.view.fonts.finish(i, ok, self.now()) {
+                let now = self.now();
+                if let Some(next) = self.view.fonts.finish(i, ok, now) {
                     self.view.want_fonts.push(next);
                 }
                 // Si era la ultima opcion, el texto que la esperaba ya se puede mostrar.
@@ -868,17 +1062,22 @@ impl Doc {
                 }
             }
         }
+        self.next_queued(host);
+        self.report(host);
+    }
+
+    /// Lanza las peticiones que esperaban turno.
+    fn next_queued(&mut self, host: &mut dyn Host) {
         while self.fetches.len() < MAX_FETCHES {
             let Some((req, what)) = self.queue.pop_front() else { break };
             self.counts.0 -= 1;
             self.start(host, req, what);
         }
-        self.report(host);
     }
 
-    /// Comprueba el atributo `integrity` de una hoja.
-    fn integrity(&self, host: &mut dyn Host, l: &Loading, bytes: &[u8], head: &ResponseHead) -> bool {
-        let Some(list) = l.integrity.as_deref().filter(|i| !trim(i).is_empty()) else { return true };
+    /// Comprueba el atributo `integrity` de una hoja o de un script.
+    fn integrity(&self, host: &mut dyn Host, integrity: Option<&str>, bytes: &[u8], head: &ResponseHead) -> bool {
+        let Some(list) = integrity.filter(|i| !trim(i).is_empty()) else { return true };
         if head.opaque {
             return false;
         }
@@ -906,7 +1105,8 @@ impl Doc {
                     self.start(host, req, Fetch::Font(face));
                 }
                 None => {
-                    if let Some(next) = self.view.fonts.finish(face, false, self.now()) {
+                    let now = self.now();
+                    if let Some(next) = self.view.fonts.finish(face, false, now) {
                         self.view.want_fonts.push(next);
                     }
                 }
@@ -917,9 +1117,40 @@ impl Doc {
     // --- Hojas de estilo ---
 
     /// Posicion de la hoja de un elemento, en el orden en que aparecen.
-    fn slot(&mut self) -> usize {
-        self.slots.push(Slot { id: None, loading: true });
-        self.slots.len() - 1
+    fn slot(&mut self, owner: Option<NodeId>, href: Option<String>, media: Option<String>) -> usize {
+        self.view.slots.push(SheetSlot { id: None, loading: true, owner, href, media });
+        self.view.slots.len() - 1
+    }
+
+    /// Retira las hojas que salieron de un elemento (lo quitaron o cambio su contenido).
+    pub(crate) fn drop_sheets(&mut self, owner: NodeId) {
+        let mut changed = false;
+        for i in 0..self.view.slots.len() {
+            if self.view.slots[i].owner != Some(owner) {
+                continue;
+            }
+            let s = &mut self.view.slots[i];
+            (s.owner, s.loading) = (None, false);
+            if let Some(id) = s.id.take() {
+                self.view.styles.remove_sheet(id);
+                changed = true;
+            }
+            self.loading.retain(|_, l| l.slot != Some(i));
+        }
+        if changed {
+            self.view.sheets_changed();
+        }
+    }
+
+    /// Retira las hojas de los elementos que ya no estan en el documento.
+    pub(crate) fn prune_sheets(&mut self) {
+        let gone: Vec<NodeId> = {
+            let doc = self.dom.doc();
+            self.view.slots.iter().filter_map(|s| s.owner).filter(|o| !doc.is_connected(*o)).collect()
+        };
+        for o in gone {
+            self.drop_sheets(o);
+        }
     }
 
     fn new_loading(&mut self, l: Loading) -> u32 {
@@ -929,28 +1160,30 @@ impl Doc {
     }
 
     fn link(&mut self, host: &mut dyn Host, n: NodeId) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return };
         let rel = e.attr("rel").unwrap_or("").to_ascii_lowercase();
         let has = |w: &str| rel.split_ascii_whitespace().any(|r| r == w);
         let Some(url) = e.attr("href").map(trim).filter(|h| !h.is_empty()).and_then(|h| self.base.join(h).ok()).filter(allowed) else { return };
         let (cors, policy) = (e.attr("crossorigin").map(str::to_string), e.attr("referrerpolicy").map(str::to_string));
-        if has("stylesheet") && !has("alternate") {
-            let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
-            if !css || e.attr("disabled").is_some() || self.sheets >= MAX_SHEETS {
+        let (style, icon) = (has("stylesheet") && !has("alternate"), has("icon"));
+        let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
+        let disabled = e.attr("disabled").is_some();
+        let (media, integrity) = (e.attr("media").map(str::to_string), e.attr("integrity").map(str::to_string));
+        if style {
+            if !css || disabled || self.sheets >= MAX_SHEETS {
                 return;
             }
-            let (media, integrity) = (e.attr("media").map(str::to_string), e.attr("integrity").map(str::to_string));
             // Una hoja que no se aplica a esta pantalla no se descarga ni bloquea.
             if media.as_deref().is_some_and(|m| !MediaList::parse_str(m).matches(self.view.styles.device())) {
                 return;
             }
             self.sheets += 1;
-            let slot = self.slot();
+            let slot = self.slot(Some(n), Some(url.as_str().to_string()), media.clone());
             let id = self.new_loading(Loading { slot: Some(slot), parent: None, sheet: None, pending: 0, depth: 0, url: url.as_str().into(), media, integrity });
             let req = self.request(url.as_str(), Destination::Style, cors.as_deref(), policy.as_deref());
             self.start(host, req, Fetch::Sheet(id));
-        } else if has("icon") && self.icon.is_none() {
+        } else if icon && self.icon.is_none() {
             self.icon = Some(n);
             let req = self.request(url.as_str(), Destination::Image, cors.as_deref(), policy.as_deref());
             self.start(host, req, Fetch::Icon);
@@ -961,7 +1194,7 @@ impl Doc {
     fn parse_sheet(&mut self, host: &mut dyn Host, id: u32, text: &str) {
         let Some(l) = self.loading.get(&id) else { return };
         let (base, depth) = (l.url.clone(), l.depth);
-        let opts = View::parse_options(self.doc(), &base);
+        let opts = View::parse_options(self.dom.doc(), &base);
         let mut sheet = StyleSheet::parse(&svg::preprocess(text), opts);
         if let Some(m) = &l.media {
             sheet.media = MediaList::parse_str(m);
@@ -1008,19 +1241,22 @@ impl Doc {
             }
             return;
         }
-        let Some(at) = l.slot else { return };
-        self.slots[at].loading = false;
+        let Some(at) = l.slot.filter(|at| *at < self.view.slots.len()) else { return };
+        self.view.slots[at].loading = false;
+        if let Some(o) = self.view.slots[at].owner.filter(|_| self.dom.scripted() && self.view.slots[at].href.is_some()) {
+            self.loads.push((o, sheet.is_some()));
+        }
         if let Some(s) = sheet {
-            let next = self.slots[at + 1..].iter().find_map(|s| s.id);
+            let next = self.view.slots[at + 1..].iter().find_map(|s| s.id);
             let styles = &mut self.view.styles;
             let sid = match next {
                 Some(b) => styles.insert_sheet_before(Rc::new(s), Origin::Author, b),
                 None => styles.add_sheet(Rc::new(s), Origin::Author),
             };
-            self.slots[at].id = Some(sid);
+            self.view.slots[at].id = Some(sid);
             self.view.sheets_changed();
         }
-        if !self.slots.iter().any(|s| s.loading) {
+        if !self.view.slots.iter().any(|s| s.loading) {
             // Lo que estaba retenido ya se puede pintar.
             self.view.canvas.stale = true;
         }
@@ -1029,7 +1265,7 @@ impl Doc {
     // --- Imagenes ---
 
     fn image(&mut self, n: NodeId) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let near = self.painted && self.view.near_viewport(n);
         if self.view.load_image(doc, n, &self.base, near) && !self.lazy.contains(&n) && self.lazy.len() < MAX_IMAGES {
             self.lazy.push(n);
@@ -1038,7 +1274,7 @@ impl Doc {
 
     /// Una imagen cambio de estado o de tamano: sus elementos se recolocan.
     fn image_changed(&mut self, key: &str) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let nodes: Vec<NodeId> = self.view.shared.nodes.borrow().iter().filter(|(_, i)| &*i.key == key).map(|(n, _)| *n).collect();
         for n in nodes {
             self.view.content_resized(doc, n);
@@ -1074,10 +1310,13 @@ impl Doc {
 
     /// Recursos de los que depende que la carga se de por terminada.
     fn busy(&self) -> bool {
-        !self.fetches.is_empty() || !self.queue.is_empty() || self.view.shared.images.borrow().analyzing() || self.view.fonts.loading()
+        // Un `fetch` de la pagina (una espera larga, por ejemplo) no retrasa `load`.
+        let waiting = |f: &Fetch| !matches!(f, Fetch::Script(_, false, _));
+        // Los `load` de imagenes y hojas que faltan por avisar van antes que el de la ventana.
+        self.fetches.values().any(waiting) || self.queue.iter().any(|q| waiting(&q.1)) || self.blocked || self.dom.pending_scripts() || !self.loads.is_empty() || self.view.shared.images.borrow().analyzing() || self.view.fonts.loading()
     }
 
-    fn report(&mut self, host: &mut dyn Host) {
+    pub(crate) fn report(&mut self, host: &mut dyn Host) {
         let done = self.parsed && !self.busy();
         let state = if self.failed && self.parsed {
             LoadState::Failed
@@ -1097,20 +1336,21 @@ impl Doc {
             let first_complete = state == LoadState::Complete && self.reported.is_none_or(|r| r.0 != LoadState::Complete);
             self.reported = Some(key);
             host.load_state(state, progress.clamp(0.0, 1.0));
-            if first_complete && let Some(s) = &mut self.scripting {
-                s.stage(self.parser.document_mut(), Stage::Loaded);
+            if first_complete {
+                self.js(|w| w.fire_load());
+                self.drain(host);
             }
         }
     }
 
     /// El primer pintado espera a las hojas de estilo que ya se conocen.
     fn paint_blocked(&self, now: Instant) -> bool {
-        !self.painted && !self.stopped && self.slots.iter().any(|s| s.loading) && now < self.started + PAINT_BLOCK
+        !self.painted && !self.stopped && self.view.slots.iter().any(|s| s.loading) && now < self.started + PAINT_BLOCK
     }
 
     /// Estilos, layout y recursos al dia antes de generar un fotograma.
     fn prepare(&mut self, host: &mut dyn Host, now: Instant) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         self.view.flush(doc, now);
         if self.view.style_gen != self.styles_seen {
             self.styles_seen = self.view.style_gen;
@@ -1129,15 +1369,8 @@ impl Doc {
     }
 
     fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {
-        if self.blocked && self.scripting.as_ref().is_some_and(|s| !s.blocked()) {
-            self.blocked = false;
-            self.parser.script_finished();
-            self.pump(host);
-        }
-        if let Some(s) = &mut self.scripting {
-            s.run(self.parser.document_mut(), now);
-        }
-        self.apply_script_changes();
+        self.resume(host);
+        self.run_scripts(host, now);
         // Imagenes y fuentes terminadas en otros hilos.
         let news = self.view.shared.images.borrow_mut().poll(now);
         for key in &news.sizes {
@@ -1146,24 +1379,25 @@ impl Doc {
         if news.redraw {
             self.view.canvas.stale = true;
         }
-        let (retry, fonts) = self.view.fonts.poll(now);
+        let (retry, fonts, dropped) = self.view.fonts.poll(now);
         let retry_empty = retry.is_empty();
         self.view.want_fonts.extend(retry);
         if fonts {
-            self.view.rebuild_fonts(self.parser.document());
+            self.view.rebuild_fonts(self.dom.doc());
         }
-        if fonts || !retry_empty {
+        // Una cara descartada tras decodificarla deja de ocultar su texto.
+        if fonts || dropped || !retry_empty {
             self.view.canvas.stale = true;
         }
         self.report(host);
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         if !self.view.advance_glides(doc, now).is_empty() {
             self.rehover(host);
         }
         if self.fragment_pending && self.parsed {
             self.fragment_pending = false;
             let u = self.url.clone();
-            self.view.flush(self.parser.document(), now);
+            self.view.flush(self.dom.doc(), now);
             self.go_to_fragment(&u);
         }
         let mut next: Option<Instant> = None;
@@ -1185,12 +1419,12 @@ impl Doc {
             }
             wake(Some(self.caret_at));
         }
-        if !self.painted && self.slots.iter().any(|s| s.loading) {
+        if !self.painted && self.view.slots.iter().any(|s| s.loading) {
             wake(Some(self.started + PAINT_BLOCK));
         }
         wake(self.view.shared.images.borrow().next_due(now));
         wake(self.view.fonts.next_due(now));
-        wake(self.scripting.as_ref().and_then(|s| s.next_wakeup()));
+        wake(self.script_wakeup(now));
         if self.view.fonts.next_due(now).is_none() && self.view.fonts.loading() {
             // Al vencer un plazo de `font-display`, el texto oculto se muestra.
             self.view.canvas.stale |= !self.view.fonts.is_empty();
@@ -1201,7 +1435,7 @@ impl Doc {
     fn update_text_input(&mut self, host: &mut dyn Host) {
         let state = self.editing().and_then(|n| {
             let (content, st) = controls::content_box(&self.view, n)?;
-            let f = controls::field(&self.view, self.doc(), n, content, &st)?;
+            let f = controls::field(&self.view, self.dom.doc(), n, content, &st)?;
             let caret = self.view.shared.forms.borrow().get(n)?.edit.caret;
             let (c, s) = (f.caret(caret), self.view.env.px());
             Some(IRect::new((c.x * s) as i32, (c.y * s) as i32, 1, (c.h * s).ceil() as i32))

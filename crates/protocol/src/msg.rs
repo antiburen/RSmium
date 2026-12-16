@@ -44,6 +44,18 @@ wire_enum! {
         SetColorScheme = 26 { scheme: ColorScheme },
         Ping = 27 { seq: u32 },
         Shutdown = 28 {},
+        /// Preferencias del usuario que ven las paginas. `time_zone`: cambios de desplazamiento
+        /// de su zona horaria, (instante UTC en ms desde 1970, minutos al este de UTC).
+        Environment = 29 { reduced_motion: bool, time_zone: Vec<(i64, i32)>, languages: Vec<String> },
+        /// Precede al `LoadDocument` de `doc`: si puede ejecutar scripts y, en ese caso, lo
+        /// que necesitan con respuesta inmediata. `cookies` son las visibles para scripts;
+        /// `local`, el `localStorage` de su origen; `visited`, los enlaces que este sitio ya
+        /// llevo al usuario a seguir (nunca el historial general).
+        ScriptContext = 30 {
+            page: PageId, doc: DocumentId, enabled: bool, cookies_allowed: bool, cookies: String,
+            local: Vec<(String, String)>, visited: Vec<String>, referrer: String, history_length: u32,
+            time_origin_ms: i64,
+        },
     }
 }
 
@@ -83,6 +95,10 @@ wire_enum! {
         ClipboardWrite = 21 { page: PageId, command_id: u32, text: String },
         SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool },
         TextInputState = 23 { page: PageId, editable: bool, caret: Rect },
+        /// `history.go(delta)`.
+        HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 },
+        /// `location.reload()`.
+        Reload = 25 { page: PageId, doc: DocumentId },
     }
 }
 
@@ -187,6 +203,17 @@ impl ToRenderer {
             DialogReply { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_DIALOG_TEXT, "respuesta")),
             CookieReply { cookies, .. } => max_len(cookies, limits::MAX_COOKIE_STRING, "cookies"),
             RestoreSameDocument { url, .. } => check_url(url),
+            Environment { time_zone, languages, .. } => {
+                check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
+                check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
+            }
+            ScriptContext { cookies, local, visited, referrer, history_length, .. } => {
+                max_len(cookies, limits::MAX_COOKIE_STRING, "cookies")?;
+                max_len(referrer, limits::MAX_URL, "referrer")?;
+                check(local.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>() <= limits::MAX_STORAGE_ITEM, "almacenamiento")?;
+                check(visited.iter().all(|u| u.len() <= limits::MAX_VISITED_URL), "visitados")?;
+                check(*history_length >= 1, "historial")
+            }
             FontData { file, shared } => {
                 check(*file < limits::MAX_FONT_FILES, "archivo de fuente")?;
                 check(shared.is_none_or(|(_, len)| len > 0 && len <= limits::MAX_FONT_BYTES), "fuente compartida")
@@ -278,6 +305,7 @@ impl ToBrowser {
             FontRequest { file } => check(*file < limits::MAX_FONT_FILES, "archivo de fuente"),
             ClipboardWrite { text, .. } => max_len(text, limits::MAX_CLIPBOARD_TEXT, "portapapeles"),
             SameDocumentNavigation { url, .. } => check_url(url),
+            HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),
             _ => Ok(()),
         }

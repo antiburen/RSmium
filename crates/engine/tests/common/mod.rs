@@ -6,7 +6,9 @@ use rsm_engine::Page;
 use rsm_engine::host::*;
 use rsm_gfx::{Color, DisplayList, IRect, Item, Paint};
 use rsm_text::FontDb;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -34,6 +36,10 @@ pub struct Fake {
     pub text_input: Vec<bool>,
     pub damage: Vec<Option<IRect>>,
     pub frames: u32,
+    pub console: Vec<(ConsoleLevel, String)>,
+    pub alerts: Vec<String>,
+    pub history: Vec<i32>,
+    pub reloads: u32,
     /// Recursos por URL: (tipo, bytes).
     pub resources: HashMap<String, (String, Vec<u8>)>,
     served: usize,
@@ -96,6 +102,63 @@ impl Host for Fake {
         // Resumen de mentira: basta para comprobar que se compara.
         Some(vec![data.len() as u8; 4])
     }
+    fn console(&mut self, level: ConsoleLevel, message: &str, _source: &str, _line: u32) {
+        self.console.push((level, message.into()));
+    }
+    fn alert(&mut self, message: &str) {
+        self.alerts.push(message.into());
+    }
+    fn history_go(&mut self, delta: i32) {
+        self.history.push(delta);
+    }
+    fn reload(&mut self) {
+        self.reloads += 1;
+    }
+}
+
+/// Servicios sincronos de mentira para los scripts: almacenamiento y cookies en memoria.
+#[derive(Default)]
+pub struct Services {
+    pub local: BTreeMap<String, String>,
+    pub session: BTreeMap<String, String>,
+    pub cookies: Vec<String>,
+}
+
+impl ScriptServices for Services {
+    fn random_bytes(&mut self, out: &mut [u8]) {
+        out.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(31).wrapping_add(7));
+    }
+    fn digest(&mut self, _alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
+        Some(vec![data.len() as u8; 4])
+    }
+    fn cookies(&mut self) -> String {
+        self.cookies.join("; ")
+    }
+    fn set_cookie(&mut self, line: &str) {
+        self.cookies.push(line.split(';').next().unwrap_or("").trim().to_string());
+    }
+    fn storage(&mut self, session: bool, op: StorageOp<'_>) -> Result<StorageReply, StorageError> {
+        let area = if session { &mut self.session } else { &mut self.local };
+        Ok(match op {
+            StorageOp::Get(k) => StorageReply::Value(area.get(k).cloned()),
+            StorageOp::Set(k, v) => {
+                if v.len() > 1000 {
+                    return Err(StorageError::Quota);
+                }
+                area.insert(k.into(), v.into());
+                StorageReply::Done
+            }
+            StorageOp::Remove(k) => {
+                area.remove(k);
+                StorageReply::Done
+            }
+            StorageOp::Clear => {
+                area.clear();
+                StorageReply::Done
+            }
+            StorageOp::Keys => StorageReply::Keys(area.keys().cloned().collect()),
+        })
+    }
 }
 
 pub const W: u32 = 800;
@@ -105,10 +168,17 @@ pub struct Test {
     pub page: Page,
     pub host: Fake,
     pub now: Instant,
+    /// Con que ejecutar los scripts de los documentos; `None`, sin JavaScript.
+    pub script: Option<ScriptOptions>,
+    pub services: Rc<RefCell<Services>>,
+    /// Cabeceras extra de la respuesta del documento.
+    pub headers: Vec<(String, String)>,
+    /// Reloj real en el ultimo `tick`.
+    real: Instant,
 }
 
 pub fn head(url: &str, content_type: &str) -> ResponseHead {
-    ResponseHead { url: url.into(), status: 200, content_type: content_type.into(), headers: Vec::new(), opaque: false }
+    ResponseHead { url: url.into(), status: 200, content_type: content_type.into(), status_text: "OK".into(), ..ResponseHead::default() }
 }
 
 impl Test {
@@ -118,7 +188,43 @@ impl Test {
 
     pub fn sized(width: u32, height: u32, scale: f32) -> Test {
         let o = PageOptions { fonts: fonts(), width, height, scale, zoom: 1.0, visible: true, dark: false, reduced_motion: false, waker: Arc::new(|| {}) };
-        Test { page: Page::new(o), host: Fake::default(), now: Instant::now() }
+        let now = Instant::now();
+        Test { page: Page::new(o), host: Fake::default(), now, script: None, services: Rc::default(), headers: Vec::new(), real: now }
+    }
+
+    /// Pagina que ejecuta los scripts de sus documentos.
+    pub fn scripted() -> Test {
+        let mut t = Self::new();
+        t.script = Some(ScriptOptions {
+            services: t.services.clone(),
+            referrer: String::new(),
+            languages: vec!["es-ES".into(), "es".into()],
+            cookies_allowed: true,
+            heap_bytes: 64 << 20,
+            task_time: Duration::from_secs(2),
+            time_origin_ms: 1_700_000_000_000.0,
+            time_zone: vec![TimeChange { from_ms: 0, offset_min: 60 }, TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 }, TimeChange { from_ms: 1_729_990_800_000, offset_min: 60 }],
+        });
+        t
+    }
+
+    /// Ejecuta codigo en la pagina y devuelve su resultado como texto.
+    pub fn js(&mut self, src: &str) -> String {
+        match self.page.eval(&mut self.host, src) {
+            Some(Ok(v)) => v,
+            Some(Err(e)) => panic!("el script lanzo: {e}"),
+            None => panic!("la pagina no tiene scripts"),
+        }
+    }
+
+    /// Mensajes de `console.log`.
+    pub fn logs(&self) -> Vec<&str> {
+        self.host.console.iter().filter(|c| c.0 == ConsoleLevel::Log).map(|c| c.1.as_str()).collect()
+    }
+
+    /// Errores y avisos de la consola.
+    pub fn errors(&self) -> Vec<&str> {
+        self.host.console.iter().filter(|c| matches!(c.0, ConsoleLevel::Error | ConsoleLevel::Warn)).map(|c| c.1.as_str()).collect()
     }
 
     pub fn resource(&mut self, url: &str, content_type: &str, body: impl AsRef<[u8]>) -> &mut Self {
@@ -132,7 +238,9 @@ impl Test {
     }
 
     pub fn load_as(&mut self, url: &str, content_type: &str, body: &[u8]) -> &mut Self {
-        self.page.load_document(&mut self.host, &head(url, content_type), None);
+        let mut h = head(url, content_type);
+        h.headers = self.headers.clone();
+        self.page.load_document(&mut self.host, &h, self.script.clone());
         self.page.document_data(&mut self.host, body);
         self.page.document_end(&mut self.host, false);
         self.settle()
@@ -164,12 +272,17 @@ impl Test {
 
     /// Sirve recursos y deja pasar el tiempo hasta que no quede trabajo en otros hilos.
     pub fn settle(&mut self) -> &mut Self {
-        for _ in 0..200 {
+        for i in 0..6000 {
             let served = self.serve();
             self.tick(0);
             self.paint();
             let done = self.host.states.last() == Some(&LoadState::Complete) || self.host.states.last() == Some(&LoadState::Failed);
             if served == 0 && done && self.host.served == self.host.requests.len() && self.page.idle() {
+                break;
+            }
+            // Una carga que no puede terminar (un recurso sin servir) se deja pronto; mientras
+            // quede decodificacion en otros hilos se espera, por lenta que sea la maquina.
+            if i >= 200 && served == 0 && self.page.idle() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -179,8 +292,14 @@ impl Test {
     }
 
     /// Avanza el reloj de la pagina.
+    ///
+    /// `ms` se cuenta desde el instante que la pagina ve ahora, no desde el ultimo `tick`: el
+    /// tiempo real gastado entre medias (una maquina lenta, otras pruebas en paralelo) no
+    /// acorta el avance pedido.
     pub fn tick(&mut self, ms: u64) -> &mut Self {
-        self.now += Duration::from_millis(ms);
+        let real = Instant::now();
+        self.now += real.saturating_duration_since(self.real) + Duration::from_millis(ms);
+        self.real = real;
         self.page.tick(&mut self.host, self.now);
         self
     }
@@ -234,8 +353,8 @@ impl Test {
     }
 
     pub fn key_with(&mut self, key: Key, mods: Modifiers) -> &mut Self {
-        self.input(InputEvent::KeyDown { key, mods });
-        self.input(InputEvent::KeyUp { key, mods })
+        self.input(InputEvent::KeyDown { key, vk: 0, mods });
+        self.input(InputEvent::KeyUp { key, vk: 0, mods })
     }
 
     pub fn text(&mut self, t: &str) -> &mut Self {

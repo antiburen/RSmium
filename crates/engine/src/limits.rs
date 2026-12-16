@@ -54,3 +54,7 @@ pub const MAX_ANIMATIONS: usize = 2000;
 pub const MAX_VISITED: usize = 10_000;
 /// Longitud de una URL que se envia al anfitrion.
 pub const MAX_URL: usize = 2 << 20;
+/// Bytes de un script o de otra respuesta que se retiene entera para comprobar `integrity`.
+pub const MAX_SCRIPT: usize = 64 << 20;
+/// Elementos de un subarbol insertado por un script que se revisan en busca de recursos.
+pub const MAX_INSERTED: usize = 200_000;

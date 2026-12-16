@@ -1,0 +1,508 @@
+//! Vida de los scripts de un documento: cuando corren, que se hace con lo que piden y como
+//! llegan sus cambios al resto del motor.
+//!
+//! Orden de un `tick`, que sigue el bucle de eventos de HTML: scripts bloqueantes que ya
+//! tienen su codigo, avisos de carga de elementos (`load`, `error`), fin de transiciones y
+//! animaciones, tareas y temporizadores dentro de un presupuesto, y, si toca fotograma,
+//! `scroll`, `requestAnimationFrame`, `ResizeObserver` e `IntersectionObserver` con el layout
+//! al dia. Lo que los scripts piden al exterior se atiende en [`Doc::drain`].
+//!
+//! Decisiones:
+//! - La activacion de un clic (enlaces, envios, casillas, etiquetas, `<summary>`) la hace la
+//!   ventana, que es quien conoce el orden que exige el estandar (la casilla cambia antes de
+//!   que corran los oyentes y se deshace si cancelan). El motor no la repite.
+//! - `beforeunload` se dispara, pero la pagina no puede retener al usuario: su respuesta se
+//!   ignora.
+//! - Las hojas de estilo que anade un script van al final del orden de la cascada, no en su
+//!   posicion del documento.
+//!
+//! No soportado: los scripts no esperan a las hojas de estilo pendientes; `scroll` solo se
+//! avisa para el documento, no para cajas con desplazamiento propio; los eventos de fin de
+//! transicion no llevan `propertyName`; el aviso de validacion nativo no se muestra cuando el
+//! envio lo inicia un clic (si el evento `invalid`).
+
+use crate::hooks::DomEvent;
+use crate::host::*;
+use crate::limits::*;
+use crate::page::{Doc, Fetch};
+use crate::script::{self, Queue};
+use crate::util::{collapse, trim};
+use rsm_dom::NodeId;
+use rsm_url::Url;
+use rsm_webapi as w;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+/// Mensajes de consola que una pagina puede enviar de golpe y por segundo. El navegador
+/// corta a los renderers que lo inundan a mensajes: aqui se descarta antes lo que sobra.
+pub(crate) const CONSOLE_BURST: f32 = 200.0;
+const CONSOLE_RATE: f32 = 50.0;
+/// Tiempo que un `tick` dedica a tareas y temporizadores antes de ceder al pintado.
+const TASK_SLICE: Duration = Duration::from_millis(12);
+/// Separacion minima entre fotogramas de `requestAnimationFrame`.
+const FRAME: Duration = Duration::from_millis(15);
+/// Vueltas de la cola de peticiones de los scripts en una sola llamada.
+const MAX_DRAIN_ROUNDS: usize = 32;
+
+impl Doc {
+    /// Ejecuta `f` con la ventana de scripts, con el documento y la vista prestados. `None`
+    /// si el documento no tiene scripts.
+    pub(crate) fn js<R>(&mut self, f: impl FnOnce(&mut w::Window) -> R) -> Option<R> {
+        let ahead = self.ahead;
+        let view = &mut self.view;
+        let (r, controls) = self.dom.lend(|s| {
+            s.set_ahead(ahead);
+            let loan = s.loan.clone();
+            let r = view.lend(&loan, || f(&mut s.window));
+            // Controles cuyo valor o marca cambiaron los scripts, leidos con el arbol aun prestado.
+            let mut seen = HashSet::new();
+            let changed = std::mem::take(&mut s.q.borrow_mut().controls);
+            let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter(|n| seen.insert(*n)).filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
+            (r, states)
+        })?;
+        let doc = self.dom.doc();
+        for (n, st) in controls {
+            if self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected) {
+                self.view.control_changed(doc, n);
+                self.view.content_resized(doc, n);
+            }
+        }
+        Some(r)
+    }
+
+    /// Valor de un control tal como debe verlo un script tras un cambio del usuario.
+    fn user_value(&self, n: NodeId) -> Option<String> {
+        use crate::forms::Kind;
+        let doc = self.dom.doc();
+        let forms = self.view.shared.forms.borrow();
+        match forms.kind(n)? {
+            k if k.is_text() || matches!(k, Kind::Range | Kind::Color) => Some(forms.value(doc, n)),
+            Kind::Select => {
+                let list = crate::forms::choices(doc, n);
+                let first = forms.selected(doc, n, &list).first().and_then(|i| list.get(*i)).map(|c| c.node)?;
+                Some(doc.attr(first, "value").map_or_else(|| collapse(&doc.text_content(first)), str::to_string))
+            }
+            _ => None,
+        }
+    }
+
+    /// Ofrece un evento a los scripts. `false` si cancelaron la accion por defecto, o si ya
+    /// la ejecuto la ventana (la activacion de un clic).
+    pub(crate) fn dispatch(&mut self, target: NodeId, event: DomEvent) -> bool {
+        if !self.dom.scripted() {
+            return true;
+        }
+        let (mods, left) = (self.input.mods, self.input.left);
+        // Lo que el usuario escribio o eligio tiene que estar en la ventana antes del aviso.
+        if matches!(event, DomEvent::Simple("input"))
+            && let Some(v) = self.user_value(target)
+        {
+            self.js(move |w| w.set_control_value(target, &v));
+        }
+        let pointer = match &event {
+            DomEvent::Mouse { kind: "mousedown", x, y, button, clicks } => Some(DomEvent::Mouse { kind: "pointerdown", x: *x, y: *y, button: *button, clicks: *clicks }),
+            DomEvent::Mouse { kind: "mouseup", x, y, button, clicks } => Some(DomEvent::Mouse { kind: "pointerup", x: *x, y: *y, button: *button, clicks: *clicks }),
+            DomEvent::Mouse { kind: "mousemove", x, y, button, clicks } => Some(DomEvent::Mouse { kind: "pointermove", x: *x, y: *y, button: *button, clicks: *clicks }),
+            _ => None,
+        };
+        if let Some(p) = pointer {
+            let ev = script::trusted(&p, mods, left);
+            self.js(move |w| w.dispatch_event(Some(target), ev));
+        }
+        let click = matches!(event, DomEvent::Mouse { kind: "click", .. });
+        let ev = script::trusted(&event, mods, left);
+        let go = self.js(move |w| w.dispatch_event(Some(target), ev)).unwrap_or(true);
+        go && !click
+    }
+
+    /// Avisa a los scripts de que el raton paso de un elemento a otro.
+    pub(crate) fn hover_events(&mut self, new: Option<NodeId>, x: f32, y: f32) {
+        if !self.dom.scripted() {
+            return;
+        }
+        let old = self.input.over;
+        if old != new {
+            self.input.over = new;
+            let chain = |d: &Doc, n: Option<NodeId>| -> Vec<NodeId> {
+                let doc = d.dom.doc();
+                n.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))).filter(|n| doc.element(*n).is_some()).take(64).collect()
+            };
+            let (was, now) = (chain(self, old), chain(self, new));
+            if let Some(o) = old.filter(|o| self.dom.doc().is_connected(*o)) {
+                self.dispatch(o, DomEvent::Hover { kind: "mouseout", x, y, related: new });
+                for n in was.iter().filter(|n| !now.contains(n)) {
+                    self.dispatch(*n, DomEvent::Hover { kind: "mouseleave", x, y, related: new });
+                }
+            }
+            if let Some(n) = new {
+                self.dispatch(n, DomEvent::Hover { kind: "mouseover", x, y, related: old });
+                for n in now.iter().rev().filter(|n| !was.contains(n)) {
+                    self.dispatch(*n, DomEvent::Hover { kind: "mouseenter", x, y, related: old });
+                }
+            }
+        }
+        if let Some(n) = new {
+            self.dispatch(n, DomEvent::Mouse { kind: "mousemove", x, y, button: 0, clicks: 0 });
+        }
+    }
+
+    /// El foco pasa a `n` por una accion del usuario: lo decide la ventana, con sus eventos.
+    /// Devuelve el elemento que lo tiene al final (un oyente pudo moverlo).
+    pub(crate) fn script_focus(&mut self, n: Option<NodeId>) -> Option<NodeId> {
+        self.js(move |w| {
+            w.set_focus(n);
+            w.focused()
+        })
+        .unwrap_or(n)
+    }
+
+    /// `beforeunload`, `pagehide` y `unload` antes de descartar el documento.
+    pub(crate) fn unload(&mut self, host: &mut dyn Host) {
+        if !self.dom.scripted() {
+            return;
+        }
+        self.js(|w| {
+            w.before_unload();
+            w.unload();
+        });
+        // De lo que pidieron al irse solo sale la consola.
+        if let Some(q) = self.dom.script().map(|s| s.q.borrow_mut().take()) {
+            self.console(host, q.console, q.console_dropped);
+        }
+    }
+
+    /// El parser esperaba a un script externo: si ya esta su codigo, lo ejecuta y sigue.
+    pub(crate) fn resume(&mut self, host: &mut dyn Host) {
+        if !self.blocked {
+            return;
+        }
+        let ready = self.dom.script().is_none_or(|s| s.window.blocking_script_ready() || !s.window.has_blocking_script());
+        if !ready {
+            return;
+        }
+        self.js(|w| w.run_blocking_script());
+        self.drain(host);
+        if self.dom.script().is_some_and(|s| s.window.has_blocking_script()) {
+            // Escribio a su vez otro script externo.
+            self.open_scripts += 1;
+            return;
+        }
+        self.blocked = false;
+        for _ in 0..=std::mem::take(&mut self.open_scripts) {
+            self.dom.script_finished();
+        }
+        self.pump_more(host);
+    }
+
+    /// Proximo instante en el que los scripts tienen trabajo.
+    pub(crate) fn script_wakeup(&self, now: Instant) -> Option<Instant> {
+        let s = self.dom.script()?;
+        if !self.loads.is_empty() || !self.view.anims.events.is_empty() {
+            return Some(now);
+        }
+        let at = s.window.next_wakeup().map(|ms| if ms <= 0.0 { now } else { s.instant(ms).max(now) });
+        // Un fotograma pendiente lo pide `request_frame`; aqui solo la espera minima.
+        let frame = s.window.wants_animation_frame().then(|| self.frame_at.map_or(now, |f| (f + FRAME).max(now)));
+        [at, frame].into_iter().flatten().min()
+    }
+
+    /// Tareas, temporizadores y, si toca, el fotograma de los scripts.
+    pub(crate) fn run_scripts(&mut self, host: &mut dyn Host, now: Instant) {
+        if !self.dom.scripted() {
+            return;
+        }
+        for (n, ok) in std::mem::take(&mut self.loads) {
+            if self.dom.doc().get(n).is_some() {
+                self.js(move |w| w.element_loaded(n, ok));
+            }
+        }
+        for e in std::mem::take(&mut self.view.anims.events) {
+            if self.dom.doc().is_connected(e.node) {
+                self.dispatch(e.node, DomEvent::Simple(e.kind));
+            }
+        }
+        self.drain(host);
+        let started = Instant::now();
+        while self.js(|w| w.run_tasks(1)).unwrap_or(0) > 0 {
+            self.drain(host);
+            self.resume(host);
+            if started.elapsed() >= TASK_SLICE {
+                break;
+            }
+        }
+        let due = self.frame_at.is_none_or(|f| now >= f + FRAME);
+        if self.view.env.visible && due {
+            self.frame(host, now);
+        }
+        if self.dom.script().is_some_and(|s| s.window.wants_animation_frame()) {
+            host.request_frame();
+        }
+    }
+
+    /// Paso de "actualizar el renderizado" para los scripts.
+    fn frame(&mut self, host: &mut dyn Host, now: Instant) {
+        self.frame_at = Some(now);
+        let scroll = self.view.root_scroll(self.dom.doc());
+        if scroll != self.scroll_seen {
+            self.scroll_seen = scroll;
+            let root = self.dom.doc().root();
+            self.dispatch(root, DomEvent::Simple("scroll"));
+        }
+        let Some(s) = self.dom.script() else { return };
+        if s.window.wants_animation_frame() {
+            let ms = s.now_ms();
+            self.js(move |w| w.run_animation_frame(ms));
+            self.drain(host);
+        }
+        // Los observadores solo pueden tener novedades si cambio el layout o el desplazamiento.
+        let at = self.now();
+        self.view.flush(self.dom.doc(), at);
+        let seen = (self.view.style_gen, self.view.root_scroll(self.dom.doc()));
+        if seen != self.observed {
+            self.observed = seen;
+            self.js(|w| {
+                w.run_resize_observers();
+                w.run_intersection_observers();
+            });
+            self.drain(host);
+        }
+        let idle = self.dom.script().is_some_and(|s| s.window.next_wakeup() != Some(0.0));
+        if idle {
+            let deadline = self.dom.script().map_or(0.0, |s| s.now_ms() + 10.0);
+            self.js(move |w| w.run_idle_callbacks(deadline));
+            self.drain(host);
+        }
+    }
+
+    fn console(&mut self, host: &mut dyn Host, lines: Vec<(ConsoleLevel, String, String, u32)>, mut dropped: u32) {
+        let now = self.now();
+        let (at, left) = self.console_quota;
+        let mut left = (left + now.saturating_duration_since(at).as_secs_f32() * CONSOLE_RATE).min(CONSOLE_BURST);
+        for (level, message, source, line) in lines {
+            if left < 1.0 {
+                dropped += 1;
+                continue;
+            }
+            left -= 1.0;
+            host.console(level, &message, &source, line);
+        }
+        if dropped > 0 && left >= 1.0 {
+            left -= 1.0;
+            host.console(ConsoleLevel::Warn, &format!("{dropped} console messages were dropped: the page logs too fast."), "", 0);
+        }
+        self.console_quota = (now, left);
+    }
+
+    /// Atiende lo que los scripts pidieron: red, navegacion, consola, titulo y los recursos
+    /// de los elementos que tocaron.
+    pub(crate) fn drain(&mut self, host: &mut dyn Host) {
+        if self.draining || !self.dom.scripted() {
+            return;
+        }
+        self.draining = true;
+        for _ in 0..MAX_DRAIN_ROUNDS {
+            let Some(q) = self.dom.script().map(|s| s.q.borrow_mut().take()) else { break };
+            if q.is_idle() {
+                break;
+            }
+            self.serve(host, q);
+        }
+        self.draining = false;
+    }
+
+    fn serve(&mut self, host: &mut dyn Host, q: Queue) {
+        self.console(host, q.console, q.console_dropped);
+        for m in &q.alerts {
+            host.alert(m);
+        }
+        if let Some(t) = &q.title {
+            let t = collapse(t);
+            host.set_title(&t);
+            self.set_title(t);
+        }
+        if q.frame {
+            host.request_frame();
+        }
+        if q.focus.is_some() {
+            self.view.popup = None;
+            self.show_caret();
+        }
+        // Recursos de los elementos nuevos o cambiados.
+        self.resources(host, &q.resources);
+        self.texts(host, &q.texts);
+        if q.removed {
+            self.prune_sheets();
+        }
+        for (n, center) in q.reveal {
+            if self.dom.doc().is_connected(n) {
+                self.flush();
+                self.reveal(n, center);
+            }
+        }
+        // Red.
+        for (sid, r) in q.fetches {
+            self.script_fetch(host, sid, r);
+        }
+        for sid in q.aborts {
+            let id = self.fetches.iter().find(|(_, f)| matches!(f, Fetch::Script(s, ..) if *s == sid)).map(|(id, _)| *id);
+            if let Some(id) = id {
+                self.fetches.remove(&id);
+                if id < RequestId::MAX / 2 {
+                    host.cancel_fetch(id);
+                }
+                self.resume(host);
+                self.report(host);
+            }
+        }
+        // Historial y navegacion.
+        for (url, replace) in q.history {
+            let Ok(u) = Url::parse(&url) else { continue };
+            if u == self.url {
+                continue;
+            }
+            host.same_document_navigation(u.as_str(), replace);
+            let moved = u.fragment() != self.url.fragment() && u.without_fragment().as_str() == self.url.without_fragment().as_str();
+            if !self.base_set {
+                self.view.set_base(&u);
+                self.base = u.clone();
+            }
+            if moved {
+                self.go_to_fragment(&u);
+            }
+            self.url = u;
+        }
+        for d in q.go {
+            host.history_go(d);
+        }
+        if q.reload {
+            host.reload();
+        }
+        for n in q.navigations {
+            let method = if n.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };
+            let target = trim(&n.target).to_ascii_lowercase();
+            let own = matches!(target.as_str(), "" | "_self" | "_top" | "_parent");
+            let mods = self.input.mods;
+            let disposition = if n.user_gesture && mods.ctrl {
+                Disposition::BackgroundTab
+            } else if n.user_gesture && mods.shift {
+                Disposition::NewWindow
+            } else if own {
+                Disposition::CurrentTab
+            } else {
+                Disposition::ForegroundTab
+            };
+            if disposition == Disposition::CurrentTab {
+                // La pagina se entera de que se va, pero no puede impedirlo.
+                self.js(|w| w.before_unload());
+            }
+            let body = n.body.filter(|b| b.len() <= MAX_FORM_BODY);
+            host.navigate(NavigationRequest { url: n.url, method, body, content_type: n.content_type, disposition, user_gesture: n.user_gesture, replace: n.replace });
+        }
+        if q.scrolled {
+            self.view.canvas.stale = true;
+        }
+    }
+
+    /// Lanza una peticion pedida por un script.
+    fn script_fetch(&mut self, host: &mut dyn Host, sid: u64, r: w::FetchRequest) {
+        // Las URL `blob:` son de la propia pagina: se sirven aqui.
+        if r.url.starts_with("blob:") {
+            let blob = self.dom.script().and_then(|s| s.window.resolve_blob_url(&r.url));
+            self.js(move |w| match blob {
+                Some((mime, bytes)) => {
+                    let head = w::ResponseHead { url: r.url.clone(), status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), mime)], response_type: "basic".into(), redirected: false };
+                    w.fetch_response(sid, &head);
+                    w.fetch_data(sid, &bytes);
+                    w.fetch_finished(sid, true);
+                }
+                None => w.fetch_finished(sid, false),
+            });
+            return self.resume(host);
+        }
+        let ok = Url::parse(&r.url).is_ok_and(|u| crate::view::allowed(&u)) && r.body.as_ref().is_none_or(|b| b.len() <= MAX_FORM_BODY);
+        if !ok {
+            self.js(move |w| w.fetch_finished(sid, false));
+            return self.resume(host);
+        }
+        let blocks = r.destination == w::Destination::Script;
+        let integrity = Some(r.integrity.clone()).filter(|i| !trim(i).is_empty());
+        let req = script::fetch_request(&r);
+        self.start(host, req, Fetch::Script(sid, blocks, integrity));
+    }
+
+    /// Elementos insertados por un script, con sus descendientes: hojas, imagenes, controles.
+    fn resources(&mut self, host: &mut dyn Host, nodes: &[NodeId]) {
+        let mut seen = HashSet::new();
+        let mut all = Vec::new();
+        {
+            let doc = self.dom.doc();
+            for &n in nodes {
+                if !doc.is_connected(n) {
+                    continue;
+                }
+                for d in std::iter::once(n).chain(doc.descendants(n)) {
+                    if all.len() >= MAX_INSERTED {
+                        break;
+                    }
+                    if doc.element(d).is_some() && seen.insert(d) {
+                        all.push(d);
+                    }
+                }
+            }
+        }
+        for n in all {
+            self.element_added(host, n, true);
+            self.element_closed(host, n, true);
+        }
+    }
+
+    /// Elementos cuyo texto o cuyos hijos cambio un script.
+    fn texts(&mut self, host: &mut dyn Host, nodes: &[NodeId]) {
+        let mut seen = HashSet::new();
+        for &n in nodes {
+            if !seen.insert(n) {
+                continue;
+            }
+            let (tag, control) = {
+                let doc = self.dom.doc();
+                if !doc.is_connected(n) {
+                    continue;
+                }
+                let tag = doc.element(n).filter(|e| e.namespace == rsm_dom::Namespace::Html).map(|e| e.name.as_str().to_string());
+                let is = |x: NodeId, names: &[&str]| doc.element(x).is_some_and(|e| names.iter().any(|t| e.is_html(t)));
+                (tag, std::iter::once(n).chain(doc.ancestors(n)).take(3).find(|a| is(*a, &["select", "textarea"])))
+            };
+            if let Some("style" | "title") = tag.as_deref() {
+                self.element_closed(host, n, true);
+            }
+            if let Some(c) = control {
+                let doc = self.dom.doc();
+                self.view.shared.forms.borrow_mut().refresh(doc, c);
+                self.view.content_resized(doc, c);
+            }
+        }
+    }
+}
+
+impl Queue {
+    /// No queda nada que atender.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.console.is_empty()
+            && self.console_dropped == 0
+            && self.alerts.is_empty()
+            && self.fetches.is_empty()
+            && self.aborts.is_empty()
+            && self.navigations.is_empty()
+            && !self.reload
+            && self.history.is_empty()
+            && self.go.is_empty()
+            && self.title.is_none()
+            && !self.frame
+            && self.resources.is_empty()
+            && !self.removed
+            && self.texts.is_empty()
+            && self.focus.is_none()
+            && self.reveal.is_empty()
+            && !self.scrolled
+    }
+}

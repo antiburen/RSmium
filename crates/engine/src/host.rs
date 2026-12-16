@@ -34,12 +34,36 @@ pub enum Destination {
     Style,
     Image,
     Font,
+    /// `<script src>`.
+    Script,
+    /// `fetch` y `XMLHttpRequest`.
+    Empty,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestMode {
     NoCors,
     Cors,
+    SameOrigin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CacheMode {
+    #[default]
+    Default,
+    NoStore,
+    Reload,
+    NoCache,
+    ForceCache,
+    OnlyIfCached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RedirectMode {
+    #[default]
+    Follow,
+    Error,
+    Manual,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +106,8 @@ impl ReferrerPolicy {
     }
 }
 
-/// Peticion GET de un subrecurso.
+/// Peticion de un subrecurso. Las del propio motor son siempre `GET` sin cabeceras ni cuerpo;
+/// las de los scripts (`fetch`, XHR) traen lo que pidio la pagina, que el anfitrion valida.
 #[derive(Debug, Clone)]
 pub struct FetchRequest {
     pub url: String,
@@ -91,6 +116,11 @@ pub struct FetchRequest {
     pub credentials: Credentials,
     /// `None`: la politica por defecto.
     pub referrer_policy: Option<ReferrerPolicy>,
+    pub method: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    pub cache: CacheMode,
+    pub redirect: RedirectMode,
 }
 
 /// Cabecera de una respuesta. Las opacas llegan con `url` vacia y estado 0.
@@ -101,6 +131,11 @@ pub struct ResponseHead {
     pub content_type: String,
     pub headers: Vec<(String, String)>,
     pub opaque: bool,
+    pub status_text: String,
+    /// Hubo al menos una redireccion.
+    pub redirected: bool,
+    /// Respuesta de otro origen admitida por CORS.
+    pub cors: bool,
 }
 
 impl ResponseHead {
@@ -241,8 +276,9 @@ pub enum InputEvent {
     MouseLeave,
     /// Muescas; positivo hacia arriba y hacia la izquierda.
     Wheel { x: i32, y: i32, dx: f32, dy: f32, precise: bool, mods: Modifiers },
-    KeyDown { key: Key, mods: Modifiers },
-    KeyUp { key: Key, mods: Modifiers },
+    /// `vk` es el codigo virtual de la tecla, con el que los scripts la identifican.
+    KeyDown { key: Key, vk: u16, mods: Modifiers },
+    KeyUp { key: Key, vk: u16, mods: Modifiers },
     Text(String),
     ImePreedit { text: String, cursor: Option<usize> },
     ImeCommit(String),
@@ -307,4 +343,109 @@ pub trait Host {
     fn request_frame(&mut self);
     /// Resumen criptografico para comprobar `integrity`; `None` si no esta disponible.
     fn digest(&mut self, alg: HashAlg, data: &[u8]) -> Option<Vec<u8>>;
+    /// Mensaje de la consola de la pagina.
+    fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
+        let _ = (level, message, source, line);
+    }
+    /// `alert()`: se muestra sin esperar respuesta.
+    fn alert(&mut self, message: &str) {
+        let _ = message;
+    }
+    /// `history.go(delta)`.
+    fn history_go(&mut self, delta: i32) {
+        let _ = delta;
+    }
+    /// `location.reload()`.
+    fn reload(&mut self) {}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleLevel {
+    Debug,
+    Log,
+    Info,
+    Warn,
+    Error,
+}
+
+/// Algoritmos de `crypto.subtle.digest`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigestAlg {
+    Sha1,
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+/// Operacion sobre un area de almacenamiento web.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageOp<'a> {
+    Get(&'a str),
+    Set(&'a str, &'a str),
+    Remove(&'a str),
+    Clear,
+    Keys,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageReply {
+    Value(Option<String>),
+    Keys(Vec<String>),
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageError {
+    Quota,
+    Denied,
+}
+
+/// Servicios que los scripts necesitan con respuesta inmediata. El motor los llama mientras
+/// corre un script, asi que no pueden esperar al proceso navegador: quien los implementa
+/// responde con lo que ya tiene (una cache que el navegador valida y corrige despues).
+pub trait ScriptServices {
+    fn random_bytes(&mut self, out: &mut [u8]);
+    fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>;
+    /// `document.cookie`: las cookies visibles para los scripts.
+    fn cookies(&mut self) -> String {
+        String::new()
+    }
+    fn set_cookie(&mut self, line: &str) {
+        let _ = line;
+    }
+    /// `session` elige `sessionStorage`.
+    fn storage(&mut self, session: bool, op: StorageOp<'_>) -> Result<StorageReply, StorageError> {
+        let _ = (session, op);
+        Err(StorageError::Denied)
+    }
+    fn history_length(&mut self) -> u32 {
+        1
+    }
+}
+
+/// Cambio de desplazamiento horario de la zona del usuario: desde `from_ms` (UTC, ms desde
+/// 1970) la hora local es UTC mas `offset_min` minutos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeChange {
+    pub from_ms: i64,
+    pub offset_min: i32,
+}
+
+/// Lo que hace falta para ejecutar los scripts de un documento. Sin esto, la pagina se
+/// comporta como con JavaScript desactivado.
+#[derive(Clone)]
+pub struct ScriptOptions {
+    pub services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>,
+    pub referrer: String,
+    /// Idiomas que el usuario expone, el preferido primero.
+    pub languages: Vec<String>,
+    pub cookies_allowed: bool,
+    /// Bytes maximos del heap de JavaScript de la pagina.
+    pub heap_bytes: usize,
+    /// Tiempo maximo de una tarea; al superarlo el script se corta.
+    pub task_time: std::time::Duration,
+    /// Milisegundos desde 1970 (UTC) al empezar la navegacion.
+    pub time_origin_ms: f64,
+    /// Cambios de hora de la zona del usuario, por orden. Vacia: UTC.
+    pub time_zone: Vec<TimeChange>,
 }

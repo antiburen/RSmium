@@ -238,6 +238,42 @@ impl Forms {
         self.validate(doc, n);
     }
 
+    /// Adopta el estado que un script dio a un control. Devuelve `true` si cambio algo.
+    pub fn mirror(&mut self, doc: &Document, n: NodeId, value: &str, checked: bool, selected: &[NodeId]) -> bool {
+        if !self.controls.contains_key(&n) {
+            self.register(doc, n);
+        }
+        let was = self.checked(doc, n);
+        let list = if self.kind(n).is_some_and(|k| k == Kind::Select) { choices(doc, n) } else { Vec::new() };
+        let old = self.selected(doc, n, &list);
+        let Some(c) = self.controls.get_mut(&n) else { return false };
+        let changed = match c.kind {
+            Kind::Check | Kind::Radio => {
+                c.checked = Some(checked);
+                was != checked
+            }
+            Kind::Select => {
+                let picked: Vec<usize> = (0..list.len()).filter(|&i| selected.contains(&list[i].node)).collect();
+                let changed = picked != old;
+                c.selected = Some(picked);
+                changed
+            }
+            k if k.is_text() || matches!(k, Kind::Range | Kind::Color) => {
+                let changed = c.edit.text() != value;
+                if changed {
+                    c.edit.set(value.to_string());
+                    c.dirty = true;
+                }
+                changed
+            }
+            _ => false,
+        };
+        if changed {
+            self.validate(doc, n);
+        }
+        changed
+    }
+
     /// Olvida los controles que ya no estan en el arbol.
     pub fn prune(&mut self, doc: &Document) {
         self.controls.retain(|n, _| doc.get(*n).is_some());

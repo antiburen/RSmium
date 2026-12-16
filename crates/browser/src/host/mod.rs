@@ -8,6 +8,7 @@
 
 pub mod broker;
 pub mod fonts;
+pub mod scripts;
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
@@ -169,6 +170,10 @@ pub enum PageEvent {
     SameDocument { page: PageId, url: Url, replace: bool },
     TextInput { page: PageId, editable: bool, caret: Rect },
     Unresponsive { page: PageId, hung: bool },
+    /// `history.go(delta)` de la pagina.
+    HistoryGo { page: PageId, delta: i32 },
+    /// `location.reload()` de la pagina.
+    Reload { page: PageId },
     Gone { page: PageId, reason: GoneReason },
 }
 
@@ -263,6 +268,8 @@ pub struct Processes {
     next_edit: u32,
     last_memory_check: Instant,
     scheme: rsm_protocol::ColorScheme,
+    /// Lo que el navegador decide sobre los scripts de las paginas.
+    pub scripts: scripts::ScriptPolicy,
     /// Expulsiones registradas (diagnostico y pruebas).
     pub violations: Vec<String>,
 }
@@ -308,6 +315,7 @@ impl Processes {
             next_edit: 1,
             last_memory_check: Instant::now(),
             scheme: rsm_protocol::ColorScheme::Light,
+            scripts: scripts::ScriptPolicy::default(),
             violations: Vec::new(),
         }
     }
@@ -361,6 +369,7 @@ impl Processes {
             locale: "es".into(),
         };
         let _ = chan.send(init.encode());
+        let _ = chan.send(self.scripts.environment().encode());
         let now = Instant::now();
         self.hosts.insert(
             id,
@@ -576,6 +585,10 @@ impl Processes {
         p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin: origin.clone(), address_space: head.address_space, url });
         let response = broker::to_document_head(head);
         let secure = origin.is_potentially_trustworthy();
+        // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
+        let p = self.pages.get(&page)?;
+        let context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net);
+        let _ = self.send_page(page, context);
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
     }
 
@@ -873,6 +886,8 @@ impl Processes {
             | B::Console { page, doc, .. }
             | B::PermissionRequest { page, doc, .. }
             | B::Fetch { page, doc, .. }
+            | B::HistoryGo { page, doc, .. }
+            | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. } => (*page, Some(*doc)),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => return,
         };
@@ -953,6 +968,11 @@ impl Processes {
                 if disposition != Disposition::CurrentTab && !gesture {
                     out.push(PageEvent::PopupBlocked { page, url });
                     return;
+                }
+                if gesture && !p.net.incognito {
+                    // El sitio llevo al usuario a este enlace: ya lo sabe, y es lo unico que
+                    // vera como visitado.
+                    self.scripts.visited(ctx, &url);
                 }
                 let nav = PageNavigation {
                     url,
@@ -1071,6 +1091,12 @@ impl Processes {
                 out.push(PageEvent::SameDocument { page, url, replace });
             }
             B::TextInputState { editable, caret, .. } => out.push(PageEvent::TextInput { page, editable, caret }),
+            B::HistoryGo { delta, .. } => {
+                if delta != 0 {
+                    out.push(PageEvent::HistoryGo { page, delta });
+                }
+            }
+            B::Reload { .. } => out.push(PageEvent::Reload { page }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
         }
     }

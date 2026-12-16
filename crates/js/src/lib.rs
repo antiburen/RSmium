@@ -93,8 +93,8 @@
 //!   secuencias (`RGI_Emoji`...), y algunas propiedades binarias (`Dash`,
 //!   `Diacritic`, `Ideographic`...). Dan SyntaxError. Un patron que agota el
 //!   presupuesto de pasos lanza Error.
-//! - `Date` usa un desplazamiento horario fijo ([`Runtime::set_timezone_offset`]),
-//!   sin horario de verano.
+//! - `Date` no consulta al sistema: usa la tabla de cambios de hora que le den
+//!   ([`Runtime::set_timezone`]) o un desplazamiento fijo ([`Runtime::set_timezone_offset`]).
 //!
 //! # Rendimiento
 //!

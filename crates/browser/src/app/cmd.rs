@@ -14,6 +14,7 @@ pub enum SettingChange {
     Engine(u8),
     Startup(u8),
     AskDownload(bool),
+    Javascript(bool),
 }
 
 /// Accion de un elemento de una pagina interna o de error.
@@ -94,6 +95,8 @@ pub enum Cmd {
     RemoveHistory(String),
     ClearSiteData,
     ResetPermissions,
+    /// Permite o bloquea JavaScript en el sitio de la pestana activa.
+    ToggleSiteScripts,
     OpenPopup,
     Paste,
 }

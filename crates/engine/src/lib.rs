@@ -10,16 +10,18 @@
 //! - `images`, `fonts`, `svg`: recursos, con sus presupuestos de memoria.
 //! - `input`, `forms`, `edit`, `controls`: interaccion y formularios nativos.
 //! - `anim`: transiciones y animaciones CSS.
-//! - [`hooks`]: puntos de enganche para los scripts.
+//! - `dom`, `script`, `scripted`: propiedad del documento, puente con `rsm-webapi` y ciclo de
+//!   vida de los scripts.
 
 mod anim;
 mod controls;
 mod display;
+mod dom;
 mod edit;
 mod fieldtext;
 mod fonts;
 mod forms;
-pub mod hooks;
+mod hooks;
 pub mod host;
 mod images;
 mod input;
@@ -27,6 +29,8 @@ pub mod limits;
 mod page;
 mod paint;
 mod pool;
+mod script;
+mod scripted;
 mod selection;
 mod svg;
 mod util;

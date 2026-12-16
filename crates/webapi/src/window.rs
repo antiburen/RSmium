@@ -218,6 +218,15 @@ const HELPER_NAMES: &[&str] = &[
     "copyBytes", "inspect", "clone", "setCloneHooks", "bufferLen",
 ];
 
+/// Estado de un control de formulario.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ControlState {
+    pub value: String,
+    pub checked: bool,
+    /// `<option>` elegidas de un `<select>`, en orden de documento.
+    pub selected: Vec<NodeId>,
+}
+
 /// Contexto de una pagina: `Runtime`, documento y objetos del DOM.
 pub struct Window {
     rt: Runtime,
@@ -420,6 +429,13 @@ impl Window {
             DocSlot::Owned(_) => None,
         })
         .ok()
+    }
+    /// Intercambia el arbol de la ventana por `tree`. Sirve para que el integrador sea quien
+    /// guarde el documento y la ventana lo reciba solo mientras corre su codigo: se llama
+    /// antes y despues de cada llamada a la ventana, con el mismo `tree`. Mientras la ventana
+    /// tiene el arbol de repuesto no debe ejecutarse nada que lea el documento.
+    pub fn swap_tree(&mut self, tree: &mut crate::Tree) {
+        std::mem::swap(&mut *self.cx.doc.borrow_mut(), tree);
     }
     /// El `Runtime` de la pagina.
     pub fn runtime(&mut self) -> &mut Runtime {
@@ -726,6 +742,11 @@ impl Window {
         self.run(move |cx, rt| {
             let _ = crate::forms::set_value_from_user(cx, rt, node, &v);
         });
+    }
+    /// Valor, marca y opciones elegidas de un control (`input`, `textarea`, `select`) segun los
+    /// scripts. Los cambios se avisan con [`Host::attribute_changed`] de nombre vacio.
+    pub fn control_state(&self, node: NodeId) -> Option<ControlState> {
+        crate::forms::control_state(&self.cx, node)
     }
     /// Elemento con el foco.
     pub fn focused(&self) -> Option<NodeId> {

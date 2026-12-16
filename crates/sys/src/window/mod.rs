@@ -456,6 +456,17 @@ pub fn wait_for_vblank() -> io::Result<()> {
     w32::check_hr(unsafe { (d.DwmFlush)() })
 }
 
+/// Si el usuario desactivo las animaciones de las ventanas (Configuracion > Accesibilidad >
+/// Efectos visuales): las paginas lo ven como `prefers-reduced-motion`.
+pub fn prefers_reduced_motion() -> bool {
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    let Ok(u) = User32::get() else { return false };
+    let mut on: i32 = 1;
+    // SAFETY: `on` es un BOOL escribible, que es lo que espera esta accion.
+    let ok = unsafe { (u.SystemParametersInfoW)(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+    ok != 0 && on == 0
+}
+
 /// Lineas por muesca de rueda configuradas por el usuario.
 pub fn wheel_scroll_lines() -> u32 {
     let Ok(u) = User32::get() else { return 3 };

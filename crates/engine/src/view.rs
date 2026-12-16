@@ -47,6 +47,8 @@ pub(crate) struct Env {
     pub reduced_motion: bool,
     pub fonts: Arc<FontDb>,
     pub waker: Waker,
+    /// El documento ejecuta scripts (`@media (scripting)`).
+    pub scripting: bool,
 }
 
 impl Env {
@@ -218,8 +220,22 @@ struct Glide {
     time: Duration,
 }
 
+/// Hoja de estilo del documento, en orden.
+pub(crate) struct SheetSlot {
+    pub id: Option<rsm_css::SheetId>,
+    pub loading: bool,
+    /// `<style>` o `<link>` del que sale.
+    pub owner: Option<NodeId>,
+    pub href: Option<String>,
+    pub media: Option<String>,
+}
+
 pub(crate) struct View {
     pub env: Env,
+    /// Hojas del documento: las ven los scripts por su posicion.
+    pub slots: Vec<SheetSlot>,
+    /// Elemento raiz en la ultima puesta al dia.
+    pub root: Option<NodeId>,
     pub styles: StyleEngine,
     pub layout: Layout,
     pub shared: Rc<Shared>,
@@ -263,7 +279,7 @@ fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
         dppx: env.px(),
         prefers_dark: env.dark,
         prefers_reduced_motion: env.reduced_motion,
-        scripting: false,
+        scripting: env.scripting,
         font_metrics: Some(Rc::new(ShaperMetrics(shaper.clone()))),
         ..Device::default()
     }
@@ -281,6 +297,8 @@ impl View {
             urls: RefCell::default(),
         });
         let mut v = Self {
+            slots: Vec::new(),
+            root: None,
             styles: StyleEngine::new(device(&env, &shaper)),
             layout: Layout::new(shaper, shared.clone()),
             fonts: WebFonts::new(env.fonts.clone(), env.waker.clone()),
@@ -477,6 +495,7 @@ impl View {
 
     /// Pone al dia estilos y layout. Es barato si no hay nada pendiente.
     pub fn flush(&mut self, doc: &Document, now: Instant) {
+        self.root = doc.document_element();
         let mut change = StyleChange::None;
         if self.dirty {
             self.dirty = false;

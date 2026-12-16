@@ -54,6 +54,13 @@ pub(crate) struct InputState {
     pub text_input: Option<Option<IRect>>,
     /// Coincidencia de busqueda mostrada.
     find_id: u32,
+    /// Teclas modificadoras y boton izquierdo del ultimo evento, para los de los scripts.
+    pub mods: Modifiers,
+    pub left: bool,
+    /// Codigo virtual de la ultima tecla.
+    vk: u16,
+    /// Elemento bajo el raton del que ya saben los scripts.
+    pub over: Option<NodeId>,
 }
 
 /// Control al que se refiere una etiqueta.
@@ -93,31 +100,9 @@ impl Doc {
         (x as f32 / s, y as f32 / s)
     }
 
-    fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         let now = self.now();
-        self.view.flush(self.parser.document(), now);
-    }
-
-    /// Ofrece un evento a los scripts. `false` si cancelaron la accion por defecto.
-    fn dispatch(&mut self, target: NodeId, event: DomEvent) -> bool {
-        let Some(s) = &mut self.scripting else { return true };
-        let go = s.dispatch(self.parser.document_mut(), target, &event);
-        self.apply_script_changes();
-        go
-    }
-
-    pub(crate) fn apply_script_changes(&mut self) {
-        use crate::hooks::Mutation as M;
-        let Some(s) = &mut self.scripting else { return };
-        let doc = self.parser.document();
-        for m in s.take_mutations() {
-            match m {
-                M::Inserted(n) => self.view.node_inserted(doc, n),
-                M::Removed { parent, node, prev, next } => self.view.node_removed(doc, parent, node, prev, next),
-                M::Attribute { node, name, old } => self.view.attribute_changed(doc, node, &name, old.as_deref()),
-                M::Text { parent } => self.view.text_changed(doc, parent),
-            }
-        }
+        self.view.flush(self.dom.doc(), now);
     }
 
     fn kind(&self, n: NodeId) -> Option<Kind> {
@@ -127,13 +112,13 @@ impl Doc {
     /// Campo de texto con el foco en el que se puede escribir.
     pub(crate) fn editing(&self) -> Option<NodeId> {
         let n = self.view.ui.focus?;
-        let doc = self.doc();
+        let doc = self.dom.doc();
         (self.kind(n)?.is_text() && !forms::disabled(doc, n) && doc.attr(n, "readonly").is_none()).then_some(n)
     }
 
     /// Enlace que contiene a un nodo, con su destino.
     fn link_of(&self, n: NodeId) -> Option<(NodeId, Url)> {
-        let doc = self.doc();
+        let doc = self.dom.doc();
         let a = std::iter::once(n).chain(doc.ancestors(n)).find(|a| {
             doc.element(*a).is_some_and(|e| ((e.is_html("a") || e.is_html("area")) || (e.namespace == Namespace::Svg && e.name == *"a")) && e.attributes.iter().any(|x| x.name == *"href"))
         })?;
@@ -142,7 +127,7 @@ impl Doc {
     }
 
     fn focusable(&self, n: NodeId) -> bool {
-        let doc = self.doc();
+        let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return false };
         if let Some(k) = self.kind(n) {
             return k != Kind::Hidden && !forms::disabled(doc, n);
@@ -153,7 +138,7 @@ impl Doc {
 
     /// Caja de relleno con sus barras, para localizar las barras de desplazamiento.
     fn scroll_box(&self, n: NodeId) -> Option<Rect> {
-        if self.doc().document_element() == Some(n) {
+        if self.dom.doc().document_element() == Some(n) {
             let (w, h) = self.view.env.css_size();
             return Some(Rect::new(0.0, 0.0, w, h));
         }
@@ -163,7 +148,7 @@ impl Doc {
 
     /// Elemento que desplaza `(dx, dy)` empezando por `from` y subiendo.
     fn scroller(&self, from: Option<NodeId>, dx: f32, dy: f32) -> Option<NodeId> {
-        let doc = self.doc();
+        let doc = self.dom.doc();
         let root = doc.document_element()?;
         for n in from.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))) {
             if n == root {
@@ -184,7 +169,7 @@ impl Doc {
     fn scroll_by(&mut self, from: Option<NodeId>, dx: f32, dy: f32, smooth: bool) {
         let Some(n) = self.scroller(from, dx, dy) else { return };
         let now = self.now();
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         if smooth {
             self.view.glide_by(doc, n, dx, dy, now);
         } else {
@@ -195,9 +180,9 @@ impl Doc {
     }
 
     /// Desplaza lo necesario para que un rectangulo del viewport quede a la vista.
-    fn reveal(&mut self, n: NodeId, center: bool) {
+    pub(crate) fn reveal(&mut self, n: NodeId, center: bool) {
         self.flush();
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let Some(root) = doc.document_element() else { return };
         let chain: Vec<NodeId> = doc.ancestors(n).filter(|a| *a != root).collect();
         for a in chain.into_iter().chain([root]) {
@@ -227,22 +212,18 @@ impl Doc {
     fn focus(&mut self, n: Option<NodeId>, keyboard: bool) {
         let old = self.view.ui.focus;
         if old != n {
-            if let Some(o) = old {
-                self.dispatch(o, DomEvent::Simple("blur"));
-            }
             self.view.popup = None;
         }
+        // Con scripts, el foco y sus eventos son de la ventana; un oyente puede llevarselo.
+        let n = if old != n { self.script_focus(n) } else { n };
         let visible = keyboard || n.is_some_and(|n| self.kind(n).is_some_and(Kind::is_text));
-        self.view.set_focus(self.parser.document(), n, visible);
+        self.view.set_focus(self.dom.doc(), n, visible);
         if old != n {
-            if let Some(n) = n {
-                self.dispatch(n, DomEvent::Simple("focus"));
-            }
             self.show_caret();
         }
     }
 
-    fn show_caret(&mut self) {
+    pub(crate) fn show_caret(&mut self) {
         self.view.ui.caret_on = true;
         self.caret_at = self.now() + Duration::from_millis(530);
         self.view.canvas.stale = true;
@@ -259,8 +240,14 @@ impl Doc {
 
     fn hover(&mut self, host: &mut dyn Host, x: f32, y: f32) {
         self.flush();
-        let hit = self.view.layout.hit_test(x, y);
-        let doc = self.parser.document();
+        let mut hit = self.view.layout.hit_test(x, y);
+        if self.dom.scripted() && self.view.popup.is_none() {
+            self.hover_events(hit.map(|h| h.element), x, y);
+            // Los oyentes pudieron cambiar lo que hay bajo el raton.
+            self.flush();
+            hit = self.view.layout.hit_test(x, y);
+        }
+        let doc = self.dom.doc();
         let over_popup = self.view.popup.as_ref().and_then(|p| controls::popup_row(&self.view, doc, p, x, y));
         if let (Some(row), Some(p)) = (over_popup, &mut self.view.popup) {
             if row.is_some() && p.hover != row {
@@ -302,6 +289,14 @@ impl Doc {
 
     pub(crate) fn handle_input(&mut self, host: &mut dyn Host, event: &InputEvent) {
         match event {
+            InputEvent::MouseMove { mods, left, .. } => (self.input.mods, self.input.left) = (*mods, *left),
+            InputEvent::MouseDown { mods, button, .. } => (self.input.mods, self.input.left) = (*mods, *button == MouseButton::Left || self.input.left),
+            InputEvent::MouseUp { mods, button, .. } => (self.input.mods, self.input.left) = (*mods, self.input.left && *button != MouseButton::Left),
+            InputEvent::Wheel { mods, .. } => self.input.mods = *mods,
+            InputEvent::KeyDown { mods, vk, .. } | InputEvent::KeyUp { mods, vk, .. } => (self.input.mods, self.input.vk) = (*mods, *vk),
+            _ => {}
+        }
+        match event {
             InputEvent::MouseMove { x, y, left, .. } => {
                 let (x, y) = self.css(*x, *y);
                 self.input.mouse = Some((x, y));
@@ -314,7 +309,8 @@ impl Doc {
             InputEvent::MouseLeave => {
                 self.input.mouse = None;
                 if matches!(self.input.drag, Drag::None) {
-                    self.view.set_hover(self.parser.document(), None);
+                    self.hover_events(None, 0.0, 0.0);
+                    self.view.set_hover(self.dom.doc(), None);
                     self.set_cursor(host, Cursor::Arrow, None);
                 }
             }
@@ -338,10 +334,11 @@ impl Doc {
                 self.wheel(x, y, *dx, *dy, *precise, *mods);
                 self.rehover(host);
             }
-            InputEvent::KeyDown { key, mods } => self.key(host, *key, *mods),
-            InputEvent::KeyUp { key, mods } => {
-                if let Some(t) = self.view.ui.focus.or(self.doc().document_element()) {
-                    self.dispatch(t, DomEvent::Key { kind: "keyup", key: *key, mods: *mods });
+            InputEvent::KeyDown { key, mods, .. } => self.key(host, *key, *mods),
+            InputEvent::KeyUp { key, vk, .. } => {
+                let target = self.view.ui.focus.or(self.dom.doc().document_element());
+                if let Some(t) = target {
+                    self.dispatch(t, DomEvent::Key { kind: "keyup", key: *key, vk: *vk });
                 }
             }
             InputEvent::Text(t) => self.type_text(t),
@@ -374,7 +371,7 @@ impl Doc {
                 self.show_caret();
                 if !on {
                     self.view.popup = None;
-                    self.view.set_active(self.parser.document(), None);
+                    self.view.set_active(self.dom.doc(), None);
                 }
             }
         }
@@ -385,7 +382,7 @@ impl Doc {
         self.view.canvas.stale = true;
         self.input.dragged = false;
         self.input.drag = Drag::None;
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         // Una lista desplegada se queda con el clic.
         if let Some(p) = self.view.popup.take() {
             if let Some(Some(row)) = controls::popup_row(&self.view, doc, &p, x, y) {
@@ -403,14 +400,14 @@ impl Doc {
         if !self.dispatch(h.element, DomEvent::Mouse { kind: "mousedown", x, y, button: 0, clicks }) {
             return;
         }
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         self.view.set_active(doc, Some(h.element));
         // El foco va al primer ancestro que lo admite; una etiqueta lo cede a su control.
         let chain: Vec<NodeId> = std::iter::once(h.element).chain(doc.ancestors(h.element)).collect();
         let target = chain.iter().copied().find(|n| self.focusable(*n));
         let label = chain.iter().copied().find_map(|n| labeled(doc, n));
         self.focus(target, false);
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let Some(n) = target.filter(|n| *n == h.element || self.kind(*n).is_some()) else {
             if label.is_none() {
                 self.start_selection(x, y, clicks, mods);
@@ -458,7 +455,7 @@ impl Doc {
     }
 
     fn pick_list_row(&mut self, n: NodeId, y: f32, mods: Modifiers) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let Some((content, st)) = controls::content_box(&self.view, n) else { return };
         let list = forms::choices(doc, n);
         let row = content.h / forms::rows(doc, n).max(1) as f32;
@@ -483,7 +480,7 @@ impl Doc {
     }
 
     fn choose(&mut self, n: NodeId, picked: Vec<usize>) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let list = forms::choices(doc, n);
         let old = self.view.shared.forms.borrow().selected(doc, n, &list);
         if old == picked {
@@ -503,7 +500,7 @@ impl Doc {
         let Some(rect) = self.scroll_box(n) else { return };
         let now = self.now();
         let (v, h) = controls::bars(&self.view, n, rect);
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         for (bar, vertical) in [(v, true), (h, false)] {
             let Some(b) = bar.filter(|b| b.track.contains(x, y)) else { continue };
             let (at, lo, len) = if vertical { (y, b.thumb.y, b.thumb.h) } else { (x, b.thumb.x, b.thumb.w) };
@@ -521,7 +518,7 @@ impl Doc {
     }
 
     fn start_selection(&mut self, x: f32, y: f32, clicks: u8, mods: Modifiers) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let Some(p) = self.view.layout.position_at(doc, x, y) else {
             self.view.selection = None;
             return;
@@ -545,7 +542,7 @@ impl Doc {
     }
 
     fn drag(&mut self, x: f32, y: f32) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         match self.input.drag {
             Drag::None => {}
             Drag::Select => {
@@ -589,7 +586,7 @@ impl Doc {
     }
 
     fn release(&mut self, host: &mut dyn Host, button: MouseButton, x: f32, y: f32, mods: Modifiers) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let hit = self.view.layout.hit_test(x, y).filter(|h| !h.scrollbar).map(|h| h.element);
         match button {
             MouseButton::Left => {
@@ -615,6 +612,9 @@ impl Doc {
                 if let Some(n) = range {
                     self.dispatch(n, DomEvent::Simple("change"));
                 }
+                if let Some(h) = hit {
+                    self.dispatch(h, DomEvent::Mouse { kind: "mouseup", x, y, button: 0, clicks: 1 });
+                }
                 if let Some(t) = target.filter(|_| !selected && !was_range)
                     && self.dispatch(t, DomEvent::Mouse { kind: "click", x, y, button: 0, clicks: 1 })
                 {
@@ -635,10 +635,10 @@ impl Doc {
 
     /// Accion por defecto de un clic (o de Intro o Espacio) sobre un elemento.
     fn activate(&mut self, host: &mut dyn Host, target: NodeId, mods: Modifiers, keyboard: bool) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let chain: Vec<NodeId> = std::iter::once(target).chain(doc.ancestors(target)).collect();
         for n in chain {
-            let doc = self.parser.document();
+            let doc = self.dom.doc();
             let Some(e) = doc.element(n) else { continue };
             if let Some(k) = self.kind(n) {
                 if forms::disabled(doc, n) {
@@ -659,7 +659,7 @@ impl Doc {
                         if let Some(f) = forms::owner(doc, n)
                             && self.dispatch(f, DomEvent::Simple("reset"))
                         {
-                            let doc = self.parser.document();
+                            let doc = self.dom.doc();
                             let all = self.view.shared.forms.borrow_mut().reset(doc, f);
                             for c in all {
                                 self.view.control_changed(doc, c);
@@ -688,12 +688,13 @@ impl Doc {
                 let first = parent.is_some_and(|p| doc.children(p).find(|c| doc.element(*c).is_some_and(|e| e.is_html("summary"))) == Some(n));
                 if let Some(p) = parent.filter(|_| first) {
                     let old = doc.attr(p, "open").map(str::to_string);
-                    let d = self.parser.document_mut();
+                    // Con scripts no se llega aqui: la ventana ya cambio el atributo.
+                    let Some(d) = self.dom.plain_mut() else { return };
                     match old {
                         Some(_) => d.remove_attr(p, "open"),
                         None => d.set_attr(p, "open", ""),
                     }
-                    self.view.attribute_changed(self.parser.document(), p, "open", old.as_deref());
+                    self.view.attribute_changed(self.dom.doc(), p, "open", old.as_deref());
                     self.dispatch(p, DomEvent::Simple("toggle"));
                     return;
                 }
@@ -715,7 +716,7 @@ impl Doc {
     }
 
     fn set_checked(&mut self, n: NodeId, on: bool) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let changed = self.view.shared.forms.borrow_mut().check(doc, n, on);
         if changed.is_empty() {
             return;
@@ -734,7 +735,7 @@ impl Doc {
             }
             return;
         }
-        self.view.set_visited(self.parser.document(), link);
+        self.view.set_visited(self.dom.doc(), link);
         let same = url.without_fragment().as_str() == self.url.without_fragment().as_str();
         if same && url.fragment().is_some() && disposition == Disposition::CurrentTab {
             self.go_to_fragment(&url);
@@ -750,7 +751,7 @@ impl Doc {
     /// Marca y muestra el destino del fragmento de `url`.
     pub(crate) fn go_to_fragment(&mut self, url: &Url) {
         self.flush();
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let Some(root) = doc.document_element() else { return };
         let raw = url.fragment().unwrap_or("");
         let name = rsm_url::percent::percent_decode_str(raw);
@@ -760,7 +761,7 @@ impl Doc {
         match target {
             Some(t) => {
                 self.flush();
-                let doc = self.parser.document();
+                let doc = self.dom.doc();
                 if let Some(r) = self.view.layout.bounding_client_rect(t) {
                     let m = self.view.layout.scroll_metrics(root);
                     self.view.stop_glide(root);
@@ -776,7 +777,7 @@ impl Doc {
     }
 
     fn submit(&mut self, host: &mut dyn Host, form: NodeId, submitter: Option<NodeId>) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let skip = doc.attr(form, "novalidate").is_some() || submitter.is_some_and(|s| doc.attr(s, "formnovalidate").is_some());
         if !skip {
             let bad = self.view.shared.forms.borrow_mut().check_form(doc, form);
@@ -784,7 +785,7 @@ impl Doc {
                 let all: Vec<NodeId> = doc.descendants(form).collect();
                 for c in all {
                     if self.kind(c).is_some() {
-                        self.view.control_changed(self.parser.document(), c);
+                        self.view.control_changed(self.dom.doc(), c);
                     }
                 }
                 self.focus(Some(n), true);
@@ -797,7 +798,7 @@ impl Doc {
         if !self.dispatch(form, DomEvent::Simple("submit")) {
             return;
         }
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         // Separador impredecible sin criptografia propia: las claves del `HashMap` del sistema.
         let seed = {
             use std::hash::{BuildHasher, Hasher};
@@ -830,7 +831,7 @@ impl Doc {
         if mods.shift && dx == 0.0 {
             (dx, dy) = (dy, 0.0);
         }
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         if let Some(p) = &mut self.view.popup {
             let n = forms::choices(doc, p.node).len();
             let max = n.saturating_sub(controls::POPUP_PAGE);
@@ -844,7 +845,7 @@ impl Doc {
         {
             return;
         }
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         // Un area de texto o una lista desplazan su propio contenido.
         if let Some(n) = hit.filter(|n| matches!(self.kind(*n), Some(Kind::Area | Kind::Select)))
             && let Some((content, st)) = controls::content_box(&self.view, n)
@@ -856,12 +857,13 @@ impl Doc {
                     (forms::choices(doc, n).len() as f32 - rows).max(0.0) * content.h / rows
                 }
             };
-            let mut forms = self.view.shared.forms.borrow_mut();
+            let v = &mut *self.view;
+            let mut forms = v.shared.forms.borrow_mut();
             if let Some(c) = forms.get_mut(n) {
                 let to = (c.scroll.1 + dy * 0.4).clamp(0.0, max);
                 if to != c.scroll.1 {
                     c.scroll.1 = to;
-                    self.view.canvas.stale = true;
+                    v.canvas.stale = true;
                     return;
                 }
             }
@@ -874,7 +876,7 @@ impl Doc {
         if !self.dispatch(h.element, DomEvent::Mouse { kind: "contextmenu", x, y, button: 2, clicks: 1 }) {
             return;
         }
-        let doc2 = self.parser.document();
+        let doc2 = self.dom.doc();
         let s = self.view.env.px();
         let link = self.link_of(h.element).filter(|l| matches!(l.1.scheme(), "http" | "https"));
         let image = std::iter::once(h.element).chain(doc2.ancestors(h.element)).take(4).find_map(|n| self.view.shared.nodes.borrow().get(&n).map(|i| i.key.to_string()));
@@ -909,14 +911,14 @@ impl Doc {
 
     fn key(&mut self, host: &mut dyn Host, key: Key, mods: Modifiers) {
         self.view.bubble = None;
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let focus = self.view.ui.focus;
         if let Some(t) = focus.or(doc.document_element())
-            && !self.dispatch(t, DomEvent::Key { kind: "keydown", key, mods })
+            && !self.dispatch(t, DomEvent::Key { kind: "keydown", key, vk: self.input.vk })
         {
             return;
         }
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         if let Some(p) = &mut self.view.popup {
             let list = forms::choices(doc, p.node);
             let step = |from: Option<usize>, down: bool| {
@@ -952,7 +954,7 @@ impl Doc {
             if self.editing() == Some(n) && self.edit_key(host, n, key, mods) {
                 return;
             }
-            let doc = self.parser.document();
+            let doc = self.dom.doc();
             let kind = self.kind(n);
             match (kind, key) {
                 (Some(Kind::Check), Key::Space) | (Some(Kind::Radio), Key::Space) | (Some(Kind::Submit | Kind::Reset | Kind::Button | Kind::ImageButton), Key::Space | Key::Enter) => {
@@ -1030,7 +1032,7 @@ impl Doc {
         let (_, vh) = self.view.env.css_size();
         let page = (vh * 0.875).max(ARROW_STEP);
         let now = self.now();
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let Some(root) = doc.document_element() else { return };
         let from = focus.or(self.view.ui.hover.first().copied());
         match key {
@@ -1053,7 +1055,7 @@ impl Doc {
 
     /// Mueve el extremo de la seleccion del documento con el teclado.
     fn extend_selection(&mut self, key: Key) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let Some(s) = self.view.selection else { return };
         let text = |n: NodeId| doc.get(n).and_then(|x| x.as_text()).unwrap_or("");
         let f = s.focus;
@@ -1085,7 +1087,7 @@ impl Doc {
     /// Lleva el foco al elemento siguiente o anterior en el orden de tabulacion.
     fn tab(&mut self, forward: bool) {
         self.flush();
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let index = |n: NodeId| doc.attr(n, "tabindex").and_then(|t| trim(t).parse::<i32>().ok()).unwrap_or(0);
         let mut order: Vec<(i32, usize, NodeId)> = Vec::new();
         for (i, n) in doc.descendants(doc.root()).enumerate() {
@@ -1133,7 +1135,7 @@ impl Doc {
 
     /// Tecla en un campo de texto. `false` si no la usa.
     fn edit_key(&mut self, host: &mut dyn Host, n: NodeId, key: Key, mods: Modifiers) -> bool {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let area = self.kind(n) == Some(Kind::Area);
         let Some((content, st)) = controls::content_box(&self.view, n) else { return false };
         let Some(f) = controls::field(&self.view, doc, n, content, &st) else { return false };
@@ -1187,7 +1189,14 @@ impl Doc {
     fn type_text(&mut self, text: &str) {
         let Some(n) = self.editing() else { return };
         let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-        if !clean.is_empty() {
+        // Cada caracter se anuncia con `keypress`; si lo cancelan, no se escribe.
+        let mut it = clean.chars();
+        if let (Some(c), None) = (it.next(), it.next())
+            && !self.dispatch(n, DomEvent::KeyPress(c))
+        {
+            return;
+        }
+        if !clean.is_empty() && self.editing() == Some(n) {
             self.insert(n, &clean);
         }
     }
@@ -1196,7 +1205,7 @@ impl Doc {
         if !self.dispatch(n, DomEvent::BeforeInput(text.to_string())) {
             return;
         }
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let single = self.kind(n) != Some(Kind::Area);
         let text = if single { text.replace(['\r', '\n'], " ") } else { text.replace("\r\n", "\n").replace('\r', "\n") };
         let max = forms::max_length(doc, n);
@@ -1206,7 +1215,7 @@ impl Doc {
 
     /// Tras mover el cursor o cambiar el texto de un campo.
     fn after_edit(&mut self, n: NodeId, changed: bool) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         if changed {
             self.view.shared.forms.borrow_mut().edited(doc, n);
             self.view.control_changed(doc, n);
@@ -1226,7 +1235,7 @@ impl Doc {
     }
 
     pub(crate) fn selected_text(&self) -> String {
-        let doc = self.doc();
+        let doc = self.dom.doc();
         if let Some(n) = self.view.ui.focus
             && let Some(c) = self.view.shared.forms.borrow().get(n).filter(|c| c.kind.is_text())
         {
@@ -1274,7 +1283,7 @@ impl Doc {
                     self.view.canvas.stale = true;
                 }
                 None => {
-                    let doc = self.parser.document();
+                    let doc = self.dom.doc();
                     let (a, z) = (selection::edge(doc, &self.view.styles, false), selection::edge(doc, &self.view.styles, true));
                     self.view.selection = a.zip(z).map(|(anchor, focus)| Selection { anchor, focus });
                     self.view.canvas.stale = true;
@@ -1291,11 +1300,12 @@ impl Doc {
 
     pub(crate) fn find(&mut self, host: &mut dyn Host, id: u32, text: &str, forward: bool, case: bool, next: bool) {
         self.flush();
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         self.input.find_id = id;
         let fresh = !next || !self.view.find.same(text, case);
         if fresh {
-            self.view.find.search(doc, &self.view.styles, text, case);
+            let v = &mut *self.view;
+            v.find.search(doc, &v.styles, text, case);
             // Empieza por la primera coincidencia a la vista o por debajo.
             let first = (0..self.view.find.count().min(2000)).find(|i| {
                 let r = self.view.find.get(*i).and_then(|m| m.first()).and_then(|(n, r)| self.view.layout.range_rects(*n, r.clone()).into_iter().next());
@@ -1314,7 +1324,7 @@ impl Doc {
     }
 
     fn reveal_text(&mut self, node: NodeId, offset: usize) {
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         if let Some(parent) = doc.get(node).and_then(|n| n.parent()) {
             // Primero los contenedores con desplazamiento propio; despues, el documento.
             let shown = self.view.layout.caret_rect(TextPosition { node, offset });
@@ -1323,7 +1333,7 @@ impl Doc {
                 self.reveal(parent, false);
             }
         }
-        let doc = self.parser.document();
+        let doc = self.dom.doc();
         let Some(root) = doc.document_element() else { return };
         let (_, vh) = self.view.env.css_size();
         if let Some(r) = self.view.layout.caret_rect(TextPosition { node, offset })

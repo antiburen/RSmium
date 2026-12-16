@@ -10,7 +10,7 @@ pub mod fonts;
 pub mod page;
 pub mod provisional;
 
-use engine::{EngineFactory, EngineHost, EngineInit, FetchRequest, NavigationRequest, PageEngine};
+use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use rsm_gfx::IRect;
 use rsm_protocol::{
     Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, LoadState, PROTOCOL_VERSION, PageId,
@@ -102,7 +102,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     let fonts = Arc::new(FontDb::new(faces, source, FONT_BUDGET));
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions { threads, ..Default::default() }, 4 << 20, 1 << 20);
-    let mut p = Process { chan, fonts, raster, pages: HashMap::new(), factory, scheme, waker };
+    let mut p = Process { chan, fonts, raster, pages: HashMap::new(), factory, scheme, waker, environment: Arc::default() };
     loop {
         let timeout = p.next_deadline().map_or(Duration::from_secs(5), |d| d.saturating_duration_since(Instant::now()));
         match rx.recv_timeout(timeout) {
@@ -281,6 +281,12 @@ impl EngineHost for PageCtx {
     fn request_animation_frame(&mut self) {
         self.raf = true;
     }
+    fn history_go(&mut self, delta: i32) {
+        self.out.push(ToBrowser::HistoryGo { page: self.id, doc: self.doc, delta: delta.clamp(-1000, 1000) });
+    }
+    fn reload(&mut self) {
+        self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
+    }
 }
 
 struct Surface {
@@ -315,6 +321,7 @@ struct Process {
     factory: EngineFactory,
     scheme: ColorScheme,
     waker: Arc<dyn Fn() + Send + Sync>,
+    environment: Arc<Environment>,
 }
 
 impl Process {
@@ -353,6 +360,14 @@ impl Process {
                 return true;
             }
             T::Init { .. } | T::FontData { .. } => return true,
+            T::Environment { reduced_motion, time_zone, languages } => {
+                self.environment = Arc::new(Environment { reduced_motion: *reduced_motion, time_zone: time_zone.clone(), languages: languages.clone() });
+                for p in self.pages.values_mut() {
+                    p.engine.set_environment(&mut p.ctx, self.environment.clone());
+                    Self::flush(&self.chan, &mut p.ctx);
+                }
+                return true;
+            }
             T::SetColorScheme { scheme } => {
                 self.scheme = *scheme;
                 for p in self.pages.values_mut() {
@@ -372,6 +387,7 @@ impl Process {
                     visible: *visible,
                     scheme: self.scheme,
                     waker: self.waker.clone(),
+                    environment: self.environment.clone(),
                 });
                 let ctx = PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), damage: Vec::new(), full: true, raf: false, next_id: 0 };
                 self.pages.insert(
@@ -404,6 +420,7 @@ impl Process {
             | T::PermissionReply { page, .. }
             | T::CookieReply { page, .. }
             | T::StorageReply { page, .. }
+            | T::ScriptContext { page, .. }
             | T::RestoreSameDocument { page, .. } => *page,
         };
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
@@ -460,6 +477,9 @@ impl Process {
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
             T::RestoreSameDocument { doc, url, .. } if doc == h.doc => e.restore_same_document(h, &url),
+            T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {
+                e.script_context(h, ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms });
+            }
             _ => {}
         }
         Self::flush(&self.chan, &mut p.ctx);

@@ -144,3 +144,27 @@ fn truncated_and_oversized_resources() {
     t.tick(4000);
     assert!(glyph_runs(&t.paint()) >= 2);
 }
+
+/// Una fuente web que resulta ilegible cuando el texto ya se pinto oculto: al descartarla, el
+/// texto tiene que aparecer con la de reserva sin esperar a que otra cosa provoque un repintado.
+#[test]
+fn late_font_failure_reveals_text() {
+    let mut t = Test::new();
+    t.resource("https://example.test/dir/f.woff2", "font/woff2", vec![0u8; 5000]);
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), None);
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><style>@font-face{font-family:F;src:url(f.woff2)} p{font-family:F}</style><p>texto</p>");
+    t.page.document_end(&mut t.host, false);
+    t.tick(0);
+    // La fuente esta pedida y en plazo: el texto aun no se dibuja.
+    assert_eq!(glyph_runs(&t.paint()), 0);
+    assert_eq!(t.serve(), 1);
+    for _ in 0..2000 {
+        t.tick(0);
+        if t.page.idle() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(t.page.idle());
+    assert_eq!(glyph_runs(&t.paint()), 1);
+}

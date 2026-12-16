@@ -274,9 +274,10 @@ impl WebFonts {
         None
     }
 
-    /// Fuentes ya abiertas. El segundo valor indica si hay que rehacer la base de la pagina.
-    pub fn poll(&mut self, now: Instant) -> (Vec<FontRequest>, bool) {
-        let (mut retry, mut changed) = (Vec::new(), false);
+    /// Fuentes ya abiertas: descargas que hay que iniciar, si hay que rehacer la base de la
+    /// pagina y si alguna cara se descarto (su texto, quiza oculto, pasa a la de reserva).
+    pub fn poll(&mut self, now: Instant) -> (Vec<FontRequest>, bool, bool) {
+        let (mut retry, mut changed, mut dropped) = (Vec::new(), false, false);
         while let Ok((g, i, font)) = self.rx.try_recv() {
             if g != self.generation || i >= self.faces.len() {
                 continue;
@@ -284,6 +285,7 @@ impl WebFonts {
             let fits = font.as_ref().is_some_and(|f| self.bytes + f.data_bytes() <= FONT_BUDGET);
             let Some(font) = font.filter(|_| fits) else {
                 retry.extend(self.start(i, now));
+                dropped |= matches!(self.faces[i].state, State::Failed);
                 continue;
             };
             let f = &mut self.faces[i];
@@ -294,6 +296,7 @@ impl WebFonts {
             };
             if late {
                 f.state = State::Failed;
+                dropped = true;
                 continue;
             }
             let m = font.style();
@@ -317,7 +320,7 @@ impl WebFonts {
             f.state = State::Ready { info: Box::new(info), data: Some(font.data().clone()), key: rsm_text::font::fresh_key() };
             changed = true;
         }
-        (retry, changed)
+        (retry, changed, dropped)
     }
 
     /// Base de fuentes con las del sistema y las que ya llegaron.

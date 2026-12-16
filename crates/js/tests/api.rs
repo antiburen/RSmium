@@ -219,6 +219,23 @@ fn memoria_y_zona_horaria() {
     assert_eq!(ev_in(&mut rt, "new Date(0).getHours() + '|' + new Date(2000, 0, 1).getTime() + '|' + new Date(0).getTimezoneOffset()"), "2|946677600000|-120");
 }
 
+/// Con una tabla de cambios de hora, `Date` aplica el desplazamiento de cada fecha.
+#[test]
+fn zona_horaria_con_cambios_de_hora() {
+    let mut rt = Runtime::new(Limits::default());
+    // Europa central en 2024: +60 en invierno, +120 desde el 31 de marzo a la 01:00 UTC
+    // hasta el 27 de octubre a la 01:00 UTC.
+    rt.set_timezone(&[(0, 60), (1_711_846_800_000, 120), (1_729_990_800_000, 60)]);
+    let src = "[new Date(Date.UTC(2024, 0, 15, 12)).getHours(), new Date(Date.UTC(2024, 6, 15, 12)).getHours(), new Date(2024, 6, 15, 14).getTime() === Date.UTC(2024, 6, 15, 12), \
+        new Date(2024, 0, 15, 13).getTime() === Date.UTC(2024, 0, 15, 12), new Date(Date.UTC(2024, 6, 1)).getTimezoneOffset(), new Date(Date.UTC(2024, 11, 1)).getTimezoneOffset(), \
+        new Date('2024-07-15T14:00:00').getTime() === Date.UTC(2024, 6, 15, 12), new Date('2024-07-15T14:00:00Z').getUTCHours(), \
+        new Date(2024, 2, 31, 1, 59).getTime() === Date.UTC(2024, 2, 31, 0, 59), new Date(2024, 2, 31, 3, 0).getTime() === Date.UTC(2024, 2, 31, 1, 0), \
+        /GMT\\+0200/.test(new Date(Date.UTC(2024, 6, 15)).toString())].join()";
+    assert_eq!(ev_in(&mut rt, src), "13,14,true,true,-120,-60,true,14,true,true,true");
+    rt.set_timezone(&[]);
+    assert_eq!(ev_in(&mut rt, "new Date(Date.UTC(2024, 6, 15, 12)).getHours()"), "12");
+}
+
 /// El runtime es independiente: varios conviven en hilos distintos.
 #[test]
 fn runtimes_en_paralelo() {

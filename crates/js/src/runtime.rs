@@ -294,6 +294,8 @@ pub struct Runtime {
     pub(crate) fn_shapes: [Option<ShapeId>; 2],
     /// Desplazamiento de la hora local respecto a UTC, en minutos.
     pub(crate) tz_offset_min: i32,
+    /// Cambios de desplazamiento de la zona local: (instante UTC en ms, minutos al este).
+    pub(crate) tz_table: Vec<(i64, i32)>,
 }
 
 pub(crate) const TICKS: u32 = 2048;
@@ -360,6 +362,7 @@ impl Runtime {
             typed_ctors: Vec::new(),
             fn_shapes: [None; 2],
             tz_offset_min: 0,
+            tz_table: Vec::new(),
         };
         crate::builtins::init(&mut rt);
         rt.tmp.clear();

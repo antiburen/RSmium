@@ -947,6 +947,15 @@ impl Runtime {
     pub fn set_timezone_offset(&mut self, minutes_east: i32) {
         self.tz_offset_min = minutes_east.clamp(-24 * 60, 24 * 60);
     }
+    /// Fija la zona horaria local de `Date` como una tabla de cambios de desplazamiento:
+    /// desde cada instante UTC (ms desde 1970) rigen esos minutos al este de UTC, hasta el
+    /// siguiente. Antes del primero vale el primero. Con la tabla vacia vuelve a regir
+    /// [`Runtime::set_timezone_offset`]. Se admiten como mucho 4096 cambios.
+    pub fn set_timezone(&mut self, changes: &[(i64, i32)]) {
+        let mut t: Vec<(i64, i32)> = changes.iter().take(4096).map(|c| (c.0, c.1.clamp(-24 * 60, 24 * 60))).collect();
+        t.sort_by_key(|c| c.0);
+        self.tz_table = t;
+    }
     /// Manejador para interrumpir la ejecucion desde otro hilo.
     pub fn interrupt_handle(&self) -> InterruptHandle {
         InterruptHandle(self.interrupt.clone())

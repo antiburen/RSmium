@@ -1,16 +1,49 @@
 //! Adaptador entre el proceso renderer y `rsm-engine`: traduce los tipos del protocolo a los
 //! del motor y los servicios del motor a mensajes para el navegador.
 //!
-//! El motor no conoce `rsm-protocol`. Lo que aqui no tiene traduccion (dialogos, cookies,
-//! almacenamiento, permisos) solo lo piden los scripts, que el motor aun no ejecuta.
+//! El motor no conoce `rsm-protocol`. Aqui viven tambien los servicios que los scripts
+//! necesitan con respuesta inmediata ([`Services`]):
+//!
+//! - **Cookies**: `document.cookie` lee una copia que el navegador envia con cada documento
+//!   y vuelve a enviar cuando la pagina escribe una cookie o termina una peticion de red (que
+//!   pudo fijar alguna). Escribir aplica el cambio a la copia en el acto y lo envia; lo que
+//!   vale es lo que decide el navegador (`HttpOnly`, terceros, limites), que llega despues.
+//! - **`localStorage`**: copia del area del origen, enviada con el documento. Las escrituras
+//!   se aplican a la copia con la misma cuota que el navegador y se le envian; si otra pestana
+//!   cambia el area, esta no lo ve hasta recargar (no hay evento `storage`).
+//! - **`sessionStorage`**: vive en este proceso, por pagina y origen; se pierde si la pestana
+//!   cambia de sitio (otro proceso) o se descarta.
+//! - **Aleatoriedad y resumenes**: CNG dentro del propio renderer. `bcrypt.dll` ya esta
+//!   cargada antes de entrar en el sandbox (la usa la comprobacion de `integrity`).
+//! - Los mensajes que provocan los scripts salen a un ritmo acotado ([`OUT_RATE`]): el
+//!   navegador expulsa a los renderers que lo inundan, y una pagina legitima que escribe mil
+//!   claves seguidas no debe parecerlo.
 
-use super::engine::{EngineHost, EngineInit, FetchRequest, NavigationRequest, PageEngine, PaintOutput};
+use super::engine::{EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, PaintOutput, ScriptContext};
 use rsm_engine::Page;
 use rsm_engine::host as e;
 use rsm_gfx::IRect;
 use rsm_protocol as p;
 use rsm_sys::window::vk;
-use std::time::Instant;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Heap de JavaScript por pagina. Al llenarse, el script recibe un error y la pagina sigue.
+const JS_HEAP: usize = 384 << 20;
+/// Tiempo maximo de una tarea de script. Es mayor que el plazo con el que el navegador da
+/// la pagina por colgada: el usuario ve antes el aviso y puede esperar o cerrarla.
+const JS_TASK_TIME: Duration = Duration::from_secs(20);
+/// Cuota de un area de almacenamiento: la misma que aplica el navegador.
+const STORAGE_QUOTA: usize = 5 << 20;
+/// Mensajes de cookies y almacenamiento por segundo, y cuantos se guardan en espera.
+const OUT_RATE: f64 = 400.0;
+const OUT_BURST: f64 = 800.0;
+const OUT_QUEUE: usize = 100_000;
+/// Separacion minima entre dos peticiones de la copia de cookies.
+const COOKIE_REFRESH: Duration = Duration::from_millis(200);
 
 pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
     let options = e::PageOptions {
@@ -21,17 +54,186 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         zoom: init.zoom,
         visible: init.visible,
         dark: init.scheme == p::ColorScheme::Dark,
-        // El protocolo aun no transmite esta preferencia del sistema.
-        reduced_motion: false,
-        waker: init.waker,
+        reduced_motion: init.environment.reduced_motion,
+        waker: init.waker.clone(),
     };
-    Box::new(Engine { page: Page::new(options), timing: None })
+    let now = Instant::now();
+    Box::new(Engine {
+        waker: init.waker,
+        page: Page::new(options),
+        timing: None,
+        environment: init.environment,
+        context: None,
+        services: Rc::new(RefCell::new(Services::default())),
+        cookie_request: None,
+        cookies_at: now,
+        quota: (now, OUT_BURST),
+    })
 }
 
 struct Engine {
     page: Page,
+    /// Pide un `tick`: fuera de el, un script pudo dejar un temporizador o una tarea.
+    waker: Arc<dyn Fn() + Send + Sync>,
     /// Inicio del documento y si ya se anoto su primer pintado, para el diagnostico de tiempos.
     timing: Option<(Instant, bool)>,
+    environment: Arc<Environment>,
+    /// Lo concedido al documento que esta por llegar.
+    context: Option<ScriptContext>,
+    services: Rc<RefCell<Services>>,
+    /// Peticion de la copia de cookies en curso.
+    cookie_request: Option<p::RequestId>,
+    cookies_at: Instant,
+    /// Cupo de mensajes de los scripts: ultima reposicion y cuantos quedan.
+    quota: (Instant, f64),
+}
+
+/// Mensaje pendiente de enviar al navegador.
+enum Out {
+    SetCookie(String),
+    Storage(p::StorageOp),
+}
+
+/// Servicios sincronos de los scripts de una pagina.
+#[derive(Default)]
+struct Services {
+    cookies_allowed: bool,
+    cookies: String,
+    /// La copia de cookies puede estar atrasada.
+    stale: bool,
+    local: BTreeMap<String, String>,
+    local_bytes: usize,
+    /// El origen admite `localStorage` (no es opaco y hay scripts).
+    storage_allowed: bool,
+    /// `sessionStorage` por origen.
+    session: HashMap<String, (BTreeMap<String, String>, usize)>,
+    origin: String,
+    history_length: u32,
+    out: VecDeque<Out>,
+}
+
+impl Services {
+    fn push(&mut self, m: Out) {
+        if self.out.len() < OUT_QUEUE {
+            self.out.push_back(m);
+        }
+    }
+}
+
+/// Aplica a la copia local lo que `document.cookie = line` haria en el navegador, para que
+/// el script lea su propia escritura. Las reglas de verdad (dominio, `Secure`, terceros) las
+/// aplica el navegador; su respuesta sustituye a esta copia.
+fn apply_cookie(jar: &str, line: &str) -> String {
+    let mut parts = line.split(';');
+    let pair = parts.next().unwrap_or("").trim();
+    let (name, value) = pair.split_once('=').map_or(("", pair), |(n, v)| (n.trim(), v.trim()));
+    if name.is_empty() && value.is_empty() {
+        return jar.to_string();
+    }
+    let mut expired = false;
+    for attr in parts {
+        let (k, v) = attr.split_once('=').map_or((attr.trim(), ""), |(k, v)| (k.trim(), v.trim()));
+        if k.eq_ignore_ascii_case("max-age") {
+            expired |= v.parse::<i64>().is_ok_and(|n| n <= 0);
+        } else if k.eq_ignore_ascii_case("expires") {
+            // Las fechas de borrado habituales son de 1970.
+            expired |= v.contains("1970") || v.contains(" 0000 ") || v.contains("-70 ");
+        } else if k.eq_ignore_ascii_case("httponly") {
+            // Un script no puede crear cookies `HttpOnly`.
+            return jar.to_string();
+        }
+    }
+    let same = |c: &&str| c.split_once('=').map_or(name.is_empty() && *c == value, |(n, _)| n == name);
+    let mut all: Vec<&str> = jar.split("; ").filter(|c| !c.is_empty() && !same(c)).collect();
+    let new = if name.is_empty() { value.to_string() } else { format!("{name}={value}") };
+    if !expired {
+        all.push(&new);
+    }
+    all.join("; ")
+}
+
+impl e::ScriptServices for Services {
+    fn random_bytes(&mut self, out: &mut [u8]) {
+        if rsm_sys::crypto::random_bytes(out).is_err() {
+            // Sin aleatoriedad del sistema no se entrega nada predecible: el proceso no
+            // puede seguir dando claves a las paginas.
+            std::process::exit(7);
+        }
+    }
+    fn digest(&mut self, alg: e::DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
+        use rsm_sys::crypto::HashAlg as H;
+        let alg = match alg {
+            e::DigestAlg::Sha1 => H::Sha1,
+            e::DigestAlg::Sha256 => H::Sha256,
+            e::DigestAlg::Sha384 => H::Sha384,
+            e::DigestAlg::Sha512 => H::Sha512,
+        };
+        rsm_sys::crypto::hash(alg, data).ok()
+    }
+    fn cookies(&mut self) -> String {
+        if self.cookies_allowed { self.cookies.clone() } else { String::new() }
+    }
+    fn set_cookie(&mut self, line: &str) {
+        if !self.cookies_allowed || line.len() > p::limits::MAX_COOKIE_LINE || line.chars().any(char::is_control) {
+            return;
+        }
+        self.cookies = apply_cookie(&self.cookies, line);
+        self.stale = true;
+        self.push(Out::SetCookie(line.to_string()));
+    }
+    fn storage(&mut self, session: bool, op: e::StorageOp<'_>) -> Result<e::StorageReply, e::StorageError> {
+        if !self.storage_allowed {
+            return Err(e::StorageError::Denied);
+        }
+        let origin = self.origin.clone();
+        let (area, bytes) = if session {
+            let a = self.session.entry(origin).or_default();
+            (&mut a.0, &mut a.1)
+        } else {
+            (&mut self.local, &mut self.local_bytes)
+        };
+        let sent = match op {
+            e::StorageOp::Get(k) => return Ok(e::StorageReply::Value(area.get(k).cloned())),
+            e::StorageOp::Keys => return Ok(e::StorageReply::Keys(area.keys().cloned().collect())),
+            e::StorageOp::Set(k, v) => {
+                let old = area.get(k).map_or(0, |o| k.len() + o.len());
+                let new = *bytes - old + k.len() + v.len();
+                if new > STORAGE_QUOTA {
+                    return Err(e::StorageError::Quota);
+                }
+                if area.get(k).map(String::as_str) == Some(v) {
+                    return Ok(e::StorageReply::Done);
+                }
+                area.insert(k.to_string(), v.to_string());
+                *bytes = new;
+                p::StorageOp::Set { key: k.to_string(), value: v.to_string() }
+            }
+            e::StorageOp::Remove(k) => {
+                let Some(v) = area.remove(k) else { return Ok(e::StorageReply::Done) };
+                *bytes -= k.len() + v.len();
+                p::StorageOp::Remove { key: k.to_string() }
+            }
+            e::StorageOp::Clear => {
+                if area.is_empty() {
+                    return Ok(e::StorageReply::Done);
+                }
+                area.clear();
+                *bytes = 0;
+                p::StorageOp::Clear {}
+            }
+        };
+        if !session {
+            if matches!(sent, p::StorageOp::Clear {}) {
+                // Lo que quedara por enviar de esta area ya no importa.
+                self.out.retain(|m| !matches!(m, Out::Storage(_)));
+            }
+            self.push(Out::Storage(sent));
+        }
+        Ok(e::StorageReply::Done)
+    }
+    fn history_length(&mut self) -> u32 {
+        self.history_length.max(1)
+    }
 }
 
 /// Anota en la consola de la pagina un tiempo medido desde que llego su cabecera.
@@ -55,11 +257,30 @@ impl e::Host for Bridge<'_> {
                 e::Destination::Style => p::Destination::Style,
                 e::Destination::Image => p::Destination::Image,
                 e::Destination::Font => p::Destination::Font,
+                e::Destination::Script => p::Destination::Script,
+                e::Destination::Empty => p::Destination::Empty,
             },
         );
+        req.method = r.method;
+        req.headers = r.headers;
+        req.body = r.body;
+        req.cache = match r.cache {
+            e::CacheMode::Default => p::CacheMode::Default,
+            e::CacheMode::NoStore => p::CacheMode::NoStore,
+            e::CacheMode::Reload => p::CacheMode::Reload,
+            e::CacheMode::NoCache => p::CacheMode::NoCache,
+            e::CacheMode::ForceCache => p::CacheMode::ForceCache,
+            e::CacheMode::OnlyIfCached => p::CacheMode::OnlyIfCached,
+        };
+        req.redirect = match r.redirect {
+            e::RedirectMode::Follow => p::RedirectMode::Follow,
+            e::RedirectMode::Error => p::RedirectMode::Error,
+            e::RedirectMode::Manual => p::RedirectMode::Manual,
+        };
         req.mode = match r.mode {
             e::RequestMode::NoCors => p::RequestMode::NoCors,
             e::RequestMode::Cors => p::RequestMode::Cors,
+            e::RequestMode::SameOrigin => p::RequestMode::SameOrigin,
         };
         req.credentials = match r.credentials {
             e::Credentials::Omit => p::Credentials::Omit,
@@ -182,6 +403,28 @@ impl e::Host for Bridge<'_> {
         };
         rsm_sys::crypto::hash(alg, data).ok()
     }
+    fn console(&mut self, level: e::ConsoleLevel, message: &str, source: &str, line: u32) {
+        let level = match level {
+            e::ConsoleLevel::Debug => p::ConsoleLevel::Debug,
+            e::ConsoleLevel::Log => p::ConsoleLevel::Log,
+            e::ConsoleLevel::Info => p::ConsoleLevel::Info,
+            e::ConsoleLevel::Warn => p::ConsoleLevel::Warning,
+            e::ConsoleLevel::Error => p::ConsoleLevel::Error,
+        };
+        let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
+        self.0.console(level, &cut(message, 4096), &cut(source, 1024), line);
+    }
+    fn alert(&mut self, message: &str) {
+        // Sin respuesta que esperar: el script ya siguio.
+        let cut: String = message.chars().take(4096).collect();
+        self.0.dialog(p::DialogKind::Alert, &cut, "");
+    }
+    fn history_go(&mut self, delta: i32) {
+        self.0.history_go(delta);
+    }
+    fn reload(&mut self) {
+        self.0.reload();
+    }
 }
 
 fn head(h: &p::ResponseHead) -> e::ResponseHead {
@@ -191,6 +434,9 @@ fn head(h: &p::ResponseHead) -> e::ResponseHead {
         content_type: h.content_type.clone(),
         headers: h.headers.clone(),
         opaque: matches!(h.kind, p::ResponseKind::Opaque | p::ResponseKind::OpaqueRedirect),
+        status_text: h.status_text.clone(),
+        redirected: h.redirected,
+        cors: h.kind == p::ResponseKind::Cors,
     }
 }
 
@@ -236,8 +482,8 @@ fn input(ev: &p::InputEvent) -> Option<e::InputEvent> {
         I::MouseUp { button: b, x, y, mods: m } => e::InputEvent::MouseUp { button: button(*b), x: *x, y: *y, mods: mods(m) },
         I::MouseLeave {} => e::InputEvent::MouseLeave,
         I::Wheel { x, y, dx, dy, precise, mods: m } => e::InputEvent::Wheel { x: *x, y: *y, dx: *dx, dy: *dy, precise: *precise, mods: mods(m) },
-        I::Key { key: k, pressed: true, mods: m, .. } => e::InputEvent::KeyDown { key: key(*k), mods: mods(m) },
-        I::Key { key: k, mods: m, .. } => e::InputEvent::KeyUp { key: key(*k), mods: mods(m) },
+        I::Key { key: k, pressed: true, mods: m, .. } => e::InputEvent::KeyDown { key: key(*k), vk: *k, mods: mods(m) },
+        I::Key { key: k, mods: m, .. } => e::InputEvent::KeyUp { key: key(*k), vk: *k, mods: mods(m) },
         I::Text { text } => e::InputEvent::Text(text.clone()),
         I::ImeStart {} => return None,
         I::ImePreedit { text, cursor } => e::InputEvent::ImePreedit { text: text.clone(), cursor: cursor.map(|c| c as usize) },
@@ -248,6 +494,48 @@ fn input(ev: &p::InputEvent) -> Option<e::InputEvent> {
 }
 
 impl Engine {
+    /// Tras cada llamada al motor: envia, a ritmo acotado, lo que los scripts dejaron
+    /// pendiente y pide la copia de cookies si puede estar atrasada.
+    fn after(&mut self, host: &mut dyn EngineHost) {
+        if self.page.scripted() {
+            (self.waker)();
+        }
+        self.flush(host);
+    }
+
+    fn flush(&mut self, host: &mut dyn EngineHost) {
+        let now = Instant::now();
+        let mut s = self.services.borrow_mut();
+        let (at, left) = self.quota;
+        let mut left = (left + now.saturating_duration_since(at).as_secs_f64() * OUT_RATE).min(OUT_BURST);
+        while left >= 1.0 {
+            let Some(m) = s.out.pop_front() else { break };
+            left -= 1.0;
+            match m {
+                Out::SetCookie(line) => host.set_cookie(&line),
+                Out::Storage(op) => {
+                    host.storage(op);
+                }
+            }
+        }
+        self.quota = (now, left);
+        let quiet = s.out.iter().all(|m| !matches!(m, Out::SetCookie(_)));
+        if s.stale && s.cookies_allowed && quiet && self.cookie_request.is_none() && now >= self.cookies_at {
+            s.stale = false;
+            self.cookies_at = now + COOKIE_REFRESH;
+            self.cookie_request = Some(host.get_cookies());
+        }
+    }
+
+    /// Cuando hay que volver a llamar a `after` aunque el motor no tenga nada que hacer.
+    fn pending(&self) -> Option<Instant> {
+        let s = self.services.borrow();
+        if !s.out.is_empty() {
+            return Some(Instant::now() + Duration::from_millis(20));
+        }
+        (s.stale && s.cookies_allowed && self.cookie_request.is_none()).then_some(self.cookies_at)
+    }
+
     /// La carga termina cuando, ya pintada, no quedan recursos ni trabajo en otros hilos.
     fn note_complete(&mut self, host: &mut dyn EngineHost) {
         if let Some((since, true)) = self.timing
@@ -260,24 +548,88 @@ impl Engine {
 }
 
 impl PageEngine for Engine {
-    fn load_document(&mut self, host: &mut dyn EngineHost, _doc: p::DocumentId, response: &p::ResponseHead, _secure_context: bool) {
+    fn script_context(&mut self, _host: &mut dyn EngineHost, ctx: ScriptContext) {
+        self.context = Some(ctx);
+    }
+    fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {
+        if env.reduced_motion != self.environment.reduced_motion {
+            self.page.set_reduced_motion(&mut Bridge(host), env.reduced_motion);
+        }
+        self.environment = env;
+    }
+    fn load_document(&mut self, host: &mut dyn EngineHost, doc: p::DocumentId, response: &p::ResponseHead, _secure_context: bool) {
         self.timing = Some((Instant::now(), false));
-        self.page.load_document(&mut Bridge(host), &head(response), None);
+        // Lo que quedara del documento anterior ya no se envia en nombre del nuevo.
+        self.cookie_request = None;
+        let ctx = self.context.take().filter(|c| c.doc == doc);
+        let origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
+        let script = {
+            let mut s = self.services.borrow_mut();
+            s.out.clear();
+            s.local.clear();
+            (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);
+            s.cookies.clear();
+            match ctx {
+                Some(c) => {
+                    self.page.set_visited_links(c.visited);
+                    s.origin = origin.as_ref().map(|o| o.serialize()).unwrap_or_default();
+                    s.storage_allowed = c.enabled && origin.as_ref().is_some_and(|o| !o.is_opaque());
+                    s.cookies_allowed = c.cookies_allowed;
+                    s.cookies = c.cookies;
+                    s.history_length = c.history_length;
+                    s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
+                    s.local = c.local.into_iter().collect();
+                    c.enabled.then(|| e::ScriptOptions {
+                        services: self.services.clone(),
+                        referrer: c.referrer,
+                        languages: if self.environment.languages.is_empty() { vec!["en-US".into(), "en".into()] } else { self.environment.languages.clone() },
+                        cookies_allowed: c.cookies_allowed,
+                        heap_bytes: JS_HEAP,
+                        task_time: JS_TASK_TIME,
+                        time_origin_ms: c.time_origin_ms as f64,
+                        time_zone: self.environment.time_zone.iter().map(|c| e::TimeChange { from_ms: c.0, offset_min: c.1 }).collect(),
+                    })
+                }
+                None => {
+                    self.page.set_visited_links(Vec::new());
+                    None
+                }
+            }
+        };
+        self.page.load_document(&mut Bridge(host), &head(response), script);
+        self.after(host);
     }
     fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8]) {
         self.page.document_data(&mut Bridge(host), data);
+        self.after(host);
     }
     fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<p::NetErrorCode>) {
         self.page.document_end(&mut Bridge(host), error.is_some());
+        self.after(host);
     }
     fn fetch_response(&mut self, host: &mut dyn EngineHost, id: p::RequestId, h: &p::ResponseHead) {
         self.page.fetch_response(&mut Bridge(host), id, &head(h));
+        self.after(host);
     }
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: p::RequestId, data: &[u8]) {
         self.page.fetch_data(&mut Bridge(host), id, data);
     }
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: p::RequestId, error: Option<p::NetErrorCode>) {
+        // La respuesta pudo fijar cookies.
+        self.services.borrow_mut().stale = true;
         self.page.fetch_end(&mut Bridge(host), id, error.is_none());
+        self.after(host);
+    }
+    fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, cookies: &str) {
+        if self.cookie_request == Some(id) {
+            self.cookie_request = None;
+            let mut s = self.services.borrow_mut();
+            // Si la pagina escribio mientras tanto, esta respuesta ya es vieja.
+            if !s.stale {
+                s.cookies = cookies.to_string();
+            }
+        }
+        self.after(host);
     }
     fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32) {
         self.page.resize(&mut Bridge(host), width, height, scale);
@@ -294,6 +646,7 @@ impl PageEngine for Engine {
     fn input(&mut self, host: &mut dyn EngineHost, event: &p::InputEvent) {
         if let Some(ev) = input(event) {
             self.page.input(&mut Bridge(host), &ev);
+            self.after(host);
         }
     }
     fn find(&mut self, host: &mut dyn EngineHost, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool) {
@@ -330,7 +683,8 @@ impl PageEngine for Engine {
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         let next = self.page.tick(&mut Bridge(host), now);
         self.note_complete(host);
-        next
+        self.flush(host);
+        [next, self.pending()].into_iter().flatten().min()
     }
     fn paint(&mut self, host: &mut dyn EngineHost, _damage: &[p::Rect]) -> PaintOutput {
         let out = self.page.paint(&mut Bridge(host));
@@ -362,5 +716,35 @@ mod tests {
         assert!(matches!(input(&p::InputEvent::MouseMove { x: 1, y: 2, buttons: 5, mods: m }), Some(e::InputEvent::MouseMove { left: true, .. })));
         assert!(matches!(input(&p::InputEvent::Key { key: vk::TAB, scancode: 0, pressed: false, repeat: false, mods: m }), Some(e::InputEvent::KeyUp { key: e::Key::Tab, .. })));
         assert!(input(&p::InputEvent::ImeStart {}).is_none());
+    }
+
+    #[test]
+    fn cookie_copy_follows_script_writes() {
+        assert_eq!(apply_cookie("", "a=1; path=/"), "a=1");
+        assert_eq!(apply_cookie("a=1; b=2", "a=3"), "b=2; a=3");
+        assert_eq!(apply_cookie("a=1; b=2", "a=; Max-Age=0"), "b=2");
+        assert_eq!(apply_cookie("a=1; b=2", "b=x; expires=Thu, 01 Jan 1970 00:00:00 GMT"), "a=1");
+        assert_eq!(apply_cookie("a=1", "h=1; HttpOnly"), "a=1");
+        assert_eq!(apply_cookie("a=1", ""), "a=1");
+        assert_eq!(apply_cookie("a=1", "suelta"), "a=1; suelta");
+    }
+
+    #[test]
+    fn storage_copy_enforces_quota_and_queues_writes() {
+        use e::ScriptServices;
+        let mut s = Services { storage_allowed: true, origin: "https://a.test".into(), ..Services::default() };
+        assert_eq!(s.storage(false, e::StorageOp::Set("k", "v")), Ok(e::StorageReply::Done));
+        assert_eq!(s.storage(false, e::StorageOp::Set("k", "v")), Ok(e::StorageReply::Done));
+        assert_eq!(s.out.len(), 1, "una escritura igual no se repite");
+        assert_eq!(s.storage(false, e::StorageOp::Get("k")), Ok(e::StorageReply::Value(Some("v".into()))));
+        let big = "x".repeat(STORAGE_QUOTA);
+        assert_eq!(s.storage(false, e::StorageOp::Set("g", &big)), Err(e::StorageError::Quota));
+        // La sesion no sale del proceso.
+        assert_eq!(s.storage(true, e::StorageOp::Set("s", "1")), Ok(e::StorageReply::Done));
+        assert_eq!(s.out.len(), 1);
+        assert_eq!(s.storage(false, e::StorageOp::Clear), Ok(e::StorageReply::Done));
+        assert!(matches!(s.out.back(), Some(Out::Storage(p::StorageOp::Clear {}))) && s.out.len() == 1);
+        s.storage_allowed = false;
+        assert_eq!(s.storage(false, e::StorageOp::Keys), Err(e::StorageError::Denied));
     }
 }

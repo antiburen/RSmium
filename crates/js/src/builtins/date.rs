@@ -76,8 +76,24 @@ fn fields(t: f64) -> [f64; 8] {
 }
 
 impl Runtime {
-    fn tz(&self) -> f64 {
-        self.tz_offset_min as f64 * 60_000.0
+    /// Desplazamiento local, en minutos al este de UTC, en el instante UTC `t`.
+    fn tz_min_at(&self, t: f64) -> i32 {
+        if self.tz_table.is_empty() || t.is_nan() {
+            return self.tz_offset_min;
+        }
+        let i = self.tz_table.partition_point(|c| (c.0 as f64) <= t);
+        self.tz_table[i.saturating_sub(1)].1
+    }
+    /// Desplazamiento en ms en el instante UTC `t`.
+    fn tz_at(&self, t: f64) -> f64 {
+        self.tz_min_at(t) as f64 * 60_000.0
+    }
+    /// Desplazamiento en ms que corresponde a la hora local `local` (ms desde 1970 en hora
+    /// local). En una hora repetida o inexistente por el cambio de hora vale el anterior al cambio.
+    fn tz_at_local(&self, local: f64) -> f64 {
+        let guess = self.tz_at(local);
+        let before = self.tz_at(local - guess - 86_400_000.0);
+        if self.tz_at(local - before) == before { before } else { self.tz_at(local - guess) }
     }
     fn this_time(&mut self, v: Value) -> Res<(ObjId, f64)> {
         if let Some(o) = v.as_obj()
@@ -331,13 +347,17 @@ fn parse_date(rt: &mut Runtime, s: &Str) -> f64 {
     if b.len() > 256 {
         return f64::NAN;
     }
-    let tz = rt.tz();
     // Con forma AAAA-MM-DD solo vale el formato ISO: una fecha imposible es invalida.
     let d = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
     let iso_like = [0, 1, 2, 3, 5, 6, 8, 9].into_iter().all(d) && b.get(4) == Some(&b'-') && b.get(7) == Some(&b'-') && !d(10);
     let signed = matches!(b.first(), Some(b'+' | b'-'));
-    let legacy = || if iso_like || signed { None } else { parse_legacy(b, tz) };
-    time_clip(parse_iso(b, tz).or_else(legacy).unwrap_or(f64::NAN))
+    let parse = |tz: f64| {
+        let legacy = || if iso_like || signed { None } else { parse_legacy(b, tz) };
+        parse_iso(b, tz).or_else(legacy).unwrap_or(f64::NAN)
+    };
+    // Si el resultado depende de la zona, el texto daba una hora local.
+    let (t, moved) = (parse(0.0), parse(60_000.0));
+    time_clip(if t != moved { t - rt.tz_at_local(t) } else { t })
 }
 
 fn two(n: f64) -> String {
@@ -357,8 +377,8 @@ fn fmt_tz(off_min: i32) -> String {
 fn date_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     if a.new_target.is_empty() {
         let now = rt.now_ms();
-        let f = fields(now + rt.tz());
-        let s = format!("{} {}:{}:{} {}", fmt_date(&f), two(f[3]), two(f[4]), two(f[5]), fmt_tz(rt.tz_offset_min));
+        let f = fields(now + rt.tz_at(now));
+        let s = format!("{} {}:{}:{} {}", fmt_date(&f), two(f[3]), two(f[4]), two(f[5]), fmt_tz(rt.tz_min_at(now)));
         return Ok(rt.str(&s));
     }
     let t = match a.argc {
@@ -389,7 +409,7 @@ fn date_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
                 n[0] = 1900.0 + n[0].trunc();
             }
             let t = make_date(make_day(n[0], n[1], n[2]), make_time(n[3], n[4], n[5], n[6]));
-            time_clip(t - rt.tz())
+            time_clip(t - rt.tz_at_local(t))
         }
     };
     let proto = rt.proto_from_ctor(a.new_target, P::Date)?;
@@ -424,9 +444,9 @@ fn getter(rt: &mut Runtime, a: Args) -> Res<Value> {
         return Ok(Value::number(f64::NAN));
     }
     if which == 17 {
-        return Ok(Value::number(-(rt.tz_offset_min as f64) + 0.0));
+        return Ok(Value::number(-(rt.tz_min_at(t) as f64) + 0.0));
     }
-    let local = t + if which & 8 != 0 { 0.0 } else { rt.tz() };
+    let local = t + if which & 8 != 0 { 0.0 } else { rt.tz_at(t) };
     let f = fields(local);
     if which == 18 {
         return Ok(Value::number(f[0] - 1900.0));
@@ -452,7 +472,7 @@ fn setter(rt: &mut Runtime, a: Args) -> Res<Value> {
         return store(rt, time_clip(args.first().copied().unwrap_or(f64::NAN)));
     }
     let utc = which & 8 != 0;
-    let tz = if utc { 0.0 } else { rt.tz() };
+    let tz = if utc { 0.0 } else { rt.tz_at(t) };
     let first = if which == 18 { 0 } else { (which & 7) as usize };
     // Cuantos campos consecutivos admite cada setter.
     let max = match first {
@@ -482,7 +502,7 @@ fn setter(rt: &mut Runtime, a: Args) -> Res<Value> {
         f[0] = 1900.0 + f[0].trunc();
     }
     let v = make_date(make_day(f[0], f[1], f[2]), make_time(f[3], f[4], f[5], f[6]));
-    store(rt, time_clip(v - tz))
+    store(rt, time_clip(if utc { v } else { v - rt.tz_at_local(v) }))
 }
 
 /// toString (0), toDateString (1), toTimeString (2), toISOString (3), toUTCString (4),
@@ -507,9 +527,9 @@ fn to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
             format!("{}, {} {} {} {}:{}:{} GMT", DAYS[f[7] as usize % 7], two(f[2]), MONTHS[f[1] as usize % 12], fmt_year(f[0]), two(f[3]), two(f[4]), two(f[5]))
         }
         _ => {
-            let f = fields(t + rt.tz());
+            let f = fields(t + rt.tz_at(t));
             let date = fmt_date(&f);
-            let time = format!("{}:{}:{} {}", two(f[3]), two(f[4]), two(f[5]), fmt_tz(rt.tz_offset_min));
+            let time = format!("{}:{}:{} {}", two(f[3]), two(f[4]), two(f[5]), fmt_tz(rt.tz_min_at(t)));
             match which {
                 1 | 6 => date,
                 2 | 7 => time,

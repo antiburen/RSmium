@@ -44,6 +44,11 @@ pub mod limits {
     pub const MAX_FIND_TEXT: usize = 1024;
     pub const MAX_INPUT_TEXT: usize = 4096;
     pub const MAX_FONT_FILES: u32 = 8192;
+    /// Cambios de hora de la zona del usuario que se envian al renderer.
+    pub const MAX_TIME_CHANGES: usize = 1024;
+    /// Longitud de una URL de la lista de enlaces visitados; las mas largas no se envian.
+    pub const MAX_VISITED_URL: usize = 2048;
+
     pub const MIN_SCALE: f32 = 0.5;
     pub const MAX_SCALE: f32 = 8.0;
     pub const MIN_ZOOM: f32 = 0.25;
