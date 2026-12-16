@@ -32,7 +32,8 @@ pub struct ScriptPolicy {
     /// Excepciones por servidor: `true` permite, `false` bloquea.
     pub sites: HashMap<String, bool>,
     pub languages: Vec<String>,
-    reduced_motion: bool,
+    /// Preferencia del sistema; las paginas la ven y el desplazamiento la respeta.
+    pub reduced_motion: bool,
     time_zone: Vec<(i64, i32)>,
     visited: HashMap<(String, String), VecDeque<String>>,
 }
