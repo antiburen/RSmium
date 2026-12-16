@@ -8,7 +8,7 @@ pub(crate) use crate::value::*;
 
 mod array;
 mod collections;
-mod date;
+pub(crate) mod date;
 mod error;
 mod function;
 mod global;
@@ -202,4 +202,5 @@ pub(crate) fn init(rt: &mut Runtime) {
     reflect::init(rt);
     typed::init(rt);
     global::init(rt);
+    crate::intl::init(rt);
 }

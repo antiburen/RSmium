@@ -258,6 +258,8 @@ impl Window {
         page.scripts.policies = o.csp.iter().map(|h| crate::csp::Policy::parse(h)).collect();
         let mut rt = Runtime::new(o.limits);
         rt.set_time_budget(Some(o.task_time_limit));
+        // El mismo idioma que anuncia `navigator.language`, no el del sistema.
+        rt.set_default_locale(o.languages.first().map_or("en-US", |s| s.as_str()));
         let cx = Rc::new(Cx::new(doc, host, page));
         *cx.me.borrow_mut() = Rc::downgrade(&cx);
         let err = |e: rsm_js::JsError| e.to_string();
@@ -532,8 +534,12 @@ impl Window {
     pub fn dom_content_loaded(&self) -> bool {
         self.cx.page.borrow().scripts.dcl_fired
     }
-    /// Todos los recursos cargaron: `readyState` `complete`, `load` y `pageshow`.
+    /// Todos los recursos cargaron: `readyState` `complete`, `load` y `pageshow`. Solo la
+    /// primera vez: lo que un script cargue despues no repite los avisos.
     pub fn fire_load(&mut self) {
+        if self.cx.page.borrow().ready_state == "complete" {
+            return;
+        }
         self.set_ready_state("complete");
         self.run(|cx, rt| {
             let g = rt.global_object();

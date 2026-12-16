@@ -8,7 +8,7 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /// Dias desde 1970-01-01 de una fecha civil (algoritmo de dias proleptico gregoriano).
-fn days_from_civil(y: f64, m: f64, d: f64) -> f64 {
+pub(crate) fn days_from_civil(y: f64, m: f64, d: f64) -> f64 {
     let y = if m <= 2.0 { y - 1.0 } else { y };
     let era = (y / 400.0).floor();
     let yoe = y - era * 400.0;
@@ -54,12 +54,12 @@ fn make_date(day: f64, time: f64) -> f64 {
     let t = day * MS_DAY + time;
     if t.is_finite() { t } else { f64::NAN }
 }
-fn time_clip(t: f64) -> f64 {
+pub(crate) fn time_clip(t: f64) -> f64 {
     if !t.is_finite() || t.abs() > 8.64e15 { f64::NAN } else { t.trunc() + 0.0 }
 }
 
 /// Campos de un instante: anio, mes, dia, hora, minuto, segundo, ms, dia de la semana.
-fn fields(t: f64) -> [f64; 8] {
+pub(crate) fn fields(t: f64) -> [f64; 8] {
     let day = (t / MS_DAY).floor();
     let tod = t - day * MS_DAY;
     let (y, m, d) = civil_from_days(day);
@@ -77,7 +77,7 @@ fn fields(t: f64) -> [f64; 8] {
 
 impl Runtime {
     /// Desplazamiento local, en minutos al este de UTC, en el instante UTC `t`.
-    fn tz_min_at(&self, t: f64) -> i32 {
+    pub(crate) fn tz_min_at(&self, t: f64) -> i32 {
         if self.tz_table.is_empty() || t.is_nan() {
             return self.tz_offset_min;
         }
@@ -95,7 +95,7 @@ impl Runtime {
         let before = self.tz_at(local - guess - 86_400_000.0);
         if self.tz_at(local - before) == before { before } else { self.tz_at(local - guess) }
     }
-    fn this_time(&mut self, v: Value) -> Res<(ObjId, f64)> {
+    pub(crate) fn this_time(&mut self, v: Value) -> Res<(ObjId, f64)> {
         if let Some(o) = v.as_obj()
             && let Kind::Date(t) = self.heap.obj(o).kind
         {
@@ -103,7 +103,7 @@ impl Runtime {
         }
         Err(self.type_err("this is not a Date object."))
     }
-    fn now_ms(&self) -> f64 {
+    pub(crate) fn now_ms(&self) -> f64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
     }
 }
@@ -516,6 +516,9 @@ fn to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
         }
         return Ok(rt.str("Invalid Date"));
     }
+    if which >= 5 {
+        return crate::intl::datetime::to_locale_string(rt, t, rt.arg(&a, 0), rt.arg(&a, 1), [2, 0, 1][(which - 5) as usize % 3]);
+    }
     let s = match which {
         3 => {
             let f = fields(t);
@@ -531,8 +534,8 @@ fn to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
             let date = fmt_date(&f);
             let time = format!("{}:{}:{} {}", two(f[3]), two(f[4]), two(f[5]), fmt_tz(rt.tz_min_at(t)));
             match which {
-                1 | 6 => date,
-                2 | 7 => time,
+                1 => date,
+                2 => time,
                 _ => format!("{date} {time}"),
             }
         }

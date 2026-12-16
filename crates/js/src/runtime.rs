@@ -1,5 +1,6 @@
 //! Estado del motor, conversiones de tipos, errores y recoleccion.
 
+use crate::object::Own;
 use crate::bigint::Big;
 use crate::heap::*;
 use crate::numconv;
@@ -151,6 +152,17 @@ pub(crate) enum P {
     ArraySpecies,
     RegExpCtor,
     RegExpExec,
+    IntlLocale,
+    IntlCollator,
+    IntlNumberFormat,
+    IntlDateTimeFormat,
+    IntlPluralRules,
+    IntlRelativeTimeFormat,
+    IntlListFormat,
+    IntlDisplayNames,
+    IntlSegmenter,
+    IntlSegments,
+    IntlSegmentIter,
     Count,
 }
 
@@ -296,6 +308,8 @@ pub struct Runtime {
     pub(crate) tz_offset_min: i32,
     /// Cambios de desplazamiento de la zona local: (instante UTC en ms, minutos al este).
     pub(crate) tz_table: Vec<(i64, i32)>,
+    /// Idioma por defecto de `Intl`, tal como lo dio el anfitrion.
+    pub(crate) default_locale: String,
     pub(crate) modules: crate::modules::Modules,
 }
 
@@ -364,6 +378,7 @@ impl Runtime {
             fn_shapes: [None; 2],
             tz_offset_min: 0,
             tz_table: Vec::new(),
+            default_locale: String::new(),
             modules: Default::default(),
         };
         crate::builtins::init(&mut rt);
@@ -642,9 +657,36 @@ impl Runtime {
     pub(crate) fn range_err(&mut self, msg: &str) -> Value {
         self.err(ErrKind::Range, msg)
     }
-    /// Anade la propiedad `stack` con la traza actual.
+    /// Cadena guardada en una propiedad de datos, propia o heredada. No ejecuta codigo del script.
+    pub(crate) fn data_string(&mut self, o: ObjId, key: PropKey) -> Option<String> {
+        let mut cur = o;
+        for _ in 0..32 {
+            if matches!(self.heap.obj(cur).kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_)) {
+                return None;
+            }
+            match self.own(cur, key) {
+                Own::Data(v, _) => {
+                    let s = v.as_str()?;
+                    return Some(self.s(s).to_string());
+                }
+                Own::Acc(..) => return None,
+                Own::None => cur = self.heap.obj(cur).proto.as_obj()?,
+            }
+        }
+        None
+    }
+    /// Primera linea de `stack`: `Nombre: mensaje`, como en los demas navegadores. Muchas
+    /// paginas solo registran la traza y sin ella el error quedaria sin describir.
+    pub(crate) fn stack_header(&mut self, o: ObjId) -> String {
+        let name = self.data_string(o, atom::NAME).unwrap_or_else(|| "Error".into());
+        match self.data_string(o, atom::MESSAGE) {
+            Some(m) if !m.is_empty() => format!("{name}: {}\n", m.chars().take(4096).collect::<String>()),
+            _ => format!("{name}\n"),
+        }
+    }
+    /// Anade la propiedad `stack` con la descripcion del error y la traza actual.
     pub(crate) fn capture_stack(&mut self, o: ObjId) {
-        let mut out = String::new();
+        let mut out = self.stack_header(o);
         let n = self.frames.len();
         for f in self.frames.iter().rev().take(12) {
             let Some(code) = self.heap.func(f.func).map(|d| &d.code) else { continue };

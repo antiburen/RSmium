@@ -224,9 +224,21 @@ fn proxy_y_typed_arrays() {
     ]);
 }
 
+/// `stack` empieza por el nombre y el mensaje: hay paginas que solo registran la traza.
 #[test]
-fn intl_ausente() {
-    check(&[("typeof Intl + typeof SharedArrayBuffer + typeof Atomics + typeof FinalizationRegistry", "undefinedundefinedundefinedundefined")]);
+fn cabecera_de_stack() {
+    check(&[
+        ("new TypeError('roto').stack.split('\\n')[0]", "TypeError: roto"),
+        ("new Error().stack.split('\\n')[0]", "Error"),
+        ("try { null.x } catch (e) { e.stack.startsWith('TypeError: Cannot read') }", "true"),
+        ("class A extends Error {} ; new A('m').stack.startsWith('Error: m\\n    at ')", "true"),
+        ("try { eval('1 +') } catch (e) { e.stack.startsWith('SyntaxError: ') }", "true"),
+    ]);
+}
+
+#[test]
+fn globales_ausentes() {
+    check(&[("typeof SharedArrayBuffer + typeof Atomics + typeof FinalizationRegistry + typeof Intl.DurationFormat", "undefinedundefinedundefinedundefined")]);
 }
 
 /// Orden de microtareas y semantica de promesas.
