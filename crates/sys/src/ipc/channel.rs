@@ -157,6 +157,8 @@ struct Inner {
     rd: Mutex<OwnedHandle>,
     wr: Mutex<OwnedHandle>,
     broken: AtomicBool,
+    /// Cierre pedido por este extremo: los errores posteriores son `Closed`, no una averia.
+    closed: AtomicBool,
     limits: Limits,
 }
 
@@ -204,6 +206,11 @@ impl Inner {
             return Err(map_io(io::Error::last_os_error()));
         }
         Ok(n as usize)
+    }
+
+    /// Por que no se puede usar ya el canal.
+    fn broken_error(&self) -> IpcError {
+        if self.closed.load(Ordering::Acquire) { IpcError::Closed } else { IpcError::Broken }
     }
 
     /// Lee exactamente `buf.len()` bytes. Devuelve cuantos se leyeron si falla.
@@ -262,7 +269,7 @@ impl Channel {
                 stop: new_event()?,
                 rd: Mutex::new(new_event()?),
                 wr: Mutex::new(new_event()?),
-                broken: AtomicBool::new(false),
+                broken: AtomicBool::new(false), closed: AtomicBool::new(false),
                 limits,
             }),
         })
@@ -280,7 +287,7 @@ impl Channel {
             return Err(IpcError::TooLarge { len: msg.len(), max });
         }
         if inner.broken.load(Ordering::Acquire) {
-            return Err(IpcError::Broken);
+            return Err(inner.broken_error());
         }
         let ev = lock(&inner.wr);
         let header = (msg.len() as u32).to_le_bytes();
@@ -296,7 +303,7 @@ impl Channel {
     pub fn recv(&self) -> Result<Vec<u8>, IpcError> {
         let inner = &self.inner;
         if inner.broken.load(Ordering::Acquire) {
-            return Err(IpcError::Broken);
+            return Err(inner.broken_error());
         }
         let ev = lock(&inner.rd);
         let ev = ev.as_raw_handle();
@@ -334,6 +341,8 @@ impl Channel {
 
     /// Cierra este extremo: desbloquea cualquier `send`/`recv` en curso en otros hilos.
     pub fn close(&self) {
+        // Antes que `broken`: quien vea el canal roto debe poder saber que fue un cierre.
+        self.inner.closed.store(true, Ordering::Release);
         self.inner.broken.store(true, Ordering::Release);
         // SAFETY: `stop` es un evento valido propiedad de `inner`.
         unsafe { k32::SetEvent(self.inner.stop.as_raw_handle()) };
@@ -441,7 +450,7 @@ impl AsyncChannel {
         }
         let mut st = lock(&self.queue.state);
         if st.failed {
-            return Err(IpcError::Broken);
+            return Err(self.chan.inner.broken_error());
         }
         if st.closed {
             return Err(IpcError::Closed);
@@ -597,6 +606,22 @@ mod tests {
         };
         t.join().unwrap();
         assert!(matches!(end, IpcError::TooLarge { .. } | IpcError::Truncated | IpcError::Disconnected), "{end:?} tras {msgs}");
+    }
+
+    #[test]
+    fn closing_before_use_is_not_a_failure() {
+        let (a, b) = Channel::pair().unwrap();
+        b.close();
+        assert!(matches!(b.recv(), Err(IpcError::Closed)));
+        assert!(matches!(b.send(b"x"), Err(IpcError::Closed)));
+        drop(a);
+        // Cerrar un canal asincrono recien creado no avisa de ningun error.
+        for _ in 0..200 {
+            let (_a, b) = Channel::pair().unwrap();
+            let (tx, rx) = mpsc::channel();
+            drop(b.spawn(move |m| tx.send(m.is_err()).unwrap_or(())).unwrap());
+            assert!(rx.recv().is_err(), "el cierre se notifico como error");
+        }
     }
 
     #[test]

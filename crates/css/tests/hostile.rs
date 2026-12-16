@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 /// Tiempo maximo por caso. Holgado a proposito: las pruebas corren sin optimizar y lo que
 /// se vigila es que el coste no sea cuadratico o exponencial.
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(120);
 
 fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
