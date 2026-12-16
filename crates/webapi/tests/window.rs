@@ -177,3 +177,30 @@ fn css_supports_escape_y_report_error() {
     );
     assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
 }
+
+/// `load` y `pageshow` se avisan una vez, aunque la pagina vuelva a cargar recursos despues.
+#[test]
+fn load_se_dispara_una_vez() {
+    let (mut w, _) = common::window();
+    common::js(&mut w, "window.n = []; for (const t of ['load', 'pageshow']) addEventListener(t, () => n.push(t)); document.addEventListener('readystatechange', () => n.push(document.readyState)); 1");
+    w.fire_load();
+    let first = common::js(&mut w, "n.join()");
+    assert!(first.ends_with("load,pageshow"), "{first}");
+    w.fire_load();
+    assert_eq!(common::js(&mut w, "n.join()"), first);
+}
+
+/// `Intl` usa el idioma que anuncia `navigator.language` y la zona de `Date`.
+#[test]
+fn intl_coherente_con_navigator() {
+    for (lang, number) in [("es-ES", "1234,5"), ("en-US", "1,234.5"), ("de-DE", "1.234,5"), ("ja-JP", "1,234.5")] {
+        let opts = rsm_webapi::WindowOptions { languages: vec![lang.into()], ..Default::default() };
+        let (mut w, _) = common::window_with("<!DOCTYPE html><p>x", opts);
+        w.runtime().set_timezone_offset(0);
+        assert_eq!(common::js(&mut w, "navigator.language"), lang);
+        let used = common::js(&mut w, "new Intl.NumberFormat().resolvedOptions().locale");
+        assert_eq!(used, if lang == "ja-JP" { "en-US" } else { lang });
+        assert_eq!(common::js(&mut w, "(1234.5).toLocaleString()"), number);
+        assert_eq!(common::js(&mut w, "new Intl.DateTimeFormat().resolvedOptions().timeZone"), "UTC");
+    }
+}

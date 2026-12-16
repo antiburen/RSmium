@@ -1,4 +1,4 @@
-//! Propiedades de SVG y de mascara que `rsm-css` no conoce, colores sueltos y longitudes.
+//! Propiedades de SVG que `rsm-css` no conoce, colores sueltos y longitudes.
 
 use crate::util;
 use rsm_css::{AbsColor, ComputedStyle, DeclarationBlock, ParseOptions, PropertyValue, Value};
@@ -27,13 +27,11 @@ pub(super) const PROPS: &[&str] = &[
     "clip-rule",
     "text-anchor",
 ];
-/// Propiedades de mascara, que el motor aplica a los iconos de un solo color.
-const MASK_PROPS: &[&str] = &["mask-image", "mask-size", "mask-position", "mask-repeat", "mask"];
 
 /// Renombra las declaraciones de propiedades que `rsm-css` no conoce. Solo toca nombres en
 /// posicion de declaracion: tras `{` o `;` y seguidos de `:`.
 pub(crate) fn preprocess(css: &str) -> Cow<'_, str> {
-    if !["fill", "stroke", "stop-", "clip-rule", "text-anchor", "mask"].iter().any(|w| css.contains(w)) {
+    if !["fill", "stroke", "stop-", "clip-rule", "text-anchor"].iter().any(|w| css.contains(w)) {
         return css.into();
     }
     let b = css.as_bytes();
@@ -53,7 +51,8 @@ pub(crate) fn preprocess(css: &str) -> Cow<'_, str> {
                 }
                 at_decl = false;
             }
-            b'{' | b';' | b'}' => at_decl = true,
+            // Tambien las condiciones de `@supports`, que van entre parentesis.
+            b'{' | b';' | b'}' | b'(' => at_decl = true,
             c if c.is_ascii_whitespace() => {}
             c if at_decl && (c.is_ascii_alphabetic() || c == b'-') => {
                 let start = i;
@@ -66,11 +65,10 @@ pub(crate) fn preprocess(css: &str) -> Cow<'_, str> {
                 }
                 if b.get(colon) == Some(&b':') {
                     let name = css[start..i].to_ascii_lowercase();
-                    let base = name.strip_prefix("-webkit-").unwrap_or(&name);
-                    if PROPS.contains(&&*name) || MASK_PROPS.contains(&base) {
+                    if PROPS.contains(&&*name) {
                         out.push_str(&css[copied..start]);
                         out.push_str(PREFIX);
-                        out.push_str(base);
+                        out.push_str(&name);
                         copied = i;
                     }
                 }
@@ -195,8 +193,10 @@ mod tests {
         assert_eq!(preprocess(".fill:hover{color:red}"), ".fill:hover{color:red}");
         assert_eq!(preprocess("a{width:fill;background:url('x;fill:red')}"), "a{width:fill;background:url('x;fill:red')}");
         assert_eq!(preprocess("/* {fill:red} */ a{FILL:red}"), "/* {fill:red} */ a{--rsm-fill:red}");
-        assert_eq!(preprocess("a{-webkit-mask-image:url(x)}"), "a{--rsm-mask-image:url(x)}");
         assert_eq!(preprocess("a{object-fit:fill}"), "a{object-fit:fill}");
+        // Las condiciones de `@supports` preguntan por lo mismo que luego se declara.
+        assert_eq!(preprocess("@supports (fill:red){a{color:red}}"), "@supports (--rsm-fill:red){a{color:red}}");
+        assert_eq!(preprocess("a:not(.mask){color:red} @media (min-width:1px){a{top:0}}"), "a:not(.mask){color:red} @media (min-width:1px){a{top:0}}");
         // No se sale del texto con una cadena o un comentario sin cerrar.
         preprocess("a{fill:'\\");
         preprocess("a{fill:x}/*");

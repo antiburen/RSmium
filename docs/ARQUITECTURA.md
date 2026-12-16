@@ -21,7 +21,8 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 - Perfil **estricto** (MP4, MP3, AAC, WAV, FLAC): el sandbox del renderer mas la capacidad
   `registryRead`. Perfil de **extensiones** (WebM): ademas sin LPAC ni listas restrictivas en el
   token, porque Windows solo encuentra VP8/VP9, que vienen en un paquete, con la identidad del
-  usuario. Cada perfil es un proceso distinto y el de extensiones solo se lanza para WebM.
+  usuario. Cada perfil es un proceso distinto; el de extensiones solo se lanza para WebM y solo si el
+  usuario lo permite en la configuración (apagado por defecto), y eso lo comprueba el navegador al lanzar.
 - El proceso de medios no ve URL, cookies ni cabeceras, y lo que dice se valida como hostil. El
   renderer recibe los fotogramas en secciones de solo lectura. Si muere, sus elementos reciben
   `error` y nada mas.

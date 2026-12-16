@@ -119,11 +119,13 @@ pub(crate) struct Doc {
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
     counts: (u32, u32),
-    lazy: Vec<NodeId>,
+    pub(crate) lazy: Vec<NodeId>,
+    /// Ultimo barrido de imagenes sin usar: recolecciones de basura hechas y cuando.
+    pub(crate) swept: (u64, Instant),
     icon: Option<NodeId>,
     refresh: Option<(Instant, String)>,
     started: Instant,
-    painted: bool,
+    pub(crate) painted: bool,
     reported: Option<(LoadState, u8)>,
     styles_seen: u64,
     /// Ultimo nodo que toco el parser: sus ancestros siguen abiertos.
@@ -516,6 +518,18 @@ impl Page {
         self.doc.as_ref().map(|d| d.dom.doc())
     }
 
+    /// Imagenes que la pagina guarda en memoria.
+    pub fn image_count(&self) -> usize {
+        self.doc.as_ref().map_or(0, |d| d.view.shared.images.borrow().len())
+    }
+
+    /// Fuerza una recoleccion del heap de los scripts.
+    pub fn collect_garbage(&mut self) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.collect_garbage());
+        }
+    }
+
     /// Ejecuta codigo en la pagina y devuelve su resultado como texto, o el mensaje de la
     /// excepcion. Para pruebas y diagnostico; `None` si el documento no tiene scripts.
     pub fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>> {
@@ -629,6 +643,7 @@ impl Doc {
             buffers: HashMap::new(),
             counts: (0, 0),
             lazy: Vec::new(),
+            swept: (0, now),
             icon: None,
             refresh: None,
             started: now,
@@ -667,7 +682,7 @@ impl Doc {
             DocKind::Image => {
                 let mut key = self.url.clone();
                 key.set_fragment(None);
-                self.view.shared.images.borrow_mut().add(&Rc::from(key.as_str()));
+                self.view.shared.images.borrow_mut().add(&Rc::from(key.as_str()), false);
                 let mut html = String::from("<!DOCTYPE html><html style=\"height:100%\"><head><title>");
                 escape(&name, &mut html);
                 html.push_str("</title></head><body style=\"margin:0;height:100%;background:#0e0e0e;display:flex;align-items:center;justify-content:center\"><img style=\"max-width:100%;max-height:100%;background:#fff\" src=\"");
@@ -870,12 +885,12 @@ impl Doc {
                 }
                 self.link(host, n)
             }
-            "img" => self.image(n),
+            "img" => self.picture(host, n, false),
             "audio" | "video" | "source" => {
                 let video = e.is_html("video");
                 self.view.shared.media.borrow_mut().added(doc, n, &self.base);
                 if video {
-                    self.image(n);
+                    self.picture(host, n, false);
                 }
             }
             "input" | "select" | "textarea" | "button" => {
@@ -886,7 +901,7 @@ impl Doc {
                     self.view.set_focus(doc, Some(n), true);
                 }
                 if picture {
-                    self.image(n);
+                    self.picture(host, n, false);
                 }
             }
             _ => {}
@@ -981,11 +996,17 @@ impl Doc {
     /// Pide un recurso, o lo deja en cola si ya hay demasiados en curso.
     pub(crate) fn start(&mut self, host: &mut dyn Host, req: FetchRequest, what: Fetch) {
         self.counts.0 += 1;
-        if req.url.starts_with("data:") {
+        let blob = req.url.starts_with("blob:");
+        if blob || req.url.starts_with("data:") {
             // No sale de la maquina: se resuelve aqui, sin pasar por el navegador.
             let id = RequestId::MAX - self.counts.0;
             self.fetches.insert(id, what);
-            match util::data_url(&req.url) {
+            let found = if blob {
+                self.dom.script().and_then(|s| s.window.resolve_blob_url(&req.url)).map(|(mime, bytes)| (mime, bytes.to_vec()))
+            } else {
+                util::data_url(&req.url)
+            };
+            match found {
                 Some((mime, bytes)) => {
                     let headers = vec![("content-type".to_string(), mime.clone())];
                     let head = ResponseHead { url: String::new(), status: 200, content_type: mime, headers, status_text: "OK".into(), ..ResponseHead::default() };
@@ -1133,10 +1154,6 @@ impl Doc {
                 let svg = buffered.as_ref().is_some_and(|b| b.0.mime() == "image/svg+xml");
                 self.view.shared.images.borrow_mut().finish(&key, ok, svg);
                 self.image_changed(&key);
-                if self.dom.scripted() {
-                    let nodes = self.view.shared.nodes.borrow();
-                    self.loads.extend(nodes.iter().filter(|(_, i)| *i.key == *key).map(|(n, _)| (*n, ok)).take(MAX_IMAGES));
-                }
             }
             Fetch::Font(i) => {
                 let now = self.now();
@@ -1183,9 +1200,9 @@ impl Doc {
     }
 
     /// Lanza lo que la vista quiere cargar: imagenes y fuentes.
-    fn start_wanted(&mut self, host: &mut dyn Host) {
-        for key in std::mem::take(&mut self.view.want_images) {
-            let req = self.request(&key, Destination::Image, None, None);
+    pub(crate) fn start_wanted(&mut self, host: &mut dyn Host) {
+        for (key, cors) in std::mem::take(&mut self.view.want_images) {
+            let req = self.request(&key, Destination::Image, cors.as_deref(), None);
             self.start(host, req, Fetch::Image(key));
         }
         for FontRequest { face, url } in std::mem::take(&mut self.view.want_fonts) {
@@ -1358,25 +1375,6 @@ impl Doc {
 
     // --- Imagenes ---
 
-    fn image(&mut self, n: NodeId) {
-        let doc = self.dom.doc();
-        let near = self.painted && self.view.near_viewport(n);
-        if self.view.load_image(doc, n, &self.base, near) && !self.lazy.contains(&n) && self.lazy.len() < MAX_IMAGES {
-            self.lazy.push(n);
-        }
-    }
-
-    /// Una imagen cambio de estado o de tamano: sus elementos se recolocan.
-    fn image_changed(&mut self, key: &str) {
-        let doc = self.dom.doc();
-        let nodes: Vec<NodeId> = self.view.shared.nodes.borrow().iter().filter(|(_, i)| &*i.key == key).map(|(n, _)| *n).collect();
-        for n in nodes {
-            self.view.content_resized(doc, n);
-        }
-        // Tambien puede ser un fondo, una vineta o contenido generado.
-        self.view.layout_images_changed();
-    }
-
     fn favicon(&mut self, host: &mut dyn Host, bytes: &[u8]) {
         if looks_like_svg(bytes) {
             return;
@@ -1468,9 +1466,9 @@ impl Doc {
             let (near, far): (Vec<NodeId>, Vec<NodeId>) = std::mem::take(&mut self.lazy).into_iter().filter(|n| doc.is_connected(*n)).partition(|n| self.view.near_viewport(*n));
             self.lazy = far;
             for n in near {
-                self.view.load_image(doc, n, &self.base, true);
+                self.picture(host, n, false);
             }
-            self.view.flush(doc, now);
+            self.view.flush(self.dom.doc(), now);
         }
         self.start_wanted(host);
         self.update_text_input(host);
@@ -1481,6 +1479,7 @@ impl Doc {
         let media = self.media_tick(host, now);
         self.media_flush(host);
         self.run_scripts(host, now);
+        self.sweep_pictures(now, false);
         // Imagenes y fuentes terminadas en otros hilos.
         let news = self.view.shared.images.borrow_mut().poll(now);
         for key in &news.sizes {

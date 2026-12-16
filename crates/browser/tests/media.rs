@@ -136,6 +136,11 @@ fn html(path: &str) -> Option<String> {
              await when('seeked'); say('FIN');",
         ),
         "/audio" => page("<audio></audio>", "const a = new Audio('/clip.mp4'); a.volume = 0.5; addEventListener('mousedown', async () => { await a.play(); say('SUENA'); }); say('LISTO ' + (a instanceof HTMLAudioElement));"),
+        "/webm" => page(
+            "<video muted src=/falso.webm width=320 height=180></video>",
+            "say('tipos ' + ['video/webm', 'video/webm; codecs=\"vp9, opus\"', 'audio/webm; codecs=opus', 'video/mp4'].map(t => v.canPlayType(t)).join('|'));
+             v.addEventListener('error', () => say('FIN error ' + v.error.code)); v.play().catch(() => {});",
+        ),
         "/sinrango" => page("<video muted src=/sinrango.mp4 width=320 height=180></video>", "await when('canplaythrough'); v.currentTime = 2.5; await when('seeked'); say('FIN ' + v.currentTime.toFixed(1));"),
         "/controles" => page("<video controls muted src=/clip.mp4 width=320 height=180></video>", "await when('canplaythrough'); for (const n of ['play', 'pause', 'seeked']) v.addEventListener(n, () => say(n + ' ' + v.currentTime.toFixed(1))); say('LISTO');"),
         _ if path.starts_with("/roto") => page(
@@ -179,6 +184,11 @@ fn server() -> Server {
                     ("video/mp4", clip().to_vec(), true)
                 } else if path == "/mudo.mp4" {
                     ("video/mp4", mute_clip().to_vec(), true)
+                } else if path == "/falso.webm" {
+                    // Cabecera EBML y relleno: basta para que el navegador lo tome por WebM.
+                    let mut d = vec![0x1A, 0x45, 0xDF, 0xA3];
+                    d.resize(4096, 0x55);
+                    ("video/webm", d, true)
                 } else if path == "/sinrango.mp4" {
                     ("video/mp4", clip().to_vec(), false)
                 } else if let Some(n) = path.strip_prefix("/malo-corte-").and_then(|n| n.parse::<usize>().ok()) {
@@ -209,12 +219,16 @@ struct Run {
 }
 
 fn open(path: &str) -> Run {
+    open_with(path, false)
+}
+
+fn open_with(path: &str, extensions: bool) -> Run {
     static FONTS: OnceLock<Arc<FontShare>> = OnceLock::new();
     let server = server();
     let args = |entry: &str| [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect::<Vec<_>>();
     let cfg = HostConfig {
         launch_args: args("engine_child_entry"),
-        media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")) },
+        media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions },
         ..HostConfig::default()
     };
     let mut p = Processes::new(cfg, FONTS.get_or_init(|| Arc::new(FontShare::system())).clone(), Arc::new(|| {}));
@@ -442,4 +456,29 @@ fn killing_the_decoder_only_breaks_the_element() {
     r.p.media.kill_processes();
     assert_eq!(r.until("FIN").last().unwrap(), "FIN error 3");
     assert!(r.p.has_page(r.page));
+}
+
+/// El perfil de aislamiento menor (WebM) esta apagado por defecto: ni se anuncia ni se lanza,
+/// lo pida la pagina que lo pida. Solo existe mientras el usuario lo permite.
+#[test]
+fn webm_profile_only_launches_when_the_user_allows_it() {
+    let mut r = open("/webm");
+    let said = r.until("FIN");
+    println!("{said:?}");
+    assert_eq!(said[0], "tipos |||maybe");
+    assert_eq!(said.last().unwrap(), "FIN error 4");
+    assert!(!r.p.media.extensions());
+    assert_eq!(r.p.media.extension_processes(), 0);
+    assert!(r.p.media.formats().is_some_and(|f| !f.has("webm") && !f.has("vp9")));
+    assert!(r.p.has_page(r.page) && r.p.violations.is_empty());
+    drop(r);
+
+    // Permitido: el mismo archivo si llega a un proceso de ese perfil (que lo rechaza por roto).
+    let mut r = open_with("/webm", true);
+    r.until("FIN");
+    assert_eq!(r.p.media.extension_processes(), 1);
+    // Al retirar el permiso, el proceso muere en el acto y no vuelve a anunciarse.
+    r.p.media.set_extensions(false);
+    assert_eq!(r.p.media.extension_processes(), 0);
+    assert!(r.p.media.formats().is_some_and(|f| !f.has("webm")));
 }

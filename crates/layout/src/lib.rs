@@ -36,7 +36,7 @@ pub use caret::TextPosition;
 pub use engine::LayoutStats;
 pub use fragment::{CollapsedEdge, Frag, ItemKind, Line, LineItem, Lines, Link};
 pub use geom::{Affine, MAX_LEN, Rect, Sides};
-pub use paint::{Anchor, GlyphPos, GlyphRun, PaintItem, PaintKind};
+pub use paint::{Anchor, GlyphPos, GlyphRun, PaintItem, PaintKind, masked};
 pub use query::{Hit, ScrollMetrics, Sticky, StickyAxis};
 pub use text::{FontRef, ShaperMetrics, text_style};
 pub use tree::Part;
@@ -270,6 +270,7 @@ impl Layout {
             quirks,
             budget,
             stats: LayoutStats::default(),
+            subs: Default::default(),
         };
         let f = e.viewport();
         let mut stats = e.stats;

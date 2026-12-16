@@ -68,7 +68,8 @@ impl Runtime {
         let kind = if e.too_deep { ErrKind::Range } else { ErrKind::Syntax };
         let v = self.err(kind, &e.msg);
         if let Some(o) = v.as_obj() {
-            let s = self.str(&format!("    at {}:{l}:{c}", src.name));
+            let s = format!("{}    at {}:{l}:{c}", self.stack_header(o), src.name);
+            let s = self.str(&s);
             self.def(o, atom::STACK, s, A_WC);
         }
         v

@@ -81,6 +81,7 @@ enum Op {
     PopClip,
     PushLayer { opacity: u32, blend: BlendMode, filters: Vec<Filter>, outset: i32 },
     PopLayer,
+    Backdrop { geo: Geo, bbox: IRect, filters: Vec<Filter>, outset: i32 },
 }
 
 /// Rasterizador con caches de glifos.
@@ -362,6 +363,28 @@ impl Renderer {
                     let m = moved.as_ref().unwrap_or(m);
                     let nt = if m.is_finite() { t.pre(m) } else { t };
                     ts.push(if nt.is_finite() { nt } else { t });
+                }
+                Item::Backdrop { rect, radii, filters } => {
+                    if !rect.is_finite() || rect.is_empty() {
+                        continue;
+                    }
+                    let sc = t.mean_scale();
+                    let mut outset = 0i32;
+                    let mut fs = Vec::new();
+                    for f in filters.iter().take(32) {
+                        match *f {
+                            Filter::Blur(s) => {
+                                let s = (s * sc).clamp(0.0, MAX_SIGMA);
+                                outset += (3.0 * s).ceil() as i32;
+                                fs.push(Filter::Blur(s));
+                            }
+                            // No tiene sentido sobre el fondo.
+                            Filter::DropShadow { .. } => {}
+                            other => fs.push(other),
+                        }
+                    }
+                    let geo = rrect_geo(*rect, radii.normalized(rect), &t);
+                    ops.push(Op::Backdrop { bbox: geo_bbox(&geo), geo, filters: fs, outset: outset.min(512) });
                 }
                 Item::PushLayer { opacity, blend, filters } => {
                     kinds.push(2);
@@ -667,7 +690,7 @@ impl Renderer {
         let tiles_done = std::sync::atomic::AtomicUsize::new(0);
         let queue = Mutex::new(bands);
         let work = || {
-            let mut sc = Scratch::default();
+            let mut sc = Scratch { bounds: full, ..Scratch::default() };
             loop {
                 let job = queue.lock().ok().and_then(|mut q| q.pop());
                 let Some((bi, slice)) = job else { break };
@@ -681,7 +704,7 @@ impl Renderer {
                     let mut x = area.x;
                     while x < area.right() {
                         let tile = IRect::from_ltrb(x, area.y, (x + tw).min(area.right()), area.bottom());
-                        render_tile(&ops, slice, stride, y0, tile, bg, &mut sc);
+                        render_tile(&ops, slice, (stride, 0, y0), tile, bg, &mut sc, 0);
                         tiles_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         x += tw;
                     }
@@ -725,6 +748,8 @@ struct Scratch {
     src: Vec<u32>,
     m1: Vec<u8>,
     m2: Vec<u8>,
+    /// Superficie entera: fuera de ella no hay nada que filtrar.
+    bounds: IRect,
 }
 
 struct Clip {
@@ -840,10 +865,15 @@ fn emit(surf: &mut Surf, clip: &Clip, area: IRect, mask: Option<(&[u8], IRect)>,
     }
 }
 
-fn render_tile(ops: &[Op], base: &mut [u8], stride: usize, band_y: i32, tile: IRect, bg: u32, sc: &mut Scratch) {
+/// Fondos con filtro anidados que se resuelven; los demas se dejan sin filtrar.
+const MAX_BACKDROP_DEPTH: u8 = 2;
+
+/// Pinta `tile` en `base`, cuyo primer pixel es `origin` (bytes por fila, x, y).
+fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRect, bg: u32, sc: &mut Scratch, depth: u8) {
+    let (stride, base_x, band_y) = origin;
     // Fondo.
     {
-        let mut s = Surf { d: base, stride, ox: 0, oy: band_y };
+        let mut s = Surf { d: base, stride, ox: base_x, oy: band_y };
         for y in tile.y..tile.bottom() {
             if let Some(row) = s.row(tile.x, y, tile.w as usize) {
                 fill_row(row, bg);
@@ -854,7 +884,7 @@ fn render_tile(ops: &[Op], base: &mut [u8], stride: usize, band_y: i32, tile: IR
     let mut layers: Vec<Layer> = Vec::new();
     // Si una capa cae fuera del tile se saltan sus operaciones hasta su cierre.
     let mut skip_depth = 0usize;
-    for op in ops {
+    for (index, op) in ops.iter().enumerate() {
         if skip_depth > 0 {
             match op {
                 Op::PushLayer { .. } => skip_depth += 1,
@@ -868,7 +898,7 @@ fn render_tile(ops: &[Op], base: &mut [u8], stride: usize, band_y: i32, tile: IR
             () => {
                 match layers.last_mut() {
                     Some(l) => Surf { stride: l.region.w as usize * 4, ox: l.region.x, oy: l.region.y, d: &mut l.buf[..] },
-                    None => Surf { d: &mut *base, stride, ox: 0, oy: band_y },
+                    None => Surf { d: &mut *base, stride, ox: base_x, oy: band_y },
                 }
             };
         }
@@ -948,6 +978,47 @@ fn render_tile(ops: &[Op], base: &mut [u8], stride: usize, band_y: i32, tile: IR
                         }
                     }
                 }
+            }
+            Op::Backdrop { geo, bbox, filters, outset } => {
+                let area = clip.scissor.intersect(bbox);
+                // Dentro de una capa abierta no se conoce aun lo que quedara debajo.
+                if area.is_empty() || !layers.is_empty() || depth >= MAX_BACKDROP_DEPTH {
+                    continue;
+                }
+                // Lo anterior se vuelve a pintar aparte, con margen para el desenfoque.
+                let region = area.inflate(*outset).intersect(&sc.bounds);
+                let (w, h) = (region.w as usize, region.h as usize);
+                if w * h > 1 << 24 {
+                    continue;
+                }
+                let mut under = vec![0u8; w * h * 4];
+                render_tile(&ops[..index], &mut under, (w * 4, region.x, region.y), region, bg, &mut Scratch { bounds: sc.bounds, ..Scratch::default() }, depth + 1);
+                for f in filters {
+                    match *f {
+                        Filter::Blur(s) => blend::blur(&mut under, w, h, 4, s),
+                        Filter::DropShadow { .. } => {}
+                        ref cf => blend::apply_color_filter(&mut under, cf),
+                    }
+                }
+                let mut m = std::mem::take(&mut sc.m1);
+                raster_geo(geo, area, &mut sc.r, &mut m);
+                let mut s = surf!();
+                let len = area.w as usize;
+                for y in area.y..area.bottom() {
+                    let o = ((y - area.y) * area.w) as usize;
+                    sc.cov.clear();
+                    sc.cov.extend_from_slice(&m[o..o + len]);
+                    if let Some(cm) = &clip.mask {
+                        let o = ((y - clip.mregion.y) * clip.mregion.w + (area.x - clip.mregion.x)) as usize;
+                        let Some(row) = cm.get(o..o + len) else { continue };
+                        mul_mask(&mut sc.cov, row);
+                    }
+                    let from = (((y - region.y) * region.w + (area.x - region.x)) * 4) as usize;
+                    if let Some(dst) = s.row(area.x, y, len) {
+                        composite_row(dst, &under[from..from + len * 4], Some(&sc.cov), 255, BlendMode::Normal);
+                    }
+                }
+                sc.m1 = m;
             }
             Op::Shadow(sh, bbox) => {
                 let area = clip.scissor.intersect(bbox);

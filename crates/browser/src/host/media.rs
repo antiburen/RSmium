@@ -57,6 +57,9 @@ pub struct MediaConfig {
     pub null_audio: bool,
     /// Argumentos que sustituyen a los normales (pruebas con su propio binario).
     pub launch_args: Option<Vec<OsString>>,
+    /// Permite el perfil de aislamiento menor que necesitan WebM, VP8 y VP9 (ver
+    /// [`MediaProfile::Extensions`]). Apagado por defecto: lo decide el usuario en Configuracion.
+    pub extensions: bool,
 }
 
 pub(super) struct Process {
@@ -147,6 +150,9 @@ impl Player {
     }
 }
 
+/// Nombres de formato del perfil estricto y del de extensiones.
+type Probed = (Option<Vec<String>>, Option<Vec<String>>);
+
 pub(super) struct Inner {
     cfg: MediaConfig,
     processes: Mutex<HashMap<(u32, MediaProfile), Arc<Process>>>,
@@ -154,7 +160,10 @@ pub(super) struct Inner {
     next: AtomicU32,
     listener: HubListener,
     audible: Mutex<HashMap<u32, PageId>>,
-    formats: Mutex<Option<Formats>>,
+    /// Lo que decodifica cada perfil, cuando ya se ha comprobado.
+    formats: Mutex<Probed>,
+    /// El usuario permite el perfil de extensiones.
+    extensions: AtomicBool,
     mixer: Mutex<Option<Arc<Mixer>>>,
     pub muted: Mutex<Vec<PageId>>,
     pub hidden: Mutex<Vec<PageId>>,
@@ -180,6 +189,21 @@ impl Inner {
         let m = Arc::new(Mixer::new(self.cfg.null_audio, listener));
         *g = Some(m.clone());
         m
+    }
+
+    /// Formatos que se pueden reproducir ahora mismo. WebM solo cuenta con el perfil de
+    /// extensiones permitido, que es el unico que lo abre.
+    fn current_formats(&self) -> Option<Formats> {
+        let g = lock(&self.formats);
+        let mut names: Vec<String> = g.0.clone()?.into_iter().filter(|n| n != rsm_media::mime::Container::WebM.name()).collect();
+        if self.extensions.load(Ordering::Acquire) {
+            for n in g.1.iter().flatten() {
+                if !names.contains(n) {
+                    names.push(n.clone());
+                }
+            }
+        }
+        Some(Formats::new(names))
     }
 
     fn player(&self, key: u32) -> Option<Arc<Player>> {
@@ -215,6 +239,11 @@ impl Inner {
 
     /// Lanza un proceso de medios y espera su saludo.
     fn launch(self: &Arc<Self>, owner: Option<(u32, MediaProfile)>, profile: MediaProfile) -> Result<(Arc<Process>, std::sync::mpsc::Receiver<FromMedia>), String> {
+        // Unico sitio por el que nace un proceso de medios: con el ajuste apagado, el perfil de
+        // aislamiento menor no se lanza lo pida quien lo pida.
+        if profile == MediaProfile::Extensions && !self.extensions.load(Ordering::Acquire) {
+            return Err("el video WebM esta desactivado en la configuracion".into());
+        }
         let mut cfg = sandbox::media_config(profile);
         let (arg, env) = match profile {
             MediaProfile::Strict => (media::ARG_STRICT, "estricto"),
@@ -378,6 +407,7 @@ impl Inner {
 
 impl MediaHub {
     pub fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub {
+        let extensions = cfg.extensions;
         MediaHub {
             inner: Arc::new(Inner {
                 cfg,
@@ -386,7 +416,8 @@ impl MediaHub {
                 next: AtomicU32::new(1),
                 listener,
                 audible: Mutex::default(),
-                formats: Mutex::new(None),
+                formats: Mutex::new((None, None)),
+                extensions: AtomicBool::new(extensions),
                 mixer: Mutex::new(None),
                 muted: Mutex::default(),
                 hidden: Mutex::default(),
@@ -395,33 +426,60 @@ impl MediaHub {
     }
 
     /// Averigua en segundo plano que formatos hay: crea de verdad cada decodificador dentro de
-    /// un proceso de medios de cada perfil, que se cierra al acabar. Avisa con
+    /// un proceso de medios de cada perfil permitido, que se cierra al acabar. Avisa con
     /// [`HubEvent::Formats`].
     pub fn probe(&self) {
         let inner = self.inner.clone();
         let _ = std::thread::Builder::new().name("rsm-medios-formatos".into()).spawn(move || {
-            let mut names: Vec<String> = Vec::new();
             for profile in [MediaProfile::Strict, MediaProfile::Extensions] {
+                let known = {
+                    let g = lock(&inner.formats);
+                    if profile == MediaProfile::Strict { g.0.is_some() } else { g.1.is_some() }
+                };
+                if known {
+                    continue;
+                }
                 let Ok((p, rx)) = inner.launch(None, profile) else { continue };
                 let _ = p.chan.send(ToMedia::Probe {}.encode());
-                if let Ok(FromMedia::Formats { formats }) = rx.recv_timeout(HELLO_TIMEOUT) {
-                    for f in formats {
-                        if !names.contains(&f) {
-                            names.push(f);
-                        }
-                    }
-                }
+                let names = match rx.recv_timeout(HELLO_TIMEOUT) {
+                    Ok(FromMedia::Formats { formats }) => formats,
+                    _ => Vec::new(),
+                };
                 let _ = p.chan.send(ToMedia::Shutdown {}.encode());
                 let _ = p.process.wait(Some(Duration::from_millis(500)));
+                let mut g = lock(&inner.formats);
+                if profile == MediaProfile::Strict { g.0 = Some(names) } else { g.1 = Some(names) }
             }
-            let f = Formats::new(names);
-            *lock(&inner.formats) = Some(f.clone());
-            (inner.listener)(HubEvent::Formats(f));
+            if let Some(f) = inner.current_formats() {
+                (inner.listener)(HubEvent::Formats(f));
+            }
         });
     }
 
     pub fn formats(&self) -> Option<Formats> {
-        lock(&self.inner.formats).clone()
+        self.inner.current_formats()
+    }
+
+    pub fn extensions(&self) -> bool {
+        self.inner.extensions.load(Ordering::Acquire)
+    }
+
+    /// Permite o prohibe el perfil de extensiones. Al prohibirlo, sus procesos terminan en el
+    /// acto y sus reproductores reciben un error.
+    pub fn set_extensions(&self, on: bool) {
+        if self.inner.extensions.swap(on, Ordering::AcqRel) == on {
+            return;
+        }
+        if on {
+            return self.probe();
+        }
+        let keys: Vec<(u32, MediaProfile)> = lock(&self.inner.processes).keys().filter(|k| k.1 == MediaProfile::Extensions).copied().collect();
+        for k in keys {
+            self.inner.process_gone(k);
+        }
+        if let Some(f) = self.inner.current_formats() {
+            (self.inner.listener)(HubEvent::Formats(f));
+        }
     }
 
     /// Abre un reproductor. `request` es la peticion ya construida por el intermediario.
@@ -604,6 +662,11 @@ impl MediaHub {
         for p in gone {
             let _ = p.process.kill();
         }
+    }
+
+    /// Procesos de medios vivos del perfil de extensiones.
+    pub fn extension_processes(&self) -> usize {
+        lock(&self.inner.processes).keys().filter(|k| k.1 == MediaProfile::Extensions).count()
     }
 
     /// Procesos de medios vivos: identificador, memoria privada y residente.

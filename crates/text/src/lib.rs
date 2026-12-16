@@ -25,7 +25,7 @@ pub mod shaper;
 pub mod unicode;
 
 pub use db::{FamilyName, FaceInfo, FontDb, FontQuery, FontSource, FontStyle};
-pub use font::{Font, FontError, Tag};
+pub use font::{Font, FontBytes, FontError, Tag};
 pub use glyph::{GlyphCache, GlyphMask, GlyphRenderOptions, Synthesis};
 pub use shape::ShapedGlyph;
 pub use shaper::{ShapedRun, TextShaper, TextStyle, VMetrics};

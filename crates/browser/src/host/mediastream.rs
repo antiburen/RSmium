@@ -179,6 +179,7 @@ pub(super) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request:
 /// Crea la memoria compartida, el reloj y el reproductor en su proceso de medios.
 fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Container, total: Option<u64>) -> Result<Option<Arc<Process>>, Failure> {
     let profile = if kind.needs_extensions() { MediaProfile::Extensions } else { MediaProfile::Strict };
+    // Con WebM desactivado esto falla: el elemento recibe «fuente no admitida».
     let proc = inner.process((p.host, profile)).map_err(|e| (4, e))?;
     let err = |_| (3u8, "memoria compartida".to_string());
     let control = SharedMemory::create(CONTROL_LEN).map_err(err)?;

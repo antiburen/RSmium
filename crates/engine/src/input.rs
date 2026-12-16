@@ -16,7 +16,7 @@ use crate::page::Doc;
 use crate::paint;
 use crate::selection::{self, Selection};
 use crate::util::{collapse, trim, truncate};
-use rsm_css::values::{CursorKind, Overflow, UserSelect};
+use rsm_css::values::{AutoLength, CursorKind, Overflow, UserSelect};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::IRect;
 use rsm_layout::{Rect, TextPosition};
@@ -97,6 +97,15 @@ fn cursor_of(k: CursorKind) -> Option<Cursor> {
         K::NeResize | K::SwResize | K::NeswResize => Cursor::ResizeNESW,
         K::NwResize | K::SeResize | K::NwseResize => Cursor::ResizeNWSE,
     })
+}
+
+/// Donde queda un elemento al llevarlo a la vista (`scrollIntoView`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Align {
+    Nearest,
+    Start,
+    Center,
+    End,
 }
 
 impl Doc {
@@ -186,7 +195,7 @@ impl Doc {
     }
 
     /// Desplaza lo necesario para que un rectangulo del viewport quede a la vista.
-    pub(crate) fn reveal(&mut self, n: NodeId, center: bool) {
+    pub(crate) fn reveal(&mut self, n: NodeId, block: Align) {
         self.flush();
         let doc = self.dom.doc();
         let Some(root) = doc.document_element() else { return };
@@ -194,20 +203,33 @@ impl Doc {
         for a in chain.into_iter().chain([root]) {
             let Some(port) = self.scroll_box(a) else { continue };
             let client = self.view.layout.client_rect(a);
-            let port = Rect::new(port.x, port.y, client.w, client.h);
-            let Some(r) = self.view.layout.bounding_client_rect(n) else { return };
-            let axis = |lo: f32, len: f32, p0: f32, plen: f32| {
-                if lo >= p0 && lo + len <= p0 + plen {
-                    0.0
-                } else if center {
-                    lo + len / 2.0 - (p0 + plen / 2.0)
-                } else if lo < p0 || len > plen {
-                    lo - p0
-                } else {
-                    lo + len - (p0 + plen)
-                }
+            let mut port = Rect::new(port.x, port.y, client.w, client.h);
+            let Some(mut r) = self.view.layout.bounding_client_rect(n) else { return };
+            // `scroll-padding` encoge la zona util y `scroll-margin` agranda el destino.
+            if let Some(st) = self.view.styles.style(a) {
+                let m = &st.misc;
+                let side = |v: &AutoLength, base: f32| match v {
+                    AutoLength::Length(l) => l.resolve(base).max(0.0),
+                    AutoLength::Auto => 0.0,
+                };
+                let (t, b) = (side(&m.scroll_padding_top, port.h), side(&m.scroll_padding_bottom, port.h));
+                let (l, q) = (side(&m.scroll_padding_left, port.w), side(&m.scroll_padding_right, port.w));
+                port = Rect::new(port.x + l, port.y + t, (port.w - l - q).max(0.0), (port.h - t - b).max(0.0));
+            }
+            if let Some(st) = self.view.styles.style(n) {
+                let m = &st.misc;
+                let (t, b, l, q) = (m.scroll_margin_top.0, m.scroll_margin_bottom.0, m.scroll_margin_left.0, m.scroll_margin_right.0);
+                r = Rect::new(r.x - l, r.y - t, (r.w + l + q).max(0.0), (r.h + t + b).max(0.0));
+            }
+            let axis = |lo: f32, len: f32, p0: f32, plen: f32, to: Align| match to {
+                Align::Start => lo - p0,
+                Align::End => lo + len - (p0 + plen),
+                Align::Center => lo + len / 2.0 - (p0 + plen / 2.0),
+                Align::Nearest if lo >= p0 && lo + len <= p0 + plen => 0.0,
+                Align::Nearest if lo < p0 || len > plen => lo - p0,
+                Align::Nearest => lo + len - (p0 + plen),
             };
-            let (dx, dy) = (axis(r.x, r.w, port.x, port.w), axis(r.y, r.h, port.y, port.h));
+            let (dx, dy) = (axis(r.x, r.w, port.x, port.w, Align::Nearest), axis(r.y, r.h, port.y, port.h, block));
             if dx != 0.0 || dy != 0.0 {
                 let m = self.view.layout.scroll_metrics(a);
                 self.view.scroll_to(doc, a, m.left + dx, m.top + dy);
@@ -789,13 +811,8 @@ impl Doc {
         self.view.set_target(doc, target);
         match target {
             Some(t) => {
-                self.flush();
-                let doc = self.dom.doc();
-                if let Some(r) = self.view.layout.bounding_client_rect(t) {
-                    let m = self.view.layout.scroll_metrics(root);
-                    self.view.stop_glide(root);
-                    self.view.scroll_to(doc, root, m.left, m.top + r.y);
-                }
+                self.view.stop_glide(root);
+                self.reveal(t, Align::Start);
             }
             None if raw.is_empty() || raw.eq_ignore_ascii_case("top") => {
                 self.view.stop_glide(root);
@@ -818,7 +835,7 @@ impl Doc {
                     }
                 }
                 self.focus(Some(n), true);
-                self.reveal(n, false);
+                self.reveal(n, Align::Nearest);
                 self.view.bubble = Some((n, why));
                 self.view.canvas.stale = true;
                 return;
@@ -1177,7 +1194,7 @@ impl Doc {
             c.edit.select_all();
         }
         self.view.selection = None;
-        self.reveal(n, false);
+        self.reveal(n, Align::Nearest);
     }
 
     // --- Edicion ---
@@ -1379,7 +1396,7 @@ impl Doc {
             let shown = self.view.layout.caret_rect(TextPosition { node, offset });
             let (_, vh) = self.view.env.css_size();
             if shown.is_none_or(|r| r.y < 0.0 || r.bottom() > vh) {
-                self.reveal(parent, false);
+                self.reveal(parent, Align::Nearest);
             }
         }
         let doc = self.dom.doc();

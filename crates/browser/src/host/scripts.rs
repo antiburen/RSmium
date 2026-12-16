@@ -32,7 +32,8 @@ pub struct ScriptPolicy {
     /// Excepciones por servidor: `true` permite, `false` bloquea.
     pub sites: HashMap<String, bool>,
     pub languages: Vec<String>,
-    reduced_motion: bool,
+    /// Preferencia del sistema; las paginas la ven y el desplazamiento la respeta.
+    pub reduced_motion: bool,
     time_zone: Vec<(i64, i32)>,
     visited: HashMap<(String, String), VecDeque<String>>,
 }
@@ -121,7 +122,7 @@ impl ScriptPolicy {
 
     /// Es una preferencia de JavaScript: sobrevive a "restablecer permisos".
     pub fn is_preference(key: &str) -> bool {
-        key.starts_with(PREFIX)
+        key.starts_with(PREFIX) || key == WEBM_KEY
     }
 
     /// Si los documentos de `url` pueden ejecutar scripts.
@@ -189,6 +190,21 @@ impl ScriptPolicy {
             visited = list.iter().cloned().collect();
         }
         ToRenderer::ScriptContext { page, doc, enabled, cookies_allowed: enabled && !opaque, cookies, local, visited, referrer, history_length: history_length.max(1), time_origin_ms: unix_ms() }
+    }
+}
+
+/// Clave, entre los permisos del perfil, del ajuste que permite el video WebM con un
+/// aislamiento menor. Solo cuenta si esta y vale 1.
+pub const WEBM_KEY: &str = "medios:webm";
+
+pub fn webm_allowed(permissions: &[(String, u32)]) -> bool {
+    permissions.iter().any(|(k, v)| k == WEBM_KEY && *v == 1)
+}
+
+pub fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: bool) {
+    permissions.retain(|(k, _)| k != WEBM_KEY);
+    if on {
+        permissions.push((WEBM_KEY.into(), 1));
     }
 }
 

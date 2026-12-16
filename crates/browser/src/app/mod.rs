@@ -210,7 +210,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let cfg = HostConfig {
         log_console: opts.log_console,
         // En modo de prueba nunca suena nada: el audio va a un sumidero que solo lo mide.
-        media: crate::host::media::MediaConfig { null_audio: opts.test_script.is_some(), launch_args: None },
+        media: crate::host::media::MediaConfig { null_audio: opts.test_script.is_some(), launch_args: None, extensions: crate::host::scripts::webm_allowed(&profile.settings.permissions) },
         ..HostConfig::default()
     };
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
@@ -1751,6 +1751,10 @@ impl App {
             SettingChange::Startup(v) => st.startup = v,
             SettingChange::AskDownload(v) => st.ask_download_location = v,
             SettingChange::Javascript(v) => self.s.procs.scripts.set_enabled(&mut st.permissions, v),
+            SettingChange::Webm(v) => {
+                crate::host::scripts::set_webm_allowed(&mut st.permissions, v);
+                self.s.procs.media.set_extensions(v);
+            }
         }
         self.s.profile.dirty_settings = true;
         if theme {

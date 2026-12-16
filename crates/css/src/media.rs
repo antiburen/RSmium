@@ -236,7 +236,7 @@ impl MediaFeature {
         if self.tests.is_empty() {
             return Some(match actual {
                 FeatureValue::Number(n) => n != 0.0,
-                // Sin valor, `no-preference` es falso igual que `none`.
+                // Sin valor, la pregunta es si hay algo: ninguna preferencia es que no.
                 FeatureValue::Ident(i) => !matches!(&*i, "none" | "no-preference"),
             });
         }

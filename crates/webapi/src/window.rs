@@ -258,6 +258,8 @@ impl Window {
         page.scripts.policies = o.csp.iter().map(|h| crate::csp::Policy::parse(h)).collect();
         let mut rt = Runtime::new(o.limits);
         rt.set_time_budget(Some(o.task_time_limit));
+        // El mismo idioma que anuncia `navigator.language`, no el del sistema.
+        rt.set_default_locale(o.languages.first().map_or("en-US", |s| s.as_str()));
         let cx = Rc::new(Cx::new(doc, host, page));
         *cx.me.borrow_mut() = Rc::downgrade(&cx);
         let err = |e: rsm_js::JsError| e.to_string();
@@ -363,6 +365,7 @@ impl Window {
         rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det])?;
         // Constructores con nombre propio.
         crate::forms::install_named_constructors(cx, rt)?;
+        crate::matrix::install(cx, rt)?;
         Ok(())
     }
 
@@ -532,8 +535,12 @@ impl Window {
     pub fn dom_content_loaded(&self) -> bool {
         self.cx.page.borrow().scripts.dcl_fired
     }
-    /// Todos los recursos cargaron: `readyState` `complete`, `load` y `pageshow`.
+    /// Todos los recursos cargaron: `readyState` `complete`, `load` y `pageshow`. Solo la
+    /// primera vez: lo que un script cargue despues no repite los avisos.
     pub fn fire_load(&mut self) {
+        if self.cx.page.borrow().ready_state == "complete" {
+            return;
+        }
         self.set_ready_state("complete");
         self.run(|cx, rt| {
             let g = rt.global_object();
@@ -737,26 +744,17 @@ impl Window {
     /// dispara `load` o `error` y resuelve `img.decode()`.
     pub fn element_loaded(&mut self, node: NodeId, ok: bool) {
         self.run(move |cx, rt| {
-            if ok {
-                cx.page.borrow_mut().ev.loaded_images.insert(node);
-            }
-            let waiters: Vec<rsm_js::Rooted> = {
-                let mut p = cx.page.borrow_mut();
-                let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut p.ev.decode_waiters).into_iter().partition(|w| w.0 == node);
-                p.ev.decode_waiters = rest;
-                mine.into_iter().map(|w| w.1).collect()
-            };
-            for w in waiters {
-                let p = w.get(rt);
-                if ok {
-                    let _ = rt.fulfill_promise(p, Value::UNDEFINED);
-                } else {
-                    let e = crate::exc::dom_err(cx, rt, "EncodingError", "The source image cannot be decoded.");
-                    let _ = rt.reject_promise_with(p, e);
-                }
-            }
+            crate::eventloop::settle_decodes(cx, rt, node, ok);
             let _ = crate::events::fire(cx, rt, crate::events::Tgt::Node(node), if ok { "load" } else { "error" }, false, false, true);
+            // Un oyente pudo poner otra imagen, que aun esta en camino.
+            if cx.with_host(|h, d| h.image_state(d, node)).complete {
+                cx.page.borrow_mut().ev.held_images.remove(&node);
+            }
         });
+    }
+    /// Un `<img>` no tiene nada que cargar por ahora: ya no hace falta mantenerlo vivo.
+    pub fn image_idle(&mut self, node: NodeId) {
+        self.cx.page.borrow_mut().ev.held_images.remove(&node);
     }
 
     /// Evento o resultado de `play()` de un elemento multimedia: se encola como tarea.
@@ -829,6 +827,10 @@ impl Window {
     }
     // ---- memoria ----
 
+    /// Recolecciones del heap JS hechas hasta ahora.
+    pub fn gc_count(&self) -> u64 {
+        self.rt.gc_count()
+    }
     /// Recoleccion completa del heap JS y liberacion de los nodos que ya no
     /// alcanza nadie.
     pub fn collect_garbage(&mut self) {

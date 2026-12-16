@@ -102,7 +102,7 @@ fn number_to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 fn number_to_locale_string(rt: &mut Runtime, a: Args) -> Res<Value> {
     let x = this_number(rt, a.this)?;
-    Ok(rt.num_to_str(x))
+    crate::intl::number::to_locale_string(rt, Value::number(x), rt.arg(&a, 0), rt.arg(&a, 1))
 }
 fn number_value_of(rt: &mut Runtime, a: Args) -> Res<Value> {
     Ok(Value::number(this_number(rt, a.this)?))
@@ -196,7 +196,11 @@ fn bigint_as_n(rt: &mut Runtime, a: Args) -> Res<Value> {
 fn bigint_to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
     let b = this_bigint(rt, a.this)?;
     let (which, _) = rt.fn_data(&a);
-    let r = if which == 1 { 10 } else { radix_arg(rt, rt.arg(&a, 0))? };
+    if which == 1 {
+        let v = rt.new_big(b)?;
+        return crate::intl::number::to_locale_string(rt, v, rt.arg(&a, 0), rt.arg(&a, 1));
+    }
+    let r = radix_arg(rt, rt.arg(&a, 0))?;
     rt.work(b.mag.len() * b.mag.len())?;
     Ok(rt.str(&b.to_string_radix(r)))
 }

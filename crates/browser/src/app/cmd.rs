@@ -15,6 +15,8 @@ pub enum SettingChange {
     Startup(u8),
     AskDownload(bool),
     Javascript(bool),
+    /// Permite el video WebM/VP9, que se decodifica con un aislamiento menor.
+    Webm(bool),
 }
 
 /// Accion de un elemento de una pagina interna o de error.

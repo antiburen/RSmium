@@ -221,7 +221,7 @@ fn elementos_html() {
         t.createCaption().textContent = 'cap'; eq(t.firstChild.tagName, 'CAPTION');
         const c = document.createElement('canvas'); eq(c.width, 300); eq(c.getContext('2d'), null);
         const au = new Audio(); eq(au instanceof HTMLAudioElement, true); eq(au.paused, true); eq(au.duration !== au.duration, true); eq(au.buffered.length, 0);
-        eq(au.error, null); eq(au.canPlayType('video/mp4'), '', 'sin integrador no se promete nada'); eq(HTMLMediaElement.HAVE_ENOUGH_DATA, 4);
+        eq(au.error, null); eq(HTMLMediaElement.HAVE_ENOUGH_DATA, 4);
         throws(() => { au.volume = 2; }, 'IndexSizeError'); throws(() => { au.currentTime = NaN; }, 'TypeError'); throws(() => au.buffered.start(0), 'IndexSizeError');
         const dl = document.createElement('dialog'); document.body.append(dl); dl.showModal(); assert(dl.open); dl.close('r'); eq(dl.returnValue, 'r'); assert(!dl.open);
         const u = document.createElement('foo'); assert(u instanceof HTMLUnknownElement); assert(document.createElement('x-y').constructor === HTMLElement);

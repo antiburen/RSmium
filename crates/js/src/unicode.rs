@@ -51,6 +51,10 @@ fn lookup(t: &[u32], shift: u32, c: u32) -> u32 {
 fn category(c: u32) -> u32 {
     lookup(CATEGORIES, 5, c)
 }
+/// Letra (categoria L*).
+pub(crate) fn is_letter(c: u32) -> bool {
+    matches!(category(c), 0..=4)
+}
 /// L* y Nl, mas Other_ID_Start.
 pub(crate) fn is_id_start(c: u32) -> bool {
     matches!(category(c), 0..=4 | 9) && c != 0x2E2F || matches!(c, 0x2118 | 0x212E | 0x309B | 0x309C | 0x1885 | 0x1886)

@@ -337,28 +337,15 @@ impl Runtime {
             return err;
         }
         self.keep(e);
-        // Solo se leen propiedades de datos: aqui no debe ejecutarse codigo del script.
-        let read = |rt: &mut Runtime, key: PropKey| -> Option<String> {
-            let mut cur = e.as_obj()?;
-            for _ in 0..32 {
-                if matches!(rt.heap.obj(cur).kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_)) {
-                    return None;
-                }
-                match rt.own(cur, key) {
-                    Own::Data(v, _) => {
-                        let s = v.as_str()?;
-                        return Some(rt.s(s).to_string());
-                    }
-                    Own::Acc(..) => return None,
-                    Own::None => cur = rt.heap.obj(cur).proto.as_obj()?,
-                }
-            }
-            None
-        };
-        if e.is_object() {
-            err.name = read(self, atom::NAME).unwrap_or_default();
-            err.message = read(self, atom::MESSAGE).unwrap_or_default();
-            err.stack = read(self, atom::STACK).unwrap_or_default();
+        if let Some(o) = e.as_obj() {
+            err.name = self.data_string(o, atom::NAME).unwrap_or_default();
+            err.message = self.data_string(o, atom::MESSAGE).unwrap_or_default();
+            let stack = self.data_string(o, atom::STACK).unwrap_or_default();
+            // Sin la cabecera `Nombre: mensaje`, que puede ocupar varias lineas.
+            err.stack = match stack.find("    at ") {
+                Some(i) => stack[i..].to_string(),
+                None => String::new(),
+            };
             if err.name.is_empty() && err.message.is_empty() {
                 err.message = self.show(e);
             }
@@ -955,6 +942,12 @@ impl Runtime {
         let mut t: Vec<(i64, i32)> = changes.iter().take(4096).map(|c| (c.0, c.1.clamp(-24 * 60, 24 * 60))).collect();
         t.sort_by_key(|c| c.0);
         self.tz_table = t;
+    }
+    /// Fija el idioma por defecto de `Intl` y de los metodos `toLocale*` (una etiqueta BCP 47,
+    /// la que el anfitrion anuncie a las paginas). Si no es valida o no hay datos para ella rige
+    /// el idioma incluido mas cercano y, en ultimo termino, `en-US`.
+    pub fn set_default_locale(&mut self, tag: &str) {
+        self.default_locale = tag.chars().take(64).collect();
     }
     /// Manejador para interrumpir la ejecucion desde otro hilo.
     pub fn interrupt_handle(&self) -> InterruptHandle {

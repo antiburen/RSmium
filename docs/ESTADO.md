@@ -12,7 +12,7 @@
 | text | Fuentes OpenType (TrueType, CFF, variables, color, WOFF/WOFF2), base de fuentes, shaping, bidi, saltos de línea y rasterizado de glifos |
 | gfx | Display list con formato binario validado y rasterizador por software en paralelo, por tiles y por zonas dañadas |
 | css | Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA |
-| js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
+| js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
 | media | Estado de `<audio>` y `<video>`, detección de formatos, conversión de color y memoria compartida de los reproductores |
@@ -62,7 +62,7 @@ medios consigue crear de verdad al arrancar. En un Windows 11 con las extensione
 | | Se reproduce |
 |---|---|
 | MP4 | H.264, AAC, MP3 |
-| WebM | VP8, VP9, Opus (en el perfil de extensiones) |
+| WebM | VP8, VP9, Opus: solo si el usuario activa «Permitir vídeo WebM/VP9 con un aislamiento menor» (apagado por defecto) |
 | Sueltos | MP3, AAC (ADTS), WAV, FLAC |
 | No | HEVC, AV1, Vorbis, Ogg, HLS, DASH |
 
@@ -71,7 +71,10 @@ leer ni listar archivos del usuario, sin crear procesos, sin win32k, sin código
 Relajaciones respecto al renderer, todas en `sandbox::media_config`:
 - Ambos perfiles: capacidad `registryRead` (lectura del registro de la máquina). Sin ella `MFStartup` devuelve `E_NOTIMPL`.
 - Solo el de extensiones (WebM): AppContainer sin privilegios reducidos y token sin listas restrictivas. **Ese proceso puede
-  leer el registro del usuario**, aunque no tiene por dónde sacarlo salvo el canal con el navegador.
+  leer el registro del usuario**, aunque no tiene por dónde sacarlo salvo el canal con el navegador. Por eso está apagado
+  por defecto, tras un ajuste de Configuración > Privacidad y seguridad. Apagado, `canPlayType` responde vacío para WebM, los
+  elementos reciben «fuente no admitida» y el navegador se niega a lanzar ese perfil lo pida quien lo pida (hay una prueba);
+  al apagarlo, los procesos que hubiera mueren en el acto.
 
 Cifras en release, vídeo H.264 de 1080p a 30 fps y 8 Mb/s en bucle y en silencio, en % de un núcleo: 65-84 % en total
 (decodificación 26-41 %, renderer 30-32 %, navegador 9-11 %) y 220-225 MB de memoria privada. Chrome sin ventana, con el mismo
@@ -79,7 +82,8 @@ vídeo: 20 % y 392 MB con aceleración; 41 % y 231 MB con todo por software. Sin
 que la comparación le favorece algo.
 
 Pruebas con archivos truncados y mutados con semilla fija, y matando el decodificador a mitad: el elemento recibe `error` y la
-pestaña sigue. Un vídeo VP9 de Wikimedia Commons y el MP4 de la portada de Apple se reproducen y admiten saltos.
+pestaña sigue. El vídeo de la portada de www.apple.com/es/ se reproduce en la propia página, y un vídeo VP9 de Wikimedia
+Commons se reproduce y admite saltos con el ajuste de WebM activado.
 
 No soportado o pendiente:
 - Media Source Extensions: sin ellas no funcionan YouTube ni los reproductores HLS/DASH en JavaScript. Haría falta
@@ -92,10 +96,9 @@ No soportado o pendiente:
 - Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
 - `playbackRate` cambia también el tono (`preservesPitch` no existe). Los giros de vídeo (`rotate` del MP4) se ignoran.
 - `buffered` es proporcional a los bytes, no al índice del archivo. La CSP `media-src` no se aplica.
-- Un vídeo avanza al ritmo del hilo de la página: un script que lo ocupe congela la imagen, no el sonido.
+- Un vídeo sigue avanzando mientras el compositor desplaza la página, pero cada fotograma lo convierte y lo graba el hilo de
+  la página: un script que lo ocupe congela la imagen, no el sonido. Llevarlo al hilo del compositor está pendiente.
 - Hasta que termina la comprobación de formatos (unas décimas al arrancar), `canPlayType` supone H.264, AAC, MP3 y WAV.
-- La portada de www.apple.com/es/ no llega a pedir su vídeo: asigna `src`, pero su biblioteca de animación por desplazamiento
-  no dispara la carga. Por resolver.
 - La latencia de salida (unos 120 ms en cola) no se descuenta más allá de lo que informa WASAPI, y la sincronía no se ha medido
   con un dispositivo real: las pruebas usan un sumidero nulo.
 
@@ -139,7 +142,8 @@ No soportado o pendiente:
 - Hinting (el texto se dibuja en escala de grises sin hinting) y texto vertical.
 - Emoji en formatos `sbix`, `CBDT` y `SVG`; variaciones de COLRv1; `MVAR` y `avar` v2.
 - Colecciones dentro de WOFF2. La reconstrucción de `glyf` en WOFF2 y CFF2 con `blend` no están probados con archivos reales.
-- Las fuentes se cargan enteras en memoria, dentro de un presupuesto.
+- Las fuentes del sistema se usan mapeadas desde su archivo (solo ocupa memoria lo que se consulta y lo comparten
+  todos los procesos); las fuentes web siguen enteras en memoria, dentro de un presupuesto.
 
 ## gfx
 
@@ -157,7 +161,7 @@ Cifras con 50 000 elementos y 5 000 reglas: primer cálculo 400 ms, cambio de cl
 
 No soportado o pendiente:
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
-- `mask-*`, propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
+- `mask-mode` (las máscaras solo usan el canal alfa), propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
 - Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
 - Estilos encapsulados: hojas por árbol de sombra (`<style>` y `adoptedStyleSheets`), `:host`, `:host()`,
   `:host-context()`, `::slotted()`, `::part()` y orden de los contextos de encapsulado; la herencia sigue el árbol
@@ -175,12 +179,29 @@ incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior 
 Contando como fallo las 8 698 omitidas por características no soportadas, 82,03 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
 
+`Intl` (ECMA-402): 1 007 de 1 075 pruebas aplicables de `intl402` (93,67 %); contando como fallo las 2 346 omitidas (casi
+todas de `Temporal`), 29,44 %. Contrastado además con Chrome 159 en 1 539 expresiones propias: 1 520 coinciden y las
+otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Collator`, `NumberFormat`, `DateTimeFormat`,
+`PluralRules`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Segmenter` y los métodos `toLocale*` y `localeCompare`.
+- Idiomas: es (es-419, es-MX), en (en-GB), fr, de, it, pt (pt-PT), ca, gl y eu. Una variante regional sin datos usa la más
+  cercana; un idioma sin datos, el del navegador o `en-US`, y `supportedLocalesOf` no lo anuncia. Gallego y euskera no
+  están contrastados: Chrome no trae sus datos.
+- Datos: CLDR 48.1 y Unicode 17 en 535 832 bytes dentro del ejecutable, generados por `crates/js/tools/gen_intl.py`. Se
+  leen sin copiarlos y solo si la página los usa. Los objetos de `Intl` añaden 19 KiB de heap y unos 0,05 ms a cada runtime
+  (de 312 a 331 KiB y de 0,54 a 0,60 ms).
+- Privacidad: el idioma es el de `navigator.language` y el nombre de la zona se deduce de la tabla de `Date`: se anuncia la
+  primera de las que comparten reglas (`Europe/Madrid` para toda Europa central), o `Etc/Unknown` si no encaja ninguna.
+
 No soportado o pendiente:
 - Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.
-- `Intl`, `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y varios realms por runtime.
+- `Intl`: `DurationFormat`, `getWeekInfo` y similares de `Locale`, calendarios distintos del gregoriano, dígitos no latinos
+  y variantes de colación; fuera de latín, griego y cirílico se ordena por punto de código. `Segmenter` no usa diccionarios
+  (chino, japonés, tailandés). Zonas: la local, UTC, desplazamientos fijos y unas sesenta zonas IANA cuya regla actual se
+  aplica a cualquier fecha; las demás dan RangeError. Sin las mayúsculas propias del turco, azerí y lituano.
+- `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y varios realms por runtime.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
 - RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
-- `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo. No conoce nombres de zona.
+- `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo.
 - El límite de memoria es una estimación del motor, no contrastada con la RAM real del proceso.
 
 ## rsmium
@@ -214,12 +235,12 @@ No soportado o pendiente:
 
 ## layout
 
-Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 292 de 302 casos (97 %).
+Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 308 de 315 casos (98 %).
 En casos aleatorios: 99,5 % en los pequeños, 97,3 % en los medianos y 92 % en los muy grandes.
 
 No soportado o pendiente:
 - Modos de escritura verticales, `::first-line`, `::first-letter` y guionado automático.
-- `subgrid` (se aproxima con pistas iguales), `column-span` y partir flex, grid o tablas entre columnas.
+- `column-span` y partir flex, grid o tablas entre columnas.
 - Anotaciones `ruby`, `text-wrap: balance/pretty`, perspectiva y 3D (se aplanan a 2D).
 - Al partir una palabra no se vuelve a dar forma a sus letras (se nota en árabe).
 - Más allá de 150 niveles de cajas, el contenido se aplana como hermanos.
@@ -279,8 +300,8 @@ Con scripts (clásicos y módulos, en el orden del estándar: bloqueantes, `defe
 diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 0,8 s, porque antes
 compila 68 módulos; The Guardian, 2,5 s), `load` entre 175 ms y 1,1 s (The Guardian, 4,3 s), 18 a 126 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
 con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. The Guardian monta ya sus
-componentes con módulos. GitHub, MDN y docs.rs ejecutan los suyos hasta que piden custom elements, y conservan su
-contenido estático. DuckDuckGo queda en blanco porque su versión con módulos exige `Intl`; antes servía la de HTML.
+componentes con módulos. GitHub muestra la lista de archivos y el README, y DuckDuckGo sus resultados (los dos exigen
+`Intl`). Stack Overflow no pasa de la verificación de Cloudflare, que necesita iframes.
 
 El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su
 código, y las consultas de geometría y estilo que hace un script ven sus propios cambios.
@@ -295,7 +316,17 @@ No soportado o pendiente:
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
 - iframes, `<object>`, `<embed>`, `<meta name=viewport>` y hojas alternativas.
-- `backdrop-filter`, filtros SVG, `border-image`, `background-blend-mode`; máscaras solo como icono de un color.
+- Desplazamiento: lo anima y lo pinta un hilo compositor del renderer con una lista grabada de varias pantallas (con
+  presupuesto en bytes), al ritmo del refresco del monitor y sin esperar a scripts ni a layout. Solo el del documento:
+  las cajas con barra propia y las páginas con fondos fijos o `sticky` dentro de transformaciones los mueve la página.
+  Medido en es.wikipedia.org/wiki/España a 1400×900: 1,2-1,5 ms de mediana por fotograma y 16,7 ms entre fotogramas
+  (máximo 17-33 ms); 103 MB de memoria privada del renderer al cargar y 125 MB tras recorrerla. De esa memoria, el heap
+  de JavaScript es lo mayor (unos 36 MB; en elpais.com, 65 de 92 MB): pendiente de reducir en `rsm-js`.
+- Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
+  basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
+- Filtros SVG, `border-image`, `background-blend-mode`; máscaras por luminancia. `backdrop-filter` no se aplica
+  dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
+- `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento y en `scrollIntoView()`; `scroll-snap-*` no.
 - SVG: filtros, máscaras, patrones, marcadores, `<image>`, `foreignObject`, `textPath` y animaciones.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
 - Arrastrar y soltar, `contenteditable`, `accesskey` y desplazamiento automático al seleccionar.

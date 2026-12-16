@@ -106,6 +106,8 @@ pub(crate) struct Mark {
     pub items: (u32, u32),
     /// Indice en los espacios de la lista.
     pub space: u16,
+    /// Filtra lo que tiene debajo.
+    pub backdrop: bool,
 }
 
 struct Clip {
@@ -244,7 +246,7 @@ impl Recorder {
         let limit = self.clips.last().map_or(self.view, |c| c.bounds);
         let d = d.intersect(&if o > 0.0 { limit.inflate(o, o) } else { limit }).intersect(&self.view);
         let item = self.b.len() as u32;
-        self.marks.push(Mark { hash: h.0, at, bounds: d.round_out().inflate(1), size: None, items: (item, item + 1), space: self.space });
+        self.marks.push(Mark { hash: h.0, at, bounds: d.round_out().inflate(1), size: None, items: (item, item + 1), space: self.space, backdrop: false });
         true
     }
 
@@ -293,6 +295,33 @@ impl Recorder {
         let area = if inset { r } else { r.union(&r.translate(offset.x, offset.y)).inflate(e, e) };
         if self.mark(h, &area) {
             self.b.box_shadow(r, radii, offset, blur, spread, color, inset);
+        }
+    }
+
+    /// `backdrop-filter` sobre `r`. Depende de lo que tenga debajo: quien compara las marcas
+    /// debe repintarlo cuando eso cambie.
+    pub fn backdrop(&mut self, r: Rect, radii: Radii, filters: Vec<Filter>) {
+        let mut h = Hash::new(12);
+        h.size(&r).radii(&radii);
+        for f in &filters {
+            match *f {
+                Filter::Blur(v) => h.u(1).k(v),
+                Filter::Brightness(v) => h.u(3).k(v),
+                Filter::Contrast(v) => h.u(4).k(v),
+                Filter::Grayscale(v) => h.u(5).k(v),
+                Filter::HueRotate(v) => h.u(6).k(v),
+                Filter::Invert(v) => h.u(7).k(v),
+                Filter::Opacity(v) => h.u(8).k(v),
+                Filter::Saturate(v) => h.u(9).k(v),
+                Filter::Sepia(v) => h.u(10).k(v),
+                Filter::DropShadow { .. } => h.u(2),
+            };
+        }
+        if self.mark(h, &r) {
+            if let Some(m) = self.marks.last_mut() {
+                m.backdrop = true;
+            }
+            self.b.push(Item::Backdrop { rect: r, radii, filters });
         }
     }
 

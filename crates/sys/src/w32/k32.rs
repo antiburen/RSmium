@@ -42,6 +42,7 @@ pub const DUPLICATE_CLOSE_SOURCE: u32 = 1;
 pub const DUPLICATE_SAME_ACCESS: u32 = 2;
 pub const HANDLE_FLAG_INHERIT: u32 = 1;
 
+pub const PAGE_READONLY: u32 = 0x02;
 pub const PAGE_READWRITE: u32 = 0x04;
 pub const SEC_COMMIT: u32 = 0x0800_0000;
 pub const FILE_MAP_WRITE: u32 = 0x0002;

@@ -332,15 +332,23 @@ impl Doc {
             self.show_caret();
         }
         // Recursos de los elementos nuevos o cambiados.
+        for (n, forced) in q.images {
+            // Varios cambios seguidos del mismo elemento son una sola carga.
+            let dirty = self.view.shared.dirty_images.borrow().contains(&n);
+            if self.dom.doc().get(n).is_some() && (dirty || !forced) {
+                self.picture(host, n, forced);
+            }
+        }
         self.resources(host, &q.resources);
         self.texts(host, &q.texts);
         if q.removed {
+            self.sweep_pictures(self.now(), true);
             self.prune_sheets();
         }
-        for (n, center) in q.reveal {
+        for (n, to) in q.reveal {
             if self.dom.doc().is_connected(n) {
                 self.flush();
-                self.reveal(n, center);
+                self.reveal(n, to);
             }
         }
         // Red.
@@ -503,6 +511,7 @@ impl Queue {
             && self.title.is_none()
             && !self.frame
             && self.resources.is_empty()
+            && self.images.is_empty()
             && !self.removed
             && self.texts.is_empty()
             && self.focus.is_none()

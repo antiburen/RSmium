@@ -114,6 +114,30 @@ pub(crate) struct TableRec {
     len: u32,
 }
 
+/// Bytes de un archivo de fuente, compartidos entre sus caras. Pueden ser memoria propia o una
+/// vista del archivo mapeada por quien sirve las fuentes.
+#[derive(Clone)]
+pub struct FontBytes(Arc<dyn AsRef<[u8]> + Send + Sync>);
+
+impl FontBytes {
+    pub fn new(bytes: impl AsRef<[u8]> + Send + Sync + 'static) -> FontBytes {
+        FontBytes(Arc::new(bytes))
+    }
+}
+
+impl std::ops::Deref for FontBytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        (*self.0).as_ref()
+    }
+}
+
+impl From<Vec<u8>> for FontBytes {
+    fn from(v: Vec<u8>) -> FontBytes {
+        FontBytes::new(v.into_boxed_slice())
+    }
+}
+
 /// Metricas generales en unidades de fuente.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FontMetrics {
@@ -163,7 +187,7 @@ pub fn fresh_key() -> u64 {
 /// Es barata de clonar: comparte los bytes.
 #[derive(Clone)]
 pub struct Font {
-    data: Arc<[u8]>,
+    data: FontBytes,
     tables: Arc<[TableRec]>,
     key: u64,
     base_key: u64,
@@ -251,11 +275,11 @@ impl Font {
             Some(Tag(t)) if &t == b"wOFF" || &t == b"wOF2" => woff::decode(&bytes)?,
             _ => bytes,
         };
-        Font::from_data(Arc::from(bytes), index)
+        Font::from_data(FontBytes::from(bytes), index)
     }
 
     /// Abre la cara `index` de unos bytes compartidos (sin WOFF).
-    pub fn from_data(data: Arc<[u8]>, index: u32) -> Result<Font, FontError> {
+    pub fn from_data(data: FontBytes, index: u32) -> Result<Font, FontError> {
         let off = face_offset(&data, index)?;
         let tables: Arc<[TableRec]> = read_directory(&data, off)?.into();
         let d = &*data;
@@ -423,7 +447,7 @@ impl Font {
         self
     }
     /// Bytes de todo el archivo (compartidos).
-    pub fn data(&self) -> &Arc<[u8]> {
+    pub fn data(&self) -> &FontBytes {
         &self.data
     }
     /// Memoria propia de los datos de la fuente.

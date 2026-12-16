@@ -161,10 +161,16 @@ pub enum BlendMode {
     Color,
     Luminosity,
     PlusLighter,
+    /// Conserva del fondo lo que cubre la capa: asi se aplican las mascaras.
+    DestinationIn,
+    /// La capa donde no hay fondo, y nada mas.
+    SourceOut,
+    /// Lo que solo cubre uno de los dos.
+    Xor,
 }
 
 impl BlendMode {
-    pub const ALL: [BlendMode; 17] = [
+    pub const ALL: [BlendMode; 20] = [
         BlendMode::Normal,
         BlendMode::Multiply,
         BlendMode::Screen,
@@ -182,6 +188,9 @@ impl BlendMode {
         BlendMode::Color,
         BlendMode::Luminosity,
         BlendMode::PlusLighter,
+        BlendMode::DestinationIn,
+        BlendMode::SourceOut,
+        BlendMode::Xor,
     ];
 }
 
@@ -233,6 +242,8 @@ pub enum Item {
     PopTransform,
     PushLayer { opacity: f32, blend: BlendMode, filters: Vec<Filter> },
     PopLayer,
+    /// `backdrop-filter`: lo ya pintado bajo esa zona se sustituye por su version filtrada.
+    Backdrop { rect: Rect, radii: Radii, filters: Vec<Filter> },
 }
 
 impl Item {
@@ -246,6 +257,7 @@ impl Item {
                 path.bounds().inflate(e, e)
             }
             Item::Image { dest, .. } => *dest,
+            Item::Backdrop { rect, .. } => *rect,
             Item::Glyphs { size, glyphs, .. } => {
                 let of = |g: &GlyphInstance| Rect::new(g.x, g.y, 0.0, 0.0).inflate(*size * 2.0, *size * 2.0);
                 let first = of(glyphs.first()?);

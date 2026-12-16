@@ -5,7 +5,7 @@
 //! (el renderer no tiene disco). [`DirSource`] lee de un directorio local.
 
 use crate::font::reader::*;
-use crate::font::{self, Font, Tag, name};
+use crate::font::{FontBytes, self, Font, Tag, name};
 use crate::glyph::Synthesis;
 use crate::unicode::{self, Script};
 use std::collections::HashMap;
@@ -30,7 +30,7 @@ pub trait FontSource: Send + Sync {
     /// Lee un rango (para indexar). Puede devolver menos bytes al final del archivo.
     fn read(&self, file: u32, offset: u64, len: usize) -> Option<Vec<u8>>;
     /// Carga el archivo completo.
-    fn load(&self, file: u32) -> Option<Arc<[u8]>>;
+    fn load(&self, file: u32) -> Option<FontBytes>;
     /// Nombre descriptivo (solo diagnostico).
     fn file_name(&self, _file: u32) -> String {
         String::new()
@@ -83,12 +83,12 @@ impl FontSource for DirSource {
         f.take(len as u64).read_to_end(&mut v).ok()?;
         Some(v)
     }
-    fn load(&self, file: u32) -> Option<Arc<[u8]>> {
+    fn load(&self, file: u32) -> Option<FontBytes> {
         let p = self.files.get(file as usize)?;
         if std::fs::metadata(p).ok()?.len() > MAX_FONT_FILE {
             return None;
         }
-        std::fs::read(p).ok().map(Arc::from)
+        std::fs::read(p).ok().map(FontBytes::from)
     }
     fn file_name(&self, file: u32) -> String {
         self.files.get(file as usize).and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -316,7 +316,7 @@ pub fn index_file(src: &dyn FontSource, file: u32) -> Vec<FaceInfo> {
 }
 
 struct LoadCache {
-    data: HashMap<u32, (Arc<[u8]>, u64)>,
+    data: HashMap<u32, (FontBytes, u64)>,
     fonts: HashMap<u32, Font>,
     bytes: usize,
     clock: u64,
@@ -327,7 +327,7 @@ pub struct FontDb {
     faces: Vec<FaceInfo>,
     by_family: HashMap<String, Vec<u32>>,
     source: Arc<dyn FontSource>,
-    memory: Mutex<Vec<Arc<[u8]>>>,
+    memory: Mutex<Vec<FontBytes>>,
     cache: Mutex<LoadCache>,
     budget: usize,
     fallback: Mutex<HashMap<(u32, u32), Option<u32>>>,
@@ -392,7 +392,7 @@ impl FontDb {
     /// Anade una fuente en memoria (p. ej. web font ya descargada). Devuelve las caras nuevas.
     /// Las familias se registran con `family` si se da (nombre de @font-face).
     pub fn add_memory_font(&mut self, bytes: Vec<u8>, family: Option<&str>) -> Vec<u32> {
-        let data: Arc<[u8]> = match Font::from_bytes(bytes, 0) {
+        let data: FontBytes = match Font::from_bytes(bytes, 0) {
             Ok(f) => f.data().clone(),
             Err(_) => return Vec::new(),
         };
@@ -457,7 +457,7 @@ impl FontDb {
         self.match_families(&[FamilyName::Serif, FamilyName::SansSerif], q).or(if self.faces.is_empty() { None } else { Some(0) })
     }
 
-    fn load_data(&self, file: u32) -> Option<Arc<[u8]>> {
+    fn load_data(&self, file: u32) -> Option<FontBytes> {
         if file >= MEMORY_FILE_BASE {
             return self.memory.lock().ok()?.get((file - MEMORY_FILE_BASE) as usize).cloned();
         }
@@ -612,7 +612,7 @@ fn face_key(face: u32) -> u64 {
     (1u64 << 63) | ((face as u64) << 16)
 }
 
-struct MemSource(Arc<[u8]>);
+struct MemSource(FontBytes);
 impl FontSource for MemSource {
     fn file_count(&self) -> u32 {
         1
@@ -622,7 +622,7 @@ impl FontSource for MemSource {
         let end = o.saturating_add(len).min(self.0.len());
         self.0.get(o..end).map(|s| s.to_vec())
     }
-    fn load(&self, _file: u32) -> Option<Arc<[u8]>> {
+    fn load(&self, _file: u32) -> Option<FontBytes> {
         Some(self.0.clone())
     }
 }

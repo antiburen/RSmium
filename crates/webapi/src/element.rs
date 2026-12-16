@@ -391,6 +391,7 @@ pub(crate) fn inner_html_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Host
     let frag = parse_fragment(cx, rt, context, &markup)?;
     let target = cx.doc().element(n).and_then(|e| e.template_contents).unwrap_or(n);
     domcore::replace_all(cx, rt, Some(frag), target)?;
+    crate::insertion::detached_images(cx, rt, target)?;
     UNDEF
 }
 fn outer_html_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {

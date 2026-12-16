@@ -48,6 +48,14 @@ shorthands! {
     PaddingInline "padding-inline" [padding_inline_start padding_inline_end];
     InsetBlock "inset-block" [inset_block_start inset_block_end];
     InsetInline "inset-inline" [inset_inline_start inset_inline_end];
+    ScrollPadding "scroll-padding"
+        [scroll_padding_top scroll_padding_right scroll_padding_bottom scroll_padding_left];
+    ScrollPaddingBlock "scroll-padding-block" [scroll_padding_block_start scroll_padding_block_end];
+    ScrollPaddingInline "scroll-padding-inline" [scroll_padding_inline_start scroll_padding_inline_end];
+    ScrollMargin "scroll-margin"
+        [scroll_margin_top scroll_margin_right scroll_margin_bottom scroll_margin_left];
+    ScrollMarginBlock "scroll-margin-block" [scroll_margin_block_start scroll_margin_block_end];
+    ScrollMarginInline "scroll-margin-inline" [scroll_margin_inline_start scroll_margin_inline_end];
     BorderWidth "border-width"
         [border_top_width border_right_width border_bottom_width border_left_width];
     BorderStyle "border-style"
@@ -99,6 +107,10 @@ shorthands! {
          background_repeat background_attachment background_origin background_clip
          background_color];
     BackgroundPosition "background-position" [background_position_x background_position_y];
+    Mask "mask"
+        [mask_image mask_position_x mask_position_y mask_size mask_repeat mask_composite
+         mask_origin mask_clip];
+    MaskPosition "mask-position" [mask_position_x mask_position_y];
     Font "font"
         [font_style font_variant_caps font_weight font_stretch font_size line_height
          font_family];
@@ -303,13 +315,17 @@ fn grid(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
     Some(out)
 }
 
-fn background(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
+/// Capas de `background` o, con `mask`, de `mask`: la misma gramatica salvo por el color, el
+/// anclaje y la forma de combinarse.
+fn layers(p: &mut Parser, cx: &Ctx, mask: bool) -> Option<Expanded> {
+    let mut composites = vec![];
     let mut color = Color::TRANSPARENT;
     let (mut images, mut xs, mut ys, mut sizes) = (vec![], vec![], vec![], vec![]);
     let (mut repeats, mut attachments, mut origins, mut clips) = (vec![], vec![], vec![], vec![]);
     loop {
         let (mut image, mut pos, mut size, mut repeat) = (None, None, None, None);
         let (mut attachment, mut origin, mut clip, mut layer_color) = (None, None, None, None);
+        let mut composite = None;
         let mut any = false;
         loop {
             if image.is_none()
@@ -327,20 +343,29 @@ fn background(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
                 && let Some(r) = p.attempt(|p| RepeatStyle::parse(p, cx))
             {
                 repeat = Some(r);
+            } else if mask
+                && composite.is_none()
+                && let Some(c) = p.attempt(|p| MaskComposite::parse(p, cx))
+            {
+                composite = Some(c);
+            } else if mask && (p.keyword("match-source") || p.keyword("alpha") || p.keyword("luminance")) {
+                // Solo se usa el canal alfa.
             } else if attachment.is_none()
+                && !mask
                 && let Some(a) = p.attempt(|p| BgAttachment::parse(p, cx))
             {
                 attachment = Some(a);
             } else if clip.is_none()
-                && let Some(b) = p.attempt(|p| BgBox::parse(p, cx).filter(|b| *b != BgBox::NoClip))
+                && let Some(b) = p.attempt(|p| BgBox::parse(p, cx).filter(|b| mask || *b != BgBox::NoClip))
             {
                 // El primero vale para ambos; un segundo solo para el recorte.
-                if origin.is_none() && b != BgBox::Text {
+                if origin.is_none() && !matches!(b, BgBox::Text | BgBox::NoClip) {
                     origin = Some(b);
                 } else {
                     clip = Some(b);
                 }
             } else if layer_color.is_none()
+                && !mask
                 && let Some(c) = p.attempt(|p| Color::parse(p, cx))
             {
                 layer_color = Some(c);
@@ -360,7 +385,8 @@ fn background(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
         sizes.push(size.unwrap_or(BgSize::AUTO));
         repeats.push(repeat.unwrap_or(RepeatStyle { x: Repeat::Repeat, y: Repeat::Repeat }));
         attachments.push(attachment.unwrap_or(BgAttachment::Scroll));
-        origins.push(origin.unwrap_or(BgBox::PaddingBox));
+        origins.push(origin.unwrap_or(if mask { BgBox::BorderBox } else { BgBox::PaddingBox }));
+        composites.push(composite.unwrap_or(MaskComposite::Add));
         clips.push(clip.or(origin).unwrap_or(BgBox::BorderBox));
         let last = !p.comma();
         if let Some(c) = layer_color {
@@ -371,6 +397,18 @@ fn background(p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
         if last {
             break;
         }
+    }
+    if mask {
+        return Some(vec![
+            (L::mask_image, V::mask_image(images.into())),
+            (L::mask_position_x, V::mask_position_x(xs.into())),
+            (L::mask_position_y, V::mask_position_y(ys.into())),
+            (L::mask_size, V::mask_size(sizes.into())),
+            (L::mask_repeat, V::mask_repeat(repeats.into())),
+            (L::mask_composite, V::mask_composite(composites.into())),
+            (L::mask_origin, V::mask_origin(origins.into())),
+            (L::mask_clip, V::mask_clip(clips.into())),
+        ]);
     }
     Some(vec![
         (L::background_image, V::background_image(images.into())),
@@ -613,6 +651,8 @@ pub(crate) fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expande
         S::All => return None,
         S::Margin
         | S::Padding
+        | S::ScrollPadding
+        | S::ScrollMargin
         | S::Inset
         | S::BorderWidth
         | S::BorderStyle
@@ -623,6 +663,10 @@ pub(crate) fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expande
         | S::PaddingInline
         | S::InsetBlock
         | S::InsetInline
+        | S::ScrollPaddingBlock
+        | S::ScrollPaddingInline
+        | S::ScrollMarginBlock
+        | S::ScrollMarginInline
         | S::BorderBlockWidth
         | S::BorderBlockStyle
         | S::BorderBlockColor
@@ -663,7 +707,13 @@ pub(crate) fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expande
             ]
         }
         S::BorderImage => border_image(p, cx)?,
-        S::Background => background(p, cx)?,
+        S::Background => layers(p, cx, false)?,
+        S::Mask => layers(p, cx, true)?,
+        S::MaskPosition => {
+            let pts = p.comma_list(|p| Point::parse(p, cx))?;
+            let (xs, ys): (Vec<_>, Vec<_>) = pts.into_iter().map(|pt| (pt.x, pt.y)).unzip();
+            vec![(ids[0], V::mask_position_x(xs.into())), (ids[1], V::mask_position_y(ys.into()))]
+        }
         S::BackgroundPosition => {
             let pts = p.comma_list(|p| Point::parse(p, cx))?;
             let (xs, ys): (Vec<_>, Vec<_>) = pts.into_iter().map(|pt| (pt.x, pt.y)).unzip();
@@ -802,7 +852,14 @@ pub(crate) fn serialize(
     };
     Some(match sh {
         S::All => return None,
-        S::Margin | S::Padding | S::Inset | S::BorderWidth | S::BorderStyle | S::BorderColor => {
+        S::Margin
+        | S::Padding
+        | S::ScrollPadding
+        | S::ScrollMargin
+        | S::Inset
+        | S::BorderWidth
+        | S::BorderStyle
+        | S::BorderColor => {
             let n = if css[3] != css[1] {
                 4
             } else if css[2] != css[0] {
@@ -820,6 +877,10 @@ pub(crate) fn serialize(
         | S::PaddingInline
         | S::InsetBlock
         | S::InsetInline
+        | S::ScrollPaddingBlock
+        | S::ScrollPaddingInline
+        | S::ScrollMarginBlock
+        | S::ScrollMarginInline
         | S::BorderBlockWidth
         | S::BorderBlockStyle
         | S::BorderBlockColor
@@ -881,18 +942,22 @@ pub(crate) fn serialize(
             }
             s
         }
-        S::BackgroundPosition => {
+        S::BackgroundPosition | S::MaskPosition => {
             let (xs, ys) = (split_list(&css[0]), split_list(&css[1]));
             (xs.len() == ys.len()).then_some(())?;
             let pts: Vec<String> = xs.iter().zip(&ys).map(|(x, y)| format!("{x} {y}")).collect();
             pts.join(", ")
         }
-        S::Background => {
+        S::Background | S::Mask => {
+            let mask = matches!(sh, S::Mask);
             let lists: Vec<Vec<&str>> = css[..8].iter().map(|s| split_list(s)).collect();
             let n = lists[0].len();
             lists.iter().all(|l| l.len() == n).then_some(())?;
-            let defaults =
-                ["none", "0%", "0%", "auto", "repeat", "scroll", "padding-box", "border-box"];
+            let defaults = if mask {
+                ["none", "0%", "0%", "auto", "repeat", "add", "border-box", "border-box"]
+            } else {
+                ["none", "0%", "0%", "auto", "repeat", "scroll", "padding-box", "border-box"]
+            };
             let mut layers = Vec::new();
             for layer in 0..n {
                 let l: Vec<&str> = lists.iter().map(|v| v[layer]).collect();
@@ -917,7 +982,7 @@ pub(crate) fn serialize(
                         format!("{} {}", l[6], l[7])
                     });
                 }
-                if layer == n - 1 && !is_initial(8) {
+                if !mask && layer == n - 1 && !is_initial(8) {
                     parts.push(css[8].clone());
                 }
                 layers.push(if parts.is_empty() { "none".into() } else { parts.join(" ") });

@@ -1,12 +1,13 @@
 //! Fuentes del sistema pedidas al navegador: el renderer no tiene disco.
 //!
 //! [`IpcFontSource::load`] envia `FontRequest` y espera la respuesta, que el hilo lector
-//! entrega con [`FontReplies::deliver`]. Los bytes llegan en una seccion compartida de solo
-//! lectura que se copia y se cierra.
+//! entrega con [`FontReplies::deliver`]. Cada archivo llega como una seccion de solo lectura
+//! respaldada por el propio archivo: se usa sin copiarla, asi que solo ocupa memoria lo que se
+//! consulta y la comparten todos los renderers.
 
 use rsm_protocol::{ToBrowser, limits};
-use rsm_sys::ipc::{Channel, SharedAccess, SharedHandle, SharedMemory};
-use rsm_text::FontSource;
+use rsm_sys::ipc::{Channel, FrozenMemory, SharedAccess, SharedHandle, SharedMemory};
+use rsm_text::{FontBytes, FontSource};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -17,7 +18,7 @@ const FONT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Respuestas pendientes de fuentes, compartidas con el hilo lector.
 #[derive(Default)]
 pub struct FontReplies {
-    slots: Mutex<HashMap<u32, Option<Arc<[u8]>>>>,
+    slots: Mutex<HashMap<u32, Option<FontBytes>>>,
     cv: Condvar,
 }
 
@@ -27,16 +28,14 @@ impl FontReplies {
         let data = shared.and_then(|(h, len)| {
             let len = usize::try_from(len).ok().filter(|&l| l as u64 <= limits::MAX_FONT_BYTES)?;
             let shm = SharedMemory::open_received(SharedHandle(h), len, SharedAccess::ReadOnly).ok()?;
-            let mut v = vec![0u8; len];
-            shm.read(0, &mut v).ok()?;
-            Some(Arc::<[u8]>::from(v))
+            Some(FontBytes::new(FrozenMemory::new(shm).ok()?))
         });
         let mut g = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         g.insert(file, data);
         self.cv.notify_all();
     }
 
-    fn wait(&self, file: u32) -> Option<Arc<[u8]>> {
+    fn wait(&self, file: u32) -> Option<FontBytes> {
         let deadline = Instant::now() + FONT_TIMEOUT;
         let mut g = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         loop {
@@ -78,7 +77,7 @@ impl FontSource for IpcFontSource {
         Some(data[start..end].to_vec())
     }
 
-    fn load(&self, file: u32) -> Option<Arc<[u8]>> {
+    fn load(&self, file: u32) -> Option<FontBytes> {
         if file >= self.count {
             return None;
         }

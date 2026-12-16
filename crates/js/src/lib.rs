@@ -100,11 +100,33 @@
 //! memoria (los accesos van por indice y estan comprobados), pero puede
 //! referirse a otro objeto.
 //!
+//! # `Intl`
+//!
+//! Los datos salen de CLDR y van en el ejecutable (`data/intl.bin`, con su licencia al lado;
+//! los genera `tools/gen_intl.py`). Se leen donde estan: no se copian ni se descodifican.
+//! El idioma por defecto es el que fije el anfitrion con [`Runtime::set_default_locale`] y la
+//! zona horaria local es la tabla de `Date`, cuyo nombre se deduce de ella.
+//!
+//! ```
+//! let mut rt = rsm_js::Runtime::new(Default::default());
+//! rt.set_default_locale("es-ES");
+//! let v = rt.eval("(12345.6).toLocaleString(undefined, { style: 'currency', currency: 'EUR' })", "n.js").unwrap();
+//! assert_eq!(rt.value_to_string(v).unwrap(), "12.345,60\u{a0}€");
+//! ```
+//!
+//! Idiomas: es (con es-419 y es-MX), en (con en-GB), fr, de, it, pt (con pt-PT), ca, gl y eu.
+//! Una variante regional sin datos usa los de la mas cercana; un idioma sin datos, los del
+//! idioma por defecto, y `supportedLocalesOf` no lo anuncia.
+//!
 //! # No soportado
 //!
-//! - `Intl` (`localeCompare` ordena por punto de codigo y los `toLocale*String`
-//!   no localizan), varios realms por runtime, `SharedArrayBuffer`, `Atomics` y
-//!   `FinalizationRegistry`.
+//! - En `Intl`: `DurationFormat`, la informacion de `Locale` (`getWeekInfo`...), otros
+//!   calendarios que el gregoriano, otros digitos que los latinos y las variantes de colacion.
+//!   La colacion cubre latin, griego y cirilico; el resto se ordena por punto de codigo.
+//!   Zonas horarias: la local, UTC, los desplazamientos fijos y unas sesenta zonas IANA de
+//!   regla conocida, que se aplica tambien a sus fechas antiguas; las demas dan RangeError.
+//!   `toLocaleUpperCase` no aplica las reglas del turco, el azeri ni el lituano.
+//! - Varios realms por runtime, `SharedArrayBuffer`, `Atomics` y `FinalizationRegistry`.
 //! - Lo posterior a ES2023, salvo `groupBy`, `Promise.withResolvers` y
 //!   `isWellFormed`: faltan el global `Iterator` y sus ayudantes, las operaciones
 //!   de conjuntos de `Set`, los ArrayBuffer redimensionables y `Temporal`.
@@ -147,6 +169,7 @@ mod compiler;
 mod eval;
 mod fast;
 mod heap;
+mod intl;
 mod interp;
 mod lexer;
 mod modules;

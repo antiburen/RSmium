@@ -22,6 +22,10 @@ pub const MAX_IMAGE_BYTES: usize = 64 << 20;
 pub const IMAGE_DATA_BUDGET: usize = 192 << 20;
 /// Bytes de pixeles decodificados de la pagina. Se descartan primero las que no se ven.
 pub const IMAGE_PIXEL_BUDGET: usize = 96 << 20;
+/// Pixeles que se conservan de imagenes que ya no se ven, para no rehacerlos al volver.
+pub const IMAGE_IDLE_BUDGET: usize = 16 << 20;
+/// Memoria de la lista grabada para el compositor a partir de la cual abarca menos pantallas.
+pub const LIST_BUDGET: usize = 6 << 20;
 /// Bytes de un documento SVG.
 pub const MAX_SVG_BYTES: usize = 4 << 20;
 /// Ordenes de dibujo por SVG.

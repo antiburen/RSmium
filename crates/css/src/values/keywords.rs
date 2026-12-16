@@ -101,6 +101,9 @@ keywords! {
     /// `NoClip` en `mask-clip`.
     BgBox { BorderBox = "border-box" | "border", PaddingBox = "padding-box" | "padding",
         ContentBox = "content-box" | "content", Text = "text", NoClip = "no-clip" }
+    /// Los nombres antiguos son los de `-webkit-mask-composite`.
+    MaskComposite { Add = "add" | "source-over", Subtract = "subtract" | "source-out",
+        Intersect = "intersect" | "source-in", Exclude = "exclude" | "xor" }
     BlendMode { Normal = "normal", Multiply = "multiply", Screen = "screen", Overlay = "overlay",
         Darken = "darken", Lighten = "lighten", ColorDodge = "color-dodge",
         ColorBurn = "color-burn", HardLight = "hard-light", SoftLight = "soft-light",

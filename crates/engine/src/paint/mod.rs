@@ -3,8 +3,8 @@
 //! Todo se emite en pixeles fisicos. Las cajas se ajustan a la rejilla de pixeles y las
 //! transformaciones se aplican encima, como hacen los demas navegadores.
 //!
-//! No soportado: `backdrop-filter`, filtros SVG por URL, mascaras que no sean un icono sobre un
-//! color, `background-blend-mode` y lineas `dashed`/`dotted` ajustadas a las esquinas.
+//! No soportado: filtros SVG por URL, mascaras por
+//! luminancia, `background-blend-mode` y lineas `dashed`/`dotted` ajustadas a las esquinas.
 
 mod boxes;
 mod gradient;
@@ -15,6 +15,7 @@ pub(crate) use text::draw_run;
 use crate::compose::{Composer, Composition, Frame, ScrollOrder, Space};
 use crate::display::{Recorded, Recorder};
 use crate::forms::Kind;
+use crate::limits::LIST_BUDGET;
 use crate::images::Status;
 use crate::svg;
 use crate::util;
@@ -57,6 +58,8 @@ pub(crate) struct Canvas {
     pub serial: u32,
     /// Fotograma ya entregado al compositor.
     handed: bool,
+    /// Parte de [`OVERSCAN`] que se usa: baja si la lista grabada ocupa demasiado.
+    shrink: u8,
     /// Compositor propio, cuando el anfitrion no tiene uno.
     local: Composer,
     ready: Option<Composition>,
@@ -64,8 +67,6 @@ pub(crate) struct Canvas {
     vectors: HashMap<NodeId, Vector>,
     /// Mosaicos de imagenes de fondo pequenas.
     pub(self) tiles: HashMap<(usize, u32, u32), Derived>,
-    /// Iconos de mascara ya tenidos.
-    pub(self) tinted: HashMap<(usize, [u8; 4]), Derived>,
 }
 
 impl Canvas {
@@ -78,12 +79,26 @@ impl Canvas {
     /// El desplazamiento lo decidio la pagina: el compositor debe adoptarlo.
     pub fn order(&mut self, to: (f32, f32), glide: Option<Duration>) {
         self.serial = self.serial.wrapping_add(1);
-        self.order = Some(ScrollOrder { serial: self.serial, to, glide });
+        self.order = Some(ScrollOrder { serial: self.serial, to, glide, by: None });
+    }
+
+    /// Avance animado de `by`, que acabaria en `to` segun lo que sabe la pagina.
+    pub fn order_by(&mut self, to: (f32, f32), by: (f32, f32), glide: Duration) {
+        let by = match &self.order {
+            // Una orden fija que aun no ha salido manda: se le suma el avance.
+            Some(ScrollOrder { to: t, by: None, .. }) => return self.order((t.0 + by.0, t.1 + by.1), Some(glide)),
+            Some(ScrollOrder { by: Some(b), .. }) => (b.0 + by.0, b.1 + by.1),
+            None => by,
+        };
+        self.order(to, Some(glide));
+        if let Some(o) = &mut self.order {
+            o.by = Some(by);
+        }
     }
 
     pub fn memory(&self) -> usize {
         let vectors: usize = self.vectors.values().map(|v| v.3.bytes()).sum();
-        let tiles: usize = self.tiles.values().map(|t| t.1.bytes()).chain(self.tinted.values().map(|t| t.1.bytes())).sum();
+        let tiles: usize = self.tiles.values().map(|t| t.1.bytes()).sum();
         vectors + tiles + self.frame.as_ref().map_or(0, |f| f.memory())
     }
 }
@@ -123,7 +138,7 @@ impl View {
         if let Some(f) = &c.frame {
             // Sin compositor, el desplazamiento es siempre el de la pagina.
             let serial = c.local.position().1.wrapping_add(1);
-            c.local.commit(f.clone(), Some(ScrollOrder { serial, to: f.scroll, glide: None }), now);
+            c.local.commit(f.clone(), Some(ScrollOrder { serial, to: f.scroll, glide: None, by: None }), now);
         }
         if let Some(n) = c.local.compose() {
             match &mut c.ready {
@@ -185,7 +200,8 @@ impl View {
         let port = Rect::new(0.0, 0.0, w, h);
         let view = if self.env.composited {
             // Solo crece en los ejes que se desplazan, y nada mas que hasta donde se llega.
-            let (x, y) = (w * OVERSCAN / 3.0, (h * OVERSCAN).round());
+            let k = OVERSCAN / f32::from(1u8 << canvas.shrink.min(3));
+            let (x, y) = (w * k / 3.0, (h * k).round());
             let reach = |v: f32, max: f32| v.max(0.0).min(max.max(0.0)).ceil();
             let (l, r) = (reach((m.left - m.min_left) * s, x), reach((m.max_left - m.left) * s, x));
             Rect::from_ltrb(-l, -reach(m.top * s, y), w + r, h + reach((m.max_top - m.top) * s, y))
@@ -227,6 +243,13 @@ impl View {
             scale: s,
             reduced_motion: self.env.reduced_motion,
         };
+        // Presupuesto en bytes: una pagina muy densa se graba con menos margen.
+        let bytes = frame.memory();
+        if bytes > LIST_BUDGET {
+            canvas.shrink = (canvas.shrink + 1).min(3);
+        } else if bytes < LIST_BUDGET / 4 {
+            canvas.shrink = canvas.shrink.saturating_sub(1);
+        }
         (canvas.frame, canvas.stale, canvas.handed) = (Some(Arc::new(frame)), false, false);
         self.canvas = canvas;
     }
@@ -296,6 +319,8 @@ impl<'a> Painter<'a> {
         }
         // Los grupos abiertos que no se emitieron por quedar fuera.
         let mut skipped = 0usize;
+        // Grupos abiertos que son de un elemento con mascara.
+        let mut masks: Vec<Option<&PaintItem>> = Vec::new();
         for (at, i) in v.layout.paint().iter().enumerate() {
             let opens = matches!(i.kind, PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer | PaintKind::PushAnchor(_));
             let closes = matches!(i.kind, PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer | PaintKind::PopAnchor);
@@ -304,11 +329,19 @@ impl<'a> Painter<'a> {
                 continue;
             }
             if closes {
+                if let Some(Some(m)) = masks.pop()
+                    && let Some(st) = v.layout.paint_style(m)
+                {
+                    self.mask(st, m.rect);
+                }
                 self.rec.pop();
                 continue;
             }
             if opens {
-                if !self.open(i) {
+                if self.open(i) {
+                    let own = i.kind == PaintKind::PushLayer && v.layout.paint_style(i).is_some_and(rsm_layout::masked);
+                    masks.push(own.then_some(i));
+                } else {
                     skipped = 1;
                 }
                 continue;
@@ -366,9 +399,10 @@ impl<'a> Painter<'a> {
         if e.opacity.0 <= 0.0 {
             return false;
         }
-        let mut filters = Vec::new();
-        for f in e.filter.iter().take(32) {
-            filters.push(match f {
+        let convert = |list: &[FilterOp]| {
+            let mut filters = Vec::new();
+            for f in list.iter().take(32) {
+                filters.push(match f {
                 FilterOp::Blur(v) => Filter::Blur(v * self.s),
                 FilterOp::Brightness(v) => Filter::Brightness(*v),
                 FilterOp::Contrast(v) => Filter::Contrast(*v),
@@ -385,6 +419,14 @@ impl<'a> Painter<'a> {
                 },
                 FilterOp::Url(_) => continue,
             });
+            }
+            filters
+        };
+        let filters = convert(&e.filter);
+        let behind = convert(&e.backdrop_filter);
+        if !behind.is_empty() {
+            let q = self.snap(r);
+            self.rec.backdrop(q, outer_radii(st, r, self.s), behind);
         }
         let blend = blend_mode(e.mix_blend_mode);
         let clip = match &e.clip_path {
@@ -392,7 +434,7 @@ impl<'a> Painter<'a> {
             _ => None,
         };
         // Una capa se cierra con un solo `pop`: el recorte va dentro de una capa neutra.
-        let group = e.opacity.0 < 1.0 || blend != BlendMode::Normal || !filters.is_empty() || e.isolation == Isolation::Isolate;
+        let group = e.opacity.0 < 1.0 || blend != BlendMode::Normal || !filters.is_empty() || e.isolation == Isolation::Isolate || rsm_layout::masked(st);
         match (clip, group) {
             (Some((p, rule)), false) => self.rec.push_clip_path(p, rule),
             (Some((p, rule)), true) => {

@@ -13,6 +13,24 @@ const MAX_OCCUPIED: usize = 1 << 21;
 /// Comprobaciones de hueco libre que se hacen; agotadas, los elementos van al final.
 const MAX_CHECKS: usize = 1 << 24;
 
+/// Lo que una subrejilla toma de su padre en un eje.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SubAxis {
+    /// Pistas que abarca.
+    pub count: usize,
+    names: Vec<(Rc<str>, i32)>,
+    /// Hueco del padre, que vale si el propio es `normal`.
+    pub gap: f32,
+    /// Principio y final de cada pista en su caja de contenido, cuando ya se conocen.
+    pub lines: Option<Vec<(f32, f32)>>,
+}
+
+impl SubAxis {
+    pub fn new(a: &Axis, from: i32, count: i32, gap: f32) -> Self {
+        Self { count: count.max(1) as usize, names: a.names_within(from, count), gap, lines: None }
+    }
+}
+
 /// Un eje de la rejilla explicita.
 #[derive(Default)]
 pub(crate) struct Axis {
@@ -32,19 +50,17 @@ impl Axis {
         rows: bool,
         room: (Option<f32>, Option<f32>),
         gap: f32,
-        span: usize,
+        sub: Option<&SubAxis>,
     ) -> Self {
         let mut a = Self::default();
-        let filler: Rc<[TrackItem]>;
+        if let (GridTemplate::Subgrid(own), Some(s)) = (t, sub) {
+            return a.adopt(own, s);
+        }
         let items: &[TrackItem] = match t {
             GridTemplate::None => &[],
             GridTemplate::Tracks(t) => t,
-            // Sin soporte de `subgrid`: las pistas que abarca, a partes iguales.
-            GridTemplate::Subgrid(_) => {
-                let one = TrackItem::Size(TrackSize::Breadth(TrackBreadth::Flex(1.0)));
-                filler = vec![one; span.max(1)].into();
-                &filler
-            }
+            // `subgrid` fuera de una rejilla equivale a `none`.
+            GridTemplate::Subgrid(_) => &[],
         };
         let is_auto = |i: &TrackItem| {
             matches!(
@@ -101,6 +117,70 @@ impl Axis {
         }
         a.names.values_mut().for_each(|v| v.sort_unstable());
         a
+    }
+
+    /// Eje de una subrejilla: las pistas del padre que abarca, con sus nombres y los propios.
+    fn adopt(self, own: &[TrackItem], s: &SubAxis) -> Self {
+        let mut a = Self::default();
+        let count = s.count.clamp(1, MAX_GRID_TRACKS);
+        for k in 0..count {
+            let size = s.lines.as_ref().and_then(|l| l.get(k)).map(|l| (l.1 - l.0).max(0.0));
+            let one = size.map_or(TrackBreadth::Auto, |v| TrackBreadth::Length(rsm_css::LengthPercentage::Px(v)));
+            a.tracks.push(TrackSize::Breadth(one));
+        }
+        a.explicit = count as i32;
+        for (n, at) in &s.names {
+            a.names.entry(n.clone()).or_default().push(*at);
+        }
+        // `repeat(auto-fill, ...)` rellena las lineas que dejan los demas.
+        let fixed: usize = own.iter().map(|i| match i {
+            TrackItem::Names(_) => 1,
+            TrackItem::Repeat(RepeatCount::Number(n), v) => *n as usize * v.len(),
+            _ => 0,
+        }).sum();
+        let mut at = 0usize;
+        let mut put = |a: &mut Self, names: &[Ident]| {
+            if at <= count {
+                for n in names {
+                    a.names.entry(n.0.clone()).or_default().push(at as i32);
+                }
+            }
+            at += 1;
+        };
+        for i in own {
+            match i {
+                TrackItem::Names(n) => put(&mut a, n),
+                TrackItem::Repeat(n, v) => {
+                    let times = match n {
+                        RepeatCount::Number(n) => *n as usize,
+                        _ => (count + 1).saturating_sub(fixed) / v.len().max(1),
+                    };
+                    for _ in 0..times.min(MAX_GRID_TRACKS) {
+                        for x in v.iter() {
+                            if let TrackItem::Names(n) = x {
+                                put(&mut a, n);
+                            }
+                        }
+                    }
+                }
+                TrackItem::Size(_) => {}
+            }
+        }
+        for v in a.names.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
+        a
+    }
+
+    /// Nombres de las lineas `from..=from + count`, contadas desde la primera.
+    pub fn names_within(&self, from: i32, count: i32) -> Vec<(Rc<str>, i32)> {
+        let inside = |(n, v): (&Rc<str>, &Vec<i32>)| -> Vec<(Rc<str>, i32)> {
+            v.iter().map(|l| l - from).filter(|l| (0..=count).contains(l)).map(|l| (n.clone(), l)).collect()
+        };
+        let mut v: Vec<(Rc<str>, i32)> = self.names.iter().flat_map(inside).collect();
+        v.sort_unstable();
+        v
     }
 
     fn name(&mut self, names: &[Ident]) {

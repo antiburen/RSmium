@@ -52,6 +52,8 @@ pub(crate) struct Queue {
     pub frame: bool,
     /// Elementos insertados, o cuyo recurso cambio.
     pub resources: Vec<NodeId>,
+    /// `<img>` cuya imagen puede ser otra, y si la cambiaron sus atributos.
+    pub images: Vec<(NodeId, bool)>,
     /// Se quito algun nodo.
     pub removed: bool,
     /// Elementos cuyo texto cambio.
@@ -59,8 +61,8 @@ pub(crate) struct Queue {
     /// Controles cuyo valor o marca cambiaron los scripts.
     pub controls: Vec<NodeId>,
     pub focus: Option<Option<NodeId>>,
-    /// (elemento, alineacion vertical al centro).
-    pub reveal: Vec<(NodeId, bool)>,
+    /// (elemento, alineacion vertical).
+    pub reveal: Vec<(NodeId, crate::input::Align)>,
     pub scrolled: bool,
     next_fetch: u64,
 }
@@ -338,7 +340,14 @@ impl w::Host for Bridge {
     fn scroll_into_view(&mut self, _doc: &Document, node: NodeId, block: &str, _inline: &str, _behavior: w::ScrollBehavior) {
         let mut q = self.q.borrow_mut();
         if q.reveal.len() < 64 {
-            q.reveal.push((node, block == "center"));
+            use crate::input::Align;
+            let to = match block {
+                "center" => Align::Center,
+                "end" => Align::End,
+                "nearest" => Align::Nearest,
+                _ => Align::Start,
+            };
+            q.reveal.push((node, to));
         }
     }
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
@@ -375,12 +384,19 @@ impl w::Host for Bridge {
             Some(w::Intersection { bounding: rect(b), root_bounds: rect(r), intersection: rect(i), is_intersecting: hit })
         })
     }
-    fn image_natural_size(&mut self, _doc: &Document, node: NodeId) -> Option<(u32, u32)> {
-        self.view(None, |v, _| {
-            let (i, status, size) = v.shared.node_image(node)?;
-            let s = size.filter(|_| status == crate::images::Status::Ready)?;
-            Some(((s.width? * i.density).round() as u32, (s.height? * i.density).round() as u32))
-        })
+    fn image_state(&mut self, doc: &Document, node: NodeId) -> w::ImageState {
+        self.view(w::ImageState::default(), |v, _| v.picture_state(doc, node))
+    }
+    fn image_changed(&mut self, _doc: &Document, node: NodeId, forced: bool) {
+        if forced {
+            self.view((), |v, _| {
+                v.shared.dirty_images.borrow_mut().insert(node);
+            });
+        }
+        let mut q = self.q.borrow_mut();
+        if q.images.len() < MAX_QUEUED && q.images.last() != Some(&(node, forced)) {
+            q.images.push((node, forced));
+        }
     }
 
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
@@ -399,7 +415,19 @@ impl w::Host for Bridge {
         })
     }
     fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
-        if pseudo.is_some() || !matches!(property, "width" | "height") {
+        if pseudo.is_some() {
+            return None;
+        }
+        if matches!(property, "grid-template-columns" | "grid-template-rows") {
+            // Las pistas reales, incluidas las implicitas; los nombres de linea no se escriben.
+            return self.fresh(doc, None, |v| {
+                let (cols, rows) = v.layout.grid_tracks(node)?;
+                let t = if property.ends_with("rows") { rows } else { cols };
+                let px = |x: &f32| format!("{}px", (f64::from(*x) * 1000.0).round() / 1000.0);
+                (!t.is_empty()).then(|| t.iter().map(px).collect::<Vec<_>>().join(" "))
+            });
+        }
+        if !matches!(property, "width" | "height") {
             return None;
         }
         self.fresh(doc, None, |v| {

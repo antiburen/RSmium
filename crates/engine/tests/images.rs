@@ -1,0 +1,159 @@
+//! Imagenes de los `<img>` que manejan los scripts: dentro y fuera del documento.
+
+mod common;
+use common::*;
+use rsm_engine::host::*;
+
+const BASE: &str = "https://example.test/dir/";
+
+fn page(extra: &str) -> Test {
+    let mut t = Test::scripted();
+    for (name, w, h) in [("a.png", 20, 10), ("b.png", 30, 15), ("c.png", 40, 8)] {
+        t.resource(&format!("{BASE}{name}"), "image/png", png(w, h, [200, 0, 0, 255]));
+    }
+    t.resource(&format!("{BASE}v.svg"), "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='25'><rect width='50' height='25' fill='green'/></svg>");
+    t.resource(&format!("{BASE}roto.png"), "image/png", "esto no es una imagen");
+    t.load(&format!("<!DOCTYPE html><body><div id=c></div>{extra}<script>
+        var log = m => console.log(m);
+        var ver = (n, i) => {{ i.onload = () => log(n + ' load ' + [i.naturalWidth, i.naturalHeight, i.width, i.height, i.complete]); i.onerror = () => log(n + ' error ' + [i.naturalWidth, i.complete]); return i; }};
+        var fin = u => u.slice(u.lastIndexOf('/') + 1);</script>"));
+    t
+}
+
+/// Ejecuta y deja que todo termine; devuelve lo nuevo de la consola.
+fn run(t: &mut Test, js: &str) -> Vec<String> {
+    let before = t.logs().len();
+    t.js(&format!("{{ {js} }} 0"));
+    t.settle();
+    t.settle();
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    t.logs()[before..].iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn loose_images_load() {
+    let mut t = page("");
+    assert_eq!(run(&mut t, "const i = ver('A', new Image()); i.src = 'a.png'; log(i.complete + ' ' + i.naturalWidth)"), ["false 0", "A load 20,10,20,10,true"]);
+    assert_eq!(run(&mut t, "const i = ver('B', new Image(7)); i.crossOrigin = 'anonymous'; i.src = 'b.png'"), ["B load 30,15,7,15,true"]);
+    assert_eq!(t.host.requests.last().unwrap().1.mode, RequestMode::Cors);
+    // Ya en memoria: completa en el acto, y avisa igual.
+    assert_eq!(run(&mut t, "const i = ver('C', new Image()); i.src = 'a.png'; log(i.complete + ' ' + i.naturalWidth + ' ' + fin(i.currentSrc))"), ["true 20 a.png", "C load 20,10,20,10,true"]);
+    assert_eq!(run(&mut t, "ver('S', new Image()).src = 'v.svg'"), ["S load 50,25,50,25,true"]);
+    assert_eq!(run(&mut t, "ver('R', new Image()).src = 'roto.png'; ver('N', new Image()).src = 'no-existe.png'; ver('V', new Image()).src = ''; ver('I', new Image()).src = 'http://['").len(), 4);
+    assert!(t.logs().iter().rev().take(4).all(|l| l.ends_with(" error 0,true")), "{:?}", t.logs());
+    // Nada de esto esta en el documento ni se pinta.
+    assert_eq!(images(&t.paint()), 0);
+}
+
+#[test]
+fn inserted_and_parsed_images_fire_once() {
+    let mut t = page("<img src=a.png onload=\"console.log('analizada')\"><img src=a.png onload=\"console.log('repetida')\">");
+    assert_eq!(t.logs(), ["analizada", "repetida"]);
+    assert_eq!(run(&mut t, "const i = ver('D', document.createElement('img')); i.src = 'b.png'; document.getElementById('c').append(i)"), ["D load 30,15,30,15,true"]);
+    // Insertar la que ya se cargo suelta no repite el aviso ni la peticion.
+    let asked = t.host.requests.len();
+    assert_eq!(run(&mut t, "const i = new Image(); i.onload = () => { log('suelta'); document.getElementById('c').append(i); }; i.src = 'b.png'"), ["suelta"]);
+    assert_eq!(t.host.requests.len(), asked);
+    assert_eq!(images(&t.paint()), 4);
+}
+
+#[test]
+fn changing_the_source_midway_reports_only_the_last() {
+    let mut t = page("");
+    assert_eq!(run(&mut t, "const i = ver('E', new Image()); i.src = 'a.png'; i.src = 'b.png'; i.decode().then(() => log('decodificada ' + i.naturalWidth))"), ["E load 30,15,30,15,true", "decodificada 30"]);
+    // A mitad de la descarga.
+    t.js("window.i = ver('F', new Image()); i.src = 'c.png'; window.d = i.decode().then(() => log('no'), e => log(e.name)); 0");
+    t.tick(1);
+    t.js("i.src = 'b.png'; 0");
+    let before = t.logs().len() - t.logs().iter().filter(|l| **l == "EncodingError").count();
+    t.settle();
+    assert_eq!(t.logs()[before..], ["EncodingError", "F load 30,15,30,15,true"]);
+    // Volver a poner la misma vuelve a avisar; quitarla, no.
+    assert_eq!(run(&mut t, "i.src = i.src"), ["F load 30,15,30,15,true"]);
+    assert_eq!(run(&mut t, "i.removeAttribute('src'); log(i.complete + ' ' + i.naturalWidth + ' [' + i.currentSrc + ']')"), ["true 0 []"]);
+}
+
+#[test]
+fn the_old_picture_stays_until_the_new_one_arrives() {
+    let mut t = page("<img id=x src=a.png>");
+    t.js("ver('X', document.getElementById('x')).src = 'b.png'; 0");
+    t.tick(1);
+    assert_eq!(t.js("const x = document.getElementById('x'); x.complete + ' ' + x.naturalWidth + ' ' + fin(x.currentSrc)"), "false 20 a.png");
+    assert_eq!(images(&t.paint()), 1);
+    t.settle();
+    assert_eq!(t.logs(), ["X load 30,15,30,15,true"]);
+}
+
+#[test]
+fn data_blob_srcset_and_picture() {
+    let mut t = page("");
+    let data = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='6'/%3E";
+    assert_eq!(run(&mut t, &format!("ver('G', new Image()).src = \"{data}\"")), ["G load 12,6,12,6,true"]);
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"3\"/>";
+    assert_eq!(run(&mut t, &format!("ver('H', new Image()).src = URL.createObjectURL(new Blob(['{svg}'], {{ type: 'image/svg+xml' }}))")), ["H load 9,3,9,3,true"]);
+    assert_eq!(run(&mut t, "const i = ver('J', new Image()); i.onload = () => log(i.naturalWidth + ',' + fin(i.currentSrc)); i.srcset = 'a.png 0.5x, c.png 2x'"), ["20,c.png"]);
+    assert_eq!(
+        run(&mut t, "const p = document.createElement('picture'); p.innerHTML = '<source srcset=b.png><img src=a.png>'; const i = p.lastChild; i.onload = () => log(fin(i.currentSrc)); window.p = p"),
+        ["b.png"]
+    );
+    assert_eq!(run(&mut t, "p.firstChild.srcset = 'c.png'"), ["c.png"]);
+    // Quitar o poner un `<source>` vuelve a elegir, tambien dentro del documento.
+    assert_eq!(run(&mut t, "document.body.append(p); const s = p.firstChild; s.remove(); window.s = s"), ["a.png"]);
+    assert_eq!(run(&mut t, "p.prepend(s)"), ["c.png"]);
+    assert_eq!(images(&t.paint()), 1);
+}
+
+#[test]
+fn detached_markup_loads_but_templates_do_not() {
+    let mut t = page("");
+    assert_eq!(run(&mut t, "const d = document.createElement('div'); d.innerHTML = \"<p><img src=b.png onload='log(1)'>\"; d.firstChild.firstChild.cloneNode()"), ["1", "1"]);
+    let asked = t.host.requests.len();
+    assert!(run(&mut t, "const x = document.createElement('template'); x.innerHTML = \"<img src=c.png onload='log(2)'>\"; window.x = x; new DOMParser().parseFromString('<img src=c.png>', 'text/html')").is_empty());
+    assert_eq!(t.host.requests.len(), asked);
+    assert_eq!(run(&mut t, "document.body.append(x.content.cloneNode(true))"), ["2"]);
+}
+
+#[test]
+fn decode_settles() {
+    let mut t = page("");
+    assert_eq!(
+        run(&mut t, "for (const s of ['a.png', 'v.svg', 'roto.png', '']) { const i = new Image(); i.src = s; i.decode().then(() => log(s + ' ' + i.naturalWidth), e => log(s + ' ' + e.name)); }").len(),
+        4
+    );
+    let mut got: Vec<&str> = t.logs();
+    got.sort_unstable();
+    assert_eq!(got, [" EncodingError", "a.png 20", "roto.png EncodingError", "v.svg 50"]);
+    assert_eq!(run(&mut t, "const i = new Image(); i.src = 'a.png'; i.decode().then(() => log('ya'))"), ["ya"]);
+}
+
+#[test]
+fn lazy_images_wait_for_the_document() {
+    let mut t = page("<div style='height:9000px'></div><div id=f></div>");
+    assert!(run(&mut t, "const i = ver('L', new Image()); i.loading = 'lazy'; i.src = 'a.png'; window.i = i; document.getElementById('f').append(i)").is_empty());
+    assert_eq!(run(&mut t, "document.getElementById('c').append(i)"), ["L load 20,10,20,10,true"]);
+}
+
+#[test]
+fn loose_images_survive_while_loading_and_are_freed_after() {
+    let mut t = page("");
+    t.js("(() => { ver('K', new Image()).src = 'a.png'; })(); 0");
+    // Nadie la referencia, pero su carga esta en curso.
+    t.page.collect_garbage();
+    t.settle();
+    assert_eq!(t.logs(), ["K load 20,10,20,10,true"]);
+    let count = |t: &Test| t.page.image_count();
+    assert_eq!(count(&t), 1);
+    t.page.collect_garbage();
+    t.tick(1);
+    assert_eq!(count(&t), 0, "una imagen suelta abandonada no se queda en memoria");
+    // Con referencia, o en un estilo, si.
+    run(&mut t, "window.k = new Image(); k.src = 'b.png'; document.body.style.backgroundImage = 'url(c.png)'");
+    t.page.collect_garbage();
+    t.tick(1);
+    assert_eq!(count(&t), 2);
+    assert_eq!(t.js("k.naturalWidth + ''"), "30");
+    t.js("k = null; 0");
+    t.page.collect_garbage();
+    t.tick(1);
+    assert_eq!(count(&t), 1);
+}

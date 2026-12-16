@@ -12,6 +12,9 @@ fn is_resource(name: &str) -> bool {
 
 /// Tras insertar `nodes` en `parent`.
 pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[NodeId]) -> Res<()> {
+    if nodes.iter().any(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("source"))) {
+        picture_changed(cx, rt, parent)?;
+    }
     if !cx.doc().is_connected(parent) {
         return Ok(());
     }
@@ -46,7 +49,9 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
 
 /// Tras quitar `node` de `parent`.
 pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, was_connected: bool) -> Res<()> {
-    let _ = parent;
+    if cx.doc().element(node).is_some_and(|e| e.is_html("source")) {
+        picture_changed(cx, rt, parent)?;
+    }
     if !was_connected {
         return Ok(());
     }
@@ -95,12 +100,71 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
             h.media_action(d, el, crate::host::MediaAction::Source);
         }),
         ("script", "src") if connected && old.is_none() && value.is_some() => crate::scripts::on_connected(cx, rt, el)?,
+        ("img", "src" | "srcset" | "sizes" | "crossorigin" | "referrerpolicy") => image_changed(cx, rt, el, true)?,
+        ("source", "srcset" | "sizes" | "media" | "type") => {
+            let parent = cx.doc().get(el).and_then(|n| n.parent());
+            if let Some(p) = parent {
+                picture_changed(cx, rt, p)?;
+            }
+        }
         (n, "src" | "href" | "srcset" | "rel" | "media" | "type" | "disabled" | "data") if is_resource(n) && connected => {
             cx.with_host(|h, d| h.resource_element_changed(d, el));
         }
         _ => {}
     }
     let _ = Tgt::Window;
+    Ok(())
+}
+
+/// Cambiaron los `<source>` de `parent`: si es un `<picture>`, sus `<img>` vuelven a elegir.
+fn picture_changed(cx: &Cx, rt: &mut Runtime, parent: NodeId) -> Res<()> {
+    let images: Vec<NodeId> = {
+        let d = cx.doc();
+        if !d.element(parent).is_some_and(|e| e.is_html("picture")) {
+            return Ok(());
+        }
+        d.children(parent).filter(|c| d.element(*c).is_some_and(|e| e.is_html("img"))).collect()
+    };
+    for i in images {
+        image_changed(cx, rt, i, true)?;
+    }
+    Ok(())
+}
+
+/// La imagen de un `<img>` puede ser otra: rechaza los `decode()` que esperaban la anterior y
+/// mantiene vivo el elemento mientras se carga, aunque nadie lo referencie.
+fn image_changed(cx: &Cx, rt: &mut Runtime, el: NodeId, forced: bool) -> Res<()> {
+    if forced {
+        crate::eventloop::settle_decodes(cx, rt, el, false);
+    }
+    if !cx.doc().is_connected(el) {
+        let w = cx.wrap(rt, el)?;
+        let r = rt.root(w);
+        cx.page.borrow_mut().ev.held_images.insert(el, r);
+    }
+    cx.with_host(|h, d| h.image_changed(d, el, forced));
+    Ok(())
+}
+
+/// Las imagenes de un subarbol recien creado (marcado, clon) cargan aunque este separado, salvo
+/// que su documento sea inerte: el contenido de una plantilla o un documento secundario.
+pub(crate) fn detached_images(cx: &Cx, rt: &mut Runtime, root: NodeId) -> Res<()> {
+    let found: Vec<NodeId> = {
+        let d = cx.doc();
+        if d.is_connected(root) {
+            return Ok(());
+        }
+        let top = d.ancestors(root).last().unwrap_or(root);
+        let inert = cx.s.borrow().template_of.contains_key(&top) || crate::document::doc_of(cx, &d, root) != d.root();
+        if inert {
+            return Ok(());
+        }
+        let wants = |n: &NodeId| d.element(*n).is_some_and(|e| e.is_html("img") && (e.attr("src").is_some() || e.attr("srcset").is_some()));
+        std::iter::once(root).chain(d.descendants(root)).filter(wants).collect()
+    };
+    for n in found {
+        image_changed(cx, rt, n, false)?;
+    }
     Ok(())
 }
 

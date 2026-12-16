@@ -148,6 +148,7 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
         || e.mix_blend_mode != BlendMode::Normal
         || e.isolation == Isolation::Isolate
         || e.clip_path != ClipPath::None
+        || masked(st)
         || (atomic && (has_transform(st) || e.perspective != AutoLength::Auto))
         || e.will_change.0.iter().any(|w| {
             matches!(
@@ -169,6 +170,11 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
         })
 }
 
+/// Tiene alguna mascara.
+pub fn masked(st: &ComputedStyle) -> bool {
+    st.mask.mask_image.iter().any(|i| *i != Image::None)
+}
+
 fn layered(st: &ComputedStyle) -> bool {
     let e = &st.effects;
     e.opacity.0 < 1.0
@@ -177,6 +183,7 @@ fn layered(st: &ComputedStyle) -> bool {
         || e.mix_blend_mode != BlendMode::Normal
         || e.isolation == Isolation::Isolate
         || e.clip_path != ClipPath::None
+        || masked(st)
 }
 
 struct Painter<'a> {
@@ -190,6 +197,12 @@ struct Painter<'a> {
     canvas: u32,
     /// Transformaciones abiertas.
     transforms: usize,
+    /// Fragmentos posicionados cuyo bloque contenedor queda fuera de su contexto de
+    /// apilamiento (un `fixed` dentro de una caja con `z-index`, un absoluto dentro de una
+    /// con `opacity`): por la caja que crea ese contexto.
+    escaped: std::collections::HashMap<u32, Vec<u32>>,
+    /// Los mismos, por fragmento.
+    strays: Vec<bool>,
 }
 
 impl<'a> Painter<'a> {
@@ -269,10 +282,65 @@ impl<'a> Painter<'a> {
         f.flags & frag_flag::VIEWPORT != 0 || stacks(&b.style, b.flags, b.kind)
     }
 
+    /// Localiza los fragmentos que se apilan en un contexto que no es el de sus ancestros en
+    /// el arbol de fragmentos.
+    fn find_strays(&mut self) {
+        let g = self.l.geo();
+        self.strays = vec![false; g.placed.len()];
+        for i in 1..g.placed.len() as u32 {
+            if !self.detached(i) {
+                continue;
+            }
+            // Contexto segun el arbol de fragmentos.
+            let mut p = g.placed[i as usize].parent;
+            while p != NONE && !self.real(p) {
+                p = g.placed[p as usize].parent;
+            }
+            let near = match p {
+                NONE => NONE,
+                p if self.frag(p).flags & frag_flag::VIEWPORT != 0 => NONE,
+                p => self.frag(p).bx,
+            };
+            // Y segun el arbol de cajas, que es el que manda.
+            let mut b = self.l.tree.b(self.frag(i).bx).parent;
+            while b != NONE {
+                let x = self.l.tree.b(b);
+                if x.kind != Kind::Inline && x.part != Part::Anonymous && stacks(&x.style, x.flags, x.kind) {
+                    break;
+                }
+                b = x.parent;
+            }
+            if b != near && b != NONE && g.fragments(b).next().is_some() {
+                self.strays[i as usize] = true;
+                self.escaped.entry(b).or_default().push(i);
+            }
+        }
+    }
+
     /// Reune los descendientes que se apilan en el contexto de `top`.
     fn collect(&self, top: u32, from_item: u32) -> Vec<Entry> {
-        let g = self.l.geo();
         let mut v = Vec::new();
+        self.gather(top, from_item, &mut v);
+        // Los que viven en otra parte del arbol de fragmentos, con el primer fragmento.
+        let bx = self.frag(top).bx;
+        let first = from_item == NONE && self.frag(top).flags & frag_flag::VIEWPORT == 0 && self.l.geo().fragments(bx).next() == Some(top);
+        for &s in self.escaped.get(&bx).filter(|_| first).into_iter().flatten() {
+            let b = self.l.tree.b(self.frag(s).bx);
+            let z = match b.style.layout.z_index {
+                AutoInteger::Value(v) => v,
+                AutoInteger::Auto => 0,
+            };
+            v.push(Entry { z, order: self.order[self.frag(s).bx as usize], placed: s, item: NONE });
+            if !self.real(s) {
+                self.gather(s, NONE, &mut v);
+            }
+        }
+        v.sort_by_key(|e| (e.z, e.order));
+        v
+    }
+
+    fn gather(&self, top: u32, from_item: u32, v: &mut Vec<Entry>) {
+        let g = self.l.geo();
         let z = |st: &ComputedStyle| match st.layout.z_index {
             AutoInteger::Value(v) => v,
             AutoInteger::Auto => 0,
@@ -287,6 +355,10 @@ impl<'a> Painter<'a> {
         while i < end {
             let f = self.frag(i);
             if i != top && range.is_some() && !self.inside(i, top, range) {
+                i = g.subtree_end(i);
+                continue;
+            }
+            if i != top && self.strays[i as usize] {
                 i = g.subtree_end(i);
                 continue;
             }
@@ -333,8 +405,6 @@ impl<'a> Painter<'a> {
             }
             i += 1;
         }
-        v.sort_by_key(|e| (e.z, e.order));
-        v
     }
 
     /// Elementos que abarca la caja en linea `item`: (primero, final).
@@ -366,6 +436,7 @@ impl<'a> Painter<'a> {
         let g = self.l.geo();
         let mut v = Vec::new();
         let mut p = g.placed[i as usize].parent;
+        // Un fragmento de otra parte del arbol no esta bajo `top`: le recortan sus contenedores.
         while p != NONE && p != top {
             if let Some(r) = self.clip(p) {
                 v.push((p, r));
@@ -781,7 +852,10 @@ impl Layout {
             order,
             canvas: NONE,
             transforms: 0,
+            escaped: Default::default(),
+            strays: Vec::new(),
         };
+        p.find_strays();
         if self.tree.root != NONE {
             p.canvas = self.canvas_source();
             let r = Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1);

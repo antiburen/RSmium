@@ -33,6 +33,7 @@ mod media;
 mod mediaui;
 mod page;
 mod paint;
+mod pictures;
 mod pool;
 mod script;
 mod scripted;

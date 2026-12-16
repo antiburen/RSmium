@@ -82,6 +82,25 @@ impl SharedMemory {
         Ok(SharedMemory { handle, ptr, len, access: SharedAccess::ReadWrite })
     }
 
+    /// Mapea un archivo entero en solo lectura. Sus paginas son de la cache del sistema: solo
+    /// ocupan memoria las que se tocan, y las comparten todos los procesos que lo mapeen.
+    pub fn from_file(file: &std::fs::File) -> io::Result<SharedMemory> {
+        let len = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
+        if len == 0 || len > MAX_SHARED_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "tamano de archivo fuera de limites"));
+        }
+        // SAFETY: `file` es un archivo abierto; tamano 0 abarca el archivo entero, sin nombre.
+        let h = unsafe { k32::CreateFileMappingW(file.as_raw_handle(), std::ptr::null(), k32::PAGE_READONLY, 0, 0, std::ptr::null()) };
+        let handle = w32::owned_or_null(h)?;
+        let (ptr, region) = map(&handle, SharedAccess::ReadOnly)?;
+        if region < len {
+            // SAFETY: `ptr` es la base de la vista recien mapeada.
+            unsafe { k32::UnmapViewOfFile(ptr.as_ptr().cast()) };
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        Ok(SharedMemory { handle, ptr, len, access: SharedAccess::ReadOnly })
+    }
+
     /// Toma un handle recibido de otro proceso (que lo duplico aqui con [`share_with`]).
     /// Si `value` no es una seccion mapeable con `access` o es menor que `len`, no se toma
     /// posesion del handle y se devuelve error.
@@ -239,6 +258,32 @@ impl std::fmt::Debug for SharedMemory {
     }
 }
 
+/// Region de solo lectura cuyo contenido ya no cambia, accesible sin copiarla.
+///
+/// Es solo para archivos del sistema que el navegador mapea con
+/// [`SharedMemory::from_file`]: Windows no deja truncarlos ni sustituirlos mientras estan
+/// mapeados, y quien recibe el handle no puede escribir. Nunca debe usarse con una region que
+/// otro proceso vaya a modificar.
+pub struct FrozenMemory(SharedMemory);
+
+impl FrozenMemory {
+    /// Falla si la region se puede escribir desde aqui.
+    pub fn new(m: SharedMemory) -> io::Result<FrozenMemory> {
+        if m.access != SharedAccess::ReadOnly {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "region modificable"));
+        }
+        Ok(FrozenMemory(m))
+    }
+}
+
+impl AsRef<[u8]> for FrozenMemory {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: vista legible de al menos `len` bytes que vive con `self`. Nadie la modifica:
+        // aqui es de solo lectura y, por contrato del tipo, su origen tampoco cambia.
+        unsafe { std::slice::from_raw_parts(self.0.ptr.as_ptr(), self.0.len) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +303,23 @@ mod tests {
         assert!(m.atomic_u32(2).is_err());
         assert!(SharedMemory::create(0).is_err());
         assert!(SharedMemory::create(MAX_SHARED_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn files_are_mapped_read_only() {
+        let path = std::env::temp_dir().join(format!("rsm-mapa-{}", std::process::id()));
+        std::fs::write(&path, b"contenido").unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let m = SharedMemory::from_file(&file).unwrap();
+        let h = m.share_with(crate::process::current_process().as_handle(), SharedAccess::ReadOnly).unwrap();
+        assert!(m.share_with(crate::process::current_process().as_handle(), SharedAccess::ReadWrite).is_err());
+        let copy = SharedMemory::open_received(h, 9, SharedAccess::ReadOnly).unwrap();
+        drop((m, file));
+        assert_eq!(FrozenMemory::new(copy).unwrap().as_ref(), b"contenido");
+        assert!(FrozenMemory::new(SharedMemory::create(8).unwrap()).is_err());
+        std::fs::write(&path, b"").unwrap();
+        assert!(SharedMemory::from_file(&std::fs::File::open(&path).unwrap()).is_err());
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::limits::*;
 use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value, ValueType};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
 pub(crate) type TaskFn = Box<dyn FnOnce(&Cx, &mut Runtime) -> Res<()>>;
@@ -29,7 +29,8 @@ pub(crate) struct LoopState {
     pub iterators: Vec<u64>,
     pub selection_range: Option<u64>,
     pub selection_backward: bool,
-    pub loaded_images: HashSet<NodeId>,
+    /// `<img>` separados del documento que estan cargando: no se liberan hasta que acaben.
+    pub held_images: HashMap<NodeId, Rooted>,
     pub tasks: VecDeque<TaskFn>,
     pub timers: BTreeMap<u32, Timer>,
     pub next_timer: u32,
@@ -520,20 +521,43 @@ fn this_signal(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
 pub(crate) fn image_decode(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = crate::element::this_element(cx, rt, call)?;
     let p = rt.create_promise();
-    let (src, done) = {
-        let d = cx.doc();
-        (crate::domcore::get_attr(&d, n, "src").unwrap_or_default(), cx.page.borrow().ev.loaded_images.contains(&n))
-    };
-    if src.is_empty() {
-        let e = dom_err(cx, rt, "EncodingError", "The source image cannot be decoded.");
-        rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
-    } else if done || cx.with_host(|h, d| h.image_natural_size(d, n)).is_some() {
-        rt.fulfill_promise(p, Value::UNDEFINED).map_err(|e| cx.jerr(e))?;
-    } else {
-        let r = rt.root(p);
-        cx.page.borrow_mut().ev.decode_waiters.push((n, r));
+    if crate::forms::image_source(&cx.doc(), n) {
+        let state = cx.with_host(|h, d| h.image_state(d, n));
+        if !state.complete {
+            let r = rt.root(p);
+            cx.page.borrow_mut().ev.decode_waiters.push((n, r));
+            return Ok(p);
+        }
+        if state.natural.is_some() {
+            rt.fulfill_promise(p, Value::UNDEFINED).map_err(|e| cx.jerr(e))?;
+            return Ok(p);
+        }
     }
+    let e = dom_err(cx, rt, "EncodingError", "The source image cannot be decoded.");
+    rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
     Ok(p)
+}
+
+/// Resuelve o rechaza los `decode()` pendientes de una imagen.
+pub(crate) fn settle_decodes(cx: &Cx, rt: &mut Runtime, node: NodeId, ok: bool) {
+    let waiters: Vec<Rooted> = {
+        let mut p = cx.page.borrow_mut();
+        if p.ev.decode_waiters.is_empty() {
+            return;
+        }
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut p.ev.decode_waiters).into_iter().partition(|w| w.0 == node);
+        p.ev.decode_waiters = rest;
+        mine.into_iter().map(|w| w.1).collect()
+    };
+    for w in waiters {
+        let p = w.get(rt);
+        if ok {
+            let _ = rt.fulfill_promise(p, Value::UNDEFINED);
+        } else {
+            let e = dom_err(cx, rt, "EncodingError", "The source image cannot be decoded.");
+            let _ = rt.reject_promise_with(p, e);
+        }
+    }
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
