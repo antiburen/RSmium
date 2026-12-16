@@ -285,3 +285,45 @@ fn runaway_scripts_are_stopped_and_heap_is_bounded() {
     t.js("for (var i = 0; i < 5000; i++) console.log('ruido ' + i)");
     assert!(t.host.console.len() - before <= 300, "{}", t.host.console.len() - before);
 }
+
+/// Lleva la pagina como el anfitrion: solo llama a `tick` cuando ella lo pide.
+fn run_on_demand(t: &mut Test, rounds: usize) {
+    for _ in 0..rounds {
+        let now = std::time::Instant::now();
+        match t.page.tick(&mut t.host, now) {
+            Some(at) => std::thread::sleep(at.saturating_duration_since(now).min(std::time::Duration::from_millis(50))),
+            None => return,
+        }
+    }
+}
+
+#[test]
+fn idle_callbacks_and_new_observations_wake_the_page() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=a style='height:50px'></div><div id=b style='margin-top:5000px'>b</div>");
+    run_on_demand(&mut t, 20);
+    // Sin mas actividad, el reposo tiene que llegar por si solo, tambien encadenado.
+    t.js("requestIdleCallback(() => { console.log('reposo'); requestIdleCallback(d => console.log('otro ' + d.didTimeout)); }); 0");
+    run_on_demand(&mut t, 20);
+    assert_eq!(t.logs(), ["reposo", "otro false"]);
+    // Volver a observar lo mismo, sin cambios de layout ni desplazamiento, avisa de nuevo.
+    t.js("var o = new IntersectionObserver(l => console.log('ve ' + l.map(e => e.target.id + e.isIntersecting))); var ver = () => { o.disconnect(); o.observe(document.getElementById('a')); o.observe(document.getElementById('b')); }; ver()");
+    run_on_demand(&mut t, 20);
+    t.js("ver()");
+    run_on_demand(&mut t, 20);
+    assert_eq!(&t.logs()[2..], ["ve atrue,bfalse", "ve atrue,bfalse"]);
+}
+
+#[test]
+fn control_state_set_before_insertion_is_kept() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>i{display:block;width:10px;height:10px} input:checked + i{width:30px}</style><div id=d></div>");
+    t.js("{ const d = document.getElementById('d'); for (const [id, on] of [['a', 0], ['b', 1]]) { const r = document.createElement('input'), i = document.createElement('i'); r.type = 'radio'; r.name = 'g'; r.checked = !!on; i.id = id; d.append(r, i); } const s = document.createElement('input'); s.id = 's'; s.value = 'escrito'; d.append(s); }");
+    t.settle();
+    assert_eq!((t.rect("a")[2], t.rect("b")[2]), (10.0, 30.0));
+    let s = t.id("s");
+    assert_eq!(t.page.control_value(s).as_deref(), Some("escrito"));
+    // Y al elegir otra, la anterior se desmarca.
+    t.js("document.getElementsByName('g')[0].checked = true; 0");
+    assert_eq!((t.rect("a")[2], t.rect("b")[2]), (30.0, 10.0));
+}

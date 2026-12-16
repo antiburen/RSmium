@@ -38,6 +38,8 @@ pub(crate) struct LoopState {
     pub next_frame: u32,
     pub idle: Vec<(u32, Rooted, Option<f64>)>,
     pub next_idle: u32,
+    /// Hay objetivos de observadores que aun no recibieron su primer aviso.
+    pub observing: bool,
     pub decode_waiters: Vec<(NodeId, Rooted)>,
     pub dropped_tasks: u64,
 }

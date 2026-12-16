@@ -2,13 +2,13 @@
 //!
 //! El renderer crea un [`PageEngine`] por pagina con la [`EngineFactory`] que recibe
 //! [`super::child_main`]. El motor no toca IPC, memoria compartida ni el rasterizador:
-//! pide servicios a traves de [`EngineHost`] y entrega una display list en [`PageEngine::paint`],
-//! que el proceso rasteriza solo en las zonas danadas y copia a la superficie compartida.
+//! pide servicios a traves de [`EngineHost`] y entrega lo que graba en [`PageEngine::commit`],
+//! que el compositor rasteriza solo en las zonas danadas y copia a la superficie compartida.
 //!
 //! Coordenadas: pixeles fisicos de la pagina (ya incluyen la escala del dispositivo; el zoom
 //! de la pagina lo aplica el motor).
 
-use rsm_gfx::DisplayList;
+use rsm_engine::Commit;
 use rsm_protocol::{
     CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, DialogKind, Disposition, DocumentId,
     EditCommand, InputEvent, LoadState, NetErrorCode, PageId, PermissionKind, Rect, RedirectMode, ReferrerPolicy, RequestId,
@@ -106,14 +106,6 @@ pub struct NavigationRequest {
     pub replace: bool,
 }
 
-/// Resultado de pintar.
-pub struct PaintOutput {
-    pub list: Arc<DisplayList>,
-    /// Desplazamiento a aplicar antes de pintar (dx, dy, zona): reutiliza pixeles y anade
-    /// las zonas expuestas al dano.
-    pub scroll: Option<(i32, i32, Rect)>,
-}
-
 /// Servicios del proceso renderer para el motor. Todo es asincrono: las respuestas llegan
 /// por los metodos correspondientes de [`PageEngine`] con el identificador devuelto.
 pub trait EngineHost {
@@ -185,8 +177,17 @@ pub trait PageEngine {
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         None
     }
-    /// Display list de la ventana visible. `damage` son las zonas que se van a rasterizar.
-    fn paint(&mut self, host: &mut dyn EngineHost, damage: &[Rect]) -> PaintOutput;
+    /// Lo que cambio desde la ultima llamada, para el compositor. `None` si aun no hay nada que
+    /// mostrar.
+    fn commit(&mut self, host: &mut dyn EngineHost) -> Option<Commit>;
+    /// El compositor desplazo el documento: posicion en pixeles fisicos y ultima orden atendida.
+    fn scrolled(&mut self, host: &mut dyn EngineHost, to: (f32, f32), serial: u32) {
+        let _ = (host, to, serial);
+    }
+    /// La rueda ya la atendio el compositor: solo falta que la vean los scripts.
+    fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent) {
+        let _ = (host, event);
+    }
     /// Memoria propia aproximada en bytes (diagnostico).
     fn memory_bytes(&self) -> usize {
         0

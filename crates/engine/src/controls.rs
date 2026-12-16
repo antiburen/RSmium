@@ -4,6 +4,7 @@
 //! El texto de un campo se dibuja de izquierda a derecha y alineado al inicio. Los controles
 //! de archivo, fecha y color se muestran, pero no abren ningun selector.
 
+use crate::compose::Space;
 use crate::fieldtext::FieldText;
 use crate::forms::{self, Choice, Forms, Kind};
 use crate::paint::{Painter, draw_run};
@@ -489,26 +490,53 @@ fn paint_bar(p: &mut Painter, track: LRect, vertical: bool, visible: f32, total:
     let t = p.snap(track);
     p.rec.rect(t, TRACK);
     if let Some(b) = bar(track, vertical, visible, total, at) {
-        let r = p.snap(b.thumb);
-        let pad = (2.0 * p.s).round();
-        let r = if vertical { Rect::new(r.x + pad, r.y, r.w - 2.0 * pad, r.h) } else { Rect::new(r.x, r.y + pad, r.w, r.h - 2.0 * pad) };
-        p.rec.rounded_rect(r, Radii::uniform(r.w.min(r.h) / 2.0), THUMB);
+        paint_thumb(p, b.thumb, vertical);
     }
+}
+
+fn paint_thumb(p: &mut Painter, thumb: LRect, vertical: bool) {
+    // Su tamano no cambia al avanzar: se redondea aparte de la posicion.
+    let at = p.snap(thumb);
+    let r = Rect::new(at.x, at.y, (thumb.w * p.s).round(), (thumb.h * p.s).round());
+    let pad = (2.0 * p.s).round();
+    let r = if vertical { Rect::new(r.x + pad, r.y, r.w - 2.0 * pad, r.h) } else { Rect::new(r.x, r.y + pad, r.w, r.h - 2.0 * pad) };
+    p.rec.rounded_rect(r, Radii::uniform(r.w.min(r.h) / 2.0), THUMB);
 }
 
 pub(crate) fn paint_scrollbars(p: &mut Painter, n: NodeId, rect: LRect, _st: &ComputedStyle) {
     let client = p.v.layout.client_rect(n);
     let (gv, gh) = ((rect.w - client.w).max(0.0), (rect.h - client.h).max(0.0));
     let m = p.v.layout.scroll_metrics(n);
+    // Las barras del documento no se mueven con el, y su pulgar avanza en proporcion.
+    let root = p.doc.document_element() == Some(n);
+    if root {
+        p.rec.push_space(Space::Fixed);
+    }
+    let mut one = |track: LRect, vertical: bool, (visible, total, at, range): (f32, f32, f32, f32)| {
+        let Some(b) = bar(track, vertical, visible, total, at).filter(|_| root && range > 0.0) else {
+            return paint_bar(p, track, vertical, visible, total, at);
+        };
+        let t = p.snap(track);
+        p.rec.rect(t, TRACK);
+        // Recorrido del pulgar por px CSS desplazado.
+        let start = |at: f32| bar(track, vertical, visible, total, at).map_or(0.0, |b| if vertical { b.thumb.y } else { b.thumb.x });
+        let k = (start(range) - start(0.0)) / range;
+        p.rec.push_space(Space::Thumb(vertical, (if vertical { b.thumb.y } else { b.thumb.x }) * p.s, k));
+        paint_thumb(p, b.thumb, vertical);
+        p.rec.pop();
+    };
     if gv > 0.5 {
-        paint_bar(p, LRect::new(rect.right() - gv, rect.y, gv, rect.h - gh), true, client.h, m.height, m.top);
+        one(LRect::new(rect.right() - gv, rect.y, gv, rect.h - gh), true, (client.h, m.height, m.top, m.max_top));
     }
     if gh > 0.5 {
-        paint_bar(p, LRect::new(rect.x, rect.bottom() - gh, rect.w - gv, gh), false, client.w, m.width, m.left - m.min_left);
+        one(LRect::new(rect.x, rect.bottom() - gh, rect.w - gv, gh), false, (client.w, m.width, m.left - m.min_left, m.max_left - m.min_left));
     }
     if gv > 0.5 && gh > 0.5 {
         let corner = p.snap(LRect::new(rect.right() - gv, rect.bottom() - gh, gv, gh));
         p.rec.rect(corner, TRACK);
+    }
+    if root {
+        p.rec.pop();
     }
 }
 

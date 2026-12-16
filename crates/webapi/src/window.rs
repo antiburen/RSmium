@@ -626,6 +626,27 @@ impl Window {
             let _ = crate::eventloop::run_frames(cx, rt, now);
         });
     }
+    /// Hay callbacks de `requestIdleCallback` pendientes.
+    pub fn wants_idle(&self) -> bool {
+        !self.cx.page.borrow().ev.idle.is_empty()
+    }
+    /// Nodos cuyos oyentes de la rueda pueden cancelar el desplazamiento.
+    pub fn wheel_blockers(&self) -> Vec<NodeId> {
+        let s = self.cx.s.borrow();
+        let blocks = |l: &crate::cx::Listener| !l.passive && matches!(&*l.ty, "wheel" | "mousewheel");
+        let keys = s.listeners.iter().filter(|(_, v)| v.iter().any(blocks)).map(|(k, _)| *k);
+        let mut nodes: Vec<NodeId> = keys.filter_map(|k| s.wraps.get(crate::cx::unpack(k).2 as usize).filter(|w| w.data == k)?.node).collect();
+        nodes.sort_unstable();
+        nodes
+    }
+    /// Hay algun oyente de uno de esos eventos.
+    pub fn listens_to(&self, types: &[&str]) -> bool {
+        self.cx.s.borrow().listeners.values().flatten().any(|l| types.contains(&&*l.ty))
+    }
+    /// Hay objetivos nuevos de observadores de tamano o interseccion sin su primer aviso.
+    pub fn has_new_observations(&self) -> bool {
+        self.cx.page.borrow().ev.observing
+    }
     /// Callbacks de `requestIdleCallback` hasta `deadline` (reloj del `Host`).
     pub fn run_idle_callbacks(&mut self, deadline: f64) {
         self.run(move |cx, rt| {
@@ -773,6 +794,7 @@ impl Window {
     }
     /// Paso de `IntersectionObserver` en "update the rendering".
     pub fn run_intersection_observers(&mut self) {
+        self.cx.page.borrow_mut().ev.observing = false;
         self.run(|cx, rt| {
             let _ = crate::observers::run_intersection(cx, rt);
         });

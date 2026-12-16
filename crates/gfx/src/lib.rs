@@ -21,7 +21,7 @@ pub mod render;
 pub use geom::{Color, IRect, Point, Rect, Transform};
 pub use list::{BlendMode, BorderSide, BorderStyle, Builder, DisplayList, Filter, GlyphInstance, Gradient, Image, ImageQuality, Item, Paint};
 pub use path::{LineCap, LineJoin, Path, Radii, Stroke};
-pub use render::{RenderOptions, RenderStats, Renderer, scroll};
+pub use render::{Part, RenderOptions, RenderStats, Renderer, scroll};
 pub use rsm_text::raster::FillRule;
 
 /// Lado maximo de una imagen.

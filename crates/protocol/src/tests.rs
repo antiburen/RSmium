@@ -23,6 +23,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::ClosePage { page: 1 },
         ToRenderer::Surface { page: 1, surface: 2, handle: 0x1234, width: 800, height: 600 },
         ToRenderer::SurfaceAck { page: 1, surface: 2, buffer: 1 },
+        ToRenderer::FrameTick { page: 1 },
         ToRenderer::LoadDocument { page: 1, doc: 9, response: head(), secure_context: true },
         ToRenderer::DocumentData { page: 1, doc: 9, data: Bytes(b"<p>hola</p>".to_vec()) },
         ToRenderer::DocumentEnd { page: 1, doc: 9, error: Some(NetErrorCode::Aborted) },
@@ -130,6 +131,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::TextInputState { page: 1, editable: true, caret: Rect::new(1, 2, 1, 16) },
         ToBrowser::HistoryGo { page: 1, doc: 2, delta: -1 },
         ToBrowser::Reload { page: 1, doc: 2 },
+        ToBrowser::FrameRequest { page: 1 },
     ]
 }
 

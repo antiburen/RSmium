@@ -107,6 +107,9 @@ impl IRect {
         }
         IRect::from_ltrb(self.x.min(o.x), self.y.min(o.y), self.right().max(o.right()), self.bottom().max(o.bottom()))
     }
+    pub fn translate(&self, dx: i32, dy: i32) -> IRect {
+        IRect { x: self.x.saturating_add(dx), y: self.y.saturating_add(dy), ..*self }
+    }
     pub fn inflate(&self, d: i32) -> IRect {
         IRect::from_ltrb(self.x - d, self.y - d, self.right() + d, self.bottom() + d)
     }

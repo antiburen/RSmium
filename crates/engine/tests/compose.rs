@@ -1,0 +1,186 @@
+//! Compositor: desplazar sin la pagina da los mismos pixeles que pintarla ya desplazada.
+
+mod common;
+use common::*;
+use rsm_engine::compose::{Composer, ScrollOrder};
+use rsm_gfx::{Part, RenderOptions, Renderer};
+use std::time::{Duration, Instant};
+
+struct Screen {
+    c: Composer,
+    px: Vec<u8>,
+    r: Renderer,
+    /// Superficie pintada en el ultimo fotograma.
+    area: i64,
+}
+
+impl Screen {
+    fn new() -> Screen {
+        Screen { c: Composer::default(), px: vec![0; (W * H * 4) as usize], r: Renderer::new(RenderOptions { threads: 1, ..Default::default() }, 4 << 20, 1 << 20), area: 0 }
+    }
+    fn commit(&mut self, t: &mut Test) {
+        let m = t.page.commit(&mut t.host).expect("hay algo que mostrar");
+        let now = Instant::now();
+        match (m.frame, m.order) {
+            (Some(f), o) => self.c.commit(f, o, now),
+            (None, Some(o)) => self.c.order(o, now),
+            _ => {}
+        }
+    }
+    fn draw(&mut self) {
+        self.area = 0;
+        let Some(n) = self.c.compose() else { return };
+        let stride = W as usize * 4;
+        if let Some((dx, dy, a)) = n.scroll {
+            rsm_gfx::scroll(&mut self.px, W, H, stride, a, dx, dy);
+        }
+        self.area = n.damage.iter().map(|r| i64::from(r.w) * i64::from(r.h)).sum();
+        self.r.render_part(&n.frame.list, Part { origin: n.origin, moves: &n.moves, skip: &n.skip }, &mut self.px, W, H, stride, &n.damage);
+    }
+    fn wheel(&mut self, dy: f32) -> bool {
+        self.c.wheel(400, 300, (0.0, dy), false, Instant::now())
+    }
+}
+
+/// Lo mismo, pintado de una vez por una pagina sin compositor.
+fn expected(html: &str, y: f32) -> Vec<u8> {
+    let mut t = Test::scripted();
+    t.load(html);
+    t.js(&format!("scrollTo(0, {y}); 0"));
+    let list = t.paint();
+    raster(&list, W, H)
+}
+
+fn compare(html: &str, s: &Screen, what: &str) {
+    let y = s.c.position().0.1;
+    let want = expected(html, y);
+    let bad: Vec<usize> = s.px.chunks(4).zip(want.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+    let at: Vec<(usize, usize)> = bad.iter().take(3).map(|i| (i % W as usize, i / W as usize)).collect();
+    if let Some(dir) = std::env::var("COMPOSE_DUMP").ok().filter(|_| !bad.is_empty()) {
+        for (n, p) in [("compuesto", &s.px), ("esperado", &want)] {
+            let rgba: Vec<u8> = p.chunks(4).flat_map(|c| [c[2], c[1], c[0], 255]).collect();
+            std::fs::write(format!("{dir}/{n}.png"), rsm_image::encode_png(W, H, &rgba, rsm_image::PixelFormat::Straight).unwrap()).unwrap();
+        }
+    }
+    assert!(bad.is_empty(), "{what} en y={y}: {} pixeles distintos, p. ej. {at:?}", bad.len());
+}
+
+const PAGE: &str = "<!DOCTYPE html><style>body{margin:0;background:#eef;font:16px Arial} .top{position:fixed;top:0;left:0;right:0;height:40px;background:rgba(0,0,0,.5)}
+ .side{position:sticky;top:60px;width:120px;height:80px;background:green;border-radius:8px} .foot{position:sticky;bottom:0;height:30px;background:navy}
+ .w{background:white;margin:0 100px;padding:10px} .g{height:90px;background:linear-gradient(red,blue);opacity:.7} p{margin:20px 0}</style>
+ <div class=top></div><div class=w id=w></div><script>let h = ''; for (let i = 0; i < 60; i++) h += '<p>Parrafo ' + i + ' con texto</p>' + (i % 7 ? '' : '<div class=g></div>') + (i == 5 ? '<section style=\"height:900px;border:1px solid\"><div class=side>pegado</div></section>' : '') + (i == 30 ? '<section><div style=\"height:500px\"></div><div class=foot></div></section>' : ''); document.getElementById('w').innerHTML = h;</script>";
+
+#[test]
+fn composited_scroll_matches_a_full_paint() {
+    let mut t = Test::scripted_composited();
+    t.load(PAGE);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    s.draw();
+    compare(PAGE, &s, "inicio");
+    // Sin avisar a la pagina: solo con lo grabado.
+    for step in [7.0, 60.0, 133.0, 300.0, -90.0, 250.0] {
+        assert!(s.wheel(step));
+        s.draw();
+        compare(PAGE, &s, "solo el compositor");
+    }
+    assert!(s.area < i64::from(W * H) * 3 / 4, "se aprovecha lo pintado: {}", s.area);
+    // Y con la pagina siguiendolo y grabando de nuevo, hasta el final y de vuelta.
+    for step in [400.0, 350.0, 500.0, 500.0, 500.0, 9000.0, -20.0, -700.0, -3000.0] {
+        assert!(s.wheel(step));
+        let (to, serial) = s.c.position();
+        t.page.scrolled(&mut t.host, to, serial);
+        t.tick(20);
+        s.commit(&mut t);
+        s.draw();
+        compare(PAGE, &s, "con la pagina detras");
+    }
+}
+
+#[test]
+fn rerecording_after_scroll_repaints_only_the_strip() {
+    let mut t = Test::scripted_composited();
+    t.load(PAGE);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    s.draw();
+    for _ in 0..12 {
+        s.wheel(120.0);
+        let (to, serial) = s.c.position();
+        t.page.scrolled(&mut t.host, to, serial);
+        t.tick(20);
+        s.commit(&mut t);
+        s.draw();
+        // Franja de 120 px, cabecera fija, barra y los elementos pegados.
+        assert!(s.area < i64::from(W) * 330, "{}", s.area);
+    }
+    // Volver a grabar sin cambios no pinta nada.
+    t.js("document.body.dataset.x = 1; document.body.style.outlineColor = 'red'; 0");
+    s.commit(&mut t);
+    s.draw();
+    assert_eq!(s.area, 0);
+}
+
+#[test]
+fn page_orders_win_over_late_positions() {
+    let mut t = Test::scripted_composited();
+    t.load(PAGE);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    s.wheel(100.0);
+    let late = s.c.position();
+    // El script desplaza antes de que llegue el aviso del compositor, que ya no vale.
+    t.js("scrollTo(0, 1000); 0");
+    t.page.scrolled(&mut t.host, late.0, late.1);
+    assert_eq!(t.page.scroll_position().1, 1000.0);
+    s.commit(&mut t);
+    assert_eq!(s.c.position().0, (0.0, 1000.0));
+    t.page.scrolled(&mut t.host, (0.0, 1100.0), s.c.position().1);
+    assert_eq!(t.js("scrollY + ''"), "1100");
+}
+
+#[test]
+fn wheel_over_boxes_that_scroll_goes_to_the_page() {
+    let html = "<!DOCTYPE html><body style='margin:0'><div style='width:200px;height:200px;overflow:auto'><div style='height:900px'></div></div><div style='width:200px;height:100px;overflow-x:auto'><div style='width:900px;height:50px'></div></div><div id=z style='width:200px;height:100px'></div><div style='height:3000px'></div><script>document.getElementById('z').addEventListener('wheel', e => e.preventDefault(), { passive: false }); addEventListener('wheel', () => 0);</script>";
+    let mut t = Test::scripted_composited();
+    t.load(html);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    let now = Instant::now();
+    assert!(!s.c.wheel(100, 100, (0.0, 50.0), false, now), "caja vertical");
+    assert!(s.c.wheel(400, 100, (0.0, 50.0), false, now), "fuera");
+    // La caja subio 50 px con el documento.
+    assert!(s.c.wheel(100, 170, (0.0, 50.0), false, now) && !s.c.wheel(100, 170, (50.0, 0.0), false, now), "caja horizontal");
+    assert!(!s.c.wheel(100, 250, (0.0, 50.0), false, now), "oyente que puede cancelar");
+}
+
+#[test]
+fn wheel_animation_is_smooth_and_chains() {
+    let mut t = Test::scripted_composited();
+    t.load(PAGE);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut last = 0.0;
+    let mut steps = Vec::new();
+    for f in 0..80u64 {
+        if [0, 5, 10].contains(&f) {
+            assert!(s.c.wheel(400, 300, (0.0, 100.0), true, at(f * 16)));
+        }
+        s.c.animate(at(f * 16 + 1));
+        let y = s.c.position().0.1;
+        assert!(y >= last, "nunca retrocede");
+        steps.push(y - last);
+        last = y;
+    }
+    assert_eq!(last, 300.0);
+    assert!(!s.c.gliding());
+    assert!(steps.iter().all(|d| *d < 60.0), "sin saltos de muesca: {steps:?}");
+    // Entre dos muescas seguidas no llega a pararse.
+    assert!(steps[2..12].iter().all(|d| *d > 0.0), "{steps:?}");
+    // Una orden de la pagina corta la animacion.
+    s.c.wheel(400, 300, (0.0, 100.0), true, at(5000));
+    s.c.order(ScrollOrder { serial: 99, to: (0.0, 40.0), glide: None }, at(5010));
+    assert!(!s.c.gliding() && s.c.position() == ((0.0, 40.0), 99));
+}

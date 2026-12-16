@@ -371,7 +371,7 @@ impl Engine<'_> {
                 (w, w)
             }
             Kind::Replaced => {
-                let w = self.replaced_content(b, 0.0, None).0;
+                let w = self.replaced_content(b, None, None).0;
                 (w, w)
             }
             _ => self.block_min_max(b),
@@ -395,7 +395,9 @@ impl Engine<'_> {
         let l = &st.layout;
         let extra = self.edges(b, 0.0).hor();
         if self.t.b(b).kind == Kind::Replaced {
-            let (w, _) = self.replaced_size(b, 0.0, None, f32::MAX);
+            // Un porcentaje aun no tiene con que resolverse: no acota ni fija el ancho, pero
+            // permite encoger la caja hasta cero.
+            let (w, _) = self.replaced_fit(b, None, None, f32::MAX);
             let pct = |s: &Size| matches!(s, Size::Length(p) if p.has_percent());
             let squeeze = pct(&l.width) || pct(&l.max_width);
             return (if squeeze { extra } else { w }, w);
@@ -456,14 +458,15 @@ impl Engine<'_> {
     // --- Elementos reemplazados ---
 
     /// Tamano de contenido usado de un elemento reemplazado sin limites (`min-*`, `max-*`).
-    fn replaced_content(&self, b: u32, cb_w: f32, cb_h: Option<f32>) -> (f32, f32) {
+    fn replaced_content(&self, b: u32, cb: Option<f32>, cb_h: Option<f32>) -> (f32, f32) {
         let x = self.t.b(b);
         let n = self.t.natural.get(&b).copied().unwrap_or_default();
+        let cb_w = cb.unwrap_or(0.0);
         let e = self.edges(b, cb_w);
         let st = &x.style;
         let inner = |v: Option<f32>, extra: f32| v.map(|v| (v - extra).max(0.0));
         let w = match &st.layout.width {
-            Size::Length(l) => inner(
+            Size::Length(l) if cb.is_some() || !l.has_percent() => inner(
                 Some(self.to_border_box(st, l.resolve_non_negative(cb_w), e.hor())),
                 e.hor(),
             ),
@@ -523,16 +526,29 @@ impl Engine<'_> {
         cb_h: Option<f32>,
         avail: f32,
     ) -> (f32, f32) {
+        self.replaced_fit(b, Some(cb_w), cb_h, avail)
+    }
+
+    /// Como `replaced_size`; sin ancho de contenedor, los porcentajes horizontales no cuentan.
+    fn replaced_fit(
+        &mut self,
+        b: u32,
+        cb: Option<f32>,
+        cb_h: Option<f32>,
+        avail: f32,
+    ) -> (f32, f32) {
         let st = self.st(b);
         let l = &st.layout;
+        let cb_w = cb.unwrap_or(0.0);
+        let open = |s: &Size| cb.is_none() && matches!(s, Size::Length(p) if p.has_percent());
         let e = self.edges(b, cb_w);
-        let (mut w, mut h) = self.replaced_content(b, cb_w, cb_h);
+        let (mut w, mut h) = self.replaced_content(b, cb, cb_h);
         let keyword = !matches!(l.width, Size::Auto | Size::Length(_));
         if keyword && let Some(v) = self.used_length(b, &l.width, cb_w, avail) {
             w = v - e.hor();
         }
         let ratio = self.replaced_ratio(b);
-        let auto_w = l.width == Size::Auto;
+        let auto_w = l.width == Size::Auto || open(&l.width);
         let auto_h = self.height_value(b, &l.height, cb_w, cb_h).is_none();
         if keyword
             && auto_h
@@ -553,6 +569,9 @@ impl Engine<'_> {
             h = ratio.map_or(h, |r| w / r);
         }
         let inner_w = |en: &mut Self, s: &Size| {
+            if open(s) {
+                return None;
+            }
             en.used_length(b, s, cb_w, avail)
                 .map(|v| (v - e.hor()).max(0.0))
         };

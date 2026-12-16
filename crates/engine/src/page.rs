@@ -9,6 +9,7 @@
 //! `<embed>`, `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
 //! alternativas y el icono implicito `/favicon.ico`, que la pagina no pide.
 
+use crate::compose::{Frame, ScrollOrder};
 use crate::controls;
 use crate::fonts::FontRequest;
 use crate::dom::{Dom, Lent};
@@ -128,8 +129,16 @@ pub(crate) struct Doc {
     /// Ultimo nodo que toco el parser: sus ancestros siguen abiertos.
     last: Option<NodeId>,
     fragment_pending: bool,
+    /// El compositor movio el documento desde el ultimo `tick`.
+    moved: bool,
     pub caret_at: Instant,
     pub(crate) ahead: Duration,
+}
+
+/// Novedades para el compositor. Sin `frame`, sigue valiendo el anterior.
+pub struct Commit {
+    pub frame: Option<Arc<Frame>>,
+    pub order: Option<ScrollOrder>,
 }
 
 /// Una pagina: como mucho un documento a la vez.
@@ -179,6 +188,7 @@ impl Page {
             fonts: o.fonts,
             waker: o.waker,
             scripting: false,
+            composited: o.composited,
         };
         Page { env, ahead: Duration::ZERO, visited: Rc::default(), doc: None }
     }
@@ -306,6 +316,14 @@ impl Page {
         self.sync(host);
     }
 
+    /// La rueda ya la atendio el compositor: la pagina solo avisa a sus scripts.
+    pub fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent) {
+        if let Some(d) = &mut self.doc {
+            d.wheel_seen(event);
+        }
+        self.sync(host);
+    }
+
     pub fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward: bool, match_case: bool, next: bool) {
         match &mut self.doc {
             Some(d) => d.find(host, find_id, text, forward, match_case, next),
@@ -406,15 +424,43 @@ impl Page {
         }
         d.prepare(host, now);
         let (list, scroll) = d.view.present(d.dom.doc(), now);
-        if !d.painted {
-            d.painted = true;
-            d.fragment_pending = d.url.fragment().is_some();
-        }
+        d.first_paint();
         d.start_wanted(host);
         if d.view.animating() {
             host.request_frame();
         }
         Painted { list, scroll }
+    }
+
+    /// Con `composited`: lo que el compositor necesita para ponerse al dia. `None` si aun no hay
+    /// nada que mostrar.
+    pub fn commit(&mut self, host: &mut dyn Host) -> Option<Commit> {
+        let d = self.doc.as_mut()?;
+        let now = d.now();
+        if d.paint_blocked(now) {
+            return None;
+        }
+        d.prepare(host, now);
+        let (frame, order) = d.view.hand_over(d.dom.doc(), now);
+        d.first_paint();
+        d.start_wanted(host);
+        if d.view.animating() {
+            host.request_frame();
+        }
+        Some(Commit { frame, order })
+    }
+
+    /// El compositor desplazo el documento a `to` (pixeles fisicos); `serial` es la ultima orden
+    /// de la pagina que habia atendido.
+    pub fn scrolled(&mut self, host: &mut dyn Host, to: (f32, f32), serial: u32) {
+        if let Some(d) = &mut self.doc
+            && d.view.follow(d.dom.doc(), to, serial)
+        {
+            // Los observadores, `scroll` y lo que hay bajo el raton van en el proximo `tick`.
+            d.moved = true;
+            host.request_frame();
+        }
+        self.sync(host);
     }
 
     /// El documento actual ejecuta scripts.
@@ -558,6 +604,7 @@ impl Doc {
             styles_seen: u64::MAX,
             last: None,
             fragment_pending: false,
+            moved: false,
             caret_at: now + CARET_BLINK,
         }
     }
@@ -793,7 +840,8 @@ impl Doc {
                 self.image(n)
             }
             "input" | "select" | "textarea" | "button" => {
-                self.view.shared.forms.borrow_mut().register(doc, n);
+                // Un script pudo darle valor o marca antes de insertarlo: se conservan.
+                self.view.shared.forms.borrow_mut().refresh(doc, n);
                 let picture = e.attr("type").is_some_and(|t| trim(t).eq_ignore_ascii_case("image"));
                 if e.attr("autofocus").is_some() && self.view.ui.focus.is_none() && !scripted {
                     self.view.set_focus(doc, Some(n), true);
@@ -1343,6 +1391,13 @@ impl Doc {
         }
     }
 
+    fn first_paint(&mut self) {
+        if !self.painted {
+            self.painted = true;
+            self.fragment_pending = self.url.fragment().is_some();
+        }
+    }
+
     /// El primer pintado espera a las hojas de estilo que ya se conocen.
     fn paint_blocked(&self, now: Instant) -> bool {
         !self.painted && !self.stopped && self.view.slots.iter().any(|s| s.loading) && now < self.started + PAINT_BLOCK
@@ -1350,6 +1405,13 @@ impl Doc {
 
     /// Estilos, layout y recursos al dia antes de generar un fotograma.
     fn prepare(&mut self, host: &mut dyn Host, now: Instant) {
+        if let Some(s) = self.dom.script().filter(|_| self.view.env.composited) {
+            let list = s.window.wheel_blockers();
+            if list != self.view.wheel_blockers {
+                self.view.wheel_blockers = list;
+                self.view.canvas.stale = true;
+            }
+        }
         let doc = self.dom.doc();
         self.view.flush(doc, now);
         if self.view.style_gen != self.styles_seen {
@@ -1391,7 +1453,8 @@ impl Doc {
         }
         self.report(host);
         let doc = self.dom.doc();
-        if !self.view.advance_glides(doc, now).is_empty() {
+        let moved = !self.view.advance_glides(doc, now).is_empty();
+        if std::mem::take(&mut self.moved) || moved {
             self.rehover(host);
         }
         if self.fragment_pending && self.parsed {

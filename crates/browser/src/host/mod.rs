@@ -9,6 +9,7 @@
 pub mod broker;
 pub mod fonts;
 pub mod scripts;
+mod vsync;
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
@@ -272,6 +273,7 @@ pub struct Processes {
     pub scripts: scripts::ScriptPolicy,
     /// Expulsiones registradas (diagnostico y pruebas).
     pub violations: Vec<String>,
+    vsync: vsync::Vsync,
 }
 
 /// Mensajes maximos procesados por llamada a `poll`.
@@ -317,6 +319,7 @@ impl Processes {
             scheme: rsm_protocol::ColorScheme::Light,
             scripts: scripts::ScriptPolicy::default(),
             violations: Vec::new(),
+            vsync: vsync::Vsync::new(),
         }
     }
 
@@ -868,6 +871,7 @@ impl Processes {
         use ToBrowser as B;
         let (page, doc) = match &m {
             B::FrameReady { page, .. }
+            | B::FrameRequest { page }
             | B::CursorChanged { page, .. }
             | B::FindResult { page, .. }
             | B::CancelFetch { page, .. }
@@ -932,6 +936,11 @@ impl Processes {
                 }
                 let _ = self.send(host_id, ToRenderer::SurfaceAck { page, surface, buffer });
                 out.push(PageEvent::Frame { page, damage: rects });
+            }
+            B::FrameRequest { .. } => {
+                if let Some(h) = self.hosts.get(&host_id) {
+                    self.vsync.request(h.chan.clone(), page);
+                }
             }
             B::TitleChanged { title, .. } => out.push(PageEvent::Title { page, title: title.chars().filter(|c| !c.is_control()).take(1024).collect() }),
             B::FaviconChanged { width, height, rgba, .. } => {

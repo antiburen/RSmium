@@ -19,7 +19,7 @@
 //!   navegador expulsa a los renderers que lo inundan, y una pagina legitima que escribe mil
 //!   claves seguidas no debe parecerlo.
 
-use super::engine::{EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, PaintOutput, ScriptContext};
+use super::engine::{EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use rsm_engine::Page;
 use rsm_engine::host as e;
 use rsm_gfx::IRect;
@@ -55,6 +55,7 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         visible: init.visible,
         dark: init.scheme == p::ColorScheme::Dark,
         reduced_motion: init.environment.reduced_motion,
+        composited: true,
         waker: init.waker.clone(),
     };
     let now = Instant::now();
@@ -686,17 +687,27 @@ impl PageEngine for Engine {
         self.flush(host);
         [next, self.pending()].into_iter().flatten().min()
     }
-    fn paint(&mut self, host: &mut dyn EngineHost, _damage: &[p::Rect]) -> PaintOutput {
-        let out = self.page.paint(&mut Bridge(host));
+    fn commit(&mut self, host: &mut dyn EngineHost) -> Option<rsm_engine::Commit> {
+        let out = self.page.commit(&mut Bridge(host));
         if let Some((since, first)) = &mut self.timing
             && !*first
-            && !out.list.items.is_empty()
+            && out.as_ref().and_then(|c| c.frame.as_ref()).is_some_and(|f| !f.list.items.is_empty())
         {
             *first = true;
             note(host, "primer pintado", *since);
         }
         self.note_complete(host);
-        PaintOutput { list: out.list, scroll: out.scroll.map(|(dx, dy, a)| (dx, dy, rect(a))) }
+        out
+    }
+    fn scrolled(&mut self, host: &mut dyn EngineHost, to: (f32, f32), serial: u32) {
+        self.page.scrolled(&mut Bridge(host), to, serial);
+        self.after(host);
+    }
+    fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &p::InputEvent) {
+        if let Some(ev) = input(event) {
+            self.page.wheel_seen(&mut Bridge(host), &ev);
+            self.after(host);
+        }
     }
     fn memory_bytes(&self) -> usize {
         self.page.memory_bytes()

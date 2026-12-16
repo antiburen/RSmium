@@ -168,10 +168,12 @@ pub struct BrowserWindow {
     pub scale: f32,
     pub focused: bool,
     pub maximized: bool,
-    pub canvas: Vec<u8>,
-    pub frame: Vec<u32>,
     pub damage: Vec<SRect>,
     pub full_damage: bool,
+    /// Zonas que cambiaron en la pagina, en pixeles de la ventana.
+    pub page_damage: Vec<SRect>,
+    /// Lo que la interfaz dibujo encima de la pagina la ultima vez.
+    pub overlays: Vec<SRect>,
     pub hits: Vec<(Rect, Hit)>,
     pub hover: Option<Hit>,
     pub caption_hover: Option<HitArea>,
@@ -229,8 +231,8 @@ impl BrowserWindow {
             scale,
             focused: true,
             maximized: false,
-            canvas: Vec::new(),
-            frame: Vec::new(),
+            page_damage: Vec::new(),
+            overlays: Vec::new(),
             damage: Vec::new(),
             full_damage: true,
             hits: Vec::new(),
@@ -287,6 +289,12 @@ impl BrowserWindow {
                 self.full_damage = true;
             }
         }
+        self.win.request_redraw();
+    }
+
+    /// La pagina tiene un fotograma nuevo: basta con copiar esas zonas.
+    pub fn damage_page(&mut self, zones: impl IntoIterator<Item = SRect>) {
+        self.page_damage.extend(zones);
         self.win.request_redraw();
     }
 

@@ -8,7 +8,7 @@ use super::window::*;
 use crate::strings as s;
 use crate::ui::{Align, Icon, Painter, theme::Theme};
 use rsm_gfx::{Color, ImageQuality, Rect, Transform};
-use rsm_sys::window::{Frame, HitArea, Rect as SRect};
+use rsm_sys::window::{HitArea, Rect as SRect};
 use std::time::Instant;
 
 type P<'a> = Painter<'a, Hit>;
@@ -17,57 +17,92 @@ fn ring(p: &mut P, r: Rect, radius: f32, t: &Theme) {
     p.stroke_rrect(r.inflate(1.0, 1.0), radius + 1.0, 2.0, t.focus_ring);
 }
 
+/// Copia una zona de la pagina, que empieza en `origin`, a la superficie de la ventana.
+fn copy_rows(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: usize, r: &SRect) {
+    let len = r.width as usize * 4;
+    for y in r.y..r.y + r.height {
+        let from = ((y - origin.1) as usize * img.width as usize + (r.x - origin.0) as usize) * 4;
+        let to = y as usize * stride + r.x as usize * 4;
+        if let (Some(s), Some(d)) = (img.data.get(from..from + len), px.get_mut(to..to + len)) {
+            d.copy_from_slice(s);
+        }
+    }
+}
+
 impl BrowserWindow {
     /// Pinta lo danado y lo presenta.
     pub fn paint(&mut self, sh: &Shared) {
         if self.w == 0 || self.h == 0 {
             return;
         }
-        if !self.full_damage && self.damage.is_empty() {
+        if !self.full_damage && self.damage.is_empty() && self.page_damage.is_empty() {
             return;
         }
-        let n = self.w as usize * self.h as usize;
-        if self.canvas.len() != n * 4 {
-            self.canvas = vec![0; n * 4];
-            self.frame = vec![0; n];
-            self.full_damage = true;
-        }
         self.compute_layout(sh.profile.settings.show_bookmarks_bar, sh.profile.settings.show_home_button, sh.has_downloads(self.incognito));
+        let full = SRect::new(0, 0, self.w as i32, self.h as i32);
+        let (cx, cy, cw, ch) = self.layout.content_px;
+        let content = match (&self.tab().view, self.tab().page) {
+            (View::Web, Some(page)) => sh.procs.content(page).filter(|i| (i.width, i.height) == (cw, ch)).cloned(),
+            _ => None,
+        };
+        let mut ui: Vec<SRect> = if self.full_damage || !self.win.has_surface(self.w, self.h) { vec![full] } else { self.damage.iter().filter_map(|r| r.intersect(&full)).collect() };
+        // Lo que solo cambio en la pagina se copia tal cual, salvo donde la interfaz tapa.
+        let zones = std::mem::take(&mut self.page_damage);
+        let mut direct: Vec<SRect> = Vec::new();
+        let port = SRect::new(cx, cy, cw as i32, ch as i32);
+        for r in zones.iter().filter_map(|r| r.intersect(&port)) {
+            if content.is_none() {
+                ui.push(r);
+                continue;
+            }
+            direct.push(r);
+            ui.extend(self.overlays.iter().filter_map(|o| o.intersect(&r)));
+        }
+        self.full_damage = false;
+        self.damage.clear();
+        if ui.contains(&full) {
+            ui = vec![full];
+            direct.clear();
+        }
+        let list = (!ui.is_empty()).then(|| self.record_ui(sh));
+        let changed: Vec<SRect> = direct.iter().chain(&ui).copied().collect();
+        let stride = self.w as usize * 4;
+        let _ = self.win.draw(self.w, self.h, &changed, |px| {
+            if let Some(img) = &content {
+                for r in &direct {
+                    copy_rows(img, (cx, cy), px, stride, r);
+                }
+            }
+            if let Some(list) = &list {
+                let irects: Vec<rsm_gfx::IRect> = ui.iter().map(|r| rsm_gfx::IRect::new(r.x, r.y, r.width, r.height)).collect();
+                sh.raster.render(list, px, self.w, self.h, stride, &irects);
+            }
+        });
+        self.last_paint = Some(Instant::now());
+    }
+
+    /// Lista de dibujo de la ventana entera, con la pagina debajo de la interfaz.
+    fn record_ui(&mut self, sh: &Shared) -> rsm_gfx::DisplayList {
         let t = *self.theme();
         let mut p: P = Painter::new(&sh.ui, t.frame);
         p.b.push_transform(Transform::scale(self.scale, self.scale));
         let mut actions = Vec::new();
-        self.paint_all(&mut p, sh, &t, &mut actions);
+        let above = self.paint_all(&mut p, sh, &t, &mut actions);
         p.b.pop_transform();
         self.page_actions = actions;
         self.hits = std::mem::take(&mut p.hits);
         let list = p.b.finish();
-        let full = SRect::new(0, 0, self.w as i32, self.h as i32);
-        let damage: Vec<SRect> = if self.full_damage { vec![full] } else { self.damage.iter().filter_map(|r| r.intersect(&full)).collect() };
-        self.full_damage = false;
-        self.damage.clear();
-        if damage.is_empty() {
-            return;
-        }
-        let irects: Vec<rsm_gfx::IRect> = damage.iter().map(|r| rsm_gfx::IRect::new(r.x, r.y, r.width, r.height)).collect();
-        let stride = self.w as usize * 4;
-        sh.raster.render(&list, &mut self.canvas, self.w, self.h, stride, &irects);
-        for r in &damage {
-            for y in r.y..r.y + r.height {
-                let row = y as usize * self.w as usize;
-                for x in r.x..r.x + r.width {
-                    let i = row + x as usize;
-                    let c = &self.canvas[i * 4..i * 4 + 4];
-                    self.frame[i] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                }
-            }
-        }
-        let f = Frame { width: self.w, height: self.h, stride: self.w as usize, pixels: &self.frame };
-        let _ = self.win.present(&f, if damage.len() == 1 && damage[0] == full { &[] } else { &damage });
-        self.last_paint = Some(Instant::now());
+        let s = self.scale;
+        let outer = |r: Rect| {
+            let r = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s).round_out();
+            SRect::new(r.x, r.y, r.w, r.h)
+        };
+        self.overlays = list.items[above.min(list.items.len())..].iter().filter_map(|i| i.bounds()).map(outer).collect();
+        list
     }
 
-    fn paint_all(&mut self, p: &mut P, sh: &Shared, t: &Theme, actions: &mut Vec<crate::app::cmd::PageAction>) {
+    /// Devuelve cuantos elementos quedan debajo de la interfaz que flota sobre la pagina.
+    fn paint_all(&mut self, p: &mut P, sh: &Shared, t: &Theme, actions: &mut Vec<crate::app::cmd::PageAction>) -> usize {
         let l = self.layout.clone();
         if !l.fullscreen {
             self.paint_strip(p, sh, t, &l);
@@ -101,6 +136,7 @@ impl BrowserWindow {
                 }
             }
         }
+        let above = p.b.len();
         if let Some(fr) = l.find {
             self.paint_find(p, sh, t, fr);
         }
@@ -110,6 +146,7 @@ impl BrowserWindow {
             self.paint_popup(p, sh, t, &l);
         }
         self.paint_overlay(p, sh, t, &l);
+        above
     }
 
     fn paint_strip(&self, p: &mut P, sh: &Shared, t: &Theme, l: &Layout) {

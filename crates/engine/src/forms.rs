@@ -222,6 +222,11 @@ impl Forms {
         self.validate(doc, n);
     }
 
+    /// Controles que pueden desplazar su propio contenido.
+    pub fn scrollable(&self) -> Vec<NodeId> {
+        self.controls.iter().filter(|(_, c)| matches!(c.kind, Kind::Area | Kind::Select)).map(|(n, _)| *n).collect()
+    }
+
     /// El contenido o un atributo del control cambio.
     pub fn refresh(&mut self, doc: &Document, n: NodeId) {
         let Some(c) = self.controls.get_mut(&n) else { return self.register(doc, n) };
@@ -238,20 +243,19 @@ impl Forms {
         self.validate(doc, n);
     }
 
-    /// Adopta el estado que un script dio a un control. Devuelve `true` si cambio algo.
-    pub fn mirror(&mut self, doc: &Document, n: NodeId, value: &str, checked: bool, selected: &[NodeId]) -> bool {
+    /// Adopta el estado que un script dio a un control. Devuelve los que cambiaron: marcar un
+    /// boton de opcion desmarca a los demas de su grupo.
+    pub fn mirror(&mut self, doc: &Document, n: NodeId, value: &str, checked: bool, selected: &[NodeId]) -> Vec<NodeId> {
         if !self.controls.contains_key(&n) {
             self.register(doc, n);
         }
-        let was = self.checked(doc, n);
+        if matches!(self.kind(n), Some(Kind::Check | Kind::Radio)) {
+            return self.check(doc, n, checked);
+        }
         let list = if self.kind(n).is_some_and(|k| k == Kind::Select) { choices(doc, n) } else { Vec::new() };
         let old = self.selected(doc, n, &list);
-        let Some(c) = self.controls.get_mut(&n) else { return false };
+        let Some(c) = self.controls.get_mut(&n) else { return Vec::new() };
         let changed = match c.kind {
-            Kind::Check | Kind::Radio => {
-                c.checked = Some(checked);
-                was != checked
-            }
             Kind::Select => {
                 let picked: Vec<usize> = (0..list.len()).filter(|&i| selected.contains(&list[i].node)).collect();
                 let changed = picked != old;
@@ -268,10 +272,11 @@ impl Forms {
             }
             _ => false,
         };
-        if changed {
-            self.validate(doc, n);
+        if !changed {
+            return Vec::new();
         }
-        changed
+        self.validate(doc, n);
+        vec![n]
     }
 
     /// Olvida los controles que ya no estan en el arbol.

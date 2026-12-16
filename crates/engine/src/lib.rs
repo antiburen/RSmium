@@ -7,6 +7,7 @@
 //! - `page`: ciclo de vida del documento, hojas de estilo, recursos y temporizadores.
 //! - `view`: estilos, layout y estado de interaccion.
 //! - `paint`: de la lista de pintado del layout a la display list, con zonas danadas minimas.
+//! - `compose`: presenta lo grabado con cualquier desplazamiento, sin la pagina.
 //! - `images`, `fonts`, `svg`: recursos, con sus presupuestos de memoria.
 //! - `input`, `forms`, `edit`, `controls`: interaccion y formularios nativos.
 //! - `anim`: transiciones y animaciones CSS.
@@ -14,6 +15,7 @@
 //!   vida de los scripts.
 
 mod anim;
+pub mod compose;
 mod controls;
 mod display;
 mod dom;
@@ -36,4 +38,4 @@ mod svg;
 mod util;
 mod view;
 
-pub use page::Page;
+pub use page::{Commit, Page};

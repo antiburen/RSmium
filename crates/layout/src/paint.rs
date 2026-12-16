@@ -45,6 +45,17 @@ pub(crate) fn transform_of(st: &ComputedStyle, r: Rect) -> Affine {
         .then_outer(Affine::translate(-ox, -oy))
 }
 
+/// A que sigue lo que se pinta cuando se desplaza el documento.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Anchor {
+    /// Fijo respecto al viewport.
+    Fixed,
+    /// `position: sticky` respecto al documento.
+    Sticky(crate::query::Sticky),
+    /// Sigue una regla que no se puede expresar como una traslacion sencilla.
+    Complex,
+}
+
 /// Que hay que pintar.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum PaintKind {
@@ -58,6 +69,10 @@ pub enum PaintKind {
     /// Grupo con `opacity`, `filter`, `clip-path`, `mix-blend-mode`... de su estilo.
     PushLayer,
     PopLayer,
+    /// Hasta su `PopAnchor`, el contenido no se mueve con el documento al desplazarlo. La
+    /// geometria ya esta en su sitio: solo hace falta para moverla despues.
+    PushAnchor(Anchor),
+    PopAnchor,
     /// Fondo del lienzo, tomado de la raiz o del `<body>`. `rect` es el viewport.
     Canvas,
     /// Sombras, fondo y bordes de una caja; `rect` es su caja de borde. Con `on_canvas` el
@@ -173,6 +188,8 @@ struct Painter<'a> {
     order: Vec<u32>,
     /// Caja cuyo fondo se pinto en el lienzo.
     canvas: u32,
+    /// Transformaciones abiertas.
+    transforms: usize,
 }
 
 impl<'a> Painter<'a> {
@@ -198,6 +215,7 @@ impl<'a> Painter<'a> {
                 (PaintKind::PushTransform(_), PaintKind::PopTransform)
                     | (PaintKind::PushClip, PaintKind::PopClip)
                     | (PaintKind::PushLayer, PaintKind::PopLayer)
+                    | (PaintKind::PushAnchor(_), PaintKind::PopAnchor)
             )
         };
         if self.out.last().is_some_and(|i| opens(i.kind)) {
@@ -431,7 +449,12 @@ impl<'a> Painter<'a> {
         let viewport = flags & frag_flag::VIEWPORT != 0;
         let st = self.l.tree.b(bx).style.clone();
         let moved = !viewport && has_transform(&st);
+        let anchor = self.anchor(i, flags);
+        if let Some(a) = anchor {
+            self.push(PaintKind::PushAnchor(a), Rect::default(), bx, i);
+        }
         if moved {
+            self.transforms += 1;
             let p = self.l.geo().placed[i as usize];
             let at = self.l.offset(i);
             let up = if p.parent == NONE {
@@ -477,8 +500,29 @@ impl<'a> Painter<'a> {
             self.pop(PaintKind::PopLayer);
         }
         if moved {
+            self.transforms -= 1;
             self.pop(PaintKind::PopTransform);
         }
+        if anchor.is_some() {
+            self.pop(PaintKind::PopAnchor);
+        }
+    }
+
+    /// Si el fragmento no se mueve con el documento, a que sigue.
+    fn anchor(&self, i: u32, flags: u8) -> Option<Anchor> {
+        if flags & frag_flag::VIEWPORT != 0 {
+            return None;
+        }
+        let a = if flags & frag_flag::FIXED != 0 {
+            Anchor::Fixed
+        } else {
+            let (rule, _, root) = self.l.sticky_rule(i)?;
+            if !root {
+                return None;
+            }
+            Anchor::Sticky(rule)
+        };
+        Some(if self.transforms > 0 { Anchor::Complex } else { a })
     }
 
     /// Barras de desplazamiento y contorno, que van sobre el contenido.
@@ -736,6 +780,7 @@ impl Layout {
             origin,
             order,
             canvas: NONE,
+            transforms: 0,
         };
         if self.tree.root != NONE {
             p.canvas = self.canvas_source();
