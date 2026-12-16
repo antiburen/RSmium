@@ -189,6 +189,7 @@ impl Page {
             waker: o.waker,
             scripting: false,
             composited: o.composited,
+            formats: None,
         };
         Page { env, ahead: Duration::ZERO, visited: Rc::default(), doc: None }
     }
@@ -205,6 +206,7 @@ impl Page {
     pub fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>) {
         if let Some(mut old) = self.doc.take() {
             old.cancel_all(host);
+            old.media_close(host);
             old.unload(host);
         }
         host.set_cursor(Cursor::Arrow);
@@ -223,6 +225,7 @@ impl Page {
             // Un `<meta charset>` tardio: se vuelve a empezar con esa codificacion.
             let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
             d.cancel_all(host);
+            d.media_close(host);
             let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.ahead);
             n.visited = self.visited.clone();
             n.begin(host, &head);
@@ -303,10 +306,36 @@ impl Page {
             d.view.set_visible(visible, now);
             d.js(move |w| w.set_hidden(!visible));
         }
+        if let Some(d) = &mut self.doc {
+            let now = d.now();
+            d.media_tick(host, now);
+        }
+        self.sync(host);
         if visible {
             host.invalidate(None);
             host.request_frame();
         }
+    }
+
+    /// Formatos de medios que el sistema decodifica de verdad.
+    pub fn set_media_formats(&mut self, formats: rsm_media::mime::Formats) {
+        if let Some(d) = &mut self.doc {
+            d.view.shared.media.borrow_mut().set_formats(formats.clone());
+        }
+        self.env.formats = Some(formats);
+    }
+
+    /// Novedad de un reproductor abierto con [`Host::media_open`].
+    pub fn media_event(&mut self, host: &mut dyn Host, player: u32, update: crate::media::MediaUpdate) {
+        if let Some(d) = &mut self.doc {
+            if let crate::media::MediaUpdate::State(rsm_media::element::Update::Error { code, message }) = &update {
+                host.warn(&format!("No se puede reproducir el medio (error {code}): {message}"), d.url.as_str());
+            }
+            d.media_event(player, update);
+            let now = d.now();
+            d.media_tick(host, now);
+        }
+        self.sync(host);
     }
 
     pub fn input(&mut self, host: &mut dyn Host, event: &InputEvent) {
@@ -385,6 +414,10 @@ impl Page {
     fn sync(&mut self, host: &mut dyn Host) {
         let Some(d) = &mut self.doc else { return };
         d.drain(host);
+        if d.media_flush(host) {
+            // Los avisos son tareas para los scripts: hace falta otra vuelta.
+            (self.env.waker)();
+        }
         d.start_wanted(host);
         if !self.env.visible {
             return;
@@ -469,7 +502,7 @@ impl Page {
     }
 
     pub fn memory_bytes(&self) -> usize {
-        self.doc.as_ref().map_or(0, |d| d.view.memory() + d.raw.as_ref().map_or(0, Vec::capacity) + d.dom.doc().len() * 160 + d.dom.js_bytes())
+        self.doc.as_ref().map_or(0, |d| d.view.memory() + d.view.shared.media.borrow().memory() + d.raw.as_ref().map_or(0, Vec::capacity) + d.dom.doc().len() * 160 + d.dom.js_bytes())
     }
 
     // --- Consultas, para pruebas y diagnostico ---
@@ -837,8 +870,13 @@ impl Doc {
                 }
                 self.link(host, n)
             }
-            "img" | "video" => {
-                self.image(n)
+            "img" => self.image(n),
+            "audio" | "video" | "source" => {
+                let video = e.is_html("video");
+                self.view.shared.media.borrow_mut().added(doc, n, &self.base);
+                if video {
+                    self.image(n);
+                }
             }
             "input" | "select" | "textarea" | "button" => {
                 // Un script pudo darle valor o marca antes de insertarlo: se conservan.
@@ -1440,6 +1478,8 @@ impl Doc {
 
     fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {
         self.resume(host);
+        let media = self.media_tick(host, now);
+        self.media_flush(host);
         self.run_scripts(host, now);
         // Imagenes y fuentes terminadas en otros hilos.
         let news = self.view.shared.images.borrow_mut().poll(now);
@@ -1493,6 +1533,7 @@ impl Doc {
         if !self.painted && self.view.slots.iter().any(|s| s.loading) {
             wake(Some(self.started + PAINT_BLOCK));
         }
+        wake(media);
         wake(self.view.shared.images.borrow().next_due(now));
         wake(self.view.fonts.next_due(now));
         wake(self.script_wakeup(now));

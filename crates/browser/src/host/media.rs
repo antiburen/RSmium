@@ -1,0 +1,639 @@
+//! Reproductores de medios vistos desde el navegador: procesos de medios, memoria compartida
+//! y reparto de mensajes. La descarga por rangos esta en [`super::mediastream`].
+//!
+//! Para cada reproductor, el navegador pide los bytes con la politica de red de la pagina
+//! (igual que cualquier subrecurso), decide el contenedor por su contenido y se los pasa a un
+//! proceso de medios aislado. La pagina solo recibe tiempos, tamano y una seccion de solo
+//! lectura con los fotogramas; nunca el archivo.
+//!
+//! Hay como mucho un proceso de medios por renderer y perfil de aislamiento, de modo que dos
+//! sitios no comparten decodificador. Si muere, sus reproductores reciben un error y el
+//! siguiente que se abra lanza otro.
+
+use super::mediastream;
+use super::mixer::{Listener, Meter, Mixer, Notice};
+use crate::media;
+use rsm_media::mime::Formats;
+use rsm_media::shared::FrameLayout;
+use rsm_net::{Client, Request};
+use rsm_protocol::media::{FromMedia, ToMedia};
+use rsm_protocol::{MediaCommand, MediaEvent, PageId, PlayerId, ToRenderer};
+use rsm_sys::ipc::{AsyncChannel, SharedAccess, SharedMemory};
+use rsm_sys::sandbox::{self, MediaProfile, SandboxedProcess};
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::windows::io::AsHandle;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Reproductores abiertos a la vez por pagina.
+pub const MAX_PLAYERS_PER_PAGE: usize = 48;
+/// Memoria comprometida maxima de un proceso de medios.
+const MEMORY_LIMIT: usize = 2 << 30;
+/// Un proceso de medios sin reproductores se conserva este tiempo por si llega otro.
+const LINGER: Duration = Duration::from_secs(10);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
+
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Avisos para el hilo de la interfaz.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HubEvent {
+    /// La pagina empezo o dejo de emitir sonido.
+    Audible { page: PageId, audible: bool },
+    /// Ya se sabe que formatos hay.
+    Formats(Formats),
+}
+
+pub type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>;
+
+/// Como se lanza el proceso de medios.
+#[derive(Clone, Debug, Default)]
+pub struct MediaConfig {
+    /// Nunca abre el dispositivo de audio: todo va a un sumidero nulo que mide lo que sonaria.
+    pub null_audio: bool,
+    /// Argumentos que sustituyen a los normales (pruebas con su propio binario).
+    pub launch_args: Option<Vec<OsString>>,
+}
+
+pub(super) struct Process {
+    pub process: SandboxedProcess,
+    pub chan: AsyncChannel,
+    /// Desde cuando no tiene reproductores.
+    idle: Mutex<Option<Instant>>,
+    dead: AtomicBool,
+}
+
+/// Lo que el proceso de medios pide: numero de descarga, desde donde y hasta donde.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Want {
+    pub stream: u32,
+    pub offset: u64,
+    pub upto: u64,
+}
+
+pub(super) struct Player {
+    pub key: u32,
+    pub page: PageId,
+    id: PlayerId,
+    pub host: u32,
+    pub renderer: Arc<SandboxedProcess>,
+    chan: Arc<AsyncChannel>,
+    pub process: Mutex<Option<Arc<Process>>>,
+    pub want: Mutex<Option<Want>>,
+    pub cv: Condvar,
+    closed: AtomicBool,
+    errored: AtomicBool,
+    /// Longitud del recurso y duracion, para traducir bytes a tiempo.
+    pub length: Mutex<Option<u64>>,
+    duration: Mutex<i64>,
+    seek: AtomicU32,
+    /// Ordenes recibidas antes de que hubiera proceso o reloj.
+    pub early: Mutex<Early>,
+}
+
+/// Ultimo valor de cada orden que llego antes de tiempo.
+#[derive(Default)]
+pub(super) struct Early {
+    /// El reproductor ya recibe las ordenes directamente.
+    pub open: bool,
+    pub playing: bool,
+    pub seek: Option<(i64, u32)>,
+    pub rate: Option<f32>,
+    pub volume: Option<(f32, bool)>,
+    pub hidden: bool,
+}
+
+impl Player {
+    pub fn tell(&self, event: MediaEvent) {
+        if event.is_valid() {
+            let _ = self.chan.send(ToRenderer::MediaEvent { page: self.page, player: self.id, event }.encode());
+        }
+    }
+
+    /// Solo se comunica el primer error.
+    pub fn fail(&self, code: u8, message: &str) {
+        if !self.errored.swap(true, Ordering::AcqRel) {
+            self.tell(MediaEvent::Error { code, message: message.chars().take(120).collect() });
+        }
+    }
+
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn stop(&self) {
+        // Con el candado de `want`: quien espera no puede perderse el aviso.
+        let g = lock(&self.want);
+        self.closed.store(true, Ordering::Release);
+        drop(g);
+        self.cv.notify_all();
+    }
+
+    pub fn close(&self) {
+        self.stop();
+        if let Some(p) = lock(&self.process).take() {
+            let _ = p.chan.send(ToMedia::Close { player: self.key }.encode());
+        }
+    }
+
+    fn to_media(&self, m: &ToMedia) {
+        if let Some(p) = &*lock(&self.process) {
+            let _ = p.chan.send(m.encode());
+        }
+    }
+}
+
+pub(super) struct Inner {
+    cfg: MediaConfig,
+    processes: Mutex<HashMap<(u32, MediaProfile), Arc<Process>>>,
+    players: Mutex<HashMap<u32, Arc<Player>>>,
+    next: AtomicU32,
+    listener: HubListener,
+    audible: Mutex<HashMap<u32, PageId>>,
+    formats: Mutex<Option<Formats>>,
+    mixer: Mutex<Option<Arc<Mixer>>>,
+    pub muted: Mutex<Vec<PageId>>,
+    pub hidden: Mutex<Vec<PageId>>,
+}
+
+/// Todos los reproductores del navegador.
+pub struct MediaHub {
+    inner: Arc<Inner>,
+}
+
+impl Inner {
+    pub fn mixer(self: &Arc<Self>) -> Arc<Mixer> {
+        let mut g = lock(&self.mixer);
+        if let Some(m) = &*g {
+            return m.clone();
+        }
+        let weak = Arc::downgrade(self);
+        let listener: Listener = Arc::new(move |n| {
+            if let Some(i) = weak.upgrade() {
+                i.notice(n);
+            }
+        });
+        let m = Arc::new(Mixer::new(self.cfg.null_audio, listener));
+        *g = Some(m.clone());
+        m
+    }
+
+    fn player(&self, key: u32) -> Option<Arc<Player>> {
+        lock(&self.players).get(&key).cloned()
+    }
+
+    fn notice(&self, n: Notice) {
+        match n {
+            Notice::Data { player, enough } => {
+                if let Some(p) = self.player(player) {
+                    p.tell(MediaEvent::Ready { state: if enough { 4 } else { 2 } });
+                }
+            }
+            Notice::Audible { player, audible } => {
+                let found = if audible { self.player(player).map(|p| p.page) } else { None };
+                let mut g = lock(&self.audible);
+                let page = match found {
+                    Some(page) => {
+                        g.insert(player, page);
+                        page
+                    }
+                    None => match g.remove(&player) {
+                        Some(p) => p,
+                        None => return,
+                    },
+                };
+                let any = g.values().any(|p| *p == page);
+                drop(g);
+                (self.listener)(HubEvent::Audible { page, audible: any });
+            }
+        }
+    }
+
+    /// Lanza un proceso de medios y espera su saludo.
+    fn launch(self: &Arc<Self>, owner: Option<(u32, MediaProfile)>, profile: MediaProfile) -> Result<(Arc<Process>, std::sync::mpsc::Receiver<FromMedia>), String> {
+        let mut cfg = sandbox::media_config(profile);
+        let (arg, env) = match profile {
+            MediaProfile::Strict => (media::ARG_STRICT, "estricto"),
+            MediaProfile::Extensions => (media::ARG_EXTENSIONS, "extensiones"),
+        };
+        match &self.cfg.launch_args {
+            Some(a) => {
+                cfg.args = a.clone();
+                cfg.env = vec![(media::ENV_PROFILE.into(), env.into())];
+            }
+            None => cfg.args = vec![arg.into()],
+        }
+        cfg.memory_limit = MEMORY_LIMIT;
+        cfg.limits = media::channel_limits();
+        let (process, chan) = sandbox::launch(&cfg).map_err(|e| e.to_string())?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let weak = Arc::downgrade(self);
+        let mut greeted = false;
+        let chan = chan
+            .spawn(move |r| {
+                let Some(inner) = weak.upgrade() else { return };
+                let m = r.ok().and_then(|b| FromMedia::decode(&b).ok());
+                match (m, owner) {
+                    (Some(m @ FromMedia::Hello { .. }), _) if !greeted => {
+                        greeted = true;
+                        let _ = tx.send(m);
+                    }
+                    (Some(m @ FromMedia::Formats { .. }), None) if greeted => {
+                        let _ = tx.send(m);
+                    }
+                    (Some(m), Some(o)) if greeted => inner.on_message(o, m),
+                    // Canal roto o mensaje invalido: el proceso deja de ser de fiar.
+                    (_, Some(o)) => inner.process_gone(o),
+                    (_, None) => {}
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let p = Arc::new(Process { process, chan, idle: Mutex::new(None), dead: AtomicBool::new(false) });
+        match rx.recv_timeout(HELLO_TIMEOUT) {
+            Ok(FromMedia::Hello { version }) if version == rsm_protocol::media::MEDIA_PROTOCOL_VERSION => Ok((p, rx)),
+            _ => Err("el proceso de medios no arranco".into()),
+        }
+    }
+
+    pub fn process(self: &Arc<Self>, key: (u32, MediaProfile)) -> Result<Arc<Process>, String> {
+        // Se lanza con el mapa cerrado: dos reproductores a la vez no deben crear dos procesos.
+        let mut g = lock(&self.processes);
+        if let Some(p) = g.get(&key).filter(|p| !p.dead.load(Ordering::Acquire)) {
+            *lock(&p.idle) = None;
+            return Ok(p.clone());
+        }
+        let (p, _) = self.launch(Some(key), key.1)?;
+        g.insert(key, p.clone());
+        Ok(p)
+    }
+
+    fn process_gone(self: &Arc<Self>, key: (u32, MediaProfile)) {
+        let Some(p) = lock(&self.processes).remove(&key) else { return };
+        p.dead.store(true, Ordering::Release);
+        let _ = p.process.kill();
+        let players: Vec<Arc<Player>> = lock(&self.players).values().cloned().collect();
+        let mixer = self.mixer();
+        for x in players {
+            let mine = {
+                let mut g = lock(&x.process);
+                let mine = g.as_ref().is_some_and(|q| Arc::ptr_eq(q, &p));
+                if mine {
+                    g.take();
+                }
+                mine
+            };
+            if mine {
+                x.stop();
+                mixer.play(x.key, false);
+                x.fail(3, "el decodificador se cerro");
+            }
+        }
+        // Quien ejecuta esto es el hilo lector de ese canal: soltarlo aqui seria esperarse a si mismo.
+        let _ = std::thread::Builder::new().name("rsm-medios-fin".into()).spawn(move || drop(p));
+    }
+
+    /// Mensaje de un proceso de medios. Se valida contra lo que el navegador sabe.
+    fn on_message(self: &Arc<Self>, owner: (u32, MediaProfile), m: FromMedia) {
+        use FromMedia as F;
+        let key = match &m {
+            F::Hello { .. } | F::Formats { .. } => return,
+            F::Want { player, .. }
+            | F::VideoConfig { player, .. }
+            | F::Metadata { player, .. }
+            | F::Ready { player, .. }
+            | F::Buffered { player, .. }
+            | F::Seeked { player, .. }
+            | F::Ended { player }
+            | F::Error { player, .. } => *player,
+        };
+        let Some(p) = self.player(key) else { return };
+        if p.host != owner.0 {
+            return self.process_gone(owner);
+        }
+        let mixer = self.mixer();
+        match m {
+            F::Want { stream, offset, upto, .. } => {
+                *lock(&p.want) = Some(Want { stream, offset, upto });
+                p.cv.notify_all();
+            }
+            F::VideoConfig { width, height, .. } => {
+                let Some(layout) = FrameLayout::new(width, height) else { return };
+                let len = layout.total_len();
+                let Ok(shm) = SharedMemory::create(len) else { return p.fail(3, "memoria de video") };
+                let Some(proc) = lock(&p.process).clone() else { return };
+                let (Ok(a), Ok(b)) = (
+                    shm.share_with(p.renderer.as_handle(), SharedAccess::ReadOnly),
+                    shm.share_with(proc.process.as_handle(), SharedAccess::ReadWrite),
+                ) else {
+                    return;
+                };
+                p.tell(MediaEvent::Frames { handle: a.0, len: len as u64, width, height });
+                let _ = proc.chan.send(ToMedia::Frames { player: key, handle: b.0, len: len as u64, width, height }.encode());
+            }
+            F::Metadata { duration, width, height, has_audio, has_video, .. } => {
+                *lock(&p.duration) = duration;
+                mixer.set_tracks(key, has_audio, has_video);
+                p.tell(MediaEvent::Metadata { duration, width, height, has_audio, has_video, seekable: lock(&p.length).is_some() });
+            }
+            F::Ready { state, .. } => p.tell(MediaEvent::Ready { state }),
+            F::Buffered { ranges, .. } => {
+                let (Some(total), duration) = (*lock(&p.length), *lock(&p.duration)) else { return };
+                if total == 0 || duration <= 0 {
+                    return;
+                }
+                // Aproximacion habitual en descarga progresiva: tiempo proporcional a los bytes.
+                let t = |b: u64| (i128::from(b.min(total)) * i128::from(duration) / i128::from(total)) as i64;
+                let done = ranges.len() == 1 && ranges[0].0 == 0 && ranges[0].1 >= total;
+                p.tell(MediaEvent::Buffered { ranges: ranges.iter().map(|r| (t(r.0), t(r.1))).collect(), done });
+            }
+            F::Seeked { seq, ticks, .. } => {
+                // Solo cuenta el ultimo salto pedido.
+                if seq == p.seek.load(Ordering::Acquire) {
+                    mixer.seeked(key);
+                    p.tell(MediaEvent::Seeked { seq, ticks });
+                }
+            }
+            F::Ended { .. } => p.tell(MediaEvent::Ended {}),
+            F::Error { code, message, .. } => {
+                mixer.play(key, false);
+                p.fail(code, &message);
+            }
+            F::Hello { .. } | F::Formats { .. } => {}
+        }
+    }
+
+    fn close(&self, key: u32) {
+        let Some(p) = lock(&self.players).remove(&key) else { return };
+        p.close();
+        let mixer = lock(&self.mixer).clone();
+        if let Some(m) = mixer {
+            m.remove(key);
+        }
+    }
+}
+
+impl MediaHub {
+    pub fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub {
+        MediaHub {
+            inner: Arc::new(Inner {
+                cfg,
+                processes: Mutex::default(),
+                players: Mutex::default(),
+                next: AtomicU32::new(1),
+                listener,
+                audible: Mutex::default(),
+                formats: Mutex::new(None),
+                mixer: Mutex::new(None),
+                muted: Mutex::default(),
+                hidden: Mutex::default(),
+            }),
+        }
+    }
+
+    /// Averigua en segundo plano que formatos hay: crea de verdad cada decodificador dentro de
+    /// un proceso de medios de cada perfil, que se cierra al acabar. Avisa con
+    /// [`HubEvent::Formats`].
+    pub fn probe(&self) {
+        let inner = self.inner.clone();
+        let _ = std::thread::Builder::new().name("rsm-medios-formatos".into()).spawn(move || {
+            let mut names: Vec<String> = Vec::new();
+            for profile in [MediaProfile::Strict, MediaProfile::Extensions] {
+                let Ok((p, rx)) = inner.launch(None, profile) else { continue };
+                let _ = p.chan.send(ToMedia::Probe {}.encode());
+                if let Ok(FromMedia::Formats { formats }) = rx.recv_timeout(HELLO_TIMEOUT) {
+                    for f in formats {
+                        if !names.contains(&f) {
+                            names.push(f);
+                        }
+                    }
+                }
+                let _ = p.chan.send(ToMedia::Shutdown {}.encode());
+                let _ = p.process.wait(Some(Duration::from_millis(500)));
+            }
+            let f = Formats::new(names);
+            *lock(&inner.formats) = Some(f.clone());
+            (inner.listener)(HubEvent::Formats(f));
+        });
+    }
+
+    pub fn formats(&self) -> Option<Formats> {
+        lock(&self.inner.formats).clone()
+    }
+
+    /// Abre un reproductor. `request` es la peticion ya construida por el intermediario.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String) {
+        let inner = &self.inner;
+        let key = inner.next.fetch_add(1, Ordering::Relaxed);
+        let p = Arc::new(Player {
+            key,
+            page,
+            id,
+            host,
+            renderer,
+            chan,
+            process: Mutex::new(None),
+            want: Mutex::new(None),
+            cv: Condvar::new(),
+            closed: AtomicBool::new(false),
+            errored: AtomicBool::new(false),
+            length: Mutex::new(None),
+            duration: Mutex::new(-1),
+            seek: AtomicU32::new(0),
+            early: Mutex::default(),
+        });
+        {
+            let mut g = lock(&inner.players);
+            if g.values().filter(|x| x.page == page).count() >= MAX_PLAYERS_PER_PAGE {
+                drop(g);
+                return p.fail(4, "demasiados reproductores en la pagina");
+            }
+            g.insert(key, p.clone());
+        }
+        let i2 = inner.clone();
+        let spawned = std::thread::Builder::new().name("rsm-medios-red".into()).stack_size(512 << 10).spawn(move || {
+            if let Err((code, why)) = mediastream::run(&i2, &p, &client, &request, &mime)
+                && !p.closed()
+            {
+                p.fail(code, &why);
+            }
+        });
+        if spawned.is_err() {
+            inner.close(key);
+        }
+    }
+
+    fn find(&self, page: PageId, id: PlayerId) -> Option<Arc<Player>> {
+        // El identificador lo elige la pagina: si lo repite, cuenta el ultimo.
+        lock(&self.inner.players).values().filter(|p| p.page == page && p.id == id).max_by_key(|p| p.key).cloned()
+    }
+
+    pub fn command(&self, page: PageId, id: PlayerId, c: MediaCommand) {
+        let Some(p) = self.find(page, id) else { return };
+        let mixer = self.inner.mixer();
+        let mut early = lock(&p.early);
+        if let MediaCommand::Seek { seq, .. } = c {
+            p.seek.store(seq, Ordering::Release);
+        }
+        if !early.open {
+            match c {
+                MediaCommand::Play {} => early.playing = true,
+                MediaCommand::Pause {} => early.playing = false,
+                MediaCommand::Seek { ticks, seq } => early.seek = Some((ticks, seq)),
+                MediaCommand::Rate { rate } => early.rate = Some(rate),
+                MediaCommand::Volume { volume, muted } => early.volume = Some((volume, muted)),
+                MediaCommand::Visible { visible } => early.hidden = !visible,
+            }
+            return;
+        }
+        match c {
+            MediaCommand::Play {} => {
+                mixer.play(p.key, !p.errored.load(Ordering::Acquire));
+                // Despierta al reproductor, que en pausa duerme mas.
+                p.to_media(&ToMedia::Visible { player: p.key, visible: !early.hidden });
+            }
+            MediaCommand::Pause {} => mixer.play(p.key, false),
+            MediaCommand::Seek { ticks, seq } => {
+                mixer.seek(p.key, ticks);
+                p.to_media(&ToMedia::Seek { player: p.key, ticks, seq });
+            }
+            MediaCommand::Rate { rate } => mixer.set_rate(p.key, rate),
+            MediaCommand::Volume { volume, muted } => mixer.set_volume(p.key, volume, muted),
+            MediaCommand::Visible { visible } => {
+                early.hidden = !visible;
+                p.to_media(&ToMedia::Visible { player: p.key, visible });
+            }
+        }
+    }
+
+    pub fn close(&self, page: PageId, id: PlayerId) {
+        while let Some(p) = self.find(page, id) {
+            self.inner.close(p.key);
+        }
+    }
+
+    fn close_where(&self, f: impl Fn(&Player) -> bool) {
+        let keys: Vec<u32> = lock(&self.inner.players).values().filter(|p| f(p)).map(|p| p.key).collect();
+        for k in keys {
+            self.inner.close(k);
+        }
+    }
+
+    /// La pagina cambio de documento.
+    pub fn close_page(&self, page: PageId) {
+        self.close_where(|p| p.page == page);
+    }
+
+    /// La pagina se cerro: tampoco se recuerda si estaba en silencio.
+    pub fn forget_page(&self, page: PageId) {
+        self.close_page(page);
+        lock(&self.inner.muted).retain(|p| *p != page);
+        lock(&self.inner.hidden).retain(|p| *p != page);
+    }
+
+    /// El renderer termino: sus procesos de medios tambien.
+    pub fn close_host(&self, host: u32) {
+        self.close_where(|p| p.host == host);
+        let gone: Vec<Arc<Process>> = {
+            let mut g = lock(&self.inner.processes);
+            let keys: Vec<_> = g.keys().filter(|k| k.0 == host).copied().collect();
+            keys.iter().filter_map(|k| g.remove(k)).collect()
+        };
+        for p in gone {
+            let _ = p.process.kill();
+        }
+    }
+
+    pub fn set_page_muted(&self, page: PageId, muted: bool) {
+        {
+            let mut g = lock(&self.inner.muted);
+            g.retain(|p| *p != page);
+            if muted {
+                g.push(page);
+            }
+        }
+        let keys: Vec<u32> = lock(&self.inner.players).values().filter(|p| p.page == page).map(|p| p.key).collect();
+        for k in keys {
+            self.inner.mixer().set_tab_muted(k, muted);
+        }
+    }
+
+    /// La pagina se oculto o volvio a verse.
+    pub fn set_page_visible(&self, page: PageId, visible: bool) {
+        {
+            let mut g = lock(&self.inner.hidden);
+            g.retain(|p| *p != page);
+            if !visible {
+                g.push(page);
+            }
+        }
+        let keys: Vec<u32> = lock(&self.inner.players).values().filter(|p| p.page == page).map(|p| p.key).collect();
+        for k in keys {
+            self.inner.mixer().set_hidden(k, !visible);
+        }
+    }
+
+    /// Termina los procesos que llevan un rato sin reproductores.
+    pub fn housekeeping(&self, now: Instant) {
+        let Ok(mut g) = self.inner.processes.try_lock() else { return };
+        if g.is_empty() {
+            return;
+        }
+        let players: Vec<Arc<Player>> = lock(&self.inner.players).values().cloned().collect();
+        let used: Vec<usize> = players.iter().filter_map(|p| lock(&p.process).as_ref().map(|q| Arc::as_ptr(q) as usize)).collect();
+        // Uno recien pedido puede no constar aun en su reproductor: el plazo lo protege.
+        let expired: Vec<_> = g
+            .iter()
+            .filter(|(_, p)| {
+                let mut idle = lock(&p.idle);
+                if used.contains(&(Arc::as_ptr(p) as usize)) {
+                    *idle = None;
+                    return false;
+                }
+                now.duration_since(*idle.get_or_insert(now)) > LINGER
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        let gone: Vec<Arc<Process>> = expired.iter().filter_map(|k| g.remove(k)).collect();
+        // Soltar un proceso espera a su hilo lector, que puede querer este mismo candado.
+        drop(g);
+        for p in gone {
+            let _ = p.process.kill();
+        }
+    }
+
+    /// Procesos de medios vivos: identificador, memoria privada y residente.
+    pub fn processes(&self) -> Vec<(u32, u64, u64)> {
+        let g = lock(&self.inner.processes);
+        g.values().map(|p| (p.process.pid(), p.process.memory_usage().unwrap_or_default())).map(|(pid, m)| (pid, m.private_bytes, m.working_set)).collect()
+    }
+
+    /// Termina a la fuerza los procesos de medios (pruebas de robustez).
+    pub fn kill_processes(&self) {
+        for p in lock(&self.inner.processes).values() {
+            let _ = p.process.kill();
+        }
+    }
+
+    /// Cifras de los reproductores de una pagina (pruebas y diagnostico).
+    pub fn meters(&self, page: PageId) -> Vec<Meter> {
+        let mixer = self.inner.mixer();
+        let mut keys: Vec<u32> = lock(&self.inner.players).values().filter(|p| p.page == page).map(|p| p.key).collect();
+        keys.sort_unstable();
+        keys.into_iter().filter_map(|k| mixer.meter(k)).collect()
+    }
+}
+
+impl Drop for MediaHub {
+    fn drop(&mut self) {
+        self.close_where(|_| true);
+        let all: Vec<Arc<Process>> = lock(&self.inner.processes).drain().map(|(_, p)| p).collect();
+        for p in all {
+            let _ = p.process.kill();
+        }
+    }
+}

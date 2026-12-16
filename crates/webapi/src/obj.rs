@@ -41,6 +41,9 @@ pub(crate) enum ObjData {
     Mql(Box<crate::window_api::MqlData>),
     Validity(NodeId),
     Rects(Vec<crate::host::Rect>),
+    TimeRanges(Vec<(f64, f64)>),
+    /// Codigo y mensaje de `MediaError`.
+    MediaError(u8, String),
 }
 
 #[derive(Clone)]

@@ -58,6 +58,9 @@ wire_enum! {
         },
         /// Hubo un refresco del monitor despues de un `FrameRequest`.
         FrameTick = 31 { page: PageId },
+        MediaEvent = 32 { page: PageId, player: PlayerId, event: MediaEvent },
+        /// Formatos de medios que el sistema decodifica de verdad (ver `rsm_media::mime`).
+        MediaFormats = 33 { formats: Vec<String> },
     }
 }
 
@@ -103,6 +106,12 @@ wire_enum! {
         Reload = 25 { page: PageId, doc: DocumentId },
         /// Pide un `FrameTick` tras el proximo refresco del monitor.
         FrameRequest = 26 { page: PageId },
+        /// Abre un reproductor para `url`. `mime`: tipo declarado por la pagina, si lo hay.
+        MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String },
+        MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand },
+        MediaClose = 29 { page: PageId, player: PlayerId },
+        /// Un video de la pagina pasa a ocupar toda la pantalla, o deja de hacerlo.
+        Fullscreen = 30 { page: PageId, on: bool },
     }
 }
 
@@ -218,6 +227,8 @@ impl ToRenderer {
                 check(visited.iter().all(|u| u.len() <= limits::MAX_VISITED_URL), "visitados")?;
                 check(*history_length >= 1, "historial")
             }
+            MediaEvent { event, .. } => check(event.is_valid(), "evento de medios"),
+            MediaFormats { formats } => check(formats.len() <= 64 && formats.iter().all(|f| f.len() <= 64), "formatos de medios"),
             FontData { file, shared } => {
                 check(*file < limits::MAX_FONT_FILES, "archivo de fuente")?;
                 check(shared.is_none_or(|(_, len)| len > 0 && len <= limits::MAX_FONT_BYTES), "fuente compartida")
@@ -307,6 +318,12 @@ impl ToBrowser {
                 check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_REQUEST_BODY), "cuerpo")
             }
             FontRequest { file } => check(*file < limits::MAX_FONT_FILES, "archivo de fuente"),
+            MediaOpen { url, mime, .. } => {
+                check_url(url)?;
+                max_len(mime, 256, "tipo de medio")?;
+                no_controls(mime, "tipo de medio")
+            }
+            MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
             ClipboardWrite { text, .. } => max_len(text, limits::MAX_CLIPBOARD_TEXT, "portapapeles"),
             SameDocumentNavigation { url, .. } => check_url(url),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),

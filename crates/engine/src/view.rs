@@ -52,6 +52,8 @@ pub(crate) struct Env {
     pub scripting: bool,
     /// Un compositor del anfitrion desplaza el documento (ver [`crate::compose`]).
     pub composited: bool,
+    /// Formatos de medios que el sistema decodifica, si ya se sabe.
+    pub formats: Option<rsm_media::mime::Formats>,
 }
 
 impl Env {
@@ -77,6 +79,7 @@ pub(crate) struct Shared {
     pub images: RefCell<Images>,
     pub nodes: RefCell<HashMap<NodeId, NodeImage>>,
     pub forms: RefCell<Forms>,
+    pub media: RefCell<crate::media::Medias>,
     pub shaper: RefCell<Rc<TextShaper>>,
     base: RefCell<Url>,
     urls: RefCell<HashMap<UrlRef, Option<Rc<str>>>>,
@@ -85,6 +88,11 @@ pub(crate) struct Shared {
 impl Shared {
     pub fn shaper(&self) -> Rc<TextShaper> {
         self.shaper.borrow().clone()
+    }
+
+    /// URL base del documento.
+    pub fn base(&self) -> Url {
+        self.base.borrow().clone()
     }
 
     /// URL absoluta de un `url()`. `None` si no es valida o solo es un fragmento.
@@ -140,6 +148,7 @@ impl ReplacedContent for Shared {
             "canvas" => Some(NaturalSize::fixed(dim("width", 300.0), dim("height", 150.0))),
             "iframe" => Some(NaturalSize::control(300.0, 150.0, None)),
             "audio" => Some(NaturalSize::control(300.0, 54.0, None)),
+            "video" if self.media.borrow().size(n).is_some() => self.media.borrow().size(n).map(|(w, h)| NaturalSize::fixed(w as f32, h as f32)),
             "video" => Some(self.node_image(n).and_then(|i| i.2).unwrap_or(NaturalSize::fixed(300.0, 150.0))),
             // Sin complementos, se muestra su contenido alternativo.
             "object" | "embed" => None,
@@ -304,6 +313,7 @@ impl View {
             images: RefCell::new(Images::new(env.fonts.clone(), env.waker.clone(), env.visible)),
             nodes: RefCell::default(),
             forms: RefCell::default(),
+            media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
             shaper: RefCell::new(shaper.clone()),
             base: RefCell::new(base.clone()),
             urls: RefCell::default(),

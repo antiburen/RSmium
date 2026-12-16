@@ -164,7 +164,7 @@ impl BrowserWindow {
             }
             let tab = &self.tabs[i];
             let is_active = i == active;
-            let hovered = matches!(self.hover, Some(Hit::Tab(j) | Hit::TabClose(j)) if j == i);
+            let hovered = matches!(self.hover, Some(Hit::Tab(j) | Hit::TabClose(j) | Hit::TabSound(j)) if j == i);
             if is_active {
                 // Pestana activa unida a la barra con "pies" curvos.
                 let body = Rect::new(r.x, r.y, r.w, r.h + 1.0);
@@ -222,7 +222,16 @@ impl BrowserWindow {
             }
             if !tab.pinned && r.w >= 52.0 {
                 let tx = icon.right() + 8.0;
-                let right = if show_close { r.right() - 30.0 } else { r.right() - 10.0 };
+                let mut right = if show_close { r.right() - 30.0 } else { r.right() - 10.0 };
+                if tab.audible || tab.muted {
+                    let sr = Rect::new(right - 20.0, r.y + (r.h - 20.0) / 2.0, 20.0, 20.0);
+                    if self.hover == Some(Hit::TabSound(i)) {
+                        p.rrect(sr, 10.0, t.button_hover);
+                    }
+                    p.icon(if tab.muted { Icon::SoundOff } else { Icon::Sound }, sr.inflate(-3.0, -3.0), t.icon);
+                    p.hit(sr, Hit::TabSound(i));
+                    right -= 24.0;
+                }
                 let tr = Rect::new(tx, r.y, (right - tx).max(0.0), r.h);
                 let title = tab.title();
                 p.text_in(&title, tr, 12.0, if is_active { t.tab_text } else { t.tab_text_inactive }, false, Align::Left);

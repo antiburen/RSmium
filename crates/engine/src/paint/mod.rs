@@ -20,6 +20,7 @@ use crate::svg;
 use crate::util;
 use crate::view::View;
 use crate::controls;
+use crate::mediaui;
 use boxes::{inner_radii, outer_radii};
 use rsm_css::values::*;
 use rsm_css::{ComputedStyle, VisitedColors};
@@ -221,7 +222,7 @@ impl View {
             range: [(m.min_left * s, (m.max_left * s).floor()), (0.0, (m.max_top * s).floor())],
             area: IRect::new(0, 0, ((client.w * s).round() as i32).min(w as i32), ((client.h * s).round() as i32).min(h as i32)),
             cover: view.round_out(),
-            rigid,
+            rigid: rigid || self.shared.media.borrow().full.is_some(),
             own_wheel: if self.env.composited { self.own_wheel() } else { Vec::new() },
             scale: s,
             reduced_motion: self.env.reduced_motion,
@@ -289,6 +290,10 @@ impl<'a> Painter<'a> {
 
     fn run(&mut self) {
         let v = self.v;
+        let full = v.shared.media.borrow().full;
+        if let Some(n) = full {
+            return self.fullscreen(n);
+        }
         // Los grupos abiertos que no se emitieron por quedar fuera.
         let mut skipped = 0usize;
         for (at, i) in v.layout.paint().iter().enumerate() {
@@ -608,19 +613,73 @@ impl<'a> Painter<'a> {
         if let Some(k) = kind.filter(|k| *k != Kind::ImageButton) {
             return controls::paint_content(self, n, k, st, i.rect);
         }
+        if e.is_html("video") && self.video(n, i, st) {
+            return;
+        }
+        if e.is_html("audio") {
+            return mediaui::paint(self, n, st, i.rect, false);
+        }
         match shared.node_image(n) {
             Some((image, Status::Ready, size)) => self.object(&image.key, size, i, st),
             Some((_, Status::Loading, _)) => {}
             _ if e.is_html("img") => controls::paint_broken(self, i.rect, st, e.attr("alt")),
             _ if e.is_html("progress") || e.is_html("meter") => controls::paint_meter(self, n, i.rect, st),
-            _ if e.is_html("video") => self.rec.rect(self.snap(i.rect), Color::BLACK),
             _ => {}
         }
+    }
+
+    /// Fotograma actual de un video y sus controles. `false` si toca el `poster` (o nada).
+    fn video(&mut self, n: NodeId, i: &PaintItem, st: &ComputedStyle) -> bool {
+        let shared = &self.v.shared;
+        let (size, poster) = {
+            let g = shared.media.borrow();
+            (g.size(n), g.get(n).is_none_or(|m| m.shows_poster()))
+        };
+        let has_poster = matches!(shared.node_image(n), Some((_, Status::Ready, _)));
+        let mut done = false;
+        if let Some((w, h)) = size.filter(|_| !(poster && has_poster)) {
+            let natural = rsm_layout::NaturalSize::fixed(w as f32, h as f32);
+            self.fitted(|p, w, _| p.v.shared.media.borrow_mut().picture(n, w), natural, i, st, ImageQuality::Low);
+            done = true;
+        }
+        if mediaui::has_controls(self.doc, n, false) {
+            if !done && has_poster && let Some((image, _, size)) = shared.node_image(n) {
+                self.object(&image.key, size, i, st);
+            }
+            mediaui::paint(self, n, st, i.rect, false);
+            done = true;
+        }
+        done
+    }
+
+    /// El video a pantalla completa, con sus controles, en vez de la pagina.
+    fn fullscreen(&mut self, n: NodeId) {
+        let Some(st) = self.v.styles.style(n) else { return };
+        let (w, h) = self.v.env.css_size();
+        let port = rsm_layout::Rect::new(0.0, 0.0, w, h);
+        let all = self.snap(port);
+        self.rec.rect(all, Color::BLACK);
+        let size = self.v.shared.media.borrow().size(n);
+        if let Some((vw, vh)) = size {
+            let k = (w / vw as f32).min(h / vh as f32);
+            let (iw, ih) = (vw as f32 * k, vh as f32 * k);
+            let dest = self.snap(rsm_layout::Rect::new((w - iw) / 2.0, (h - ih) / 2.0, iw, ih));
+            let picture = self.v.shared.media.borrow_mut().picture(n, dest.w);
+            if let Some(b) = picture {
+                self.rec.image(&b, whole(&b), dest, ImageQuality::Low);
+            }
+        }
+        mediaui::paint(self, n, &st, port, true);
     }
 
     /// Imagen con `object-fit` y `object-position`, recortada al hueco.
     fn object(&mut self, key: &str, size: Option<rsm_layout::NaturalSize>, i: &PaintItem, st: &ComputedStyle) {
         let Some(size) = size else { return };
+        self.fitted(|p, w, h| p.bitmap(key, w, h), size, i, st, Self::quality(st));
+    }
+
+    /// Coloca en el hueco la imagen que da `get` para un ancho y alto en pixeles.
+    fn fitted(&mut self, get: impl FnOnce(&Self, f32, f32) -> Option<Arc<Bitmap>>, size: rsm_layout::NaturalSize, i: &PaintItem, st: &ComputedStyle, quality: ImageQuality) {
         let (bw, bh) = (i.rect.w, i.rect.h);
         let ratio = size.ratio();
         let natural = (size.width.unwrap_or(bw), size.height.unwrap_or(bh));
@@ -643,7 +702,7 @@ impl<'a> Painter<'a> {
         let (x, y) = (i.rect.x + p.x.resolve(bw - w), i.rect.y + p.y.resolve(bh - h));
         let dest = self.snap(rsm_layout::Rect::new(x, y, w, h));
         let frame = self.snap(i.rect);
-        let Some(b) = self.bitmap(key, dest.w, dest.h) else { return };
+        let Some(b) = get(self, dest.w, dest.h) else { return };
         // Los radios del elemento recortan tambien su contenido.
         let radii = boxes::content_radii(st, i.rect, self.s);
         let over = w > bw + 0.5 || h > bh + 0.5;
@@ -651,7 +710,7 @@ impl<'a> Painter<'a> {
         if clip {
             self.rec.push_clip(frame, radii);
         }
-        self.rec.image(&b, whole(&b), dest, Self::quality(st));
+        self.rec.image(&b, whole(&b), dest, quality);
         if clip {
             self.rec.pop();
         }

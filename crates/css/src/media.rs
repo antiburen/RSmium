@@ -236,7 +236,8 @@ impl MediaFeature {
         if self.tests.is_empty() {
             return Some(match actual {
                 FeatureValue::Number(n) => n != 0.0,
-                FeatureValue::Ident(i) => &*i != "none",
+                // Sin valor, `no-preference` es falso igual que `none`.
+                FeatureValue::Ident(i) => !matches!(&*i, "none" | "no-preference"),
             });
         }
         Some(self.tests.iter().all(|(cmp, want)| match (&actual, want) {
@@ -433,5 +434,20 @@ impl ContainerCondition {
                 })
             })
             .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_without_value_are_false_by_default() {
+        let m = |q: &str, d: &Device| MediaList::parse_str(q).matches(d);
+        let normal = Device::default();
+        let reduced = Device { prefers_reduced_motion: true, ..Device::default() };
+        assert!(!m("(prefers-reduced-motion)", &normal) && m("(prefers-reduced-motion: no-preference)", &normal));
+        assert!(m("(prefers-reduced-motion)", &reduced) && m("(prefers-reduced-motion: reduce)", &reduced));
+        assert!(!m("(prefers-contrast)", &normal) && m("(prefers-color-scheme)", &normal));
     }
 }

@@ -48,6 +48,8 @@ pub enum Cmd {
     NewWindow,
     NewIncognito,
     CloseTab(Option<usize>),
+    /// Silencia una pestana o le devuelve el sonido.
+    MuteTab(usize),
     ReopenClosed,
     SelectTab(usize),
     NextTab,
@@ -158,13 +160,14 @@ pub fn app_menu(incognito: bool, bookmarks_bar: bool) -> Vec<MenuItem> {
     ]
 }
 
-pub fn tab_menu(i: usize, pinned: bool, count: usize, can_reopen: bool) -> Vec<MenuItem> {
+pub fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reopen: bool) -> Vec<MenuItem> {
     vec![
         MenuItem::new(s::TAB_NEW_RIGHT, "", Cmd::NewTabRight(i)),
         MenuItem::sep(),
         MenuItem::new(s::RELOAD, "Ctrl+R", Cmd::ReloadTab(i)),
         MenuItem::new(s::DUPLICATE, "", Cmd::DuplicateTab(i)),
         MenuItem::new(if pinned { s::UNPIN } else { s::PIN }, "", Cmd::PinTab(i)),
+        MenuItem::new(if muted { s::UNMUTE_TAB } else { s::MUTE_TAB }, "", Cmd::MuteTab(i)),
         MenuItem::sep(),
         MenuItem::new(s::CLOSE, "Ctrl+W", Cmd::CloseTab(Some(i))),
         MenuItem::new(s::CLOSE_OTHERS, "", Cmd::CloseOthers(i)).disabled(count < 2),

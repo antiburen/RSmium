@@ -565,6 +565,23 @@ impl w::Host for Bridge {
         self.services(None, |s| s.digest(alg, data))
     }
 
+    fn media_state(&mut self, _doc: &Document, node: NodeId) -> Option<w::MediaState> {
+        self.view(None, |v, _| v.shared.media.borrow().state(node))
+    }
+    fn media_ranges(&mut self, _doc: &Document, node: NodeId, kind: w::MediaRanges) -> Vec<(f64, f64)> {
+        self.view(Vec::new(), |v, _| v.shared.media.borrow().ranges(node, kind))
+    }
+    fn media_action(&mut self, doc: &Document, node: NodeId, action: w::MediaAction) -> bool {
+        self.view(true, |v, _| {
+            let base = v.shared.base();
+            v.canvas.stale = true;
+            v.shared.media.borrow_mut().action(doc, node, &base, action)
+        })
+    }
+    fn can_play_type(&mut self, mime: &str) -> &'static str {
+        self.view("", |v, _| v.shared.media.borrow().formats().can_play_type(mime))
+    }
+
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {
         self.view((), |v, _| v.node_inserted(doc, node));
         let mut q = self.q.borrow_mut();

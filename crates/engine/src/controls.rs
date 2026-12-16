@@ -206,7 +206,7 @@ pub(crate) fn field(v: &View, doc: &Document, n: NodeId, content: LRect, st: &Co
     Some(Field { text, content, scroll: c.scroll, masked, stops, multiline })
 }
 
-fn label(p: &mut Painter, st: &ComputedStyle, text: &str, x: f32, baseline: f32, color: Color) -> f32 {
+pub(crate) fn label(p: &mut Painter, st: &ComputedStyle, text: &str, x: f32, baseline: f32, color: Color) -> f32 {
     let shaper = p.v.shared.shaper();
     let (_, runs) = shaper.shape_paragraph(text, &style_of(st), None);
     let mut at = x;

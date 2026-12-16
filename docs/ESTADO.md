@@ -5,7 +5,7 @@
 | dom | Árbol en arena con ids generacionales, recorridos iterativos, árboles de sombra con slots y árbol aplanado, y pruebas |
 | html | Parser HTML completo (tokenizador, construcción del árbol, fragmentos, serialización, codificaciones) |
 | url | URL Standard completo, IDNA, orígenes y sitios (Public Suffix List) |
-| sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer, TLS (Schannel), CNG y DPAPI |
+| sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI |
 | codec | inflate, zlib, gzip, brotli (de una vez y en streaming), compresor deflate, CRC32, Adler32, base64 |
 | image | PNG y APNG, JPEG, GIF, WebP, BMP e ICO; animaciones bajo demanda; codificador PNG |
 | net | HTTP/1.1 y HTTP/2 sobre TLS, cookies, caché, HSTS, CORS y políticas de privacidad |
@@ -15,6 +15,7 @@
 | js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
+| media | Estado de `<audio>` y `<video>`, detección de formatos, conversión de color y memoria compartida de los reproductores |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
 | webapi | API web para scripts y módulos (grafos, mapas de importación, `import()`): DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
 | engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos y de módulo |
@@ -51,6 +52,52 @@ No soportado o pendiente:
 - La renegociación de TLS 1.2 no está probada contra un servidor real.
 - El renderer no recibe las rutas del perfil en su entorno, pero sí la del ejecutable, que puede contener el nombre de usuario si se instala en su carpeta.
 - Mica, color de título y bordes solo en Windows 11.
+
+## Medios
+
+`<audio>`, `<video>` y `Audio()` con descarga progresiva, búsqueda, controles nativos (ratón, teclado y pantalla completa),
+indicador de sonido y silencio por pestaña. Los códecs son los de Windows; `canPlayType` responde según lo que un proceso de
+medios consigue crear de verdad al arrancar. En un Windows 11 con las extensiones VP9, AV1 y Web Media instaladas:
+
+| | Se reproduce |
+|---|---|
+| MP4 | H.264, AAC, MP3 |
+| WebM | VP8, VP9, Opus (en el perfil de extensiones) |
+| Sueltos | MP3, AAC (ADTS), WAV, FLAC |
+| No | HEVC, AV1, Vorbis, Ogg, HLS, DASH |
+
+Aislamiento del proceso que decodifica, comprobado con un hijo real tras decodificar un vídeo: sin red (tampoco loopback), sin
+leer ni listar archivos del usuario, sin crear procesos, sin win32k, sin código dinámico y solo con binarios de Microsoft.
+Relajaciones respecto al renderer, todas en `sandbox::media_config`:
+- Ambos perfiles: capacidad `registryRead` (lectura del registro de la máquina). Sin ella `MFStartup` devuelve `E_NOTIMPL`.
+- Solo el de extensiones (WebM): AppContainer sin privilegios reducidos y token sin listas restrictivas. **Ese proceso puede
+  leer el registro del usuario**, aunque no tiene por dónde sacarlo salvo el canal con el navegador.
+
+Cifras en release, vídeo H.264 de 1080p a 30 fps y 8 Mb/s en bucle y en silencio, en % de un núcleo: 65-84 % en total
+(decodificación 26-41 %, renderer 30-32 %, navegador 9-11 %) y 220-225 MB de memoria privada. Chrome sin ventana, con el mismo
+vídeo: 20 % y 392 MB con aceleración; 41 % y 231 MB con todo por software. Sin ventana Chrome no presenta en pantalla, así
+que la comparación le favorece algo.
+
+Pruebas con archivos truncados y mutados con semilla fija, y matando el decodificador a mitad: el elemento recibe `error` y la
+pestaña sigue. Un vídeo VP9 de Wikimedia Commons y el MP4 de la portada de Apple se reproducen y admiten saltos.
+
+No soportado o pendiente:
+- Media Source Extensions: sin ellas no funcionan YouTube ni los reproductores HLS/DASH en JavaScript. Haría falta
+  `MediaSource`/`SourceBuffer` (estados, cola de actualizaciones, `buffered` por pista), URL `blob:` para medios, un
+  demultiplexador propio de MP4 fragmentado (el de Windows exige el archivo entero) que entregue muestras a los mismos
+  decodificadores, y expulsión por cuota: unas 2 000 a 3 000 líneas.
+- DRM (EME): queda fuera.
+- Decodificación por hardware: exige abrir el dispositivo gráfico dentro del sandbox.
+- `requestFullscreen`, `requestVideoFrameCallback`, `textTracks`, subtítulos, `captureStream`, imagen en imagen y `setSinkId`.
+- Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
+- `playbackRate` cambia también el tono (`preservesPitch` no existe). Los giros de vídeo (`rotate` del MP4) se ignoran.
+- `buffered` es proporcional a los bytes, no al índice del archivo. La CSP `media-src` no se aplica.
+- Un vídeo avanza al ritmo del hilo de la página: un script que lo ocupe congela la imagen, no el sonido.
+- Hasta que termina la comprobación de formatos (unas décimas al arrancar), `canPlayType` supone H.264, AAC, MP3 y WAV.
+- La portada de www.apple.com/es/ no llega a pedir su vídeo: asigna `src`, pero su biblioteca de animación por desplazamiento
+  no dispara la carga. Por resolver.
+- La latencia de salida (unos 120 ms en cola) no se descuenta más allá de lo que informa WASAPI, y la sincronía no se ha medido
+  con un dispositivo real: las pruebas usan un sumidero nulo.
 
 ## codec
 
@@ -215,9 +262,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - `PerformanceObserver` solo conoce `mark`, `measure` y `navigation` (sin `paint` ni `resource`), y los tiempos de la
   navegación son los del cambio de `readyState`. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
-- Web Animations, fullscreen y popover.
+- Web Animations, API de pantalla completa y popover.
 - `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
-- Contextos de canvas, WebGL, reproducción de medios, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
+- Contextos de canvas, WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Iframes sin documento propio; XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.

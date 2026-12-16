@@ -1,0 +1,12 @@
+[package]
+name = "rsm-media"
+description = "Medios: maquina de estados del elemento, formatos, conversion de color y memoria compartida"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,323 @@
+//! Descarga progresiva de un medio: peticiones de rango al cliente de red del navegador y
+//! entrega al proceso de medios, solo hasta donde este pide.
+//!
+//! Con la ventana llena la descarga se queda parada y la propia conexion frena al servidor.
+//! Si se corta, sigue por donde iba.
+
+use super::broker;
+use super::media::{Inner, Player, Process, Want, lock};
+use crate::media::Shm;
+use rsm_media::mime::Container;
+use rsm_media::shared::{CONTROL_LEN, ring_len};
+use rsm_net::{Client, Event, Fetch, Request};
+use rsm_protocol::MediaEvent;
+use rsm_protocol::media::{MAX_MEDIA_CHUNK, ToMedia};
+use rsm_sys::ipc::{IpcError, SharedAccess, SharedMemory};
+use rsm_sys::sandbox::MediaProfile;
+use std::os::windows::io::AsHandle;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Tramas del anillo de audio (algo mas de un segundo a 48 kHz).
+const RING_FRAMES: usize = 1 << 16;
+/// Reintentos seguidos de la descarga sin avanzar.
+const MAX_RETRIES: u32 = 3;
+/// Descargas que puede reiniciar un reproductor: un proceso comprometido no debe poder usarlo
+/// para machacar a un servidor.
+const MAX_RESTARTS: u32 = 5_000;
+
+/// Codigo de `MediaError` y causa.
+pub(super) type Failure = (u8, String);
+
+enum Step {
+    Data,
+    /// Nada por ahora.
+    Wait,
+    End,
+    Broken,
+}
+
+struct Download<'a> {
+    client: &'a Client,
+    request: &'a Request,
+    fetch: Option<Fetch>,
+    /// Proximo byte que se entregara.
+    pos: u64,
+    /// Bytes recibidos que aun no se han entregado.
+    rest: Vec<u8>,
+    /// Bytes que hay que descartar: el servidor no atiende rangos y se empezo de cero.
+    skip: u64,
+    ranges: bool,
+    validator: Option<String>,
+}
+
+struct Head {
+    total: Option<u64>,
+    content_type: String,
+}
+
+impl Download<'_> {
+    /// Empieza en `offset` y espera la cabecera.
+    fn start(&mut self, p: &Player, offset: u64) -> Result<Head, Failure> {
+        self.rest.clear();
+        self.fetch = None;
+        let from = if self.ranges { offset } else { 0 };
+        let validator = self.validator.as_deref().filter(|_| from > 0);
+        let mut fetch = self.client.fetch(self.request.clone().with_range(from, None, validator));
+        // Antes de tener nada, un fallo es que la fuente no sirve; despues, que fallo la red.
+        let code = if self.validator.is_none() && offset == 0 { 4 } else { 2 };
+        let head = loop {
+            if p.closed() {
+                return Err((2, String::new()));
+            }
+            match fetch.recv_timeout(Duration::from_millis(100)) {
+                Err(()) | Ok(Some(Event::Progress { .. })) => {}
+                Ok(Some(Event::Head(h))) => break h,
+                Ok(Some(Event::Error(e))) => return Err((code, e.to_string())),
+                _ => return Err((code, "respuesta vacia".into())),
+            }
+        };
+        if !(200..300).contains(&head.status) {
+            return Err((code, format!("estado {}", head.status)));
+        }
+        // Los documentos opacos que nunca se entregan a una pagina tampoco se decodifican.
+        if broker::filter_head(&head).1 {
+            return Err((4, "respuesta bloqueada".into()));
+        }
+        let content_type = head.headers.get("content-type").unwrap_or("").to_string();
+        let encoded = head.headers.get("content-encoding").is_some_and(|e| !matches!(e.trim().to_ascii_lowercase().as_str(), "" | "identity"));
+        let total = match head.content_range() {
+            Some(r) if r.start == from => r.total,
+            Some(_) => return Err((2, "rango inesperado".into())),
+            None => {
+                self.ranges = false;
+                self.skip = offset;
+                head.content_length.filter(|_| !encoded)
+            }
+        };
+        if self.ranges {
+            self.skip = 0;
+        }
+        if self.validator.is_none() {
+            let strong = head.headers.get("etag").filter(|e| !e.trim_start().starts_with("W/"));
+            self.validator = strong.or_else(|| head.headers.get("last-modified")).map(str::to_string);
+        }
+        self.pos = offset;
+        self.fetch = Some(fetch);
+        Ok(Head { total, content_type })
+    }
+
+    /// Espera un poco al siguiente trozo y lo deja en `rest`.
+    fn next(&mut self) -> Step {
+        if !self.rest.is_empty() {
+            return Step::Data;
+        }
+        let Some(f) = &mut self.fetch else { return Step::End };
+        match f.recv_timeout(Duration::from_millis(50)) {
+            Err(()) | Ok(Some(Event::Progress { .. } | Event::Head(_))) => Step::Wait,
+            Ok(Some(Event::Data(mut d))) => {
+                let n = self.skip.min(d.len() as u64);
+                d.drain(..n as usize);
+                self.skip -= n;
+                self.rest = d;
+                if self.rest.is_empty() { Step::Wait } else { Step::Data }
+            }
+            Ok(Some(Event::Done { .. })) => {
+                self.fetch = None;
+                Step::End
+            }
+            Ok(Some(Event::Error(_)) | None) => {
+                self.fetch = None;
+                Step::Broken
+            }
+        }
+    }
+}
+
+/// Envia al proceso de medios, esperando si su cola esta llena.
+fn send(p: &Player, proc: &Process, m: &ToMedia) -> bool {
+    let bytes = m.encode();
+    loop {
+        if p.closed() {
+            return false;
+        }
+        match proc.chan.send(bytes.clone()) {
+            Ok(()) => return true,
+            Err(IpcError::QueueFull) => std::thread::sleep(Duration::from_millis(5)),
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Abre el medio y atiende su descarga hasta que se cierre. Se ejecuta en su propio hilo.
+pub(super) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request: &Request, mime: &str) -> Result<(), Failure> {
+    let mut d = Download { client, request, fetch: None, pos: 0, rest: Vec::new(), skip: 0, ranges: true, validator: None };
+    let head = d.start(p, 0)?;
+    // Primeros bytes, para saber que es.
+    let mut first = Vec::new();
+    while first.len() < 64 {
+        if p.closed() {
+            return Ok(());
+        }
+        match d.next() {
+            Step::Data => first.append(&mut d.rest),
+            Step::Wait => {}
+            Step::End => break,
+            Step::Broken => return Err((2, "descarga interrumpida".into())),
+        }
+    }
+    let kind = Container::detect(&first, &head.content_type, mime).ok_or((4, "formato desconocido".to_string()))?;
+    let total = head.total.or_else(|| d.fetch.is_none().then_some(first.len() as u64));
+    *lock(&p.length) = total;
+    d.rest = first;
+
+    let proc = open(inner, p, kind, total)?;
+    let Some(proc) = proc else { return Ok(()) };
+    pump(p, &proc, &mut d, total)
+}
+
+/// Crea la memoria compartida, el reloj y el reproductor en su proceso de medios.
+fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Container, total: Option<u64>) -> Result<Option<Arc<Process>>, Failure> {
+    let profile = if kind.needs_extensions() { MediaProfile::Extensions } else { MediaProfile::Strict };
+    let proc = inner.process((p.host, profile)).map_err(|e| (4, e))?;
+    let err = |_| (3u8, "memoria compartida".to_string());
+    let control = SharedMemory::create(CONTROL_LEN).map_err(err)?;
+    let audio = SharedMemory::create(ring_len(RING_FRAMES)).map_err(err)?;
+    let to_renderer = control.share_with(p.renderer.as_handle(), SharedAccess::ReadOnly).map_err(err)?;
+    let media = proc.process.as_handle();
+    let hc = control.share_with(media, SharedAccess::ReadWrite).map_err(err)?;
+    let ha = audio.share_with(media, SharedAccess::ReadWrite).map_err(err)?;
+    let message = ToMedia::Open {
+        player: p.key,
+        container: kind as u8,
+        length: total.and_then(|l| i64::try_from(l).ok()).unwrap_or(-1),
+        seekable: total.is_some(),
+        control: hc.0,
+        audio: ha.0,
+        audio_len: audio.len() as u64,
+    };
+    let mixer = inner.mixer();
+    if !mixer.add(p.key, Arc::new(Shm(control)), Shm(audio)) {
+        return Err((3, "reloj".into()));
+    }
+    if lock(&inner.muted).contains(&p.page) {
+        mixer.set_tab_muted(p.key, true);
+    }
+    if lock(&inner.hidden).contains(&p.page) {
+        mixer.set_hidden(p.key, true);
+    }
+    p.tell(MediaEvent::Control { handle: to_renderer.0 });
+    *lock(&p.process) = Some(proc.clone());
+    if !send(p, &proc, &message) {
+        // Se cerro entre medias, o el proceso murio y ya se aviso.
+        let closed = p.closed();
+        p.close();
+        mixer.remove(p.key);
+        return if closed { Ok(None) } else { Err((3, "el decodificador se cerro".into())) };
+    }
+    // Lo que se ordeno antes de estar listo, y a partir de aqui las ordenes van directas.
+    let mut e = lock(&p.early);
+    e.open = true;
+    if let Some((v, m)) = e.volume {
+        mixer.set_volume(p.key, v, m);
+    }
+    if let Some(r) = e.rate {
+        mixer.set_rate(p.key, r);
+    }
+    if e.hidden {
+        let _ = proc.chan.send(ToMedia::Visible { player: p.key, visible: false }.encode());
+    }
+    if let Some((ticks, seq)) = e.seek.take() {
+        mixer.seek(p.key, ticks);
+        let _ = proc.chan.send(ToMedia::Seek { player: p.key, ticks, seq }.encode());
+    }
+    if e.playing {
+        mixer.play(p.key, true);
+    }
+    Ok(Some(proc))
+}
+
+fn pump(p: &Player, proc: &Process, d: &mut Download<'_>, total: Option<u64>) -> Result<(), Failure> {
+    let (mut retries, mut restarts) = (0u32, 0u32);
+    let mut stream = 0;
+    let mut upto = 0u64;
+    loop {
+        let asked: Option<Want> = {
+            let mut g = lock(&p.want);
+            loop {
+                if p.closed() {
+                    return Ok(());
+                }
+                if let Some(w) = g.take() {
+                    break Some(w);
+                }
+                if d.pos < upto {
+                    break None;
+                }
+                g = p.cv.wait(g).unwrap_or_else(|x| x.into_inner());
+            }
+        };
+        if let Some(w) = asked {
+            upto = w.upto;
+            // Numero nuevo: un salto. El mismo: solo se amplia hasta donde puede llegar.
+            if w.stream != stream {
+                stream = w.stream;
+                if w.offset != d.pos || (d.fetch.is_none() && d.rest.is_empty()) {
+                    (restarts, retries) = (restarts + 1, 0);
+                    if restarts > MAX_RESTARTS {
+                        return Err((2, "demasiados saltos".into()));
+                    }
+                    if !restart(p, d, w.offset, &mut retries) {
+                        d.pos = w.offset;
+                        upto = 0;
+                        send(p, proc, &ToMedia::DataEnd { player: p.key, stream, offset: w.offset, error: true });
+                        continue;
+                    }
+                }
+            }
+        }
+        match d.next() {
+            Step::Data => {
+                retries = 0;
+                let n = d.rest.len().min(MAX_MEDIA_CHUNK);
+                let data: Vec<u8> = d.rest.drain(..n).collect();
+                if !send(p, proc, &ToMedia::Data { player: p.key, stream, offset: d.pos, data: rsm_protocol::Bytes(data) }) {
+                    return Ok(());
+                }
+                d.pos += n as u64;
+            }
+            Step::Wait => {}
+            Step::End if total.is_none_or(|t| d.pos >= t) => {
+                if total.is_none() {
+                    *lock(&p.length) = Some(d.pos);
+                }
+                upto = 0;
+                send(p, proc, &ToMedia::DataEnd { player: p.key, stream, offset: d.pos, error: false });
+            }
+            // Cuerpo mas corto de lo anunciado o conexion cortada: se sigue por donde iba.
+            Step::End | Step::Broken => {
+                let at = d.pos;
+                if !restart(p, d, at, &mut retries) {
+                    upto = 0;
+                    send(p, proc, &ToMedia::DataEnd { player: p.key, stream, offset: at, error: true });
+                }
+            }
+        }
+    }
+}
+
+/// Reabre la descarga en `offset`, con unos pocos reintentos espaciados.
+fn restart(p: &Player, d: &mut Download<'_>, offset: u64, retries: &mut u32) -> bool {
+    loop {
+        if *retries > 0 {
+            std::thread::sleep(Duration::from_millis(250 * u64::from(*retries)));
+        }
+        *retries += 1;
+        if p.closed() || *retries > MAX_RETRIES + 1 {
+            return false;
+        }
+        if d.start(p, offset).is_ok() {
+            return true;
+        }
+    }
+}

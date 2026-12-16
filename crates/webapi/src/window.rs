@@ -759,6 +759,13 @@ impl Window {
         });
     }
 
+    /// Evento o resultado de `play()` de un elemento multimedia: se encola como tarea.
+    pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
+        self.run(move |cx, rt| {
+            let _ = crate::media::notice(cx, rt, node, notice);
+        });
+    }
+
     // ---- entrada del usuario ----
 
     /// Despacha un evento de confianza en `target` (la ventana con `None`).

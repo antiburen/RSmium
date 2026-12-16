@@ -113,6 +113,86 @@ pub enum StorageError {
     Denied,
 }
 
+/// Estado de un elemento `<audio>` o `<video>`, tal como lo ven los scripts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaState {
+    pub paused: bool,
+    pub ended: bool,
+    pub seeking: bool,
+    pub muted: bool,
+    pub network: u8,
+    pub ready: u8,
+    pub current_time: f64,
+    /// `NaN` si no se conoce.
+    pub duration: f64,
+    pub volume: f64,
+    pub rate: f64,
+    pub default_rate: f64,
+    pub current_src: String,
+    /// Codigo y mensaje de `MediaError`.
+    pub error: Option<(u8, String)>,
+    pub width: u32,
+    pub height: u32,
+}
+impl Default for MediaState {
+    fn default() -> Self {
+        MediaState {
+            paused: true,
+            ended: false,
+            seeking: false,
+            muted: false,
+            network: 0,
+            ready: 0,
+            current_time: 0.0,
+            duration: f64::NAN,
+            volume: 1.0,
+            rate: 1.0,
+            default_rate: 1.0,
+            current_src: String::new(),
+            error: None,
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+/// Tramos de tiempo de un elemento multimedia.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaRanges {
+    Buffered,
+    Played,
+    Seekable,
+}
+
+/// Lo que un script pide a un elemento multimedia.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MediaAction {
+    /// `load()`.
+    Load,
+    /// El atributo `src` cambio.
+    Source,
+    /// `play()`: el resultado llega con [`MediaNotice`] y este identificador.
+    Play { promise: u32 },
+    Pause,
+    Seek(f64),
+    Rate(f64),
+    DefaultRate(f64),
+    Volume(f64),
+    Muted(bool),
+}
+
+/// Lo que el integrador cuenta a los scripts de un elemento multimedia (ver
+/// [`crate::Window::media_notice`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaNotice {
+    /// Evento simple, sin burbuja.
+    Fire(&'static str),
+    /// Promesas de `play()` que se cumplen.
+    Resolve(Vec<u32>),
+    /// Promesas que se rechazan con un `DOMException` de ese nombre y mensaje.
+    Reject(Vec<u32>, &'static str, &'static str),
+}
+
 /// Algoritmos de `crypto.subtle.digest`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DigestAlgorithm {
@@ -266,6 +346,27 @@ pub trait Host {
     fn image_natural_size(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32)> {
         let _ = (doc, node);
         None
+    }
+
+    // ---- medios ----
+    /// Estado de un `<audio>` o `<video>`. `None` si no se reproducen medios.
+    fn media_state(&mut self, doc: &Document, node: NodeId) -> Option<MediaState> {
+        let _ = (doc, node);
+        None
+    }
+    fn media_ranges(&mut self, doc: &Document, node: NodeId, kind: MediaRanges) -> Vec<(f64, f64)> {
+        let _ = (doc, node, kind);
+        Vec::new()
+    }
+    /// Ejecuta una orden. `false` si el valor no se admite.
+    fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool {
+        let _ = (doc, node, action);
+        true
+    }
+    /// `canPlayType`: `""`, `"maybe"` o `"probably"`.
+    fn can_play_type(&mut self, mime: &str) -> &'static str {
+        let _ = mime;
+        ""
     }
 
     // ---- estilos ----

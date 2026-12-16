@@ -5,6 +5,7 @@
 //! `esperar <ms>`, `esperar_carga`, `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
+//! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
 //! `memoria <archivo>`, `informe <archivo>`, `descartar <pestana>`, `cerrar_ventana`, `salir`.
 
 use crate::app::App;
@@ -151,6 +152,12 @@ impl Runner {
                     let report = memory_report(app, rest);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(report.as_bytes()));
                 }
+                "silenciar" => app.exec(el, w, Cmd::MuteTab(num(0) as usize)),
+                "medios" => {
+                    let path = self.path(rest);
+                    let report = media_report(app, w);
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(report.as_bytes()));
+                }
                 "informe" => {
                     let path = self.path(rest);
                     let t = app.s.first_paint.map_or(-1.0, |d| d.as_secs_f64() * 1000.0);
@@ -216,6 +223,20 @@ pub fn memory_report(app: &App, label: &str) -> String {
         ));
     }
     s.push_str(&format!("  total privada={:.1} MB\n", total as f64 / 1048576.0));
+    s
+}
+
+/// Reproductores de la pestana activa y procesos de medios.
+fn media_report(app: &App, w: usize) -> String {
+    let win = &app.windows[w];
+    let tab = win.tab();
+    let mut s = format!("pestana: suena={} silenciada={}\n", tab.audible, tab.muted);
+    for m in tab.page.map(|p| app.s.procs.media.meters(p)).unwrap_or_default() {
+        s.push_str(&format!("  reloj={:.3} s, muestras={}, energia media={:.6}, energia al dispositivo={:.6}, dispositivo abierto={}\n", m.clock, m.samples, m.mean_energy, m.device_energy, m.device_open));
+    }
+    for (pid, private, ws) in app.s.procs.media.processes() {
+        s.push_str(&format!("  proceso de medios pid={pid}: privada={:.1} MB, conjunto de trabajo={:.1} MB\n", private as f64 / 1048576.0, ws as f64 / 1048576.0));
+    }
     s
 }
 

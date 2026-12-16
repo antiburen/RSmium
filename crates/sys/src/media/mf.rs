@@ -1,0 +1,995 @@
+//! Demultiplexado y decodificacion con Media Foundation, sin pasar por el registro.
+//!
+//! El contenedor lo abre su manejador de flujo de bytes (creado directamente desde su DLL de
+//! System32) y un Source Reader entrega las muestras comprimidas, con busqueda. Los
+//! decodificadores son transformadas (MFT) del sistema creadas igual y manejadas a mano:
+//! siempre por software (no se les da ningun dispositivo Direct3D).
+
+use super::com::{self, Attrs, ComPtr, GUID, PROPVARIANT, com_call, fourcc, guid, hr_check, hr_error};
+use super::stream::{self, ByteSource, Waiter};
+use crate::w32::HRESULT;
+use std::ffi::c_void;
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Unidades de tiempo de Media Foundation por segundo (100 ns).
+pub const TICKS_PER_SECOND: i64 = 10_000_000;
+
+/// Lado maximo de un fotograma que se acepta decodificar.
+pub const MAX_VIDEO_SIDE: u32 = 8192;
+/// Pixeles maximos de un fotograma (8K).
+pub const MAX_VIDEO_PIXELS: u64 = 7680 * 4320;
+/// Canales de audio maximos de un flujo.
+pub const MAX_AUDIO_CHANNELS: u32 = 8;
+/// Bytes maximos de una muestra decodificada o comprimida.
+const MAX_SAMPLE_BYTES: u32 = 256 << 20;
+/// Flujos maximos que se examinan en un archivo.
+const MAX_STREAMS: u32 = 64;
+/// Muestras de salida que se conservan para reutilizar.
+const POOL_SAMPLES: usize = 8;
+
+const IID_IMFBYTESTREAMHANDLER: GUID = guid(0xBB420AA4, 0x765B, 0x4a1f, [0x91, 0xFE, 0xD6, 0xA8, 0xA1, 0x43, 0x92, 0x4C]);
+const IID_IMFMEDIASOURCE: GUID = guid(0x279a808d, 0xaec7, 0x40c8, [0x9c, 0x6b, 0xa6, 0xb4, 0x92, 0xc7, 0x8a, 0x66]);
+const IID_IMFTRANSFORM: GUID = guid(0xbf94c121, 0x5b05, 0x4e6f, [0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d]);
+
+pub(crate) const MF_MT_MAJOR_TYPE: GUID = guid(0x48eba18e, 0xf8c9, 0x4687, [0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f]);
+pub(crate) const MF_MT_SUBTYPE: GUID = guid(0xf7e34c9a, 0x42e8, 0x4714, [0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5]);
+pub(crate) const MF_MT_FRAME_SIZE: GUID = guid(0x1652c33d, 0xd6b2, 0x4012, [0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d]);
+pub(crate) const MF_MT_FRAME_RATE: GUID = guid(0xc459a2e8, 0x3d2c, 0x4e44, [0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0]);
+pub(crate) const MF_MT_PIXEL_ASPECT_RATIO: GUID = guid(0xc6376a1e, 0x8d0a, 0x4027, [0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6]);
+pub(crate) const MF_MT_INTERLACE_MODE: GUID = guid(0xe2724bb8, 0xe676, 0x4806, [0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd]);
+const MF_MT_DEFAULT_STRIDE: GUID = guid(0x644b4e48, 0x1e02, 0x4516, [0xb0, 0xeb, 0xc0, 0x1c, 0xa9, 0xd4, 0x9a, 0xc6]);
+const MF_MT_MINIMUM_DISPLAY_APERTURE: GUID = guid(0xd7388766, 0x18fe, 0x48c6, [0xa1, 0x77, 0xee, 0x89, 0x48, 0x67, 0xc8, 0xc4]);
+const MF_MT_YUV_MATRIX: GUID = guid(0x3e23d450, 0x2c75, 0x4d25, [0xa0, 0x0e, 0xb9, 0x16, 0x70, 0xd1, 0x23, 0x27]);
+const MF_MT_VIDEO_NOMINAL_RANGE: GUID = guid(0xc21b8ee5, 0xb956, 0x4071, [0x8d, 0xaf, 0x32, 0x5e, 0xdf, 0x5c, 0xab, 0x11]);
+pub(crate) const MF_MT_AVG_BITRATE: GUID = guid(0x20332624, 0xfb0d, 0x4d9e, [0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e]);
+pub(crate) const MF_MT_AUDIO_NUM_CHANNELS: GUID = guid(0x37e48bf5, 0x645e, 0x4c5b, [0x89, 0xde, 0xad, 0xa9, 0xe2, 0x9b, 0x69, 0x6a]);
+pub(crate) const MF_MT_AUDIO_SAMPLES_PER_SECOND: GUID = guid(0x5faeeae7, 0x0290, 0x4c31, [0x9e, 0x8a, 0xc5, 0x34, 0xf6, 0x8d, 0x9d, 0xba]);
+pub(crate) const MF_MT_AUDIO_BITS_PER_SAMPLE: GUID = guid(0xf2deb57f, 0x40fa, 0x4764, [0xaa, 0x33, 0xed, 0x4f, 0x2d, 0x1f, 0xf6, 0x69]);
+pub(crate) const MF_MT_AUDIO_BLOCK_ALIGNMENT: GUID = guid(0x322de230, 0x9eeb, 0x43bd, [0xab, 0x7a, 0xff, 0x41, 0x22, 0x51, 0x54, 0x1d]);
+pub(crate) const MF_MT_AUDIO_AVG_BYTES_PER_SECOND: GUID = guid(0x1aab75c8, 0xcfef, 0x451c, [0xab, 0x95, 0xac, 0x03, 0x4b, 0x8e, 0x17, 0x31]);
+const MF_PD_DURATION: GUID = guid(0x6c990d33, 0xbb8e, 0x477a, [0x85, 0x98, 0x0d, 0x5d, 0x96, 0xfc, 0xd8, 0x8a]);
+const MF_SAMPLE_CLEAN_POINT: GUID = guid(0x9cdf01d8, 0xa0f0, 0x43ba, [0xb0, 0x77, 0xea, 0xa0, 0x6c, 0xbd, 0x72, 0x8a]);
+
+pub(crate) const MAJOR_VIDEO: GUID = fourcc(0x7364_6976);
+pub(crate) const MAJOR_AUDIO: GUID = fourcc(0x7364_7561);
+pub(crate) const SUB_NV12: GUID = fourcc(0x3231_564E);
+const SUB_I420: GUID = fourcc(0x3032_3449);
+const SUB_IYUV: GUID = fourcc(0x5655_5949);
+const SUB_YV12: GUID = fourcc(0x3231_5659);
+pub(crate) const SUB_H264: GUID = fourcc(0x3436_3248);
+pub(crate) const SUB_PCM: GUID = fourcc(1);
+const SUB_FLOAT: GUID = fourcc(3);
+pub(crate) const SUB_AAC: GUID = fourcc(0x1610);
+pub(crate) const SUB_MP3: GUID = fourcc(0x55);
+
+const MF_E_INVALIDSTREAMNUMBER: HRESULT = 0xC00D_36B3u32 as i32;
+const MF_E_NOTACCEPTING: HRESULT = 0xC00D_36B5u32 as i32;
+const MF_E_NO_MORE_TYPES: HRESULT = 0xC00D_36B9u32 as i32;
+const MF_E_TRANSFORM_STREAM_CHANGE: HRESULT = 0xC00D_6D61u32 as i32;
+const MF_E_TRANSFORM_NEED_MORE_INPUT: HRESULT = 0xC00D_6D72u32 as i32;
+
+const READER_ANY_STREAM: u32 = 0xFFFF_FFFE;
+const READER_ALL_STREAMS: u32 = 0xFFFF_FFFE;
+const READER_MEDIASOURCE: u32 = 0xFFFF_FFFF;
+const READERF_ERROR: u32 = 1;
+const READERF_ENDOFSTREAM: u32 = 2;
+const READERF_NATIVE_TYPE_CHANGED: u32 = 0x10;
+
+const MFT_MESSAGE_COMMAND_FLUSH: u32 = 0;
+const MFT_MESSAGE_COMMAND_DRAIN: u32 = 1;
+const MFT_MESSAGE_NOTIFY_BEGIN_STREAMING: u32 = 0x1000_0000;
+const MFT_MESSAGE_NOTIFY_START_OF_STREAM: u32 = 0x1000_0003;
+const MFT_OUTPUT_STREAM_PROVIDES_SAMPLES: u32 = 0x100;
+const MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES: u32 = 0x200;
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn invalid(what: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+/// Contenedores que el sistema sabe abrir.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Container {
+    Mp4,
+    Mp3,
+    Adts,
+    Wav,
+    WebM,
+    Flac,
+}
+
+impl Container {
+    pub const ALL: [Container; 6] = [Container::Mp4, Container::Mp3, Container::Adts, Container::Wav, Container::WebM, Container::Flac];
+
+    /// DLL de System32 y clase de su manejador de flujo de bytes.
+    fn handler(self) -> (&'static str, GUID) {
+        match self {
+            Container::Mp4 => ("mfmp4srcsnk.dll", guid(0x271C3902, 0x6095, 0x4c45, [0xA2, 0x2F, 0x20, 0x09, 0x18, 0x16, 0xEE, 0x9E])),
+            Container::Mp3 => ("mfsrcsnk.dll", guid(0xA82E50BA, 0x8E92, 0x41eb, [0x9D, 0xF2, 0x43, 0x3F, 0x50, 0xEC, 0x29, 0x93])),
+            Container::Adts => ("mfsrcsnk.dll", guid(0x926f41f7, 0x003e, 0x4382, [0x9e, 0x84, 0x9e, 0x95, 0x3b, 0xe1, 0x05, 0x62])),
+            Container::Wav => ("mfsrcsnk.dll", guid(0x42C9B9F5, 0x16FC, 0x47ef, [0xAF, 0x22, 0xDA, 0x05, 0xF7, 0xC8, 0x42, 0xE3])),
+            Container::WebM => ("mfmkvsrcsnk.dll", guid(0x1f9a2c18, 0xd89e, 0x463e, [0xb4, 0xf4, 0xbb, 0x90, 0x15, 0x2a, 0xcc, 0x64])),
+            Container::Flac => ("MSFlacDecoder.dll", guid(0x0E41CFB8, 0x0506, 0x40F4, [0xA5, 0x16, 0x77, 0xCC, 0x23, 0x64, 0x2D, 0x91])),
+        }
+    }
+
+    /// Si el manejador de este contenedor existe y se puede crear en este proceso.
+    pub fn available(self) -> bool {
+        let (dll, clsid) = self.handler();
+        com::mf_startup().is_ok() && com::create_from_dll(dll, &clsid, &IID_IMFBYTESTREAMHANDLER).is_ok()
+    }
+}
+
+/// Codecs que se reconocen en un flujo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Codec {
+    H264,
+    Hevc,
+    Vp8,
+    Vp9,
+    Av1,
+    Aac,
+    Mp3,
+    Opus,
+    Vorbis,
+    Flac,
+    /// PCM entero sin comprimir.
+    Pcm,
+    /// PCM en coma flotante.
+    PcmFloat,
+    Unknown,
+}
+
+impl Codec {
+    pub const DECODED: [Codec; 10] =
+        [Codec::H264, Codec::Hevc, Codec::Vp8, Codec::Vp9, Codec::Av1, Codec::Aac, Codec::Mp3, Codec::Opus, Codec::Vorbis, Codec::Flac];
+
+    fn from_subtype(g: &GUID) -> Codec {
+        if g.d2 != 0 || g.d3 != 0x10 || g.d4 != [0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71] {
+            return if *g == guid(0x8D2FD10B, 0x5841, 0x4a6b, [0x89, 0x05, 0x58, 0x8F, 0xEC, 0x1A, 0xDE, 0xD9]) { Codec::Vorbis } else { Codec::Unknown };
+        }
+        match &g.d1.to_le_bytes() {
+            b"H264" | b"avc1" | b"h264" | b"AVC1" => Codec::H264,
+            b"HEVC" | b"hvc1" | b"hev1" | b"H265" => Codec::Hevc,
+            b"VP80" => Codec::Vp8,
+            b"VP90" => Codec::Vp9,
+            b"AV01" => Codec::Av1,
+            _ => match g.d1 {
+                1 => Codec::Pcm,
+                3 => Codec::PcmFloat,
+                0x1610 | 0xFF | 0x1600 => Codec::Aac,
+                0x55 => Codec::Mp3,
+                0x704F => Codec::Opus,
+                0xF1AC => Codec::Flac,
+                _ => Codec::Unknown,
+            },
+        }
+    }
+
+    /// DLL de System32 y clase de la transformada que lo decodifica. Solo decodificadores
+    /// que vienen con Windows: los de la Tienda viven fuera de System32 y no se cargan.
+    fn decoder(self) -> Option<(&'static str, GUID)> {
+        Some(match self {
+            Codec::H264 => ("msmpeg2vdec.dll", guid(0x62ce7e72, 0x4c71, 0x4d20, [0xb1, 0x5d, 0x45, 0x28, 0x31, 0xa8, 0x7d, 0x9d])),
+            Codec::Vp8 | Codec::Vp9 => ("MSVP9DEC.dll", guid(0xE3AAF548, 0xC9A4, 0x4C6E, [0x23, 0x4D, 0x5A, 0xDA, 0x37, 0x4B, 0x00, 0x00])),
+            Codec::Aac => ("MSAudDecMFT.dll", guid(0x32d186a7, 0x218f, 0x4c75, [0x88, 0x76, 0xdd, 0x77, 0x27, 0x3a, 0x89, 0x99])),
+            Codec::Mp3 => ("mp3dmod.dll", guid(0xbbeea841, 0x0a63, 0x4f52, [0xa7, 0xab, 0xa9, 0xb3, 0xa8, 0x4e, 0xd3, 0x8a])),
+            Codec::Opus => ("MSOpusDecoder.dll", guid(0x63e17c10, 0x2d43, 0x4c42, [0x8f, 0xe3, 0x8d, 0x8b, 0x63, 0xe4, 0x6a, 0x6a])),
+            Codec::Flac => ("MSFlacDecoder.dll", guid(0x6B0B3E6B, 0xA2C5, 0x4514, [0x80, 0x55, 0xAF, 0xE8, 0xA9, 0x52, 0x42, 0xD9])),
+            _ => return None,
+        })
+    }
+
+    /// Comprueba que hay decodificador del sistema y que se puede crear en este proceso.
+    pub fn probe(self) -> io::Result<()> {
+        match self {
+            Codec::Pcm | Codec::PcmFloat => Ok(()),
+            c => {
+                let (dll, clsid) = c.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "sin decodificador del sistema"))?;
+                com::mf_startup()?;
+                com::create_from_dll(dll, &clsid, &IID_IMFTRANSFORM).map(|_| ())
+            }
+        }
+    }
+
+    pub fn available(self) -> bool {
+        self.probe().is_ok()
+    }
+
+    pub fn is_video(self) -> bool {
+        matches!(self, Codec::H264 | Codec::Hevc | Codec::Vp8 | Codec::Vp9 | Codec::Av1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamKind {
+    Video,
+    Audio,
+    Other,
+}
+
+/// Lo que el contenedor declara de un flujo.
+#[derive(Clone, Debug)]
+pub struct StreamInfo {
+    pub index: u32,
+    pub kind: StreamKind,
+    pub codec: Codec,
+    pub width: u32,
+    pub height: u32,
+    pub sample_rate: u32,
+    pub channels: u32,
+}
+
+/// Lo que devuelve una lectura del demultiplexador.
+pub enum Demuxed {
+    Packet(Packet),
+    /// Ese flujo no tiene mas muestras.
+    StreamEnd(u32),
+    /// Hueco o aviso sin datos: se sigue leyendo.
+    Gap,
+    /// El formato del flujo cambio: hay que recrear su decodificador.
+    FormatChanged(u32),
+}
+
+/// Muestra comprimida de un flujo.
+pub struct Packet {
+    pub stream: u32,
+    /// Tiempo de presentacion en unidades de 100 ns.
+    pub time: i64,
+    pub keyframe: bool,
+    sample: ComPtr,
+}
+
+impl Packet {
+    /// Bytes comprimidos de la muestra.
+    pub fn size(&self) -> usize {
+        let mut n = 0u32;
+        // SAFETY: GetTotalLength es la posicion 45 de IMFSample.
+        let hr = unsafe { com_call!(self.sample.as_ptr(), 45, fn(*mut u32) -> HRESULT, &mut n) };
+        if hr < 0 { 0 } else { n as usize }
+    }
+}
+
+/// Demultiplexador con busqueda sobre una fuente de bytes.
+pub struct Demuxer {
+    reader: ComPtr,
+    source: ComPtr,
+    streams: Vec<StreamInfo>,
+    duration: Option<i64>,
+}
+
+fn sample_buffer(sample: &ComPtr) -> io::Result<ComPtr> {
+    let mut buf = std::ptr::null_mut();
+    // SAFETY: ConvertToContiguousBuffer es la posicion 41 de IMFSample.
+    unsafe {
+        let hr = com_call!(sample.as_ptr(), 41, fn(*mut *mut c_void) -> HRESULT, &mut buf);
+        ComPtr::from_out(hr, buf)
+    }
+}
+
+/// Bloquea un buffer de medios y entrega sus bytes validos.
+fn with_buffer<R>(buffer: &ComPtr, f: impl FnOnce(&[u8]) -> R) -> io::Result<R> {
+    let mut p: *mut u8 = std::ptr::null_mut();
+    let (mut max, mut cur) = (0u32, 0u32);
+    // SAFETY: Lock es la posicion 3 de IMFMediaBuffer; devuelve `cur` bytes validos en `p`
+    // hasta Unlock (posicion 4), que se llama siempre despues de usar la porcion.
+    unsafe {
+        hr_check(com_call!(buffer.as_ptr(), 3, fn(*mut *mut u8, *mut u32, *mut u32) -> HRESULT, &mut p, &mut max, &mut cur))?;
+        let r = if p.is_null() || cur > max { Err(invalid("buffer de medios invalido")) } else { Ok(f(std::slice::from_raw_parts(p, cur as usize))) };
+        com_call!(buffer.as_ptr(), 4, fn() -> HRESULT,);
+        r
+    }
+}
+
+fn sample_time(sample: &ComPtr) -> (i64, i64) {
+    let (mut t, mut d) = (0i64, 0i64);
+    // SAFETY: GetSampleTime y GetSampleDuration son las posiciones 35 y 37 de IMFSample.
+    unsafe {
+        com_call!(sample.as_ptr(), 35, fn(*mut i64) -> HRESULT, &mut t);
+        com_call!(sample.as_ptr(), 37, fn(*mut i64) -> HRESULT, &mut d);
+    }
+    (t, d.max(0))
+}
+
+impl Demuxer {
+    /// Abre `source` como `container`. `timeout` acota el analisis de la cabecera.
+    pub fn open(source: Arc<dyn ByteSource>, container: Container, timeout: Duration) -> io::Result<Demuxer> {
+        com::mf_startup()?;
+        let (dll, clsid) = container.handler();
+        let handler = com::create_from_dll(dll, &clsid, &IID_IMFBYTESTREAMHANDLER)?;
+        let stream = stream::byte_stream(source)?;
+        let waiter = Waiter::new();
+        // SAFETY: BeginCreateObject es la posicion 3 de IMFByteStreamHandler; MF_RESOLUTION_MEDIASOURCE = 1.
+        // Sin URL, propiedades ni cancelacion.
+        hr_check(unsafe {
+            com_call!(
+                handler.as_ptr(),
+                3,
+                fn(*mut c_void, *const u16, u32, *mut c_void, *mut *mut c_void, *mut c_void, *mut c_void) -> HRESULT,
+                stream.as_ptr(),
+                std::ptr::null(),
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                waiter.callback.as_ptr(),
+                std::ptr::null_mut()
+            )
+        })?;
+        let result = waiter.wait(timeout).ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "la cabecera del medio no llego a tiempo"))?;
+        let mut kind = 0u32;
+        let mut unk = std::ptr::null_mut();
+        // SAFETY: EndCreateObject es la posicion 4; `unk` recibe una referencia.
+        let object = unsafe {
+            let hr = com_call!(handler.as_ptr(), 4, fn(*mut c_void, *mut u32, *mut *mut c_void) -> HRESULT, result.as_ptr(), &mut kind, &mut unk);
+            ComPtr::from_out(hr, unk)?
+        };
+        let source = object.query(&IID_IMFMEDIASOURCE)?;
+        let api = com::Mfreadwrite::get()?;
+        let mut reader = std::ptr::null_mut();
+        // SAFETY: fuente valida, sin atributos; `reader` recibe una referencia.
+        let reader = unsafe {
+            let hr = (api.MFCreateSourceReaderFromMediaSource)(source.as_ptr(), std::ptr::null_mut(), &mut reader);
+            ComPtr::from_out(hr, reader)?
+        };
+        let mut d = Demuxer { reader, source, streams: Vec::new(), duration: None };
+        d.scan()?;
+        Ok(d)
+    }
+
+    fn native_type(&self, index: u32) -> io::Result<ComPtr> {
+        let mut t = std::ptr::null_mut();
+        // SAFETY: GetNativeMediaType es la posicion 5 de IMFSourceReader.
+        unsafe {
+            let hr = com_call!(self.reader.as_ptr(), 5, fn(u32, u32, *mut *mut c_void) -> HRESULT, index, 0, &mut t);
+            ComPtr::from_out(hr, t)
+        }
+    }
+
+    fn scan(&mut self) -> io::Result<()> {
+        for index in 0..MAX_STREAMS {
+            let t = match self.native_type(index) {
+                Ok(t) => t,
+                Err(e) if e.raw_os_error() == Some(MF_E_INVALIDSTREAMNUMBER) => break,
+                Err(_) => continue,
+            };
+            let a = Attrs(&t);
+            let major = a.guid(&MF_MT_MAJOR_TYPE).unwrap_or_default();
+            let codec = a.guid(&MF_MT_SUBTYPE).map_or(Codec::Unknown, |g| Codec::from_subtype(&g));
+            let (width, height) = a.pair(&MF_MT_FRAME_SIZE).unwrap_or((0, 0));
+            let kind = if major == MAJOR_VIDEO {
+                StreamKind::Video
+            } else if major == MAJOR_AUDIO {
+                StreamKind::Audio
+            } else {
+                StreamKind::Other
+            };
+            self.streams.push(StreamInfo {
+                index,
+                kind,
+                codec,
+                width,
+                height,
+                sample_rate: a.u32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(0),
+                channels: a.u32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(0),
+            });
+        }
+        // Nada seleccionado hasta que lo pida el llamante.
+        // SAFETY: SetStreamSelection es la posicion 4.
+        unsafe { com_call!(self.reader.as_ptr(), 4, fn(u32, i32) -> HRESULT, READER_ALL_STREAMS, 0) };
+        let mut pv = PROPVARIANT::default();
+        // SAFETY: GetPresentationAttribute es la posicion 12; un VT_UI8 no necesita liberarse.
+        let hr = unsafe { com_call!(self.reader.as_ptr(), 12, fn(u32, *const GUID, *mut PROPVARIANT) -> HRESULT, READER_MEDIASOURCE, &MF_PD_DURATION, &mut pv) };
+        if hr >= 0 && pv.vt == com::VT_UI8 {
+            self.duration = i64::try_from(pv.value).ok().filter(|d| *d > 0);
+        }
+        Ok(())
+    }
+
+    pub fn streams(&self) -> &[StreamInfo] {
+        &self.streams
+    }
+
+    /// Duracion en unidades de 100 ns, si el contenedor la declara.
+    pub fn duration(&self) -> Option<i64> {
+        self.duration
+    }
+
+    /// Activa o desactiva la entrega de un flujo.
+    pub fn select(&self, index: u32, on: bool) -> io::Result<()> {
+        // SAFETY: SetStreamSelection es la posicion 4.
+        hr_check(unsafe { com_call!(self.reader.as_ptr(), 4, fn(u32, i32) -> HRESULT, index, i32::from(on)) })
+    }
+
+    /// Lee la siguiente muestra de cualquiera de los flujos activos. Bloquea mientras la fuente bloquee.
+    pub fn read(&self) -> io::Result<Demuxed> {
+        let (mut actual, mut flags, mut time) = (0u32, 0u32, 0i64);
+        let mut sample = std::ptr::null_mut();
+        // SAFETY: ReadSample es la posicion 9; en modo sincrono rellena las cuatro salidas.
+        let sample = unsafe {
+            let hr = com_call!(
+                self.reader.as_ptr(),
+                9,
+                fn(u32, u32, *mut u32, *mut u32, *mut i64, *mut *mut c_void) -> HRESULT,
+                READER_ANY_STREAM,
+                0,
+                &mut actual,
+                &mut flags,
+                &mut time,
+                &mut sample
+            );
+            let s = ComPtr::from_raw(sample);
+            hr_check(hr)?;
+            s
+        };
+        if flags & READERF_ERROR != 0 {
+            return Err(invalid("error del demultiplexador"));
+        }
+        if flags & READERF_ENDOFSTREAM != 0 {
+            return Ok(Demuxed::StreamEnd(actual));
+        }
+        if flags & READERF_NATIVE_TYPE_CHANGED != 0 {
+            return Ok(Demuxed::FormatChanged(actual));
+        }
+        match sample {
+            Some(sample) => {
+                let keyframe = Attrs(&sample).u32(&MF_SAMPLE_CLEAN_POINT).is_some_and(|v| v != 0);
+                Ok(Demuxed::Packet(Packet { stream: actual, time, keyframe, sample }))
+            }
+            None => Ok(Demuxed::Gap),
+        }
+    }
+
+    /// Salta al punto de sincronizacion anterior o igual a `ticks`.
+    pub fn seek(&self, ticks: i64) -> io::Result<()> {
+        let pv = PROPVARIANT { vt: com::VT_I8, value: ticks.max(0) as u64, ..PROPVARIANT::default() };
+        // SAFETY: SetCurrentPosition es la posicion 8; GUID_NULL = unidades de 100 ns.
+        hr_check(unsafe { com_call!(self.reader.as_ptr(), 8, fn(*const GUID, *const PROPVARIANT) -> HRESULT, &com::GUID_NULL, &pv) })
+    }
+
+    /// Decodificador de video para el flujo `index`.
+    pub fn video_decoder(&self, index: u32) -> io::Result<VideoDecoder> {
+        let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;
+        if info.width == 0 || info.height == 0 || info.width > MAX_VIDEO_SIDE || info.height > MAX_VIDEO_SIDE || u64::from(info.width) * u64::from(info.height) > MAX_VIDEO_PIXELS {
+            return Err(invalid("tamano de video no admitido"));
+        }
+        let (dll, clsid) = info.codec.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "codec de video sin decodificador"))?;
+        let mft = Transform::create(dll, &clsid, &self.native_type(index)?)?;
+        let mut d = VideoDecoder { mft, format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
+        d.negotiate()?;
+        Ok(d)
+    }
+
+    /// Decodificador de audio para el flujo `index`.
+    pub fn audio_decoder(&self, index: u32) -> io::Result<AudioDecoder> {
+        let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Audio).ok_or_else(|| invalid("flujo de audio inexistente"))?;
+        let t = self.native_type(index)?;
+        if matches!(info.codec, Codec::Pcm | Codec::PcmFloat) {
+            let fmt = PcmFormat::from_type(&t)?;
+            return Ok(AudioDecoder { mft: None, fmt, sample: None, pending: None });
+        }
+        let (dll, clsid) = info.codec.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "codec de audio sin decodificador"))?;
+        let mft = Transform::create(dll, &clsid, &t)?;
+        let fmt = negotiate_audio(&mft)?;
+        Ok(AudioDecoder { mft: Some(mft), fmt, sample: None, pending: None })
+    }
+}
+
+impl Drop for Demuxer {
+    fn drop(&mut self) {
+        // SAFETY: IMFMediaSource::Shutdown es la posicion 12; libera los hilos de la fuente.
+        unsafe { com_call!(self.source.as_ptr(), 12, fn() -> HRESULT,) };
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Transformadas
+// ---------------------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Default)]
+struct OutputStreamInfo {
+    flags: u32,
+    size: u32,
+    alignment: u32,
+}
+
+#[repr(C)]
+struct OutputDataBuffer {
+    stream: u32,
+    sample: *mut c_void,
+    status: u32,
+    events: *mut c_void,
+}
+
+struct Transform {
+    mft: ComPtr,
+}
+
+enum Output {
+    Sample(ComPtr),
+    NeedInput,
+    StreamChange,
+}
+
+impl Transform {
+    fn create(dll: &str, clsid: &GUID, input: &ComPtr) -> io::Result<Transform> {
+        let mft = com::create_from_dll(dll, clsid, &IID_IMFTRANSFORM)?;
+        // SAFETY: SetInputType es la posicion 15 de IMFTransform.
+        hr_check(unsafe { com_call!(mft.as_ptr(), 15, fn(u32, *mut c_void, u32) -> HRESULT, 0, input.as_ptr(), 0) })?;
+        Ok(Transform { mft })
+    }
+
+    fn output_type(&self, i: u32) -> io::Result<Option<ComPtr>> {
+        let mut t = std::ptr::null_mut();
+        // SAFETY: GetOutputAvailableType es la posicion 14.
+        let hr = unsafe { com_call!(self.mft.as_ptr(), 14, fn(u32, u32, *mut *mut c_void) -> HRESULT, 0, i, &mut t) };
+        if hr == MF_E_NO_MORE_TYPES {
+            return Ok(None);
+        }
+        // SAFETY: `t` recibe una referencia si la llamada tuvo exito.
+        unsafe { ComPtr::from_out(hr, t) }.map(Some)
+    }
+
+    fn set_output(&self, t: &ComPtr) -> io::Result<()> {
+        // SAFETY: SetOutputType es la posicion 16.
+        hr_check(unsafe { com_call!(self.mft.as_ptr(), 16, fn(u32, *mut c_void, u32) -> HRESULT, 0, t.as_ptr(), 0) })
+    }
+
+    fn stream_info(&self) -> io::Result<OutputStreamInfo> {
+        let mut info = OutputStreamInfo::default();
+        // SAFETY: GetOutputStreamInfo es la posicion 7.
+        hr_check(unsafe { com_call!(self.mft.as_ptr(), 7, fn(u32, *mut OutputStreamInfo) -> HRESULT, 0, &mut info) })?;
+        Ok(info)
+    }
+
+    fn message(&self, msg: u32) {
+        // SAFETY: ProcessMessage es la posicion 23.
+        unsafe { com_call!(self.mft.as_ptr(), 23, fn(u32, usize) -> HRESULT, msg, 0) };
+    }
+
+    fn start(&self) {
+        self.message(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING);
+        self.message(MFT_MESSAGE_NOTIFY_START_OF_STREAM);
+    }
+
+    /// `false` si la transformada no acepta entrada hasta que se le saque salida.
+    fn input(&self, sample: &ComPtr) -> io::Result<bool> {
+        // SAFETY: ProcessInput es la posicion 24.
+        let hr = unsafe { com_call!(self.mft.as_ptr(), 24, fn(u32, *mut c_void, u32) -> HRESULT, 0, sample.as_ptr(), 0) };
+        if hr == MF_E_NOTACCEPTING {
+            return Ok(false);
+        }
+        hr_check(hr).map(|_| true)
+    }
+
+    /// Pide una muestra de salida; `provided` es la muestra propia cuando la transformada no las crea.
+    fn output(&self, provided: Option<&ComPtr>) -> io::Result<Output> {
+        let mut buf = OutputDataBuffer { stream: 0, sample: provided.map_or(std::ptr::null_mut(), ComPtr::as_ptr), status: 0, events: std::ptr::null_mut() };
+        let mut status = 0u32;
+        // SAFETY: ProcessOutput es la posicion 25; un solo buffer de salida.
+        let hr = unsafe { com_call!(self.mft.as_ptr(), 25, fn(u32, u32, *mut OutputDataBuffer, *mut u32) -> HRESULT, 0, 1, &mut buf, &mut status) };
+        // SAFETY: si la transformada devolvio eventos, la referencia es nuestra y se suelta.
+        drop(unsafe { ComPtr::from_raw(buf.events) });
+        // Una muestra creada por la transformada llega con una referencia que pasa a ser nuestra.
+        let own = if provided.is_none() {
+            // SAFETY: referencia cedida por ProcessOutput.
+            unsafe { ComPtr::from_raw(buf.sample) }
+        } else {
+            None
+        };
+        match hr {
+            MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(Output::NeedInput),
+            MF_E_TRANSFORM_STREAM_CHANGE => Ok(Output::StreamChange),
+            hr if hr < 0 => Err(hr_error(hr)),
+            _ => match (own, provided) {
+                (Some(s), _) => Ok(Output::Sample(s)),
+                (None, Some(p)) => Ok(Output::Sample(p.clone())),
+                (None, None) => Ok(Output::NeedInput),
+            },
+        }
+    }
+}
+
+fn new_sample(size: u32) -> io::Result<ComPtr> {
+    if size == 0 || size > MAX_SAMPLE_BYTES {
+        return Err(invalid("tamano de muestra no admitido"));
+    }
+    let api = com::mf_startup()?;
+    let (mut s, mut b) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: creacion documentada de muestra y buffer; AddBuffer es la posicion 42 de IMFSample.
+    unsafe {
+        let sample = ComPtr::from_out((api.MFCreateSample)(&mut s), s)?;
+        let buffer = ComPtr::from_out((api.MFCreateMemoryBuffer)(size, &mut b), b)?;
+        hr_check(com_call!(sample.as_ptr(), 42, fn(*mut c_void) -> HRESULT, buffer.as_ptr()))?;
+        Ok(sample)
+    }
+}
+
+/// Deja una muestra reutilizable como recien creada: buffer vacio y sin atributos de la anterior.
+fn reset_sample(sample: &ComPtr) {
+    if let Ok(b) = sample_buffer(sample) {
+        // SAFETY: SetCurrentLength es la posicion 6 de IMFMediaBuffer.
+        unsafe { com_call!(b.as_ptr(), 6, fn(u32) -> HRESULT, 0) };
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Video
+// ---------------------------------------------------------------------------------------
+
+/// Orden de los planos de un fotograma 4:2:0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelLayout {
+    /// Y seguido de UV entrelazado.
+    Nv12,
+    /// Y, U, V.
+    I420,
+    /// Y, V, U.
+    Yv12,
+}
+
+/// Matriz de conversion de color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorMatrix {
+    Bt601,
+    Bt709,
+    Bt2020,
+}
+
+/// Geometria y color de los fotogramas que entrega el decodificador.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoFormat {
+    /// Tamano codificado (el del buffer).
+    pub coded_width: u32,
+    pub coded_height: u32,
+    /// Bytes por fila del plano de luminancia.
+    pub stride: u32,
+    /// Zona visible dentro del buffer.
+    pub crop_x: u32,
+    pub crop_y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Relacion de aspecto del pixel.
+    pub par: (u32, u32),
+    pub layout: PixelLayout,
+    pub matrix: ColorMatrix,
+    pub full_range: bool,
+}
+
+impl VideoFormat {
+    /// Bytes minimos del buffer para este formato.
+    pub fn min_len(&self) -> usize {
+        self.stride as usize * self.coded_height as usize * 3 / 2
+    }
+}
+
+/// Fotograma decodificado; al soltarlo su memoria vuelve al decodificador.
+pub struct VideoFrame {
+    pub time: i64,
+    pub duration: i64,
+    pub format: VideoFormat,
+    sample: Option<ComPtr>,
+    pool: Arc<Mutex<Vec<(u64, ComPtr)>>>,
+    generation: u64,
+}
+
+impl VideoFrame {
+    /// Entrega los planos (segun `format`) sin copiarlos.
+    pub fn with_data<R>(&self, f: impl FnOnce(&[u8]) -> R) -> io::Result<R> {
+        let sample = self.sample.as_ref().ok_or_else(|| invalid("fotograma vacio"))?;
+        let buffer = sample_buffer(sample)?;
+        let need = self.format.min_len();
+        with_buffer(&buffer, |d| if d.len() >= need { Ok(f(d)) } else { Err(invalid("fotograma mas corto que su formato")) })?
+    }
+}
+
+impl Drop for VideoFrame {
+    fn drop(&mut self) {
+        if let Some(s) = self.sample.take() {
+            let mut p = lock(&self.pool);
+            if p.len() < POOL_SAMPLES {
+                p.push((self.generation, s));
+            }
+        }
+    }
+}
+
+/// Decodificador de video por software.
+pub struct VideoDecoder {
+    mft: Transform,
+    format: Option<(VideoFormat, OutputStreamInfo)>,
+    pool: Arc<Mutex<Vec<(u64, ComPtr)>>>,
+    generation: u64,
+}
+
+fn video_format(t: &ComPtr, layout: PixelLayout) -> io::Result<VideoFormat> {
+    let a = Attrs(t);
+    let (cw, ch) = a.pair(&MF_MT_FRAME_SIZE).ok_or_else(|| invalid("tipo de video sin tamano"))?;
+    if cw == 0 || ch == 0 || cw > MAX_VIDEO_SIDE || ch > MAX_VIDEO_SIDE || u64::from(cw) * u64::from(ch) > MAX_VIDEO_PIXELS {
+        return Err(invalid("tamano de video no admitido"));
+    }
+    let stride = a.u32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).filter(|s| *s >= cw as i32 && *s <= (MAX_VIDEO_SIDE * 2) as i32).map_or(cw, |s| s as u32);
+    let (mut x, mut y, mut w, mut h) = (0, 0, cw, ch);
+    if let Some(b) = a.blob(&MF_MT_MINIMUM_DISPLAY_APERTURE, 64).filter(|b| b.len() >= 16) {
+        let ax = i16::from_le_bytes([b[2], b[3]]).max(0) as u32;
+        let ay = i16::from_le_bytes([b[6], b[7]]).max(0) as u32;
+        let aw = i32::from_le_bytes([b[8], b[9], b[10], b[11]]).max(0) as u32;
+        let ah = i32::from_le_bytes([b[12], b[13], b[14], b[15]]).max(0) as u32;
+        if aw > 0 && ah > 0 && ax.saturating_add(aw) <= cw && ay.saturating_add(ah) <= ch {
+            (x, y, w, h) = (ax, ay, aw, ah);
+        }
+    }
+    let par = a.pair(&MF_MT_PIXEL_ASPECT_RATIO).filter(|p| p.0 > 0 && p.1 > 0 && p.0 < 10_000 && p.1 < 10_000).unwrap_or((1, 1));
+    let matrix = match a.u32(&MF_MT_YUV_MATRIX) {
+        Some(1) => ColorMatrix::Bt709,
+        Some(2) | Some(3) => ColorMatrix::Bt601,
+        Some(4) | Some(5) => ColorMatrix::Bt2020,
+        _ if h >= 720 => ColorMatrix::Bt709,
+        _ => ColorMatrix::Bt601,
+    };
+    let full_range = a.u32(&MF_MT_VIDEO_NOMINAL_RANGE) == Some(1);
+    Ok(VideoFormat { coded_width: cw, coded_height: ch, stride, crop_x: x, crop_y: y, width: w, height: h, par, layout, matrix, full_range })
+}
+
+impl VideoDecoder {
+    /// Elige el tipo de salida (NV12 de preferencia) y lee su geometria.
+    fn negotiate(&mut self) -> io::Result<()> {
+        let mut chosen: Option<(ComPtr, PixelLayout, u32)> = None;
+        for i in 0..64 {
+            let Some(t) = self.mft.output_type(i)? else { break };
+            let (layout, rank) = match Attrs(&t).guid(&MF_MT_SUBTYPE) {
+                Some(g) if g == SUB_NV12 => (PixelLayout::Nv12, 0),
+                Some(g) if g == SUB_I420 || g == SUB_IYUV => (PixelLayout::I420, 1),
+                Some(g) if g == SUB_YV12 => (PixelLayout::Yv12, 2),
+                _ => continue,
+            };
+            if chosen.as_ref().is_none_or(|c| rank < c.2) {
+                chosen = Some((t, layout, rank));
+            }
+        }
+        let (t, layout, _) = chosen.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "el decodificador no ofrece 4:2:0 de 8 bits"))?;
+        self.mft.set_output(&t)?;
+        let format = video_format(&t, layout)?;
+        let info = self.mft.stream_info()?;
+        self.format = Some((format, info));
+        self.generation += 1;
+        lock(&self.pool).clear();
+        self.mft.start();
+        Ok(())
+    }
+
+    /// Entrega una muestra comprimida. `false`: hay que sacar fotogramas antes de repetirla.
+    pub fn push(&mut self, p: &Packet) -> io::Result<bool> {
+        self.mft.input(&p.sample)
+    }
+
+    /// Avisa de que no habra mas entrada: los fotogramas retenidos salen por `pull`.
+    pub fn drain(&mut self) {
+        self.mft.message(MFT_MESSAGE_COMMAND_DRAIN);
+    }
+
+    /// Descarta el estado interno (tras una busqueda).
+    pub fn flush(&mut self) {
+        self.mft.message(MFT_MESSAGE_COMMAND_FLUSH);
+    }
+
+    pub fn format(&self) -> Option<VideoFormat> {
+        self.format.as_ref().map(|f| f.0)
+    }
+
+    /// Siguiente fotograma listo, o `None` si hace falta mas entrada.
+    pub fn pull(&mut self) -> io::Result<Option<VideoFrame>> {
+        for _ in 0..4 {
+            let (format, info) = match &self.format {
+                Some((f, i)) => (*f, (i.flags, i.size)),
+                None => return Err(invalid("decodificador sin formato")),
+            };
+            let provides = info.0 & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES) == MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
+            let own = if provides {
+                None
+            } else {
+                let pooled = {
+                    let mut p = lock(&self.pool);
+                    p.retain(|(g, _)| *g == self.generation);
+                    p.pop().map(|(_, s)| s)
+                };
+                Some(match pooled {
+                    Some(s) => {
+                        reset_sample(&s);
+                        s
+                    }
+                    None => new_sample(info.1.max(format.min_len() as u32))?,
+                })
+            };
+            match self.mft.output(own.as_ref())? {
+                Output::Sample(sample) => {
+                    let (time, duration) = sample_time(&sample);
+                    return Ok(Some(VideoFrame { time, duration, format, sample: Some(sample), pool: self.pool.clone(), generation: self.generation }));
+                }
+                Output::NeedInput => {
+                    if let Some(s) = own {
+                        lock(&self.pool).push((self.generation, s));
+                    }
+                    return Ok(None);
+                }
+                Output::StreamChange => self.negotiate()?,
+            }
+        }
+        Err(invalid("el decodificador cambia de formato sin parar"))
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Audio
+// ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PcmFormat {
+    rate: u32,
+    channels: u32,
+    bits: u32,
+    float: bool,
+}
+
+impl PcmFormat {
+    fn from_type(t: &ComPtr) -> io::Result<PcmFormat> {
+        let a = Attrs(t);
+        let sub = a.guid(&MF_MT_SUBTYPE).unwrap_or_default();
+        let float = sub == SUB_FLOAT;
+        if !float && sub != SUB_PCM {
+            return Err(invalid("salida de audio que no es PCM"));
+        }
+        let f = PcmFormat {
+            rate: a.u32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(0),
+            channels: a.u32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(0),
+            bits: a.u32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(if float { 32 } else { 16 }),
+            float,
+        };
+        let bits_ok = if float { f.bits == 32 } else { matches!(f.bits, 8 | 16 | 24 | 32) };
+        if !(4000..=384_000).contains(&f.rate) || f.channels == 0 || f.channels > MAX_AUDIO_CHANNELS || !bits_ok {
+            return Err(invalid("formato de audio no admitido"));
+        }
+        Ok(f)
+    }
+
+    /// Convierte bytes PCM entrelazados a `f32` y los anade a `out`. Devuelve las tramas.
+    fn convert(&self, data: &[u8], out: &mut Vec<f32>) -> usize {
+        let bytes = (self.bits / 8) as usize;
+        let frame = bytes * self.channels as usize;
+        let frames = data.len() / frame;
+        let data = &data[..frames * frame];
+        out.reserve(frames * self.channels as usize);
+        match (self.float, self.bits) {
+            (true, _) => out.extend(data.as_chunks::<4>().0.iter().map(|c| {
+                let v = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
+            })),
+            (false, 8) => out.extend(data.iter().map(|&b| (f32::from(b) - 128.0) / 128.0)),
+            (false, 16) => out.extend(data.as_chunks::<2>().0.iter().map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0)),
+            (false, 24) => out.extend(data.as_chunks::<3>().0.iter().map(|c| (i32::from_le_bytes([0, c[0], c[1], c[2]]) >> 8) as f32 / 8_388_608.0)),
+            _ => out.extend(data.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32 / 2_147_483_648.0)),
+        }
+        frames
+    }
+}
+
+fn negotiate_audio(mft: &Transform) -> io::Result<PcmFormat> {
+    let mut chosen: Option<(ComPtr, PcmFormat, u32)> = None;
+    for i in 0..64 {
+        let Some(t) = mft.output_type(i)? else { break };
+        let Ok(f) = PcmFormat::from_type(&t) else { continue };
+        let rank = match (f.float, f.bits) {
+            (true, _) => 0,
+            (false, 16) => 1,
+            _ => 2,
+        };
+        if chosen.as_ref().is_none_or(|c| rank < c.2) {
+            chosen = Some((t, f, rank));
+        }
+    }
+    let (t, f, _) = chosen.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "el decodificador no ofrece PCM"))?;
+    mft.set_output(&t)?;
+    mft.start();
+    Ok(f)
+}
+
+/// Trozo de audio decodificado que se anadio al vector de salida.
+#[derive(Clone, Copy, Debug)]
+pub struct AudioChunk {
+    pub time: i64,
+    pub frames: usize,
+}
+
+/// Decodificador de audio: entrega `f32` entrelazado con los canales del flujo.
+pub struct AudioDecoder {
+    mft: Option<Transform>,
+    fmt: PcmFormat,
+    sample: Option<ComPtr>,
+    /// PCM sin comprimir pendiente de entregar (flujos sin decodificador).
+    pending: Option<ComPtr>,
+}
+
+impl AudioDecoder {
+    pub fn sample_rate(&self) -> u32 {
+        self.fmt.rate
+    }
+
+    pub fn channels(&self) -> u32 {
+        self.fmt.channels
+    }
+
+    pub fn push(&mut self, p: &Packet) -> io::Result<bool> {
+        match &self.mft {
+            Some(m) => m.input(&p.sample),
+            None if self.pending.is_some() => Ok(false),
+            None => {
+                self.pending = Some(p.sample.clone());
+                Ok(true)
+            }
+        }
+    }
+
+    pub fn drain(&mut self) {
+        if let Some(m) = &self.mft {
+            m.message(MFT_MESSAGE_COMMAND_DRAIN);
+        }
+    }
+
+    pub fn flush(&mut self) {
+        self.pending = None;
+        if let Some(m) = &self.mft {
+            m.message(MFT_MESSAGE_COMMAND_FLUSH);
+        }
+    }
+
+    /// Anade a `out` el siguiente trozo decodificado; `None` si hace falta mas entrada.
+    pub fn pull(&mut self, out: &mut Vec<f32>) -> io::Result<Option<AudioChunk>> {
+        let Some(mft) = &self.mft else {
+            let Some(s) = self.pending.take() else { return Ok(None) };
+            let (time, _) = sample_time(&s);
+            let fmt = self.fmt;
+            let frames = with_buffer(&sample_buffer(&s)?, |d| fmt.convert(d, out))?;
+            return Ok(Some(AudioChunk { time, frames }));
+        };
+        for _ in 0..4 {
+            let info = mft.stream_info()?;
+            let provides = info.flags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES) == MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
+            let own = if provides {
+                None
+            } else {
+                Some(match self.sample.take() {
+                    Some(s) => {
+                        reset_sample(&s);
+                        s
+                    }
+                    None => new_sample(info.size.max(64 << 10))?,
+                })
+            };
+            match mft.output(own.as_ref())? {
+                Output::Sample(sample) => {
+                    let (time, _) = sample_time(&sample);
+                    let fmt = self.fmt;
+                    let frames = with_buffer(&sample_buffer(&sample)?, |d| fmt.convert(d, out))?;
+                    if own.is_some() {
+                        self.sample = Some(sample);
+                    }
+                    return Ok(Some(AudioChunk { time, frames }));
+                }
+                Output::NeedInput => {
+                    self.sample = own;
+                    return Ok(None);
+                }
+                Output::StreamChange => {
+                    self.sample = None;
+                    self.fmt = negotiate_audio(mft)?;
+                }
+            }
+        }
+        Err(invalid("el decodificador cambia de formato sin parar"))
+    }
+}

@@ -24,6 +24,7 @@ use rsm_engine::Page;
 use rsm_engine::host as e;
 use rsm_gfx::IRect;
 use rsm_protocol as p;
+use rsm_sys::ipc::{SharedAccess, SharedHandle, SharedMemory};
 use rsm_sys::window::vk;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -420,6 +421,31 @@ impl e::Host for Bridge<'_> {
         let cut: String = message.chars().take(4096).collect();
         self.0.dialog(p::DialogKind::Alert, &cut, "");
     }
+    fn media_open(&mut self, player: u32, url: &str, cors: e::MediaCors, mime: &str) {
+        let cors = match cors {
+            e::MediaCors::None => p::MediaCors::None,
+            e::MediaCors::Anonymous => p::MediaCors::Anonymous,
+            e::MediaCors::UseCredentials => p::MediaCors::UseCredentials,
+        };
+        self.0.media_open(player, url, cors, mime);
+    }
+    fn media_command(&mut self, player: u32, c: rsm_media::element::Command) {
+        use rsm_media::element::Command as C;
+        self.0.media_command(player, match c {
+            C::Play => p::MediaCommand::Play {},
+            C::Pause => p::MediaCommand::Pause {},
+            C::Seek { ticks, seq } => p::MediaCommand::Seek { ticks: ticks.clamp(0, p::MAX_MEDIA_TICKS), seq },
+            C::Rate(r) => p::MediaCommand::Rate { rate: r as f32 },
+            C::Volume(v, muted) => p::MediaCommand::Volume { volume: v as f32, muted },
+            C::Visible(visible) => p::MediaCommand::Visible { visible },
+        });
+    }
+    fn media_close(&mut self, player: u32) {
+        self.0.media_close(player);
+    }
+    fn set_fullscreen(&mut self, on: bool) {
+        self.0.set_fullscreen(on);
+    }
     fn history_go(&mut self, delta: i32) {
         self.0.history_go(delta);
     }
@@ -494,6 +520,27 @@ fn input(ev: &p::InputEvent) -> Option<e::InputEvent> {
     })
 }
 
+/// Traduce una novedad del reproductor. La memoria compartida se abre aqui, de solo lectura.
+fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
+    use p::MediaEvent as E;
+    use rsm_engine::MediaUpdate as U;
+    use rsm_media::element::Update as S;
+    let open = |handle: u64, len: usize| {
+        let shm = SharedMemory::open_received(SharedHandle(handle), len, SharedAccess::ReadOnly).ok()?;
+        Some(Box::new(crate::media::Shm(shm)))
+    };
+    Some(match ev {
+        E::Control { handle } => U::Control(open(handle, rsm_media::shared::CONTROL_LEN)?),
+        E::Frames { handle, len, width, height } => U::Frames { memory: open(handle, usize::try_from(len).ok()?)?, width, height },
+        E::Metadata { duration, width, height, has_audio, has_video, seekable } => U::State(S::Metadata { duration, width, height, has_audio, has_video, seekable }),
+        E::Ready { state } => U::State(S::Ready(state)),
+        E::Buffered { ranges, done } => U::State(S::Buffered { ranges, done }),
+        E::Seeked { seq, ticks } => U::State(S::Seeked { seq, ticks }),
+        E::Ended {} => U::State(S::Ended),
+        E::Error { code, message } => U::State(S::Error { code, message }),
+    })
+}
+
 impl Engine {
     /// Tras cada llamada al motor: envia, a ritmo acotado, lo que los scripts dejaron
     /// pendiente y pide la copia de cookies si puede estar atrasada.
@@ -549,6 +596,14 @@ impl Engine {
 }
 
 impl PageEngine for Engine {
+    fn media_event(&mut self, host: &mut dyn EngineHost, player: p::PlayerId, event: p::MediaEvent) {
+        if let Some(u) = media_update(event) {
+            self.page.media_event(&mut Bridge(host), player, u);
+        }
+    }
+    fn set_media_formats(&mut self, formats: &[String]) {
+        self.page.set_media_formats(rsm_media::mime::Formats::new(formats.to_vec()));
+    }
     fn script_context(&mut self, _host: &mut dyn EngineHost, ctx: ScriptContext) {
         self.context = Some(ctx);
     }

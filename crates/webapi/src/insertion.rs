@@ -90,6 +90,10 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
             let (o, n) = if value.is_some() { ("closed", "open") } else { ("open", "closed") };
             crate::eventloop::queue_toggle(cx, rt, el, o, n)?;
         }
+        // Aunque no este en el documento: `new Audio(src)` se reproduce igual.
+        ("audio" | "video", "src") if value.is_some() => cx.with_host(|h, d| {
+            h.media_action(d, el, crate::host::MediaAction::Source);
+        }),
         ("script", "src") if connected && old.is_none() && value.is_some() => crate::scripts::on_connected(cx, rt, el)?,
         (n, "src" | "href" | "srcset" | "rel" | "media" | "type" | "disabled" | "data") if is_resource(n) && connected => {
             cx.with_host(|h, d| h.resource_element_changed(d, el));

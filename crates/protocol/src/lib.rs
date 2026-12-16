@@ -7,6 +7,7 @@
 //! El renderer es hostil: que un mensaje se decodifique no lo hace legitimo; el navegador
 //! comprueba ademas que la pagina, el documento y la peticion le pertenecen.
 
+pub mod media;
 pub mod msg;
 pub mod types;
 pub mod wire;
@@ -16,7 +17,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Limites semanticos de los mensajes.
 pub mod limits {

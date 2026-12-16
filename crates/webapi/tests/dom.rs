@@ -220,7 +220,9 @@ fn elementos_html() {
         const t = document.createElement('table'); const row = t.insertRow(); row.insertCell().textContent = 'c'; eq(t.rows.length, 1); eq(t.tBodies.length, 1); eq(row.cells[0].textContent, 'c');
         t.createCaption().textContent = 'cap'; eq(t.firstChild.tagName, 'CAPTION');
         const c = document.createElement('canvas'); eq(c.width, 300); eq(c.getContext('2d'), null);
-        eq(typeof HTMLMediaElement.prototype.play, 'undefined', 'sin reproduccion');
+        const au = new Audio(); eq(au instanceof HTMLAudioElement, true); eq(au.paused, true); eq(au.duration !== au.duration, true); eq(au.buffered.length, 0);
+        eq(au.error, null); eq(au.canPlayType('video/mp4'), '', 'sin integrador no se promete nada'); eq(HTMLMediaElement.HAVE_ENOUGH_DATA, 4);
+        throws(() => { au.volume = 2; }, 'IndexSizeError'); throws(() => { au.currentTime = NaN; }, 'TypeError'); throws(() => au.buffered.start(0), 'IndexSizeError');
         const dl = document.createElement('dialog'); document.body.append(dl); dl.showModal(); assert(dl.open); dl.close('r'); eq(dl.returnValue, 'r'); assert(!dl.open);
         const u = document.createElement('foo'); assert(u instanceof HTMLUnknownElement); assert(document.createElement('x-y').constructor === HTMLElement);
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); assert(svg instanceof SVGSVGElement); eq(svg.tagName, 'svg');

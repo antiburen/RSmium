@@ -134,6 +134,9 @@ pub struct Tab {
     pub security: Security,
     pub zoom: f32,
     pub pinned: bool,
+    /// La pagina esta emitiendo sonido, y el usuario la silencio.
+    pub audible: bool,
+    pub muted: bool,
     pub find_id: u32,
     pub find_result: (u32, u32),
     pub hover_url: Option<String>,
@@ -163,6 +166,8 @@ impl Tab {
             security: Security::None,
             zoom: 1.0,
             pinned: false,
+            audible: false,
+            muted: false,
             find_id: 0,
             find_result: (0, 0),
             hover_url: None,
