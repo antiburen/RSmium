@@ -77,3 +77,87 @@ fn fuentes_balizas_y_viewport() {
     assert_eq!(js(&mut w, "let r; document.fonts.ready.then(f => window.r = f === document.fonts); 1"), "1");
     assert_eq!(js(&mut w, "String(window.r)"), "true");
 }
+
+#[test]
+fn matrices_y_puntos() {
+    let (mut w, _) = window_with("<!DOCTYPE html><body></body>", WindowOptions { url: "https://example.test/".into(), ..Default::default() });
+    check(
+        &mut w,
+        r#"
+        const near = (a, b) => assert(Math.abs(a - b) < 1e-9, a + ' != ' + b);
+        const i = new DOMMatrix();
+        assert(i.isIdentity && i.is2D && i instanceof DOMMatrixReadOnly);
+        eq(String(i), 'matrix(1, 0, 0, 1, 0, 0)');
+        eq(WebKitCSSMatrix, DOMMatrix);
+        eq(String(new DOMMatrix('none')), String(i));
+        const m = new DOMMatrix('matrix(2, 0, 0, 3, 10, 20)');
+        eq([m.a, m.d, m.e, m.f, m.m11, m.m22, m.m41, m.m42, m.m33].join(), '2,3,10,20,2,3,10,20,1');
+        const t = new DOMMatrix('translate(10px, 5px) scale(2) rotate(90deg)');
+        near(t.e, 10); near(t.f, 5); near(t.a, 0); near(t.b, 2); near(t.c, -2);
+        const p = t.transformPoint(new DOMPoint(1, 0));
+        near(p.x, 10); near(p.y, 7); eq(p.w, 1);
+        const d3 = new DOMMatrix('matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 5,6,7,1)');
+        assert(!d3.is2D); eq(d3.m43, 7); eq(d3.toFloat32Array().length, 16);
+        const r = new DOMMatrixReadOnly([1, 0, 0, 1, 4, 5]);
+        const s = r.translate(1, 1).scale(2);
+        eq([s.a, s.e, s.f, r.e].join(), '2,5,6,4', 'los metodos sin Self no modifican');
+        const inv = s.inverse(), id = s.multiply(inv);
+        near(id.a, 1); near(id.e, 0); near(id.f, 0);
+        m.a = 5; eq(m.m11, 5);
+        r.a = 9; eq(r.a, 1, 'solo lectura');
+        eq(DOMMatrix.fromMatrix({ a: 2, f: 3 }).toString(), 'matrix(2, 0, 0, 1, 0, 3)');
+        eq(new DOMMatrix([1, 0, 0, 1, 0, 0]).rotateSelf(180).a.toFixed(3), '-1.000');
+        assert(isNaN(new DOMMatrix([0, 0, 0, 0, 0, 0]).invertSelf().a));
+        let bad = 0;
+        for (const x of ['patata(1)', 'matrix(1,2)', [1, 2, 3]]) { try { new DOMMatrix(x); } catch (e) { bad++; } }
+        eq(bad, 3);
+        eq(JSON.stringify(new DOMPoint(1, 2)), '{"x":1,"y":2,"z":0,"w":1}');
+        eq(Object.prototype.toString.call(i), '[object DOMMatrix]');
+        eq([...document.body.getClientRects()].length, document.body.getClientRects().length, 'DOMRectList se puede recorrer');
+        eq(typeof DOMRectList.prototype[Symbol.iterator], 'function');
+        "#,
+    );
+}
+
+#[test]
+fn sin_codecs_los_medios_lo_dicen() {
+    let (mut w, _) = window_with("<!DOCTYPE html><body><video id=v muted src=a.mp4></video><audio id=a></audio></body>", WindowOptions { url: "https://example.test/".into(), ..Default::default() });
+    check(
+        &mut w,
+        r#"
+        const v = document.getElementById('v'), a = document.getElementById('a');
+        eq(v.canPlayType('video/mp4'), '');
+        eq([v.paused, v.ended, v.readyState, v.networkState, a.networkState].join(), 'true,false,0,3,0');
+        assert(isNaN(v.duration));
+        eq(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED, 4);
+        assert(v.error instanceof MediaError); eq(v.error.code, 4); eq(a.error, null);
+        eq(HTMLMediaElement.HAVE_ENOUGH_DATA, 4);
+        eq([v.muted, a.muted].join(), 'true,false'); a.muted = true; eq(a.muted, true);
+        a.volume = 0.5; eq(a.volume, 0.5);
+        let malo; try { a.volume = 2; } catch (e) { malo = e.name; } eq(malo, 'IndexSizeError');
+        v.pause(); v.load(); v.currentTime = 3; eq(v.currentTime, 0);
+        assert(v.play() instanceof Promise);
+        v.play().catch(e => { window.fallo = e.name; });
+        "#,
+    );
+    check(&mut w, "eq(window.fallo, 'NotSupportedError');");
+}
+
+#[test]
+fn tiempos_antiguos_y_medidas() {
+    let (mut w, _) = window_with("<!DOCTYPE html><body></body>", WindowOptions { url: "https://example.test/".into(), ..Default::default() });
+    check(
+        &mut w,
+        r#"
+        const t = performance.timing;
+        assert(t.navigationStart > 0 || performance.timeOrigin === 0);
+        assert(t.responseEnd >= t.navigationStart);
+        eq(performance.navigation.type, 0);
+        performance.mark('m');
+        const e = performance.measure('x', 'navigationStart', 'm');
+        eq(e.startTime, 0);
+        let n; try { performance.measure('y', 'redirectStart'); } catch (x) { n = x.name; } eq(n, 'InvalidAccessError');
+        try { performance.measure('y', 'noexiste'); } catch (x) { n = x.name; } eq(n, 'SyntaxError');
+        "#,
+    );
+}

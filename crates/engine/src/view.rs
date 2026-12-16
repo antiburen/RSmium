@@ -852,7 +852,19 @@ impl View {
         let m = self.layout.scroll_metrics(n);
         let goal = self.goal.filter(|g| g.1 > now && doc.document_element() == Some(n)).map(|g| g.0);
         let base = self.glides.iter().find(|g| g.node == n).map(|g| g.to).or(goal).unwrap_or((m.left, m.top));
-        self.glide_to(doc, n, base.0 + dx, base.1 + dy, now, Duration::from_millis(150))
+        let before = self.canvas.order.take();
+        let moved = self.glide_to(doc, n, base.0 + dx, base.1 + dy, now, Duration::from_millis(150));
+        let mine = self.canvas.order.take();
+        self.canvas.order = before;
+        let Some(o) = mine else { return moved };
+        match o.glide {
+            Some(time) => {
+                let s = self.env.px();
+                self.canvas.order_by(o.to, (dx * s, dy * s), time);
+            }
+            None => self.canvas.order = Some(o),
+        }
+        moved
     }
 
     pub fn glide_to(&mut self, doc: &Document, n: NodeId, x: f32, y: f32, now: Instant, time: Duration) -> bool {

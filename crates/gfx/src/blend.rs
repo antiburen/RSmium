@@ -209,6 +209,25 @@ pub fn composite_row(dst: &mut [u8], src: &[u8], cov: Option<&[u8]>, opacity: u3
         }
         return;
     }
+    if matches!(mode, BlendMode::DestinationIn | BlendMode::SourceOut | BlendMode::Xor) {
+        // Operadores de Porter y Duff que tambien borran lo que la capa no cubre.
+        for (i, (d, s)) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0.iter()).enumerate() {
+            let s = s.map(|v| div255(v as u32 * opacity));
+            let (sa, da) = (s[3], d[3] as u32);
+            let (fs, fd) = match mode {
+                BlendMode::DestinationIn => (0, sa),
+                BlendMode::SourceOut => (255 - da, 0),
+                _ => (255 - da, 255 - sa),
+            };
+            // Donde el recorte no deja pintar, el fondo se queda como esta.
+            let c = cov.map_or(255, |c| c[i] as u32);
+            for k in 0..4 {
+                let v = (div255(s[k] * fs) + div255(d[k] as u32 * fd)).min(255);
+                d[k] = (div255(v * c) + div255(d[k] as u32 * (255 - c))).min(255) as u8;
+            }
+        }
+        return;
+    }
     for (i, (d, s)) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0.iter()).enumerate() {
         let mut m = opacity as f32 / 255.0;
         if let Some(c) = cov {

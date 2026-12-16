@@ -1223,6 +1223,7 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
             },
         ),
         "HTMLImageElement" => crate::forms::image_extras(c),
+        "HTMLMediaElement" => crate::media::extras(c),
         "HTMLLinkElement" | "HTMLStyleElement" => crate::cssom::sheet_owner_mixin(c),
         "HTMLScriptElement" => crate::scripts::script_mixin(c),
         "HTMLDialogElement" | "HTMLDetailsElement" => crate::forms::dialog_details_extras(name, c),

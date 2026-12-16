@@ -4,7 +4,7 @@ use crate::engine::{Engine, margins, padding, ratio_of, rtl};
 use crate::flex::{distribute, self_align};
 use crate::fragment::*;
 use crate::geom::{Rect, snap};
-use crate::grid_place::{Area, Axis, Place, place};
+use crate::grid_place::{Area, Axis, Place, SubAxis, place};
 use crate::positioned::relative_offset;
 use crate::tree::{Kind, flag::*};
 use rsm_css::ComputedStyle;
@@ -45,6 +45,8 @@ enum Room {
     Definite(f32),
     MinContent,
     MaxContent,
+    /// Alto automatico: el espacio es libre, pero no se mide el contenido.
+    Indefinite,
 }
 
 #[derive(Clone)]
@@ -320,7 +322,7 @@ fn size_tracks(
                 t.iter_mut().zip(v).for_each(|(k, s)| k.base = s.0);
             }
         }
-        Room::MaxContent => {
+        Room::MaxContent | Room::Indefinite => {
             t.iter_mut()
                 .filter(|k| !flexible(k))
                 .for_each(|k| k.base = k.base.max(k.limit));
@@ -434,44 +436,55 @@ struct Placed {
 impl Engine<'_> {
     fn grid_place(&mut self, b: u32, st: &ComputedStyle, size: Room2, gaps: (f32, f32)) -> Placed {
         let g = &st.grid;
-        let x = self.t.b(b);
-        // Pistas del padre que abarca, para la aproximacion de `subgrid`.
-        let span = |s: &GridLine, e: &GridLine| match (s, e) {
-            (
-                GridLine::Line {
-                    number: Some(a),
-                    name: None,
-                },
-                GridLine::Line {
-                    number: Some(z),
-                    name: None,
-                },
-            ) if *a > 0 && z > a => (z - a) as usize,
-            (GridLine::Span { count, .. }, _) | (_, GridLine::Span { count, .. }) => {
-                *count as usize
-            }
-            _ => self.t.b(b).flow.len(),
-        };
-        let (cs, rs) = (
-            span(&g.grid_column_start, &g.grid_column_end),
-            span(&g.grid_row_start, &g.grid_row_end),
-        );
-        let _ = x;
+        let sub = self.subs.get(&b).cloned().unwrap_or_default();
         let areas = &g.grid_template_areas;
-        let cols = Axis::new(&g.grid_template_columns, areas, false, size.w, gaps.0, cs);
-        let rows = Axis::new(&g.grid_template_rows, areas, true, size.h, gaps.1, rs);
+        let cols = Axis::new(&g.grid_template_columns, areas, false, size.w, gaps.0, sub.1.as_ref());
+        let rows = Axis::new(&g.grid_template_rows, areas, true, size.h, gaps.1, sub.0.as_ref());
         let boxes = self.ordered_items(b);
         let wants: Vec<(Place, Place)> = boxes
             .iter()
             .map(|&c| {
                 let g = &self.t.b(c).style.grid;
+                // Sin decir cuantas pistas abarca, una subrejilla toma las que nombra.
+                let wide = |p: Place, t: &GridTemplate, auto: bool| match (p, t) {
+                    (Place::Auto(1), GridTemplate::Subgrid(names)) if auto => {
+                        Place::Auto((names.len() as i32 - 1).max(1))
+                    }
+                    (p, _) => p,
+                };
+                let auto = |a: &GridLine, b: &GridLine| *a == GridLine::Auto && *b == GridLine::Auto;
                 (
-                    rows.resolve(&g.grid_row_start, &g.grid_row_end),
-                    cols.resolve(&g.grid_column_start, &g.grid_column_end),
+                    wide(rows.resolve(&g.grid_row_start, &g.grid_row_end), &g.grid_template_rows, auto(&g.grid_row_start, &g.grid_row_end)),
+                    wide(cols.resolve(&g.grid_column_start, &g.grid_column_end), &g.grid_template_columns, auto(&g.grid_column_start, &g.grid_column_end)),
                 )
             })
             .collect();
-        let found = place(&wants, g.grid_auto_flow, (rows.explicit, cols.explicit));
+        // Una subrejilla no tiene pistas implicitas: lo que se sale va a la ultima.
+        let cut = |s: i32, e: i32, n: i32| {
+            let s = s.clamp(0, n - 1);
+            (s, e.clamp(s + 1, n))
+        };
+        let within = |p: Place, n: i32, on: bool| match p {
+            Place::Fixed(s, e) if on => {
+                let (s, e) = cut(s, e, n);
+                Place::Fixed(s, e)
+            }
+            Place::Auto(k) if on => Place::Auto(k.min(n)),
+            p => p,
+        };
+        let wants: Vec<(Place, Place)> = wants
+            .into_iter()
+            .map(|(r, c)| (within(r, rows.explicit, sub.0.is_some()), within(c, cols.explicit, sub.1.is_some())))
+            .collect();
+        let mut found = place(&wants, g.grid_auto_flow, (rows.explicit, cols.explicit));
+        for a in &mut found {
+            if sub.0.is_some() {
+                (a.0, a.1) = cut(a.0, a.1, rows.explicit);
+            }
+            if sub.1.is_some() {
+                (a.2, a.3) = cut(a.2, a.3, cols.explicit);
+            }
+        }
         let (mut lo, mut hi) = ((0, 0), (rows.explicit, cols.explicit));
         for a in &found {
             lo = (lo.0.min(a.0), lo.1.min(a.2));
@@ -521,8 +534,15 @@ impl Engine<'_> {
         let fixed = t
             .iter()
             .all(|k| matches!((k.min, k.max), (MinFn::Px(_), MaxFn::Px(_))));
+        let mut inner: Vec<(std::ops::Range<usize>, Item)> = Vec::new();
+        let subs: Vec<bool> = p.items.iter().map(|i| self.is_subgrid(i.bx, false)).collect();
         if !fixed {
-            for i in &mut p.items {
+            for (n, i) in p.items.iter_mut().enumerate() {
+                if subs[n] {
+                    let axis = SubAxis::new(&p.cols, i.area.2 + p.lo.1, i.area.3 - i.area.2, gap);
+                    inner.extend(self.sub_columns(i, axis));
+                    continue;
+                }
                 let s = &t[i.area.2 as usize..i.area.3 as usize];
                 (i.min_c, i.max_c) = self.outer_contribution(i.bx);
                 i.min = self.auto_minimum(i, s);
@@ -531,7 +551,10 @@ impl Engine<'_> {
         let spans: Vec<(std::ops::Range<usize>, Item)> = p
             .items
             .iter()
-            .map(|i| (i.area.2 as usize..i.area.3 as usize, i.clone()))
+            .zip(&subs)
+            .filter(|(_, sub)| !**sub)
+            .map(|(i, _)| (i.area.2 as usize..i.area.3 as usize, i.clone()))
+            .chain(inner)
             .collect();
         let a = st.flex.justify_content.kind;
         let stretch = matches!(a, AlignKind::Normal | AlignKind::Stretch);
@@ -573,7 +596,7 @@ impl Engine<'_> {
 
     pub fn grid_min_max(&mut self, b: u32) -> (f32, f32) {
         let st = self.st(b);
-        let gap = st.flex.column_gap.resolve(0.0, 0.0);
+        let gap = st.flex.column_gap.resolve(self.sub_gap(b, false), 0.0);
         let size = Room2 {
             w: (None, None),
             h: (None, None),
@@ -623,8 +646,12 @@ impl Engine<'_> {
         let ih = spec.map(inner);
         let least = self.clamp_height(b, 0.0, cs.cb_w, cs.cb_h);
         let least = (least > e.ver() && ih.is_none()).then(|| inner(least));
-        let col_gap = st.flex.column_gap.resolve(0.0, iw);
-        let row_gap = st.flex.row_gap.resolve(0.0, ih.unwrap_or(0.0));
+        let normal = (self.sub_gap(b, true), self.sub_gap(b, false));
+        let col_gap = st.flex.column_gap.resolve(normal.1, iw);
+        let row_gap = st.flex.row_gap.resolve(normal.0, ih.unwrap_or(0.0));
+        let taken = self.subs.get(&b).cloned().unwrap_or_default();
+        let lines = |a: Option<SubAxis>| a.and_then(|a| a.lines);
+        let (row_lines, col_lines) = (lines(taken.0), lines(taken.1));
 
         let size = Room2 {
             w: (Some(iw), None),
@@ -632,7 +659,8 @@ impl Engine<'_> {
         };
         let mut p = self.grid_place(b, st, size, (col_gap, row_gap));
         let cols = self.grid_columns(&mut p, st, Room::Definite(iw), col_gap);
-        let xs = line_positions(&cols, col_gap, iw, justify_grid(st));
+        let xs = col_lines.unwrap_or_else(|| line_positions(&cols, col_gap, iw, justify_grid(st)));
+        self.adopt_lines(&p, false, &xs, col_gap);
 
         // Filas: cada elemento se mide con el ancho de su zona.
         let mut rows = all_tracks(&p.rows, &st.grid.grid_auto_rows, p.lo.0, p.hi.0, ih);
@@ -648,6 +676,8 @@ impl Engine<'_> {
             .iter()
             .all(|k| matches!((k.min, k.max), (MinFn::Px(_), MaxFn::Px(_))));
         let mut own_base = vec![f32::NAN; p.items.len()];
+        let mut asked: Vec<(std::ops::Range<usize>, Item)> = Vec::new();
+        let subs: Vec<bool> = p.items.iter().map(|i| self.is_subgrid(i.bx, true)).collect();
         for (n, i) in p.items.iter_mut().enumerate() {
             let area_w = xs[i.area.3 as usize - 1].1 - xs[i.area.2 as usize].0;
             let area_h = match ih {
@@ -659,6 +689,13 @@ impl Engine<'_> {
             };
             let iw = self.item_width(i, st, area_w, area_h);
             widths.push((area_w, iw));
+            if subs[n] {
+                if !fixed {
+                    let axis = SubAxis::new(&p.rows, i.area.0 + p.lo.0, i.area.1 - i.area.0, row_gap);
+                    asked.extend(self.sub_rows(i, iw, area_w, axis));
+                }
+                continue;
+            }
             let base = matches!(self_align(&i.st, st).kind, AlignKind::Baseline);
             if fixed && !base {
                 continue;
@@ -692,11 +729,14 @@ impl Engine<'_> {
         let spans: Vec<(std::ops::Range<usize>, Item)> = p
             .items
             .iter()
-            .map(|i| (i.area.0 as usize..i.area.1 as usize, i.clone()))
+            .zip(&subs)
+            .filter(|(_, sub)| !**sub)
+            .map(|(i, _)| (i.area.0 as usize..i.area.1 as usize, i.clone()))
+            .chain(asked)
             .collect();
         let a = st.flex.align_content.kind;
         let stretch = matches!(a, AlignKind::Normal | AlignKind::Stretch);
-        let room = ih.map_or(Room::MaxContent, Room::Definite);
+        let room = ih.map_or(Room::Indefinite, Room::Definite);
         size_tracks(&mut rows, &spans, room, row_gap, stretch);
         if let Some(l) = least
             && total(&rows, row_gap) < l
@@ -709,13 +749,19 @@ impl Engine<'_> {
             None => self.clamp_height(b, content + e.ver() + gutter.1, cs.cb_w, cs.cb_h),
         };
         let area_h = inner(h);
+        // Si los factores no suman 1, las pistas solo toman su parte del alto que resulta.
+        let sum: f32 = rows.iter().map(|k| if let MaxFn::Flex(f) = k.max { f } else { 0.0 }).sum();
+        if ih.is_none() && sum > 0.0 && sum < 1.0 {
+            size_tracks(&mut rows, &spans, Room::Definite(area_h), row_gap, stretch);
+        }
         // Con alto automatico, un hueco porcentual se refiere al alto que resulta.
         let row_gap = if ih.is_none() {
-            st.flex.row_gap.resolve(0.0, area_h)
+            st.flex.row_gap.resolve(normal.0, area_h)
         } else {
             row_gap
         };
-        let ys = line_positions(&rows, row_gap, area_h, st.flex.align_content);
+        let ys = row_lines.unwrap_or_else(|| line_positions(&rows, row_gap, area_h, st.flex.align_content));
+        self.adopt_lines(&p, true, &ys, row_gap);
 
         let right = rtl(st);
         let mut kids = Vec::with_capacity(p.items.len());
@@ -761,6 +807,128 @@ impl Engine<'_> {
         let sizes = |t: &[Track]| t.iter().map(|k| k.base).collect();
         f.extra.get_or_insert_with(Default::default).tracks = Some((sizes(&cols), sizes(&rows)));
         f
+    }
+
+    // --- Subrejillas ---
+
+    /// El elemento de rejilla toma las pistas de su contenedor en ese eje.
+    fn is_subgrid(&self, b: u32, rows: bool) -> bool {
+        let x = self.t.b(b);
+        let g = &x.style.grid;
+        let t = if rows { &g.grid_template_rows } else { &g.grid_template_columns };
+        x.kind == Kind::Grid && matches!(t, GridTemplate::Subgrid(_))
+    }
+
+    /// Hueco del contenedor, que es el `normal` de una subrejilla.
+    fn sub_gap(&self, b: u32, rows: bool) -> f32 {
+        let s = self.subs.get(&b);
+        let a = s.and_then(|s| if rows { s.0.as_ref() } else { s.1.as_ref() });
+        a.map_or(0.0, |a| a.gap)
+    }
+
+    /// Fija un eje heredado. Si cambia, lo medido antes con esa caja no vale.
+    fn set_sub(&mut self, b: u32, rows: bool, axis: SubAxis) {
+        let s = self.subs.entry(b).or_default();
+        let a = if rows { &mut s.0 } else { &mut s.1 };
+        *a = Some(axis);
+        self.t.bm(b).cache = None;
+    }
+
+    /// Margen, borde y relleno al principio y al final de una subrejilla en un eje.
+    fn sub_edges(&self, b: u32, st: &ComputedStyle, rows: bool, cb_w: f32) -> (f32, f32, f32, f32) {
+        let (m, e) = (margins(st, cb_w).used(), self.border(b) + padding(st, cb_w));
+        match (rows, rtl(st)) {
+            (true, _) => (m.t, e.t, e.b, m.b),
+            (false, false) => (m.l, e.l, e.r, m.r),
+            (false, true) => (m.r, e.r, e.l, m.l),
+        }
+    }
+
+    /// Lo que los elementos de una subrejilla piden a las filas del contenedor. `w` es el ancho
+    /// de su caja de borde y `cb_w`, el de su zona.
+    fn sub_rows(&mut self, i: &Item, w: f32, cb_w: f32, axis: SubAxis) -> Vec<(std::ops::Range<usize>, Item)> {
+        let (b, st) = (i.bx, i.st.clone());
+        let (from, count, outer) = (i.area.0 as usize, axis.count, axis.gap);
+        self.set_sub(b, true, axis);
+        let iw = (w - self.edges(b, cb_w).hor()).max(0.0);
+        let col_gap = st.flex.column_gap.resolve(self.sub_gap(b, false), iw);
+        let gap = st.flex.row_gap.resolve(outer, 0.0);
+        let size = Room2 { w: (Some(iw), None), h: (None, None) };
+        let mut p = self.grid_place(b, &st, size, (col_gap, gap));
+        let cols = self.grid_columns(&mut p, &st, Room::Definite(iw), col_gap);
+        let xs = match self.subs.get(&b).and_then(|s| s.1.as_ref()).and_then(|a| a.lines.clone()) {
+            Some(l) => l,
+            None => line_positions(&cols, col_gap, iw, justify_grid(&st)),
+        };
+        self.adopt_lines(&p, false, &xs, col_gap);
+        let mut out = Vec::new();
+        for c in &p.items {
+            let area_w = xs[c.area.3 as usize - 1].1 - xs[c.area.2 as usize].0;
+            let cw = self.item_width(c, &st, area_w, None);
+            if self.is_subgrid(c.bx, true) {
+                let axis = SubAxis::new(&p.rows, c.area.0 + p.lo.0, c.area.1 - c.area.0, gap);
+                out.extend(self.sub_rows(c, cw, area_w, axis));
+                continue;
+            }
+            let own = self.item_height(c.bx, area_w, None);
+            let f = self.layout(c.bx, &Constraint::new(cw, area_w, None).height(own));
+            let h = (self.f.get(f).h + margins(&c.st, area_w).used().ver()).max(0.0);
+            let mut k = c.clone();
+            (k.min, k.min_c, k.max_c) = (h, h, h);
+            out.push((c.area.0 as usize..c.area.1 as usize, k));
+        }
+        let edges = self.sub_edges(b, &st, true, cb_w);
+        outward(i, out, edges, gap - outer, from, count)
+    }
+
+    /// Lo mismo, para las columnas.
+    fn sub_columns(&mut self, i: &Item, axis: SubAxis) -> Vec<(std::ops::Range<usize>, Item)> {
+        let (b, st) = (i.bx, i.st.clone());
+        let (from, count, outer) = (i.area.2 as usize, axis.count, axis.gap);
+        self.set_sub(b, false, axis);
+        let gap = st.flex.column_gap.resolve(outer, 0.0);
+        let size = Room2 { w: (None, None), h: (None, None) };
+        let p = self.grid_place(b, &st, size, (gap, 0.0));
+        let mut out = Vec::new();
+        for c in &p.items {
+            if self.is_subgrid(c.bx, false) {
+                let axis = SubAxis::new(&p.cols, c.area.2 + p.lo.1, c.area.3 - c.area.2, gap);
+                out.extend(self.sub_columns(c, axis));
+                continue;
+            }
+            let mut k = c.clone();
+            (k.min_c, k.max_c) = self.outer_contribution(c.bx);
+            k.min = k.min_c;
+            out.push((c.area.2 as usize..c.area.3 as usize, k));
+        }
+        let edges = self.sub_edges(b, &st, false, 0.0);
+        outward(i, out, edges, gap - outer, from, count)
+    }
+
+    /// Comunica a las subrejillas donde quedan las pistas que abarcan.
+    fn adopt_lines(&mut self, p: &Placed, rows: bool, lines: &[(f32, f32)], gap: f32) {
+        for i in &p.items {
+            if !self.is_subgrid(i.bx, rows) {
+                continue;
+            }
+            let (a, lo, s, e) = if rows { (&p.rows, p.lo.0, i.area.0, i.area.1) } else { (&p.cols, p.lo.1, i.area.2, i.area.3) };
+            let mut axis = SubAxis::new(a, s + lo, e - s, gap);
+            let g = &i.st.flex;
+            let own = if rows { g.row_gap.resolve(gap, 0.0) } else { g.column_gap.resolve(gap, 0.0) };
+            let half = (own - gap) / 2.0;
+            // En las filas, los margenes y rellenos porcentuales son del ancho de la zona, que
+            // aqui no se conoce: se toman como cero, igual que al medir.
+            let (m0, e0, e1, m1) = self.sub_edges(i.bx, &i.st, rows, 0.0);
+            let spanned = &lines[s as usize..e as usize];
+            let (top, last) = (spanned[0].0 + m0 + e0, spanned.len() - 1);
+            let one = |(k, l): (usize, &(f32, f32))| {
+                let from = if k == 0 { top } else { l.0 + half };
+                let to = if k == last { l.1 - m1 - e1 } else { l.1 - half };
+                (from - top, to.max(from) - top)
+            };
+            axis.lines = Some(spanned.iter().enumerate().map(one).collect());
+            self.set_sub(i.bx, rows, axis);
+        }
     }
 
     /// Absolutos hijos directos, que pueden usar lineas de la rejilla como contenedor.
@@ -963,6 +1131,38 @@ impl Engine<'_> {
             y: y + dy,
         }
     }
+}
+
+/// Pasa las peticiones de los elementos de una subrejilla a las pistas del contenedor, donde
+/// empieza en `from`: los de los extremos cargan con sus bordes y los demas, con la diferencia
+/// entre los dos huecos.
+fn outward(
+    i: &Item,
+    items: Vec<(std::ops::Range<usize>, Item)>,
+    (m0, e0, e1, m1): (f32, f32, f32, f32),
+    diff: f32,
+    from: usize,
+    count: usize,
+) -> Vec<(std::ops::Range<usize>, Item)> {
+    let mut out: Vec<_> = items
+        .into_iter()
+        .map(|(r, mut k)| {
+            let a = if r.start == 0 { m0 + e0 } else { diff / 2.0 };
+            let z = if r.end == count { m1 + e1 } else { diff / 2.0 };
+            for v in [&mut k.min, &mut k.min_c, &mut k.max_c] {
+                *v = (*v + a + z).max(0.0);
+            }
+            (r.start + from..r.end + from, k)
+        })
+        .collect();
+    // Aunque este vacia, sus bordes ocupan.
+    let own = m0 + e0 + e1 + m1;
+    if own > 0.0 {
+        let mut k = i.clone();
+        (k.min, k.min_c, k.max_c) = (own, own, own);
+        out.push((from..from + count, k));
+    }
+    out
 }
 
 /// Principio y final de cada pista.

@@ -415,7 +415,19 @@ impl w::Host for Bridge {
         })
     }
     fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
-        if pseudo.is_some() || !matches!(property, "width" | "height") {
+        if pseudo.is_some() {
+            return None;
+        }
+        if matches!(property, "grid-template-columns" | "grid-template-rows") {
+            // Las pistas reales, incluidas las implicitas; los nombres de linea no se escriben.
+            return self.fresh(doc, None, |v| {
+                let (cols, rows) = v.layout.grid_tracks(node)?;
+                let t = if property.ends_with("rows") { rows } else { cols };
+                let px = |x: &f32| format!("{}px", (f64::from(*x) * 1000.0).round() / 1000.0);
+                (!t.is_empty()).then(|| t.iter().map(px).collect::<Vec<_>>().join(" "))
+            });
+        }
+        if !matches!(property, "width" | "height") {
             return None;
         }
         self.fresh(doc, None, |v| {

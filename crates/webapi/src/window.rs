@@ -363,6 +363,7 @@ impl Window {
         rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det])?;
         // Constructores con nombre propio.
         crate::forms::install_named_constructors(cx, rt)?;
+        crate::matrix::install(cx, rt)?;
         Ok(())
     }
 

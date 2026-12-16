@@ -111,7 +111,7 @@ Cifras con 50 000 elementos y 5 000 reglas: primer cálculo 400 ms, cambio de cl
 
 No soportado o pendiente:
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
-- `mask-*`, propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
+- `mask-mode` (las máscaras solo usan el canal alfa), propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
 - Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
 - Estilos encapsulados: hojas por árbol de sombra (`<style>` y `adoptedStyleSheets`), `:host`, `:host()`,
   `:host-context()`, `::slotted()`, `::part()` y orden de los contextos de encapsulado; la herencia sigue el árbol
@@ -168,12 +168,12 @@ No soportado o pendiente:
 
 ## layout
 
-Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 297 de 307 casos (97 %).
+Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 308 de 315 casos (98 %).
 En casos aleatorios: 99,5 % en los pequeños, 97,3 % en los medianos y 92 % en los muy grandes.
 
 No soportado o pendiente:
 - Modos de escritura verticales, `::first-line`, `::first-letter` y guionado automático.
-- `subgrid` (se aproxima con pistas iguales), `column-span` y partir flex, grid o tablas entre columnas.
+- `column-span` y partir flex, grid o tablas entre columnas.
 - Anotaciones `ruby`, `text-wrap: balance/pretty`, perspectiva y 3D (se aplanan a 2D).
 - Al partir una palabra no se vuelve a dar forma a sus letras (se nota en árabe).
 - Más allá de 150 niveles de cajas, el contenido se aplana como hermanos.
@@ -218,7 +218,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `load` no devuelve fuentes; no existe `FontFace`.
 - Web Animations, fullscreen y popover.
 - `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
-- Contextos de canvas, WebGL, reproducción de medios, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
+- Reproducción de medios: `<video>` y `<audio>` responden como un navegador sin códecs (`canPlayType` vacío, `play()`
+  rechaza con `NotSupportedError`, sin datos nunca), para que las páginas recurran a su imagen fija; no disparan `error`.
+- Contextos de canvas, WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Iframes sin documento propio; XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
@@ -257,8 +259,9 @@ No soportado o pendiente:
   de JavaScript es lo mayor (unos 36 MB; en elpais.com, 65 de 92 MB): pendiente de reducir en `rsm-js`.
 - Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
   basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
-- `@supports` da por admitido `mask-image`, que solo se pinta como icono de un color.
-- `backdrop-filter`, filtros SVG, `border-image`, `background-blend-mode`; máscaras solo como icono de un color.
+- Filtros SVG, `border-image`, `background-blend-mode`; máscaras por luminancia. `backdrop-filter` no se aplica
+  dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
+- `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento y en `scrollIntoView()`; `scroll-snap-*` no.
 - SVG: filtros, máscaras, patrones, marcadores, `<image>`, `foreignObject`, `textPath` y animaciones.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
 - Arrastrar y soltar, `contenteditable`, `accesskey` y desplazamiento automático al seleccionar.

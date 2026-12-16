@@ -15,7 +15,7 @@ use crate::page::Doc;
 use crate::paint;
 use crate::selection::{self, Selection};
 use crate::util::{collapse, trim, truncate};
-use rsm_css::values::{CursorKind, Overflow, UserSelect};
+use rsm_css::values::{AutoLength, CursorKind, Overflow, UserSelect};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::IRect;
 use rsm_layout::{Rect, TextPosition};
@@ -197,8 +197,24 @@ impl Doc {
         for a in chain.into_iter().chain([root]) {
             let Some(port) = self.scroll_box(a) else { continue };
             let client = self.view.layout.client_rect(a);
-            let port = Rect::new(port.x, port.y, client.w, client.h);
-            let Some(r) = self.view.layout.bounding_client_rect(n) else { return };
+            let mut port = Rect::new(port.x, port.y, client.w, client.h);
+            let Some(mut r) = self.view.layout.bounding_client_rect(n) else { return };
+            // `scroll-padding` encoge la zona util y `scroll-margin` agranda el destino.
+            if let Some(st) = self.view.styles.style(a) {
+                let m = &st.misc;
+                let side = |v: &AutoLength, base: f32| match v {
+                    AutoLength::Length(l) => l.resolve(base).max(0.0),
+                    AutoLength::Auto => 0.0,
+                };
+                let (t, b) = (side(&m.scroll_padding_top, port.h), side(&m.scroll_padding_bottom, port.h));
+                let (l, q) = (side(&m.scroll_padding_left, port.w), side(&m.scroll_padding_right, port.w));
+                port = Rect::new(port.x + l, port.y + t, (port.w - l - q).max(0.0), (port.h - t - b).max(0.0));
+            }
+            if let Some(st) = self.view.styles.style(n) {
+                let m = &st.misc;
+                let (t, b, l, q) = (m.scroll_margin_top.0, m.scroll_margin_bottom.0, m.scroll_margin_left.0, m.scroll_margin_right.0);
+                r = Rect::new(r.x - l, r.y - t, (r.w + l + q).max(0.0), (r.h + t + b).max(0.0));
+            }
             let axis = |lo: f32, len: f32, p0: f32, plen: f32, to: Align| match to {
                 Align::Start => lo - p0,
                 Align::End => lo + len - (p0 + plen),
@@ -766,13 +782,8 @@ impl Doc {
         self.view.set_target(doc, target);
         match target {
             Some(t) => {
-                self.flush();
-                let doc = self.dom.doc();
-                if let Some(r) = self.view.layout.bounding_client_rect(t) {
-                    let m = self.view.layout.scroll_metrics(root);
-                    self.view.stop_glide(root);
-                    self.view.scroll_to(doc, root, m.left, m.top + r.y);
-                }
+                self.view.stop_glide(root);
+                self.reveal(t, Align::Start);
             }
             None if raw.is_empty() || raw.eq_ignore_ascii_case("top") => {
                 self.view.stop_glide(root);

@@ -71,10 +71,10 @@ macro_rules! sections {
 
 sections! {
     block 80
-    inline 68
+    inline 71
     flex 51
     table 48
-    grid 45
+    grid 53
     multicol 5
     // Combinaciones generadas al azar con semilla fija.
     random 693

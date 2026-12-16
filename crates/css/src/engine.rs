@@ -1395,6 +1395,7 @@ impl ComputedStyle {
             }
         };
         self.background.background_image.iter().for_each(&mut image);
+        self.mask.mask_image.iter().for_each(&mut image);
         image(&self.inherited.list_style_image);
         image(&self.surround.border_image_source);
         if let Content::Items(items) = &self.misc.content {

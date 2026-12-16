@@ -66,6 +66,8 @@ mod input;
 mod insertion;
 pub mod limits;
 mod markup;
+mod matrix;
+mod media;
 mod modules;
 mod mutation;
 mod net;

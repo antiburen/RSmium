@@ -97,6 +97,10 @@ fn data_blob_srcset_and_picture() {
         ["b.png"]
     );
     assert_eq!(run(&mut t, "p.firstChild.srcset = 'c.png'"), ["c.png"]);
+    // Quitar o poner un `<source>` vuelve a elegir, tambien dentro del documento.
+    assert_eq!(run(&mut t, "document.body.append(p); const s = p.firstChild; s.remove(); window.s = s"), ["a.png"]);
+    assert_eq!(run(&mut t, "p.prepend(s)"), ["c.png"]);
+    assert_eq!(images(&t.paint()), 1);
 }
 
 #[test]

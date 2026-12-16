@@ -84,19 +84,6 @@ pub(crate) fn border_style(s: BorderStyle) -> rsm_gfx::BorderStyle {
     }
 }
 
-/// Icono de mascara declarado con `mask-image`: solo se admiten URL absolutas, porque la
-/// propiedad renombrada no conserva la URL de su hoja.
-fn mask_url(st: &ComputedStyle) -> Option<Option<String>> {
-    let v = st.custom.get("--rsm-mask-image").or_else(|| st.custom.get("--rsm-mask"))?;
-    let v = v.trim();
-    if v.is_empty() || v.starts_with("none") || v.contains("gradient(") {
-        return None;
-    }
-    let inner = v.strip_prefix("url(").and_then(|r| r.rfind(')').map(|e| r[..e].trim().trim_matches(['"', '\''])));
-    let ok = inner.filter(|u| u.starts_with("data:") || u.starts_with("https://") || u.starts_with("http://"));
-    Some(ok.map(|u| u.replace("\\\"", "\"").replace("\\'", "'")))
-}
-
 impl Painter<'_> {
     /// Fondo del lienzo: el de la raiz o el del `<body>`, sobre todo el viewport.
     pub(super) fn canvas_background(&mut self, st: &ComputedStyle, i: &PaintItem) {
@@ -128,10 +115,7 @@ impl Painter<'_> {
             self.rec.shadow(r, radii, Point::new(sh.x * self.s, sh.y * self.s), sh.blur * self.s, sh.spread * self.s, c, false);
         }
         if !on_canvas {
-            match mask_url(st) {
-                Some(icon) => self.mask(st, rect, icon),
-                None => self.background(st, rect, node, None, letters, radii),
-            }
+            self.background(st, rect, node, None, letters, radii);
         }
         let b = border_widths(st);
         let mut w = [self.line(b.t), self.line(b.r), self.line(b.b), self.line(b.l)];
@@ -178,42 +162,48 @@ impl Painter<'_> {
         }
     }
 
-    /// Elemento que es un icono: su fondo recortado por la imagen de mascara.
-    fn mask(&mut self, st: &ComputedStyle, rect: LRect, icon: Option<String>) {
-        let Some(url) = icon else { return };
-        let color = util::color(st.resolve_color(&st.background.background_color));
-        let u = UrlRef { url: url.into(), base: None };
-        let Some((key, size)) = self.style_image(&u) else { return };
-        if color.a == 0 {
-            return;
-        }
-        let (nw, nh) = size.concrete();
-        let area = reference_box(st, rect, BgBox::BorderBox);
-        // Como `mask-size: contain` centrado, que es como se usan los iconos.
-        let k = (area.w / nw.max(0.01)).min(area.h / nh.max(0.01));
-        let sized = st.custom.get("--rsm-mask-size").is_some();
-        let (w, h) = if sized || nw > area.w || nh > area.h { (nw * k, nh * k) } else { (nw, nh) };
-        let dest = self.snap(LRect::new(area.x + (area.w - w) / 2.0, area.y + (area.h - h) / 2.0, w, h));
-        let Some(b) = self.bitmap(&key, dest.w, dest.h) else { return };
-        let id = (Arc::as_ptr(&b) as usize, [color.r, color.g, color.b, color.a]);
-        let tinted = match self.canvas.tinted.get(&id).filter(|t| Arc::ptr_eq(&t.0, &b)) {
-            Some(t) => t.1.clone(),
-            None => {
-                let mut px = b.data.to_vec();
-                let c = [u32::from(color.b), u32::from(color.g), u32::from(color.r), 255];
-                for p in px.as_chunks_mut::<4>().0 {
-                    let a = u32::from(p[3]) * u32::from(color.a) / 255;
-                    *p = c.map(|v| (v * a / 255) as u8);
-                }
-                let Some(t) = Bitmap::new(b.width, b.height, px) else { return };
-                if self.canvas.tinted.len() > 512 {
-                    self.canvas.tinted.clear();
-                }
-                self.canvas.tinted.insert(id, (b.clone(), t.clone()));
-                t
-            }
+    /// Aplica la mascara de un elemento al grupo que se acaba de pintar: de el solo queda lo
+    /// que cubren sus imagenes. Solo cuenta su canal alfa.
+    pub(super) fn mask(&mut self, st: &ComputedStyle, rect: LRect) {
+        let m = &st.mask;
+        let n = m.mask_image.len().clamp(1, MAX_LAYERS);
+        let op = |k: usize| m.mask_composite.cycle(k).copied().unwrap_or(MaskComposite::Add);
+        // Cada imagen se pinta como un fondo, de la ultima a la primera.
+        let layer = |from: usize, to: usize| {
+            let mut s = st.clone();
+            let mut bg = (*s.background).clone();
+            let some = |k: usize| from + k;
+            let range = 0..to - from;
+            bg.background_color = rsm_css::Color::TRANSPARENT;
+            bg.background_image = range.clone().filter_map(|k| m.mask_image.get(some(k)).cloned()).collect::<Vec<_>>().into();
+            bg.background_position_x = range.clone().filter_map(|k| m.mask_position_x.cycle(some(k)).cloned()).collect::<Vec<_>>().into();
+            bg.background_position_y = range.clone().filter_map(|k| m.mask_position_y.cycle(some(k)).cloned()).collect::<Vec<_>>().into();
+            bg.background_size = range.clone().filter_map(|k| m.mask_size.cycle(some(k)).cloned()).collect::<Vec<_>>().into();
+            bg.background_repeat = range.clone().filter_map(|k| m.mask_repeat.cycle(some(k)).copied()).collect::<Vec<_>>().into();
+            bg.background_origin = range.clone().filter_map(|k| m.mask_origin.cycle(some(k)).copied()).collect::<Vec<_>>().into();
+            bg.background_clip = range.filter_map(|k| m.mask_clip.cycle(some(k)).copied()).map(|c| if c == BgBox::NoClip { BgBox::BorderBox } else { c }).collect::<Vec<_>>().into();
+            bg.background_attachment = List::from(vec![BgAttachment::Scroll]);
+            s.background = std::rc::Rc::new(bg);
+            s
         };
-        self.rec.image(&tinted, whole(&tinted), dest, Self::quality(st));
+        self.rec.push_layer(1.0, rsm_gfx::BlendMode::DestinationIn, Vec::new());
+        if (0..n).all(|k| op(k) == MaskComposite::Add) {
+            self.background(&layer(0, n), rect, None, None, None, Radii::default());
+        } else {
+            for k in (0..n).rev() {
+                let blend = match op(k) {
+                    _ if k == n - 1 => rsm_gfx::BlendMode::Normal,
+                    MaskComposite::Add => rsm_gfx::BlendMode::Normal,
+                    MaskComposite::Subtract => rsm_gfx::BlendMode::SourceOut,
+                    MaskComposite::Intersect => rsm_gfx::BlendMode::DestinationIn,
+                    MaskComposite::Exclude => rsm_gfx::BlendMode::Xor,
+                };
+                self.rec.push_layer(1.0, blend, Vec::new());
+                self.background(&layer(k, k + 1), rect, None, None, None, Radii::default());
+                self.rec.pop();
+            }
+        }
+        self.rec.pop();
     }
 
     /// Color e imagenes de fondo. `fixed` es el viewport cuando el fondo es el del lienzo.

@@ -148,6 +148,7 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
         || e.mix_blend_mode != BlendMode::Normal
         || e.isolation == Isolation::Isolate
         || e.clip_path != ClipPath::None
+        || masked(st)
         || (atomic && (has_transform(st) || e.perspective != AutoLength::Auto))
         || e.will_change.0.iter().any(|w| {
             matches!(
@@ -169,6 +170,11 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
         })
 }
 
+/// Tiene alguna mascara.
+pub fn masked(st: &ComputedStyle) -> bool {
+    st.mask.mask_image.iter().any(|i| *i != Image::None)
+}
+
 fn layered(st: &ComputedStyle) -> bool {
     let e = &st.effects;
     e.opacity.0 < 1.0
@@ -177,6 +183,7 @@ fn layered(st: &ComputedStyle) -> bool {
         || e.mix_blend_mode != BlendMode::Normal
         || e.isolation == Isolation::Isolate
         || e.clip_path != ClipPath::None
+        || masked(st)
 }
 
 struct Painter<'a> {
