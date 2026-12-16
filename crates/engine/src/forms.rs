@@ -1,0 +1,748 @@
+//! Estado de los controles de formulario, validacion y envio.
+//!
+//! Con scripts, el estado pasara a ser el de `rsm-webapi`; por eso nada fuera de este modulo
+//! guarda valores de controles.
+//!
+//! No soportado: `pattern` (exige el motor de expresiones regulares de los scripts), selectores
+//! de fecha, hora y archivo, `datalist`, `accept-charset` y `_charset_`.
+
+use crate::edit::TextEdit;
+use crate::limits::*;
+use crate::util::{collapse, trim};
+use rsm_css::StateFlags;
+use rsm_dom::{Document, NodeId};
+use rsm_url::{Url, form_urlencoded};
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    /// Campo de una linea.
+    Text,
+    Password,
+    Area,
+    Check,
+    Radio,
+    Select,
+    Submit,
+    Reset,
+    Button,
+    /// `<input type=image>`.
+    ImageButton,
+    File,
+    Range,
+    Color,
+    Hidden,
+}
+
+impl Kind {
+    pub fn of(doc: &Document, n: NodeId) -> Option<Kind> {
+        let e = doc.element(n)?;
+        if e.is_html("textarea") {
+            return Some(Kind::Area);
+        }
+        if e.is_html("select") {
+            return Some(Kind::Select);
+        }
+        let ty = e.attr("type").map(|t| trim(t).to_ascii_lowercase()).unwrap_or_default();
+        if e.is_html("button") {
+            return Some(match &*ty {
+                "button" => Kind::Button,
+                "reset" => Kind::Reset,
+                _ => Kind::Submit,
+            });
+        }
+        if !e.is_html("input") {
+            return None;
+        }
+        Some(match &*ty {
+            "password" => Kind::Password,
+            "checkbox" => Kind::Check,
+            "radio" => Kind::Radio,
+            "submit" => Kind::Submit,
+            "reset" => Kind::Reset,
+            "button" => Kind::Button,
+            "image" => Kind::ImageButton,
+            "file" => Kind::File,
+            "range" => Kind::Range,
+            "color" => Kind::Color,
+            "hidden" => Kind::Hidden,
+            _ => Kind::Text,
+        })
+    }
+
+    /// Admite cursor de texto.
+    pub fn is_text(self) -> bool {
+        matches!(self, Kind::Text | Kind::Password | Kind::Area)
+    }
+    pub fn is_button(self) -> bool {
+        matches!(self, Kind::Submit | Kind::Reset | Kind::Button | Kind::ImageButton)
+    }
+}
+
+pub(crate) struct Control {
+    pub kind: Kind,
+    pub edit: TextEdit,
+    /// El usuario cambio el valor: ya no manda el atributo.
+    pub dirty: bool,
+    checked: Option<bool>,
+    /// Posiciones elegidas en la lista de opciones.
+    selected: Option<Vec<usize>>,
+    /// Desplazamiento del texto dentro del campo, en px CSS.
+    pub scroll: (f32, f32),
+    /// El usuario lo uso o intento enviarlo: muestra su validez.
+    interacted: bool,
+    invalid: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Choice {
+    pub node: NodeId,
+    pub label: String,
+    pub disabled: bool,
+    /// Dentro de un `<optgroup>`.
+    pub nested: bool,
+    /// Titulo de un grupo: no se puede elegir.
+    pub header: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Forms {
+    controls: HashMap<NodeId, Control>,
+}
+
+/// Valor de una entrada del envio.
+pub(crate) enum Entry {
+    Text(String),
+    /// Control de archivo sin ninguno elegido.
+    NoFile,
+}
+
+pub(crate) struct Submission {
+    pub url: String,
+    pub method: &'static str,
+    pub body: Option<Vec<u8>>,
+    pub content_type: Option<String>,
+    pub target: Option<String>,
+}
+
+fn default_value(doc: &Document, n: NodeId, kind: Kind) -> String {
+    match kind {
+        Kind::Area => normalize(&doc.text_content(n)),
+        Kind::Text | Kind::Password => doc.attr(n, "value").unwrap_or("").chars().filter(|c| !matches!(c, '\n' | '\r')).take(MAX_FIELD / 4).collect(),
+        Kind::Color => doc.attr(n, "value").filter(|v| v.len() == 7 && v.starts_with('#')).unwrap_or("#000000").to_string(),
+        Kind::Range => {
+            let (min, max) = range_limits(doc, n);
+            let v = doc.attr(n, "value").and_then(number).unwrap_or(min + (max - min) / 2.0);
+            format_number(snap(doc, n, v))
+        }
+        _ => doc.attr(n, "value").unwrap_or("").to_string(),
+    }
+}
+
+/// Saltos de linea unificados a `\n` y longitud acotada.
+fn normalize(s: &str) -> String {
+    crate::util::truncate(s, MAX_FIELD).replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn number(s: &str) -> Option<f64> {
+    trim(s).parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+pub(crate) fn range_limits(doc: &Document, n: NodeId) -> (f64, f64) {
+    let min = doc.attr(n, "min").and_then(number).unwrap_or(0.0);
+    let max = doc.attr(n, "max").and_then(number).unwrap_or(100.0);
+    (min, max.max(min))
+}
+
+fn snap(doc: &Document, n: NodeId, v: f64) -> f64 {
+    let (min, max) = range_limits(doc, n);
+    let v = v.clamp(min, max);
+    if doc.attr(n, "step").is_some_and(|s| trim(s).eq_ignore_ascii_case("any")) {
+        return v;
+    }
+    let step = doc.attr(n, "step").and_then(number).filter(|s| *s > 0.0).unwrap_or(1.0);
+    let k = min + ((v - min) / step).round() * step;
+    if k > max { k - step } else { k }
+}
+
+fn format_number(v: f64) -> String {
+    // Sin la cola de decimales del error de coma flotante.
+    let s = format!("{v:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// El control (o un `fieldset` que lo contiene) esta desactivado.
+pub(crate) fn disabled(doc: &Document, n: NodeId) -> bool {
+    if doc.attr(n, "disabled").is_some() {
+        return true;
+    }
+    let mut child = n;
+    for a in doc.ancestors(n) {
+        let Some(e) = doc.element(a) else { break };
+        if e.is_html("fieldset") && e.attr("disabled").is_some() {
+            // La primera leyenda sigue activa.
+            let legend = doc.children(a).find(|c| doc.element(*c).is_some_and(|e| e.is_html("legend")));
+            if legend != Some(child) {
+                return true;
+            }
+        }
+        child = a;
+    }
+    false
+}
+
+/// Formulario al que pertenece un control.
+pub(crate) fn owner(doc: &Document, n: NodeId) -> Option<NodeId> {
+    let is_form = |f: &NodeId| doc.element(*f).is_some_and(|e| e.is_html("form"));
+    if let Some(id) = doc.attr(n, "form") {
+        return doc.element_by_id(id).filter(is_form);
+    }
+    doc.ancestors(n).find(is_form).or_else(|| doc.parser_form_owner(n))
+}
+
+impl Forms {
+    /// Da de alta un control recien insertado.
+    pub fn register(&mut self, doc: &Document, n: NodeId) {
+        let Some(kind) = Kind::of(doc, n) else { return };
+        let c = Control {
+            kind,
+            edit: TextEdit::new(default_value(doc, n, kind)),
+            dirty: false,
+            checked: None,
+            selected: None,
+            scroll: (0.0, 0.0),
+            interacted: false,
+            invalid: false,
+        };
+        self.controls.insert(n, c);
+        if kind == Kind::Radio && doc.attr(n, "checked").is_some() {
+            self.check(doc, n, true);
+        }
+        self.validate(doc, n);
+    }
+
+    /// El contenido o un atributo del control cambio.
+    pub fn refresh(&mut self, doc: &Document, n: NodeId) {
+        let Some(c) = self.controls.get_mut(&n) else { return self.register(doc, n) };
+        match Kind::of(doc, n) {
+            Some(k) if k == c.kind => {}
+            _ => {
+                self.controls.remove(&n);
+                return self.register(doc, n);
+            }
+        }
+        if !c.dirty {
+            c.edit.set(default_value(doc, n, c.kind));
+        }
+        self.validate(doc, n);
+    }
+
+    /// Olvida los controles que ya no estan en el arbol.
+    pub fn prune(&mut self, doc: &Document) {
+        self.controls.retain(|n, _| doc.get(*n).is_some());
+    }
+
+    pub fn get(&self, n: NodeId) -> Option<&Control> {
+        self.controls.get(&n)
+    }
+    pub fn get_mut(&mut self, n: NodeId) -> Option<&mut Control> {
+        self.controls.get_mut(&n)
+    }
+    pub fn kind(&self, n: NodeId) -> Option<Kind> {
+        self.controls.get(&n).map(|c| c.kind)
+    }
+
+    /// Estado para las pseudoclases de formularios.
+    pub fn flags(&self, doc: &Document, n: NodeId) -> StateFlags {
+        let Some(c) = self.controls.get(&n) else {
+            return self.option_flags(doc, n);
+        };
+        let mut f = StateFlags::NONE;
+        match c.kind {
+            Kind::Check | Kind::Radio => {
+                f = f | StateFlags::CHECKED_DIRTY;
+                if self.checked(doc, n) {
+                    f = f | StateFlags::CHECKED;
+                }
+            }
+            Kind::Text | Kind::Password | Kind::Area => {
+                f = f | StateFlags::VALUE_DIRTY;
+                if !c.edit.text().is_empty() {
+                    f = f | StateFlags::HAS_VALUE;
+                }
+            }
+            _ => {}
+        }
+        if c.invalid {
+            f = f | StateFlags::INVALID;
+        }
+        if c.interacted {
+            f = f | StateFlags::USER_INTERACTED;
+        }
+        f
+    }
+
+    fn option_flags(&self, doc: &Document, n: NodeId) -> StateFlags {
+        if !doc.element(n).is_some_and(|e| e.is_html("option")) {
+            return StateFlags::NONE;
+        }
+        let select = doc.ancestors(n).take(3).find(|a| self.kind(*a) == Some(Kind::Select));
+        let Some(s) = select else { return StateFlags::NONE };
+        let list = choices(doc, s);
+        let on = self.selected(doc, s, &list).iter().any(|i| list[*i].node == n);
+        if on { StateFlags::CHECKED_DIRTY | StateFlags::CHECKED } else { StateFlags::CHECKED_DIRTY }
+    }
+
+    // --- Casillas y botones de opcion ---
+
+    pub fn checked(&self, doc: &Document, n: NodeId) -> bool {
+        self.controls.get(&n).and_then(|c| c.checked).unwrap_or_else(|| doc.attr(n, "checked").is_some())
+    }
+
+    /// Marca o desmarca. Devuelve los controles que cambiaron.
+    pub fn check(&mut self, doc: &Document, n: NodeId, on: bool) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        if self.checked(doc, n) != on {
+            out.push(n);
+        }
+        if on && self.kind(n) == Some(Kind::Radio) {
+            for o in self.group(doc, n) {
+                if o != n && self.checked(doc, o) {
+                    out.push(o);
+                    if let Some(c) = self.controls.get_mut(&o) {
+                        c.checked = Some(false);
+                    }
+                }
+            }
+        }
+        if let Some(c) = self.controls.get_mut(&n) {
+            c.checked = Some(on);
+        }
+        for o in self.group(doc, n) {
+            self.validate(doc, o);
+        }
+        out
+    }
+
+    /// Botones de opcion del mismo grupo, en orden de documento, con `n` incluido.
+    pub fn group(&self, doc: &Document, n: NodeId) -> Vec<NodeId> {
+        let name = doc.attr(n, "name").unwrap_or("");
+        if name.is_empty() || self.kind(n) != Some(Kind::Radio) {
+            return vec![n];
+        }
+        let form = owner(doc, n);
+        let mut v: Vec<NodeId> = self.controls.iter().filter(|(_, c)| c.kind == Kind::Radio).map(|(n, _)| *n).collect();
+        v.retain(|o| doc.attr(*o, "name") == Some(name) && owner(doc, *o) == form);
+        if v.len() > 1 {
+            let order: HashMap<NodeId, usize> = doc.descendants(doc.root()).enumerate().map(|(i, n)| (n, i)).collect();
+            v.sort_by_key(|n| order.get(n).copied());
+        }
+        v
+    }
+
+    // --- Listas ---
+
+    /// Opciones elegidas, como posiciones en `list`.
+    pub fn selected(&self, doc: &Document, n: NodeId, list: &[Choice]) -> Vec<usize> {
+        if let Some(s) = self.controls.get(&n).and_then(|c| c.selected.as_ref()) {
+            return s.iter().copied().filter(|i| list.get(*i).is_some_and(|c| !c.header)).collect();
+        }
+        let marked: Vec<usize> = (0..list.len()).filter(|&i| !list[i].header && doc.attr(list[i].node, "selected").is_some()).collect();
+        if doc.attr(n, "multiple").is_some() {
+            return marked;
+        }
+        if let Some(l) = marked.last() {
+            return vec![*l];
+        }
+        if rows(doc, n) > 1 {
+            return Vec::new();
+        }
+        (0..list.len()).find(|&i| !list[i].header && !list[i].disabled).into_iter().collect()
+    }
+
+    pub fn choose(&mut self, doc: &Document, n: NodeId, picked: Vec<usize>) {
+        if let Some(c) = self.controls.get_mut(&n) {
+            c.selected = Some(picked);
+            c.interacted = true;
+        }
+        self.validate(doc, n);
+    }
+
+    // --- Valores ---
+
+    pub fn value(&self, doc: &Document, n: NodeId) -> String {
+        match self.controls.get(&n) {
+            Some(c) if c.kind.is_text() || c.dirty || matches!(c.kind, Kind::Range | Kind::Color) => c.edit.text().to_string(),
+            Some(c) if matches!(c.kind, Kind::Check | Kind::Radio) => doc.attr(n, "value").unwrap_or("on").to_string(),
+            _ => doc.attr(n, "value").unwrap_or("").to_string(),
+        }
+    }
+
+    pub fn range_value(&self, doc: &Document, n: NodeId) -> f64 {
+        number(&self.value(doc, n)).unwrap_or(0.0)
+    }
+
+    pub fn set_range(&mut self, doc: &Document, n: NodeId, v: f64) -> bool {
+        let v = format_number(snap(doc, n, v));
+        let Some(c) = self.controls.get_mut(&n).filter(|c| c.edit.text() != v) else { return false };
+        c.edit.set(v);
+        c.dirty = true;
+        true
+    }
+
+    /// El usuario cambio el texto.
+    pub fn edited(&mut self, doc: &Document, n: NodeId) {
+        if let Some(c) = self.controls.get_mut(&n) {
+            c.dirty = true;
+            c.interacted = true;
+        }
+        self.validate(doc, n);
+    }
+
+    pub fn reset(&mut self, doc: &Document, form: NodeId) -> Vec<NodeId> {
+        let mine: Vec<NodeId> = self.controls.keys().copied().filter(|n| owner(doc, *n) == Some(form)).collect();
+        for n in &mine {
+            self.controls.remove(n);
+        }
+        // En orden de documento: el ultimo boton de opcion marcado gana.
+        let all: Vec<NodeId> = doc.descendants(doc.root()).filter(|n| mine.contains(n)).collect();
+        for n in &all {
+            self.register(doc, *n);
+        }
+        all
+    }
+
+    // --- Validacion ---
+
+    fn validate(&mut self, doc: &Document, n: NodeId) {
+        let bad = self.problem(doc, n).is_some();
+        if let Some(c) = self.controls.get_mut(&n) {
+            c.invalid = bad;
+        }
+    }
+
+    /// Motivo por el que un control no es valido, listo para mostrarlo.
+    pub fn problem(&self, doc: &Document, n: NodeId) -> Option<String> {
+        let c = self.controls.get(&n)?;
+        if c.kind.is_button() || matches!(c.kind, Kind::Hidden | Kind::Range | Kind::Color) || disabled(doc, n) {
+            return None;
+        }
+        let e = doc.element(n)?;
+        let required = e.attr("required").is_some();
+        if e.attr("readonly").is_some() {
+            return None;
+        }
+        match c.kind {
+            Kind::Check => return (required && !self.checked(doc, n)).then(|| "Marca esta casilla si quieres continuar.".into()),
+            Kind::Radio => {
+                let g = self.group(doc, n);
+                let need = g.iter().any(|o| doc.attr(*o, "required").is_some());
+                return (need && !g.iter().any(|o| self.checked(doc, *o))).then(|| "Selecciona una de estas opciones.".into());
+            }
+            Kind::Select => {
+                let list = choices(doc, n);
+                let empty = self.selected(doc, n, &list).iter().all(|i| option_value(doc, list[*i].node).is_empty());
+                return (required && empty).then(|| "Selecciona un elemento de la lista.".into());
+            }
+            Kind::File => return required.then(|| "Selecciona un archivo.".into()),
+            _ => {}
+        }
+        let v = c.edit.text();
+        if v.is_empty() {
+            return required.then(|| "Rellena este campo.".into());
+        }
+        let len = v.encode_utf16().count();
+        // Los limites de longitud solo cuentan para lo que escribio el usuario.
+        if c.dirty {
+            if let Some(min) = e.attr("minlength").and_then(|m| trim(m).parse::<usize>().ok()).filter(|m| len < *m) {
+                return Some(format!("Aumenta la longitud del texto a {min} caracteres como mínimo (actualmente, el texto tiene {len})."));
+            }
+            if let Some(max) = max_length(doc, n).filter(|m| len > *m) {
+                return Some(format!("Reduce la longitud del texto a {max} caracteres como máximo (actualmente, el texto tiene {len})."));
+            }
+        }
+        if c.kind != Kind::Text {
+            return None;
+        }
+        match e.attr("type").map(str::to_ascii_lowercase).as_deref() {
+            Some("email") => {
+                let many = e.attr("multiple").is_some();
+                let ok = if many { v.split(',').all(|p| email(trim(p))) } else { email(trim(v)) };
+                (!ok).then(|| "Introduce una dirección de correo electrónico.".into())
+            }
+            Some("url") => Url::parse(trim(v)).is_err().then(|| "Introduce una URL.".into()),
+            Some("number") => {
+                let Some(x) = number(v) else { return Some("Introduce un número.".into()) };
+                let get = |a: &str| e.attr(a).and_then(number);
+                if let Some(m) = get("min").filter(|m| x < *m) {
+                    return Some(format!("El valor debe ser superior o igual a {}.", format_number(m)));
+                }
+                if let Some(m) = get("max").filter(|m| x > *m) {
+                    return Some(format!("El valor debe ser inferior o igual a {}.", format_number(m)));
+                }
+                let any = e.attr("step").is_some_and(|s| trim(s).eq_ignore_ascii_case("any"));
+                let step = get("step").filter(|s| *s > 0.0).unwrap_or(1.0);
+                let k = (x - get("min").unwrap_or(0.0)) / step;
+                (!any && (k - k.round()).abs() > 1e-6).then(|| "Introduce un valor válido.".into())
+            }
+            _ => None,
+        }
+    }
+
+    /// Primer control no valido de un formulario, con su motivo. Los marca todos como usados.
+    pub fn check_form(&mut self, doc: &Document, form: NodeId) -> Option<(NodeId, String)> {
+        let mut first = None;
+        for n in self.controls_of(doc, form) {
+            if let Some(c) = self.controls.get_mut(&n) {
+                c.interacted = true;
+            }
+            if first.is_none() {
+                first = self.problem(doc, n).map(|p| (n, p));
+            }
+        }
+        first
+    }
+
+    fn controls_of(&self, doc: &Document, form: NodeId) -> Vec<NodeId> {
+        doc.descendants(doc.root()).filter(|n| self.controls.contains_key(n) && owner(doc, *n) == Some(form)).collect()
+    }
+
+    // --- Envio ---
+
+    fn entries(&self, doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, Entry)> {
+        let mut out = Vec::new();
+        for n in self.controls_of(doc, form) {
+            let Some(kind) = self.kind(n) else { continue };
+            if disabled(doc, n) || doc.ancestors(n).any(|a| doc.element(a).is_some_and(|e| e.is_html("datalist"))) {
+                continue;
+            }
+            if kind.is_button() && submitter != Some(n) {
+                continue;
+            }
+            let name = doc.attr(n, "name").unwrap_or("").to_string();
+            if kind == Kind::ImageButton {
+                let p = if name.is_empty() { String::new() } else { format!("{name}.") };
+                out.push((format!("{p}x"), Entry::Text("0".into())));
+                out.push((format!("{p}y"), Entry::Text("0".into())));
+                continue;
+            }
+            if name.is_empty() {
+                continue;
+            }
+            match kind {
+                Kind::Check | Kind::Radio if !self.checked(doc, n) => {}
+                Kind::Select => {
+                    let list = choices(doc, n);
+                    for i in self.selected(doc, n, &list) {
+                        if !list[i].disabled {
+                            out.push((name.clone(), Entry::Text(option_value(doc, list[i].node))));
+                        }
+                    }
+                }
+                Kind::File => out.push((name, Entry::NoFile)),
+                _ => out.push((name, Entry::Text(self.value(doc, n)))),
+            }
+        }
+        out
+    }
+
+    /// Prepara el envio de un formulario. `boundary` separa las partes en `multipart`.
+    pub fn submission(&self, doc: &Document, base: &Url, form: NodeId, submitter: Option<NodeId>, boundary: &str) -> Option<Submission> {
+        // Los atributos `form*` del boton mandan sobre los del formulario.
+        let attr = |own: &str, name: &str| submitter.and_then(|s| doc.attr(s, own)).or_else(|| doc.attr(form, name));
+        let action = attr("formaction", "action").map(trim).filter(|a| !a.is_empty());
+        let mut url = match action {
+            Some(a) => base.join(a).ok()?,
+            None => base.clone(),
+        };
+        let method = attr("formmethod", "method").map(|m| trim(m).to_ascii_lowercase()).unwrap_or_default();
+        if method == "dialog" {
+            return None;
+        }
+        let target = attr("formtarget", "target").map(str::to_string);
+        let entries = self.entries(doc, form, submitter);
+        let pairs: Vec<(String, String)> = entries
+            .iter()
+            .map(|(n, v)| {
+                let v = match v {
+                    Entry::Text(t) => t.as_str(),
+                    Entry::NoFile => "",
+                };
+                (crlf(n).into_owned(), crlf(v).into_owned())
+            })
+            .collect();
+        let encoded = || form_urlencoded::serialize(pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+        if method != "post" {
+            if matches!(url.scheme(), "http" | "https") {
+                url.set_search(&encoded());
+            }
+            return Some(Submission { url: url.into_string(), method: "GET", body: None, content_type: None, target });
+        }
+        let enctype = attr("formenctype", "enctype").map(|m| trim(m).to_ascii_lowercase()).unwrap_or_default();
+        let (body, ct) = match &*enctype {
+            "multipart/form-data" => {
+                let mut b = Vec::new();
+                let quote = |s: &str| s.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A");
+                for ((n, e), (_, v)) in entries.iter().zip(&pairs) {
+                    b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"", quote(n)).as_bytes());
+                    if matches!(e, Entry::NoFile) {
+                        b.extend_from_slice(b"; filename=\"\"\r\nContent-Type: application/octet-stream");
+                    }
+                    b.extend_from_slice(b"\r\n\r\n");
+                    b.extend_from_slice(v.as_bytes());
+                    b.extend_from_slice(b"\r\n");
+                }
+                b.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+                (b, format!("multipart/form-data; boundary={boundary}"))
+            }
+            "text/plain" => {
+                let t: String = pairs.iter().map(|(n, v)| format!("{n}={v}\r\n")).collect();
+                (t.into_bytes(), "text/plain".to_string())
+            }
+            _ => (encoded().into_bytes(), "application/x-www-form-urlencoded".to_string()),
+        };
+        (body.len() <= MAX_FORM_BODY).then(|| Submission { url: url.into_string(), method: "POST", body: Some(body), content_type: Some(ct), target })
+    }
+
+    /// Boton que se activa al pulsar Intro en un campo, y si el envio implicito procede.
+    pub fn default_button(&self, doc: &Document, form: NodeId) -> (Option<NodeId>, bool) {
+        let all = self.controls_of(doc, form);
+        let button = all.iter().copied().find(|n| matches!(self.kind(*n), Some(Kind::Submit | Kind::ImageButton)));
+        if let Some(b) = button {
+            return (Some(b), !disabled(doc, b));
+        }
+        let fields = all.iter().filter(|n| matches!(self.kind(**n), Some(Kind::Text | Kind::Password))).count();
+        (None, fields <= 1)
+    }
+
+    pub fn memory(&self) -> usize {
+        self.controls.values().map(|c| size_of::<Control>() + c.edit.text().len()).sum()
+    }
+}
+
+fn crlf(s: &str) -> Cow<'_, str> {
+    if s.contains('\n') { s.replace("\r\n", "\n").replace('\n', "\r\n").into() } else { s.into() }
+}
+
+fn email(s: &str) -> bool {
+    let Some((user, host)) = s.split_once('@') else { return false };
+    let label = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_alphanumeric() || c == '-');
+    !user.is_empty() && user.chars().all(|c| c.is_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c)) && host.split('.').all(label)
+}
+
+pub(crate) fn max_length(doc: &Document, n: NodeId) -> Option<usize> {
+    trim(doc.attr(n, "maxlength")?).parse().ok()
+}
+
+/// Filas visibles de una lista.
+pub(crate) fn rows(doc: &Document, n: NodeId) -> usize {
+    let multiple = doc.attr(n, "multiple").is_some();
+    let size = doc.attr(n, "size").and_then(|s| trim(s).parse::<usize>().ok()).filter(|s| *s > 0);
+    size.unwrap_or(if multiple { 4 } else { 1 }).min(1000)
+}
+
+/// Opciones de un `<select>`, con los titulos de sus grupos.
+pub(crate) fn choices(doc: &Document, n: NodeId) -> Vec<Choice> {
+    let mut out = Vec::new();
+    let option = |c: NodeId, nested: bool, off: bool| {
+        let e = doc.element(c)?;
+        if !e.is_html("option") || e.attr("hidden").is_some() {
+            return None;
+        }
+        let label = e.attr("label").filter(|l| !l.is_empty()).map_or_else(|| collapse(&doc.text_content(c)), str::to_string);
+        Some(Choice { node: c, label, disabled: off || e.attr("disabled").is_some(), nested, header: false })
+    };
+    for c in doc.children(n) {
+        if out.len() > 20_000 {
+            break;
+        }
+        if let Some(g) = doc.element(c).filter(|e| e.is_html("optgroup")) {
+            let off = g.attr("disabled").is_some();
+            let label = g.attr("label").unwrap_or("").to_string();
+            out.push(Choice { node: c, label, disabled: true, nested: false, header: true });
+            out.extend(doc.children(c).filter_map(|o| option(o, true, off)));
+        } else {
+            out.extend(option(c, false, false));
+        }
+    }
+    out
+}
+
+fn option_value(doc: &Document, n: NodeId) -> String {
+    doc.attr(n, "value").map_or_else(|| collapse(&doc.text_content(n)), str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup(html: &str) -> (Document, Forms) {
+        let doc = rsm_html::parse_document(html, rsm_html::ParserOptions::default());
+        let mut f = Forms::default();
+        for n in doc.descendants(doc.root()) {
+            f.register(&doc, n);
+        }
+        (doc, f)
+    }
+
+    fn form(doc: &Document) -> NodeId {
+        doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.is_html("form"))).unwrap()
+    }
+
+    #[test]
+    fn get_submission() {
+        let (doc, f) = setup(
+            "<form action='/b?x=1#f'><input name=q value='a b&c'><input type=checkbox name=c checked><input type=checkbox name=d>
+             <select name=s><option>uno<option value=2 selected>dos</select><textarea name=t>\nl1\nl2</textarea>
+             <input name=off value=1 disabled><fieldset disabled><input name=off2></fieldset><input type=submit name=go value=Ir></form>",
+        );
+        let base = Url::parse("https://e.org/a/").unwrap();
+        let s = f.submission(&doc, &base, form(&doc), None, "B").unwrap();
+        assert_eq!(s.url, "https://e.org/b?q=a+b%26c&c=on&s=2&t=l1%0D%0Al2#f");
+        assert_eq!((s.method, s.body), ("GET", None));
+        let go = doc.descendants(doc.root()).find(|n| doc.attr(*n, "name") == Some("go")).unwrap();
+        assert!(f.submission(&doc, &base, form(&doc), Some(go), "B").unwrap().url.contains("&go=Ir"));
+    }
+
+    #[test]
+    fn post_submission() {
+        let (doc, f) = setup("<form method=post enctype='multipart/form-data'><input name='a\"b' value=ñ><input type=file name=f></form>");
+        let base = Url::parse("https://e.org/a").unwrap();
+        let s = f.submission(&doc, &base, form(&doc), None, "XX").unwrap();
+        let body = String::from_utf8(s.body.unwrap()).unwrap();
+        assert!(body.starts_with("--XX\r\nContent-Disposition: form-data; name=\"a%22b\"\r\n\r\nñ\r\n--XX\r\n"), "{body}");
+        assert!(body.contains("filename=\"\"") && body.ends_with("--XX--\r\n"));
+        assert_eq!(s.content_type.as_deref(), Some("multipart/form-data; boundary=XX"));
+    }
+
+    #[test]
+    fn radio_groups() {
+        let (doc, mut f) = setup("<form><input type=radio name=r id=a checked><input type=radio name=r id=b checked></form><input type=radio name=r id=c checked>");
+        let id = |i: &str| doc.element_by_id(i).unwrap();
+        assert!(!f.checked(&doc, id("a")) && f.checked(&doc, id("b")) && f.checked(&doc, id("c")));
+        f.check(&doc, id("a"), true);
+        assert!(f.checked(&doc, id("a")) && !f.checked(&doc, id("b")) && f.checked(&doc, id("c")));
+    }
+
+    #[test]
+    fn validation() {
+        let (doc, mut f) = setup(
+            "<form><input id=a required><input id=b type=email value=x><input id=c type=number min=2 value=1><input id=d type=email value=a@b.es><input id=e type=number step=0.1 value=0.3></form>",
+        );
+        let bad = |f: &Forms, i: &str| f.problem(&doc, doc.element_by_id(i).unwrap()).is_some();
+        assert!(bad(&f, "a") && bad(&f, "b") && bad(&f, "c") && !bad(&f, "d") && !bad(&f, "e"));
+        assert_eq!(f.check_form(&doc, form(&doc)).unwrap().0, doc.element_by_id("a").unwrap());
+    }
+
+    #[test]
+    fn ranges() {
+        let (doc, mut f) = setup("<input id=r type=range min=0 max=1 step=0.1>");
+        let r = doc.element_by_id("r").unwrap();
+        assert_eq!(f.value(&doc, r), "0.5");
+        assert!(f.set_range(&doc, r, 0.77));
+        assert_eq!(f.value(&doc, r), "0.8");
+        f.set_range(&doc, r, 9.0);
+        assert_eq!(f.value(&doc, r), "1");
+    }
+}

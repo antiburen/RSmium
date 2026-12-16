@@ -1,0 +1,278 @@
+//! Seleccion de texto del documento y busqueda en la pagina.
+
+use crate::limits::{MAX_COPY, MAX_MATCHES};
+use rsm_css::StyleEngine;
+use rsm_css::values::{Display, UserSelect, Visibility, WhiteSpaceCollapse};
+use rsm_dom::{Document, NodeId};
+use rsm_layout::TextPosition;
+use std::ops::Range;
+
+/// Trozos de nodos de texto, en orden de documento.
+pub(crate) type Ranges = Vec<(NodeId, Range<usize>)>;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Selection {
+    pub anchor: TextPosition,
+    pub focus: TextPosition,
+}
+
+/// Ancestro mas cercano que no es una caja en linea.
+fn block_of(doc: &Document, styles: &StyleEngine, n: NodeId) -> Option<NodeId> {
+    doc.ancestors(n).take(512).find(|a| styles.style(*a).is_none_or(|s| s.layout.display != Display::Inline))
+}
+
+/// El texto del nodo se muestra.
+fn shown(doc: &Document, styles: &StyleEngine, n: NodeId) -> bool {
+    let parent = doc.get(n).and_then(|x| x.parent());
+    parent.and_then(|p| styles.style(p)).is_some_and(|s| s.inherited.visibility == Visibility::Visible && s.layout.display != Display::None)
+}
+
+impl Selection {
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.focus
+    }
+
+    pub fn ranges(&self, doc: &Document) -> Ranges {
+        let (a, f) = (self.anchor, self.focus);
+        if a.node == f.node {
+            return vec![(a.node, a.offset.min(f.offset)..a.offset.max(f.offset))];
+        }
+        let mut out = Vec::new();
+        let mut end = None;
+        for n in doc.descendants(doc.root()) {
+            let Some(len) = doc.get(n).and_then(|x| x.as_text()).map(str::len) else { continue };
+            match end {
+                None if n == a.node || n == f.node => {
+                    let (first, last) = if n == a.node { (a, f) } else { (f, a) };
+                    out.push((n, first.offset.min(len)..len));
+                    end = Some(last);
+                }
+                None => {}
+                Some(last) if n == last.node => {
+                    out.push((n, 0..last.offset.min(len)));
+                    return out;
+                }
+                Some(_) => out.push((n, 0..len)),
+            }
+        }
+        // Algun extremo ya no esta en el documento.
+        Vec::new()
+    }
+
+    /// Texto seleccionado, con un salto de linea entre bloques.
+    pub fn text(&self, doc: &Document, styles: &StyleEngine) -> String {
+        let mut out = String::new();
+        let mut block = None;
+        for (n, r) in self.ranges(doc) {
+            let Some(t) = doc.get(n).and_then(|x| x.as_text()).and_then(|t| t.get(r)) else { continue };
+            let parent = doc.get(n).and_then(|x| x.parent());
+            let Some(st) = parent.and_then(|p| styles.style(p)) else { continue };
+            if st.misc.user_select == UserSelect::None || out.len() + t.len() > MAX_COPY {
+                continue;
+            }
+            let b = block_of(doc, styles, n);
+            if block.is_some() && block != b && !out.ends_with('\n') && !out.is_empty() {
+                out.push('\n');
+            }
+            block = b;
+            if st.text.white_space_collapse == WhiteSpaceCollapse::Collapse {
+                let mut space = out.ends_with([' ', '\n']) || out.is_empty();
+                for c in t.chars() {
+                    let w = c.is_ascii_whitespace();
+                    if !(w && space) {
+                        out.push(if w { ' ' } else { c });
+                    }
+                    space = w;
+                }
+            } else {
+                out.push_str(t);
+            }
+        }
+        out.trim_end_matches(' ').to_string()
+    }
+}
+
+/// Primera o ultima posicion de texto visible del documento.
+pub(crate) fn edge(doc: &Document, styles: &StyleEngine, last: bool) -> Option<TextPosition> {
+    let mut found = None;
+    for n in doc.descendants(doc.root()) {
+        if let Some(t) = doc.get(n).and_then(|x| x.as_text())
+            && shown(doc, styles, n)
+        {
+            found = Some(TextPosition { node: n, offset: if last { t.len() } else { 0 } });
+            if !last {
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// Nodo de texto visible siguiente o anterior a `n`.
+pub(crate) fn neighbor(doc: &Document, styles: &StyleEngine, n: NodeId, forward: bool) -> Option<NodeId> {
+    let ok = |c: &NodeId| doc.get(*c).is_some_and(|x| x.as_text().is_some_and(|t| !t.is_empty())) && shown(doc, styles, *c);
+    let mut prev = None;
+    let mut seen = false;
+    for c in doc.descendants(doc.root()) {
+        if c == n {
+            if !forward {
+                return prev;
+            }
+            seen = true;
+        } else if ok(&c) {
+            if seen {
+                return Some(c);
+            }
+            prev = Some(c);
+        }
+    }
+    None
+}
+
+#[derive(Default)]
+pub(crate) struct Find {
+    query: String,
+    case: bool,
+    matches: Vec<Ranges>,
+    pub active: Option<usize>,
+}
+
+impl Find {
+    pub fn count(&self) -> usize {
+        self.matches.len()
+    }
+
+    pub fn get(&self, i: usize) -> Option<&Ranges> {
+        self.matches.get(i)
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn same(&self, query: &str, case: bool) -> bool {
+        self.query == query && self.case == case && !self.matches.is_empty()
+    }
+
+    /// Coincidencias que se resaltan: las mas cercanas a la activa.
+    pub fn marks(&self) -> impl Iterator<Item = (&Ranges, bool)> {
+        let a = self.active.unwrap_or(0);
+        let from = a.saturating_sub(500);
+        self.matches.iter().enumerate().skip(from).take(1000).map(move |(i, m)| (m, Some(i) == self.active))
+    }
+
+    /// Busca en el texto visible, sin distinguir entre clases de espacios.
+    pub fn search(&mut self, doc: &Document, styles: &StyleEngine, query: &str, case: bool) {
+        self.clear();
+        (self.query, self.case) = (query.to_string(), case);
+        let fold = |c: char, out: &mut Vec<char>| {
+            if case {
+                out.push(c);
+            } else {
+                out.extend(c.to_lowercase());
+            }
+        };
+        let mut needle = Vec::new();
+        let mut gap = true;
+        for c in query.chars() {
+            let w = c.is_whitespace();
+            if !(w && gap) {
+                fold(if w { ' ' } else { c }, &mut needle);
+            }
+            gap = w;
+        }
+        while needle.last() == Some(&' ') && needle.len() > 1 {
+            needle.pop();
+        }
+        if needle.is_empty() {
+            return;
+        }
+        // Texto plegado y, por cada caracter, de donde sale: (nodo, byte inicial, byte final).
+        let mut hay: Vec<char> = Vec::new();
+        let mut from: Vec<(u32, u32, u32)> = Vec::new();
+        let mut nodes: Vec<NodeId> = Vec::new();
+        let mut block = None;
+        let mut space = true;
+        for n in doc.descendants(doc.root()) {
+            let Some(t) = doc.get(n).and_then(|x| x.as_text()) else { continue };
+            if !shown(doc, styles, n) {
+                continue;
+            }
+            let b = block_of(doc, styles, n);
+            if b != block {
+                // Nada coincide a caballo entre dos bloques.
+                hay.push('\n');
+                from.push((u32::MAX, 0, 0));
+                (block, space) = (b, true);
+            }
+            let id = nodes.len() as u32;
+            nodes.push(n);
+            for (i, c) in t.char_indices() {
+                let w = c.is_whitespace();
+                if w && space {
+                    continue;
+                }
+                space = w;
+                let len = hay.len();
+                fold(if w { ' ' } else { c }, &mut hay);
+                from.resize(hay.len(), (id, i as u32, (i + c.len_utf8()) as u32));
+                debug_assert!(hay.len() > len || !w);
+            }
+        }
+        let mut i = 0;
+        while i + needle.len() <= hay.len() && self.matches.len() < MAX_MATCHES {
+            if hay[i] != needle[0] || hay[i..i + needle.len()] != needle[..] {
+                i += 1;
+                continue;
+            }
+            let mut m: Ranges = Vec::new();
+            for &(id, a, z) in &from[i..i + needle.len()] {
+                let Some(&node) = nodes.get(id as usize) else { continue };
+                match m.last_mut() {
+                    Some(l) if l.0 == node => l.1.end = z as usize,
+                    _ => m.push((node, a as usize..z as usize)),
+                }
+            }
+            self.matches.push(m);
+            i += needle.len();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsm_css::{Device, NoState};
+
+    fn setup(html: &str) -> (Document, StyleEngine) {
+        let doc = rsm_html::parse_document(html, rsm_html::ParserOptions::default());
+        let mut s = StyleEngine::new(Device::default());
+        s.restyle(&doc, &NoState);
+        (doc, s)
+    }
+
+    #[test]
+    fn finds_across_inline_elements_only() {
+        let (doc, s) = setup("<p>Hola  <b>Mun</b>do</p><p>hola</p><div>mun</div><div>do</div><script>hola mundo</script><p hidden>hola mundo");
+        let mut f = Find::default();
+        f.search(&doc, &s, "hola MUNDO", false);
+        assert_eq!(f.count(), 1);
+        assert_eq!(f.get(0).unwrap().len(), 3);
+        f.search(&doc, &s, "hola", false);
+        assert_eq!(f.count(), 2);
+        f.search(&doc, &s, "hola", true);
+        assert_eq!(f.count(), 1);
+        f.search(&doc, &s, "   ", false);
+        assert_eq!(f.count(), 0);
+    }
+
+    #[test]
+    fn selection_text() {
+        let (doc, s) = setup("<p>uno <i>dos</i></p><p>tres\n cuatro</p>");
+        let a = edge(&doc, &s, false).unwrap();
+        let z = edge(&doc, &s, true).unwrap();
+        let sel = Selection { anchor: z, focus: TextPosition { offset: 1, ..a } };
+        assert_eq!(sel.text(&doc, &s), "no dos\ntres cuatro");
+        assert_eq!(neighbor(&doc, &s, a.node, true), sel.ranges(&doc).get(1).map(|r| r.0));
+    }
+}

@@ -1,0 +1,146 @@
+//! Recursos: imagenes, `srcset`, carga diferida, fuentes web y entradas hostiles.
+
+mod common;
+use common::*;
+use rsm_engine::host::*;
+
+#[test]
+fn images_size_the_layout_and_are_requested_once() {
+    let mut t = Test::new();
+    t.resource("https://example.test/dir/a.png", "image/png", png(40, 30, [9, 9, 9, 255]));
+    t.load("<!DOCTYPE html><img id=a src=a.png><img id=b src=a.png width=20><img id=c src=a.png#frag style='height:60px'>");
+    assert_eq!(&t.rect("a")[2..], [40.0, 30.0]);
+    assert_eq!(&t.rect("b")[2..], [20.0, 15.0]);
+    assert_eq!(&t.rect("c")[2..], [80.0, 60.0]);
+    assert_eq!(t.urls(), ["https://example.test/dir/a.png"]);
+    let r = &t.host.requests[0].1;
+    assert_eq!((r.destination, r.mode, r.credentials), (Destination::Image, RequestMode::NoCors, Credentials::Include));
+    assert_eq!(images(&t.paint()), 3);
+}
+
+#[test]
+fn srcset_picks_by_density_and_lazy_images_wait() {
+    let mut t = Test::sized(800, 600, 2.0);
+    t.resource("https://example.test/dir/x2.png", "image/png", png(80, 60, [9, 9, 9, 255]));
+    t.resource("https://example.test/dir/lejos.png", "image/png", png(10, 10, [9, 9, 9, 255]));
+    t.load("<!DOCTYPE html><img id=a src=x1.png srcset='x2.png 2x, x3.png 3x'><div style='height:5000px'></div><img id=l loading=lazy src=lejos.png><img src='ftp://no/se/pide.png'><img src=''>");
+    // La de doble densidad ocupa la mitad en px CSS.
+    assert_eq!(&t.rect("a")[2..], [40.0, 30.0]);
+    assert_eq!(t.urls(), ["https://example.test/dir/x2.png"]);
+    t.key(Key::End).tick(400).settle();
+    assert_eq!(t.urls(), ["https://example.test/dir/x2.png", "https://example.test/dir/lejos.png"]);
+    assert_eq!(&t.rect("l")[2..], [10.0, 10.0]);
+}
+
+#[test]
+fn css_images_are_requested_only_when_used() {
+    let mut t = Test::new();
+    t.load("<!DOCTYPE html><style>.no{background:url(nunca.png)} #a{background:url(usada.png)} #h{display:none;background:url(oculta.png)}</style><p id=a>x</p><p id=h>y</p>");
+    assert_eq!(t.urls(), ["https://example.test/dir/usada.png"]);
+}
+
+#[test]
+fn web_fonts_load_when_text_needs_them() {
+    let mut t = Test::new();
+    // No hay fuente que servir: la peticion falla y el texto se pinta con la alternativa.
+    t.load(
+        "<!DOCTYPE html><style>@font-face{font-family:Rara;src:url(rara.woff2) format('woff2'),url(rara.ttf)} @font-face{font-family:SinUso;src:url(sinuso.woff2)}
+         @font-face{font-family:Lista;src:url(lista.xyz) format('desconocido')} p{font-family:Rara,Lista,Arial}</style><p id=p>texto</p>",
+    );
+    assert_eq!(t.urls(), ["https://example.test/dir/rara.woff2", "https://example.test/dir/rara.ttf"]);
+    let r = &t.host.requests[0].1;
+    assert_eq!((r.destination, r.mode, r.credentials), (Destination::Font, RequestMode::Cors, Credentials::SameOrigin));
+    assert!(glyph_runs(&t.paint()) > 0);
+}
+
+#[test]
+fn font_display_block_hides_text_briefly() {
+    let mut t = Test::new();
+    t.page.load_document(&mut t.host, &head("https://example.test/", "text/html; charset=utf-8"), None);
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><style>@font-face{font-family:F;src:url(f.woff2)} @font-face{font-family:S;src:url(s.woff2);font-display:swap} #a{font-family:F,Arial} #b{font-family:S,Arial}</style><p id=a>oculto</p><p id=b>visible</p>");
+    t.page.document_end(&mut t.host, false);
+    t.tick(0);
+    // Mientras llega, solo se pinta el texto de la fuente con `swap`.
+    assert_eq!(glyph_runs(&t.paint()), 1);
+    assert_eq!(t.host.requests.len(), 2);
+    // Vencido el plazo se muestra todo con la fuente alternativa.
+    t.tick(3100);
+    assert_eq!(glyph_runs(&t.paint()), 2);
+}
+
+#[test]
+fn animated_images_only_run_while_visible() {
+    // GIF de dos fotogramas de 1x1.
+    let gif: Vec<u8> = [
+        &b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff"[..],
+        b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00",
+        b"\x21\xf9\x04\x00\x02\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00",
+        b"\x21\xf9\x04\x00\x02\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00\x3b",
+    ]
+    .concat();
+    let mut t = Test::new();
+    t.resource("https://example.test/dir/a.gif", "image/gif", gif);
+    t.load("<!DOCTYPE html><img id=g src=a.gif width=20 height=20><div style='height:3000px'></div>");
+    assert_eq!(&t.rect("g")[2..], [20.0, 20.0]);
+    let mut seen = 0;
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        t.tick(120);
+        seen += images(&t.paint());
+    }
+    assert!(seen > 0, "la animacion llega a pintarse");
+}
+
+#[test]
+fn hostile_documents_do_not_panic() {
+    let cases: Vec<Vec<u8>> = vec![
+        b"<svg><path d='M0 0 A 1e30 1e30 0 1 1 5 5 L'/><use href='#x' id=x /><circle r=-1 /><rect width=1e40 height=NaN /></svg>".to_vec(),
+        b"<svg viewBox='0 0 0 0' width=10 height=10><g id=a><use href=#a /></g><linearGradient id=g href=#g /><rect fill='url(#g)' width=5 height=5 /></svg>".to_vec(),
+        "<div style='width:1e30px;height:1e30px;border-radius:1e30px;box-shadow:0 0 1e9px 1e9px red;transform:scale(1e20) rotate(1e9deg);filter:blur(1e9px)'>x</div>".into(),
+        "<div style='background:linear-gradient(red,red -1e30px,blue 1e30px),radial-gradient(circle 0px at 50% 50%,red,blue),conic-gradient(from 1e30deg,red,blue);background-size:0 0,1e-9px 1e-9px,1e30px'>x</div>".into(),
+        "<img srcset=',,,, 1e99x, a 0w' sizes='calc(' src='data:image/png;base64,AAAA'><img src='data:image/gif;base64,R0lGODlh//////8AAAA='>".into(),
+        "<input size=4000000000 maxlength=-1 value='x'><select size=99999999 multiple><option>a</select><textarea rows=4000000000 cols=4000000000></textarea><meter min=5 max=1 value=NaN></meter>".into(),
+        "<table><td colspan=100000 rowspan=100000 style='border:1e9px solid'>x</table><meta http-equiv=refresh content='99999999999999999999;url=//[::'>".into(),
+        "<base href='::::'><link rel=stylesheet href='http://[bad'><link rel=stylesheet href='data:text/css,@import url(data:text/css,@import%20url(x))'><style>@import url('');@import 'data:,'</style>".into(),
+        "<form action='javascript:alert(1)'><input name=a><input id=s type=submit></form><a href='\u{0}'>x</a><details open><summary>s</summary></details>".into(),
+        vec![0xff; 5000],
+        "<p>".repeat(20_000).into_bytes(),
+        format!("<div style='display:inline'>{}</div>", "<span>".repeat(5000)).into_bytes(),
+    ];
+    for (i, body) in cases.iter().enumerate() {
+        let mut t = Test::sized(200, 150, 1.5);
+        t.load_as("https://example.test/", "text/html; charset=utf-8", body);
+        let list = t.paint();
+        raster(&list, 200, 150);
+        // Un poco de todo sobre cada documento.
+        t.move_to(20, 20).click(20, 20).click_with(30, 30, MouseButton::Right, Modifiers::default());
+        t.key(Key::Tab).key(Key::Enter).key(Key::Space).text("abc").key(Key::End);
+        t.input(InputEvent::Wheel { x: 5, y: 5, dx: f32::MAX, dy: -3.0, precise: false, mods: Modifiers::default() });
+        t.page.find(&mut t.host, 1, "x", true, false, false);
+        t.page.edit(&mut t.host, EditCommand::SelectAll, 1, None);
+        t.page.edit(&mut t.host, EditCommand::Copy, 2, None);
+        t.page.set_zoom(&mut t.host, 5.0);
+        t.page.resize(&mut t.host, 1, 1, 8.0);
+        t.tick(5000);
+        raster(&t.paint(), 1, 1);
+        t.page.resize(&mut t.host, 0, 0, 1.0);
+        t.paint();
+        assert!(t.page.memory_bytes() < 256 << 20, "caso {i}");
+    }
+}
+
+#[test]
+fn truncated_and_oversized_resources() {
+    let mut t = Test::new();
+    let mut png = png(64, 64, [1, 2, 3, 255]);
+    png.truncate(png.len() / 2);
+    t.resource("https://example.test/dir/corta.png", "image/png", png);
+    t.resource("https://example.test/dir/basura.png", "image/png", vec![7u8; 3000]);
+    t.resource("https://example.test/dir/s.css", "text/css", vec![b'{'; 200_000]);
+    t.resource("https://example.test/dir/f.woff2", "font/woff2", vec![0u8; 5000]);
+    t.load("<!DOCTYPE html><link rel=stylesheet href=s.css><style>@font-face{font-family:F;src:url(f.woff2)} p{font-family:F}</style><img id=a src=corta.png><img id=b src=basura.png alt=rota><p>texto</p>");
+    assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
+    assert_eq!(&t.rect("a")[2..], [64.0, 64.0]);
+    t.tick(4000);
+    assert!(glyph_runs(&t.paint()) >= 2);
+}

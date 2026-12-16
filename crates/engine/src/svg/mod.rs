@@ -1,0 +1,770 @@
+//! SVG basico: formas, trazados, grupos, `use`, gradientes, recortes y texto simple, traducido
+//! a ordenes de dibujo. Sirve para `<svg>` en el documento y para SVG cargado como imagen.
+//!
+//! `rsm-css` no conoce las propiedades de SVG. Para que las hojas puedan fijarlas,
+//! [`preprocess`] las renombra a propiedades personalizadas, que pasan por la misma cascada.
+//!
+//! No soportado: filtros, mascaras, patrones, marcadores, `<image>`, `<foreignObject>`,
+//! `textPath` y animaciones.
+
+mod path;
+mod props;
+
+pub(crate) use props::{own_custom, parse_color, preprocess};
+
+use crate::limits::{MAX_SVG_BYTES, MAX_SVG_ITEMS};
+use crate::util;
+use path::{Numbers, parse_path, parse_transform, transformed};
+use props::{PROPS, inline_value, length, opacity, reference_id};
+use rsm_css::values::{Display, TransformBox, Visibility};
+use rsm_css::{Device, NoState, Origin, ParseOptions, StyleEngine, StyleSheet};
+use rsm_dom::{Document, Namespace, NodeId};
+use rsm_gfx::list::{GradientKind, Spread};
+use rsm_gfx::{BlendMode, Builder, Color, DisplayList, FillRule, Gradient, LineCap, LineJoin, Paint, Path, Point, Radii, Rect, Stroke, Transform};
+use rsm_text::{FamilyName, TextShaper, TextStyle};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Anidamiento maximo, contando las referencias de `use`.
+const MAX_DEPTH: usize = 48;
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) struct SvgSize {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub ratio: Option<f32>,
+}
+
+impl SvgSize {
+    /// Medidas con las que se dibuja: las suyas o las que se deducen de la proporcion.
+    pub fn concrete(&self) -> (f32, f32) {
+        match (self.width, self.height, self.ratio) {
+            (Some(w), Some(h), _) => (w, h),
+            (Some(w), None, Some(r)) => (w, w / r),
+            (None, Some(h), Some(r)) => (h * r, h),
+            (None, None, Some(r)) if r >= 2.0 => (300.0, 300.0 / r),
+            (None, None, Some(r)) => (150.0 * r, 150.0),
+            (w, h, _) => (w.unwrap_or(300.0), h.unwrap_or(150.0)),
+        }
+    }
+}
+
+fn view_box(doc: &Document, n: NodeId) -> Option<Rect> {
+    let mut v = Numbers::new(doc.attr(n, "viewBox")?);
+    let r = Rect::new(v.number()?, v.number()?, v.number()?, v.number()?);
+    (r.w > 0.0 && r.h > 0.0).then_some(r)
+}
+
+/// Tamano natural de un elemento `<svg>`.
+pub(crate) fn natural_size(doc: &Document, n: NodeId) -> SvgSize {
+    let dim = |a: &str| doc.attr(n, a).filter(|v| !v.trim_end().ends_with('%')).and_then(|v| length(v, 0.0, 16.0)).filter(|v| *v > 0.0);
+    let (width, height) = (dim("width"), dim("height"));
+    let own = match (width, height) {
+        (Some(w), Some(h)) => Some(w / h),
+        _ => None,
+    };
+    SvgSize { width, height, ratio: own.or_else(|| view_box(doc, n).map(|v| v.w / v.h)) }
+}
+
+/// Transformacion del `viewBox` a un hueco de `w` x `h` segun `preserveAspectRatio`.
+fn fit(vb: Rect, w: f32, h: f32, par: Option<&str>) -> Transform {
+    let par = par.unwrap_or("xMidYMid meet");
+    let (mut sx, mut sy) = (w / vb.w, h / vb.h);
+    let align = par.split_ascii_whitespace().find(|t| *t != "defer").unwrap_or("xMidYMid");
+    if align == "none" {
+        return Transform::scale(sx, sy).pre(&Transform::translate(-vb.x, -vb.y));
+    }
+    let s = if par.contains("slice") { sx.max(sy) } else { sx.min(sy) };
+    (sx, sy) = (s, s);
+    let pos = |free: f32, min: &str, max: &str| {
+        if align.contains(min) {
+            0.0
+        } else if align.contains(max) {
+            free
+        } else {
+            free / 2.0
+        }
+    };
+    let dx = pos(w - vb.w * sx, "xMin", "xMax");
+    let dy = pos(h - vb.h * sy, "YMin", "YMax");
+    Transform::translate(dx, dy).pre(&Transform::scale(sx, sy)).pre(&Transform::translate(-vb.x, -vb.y))
+}
+
+/// Pintura de relleno o trazo.
+#[derive(Clone, Debug)]
+enum Ink {
+    None,
+    Color(Color),
+    /// Referencia a un gradiente, con su alternativa.
+    Ref(Rc<str>, Option<Color>),
+}
+
+fn parse_ink(s: &str, current: Color) -> Option<Ink> {
+    let s = util::trim(s);
+    if s == "none" || s == "transparent" {
+        return Some(Ink::None);
+    }
+    if let Some(id) = reference_id(s) {
+        let rest = s.split_once(')').map_or("", |p| p.1);
+        return Some(Ink::Ref(id, parse_color(rest, current)));
+    }
+    parse_color(s, current).map(Ink::Color)
+}
+
+/// Propiedades heredadas.
+#[derive(Clone, Debug)]
+struct State {
+    color: Color,
+    fill: Ink,
+    fill_opacity: f32,
+    even_odd: bool,
+    clip_even_odd: bool,
+    stroke: Ink,
+    stroke_opacity: f32,
+    width: f32,
+    cap: LineCap,
+    join: LineJoin,
+    miter: f32,
+    dashes: Rc<[f32]>,
+    dash_offset: f32,
+    visible: bool,
+    font_size: f32,
+    weight: f32,
+    italic: bool,
+    families: Rc<[FamilyName]>,
+    /// 0 inicio, 1 centro, 2 final.
+    anchor: u8,
+}
+
+impl State {
+    fn new(color: Color) -> Self {
+        Self {
+            color,
+            fill: Ink::Color(Color::BLACK),
+            fill_opacity: 1.0,
+            even_odd: false,
+            clip_even_odd: false,
+            stroke: Ink::None,
+            stroke_opacity: 1.0,
+            width: 1.0,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+            miter: 4.0,
+            dashes: Rc::new([]),
+            dash_offset: 0.0,
+            visible: true,
+            font_size: 16.0,
+            weight: 400.0,
+            italic: false,
+            families: Rc::new([FamilyName::Serif]),
+            anchor: 0,
+        }
+    }
+}
+
+struct Renderer<'a> {
+    doc: &'a Document,
+    styles: Option<&'a StyleEngine>,
+    shaper: &'a TextShaper,
+    out: Builder,
+    items: usize,
+    ids: HashMap<&'a str, NodeId>,
+    /// Tamano del viewport mas cercano, para los porcentajes.
+    view: (f32, f32),
+}
+
+/// Dibuja el elemento `<svg>` `node` en una caja de `w` x `h` px con el origen en (0, 0).
+pub(crate) fn render(doc: &Document, styles: Option<&StyleEngine>, shaper: &TextShaper, node: NodeId, w: f32, h: f32) -> DisplayList {
+    let mut ids = HashMap::new();
+    // Las referencias pueden salir del propio SVG: los iconos se definen a menudo en otro.
+    let refers = doc.descendants(node).any(|n| doc.element(n).is_some_and(|e| e.name == *"use" || e.attributes.iter().any(|a| a.value.contains("url("))));
+    if refers {
+        for n in doc.descendants(doc.root()) {
+            if let Some(id) = doc.element(n).filter(|e| e.namespace == Namespace::Svg).and_then(|e| e.id()) {
+                ids.entry(id).or_insert(n);
+            }
+        }
+    }
+    let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
+    let mut r = Renderer { doc, styles, shaper, out: Builder::new(), items: 0, ids, view: (w, h) };
+    let st = r.state(node, &State::new(color));
+    r.viewport(node, &st, w, h, 0);
+    r.out.finish()
+}
+
+/// SVG suelto ya analizado y convertido.
+pub(crate) struct Standalone {
+    pub size: SvgSize,
+    pub list: DisplayList,
+}
+
+/// Analiza y convierte un archivo SVG.
+pub(crate) fn load(bytes: &[u8], shaper: &TextShaper) -> Option<Standalone> {
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_SVG_BYTES)]);
+    let opts = rsm_html::ParserOptions { scripting: false, ..Default::default() };
+    let doc = rsm_html::parse_document(&text, opts);
+    let root = doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.namespace == Namespace::Svg && e.name == *"svg"))?;
+    let size = natural_size(&doc, root);
+    let css: Vec<String> = doc
+        .descendants(root)
+        .filter(|n| doc.element(*n).is_some_and(|e| e.name == *"style"))
+        .map(|n| doc.text_content(n))
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    let engine = (!css.is_empty()).then(|| {
+        let mut e = StyleEngine::new(Device { scripting: false, ..Device::default() });
+        for c in &css {
+            e.add_sheet(Rc::new(StyleSheet::parse(&preprocess(c), ParseOptions::default())), Origin::Author);
+        }
+        e.restyle(&doc, &NoState);
+        e
+    });
+    let (w, h) = size.concrete();
+    let list = render(&doc, engine.as_ref(), shaper, root, w, h);
+    Some(Standalone { size, list })
+}
+
+impl<'a> Renderer<'a> {
+    /// Valor propio de una propiedad: atributo `style`, hojas y atributo de presentacion.
+    fn prop(&self, n: NodeId, name: &str) -> Option<String> {
+        let e = self.doc.element(n)?;
+        if let Some(s) = e.attr("style")
+            && s.contains(name)
+            && let Some(v) = inline_value(s, name)
+        {
+            return Some(v);
+        }
+        if let Some(s) = self.styles
+            && PROPS.contains(&name)
+            && let Some(st) = s.style(n)
+        {
+            let parent = self.doc.get(n).and_then(|x| x.parent()).and_then(|p| s.style(p));
+            if let Some(v) = own_custom(&st, parent.as_deref(), name) {
+                return Some(v.to_string());
+            }
+        }
+        e.attr(name).map(str::to_string)
+    }
+
+    fn state(&self, n: NodeId, up: &State) -> State {
+        let mut s = up.clone();
+        let computed = self.styles.and_then(|e| e.style(n));
+        let get = |name: &str| self.prop(n, name).filter(|v| v.trim() != "inherit");
+        if let Some(st) = &computed {
+            s.color = util::color(st.resolve_color(&st.text.color));
+            s.visible = st.inherited.visibility == Visibility::Visible;
+            s.font_size = st.font.font_size.0;
+            let t = rsm_layout::text_style(&st.font, None);
+            s.weight = t.query.weight;
+            s.italic = t.query.style != rsm_text::FontStyle::Normal;
+            s.families = t.families.into();
+        }
+        if let Some(c) = get("color").and_then(|v| parse_color(&v, up.color)) {
+            s.color = c;
+        }
+        let ink = |v: String| parse_ink(&v, s.color);
+        if let Some(v) = get("fill").and_then(ink) {
+            s.fill = v;
+        }
+        if let Some(v) = get("stroke").and_then(ink) {
+            s.stroke = v;
+        }
+        let alpha = |name: &str| get(name).and_then(|v| opacity(&v));
+        s.fill_opacity = alpha("fill-opacity").unwrap_or(s.fill_opacity);
+        s.stroke_opacity = alpha("stroke-opacity").unwrap_or(s.stroke_opacity);
+        if let Some(v) = get("fill-rule") {
+            s.even_odd = v.trim() == "evenodd";
+        }
+        if let Some(v) = get("clip-rule") {
+            s.clip_even_odd = v.trim() == "evenodd";
+        }
+        let diag = self.diagonal();
+        if let Some(v) = get("stroke-width").and_then(|v| length(&v, diag, s.font_size)) {
+            s.width = v.max(0.0);
+        }
+        if let Some(v) = get("stroke-linecap") {
+            s.cap = match v.trim() {
+                "round" => LineCap::Round,
+                "square" => LineCap::Square,
+                _ => LineCap::Butt,
+            };
+        }
+        if let Some(v) = get("stroke-linejoin") {
+            s.join = match v.trim() {
+                "round" => LineJoin::Round,
+                "bevel" => LineJoin::Bevel,
+                _ => LineJoin::Miter,
+            };
+        }
+        if let Some(v) = get("stroke-miterlimit").and_then(|v| v.trim().parse().ok()) {
+            s.miter = v;
+        }
+        if let Some(v) = get("stroke-dasharray") {
+            let parts = v.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|x| !x.is_empty()).take(32);
+            let list: Option<Vec<f32>> = parts.map(|x| length(x, diag, s.font_size).filter(|v| *v >= 0.0)).collect();
+            let list = list.filter(|l| l.iter().sum::<f32>() > 0.0).unwrap_or_default();
+            s.dashes = if list.len() % 2 == 1 { [list.clone(), list].concat().into() } else { list.into() };
+        }
+        if let Some(v) = get("stroke-dashoffset").and_then(|v| length(&v, diag, s.font_size)) {
+            s.dash_offset = v;
+        }
+        if let Some(v) = get("visibility") {
+            s.visible = v.trim() == "visible";
+        }
+        if let Some(v) = get("font-size").and_then(|v| length(&v, up.font_size, up.font_size)) {
+            s.font_size = v.max(0.0);
+        }
+        if let Some(v) = get("font-weight") {
+            s.weight = match v.trim() {
+                "bold" => 700.0,
+                "normal" => 400.0,
+                v => v.parse().unwrap_or(s.weight),
+            };
+        }
+        if let Some(v) = get("font-style") {
+            s.italic = v.trim() != "normal";
+        }
+        if let Some(v) = get("font-family") {
+            s.families = v.split(',').take(16).map(FamilyName::parse).collect();
+        }
+        if let Some(v) = get("text-anchor") {
+            s.anchor = match v.trim() {
+                "middle" => 1,
+                "end" => 2,
+                _ => 0,
+            };
+        }
+        s
+    }
+
+    fn diagonal(&self) -> f32 {
+        let (w, h) = self.view;
+        (w * w + h * h).sqrt() / std::f32::consts::SQRT_2
+    }
+
+    fn len(&self, n: NodeId, name: &str, base: f32, em: f32) -> f32 {
+        self.prop(n, name).and_then(|v| length(&v, base, em)).unwrap_or(0.0)
+    }
+
+    fn own_transform(&self, n: NodeId) -> Transform {
+        self.prop(n, "transform").map_or(Transform::IDENTITY, |v| parse_transform(&v))
+    }
+
+    /// Contenido de un `<svg>` o `<symbol>` ajustado a su caja.
+    fn viewport(&mut self, n: NodeId, st: &State, w: f32, h: f32, depth: usize) {
+        if !(w > 0.0 && h > 0.0) {
+            return;
+        }
+        let vb = view_box(self.doc, n);
+        let old = self.view;
+        self.out.push_clip_rect(Rect::new(0.0, 0.0, w, h));
+        if let Some(vb) = vb {
+            self.out.push_transform(fit(vb, w, h, self.doc.attr(n, "preserveAspectRatio")));
+            self.view = (vb.w, vb.h);
+        } else {
+            self.view = (w, h);
+        }
+        self.children(n, st, depth);
+        if vb.is_some() {
+            self.out.pop_transform();
+        }
+        self.out.pop_clip();
+        self.view = old;
+    }
+
+    fn children(&mut self, n: NodeId, st: &State, depth: usize) {
+        let doc = self.doc;
+        for c in doc.children(n) {
+            if self.items > MAX_SVG_ITEMS {
+                return;
+            }
+            self.element(c, st, depth + 1);
+        }
+    }
+
+    fn href(&self, n: NodeId) -> Option<NodeId> {
+        let e = self.doc.element(n)?;
+        // `xlink:href` conserva el nombre local `href`.
+        let h = e.attributes.iter().find(|a| a.name == *"href").map(|a| &*a.value)?;
+        self.ids.get(h.trim().strip_prefix('#')?).copied()
+    }
+
+    fn element(&mut self, n: NodeId, up: &State, depth: usize) {
+        let doc = self.doc;
+        let Some(e) = doc.element(n).filter(|e| e.namespace == Namespace::Svg) else { return };
+        if depth > MAX_DEPTH || self.items > MAX_SVG_ITEMS {
+            return;
+        }
+        self.items += 1;
+        let name = e.name.as_str();
+        let drawn = matches!(
+            &*name,
+            "g" | "a" | "svg" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text"
+        );
+        if !drawn || self.prop(n, "display").is_some_and(|v| v.trim() == "none") {
+            return;
+        }
+        // Lo que hay dentro de `defs` no tiene estilo calculado: no es lo mismo que `none`.
+        let computed = self.styles.and_then(|s| s.style(n));
+        if computed.as_ref().is_some_and(|s| s.layout.display == Display::None) {
+            return;
+        }
+        let st = self.state(n, up);
+        let mut t = self.own_transform(n);
+        if let Some(s) = computed.as_ref().filter(|s| !s.effects.transform.is_none()) {
+            let m = s.effects.transform.to_matrix(self.view.0, self.view.1);
+            let o = &s.effects.transform_origin;
+            let (x, y) = if s.effects.transform_box == TransformBox::FillBox {
+                let b = self.shape(n, &st).map(|p| p.bounds()).unwrap_or_default();
+                (b.x + o.x.resolve(b.w), b.y + o.y.resolve(b.h))
+            } else {
+                (o.x.as_px().unwrap_or(0.0), o.y.as_px().unwrap_or(0.0))
+            };
+            let m = Transform::new(m[0], m[1], m[4], m[5], m[12], m[13]);
+            t = Transform::translate(x, y).pre(&m).pre(&Transform::translate(-x, -y));
+        }
+        let moved = !t.is_identity();
+        if moved {
+            self.out.push_transform(t);
+        }
+        let clip = self.prop(n, "clip-path").and_then(|v| self.clip(&v, n, &st, depth));
+        if let Some((p, rule)) = &clip {
+            self.out.push_clip_path(p.clone(), *rule);
+        }
+        let own = self.prop(n, "opacity").and_then(|v| opacity(&v));
+        let alpha = own.or(computed.as_ref().map(|s| s.effects.opacity.0)).unwrap_or(1.0);
+        if alpha < 1.0 {
+            self.out.push_layer(alpha, BlendMode::Normal, Vec::new());
+        }
+        match &*name {
+            "g" | "a" | "switch" => self.children(n, &st, depth),
+            "svg" => {
+                let dim = |a: &str, base: f32| self.prop(n, a).and_then(|v| length(&v, base, st.font_size)).unwrap_or(base);
+                let (w, h) = (dim("width", self.view.0), dim("height", self.view.1));
+                let (x, y) = (self.len(n, "x", self.view.0, st.font_size), self.len(n, "y", self.view.1, st.font_size));
+                self.out.push_transform(Transform::translate(x, y));
+                self.viewport(n, &st, w, h, depth);
+                self.out.pop_transform();
+            }
+            "use" => self.reference(n, &st, depth),
+            "text" => self.text(n, &st),
+            _ => {
+                if st.visible
+                    && let Some(p) = self.shape(n, &st)
+                {
+                    self.paint_path(p, &st);
+                }
+            }
+        }
+        if alpha < 1.0 {
+            self.out.pop_layer();
+        }
+        if clip.is_some() {
+            self.out.pop_clip();
+        }
+        if moved {
+            self.out.pop_transform();
+        }
+    }
+
+    fn reference(&mut self, n: NodeId, st: &State, depth: usize) {
+        let Some(target) = self.href(n) else { return };
+        let (x, y) = (self.len(n, "x", self.view.0, st.font_size), self.len(n, "y", self.view.1, st.font_size));
+        self.out.push_transform(Transform::translate(x, y));
+        let sized = self.doc.element(target).is_some_and(|e| e.name == *"symbol" || e.name == *"svg");
+        if sized && depth < MAX_DEPTH {
+            let s = self.state(target, st);
+            let dim = |a: &str, base: f32| {
+                let v = self.prop(n, a).or_else(|| self.prop(target, a));
+                v.and_then(|v| length(&v, base, st.font_size)).unwrap_or(base)
+            };
+            let (w, h) = (dim("width", self.view.0), dim("height", self.view.1));
+            self.viewport(target, &s, w, h, depth + 1);
+        } else {
+            self.element(target, st, depth + 1);
+        }
+        self.out.pop_transform();
+    }
+
+    /// Contorno de una forma basica o un trazado, sin su transformacion.
+    fn shape(&self, n: NodeId, st: &State) -> Option<Path> {
+        let e = self.doc.element(n)?;
+        let (vw, vh) = self.view;
+        let l = |a: &str, base: f32| self.len(n, a, base, st.font_size);
+        let mut p = Path::new();
+        match &*e.name.as_str() {
+            "path" => p = parse_path(e.attr("d")?),
+            "rect" => {
+                let r = Rect::new(l("x", vw), l("y", vh), l("width", vw), l("height", vh));
+                if !(r.w > 0.0 && r.h > 0.0) {
+                    return None;
+                }
+                let get = |a: &str, b: f32| self.prop(n, a).and_then(|v| length(&v, b, st.font_size)).filter(|v| *v >= 0.0);
+                let (rx, ry) = (get("rx", vw), get("ry", vh));
+                let (rx, ry) = (rx.or(ry).unwrap_or(0.0).min(r.w / 2.0), ry.or(rx).unwrap_or(0.0).min(r.h / 2.0));
+                p = Path::rounded_rect(r, Radii([(rx, ry); 4]));
+            }
+            "circle" => {
+                let r = l("r", self.diagonal());
+                if r <= 0.0 {
+                    return None;
+                }
+                p = Path::ellipse(Point::new(l("cx", vw), l("cy", vh)), r, r);
+            }
+            "ellipse" => {
+                let (rx, ry) = (l("rx", vw), l("ry", vh));
+                if rx <= 0.0 || ry <= 0.0 {
+                    return None;
+                }
+                p = Path::ellipse(Point::new(l("cx", vw), l("cy", vh)), rx, ry);
+            }
+            "line" => {
+                p.move_to(l("x1", vw), l("y1", vh)).line_to(l("x2", vw), l("y2", vh));
+            }
+            k @ ("polyline" | "polygon") => {
+                let mut v = Numbers::new(e.attr("points")?);
+                while let (Some(x), Some(y)) = (v.number(), v.number()) {
+                    if p.is_empty() {
+                        p.move_to(x, y);
+                    } else {
+                        p.line_to(x, y);
+                    }
+                }
+                if k == "polygon" && !p.is_empty() {
+                    p.close();
+                }
+            }
+            _ => return None,
+        }
+        (!p.is_empty()).then_some(p)
+    }
+
+    fn paint_path(&mut self, p: Path, st: &State) {
+        let bounds = p.bounds();
+        let rule = if st.even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
+        let stroke = (st.width > 0.0).then(|| self.ink(&st.stroke, st.stroke_opacity, bounds)).flatten();
+        if let Some(f) = self.ink(&st.fill, st.fill_opacity, bounds) {
+            self.out.fill_path(p.clone(), rule, f);
+        }
+        if let Some(c) = stroke {
+            let s = Stroke {
+                width: st.width,
+                cap: st.cap,
+                join: st.join,
+                miter_limit: st.miter,
+                dashes: st.dashes.to_vec(),
+                dash_offset: st.dash_offset,
+            };
+            self.out.stroke_path(p, s, c);
+        }
+    }
+
+    fn ink(&self, i: &Ink, alpha: f32, bounds: Rect) -> Option<Paint> {
+        let solid = |c: Color| (c.a > 0 && alpha > 0.0).then(|| Paint::Solid(c.with_alpha_f(alpha)));
+        match i {
+            Ink::None => None,
+            Ink::Color(c) => solid(*c),
+            Ink::Ref(id, other) => match self.ids.get(&**id) {
+                Some(&n) => self.gradient(n, alpha, bounds),
+                None => other.and_then(solid),
+            },
+        }
+    }
+
+    /// Atributo de un gradiente o del primero de los que referencia.
+    fn gradient_attr(&self, n: NodeId, name: &str) -> Option<String> {
+        let mut n = n;
+        for _ in 0..8 {
+            if let Some(v) = self.doc.attr(n, name) {
+                return Some(v.to_string());
+            }
+            n = self.href(n)?;
+        }
+        None
+    }
+
+    fn stops(&self, n: NodeId, alpha: f32) -> Vec<(f32, Color)> {
+        let mut n = n;
+        for _ in 0..8 {
+            let mut v: Vec<(f32, Color)> = Vec::new();
+            for s in self.doc.children(n).filter(|c| self.doc.element(*c).is_some_and(|e| e.name == *"stop")).take(256) {
+                let at = self.doc.attr(s, "offset").and_then(opacity).unwrap_or(0.0);
+                let current = self.prop(s, "color").and_then(|c| parse_color(&c, Color::BLACK)).unwrap_or(Color::BLACK);
+                let c = self.prop(s, "stop-color").and_then(|c| parse_color(&c, current)).unwrap_or(Color::BLACK);
+                let a = self.prop(s, "stop-opacity").and_then(|v| opacity(&v)).unwrap_or(1.0);
+                let at = at.max(v.last().map_or(0.0, |l| l.0));
+                v.push((at, c.with_alpha_f(a * alpha)));
+            }
+            if !v.is_empty() {
+                return v;
+            }
+            match self.href(n) {
+                Some(next) => n = next,
+                None => break,
+            }
+        }
+        Vec::new()
+    }
+
+    fn gradient(&self, n: NodeId, alpha: f32, b: Rect) -> Option<Paint> {
+        let name = self.doc.element(n)?.name.as_str();
+        let stops = self.stops(n, alpha);
+        let last = stops.last()?.1;
+        if stops.len() == 1 {
+            return Some(Paint::Solid(last));
+        }
+        let user = self.gradient_attr(n, "gradientUnits").is_some_and(|u| u == "userSpaceOnUse");
+        let (w, h) = if user { self.view } else { (1.0, 1.0) };
+        let num = |a: &str, base: f32, d: &str| {
+            let v = self.gradient_attr(n, a);
+            length(v.as_deref().unwrap_or(d), base, 16.0).unwrap_or(0.0)
+        };
+        let diag = (w * w + h * h).sqrt() / std::f32::consts::SQRT_2;
+        let kind = match &*name {
+            "linearGradient" => GradientKind::Linear {
+                start: Point::new(num("x1", w, "0%"), num("y1", h, "0%")),
+                end: Point::new(num("x2", w, "100%"), num("y2", h, "0%")),
+            },
+            "radialGradient" => {
+                let c = Point::new(num("cx", w, "50%"), num("cy", h, "50%"));
+                let r = num("r", diag, "50%");
+                if r <= 0.0 {
+                    return Some(Paint::Solid(last));
+                }
+                let f = |a: &str, base: f32, d: f32| self.gradient_attr(n, a).and_then(|v| length(&v, base, 16.0)).unwrap_or(d);
+                GradientKind::Radial { c0: Point::new(f("fx", w, c.x), f("fy", h, c.y)), r0: num("fr", diag, "0%").max(0.0), c1: c, r1: r }
+            }
+            _ => return None,
+        };
+        let spread = match self.gradient_attr(n, "spreadMethod").as_deref() {
+            Some("repeat") => Spread::Repeat,
+            Some("reflect") => Spread::Reflect,
+            _ => Spread::Pad,
+        };
+        let mut t = self.gradient_attr(n, "gradientTransform").map_or(Transform::IDENTITY, |v| parse_transform(&v));
+        if !user {
+            if b.w <= 0.0 || b.h <= 0.0 {
+                return None;
+            }
+            t = Transform::new(b.w, 0.0, 0.0, b.h, b.x, b.y).pre(&t);
+        }
+        Some(Paint::Gradient(Arc::new(Gradient { kind, stops, spread, transform: t })))
+    }
+
+    /// Recorte `url(#id)`, como un solo trazado.
+    fn clip(&self, v: &str, target: NodeId, st: &State, depth: usize) -> Option<(Path, FillRule)> {
+        let c = *self.ids.get(&*reference_id(v)?)?;
+        self.doc.element(c).filter(|e| e.name == *"clipPath")?;
+        let mut t = self.own_transform(c);
+        if self.doc.attr(c, "clipPathUnits") == Some("objectBoundingBox") {
+            let b = self.shape(target, st).map(|p| p.bounds())?;
+            t = Transform::new(b.w, 0.0, 0.0, b.h, b.x, b.y).pre(&t);
+        }
+        let mut out = Path::new();
+        let mut rule = FillRule::NonZero;
+        let up = self.state(c, &State::new(Color::BLACK));
+        for k in self.doc.children(c).take(1024) {
+            let mut n = k;
+            let mut m = t.pre(&self.own_transform(k));
+            if depth < MAX_DEPTH && self.doc.element(k).is_some_and(|e| e.name == *"use") {
+                let Some(r) = self.href(k) else { continue };
+                m = m.pre(&Transform::translate(self.len(k, "x", self.view.0, 16.0), self.len(k, "y", self.view.1, 16.0)));
+                m = m.pre(&self.own_transform(r));
+                n = r;
+            }
+            let s = self.state(n, &up);
+            if let Some(p) = self.shape(n, &s) {
+                if s.clip_even_odd {
+                    rule = FillRule::EvenOdd;
+                }
+                let p = transformed(&p, &m);
+                out.verbs.extend(p.verbs);
+                out.points.extend(p.points);
+            }
+        }
+        Some((out, rule))
+    }
+
+    /// Texto en una linea; cada `tspan` puede fijar su posicion.
+    fn text(&mut self, n: NodeId, st: &State) {
+        struct Chunk {
+            x: f32,
+            y: f32,
+            anchor: u8,
+            width: f32,
+            runs: Vec<(rsm_text::ShapedRun, f32, State)>,
+        }
+        let first = |r: &Self, n: NodeId, a: &str, base: f32, em: f32| {
+            let v = r.doc.attr(n, a)?;
+            length(v.split(|c: char| c == ',' || c.is_ascii_whitespace()).find(|s| !s.is_empty())?, base, em)
+        };
+        let mut chunks: Vec<Chunk> = Vec::new();
+        let mut stack = vec![(n, st.clone())];
+        let (mut x, mut y) = (0.0, 0.0);
+        let mut space = true;
+        while let Some((c, s)) = stack.pop() {
+            let Some(node) = self.doc.get(c) else { continue };
+            if let Some(t) = node.as_text() {
+                let mut text = util::collapse(t);
+                if text.is_empty() {
+                    continue;
+                }
+                if !space && t.starts_with(|c: char| c.is_ascii_whitespace()) {
+                    text.insert(0, ' ');
+                }
+                space = t.ends_with(|c: char| c.is_ascii_whitespace());
+                let style = TextStyle {
+                    families: s.families.to_vec(),
+                    size: s.font_size,
+                    query: rsm_text::FontQuery {
+                        weight: s.weight,
+                        style: if s.italic { rsm_text::FontStyle::Italic } else { rsm_text::FontStyle::Normal },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let (_, runs) = self.shaper.shape_paragraph(&text, &style, None);
+                if let Some(k) = chunks.last_mut() {
+                    for r in runs {
+                        let at = k.width;
+                        k.width += r.width;
+                        k.runs.push((r, at, s.clone()));
+                    }
+                    x = k.x + k.width;
+                }
+                continue;
+            }
+            let ok = node.as_element().is_some_and(|e| e.name == *"text" || e.name == *"tspan" || e.name == *"a");
+            if !ok || stack.len() > 4096 {
+                continue;
+            }
+            let s = if c == n { s } else { self.state(c, &s) };
+            let (vw, vh) = self.view;
+            let (nx, ny) = (first(self, c, "x", vw, s.font_size), first(self, c, "y", vh, s.font_size));
+            let (dx, dy) = (first(self, c, "dx", vw, s.font_size), first(self, c, "dy", vh, s.font_size));
+            if c == n || nx.is_some() || ny.is_some() || dx.is_some() || dy.is_some() {
+                x = nx.unwrap_or(x) + dx.unwrap_or(0.0);
+                y = ny.unwrap_or(y) + dy.unwrap_or(0.0);
+                chunks.push(Chunk { x, y, anchor: s.anchor, width: 0.0, runs: Vec::new() });
+            }
+            let from = stack.len();
+            stack.extend(self.doc.children(c).map(|k| (k, s.clone())));
+            stack[from..].reverse();
+        }
+        for c in chunks {
+            let shift = c.width * f32::from(c.anchor) / 2.0;
+            for (r, at, s) in &c.runs {
+                let b = Rect::new(c.x - shift, c.y - s.font_size, c.width, s.font_size * 1.2);
+                let color = match self.ink(&s.fill, s.fill_opacity, b) {
+                    Some(Paint::Solid(c)) => c,
+                    Some(Paint::Gradient(g)) => g.stops.first().map_or(Color::BLACK, |s| s.1),
+                    None => continue,
+                };
+                if s.visible {
+                    self.out.shaped_run(r, Point::new(c.x - shift + at, c.y), color);
+                }
+            }
+        }
+    }
+}

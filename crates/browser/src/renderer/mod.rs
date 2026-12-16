@@ -7,6 +7,7 @@
 
 pub mod engine;
 pub mod fonts;
+pub mod page;
 pub mod provisional;
 
 use engine::{EngineFactory, EngineHost, EngineInit, FetchRequest, NavigationRequest, PageEngine};
@@ -20,14 +21,17 @@ use rsm_sys::sandbox;
 use rsm_text::FontDb;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Motor que usa el ejecutable. Cuando exista `rsm-engine`, se cambia aqui.
-pub const ENGINE: EngineFactory = provisional::create;
+/// Motor que usa el ejecutable: `rsm-engine`, a traves de su adaptador.
+pub const ENGINE: EngineFactory = page::create;
 
 /// Intervalo minimo entre fotogramas de una pagina.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+/// Fotogramas entre dos resumenes de tiempos de pintado.
+const FRAMES_PER_REPORT: u32 = 60;
 /// Zonas danadas a partir de las cuales se unen en una.
 const MAX_DAMAGE: usize = 16;
 /// Presupuesto de fuentes cargadas en el renderer.
@@ -58,7 +62,17 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         return 4;
     }
     let replies = Arc::new(fonts::FontReplies::default());
-    let (tx, rx) = mpsc::channel::<ToRenderer>();
+    let (tx, rx) = mpsc::channel::<Wake>();
+    // Aviso de los hilos del motor: como mucho uno en cola.
+    let woken = Arc::new(AtomicBool::new(false));
+    let waker: Arc<dyn Fn() + Send + Sync> = {
+        let (tx, woken) = (tx.clone(), woken.clone());
+        Arc::new(move || {
+            if !woken.swap(true, Ordering::AcqRel) {
+                let _ = tx.send(Wake::Engine);
+            }
+        })
+    };
     let rchan = chan.clone();
     let rrep = replies.clone();
     let reader = std::thread::Builder::new().name("rsm-renderer-ipc".into()).spawn(move || {
@@ -66,7 +80,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
             match ToRenderer::decode(&b) {
                 Ok(ToRenderer::FontData { file, shared }) => rrep.deliver(file, shared),
                 Ok(m) => {
-                    if tx.send(m).is_err() {
+                    if tx.send(Wake::Message(m)).is_err() {
                         break;
                     }
                 }
@@ -74,13 +88,13 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                 Err(_) => break,
             }
         }
-        let _ = tx.send(ToRenderer::Shutdown {});
+        let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
     });
     if reader.is_err() {
         return 5;
     }
     let (index, files, scheme) = match rx.recv_timeout(INIT_TIMEOUT) {
-        Ok(ToRenderer::Init { version, font_index, font_files, scheme, .. }) if version == PROTOCOL_VERSION => (font_index, font_files, scheme),
+        Ok(Wake::Message(ToRenderer::Init { version, font_index, font_files, scheme, .. })) if version == PROTOCOL_VERSION => (font_index, font_files, scheme),
         _ => return 6,
     };
     let faces = rsm_text::db::decode_index(&index.0).unwrap_or_default();
@@ -88,18 +102,18 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     let fonts = Arc::new(FontDb::new(faces, source, FONT_BUDGET));
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions { threads, ..Default::default() }, 4 << 20, 1 << 20);
-    let mut p = Process { chan, fonts, raster, pages: HashMap::new(), factory, scheme };
+    let mut p = Process { chan, fonts, raster, pages: HashMap::new(), factory, scheme, waker };
     loop {
         let timeout = p.next_deadline().map_or(Duration::from_secs(5), |d| d.saturating_duration_since(Instant::now()));
         match rx.recv_timeout(timeout) {
             Ok(m) => {
-                if !p.handle(m) {
+                if !p.wake(m, &woken) {
                     break;
                 }
                 // Procesa lo que ya este en cola antes de pintar.
                 let mut n = 0;
                 while let Ok(m) = rx.try_recv() {
-                    if !p.handle(m) {
+                    if !p.wake(m, &woken) {
                         return 0;
                     }
                     n += 1;
@@ -114,6 +128,13 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         p.tick_and_paint();
     }
     0
+}
+
+/// Lo que despierta al hilo principal.
+enum Wake {
+    Message(ToRenderer),
+    /// Un hilo del motor termino un trabajo.
+    Engine,
 }
 
 /// Estado del motor visible para el [`EngineHost`]: mensajes salientes y dano.
@@ -280,6 +301,10 @@ struct Page {
     seq: u32,
     last_paint: Option<Instant>,
     next_tick: Option<Instant>,
+    /// Ultimo `tick` pedido con `request_animation_frame`.
+    last_frame: Option<Instant>,
+    /// Fotogramas pintados desde el ultimo resumen: cuantos, tiempo total y maximo.
+    frames: (u32, Duration, Duration),
 }
 
 struct Process {
@@ -289,9 +314,25 @@ struct Process {
     pages: HashMap<PageId, Page>,
     factory: EngineFactory,
     scheme: ColorScheme,
+    waker: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Process {
+    /// Devuelve `false` para terminar.
+    fn wake(&mut self, w: Wake, woken: &AtomicBool) -> bool {
+        match w {
+            Wake::Message(m) => self.handle(m),
+            Wake::Engine => {
+                woken.store(false, Ordering::Release);
+                let now = Instant::now();
+                for p in self.pages.values_mut() {
+                    p.next_tick = Some(now);
+                }
+                true
+            }
+        }
+    }
+
     fn send(&self, m: &ToBrowser) {
         let _ = self.chan.send(&m.encode());
     }
@@ -330,11 +371,12 @@ impl Process {
                     zoom: *zoom,
                     visible: *visible,
                     scheme: self.scheme,
+                    waker: self.waker.clone(),
                 });
                 let ctx = PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), damage: Vec::new(), full: true, raf: false, next_id: 0 };
                 self.pages.insert(
                     *page,
-                    Page { engine, ctx, width: *width, height: *height, visible: *visible, surface: None, pixels: Vec::new(), seq: 0, last_paint: None, next_tick: None },
+                    Page { engine, ctx, width: *width, height: *height, visible: *visible, surface: None, pixels: Vec::new(), seq: 0, last_paint: None, next_tick: None, last_frame: None, frames: (0, Duration::ZERO, Duration::ZERO) },
                 );
                 return true;
             }
@@ -428,7 +470,11 @@ impl Process {
         let mut best: Option<Instant> = None;
         for p in self.pages.values() {
             let mut cand = p.next_tick;
-            let dirty = p.ctx.full || !p.ctx.damage.is_empty() || p.ctx.raf;
+            if p.ctx.raf && p.visible {
+                let t = p.last_frame.map_or_else(Instant::now, |l| l + FRAME_INTERVAL);
+                cand = Some(cand.map_or(t, |c| c.min(t)));
+            }
+            let dirty = p.ctx.full || !p.ctx.damage.is_empty();
             if dirty && p.visible && p.surface.as_ref().is_some_and(|s| s.busy.contains(&false)) {
                 let t = p.last_paint.map_or_else(Instant::now, |l| l + FRAME_INTERVAL);
                 cand = Some(cand.map_or(t, |c| c.min(t)));
@@ -443,8 +489,13 @@ impl Process {
     fn tick_and_paint(&mut self) {
         let now = Instant::now();
         for p in self.pages.values_mut() {
-            if p.next_tick.is_some_and(|t| t <= now) || (p.ctx.raf && p.visible) {
-                p.ctx.raf = false;
+            // Los fotogramas de animacion van al ritmo de pintado, no al de los mensajes.
+            let frame = p.ctx.raf && p.visible && p.last_frame.is_none_or(|l| l + FRAME_INTERVAL <= now);
+            if p.next_tick.is_some_and(|t| t <= now) || frame {
+                if frame {
+                    p.ctx.raf = false;
+                    p.last_frame = Some(now);
+                }
                 p.next_tick = p.engine.tick(&mut p.ctx, now);
                 Self::flush(&self.chan, &mut p.ctx);
             }
@@ -453,6 +504,14 @@ impl Process {
             }
             if paint_page(&self.raster, p) {
                 p.last_paint = Some(now);
+                // Diagnostico de fluidez: un resumen en la consola cada cierto numero de fotogramas.
+                let took = now.elapsed();
+                p.frames = (p.frames.0 + 1, p.frames.1 + took, p.frames.2.max(took));
+                if p.frames.0 == FRAMES_PER_REPORT {
+                    let (n, total, max) = std::mem::replace(&mut p.frames, (0, Duration::ZERO, Duration::ZERO));
+                    let text = format!("{n} fotogramas: media {:.2} ms, maximo {:.2} ms", total.as_secs_f64() * 1000.0 / f64::from(n), max.as_secs_f64() * 1000.0);
+                    p.ctx.console(ConsoleLevel::Debug, &text, "rsm:tiempos", 0);
+                }
                 Self::flush(&self.chan, &mut p.ctx);
             }
         }

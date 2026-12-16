@@ -1,0 +1,180 @@
+//! Pintado: se rasteriza la lista y se comprueban pixeles.
+
+mod common;
+use common::*;
+
+fn shot(html: &str) -> (Test, Vec<u8>) {
+    let mut t = Test::sized(300, 200, 1.0);
+    t.load(&format!("<!DOCTYPE html><body style='margin:0'>{html}"));
+    let list = t.paint();
+    let px = raster(&list, 300, 200);
+    (t, px)
+}
+
+fn near(a: (u8, u8, u8), b: (u8, u8, u8)) -> bool {
+    a.0.abs_diff(b.0) <= 6 && a.1.abs_diff(b.1) <= 6 && a.2.abs_diff(b.2) <= 6
+}
+
+macro_rules! px {
+    ($px:expr, $x:expr, $y:expr, $c:expr) => {
+        let got = pixel(&$px, 300, $x, $y);
+        assert!(near(got, $c), "({}, {}) = {:?}, se esperaba {:?}", $x, $y, got, $c);
+    };
+}
+
+const WHITE: (u8, u8, u8) = (255, 255, 255);
+const RED: (u8, u8, u8) = (255, 0, 0);
+const BLUE: (u8, u8, u8) = (0, 0, 255);
+const GREEN: (u8, u8, u8) = (0, 128, 0);
+
+#[test]
+fn backgrounds_borders_and_radius() {
+    let (_, p) = shot("<div style='margin:10px;width:100px;height:60px;border:10px solid blue;border-radius:30px;background:red;background-clip:padding-box'></div>");
+    px!(p, 60, 50, RED);
+    px!(p, 60, 15, BLUE);
+    px!(p, 15, 50, BLUE);
+    // La esquina redondeada deja ver el lienzo.
+    px!(p, 12, 12, WHITE);
+    px!(p, 200, 50, WHITE);
+}
+
+#[test]
+fn canvas_background_comes_from_body() {
+    let (_, p) = shot("<style>body{background:green}</style><div style='height:10px'></div>");
+    px!(p, 150, 190, GREEN);
+}
+
+#[test]
+fn layers_gradients_and_positioned_images() {
+    let mut t = Test::sized(300, 200, 1.0);
+    t.resource("https://example.test/dir/b.png", "image/png", png(20, 20, [0, 0, 255, 255]));
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><div style='width:200px;height:100px;background:url(b.png) no-repeat right 10px bottom 10px, linear-gradient(to right, red 50%, green 50%)'></div>
+         <div style='width:60px;height:40px;background:url(b.png) repeat-x 0 0 / 10px 10px'></div>",
+    );
+    let p = raster(&t.paint(), 300, 200);
+    px!(p, 50, 50, RED);
+    px!(p, 150, 20, GREEN);
+    px!(p, 180, 80, BLUE);
+    px!(p, 165, 80, GREEN);
+    px!(p, 55, 105, BLUE);
+    px!(p, 30, 115, WHITE);
+}
+
+#[test]
+fn opacity_transform_and_clipping() {
+    let (_, p) = shot(
+        "<div style='width:100px;height:50px;background:red;opacity:.5'></div>
+         <div style='width:40px;height:40px;background:blue;transform:translate(200px,20px)'></div>
+         <div style='width:50px;height:50px;overflow:hidden;position:absolute;left:0;top:140px'><div style='width:200px;height:200px;background:green'></div></div>",
+    );
+    px!(p, 50, 25, (255, 128, 128));
+    px!(p, 220, 90, BLUE);
+    px!(p, 20, 70, WHITE);
+    px!(p, 25, 160, GREEN);
+    px!(p, 60, 160, WHITE);
+}
+
+#[test]
+fn stacking_order_and_fixed_attachment() {
+    let (_, p) = shot(
+        "<div style='position:absolute;z-index:2;left:0;top:0;width:50px;height:50px;background:red'></div>
+         <div style='position:absolute;z-index:1;left:25px;top:25px;width:50px;height:50px;background:blue'></div>",
+    );
+    px!(p, 40, 40, RED);
+    px!(p, 60, 60, BLUE);
+}
+
+#[test]
+fn text_is_drawn_with_its_color_and_decorations() {
+    let (_, p) = shot("<p style='margin:0;font:40px Arial;color:red;text-decoration:underline'>MMMM</p>");
+    let reds = (0..300 * 60).filter(|i| near(pixel(&p, 300, i % 300, i / 300), RED)).count();
+    assert!(reds > 800, "{reds}");
+    // El subrayado llena una fila entera bajo las letras.
+    assert!((36..48).any(|y| (5..120).all(|x| near(pixel(&p, 300, x, y), RED))));
+}
+
+#[test]
+fn object_fit_and_broken_images() {
+    let mut t = Test::sized(300, 200, 1.0);
+    t.resource("https://example.test/dir/w.png", "image/png", png(40, 20, [255, 0, 0, 255]));
+    t.load("<!DOCTYPE html><body style='margin:0'><img src=w.png style='width:100px;height:100px;object-fit:contain;background:blue;display:block'><img id=r src=rota.png alt='no hay imagen'>");
+    let p = raster(&t.paint(), 300, 200);
+    px!(p, 50, 50, RED);
+    px!(p, 50, 10, BLUE);
+    px!(p, 50, 90, BLUE);
+    assert!(t.rect("r")[2] > 50.0, "el texto alternativo ocupa sitio");
+}
+
+#[test]
+fn visited_links_only_change_paint() {
+    let mut t = Test::sized(300, 200, 1.0);
+    t.load("<!DOCTYPE html><style>a:link{color:blue} a:visited{color:red;font-size:50px}</style><body style='margin:0'><a id=a href='#x' style='font:40px Arial'>MMMM</a><p id=x>");
+    t.click_on("a");
+    // Para los estilos (y los scripts) el enlace sigue sin visitar; solo cambia el color pintado.
+    assert_eq!(t.style("a", "color"), "rgb(0, 0, 255)");
+    assert_eq!(t.style("a", "font-size"), "40px");
+    let p = raster(&t.paint(), 300, 200);
+    let reds = (0..300 * 50).filter(|i| near(pixel(&p, 300, i % 300, i / 300), RED)).count();
+    assert!(reds > 500, "{reds}");
+}
+
+#[test]
+fn inline_svg_and_svg_images() {
+    let mut t = Test::sized(300, 200, 1.0);
+    t.resource("https://example.test/dir/i.svg", "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10' fill='blue'/></svg>");
+    t.load(
+        "<!DOCTYPE html><style>.c{fill:green}</style><body style='margin:0'>
+         <svg width=100 height=100 viewBox='0 0 10 10' style='display:block'><rect width=5 height=10 fill=red /><circle class=c cx=7.5 cy=5 r=2 /></svg>
+         <img src=i.svg width=60 height=60>",
+    );
+    let p = raster(&t.paint(), 300, 200);
+    px!(p, 20, 50, RED);
+    px!(p, 75, 50, GREEN);
+    px!(p, 75, 10, WHITE);
+    px!(p, 30, 130, BLUE);
+}
+
+#[test]
+fn device_scale_draws_sharper_not_bigger_layout() {
+    let mut t = Test::sized(600, 400, 2.0);
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=d style='width:100px;height:50px;background:red'></div>");
+    assert_eq!(t.rect("d")[2], 100.0);
+    let p = raster(&t.paint(), 600, 400);
+    assert!(near(pixel(&p, 600, 190, 90), RED) && near(pixel(&p, 600, 210, 90), WHITE));
+}
+
+#[test]
+fn transitions_animate_and_request_frames() {
+    let mut t = Test::sized(300, 200, 1.0);
+    t.load("<!DOCTYPE html><style>#d{width:100px;height:100px;background:red;opacity:1;transition:opacity 1s linear} #d:hover{opacity:0}</style><body style='margin:0'><div id=d></div>");
+    t.paint();
+    let frames = t.host.frames;
+    t.move_to(50, 50);
+    assert!(t.host.frames > frames, "la transicion pide fotogramas");
+    t.tick(500);
+    let o: f32 = t.style("d", "opacity").parse().unwrap();
+    assert!(o > 0.3 && o < 0.7, "{o}");
+    // Solo se dana la caja animada.
+    assert!(t.host.damage.iter().all(|d| d.is_some_and(|r| r.w <= 102 && r.h <= 102)), "{:?}", t.host.damage);
+    t.tick(600);
+    assert_eq!(t.style("d", "opacity"), "0");
+    let frames = t.host.frames;
+    t.tick(100).tick(100);
+    assert_eq!(t.host.frames, frames, "terminada, no pide mas");
+}
+
+#[test]
+fn keyframe_animations_stop_while_hidden() {
+    let mut t = Test::sized(300, 200, 1.0);
+    t.load("<!DOCTYPE html><style>@keyframes k{from{margin-left:0}to{margin-left:100px}} #d{width:10px;height:10px;animation:k 1s linear infinite}</style><body style='margin:0'><div id=d></div>");
+    t.tick(250);
+    let x = t.rect("d")[0];
+    assert!(x > 5.0 && x < 60.0, "{x}");
+    t.page.set_visible(&mut t.host, false);
+    let frames = t.host.frames;
+    t.tick(300).tick(300);
+    assert_eq!(t.host.frames, frames, "oculta, no pide fotogramas");
+    t.page.set_visible(&mut t.host, true);
+    assert_eq!(t.host.damage.last(), Some(&None));
+}

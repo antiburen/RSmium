@@ -1,0 +1,56 @@
+//! Presupuestos y limites frente a contenido hostil. Superarlos degrada la pagina, nunca aborta.
+
+/// Bytes de documento que se analizan; el resto se ignora.
+pub const MAX_DOCUMENT: usize = 64 << 20;
+/// Bytes que se guardan para volver a empezar si cambia la codificacion.
+pub const MAX_RESTART_BYTES: usize = 8 << 20;
+/// Bytes de texto plano que se muestran.
+pub const MAX_PLAIN_TEXT: usize = 8 << 20;
+/// Hojas de estilo por documento, contando las importadas.
+pub const MAX_SHEETS: usize = 512;
+/// Bytes de una hoja de estilo.
+pub const MAX_SHEET: usize = 16 << 20;
+/// Profundidad de `@import`.
+pub const MAX_IMPORT_DEPTH: usize = 8;
+/// Subrecursos en curso a la vez; los demas esperan su turno.
+pub const MAX_FETCHES: usize = 64;
+/// Imagenes distintas por documento.
+pub const MAX_IMAGES: usize = 8192;
+/// Bytes codificados de una imagen.
+pub const MAX_IMAGE_BYTES: usize = 64 << 20;
+/// Bytes codificados de todas las imagenes de la pagina.
+pub const IMAGE_DATA_BUDGET: usize = 192 << 20;
+/// Bytes de pixeles decodificados de la pagina. Se descartan primero las que no se ven.
+pub const IMAGE_PIXEL_BUDGET: usize = 96 << 20;
+/// Bytes de un documento SVG.
+pub const MAX_SVG_BYTES: usize = 4 << 20;
+/// Ordenes de dibujo por SVG.
+pub const MAX_SVG_ITEMS: usize = 50_000;
+/// Animaciones de imagen que corren a la vez.
+pub const MAX_PLAYERS: usize = 8;
+/// Fuentes web por documento.
+pub const MAX_WEB_FONTS: usize = 128;
+/// Bytes descargados de una fuente web.
+pub const MAX_FONT_BYTES: usize = 16 << 20;
+/// Bytes de todas las fuentes web de la pagina, ya descomprimidas.
+pub const FONT_BUDGET: usize = 64 << 20;
+/// Bytes que admite un campo de texto.
+pub const MAX_FIELD: usize = 2 << 20;
+/// Pasos de deshacer por campo.
+pub const MAX_UNDO: usize = 200;
+/// Bytes del cuerpo de un formulario.
+pub const MAX_FORM_BODY: usize = 4 << 20;
+/// Coincidencias de busqueda.
+pub const MAX_MATCHES: usize = 10_000;
+/// Bytes de texto que se copian.
+pub const MAX_COPY: usize = 4 << 20;
+/// Capas de fondo por caja.
+pub const MAX_LAYERS: usize = 32;
+/// Copias de una imagen de fondo que se dibujan una a una.
+pub const MAX_TILES: usize = 4096;
+/// Animaciones y transiciones en curso.
+pub const MAX_ANIMATIONS: usize = 2000;
+/// Enlaces visitados que se recuerdan.
+pub const MAX_VISITED: usize = 10_000;
+/// Longitud de una URL que se envia al anfitrion.
+pub const MAX_URL: usize = 2 << 20;

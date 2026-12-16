@@ -1,7 +1,8 @@
-//! Motor PROVISIONAL: no interpreta HTML, CSS ni JavaScript.
+//! Motor minimo: no interpreta HTML, CSS ni JavaScript.
 //!
-//! Existe solo para recorrer el camino completo (red, IPC, superficies, entrada, busqueda,
-//! portapapeles, zoom) mientras no exista `rsm-engine`. Muestra el tipo de la respuesta y su
+//! El ejecutable usa `rsm-engine` (ver [`super::page`]). Este se conserva para las pruebas de
+//! orquestacion de procesos, que recorren el camino completo (red, IPC, superficies, entrada,
+//! busqueda, portapapeles, zoom) sin depender del motor de paginas. Muestra el tipo de la respuesta y su
 //! texto tal cual, en monoespaciada y con ajuste de linea; las imagenes se decodifican y se
 //! muestran. Lo indica en un aviso visible en la propia pagina.
 
@@ -504,7 +505,7 @@ impl PageEngine for Provisional {
             }
         }
         b.pop_transform();
-        PaintOutput { list: b.finish(), scroll }
+        PaintOutput { list: Arc::new(b.finish()), scroll }
     }
 
     fn memory_bytes(&self) -> usize {

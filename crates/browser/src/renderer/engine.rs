@@ -29,6 +29,8 @@ pub struct EngineInit {
     pub zoom: f32,
     pub visible: bool,
     pub scheme: ColorScheme,
+    /// Despierta al hilo principal desde otro hilo: provoca un `tick` de las paginas.
+    pub waker: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// Crea el motor de una pagina.
@@ -82,7 +84,7 @@ pub struct NavigationRequest {
 
 /// Resultado de pintar.
 pub struct PaintOutput {
-    pub list: DisplayList,
+    pub list: Arc<DisplayList>,
     /// Desplazamiento a aplicar antes de pintar (dx, dy, zona): reutiliza pixeles y anade
     /// las zonas expuestas al dano.
     pub scroll: Option<(i32, i32, Rect)>,

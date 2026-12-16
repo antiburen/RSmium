@@ -26,7 +26,6 @@ dependencies = [
  "rsm-gfx",
  "rsm-html",
  "rsm-image",
- "rsm-js",
  "rsm-layout",
  "rsm-text",
  "rsm-url",

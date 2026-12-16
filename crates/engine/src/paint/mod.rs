@@ -1,0 +1,748 @@
+//! De la lista de pintado del layout a la display list del rasterizador.
+//!
+//! Todo se emite en pixeles fisicos. Las cajas se ajustan a la rejilla de pixeles y las
+//! transformaciones se aplican encima, como hacen los demas navegadores.
+//!
+//! No soportado: `backdrop-filter`, filtros SVG por URL, mascaras que no sean un icono sobre un
+//! color, `background-blend-mode` y lineas `dashed`/`dotted` ajustadas a las esquinas.
+
+mod boxes;
+mod gradient;
+mod text;
+
+pub(crate) use text::draw_run;
+
+use crate::display::{Mark, Recorded, Recorder, damage};
+use crate::forms::Kind;
+use crate::images::Status;
+use crate::svg;
+use crate::util;
+use crate::view::View;
+use crate::controls;
+use boxes::{inner_radii, outer_radii};
+use rsm_css::values::*;
+use rsm_css::{ComputedStyle, VisitedColors};
+use rsm_dom::{Document, Namespace, NodeId};
+use rsm_gfx::{BlendMode, Color, DisplayList, FillRule, Filter, IRect, Image as Bitmap, ImageQuality, Path, Point, Radii, Rect, Transform};
+use rsm_layout::{Affine, MAX_LEN, PaintItem, PaintKind, Part};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Lado maximo de las coordenadas que se envian al rasterizador.
+const FAR: f32 = 1e6;
+
+/// `<svg>` convertido: generacion de estilos, version del documento, tamano y lista.
+type Vector = (u64, u64, (u32, u32), Arc<DisplayList>);
+/// Imagen de origen (para saber que sigue viva) y la que se obtuvo de ella.
+type Derived = (Arc<Bitmap>, Arc<Bitmap>);
+
+/// Ultimo fotograma y caches de pintura.
+#[derive(Default)]
+pub(crate) struct Canvas {
+    /// Hay que volver a generar la lista.
+    pub stale: bool,
+    list: Option<Arc<DisplayList>>,
+    marks: Vec<Mark>,
+    scroll: (f32, f32),
+    /// Estado que corresponde a los pixeles que ya se entregaron.
+    shown: Option<(Vec<Mark>, (f32, f32))>,
+    /// Pixeles desplazados desde entonces.
+    shift: (i32, i32),
+    area: IRect,
+    background: Color,
+    /// `<svg>` del documento ya convertidos: (generacion de estilos, version del documento).
+    vectors: HashMap<NodeId, Vector>,
+    /// Mosaicos de imagenes de fondo pequenas.
+    pub(self) tiles: HashMap<(usize, u32, u32), Derived>,
+    /// Iconos de mascara ya tenidos.
+    pub(self) tinted: HashMap<(usize, [u8; 4]), Derived>,
+}
+
+impl Canvas {
+    /// Los pixeles anteriores ya no valen.
+    pub fn forget(&mut self) {
+        self.shown = None;
+        self.stale = true;
+    }
+
+    pub fn memory(&self) -> usize {
+        let vectors: usize = self.vectors.values().map(|v| v.3.bytes()).sum();
+        let tiles: usize = self.tiles.values().map(|t| t.1.bytes()).chain(self.tinted.values().map(|t| t.1.bytes())).sum();
+        vectors + tiles + self.marks.len() * 2 * size_of::<Mark>()
+    }
+}
+
+/// Resaltados por nodo de texto: rectangulos en px CSS del viewport y sus colores.
+type Highlights = HashMap<NodeId, Vec<(rsm_layout::Rect, Color)>>;
+
+pub(crate) struct Painter<'a> {
+    pub v: &'a View,
+    pub doc: &'a Document,
+    pub rec: Recorder,
+    /// Pixeles fisicos por px CSS.
+    pub s: f32,
+    pub now: Instant,
+    canvas: Canvas,
+    highlights: Highlights,
+    /// Imagenes de los estilos que aun no se han pedido.
+    missing: Vec<Rc<str>>,
+    /// Cajas con `background-clip: text` por su nodo: sus letras, en pixeles.
+    hidden_fonts: HashMap<*const rsm_css::Font, bool>,
+    decorations: HashMap<NodeId, Rc<[text::Decoration]>>,
+}
+
+impl View {
+    /// Genera la lista si hace falta y devuelve las zonas que cambian respecto a lo entregado.
+    /// `None`: hay que repintar todo.
+    pub fn frame(&mut self, doc: &Document, now: Instant) -> Option<Vec<IRect>> {
+        if self.canvas.stale || self.canvas.list.is_none() {
+            self.record(doc, now);
+        }
+        let c = &mut self.canvas;
+        let Some((old, at)) = &c.shown else { return None };
+        let s = self.env.px();
+        let by = (((at.0 - c.scroll.0) * s).round() as i32, ((at.1 - c.scroll.1) * s).round() as i32);
+        let big = by.0.unsigned_abs() >= self.env.width || by.1.unsigned_abs() >= self.env.height;
+        if big {
+            c.shift = (0, 0);
+            return None;
+        }
+        c.shift = by;
+        let mut z = damage(old, &c.marks, by, c.area);
+        if by != (0, 0) {
+            let a = c.area;
+            // Lo que asoma por el borde hacia el que se desplaza.
+            let strips = [
+                IRect::from_ltrb(a.x, a.y, a.right(), a.y + by.1.max(0)),
+                IRect::from_ltrb(a.x, a.bottom() + by.1.min(0), a.right(), a.bottom()),
+                IRect::from_ltrb(a.x, a.y, a.x + by.0.max(0), a.bottom()),
+                IRect::from_ltrb(a.right() + by.0.min(0), a.y, a.right(), a.bottom()),
+            ];
+            z.extend(strips.into_iter().filter(|r| !r.is_empty()));
+        }
+        Some(z)
+    }
+
+    /// Lista para rasterizar y desplazamiento previo. A partir de aqui se da por mostrada.
+    pub fn present(&mut self, doc: &Document, now: Instant) -> (Arc<DisplayList>, Option<(i32, i32, IRect)>) {
+        self.frame(doc, now);
+        let c = &mut self.canvas;
+        let shift = std::mem::take(&mut c.shift);
+        c.shown = Some((c.marks.clone(), c.scroll));
+        (c.list.clone().unwrap_or_default(), (shift != (0, 0)).then_some((shift.0, shift.1, c.area)))
+    }
+
+    fn record(&mut self, doc: &Document, now: Instant) {
+        let mut canvas = std::mem::take(&mut self.canvas);
+        let (w, h) = (self.env.width as f32, self.env.height as f32);
+        self.shared.images.borrow_mut().begin_frame();
+        let background = self.backdrop(doc);
+        let highlights = self.highlights(doc);
+        let scroll = self.root_scroll(doc);
+        canvas.vectors.retain(|n, _| doc.get(*n).is_some());
+        let mut p = Painter {
+            v: self,
+            doc,
+            rec: Recorder::new(w, h, background),
+            s: self.env.px(),
+            now,
+            canvas: std::mem::take(&mut canvas),
+            highlights,
+            missing: Vec::new(),
+            hidden_fonts: HashMap::new(),
+            decorations: HashMap::new(),
+        };
+        p.run();
+        let Painter { rec, canvas: c, missing, .. } = p;
+        canvas = c;
+        let Recorded { list, marks } = rec.finish();
+        self.shared.images.borrow_mut().end_frame();
+        missing.iter().for_each(|k| self.request_image(k));
+        let root = doc.document_element().map(|r| self.layout.client_rect(r)).unwrap_or_default();
+        let s = self.env.px();
+        canvas.area = IRect::new(0, 0, ((root.w * s).round() as i32).min(w as i32), ((root.h * s).round() as i32).min(h as i32));
+        if canvas.background != background {
+            canvas.background = background;
+            canvas.shown = None;
+        }
+        (canvas.list, canvas.marks, canvas.scroll, canvas.stale) = (Some(list), marks, scroll, false);
+        self.canvas = canvas;
+    }
+
+    /// Color del lienzo sin fondo propio.
+    fn backdrop(&self, doc: &Document) -> Color {
+        let root = doc.document_element().and_then(|r| self.styles.style(r));
+        if root.is_some_and(|s| s.inherited.color_scheme.use_dark(self.env.dark)) { Color::rgb(18, 18, 18) } else { Color::WHITE }
+    }
+
+    /// Zonas de texto seleccionadas y coincidencias de busqueda.
+    fn highlights(&self, doc: &Document) -> Highlights {
+        let mut out: Highlights = HashMap::new();
+        for (m, active) in self.find.marks() {
+            let c = if active { Color::rgb(255, 150, 50) } else { Color::rgb(255, 255, 0) };
+            for (n, r) in m {
+                let v = self.layout.range_rects(*n, r.clone());
+                out.entry(*n).or_default().extend(v.into_iter().map(|r| (r, c)));
+            }
+        }
+        if let Some(s) = &self.selection {
+            let c = controls::selection_color(self.ui.window_focus);
+            for (n, r) in s.ranges(doc) {
+                let parent = doc.get(n).and_then(|x| x.parent());
+                let own = parent.and_then(|p| self.styles.pseudo_style(p, rsm_css::PseudoElement::Selection));
+                let c = own.map(|s| util::color(s.resolve_color(&s.background.background_color))).filter(|c| c.a > 0).unwrap_or(c);
+                let v = self.layout.range_rects(n, r);
+                out.entry(n).or_default().extend(v.into_iter().map(|r| (r, c)));
+            }
+        }
+        out
+    }
+}
+
+impl<'a> Painter<'a> {
+    /// Rectangulo en pixeles fisicos ajustado a la rejilla.
+    pub fn snap(&self, r: rsm_layout::Rect) -> Rect {
+        let f = |v: f32| (v * self.s).clamp(-FAR, FAR).round();
+        Rect::from_ltrb(f(r.x), f(r.y), f(r.right()), f(r.bottom()))
+    }
+
+    /// Como [`Self::snap`], sin ajustar.
+    pub fn scaled(&self, r: rsm_layout::Rect) -> Rect {
+        let f = |v: f32| (v * self.s).clamp(-FAR, FAR);
+        Rect::from_ltrb(f(r.x), f(r.y), f(r.right()), f(r.bottom()))
+    }
+
+    /// Grosor de un borde en pixeles enteros, de al menos uno.
+    pub fn line(&self, w: f32) -> f32 {
+        if w <= 0.0 { 0.0 } else { (w * self.s + 0.01).floor().max(1.0) }
+    }
+
+    fn matrix(&self, m: &Affine) -> Transform {
+        Transform::new(m.a, m.b, m.c, m.d, m.e * self.s, m.f * self.s)
+    }
+
+    /// Colores de enlace visitado del elemento. Solo se usan para pintar.
+    pub fn visited(&self, n: NodeId) -> Option<VisitedColors> {
+        if self.v.ui.visited.is_empty() { None } else { self.v.styles.visited_colors(n) }
+    }
+
+    fn run(&mut self) {
+        let v = self.v;
+        // Los grupos abiertos que no se emitieron por quedar fuera.
+        let mut skipped = 0usize;
+        for (at, i) in v.layout.paint().iter().enumerate() {
+            let opens = matches!(i.kind, PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer);
+            let closes = matches!(i.kind, PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer);
+            if skipped > 0 {
+                skipped = (skipped + usize::from(opens)) - usize::from(closes);
+                continue;
+            }
+            if closes {
+                self.rec.pop();
+                continue;
+            }
+            if opens {
+                if !self.open(i) {
+                    skipped = 1;
+                }
+                continue;
+            }
+            self.item(i, at);
+        }
+        self.rec.pop_to(0);
+        controls::paint_overlays(self);
+    }
+
+    /// Abre un recorte, transformacion o capa. `false` si nada de dentro puede verse.
+    fn open(&mut self, i: &PaintItem) -> bool {
+        match i.kind {
+            PaintKind::PushTransform(m) => {
+                if m.a * m.d - m.b * m.c == 0.0 {
+                    return false;
+                }
+                self.rec.push_transform(self.matrix(&m));
+                true
+            }
+            PaintKind::PushClip => {
+                let Some(st) = self.v.layout.paint_style(i) else { return false };
+                let r = self.snap(i.rect);
+                let open = i.rect.w > MAX_LEN || i.rect.h > MAX_LEN;
+                let radii = if open { Radii::default() } else { inner_radii(st, i.rect, self.s) };
+                // Un campo de texto recorta su contenido por su cuenta.
+                if !self.rec.visible(&r) {
+                    return false;
+                }
+                self.rec.push_clip(r, radii);
+                true
+            }
+            PaintKind::PushLayer => {
+                let Some(st) = self.v.layout.paint_style(i) else { return false };
+                self.layer(st, i.rect)
+            }
+            _ => true,
+        }
+    }
+
+    fn layer(&mut self, st: &ComputedStyle, r: rsm_layout::Rect) -> bool {
+        let e = &st.effects;
+        if e.opacity.0 <= 0.0 {
+            return false;
+        }
+        let mut filters = Vec::new();
+        for f in e.filter.iter().take(32) {
+            filters.push(match f {
+                FilterOp::Blur(v) => Filter::Blur(v * self.s),
+                FilterOp::Brightness(v) => Filter::Brightness(*v),
+                FilterOp::Contrast(v) => Filter::Contrast(*v),
+                FilterOp::Grayscale(v) => Filter::Grayscale(*v),
+                FilterOp::HueRotate(v) => Filter::HueRotate(*v),
+                FilterOp::Invert(v) => Filter::Invert(*v),
+                FilterOp::Opacity(v) => Filter::Opacity(*v),
+                FilterOp::Saturate(v) => Filter::Saturate(*v),
+                FilterOp::Sepia(v) => Filter::Sepia(*v),
+                FilterOp::DropShadow(d) => Filter::DropShadow {
+                    offset: Point::new(d.x * self.s, d.y * self.s),
+                    blur: d.blur * self.s / 2.0,
+                    color: util::color(st.resolve_color(&d.color)),
+                },
+                FilterOp::Url(_) => continue,
+            });
+        }
+        let blend = blend_mode(e.mix_blend_mode);
+        let clip = match &e.clip_path {
+            ClipPath::Shape(s, reference) => Some(self.shape(s, st, r, *reference)),
+            _ => None,
+        };
+        // Una capa se cierra con un solo `pop`: el recorte va dentro de una capa neutra.
+        let group = e.opacity.0 < 1.0 || blend != BlendMode::Normal || !filters.is_empty() || e.isolation == Isolation::Isolate;
+        match (clip, group) {
+            (Some((p, rule)), false) => self.rec.push_clip_path(p, rule),
+            (Some((p, rule)), true) => {
+                self.rec.push_layer(e.opacity.0, blend, filters);
+                self.rec.push_clip_path(p, rule);
+                self.rec.join();
+            }
+            (None, _) => self.rec.push_layer(e.opacity.0, blend, filters),
+        }
+        true
+    }
+
+    /// Trazado de un `clip-path` sobre la caja de borde `r`.
+    fn shape(&self, s: &BasicShape, st: &ComputedStyle, r: rsm_layout::Rect, reference: BgBox) -> (Path, FillRule) {
+        let r = self.scaled(boxes::reference_box(st, r, reference));
+        let k = self.s;
+        // Los porcentajes ya salen en pixeles; las longitudes hay que escalarlas.
+        let len = |l: &rsm_css::LengthPercentage, base: f32| l.resolve(base / k) * k;
+        let at = |p: &rsm_css::values::Point| Point::new(r.x + len(&p.x, r.w), r.y + len(&p.y, r.h));
+        match s {
+            BasicShape::Inset { sides, radii } => {
+                let (t, rt, b, l) = (len(&sides[0], r.h), len(&sides[1], r.w), len(&sides[2], r.h), len(&sides[3], r.w));
+                let q = Rect::new(r.x + l, r.y + t, (r.w - l - rt).max(0.0), (r.h - t - b).max(0.0));
+                let radii = radii.as_ref().map_or(Radii::default(), |c| Radii([0, 1, 2, 3].map(|i| (len(&c[i].x, r.w).max(0.0), len(&c[i].y, r.h).max(0.0)))));
+                (Path::rounded_rect(q, radii.normalized(&q)), FillRule::NonZero)
+            }
+            BasicShape::Circle { radius, at: c } => {
+                let c = at(c);
+                let d = [(c.x - r.x).abs(), (r.right() - c.x).abs(), (c.y - r.y).abs(), (r.bottom() - c.y).abs()];
+                let rad = match radius {
+                    ShapeRadius::Length(l) => len(l, (r.w * r.w + r.h * r.h).sqrt() / std::f32::consts::SQRT_2),
+                    ShapeRadius::Extent(Extent::FarthestSide) => d.into_iter().fold(0.0, f32::max),
+                    ShapeRadius::Extent(_) => d.into_iter().fold(f32::MAX, f32::min),
+                };
+                (Path::ellipse(c, rad, rad), FillRule::NonZero)
+            }
+            BasicShape::Ellipse { x, y, at: c } => {
+                let c = at(c);
+                let one = |s: &ShapeRadius, a: f32, b: f32, base: f32| match s {
+                    ShapeRadius::Length(l) => len(l, base),
+                    ShapeRadius::Extent(Extent::FarthestSide) => a.max(b),
+                    ShapeRadius::Extent(_) => a.min(b),
+                };
+                let rx = one(x, (c.x - r.x).abs(), (r.right() - c.x).abs(), r.w);
+                let ry = one(y, (c.y - r.y).abs(), (r.bottom() - c.y).abs(), r.h);
+                (Path::ellipse(c, rx, ry), FillRule::NonZero)
+            }
+            BasicShape::Polygon { evenodd, points } => {
+                let mut p = Path::new();
+                for (i, (x, y)) in points.iter().enumerate() {
+                    let (x, y) = (r.x + len(x, r.w), r.y + len(y, r.h));
+                    if i == 0 {
+                        p.move_to(x, y);
+                    } else {
+                        p.line_to(x, y);
+                    }
+                }
+                p.close();
+                (p, if *evenodd { FillRule::EvenOdd } else { FillRule::NonZero })
+            }
+        }
+    }
+
+    fn item(&mut self, i: &PaintItem, at: usize) {
+        let l = &self.v.layout;
+        let Some(st) = l.paint_style(i) else { return };
+        match i.kind {
+            PaintKind::Canvas => self.canvas_background(st, i),
+            PaintKind::Box { on_canvas } => {
+                let r = self.snap(i.rect);
+                if !self.rec.visible(&self.reach(st, r)) {
+                    return;
+                }
+                let node = l.paint_source(i);
+                let control = node.filter(|(_, p)| *p == Part::Element).and_then(|(n, _)| Some((n, self.v.shared.forms.borrow().kind(n)?)));
+                if let Some((n, k)) = control
+                    && controls::paint_box(self, n, k, st, r)
+                {
+                    return;
+                }
+                let clip_text = st.background.background_clip.contains(&BgBox::Text);
+                let letters = clip_text.then(|| self.letters(at));
+                self.decorate(st, i.rect, node.map(|n| n.0), (true, true), on_canvas, letters);
+            }
+            PaintKind::InlineBox { open, close } => {
+                let r = self.snap(i.rect);
+                if self.rec.visible(&self.reach(st, r)) {
+                    let clip_text = st.background.background_clip.contains(&BgBox::Text);
+                    let letters = clip_text.then(|| self.letters(at));
+                    self.decorate(st, i.rect, l.paint_source(i).map(|n| n.0), (open, close), false, letters);
+                    // El layout solo anuncia los contornos de las cajas de bloque.
+                    self.outline(i, st);
+                }
+            }
+            PaintKind::Text => self.text(i, st),
+            PaintKind::Extra { hyphen } => self.extra(i, st, if hyphen { "\u{2010}" } else { "\u{2026}" }),
+            PaintKind::Replaced => {
+                if self.rec.visible(&self.scaled(i.rect)) {
+                    self.replaced(i, st);
+                }
+            }
+            PaintKind::Symbol => self.symbol(i, st),
+            PaintKind::CollapsedBorders => {
+                if self.rec.visible(&self.snap(i.rect).inflate(16.0, 16.0)) {
+                    self.collapsed(i);
+                }
+            }
+            PaintKind::ColumnRules => {
+                let c = util::color(st.resolve_color(&st.misc.column_rule_color));
+                if !matches!(st.misc.column_rule_style, BorderStyle::None | BorderStyle::Hidden) {
+                    for r in l.column_rules(i) {
+                        let mut q = self.snap(r);
+                        q.w = self.line(r.w);
+                        self.rec.rect(q, c);
+                    }
+                }
+            }
+            PaintKind::Scrollbars => {
+                if let Some((n, _)) = l.paint_source(i) {
+                    controls::paint_scrollbars(self, n, i.rect, st);
+                }
+            }
+            PaintKind::Outline => self.outline(i, st),
+            _ => {}
+        }
+    }
+
+    /// Lo que ocupa una caja con sus sombras.
+    fn reach(&self, st: &ComputedStyle, r: Rect) -> Rect {
+        let mut out = r;
+        for s in st.effects.box_shadow.iter().filter(|s| !s.inset) {
+            let e = (s.blur * 1.5 + s.spread.max(0.0) + 1.0) * self.s;
+            out = out.union(&r.translate(s.x * self.s, s.y * self.s).inflate(e, e));
+        }
+        out
+    }
+
+    /// Contorno de las letras que pinta la caja que empieza en la posicion `at` de la lista.
+    fn letters(&self, at: usize) -> Path {
+        let l = &self.v.layout;
+        let items = l.paint();
+        let owner = l.paint_source(&items[at]).map(|n| n.0);
+        let mut out = Path::new();
+        let mut depth = 0i32;
+        for i in &items[at + 1..] {
+            match i.kind {
+                PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer => depth += 1,
+                PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer => depth -= 1,
+                PaintKind::Text if out.points.len() < 1 << 18 => {
+                    let inside = l.paint_source(i).is_some_and(|(n, _)| Some(n) == owner || self.doc.ancestors(n).any(|a| Some(a) == owner));
+                    if inside {
+                        self.outline_run(i, &mut out);
+                    }
+                }
+                _ => {}
+            }
+            if depth < 0 {
+                break;
+            }
+        }
+        out
+    }
+
+    // --- Imagenes ---
+
+    /// Bitmap de una imagen para dibujarla entera en un hueco de ese tamano.
+    pub fn bitmap(&self, key: &str, w: f32, h: f32) -> Option<Arc<Bitmap>> {
+        self.v.shared.images.borrow_mut().bitmap(key, w, h)
+    }
+
+    /// Imagen de una hoja de estilo: (clave, tamano natural), si ya esta lista.
+    pub fn style_image(&mut self, u: &UrlRef) -> Option<(Rc<str>, svg::SvgSize)> {
+        let key = self.v.shared.resolve(u)?;
+        let info = self.v.shared.images.borrow().info(&key);
+        match info {
+            None => {
+                self.missing.push(key);
+                None
+            }
+            Some((Status::Ready, Some(s))) => Some((key, s)),
+            _ => None,
+        }
+    }
+
+    pub fn quality(st: &ComputedStyle) -> ImageQuality {
+        match st.inherited.image_rendering {
+            ImageRendering::Pixelated | ImageRendering::CrispEdges => ImageQuality::Pixelated,
+            _ => ImageQuality::High,
+        }
+    }
+
+    fn replaced(&mut self, i: &PaintItem, st: &ComputedStyle) {
+        let Some((n, part)) = self.v.layout.paint_source(i) else { return };
+        let shared = self.v.shared.clone();
+        if part != Part::Element {
+            // Imagen generada: `content: url()` o `list-style-image`.
+            let url = match &st.misc.content {
+                Content::Items(items) => items.iter().find_map(|c| match c {
+                    ContentItem::Image(Image::Url(u)) => Some(u.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            };
+            let url = url.or_else(|| st.inherited.list_style_image.url().cloned());
+            if let Some((key, _)) = url.and_then(|u| self.style_image(&u)) {
+                let r = self.snap(i.rect);
+                if let Some(b) = self.bitmap(&key, r.w, r.h) {
+                    self.rec.image(&b, whole(&b), r, Self::quality(st));
+                }
+            }
+            return;
+        }
+        let Some(e) = self.doc.element(n) else { return };
+        if e.namespace == Namespace::Svg {
+            return self.inline_svg(n, i.rect);
+        }
+        let kind = shared.forms.borrow().kind(n);
+        if let Some(k) = kind.filter(|k| *k != Kind::ImageButton) {
+            return controls::paint_content(self, n, k, st, i.rect);
+        }
+        match shared.node_image(n) {
+            Some((image, Status::Ready, size)) => self.object(&image.key, size, i, st),
+            Some((_, Status::Loading, _)) => {}
+            _ if e.is_html("img") => controls::paint_broken(self, i.rect, st, e.attr("alt")),
+            _ if e.is_html("progress") || e.is_html("meter") => controls::paint_meter(self, n, i.rect, st),
+            _ if e.is_html("video") => self.rec.rect(self.snap(i.rect), Color::BLACK),
+            _ => {}
+        }
+    }
+
+    /// Imagen con `object-fit` y `object-position`, recortada al hueco.
+    fn object(&mut self, key: &str, size: Option<rsm_layout::NaturalSize>, i: &PaintItem, st: &ComputedStyle) {
+        let Some(size) = size else { return };
+        let (bw, bh) = (i.rect.w, i.rect.h);
+        let ratio = size.ratio();
+        let natural = (size.width.unwrap_or(bw), size.height.unwrap_or(bh));
+        let fit = |cover: bool| match ratio {
+            Some(r) if (bw / bh > r) != cover => (bh * r, bh),
+            Some(r) => (bw, bw / r),
+            None => (bw, bh),
+        };
+        let (w, h) = match st.layout.object_fit {
+            ObjectFit::Fill => (bw, bh),
+            ObjectFit::Contain => fit(false),
+            ObjectFit::Cover => fit(true),
+            ObjectFit::None => natural,
+            ObjectFit::ScaleDown => {
+                let c = fit(false);
+                if natural.0 < c.0 { natural } else { c }
+            }
+        };
+        let p = &st.layout.object_position;
+        let (x, y) = (i.rect.x + p.x.resolve(bw - w), i.rect.y + p.y.resolve(bh - h));
+        let dest = self.snap(rsm_layout::Rect::new(x, y, w, h));
+        let frame = self.snap(i.rect);
+        let Some(b) = self.bitmap(key, dest.w, dest.h) else { return };
+        // Los radios del elemento recortan tambien su contenido.
+        let radii = boxes::content_radii(st, i.rect, self.s);
+        let over = w > bw + 0.5 || h > bh + 0.5;
+        let clip = over || !radii.is_zero();
+        if clip {
+            self.rec.push_clip(frame, radii);
+        }
+        self.rec.image(&b, whole(&b), dest, Self::quality(st));
+        if clip {
+            self.rec.pop();
+        }
+    }
+
+    fn inline_svg(&mut self, n: NodeId, r: rsm_layout::Rect) {
+        let key = (self.v.style_gen, self.doc.version());
+        let size = (r.w.to_bits(), r.h.to_bits());
+        let dest = self.scaled(r);
+        let cached = self.canvas.vectors.get(&n).filter(|c| (c.0, c.1) == key && c.2 == size).map(|c| c.3.clone());
+        let list = cached.unwrap_or_else(|| {
+            let shaper = self.v.shared.shaper();
+            let l = Arc::new(svg::render(self.doc, Some(&self.v.styles), &shaper, n, r.w, r.h));
+            let old = self.canvas.vectors.insert(n, (key.0, key.1, size, l.clone()));
+            // Si sale igual, se conserva la anterior para no repintarla.
+            match old {
+                Some(o) if o.2 == size && o.3.items == l.items => {
+                    self.canvas.vectors.insert(n, (key.0, key.1, size, o.3.clone()));
+                    o.3
+                }
+                _ => l,
+            }
+        });
+        if !list.items.is_empty() {
+            self.rec.embed(&list, dest, (self.s, self.s), Arc::as_ptr(&list) as usize as u64);
+        }
+    }
+
+    // --- Detalles ---
+
+    fn symbol(&mut self, i: &PaintItem, st: &ComputedStyle) {
+        let r = self.scaled(i.rect);
+        if !self.rec.visible(&r) {
+            return;
+        }
+        let c = util::color(st.resolve_color(&st.text.color));
+        let name = match &st.inherited.list_style_type {
+            ListStyleType::Named(n) => n.0.clone(),
+            _ => "disc".into(),
+        };
+        // Como en Chrome: un punto de `ancho - 2` a media altura del ascenso.
+        let d = (i.rect.w - 2.0).max(1.0);
+        let b = rsm_layout::Rect::new(i.rect.x + 1.0, i.rect.y + (i.rect.h / 2.0).floor(), d, d);
+        let r = self.scaled(b);
+        let mid = Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        match &*name {
+            "square" => self.rec.rect(self.snap(b), c),
+            "circle" => {
+                let w = self.s.max(1.0);
+                let p = Path::ellipse(mid, (r.w - w) / 2.0, (r.h - w) / 2.0);
+                self.rec.stroke_path(p, rsm_gfx::Stroke { width: w, ..Default::default() }, c);
+            }
+            _ => self.rec.fill_path(Path::ellipse(mid, r.w / 2.0, r.h / 2.0), FillRule::NonZero, c),
+        }
+    }
+
+    fn outline(&mut self, i: &PaintItem, st: &ComputedStyle) {
+        let r = self.snap(i.rect);
+        let s = &st.surround;
+        let node = self.v.layout.paint_source(i).map(|n| n.0);
+        let auto = s.outline_style == OutlineStyle::Auto;
+        let w = if auto { self.line(2.0) } else { self.line(s.outline_width.0) };
+        if w <= 0.0 || !self.rec.visible(&r.inflate(64.0, 64.0)) {
+            return;
+        }
+        let mut c = util::color(st.resolve_color(&s.outline_color));
+        if auto && s.outline_color == rsm_css::Color::Current {
+            c = Color::rgb(16, 16, 16);
+        } else if let Some(v) = node.and_then(|n| self.visited(n)) {
+            c = util::color(v.outline_color);
+        }
+        let d = (s.outline_offset.0 * self.s).round().max(-r.w.min(r.h) / 2.0);
+        let o = r.inflate(d + w, d + w);
+        let base = outer_radii(st, i.rect, self.s);
+        let radii = Radii(base.0.map(|(x, y)| if x > 0.0 && y > 0.0 { ((x + d + w).max(0.0), (y + d + w).max(0.0)) } else if auto { (w, w) } else { (0.0, 0.0) }));
+        let style = match s.outline_style {
+            OutlineStyle::Auto | OutlineStyle::Solid | OutlineStyle::None => rsm_gfx::BorderStyle::Solid,
+            OutlineStyle::Dotted => rsm_gfx::BorderStyle::Dotted,
+            OutlineStyle::Dashed => rsm_gfx::BorderStyle::Dashed,
+            OutlineStyle::Double => rsm_gfx::BorderStyle::Double,
+            OutlineStyle::Groove => rsm_gfx::BorderStyle::Groove,
+            OutlineStyle::Ridge => rsm_gfx::BorderStyle::Ridge,
+            OutlineStyle::Inset => rsm_gfx::BorderStyle::Inset,
+            OutlineStyle::Outset => rsm_gfx::BorderStyle::Outset,
+        };
+        self.rec.border(o, radii, [rsm_gfx::BorderSide { width: w, color: c, style }; 4]);
+    }
+
+    fn collapsed(&mut self, i: &PaintItem) {
+        let edges = self.v.layout.collapsed_borders(i);
+        // Los segmentos contiguos iguales se unen para que no se noten las juntas.
+        let mut lines: BTreeMap<(i32, i32, bool), Rect> = BTreeMap::new();
+        let mut done: Vec<(Rect, Color, rsm_gfx::BorderStyle, bool)> = Vec::new();
+        for (r, st, side) in edges {
+            let s = &st.surround;
+            let (c, style) = match side {
+                0 => (&s.border_top_color, s.border_top_style),
+                1 => (&s.border_right_color, s.border_right_style),
+                2 => (&s.border_bottom_color, s.border_bottom_style),
+                _ => (&s.border_left_color, s.border_left_style),
+            };
+            if matches!(style, BorderStyle::None | BorderStyle::Hidden) {
+                continue;
+            }
+            let vertical = side % 2 == 1;
+            let mut q = self.snap(r);
+            if vertical {
+                q.w = self.line(r.w);
+            } else {
+                q.h = self.line(r.h);
+            }
+            done.push((q, util::color(st.resolve_color(c)), boxes::border_style(style), vertical));
+        }
+        lines.clear();
+        for (q, c, style, vertical) in done {
+            let solid = !matches!(style, rsm_gfx::BorderStyle::Dotted | rsm_gfx::BorderStyle::Dashed | rsm_gfx::BorderStyle::Double);
+            if solid {
+                self.rec.rect(q, c);
+            } else {
+                let mut sides = [rsm_gfx::BorderSide::default(); 4];
+                let k = if vertical { 3 } else { 0 };
+                sides[k] = rsm_gfx::BorderSide { width: if vertical { q.w } else { q.h }, color: c, style };
+                self.rec.border(q, Radii::default(), sides);
+            }
+        }
+    }
+}
+
+/// Caja de contenido dentro de la caja de borde `r`.
+pub(crate) fn content_box(st: &ComputedStyle, r: rsm_layout::Rect) -> rsm_layout::Rect {
+    boxes::reference_box(st, r, BgBox::ContentBox)
+}
+
+/// Caja de relleno dentro de la caja de borde `r`.
+pub(crate) fn padding_box(st: &ComputedStyle, r: rsm_layout::Rect) -> rsm_layout::Rect {
+    boxes::reference_box(st, r, BgBox::PaddingBox)
+}
+
+pub(crate) fn whole(b: &Bitmap) -> Rect {
+    Rect::new(0.0, 0.0, b.width as f32, b.height as f32)
+}
+
+fn blend_mode(m: rsm_css::values::BlendMode) -> BlendMode {
+    use rsm_css::values::BlendMode as B;
+    match m {
+        B::Normal | B::PlusDarker => BlendMode::Normal,
+        B::Multiply => BlendMode::Multiply,
+        B::Screen => BlendMode::Screen,
+        B::Overlay => BlendMode::Overlay,
+        B::Darken => BlendMode::Darken,
+        B::Lighten => BlendMode::Lighten,
+        B::ColorDodge => BlendMode::ColorDodge,
+        B::ColorBurn => BlendMode::ColorBurn,
+        B::HardLight => BlendMode::HardLight,
+        B::SoftLight => BlendMode::SoftLight,
+        B::Difference => BlendMode::Difference,
+        B::Exclusion => BlendMode::Exclusion,
+        B::Hue => BlendMode::Hue,
+        B::Saturation => BlendMode::Saturation,
+        B::Color => BlendMode::Color,
+        B::Luminosity => BlendMode::Luminosity,
+        B::PlusLighter => BlendMode::PlusLighter,
+    }
+}
+

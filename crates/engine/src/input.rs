@@ -1,0 +1,1348 @@
+//! Interaccion: raton, teclado, foco, enlaces, desplazamiento, seleccion, edicion, busqueda y
+//! menu contextual.
+//!
+//! Cada gesto se ofrece primero a los scripts ([`crate::hooks::Scripting::dispatch`]); si no
+//! lo cancelan, se ejecuta aqui su accion por defecto.
+//!
+//! No soportado: arrastrar y soltar, desplazamiento automatico al seleccionar mas alla del
+//! borde, `contenteditable`, `accesskey` y la busqueda dentro de los campos de formulario.
+
+use crate::controls::{self, Bar, Popup};
+use crate::forms::{self, Kind};
+use crate::hooks::DomEvent;
+use crate::host::*;
+use crate::page::Doc;
+use crate::paint;
+use crate::selection::{self, Selection};
+use crate::util::{collapse, trim, truncate};
+use rsm_css::values::{CursorKind, Overflow, UserSelect};
+use rsm_dom::{Document, Namespace, NodeId};
+use rsm_gfx::IRect;
+use rsm_layout::{Rect, TextPosition};
+use rsm_url::Url;
+use std::time::Duration;
+
+/// Desplazamiento de una muesca de rueda o de una flecha, en px CSS.
+const WHEEL_STEP: f32 = 100.0;
+const ARROW_STEP: f32 = 40.0;
+
+#[derive(Default)]
+enum Drag {
+    #[default]
+    None,
+    /// Seleccion de texto del documento.
+    Select,
+    /// Seleccion dentro de un campo.
+    Field(NodeId),
+    Range(NodeId),
+    /// Tirador de una barra: elemento, si es la vertical, barra y punto de agarre.
+    Bar(NodeId, bool, Bar, f32),
+}
+
+#[derive(Default)]
+pub(crate) struct InputState {
+    /// Posicion del raton en px CSS.
+    mouse: Option<(f32, f32)>,
+    /// Elemento sobre el que se pulso el boton izquierdo.
+    pressed: Option<NodeId>,
+    drag: Drag,
+    /// El arrastre cambio la seleccion: al soltar no hay clic.
+    dragged: bool,
+    cursor: Cursor,
+    link: Option<String>,
+    /// Ultimo estado de edicion comunicado al anfitrion.
+    pub text_input: Option<Option<IRect>>,
+    /// Coincidencia de busqueda mostrada.
+    find_id: u32,
+}
+
+/// Control al que se refiere una etiqueta.
+pub(crate) fn labeled(doc: &Document, label: NodeId) -> Option<NodeId> {
+    let e = doc.element(label).filter(|e| e.is_html("label"))?;
+    let control = |n: &NodeId| doc.element(*n).is_some_and(|e| ["input", "select", "textarea", "button", "meter", "progress"].iter().any(|t| e.is_html(t)));
+    match e.attr("for") {
+        Some(id) => doc.element_by_id(id).filter(control),
+        None => doc.descendants(label).take(4096).find(control),
+    }
+}
+
+fn cursor_of(k: CursorKind) -> Option<Cursor> {
+    use CursorKind as K;
+    Some(match k {
+        K::Auto => return None,
+        K::Default | K::ContextMenu | K::Alias | K::Copy | K::Cell | K::ZoomIn | K::ZoomOut => Cursor::Arrow,
+        K::None => Cursor::Hidden,
+        K::Help => Cursor::Help,
+        K::Pointer => Cursor::Hand,
+        K::Progress => Cursor::Progress,
+        K::Wait => Cursor::Wait,
+        K::Crosshair => Cursor::Crosshair,
+        K::Text | K::VerticalText => Cursor::Text,
+        K::Move | K::Grab | K::Grabbing | K::AllScroll => Cursor::Move,
+        K::NoDrop | K::NotAllowed => Cursor::NotAllowed,
+        K::EResize | K::WResize | K::EwResize | K::ColResize => Cursor::ResizeEW,
+        K::NResize | K::SResize | K::NsResize | K::RowResize => Cursor::ResizeNS,
+        K::NeResize | K::SwResize | K::NeswResize => Cursor::ResizeNESW,
+        K::NwResize | K::SeResize | K::NwseResize => Cursor::ResizeNWSE,
+    })
+}
+
+impl Doc {
+    fn css(&self, x: i32, y: i32) -> (f32, f32) {
+        let s = self.view.env.px();
+        (x as f32 / s, y as f32 / s)
+    }
+
+    fn flush(&mut self) {
+        let now = self.now();
+        self.view.flush(self.parser.document(), now);
+    }
+
+    /// Ofrece un evento a los scripts. `false` si cancelaron la accion por defecto.
+    fn dispatch(&mut self, target: NodeId, event: DomEvent) -> bool {
+        let Some(s) = &mut self.scripting else { return true };
+        let go = s.dispatch(self.parser.document_mut(), target, &event);
+        self.apply_script_changes();
+        go
+    }
+
+    pub(crate) fn apply_script_changes(&mut self) {
+        use crate::hooks::Mutation as M;
+        let Some(s) = &mut self.scripting else { return };
+        let doc = self.parser.document();
+        for m in s.take_mutations() {
+            match m {
+                M::Inserted(n) => self.view.node_inserted(doc, n),
+                M::Removed { parent, node, prev, next } => self.view.node_removed(doc, parent, node, prev, next),
+                M::Attribute { node, name, old } => self.view.attribute_changed(doc, node, &name, old.as_deref()),
+                M::Text { parent } => self.view.text_changed(doc, parent),
+            }
+        }
+    }
+
+    fn kind(&self, n: NodeId) -> Option<Kind> {
+        self.view.shared.forms.borrow().kind(n)
+    }
+
+    /// Campo de texto con el foco en el que se puede escribir.
+    pub(crate) fn editing(&self) -> Option<NodeId> {
+        let n = self.view.ui.focus?;
+        let doc = self.doc();
+        (self.kind(n)?.is_text() && !forms::disabled(doc, n) && doc.attr(n, "readonly").is_none()).then_some(n)
+    }
+
+    /// Enlace que contiene a un nodo, con su destino.
+    fn link_of(&self, n: NodeId) -> Option<(NodeId, Url)> {
+        let doc = self.doc();
+        let a = std::iter::once(n).chain(doc.ancestors(n)).find(|a| {
+            doc.element(*a).is_some_and(|e| ((e.is_html("a") || e.is_html("area")) || (e.namespace == Namespace::Svg && e.name == *"a")) && e.attributes.iter().any(|x| x.name == *"href"))
+        })?;
+        let href = doc.element(a)?.attributes.iter().find(|x| x.name == *"href").map(|x| &*x.value)?;
+        Some((a, self.base.join(trim(href)).ok()?))
+    }
+
+    fn focusable(&self, n: NodeId) -> bool {
+        let doc = self.doc();
+        let Some(e) = doc.element(n) else { return false };
+        if let Some(k) = self.kind(n) {
+            return k != Kind::Hidden && !forms::disabled(doc, n);
+        }
+        let tab = e.attr("tabindex").and_then(|t| trim(t).parse::<i32>().ok());
+        tab.is_some() || e.is_html("summary") || ((e.is_html("a") || e.is_html("area")) && e.attr("href").is_some())
+    }
+
+    /// Caja de relleno con sus barras, para localizar las barras de desplazamiento.
+    fn scroll_box(&self, n: NodeId) -> Option<Rect> {
+        if self.doc().document_element() == Some(n) {
+            let (w, h) = self.view.env.css_size();
+            return Some(Rect::new(0.0, 0.0, w, h));
+        }
+        let r = self.view.layout.bounding_client_rect(n)?;
+        Some(paint::padding_box(&*self.view.styles.style(n)?, r))
+    }
+
+    /// Elemento que desplaza `(dx, dy)` empezando por `from` y subiendo.
+    fn scroller(&self, from: Option<NodeId>, dx: f32, dy: f32) -> Option<NodeId> {
+        let doc = self.doc();
+        let root = doc.document_element()?;
+        for n in from.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))) {
+            if n == root {
+                break;
+            }
+            let Some(st) = self.view.styles.style(n) else { continue };
+            let can = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
+            let m = self.view.layout.scroll_metrics(n);
+            let moves_y = dy != 0.0 && can(st.layout.overflow_y) && if dy > 0.0 { m.top < m.max_top - 0.5 } else { m.top > 0.5 };
+            let moves_x = dx != 0.0 && can(st.layout.overflow_x) && if dx > 0.0 { m.left < m.max_left - 0.5 } else { m.left > m.min_left + 0.5 };
+            if moves_x || moves_y {
+                return Some(n);
+            }
+        }
+        Some(root)
+    }
+
+    fn scroll_by(&mut self, from: Option<NodeId>, dx: f32, dy: f32, smooth: bool) {
+        let Some(n) = self.scroller(from, dx, dy) else { return };
+        let now = self.now();
+        let doc = self.parser.document();
+        if smooth {
+            self.view.glide_by(doc, n, dx, dy, now);
+        } else {
+            let m = self.view.layout.scroll_metrics(n);
+            self.view.stop_glide(n);
+            self.view.scroll_to(doc, n, m.left + dx, m.top + dy);
+        }
+    }
+
+    /// Desplaza lo necesario para que un rectangulo del viewport quede a la vista.
+    fn reveal(&mut self, n: NodeId, center: bool) {
+        self.flush();
+        let doc = self.parser.document();
+        let Some(root) = doc.document_element() else { return };
+        let chain: Vec<NodeId> = doc.ancestors(n).filter(|a| *a != root).collect();
+        for a in chain.into_iter().chain([root]) {
+            let Some(port) = self.scroll_box(a) else { continue };
+            let client = self.view.layout.client_rect(a);
+            let port = Rect::new(port.x, port.y, client.w, client.h);
+            let Some(r) = self.view.layout.bounding_client_rect(n) else { return };
+            let axis = |lo: f32, len: f32, p0: f32, plen: f32| {
+                if lo >= p0 && lo + len <= p0 + plen {
+                    0.0
+                } else if center {
+                    lo + len / 2.0 - (p0 + plen / 2.0)
+                } else if lo < p0 || len > plen {
+                    lo - p0
+                } else {
+                    lo + len - (p0 + plen)
+                }
+            };
+            let (dx, dy) = (axis(r.x, r.w, port.x, port.w), axis(r.y, r.h, port.y, port.h));
+            if dx != 0.0 || dy != 0.0 {
+                let m = self.view.layout.scroll_metrics(a);
+                self.view.scroll_to(doc, a, m.left + dx, m.top + dy);
+            }
+        }
+    }
+
+    fn focus(&mut self, n: Option<NodeId>, keyboard: bool) {
+        let old = self.view.ui.focus;
+        if old != n {
+            if let Some(o) = old {
+                self.dispatch(o, DomEvent::Simple("blur"));
+            }
+            self.view.popup = None;
+        }
+        let visible = keyboard || n.is_some_and(|n| self.kind(n).is_some_and(Kind::is_text));
+        self.view.set_focus(self.parser.document(), n, visible);
+        if old != n {
+            if let Some(n) = n {
+                self.dispatch(n, DomEvent::Simple("focus"));
+            }
+            self.show_caret();
+        }
+    }
+
+    fn show_caret(&mut self) {
+        self.view.ui.caret_on = true;
+        self.caret_at = self.now() + Duration::from_millis(530);
+        self.view.canvas.stale = true;
+    }
+
+    // --- Raton ---
+
+    /// Recalcula lo que hay bajo el raton tras un desplazamiento o un cambio de layout.
+    pub(crate) fn rehover(&mut self, host: &mut dyn Host) {
+        if let Some((x, y)) = self.input.mouse {
+            self.hover(host, x, y);
+        }
+    }
+
+    fn hover(&mut self, host: &mut dyn Host, x: f32, y: f32) {
+        self.flush();
+        let hit = self.view.layout.hit_test(x, y);
+        let doc = self.parser.document();
+        let over_popup = self.view.popup.as_ref().and_then(|p| controls::popup_row(&self.view, doc, p, x, y));
+        if let (Some(row), Some(p)) = (over_popup, &mut self.view.popup) {
+            if row.is_some() && p.hover != row {
+                p.hover = row;
+                self.view.canvas.stale = true;
+            }
+            return self.set_cursor(host, Cursor::Arrow, None);
+        }
+        self.view.set_hover(doc, hit.map(|h| h.element));
+        let Some(h) = hit else { return self.set_cursor(host, Cursor::Arrow, None) };
+        let link = self.link_of(h.element).map(|l| l.1);
+        let st = self.view.styles.style(h.element);
+        let own = st.as_ref().and_then(|s| cursor_of(s.inherited.cursor.kind));
+        let text = doc.get(h.node).is_some_and(|n| n.as_text().is_some()) && st.as_ref().is_some_and(|s| s.misc.user_select != UserSelect::None);
+        let cursor = if h.scrollbar {
+            Cursor::Arrow
+        } else {
+            own.unwrap_or(if link.is_some() {
+                Cursor::Hand
+            } else if text {
+                Cursor::Text
+            } else {
+                Cursor::Arrow
+            })
+        };
+        self.set_cursor(host, cursor, link.filter(|_| !h.scrollbar).map(Url::into_string));
+    }
+
+    fn set_cursor(&mut self, host: &mut dyn Host, c: Cursor, link: Option<String>) {
+        if self.input.cursor != c {
+            self.input.cursor = c;
+            host.set_cursor(c);
+        }
+        if self.input.link != link {
+            host.set_hover_link(link.as_deref().map(|l| truncate(l, 2048)));
+            self.input.link = link;
+        }
+    }
+
+    pub(crate) fn handle_input(&mut self, host: &mut dyn Host, event: &InputEvent) {
+        match event {
+            InputEvent::MouseMove { x, y, left, .. } => {
+                let (x, y) = self.css(*x, *y);
+                self.input.mouse = Some((x, y));
+                if *left && !matches!(self.input.drag, Drag::None) {
+                    self.drag(x, y);
+                } else {
+                    self.hover(host, x, y);
+                }
+            }
+            InputEvent::MouseLeave => {
+                self.input.mouse = None;
+                if matches!(self.input.drag, Drag::None) {
+                    self.view.set_hover(self.parser.document(), None);
+                    self.set_cursor(host, Cursor::Arrow, None);
+                }
+            }
+            InputEvent::MouseDown { button, x, y, clicks, mods } => {
+                let (x, y) = self.css(*x, *y);
+                self.input.mouse = Some((x, y));
+                self.hover(host, x, y);
+                match button {
+                    MouseButton::Left => self.press(x, y, *clicks, *mods),
+                    MouseButton::Right => self.context_menu(host, x, y),
+                    _ => {}
+                }
+            }
+            InputEvent::MouseUp { button, x, y, mods } => {
+                let (x, y) = self.css(*x, *y);
+                self.release(host, *button, x, y, *mods);
+                self.hover(host, x, y);
+            }
+            InputEvent::Wheel { x, y, dx, dy, precise, mods } => {
+                let (x, y) = self.css(*x, *y);
+                self.wheel(x, y, *dx, *dy, *precise, *mods);
+                self.rehover(host);
+            }
+            InputEvent::KeyDown { key, mods } => self.key(host, *key, *mods),
+            InputEvent::KeyUp { key, mods } => {
+                if let Some(t) = self.view.ui.focus.or(self.doc().document_element()) {
+                    self.dispatch(t, DomEvent::Key { kind: "keyup", key: *key, mods: *mods });
+                }
+            }
+            InputEvent::Text(t) => self.type_text(t),
+            InputEvent::ImePreedit { text, cursor } => {
+                if let Some(n) = self.editing() {
+                    if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n) {
+                        c.edit.set_preedit(truncate(text, 4096), *cursor);
+                    }
+                    self.after_edit(n, false);
+                }
+            }
+            InputEvent::ImeCommit(t) => {
+                if let Some(n) = self.editing() {
+                    if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n) {
+                        c.edit.cancel_preedit();
+                    }
+                    self.insert(n, t);
+                }
+            }
+            InputEvent::ImeEnd => {
+                if let Some(n) = self.editing() {
+                    if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n) {
+                        c.edit.cancel_preedit();
+                    }
+                    self.after_edit(n, false);
+                }
+            }
+            InputEvent::Focus(on) => {
+                self.view.ui.window_focus = *on;
+                self.show_caret();
+                if !on {
+                    self.view.popup = None;
+                    self.view.set_active(self.parser.document(), None);
+                }
+            }
+        }
+    }
+
+    fn press(&mut self, x: f32, y: f32, clicks: u8, mods: Modifiers) {
+        self.view.bubble = None;
+        self.view.canvas.stale = true;
+        self.input.dragged = false;
+        self.input.drag = Drag::None;
+        let doc = self.parser.document();
+        // Una lista desplegada se queda con el clic.
+        if let Some(p) = self.view.popup.take() {
+            if let Some(Some(row)) = controls::popup_row(&self.view, doc, &p, x, y) {
+                self.choose(p.node, vec![row]);
+            }
+            self.input.pressed = None;
+            return;
+        }
+        let Some(h) = self.view.layout.hit_test(x, y) else { return };
+        if h.scrollbar {
+            self.input.pressed = None;
+            return self.press_bar(h.element, x, y);
+        }
+        self.input.pressed = Some(h.element);
+        if !self.dispatch(h.element, DomEvent::Mouse { kind: "mousedown", x, y, button: 0, clicks }) {
+            return;
+        }
+        let doc = self.parser.document();
+        self.view.set_active(doc, Some(h.element));
+        // El foco va al primer ancestro que lo admite; una etiqueta lo cede a su control.
+        let chain: Vec<NodeId> = std::iter::once(h.element).chain(doc.ancestors(h.element)).collect();
+        let target = chain.iter().copied().find(|n| self.focusable(*n));
+        let label = chain.iter().copied().find_map(|n| labeled(doc, n));
+        self.focus(target, false);
+        let doc = self.parser.document();
+        let Some(n) = target.filter(|n| *n == h.element || self.kind(*n).is_some()) else {
+            if label.is_none() {
+                self.start_selection(x, y, clicks, mods);
+            }
+            return;
+        };
+        match self.kind(n) {
+            Some(k) if k.is_text() => {
+                let Some((content, st)) = controls::content_box(&self.view, n) else { return };
+                let Some(f) = controls::field(&self.view, doc, n, content, &st) else { return };
+                let at = f.hit(x, y);
+                if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n) {
+                    match clicks {
+                        2 => {
+                            let w = c.edit.word_at(at);
+                            c.edit.select(w);
+                        }
+                        3.. => {
+                            let l = f.line_range(at);
+                            c.edit.select(l);
+                        }
+                        _ => c.edit.move_to(at, mods.shift),
+                    }
+                }
+                self.view.selection = None;
+                self.input.drag = Drag::Field(n);
+                self.show_caret();
+            }
+            Some(Kind::Range) => {
+                self.input.drag = Drag::Range(n);
+                self.drag(x, y);
+            }
+            Some(Kind::Select) if !forms::disabled(doc, n) => {
+                if forms::rows(doc, n) > 1 {
+                    self.pick_list_row(n, y, mods);
+                } else {
+                    let list = forms::choices(doc, n);
+                    let on = self.view.shared.forms.borrow().selected(doc, n, &list).first().copied();
+                    self.view.popup = Some(Popup { node: n, hover: on, top: on.unwrap_or(0).saturating_sub(controls::POPUP_PAGE - 1) });
+                }
+            }
+            Some(_) => {}
+            None => self.start_selection(x, y, clicks, mods),
+        }
+    }
+
+    fn pick_list_row(&mut self, n: NodeId, y: f32, mods: Modifiers) {
+        let doc = self.parser.document();
+        let Some((content, st)) = controls::content_box(&self.view, n) else { return };
+        let list = forms::choices(doc, n);
+        let row = content.h / forms::rows(doc, n).max(1) as f32;
+        let top = self.view.shared.forms.borrow().get(n).map_or(0.0, |c| c.scroll.1);
+        let _ = st;
+        let i = ((y - content.y + top) / row.max(1.0)).floor().max(0.0) as usize;
+        if list.get(i).is_none_or(|c| c.disabled) {
+            return;
+        }
+        let mut picked = self.view.shared.forms.borrow().selected(doc, n, &list);
+        if doc.attr(n, "multiple").is_some() && mods.ctrl {
+            match picked.iter().position(|p| *p == i) {
+                Some(at) => {
+                    picked.remove(at);
+                }
+                None => picked.push(i),
+            }
+        } else {
+            picked = vec![i];
+        }
+        self.choose(n, picked);
+    }
+
+    fn choose(&mut self, n: NodeId, picked: Vec<usize>) {
+        let doc = self.parser.document();
+        let list = forms::choices(doc, n);
+        let old = self.view.shared.forms.borrow().selected(doc, n, &list);
+        if old == picked {
+            return;
+        }
+        self.view.shared.forms.borrow_mut().choose(doc, n, picked);
+        self.view.control_changed(doc, n);
+        for c in &list {
+            self.view.control_changed(doc, c.node);
+        }
+        self.view.content_resized(doc, n);
+        self.dispatch(n, DomEvent::Simple("input"));
+        self.dispatch(n, DomEvent::Simple("change"));
+    }
+
+    fn press_bar(&mut self, n: NodeId, x: f32, y: f32) {
+        let Some(rect) = self.scroll_box(n) else { return };
+        let now = self.now();
+        let (v, h) = controls::bars(&self.view, n, rect);
+        let doc = self.parser.document();
+        for (bar, vertical) in [(v, true), (h, false)] {
+            let Some(b) = bar.filter(|b| b.track.contains(x, y)) else { continue };
+            let (at, lo, len) = if vertical { (y, b.thumb.y, b.thumb.h) } else { (x, b.thumb.x, b.thumb.w) };
+            if at >= lo && at < lo + len {
+                self.view.stop_glide(n);
+                self.input.drag = Drag::Bar(n, vertical, b, at - lo);
+            } else {
+                // Fuera del tirador: una pagina hacia ese lado.
+                let client = self.view.layout.client_rect(n);
+                let page = if vertical { client.h } else { client.w } * 0.875 * if at < lo { -1.0 } else { 1.0 };
+                let (dx, dy) = if vertical { (0.0, page) } else { (page, 0.0) };
+                self.view.glide_by(doc, n, dx, dy, now);
+            }
+        }
+    }
+
+    fn start_selection(&mut self, x: f32, y: f32, clicks: u8, mods: Modifiers) {
+        let doc = self.parser.document();
+        let Some(p) = self.view.layout.position_at(doc, x, y) else {
+            self.view.selection = None;
+            return;
+        };
+        let parent = doc.get(p.node).and_then(|n| n.parent());
+        if parent.and_then(|e| self.view.styles.style(e)).is_some_and(|s| s.misc.user_select == UserSelect::None) {
+            return;
+        }
+        let text = doc.get(p.node).and_then(|n| n.as_text()).unwrap_or("");
+        self.view.selection = match (clicks, self.view.selection) {
+            (2, _) => {
+                let w = crate::edit::word_range(text, p.offset);
+                Some(Selection { anchor: TextPosition { node: p.node, offset: w.start }, focus: TextPosition { node: p.node, offset: w.end } })
+            }
+            (3.., _) => Some(Selection { anchor: TextPosition { node: p.node, offset: 0 }, focus: TextPosition { node: p.node, offset: text.len() } }),
+            (_, Some(s)) if mods.shift => Some(Selection { focus: p, ..s }),
+            _ => Some(Selection { anchor: p, focus: p }),
+        };
+        self.input.dragged = clicks > 1;
+        self.input.drag = if clicks > 1 { Drag::None } else { Drag::Select };
+    }
+
+    fn drag(&mut self, x: f32, y: f32) {
+        let doc = self.parser.document();
+        match self.input.drag {
+            Drag::None => {}
+            Drag::Select => {
+                if let (Some(p), Some(s)) = (self.view.layout.position_at(doc, x, y), self.view.selection)
+                    && p != s.focus
+                {
+                    self.view.selection = Some(Selection { focus: p, ..s });
+                    self.input.dragged = true;
+                    self.view.canvas.stale = true;
+                }
+            }
+            Drag::Field(n) => {
+                let Some((content, st)) = controls::content_box(&self.view, n) else { return };
+                let Some(f) = controls::field(&self.view, doc, n, content, &st) else { return };
+                let at = f.hit(x, y);
+                if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n) {
+                    c.edit.move_to(at, true);
+                }
+                self.after_edit(n, false);
+            }
+            Drag::Range(n) => {
+                let Some(r) = self.view.layout.bounding_client_rect(n) else { return };
+                let (min, max) = forms::range_limits(doc, n);
+                let k = f64::from(((x - r.x - 8.0) / (r.w - 16.0).max(1.0)).clamp(0.0, 1.0));
+                if self.view.shared.forms.borrow_mut().set_range(doc, n, min + (max - min) * k) {
+                    self.view.canvas.stale = true;
+                    self.dispatch(n, DomEvent::Simple("input"));
+                }
+            }
+            Drag::Bar(n, vertical, bar, grab) => {
+                let m = self.view.layout.scroll_metrics(n);
+                let (at, lo) = if vertical { (y, bar.track.y) } else { (x, bar.track.x) };
+                let to = (at - grab - lo) * bar.ratio;
+                if vertical {
+                    self.view.scroll_to(doc, n, m.left, to);
+                } else {
+                    self.view.scroll_to(doc, n, to + m.min_left, m.top);
+                }
+            }
+        }
+    }
+
+    fn release(&mut self, host: &mut dyn Host, button: MouseButton, x: f32, y: f32, mods: Modifiers) {
+        let doc = self.parser.document();
+        let hit = self.view.layout.hit_test(x, y).filter(|h| !h.scrollbar).map(|h| h.element);
+        match button {
+            MouseButton::Left => {
+                self.view.set_active(doc, None);
+                let range = match self.input.drag {
+                    Drag::Range(n) => Some(n),
+                    _ => None,
+                };
+                let was_range = range.is_some();
+                self.input.drag = Drag::None;
+                let pressed = self.input.pressed.take();
+                let selected = self.input.dragged && self.view.selection.is_some_and(|s| !s.is_empty());
+                if self.view.selection.is_some_and(|s| s.is_empty()) && !self.input.dragged {
+                    // Un clic sin arrastre deja el cursor, no una seleccion.
+                    self.view.canvas.stale = true;
+                }
+                // Hay clic si se suelta sobre lo que se pulso o sobre algo que lo contiene.
+                let target = match (pressed, hit) {
+                    (Some(p), Some(h)) if p == h => Some(h),
+                    (Some(p), Some(h)) => doc.ancestors(p).find(|a| *a == h).or_else(|| doc.ancestors(h).find(|a| *a == p)),
+                    _ => None,
+                };
+                if let Some(n) = range {
+                    self.dispatch(n, DomEvent::Simple("change"));
+                }
+                if let Some(t) = target.filter(|_| !selected && !was_range)
+                    && self.dispatch(t, DomEvent::Mouse { kind: "click", x, y, button: 0, clicks: 1 })
+                {
+                    self.activate(host, t, mods, false);
+                }
+            }
+            MouseButton::Middle => {
+                if let Some(t) = hit
+                    && self.dispatch(t, DomEvent::Mouse { kind: "auxclick", x, y, button: 1, clicks: 1 })
+                    && let Some((a, url)) = self.link_of(t)
+                {
+                    self.follow(host, a, url, Disposition::BackgroundTab);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Accion por defecto de un clic (o de Intro o Espacio) sobre un elemento.
+    fn activate(&mut self, host: &mut dyn Host, target: NodeId, mods: Modifiers, keyboard: bool) {
+        let doc = self.parser.document();
+        let chain: Vec<NodeId> = std::iter::once(target).chain(doc.ancestors(target)).collect();
+        for n in chain {
+            let doc = self.parser.document();
+            let Some(e) = doc.element(n) else { continue };
+            if let Some(k) = self.kind(n) {
+                if forms::disabled(doc, n) {
+                    return;
+                }
+                match k {
+                    Kind::Check => {
+                        let on = !self.view.shared.forms.borrow().checked(doc, n);
+                        self.set_checked(n, on);
+                    }
+                    Kind::Radio => self.set_checked(n, true),
+                    Kind::Submit | Kind::ImageButton => {
+                        if let Some(f) = forms::owner(doc, n) {
+                            self.submit(host, f, Some(n));
+                        }
+                    }
+                    Kind::Reset => {
+                        if let Some(f) = forms::owner(doc, n)
+                            && self.dispatch(f, DomEvent::Simple("reset"))
+                        {
+                            let doc = self.parser.document();
+                            let all = self.view.shared.forms.borrow_mut().reset(doc, f);
+                            for c in all {
+                                self.view.control_changed(doc, c);
+                                self.view.content_resized(doc, c);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if let Some(c) = labeled(doc, n) {
+                // La etiqueta traslada el clic a su control.
+                if !doc.ancestors(target).chain([target]).any(|a| a == c) {
+                    if self.kind(c).is_some_and(|k| !matches!(k, Kind::Check | Kind::Radio)) || keyboard {
+                        self.focus(Some(c), keyboard);
+                    }
+                    if self.dispatch(c, DomEvent::Mouse { kind: "click", x: 0.0, y: 0.0, button: 0, clicks: 1 }) {
+                        self.activate(host, c, mods, keyboard);
+                    }
+                }
+                return;
+            }
+            if e.is_html("summary") {
+                let parent = doc.get(n).and_then(|x| x.parent()).filter(|p| doc.element(*p).is_some_and(|e| e.is_html("details")));
+                let first = parent.is_some_and(|p| doc.children(p).find(|c| doc.element(*c).is_some_and(|e| e.is_html("summary"))) == Some(n));
+                if let Some(p) = parent.filter(|_| first) {
+                    let old = doc.attr(p, "open").map(str::to_string);
+                    let d = self.parser.document_mut();
+                    match old {
+                        Some(_) => d.remove_attr(p, "open"),
+                        None => d.set_attr(p, "open", ""),
+                    }
+                    self.view.attribute_changed(self.parser.document(), p, "open", old.as_deref());
+                    self.dispatch(p, DomEvent::Simple("toggle"));
+                    return;
+                }
+            }
+            if let Some((a, url)) = self.link_of(n).filter(|l| l.0 == n) {
+                let blank = doc.attr(a, "target").or(self.default_target.as_deref()).is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
+                let d = if mods.ctrl {
+                    Disposition::BackgroundTab
+                } else if mods.shift {
+                    Disposition::NewWindow
+                } else if blank {
+                    Disposition::ForegroundTab
+                } else {
+                    Disposition::CurrentTab
+                };
+                return self.follow(host, a, url, d);
+            }
+        }
+    }
+
+    fn set_checked(&mut self, n: NodeId, on: bool) {
+        let doc = self.parser.document();
+        let changed = self.view.shared.forms.borrow_mut().check(doc, n, on);
+        if changed.is_empty() {
+            return;
+        }
+        for c in &changed {
+            self.view.control_changed(doc, *c);
+        }
+        self.dispatch(n, DomEvent::Simple("input"));
+        self.dispatch(n, DomEvent::Simple("change"));
+    }
+
+    fn follow(&mut self, host: &mut dyn Host, link: NodeId, url: Url, disposition: Disposition) {
+        if !matches!(url.scheme(), "http" | "https") {
+            if url.scheme() != "javascript" {
+                host.warn("enlace con un esquema no soportado", url.scheme());
+            }
+            return;
+        }
+        self.view.set_visited(self.parser.document(), link);
+        let same = url.without_fragment().as_str() == self.url.without_fragment().as_str();
+        if same && url.fragment().is_some() && disposition == Disposition::CurrentTab {
+            self.go_to_fragment(&url);
+            if url != self.url {
+                host.same_document_navigation(url.as_str(), false);
+                self.url = url;
+            }
+            return;
+        }
+        host.navigate(NavigationRequest { url: url.into_string(), method: "GET", body: None, content_type: None, disposition, user_gesture: true, replace: false });
+    }
+
+    /// Marca y muestra el destino del fragmento de `url`.
+    pub(crate) fn go_to_fragment(&mut self, url: &Url) {
+        self.flush();
+        let doc = self.parser.document();
+        let Some(root) = doc.document_element() else { return };
+        let raw = url.fragment().unwrap_or("");
+        let name = rsm_url::percent::percent_decode_str(raw);
+        let by = |id: &str| doc.element_by_id(id).or_else(|| doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.is_html("a") && e.attr("name") == Some(id))));
+        let target = if raw.is_empty() { None } else { by(raw).or_else(|| by(&name)) };
+        self.view.set_target(doc, target);
+        match target {
+            Some(t) => {
+                self.flush();
+                let doc = self.parser.document();
+                if let Some(r) = self.view.layout.bounding_client_rect(t) {
+                    let m = self.view.layout.scroll_metrics(root);
+                    self.view.stop_glide(root);
+                    self.view.scroll_to(doc, root, m.left, m.top + r.y);
+                }
+            }
+            None if raw.is_empty() || raw.eq_ignore_ascii_case("top") => {
+                self.view.stop_glide(root);
+                self.view.scroll_to(doc, root, 0.0, 0.0);
+            }
+            None => {}
+        }
+    }
+
+    fn submit(&mut self, host: &mut dyn Host, form: NodeId, submitter: Option<NodeId>) {
+        let doc = self.parser.document();
+        let skip = doc.attr(form, "novalidate").is_some() || submitter.is_some_and(|s| doc.attr(s, "formnovalidate").is_some());
+        if !skip {
+            let bad = self.view.shared.forms.borrow_mut().check_form(doc, form);
+            if let Some((n, why)) = bad {
+                let all: Vec<NodeId> = doc.descendants(form).collect();
+                for c in all {
+                    if self.kind(c).is_some() {
+                        self.view.control_changed(self.parser.document(), c);
+                    }
+                }
+                self.focus(Some(n), true);
+                self.reveal(n, false);
+                self.view.bubble = Some((n, why));
+                self.view.canvas.stale = true;
+                return;
+            }
+        }
+        if !self.dispatch(form, DomEvent::Simple("submit")) {
+            return;
+        }
+        let doc = self.parser.document();
+        // Separador impredecible sin criptografia propia: las claves del `HashMap` del sistema.
+        let seed = {
+            use std::hash::{BuildHasher, Hasher};
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(doc.len());
+            h.finish()
+        };
+        let boundary = format!("----RSmiumFormBoundary{seed:016x}");
+        let Some(s) = self.view.shared.forms.borrow().submission(doc, &self.base, form, submitter, &boundary) else { return };
+        if !Url::parse(&s.url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+            return;
+        }
+        let blank = s.target.as_deref().or(self.default_target.as_deref()).is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
+        host.navigate(NavigationRequest {
+            url: s.url,
+            method: s.method,
+            body: s.body,
+            content_type: s.content_type,
+            disposition: if blank { Disposition::ForegroundTab } else { Disposition::CurrentTab },
+            user_gesture: true,
+            replace: false,
+        });
+    }
+
+    fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, precise: bool, mods: Modifiers) {
+        if mods.ctrl {
+            return;
+        }
+        let (mut dx, mut dy) = (-dx * WHEEL_STEP, -dy * WHEEL_STEP);
+        if mods.shift && dx == 0.0 {
+            (dx, dy) = (dy, 0.0);
+        }
+        let doc = self.parser.document();
+        if let Some(p) = &mut self.view.popup {
+            let n = forms::choices(doc, p.node).len();
+            let max = n.saturating_sub(controls::POPUP_PAGE);
+            p.top = (p.top as i64 + if dy > 0.0 { 3 } else { -3 }).clamp(0, max as i64) as usize;
+            self.view.canvas.stale = true;
+            return;
+        }
+        let hit = self.view.layout.hit_test(x, y).map(|h| h.element);
+        if let Some(t) = hit.or(doc.document_element())
+            && !self.dispatch(t, DomEvent::Wheel { x, y, dx, dy })
+        {
+            return;
+        }
+        let doc = self.parser.document();
+        // Un area de texto o una lista desplazan su propio contenido.
+        if let Some(n) = hit.filter(|n| matches!(self.kind(*n), Some(Kind::Area | Kind::Select)))
+            && let Some((content, st)) = controls::content_box(&self.view, n)
+        {
+            let max = match controls::field(&self.view, doc, n, content, &st) {
+                Some(f) => f.max_scroll(),
+                None => {
+                    let rows = forms::rows(doc, n).max(1) as f32;
+                    (forms::choices(doc, n).len() as f32 - rows).max(0.0) * content.h / rows
+                }
+            };
+            let mut forms = self.view.shared.forms.borrow_mut();
+            if let Some(c) = forms.get_mut(n) {
+                let to = (c.scroll.1 + dy * 0.4).clamp(0.0, max);
+                if to != c.scroll.1 {
+                    c.scroll.1 = to;
+                    self.view.canvas.stale = true;
+                    return;
+                }
+            }
+        }
+        self.scroll_by(hit, dx, dy, !precise);
+    }
+
+    fn context_menu(&mut self, host: &mut dyn Host, x: f32, y: f32) {
+        let Some(h) = self.view.layout.hit_test(x, y) else { return };
+        if !self.dispatch(h.element, DomEvent::Mouse { kind: "contextmenu", x, y, button: 2, clicks: 1 }) {
+            return;
+        }
+        let doc2 = self.parser.document();
+        let s = self.view.env.px();
+        let link = self.link_of(h.element).filter(|l| matches!(l.1.scheme(), "http" | "https"));
+        let image = std::iter::once(h.element).chain(doc2.ancestors(h.element)).take(4).find_map(|n| self.view.shared.nodes.borrow().get(&n).map(|i| i.key.to_string()));
+        let field = Some(h.element).filter(|n| self.kind(*n).is_some_and(Kind::is_text));
+        let mut menu = ContextMenu {
+            x: (x * s) as i32,
+            y: (y * s) as i32,
+            link_text: link.as_ref().map(|l| truncate(&collapse(&doc2.text_content(l.0)), 1024).to_string()).unwrap_or_default(),
+            link_url: link.map(|l| l.1.into_string()),
+            image_url: image.filter(|u| !u.starts_with("data:") || u.len() < 65_536),
+            selection: truncate(&self.selected_text(), 65_536).to_string(),
+            editable: false,
+            flags: EditFlags { select_all: true, ..EditFlags::default() },
+        };
+        if let Some(n) = field {
+            let forms = self.view.shared.forms.borrow();
+            if let Some(c) = forms.get(n) {
+                let writable = !forms::disabled(doc2, n) && doc2.attr(n, "readonly").is_none();
+                let sel = !c.edit.selection().is_empty();
+                let visible = c.kind != Kind::Password;
+                menu.editable = writable;
+                menu.selection = if visible { truncate(c.edit.selected(), 65_536).to_string() } else { String::new() };
+                menu.flags = EditFlags { undo: writable && c.edit.can_undo(), redo: writable && c.edit.can_redo(), cut: writable && sel && visible, copy: sel && visible, paste: writable, delete: writable && sel, select_all: true };
+            }
+        } else {
+            menu.flags.copy = !menu.selection.is_empty();
+        }
+        host.context_menu(menu);
+    }
+
+    // --- Teclado ---
+
+    fn key(&mut self, host: &mut dyn Host, key: Key, mods: Modifiers) {
+        self.view.bubble = None;
+        let doc = self.parser.document();
+        let focus = self.view.ui.focus;
+        if let Some(t) = focus.or(doc.document_element())
+            && !self.dispatch(t, DomEvent::Key { kind: "keydown", key, mods })
+        {
+            return;
+        }
+        let doc = self.parser.document();
+        if let Some(p) = &mut self.view.popup {
+            let list = forms::choices(doc, p.node);
+            let step = |from: Option<usize>, down: bool| {
+                let mut i = from.map_or(0, |i| i as i64 + if down { 1 } else { -1 });
+                while (0..list.len() as i64).contains(&i) && list[i as usize].disabled {
+                    i += if down { 1 } else { -1 };
+                }
+                (0..list.len() as i64).contains(&i).then_some(i as usize).or(from)
+            };
+            match key {
+                Key::Up | Key::Down => {
+                    p.hover = step(p.hover, key == Key::Down);
+                    if let Some(h) = p.hover {
+                        p.top = p.top.clamp(h.saturating_sub(controls::POPUP_PAGE - 1), h);
+                    }
+                }
+                Key::Enter | Key::Space | Key::Tab => {
+                    let (n, row) = (p.node, p.hover);
+                    self.view.popup = None;
+                    if let Some(r) = row {
+                        self.choose(n, vec![r]);
+                    }
+                }
+                _ => self.view.popup = None,
+            }
+            self.view.canvas.stale = true;
+            return;
+        }
+        if key == Key::Tab && !mods.ctrl && !mods.alt {
+            return self.tab(!mods.shift);
+        }
+        if let Some(n) = focus {
+            if self.editing() == Some(n) && self.edit_key(host, n, key, mods) {
+                return;
+            }
+            let doc = self.parser.document();
+            let kind = self.kind(n);
+            match (kind, key) {
+                (Some(Kind::Check), Key::Space) | (Some(Kind::Radio), Key::Space) | (Some(Kind::Submit | Kind::Reset | Kind::Button | Kind::ImageButton), Key::Space | Key::Enter) => {
+                    if self.dispatch(n, DomEvent::Mouse { kind: "click", x: 0.0, y: 0.0, button: 0, clicks: 1 }) {
+                        self.activate(host, n, mods, true);
+                    }
+                    return;
+                }
+                (Some(Kind::Check | Kind::Radio | Kind::Text | Kind::Password), Key::Enter) => {
+                    if let Some(f) = forms::owner(doc, n) {
+                        let (button, go) = self.view.shared.forms.borrow().default_button(doc, f);
+                        if go {
+                            self.submit(host, f, button);
+                        }
+                    }
+                    return;
+                }
+                (Some(Kind::Radio), Key::Up | Key::Down | Key::Left | Key::Right) => {
+                    let group: Vec<NodeId> = self.view.shared.forms.borrow().group(doc, n).into_iter().filter(|o| !forms::disabled(doc, *o)).collect();
+                    if let Some(at) = group.iter().position(|o| *o == n) {
+                        let next = if matches!(key, Key::Down | Key::Right) { (at + 1) % group.len() } else { (at + group.len() - 1) % group.len() };
+                        self.focus(Some(group[next]), true);
+                        self.set_checked(group[next], true);
+                    }
+                    return;
+                }
+                (Some(Kind::Select), Key::Up | Key::Down) => {
+                    let list = forms::choices(doc, n);
+                    let on = self.view.shared.forms.borrow().selected(doc, n, &list).first().copied();
+                    let mut i = on.map_or(0, |i| i as i64 + if key == Key::Down { 1 } else { -1 });
+                    while (0..list.len() as i64).contains(&i) && list[i as usize].disabled {
+                        i += if key == Key::Down { 1 } else { -1 };
+                    }
+                    if (0..list.len() as i64).contains(&i) {
+                        self.choose(n, vec![i as usize]);
+                    }
+                    return;
+                }
+                (Some(Kind::Select), Key::Space | Key::Enter | Key::F4) if forms::rows(doc, n) == 1 => {
+                    let list = forms::choices(doc, n);
+                    let on = self.view.shared.forms.borrow().selected(doc, n, &list).first().copied();
+                    self.view.popup = Some(Popup { node: n, hover: on, top: on.unwrap_or(0).saturating_sub(controls::POPUP_PAGE - 1) });
+                    self.view.canvas.stale = true;
+                    return;
+                }
+                (Some(Kind::Range), Key::Left | Key::Right | Key::Up | Key::Down) => {
+                    let (min, max) = forms::range_limits(doc, n);
+                    let step = doc.attr(n, "step").and_then(|s| s.trim().parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or((max - min) / 100.0);
+                    let v = self.view.shared.forms.borrow().range_value(doc, n) + if matches!(key, Key::Right | Key::Up) { step } else { -step };
+                    if self.view.shared.forms.borrow_mut().set_range(doc, n, v) {
+                        self.view.canvas.stale = true;
+                        self.dispatch(n, DomEvent::Simple("input"));
+                        self.dispatch(n, DomEvent::Simple("change"));
+                    }
+                    return;
+                }
+                (None, Key::Enter) | (None, Key::Space) if doc.element(n).is_some_and(|e| e.is_html("summary")) || (key == Key::Enter && self.link_of(n).is_some()) => {
+                    if self.dispatch(n, DomEvent::Mouse { kind: "click", x: 0.0, y: 0.0, button: 0, clicks: 1 }) {
+                        self.activate(host, n, mods, true);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+            if self.editing() == Some(n) {
+                return;
+            }
+        }
+        if mods.shift && self.view.selection.is_some() && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End) {
+            return self.extend_selection(key);
+        }
+        if mods.alt || mods.ctrl && !matches!(key, Key::Home | Key::End) {
+            return;
+        }
+        let (_, vh) = self.view.env.css_size();
+        let page = (vh * 0.875).max(ARROW_STEP);
+        let now = self.now();
+        let doc = self.parser.document();
+        let Some(root) = doc.document_element() else { return };
+        let from = focus.or(self.view.ui.hover.first().copied());
+        match key {
+            Key::Down => self.scroll_by(from, 0.0, ARROW_STEP, true),
+            Key::Up => self.scroll_by(from, 0.0, -ARROW_STEP, true),
+            Key::Right => self.scroll_by(from, ARROW_STEP, 0.0, true),
+            Key::Left => self.scroll_by(from, -ARROW_STEP, 0.0, true),
+            Key::PageDown => self.scroll_by(from, 0.0, page, true),
+            Key::PageUp => self.scroll_by(from, 0.0, -page, true),
+            Key::Space => self.scroll_by(from, 0.0, if mods.shift { -page } else { page }, true),
+            Key::Home | Key::End => {
+                let m = self.view.layout.scroll_metrics(root);
+                let to = if key == Key::Home { 0.0 } else { m.max_top };
+                self.view.glide_to(doc, root, m.left, to, now, Duration::from_millis(250));
+            }
+            Key::Escape if self.view.selection.take().is_some() => self.view.canvas.stale = true,
+            _ => {}
+        }
+    }
+
+    /// Mueve el extremo de la seleccion del documento con el teclado.
+    fn extend_selection(&mut self, key: Key) {
+        let doc = self.parser.document();
+        let Some(s) = self.view.selection else { return };
+        let text = |n: NodeId| doc.get(n).and_then(|x| x.as_text()).unwrap_or("");
+        let f = s.focus;
+        let to = match key {
+            Key::Left | Key::Right => {
+                let t = text(f.node);
+                let forward = key == Key::Right;
+                let at_edge = if forward { f.offset >= t.len() } else { f.offset == 0 };
+                if at_edge {
+                    selection::neighbor(doc, &self.view.styles, f.node, forward).map(|n| TextPosition { node: n, offset: if forward { 0 } else { text(n).len() } })
+                } else {
+                    let o = if forward { rsm_text::unicode::segment::next_grapheme_boundary(t, f.offset) } else { rsm_text::unicode::segment::prev_grapheme_boundary(t, f.offset) };
+                    Some(TextPosition { node: f.node, offset: o })
+                }
+            }
+            Key::Up | Key::Down => self.view.layout.caret_rect(f).and_then(|c| {
+                let y = if key == Key::Down { c.bottom() + c.h * 0.5 } else { c.y - c.h * 0.5 };
+                self.view.layout.position_at(doc, c.x, y)
+            }),
+            Key::Home => selection::edge(doc, &self.view.styles, false),
+            _ => selection::edge(doc, &self.view.styles, true),
+        };
+        if let Some(p) = to {
+            self.view.selection = Some(Selection { focus: p, ..s });
+            self.view.canvas.stale = true;
+        }
+    }
+
+    /// Lleva el foco al elemento siguiente o anterior en el orden de tabulacion.
+    fn tab(&mut self, forward: bool) {
+        self.flush();
+        let doc = self.parser.document();
+        let index = |n: NodeId| doc.attr(n, "tabindex").and_then(|t| trim(t).parse::<i32>().ok()).unwrap_or(0);
+        let mut order: Vec<(i32, usize, NodeId)> = Vec::new();
+        for (i, n) in doc.descendants(doc.root()).enumerate() {
+            if doc.element(n).is_none() || !self.focusable(n) || index(n) < 0 {
+                continue;
+            }
+            // De cada grupo de botones de opcion solo se visita el marcado.
+            if self.kind(n) == Some(Kind::Radio) {
+                let forms = self.view.shared.forms.borrow();
+                let group = forms.group(doc, n);
+                let on = group.iter().copied().find(|o| forms.checked(doc, *o));
+                if on.or(group.first().copied()) != Some(n) && Some(n) != self.view.ui.focus {
+                    continue;
+                }
+            }
+            let visible = self.view.styles.style(n).is_some_and(|s| s.inherited.visibility == rsm_css::values::Visibility::Visible) && self.view.layout.bounding_client_rect(n).is_some();
+            if visible {
+                let t = index(n);
+                order.push((if t > 0 { t } else { i32::MAX }, i, n));
+            }
+        }
+        order.sort_unstable();
+        if order.is_empty() {
+            return;
+        }
+        let at = self.view.ui.focus.and_then(|f| order.iter().position(|o| o.2 == f));
+        let next = match (at, forward) {
+            (Some(i), true) => (i + 1) % order.len(),
+            (Some(i), false) => (i + order.len() - 1) % order.len(),
+            (None, true) => 0,
+            (None, false) => order.len() - 1,
+        };
+        let n = order[next].2;
+        self.focus(Some(n), true);
+        if self.kind(n).is_some_and(|k| matches!(k, Kind::Text | Kind::Password))
+            && let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n)
+        {
+            c.edit.select_all();
+        }
+        self.view.selection = None;
+        self.reveal(n, false);
+    }
+
+    // --- Edicion ---
+
+    /// Tecla en un campo de texto. `false` si no la usa.
+    fn edit_key(&mut self, host: &mut dyn Host, n: NodeId, key: Key, mods: Modifiers) -> bool {
+        let doc = self.parser.document();
+        let area = self.kind(n) == Some(Kind::Area);
+        let Some((content, st)) = controls::content_box(&self.view, n) else { return false };
+        let Some(f) = controls::field(&self.view, doc, n, content, &st) else { return false };
+        let mut changed = false;
+        {
+            let mut forms = self.view.shared.forms.borrow_mut();
+            let Some(c) = forms.get_mut(n) else { return false };
+            let e = &mut c.edit;
+            let (shift, word) = (mods.shift, mods.ctrl);
+            match key {
+                Key::Left => e.left(shift, word),
+                Key::Right => e.right(shift, word),
+                Key::Home | Key::End => {
+                    let l = if word { 0..e.text().len() } else { f.line_range(e.caret) };
+                    e.move_to(if key == Key::Home { l.start } else { l.end }, shift);
+                }
+                Key::Up | Key::Down if area => {
+                    let x = e.goal_x.unwrap_or_else(|| f.caret(e.caret).x);
+                    let to = f.vertical(e.caret, x, key == Key::Down).unwrap_or(if key == Key::Down { e.text().len() } else { 0 });
+                    e.move_to(to, shift);
+                    e.goal_x = Some(x);
+                }
+                Key::Up => e.move_to(0, shift),
+                Key::Down => e.move_to(usize::MAX, shift),
+                Key::PageUp | Key::PageDown if area => {
+                    let x = f.caret(e.caret).x;
+                    let mut at = e.caret;
+                    for _ in 0..((content.h / f.text.line_height) as usize).max(1) {
+                        match f.vertical(at, x, key == Key::PageDown) {
+                            Some(p) => at = p,
+                            None => break,
+                        }
+                    }
+                    e.move_to(at, shift);
+                }
+                Key::Backspace => changed = e.backspace(word),
+                Key::Delete => changed = e.delete(word),
+                Key::Enter if area => {}
+                _ => return false,
+            }
+        }
+        if key == Key::Enter {
+            self.insert(n, "\n");
+            return true;
+        }
+        let _ = host;
+        self.after_edit(n, changed);
+        true
+    }
+
+    fn type_text(&mut self, text: &str) {
+        let Some(n) = self.editing() else { return };
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        if !clean.is_empty() {
+            self.insert(n, &clean);
+        }
+    }
+
+    fn insert(&mut self, n: NodeId, text: &str) {
+        if !self.dispatch(n, DomEvent::BeforeInput(text.to_string())) {
+            return;
+        }
+        let doc = self.parser.document();
+        let single = self.kind(n) != Some(Kind::Area);
+        let text = if single { text.replace(['\r', '\n'], " ") } else { text.replace("\r\n", "\n").replace('\r', "\n") };
+        let max = forms::max_length(doc, n);
+        let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| c.edit.insert(&text, max));
+        self.after_edit(n, changed);
+    }
+
+    /// Tras mover el cursor o cambiar el texto de un campo.
+    fn after_edit(&mut self, n: NodeId, changed: bool) {
+        let doc = self.parser.document();
+        if changed {
+            self.view.shared.forms.borrow_mut().edited(doc, n);
+            self.view.control_changed(doc, n);
+        }
+        if let Some((content, st)) = controls::content_box(&self.view, n)
+            && let Some(f) = controls::field(&self.view, doc, n, content, &st)
+        {
+            let mut forms = self.view.shared.forms.borrow_mut();
+            if let Some(c) = forms.get_mut(n) {
+                c.scroll = f.reveal(c.edit.caret);
+            }
+        }
+        self.show_caret();
+        if changed {
+            self.dispatch(n, DomEvent::Simple("input"));
+        }
+    }
+
+    pub(crate) fn selected_text(&self) -> String {
+        let doc = self.doc();
+        if let Some(n) = self.view.ui.focus
+            && let Some(c) = self.view.shared.forms.borrow().get(n).filter(|c| c.kind.is_text())
+        {
+            return if c.kind == Kind::Password { String::new() } else { c.edit.selected().to_string() };
+        }
+        self.view.selection.map_or(String::new(), |s| s.text(doc, &self.view.styles))
+    }
+
+    pub(crate) fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>) {
+        let field = self.view.ui.focus.filter(|n| self.kind(*n).is_some_and(Kind::is_text));
+        let writable = self.editing();
+        match command {
+            EditCommand::Copy | EditCommand::Cut => {
+                let t = self.selected_text();
+                if !t.is_empty() {
+                    host.clipboard_write(command_id, &t);
+                    if command == EditCommand::Cut && let Some(n) = writable {
+                        let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| c.edit.insert("", None));
+                        self.after_edit(n, changed);
+                    }
+                }
+            }
+            EditCommand::Paste => {
+                if let (Some(n), Some(t)) = (writable, text) {
+                    self.insert(n, truncate(t, crate::limits::MAX_FIELD));
+                }
+            }
+            EditCommand::Delete => {
+                if let Some(n) = writable {
+                    let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| !c.edit.selection().is_empty() && c.edit.delete(false));
+                    self.after_edit(n, changed);
+                }
+            }
+            EditCommand::Undo | EditCommand::Redo => {
+                if let Some(n) = writable {
+                    let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| if command == EditCommand::Undo { c.edit.undo() } else { c.edit.redo() });
+                    self.after_edit(n, changed);
+                }
+            }
+            EditCommand::SelectAll => match field {
+                Some(n) => {
+                    if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n) {
+                        c.edit.select_all();
+                    }
+                    self.view.canvas.stale = true;
+                }
+                None => {
+                    let doc = self.parser.document();
+                    let (a, z) = (selection::edge(doc, &self.view.styles, false), selection::edge(doc, &self.view.styles, true));
+                    self.view.selection = a.zip(z).map(|(anchor, focus)| Selection { anchor, focus });
+                    self.view.canvas.stale = true;
+                }
+            },
+            EditCommand::Unselect => {
+                self.view.selection = None;
+                self.view.canvas.stale = true;
+            }
+        }
+    }
+
+    // --- Busqueda ---
+
+    pub(crate) fn find(&mut self, host: &mut dyn Host, id: u32, text: &str, forward: bool, case: bool, next: bool) {
+        self.flush();
+        let doc = self.parser.document();
+        self.input.find_id = id;
+        let fresh = !next || !self.view.find.same(text, case);
+        if fresh {
+            self.view.find.search(doc, &self.view.styles, text, case);
+            // Empieza por la primera coincidencia a la vista o por debajo.
+            let first = (0..self.view.find.count().min(2000)).find(|i| {
+                let r = self.view.find.get(*i).and_then(|m| m.first()).and_then(|(n, r)| self.view.layout.range_rects(*n, r.clone()).into_iter().next());
+                r.is_some_and(|r| r.bottom() > 0.0)
+            });
+            self.view.find.active = (self.view.find.count() > 0).then(|| first.unwrap_or(0));
+        } else if let Some(a) = self.view.find.active {
+            let n = self.view.find.count();
+            self.view.find.active = Some(if forward { (a + 1) % n } else { (a + n - 1) % n });
+        }
+        self.view.canvas.stale = true;
+        if let Some((node, range)) = self.view.find.active.and_then(|a| self.view.find.get(a)).and_then(|m| m.first().cloned()) {
+            self.reveal_text(node, range.start);
+        }
+        host.find_result(id, self.view.find.count() as u32, self.view.find.active.map_or(0, |a| a as u32 + 1));
+    }
+
+    fn reveal_text(&mut self, node: NodeId, offset: usize) {
+        let doc = self.parser.document();
+        if let Some(parent) = doc.get(node).and_then(|n| n.parent()) {
+            // Primero los contenedores con desplazamiento propio; despues, el documento.
+            let shown = self.view.layout.caret_rect(TextPosition { node, offset });
+            let (_, vh) = self.view.env.css_size();
+            if shown.is_none_or(|r| r.y < 0.0 || r.bottom() > vh) {
+                self.reveal(parent, false);
+            }
+        }
+        let doc = self.parser.document();
+        let Some(root) = doc.document_element() else { return };
+        let (_, vh) = self.view.env.css_size();
+        if let Some(r) = self.view.layout.caret_rect(TextPosition { node, offset })
+            && (r.y < 0.0 || r.bottom() > vh)
+        {
+            let m = self.view.layout.scroll_metrics(root);
+            self.view.stop_glide(root);
+            self.view.scroll_to(doc, root, m.left, m.top + r.y - vh / 3.0);
+        }
+    }
+
+    pub(crate) fn stop_find(&mut self, action: StopFind) {
+        if action != StopFind::Clear
+            && let Some(m) = self.view.find.active.and_then(|a| self.view.find.get(a))
+            && let (Some(a), Some(z)) = (m.first(), m.last())
+        {
+            self.view.selection = Some(Selection { anchor: TextPosition { node: a.0, offset: a.1.start }, focus: TextPosition { node: z.0, offset: z.1.end } });
+        }
+        self.view.find.clear();
+        self.view.canvas.stale = true;
+    }
+}

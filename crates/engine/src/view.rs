@@ -1,0 +1,1003 @@
+//! Estado visual de un documento: estilos, layout, recursos graficos, interaccion y pintura.
+//!
+//! No posee el documento: lo recibe en cada llamada, igual que el trait `Host` de los scripts,
+//! que podra responder sus consultas con esta misma estructura.
+
+use crate::anim::Animations;
+use crate::controls;
+
+use crate::fonts::{FontRequest, WebFonts};
+use crate::forms::{Forms, Kind};
+use crate::host::Waker;
+use crate::images::{Images, Status};
+use crate::limits::*;
+use crate::paint::Canvas;
+use crate::selection::{Find, Selection};
+use crate::svg;
+use crate::util::{self, trim};
+use rsm_css::values::UrlRef;
+use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, StateFlags, StyleEngine};
+use rsm_dom::{Document, Namespace, NodeId};
+use rsm_layout::{Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
+use rsm_text::{FontDb, TextShaper};
+use rsm_url::Url;
+use std::cell::{Ref, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Presupuesto de la cache de formas de palabras.
+const SHAPE_CACHE: usize = 2 << 20;
+/// Presupuesto de fuentes del sistema abiertas por la base propia de una pagina; los datos son
+/// compartidos con la del proceso.
+const PAGE_FONT_BUDGET: usize = 48 << 20;
+/// Distancia al viewport a la que se cargan las imagenes diferidas.
+const LAZY_MARGIN: f32 = 1250.0;
+
+/// Entorno de la pagina.
+#[derive(Clone)]
+pub(crate) struct Env {
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub zoom: f32,
+    pub visible: bool,
+    pub dark: bool,
+    pub reduced_motion: bool,
+    pub fonts: Arc<FontDb>,
+    pub waker: Waker,
+}
+
+impl Env {
+    /// Pixeles fisicos por px CSS.
+    pub fn px(&self) -> f32 {
+        (self.scale * self.zoom).clamp(0.1, 40.0)
+    }
+    pub fn css_size(&self) -> (f32, f32) {
+        (self.width as f32 / self.px(), self.height as f32 / self.px())
+    }
+}
+
+/// Imagen de un elemento.
+#[derive(Clone)]
+pub(crate) struct NodeImage {
+    pub key: Rc<str>,
+    /// Pixeles de imagen por px CSS.
+    pub density: f32,
+}
+
+/// Lo que comparten la vista y el layout.
+pub(crate) struct Shared {
+    pub images: RefCell<Images>,
+    pub nodes: RefCell<HashMap<NodeId, NodeImage>>,
+    pub forms: RefCell<Forms>,
+    pub shaper: RefCell<Rc<TextShaper>>,
+    base: RefCell<Url>,
+    urls: RefCell<HashMap<UrlRef, Option<Rc<str>>>>,
+}
+
+impl Shared {
+    pub fn shaper(&self) -> Rc<TextShaper> {
+        self.shaper.borrow().clone()
+    }
+
+    /// URL absoluta de un `url()`. `None` si no es valida o solo es un fragmento.
+    pub fn resolve(&self, u: &UrlRef) -> Option<Rc<str>> {
+        if let Some(r) = self.urls.borrow().get(u) {
+            return r.clone();
+        }
+        let s = trim(&u.url);
+        let r = (!s.is_empty() && !s.starts_with('#'))
+            .then(|| {
+                let own = u.base.as_ref().and_then(|b| Url::parse(b).ok());
+                let mut url = own.as_ref().unwrap_or(&self.base.borrow()).join(s).ok()?;
+                url.set_fragment(None);
+                allowed(&url).then(|| Rc::from(url.as_str()))
+            })
+            .flatten();
+        let mut map = self.urls.borrow_mut();
+        if map.len() > MAX_IMAGES {
+            map.clear();
+        }
+        map.insert(u.clone(), r.clone());
+        r
+    }
+
+    /// Imagen de un elemento y su tamano natural en px CSS.
+    pub fn node_image(&self, n: NodeId) -> Option<(NodeImage, Status, Option<NaturalSize>)> {
+        let i = self.nodes.borrow().get(&n)?.clone();
+        let (status, size) = self.images.borrow().info(&i.key)?;
+        let size = size.map(|s| NaturalSize {
+            width: s.width.map(|w| w / i.density),
+            height: s.height.map(|h| h / i.density),
+            aspect_ratio: s.ratio,
+            ..NaturalSize::default()
+        });
+        Some((i, status, size))
+    }
+}
+
+/// Esquemas de los que se cargan subrecursos.
+pub(crate) fn allowed(u: &Url) -> bool {
+    matches!(u.scheme(), "http" | "https" | "data") && u.as_str().len() <= MAX_URL
+}
+
+impl ReplacedContent for Shared {
+    fn natural_size(&self, doc: &Document, n: NodeId, style: &ComputedStyle) -> Option<NaturalSize> {
+        let e = doc.element(n)?;
+        if e.namespace == Namespace::Svg {
+            let s = svg::natural_size(doc, n);
+            return Some(NaturalSize { width: s.width, height: s.height, aspect_ratio: s.ratio, ..NaturalSize::default() });
+        }
+        let dim = |a: &str, d: f32| e.attr(a).and_then(|v| trim(v).parse::<u32>().ok()).map_or(d, |v| v.min(32_767) as f32);
+        match &*e.name.as_str() {
+            "canvas" => Some(NaturalSize::fixed(dim("width", 300.0), dim("height", 150.0))),
+            "iframe" => Some(NaturalSize::control(300.0, 150.0, None)),
+            "audio" => Some(NaturalSize::control(300.0, 54.0, None)),
+            "video" => Some(self.node_image(n).and_then(|i| i.2).unwrap_or(NaturalSize::fixed(300.0, 150.0))),
+            // Sin complementos, se muestra su contenido alternativo.
+            "object" | "embed" => None,
+            "img" => Some(match self.node_image(n) {
+                Some((_, Status::Ready | Status::Loading, Some(size))) => size,
+                Some((_, Status::Loading, None)) => NaturalSize::fixed(0.0, 0.0),
+                _ => controls::broken_size(&self.shaper(), style, e.attr("alt")),
+            }),
+            _ => {
+                let forms = self.forms.borrow();
+                if forms.kind(n) == Some(Kind::ImageButton) {
+                    return self.node_image(n).and_then(|i| i.2).or(Some(NaturalSize::fixed(0.0, 0.0)));
+                }
+                controls::natural_size(doc, n, style, &self.shaper(), &forms)
+            }
+        }
+    }
+
+    fn image_size(&self, u: &UrlRef) -> Option<NaturalSize> {
+        let (_, size) = self.images.borrow().info(&self.resolve(u)?)?;
+        let s = size?;
+        Some(NaturalSize { width: s.width, height: s.height, aspect_ratio: s.ratio, ..NaturalSize::default() })
+    }
+}
+
+/// Estado de interaccion de los elementos.
+#[derive(Default)]
+pub(crate) struct Ui {
+    pub hover: Vec<NodeId>,
+    pub active: Vec<NodeId>,
+    pub focus: Option<NodeId>,
+    /// El foco se muestra con su contorno: llego con el teclado o es un campo de texto.
+    pub focus_visible: bool,
+    /// La ventana tiene el foco.
+    pub window_focus: bool,
+    pub target: Option<NodeId>,
+    pub visited: HashSet<NodeId>,
+    pub caret_on: bool,
+}
+
+struct State<'a> {
+    ui: &'a Ui,
+    forms: Ref<'a, Forms>,
+    doc: &'a Document,
+    within: HashSet<NodeId>,
+}
+
+impl ElementState for State<'_> {
+    fn state(&self, n: NodeId) -> StateFlags {
+        let ui = self.ui;
+        let mut f = self.forms.flags(self.doc, n);
+        let mut on = |c: bool, b: StateFlags| {
+            if c {
+                f = f | b;
+            }
+        };
+        on(ui.hover.contains(&n), StateFlags::HOVER);
+        on(ui.active.contains(&n), StateFlags::ACTIVE);
+        on(ui.target == Some(n), StateFlags::TARGET);
+        on(ui.visited.contains(&n), StateFlags::VISITED);
+        on(self.within.contains(&n), StateFlags::FOCUS_WITHIN);
+        if ui.focus == Some(n) {
+            on(true, StateFlags::FOCUS);
+            on(ui.focus_visible, StateFlags::FOCUS_VISIBLE);
+        }
+        f
+    }
+}
+
+fn state<'a>(ui: &'a Ui, shared: &'a Shared, doc: &'a Document) -> State<'a> {
+    let within = ui.focus.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))).collect();
+    State { ui, forms: shared.forms.borrow(), doc, within }
+}
+
+/// Desplazamiento suave en curso.
+struct Glide {
+    node: NodeId,
+    from: (f32, f32),
+    to: (f32, f32),
+    start: Instant,
+    time: Duration,
+}
+
+pub(crate) struct View {
+    pub env: Env,
+    pub styles: StyleEngine,
+    pub layout: Layout,
+    pub shared: Rc<Shared>,
+    pub fonts: WebFonts,
+    pub ui: Ui,
+    pub anims: Animations,
+    pub selection: Option<Selection>,
+    pub find: Find,
+    pub canvas: Canvas,
+    /// Lista desplegada abierta.
+    pub popup: Option<crate::controls::Popup>,
+    /// Aviso de validacion junto a un control.
+    pub bubble: Option<(NodeId, String)>,
+    /// Imagenes y fuentes que hay que pedir.
+    pub want_images: Vec<Rc<str>>,
+    pub want_fonts: Vec<FontRequest>,
+    /// Los estilos pueden haber cambiado.
+    dirty: bool,
+    /// Solo cambio el instante de las animaciones.
+    animate: bool,
+    /// El layout hay que revisarlo aunque no cambien los estilos.
+    relayout: bool,
+    /// Ya hubo una pasada completa: los avisos del DOM sirven de algo.
+    laid_out: bool,
+    check_fonts: bool,
+    /// Cuenta los cambios de estilo, para las caches de pintura.
+    pub style_gen: u64,
+    /// Desplazamientos que no son cero, para conservarlos al cambiar de fuentes.
+    scrolled: HashMap<NodeId, (f32, f32)>,
+    glides: Vec<Glide>,
+    hidden_since: Option<Instant>,
+}
+
+fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
+    let (width, height) = env.css_size();
+    Device {
+        width,
+        height,
+        screen_width: width.max(1280.0),
+        screen_height: height.max(720.0),
+        dppx: env.px(),
+        prefers_dark: env.dark,
+        prefers_reduced_motion: env.reduced_motion,
+        scripting: false,
+        font_metrics: Some(Rc::new(ShaperMetrics(shaper.clone()))),
+        ..Device::default()
+    }
+}
+
+impl View {
+    pub fn new(env: Env, base: &Url) -> Self {
+        let shaper = Rc::new(TextShaper::new(env.fonts.clone(), SHAPE_CACHE));
+        let shared = Rc::new(Shared {
+            images: RefCell::new(Images::new(env.fonts.clone(), env.waker.clone(), env.visible)),
+            nodes: RefCell::default(),
+            forms: RefCell::default(),
+            shaper: RefCell::new(shaper.clone()),
+            base: RefCell::new(base.clone()),
+            urls: RefCell::default(),
+        });
+        let mut v = Self {
+            styles: StyleEngine::new(device(&env, &shaper)),
+            layout: Layout::new(shaper, shared.clone()),
+            fonts: WebFonts::new(env.fonts.clone(), env.waker.clone()),
+            shared,
+            ui: Ui { window_focus: true, caret_on: true, ..Ui::default() },
+            anims: Animations::default(),
+            selection: None,
+            find: Find::default(),
+            canvas: Canvas::default(),
+            popup: None,
+            bubble: None,
+            want_images: Vec::new(),
+            want_fonts: Vec::new(),
+            dirty: true,
+            animate: false,
+            relayout: true,
+            laid_out: false,
+            check_fonts: true,
+            style_gen: 0,
+            scrolled: HashMap::new(),
+            glides: Vec::new(),
+            hidden_since: (!env.visible).then(Instant::now),
+            env,
+        };
+        v.size_layout();
+        v
+    }
+
+    fn size_layout(&mut self) {
+        let (w, h) = self.env.css_size();
+        self.layout.set_viewport(w, h);
+        // Las barras no crecen con el zoom de la pagina.
+        self.layout.set_scrollbar_width(15.0 / self.env.zoom.max(0.1));
+        self.relayout = true;
+    }
+
+    pub fn set_base(&mut self, base: &Url) {
+        *self.shared.base.borrow_mut() = base.clone();
+        self.shared.urls.borrow_mut().clear();
+    }
+
+    /// Opciones para analizar los atributos y hojas del documento.
+    pub fn parse_options(doc: &Document, base: &str) -> ParseOptions {
+        ParseOptions { quirks: doc.quirks_mode == rsm_dom::QuirksMode::Quirks, base: Some(base.into()) }
+    }
+
+    // --- Entorno ---
+
+    /// Cambio de tamano, escala, zoom o esquema de color.
+    pub fn environment_changed(&mut self, env: Env) {
+        let moved = env.px() != self.env.px();
+        self.env = env;
+        let d = device(&self.env, &self.shared.shaper());
+        self.styles.set_device(Device { font_metrics: self.styles.device().font_metrics.clone(), ..d });
+        self.size_layout();
+        self.dirty = true;
+        if moved {
+            self.canvas.forget();
+        }
+    }
+
+    pub fn set_visible(&mut self, visible: bool, now: Instant) {
+        self.env.visible = visible;
+        self.shared.images.borrow_mut().set_visible(visible);
+        match (visible, self.hidden_since) {
+            (false, None) => self.hidden_since = Some(now),
+            (true, Some(t)) => {
+                self.anims.shift(now.saturating_duration_since(t));
+                self.hidden_since = None;
+                self.animate = self.anims.running();
+            }
+            _ => {}
+        }
+        if !visible {
+            self.canvas.forget();
+        }
+    }
+
+    /// Adopta las fuentes web que ya llegaron. El layout se rehace entero.
+    pub fn rebuild_fonts(&mut self, doc: &Document) {
+        let shaper = Rc::new(TextShaper::new(self.fonts.database(PAGE_FONT_BUDGET), SHAPE_CACHE));
+        *self.shared.shaper.borrow_mut() = shaper.clone();
+        let root = self.root_scroll(doc);
+        self.styles.set_device(device(&self.env, &shaper));
+        self.layout = Layout::new(shaper, self.shared.clone());
+        self.size_layout();
+        self.dirty = true;
+        self.laid_out = false;
+        if root != (0.0, 0.0)
+            && let Some(r) = doc.document_element()
+        {
+            self.scrolled.insert(r, root);
+        }
+    }
+
+    // --- Avisos del DOM ---
+
+    pub fn node_inserted(&mut self, doc: &Document, n: NodeId) {
+        if !self.laid_out {
+            return;
+        }
+        self.styles.node_inserted(doc, n);
+        if let Some(p) = doc.get(n).and_then(|x| x.parent()) {
+            self.layout.children_changed(doc, p);
+        }
+        self.dirty = true;
+        self.check_fonts = true;
+    }
+
+    pub fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>) {
+        self.styles.node_removed(doc, parent, node, prev, next);
+        self.layout.children_changed(doc, parent);
+        self.dirty = true;
+        let gone = |n: &NodeId| !doc.is_connected(*n);
+        self.ui.hover.retain(|n| !gone(n));
+        self.ui.active.retain(|n| !gone(n));
+        if self.ui.focus.as_ref().is_some_and(gone) {
+            self.ui.focus = None;
+        }
+        if self.selection.as_ref().is_some_and(|s| gone(&s.anchor.node) || gone(&s.focus.node)) {
+            self.selection = None;
+        }
+        self.shared.forms.borrow_mut().prune(doc);
+        self.shared.nodes.borrow_mut().retain(|n, _| doc.get(*n).is_some());
+    }
+
+    pub fn attribute_changed(&mut self, doc: &Document, n: NodeId, name: &str, old: Option<&str>) {
+        self.styles.attribute_changed(doc, n, name, old);
+        self.layout.node_changed(doc, n);
+        let tag = doc.element(n).map(|e| e.name.as_str());
+        if matches!(tag.as_deref(), Some("input" | "textarea" | "select" | "button")) {
+            self.shared.forms.borrow_mut().refresh(doc, n);
+        }
+        self.dirty = true;
+    }
+
+    /// Cambio el texto contenido directamente en `parent`.
+    pub fn text_changed(&mut self, doc: &Document, parent: NodeId) {
+        if !self.laid_out {
+            return;
+        }
+        self.styles.text_changed(doc, parent);
+        self.layout.children_changed(doc, parent);
+        for c in doc.children(parent) {
+            if doc.get(c).is_some_and(|x| x.as_text().is_some()) {
+                self.layout.node_changed(doc, c);
+            }
+        }
+        self.dirty = true;
+        self.check_fonts = true;
+    }
+
+    /// El parser anadio contenido (quiza solo texto) al final de `n`.
+    pub fn content_appended(&mut self, doc: &Document, n: NodeId) {
+        if !self.laid_out {
+            return;
+        }
+        self.layout.children_changed(doc, n);
+        if let Some(t) = doc.get(n).and_then(|x| x.last_child()).filter(|c| doc.get(*c).is_some_and(|x| x.as_text().is_some())) {
+            self.layout.node_changed(doc, t);
+        }
+        self.styles.text_changed(doc, n);
+        self.dirty = true;
+        self.relayout = true;
+        self.check_fonts = true;
+    }
+
+    /// El contenido reemplazado de un elemento cambio de tamano.
+    pub fn content_resized(&mut self, doc: &Document, n: NodeId) {
+        self.layout.node_changed(doc, n);
+        self.relayout = true;
+    }
+
+    /// Llego una imagen que puede ser un fondo.
+    pub fn layout_images_changed(&mut self) {
+        self.canvas.stale = true;
+    }
+
+    /// Cambiaron las hojas de estilo.
+    pub fn sheets_changed(&mut self) {
+        self.dirty = true;
+        self.check_fonts = true;
+    }
+
+    /// Cambio el estado de un control: sus pseudoclases pueden ser otras.
+    pub fn control_changed(&mut self, doc: &Document, n: NodeId) {
+        let all = StateFlags::CHECKED | StateFlags::HAS_VALUE | StateFlags::INVALID | StateFlags::USER_INTERACTED;
+        self.styles.state_changed(doc, n, all);
+        self.dirty = true;
+        self.canvas.stale = true;
+    }
+
+    // --- Calculo ---
+
+    /// Pone al dia estilos y layout. Es barato si no hay nada pendiente.
+    pub fn flush(&mut self, doc: &Document, now: Instant) {
+        let mut change = StyleChange::None;
+        if self.dirty {
+            self.dirty = false;
+            self.animate = false;
+            self.anims.release(&mut self.styles);
+            let st = state(&self.ui, &self.shared, doc);
+            let s = self.styles.restyle(doc, &st);
+            if s.elements > 0 {
+                change = StyleChange::Unknown;
+                self.anims.detect(doc, &mut self.styles, &st, now);
+            }
+            if self.anims.apply(&mut self.styles, now) {
+                self.styles.restyle(doc, &st);
+                change = StyleChange::Unknown;
+            }
+        } else if self.animate {
+            self.animate = false;
+            if self.anims.apply(&mut self.styles, now) {
+                let st = state(&self.ui, &self.shared, doc);
+                self.styles.restyle(doc, &st);
+                change = StyleChange::Unknown;
+            }
+        }
+        if change == StyleChange::None && !self.relayout && self.laid_out {
+            return;
+        }
+        if change != StyleChange::None {
+            self.style_gen += 1;
+            self.canvas.stale = true;
+            self.check_fonts |= self.fonts.take_stale();
+        }
+        let first = !self.laid_out;
+        self.relayout = false;
+        self.laid_out = true;
+        self.layout.update(doc, &self.styles, if first { StyleChange::Unknown } else { change });
+        self.containers(doc);
+        self.canvas.stale = true;
+        if !self.scrolled.is_empty() && first {
+            for (n, (x, y)) in std::mem::take(&mut self.scrolled) {
+                self.scroll_to(doc, n, x, y);
+            }
+        }
+        if std::mem::take(&mut self.check_fonts) {
+            if self.fonts.set_rules(self.styles.font_faces()) {
+                // Se retiro una fuente en uso.
+                self.rebuild_fonts(doc);
+                return self.flush(doc, now);
+            }
+            let (req, ready) = self.fonts.needed(doc, &self.styles, now);
+            self.want_fonts.extend(req);
+            if ready {
+                // Fuentes locales: ya estan disponibles.
+                self.rebuild_fonts(doc);
+                self.check_fonts = false;
+                self.flush(doc, now);
+            }
+        }
+    }
+
+    /// Las consultas de contenedor dependen del layout, y el layout de ellas.
+    fn containers(&mut self, doc: &Document) {
+        for _ in 0..4 {
+            let sizes = self.layout.take_container_changes();
+            if sizes.is_empty() {
+                return;
+            }
+            for (n, s) in sizes {
+                self.styles.set_container_size(n, Some(s));
+            }
+            let st = state(&self.ui, &self.shared, doc);
+            let s = self.styles.restyle(doc, &st);
+            if s.elements == 0 {
+                return;
+            }
+            self.style_gen += 1;
+            self.layout.update(doc, &self.styles, StyleChange::Unknown);
+        }
+    }
+
+    /// Queda algo por recalcular.
+    pub fn pending(&self) -> bool {
+        self.dirty || self.relayout || self.animate || self.canvas.stale
+    }
+
+    // --- Recursos ---
+
+    /// Pide la imagen de una URL si aun no se conoce.
+    pub fn request_image(&mut self, key: &Rc<str>) {
+        if self.shared.images.borrow_mut().add(key) {
+            self.want_images.push(key.clone());
+        }
+    }
+
+    /// Imagenes de los estilos de los elementos que generan caja.
+    pub fn request_style_images(&mut self, doc: &Document) {
+        use rsm_css::PseudoElement as P;
+        let mut seen: HashSet<*const ComputedStyle> = HashSet::new();
+        let mut urls: Vec<UrlRef> = Vec::new();
+        for n in doc.descendants(doc.root()) {
+            let Some(st) = self.styles.style(n) else { continue };
+            if st.layout.display == rsm_css::values::Display::None {
+                continue;
+            }
+            let pseudos = [P::Before, P::After, P::Marker].into_iter().filter_map(|p| self.styles.pseudo_style(n, p));
+            for s in std::iter::once(st).chain(pseudos) {
+                if seen.insert(Rc::as_ptr(&s)) {
+                    s.image_urls(&mut |u| urls.push(u.clone()));
+                }
+            }
+        }
+        for u in urls {
+            if let Some(k) = self.shared.resolve(&u) {
+                self.request_image(&k);
+            }
+        }
+    }
+
+    /// Elige la imagen de un `<img>`, `<input type=image>` o `<video poster>` y la pide, salvo
+    /// que sea diferida y quede lejos. Devuelve `true` si queda esperando a acercarse.
+    pub fn load_image(&mut self, doc: &Document, n: NodeId, base: &Url, near: bool) -> bool {
+        let Some(e) = doc.element(n) else { return false };
+        let picked = if e.is_html("img") {
+            pick_source(doc, n, &mut self.styles)
+        } else {
+            let a = if e.is_html("video") { "poster" } else { "src" };
+            e.attr(a).map(|s| (s.to_string(), 1.0))
+        };
+        let url = picked.and_then(|(s, d)| {
+            let s = trim(&s);
+            let mut u = (!s.is_empty()).then(|| base.join(s).ok()).flatten()?;
+            u.set_fragment(None);
+            allowed(&u).then(|| (Rc::<str>::from(u.as_str()), d))
+        });
+        let Some((key, density)) = url else {
+            self.shared.nodes.borrow_mut().remove(&n);
+            return false;
+        };
+        let lazy = e.attr("loading").is_some_and(|l| trim(l).eq_ignore_ascii_case("lazy"));
+        if lazy && !near && !self.shared.images.borrow().contains(&key) {
+            return true;
+        }
+        let old = self.shared.nodes.borrow_mut().insert(n, NodeImage { key: key.clone(), density });
+        self.request_image(&key);
+        if old.is_none_or(|o| o.key != key || o.density != density) {
+            self.content_resized(doc, n);
+        }
+        false
+    }
+
+    /// El elemento esta cerca de lo visible.
+    pub fn near_viewport(&self, n: NodeId) -> bool {
+        let (w, h) = self.env.css_size();
+        // Sin caja (por ejemplo, oculto) no se acerca nunca.
+        self.layout.bounding_client_rect(n).is_some_and(|r| {
+            r.x < w + LAZY_MARGIN && r.right() > -LAZY_MARGIN && r.y < h + LAZY_MARGIN && r.bottom() > -LAZY_MARGIN
+        })
+    }
+
+    // --- Interaccion ---
+
+    fn restate(&mut self, doc: &Document, old: &[NodeId], new: &[NodeId], flag: StateFlags) {
+        let diff: Vec<NodeId> = old.iter().filter(|n| !new.contains(n)).chain(new.iter().filter(|n| !old.contains(n))).copied().collect();
+        for n in diff {
+            self.styles.state_changed(doc, n, flag);
+            self.dirty = true;
+        }
+    }
+
+    fn chain(doc: &Document, n: Option<NodeId>) -> Vec<NodeId> {
+        n.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))).filter(|n| doc.element(*n).is_some()).collect()
+    }
+
+    pub fn set_hover(&mut self, doc: &Document, n: Option<NodeId>) {
+        let mut new = Self::chain(doc, n);
+        // Una etiqueta transmite el estado a su control.
+        if let Some(c) = new.iter().find_map(|l| crate::input::labeled(doc, *l)).filter(|c| !new.contains(c)) {
+            new.push(c);
+        }
+        if new != self.ui.hover {
+            let old = std::mem::replace(&mut self.ui.hover, new.clone());
+            self.restate(doc, &old, &new, StateFlags::HOVER);
+        }
+    }
+
+    pub fn set_active(&mut self, doc: &Document, n: Option<NodeId>) {
+        let new = Self::chain(doc, n);
+        if new != self.ui.active {
+            let old = std::mem::replace(&mut self.ui.active, new.clone());
+            self.restate(doc, &old, &new, StateFlags::ACTIVE);
+        }
+    }
+
+    pub fn set_focus(&mut self, doc: &Document, n: Option<NodeId>, visible: bool) {
+        if n == self.ui.focus && visible == self.ui.focus_visible {
+            return;
+        }
+        let old = Self::chain(doc, self.ui.focus);
+        let new = Self::chain(doc, n);
+        let same = self.ui.focus == n;
+        (self.ui.focus, self.ui.focus_visible) = (n, visible);
+        self.restate(doc, &old, &new, StateFlags::FOCUS_WITHIN);
+        for n in old.first().into_iter().chain(new.first()) {
+            let f = if same { StateFlags::FOCUS_VISIBLE } else { StateFlags::FOCUS | StateFlags::FOCUS_VISIBLE | StateFlags::FOCUS_WITHIN };
+            self.styles.state_changed(doc, *n, f);
+        }
+        self.dirty = true;
+        self.canvas.stale = true;
+    }
+
+    pub fn set_target(&mut self, doc: &Document, n: Option<NodeId>) {
+        let old = std::mem::replace(&mut self.ui.target, n);
+        let (a, b) = (old.as_slice(), n.as_slice());
+        self.restate(doc, a, b, StateFlags::TARGET);
+    }
+
+    pub fn set_visited(&mut self, doc: &Document, n: NodeId) {
+        if self.ui.visited.insert(n) && self.laid_out {
+            self.styles.state_changed(doc, n, StateFlags::VISITED);
+            self.dirty = true;
+        }
+    }
+
+    // --- Desplazamiento ---
+
+    pub fn root_scroll(&self, doc: &Document) -> (f32, f32) {
+        let m = doc.document_element().map(|r| self.layout.scroll_metrics(r)).unwrap_or_default();
+        (m.left, m.top)
+    }
+
+    /// Desplaza en el acto, ajustado a pixeles fisicos para poder reutilizar lo pintado.
+    pub fn scroll_to(&mut self, doc: &Document, n: NodeId, x: f32, y: f32) -> bool {
+        let m = self.layout.scroll_metrics(n);
+        let s = self.env.px();
+        let snap = |v: f32, max: f32| if v >= max { max } else { (v * s).round() / s };
+        let (x, y) = (snap(x, m.max_left), snap(y, m.max_top));
+        let at = self.layout.set_scroll(n, x, y);
+        let moved = at != (m.left, m.top);
+        if moved {
+            self.canvas.stale = true;
+            if doc.document_element() != Some(n) {
+                if at == (0.0, 0.0) {
+                    self.scrolled.remove(&n);
+                } else {
+                    self.scrolled.insert(n, at);
+                }
+            }
+        }
+        moved
+    }
+
+    /// Desplaza con una animacion corta, sumandose a la que hubiera.
+    pub fn glide_by(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
+        let m = self.layout.scroll_metrics(n);
+        let base = self.glides.iter().find(|g| g.node == n).map_or((m.left, m.top), |g| g.to);
+        self.glide_to(doc, n, base.0 + dx, base.1 + dy, now, Duration::from_millis(150))
+    }
+
+    pub fn glide_to(&mut self, doc: &Document, n: NodeId, x: f32, y: f32, now: Instant, time: Duration) -> bool {
+        let m = self.layout.scroll_metrics(n);
+        let to = (x.clamp(m.min_left, m.max_left), y.clamp(0.0, m.max_top));
+        let had = self.glides.iter().any(|g| g.node == n);
+        self.glides.retain(|g| g.node != n);
+        if to == (m.left, m.top) {
+            return had;
+        }
+        if self.env.reduced_motion || !self.env.visible {
+            return self.scroll_to(doc, n, to.0, to.1);
+        }
+        self.glides.push(Glide { node: n, from: (m.left, m.top), to, start: now, time });
+        true
+    }
+
+    pub fn stop_glide(&mut self, n: NodeId) {
+        self.glides.retain(|g| g.node != n);
+    }
+
+    /// Avanza los desplazamientos suaves. Devuelve los elementos que se movieron.
+    pub fn advance_glides(&mut self, doc: &Document, now: Instant) -> Vec<NodeId> {
+        let mut moved = Vec::new();
+        for g in std::mem::take(&mut self.glides) {
+            let t = (now.saturating_duration_since(g.start).as_secs_f32() / g.time.as_secs_f32()).min(1.0);
+            let k = 1.0 - (1.0 - t).powi(3);
+            let (x, y) = (g.from.0 + (g.to.0 - g.from.0) * k, g.from.1 + (g.to.1 - g.from.1) * k);
+            if self.scroll_to(doc, g.node, x, y) {
+                moved.push(g.node);
+            }
+            if t < 1.0 {
+                self.glides.push(g);
+            }
+        }
+        moved
+    }
+
+    /// Hay que seguir pidiendo fotogramas.
+    pub fn animating(&mut self) -> bool {
+        self.animate |= self.anims.running();
+        self.animate || !self.glides.is_empty()
+    }
+
+    pub fn memory(&self) -> usize {
+        let m = self.layout.memory_usage();
+        m.box_bytes
+            + m.fragment_bytes
+            + self.styles.memory_usage().1
+            + self.shared.images.borrow().memory()
+            + self.shared.forms.borrow().memory()
+            + self.fonts.memory()
+            + self.shared.shaper().cache_bytes()
+            + self.canvas.memory()
+    }
+}
+
+// --- `srcset`, `sizes` y `<picture>` ---
+
+/// Elige la imagen de un `<img>`: (URL sin resolver, densidad).
+fn pick_source(doc: &Document, n: NodeId, styles: &mut StyleEngine) -> Option<(String, f32)> {
+    let e = doc.element(n)?;
+    let parent = doc.get(n)?.parent()?;
+    if doc.element(parent).is_some_and(|p| p.is_html("picture")) {
+        for s in doc.children(parent).take_while(|c| *c != n) {
+            let Some(src) = doc.element(s).filter(|x| x.is_html("source")) else { continue };
+            let Some(set) = src.attr("srcset") else { continue };
+            let media = src.attr("media").is_none_or(|m| MediaList::parse_str(m).matches(styles.device()));
+            let known = src.attr("type").is_none_or(|t| {
+                let t = trim(t).to_ascii_lowercase();
+                matches!(&*t, "" | "image/png" | "image/apng" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/x-icon" | "image/svg+xml")
+            });
+            if media
+                && known
+                && let Some(p) = pick_candidate(set, src.attr("sizes"), n, doc, styles)
+            {
+                return Some(p);
+            }
+        }
+    }
+    if let Some(p) = e.attr("srcset").and_then(|s| pick_candidate(s, e.attr("sizes"), n, doc, styles)) {
+        return Some(p);
+    }
+    e.attr("src").map(|s| (s.to_string(), 1.0))
+}
+
+enum Descriptor {
+    Density(f32),
+    Width(f32),
+}
+
+fn candidates(set: &str) -> Vec<(&str, Descriptor)> {
+    let mut out = Vec::new();
+    let mut rest = set;
+    while out.len() < 256 {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        if rest.is_empty() {
+            break;
+        }
+        let end = rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len());
+        let (mut url, tail) = rest.split_at(end);
+        // Una coma pegada a la URL termina el candidato sin descriptores.
+        if url.ends_with(',') {
+            url = url.trim_end_matches(',');
+            rest = tail;
+            out.push((url, Descriptor::Density(1.0)));
+            continue;
+        }
+        let stop = tail.find(',').unwrap_or(tail.len());
+        let d = trim(&tail[..stop]);
+        rest = tail.get(stop + 1..).unwrap_or("");
+        let num = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0);
+        let first = d.split_ascii_whitespace().next().unwrap_or("");
+        let d = if first.is_empty() {
+            Some(Descriptor::Density(1.0))
+        } else if let Some(w) = first.strip_suffix('w') {
+            num(w).map(Descriptor::Width)
+        } else if let Some(x) = first.strip_suffix('x') {
+            num(x).map(Descriptor::Density)
+        } else {
+            None
+        };
+        if let Some(d) = d {
+            out.push((url, d));
+        }
+    }
+    out
+}
+
+fn pick_candidate(set: &str, sizes: Option<&str>, n: NodeId, doc: &Document, styles: &mut StyleEngine) -> Option<(String, f32)> {
+    let list = candidates(set);
+    let mut slot = None;
+    let mut all: Vec<(&str, f32)> = list
+        .into_iter()
+        .map(|(u, d)| match d {
+            Descriptor::Density(x) => (u, x),
+            Descriptor::Width(w) => {
+                let s = *slot.get_or_insert_with(|| slot_width(sizes.unwrap_or("100vw"), n, doc, styles));
+                (u, w / s.max(1.0))
+            }
+        })
+        .collect();
+    all.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let want = styles.device().dppx;
+    // La primera con detalle suficiente; con un margen, no hace falta la siguiente.
+    let best = all.iter().find(|c| c.1 >= want * 0.95).or(all.last())?;
+    Some((best.0.to_string(), best.1))
+}
+
+/// Ancho en px del hueco segun `sizes`.
+fn slot_width(sizes: &str, n: NodeId, doc: &Document, styles: &mut StyleEngine) -> f32 {
+    let view = styles.device().width;
+    for part in split_top(sizes) {
+        let part = trim(part);
+        // El tamano es lo ultimo: una longitud o una funcion.
+        let cut = if part.ends_with(')') && !part.starts_with('(') {
+            let open = part.find('(').unwrap_or(0);
+            part[..open].rfind(|c: char| c.is_ascii_whitespace()).map_or(0, |i| i + 1)
+        } else if part.ends_with(')') {
+            last_function(part)
+        } else {
+            part.rfind(|c: char| c.is_ascii_whitespace()).map_or(0, |i| i + 1)
+        };
+        let (media, size) = (trim(&part[..cut]), trim(&part[cut..]));
+        if !media.is_empty() && !MediaList::parse_str(media).matches(styles.device()) {
+            continue;
+        }
+        if size.eq_ignore_ascii_case("auto") {
+            return view;
+        }
+        let num = |u: &str| size.strip_suffix(u).and_then(|v| v.parse::<f32>().ok());
+        if let Some(v) = num("px") {
+            return v;
+        }
+        if let Some(v) = num("vw") {
+            return v * view / 100.0;
+        }
+        let block = rsm_css::DeclarationBlock::parse(&format!("width:{size}"), &ParseOptions::default());
+        if let Some(st) = styles.computed_style(doc, &rsm_css::NoState, n, Some(&Rc::new(block)))
+            && let rsm_css::values::Size::Length(l) = &st.layout.width
+        {
+            return l.resolve(view);
+        }
+    }
+    view
+}
+
+/// Principio de la ultima funcion de nivel superior, como el `calc()` de `(media) calc(...)`.
+fn last_function(s: &str) -> usize {
+    let mut depth = 0i32;
+    for (i, c) in s.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => depth -= 1,
+            c if depth == 0 && c.is_ascii_whitespace() => return i + 1,
+            _ => {}
+        }
+    }
+    0
+}
+
+/// Partes separadas por comas que no estan entre parentesis.
+fn split_top(s: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut start) = (Vec::new(), 0i32, 0);
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth <= 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// Texto alternativo reducido a una linea.
+pub(crate) fn alt_text(s: &str) -> String {
+    util::collapse(util::truncate(s, 4096))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pick(html: &str, dppx: f32, width: f32) -> Option<(String, f32)> {
+        let doc = rsm_html::parse_document(html, rsm_html::ParserOptions::default());
+        let img = doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.is_html("img"))).unwrap();
+        let mut s = StyleEngine::new(Device { dppx, width, ..Device::default() });
+        s.restyle(&doc, &rsm_css::NoState);
+        pick_source(&doc, img, &mut s)
+    }
+
+    #[test]
+    fn densities() {
+        let h = "<img src=a srcset='b 1.5x, c 2x,d 3x'>";
+        assert_eq!(pick(h, 1.0, 800.0), Some(("b".into(), 1.5)));
+        assert_eq!(pick(h, 2.0, 800.0), Some(("c".into(), 2.0)));
+        assert_eq!(pick(h, 9.0, 800.0), Some(("d".into(), 3.0)));
+        assert_eq!(pick("<img src=a>", 2.0, 800.0), Some(("a".into(), 1.0)));
+    }
+
+    #[test]
+    fn widths_and_sizes() {
+        let h = "<img srcset='s 400w, m 800w, l 1600w' sizes='(max-width: 500px) 100vw, calc(50vw - 0px)'>";
+        assert_eq!(pick(h, 1.0, 800.0), Some(("s".into(), 1.0)));
+        assert_eq!(pick(h, 1.0, 1600.0), Some(("m".into(), 1.0)));
+        assert_eq!(pick(h, 2.0, 400.0), Some(("m".into(), 2.0)));
+        assert_eq!(pick("<img srcset='s 400w, m 800w' sizes='300px'>", 1.0, 800.0).unwrap().0, "s");
+    }
+
+    #[test]
+    fn picture_sources() {
+        let h = "<picture><source type=image/avif srcset=x.avif><source media='(min-width: 900px)' srcset=big><source srcset=small><img src=z></picture>";
+        assert_eq!(pick(h, 1.0, 1000.0).unwrap().0, "big");
+        assert_eq!(pick(h, 1.0, 800.0).unwrap().0, "small");
+    }
+
+    #[test]
+    fn hostile_srcset() {
+        for s in [",,,", "a b c", "a 0x", "a -1w, b NaNx", "a\u{a0}b", "x,y,z"] {
+            candidates(s);
+        }
+        assert_eq!(candidates("a, b 2x").len(), 2);
+    }
+}

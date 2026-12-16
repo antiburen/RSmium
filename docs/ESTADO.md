@@ -14,10 +14,10 @@
 | css | Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA |
 | js | ES2023 en scripts: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
-| rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio; **motor de páginas provisional que solo muestra texto** |
+| rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
 | webapi | API web para scripts: DOM, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento; aún sin conectar al motor |
-| engine | En desarrollo |
+| engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios y animaciones CSS; **aún sin JavaScript** |
 
 ## html
 
@@ -132,10 +132,9 @@ No soportado o pendiente:
 ## rsmium
 
 Medido en release: arranque en 64 ms; 14 MB de memoria privada en reposo y 50 MB con 10 pestañas
-(con el motor provisional; con páginas reales será bastante más).
+(medido antes de conectar el motor de páginas).
 
 No soportado o pendiente:
-- Motor de páginas real: hoy se muestra el texto de la respuesta sin interpretar.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
 - iframes en proceso aparte, `blob:` y esquemas externos como `mailto:`.
@@ -175,3 +174,20 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Iframes sin documento propio; módulos ES sin evaluar; XHR síncrono; `document.write` fuera del análisis.
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.
+
+## engine
+
+Comparado a la vista con Chrome 159 sin JavaScript: example.org, Hacker News, DuckDuckGo lite, rust-lang.org,
+Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde el logotipo en color y varios iconos.
+Medido en release: primer pintado entre 5 y 240 ms desde la cabecera, 7 a 65 MB de memoria privada por página
+y unos 2 ms por fotograma al desplazar Wikipedia.
+
+No soportado o pendiente:
+- JavaScript (el enlace con `webapi` está previsto pero sin conectar) y `Content-Security-Policy`.
+- iframes, `<object>`, `<embed>`, `<meta name=viewport>` y hojas alternativas.
+- `backdrop-filter`, filtros SVG, `border-image`, `background-blend-mode`; máscaras solo como icono de un color.
+- SVG: filtros, máscaras, patrones, marcadores, `<image>`, `foreignObject`, `textPath` y animaciones.
+- Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
+- Arrastrar y soltar, `contenteditable`, `accesskey` y desplazamiento automático al seleccionar.
+- `:visited` solo marca los enlaces seguidos en el propio documento; `prefers-reduced-motion` no se consulta.
+- La página no pide `/favicon.ico` si no lo declara.
