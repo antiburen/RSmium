@@ -181,6 +181,49 @@ fn wheel_animation_is_smooth_and_chains() {
     assert!(steps[2..12].iter().all(|d| *d > 0.0), "{steps:?}");
     // Una orden de la pagina corta la animacion.
     s.c.wheel(400, 300, (0.0, 100.0), true, at(5000));
-    s.c.order(ScrollOrder { serial: 99, to: (0.0, 40.0), glide: None }, at(5010));
+    s.c.order(ScrollOrder { serial: 99, to: (0.0, 40.0), glide: None, by: None }, at(5010));
     assert!(!s.c.gliding() && s.c.position() == ((0.0, 40.0), 99));
+}
+
+#[test]
+fn a_notch_handled_by_the_page_adds_to_the_running_scroll() {
+    let html = "<!DOCTYPE html><body style='margin:0'><div style='height:400px'></div><div id=z style='height:300px'></div><div style='height:3000px'></div><script>document.getElementById('z').addEventListener('wheel', () => 0, { passive: false });</script>";
+    let mut t = Test::scripted_composited();
+    t.load(html);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    let now = Instant::now();
+    // Dos muescas que la pagina aun no conoce y otras dos sobre un elemento con oyente.
+    assert!(s.c.wheel(400, 100, (0.0, 100.0), true, now));
+    assert!(s.c.wheel(400, 100, (0.0, 100.0), true, now));
+    for _ in 0..2 {
+        assert!(!s.c.wheel(400, 500, (0.0, 100.0), true, now));
+        t.input(rsm_engine::host::InputEvent::Wheel { x: 400, y: 500, dx: 0.0, dy: -1.0, precise: false, mods: Default::default() });
+    }
+    s.commit(&mut t);
+    s.c.animate(now + Duration::from_secs(3));
+    assert_eq!(s.c.position().0.1, 400.0);
+}
+
+const GLASS: &str = "<!DOCTYPE html><style>body{margin:0;font:16px Arial} .bar{position:fixed;top:0;left:0;right:0;height:50px;background:rgba(255,255,255,.4);backdrop-filter:blur(6px) saturate(1.5)}
+ .s{height:37px} .s:nth-child(odd){background:#c00} .s:nth-child(even){background:#06c}</style><div id=w></div><div class=bar></div><script>let h = ''; for (let i = 0; i < 90; i++) h += '<div class=s></div>'; document.getElementById('w').innerHTML = h;</script>";
+
+#[test]
+fn backdrop_filter_blurs_what_is_behind_and_follows_the_scroll() {
+    let mut t = Test::scripted_composited();
+    t.load(GLASS);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    s.draw();
+    // Bajo la barra, las franjas rojas y azules se mezclan; fuera de ella, no.
+    let at = |s: &Screen, x: u32, y: u32| pixel(&s.px, W, x, y);
+    let (r, _, b) = at(&s, 400, 37);
+    assert!(r > 100 && b > 100, "mezcla en el limite entre franjas: {:?}", at(&s, 400, 37));
+    assert_eq!(at(&s, 400, 60), (0, 102, 204));
+    compare(GLASS, &s, "inicio");
+    for step in [9.0, 40.0, 111.0, -30.0] {
+        assert!(s.wheel(step));
+        s.draw();
+        compare(GLASS, &s, "con filtro de fondo");
+    }
 }

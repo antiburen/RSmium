@@ -382,6 +382,7 @@ impl Window {
         rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det])?;
         // Constructores con nombre propio.
         crate::forms::install_named_constructors(cx, rt)?;
+        crate::matrix::install(cx, rt)?;
         Ok(())
     }
 
@@ -797,6 +798,13 @@ impl Window {
     /// Un `<img>` no tiene nada que cargar por ahora: ya no hace falta mantenerlo vivo.
     pub fn image_idle(&mut self, node: NodeId) {
         self.cx.page.borrow_mut().ev.held_images.remove(&node);
+    }
+
+    /// Evento o resultado de `play()` de un elemento multimedia: se encola como tarea.
+    pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
+        self.run(move |cx, rt| {
+            let _ = crate::media::notice(cx, rt, node, notice);
+        });
     }
 
     // ---- entrada del usuario ----

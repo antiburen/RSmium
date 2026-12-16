@@ -199,7 +199,8 @@ pub(crate) fn get_computed_style(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> 
     let Some(n) = cx.node_of(rt, call.arg(0)).filter(|&n| cx.doc().element(n).is_some()) else {
         return Err(cx.type_error(rt, "Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'."));
     };
-    let pseudo = opt_str(cx, rt, call.arg(1))?.filter(|p| !p.is_empty()).map(|p| p.trim_start_matches(':').to_ascii_lowercase());
+    let second = if call.arg(1).is_null() { None } else { opt_str(cx, rt, call.arg(1))? };
+    let pseudo = second.filter(|p| !p.is_empty()).map(|p| p.trim_start_matches(':').to_ascii_lowercase());
     style_object(cx, rt, StyleData::Computed { node: n, pseudo }, call.arg(0), None)
 }
 

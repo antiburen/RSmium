@@ -469,7 +469,7 @@ fn settings(g: &mut Pg, sh: &Shared) {
     g.button(Rect::new(card.right() - 120.0, card.y + 11.0, 104.0, 30.0), s::CHANGE, PageAction::ChooseDownloadDir, false);
     g.toggle(Rect::new(card.x, card.y + 48.0, cw, 44.0), s::SET_ASK_DOWNLOAD, st.ask_download_location, PageAction::Setting(SettingChange::AskDownload(!st.ask_download_location)));
     // Privacidad.
-    let card = section(g, x, &mut y, cw, s::SET_PRIVACY, 4);
+    let card = section(g, x, &mut y, cw, s::SET_PRIVACY, 6);
     let js = sh.procs.scripts.enabled;
     g.toggle(Rect::new(card.x, card.y + 4.0 + 132.0, cw, 44.0), s::SET_JAVASCRIPT, js, PageAction::Setting(SettingChange::Javascript(!js)));
     let row = Rect::new(card.x, card.y + 4.0, cw, 44.0);
@@ -480,6 +480,9 @@ fn settings(g: &mut Pg, sh: &Shared) {
     g.p.text_in(s::CLEAR_DATA, Rect::new(row.x + 48.0, row.y, cw - 80.0, row.h), 13.0, t.text, false, Align::Left);
     g.p.icon(Icon::ChevronRight, Rect::new(row.right() - 36.0, row.y + 12.0, 20.0, 20.0), t.icon);
     g.p.paragraph(s::SET_PRIVACY_TEXT, card.x + 16.0, card.y + 56.0, cw - 32.0, 12.0, t.text_dim, 19.0);
+    let webm = sh.procs.media.extensions();
+    g.toggle(Rect::new(card.x, card.y + 4.0 + 176.0, cw, 44.0), s::SET_WEBM, webm, PageAction::Setting(SettingChange::Webm(!webm)));
+    g.p.paragraph(s::SET_WEBM_TEXT, card.x + 16.0, card.y + 4.0 + 216.0, cw - 32.0, 12.0, t.text_dim, 19.0);
     // Acerca de.
     let card = section(g, x, &mut y, cw, s::SET_ABOUT, 1);
     g.text(&s::about(env!("CARGO_PKG_VERSION")), Rect::new(card.x + 16.0, card.y + 4.0, cw - 32.0, 44.0), 13.0, t.text, false);

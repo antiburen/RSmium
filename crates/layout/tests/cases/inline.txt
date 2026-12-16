@@ -142,3 +142,9 @@ abcd	c</pre>
 <div>a <span style="display:contents">b <b>c</b></span> d</div>
 ## boton con la fuente del navegador
 <button>Pulsa</button>
+## icono generado en bloque en linea tras un texto sin saltos
+<style>.i::after{content:"\203A";display:inline-block;position:relative;line-height:1;padding-inline-start:.24em;top:0}</style><div style="text-align:center;font-size:14px"><span>Texto de la franja promocional.<span><a>*</a></span> <a href="#" style="white-space:nowrap">Comprar<span class="i"></span></a> </span></div>
+## bloque en linea generado, solo y entre espacios
+<style>.j::before{content:"a";display:inline-block;width:20px}.j::after{content:"";display:inline-block;width:10px;height:10px}</style><p style="white-space:nowrap">uno <span class="j"></span> dos<span class="j"></span></p><p style="width:60px">uno dos<b class="j"></b> tres cuatro</p>
+## contenido generado con display none
+<style>.n::before,.n::after{content:"x";display:inline-block} .n::before{display:none} .m::after{content:"fuera";display:none} .m::before{content:"a"}</style><div style="text-align:center"><span>Texto <a style="white-space:nowrap">Comprar<span class="n"></span></a> </span></div><p class="m">dos</p>

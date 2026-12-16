@@ -42,6 +42,8 @@ pub enum Icon {
     Fullscreen,
     Trash,
     Pin,
+    Sound,
+    SoundOff,
 }
 
 fn stroke(w: f32) -> Stroke {
@@ -248,6 +250,16 @@ pub fn draw(b: &mut Builder, icon: Icon, r: Rect, col: Color) {
             st(b, poly(&[(3.5, 5.5), (16.5, 5.5)], false));
             st(b, poly(&[(8.0, 5.5), (8.0, 3.5), (12.0, 3.5), (12.0, 5.5)], false));
             st(b, poly(&[(5.0, 5.5), (6.0, 17.0), (14.0, 17.0), (15.0, 5.5)], false));
+        }
+        Icon::Sound | Icon::SoundOff => {
+            b.fill_path(poly(&[(2.5, 7.5), (5.5, 7.5), (10.0, 3.5), (10.0, 16.5), (5.5, 12.5), (2.5, 12.5)], true), FillRule::NonZero, col);
+            if icon == Icon::Sound {
+                st(b, arc(10.5, 10.0, 3.0, -PI * 0.3, PI * 0.6));
+                st(b, arc(10.5, 10.0, 6.0, -PI * 0.3, PI * 0.6));
+            } else {
+                st(b, poly(&[(12.5, 7.5), (17.5, 12.5)], false));
+                st(b, poly(&[(17.5, 7.5), (12.5, 12.5)], false));
+            }
         }
         Icon::Pin => {
             st(b, poly(&[(7.0, 3.0), (13.0, 3.0), (12.0, 9.0), (15.0, 12.0), (5.0, 12.0), (8.0, 9.0)], true));

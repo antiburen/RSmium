@@ -192,3 +192,23 @@ fn messages_to_the_host_are_few() {
     assert!(t.host.states.len() <= 12, "{} cambios de estado", t.host.states.len());
     assert_eq!(t.host.titles.len(), 1);
 }
+
+#[test]
+fn a_big_document_arriving_in_pieces_is_not_laid_out_for_each_one() {
+    let mut t = Test::new();
+    let h = head("https://example.test/grande", "text/html; charset=utf-8");
+    t.page.load_document(&mut t.host, &h, None);
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><body style='margin:0'>");
+    let (pieces, mut passes) = (300, 0);
+    for i in 0..pieces {
+        let before = t.host.damage.len();
+        let piece: String = (0..20).map(|k| format!("<p style='margin:0;height:10px'><b>fila</b> {i} <i>{k}</i></p>")).collect();
+        t.page.document_data(&mut t.host, piece.as_bytes());
+        passes += usize::from(t.host.damage.len() > before);
+    }
+    assert!(passes < pieces / 2, "{passes} pasadas para {pieces} trozos");
+    // Al acabar esta todo, sin esperar a nada.
+    t.page.document_data(&mut t.host, b"<p id=fin style='margin:0'>fin</p>");
+    t.page.document_end(&mut t.host, false);
+    assert_eq!(t.rect("fin")[1], 60000.0);
+}

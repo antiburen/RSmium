@@ -12,6 +12,8 @@ fn paint_only(id: LonghandId) -> bool {
     let decoration = (L::transition_property.index()..=L::animation_composition.index())
         .contains(&id.index())
         || (L::background_color.index()..=L::background_blend_mode.index()).contains(&id.index())
+        || (L::mask_image.index()..=L::mask_composite.index()).contains(&id.index())
+        || (L::scroll_padding_top.index()..=L::scroll_margin_left.index()).contains(&id.index())
         || (L::border_top_color.index()..=L::border_image_repeat.index()).contains(&id.index());
     decoration
         || matches!(

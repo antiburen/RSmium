@@ -10,6 +10,7 @@
 //! - `compose`: presenta lo grabado con cualquier desplazamiento, sin la pagina.
 //! - `images`, `fonts`, `svg`: recursos, con sus presupuestos de memoria.
 //! - `input`, `forms`, `edit`, `controls`: interaccion y formularios nativos.
+//! - `media`, `mediaui`: `<audio>` y `<video>`, y sus controles nativos.
 //! - `anim`: transiciones y animaciones CSS.
 //! - `dom`, `script`, `scripted`: propiedad del documento, puente con `rsm-webapi` y ciclo de
 //!   vida de los scripts.
@@ -28,6 +29,8 @@ pub mod host;
 mod images;
 mod input;
 pub mod limits;
+mod media;
+mod mediaui;
 mod page;
 mod paint;
 mod pictures;
@@ -40,4 +43,5 @@ mod svg;
 mod util;
 mod view;
 
+pub use media::MediaUpdate;
 pub use page::{Commit, Page};

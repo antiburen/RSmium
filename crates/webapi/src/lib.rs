@@ -22,8 +22,8 @@
 //! `EventSource`, `SharedWorker`, `indexedDB`, Cache API, service workers,
 //! `navigator.clipboard`, `FontFace`, geolocalizacion,
 //! dispositivos, notificaciones, WebRTC, WebGL y contextos de `canvas`
-//! (`getContext` devuelve null), reproduccion de medios (`play`...),
-//! `Audio`, Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
+//! (`getContext` devuelve null), Media Source Extensions, pistas de texto,
+//! Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
 //! `CDATASection` creado por script y streams de bytes o de escritura.
 //!
 //! Workers dedicados: ver el modulo `worker` (un `Runtime` por hilo, red a traves de la
@@ -73,6 +73,8 @@ mod input;
 mod insertion;
 pub mod limits;
 mod markup;
+mod matrix;
+mod media;
 mod modules;
 mod mutation;
 mod net;

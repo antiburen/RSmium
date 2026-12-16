@@ -1,0 +1,471 @@
+//! Reloj de reproduccion y salida de audio de todos los reproductores.
+//!
+//! Vive en el navegador porque un proceso aislado no puede abrir el dispositivo de audio. Lo
+//! unico que recibe del proceso de medios son muestras ya decodificadas, que se sanean al leer.
+//!
+//! Con sonido, el reloj es el del dispositivo: tiempo de lo ultimo escrito menos lo que aun
+//! esta en cola. Sin sonido (video mudo, elemento o pestana en silencio) el dispositivo ni se
+//! abre: un sumidero nulo consume las muestras al mismo ritmo.
+
+use crate::media::Shm;
+use rsm_media::audio::{Resampler, apply_gain, energy};
+use rsm_media::shared::{Control, MEDIA_AUDIO_DONE, MEDIA_FINISHED, RingReader};
+use rsm_media::{TICKS, to_ticks};
+use rsm_sys::media::audio::{AudioOutput, device_lost};
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Paso del hilo y audio que se mantiene en cola.
+const STEP: Duration = Duration::from_millis(10);
+const QUEUE_SECONDS: f64 = 0.12;
+const DEVICE_BUFFER_MS: u32 = 300;
+/// Audio que debe haber para reanudar tras quedarse sin datos.
+const RESUME_SECONDS: f64 = 0.2;
+/// Silencio tras el cual deja de indicarse que suena.
+const QUIET: Duration = Duration::from_secs(2);
+/// Espera antes de volver a intentar abrir un dispositivo que fallo.
+const RETRY: Duration = Duration::from_secs(5);
+
+/// Lo que el reloj cuenta hacia fuera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Notice {
+    /// Se quedo sin datos (`false`) o los recupero (`true`).
+    Data { player: u32, enough: bool },
+    /// Empezo o dejo de sonar algo audible.
+    Audible { player: u32, audible: bool },
+}
+
+pub type Listener = Arc<dyn Fn(Notice) + Send + Sync>;
+
+enum Sink {
+    Closed,
+    /// Consume al ritmo del reloj de pared. `queued` en tramas.
+    Null { queued: f64 },
+    Device(AudioOutput),
+}
+
+struct Voice {
+    control: Control<Arc<Shm>>,
+    ring: RingReader<Shm>,
+    has_audio: bool,
+    has_video: bool,
+    /// La pagina esta oculta.
+    hidden: bool,
+    /// Ya hay algun tramo de audio.
+    begun: bool,
+    playing: bool,
+    seeking: bool,
+    starved: bool,
+    rate: f64,
+    volume: f32,
+    muted: bool,
+    tab_muted: bool,
+    /// Tiempo del medio, en segundos: el reloj y lo ultimo entregado al sumidero.
+    clock: f64,
+    fed: f64,
+    sample_rate: u32,
+    sink: Sink,
+    started: bool,
+    gain: f32,
+    resampler: Resampler,
+    input: Vec<f32>,
+    last: Instant,
+    heard: Option<Instant>,
+    audible: bool,
+    retry: Option<Instant>,
+    /// Energia entregada a un dispositivo real y a cualquier sumidero, para las pruebas.
+    device_energy: f64,
+    total_energy: f64,
+    total_samples: u64,
+}
+
+impl Voice {
+    fn gain(&self) -> f32 {
+        // El volumen de la pagina es lineal, como en los demas navegadores.
+        if self.muted || self.tab_muted { 0.0 } else { self.volume }
+    }
+
+    fn queued(&self) -> f64 {
+        match &self.sink {
+            Sink::Closed => 0.0,
+            Sink::Null { queued } => *queued,
+            Sink::Device(d) => f64::from(d.queued_frames().unwrap_or(0)),
+        }
+    }
+
+    /// Para el sumidero y olvida lo que tenia en cola.
+    fn stop(&mut self, close: bool) {
+        if let Sink::Device(d) = &self.sink {
+            let _ = d.stop();
+            let _ = d.reset();
+        }
+        self.started = false;
+        if close || matches!(self.sink, Sink::Null { .. }) {
+            self.sink = Sink::Closed;
+        }
+    }
+
+    /// Abre el sumidero que corresponde: el dispositivo solo si se va a oir algo.
+    fn ready(&mut self, null_audio: bool, now: Instant) {
+        let silent = null_audio || self.gain() == 0.0 || self.retry.is_some_and(|t| now < t);
+        match (&self.sink, silent) {
+            (Sink::Null { .. }, true) | (Sink::Device(_), false) => return,
+            // Al silenciar a medias se deja el dispositivo: la ganancia ya es cero.
+            (Sink::Device(_), true) => return,
+            _ => {}
+        }
+        self.started = false;
+        self.sink = if silent {
+            Sink::Null { queued: 0.0 }
+        } else {
+            match AudioOutput::open(self.sample_rate, 2, DEVICE_BUFFER_MS, None) {
+                Ok(d) => {
+                    self.retry = None;
+                    Sink::Device(d)
+                }
+                Err(_) => {
+                    // Sin dispositivo se sigue reproduciendo, pero sin sonido.
+                    self.retry = Some(now + RETRY);
+                    Sink::Null { queued: 0.0 }
+                }
+            }
+        };
+    }
+
+    /// Avanza hasta `now`. Devuelve si cambio el estado de datos.
+    fn tick(&mut self, null_audio: bool, now: Instant) -> Option<bool> {
+        let dt = now.saturating_duration_since(self.last).as_secs_f64().min(0.25);
+        self.last = now;
+        // Tambien en pausa: un tramo nuevo libera en el anillo lo que ya no va a sonar, y sin
+        // eso el proceso de medios no tiene donde escribir lo que sigue al salto.
+        let fresh = self.has_audio && self.segment();
+        if !self.playing || self.seeking {
+            return None;
+        }
+        // Un video que nadie ve ni oye no avanza, aunque su renderer (que al ocultarse pasa a
+        // prioridad minima) tarde en pedirlo.
+        if self.hidden && self.has_video && (self.gain() == 0.0 || !self.has_audio) {
+            if self.control.running() {
+                self.stop(false);
+                self.control.set_clock(to_ticks(self.clock), false);
+            }
+            return None;
+        }
+        let flags = self.control.media_flags();
+        let finished = flags & MEDIA_FINISHED != 0;
+        let was = self.starved;
+        if self.has_audio {
+            self.audio(null_audio, now, dt, finished || flags & MEDIA_AUDIO_DONE != 0, fresh);
+        } else {
+            self.starved = self.control.blocked() && !finished;
+            if !self.starved {
+                self.clock += dt * self.rate;
+            }
+        }
+        self.control.set_clock(to_ticks(self.clock), !self.starved);
+        (was != self.starved).then_some(!self.starved)
+    }
+
+    /// Adopta el tramo de audio actual. `true` si es nuevo.
+    fn segment(&mut self) -> bool {
+        let (seg, changed) = self.ring.segment();
+        if changed {
+            self.stop(false);
+            self.resampler.reset();
+            self.input.clear();
+            self.sample_rate = if (8000..=192_000).contains(&seg.rate) { seg.rate } else { 48_000 };
+            if matches!(self.sink, Sink::Device(_)) {
+                self.sink = Sink::Closed;
+            }
+            self.fed = (seg.start.max(0) as f64 / TICKS as f64).min(1e9);
+            self.clock = self.fed;
+        }
+        self.begun = seg.generation != 0;
+        changed
+    }
+
+    fn audio(&mut self, null_audio: bool, now: Instant, dt: f64, finished: bool, fresh: bool) {
+        if !self.begun {
+            self.starved = true;
+            return;
+        }
+        // Recien llegado el tramo, el anillo aun puede estar vacio: no es falta de datos.
+        if fresh && self.ring.available() == 0 && !finished {
+            return;
+        }
+        self.ready(null_audio, now);
+        let hz = f64::from(self.sample_rate);
+        if let Sink::Null { queued } = &mut self.sink
+            && self.started
+        {
+            *queued = (*queued - dt * hz).max(0.0);
+        }
+        if self.starved && !finished && (self.ring.available() as f64) < RESUME_SECONDS * hz {
+            return;
+        }
+        self.starved = false;
+        let queued = self.queued();
+        let room = (QUEUE_SECONDS * hz - queued).max(0.0) as usize;
+        let mut out = Vec::new();
+        if room > 0 {
+            let need = (room as f64 * self.rate) as usize + 8;
+            let have = self.input.len() / 2;
+            self.ring.read(&mut self.input, need.saturating_sub(have));
+            let used = self.resampler.process(&self.input, self.rate, &mut out, room);
+            self.input.drain(..used * 2);
+            self.fed += used as f64 / hz;
+        }
+        let made = out.len() / 2;
+        if made > 0 {
+            let to = self.gain();
+            apply_gain(&mut out, self.gain, to);
+            self.gain = to;
+            let e = energy(&out);
+            self.total_energy += e;
+            self.total_samples += out.len() as u64;
+            let level = (e / out.len() as f64) as f32;
+            self.control.set_level(level);
+            if level > 1e-9 {
+                self.heard = Some(now);
+            }
+            match &mut self.sink {
+                Sink::Null { queued } => *queued += made as f64,
+                Sink::Device(d) => {
+                    self.device_energy += e;
+                    let r = d.write(&out);
+                    if r.as_ref().is_err_and(device_lost) || r.is_err() {
+                        self.sink = Sink::Closed;
+                        self.retry = Some(now + Duration::from_millis(500));
+                        self.started = false;
+                    }
+                }
+                Sink::Closed => {}
+            }
+            if !self.started {
+                self.started = true;
+                if let Sink::Device(d) = &self.sink {
+                    let _ = d.start();
+                }
+            }
+        }
+        let queued = self.queued();
+        if made == 0 && queued <= 1.0 {
+            if finished && self.ring.available() == 0 {
+                // El audio acabo antes que la imagen: sigue el reloj de pared.
+                self.clock += dt * self.rate;
+                self.fed = self.clock;
+                return;
+            }
+            self.starved = !finished;
+        }
+        // Nunca hacia atras: un cambio de velocidad o de sumidero no rebobina.
+        self.clock = self.clock.max(self.fed - queued / hz * self.rate);
+    }
+}
+
+struct Inner {
+    voices: Mutex<HashMap<u32, Voice>>,
+    cv: Condvar,
+    null_audio: bool,
+    listener: Listener,
+}
+
+/// Cifras de un reproductor para pruebas y diagnostico.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Meter {
+    pub clock: f64,
+    /// Energia media por muestra de lo que salio, y energia entregada a un dispositivo real.
+    pub mean_energy: f64,
+    pub device_energy: f64,
+    pub samples: u64,
+    pub device_open: bool,
+}
+
+pub struct Mixer {
+    inner: Arc<Inner>,
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, HashMap<u32, Voice>> {
+        self.voices.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl Mixer {
+    /// `null_audio`: nunca se abre un dispositivo de audio (modo de prueba).
+    pub fn new(null_audio: bool, listener: Listener) -> Mixer {
+        let inner = Arc::new(Inner { voices: Mutex::new(HashMap::new()), cv: Condvar::new(), null_audio, listener });
+        Mixer { inner }
+    }
+
+    /// Anade un reproductor. El hilo se arranca con el primero.
+    pub fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool {
+        let Some(ring) = RingReader::new(ring) else { return false };
+        let now = Instant::now();
+        let v = Voice {
+            control: Control(control),
+            ring,
+            has_audio: false,
+            has_video: false,
+            hidden: false,
+            begun: false,
+            playing: false,
+            seeking: false,
+            starved: false,
+            rate: 1.0,
+            volume: 1.0,
+            muted: false,
+            tab_muted: false,
+            clock: 0.0,
+            fed: 0.0,
+            sample_rate: 48_000,
+            sink: Sink::Closed,
+            started: false,
+            gain: 0.0,
+            resampler: Resampler::default(),
+            input: Vec::new(),
+            last: now,
+            heard: None,
+            audible: false,
+            retry: None,
+            device_energy: 0.0,
+            total_energy: 0.0,
+            total_samples: 0,
+        };
+        let mut g = self.inner.lock();
+        let first = g.is_empty();
+        g.insert(player, v);
+        drop(g);
+        if first {
+            let weak = Arc::downgrade(&self.inner);
+            return std::thread::Builder::new().name("rsm-reloj-medios".into()).spawn(move || run(&weak)).is_ok();
+        }
+        true
+    }
+
+    fn with(&self, player: u32, f: impl FnOnce(&mut Voice)) {
+        if let Some(v) = self.inner.lock().get_mut(&player) {
+            f(v);
+        }
+        self.inner.cv.notify_all();
+    }
+
+    pub fn remove(&self, player: u32) {
+        let gone = self.inner.lock().remove(&player);
+        if gone.is_some_and(|v| v.audible) {
+            (self.inner.listener)(Notice::Audible { player, audible: false });
+        }
+        self.inner.cv.notify_all();
+    }
+
+    pub fn set_tracks(&self, player: u32, audio: bool, video: bool) {
+        self.with(player, |v| (v.has_audio, v.has_video) = (audio, video));
+    }
+
+    pub fn set_hidden(&self, player: u32, hidden: bool) {
+        self.with(player, |v| (v.hidden, v.last) = (hidden, Instant::now()));
+    }
+
+    pub fn play(&self, player: u32, on: bool) {
+        self.with(player, |v| {
+            if v.playing == on {
+                return;
+            }
+            (v.playing, v.last) = (on, Instant::now());
+            if !on {
+                // Lo que quedaba en cola no llego a sonar: se vuelve a leer desde el reloj.
+                if let Sink::Device(d) = &v.sink {
+                    let _ = d.stop();
+                }
+                v.started = false;
+                v.control.set_clock(to_ticks(v.clock), false);
+            } else if let Sink::Device(d) = &v.sink {
+                v.started = d.start().is_ok();
+            } else {
+                v.started = matches!(v.sink, Sink::Null { .. });
+            }
+        });
+    }
+
+    /// Congela el reloj en `ticks` hasta que termine el salto.
+    pub fn seek(&self, player: u32, ticks: i64) {
+        self.with(player, |v| {
+            v.stop(false);
+            v.seeking = true;
+            v.starved = false;
+            v.clock = ticks as f64 / TICKS as f64;
+            v.fed = v.clock;
+            v.control.set_clock(ticks, false);
+        });
+    }
+
+    pub fn seeked(&self, player: u32) {
+        self.with(player, |v| (v.seeking, v.last) = (false, Instant::now()));
+    }
+
+    pub fn set_rate(&self, player: u32, rate: f32) {
+        self.with(player, |v| v.rate = f64::from(rate).clamp(0.0625, 16.0));
+    }
+
+    pub fn set_volume(&self, player: u32, volume: f32, muted: bool) {
+        self.with(player, |v| (v.volume, v.muted) = (volume.clamp(0.0, 1.0), muted));
+    }
+
+    pub fn set_tab_muted(&self, player: u32, muted: bool) {
+        self.with(player, |v| v.tab_muted = muted);
+    }
+
+    pub fn meter(&self, player: u32) -> Option<Meter> {
+        let g = self.inner.lock();
+        let v = g.get(&player)?;
+        Some(Meter {
+            clock: v.clock,
+            mean_energy: if v.total_samples == 0 { 0.0 } else { v.total_energy / v.total_samples as f64 },
+            device_energy: v.device_energy,
+            samples: v.total_samples,
+            device_open: matches!(v.sink, Sink::Device(_)),
+        })
+    }
+}
+
+impl Drop for Mixer {
+    fn drop(&mut self) {
+        self.inner.lock().clear();
+        self.inner.cv.notify_all();
+    }
+}
+
+fn run(weak: &std::sync::Weak<Inner>) {
+    loop {
+        let Some(inner) = weak.upgrade() else { return };
+        let mut notices = Vec::new();
+        let mut g = inner.lock();
+        if g.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut active = false;
+        for (&player, v) in g.iter_mut() {
+            if let Some(enough) = v.tick(inner.null_audio, now) {
+                notices.push(Notice::Data { player, enough });
+            }
+            active |= v.playing;
+            let audible = v.playing && v.heard.is_some_and(|t| now.duration_since(t) < QUIET);
+            if audible != v.audible {
+                v.audible = audible;
+                notices.push(Notice::Audible { player, audible });
+            }
+        }
+        if notices.is_empty() {
+            // Sin nada en marcha se duerme hasta que cambie algo.
+            let wait = if active { STEP } else { Duration::from_millis(250) };
+            drop(inner.cv.wait_timeout(g, wait));
+        } else {
+            drop(g);
+            for n in notices {
+                (inner.listener)(n);
+            }
+        }
+    }
+}

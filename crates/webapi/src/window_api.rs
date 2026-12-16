@@ -441,6 +441,40 @@ fn push_entry(cx: &Cx, rt: &mut Runtime, e: Value) -> Res<()> {
     rt.define_property(list, &n.to_string(), e, true).map_err(|e| cx.jerr(e))?;
     crate::extras::perf_notify(cx, rt, e)
 }
+/// Atributos de `PerformanceTiming`.
+const TIMING: &[&str] = &[
+    "navigationStart", "unloadEventStart", "unloadEventEnd", "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd",
+    "secureConnectionStart", "requestStart", "responseStart", "responseEnd", "domLoading", "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd", "domComplete",
+    "loadEventStart", "loadEventEnd",
+];
+
+/// Un instante de `PerformanceTiming`, en ms desde el origen; 0 si no se conoce o no ha
+/// llegado. De la red no se da nada: los scripts no la ven.
+fn timing_value(cx: &Cx, name: &str) -> Option<f64> {
+    if !TIMING.contains(&name) {
+        return None;
+    }
+    Some(match name {
+        "domInteractive" | "domContentLoadedEventStart" | "domContentLoadedEventEnd" => cx.ex.interactive.get(),
+        "domComplete" | "loadEventStart" | "loadEventEnd" => cx.ex.complete.get(),
+        _ => 0.0,
+    })
+}
+
+/// `performance.timing` y `performance.navigation`, en desuso pero aun muy consultados.
+fn legacy_timing(cx: &Cx, rt: &mut Runtime) -> HostResult {
+    let o = rt.object();
+    let origin = coarse(cx.page.borrow().time_origin).floor();
+    for k in TIMING {
+        let v = timing_value(cx, k).unwrap_or(0.0);
+        // Sin dato, los de la peticion coinciden con el principio y los demas son 0.
+        let start = matches!(*k, "navigationStart" | "fetchStart" | "domainLookupStart" | "domainLookupEnd" | "connectStart" | "connectEnd" | "requestStart" | "responseStart" | "responseEnd" | "domLoading");
+        let v = if v > 0.0 { origin + v.floor() } else if start { origin } else { 0.0 };
+        define(cx, rt, o, k, Value::number(v))?;
+    }
+    Ok(o)
+}
+
 fn find_mark(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Option<f64>> {
     let list = perf_entries(cx, rt)?;
     let n = get(cx, rt, list, "length")?.as_number().unwrap_or(0.0) as u32;
@@ -679,6 +713,14 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .parent(reg.get("EventTarget"))
         .method("now", 0, |cx, _, _| num(coarse_now(cx)))
         .getter("timeOrigin", |cx, _, _| num(coarse(cx.page.borrow().time_origin)))
+        .getter("timing", |cx, rt, _| legacy_timing(cx, rt))
+        .getter("navigation", |cx, rt, _| {
+            let o = rt.object();
+            for k in ["type", "redirectCount"] {
+                define(cx, rt, o, k, Value::number(0.0))?;
+            }
+            Ok(o)
+        })
         .method("mark", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "mark")?;
             let name = arg_str(cx, rt, call, 0)?;
@@ -704,6 +746,14 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     return Ok(Some(n));
                 }
                 let s = to_str(cx, rt, v)?;
+                // Los instantes de `performance.timing` valen como marcas, salvo los que no
+                // han llegado.
+                if let Some(t) = timing_value(cx, &s) {
+                    if t == 0.0 && s != "navigationStart" {
+                        return Err(dom_err(cx, rt, "InvalidAccessError", &format!("'{s}' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.")));
+                    }
+                    return Ok(Some(t));
+                }
                 match find_mark(cx, rt, &s)? {
                     Some(t) => Ok(Some(t)),
                     None => Err(dom_err(cx, rt, "SyntaxError", &format!("The mark '{s}' does not exist."))),

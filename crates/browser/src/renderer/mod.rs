@@ -14,8 +14,8 @@ pub mod provisional;
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use compositor::{Msg, Positions};
 use rsm_protocol::{
-    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, PROTOCOL_VERSION, PageId,
-    PermissionKind, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
+    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
+    PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{Channel, Limits};
 use rsm_sys::sandbox;
@@ -32,6 +32,8 @@ pub const ENGINE: EngineFactory = page::create;
 /// Fotogramas en vuelo que puede tener una pagina sin que el compositor los muestre: espera
 /// maxima antes de darlos por perdidos.
 const COMMIT_TIMEOUT: Duration = Duration::from_millis(500);
+/// Lo mas que se atienden mensajes seguidos antes de pasar por el motor y la pantalla.
+const DRAIN_BUDGET: Duration = Duration::from_millis(12);
 /// Presupuesto de fuentes cargadas en el renderer.
 const FONT_BUDGET: usize = 48 << 20;
 /// Espera maxima del mensaje `Init`.
@@ -108,7 +110,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     let faces = rsm_text::db::decode_index(&index.0).unwrap_or_default();
     let source = Arc::new(fonts::IpcFontSource::new(files, chan.clone(), replies));
     let fonts = Arc::new(FontDb::new(faces, source, FONT_BUDGET));
-    let mut p = Process { chan, comp, positions, fonts, pages: HashMap::new(), factory, scheme, waker, environment: Arc::default() };
+    let mut p = Process { chan, comp, positions, fonts, pages: HashMap::new(), factory, scheme, waker, environment: Arc::default(), formats: Vec::new() };
     loop {
         let timeout = p.next_deadline().map_or(Duration::from_secs(5), |d| d.saturating_duration_since(Instant::now()));
         match rx.recv_timeout(timeout) {
@@ -117,13 +119,15 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                     break;
                 }
                 // Procesa lo que ya este en cola antes de pintar.
+                // Sin pasarse: con mucho por llegar, la pantalla no puede esperar a todo.
+                let began = Instant::now();
                 let mut n = 0;
                 while let Ok(m) = rx.try_recv() {
                     if !p.wake(m, &woken) {
                         return 0;
                     }
                     n += 1;
-                    if n > 256 {
+                    if n > 256 || began.elapsed() > DRAIN_BUDGET {
                         break;
                     }
                 }
@@ -292,6 +296,21 @@ impl EngineHost for PageCtx {
     fn reload(&mut self) {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
+    fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str) {
+        let mime: String = mime.chars().filter(|c| !c.is_control()).take(64).collect();
+        self.out.push(ToBrowser::MediaOpen { page: self.id, doc: self.doc, player, url: url.into(), cors, mime });
+    }
+    fn media_command(&mut self, player: PlayerId, command: MediaCommand) {
+        if command.is_valid() {
+            self.out.push(ToBrowser::MediaCommand { page: self.id, player, command });
+        }
+    }
+    fn media_close(&mut self, player: PlayerId) {
+        self.out.push(ToBrowser::MediaClose { page: self.id, player });
+    }
+    fn set_fullscreen(&mut self, on: bool) {
+        self.out.push(ToBrowser::Fullscreen { page: self.id, on });
+    }
 }
 
 struct Page {
@@ -317,6 +336,8 @@ struct Process {
     scheme: ColorScheme,
     waker: Arc<dyn Fn() + Send + Sync>,
     environment: Arc<Environment>,
+    /// Formatos de medios del sistema, cuando se conozcan.
+    formats: Vec<String>,
 }
 
 impl Process {
@@ -398,8 +419,15 @@ impl Process {
                 }
                 return true;
             }
+            T::MediaFormats { formats } => {
+                self.formats = formats.clone();
+                for p in self.pages.values_mut() {
+                    p.engine.set_media_formats(formats);
+                }
+                return true;
+            }
             T::CreatePage { page, width, height, scale, zoom, visible } => {
-                let engine = (self.factory)(EngineInit {
+                let mut engine = (self.factory)(EngineInit {
                     page: *page,
                     fonts: self.fonts.clone(),
                     width: *width,
@@ -411,6 +439,9 @@ impl Process {
                     waker: self.waker.clone(),
                     environment: self.environment.clone(),
                 });
+                if !self.formats.is_empty() {
+                    engine.set_media_formats(&self.formats);
+                }
                 let ctx = PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0 };
                 self.pages.insert(
                     *page,
@@ -442,6 +473,7 @@ impl Process {
             | T::PermissionReply { page, .. }
             | T::CookieReply { page, .. }
             | T::StorageReply { page, .. }
+            | T::MediaEvent { page, .. }
             | T::ScriptContext { page, .. }
             | T::RestoreSameDocument { page, .. } => *page,
         };
@@ -477,6 +509,7 @@ impl Process {
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
+            T::MediaEvent { player, event, .. } => e.media_event(h, player, event),
             T::RestoreSameDocument { doc, url, .. } if doc == h.doc => e.restore_same_document(h, &url),
             T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {
                 e.script_context(h, ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms });

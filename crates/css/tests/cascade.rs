@@ -242,6 +242,8 @@ fn media_queries() {
         "tv",
         "(prefers-color-scheme: dark)",
         "(monochrome)",
+        "(prefers-reduced-motion)",
+        "(prefers-contrast)",
         "(width: 801px)",
         "screen and (max-width: 799px)",
         "(min-width: 60em)",

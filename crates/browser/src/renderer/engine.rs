@@ -11,7 +11,7 @@
 use rsm_engine::Commit;
 use rsm_protocol::{
     CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, DialogKind, Disposition, DocumentId,
-    EditCommand, InputEvent, LoadState, NetErrorCode, PageId, PermissionKind, Rect, RedirectMode, ReferrerPolicy, RequestId,
+    EditCommand, InputEvent, LoadState, MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PlayerId, PermissionKind, Rect, RedirectMode, ReferrerPolicy, RequestId,
     RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
 use rsm_text::FontDb;
@@ -142,6 +142,11 @@ pub trait EngineHost {
     fn history_go(&mut self, delta: i32);
     /// `location.reload()` de la pagina.
     fn reload(&mut self);
+    fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str);
+    fn media_command(&mut self, player: PlayerId, command: MediaCommand);
+    fn media_close(&mut self, player: PlayerId);
+    /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
+    fn set_fullscreen(&mut self, on: bool);
 }
 
 /// Motor de una pagina. Los metodos por defecto no hacen nada.
@@ -173,6 +178,9 @@ pub trait PageEngine {
     /// Llega antes del `load_document` del documento `ctx.doc`.
     fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext) {}
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {}
+    fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent) {}
+    /// Formatos de medios que el sistema decodifica de verdad.
+    fn set_media_formats(&mut self, formats: &[String]) {}
     /// Temporizadores y animaciones. Devuelve cuando quiere el siguiente `tick`.
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         None

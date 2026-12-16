@@ -336,3 +336,23 @@ fn fuzz_display_lists() {
     let mut px = vec![0u8; 32 * 32 * 4];
     r.render(&b.finish(), &mut px, 32, 32, 128, &[]);
 }
+
+#[test]
+fn inset_shadow_of_a_small_circle_hugs_its_edge() {
+    let mut b = Builder::new().with_background(Color::WHITE);
+    let r = Rect::new(4.0, 4.0, 12.0, 12.0);
+    b.rounded_rect(r, Radii::uniform(6.0), Color::WHITE);
+    b.box_shadow(r, Radii::uniform(6.0), Point::new(0.0, 1.0), 1.0, 0.0, Color::rgba(0, 0, 0, 255), true);
+    let list = b.finish();
+    let mut px = vec![0u8; 20 * 20 * 4];
+    Renderer::new(RenderOptions { threads: 1, ..Default::default() }, 1 << 20, 1 << 16).render(&list, &mut px, 20, 20, 80, &[]);
+    let at = |x: usize, y: usize| px[(y * 20 + x) * 4];
+    for y in 4..16 {
+        println!("{}", (4..16).map(|x| format!("{:4}", at(x, y))).collect::<String>());
+    }
+    // Arriba hay sombra; el centro y la mitad de abajo estan limpios.
+    assert!(at(10, 4) < 200, "{}", at(10, 4));
+    for (x, y) in [(10, 7), (10, 10), (9, 12), (12, 10)] {
+        assert!(at(x, y) > 250, "({x}, {y}): {}", at(x, y));
+    }
+}

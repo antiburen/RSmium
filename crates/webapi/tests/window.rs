@@ -41,7 +41,7 @@ fn antihuellas() {
         eq(screen.width % 100, 0); eq(screen.colorDepth, 24); eq(devicePixelRatio, 1);
         const t = performance.now(); eq(Math.round(t * 10) / 10, t, 'resolucion reducida');
         eq('WebSocket' in window, false); eq('SharedWorker' in window, false); eq('indexedDB' in window, false); eq('caches' in window, false);
-        eq('customElements' in window, true); eq('Audio' in window, false); eq('RTCPeerConnection' in window, false);
+        eq('customElements' in window, true); eq('Audio' in window, true); eq('RTCPeerConnection' in window, false);
         eq('CanvasRenderingContext2D' in window, false); eq('WebGLRenderingContext' in window, false); eq('Notification' in window, false);
         "#,
     );

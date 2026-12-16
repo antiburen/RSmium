@@ -49,6 +49,9 @@ pub(crate) enum ObjData {
     ImageData(u32, u32),
     Bitmap(Box<crate::canvas::BitmapData>),
     Offscreen(Box<crate::canvas::Offscreen>),
+    TimeRanges(Vec<(f64, f64)>),
+    /// Codigo y mensaje de `MediaError`.
+    MediaError(u8, String),
 }
 
 #[derive(Clone)]

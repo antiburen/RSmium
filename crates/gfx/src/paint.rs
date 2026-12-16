@@ -255,6 +255,56 @@ fn fetch(data: &[u8], w: u32, h: u32, x: i32, y: i32) -> [u32; 4] {
     }
 }
 
+/// Fila de una imagen sin giro, con la misma interpolacion bilineal que el caso general.
+/// `at` es (u inicial, paso, v) en pixeles de la imagen sin reducir.
+fn upright_row(data: &[u8], (w, h): (u32, u32), at: (f32, f32, f32), f: f32, (sl, sr): (f32, f32), op: u32, out: &mut [u32]) {
+    let ((mut u, du, v), wide) = (at, w as usize * 4);
+    let row = |y: i64| data.get(y.clamp(0, i64::from(h) - 1) as usize * wide..).and_then(|d| d.get(..wide));
+    let fixed = |x: f32| (f64::from(x) * 65536.0).floor() as i64;
+    let fv = fixed(v * f - 0.5);
+    let (Some(top), Some(bottom)) = (row(fv >> 16), row((fv >> 16) + 1)) else { return out.fill(0) };
+    let ay = ((fv >> 8) & 255) as u32;
+    let start = fixed(u * f - 0.5);
+    let step = (f64::from(du * f) * 65536.0).round() as i64;
+    let n = out.len();
+    // Escala 1 y posicion entera (lo normal en video): se copia.
+    if step == 65536 && start & 0xFF00 == 0 && ay == 0 && op == 255 && start >= 0 && u >= sl && u + (n as f32 - 1.0) < sr {
+        let x = (start >> 16) as usize * 4;
+        if let Some(src) = top.get(x..x + n * 4) {
+            for (o, p) in out.iter_mut().zip(src.as_chunks::<4>().0) {
+                *o = u32::from_le_bytes(*p);
+            }
+            return;
+        }
+    }
+    let last = i64::from(w) - 1;
+    let pixel = |r: &[u8], x: i64| {
+        let o = x.clamp(0, last) as usize * 4;
+        r.get(o..o + 4).map_or(0, |p| u32::from_le_bytes([p[0], p[1], p[2], p[3]]))
+    };
+    // Dos canales por palabra: cada producto cabe en 16 bits.
+    let mix = |a: u32, b: u32, t: u32| {
+        let even = (a & 0x00FF_00FF) * (256 - t) + (b & 0x00FF_00FF) * t;
+        let odd = ((a >> 8) & 0x00FF_00FF) * (256 - t) + ((b >> 8) & 0x00FF_00FF) * t;
+        (even, odd)
+    };
+    let mut x = start;
+    for o in out.iter_mut() {
+        *o = if u < sl || u >= sr {
+            0
+        } else {
+            let (x0, ax) = (x >> 16, ((x >> 8) & 255) as u32);
+            let (te, to) = mix(pixel(top, x0), pixel(top, x0 + 1), ax);
+            let (be, bo) = mix(pixel(bottom, x0), pixel(bottom, x0 + 1), ax);
+            let join = |a: u32, b: u32, shift: u32| (((a >> shift) & 0xFFFF) * (256 - ay) + ((b >> shift) & 0xFFFF) * ay + (1 << 15)) >> 16;
+            let px = join(te, be, 0) | (join(to, bo, 0) << 8) | (join(te, be, 16) << 16) | (join(to, bo, 16) << 24);
+            if op < 255 { scale_px(px, op) } else { px }
+        };
+        u += du;
+        x += step;
+    }
+}
+
 impl PImage {
     pub fn shade(&self, x: i32, y: i32, out: &mut [u32]) {
         let img = &*self.image;
@@ -278,6 +328,13 @@ impl PImage {
             }
         }
         let op = self.opacity;
+        if dv == 0.0 && self.inv.c == 0.0 && self.quality != ImageQuality::Pixelated {
+            // Sin giro: toda la fila sale de las mismas dos filas de la imagen.
+            if v < st || v >= sb {
+                return out.fill(0);
+            }
+            return upright_row(data, (w, h), (u, du, v), f, (sl, sr), op, out);
+        }
         for o in out.iter_mut() {
             if u < sl || v < st || u >= sr || v >= sb {
                 *o = 0;
@@ -336,6 +393,35 @@ impl PPaint {
             PPaint::Solid(c) => out.iter_mut().for_each(|o| *o = *c),
             PPaint::Gradient(g) => g.shade(x, y, out),
             PPaint::Image(i) => i.shade(x, y, out),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La via rapida de las imagenes sin giro da lo mismo que la general.
+    #[test]
+    fn upright_rows_match_the_general_sampler() {
+        let (w, h) = (37u32, 23u32);
+        let data: Vec<u8> = (0..w * h * 4).map(|i| (i.wrapping_mul(2_654_435_761) >> 21) as u8).collect();
+        let image = Image::new(w, h, data).unwrap();
+        for (scale, dx) in [(1.0f32, 0.0f32), (1.0, 3.25), (0.5, 0.0), (0.37, -2.0), (1.4, 1.5)] {
+            for opacity in [255, 100] {
+                let make = |c: f32| PImage { image: image.clone(), inv: Transform { a: scale, b: 0.0, c, d: scale, e: dx, f: 0.0 }, quality: ImageQuality::Low, src: (0.0, 0.0, w as f32, h as f32), opacity };
+                // Una inclinacion inapreciable obliga a usar la via general.
+                let (fast, slow) = (make(0.0), make(1e-12));
+                for y in 0..30 {
+                    let (mut a, mut b) = (vec![0u32; 64], vec![0u32; 64]);
+                    fast.shade(0, y, &mut a);
+                    slow.shade(0, y, &mut b);
+                    for (x, (p, q)) in a.iter().zip(&b).enumerate() {
+                        let worst = p.to_le_bytes().iter().zip(q.to_le_bytes()).map(|(m, n)| m.abs_diff(n)).max().unwrap();
+                        assert!(worst <= 2, "escala {scale}, desplazamiento {dx}, pixel ({x},{y}): {p:08x} {q:08x}");
+                    }
+                }
+            }
         }
     }
 }

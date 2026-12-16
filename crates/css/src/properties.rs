@@ -302,6 +302,17 @@ properties! {
         background_clip "background-clip": List<BgBox> = one(BgBox::BorderBox), lp::bg_clip;
         background_blend_mode "background-blend-mode": List<BlendMode> = one(BlendMode::Normal);
     }
+    group Mask mask false {
+        mask_image "mask-image": List<Image> = one(Image::None);
+        mask_position_x "mask-position-x": List<LengthPercentage> = one(PCT0), lp::position_x;
+        mask_position_y "mask-position-y": List<LengthPercentage> = one(PCT0), lp::position_y;
+        mask_size "mask-size": List<BgSize> = one(BgSize::AUTO);
+        mask_repeat "mask-repeat": List<RepeatStyle> =
+            one(RepeatStyle { x: Repeat::Repeat, y: Repeat::Repeat });
+        mask_origin "mask-origin": List<BgBox> = one(BgBox::BorderBox), lp::origin;
+        mask_clip "mask-clip": List<BgBox> = one(BgBox::BorderBox);
+        mask_composite "mask-composite": List<MaskComposite> = one(MaskComposite::Add);
+    }
     group Font font true {
         font_family "font-family": List<FontFamily> =
             one(FontFamily::Generic(GenericFamily::Serif));
@@ -463,6 +474,14 @@ properties! {
         appearance "appearance": Appearance = Appearance::None;
         touch_action "touch-action": TouchAction = TouchAction::AUTO;
         scroll_behavior "scroll-behavior": ScrollBehavior = ScrollBehavior::Auto;
+        scroll_padding_top "scroll-padding-top": AutoLength = AutoLength::Auto, scroll_padding;
+        scroll_padding_right "scroll-padding-right": AutoLength = AutoLength::Auto, scroll_padding;
+        scroll_padding_bottom "scroll-padding-bottom": AutoLength = AutoLength::Auto, scroll_padding;
+        scroll_padding_left "scroll-padding-left": AutoLength = AutoLength::Auto, scroll_padding;
+        scroll_margin_top "scroll-margin-top": Length = Length(0.0);
+        scroll_margin_right "scroll-margin-right": Length = Length(0.0);
+        scroll_margin_bottom "scroll-margin-bottom": Length = Length(0.0);
+        scroll_margin_left "scroll-margin-left": Length = Length(0.0);
         overscroll_behavior_x "overscroll-behavior-x": OverscrollBehavior =
             OverscrollBehavior::Auto;
         overscroll_behavior_y "overscroll-behavior-y": OverscrollBehavior =
@@ -507,6 +526,14 @@ properties! {
         border_block_end_color "border-block-end-color" => border_top_color, Side(1);
         border_inline_start_color "border-inline-start-color" => border_top_color, Side(2);
         border_inline_end_color "border-inline-end-color" => border_top_color, Side(3);
+        scroll_padding_block_start "scroll-padding-block-start" => scroll_padding_top, Side(0);
+        scroll_padding_block_end "scroll-padding-block-end" => scroll_padding_top, Side(1);
+        scroll_padding_inline_start "scroll-padding-inline-start" => scroll_padding_top, Side(2);
+        scroll_padding_inline_end "scroll-padding-inline-end" => scroll_padding_top, Side(3);
+        scroll_margin_block_start "scroll-margin-block-start" => scroll_margin_top, Side(0);
+        scroll_margin_block_end "scroll-margin-block-end" => scroll_margin_top, Side(1);
+        scroll_margin_inline_start "scroll-margin-inline-start" => scroll_margin_top, Side(2);
+        scroll_margin_inline_end "scroll-margin-inline-end" => scroll_margin_top, Side(3);
         inline_size "inline-size" => width, Axis(false);
         block_size "block-size" => width, Axis(true);
         min_inline_size "min-inline-size" => min_width, Axis(false);
@@ -528,6 +555,14 @@ properties! {
         border_end_end_radius "border-end-end-radius" => border_top_left_radius,
             Corner(false, false);
     }
+}
+
+/// Como `padding`: sin valores negativos.
+fn scroll_padding(p: &mut Parser, cx: &Ctx) -> Option<AutoLength> {
+    if p.keyword("auto") {
+        return Some(AutoLength::Auto);
+    }
+    ps::padding(p, cx).map(AutoLength::Length)
 }
 
 fn feature_settings(p: &mut Parser, cx: &Ctx) -> Option<List<FontSetting>> {
@@ -557,6 +592,8 @@ macro_rules! families {
 families! {
     [margin_top margin_right margin_bottom margin_left top right bottom left]
     [padding_top padding_right padding_bottom padding_left]
+    [scroll_padding_top scroll_padding_right scroll_padding_bottom scroll_padding_left]
+    [scroll_margin_top scroll_margin_right scroll_margin_bottom scroll_margin_left]
     [border_top_width border_right_width border_bottom_width border_left_width]
     [border_top_style border_right_style border_bottom_style border_left_style]
     [border_top_color border_right_color border_bottom_color border_left_color]
