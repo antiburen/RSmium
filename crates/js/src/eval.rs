@@ -54,7 +54,7 @@ fn on_big_stack<T: Send>(inline: bool, parse_depth: u32, f: impl Fn(u32, u32) ->
     r.unwrap_or_else(small)
 }
 
-fn front_end(text: &[u16], goal: &Goal, strict: bool, parse_depth: u32, env: Option<Arc<EvalEnv>>, base: u32) -> Result<Unit, SynErr> {
+pub(crate) fn front_end(text: &[u16], goal: &Goal, strict: bool, parse_depth: u32, env: Option<Arc<EvalEnv>>, base: u32) -> Result<Unit, SynErr> {
     let inline = text.len() <= if matches!(goal, Goal::Lazy(_)) { INLINE_LAZY } else { INLINE_SOURCE };
     on_big_stack(inline, parse_depth, |p, c| parse_compile(text, goal, strict, p, c, env.clone(), base))
 }
@@ -76,7 +76,7 @@ impl Runtime {
 
     /// Carga una unidad compilada; devuelve el codigo raiz. Con `stub`, el codigo raiz
     /// ocupa el lugar de una funcion aplazada y conserva su identidad.
-    fn load_unit(&mut self, unit: Unit, source: Rc<Source>, eval: bool, stub: Option<(CodeId, &Code)>) -> Res<(CodeId, Rc<Code>)> {
+    pub(crate) fn load_unit(&mut self, unit: Unit, source: Rc<Source>, eval: bool, stub: Option<(CodeId, &Code)>) -> Res<(CodeId, Rc<Code>)> {
         let mut consts = Vec::with_capacity(unit.consts.len());
         for c in &unit.consts {
             consts.push(match c {
@@ -204,7 +204,16 @@ impl Runtime {
             return Err(self.range_err("Source text is too large"));
         }
         self.charge(text.len())?;
-        let source = Rc::new(Source::new(name, text));
+        let mut source = Source::new(name, text);
+        if !matches!(goal, Goal::Script) {
+            // El codigo dinamico importa en nombre de quien lo ejecuta.
+            let caller = self.frames.last().and_then(|f| self.heap.func(f.func)).map(|f| f.code.consts.source.clone());
+            if let Some(c) = caller {
+                source.referrer = Some(c.referrer.clone().unwrap_or_else(|| c.name.as_str().into()));
+                source.module = c.module;
+            }
+        }
+        let source = Rc::new(source);
         let is_eval = matches!(goal, Goal::Eval(_));
         let unit = match front_end(text, &goal, strict, self.limits.parse_depth, env, 0) {
             Ok(u) => u,

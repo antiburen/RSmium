@@ -589,10 +589,18 @@ impl Compiler<'_> {
             Node::ImportMeta => {
                 self.emit(Op::ImportMeta(dst));
             }
-            &Node::ImportCall(e) => {
-                let t = self.tmp()?;
+            &Node::ImportCall(e, options) => {
+                let m = self.mark();
+                let t = self.tmps(2)?;
                 self.expr(e, t)?;
-                self.emit(Op::DynImport(dst));
+                if options == NIL {
+                    self.emit(Op::LoadUndef(t + 1));
+                } else {
+                    self.expr(options, t + 1)?;
+                }
+                self.at(n);
+                self.emit(Op::DynImport(dst, t, t + 1));
+                self.release(m);
             }
             Node::Array(items) => {
                 let arr = self.work_reg(dst)?;

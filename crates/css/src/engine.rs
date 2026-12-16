@@ -643,7 +643,10 @@ impl StyleEngine {
 
     fn apply_flags(&mut self, doc: &Document, node: NodeId, flags: u8) {
         if flags & DEP_HAS != 0 {
-            return self.invalidate_all();
+            let parent = doc.get(node).and_then(|n| n.parent());
+            if self.stylist.as_ref().is_none_or(|s| s.deps.has_anchor(doc, parent)) {
+                return self.invalidate_all();
+            }
         }
         if flags & DEP_ALL_SIBLINGS != 0
             && !self.dirty.all
@@ -713,13 +716,14 @@ impl StyleEngine {
     fn structure_changed(
         &mut self,
         doc: &Document,
+        node: NodeId,
         parent: Option<NodeId>,
         prev: Option<NodeId>,
         next: Option<NodeId>,
     ) {
         let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
         let deps = &stylist.deps;
-        if deps.has {
+        if deps.has && deps.has_anchor(doc, parent) && deps.may_affect_has(doc, node, next) {
             return self.invalidate_all();
         }
         if deps.empty
@@ -757,7 +761,7 @@ impl StyleEngine {
         if n.as_element().is_some() {
             self.mark(node, true);
         }
-        self.structure_changed(doc, n.parent(), n.prev_sibling(), n.next_sibling());
+        self.structure_changed(doc, node, n.parent(), n.prev_sibling(), n.next_sibling());
     }
 
     /// Avisa de que un nodo se separo de `parent`, donde estaba entre `prev` y `next` (sus
@@ -782,13 +786,13 @@ impl StyleEngine {
         } else {
             self.needs_sweep = true;
         }
-        self.structure_changed(doc, Some(parent), prev, next);
+        self.structure_changed(doc, node, Some(parent), prev, next);
     }
 
     /// Avisa de que cambio el texto contenido directamente en `parent` (afecta a `:empty`).
     pub fn text_changed(&mut self, doc: &Document, parent: NodeId) {
         let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
-        if stylist.deps.has {
+        if stylist.deps.has && stylist.deps.empty && stylist.deps.has_anchor(doc, Some(parent)) {
             return self.invalidate_all();
         }
         if stylist.deps.empty && doc.element(parent).is_some() {

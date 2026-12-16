@@ -65,6 +65,14 @@ impl Runtime {
     pub(crate) fn own(&mut self, o: ObjId, key: PropKey) -> Own {
         let key = self.norm_key(o, key);
         let ob = self.heap.obj(o);
+        if let Kind::Namespace(n) = &ob.kind {
+            // EMPTY si la variable sigue en zona muerta.
+            return match n.cell(key) {
+                Some(c) => Own::Data(c.as_cell().map_or(Value::EMPTY, |c| self.heap.cell(c)), A_W | A_E),
+                None if key == sym::TO_STRING_TAG => Own::Data(n.tag, 0),
+                None => Own::None,
+            };
+        }
         match key {
             PropKey::Index(i) => {
                 let i = i as usize;
@@ -219,6 +227,9 @@ impl Runtime {
             }
             match self.own(cur, key) {
                 Own::Data(v, _) => {
+                    if v.is_empty() && matches!(self.heap.obj(cur).kind, Kind::Namespace(_)) {
+                        return Err(self.uninit_err(key));
+                    }
                     return Ok(self.keep(v));
                 }
                 Own::Acc(g, _, _) => {
@@ -416,6 +427,7 @@ impl Runtime {
         loop {
             match self.heap.obj(cur).kind {
                 Kind::Proxy(..) => return self.proxy_set(cur, key, v, receiver),
+                Kind::Namespace(_) => return Ok(false),
                 Kind::Host(class, data) => {
                     if self.host_set(class, data, cur, key, v)? {
                         return Ok(true);
@@ -564,6 +576,7 @@ impl Runtime {
         }
         Ok(match self.own(o, key) {
             Own::None => None,
+            Own::Data(v, _) if v.is_empty() && matches!(self.heap.obj(o).kind, Kind::Namespace(_)) => return Err(self.uninit_err(key)),
             Own::Data(v, a) => Some(Desc::data(v, a)),
             Own::Acc(g, s, a) => Some(Desc::accessor(g, s, a)),
         })
@@ -574,6 +587,12 @@ impl Runtime {
         let key = self.norm_key(o, key);
         match &self.heap.obj(o).kind {
             Kind::Proxy(..) => return self.proxy_define(o, key, d),
+            Kind::Namespace(n) if n.cell(key).is_some() => {
+                let Some(cur) = self.get_own(o, key)? else { return Ok(false) };
+                let keeps = d.has & H_C == 0 || d.attrs & A_C == 0;
+                let keeps = keeps && (d.has & H_E == 0 || d.attrs & A_E != 0) && (d.has & H_W == 0 || d.attrs & A_W != 0);
+                return Ok(keeps && !d.is_accessor() && (d.has & H_VALUE == 0 || self.same_value(d.value, cur.value)));
+            }
             Kind::Typed(_) => {
                 if let PropKey::Index(i) = key {
                     if self.typed_get(o, i as usize).is_none() || d.is_accessor() {
@@ -771,6 +790,10 @@ impl Runtime {
         if matches!(self.heap.obj(o).kind, Kind::Proxy(..) | Kind::Host(..)) {
             return Ok(self.get_own(o, key)?.is_some());
         }
+        if matches!(self.heap.obj(o).kind, Kind::Namespace(_)) {
+            // Como [[GetOwnProperty]], falla si la variable sigue sin inicializar.
+            return Ok(self.get_own(o, key)?.is_some());
+        }
         Ok(!matches!(self.own(o, key), Own::None))
     }
     /// [[HasProperty]].
@@ -855,6 +878,13 @@ impl Runtime {
             let keys = self.heap.own_shape_keys(o).into_iter();
             return keys.filter(|(k, a)| matches!(k, PropKey::Str(_)) && (!only_enum || a & A_E != 0)).map(|k| k.0).collect();
         }
+        if let Kind::Namespace(n) = &self.heap.obj(o).kind {
+            let mut out: Vec<PropKey> = if strings { n.names.iter().map(|e| e.0).collect() } else { Vec::new() };
+            if symbols && !only_enum {
+                out.push(sym::TO_STRING_TAG);
+            }
+            return out;
+        }
         let mut idx: Vec<u32> = Vec::new();
         let mut rest: Vec<PropKey> = Vec::new();
         let mut syms: Vec<PropKey> = Vec::new();
@@ -917,7 +947,7 @@ impl Runtime {
     }
     /// Claves propias enumerables de tipo cadena (Object.keys, for-in, JSON...).
     pub(crate) fn enum_keys(&mut self, o: ObjId) -> Res<Vec<PropKey>> {
-        if !matches!(self.heap.obj(o).kind, Kind::Proxy(..) | Kind::Host(..)) {
+        if !matches!(self.heap.obj(o).kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_)) {
             return Ok(self.ordinary_keys(o, true, false, true));
         }
         let keys = self.own_keys(o)?;

@@ -23,6 +23,16 @@ pub const MAX_TASKS: usize = 1 << 18;
 pub const MAX_BLOB_BYTES: usize = 256 << 20;
 /// Nodos o valores que recorre como maximo `structuredClone`.
 pub const MAX_CLONE_ITEMS: usize = 1 << 20;
+/// Modulos ES por pagina, contando los que fallan.
+pub const MAX_MODULES: usize = 10_000;
+/// Distancia maxima entre un modulo y el script o `import()` que lo trajo.
+pub const MAX_MODULE_DEPTH: u32 = 1000;
+/// Bytes de un modulo y de todos los de la pagina.
+pub const MAX_MODULE_BYTES: usize = 32 << 20;
+pub const MAX_MODULE_TOTAL_BYTES: usize = 128 << 20;
+/// Bytes y reglas (por tabla) de un mapa de importacion.
+pub const MAX_IMPORT_MAP_BYTES: usize = 4 << 20;
+pub const MAX_IMPORT_MAP_ENTRIES: usize = 20_000;
 /// Bytes maximos de una cadena de cookie escrita por el script.
 pub const MAX_COOKIE_BYTES: usize = 4096;
 /// Resolucion de `performance.now()` en milisegundos.

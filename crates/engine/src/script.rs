@@ -599,7 +599,10 @@ impl w::Host for Bridge {
             q.texts.push(parent);
         }
     }
-    fn resource_element_changed(&mut self, _doc: &Document, node: NodeId) {
+    fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
+        if doc.element(node).is_some_and(|e| e.is_html("style")) {
+            self.view((), |v, _| v.install_style(doc, node));
+        }
         let mut q = self.q.borrow_mut();
         if q.resources.len() < MAX_QUEUED {
             q.resources.push(node);
@@ -718,7 +721,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
     host::FetchRequest {
         url: r.url.clone(),
         destination: match r.destination {
-            w::Destination::Script => host::Destination::Script,
+            w::Destination::Script | w::Destination::Module => host::Destination::Script,
             w::Destination::Style => host::Destination::Style,
             w::Destination::Image => host::Destination::Image,
             w::Destination::Empty | w::Destination::Document => host::Destination::Empty,
@@ -755,11 +758,15 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
 
 /// Cabecera de respuesta tal como la ve el script.
 pub(crate) fn response_head(h: &host::ResponseHead) -> w::ResponseHead {
+    let mut headers = h.headers.clone();
+    if !h.opaque && !h.content_type.is_empty() && !headers.iter().any(|x| x.0.eq_ignore_ascii_case("content-type")) {
+        headers.push(("content-type".into(), h.content_type.clone()));
+    }
     w::ResponseHead {
         url: h.url.clone(),
         status: h.status,
         status_text: h.status_text.clone(),
-        headers: h.headers.clone(),
+        headers,
         response_type: if h.opaque { "opaque" } else if h.cors { "cors" } else { "basic" }.into(),
         redirected: h.redirected,
     }

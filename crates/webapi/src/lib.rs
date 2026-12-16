@@ -26,14 +26,13 @@
 //! `Audio`, Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
 //! `CDATASection` creado por script y streams de bytes o de escritura.
 //!
-//! Limitaciones: modulos ES (se registran en [`Window::module_scripts`] y no
-//! se ejecutan); los iframes no tienen documento (`contentWindow` es null);
+//! Limitaciones: los iframes no tienen documento (`contentWindow` es null);
 //! XHR sincrono lanza `InvalidAccessError`; `document.write` solo funciona
 //! durante el analisis; las URL `javascript:` no se navegan; `eval` no se
 //! restringe por CSP (si los temporizadores con cadena); `innerText` es una
 //! aproximacion sin layout; las cadenas del DOM son UTF-8, asi que los
 //! surrogates sueltos en nodos de texto se sustituyen por U+FFFD;
-//! `StyleSheetList` y `CSSRuleList` no admiten `[i]` (si `item(i)`);
+//! `StyleSheetList` y `CSSRuleList` son fotos del momento, no listas vivas;
 //! profundidad maxima de insercion por script [`limits::MAX_DEPTH`].
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
@@ -60,6 +59,7 @@ mod input;
 mod insertion;
 pub mod limits;
 mod markup;
+mod modules;
 mod mutation;
 mod net;
 mod node;

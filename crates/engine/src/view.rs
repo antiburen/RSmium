@@ -228,6 +228,8 @@ pub(crate) struct SheetSlot {
     pub owner: Option<NodeId>,
     pub href: Option<String>,
     pub media: Option<String>,
+    /// Resumen del contenido, si la hoja se creo en cuanto un script cambio su `<style>`.
+    pub source: Option<u64>,
 }
 
 pub(crate) struct View {
@@ -478,6 +480,46 @@ impl View {
     }
 
     /// Cambiaron las hojas de estilo.
+    /// Texto de un `<style>` de CSS, su `media` y un resumen de ambos.
+    fn style_source(doc: &Document, n: NodeId) -> Option<(String, Option<String>, u64)> {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let e = doc.element(n).filter(|e| e.is_html("style") && doc.is_connected(n))?;
+        if !e.attr("type").is_none_or(|t| matches!(&*crate::util::trim(t).to_ascii_lowercase(), "" | "text/css")) {
+            return None;
+        }
+        let (text, media) = (doc.text_content(n), e.attr("media").map(str::to_string));
+        let sum = BuildHasherDefault::<DefaultHasher>::default().hash_one((&text, &media));
+        Some((text, media, sum))
+    }
+    /// La hoja de un `<style>` que un script acaba de insertar o cambiar existe en el acto:
+    /// el propio script puede pedir `sheet` y anadirle reglas. Las que importan otras hojas
+    /// siguen el camino normal, que sabe esperarlas.
+    pub fn install_style(&mut self, doc: &Document, n: NodeId) {
+        let Some((text, media, sum)) = Self::style_source(doc, n) else { return };
+        let base = self.shared.base.borrow().as_str().to_string();
+        let mut sheet = rsm_css::StyleSheet::parse(&crate::svg::preprocess(&text), Self::parse_options(doc, &base));
+        if !sheet.pending_imports().is_empty() || self.slots.iter().any(|s| s.owner == Some(n) && s.loading) {
+            return;
+        }
+        if let Some(m) = &media {
+            sheet.media = MediaList::parse_str(m);
+        }
+        for s in self.slots.iter_mut().filter(|s| s.owner == Some(n)) {
+            s.owner = None;
+            if let Some(id) = s.id.take() {
+                self.styles.remove_sheet(id);
+            }
+        }
+        let id = self.styles.add_sheet(Rc::new(sheet), rsm_css::Origin::Author);
+        self.slots.push(SheetSlot { id: Some(id), loading: false, owner: Some(n), href: None, media, source: Some(sum) });
+        self.sheets_changed();
+    }
+    /// La hoja de un `<style>` ya corresponde a su contenido actual.
+    pub fn style_is_current(&self, doc: &Document, n: NodeId) -> bool {
+        let Some(s) = self.slots.iter().rev().find(|s| s.owner == Some(n)) else { return false };
+        s.source.is_some() && s.source == Self::style_source(doc, n).map(|x| x.2)
+    }
+
     pub fn sheets_changed(&mut self) {
         self.dirty = true;
         self.check_fonts = true;

@@ -3,9 +3,11 @@
 //! Uso: `cargo run -p rsm-js --example test262 -- <dir test262> [filtro] [--fallos fichero] [--estres]`
 //! Conviene el perfil de desarrollo: el de release aborta ante un panico.
 
-use rsm_js::{ErrorKind, Limits, Runtime, Value};
+use rsm_js::{DynamicImport, ErrorKind, ErrorType, JsError, Limits, ModuleId, Rooted, Runtime, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +17,7 @@ const UNSUPPORTED: &[&str] = &[
     "Atomics", "SharedArrayBuffer", "FinalizationRegistry", "Temporal", "ShadowRealm", "iterator-helpers", "set-methods", "resizable-arraybuffer",
     "arraybuffer-transfer", "decorators", "explicit-resource-management", "Float16Array", "json-parse-with-source", "RegExp.escape", "regexp-modifiers",
     "regexp-duplicate-named-groups", "promise-try", "Array.fromAsync", "Math.sumPrecise", "uint8array-base64", "source-phase-imports", "import-defer",
-    "dynamic-import", "import-attributes", "import.meta", "top-level-await", "json-modules", "Error.isError", "iterator-sequencing", "upsert", "tail-call-optimization",
+    "Error.isError", "iterator-sequencing", "upsert", "tail-call-optimization",
     "cross-realm", "host-gc-required", "legacy-regexp", "IsHTMLDDA", "import-bytes", "import-text", "Atomics.waitAsync", "Atomics.pause", "canonical-tz", "immutable-arraybuffer",
     "nonextensible-applies-to-private", "await-dictionary", "joint-iteration", "iterator-chunking", "error-stack-accessor", "export-defer", "Iterator.prototype.join",
     "iterator-includes", "regexp-buffer-boundaries",
@@ -107,8 +109,114 @@ fn install_host(rt: &mut Runtime) {
     });
 }
 
+type Pending = Rc<RefCell<Vec<(DynamicImport, Rooted)>>>;
+
+/// Cargador de modulos desde disco: los especificadores son relativos a quien importa.
+#[derive(Default)]
+struct Loader {
+    known: HashMap<(PathBuf, Option<String>), Result<ModuleId, Rooted>>,
+    pending: Pending,
+}
+
+impl Loader {
+    fn install(rt: &mut Runtime) -> Loader {
+        let l = Loader::default();
+        let pending = l.pending.clone();
+        rt.set_dynamic_import_hook(move |rt, d| {
+            let root = rt.root(d.promise);
+            pending.borrow_mut().push((d, root));
+        });
+        l
+    }
+    /// Carga el modulo y todas sus dependencias.
+    fn load(&mut self, rt: &mut Runtime, path: &Path, kind: Option<String>, text: Option<&str>) -> Result<ModuleId, Value> {
+        let root = self.one(rt, path, kind, text)?;
+        let mut todo = vec![(root, path.to_path_buf())];
+        let mut seen = std::collections::HashSet::from([root]);
+        while let Some((m, path)) = todo.pop() {
+            for (i, r) in rt.module_requests(m).into_iter().enumerate() {
+                let p = resolve(&path, &r.specifier);
+                let d = self.one(rt, &p, r.module_type, None)?;
+                rt.set_module_dependency(m, i, d);
+                if seen.insert(d) {
+                    todo.push((d, p));
+                }
+            }
+        }
+        Ok(root)
+    }
+    fn one(&mut self, rt: &mut Runtime, path: &Path, kind: Option<String>, text: Option<&str>) -> Result<ModuleId, Value> {
+        let key = (path.to_path_buf(), kind.clone());
+        if let Some(r) = self.known.get(&key) {
+            return r.as_ref().map(|m| *m).map_err(|e| e.get(rt));
+        }
+        let text = match text {
+            Some(t) => Ok(t.to_string()),
+            None => std::fs::read_to_string(path),
+        };
+        let name = path.to_string_lossy().to_string();
+        let r = match (text, kind.as_deref()) {
+            (Ok(t), None) => rt.compile_module(&t, &name).map_err(|e| e.value),
+            (Ok(t), Some("json")) => rt.compile_json_module(&t, &name).map_err(|e| e.value),
+            _ => Err(rt.new_error(ErrorType::TypeError, "module not found")),
+        };
+        let kept = match r {
+            Ok(m) => Ok(m),
+            Err(v) => Err(rt.root(v)),
+        };
+        self.known.insert(key, kept);
+        r
+    }
+    /// Microtareas e importaciones dinamicas hasta que no quede nada.
+    fn drain(&mut self, rt: &mut Runtime) -> Result<(), JsError> {
+        loop {
+            rt.run_microtasks()?;
+            let list = std::mem::take(&mut *self.pending.borrow_mut());
+            if list.is_empty() {
+                return Ok(());
+            }
+            for (d, promise) in list {
+                let m = self.load(rt, &resolve(Path::new(&d.referrer), &d.specifier), d.module_type, None);
+                let p = promise.get(rt);
+                rt.finish_dynamic_import(p, m)?;
+                rt.run_microtasks()?;
+            }
+        }
+    }
+    /// Carga, enlaza y evalua el modulo principal.
+    fn run(&mut self, rt: &mut Runtime, path: &Path, text: &str) -> Result<(), JsError> {
+        let m = self.load(rt, path, None, Some(text)).map_err(|v| rt.to_js_error(v))?;
+        rt.link_module(m)?;
+        let p = rt.evaluate_module(m)?;
+        let p = rt.root(p);
+        // Se observa enseguida para que el rechazo no cuente como desatendido.
+        let v = p.get(rt);
+        rt.on_settled(v, |_, _| {});
+        self.drain(rt)?;
+        match rt.promise_state(p.get(rt)) {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(e)) => Err(rt.to_js_error(e)),
+            None => Err(JsError { kind: ErrorKind::Thrown, name: String::new(), message: "modulo sin terminar".into(), source: String::new(), line: 0, column: 0, stack: String::new(), value: Value::UNDEFINED }),
+        }
+    }
+}
+
+fn resolve(from: &Path, spec: &str) -> PathBuf {
+    let mut p = from.parent().unwrap_or(Path::new("")).to_path_buf();
+    for s in spec.split('/') {
+        match s {
+            "." | "" => {}
+            ".." => {
+                p.pop();
+            }
+            s => p.push(s),
+        }
+    }
+    p
+}
+
 /// Ejecuta un caso en un modo; Err describe el fallo.
-fn run_case(src: &str, meta: &Meta, harness: &HashMap<String, String>, strict: bool, stress: bool) -> Result<(), String> {
+fn run_case(path: &Path, src: &str, meta: &Meta, harness: &HashMap<String, String>, strict: bool, stress: bool) -> Result<(), String> {
     let mut rt = Runtime::new(Limits::default());
     rt.set_time_budget(Some(Duration::from_secs(if stress { 60 } else { 10 })));
     install_host(&mut rt);
@@ -128,10 +236,18 @@ fn run_case(src: &str, meta: &Meta, harness: &HashMap<String, String>, strict: b
     if stress {
         rt.set_gc_stress(true);
     }
+    let module = meta.flags.iter().any(|f| f == "module");
+    let name = path.to_string_lossy().to_string();
+    let mut loader = Loader::install(&mut rt);
     let text = if strict { format!("\"use strict\";\n{src}") } else { src.to_string() };
     if let Some((phase, ty)) = &meta.negative {
-        let module = meta.flags.iter().any(|f| f == "module");
-        let r = if phase == "parse" { rt.check_syntax_of(&text, "test.js", module) } else { rt.eval(&text, "test.js").map(|_| ()) };
+        let r = if phase == "parse" {
+            rt.check_syntax_of(&text, &name, module)
+        } else if module {
+            loader.run(&mut rt, path, &text)
+        } else {
+            rt.eval(&text, &name).map(|_| ())
+        };
         return match r {
             Ok(()) => Err(format!("se esperaba {ty}")),
             Err(e) if e.name == *ty => Ok(()),
@@ -144,10 +260,11 @@ fn run_case(src: &str, meta: &Meta, harness: &HashMap<String, String>, strict: b
             Err(e) => Err(format!("se esperaba {ty}, se obtuvo {e}")),
         };
     }
-    if let Err(e) = rt.eval(&text, "test.js") {
+    let r = if module { loader.run(&mut rt, path, &text) } else { rt.eval(&text, &name).map(|_| ()) };
+    if let Err(e) = r {
         return Err(if e.kind == ErrorKind::Timeout { "TIEMPO".into() } else { e.to_string() });
     }
-    if let Err(e) = rt.run_microtasks() {
+    if let Err(e) = loader.drain(&mut rt) {
         return Err(e.to_string());
     }
     if is_async {
@@ -205,8 +322,7 @@ fn main() {
                 let dir: String = rel.split('/').take(2).collect::<Vec<_>>().join("/");
                 let meta = parse_meta(&src);
                 let is = |x: &str| meta.flags.iter().any(|f| f == x);
-                let parse_neg = meta.negative.as_ref().is_some_and(|n| n.0 == "parse");
-                let skip = meta.features.iter().any(|x| UNSUPPORTED.contains(&x.as_str())) || (is("module") && !parse_neg) || is("CanBlockIsTrue");
+                let skip = meta.features.iter().any(|x| UNSUPPORTED.contains(&x.as_str())) || is("CanBlockIsTrue");
                 if skip {
                     stats.lock().unwrap().entry(dir).or_default()[2] += 1;
                     continue;
@@ -217,7 +333,7 @@ fn main() {
                 let modes: &[bool] = if is("onlyStrict") { &[true] } else if is("noStrict") || is("raw") || is("module") { &[false] } else { &[false, true] };
                 let mut res = Ok(());
                 for &strict in modes {
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_case(&src, &meta, &harness, strict, stress)));
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_case(f, &src, &meta, &harness, strict, stress)));
                     let r = r.unwrap_or_else(|p| {
                         let m = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
                         Err(format!("PANICO {m}"))

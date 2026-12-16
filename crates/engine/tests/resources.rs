@@ -168,3 +168,22 @@ fn late_font_failure_reveals_text() {
     assert!(t.page.idle());
     assert_eq!(glyph_runs(&t.paint()), 1);
 }
+
+/// Cambiar las hojas con fuentes a medio descargar no repite las descargas ni deja la carga colgada.
+#[test]
+fn web_fonts_survive_style_sheet_changes() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/f.woff2", "font/woff2", b"no es una fuente").resource("https://example.test/dir/g.woff2", "font/woff2", b"tampoco");
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html"), t.script.clone());
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><head><style id=v>@font-face{font-family:F;src:url(f.woff2)} p{font-family:F}</style></head><p>texto</p><b>otro</b>");
+    t.page.document_end(&mut t.host, false);
+    t.tick(0).paint();
+    assert_eq!(t.urls(), ["https://example.test/dir/f.woff2"]);
+    // La hoja nueva declara otra familia por delante de la que se esta descargando.
+    t.js("const s = document.createElement('style'); s.textContent = '@font-face{font-family:G;src:url(g.woff2)} b{font-family:G}'; document.head.append(s); const c = s.sheet; document.getElementById('v').sheet.insertRule('@font-face{font-family:H;src:url(h.woff2)}', 0); c.cssRules.length");
+    t.settle();
+    let mut urls = t.urls();
+    urls.sort();
+    assert_eq!(urls, ["https://example.test/dir/f.woff2", "https://example.test/dir/g.woff2"]);
+    assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
+}

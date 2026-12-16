@@ -75,6 +75,11 @@ impl Compiler<'_> {
 
     fn stmt_inner(&mut self, n: N) -> CResult<()> {
         match self.ast.get(n) {
+            &Node::ExportDefault(e) => {
+                let t = self.tmp()?;
+                self.named(e, t, Some(K_DEFAULT))?;
+                self.init_var(K_STARDEFAULT, t)?;
+            }
             &Node::Expr(e) => {
                 if let Node::Class(c) = self.ast.get(e)
                     && !self.ast.is_paren(e)

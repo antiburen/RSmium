@@ -1608,14 +1608,14 @@ impl Runtime {
                         sync!();
                         reg!(d) = Value::obj(tri!(self.to_object(reg!(s))));
                     }
-                    Op::ImportMeta(d) => reg!(d) = Value::UNDEFINED,
-                    Op::DynImport(d) => {
+                    Op::ImportMeta(d) => {
                         sync!();
-                        // Los modulos no se evaluan: la promesa se rechaza.
-                        let p = self.new_promise();
-                        let e = self.err(ErrKind::Error, "Dynamic import is not supported");
-                        self.reject_promise(p, e);
-                        reg!(d) = Value::obj(p);
+                        reg!(d) = tri!(self.import_meta(code.consts.source.module));
+                    }
+                    Op::DynImport(d, s, o) => {
+                        sync!();
+                        let (spec, options, source) = (reg!(s), reg!(o), code.consts.source.clone());
+                        reg!(d) = tri!(self.import_call(spec, options, &source));
                     }
                 }
             };
@@ -1629,7 +1629,7 @@ impl Runtime {
     }
 
     // ---- auxiliares de las instrucciones ----
-    fn uninit_err(&mut self, key: PropKey) -> Value {
+    pub(crate) fn uninit_err(&mut self, key: PropKey) -> Value {
         if key == atom::THIS {
             return self.err(ErrKind::Reference, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
         }
@@ -1651,7 +1651,7 @@ impl Runtime {
         for _ in 0..16 {
             let ob = self.heap.obj(cur);
             match ob.kind {
-                Kind::Proxy(..) | Kind::Host(..) | Kind::Prim(_) | Kind::Typed(_) => return None,
+                Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_) | Kind::Prim(_) | Kind::Typed(_) => return None,
                 Kind::Array(_) if key == atom::LENGTH => return Some(Value::number(ob.len as f64)),
                 _ => {}
             }
@@ -1674,7 +1674,7 @@ impl Runtime {
     #[inline]
     pub(crate) fn set_fast(&mut self, o: ObjId, key: PropKey, v: Value) -> bool {
         let ob = self.heap.obj(o);
-        if matches!(ob.kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Typed(_)) || matches!(key, PropKey::Index(_)) {
+        if matches!(ob.kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_) | Kind::Typed(_)) || matches!(key, PropKey::Index(_)) {
             return false;
         }
         if matches!(ob.kind, Kind::Array(_)) && key == atom::LENGTH {
@@ -2202,7 +2202,7 @@ impl Runtime {
         let mut cur = o;
         for _ in 0..16 {
             let ob = self.heap.obj(cur);
-            if matches!(ob.kind, Kind::Proxy(..) | Kind::Host(..)) || cur != o && self.heap.any_enumerable(cur) {
+            if matches!(ob.kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_)) || cur != o && self.heap.any_enumerable(cur) {
                 return None;
             }
             match ob.proto.as_obj() {
@@ -2231,7 +2231,7 @@ impl Runtime {
             let mut cur = Some(o);
             let mut depth = 0;
             while let Some(c) = cur {
-                let plain = !matches!(self.heap.obj(c).kind, Kind::Proxy(..) | Kind::Host(..));
+                let plain = !matches!(self.heap.obj(c).kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_));
                 if plain {
                     // Las no enumerables tambien ocultan a las de los prototipos.
                     let all = self.ordinary_keys(c, true, false, false);

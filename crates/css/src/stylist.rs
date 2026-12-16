@@ -9,7 +9,7 @@ use crate::media::ContainerCondition;
 use crate::selector::*;
 use crate::stylesheet::{CssRule, FontFaceRule, KeyframesRule, StyleSheet};
 use crate::util::{FastMap, name_hash};
-use rsm_dom::Element;
+use rsm_dom::{Document, Element, NodeId};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -71,6 +71,27 @@ pub(crate) struct Deps {
     /// Alguna de esas dependencias alcanza tambien a los descendientes del hermano.
     pub sibling_subtree: bool,
     pub has: bool,
+    /// Algun argumento de `:has()` puede cambiar de resultado con cualquier nodo.
+    has_any: bool,
+    /// Hay `+` dentro de `:has()`: importa tambien a quien separa un nodo nuevo.
+    has_adjacent: bool,
+    /// Algun compuesto de `:has()` solo pide estados, como `:has(:checked)`.
+    has_stateful: bool,
+    /// Nombres (etiqueta, id, clase o atributo) sin los que ningun otro compuesto de `:has()`
+    /// puede cumplirse.
+    has_keys: FastMap<u32, ()>,
+    /// Nombres de los elementos que llevan un `:has()`, si todos tienen alguno y miran solo a
+    /// sus descendientes (`anchor_any` indica que no es asi).
+    anchor_keys: FastMap<u32, ()>,
+    anchor_any: bool,
+}
+
+/// Elementos de un subarbol que se revisan antes de darlo por relevante para `:has()`.
+const MAX_HAS_SCAN: usize = 64;
+
+/// Elementos que nunca tienen los estados que distinguen las pseudoclases.
+fn is_metadata(name: &str) -> bool {
+    matches!(name, "script" | "style" | "link" | "meta" | "title" | "noscript" | "base")
 }
 
 fn class_key(s: &str) -> u32 {
@@ -83,6 +104,10 @@ fn id_key(s: &str) -> u32 {
 
 fn attr_key(s: &str) -> u32 {
     name_hash(s).rotate_left(13) ^ 0x85eb_ca6b
+}
+
+fn tag_key(s: &str) -> u32 {
+    name_hash(s).rotate_left(7) ^ 0xc2b2_ae35
 }
 
 impl Deps {
@@ -106,6 +131,95 @@ impl Deps {
             }
         }
         flags
+    }
+
+    /// Algun ancestro de lo que cuelga de `parent` (o el mismo) podria llevar un `:has()`.
+    pub fn has_anchor(&self, doc: &Document, parent: Option<NodeId>) -> bool {
+        if self.anchor_any {
+            return true;
+        }
+        let Some(p) = parent else { return false };
+        std::iter::once(p).chain(doc.ancestors(p)).any(|n| doc.element(n).is_some_and(|e| has_name(&self.anchor_keys, e)))
+    }
+
+    /// Insertar o quitar `node`, que iba delante de `next`, puede cambiar el resultado de algun
+    /// `:has()`. Ante la duda, si.
+    pub fn may_affect_has(&self, doc: &Document, node: NodeId, next: Option<NodeId>) -> bool {
+        if !self.has || doc.get(node).is_some_and(|n| n.as_element().is_none() && n.first_child().is_none()) {
+            // Texto y comentarios: solo importan a `:empty`.
+            return self.has && self.empty;
+        }
+        if self.has_any || doc.get(node).is_none() {
+            return true;
+        }
+        if self.has_adjacent {
+            let mut n = next;
+            while let Some(x) = n.filter(|x| doc.element(*x).is_none()) {
+                n = doc.get(x).and_then(|x| x.next_sibling());
+            }
+            if n.and_then(|n| doc.element(n)).is_some_and(|e| self.may_match_in_has(e)) {
+                return true;
+            }
+        }
+        for (i, n) in std::iter::once(node).chain(doc.descendants(node)).enumerate() {
+            if i >= MAX_HAS_SCAN || doc.element(n).is_some_and(|e| self.may_match_in_has(e)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn may_match_in_has(&self, e: &Element) -> bool {
+        self.has_stateful && !is_metadata(&e.name.as_str()) || has_name(&self.has_keys, e)
+    }
+
+    /// Anota que elementos pueden ser el sujeto de un `:has()` del compuesto `parts`.
+    fn scan_anchor(&mut self, parts: &[Simple]) {
+        if !parts.iter().any(contains_has) {
+            return;
+        }
+        let mut keys = Vec::new();
+        if parts.iter().any(|p| !has_on_subject(p)) || !subject_keys(parts, &mut keys, 0) {
+            self.anchor_any = true;
+        }
+        self.anchor_keys.extend(keys.into_iter().map(|k| (k, ())));
+    }
+
+    /// Anota de que nombres depende el argumento de un `:has()`.
+    fn scan_has(&mut self, sel: &Selector) {
+        for c in sel.compounds.iter() {
+            self.has_adjacent |= c.combinator == Combinator::NextSibling;
+            if c.parts.iter().any(|p| matches!(p, Simple::HasAnchor)) {
+                continue;
+            }
+            self.has_any |= c.parts.iter().any(is_positional);
+            self.scan_compound(&c.parts);
+        }
+    }
+    fn scan_compound(&mut self, parts: &[Simple]) {
+        if let Some(k) = parts.iter().find_map(name_key) {
+            self.has_keys.insert(k, ());
+            return;
+        }
+        for p in parts {
+            match p {
+                // Sin nombre propio, vale el de cada alternativa.
+                Simple::Is(l) | Simple::Where(l) => {
+                    for s in l.0.iter() {
+                        for c in s.compounds.iter() {
+                            self.scan_compound(&c.parts);
+                        }
+                    }
+                    return;
+                }
+                Simple::Pseudo(p) if is_state(*p) => {
+                    self.has_stateful = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.has_any = true;
     }
 
     fn add_name(&mut self, key: u32, scope: u8) {
@@ -151,6 +265,7 @@ impl Deps {
                 // Dentro de `:has()` o de `of S` se conserva tambien ese alcance.
                 scope |= outer & (DEP_HAS | DEP_SIBLINGS | DEP_ALL_SIBLINGS);
             }
+            self.scan_anchor(&c.parts);
             for p in c.parts.iter() {
                 self.simple(p, scope);
             }
@@ -173,6 +288,7 @@ impl Deps {
                 self.has = true;
                 for r in rel.iter() {
                     self.selector(&r.selector, DEP_HAS);
+                    self.scan_has(&r.selector);
                 }
             }
             Simple::Nth(n) => {
@@ -256,6 +372,88 @@ impl Deps {
             | Simple::HasAnchor => {}
         }
     }
+}
+
+/// Nombre que un elemento necesita para cumplir `s`, si es de los que piden uno.
+fn name_key(s: &Simple) -> Option<u32> {
+    match s {
+        Simple::Type { name_lower, .. } => Some(tag_key(&name_lower.as_str())),
+        Simple::Id(i) => Some(id_key(i)),
+        Simple::Class(c) => Some(class_key(c)),
+        Simple::Attr(a) => Some(attr_key(&a.name_lower.as_str())),
+        _ => None,
+    }
+}
+
+/// `e` tiene alguno de esos nombres como etiqueta, id, clase o atributo.
+fn has_name(keys: &FastMap<u32, ()>, e: &Element) -> bool {
+    let hit = |k: u32| keys.contains_key(&k);
+    hit(tag_key(&e.name.as_str()))
+        || e.attributes.iter().any(|a| {
+            let n = a.name.as_str();
+            hit(attr_key(&n))
+                || *n == *"id" && hit(id_key(&a.value))
+                || *n == *"class" && a.value.split_ascii_whitespace().any(|c| hit(class_key(c)))
+        })
+}
+
+/// Nombres de los que hace falta alguno para cumplir `parts`; `false` si no se puede decir.
+fn subject_keys(parts: &[Simple], out: &mut Vec<u32>, depth: u32) -> bool {
+    if let Some(k) = parts.iter().find_map(name_key) {
+        out.push(k);
+        return true;
+    }
+    let list = parts.iter().find_map(|p| match p {
+        Simple::Is(l) | Simple::Where(l) | Simple::Parent(Some(l)) => Some(l),
+        _ => None,
+    });
+    list.is_some_and(|l| depth < 8 && l.0.iter().all(|s| s.compounds.first().is_some_and(|c| subject_keys(&c.parts, out, depth + 1))))
+}
+
+fn contains_has(s: &Simple) -> bool {
+    match s {
+        Simple::Has(_) => true,
+        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => l.0.iter().any(|s| s.compounds.iter().any(|c| c.parts.iter().any(contains_has))),
+        Simple::Nth(n) => n.of.as_ref().is_some_and(|l| l.0.iter().any(|s| s.compounds.iter().any(|c| c.parts.iter().any(contains_has)))),
+        _ => false,
+    }
+}
+
+/// Los `:has()` de `s` se aplican al propio elemento y miran solo a sus descendientes.
+fn has_on_subject(s: &Simple) -> bool {
+    match s {
+        Simple::Has(rel) => rel.iter().all(|r| matches!(r.combinator, Combinator::Descendant | Combinator::Child)),
+        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => l.0.iter().all(|s| {
+            s.compounds.iter().enumerate().all(|(i, c)| if i == 0 { c.parts.iter().all(has_on_subject) } else { !c.parts.iter().any(contains_has) })
+        }),
+        Simple::Nth(_) => !contains_has(s),
+        _ => true,
+    }
+}
+
+/// El resultado depende de otros elementos, no solo del propio: posicion entre los hermanos,
+/// contenido, o un selector complejo anidado.
+fn is_positional(s: &Simple) -> bool {
+    use PseudoClass as P;
+    match s {
+        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => l.0.iter().any(|s| s.compounds.len() != 1 || s.compounds[0].parts.iter().any(is_positional)),
+        Simple::Nth(_) | Simple::Parent(None) => true,
+        Simple::Pseudo(p) => {
+            matches!(p, P::Empty | P::FirstChild | P::LastChild | P::OnlyChild | P::FirstOfType | P::LastOfType | P::OnlyOfType | P::Root | P::Scope)
+        }
+        _ => false,
+    }
+}
+
+/// Estados de enlaces, controles y elementos con los que se interactua.
+fn is_state(p: PseudoClass) -> bool {
+    use PseudoClass as P;
+    matches!(
+        p,
+        P::Hover | P::Active | P::Focus | P::FocusVisible | P::FocusWithin | P::Link | P::Visited | P::AnyLink | P::Checked | P::Indeterminate | P::Disabled | P::Enabled
+            | P::Required | P::Optional | P::PlaceholderShown | P::Default | P::Valid | P::Invalid | P::InRange | P::OutOfRange | P::UserValid | P::UserInvalid | P::Fullscreen
+            | P::Modal | P::PopoverOpen | P::Open | P::Autofill | P::Playing | P::Paused
+    )
 }
 
 /// Filtro de Bloom con contadores sobre los nombres (etiqueta, id y clases) de los ancestros

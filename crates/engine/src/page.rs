@@ -820,6 +820,9 @@ impl Doc {
             return;
         }
         if scripted && e.is_html("style") {
+            if self.view.style_is_current(doc, n) {
+                return;
+            }
             self.drop_sheets(n);
         }
         let doc = self.dom.doc();
@@ -836,7 +839,7 @@ impl Doc {
             "style" => {
                 let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
                 let text = doc.text_content(n);
-                if css && !text.trim().is_empty() {
+                if css && (!text.trim().is_empty() || self.dom.scripted()) {
                     let media = e.attr("media").map(str::to_string);
                     let slot = self.slot(Some(n), None, media.clone());
                     let url: Rc<str> = self.base.as_str().into();
@@ -1118,7 +1121,7 @@ impl Doc {
 
     /// Posicion de la hoja de un elemento, en el orden en que aparecen.
     fn slot(&mut self, owner: Option<NodeId>, href: Option<String>, media: Option<String>) -> usize {
-        self.view.slots.push(SheetSlot { id: None, loading: true, owner, href, media });
+        self.view.slots.push(SheetSlot { id: None, loading: true, owner, href, media, source: None });
         self.view.slots.len() - 1
     }
 
@@ -1166,6 +1169,10 @@ impl Doc {
         let has = |w: &str| rel.split_ascii_whitespace().any(|r| r == w);
         let Some(url) = e.attr("href").map(trim).filter(|h| !h.is_empty()).and_then(|h| self.base.join(h).ok()).filter(allowed) else { return };
         let (cors, policy) = (e.attr("crossorigin").map(str::to_string), e.attr("referrerpolicy").map(str::to_string));
+        if has("modulepreload") {
+            self.js(|w| w.preload_module(n));
+            return self.drain(host);
+        }
         let (style, icon) = (has("stylesheet") && !has("alternate"), has("icon"));
         let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
         let disabled = e.attr("disabled").is_some();
