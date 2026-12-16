@@ -36,7 +36,7 @@ fn encode(k: TKind, v: Raw, little: bool) -> ([u8; 8], usize) {
     let mut out = [0u8; 8];
     let n = k.size();
     let (f, i) = match v {
-        Raw::Num(f) => (f, crate::numconv::to_uint64(f)),
+        Raw::Num(f) => (if f.is_nan() { f64::NAN } else { f }, crate::numconv::to_uint64(f)),
         Raw::Int(i) => (i as f64, i),
     };
     let bytes: [u8; 8] = match k {
@@ -804,11 +804,11 @@ pub(super) fn init(rt: &mut Runtime) {
     let g = rt.global;
     for (i, (kind, p, name)) in KINDS.into_iter().enumerate() {
         let proto = rt.proto(p);
-        rt.heap.obj_mut(proto).proto = Value::obj(tp);
+        rt.heap.obj_mut(proto).proto = (Value::obj(tp)).into();
         let c = rt.native_data(name, 3, typed_ctor, i as i32, Value::UNDEFINED);
         rt.typed_ctors.push(c);
         rt.heap.obj_mut(c).flags |= oflags::CTOR;
-        rt.heap.obj_mut(c).proto = Value::obj(tc);
+        rt.heap.obj_mut(c).proto = (Value::obj(tc)).into();
         rt.heap.add_prop(c, atom::PROTOTYPE, 0, Value::obj(proto));
         rt.def(proto, atom::CONSTRUCTOR, Value::obj(c), A_WC);
         let size = Value::int(kind.size() as i32);

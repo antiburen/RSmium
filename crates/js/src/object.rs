@@ -69,16 +69,16 @@ impl Runtime {
             PropKey::Index(i) => {
                 let i = i as usize;
                 match &ob.kind {
-                    Kind::Array => {
-                        if let Some(&v) = ob.elems.get(i)
+                    Kind::Array(_) => {
+                        if let Some(&v) = ob.elems().get(i)
                             && !v.is_empty()
                         {
                             return Own::Data(v, A_WEC);
                         }
                     }
                     Kind::Arguments(map) => {
-                        let cell = map.get(i).and_then(|c| c.as_cell());
-                        if let Some(&v) = ob.elems.get(i)
+                        let cell = map.map.get(i).and_then(|c| c.as_cell());
+                        if let Some(&v) = ob.elems().get(i)
                             && !v.is_empty()
                         {
                             return Own::Data(cell.map_or(v, |c| self.heap.cell(c)), A_WEC);
@@ -114,7 +114,7 @@ impl Runtime {
             PropKey::Str(_) => {
                 if key == atom::LENGTH {
                     match &ob.kind {
-                        Kind::Array => {
+                        Kind::Array(_) => {
                             let w = if ob.flags & oflags::LEN_RO != 0 { 0 } else { A_W };
                             return Own::Data(Value::number(ob.len as f64), w);
                         }
@@ -195,15 +195,8 @@ impl Runtime {
         }
     }
     pub(crate) fn char_str(&mut self, c: u16) -> Value {
-        if c < 256 {
-            if self.small_ints.is_empty() {
-                self.num_to_str(0.0);
-            }
-            if (48..58).contains(&c) {
-                return Value::str(self.small_ints[(c - 48) as usize]);
-            }
-        }
-        self.new_string(crate::strings::Str::from_u16(&[c]))
+        let id = self.heap.char_str(c);
+        self.keep(Value::str(id))
     }
 
     /// [[Get]] con receptor.
@@ -264,15 +257,15 @@ impl Runtime {
             let i = i as usize;
             let ob = self.heap.obj_mut(o);
             match &ob.kind {
-                Kind::Array if i < ob.elems.len() && !ob.elems[i].is_empty() => {
-                    ob.elems[i] = v;
+                Kind::Array(_) if i < ob.elems().len() && !ob.elems()[i].is_empty() => {
+                    ob.elems_mut()[i] = v;
                     return Ok(true);
                 }
                 Kind::Arguments(map) => {
-                    let cell = map.get(i).and_then(|c| c.as_cell());
-                    let dense = i < ob.elems.len() && !ob.elems[i].is_empty();
+                    let cell = map.map.get(i).and_then(|c| c.as_cell());
+                    let dense = i < ob.elems().len() && !ob.elems()[i].is_empty();
                     if dense {
-                        ob.elems[i] = v;
+                        ob.elems_mut()[i] = v;
                     }
                     if let Some(c) = cell {
                         self.heap.set_cell(c, v);
@@ -287,7 +280,7 @@ impl Runtime {
                 }
                 _ => {}
             }
-        } else if key == atom::LENGTH && matches!(self.heap.obj(o).kind, Kind::Array) {
+        } else if key == atom::LENGTH && matches!(self.heap.obj(o).kind, Kind::Array(_)) {
             return self.set_array_length(o, v);
         }
         let shape = self.heap.obj(o).shape;
@@ -298,36 +291,40 @@ impl Runtime {
     }
 
     fn note_index_proto(&mut self, o: ObjId) {
-        self.index_protos |= o == self.proto(P::Array) || o == self.proto(P::Object);
+        if o == self.proto(P::Array) || o == self.proto(P::Object) {
+            self.index_protos = true;
+            self.grow_proto = ProtoRef::NONE;
+        }
     }
     /// Crea una propiedad de datos nueva (se supone que no existe y que el objeto es extensible).
     pub(crate) fn add_own(&mut self, o: ObjId, key: PropKey, v: Value, attrs: u8) -> Res<bool> {
         if let PropKey::Index(i) = key {
             self.note_index_proto(o);
             let ob = self.heap.obj_mut(o);
-            if matches!(ob.kind, Kind::Array) {
+            if matches!(ob.kind, Kind::Array(_)) {
                 if i >= ob.len {
                     if ob.flags & oflags::LEN_RO != 0 {
                         return Ok(false);
                     }
                     ob.len = i + 1;
                 }
-                let n = ob.elems.len();
+                let n = ob.elems().len();
                 let dense = attrs == A_WEC && (i as usize) <= n + 64 && ob.flags & oflags::SPARSE == 0;
                 if dense {
                     let i = i as usize;
                     if i < n {
-                        ob.elems[i] = v;
+                        ob.elems_mut()[i] = v;
                     } else {
                         if i > n {
-                            ob.elems.resize(i, Value::EMPTY);
+                            ob.elems_mut().resize(i, Value::EMPTY);
                         }
-                        ob.elems.push(v);
-                        if ob.elems.len() == ob.elems.capacity() {
-                            let add = ob.elems.len().max(4);
+                        let e = ob.elems_mut();
+                        if e.len() == e.capacity() {
+                            let add = e.len().max(4);
                             self.charge(add * 8)?;
-                            self.heap.obj_mut(o).elems.reserve(add);
+                            self.heap.obj_mut(o).elems_mut().reserve_exact(add);
                         }
+                        self.heap.obj_mut(o).elems_mut().push(v);
                     }
                     return Ok(true);
                 }
@@ -346,7 +343,7 @@ impl Runtime {
     /// Pasa los elementos densos de un array a propiedades con clave de indice.
     pub(crate) fn sparsify(&mut self, o: ObjId) {
         let ob = self.heap.obj_mut(o);
-        let elems = std::mem::take(&mut ob.elems);
+        let elems = std::mem::take(ob.elems_mut());
         ob.flags |= oflags::SPARSE;
         for (i, v) in elems.into_iter().enumerate() {
             if v.is_empty() {
@@ -360,7 +357,7 @@ impl Runtime {
     fn unmap_arg(&mut self, o: ObjId, key: PropKey) {
         if let PropKey::Index(i) = key
             && let Kind::Arguments(m) = &mut self.heap.obj_mut(o).kind
-            && let Some(c) = m.get_mut(i as usize)
+            && let Some(c) = m.map.get_mut(i as usize)
         {
             *c = Value::UNDEFINED;
         }
@@ -381,10 +378,11 @@ impl Runtime {
             return Ok(len == ob.len);
         }
         if len < ob.len {
-            if (len as usize) < ob.elems.len() {
-                ob.elems.truncate(len as usize);
-                if ob.elems.capacity() > ob.elems.len() * 4 + 16 {
-                    ob.elems.shrink_to_fit();
+            if (len as usize) < ob.elems().len() {
+                ob.elems_mut().truncate(len as usize);
+                let e = ob.elems_mut();
+                if e.capacity() > e.len() * 4 + 16 {
+                    e.shrink_to_fit();
                 }
             }
             if ob.flags & oflags::SPARSE != 0 {
@@ -590,7 +588,7 @@ impl Runtime {
                     return Ok(true);
                 }
             }
-            Kind::Array if key == atom::LENGTH => {
+            Kind::Array(_) if key == atom::LENGTH => {
                 // La conversion (doble) del valor precede a las validaciones.
                 let mut new_len = None;
                 if d.has & H_VALUE != 0 {
@@ -634,7 +632,7 @@ impl Runtime {
                     if matches!(key, PropKey::Index(_)) {
                         self.note_index_proto(o);
                     }
-                    if matches!(key, PropKey::Index(_)) && matches!(self.heap.obj(o).kind, Kind::Array | Kind::Arguments(_)) {
+                    if matches!(key, PropKey::Index(_)) && matches!(self.heap.obj(o).kind, Kind::Array(_) | Kind::Arguments(_)) {
                         self.sparsify(o);
                         self.bump_len(o, key);
                     }
@@ -642,7 +640,7 @@ impl Runtime {
                     return Ok(true);
                 }
                 if let PropKey::Index(i) = key
-                    && matches!(self.heap.obj(o).kind, Kind::Array)
+                    && matches!(self.heap.obj(o).kind, Kind::Array(_))
                     && i >= self.heap.obj(o).len
                     && self.heap.obj(o).flags & oflags::LEN_RO != 0
                 {
@@ -742,14 +740,14 @@ impl Runtime {
     fn bump_len(&mut self, o: ObjId, key: PropKey) {
         if let PropKey::Index(i) = key {
             let ob = self.heap.obj_mut(o);
-            if matches!(ob.kind, Kind::Array) && i >= ob.len {
+            if matches!(ob.kind, Kind::Array(_)) && i >= ob.len {
                 ob.len = i + 1;
             }
         }
     }
     /// Sustituye valor y atributos de una propiedad propia existente.
     fn replace_own(&mut self, o: ObjId, key: PropKey, v: Value, attrs: u8) {
-        if matches!(key, PropKey::Index(_)) && matches!(self.heap.obj(o).kind, Kind::Array | Kind::Arguments(_)) && self.heap.obj(o).flags & oflags::SPARSE == 0 {
+        if matches!(key, PropKey::Index(_)) && matches!(self.heap.obj(o).kind, Kind::Array(_) | Kind::Arguments(_)) && self.heap.obj(o).flags & oflags::SPARSE == 0 {
             self.sparsify(o);
         }
         let shape = self.heap.obj(o).shape;
@@ -829,11 +827,11 @@ impl Runtime {
                 self.unmap_arg(o, key);
                 if let PropKey::Index(i) = key {
                     let ob = self.heap.obj_mut(o);
-                    if (i as usize) < ob.elems.len() {
-                        if i as usize + 1 == ob.elems.len() {
-                            ob.elems.pop();
+                    if (i as usize) < ob.elems().len() {
+                        if i as usize + 1 == ob.elems().len() {
+                            ob.elems_mut().pop();
                         } else {
-                            ob.elems[i as usize] = Value::EMPTY;
+                            ob.elems_mut()[i as usize] = Value::EMPTY;
                         }
                         return Ok(true);
                     }
@@ -847,14 +845,24 @@ impl Runtime {
     /// Claves propias de un objeto ordinario en el orden de la especificacion.
     /// `strings`/`symbols` filtran por tipo; con `only_enum` solo las enumerables.
     pub(crate) fn ordinary_keys(&mut self, o: ObjId, strings: bool, symbols: bool, only_enum: bool) -> Vec<PropKey> {
+        if strings
+            && !symbols
+            && let ob = self.heap.obj(o)
+            && matches!(ob.kind, Kind::Plain | Kind::Func(_))
+            && !self.heap.is_dict(ob.shape)
+        {
+            // Forma compartida: sin claves de indice.
+            let keys = self.heap.own_shape_keys(o).into_iter();
+            return keys.filter(|(k, a)| matches!(k, PropKey::Str(_)) && (!only_enum || a & A_E != 0)).map(|k| k.0).collect();
+        }
         let mut idx: Vec<u32> = Vec::new();
         let mut rest: Vec<PropKey> = Vec::new();
         let mut syms: Vec<PropKey> = Vec::new();
         let ob = self.heap.obj(o);
         if strings {
             match &ob.kind {
-                Kind::Array | Kind::Arguments(_) => {
-                    idx.extend(ob.elems.iter().enumerate().filter(|(_, v)| !v.is_empty()).map(|(i, _)| i as u32));
+                Kind::Array(_) | Kind::Arguments(_) => {
+                    idx.extend(ob.elems().iter().enumerate().filter(|(_, v)| !v.is_empty()).map(|(i, _)| i as u32));
                 }
                 Kind::Typed(_) => {
                     let n = self.typed_len(o);
@@ -870,7 +878,7 @@ impl Runtime {
         }
         let dense = idx.len();
         let ob = self.heap.obj(o);
-        let is_arr = matches!(ob.kind, Kind::Array);
+        let is_arr = matches!(ob.kind, Kind::Array(_));
         let is_str = matches!(ob.kind, Kind::Prim(p) if p.is_string());
         for (k, a) in self.heap.own_shape_keys(o) {
             if only_enum && a & A_E == 0 {
@@ -932,14 +940,14 @@ impl Runtime {
         if matches!(self.heap.obj(o).kind, Kind::Proxy(..)) {
             return self.proxy_get_proto(o);
         }
-        Ok(self.heap.obj(o).proto)
+        Ok(self.heap.obj(o).proto.value())
     }
     /// [[SetPrototypeOf]].
     pub(crate) fn set_proto(&mut self, o: ObjId, proto: Value) -> Res<bool> {
         if matches!(self.heap.obj(o).kind, Kind::Proxy(..)) {
             return self.proxy_set_proto(o, proto);
         }
-        if self.heap.obj(o).proto == proto {
+        if self.heap.obj(o).proto == proto.into() {
             return Ok(true);
         }
         if self.heap.obj(o).flags & oflags::EXTENSIBLE == 0 || o == self.proto(P::Object) {
@@ -955,13 +963,19 @@ impl Runtime {
             if matches!(self.heap.obj(x).kind, Kind::Proxy(..)) {
                 break;
             }
-            p = self.heap.obj(x).proto;
+            p = self.heap.obj(x).proto.value();
             steps += 1;
             if steps > 100_000 {
                 return Ok(false);
             }
         }
-        self.heap.obj_mut(o).proto = proto;
+        self.heap.touch(o);
+        // Los prototipos de los arrays dejan de ser los conocidos.
+        if o == self.proto(P::Array) {
+            self.index_protos = true;
+            self.grow_proto = ProtoRef::NONE;
+        }
+        self.heap.obj_mut(o).proto = (proto).into();
         Ok(true)
     }
     pub(crate) fn is_extensible(&mut self, o: ObjId) -> Res<bool> {
@@ -984,7 +998,7 @@ impl Runtime {
         let mut steps = 0;
         loop {
             match self.heap.obj(o).kind {
-                Kind::Array => return Ok(true),
+                Kind::Array(_) => return Ok(true),
                 Kind::Proxy(t, h) => {
                     if h.is_null() {
                         return Err(self.type_err("Cannot perform 'IsArray' on a proxy that has been revoked"));
@@ -1007,7 +1021,7 @@ impl Runtime {
             return Ok(n);
         }
         let ob = self.heap.obj(o);
-        if matches!(ob.kind, Kind::Array) {
+        if matches!(ob.kind, Kind::Array(_)) {
             return Ok(ob.len as usize);
         }
         let v = self.get_o(o, atom::LENGTH)?;
@@ -1016,24 +1030,16 @@ impl Runtime {
     /// Array denso sin huecos ni propiedades de indice aparte: permite accesos directos.
     pub(crate) fn is_dense(&self, o: ObjId) -> bool {
         let ob = self.heap.obj(o);
-        matches!(ob.kind, Kind::Array) && ob.flags & oflags::SPARSE == 0 && ob.elems.len() == ob.len as usize
+        matches!(ob.kind, Kind::Array(_)) && ob.flags & oflags::SPARSE == 0 && ob.elems().len() == ob.len as usize
     }
     pub(crate) fn array_push(&mut self, arr: ObjId, v: Value) -> Res<()> {
-        let ob = self.heap.obj_mut(arr);
-        if ob.elems.len() == ob.len as usize && ob.flags & (oflags::SPARSE | oflags::LEN_RO) == 0 && ob.len < u32::MAX - 1 {
-            if ob.elems.len() == ob.elems.capacity() {
-                let add = ob.elems.len().max(4);
-                self.charge(add * 8)?;
-                let ob = self.heap.obj_mut(arr);
-                ob.elems.reserve(add);
-                ob.elems.push(v);
-                ob.len += 1;
-                return Ok(());
-            }
-            ob.elems.push(v);
-            ob.len += 1;
+        if self.heap.push_elem(arr, v) {
             return Ok(());
         }
+        if self.heap.bytes > self.heap.limit {
+            return Err(self.oom());
+        }
+        let ob = self.heap.obj(arr);
         let len = ob.len;
         if len >= u32::MAX - 1 {
             return Err(self.range_err("Invalid array length"));
@@ -1044,7 +1050,7 @@ impl Runtime {
     pub(crate) fn list_from(&mut self, v: Value) -> Res<Vec<Value>> {
         let Some(o) = v.as_obj() else { return Err(self.type_err("CreateListFromArrayLike called on non-object")) };
         if self.is_dense(o) {
-            let v = self.heap.obj(o).elems.clone();
+            let v = self.heap.obj(o).elems().to_vec();
             self.tmp.extend(v.iter().filter(|x| x.is_heap()));
             return Ok(v);
         }

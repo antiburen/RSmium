@@ -26,7 +26,10 @@ impl Runtime {
         if c == Value::obj(self.proto(P::ArrayCtor)) {
             // Camino habitual: el constructor intrinseco y su especie sin modificar.
             let ctor = self.proto(P::ArrayCtor);
-            if matches!(self.own(ctor, sym::SPECIES), Own::Acc(..)) {
+            if let Own::Acc(g, ..) = self.own(ctor, sym::SPECIES) {
+                if g == Value::obj(self.proto(P::ArraySpecies)) {
+                    return self.array_with_len(len as f64);
+                }
                 let s = self.get_o(ctor, sym::SPECIES)?;
                 if s == c {
                     return self.array_with_len(len as f64);
@@ -52,8 +55,8 @@ impl Runtime {
     #[inline]
     pub(crate) fn elem(&mut self, o: ObjId, i: usize) -> Res<Value> {
         let ob = self.heap.obj(o);
-        if matches!(ob.kind, Kind::Array)
-            && let Some(&v) = ob.elems.get(i)
+        if matches!(ob.kind, Kind::Array(_))
+            && let Some(&v) = ob.elems().get(i)
             && !v.is_empty()
         {
             return Ok(v);
@@ -63,8 +66,8 @@ impl Runtime {
     }
     pub(crate) fn has_elem(&mut self, o: ObjId, i: usize) -> Res<bool> {
         let ob = self.heap.obj(o);
-        if matches!(ob.kind, Kind::Array)
-            && let Some(&v) = ob.elems.get(i)
+        if matches!(ob.kind, Kind::Array(_))
+            && let Some(&v) = ob.elems().get(i)
             && !v.is_empty()
         {
             return Ok(true);
@@ -91,11 +94,11 @@ impl Runtime {
         if !self.is_dense(o) {
             return None;
         }
-        let e = &self.heap.obj(o).elems;
+        let e = &self.heap.obj(o).elems();
         if e.iter().any(|v| v.is_empty()) {
             return None;
         }
-        Some(e.clone())
+        Some(e.to_vec())
     }
 }
 
@@ -112,7 +115,7 @@ fn array_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         let v = rt.args_vec(&a);
         rt.new_array(v)
     };
-    rt.heap.obj_mut(arr).proto = proto;
+    rt.heap.obj_mut(arr).proto = (proto).into();
     Ok(Value::obj(arr))
 }
 fn is_array(rt: &mut Runtime, a: Args) -> Res<Value> {
@@ -217,8 +220,8 @@ fn concat(rt: &mut Runtime, a: Args) -> Res<Value> {
                 rt.charge(vals.len() * 8)?;
                 rt.work(vals.len())?;
                 let ob = rt.heap.obj_mut(out);
-                ob.elems.extend_from_slice(&vals);
-                ob.len = ob.elems.len() as u32;
+                ob.elems_mut().extend_from_slice(&vals);
+                ob.len = ob.elems().len() as u32;
                 n += len;
                 continue;
             }
@@ -292,17 +295,22 @@ fn each(rt: &mut Runtime, a: Args) -> Res<Value> {
     let mark = rt.tmp.len();
     for i in 0..len {
         rt.tmp.truncate(mark);
-        if !typed && !rt.has_elem(o, i)? {
-            rt.work(32)?;
-            continue;
+        let mut v = rt.heap.elem(o, i);
+        if v.is_empty() {
+            if !typed && !rt.has_elem(o, i)? {
+                rt.work(32)?;
+                continue;
+            }
+            v = rt.elem(o, i)?;
         }
-        let v = rt.elem(o, i)?;
         let r = rt.call(f, this_arg, &[v, Value::number(i as f64), Value::obj(o)])?;
         match which {
             0 if !rt.truthy(r) => return Ok(Value::FALSE),
             1 if rt.truthy(r) => return Ok(Value::TRUE),
             3 => {
-                if let Some(out) = out {
+                if let Some(out) = out
+                    && !rt.heap.fill_elem(out, i, r)
+                {
                     let k = rt.index_key(i);
                     rt.create_data(out, k, r)?;
                 }
@@ -505,10 +513,10 @@ fn pop(rt: &mut Runtime, a: Args) -> Res<Value> {
     let o = rt.to_object(a.this)?;
     if rt.is_dense(o) && rt.heap.obj(o).flags & oflags::LEN_RO == 0 {
         let ob = rt.heap.obj_mut(o);
-        if let Some(&v) = ob.elems.last()
+        if let Some(&v) = ob.elems().last()
             && !v.is_empty()
         {
-            ob.elems.pop();
+            ob.elems_mut().pop();
             ob.len -= 1;
             return Ok(v);
         }
@@ -575,8 +583,8 @@ fn reduce(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 fn reverse(rt: &mut Runtime, a: Args) -> Res<Value> {
     let o = rt.to_object(a.this)?;
-    if rt.is_dense(o) && rt.heap.obj(o).elems.iter().all(|v| !v.is_empty()) {
-        rt.heap.obj_mut(o).elems.reverse();
+    if rt.is_dense(o) && rt.heap.obj(o).elems().iter().all(|v| !v.is_empty()) {
+        rt.heap.obj_mut(o).elems_mut().reverse();
         return Ok(Value::obj(o));
     }
     let len = rt.length_of(o)?;
@@ -602,11 +610,11 @@ fn reverse(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 fn shift(rt: &mut Runtime, a: Args) -> Res<Value> {
     let o = rt.to_object(a.this)?;
-    if rt.is_dense(o) && rt.heap.obj(o).flags & oflags::LEN_RO == 0 && rt.heap.obj(o).elems.first().is_some_and(|v| !v.is_empty()) {
-        let n = rt.heap.obj(o).elems.len();
+    if rt.is_dense(o) && rt.heap.obj(o).flags & oflags::LEN_RO == 0 && rt.heap.obj(o).elems().first().is_some_and(|v| !v.is_empty()) {
+        let n = rt.heap.obj(o).elems().len();
         rt.work(n)?;
         let ob = rt.heap.obj_mut(o);
-        let v = ob.elems.remove(0);
+        let v = ob.elems_mut().remove(0);
         ob.len -= 1;
         return Ok(v);
     }
@@ -632,14 +640,14 @@ fn shift(rt: &mut Runtime, a: Args) -> Res<Value> {
 fn unshift(rt: &mut Runtime, a: Args) -> Res<Value> {
     let o = rt.to_object(a.this)?;
     let n = a.argc as usize;
-    if rt.is_plain_dense(o) && rt.heap.obj(o).elems.iter().all(|v| !v.is_empty()) {
+    if rt.is_plain_dense(o) && rt.heap.obj(o).elems().iter().all(|v| !v.is_empty()) {
         let items = rt.args_vec(&a);
-        let len = rt.heap.obj(o).elems.len();
+        let len = rt.heap.obj(o).elems().len();
         rt.charge(n * 8)?;
         rt.work(len + n)?;
         let ob = rt.heap.obj_mut(o);
-        ob.elems.splice(0..0, items);
-        ob.len = ob.elems.len() as u32;
+        ob.elems_mut().splice(0..0, items);
+        ob.len = ob.elems().len() as u32;
         return Ok(Value::number(ob.len as f64));
     }
     let len = rt.length_of(o)?;
@@ -678,7 +686,7 @@ fn slice(rt: &mut Runtime, a: Args) -> Res<Value> {
         rt.charge(count * 8)?;
         rt.work(count)?;
         let ob = rt.heap.obj_mut(out);
-        ob.elems = vals[start..start + count].to_vec();
+        *ob.elems_mut() = vals[start..start + count].to_vec();
         ob.len = count as u32;
         return Ok(Value::obj(out));
     }
@@ -704,7 +712,7 @@ impl Runtime {
     /// Array intrinseco recien creado de longitud `len` y aun sin elementos.
     fn is_dense_empty(&self, o: ObjId, len: usize) -> bool {
         let ob = self.heap.obj(o);
-        matches!(ob.kind, Kind::Array) && ob.elems.is_empty() && ob.len as usize == len && ob.flags & oflags::SPARSE == 0 && len <= MAX_DENSE && ob.proto == Value::obj(self.proto(P::Array))
+        matches!(ob.kind, Kind::Array(_)) && ob.elems().is_empty() && ob.len as usize == len && ob.flags & oflags::SPARSE == 0 && len <= MAX_DENSE && ob.proto.as_obj() == Some(self.proto(P::Array))
     }
 
     /// Ordenacion por mezcla estable con comparador que puede fallar.
@@ -830,15 +838,15 @@ fn splice(rt: &mut Runtime, a: Args) -> Res<Value> {
         return Err(rt.type_err("Invalid array length"));
     }
     let out = rt.array_species(o, del)?;
-    if rt.is_plain_dense(o) && rt.is_dense_empty(out, del) && rt.heap.obj(o).elems.iter().all(|v| !v.is_empty()) {
+    if rt.is_plain_dense(o) && rt.is_dense_empty(out, del) && rt.heap.obj(o).elems().iter().all(|v| !v.is_empty()) {
         rt.charge(items.len() * 8 + del * 8)?;
         rt.work(len)?;
-        let removed: Vec<Value> = rt.heap.obj_mut(o).elems.splice(start..start + del, items).collect();
+        let removed: Vec<Value> = rt.heap.obj_mut(o).elems_mut().splice(start..start + del, items).collect();
         let ob = rt.heap.obj_mut(o);
-        ob.len = ob.elems.len() as u32;
+        ob.len = ob.elems().len() as u32;
         let ob = rt.heap.obj_mut(out);
         ob.len = removed.len() as u32;
-        ob.elems = removed;
+        *ob.elems_mut() = removed;
         return Ok(Value::obj(out));
     }
     for i in 0..del {
@@ -974,13 +982,18 @@ fn with(rt: &mut Runtime, a: Args) -> Res<Value> {
 
 pub(super) fn init(rt: &mut Runtime) {
     let p = rt.proto(P::Array);
-    rt.heap.obj_mut(p).kind = Kind::Array;
+    rt.heap.obj_mut(p).kind = Kind::Array(Vec::new());
     let c = rt.make_ctor("Array", 1, array_ctor, p);
     rt.protos[P::ArrayCtor as usize] = c;
     rt.method(c, "isArray", 1, is_array);
     rt.method(c, "of", 0, array_of);
     rt.method(c, "from", 1, array_from);
     rt.species_getter(c);
+    if let Own::Acc(g, ..) = rt.own(c, sym::SPECIES)
+        && let Some(g) = g.as_obj()
+    {
+        rt.protos[P::ArraySpecies as usize] = g;
+    }
 
     rt.method(p, "at", 1, at);
     rt.method(p, "concat", 1, concat);

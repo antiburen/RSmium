@@ -25,6 +25,18 @@ impl Compiler<'_> {
         };
         self.patch_all(conts);
     }
+    /// Cierra un bucle con la condicion al principio. Si esta es sencilla se repite al final,
+    /// con lo que cada vuelta ahorra un salto; `inner` es el principio del cuerpo.
+    fn loop_back(&mut self, test: N, top: u32, inner: u32) -> CResult<()> {
+        if test == NIL || !self.plain(test, &mut 12, false) {
+            self.emit(Op::Loop(top));
+            return Ok(());
+        }
+        for j in self.cond_jump(test, true)? {
+            self.patch_to(j, inner);
+        }
+        Ok(())
+    }
     fn reset_completion(&mut self) {
         if let Some(c) = self.f().completion {
             self.emit(Op::LoadUndef(c));
@@ -73,11 +85,10 @@ impl Compiler<'_> {
                     self.init_var(name, t)?;
                     return Ok(());
                 }
-                let dst = match self.f().completion {
-                    Some(c) => c,
-                    None => self.tmp()?,
-                };
-                self.expr(e, dst)?;
+                match self.f().completion {
+                    Some(c) => self.expr(e, c)?,
+                    None => self.expr_void(e)?,
+                }
             }
             Node::Var(kind, decls) => {
                 for &(target, init) in decls.iter() {
@@ -106,8 +117,11 @@ impl Compiler<'_> {
                                 self.set_ref(&res, name, t)?;
                             }
                         } else {
-                            self.named(init, t, Some(name))?;
-                            self.init_var(name, t)?;
+                            let res = self.resolve(name)?;
+                            let direct = self.safe_direct(init) && !matches!(self.ast.get(init), Node::Func(_));
+                            let to = if let Ref::Reg(r) = res.r && direct { r } else { t };
+                            self.named(init, to, Some(name))?;
+                            self.init_var(name, to)?;
                         }
                         self.release(t);
                     } else {
@@ -136,15 +150,15 @@ impl Compiler<'_> {
                 }
             }
             &Node::Return(e) => {
-                let t = self.tmp()?;
+                let mut t = self.tmp()?;
                 if e == NIL {
                     self.emit(Op::LoadUndef(t));
-                } else {
+                } else if self.f().is_async && self.f().is_gen {
                     self.expr(e, t)?;
-                }
-                let (is_async, is_gen) = (self.f().is_async, self.f().is_gen);
-                if is_async && is_gen && e != NIL {
                     self.emit(Op::Await(t, t));
+                } else {
+                    self.release(t);
+                    (t, _) = self.operand(e)?;
                 }
                 self.unwind(Exit::Return(t))?;
             }
@@ -180,9 +194,7 @@ impl Compiler<'_> {
                     if matches!(self.ast.get(init), Node::Var(..)) {
                         self.stmt(init)?;
                     } else {
-                        let t = self.tmp()?;
-                        self.expr(init, t)?;
-                        self.release(t);
+                        self.expr_void(init)?;
                     }
                 }
                 // Variables `let` capturadas: copia nueva en cada iteracion.
@@ -201,17 +213,16 @@ impl Compiler<'_> {
                 self.push_loop(1, None);
                 let top = self.here();
                 let exit = if test != NIL { self.cond_jump(test, false)? } else { Vec::new() };
+                let inner = self.here();
                 self.stmt(body)?;
                 self.patch_conts();
                 for r in copies {
                     self.emit(Op::CopyCell(r));
                 }
                 if update != NIL {
-                    let t = self.tmp()?;
-                    self.expr(update, t)?;
-                    self.release(t);
+                    self.expr_void(update)?;
                 }
-                self.emit(Op::Loop(top));
+                self.loop_back(test, top, inner)?;
                 self.patch_all(exit);
                 let (breaks, _) = self.pop_loop();
                 self.patch_all(breaks);
@@ -290,9 +301,10 @@ impl Compiler<'_> {
                 self.push_loop(1, None);
                 let top = self.here();
                 let exit = self.cond_jump(c, false)?;
+                let inner = self.here();
                 self.stmt(body)?;
                 self.patch_conts();
-                self.emit(Op::Loop(top));
+                self.loop_back(c, top, inner)?;
                 self.patch_all(exit);
                 let (breaks, _) = self.pop_loop();
                 self.patch_all(breaks);
@@ -303,11 +315,9 @@ impl Compiler<'_> {
                 let top = self.here();
                 self.stmt(body)?;
                 self.patch_conts();
-                let again = self.cond_jump(c, true)?;
-                let exit = self.jump();
-                self.patch_all(again);
-                self.emit(Op::Loop(top));
-                self.patch(exit);
+                for j in self.cond_jump(c, true)? {
+                    self.patch_to(j, top);
+                }
                 let (breaks, _) = self.pop_loop();
                 self.patch_all(breaks);
             }

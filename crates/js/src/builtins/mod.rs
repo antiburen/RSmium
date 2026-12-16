@@ -12,7 +12,7 @@ mod date;
 mod error;
 mod function;
 mod global;
-mod iter;
+pub(crate) mod iter;
 mod json;
 mod math;
 mod number;
@@ -29,7 +29,7 @@ impl Runtime {
     /// Funcion nativa con selector y dato asociado.
     pub(crate) fn native_data(&mut self, name: &str, len: u32, f: NativeFn, magic: i32, data: Value) -> ObjId {
         let proto = Value::obj(self.proto(P::Function));
-        let o = self.alloc(Object { proto, kind: Kind::Native(f, magic, data), flags: oflags::EXTENSIBLE | oflags::CALLABLE, ..Object::default() });
+        let o = self.alloc(Object { proto: proto.into(), kind: if data.is_undefined() { Kind::Native(f, magic) } else { Kind::NativeData(f, Box::new((magic, data))) }, flags: oflags::EXTENSIBLE | oflags::CALLABLE, ..Object::default() });
         let n = if name.is_empty() { Value::str(sk(atom::EMPTY)) } else { Value::str(self.intern(name)) };
         self.heap.add_prop(o, atom::LENGTH, A_C, Value::number(len as f64));
         self.heap.add_prop(o, atom::NAME, A_C, n);
@@ -118,8 +118,9 @@ impl Runtime {
     }
     /// Dato asociado a la funcion nativa en ejecucion.
     pub(crate) fn fn_data(&self, a: &Args) -> (i32, Value) {
-        match self.heap.obj(a.callee).kind {
-            Kind::Native(_, m, d) => (m, d),
+        match &self.heap.obj(a.callee).kind {
+            &Kind::Native(_, m) => (m, Value::UNDEFINED),
+            Kind::NativeData(_, d) => **d,
             _ => (0, Value::UNDEFINED),
         }
     }
@@ -176,11 +177,11 @@ pub(crate) fn return_this(_: &mut Runtime, a: Args) -> Res<Value> {
 
 pub(crate) fn init(rt: &mut Runtime) {
     // Todos los prototipos existen antes de poblarlos.
-    let op = rt.heap.alloc_obj(Object { proto: Value::NULL, flags: oflags::EXTENSIBLE, ..Object::default() });
+    let op = rt.heap.alloc_obj(Object { proto: ProtoRef::NONE, flags: oflags::EXTENSIBLE, ..Object::default() });
     rt.protos[P::Object as usize] = op;
     for i in 1..P::Count as usize {
         let proto = Value::obj(op);
-        rt.protos[i] = rt.heap.alloc_obj(Object { proto, flags: oflags::EXTENSIBLE, ..Object::default() });
+        rt.protos[i] = rt.heap.alloc_obj(Object { proto: proto.into(), flags: oflags::EXTENSIBLE, ..Object::default() });
     }
     rt.global = rt.new_object();
     function::init(rt);

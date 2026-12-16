@@ -31,7 +31,7 @@ fn function_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     {
         let default = [P::Function, P::GeneratorFn, P::AsyncFn, P::AsyncGeneratorFn][kind as usize & 3];
         let p = rt.proto_from_ctor(a.new_target, default)?;
-        rt.heap.obj_mut(fo).proto = p;
+        rt.heap.obj_mut(fo).proto = (p).into();
     }
     Ok(f)
 }
@@ -70,7 +70,7 @@ fn fn_bind(rt: &mut Runtime, a: Args) -> Res<Value> {
     if rt.is_ctor(a.this) {
         fl |= oflags::CTOR;
     }
-    let f = rt.alloc(Object { proto, kind: Kind::Bound(Box::new((a.this, this, bound))), flags: fl, ..Object::default() });
+    let f = rt.alloc(Object { proto: proto.into(), kind: Kind::Bound(Box::new((a.this, this, bound))), flags: fl, ..Object::default() });
     let mut len = 0.0;
     if rt.has_own(target, atom::LENGTH)? {
         let l = rt.get_o(target, atom::LENGTH)?;
@@ -119,7 +119,7 @@ pub(super) fn init(rt: &mut Runtime) {
     let fp = rt.proto(P::Function);
     {
         let o = rt.heap.obj_mut(fp);
-        o.kind = Kind::Native(noop, 0, Value::UNDEFINED);
+        o.kind = Kind::Native(noop, 0);
         o.flags |= oflags::CALLABLE;
     }
     rt.heap.add_prop(fp, atom::LENGTH, A_C, Value::int(0));
@@ -149,10 +149,10 @@ pub(super) fn init(rt: &mut Runtime) {
         (3, P::AsyncGeneratorFn, "AsyncGeneratorFunction", Some(P::AsyncGenerator)),
     ] {
         let proto = rt.proto(p);
-        rt.heap.obj_mut(proto).proto = Value::obj(fp);
+        rt.heap.obj_mut(proto).proto = (Value::obj(fp)).into();
         let c = rt.native_data(name, 1, function_ctor, kind, Value::UNDEFINED);
         rt.heap.obj_mut(c).flags |= oflags::CTOR;
-        rt.heap.obj_mut(c).proto = Value::obj(ctor);
+        rt.heap.obj_mut(c).proto = (Value::obj(ctor)).into();
         rt.heap.add_prop(c, atom::PROTOTYPE, 0, Value::obj(proto));
         rt.def(proto, atom::CONSTRUCTOR, Value::obj(c), A_C);
         rt.tag(proto, name);

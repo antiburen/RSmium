@@ -137,7 +137,7 @@ impl Runtime {
         let holder = self.new_array(vec![Value::UNDEFINED, Value::UNDEFINED]);
         let exec = self.native_data("", 2, capability_executor, 0, Value::obj(holder));
         let promise = self.construct(c, &[Value::obj(exec)], c)?;
-        let (res, rej) = (self.heap.obj(holder).elems[0], self.heap.obj(holder).elems[1]);
+        let (res, rej) = (self.heap.obj(holder).elems()[0], self.heap.obj(holder).elems()[1]);
         if !self.is_callable(res) || !self.is_callable(rej) {
             return Err(self.type_err("Promise resolve or reject function is not callable"));
         }
@@ -257,7 +257,7 @@ impl Runtime {
 }
 
 fn resolving_fn(rt: &mut Runtime, a: Args) -> Res<Value> {
-    let Kind::Native(_, magic, data) = rt.heap.obj(a.callee).kind else { return Ok(Value::UNDEFINED) };
+    let (magic, data) = rt.fn_data(&a);
     let Some(c) = data.as_cell() else { return Ok(Value::UNDEFINED) };
     let d = rt.heap.cells.items[c.0 as usize];
     if d.1 == Value::TRUE {
@@ -275,14 +275,14 @@ fn resolving_fn(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 
 fn capability_executor(rt: &mut Runtime, a: Args) -> Res<Value> {
-    let Kind::Native(_, _, data) = rt.heap.obj(a.callee).kind else { return Ok(Value::UNDEFINED) };
+    let (_, data) = rt.fn_data(&a);
     let Some(h) = data.as_obj() else { return Ok(Value::UNDEFINED) };
-    let e = &rt.heap.obj(h).elems;
+    let e = &rt.heap.obj(h).elems();
     if !e[0].is_undefined() || !e[1].is_undefined() {
         return Err(rt.type_err("Promise executor has already been invoked with non-undefined arguments"));
     }
     let (res, rej) = (rt.arg(&a, 0), rt.arg(&a, 1));
-    let e = &mut rt.heap.obj_mut(h).elems;
+    let e = &mut rt.heap.obj_mut(h).elems_mut();
     e[0] = res;
     e[1] = rej;
     Ok(Value::UNDEFINED)
@@ -349,9 +349,9 @@ fn promise_finally(rt: &mut Runtime, a: Args) -> Res<Value> {
     rt.call(then, a.this, &[on_ok, on_err])
 }
 fn finally_fn(rt: &mut Runtime, a: Args) -> Res<Value> {
-    let Kind::Native(_, magic, data) = rt.heap.obj(a.callee).kind else { return Ok(Value::UNDEFINED) };
+    let (magic, data) = rt.fn_data(&a);
     let Some(d) = data.as_obj() else { return Ok(Value::UNDEFINED) };
-    let (f, c) = (rt.heap.obj(d).elems[0], rt.heap.obj(d).elems[1]);
+    let (f, c) = (rt.heap.obj(d).elems()[0], rt.heap.obj(d).elems()[1]);
     let r = rt.call(f, Value::UNDEFINED, &[])?;
     let p = promise_resolve_with(rt, c, r)?;
     let v = rt.arg(&a, 0);
@@ -360,7 +360,7 @@ fn finally_fn(rt: &mut Runtime, a: Args) -> Res<Value> {
     rt.call(then, p, &[Value::obj(thunk)])
 }
 fn thunk_fn(rt: &mut Runtime, a: Args) -> Res<Value> {
-    let Kind::Native(_, magic, data) = rt.heap.obj(a.callee).kind else { return Ok(Value::UNDEFINED) };
+    let (magic, data) = rt.fn_data(&a);
     if magic == 0 { Ok(data) } else { Err(data) }
 }
 
@@ -408,7 +408,7 @@ fn promise_with_resolvers(rt: &mut Runtime, a: Args) -> Res<Value> {
 
 /// Promise.all (0), allSettled (1), any (2) y race (3).
 fn promise_combinator(rt: &mut Runtime, a: Args) -> Res<Value> {
-    let Kind::Native(_, which, _) = rt.heap.obj(a.callee).kind else { return Ok(Value::UNDEFINED) };
+    let (which, _) = rt.fn_data(&a);
     let c = a.this;
     let cap = rt.new_capability(c)?;
     let r = combinator_body(rt, c, &cap, which, rt.arg(&a, 0));
@@ -444,8 +444,8 @@ fn combinator_body(rt: &mut Runtime, c: Value, cap: &Capability, which: i32, ite
                 (cap_res, cap_rej)
             } else {
                 rt.array_push(values, Value::UNDEFINED)?;
-                let n = rt.heap.obj(state).elems[1].as_number().unwrap_or(0.0);
-                rt.heap.obj_mut(state).elems[1] = Value::number(n + 1.0);
+                let n = rt.heap.obj(state).elems()[1].as_number().unwrap_or(0.0);
+                rt.heap.obj_mut(state).elems_mut()[1] = Value::number(n + 1.0);
                 let mk = |rt: &mut Runtime, magic: i32| {
                     let d = rt.new_array(vec![Value::obj(state), Value::number(index as f64), Value::FALSE]);
                     Value::obj(rt.native_data("", 1, element_fn, magic, Value::obj(d)))
@@ -479,7 +479,7 @@ fn combinator_body(rt: &mut Runtime, c: Value, cap: &Capability, which: i32, ite
 }
 /// Descuenta un pendiente y, si era el ultimo, resuelve el agregado.
 fn element_done(rt: &mut Runtime, state: ObjId, which: i32) -> Res<()> {
-    let e = &mut rt.heap.obj_mut(state).elems;
+    let e = &mut rt.heap.obj_mut(state).elems_mut();
     let n = e[1].as_number().unwrap_or(0.0) - 1.0;
     e[1] = Value::number(n);
     if n > 0.0 {
@@ -489,7 +489,7 @@ fn element_done(rt: &mut Runtime, state: ObjId, which: i32) -> Res<()> {
     if which == 2 {
         let err = rt.err(ErrKind::Error, "All promises were rejected");
         if let Some(eo) = err.as_obj() {
-            rt.heap.obj_mut(eo).proto = Value::obj(rt.proto(P::AggregateError));
+            rt.heap.obj_mut(eo).proto = (Value::obj(rt.proto(P::AggregateError))).into();
             rt.def(eo, atom::ERRORS, values, A_WC);
         }
         rt.call(rej, Value::UNDEFINED, &[err])?;
@@ -499,9 +499,9 @@ fn element_done(rt: &mut Runtime, state: ObjId, which: i32) -> Res<()> {
     Ok(())
 }
 fn element_fn(rt: &mut Runtime, a: Args) -> Res<Value> {
-    let Kind::Native(_, magic, data) = rt.heap.obj(a.callee).kind else { return Ok(Value::UNDEFINED) };
+    let (magic, data) = rt.fn_data(&a);
     let Some(d) = data.as_obj() else { return Ok(Value::UNDEFINED) };
-    let e = &mut rt.heap.obj_mut(d).elems;
+    let e = &mut rt.heap.obj_mut(d).elems_mut();
     if e[2] == Value::TRUE {
         return Ok(Value::UNDEFINED);
     }
@@ -518,8 +518,8 @@ fn element_fn(rt: &mut Runtime, a: Args) -> Res<Value> {
         }
         _ => v,
     };
-    if let Some(values) = rt.heap.obj(state).elems[0].as_obj()
-        && let Some(slot) = rt.heap.obj_mut(values).elems.get_mut(index)
+    if let Some(values) = rt.heap.obj(state).elems()[0].as_obj()
+        && let Some(slot) = rt.heap.obj_mut(values).elems_mut().get_mut(index)
     {
         *slot = item;
     }

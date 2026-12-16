@@ -23,13 +23,13 @@ impl Runtime {
         }
         let (t, i) = (it.target.as_obj()?, it.index);
         let ob = self.heap.obj(t);
-        if !matches!(ob.kind, Kind::Array) || ob.flags & oflags::SPARSE != 0 {
+        if !matches!(ob.kind, Kind::Array(_)) || ob.flags & oflags::SPARSE != 0 {
             return None;
         }
         let r = if i >= ob.len as usize {
             None
         } else {
-            match ob.elems.get(i) {
+            match ob.elems().get(i) {
                 Some(&v) if !v.is_empty() => Some(v),
                 _ => return None,
             }
@@ -215,33 +215,49 @@ fn generator_op(rt: &mut Runtime, a: Args) -> Res<Value> {
         Some(o) if matches!(&rt.heap.obj(o).kind, Kind::Gen(d) if d.kind == CoKind::Generator) => o,
         _ => return Err(rt.type_err("Generator method called on incompatible receiver")),
     };
-    let Some(d) = rt.gen_data(g) else { return Ok(Value::UNDEFINED) };
-    match d.state {
-        GenState::Running => return Err(rt.type_err("Generator is already running")),
-        GenState::Start if mode != 0 => {
+    Ok(match rt.generator_step(g, mode, v)? {
+        GenStep::Yield(v) => rt.iter_result(v, false),
+        GenStep::Return(v) => rt.iter_result(v, true),
+        GenStep::Raw(v) => v,
+    })
+}
+/// Resultado de reanudar un generador.
+pub(crate) enum GenStep {
+    Yield(Value),
+    Return(Value),
+    /// Objeto resultado ya formado por el iterador de un `yield*`.
+    Raw(Value),
+}
+impl Runtime {
+    /// Reanuda un generador sincrono. modo: 0 next, 1 throw, 2 return.
+    pub(crate) fn generator_step(&mut self, g: ObjId, mode: u8, v: Value) -> Res<GenStep> {
+        let rt = self;
+        let Some(d) = rt.gen_data(g) else { return Ok(GenStep::Return(Value::UNDEFINED)) };
+        match d.state {
+            GenState::Running => return Err(rt.type_err("Generator is already running")),
+            GenState::Start if mode != 0 => {
+                d.state = GenState::Done;
+                d.regs = Vec::new();
+            }
+            _ => {}
+        }
+        if rt.gen_data(g).is_some_and(|d| d.state == GenState::Done) {
+            return match mode {
+                0 => Ok(GenStep::Return(Value::UNDEFINED)),
+                1 => Err(v),
+                _ => Ok(GenStep::Return(v)),
+            };
+        }
+        let r = rt.resume(g, mode, v);
+        let Some(d) = rt.gen_data(g) else { return r.map(GenStep::Return) };
+        if d.state == GenState::Running {
             d.state = GenState::Done;
             d.regs = Vec::new();
+            return r.map(GenStep::Return);
         }
-        _ => {}
+        let raw = std::mem::replace(&mut d.raw, false);
+        r.map(if raw { GenStep::Raw } else { GenStep::Yield })
     }
-    if rt.gen_data(g).is_some_and(|d| d.state == GenState::Done) {
-        return match mode {
-            0 => Ok(rt.iter_result(Value::UNDEFINED, true)),
-            1 => Err(v),
-            _ => Ok(rt.iter_result(v, true)),
-        };
-    }
-    let r = rt.resume(g, mode, v);
-    let Some(d) = rt.gen_data(g) else { return r };
-    if d.state == GenState::Running {
-        d.state = GenState::Done;
-        d.regs = Vec::new();
-        let x = r?;
-        return Ok(rt.iter_result(x, true));
-    }
-    let raw = std::mem::replace(&mut d.raw, false);
-    let x = r?;
-    Ok(if raw { x } else { rt.iter_result(x, false) })
 }
 
 /// next (0), throw (1), return (2) de los generadores asincronos.
@@ -334,7 +350,7 @@ pub(super) fn init(rt: &mut Runtime) {
 
     for p in [P::ArrayIter, P::StringIter, P::MapIter, P::SetIter, P::RegExpIter, P::Generator] {
         let o = rt.proto(p);
-        rt.heap.obj_mut(o).proto = Value::obj(ip);
+        rt.heap.obj_mut(o).proto = (Value::obj(ip)).into();
     }
     let ai = rt.proto(P::ArrayIter);
     let next = rt.method(ai, "next", 0, array_iter_next);
@@ -345,20 +361,21 @@ pub(super) fn init(rt: &mut Runtime) {
     rt.tag(si, "String Iterator");
 
     let gp = rt.proto(P::Generator);
-    rt.method_magic(gp, "next", 1, generator_op, 0);
+    let next = rt.method_magic(gp, "next", 1, generator_op, 0);
+    rt.protos[P::GeneratorNext as usize] = next;
     rt.method_magic(gp, "throw", 1, generator_op, 1);
     rt.method_magic(gp, "return", 1, generator_op, 2);
     rt.tag(gp, "Generator");
 
     let agp = rt.proto(P::AsyncGenerator);
-    rt.heap.obj_mut(agp).proto = Value::obj(aip);
+    rt.heap.obj_mut(agp).proto = (Value::obj(aip)).into();
     rt.method_magic(agp, "next", 1, async_generator_op, 0);
     rt.method_magic(agp, "throw", 1, async_generator_op, 1);
     rt.method_magic(agp, "return", 1, async_generator_op, 2);
     rt.tag(agp, "AsyncGenerator");
 
     let afs = rt.proto(P::AsyncFromSync);
-    rt.heap.obj_mut(afs).proto = Value::obj(aip);
+    rt.heap.obj_mut(afs).proto = (Value::obj(aip)).into();
     rt.method_magic(afs, "next", 1, async_from_sync_op, 0);
     rt.method_magic(afs, "throw", 1, async_from_sync_op, 1);
     rt.method_magic(afs, "return", 1, async_from_sync_op, 2);

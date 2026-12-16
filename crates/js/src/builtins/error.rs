@@ -85,17 +85,17 @@ pub(super) fn init(rt: &mut Runtime) {
         match base_ctor {
             None => base_ctor = Some(c),
             Some(b) => {
-                rt.heap.obj_mut(proto).proto = Value::obj(base);
-                rt.heap.obj_mut(c).proto = Value::obj(b);
+                rt.heap.obj_mut(proto).proto = (Value::obj(base)).into();
+                rt.heap.obj_mut(c).proto = (Value::obj(b)).into();
             }
         }
     }
     rt.method(base, "toString", 0, error_to_string);
     let ap = rt.proto(P::AggregateError);
-    rt.heap.obj_mut(ap).proto = Value::obj(base);
+    rt.heap.obj_mut(ap).proto = (Value::obj(base)).into();
     let c = rt.make_ctor("AggregateError", 2, aggregate_ctor, ap);
     if let Some(b) = base_ctor {
-        rt.heap.obj_mut(c).proto = Value::obj(b);
+        rt.heap.obj_mut(c).proto = (Value::obj(b)).into();
     }
     let n = rt.str("AggregateError");
     rt.def(ap, atom::NAME, n, A_WC);

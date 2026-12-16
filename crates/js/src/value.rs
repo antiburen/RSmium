@@ -53,6 +53,14 @@ impl Value {
     pub fn number(n: f64) -> Value {
         if n.is_nan() { Value(0x7FF8 << 48) } else { Value(n.to_bits()) }
     }
+    /// Resultado de una operacion aritmetica sobre valores del motor. Los NaN que generan
+    /// las operaciones basicas no llevan datos, asi que no se confunden con las etiquetas.
+    #[inline(always)]
+    pub(crate) fn num(n: f64) -> Value {
+        let b = n.to_bits();
+        debug_assert!(b < SPECIAL);
+        Value(b)
+    }
     #[inline(always)]
     pub fn boolean(b: bool) -> Value {
         if b { Value::TRUE } else { Value::FALSE }
@@ -149,9 +157,16 @@ impl Value {
     pub(crate) fn is_empty(self) -> bool {
         self == Value::EMPTY
     }
+    /// Marca que no es un valor JS: celda (accesores en las ranuras) o EMPTY.
+    #[inline(always)]
+    pub(crate) fn is_internal(self) -> bool {
+        self.0 >> 48 == T_CELL || self.0 == SPECIAL | 4
+    }
+    #[inline(always)]
     pub fn is_string(self) -> bool {
         self.0 >> 48 == T_STR
     }
+    #[inline(always)]
     pub fn is_object(self) -> bool {
         self.0 >> 48 == T_OBJ
     }
@@ -236,6 +251,78 @@ impl std::hash::Hasher for IdHasher {
         self.write_u64(n as u64);
     }
 }
+/// Hasher rapido para claves elegidas por el script: parte de una semilla aleatoria
+/// del proceso para que no se puedan preparar colisiones.
+#[derive(Clone, Copy)]
+pub(crate) struct SeedHasher(u64, u64);
+impl SeedHasher {
+    #[inline]
+    fn mix(&mut self, n: u64) {
+        let p = (self.0 ^ n) as u128 * self.1 as u128;
+        self.0 = p as u64 ^ (p >> 64) as u64;
+    }
+}
+impl std::hash::Hasher for SeedHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0.rotate_right(29)
+    }
+    fn write(&mut self, b: &[u8]) {
+        let (chunks, rest) = b.as_chunks::<8>();
+        for c in chunks {
+            self.mix(u64::from_le_bytes(*c));
+        }
+        let mut x = [0; 8];
+        x[..rest.len()].copy_from_slice(rest);
+        self.mix(u64::from_le_bytes(x) ^ (b.len() as u64).rotate_left(56));
+    }
+    #[inline]
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(n as u64);
+    }
+    #[inline]
+    fn write_u16(&mut self, n: u16) {
+        self.write_u64(n as u64);
+    }
+    #[inline]
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(n as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, n: u64) {
+        self.mix(n);
+    }
+    #[inline]
+    fn write_isize(&mut self, n: isize) {
+        self.write_u64(n as u64);
+    }
+    #[inline]
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) struct SeedBuild(u64, u64);
+impl Default for SeedBuild {
+    fn default() -> SeedBuild {
+        static SEED: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+        let s = SEED.get_or_init(|| {
+            use std::hash::{BuildHasher, Hasher};
+            let r = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+            (r(), r() | 1)
+        });
+        SeedBuild(s.0, s.1)
+    }
+}
+impl std::hash::BuildHasher for SeedBuild {
+    type Hasher = SeedHasher;
+    #[inline]
+    fn build_hasher(&self) -> SeedHasher {
+        SeedHasher(self.0, self.1)
+    }
+}
+pub(crate) type SeedMap<K, T> = std::collections::HashMap<K, T, SeedBuild>;
+
 pub(crate) type IdBuild = std::hash::BuildHasherDefault<IdHasher>;
 pub(crate) type IdMap<K, T> = std::collections::HashMap<K, T, IdBuild>;
 pub(crate) type IdSet<K> = std::collections::HashSet<K, IdBuild>;

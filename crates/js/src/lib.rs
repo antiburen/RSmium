@@ -96,6 +96,15 @@
 //! - `Date` usa un desplazamiento horario fijo ([`Runtime::set_timezone_offset`]),
 //!   sin horario de verano.
 //!
+//! # Rendimiento
+//!
+//! Interprete sin generacion de codigo. Las instrucciones frecuentes se ejecutan en un
+//! bucle propio con caches de propiedades por funcion (vease el modulo `fast`); el resto
+//! usa la version general. En los fuentes grandes, las funciones que no se llaman al
+//! cargar solo se analizan (los errores de sintaxis se siguen detectando al principio)
+//! y se compilan la primera vez que se ejecutan. `cargo run --release -p rsm-js
+//! --example bench` mide tiempos y heap.
+//!
 //! # Pila nativa
 //!
 //! Las llamadas JS no consumen pila nativa; si las reentradas desde codigo nativo
@@ -117,6 +126,7 @@ mod compile_expr;
 mod compile_stmt;
 mod compiler;
 mod eval;
+mod fast;
 mod heap;
 mod interp;
 mod lexer;

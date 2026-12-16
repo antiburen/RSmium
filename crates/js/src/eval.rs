@@ -1,6 +1,6 @@
 //! Del texto fuente al codigo cargado en el heap: scripts, `eval` y `Function`.
 
-use crate::bytecode::{Const, EvalEnv, Unit};
+use crate::bytecode::{Const, EnvKind, EnvVar, EvalEnv, Unit, flags};
 use crate::heap::*;
 use crate::lexer::SynErr;
 use crate::parser::{EvalCtx, Goal};
@@ -16,6 +16,8 @@ pub(crate) const MAX_SOURCE: usize = 64 << 20;
 
 /// Fuentes de hasta este tamano se compilan en el hilo actual.
 const INLINE_SOURCE: usize = 2048;
+/// Lo mismo para las funciones aplazadas: son muchas y ya se sabe que son validas.
+const INLINE_LAZY: usize = 64 << 10;
 /// Profundidades admitidas en el hilo actual: el analisis y la compilacion son
 /// recursivos y la pila del llamante puede ser pequena.
 const INLINE_PARSE_DEPTH: u32 = 48;
@@ -24,9 +26,9 @@ const INLINE_COMPILE_DEPTH: u32 = 96;
 const BIG_STACK: usize = 192 << 20;
 const BIG_COMPILE_DEPTH: u32 = 20_000;
 
-fn parse_compile(text: &[u16], goal: &Goal, strict: bool, parse_depth: u32, compile_depth: u32, env: Option<Arc<EvalEnv>>) -> Result<Unit, SynErr> {
+fn parse_compile(text: &[u16], goal: &Goal, strict: bool, parse_depth: u32, compile_depth: u32, env: Option<Arc<EvalEnv>>, base: u32) -> Result<Unit, SynErr> {
     let parsed = crate::parser::parse(text, goal, strict, parse_depth)?;
-    crate::compiler::compile(&parsed, goal, env, compile_depth)
+    crate::compiler::compile(&parsed, goal, env, base, compile_depth)
 }
 
 /// Profundidad sintactica maxima admitida por la pila del hilo auxiliar.
@@ -35,10 +37,10 @@ const MAX_PARSE_DEPTH: u32 = 4000;
 /// Ejecuta `f(profundidad de analisis, profundidad de compilacion)`. Los fuentes
 /// pequenos y poco anidados se procesan en el hilo actual; el resto, en un hilo
 /// auxiliar con pila amplia (el resultado no depende del heap).
-fn on_big_stack<T: Send>(len: usize, parse_depth: u32, f: impl Fn(u32, u32) -> Result<T, SynErr> + Sync) -> Result<T, SynErr> {
+fn on_big_stack<T: Send>(inline: bool, parse_depth: u32, f: impl Fn(u32, u32) -> Result<T, SynErr> + Sync) -> Result<T, SynErr> {
     let parse_depth = parse_depth.min(MAX_PARSE_DEPTH);
     let small = || f(parse_depth.min(INLINE_PARSE_DEPTH), INLINE_COMPILE_DEPTH);
-    if len <= INLINE_SOURCE {
+    if inline {
         match small() {
             Err(e) if e.too_deep => {}
             r => return r,
@@ -52,11 +54,12 @@ fn on_big_stack<T: Send>(len: usize, parse_depth: u32, f: impl Fn(u32, u32) -> R
     r.unwrap_or_else(small)
 }
 
-fn front_end(text: &[u16], goal: &Goal, strict: bool, parse_depth: u32, env: Option<Arc<EvalEnv>>) -> Result<Unit, SynErr> {
-    on_big_stack(text.len(), parse_depth, |p, c| parse_compile(text, goal, strict, p, c, env.clone()))
+fn front_end(text: &[u16], goal: &Goal, strict: bool, parse_depth: u32, env: Option<Arc<EvalEnv>>, base: u32) -> Result<Unit, SynErr> {
+    let inline = text.len() <= if matches!(goal, Goal::Lazy(_)) { INLINE_LAZY } else { INLINE_SOURCE };
+    on_big_stack(inline, parse_depth, |p, c| parse_compile(text, goal, strict, p, c, env.clone(), base))
 }
 fn parse_only(text: &[u16], goal: &Goal, parse_depth: u32) -> Result<(), SynErr> {
-    on_big_stack(text.len(), parse_depth, |p, _| crate::parser::parse(text, goal, false, p).map(|_| ()))
+    on_big_stack(text.len() <= INLINE_SOURCE, parse_depth, |p, _| crate::parser::parse(text, goal, false, p).map(|_| ()))
 }
 
 impl Runtime {
@@ -71,8 +74,9 @@ impl Runtime {
         v
     }
 
-    /// Carga una unidad compilada; devuelve el codigo raiz.
-    pub(crate) fn load_unit(&mut self, unit: Unit, source: Rc<Source>, eval: bool) -> Res<(CodeId, Rc<Code>)> {
+    /// Carga una unidad compilada; devuelve el codigo raiz. Con `stub`, el codigo raiz
+    /// ocupa el lugar de una funcion aplazada y conserva su identidad.
+    fn load_unit(&mut self, unit: Unit, source: Rc<Source>, eval: bool, stub: Option<(CodeId, &Code)>) -> Res<(CodeId, Rc<Code>)> {
         let mut consts = Vec::with_capacity(unit.consts.len());
         for c in &unit.consts {
             consts.push(match c {
@@ -93,7 +97,8 @@ impl Runtime {
         let data = Rc::new(UnitData::new(consts, source, globals, eval));
         let mut ids: Vec<CodeId> = Vec::with_capacity(unit.funcs.len());
         let mut last = None;
-        for f in unit.funcs {
+        let root = unit.funcs.len().wrapping_sub(1);
+        for (i, f) in unit.funcs.into_iter().enumerate() {
             let mut keys = Vec::with_capacity(f.keys.len());
             for &k in &f.keys {
                 let key = match data.consts[k as usize].as_str() {
@@ -107,27 +112,42 @@ impl Runtime {
             }
             let as_str = |i: u32| data.consts[i as usize].as_str().unwrap_or(sk(atom::EMPTY));
             let templates: Vec<Vec<(Option<StrId>, StrId)>> = f.templates.iter().map(|t| t.iter().map(|&(c, r)| (c.map(as_str), as_str(r))).collect()).collect();
-            let code = Rc::new(Code {
-                ops: f.ops,
-                keys,
+            let rare = !f.handlers.is_empty() || !f.evals.is_empty() || !templates.is_empty() || f.lazy.is_some();
+            let rare = rare.then(|| {
+                let tpl_cache = RefCell::new(vec![Value::UNDEFINED; templates.len()]);
+                Box::new(RareCode { handlers: f.handlers, evals: f.evals, templates, tpl_cache, lazy: f.lazy })
+            });
+            let mut code = Code {
+                ops: f.ops.into(),
+                keys: keys.into(),
                 consts: data.clone(),
-                handlers: f.handlers,
-                pos: f.pos,
+                pos: f.pos.into(),
+                upvals: f.upvals.into(),
+                children: f.children.iter().map(|&c| ids[c as usize]).collect(),
+                rare,
+                ics: Default::default(),
+                heat: Default::default(),
+                name: as_str(f.name),
+                src: f.src,
                 nparams: f.nparams,
                 nregs: f.nregs.max(1),
                 length: f.length,
                 flags: f.flags,
-                name: as_str(f.name),
                 args_reg: f.args_reg,
                 rest_reg: f.rest_reg,
-                upvals: f.upvals,
-                src: f.src,
-                children: f.children.iter().map(|&c| ids[c as usize]).collect(),
-                evals: f.evals,
-                tpl_cache: RefCell::new(vec![Value::UNDEFINED; templates.len()]),
-                templates,
-            });
-            let id = self.heap.alloc_code(code.clone());
+            };
+            let (id, code) = match stub {
+                Some((id, old)) if i == root => {
+                    (code.name, code.src, code.upvals) = (old.name, old.src, old.upvals.clone());
+                    let code = Rc::new(code);
+                    self.heap.replace_code(id, code.clone());
+                    (id, code)
+                }
+                _ => {
+                    let code = Rc::new(code);
+                    (self.heap.alloc_code(code.clone()), code)
+                }
+            };
             ids.push(id);
             last = Some((id, code));
         }
@@ -137,24 +157,65 @@ impl Runtime {
         last.ok_or_else(|| self.type_err("empty unit"))
     }
 
+    /// Compila una funcion aplazada la primera vez que se llama.
+    #[cold]
+    pub(crate) fn compile_lazy(&mut self, func: ObjId) -> Res<()> {
+        let Some(d) = self.heap.func(func) else { return Err(self.type_err("not a function")) };
+        let (id, stub) = (d.code_id, d.code.clone());
+        // Otro closure de la misma funcion puede haberla compilado ya.
+        let code = match self.code(id) {
+            Some(c) if c.flags & flags::LAZY == 0 => c,
+            _ => self.compile_stub(id, &stub)?,
+        };
+        let Kind::Func(d) = &mut self.heap.obj_mut(func).kind else { return Ok(()) };
+        match Rc::get_mut(d) {
+            Some(d) => d.code = code,
+            None => {
+                let new = FuncData { code, code_id: id, upvals: d.upvals.clone(), home: d.home.clone(), class: Default::default() };
+                *d = Rc::new(new);
+            }
+        }
+        Ok(())
+    }
+    fn compile_stub(&mut self, id: CodeId, stub: &Code) -> Res<Rc<Code>> {
+        let Some(lazy) = stub.rare.as_ref().and_then(|r| r.lazy.as_ref()) else { return Err(self.type_err("bad bytecode")) };
+        let source = stub.consts.source.clone();
+        let mut vars = Vec::with_capacity(lazy.vars.len());
+        for &(name, kind, chk) in &lazy.vars {
+            let name = match stub.consts.consts[name as usize].as_str() {
+                Some(s) => self.s(s).to_units().into(),
+                None => Arc::from([]),
+            };
+            vars.push(EnvVar { name, kind: EnvKind::Var(kind), near: false, conflict: false, chk });
+        }
+        let strict = stub.flags & flags::STRICT != 0;
+        let env = Arc::new(EvalEnv { vars, ctx: EvalCtx::default(), strict });
+        let text = source.text.view().slice(lazy.pos as usize, stub.src.1 as usize).to_units();
+        let unit = match front_end(&text, &Goal::Lazy(lazy.goal), strict, self.limits.parse_depth, Some(env), lazy.pos) {
+            Ok(u) => u,
+            Err(e) => return Err(self.syntax_err(&e, &source)),
+        };
+        Ok(self.load_unit(unit, source, false, Some((id, stub)))?.1)
+    }
+
     /// Analiza y compila; devuelve la funcion raiz lista para llamar.
-    pub(crate) fn compile_source(&mut self, text: &[u16], name: &str, goal: Goal, strict: bool, env: Option<Arc<EvalEnv>>, ups: Rc<[Value]>) -> Res<ObjId> {
+    pub(crate) fn compile_source(&mut self, text: &[u16], name: &str, goal: Goal, strict: bool, env: Option<Arc<EvalEnv>>, ups: Box<[Value]>) -> Res<ObjId> {
         if text.len() > MAX_SOURCE {
             return Err(self.range_err("Source text is too large"));
         }
         self.charge(text.len())?;
         let source = Rc::new(Source::new(name, text));
         let is_eval = matches!(goal, Goal::Eval(_));
-        let unit = match front_end(text, &goal, strict, self.limits.parse_depth, env) {
+        let unit = match front_end(text, &goal, strict, self.limits.parse_depth, env, 0) {
             Ok(u) => u,
             Err(e) => return Err(self.syntax_err(&e, &source)),
         };
-        let (id, code) = self.load_unit(unit, source, is_eval)?;
+        let (id, code) = self.load_unit(unit, source, is_eval, None)?;
         Ok(self.make_closure(id, code, ups))
     }
 
     /// Compila codigo de `eval`; con `env` es un eval directo.
-    pub(crate) fn compile_eval(&mut self, src: StrId, env: Option<Arc<EvalEnv>>, ups: Rc<[Value]>) -> Res<ObjId> {
+    pub(crate) fn compile_eval(&mut self, src: StrId, env: Option<Arc<EvalEnv>>, ups: Box<[Value]>) -> Res<ObjId> {
         let text = self.s(src).to_units();
         let (ctx, strict) = match &env {
             Some(e) => (e.ctx.clone(), e.strict),
@@ -165,7 +226,7 @@ impl Runtime {
 
     /// Evalua un script global.
     pub(crate) fn eval_script(&mut self, text: &[u16], name: &str) -> Res<Value> {
-        let f = self.compile_source(text, name, Goal::Script, false, None, Rc::from([]))?;
+        let f = self.compile_source(text, name, Goal::Script, false, None, Box::default())?;
         self.call(Value::obj(f), Value::UNDEFINED, &[])
     }
 
@@ -208,7 +269,7 @@ impl Runtime {
         text.extend("\n})".encode_utf16());
         // Se analiza sin el parentesis exterior; la llave del cuerpo debe estar donde se espera.
         let inner = &text[1..text.len() - 1];
-        let f = self.compile_source(inner, "<function>", Goal::Function(brace - 1), false, None, Rc::from([]))?;
+        let f = self.compile_source(inner, "<function>", Goal::Function(brace - 1), false, None, Box::default())?;
         self.call(Value::obj(f), Value::UNDEFINED, &[])
     }
 }

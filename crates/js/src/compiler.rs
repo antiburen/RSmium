@@ -4,7 +4,7 @@
 use crate::ast::*;
 use crate::bytecode::*;
 use crate::lexer::*;
-use crate::parser::{EvalCtx, Goal, Parsed};
+use crate::parser::{EvalCtx, Goal, LazyGoal, Parsed};
 use crate::value::{IdMap, IdSet};
 use std::sync::Arc;
 
@@ -32,6 +32,8 @@ pub(crate) struct CScope {
     pub vars: IdMap<Name, Var>,
     pub sloppy_eval: bool,
     top: R,
+    /// Instrucciones `LoadEmpty` de variables en registro: sobran si nadie comprueba la variable.
+    empties: Vec<(R, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -71,7 +73,7 @@ pub(crate) struct FnState {
     pub ctxs: Vec<Ctx>,
     pub func: FuncId,
     keys: IdMap<u32, R>,
-    last_pos: (u32, u32),
+    last_pos: (u32, i64),
     pub cur_pos: u32,
     pub kind: FuncKind,
     pub strict: bool,
@@ -88,6 +90,9 @@ pub(crate) struct FnState {
     /// Etiquetas que adoptara el siguiente contexto de salto.
     pub loop_labels: Vec<Name>,
     pub opt_exits: Vec<Vec<usize>>,
+    /// Registros con comprobacion de zona muerta: (registro, instruccion).
+    checked: Vec<(R, usize)>,
+    nops: bool,
 }
 
 pub(crate) struct Compiler<'a> {
@@ -100,6 +105,10 @@ pub(crate) struct Compiler<'a> {
     strs: IdMap<Name, u32>,
     eval_env: Option<Arc<EvalEnv>>,
     goal_eval: bool,
+    /// Posicion del texto analizado dentro del fuente.
+    pub base: u32,
+    /// Nivel de las funciones aplazadas que se encuentren.
+    level: u8,
     depth: u32,
     max_depth: u32,
 }
@@ -109,7 +118,7 @@ const TOO_BIG: &str = "Function is too large to compile";
 /// Mensaje del error de profundidad del compilador (distinto del de anidamiento sintactico).
 pub(crate) const TOO_DEEP: &str = "Expression is too deeply nested to compile";
 
-pub(crate) fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, max_depth: u32) -> CResult<Unit> {
+pub(crate) fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, base: u32, max_depth: u32) -> CResult<Unit> {
     if matches!(goal, Goal::Module) {
         return err(0, "Module evaluation is not supported");
     }
@@ -123,15 +132,17 @@ pub(crate) fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, max_de
         strs: IdMap::default(),
         eval_env: env,
         goal_eval: matches!(goal, Goal::Eval(_)),
+        base,
+        level: if let Goal::Lazy(g) = goal { g.level + 1 } else { 1 },
         depth: 0,
         max_depth,
     };
+    if matches!(goal, Goal::Lazy(_)) {
+        c.function(p.root, None)?;
+        return Ok(c.unit);
+    }
     c.root(p.root, matches!(goal, Goal::Function(_)))?;
     Ok(c.unit)
-}
-
-fn is_pure(n: &Node) -> bool {
-    matches!(n, Node::Num(_) | Node::Str(_) | Node::Null | Node::True | Node::False | Node::Ident(_) | Node::This | Node::BigInt(_))
 }
 
 impl<'a> Compiler<'a> {
@@ -154,12 +165,12 @@ impl<'a> Compiler<'a> {
     }
     pub(crate) fn emit(&mut self, op: Op) -> usize {
         let f = self.f();
-        if f.cur_pos != f.last_pos.1 {
+        if f.cur_pos as i64 != f.last_pos.1 {
             let at = f.out.ops.len() as u32;
             push_varint(&mut f.out.pos, at - f.last_pos.0);
-            let d = f.cur_pos as i64 - f.last_pos.1 as i64;
+            let d = f.cur_pos as i64 - f.last_pos.1;
             push_varint(&mut f.out.pos, ((d << 1) ^ (d >> 63)) as u32);
-            f.last_pos = (at, f.cur_pos);
+            f.last_pos = (at, f.cur_pos as i64);
         }
         f.out.ops.push(op);
         f.out.ops.len() - 1
@@ -250,6 +261,13 @@ impl<'a> Compiler<'a> {
         f.keys.insert(c, k);
         Ok(k)
     }
+    /// Lectura de la propiedad `name`.
+    pub(crate) fn get_field(&mut self, dst: R, o: R, name: Name) -> CResult<()> {
+        let k = self.key(name)?;
+        let length = self.names.list[name as usize].iter().copied().eq("length".encode_utf16());
+        self.emit(if length { Op::GetLength(dst, o, k) } else { Op::GetField(dst, o, k) });
+        Ok(())
+    }
     /// Clave para un numero literal usado como nombre de propiedad.
     pub(crate) fn key_num(&mut self, v: f64) -> CResult<R> {
         let s: Arc<[u16]> = crate::numconv::num_to_string(v).encode_utf16().collect::<Vec<u16>>().into();
@@ -298,7 +316,7 @@ impl<'a> Compiler<'a> {
             };
             vars.insert(d.name, Var { loc, kind: d.kind, init: !d.kind.tdz() && sc.kind != ScopeKind::Switch });
         }
-        self.scopes.push(CScope { id, f, kind: sc.kind, vars, sloppy_eval: sc.sloppy_eval, top });
+        self.scopes.push(CScope { id, f, kind: sc.kind, vars, sloppy_eval: sc.sloppy_eval, top, empties: Vec::new() });
         self.init_scope_vars()?;
         Ok(())
     }
@@ -312,14 +330,17 @@ impl<'a> Compiler<'a> {
             let (Loc::Reg(r) | Loc::Cell(r)) = v.loc else { continue };
             match d.kind {
                 k if k.tdz() => {
-                    self.emit(Op::LoadEmpty(r));
+                    let at = self.emit(Op::LoadEmpty(r));
+                    if matches!(v.loc, Loc::Reg(_)) {
+                        self.scopes[si].empties.push((r, at));
+                    }
                 }
                 DeclKind::PrivField | DeclKind::PrivMethod | DeclKind::PrivGet | DeclKind::PrivSet | DeclKind::PrivAccessor => {
                     let c = self.cstr(d.name);
                     self.emit(Op::NewPrivName(r, c));
                 }
                 DeclKind::Implicit if d.name == K_EVALVARS => {
-                    self.emit(Op::NewObj(r));
+                    self.emit(Op::NewObj(r, 0));
                     let t = self.tmp()?;
                     self.emit(Op::LoadNull(t));
                     self.emit(Op::SetProto(r, t));
@@ -381,8 +402,27 @@ impl<'a> Compiler<'a> {
     }
     pub(crate) fn exit_scope(&mut self) {
         if let Some(s) = self.scopes.pop() {
+            self.drop_empties(&s);
             self.release(s.top);
         }
+    }
+    /// Anula las marcas de zona muerta que ninguna instruccion llega a comprobar.
+    fn drop_empties(&mut self, s: &CScope) {
+        let f = self.f();
+        for &(r, at) in &s.empties {
+            if !f.checked.iter().any(|&(c, i)| c == r && i > at) {
+                f.out.ops[at] = Op::Nop;
+                f.nops = true;
+            }
+        }
+        // Las comprobaciones de este ambito ya no interesan a los exteriores.
+        if let Some(&(_, first)) = s.empties.first() {
+            f.checked.retain(|&(c, i)| i < first || s.empties.iter().all(|e| e.0 != c));
+        }
+    }
+    fn check_init(&mut self, r: R, k: R) {
+        let at = self.emit(Op::CheckInit(r, k));
+        self.f().checked.push((r, at));
     }
     fn mark_init(&mut self, name: Name) {
         for s in self.scopes.iter_mut().rev() {
@@ -489,7 +529,7 @@ impl<'a> Compiler<'a> {
                 match v.kind {
                     EnvKind::Var(kind) if v.name[..] == text[..] => {
                         let up = self.upval_root(cur, i as u16)?;
-                        let chk = kind.tdz() || name == K_THIS;
+                        let chk = v.chk;
                         return Ok(Res { r: Ref::Up(up), kind, chk });
                     }
                     EnvKind::With | EnvKind::EvalVars if !self.is_pseudo(name) => {
@@ -519,7 +559,11 @@ impl<'a> Compiler<'a> {
                     let k = self.key(name)?;
                     // Un parametro posicional aun no ligado ya tiene su argumento en el registro.
                     let positional = res.kind == DeclKind::Param && r < self.f().out.nparams;
-                    self.emit(if positional { Op::ThrowUninit(k) } else { Op::CheckInit(r, k) });
+                    if positional {
+                        self.emit(Op::ThrowUninit(k));
+                    } else {
+                        self.check_init(r, k);
+                    }
                 }
                 if r != dst {
                     self.emit(Op::Move(dst, r));
@@ -547,8 +591,8 @@ impl<'a> Compiler<'a> {
                 } else if self.is_pseudo(name) {
                     self.emit(Op::LoadUndef(dst));
                 } else {
-                    let c = self.cstr(name);
-                    self.emit(if type_of { Op::TypeofGlobal(dst, c) } else { Op::GetGlobal(dst, c) });
+                    let k = self.key(name)?;
+                    self.emit(if type_of { Op::TypeofGlobal(dst, k) } else { Op::GetGlobal(dst, k) });
                 }
             }
             Ref::With(o, inner) => {
@@ -594,7 +638,7 @@ impl<'a> Compiler<'a> {
             &Ref::Reg(r) => {
                 if res.chk {
                     let k = self.key(name)?;
-                    self.emit(Op::CheckInit(r, k));
+                    self.check_init(r, k);
                 }
                 if r != src {
                     self.emit(Op::Move(r, src));
@@ -618,8 +662,8 @@ impl<'a> Compiler<'a> {
             }
             Ref::Global => {
                 if !self.is_pseudo(name) {
-                    let c = self.cstr(name);
-                    self.emit(Op::SetGlobal(src, c));
+                    let k = self.key(name)?;
+                    self.emit(Op::SetGlobal(src, k));
                 }
             }
             Ref::With(o, inner) => {
@@ -694,12 +738,12 @@ impl<'a> Compiler<'a> {
     fn new_fn(&mut self, id: FuncId) -> FnState {
         let f = &self.ast.funcs[id as usize];
         FnState {
-            out: FnOut { src: (f.start, f.end), ..FnOut::default() },
+            out: FnOut { src: (f.start + self.base, f.end + self.base), ..FnOut::default() },
             top: 0,
             ctxs: Vec::new(),
             func: id,
             keys: IdMap::default(),
-            last_pos: (0, 0),
+            last_pos: (0, -(self.base as i64)),
             cur_pos: f.start,
             kind: f.kind,
             strict: f.strict,
@@ -711,10 +755,19 @@ impl<'a> Compiler<'a> {
             labels: Vec::new(),
             loop_labels: Vec::new(),
             opt_exits: Vec::new(),
+            checked: Vec::new(),
+            nops: false,
         }
     }
     fn finish_fn(&mut self) -> u32 {
-        let f = self.fns.pop().map(|f| f.out).unwrap_or_default();
+        let mut f = self.fns.pop().map_or_else(FnOut::default, |mut f| {
+            if f.nops {
+                f.out.compact();
+            }
+            f.out
+        });
+        f.ops.shrink_to_fit();
+        f.pos.shrink_to_fit();
         self.unit.funcs.push(f);
         self.unit.funcs.len() as u32 - 1
     }
@@ -808,7 +861,7 @@ impl<'a> Compiler<'a> {
             self.emit(Op::DeclareGlobals);
         }
         // Las variables nuevas del objeto de variables nacen como undefined si no existian.
-        self.scopes.push(CScope { id, f: self.cur_fn(), kind: ScopeKind::Eval, vars, sloppy_eval: false, top });
+        self.scopes.push(CScope { id, f: self.cur_fn(), kind: ScopeKind::Eval, vars, sloppy_eval: false, top, empties: Vec::new() });
         for (name, up) in props {
             let t = self.tmps(3)?;
             self.emit(Op::GetUp(t, up));
@@ -862,6 +915,23 @@ impl<'a> Compiler<'a> {
         st.out.length = f.length.min(0xFFFF) as u16;
         self.fns.push(st);
         let fi = self.cur_fn();
+        if let Some(lazy) = &f.lazy {
+            // Las variables libres se capturan ya; el cuerpo se compilara al llamarla.
+            let mut vars = Vec::new();
+            for &n in &lazy.free {
+                let res = self.resolve(n)?;
+                match res.r {
+                    Ref::Global => {}
+                    Ref::Up(_) => vars.push((self.cstr(n), res.kind, res.chk)),
+                    _ => return err(f.start, TOO_BIG),
+                }
+            }
+            let goal = LazyGoal { kind: f.kind, is_async: f.is_async, is_gen: f.is_gen, level: self.level };
+            let out = &mut self.fns[fi].out;
+            out.flags = fl | flags::LAZY;
+            out.lazy = Some(Box::new(LazyOut { vars: vars.into(), pos: lazy.pos + self.base, goal }));
+            return Ok(self.finish_fn());
+        }
         let sc = &self.ast.scopes[f.scope as usize];
 
         // Parametros posicionales: registros 0..n.
@@ -922,7 +992,7 @@ impl<'a> Compiler<'a> {
             self.fns[fi].out.args_reg = r;
         }
         self.fns[fi].out.flags = fl;
-        self.scopes.push(CScope { id: f.scope, f: fi, kind: sc.kind, vars, sloppy_eval: sc.sloppy_eval, top });
+        self.scopes.push(CScope { id: f.scope, f: fi, kind: sc.kind, vars, sloppy_eval: sc.sloppy_eval, top, empties: Vec::new() });
 
         // Las funciones async crean su promesa antes de evaluar los parametros.
         if f.is_async && !f.is_gen {
@@ -942,7 +1012,7 @@ impl<'a> Compiler<'a> {
                 K_HOME => self.emit(Op::Home(r)),
                 K_ARGUMENTS if f.kind != FuncKind::Arrow => continue,
                 K_EVALVARS => {
-                    self.emit(Op::NewObj(r));
+                    self.emit(Op::NewObj(r, 0));
                     let t = self.tmp()?;
                     self.emit(Op::LoadNull(t));
                     self.emit(Op::SetProto(r, t));
@@ -982,7 +1052,13 @@ impl<'a> Compiler<'a> {
             if d.kind == DeclKind::Implicit || (r as usize) < npos || rest_reg.is_some_and(|x| x.0 == r) {
                 continue;
             }
-            self.emit(if d.kind.tdz() || d.kind == DeclKind::Param { Op::LoadEmpty(r) } else { Op::LoadUndef(r) });
+            // Los registros nacen como undefined.
+            if d.kind.tdz() || d.kind == DeclKind::Param {
+                let at = self.emit(Op::LoadEmpty(r));
+                if matches!(v.loc, Loc::Reg(_)) {
+                    self.scopes[si].empties.push((r, at));
+                }
+            }
             if matches!(v.loc, Loc::Cell(_)) {
                 self.emit(Op::NewCell(r));
             }
@@ -1047,29 +1123,30 @@ impl<'a> Compiler<'a> {
             self.enter_scope(f.body_scope)?;
         }
         if f.expr_body {
-            let t = self.tmp()?;
-            self.expr(f.body[0], t)?;
+            let (t, _) = self.operand(f.body[0])?;
             self.emit(Op::Ret(t));
         } else {
             for &s in f.body.iter() {
                 self.stmt(s)?;
             }
-            let t = self.tmp()?;
             if let Some((v, jumps)) = self.f().ctor_ret.take() {
+                let t = self.tmp()?;
                 self.emit(Op::LoadUndef(v));
                 self.patch_all(jumps);
                 self.emit(Op::RetCtor(v));
                 let res = self.resolve(K_THIS)?;
                 self.get_ref(&res, K_THIS, t, false)?;
+                self.emit(Op::Ret(t));
             } else {
-                self.emit(Op::LoadUndef(t));
+                self.emit(Op::RetUndef);
             }
-            self.emit(Op::Ret(t));
         }
         if separate {
             self.exit_scope();
         }
-        self.scopes.pop();
+        if let Some(s) = self.scopes.pop() {
+            self.drop_empties(&s);
+        }
         Ok(self.finish_fn())
     }
 
@@ -1096,7 +1173,7 @@ impl<'a> Compiler<'a> {
 
     /// Constructor por defecto de una clase.
     pub(crate) fn default_ctor(&mut self, derived: bool, name: Name, range: (u32, u32)) -> u32 {
-        let mut out = FnOut { src: range, name: self.cstr(name), ..FnOut::default() };
+        let mut out = FnOut { src: (range.0 + self.base, range.1 + self.base), name: self.cstr(name), ..FnOut::default() };
         out.flags = flags::STRICT | flags::CLASS;
         if derived {
             out.flags |= flags::DERIVED | flags::HAS_REST;
@@ -1230,7 +1307,8 @@ impl<'a> Compiler<'a> {
                 let conflict = near
                     && matches!(k, EnvKind::Var(_))
                     && (v.kind.lexical() || self.f().in_params && (v.kind == DeclKind::Param || name == K_ARGUMENTS));
-                vars.push(EnvVar { name: text, kind: k, near, conflict });
+                let chk = v.kind.tdz() || name == K_THIS;
+                vars.push(EnvVar { name: text, kind: k, near, conflict, chk });
                 cells.push(desc);
             }
         }
@@ -1295,6 +1373,38 @@ impl<'a> Compiler<'a> {
         )
     }
 
+    /// Indica si `n` no contiene asignaciones a variables locales (las capturadas viven en
+    /// celdas, asi que una llamada no las altera). Sin `funcs`, tampoco funciones, para que
+    /// la expresion se pueda compilar dos veces. `budget` acota los nodos visitados.
+    pub(crate) fn plain(&self, n: N, budget: &mut u32, funcs: bool) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let mut all = |list: &[N]| list.iter().all(|&x| self.plain(x, budget, funcs));
+        match self.ast.get(n) {
+            Node::Num(_) | Node::Str(_) | Node::BigInt(_) | Node::Null | Node::True | Node::False | Node::Ident(_) | Node::This | Node::Hole => true,
+            Node::Func(_) => funcs,
+            Node::Unary(op, a) => *op != UnOp::Delete && all(&[*a]),
+            Node::Binary(_, a, b) | Node::Logical(_, a, b) | Node::Index(a, b, _) => all(&[*a, *b]),
+            Node::Member(a, ..) | Node::OptChain(a) | Node::Spread(a) | Node::PrivMember(a, ..) => all(&[*a]),
+            Node::Cond(a, b, c) => all(&[*a, *b, *c]),
+            Node::Call(f, args, _) | Node::New(f, args) => all(&[*f]) && all(args),
+            Node::Template(_, e) | Node::Array(e) => all(e),
+            _ => false,
+        }
+    }
+    /// Registro de trabajo para un valor que acabara en `dst`: el propio `dst`, salvo que
+    /// sea el del valor de terminacion, que solo debe cambiar cuando la expresion acaba.
+    pub(crate) fn work_reg(&mut self, dst: R) -> CResult<R> {
+        if self.f().completion == Some(dst) { self.tmp() } else { Ok(dst) }
+    }
+    pub(crate) fn move_to(&mut self, dst: R, r: R) {
+        if dst != r {
+            self.emit(Op::Move(dst, r));
+        }
+    }
+
     /// Operando: devuelve un registro con el valor; si es el de una variable, `true`.
     pub(crate) fn operand(&mut self, n: N) -> CResult<(R, bool)> {
         if let &Node::Ident(name) = self.ast.get(n)
@@ -1314,7 +1424,7 @@ impl<'a> Compiler<'a> {
     /// Operando izquierdo que debe sobrevivir a la evaluacion de `rhs`.
     pub(crate) fn operand_before(&mut self, n: N, rhs: N) -> CResult<R> {
         let (r, is_var) = self.operand(n)?;
-        if is_var && !is_pure(self.ast.get(rhs)) {
+        if is_var && !self.plain(rhs, &mut 32, true) {
             let t = self.tmp()?;
             self.emit(Op::Move(t, r));
             return Ok(t);

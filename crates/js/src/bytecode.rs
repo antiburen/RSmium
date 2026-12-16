@@ -7,11 +7,14 @@ use std::sync::Arc;
 
 pub(crate) type R = u16;
 
-/// Los destinos de salto son indices absolutos. Las instrucciones marcadas con
+/// Los destinos de salto son indices absolutos. Un salto condicional hacia atras cierra
+/// un bucle y, como `Loop`, comprueba la interrupcion y el recolector. Las instrucciones marcadas con
 /// `+T` llevan a continuacion un `Target`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Op {
     Target(u32),
+    /// Solo durante la compilacion: `FnOut::compact` la elimina.
+    Nop,
     LoadUndef(R),
     LoadNull(R),
     LoadBool(R, bool),
@@ -34,10 +37,11 @@ pub(crate) enum Op {
     CheckInit(R, R),
     ThrowUninit(R),
     ThrowConst,
-    GetGlobal(R, u32),
-    TypeofGlobal(R, u32),
-    /// (valor, clave)
-    SetGlobal(R, u32),
+    /// destino, clave
+    GetGlobal(R, R),
+    TypeofGlobal(R, R),
+    /// valor, clave
+    SetGlobal(R, R),
     InitGlobal(R, u32),
     DelGlobal(R, u32),
     DeclareGlobals,
@@ -74,6 +78,13 @@ pub(crate) enum Op {
     InstanceOf(R, R, R),
     AddI(R, R, i16),
     SubI(R, R, i16),
+    MulI(R, R, i16),
+    ModI(R, R, i16),
+    AndI(R, R, i16),
+    OrI(R, R, i16),
+    ShlI(R, R, i16),
+    ShrI(R, R, i16),
+    UShrI(R, R, i16),
     Neg(R, R),
     Plus(R, R),
     Not(R, R),
@@ -111,9 +122,26 @@ pub(crate) enum Op {
     JNGe(R, R),
     JSEq(R, R),
     JSNe(R, R),
+    JEq(R, R),
+    JNe(R, R),
+    /// Como las anteriores, con un entero inmediato a la derecha. +T
+    JLtI(R, i16),
+    JLeI(R, i16),
+    JGtI(R, i16),
+    JGeI(R, i16),
+    JNLtI(R, i16),
+    JNLeI(R, i16),
+    JNGtI(R, i16),
+    JNGeI(R, i16),
+    JSEqI(R, i16),
+    JSNeI(R, i16),
 
     /// destino, objeto, clave
     GetField(R, R, R),
+    /// Lectura de `length`.
+    GetLength(R, R, R),
+    /// Lectura de metodo: deja la funcion en `d` y el objeto en `d + 1`.
+    GetMethod(R, R, R),
     /// objeto, clave, valor
     SetField(R, R, R),
     GetElem(R, R, R),
@@ -137,7 +165,8 @@ pub(crate) enum Op {
     CopyProps(R, R),
     /// destino, origen, primera clave; +T cantidad
     ObjRest(R, R, R),
-    NewObj(R),
+    /// destino, propiedades previstas
+    NewObj(R, u16),
     NewArr(R, u32),
     ArrPush(R, R),
     ArrHole(R),
@@ -157,6 +186,8 @@ pub(crate) enum Op {
 
     /// base (funcion, this, argumentos...), cantidad, destino
     Call(R, R, R),
+    /// Como Call, con `this` indefinido.
+    CallU(R, R, R),
     /// Argumentos en un array en base+2.
     CallArr(R, R),
     New(R, R, R),
@@ -169,6 +200,7 @@ pub(crate) enum Op {
     /// Posible `eval` directo; +T indice de sitio
     CallEval(R, R, R),
     Ret(R),
+    RetUndef,
     /// En constructores derivados: devuelve si es objeto; si es undefined continua.
     RetCtor(R),
     Throw(R),
@@ -256,6 +288,8 @@ pub(crate) mod flags {
     pub const HAS_REST: u16 = 256;
     /// Parametros no simples: `arguments` sin mapear.
     pub const NON_SIMPLE: u16 = 512;
+    /// Aun sin compilar: solo se conoce lo necesario para crear sus closures.
+    pub const LAZY: u16 = 1024;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -289,6 +323,8 @@ pub(crate) struct EnvVar {
     pub near: bool,
     /// Una `var` del `eval` con este nombre es un error.
     pub conflict: bool,
+    /// Necesita comprobar que este inicializada.
+    pub chk: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -334,6 +370,56 @@ pub(crate) struct FnOut {
     pub evals: Vec<EvalSite>,
     /// (cocido, crudo)
     pub templates: Vec<Vec<(Option<u32>, u32)>>,
+    pub lazy: Option<Box<LazyOut>>,
+}
+
+/// Lo que hace falta para compilar mas tarde una funcion aplazada.
+#[derive(Debug)]
+pub(crate) struct LazyOut {
+    /// Variables externas en el orden de `upvals`: constante con el nombre, tipo y si hay
+    /// que comprobar que esten inicializadas. Las demas son globales.
+    pub vars: Box<[(u32, DeclKind, bool)]>,
+    /// Posicion del fuente donde empieza la lectura.
+    pub pos: u32,
+    pub goal: crate::parser::LazyGoal,
+}
+
+impl FnOut {
+    /// Retira las instrucciones `Nop` y reajusta saltos, manejadores y posiciones.
+    pub fn compact(&mut self) {
+        let mut map = Vec::with_capacity(self.ops.len() + 1);
+        let mut n = 0u32;
+        for op in &self.ops {
+            map.push(n);
+            n += !matches!(op, Op::Nop) as u32;
+        }
+        map.push(n);
+        let to = |t: u32| map.get(t as usize).copied().unwrap_or(n);
+        let mut payload = false;
+        for op in &mut self.ops {
+            match op {
+                // El `Target` de estas instrucciones es un dato, no un destino.
+                Op::Target(_) if payload => {}
+                Op::Target(t) | Op::Jump(t) | Op::Loop(t) => *t = to(*t),
+                Op::JTrue(_, t) | Op::JFalse(_, t) | Op::JNullish(_, t) | Op::JNotNullish(_, t) | Op::JNotUndef(_, t) | Op::JEmpty(_, t) => *t = to(*t),
+                _ => {}
+            }
+            payload = matches!(op, Op::DefProp(..) | Op::PrivMethod(..) | Op::ObjRest(..) | Op::NewClass(..) | Op::CallEval(..));
+        }
+        self.ops.retain(|op| !matches!(op, Op::Nop));
+        for h in &mut self.handlers {
+            (h.start, h.end, h.target) = (to(h.start), to(h.end), to(h.target));
+        }
+        let old = std::mem::take(&mut self.pos);
+        let (mut i, mut at, mut last) = (0, 0u32, 0u32);
+        while i < old.len() {
+            at += read_varint(&old, &mut i);
+            let delta = read_varint(&old, &mut i);
+            push_varint(&mut self.pos, to(at) - last);
+            push_varint(&mut self.pos, delta);
+            last = to(at);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

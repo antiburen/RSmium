@@ -33,6 +33,40 @@ impl Str {
             Str::L1(b.into())
         }
     }
+    /// Concatenacion que cabe en la propia celda.
+    pub fn join_inline(a: &Str, b: &Str) -> Option<Str> {
+        let (View::L1(x), View::L1(y)) = (a.view(), b.view()) else { return None };
+        let n = x.len() + y.len();
+        if n > INLINE {
+            return None;
+        }
+        let mut out = [0; INLINE];
+        out[..x.len()].copy_from_slice(x);
+        out[x.len()..n].copy_from_slice(y);
+        Some(Str::Inline(n as u8, out))
+    }
+    /// Entero en decimal.
+    pub fn from_int(n: i64) -> Str {
+        let mut out = [0; INLINE];
+        let mut i = INLINE;
+        let mut x = n.unsigned_abs();
+        loop {
+            i -= 1;
+            out[i] = b'0' + (x % 10) as u8;
+            x /= 10;
+            if x == 0 {
+                break;
+            }
+        }
+        if n < 0 {
+            i -= 1;
+            out[i] = b'-';
+        }
+        out.copy_within(i.., 0);
+        let len = INLINE - i;
+        out[len..].fill(0);
+        Str::Inline(len as u8, out)
+    }
     pub fn from_u16(u: &[u16]) -> Str {
         if u.iter().all(|&c| c < 256) {
             if u.len() <= INLINE {
@@ -302,6 +336,12 @@ impl StrBuf {
             (StrBuf::U16(v), View::L1(b)) => v.extend(b.iter().map(|&c| c as u16)),
             (StrBuf::U16(v), View::U16(b)) => v.extend_from_slice(b),
             (StrBuf::L1(_), View::U16(b)) => self.widen().extend_from_slice(b),
+        }
+    }
+    pub fn push_buf(&mut self, b: &StrBuf) {
+        match b {
+            StrBuf::L1(v) => self.push_view(View::L1(v)),
+            StrBuf::U16(v) => self.push_view(View::U16(v)),
         }
     }
     pub fn push_str(&mut self, s: &Str) {

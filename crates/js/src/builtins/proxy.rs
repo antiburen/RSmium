@@ -400,7 +400,7 @@ impl Runtime {
         };
         let tf = self.heap.obj(t).flags;
         let fl = oflags::EXTENSIBLE | (tf & (oflags::CALLABLE | oflags::CTOR));
-        Ok(self.alloc(Object { proto: Value::NULL, kind: Kind::Proxy(target, handler), flags: fl, ..Object::default() }))
+        Ok(self.alloc(Object { proto: ProtoRef::NONE, kind: Kind::Proxy(target, handler), flags: fl, ..Object::default() }))
     }
 }
 
@@ -450,8 +450,8 @@ fn revoke(rt: &mut Runtime, a: Args) -> Res<Value> {
         *t = Value::NULL;
         *h = Value::NULL;
     }
-    if let Kind::Native(_, _, d) = &mut rt.heap.obj_mut(a.callee).kind {
-        *d = Value::UNDEFINED;
+    if let Kind::NativeData(_, d) = &mut rt.heap.obj_mut(a.callee).kind {
+        d.1 = Value::UNDEFINED;
     }
     Ok(Value::UNDEFINED)
 }

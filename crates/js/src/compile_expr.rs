@@ -44,6 +44,23 @@ fn bin_op(op: BinOp, d: R, a: R, b: R) -> Op {
     }
 }
 
+/// Version con entero inmediato a la derecha, si existe.
+fn bin_op_imm(op: BinOp, d: R, a: R, i: i16) -> Option<Op> {
+    use BinOp::*;
+    Some(match op {
+        Add => Op::AddI(d, a, i),
+        Sub => Op::SubI(d, a, i),
+        Mul => Op::MulI(d, a, i),
+        Mod => Op::ModI(d, a, i),
+        BitAnd => Op::AndI(d, a, i),
+        BitOr => Op::OrI(d, a, i),
+        Shl => Op::ShlI(d, a, i),
+        Shr => Op::ShrI(d, a, i),
+        UShr => Op::UShrI(d, a, i),
+        _ => return None,
+    })
+}
+
 impl Compiler<'_> {
     fn small_int(&self, n: N) -> Option<i16> {
         match self.ast.get(n) {
@@ -83,9 +100,27 @@ impl Compiler<'_> {
                     v
                 }
             }
-            Node::Binary(op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::SEq | BinOp::SNe), a, b) => {
+            Node::Binary(op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::SEq | BinOp::SNe | BinOp::Eq | BinOp::Ne), a, b) => {
                 self.at(n);
                 let x = self.operand_before(a, b)?;
+                if let Some(i) = self.small_int(b)
+                    && !matches!(op, BinOp::Eq | BinOp::Ne)
+                {
+                    let j = match (op, when) {
+                        (BinOp::Lt, true) => Op::JLtI(x, i),
+                        (BinOp::Lt, false) => Op::JNLtI(x, i),
+                        (BinOp::Le, true) => Op::JLeI(x, i),
+                        (BinOp::Le, false) => Op::JNLeI(x, i),
+                        (BinOp::Gt, true) => Op::JGtI(x, i),
+                        (BinOp::Gt, false) => Op::JNGtI(x, i),
+                        (BinOp::Ge, true) => Op::JGeI(x, i),
+                        (BinOp::Ge, false) => Op::JNGeI(x, i),
+                        (BinOp::SEq, true) | (BinOp::SNe, false) => Op::JSEqI(x, i),
+                        _ => Op::JSNeI(x, i),
+                    };
+                    self.release(m);
+                    return Ok(vec![self.emit_t(j)]);
+                }
                 let (y, _) = self.operand(b)?;
                 let j = match (op, when) {
                     (BinOp::Lt, true) => Op::JLt(x, y),
@@ -97,7 +132,9 @@ impl Compiler<'_> {
                     (BinOp::Ge, true) => Op::JGe(x, y),
                     (BinOp::Ge, false) => Op::JNGe(x, y),
                     (BinOp::SEq, true) | (BinOp::SNe, false) => Op::JSEq(x, y),
-                    _ => Op::JSNe(x, y),
+                    (BinOp::SEq, false) | (BinOp::SNe, true) => Op::JSNe(x, y),
+                    (BinOp::Eq, true) | (BinOp::Ne, false) => Op::JEq(x, y),
+                    _ => Op::JNe(x, y),
                 };
                 vec![self.emit_t(j)]
             }
@@ -108,6 +145,135 @@ impl Compiler<'_> {
         };
         self.release(m);
         Ok(out)
+    }
+
+    /// Expresion con `&&` u `||` cuyo valor siempre es booleano.
+    fn is_bool_logic(&self, n: N, depth: u32) -> bool {
+        let leaf = |x: N| match self.ast.get(x) {
+            Node::Binary(op, ..) => matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::SEq | BinOp::SNe | BinOp::Eq | BinOp::Ne),
+            Node::Unary(op, _) => *op == UnOp::Not,
+            _ => depth < 16 && self.is_bool_logic(x, depth + 1),
+        };
+        matches!(self.ast.get(n), &Node::Logical(BinOp::And | BinOp::Or, a, b) if leaf(b) && leaf(a))
+    }
+
+    /// Registro de la variable `name` si es local, no necesita comprobacion y admite escritura.
+    fn writable_reg(&mut self, name: Name) -> CResult<Option<R>> {
+        let res = self.resolve(name)?;
+        Ok(match res.r {
+            Ref::Reg(r) if !res.chk && !matches!(res.kind, DeclKind::Const | DeclKind::FuncName | DeclKind::Import) => Some(r),
+            _ => None,
+        })
+    }
+    /// Objeto y clave de un acceso indexado; sobreviven a la evaluacion de `value`.
+    fn index_ref(&mut self, o: N, i: N, value: N) -> CResult<(R, R)> {
+        let mut r = self.operand_before(o, i)?;
+        if !self.plain(value, &mut 32, true) {
+            let t = self.tmp()?;
+            self.emit(Op::Move(t, r));
+            r = t;
+        }
+        Ok((r, self.operand_before(i, value)?))
+    }
+
+    /// Evalua `n` solo por sus efectos.
+    pub(crate) fn expr_void(&mut self, n: N) -> CResult<()> {
+        self.enter()?;
+        let m = self.mark();
+        self.at(n);
+        let r = self.expr_void_inner(n);
+        self.release(m);
+        self.leave();
+        r
+    }
+    fn expr_void_inner(&mut self, n: N) -> CResult<()> {
+        match *self.ast.get(n) {
+            Node::Update(_, inc, target) => {
+                let step = |d: R, s: R| if inc { Op::Inc(d, s) } else { Op::Dec(d, s) };
+                match *self.ast.get(target) {
+                    Node::Ident(name) => {
+                        if let Some(r) = self.writable_reg(name)? {
+                            self.emit(step(r, r));
+                            return Ok(());
+                        }
+                    }
+                    Node::Member(o, name, _) => {
+                        let (r, _) = self.operand(o)?;
+                        let k = self.key(name)?;
+                        let t = self.tmp()?;
+                        self.emit(Op::GetField(t, r, k));
+                        self.emit(step(t, t));
+                        self.emit(Op::SetField(r, k, t));
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+            Node::Assign(target, value) => match *self.ast.get(target) {
+                Node::Ident(name) => {
+                    if let Some(r) = self.writable_reg(name)? {
+                        let infer = if self.ast.is_paren(target) { None } else { Some(name) };
+                        return self.expr_to_var(value, r, infer);
+                    }
+                }
+                Node::Member(o, name, _) => {
+                    let r = self.operand_before(o, value)?;
+                    let (v, _) = self.operand(value)?;
+                    self.at(target);
+                    let k = self.key(name)?;
+                    self.emit(Op::SetField(r, k, v));
+                    return Ok(());
+                }
+                Node::Index(o, i, _) => {
+                    let (r, k) = self.index_ref(o, i, value)?;
+                    let (v, _) = self.operand(value)?;
+                    self.at(target);
+                    self.emit(Op::SetElem(r, k, v));
+                    return Ok(());
+                }
+                _ => {}
+            },
+            Node::OpAssign(op, target, value) if !matches!(op, BinOp::And | BinOp::Or | BinOp::Nullish) => {
+                if let Node::Ident(name) = *self.ast.get(target)
+                    && let Some(r) = self.writable_reg(name)?
+                    && self.plain(value, &mut 32, true)
+                {
+                    if let Some(o) = self.small_int(value).and_then(|i| bin_op_imm(op, r, r, i)) {
+                        self.emit(o);
+                    } else {
+                        let (v, _) = self.operand(value)?;
+                        self.at(target);
+                        self.emit(bin_op(op, r, r, v));
+                    }
+                    return Ok(());
+                }
+            }
+            Node::Logical(op @ (BinOp::And | BinOp::Or), a, b) if self.logical_depth(n) <= 24 => {
+                let skip = self.cond_jump(a, op == BinOp::Or)?;
+                self.expr_void(b)?;
+                self.patch_all(skip);
+                return Ok(());
+            }
+            Node::Cond(c, a, b) => {
+                let jf = self.cond_jump(c, false)?;
+                self.expr_void(a)?;
+                let end = self.jump();
+                self.patch_all(jf);
+                self.expr_void(b)?;
+                self.patch(end);
+                return Ok(());
+            }
+            Node::Unary(UnOp::Not | UnOp::Void, e) => return self.expr_void(e),
+            Node::Seq(ref items) => {
+                for &e in items.iter() {
+                    self.expr_void(e)?;
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let t = self.tmp()?;
+        self.expr(n, t)
     }
 
     /// Evalua `n` y deja el valor en la variable local de registro `r`.
@@ -218,17 +384,25 @@ impl Compiler<'_> {
         Ok(Some(args.len() as u16))
     }
 
-    /// Deja la funcion en `base` y su `this` en `base + 1`.
-    fn callee(&mut self, n: N, base: R) -> CResult<()> {
+    /// Deja la funcion en `base` y su `this` en `base + 1`, siempre que no sea undefined:
+    /// entonces no lo escribe y devuelve `true`.
+    fn callee(&mut self, n: N, base: R) -> CResult<bool> {
         match self.ast.get(n) {
             &Node::Member(o, name, opt) => {
-                self.expr(o, base + 1)?;
+                let m = self.mark();
+                let r = if let Node::Ident(_) = self.ast.get(o) {
+                    self.operand(o)?.0
+                } else {
+                    self.expr(o, base + 1)?;
+                    base + 1
+                };
                 if opt {
-                    self.opt_exit(base + 1);
+                    self.opt_exit(r);
                 }
                 self.at(n);
                 let k = self.key(name)?;
-                self.emit(Op::GetField(base, base + 1, k));
+                self.emit(Op::GetMethod(base, r, k));
+                self.release(m);
             }
             &Node::Index(o, i, opt) => {
                 self.expr(o, base + 1)?;
@@ -260,7 +434,9 @@ impl Compiler<'_> {
             }
             &Node::OptChain(inner) => {
                 self.f().opt_exits.push(Vec::new());
-                self.callee(inner, base)?;
+                if self.callee(inner, base)? {
+                    self.emit(Op::LoadUndef(base + 1));
+                }
                 let exits = self.f().opt_exits.pop().unwrap_or_default();
                 if !exits.is_empty() {
                     let end = self.jump();
@@ -272,16 +448,16 @@ impl Compiler<'_> {
             }
             &Node::Ident(name) if name >= RESERVED => {
                 let res = self.resolve(name)?;
-                self.callee_ref(&res, name, base)?;
+                return self.callee_ref(&res, name, base);
             }
             _ => {
                 self.expr(n, base)?;
-                self.emit(Op::LoadUndef(base + 1));
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(false)
     }
-    fn callee_ref(&mut self, res: &Res, name: Name, base: R) -> CResult<()> {
+    fn callee_ref(&mut self, res: &Res, name: Name, base: R) -> CResult<bool> {
         if let Ref::With(o, inner) = &res.r {
             // Dentro de `with`, el objeto es el `this` de la llamada.
             let obj = Res { r: (**o).clone(), kind: DeclKind::Var, chk: false };
@@ -293,14 +469,15 @@ impl Compiler<'_> {
             self.emit(Op::WithGet(base, base + 1, k));
             let end = self.jump();
             self.patch(j);
-            self.callee_ref(inner, name, base)?;
+            if self.callee_ref(inner, name, base)? {
+                self.emit(Op::LoadUndef(base + 1));
+            }
             self.patch(end);
             self.release(t);
-            return Ok(());
+            return Ok(false);
         }
         self.get_ref(res, name, base, false)?;
-        self.emit(Op::LoadUndef(base + 1));
-        Ok(())
+        Ok(true)
     }
     /// Si `r` es nulo o indefinido, abandona la cadena opcional en curso.
     fn opt_exit(&mut self, r: R) {
@@ -319,11 +496,9 @@ impl Compiler<'_> {
 
     fn bin_emit(&mut self, op: BinOp, dst: R, x: R, b: N, node: N) -> CResult<()> {
         let m = self.mark();
-        if let Some(i) = self.small_int(b)
-            && matches!(op, BinOp::Add | BinOp::Sub)
-        {
+        if let Some(o) = self.small_int(b).and_then(|i| bin_op_imm(op, dst, x, i)) {
             self.at(node);
-            self.emit(if op == BinOp::Add { Op::AddI(dst, x, i) } else { Op::SubI(dst, x, i) });
+            self.emit(o);
         } else {
             let (y, _) = self.operand(b)?;
             self.at(node);
@@ -383,7 +558,9 @@ impl Compiler<'_> {
             }
             Node::Tagged(tag, strs, exprs) => {
                 let base = self.tmps(3)?;
-                self.callee(*tag, base)?;
+                if self.callee(*tag, base)? {
+                    self.emit(Op::LoadUndef(base + 1));
+                }
                 let tpl: Vec<(Option<u32>, u32)> =
                     strs.iter().map(|&(c, r)| (if c == NO_COOKED { None } else { Some(self.cstr(c)) }, self.cstr(r))).collect();
                 let f = self.f();
@@ -418,7 +595,7 @@ impl Compiler<'_> {
                 self.emit(Op::DynImport(dst));
             }
             Node::Array(items) => {
-                let arr = self.tmp()?;
+                let arr = self.work_reg(dst)?;
                 self.emit(Op::NewArr(arr, items.len().min(1 << 16) as u32));
                 let top = self.mark();
                 for &i in items.iter() {
@@ -438,7 +615,7 @@ impl Compiler<'_> {
                     }
                     self.release(top);
                 }
-                self.emit(Op::Move(dst, arr));
+                self.move_to(dst, arr);
             }
             Node::Object(props) => self.object(props, dst)?,
             &Node::Func(f) => self.closure(f, dst, None)?,
@@ -479,6 +656,14 @@ impl Compiler<'_> {
                     }
                 }
             }
+            Node::Logical(..) if self.logical_depth(n) <= 24 && self.is_bool_logic(n, 0) => {
+                let no = self.cond_jump(n, false)?;
+                self.emit(Op::LoadBool(dst, true));
+                let end = self.jump();
+                self.patch_all(no);
+                self.emit(Op::LoadBool(dst, false));
+                self.patch(end);
+            }
             Node::Logical(..) => {
                 let mut spine = Vec::new();
                 let mut cur = n;
@@ -486,7 +671,7 @@ impl Compiler<'_> {
                     spine.push((op, b));
                     cur = a;
                 }
-                let t = self.tmp()?;
+                let t = self.work_reg(dst)?;
                 self.expr(cur, t)?;
                 while let Some((op, b)) = spine.pop() {
                     let j = self.emit(match op {
@@ -497,13 +682,13 @@ impl Compiler<'_> {
                     self.expr(b, t)?;
                     self.patch(j);
                 }
-                self.emit(Op::Move(dst, t));
+                self.move_to(dst, t);
             }
             &Node::Assign(target, value) => self.assign(target, value, dst)?,
             &Node::OpAssign(op, target, value) => self.op_assign(op, target, value, dst)?,
             Node::Cond(..) => {
                 // Los ternarios encadenados por la rama else se compilan en bucle.
-                let t = self.tmp()?;
+                let t = self.work_reg(dst)?;
                 let mut ends = Vec::new();
                 let mut cur = n;
                 while let &Node::Cond(c, a, b) = self.ast.get(cur) {
@@ -515,16 +700,23 @@ impl Compiler<'_> {
                 }
                 self.expr(cur, t)?;
                 self.patch_all(ends);
-                self.emit(Op::Move(dst, t));
+                self.move_to(dst, t);
             }
             Node::Call(callee, args, opt) => {
                 let base = self.tmps(2)?;
-                self.callee(*callee, base)?;
+                let no_this = self.callee(*callee, base)?;
                 if *opt {
                     self.opt_exit(base);
                 }
                 let is_eval = matches!(self.ast.get(*callee), Node::Ident(K_EVAL)) && !self.ast.is_paren(*callee) && !*opt;
+                if no_this && (is_eval || args.iter().any(|&a| matches!(self.ast.get(a), Node::Spread(_)))) {
+                    self.emit(Op::LoadUndef(base + 1));
+                }
                 match self.args(args, None)? {
+                    Some(argc) if no_this && !is_eval => {
+                        self.at(n);
+                        self.emit(Op::CallU(base, argc, dst));
+                    }
                     Some(argc) => {
                         self.at(n);
                         if is_eval {
@@ -567,8 +759,7 @@ impl Compiler<'_> {
                     self.opt_exit(r);
                 }
                 self.at(n);
-                let k = self.key(name)?;
-                self.emit(Op::GetField(dst, r, k));
+                self.get_field(dst, r, name)?;
             }
             &Node::Index(o, i, opt) => {
                 let r = self.operand_before(o, i)?;
@@ -591,14 +782,14 @@ impl Compiler<'_> {
             }
             &Node::OptChain(inner) => {
                 self.f().opt_exits.push(Vec::new());
-                let t = self.tmp()?;
+                let t = self.work_reg(dst)?;
                 self.expr(inner, t)?;
                 let exits = self.f().opt_exits.pop().unwrap_or_default();
                 let end = self.jump();
                 self.patch_all(exits);
                 self.emit(Op::LoadUndef(t));
                 self.patch(end);
-                self.emit(Op::Move(dst, t));
+                self.move_to(dst, t);
             }
             Node::SuperMember(_) | Node::SuperIndex(_) => {
                 let (p, k) = self.super_ref(n, false)?;
@@ -642,12 +833,11 @@ impl Compiler<'_> {
                 self.emit(Op::Move(dst, r));
             }
             Node::Seq(items) => {
-                let t = self.tmp()?;
                 for (i, &e) in items.iter().enumerate() {
                     if i + 1 == items.len() {
                         self.expr(e, dst)?;
                     } else {
-                        self.expr(e, t)?;
+                        self.expr_void(e)?;
                     }
                 }
             }
@@ -841,6 +1031,9 @@ impl Compiler<'_> {
                     if prefix {
                         self.emit(step(r, r));
                         self.emit(Op::Move(dst, r));
+                    } else if dst != r && self.work_reg(dst)? == dst {
+                        self.emit(Op::ToNumeric(dst, r));
+                        self.emit(step(r, dst));
                     } else {
                         self.emit(Op::ToNumeric(old, r));
                         self.emit(step(r, old));
@@ -904,18 +1097,15 @@ impl Compiler<'_> {
             }
             &Node::Member(o, name, _) => {
                 let r = self.operand_before(o, value)?;
-                let v = self.tmp()?;
-                self.expr(value, v)?;
+                let (v, _) = self.operand(value)?;
                 self.at(target);
                 let k = self.key(name)?;
                 self.emit(Op::SetField(r, k, v));
                 self.emit(Op::Move(dst, v));
             }
             &Node::Index(o, i, _) => {
-                let r = self.operand_before(o, i)?;
-                let k = self.operand_before(i, value)?;
-                let v = self.tmp()?;
-                self.expr(value, v)?;
+                let (r, k) = self.index_ref(o, i, value)?;
+                let (v, _) = self.operand(value)?;
                 self.at(target);
                 self.emit(Op::SetElem(r, k, v));
                 self.emit(Op::Move(dst, v));
@@ -971,10 +1161,8 @@ impl Compiler<'_> {
                 c.named(value, cur, name)?;
                 return Ok(Some(j));
             }
-            if let Some(i) = c.small_int(value)
-                && matches!(op, BinOp::Add | BinOp::Sub)
-            {
-                c.emit(if op == BinOp::Add { Op::AddI(cur, cur, i) } else { Op::SubI(cur, cur, i) });
+            if let Some(o) = c.small_int(value).and_then(|i| bin_op_imm(op, cur, cur, i)) {
+                c.emit(o);
                 return Ok(None);
             }
             let (v, _) = c.operand(value)?;
@@ -1001,10 +1189,9 @@ impl Compiler<'_> {
                 j
             }
             &Node::Index(o, i, _) => {
-                let r = self.operand_before(o, i)?;
+                let (r, i) = self.index_ref(o, i, value)?;
                 let k = self.tmp()?;
-                self.expr(i, k)?;
-                self.emit(Op::ToKeyOf(k, k, r));
+                self.emit(Op::ToKeyOf(k, i, r));
                 self.emit(Op::GetElem(cur, r, k));
                 let j = compute(self, None)?;
                 self.emit(Op::SetElem(r, k, cur));
@@ -1040,11 +1227,11 @@ impl Compiler<'_> {
     }
 
     fn object(&mut self, props: &[Prop], dst: R) -> CResult<()> {
-        let obj = self.tmp()?;
-        self.emit(Op::NewObj(obj));
+        let obj = self.work_reg(dst)?;
+        self.emit(Op::NewObj(obj, props.iter().filter(|p| p.kind != PropKind::Spread).count().min(64) as u16));
         let top = self.mark();
         for p in props {
-            let v = self.tmp()?;
+            let mut v = self.tmp()?;
             let is_fn = matches!(p.kind, PropKind::Method | PropKind::Get | PropKind::Set);
             match (p.kind, p.key) {
                 (PropKind::Spread, _) => {
@@ -1058,7 +1245,11 @@ impl Compiler<'_> {
                 (PropKind::Init | PropKind::Shorthand | PropKind::Method, Key::Name(_) | Key::Num(_)) => {
                     let k = match p.key {
                         Key::Name(n) => {
-                            self.named(p.value, v, Some(n))?;
+                            if let Node::Ident(_) = self.ast.get(p.value) {
+                                v = self.operand(p.value)?.0;
+                            } else {
+                                self.named(p.value, v, Some(n))?;
+                            }
                             self.key(n)?
                         }
                         Key::Num(x) => {
@@ -1093,7 +1284,7 @@ impl Compiler<'_> {
             }
             self.release(top);
         }
-        self.emit(Op::Move(dst, obj));
+        self.move_to(dst, obj);
         Ok(())
     }
 
@@ -1199,8 +1390,7 @@ impl Compiler<'_> {
                     let pre = if matches!(key, Key::Computed(_)) { None } else { Some(self.prepare(t)?) };
                     match (key, keys) {
                         (Key::Name(n), None) => {
-                            let k = self.key(n)?;
-                            self.emit(Op::GetField(v, value, k));
+                            self.get_field(v, value, n)?;
                         }
                         (Key::Num(x), None) => {
                             let k = self.key_num(x)?;
@@ -1292,7 +1482,7 @@ impl Compiler<'_> {
         let cname = c.name.or(name).unwrap_or(K_EMPTY);
         let ctor = if c.ctor != NO_FUNC {
             let f = self.function(c.ctor, Some(cname))?;
-            self.unit.funcs[f as usize].src = (c.start, c.end);
+            self.unit.funcs[f as usize].src = (c.start + self.base, c.end + self.base);
             f
         } else {
             self.default_ctor(c.heritage != NIL, cname, (c.start, c.end))

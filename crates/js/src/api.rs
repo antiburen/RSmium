@@ -477,7 +477,7 @@ impl Runtime {
     }
     /// Indica si el valor es un array.
     pub fn is_array_value(&self, v: Value) -> bool {
-        v.as_obj().is_some_and(|o| matches!(self.heap.obj(o).kind, Kind::Array))
+        v.as_obj().is_some_and(|o| matches!(self.heap.obj(o).kind, Kind::Array(_)))
     }
 
     fn api_key(&mut self, name: &str) -> PropKey {
@@ -663,7 +663,7 @@ impl Runtime {
         if ctor {
             fl |= oflags::CTOR;
         }
-        let o = self.alloc(Object { proto, kind: Kind::HostFn(i), flags: fl, ..Object::default() });
+        let o = self.alloc(Object { proto: proto.into(), kind: Kind::HostFn(i), flags: fl, ..Object::default() });
         let n = self.str(name);
         self.heap.add_prop(o, atom::LENGTH, A_C, Value::number(arity as f64));
         self.heap.add_prop(o, atom::NAME, A_C, n);
@@ -709,8 +709,8 @@ impl Runtime {
         self.def(proto, atom::CONSTRUCTOR, Value::obj(ctor), A_WC);
         self.tag(proto, &name);
         if let Some((pp, pc)) = parent {
-            self.heap.obj_mut(proto).proto = Value::obj(pp);
-            self.heap.obj_mut(ctor).proto = Value::obj(pc);
+            self.heap.obj_mut(proto).proto = (Value::obj(pp)).into();
+            self.heap.obj_mut(ctor).proto = (Value::obj(pc)).into();
         }
         for (n, arity, f, is_static) in b.methods {
             let func = self.host_fn_object(&n, arity, f, false);
@@ -756,7 +756,15 @@ impl Runtime {
     /// Crea un objeto de la clase con un dato opaco de 64 bits.
     pub fn new_host_object(&mut self, class: ClassId, data: u64) -> Value {
         let proto = self.classes.get(class.0 as usize).map_or(Value::NULL, |c| Value::obj(c.proto));
-        Value::obj(self.new_obj_proto(proto, Kind::Host(class.0, data)))
+        let o = self.new_obj_proto(proto, Kind::Host(class.0, data));
+        if self.host_hooks(class.0) {
+            self.heap.obj_mut(o).shape = EXOTIC_SHAPE;
+        }
+        Value::obj(o)
+    }
+    /// La clase intercepta lecturas o escrituras de propiedades.
+    pub(crate) fn host_hooks(&self, class: u32) -> bool {
+        self.classes.get(class as usize).is_some_and(|c| c.named_get.is_some() || c.index_get.is_some() || c.named_set.is_some() || c.index_set.is_some())
     }
     /// Como [`Runtime::new_host_object`], tomando el prototipo de `new.target`
     /// para admitir subclases declaradas en el script.
@@ -767,7 +775,7 @@ impl Runtime {
         {
             let p = self.get_o(nto, atom::PROTOTYPE)?;
             if p.is_object() {
-                self.heap.obj_mut(o).proto = p;
+                self.heap.obj_mut(o).proto = (p).into();
             }
         }
         Ok(v)
@@ -955,6 +963,7 @@ impl Runtime {
         }
         self.drain_roots();
         self.gc();
+        self.heap.trim();
     }
     /// Numero de recolecciones realizadas.
     pub fn gc_count(&self) -> u64 {

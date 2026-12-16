@@ -144,6 +144,11 @@ pub(crate) enum P {
     AsyncFromSync,
     ArrayValues,
     ArrayIterNext,
+    MapIterNext,
+    SetIterNext,
+    GeneratorNext,
+    /// Accesor de Array[Symbol.species].
+    ArraySpecies,
     RegExpCtor,
     RegExpExec,
     Count,
@@ -160,9 +165,9 @@ pub(crate) enum ErrKind {
 }
 
 pub(crate) struct Frame {
-    pub code: Rc<Code>,
     pub pc: u32,
     pub base: u32,
+    /// Siempre una funcion de bytecode.
     pub func: ObjId,
     pub this: Value,
     pub new_target: Value,
@@ -182,6 +187,30 @@ pub(crate) enum Job {
     Thenable(ObjId, Value, Value),
     /// Funcion a llamar sin argumentos (queueMicrotask).
     Call(Value),
+}
+
+impl Heap {
+    pub(crate) fn typeof_key(&self, v: Value) -> PropKey {
+        match v.v() {
+            V::Undef | V::Empty | V::Cell(_) => atom::UNDEFINED,
+            V::Null => atom::OBJECT,
+            V::Bool(_) => atom::BOOLEAN,
+            V::Num(_) => atom::NUMBER,
+            V::Str(_) => atom::STRING,
+            V::Sym(_) => atom::SYMBOL,
+            V::Big(_) => atom::BIGINT,
+            V::Obj(o) => {
+                let f = self.obj(o).flags;
+                if f & oflags::HTMLDDA != 0 {
+                    atom::UNDEFINED
+                } else if f & oflags::CALLABLE != 0 {
+                    atom::FUNCTION
+                } else {
+                    atom::OBJECT
+                }
+            }
+        }
+    }
 }
 
 /// Motivo de una terminacion no capturable.
@@ -226,7 +255,9 @@ pub struct Runtime {
     pub(crate) protos: [ObjId; P::Count as usize],
     pub(crate) global: ObjId,
     /// Declaraciones lexicas globales: valor (EMPTY sin inicializar) y si es constante.
-    pub(crate) lex: IdMap<StrId, (Value, bool)>,
+    pub(crate) lex_vals: Vec<(Value, bool)>,
+    /// Posicion de cada una en `lex_vals`; nunca se retiran.
+    pub(crate) lex: IdMap<StrId, u32>,
     pub(crate) jobs: VecDeque<Job>,
     pub(crate) limits: Limits,
     pub(crate) interrupt: Arc<AtomicBool>,
@@ -244,6 +275,9 @@ pub struct Runtime {
     /// Promesas rechazadas sin manejador, para avisar al anfitrion.
     pub(crate) unhandled: Vec<ObjId>,
     pub(crate) regex_cache: HashMap<(Vec<u16>, Vec<u16>), Rc<crate::regexp::Regex>>,
+    pub(crate) regex_scratch: crate::regexp::Scratch,
+    /// Forma inicial de los RegExp, forma de RegExp.prototype y ranura de su `exec`.
+    pub(crate) regex_shapes: Option<(ShapeId, ShapeId, u32)>,
     pub(crate) small_ints: Vec<StrId>,
     pub(crate) in_gc: bool,
     /// Arrays en proceso de `join` (corta los ciclos).
@@ -252,6 +286,8 @@ pub struct Runtime {
     pub(crate) forced_len: Option<(ObjId, usize)>,
     /// Array.prototype u Object.prototype tienen propiedades de indice.
     pub(crate) index_protos: bool,
+    /// Array.prototype mientras `index_protos` sea falso.
+    pub(crate) grow_proto: ProtoRef,
     /// Constructores intrinsecos de ArrayBuffer y los typed arrays.
     pub(crate) typed_ctors: Vec<ObjId>,
     /// Formas iniciales de las funciones sin y con `prototype`.
@@ -295,6 +331,7 @@ impl Runtime {
             free_roots: Rc::default(),
             protos: [dummy; P::Count as usize],
             global: dummy,
+            lex_vals: Vec::new(),
             lex: IdMap::default(),
             jobs: VecDeque::new(),
             limits,
@@ -312,17 +349,22 @@ impl Runtime {
             rng: seed,
             unhandled: Vec::new(),
             regex_cache: HashMap::new(),
+            regex_scratch: Default::default(),
+            regex_shapes: None,
             small_ints: Vec::new(),
             in_gc: false,
             join_stack: Vec::new(),
             forced_len: None,
             index_protos: false,
+            grow_proto: ProtoRef::NONE,
             typed_ctors: Vec::new(),
             fn_shapes: [None; 2],
             tz_offset_min: 0,
         };
         crate::builtins::init(&mut rt);
         rt.tmp.clear();
+        rt.index_protos = false;
+        rt.grow_proto = Value::obj(rt.proto(P::Array)).into();
         rt
     }
 
@@ -381,12 +423,18 @@ impl Runtime {
         for &s in self.fn_shapes.iter().flatten() {
             self.heap.mark_shape(s);
         }
+        if let Some((a, b, _)) = self.regex_shapes {
+            self.heap.mark_shape(a);
+            self.heap.mark_shape(b);
+        }
         for &c in &self.typed_ctors {
             self.heap.mark(Value::obj(c));
         }
         self.heap.mark(Value::obj(self.global));
-        for (&k, &(v, _)) in &self.lex {
+        for &k in self.lex.keys() {
             self.heap.mark(Value::str(k));
+        }
+        for &(v, _) in &self.lex_vals {
             self.heap.mark(v);
         }
         for j in &self.jobs {
@@ -455,10 +503,10 @@ impl Runtime {
     }
     pub(crate) fn new_obj(&mut self, proto: P, kind: Kind) -> ObjId {
         let proto = Value::obj(self.proto(proto));
-        self.alloc(Object { proto, kind, flags: oflags::EXTENSIBLE, ..Object::default() })
+        self.alloc(Object { proto: proto.into(), kind, flags: oflags::EXTENSIBLE, ..Object::default() })
     }
     pub(crate) fn new_obj_proto(&mut self, proto: Value, kind: Kind) -> ObjId {
-        self.alloc(Object { proto, kind, flags: oflags::EXTENSIBLE, ..Object::default() })
+        self.alloc(Object { proto: proto.into(), kind, flags: oflags::EXTENSIBLE, ..Object::default() })
     }
     pub(crate) fn new_object(&mut self) -> ObjId {
         self.new_obj(P::Object, Kind::Plain)
@@ -467,7 +515,12 @@ impl Runtime {
         let len = elems.len() as u32;
         self.heap.charge(elems.len() * 8);
         let proto = Value::obj(self.proto(P::Array));
-        self.alloc(Object { proto, kind: Kind::Array, flags: oflags::EXTENSIBLE, elems, len, ..Object::default() })
+        self.alloc(Object { proto: proto.into(), kind: Kind::Array(elems), flags: oflags::EXTENSIBLE, len, ..Object::default() })
+    }
+    /// Array vacio para un literal de `n` elementos.
+    pub(crate) fn new_array_for(&mut self, n: usize) -> ObjId {
+        let v = self.heap.values(n.min(1024));
+        self.new_array(v)
     }
     pub(crate) fn new_string(&mut self, s: Str) -> Value {
         let id = self.heap.alloc_str(s);
@@ -588,10 +641,11 @@ impl Runtime {
         let mut out = String::new();
         let n = self.frames.len();
         for f in self.frames.iter().rev().take(12) {
-            let src = &f.code.consts.source;
-            let pos = crate::bytecode::find_pos(&f.code.pos, f.pc.saturating_sub(1));
-            let (l, c) = src.line_col(pos.max(f.code.src.0));
-            let name = match self.heap.str_flat(f.code.name) {
+            let Some(code) = self.heap.func(f.func).map(|d| &d.code) else { continue };
+            let src = &code.consts.source;
+            let pos = crate::bytecode::find_pos(&code.pos, f.pc.saturating_sub(1));
+            let (l, c) = src.line_col(pos.max(code.src.0));
+            let name = match self.heap.str_flat(code.name) {
                 Some(s) if s.len() > 0 => s.to_string(),
                 _ => "<anonymous>".into(),
             };
@@ -627,7 +681,7 @@ impl Runtime {
                         Some(s) if self.heap.str_len(s) > 0 => format!("function {}", self.s(s)),
                         _ => "function".into(),
                     }
-                } else if matches!(self.heap.obj(o).kind, Kind::Array) {
+                } else if matches!(self.heap.obj(o).kind, Kind::Array(_)) {
                     "#<Array>".into()
                 } else {
                     "#<Object>".into()
@@ -677,16 +731,9 @@ impl Runtime {
     }
 
     // ---- conversiones ----
+    #[inline]
     pub(crate) fn truthy(&self, v: Value) -> bool {
-        match v.v() {
-            V::Bool(b) => b,
-            V::Num(n) => n != 0.0 && !n.is_nan(),
-            V::Undef | V::Null | V::Empty => false,
-            V::Str(s) => self.heap.str_len(s) > 0,
-            V::Big(b) => !self.big(b).is_zero(),
-            V::Obj(o) => self.heap.obj(o).flags & oflags::HTMLDDA == 0,
-            V::Sym(_) | V::Cell(_) => true,
-        }
+        self.heap.truthy(v)
     }
     pub(crate) fn is_callable(&self, v: Value) -> bool {
         v.as_obj().is_some_and(|o| self.heap.obj(o).flags & oflags::CALLABLE != 0)
@@ -694,28 +741,6 @@ impl Runtime {
     pub(crate) fn is_ctor(&self, v: Value) -> bool {
         v.as_obj().is_some_and(|o| self.heap.obj(o).flags & oflags::CTOR != 0)
     }
-    pub(crate) fn typeof_key(&self, v: Value) -> PropKey {
-        match v.v() {
-            V::Undef | V::Empty | V::Cell(_) => atom::UNDEFINED,
-            V::Null => atom::OBJECT,
-            V::Bool(_) => atom::BOOLEAN,
-            V::Num(_) => atom::NUMBER,
-            V::Str(_) => atom::STRING,
-            V::Sym(_) => atom::SYMBOL,
-            V::Big(_) => atom::BIGINT,
-            V::Obj(o) => {
-                let f = self.heap.obj(o).flags;
-                if f & oflags::HTMLDDA != 0 {
-                    atom::UNDEFINED
-                } else if f & oflags::CALLABLE != 0 {
-                    atom::FUNCTION
-                } else {
-                    atom::OBJECT
-                }
-            }
-        }
-    }
-
     /// hint: 0 por defecto, 1 numero, 2 cadena.
     pub(crate) fn to_primitive(&mut self, v: Value, hint: u8) -> Res<Value> {
         let Some(o) = v.as_obj() else { return Ok(v) };
@@ -822,6 +847,9 @@ impl Runtime {
             }
             return Value::str(self.small_ints[i as usize]);
         }
+        if n.trunc() == n && n.abs() < 9e15 {
+            return self.new_string(Str::from_int(n as i64));
+        }
         self.str(&numconv::num_to_string(n))
     }
     pub(crate) fn to_string(&mut self, v: Value) -> Res<Value> {
@@ -915,14 +943,7 @@ impl Runtime {
 
     // ---- comparaciones ----
     pub(crate) fn str_eq(&mut self, a: StrId, b: StrId) -> bool {
-        if a == b {
-            return true;
-        }
-        if self.heap.str_len(a) != self.heap.str_len(b) || (self.heap.is_key(a) && self.heap.is_key(b)) {
-            return false;
-        }
-        let (x, y) = (self.s(a), self.s(b));
-        x == y
+        self.heap.str_eq(a, b)
     }
     pub(crate) fn strict_eq(&mut self, a: Value, b: Value) -> bool {
         match (a.v(), b.v()) {
@@ -1003,27 +1024,6 @@ impl Runtime {
                 (V::Big(x), V::Num(y)) | (V::Num(y), V::Big(x)) => !y.is_nan() && self.big(x).cmp_f64(y) == std::cmp::Ordering::Equal,
                 _ => false,
             });
-        }
-    }
-
-    /// Clave normalizada para Map y Set (SameValueZero).
-    pub(crate) fn map_key(&mut self, v: Value) -> (MapKey, Value) {
-        match v.v() {
-            V::Num(n) => {
-                let n = if n == 0.0 { 0.0 } else { n };
-                (MapKey::V(Value::number(n).bits()), Value::number(n))
-            }
-            V::Str(s) => {
-                let st = self.s(s);
-                let id = self.heap.intern(st);
-                self.tmp.push(Value::str(id));
-                (MapKey::V(Value::str(id).bits()), Value::str(id))
-            }
-            V::Big(b) => {
-                let x = self.big(b);
-                (MapKey::Big(x.neg, x.mag.clone()), v)
-            }
-            _ => (MapKey::V(v.bits()), v),
         }
     }
 

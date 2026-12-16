@@ -10,21 +10,30 @@ impl Runtime {
             _ => None,
         }
     }
+    fn coll(&self, m: ObjId) -> Option<&MapData> {
+        match &self.heap.obj(m).kind {
+            Kind::Map(d) | Kind::Set(d) => Some(d),
+            _ => None,
+        }
+    }
+    /// Clave normalizada y posicion que ocupa, si existe.
+    fn map_find(&mut self, m: ObjId, k: Value) -> (Value, u32, Option<usize>) {
+        let (k, hash) = self.heap.map_key(k, &SeedBuild::default());
+        let at = self.coll(m).and_then(|d| self.heap.map_find(d, k, hash));
+        (k, hash, at)
+    }
     pub(crate) fn map_get(&mut self, m: ObjId, k: Value) -> Option<Value> {
-        let (key, _) = self.map_key(k);
-        let d = self.map_data(m)?;
-        let i = *d.index.get(&key)?;
-        Some(d.entries[i as usize].1)
+        let (_, _, at) = self.map_find(m, k);
+        Some(self.coll(m)?.entries[at?].1)
     }
     pub(crate) fn map_has(&mut self, m: ObjId, k: Value) -> bool {
-        let (key, _) = self.map_key(k);
-        self.map_data(m).is_some_and(|d| d.index.contains_key(&key))
+        self.map_find(m, k).2.is_some()
     }
     pub(crate) fn map_set(&mut self, m: ObjId, k: Value, v: Value) -> Res<()> {
-        let (key, stored) = self.map_key(k);
+        let (k, hash, at) = self.map_find(m, k);
         let Some(d) = self.map_data(m) else { return Ok(()) };
-        if let Some(&i) = d.index.get(&key) {
-            d.entries[i as usize].1 = v;
+        if let Some(i) = at {
+            d.entries[i].1 = v;
             return Ok(());
         }
         if d.entries.len() >= u32::MAX as usize - 1 {
@@ -36,64 +45,79 @@ impl Runtime {
         }
         // El crecimiento se paga antes de reservar.
         let Some(d) = self.map_data(m) else { return Ok(()) };
-        let mut grow = 0;
-        if d.entries.len() == d.entries.capacity() {
-            grow += d.entries.len().max(4) * 16;
-        }
-        if d.index.len() == d.index.capacity() {
-            grow += d.index.len().max(4) * 48;
-        }
+        let grow = d.growth();
         if grow > 0 {
             self.charge(grow)?;
         }
-        let Some(d) = self.map_data(m) else { return Ok(()) };
-        d.index.insert(key, d.entries.len() as u32);
-        d.entries.push((stored, v));
-        d.live += 1;
+        if let Some(d) = self.map_data(m) {
+            d.push(k, v, hash);
+        }
         Ok(())
     }
     fn map_compact(&mut self, m: ObjId) {
         let Some(d) = self.map_data(m) else { return };
-        // Posicion nueva de cada indice antiguo.
-        let mut remap = Vec::with_capacity(d.entries.len() + 1);
-        let mut n = 0u32;
-        for e in &d.entries {
-            remap.push(n);
-            if !e.0.is_empty() {
-                n += 1;
-            }
-        }
-        remap.push(n);
-        d.entries.retain(|e| !e.0.is_empty());
-        for i in d.index.values_mut() {
-            *i = remap[*i as usize];
-        }
+        let remap = d.compact();
+        let end = remap.last().copied().unwrap_or(0);
         let iters = d.iters.clone();
         for it in iters {
             if let Kind::Iter(x) = &mut self.heap.obj_mut(it).kind {
-                x.index = remap.get(x.index).copied().unwrap_or(n) as usize;
+                x.index = remap.get(x.index).copied().unwrap_or(end) as usize;
             }
         }
     }
     pub(crate) fn map_delete(&mut self, m: ObjId, k: Value) -> bool {
-        let (key, _) = self.map_key(k);
-        let Some(d) = self.map_data(m) else { return false };
-        let Some(i) = d.index.remove(&key) else { return false };
-        d.entries[i as usize] = (Value::EMPTY, Value::UNDEFINED);
-        d.live -= 1;
+        let (_, _, Some(i)) = self.map_find(m, k) else { return false };
+        if let Some(d) = self.map_data(m) {
+            d.remove(i);
+        }
         true
     }
     fn map_clear(&mut self, m: ObjId) {
-        let Some(d) = self.map_data(m) else { return };
-        // Las posiciones se conservan como borradas para no descolocar recorridos en curso.
-        for e in d.entries.iter_mut() {
-            *e = (Value::EMPTY, Value::UNDEFINED);
+        if let Some(d) = self.map_data(m) {
+            d.clear();
         }
-        d.index.clear();
-        d.live = 0;
-        if d.lock == 0 && d.iters.is_empty() {
-            d.entries = Vec::new();
+    }
+
+    /// Avanza un iterador de Map o Set: None al terminar.
+    pub(crate) fn map_iter_step(&mut self, io: ObjId, set: bool) -> Option<Value> {
+        let Kind::Iter(it) = &self.heap.obj(io).kind else { return None };
+        let (kind, target, mut i) = (it.kind - if set { IT_SET } else { IT_MAP }, it.target, it.index);
+        let m = target.as_obj()?;
+        let mut found = None;
+        if let Some(d) = self.map_data(m) {
+            while let Some(&(k, v)) = d.entries.get(i) {
+                i += 1;
+                if !k.is_empty() {
+                    found = Some((k, v));
+                    break;
+                }
+            }
+            if found.is_none() {
+                d.iters.retain(|&x| x != io);
+            }
         }
+        if let Kind::Iter(it) = &mut self.heap.obj_mut(io).kind {
+            it.index = i;
+            if found.is_none() {
+                it.target = Value::UNDEFINED;
+            }
+        }
+        let (k, v) = found?;
+        let v = if set { k } else { v };
+        Some(match kind {
+            0 => k,
+            1 => v,
+            _ => {
+                let mut e = self.heap.values(2);
+                e.extend_from_slice(&[k, v]);
+                Value::obj(self.new_array(e))
+            }
+        })
+    }
+    /// `it` es un iterador de Map (o Set) creado por el motor.
+    pub(crate) fn is_map_iter(&self, it: ObjId, set: bool) -> bool {
+        let base = if set { IT_SET } else { IT_MAP };
+        matches!(&self.heap.obj(it).kind, Kind::Iter(i) if i.kind >= base && i.kind < base + 3)
     }
 }
 
@@ -222,41 +246,12 @@ fn coll_iter(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 fn coll_iter_next(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (set, _) = rt.fn_data(&a);
-    let base = if set == 1 { IT_SET } else { IT_MAP };
     let io = match a.this.as_obj() {
-        Some(o) if matches!(&rt.heap.obj(o).kind, Kind::Iter(i) if i.kind >= base && i.kind < base + 3) => o,
+        Some(o) if rt.is_map_iter(o, set == 1) => o,
         _ => return Err(rt.type_err("next method called on incompatible receiver")),
     };
-    let Kind::Iter(it) = &rt.heap.obj(io).kind else { return Ok(Value::UNDEFINED) };
-    let (kind, target, mut i) = (it.kind - base, it.target, it.index);
-    let Some(m) = target.as_obj() else { return Ok(rt.iter_result(Value::UNDEFINED, true)) };
-    let mut found = None;
-    if let Some(d) = rt.map_data(m) {
-        while let Some(&(k, v)) = d.entries.get(i) {
-            i += 1;
-            if !k.is_empty() {
-                found = Some((k, v));
-                break;
-            }
-        }
-        if found.is_none() {
-            d.iters.retain(|&x| x != io);
-        }
-    }
-    if let Kind::Iter(it) = &mut rt.heap.obj_mut(io).kind {
-        it.index = i;
-        if found.is_none() {
-            it.target = Value::UNDEFINED;
-        }
-    }
-    let Some((k, v)) = found else { return Ok(rt.iter_result(Value::UNDEFINED, true)) };
-    let v = if set == 1 { k } else { v };
-    let r = match kind {
-        0 => k,
-        1 => v,
-        _ => Value::obj(rt.new_array(vec![k, v])),
-    };
-    Ok(rt.iter_result(r, false))
+    let r = rt.map_iter_step(io, set == 1);
+    Ok(rt.iter_result(r.unwrap_or(Value::UNDEFINED), r.is_none()))
 }
 
 // ---- colecciones debiles ----
@@ -397,7 +392,8 @@ pub(super) fn init(rt: &mut Runtime) {
         }
         rt.tag(proto, name);
         let iter_proto = rt.proto(ip);
-        rt.method_magic(iter_proto, "next", 0, coll_iter_next, set);
+        let next = rt.method_magic(iter_proto, "next", 0, coll_iter_next, set);
+        rt.protos[if set == 0 { P::MapIterNext } else { P::SetIterNext } as usize] = next;
         rt.tag(iter_proto, iname);
     }
     for (set, p, name) in [(0, P::WeakMap, "WeakMap"), (1, P::WeakSet, "WeakSet")] {

@@ -6,7 +6,7 @@ use crate::bytecode::{Handler, Op, UpDesc};
 use crate::regexp::Regex;
 use crate::strings::{Str, StrBuf, View};
 use crate::value::*;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
@@ -21,6 +21,10 @@ const DICT_THRESHOLD: u32 = 96;
 /// Transiciones maximas por shape antes de dejar de compartir.
 const MAX_TRANSITIONS: usize = 256;
 const CACHE_SIZE: usize = 1 << 12;
+/// Capacidad de los vectores de ranuras y elementos que se guardan para reutilizar
+/// (la que tienen los objetos y arrays pequenos) y cuantos se guardan como mucho.
+const POOLED: usize = 4;
+const MAX_POOL: usize = 4096;
 
 pub(crate) const A_W: u8 = 1;
 pub(crate) const A_E: u8 = 2;
@@ -58,13 +62,19 @@ impl<T: Default> Arena<T> {
         self.live[i as usize / 64] |= 1 << (i % 64);
         i
     }
-    #[inline]
     fn mark(&mut self, i: u32) -> bool {
-        let Some(w) = self.marks.get_mut(i as usize / 64) else { return false };
-        let b = 1u64 << (i % 64);
-        let new = *w & b == 0;
-        *w |= b;
-        new
+        set_mark(&mut self.marks, i)
+    }
+    /// Recorre los elementos vivos.
+    fn each(&self, mut f: impl FnMut(u32, &T)) {
+        for (w, &bits) in self.live.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let i = w * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                f(i as u32, &self.items[i]);
+            }
+        }
     }
     fn is_marked(&self, i: u32) -> bool {
         self.marks.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
@@ -73,7 +83,7 @@ impl<T: Default> Arena<T> {
         self.live.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
     }
     /// Libera lo no marcado y borra las marcas. `f` ve cada elemento liberado.
-    fn sweep(&mut self, mut f: impl FnMut(u32, T)) {
+    fn sweep(&mut self, mut f: impl FnMut(&mut T)) {
         for w in 0..self.live.len() {
             let mut dead = self.live[w] & !self.marks[w];
             self.live[w] &= self.marks[w];
@@ -81,7 +91,9 @@ impl<T: Default> Arena<T> {
             while dead != 0 {
                 let i = (w * 64) as u32 + dead.trailing_zeros();
                 dead &= dead - 1;
-                f(i, std::mem::take(&mut self.items[i as usize]));
+                let x = &mut self.items[i as usize];
+                f(x);
+                *x = T::default();
                 self.free.push(i);
             }
         }
@@ -116,7 +128,7 @@ impl Default for Str {
 
 #[derive(Default)]
 pub(crate) struct DictTable {
-    pub map: HashMap<PropKey, (u32, u8, u32)>,
+    pub map: SeedMap<PropKey, (u32, u8, u32)>,
     pub order: Vec<Option<PropKey>>,
     pub free_slots: Vec<u32>,
     pub nslots: u32,
@@ -134,6 +146,77 @@ pub(crate) struct Shape {
     pub dict: Option<Box<DictTable>>,
 }
 pub(crate) const ROOT_SHAPE: ShapeId = ShapeId(0);
+/// Raiz de los objetos cuyas busquedas no dependen solo de su forma (proxies y objetos
+/// del anfitrion con interceptores): sus formas nunca coinciden con las de los demas.
+pub(crate) const EXOTIC_SHAPE: ShapeId = ShapeId(1);
+/// Raiz de los typed arrays, con sus cadenas numericas canonicas.
+pub(crate) const TYPED_SHAPE: ShapeId = ShapeId(2);
+const FIXED_SHAPES: u32 = 3;
+// Formas ficticias de las entradas de cache que no describen un objeto.
+pub(crate) const STRING_SHAPE: ShapeId = ShapeId(u32::MAX - 3);
+pub(crate) const LEX_SHAPE: ShapeId = ShapeId(u32::MAX - 2);
+pub(crate) const GLOBAL_SHAPE: ShapeId = ShapeId(u32::MAX - 1);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum IcKind {
+    Empty,
+    /// Propiedad propia de solo lectura o accesor.
+    Own,
+    OwnRw,
+    /// En `holder`, por la cadena de prototipos.
+    Proto,
+    Absent,
+    /// Asignacion que crea la propiedad: `slot` es la forma siguiente.
+    Add,
+    /// Definicion en un literal: igual, sin depender de los prototipos.
+    Def,
+}
+impl IcKind {
+    #[inline(always)]
+    pub fn reads(self) -> bool {
+        matches!(self, IcKind::Own | IcKind::OwnRw | IcKind::Proto | IcKind::Absent)
+    }
+    #[inline(always)]
+    pub fn writes(self) -> bool {
+        matches!(self, IcKind::OwnRw | IcKind::Add)
+    }
+}
+
+/// Entrada de cache de acceso a propiedades (ver `fast.rs`).
+#[derive(Clone, Copy)]
+pub(crate) struct Ic {
+    pub shape: ShapeId,
+    pub slot: u32,
+    /// Prototipo del receptor.
+    pub proto: ProtoRef,
+    pub holder: ObjId,
+    pub epoch: u32,
+    pub kind: IcKind,
+}
+const NO_IC: Ic = Ic { shape: ShapeId(u32::MAX), slot: 0, proto: ProtoRef::NONE, holder: ObjId(0), epoch: 0, kind: IcKind::Empty };
+
+pub(crate) struct IcPair(pub Cell<Ic>, pub Cell<Ic>);
+impl Default for IcPair {
+    fn default() -> IcPair {
+        IcPair(Cell::new(NO_IC), Cell::new(NO_IC))
+    }
+}
+impl Clone for IcPair {
+    fn clone(&self) -> IcPair {
+        IcPair(self.0.clone(), self.1.clone())
+    }
+}
+impl IcPair {
+    /// Coloca una entrada nueva delante y conserva la anterior.
+    pub fn put(&self, ic: Ic) {
+        let old = self.0.get();
+        let same = |x: &Ic| x.shape == ic.shape && x.kind.reads() == ic.kind.reads() && (x.kind == IcKind::Def) == (ic.kind == IcKind::Def);
+        if !same(&old) {
+            self.1.set(old);
+        }
+        self.0.set(ic);
+    }
+}
 
 pub(crate) mod oflags {
     pub const EXTENSIBLE: u8 = 1;
@@ -145,18 +228,69 @@ pub(crate) mod oflags {
     pub const LEN_RO: u8 = 16;
     /// Emula `undefined` (document.all).
     pub const HTMLDDA: u8 = 32;
+    /// Alguna entrada de cache depende de sus propiedades o de su prototipo.
+    pub const WATCHED: u8 = 64;
 }
 
+/// Prototipo de un objeto, en 4 bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProtoRef(u32);
+impl ProtoRef {
+    pub const NONE: ProtoRef = ProtoRef(u32::MAX);
+    #[inline(always)]
+    pub fn as_obj(self) -> Option<ObjId> {
+        if self.0 == u32::MAX { None } else { Some(ObjId(self.0)) }
+    }
+    #[inline(always)]
+    pub fn value(self) -> Value {
+        self.as_obj().map_or(Value::NULL, Value::obj)
+    }
+}
+impl From<Value> for ProtoRef {
+    #[inline(always)]
+    fn from(v: Value) -> ProtoRef {
+        v.as_obj().map_or(ProtoRef::NONE, |o| ProtoRef(o.0))
+    }
+}
+impl Default for ProtoRef {
+    fn default() -> ProtoRef {
+        ProtoRef::NONE
+    }
+}
+
+/// Objeto JS. Ocupa 64 bytes: hay muchos y el recolector los recorre todos.
 #[derive(Default)]
 pub(crate) struct Object {
     pub shape: ShapeId,
-    pub proto: Value,
+    pub proto: ProtoRef,
     pub slots: Vec<Value>,
-    pub elems: Vec<Value>,
     pub kind: Kind,
-    pub flags: u8,
     /// Longitud de los arrays.
     pub len: u32,
+    pub flags: u8,
+}
+const _: () = assert!(size_of::<Object>() <= 64);
+
+impl Object {
+    /// Elementos densos de un array o de `arguments`.
+    #[inline]
+    pub fn elems(&self) -> &[Value] {
+        match &self.kind {
+            Kind::Array(v) => v,
+            Kind::Arguments(a) => &a.elems,
+            _ => &[],
+        }
+    }
+    /// Elementos densos modificables; solo para arrays y `arguments`.
+    #[inline]
+    pub fn elems_mut(&mut self) -> &mut Vec<Value> {
+        match &mut self.kind {
+            Kind::Array(v) => v,
+            Kind::Arguments(a) => &mut a.elems,
+            // Los demas no tienen elementos: cualquiera que se anada ira a `slots`, vacio aqui.
+            _ => &mut self.slots,
+        }
+    }
 }
 
 pub(crate) type NativeFn = fn(&mut crate::Runtime, Args) -> Result<Value, Value>;
@@ -173,24 +307,47 @@ pub(crate) struct Args {
 }
 
 pub(crate) struct Code {
-    pub ops: Vec<Op>,
-    pub keys: Vec<PropKey>,
+    pub ops: Box<[Op]>,
+    pub keys: Box<[PropKey]>,
     pub consts: Rc<UnitData>,
-    pub handlers: Vec<Handler>,
-    pub pos: Vec<u8>,
+    pub pos: Box<[u8]>,
+    pub upvals: Box<[UpDesc]>,
+    pub children: Box<[CodeId]>,
+    /// Lo que la mayoria de las funciones no tiene.
+    pub rare: Option<Box<RareCode>>,
+    /// Caches por indice de `keys`; se crean cuando la funcion se calienta.
+    pub ics: OnceCell<Box<[IcPair]>>,
+    pub heat: Cell<u32>,
+    pub name: StrId,
+    pub src: (u32, u32),
     pub nparams: u16,
     pub nregs: u16,
     pub length: u16,
     pub flags: u16,
-    pub name: StrId,
     pub args_reg: u16,
     pub rest_reg: u16,
-    pub upvals: Vec<UpDesc>,
-    pub src: (u32, u32),
-    pub children: Vec<CodeId>,
+}
+#[derive(Default)]
+pub(crate) struct RareCode {
+    pub handlers: Vec<Handler>,
     pub evals: Vec<crate::bytecode::EvalSite>,
     pub templates: Vec<Vec<(Option<StrId>, StrId)>>,
     pub tpl_cache: RefCell<Vec<Value>>,
+    pub lazy: Option<Box<crate::bytecode::LazyOut>>,
+}
+impl Code {
+    pub fn handlers(&self) -> &[Handler] {
+        self.rare.as_ref().map_or(&[], |r| &r.handlers)
+    }
+    /// Bytes estimados.
+    pub fn bytes(&self) -> usize {
+        let rare = self.rare.as_ref().map_or(0, |r| {
+            let lazy = r.lazy.as_ref().map_or(0, |l| 32 + size_of_val(&*l.vars));
+            size_of::<RareCode>() + r.handlers.len() * size_of::<Handler>() + r.templates.iter().map(|t| 24 + t.len() * 16).sum::<usize>() + lazy
+        });
+        let tables = size_of_val(&*self.ops) + size_of_val(&*self.keys) + self.pos.len() + size_of_val(&*self.upvals) + size_of_val(&*self.children);
+        size_of::<Code>() + 24 + tables + rare + self.ics.get().map_or(0, |v| v.len() * size_of::<IcPair>())
+    }
 }
 
 /// Datos compartidos por las funciones de una misma unidad de compilacion.
@@ -201,11 +358,13 @@ pub(crate) struct UnitData {
     pub globals: Vec<(StrId, crate::bytecode::GlobalKind)>,
     /// Codigo de `eval`: sus variables globales son configurables.
     pub eval: bool,
+    /// Expresiones regulares literales ya compiladas, por indice de constante.
+    pub regexes: RefCell<Vec<(u32, Rc<Regex>)>>,
     epoch: Cell<u32>,
 }
 impl UnitData {
     pub fn new(consts: Vec<Value>, source: Rc<Source>, globals: Vec<(StrId, crate::bytecode::GlobalKind)>, eval: bool) -> UnitData {
-        UnitData { consts, source, globals, eval, epoch: Cell::new(0) }
+        UnitData { consts, source, globals, eval, regexes: RefCell::default(), epoch: Cell::new(0) }
     }
 }
 
@@ -241,12 +400,22 @@ impl Source {
 pub(crate) struct FuncData {
     pub code: Rc<Code>,
     pub code_id: CodeId,
-    pub upvals: Rc<[Value]>,
-    pub home: Value,
-    /// Funcion que inicializa los campos de instancia (clases).
-    pub fields: Value,
+    pub upvals: Box<[Value]>,
+    pub home: Cell<Value>,
+    pub class: OnceCell<Box<ClassData>>,
+}
+impl FuncData {
+    pub fn class_data(&self) -> &ClassData {
+        self.class.get_or_init(Box::default)
+    }
+}
+/// Lo que solo tienen los constructores de clases con campos o metodos privados.
+#[derive(Default)]
+pub(crate) struct ClassData {
+    /// Funcion que inicializa los campos de instancia.
+    pub fields: Cell<Value>,
     /// Metodos privados de instancia: (nombre, valor, banderas DP_*).
-    pub priv_methods: Vec<(SymId, Value, u8)>,
+    pub priv_methods: RefCell<Vec<(SymId, Value, u8)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -305,21 +474,111 @@ pub(crate) struct PromiseData {
     pub locked: bool,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) enum MapKey {
-    V(u64),
-    Big(bool, Vec<u32>),
-}
+/// Entradas en orden de insercion y, aparte, una tabla hash de direccionamiento abierto
+/// con sus posiciones.
 #[derive(Default)]
 pub(crate) struct MapData {
     /// Clave EMPTY: entrada borrada.
     pub entries: Vec<(Value, Value)>,
-    pub index: HashMap<MapKey, u32>,
+    hashes: Vec<u32>,
+    /// Posicion en `entries` o FREE; su longitud es potencia de dos.
+    table: Vec<u32>,
+    /// Huecos de `table` ocupados, tambien por entradas ya borradas.
+    used: usize,
     pub live: u32,
     /// Iteradores activos, para reajustarlos al compactar.
     pub iters: Vec<ObjId>,
     /// Compactacion bloqueada (recorrido nativo en curso).
     pub lock: u32,
+}
+const FREE: u32 = u32::MAX;
+impl MapData {
+    /// Bytes que reservara la proxima insercion.
+    pub fn growth(&self) -> usize {
+        let mut n = 0;
+        if self.entries.len() == self.entries.capacity() {
+            n += self.entries.len().max(4) * 20;
+        }
+        if self.full() {
+            n += self.table.len().max(8) * 4;
+        }
+        n
+    }
+    pub fn bytes(&self) -> usize {
+        self.entries.capacity() * 16 + (self.hashes.capacity() + self.table.capacity()) * 4 + 128
+    }
+    fn full(&self) -> bool {
+        (self.used + 1) * 4 > self.table.len() * 3
+    }
+    /// Reconstruye la tabla con las entradas vivas y sitio para una mas.
+    pub fn rebuild(&mut self) {
+        let mut n = self.table.len().max(8);
+        while (self.live as usize + 1) * 2 > n {
+            n *= 2;
+        }
+        self.table.clear();
+        self.table.resize(n, FREE);
+        self.used = 0;
+        for i in 0..self.entries.len() {
+            if !self.entries[i].0.is_empty() {
+                self.link(i as u32, self.hashes[i]);
+            }
+        }
+    }
+    fn link(&mut self, e: u32, hash: u32) {
+        let mask = self.table.len() - 1;
+        let mut i = hash as usize & mask;
+        while self.table[i] != FREE {
+            i = (i + 1) & mask;
+        }
+        self.table[i] = e;
+        self.used += 1;
+    }
+    /// Anade una entrada que no existe.
+    pub fn push(&mut self, k: Value, v: Value, hash: u32) {
+        if self.full() {
+            self.rebuild();
+        }
+        self.link(self.entries.len() as u32, hash);
+        self.entries.push((k, v));
+        self.hashes.push(hash);
+        self.live += 1;
+    }
+    pub fn remove(&mut self, i: usize) {
+        self.entries[i] = (Value::EMPTY, Value::UNDEFINED);
+        self.live -= 1;
+    }
+    /// Retira las entradas borradas; devuelve la posicion nueva de cada una antigua.
+    pub fn compact(&mut self) -> Vec<u32> {
+        let mut remap = Vec::with_capacity(self.entries.len() + 1);
+        let mut n = 0;
+        for i in 0..self.entries.len() {
+            remap.push(n as u32);
+            if !self.entries[i].0.is_empty() {
+                self.entries[n] = self.entries[i];
+                self.hashes[n] = self.hashes[i];
+                n += 1;
+            }
+        }
+        remap.push(n as u32);
+        self.entries.truncate(n);
+        self.hashes.truncate(n);
+        self.rebuild();
+        remap
+    }
+    pub fn clear(&mut self) {
+        for e in self.entries.iter_mut() {
+            *e = (Value::EMPTY, Value::UNDEFINED);
+        }
+        self.table.fill(FREE);
+        self.used = 0;
+        self.live = 0;
+        if self.lock == 0 && self.iters.is_empty() {
+            self.entries = Vec::new();
+            self.hashes = Vec::new();
+            self.table = Vec::new();
+        }
+    }
 }
 
 pub(crate) struct BufData {
@@ -359,6 +618,12 @@ pub(crate) struct TypedData {
     pub kind: TKind,
 }
 
+#[derive(Default)]
+pub(crate) struct ArgsData {
+    pub elems: Vec<Value>,
+    /// Celdas de los parametros mapeados.
+    pub map: Vec<Value>,
+}
 pub(crate) struct IterData {
     pub kind: u8,
     pub target: Value,
@@ -369,6 +634,9 @@ pub(crate) struct ForInData {
     pub obj: Value,
     pub keys: Vec<PropKey>,
     pub i: usize,
+    /// Forma del objeto y numero de recolecciones al empezar: mientras no cambien, ninguna
+    /// clave ha desaparecido. Solo si todas son propias y la forma es compartida.
+    pub shape: Option<(ShapeId, u64)>,
 }
 pub(crate) struct RegExpData {
     pub re: Rc<Regex>,
@@ -380,10 +648,13 @@ pub(crate) struct RegExpData {
 pub(crate) enum Kind {
     #[default]
     Plain,
-    Array,
-    Func(Box<FuncData>),
-    /// funcion, selector, dato asociado
-    Native(NativeFn, i32, Value),
+    /// Elementos densos (EMPTY en los huecos).
+    Array(Vec<Value>),
+    Func(Rc<FuncData>),
+    /// funcion, selector
+    Native(NativeFn, i32),
+    /// Con dato asociado.
+    NativeData(NativeFn, Box<(i32, Value)>),
     /// Funcion del anfitrion: indice en la tabla del runtime.
     HostFn(u32),
     /// destino, this, argumentos
@@ -405,8 +676,7 @@ pub(crate) enum Kind {
     Buffer(Box<BufData>),
     Typed(Box<TypedData>),
     DataView(Box<TypedData>),
-    /// Celdas de los parametros mapeados (EMPTY si no hay).
-    Arguments(Box<Vec<Value>>),
+    Arguments(Box<ArgsData>),
     Iter(Box<IterData>),
     ForIn(Box<ForInData>),
     /// clase, dato opaco
@@ -423,7 +693,7 @@ pub(crate) struct Heap {
     pub cells: Arena<CellData>,
     pub shapes: Arena<Shape>,
     pub codes: Arena<Option<Rc<Code>>>,
-    intern: HashMap<StrKey, StrId>,
+    intern: SeedMap<StrKey, StrId>,
     cache: Vec<(ShapeId, PropKey, u32, u8)>,
     /// Bytes estimados en uso.
     pub bytes: usize,
@@ -437,6 +707,12 @@ pub(crate) struct Heap {
     gray: Vec<Gray>,
     weak: Vec<ObjId>,
     epoch: u32,
+    /// Version de los objetos vigilados por los caches de propiedades.
+    pub ic_epoch: u32,
+    /// Vectores vacios de capacidad `POOLED` procedentes de objetos liberados.
+    pool: Vec<Vec<Value>>,
+    /// Cadenas de un caracter Latin1 ya creadas (u32::MAX si no).
+    chars: Vec<StrId>,
     /// Cadenas fijas (atomos) que nunca se liberan.
     pub pinned: u32,
     /// (clase, dato) de objetos del anfitrion liberados, pendientes de finalizar.
@@ -465,6 +741,223 @@ enum Gray {
     Cell(CellId),
     Str(StrId),
     Code(CodeId),
+}
+
+/// Vista del heap durante el marcado: marcas modificables y contenido de solo lectura.
+struct Marks<'a> {
+    objs: &'a mut [u64],
+    strs: &'a mut [u64],
+    cells: &'a mut [u64],
+    syms: &'a mut [u64],
+    bigs: &'a mut [u64],
+    codes: &'a mut [u64],
+    shapes: &'a mut [u64],
+    str_items: &'a [Str],
+    sym_items: &'a [Symbol],
+    shape_items: &'a [Shape],
+    gray: &'a mut Vec<Gray>,
+}
+/// Marca `i`; true si no lo estaba.
+#[inline(always)]
+fn set_mark(marks: &mut [u64], i: u32) -> bool {
+    let Some(w) = marks.get_mut(i as usize / 64) else { return false };
+    let b = 1u64 << (i % 64);
+    let new = *w & b == 0;
+    *w |= b;
+    new
+}
+impl Marks<'_> {
+    #[inline]
+    fn value(&mut self, v: Value) {
+        if !v.is_heap() {
+            return;
+        }
+        match v.v() {
+            V::Obj(o) => {
+                if set_mark(self.objs, o.0) {
+                    self.gray.push(Gray::Obj(o));
+                }
+            }
+            V::Str(s) => {
+                if set_mark(self.strs, s.0) && matches!(self.str_items[s.0 as usize], Str::Rope(..)) {
+                    self.gray.push(Gray::Str(s));
+                }
+            }
+            V::Cell(c) => {
+                if set_mark(self.cells, c.0) {
+                    self.gray.push(Gray::Cell(c));
+                }
+            }
+            V::Sym(s) => {
+                // La descripcion es una cadena plana o un rope: nunca otro simbolo.
+                if set_mark(self.syms, s.0)
+                    && let Some(d) = self.sym_items[s.0 as usize].desc
+                    && set_mark(self.strs, d.0)
+                    && matches!(self.str_items[d.0 as usize], Str::Rope(..))
+                {
+                    self.gray.push(Gray::Str(d));
+                }
+            }
+            V::Big(b) => {
+                set_mark(self.bigs, b.0);
+            }
+            _ => {}
+        }
+    }
+    fn key(&mut self, k: PropKey) {
+        match k {
+            PropKey::Str(s) => {
+                set_mark(self.strs, s.0);
+            }
+            PropKey::Sym(s) => self.value(Value::sym(s)),
+            PropKey::Index(_) => {}
+        }
+    }
+    fn code(&mut self, c: CodeId) {
+        if set_mark(self.codes, c.0) {
+            self.gray.push(Gray::Code(c));
+        }
+    }
+    fn shape(&mut self, mut s: ShapeId) {
+        while set_mark(self.shapes, s.0) {
+            let sh = &self.shape_items[s.0 as usize];
+            if let Some(d) = &sh.dict {
+                for &k in d.order.iter().flatten() {
+                    self.key(k);
+                }
+            }
+            if let Some(k) = sh.key {
+                self.key(k);
+            }
+            s = sh.parent;
+        }
+    }
+    fn reaction(&mut self, r: &Reaction) {
+        self.value(r.on_ok);
+        self.value(r.on_err);
+        match r.cap {
+            Cap::Promise(o) | Cap::Co(o) => self.value(Value::obj(o)),
+            Cap::Funcs(a, b) => {
+                self.value(a);
+                self.value(b);
+            }
+        }
+    }
+    fn object(&mut self, ob: &Object) {
+        self.shape(ob.shape);
+        self.value(ob.proto.value());
+        for &v in &ob.slots {
+            self.value(v);
+        }
+        match &ob.kind {
+            Kind::Plain | Kind::Native(..) | Kind::Error | Kind::Date(_) | Kind::Buffer(_) | Kind::Host(..) | Kind::HostFn(_) => {}
+            // Las colecciones debiles se resuelven al final del marcado.
+            Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_) => {}
+            Kind::Func(f) => {
+                self.code(f.code_id);
+                for &v in f.upvals.iter() {
+                    self.value(v);
+                }
+                self.value(f.home.get());
+                if let Some(c) = f.class.get() {
+                    self.value(c.fields.get());
+                    for &(s, v, _) in c.priv_methods.borrow().iter() {
+                        self.value(Value::sym(s));
+                        self.value(v);
+                    }
+                }
+            }
+            Kind::Array(e) => {
+                for &v in e {
+                    self.value(v);
+                }
+            }
+            Kind::NativeData(_, d) => self.value(d.1),
+            &Kind::Prim(v) => self.value(v),
+            Kind::Bound(b) => {
+                self.value(b.0);
+                self.value(b.1);
+                for &v in &b.2 {
+                    self.value(v);
+                }
+            }
+            Kind::RegExp(r) => {
+                self.value(Value::str(r.source));
+                self.value(Value::str(r.flags));
+            }
+            Kind::Map(m) | Kind::Set(m) => {
+                for &(k, v) in &m.entries {
+                    self.value(k);
+                    self.value(v);
+                }
+            }
+            Kind::Promise(p) => {
+                self.value(p.value);
+                for r in &p.reactions {
+                    self.reaction(r);
+                }
+            }
+            Kind::Gen(g) => {
+                for &v in &g.regs {
+                    self.value(v);
+                }
+                self.value(Value::obj(g.func));
+                self.value(g.this);
+                self.value(g.new_target);
+                self.value(g.promise);
+                for &(_, v, p) in &g.queue {
+                    self.value(v);
+                    self.value(p);
+                }
+            }
+            &Kind::Proxy(a, b) => {
+                self.value(a);
+                self.value(b);
+            }
+            Kind::Typed(t) | Kind::DataView(t) => self.value(Value::obj(t.buffer)),
+            Kind::Arguments(v) => {
+                for &c in v.elems.iter().chain(&v.map) {
+                    self.value(c);
+                }
+            }
+            Kind::Iter(i) => {
+                self.value(i.target);
+                self.value(i.extra);
+            }
+            Kind::ForIn(f) => {
+                self.value(f.obj);
+                for &k in &f.keys {
+                    self.key(k);
+                }
+            }
+        }
+    }
+    fn code_body(&mut self, code: &Code, epoch: u32) {
+        set_mark(self.strs, code.name.0);
+        for &k in code.keys.iter() {
+            self.key(k);
+        }
+        for &ch in code.children.iter() {
+            self.code(ch);
+        }
+        if let Some(r) = &code.rare {
+            for &(a, b) in r.templates.iter().flatten() {
+                if let Some(a) = a {
+                    set_mark(self.strs, a.0);
+                }
+                set_mark(self.strs, b.0);
+            }
+            for &v in r.tpl_cache.borrow().iter() {
+                self.value(v);
+            }
+        }
+        if code.consts.epoch.get() != epoch {
+            code.consts.epoch.set(epoch);
+            for &v in &code.consts.consts {
+                self.value(v);
+            }
+        }
+    }
 }
 
 const NO_CACHE: (ShapeId, PropKey, u32, u8) = (ShapeId(u32::MAX), PropKey::Index(0), 0, 0);
@@ -502,7 +995,7 @@ impl Heap {
             cells: Arena::new(),
             shapes: Arena::new(),
             codes: Arena::new(),
-            intern: HashMap::new(),
+            intern: SeedMap::default(),
             cache: vec![NO_CACHE; CACHE_SIZE],
             bytes: 0,
             threshold: (limit / 8).clamp(64 << 10, 4 << 20),
@@ -514,10 +1007,15 @@ impl Heap {
             gray: Vec::new(),
             weak: Vec::new(),
             epoch: 0,
+            ic_epoch: 0,
+            pool: Vec::new(),
+            chars: vec![StrId(u32::MAX); 256],
             pinned: 0,
             finalize: Vec::new(),
         };
-        h.shapes.alloc(Shape::default());
+        for _ in 0..FIXED_SHAPES {
+            h.shapes.alloc(Shape::default());
+        }
         h
     }
 
@@ -578,8 +1076,13 @@ impl Heap {
             s => Some(s),
         }
     }
+    #[inline]
     fn flatten(&mut self, id: StrId) {
-        let Str::Rope(_, _, len, wide) = self.strs.items[id.0 as usize] else { return };
+        if let Str::Rope(_, _, len, wide) = self.strs.items[id.0 as usize] {
+            self.flatten_rope(id, len, wide);
+        }
+    }
+    fn flatten_rope(&mut self, id: StrId, len: u32, wide: bool) {
         let mut buf = if wide { StrBuf::U16(Vec::with_capacity(len as usize)) } else { StrBuf::with_capacity(len as usize) };
         let mut stack = vec![id];
         while let Some(s) = stack.pop() {
@@ -609,7 +1112,13 @@ impl Heap {
             return None;
         }
         if len < ROPE_MIN {
-            let (sa, sb) = (self.str(a), self.str(b));
+            self.flatten(a);
+            self.flatten(b);
+            let (sa, sb) = (&self.strs.items[a.0 as usize], &self.strs.items[b.0 as usize]);
+            if let Some(s) = Str::join_inline(sa, sb) {
+                return Some(self.alloc_str(s));
+            }
+            let (sa, sb) = (sa.clone(), sb.clone());
             let mut buf = StrBuf::with_capacity(len);
             buf.push_str(&sa);
             buf.push_str(&sb);
@@ -620,7 +1129,256 @@ impl Heap {
         Some(self.alloc_str(Str::Rope(a, b, len as u32, w)))
     }
 
+    /// Clave de Map o Set (SameValueZero): valor que se guarda y su hash.
+    pub fn map_key(&mut self, v: Value, build: &SeedBuild) -> (Value, u32) {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = build.build_hasher();
+        let mut v = v;
+        match v.v() {
+            V::Num(n) => {
+                v = Value::number(if n == 0.0 { 0.0 } else { n });
+                h.write_u64(v.bits());
+            }
+            V::Str(s) => {
+                self.flatten(s);
+                match self.strs.items[s.0 as usize].view() {
+                    View::L1(b) => h.write(b),
+                    View::U16(b) => b.iter().for_each(|&c| h.write_u16(c)),
+                }
+            }
+            V::Big(b) => {
+                let x = &self.bigs.items[b.0 as usize];
+                h.write_u8(x.neg as u8);
+                x.mag.iter().for_each(|&l| h.write_u32(l));
+            }
+            _ => h.write_u64(v.bits()),
+        }
+        (v, h.finish() as u32)
+    }
+    /// Posicion de una clave ya normalizada en una coleccion.
+    pub fn map_find(&self, d: &MapData, k: Value, hash: u32) -> Option<usize> {
+        if d.table.is_empty() {
+            return None;
+        }
+        let mask = d.table.len() - 1;
+        let mut i = hash as usize & mask;
+        loop {
+            let e = d.table[i];
+            if e == FREE {
+                return None;
+            }
+            if d.hashes[e as usize] == hash {
+                let x = d.entries[e as usize].0;
+                let same = x == k
+                    || match (x.v(), k.v()) {
+                        (V::Str(a), V::Str(b)) => self.strs.items[a.0 as usize] == self.strs.items[b.0 as usize],
+                        (V::Big(a), V::Big(b)) => self.bigs.items[a.0 as usize] == self.bigs.items[b.0 as usize],
+                        _ => false,
+                    };
+                if same {
+                    return Some(e as usize);
+                }
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    /// Igualdad de contenido.
+    pub fn str_eq(&mut self, a: StrId, b: StrId) -> bool {
+        if a == b {
+            return true;
+        }
+        if self.str_len(a) != self.str_len(b) || (self.is_key(a) && self.is_key(b)) {
+            return false;
+        }
+        self.flatten(a);
+        self.flatten(b);
+        self.strs.items[a.0 as usize] == self.strs.items[b.0 as usize]
+    }
+    /// Cadena de una unidad; las Latin1 se comparten.
+    pub fn char_str(&mut self, c: u16) -> StrId {
+        if c >= 256 {
+            return self.alloc_str(Str::from_u16(&[c]));
+        }
+        let id = self.chars[c as usize];
+        if id.0 != u32::MAX {
+            return id;
+        }
+        let id = self.intern(Str::from_l1(&[c as u8]));
+        self.chars[c as usize] = id;
+        id
+    }
+    /// Caracter `i` como cadena, o EMPTY si esta fuera de rango.
+    pub fn char_at(&mut self, s: StrId, i: usize) -> Value {
+        self.flatten(s);
+        match self.strs.items[s.0 as usize].at(i) {
+            Some(c) => Value::str(self.char_str(c)),
+            None => Value::EMPTY,
+        }
+    }
+    #[inline]
+    pub fn truthy(&self, v: Value) -> bool {
+        match v {
+            Value::TRUE => true,
+            Value::FALSE | Value::UNDEFINED | Value::NULL => false,
+            _ => self.truthy_slow(v),
+        }
+    }
+    fn truthy_slow(&self, v: Value) -> bool {
+        match v.v() {
+            V::Bool(b) => b,
+            V::Num(n) => n != 0.0 && !n.is_nan(),
+            V::Undef | V::Null | V::Empty => false,
+            V::Str(s) => self.str_len(s) > 0,
+            V::Big(b) => !self.bigs.items[b.0 as usize].is_zero(),
+            V::Obj(o) => self.obj(o).flags & oflags::HTMLDDA == 0,
+            V::Sym(_) | V::Cell(_) => true,
+        }
+    }
+    /// Elemento de un array denso o typed array; EMPTY si hace falta el camino general.
+    #[inline]
+    pub fn elem(&self, o: ObjId, i: usize) -> Value {
+        let x = self.obj(o);
+        match &x.kind {
+            Kind::Array(e) => e.get(i).copied().unwrap_or(Value::EMPTY),
+            Kind::Typed(t) => self.typed_elem(t, i),
+            _ => Value::EMPTY,
+        }
+    }
+    fn typed_elem(&self, t: &TypedData, i: usize) -> Value {
+        let (Some(n), Kind::Buffer(b)) = (t.length, &self.obj(t.buffer).kind) else { return Value::EMPTY };
+        if i >= n || b.detached {
+            return Value::EMPTY;
+        }
+        let d = &b.data[..];
+        fn at<const N: usize>(d: &[u8], off: usize, i: usize) -> Option<[u8; N]> {
+            let a = off + i * N;
+            d.get(a..a + N)?.try_into().ok()
+        }
+        let v = match t.kind {
+            TKind::U8 | TKind::U8C => at(d, t.offset, i).map(|b: [u8; 1]| b[0] as f64),
+            TKind::I8 => at(d, t.offset, i).map(|b: [u8; 1]| b[0] as i8 as f64),
+            TKind::I16 => at(d, t.offset, i).map(|b| i16::from_le_bytes(b) as f64),
+            TKind::U16 => at(d, t.offset, i).map(|b| u16::from_le_bytes(b) as f64),
+            TKind::I32 => at(d, t.offset, i).map(|b| i32::from_le_bytes(b) as f64),
+            TKind::U32 => at(d, t.offset, i).map(|b| u32::from_le_bytes(b) as f64),
+            TKind::F32 => at(d, t.offset, i).map(|b| f32::from_le_bytes(b) as f64),
+            TKind::F64 => at(d, t.offset, i).map(f64::from_le_bytes),
+            TKind::I64 | TKind::U64 => None,
+        };
+        v.map_or(Value::EMPTY, Value::number)
+    }
+    /// Escribe un elemento por el camino rapido, si es posible. `grow` es el prototipo de
+    /// los arrays corrientes si ni el ni los suyos tienen propiedades de indice.
+    #[inline]
+    pub fn put_elem(&mut self, o: ObjId, i: usize, v: Value, grow: ProtoRef) -> bool {
+        let x = &mut self.objs.items[o.0 as usize];
+        match &mut x.kind {
+            Kind::Array(elems) => {
+                if let Some(e) = elems.get_mut(i)
+                    && !e.is_empty()
+                {
+                    *e = v;
+                    return true;
+                }
+                // Anadir al final de un array denso.
+                grow == x.proto && i == elems.len() && x.flags & oflags::EXTENSIBLE != 0 && self.push_elem(o, v)
+            }
+            Kind::Typed(t) => match v.as_number() {
+                Some(n) => {
+                    let t = **t;
+                    self.put_typed(t, i, n)
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+    fn put_typed(&mut self, t: TypedData, i: usize, n: f64) -> bool {
+        let (Some(len), Kind::Buffer(b)) = (t.length, &mut self.objs.items[t.buffer.0 as usize].kind) else { return false };
+        if i >= len || b.detached {
+            return false;
+        }
+        let size = t.kind.size();
+        let a = t.offset + i * size;
+        let Some(d) = b.data.get_mut(a..a + size) else { return false };
+        let int = crate::numconv::to_int32(n);
+        match t.kind {
+            TKind::U8 | TKind::I8 => d[0] = int as u8,
+            TKind::I16 | TKind::U16 => d.copy_from_slice(&(int as u16).to_le_bytes()),
+            TKind::I32 | TKind::U32 => d.copy_from_slice(&int.to_le_bytes()),
+            // Los NaN se guardan siempre con la misma representacion.
+            TKind::F32 => d.copy_from_slice(&(if n.is_nan() { f32::NAN } else { n as f32 }).to_le_bytes()),
+            TKind::F64 => d.copy_from_slice(&(if n.is_nan() { f64::NAN } else { n }).to_le_bytes()),
+            _ => return false,
+        }
+        true
+    }
+    /// Escribe el elemento `i` de un array creado con su longitud final que se llena en
+    /// orden; false si requiere el camino general.
+    pub fn fill_elem(&mut self, o: ObjId, i: usize, v: Value) -> bool {
+        let x = &mut self.objs.items[o.0 as usize];
+        if i >= x.len as usize || x.flags & (oflags::SPARSE | oflags::EXTENSIBLE) != oflags::EXTENSIBLE {
+            return false;
+        }
+        let len = x.len as usize;
+        let Kind::Array(elems) = &mut x.kind else { return false };
+        if elems.len() != i {
+            return false;
+        }
+        if i == elems.capacity() {
+            // La longitud la elige el script: se reserva a medida que se llena.
+            let add = i.clamp(8, 1 << 16).min(len - i);
+            elems.reserve_exact(add);
+            elems.push(v);
+            self.charge(add * 8);
+            return true;
+        }
+        elems.push(v);
+        true
+    }
+    /// Anade al final de un array denso; false si requiere el camino general.
+    #[inline]
+    pub fn push_elem(&mut self, o: ObjId, v: Value) -> bool {
+        let x = &mut self.objs.items[o.0 as usize];
+        let Kind::Array(elems) = &mut x.kind else { return false };
+        if elems.len() != x.len as usize || x.flags & (oflags::SPARSE | oflags::LEN_RO) != 0 || x.len >= u32::MAX - 1 {
+            return false;
+        }
+        if elems.len() == elems.capacity() {
+            let add = elems.len().max(POOLED);
+            let first = elems.capacity() == 0;
+            if !self.charge(add * 8) {
+                return false;
+            }
+            let new = if first { self.values(add) } else { Vec::new() };
+            let Kind::Array(elems) = &mut self.objs.items[o.0 as usize].kind else { return false };
+            if first {
+                *elems = new;
+            } else {
+                elems.reserve_exact(add);
+            }
+            elems.push(v);
+        } else {
+            elems.push(v);
+        }
+        let x = &mut self.objs.items[o.0 as usize];
+        x.len += 1;
+        true
+    }
+
     // ---- shapes ----
+    #[inline]
+    pub fn is_dict(&self, s: ShapeId) -> bool {
+        self.shapes.items[s.0 as usize].dict.is_some()
+    }
+    /// Invalida los caches si alguno depende de `o`.
+    #[inline]
+    pub fn touch(&mut self, o: ObjId) {
+        if self.objs.items[o.0 as usize].flags & oflags::WATCHED != 0 {
+            self.ic_epoch = self.ic_epoch.wrapping_add(1);
+        }
+    }
     /// Busca una propiedad propia: (ranura, atributos).
     #[inline]
     pub fn lookup(&mut self, shape: ShapeId, key: PropKey) -> Option<(u32, u8)> {
@@ -709,12 +1467,47 @@ impl Heap {
         v.reverse();
         v
     }
+    /// Claves y ranuras de un objeto corriente con forma compartida y solo propiedades de
+    /// datos con nombre: permite copiarlo sin ejecutar codigo. La ranura es la posicion.
+    pub fn plain_props(&self, o: ObjId) -> Option<Vec<(PropKey, u8)>> {
+        let ob = self.obj(o);
+        if !matches!(ob.kind, Kind::Plain) || self.is_dict(ob.shape) {
+            return None;
+        }
+        let keys = self.shape_keys(ob.shape);
+        keys.iter().all(|(k, a)| a & A_ACC == 0 && !matches!(k, PropKey::Index(_))).then_some(keys)
+    }
+    /// El objeto tiene alguna propiedad propia enumerable con nombre o indice.
+    pub fn any_enumerable(&self, o: ObjId) -> bool {
+        let ob = self.obj(o);
+        if !ob.elems().is_empty() || matches!(ob.kind, Kind::Typed(_) | Kind::Prim(_)) {
+            return true;
+        }
+        let test = |k: &PropKey, a: u8| a & A_E != 0 && !matches!(k, PropKey::Sym(_));
+        let mut s = ob.shape;
+        if let Some(d) = &self.shapes.items[s.0 as usize].dict {
+            return d.map.iter().any(|(k, e)| test(k, e.1));
+        }
+        while s != ROOT_SHAPE {
+            let x = &self.shapes.items[s.0 as usize];
+            if x.key.is_some_and(|k| test(&k, x.attrs)) {
+                return true;
+            }
+            s = x.parent;
+        }
+        false
+    }
+    /// Clave que se anadio por ultima vez a un objeto con esta forma.
+    pub fn next_key(&self, shape: ShapeId) -> Option<PropKey> {
+        self.shapes.items[shape.0 as usize].trans.last().map(|t| t.0)
+    }
     /// Claves propias en orden de insercion.
     pub fn own_shape_keys(&self, o: ObjId) -> Vec<(PropKey, u8)> {
         self.shape_keys(self.objs.items[o.0 as usize].shape)
     }
     /// Anade una propiedad que no existe.
     pub fn add_prop(&mut self, o: ObjId, key: PropKey, attrs: u8, v: Value) {
+        self.touch(o);
         let shape = self.objs.items[o.0 as usize].shape;
         let sh = &self.shapes.items[shape.0 as usize];
         let shared = sh.dict.is_none()
@@ -745,6 +1538,9 @@ impl Heap {
                     n
                 }
             };
+            if self.objs.items[o.0 as usize].slots.capacity() == 0 {
+                self.objs.items[o.0 as usize].slots = self.values(1);
+            }
             let ob = &mut self.objs.items[o.0 as usize];
             ob.shape = next;
             ob.slots.push(v);
@@ -772,6 +1568,7 @@ impl Heap {
         self.charge(64);
     }
     pub fn remove_prop(&mut self, o: ObjId, key: PropKey) {
+        self.touch(o);
         self.to_dict(o);
         let ob = &mut self.objs.items[o.0 as usize];
         let sh = &mut self.shapes.items[ob.shape.0 as usize];
@@ -792,6 +1589,7 @@ impl Heap {
         }
     }
     pub fn set_attrs(&mut self, o: ObjId, key: PropKey, attrs: u8) {
+        self.touch(o);
         self.to_dict(o);
         let shape = self.objs.items[o.0 as usize].shape;
         if let Some(d) = &mut self.shapes.items[shape.0 as usize].dict
@@ -802,8 +1600,26 @@ impl Heap {
     }
 
     // ---- reservas ----
-    pub fn alloc_obj(&mut self, o: Object) -> ObjId {
-        self.charge(96);
+    /// Vector vacio con sitio para `n` valores.
+    #[inline]
+    pub fn values(&mut self, n: usize) -> Vec<Value> {
+        if (1..=POOLED).contains(&n) {
+            return self.pool.pop().unwrap_or_else(|| Vec::with_capacity(POOLED));
+        }
+        Vec::with_capacity(n)
+    }
+    /// Libera lo reservado para acelerar asignaciones futuras.
+    pub fn trim(&mut self) {
+        self.bytes = self.bytes.saturating_sub(self.pool.len() * POOLED * 8);
+        self.pool = Vec::new();
+    }
+    pub fn alloc_obj(&mut self, mut o: Object) -> ObjId {
+        match o.kind {
+            Kind::Proxy(..) => o.shape = EXOTIC_SHAPE,
+            Kind::Typed(_) => o.shape = TYPED_SHAPE,
+            _ => {}
+        }
+        self.charge(64);
         ObjId(self.objs.alloc(o))
     }
     pub fn alloc_cell(&mut self, a: Value, b: Value) -> CellId {
@@ -819,12 +1635,23 @@ impl Heap {
         BigId(self.bigs.alloc(b))
     }
     pub fn alloc_code(&mut self, c: Rc<Code>) -> CodeId {
-        self.charge(160 + c.ops.len() * 8 + c.keys.len() * 8 + c.pos.len());
+        self.charge(c.bytes());
         CodeId(self.codes.alloc(Some(c)))
+    }
+    pub fn replace_code(&mut self, id: CodeId, c: Rc<Code>) {
+        self.charge(c.bytes());
+        self.codes.items[id.0 as usize] = Some(c);
     }
     #[inline]
     pub fn obj(&self, o: ObjId) -> &Object {
         &self.objs.items[o.0 as usize]
+    }
+    #[inline]
+    pub fn func(&self, o: ObjId) -> Option<&Rc<FuncData>> {
+        match &self.obj(o).kind {
+            Kind::Func(d) => Some(d),
+            _ => None,
+        }
     }
     #[inline]
     pub fn obj_mut(&mut self, o: ObjId) -> &mut Object {
@@ -840,213 +1667,68 @@ impl Heap {
     }
 
     // ---- recoleccion ----
-    #[inline]
+    fn marks(&mut self) -> Marks<'_> {
+        Marks {
+            objs: &mut self.objs.marks,
+            strs: &mut self.strs.marks,
+            cells: &mut self.cells.marks,
+            syms: &mut self.syms.marks,
+            bigs: &mut self.bigs.marks,
+            codes: &mut self.codes.marks,
+            shapes: &mut self.shapes.marks,
+            str_items: &self.strs.items,
+            sym_items: &self.syms.items,
+            shape_items: &self.shapes.items,
+            gray: &mut self.gray,
+        }
+    }
     pub fn mark(&mut self, v: Value) {
-        if !v.is_heap() {
-            return;
-        }
-        match v.v() {
-            V::Obj(o) => {
-                if self.objs.mark(o.0) {
-                    self.gray.push(Gray::Obj(o));
-                }
-            }
-            V::Str(s) => {
-                if self.strs.mark(s.0) && matches!(self.strs.items[s.0 as usize], Str::Rope(..)) {
-                    self.gray.push(Gray::Str(s));
-                }
-            }
-            V::Cell(c) => {
-                if self.cells.mark(c.0) {
-                    self.gray.push(Gray::Cell(c));
-                }
-            }
-            V::Sym(s) => {
-                if self.syms.mark(s.0)
-                    && let Some(d) = self.syms.items[s.0 as usize].desc
-                {
-                    self.mark(Value::str(d));
-                }
-            }
-            V::Big(b) => {
-                self.bigs.mark(b.0);
-            }
-            _ => {}
-        }
+        self.marks().value(v);
     }
-    pub fn mark_key(&mut self, k: PropKey) {
-        match k {
-            PropKey::Str(s) => {
-                self.strs.mark(s.0);
-            }
-            PropKey::Sym(s) => self.mark(Value::sym(s)),
-            PropKey::Index(_) => {}
-        }
-    }
-    pub fn mark_code(&mut self, c: CodeId) {
-        if self.codes.mark(c.0) {
-            self.gray.push(Gray::Code(c));
-        }
-    }
-    pub fn mark_shape(&mut self, mut s: ShapeId) {
-        while self.shapes.mark(s.0) {
-            let sh = &self.shapes.items[s.0 as usize];
-            let (key, parent) = (sh.key, sh.parent);
-            if let Some(d) = &sh.dict {
-                let keys: Vec<PropKey> = d.order.iter().flatten().copied().collect();
-                for k in keys {
-                    self.mark_key(k);
-                }
-            }
-            if let Some(k) = key {
-                self.mark_key(k);
-            }
-            s = parent;
-        }
-    }
-
-    fn trace_obj(&mut self, id: ObjId) {
-        // Se extraen temporalmente los vectores para no clonar.
-        let ob = &mut self.objs.items[id.0 as usize];
-        let (shape, proto) = (ob.shape, ob.proto);
-        let slots = std::mem::take(&mut ob.slots);
-        let elems = std::mem::take(&mut ob.elems);
-        let kind = std::mem::take(&mut ob.kind);
-        self.mark_shape(shape);
-        self.mark(proto);
-        for &v in slots.iter().chain(&elems) {
-            self.mark(v);
-        }
-        match &kind {
-            Kind::Plain | Kind::Array | Kind::Error | Kind::Date(_) | Kind::Buffer(_) | Kind::Host(..) | Kind::HostFn(_) => {}
-            Kind::Func(f) => {
-                self.mark_code(f.code_id);
-                for &v in f.upvals.iter() {
-                    self.mark(v);
-                }
-                self.mark(f.home);
-                self.mark(f.fields);
-                for &(s, v, _) in &f.priv_methods {
-                    self.mark(Value::sym(s));
-                    self.mark(v);
-                }
-            }
-            &Kind::Native(_, _, v) | &Kind::Prim(v) => self.mark(v),
-            Kind::Bound(b) => {
-                self.mark(b.0);
-                self.mark(b.1);
-                for &v in &b.2 {
-                    self.mark(v);
-                }
-            }
-            Kind::RegExp(r) => {
-                self.mark(Value::str(r.source));
-                self.mark(Value::str(r.flags));
-            }
-            Kind::Map(m) | Kind::Set(m) => {
-                for &(k, v) in &m.entries {
-                    self.mark(k);
-                    self.mark(v);
-                }
-            }
-            Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_) => self.weak.push(id),
-            Kind::Promise(p) => {
-                self.mark(p.value);
-                for r in &p.reactions {
-                    self.mark_reaction(r);
-                }
-            }
-            Kind::Gen(g) => {
-                for &v in &g.regs {
-                    self.mark(v);
-                }
-                self.mark(Value::obj(g.func));
-                self.mark(g.this);
-                self.mark(g.new_target);
-                self.mark(g.promise);
-                for &(_, v, p) in &g.queue {
-                    self.mark(v);
-                    self.mark(p);
-                }
-            }
-            &Kind::Proxy(a, b) => {
-                self.mark(a);
-                self.mark(b);
-            }
-            Kind::Typed(t) | Kind::DataView(t) => self.mark(Value::obj(t.buffer)),
-            Kind::Arguments(v) => {
-                for &c in v.iter() {
-                    self.mark(c);
-                }
-            }
-            Kind::Iter(i) => {
-                self.mark(i.target);
-                self.mark(i.extra);
-            }
-            Kind::ForIn(f) => {
-                self.mark(f.obj);
-                for &k in &f.keys {
-                    self.mark_key(k);
-                }
-            }
-        }
-        let ob = &mut self.objs.items[id.0 as usize];
-        ob.slots = slots;
-        ob.elems = elems;
-        ob.kind = kind;
+    pub fn mark_shape(&mut self, s: ShapeId) {
+        self.marks().shape(s);
     }
     pub fn mark_reaction(&mut self, r: &Reaction) {
-        self.mark(r.on_ok);
-        self.mark(r.on_err);
-        match r.cap {
-            Cap::Promise(o) | Cap::Co(o) => self.mark(Value::obj(o)),
-            Cap::Funcs(a, b) => {
-                self.mark(a);
-                self.mark(b);
-            }
-        }
+        self.marks().reaction(r);
     }
 
     fn drain(&mut self) {
-        while let Some(g) = self.gray.pop() {
+        let mut m = Marks {
+            objs: &mut self.objs.marks,
+            strs: &mut self.strs.marks,
+            cells: &mut self.cells.marks,
+            syms: &mut self.syms.marks,
+            bigs: &mut self.bigs.marks,
+            codes: &mut self.codes.marks,
+            shapes: &mut self.shapes.marks,
+            str_items: &self.strs.items,
+            sym_items: &self.syms.items,
+            shape_items: &self.shapes.items,
+            gray: &mut self.gray,
+        };
+        while let Some(g) = m.gray.pop() {
             match g {
-                Gray::Obj(o) => self.trace_obj(o),
+                Gray::Obj(o) => {
+                    let ob = &self.objs.items[o.0 as usize];
+                    m.object(ob);
+                    if matches!(ob.kind, Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_)) {
+                        self.weak.push(o);
+                    }
+                }
                 Gray::Cell(c) => {
                     let d = self.cells.items[c.0 as usize];
-                    self.mark(d.0);
-                    self.mark(d.1);
+                    m.value(d.0);
+                    m.value(d.1);
                 }
                 Gray::Str(s) => {
                     if let Str::Rope(a, b, ..) = self.strs.items[s.0 as usize] {
-                        self.mark(Value::str(a));
-                        self.mark(Value::str(b));
+                        m.value(Value::str(a));
+                        m.value(Value::str(b));
                     }
                 }
                 Gray::Code(c) => {
-                    let Some(code) = self.codes.items[c.0 as usize].clone() else { continue };
-                    self.strs.mark(code.name.0);
-                    for &k in &code.keys {
-                        self.mark_key(k);
-                    }
-                    for &ch in &code.children {
-                        self.mark_code(ch);
-                    }
-                    for t in &code.templates {
-                        for &(a, b) in t {
-                            if let Some(a) = a {
-                                self.strs.mark(a.0);
-                            }
-                            self.strs.mark(b.0);
-                        }
-                    }
-                    for &v in code.tpl_cache.borrow().iter() {
-                        self.mark(v);
-                    }
-                    if code.consts.epoch.get() != self.epoch {
-                        code.consts.epoch.set(self.epoch);
-                        for &v in &code.consts.consts {
-                            self.mark(v);
-                        }
+                    if let Some(code) = &self.codes.items[c.0 as usize] {
+                        m.code_body(code, self.epoch);
                     }
                 }
             }
@@ -1072,7 +1754,14 @@ impl Heap {
         for i in 0..self.pinned {
             self.strs.mark(i);
         }
-        self.shapes.mark(0);
+        for i in 0..FIXED_SHAPES {
+            self.shapes.mark(i);
+        }
+        for i in 0..self.chars.len() {
+            if self.chars[i].0 != u32::MAX {
+                self.strs.mark(self.chars[i].0);
+            }
+        }
     }
 
     pub fn finish_gc(&mut self) {
@@ -1110,39 +1799,44 @@ impl Heap {
         let mut bytes = 0usize;
         let strs = &self.strs;
         self.intern.retain(|_, id| strs.is_marked(id.0));
-        self.strs.sweep(|_, _| {});
-        for (i, s) in self.strs.items.iter().enumerate() {
-            if self.strs.is_live(i as u32) {
-                bytes += 24 + s.ext_bytes();
-            }
-        }
+        self.strs.sweep(|_| {});
+        self.strs.each(|_, s| bytes += 24 + s.ext_bytes());
         bytes += self.intern.len() * 48;
-        self.syms.sweep(|_, _| {});
-        self.bigs.sweep(|_, _| {});
-        self.cells.sweep(|_, _| {});
+        self.syms.sweep(|_| {});
+        self.bigs.sweep(|_| {});
+        self.cells.sweep(|_| {});
         bytes += self.syms.count() * 16 + self.cells.count() * 16;
-        let finalize = &mut self.finalize;
-        self.objs.sweep(|_, o| {
+        let (finalize, pool) = (&mut self.finalize, &mut self.pool);
+        // Lo que sobro del ciclo anterior indica que hacen falta menos vectores de reserva.
+        pool.truncate(pool.len() / 2);
+        self.objs.sweep(|o| {
+            let elems = if let Kind::Array(v) = &mut o.kind { Some(v) } else { None };
+            for v in std::iter::once(&mut o.slots).chain(elems) {
+                if v.capacity() == POOLED && pool.len() < MAX_POOL {
+                    v.clear();
+                    pool.push(std::mem::take(v));
+                }
+            }
             match o.kind {
                 Kind::Host(class, data) => finalize.push((class, data)),
                 Kind::HostFn(i) => finalize.push((u32::MAX, i as u64)),
                 _ => {}
             }
         });
+        bytes += pool.len() * POOLED * 8;
         // Los iteradores muertos se retiran de sus colecciones.
         let mut dead_iters: Vec<(u32, Vec<ObjId>)> = Vec::new();
-        for (i, o) in self.objs.items.iter().enumerate() {
-            if !self.objs.is_live(i as u32) {
-                continue;
-            }
-            bytes += 96 + (o.slots.capacity() + o.elems.capacity()) * 8;
+        self.objs.each(|i, o| {
+            bytes += 64 + o.slots.capacity() * 8;
             bytes += match &o.kind {
                 Kind::Map(m) | Kind::Set(m) => {
                     if m.iters.iter().any(|it| !self.objs.is_live(it.0)) {
-                        dead_iters.push((i as u32, m.iters.iter().copied().filter(|it| self.objs.is_live(it.0)).collect()));
+                        dead_iters.push((i, m.iters.iter().copied().filter(|it| self.objs.is_live(it.0)).collect()));
                     }
-                    m.entries.capacity() * 16 + m.index.capacity() * 48
+                    m.bytes()
                 }
+                Kind::Array(v) => v.capacity() * 8,
+                Kind::Arguments(a) => (a.elems.capacity() + a.map.capacity()) * 8 + 48,
                 Kind::Buffer(b) => b.data.capacity(),
                 Kind::Gen(g) => g.regs.capacity() * 8 + 96,
                 Kind::Func(f) => f.upvals.len() * 8 + 64,
@@ -1154,7 +1848,7 @@ impl Heap {
                 Kind::RegExp(r) => r.re.bytes() / Rc::strong_count(&r.re).max(1) + 32,
                 _ => 0,
             };
-        }
+        });
         for (i, v) in dead_iters {
             if let Kind::Map(m) | Kind::Set(m) = &mut self.objs.items[i as usize].kind {
                 m.iters = v;
@@ -1163,16 +1857,37 @@ impl Heap {
         for b in self.bigs.items.iter() {
             bytes += 32 + b.mag.len() * 4;
         }
-        self.codes.sweep(|_, _| {});
-        let mut units: IdSet<usize> = IdSet::default();
+        self.codes.sweep(|_| {});
+        let (mut units, mut sources): (IdSet<usize>, IdSet<usize>) = Default::default();
         for c in self.codes.items.iter().flatten() {
             if units.insert(Rc::as_ptr(&c.consts) as usize) {
                 let src = &c.consts.source;
-                bytes += c.consts.consts.len() * 8 + src.text.ext_bytes() + src.lines.len() * 4;
+                bytes += size_of::<UnitData>() + c.consts.consts.len() * 8;
+                if sources.insert(Rc::as_ptr(src) as usize) {
+                    bytes += src.text.ext_bytes() + src.lines.len() * 4;
+                }
             }
-            bytes += 160 + c.ops.len() * 8 + c.keys.len() * 8 + c.pos.len();
+            bytes += c.bytes();
         }
-        self.shapes.sweep(|_, _| {});
+        self.shapes.sweep(|_| {});
+        // Los identificadores de formas y objetos liberados se reutilizan: se retiran las
+        // entradas que los nombran. Las que dependen de la version caducan todas.
+        self.ic_epoch = self.ic_epoch.wrapping_add(1);
+        for c in self.codes.items.iter().flatten() {
+            for p in c.ics.get().into_iter().flatten() {
+                for cell in [&p.0, &p.1] {
+                    let ic = cell.get();
+                    let keep = match ic.kind {
+                        IcKind::Own | IcKind::OwnRw => ic.shape == LEX_SHAPE || self.shapes.is_live(ic.shape.0),
+                        IcKind::Def => self.shapes.is_live(ic.shape.0) && self.shapes.is_live(ic.slot),
+                        _ => false,
+                    };
+                    if !keep {
+                        cell.set(NO_IC);
+                    }
+                }
+            }
+        }
         for i in 0..self.shapes.items.len() {
             if !self.shapes.is_live(i as u32) {
                 continue;

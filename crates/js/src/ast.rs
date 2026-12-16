@@ -209,6 +209,16 @@ pub(crate) struct Func {
     pub start: u32,
     pub end: u32,
     pub length: u32,
+    /// Funcion analizada cuyo cuerpo se ha descartado: se volvera a leer si se llama.
+    pub lazy: Option<Box<LazyFunc>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct LazyFunc {
+    /// Nombres libres.
+    pub free: Vec<Name>,
+    /// Donde empieza la lectura: el parentesis de los parametros o, en las flechas, la funcion.
+    pub pos: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

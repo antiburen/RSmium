@@ -85,7 +85,85 @@ pub(crate) struct Regex {
     pub names: Vec<(Vec<u16>, u32)>,
     pub flags: Flags,
     nregs: u32,
-    first: Option<u32>,
+    /// Unidades Latin1 por las que puede empezar una coincidencia; las demas se prueban siempre.
+    first: Option<Bits>,
+    /// Solo puede coincidir al principio de la cadena.
+    anchored: bool,
+    /// Caracteres Latin1 de cada conjunto, ya con la equivalencia de mayusculas.
+    bits: Vec<Bits>,
+}
+
+/// Conjunto de unidades Latin1.
+#[derive(Clone, Copy, Debug, Default)]
+struct Bits([u64; 4]);
+impl Bits {
+    const ALL: Bits = Bits([u64::MAX; 4]);
+    #[inline(always)]
+    fn has(&self, c: u8) -> bool {
+        self.0[c as usize / 64] >> (c % 64) & 1 != 0
+    }
+    fn of(f: impl Fn(u32) -> bool) -> Bits {
+        let mut b = Bits::default();
+        for c in (0..256u32).filter(|&c| f(c)) {
+            b.0[c as usize / 64] |= 1 << (c % 64);
+        }
+        b
+    }
+    fn join(&mut self, o: Bits) {
+        for (a, b) in self.0.iter_mut().zip(o.0) {
+            *a |= b;
+        }
+    }
+}
+
+/// Anade a `out` los comienzos posibles de `n`; true si puede no consumir nada.
+fn starts(n: &Node, fl: Flags, sets: &[Bits], out: &mut Bits) -> bool {
+    match n {
+        Node::Empty | Node::Start | Node::End | Node::WordB(_) | Node::Look(..) => true,
+        &Node::Char(c) => {
+            out.join(Bits::of(|x| x == c || fl.icase && canon(x, fl.unicode) == canon(c, fl.unicode)));
+            false
+        }
+        Node::Any => {
+            out.join(Bits::ALL);
+            false
+        }
+        &Node::Class(i, neg) => {
+            let b = sets[i as usize];
+            out.join(Bits(b.0.map(|w| if neg { !w } else { w })));
+            false
+        }
+        Node::Seq(v) => v.iter().all(|x| starts(x, fl, sets, out)),
+        Node::Alt(v) => v.iter().fold(false, |e, x| starts(x, fl, sets, out) | e),
+        Node::Group(b, _) => starts(b, fl, sets, out),
+        Node::Repeat(b, min, ..) => starts(b, fl, sets, out) | (*min == 0),
+        Node::BackRef(_) | Node::NamedRef(_) => {
+            out.join(Bits::ALL);
+            true
+        }
+    }
+}
+
+/// `c` pertenece al conjunto `s`, con equivalencia de mayusculas si procede.
+fn in_set(s: &Set, c: u32, fl: Flags) -> bool {
+    if contains(s, c) {
+        return true;
+    }
+    if !fl.icase {
+        return false;
+    }
+    let u = fl.unicode;
+    let k = canon(c, u);
+    [k, lower(c), upper(c), lower(k), upper(k)].into_iter().any(|x| canon(x, u) == k && contains(s, x))
+}
+
+/// Memoria de trabajo que se conserva entre busquedas.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    /// Capturas de la ultima coincidencia: pares inicio/fin (`NONE` si no participan).
+    pub caps: Vec<usize>,
+    regs: Vec<usize>,
+    stack: Vec<Bt>,
 }
 
 pub(crate) struct Limit;
@@ -1029,20 +1107,21 @@ pub(crate) fn compile(pattern: &[u16], flags: &[u16]) -> Result<Regex, String> {
     if p.i < pattern.len() {
         return e("Unmatched ')'");
     }
-    let first = match &root {
-        Node::Char(c) if !fl.icase => Some(*c),
-        Node::Seq(v) => match v.first() {
-            Some(Node::Char(c)) if !fl.icase => Some(*c),
-            _ => None,
-        },
-        _ => None,
-    };
+    let bits: Vec<Bits> = p.sets.iter().map(|s| Bits::of(|c| in_set(s, c, fl))).collect();
+    let mut first = Bits::default();
+    let first = if starts(&root, fl, &bits, &mut first) { None } else { Some(first) };
+    let anchored = !fl.multiline
+        && match &root {
+            Node::Start => true,
+            Node::Seq(v) => matches!(v.first(), Some(Node::Start)),
+            _ => false,
+        };
     let mut c = C { prog: vec![I::Save(0)], nregs: 0, flags: fl, names: &p.names };
     c.emit(&root, false)?;
     c.prog.push(I::Save(1));
     c.prog.push(I::Match);
     let (prog, nregs) = (c.prog, c.nregs);
-    Ok(Regex { prog, sets: p.sets, ncaps: p.caps + 1, names: p.names, flags: fl, nregs, first })
+    Ok(Regex { prog, sets: p.sets, ncaps: p.caps + 1, names: p.names, flags: fl, nregs, first, anchored, bits })
 }
 
 enum Bt {
@@ -1093,17 +1172,12 @@ impl M<'_> {
     fn read(&self, pos: usize, back: bool) -> Option<(u32, usize)> {
         if back { self.bwd(pos).map(|(c, n)| (c, pos - n)) } else { self.fwd(pos).map(|(c, n)| (c, pos + n)) }
     }
+    #[inline]
     fn in_class(&self, set: u32, c: u32) -> bool {
-        let s = &self.re.sets[set as usize];
-        if contains(s, c) {
-            return true;
+        if c < 256 {
+            return self.re.bits[set as usize].has(c as u8);
         }
-        if !self.re.flags.icase {
-            return false;
-        }
-        let u = self.re.flags.unicode;
-        let k = canon(c, u);
-        [k, lower(c), upper(c), lower(k), upper(k)].into_iter().any(|x| canon(x, u) == k && contains(s, x))
+        in_set(&self.re.sets[set as usize], c, self.re.flags)
     }
     fn word_at(&self, pos: usize) -> bool {
         self.s.at(pos).is_some_and(|c| is_word(c as u32))
@@ -1214,23 +1288,34 @@ impl M<'_> {
                 I::Run(min, max) => {
                     let atom = self.re.prog[pc as usize + 1];
                     let (mut n, mut lo) = (0u32, pos);
-                    while n < max
-                        && let Some((c, p)) = self.read(pos, false)
+                    if let (View::L1(b), I::Class(set, neg, _)) = (self.s, atom)
+                        && pos <= b.len()
                     {
-                        let hit = match atom {
-                            I::Char(x, _) => c == x,
-                            I::CharFold(x, _) => canon(c, fl.unicode) == x,
-                            I::Any(_) => fl.dot_all || !is_nl(c),
-                            I::Class(set, neg, _) => self.in_class(set, c) != neg,
-                            _ => false,
-                        };
-                        if !hit {
-                            break;
-                        }
-                        pos = p;
-                        n += 1;
-                        if n == min {
-                            lo = pos;
+                        // Texto Latin1 y clase: recuento directo sobre los bytes.
+                        let bits = &self.re.bits[set as usize];
+                        let end = b.len().min(pos.saturating_add(max as usize));
+                        n = b[pos..end].iter().position(|&c| bits.has(c) == neg).unwrap_or(end - pos) as u32;
+                        lo = pos + min.min(n) as usize;
+                        pos += n as usize;
+                    } else {
+                        while n < max
+                            && let Some((c, p)) = self.read(pos, false)
+                        {
+                            let hit = match atom {
+                                I::Char(x, _) => c == x,
+                                I::CharFold(x, _) => canon(c, fl.unicode) == x,
+                                I::Any(_) => fl.dot_all || !is_nl(c),
+                                I::Class(set, neg, _) => self.in_class(set, c) != neg,
+                                _ => false,
+                            };
+                            if !hit {
+                                break;
+                            }
+                            pos = p;
+                            n += 1;
+                            if n == min {
+                                lo = pos;
+                            }
                         }
                     }
                     self.steps += n as u64 / 4;
@@ -1326,55 +1411,49 @@ impl M<'_> {
 impl Regex {
     /// Bytes ocupados por el programa.
     pub fn bytes(&self) -> usize {
-        self.prog.len() * std::mem::size_of::<I>() + self.sets.iter().map(|s| s.len() * 8 + 24).sum::<usize>() + 128
+        self.prog.len() * std::mem::size_of::<I>() + self.sets.iter().map(|s| s.len() * 8 + 56).sum::<usize>() + 128
     }
-    /// Busca desde `start`; con `sticky` solo prueba en esa posicion. Devuelve
-    /// las capturas como pares inicio/fin (`NONE` si no participan).
-    pub fn exec(&self, s: View<'_>, start: usize, sticky: bool) -> Result<Option<Vec<usize>>, Limit> {
-        let mut m = M {
-            re: self,
-            s,
-            caps: vec![NONE; self.ncaps as usize * 2],
-            regs: vec![0; self.nregs as usize],
-            stack: Vec::new(),
-            steps: 0,
-        };
+    /// Busca desde `start`; con `sticky` solo prueba en esa posicion. Si hay
+    /// coincidencia deja las capturas en `sc.caps`.
+    pub fn exec(&self, s: View<'_>, start: usize, sticky: bool, sc: &mut Scratch) -> Result<bool, Limit> {
+        let mut m = M { re: self, s, caps: std::mem::take(&mut sc.caps), regs: std::mem::take(&mut sc.regs), stack: std::mem::take(&mut sc.stack), steps: 0 };
+        m.caps.clear();
+        m.caps.resize(self.ncaps as usize * 2, NONE);
+        m.regs.clear();
+        m.regs.resize(self.nregs as usize, 0);
+        let r = self.search(&mut m, start, sticky);
+        m.stack.clear();
+        m.stack.shrink_to(256);
+        (sc.caps, sc.regs, sc.stack) = (m.caps, m.regs, m.stack);
+        r
+    }
+    fn search(&self, m: &mut M<'_>, start: usize, sticky: bool) -> Result<bool, Limit> {
+        let s = m.s;
         let mut at = start;
         // En modo Unicode no se empieza en mitad de un par de surrogates.
         if self.flags.unicode && at > 0 && at < s.len() && s.code_point(at - 1).is_some_and(|c| c.1 == 2) {
             at -= 1;
         }
         while at <= s.len() {
-            if !sticky
-                && let Some(f) = self.first
-                && !(self.flags.unicode && (0xD800..0xE000).contains(&f))
+            if let Some(f) = &self.first
+                && !sticky
             {
-                // Salto rapido al primer literal.
-                if f > 0xFFFF {
-                    while at < s.len() && s.code_point(at).is_some_and(|c| c.0 != f) {
-                        at += 1;
-                    }
-                } else {
-                    let found = match s {
-                        View::L1(b) if f < 256 => b[at..].iter().position(|&c| c as u32 == f),
-                        View::L1(_) => None,
-                        View::U16(b) => b[at..].iter().position(|&c| c as u32 == f),
-                    };
-                    match found {
-                        Some(k) => at += k,
-                        None => return Ok(None),
-                    }
-                }
-                if at >= s.len() {
-                    return Ok(None);
+                // Salto a la primera unidad por la que puede empezar.
+                let next = match s {
+                    View::L1(b) => b[at..].iter().position(|&c| f.has(c)),
+                    View::U16(b) => b[at..].iter().position(|&c| c > 255 || f.has(c as u8)),
+                };
+                match next {
+                    Some(k) => at += k,
+                    None => return Ok(false),
                 }
             }
             m.stack.clear();
             m.caps.fill(NONE);
             if m.run(0, at)?.is_some() {
-                return Ok(Some(m.caps));
+                return Ok(true);
             }
-            if sticky {
+            if sticky || self.anchored {
                 break;
             }
             at += match s.code_point(at) {
@@ -1383,6 +1462,6 @@ impl Regex {
             };
             m.steps += 1;
         }
-        Ok(None)
+        Ok(false)
     }
 }

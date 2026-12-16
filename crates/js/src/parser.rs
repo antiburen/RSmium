@@ -26,7 +26,24 @@ pub(crate) enum Goal {
     Eval(EvalCtx),
     /// Fuente sintetizado por `new Function`; contiene la posicion del `{` del cuerpo.
     Function(u32),
+    /// Una sola funcion cuyo analisis ya se hizo; el fuente empieza en sus parametros.
+    Lazy(LazyGoal),
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LazyGoal {
+    pub kind: FuncKind,
+    pub is_async: bool,
+    pub is_gen: bool,
+    /// Veces que el texto ya se ha leido como parte de otra funcion.
+    pub level: u8,
+}
+/// Nivel a partir del cual las funciones interiores se compilan enseguida, para que un
+/// fuente muy anidado no se lea una y otra vez.
+const MAX_LAZY_LEVEL: u8 = 3;
+/// Tamanos minimos del fuente y de la funcion para aplazar su compilacion.
+const LAZY_SOURCE: usize = 4096;
+const LAZY_FUNC: u32 = 160;
 
 #[derive(Clone)]
 struct FnCtx {
@@ -84,6 +101,17 @@ pub(crate) struct Parser<'a> {
     args_comma: bool,
     /// Ultima posicion donde `await` se uso como identificador.
     await_ident: std::cell::Cell<u32>,
+    /// Se aplaza la compilacion de las funciones.
+    lazy: bool,
+    /// Posicion de una expresion que probablemente sea una funcion que se llama enseguida.
+    called_at: u32,
+    /// La funcion que se pide compilar con `Goal::Lazy` empieza en 0; en otro caso, u32::MAX.
+    root_at: u32,
+    /// Altas en `annexb` y `spread_comma`, para deshacerlas al descartar un cuerpo.
+    annexb_log: Vec<N>,
+    spread_log: Vec<N>,
+    /// Aparece un `eval` directo o un `with`: hay que repetir el analisis sin aplazar nada.
+    abort: &'a std::cell::Cell<bool>,
 }
 
 pub(crate) struct Parsed {
@@ -115,6 +143,17 @@ fn prec(op: BinOp) -> u8 {
 }
 
 pub(crate) fn parse(src: &[u16], goal: &Goal, strict: bool, max_depth: u32) -> PResult<Parsed> {
+    let lazy = match goal {
+        Goal::Script => src.len() >= LAZY_SOURCE,
+        Goal::Lazy(g) => g.level < MAX_LAZY_LEVEL,
+        _ => false,
+    };
+    let abort = std::cell::Cell::new(false);
+    let r = parse_with(src, goal, strict, max_depth, lazy, &abort);
+    if abort.get() { parse_with(src, goal, strict, max_depth, false, &abort) } else { r }
+}
+
+fn parse_with(src: &[u16], goal: &Goal, strict: bool, max_depth: u32, lazy: bool, abort: &std::cell::Cell<bool>) -> PResult<Parsed> {
     let module = matches!(goal, Goal::Module);
     let mut p = Parser {
         lx: Lexer::new(src, module),
@@ -158,9 +197,15 @@ pub(crate) fn parse(src: &[u16], goal: &Goal, strict: bool, max_depth: u32) -> P
         eval_pos: 0,
         args_comma: false,
         await_ident: std::cell::Cell::new(0),
+        lazy,
+        called_at: u32::MAX,
+        root_at: if matches!(goal, Goal::Lazy(_)) { 0 } else { u32::MAX },
+        annexb_log: Vec::new(),
+        spread_log: Vec::new(),
+        abort,
     };
     let kind = match goal {
-        Goal::Script | Goal::Function(_) => ScopeKind::Script,
+        Goal::Script | Goal::Function(_) | Goal::Lazy(_) => ScopeKind::Script,
         Goal::Module => ScopeKind::Module,
         Goal::Eval(c) => {
             p.fc.super_prop = c.super_prop;
@@ -173,6 +218,20 @@ pub(crate) fn parse(src: &[u16], goal: &Goal, strict: bool, max_depth: u32) -> P
     let scope = p.open(kind);
     p.next()?;
     let mut body = Vec::new();
+    if let Goal::Lazy(g) = goal {
+        // Las comprobaciones de contexto ya se hicieron en el primer analisis.
+        let root = if g.kind == FuncKind::Arrow {
+            (p.fc.super_prop, p.fc.super_call, p.fc.new_target, p.fc.in_func) = (true, true, true, true);
+            let n = p.assign()?;
+            match p.ast.get(n) {
+                &Node::Func(f) => f,
+                _ => return p.unexpected(),
+            }
+        } else {
+            p.function(None, g.kind, g.is_async, g.is_gen, 0, None)?
+        };
+        return Ok(Parsed { ast: p.ast, names: p.lx.names, annexb: p.annexb, root });
+    }
     if let Goal::Function(brace) = goal {
         let start = p.tok.start;
         let is_async = p.eat_kw(K_ASYNC)?;
@@ -225,6 +284,7 @@ pub(crate) fn parse(src: &[u16], goal: &Goal, strict: bool, max_depth: u32) -> P
         start: 0,
         end,
         length: 0,
+        lazy: None,
     });
     let root = p.ast.funcs.len() as u32 - 1;
     Ok(Parsed { ast: p.ast, names: p.lx.names, annexb: p.annexb, root })
@@ -320,6 +380,10 @@ impl Parser<'_> {
         self.extra[c].refs.push(n << 1);
     }
     fn close(&mut self) -> PResult<()> {
+        self.close_free(None)
+    }
+    /// Cierra el ambito; en `free` deja los nombres que no resuelve.
+    fn close_free(&mut self, free: Option<&mut Vec<Name>>) -> PResult<()> {
         let id = self.cur();
         self.stack.pop();
         let parent = self.stack.last().map(|&p| p as usize);
@@ -338,6 +402,7 @@ impl Parser<'_> {
                 if !in_params && !existing.is_some_and(|k| k.lexical() || k == DeclKind::Param) {
                     self.ast.scopes[id].add(name, DeclKind::Var);
                     self.annexb.insert(n);
+                    self.annexb_log.push(n);
                 }
             } else if !existing.is_some_and(|k| k != DeclKind::Catch)
                 && let Some(p) = parent
@@ -398,6 +463,10 @@ impl Parser<'_> {
             }
         }
         let eval = sc.has_eval;
+        if let Some(f) = free {
+            f.extend(up.iter().map(|r| r >> 1));
+            f.dedup();
+        }
         match parent {
             Some(p) => {
                 self.extra[p].refs.append(&mut up);
@@ -973,6 +1042,7 @@ impl Parser<'_> {
                     }
                     self.next()?;
                     let o = self.paren_expr()?;
+                    self.no_lazy()?;
                     let s = self.open(ScopeKind::With);
                     self.ast.scopes[s as usize].add(K_WITHOBJ, DeclKind::Implicit);
                     self.ast.scopes[s as usize].decls[0].captured = true;
@@ -1473,6 +1543,7 @@ impl Parser<'_> {
             // El retorno implicito lee `this`.
             self.reference(K_THIS);
         }
+        let lparen = self.tok.start;
         self.expect(T::LParen)?;
         let mut params = Vec::new();
         let await_mark = std::mem::replace(&mut self.await_pos, u32::MAX);
@@ -1493,7 +1564,7 @@ impl Parser<'_> {
         }
         self.await_pos = await_mark;
         self.expect(T::RParen)?;
-        let f = self.function_rest(scope, params, name, kind, start, brace)?;
+        let f = self.function_rest(scope, params, name, kind, (start, lparen), brace)?;
         self.fc = old;
         self.no_in = old_in;
         // La posicion del token actual ya se leyo con el contexto interior; no influye en el lexico.
@@ -1507,9 +1578,12 @@ impl Parser<'_> {
         params: Vec<N>,
         name: Option<Name>,
         kind: FuncKind,
-        start: u32,
+        (start, read_at): (u32, u32),
         brace: Option<u32>,
     ) -> PResult<FuncId> {
+        // Posicion de partida por si el cuerpo se descarta.
+        let marks = (self.ast.nodes.len(), self.ast.funcs.len(), self.annexb_log.len(), self.spread_log.len());
+        let eager = !self.lazy || start == self.called_at || start == self.root_at || self.no_in && kind == FuncKind::Arrow;
         self.fn_depth += 1;
         if self.fn_depth > MAX_FN_DEPTH {
             return err(start, "Too many nested functions");
@@ -1582,9 +1656,28 @@ impl Parser<'_> {
             .position(|&p| matches!(self.ast.get(p), Node::Default(..) | Node::Rest(_)))
             .unwrap_or(params.len()) as u32;
         let strict = self.fc.strict;
-        self.close()?;
+        let mut free = Vec::new();
+        self.close_free(Some(&mut free))?;
         self.fn_depth -= 1;
+        let mut lazy = None;
+        if !eager && end - start >= LAZY_FUNC && matches!(kind, FuncKind::Normal | FuncKind::Arrow | FuncKind::Method | FuncKind::Accessor) {
+            // Solo se conservan los nombres libres: el cuerpo se volvera a leer si hace falta.
+            lazy = Some(Box::new(LazyFunc { free, pos: read_at }));
+            body = Vec::new();
+            self.ast.nodes.truncate(marks.0);
+            self.ast.pos.truncate(marks.0);
+            self.ast.funcs.truncate(marks.1);
+            self.ast.scopes.truncate(scope as usize);
+            self.extra.truncate(scope as usize);
+            for n in self.annexb_log.drain(marks.2..) {
+                self.annexb.remove(&n);
+            }
+            for n in self.spread_log.drain(marks.3..) {
+                self.spread_comma.remove(&n);
+            }
+        }
         self.ast.funcs.push(Func {
+            lazy,
             name,
             kind,
             is_async: self.fc.is_async,
@@ -1643,7 +1736,7 @@ impl Parser<'_> {
         fc.no_await = false;
         let old = std::mem::replace(&mut self.fc, fc);
         // Las flechas no reinician `in`: la expresion del cuerpo hereda la restriccion.
-        let f = self.function_rest(scope, params, None, FuncKind::Arrow, start, None)?;
+        let f = self.function_rest(scope, params, None, FuncKind::Arrow, (start, start), None)?;
         self.fc = old;
         Ok(self.node(Node::Func(f), start))
     }
@@ -1710,6 +1803,7 @@ impl Parser<'_> {
                 start,
                 end,
                 length: 0,
+                lazy: None,
             });
             funcs[i] = self.ast.funcs.len() as u32 - 1;
         }
@@ -1943,6 +2037,7 @@ impl Parser<'_> {
             start,
             end,
             length: 0,
+            lazy: None,
         });
         Ok(self.ast.funcs.len() as u32 - 1)
     }
@@ -2343,6 +2438,7 @@ impl Parser<'_> {
             _ => return self.postfix(),
         };
         self.next()?;
+        self.called_at = self.tok.start;
         self.enter()?;
         let e = self.unary()?;
         self.depth -= 1;
@@ -2442,6 +2538,7 @@ impl Parser<'_> {
                     let is_eval = matches!(self.ast.get(e), Node::Ident(K_EVAL)) && !self.ast.is_paren(e);
                     let a = self.args()?;
                     if is_eval {
+                        self.no_lazy()?;
                         self.eval_pos = pos + 1;
                         let c = self.cur();
                         self.ast.scopes[c].has_eval = true;
@@ -2468,6 +2565,14 @@ impl Parser<'_> {
             e = self.node(Node::OptChain(e), p);
         }
         Ok(e)
+    }
+    /// Los ambitos dinamicos impiden resolver de antemano los nombres libres.
+    fn no_lazy(&self) -> PResult<()> {
+        if self.lazy {
+            self.abort.set(true);
+            return err(0, "lazy compilation aborted");
+        }
+        Ok(())
     }
     fn mark_sloppy_eval(&mut self) {
         for &s in self.stack.iter().rev() {
@@ -2729,6 +2834,7 @@ impl Parser<'_> {
         let c = self.cur();
         let mark = self.extra[c].refs.len();
         self.next()?;
+        self.called_at = self.tok.start;
         let old = std::mem::replace(&mut self.no_in, false);
         let mut items = Vec::new();
         let mut only_arrow = self.tok.t == T::RParen;
@@ -2789,6 +2895,7 @@ impl Parser<'_> {
         let n = self.node(Node::Array(v.into()), start);
         if spread_comma {
             self.spread_comma.insert(n);
+            self.spread_log.push(n);
         }
         Ok(n)
     }
@@ -2824,6 +2931,7 @@ impl Parser<'_> {
         let n = self.node(Node::Object(props.into()), start);
         if spread_comma {
             self.spread_comma.insert(n);
+            self.spread_log.push(n);
         }
         Ok(n)
     }

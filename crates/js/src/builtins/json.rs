@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::numconv;
+use std::rc::Rc;
 
 /// Anidamiento maximo al analizar o serializar.
 const MAX_DEPTH: usize = 2000;
@@ -40,6 +41,14 @@ impl Parser<'_> {
         self.i += 1;
         let start = self.i;
         // Tramo sin escapes: se copia directamente.
+        if let View::L1(b) = self.s {
+            let run = b[start..].iter().position(|&c| c == 34 || c == 92 || c < 32).unwrap_or(b.len() - start);
+            self.i += run;
+            if b.get(self.i) == Some(&34) {
+                self.i += 1;
+                return Ok(Str::from_l1(&b[start..start + run]));
+            }
+        }
         loop {
             match self.s.at(self.i) {
                 Some(34) => {
@@ -93,8 +102,36 @@ impl Parser<'_> {
             }
         }
     }
+    /// Clave de una propiedad de `o`. Los objetos de una lista suelen repetir las mismas
+    /// claves en el mismo orden: se prueba antes con la siguiente de la ultima vez.
+    fn key(&mut self, rt: &mut Runtime, o: ObjId) -> Res<PropKey> {
+        if let Some(k) = rt.heap.next_key(rt.heap.obj(o).shape)
+            && let PropKey::Str(id) = k
+            && let (View::L1(b), Some(View::L1(t))) = (self.s, rt.heap.str_flat(id).map(|s| s.view()))
+            && b[self.i + 1..].starts_with(t)
+            && b.get(self.i + 1 + t.len()) == Some(&34)
+            && !t.iter().any(|&c| c == 92 || c < 32)
+        {
+            self.i += t.len() + 2;
+            return Ok(k);
+        }
+        let k = self.string(rt)?;
+        Ok(rt.key_of_str(k))
+    }
     fn number(&mut self, rt: &mut Runtime) -> Res<Value> {
         let start = self.i;
+        // Enteros cortos.
+        let (mut n, mut i) = (0i64, start);
+        while let Some(c @ 48..=57) = self.s.at(i)
+            && i - start < 15
+        {
+            n = n * 10 + (c - 48) as i64;
+            i += 1;
+        }
+        if i > start && !matches!(self.s.at(i), Some(46 | 101 | 69 | 48..=57)) && (i == start + 1 || self.s.at(start) != Some(48)) {
+            self.i = i;
+            return Ok(Value::number(n as f64));
+        }
         let digit = |p: &Self, i: usize| p.s.at(i).is_some_and(|c| (48..58).contains(&c));
         if self.s.at(self.i) == Some(45) {
             self.i += 1;
@@ -151,8 +188,7 @@ impl Parser<'_> {
                         if self.s.at(self.i) != Some(34) {
                             return self.fail(rt);
                         }
-                        let k = self.string(rt)?;
-                        let key = rt.key_of_str(k);
+                        let key = self.key(rt, o)?;
                         self.ws();
                         if self.s.at(self.i) != Some(58) {
                             return self.fail(rt);
@@ -214,7 +250,11 @@ impl Parser<'_> {
                     }
                     Frame::Obj(o, key) => {
                         let (o, k) = (*o, *key);
-                        rt.def(o, k, v, A_WEC);
+                        if !matches!(k, PropKey::Index(_)) && rt.heap.lookup(rt.heap.obj(o).shape, k).is_none() {
+                            rt.heap.add_prop(o, k, A_WEC, v);
+                        } else {
+                            rt.def(o, k, v, A_WEC);
+                        }
                         match self.s.at(self.i) {
                             Some(44) => {
                                 self.i += 1;
@@ -222,8 +262,7 @@ impl Parser<'_> {
                                 if self.s.at(self.i) != Some(34) {
                                     return self.fail(rt);
                                 }
-                                let ks = self.string(rt)?;
-                                let nk = rt.key_of_str(ks);
+                                let nk = self.key(rt, o)?;
                                 self.ws();
                                 if self.s.at(self.i) != Some(58) {
                                     return self.fail(rt);
@@ -305,6 +344,13 @@ fn revive(rt: &mut Runtime, holder: ObjId, key: PropKey, reviver: Value, depth: 
 pub(crate) fn quote(out: &mut StrBuf, s: View<'_>) {
     out.push(34);
     let n = s.len();
+    if let (StrBuf::L1(out), View::L1(b)) = (&mut *out, s)
+        && !b.iter().any(|&c| c < 32 || c == 34 || c == 92)
+    {
+        out.extend_from_slice(b);
+        out.push(34);
+        return;
+    }
     for i in 0..n {
         let c = s.at(i).unwrap_or(0);
         match c {
@@ -331,9 +377,43 @@ struct Ser {
     allow: Option<Vec<PropKey>>,
     gap: Str,
     stack: Vec<ObjId>,
+    /// Claves enumerables, ya entrecomilladas, de las formas vistas.
+    shapes: IdMap<ShapeId, Rc<Vec<(PropKey, StrBuf)>>>,
+    /// Recoleccion en la que se llenaron: despues los identificadores se reutilizan.
+    gc: u64,
 }
 
 impl Ser {
+    /// Claves de un objeto corriente con forma compartida y solo propiedades de datos
+    /// enumerables, en el orden de sus ranuras.
+    fn shape_keys(&mut self, rt: &mut Runtime, o: ObjId) -> Option<Rc<Vec<(PropKey, StrBuf)>>> {
+        let ob = rt.heap.obj(o);
+        let shape = ob.shape;
+        if self.allow.is_some() || !matches!(ob.kind, Kind::Plain) || rt.heap.is_dict(shape) {
+            return None;
+        }
+        if self.gc != rt.heap.gc_count {
+            self.gc = rt.heap.gc_count;
+            self.shapes.clear();
+        }
+        if let Some(k) = self.shapes.get(&shape) {
+            return Some(k.clone());
+        }
+        let keys = rt.heap.own_shape_keys(o);
+        if !keys.iter().all(|(k, a)| matches!(k, PropKey::Str(_)) && a & (A_E | A_ACC) == A_E) {
+            return None;
+        }
+        let quoted = keys.into_iter().map(|(k, _)| {
+            let mut b = StrBuf::new();
+            quote(&mut b, rt.s(sk(k)).view());
+            (k, b)
+        });
+        let list = Rc::new(quoted.collect::<Vec<_>>());
+        if self.shapes.len() < 256 {
+            self.shapes.insert(shape, list.clone());
+        }
+        Some(list)
+    }
     fn newline(&mut self) {
         if self.gap.len() > 0 {
             self.out.push(10);
@@ -344,7 +424,11 @@ impl Ser {
     }
     /// Serializa `holder[key]`; devuelve false si el valor no produce texto.
     fn prop(&mut self, rt: &mut Runtime, holder: ObjId, key: PropKey) -> Res<bool> {
-        let mut v = rt.get_o(holder, key)?;
+        let v = rt.get_o(holder, key)?;
+        self.emit(rt, holder, key, v)
+    }
+    /// Serializa `v`, leido de `holder[key]`.
+    fn emit(&mut self, rt: &mut Runtime, holder: ObjId, key: PropKey, mut v: Value) -> Res<bool> {
         if v.is_object() || v.is_bigint() {
             let f = rt.get_v(v, atom::TO_JSON)?;
             if rt.is_callable(f) {
@@ -368,7 +452,9 @@ impl Ser {
             V::Null => self.out.push_ascii("null"),
             V::Bool(b) => self.out.push_ascii(if b { "true" } else { "false" }),
             V::Num(n) => {
-                if n.is_finite() {
+                if n.trunc() == n && n.abs() < 1e15 {
+                    self.out.push_str(&Str::from_int(n as i64));
+                } else if n.is_finite() {
                     self.out.push_ascii(&numconv::num_to_string(n));
                 } else {
                     self.out.push_ascii("null");
@@ -405,7 +491,9 @@ impl Ser {
             }
             self.newline();
             let k = rt.index_key(i);
-            if !self.prop(rt, o, k)? {
+            let direct = rt.heap.elem(o, i);
+            let some = if direct.is_empty() { self.prop(rt, o, k)? } else { self.emit(rt, o, k, direct)? };
+            if !some {
                 self.out.push_ascii("null");
             }
             rt.work(64)?;
@@ -419,6 +507,39 @@ impl Ser {
         Ok(())
     }
     fn object(&mut self, rt: &mut Runtime, o: ObjId) -> Res<()> {
+        if let Some(keys) = self.shape_keys(rt, o) {
+            let shape = rt.heap.obj(o).shape;
+            self.out.push(123);
+            let mut any = false;
+            for (i, (k, text)) in keys.iter().enumerate() {
+                let mark = self.out.len();
+                if any {
+                    self.out.push(44);
+                }
+                self.newline();
+                self.out.push_buf(text);
+                self.out.push(58);
+                if self.gap.len() > 0 {
+                    self.out.push(32);
+                }
+                // Serializar un valor puede ejecutar codigo que altere el objeto.
+                let ob = rt.heap.obj(o);
+                let some = if ob.shape == shape {
+                    let v = ob.slots[i];
+                    self.emit(rt, o, *k, v)?
+                } else {
+                    self.prop(rt, o, *k)?
+                };
+                if some {
+                    any = true;
+                } else {
+                    self.truncate(mark);
+                }
+                rt.work(64)?;
+            }
+            self.close(o, any);
+            return Ok(());
+        }
         let keys = match &self.allow {
             Some(k) => k.clone(),
             None => rt.enum_keys(o)?,
@@ -448,13 +569,16 @@ impl Ser {
             }
             rt.work(64)?;
         }
+        self.close(o, any);
+        Ok(())
+    }
+    fn close(&mut self, o: ObjId, any: bool) {
         if any {
             self.stack.pop();
             self.newline();
             self.stack.push(o);
         }
         self.out.push(125);
-        Ok(())
     }
     fn truncate(&mut self, n: usize) {
         match &mut self.out {
@@ -466,7 +590,7 @@ impl Ser {
 
 fn stringify(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (value, replacer, space) = (rt.arg(&a, 0), rt.arg(&a, 1), rt.arg(&a, 2));
-    let mut ser = Ser { out: StrBuf::new(), replacer: Value::UNDEFINED, allow: None, gap: Str::EMPTY, stack: Vec::new() };
+    let mut ser = Ser { out: StrBuf::new(), replacer: Value::UNDEFINED, allow: None, gap: Str::EMPTY, stack: Vec::new(), shapes: IdMap::default(), gc: rt.heap.gc_count };
     if rt.is_callable(replacer) {
         ser.replacer = replacer;
     } else if rt.is_array(replacer)?

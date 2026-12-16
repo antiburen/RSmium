@@ -597,7 +597,9 @@ fn regexp_method(rt: &mut Runtime, a: Args) -> Res<Value> {
     let s = rt.to_string(a.this)?;
     let pattern = if re.is_undefined() { Value::str(sk(atom::EMPTY)) } else { rt.to_string(re)? };
     let flags = if which == 1 { rt.intern("g") } else { sk(atom::EMPTY) };
-    let rx = rt.new_regexp(pattern.as_str().unwrap_or(sk(atom::EMPTY)), flags)?;
+    let source = pattern.as_str().unwrap_or(sk(atom::EMPTY));
+    let re = rt.regex_for(source, flags)?;
+    let rx = rt.regexp_object(re, source, flags);
     let m = rt.get_v(rx, key)?;
     rt.call(m, rx, &[s])
 }

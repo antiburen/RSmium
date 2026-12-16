@@ -1,0 +1,184 @@
+//! Invalidacion de los caches de propiedades: cada caso calienta un acceso en un
+//! bucle, cambia algo de lo que depende y comprueba que el acceso lo refleja.
+//! Todo se ejecuta tambien con el recolector en modo de estres.
+
+mod common;
+use common::{ev_in, runtime};
+use rsm_js::{ClassBuilder, Value};
+
+/// `calentar(f)` llama a `f` las veces suficientes para que tenga caches.
+const PRE: &str = "function calentar(f, ...a) { let r; for (let i = 0; i < 200; i++) r = f(...a); return r }\n";
+
+fn check(cases: &[(&str, &str)]) {
+    let mut bad = Vec::new();
+    for stress in [false, true] {
+        for (src, want) in cases {
+            let mut rt = runtime();
+            rt.set_gc_stress(stress);
+            let got = ev_in(&mut rt, &format!("{PRE}{src}"));
+            if got != *want {
+                bad.push(format!("  [estres: {stress}] {src}\n    esperado: {want}\n    obtenido: {got}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} casos fallidos:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn prototipos() {
+    check(&[
+        // Propiedad heredada que cambia de valor, se oculta y se borra.
+        ("var p = { x: 1 }, o = Object.create(p), f = o => o.x; var a = calentar(f, o); p.x = 2; var b = f(o); o.x = 3; var c = f(o); delete o.x; delete p.x; [a, b, c, f(o)].join()", "1,2,3,"),
+        // Cambio de prototipo del receptor.
+        ("var o = Object.create({ x: 1 }), f = o => o.x; var a = calentar(f, o); Object.setPrototypeOf(o, { x: 2 }); var b = f(o); o.__proto__ = null; [a, b, f(o)].join()", "1,2,"),
+        // Cambio de prototipo en mitad de la cadena.
+        ("var a = { x: 1 }, b = Object.create(a), o = Object.create(b), f = o => o.x; var r = calentar(f, o); Object.setPrototypeOf(b, { x: 5 }); [r, f(o)].join()", "1,5"),
+        // Una propiedad ausente aparece en el prototipo y luego en Object.prototype.
+        ("var p = {}, o = Object.create(p), f = o => o.zz; var a = calentar(f, o); Object.prototype.zz = 1; var b = f(o); p.zz = 2; var c = f(o); delete Object.prototype.zz; [a, b, c].join()", ",1,2"),
+        // Metodos: sustitucion en la clase y en la instancia.
+        ("class A { m() { return 1 } } var o = new A, f = o => o.m(); var a = calentar(f, o); A.prototype.m = () => 2; var b = f(o); o.m = () => 3; [a, b, f(o)].join()", "1,2,3"),
+        // Metodo heredado de una clase base que la derivada pasa a redefinir.
+        ("class A { m() { return 1 } } class B extends A {} var o = new B, f = o => o.m(); var a = calentar(f, o); B.prototype.m = function () { return 2 }; [a, f(o)].join()", "1,2"),
+        // Metodos de cadenas y de arrays sustituidos.
+        ("var f = s => s.trim(); var a = calentar(f, ' x '); String.prototype.trim = () => 'T'; [a, f(' x ')].join()", "x,T"),
+        ("var f = a => a.join(); var a = calentar(f, [1, 2]); Array.prototype.join = () => 'J'; a + '|' + f([1, 2])", "1,2|J"),
+        // El mismo sitio con dos formas que comparten prototipo y luego divergen.
+        ("var p = { v: 1 }, a = Object.create(p), b = Object.create(p); b.k = 0; var f = o => o.v; calentar(f, a); calentar(f, b); a.v = 7; [f(a), f(b)].join()", "7,1"),
+    ]);
+}
+
+#[test]
+fn propiedades_propias() {
+    check(&[
+        // delete pasa el objeto a diccionario.
+        ("var o = { a: 1, b: 2 }, f = o => o.a + '/' + o.b; var r = calentar(f, o); delete o.a; var s = f(o); o.a = 9; [r, s, f(o)].join()", "1/2,undefined/2,9/2"),
+        // defineProperty: de dato a accesor y vuelta.
+        ("var o = { a: 1 }, f = o => o.a; var r = calentar(f, o); Object.defineProperty(o, 'a', { get() { return 5 }, configurable: true }); var s = f(o); Object.defineProperty(o, 'a', { value: 6 }); [r, s, f(o)].join()", "1,5,6"),
+        // Escritura sobre una propiedad que deja de ser escribible.
+        ("var o = { a: 1 }, g = (o, v) => { 'use strict'; o.a = v }; calentar(g, o, 2); Object.defineProperty(o, 'a', { writable: false }); var e = ''; try { g(o, 3) } catch (x) { e = x.name } [o.a, e].join()", "2,TypeError"),
+        ("var o = { a: 1 }, g = (o, v) => { o.a = v }; calentar(g, o, 2); Object.freeze(o); g(o, 3); o.a", "2"),
+        // Escritura que crea la propiedad: aparece un setter en el prototipo.
+        ("var log = 0, p = {}, g = v => { var o = Object.create(p); o.n = v; return o }; calentar(g, 1); Object.defineProperty(p, 'n', { set(v) { log += v }, configurable: true }); var o = g(4); [log, Object.keys(o).length].join()", "4,0"),
+        ("var g = v => { var o = {}; o.n = v; return o }; calentar(g, 1); Object.defineProperty(Object.prototype, 'n', { set(v) { this.m = v + 1 }, configurable: true }); var o = g(4); delete Object.prototype.n; [o.m, 'n' in o].join()", "5,false"),
+        // ... o una propiedad de solo lectura heredada.
+        ("var p = {}, g = v => { var o = Object.create(p); o.n = v; return o.n }; var a = calentar(g, 1); Object.defineProperty(p, 'n', { value: 9, writable: false }); [a, g(4)].join()", "1,9"),
+        // Escritura sobre un objeto que deja de ser extensible.
+        ("var g = (o, v) => { o.n = v; return o.n }; calentar(() => g({}, 1)); var o = Object.preventExtensions({}); String(g(o, 2))", "undefined"),
+        // Literales: la misma forma inicial con claves que luego se definen distinto.
+        ("var mk = v => ({ a: v, b: v + 1 }); calentar(mk, 1); Object.defineProperty(Object.prototype, 'a', { set() { throw 1 }, configurable: true }); var o = mk(5); delete Object.prototype.a; [o.a, o.b, Object.keys(o)].join()", "5,6,a,b"),
+        // Campos de clase tras cambiar el prototipo de la instancia en el constructor base.
+        ("class A { constructor() { return Object.create({ get x() { return 'h' } }) } } class B extends A { x = 1 } calentar(() => new B); var o = new B; Object.getOwnPropertyDescriptor(o, 'x').value", "1"),
+        // length de arrays y de cadenas en el mismo sitio.
+        ("var f = x => x.length; calentar(f, [1, 2]); calentar(f, 'abc'); calentar(f, { length: 7 }); var a = [1]; a.length = 5; [f(a), f('xy'), f({}), f({ length: 0 })].join()", "5,2,,0"),
+        // Array con una propiedad `length` de solo lectura.
+        ("var a = [1], g = (a, v) => { 'use strict'; a[a.length] = v }; calentar(() => g([], 1)); Object.defineProperty(a, 'length', { writable: false }); var e = ''; try { g(a, 2) } catch (x) { e = x.name } [a.length, e].join()", "1,TypeError"),
+        // Escritura indexada al final: aparece un setter de indice en Array.prototype.
+        ("var g = v => { var a = []; a[0] = v; return a }; calentar(g, 1); var log = 0; Object.defineProperty(Array.prototype, 0, { set(v) { log = v }, configurable: true }); var a = g(8); delete Array.prototype[0]; [log, a.length].join()", "8,0"),
+        ("var g = v => { var a = []; a[0] = v; return a }; calentar(g, 1); var a = []; Object.setPrototypeOf(a, { set 0(v) { this.z = v } }); a[0] = 3; var h = (a, v) => { a[0] = v }; var b = []; Object.setPrototypeOf(b, { set 0(v) { this.z = v } }); calentar(h, [], 1); h(b, 4); [a.z, b.z, b.length].join()", "3,4,0"),
+        // Typed arrays: fuera de rango, buffer separado y claves numericas canonicas.
+        ("var t = new Uint8Array(2), f = (t, i) => t[i], g = (t, i, v) => { t[i] = v }; calentar(g, t, 0, 300); calentar(f, t, 0); g(t, 5, 1); [f(t, 0), f(t, 5), '5' in t, t['-0'], t['1.5']].join()", "44,,false,,"),
+        ("var t = new Float64Array(1), g = (t, v) => { t[0] = v }; calentar(g, t, 1.5); g(t, { valueOf() { return 7 } }); g(t, undefined); isNaN(t[0])", "true"),
+    ]);
+}
+
+#[test]
+fn accesores_y_exoticos() {
+    check(&[
+        // Getter heredado que se sustituye; getter que cambia el objeto mientras se lee.
+        ("class A { get v() { return 1 } } var o = new A, f = o => o.v; var a = calentar(f, o); Object.defineProperty(A.prototype, 'v', { get() { return 2 } }); var b = f(o); Object.defineProperty(A.prototype, 'v', { value: 3 }); [a, b, f(o)].join()", "1,2,3"),
+        ("var n = 0, o = { get v() { n++; delete this.w; return n }, w: 1 }, f = o => o.v + ':' + o.w; calentar(f, o); f(o)", "201:undefined"),
+        // El getter recibe el receptor correcto, tambien con primitivos.
+        ("Object.defineProperty(Number.prototype, 'yo', { get() { 'use strict'; return typeof this }, configurable: true }); var f = x => x.yo; calentar(f, 1); [f(2), f(new Number(2))].join()", "number,object"),
+        // Proxy en el receptor y en la cadena de prototipos, en un sitio ya caliente.
+        ("var f = o => o.x; calentar(f, { x: 1 }); var p = new Proxy({ x: 1 }, { get: (t, k) => k == 'x' ? 42 : t[k] }); [f(p), f(Object.create(p)), f({ x: 2 })].join()", "42,42,2"),
+        ("var log = [], g = (o, v) => { o.x = v }; calentar(g, { x: 1 }, 2); var p = new Proxy({}, { set(t, k, v) { log.push(k + v); return true } }); g(p, 3); g(Object.create(p), 4); log.join()", "x3,x4"),
+        ("var f = o => o.x; var p = new Proxy({}, { get: () => 1 }); var o = Object.create(p); calentar(f, o); var q = { x: 5 }; Object.setPrototypeOf(o, q); f(o)", "5"),
+        // Proxy revocado.
+        ("var r = Proxy.revocable({ x: 1 }, {}), f = o => o.x; calentar(f, r.proxy); r.revoke(); try { f(r.proxy) } catch (e) { e.name }", "TypeError"),
+        // Objeto `arguments` mapeado.
+        ("function f(a) { arguments[0] = a + 1; return a } calentar(f, 1)", "2"),
+        // Globales: var, let que oculta una propiedad, borrado y redefinicion.
+        ("globalThis.g = 1; function f() { return g } var a = calentar(f); g = 2; var b = f(); globalThis.g = 3; var c = f(); Object.defineProperty(globalThis, 'g', { get: () => 4 }); [a, b, c, f()].join()", "1,2,3,4"),
+        ("globalThis.h = 1; function f() { return h } var a = calentar(f); delete globalThis.h; try { f() } catch (e) { a + e.name }", "1ReferenceError"),
+        ("function f() { return typeof noexiste } var a = calentar(f); globalThis.noexiste = 1; [a, f()].join()", "undefined,number"),
+        ("let x = 1; function s(v) { x = v } calentar(s, 2); const y = 1; function t() { y = 2 } var e = ''; try { t() } catch (z) { e = z.name } [x, e].join()", "2,TypeError"),
+        // super y metodos privados no comparten cache con los accesos normales.
+        ("class A { m() { return 'a' } } class B extends A { m() { return 'b' + super.m() } } var o = new B, f = o => o.m(); calentar(f, o); A.prototype.m = () => 'z'; f(o)", "bz"),
+        ("class A { #p = 1; static leer(o) { return o.#p } } calentar(A.leer, new A); try { A.leer({}) } catch (e) { e.name }", "TypeError"),
+    ]);
+}
+
+#[test]
+fn recoleccion_entre_accesos() {
+    // Formas y objetos liberados cuyos identificadores se reutilizan.
+    check(&[(
+        "var f = o => o.v, r = []; for (var k = 0; k < 40; k++) { var p = { ['v' + (k % 3 ? '' : k)]: k }; var o = Object.create(p); o['q' + k] = 1; r.push(calentar(f, o)); p = o = null; for (var j = 0; j < 300; j++) ({ ['t' + j % 7]: [j] }) } r.filter(x => x !== undefined).length",
+        "26",
+    )]);
+    let mut rt = runtime();
+    let src = format!("{PRE}var f = o => o.v; function ronda(k) {{ var p = {{}}; p['w' + k] = 0; p.v = k; return calentar(f, Object.create(p)) }}");
+    rt.eval(&src, "t.js").unwrap();
+    for k in 0..30 {
+        assert_eq!(ev_in(&mut rt, &format!("ronda({k})")), k.to_string());
+        rt.collect_garbage();
+    }
+}
+
+#[test]
+fn objetos_del_anfitrion() {
+    let mut rt = runtime();
+    let class = rt.register_class(
+        ClassBuilder::new("Caja")
+            .named_getter(|rt, data, name| Ok((name == "dato" && data % 2 == 0).then(|| Value::number(rt.memory_usage().min(1) as f64 * data as f64))))
+            .getter("fijo", |_, _| Ok(Value::number(7.0))),
+    );
+    let global = rt.global_object();
+    for (name, data) in [("par", 4), ("impar", 5)] {
+        let o = rt.new_host_object(class, data);
+        rt.set_property(global, name, o).unwrap();
+    }
+    rt.eval(PRE, "t.js").unwrap();
+    // El interceptor decide en cada lectura: no puede quedar fijado por el cache.
+    let src = "var f = o => o.dato, g = o => o.fijo; var a = calentar(f, par); Caja.prototype.dato = 'proto'; [a, f(par), f(impar), calentar(g, par), f({ dato: 1 })].join()";
+    assert_eq!(ev_in(&mut rt, src), "4,4,proto,7,1");
+    assert_eq!(ev_in(&mut rt, "Object.defineProperty(Caja.prototype, 'fijo', { value: 8 }); g(par) + g(impar)"), "16");
+}
+
+#[test]
+fn compilacion_aplazada() {
+    // Un fuente grande aplaza la compilacion de sus funciones; el resultado no cambia.
+    let relleno = "function relleno_N(a, b) { var t = a + b; for (var i = 0; i < 3; i++) { t += i * 2 } if (t > 100) { return t - 1 } return { t, lista: [a, b, t], texto: `v${t}` } }\n";
+    let mut src: String = (0..200).map(|i| relleno.replace("_N", &format!("_{i}"))).collect();
+    src.push_str(
+        "var cuenta = 0; let lexica = 10; const fija = 5;
+         function externa(n) { let local = n * 2; function interna(m) { return function () { cuenta++; return local + m + lexica + fija } } var r = interna(1)(); local++; return r + interna(2)() }
+         class Punto { #x; constructor(x) { this.#x = x } get doble() { return this.#x * 2 } static de(x) { return new Punto(x) } suma(o) { return Punto.de(this.#x + o.#x) } valores(...extra) { return [this.#x, ...extra, arguments.length].join('-') } }
+         class Punto3 extends Punto { constructor(x) { super(x); this.z = 1 } suma(o) { return super.suma(o).doble + this.z } }
+         var objeto = { base: 3, metodo(a, b = this.base) { return a + b }, get g() { return this.base + 1 }, flecha: (a) => { var interior = () => a * 2; return interior() + relleno_7(1, 2).t }, *gen(n) { for (var i = 0; i < n; i++) { yield i * this.base } }, async asinc(v) { var r = await v; return r + this.base } };
+         function antes() { return despues() + 1 } function despues() { return typeof nunca_definida + typeof relleno_199 }
+         function tdz() { try { return tardia } catch (e) { return e.name } } var t1 = tdz(); let tardia = 'lista';
+         function recursiva(n) { return n <= 1 ? 1 : n * recursiva(n - 1) }
+         var asincrono = ''; objeto.asinc(Promise.resolve(4)).then(v => { asincrono = 'a' + v });
+         var salida = [externa(1), cuenta, new Punto3(2).suma(Punto.de(5)), new Punto(1).valores('a', 'b'), objeto.metodo(1), objeto.g, objeto.flecha(4), [...objeto.gen(3)].join(''), antes(), t1, tdz(), recursiva(5), relleno_3(60, 50), /^function externa\\(n\\) \\{ let local.*interna\\(2\\)\\(\\) \\}$/.test(externa.toString()), objeto.metodo.name + objeto.metodo.length].join()",
+    );
+    for stress in [false, true] {
+        let mut rt = runtime();
+        rt.set_gc_stress(stress);
+        rt.eval(&src, "grande.js").unwrap();
+        rt.run_microtasks().unwrap();
+        assert_eq!(
+            ev_in(&mut rt, "salida + ',' + asincrono"),
+            "38,2,15,1-a-b-2,4,4,17,036,undefinedfunction1,ReferenceError,lista,120,115,true,metodo1,a7"
+        );
+    }
+    // Errores de sintaxis dentro de funciones que no llegan a ejecutarse, y posiciones.
+    let pad = "var relleno = 0;\n".repeat(400);
+    let mut rt = runtime();
+    let e = rt.eval(&format!("{pad}function mala() {{ var a = 1; var b = 2; var c = 3; var d = 4; var e = 5; var f = 6; var g = 7; var h = 8; var i = 9; var j = 10; var k = 11; var l = 12; let a = 13; return a + b + c }}"), "e.js").unwrap_err();
+    assert_eq!((e.name.as_str(), e.line), ("SyntaxError", 401));
+    let e = rt.eval(&format!("{pad}function lanza() {{\n  var algo = 1; var mas = 2; var todavia = 3; var relleno_para_superar_el_umbral = 4; var otra_variable_larga = 5; var y_otra_mas = 6;\n  return algo.b.c\n}}\nlanza()"), "p.js").unwrap_err();
+    assert_eq!((e.name.as_str(), e.line, e.column), ("TypeError", 403, 16));
+    // `eval` directo y `with` ven las variables de las funciones contenedoras.
+    let src = format!("{pad}function con_eval(a) {{ var local = a + 1; var otra = 'relleno relleno relleno relleno relleno relleno relleno relleno relleno relleno relleno'; return (function () {{ return eval('local + otra.length') }})() }}\nfunction con_with(o) {{ var fuera = 2; var cadena_de_relleno = 'relleno relleno relleno relleno relleno relleno relleno relleno relleno'; with (o) {{ return (function () {{ return dentro + fuera }})() }} }}\n[con_eval(1), con_with({{ dentro: 5 }})].join()");
+    assert_eq!(ev_in(&mut rt, &src), "89,7");
+}
