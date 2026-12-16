@@ -32,6 +32,8 @@ pub const ENGINE: EngineFactory = page::create;
 /// Fotogramas en vuelo que puede tener una pagina sin que el compositor los muestre: espera
 /// maxima antes de darlos por perdidos.
 const COMMIT_TIMEOUT: Duration = Duration::from_millis(500);
+/// Lo mas que se atienden mensajes seguidos antes de pasar por el motor y la pantalla.
+const DRAIN_BUDGET: Duration = Duration::from_millis(12);
 /// Presupuesto de fuentes cargadas en el renderer.
 const FONT_BUDGET: usize = 48 << 20;
 /// Espera maxima del mensaje `Init`.
@@ -117,13 +119,15 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                     break;
                 }
                 // Procesa lo que ya este en cola antes de pintar.
+                // Sin pasarse: con mucho por llegar, la pantalla no puede esperar a todo.
+                let began = Instant::now();
                 let mut n = 0;
                 while let Ok(m) = rx.try_recv() {
                     if !p.wake(m, &woken) {
                         return 0;
                     }
                     n += 1;
-                    if n > 256 {
+                    if n > 256 || began.elapsed() > DRAIN_BUDGET {
                         break;
                     }
                 }

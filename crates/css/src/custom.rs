@@ -8,12 +8,36 @@ use std::rc::Rc;
 
 /// Valores computados de las propiedades personalizadas de un elemento. Quien no declara
 /// ninguna comparte el mapa de su padre; quien declara alguna solo guarda las suyas.
-#[derive(Default, Debug, PartialEq)]
+#[derive(Default, Debug)]
 pub struct CustomMap {
     parent: Option<Rc<CustomMap>>,
     /// `None` oculta el valor heredado: la propiedad es invalida en este elemento.
     own: HashMap<Rc<str>, Option<Rc<str>>>,
     depth: u16,
+}
+
+impl PartialEq for CustomMap {
+    /// Lo barato primero: comparar a fondo el mapa de la raiz por cada elemento que lo hereda
+    /// sale carisimo en paginas con cientos de variables.
+    fn eq(&self, o: &Self) -> bool {
+        if std::ptr::eq(self, o) {
+            return true;
+        }
+        if self.depth != o.depth || self.own.len() != o.own.len() {
+            return false;
+        }
+        let parents = match (&self.parent, &o.parent) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+            _ => false,
+        };
+        let same = |a: &Option<Rc<str>>, b: &Option<Rc<str>>| match (a, b) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        parents && self.own.iter().all(|(k, v)| o.own.get(k).is_some_and(|w| same(v, w)))
+    }
 }
 
 impl CustomMap {
