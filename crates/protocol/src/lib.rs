@@ -1,0 +1,54 @@
+//! Mensajes entre el navegador y los renderers.
+//!
+//! Formato: `u16` de version ([`PROTOCOL_VERSION`]) seguido de una variante de [`ToRenderer`]
+//! o [`ToBrowser`] (etiqueta `u16` y campos en orden, little-endian, longitudes `u32`).
+//! Decodificar valida todo: longitudes contra los bytes presentes y contra [`limits`],
+//! UTF-8, etiquetas, booleanos, numeros finitos, bytes sobrantes y limites semanticos.
+//! El renderer es hostil: que un mensaje se decodifique no lo hace legitimo; el navegador
+//! comprueba ademas que la pagina, el documento y la peticion le pertenecen.
+
+pub mod msg;
+pub mod types;
+pub mod wire;
+
+pub use msg::{ToBrowser, ToRenderer};
+pub use types::*;
+pub use wire::{Bytes, DecodeError};
+
+/// Version del protocolo; ambos extremos deben coincidir.
+pub const PROTOCOL_VERSION: u16 = 1;
+
+/// Limites semanticos de los mensajes.
+pub mod limits {
+    /// Mensaje maximo del renderer al navegador.
+    pub const MAX_TO_BROWSER: usize = 8 << 20;
+    /// Mensaje maximo del navegador al renderer (las fuentes van en memoria compartida).
+    pub const MAX_TO_RENDERER: usize = 8 << 20;
+    /// Tamano maximo de un archivo de fuente compartido.
+    pub const MAX_FONT_BYTES: u64 = 256 << 20;
+    pub const MAX_URL: usize = 2 << 20;
+    pub const MAX_TITLE: usize = 4096;
+    pub const MAX_HEADERS: usize = 128;
+    pub const MAX_HEADER_NAME: usize = 256;
+    pub const MAX_HEADER_VALUE: usize = 8192;
+    pub const MAX_REQUEST_BODY: usize = 4 << 20;
+    pub const MAX_DATA_CHUNK: usize = 1 << 20;
+    pub const MAX_DAMAGE_RECTS: usize = 64;
+    pub const MAX_FAVICON_SIDE: u32 = 256;
+    pub const MAX_DIALOG_TEXT: usize = 64 << 10;
+    pub const MAX_CONSOLE_TEXT: usize = 64 << 10;
+    pub const MAX_CLIPBOARD_TEXT: usize = 4 << 20;
+    pub const MAX_COOKIE_LINE: usize = 8192;
+    pub const MAX_COOKIE_STRING: usize = 1 << 20;
+    pub const MAX_STORAGE_ITEM: usize = 5 << 20;
+    pub const MAX_FIND_TEXT: usize = 1024;
+    pub const MAX_INPUT_TEXT: usize = 4096;
+    pub const MAX_FONT_FILES: u32 = 8192;
+    pub const MIN_SCALE: f32 = 0.5;
+    pub const MAX_SCALE: f32 = 8.0;
+    pub const MIN_ZOOM: f32 = 0.25;
+    pub const MAX_ZOOM: f32 = 5.0;
+}
+
+#[cfg(test)]
+mod tests;

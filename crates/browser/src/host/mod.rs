@@ -1,0 +1,1075 @@
+//! Orquestacion de renderers: un proceso en sandbox por sitio, paginas, superficies
+//! compartidas, intermediario de red y vigilancia (caidas, bloqueos, memoria, inundacion).
+//!
+//! Todo lo que llega de un renderer se valida contra lo que el navegador SABE de el: que
+//! paginas aloja, que documento muestra cada una (URL, origen y sitio que fijo el propio
+//! navegador al confirmar la navegacion) y que peticiones tiene abiertas. Un mensaje
+//! malformado o imposible expulsa al renderer.
+
+pub mod broker;
+pub mod fonts;
+
+use crate::inbox::{Inbox, Waker};
+use crate::storage::LocalStorage;
+use broker::DocContext;
+use rsm_net::cookies::{CookieContext, SameSiteContext};
+use rsm_net::{Canceller, Client};
+use rsm_protocol::{
+    ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION,
+    PageId, PermissionKind, Rect, RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
+};
+use rsm_sys::ipc::{AsyncChannel, IpcError, Limits, SharedAccess, SharedMemory};
+use rsm_sys::sandbox::{self, SandboxConfig, SandboxedProcess};
+use rsm_url::{Origin, Site, Url};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
+use std::os::windows::io::AsHandle;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// Configuracion de la orquestacion.
+#[derive(Clone, Debug)]
+pub struct HostConfig {
+    /// Argumentos con los que se relanza el propio ejecutable como renderer.
+    pub launch_args: Vec<OsString>,
+    /// Variables de entorno adicionales del renderer (pruebas).
+    pub launch_env: Vec<(OsString, OsString)>,
+    /// Limite duro de memoria comprometida (job object).
+    pub memory_limit: usize,
+    /// Por encima de esta memoria privada se termina el renderer.
+    pub soft_memory_limit: u64,
+    pub ping_interval: Duration,
+    /// Sin respuesta a un ping durante este tiempo: la pagina no responde.
+    pub hang_timeout: Duration,
+    /// Mensajes recibidos y aun no procesados por renderer antes de considerarlo inundacion.
+    pub max_pending: usize,
+    /// Mensajes por segundo por renderer.
+    pub max_rate: u32,
+    /// Peticiones de fuentes por renderer.
+    pub max_font_requests: u32,
+    /// Escribe la consola de las paginas en stderr.
+    pub log_console: bool,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        HostConfig {
+            launch_args: vec!["--renderer".into()],
+            launch_env: Vec::new(),
+            memory_limit: 2 << 30,
+            soft_memory_limit: 1536 << 20,
+            ping_interval: Duration::from_secs(2),
+            hang_timeout: Duration::from_secs(8),
+            max_pending: 4096,
+            max_rate: 20_000,
+            max_font_requests: 512,
+            log_console: false,
+        }
+    }
+}
+
+/// Contexto de red y almacenamiento de un perfil (normal o incognito).
+#[derive(Clone)]
+pub struct NetContext {
+    pub client: Client,
+    pub storage: Arc<LocalStorage>,
+    pub incognito: bool,
+}
+
+/// Clave de asignacion de procesos: sitio y perfil.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SiteKey {
+    pub site: String,
+    pub incognito: bool,
+}
+
+impl SiteKey {
+    pub fn for_url(url: &Url, incognito: bool) -> SiteKey {
+        let site = Site::from_url(url);
+        let s = if site.is_opaque() {
+            // Cada documento opaco (data:...) va aparte.
+            static N: AtomicUsize = AtomicUsize::new(0);
+            format!("opaco:{}", N.fetch_add(1, Ordering::Relaxed))
+        } else {
+            site.serialize()
+        };
+        SiteKey { site: s, incognito }
+    }
+}
+
+/// Por que una pagina perdio su renderer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GoneReason {
+    Crashed(Option<u32>),
+    /// Expulsado por enviar un mensaje invalido o fuera de su competencia.
+    Killed(String),
+    OutOfMemory,
+    /// Terminado a peticion del usuario (pagina que no responde).
+    UserKilled,
+    LaunchFailed(String),
+}
+
+/// Navegacion pedida por una pagina, ya validada; el iniciador es el origen que conoce el navegador.
+#[derive(Debug, Clone)]
+pub struct PageNavigation {
+    pub url: Url,
+    pub initiator: Origin,
+    pub referrer: Url,
+    pub method: String,
+    pub body: Option<Vec<u8>>,
+    pub content_type: Option<String>,
+    pub disposition: Disposition,
+    pub user_gesture: bool,
+    pub replace: bool,
+}
+
+/// Eventos hacia la interfaz.
+#[derive(Debug, Clone)]
+pub enum PageEvent {
+    /// Pixeles nuevos en `content(page)` en estas zonas.
+    Frame { page: PageId, damage: Vec<Rect> },
+    Title { page: PageId, title: String },
+    /// BGRA premultiplicado.
+    Favicon { page: PageId, image: Arc<rsm_gfx::Image> },
+    Cursor { page: PageId, cursor: Cursor },
+    HoverLink { page: PageId, url: Option<Url> },
+    Navigate { page: PageId, nav: Box<PageNavigation> },
+    PopupBlocked { page: PageId, url: Url },
+    Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String },
+    ContextMenu { page: PageId, info: ContextMenuInfo },
+    LoadState { page: PageId, state: LoadState, progress: f32 },
+    FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool },
+    Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin },
+    Clipboard { page: PageId, text: String },
+    SameDocument { page: PageId, url: Url, replace: bool },
+    TextInput { page: PageId, editable: bool, caret: Rect },
+    Unresponsive { page: PageId, hung: bool },
+    Gone { page: PageId, reason: GoneReason },
+}
+
+/// Memoria de un proceso renderer.
+#[derive(Debug, Clone)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub site: String,
+    pub pages: usize,
+    pub private_bytes: u64,
+    pub working_set: u64,
+}
+
+enum HostMsg {
+    Renderer { host: u32, msg: Result<Vec<u8>, String> },
+    FetchDone { host: u32, page: PageId, request: RequestId },
+}
+
+#[derive(Default)]
+struct Counters {
+    pending: AtomicUsize,
+    flooded: AtomicBool,
+}
+
+struct RendererHost {
+    key: SiteKey,
+    process: Arc<SandboxedProcess>,
+    chan: Arc<AsyncChannel>,
+    counters: Arc<Counters>,
+    hello: bool,
+    pages: Vec<PageId>,
+    closed_pages: HashSet<PageId>,
+    ping: Option<(u32, Instant)>,
+    last_ping: Instant,
+    seq: u32,
+    hung: bool,
+    rate: (Instant, u32),
+    background: Option<bool>,
+    font_requests: u32,
+    fetches: usize,
+}
+
+struct Surface {
+    id: u32,
+    shm: SharedMemory,
+    layout: SurfaceLayout,
+}
+
+struct PageState {
+    host: u32,
+    net: NetContext,
+    doc: DocumentId,
+    ctx: Option<DocContext>,
+    width: u32,
+    height: u32,
+    scale: f32,
+    zoom: f32,
+    visible: bool,
+    surface: Option<Surface>,
+    content: Option<Arc<rsm_gfx::Image>>,
+    fetches: HashMap<RequestId, Canceller>,
+    last_input: Option<Instant>,
+    pending_edit: Option<(u32, Instant)>,
+    dialog_open: bool,
+    console: VecDeque<String>,
+}
+
+/// Opciones de una pagina nueva.
+pub struct PageOptions {
+    pub key: SiteKey,
+    pub net: NetContext,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub zoom: f32,
+    pub visible: bool,
+}
+
+/// Gestor de procesos renderer y de sus paginas.
+pub struct Processes {
+    cfg: HostConfig,
+    hosts: HashMap<u32, RendererHost>,
+    by_key: HashMap<SiteKey, u32>,
+    pages: HashMap<PageId, PageState>,
+    inbox: Arc<Inbox<HostMsg>>,
+    fonts: Arc<fonts::FontShare>,
+    font_server: fonts::FontServer,
+    next_host: u32,
+    next_page: PageId,
+    next_doc: DocumentId,
+    next_surface: u32,
+    next_edit: u32,
+    last_memory_check: Instant,
+    scheme: rsm_protocol::ColorScheme,
+    /// Expulsiones registradas (diagnostico y pruebas).
+    pub violations: Vec<String>,
+}
+
+/// Mensajes maximos procesados por llamada a `poll`.
+const MAX_MESSAGES_PER_POLL: usize = 2000;
+/// Plazo de la activacion de usuario tras una entrada.
+const USER_ACTIVATION: Duration = Duration::from_secs(5);
+/// Mensajes de consola guardados por pagina.
+const CONSOLE_LINES: usize = 200;
+
+fn channel_limits() -> Limits {
+    Limits { max_message: limits::MAX_TO_BROWSER.max(limits::MAX_TO_RENDERER) + 1024, max_queued_bytes: 64 << 20, write_timeout: Some(Duration::from_secs(20)), read_timeout: None }
+}
+
+fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
+    if Arc::get_mut(img).is_none_or(|i| Arc::get_mut(&mut i.data).is_none())
+        && let Some(n) = rsm_gfx::Image::new(img.width, img.height, img.data.to_vec())
+    {
+        *img = n;
+    }
+    match Arc::get_mut(img).and_then(|i| Arc::get_mut(&mut i.data)) {
+        Some(d) => d,
+        None => &mut [],
+    }
+}
+
+impl Processes {
+    pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
+        let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
+        Processes {
+            cfg,
+            hosts: HashMap::new(),
+            by_key: HashMap::new(),
+            pages: HashMap::new(),
+            inbox: Inbox::new(waker),
+            fonts,
+            font_server,
+            next_host: 1,
+            next_page: 1,
+            next_doc: 1,
+            next_surface: 1,
+            next_edit: 1,
+            last_memory_check: Instant::now(),
+            scheme: rsm_protocol::ColorScheme::Light,
+            violations: Vec::new(),
+        }
+    }
+
+    pub fn config(&self) -> &HostConfig {
+        &self.cfg
+    }
+
+    fn send(&self, host: u32, m: ToRenderer) -> bool {
+        self.hosts.get(&host).is_some_and(|h| h.chan.send(m.encode()).is_ok())
+    }
+
+    fn send_page(&self, page: PageId, m: ToRenderer) -> bool {
+        self.pages.get(&page).is_some_and(|p| self.send(p.host, m))
+    }
+
+    fn launch(&mut self, key: &SiteKey) -> Result<u32, String> {
+        let cfg = SandboxConfig {
+            args: self.cfg.launch_args.clone(),
+            env: self.cfg.launch_env.clone(),
+            memory_limit: self.cfg.memory_limit,
+            limits: channel_limits(),
+            ..SandboxConfig::default()
+        };
+        let (process, chan) = sandbox::launch(&cfg).map_err(|e| e.to_string())?;
+        let id = self.next_host;
+        self.next_host += 1;
+        let counters = Arc::new(Counters::default());
+        let inbox = self.inbox.clone();
+        let c2 = counters.clone();
+        let max_pending = self.cfg.max_pending;
+        let chan = chan
+            .spawn(move |r: Result<Vec<u8>, IpcError>| {
+                if c2.flooded.load(Ordering::Relaxed) {
+                    return;
+                }
+                if c2.pending.fetch_add(1, Ordering::AcqRel) >= max_pending {
+                    c2.flooded.store(true, Ordering::Release);
+                    inbox.push(HostMsg::Renderer { host: id, msg: Err("inundacion de mensajes".into()) });
+                    return;
+                }
+                inbox.push(HostMsg::Renderer { host: id, msg: r.map_err(|e| e.to_string()) });
+            })
+            .map_err(|e| e.to_string())?;
+        let chan = Arc::new(chan);
+        let init = ToRenderer::Init {
+            version: PROTOCOL_VERSION,
+            font_index: rsm_protocol::Bytes(self.fonts.index.as_ref().clone()),
+            font_files: self.fonts.files,
+            scheme: self.scheme,
+            locale: "es".into(),
+        };
+        let _ = chan.send(init.encode());
+        let now = Instant::now();
+        self.hosts.insert(
+            id,
+            RendererHost {
+                key: key.clone(),
+                process: Arc::new(process),
+                chan,
+                counters,
+                hello: false,
+                pages: Vec::new(),
+                closed_pages: HashSet::new(),
+                ping: None,
+                last_ping: now,
+                seq: 0,
+                hung: false,
+                rate: (now, 0),
+                background: None,
+                font_requests: 0,
+                fetches: 0,
+            },
+        );
+        self.by_key.insert(key.clone(), id);
+        Ok(id)
+    }
+
+    /// Crea una pagina en el renderer de su sitio (lanzandolo si hace falta).
+    pub fn create_page(&mut self, o: PageOptions) -> Result<PageId, String> {
+        let host = match self.by_key.get(&o.key) {
+            Some(&h) => h,
+            None => self.launch(&o.key)?,
+        };
+        let page = self.next_page;
+        self.next_page += 1;
+        self.pages.insert(
+            page,
+            PageState {
+                host,
+                net: o.net,
+                doc: 0,
+                ctx: None,
+                width: o.width.clamp(1, rsm_protocol::MAX_SIDE),
+                height: o.height.clamp(1, rsm_protocol::MAX_SIDE),
+                scale: o.scale.clamp(limits::MIN_SCALE, limits::MAX_SCALE),
+                zoom: o.zoom.clamp(limits::MIN_ZOOM, limits::MAX_ZOOM),
+                visible: o.visible,
+                surface: None,
+                content: None,
+                fetches: HashMap::new(),
+                last_input: None,
+                pending_edit: None,
+                dialog_open: false,
+                console: VecDeque::new(),
+            },
+        );
+        if let Some(h) = self.hosts.get_mut(&host) {
+            h.pages.push(page);
+        }
+        let p = &self.pages[&page];
+        let m = ToRenderer::CreatePage { page, width: p.width, height: p.height, scale: p.scale, zoom: p.zoom, visible: p.visible };
+        self.send(host, m);
+        if o.visible {
+            self.make_surface(page);
+        }
+        self.update_priority(host);
+        Ok(page)
+    }
+
+    /// Cierra una pagina; si el renderer se queda sin paginas, termina.
+    pub fn close_page(&mut self, page: PageId) {
+        let Some(p) = self.pages.remove(&page) else { return };
+        for c in p.fetches.values() {
+            c.cancel();
+        }
+        let _ = self.send(p.host, ToRenderer::ClosePage { page });
+        let empty = if let Some(h) = self.hosts.get_mut(&p.host) {
+            h.pages.retain(|&x| x != page);
+            h.closed_pages.insert(page);
+            h.pages.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            self.shutdown_host(p.host);
+        } else {
+            self.update_priority(p.host);
+        }
+    }
+
+    fn shutdown_host(&mut self, id: u32) {
+        if let Some(h) = self.hosts.remove(&id) {
+            let _ = h.chan.send(ToRenderer::Shutdown {}.encode());
+            if self.by_key.get(&h.key) == Some(&id) {
+                self.by_key.remove(&h.key);
+            }
+            // Margen breve para salir por si mismo; despues el job lo termina.
+            let _ = h.process.wait(Some(Duration::from_millis(200)));
+            h.chan.close();
+            let _ = h.process.kill();
+        }
+    }
+
+    /// Termina el renderer de una pagina (y las demas paginas de ese renderer).
+    pub fn kill_page_renderer(&mut self, page: PageId, reason: GoneReason, out: &mut Vec<PageEvent>) {
+        if let Some(h) = self.pages.get(&page).map(|p| p.host) {
+            self.kill_host(h, reason, out);
+        }
+    }
+
+    fn kill_host(&mut self, id: u32, reason: GoneReason, out: &mut Vec<PageEvent>) {
+        let Some(h) = self.hosts.remove(&id) else { return };
+        if self.by_key.get(&h.key) == Some(&id) {
+            self.by_key.remove(&h.key);
+        }
+        h.chan.close();
+        let _ = h.process.kill();
+        for page in h.pages {
+            if let Some(p) = self.pages.remove(&page) {
+                for c in p.fetches.values() {
+                    c.cancel();
+                }
+            }
+            out.push(PageEvent::Gone { page, reason: reason.clone() });
+        }
+    }
+
+    fn violation(&mut self, host: u32, what: String, out: &mut Vec<PageEvent>) {
+        eprintln!("rsmium: renderer {host} expulsado: {what}");
+        self.violations.push(what.clone());
+        self.kill_host(host, GoneReason::Killed(what), out);
+    }
+
+    fn update_priority(&mut self, host: u32) {
+        let visible = self.pages.values().any(|p| p.host == host && p.visible);
+        if let Some(h) = self.hosts.get_mut(&host)
+            && h.background != Some(!visible)
+        {
+            h.background = Some(!visible);
+            let _ = h.process.set_background(!visible);
+        }
+    }
+
+    fn make_surface(&mut self, page: PageId) {
+        let id = self.next_surface;
+        self.next_surface += 1;
+        let Some(p) = self.pages.get_mut(&page) else { return };
+        let Some(h) = self.hosts.get(&p.host) else { return };
+        let Some(layout) = SurfaceLayout::new(p.width, p.height) else { return };
+        let Ok(shm) = SharedMemory::create(layout.total_len()) else { return };
+        let Ok(handle) = shm.share_with(h.process.as_handle(), SharedAccess::ReadWrite) else { return };
+        // Copia del contenido para componer; se conserva lo que ya habia.
+        let (w, hgt) = (p.width as usize, p.height as usize);
+        let mut data = vec![0u8; w * hgt * 4];
+        if let Some(old) = &p.content {
+            let (ow, oh) = (old.width as usize, old.height as usize);
+            for y in 0..hgt.min(oh) {
+                let n = w.min(ow) * 4;
+                data[y * w * 4..y * w * 4 + n].copy_from_slice(&old.data[y * ow * 4..y * ow * 4 + n]);
+            }
+        }
+        p.content = rsm_gfx::Image::new(p.width, p.height, data);
+        p.surface = Some(Surface { id, shm, layout });
+        let m = ToRenderer::Surface { page, surface: id, handle: handle.0, width: p.width, height: p.height };
+        let _ = h.chan.send(m.encode());
+    }
+
+    /// Contenido actual de una pagina visible (BGRA premultiplicado).
+    pub fn content(&self, page: PageId) -> Option<&Arc<rsm_gfx::Image>> {
+        self.pages.get(&page).and_then(|p| p.content.as_ref())
+    }
+
+    pub fn has_page(&self, page: PageId) -> bool {
+        self.pages.contains_key(&page)
+    }
+
+    pub fn page_key(&self, page: PageId) -> Option<&SiteKey> {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).map(|h| &h.key)
+    }
+
+    pub fn page_pid(&self, page: PageId) -> Option<u32> {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).map(|h| h.process.pid())
+    }
+
+    pub fn console(&self, page: PageId) -> Vec<String> {
+        self.pages.get(&page).map(|p| p.console.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    pub fn set_color_scheme(&mut self, dark: bool) {
+        let s = if dark { rsm_protocol::ColorScheme::Dark } else { rsm_protocol::ColorScheme::Light };
+        if s == self.scheme {
+            return;
+        }
+        self.scheme = s;
+        let ids: Vec<u32> = self.hosts.keys().copied().collect();
+        for h in ids {
+            self.send(h, ToRenderer::SetColorScheme { scheme: s });
+        }
+    }
+
+    /// Empieza un documento: fija lo que el navegador sabe de el y cancela lo anterior.
+    pub fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead) -> Option<DocumentId> {
+        let doc = self.next_doc;
+        self.next_doc += 1;
+        let p = self.pages.get_mut(&page)?;
+        for c in p.fetches.values() {
+            c.cancel();
+        }
+        p.fetches.clear();
+        p.doc = doc;
+        p.dialog_open = false;
+        p.pending_edit = None;
+        let url = head.url.clone();
+        let origin = url.origin();
+        p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin: origin.clone(), address_space: head.address_space, url });
+        let response = broker::to_document_head(head);
+        let secure = origin.is_potentially_trustworthy();
+        self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
+    }
+
+    pub fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool {
+        data.chunks(limits::MAX_DATA_CHUNK).all(|c| self.send_page(page, ToRenderer::DocumentData { page, doc, data: rsm_protocol::Bytes(c.to_vec()) }))
+    }
+
+    pub fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>) {
+        self.send_page(page, ToRenderer::DocumentEnd { page, doc, error });
+    }
+
+    pub fn input(&mut self, page: PageId, event: InputEvent) {
+        if let Some(p) = self.pages.get_mut(&page)
+            && matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
+        {
+            p.last_input = Some(Instant::now());
+        }
+        self.send_page(page, ToRenderer::Input { page, event });
+    }
+
+    pub fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32) {
+        let Some(p) = self.pages.get_mut(&page) else { return };
+        let (width, height) = (width.clamp(1, rsm_protocol::MAX_SIDE), height.clamp(1, rsm_protocol::MAX_SIDE));
+        let scale = scale.clamp(limits::MIN_SCALE, limits::MAX_SCALE);
+        if p.width == width && p.height == height && p.scale == scale {
+            return;
+        }
+        let size_changed = p.width != width || p.height != height;
+        p.width = width;
+        p.height = height;
+        p.scale = scale;
+        let visible = p.visible;
+        self.send_page(page, ToRenderer::Resize { page, width, height, scale });
+        if visible && size_changed {
+            self.make_surface(page);
+        }
+    }
+
+    pub fn set_visible(&mut self, page: PageId, visible: bool) {
+        let Some(p) = self.pages.get_mut(&page) else { return };
+        if p.visible == visible {
+            return;
+        }
+        p.visible = visible;
+        if !visible {
+            p.surface = None;
+            p.content = None;
+        }
+        let host = p.host;
+        self.send_page(page, ToRenderer::Visibility { page, visible });
+        if visible {
+            self.make_surface(page);
+        }
+        self.update_priority(host);
+    }
+
+    pub fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool) {
+        let text: String = text.chars().take(limits::MAX_FIND_TEXT / 4).collect();
+        self.send_page(page, ToRenderer::Find { page, find_id, text, forward, match_case, find_next });
+    }
+
+    pub fn stop_find(&mut self, page: PageId, action: StopFindAction) {
+        self.send_page(page, ToRenderer::StopFind { page, action });
+    }
+
+    pub fn set_zoom(&mut self, page: PageId, factor: f32) {
+        let factor = factor.clamp(limits::MIN_ZOOM, limits::MAX_ZOOM);
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.zoom = factor;
+        }
+        self.send_page(page, ToRenderer::Zoom { page, factor });
+    }
+
+    pub fn stop(&mut self, page: PageId) {
+        self.send_page(page, ToRenderer::Stop { page });
+    }
+
+    /// Ejecuta una orden de edicion; `text` es el portapapeles al pegar.
+    pub fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>) {
+        let id = self.next_edit;
+        self.next_edit += 1;
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.pending_edit = matches!(command, EditCommand::Copy | EditCommand::Cut).then(|| (id, Instant::now()));
+            p.last_input = Some(Instant::now());
+        }
+        let text = text.map(|t| t.chars().take(limits::MAX_CLIPBOARD_TEXT / 4).collect());
+        self.send_page(page, ToRenderer::Edit { page, command, command_id: id, text });
+    }
+
+    pub fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.dialog_open = false;
+        }
+        let text = text.map(|t| t.chars().take(limits::MAX_DIALOG_TEXT / 4).collect());
+        self.send_page(page, ToRenderer::DialogReply { page, dialog, accepted, text });
+    }
+
+    pub fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool) {
+        self.send_page(page, ToRenderer::PermissionReply { page, request, granted });
+    }
+
+    /// Memoria de cada renderer.
+    pub fn memory_report(&self) -> Vec<ProcessInfo> {
+        let mut v: Vec<ProcessInfo> = self
+            .hosts
+            .values()
+            .map(|h| {
+                let m = h.process.memory_usage().ok();
+                ProcessInfo {
+                    pid: h.process.pid(),
+                    site: h.key.site.clone(),
+                    pages: h.pages.len(),
+                    private_bytes: m.as_ref().map_or(0, |m| m.private_bytes),
+                    working_set: m.as_ref().map_or(0, |m| m.working_set),
+                }
+            })
+            .collect();
+        v.sort_by_key(|p| p.pid);
+        v
+    }
+
+    pub fn process_count(&self) -> usize {
+        self.hosts.len()
+    }
+
+    /// Termina todos los renderers.
+    pub fn shutdown(&mut self) {
+        let ids: Vec<u32> = self.hosts.keys().copied().collect();
+        for id in ids {
+            self.shutdown_host(id);
+        }
+        self.pages.clear();
+    }
+
+    /// Espera mensajes sin bucle de ventanas (pruebas).
+    pub fn wait(&self, timeout: Duration) {
+        self.inbox.wait(timeout);
+    }
+
+    /// Procesa mensajes pendientes y la vigilancia periodica.
+    pub fn poll(&mut self, out: &mut Vec<PageEvent>) {
+        let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
+        for m in msgs {
+            match m {
+                HostMsg::Renderer { host, msg } => {
+                    if let Some(h) = self.hosts.get(&host) {
+                        h.counters.pending.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    match msg {
+                        Ok(data) => self.on_message(host, &data, out),
+                        Err(e) => self.on_channel_error(host, e, out),
+                    }
+                }
+                HostMsg::FetchDone { host, page, request } => {
+                    if let Some(p) = self.pages.get_mut(&page) {
+                        p.fetches.remove(&request);
+                    }
+                    if let Some(h) = self.hosts.get_mut(&host) {
+                        h.fetches = h.fetches.saturating_sub(1);
+                    }
+                }
+            }
+        }
+        if !self.inbox.is_empty() {
+            // Quedan mensajes: otra vuelta del bucle.
+            self.inbox.wake();
+        }
+        self.housekeeping(out);
+    }
+
+    fn on_channel_error(&mut self, host: u32, e: String, out: &mut Vec<PageEvent>) {
+        let Some(h) = self.hosts.get(&host) else { return };
+        if h.counters.flooded.load(Ordering::Acquire) {
+            return self.violation(host, e, out);
+        }
+        let code = h.process.wait(Some(Duration::from_millis(500))).ok().flatten();
+        let reason = if code == Some(rsm_sys_job_memory_code()) { GoneReason::OutOfMemory } else { GoneReason::Crashed(code) };
+        self.kill_host(host, reason, out);
+    }
+
+    fn housekeeping(&mut self, out: &mut Vec<PageEvent>) {
+        let now = Instant::now();
+        let mut hung_change: Vec<(u32, bool)> = Vec::new();
+        for (&id, h) in self.hosts.iter_mut() {
+            if !h.hello {
+                if now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2 && !h.hung {
+                    h.hung = true;
+                    hung_change.push((id, true));
+                }
+                continue;
+            }
+            match h.ping {
+                Some((_, sent)) if now.duration_since(sent) > self.cfg.hang_timeout && !h.hung => {
+                    h.hung = true;
+                    hung_change.push((id, true));
+                }
+                None if now.duration_since(h.last_ping) >= self.cfg.ping_interval => {
+                    h.seq = h.seq.wrapping_add(1);
+                    h.ping = Some((h.seq, now));
+                    h.last_ping = now;
+                    let _ = h.chan.send(ToRenderer::Ping { seq: h.seq }.encode());
+                }
+                _ => {}
+            }
+        }
+        for (id, hung) in hung_change {
+            self.emit_hung(id, hung, out);
+        }
+        if now.duration_since(self.last_memory_check) >= Duration::from_secs(2) {
+            self.last_memory_check = now;
+            let over: Vec<u32> = self
+                .hosts
+                .iter()
+                .filter(|(_, h)| h.process.memory_usage().is_ok_and(|m| m.private_bytes > self.cfg.soft_memory_limit))
+                .map(|(&id, _)| id)
+                .collect();
+            for id in over {
+                self.kill_host(id, GoneReason::OutOfMemory, out);
+            }
+        }
+    }
+
+    fn emit_hung(&mut self, host: u32, hung: bool, out: &mut Vec<PageEvent>) {
+        if let Some(h) = self.hosts.get(&host) {
+            for &page in &h.pages {
+                out.push(PageEvent::Unresponsive { page, hung });
+            }
+        }
+    }
+
+    fn on_message(&mut self, host_id: u32, data: &[u8], out: &mut Vec<PageEvent>) {
+        let Some(h) = self.hosts.get_mut(&host_id) else { return };
+        // Ritmo de mensajes.
+        let now = Instant::now();
+        if now.duration_since(h.rate.0) >= Duration::from_secs(1) {
+            h.rate = (now, 0);
+        }
+        h.rate.1 += 1;
+        if h.rate.1 > self.cfg.max_rate {
+            return self.violation(host_id, "demasiados mensajes por segundo".into(), out);
+        }
+        let msg = match ToBrowser::decode(data) {
+            Ok(m) => m,
+            Err(e) => return self.violation(host_id, format!("mensaje invalido: {e}"), out),
+        };
+        let h = self.hosts.get_mut(&host_id).expect("host existe");
+        if !h.hello {
+            return match msg {
+                ToBrowser::Hello { version } if version == PROTOCOL_VERSION => {
+                    h.hello = true;
+                    h.last_ping = now;
+                }
+                _ => self.violation(host_id, "primer mensaje distinto de Hello".into(), out),
+            };
+        }
+        match msg {
+            ToBrowser::Hello { .. } => self.violation(host_id, "Hello repetido".into(), out),
+            ToBrowser::Pong { seq } => {
+                if h.ping.is_some_and(|(s, _)| s == seq) {
+                    h.ping = None;
+                    if h.hung {
+                        h.hung = false;
+                        self.emit_hung(host_id, false, out);
+                    }
+                }
+            }
+            ToBrowser::FontRequest { file } => {
+                h.font_requests += 1;
+                if h.font_requests > self.cfg.max_font_requests {
+                    let _ = h.chan.send(ToRenderer::FontData { file, shared: None }.encode());
+                } else {
+                    self.font_server.request(file, h.process.clone(), h.chan.clone());
+                }
+            }
+            m => self.on_page_message(host_id, m, out),
+        }
+    }
+
+    /// Mensajes de pagina: la pagina debe ser de este renderer y el documento el actual.
+    fn on_page_message(&mut self, host_id: u32, m: ToBrowser, out: &mut Vec<PageEvent>) {
+        use ToBrowser as B;
+        let (page, doc) = match &m {
+            B::FrameReady { page, .. }
+            | B::CursorChanged { page, .. }
+            | B::FindResult { page, .. }
+            | B::CancelFetch { page, .. }
+            | B::ClipboardWrite { page, .. }
+            | B::TextInputState { page, .. } => (*page, None),
+            B::TitleChanged { page, doc, .. }
+            | B::FaviconChanged { page, doc, .. }
+            | B::HoverLink { page, doc, .. }
+            | B::Navigate { page, doc, .. }
+            | B::Dialog { page, doc, .. }
+            | B::ContextMenu { page, doc, .. }
+            | B::LoadStateChanged { page, doc, .. }
+            | B::GetCookies { page, doc, .. }
+            | B::SetCookie { page, doc, .. }
+            | B::Storage { page, doc, .. }
+            | B::Console { page, doc, .. }
+            | B::PermissionRequest { page, doc, .. }
+            | B::Fetch { page, doc, .. }
+            | B::SameDocumentNavigation { page, doc, .. } => (*page, Some(*doc)),
+            B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => return,
+        };
+        let Some(p) = self.pages.get(&page) else {
+            let known = self.hosts.get(&host_id).is_some_and(|h| h.closed_pages.contains(&page));
+            if !known {
+                self.violation(host_id, format!("pagina {page} ajena"), out);
+            }
+            return;
+        };
+        if p.host != host_id {
+            return self.violation(host_id, format!("pagina {page} de otro renderer"), out);
+        }
+        if let Some(d) = doc {
+            if d > p.doc {
+                return self.violation(host_id, format!("documento {d} desconocido"), out);
+            }
+            if d < p.doc {
+                // Mensaje tardio de un documento anterior.
+                return;
+            }
+        }
+        let p = self.pages.get_mut(&page).expect("pagina existe");
+        match m {
+            B::FrameReady { surface, buffer, damage, .. } => {
+                let Some(s) = p.surface.as_ref().filter(|s| s.id == surface) else { return };
+                let (w, h) = (s.layout.width, s.layout.height);
+                let rects: Vec<Rect> = if damage.is_empty() { vec![Rect::new(0, 0, w as i32, h as i32)] } else { damage.iter().filter_map(|r| r.clip(w, h)).collect() };
+                let Some(base) = s.layout.buffer_offset(buffer) else { return };
+                let stride = s.layout.stride();
+                if let Some(content) = p.content.as_mut().filter(|c| c.width == w && c.height == h) {
+                    let dst = image_bytes_mut(content);
+                    for r in &rects {
+                        for y in r.y..r.y + r.height {
+                            let off = y as usize * stride + r.x as usize * 4;
+                            let len = r.width as usize * 4;
+                            if let Some(d) = dst.get_mut(off..off + len) {
+                                let _ = s.shm.read(base + off, d);
+                            }
+                        }
+                    }
+                }
+                let _ = self.send(host_id, ToRenderer::SurfaceAck { page, surface, buffer });
+                out.push(PageEvent::Frame { page, damage: rects });
+            }
+            B::TitleChanged { title, .. } => out.push(PageEvent::Title { page, title: title.chars().filter(|c| !c.is_control()).take(1024).collect() }),
+            B::FaviconChanged { width, height, rgba, .. } => {
+                let mut bgra = rgba.0;
+                for px in bgra.as_chunks_mut::<4>().0 {
+                    let a = px[3] as u32;
+                    let (r, g, b) = (px[0] as u32, px[1] as u32, px[2] as u32);
+                    px[0] = ((b * a + 127) / 255) as u8;
+                    px[1] = ((g * a + 127) / 255) as u8;
+                    px[2] = ((r * a + 127) / 255) as u8;
+                }
+                if let Some(image) = rsm_gfx::Image::new(width, height, bgra) {
+                    out.push(PageEvent::Favicon { page, image });
+                }
+            }
+            B::CursorChanged { cursor, .. } => out.push(PageEvent::Cursor { page, cursor }),
+            B::HoverLink { url, .. } => {
+                let url = url.and_then(|u| Url::parse(&u).ok());
+                out.push(PageEvent::HoverLink { page, url });
+            }
+            B::Navigate { url, method, body, content_type, disposition, user_gesture, replace, .. } => {
+                let Some(ctx) = &p.ctx else { return };
+                let Ok(url) = Url::parse(&url) else { return };
+                if !matches!(url.scheme(), "http" | "https") {
+                    let line = format!("{}: {}", crate::strings::NAV_BLOCKED_SCHEME, url.scheme());
+                    push_console(p, line);
+                    return;
+                }
+                let method = method.to_ascii_uppercase();
+                if !matches!(method.as_str(), "GET" | "POST") {
+                    return;
+                }
+                let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                if disposition != Disposition::CurrentTab && !gesture {
+                    out.push(PageEvent::PopupBlocked { page, url });
+                    return;
+                }
+                let nav = PageNavigation {
+                    url,
+                    initiator: ctx.origin.clone(),
+                    referrer: ctx.url.clone(),
+                    body: if method == "POST" { body.map(|b| b.0) } else { None },
+                    method,
+                    content_type,
+                    disposition,
+                    user_gesture: gesture,
+                    replace,
+                };
+                out.push(PageEvent::Navigate { page, nav: Box::new(nav) });
+            }
+            B::Dialog { dialog, kind, message, default_text, .. } => {
+                let Some(ctx) = &p.ctx else { return };
+                if p.dialog_open {
+                    let _ = self.send(host_id, ToRenderer::DialogReply { page, dialog, accepted: false, text: None });
+                    return;
+                }
+                p.dialog_open = true;
+                let origin = ctx.origin.serialize();
+                out.push(PageEvent::Dialog { page, dialog, kind, message, default_text, origin });
+            }
+            B::ContextMenu { mut info, .. } => {
+                let ok = |u: &Option<String>| u.as_ref().and_then(|s| Url::parse(s).ok()).filter(|u| matches!(u.scheme(), "http" | "https" | "data")).map(|u| u.as_str().to_string());
+                info.link_url = ok(&info.link_url);
+                info.src_url = ok(&info.src_url);
+                out.push(PageEvent::ContextMenu { page, info });
+            }
+            B::LoadStateChanged { state, progress, .. } => out.push(PageEvent::LoadState { page, state, progress }),
+            B::FindResult { find_id, matches, active, final_update, .. } => out.push(PageEvent::FindResult { page, find_id, matches, active, final_update }),
+            B::GetCookies { request, .. } => {
+                let cookies = p
+                    .ctx
+                    .as_ref()
+                    .and_then(|c| {
+                        let ctx = CookieContext { url: &c.url, top_level_site: &c.top_site, same_site: SameSiteContext::SameSite, http_api: false };
+                        p.net.client.cookies().cookie_header(&ctx)
+                    })
+                    .unwrap_or_default();
+                let _ = self.send(host_id, ToRenderer::CookieReply { page, request, cookies });
+            }
+            B::SetCookie { line, .. } => {
+                if let Some(c) = &p.ctx {
+                    p.net.client.cookies().set_from_script(&c.url, &c.top_site, &line);
+                }
+            }
+            B::Storage { request, op, .. } => {
+                let result = match &p.ctx {
+                    Some(c) if !c.origin.is_opaque() => p.net.storage.apply(&c.top_site.serialize(), &c.origin.serialize(), &op),
+                    _ => rsm_protocol::StorageResult::Failed {},
+                };
+                let _ = self.send(host_id, ToRenderer::StorageReply { page, request, result });
+            }
+            B::Console { level, message, source, line, .. } => {
+                let text = format!("[{level:?}] {source}:{line} {message}");
+                if self.cfg.log_console {
+                    eprintln!("consola {page}: {text}");
+                }
+                push_console(p, text);
+            }
+            B::PermissionRequest { request, kind, .. } => {
+                let Some(c) = &p.ctx else { return };
+                out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
+            }
+            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, .. } => {
+                if p.fetches.contains_key(&request) {
+                    return self.violation(host_id, format!("peticion {request} repetida"), out);
+                }
+                let Some(ctx) = &p.ctx else { return };
+                let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code) };
+                if p.fetches.len() >= broker::MAX_FETCHES_PER_PAGE {
+                    let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
+                    return;
+                }
+                let req = match broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy) {
+                    Ok(r) => r,
+                    Err(broker::Reject::Policy(why)) => {
+                        push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
+                        let _ = self.send(host_id, reply_err(NetErrorCode::Rejected));
+                        return;
+                    }
+                };
+                let fetch = p.net.client.fetch(req);
+                p.fetches.insert(request, fetch.canceller());
+                let Some(h) = self.hosts.get_mut(&host_id) else { return };
+                h.fetches += 1;
+                let chan = h.chan.clone();
+                let inbox = self.inbox.clone();
+                let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
+                    broker::pump(fetch, chan, page, request);
+                    inbox.push(HostMsg::FetchDone { host: host_id, page, request });
+                });
+                if spawned.is_err() {
+                    let _ = self.send(host_id, reply_err(NetErrorCode::Failed));
+                }
+            }
+            B::CancelFetch { request, .. } => {
+                if let Some(c) = p.fetches.remove(&request) {
+                    c.cancel();
+                }
+            }
+            B::ClipboardWrite { command_id, text, .. } => {
+                if p.pending_edit.take().is_some_and(|(id, t)| id == command_id && t.elapsed() < USER_ACTIVATION) {
+                    out.push(PageEvent::Clipboard { page, text });
+                }
+            }
+            B::SameDocumentNavigation { url, replace, .. } => {
+                let Some(ctx) = p.ctx.as_mut() else { return };
+                let Ok(url) = Url::parse(&url) else { return };
+                if !url.origin().same_origin(&ctx.origin) {
+                    return self.violation(host_id, "navegacion en el documento a otro origen".into(), out);
+                }
+                ctx.url = url.clone();
+                out.push(PageEvent::SameDocument { page, url, replace });
+            }
+            B::TextInputState { editable, caret, .. } => out.push(PageEvent::TextInput { page, editable, caret }),
+            B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
+        }
+    }
+}
+
+fn push_console(p: &mut PageState, line: String) {
+    if p.console.len() >= CONSOLE_LINES {
+        p.console.pop_front();
+    }
+    p.console.push_back(line);
+}
+
+/// Codigo de salida de un proceso terminado por superar la memoria del job (ERROR_NOT_ENOUGH_QUOTA).
+fn rsm_sys_job_memory_code() -> u32 {
+    0xC000_0017
+}
+
+impl Drop for Processes {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}

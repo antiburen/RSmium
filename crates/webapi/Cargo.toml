@@ -1,0 +1,17 @@
+[package]
+name = "rsm-webapi"
+description = "API web para scripts: DOM, eventos, temporizadores, fetch y almacenamiento"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-url.workspace = true
+rsm-dom.workspace = true
+rsm-html.workspace = true
+rsm-css.workspace = true
+rsm-js.workspace = true
+
+[lints]
+workspace = true

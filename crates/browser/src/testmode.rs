@@ -1,0 +1,278 @@
+//! Modo de prueba: un guion inyecta eventos en las propias ventanas (sin tocar el raton ni el
+//! teclado del sistema ni quitar el foco) y las captura con `Window::capture`.
+//!
+//! Una orden por linea (`#` comenta). Coordenadas en DIP de la ventana:
+//! `esperar <ms>`, `esperar_carga`, `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
+//! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
+//! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
+//! `memoria <archivo>`, `informe <archivo>`, `descartar <pestana>`, `cerrar_ventana`, `salir`.
+
+use crate::app::App;
+use crate::app::cmd::{Cmd, PageAction, SettingChange};
+use rsm_sys::window::{EventLoop, HitArea, KeyEvent, Modifiers, MouseButton, WindowEvent, vk};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub struct Runner {
+    lines: Vec<String>,
+    pc: usize,
+    wait_until: Option<Instant>,
+    wait_load: Option<Instant>,
+    window: usize,
+    base: PathBuf,
+}
+
+impl Runner {
+    pub fn load(path: &Path) -> std::io::Result<Runner> {
+        let text = std::fs::read_to_string(path)?;
+        let text = text.trim_start_matches('\u{FEFF}');
+        let lines = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+        Ok(Runner { lines, pc: 0, wait_until: None, wait_load: None, window: 0, base: path.parent().map(Path::to_path_buf).unwrap_or_default() })
+    }
+
+    fn path(&self, p: &str) -> PathBuf {
+        let p = PathBuf::from(p);
+        if p.is_absolute() { p } else { self.base.join(p) }
+    }
+
+    /// Ejecuta ordenes hasta una espera. Devuelve `true` al terminar el guion.
+    pub fn step(&mut self, app: &mut App, el: &EventLoop) -> bool {
+        let now = Instant::now();
+        if let Some(t) = self.wait_until {
+            if now < t {
+                return false;
+            }
+            self.wait_until = None;
+        }
+        if let Some(limit) = self.wait_load {
+            let loading = app.windows.get(self.window).is_some_and(|w| w.tabs.iter().any(|t| t.loading));
+            if loading && now < limit {
+                return false;
+            }
+            self.wait_load = None;
+            // Margen para el ultimo fotograma.
+            self.wait_until = Some(now + Duration::from_millis(300));
+            return false;
+        }
+        while self.pc < self.lines.len() {
+            let line = self.lines[self.pc].clone();
+            self.pc += 1;
+            let (cmd, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+            let args: Vec<&str> = rest.split_whitespace().collect();
+            let num = |i: usize| args.get(i).and_then(|a| a.parse::<f32>().ok()).unwrap_or(0.0);
+            if app.windows.is_empty() {
+                return true;
+            }
+            let w = self.window.min(app.windows.len() - 1);
+            let scale = app.windows[w].scale;
+            let px = |v: f32| (v * scale).round() as i32;
+            match cmd {
+                "esperar" => {
+                    self.wait_until = Some(now + Duration::from_millis(num(0) as u64));
+                    return false;
+                }
+                "esperar_carga" => {
+                    self.wait_load = Some(now + Duration::from_secs(25));
+                    self.wait_until = Some(now + Duration::from_millis(150));
+                    return false;
+                }
+                "ventana" => self.window = num(0) as usize,
+                "tecla" => {
+                    let (key, mods) = parse_key(rest);
+                    let k = KeyEvent { key, scancode: 0, extended: false, pressed: true, repeat: false, mods };
+                    app.window_event(el, w, WindowEvent::Key(k));
+                    if w < app.windows.len() {
+                        app.window_event(el, w, WindowEvent::Key(KeyEvent { pressed: false, ..k }));
+                    }
+                }
+                "teclear" => app.window_event(el, w, WindowEvent::Text(rest.to_string())),
+                // Mensaje real de raton publicado a la propia ventana (pasa por el bucle de eventos).
+                "mover" => app.windows[w].win.simulate_mouse_move(px(num(0)), px(num(1))),
+                "simular" => simulate(app, w, rest),
+                "clic" => {
+                    let (x, y) = (px(num(0)), px(num(1)));
+                    let button = match args.get(2).copied() {
+                        Some("derecho") => MouseButton::Right,
+                        Some("central") => MouseButton::Middle,
+                        _ => MouseButton::Left,
+                    };
+                    let clicks = if args.get(2) == Some(&"doble") { 2 } else { 1 };
+                    let m = Modifiers::default();
+                    app.window_event(el, w, WindowEvent::MouseMove { x, y, area: HitArea::Client, mods: m });
+                    app.window_event(el, w, WindowEvent::MouseDown { button, x, y, area: HitArea::Client, clicks, mods: m });
+                    if w < app.windows.len() {
+                        app.window_event(el, w, WindowEvent::MouseUp { button, x, y, area: HitArea::Client, mods: m });
+                    }
+                }
+                "rueda" => app.window_event(el, w, WindowEvent::Wheel { x: px(num(0)), y: px(num(1)), delta_x: 0.0, delta_y: num(2), precise: false, mods: Modifiers::default() }),
+                "navegar" => app.exec(el, w, Cmd::Go(rest.to_string(), false)),
+                "descartar" => {
+                    let t = num(0) as usize;
+                    if t < app.windows[w].tabs.len() && t != app.windows[w].active {
+                        app.discard(w, t);
+                    }
+                }
+                "cerrar_ventana" => app.exec(el, w, Cmd::CloseWindow),
+                "tema" => {
+                    let v = match rest {
+                        "claro" => crate::profile::THEME_LIGHT,
+                        "oscuro" => crate::profile::THEME_DARK,
+                        _ => crate::profile::THEME_SYSTEM,
+                    };
+                    app.exec(el, w, Cmd::Page(PageAction::Setting(SettingChange::Theme(v))));
+                }
+                "orden" => {
+                    let c = match rest {
+                        "continuar_http" => Some(Cmd::Page(PageAction::ContinueHttp)),
+                        "marcador" => Some(Cmd::ToggleBookmark),
+                        "barra_marcadores" => Some(Cmd::ToggleBookmarksBar),
+                        "volver" => Some(Cmd::Back),
+                        "recargar" => Some(Cmd::Reload),
+                        "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
+                        _ => None,
+                    };
+                    match c {
+                        Some(c) => app.exec(el, w, c),
+                        None => log(&self.base, &format!("orden desconocida: {rest}")),
+                    }
+                }
+                "capturar" => {
+                    let path = self.path(rest);
+                    // Pinta lo pendiente antes de capturar.
+                    app.windows[w].redraw();
+                    app.window_event(el, w, WindowEvent::RedrawRequested);
+                    if let Err(e) = capture(app, w, &path) {
+                        log(&self.base, &format!("captura {}: {e}", path.display()));
+                    }
+                }
+                "memoria" => {
+                    let path = self.path(rest);
+                    let report = memory_report(app, rest);
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(report.as_bytes()));
+                }
+                "informe" => {
+                    let path = self.path(rest);
+                    let t = app.s.first_paint.map_or(-1.0, |d| d.as_secs_f64() * 1000.0);
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "primer fotograma: {t:.1} ms desde el inicio del proceso"));
+                }
+                "salir" => return true,
+                other => log(&self.base, &format!("orden desconocida: {other}")),
+            }
+        }
+        true
+    }
+}
+
+/// Estados de la interfaz que el motor provisional no puede provocar (dialogos, permisos,
+/// pagina que no responde), para revisarlos visualmente.
+fn simulate(app: &mut App, w: usize, what: &str) {
+    use rsm_protocol::{DialogKind, PermissionKind};
+    let win = &mut app.windows[w];
+    let page = win.tab().page.unwrap_or(0);
+    let origin = win.tab().url().map(|u| u.origin()).unwrap_or_else(rsm_url::Origin::new_opaque);
+    let kind = match what {
+        "alerta" => Some(DialogKind::Alert),
+        "confirmar" => Some(DialogKind::Confirm),
+        "preguntar" => Some(DialogKind::Prompt),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        let message = "Mensaje de la página: ¿quieres continuar con la operación? Este texto es largo para comprobar que el diálogo ajusta las líneas.".to_string();
+        win.tab_mut().dialog = Some(crate::app::tab::PageDialog { page, id: 1, kind, message, origin: origin.serialize(), edit: crate::ui::edit::TextEdit::new("respuesta") });
+        win.focus = crate::app::window::Focus::Dialog;
+    } else if what == "permiso" {
+        win.tab_mut().permission = Some(crate::app::tab::PermissionPrompt { page, request: 1, kind: PermissionKind::Geolocation, origin });
+    } else if what == "bloqueo" {
+        win.tab_mut().hung = true;
+    }
+    win.redraw();
+}
+
+fn log(base: &Path, msg: &str) {
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open(base.join("prueba.log")).and_then(|mut f| writeln!(f, "{msg}"));
+}
+
+/// Memoria del navegador y de cada renderer.
+pub fn memory_report(app: &App, label: &str) -> String {
+    let own = rsm_sys::process::current_memory_usage().ok();
+    let tabs: usize = app.windows.iter().map(|w| w.tabs.len()).sum();
+    let mut s = format!(
+        "[{}] pestanas={tabs} navegador: privada={:.1} MB, conjunto de trabajo={:.1} MB\n",
+        label,
+        own.as_ref().map_or(0.0, |m| m.private_bytes as f64 / 1048576.0),
+        own.as_ref().map_or(0.0, |m| m.working_set as f64 / 1048576.0)
+    );
+    let mut total = own.as_ref().map_or(0, |m| m.private_bytes);
+    for p in app.s.procs.memory_report() {
+        total += p.private_bytes;
+        s.push_str(&format!(
+            "  renderer pid={} sitio={} paginas={}: privada={:.1} MB, conjunto de trabajo={:.1} MB\n",
+            p.pid,
+            p.site,
+            p.pages,
+            p.private_bytes as f64 / 1048576.0,
+            p.working_set as f64 / 1048576.0
+        ));
+    }
+    s.push_str(&format!("  total privada={:.1} MB\n", total as f64 / 1048576.0));
+    s
+}
+
+fn capture(app: &App, w: usize, path: &Path) -> Result<(), String> {
+    let img = app.windows[w].win.capture().map_err(|e| e.to_string())?;
+    let mut rgba = Vec::with_capacity(img.pixels.len() * 4);
+    for p in &img.pixels {
+        let [b, g, r, _] = p.to_le_bytes();
+        rgba.extend_from_slice(&[r, g, b, 255]);
+    }
+    let png = rsm_image::encode_png(img.width, img.height, &rgba, rsm_image::PixelFormat::Straight).map_err(|e| format!("{e:?}"))?;
+    std::fs::write(path, png).map_err(|e| e.to_string())
+}
+
+fn parse_key(s: &str) -> (u16, Modifiers) {
+    let mut m = Modifiers::default();
+    let mut key = 0u16;
+    for part in s.trim().to_ascii_lowercase().split('+') {
+        match part {
+            "ctrl" => m.ctrl = true,
+            "shift" | "mayus" => m.shift = true,
+            "alt" => m.alt = true,
+            "enter" | "intro" => key = vk::RETURN,
+            "escape" | "esc" => key = vk::ESCAPE,
+            "tab" => key = vk::TAB,
+            "space" | "espacio" => key = vk::SPACE,
+            "left" | "izquierda" => key = vk::LEFT,
+            "right" | "derecha" => key = vk::RIGHT,
+            "up" | "arriba" => key = vk::UP,
+            "down" | "abajo" => key = vk::DOWN,
+            "home" | "inicio" => key = vk::HOME,
+            "end" | "fin" => key = vk::END,
+            "pageup" => key = vk::PAGE_UP,
+            "pagedown" => key = vk::PAGE_DOWN,
+            "delete" | "supr" => key = vk::DELETE,
+            "back" | "retroceso" => key = vk::BACK,
+            "plus" | "mas" => key = 0xBB,
+            "minus" | "menos" => key = 0xBD,
+            f if f.len() >= 2 && f.starts_with('f') && f[1..].parse::<u16>().is_ok() => key = vk::F1 + f[1..].parse::<u16>().unwrap_or(1) - 1,
+            c if c.len() == 1 => key = c.as_bytes()[0].to_ascii_uppercase() as u16,
+            _ => {}
+        }
+    }
+    (key, m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_key;
+    use rsm_sys::window::vk;
+
+    #[test]
+    fn keys() {
+        let (k, m) = parse_key("ctrl+shift+n");
+        assert_eq!(k, 0x4E);
+        assert!(m.ctrl && m.shift && !m.alt);
+        assert_eq!(parse_key("f5").0, 0x74);
+        assert_eq!(parse_key("alt+left").0, vk::LEFT);
+    }
+}

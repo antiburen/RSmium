@@ -13,6 +13,8 @@
 | gfx | Display list con formato binario validado y rasterizador por software en paralelo, por tiles y por zonas dañadas |
 | css | Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA |
 | js | ES2023 en scripts: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
+| protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
+| rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio; **motor de páginas provisional que solo muestra texto** |
 | el resto | En desarrollo o pendiente |
 
 ## html
@@ -124,3 +126,18 @@ No soportado o pendiente:
 - RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
 - `Date` usa un desplazamiento horario fijo, sin cambio de horario de verano.
 - El límite de memoria es una estimación del motor, no contrastada con la RAM real del proceso.
+
+## rsmium
+
+Medido en release: arranque en 64 ms; 14 MB de memoria privada en reposo y 50 MB con 10 pestañas
+(con el motor provisional; con páginas reales será bastante más).
+
+No soportado o pendiente:
+- Motor de páginas real: hoy se muestra el texto de la respuesta sin interpretar.
+- Accesibilidad con lector de pantalla (UIA) e información emergente.
+- Arrastrar pestañas entre ventanas; carpetas y edición de marcadores; elegir la carpeta de descargas.
+- iframes en proceso aparte, `blob:` y esquemas externos como `mailto:`.
+- Imprimir, guardar página, ver código fuente y herramientas de desarrollo.
+- Las horas del historial se muestran en UTC; volver a una página enviada por POST la pide por GET.
+- Las cookies se borran todas a la vez, no por intervalo de tiempo.
+- El idioma de las peticiones y de la interfaz está fijado en español.

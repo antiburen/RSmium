@@ -23,6 +23,8 @@ rsm-text = { path = "crates/text" }
 rsm-gfx = { path = "crates/gfx" }
 rsm-layout = { path = "crates/layout" }
 rsm-engine = { path = "crates/engine" }
+rsm-protocol = { path = "crates/protocol" }
+rsm-webapi = { path = "crates/webapi" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

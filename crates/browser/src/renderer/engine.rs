@@ -1,0 +1,161 @@
+//! Punto de conexion del motor de paginas con el proceso renderer.
+//!
+//! El renderer crea un [`PageEngine`] por pagina con la [`EngineFactory`] que recibe
+//! [`super::child_main`]. El motor no toca IPC, memoria compartida ni el rasterizador:
+//! pide servicios a traves de [`EngineHost`] y entrega una display list en [`PageEngine::paint`],
+//! que el proceso rasteriza solo en las zonas danadas y copia a la superficie compartida.
+//!
+//! Coordenadas: pixeles fisicos de la pagina (ya incluyen la escala del dispositivo; el zoom
+//! de la pagina lo aplica el motor).
+
+use rsm_gfx::DisplayList;
+use rsm_protocol::{
+    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, DialogKind, Disposition, DocumentId,
+    EditCommand, InputEvent, LoadState, NetErrorCode, PageId, PermissionKind, Rect, RedirectMode, ReferrerPolicy, RequestId,
+    RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
+};
+use rsm_text::FontDb;
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Parametros de creacion de un motor de pagina.
+pub struct EngineInit {
+    pub page: PageId,
+    /// Fuentes del sistema servidas por el navegador bajo demanda.
+    pub fonts: Arc<FontDb>,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub zoom: f32,
+    pub visible: bool,
+    pub scheme: ColorScheme,
+}
+
+/// Crea el motor de una pagina.
+pub type EngineFactory = fn(EngineInit) -> Box<dyn PageEngine>;
+
+/// Peticion de subrecurso. El navegador fija iniciador, sitio de nivel superior y referrer
+/// segun el documento que conoce; la pagina no puede elegirlos.
+#[derive(Debug, Clone)]
+pub struct FetchRequest {
+    pub url: String,
+    pub method: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    pub destination: Destination,
+    pub mode: RequestMode,
+    pub credentials: Credentials,
+    pub cache: CacheMode,
+    pub redirect: RedirectMode,
+    pub referrer_policy: ReferrerPolicy,
+}
+
+impl FetchRequest {
+    pub fn get(url: &str, destination: Destination) -> FetchRequest {
+        FetchRequest {
+            url: url.to_string(),
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: None,
+            destination,
+            mode: RequestMode::NoCors,
+            credentials: Credentials::SameOrigin,
+            cache: CacheMode::Default,
+            redirect: RedirectMode::Follow,
+            referrer_policy: ReferrerPolicy::Default,
+        }
+    }
+}
+
+/// Navegacion pedida por la pagina (enlace, formulario, `location`, `window.open`).
+#[derive(Debug, Clone)]
+pub struct NavigationRequest {
+    pub url: String,
+    pub method: String,
+    pub body: Option<Vec<u8>>,
+    pub content_type: Option<String>,
+    pub disposition: Disposition,
+    /// Lo comprueba el navegador contra la entrada real que envio.
+    pub user_gesture: bool,
+    pub replace: bool,
+}
+
+/// Resultado de pintar.
+pub struct PaintOutput {
+    pub list: DisplayList,
+    /// Desplazamiento a aplicar antes de pintar (dx, dy, zona): reutiliza pixeles y anade
+    /// las zonas expuestas al dano.
+    pub scroll: Option<(i32, i32, Rect)>,
+}
+
+/// Servicios del proceso renderer para el motor. Todo es asincrono: las respuestas llegan
+/// por los metodos correspondientes de [`PageEngine`] con el identificador devuelto.
+pub trait EngineHost {
+    fn page(&self) -> PageId;
+    /// Documento actual (el de la ultima `load_document`).
+    fn document(&self) -> DocumentId;
+    fn fonts(&self) -> &Arc<FontDb>;
+    fn fetch(&mut self, req: FetchRequest) -> RequestId;
+    fn cancel_fetch(&mut self, id: RequestId);
+    fn set_title(&mut self, title: &str);
+    /// Icono RGBA no premultiplicado (maximo 256x256).
+    fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>);
+    fn set_cursor(&mut self, cursor: Cursor);
+    fn set_hover_link(&mut self, url: Option<&str>);
+    fn navigate(&mut self, req: NavigationRequest);
+    fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32;
+    fn context_menu(&mut self, info: ContextMenuInfo);
+    fn load_state(&mut self, state: LoadState, progress: f32);
+    fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool);
+    fn get_cookies(&mut self) -> RequestId;
+    fn set_cookie(&mut self, line: &str);
+    fn storage(&mut self, op: StorageOp) -> RequestId;
+    fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32);
+    fn request_permission(&mut self, kind: PermissionKind) -> RequestId;
+    /// Solo tiene efecto como respuesta a `edit` de copiar o cortar con ese `command_id`.
+    fn clipboard_write(&mut self, command_id: u32, text: &str);
+    fn same_document_navigation(&mut self, url: &str, replace: bool);
+    fn text_input_state(&mut self, editable: bool, caret: Rect);
+    /// Marca una zona para repintar (`None` = toda la pagina).
+    fn invalidate(&mut self, rect: Option<Rect>);
+    /// Pide un `tick` en el proximo fotograma.
+    fn request_animation_frame(&mut self);
+}
+
+/// Motor de una pagina. Los metodos por defecto no hacen nada.
+#[allow(unused_variables)]
+pub trait PageEngine {
+    /// Empieza un documento. Le seguiran `document_data` y `document_end`.
+    fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool);
+    fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8]);
+    fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>);
+    fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead) {}
+    fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8]) {}
+    fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>) {}
+    fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32);
+    fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32) {}
+    fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {}
+    fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: ColorScheme) {}
+    fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent) {}
+    fn find(&mut self, host: &mut dyn EngineHost, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool) {
+        host.find_result(find_id, 0, 0, true);
+    }
+    fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction) {}
+    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>) {}
+    fn stop(&mut self, host: &mut dyn EngineHost) {}
+    fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>) {}
+    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool) {}
+    fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
+    fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
+    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str) {}
+    /// Temporizadores y animaciones. Devuelve cuando quiere el siguiente `tick`.
+    fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
+        None
+    }
+    /// Display list de la ventana visible. `damage` son las zonas que se van a rasterizar.
+    fn paint(&mut self, host: &mut dyn EngineHost, damage: &[Rect]) -> PaintOutput;
+    /// Memoria propia aproximada en bytes (diagnostico).
+    fn memory_bytes(&self) -> usize {
+        0
+    }
+}

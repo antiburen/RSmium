@@ -23,7 +23,9 @@ la pestana en error sin afectar al resto.
 | text | codec | TrueType/CFF, shaping, rasterizado de glifos |
 | gfx | text | display list y rasterizador |
 | layout | dom, css, text | arbol de cajas y fragmentos |
-| engine | los del renderer | ciclo de vida de la pagina y bindings JS-DOM |
+| webapi | url, dom, html, css, js | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
+| engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
+| protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
 | rsmium | todos | aplicacion, interfaz y orquestacion de procesos |
 
 ## Flujo

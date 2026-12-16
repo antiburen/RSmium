@@ -1,0 +1,551 @@
+//! Perfil en disco: ajustes, historial, marcadores, sesion, descargas y `localStorage`.
+//!
+//! Cada archivo: firma `RSMP`, version `u16`, indicador de cifrado y contenido codificado con
+//! `rsm_protocol::wire` (decodificacion validada: el disco tambien puede estar danado).
+//! Todo salvo los ajustes va cifrado con DPAPI. La escritura es atomica. En incognito no hay
+//! perfil en disco: nada de esto se escribe.
+
+use rsm_protocol::wire::{DecodeError, Reader, Wire, Writer};
+use rsm_protocol::wire_struct;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+const MAGIC: &[u8; 4] = b"RSMP";
+const VERSION: u16 = 1;
+/// Entradas maximas del historial.
+pub const MAX_HISTORY: usize = 50_000;
+/// Antiguedad maxima del historial (90 dias, como Chrome).
+pub const HISTORY_MAX_AGE: i64 = 90 * 24 * 3600;
+pub const MAX_BOOKMARKS: usize = 10_000;
+pub const MAX_DOWNLOAD_RECORDS: usize = 1000;
+/// Tamano maximo de un archivo del perfil.
+const MAX_FILE: u64 = 256 << 20;
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Escribe un archivo del perfil (atomico; cifrado si `entropy` no es `None`).
+pub fn save_file(path: &Path, entropy: Option<&[u8]>, payload: &[u8]) -> std::io::Result<()> {
+    let mut out = Vec::with_capacity(payload.len() + 16);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    match entropy {
+        Some(e) => {
+            out.push(1);
+            let enc = rsm_sys::crypto::protect(payload, e).map_err(|e| std::io::Error::other(format!("DPAPI {:#x}", e.0)))?;
+            out.extend_from_slice(&enc);
+        }
+        None => {
+            out.push(0);
+            out.extend_from_slice(payload);
+        }
+    }
+    rsm_sys::system::write_atomic(path, &out)
+}
+
+/// Lee un archivo del perfil; `None` si falta, esta danado, es de otra version o de otro usuario.
+pub fn load_file(path: &Path, entropy: Option<&[u8]>) -> Option<Vec<u8>> {
+    if std::fs::metadata(path).ok()?.len() > MAX_FILE {
+        return None;
+    }
+    let data = std::fs::read(path).ok()?;
+    if data.len() < 7 || &data[..4] != MAGIC || u16::from_le_bytes([data[4], data[5]]) != VERSION {
+        return None;
+    }
+    match (data[6], entropy) {
+        (1, Some(e)) => rsm_sys::crypto::unprotect(&data[7..], e).ok(),
+        (0, None) => Some(data[7..].to_vec()),
+        _ => None,
+    }
+}
+
+fn decode<T: Wire>(data: &[u8]) -> Result<T, DecodeError> {
+    let mut r = Reader::new(data);
+    let v = T::get(&mut r)?;
+    r.finish()?;
+    Ok(v)
+}
+
+fn encode<T: Wire>(v: &T) -> Vec<u8> {
+    let mut w = Writer::new();
+    v.put(&mut w);
+    w.buf
+}
+
+/// Listas de mas de `MAX_LIST` elementos se guardan por trozos.
+fn encode_chunks<T: Wire + Clone>(items: &[T]) -> Vec<u8> {
+    let chunks: Vec<Vec<T>> = items.chunks(rsm_protocol::wire::MAX_LIST).map(|c| c.to_vec()).collect();
+    let mut w = Writer::new();
+    w.u32(chunks.len() as u32);
+    for c in &chunks {
+        c.put(&mut w);
+    }
+    w.buf
+}
+
+fn decode_chunks<T: Wire>(data: &[u8], max: usize) -> Option<Vec<T>> {
+    let mut r = Reader::new(data);
+    let n = r.u32().ok()? as usize;
+    let mut out = Vec::new();
+    for _ in 0..n.min(max / rsm_protocol::wire::MAX_LIST + 1) {
+        let mut v = Vec::<T>::get(&mut r).ok()?;
+        out.append(&mut v);
+        if out.len() > max {
+            return None;
+        }
+    }
+    r.finish().ok()?;
+    Some(out)
+}
+
+// ------------------------------------------------------------------------------------------
+// Ajustes
+// ------------------------------------------------------------------------------------------
+
+/// Motores de busqueda predefinidos: (nombre, plantilla con `%s`).
+pub const SEARCH_ENGINES: &[(&str, &str)] = &[
+    ("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
+    ("Brave Search", "https://search.brave.com/search?q=%s"),
+    ("Startpage", "https://www.startpage.com/do/search?query=%s"),
+    ("Bing", "https://www.bing.com/search?q=%s"),
+    ("Ecosia", "https://www.ecosia.org/search?q=%s"),
+    ("Qwant", "https://www.qwant.com/?q=%s"),
+    ("Wikipedia", "https://es.wikipedia.org/w/index.php?search=%s"),
+];
+
+pub const THEME_SYSTEM: u8 = 0;
+pub const THEME_LIGHT: u8 = 1;
+pub const THEME_DARK: u8 = 2;
+pub const STARTUP_NEW_TAB: u8 = 0;
+pub const STARTUP_CONTINUE: u8 = 1;
+
+wire_struct! {
+    pub struct Settings {
+        pub theme: u8,
+        pub show_bookmarks_bar: bool,
+        pub show_home_button: bool,
+        /// Indice en [`SEARCH_ENGINES`]; `u8::MAX` = plantilla propia.
+        pub search_engine: u8,
+        pub custom_search: String,
+        pub startup: u8,
+        pub ask_download_location: bool,
+        /// Vacio = carpeta por defecto.
+        pub download_dir: String,
+        /// Zoom por servidor.
+        pub zoom_levels: Vec<(String, f32)>,
+        /// Decisiones de permisos: (origen, tipo << 1 | concedido).
+        pub permissions: Vec<(String, u32)>,
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            theme: THEME_SYSTEM,
+            show_bookmarks_bar: false,
+            show_home_button: false,
+            search_engine: 0,
+            custom_search: String::new(),
+            startup: STARTUP_NEW_TAB,
+            ask_download_location: false,
+            download_dir: String::new(),
+            zoom_levels: Vec::new(),
+            permissions: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Nombre y plantilla del motor de busqueda activo.
+    pub fn engine(&self) -> (String, String) {
+        if self.search_engine == u8::MAX && self.custom_search.contains("%s") && self.custom_search.starts_with("https://") {
+            let host = rsm_url::Url::parse(&self.custom_search.replace("%s", "x")).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+            return (host, self.custom_search.clone());
+        }
+        let (n, t) = SEARCH_ENGINES.get(self.search_engine as usize).copied().unwrap_or(SEARCH_ENGINES[0]);
+        (n.to_string(), t.to_string())
+    }
+
+    /// URL de busqueda para `query`.
+    pub fn search_url(&self, query: &str) -> String {
+        let mut q = String::new();
+        rsm_url::form_urlencoded::byte_serialize(query, &mut q);
+        self.engine().1.replace("%s", &q)
+    }
+
+    pub fn zoom_for(&self, host: &str) -> f32 {
+        self.zoom_levels.iter().find(|(h, _)| h == host).map_or(1.0, |z| z.1)
+    }
+
+    pub fn set_zoom(&mut self, host: &str, z: f32) {
+        self.zoom_levels.retain(|(h, _)| h != host);
+        if (z - 1.0).abs() > 0.001 && !host.is_empty() {
+            self.zoom_levels.push((host.to_string(), z));
+            if self.zoom_levels.len() > 2000 {
+                self.zoom_levels.remove(0);
+            }
+        }
+    }
+
+    pub fn permission(&self, origin: &str, kind: u32) -> Option<bool> {
+        self.permissions.iter().find(|(o, k)| o == origin && k >> 1 == kind).map(|(_, k)| k & 1 == 1)
+    }
+
+    pub fn set_permission(&mut self, origin: &str, kind: u32, granted: Option<bool>) {
+        self.permissions.retain(|(o, k)| !(o == origin && k >> 1 == kind));
+        if let Some(g) = granted {
+            self.permissions.push((origin.to_string(), (kind << 1) | u32::from(g)));
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+// Historial
+// ------------------------------------------------------------------------------------------
+
+wire_struct! {
+    pub struct HistoryEntry {
+        pub url: String,
+        pub title: String,
+        pub visits: u32,
+        pub typed: u32,
+        pub last_visit: i64,
+    }
+}
+
+#[derive(Default)]
+pub struct History {
+    entries: Vec<HistoryEntry>,
+    index: HashMap<String, usize>,
+}
+
+impl History {
+    pub fn from_entries(mut entries: Vec<HistoryEntry>) -> History {
+        let limit = now() - HISTORY_MAX_AGE;
+        entries.retain(|e| e.last_visit >= limit && e.url.len() <= 8192);
+        let mut h = History { entries, index: HashMap::new() };
+        h.reindex();
+        h
+    }
+
+    fn reindex(&mut self) {
+        self.index = self.entries.iter().enumerate().map(|(i, e)| (e.url.clone(), i)).collect();
+    }
+
+    pub fn entries(&self) -> &[HistoryEntry] {
+        &self.entries
+    }
+
+    pub fn add_visit(&mut self, url: &str, title: &str, typed: bool) {
+        if url.len() > 8192 {
+            return;
+        }
+        let t = now();
+        if let Some(&i) = self.index.get(url) {
+            let e = &mut self.entries[i];
+            e.visits = e.visits.saturating_add(1);
+            e.typed += u32::from(typed);
+            e.last_visit = t;
+            if !title.is_empty() {
+                e.title = title.to_string();
+            }
+            return;
+        }
+        if self.entries.len() >= MAX_HISTORY {
+            // Quita la mas antigua.
+            if let Some((i, _)) = self.entries.iter().enumerate().min_by_key(|(_, e)| e.last_visit) {
+                self.entries.swap_remove(i);
+                self.reindex();
+            }
+        }
+        self.index.insert(url.to_string(), self.entries.len());
+        self.entries.push(HistoryEntry { url: url.into(), title: title.into(), visits: 1, typed: u32::from(typed), last_visit: t });
+    }
+
+    pub fn set_title(&mut self, url: &str, title: &str) {
+        if let Some(&i) = self.index.get(url) {
+            self.entries[i].title = title.chars().take(512).collect();
+        }
+    }
+
+    pub fn remove(&mut self, url: &str) {
+        if let Some(i) = self.index.remove(url) {
+            self.entries.swap_remove(i);
+            self.reindex();
+        }
+    }
+
+    /// Borra las visitas desde `since` (segundos Unix).
+    pub fn clear_since(&mut self, since: i64) {
+        self.entries.retain(|e| e.last_visit < since);
+        self.reindex();
+    }
+
+    /// Mas visitadas (para la pagina de nueva pestana).
+    pub fn top_sites(&self, n: usize) -> Vec<&HistoryEntry> {
+        let mut v: Vec<&HistoryEntry> = self.entries.iter().filter(|e| e.url.starts_with("http")).collect();
+        v.sort_by(|a, b| (b.visits + b.typed * 2).cmp(&(a.visits + a.typed * 2)).then(b.last_visit.cmp(&a.last_visit)));
+        let mut seen = std::collections::HashSet::new();
+        v.retain(|e| seen.insert(rsm_url::Url::parse(&e.url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()));
+        v.truncate(n);
+        v
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+// Marcadores, sesion y descargas
+// ------------------------------------------------------------------------------------------
+
+wire_struct! {
+    pub struct Bookmark {
+        pub title: String,
+        pub url: String,
+        pub added: i64,
+    }
+}
+
+wire_struct! {
+    pub struct SessionTab {
+        pub url: String,
+        pub title: String,
+        pub pinned: bool,
+    }
+}
+
+wire_struct! {
+    pub struct SessionWindow {
+        pub tabs: Vec<SessionTab>,
+        pub active: u32,
+        pub bounds: (i32, i32),
+        pub size: (i32, i32),
+        pub maximized: bool,
+    }
+}
+
+pub const DL_IN_PROGRESS: u8 = 0;
+pub const DL_COMPLETE: u8 = 1;
+pub const DL_FAILED: u8 = 2;
+pub const DL_CANCELLED: u8 = 3;
+
+wire_struct! {
+    pub struct DownloadRecord {
+        pub id: u64,
+        pub url: String,
+        pub path: String,
+        pub name: String,
+        pub received: u64,
+        pub total: u64,
+        pub state: u8,
+        pub started: i64,
+    }
+}
+
+/// Datos del perfil cargados en memoria.
+pub struct Profile {
+    /// `None`: sin disco.
+    pub dir: Option<PathBuf>,
+    pub settings: Settings,
+    pub history: History,
+    pub bookmarks: Vec<Bookmark>,
+    pub downloads: Vec<DownloadRecord>,
+    pub session: Vec<SessionWindow>,
+    pub dirty_settings: bool,
+    pub dirty_history: bool,
+    pub dirty_bookmarks: bool,
+    pub dirty_downloads: bool,
+}
+
+const F_SETTINGS: &str = "ajustes.bin";
+const F_HISTORY: &str = "historial.bin";
+const F_BOOKMARKS: &str = "marcadores.bin";
+const F_SESSION: &str = "sesion.bin";
+const F_DOWNLOADS: &str = "descargas.bin";
+pub const F_STORAGE: &str = "almacenamiento.bin";
+const E_HISTORY: &[u8] = b"rsmium-historial-v1";
+const E_BOOKMARKS: &[u8] = b"rsmium-marcadores-v1";
+const E_SESSION: &[u8] = b"rsmium-sesion-v1";
+const E_DOWNLOADS: &[u8] = b"rsmium-descargas-v1";
+pub const E_STORAGE: &[u8] = b"rsmium-almacenamiento-v1";
+
+/// Carpeta de perfil por defecto: `<datos locales>\RSmium\Perfil`.
+pub fn default_dir() -> Option<PathBuf> {
+    rsm_sys::system::local_data_dir().ok().map(|d| d.join("RSmium").join("Perfil"))
+}
+
+impl Profile {
+    /// Perfil sin disco (pruebas o fallo al abrir la carpeta).
+    pub fn memory() -> Profile {
+        Profile {
+            dir: None,
+            settings: Settings::default(),
+            history: History::default(),
+            bookmarks: Vec::new(),
+            downloads: Vec::new(),
+            session: Vec::new(),
+            dirty_settings: false,
+            dirty_history: false,
+            dirty_bookmarks: false,
+            dirty_downloads: false,
+        }
+    }
+
+    pub fn open(dir: &Path) -> Profile {
+        let mut p = Profile::memory();
+        if std::fs::create_dir_all(dir).is_err() {
+            return p;
+        }
+        p.dir = Some(dir.to_path_buf());
+        if let Some(d) = load_file(&dir.join(F_SETTINGS), None)
+            && let Ok(s) = decode::<Settings>(&d)
+        {
+            p.settings = s;
+        }
+        if let Some(d) = load_file(&dir.join(F_HISTORY), Some(E_HISTORY))
+            && let Some(v) = decode_chunks::<HistoryEntry>(&d, MAX_HISTORY)
+        {
+            p.history = History::from_entries(v);
+        }
+        if let Some(d) = load_file(&dir.join(F_BOOKMARKS), Some(E_BOOKMARKS))
+            && let Some(v) = decode_chunks::<Bookmark>(&d, MAX_BOOKMARKS)
+        {
+            p.bookmarks = v;
+        }
+        if let Some(d) = load_file(&dir.join(F_DOWNLOADS), Some(E_DOWNLOADS))
+            && let Ok(mut v) = decode::<Vec<DownloadRecord>>(&d)
+        {
+            for r in &mut v {
+                if r.state == DL_IN_PROGRESS {
+                    r.state = DL_FAILED;
+                }
+            }
+            p.downloads = v;
+        }
+        if let Some(d) = load_file(&dir.join(F_SESSION), Some(E_SESSION))
+            && let Ok(v) = decode::<Vec<SessionWindow>>(&d)
+        {
+            p.session = v;
+        }
+        p
+    }
+
+    pub fn net_dir(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("red"))
+    }
+
+    /// Carpeta de descargas: la de los ajustes, la del perfil alternativo o la del usuario.
+    pub fn download_dir(&self, custom_profile: bool) -> PathBuf {
+        if !self.settings.download_dir.is_empty() {
+            return PathBuf::from(&self.settings.download_dir);
+        }
+        if custom_profile && let Some(d) = &self.dir {
+            return d.join("Descargas");
+        }
+        std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads")).unwrap_or_else(std::env::temp_dir)
+    }
+
+    /// Guarda lo que haya cambiado.
+    pub fn save(&mut self) {
+        let Some(dir) = self.dir.clone() else { return };
+        if self.dirty_settings && save_file(&dir.join(F_SETTINGS), None, &encode(&self.settings)).is_ok() {
+            self.dirty_settings = false;
+        }
+        if self.dirty_history && save_file(&dir.join(F_HISTORY), Some(E_HISTORY), &encode_chunks(self.history.entries())).is_ok() {
+            self.dirty_history = false;
+        }
+        if self.dirty_bookmarks && save_file(&dir.join(F_BOOKMARKS), Some(E_BOOKMARKS), &encode_chunks(&self.bookmarks)).is_ok() {
+            self.dirty_bookmarks = false;
+        }
+        if self.dirty_downloads {
+            let start = self.downloads.len().saturating_sub(MAX_DOWNLOAD_RECORDS.min(rsm_protocol::wire::MAX_LIST));
+            if save_file(&dir.join(F_DOWNLOADS), Some(E_DOWNLOADS), &encode(&self.downloads[start..].to_vec())).is_ok() {
+                self.dirty_downloads = false;
+            }
+        }
+    }
+
+    pub fn save_session(&mut self, windows: Vec<SessionWindow>) {
+        let Some(dir) = self.dir.clone() else { return };
+        let mut windows = windows;
+        windows.truncate(64);
+        for w in &mut windows {
+            w.tabs.truncate(rsm_protocol::wire::MAX_LIST);
+        }
+        let _ = save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&windows));
+        self.session = windows;
+    }
+
+    pub fn save_storage(&self, items: Vec<(String, String, String, String)>) {
+        let Some(dir) = &self.dir else { return };
+        let flat: Vec<((String, String), (String, String))> = items.into_iter().map(|(a, b, c, d)| ((a, b), (c, d))).collect();
+        let _ = save_file(&dir.join(F_STORAGE), Some(E_STORAGE), &encode_chunks(&flat));
+    }
+
+    pub fn load_storage(&self) -> Vec<(String, String, String, String)> {
+        let Some(dir) = &self.dir else { return Vec::new() };
+        let Some(d) = load_file(&dir.join(F_STORAGE), Some(E_STORAGE)) else { return Vec::new() };
+        decode_chunks::<((String, String), (String, String))>(&d, 1_000_000).unwrap_or_default().into_iter().map(|((a, b), (c, d))| (a, b, c, d)).collect()
+    }
+
+    pub fn is_bookmarked(&self, url: &str) -> bool {
+        self.bookmarks.iter().any(|b| b.url == url)
+    }
+
+    pub fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool {
+        self.dirty_bookmarks = true;
+        if self.is_bookmarked(url) {
+            self.bookmarks.retain(|b| b.url != url);
+            false
+        } else {
+            if self.bookmarks.len() < MAX_BOOKMARKS {
+                let title = if title.is_empty() { url } else { title };
+                self.bookmarks.push(Bookmark { title: title.chars().take(256).collect(), url: url.into(), added: now() });
+            }
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rsm-perfil-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn roundtrip_encrypted_profile() {
+        let d = tmp("ida");
+        let mut p = Profile::open(&d);
+        p.settings.search_engine = 2;
+        p.settings.set_zoom("example.org", 1.25);
+        p.dirty_settings = true;
+        p.history.add_visit("https://example.org/", "Ejemplo", true);
+        p.history.add_visit("https://example.org/", "Ejemplo", false);
+        p.dirty_history = true;
+        p.toggle_bookmark("https://a.example/", "A");
+        p.save();
+        p.save_session(vec![SessionWindow { tabs: vec![SessionTab { url: "https://a.example/".into(), title: "A".into(), pinned: true }], active: 0, bounds: (1, 2), size: (800, 600), maximized: false }]);
+        let raw = std::fs::read(d.join(F_HISTORY)).unwrap();
+        assert!(!raw.windows(7).any(|w| w == b"example"), "historial cifrado");
+        let q = Profile::open(&d);
+        assert_eq!(q.settings.search_engine, 2);
+        assert_eq!(q.settings.zoom_for("example.org"), 1.25);
+        assert_eq!(q.history.entries()[0].visits, 2);
+        assert_eq!(q.bookmarks.len(), 1);
+        assert!(q.session[0].tabs[0].pinned);
+        // Archivo danado: se ignora.
+        std::fs::write(d.join(F_SETTINGS), b"RSMP\x01\x00\x00\xFF\xFF").unwrap();
+        assert_eq!(Profile::open(&d).settings.search_engine, 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn search_url_encodes_query() {
+        let s = Settings::default();
+        assert_eq!(s.search_url("hola mundo & más"), "https://duckduckgo.com/?q=hola+mundo+%26+m%C3%A1s");
+    }
+}

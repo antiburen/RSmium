@@ -1,0 +1,268 @@
+﻿//! Tipos comunes de los mensajes.
+
+use crate::{wire_enum, wire_struct, wire_unit_enum};
+
+/// Identificador de pagina (una pestana dentro de un renderer), asignado por el navegador.
+pub type PageId = u32;
+/// Identificador de documento: cambia en cada navegacion; lo asigna el navegador.
+pub type DocumentId = u64;
+/// Identificador de peticion, elegido por quien la inicia; unico por pagina.
+pub type RequestId = u32;
+
+/// Lado maximo de una superficie o pagina en pixeles.
+pub const MAX_SIDE: u32 = 16_384;
+
+wire_struct! {
+    /// Rectangulo en pixeles fisicos de la superficie.
+    #[derive(Copy, Default, Eq)]
+    pub struct Rect {
+        pub x: i32,
+        pub y: i32,
+        pub width: i32,
+        pub height: i32,
+    }
+}
+
+impl Rect {
+    pub const fn new(x: i32, y: i32, width: i32, height: i32) -> Rect {
+        Rect { x, y, width, height }
+    }
+    /// Dimensiones no negativas y coordenadas acotadas.
+    pub fn is_sane(&self) -> bool {
+        let side = MAX_SIDE as i32;
+        (0..=side).contains(&self.width)
+            && (0..=side).contains(&self.height)
+            && (-side..=2 * side).contains(&self.x)
+            && (-side..=2 * side).contains(&self.y)
+    }
+    /// Interseccion con `0..w` x `0..h`; `None` si queda vacia.
+    pub fn clip(&self, w: u32, h: u32) -> Option<Rect> {
+        let x0 = self.x.max(0);
+        let y0 = self.y.max(0);
+        let x1 = self.x.saturating_add(self.width).min(w.min(MAX_SIDE) as i32);
+        let y1 = self.y.saturating_add(self.height).min(h.min(MAX_SIDE) as i32);
+        (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+    }
+}
+
+wire_struct! {
+    /// Teclas modificadoras.
+    #[derive(Copy, Default, Eq)]
+    pub struct Modifiers {
+        pub shift: bool,
+        pub ctrl: bool,
+        pub alt: bool,
+        pub meta: bool,
+    }
+}
+
+wire_unit_enum! {
+    pub enum MouseButton { Left = 0, Right = 1, Middle = 2, Back = 3, Forward = 4 }
+}
+
+wire_enum! {
+    /// Entrada del usuario dirigida a la pagina. Coordenadas fisicas relativas al contenido.
+    pub enum InputEvent {
+        MouseMove = 1 { x: i32, y: i32, /** Botones pulsados: bit 0 izquierdo, 1 derecho, 2 central. */ buttons: u8, mods: Modifiers },
+        MouseDown = 2 { button: MouseButton, x: i32, y: i32, clicks: u8, mods: Modifiers },
+        MouseUp = 3 { button: MouseButton, x: i32, y: i32, mods: Modifiers },
+        MouseLeave = 4 {},
+        /// Rueda en muescas (1.0 = una muesca); positivo hacia arriba/izquierda como Windows.
+        Wheel = 5 { x: i32, y: i32, dx: f32, dy: f32, precise: bool, mods: Modifiers },
+        Key = 6 { key: u16, scancode: u16, pressed: bool, repeat: bool, mods: Modifiers },
+        Text = 7 { text: String },
+        ImeStart = 8 {},
+        /// `cursor` en bytes UTF-8 dentro de `text`.
+        ImePreedit = 9 { text: String, cursor: Option<u32> },
+        ImeCommit = 10 { text: String },
+        ImeEnd = 11 {},
+        Focus = 12 { focused: bool },
+    }
+}
+
+wire_unit_enum! {
+    /// Destino de una peticion de subrecurso. Las navegaciones no van por aqui.
+    pub enum Destination { Script = 0, Style = 1, Image = 2, Font = 3, Media = 4, Worker = 5, Manifest = 6, Empty = 7 }
+}
+
+wire_unit_enum! {
+    pub enum RequestMode { SameOrigin = 0, NoCors = 1, Cors = 2 }
+}
+
+wire_unit_enum! {
+    pub enum Credentials { Omit = 0, SameOrigin = 1, Include = 2 }
+}
+
+wire_unit_enum! {
+    pub enum CacheMode { Default = 0, NoStore = 1, Reload = 2, NoCache = 3, ForceCache = 4, OnlyIfCached = 5 }
+}
+
+wire_unit_enum! {
+    pub enum RedirectMode { Follow = 0, Error = 1, Manual = 2 }
+}
+
+wire_unit_enum! {
+    /// `Default` = la politica del documento.
+    pub enum ReferrerPolicy {
+        Default = 0, NoReferrer = 1, NoReferrerWhenDowngrade = 2, SameOrigin = 3, Origin = 4,
+        StrictOrigin = 5, OriginWhenCrossOrigin = 6, StrictOriginWhenCrossOrigin = 7, UnsafeUrl = 8,
+    }
+}
+
+wire_unit_enum! {
+    /// Error de red tal como lo ve la pagina: sin detalles que filtren informacion de otros origenes.
+    pub enum NetErrorCode {
+        Failed = 0, Aborted = 1, Blocked = 2, TimedOut = 3, TooLarge = 4,
+        /// La peticion no cumple la politica del navegador (esquema, cabeceras, tamano...).
+        Rejected = 5,
+        /// Demasiadas peticiones simultaneas.
+        TooManyRequests = 6,
+    }
+}
+
+wire_unit_enum! {
+    pub enum ResponseKind { Basic = 0, Cors = 1, Opaque = 2, OpaqueRedirect = 3 }
+}
+
+wire_struct! {
+    /// Cabecera de respuesta ya filtrada por el navegador (sin `Set-Cookie`).
+    pub struct ResponseHead {
+        pub url: String,
+        pub status: u16,
+        pub status_text: String,
+        /// Tipo MIME declarado (`Content-Type` completo).
+        pub content_type: String,
+        pub headers: Vec<(String, String)>,
+        pub kind: ResponseKind,
+        pub redirected: bool,
+    }
+}
+
+wire_unit_enum! {
+    pub enum Disposition { CurrentTab = 0, NewForegroundTab = 1, NewBackgroundTab = 2, NewWindow = 3, NewPopup = 4 }
+}
+
+wire_unit_enum! {
+    pub enum Cursor {
+        Arrow = 0, Text = 1, Hand = 2, Wait = 3, Progress = 4, Crosshair = 5, Move = 6, ResizeNS = 7,
+        ResizeEW = 8, ResizeNWSE = 9, ResizeNESW = 10, NotAllowed = 11, Help = 12, Hidden = 13,
+    }
+}
+
+wire_unit_enum! {
+    pub enum LoadState { Started = 0, Interactive = 1, Complete = 2, Failed = 3 }
+}
+
+wire_unit_enum! {
+    pub enum ConsoleLevel { Debug = 0, Log = 1, Info = 2, Warning = 3, Error = 4 }
+}
+
+wire_unit_enum! {
+    pub enum DialogKind { Alert = 0, Confirm = 1, Prompt = 2, BeforeUnload = 3 }
+}
+
+wire_unit_enum! {
+    pub enum PermissionKind {
+        Geolocation = 0, Notifications = 1, Camera = 2, Microphone = 3, ClipboardRead = 4, Midi = 5,
+        PersistentStorage = 6,
+    }
+}
+
+wire_unit_enum! {
+    pub enum EditCommand { Undo = 0, Redo = 1, Cut = 2, Copy = 3, Paste = 4, Delete = 5, SelectAll = 6, Unselect = 7 }
+}
+
+wire_unit_enum! {
+    pub enum MediaKind { None = 0, Image = 1, Video = 2, Audio = 3, Canvas = 4 }
+}
+
+wire_unit_enum! {
+    pub enum ColorScheme { Light = 0, Dark = 1 }
+}
+
+wire_unit_enum! {
+    pub enum StopFindAction { Clear = 0, KeepSelection = 1, ActivateSelection = 2 }
+}
+
+/// Bits de `ContextMenuInfo::edit_flags`.
+pub mod edit_flags {
+    pub const CAN_UNDO: u8 = 1;
+    pub const CAN_REDO: u8 = 2;
+    pub const CAN_CUT: u8 = 4;
+    pub const CAN_COPY: u8 = 8;
+    pub const CAN_PASTE: u8 = 16;
+    pub const CAN_DELETE: u8 = 32;
+    pub const CAN_SELECT_ALL: u8 = 64;
+}
+
+wire_struct! {
+    /// Contexto del menu contextual que pide la pagina.
+    pub struct ContextMenuInfo {
+        pub x: i32,
+        pub y: i32,
+        pub link_url: Option<String>,
+        pub link_text: String,
+        pub src_url: Option<String>,
+        pub media: MediaKind,
+        pub selection: String,
+        pub editable: bool,
+        pub edit_flags: u8,
+    }
+}
+
+wire_enum! {
+    /// Operacion de `localStorage` sobre el origen del documento (lo decide el navegador).
+    pub enum StorageOp {
+        Get = 1 { key: String },
+        Set = 2 { key: String, value: String },
+        Remove = 3 { key: String },
+        Clear = 4 {},
+        Keys = 5 {},
+    }
+}
+
+wire_enum! {
+    pub enum StorageResult {
+        Value = 1 { value: Option<String> },
+        Keys = 2 { keys: Vec<String> },
+        Done = 3 {},
+        /// Cuota superada o almacenamiento no disponible.
+        Failed = 4 {},
+    }
+}
+
+/// Disposicion de una superficie compartida con doble buffer: cabecera de 64 bytes y dos
+/// buferes BGRA premultiplicados de `width * height * 4` bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceLayout {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl SurfaceLayout {
+    pub const HEADER: usize = 64;
+    pub const BUFFERS: u8 = 2;
+    /// Tamano maximo de una superficie completa.
+    pub const MAX_BYTES: usize = 1 << 30;
+
+    /// `None` si las dimensiones son nulas o excesivas.
+    pub fn new(width: u32, height: u32) -> Option<SurfaceLayout> {
+        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+            return None;
+        }
+        let l = SurfaceLayout { width, height };
+        (l.total_len() <= Self::MAX_BYTES).then_some(l)
+    }
+    pub fn stride(&self) -> usize {
+        self.width as usize * 4
+    }
+    pub fn buffer_len(&self) -> usize {
+        self.stride() * self.height as usize
+    }
+    pub fn total_len(&self) -> usize {
+        Self::HEADER + self.buffer_len() * Self::BUFFERS as usize
+    }
+    pub fn buffer_offset(&self, buffer: u8) -> Option<usize> {
+        (buffer < Self::BUFFERS).then(|| Self::HEADER + self.buffer_len() * buffer as usize)
+    }
+}

@@ -1,0 +1,149 @@
+//! `localStorage` particionado por sitio de nivel superior y origen, con cuota por area.
+
+use rsm_protocol::{StorageOp, StorageResult};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+
+/// Bytes maximos por area (claves y valores, en UTF-8).
+pub const QUOTA: usize = 5 << 20;
+/// Areas maximas.
+pub const MAX_AREAS: usize = 10_000;
+
+#[derive(Default)]
+struct Area {
+    items: BTreeMap<String, String>,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct Inner {
+    areas: HashMap<(String, String), Area>,
+    dirty: bool,
+}
+
+#[derive(Default)]
+pub struct LocalStorage {
+    inner: Mutex<Inner>,
+}
+
+impl LocalStorage {
+    pub fn new() -> LocalStorage {
+        LocalStorage::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Aplica una operacion en el area (`partition` = sitio de nivel superior, `origin`).
+    pub fn apply(&self, partition: &str, origin: &str, op: &StorageOp) -> StorageResult {
+        let mut g = self.lock();
+        let key = (partition.to_string(), origin.to_string());
+        if !g.areas.contains_key(&key) {
+            if matches!(op, StorageOp::Get { .. }) {
+                return StorageResult::Value { value: None };
+            }
+            if matches!(op, StorageOp::Keys {}) {
+                return StorageResult::Keys { keys: Vec::new() };
+            }
+            if g.areas.len() >= MAX_AREAS {
+                return StorageResult::Failed {};
+            }
+        }
+        let area = g.areas.entry(key).or_default();
+        let r = match op {
+            StorageOp::Get { key } => return StorageResult::Value { value: area.items.get(key).cloned() },
+            StorageOp::Keys {} => return StorageResult::Keys { keys: area.items.keys().take(rsm_protocol::wire::MAX_LIST).cloned().collect() },
+            StorageOp::Set { key, value } => {
+                let old = area.items.get(key).map_or(0, |v| key.len() + v.len());
+                let new = area.bytes - old + key.len() + value.len();
+                if new > QUOTA {
+                    return StorageResult::Failed {};
+                }
+                area.items.insert(key.clone(), value.clone());
+                area.bytes = new;
+                StorageResult::Done {}
+            }
+            StorageOp::Remove { key } => {
+                if let Some(v) = area.items.remove(key) {
+                    area.bytes -= key.len() + v.len();
+                }
+                StorageResult::Done {}
+            }
+            StorageOp::Clear {} => {
+                area.items.clear();
+                area.bytes = 0;
+                StorageResult::Done {}
+            }
+        };
+        g.dirty = true;
+        r
+    }
+
+    pub fn clear(&self) {
+        let mut g = self.lock();
+        g.areas.clear();
+        g.dirty = true;
+    }
+
+    /// Borra las areas cuyo origen o particion contiene `host` como servidor.
+    pub fn clear_host(&self, host: &str) {
+        let pat = format!("://{host}");
+        let mut g = self.lock();
+        g.areas.retain(|(p, o), _| !(o.contains(&pat) || p.contains(&pat)));
+        g.dirty = true;
+    }
+
+    /// Serializa si hubo cambios (para el perfil).
+    pub fn take_dirty(&self) -> Option<Vec<(String, String, String, String)>> {
+        let mut g = self.lock();
+        if !g.dirty {
+            return None;
+        }
+        g.dirty = false;
+        let mut v = Vec::new();
+        for ((p, o), a) in &g.areas {
+            for (k, val) in &a.items {
+                v.push((p.clone(), o.clone(), k.clone(), val.clone()));
+            }
+        }
+        Some(v)
+    }
+
+    pub fn load(&self, items: Vec<(String, String, String, String)>) {
+        let mut g = self.lock();
+        for (p, o, k, v) in items {
+            if g.areas.len() >= MAX_AREAS && !g.areas.contains_key(&(p.clone(), o.clone())) {
+                continue;
+            }
+            let a = g.areas.entry((p, o)).or_default();
+            if a.bytes + k.len() + v.len() <= QUOTA {
+                a.bytes += k.len() + v.len();
+                a.items.insert(k, v);
+            }
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.lock().areas.values().map(|a| a.bytes).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partitioned_with_quota() {
+        let s = LocalStorage::new();
+        let set = |k: &str, v: &str| StorageOp::Set { key: k.into(), value: v.into() };
+        assert_eq!(s.apply("https://a.example", "https://a.example", &set("k", "1")), StorageResult::Done {});
+        assert_eq!(s.apply("https://b.example", "https://a.example", &StorageOp::Get { key: "k".into() }), StorageResult::Value { value: None });
+        assert_eq!(s.apply("https://a.example", "https://a.example", &StorageOp::Get { key: "k".into() }), StorageResult::Value { value: Some("1".into()) });
+        let big = "x".repeat(QUOTA);
+        assert_eq!(s.apply("p", "o", &set("k", &big)), StorageResult::Failed {});
+        assert_eq!(s.apply("p", "o", &set("k", &big[..QUOTA - 1])), StorageResult::Done {});
+        s.clear_host("a.example");
+        assert_eq!(s.apply("https://a.example", "https://a.example", &StorageOp::Keys {}), StorageResult::Keys { keys: vec![] });
+    }
+}

@@ -1,0 +1,655 @@
+//! Dibujo de la ventana: tira de pestanas, barra de herramientas, omnibox, barra de
+//! marcadores, contenido, buscador, globo de estado, dialogos, menus y burbujas.
+
+use super::Shared;
+use super::omnibox::{SugKind, display_url};
+use super::tab::{Internal, Security, View};
+use super::window::*;
+use crate::strings as s;
+use crate::ui::{Align, Icon, Painter, theme::Theme};
+use rsm_gfx::{Color, ImageQuality, Rect, Transform};
+use rsm_sys::window::{Frame, HitArea, Rect as SRect};
+use std::time::Instant;
+
+type P<'a> = Painter<'a, Hit>;
+
+fn ring(p: &mut P, r: Rect, radius: f32, t: &Theme) {
+    p.stroke_rrect(r.inflate(1.0, 1.0), radius + 1.0, 2.0, t.focus_ring);
+}
+
+impl BrowserWindow {
+    /// Pinta lo danado y lo presenta.
+    pub fn paint(&mut self, sh: &Shared) {
+        if self.w == 0 || self.h == 0 {
+            return;
+        }
+        if !self.full_damage && self.damage.is_empty() {
+            return;
+        }
+        let n = self.w as usize * self.h as usize;
+        if self.canvas.len() != n * 4 {
+            self.canvas = vec![0; n * 4];
+            self.frame = vec![0; n];
+            self.full_damage = true;
+        }
+        self.compute_layout(sh.profile.settings.show_bookmarks_bar, sh.profile.settings.show_home_button, sh.has_downloads(self.incognito));
+        let t = *self.theme();
+        let mut p: P = Painter::new(&sh.ui, t.frame);
+        p.b.push_transform(Transform::scale(self.scale, self.scale));
+        let mut actions = Vec::new();
+        self.paint_all(&mut p, sh, &t, &mut actions);
+        p.b.pop_transform();
+        self.page_actions = actions;
+        self.hits = std::mem::take(&mut p.hits);
+        let list = p.b.finish();
+        let full = SRect::new(0, 0, self.w as i32, self.h as i32);
+        let damage: Vec<SRect> = if self.full_damage { vec![full] } else { self.damage.iter().filter_map(|r| r.intersect(&full)).collect() };
+        self.full_damage = false;
+        self.damage.clear();
+        if damage.is_empty() {
+            return;
+        }
+        let irects: Vec<rsm_gfx::IRect> = damage.iter().map(|r| rsm_gfx::IRect::new(r.x, r.y, r.width, r.height)).collect();
+        let stride = self.w as usize * 4;
+        sh.raster.render(&list, &mut self.canvas, self.w, self.h, stride, &irects);
+        for r in &damage {
+            for y in r.y..r.y + r.height {
+                let row = y as usize * self.w as usize;
+                for x in r.x..r.x + r.width {
+                    let i = row + x as usize;
+                    let c = &self.canvas[i * 4..i * 4 + 4];
+                    self.frame[i] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                }
+            }
+        }
+        let f = Frame { width: self.w, height: self.h, stride: self.w as usize, pixels: &self.frame };
+        let _ = self.win.present(&f, if damage.len() == 1 && damage[0] == full { &[] } else { &damage });
+        self.last_paint = Some(Instant::now());
+    }
+
+    fn paint_all(&mut self, p: &mut P, sh: &Shared, t: &Theme, actions: &mut Vec<crate::app::cmd::PageAction>) {
+        let l = self.layout.clone();
+        if !l.fullscreen {
+            self.paint_strip(p, sh, t, &l);
+            self.paint_toolbar(p, sh, t, &l);
+        }
+        if let Some(bm) = l.bookmarks {
+            self.paint_bookmarks(p, sh, t, bm);
+        }
+        // Contenido.
+        let c = l.content;
+        p.hit(c, Hit::Content);
+        let tab = self.tab();
+        match &tab.view {
+            View::Web => {
+                p.rect(c, t.content);
+                if let Some(page) = tab.page
+                    && let Some(img) = sh.procs.content(page)
+                {
+                    let r = Rect::new(c.x, c.y, img.width as f32 / self.scale, img.height as f32 / self.scale);
+                    p.b.draw_image(img, r, ImageQuality::Pixelated);
+                }
+            }
+            _ => {
+                let mut pa = Vec::new();
+                super::pages::paint(p, self, sh, t, c, &mut pa);
+                actions.extend(pa);
+                if let Some(f) = self.page_focus
+                    && let Some((r, _)) = p.hits.iter().find(|(_, h)| *h == Hit::Page(f)).copied()
+                {
+                    ring(p, r, 6.0, t);
+                }
+            }
+        }
+        if let Some(fr) = l.find {
+            self.paint_find(p, sh, t, fr);
+        }
+        self.paint_status(p, t, c);
+        self.paint_modal(p, t, c);
+        if self.omni.focused && self.omni.popup {
+            self.paint_popup(p, sh, t, &l);
+        }
+        self.paint_overlay(p, sh, t, &l);
+    }
+
+    fn paint_strip(&self, p: &mut P, sh: &Shared, t: &Theme, l: &Layout) {
+        p.rect(l.strip, if self.focused { t.frame } else { t.frame_inactive });
+        let now = Instant::now();
+        let active = self.active;
+        let dragging = self.drag.as_ref().filter(|d| d.moved).map(|d| d.index);
+        let order: Vec<usize> = (0..self.tabs.len()).filter(|&i| i != active && Some(i) != dragging).chain(std::iter::once(active).filter(|_| Some(active) != dragging)).chain(dragging).collect();
+        for (k, &i) in order.iter().enumerate() {
+            let Some(mut r) = l.tabs.get(i).copied() else { continue };
+            if Some(i) == dragging
+                && let Some(d) = &self.drag
+            {
+                r.x = (d.x - d.grab_dx).clamp(TAB_START, l.new_tab.x - r.w);
+            }
+            let tab = &self.tabs[i];
+            let is_active = i == active;
+            let hovered = matches!(self.hover, Some(Hit::Tab(j) | Hit::TabClose(j)) if j == i);
+            if is_active {
+                // Pestana activa unida a la barra con "pies" curvos.
+                let body = Rect::new(r.x, r.y, r.w, r.h + 1.0);
+                p.b.rounded_rect(body, rsm_gfx::Radii([(8.0, 8.0), (8.0, 8.0), (0.0, 0.0), (0.0, 0.0)]), t.toolbar);
+                for (fx, flip) in [(r.x - 8.0, false), (r.right(), true)] {
+                    let mut path = rsm_gfx::Path::new();
+                    let y1 = r.bottom() + 1.0;
+                    if flip {
+                        path.move_to(fx, y1 - 8.0);
+                        path.quad_to(fx, y1, fx + 8.0, y1);
+                        path.line_to(fx, y1);
+                    } else {
+                        path.move_to(fx + 8.0, y1 - 8.0);
+                        path.quad_to(fx + 8.0, y1, fx, y1);
+                        path.line_to(fx + 8.0, y1);
+                    }
+                    path.close();
+                    p.b.fill_path(path, rsm_gfx::FillRule::NonZero, t.toolbar);
+                }
+            } else {
+                if hovered {
+                    p.rrect(Rect::new(r.x + 2.0, r.y + 3.0, r.w - 4.0, r.h - 6.0), 8.0, t.tab_hover);
+                }
+                // Separador con la siguiente si ninguna de las dos esta activa ni resaltada.
+                let next_active = i + 1 == active;
+                if !hovered && !next_active && i + 1 < self.tabs.len() && k < order.len() {
+                    p.rect(Rect::new(r.right() - 0.5, r.y + 9.0, 1.0, r.h - 18.0), t.separator);
+                }
+            }
+            p.hit(r, Hit::Tab(i));
+            // Contenido de la pestana.
+            let narrow = r.w < 60.0;
+            let show_close = !tab.pinned && (is_active || !narrow);
+            let icon_x = if tab.pinned || (narrow && !is_active) { r.x + (r.w - 16.0) / 2.0 } else { r.x + 12.0 };
+            let icon = Rect::new(icon_x, r.y + (r.h - 16.0) / 2.0, 16.0, 16.0);
+            if tab.loading {
+                let ang = now.duration_since(tab.load_start).as_secs_f32() * 6.0;
+                let mut path = rsm_gfx::Path::new();
+                path.arc(rsm_gfx::Point::new(icon.x + 8.0, icon.y + 8.0), 6.5, 6.5, ang, 4.2, false);
+                let col = if tab.nav.as_ref().is_some_and(|n| n.doc.is_none()) { t.text_dim } else { t.accent };
+                p.b.stroke_path(path, rsm_gfx::Stroke { width: 2.0, cap: rsm_gfx::LineCap::Round, ..Default::default() }, col);
+            } else if let Some(img) = tab.favicon() {
+                p.b.draw_image(img, icon, ImageQuality::High);
+            } else {
+                let ic = match tab.view {
+                    View::Error(_) => Icon::Warning,
+                    View::Internal(Internal::NewTab) | View::Blank => Icon::Globe,
+                    View::Internal(Internal::Settings | Internal::ClearData) => Icon::Settings,
+                    View::Internal(Internal::History) => Icon::History,
+                    View::Internal(Internal::Downloads) => Icon::Download,
+                    View::Internal(Internal::Bookmarks) => Icon::Star,
+                    _ => Icon::Globe,
+                };
+                p.icon(ic, icon, if is_active { t.tab_text } else { t.tab_text_inactive });
+            }
+            if !tab.pinned && r.w >= 52.0 {
+                let tx = icon.right() + 8.0;
+                let right = if show_close { r.right() - 30.0 } else { r.right() - 10.0 };
+                let tr = Rect::new(tx, r.y, (right - tx).max(0.0), r.h);
+                let title = tab.title();
+                p.text_in(&title, tr, 12.0, if is_active { t.tab_text } else { t.tab_text_inactive }, false, Align::Left);
+            }
+            if show_close {
+                let cr = Rect::new(r.right() - 28.0, r.y + (r.h - 20.0) / 2.0, 20.0, 20.0);
+                if self.hover == Some(Hit::TabClose(i)) {
+                    p.rrect(cr, 10.0, t.button_hover);
+                }
+                p.icon(Icon::Close, cr.inflate(-3.0, -3.0), t.icon);
+                p.hit(cr, Hit::TabClose(i));
+            }
+        }
+        // Boton de pestana nueva.
+        let nt = l.new_tab;
+        if self.hover == Some(Hit::NewTab) {
+            p.rrect(nt, 14.0, t.button_hover);
+        }
+        p.icon(Icon::Plus, nt.inflate(-6.0, -6.0), t.icon);
+        p.hit(nt, Hit::NewTab);
+        if self.incognito {
+            let r = Rect::new(l.caption[0].x - INCOGNITO_W + 4.0, TAB_TOP + 4.0, INCOGNITO_W - 12.0, 26.0);
+            p.rrect(r, 13.0, t.omnibox);
+            p.icon(Icon::Incognito, Rect::new(r.x + 8.0, r.y + 4.0, 18.0, 18.0), t.text);
+            p.text_in(s::INCOGNITO, Rect::new(r.x + 30.0, r.y, r.w - 34.0, r.h), 12.0, t.text, false, Align::Left);
+        }
+        // Botones del marco.
+        let icons = [Icon::Minimize, if self.maximized { Icon::Restore } else { Icon::Maximize }, Icon::WinClose];
+        let areas = [HitArea::Minimize, HitArea::Maximize, HitArea::Close];
+        for ((r, ic), a) in l.caption.iter().zip(icons).zip(areas) {
+            let hot = self.caption_hover == Some(a);
+            let mut col = t.icon;
+            if hot && a == HitArea::Close {
+                p.rect(*r, Color::rgb(0xC4, 0x2B, 0x1C));
+                col = Color::WHITE;
+            } else if hot {
+                p.rect(*r, t.button_hover);
+            }
+            p.icon(ic, Rect::new(r.x + (r.w - 20.0) / 2.0, r.y + (r.h - 20.0) / 2.0, 20.0, 20.0), col);
+        }
+        let _ = sh;
+    }
+
+    fn tool_button(&self, p: &mut P, t: &Theme, r: Rect, ic: Icon, hit: Hit, enabled: bool) {
+        if enabled && self.hover == Some(hit) {
+            p.rrect(r, r.h / 2.0, if self.pressed == Some(hit) { t.button_pressed } else { t.button_hover });
+        }
+        p.icon(ic, r.inflate(-7.0, -7.0), if enabled { t.icon } else { t.icon_disabled });
+        if matches!(self.focus, Focus::Toolbar(i) if TOOLBAR_ORDER[i] == hit) {
+            ring(p, r, r.h / 2.0, t);
+        }
+        if enabled {
+            p.hit(r, hit);
+        }
+    }
+
+    fn paint_toolbar(&self, p: &mut P, sh: &Shared, t: &Theme, l: &Layout) {
+        p.rect(l.toolbar, t.toolbar);
+        let tab = self.tab();
+        self.tool_button(p, t, l.back, Icon::Back, Hit::Back, tab.can_back());
+        self.tool_button(p, t, l.forward, Icon::Forward, Hit::Forward, tab.can_forward());
+        self.tool_button(p, t, l.reload, if tab.loading { Icon::Close } else { Icon::Reload }, Hit::Reload, true);
+        if let Some(h) = l.home {
+            self.tool_button(p, t, h, Icon::Home, Hit::Home, true);
+        }
+        if let Some(d) = l.downloads {
+            self.tool_button(p, t, d, Icon::Download, Hit::Downloads, true);
+            if let Some(prog) = sh.download_progress(self.incognito) {
+                let mut path = rsm_gfx::Path::new();
+                path.arc(rsm_gfx::Point::new(d.x + d.w / 2.0, d.y + d.h / 2.0), 13.0, 13.0, -std::f32::consts::FRAC_PI_2, prog.max(0.05) * std::f32::consts::TAU, false);
+                p.b.stroke_path(path, rsm_gfx::Stroke { width: 2.0, ..Default::default() }, t.accent);
+            }
+        }
+        self.tool_button(p, t, l.menu, Icon::Menu, Hit::AppMenu, true);
+        self.paint_omnibox(p, sh, t, l);
+        if l.bookmarks.is_none() {
+            p.rect(Rect::new(0.0, l.toolbar.bottom() - 1.0, l.w, 1.0), t.separator);
+        }
+    }
+
+    fn paint_omnibox(&self, p: &mut P, sh: &Shared, t: &Theme, l: &Layout) {
+        let o = l.omnibox;
+        let tab = self.tab();
+        let focused = self.omni.focused;
+        let bg = if focused { t.toolbar } else if self.hover == Some(Hit::Omnibox) { t.omnibox_hover } else { t.omnibox };
+        p.rrect(o, o.h / 2.0, bg);
+        if focused {
+            p.stroke_rrect(o, o.h / 2.0, 2.0, t.focus_ring);
+        }
+        p.hit(o, Hit::Omnibox);
+        // Indicador de seguridad.
+        let (icon, label, col) = match (&tab.security, &tab.view) {
+            (_, View::Error(super::nav::ErrorKind::Cert { .. })) | (Security::Dangerous, _) => (Icon::Warning, Some(s::NOT_SECURE), t.danger),
+            (Security::Secure(_), _) => (Icon::Tune, None, t.icon),
+            (Security::Insecure, _) => (Icon::Info, Some(s::NOT_SECURE), t.icon),
+            (Security::File, _) => (Icon::Document, None, t.icon),
+            (Security::Internal, _) => (Icon::Info, None, t.icon),
+            (Security::None, _) => (Icon::Search, None, t.icon),
+        };
+        let mut chip = l.site;
+        if let Some(lbl) = label.filter(|_| !focused) {
+            chip.w = 34.0 + sh.ui.measure(lbl, 13.0, false);
+        }
+        let chip_hover = self.hover == Some(Hit::SiteInfo) || matches!(self.overlay, Some(Overlay::SiteInfo));
+        if chip_hover {
+            p.rrect(chip, 14.0, t.button_hover);
+        }
+        p.icon(icon, Rect::new(chip.x + 5.0, chip.y + 5.0, 18.0, 18.0), col);
+        if let Some(lbl) = label.filter(|_| !focused) {
+            p.text_in(lbl, Rect::new(chip.x + 28.0, chip.y, chip.w - 30.0, chip.h), 13.0, col, false, Align::Left);
+            p.rect(Rect::new(chip.right() + 4.0, chip.y + 7.0, 1.0, chip.h - 14.0), t.separator);
+        }
+        if matches!(self.focus, Focus::Toolbar(i) if TOOLBAR_ORDER[i] == Hit::SiteInfo) {
+            ring(p, chip, 14.0, t);
+        }
+        p.hit(chip, Hit::SiteInfo);
+        let tx = if label.is_some() && !focused { chip.right() + 10.0 } else { o.x + 38.0 };
+        let right = l.popup.or(l.zoom).map_or(l.star.x, |r| r.x) - 6.0;
+        let text_r = Rect::new(tx, o.y, (right - tx).max(10.0), o.h);
+        p.b.push_clip_rect(text_r);
+        let size = 14.0;
+        let base = p.baseline(text_r, size);
+        if focused {
+            let (txt, cur) = self.omni.edit.display();
+            let carets = sh.ui.carets(&txt, size);
+            let at = |b: usize| carets.iter().find(|c| c.0 >= b).map_or(0.0, |c| c.1);
+            let caret_x = at(cur);
+            let scroll = (caret_x - text_r.w + 4.0).max(0.0);
+            if self.omni.edit.has_selection() && self.omni.edit.preedit.is_none() {
+                let (a, b) = self.omni.edit.selection();
+                p.rect(Rect::new(tx + at(a) - scroll, o.y + 8.0, at(b) - at(a), o.h - 16.0), t.selection);
+            }
+            if txt.is_empty() {
+                let (engine, _) = sh.profile.settings.engine();
+                p.text(&s::omnibox_placeholder(&engine), tx, base, size, t.text_dim, false);
+            }
+            p.text(&txt, tx - scroll, base, size, t.text, false);
+            if let Some((pre, _)) = &self.omni.edit.preedit {
+                let w = sh.ui.measure(pre, size, false);
+                p.rect(Rect::new(tx + caret_x - scroll, base + 2.0, w, 1.0), t.text);
+            } else {
+                p.rect(Rect::new(tx + caret_x - scroll, o.y + 9.0, 1.0, o.h - 18.0), t.text);
+            }
+        } else {
+            let url = tab.display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab));
+            match url {
+                Some(u) if u.scheme() == "http" || u.scheme() == "https" => {
+                    let d = display_url(u);
+                    let host = u.host_str().unwrap_or("");
+                    let (h, rest) = if let Some(i) = d.find(host) { d.split_at((i + host.len()).min(d.len())) } else { (d.as_str(), "") };
+                    let w = p.text(h, tx, base, size, t.text, false);
+                    p.text(rest, tx + w, base, size, t.text_dim, false);
+                }
+                Some(u) => {
+                    p.text(&display_url(u), tx, base, size, t.text, false);
+                }
+                None => {
+                    let (engine, _) = sh.profile.settings.engine();
+                    p.text(&s::omnibox_placeholder(&engine), tx, base, size, t.text_dim, false);
+                }
+            }
+        }
+        p.b.pop_clip();
+        if let Some(z) = l.zoom {
+            if self.hover == Some(Hit::Zoom) {
+                p.rrect(z, 14.0, t.button_hover);
+            }
+            p.icon(if tab.zoom > 1.0 { Icon::ZoomIn } else { Icon::ZoomOut }, z.inflate(-5.0, -5.0), t.icon);
+            p.hit(z, Hit::Zoom);
+        }
+        if let Some(pr) = l.popup {
+            if self.hover == Some(Hit::Popup) {
+                p.rrect(pr, 14.0, t.button_hover);
+            }
+            p.icon(Icon::NewWindow, pr.inflate(-5.0, -5.0), t.danger);
+            p.hit(pr, Hit::Popup);
+        }
+        let starred = tab.url().is_some_and(|u| sh.profile.is_bookmarked(u.as_str()));
+        if tab.url().is_some() && tab.is_internal() != Some(Internal::NewTab) {
+            if self.hover == Some(Hit::Star) {
+                p.rrect(l.star, 14.0, t.button_hover);
+            }
+            p.icon(if starred { Icon::StarFilled } else { Icon::Star }, l.star.inflate(-5.0, -5.0), if starred { t.accent } else { t.icon });
+            if matches!(self.focus, Focus::Toolbar(i) if TOOLBAR_ORDER[i] == Hit::Star) {
+                ring(p, l.star, 14.0, t);
+            }
+            p.hit(l.star, Hit::Star);
+        }
+    }
+
+    fn paint_bookmarks(&self, p: &mut P, sh: &Shared, t: &Theme, r: Rect) {
+        p.rect(r, t.toolbar);
+        p.rect(Rect::new(0.0, r.bottom() - 1.0, r.w, 1.0), t.separator);
+        let mut x = 8.0;
+        if sh.profile.bookmarks.is_empty() {
+            p.text_in(s::BOOKMARKS_EMPTY_BAR, Rect::new(14.0, r.y, r.w - 28.0, r.h), 12.0, t.text_dim, false, Align::Left);
+            return;
+        }
+        for (i, b) in sh.profile.bookmarks.iter().enumerate() {
+            let title = sh.ui.ellipsize(&b.title, 12.0, false, 150.0);
+            let w = 32.0 + sh.ui.measure(&title, 12.0, false);
+            if x + w > r.w - 8.0 {
+                break;
+            }
+            let br = Rect::new(x, r.y + 4.0, w, r.h - 8.0);
+            if self.hover == Some(Hit::Bookmark(i)) {
+                p.rrect(br, 12.0, t.button_hover);
+            }
+            p.icon(Icon::Globe, Rect::new(x + 8.0, br.y + (br.h - 16.0) / 2.0, 16.0, 16.0), t.icon);
+            p.text_in(&title, Rect::new(x + 28.0, br.y, w - 30.0, br.h), 12.0, t.text, false, Align::Left);
+            p.hit(br, Hit::Bookmark(i));
+            x += w + 2.0;
+        }
+    }
+
+    fn paint_find(&self, p: &mut P, sh: &Shared, t: &Theme, r: Rect) {
+        p.shadow(r, 8.0, 12.0, t.shadow);
+        p.rrect(r, 8.0, t.menu);
+        p.hit(r, Hit::Overlay);
+        let field = Rect::new(r.x + 10.0, r.y + 7.0, r.w - 160.0, r.h - 14.0);
+        p.hit(field, Hit::FindField);
+        let size = 14.0;
+        let base = p.baseline(field, size);
+        let (txt, cur) = self.find.edit.display();
+        p.b.push_clip_rect(field);
+        let carets = sh.ui.carets(&txt, size);
+        let at = |b: usize| carets.iter().find(|c| c.0 >= b).map_or(0.0, |c| c.1);
+        if self.find.edit.has_selection() {
+            let (a, b) = self.find.edit.selection();
+            p.rect(Rect::new(field.x + 4.0 + at(a), field.y + 4.0, at(b) - at(a), field.h - 8.0), t.selection);
+        }
+        p.text(&txt, field.x + 4.0, base, size, t.text, false);
+        if self.focus == Focus::Find {
+            p.rect(Rect::new(field.x + 4.0 + at(cur), field.y + 6.0, 1.0, field.h - 12.0), t.text);
+        }
+        p.b.pop_clip();
+        let (active, total) = self.tab().find_result;
+        let count = format!("{active}/{total}");
+        p.text_in(&count, Rect::new(field.right() + 4.0, r.y, 44.0, r.h), 12.0, t.text_dim, false, Align::Right);
+        p.rect(Rect::new(field.right() + 54.0, r.y + 10.0, 1.0, r.h - 20.0), t.separator);
+        let mut bx = field.right() + 60.0;
+        for (ic, h) in [(Icon::ChevronUp, Hit::FindPrev), (Icon::ChevronDown, Hit::FindNext), (Icon::Close, Hit::FindClose)] {
+            let br = Rect::new(bx, r.y + 7.0, 30.0, 32.0);
+            if self.hover == Some(h) {
+                p.rrect(br, 15.0, t.button_hover);
+            }
+            p.icon(ic, br.inflate(-7.0, -8.0), t.icon);
+            p.hit(br, h);
+            bx += 32.0;
+        }
+    }
+
+    fn paint_status(&self, p: &mut P, t: &Theme, c: Rect) {
+        let tab = self.tab();
+        let text = if let Some(u) = &tab.hover_url {
+            u.clone()
+        } else if let Some(n) = tab.nav.as_ref().filter(|n| n.doc.is_none() && n.started.elapsed().as_millis() > 300) {
+            s::waiting_for(n.url.host_str().unwrap_or(""))
+        } else {
+            return;
+        };
+        let w = (p.fonts.measure(&text, 12.0, false) + 16.0).min(c.w * 0.6);
+        let r = Rect::new(c.x, c.bottom() - 24.0, w, 24.0);
+        p.b.rounded_rect(r, rsm_gfx::Radii([(0.0, 0.0), (6.0, 6.0), (0.0, 0.0), (0.0, 0.0)]), t.status);
+        p.stroke_rrect(r, 0.0, 1.0, t.separator);
+        p.text_in(&text, Rect::new(r.x + 8.0, r.y, r.w - 12.0, r.h), 12.0, t.text, false, Align::Left);
+    }
+
+    fn button(&self, p: &mut P, t: &Theme, r: Rect, label: &str, hit: Hit, primary: bool) {
+        let hot = self.hover == Some(hit);
+        if primary {
+            p.rrect(r, r.h / 2.0, t.accent);
+            if hot {
+                p.rrect(r, r.h / 2.0, t.button_hover);
+            }
+            p.text_in(label, r, 13.0, t.on_accent, true, Align::Center);
+        } else {
+            p.stroke_rrect(r, r.h / 2.0, 1.0, t.separator);
+            if hot {
+                p.rrect(r, r.h / 2.0, t.button_hover);
+            }
+            p.text_in(label, r, 13.0, t.accent, true, Align::Center);
+        }
+        p.hit(r, hit);
+    }
+
+    /// Dialogos de la pagina, permisos y pagina que no responde (modales sobre el contenido).
+    fn paint_modal(&self, p: &mut P, t: &Theme, c: Rect) {
+        let tab = self.tab();
+        let w = 440.0f32.min(c.w - 24.0);
+        let x = c.x + (c.w - w) / 2.0;
+        if let Some(d) = &tab.dialog {
+            p.rect(c, Color::rgba(0, 0, 0, 0x30));
+            p.hit(c, Hit::Overlay);
+            let lines = crate::ui::wrap(p.fonts, &d.message, 13.0, w - 48.0);
+            let prompt = d.kind == rsm_protocol::DialogKind::Prompt;
+            let h = 110.0 + lines.len().min(12) as f32 * 19.0 + if prompt { 44.0 } else { 0.0 };
+            let r = Rect::new(x, c.y + 12.0, w, h);
+            p.shadow(r, 10.0, 18.0, t.shadow);
+            p.rrect(r, 10.0, t.menu);
+            p.hit(r, Hit::Overlay);
+            let title = s::page_says(&d.origin);
+            p.text_in(&title, Rect::new(r.x + 24.0, r.y + 16.0, w - 48.0, 24.0), 15.0, t.text, true, Align::Left);
+            let mut y = r.y + 50.0;
+            for line in lines.iter().take(12) {
+                p.text_in(line, Rect::new(r.x + 24.0, y, w - 48.0, 19.0), 13.0, t.text, false, Align::Left);
+                y += 19.0;
+            }
+            if prompt {
+                let f = Rect::new(r.x + 24.0, y + 6.0, w - 48.0, 32.0);
+                p.stroke_rrect(f, 6.0, if self.focus == Focus::Dialog { 2.0 } else { 1.0 }, if self.focus == Focus::Dialog { t.focus_ring } else { t.separator });
+                p.b.push_clip_rect(f);
+                let tw = p.text_in(&d.edit.text, Rect::new(f.x + 8.0, f.y, f.w - 16.0, f.h), 13.0, t.text, false, Align::Left);
+                p.rect(Rect::new(f.x + 8.0 + tw, f.y + 7.0, 1.0, f.h - 14.0), t.text);
+                p.b.pop_clip();
+                p.hit(f, Hit::DialogField);
+            }
+            let by = r.bottom() - 48.0;
+            self.button(p, t, Rect::new(r.right() - 24.0 - 90.0, by, 90.0, 34.0), s::OK, Hit::DialogOk, true);
+            if d.kind != rsm_protocol::DialogKind::Alert {
+                self.button(p, t, Rect::new(r.right() - 24.0 - 190.0, by, 92.0, 34.0), s::CANCEL, Hit::DialogCancel, false);
+            }
+        } else if tab.hung {
+            let r = Rect::new(x, c.y + 12.0, w, 128.0);
+            p.shadow(r, 10.0, 18.0, t.shadow);
+            p.rrect(r, 10.0, t.menu);
+            p.hit(r, Hit::Overlay);
+            p.text_in(s::HANG_TITLE, Rect::new(r.x + 24.0, r.y + 16.0, w - 48.0, 24.0), 15.0, t.text, true, Align::Left);
+            p.paragraph(s::HANG_TEXT, r.x + 24.0, r.y + 48.0, w - 48.0, 13.0, t.text_dim, 19.0);
+            self.button(p, t, Rect::new(r.right() - 24.0 - 150.0, r.bottom() - 50.0, 150.0, 34.0), s::HANG_KILL, Hit::HangKill, true);
+            self.button(p, t, Rect::new(r.right() - 24.0 - 250.0, r.bottom() - 50.0, 92.0, 34.0), s::HANG_WAIT, Hit::HangWait, false);
+        } else if let Some(pp) = &tab.permission {
+            let o = self.layout.omnibox;
+            let r = Rect::new(o.x, o.bottom() + 6.0, 340.0, 140.0);
+            p.shadow(r, 10.0, 18.0, t.shadow);
+            p.rrect(r, 10.0, t.menu);
+            p.hit(r, Hit::Overlay);
+            p.text_in(&s::wants(&pp.origin.serialize()), Rect::new(r.x + 20.0, r.y + 14.0, r.w - 40.0, 22.0), 13.0, t.text, true, Align::Left);
+            p.icon(Icon::Info, Rect::new(r.x + 20.0, r.y + 48.0, 18.0, 18.0), t.icon);
+            p.text_in(s::permission_name(pp.kind), Rect::new(r.x + 46.0, r.y + 46.0, r.w - 66.0, 22.0), 13.0, t.text, false, Align::Left);
+            self.button(p, t, Rect::new(r.right() - 20.0 - 96.0, r.bottom() - 48.0, 96.0, 34.0), s::ALLOW, Hit::PermAllow, false);
+            self.button(p, t, Rect::new(r.right() - 20.0 - 200.0, r.bottom() - 48.0, 96.0, 34.0), s::BLOCK, Hit::PermBlock, false);
+        }
+    }
+
+    fn paint_popup(&self, p: &mut P, sh: &Shared, t: &Theme, l: &Layout) {
+        let o = l.omnibox;
+        let rows = self.omni.suggestions.len();
+        let rh = 36.0;
+        let r = Rect::new(o.x, o.bottom() + 4.0, o.w, rows as f32 * rh + 12.0);
+        p.shadow(r, 12.0, 18.0, t.shadow);
+        p.rrect(r, 12.0, t.menu);
+        p.hit(r, Hit::Overlay);
+        for (i, sg) in self.omni.suggestions.iter().enumerate() {
+            let row = Rect::new(r.x, r.y + 6.0 + i as f32 * rh, r.w, rh);
+            if i == self.omni.selected {
+                p.rect(row, t.row_selected);
+            } else if self.hover == Some(Hit::Suggestion(i)) {
+                p.rect(row, t.menu_hover);
+            }
+            let ic = match sg.kind {
+                SugKind::Search => Icon::Search,
+                SugKind::History => Icon::History,
+                SugKind::Bookmark => Icon::Star,
+                SugKind::Url => Icon::Globe,
+            };
+            p.icon(ic, Rect::new(row.x + 14.0, row.y + 9.0, 18.0, 18.0), t.icon);
+            let tw = sh.ui.measure(&sg.text, 14.0, false).min(row.w * 0.55);
+            p.text_in(&sg.text, Rect::new(row.x + 44.0, row.y, tw + 2.0, rh), 14.0, t.text, false, Align::Left);
+            if !sg.detail.is_empty() {
+                let dx = row.x + 44.0 + tw + 8.0;
+                let det = format!("\u{2013} {}", sg.detail);
+                p.text_in(&det, Rect::new(dx, row.y, (row.right() - dx - 16.0).max(0.0), rh), 13.0, if sg.kind == SugKind::Search { t.text_dim } else { t.link }, false, Align::Left);
+            }
+            p.hit(row, Hit::Suggestion(i));
+        }
+    }
+
+    fn paint_overlay(&self, p: &mut P, sh: &Shared, t: &Theme, l: &Layout) {
+        let Some(ov) = &self.overlay else { return };
+        match ov {
+            Overlay::Menu(m) => self.paint_menu(p, sh, t, m, l),
+            Overlay::SiteInfo => super::pages::paint_site_info(p, self, sh, t, l),
+            Overlay::Downloads => super::pages::paint_downloads_bubble(p, self, sh, t, l),
+            Overlay::BookmarkAdded(added) => {
+                let r = Rect::new(l.star.right() - 320.0, l.star.bottom() + 10.0, 320.0, 124.0);
+                p.shadow(r, 10.0, 18.0, t.shadow);
+                p.rrect(r, 10.0, t.menu);
+                p.hit(r, Hit::Overlay);
+                p.text_in(if *added { s::BOOKMARK_ADDED } else { s::BOOKMARK_REMOVED }, Rect::new(r.x + 20.0, r.y + 14.0, r.w - 60.0, 24.0), 15.0, t.text, true, Align::Left);
+                let title = self.tab().title();
+                p.text_in(&title, Rect::new(r.x + 20.0, r.y + 44.0, r.w - 40.0, 22.0), 13.0, t.text_dim, false, Align::Left);
+                if *added {
+                    self.button(p, t, Rect::new(r.right() - 20.0 - 190.0, r.bottom() - 46.0, 90.0, 32.0), s::REMOVE, Hit::BubbleAction(0), false);
+                }
+                self.button(p, t, Rect::new(r.right() - 20.0 - 90.0, r.bottom() - 46.0, 90.0, 32.0), s::DONE, Hit::BubbleClose, true);
+            }
+        }
+    }
+
+    fn paint_menu(&self, p: &mut P, sh: &Shared, t: &Theme, m: &Menu, l: &Layout) {
+        let w = match m.kind {
+            MenuKind::App => 340.0,
+            _ => {
+                let widest = m.items.iter().map(|i| sh.ui.measure(&i.label, 13.0, false) + sh.ui.measure(&i.accel, 12.0, false)).fold(0.0f32, f32::max);
+                (widest + 90.0).clamp(200.0, 420.0)
+            }
+        };
+        let h: f32 = m.items.iter().map(|i| if i.separator { 9.0 } else { 32.0 }).sum::<f32>() + 16.0;
+        let x = m.x.clamp(4.0, (l.w - w - 4.0).max(4.0));
+        let y = if m.y + h > l.h - 4.0 { (m.y - h).max(4.0) } else { m.y };
+        let r = Rect::new(x, y, w, h);
+        p.shadow(r, 8.0, 16.0, t.shadow);
+        p.rrect(r, 8.0, t.menu);
+        p.hit(r, Hit::Overlay);
+        let mut yy = y + 8.0;
+        for (i, it) in m.items.iter().enumerate() {
+            if it.separator {
+                p.rect(Rect::new(x, yy + 4.0, w, 1.0), t.separator);
+                yy += 9.0;
+                continue;
+            }
+            let row = Rect::new(x, yy, w, 32.0);
+            if it.zoom_row {
+                p.text_in(&it.label, Rect::new(row.x + 44.0, row.y, 80.0, row.h), 13.0, t.text, false, Align::Left);
+                let z = format!("{} %", (self.tab().zoom * 100.0).round());
+                let bx = row.right() - 160.0;
+                for (k, (ic, h)) in [(Icon::ZoomOut, Hit::ZoomOut), (Icon::ZoomIn, Hit::ZoomIn)].into_iter().enumerate() {
+                    let br = Rect::new(bx + k as f32 * 84.0, row.y + 1.0, 30.0, 30.0);
+                    if self.hover == Some(h) {
+                        p.rrect(br, 15.0, t.button_hover);
+                    }
+                    p.icon(ic, br.inflate(-6.0, -6.0), t.icon);
+                    p.hit(br, h);
+                }
+                p.text_in(&z, Rect::new(bx + 30.0, row.y, 54.0, row.h), 13.0, t.text, false, Align::Center);
+                let fr = Rect::new(row.right() - 44.0, row.y + 1.0, 30.0, 30.0);
+                if self.hover == Some(Hit::ZoomFull) {
+                    p.rrect(fr, 15.0, t.button_hover);
+                }
+                p.icon(Icon::Fullscreen, fr.inflate(-6.0, -6.0), t.icon);
+                p.hit(fr, Hit::ZoomFull);
+                yy += 32.0;
+                continue;
+            }
+            if m.selected == Some(i) && it.enabled {
+                p.rect(row, t.menu_hover);
+            }
+            let col = if it.enabled { t.text } else { t.icon_disabled };
+            if let Some(ic) = it.icon {
+                p.icon(ic, Rect::new(row.x + 16.0, row.y + 7.0, 18.0, 18.0), if it.enabled { t.icon } else { t.icon_disabled });
+            }
+            if it.checked {
+                p.icon(Icon::Check, Rect::new(row.right() - 34.0, row.y + 7.0, 18.0, 18.0), t.accent);
+            }
+            let lx = if m.kind == MenuKind::App { row.x + 48.0 } else { row.x + 20.0 };
+            let aw = if it.accel.is_empty() { 0.0 } else { sh.ui.measure(&it.accel, 12.0, false) + 24.0 };
+            p.text_in(&it.label, Rect::new(lx, row.y, w - (lx - x) - aw - 16.0, row.h), 13.0, col, false, Align::Left);
+            if !it.accel.is_empty() {
+                let ax = if it.checked { row.right() - 44.0 } else { row.right() - 16.0 };
+                p.text_in(&it.accel, Rect::new(ax - 110.0, row.y, 110.0, row.h), 12.0, if it.enabled { t.text_dim } else { t.icon_disabled }, false, Align::Right);
+            }
+            p.hit(row, Hit::MenuItem(i));
+            yy += 32.0;
+        }
+    }
+}

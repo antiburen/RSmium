@@ -1,0 +1,12 @@
+[package]
+name = "rsm-protocol"
+description = "Mensajes entre el navegador y los renderers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

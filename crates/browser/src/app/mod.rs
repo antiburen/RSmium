@@ -1,0 +1,1745 @@
+//! Aplicacion: ventanas, pestanas, navegacion, descargas, perfil y bucle de eventos.
+
+pub mod cmd;
+pub mod nav;
+pub mod omnibox;
+mod pages;
+mod paint;
+pub mod tab;
+pub mod window;
+
+pub use pages::civil as pages_civil;
+
+use crate::host::fonts::FontShare;
+use crate::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
+use crate::inbox::{Inbox, Waker};
+use crate::profile::{self, DownloadRecord, Profile, SessionTab, SessionWindow};
+use crate::storage::LocalStorage;
+use crate::strings as s;
+use crate::ui::Fonts;
+use cmd::{Cmd, PageAction, SettingChange};
+use nav::{AppMsg, Decision, ErrorKind, InFlight, Input};
+use rsm_net::{Canceller, Client, Config, Request};
+use rsm_protocol::{EditCommand, StopFindAction};
+use rsm_sys::window::{Event, EventLoop, FrameOptions, TimerId, Window, WindowAttributes, WindowEvent};
+use rsm_url::Url;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tab::{Entry, Internal, NavInFlight, Security, Tab, Transition, View};
+use window::{BrowserWindow, Focus, Overlay};
+
+/// Niveles de zoom (como Chrome).
+pub const ZOOM_LEVELS: [f32; 17] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+/// Pestanas cerradas recordadas.
+const MAX_CLOSED: usize = 25;
+
+pub struct Download {
+    pub id: u64,
+    pub incognito: bool,
+    pub rec: DownloadRecord,
+    pub cancel: Option<Canceller>,
+}
+
+pub struct ClosedTab {
+    pub incognito: bool,
+    pub url: String,
+}
+
+/// Opciones de linea de ordenes.
+#[derive(Default, Clone, Debug)]
+pub struct Options {
+    pub profile_dir: Option<PathBuf>,
+    pub custom_profile: bool,
+    pub test_script: Option<PathBuf>,
+    pub scale: Option<f32>,
+    pub incognito: bool,
+    pub urls: Vec<String>,
+    pub log_console: bool,
+    pub window_size: Option<(u32, u32)>,
+}
+
+pub fn parse_args(args: &[String]) -> Options {
+    let mut o = Options::default();
+    for a in args {
+        if let Some(v) = a.strip_prefix("--perfil=") {
+            o.profile_dir = Some(PathBuf::from(v));
+            o.custom_profile = true;
+        } else if let Some(v) = a.strip_prefix("--prueba=") {
+            o.test_script = Some(PathBuf::from(v));
+        } else if let Some(v) = a.strip_prefix("--escala=") {
+            o.scale = v.parse::<f32>().ok().filter(|s| (0.5..=4.0).contains(s));
+        } else if let Some(v) = a.strip_prefix("--tamano=") {
+            o.window_size = v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+        } else if a == "--incognito" {
+            o.incognito = true;
+        } else if a == "--consola" {
+            o.log_console = true;
+        } else if !a.starts_with("--") {
+            o.urls.push(a.clone());
+        }
+    }
+    o
+}
+
+/// Estado compartido por todas las ventanas.
+pub struct Shared {
+    pub fonts: Arc<FontShare>,
+    pub ui: Fonts,
+    pub raster: rsm_gfx::Renderer,
+    pub procs: Processes,
+    pub profile: Profile,
+    pub custom_profile: bool,
+    pub normal: NetContext,
+    pub incog: Option<NetContext>,
+    pub inbox: Arc<Inbox<AppMsg>>,
+    pub in_flight: InFlight,
+    pub downloads: Vec<Download>,
+    pub closed: Vec<ClosedTab>,
+    pub next_id: u64,
+    pub scale_override: Option<f32>,
+    pub clipboard: bool,
+    pub test: bool,
+    pub window_size: Option<(u32, u32)>,
+    pub started: Instant,
+    pub first_paint: Option<Duration>,
+    pub waker: Waker,
+}
+
+impl Shared {
+    pub fn ctx(&self, incognito: bool) -> &NetContext {
+        if incognito { self.incog.as_ref().unwrap_or(&self.normal) } else { &self.normal }
+    }
+
+    pub fn has_downloads(&self, incognito: bool) -> bool {
+        self.downloads.iter().any(|d| d.incognito == incognito)
+    }
+
+    pub fn download_progress(&self, incognito: bool) -> Option<f32> {
+        let active: Vec<&Download> = self.downloads.iter().filter(|d| d.incognito == incognito && d.rec.state == profile::DL_IN_PROGRESS && d.rec.total > 0).collect();
+        if active.is_empty() {
+            return None;
+        }
+        let (r, t) = active.iter().fold((0u64, 0u64), |a, d| (a.0 + d.rec.received, a.1 + d.rec.total));
+        Some((r as f32 / t.max(1) as f32).clamp(0.0, 1.0))
+    }
+
+    pub fn can_reopen(&self, incognito: bool) -> bool {
+        self.closed.iter().any(|c| c.incognito == incognito)
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub fn dark(&self) -> bool {
+        match self.profile.settings.theme {
+            profile::THEME_LIGHT => false,
+            profile::THEME_DARK => true,
+            _ => rsm_sys::system::prefers_dark_theme(),
+        }
+    }
+}
+
+pub struct App {
+    pub windows: Vec<BrowserWindow>,
+    pub s: Shared,
+    pub test: Option<crate::testmode::Runner>,
+    fast_timer: Option<TimerId>,
+    session_dirty: bool,
+    last_save: Instant,
+    last_mem: Instant,
+    low_mem: Option<rsm_sys::system::LowMemoryMonitor>,
+    pub exiting: bool,
+}
+
+fn net_context(profile: &Profile, incognito: bool) -> NetContext {
+    let cfg = Config {
+        incognito,
+        profile_dir: if incognito { None } else { profile.net_dir() },
+        accept_language: "es-ES,es;q=0.9,en;q=0.8".into(),
+        // Conexion y negociacion TLS: un intento de HTTPS primero que no responde cae antes al aviso.
+        connect_timeout: Duration::from_secs(10),
+        ..Config::default()
+    };
+    let client = Client::new(cfg.clone()).unwrap_or_else(|_| Client::new(Config { profile_dir: None, incognito: true, ..cfg }).expect("cliente en memoria"));
+    let storage = Arc::new(LocalStorage::new());
+    if !incognito {
+        storage.load(profile.load_storage());
+    }
+    NetContext { client, storage, incognito }
+}
+
+/// Ejecuta la aplicacion. Devuelve el codigo de salida.
+pub fn run(opts: Options, started: Instant) -> i32 {
+    let Ok(el) = EventLoop::new() else { return 1 };
+    let proxy = el.proxy();
+    let waker: Waker = Arc::new(move || {
+        let _ = proxy.wake();
+    });
+    let fonts = Arc::new(FontShare::system());
+    let profile = match opts.profile_dir.clone().or_else(profile::default_dir) {
+        Some(d) => Profile::open(&d),
+        None => Profile::memory(),
+    };
+    let normal = net_context(&profile, false);
+    let cfg = HostConfig { log_console: opts.log_console, ..HostConfig::default() };
+    let procs = Processes::new(cfg, fonts.clone(), waker.clone());
+    let test = opts.test_script.is_some();
+    let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 4 << 20, 1 << 20);
+    let s = Shared {
+        ui: Fonts::new(fonts.db.clone()),
+        fonts,
+        raster,
+        procs,
+        profile,
+        custom_profile: opts.custom_profile,
+        normal,
+        incog: None,
+        inbox: Inbox::new(waker.clone()),
+        in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        downloads: Vec::new(),
+        closed: Vec::new(),
+        next_id: 0,
+        scale_override: opts.scale,
+        clipboard: !test,
+        test,
+        window_size: opts.window_size,
+        started,
+        first_paint: None,
+        waker,
+    };
+    let mut app = App {
+        windows: Vec::new(),
+        s,
+        test: None,
+        fast_timer: None,
+        session_dirty: false,
+        last_save: Instant::now(),
+        last_mem: Instant::now(),
+        low_mem: rsm_sys::system::LowMemoryMonitor::new().ok(),
+        exiting: false,
+    };
+    for d in app.s.profile.downloads.clone() {
+        app.s.downloads.push(Download { id: d.id, incognito: false, rec: d, cancel: None });
+        app.s.next_id = app.s.next_id.max(app.s.downloads.last().map_or(0, |d| d.id));
+    }
+    if let Some(script) = &opts.test_script {
+        match crate::testmode::Runner::load(script) {
+            Ok(r) => app.test = Some(r),
+            Err(e) => {
+                eprintln!("rsmium: guion de prueba: {e}");
+                return 2;
+            }
+        }
+    }
+    // Ventanas iniciales: sesion (sin cargar nada) o pestana nueva; URLs pedidas.
+    let session = if app.s.profile.settings.startup == profile::STARTUP_CONTINUE && opts.urls.is_empty() { app.s.profile.session.clone() } else { Vec::new() };
+    if !session.is_empty() {
+        for sw in &session {
+            app.restore_window(&el, sw);
+        }
+    } else {
+        app.open_window(&el, opts.incognito, opts.urls.clone());
+    }
+    if app.windows.is_empty() {
+        return 3;
+    }
+    let _ = el.set_timer(Duration::from_millis(250));
+    if app.test.is_some() {
+        let _ = el.set_timer(Duration::from_millis(40));
+    }
+    let r = el.run(|ev| app.event(&el, ev));
+    app.shutdown();
+    i32::from(r.is_err())
+}
+
+impl App {
+    fn event(&mut self, el: &EventLoop, ev: Event) {
+        match ev {
+            Event::Window { id, event } => {
+                let Some(w) = self.windows.iter().position(|x| x.win.id() == id) else { return };
+                self.window_event(el, w, event);
+            }
+            Event::Wake => self.pump(el),
+            Event::Timer(_) => self.tick(el),
+        }
+        if self.exiting {
+            el.exit();
+        }
+    }
+
+    pub fn window_event(&mut self, el: &EventLoop, w: usize, ev: WindowEvent) {
+        match &ev {
+            WindowEvent::CloseRequested => {
+                self.close_window(w);
+                if self.windows.is_empty() {
+                    self.exiting = true;
+                }
+                return;
+            }
+            WindowEvent::RedrawRequested => {
+                self.paint(w);
+                return;
+            }
+            WindowEvent::ScaleChanged { dpi } => {
+                if self.s.scale_override.is_none() {
+                    self.windows[w].scale = *dpi as f32 / 96.0;
+                }
+                self.windows[w].redraw();
+            }
+            WindowEvent::ThemeChanged { dark } if self.s.profile.settings.theme == profile::THEME_SYSTEM => self.apply_theme(Some(*dark)),
+            _ => {}
+        }
+        if let WindowEvent::Resized { state, .. } = &ev
+            && let Some(p) = self.windows[w].tab().page
+        {
+            // Ventana minimizada: la pagina pasa a segundo plano.
+            self.s.procs.set_visible(p, *state != rsm_sys::window::SizeState::Minimized);
+        }
+        let id = self.windows[w].win.id();
+        let mut cmds = Vec::new();
+        self.windows[w].on_event(&self.s, &ev, &mut cmds);
+        for c in cmds {
+            // Una orden puede cerrar ventanas: se vuelve a buscar la de origen.
+            let Some(w) = self.windows.iter().position(|x| x.win.id() == id) else { return };
+            self.exec(el, w, c);
+        }
+    }
+
+    fn apply_theme(&mut self, system: Option<bool>) {
+        let dark = system.filter(|_| self.s.profile.settings.theme == profile::THEME_SYSTEM).unwrap_or_else(|| self.s.dark());
+        self.s.procs.set_color_scheme(dark);
+        for win in &mut self.windows {
+            win.dark = dark;
+            let t = win.theme();
+            win.win.set_frame_options(frame_options(t));
+            win.redraw();
+        }
+    }
+
+    /// Ajusta el tamano de la pagina activa y pinta.
+    fn paint(&mut self, w: usize) {
+        let bm = self.s.profile.settings.show_bookmarks_bar;
+        let home = self.s.profile.settings.show_home_button;
+        let dl = self.s.has_downloads(self.windows[w].incognito);
+        let win = &mut self.windows[w];
+        win.compute_layout(bm, home, dl);
+        if let Some(page) = win.tab().page {
+            let (_, _, cw, ch) = win.layout.content_px;
+            self.s.procs.resize(page, cw, ch, win.scale);
+        }
+        self.windows[w].paint(&self.s);
+        if self.s.first_paint.is_none() {
+            self.s.first_paint = Some(self.s.started.elapsed());
+        }
+    }
+
+    /// Mensajes de los hilos de red y de los renderers.
+    fn pump(&mut self, el: &EventLoop) {
+        for m in self.s.inbox.drain(4096) {
+            self.on_msg(el, m);
+        }
+        let mut evs = Vec::new();
+        self.s.procs.poll(&mut evs);
+        for e in evs {
+            self.on_page_event(el, e);
+        }
+        if !self.s.inbox.is_empty() {
+            self.s.inbox.wake();
+        }
+    }
+
+    fn tick(&mut self, el: &EventLoop) {
+        self.pump(el);
+        let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
+        if loading && self.fast_timer.is_none() {
+            self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
+        } else if !loading && let Some(t) = self.fast_timer.take() {
+            el.kill_timer(t);
+        }
+        for win in &mut self.windows {
+            if win.tabs.iter().any(|t| t.loading) {
+                win.damage(rsm_gfx::Rect::new(0.0, 0.0, win.layout.w, window::STRIP_H));
+            }
+        }
+        if self.last_save.elapsed() > Duration::from_secs(5) {
+            self.last_save = Instant::now();
+            self.save(false);
+        }
+        if self.last_mem.elapsed() > Duration::from_secs(5) {
+            self.last_mem = Instant::now();
+            let low = self.low_mem.as_ref().is_some_and(|m| m.is_low().unwrap_or(false)) || rsm_sys::system::memory_status().is_ok_and(|m| m.load_percent >= 92);
+            if low {
+                self.discard_one();
+            }
+        }
+        if let Some(mut r) = self.test.take() {
+            let done = r.step(self, el);
+            if done {
+                self.exiting = true;
+            } else {
+                self.test = Some(r);
+            }
+        }
+    }
+
+    pub fn save(&mut self, force_session: bool) {
+        self.s.profile.save();
+        if let Some(items) = self.s.normal.storage.take_dirty() {
+            self.s.profile.save_storage(items);
+        }
+        if self.session_dirty || force_session {
+            self.session_dirty = false;
+            let sess = self.session();
+            if !sess.is_empty() || force_session {
+                self.s.profile.save_session(sess);
+            }
+        }
+    }
+
+    fn session(&self) -> Vec<SessionWindow> {
+        self.windows
+            .iter()
+            .filter(|w| !w.incognito)
+            .map(|w| {
+                let size = w.win.outer_rect();
+                SessionWindow {
+                    tabs: w.tabs.iter().filter_map(|t| t.url().map(|u| SessionTab { url: u.as_str().into(), title: t.title(), pinned: t.pinned })).collect(),
+                    active: w.active as u32,
+                    bounds: (size.x, size.y),
+                    size: (size.width, size.height),
+                    maximized: w.maximized,
+                }
+            })
+            .collect()
+    }
+
+    fn shutdown(&mut self) {
+        self.save(true);
+        let _ = self.s.normal.client.flush();
+        for d in &self.s.downloads {
+            if let Some(c) = &d.cancel {
+                c.cancel();
+            }
+        }
+        self.s.procs.shutdown();
+        self.windows.clear();
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Ventanas y pestanas
+    // --------------------------------------------------------------------------------------
+
+    fn create_window(&mut self, el: &EventLoop, incognito: bool) -> Option<usize> {
+        if incognito && self.s.incog.is_none() {
+            self.s.incog = Some(net_context(&self.s.profile, true));
+        }
+        let dark = self.s.dark();
+        let (dw, dh) = self.s.window_size.unwrap_or((1200, 800));
+        let n = self.windows.len() as i32;
+        let attrs = WindowAttributes {
+            title: s::APP_NAME.into(),
+            size: (dw, dh),
+            position: if self.s.test { Some((30 + n * 30, 30 + n * 30)) } else { None },
+            min_size: (480, 320),
+            frame: frame_options(if incognito { &crate::ui::theme::INCOGNITO } else if dark { &crate::ui::theme::DARK } else { &crate::ui::theme::LIGHT }),
+            visible: true,
+            activate: !self.s.test,
+            accept_files: true,
+            background: if dark || incognito { 0x20_21_24 } else { 0xDF_E3_E7 },
+        };
+        let win = Window::new(el, &attrs).ok()?;
+        let scale = match self.s.scale_override {
+            Some(sc) => {
+                // Tamano fisico = DIP x escala forzada.
+                let (iw, ih) = win.inner_size();
+                let (tw, th) = ((dw as f32 * sc) as i32, (dh as f32 * sc) as i32);
+                let o = win.outer_rect();
+                win.set_outer_rect(rsm_sys::window::Rect::new(o.x, o.y, o.width + tw - iw as i32, o.height + th - ih as i32));
+                sc
+            }
+            None => win.scale_factor(),
+        };
+        let mut bw = BrowserWindow::new(win, incognito, scale, dark);
+        let (w, h) = bw.win.inner_size();
+        bw.w = w;
+        bw.h = h;
+        self.windows.push(bw);
+        Some(self.windows.len() - 1)
+    }
+
+    pub fn open_window(&mut self, el: &EventLoop, incognito: bool, urls: Vec<String>) -> Option<usize> {
+        let w = self.create_window(el, incognito)?;
+        if urls.is_empty() {
+            let t = self.new_tab(w, 0, true);
+            self.navigate_internal(w, t, Internal::NewTab, Transition::Typed);
+            self.windows[w].focus_omnibox(Some(String::new()));
+        }
+        for (i, u) in urls.iter().enumerate() {
+            let t = self.new_tab(w, i, i == 0);
+            self.go(w, t, u);
+        }
+        self.session_dirty = true;
+        Some(w)
+    }
+
+    fn restore_window(&mut self, el: &EventLoop, sw: &SessionWindow) {
+        let Some(w) = self.create_window(el, false) else { return };
+        for (i, st) in sw.tabs.iter().enumerate() {
+            let Ok(url) = Url::parse(&st.url) else { continue };
+            let t = self.new_tab(w, i, false);
+            let tab = &mut self.windows[w].tabs[t];
+            tab.pinned = st.pinned;
+            tab.commit_entry(Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false }, Transition::Generated, false);
+            // Restauradas sin cargar: ninguna conexion al arrancar.
+            tab.view = match Internal::from_url(&url) {
+                Some(i) => View::Internal(i),
+                None => View::Unloaded,
+            };
+            tab.security = if tab.is_internal().is_some() { Security::Internal } else { Security::None };
+        }
+        if self.windows[w].tabs.is_empty() {
+            let t = self.new_tab(w, 0, true);
+            self.navigate_internal(w, t, Internal::NewTab, Transition::Typed);
+        }
+        let a = (sw.active as usize).min(self.windows[w].tabs.len() - 1);
+        self.windows[w].active = a;
+        let win = &self.windows[w].win;
+        let work = win.monitor_work_area();
+        let (sx, sy) = sw.size;
+        if sx >= 480 && sy >= 320 {
+            let (bx, by) = sw.bounds;
+            let x = bx.clamp(work.x - sx / 2, work.x + work.width - 100);
+            let y = by.clamp(work.y, work.y + work.height - 100);
+            win.set_outer_rect(rsm_sys::window::Rect::new(x, y, sx.min(work.width + 32), sy.min(work.height + 32)));
+        }
+        if sw.maximized {
+            self.windows[w].win.maximize();
+        }
+    }
+
+    fn close_window(&mut self, w: usize) {
+        if w >= self.windows.len() {
+            return;
+        }
+        if !self.windows[w].incognito && self.windows.iter().filter(|x| !x.incognito).count() == 1 {
+            // Ultima ventana normal: se guarda su sesion.
+            self.save(true);
+        }
+        let win = self.windows.remove(w);
+        for t in &win.tabs {
+            self.drop_tab_resources(t);
+        }
+        if win.incognito && !self.windows.iter().any(|x| x.incognito) {
+            // Sin ventanas de incognito: se olvida todo su estado.
+            self.s.incog = None;
+            self.s.downloads.retain(|d| !d.incognito);
+            self.s.closed.retain(|c| !c.incognito);
+        }
+        self.session_dirty = true;
+    }
+
+    fn drop_tab_resources(&mut self, t: &Tab) {
+        if let Some(n) = &t.nav {
+            if let Some(c) = &n.cancel {
+                c.cancel();
+            }
+            if let Some(d) = &n.decide {
+                let _ = d.send(Decision::Cancel);
+            }
+        }
+        if let Some(p) = t.page {
+            self.s.procs.close_page(p);
+        }
+    }
+
+    pub fn new_tab(&mut self, w: usize, at: usize, select: bool) -> usize {
+        let id = self.s.id();
+        let win = &mut self.windows[w];
+        let at = at.min(win.tabs.len());
+        // Las fijadas van siempre delante.
+        let pinned = win.tabs.iter().filter(|t| t.pinned).count();
+        let at = at.max(pinned);
+        win.tabs.insert(at, Tab::new(id));
+        if win.active >= at && !win.tabs.is_empty() && win.tabs.len() > 1 {
+            win.active += 1;
+        }
+        if select {
+            self.activate_tab(w, at);
+        }
+        self.windows[w].redraw();
+        self.session_dirty = true;
+        at
+    }
+
+    pub fn activate_tab(&mut self, w: usize, i: usize) {
+        let win = &mut self.windows[w];
+        if i >= win.tabs.len() {
+            return;
+        }
+        for (j, t) in win.tabs.iter().enumerate() {
+            if j != i
+                && let Some(p) = t.page
+            {
+                self.s.procs.set_visible(p, false);
+            }
+        }
+        let win = &mut self.windows[w];
+        win.active = i;
+        win.tabs[i].last_active = Instant::now();
+        win.close_find();
+        win.blur_omnibox();
+        win.overlay = None;
+        win.focus = Focus::Content;
+        win.page_focus = None;
+        if let Some(p) = win.tabs[i].page {
+            let bm = self.s.profile.settings.show_bookmarks_bar;
+            let home = self.s.profile.settings.show_home_button;
+            let dl = self.s.has_downloads(win.incognito);
+            win.compute_layout(bm, home, dl);
+            let (_, _, cw, ch) = win.layout.content_px;
+            self.s.procs.resize(p, cw, ch, win.scale);
+            self.s.procs.set_visible(p, true);
+        }
+        let win = &mut self.windows[w];
+        if win.tabs[i].is_internal() == Some(Internal::NewTab) {
+            win.focus_omnibox(Some(String::new()));
+        }
+        let title = format!("{} - {}", win.tabs[i].title(), s::APP_NAME);
+        win.win.set_title(&title);
+        win.redraw();
+        // Pestana descartada o restaurada: se carga al activarla el usuario.
+        if matches!(self.windows[w].tabs[i].view, View::Unloaded) {
+            self.reload(w, i, false);
+        }
+    }
+
+    pub fn close_tab(&mut self, w: usize, i: usize) {
+        let Some(win) = self.windows.get_mut(w) else { return };
+        if i >= win.tabs.len() {
+            return;
+        }
+        let tab = win.tabs.remove(i);
+        let incog = win.incognito;
+        if let Some(u) = tab.url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)) {
+            self.s.closed.push(ClosedTab { incognito: incog, url: u.as_str().into() });
+            if self.s.closed.len() > MAX_CLOSED {
+                self.s.closed.remove(0);
+            }
+        }
+        self.drop_tab_resources(&tab);
+        let win = &mut self.windows[w];
+        if win.tabs.is_empty() {
+            self.close_window(w);
+            if self.windows.is_empty() {
+                self.exiting = true;
+            }
+            return;
+        }
+        let next = if i < win.active { win.active - 1 } else { win.active };
+        let next = next.min(win.tabs.len() - 1);
+        self.activate_tab(w, next);
+        self.session_dirty = true;
+    }
+
+    fn discard_one(&mut self) {
+        let mut best: Option<(usize, usize, Instant)> = None;
+        for (wi, win) in self.windows.iter().enumerate() {
+            for (ti, t) in win.tabs.iter().enumerate() {
+                if ti == win.active || t.pinned || t.page.is_none() || !matches!(t.view, View::Web) || t.loading {
+                    continue;
+                }
+                if best.is_none_or(|b| t.last_active < b.2) {
+                    best = Some((wi, ti, t.last_active));
+                }
+            }
+        }
+        if let Some((w, t, _)) = best {
+            self.discard(w, t);
+        }
+    }
+
+    /// Descarta una pestana inactiva: termina su pagina y la recarga al activarla.
+    pub fn discard(&mut self, w: usize, t: usize) {
+        let tab = &mut self.windows[w].tabs[t];
+        if let Some(p) = tab.page.take() {
+            self.s.procs.close_page(p);
+        }
+        tab.view = View::Unloaded;
+        self.windows[w].redraw();
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Navegacion
+    // --------------------------------------------------------------------------------------
+
+    fn cancel_nav(&mut self, w: usize, t: usize) {
+        if let Some(n) = self.windows[w].tabs[t].nav.take() {
+            if let Some(c) = n.cancel {
+                c.cancel();
+            }
+            if let Some(d) = n.decide {
+                let _ = d.send(Decision::Cancel);
+            }
+            if let Some((page, doc)) = n.doc {
+                self.s.procs.document_end(page, doc, Some(rsm_protocol::NetErrorCode::Aborted));
+            }
+        }
+    }
+
+    /// Texto escrito o URL de un marcador: URL o busqueda.
+    pub fn go(&mut self, w: usize, t: usize, text: &str) {
+        match nav::classify(text) {
+            Some(Input::Url(u)) => self.navigate(w, t, u, Transition::Typed, None),
+            Some(Input::Search(q)) => {
+                let url = self.s.profile.settings.search_url(&q);
+                if let Ok(u) = Url::parse(&url) {
+                    self.navigate(w, t, u, Transition::Typed, None);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn navigate_internal(&mut self, w: usize, t: usize, i: Internal, tr: Transition) {
+        self.cancel_nav(w, t);
+        let Ok(url) = Url::parse(i.url()) else { return };
+        let tab = &mut self.windows[w].tabs[t];
+        if let Some(p) = tab.page.take() {
+            self.s.procs.close_page(p);
+        }
+        tab.commit_entry(Entry { url, title: s::internal_title(i).into(), favicon: None, post: false }, tr, false);
+        tab.view = View::Internal(i);
+        tab.security = Security::Internal;
+        tab.loading = false;
+        tab.scroll = 0.0;
+        tab.hover_url = None;
+        tab.zoom = 1.0;
+        tab.hung = false;
+        let win = &mut self.windows[w];
+        win.page_ui.search = Default::default();
+        win.page_ui.advanced = false;
+        win.page_focus = None;
+        if t == win.active {
+            let title = format!("{} - {}", s::internal_title(i), s::APP_NAME);
+            win.win.set_title(&title);
+        }
+        win.redraw();
+        self.session_dirty = true;
+    }
+
+    pub fn navigate(&mut self, w: usize, t: usize, url: Url, tr: Transition, req: Option<Request>) {
+        if url.scheme() == "rsm" {
+            match Internal::from_url(&url) {
+                Some(i) => return self.navigate_internal(w, t, i, tr),
+                None => return self.show_error(w, t, url, ErrorKind::Unsupported("rsm".into()), tr),
+            }
+        }
+        if !matches!(url.scheme(), "http" | "https" | "file" | "data") {
+            let sch = url.scheme().to_string();
+            return self.show_error(w, t, url, ErrorKind::Unsupported(sch), tr);
+        }
+        self.cancel_nav(w, t);
+        let incog = self.windows[w].incognito;
+        let mut r = req.unwrap_or_else(|| Request::navigate(url.clone()));
+        if tr == Transition::Reload {
+            r.cache = rsm_net::CacheMode::NoCache;
+        }
+        let fetch = self.s.ctx(incog).client.fetch(r);
+        let nav_id = self.s.id();
+        let cancel = fetch.canceller();
+        let tab_id = self.windows[w].tabs[t].id;
+        let decide = nav::spawn(fetch, self.s.inbox.clone(), self.s.in_flight.clone(), tab_id, nav_id);
+        let tab = &mut self.windows[w].tabs[t];
+        tab.nav = Some(NavInFlight { id: nav_id, url, transition: tr, cancel: Some(cancel), decide: Some(decide), doc: None, replace: false, started: Instant::now() });
+        tab.loading = true;
+        tab.progress = 0.05;
+        tab.load_start = Instant::now();
+        let win = &mut self.windows[w];
+        if t == win.active && win.focus == Focus::Omnibox {
+            win.blur_omnibox();
+        }
+        win.redraw();
+    }
+
+    fn show_error(&mut self, w: usize, t: usize, url: Url, kind: ErrorKind, tr: Transition) {
+        let tab = &mut self.windows[w].tabs[t];
+        if let Some(p) = tab.page.take() {
+            self.s.procs.close_page(p);
+        }
+        let dangerous = matches!(kind, ErrorKind::Cert { .. });
+        tab.commit_entry(Entry { url, title: String::new(), favicon: None, post: false }, tr, false);
+        tab.view = View::Error(kind);
+        tab.security = if dangerous { Security::Dangerous } else { Security::None };
+        tab.loading = false;
+        tab.nav = None;
+        tab.scroll = 0.0;
+        tab.hung = false;
+        self.windows[w].page_ui.advanced = false;
+        self.windows[w].redraw();
+    }
+
+    pub fn reload(&mut self, w: usize, t: usize, hard: bool) {
+        let tab = &self.windows[w].tabs[t];
+        let Some(e) = tab.entry() else { return };
+        let url = e.url.clone();
+        if let Some(i) = Internal::from_url(&url) {
+            return self.navigate_internal(w, t, i, Transition::Reload);
+        }
+        let mut r = Request::navigate(url.clone());
+        if hard {
+            r.cache = rsm_net::CacheMode::Reload;
+        }
+        self.navigate(w, t, url, Transition::Reload, Some(r));
+    }
+
+    fn go_history(&mut self, w: usize, t: usize, delta: i32) {
+        let tab = &self.windows[w].tabs[t];
+        let Some(i) = tab.index else { return };
+        let j = i as i64 + delta as i64;
+        if j < 0 || j as usize >= tab.entries.len() {
+            return;
+        }
+        let j = j as usize;
+        let url = tab.entries[j].url.clone();
+        match Internal::from_url(&url) {
+            Some(int) => self.navigate_internal(w, t, int, Transition::BackForward(j)),
+            None => self.navigate(w, t, url, Transition::BackForward(j), None),
+        }
+    }
+
+    fn find_tab(&self, id: u64) -> Option<(usize, usize)> {
+        for (wi, w) in self.windows.iter().enumerate() {
+            if let Some(ti) = w.tabs.iter().position(|t| t.id == id) {
+                return Some((wi, ti));
+            }
+        }
+        None
+    }
+
+    fn find_page(&self, page: rsm_protocol::PageId) -> Option<(usize, usize)> {
+        for (wi, w) in self.windows.iter().enumerate() {
+            if let Some(ti) = w.tabs.iter().position(|t| t.page == Some(page)) {
+                return Some((wi, ti));
+            }
+        }
+        None
+    }
+
+    fn on_msg(&mut self, el: &EventLoop, m: AppMsg) {
+        let _ = el;
+        match m {
+            AppMsg::NavHead { tab, nav, head } => self.on_nav_head(tab, nav, *head),
+            AppMsg::NavData { tab, nav, data } => {
+                self.s.in_flight.fetch_sub(data.len().min(self.s.in_flight.load(std::sync::atomic::Ordering::Acquire)), std::sync::atomic::Ordering::AcqRel);
+                if let Some((w, t)) = self.find_tab(tab)
+                    && let Some(n) = &self.windows[w].tabs[t].nav
+                    && n.id == nav
+                    && let Some((page, doc)) = n.doc
+                    && !self.s.procs.document_data(page, doc, &data)
+                {
+                    self.cancel_nav(w, t);
+                }
+            }
+            AppMsg::NavDone { tab, nav } => {
+                if let Some((w, t)) = self.find_tab(tab) {
+                    let tb = &mut self.windows[w].tabs[t];
+                    if tb.nav.as_ref().is_some_and(|n| n.id == nav) {
+                        let n = tb.nav.take();
+                        if let Some((page, doc)) = n.and_then(|n| n.doc) {
+                            self.s.procs.document_end(page, doc, None);
+                        } else {
+                            tb.loading = false;
+                        }
+                        self.windows[w].redraw();
+                    }
+                }
+            }
+            AppMsg::NavError { tab, nav, error } => {
+                let Some((w, t)) = self.find_tab(tab) else { return };
+                let tb = &mut self.windows[w].tabs[t];
+                if !tb.nav.as_ref().is_some_and(|n| n.id == nav) {
+                    return;
+                }
+                let n = tb.nav.take().expect("navegacion");
+                if let Some((page, doc)) = n.doc {
+                    self.s.procs.document_end(page, doc, Some(rsm_protocol::NetErrorCode::Failed));
+                    tb.loading = false;
+                    self.windows[w].redraw();
+                    return;
+                }
+                if matches!(error, rsm_net::NetError::Cancelled) {
+                    tb.loading = false;
+                    self.windows[w].redraw();
+                    return;
+                }
+                let incog = self.windows[w].incognito;
+                let hsts = n.url.host_str().is_some_and(|h| self.s.ctx(incog).client.hsts().is_known(h));
+                let kind = nav::error_kind(&error, &n.url, hsts);
+                self.show_error(w, t, n.url, kind, n.transition);
+            }
+            AppMsg::DlProgress { id, received, total } => {
+                if let Some(d) = self.s.downloads.iter_mut().find(|d| d.id == id) {
+                    d.rec.received = received;
+                    if let Some(t) = total {
+                        d.rec.total = t;
+                    }
+                }
+                for w in &mut self.windows {
+                    w.damage_strip();
+                    if w.tab().is_internal() == Some(Internal::Downloads) || matches!(w.overlay, Some(Overlay::Downloads)) {
+                        w.redraw();
+                    }
+                }
+            }
+            AppMsg::DlDone { id, result } => {
+                let mut rec = None;
+                if let Some(d) = self.s.downloads.iter_mut().find(|d| d.id == id) {
+                    d.cancel = None;
+                    match result {
+                        Ok(p) => {
+                            d.rec.state = profile::DL_COMPLETE;
+                            d.rec.path = p.display().to_string();
+                            d.rec.name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            d.rec.total = d.rec.received;
+                        }
+                        Err(_) if d.rec.state == profile::DL_CANCELLED => {}
+                        Err(_) => d.rec.state = profile::DL_FAILED,
+                    }
+                    if !d.incognito {
+                        rec = Some(d.rec.clone());
+                    }
+                }
+                if let Some(r) = rec {
+                    self.s.profile.downloads.retain(|x| x.id != r.id);
+                    self.s.profile.downloads.push(r);
+                    self.s.profile.dirty_downloads = true;
+                }
+                for w in &mut self.windows {
+                    w.redraw();
+                }
+            }
+        }
+    }
+
+    fn should_download(head: &rsm_net::ResponseHead) -> bool {
+        if head.headers.get("content-disposition").is_some_and(crate::downloads::is_attachment) {
+            return true;
+        }
+        let m = crate::host::broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
+        let render = m.is_empty()
+            || m.starts_with("text/")
+            || m.starts_with("image/")
+            || matches!(m.as_str(), "application/json" | "application/xml" | "application/xhtml+xml" | "application/javascript" | "application/ld+json" | "application/rss+xml" | "application/atom+xml");
+        !render
+    }
+
+    fn on_nav_head(&mut self, tab: u64, nav: u64, head: rsm_net::ResponseHead) {
+        let Some((w, t)) = self.find_tab(tab) else { return };
+        let incog = self.windows[w].incognito;
+        let tb = &mut self.windows[w].tabs[t];
+        let Some(n) = tb.nav.as_mut().filter(|n| n.id == nav) else { return };
+        let Some(decide) = n.decide.clone() else { return };
+        if matches!(head.status, 204 | 205) {
+            let _ = decide.send(Decision::Cancel);
+            tb.nav = None;
+            tb.loading = false;
+            self.windows[w].redraw();
+            return;
+        }
+        if Self::should_download(&head) {
+            return self.start_download(w, t, &head, decide);
+        }
+        // Renderer del sitio de la URL final.
+        let key = SiteKey::for_url(&head.url, incog);
+        let host = head.url.host_str().unwrap_or("").to_string();
+        let zoom = self.s.profile.settings.zoom_for(&host);
+        let win = &mut self.windows[w];
+        let bm = self.s.profile.settings.show_bookmarks_bar;
+        win.compute_layout(bm, self.s.profile.settings.show_home_button, self.s.has_downloads(incog));
+        let (_, _, cw, ch) = win.layout.content_px;
+        let visible = t == win.active;
+        let scale = win.scale;
+        let tb = &mut win.tabs[t];
+        let reuse = tb.page.filter(|&p| self.s.procs.page_key(p) == Some(&key));
+        let page = match reuse {
+            Some(p) => p,
+            None => {
+                if let Some(old) = tb.page.take() {
+                    self.s.procs.close_page(old);
+                }
+                let opts = PageOptions { key, net: self.s.ctx(incog).clone(), width: cw, height: ch, scale, zoom, visible };
+                match self.s.procs.create_page(opts) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = decide.send(Decision::Cancel);
+                        let url = head.url.clone();
+                        let tr = self.windows[w].tabs[t].nav.as_ref().map_or(Transition::Typed, |n| n.transition);
+                        self.windows[w].tabs[t].nav = None;
+                        return self.show_error(w, t, url, ErrorKind::Crashed(GoneReason::LaunchFailed(e)), tr);
+                    }
+                }
+            }
+        };
+        self.s.procs.set_zoom(page, zoom);
+        let Some(doc) = self.s.procs.load_document(page, &head) else {
+            let _ = decide.send(Decision::Cancel);
+            return;
+        };
+        let win = &mut self.windows[w];
+        let tb = &mut win.tabs[t];
+        tb.page = Some(page);
+        tb.zoom = zoom;
+        let (tr, replace) = tb.nav.as_ref().map_or((Transition::Link, false), |n| (n.transition, n.replace));
+        if let Some(n) = tb.nav.as_mut() {
+            n.doc = Some((page, doc));
+            n.cancel = None;
+        }
+        let url = head.url.clone();
+        tb.commit_entry(Entry { url: url.clone(), title: String::new(), favicon: None, post: false }, tr, replace);
+        tb.view = View::Web;
+        tb.security = match url.scheme() {
+            "https" => head.security.tls.clone().map_or(Security::None, |i| Security::Secure(Box::new(i))),
+            "http" => Security::Insecure,
+            "file" => Security::File,
+            _ => Security::None,
+        };
+        tb.hover_url = None;
+        tb.find_result = (0, 0);
+        tb.hung = false;
+        tb.dialog = None;
+        tb.permission = None;
+        tb.opener_popup_blocked = None;
+        tb.progress = 0.3;
+        if !incog && matches!(url.scheme(), "http" | "https") {
+            self.s.profile.history.add_visit(url.as_str(), "", tr == Transition::Typed);
+            self.s.profile.dirty_history = true;
+        }
+        let _ = decide.send(Decision::Render);
+        if visible {
+            win.close_find();
+            let title = format!("{} - {}", win.tabs[t].title(), s::APP_NAME);
+            win.win.set_title(&title);
+        }
+        win.redraw();
+        self.session_dirty = true;
+    }
+
+    fn start_download(&mut self, w: usize, t: usize, head: &rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
+        let incog = self.windows[w].incognito;
+        let mime = crate::host::broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
+        let name = crate::downloads::suggested_name(head.headers.get("content-disposition"), &head.url, &mime);
+        let dir = self.s.profile.download_dir(self.s.custom_profile);
+        let path = if self.s.profile.settings.ask_download_location && !self.s.test {
+            match rsm_sys::window::dialog::save_file(Some(&self.windows[w].win), s::SAVE_AS, &[], &name) {
+                Ok(Some(p)) => Some(p),
+                _ => None,
+            }
+        } else {
+            let _ = std::fs::create_dir_all(&dir);
+            Some(crate::downloads::unique_path(&dir, &name))
+        };
+        let tb = &mut self.windows[w].tabs[t];
+        let cancel = tb.nav.as_mut().and_then(|n| n.cancel.take());
+        tb.nav = None;
+        tb.loading = false;
+        let Some(path) = path else {
+            let _ = decide.send(Decision::Cancel);
+            return;
+        };
+        let id = self.s.id();
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+        let rec = DownloadRecord {
+            id,
+            url: head.url.as_str().chars().take(2048).collect(),
+            path: path.display().to_string(),
+            name: file,
+            received: 0,
+            total: head.content_length.unwrap_or(0),
+            state: profile::DL_IN_PROGRESS,
+            started: profile::now(),
+        };
+        let _ = decide.send(Decision::Download { id, path });
+        self.s.downloads.push(Download { id, incognito: incog, rec, cancel });
+        // Una pestana abierta solo para la descarga se cierra.
+        if self.windows[w].tabs[t].entries.is_empty() && self.windows[w].tabs.len() > 1 {
+            self.close_tab(w, t);
+        }
+        if let Some(win) = self.windows.get_mut(w) {
+            win.overlay = Some(Overlay::Downloads);
+            win.redraw();
+        }
+    }
+
+    fn on_page_event(&mut self, el: &EventLoop, e: PageEvent) {
+        let page = match &e {
+            PageEvent::Frame { page, .. }
+            | PageEvent::Title { page, .. }
+            | PageEvent::Favicon { page, .. }
+            | PageEvent::Cursor { page, .. }
+            | PageEvent::HoverLink { page, .. }
+            | PageEvent::Navigate { page, .. }
+            | PageEvent::PopupBlocked { page, .. }
+            | PageEvent::Dialog { page, .. }
+            | PageEvent::ContextMenu { page, .. }
+            | PageEvent::LoadState { page, .. }
+            | PageEvent::FindResult { page, .. }
+            | PageEvent::Permission { page, .. }
+            | PageEvent::Clipboard { page, .. }
+            | PageEvent::SameDocument { page, .. }
+            | PageEvent::TextInput { page, .. }
+            | PageEvent::Unresponsive { page, .. }
+            | PageEvent::Gone { page, .. } => *page,
+        };
+        let Some((w, t)) = self.find_page(page) else { return };
+        let active = self.windows[w].active == t;
+        let incog = self.windows[w].incognito;
+        match e {
+            PageEvent::Frame { damage, .. } => {
+                if active {
+                    let win = &mut self.windows[w];
+                    let (cx, cy, _, _) = win.layout.content_px;
+                    for r in damage {
+                        win.damage_px(rsm_sys::window::Rect::new(r.x + cx, r.y + cy, r.width, r.height));
+                    }
+                }
+            }
+            PageEvent::Title { title, .. } => {
+                let tb = &mut self.windows[w].tabs[t];
+                if let Some(en) = tb.entry_mut() {
+                    en.title = title.clone();
+                    if !incog {
+                        let u = en.url.as_str().to_string();
+                        self.s.profile.history.set_title(&u, &title);
+                        self.s.profile.dirty_history = true;
+                    }
+                }
+                let win = &mut self.windows[w];
+                if active {
+                    let tt = format!("{} - {}", win.tabs[t].title(), s::APP_NAME);
+                    win.win.set_title(&tt);
+                }
+                win.damage_strip();
+                self.session_dirty = true;
+            }
+            PageEvent::Favicon { image, .. } => {
+                if let Some(en) = self.windows[w].tabs[t].entry_mut() {
+                    en.favicon = Some(image);
+                }
+                self.windows[w].damage_strip();
+            }
+            PageEvent::Cursor { cursor, .. } => {
+                self.windows[w].tabs[t].cursor = cursor;
+                if active && self.windows[w].hover == Some(window::Hit::Content) {
+                    let c = window::sys_cursor(cursor);
+                    self.windows[w].cursor = c;
+                    self.windows[w].win.set_cursor(c);
+                }
+            }
+            PageEvent::HoverLink { url, .. } => {
+                self.windows[w].tabs[t].hover_url = url.map(|u| omnibox::display_url(&u));
+                let win = &mut self.windows[w];
+                let c = win.layout.content;
+                win.damage(rsm_gfx::Rect::new(c.x, c.bottom() - 30.0, c.w, 30.0));
+            }
+            PageEvent::Navigate { nav, .. } => {
+                let mut r = Request::navigate(nav.url.clone());
+                r.initiator = Some(nav.initiator.clone());
+                r.referrer = Some(nav.referrer.clone());
+                r.user_activated = nav.user_gesture;
+                if let Some(m) = rsm_net::Method::parse(&nav.method) {
+                    r.method = m;
+                }
+                if let Some(b) = nav.body.clone() {
+                    r.body = rsm_net::Body::from(b);
+                }
+                if let Some(ct) = &nav.content_type {
+                    r.headers.set("content-type", ct);
+                }
+                use rsm_protocol::Disposition as D;
+                match nav.disposition {
+                    D::CurrentTab => {
+                        self.navigate(w, t, nav.url.clone(), Transition::Link, Some(r));
+                        if let Some(n) = self.windows[w].tabs[t].nav.as_mut() {
+                            n.replace = nav.replace;
+                        }
+                    }
+                    D::NewForegroundTab | D::NewBackgroundTab => {
+                        let nt = self.new_tab(w, t + 1, nav.disposition == D::NewForegroundTab);
+                        self.navigate(w, nt, nav.url.clone(), Transition::Link, Some(r));
+                    }
+                    D::NewWindow | D::NewPopup => {
+                        if let Some(nw) = self.create_window(el, incog) {
+                            let nt = self.new_tab(nw, 0, true);
+                            self.navigate(nw, nt, nav.url.clone(), Transition::Link, Some(r));
+                        }
+                    }
+                }
+            }
+            PageEvent::PopupBlocked { url, .. } => {
+                self.windows[w].tabs[t].opener_popup_blocked = Some(url);
+                self.windows[w].damage_strip();
+            }
+            PageEvent::Dialog { dialog, kind, message, default_text, origin, .. } => {
+                self.windows[w].tabs[t].dialog = Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
+                if active {
+                    self.windows[w].focus = Focus::Dialog;
+                }
+                self.windows[w].redraw();
+            }
+            PageEvent::ContextMenu { info, .. } => {
+                if !active {
+                    return;
+                }
+                let tb = &self.windows[w].tabs[t];
+                let (engine, _) = self.s.profile.settings.engine();
+                let items = cmd::page_menu(&info, tb.can_back(), tb.can_forward(), &engine, incog);
+                let win = &mut self.windows[w];
+                let c = win.layout.content;
+                let (x, y) = (c.x + info.x as f32 / win.scale, c.y + info.y as f32 / win.scale);
+                win.overlay = Some(Overlay::Menu(window::Menu { kind: window::MenuKind::Page, items, x, y, selected: None }));
+                win.redraw();
+            }
+            PageEvent::LoadState { state, progress, .. } => {
+                let tb = &mut self.windows[w].tabs[t];
+                tb.progress = progress;
+                let done = matches!(state, rsm_protocol::LoadState::Complete | rsm_protocol::LoadState::Failed);
+                if done && tb.nav.as_ref().is_none_or(|n| n.doc.is_some()) {
+                    tb.loading = false;
+                }
+                self.windows[w].damage_strip();
+            }
+            PageEvent::FindResult { find_id, matches, active: a, .. } => {
+                let tb = &mut self.windows[w].tabs[t];
+                if find_id == tb.find_id {
+                    tb.find_result = (a, matches);
+                    self.windows[w].redraw();
+                }
+            }
+            PageEvent::Permission { request, kind, origin, .. } => {
+                let saved = self.s.profile.settings.permission(&origin.serialize(), kind as u32);
+                match saved {
+                    Some(g) => self.s.procs.permission_reply(page, request, g),
+                    None => {
+                        self.windows[w].tabs[t].permission = Some(tab::PermissionPrompt { page, request, kind, origin });
+                        self.windows[w].redraw();
+                    }
+                }
+            }
+            PageEvent::Clipboard { text, .. } => {
+                if self.s.clipboard {
+                    let _ = rsm_sys::window::clipboard::set_text(&text);
+                }
+            }
+            PageEvent::SameDocument { url, replace, .. } => {
+                let tb = &mut self.windows[w].tabs[t];
+                let title = tb.entry().map(|e| e.title.clone()).unwrap_or_default();
+                tb.commit_entry(Entry { url, title, favicon: tb.favicon().cloned(), post: false }, Transition::Link, replace);
+                self.windows[w].damage_strip();
+            }
+            PageEvent::TextInput { editable, caret, .. } => {
+                if active {
+                    let win = &self.windows[w];
+                    win.win.set_ime_allowed(editable);
+                    if editable {
+                        let (cx, cy, _, _) = win.layout.content_px;
+                        win.win.set_ime_cursor_area(rsm_sys::window::Rect::new(caret.x + cx, caret.y + cy, caret.width, caret.height));
+                    }
+                }
+            }
+            PageEvent::Unresponsive { hung, .. } => {
+                self.windows[w].tabs[t].hung = hung;
+                self.windows[w].redraw();
+            }
+            PageEvent::Gone { reason, .. } => {
+                let tb = &mut self.windows[w].tabs[t];
+                tb.page = None;
+                tb.loading = false;
+                tb.hung = false;
+                tb.dialog = None;
+                tb.nav = None;
+                tb.view = View::Error(ErrorKind::Crashed(reason));
+                self.windows[w].redraw();
+            }
+        }
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Ordenes
+    // --------------------------------------------------------------------------------------
+
+    pub fn exec(&mut self, el: &EventLoop, w: usize, c: Cmd) {
+        if w >= self.windows.len() {
+            return;
+        }
+        let active = self.windows[w].active;
+        let incog = self.windows[w].incognito;
+        let page = self.windows[w].tab().page;
+        match c {
+            Cmd::NewTab => {
+                let n = self.windows[w].tabs.len();
+                let t = self.new_tab(w, n, true);
+                self.navigate_internal(w, t, Internal::NewTab, Transition::Typed);
+                self.windows[w].focus_omnibox(Some(String::new()));
+            }
+            Cmd::NewWindow => {
+                self.open_window(el, false, Vec::new());
+            }
+            Cmd::NewIncognito => {
+                self.open_window(el, true, Vec::new());
+            }
+            Cmd::CloseTab(i) => self.close_tab(w, i.unwrap_or(active)),
+            Cmd::ReopenClosed => {
+                if let Some(pos) = self.s.closed.iter().rposition(|c| c.incognito == incog) {
+                    let ct = self.s.closed.remove(pos);
+                    let n = self.windows[w].tabs.len();
+                    let t = self.new_tab(w, n, true);
+                    if let Ok(u) = Url::parse(&ct.url) {
+                        self.navigate(w, t, u, Transition::Typed, None);
+                    }
+                }
+            }
+            Cmd::SelectTab(i) => {
+                if i != active || self.windows[w].tabs.len() == 1 {
+                    self.activate_tab(w, i);
+                }
+            }
+            Cmd::NextTab => {
+                let n = self.windows[w].tabs.len();
+                self.activate_tab(w, (active + 1) % n);
+            }
+            Cmd::PrevTab => {
+                let n = self.windows[w].tabs.len();
+                self.activate_tab(w, (active + n - 1) % n);
+            }
+            Cmd::LastTab => {
+                let n = self.windows[w].tabs.len();
+                self.activate_tab(w, n - 1);
+            }
+            Cmd::MoveTab(from, to) => self.move_tab(w, from, to),
+            Cmd::MoveActive(d) => {
+                let to = (active as i64 + d as i64).clamp(0, self.windows[w].tabs.len() as i64 - 1) as usize;
+                self.move_tab(w, active, to);
+            }
+            Cmd::Back => self.go_history(w, active, -1),
+            Cmd::Forward => self.go_history(w, active, 1),
+            Cmd::Reload => self.reload(w, active, false),
+            Cmd::HardReload => self.reload(w, active, true),
+            Cmd::Stop => {
+                self.cancel_nav(w, active);
+                if let Some(p) = page {
+                    self.s.procs.stop(p);
+                }
+                self.windows[w].tab_mut().loading = false;
+                self.windows[w].redraw();
+            }
+            Cmd::Home => self.navigate_internal(w, active, Internal::NewTab, Transition::Typed),
+            Cmd::Go(text, new_tab) => {
+                let t = if new_tab { self.new_tab(w, active + 1, true) } else { active };
+                self.go(w, t, &text);
+            }
+            Cmd::OpenUrl(u) => {
+                if let Ok(url) = Url::parse(&u) {
+                    self.navigate(w, active, url, Transition::Typed, None);
+                }
+            }
+            Cmd::OpenInNewTab(u, fg) => {
+                if let Ok(url) = Url::parse(&u) {
+                    let t = self.new_tab(w, active + 1, fg);
+                    self.navigate(w, t, url, Transition::Link, None);
+                }
+            }
+            Cmd::OpenInNewWindow(u, inc) => {
+                self.open_window(el, inc, vec![u]);
+            }
+            Cmd::Search(q) => {
+                let url = self.s.profile.settings.search_url(&q);
+                if let Ok(u) = Url::parse(&url) {
+                    let t = self.new_tab(w, active + 1, true);
+                    self.navigate(w, t, u, Transition::Typed, None);
+                }
+            }
+            Cmd::ToggleBookmark => {
+                let tb = self.windows[w].tab();
+                let Some(u) = tb.url().map(|u| u.as_str().to_string()) else { return };
+                let title = tb.title();
+                let added = self.s.profile.toggle_bookmark(&u, &title);
+                let win = &mut self.windows[w];
+                win.overlay = if added { Some(Overlay::BookmarkAdded(true)) } else { None };
+                for win in &mut self.windows {
+                    win.redraw();
+                }
+            }
+            Cmd::ToggleBookmarksBar => self.setting(SettingChange::BookmarksBar(!self.s.profile.settings.show_bookmarks_bar)),
+            Cmd::Show(i) => {
+                if let Some(pos) = self.windows[w].tabs.iter().position(|t| t.is_internal() == Some(i)) {
+                    self.activate_tab(w, pos);
+                } else if self.windows[w].tab().is_internal() == Some(Internal::NewTab) || matches!(i, Internal::ClearData) && self.windows[w].tab().is_internal().is_some() {
+                    self.navigate_internal(w, active, i, Transition::Typed);
+                } else {
+                    let t = self.new_tab(w, active + 1, true);
+                    self.navigate_internal(w, t, i, Transition::Typed);
+                }
+            }
+            Cmd::Find { text, forward, next } => {
+                let win = &mut self.windows[w];
+                let text = if text.is_empty() { win.find.edit.text.clone() } else { text };
+                if !next && (!win.find.open || win.focus != Focus::Find) {
+                    win.open_find();
+                    if text.is_empty() {
+                        return;
+                    }
+                }
+                if !win.find.open {
+                    win.open_find();
+                }
+                if let Some(p) = page {
+                    let tb = win.tab_mut();
+                    if !next || text.is_empty() {
+                        tb.find_id += 1;
+                    }
+                    if text.is_empty() {
+                        tb.find_result = (0, 0);
+                        self.s.procs.stop_find(p, StopFindAction::Clear);
+                    } else {
+                        let id = tb.find_id;
+                        self.s.procs.find(p, id, &text, forward, false, next);
+                    }
+                }
+                self.windows[w].redraw();
+            }
+            Cmd::StopFind => {
+                self.windows[w].close_find();
+                self.windows[w].tab_mut().find_result = (0, 0);
+                if let Some(p) = page {
+                    self.s.procs.stop_find(p, StopFindAction::KeepSelection);
+                }
+            }
+            Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomReset => {
+                let tb = self.windows[w].tab_mut();
+                let z = tb.zoom;
+                let nz = match c {
+                    Cmd::ZoomIn => ZOOM_LEVELS.iter().copied().find(|&l| l > z + 0.001).unwrap_or(5.0),
+                    Cmd::ZoomOut => ZOOM_LEVELS.iter().rev().copied().find(|&l| l < z - 0.001).unwrap_or(0.25),
+                    _ => 1.0,
+                };
+                tb.zoom = nz;
+                let host = tb.url().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+                if let Some(p) = page {
+                    self.s.procs.set_zoom(p, nz);
+                }
+                if !incog && !host.is_empty() {
+                    self.s.profile.settings.set_zoom(&host, nz);
+                    self.s.profile.dirty_settings = true;
+                }
+                // Mismo servidor en otras pestanas.
+                for win in &mut self.windows {
+                    for tb in &mut win.tabs {
+                        if tb.url().and_then(|u| u.host_str()) == Some(host.as_str()) && !host.is_empty() {
+                            tb.zoom = nz;
+                            if let Some(p) = tb.page {
+                                self.s.procs.set_zoom(p, nz);
+                            }
+                        }
+                    }
+                    win.redraw();
+                }
+            }
+            Cmd::Fullscreen => {
+                let win = &mut self.windows[w];
+                let fs = !win.win.is_fullscreen();
+                win.win.set_fullscreen(fs);
+                win.redraw();
+            }
+            Cmd::Exit => {
+                self.save(true);
+                self.exiting = true;
+            }
+            Cmd::CloseWindow => {
+                self.close_window(w);
+                if self.windows.is_empty() {
+                    self.exiting = true;
+                }
+            }
+            Cmd::Edit(e) => {
+                if let Some(p) = page {
+                    self.s.procs.edit(p, e, None);
+                }
+            }
+            Cmd::Paste => {
+                if let Some(p) = page {
+                    let text = if self.s.clipboard { rsm_sys::window::clipboard::get_text().ok().flatten() } else { None };
+                    self.s.procs.edit(p, EditCommand::Paste, text);
+                }
+            }
+            Cmd::PageInput(ev) => {
+                if let Some(p) = page {
+                    self.s.procs.input(p, ev);
+                }
+            }
+            Cmd::CopyText(t) => {
+                if self.s.clipboard {
+                    let _ = rsm_sys::window::clipboard::set_text(&t);
+                }
+            }
+            Cmd::PinTab(i) => {
+                let win = &mut self.windows[w];
+                if let Some(tb) = win.tabs.get_mut(i) {
+                    tb.pinned = !tb.pinned;
+                    let tab = win.tabs.remove(i);
+                    // Al final de las fijadas (o al principio de las demas).
+                    let at = win.tabs.iter().filter(|t| t.pinned).count();
+                    win.tabs.insert(at.min(win.tabs.len()), tab);
+                    if win.active == i {
+                        win.active = at.min(win.tabs.len() - 1);
+                    }
+                    win.redraw();
+                    self.session_dirty = true;
+                }
+            }
+            Cmd::DuplicateTab(i) => {
+                if let Some(u) = self.windows[w].tabs.get(i).and_then(|t| t.url().cloned()) {
+                    let t = self.new_tab(w, i + 1, true);
+                    match Internal::from_url(&u) {
+                        Some(int) => self.navigate_internal(w, t, int, Transition::Typed),
+                        None => self.navigate(w, t, u, Transition::Typed, None),
+                    }
+                }
+            }
+            Cmd::ReloadTab(i) => self.reload(w, i, false),
+            Cmd::CloseOthers(i) => {
+                let ids: Vec<u64> = self.windows[w].tabs.iter().enumerate().filter(|(j, t)| *j != i && !t.pinned).map(|(_, t)| t.id).collect();
+                for id in ids {
+                    if let Some((wi, ti)) = self.find_tab(id) {
+                        self.close_tab(wi, ti);
+                    }
+                }
+            }
+            Cmd::CloseRight(i) => {
+                let ids: Vec<u64> = self.windows[w].tabs.iter().skip(i + 1).map(|t| t.id).collect();
+                for id in ids {
+                    if let Some((wi, ti)) = self.find_tab(id) {
+                        self.close_tab(wi, ti);
+                    }
+                }
+            }
+            Cmd::NewTabRight(i) => {
+                let t = self.new_tab(w, i + 1, true);
+                self.navigate_internal(w, t, Internal::NewTab, Transition::Typed);
+                self.windows[w].focus_omnibox(Some(String::new()));
+            }
+            Cmd::DialogReply { accepted, text } => {
+                if let Some(d) = self.windows[w].tab_mut().dialog.take() {
+                    let text = (d.kind == rsm_protocol::DialogKind::Prompt && accepted).then_some(text).flatten();
+                    self.s.procs.dialog_reply(d.page, d.id, accepted, text);
+                }
+                self.windows[w].focus = Focus::Content;
+                self.windows[w].redraw();
+            }
+            Cmd::PermissionReply(g) => {
+                if let Some(pp) = self.windows[w].tab_mut().permission.take() {
+                    self.s.procs.permission_reply(pp.page, pp.request, g);
+                    if !incog {
+                        self.s.profile.settings.set_permission(&pp.origin.serialize(), pp.kind as u32, Some(g));
+                        self.s.profile.dirty_settings = true;
+                    }
+                }
+                self.windows[w].redraw();
+            }
+            Cmd::KillHung => {
+                if let Some(p) = page {
+                    let mut evs = Vec::new();
+                    self.s.procs.kill_page_renderer(p, GoneReason::UserKilled, &mut evs);
+                    for e in evs {
+                        self.on_page_event(el, e);
+                    }
+                }
+            }
+            Cmd::WaitHung => {
+                self.windows[w].tab_mut().hung = false;
+                self.windows[w].redraw();
+            }
+            Cmd::Page(a) => self.page_action(el, w, a),
+            Cmd::RemoveHistory(u) => {
+                self.s.profile.history.remove(&u);
+                self.s.profile.dirty_history = true;
+                self.windows[w].redraw();
+            }
+            Cmd::ClearSiteData => {
+                let tb = self.windows[w].tab();
+                if let Some(u) = tb.url() {
+                    let host = u.host_str().unwrap_or("").to_string();
+                    let origin = u.origin().serialize();
+                    let ctx = self.s.ctx(incog);
+                    ctx.client.cookies().clear_site(&host);
+                    ctx.storage.clear_host(&host);
+                    self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
+                    self.s.profile.dirty_settings = true;
+                }
+            }
+            Cmd::ResetPermissions => {
+                if let Some(u) = self.windows[w].tab().url() {
+                    let origin = u.origin().serialize();
+                    self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
+                    self.s.profile.dirty_settings = true;
+                }
+            }
+            Cmd::OpenPopup => {
+                if let Some(u) = self.windows[w].tab_mut().opener_popup_blocked.take() {
+                    let t = self.new_tab(w, active + 1, true);
+                    self.navigate(w, t, u, Transition::Link, None);
+                }
+            }
+        }
+    }
+
+    fn move_tab(&mut self, w: usize, from: usize, to: usize) {
+        let win = &mut self.windows[w];
+        if from >= win.tabs.len() || to >= win.tabs.len() || from == to || win.tabs[from].pinned != win.tabs[to].pinned {
+            return;
+        }
+        let t = win.tabs.remove(from);
+        win.tabs.insert(to, t);
+        if win.active == from {
+            win.active = to;
+        }
+        win.redraw();
+        self.session_dirty = true;
+    }
+
+    fn setting(&mut self, c: SettingChange) {
+        let st = &mut self.s.profile.settings;
+        let mut theme = false;
+        match c {
+            SettingChange::Theme(v) => {
+                st.theme = v;
+                theme = true;
+            }
+            SettingChange::BookmarksBar(v) => st.show_bookmarks_bar = v,
+            SettingChange::HomeButton(v) => st.show_home_button = v,
+            SettingChange::Engine(v) => st.search_engine = v,
+            SettingChange::Startup(v) => st.startup = v,
+            SettingChange::AskDownload(v) => st.ask_download_location = v,
+        }
+        self.s.profile.dirty_settings = true;
+        if theme {
+            self.apply_theme(None);
+        }
+        for w in &mut self.windows {
+            w.redraw();
+        }
+    }
+
+    fn page_action(&mut self, el: &EventLoop, w: usize, a: PageAction) {
+        let active = self.windows[w].active;
+        let incog = self.windows[w].incognito;
+        match a {
+            PageAction::Open(u) => {
+                if let Ok(url) = Url::parse(&u) {
+                    self.navigate(w, active, url, Transition::Link, None);
+                }
+            }
+            PageAction::OpenNewTab(u) => self.exec(el, w, Cmd::OpenInNewTab(u, false)),
+            PageAction::RemoveHistory(u) => self.exec(el, w, Cmd::RemoveHistory(u)),
+            PageAction::RemoveBookmark(u) => {
+                self.s.profile.bookmarks.retain(|b| b.url != u);
+                self.s.profile.dirty_bookmarks = true;
+                for win in &mut self.windows {
+                    win.redraw();
+                }
+            }
+            PageAction::Setting(c) => self.setting(c),
+            PageAction::Reload => self.reload(w, active, false),
+            PageAction::Back => {
+                if self.windows[w].tab().can_back() {
+                    self.go_history(w, active, -1);
+                } else {
+                    self.navigate_internal(w, active, Internal::NewTab, Transition::Typed);
+                }
+            }
+            PageAction::ContinueHttp => {
+                if let Some(u) = self.windows[w].tab().url().cloned() {
+                    if let Some(h) = u.host_str() {
+                        self.s.ctx(incog).client.allow_http(h);
+                    }
+                    let mut r = Request::navigate(u.clone());
+                    r.allow_http_fallback = true;
+                    self.navigate(w, active, u, Transition::Reload, Some(r));
+                }
+            }
+            PageAction::DoClear => {
+                let ui = &self.windows[w].page_ui;
+                let (range, flags) = (ui.clear_range, ui.clear_flags);
+                self.clear_data(incog, range, flags);
+                self.go_history(w, active, -1);
+            }
+            PageAction::CancelDownload(id) => {
+                if let Some(d) = self.s.downloads.iter_mut().find(|d| d.id == id) {
+                    if let Some(c) = d.cancel.take() {
+                        c.cancel();
+                    }
+                    d.rec.state = profile::DL_CANCELLED;
+                }
+                self.windows[w].redraw();
+            }
+            PageAction::ClearDownloads => {
+                self.s.downloads.retain(|d| d.incognito != incog || d.rec.state == profile::DL_IN_PROGRESS);
+                if !incog {
+                    self.s.profile.downloads.clear();
+                    self.s.profile.dirty_downloads = true;
+                }
+                self.windows[w].redraw();
+            }
+            PageAction::CopyText(t) => self.exec(el, w, Cmd::CopyText(t)),
+            PageAction::FocusOmnibox | PageAction::FocusSearch | PageAction::ToggleAdvanced | PageAction::ClearRange(_) | PageAction::ClearFlag(_) => {}
+        }
+    }
+
+    /// Borra datos de navegacion del perfil (o de la sesion de incognito).
+    pub fn clear_data(&mut self, incognito: bool, range: u8, flags: u8) {
+        let secs: i64 = match range {
+            0 => 3600,
+            1 => 86_400,
+            2 => 7 * 86_400,
+            3 => 28 * 86_400,
+            _ => i64::MAX / 2,
+        };
+        let since = profile::now().saturating_sub(secs);
+        if flags & 1 != 0 && !incognito {
+            self.s.profile.history.clear_since(since);
+            self.s.profile.dirty_history = true;
+            self.s.closed.retain(|c| c.incognito);
+        }
+        let ctx = self.s.ctx(incognito).clone();
+        if flags & 2 != 0 {
+            // Las cookies no guardan fecha de uso por intervalo: se borran todas.
+            ctx.client.cookies().clear();
+            ctx.storage.clear();
+            ctx.client.hsts().clear();
+            if !incognito {
+                self.s.profile.settings.permissions.clear();
+                self.s.profile.dirty_settings = true;
+            }
+        }
+        if flags & 4 != 0 {
+            ctx.client.cache().clear();
+        }
+        if flags & 8 != 0 {
+            self.s.downloads.retain(|d| d.incognito != incognito || d.rec.state == profile::DL_IN_PROGRESS || d.rec.started < since);
+            if !incognito {
+                self.s.profile.downloads.retain(|d| d.started < since);
+                self.s.profile.dirty_downloads = true;
+            }
+        }
+        let _ = ctx.client.flush();
+        self.save(false);
+    }
+}
+
+pub fn frame_options(t: &crate::ui::theme::Theme) -> FrameOptions {
+    let rgb = |c: rsm_gfx::Color| (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b);
+    FrameOptions { backdrop: rsm_sys::window::Backdrop::None, dark: Some(t.dark), caption_color: Some(rgb(t.frame)), border_color: Some(rgb(t.frame)) }
+}
+

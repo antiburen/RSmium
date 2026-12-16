@@ -1,0 +1,285 @@
+//! Mensajes en ambos sentidos, con codificacion versionada y validacion semantica.
+
+use crate::types::*;
+use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
+use crate::wire_enum;
+use crate::{PROTOCOL_VERSION, limits};
+
+wire_enum! {
+    /// Del navegador al renderer.
+    pub enum ToRenderer {
+        /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
+        Init = 1 { version: u16, font_index: Bytes, font_files: u32, scheme: ColorScheme, locale: String },
+        CreatePage = 2 { page: PageId, width: u32, height: u32, scale: f32, zoom: f32, visible: bool },
+        ClosePage = 3 { page: PageId },
+        /// Superficie compartida (ver [`SurfaceLayout`]); `handle` es valido en el renderer.
+        Surface = 4 { page: PageId, surface: u32, handle: u64, width: u32, height: u32 },
+        /// El navegador ya copio el buffer `buffer`: el renderer puede reutilizarlo.
+        SurfaceAck = 5 { page: PageId, surface: u32, buffer: u8 },
+        /// Empieza un documento nuevo en la pagina.
+        LoadDocument = 6 { page: PageId, doc: DocumentId, response: ResponseHead, secure_context: bool },
+        DocumentData = 7 { page: PageId, doc: DocumentId, data: Bytes },
+        DocumentEnd = 8 { page: PageId, doc: DocumentId, error: Option<NetErrorCode> },
+        NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead },
+        NetData = 10 { page: PageId, request: RequestId, data: Bytes },
+        NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode> },
+        Input = 12 { page: PageId, event: InputEvent },
+        Resize = 13 { page: PageId, width: u32, height: u32, scale: f32 },
+        Visibility = 14 { page: PageId, visible: bool },
+        Find = 15 { page: PageId, find_id: u32, text: String, forward: bool, match_case: bool, find_next: bool },
+        StopFind = 16 { page: PageId, action: StopFindAction },
+        Zoom = 17 { page: PageId, factor: f32 },
+        Stop = 18 { page: PageId },
+        /// `text`: contenido del portapapeles para `Paste`.
+        Edit = 19 { page: PageId, command: EditCommand, command_id: u32, text: Option<String> },
+        /// Respuesta a `FontRequest`: `(handle, longitud)` de una seccion compartida de solo
+        /// lectura con el archivo, valida en el renderer; `None` si no existe.
+        FontData = 20 { file: u32, shared: Option<(u64, u64)> },
+        DialogReply = 21 { page: PageId, dialog: u32, accepted: bool, text: Option<String> },
+        PermissionReply = 22 { page: PageId, request: RequestId, granted: bool },
+        CookieReply = 23 { page: PageId, request: RequestId, cookies: String },
+        StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult },
+        /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`).
+        RestoreSameDocument = 25 { page: PageId, doc: DocumentId, url: String },
+        SetColorScheme = 26 { scheme: ColorScheme },
+        Ping = 27 { seq: u32 },
+        Shutdown = 28 {},
+    }
+}
+
+wire_enum! {
+    /// Del renderer al navegador. Todo se valida como hostil.
+    pub enum ToBrowser {
+        Hello = 1 { version: u16 },
+        Pong = 2 { seq: u32 },
+        /// Fotograma listo en `buffer`; `damage` vacio = todo.
+        FrameReady = 3 { page: PageId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> },
+        TitleChanged = 4 { page: PageId, doc: DocumentId, title: String },
+        /// Icono RGBA no premultiplicado.
+        FaviconChanged = 5 { page: PageId, doc: DocumentId, width: u32, height: u32, rgba: Bytes },
+        CursorChanged = 6 { page: PageId, cursor: Cursor },
+        HoverLink = 7 { page: PageId, doc: DocumentId, url: Option<String> },
+        Navigate = 8 {
+            page: PageId, doc: DocumentId, url: String, method: String, body: Option<Bytes>,
+            content_type: Option<String>, disposition: Disposition, user_gesture: bool, replace: bool,
+        },
+        Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String },
+        ContextMenu = 10 { page: PageId, doc: DocumentId, info: ContextMenuInfo },
+        LoadStateChanged = 11 { page: PageId, doc: DocumentId, state: LoadState, progress: f32 },
+        FindResult = 12 { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool },
+        GetCookies = 13 { page: PageId, doc: DocumentId, request: RequestId },
+        SetCookie = 14 { page: PageId, doc: DocumentId, line: String },
+        Storage = 15 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp },
+        Console = 16 { page: PageId, doc: DocumentId, level: ConsoleLevel, message: String, source: String, line: u32 },
+        PermissionRequest = 17 { page: PageId, doc: DocumentId, request: RequestId, kind: PermissionKind },
+        Fetch = 18 {
+            page: PageId, doc: DocumentId, request: RequestId, url: String, method: String,
+            headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode,
+            credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy,
+        },
+        CancelFetch = 19 { page: PageId, request: RequestId },
+        FontRequest = 20 { file: u32 },
+        /// Solo se acepta como respuesta a un `Edit` de copiar o cortar con el mismo `command_id`.
+        ClipboardWrite = 21 { page: PageId, command_id: u32, text: String },
+        SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool },
+        TextInputState = 23 { page: PageId, editable: bool, caret: Rect },
+    }
+}
+
+fn check(ok: bool, what: &'static str) -> Result<(), DecodeError> {
+    if ok { Ok(()) } else { Err(DecodeError::BadValue(what)) }
+}
+
+fn max_len(s: &str, max: usize, what: &'static str) -> Result<(), DecodeError> {
+    if s.len() > max { Err(DecodeError::TooLong(what)) } else { Ok(()) }
+}
+
+fn no_controls(s: &str, what: &'static str) -> Result<(), DecodeError> {
+    check(!s.chars().any(|c| c.is_control()), what)
+}
+
+fn check_url(s: &str) -> Result<(), DecodeError> {
+    max_len(s, limits::MAX_URL, "url")?;
+    check(!s.is_empty(), "url vacia")
+}
+
+fn check_size(width: u32, height: u32, scale: f32) -> Result<(), DecodeError> {
+    check(width <= MAX_SIDE && height <= MAX_SIDE, "tamano")?;
+    check((limits::MIN_SCALE..=limits::MAX_SCALE).contains(&scale), "escala")
+}
+
+fn check_zoom(z: f32) -> Result<(), DecodeError> {
+    check((limits::MIN_ZOOM..=limits::MAX_ZOOM).contains(&z), "zoom")
+}
+
+fn check_headers(h: &[(String, String)]) -> Result<(), DecodeError> {
+    check(h.len() <= limits::MAX_HEADERS, "demasiadas cabeceras")?;
+    for (n, v) in h {
+        max_len(n, limits::MAX_HEADER_NAME, "nombre de cabecera")?;
+        max_len(v, limits::MAX_HEADER_VALUE, "valor de cabecera")?;
+    }
+    Ok(())
+}
+
+fn check_head(h: &ResponseHead) -> Result<(), DecodeError> {
+    // Las respuestas opacas no llevan URL.
+    max_len(&h.url, limits::MAX_URL, "url")?;
+    check(!h.url.is_empty() || matches!(h.kind, ResponseKind::Opaque | ResponseKind::OpaqueRedirect), "url vacia")?;
+    max_len(&h.status_text, 1024, "texto de estado")?;
+    max_len(&h.content_type, 1024, "tipo")?;
+    check_headers(&h.headers)
+}
+
+fn check_input(e: &InputEvent) -> Result<(), DecodeError> {
+    match e {
+        InputEvent::Text { text } | InputEvent::ImeCommit { text } => max_len(text, limits::MAX_INPUT_TEXT, "texto"),
+        InputEvent::ImePreedit { text, cursor } => {
+            max_len(text, limits::MAX_INPUT_TEXT, "composicion")?;
+            check(cursor.is_none_or(|c| (c as usize) <= text.len() && text.is_char_boundary(c as usize)), "cursor IME")
+        }
+        InputEvent::Wheel { dx, dy, .. } => check(dx.abs() <= 1e4 && dy.abs() <= 1e4, "rueda"),
+        InputEvent::MouseMove { buttons, .. } => check(*buttons < 8, "botones"),
+        _ => Ok(()),
+    }
+}
+
+impl ToRenderer {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.u16(PROTOCOL_VERSION);
+        self.put(&mut w);
+        w.buf
+    }
+
+    /// Decodifica y valida. Cualquier fallo invalida el mensaje.
+    pub fn decode(data: &[u8]) -> Result<ToRenderer, DecodeError> {
+        let mut r = Reader::new(data);
+        let v = r.u16()?;
+        if v != PROTOCOL_VERSION {
+            return Err(DecodeError::Version(v));
+        }
+        let m = ToRenderer::get(&mut r)?;
+        r.finish()?;
+        m.validate()?;
+        Ok(m)
+    }
+
+    pub fn validate(&self) -> Result<(), DecodeError> {
+        use ToRenderer::*;
+        match self {
+            Init { locale, font_files, .. } => {
+                max_len(locale, 64, "idioma")?;
+                check(*font_files <= limits::MAX_FONT_FILES, "archivos de fuentes")
+            }
+            CreatePage { width, height, scale, zoom, .. } => {
+                check_size(*width, *height, *scale)?;
+                check_zoom(*zoom)
+            }
+            Surface { width, height, .. } => check(SurfaceLayout::new(*width, *height).is_some(), "superficie"),
+            SurfaceAck { buffer, .. } => check(*buffer < SurfaceLayout::BUFFERS, "buffer"),
+            LoadDocument { response, .. } | NetResponse { head: response, .. } => check_head(response),
+            DocumentData { data, .. } | NetData { data, .. } => check(data.0.len() <= limits::MAX_DATA_CHUNK, "trozo"),
+            Input { event, .. } => check_input(event),
+            Resize { width, height, scale, .. } => check_size(*width, *height, *scale),
+            Find { text, .. } => max_len(text, limits::MAX_FIND_TEXT, "busqueda"),
+            Zoom { factor, .. } => check_zoom(*factor),
+            Edit { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_CLIPBOARD_TEXT, "pegar")),
+            DialogReply { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_DIALOG_TEXT, "respuesta")),
+            CookieReply { cookies, .. } => max_len(cookies, limits::MAX_COOKIE_STRING, "cookies"),
+            RestoreSameDocument { url, .. } => check_url(url),
+            FontData { file, shared } => {
+                check(*file < limits::MAX_FONT_FILES, "archivo de fuente")?;
+                check(shared.is_none_or(|(_, len)| len > 0 && len <= limits::MAX_FONT_BYTES), "fuente compartida")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl ToBrowser {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.u16(PROTOCOL_VERSION);
+        self.put(&mut w);
+        w.buf
+    }
+
+    /// Decodifica y valida un mensaje del renderer (hostil).
+    pub fn decode(data: &[u8]) -> Result<ToBrowser, DecodeError> {
+        if data.len() > limits::MAX_TO_BROWSER {
+            return Err(DecodeError::TooLong("mensaje"));
+        }
+        let mut r = Reader::new(data);
+        let v = r.u16()?;
+        if v != PROTOCOL_VERSION {
+            return Err(DecodeError::Version(v));
+        }
+        let m = ToBrowser::get(&mut r)?;
+        r.finish()?;
+        m.validate()?;
+        Ok(m)
+    }
+
+    pub fn validate(&self) -> Result<(), DecodeError> {
+        use ToBrowser::*;
+        match self {
+            FrameReady { buffer, damage, .. } => {
+                check(*buffer < SurfaceLayout::BUFFERS, "buffer")?;
+                check(damage.len() <= limits::MAX_DAMAGE_RECTS, "zonas danadas")?;
+                check(damage.iter().all(Rect::is_sane), "rectangulo")
+            }
+            TitleChanged { title, .. } => max_len(title, limits::MAX_TITLE, "titulo"),
+            FaviconChanged { width, height, rgba, .. } => {
+                check((1..=limits::MAX_FAVICON_SIDE).contains(width) && (1..=limits::MAX_FAVICON_SIDE).contains(height), "icono")?;
+                check(rgba.0.len() == *width as usize * *height as usize * 4, "pixeles del icono")
+            }
+            HoverLink { url, .. } => url.as_ref().map_or(Ok(()), |u| check_url(u)),
+            Navigate { url, method, body, content_type, .. } => {
+                check_url(url)?;
+                check(!method.is_empty() && method.len() <= 32 && method.bytes().all(|b| b.is_ascii_alphabetic()), "metodo")?;
+                check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_REQUEST_BODY), "cuerpo")?;
+                content_type.as_ref().map_or(Ok(()), |c| {
+                    max_len(c, 256, "tipo")?;
+                    no_controls(c, "tipo")
+                })
+            }
+            Dialog { message, default_text, .. } => {
+                max_len(message, limits::MAX_DIALOG_TEXT, "dialogo")?;
+                max_len(default_text, limits::MAX_DIALOG_TEXT, "dialogo")
+            }
+            ContextMenu { info, .. } => {
+                info.link_url.as_ref().map_or(Ok(()), |u| check_url(u))?;
+                info.src_url.as_ref().map_or(Ok(()), |u| check_url(u))?;
+                max_len(&info.link_text, limits::MAX_TITLE, "texto del enlace")?;
+                max_len(&info.selection, limits::MAX_CLIPBOARD_TEXT, "seleccion")?;
+                check(info.edit_flags < 128, "banderas de edicion")
+            }
+            LoadStateChanged { progress, .. } => check((0.0..=1.0).contains(progress), "progreso"),
+            FindResult { matches, active, .. } => check(*active <= *matches, "resultado de busqueda"),
+            SetCookie { line, .. } => {
+                max_len(line, limits::MAX_COOKIE_LINE, "cookie")?;
+                no_controls(line, "cookie")
+            }
+            Storage { op, .. } => match op {
+                StorageOp::Get { key } | StorageOp::Remove { key } => max_len(key, limits::MAX_STORAGE_ITEM, "clave"),
+                StorageOp::Set { key, value } => max_len(key, limits::MAX_STORAGE_ITEM, "clave").and(max_len(value, limits::MAX_STORAGE_ITEM, "valor")),
+                _ => Ok(()),
+            },
+            Console { message, source, .. } => {
+                max_len(message, limits::MAX_CONSOLE_TEXT, "consola")?;
+                max_len(source, limits::MAX_URL, "origen")
+            }
+            Fetch { url, method, headers, body, .. } => {
+                check_url(url)?;
+                check(!method.is_empty() && method.len() <= 32 && method.bytes().all(|b| b.is_ascii_graphic()), "metodo")?;
+                check_headers(headers)?;
+                check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_REQUEST_BODY), "cuerpo")
+            }
+            FontRequest { file } => check(*file < limits::MAX_FONT_FILES, "archivo de fuente"),
+            ClipboardWrite { text, .. } => max_len(text, limits::MAX_CLIPBOARD_TEXT, "portapapeles"),
+            SameDocumentNavigation { url, .. } => check_url(url),
+            TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),
+            _ => Ok(()),
+        }
+    }
+}

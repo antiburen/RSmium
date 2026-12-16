@@ -17,6 +17,7 @@ Windows 11, Rust estable (edición 2024) y Visual Studio Build Tools:
 
 ```
 cargo test --workspace
+cargo run --release -p rsmium
 ```
 
 Consulta [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) y [docs/NORMAS.md](docs/NORMAS.md).

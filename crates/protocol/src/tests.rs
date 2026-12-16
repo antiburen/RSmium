@@ -1,0 +1,289 @@
+use super::*;
+
+fn mods() -> Modifiers {
+    Modifiers { shift: true, ctrl: false, alt: true, meta: false }
+}
+
+fn head() -> ResponseHead {
+    ResponseHead {
+        url: "https://example.org/a".into(),
+        status: 200,
+        status_text: "OK".into(),
+        content_type: "text/html; charset=utf-8".into(),
+        headers: vec![("content-type".into(), "text/html".into())],
+        kind: ResponseKind::Basic,
+        redirected: false,
+    }
+}
+
+fn samples_to_renderer() -> Vec<ToRenderer> {
+    vec![
+        ToRenderer::Init { version: PROTOCOL_VERSION, font_index: Bytes(vec![1, 2, 3]), font_files: 3, scheme: ColorScheme::Dark, locale: "es".into() },
+        ToRenderer::CreatePage { page: 1, width: 800, height: 600, scale: 1.5, zoom: 1.0, visible: true },
+        ToRenderer::ClosePage { page: 1 },
+        ToRenderer::Surface { page: 1, surface: 2, handle: 0x1234, width: 800, height: 600 },
+        ToRenderer::SurfaceAck { page: 1, surface: 2, buffer: 1 },
+        ToRenderer::LoadDocument { page: 1, doc: 9, response: head(), secure_context: true },
+        ToRenderer::DocumentData { page: 1, doc: 9, data: Bytes(b"<p>hola</p>".to_vec()) },
+        ToRenderer::DocumentEnd { page: 1, doc: 9, error: Some(NetErrorCode::Aborted) },
+        ToRenderer::NetResponse { page: 1, request: 4, head: head() },
+        ToRenderer::NetData { page: 1, request: 4, data: Bytes(vec![0; 10]) },
+        ToRenderer::NetEnd { page: 1, request: 4, error: None },
+        ToRenderer::Input { page: 1, event: InputEvent::MouseDown { button: MouseButton::Left, x: 3, y: -4, clicks: 2, mods: mods() } },
+        ToRenderer::Input { page: 1, event: InputEvent::Wheel { x: 1, y: 2, dx: 0.0, dy: -1.5, precise: true, mods: mods() } },
+        ToRenderer::Input { page: 1, event: InputEvent::ImePreedit { text: "ñá".into(), cursor: Some(2) } },
+        ToRenderer::Input { page: 1, event: InputEvent::MouseLeave {} },
+        ToRenderer::Resize { page: 1, width: 10, height: 20, scale: 2.0 },
+        ToRenderer::Visibility { page: 1, visible: false },
+        ToRenderer::Find { page: 1, find_id: 3, text: "hola".into(), forward: true, match_case: false, find_next: true },
+        ToRenderer::StopFind { page: 1, action: StopFindAction::Clear },
+        ToRenderer::Zoom { page: 1, factor: 1.25 },
+        ToRenderer::Stop { page: 1 },
+        ToRenderer::Edit { page: 1, command: EditCommand::Paste, command_id: 7, text: Some("x".into()) },
+        ToRenderer::FontData { file: 2, shared: Some((0x44, 1234)) },
+        ToRenderer::DialogReply { page: 1, dialog: 1, accepted: true, text: None },
+        ToRenderer::PermissionReply { page: 1, request: 2, granted: false },
+        ToRenderer::CookieReply { page: 1, request: 3, cookies: "a=b".into() },
+        ToRenderer::StorageReply { page: 1, request: 3, result: StorageResult::Keys { keys: vec!["k".into()] } },
+        ToRenderer::RestoreSameDocument { page: 1, doc: 9, url: "https://example.org/#x".into() },
+        ToRenderer::SetColorScheme { scheme: ColorScheme::Light },
+        ToRenderer::Ping { seq: 5 },
+        ToRenderer::Shutdown {},
+    ]
+}
+
+fn samples_to_browser() -> Vec<ToBrowser> {
+    vec![
+        ToBrowser::Hello { version: PROTOCOL_VERSION },
+        ToBrowser::Pong { seq: 5 },
+        ToBrowser::FrameReady { page: 1, surface: 2, buffer: 0, seq: 1, damage: vec![Rect::new(0, 0, 10, 10)] },
+        ToBrowser::TitleChanged { page: 1, doc: 2, title: "Titulo".into() },
+        ToBrowser::FaviconChanged { page: 1, doc: 2, width: 2, height: 1, rgba: Bytes(vec![0; 8]) },
+        ToBrowser::CursorChanged { page: 1, cursor: Cursor::Hand },
+        ToBrowser::HoverLink { page: 1, doc: 2, url: Some("https://a.example/".into()) },
+        ToBrowser::Navigate {
+            page: 1,
+            doc: 2,
+            url: "https://a.example/".into(),
+            method: "POST".into(),
+            body: Some(Bytes(b"a=1".to_vec())),
+            content_type: Some("application/x-www-form-urlencoded".into()),
+            disposition: Disposition::NewBackgroundTab,
+            user_gesture: true,
+            replace: false,
+        },
+        ToBrowser::Dialog { page: 1, doc: 2, dialog: 1, kind: DialogKind::Prompt, message: "?".into(), default_text: "x".into() },
+        ToBrowser::ContextMenu {
+            page: 1,
+            doc: 2,
+            info: ContextMenuInfo {
+                x: 1,
+                y: 2,
+                link_url: Some("https://a.example/".into()),
+                link_text: "a".into(),
+                src_url: None,
+                media: MediaKind::None,
+                selection: String::new(),
+                editable: false,
+                edit_flags: edit_flags::CAN_COPY,
+            },
+        },
+        ToBrowser::LoadStateChanged { page: 1, doc: 2, state: LoadState::Complete, progress: 1.0 },
+        ToBrowser::FindResult { page: 1, find_id: 3, matches: 4, active: 1, final_update: true },
+        ToBrowser::GetCookies { page: 1, doc: 2, request: 1 },
+        ToBrowser::SetCookie { page: 1, doc: 2, line: "a=b; path=/".into() },
+        ToBrowser::Storage { page: 1, doc: 2, request: 1, op: StorageOp::Set { key: "k".into(), value: "v".into() } },
+        ToBrowser::Console { page: 1, doc: 2, level: ConsoleLevel::Warning, message: "m".into(), source: "s".into(), line: 3 },
+        ToBrowser::PermissionRequest { page: 1, doc: 2, request: 1, kind: PermissionKind::Geolocation },
+        ToBrowser::Fetch {
+            page: 1,
+            doc: 2,
+            request: 1,
+            url: "https://a.example/x.png".into(),
+            method: "GET".into(),
+            headers: vec![("accept".into(), "image/*".into())],
+            body: None,
+            destination: Destination::Image,
+            mode: RequestMode::NoCors,
+            credentials: Credentials::SameOrigin,
+            cache: CacheMode::Default,
+            redirect: RedirectMode::Follow,
+            referrer_policy: ReferrerPolicy::Default,
+        },
+        ToBrowser::CancelFetch { page: 1, request: 1 },
+        ToBrowser::FontRequest { file: 3 },
+        ToBrowser::ClipboardWrite { page: 1, command_id: 7, text: "x".into() },
+        ToBrowser::SameDocumentNavigation { page: 1, doc: 2, url: "https://a.example/#b".into(), replace: false },
+        ToBrowser::TextInputState { page: 1, editable: true, caret: Rect::new(1, 2, 1, 16) },
+    ]
+}
+
+#[test]
+fn roundtrip_all() {
+    for m in samples_to_renderer() {
+        let b = m.encode();
+        assert_eq!(ToRenderer::decode(&b).unwrap(), m, "{}", m.name());
+    }
+    for m in samples_to_browser() {
+        let b = m.encode();
+        assert_eq!(ToBrowser::decode(&b).unwrap(), m, "{}", m.name());
+    }
+}
+
+#[test]
+fn every_truncation_fails() {
+    for m in samples_to_browser() {
+        let b = m.encode();
+        for n in 0..b.len() {
+            assert!(ToBrowser::decode(&b[..n]).is_err(), "{} truncado a {n}", m.name());
+        }
+        let mut extra = b.clone();
+        extra.push(0);
+        assert_eq!(ToBrowser::decode(&extra), Err(DecodeError::TrailingBytes));
+    }
+    for m in samples_to_renderer() {
+        let b = m.encode();
+        for n in 0..b.len() {
+            assert!(ToRenderer::decode(&b[..n]).is_err(), "{} truncado a {n}", m.name());
+        }
+    }
+}
+
+#[test]
+fn version_and_tags() {
+    let mut b = ToBrowser::Pong { seq: 1 }.encode();
+    b[0] = 99;
+    assert_eq!(ToBrowser::decode(&b), Err(DecodeError::Version(99)));
+    let mut b = ToBrowser::Pong { seq: 1 }.encode();
+    b[2] = 0xFF;
+    assert!(matches!(ToBrowser::decode(&b), Err(DecodeError::BadTag(..))));
+}
+
+#[test]
+fn semantic_validation() {
+    let bad = [
+        ToBrowser::FrameReady { page: 1, surface: 1, buffer: 2, seq: 0, damage: vec![] },
+        ToBrowser::FrameReady { page: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, -5, 3)] },
+        ToBrowser::FrameReady { page: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, 1, 1); 65] },
+        ToBrowser::FaviconChanged { page: 1, doc: 1, width: 2, height: 2, rgba: Bytes(vec![0; 15]) },
+        ToBrowser::FaviconChanged { page: 1, doc: 1, width: 1000, height: 1, rgba: Bytes(vec![0; 4000]) },
+        ToBrowser::TitleChanged { page: 1, doc: 1, title: "x".repeat(5000) },
+        ToBrowser::LoadStateChanged { page: 1, doc: 1, state: LoadState::Started, progress: 2.0 },
+        ToBrowser::FindResult { page: 1, find_id: 1, matches: 1, active: 2, final_update: true },
+        ToBrowser::SetCookie { page: 1, doc: 1, line: "a=b\nc".into() },
+        ToBrowser::Navigate {
+            page: 1,
+            doc: 1,
+            url: String::new(),
+            method: "GET".into(),
+            body: None,
+            content_type: None,
+            disposition: Disposition::CurrentTab,
+            user_gesture: false,
+            replace: false,
+        },
+    ];
+    for m in bad {
+        let b = m.encode();
+        assert!(ToBrowser::decode(&b).is_err(), "{m:?}");
+    }
+}
+
+#[test]
+fn rejects_non_canonical_primitives() {
+    // Booleano 2 en HoverLink { url: None } -> la opcion vale 2.
+    let mut b = ToBrowser::HoverLink { page: 1, doc: 1, url: None }.encode();
+    let last = b.len() - 1;
+    b[last] = 2;
+    assert!(ToBrowser::decode(&b).is_err());
+    // NaN en el progreso.
+    let mut b = ToBrowser::LoadStateChanged { page: 1, doc: 1, state: LoadState::Started, progress: 0.5 }.encode();
+    let n = b.len();
+    b[n - 4..].copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
+    assert!(ToBrowser::decode(&b).is_err());
+    // UTF-8 invalido.
+    let mut b = ToBrowser::TitleChanged { page: 1, doc: 1, title: "ab".into() }.encode();
+    let n = b.len();
+    b[n - 1] = 0xFF;
+    assert_eq!(ToBrowser::decode(&b), Err(DecodeError::InvalidUtf8));
+}
+
+#[test]
+fn declared_lengths_do_not_allocate() {
+    // Lista de danos declarando u32::MAX elementos con 0 bytes detras.
+    let mut w = wire::Writer::new();
+    w.u16(PROTOCOL_VERSION);
+    w.u16(3);
+    for v in [1u32, 1] {
+        w.u32(v);
+    }
+    w.u8(0);
+    w.u32(0);
+    w.u32(u32::MAX);
+    assert!(ToBrowser::decode(&w.buf).is_err());
+    let mut w = wire::Writer::new();
+    w.u16(PROTOCOL_VERSION);
+    w.u16(4);
+    w.u32(1);
+    w.u64(1);
+    w.u32(3_000_000);
+    assert!(ToBrowser::decode(&w.buf).is_err());
+}
+
+/// Mutaciones aleatorias deterministas: nunca debe haber panico.
+#[test]
+fn fuzz_mutations_never_panic() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut base: Vec<Vec<u8>> = samples_to_browser().iter().map(ToBrowser::encode).collect();
+    base.extend(samples_to_renderer().iter().map(ToRenderer::encode));
+    let mut ok = 0;
+    for i in 0..60_000 {
+        let mut b = base[i % base.len()].clone();
+        let flips = 1 + (next() % 4) as usize;
+        for _ in 0..flips {
+            if b.is_empty() {
+                break;
+            }
+            let p = (next() as usize) % b.len();
+            match next() % 3 {
+                0 => b[p] = next() as u8,
+                1 => {
+                    b.truncate(p);
+                }
+                _ => b.insert(p, next() as u8),
+            }
+        }
+        if ToBrowser::decode(&b).is_ok() {
+            ok += 1;
+        }
+        let _ = ToRenderer::decode(&b);
+    }
+    // Algunas mutaciones siguen siendo validas (valores numericos); la mayoria no.
+    assert!(ok < 60_000);
+    // Basura pura.
+    for len in 0..512usize {
+        let b: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+        let _ = ToBrowser::decode(&b);
+        let _ = ToRenderer::decode(&b);
+    }
+}
+
+#[test]
+fn surface_layout() {
+    let l = SurfaceLayout::new(100, 50).unwrap();
+    assert_eq!(l.stride(), 400);
+    assert_eq!(l.buffer_offset(0), Some(64));
+    assert_eq!(l.buffer_offset(1), Some(64 + 20_000));
+    assert_eq!(l.buffer_offset(2), None);
+    assert_eq!(l.total_len(), 64 + 40_000);
+    assert!(SurfaceLayout::new(0, 10).is_none());
+    assert!(SurfaceLayout::new(16_384, 16_384).is_none(), "2 GiB supera el maximo");
+    assert_eq!(Rect::new(-5, -5, 10, 10).clip(3, 3), Some(Rect::new(0, 0, 3, 3)));
+    assert_eq!(Rect::new(5, 5, 10, 10).clip(3, 3), None);
+}
