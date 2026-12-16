@@ -119,8 +119,9 @@ impl Frame {
     }
 
     /// Memoria aproximada de las marcas y de los elementos, sin glifos ni imagenes.
-    pub(crate) fn memory(&self) -> usize {
-        self.marks.capacity() * size_of::<Mark>() + self.list.items.capacity() * size_of::<rsm_gfx::Item>()
+    pub fn memory(&self) -> usize {
+        let images: usize = self.list.images.iter().map(|i| i.bytes()).sum();
+        self.marks.capacity() * size_of::<Mark>() + self.list.bytes().saturating_sub(images)
     }
 
     /// Cuanto se mueve un espacio respecto a como se grabo, con el desplazamiento `at`.

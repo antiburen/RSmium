@@ -81,6 +81,15 @@ fn geometry_scroll_and_media_queries() {
     assert_eq!(t.page.scroll_position().1, 500.0);
     t.tick(20);
     assert_eq!(t.js("scrollY + '|' + vistos + '|' + a.getBoundingClientRect().top"), "500|1|-500");
+    // Sin opciones alinea arriba; lo demas, segun `block`.
+    t.js("a.insertAdjacentHTML('beforebegin', '<p id=m style=\"margin:0;height:30px;position:absolute;top:1000px\">m</p>'); document.getElementById('m').scrollIntoView()");
+    assert_eq!(t.page.scroll_position().1, 1000.0);
+    t.js("document.getElementById('m').scrollIntoView({ block: 'nearest' })");
+    assert_eq!(t.page.scroll_position().1, 1000.0);
+    t.js("document.getElementById('m').scrollIntoView(false)");
+    assert_eq!(t.page.scroll_position().1, 430.0);
+    t.js("document.getElementById('m').scrollIntoView({ block: 'center' })");
+    assert_eq!(t.page.scroll_position().1, 715.0);
     t.js("b.scrollIntoView()");
     assert_eq!(t.page.scroll_position().1, 1430.0);
     // El modo oscuro llega a matchMedia y avisa a quien escucha.

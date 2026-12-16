@@ -30,6 +30,7 @@ mod input;
 pub mod limits;
 mod page;
 mod paint;
+mod pictures;
 mod pool;
 mod script;
 mod scripted;

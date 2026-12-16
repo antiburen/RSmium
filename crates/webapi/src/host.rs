@@ -189,6 +189,17 @@ pub struct NavigationRequest {
 ///
 /// Ningun metodo puede volver a entrar en la [`crate::Window`]: se llaman con
 /// el documento prestado.
+/// Estado de la imagen de un `<img>`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImageState {
+    /// Tamano natural en px CSS, con la densidad ya descontada, si se puede mostrar.
+    pub natural: Option<(u32, u32)>,
+    /// URL de la imagen actual.
+    pub current_src: String,
+    /// No queda nada por cargar, haya salido bien o mal.
+    pub complete: bool,
+}
+
 pub trait Host {
     // ---- reloj ----
     /// Milisegundos monotonicos desde el inicio de la navegacion.
@@ -260,10 +271,17 @@ pub trait Host {
         let _ = (doc, target, root, margin);
         None
     }
-    /// Tamano natural de una imagen ya decodificada.
-    fn image_natural_size(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32)> {
+    /// Estado de la imagen de un `<img>`, este o no en el documento.
+    fn image_state(&mut self, doc: &Document, node: NodeId) -> ImageState {
         let _ = (doc, node);
-        None
+        ImageState::default()
+    }
+    /// Un `<img>` puede tener otra imagen: cambio un atributo de los que la eligen
+    /// (`forced`, que la vuelve a cargar aunque salga la misma) o aparecio ya con ellos en un
+    /// arbol separado. El integrador avisa con [`crate::Window::element_loaded`] al terminar,
+    /// o con [`crate::Window::image_idle`] si no hay nada que cargar.
+    fn image_changed(&mut self, doc: &Document, node: NodeId, forced: bool) {
+        let _ = (doc, node, forced);
     }
 
     // ---- estilos ----

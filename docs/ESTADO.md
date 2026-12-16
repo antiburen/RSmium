@@ -90,7 +90,8 @@ No soportado o pendiente:
 - Hinting (el texto se dibuja en escala de grises sin hinting) y texto vertical.
 - Emoji en formatos `sbix`, `CBDT` y `SVG`; variaciones de COLRv1; `MVAR` y `avar` v2.
 - Colecciones dentro de WOFF2. La reconstrucción de `glyf` en WOFF2 y CFF2 con `blend` no están probados con archivos reales.
-- Las fuentes se cargan enteras en memoria, dentro de un presupuesto.
+- Las fuentes del sistema se usan mapeadas desde su archivo (solo ocupa memoria lo que se consulta y lo comparten
+  todos los procesos); las fuentes web siguen enteras en memoria, dentro de un presupuesto.
 
 ## gfx
 
@@ -159,7 +160,7 @@ No soportado o pendiente:
 
 ## layout
 
-Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 292 de 302 casos (97 %).
+Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 297 de 307 casos (97 %).
 En casos aleatorios: 99,5 % en los pequeños, 97,3 % en los medianos y 92 % en los muy grandes.
 
 No soportado o pendiente:
@@ -214,6 +215,15 @@ No soportado o pendiente:
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
 - iframes, `<object>`, `<embed>`, `<meta name=viewport>` y hojas alternativas.
+- Desplazamiento: lo anima y lo pinta un hilo compositor del renderer con una lista grabada de varias pantallas (con
+  presupuesto en bytes), al ritmo del refresco del monitor y sin esperar a scripts ni a layout. Solo el del documento:
+  las cajas con barra propia y las páginas con fondos fijos o `sticky` dentro de transformaciones los mueve la página.
+  Medido en es.wikipedia.org/wiki/España a 1400×900: 1,2-1,5 ms de mediana por fotograma y 16,7 ms entre fotogramas
+  (máximo 17-33 ms); 103 MB de memoria privada del renderer al cargar y 125 MB tras recorrerla. De esa memoria, el heap
+  de JavaScript es lo mayor (unos 36 MB; en elpais.com, 65 de 92 MB): pendiente de reducir en `rsm-js`.
+- Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
+  basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
+- `@supports` da por admitido `mask-image`, que solo se pinta como icono de un color.
 - `backdrop-filter`, filtros SVG, `border-image`, `background-blend-mode`; máscaras solo como icono de un color.
 - SVG: filtros, máscaras, patrones, marcadores, `<image>`, `foreignObject`, `textPath` y animaciones.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.

@@ -312,7 +312,9 @@ fn clone_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_node(cx, rt, call)?;
     let deep = to_bool(rt, call.arg(0));
     let c = domcore::clone_node(cx, rt, n, deep)?;
-    cx.wrap(rt, c)
+    let w = cx.wrap(rt, c)?;
+    crate::insertion::detached_images(cx, rt, c)?;
+    Ok(w)
 }
 
 /// "equals" del DOM Standard, iterativo.

@@ -70,6 +70,7 @@ struct View {
     /// Fotogramas desde el ultimo resumen: duraciones, e inicio del ultimo para medir huecos.
     times: Vec<f32>,
     gaps: Vec<f32>,
+    /// Solo si despues de el quedo movimiento por mostrar: lo demas son pausas, no tirones.
     last: Option<Instant>,
 }
 
@@ -260,6 +261,8 @@ impl Compositor {
                 Painted::Blocked => {}
                 Painted::Same => {
                     ask |= v.composer.gliding();
+                    // No habia nada nuevo que ensenar: no cuenta como espera.
+                    v.last = v.composer.gliding().then_some(now);
                     if std::mem::take(&mut v.unseen) {
                         let _ = self.main.send(Wake::Shown(page));
                     }
@@ -271,7 +274,8 @@ impl Compositor {
                     if std::mem::take(&mut v.unseen) {
                         let _ = self.main.send(Wake::Shown(page));
                     }
-                    if let Some(text) = v.measure(now) {
+                    let more = v.composer.gliding();
+                    if let Some(text) = v.measure(now, more) {
                         let m = ToBrowser::Console { page, doc: v.doc, level: ConsoleLevel::Debug, message: text, source: "rsm:tiempos".into(), line: 0 };
                         let _ = self.chan.send(&m.encode());
                     }
@@ -295,14 +299,15 @@ impl Compositor {
 }
 
 impl View {
-    /// Apunta lo que costo un fotograma y cuanto paso desde el anterior si iban seguidos. Cada
+    /// Apunta lo que costo un fotograma y cuanto paso desde el anterior si entre ambos habia
+    /// movimiento que mostrar (`more`: lo sigue habiendo). Cada
     /// cierto numero, un resumen para la consola.
-    fn measure(&mut self, start: Instant) -> Option<String> {
+    fn measure(&mut self, start: Instant, more: bool) -> Option<String> {
         self.times.push(start.elapsed().as_secs_f32() * 1000.0);
-        if let Some(gap) = self.last.map(|l| start.duration_since(l).as_secs_f32() * 1000.0).filter(|g| *g < 250.0) {
-            self.gaps.push(gap);
+        if let Some(l) = self.last {
+            self.gaps.push(start.duration_since(l).as_secs_f32() * 1000.0);
         }
-        self.last = Some(start);
+        self.last = more.then_some(start);
         if self.times.len() < FRAMES_PER_REPORT as usize {
             return None;
         }

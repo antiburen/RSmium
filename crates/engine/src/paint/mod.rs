@@ -15,6 +15,7 @@ pub(crate) use text::draw_run;
 use crate::compose::{Composer, Composition, Frame, ScrollOrder, Space};
 use crate::display::{Recorded, Recorder};
 use crate::forms::Kind;
+use crate::limits::LIST_BUDGET;
 use crate::images::Status;
 use crate::svg;
 use crate::util;
@@ -56,6 +57,8 @@ pub(crate) struct Canvas {
     pub serial: u32,
     /// Fotograma ya entregado al compositor.
     handed: bool,
+    /// Parte de [`OVERSCAN`] que se usa: baja si la lista grabada ocupa demasiado.
+    shrink: u8,
     /// Compositor propio, cuando el anfitrion no tiene uno.
     local: Composer,
     ready: Option<Composition>,
@@ -184,7 +187,8 @@ impl View {
         let port = Rect::new(0.0, 0.0, w, h);
         let view = if self.env.composited {
             // Solo crece en los ejes que se desplazan, y nada mas que hasta donde se llega.
-            let (x, y) = (w * OVERSCAN / 3.0, (h * OVERSCAN).round());
+            let k = OVERSCAN / f32::from(1u8 << canvas.shrink.min(3));
+            let (x, y) = (w * k / 3.0, (h * k).round());
             let reach = |v: f32, max: f32| v.max(0.0).min(max.max(0.0)).ceil();
             let (l, r) = (reach((m.left - m.min_left) * s, x), reach((m.max_left - m.left) * s, x));
             Rect::from_ltrb(-l, -reach(m.top * s, y), w + r, h + reach((m.max_top - m.top) * s, y))
@@ -226,6 +230,13 @@ impl View {
             scale: s,
             reduced_motion: self.env.reduced_motion,
         };
+        // Presupuesto en bytes: una pagina muy densa se graba con menos margen.
+        let bytes = frame.memory();
+        if bytes > LIST_BUDGET {
+            canvas.shrink = (canvas.shrink + 1).min(3);
+        } else if bytes < LIST_BUDGET / 4 {
+            canvas.shrink = canvas.shrink.saturating_sub(1);
+        }
         (canvas.frame, canvas.stale, canvas.handed) = (Some(Arc::new(frame)), false, false);
         self.canvas = canvas;
     }

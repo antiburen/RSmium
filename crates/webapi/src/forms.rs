@@ -1359,6 +1359,11 @@ pub(crate) fn dialog_details_extras(name: &str, c: Cls) -> Cls {
 
 // ---- img ----
 
+/// Un `<img>` declara alguna imagen.
+pub(crate) fn image_source(d: &rsm_dom::Document, n: NodeId) -> bool {
+    get_attr(d, n, "src").is_some_and(|s| !s.is_empty()) || has_attr(d, n, "srcset")
+}
+
 pub(crate) fn image_extras(c: Cls) -> Cls {
     let size = |which: u8| {
         move |cx: &Cx, rt: &mut Runtime, call: &CallInfo| {
@@ -1369,7 +1374,7 @@ pub(crate) fn image_extras(c: Cls) -> Cls {
                 Some(r) if cx.doc().is_connected(n) => if which == 0 { r.width } else { r.height },
                 _ => match get_attr(&cx.doc(), n, attr).and_then(|s| parse_int(&s)).filter(|v| *v >= 0) {
                     Some(v) => v as f64,
-                    None => cx.with_host(|h, d| h.image_natural_size(d, n)).map_or(0.0, |s| if which == 0 { s.0 as f64 } else { s.1 as f64 }),
+                    None => cx.with_host(|h, d| h.image_state(d, n)).natural.map_or(0.0, |s| if which == 0 { s.0 as f64 } else { s.1 as f64 }),
                 },
             };
             num(v.floor())
@@ -1378,7 +1383,7 @@ pub(crate) fn image_extras(c: Cls) -> Cls {
     let natural = |which: u8| {
         move |cx: &Cx, rt: &mut Runtime, call: &CallInfo| {
             let n = this_element(cx, rt, call)?;
-            let s = cx.with_host(|h, d| h.image_natural_size(d, n));
+            let s = cx.with_host(|h, d| h.image_state(d, n)).natural;
             num(s.map_or(0.0, |s| if which == 0 { s.0 as f64 } else { s.1 as f64 }))
         }
     };
@@ -1398,15 +1403,11 @@ pub(crate) fn image_extras(c: Cls) -> Cls {
     .getter("naturalHeight", natural(1))
     .getter("complete", |cx, rt, call| {
         let n = this_element(cx, rt, call)?;
-        let src = get_attr(&cx.doc(), n, "src").unwrap_or_default();
-        let done = cx.page.borrow().ev.loaded_images.contains(&n);
-        boolean(src.is_empty() || done || cx.with_host(|h, d| h.image_natural_size(d, n)).is_some())
+        boolean(!image_source(&cx.doc(), n) || cx.with_host(|h, d| h.image_state(d, n)).complete)
     })
     .getter("currentSrc", |cx, rt, call| {
         let n = this_element(cx, rt, call)?;
-        let src = get_attr(&cx.doc(), n, "src").unwrap_or_default();
-        let v = if src.is_empty() { String::new() } else { crate::page::resolve(cx, &src).map(|u| u.as_str().to_string()).unwrap_or_default() };
-        sv(rt, &v)
+        sv(rt, &cx.with_host(|h, d| h.image_state(d, n)).current_src)
     })
     .getter("x", |cx, rt, call| {
         let n = this_element(cx, rt, call)?;

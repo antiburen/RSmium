@@ -70,12 +70,16 @@ pub(crate) struct NodeImage {
     pub key: Rc<str>,
     /// Pixeles de imagen por px CSS.
     pub density: f32,
+    /// La que la sustituira cuando llegue, con su densidad.
+    pub next: Option<(Rc<str>, f32)>,
 }
 
 /// Lo que comparten la vista y el layout.
 pub(crate) struct Shared {
     pub images: RefCell<Images>,
     pub nodes: RefCell<HashMap<NodeId, NodeImage>>,
+    /// `<img>` que un script cambio y aun no se han revisado.
+    pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
     pub shaper: RefCell<Rc<TextShaper>>,
     base: RefCell<Url>,
@@ -85,6 +89,10 @@ pub(crate) struct Shared {
 impl Shared {
     pub fn shaper(&self) -> Rc<TextShaper> {
         self.shaper.borrow().clone()
+    }
+
+    pub fn base(&self) -> Url {
+        self.base.borrow().clone()
     }
 
     /// URL absoluta de un `url()`. `None` si no es valida o solo es un fragmento.
@@ -253,7 +261,7 @@ pub(crate) struct View {
     /// Aviso de validacion junto a un control.
     pub bubble: Option<(NodeId, String)>,
     /// Imagenes y fuentes que hay que pedir.
-    pub want_images: Vec<Rc<str>>,
+    pub want_images: Vec<(Rc<str>, Option<String>)>,
     pub want_fonts: Vec<FontRequest>,
     /// Los estilos pueden haber cambiado.
     dirty: bool,
@@ -298,6 +306,7 @@ impl View {
         let shared = Rc::new(Shared {
             images: RefCell::new(Images::new(env.fonts.clone(), env.waker.clone(), env.visible)),
             nodes: RefCell::default(),
+            dirty_images: RefCell::default(),
             forms: RefCell::default(),
             shaper: RefCell::new(shaper.clone()),
             base: RefCell::new(base.clone()),
@@ -431,7 +440,6 @@ impl View {
             self.selection = None;
         }
         self.shared.forms.borrow_mut().prune(doc);
-        self.shared.nodes.borrow_mut().retain(|n, _| doc.get(*n).is_some());
     }
 
     pub fn attribute_changed(&mut self, doc: &Document, n: NodeId, name: &str, old: Option<&str>) {
@@ -593,9 +601,11 @@ impl View {
 
     /// Pide la imagen de una URL si aun no se conoce.
     pub fn request_image(&mut self, key: &Rc<str>) {
-        if self.shared.images.borrow_mut().add(key) {
-            self.want_images.push(key.clone());
+        let mut images = self.shared.images.borrow_mut();
+        if images.add(key, false) {
+            self.want_images.push((key.clone(), None));
         }
+        images.hold(key);
     }
 
     /// Imagenes de los estilos de los elementos que generan caja.
@@ -620,38 +630,6 @@ impl View {
                 self.request_image(&k);
             }
         }
-    }
-
-    /// Elige la imagen de un `<img>`, `<input type=image>` o `<video poster>` y la pide, salvo
-    /// que sea diferida y quede lejos. Devuelve `true` si queda esperando a acercarse.
-    pub fn load_image(&mut self, doc: &Document, n: NodeId, base: &Url, near: bool) -> bool {
-        let Some(e) = doc.element(n) else { return false };
-        let picked = if e.is_html("img") {
-            pick_source(doc, n, &mut self.styles)
-        } else {
-            let a = if e.is_html("video") { "poster" } else { "src" };
-            e.attr(a).map(|s| (s.to_string(), 1.0))
-        };
-        let url = picked.and_then(|(s, d)| {
-            let s = trim(&s);
-            let mut u = (!s.is_empty()).then(|| base.join(s).ok()).flatten()?;
-            u.set_fragment(None);
-            allowed(&u).then(|| (Rc::<str>::from(u.as_str()), d))
-        });
-        let Some((key, density)) = url else {
-            self.shared.nodes.borrow_mut().remove(&n);
-            return false;
-        };
-        let lazy = e.attr("loading").is_some_and(|l| trim(l).eq_ignore_ascii_case("lazy"));
-        if lazy && !near && !self.shared.images.borrow().contains(&key) {
-            return true;
-        }
-        let old = self.shared.nodes.borrow_mut().insert(n, NodeImage { key: key.clone(), density });
-        self.request_image(&key);
-        if old.is_none_or(|o| o.key != key || o.density != density) {
-            self.content_resized(doc, n);
-        }
-        false
     }
 
     /// El elemento esta cerca de lo visible.
@@ -868,10 +846,9 @@ impl View {
 // --- `srcset`, `sizes` y `<picture>` ---
 
 /// Elige la imagen de un `<img>`: (URL sin resolver, densidad).
-fn pick_source(doc: &Document, n: NodeId, styles: &mut StyleEngine) -> Option<(String, f32)> {
+pub(crate) fn pick_source(doc: &Document, n: NodeId, styles: &mut StyleEngine) -> Option<(String, f32)> {
     let e = doc.element(n)?;
-    let parent = doc.get(n)?.parent()?;
-    if doc.element(parent).is_some_and(|p| p.is_html("picture")) {
+    if let Some(parent) = doc.get(n)?.parent().filter(|p| doc.element(*p).is_some_and(|p| p.is_html("picture"))) {
         for s in doc.children(parent).take_while(|c| *c != n) {
             let Some(src) = doc.element(s).filter(|x| x.is_html("source")) else { continue };
             let Some(set) = src.attr("srcset") else { continue };

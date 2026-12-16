@@ -14,7 +14,7 @@ use crate::pool;
 use rsm_css::values::{ContentItem, FontFamily};
 use rsm_css::{Font as CssFont, FontDisplay, FontFaceRule, FontSource as CssSource, PseudoElement, StyleEngine, values::Content};
 use rsm_dom::Document;
-use rsm_text::{FaceInfo, Font, FontDb, FontSource, FontStyle};
+use rsm_text::{FontBytes, FaceInfo, Font, FontDb, FontSource, FontStyle};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -29,7 +29,7 @@ const SHORT_BLOCK: Duration = Duration::from_millis(100);
 enum State {
     Idle,
     Loading { since: Instant },
-    Ready { info: Box<FaceInfo>, data: Option<Arc<[u8]>>, key: u64 },
+    Ready { info: Box<FaceInfo>, data: Option<FontBytes>, key: u64 },
     Failed,
 }
 
@@ -46,7 +46,7 @@ struct PageSource {
     base: Arc<FontDb>,
     /// Alguna cara de cada archivo de la base.
     faces: HashMap<u32, u32>,
-    web: Vec<Arc<[u8]>>,
+    web: Vec<FontBytes>,
 }
 
 impl FontSource for PageSource {
@@ -58,7 +58,7 @@ impl FontSource for PageSource {
         let a = usize::try_from(offset).ok()?.min(d.len());
         Some(d[a..a.saturating_add(len).min(d.len())].to_vec())
     }
-    fn load(&self, file: u32) -> Option<Arc<[u8]>> {
+    fn load(&self, file: u32) -> Option<FontBytes> {
         if file >= WEB_FILE {
             return self.web.get((file - WEB_FILE) as usize).cloned();
         }

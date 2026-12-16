@@ -1,11 +1,12 @@
 //! Fuentes del sistema compartidas con la interfaz y servidas a los renderers.
 
 use rsm_protocol::{ToRenderer, limits};
-use rsm_sys::ipc::{AsyncChannel, SharedAccess, SharedMemory};
+use rsm_sys::ipc::{AsyncChannel, FrozenMemory, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::SandboxedProcess;
 use rsm_text::db::DirSource;
-use rsm_text::{FontDb, FontSource};
+use rsm_text::{FontBytes, FontDb, FontSource};
 use std::os::windows::io::AsHandle;
+use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -23,10 +24,34 @@ pub struct FontShare {
     pub files: u32,
 }
 
+/// Los mismos archivos, mapeados en vez de leidos: los usan la interfaz y, por IPC, las paginas.
+struct MappedSource(Arc<DirSource>);
+
+impl FontSource for MappedSource {
+    fn file_count(&self) -> u32 {
+        self.0.file_count()
+    }
+    fn read(&self, file: u32, offset: u64, len: usize) -> Option<Vec<u8>> {
+        self.0.read(file, offset, len)
+    }
+    fn load(&self, file: u32) -> Option<FontBytes> {
+        let m = map(self.0.path(file)?)?;
+        Some(FontBytes::new(FrozenMemory::new(m).ok()?))
+    }
+    fn file_name(&self, file: u32) -> String {
+        self.0.file_name(file)
+    }
+}
+
+fn map(path: &Path) -> Option<SharedMemory> {
+    let m = SharedMemory::from_file(&std::fs::File::open(path).ok()?).ok()?;
+    (m.len() as u64 <= limits::MAX_FONT_BYTES).then_some(m)
+}
+
 impl FontShare {
     pub fn system() -> FontShare {
         let source = Arc::new(DirSource::system());
-        let db = Arc::new(FontDb::index(source.clone(), UI_FONT_BUDGET));
+        let db = Arc::new(FontDb::index(Arc::new(MappedSource(source.clone())), UI_FONT_BUDGET));
         let index = Arc::new(rsm_text::db::encode_index(db.faces()));
         let files = source.file_count().min(limits::MAX_FONT_FILES);
         FontShare { source, db, index, files }
@@ -35,7 +60,7 @@ impl FontShare {
 
 type Job = (u32, Arc<SandboxedProcess>, Arc<AsyncChannel>);
 
-/// Hilo que lee archivos de fuentes y los entrega en memoria compartida de solo lectura.
+/// Hilo que abre los archivos de fuentes y los entrega mapeados en solo lectura.
 pub struct FontServer {
     tx: Mutex<mpsc::Sender<Job>>,
 }
@@ -46,14 +71,12 @@ impl FontServer {
         let _ = std::thread::Builder::new().name("rsm-fonts".into()).spawn(move || {
             while let Ok((file, process, chan)) = rx.recv() {
                 let shared = (file < files)
-                    .then(|| source.load(file))
+                    .then(|| source.path(file))
                     .flatten()
-                    .filter(|d| !d.is_empty() && d.len() as u64 <= limits::MAX_FONT_BYTES)
-                    .and_then(|data| {
-                        let shm = SharedMemory::create(data.len()).ok()?;
-                        shm.write(0, &data).ok()?;
-                        let h = shm.share_with(process.as_handle(), SharedAccess::ReadOnly).ok()?;
-                        Some((h.0, data.len() as u64))
+                    .and_then(map)
+                    .and_then(|m| {
+                        let h = m.share_with(process.as_handle(), SharedAccess::ReadOnly).ok()?;
+                        Some((h.0, m.len() as u64))
                     });
                 let _ = chan.send(ToRenderer::FontData { file, shared }.encode());
             }

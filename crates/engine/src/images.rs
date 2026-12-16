@@ -12,7 +12,7 @@ use crate::svg::{self, SvgSize};
 use rsm_gfx::{Builder, DisplayList, IRect, Transform};
 use rsm_image::Limits;
 use rsm_text::{FontDb, TextShaper};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel, sync_channel};
@@ -62,6 +62,7 @@ struct Entry {
     broken: bool,
     player: Option<Player>,
     seen: u64,
+    held: bool,
 }
 
 pub(crate) struct Images {
@@ -106,8 +107,42 @@ impl Images {
         }
     }
 
-    /// Registra una imagen. Devuelve `true` si es nueva y hay que pedirla.
-    pub fn add(&mut self, url: &Rc<str>) -> bool {
+    /// La usa un estilo: se conserva aunque ningun elemento la tenga.
+    pub fn hold(&mut self, url: &str) {
+        if let Some(e) = self.entries.get_mut(url) {
+            e.held = true;
+        }
+    }
+
+    /// Descarta las que no estan en `used` ni las usa un estilo. Las que aun se descargan
+    /// siguen: su peticion esta en curso.
+    pub fn keep(&mut self, used: &HashSet<Rc<str>>) {
+        let mut freed = 0;
+        self.entries.retain(|k, e| {
+            let stay = e.held || e.status == Status::Loading || e.pending.is_some() || used.contains(k);
+            if !stay {
+                freed += e.data.len() + e.buf.len();
+            }
+            stay
+        });
+        self.data_bytes = self.data_bytes.saturating_sub(freed);
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Memoria de una imagen.
+    pub fn bytes_of(&self, url: &str) -> usize {
+        self.entries.get(url).map_or(0, |e| e.data.len() + e.bitmap.as_ref().map_or(0, |b| b.bytes()))
+    }
+
+    /// Registra una imagen. Devuelve `true` si es nueva y hay que pedirla. Con `retry`, una que
+    /// fallo se vuelve a pedir.
+    pub fn add(&mut self, url: &Rc<str>, retry: bool) -> bool {
+        if retry && self.entries.get(url).is_some_and(|e| e.status == Status::Failed && !e.held) {
+            self.entries.remove(url);
+        }
         if self.entries.contains_key(url) || self.entries.len() >= MAX_IMAGES {
             return false;
         }
@@ -127,6 +162,7 @@ impl Images {
                 broken: false,
                 player: None,
                 seen: 0,
+                held: false,
             },
         );
         true
@@ -294,13 +330,14 @@ impl Images {
             }
         }
         let mut used = self.pixel_bytes();
-        if used <= IMAGE_PIXEL_BUDGET {
+        let seen: usize = self.entries.values().filter(|e| e.seen >= frame).filter_map(|e| e.bitmap.as_ref()).map(|b| b.bytes()).sum();
+        if used <= IMAGE_PIXEL_BUDGET && used - seen <= IMAGE_IDLE_BUDGET {
             return;
         }
         let mut idle: Vec<(u64, Rc<str>)> = self.entries.iter().filter(|(_, e)| e.bitmap.is_some() && e.seen < frame).map(|(k, e)| (e.seen, k.clone())).collect();
         idle.sort_unstable();
         for (_, k) in idle {
-            if used <= IMAGE_PIXEL_BUDGET * 3 / 4 {
+            if used <= IMAGE_PIXEL_BUDGET * 3 / 4 && used - seen <= IMAGE_IDLE_BUDGET * 3 / 4 {
                 break;
             }
             if let Some(b) = self.entries.get_mut(&k).and_then(|e| e.bitmap.take()) {

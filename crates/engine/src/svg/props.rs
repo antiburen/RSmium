@@ -53,7 +53,8 @@ pub(crate) fn preprocess(css: &str) -> Cow<'_, str> {
                 }
                 at_decl = false;
             }
-            b'{' | b';' | b'}' => at_decl = true,
+            // Tambien las condiciones de `@supports`, que van entre parentesis.
+            b'{' | b';' | b'}' | b'(' => at_decl = true,
             c if c.is_ascii_whitespace() => {}
             c if at_decl && (c.is_ascii_alphabetic() || c == b'-') => {
                 let start = i;
@@ -197,6 +198,9 @@ mod tests {
         assert_eq!(preprocess("/* {fill:red} */ a{FILL:red}"), "/* {fill:red} */ a{--rsm-fill:red}");
         assert_eq!(preprocess("a{-webkit-mask-image:url(x)}"), "a{--rsm-mask-image:url(x)}");
         assert_eq!(preprocess("a{object-fit:fill}"), "a{object-fit:fill}");
+        // Las condiciones de `@supports` preguntan por lo mismo que luego se declara.
+        assert_eq!(preprocess("@supports not ((-webkit-mask-image:none) or (mask-image:none)){a{color:red}}"), "@supports not ((--rsm-mask-image:none) or (--rsm-mask-image:none)){a{color:red}}");
+        assert_eq!(preprocess("a:not(.mask){color:red} @media (min-width:1px){a{top:0}}"), "a:not(.mask){color:red} @media (min-width:1px){a{top:0}}");
         // No se sale del texto con una cadena o un comentario sin cerrar.
         preprocess("a{fill:'\\");
         preprocess("a{fill:x}/*");

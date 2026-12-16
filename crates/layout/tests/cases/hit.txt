@@ -28,3 +28,7 @@
 <div style="width:300px;font-size:40px">aaaa <span style="position:relative;left:-60px;top:20px">bbbb</span> cccc</div>
 ## tabla
 <table style="width:300px"><tbody><tr style="height:60px"><td></td><td style="width:100px"></td></tr><tr style="height:60px"><td colspan="2"></td></tr></tbody></table>
+## fijo dentro de un contexto de apilamiento por encima de otro
+<div style="position:fixed;inset:0;z-index:10;background:#000"></div><div style="position:absolute;z-index:11;top:0;left:0"><div style="position:relative"><div style="position:fixed;left:50px;top:50px;width:200px;height:100px"><p>dentro</p></div></div></div>
+## absoluto que escapa de una caja con opacidad
+<div style="position:relative;height:300px"><div style="opacity:.9"><span style="position:absolute;left:20px;top:20px;width:100px;height:100px;z-index:-1">debajo</span><div style="height:200px;width:200px;background:#eee">encima</div></div><div style="position:absolute;z-index:5;left:150px;top:150px;width:200px;height:100px"><b style="position:absolute;inset:10px">b</b></div></div>

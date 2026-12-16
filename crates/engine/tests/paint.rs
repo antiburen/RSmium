@@ -178,3 +178,16 @@ fn keyframe_animations_stop_while_hidden() {
     t.page.set_visible(&mut t.host, true);
     assert_eq!(t.host.damage.last(), Some(&None));
 }
+
+#[test]
+fn mask_icons_are_used_instead_of_their_fallback() {
+    let mut t = Test::new();
+    let icon = "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20'/></svg>\")";
+    t.load(&format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:black}} i{{display:block;width:20px;height:20px}}
+         @supports not ((-webkit-mask-image:none) or (mask-image:none)){{i{{background-image:{icon}}}}}
+         @supports (-webkit-mask-image:none) or (mask-image:none){{i{{-webkit-mask-image:{icon};mask-image:{icon};background-color:white}}}}</style><i></i>"
+    ));
+    let p = raster(&t.paint(), 40, 40);
+    assert_eq!(pixel(&p, 40, 10, 10), (255, 255, 255));
+}

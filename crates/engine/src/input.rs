@@ -94,6 +94,15 @@ fn cursor_of(k: CursorKind) -> Option<Cursor> {
     })
 }
 
+/// Donde queda un elemento al llevarlo a la vista (`scrollIntoView`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Align {
+    Nearest,
+    Start,
+    Center,
+    End,
+}
+
 impl Doc {
     fn css(&self, x: i32, y: i32) -> (f32, f32) {
         let s = self.view.env.px();
@@ -180,7 +189,7 @@ impl Doc {
     }
 
     /// Desplaza lo necesario para que un rectangulo del viewport quede a la vista.
-    pub(crate) fn reveal(&mut self, n: NodeId, center: bool) {
+    pub(crate) fn reveal(&mut self, n: NodeId, block: Align) {
         self.flush();
         let doc = self.dom.doc();
         let Some(root) = doc.document_element() else { return };
@@ -190,18 +199,15 @@ impl Doc {
             let client = self.view.layout.client_rect(a);
             let port = Rect::new(port.x, port.y, client.w, client.h);
             let Some(r) = self.view.layout.bounding_client_rect(n) else { return };
-            let axis = |lo: f32, len: f32, p0: f32, plen: f32| {
-                if lo >= p0 && lo + len <= p0 + plen {
-                    0.0
-                } else if center {
-                    lo + len / 2.0 - (p0 + plen / 2.0)
-                } else if lo < p0 || len > plen {
-                    lo - p0
-                } else {
-                    lo + len - (p0 + plen)
-                }
+            let axis = |lo: f32, len: f32, p0: f32, plen: f32, to: Align| match to {
+                Align::Start => lo - p0,
+                Align::End => lo + len - (p0 + plen),
+                Align::Center => lo + len / 2.0 - (p0 + plen / 2.0),
+                Align::Nearest if lo >= p0 && lo + len <= p0 + plen => 0.0,
+                Align::Nearest if lo < p0 || len > plen => lo - p0,
+                Align::Nearest => lo + len - (p0 + plen),
             };
-            let (dx, dy) = (axis(r.x, r.w, port.x, port.w), axis(r.y, r.h, port.y, port.h));
+            let (dx, dy) = (axis(r.x, r.w, port.x, port.w, Align::Nearest), axis(r.y, r.h, port.y, port.h, block));
             if dx != 0.0 || dy != 0.0 {
                 let m = self.view.layout.scroll_metrics(a);
                 self.view.scroll_to(doc, a, m.left + dx, m.top + dy);
@@ -789,7 +795,7 @@ impl Doc {
                     }
                 }
                 self.focus(Some(n), true);
-                self.reveal(n, false);
+                self.reveal(n, Align::Nearest);
                 self.view.bubble = Some((n, why));
                 self.view.canvas.stale = true;
                 return;
@@ -1145,7 +1151,7 @@ impl Doc {
             c.edit.select_all();
         }
         self.view.selection = None;
-        self.reveal(n, false);
+        self.reveal(n, Align::Nearest);
     }
 
     // --- Edicion ---
@@ -1347,7 +1353,7 @@ impl Doc {
             let shown = self.view.layout.caret_rect(TextPosition { node, offset });
             let (_, vh) = self.view.env.css_size();
             if shown.is_none_or(|r| r.y < 0.0 || r.bottom() > vh) {
-                self.reveal(parent, false);
+                self.reveal(parent, Align::Nearest);
             }
         }
         let doc = self.dom.doc();
