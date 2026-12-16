@@ -1,1 +1,139 @@
-//! Motor JavaScript: parser, bytecode, VM y GC
+//! Motor JavaScript de RSmium: parser, compilador a bytecode, maquina virtual y
+//! recolector de basura. No conoce el DOM: el integrador expone sus objetos
+//! mediante funciones y clases del anfitrion.
+//!
+//! Solo usa `std`, no contiene `unsafe` y trata todo script como hostil: limites
+//! de memoria, de pila y de anidamiento, expresiones regulares con presupuesto de
+//! pasos e interrupcion por tiempo o desde otro hilo.
+//!
+//! # Ejemplo
+//!
+//! ```
+//! use rsm_js::{ClassBuilder, Limits, Runtime, Value};
+//! use std::cell::RefCell;
+//! use std::rc::Rc;
+//! use std::time::Duration;
+//!
+//! let mut rt = Runtime::new(Limits { heap_bytes: 32 << 20, ..Limits::default() });
+//! rt.set_time_budget(Some(Duration::from_secs(2)));
+//!
+//! // Funcion del anfitrion con estado asociado.
+//! let log: Rc<RefCell<Vec<String>>> = Rc::default();
+//! let sink = log.clone();
+//! rt.register_function("print", 1, move |rt, call| {
+//!     let text = rt.value_to_string(call.arg(0)).map_err(|e| e.value)?;
+//!     sink.borrow_mut().push(text);
+//!     Ok(Value::UNDEFINED)
+//! });
+//!
+//! // Clase del anfitrion: cada objeto lleva un u64 opaco.
+//! let node = rt.register_class(
+//!     ClassBuilder::new("Node")
+//!         .getter("id", |rt, call| Ok(Value::number(rt.host_data(call.this).map_or(0, |d| d.1) as f64)))
+//!         .method("describe", 0, |rt, call| {
+//!             let id = rt.host_data(call.this).map_or(0, |d| d.1);
+//!             Ok(rt.string(&format!("nodo {id}")))
+//!         }),
+//! );
+//! let n = rt.new_host_object(node, 7);
+//! let global = rt.global_object();
+//! rt.set_property(global, "raiz", n).unwrap();
+//!
+//! let v = rt.eval("print(raiz.describe()); [1, 2, 3].map(x => x * raiz.id).join()", "ejemplo.js").unwrap();
+//! assert_eq!(rt.value_to_string(v).unwrap(), "7,14,21");
+//! assert_eq!(log.borrow().as_slice(), ["nodo 7"]);
+//!
+//! // Llamar a una funcion JS desde Rust; la raiz la protege del GC.
+//! let f = rt.eval("(a, b) => a + b", "suma.js").unwrap();
+//! let f = rt.root(f);
+//! let r = rt.call_function(f.get(&rt), Value::UNDEFINED, &[Value::number(2.0), Value::number(3.0)]).unwrap();
+//! assert_eq!(r.as_number(), Some(5.0));
+//!
+//! // Promesa creada por el anfitrion y microtareas.
+//! let p = rt.create_promise();
+//! rt.set_property(global, "pendiente", p).unwrap();
+//! rt.eval("var visto; pendiente.then(v => { visto = v })", "promesa.js").unwrap();
+//! let p = rt.get_property(global, "pendiente").unwrap();
+//! rt.fulfill_promise(p, Value::number(42.0)).unwrap();
+//! rt.run_microtasks().unwrap();
+//! let visto = rt.get_property(global, "visto").unwrap();
+//! assert_eq!(visto.as_number(), Some(42.0));
+//!
+//! // Los errores llevan mensaje, linea y columna.
+//! let e = rt.eval("let x = 1;\nx.y.z", "fallo.js").unwrap_err();
+//! assert_eq!((e.name.as_str(), e.line, e.column), ("TypeError", 2, 4));
+//!
+//! // Un bucle infinito se corta por presupuesto de tiempo.
+//! rt.set_time_budget(Some(Duration::from_millis(20)));
+//! let e = rt.eval("for (;;) {}", "bucle.js").unwrap_err();
+//! assert_eq!(e.kind, rsm_js::ErrorKind::Timeout);
+//! assert!(rt.memory_usage() > 0);
+//! ```
+//!
+//! # Validez de los valores
+//!
+//! [`Value`] es un identificador de 8 bytes que no mantiene vivo lo que
+//! referencia. Un valor devuelto por el runtime es valido hasta la siguiente
+//! llamada al runtime que ejecute codigo; para conservarlo mas tiempo hay que
+//! enraizarlo con [`Runtime::root`]. Usar un valor caducado no compromete la
+//! memoria (los accesos van por indice y estan comprobados), pero puede
+//! referirse a otro objeto.
+//!
+//! # No soportado
+//!
+//! - Modulos ES: se analizan ([`Runtime::check_syntax_of`]) pero no se evaluan;
+//!   `import()` devuelve una promesa rechazada.
+//! - `Intl` (`localeCompare` ordena por punto de codigo y los `toLocale*String`
+//!   no localizan), varios realms por runtime, `SharedArrayBuffer`, `Atomics` y
+//!   `FinalizationRegistry`.
+//! - Lo posterior a ES2023, salvo `groupBy`, `Promise.withResolvers` y
+//!   `isWellFormed`: faltan el global `Iterator` y sus ayudantes, las operaciones
+//!   de conjuntos de `Set`, los ArrayBuffer redimensionables y `Temporal`.
+//! - RegExp: cadenas de varios caracteres en clases `v` y propiedades de
+//!   secuencias (`RGI_Emoji`...), y algunas propiedades binarias (`Dash`,
+//!   `Diacritic`, `Ideographic`...). Dan SyntaxError. Un patron que agota el
+//!   presupuesto de pasos lanza Error.
+//! - `Date` usa un desplazamiento horario fijo ([`Runtime::set_timezone_offset`]),
+//!   sin horario de verano.
+//!
+//! # Pila nativa
+//!
+//! Las llamadas JS no consumen pila nativa; si las reentradas desde codigo nativo
+//! (callbacks, getters, conversiones), acotadas por [`Limits::native_depth`]. Con
+//! el valor por defecto basta 1 MiB de pila. Los fuentes grandes o muy anidados se
+//! analizan en un hilo auxiliar temporal: si el proceso no puede crear hilos, solo
+//! se admite anidamiento moderado.
+
+// Los metodos `to_*` siguen los nombres de las operaciones abstractas de ECMAScript y
+// mutan el runtime; `Box<Vec>` y `Box<HashMap>` mantienen pequeno el tipo de objeto.
+#![allow(clippy::wrong_self_convention, clippy::box_collection)]
+
+mod api;
+mod ast;
+mod bigint;
+mod builtins;
+mod bytecode;
+mod compile_expr;
+mod compile_stmt;
+mod compiler;
+mod eval;
+mod heap;
+mod interp;
+mod lexer;
+mod numconv;
+mod object;
+mod ops;
+mod parser;
+mod regexp;
+mod runtime;
+mod strings;
+mod unicode;
+mod unicode_data;
+mod value;
+
+#[cfg(test)]
+mod parser_tests;
+
+pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostResult, InterruptHandle, JsError, Rooted, ValueType};
+pub use runtime::{Limits, Runtime};
+pub use value::Value;

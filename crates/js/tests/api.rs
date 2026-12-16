@@ -1,0 +1,236 @@
+//! API del integrador: funciones, clases e interceptores del anfitrion, errores,
+//! promesas, limites y datos binarios.
+
+mod common;
+use common::{ev_in, runtime, show};
+use rsm_js::{ClassBuilder, ErrorKind, ErrorType, Limits, Runtime, Value, ValueType};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[test]
+fn funciones_con_estado() {
+    let mut rt = runtime();
+    let n = Rc::new(RefCell::new(0));
+    let c = n.clone();
+    rt.register_function("cuenta", 2, move |_, info| {
+        *c.borrow_mut() += info.args.len();
+        Ok(Value::from(*c.borrow() as u32))
+    });
+    assert_eq!(ev_in(&mut rt, "cuenta(1, 2); cuenta(3) + cuenta.name + cuenta.length"), "3cuenta2");
+    assert_eq!(*n.borrow(), 3);
+    rt.register_function("falla", 0, |rt, _| Err(rt.new_error(ErrorType::TypeError, "del anfitrion")));
+    assert_eq!(ev_in(&mut rt, "try { falla() } catch (e) { e instanceof TypeError && e.message }"), "del anfitrion");
+    // No es constructor.
+    assert!(ev_in(&mut rt, "new cuenta()").starts_with("TypeError"));
+}
+
+#[test]
+fn clases_del_anfitrion() {
+    let mut rt = runtime();
+    let names: Rc<RefCell<BTreeMap<u64, String>>> = Rc::default();
+    let base = rt.register_class(ClassBuilder::new("Base").method("tipo", 0, |rt, _| Ok(rt.string("base"))));
+    let (g, s, k) = (names.clone(), names.clone(), names.clone());
+    let id = Rc::new(RefCell::new(None));
+    let id2 = id.clone();
+    let class = rt.register_class(
+        ClassBuilder::new("Elemento")
+            .parent(base)
+            .constructor(move |rt, call| {
+                if call.new_target.is_none() {
+                    return Err(rt.new_error(ErrorType::TypeError, "falta new"));
+                }
+                let name = rt.value_to_string(call.arg(0)).map_err(|e| e.value)?;
+                let n = k.borrow().len() as u64 + 1;
+                k.borrow_mut().insert(n, name);
+                let class = id2.borrow().ok_or(Value::UNDEFINED)?;
+                rt.new_host_object_for(call, class, n)
+            })
+            .accessor(
+                "nombre",
+                move |rt, call| {
+                    let Some((_, d)) = rt.host_data(call.this) else { return Err(rt.new_error(ErrorType::TypeError, "receptor invalido")) };
+                    let s = g.borrow().get(&d).cloned().unwrap_or_default();
+                    Ok(rt.string(&s))
+                },
+                move |rt, call| {
+                    let v = rt.value_to_string(call.arg(0)).map_err(|e| e.value)?;
+                    if let Some((_, d)) = rt.host_data(call.this) {
+                        s.borrow_mut().insert(d, v);
+                    }
+                    Ok(Value::UNDEFINED)
+                },
+            )
+            .static_method("crear", 0, |rt, _| Ok(rt.string("estatico"))),
+    );
+    *id.borrow_mut() = Some(class);
+    assert_eq!(ev_in(&mut rt, "var e = new Elemento('div'); e.nombre += '!'; e.nombre + e.tipo() + Elemento.crear()"), "div!baseestatico");
+    assert_eq!(ev_in(&mut rt, "(e instanceof Base) + String(e) + (e.constructor === Elemento)"), "true[object Elemento]true");
+    assert_eq!(ev_in(&mut rt, "class Mio extends Elemento { doble() { return this.nombre + this.nombre } } new Mio('x').doble()"), "xx");
+    assert!(ev_in(&mut rt, "Elemento('a')").contains("falta new"));
+    assert!(ev_in(&mut rt, "new Base()").contains("Illegal constructor"));
+    assert!(ev_in(&mut rt, "Object.getOwnPropertyDescriptor(Elemento.prototype, 'nombre').get.call({})").contains("receptor invalido"));
+    assert_eq!(names.borrow().get(&1).map(String::as_str), Some("div!"));
+    // Los expandos del script conviven con el objeto del anfitrion.
+    assert_eq!(ev_in(&mut rt, "e.extra = {a: 1}; e.extra.a + Object.keys(e).join()"), "1extra");
+}
+
+#[test]
+fn interceptores() {
+    let mut rt = runtime();
+    let data: Rc<RefCell<BTreeMap<String, String>>> = Rc::default();
+    let (g, s, d, e) = (data.clone(), data.clone(), data.clone(), data.clone());
+    let class = rt.register_class(
+        ClassBuilder::new("Almacen")
+            .named_getter(move |rt, _, k| Ok(g.borrow().get(k).cloned().map(|v| rt.string(&v))))
+            .named_setter(move |rt, _, k, v| {
+                if k == "prohibido" {
+                    return Err(rt.new_error(ErrorType::RangeError, "no"));
+                }
+                let v = rt.value_to_string(v).map_err(|e| e.value)?;
+                s.borrow_mut().insert(k.into(), v);
+                Ok(true)
+            })
+            .named_deleter(move |_, _, k| Ok(d.borrow_mut().remove(k).is_some()))
+            .named_enumerator(move |_, _| e.borrow().keys().cloned().collect())
+            .indexed_getter(|_, d, i| Ok((i < 3).then(|| Value::from(i * 10 + d as u32))))
+            .indexed_length(|_, _| 3)
+            .method("metodo", 0, |rt, _| Ok(rt.string("m"))),
+    );
+    let o = rt.new_host_object(class, 5);
+    let global = rt.global_object();
+    rt.set_property(global, "a", o).unwrap();
+    assert_eq!(ev_in(&mut rt, "a.x = 1; a['y'] = {toString: () => 'dos'}; a.x + a.y + a.z + a.metodo()"), "1dosundefinedm");
+    assert_eq!(ev_in(&mut rt, "a[0] + ',' + a[2] + ',' + a[3] + ('x' in a) + ('q' in a) + (1 in a)"), "5,25,undefinedtruefalsetrue");
+    assert_eq!(ev_in(&mut rt, "Object.keys(a).join() + JSON.stringify(a)"), "0,1,2,x,y{\"0\":5,\"1\":15,\"2\":25,\"x\":\"1\",\"y\":\"dos\"}");
+    assert_eq!(ev_in(&mut rt, "delete a.x; var r = []; for (var k in a) r.push(k); r.join()"), "0,1,2,y,metodo");
+    assert_eq!(ev_in(&mut rt, "try { a.prohibido = 1 } catch (e) { e.name }"), "RangeError");
+    assert!(!data.borrow().contains_key("x"));
+}
+
+#[test]
+fn errores_con_posicion() {
+    let mut rt = runtime();
+    let e = rt.eval("var a = 1;\nvar b = ;\n", "s.js").unwrap_err();
+    assert_eq!((e.name.as_str(), e.line, e.column, e.source.as_str()), ("SyntaxError", 2, 9, "s.js"));
+    let e = rt.eval("function f() {\n  throw new Error('x');\n}\n\nf();", "t.js").unwrap_err();
+    assert_eq!((e.message.as_str(), e.line, e.column), ("x", 2, 9));
+    assert!(e.stack.contains("at f (t.js:2:") && e.stack.contains("t.js:5:"), "{}", e.stack);
+    assert_eq!(e.kind, ErrorKind::Thrown);
+    let e = rt.eval("var a = {}; a.\u{f1}().b", "u.js").unwrap_err();
+    assert_eq!((e.name.as_str(), e.line), ("TypeError", 1));
+    let e = rt.eval("throw {codigo: 3}", "v.js").unwrap_err();
+    let c = rt.get_property(e.value, "codigo").unwrap();
+    assert_eq!(c.as_number(), Some(3.0));
+    // Convertir un error a texto no ejecuta codigo del script.
+    let e = rt.eval("throw {get message() { pwned = 1 }, toString() { pwned = 1 }}", "w.js").unwrap_err();
+    assert!(!e.message.is_empty());
+    assert_eq!(ev_in(&mut rt, "typeof pwned"), "undefined");
+}
+
+#[test]
+fn valores() {
+    let mut rt = runtime();
+    let arr = rt.array(&[Value::from(1), Value::TRUE, Value::NULL]);
+    let o = rt.object();
+    rt.set_property(o, "lista", arr).unwrap();
+    rt.set_index(o, 7, Value::from(2.5)).unwrap();
+    rt.define_property(o, "oculta", Value::FALSE, false).unwrap();
+    assert_eq!(rt.own_property_names(o).unwrap(), ["7", "lista"]);
+    assert!(rt.has_property(o, "oculta").unwrap());
+    assert!(rt.delete_property(o, "7").unwrap());
+    assert!(rt.get_index(o, 7).unwrap().is_undefined());
+    assert_eq!(rt.type_of(arr), ValueType::Object);
+    assert!(rt.is_array_value(arr) && !rt.is_array_value(o));
+    let lone = rt.string_utf16(&[0xD800, 0x61]);
+    assert_eq!(rt.value_to_utf16(lone).unwrap(), [0xD800, 0x61]);
+    assert_eq!(rt.value_to_string(lone).unwrap(), "\u{FFFD}a");
+    let big = rt.eval("10n ** 30n", "b.js").unwrap();
+    assert_eq!(rt.type_of(big), ValueType::BigInt);
+    assert_eq!(show(&mut rt, big), format!("1{}", "0".repeat(30)));
+    assert!(rt.value_to_number(big).is_err());
+    let f = rt.eval("(class { constructor(a) { this.a = a } })", "c.js").unwrap();
+    assert_eq!(rt.type_of(f), ValueType::Function);
+    let i = rt.construct_object(f, &[Value::from(9)]).unwrap();
+    assert_eq!(rt.get_property(i, "a").unwrap().as_number(), Some(9.0));
+    let b = rt.array_buffer(&[1, 2, 3, 4]).unwrap();
+    let g = rt.global_object();
+    rt.set_property(g, "buf", b).unwrap();
+    let v = rt.eval("new Uint8Array(buf, 1, 2)[0] = 9; new Uint8Array(buf, 1, 2)", "d.js").unwrap();
+    assert_eq!(rt.buffer_bytes(v), Some(&[9, 3][..]));
+    assert_eq!(rt.detach_array_buffer(b), Some(vec![1, 9, 3, 4]));
+    assert_eq!(ev_in(&mut rt, "buf.byteLength"), "0");
+}
+
+#[test]
+fn promesas_del_anfitrion() {
+    let mut rt = runtime();
+    let g = rt.global_object();
+    for (n, ok) in [("bien", true), ("mal", false)] {
+        let p = rt.create_promise();
+        assert!(rt.promise_state(p).is_none());
+        rt.set_property(g, n, p).unwrap();
+        rt.eval(&format!("var r_{n}; {n}.then(v => r_{n} = 'ok' + v, e => r_{n} = 'no' + e)"), "p.js").unwrap();
+        let p = rt.get_property(g, n).unwrap();
+        if ok {
+            rt.fulfill_promise(p, Value::from(1)).unwrap();
+        } else {
+            rt.reject_promise_with(p, Value::from(2)).unwrap();
+        }
+        assert!(rt.has_pending_microtasks());
+        rt.run_microtasks().unwrap();
+    }
+    assert_eq!(ev_in(&mut rt, "r_bien + r_mal"), "ok1no2");
+    assert!(rt.take_unhandled_rejections().is_empty());
+    rt.eval("Promise.reject(new Error('suelta')); Promise.reject(1).catch(() => {})", "p.js").unwrap();
+    rt.run_microtasks().unwrap();
+    let u = rt.take_unhandled_rejections();
+    assert_eq!(u.len(), 1);
+    let Some(Err(reason)) = rt.promise_state(u[0]) else { panic!("deberia estar rechazada") };
+    assert_eq!(rt.to_js_error(reason).message, "suelta");
+    let f = rt.eval("(() => { micro = 'hecha' })", "q.js").unwrap();
+    rt.enqueue_microtask(f);
+    rt.run_microtasks().unwrap();
+    assert_eq!(ev_in(&mut rt, "micro"), "hecha");
+}
+
+#[test]
+fn modulos_solo_analisis() {
+    let mut rt = runtime();
+    assert!(rt.check_syntax_of("import a from 'b'; export default a; await 1;", "m.js", true).is_ok());
+    assert_eq!(rt.check_syntax_of("export {x}", "m.js", true).unwrap_err().name, "SyntaxError");
+    assert!(rt.check_syntax_of("import a from 'b'", "m.js", false).is_err());
+    rt.eval("var e; import('x').catch(x => e = x.message)", "m.js").unwrap();
+    rt.run_microtasks().unwrap();
+    assert_eq!(ev_in(&mut rt, "e"), "Dynamic import is not supported");
+}
+
+#[test]
+fn memoria_y_zona_horaria() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 4 << 20, ..Limits::default() });
+    let base = rt.memory_usage();
+    assert!(base < 1 << 20, "un runtime vacio ocupa {base} bytes");
+    rt.eval("var x = 'a'.repeat(1 << 20)", "m.js").unwrap();
+    assert!(rt.memory_usage() >= base + (1 << 20));
+    rt.eval("x = null", "m.js").unwrap();
+    rt.collect_garbage();
+    assert!(rt.memory_usage() < base + (256 << 10));
+    rt.set_timezone_offset(120);
+    assert_eq!(ev_in(&mut rt, "new Date(0).getHours() + '|' + new Date(2000, 0, 1).getTime() + '|' + new Date(0).getTimezoneOffset()"), "2|946677600000|-120");
+}
+
+/// El runtime es independiente: varios conviven en hilos distintos.
+#[test]
+fn runtimes_en_paralelo() {
+    let hs: Vec<_> = (0..4)
+        .map(|i| {
+            std::thread::spawn(move || {
+                let mut rt = runtime();
+                ev_in(&mut rt, &format!("var s = 0; for (var i = 0; i < 1e4; i++) s += {i}; s"))
+            })
+        })
+        .collect();
+    for (i, h) in hs.into_iter().enumerate() {
+        assert_eq!(h.join().unwrap(), (i * 10_000).to_string());
+    }
+}

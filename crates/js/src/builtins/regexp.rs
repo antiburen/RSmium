@@ -1,0 +1,631 @@
+//! RegExp: envoltorio del motor de `crate::regexp`.
+
+use super::iter::IT_REGEXP;
+use super::*;
+use crate::regexp::{NONE, Regex};
+use std::rc::Rc;
+
+/// Cache de expresiones compiladas: entradas y bytes maximos por entrada (4 MiB en total).
+const REGEX_CACHE: usize = 256;
+const REGEX_CACHE_ITEM: usize = 16 << 10;
+
+impl Runtime {
+    fn compile_regex(&mut self, pattern: &Str, flags: &Str) -> Res<Rc<Regex>> {
+        let key = (pattern.to_units(), flags.to_units());
+        if let Some(r) = self.regex_cache.get(&key) {
+            return Ok(r.clone());
+        }
+        self.work(key.0.len() * 4)?;
+        match crate::regexp::compile(&key.0, &key.1) {
+            Ok(r) => {
+                self.charge(r.bytes())?;
+                let r = Rc::new(r);
+                if key.0.len() + r.bytes() < REGEX_CACHE_ITEM {
+                    if self.regex_cache.len() >= REGEX_CACHE {
+                        self.regex_cache.clear();
+                    }
+                    self.regex_cache.insert(key, r.clone());
+                }
+                Ok(r)
+            }
+            Err(e) => Err(self.err(ErrKind::Syntax, &format!("Invalid regular expression: /{pattern}/{flags}: {e}"))),
+        }
+    }
+    /// Crea un RegExp intrinseco.
+    pub(crate) fn new_regexp(&mut self, pattern: StrId, flags: StrId) -> Res<Value> {
+        let proto = Value::obj(self.proto(P::RegExp));
+        self.regexp_alloc(proto, pattern, flags)
+    }
+    fn regexp_alloc(&mut self, proto: Value, pattern: StrId, flags: StrId) -> Res<Value> {
+        let (p, f) = (self.s(pattern), self.s(flags));
+        let re = self.compile_regex(&p, &f)?;
+        let o = self.new_obj_proto(proto, Kind::RegExp(Box::new(RegExpData { re, source: pattern, flags })));
+        self.heap.add_prop(o, atom::LAST_INDEX, A_W, Value::int(0));
+        Ok(Value::obj(o))
+    }
+    fn regex_of(&self, v: Value) -> Option<(ObjId, Rc<Regex>)> {
+        let o = v.as_obj()?;
+        match &self.heap.obj(o).kind {
+            Kind::RegExp(d) => Some((o, d.re.clone())),
+            _ => None,
+        }
+    }
+    fn set_last_index(&mut self, o: ObjId, v: f64) -> Res<()> {
+        // Camino directo: la propiedad ocupa la primera ranura si sigue siendo escribible.
+        if let Own::Data(_, a) = self.own(o, atom::LAST_INDEX)
+            && a & A_W != 0
+            && matches!(self.heap.obj(o).kind, Kind::RegExp(_))
+        {
+            let shape = self.heap.obj(o).shape;
+            if let Some((slot, _)) = self.heap.lookup(shape, atom::LAST_INDEX) {
+                self.heap.obj_mut(o).slots[slot as usize] = Value::number(v);
+                return Ok(());
+            }
+        }
+        self.put(o, atom::LAST_INDEX, Value::number(v))
+    }
+
+    /// RegExpBuiltinExec: array del resultado o null.
+    fn regexp_builtin_exec(&mut self, o: ObjId, re: &Rc<Regex>, s: StrId) -> Res<Value> {
+        let li = self.get_o(o, atom::LAST_INDEX)?;
+        let mut last = self.to_length(li)?;
+        let (global, sticky) = (re.flags.global, re.flags.sticky);
+        if !global && !sticky {
+            last = 0.0;
+        }
+        let st = self.s(s);
+        if last > st.len() as f64 {
+            if global || sticky {
+                self.set_last_index(o, 0.0)?;
+            }
+            return Ok(Value::NULL);
+        }
+        let caps = match re.exec(st.view(), last as usize, sticky) {
+            Ok(c) => c,
+            Err(_) => return Err(self.err(ErrKind::Error, "Regular expression too complex: step limit exceeded")),
+        };
+        self.work(st.len() / 4 + 64)?;
+        let Some(caps) = caps else {
+            if global || sticky {
+                self.set_last_index(o, 0.0)?;
+            }
+            return Ok(Value::NULL);
+        };
+        if global || sticky {
+            self.set_last_index(o, caps[1] as f64)?;
+        }
+        let n = re.ncaps as usize;
+        let mut items = Vec::with_capacity(n);
+        for i in 0..n {
+            let (a, b) = (caps[i * 2], caps[i * 2 + 1]);
+            items.push(if a == NONE || b == NONE { Value::UNDEFINED } else { self.substr(&st, a.min(b), a.max(b)) });
+        }
+        let arr = self.new_array(items);
+        self.heap.add_prop(arr, atom::INDEX, A_WEC, Value::number(caps[0] as f64));
+        self.heap.add_prop(arr, atom::INPUT, A_WEC, Value::str(s));
+        let groups = if re.names.is_empty() {
+            Value::UNDEFINED
+        } else {
+            let g = self.new_obj_proto(Value::NULL, Kind::Plain);
+            for (name, idx) in &re.names {
+                let k = self.key_of_str(Str::from_u16(name));
+                let v = self.heap.obj(arr).elems[*idx as usize];
+                self.def(g, k, v, A_WEC);
+            }
+            Value::obj(g)
+        };
+        self.heap.add_prop(arr, atom::GROUPS, A_WEC, groups);
+        if re.flags.indices {
+            let mut pairs = Vec::with_capacity(n);
+            for i in 0..n {
+                let (a, b) = (caps[i * 2], caps[i * 2 + 1]);
+                pairs.push(if a == NONE || b == NONE {
+                    Value::UNDEFINED
+                } else {
+                    Value::obj(self.new_array(vec![Value::number(a.min(b) as f64), Value::number(a.max(b) as f64)]))
+                });
+            }
+            let ind = self.new_array(pairs);
+            let ig = if re.names.is_empty() {
+                Value::UNDEFINED
+            } else {
+                let g = self.new_obj_proto(Value::NULL, Kind::Plain);
+                for (name, idx) in &re.names {
+                    let k = self.key_of_str(Str::from_u16(name));
+                    let v = self.heap.obj(ind).elems[*idx as usize];
+                    self.def(g, k, v, A_WEC);
+                }
+                Value::obj(g)
+            };
+            self.heap.add_prop(ind, atom::GROUPS, A_WEC, ig);
+            self.heap.add_prop(arr, atom::INDICES, A_WEC, Value::obj(ind));
+        }
+        Ok(Value::obj(arr))
+    }
+
+    /// RegExpExec: usa el `exec` del objeto si lo han sustituido.
+    fn regexp_exec(&mut self, r: Value, s: StrId) -> Res<Value> {
+        let Some(ro) = r.as_obj() else { return Err(self.type_err("RegExp method called on incompatible receiver")) };
+        let exec = self.get_o(ro, atom::EXEC)?;
+        if exec != Value::obj(self.proto(P::RegExpExec)) && self.is_callable(exec) {
+            let res = self.call(exec, r, &[Value::str(s)])?;
+            if !res.is_object() && !res.is_null() {
+                return Err(self.type_err("object null or function expected as result of exec"));
+            }
+            return Ok(res);
+        }
+        match self.regex_of(r) {
+            Some((o, re)) => self.regexp_builtin_exec(o, &re, s),
+            None => Err(self.type_err("RegExp.prototype.exec called on incompatible receiver")),
+        }
+    }
+    fn flag_set(&mut self, r: ObjId, flag: u16) -> Res<bool> {
+        let f = self.get_o(r, atom::FLAGS)?;
+        let fs = self.to_str(f)?;
+        Ok(fs.view().iter().any(|c| c == flag))
+    }
+}
+
+fn advance(s: &Str, i: usize, unicode: bool) -> usize {
+    if unicode { i + s.view().code_point(i).map_or(1, |x| x.1) } else { i + 1 }
+}
+
+fn regexp_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let (pattern, flags) = (rt.arg(&a, 0), rt.arg(&a, 1));
+    let pattern_is_regexp = match pattern.as_obj() {
+        Some(o) => {
+            let m = rt.get_o(o, sym::MATCH)?;
+            if m.is_undefined() { matches!(rt.heap.obj(o).kind, Kind::RegExp(_)) } else { rt.truthy(m) }
+        }
+        None => false,
+    };
+    let mut nt = a.new_target;
+    if nt.is_empty() {
+        nt = Value::obj(a.callee);
+        if pattern_is_regexp
+            && flags.is_undefined()
+            && let Some(o) = pattern.as_obj()
+        {
+            let c = rt.get_o(o, atom::CONSTRUCTOR)?;
+            if c == nt {
+                return Ok(pattern);
+            }
+        }
+    }
+    let (p, f) = if let Some(o) = pattern.as_obj()
+        && let Kind::RegExp(d) = &rt.heap.obj(o).kind
+    {
+        let (src, fl) = (Value::str(d.source), Value::str(d.flags));
+        (src, if flags.is_undefined() { fl } else { flags })
+    } else if pattern_is_regexp && let Some(o) = pattern.as_obj() {
+        let src = rt.get_o(o, atom::SOURCE)?;
+        let fl = if flags.is_undefined() { rt.get_o(o, atom::FLAGS)? } else { flags };
+        (src, fl)
+    } else {
+        (pattern, flags)
+    };
+    let p = if p.is_undefined() { sk(atom::EMPTY) } else { rt.to_str_id(p)? };
+    let f = if f.is_undefined() { sk(atom::EMPTY) } else { rt.to_str_id(f)? };
+    let proto = rt.proto_from_ctor(nt, P::RegExp)?;
+    rt.regexp_alloc(proto, p, f)
+}
+
+fn exec(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let Some((o, re)) = rt.regex_of(a.this) else { return Err(rt.type_err("RegExp.prototype.exec called on incompatible receiver")) };
+    let s = rt.to_str_id(rt.arg(&a, 0))?;
+    rt.regexp_builtin_exec(o, &re, s)
+}
+fn test(rt: &mut Runtime, a: Args) -> Res<Value> {
+    if !a.this.is_object() {
+        return Err(rt.type_err("RegExp.prototype.test called on incompatible receiver"));
+    }
+    let s = rt.to_str_id(rt.arg(&a, 0))?;
+    Ok(Value::boolean(!rt.regexp_exec(a.this, s)?.is_null()))
+}
+fn to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let o = rt.this_obj(&a, "RegExp.prototype.toString")?;
+    let src = rt.get_o(o, atom::SOURCE)?;
+    let src = rt.to_str(src)?;
+    let fl = rt.get_o(o, atom::FLAGS)?;
+    let fl = rt.to_str(fl)?;
+    let mut b = StrBuf::new();
+    b.push(47);
+    b.push_str(&src);
+    b.push(47);
+    b.push_str(&fl);
+    rt.finish_buf(b)
+}
+fn compile(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let Some((o, _)) = rt.regex_of(a.this) else { return Err(rt.type_err("RegExp.prototype.compile called on incompatible receiver")) };
+    let (pattern, flags) = (rt.arg(&a, 0), rt.arg(&a, 1));
+    let (p, f) = if let Some((_, _)) = rt.regex_of(pattern) {
+        if !flags.is_undefined() {
+            return Err(rt.type_err("Invalid flags supplied to RegExp.prototype.compile"));
+        }
+        match &rt.heap.obj(pattern.as_obj().unwrap_or(o)).kind {
+            Kind::RegExp(d) => (d.source, d.flags),
+            _ => (sk(atom::EMPTY), sk(atom::EMPTY)),
+        }
+    } else {
+        let p = if pattern.is_undefined() { sk(atom::EMPTY) } else { rt.to_str_id(pattern)? };
+        let f = if flags.is_undefined() { sk(atom::EMPTY) } else { rt.to_str_id(flags)? };
+        (p, f)
+    };
+    let (ps, fs) = (rt.s(p), rt.s(f));
+    let re = rt.compile_regex(&ps, &fs)?;
+    rt.heap.obj_mut(o).kind = Kind::RegExp(Box::new(RegExpData { re, source: p, flags: f }));
+    rt.put(o, atom::LAST_INDEX, Value::int(0))?;
+    Ok(a.this)
+}
+fn get_source(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let Some(o) = a.this.as_obj() else { return Err(rt.type_err("RegExp.prototype.source getter called on non-object")) };
+    let src = match &rt.heap.obj(o).kind {
+        Kind::RegExp(d) => d.source,
+        _ if o == rt.proto(P::RegExp) => return Ok(rt.str("(?:)")),
+        _ => return Err(rt.type_err("RegExp.prototype.source getter called on incompatible receiver")),
+    };
+    let s = rt.s(src);
+    if s.len() == 0 {
+        return Ok(rt.str("(?:)"));
+    }
+    // Se escapan las barras fuera de clase y los fines de linea.
+    let v = s.view();
+    let mut b = StrBuf::with_capacity(v.len());
+    let (mut in_class, mut i) = (false, 0);
+    let mut changed = false;
+    while let Some(c) = v.at(i) {
+        match c {
+            92 => {
+                b.push(c);
+                i += 1;
+                if let Some(n) = v.at(i) {
+                    match n {
+                        10 => b.push_ascii("n"),
+                        13 => b.push_ascii("r"),
+                        0x2028 => b.push_ascii("u2028"),
+                        0x2029 => b.push_ascii("u2029"),
+                        _ => b.push(n),
+                    }
+                    changed |= crate::strings::is_newline(n);
+                }
+            }
+            91 => {
+                in_class = true;
+                b.push(c);
+            }
+            93 => {
+                in_class = false;
+                b.push(c);
+            }
+            47 if !in_class => {
+                b.push_ascii("\\/");
+                changed = true;
+            }
+            10 => {
+                b.push_ascii("\\n");
+                changed = true;
+            }
+            13 => {
+                b.push_ascii("\\r");
+                changed = true;
+            }
+            0x2028 | 0x2029 => {
+                b.push_ascii(&format!("\\u{c:04x}"));
+                changed = true;
+            }
+            _ => b.push(c),
+        }
+        i += 1;
+    }
+    if !changed {
+        return Ok(Value::str(src));
+    }
+    rt.finish_buf(b)
+}
+fn get_flags(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let o = rt.this_obj(&a, "RegExp.prototype.flags getter")?;
+    let mut s = String::new();
+    for (key, ch) in [
+        (atom::HAS_INDICES, 'd'),
+        (atom::GLOBAL, 'g'),
+        (atom::IGNORE_CASE, 'i'),
+        (atom::MULTILINE, 'm'),
+        (atom::DOT_ALL, 's'),
+        (atom::UNICODE, 'u'),
+        (atom::UNICODE_SETS, 'v'),
+        (atom::STICKY, 'y'),
+    ] {
+        let v = rt.get_o(o, key)?;
+        if rt.truthy(v) {
+            s.push(ch);
+        }
+    }
+    Ok(rt.str(&s))
+}
+fn get_flag(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let (which, _) = rt.fn_data(&a);
+    let Some(o) = a.this.as_obj() else { return Err(rt.type_err("RegExp flag getter called on non-object")) };
+    let f = match &rt.heap.obj(o).kind {
+        Kind::RegExp(d) => d.re.flags,
+        _ if o == rt.proto(P::RegExp) => return Ok(Value::UNDEFINED),
+        _ => return Err(rt.type_err("RegExp flag getter called on incompatible receiver")),
+    };
+    Ok(Value::boolean(match which {
+        0 => f.indices,
+        1 => f.global,
+        2 => f.icase,
+        3 => f.multiline,
+        4 => f.dot_all,
+        5 => f.unicode && !f.sets,
+        6 => f.sets,
+        _ => f.sticky,
+    }))
+}
+
+fn sym_match(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let o = rt.this_obj(&a, "RegExp.prototype[Symbol.match]")?;
+    let s = rt.to_str_id(rt.arg(&a, 0))?;
+    if !rt.flag_set(o, 103)? {
+        return rt.regexp_exec(a.this, s);
+    }
+    let unicode = rt.flag_set(o, 117)? || rt.flag_set(o, 118)?;
+    rt.put(o, atom::LAST_INDEX, Value::int(0))?;
+    let out = rt.new_array(Vec::new());
+    let st = rt.s(s);
+    let mark = rt.tmp.len();
+    loop {
+        rt.tmp.truncate(mark);
+        let r = rt.regexp_exec(a.this, s)?;
+        let Some(ro) = r.as_obj() else { break };
+        let m = rt.elem(ro, 0)?;
+        let m = rt.to_string(m)?;
+        rt.array_push(out, m)?;
+        if m.as_str().is_some_and(|x| rt.heap.str_len(x) == 0) {
+            let li = rt.get_o(o, atom::LAST_INDEX)?;
+            let li = rt.to_length(li)? as usize;
+            rt.put(o, atom::LAST_INDEX, Value::number(advance(&st, li, unicode) as f64))?;
+        }
+    }
+    Ok(if rt.heap.obj(out).len == 0 { Value::NULL } else { Value::obj(out) })
+}
+fn sym_match_all(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let o = rt.this_obj(&a, "RegExp.prototype[Symbol.matchAll]")?;
+    let s = rt.to_string(rt.arg(&a, 0))?;
+    let default = Value::obj(rt.proto(P::RegExpCtor));
+    let c = rt.species_ctor(o, default)?;
+    let f = rt.get_o(o, atom::FLAGS)?;
+    let flags = rt.to_string(f)?;
+    let matcher = rt.construct(c, &[a.this, flags], c)?;
+    let li = rt.get_o(o, atom::LAST_INDEX)?;
+    let li = rt.to_length(li)?;
+    let Some(mo) = matcher.as_obj() else { return Err(rt.type_err("matcher is not an object")) };
+    rt.put(mo, atom::LAST_INDEX, Value::number(li))?;
+    let fs = rt.to_str(flags)?;
+    let has = |c: u16| fs.view().iter().any(|x| x == c);
+    let bits = has(103) as usize | ((has(117) || has(118)) as usize) << 1;
+    let it = rt.new_iter(P::RegExpIter, IT_REGEXP, matcher, s);
+    if let Kind::Iter(d) = &mut rt.heap.obj_mut(it).kind {
+        d.index = bits;
+    }
+    Ok(Value::obj(it))
+}
+fn regexp_iter_next(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let io = match a.this.as_obj() {
+        Some(o) if matches!(&rt.heap.obj(o).kind, Kind::Iter(i) if i.kind == IT_REGEXP) => o,
+        _ => return Err(rt.type_err("next method called on incompatible receiver")),
+    };
+    let Kind::Iter(d) = &rt.heap.obj(io).kind else { return Ok(Value::UNDEFINED) };
+    let (matcher, s, bits) = (d.target, d.extra, d.index);
+    if bits & 4 != 0 {
+        return Ok(rt.iter_result(Value::UNDEFINED, true));
+    }
+    let finish = |rt: &mut Runtime| {
+        if let Kind::Iter(d) = &mut rt.heap.obj_mut(io).kind {
+            d.index |= 4;
+        }
+    };
+    let Some(sid) = s.as_str() else { return Ok(rt.iter_result(Value::UNDEFINED, true)) };
+    let r = rt.regexp_exec(matcher, sid)?;
+    let Some(ro) = r.as_obj() else {
+        finish(rt);
+        return Ok(rt.iter_result(Value::UNDEFINED, true));
+    };
+    if bits & 1 == 0 {
+        finish(rt);
+        return Ok(rt.iter_result(r, false));
+    }
+    let m = rt.elem(ro, 0)?;
+    let m = rt.to_str(m)?;
+    if m.len() == 0
+        && let Some(mo) = matcher.as_obj()
+    {
+        let li = rt.get_o(mo, atom::LAST_INDEX)?;
+        let li = rt.to_length(li)? as usize;
+        let st = rt.s(sid);
+        rt.put(mo, atom::LAST_INDEX, Value::number(advance(&st, li, bits & 2 != 0) as f64))?;
+    }
+    Ok(rt.iter_result(r, false))
+}
+
+fn sym_replace(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let o = rt.this_obj(&a, "RegExp.prototype[Symbol.replace]")?;
+    let sid = rt.to_str_id(rt.arg(&a, 0))?;
+    let s = rt.s(sid);
+    let rep = rt.arg(&a, 1);
+    let functional = rt.is_callable(rep);
+    let rep_s = if functional { Str::EMPTY } else { rt.to_str(rep)? };
+    let global = rt.flag_set(o, 103)?;
+    let mut unicode = false;
+    if global {
+        unicode = rt.flag_set(o, 117)? || rt.flag_set(o, 118)?;
+        rt.put(o, atom::LAST_INDEX, Value::int(0))?;
+    }
+    let mut results = Vec::new();
+    loop {
+        let r = rt.regexp_exec(a.this, sid)?;
+        let Some(ro) = r.as_obj() else { break };
+        results.push(ro);
+        if !global {
+            break;
+        }
+        let m = rt.elem(ro, 0)?;
+        let m = rt.to_str(m)?;
+        if m.len() == 0 {
+            let li = rt.get_o(o, atom::LAST_INDEX)?;
+            let li = rt.to_length(li)? as usize;
+            rt.put(o, atom::LAST_INDEX, Value::number(advance(&s, li, unicode) as f64))?;
+        }
+    }
+    if results.is_empty() {
+        return Ok(Value::str(sid));
+    }
+    let sv = s.view();
+    let mut out = StrBuf::new();
+    let mut next = 0usize;
+    for ro in results {
+        let ncaps = rt.length_of(ro)?.max(1) - 1;
+        let m = rt.elem(ro, 0)?;
+        let matched = rt.to_str(m)?;
+        let pos = rt.get_o(ro, atom::INDEX)?;
+        let pos = rt.to_integer(pos)?.clamp(0.0, sv.len() as f64) as usize;
+        let mut caps = Vec::with_capacity(ncaps);
+        for i in 1..=ncaps {
+            let c = rt.elem(ro, i)?;
+            caps.push(if c.is_undefined() { c } else { rt.to_string(c)? });
+        }
+        let groups = rt.get_o(ro, atom::GROUPS)?;
+        let mut piece = StrBuf::new();
+        if functional {
+            let mut args = vec![rt.new_string(matched.clone())];
+            args.extend(caps.iter().copied());
+            args.push(Value::number(pos as f64));
+            args.push(Value::str(sid));
+            if !groups.is_undefined() {
+                args.push(groups);
+            }
+            let r = rt.call(rep, Value::UNDEFINED, &args)?;
+            piece.push_str(&rt.to_str(r)?);
+        } else {
+            let g = if groups.is_undefined() { groups } else { Value::obj(rt.to_object(groups)?) };
+            rt.substitution(&mut piece, matched.view(), sv, pos, &caps, g, rep_s.view())?;
+        }
+        if pos >= next {
+            out.push_view(sv.slice(next, pos));
+            out.push_str(&piece.finish());
+            next = pos + matched.len();
+        }
+        rt.check_str_len(out.len())?;
+    }
+    out.push_view(sv.slice(next.min(sv.len()), sv.len()));
+    rt.finish_buf(out)
+}
+fn sym_search(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let o = rt.this_obj(&a, "RegExp.prototype[Symbol.search]")?;
+    let s = rt.to_str_id(rt.arg(&a, 0))?;
+    let prev = rt.get_o(o, atom::LAST_INDEX)?;
+    if !rt.same_value(prev, Value::int(0)) {
+        rt.put(o, atom::LAST_INDEX, Value::int(0))?;
+    }
+    let r = rt.regexp_exec(a.this, s)?;
+    let cur = rt.get_o(o, atom::LAST_INDEX)?;
+    if !rt.same_value(cur, prev) {
+        rt.put(o, atom::LAST_INDEX, prev)?;
+    }
+    match r.as_obj() {
+        Some(ro) => rt.get_o(ro, atom::INDEX),
+        None => Ok(Value::int(-1)),
+    }
+}
+fn sym_split(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let o = rt.this_obj(&a, "RegExp.prototype[Symbol.split]")?;
+    let sid = rt.to_str_id(rt.arg(&a, 0))?;
+    let s = rt.s(sid);
+    let default = Value::obj(rt.proto(P::RegExpCtor));
+    let c = rt.species_ctor(o, default)?;
+    let f = rt.get_o(o, atom::FLAGS)?;
+    let flags = rt.to_str(f)?;
+    let unicode = flags.view().iter().any(|c| c == 117 || c == 118);
+    let new_flags = if flags.view().iter().any(|c| c == 121) {
+        rt.new_string(flags.clone())
+    } else {
+        let mut b = StrBuf::new();
+        b.push_str(&flags);
+        b.push(121);
+        rt.finish_buf(b)?
+    };
+    let splitter = rt.construct(c, &[a.this, new_flags], c)?;
+    let Some(so) = splitter.as_obj() else { return Err(rt.type_err("splitter is not an object")) };
+    let out = rt.new_array(Vec::new());
+    let limit = rt.arg(&a, 1);
+    let lim = if limit.is_undefined() { u32::MAX } else { rt.to_uint32(limit)? };
+    if lim == 0 {
+        return Ok(Value::obj(out));
+    }
+    let size = s.len();
+    if size == 0 {
+        if rt.regexp_exec(splitter, sid)?.is_null() {
+            rt.array_push(out, Value::str(sid))?;
+        }
+        return Ok(Value::obj(out));
+    }
+    let (mut p, mut q) = (0usize, 0usize);
+    let mark = rt.tmp.len();
+    while q < size {
+        rt.tmp.truncate(mark);
+        rt.put(so, atom::LAST_INDEX, Value::number(q as f64))?;
+        let z = rt.regexp_exec(splitter, sid)?;
+        let Some(zo) = z.as_obj() else {
+            q = advance(&s, q, unicode);
+            continue;
+        };
+        let li = rt.get_o(so, atom::LAST_INDEX)?;
+        let e = (rt.to_length(li)? as usize).min(size);
+        if e == p {
+            q = advance(&s, q, unicode);
+            continue;
+        }
+        let part = rt.substr(&s, p, q);
+        rt.array_push(out, part)?;
+        if rt.heap.obj(out).len >= lim {
+            return Ok(Value::obj(out));
+        }
+        p = e;
+        let ncaps = rt.length_of(zo)?.max(1) - 1;
+        for i in 1..=ncaps {
+            let cap = rt.elem(zo, i)?;
+            rt.array_push(out, cap)?;
+            if rt.heap.obj(out).len >= lim {
+                return Ok(Value::obj(out));
+            }
+        }
+        q = p;
+    }
+    let part = rt.substr(&s, p, size);
+    rt.array_push(out, part)?;
+    Ok(Value::obj(out))
+}
+
+pub(super) fn init(rt: &mut Runtime) {
+    let p = rt.proto(P::RegExp);
+    let c = rt.make_ctor("RegExp", 2, regexp_ctor, p);
+    rt.protos[P::RegExpCtor as usize] = c;
+    rt.species_getter(c);
+    let e = rt.method(p, "exec", 1, exec);
+    rt.protos[P::RegExpExec as usize] = e;
+    rt.method(p, "test", 1, test);
+    rt.method(p, "toString", 0, to_string);
+    rt.method(p, "compile", 2, compile);
+    rt.getter(p, "source", get_source);
+    rt.getter(p, "flags", get_flags);
+    for (i, n) in ["hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky"].into_iter().enumerate() {
+        rt.getter_magic(p, n, get_flag, i as i32);
+    }
+    rt.method_key(p, sym::MATCH, "[Symbol.match]", 1, sym_match);
+    rt.method_key(p, sym::MATCH_ALL, "[Symbol.matchAll]", 1, sym_match_all);
+    rt.method_key(p, sym::REPLACE, "[Symbol.replace]", 2, sym_replace);
+    rt.method_key(p, sym::SEARCH, "[Symbol.search]", 1, sym_search);
+    rt.method_key(p, sym::SPLIT, "[Symbol.split]", 2, sym_split);
+    let ip = rt.proto(P::RegExpIter);
+    rt.method(ip, "next", 0, regexp_iter_next);
+    rt.tag(ip, "RegExp String Iterator");
+}

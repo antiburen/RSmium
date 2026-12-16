@@ -1,0 +1,153 @@
+//! Semantica del lenguaje: expresiones, ambitos, funciones, clases, control de flujo.
+
+mod common;
+use common::check;
+
+#[test]
+fn expresiones() {
+    check(&[
+        ("1 + 2 * 3", "7"),
+        ("'a' + 1 + 2", "a12"),
+        ("1 + 2 + 'a'", "3a"),
+        ("7 % 3 + 2 ** 10", "1025"),
+        ("-7 % 3", "-1"),
+        ("5 / 2 | 0", "2"),
+        ("1 << 31", "-2147483648"),
+        ("-1 >>> 0", "4294967295"),
+        ("0.1 + 0.2", "0.30000000000000004"),
+        ("1 / 0", "Infinity"),
+        ("typeof null + typeof undefined + typeof 1 + typeof 'a' + typeof {} + typeof (() => 1)", "objectundefinednumberstringobjectfunction"),
+        ("null ?? 'x'", "x"),
+        ("0 || 'y'", "y"),
+        ("0 ?? 'y'", "0"),
+        ("1 && 2", "2"),
+        ("var a = 1; a += 2; a *= 3; a", "9"),
+        ("var a = null; a ??= 5; a ||= 6; a &&= 7; a", "7"),
+        ("var i = 1; i++ + ++i", "4"),
+        ("1 < 2 == true", "true"),
+        ("'2' > '12'", "true"),
+        ("2 > '12'", "false"),
+        ("null == undefined", "true"),
+        ("null === undefined", "false"),
+        ("NaN == NaN", "false"),
+        ("'1' == 1", "true"),
+        ("[1,2] + ''", "1,2"),
+        ("({}) + ''", "[object Object]"),
+        ("void 0", "undefined"),
+        ("(1, 2, 3)", "3"),
+        ("true ? 'a' : 'b'", "a"),
+        ("var o = {a: {b: 1}}; o?.a?.b + '' + o?.x?.y", "1undefined"),
+        ("var o = null; o?.[1]", "undefined"),
+        ("var f; f?.()", "undefined"),
+        ("`a${1 + 1}b${'c'}`", "a2bc"),
+        ("var t = (s, ...v) => s.raw.join('|') + v.join(','); t`x${1}y\\n${2}`", "x|y\\n|1,2"),
+        ("10n ** 20n + ''", "100000000000000000000"),
+        ("typeof 1n", "bigint"),
+        ("5n / 2n + ''", "2"),
+        ("delete ({a: 1}).a", "true"),
+        ("'b' in {b: 1}", "true"),
+        ("[] instanceof Array", "true"),
+    ]);
+}
+
+#[test]
+fn ambitos_y_closures() {
+    check(&[
+        ("var x = 1; { let x = 2; } x", "1"),
+        ("let a = 1; { let a = 2; { let a = 3; } } a", "1"),
+        ("function f() { return g(); function g() { return 5 } } f()", "5"),
+        ("var fs = []; for (let i = 0; i < 3; i++) fs.push(() => i); fs.map(f => f()).join()", "0,1,2"),
+        ("var fs = []; for (var i = 0; i < 3; i++) fs.push(() => i); fs.map(f => f()).join()", "3,3,3"),
+        ("function c() { var n = 0; return () => ++n } var k = c(); k(); k(); k()", "3"),
+        ("try { x; let x = 1 } catch (e) { e.name }", "ReferenceError"),
+        ("try { undefinedVar } catch (e) { e.message }", "undefinedVar is not defined"),
+        ("typeof undefinedVar", "undefined"),
+        ("const c = 1; try { c = 2 } catch (e) { e.name }", "TypeError"),
+        ("var r = (function () { return typeof inner; function inner() {} })(); r", "function"),
+        ("var f = function fact(n) { return n < 2 ? 1 : n * fact(n - 1) }; f(5)", "120"),
+        ("(function () { 'use strict'; return this })()", "undefined"),
+        ("(function () { return this === globalThis })()", "true"),
+        ("var o = { m() { return this.v }, v: 3 }; o.m()", "3"),
+        ("var o = { v: 4, m() { return (() => this.v)() } }; o.m()", "4"),
+        ("function f(a, b = a + 1, ...r) { return a + b + r.length } f(1) + f(1, 1, 1, 1)", "7"),
+        ("function f() { return arguments.length + arguments[1] } f(1, 2, 3)", "5"),
+        ("function f(a) { arguments[0] = 9; return a } f(1)", "9"),
+        ("function f(a) { 'use strict'; arguments[0] = 9; return a } f(1)", "1"),
+        ("var [a, , b = 3, ...c] = [1, 2, undefined, 4, 5]; a + b + c.join('')", "445"),
+        ("var {p, q: {r = 2} = {}, ...s} = {p: 1, x: 3, y: 4}; p + r + Object.keys(s).join('')", "3xy"),
+        ("var a = 1, b = 2; [a, b] = [b, a]; a + '' + b", "21"),
+        ("globalThis.zz = 5; zz", "5"),
+        ("var v = 1; globalThis.v", "1"),
+        ("let l = 1; globalThis.l", "undefined"),
+        ("eval('1 + 1')", "2"),
+        ("var q = 1; (function () { var q = 2; return eval('q') })()", "2"),
+        ("(function () { eval('var w = 3'); return w })()", "3"),
+        ("var q = 1; (function () { var q = 2; return (0, eval)('q') })()", "1"),
+        ("with ({a: 5}) { a }", "5"),
+        ("new Function('a', 'b', 'return a * b')(3, 4)", "12"),
+    ]);
+}
+
+#[test]
+fn control_de_flujo() {
+    check(&[
+        ("var s = 0; for (var i = 0; i < 10; i++) { if (i % 2) continue; if (i > 6) break; s += i } s", "12"),
+        ("var s = ''; for (var k in {a: 1, b: 2}) s += k; s", "ab"),
+        ("var s = 0; for (var v of [1, 2, 3]) s += v; s", "6"),
+        ("var s = ''; for (var c of 'héllo') s += c + '.'; s", "h.é.l.l.o."),
+        ("var i = 0; while (i < 5) i++; do i++; while (i < 3); i", "6"),
+        ("a: for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) { if (j == 1) continue a; if (i == 2) break a } i + '' + j", "20"),
+        ("switch (2) { case 1: 'a'; break; case 2: 'b'; case 3: 'c'; break; default: 'd' }", "c"),
+        ("var r = ''; switch (9) { default: r += 'd'; case 1: r += '1' } r", "d1"),
+        ("try { throw new Error('x') } catch (e) { e.message } finally { }", "x"),
+        ("function f() { try { return 1 } finally { g = 2 } } var g; f() + g", "3"),
+        ("function f() { try { throw 1 } catch (e) { return 'c' } finally { return 'f' } } f()", "f"),
+        ("function f() { for (var i = 0; i < 3; i++) { try { continue } finally { n++ } } } var n = 0; f(); n", "3"),
+        ("var log = ''; try { try { throw 1 } finally { log += 'a' } } catch (e) { log += 'b' + e } log", "ab1"),
+        ("var it = { [Symbol.iterator]() { return { i: 0, next() { return { done: this.i > 2, value: this.i++ } }, return() { closed = true; return {} } } } }; var closed = false; for (var x of it) { if (x == 1) break } closed", "true"),
+        ("if (0) 1; else if (1) 2; else 3", "2"),
+        ("1; if (false) 2", "undefined"),
+        ("label: { break label; }", "undefined"),
+        ("throw 5", "Uncaught 5"),
+        ("null.x", "TypeError: Cannot read properties of null (reading \"x\")"),
+        ("(void 0)()", "TypeError: undefined is not a function"),
+    ]);
+}
+
+#[test]
+fn clases() {
+    check(&[
+        ("class A { constructor(x) { this.x = x } get d() { return this.x * 2 } static s() { return 's' } } new A(2).d + A.s()", "4s"),
+        ("class A { m() { return 'a' } } class B extends A { m() { return super.m() + 'b' } } new B().m()", "ab"),
+        ("class A { constructor() { this.v = 1 } } class B extends A { constructor() { super(); this.w = 2 } } var b = new B(); b.v + b.w", "3"),
+        ("class A { #p = 1; #m() { return this.#p } get v() { return this.#m() + 1 } static has(o) { return #p in o } } new A().v + '' + A.has(new A()) + A.has({})", "2truefalse"),
+        ("class A { static x = 1; static { A.y = A.x + 1 } y = 5 } A.y + new A().y", "7"),
+        ("class A { static #c = 3; static get c() { return A.#c } } A.c", "3"),
+        ("class A {} try { A() } catch (e) { e.name }", "TypeError"),
+        ("class B extends Object { constructor() { try { this.x } catch (e) { globalThis.err = e.name } super() } } new B(); err", "ReferenceError"),
+        ("class A { ['a' + 'b']() { return 1 } } new A().ab()", "1"),
+        ("class A extends Array {} var a = new A(); a.push(1, 2); a.length + '' + (a instanceof A) + Array.isArray(a)", "2truetrue"),
+        ("var C = class Named { who() { return Named.name } }; new C().who()", "Named"),
+        ("class A { static name2 = 'x' } typeof A + A.name", "functionA"),
+        ("class A { x = this.constructor.name } new A().x", "A"),
+        ("class E extends Error { constructor(m) { super(m); this.name = 'E' } } var e = new E('boom'); e instanceof Error && e.message + e.name", "boomE"),
+        ("var o = { __proto__: { hi() { return 'hi' } }, hi() { return super.hi() + '!' } }; o.hi()", "hi!"),
+        ("class A { get x() { return 1 } set x(v) { this._x = v } } var a = new A(); a.x = 5; a.x + a._x", "6"),
+        ("new.target", "SyntaxError: Unexpected identifier 'target'"),
+        ("function F() { return new.target === F } new F() + '' + F()", "[object Object]false"),
+        ("function F() { this.a = 1 } F.prototype.b = 2; var f = new F(); '' + f.a + f.b + (f.constructor === F)", "12true"),
+    ]);
+}
+
+#[test]
+fn generadores_y_async() {
+    check(&[
+        ("function* g() { yield 1; yield 2; return 3 } [...g()].join()", "1,2"),
+        ("function* g() { var x = yield 1; yield x * 2 } var i = g(); i.next(); i.next(5).value", "10"),
+        ("function* g() { try { yield 1 } finally { yield 9 } } var i = g(); i.next(); i.return(5).value", "9"),
+        ("function* a() { yield 1; yield 2 } function* b() { yield 0; yield* a(); yield 3 } [...b()].join('')", "0123"),
+        ("function* g() { try { yield 1 } catch (e) { yield 'c' + e } } var i = g(); i.next(); i.throw('x').value", "cx"),
+        ("var r = ''; async function f() { r += 'a'; await null; r += 'c' } f(); r += 'b'; r", "ab"),
+        ("var o = { *[Symbol.iterator]() { yield* [1, 2, 3] } }; Math.max(...o)", "3"),
+    ]);
+}

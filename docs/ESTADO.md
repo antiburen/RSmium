@@ -12,6 +12,7 @@
 | text | Fuentes OpenType (TrueType, CFF, variables, color, WOFF/WOFF2), base de fuentes, shaping, bidi, saltos de línea y rasterizado de glifos |
 | gfx | Display list con formato binario validado y rasterizador por software en paralelo, por tiles y por zonas dañadas |
 | css | Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA |
+| js | ES2023 en scripts: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
 | el resto | En desarrollo o pendiente |
 
 ## html
@@ -109,3 +110,17 @@ No soportado o pendiente:
 - Los valores se releen normalizados (`red` como `rgb(255, 0, 0)`), no como se escribieron.
 - Con `:has()` en alguna hoja, insertar o quitar nodos recalcula todo el documento.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.
+
+## js
+
+Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 39 081 de 39 189 pruebas aplicables (99,72 %).
+Contando como fallo las 9 808 omitidas por características no soportadas, 79,76 %. Sin compilación JIT, por seguridad:
+el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
+
+No soportado o pendiente:
+- Módulos ES: se analizan, pero no se evalúan; `import()` rechaza su promesa.
+- `Intl`, `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y varios realms por runtime.
+- Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
+- RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
+- `Date` usa un desplazamiento horario fijo, sin cambio de horario de verano.
+- El límite de memoria es una estimación del motor, no contrastada con la RAM real del proceso.

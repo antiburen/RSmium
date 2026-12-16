@@ -1,0 +1,152 @@
+//! Recolector: estres en cada punto seguro, ciclos, debilidad, raices y limites.
+
+mod common;
+use common::{ev_in, runtime};
+use rsm_js::{ClassBuilder, Limits, Runtime, Value};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn stress(src: &str) -> String {
+    let mut rt = runtime();
+    rt.set_gc_stress(true);
+    let r = ev_in(&mut rt, src);
+    assert!(rt.gc_count() > 2, "no se ha estresado el GC: {}", rt.gc_count());
+    r
+}
+
+#[test]
+fn estres_por_areas() {
+    let cases = [
+        ("var o = {}; for (var i = 0; i < 50; i++) o['k' + i] = {v: [i, 'x' + i]}; var s = 0; for (var k in o) s += o[k].v[0]; s", "1225"),
+        ("class A { #p = {a: 1}; get p() { return this.#p.a } static make() { return new A } } var r = 0; for (var i = 0; i < 20; i++) r += A.make().p; r", "20"),
+        ("function* g(n) { for (let i = 0; i < n; i++) yield {i} } var s = 0; for (const {i} of g(30)) s += i; s", "435"),
+        ("var fs = []; for (let i = 0; i < 20; i++) { let o = {i}; fs.push(() => o.i) } fs.map(f => f()).join()", "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19"),
+        ("var s = ''; for (var i = 0; i < 200; i++) s += 'abc' + i; s.length", "1090"),
+        ("[5, 3, 8, 1, 9, 2, 7].map(x => ({x})).sort((a, b) => a.x - b.x).map(o => o.x).join('')", "1235789"),
+        ("'a1b2c3'.replace(/\\d/g, m => ({v: m + m}).v)", "a11b22c33"),
+        ("JSON.stringify(JSON.parse('{\"a\":[1,{\"b\":\"c\"}],\"d\":{\"e\":[]}}', (k, v) => v))", "{\"a\":[1,{\"b\":\"c\"}],\"d\":{\"e\":[]}}"),
+        ("var m = new Map(); for (var i = 0; i < 60; i++) m.set('k' + i, {i}); var t = 0; for (var [k, v] of m) t += v.i; t", "1770"),
+        ("var p = new Proxy({}, {get: (t, k) => ({k}).k + '!'}); var r = ''; for (var i = 0; i < 10; i++) r += p['a' + i]; r.length", "30"),
+        ("var t = (s, ...v) => s.raw.concat(v).join(); var r; for (var i = 0; i < 5; i++) r = t`a${{toString: () => 'z' + i}}b`; r", "a,b,z4"),
+        ("var r = 0; for (var i = 0; i < 15; i++) { try { throw {v: i} } catch ({v}) { r += v } finally { r += ({o: 1}).o } } r", "120"),
+        ("Array.from(new Set([1, 2, 3].map(String)), x => x + x).join()", "11,22,33"),
+        ("(2n ** 200n).toString().length + [1n, 2n, 3n].reduce((a, b) => a * 10n + b).toString()", "61123"),
+        ("eval('var q = {a: [1, 2]}; q.a.map(x => eval(\"x * 2\")).join()')", "2,4"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(stress(src), want, "{src}");
+    }
+}
+
+#[test]
+fn estres_promesas() {
+    let mut rt = runtime();
+    rt.set_gc_stress(true);
+    rt.eval(
+        "var log = []; async function* ag() { for (let i = 0; i < 5; i++) { await {then(r) { r({i}) }}; yield {v: 'v' + i} } }
+         (async () => { for await (const {v} of ag()) log.push(v); log.push((await Promise.all([1, 2].map(async x => ({x})))).map(o => o.x).join('+')) })()",
+        "t.js",
+    )
+    .unwrap();
+    rt.run_microtasks().unwrap();
+    assert_eq!(ev_in(&mut rt, "log.join()"), "v0,v1,v2,v3,v4,1+2");
+}
+
+#[test]
+fn ciclos_y_memoria_estable() {
+    let mut rt = runtime();
+    rt.eval("function ciclo() { var a = {}, b = {a}; a.b = b; a.f = () => b; return a }", "t.js").unwrap();
+    rt.collect_garbage();
+    let base = rt.memory_usage();
+    rt.eval("for (var i = 0; i < 200000; i++) ciclo()", "t.js").unwrap();
+    rt.collect_garbage();
+    let after = rt.memory_usage();
+    assert!(rt.gc_count() > 3);
+    assert!(after < base + 64 * 1024, "fuga: {base} -> {after}");
+}
+
+#[test]
+fn colecciones_debiles() {
+    let mut rt = runtime();
+    rt.eval("var w = new WeakMap(), viva = {}; w.set(viva, {v: 1}); var r; (function () { var k = {}; w.set(k, k); r = new WeakRef(k) })(); var c = {}; (function () { var k2 = {}; w.set(c, k2); w.set(k2, 'fin') })()", "t.js").unwrap();
+    rt.collect_garbage();
+    assert_eq!(ev_in(&mut rt, "typeof r.deref() + w.get(viva).v + w.get(w.get(c))"), "undefined1fin");
+}
+
+#[test]
+fn raices_y_finalizadores() {
+    let mut rt = Runtime::new(Limits::default());
+    let dead: Rc<RefCell<Vec<u64>>> = Rc::default();
+    let d = dead.clone();
+    let c = rt.register_class(ClassBuilder::new("Nodo").finalizer(move |x| d.borrow_mut().push(x)));
+    let a = rt.new_host_object(c, 1);
+    let ra = rt.root(a);
+    rt.new_host_object(c, 2);
+    rt.collect_garbage();
+    assert_eq!(*dead.borrow(), [2]);
+    assert_eq!(rt.host_data(ra.get(&rt)).map(|x| x.1), Some(1));
+    drop(ra);
+    rt.collect_garbage();
+    assert_eq!(*dead.borrow(), [2, 1]);
+    rt.new_host_object(c, 3);
+    // Muchas raices: los huecos se reutilizan y los valores no se mezclan.
+    let rs: Vec<_> = (0..1000)
+        .map(|i| {
+            let s = rt.string(&format!("valor {i}"));
+            rt.root(s)
+        })
+        .collect();
+    rt.collect_garbage();
+    for (i, r) in rs.iter().enumerate() {
+        let v = r.get(&rt);
+        assert_eq!(rt.value_to_string(v).unwrap(), format!("valor {i}"));
+    }
+    drop(rt);
+    assert_eq!(*dead.borrow(), [2, 1, 3]);
+}
+
+#[test]
+fn valores_del_anfitrion_bajo_estres() {
+    let mut rt = runtime();
+    rt.set_gc_stress(true);
+    rt.register_function("crea", 1, |rt, c| {
+        let o = rt.object();
+        let s = rt.string("texto largo que no cabe en la celda");
+        let r = rt.call_raw(c.arg(0), Value::UNDEFINED, &[])?;
+        rt.set_property(o, "s", s).map_err(|e| e.value)?;
+        rt.set_property(o, "r", r).map_err(|e| e.value)?;
+        Ok(o)
+    });
+    assert_eq!(ev_in(&mut rt, "var r = ''; for (var i = 0; i < 20; i++) { var o = crea(() => { var x = []; for (var j = 0; j < 5; j++) x.push({j}); return x }); r += o.s.length + o.r.length } r"), "40".repeat(20));
+}
+
+#[test]
+fn limite_de_memoria() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 8 << 20, ..Limits::default() });
+    for src in [
+        "var a = []; for (;;) a.push({})",
+        "var s = 'x'; for (;;) s += s + 'y'",
+        "var a = []; for (;;) a.push('abc'.repeat(1000))",
+        "var m = new Map(); for (var i = 0;; i++) m.set(i, i)",
+        "new Uint8Array(1 << 30)",
+        "new Array(1e9).fill(0)",
+        "var o = {}; for (var i = 0;; i++) o['k' + i] = i",
+        "Array.from({length: 1e9})",
+        "'a'.padStart(2 ** 28)",
+        "var f = []; for (;;) f.push(() => f)",
+        "JSON.stringify(Array(1e8))",
+        "var a = [1]; for (;;) a = a.concat(a)",
+    ] {
+        rt.set_time_budget(Some(std::time::Duration::from_secs(20)));
+        let e = rt.eval(src, "m.js").unwrap_err();
+        assert_eq!(e.name, "RangeError", "{src}: {e}");
+        // Tras soltar los datos el runtime sigue siendo util.
+        if let Err(e) = rt.eval("a = s = m = o = f = undefined", "m.js") {
+            panic!("{src}: {e}; {} bytes", rt.memory_usage());
+        }
+        rt.collect_garbage();
+        assert!(rt.memory_usage() < 2 << 20, "{src}: {}", rt.memory_usage());
+        let v = rt.eval("[1, 2, 3].map(x => x * 2).join()", "m.js").unwrap();
+        assert_eq!(rt.value_to_string(v).unwrap(), "2,4,6");
+    }
+}

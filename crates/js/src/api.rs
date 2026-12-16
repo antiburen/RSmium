@@ -1,0 +1,968 @@
+//! API publica para el integrador: evaluacion, valores, funciones y clases del
+//! anfitrion, promesas, microtareas, interrupcion y memoria.
+
+use crate::heap::*;
+use crate::object::*;
+use crate::runtime::*;
+use crate::value::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// Resultado de una funcion del anfitrion: `Err` lleva el valor JS lanzado.
+pub type HostResult = Result<Value, Value>;
+
+/// Datos de una llamada a una funcion del anfitrion.
+pub struct CallInfo {
+    /// Valor de `this`.
+    pub this: Value,
+    /// Argumentos recibidos.
+    pub args: Vec<Value>,
+    /// `new.target` si la funcion se invoco con `new`.
+    pub new_target: Option<Value>,
+    /// La propia funcion invocada.
+    pub callee: Value,
+}
+impl CallInfo {
+    /// Argumento `i` o `undefined` si no se paso.
+    pub fn arg(&self, i: usize) -> Value {
+        self.args.get(i).copied().unwrap_or(Value::UNDEFINED)
+    }
+}
+
+/// Identificador de una clase registrada por el anfitrion.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ClassId(pub(crate) u32);
+
+type NamedGet = Rc<dyn Fn(&mut Runtime, u64, &str) -> Result<Option<Value>, Value>>;
+type NamedSet = Rc<dyn Fn(&mut Runtime, u64, &str, Value) -> Result<bool, Value>>;
+type NamedDelete = Rc<dyn Fn(&mut Runtime, u64, &str) -> Result<bool, Value>>;
+type NamedEnum = Rc<dyn Fn(&mut Runtime, u64) -> Vec<String>>;
+type IndexGet = Rc<dyn Fn(&mut Runtime, u64, u32) -> Result<Option<Value>, Value>>;
+type IndexSet = Rc<dyn Fn(&mut Runtime, u64, u32, Value) -> Result<bool, Value>>;
+type IndexLen = Rc<dyn Fn(&mut Runtime, u64) -> u32>;
+
+/// Descripcion de una clase del anfitrion. Se construye encadenando metodos y
+/// se registra con [`Runtime::register_class`].
+#[derive(Default)]
+pub struct ClassBuilder {
+    name: String,
+    parent: Option<ClassId>,
+    ctor: Option<HostFn>,
+    methods: Vec<(String, u32, HostFn, bool)>,
+    accessors: Vec<(String, Option<HostFn>, Option<HostFn>)>,
+    named_get: Option<NamedGet>,
+    named_set: Option<NamedSet>,
+    named_delete: Option<NamedDelete>,
+    named_enum: Option<NamedEnum>,
+    index_get: Option<IndexGet>,
+    index_set: Option<IndexSet>,
+    index_len: Option<IndexLen>,
+    finalizer: Option<Box<dyn FnMut(u64)>>,
+}
+
+impl ClassBuilder {
+    /// Clase nueva con el nombre que vera el script.
+    pub fn new(name: &str) -> ClassBuilder {
+        ClassBuilder { name: name.into(), ..ClassBuilder::default() }
+    }
+    /// Clase de la que hereda el prototipo.
+    pub fn parent(mut self, parent: ClassId) -> Self {
+        self.parent = Some(parent);
+        self
+    }
+    /// Funcion que atiende `new Clase(...)`. Sin ella, construir lanza TypeError.
+    pub fn constructor(mut self, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
+        self.ctor = Some(Rc::new(f));
+        self
+    }
+    /// Metodo de instancia (en el prototipo). Es enumerable, como en WebIDL.
+    pub fn method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
+        self.methods.push((name.into(), arity, Rc::new(f), false));
+        self
+    }
+    /// Metodo estatico (en el constructor).
+    pub fn static_method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
+        self.methods.push((name.into(), arity, Rc::new(f), true));
+        self
+    }
+    /// Propiedad con getter en el prototipo.
+    pub fn getter(mut self, name: &str, get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
+        self.accessors.push((name.into(), Some(Rc::new(get)), None));
+        self
+    }
+    /// Propiedad con getter y setter en el prototipo.
+    pub fn accessor(
+        mut self,
+        name: &str,
+        get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static,
+        set: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static,
+    ) -> Self {
+        self.accessors.push((name.into(), Some(Rc::new(get)), Some(Rc::new(set))));
+        self
+    }
+    /// Interceptor de lectura de propiedades con nombre que el objeto no tiene
+    /// como propias. `Ok(None)` deja seguir la busqueda por el prototipo.
+    pub fn named_getter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self {
+        self.named_get = Some(Rc::new(f));
+        self
+    }
+    /// Interceptor de escritura; `Ok(false)` deja seguir la asignacion ordinaria.
+    pub fn named_setter(mut self, f: impl Fn(&mut Runtime, u64, &str, Value) -> Result<bool, Value> + 'static) -> Self {
+        self.named_set = Some(Rc::new(f));
+        self
+    }
+    /// Interceptor de borrado; devuelve si la propiedad quedo borrada.
+    pub fn named_deleter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self {
+        self.named_delete = Some(Rc::new(f));
+        self
+    }
+    /// Nombres que el interceptor expone a la enumeracion.
+    pub fn named_enumerator(mut self, f: impl Fn(&mut Runtime, u64) -> Vec<String> + 'static) -> Self {
+        self.named_enum = Some(Rc::new(f));
+        self
+    }
+    /// Interceptor de lectura por indice entero.
+    pub fn indexed_getter(mut self, f: impl Fn(&mut Runtime, u64, u32) -> Result<Option<Value>, Value> + 'static) -> Self {
+        self.index_get = Some(Rc::new(f));
+        self
+    }
+    /// Interceptor de escritura por indice entero.
+    pub fn indexed_setter(mut self, f: impl Fn(&mut Runtime, u64, u32, Value) -> Result<bool, Value> + 'static) -> Self {
+        self.index_set = Some(Rc::new(f));
+        self
+    }
+    /// Numero de indices que el interceptor expone a la enumeracion.
+    pub fn indexed_length(mut self, f: impl Fn(&mut Runtime, u64) -> u32 + 'static) -> Self {
+        self.index_len = Some(Rc::new(f));
+        self
+    }
+    /// Se llama con el dato opaco cuando el GC libera un objeto de la clase o se
+    /// destruye el runtime.
+    /// No recibe el runtime: no puede crear ni tocar valores JS.
+    pub fn finalizer(mut self, f: impl FnMut(u64) + 'static) -> Self {
+        self.finalizer = Some(Box::new(f));
+        self
+    }
+}
+
+pub(crate) struct HostClass {
+    pub proto: ObjId,
+    pub ctor: ObjId,
+    named_get: Option<NamedGet>,
+    named_set: Option<NamedSet>,
+    named_delete: Option<NamedDelete>,
+    named_enum: Option<NamedEnum>,
+    index_get: Option<IndexGet>,
+    index_set: Option<IndexSet>,
+    index_len: Option<IndexLen>,
+    pub finalizer: Option<Box<dyn FnMut(u64)>>,
+}
+
+/// Raiz persistente: mantiene vivo un valor frente al GC hasta que se suelta.
+pub struct Rooted {
+    idx: u32,
+    free: Rc<RefCell<Vec<u32>>>,
+}
+impl Rooted {
+    /// Valor protegido. `rt` debe ser el runtime que creo la raiz.
+    pub fn get(&self, rt: &Runtime) -> Value {
+        rt.roots.get(self.idx as usize).map_or(Value::UNDEFINED, |r| r.0)
+    }
+}
+impl Drop for Rooted {
+    fn drop(&mut self) {
+        self.free.borrow_mut().push(self.idx);
+    }
+}
+
+/// Permite interrumpir desde otro hilo un script en ejecucion.
+#[derive(Clone)]
+pub struct InterruptHandle(Arc<AtomicBool>);
+impl InterruptHandle {
+    /// Pide la interrupcion: el script termina con un error no capturable.
+    pub fn interrupt(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+    /// Retira una peticion pendiente.
+    pub fn clear(&self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Clase de fallo de una operacion del motor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ErrorKind {
+    /// Excepcion JS no capturada.
+    Thrown,
+    /// Interrumpido por [`InterruptHandle::interrupt`].
+    Interrupted,
+    /// Se agoto el presupuesto de tiempo.
+    Timeout,
+}
+
+/// Error devuelto al anfitrion.
+#[derive(Clone, Debug)]
+pub struct JsError {
+    /// Clase de fallo.
+    pub kind: ErrorKind,
+    /// Nombre del error JS (`TypeError`, `SyntaxError`...), si lo tiene.
+    pub name: String,
+    /// Mensaje.
+    pub message: String,
+    /// Nombre de la fuente donde se produjo.
+    pub source: String,
+    /// Linea (desde 1) o 0 si se desconoce.
+    pub line: u32,
+    /// Columna (desde 1) o 0 si se desconoce.
+    pub column: u32,
+    /// Traza de llamadas.
+    pub stack: String,
+    /// Valor lanzado; valido hasta la siguiente llamada al runtime.
+    pub value: Value,
+}
+impl std::fmt::Display for JsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.name.is_empty() {
+            write!(f, "{}", self.message)?;
+        } else {
+            write!(f, "{}: {}", self.name, self.message)?;
+        }
+        if self.line > 0 {
+            write!(f, " ({}:{}:{})", self.source, self.line, self.column)?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for JsError {}
+
+/// Tipo de error integrado para [`Runtime::new_error`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ErrorType {
+    Error,
+    RangeError,
+    ReferenceError,
+    SyntaxError,
+    TypeError,
+}
+
+/// Resultado de `typeof` sobre un valor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ValueType {
+    Undefined,
+    Null,
+    Boolean,
+    Number,
+    String,
+    Symbol,
+    BigInt,
+    Object,
+    Function,
+}
+
+impl Drop for Runtime {
+    /// Los objetos del anfitrion aun vivos se finalizan con el runtime.
+    fn drop(&mut self) {
+        for (i, o) in self.heap.objs.items.iter().enumerate() {
+            if let Kind::Host(class, data) = o.kind
+                && self.heap.objs.is_live(i as u32)
+                && let Some(f) = self.classes.get_mut(class as usize).and_then(|c| c.finalizer.as_mut())
+            {
+                f(data);
+            }
+        }
+    }
+}
+
+impl Runtime {
+    /// Crea un runtime con los limites indicados.
+    pub fn new(limits: Limits) -> Runtime {
+        Runtime::new_bare(limits)
+    }
+
+    // ---- entrada y salida de la maquina ----
+    fn enter(&mut self) {
+        if self.frames.is_empty() && self.native_depth == 0 {
+            self.tmp.clear();
+            self.ticks = TICKS;
+            self.stop = None;
+            self.deadline = self.budget.map(|d| Instant::now() + d);
+            self.drain_roots();
+            // Si el script anterior agoto la memoria, se recolecta y se concede un
+            // margen para que el anfitrion (o la pagina) pueda soltar datos.
+            let base = self.heap.base_limit;
+            self.heap.limit = base;
+            if self.heap.bytes > base - base / 8 {
+                self.gc();
+                self.heap.limit = (self.heap.bytes + base / 8).clamp(base, base + base / 2);
+            }
+        }
+    }
+    fn drain_roots(&mut self) {
+        let free: Vec<u32> = std::mem::take(&mut *self.free_roots.borrow_mut());
+        for i in free {
+            if let Some(r) = self.roots.get_mut(i as usize) {
+                r.1 = 0;
+                r.0 = Value::UNDEFINED;
+                self.spare_roots.push(i);
+            }
+        }
+    }
+    fn leave<T>(&mut self, r: Res<T>) -> Result<T, JsError> {
+        let top = self.frames.is_empty() && self.native_depth == 0;
+        let out = match r {
+            Ok(v) => Ok(v),
+            Err(e) => Err(self.to_js_error(e)),
+        };
+        if top && self.heap.gc_pending {
+            // Los valores entregados al anfitrion siguen protegidos como temporales.
+            self.gc();
+        }
+        out
+    }
+
+    /// Convierte un valor lanzado en un error para el anfitrion.
+    pub fn to_js_error(&mut self, e: Value) -> JsError {
+        let mut err = JsError { kind: ErrorKind::Thrown, name: String::new(), message: String::new(), source: String::new(), line: 0, column: 0, stack: String::new(), value: e };
+        if e == Value::TERMINATE {
+            let stop = self.stop.take().unwrap_or(Stop::Interrupted);
+            err.kind = if stop == Stop::Timeout { ErrorKind::Timeout } else { ErrorKind::Interrupted };
+            err.message = if stop == Stop::Timeout { "Script exceeded its time budget".into() } else { "Script interrupted".into() };
+            err.value = Value::UNDEFINED;
+            if stop == Stop::Interrupted {
+                self.interrupt.store(false, Ordering::Relaxed);
+            }
+            return err;
+        }
+        self.keep(e);
+        // Solo se leen propiedades de datos: aqui no debe ejecutarse codigo del script.
+        let read = |rt: &mut Runtime, key: PropKey| -> Option<String> {
+            let mut cur = e.as_obj()?;
+            for _ in 0..32 {
+                if matches!(rt.heap.obj(cur).kind, Kind::Proxy(..) | Kind::Host(..)) {
+                    return None;
+                }
+                match rt.own(cur, key) {
+                    Own::Data(v, _) => {
+                        let s = v.as_str()?;
+                        return Some(rt.s(s).to_string());
+                    }
+                    Own::Acc(..) => return None,
+                    Own::None => cur = rt.heap.obj(cur).proto.as_obj()?,
+                }
+            }
+            None
+        };
+        if e.is_object() {
+            err.name = read(self, atom::NAME).unwrap_or_default();
+            err.message = read(self, atom::MESSAGE).unwrap_or_default();
+            err.stack = read(self, atom::STACK).unwrap_or_default();
+            if err.name.is_empty() && err.message.is_empty() {
+                err.message = self.show(e);
+            }
+        } else {
+            err.message = match e.v() {
+                V::Str(s) => self.s(s).to_string(),
+                _ => self.show(e),
+            };
+        }
+        // La primera linea de la traza termina en `fuente:linea:columna`.
+        if let Some(first) = err.stack.lines().next() {
+            let t = first.trim().trim_start_matches("at ").trim_end_matches(')');
+            let t = t.rsplit_once('(').map_or(t, |x| x.1);
+            let mut parts = t.rsplitn(3, ':');
+            if let (Some(c), Some(l), Some(src)) = (parts.next(), parts.next(), parts.next())
+                && let (Ok(c), Ok(l)) = (c.parse(), l.parse())
+            {
+                (err.column, err.line, err.source) = (c, l, src.to_string());
+            }
+        }
+        err
+    }
+
+    // ---- evaluacion ----
+    /// Evalua un script global. `name` identifica la fuente en errores y trazas.
+    /// No vacia la cola de microtareas: vease [`Runtime::run_microtasks`].
+    pub fn eval(&mut self, source: &str, name: &str) -> Result<Value, JsError> {
+        let text: Vec<u16> = source.encode_utf16().collect();
+        self.eval_utf16(&text, name)
+    }
+    /// Como [`Runtime::eval`] con el fuente en unidades UTF-16.
+    pub fn eval_utf16(&mut self, source: &[u16], name: &str) -> Result<Value, JsError> {
+        self.enter();
+        let r = self.eval_script(source, name);
+        self.leave(r)
+    }
+    /// Comprueba la sintaxis sin ejecutar. Con `module`, como modulo ES.
+    pub fn check_syntax_of(&mut self, source: &str, name: &str, module: bool) -> Result<(), JsError> {
+        self.enter();
+        let text: Vec<u16> = source.encode_utf16().collect();
+        let r = self.check_syntax(&text, name, module);
+        self.leave(r)
+    }
+
+    // ---- valores ----
+    /// Objeto global.
+    pub fn global_object(&self) -> Value {
+        Value::obj(self.global)
+    }
+    /// Cadena JS a partir de UTF-8.
+    pub fn string(&mut self, s: &str) -> Value {
+        self.str(s)
+    }
+    /// Cadena JS a partir de unidades UTF-16 (admite surrogates sueltos).
+    pub fn string_utf16(&mut self, s: &[u16]) -> Value {
+        self.new_string(crate::strings::Str::from_u16(s))
+    }
+    /// Objeto vacio `{}`.
+    pub fn object(&mut self) -> Value {
+        Value::obj(self.new_object())
+    }
+    /// Array con los elementos dados.
+    pub fn array(&mut self, items: &[Value]) -> Value {
+        Value::obj(self.new_array(items.to_vec()))
+    }
+    /// Error integrado listo para devolverse como `Err` desde una funcion del anfitrion.
+    pub fn new_error(&mut self, kind: ErrorType, message: &str) -> Value {
+        let k = match kind {
+            ErrorType::Error => ErrKind::Error,
+            ErrorType::RangeError => ErrKind::Range,
+            ErrorType::ReferenceError => ErrKind::Reference,
+            ErrorType::SyntaxError => ErrKind::Syntax,
+            ErrorType::TypeError => ErrKind::Type,
+        };
+        self.err(k, message)
+    }
+    /// Resultado de `typeof`.
+    pub fn type_of(&self, v: Value) -> ValueType {
+        match v.v() {
+            V::Undef | V::Empty | V::Cell(_) => ValueType::Undefined,
+            V::Null => ValueType::Null,
+            V::Bool(_) => ValueType::Boolean,
+            V::Num(_) => ValueType::Number,
+            V::Str(_) => ValueType::String,
+            V::Sym(_) => ValueType::Symbol,
+            V::Big(_) => ValueType::BigInt,
+            V::Obj(_) if self.is_callable(v) => ValueType::Function,
+            V::Obj(_) => ValueType::Object,
+        }
+    }
+    /// ToBoolean.
+    pub fn to_boolean(&self, v: Value) -> bool {
+        self.truthy(v)
+    }
+    /// ToNumber (puede ejecutar `valueOf` del script).
+    pub fn value_to_number(&mut self, v: Value) -> Result<f64, JsError> {
+        self.enter();
+        let r = self.to_number(v);
+        self.leave(r)
+    }
+    /// ToString en UTF-8 (los surrogates sueltos se sustituyen por U+FFFD).
+    pub fn value_to_string(&mut self, v: Value) -> Result<String, JsError> {
+        self.enter();
+        let r = self.to_rust_string(v);
+        self.leave(r)
+    }
+    /// ToString en unidades UTF-16, sin perdida.
+    pub fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError> {
+        self.enter();
+        let r = self.to_str(v).map(|s| s.to_units());
+        self.leave(r)
+    }
+    /// Comparacion `===`.
+    pub fn strict_equals(&mut self, a: Value, b: Value) -> bool {
+        self.strict_eq(a, b)
+    }
+    /// Indica si el valor es un array.
+    pub fn is_array_value(&self, v: Value) -> bool {
+        v.as_obj().is_some_and(|o| matches!(self.heap.obj(o).kind, Kind::Array))
+    }
+
+    fn api_key(&mut self, name: &str) -> PropKey {
+        self.key(name)
+    }
+    /// Lee `obj[name]`.
+    pub fn get_property(&mut self, obj: Value, name: &str) -> Result<Value, JsError> {
+        self.enter();
+        self.keep(obj);
+        let k = self.api_key(name);
+        let r = self.get_v(obj, k);
+        self.leave(r)
+    }
+    /// Asigna `obj[name] = value` (con semantica estricta: falla si no se puede).
+    pub fn set_property(&mut self, obj: Value, name: &str, value: Value) -> Result<(), JsError> {
+        self.enter();
+        self.keep(obj);
+        self.keep(value);
+        let k = self.api_key(name);
+        let r = self.set_v(obj, k, value, true);
+        self.leave(r)
+    }
+    /// Define una propiedad de datos propia. `enumerable` controla si aparece en `for-in`.
+    pub fn define_property(&mut self, obj: Value, name: &str, value: Value, enumerable: bool) -> Result<(), JsError> {
+        self.enter();
+        self.keep(obj);
+        self.keep(value);
+        let k = self.api_key(name);
+        let r = match obj.as_obj() {
+            Some(o) => self.define_or_throw(o, k, Desc::data(value, if enumerable { A_WEC } else { A_WC })),
+            None => Err(self.type_err("define_property called on non-object")),
+        };
+        self.leave(r)
+    }
+    /// Lee `obj[index]`.
+    pub fn get_index(&mut self, obj: Value, index: u32) -> Result<Value, JsError> {
+        self.enter();
+        self.keep(obj);
+        let k = self.index_key(index as usize);
+        let r = self.get_v(obj, k);
+        self.leave(r)
+    }
+    /// Asigna `obj[index] = value`.
+    pub fn set_index(&mut self, obj: Value, index: u32, value: Value) -> Result<(), JsError> {
+        self.enter();
+        self.keep(obj);
+        self.keep(value);
+        let k = self.index_key(index as usize);
+        let r = self.set_v(obj, k, value, true);
+        self.leave(r)
+    }
+    /// `name in obj`.
+    pub fn has_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError> {
+        self.enter();
+        self.keep(obj);
+        let k = self.api_key(name);
+        let r = match obj.as_obj() {
+            Some(o) => self.has(o, k),
+            None => Ok(false),
+        };
+        self.leave(r)
+    }
+    /// `delete obj[name]`.
+    pub fn delete_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError> {
+        self.enter();
+        self.keep(obj);
+        let k = self.api_key(name);
+        let r = match obj.as_obj() {
+            Some(o) => self.delete(o, k),
+            None => Ok(true),
+        };
+        self.leave(r)
+    }
+    /// Nombres de las propiedades propias enumerables.
+    pub fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, JsError> {
+        self.enter();
+        self.keep(obj);
+        let r = (|| {
+            let Some(o) = obj.as_obj() else { return Ok(Vec::new()) };
+            let keys = self.enum_keys(o)?;
+            let mut out = Vec::with_capacity(keys.len());
+            for k in keys {
+                let v = self.key_value(k);
+                out.push(self.to_rust_string(v)?);
+            }
+            Ok(out)
+        })();
+        self.leave(r)
+    }
+
+    // ---- datos binarios ----
+    /// ArrayBuffer con una copia de `bytes`.
+    pub fn array_buffer(&mut self, bytes: &[u8]) -> Result<Value, JsError> {
+        self.enter();
+        let proto = Value::obj(self.proto(P::ArrayBuffer));
+        let r = self.new_buffer(bytes.len(), proto).map(|b| {
+            if let Kind::Buffer(d) = &mut self.heap.obj_mut(b).kind {
+                d.data.copy_from_slice(bytes);
+            }
+            Value::obj(b)
+        });
+        self.leave(r)
+    }
+    /// Bytes de un ArrayBuffer, o de la ventana de un typed array o DataView.
+    pub fn buffer_bytes(&self, v: Value) -> Option<&[u8]> {
+        let o = v.as_obj()?;
+        let (buf, range) = match &self.heap.obj(o).kind {
+            Kind::Buffer(_) => (o, None),
+            Kind::Typed(t) | Kind::DataView(t) => {
+                let n = t.length? * t.kind.size();
+                (t.buffer, Some(t.offset..t.offset + n))
+            }
+            _ => return None,
+        };
+        match &self.heap.obj(buf).kind {
+            Kind::Buffer(d) if !d.detached => match range {
+                Some(r) => d.data.get(r),
+                None => Some(&d.data),
+            },
+            _ => None,
+        }
+    }
+    /// Separa un ArrayBuffer (transferencia): queda vacio y devuelve sus bytes.
+    pub fn detach_array_buffer(&mut self, v: Value) -> Option<Vec<u8>> {
+        match &mut self.heap.obj_mut(v.as_obj()?).kind {
+            Kind::Buffer(d) if !d.detached => {
+                d.detached = true;
+                Some(std::mem::take(&mut d.data))
+            }
+            _ => None,
+        }
+    }
+
+    // ---- llamadas ----
+    /// Llama a una funcion JS desde Rust.
+    pub fn call_function(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, JsError> {
+        self.enter();
+        let r = self.call(f, this, args);
+        self.leave(r)
+    }
+    /// `new f(...args)`.
+    pub fn construct_object(&mut self, f: Value, args: &[Value]) -> Result<Value, JsError> {
+        self.enter();
+        let r = self.construct(f, args, f);
+        self.leave(r)
+    }
+    /// Variante para funciones del anfitrion: el error es el valor JS lanzado.
+    pub fn call_raw(&mut self, f: Value, this: Value, args: &[Value]) -> HostResult {
+        self.call(f, this, args)
+    }
+
+    // ---- raices ----
+    /// Protege `v` frente al GC hasta que se suelte la raiz devuelta.
+    pub fn root(&mut self, v: Value) -> Rooted {
+        self.drain_roots();
+        let idx = match self.spare_roots.pop() {
+            Some(i) => {
+                self.roots[i as usize] = (v, 1);
+                i
+            }
+            None => {
+                self.roots.push((v, 1));
+                self.roots.len() as u32 - 1
+            }
+        };
+        Rooted { idx, free: self.free_roots.clone() }
+    }
+
+    // ---- funciones y clases del anfitrion ----
+    fn host_fn_object(&mut self, name: &str, arity: u32, f: HostFn, ctor: bool) -> ObjId {
+        let i = match self.free_host_fns.pop() {
+            Some(i) => {
+                self.host_fns[i as usize] = Some(f);
+                i
+            }
+            None => {
+                self.host_fns.push(Some(f));
+                self.host_fns.len() as u32 - 1
+            }
+        };
+        let proto = Value::obj(self.proto(P::Function));
+        let mut fl = oflags::EXTENSIBLE | oflags::CALLABLE;
+        if ctor {
+            fl |= oflags::CTOR;
+        }
+        let o = self.alloc(Object { proto, kind: Kind::HostFn(i), flags: fl, ..Object::default() });
+        let n = self.str(name);
+        self.heap.add_prop(o, atom::LENGTH, A_C, Value::number(arity as f64));
+        self.heap.add_prop(o, atom::NAME, A_C, n);
+        o
+    }
+    /// Crea una funcion JS implementada por el anfitrion. El cierre puede
+    /// capturar el estado que necesite.
+    pub fn new_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value {
+        Value::obj(self.host_fn_object(name, arity, Rc::new(f), false))
+    }
+    /// Crea la funcion y la publica como propiedad del objeto global.
+    pub fn register_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value {
+        let func = self.host_fn_object(name, arity, Rc::new(f), false);
+        let (g, k) = (self.global, self.key(name));
+        self.def(g, k, Value::obj(func), A_WC);
+        Value::obj(func)
+    }
+
+    pub(crate) fn call_host(&mut self, i: u32, callee: ObjId, this: Value, args: usize, argc: usize, new_target: Value) -> Res<Value> {
+        let Some(f) = self.host_fns.get(i as usize).cloned().flatten() else { return Err(self.type_err("host function is gone")) };
+        let info = CallInfo {
+            this,
+            args: self.stack[args..args + argc].to_vec(),
+            new_target: if new_target.is_empty() { None } else { Some(new_target) },
+            callee: Value::obj(callee),
+        };
+        let r = f(self, &info)?;
+        Ok(self.keep(r))
+    }
+
+    /// Registra una clase y publica su constructor en el objeto global.
+    pub fn register_class(&mut self, b: ClassBuilder) -> ClassId {
+        let id = self.classes.len() as u32;
+        let parent = b.parent.and_then(|p| self.classes.get(p.0 as usize)).map(|c| (c.proto, c.ctor));
+        let proto = self.new_object();
+        let name = b.name.clone();
+        let ctor_fn: HostFn = match b.ctor {
+            Some(f) => f,
+            None => Rc::new(|rt: &mut Runtime, _: &CallInfo| Err(rt.type_err("Illegal constructor"))),
+        };
+        let ctor = self.host_fn_object(&name, 0, ctor_fn, true);
+        self.heap.add_prop(ctor, atom::PROTOTYPE, 0, Value::obj(proto));
+        self.def(proto, atom::CONSTRUCTOR, Value::obj(ctor), A_WC);
+        self.tag(proto, &name);
+        if let Some((pp, pc)) = parent {
+            self.heap.obj_mut(proto).proto = Value::obj(pp);
+            self.heap.obj_mut(ctor).proto = Value::obj(pc);
+        }
+        for (n, arity, f, is_static) in b.methods {
+            let func = self.host_fn_object(&n, arity, f, false);
+            let k = self.key(&n);
+            self.def(if is_static { ctor } else { proto }, k, Value::obj(func), A_WEC);
+        }
+        for (n, get, set) in b.accessors {
+            let g = match get {
+                Some(f) => Value::obj(self.host_fn_object(&format!("get {n}"), 0, f, false)),
+                None => Value::UNDEFINED,
+            };
+            let s = match set {
+                Some(f) => Value::obj(self.host_fn_object(&format!("set {n}"), 1, f, false)),
+                None => Value::UNDEFINED,
+            };
+            let k = self.key(&n);
+            let _ = self.define(proto, k, Desc::accessor(g, s, A_E | A_C));
+        }
+        let (g, k) = (self.global, self.key(&name));
+        self.def(g, k, Value::obj(ctor), A_WC);
+        self.classes.push(HostClass {
+            proto,
+            ctor,
+            named_get: b.named_get,
+            named_set: b.named_set,
+            named_delete: b.named_delete,
+            named_enum: b.named_enum,
+            index_get: b.index_get,
+            index_set: b.index_set,
+            index_len: b.index_len,
+            finalizer: b.finalizer,
+        });
+        ClassId(id)
+    }
+    /// Constructor JS de una clase registrada.
+    pub fn class_constructor(&self, class: ClassId) -> Value {
+        self.classes.get(class.0 as usize).map_or(Value::UNDEFINED, |c| Value::obj(c.ctor))
+    }
+    /// Prototipo JS de una clase registrada.
+    pub fn class_prototype(&self, class: ClassId) -> Value {
+        self.classes.get(class.0 as usize).map_or(Value::UNDEFINED, |c| Value::obj(c.proto))
+    }
+    /// Crea un objeto de la clase con un dato opaco de 64 bits.
+    pub fn new_host_object(&mut self, class: ClassId, data: u64) -> Value {
+        let proto = self.classes.get(class.0 as usize).map_or(Value::NULL, |c| Value::obj(c.proto));
+        Value::obj(self.new_obj_proto(proto, Kind::Host(class.0, data)))
+    }
+    /// Como [`Runtime::new_host_object`], tomando el prototipo de `new.target`
+    /// para admitir subclases declaradas en el script.
+    pub fn new_host_object_for(&mut self, info: &CallInfo, class: ClassId, data: u64) -> HostResult {
+        let v = self.new_host_object(class, data);
+        if let (Some(nt), Some(o)) = (info.new_target, v.as_obj())
+            && let Some(nto) = nt.as_obj()
+        {
+            let p = self.get_o(nto, atom::PROTOTYPE)?;
+            if p.is_object() {
+                self.heap.obj_mut(o).proto = p;
+            }
+        }
+        Ok(v)
+    }
+    /// Clase y dato opaco de un objeto del anfitrion.
+    pub fn host_data(&self, v: Value) -> Option<(ClassId, u64)> {
+        match self.heap.obj(v.as_obj()?).kind {
+            Kind::Host(c, d) => Some((ClassId(c), d)),
+            _ => None,
+        }
+    }
+    /// Sustituye el dato opaco de un objeto del anfitrion.
+    pub fn set_host_data(&mut self, v: Value, data: u64) -> bool {
+        let Some(o) = v.as_obj() else { return false };
+        match &mut self.heap.obj_mut(o).kind {
+            Kind::Host(_, d) => {
+                *d = data;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn host_get(&mut self, class: u32, data: u64, o: ObjId, key: PropKey) -> Res<Option<Value>> {
+        let Some(c) = self.classes.get(class as usize) else { return Ok(None) };
+        if c.named_get.is_none() && c.index_get.is_none() {
+            return Ok(None);
+        }
+        if !matches!(self.own(o, key), Own::None) {
+            return Ok(None);
+        }
+        let Some(c) = self.classes.get(class as usize) else { return Ok(None) };
+        let r = match key {
+            PropKey::Index(i) => match c.index_get.clone() {
+                Some(f) => f(self, data, i)?,
+                None => None,
+            },
+            PropKey::Str(s) => match c.named_get.clone() {
+                Some(f) => {
+                    let name = self.s(s).to_string();
+                    f(self, data, &name)?
+                }
+                None => None,
+            },
+            PropKey::Sym(_) => None,
+        };
+        Ok(r.map(|v| self.keep(v)))
+    }
+    pub(crate) fn host_set(&mut self, class: u32, data: u64, o: ObjId, key: PropKey, v: Value) -> Res<bool> {
+        let Some(c) = self.classes.get(class as usize) else { return Ok(false) };
+        if c.named_set.is_none() && c.index_set.is_none() {
+            return Ok(false);
+        }
+        if !matches!(self.own(o, key), Own::None) {
+            return Ok(false);
+        }
+        let Some(c) = self.classes.get(class as usize) else { return Ok(false) };
+        match key {
+            PropKey::Index(i) => match c.index_set.clone() {
+                Some(f) => f(self, data, i, v),
+                None => Ok(false),
+            },
+            PropKey::Str(s) => match c.named_set.clone() {
+                Some(f) => {
+                    let name = self.s(s).to_string();
+                    f(self, data, &name, v)
+                }
+                None => Ok(false),
+            },
+            PropKey::Sym(_) => Ok(false),
+        }
+    }
+    pub(crate) fn host_delete(&mut self, class: u32, data: u64, key: PropKey) -> Res<bool> {
+        let Some(c) = self.classes.get(class as usize) else { return Ok(true) };
+        match (key, c.named_delete.clone()) {
+            (PropKey::Str(s), Some(f)) => {
+                let name = self.s(s).to_string();
+                f(self, data, &name)
+            }
+            _ => Ok(true),
+        }
+    }
+    pub(crate) fn host_keys(&mut self, class: u32, data: u64) -> Res<Vec<PropKey>> {
+        let Some(c) = self.classes.get(class as usize) else { return Ok(Vec::new()) };
+        let (len, names) = (c.index_len.clone(), c.named_enum.clone());
+        let mut out = Vec::new();
+        if let Some(f) = len {
+            let n = f(self, data);
+            out.extend((0..n.min(1 << 20)).map(PropKey::Index));
+        }
+        if let Some(f) = names {
+            for n in f(self, data) {
+                let k = self.key(&n);
+                if !out.contains(&k) {
+                    out.push(k);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    // ---- promesas y microtareas ----
+    /// Crea una promesa pendiente que el anfitrion resolvera mas tarde.
+    pub fn create_promise(&mut self) -> Value {
+        Value::obj(self.new_promise())
+    }
+    /// Cumple una promesa creada con [`Runtime::create_promise`].
+    pub fn fulfill_promise(&mut self, promise: Value, value: Value) -> Result<(), JsError> {
+        self.enter();
+        self.keep(promise);
+        self.keep(value);
+        let r = match self.is_promise(promise) {
+            Some(p) => self.resolve_promise(p, value),
+            None => Err(self.type_err("not a promise")),
+        };
+        self.leave(r)
+    }
+    /// Rechaza una promesa creada con [`Runtime::create_promise`].
+    pub fn reject_promise_with(&mut self, promise: Value, reason: Value) -> Result<(), JsError> {
+        self.enter();
+        let r = match self.is_promise(promise) {
+            Some(p) => {
+                self.reject_promise(p, reason);
+                Ok(())
+            }
+            None => Err(self.type_err("not a promise")),
+        };
+        self.leave(r)
+    }
+    /// Estado de una promesa: `None` si esta pendiente; si no, su valor o motivo.
+    pub fn promise_state(&self, promise: Value) -> Option<Result<Value, Value>> {
+        let o = promise.as_obj()?;
+        match &self.heap.obj(o).kind {
+            Kind::Promise(p) if p.state == 1 => Some(Ok(p.value)),
+            Kind::Promise(p) if p.state == 2 => Some(Err(p.value)),
+            _ => None,
+        }
+    }
+    /// Encola una funcion como microtarea (base de `queueMicrotask`).
+    pub fn enqueue_microtask(&mut self, f: Value) {
+        self.jobs.push_back(Job::Call(f));
+    }
+    /// Ejecuta microtareas hasta vaciar la cola.
+    pub fn run_microtasks(&mut self) -> Result<(), JsError> {
+        self.enter();
+        let r = self.run_jobs();
+        self.leave(r)
+    }
+    /// Indica si hay microtareas pendientes.
+    pub fn has_pending_microtasks(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+    /// Promesas rechazadas que nadie ha atendido desde la ultima consulta (como
+    /// mucho, las 1024 mas recientes).
+    pub fn take_unhandled_rejections(&mut self) -> Vec<Value> {
+        let v: Vec<Value> = std::mem::take(&mut self.unhandled).into_iter().map(Value::obj).collect();
+        self.tmp.extend(v.iter().copied());
+        v
+    }
+
+    // ---- limites e interrupcion ----
+    /// Presupuesto de tiempo para cada entrada desde el anfitrion (eval, llamada
+    /// o vaciado de microtareas). `None` lo desactiva.
+    pub fn set_time_budget(&mut self, budget: Option<Duration>) {
+        self.budget = budget;
+    }
+    /// Fija la zona horaria local de `Date` como desplazamiento en minutos al
+    /// este de UTC (sin horario de verano). Por defecto, UTC.
+    pub fn set_timezone_offset(&mut self, minutes_east: i32) {
+        self.tz_offset_min = minutes_east.clamp(-24 * 60, 24 * 60);
+    }
+    /// Manejador para interrumpir la ejecucion desde otro hilo.
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        InterruptHandle(self.interrupt.clone())
+    }
+    /// Bytes estimados en uso por el heap gestionado.
+    pub fn memory_usage(&self) -> usize {
+        self.heap.bytes
+    }
+    /// Fuerza una recoleccion completa. Los valores no enraizados que el
+    /// anfitrion conserve dejan de ser validos.
+    pub fn collect_garbage(&mut self) {
+        if self.frames.is_empty() && self.native_depth == 0 {
+            self.tmp.clear();
+        }
+        self.drain_roots();
+        self.gc();
+    }
+    /// Numero de recolecciones realizadas.
+    pub fn gc_count(&self) -> u64 {
+        self.heap.gc_count
+    }
+    /// Modo de estres: recolecta en cada punto seguro (para pruebas).
+    pub fn set_gc_stress(&mut self, on: bool) {
+        self.heap.stress = on;
+        self.heap.gc_pending = on;
+    }
+}

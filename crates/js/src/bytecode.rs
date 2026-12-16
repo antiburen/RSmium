@@ -1,0 +1,386 @@
+//! Juego de instrucciones (8 bytes por operacion, maquina de registros) y
+//! unidad compilada, independiente del heap para poder cruzar hilos.
+
+use crate::ast::DeclKind;
+use crate::parser::EvalCtx;
+use std::sync::Arc;
+
+pub(crate) type R = u16;
+
+/// Los destinos de salto son indices absolutos. Las instrucciones marcadas con
+/// `+T` llevan a continuacion un `Target`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Op {
+    Target(u32),
+    LoadUndef(R),
+    LoadNull(R),
+    LoadBool(R, bool),
+    LoadEmpty(R),
+    LoadInt(R, i32),
+    LoadConst(R, u32),
+    Move(R, R),
+    /// El registro pasa a contener una celda con su valor actual.
+    NewCell(R),
+    /// Copia de la celda para la siguiente iteracion.
+    CopyCell(R),
+    GetCell(R, R),
+    SetCell(R, R),
+    GetUp(R, R),
+    SetUp(R, R),
+    /// Con comprobacion de inicializacion; el tercero es la clave con el nombre.
+    GetCellChk(R, R, R),
+    GetUpChk(R, R, R),
+    /// Lanza si el registro esta sin inicializar.
+    CheckInit(R, R),
+    ThrowUninit(R),
+    ThrowConst,
+    GetGlobal(R, u32),
+    TypeofGlobal(R, u32),
+    /// (valor, clave)
+    SetGlobal(R, u32),
+    InitGlobal(R, u32),
+    DelGlobal(R, u32),
+    DeclareGlobals,
+    DefGlobalFunc(R, u32),
+    GlobalThis(R),
+    Callee(R),
+    NewTarget(R),
+    Home(R),
+    CoerceThis(R),
+    /// Enlaza el objeto `arguments` del registro con las celdas de parametros.
+    MapArgs(R),
+
+    Add(R, R, R),
+    Sub(R, R, R),
+    Mul(R, R, R),
+    Div(R, R, R),
+    Mod(R, R, R),
+    Exp(R, R, R),
+    Shl(R, R, R),
+    Shr(R, R, R),
+    UShr(R, R, R),
+    BitAnd(R, R, R),
+    BitOr(R, R, R),
+    BitXor(R, R, R),
+    Lt(R, R, R),
+    Gt(R, R, R),
+    Le(R, R, R),
+    Ge(R, R, R),
+    Eq(R, R, R),
+    Ne(R, R, R),
+    SEq(R, R, R),
+    SNe(R, R, R),
+    In(R, R, R),
+    InstanceOf(R, R, R),
+    AddI(R, R, i16),
+    SubI(R, R, i16),
+    Neg(R, R),
+    Plus(R, R),
+    Not(R, R),
+    BitNot(R, R),
+    TypeOf(R, R),
+    Inc(R, R),
+    Dec(R, R),
+    ToNumeric(R, R),
+    ToStr(R, R),
+    ToKey(R, R),
+    /// destino, clave, objeto base: lanza antes si la base es nula.
+    ToKeyOf(R, R, R),
+    /// destino, primer registro, cantidad
+    Concat(R, R, R),
+
+    Jump(u32),
+    /// Salto hacia atras con comprobacion de interrupcion.
+    Loop(u32),
+    JTrue(R, u32),
+    JFalse(R, u32),
+    JNullish(R, u32),
+    JNotNullish(R, u32),
+    JNotUndef(R, u32),
+    JEmpty(R, u32),
+    /// Salta si el entero del registro es distinto del inmediato. +T
+    JKindNe(R, R),
+    /// Comparaciones fusionadas con salto. +T
+    JLt(R, R),
+    JLe(R, R),
+    JGt(R, R),
+    JGe(R, R),
+    JNLt(R, R),
+    JNLe(R, R),
+    JNGt(R, R),
+    JNGe(R, R),
+    JSEq(R, R),
+    JSNe(R, R),
+
+    /// destino, objeto, clave
+    GetField(R, R, R),
+    /// objeto, clave, valor
+    SetField(R, R, R),
+    GetElem(R, R, R),
+    SetElem(R, R, R),
+    /// destino, objeto, clave en registro
+    Delete(R, R, R),
+    GetPriv(R, R, R),
+    SetPriv(R, R, R),
+    HasPriv(R, R, R),
+    /// Sustituye el objeto de origen del metodo por su prototipo.
+    SuperBase(R),
+    /// destino, clave en registro, par (objeto base, this)
+    GetSuper(R, R, R),
+    /// clave, valor, par (objeto base, this)
+    SetSuper(R, R, R),
+    /// objeto, clave, valor: propiedad propia enumerable.
+    DefField(R, R, R),
+    /// objeto, clave en registro, valor; +T con banderas DP_*.
+    DefProp(R, R, R),
+    SetProto(R, R),
+    CopyProps(R, R),
+    /// destino, origen, primera clave; +T cantidad
+    ObjRest(R, R, R),
+    NewObj(R),
+    NewArr(R, u32),
+    ArrPush(R, R),
+    ArrHole(R),
+    ArrSpread(R, R),
+    RegExp(R, u32),
+    Template(R, u32),
+    Closure(R, u32),
+    SetHome(R, R),
+    /// destino (constructor, prototipo), herencia (EMPTY si no hay), clave del nombre; +T funcion
+    NewClass(R, R, R),
+    SetFields(R, R),
+    /// constructor, clave, funcion; +T banderas DP_*
+    PrivMethod(R, R, R),
+    /// constructor, this
+    InitFields(R, R),
+    NewPrivName(R, u32),
+
+    /// base (funcion, this, argumentos...), cantidad, destino
+    Call(R, R, R),
+    /// Argumentos en un array en base+2.
+    CallArr(R, R),
+    New(R, R, R),
+    NewArgs(R, R),
+    /// destino, funcion activa
+    SuperCtor(R, R),
+    /// Como New, con new.target en base+1.
+    SuperCall(R, R, R),
+    SuperArr(R, R),
+    /// Posible `eval` directo; +T indice de sitio
+    CallEval(R, R, R),
+    Ret(R),
+    /// En constructores derivados: devuelve si es objeto; si es undefined continua.
+    RetCtor(R),
+    Throw(R),
+    /// Referencia invalida u otro error fijo: indice en ERRORS.
+    ThrowErr(u32),
+
+    /// destino (iterador, next), origen
+    GetIter(R, R),
+    GetAsyncIter(R, R),
+    /// destino, iterador; +T fin
+    IterNext(R, R),
+    /// Como IterNext, pero al terminar da undefined y anula el iterador.
+    IterStep(R, R),
+    IterRest(R, R),
+    IterClose(R),
+    /// Cierre durante una excepcion: ignora errores.
+    IterCloseThrow(R),
+    /// Llama a next() sin interpretar el resultado.
+    IterCall(R, R),
+    /// Interpreta el resultado en `d`; +T fin
+    IterUnwrap(R, R),
+    /// Llama a return(); EMPTY si no existe.
+    IterCloseCall(R, R),
+    CheckObj(R),
+    /// Lanza TypeError si es null o undefined (desestructuracion).
+    CheckCoercible(R),
+    ForInPrep(R, R),
+    /// Siguiente clave o EMPTY al terminar.
+    ForInNext(R, R),
+
+    GenStart,
+    /// destino, valor; +T destino si se reanuda con next(); si no, continua como `return`.
+    Yield(R, R),
+    Await(R, R),
+    /// Registros: iterador, next, recibido, modo, resultado; +T si no hay `return`.
+    DelegateCall(R),
+    /// +T fin
+    DelegateCheck(R),
+    /// Cede el resultado sin envolver y guarda recibido y modo.
+    DelegateYield(R),
+
+    /// destino, objeto del `with`, clave: comprueba que exista y no este oculta.
+    WithHas(R, R, R),
+    /// Lectura de una variable hallada en un `with`.
+    WithGet(R, R, R),
+    /// objeto, clave, valor
+    WithSet(R, R, R),
+    ToObject(R, R),
+    ImportMeta(R),
+    /// `import()`: no soportado; da una promesa rechazada.
+    DynImport(R),
+}
+
+/// Marca de CallEval cuando los argumentos van en un array.
+pub(crate) const EVAL_SPREAD: u16 = u16::MAX;
+
+// Banderas de DefProp y PrivMethod.
+pub(crate) const DP_ENUM: u32 = 1;
+pub(crate) const DP_GET: u32 = 2;
+pub(crate) const DP_SET: u32 = 4;
+/// Nombra la funcion con la clave.
+pub(crate) const DP_NAME: u32 = 8;
+/// No escribible (metodos privados).
+pub(crate) const DP_RO: u32 = 16;
+/// Campo privado: error si ya existe.
+pub(crate) const DP_PRIV: u32 = 32;
+
+pub(crate) const ERRORS: &[(bool, &str)] = &[
+    (true, "Super constructor may only be called once"),
+    (true, "Unsupported reference to 'super'"),
+    (false, "The iterator does not provide a 'throw' method"),
+    (true, "Invalid left-hand side in assignment"),
+];
+
+pub(crate) mod flags {
+    pub const STRICT: u16 = 1;
+    pub const ARROW: u16 = 2;
+    /// Sin [[Construct]].
+    pub const NO_CTOR: u16 = 4;
+    pub const CLASS: u16 = 8;
+    pub const DERIVED: u16 = 16;
+    pub const ASYNC: u16 = 32;
+    pub const GEN: u16 = 64;
+    pub const HAS_ARGS: u16 = 128;
+    pub const HAS_REST: u16 = 256;
+    /// Parametros no simples: `arguments` sin mapear.
+    pub const NON_SIMPLE: u16 = 512;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Handler {
+    pub start: u32,
+    pub end: u32,
+    pub target: u32,
+    pub reg: R,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct UpDesc {
+    /// Desde un registro del padre (que contiene una celda) o desde sus capturas.
+    pub from_reg: bool,
+    pub idx: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EnvKind {
+    Var(DeclKind),
+    With,
+    EvalVars,
+}
+
+/// Variable visible desde un `eval` directo.
+#[derive(Clone, Debug)]
+pub(crate) struct EnvVar {
+    pub name: Arc<[u16]>,
+    pub kind: EnvKind,
+    /// Dentro de la funcion que contiene el `eval`.
+    pub near: bool,
+    /// Una `var` del `eval` con este nombre es un error.
+    pub conflict: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EvalEnv {
+    pub vars: Vec<EnvVar>,
+    pub ctx: EvalCtx,
+    pub strict: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct EvalSite {
+    pub env: Arc<EvalEnv>,
+    pub cells: Vec<UpDesc>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Const {
+    Str(Arc<[u16]>),
+    Num(f64),
+    /// Digitos hexadecimales.
+    BigInt(Arc<[u16]>),
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct FnOut {
+    pub ops: Vec<Op>,
+    pub keys: Vec<u32>,
+    pub handlers: Vec<Handler>,
+    /// Pares (instruccion, posicion) en varints con diferencias.
+    pub pos: Vec<u8>,
+    pub nparams: u16,
+    pub nregs: u16,
+    pub length: u16,
+    pub flags: u16,
+    pub name: u32,
+    /// Registro de `arguments` y del parametro resto.
+    pub args_reg: R,
+    pub rest_reg: R,
+    pub upvals: Vec<UpDesc>,
+    pub src: (u32, u32),
+    /// Indices en la unidad de las funciones usadas por Closure/NewClass.
+    pub children: Vec<u32>,
+    pub evals: Vec<EvalSite>,
+    /// (cocido, crudo)
+    pub templates: Vec<Vec<(Option<u32>, u32)>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GlobalKind {
+    Var,
+    Func,
+    Let,
+    Const,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Unit {
+    pub consts: Vec<Const>,
+    pub funcs: Vec<FnOut>,
+    pub globals: Vec<(u32, GlobalKind)>,
+}
+
+pub(crate) fn push_varint(out: &mut Vec<u8>, mut n: u32) {
+    while n >= 128 {
+        out.push(n as u8 | 128);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+pub(crate) fn read_varint(b: &[u8], i: &mut usize) -> u32 {
+    let (mut n, mut s) = (0u32, 0);
+    while let Some(&c) = b.get(*i) {
+        *i += 1;
+        n |= ((c & 127) as u32) << s;
+        if c < 128 {
+            break;
+        }
+        s = (s + 7) & 31;
+    }
+    n
+}
+/// Posicion en el fuente de la instruccion `pc`.
+pub(crate) fn find_pos(table: &[u8], pc: u32) -> u32 {
+    let (mut i, mut p, mut src, mut best) = (0, 0u32, 0i64, 0);
+    while i < table.len() {
+        p += read_varint(table, &mut i);
+        let z = read_varint(table, &mut i);
+        src += ((z >> 1) as i64) ^ -((z & 1) as i64);
+        if p > pc {
+            break;
+        }
+        best = src as u32;
+    }
+    best
+}
