@@ -130,6 +130,8 @@ pub type RequestId = u64;
 pub enum Destination {
     Empty,
     Script,
+    /// Modulo ES (o JSON): como `Script`, pero no retrasa por si mismo el evento `load`.
+    Module,
     Style,
     Image,
     Document,

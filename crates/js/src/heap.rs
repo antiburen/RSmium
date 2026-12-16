@@ -370,6 +370,10 @@ impl UnitData {
 
 pub(crate) struct Source {
     pub name: String,
+    /// Nombre con el que resuelve `import()`, si no es el suyo (codigo de `eval` y similares).
+    pub referrer: Option<Rc<str>>,
+    /// Modulo al que pertenece.
+    pub module: Option<u32>,
     pub text: Str,
     /// Posicion de inicio de cada linea.
     pub lines: Vec<u32>,
@@ -388,7 +392,7 @@ impl Source {
             }
             i += 1;
         }
-        Source { name: name.into(), text: Str::from_u16(text), lines }
+        Source { name: name.into(), referrer: None, module: None, text: Str::from_u16(text), lines }
     }
     /// Linea y columna, ambas desde 1.
     pub fn line_col(&self, pos: u32) -> (u32, u32) {
@@ -681,6 +685,23 @@ pub(crate) enum Kind {
     ForIn(Box<ForInData>),
     /// clase, dato opaco
     Host(u32, u64),
+    /// Espacio de nombres de un modulo.
+    Namespace(Box<NamespaceData>),
+}
+
+/// Exportaciones de un modulo, ordenadas por nombre, con la celda de cada una.
+#[derive(Default)]
+pub(crate) struct NamespaceData {
+    pub names: Vec<(PropKey, Value)>,
+    pub index: IdMap<PropKey, u32>,
+    /// Valor de `Symbol.toStringTag`.
+    pub tag: Value,
+}
+impl NamespaceData {
+    /// Valor vigente de una exportacion (EMPTY si aun no se ha inicializado).
+    pub fn cell(&self, key: PropKey) -> Option<Value> {
+        self.index.get(&key).map(|&i| self.names[i as usize].1)
+    }
 }
 
 pub(crate) struct Heap {
@@ -917,6 +938,13 @@ impl Marks<'_> {
             Kind::Typed(t) | Kind::DataView(t) => self.value(Value::obj(t.buffer)),
             Kind::Arguments(v) => {
                 for &c in v.elems.iter().chain(&v.map) {
+                    self.value(c);
+                }
+            }
+            Kind::Namespace(n) => {
+                self.value(n.tag);
+                for &(k, c) in &n.names {
+                    self.key(k);
                     self.value(c);
                 }
             }
@@ -1615,7 +1643,7 @@ impl Heap {
     }
     pub fn alloc_obj(&mut self, mut o: Object) -> ObjId {
         match o.kind {
-            Kind::Proxy(..) => o.shape = EXOTIC_SHAPE,
+            Kind::Proxy(..) | Kind::Namespace(_) => o.shape = EXOTIC_SHAPE,
             Kind::Typed(_) => o.shape = TYPED_SHAPE,
             _ => {}
         }

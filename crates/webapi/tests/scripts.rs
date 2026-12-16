@@ -1,4 +1,4 @@
-//! Fase 7: scripts clasicos, orden, currentScript, document.write y CSP.
+//! Scripts clasicos: orden, currentScript, document.write y CSP.
 
 mod common;
 use common::*;
@@ -116,7 +116,7 @@ fn scripts_dinamicos() {
     ok(&mut w, reqs[0].0, "log.push('a')");
     w.fetch_finished(reqs[2].0, false);
     w.run_tasks(10);
-    assert_eq!(js(&mut w, "log.join()"), "inline-dyn:true,nomodule,a,b,b-load,c-error");
+    assert_eq!(js(&mut w, "log.join()"), "inline-dyn:true,module,a,b,b-load,c-error");
     assert_eq!(w.module_scripts().len(), 1);
 }
 

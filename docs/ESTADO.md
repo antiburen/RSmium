@@ -12,12 +12,12 @@
 | text | Fuentes OpenType (TrueType, CFF, variables, color, WOFF/WOFF2), base de fuentes, shaping, bidi, saltos de línea y rasterizado de glifos |
 | gfx | Display list con formato binario validado y rasterizador por software en paralelo, por tiles y por zonas dañadas |
 | css | Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA |
-| js | ES2023 en scripts: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
+| js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
-| webapi | API web para scripts: DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
-| engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos |
+| webapi | API web para scripts y módulos (grafos, mapas de importación, `import()`): DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
+| engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos y de módulo |
 
 ## html
 
@@ -123,12 +123,13 @@ No soportado o pendiente:
 
 ## js
 
-Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 39 081 de 39 189 pruebas aplicables (99,72 %).
-Contando como fallo las 9 808 omitidas por características no soportadas, 79,76 %. Sin compilación JIT, por seguridad:
+Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 40 191 de 40 299 pruebas aplicables (99,73 %),
+incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior y módulos JSON.
+Contando como fallo las 8 698 omitidas por características no soportadas, 82,03 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
 
 No soportado o pendiente:
-- Módulos ES: se analizan, pero no se evalúan; `import()` rechaza su promesa.
+- Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.
 - `Intl`, `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y varios realms por runtime.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
 - RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
@@ -200,6 +201,10 @@ respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatu
 `replace`) y `adoptedStyleSheets`. Los elementos con `id` (y los `embed`, `form`, `img` y `object` con `name`) son
 propiedades de la ventana, por detrás de los globales reales.
 
+Módulos: se descargan en paralelo con CORS, cada uno pasa por la CSP y por `integrity` (atributo o mapa de importación), y
+los que fallan por la red se pueden reintentar. Límites por página: 10 000 módulos, 1 000 niveles, 32 MiB por módulo y
+128 MiB en total. No admiten CSS (`type: "css"`) y la CSP no se vuelve a comprobar tras una redirección.
+
 No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
@@ -213,7 +218,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Web Animations, fullscreen y popover.
 - `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
 - Contextos de canvas, WebGL, reproducción de medios, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
-- Iframes sin documento propio; módulos ES sin evaluar; XHR síncrono; `document.write` fuera del análisis.
+- Iframes sin documento propio; XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.
@@ -223,12 +228,12 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 Comparado a la vista con Chrome 159 sin JavaScript: example.org, Hacker News, DuckDuckGo lite, rust-lang.org,
 Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde el logotipo en color y varios iconos.
 
-Con scripts (clásicos, en el orden del estándar: bloqueantes, `defer`, `async`, `document.write`), medido en release en
-diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (The Guardian, 5,8 s), `load` entre 150 ms y
-1,1 s, 18 a 124 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
-con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. Cinco de los diez
-sitios cargan módulos ES que no se ejecutan (GitHub, MDN, DuckDuckGo, El País, The Guardian): se ve su contenido
-estático; DuckDuckGo cae a su versión HTML. docs.rs (serde) se ve completo, con su barra de componentes web.
+Con scripts (clásicos y módulos, en el orden del estándar: bloqueantes, `defer`, `async`, `document.write`), medido en release en
+diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 0,8 s, porque antes
+compila 68 módulos; The Guardian, 2,5 s), `load` entre 175 ms y 1,1 s (The Guardian, 4,3 s), 18 a 126 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
+con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. The Guardian monta ya sus
+componentes con módulos. GitHub, MDN y docs.rs ejecutan los suyos hasta que piden custom elements, y conservan su
+contenido estático. DuckDuckGo queda en blanco porque su versión con módulos exige `Intl`; antes servía la de HTML.
 
 El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su
 código, y las consultas de geometría y estilo que hace un script ven sus propios cambios.
@@ -236,7 +241,7 @@ código, y las consultas de geometría y estilo que hace un script ven sus propi
 No soportado o pendiente:
 - Shadow DOM: estilo, layout, pintura y punteria usan el árbol aplanado; las `<link>` de hojas dentro de una sombra
   no se cargan.
-- Con scripts: los scripts no esperan a las hojas de estilo pendientes; las hojas que añade un script van al final de la
+- Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
   cascada; `scroll` solo se avisa para el documento; los eventos de transición no llevan `propertyName`; la selección
   hecha por scripts no se pinta; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.

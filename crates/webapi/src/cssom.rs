@@ -275,8 +275,17 @@ pub(crate) fn style_sheets(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostRe
     let a = array(rt, &items);
     let c = cx.c().get("StyleSheetList");
     let l = cx.new_obj(rt, c, ObjData::Plain)?;
+    expose_items(cx, rt, l, &items)?;
     cx.slot_set(rt, l, "a", a)?;
     Ok(l)
+}
+
+/// Acceso `lista[i]`: las listas son una foto del momento en que se piden.
+fn expose_items(cx: &Cx, rt: &mut Runtime, list: Value, items: &[Value]) -> Res<()> {
+    for (i, v) in items.iter().enumerate() {
+        rt.set_index(list, i as u32, *v).map_err(|e| cx.jerr(e))?;
+    }
+    Ok(())
 }
 
 /// `sheet` de `<style>` y `<link>`.
@@ -322,6 +331,7 @@ fn rules_list(cx: &Cx, rt: &mut Runtime, sheet_v: Value, sheet: u64, prefix: &[u
     let a = array(rt, &items);
     let c = cx.c().get("CSSRuleList");
     let l = cx.new_obj(rt, c, ObjData::Plain)?;
+    expose_items(cx, rt, l, &items)?;
     cx.slot_set(rt, l, "a", a)?;
     Ok(l)
 }

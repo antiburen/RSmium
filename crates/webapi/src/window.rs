@@ -333,6 +333,7 @@ impl Window {
         crate::shadow::install(&cx, &mut rt);
         crate::shadow::install_members(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
         crate::extras::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        crate::modules::install(&cx, &mut rt);
         let mut w = Window { rt, cx };
         w.setup_global().map_err(|v| w.rt.to_js_error(v).to_string())?;
         Ok(w)
@@ -554,10 +555,15 @@ impl Window {
     pub fn pending_scripts(&self) -> usize {
         self.cx.page.borrow().scripts.pending_count()
     }
-    /// `<script type=module>` encontrados y no ejecutados: punto de conexion para
-    /// cuando `rsm-js` evalue modulos.
+    /// Elementos `<script type=module>` preparados hasta ahora, ejecutados o no.
     pub fn module_scripts(&self) -> Vec<NodeId> {
-        self.cx.page.borrow().scripts.modules.clone()
+        self.cx.page.borrow().scripts.module_nodes.clone()
+    }
+    /// Atiende un `<link rel=modulepreload>` (o uno cuyos atributos cambiaron).
+    pub fn preload_module(&mut self, link: NodeId) {
+        self.run(move |cx, rt| {
+            let _ = crate::modules::preload(cx, rt, link);
+        });
     }
     /// Anade una politica CSP (por ejemplo, de un `<meta http-equiv>`).
     pub fn add_csp(&mut self, header: &str) {
@@ -569,7 +575,7 @@ impl Window {
     /// Cabecera de una respuesta pedida con [`Host::fetch`].
     pub fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead) {
         let ct = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| h.1.clone());
-        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref()) {
+        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref()) || crate::modules::fetch_head(&self.cx, id, head) {
             return;
         }
         let head = head.clone();
@@ -579,7 +585,7 @@ impl Window {
     }
     /// Datos del cuerpo de una respuesta.
     pub fn fetch_data(&mut self, id: crate::RequestId, data: &[u8]) {
-        if crate::scripts::fetch_data(&self.cx, id, data) {
+        if crate::scripts::fetch_data(&self.cx, id, data) || crate::modules::fetch_data(&self.cx, id, data) {
             return;
         }
         let data = data.to_vec();
@@ -590,14 +596,15 @@ impl Window {
     /// Fin de una respuesta (`ok` falso: error de red, abortada o bloqueada).
     pub fn fetch_finished(&mut self, id: crate::RequestId, ok: bool) {
         self.run(move |cx, rt| {
-            if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true) {
+            if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true) && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true) {
                 let _ = crate::net::on_finished(cx, rt, id, ok);
             }
         });
     }
     /// Da por fallidas todas las peticiones de scripts pendientes (sin red).
     pub fn fail_pending_fetches(&mut self) {
-        let ids: Vec<crate::RequestId> = self.cx.page.borrow().scripts.fetches.keys().copied().collect();
+        let mut ids: Vec<crate::RequestId> = self.cx.page.borrow().scripts.fetches.keys().copied().collect();
+        ids.extend(crate::modules::requests(&self.cx));
         for id in ids {
             self.fetch_finished(id, false);
         }

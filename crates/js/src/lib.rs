@@ -70,6 +70,27 @@
 //! assert!(rt.memory_usage() > 0);
 //! ```
 //!
+//! # Modulos
+//!
+//! El motor no resuelve especificadores ni carga nada. El anfitrion compila cada modulo
+//! ([`Runtime::compile_module`], [`Runtime::compile_json_module`]), pregunta que necesita
+//! ([`Runtime::module_requests`]), lo consigue cuando pueda y lo conecta
+//! ([`Runtime::set_module_dependency`]). Con el grafo completo se enlaza y se evalua.
+//! `import()` llega por [`Runtime::set_dynamic_import_hook`] y termina con
+//! [`Runtime::finish_dynamic_import`].
+//!
+//! ```
+//! let mut rt = rsm_js::Runtime::new(Default::default());
+//! let main = rt.compile_module("import { n } from './dep.js'; globalThis.r = n + 1", "main.js").unwrap();
+//! assert_eq!(rt.module_requests(main)[0].specifier, "./dep.js");
+//! let dep = rt.compile_module("export const n = 41", "dep.js").unwrap();
+//! rt.set_module_dependency(main, 0, dep);
+//! rt.link_module(main).unwrap();
+//! let done = rt.evaluate_module(main).unwrap();
+//! rt.run_microtasks().unwrap();
+//! assert!(matches!(rt.promise_state(done), Some(Ok(_))));
+//! ```
+//!
 //! # Validez de los valores
 //!
 //! [`Value`] es un identificador de 8 bytes que no mantiene vivo lo que
@@ -81,8 +102,6 @@
 //!
 //! # No soportado
 //!
-//! - Modulos ES: se analizan ([`Runtime::check_syntax_of`]) pero no se evaluan;
-//!   `import()` devuelve una promesa rechazada.
 //! - `Intl` (`localeCompare` ordena por punto de codigo y los `toLocale*String`
 //!   no localizan), varios realms por runtime, `SharedArrayBuffer`, `Atomics` y
 //!   `FinalizationRegistry`.
@@ -130,6 +149,7 @@ mod fast;
 mod heap;
 mod interp;
 mod lexer;
+mod modules;
 mod numconv;
 mod object;
 mod ops;
@@ -145,5 +165,6 @@ mod value;
 mod parser_tests;
 
 pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostResult, InterruptHandle, JsError, Rooted, ValueType};
+pub use modules::{DynamicImport, ModuleId, ModuleRequest};
 pub use runtime::{Limits, Runtime};
 pub use value::Value;

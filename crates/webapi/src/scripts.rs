@@ -1,10 +1,6 @@
-//! Scripts clasicos: preparacion, orden (`async`, `defer`, bloqueantes del
-//! parser, insertados por el DOM), `currentScript`, `document.write` y CSP.
-//!
-//! Los modulos ES no se evaluan (el motor JS no los soporta): los
-//! `<script type=module>` se registran como pendientes en
-//! [`crate::Window::module_scripts`], que es el punto de conexion para cuando el
-//! motor los admita. Por la misma razon, los scripts `nomodule` si se ejecutan.
+//! Scripts: preparacion, orden (`async`, `defer`, bloqueantes del parser, insertados
+//! por el DOM), `currentScript`, `document.write` y CSP. Los modulos comparten estas listas;
+//! su carga esta en [`crate::modules`].
 
 use crate::bind::*;
 use crate::csp::{Kind, Policy};
@@ -12,8 +8,9 @@ use crate::cx::{Cx, Res, UNDEF};
 use crate::events::{self, Tgt};
 use crate::exc::dom_err;
 use crate::host::{ConsoleLevel, Destination, FetchRequest, RequestId};
+use crate::modules::{self, Fail};
 use rsm_dom::{Namespace, NodeData, NodeId};
-use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
+use rsm_js::{CallInfo, HostResult, ModuleId, Rooted, Runtime, Value};
 use std::collections::HashMap;
 
 /// Bytes maximos de un script externo.
@@ -25,6 +22,8 @@ pub(crate) struct Pending {
     pub source: Option<String>,
     pub failed: bool,
     pub request: Option<RequestId>,
+    /// Script de modulo: su grafo y, cuando `source` ya no es `None`, en que acabo.
+    pub module: Option<(u32, Result<ModuleId, Fail>)>,
 }
 
 #[derive(Default)]
@@ -37,13 +36,26 @@ pub(crate) struct ScriptState {
     pub async_set: Vec<Pending>,
     /// Peticion -> (bytes recibidos, charset de la respuesta, estado HTTP).
     pub fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16)>,
-    pub modules: Vec<NodeId>,
+    pub modules: crate::modules::State,
+    /// Elementos `<script type=module>` preparados.
+    pub module_nodes: Vec<NodeId>,
     pub parsing: bool,
     pub dcl_fired: bool,
     pub write_depth: u32,
 }
 
 impl ScriptState {
+    /// El grafo `g` de un script de modulo ha terminado.
+    pub fn module_ready(&mut self, g: u32, outcome: Result<ModuleId, Fail>) {
+        let all = self.defer.iter_mut().chain(&mut self.in_order).chain(&mut self.async_set);
+        for s in all {
+            if let Some(m) = s.module.as_mut().filter(|m| m.0 == g) {
+                m.1 = outcome;
+                s.source = Some(String::new());
+                return;
+            }
+        }
+    }
     pub fn pending_count(&self) -> usize {
         self.blocking.is_some() as usize + self.defer.len() + self.in_order.len() + self.async_set.len()
     }
@@ -71,6 +83,16 @@ pub(crate) fn check_trusted_attr(_cx: &Cx, _rt: &mut Runtime, _el: NodeId, _name
     Ok(())
 }
 
+/// Tipos MIME de JavaScript.
+pub(crate) fn is_js_mime(t: &str) -> bool {
+    const JS: &[&str] = &[
+        "application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript", "text/ecmascript", "text/javascript", "text/javascript1.0",
+        "text/javascript1.1", "text/javascript1.2", "text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript", "text/x-ecmascript",
+        "text/x-javascript",
+    ];
+    JS.contains(&t)
+}
+
 fn script_type(cx: &Cx, n: NodeId) -> Option<&'static str> {
     let d = cx.doc();
     let ty = crate::domcore::get_attr(&d, n, "type");
@@ -80,15 +102,12 @@ fn script_type(cx: &Cx, n: NodeId) -> Option<&'static str> {
         (None, Some(l)) if !l.is_empty() => format!("text/{}", l.to_ascii_lowercase()),
         _ => return Some("classic"),
     };
-    const JS: &[&str] = &[
-        "application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript", "text/ecmascript", "text/javascript", "text/javascript1.0",
-        "text/javascript1.1", "text/javascript1.2", "text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript", "text/x-ecmascript",
-        "text/x-javascript",
-    ];
-    if JS.contains(&t.as_str()) {
+    if is_js_mime(&t) {
         Some("classic")
     } else if t == "module" {
         Some("module")
+    } else if t == "importmap" {
+        Some("importmap")
     } else {
         None
     }
@@ -138,9 +157,12 @@ pub(crate) fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res
         }
         x.script.already_started = true;
     }
-    if ty == "module" {
-        cx.page.borrow_mut().scripts.modules.push(n);
-        cx.console(ConsoleLevel::Warn, "Module scripts are not supported yet; the script was not executed.");
+    if ty == "classic" && crate::domcore::has_attr(&cx.doc(), n, "nomodule") {
+        return Ok(ScriptOutcome::Continue);
+    }
+    if ty == "importmap" && has_src {
+        cx.console(ConsoleLevel::Error, "External import maps are not supported.");
+        crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "error", false, false)?;
         return Ok(ScriptOutcome::Continue);
     }
     let (nonce, is_async, defer, non_blocking) = {
@@ -159,7 +181,11 @@ pub(crate) fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res
             cx.console(ConsoleLevel::Error, "Refused to execute inline script because it violates the Content Security Policy.");
             return Ok(ScriptOutcome::Continue);
         }
-        execute(cx, rt, n, &text, None)?;
+        match ty {
+            "module" => prepare_module(cx, rt, n, parser, Err(&text))?,
+            "importmap" => modules::register_import_map(cx, rt, &text)?,
+            _ => execute(cx, rt, n, &text, None)?,
+        }
         return Ok(ScriptOutcome::Continue);
     }
     let src = crate::domcore::get_attr(&cx.doc(), n, "src").unwrap_or_default();
@@ -168,6 +194,10 @@ pub(crate) fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res
         crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "error", false, false)?;
         return Ok(ScriptOutcome::Continue);
     };
+    if ty == "module" {
+        prepare_module(cx, rt, n, parser, Ok(&url))?;
+        return Ok(ScriptOutcome::Continue);
+    }
     let doc_url = crate::page::doc_url(cx);
     let csp_ok = cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(&url, &doc_url, &nonce, parser));
     if !csp_ok {
@@ -191,7 +221,7 @@ pub(crate) fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res
         destination: Destination::Script,
     };
     let id = cx.host().fetch(req);
-    let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id };
+    let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None };
     if let Some(id) = id {
         cx.page.borrow_mut().scripts.fetches.insert(id, (Vec::new(), None, 0));
     }
@@ -213,9 +243,55 @@ pub(crate) fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res
     drop(p);
     if id.is_none() {
         // Sin red: el script falla y se informa en una tarea.
-        run_ready(cx, rt)?;
+        crate::eventloop::queue_task(cx, Box::new(run_ready));
     }
     Ok(ScriptOutcome::Continue)
+}
+
+/// Script de modulo, con su URL o (en `Err`) su texto: se pone en la lista que le toca y
+/// empieza a cargar su grafo. Nunca detiene al parser.
+fn prepare_module(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool, source: Result<&rsm_url::Url, &str>) -> Res<()> {
+    let w = cx.wrap(rt, n)?;
+    let (options, integrity, is_async) = {
+        let d = cx.doc();
+        let attr = |a: &str| crate::domcore::get_attr(&d, n, a);
+        let options = modules::Options {
+            nonce: attr("nonce").unwrap_or_default(),
+            include: attr("crossorigin").is_some_and(|c| c.eq_ignore_ascii_case("use-credentials")),
+            referrer_policy: attr("referrerpolicy").unwrap_or_default(),
+            parser_inserted: parser,
+        };
+        (options, attr("integrity"), crate::domcore::has_attr(&d, n, "async"))
+    };
+    let g = modules::new_graph(cx);
+    let pending = Pending {
+        node: rt.root(w),
+        url: source.map_or_else(|_| String::new(), |u| u.as_str().to_string()),
+        source: None,
+        failed: false,
+        request: None,
+        module: Some((g, Err(Fail::Fetch(String::new())))),
+    };
+    let ordered = cx.s.borrow().node_extra.get(&n).is_some_and(|x| x.script.non_blocking_cleared());
+    {
+        let mut p = cx.page.borrow_mut();
+        let st = &mut p.scripts;
+        st.module_nodes.push(n);
+        if is_async || !parser && !ordered {
+            st.async_set.push(pending);
+        } else if parser {
+            st.defer.push(pending);
+        } else {
+            st.in_order.push(pending);
+        }
+    }
+    match source {
+        Ok(u) => modules::start_external(cx, rt, g, u, options, integrity),
+        Err(text) => modules::start_inline(cx, rt, g, text, options),
+    }
+    // Puede que no falte nada por descargar: se ejecuta en una tarea.
+    crate::eventloop::queue_task(cx, Box::new(run_ready));
+    Ok(())
 }
 
 impl crate::obj::ScriptFlags {
@@ -236,6 +312,7 @@ pub(crate) fn execute(cx: &Cx, rt: &mut Runtime, n: NodeId, source: &str, url: O
         Some(u) => u.to_string(),
         None => cx.page.borrow().url.as_str().to_string(),
     };
+    modules::note_classic(cx, &name, n);
     let r = run_source(cx, rt, source, &name);
     cx.page.borrow_mut().scripts.current = prev;
     r?;
@@ -329,8 +406,43 @@ fn run_pending(cx: &Cx, rt: &mut Runtime, p: Pending) -> Res<()> {
         events::fire(cx, rt, Tgt::Node(n), "error", false, false, true)?;
         return Ok(());
     }
+    if let Some((_, outcome)) = p.module {
+        match outcome {
+            Err(Fail::Fetch(_)) => {
+                events::fire(cx, rt, Tgt::Node(n), "error", false, false, true)?;
+                return Ok(());
+            }
+            Err(Fail::Error(v)) => {
+                let v = v.get(rt);
+                events::report_exception(cx, rt, v)?;
+            }
+            Ok(m) => {
+                let prev = cx.page.borrow_mut().scripts.current.take();
+                let r = modules::run(cx, rt, m);
+                cx.page.borrow_mut().scripts.current = prev;
+                r?;
+            }
+        }
+        checkpoint(cx, rt)?;
+        if !p.url.is_empty() {
+            events::fire(cx, rt, Tgt::Node(n), "load", false, false, true)?;
+        }
+        return Ok(());
+    }
     let src = p.source.unwrap_or_default();
-    execute(cx, rt, n, &src, Some(&p.url))
+    execute(cx, rt, n, &src, Some(&p.url))?;
+    checkpoint(cx, rt)
+}
+
+/// Punto de control de microtareas entre dos scripts de una misma tarea.
+fn checkpoint(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    match rt.run_microtasks() {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let v = cx.jerr(e);
+            if cx.is_term(v) { Err(v) } else { events::report_exception(cx, rt, v) }
+        }
+    }
 }
 
 /// Ejecuta los scripts asincronos y en orden que ya esten listos.
@@ -511,7 +623,7 @@ pub(crate) fn script_mixin(c: Cls) -> Cls {
     )
     .static_method("supports", 1, |cx, rt, call| {
         let t = arg_str(cx, rt, call, 0)?;
-        boolean(t == "classic")
+        boolean(matches!(t.as_str(), "classic" | "module" | "importmap"))
     })
 }
 

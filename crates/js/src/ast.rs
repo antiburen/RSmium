@@ -112,7 +112,8 @@ pub(crate) enum Node {
     This,
     NewTarget,
     ImportMeta,
-    ImportCall(N),
+    /// Especificador y opciones (NIL si no hay).
+    ImportCall(N, N),
     Array(Box<[N]>),
     Hole,
     Spread(N),
@@ -174,8 +175,8 @@ pub(crate) enum Node {
     /// Inicializador de campo en la funcion sintetica de la clase.
     Field(Key, N),
     StaticBlock(FuncId),
-    /// `export default expr` (solo se analiza).
-    ExportDefault,
+    /// `export default expr`, tambien con una clase anonima.
+    ExportDefault(N),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -331,6 +332,30 @@ pub(crate) struct Ast {
     pub scopes: Vec<Scope>,
     /// Nombres exportados y, si los hay, locales a los que apuntan.
     pub exports: Vec<(Name, Option<Name>)>,
+    pub module: ModuleAst,
+}
+
+/// Nombre importado de otro modulo; sin `name`, su espacio de nombres.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ModuleEntry {
+    pub request: u32,
+    pub name: Option<Name>,
+    /// Nombre local o, en las reexportaciones, el exportado.
+    pub local: Name,
+    pub pos: u32,
+}
+
+/// Declaraciones `import` y `export` de un modulo.
+#[derive(Default, Debug)]
+pub(crate) struct ModuleAst {
+    /// Especificador, atributo `type` y posicion; sin repeticiones.
+    pub requests: Vec<(Name, Option<Name>, u32)>,
+    pub imports: Vec<ModuleEntry>,
+    pub indirect: Vec<ModuleEntry>,
+    /// Peticiones de `export * from`.
+    pub stars: Vec<u32>,
+    /// Hay algun `await` fuera de toda funcion.
+    pub has_tla: bool,
 }
 
 const PAREN: u32 = 1 << 31;

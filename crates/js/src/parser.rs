@@ -35,6 +35,8 @@ pub(crate) struct LazyGoal {
     pub kind: FuncKind,
     pub is_async: bool,
     pub is_gen: bool,
+    /// La funcion pertenece a un modulo.
+    pub module: bool,
     /// Veces que el texto ya se ha leido como parte de otra funcion.
     pub level: u8,
 }
@@ -110,6 +112,8 @@ pub(crate) struct Parser<'a> {
     /// Altas en `annexb` y `spread_comma`, para deshacerlas al descartar un cuerpo.
     annexb_log: Vec<N>,
     spread_log: Vec<N>,
+    /// Peticiones de modulos ya anotadas, por especificador y tipo.
+    requests: crate::value::IdMap<u64, u32>,
     /// Aparece un `eval` directo o un `with`: hay que repetir el analisis sin aplazar nada.
     abort: &'a std::cell::Cell<bool>,
 }
@@ -144,7 +148,7 @@ fn prec(op: BinOp) -> u8 {
 
 pub(crate) fn parse(src: &[u16], goal: &Goal, strict: bool, max_depth: u32) -> PResult<Parsed> {
     let lazy = match goal {
-        Goal::Script => src.len() >= LAZY_SOURCE,
+        Goal::Script | Goal::Module => src.len() >= LAZY_SOURCE,
         Goal::Lazy(g) => g.level < MAX_LAZY_LEVEL,
         _ => false,
     };
@@ -156,7 +160,7 @@ pub(crate) fn parse(src: &[u16], goal: &Goal, strict: bool, max_depth: u32) -> P
 fn parse_with(src: &[u16], goal: &Goal, strict: bool, max_depth: u32, lazy: bool, abort: &std::cell::Cell<bool>) -> PResult<Parsed> {
     let module = matches!(goal, Goal::Module);
     let mut p = Parser {
-        lx: Lexer::new(src, module),
+        lx: Lexer::new(src, module || matches!(goal, Goal::Lazy(g) if g.module)),
         tok: Token { t: T::Eof, start: 0, end: 0, nl: false, esc: false, legacy: false, name: 0, raw: 0, num: 0.0 },
         prev_end: 0,
         ast: Ast {
@@ -165,6 +169,7 @@ fn parse_with(src: &[u16], goal: &Goal, strict: bool, max_depth: u32, lazy: bool
             funcs: Vec::new(),
             scopes: Vec::new(),
             exports: Vec::new(),
+            module: ModuleAst::default(),
         },
         extra: Vec::new(),
         stack: Vec::new(),
@@ -202,6 +207,7 @@ fn parse_with(src: &[u16], goal: &Goal, strict: bool, max_depth: u32, lazy: bool
         root_at: if matches!(goal, Goal::Lazy(_)) { 0 } else { u32::MAX },
         annexb_log: Vec::new(),
         spread_log: Vec::new(),
+        requests: Default::default(),
         abort,
     };
     let kind = match goal {
@@ -271,7 +277,7 @@ fn parse_with(src: &[u16], goal: &Goal, strict: bool, max_depth: u32, lazy: bool
     p.ast.funcs.push(Func {
         name: None,
         kind: FuncKind::Normal,
-        is_async: module,
+        is_async: p.ast.module.has_tla,
         is_gen: false,
         strict,
         is_decl: false,
@@ -1181,6 +1187,7 @@ impl Parser<'_> {
                 return self.unexpected();
             }
             self.note_await();
+            self.ast.module.has_tla |= !self.fc.in_func;
             self.next()?;
             is_await = true;
         }
@@ -1292,20 +1299,29 @@ impl Parser<'_> {
         self.next()?;
         Ok(n)
     }
-    /// Cadena con el especificador de un modulo.
-    fn request(&mut self) -> PResult<()> {
+    /// Cadena con el especificador de un modulo y sus atributos; devuelve el indice de la peticion.
+    fn request(&mut self) -> PResult<u32> {
         if self.tok.t != T::Str {
             return self.unexpected();
         }
+        let (name, pos) = (self.tok.name, self.tok.start);
         self.next()?;
+        let mut kind = None;
         if self.eat_kw(K_WITH)? {
-            // Los atributos se analizan pero no afectan a la carga.
             self.expect(T::LBrace)?;
             while self.tok.t != T::RBrace {
-                self.module_name()?;
+                let at = self.tok.start;
+                let key = self.module_name()?;
+                let text = self.lx.names.text(key);
+                if text != "type" {
+                    return err(at, format!("Import attribute '{text}' is not supported"));
+                }
                 self.expect(T::Colon)?;
                 if self.tok.t != T::Str {
                     return self.unexpected();
+                }
+                if kind.replace(self.tok.name).is_some() {
+                    return err(at, "Import attributes has a duplicate key 'type'");
                 }
                 self.next()?;
                 if self.tok.t != T::RBrace {
@@ -1314,7 +1330,12 @@ impl Parser<'_> {
             }
             self.next()?;
         }
-        Ok(())
+        let key = (name as u64) << 32 | kind.map_or(0, |k| k as u64 + 1);
+        let list = &mut self.ast.module.requests;
+        Ok(*self.requests.entry(key).or_insert_with(|| {
+            list.push((name, kind, pos));
+            list.len() as u32 - 1
+        }))
     }
     fn import_decl(&mut self) -> PResult<N> {
         let start = self.tok.start;
@@ -1322,20 +1343,21 @@ impl Parser<'_> {
             return err(start, "Cannot use import statement outside a module");
         }
         self.next()?;
-        let mut names: Vec<(Name, u32)> = Vec::new();
+        // Nombre importado (None: espacio de nombres), local y posicion.
+        let mut names: Vec<(Option<Name>, Name, u32)> = Vec::new();
         if self.tok.t != T::Str {
             let mut more = true;
             if self.tok.t == T::Name {
                 let p = self.tok.start;
                 let n = self.ident()?;
-                names.push((n, p));
+                names.push((Some(K_DEFAULT), n, p));
                 more = self.eat(T::Comma)?;
             }
             if more && self.eat(T::Op(BinOp::Mul))? {
                 self.expect_kw(K_AS)?;
                 let p = self.tok.start;
                 let n = self.ident()?;
-                names.push((n, p));
+                names.push((None, n, p));
             } else if more {
                 self.expect(T::LBrace)?;
                 while self.tok.t != T::RBrace {
@@ -1351,7 +1373,7 @@ impl Parser<'_> {
                     } else {
                         self.check_name(n, t.start)?;
                     }
-                    names.push((local, p));
+                    names.push((Some(n), local, p));
                     if self.tok.t != T::RBrace {
                         self.expect(T::Comma)?;
                     }
@@ -1360,11 +1382,12 @@ impl Parser<'_> {
             }
             self.expect_kw(K_FROM)?;
         }
-        self.request()?;
+        let request = self.request()?;
         self.semicolon()?;
-        for (local, pos) in names {
+        for (name, local, pos) in names {
             self.check_binding(local, pos)?;
             self.declare(local, DeclKind::Import, pos)?;
+            self.ast.module.imports.push(ModuleEntry { request, name, local, pos });
         }
         Ok(self.node(Node::Empty, start))
     }
@@ -1377,10 +1400,14 @@ impl Parser<'_> {
         if self.eat(T::Op(BinOp::Mul))? {
             let e = if self.eat_kw(K_AS)? { Some(self.module_name()?) } else { None };
             self.expect_kw(K_FROM)?;
-            self.request()?;
+            let request = self.request()?;
             self.semicolon()?;
-            if let Some(name) = e {
-                self.ast.exports.push((name, None));
+            match e {
+                Some(local) => {
+                    self.ast.exports.push((local, None));
+                    self.ast.module.indirect.push(ModuleEntry { request, name: None, local, pos: start });
+                }
+                None => self.ast.module.stars.push(request),
             }
             return Ok(self.node(Node::Empty, start));
         }
@@ -1394,20 +1421,21 @@ impl Parser<'_> {
                     bad = bad.or(Some(t.start));
                 }
                 let export = if self.eat_kw(K_AS)? { self.module_name()? } else { local };
-                v.push((local, export));
+                v.push((local, export, t.start));
                 if self.tok.t != T::RBrace {
                     self.expect(T::Comma)?;
                 }
             }
             self.next()?;
             if self.eat_kw(K_FROM)? {
-                self.request()?;
-                self.ast.exports.extend(v.into_iter().map(|(_, export)| (export, None)));
+                let request = self.request()?;
+                self.ast.exports.extend(v.iter().map(|&(_, export, _)| (export, None)));
+                self.ast.module.indirect.extend(v.into_iter().map(|(name, local, pos)| ModuleEntry { request, name: Some(name), local, pos }));
             } else {
                 if let Some(p) = bad {
                     return err(p, "Unexpected token in export list");
                 }
-                self.ast.exports.extend(v.into_iter().map(|(local, export)| (export, Some(local))));
+                self.ast.exports.extend(v.into_iter().map(|(local, export, _)| (export, Some(local))));
             }
             self.semicolon()?;
             return Ok(self.node(Node::Empty, start));
@@ -1439,18 +1467,18 @@ impl Parser<'_> {
                     local = x;
                 }
                 let anon = c.name.is_none();
+                let n = self.node(Node::Class(Box::new(c)), p);
                 if anon {
                     self.declare(K_STARDEFAULT, DeclKind::Const, p)?;
-                    self.node(Node::ExportDefault, p)
+                    self.node(Node::ExportDefault(n), p)
                 } else {
-                    let n = self.node(Node::Class(Box::new(c)), p);
                     self.node(Node::Expr(n), p)
                 }
             } else {
-                self.assign()?;
+                let e = self.assign()?;
                 self.semicolon()?;
                 self.declare(K_STARDEFAULT, DeclKind::Const, p)?;
-                self.node(Node::ExportDefault, p)
+                self.node(Node::ExportDefault(e), p)
             };
             self.ast.exports.push((K_DEFAULT, Some(local)));
             return Ok(n);
@@ -1495,12 +1523,19 @@ impl Parser<'_> {
     }
     fn check_exports(&mut self) -> PResult<()> {
         let mut seen = IdSet::default();
-        for (export, local) in self.ast.exports.clone() {
+        let imports: crate::value::IdMap<Name, ModuleEntry> = self.ast.module.imports.iter().map(|e| (e.local, *e)).collect();
+        for (i, (export, local)) in self.ast.exports.clone().into_iter().enumerate() {
             if !seen.insert(export) {
                 return err(0, format!("Duplicate export of '{}'", self.lx.names.text(export)));
             }
             if let Some(l) = local {
                 let c = self.cur();
+                if let Some(&ModuleEntry { request, name, pos, .. }) = imports.get(&l) {
+                    // Exportar lo importado equivale a reexportarlo.
+                    self.ast.module.indirect.push(ModuleEntry { request, name, local: export, pos });
+                    self.ast.exports[i].1 = None;
+                    continue;
+                }
                 match self.ast.scopes[c].find(l) {
                     None => return err(0, format!("Export '{}' is not defined in module", self.lx.names.text(l))),
                     Some(i) => self.ast.scopes[c].decls[i].captured = true,
@@ -2427,6 +2462,7 @@ impl Parser<'_> {
                         return self.unexpected();
                     }
                     self.note_await();
+                    self.ast.module.has_tla |= !self.fc.in_func;
                     self.next()?;
                     self.enter()?;
                     let e = self.unary()?;
@@ -3034,12 +3070,13 @@ impl Parser<'_> {
         self.expect(T::LParen)?;
         let old = std::mem::replace(&mut self.no_in, false);
         let e = self.assign()?;
+        let mut options = NIL;
         if self.eat(T::Comma)? && self.tok.t != T::RParen {
-            self.assign()?;
+            options = self.assign()?;
             self.eat(T::Comma)?;
         }
         self.no_in = old;
         self.expect(T::RParen)?;
-        Ok(self.node(Node::ImportCall(e), start))
+        Ok(self.node(Node::ImportCall(e, options), start))
     }
 }

@@ -66,6 +66,7 @@ fn dom_changes_reach_style_and_layout() {
     t.js("s.textContent = '#z{height:44px}'");
     assert_eq!(t.rect("z")[3], 44.0);
     assert_eq!(t.js("document.styleSheets.length + '|' + document.styleSheets.item(1).cssRules.item(0).selectorText"), "2|#z");
+    assert_eq!(t.js("document.styleSheets[1].cssRules[0].selectorText + '|' + (document.styleSheets[1].ownerNode === s) + '|' + document.styleSheets[2]"), "#z|true|undefined");
     t.js("s.remove()");
     assert_eq!(t.rect("z")[3], 10.0);
 }
@@ -326,4 +327,52 @@ fn control_state_set_before_insertion_is_kept() {
     // Y al elegir otra, la anterior se desmarca.
     t.js("document.getElementsByName('g')[0].checked = true; 0");
     assert_eq!((t.rect("a")[2], t.rect("b")[2]), (30.0, 10.0));
+}
+
+#[test]
+fn modules_load_through_the_host() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/m.js", "text/javascript", "import { color } from './sub/c.js'; import 'lib'; console.log('m ' + color + ' ' + document.readyState); document.getElementById('a').style.background = color; export {}");
+    t.resource("https://example.test/dir/sub/c.js", "text/javascript", "export const color = 'green'; console.log('c ' + import.meta.url)");
+    t.resource("https://example.test/dir/lib.js", "text/javascript", "console.log('lib')");
+    t.resource("https://example.test/dir/d.js", "text/javascript", "console.log('diferido')");
+    t.resource("https://example.test/dir/tarde.js", "text/javascript", "export default 'tarde'");
+    t.resource("https://example.test/dir/mal.js", "text/javascript", "console.log('no debe correr')");
+    t.load(
+        "<!DOCTYPE html><script type=importmap>{\"imports\": {\"lib\": \"./lib.js\"}}</script><link rel=modulepreload href=sub/c.js onload=\"console.log('precarga')\">
+         <script>addEventListener('load', () => console.log('load')); document.addEventListener('DOMContentLoaded', () => console.log('DCL'))</script>
+         <script type=module src=m.js></script><script defer src=d.js></script><script nomodule>console.log('antiguo')</script>
+         <script type=module integrity='sha256-AAAA' src=mal.js onerror=\"console.log('integridad')\"></script>
+         <div id=a style='height:20px'></div><script>console.log('clasico')</script>",
+    );
+    t.tick(20);
+    assert!(t.errors().iter().all(|e| e.contains("mal.js")), "{:?}", t.errors());
+    let logs: Vec<String> = t.logs().iter().filter(|l| **l != "precarga").map(|l| l.to_string()).collect();
+    assert_eq!(logs, ["clasico", "c https://example.test/dir/sub/c.js", "lib", "m green interactive", "diferido", "integridad", "DCL", "load"]);
+    assert!(fills(&t.paint(), GREEN).iter().any(|r| r.h == 20.0));
+    // Un `import()` posterior va por la misma red y no reabre la carga.
+    t.js("import('./tarde.js').then(m => document.title = m.default)");
+    t.tick(20);
+    t.settle();
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("tarde"), "{:?} {:?}", t.errors(), t.urls());
+}
+
+/// Las bibliotecas de CSS en JavaScript insertan un `<style>` vacio y le anaden reglas en el acto.
+#[test]
+fn style_sheets_exist_as_soon_as_they_are_inserted() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><style id=v></style><div id=a></div><div id=b></div><script>
+        v.sheet.insertRule('#b{height:12px}', 0);
+        const s = document.createElement('style'); s.append(''); document.head.append(s);
+        for (const [i, r] of ['#a{height:10px}', '#a{width:70px}'].entries()) s.sheet.insertRule(r, i);
+        console.log(s.sheet.cssRules.length + ' ' + a.offsetHeight + ' ' + [...document.styleSheets].some(x => x.ownerNode === s));</script>".replace("v.sheet", "document.getElementById('v').sheet").replace("a.offset", "document.getElementById('a').offset").as_str());
+    assert_eq!(t.logs(), ["2 10 true"]);
+    t.tick(20);
+    // Las reglas sobreviven al repaso posterior de los elementos insertados.
+    assert_eq!((t.rect("a")[2], t.rect("a")[3], t.rect("b")[3]), (70.0, 10.0, 12.0));
+    // Cambiar el texto rehace la hoja.
+    t.js("document.head.lastElementChild.textContent = '#a{height:30px}'");
+    assert_eq!(t.rect("a")[3], 30.0);
+    t.js("document.head.lastElementChild.remove()");
+    assert_eq!(t.rect("a")[3], 0.0);
 }

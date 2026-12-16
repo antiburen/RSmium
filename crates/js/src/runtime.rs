@@ -296,6 +296,7 @@ pub struct Runtime {
     pub(crate) tz_offset_min: i32,
     /// Cambios de desplazamiento de la zona local: (instante UTC en ms, minutos al este).
     pub(crate) tz_table: Vec<(i64, i32)>,
+    pub(crate) modules: crate::modules::Modules,
 }
 
 pub(crate) const TICKS: u32 = 2048;
@@ -363,6 +364,7 @@ impl Runtime {
             fn_shapes: [None; 2],
             tz_offset_min: 0,
             tz_table: Vec::new(),
+            modules: Default::default(),
         };
         crate::builtins::init(&mut rt);
         rt.tmp.clear();
@@ -462,6 +464,7 @@ impl Runtime {
             self.heap.mark(Value::obj(c.proto));
             self.heap.mark(Value::obj(c.ctor));
         }
+        self.modules.mark(&mut self.heap);
         for &p in &self.unhandled {
             self.heap.mark(Value::obj(p));
         }
