@@ -44,8 +44,11 @@ pub struct HostConfig {
     pub hang_timeout: Duration,
     /// Mensajes recibidos y aun no procesados por renderer antes de considerarlo inundacion.
     pub max_pending: usize,
-    /// Mensajes por segundo por renderer.
-    pub max_rate: u32,
+    /// Mensajes que un renderer puede enviar de golpe.
+    pub message_burst: u32,
+    /// Mensajes por segundo que puede sostener. Sin este limite, una inundacion algo mas lenta
+    /// que la rafaga tendria ocupado al navegador para siempre.
+    pub message_rate: u32,
     /// Peticiones de fuentes por renderer.
     pub max_font_requests: u32,
     /// Escribe la consola de las paginas en stderr.
@@ -62,10 +65,31 @@ impl Default for HostConfig {
             ping_interval: Duration::from_secs(2),
             hang_timeout: Duration::from_secs(8),
             max_pending: 4096,
-            max_rate: 20_000,
+            message_burst: 20_000,
+            message_rate: 2_000,
             max_font_requests: 512,
             log_console: false,
         }
+    }
+}
+
+/// Cupo de mensajes de un renderer: se gasta con cada mensaje y se repone a ritmo constante.
+struct MessageQuota {
+    updated: Instant,
+    left: f64,
+}
+
+impl MessageQuota {
+    fn new(now: Instant, burst: u32) -> Self {
+        MessageQuota { updated: now, left: f64::from(burst) }
+    }
+
+    /// Gasta un mensaje. `false` si el cupo esta agotado.
+    fn take(&mut self, now: Instant, burst: u32, rate: u32) -> bool {
+        let elapsed = now.saturating_duration_since(self.updated).as_secs_f64();
+        self.updated = now;
+        self.left = (self.left + elapsed * f64::from(rate)).min(f64::from(burst)) - 1.0;
+        self.left >= 0.0
     }
 }
 
@@ -181,7 +205,7 @@ struct RendererHost {
     last_ping: Instant,
     seq: u32,
     hung: bool,
-    rate: (Instant, u32),
+    quota: MessageQuota,
     background: Option<bool>,
     font_requests: u32,
     fetches: usize,
@@ -352,7 +376,7 @@ impl Processes {
                 last_ping: now,
                 seq: 0,
                 hung: false,
-                rate: (now, 0),
+                quota: MessageQuota::new(now, self.cfg.message_burst),
                 background: None,
                 font_requests: 0,
                 fetches: 0,
@@ -786,11 +810,7 @@ impl Processes {
         let Some(h) = self.hosts.get_mut(&host_id) else { return };
         // Ritmo de mensajes.
         let now = Instant::now();
-        if now.duration_since(h.rate.0) >= Duration::from_secs(1) {
-            h.rate = (now, 0);
-        }
-        h.rate.1 += 1;
-        if h.rate.1 > self.cfg.max_rate {
+        if !h.quota.take(now, self.cfg.message_burst, self.cfg.message_rate) {
             return self.violation(host_id, "demasiados mensajes por segundo".into(), out);
         }
         let msg = match ToBrowser::decode(data) {
@@ -1071,5 +1091,36 @@ fn rsm_sys_job_memory_code() -> u32 {
 impl Drop for Processes {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mensajes aceptados enviando a ritmo fijo durante `secs` segundos, o `None` si nunca se corta.
+    fn cut_after(per_second: u32, secs: u32) -> Option<u32> {
+        let start = Instant::now();
+        let mut q = MessageQuota::new(start, 20_000);
+        (0..per_second * secs).find(|&i| {
+            let t = start + Duration::from_secs_f64(f64::from(i) / f64::from(per_second));
+            !q.take(t, 20_000, 2_000)
+        })
+    }
+
+    #[test]
+    fn quota_allows_bursts_but_not_sustained_floods() {
+        assert_eq!(cut_after(1_900, 60), None);
+        // Por debajo de la rafaga maxima por segundo, pero sostenido: antes no se detectaba.
+        assert!(cut_after(15_000, 60).is_some_and(|n| n < 15_000 * 2));
+        assert!(cut_after(5_000, 60).is_some_and(|n| n < 5_000 * 7));
+        // Tras una pausa el cupo vuelve, sin acumular mas que una rafaga.
+        let start = Instant::now();
+        let mut q = MessageQuota::new(start, 20_000);
+        assert!((0..20_000).all(|_| q.take(start, 20_000, 2_000)));
+        assert!(!q.take(start, 20_000, 2_000));
+        let later = start + Duration::from_secs(3600);
+        assert!((0..20_000).all(|_| q.take(later, 20_000, 2_000)));
+        assert!(!q.take(later, 20_000, 2_000));
     }
 }
