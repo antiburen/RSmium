@@ -35,6 +35,11 @@ use std::time::{Duration, Instant};
 
 /// Espera maxima del primer pintado por las hojas de estilo.
 const PAINT_BLOCK: Duration = Duration::from_secs(5);
+/// Heap de scripts a partir del cual compensa compactarlo.
+const TIDY_MIN: usize = 4 << 20;
+/// Calma que se espera para compactarlo, y tiempo minimo entre dos veces.
+const TIDY_AFTER: Duration = Duration::from_secs(2);
+const TIDY_PERIOD: Duration = Duration::from_secs(30);
 const CARET_BLINK: Duration = Duration::from_millis(530);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,6 +127,10 @@ pub(crate) struct Doc {
     pub(crate) lazy: Vec<NodeId>,
     /// Ultimo barrido de imagenes sin usar: recolecciones de basura hechas y cuando.
     pub(crate) swept: (u64, Instant),
+    /// Proximo repaso de la memoria de los scripts, y recolecciones que habia en el ultimo.
+    tidy: (Option<Instant>, u64),
+    tidied: Instant,
+    tidy_bytes: usize,
     icon: Option<NodeId>,
     refresh: Option<(Instant, String)>,
     started: Instant,
@@ -624,6 +633,9 @@ impl Doc {
             counts: (0, 0),
             lazy: Vec::new(),
             swept: (0, now),
+            tidy: (None, 0),
+            tidied: now.checked_sub(TIDY_PERIOD).unwrap_or(now),
+            tidy_bytes: 0,
             icon: None,
             refresh: None,
             started: now,
@@ -1508,11 +1520,43 @@ impl Doc {
         wake(self.view.shared.images.borrow().next_due(now));
         wake(self.view.fonts.next_due(now));
         wake(self.script_wakeup(now));
+        wake(self.tidy(now));
         if self.view.fonts.next_due(now).is_none() && self.view.fonts.loading() {
             // Al vencer un plazo de `font-display`, el texto oculto se muestra.
             self.view.canvas.stale |= !self.view.fonts.is_empty();
         }
         next
+    }
+
+    /// Con la pagina cargada y quieta recoge la basura y compacta el heap de los scripts, que
+    /// tras la carga tiene mucho hueco. Luego, solo si ha vuelto a haber movimiento.
+    fn tidy(&mut self, now: Instant) -> Option<Instant> {
+        if !self.parsed || self.dom.js_bytes() < TIDY_MIN {
+            return None;
+        }
+        let count = |d: &Doc| d.dom.script().map_or(0, |s| s.window.gc_count());
+        match self.tidy.0 {
+            Some(at) if at > now => Some(at),
+            // Todavia carga, se mueve o gasta memoria: mas tarde.
+            Some(_) if self.busy() || self.view.animating() || self.dom.js_bytes() > self.tidy_bytes + self.tidy_bytes / 16 => {
+                self.tidy_bytes = self.dom.js_bytes();
+                self.tidy.0 = Some(now + TIDY_AFTER);
+                self.tidy.0
+            }
+            Some(_) => {
+                self.js(|w| w.collect_garbage());
+                self.tidy = (None, count(self));
+                // La proxima, como pronto, tras un buen rato.
+                self.tidied = now;
+                None
+            }
+            None if self.tidy.1 != count(self) || self.tidy.1 == 0 => {
+                self.tidy_bytes = self.dom.js_bytes();
+                self.tidy.0 = Some((now + TIDY_AFTER).max(self.tidied + TIDY_PERIOD));
+                self.tidy.0
+            }
+            None => None,
+        }
     }
 
     fn update_text_input(&mut self, host: &mut dyn Host) {

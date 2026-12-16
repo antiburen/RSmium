@@ -98,9 +98,10 @@ pub(crate) fn fn_to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
     };
     if let Kind::Func(d) = &rt.heap.obj(o).kind {
         let (s, e) = d.code.src;
-        let text = d.code.consts.source.text.clone();
+        let text = &d.code.consts.source.text;
         if (s as usize) < (e as usize) && (e as usize) <= text.len() {
-            return Ok(rt.new_string(text.sub(s as usize, e as usize)));
+            let units = text.units(s as usize, e as usize);
+            return Ok(rt.new_string(Str::from_u16(&units)));
         }
     }
     let name = match rt.own(o, atom::NAME) {

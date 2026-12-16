@@ -25,6 +25,8 @@ const CACHE_SIZE: usize = 1 << 12;
 /// (la que tienen los objetos y arrays pequenos) y cuantos se guardan como mucho.
 const POOLED: usize = 4;
 const MAX_POOL: usize = 4096;
+/// Elementos a partir de los cuales una tabla deja de crecer doblando.
+const GENTLE_GROWTH: usize = 64 << 10;
 
 pub(crate) const A_W: u8 = 1;
 pub(crate) const A_E: u8 = 2;
@@ -51,6 +53,12 @@ impl<T: Default> Arena<T> {
                 i
             }
             None => {
+                // Los bloques grandes crecen por mitades: doblando, la tabla de una pagina
+                // cargada dejaba sin usar casi tanta memoria como la que usaba.
+                let n = self.items.len();
+                if n == self.items.capacity() && n >= GENTLE_GROWTH {
+                    self.items.reserve_exact(n / 2);
+                }
                 self.items.push(v);
                 if self.items.len() > self.live.len() * 64 {
                     self.live.push(0);
@@ -97,6 +105,29 @@ impl<T: Default> Arena<T> {
                 self.free.push(i);
             }
         }
+    }
+    /// Devuelve lo que sobra de la tabla. Solo en reposo: cuesta recorrerla, y hacerlo en
+    /// cada recoleccion obligaria a volver a crecer enseguida.
+    fn trim(&mut self) {
+        let used = self.live.iter().rposition(|w| *w != 0).map_or(0, |w| w * 64 + 64 - self.live[w].leading_zeros() as usize);
+        self.items.truncate(used);
+        self.live.truncate(used.div_ceil(64));
+        self.marks.truncate(used.div_ceil(64));
+        if self.items.capacity() > used + used / 4 {
+            self.items.shrink_to(used + used / 8);
+        }
+        // Los huecos se reparten desde abajo, para que lo nuevo no vuelva a ocupar el final.
+        self.free.clear();
+        for w in (0..self.live.len()).rev() {
+            let top = if w + 1 == self.live.len() && used % 64 != 0 { (1u64 << (used % 64)) - 1 } else { u64::MAX };
+            let mut dead = !self.live[w] & top;
+            while dead != 0 {
+                let b = 63 - dead.leading_zeros();
+                dead &= !(1 << b);
+                self.free.push((w * 64) as u32 + b);
+            }
+        }
+        self.free.shrink_to_fit();
     }
     pub fn count(&self) -> usize {
         self.items.len() - self.free.len()
@@ -374,7 +405,7 @@ pub(crate) struct Source {
     pub referrer: Option<Rc<str>>,
     /// Modulo al que pertenece.
     pub module: Option<u32>,
-    pub text: Str,
+    pub text: SrcText,
     /// Posicion de inicio de cada linea.
     pub lines: Vec<u32>,
 }
@@ -392,12 +423,59 @@ impl Source {
             }
             i += 1;
         }
-        Source { name: name.into(), referrer: None, module: None, text: Str::from_u16(text), lines }
+        Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines }
     }
     /// Linea y columna, ambas desde 1.
     pub fn line_col(&self, pos: u32) -> (u32, u32) {
         let l = self.lines.partition_point(|&s| s <= pos).max(1);
         (l as u32, pos - self.lines[l - 1] + 1)
+    }
+}
+
+/// Texto de un programa, que se conserva para compilar funciones mas tarde y para
+/// `toString`. Va por bloques, cada uno con un byte por unidad si le basta: asi un solo
+/// caracter fuera de Latin-1 no duplica el tamano de todo el archivo.
+pub(crate) struct SrcText {
+    blocks: Box<[SrcBlock]>,
+    len: usize,
+}
+enum SrcBlock {
+    L1(Box<[u8]>),
+    U16(Box<[u16]>),
+}
+const SRC_BLOCK: usize = 4096;
+impl SrcText {
+    pub fn new(text: &[u16]) -> SrcText {
+        let block = |c: &[u16]| {
+            if c.iter().all(|&u| u < 256) { SrcBlock::L1(c.iter().map(|&u| u as u8).collect()) } else { SrcBlock::U16(c.into()) }
+        };
+        SrcText { blocks: text.chunks(SRC_BLOCK).map(block).collect(), len: text.len() }
+    }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    /// Unidades de `from` a `to`, recortado a lo que hay.
+    pub fn units(&self, from: usize, to: usize) -> Vec<u16> {
+        let (from, to) = (from.min(self.len), to.min(self.len));
+        let mut out = Vec::with_capacity(to.saturating_sub(from));
+        let mut at = from;
+        while at < to {
+            let (b, i) = (at / SRC_BLOCK, at % SRC_BLOCK);
+            let n = (SRC_BLOCK - i).min(to - at);
+            match &self.blocks[b] {
+                SrcBlock::L1(v) => out.extend(v[i..i + n].iter().map(|&c| c as u16)),
+                SrcBlock::U16(v) => out.extend_from_slice(&v[i..i + n]),
+            }
+            at += n;
+        }
+        out
+    }
+    pub fn bytes(&self) -> usize {
+        let block = |b: &SrcBlock| match b {
+            SrcBlock::L1(v) => v.len(),
+            SrcBlock::U16(v) => v.len() * 2,
+        };
+        self.blocks.iter().map(|b| 24 + block(b)).sum()
     }
 }
 
@@ -1440,7 +1518,7 @@ impl Heap {
             return t.get(&key).copied();
         }
         if sh.count > 8 {
-            let mut t: IdMap<PropKey, (u32, u8)> = IdMap::default();
+            let mut t: IdMap<PropKey, (u32, u8)> = IdMap::with_capacity_and_hasher(sh.count as usize, Default::default());
             let mut s = shape;
             while s != ROOT_SHAPE {
                 let x = &self.shapes.items[s.0 as usize];
@@ -1639,10 +1717,28 @@ impl Heap {
         }
         Vec::with_capacity(n)
     }
-    /// Libera lo reservado para acelerar asignaciones futuras.
+    /// Libera lo reservado para acelerar asignaciones futuras y lo que se puede rehacer.
+    /// Se llama justo despues de recolectar.
     pub fn trim(&mut self) {
-        self.bytes = self.bytes.saturating_sub(self.pool.len() * POOLED * 8);
+        let mut freed = self.pool.len() * POOLED * 8;
         self.pool = Vec::new();
+        // Las formas intermedias de un objeto que crece propiedad a propiedad guardan cada
+        // una su tabla de busqueda; la que vuelva a hacer falta se reconstruye.
+        for s in &mut self.shapes.items {
+            freed += s.table.take().map_or(0, |t| t.len() * 24 + 32);
+            s.trans.shrink_to_fit();
+        }
+        self.objs.trim();
+        self.strs.trim();
+        self.cells.trim();
+        self.shapes.trim();
+        self.codes.trim();
+        self.syms.trim();
+        self.bigs.trim();
+        self.str_flags.truncate(self.strs.items.len());
+        self.str_flags.shrink_to_fit();
+        self.intern.shrink_to_fit();
+        self.bytes = self.bytes.saturating_sub(freed);
     }
     pub fn alloc_obj(&mut self, mut o: Object) -> ObjId {
         match o.kind {
@@ -1895,7 +1991,7 @@ impl Heap {
                 let src = &c.consts.source;
                 bytes += size_of::<UnitData>() + c.consts.consts.len() * 8;
                 if sources.insert(Rc::as_ptr(src) as usize) {
-                    bytes += src.text.ext_bytes() + src.lines.len() * 4;
+                    bytes += src.text.bytes() + src.lines.len() * 4;
                 }
             }
             bytes += c.bytes();
