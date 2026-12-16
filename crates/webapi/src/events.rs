@@ -1116,7 +1116,7 @@ pub(crate) fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()> {
             Err(_) => {}
         }
     }
-    if !handled {
+    if !handled && !crate::worker::forward_error(cx, &message, &source, line, col) {
         cx.host().console(crate::host::ConsoleLevel::Error, &message, &source, line);
     }
     Ok(())

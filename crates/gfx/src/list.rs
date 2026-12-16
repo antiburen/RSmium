@@ -26,6 +26,12 @@ impl Image {
         }
         Some(Arc::new(Image { width, height, data: data.into(), mips: OnceLock::new() }))
     }
+    /// Pixeles para reescribirlos (fotogramas de video), si nadie mas usa la imagen.
+    pub fn recycle(image: &mut Arc<Image>) -> Option<&mut [u8]> {
+        let i = Arc::get_mut(image)?;
+        i.mips = OnceLock::new();
+        Arc::get_mut(&mut i.data)
+    }
     /// Desde RGBA8 no premultiplicado.
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<Image>> {
         let mut d = Vec::with_capacity(rgba.len());

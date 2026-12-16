@@ -5,7 +5,7 @@
 | dom | Árbol en arena con ids generacionales, recorridos iterativos, árboles de sombra con slots y árbol aplanado, y pruebas |
 | html | Parser HTML completo (tokenizador, construcción del árbol, fragmentos, serialización, codificaciones) |
 | url | URL Standard completo, IDNA, orígenes y sitios (Public Suffix List) |
-| sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer, TLS (Schannel), CNG y DPAPI |
+| sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI |
 | codec | inflate, zlib, gzip, brotli (de una vez y en streaming), compresor deflate, CRC32, Adler32, base64 |
 | image | PNG y APNG, JPEG, GIF, WebP, BMP e ICO; animaciones bajo demanda; codificador PNG |
 | net | HTTP/1.1 y HTTP/2 sobre TLS, cookies, caché, HSTS, CORS y políticas de privacidad |
@@ -15,6 +15,7 @@
 | js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
+| media | Estado de `<audio>` y `<video>`, detección de formatos, conversión de color y memoria compartida de los reproductores |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
 | webapi | API web para scripts y módulos (grafos, mapas de importación, `import()`): DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
 | engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos y de módulo |
@@ -51,6 +52,55 @@ No soportado o pendiente:
 - La renegociación de TLS 1.2 no está probada contra un servidor real.
 - El renderer no recibe las rutas del perfil en su entorno, pero sí la del ejecutable, que puede contener el nombre de usuario si se instala en su carpeta.
 - Mica, color de título y bordes solo en Windows 11.
+
+## Medios
+
+`<audio>`, `<video>` y `Audio()` con descarga progresiva, búsqueda, controles nativos (ratón, teclado y pantalla completa),
+indicador de sonido y silencio por pestaña. Los códecs son los de Windows; `canPlayType` responde según lo que un proceso de
+medios consigue crear de verdad al arrancar. En un Windows 11 con las extensiones VP9, AV1 y Web Media instaladas:
+
+| | Se reproduce |
+|---|---|
+| MP4 | H.264, AAC, MP3 |
+| WebM | VP8, VP9, Opus: solo si el usuario activa «Permitir vídeo WebM/VP9 con un aislamiento menor» (apagado por defecto) |
+| Sueltos | MP3, AAC (ADTS), WAV, FLAC |
+| No | HEVC, AV1, Vorbis, Ogg, HLS, DASH |
+
+Aislamiento del proceso que decodifica, comprobado con un hijo real tras decodificar un vídeo: sin red (tampoco loopback), sin
+leer ni listar archivos del usuario, sin crear procesos, sin win32k, sin código dinámico y solo con binarios de Microsoft.
+Relajaciones respecto al renderer, todas en `sandbox::media_config`:
+- Ambos perfiles: capacidad `registryRead` (lectura del registro de la máquina). Sin ella `MFStartup` devuelve `E_NOTIMPL`.
+- Solo el de extensiones (WebM): AppContainer sin privilegios reducidos y token sin listas restrictivas. **Ese proceso puede
+  leer el registro del usuario**, aunque no tiene por dónde sacarlo salvo el canal con el navegador. Por eso está apagado
+  por defecto, tras un ajuste de Configuración > Privacidad y seguridad. Apagado, `canPlayType` responde vacío para WebM, los
+  elementos reciben «fuente no admitida» y el navegador se niega a lanzar ese perfil lo pida quien lo pida (hay una prueba);
+  al apagarlo, los procesos que hubiera mueren en el acto.
+
+Cifras en release, vídeo H.264 de 1080p a 30 fps y 8 Mb/s en bucle y en silencio, en % de un núcleo: 65-84 % en total
+(decodificación 26-41 %, renderer 30-32 %, navegador 9-11 %) y 220-225 MB de memoria privada. Chrome sin ventana, con el mismo
+vídeo: 20 % y 392 MB con aceleración; 41 % y 231 MB con todo por software. Sin ventana Chrome no presenta en pantalla, así
+que la comparación le favorece algo.
+
+Pruebas con archivos truncados y mutados con semilla fija, y matando el decodificador a mitad: el elemento recibe `error` y la
+pestaña sigue. El vídeo de la portada de www.apple.com/es/ se reproduce en la propia página, y un vídeo VP9 de Wikimedia
+Commons se reproduce y admite saltos con el ajuste de WebM activado.
+
+No soportado o pendiente:
+- Media Source Extensions: sin ellas no funcionan YouTube ni los reproductores HLS/DASH en JavaScript. Haría falta
+  `MediaSource`/`SourceBuffer` (estados, cola de actualizaciones, `buffered` por pista), URL `blob:` para medios, un
+  demultiplexador propio de MP4 fragmentado (el de Windows exige el archivo entero) que entregue muestras a los mismos
+  decodificadores, y expulsión por cuota: unas 2 000 a 3 000 líneas.
+- DRM (EME): queda fuera.
+- Decodificación por hardware: exige abrir el dispositivo gráfico dentro del sandbox.
+- `requestFullscreen`, `requestVideoFrameCallback`, `textTracks`, subtítulos, `captureStream`, imagen en imagen y `setSinkId`.
+- Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
+- `playbackRate` cambia también el tono (`preservesPitch` no existe). Los giros de vídeo (`rotate` del MP4) se ignoran.
+- `buffered` es proporcional a los bytes, no al índice del archivo. La CSP `media-src` no se aplica.
+- Un vídeo sigue avanzando mientras el compositor desplaza la página, pero cada fotograma lo convierte y lo graba el hilo de
+  la página: un script que lo ocupe congela la imagen, no el sonido. Llevarlo al hilo del compositor está pendiente.
+- Hasta que termina la comprobación de formatos (unas décimas al arrancar), `canPlayType` supone H.264, AAC, MP3 y WAV.
+- La latencia de salida (unos 120 ms en cola) no se descuenta más allá de lo que informa WASAPI, y la sincronía no se ha medido
+  con un dispositivo real: las pruebas usan un sumidero nulo.
 
 ## codec
 
@@ -223,7 +273,22 @@ Módulos: se descargan en paralelo con CORS, cada uno pasa por la CSP y por `int
 los que fallan por la red se pueden reintentar. Límites por página: 10 000 módulos, 1 000 niveles, 32 MiB por módulo y
 128 MiB en total. No admiten CSS (`type: "css"`) y la CSP no se vuelve a comprobar tras una redirección.
 
+Workers dedicados (`new Worker(url, {type, name, credentials})`, clásicos y de módulo, desde URL del mismo origen,
+`blob:` y `data:`): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
+32 MiB de heap y 60 s por tarea. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
+que la ventana), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
+`TextEncoder`... (las mismas clases de la ventana, sin las del documento). Toda su red pasa por el `Host` de la página.
+Mensajes con clonado estructurado entre hilos y transferencia de `ArrayBuffer` (sin copia) y `MessagePort` (también entre
+dos workers); errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
+una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
+Límites por página: 16 workers vivos y 512 MiB de heap entre todos (los que pasan del límite reciben `error`); colas de
+mensajes de 64 MiB o 65 536 mensajes por sentido (el worker espera; la página descarta con aviso). Medido: 8 workers
+arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap.
+
 No soportado (las API ausentes faltan de verdad, no son simulacros):
+- Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers, CSP propia del worker
+  (hereda la de la página) y mensajes encolados en un puerto antes de transferirlo (se pierden). Un `Worker` sin
+  terminar sigue vivo aunque el script ya no lo alcance.
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
   (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.
@@ -233,10 +298,8 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - `PerformanceObserver` solo conoce `mark`, `measure` y `navigation` (sin `paint` ni `resource`), y los tiempos de la
   navegación son los del cambio de `readyState`. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
-- Web Animations, fullscreen y popover.
-- `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
-- Reproducción de medios: `<video>` y `<audio>` responden como un navegador sin códecs (`canPlayType` vacío, `play()`
-  rechaza con `NotSupportedError`, sin datos nunca), para que las páginas recurran a su imagen fija; no disparan `error`.
+- Web Animations, API de pantalla completa y popover.
+- `WebSocket`, `EventSource`, `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
 - Contextos de canvas, WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Iframes sin documento propio; XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).

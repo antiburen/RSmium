@@ -1021,6 +1021,8 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
             },
         ),
         "HTMLAreaElement" => hyperlink(c),
+        "HTMLMediaElement" => crate::media::element(c),
+        "HTMLVideoElement" => crate::media::video(c),
         "HTMLBaseElement" => c.accessor(
             "href",
             |cx, rt, call| {
@@ -1223,7 +1225,6 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
             },
         ),
         "HTMLImageElement" => crate::forms::image_extras(c),
-        "HTMLMediaElement" => crate::media::extras(c),
         "HTMLLinkElement" | "HTMLStyleElement" => crate::cssom::sheet_owner_mixin(c),
         "HTMLScriptElement" => crate::scripts::script_mixin(c),
         "HTMLDialogElement" | "HTMLDetailsElement" => crate::forms::dialog_details_extras(name, c),

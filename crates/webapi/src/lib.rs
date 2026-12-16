@@ -19,12 +19,15 @@
 //! # No soportado
 //!
 //! Estas API faltan de verdad (`'x' in window` es falso): `WebSocket`,
-//! `EventSource`, workers, `indexedDB`, Cache API, service workers,
+//! `EventSource`, `SharedWorker`, `indexedDB`, Cache API, service workers,
 //! `navigator.clipboard`, `FontFace`, geolocalizacion,
 //! dispositivos, notificaciones, WebRTC, WebGL y contextos de `canvas`
-//! (`getContext` devuelve null), reproduccion de medios (`play`...),
-//! `Audio`, Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
+//! (`getContext` devuelve null), Media Source Extensions, pistas de texto,
+//! Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
 //! `CDATASection` creado por script y streams de bytes o de escritura.
+//!
+//! Workers dedicados: ver el modulo `worker` (un `Runtime` por hilo, red a traves de la
+//! pagina, mensajes serializados entre hilos).
 //!
 //! Shadow DOM y custom elements: el arbol de sombra, los slots y el arbol
 //! aplanado estan en `rsm-dom`; aqui las API, los eventos y las reacciones. Los
@@ -43,6 +46,10 @@
 
 mod attrs;
 mod bind;
+mod canvas;
+mod canvas_api;
+mod canvas_path;
+mod canvas_style;
 mod classes;
 mod collections;
 mod csp;
@@ -82,7 +89,11 @@ mod state;
 mod traversal;
 mod window;
 mod window_api;
+mod worker;
 
+pub use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE};
+pub use canvas_api::*;
+pub use canvas_path::MAX_PATH_POINTS;
 pub use csp::Policy as CspPolicy;
 pub use cx::DocSlot as Tree;
 pub use host::*;
@@ -90,3 +101,4 @@ pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use scripts::ScriptOutcome;
 pub use window::{ControlState, Window, WindowOptions};
 pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT};
+pub use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES};

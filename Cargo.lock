@@ -28,6 +28,7 @@ dependencies = [
  "rsm-image",
  "rsm-js",
  "rsm-layout",
+ "rsm-media",
  "rsm-text",
  "rsm-url",
  "rsm-webapi",
@@ -66,6 +67,10 @@ dependencies = [
  "rsm-dom",
  "rsm-text",
 ]
+
+[[package]]
+name = "rsm-media"
+version = "0.1.0"
 
 [[package]]
 name = "rsm-net"
@@ -114,6 +119,7 @@ dependencies = [
  "rsm-engine",
  "rsm-gfx",
  "rsm-image",
+ "rsm-media",
  "rsm-net",
  "rsm-protocol",
  "rsm-sys",

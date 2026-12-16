@@ -119,28 +119,26 @@ fn matrices_y_puntos() {
     );
 }
 
+/// Sin integrador que reproduzca (como aqui), los medios estan vacios y no prometen nada. La
+/// reproduccion de verdad se prueba con procesos reales en `rsmium`.
 #[test]
-fn sin_codecs_los_medios_lo_dicen() {
+fn sin_integrador_los_medios_estan_vacios() {
     let (mut w, _) = window_with("<!DOCTYPE html><body><video id=v muted src=a.mp4></video><audio id=a></audio></body>", WindowOptions { url: "https://example.test/".into(), ..Default::default() });
     check(
         &mut w,
         r#"
         const v = document.getElementById('v'), a = document.getElementById('a');
         eq(v.canPlayType('video/mp4'), '');
-        eq([v.paused, v.ended, v.readyState, v.networkState, a.networkState].join(), 'true,false,0,3,0');
-        assert(isNaN(v.duration));
-        eq(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED, 4);
-        assert(v.error instanceof MediaError); eq(v.error.code, 4); eq(a.error, null);
-        eq(HTMLMediaElement.HAVE_ENOUGH_DATA, 4);
-        eq([v.muted, a.muted].join(), 'true,false'); a.muted = true; eq(a.muted, true);
-        a.volume = 0.5; eq(a.volume, 0.5);
+        eq([v.paused, v.ended, v.seeking, v.readyState, v.networkState, v.videoWidth].join(), 'true,false,false,0,0,0');
+        assert(isNaN(v.duration)); eq(v.currentTime, 0); eq(v.error, null); eq(v.buffered.length, 0);
+        eq(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED, 4); eq(HTMLMediaElement.HAVE_ENOUGH_DATA, 4); eq(HTMLMediaElement.NETWORK_NO_SOURCE, 3);
         let malo; try { a.volume = 2; } catch (e) { malo = e.name; } eq(malo, 'IndexSizeError');
-        v.pause(); v.load(); v.currentTime = 3; eq(v.currentTime, 0);
+        try { a.playbackRate = Infinity; } catch (e) { malo = e.name; } eq(malo, 'TypeError');
+        v.pause(); v.load();
         assert(v.play() instanceof Promise);
-        v.play().catch(e => { window.fallo = e.name; });
+        assert(new Audio('b.mp3') instanceof HTMLAudioElement);
         "#,
     );
-    check(&mut w, "eq(window.fallo, 'NotSupportedError');");
 }
 
 #[test]

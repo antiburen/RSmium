@@ -207,7 +207,12 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         None => Profile::memory(),
     };
     let normal = net_context(&profile, false);
-    let cfg = HostConfig { log_console: opts.log_console, ..HostConfig::default() };
+    let cfg = HostConfig {
+        log_console: opts.log_console,
+        // En modo de prueba nunca suena nada: el audio va a un sumidero que solo lo mide.
+        media: crate::host::media::MediaConfig { null_audio: opts.test_script.is_some(), launch_args: None, extensions: crate::host::scripts::webm_allowed(&profile.settings.permissions) },
+        ..HostConfig::default()
+    };
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
     procs.scripts.load(&profile.settings.permissions, &rsm_sys::system::preferred_languages().unwrap_or_default());
     let test = opts.test_script.is_some();
@@ -1045,6 +1050,10 @@ impl App {
         let win = &mut self.windows[w];
         let tb = &mut win.tabs[t];
         tb.page = Some(page);
+        tb.audible = false;
+        if tb.muted {
+            self.s.procs.media.set_page_muted(page, true);
+        }
         tb.zoom = zoom;
         let (tr, replace) = tb.nav.as_ref().map_or((Transition::Link, false), |n| (n.transition, n.replace));
         if let Some(n) = tb.nav.as_mut() {
@@ -1174,6 +1183,8 @@ impl App {
             | PageEvent::Unresponsive { page, .. }
             | PageEvent::HistoryGo { page, .. }
             | PageEvent::Reload { page }
+            | PageEvent::Audible { page, .. }
+            | PageEvent::Fullscreen { page, .. }
             | PageEvent::Gone { page, .. } => *page,
         };
         let Some((w, t)) = self.find_page(page) else { return };
@@ -1210,6 +1221,18 @@ impl App {
                     en.favicon = Some(image);
                 }
                 self.windows[w].damage_strip();
+            }
+            PageEvent::Audible { audible, .. } => {
+                self.windows[w].tabs[t].audible = audible;
+                self.windows[w].damage_strip();
+            }
+            PageEvent::Fullscreen { on, .. } => {
+                // En modo de prueba no se tapa la pantalla de quien usa el equipo.
+                let win = &mut self.windows[w];
+                if active && !self.s.test && win.win.is_fullscreen() != on {
+                    win.win.set_fullscreen(on);
+                    win.redraw();
+                }
             }
             PageEvent::Cursor { cursor, .. } => {
                 self.windows[w].tabs[t].cursor = cursor;
@@ -1372,6 +1395,15 @@ impl App {
             }
             Cmd::NewIncognito => {
                 self.open_window(el, true, Vec::new());
+            }
+            Cmd::MuteTab(i) => {
+                if let Some(tb) = self.windows[w].tabs.get_mut(i) {
+                    tb.muted = !tb.muted;
+                    if let Some(p) = tb.page {
+                        self.s.procs.media.set_page_muted(p, tb.muted);
+                    }
+                    self.windows[w].damage_strip();
+                }
             }
             Cmd::CloseTab(i) => self.close_tab(w, i.unwrap_or(active)),
             Cmd::ReopenClosed => {
@@ -1719,6 +1751,10 @@ impl App {
             SettingChange::Startup(v) => st.startup = v,
             SettingChange::AskDownload(v) => st.ask_download_location = v,
             SettingChange::Javascript(v) => self.s.procs.scripts.set_enabled(&mut st.permissions, v),
+            SettingChange::Webm(v) => {
+                crate::host::scripts::set_webm_allowed(&mut st.permissions, v);
+                self.s.procs.media.set_extensions(v);
+            }
         }
         self.s.profile.dirty_settings = true;
         if theme {

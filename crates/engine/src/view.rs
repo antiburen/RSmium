@@ -52,6 +52,8 @@ pub(crate) struct Env {
     pub scripting: bool,
     /// Un compositor del anfitrion desplaza el documento (ver [`crate::compose`]).
     pub composited: bool,
+    /// Formatos de medios que el sistema decodifica, si ya se sabe.
+    pub formats: Option<rsm_media::mime::Formats>,
 }
 
 impl Env {
@@ -81,6 +83,7 @@ pub(crate) struct Shared {
     /// `<img>` que un script cambio y aun no se han revisado.
     pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
+    pub media: RefCell<crate::media::Medias>,
     pub shaper: RefCell<Rc<TextShaper>>,
     base: RefCell<Url>,
     urls: RefCell<HashMap<UrlRef, Option<Rc<str>>>>,
@@ -91,6 +94,7 @@ impl Shared {
         self.shaper.borrow().clone()
     }
 
+    /// URL base del documento.
     pub fn base(&self) -> Url {
         self.base.borrow().clone()
     }
@@ -148,6 +152,7 @@ impl ReplacedContent for Shared {
             "canvas" => Some(NaturalSize::fixed(dim("width", 300.0), dim("height", 150.0))),
             "iframe" => Some(NaturalSize::control(300.0, 150.0, None)),
             "audio" => Some(NaturalSize::control(300.0, 54.0, None)),
+            "video" if self.media.borrow().size(n).is_some() => self.media.borrow().size(n).map(|(w, h)| NaturalSize::fixed(w as f32, h as f32)),
             "video" => Some(self.node_image(n).and_then(|i| i.2).unwrap_or(NaturalSize::fixed(300.0, 150.0))),
             // Sin complementos, se muestra su contenido alternativo.
             "object" | "embed" => None,
@@ -313,6 +318,7 @@ impl View {
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
+            media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
             shaper: RefCell::new(shaper.clone()),
             base: RefCell::new(base.clone()),
             urls: RefCell::default(),

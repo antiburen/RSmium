@@ -436,3 +436,18 @@ impl ContainerCondition {
             .unwrap_or(false)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_without_value_are_false_by_default() {
+        let m = |q: &str, d: &Device| MediaList::parse_str(q).matches(d);
+        let normal = Device::default();
+        let reduced = Device { prefers_reduced_motion: true, ..Device::default() };
+        assert!(!m("(prefers-reduced-motion)", &normal) && m("(prefers-reduced-motion: no-preference)", &normal));
+        assert!(m("(prefers-reduced-motion)", &reduced) && m("(prefers-reduced-motion: reduce)", &reduced));
+        assert!(!m("(prefers-contrast)", &normal) && m("(prefers-color-scheme)", &normal));
+    }
+}

@@ -2,6 +2,7 @@
 pub mod crypto;
 pub mod tls;
 pub mod ipc;
+pub mod media;
 pub mod process;
 pub mod sandbox;
 pub mod system;

@@ -30,6 +30,8 @@ pub const INCOGNITO_W: f32 = 104.0;
 pub enum Hit {
     Tab(usize),
     TabClose(usize),
+    /// Indicador de sonido: un clic silencia la pestana.
+    TabSound(usize),
     NewTab,
     Back,
     Forward,
@@ -709,7 +711,7 @@ impl BrowserWindow {
             }
             (MouseButton::Right, Some(Hit::Tab(i) | Hit::TabClose(i))) => {
                 let t = &self.tabs[i];
-                let items = cmd::tab_menu(i, t.pinned, self.tabs.len(), s.can_reopen(self.incognito));
+                let items = cmd::tab_menu(i, t.pinned, t.muted, self.tabs.len(), s.can_reopen(self.incognito));
                 self.overlay = Some(Overlay::Menu(Menu { kind: super::window::MenuKind::Tab, items, x: dx, y: dy, selected: None }));
                 self.redraw();
             }
@@ -820,6 +822,7 @@ impl BrowserWindow {
                 self.frozen_tab_w = self.layout.tabs.get(i).map(|r| r.w);
                 out.push(Cmd::CloseTab(Some(i)));
             }
+            Hit::TabSound(i) => out.push(Cmd::MuteTab(i)),
             Hit::NewTab => out.push(Cmd::NewTab),
             Hit::Back => out.push(Cmd::Back),
             Hit::Forward => out.push(Cmd::Forward),
