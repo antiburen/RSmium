@@ -13,6 +13,8 @@ const MAX_AGE_CAP: i64 = 2 * 365 * 24 * 3600;
 struct Entry {
     expires: i64,
     include_subdomains: bool,
+    /// Ultima vez que se vio la cabecera; 0 si no se sabe (guardada por una version anterior).
+    observed: i64,
 }
 
 #[derive(Debug, Default)]
@@ -96,7 +98,8 @@ impl HstsStore {
                     st.map.remove(&k);
                 }
             }
-            st.map.insert(host, Entry { expires: time::now().saturating_add(max_age), include_subdomains: sub });
+            let now = time::now();
+            st.map.insert(host, Entry { expires: now.saturating_add(max_age), include_subdomains: sub, observed: now });
         }
         st.dirty = true;
     }
@@ -137,6 +140,18 @@ impl HstsStore {
         st.dirty = true;
     }
 
+    /// Olvida los hosts vistos en el intervalo del filtro y de su sitio. Devuelve cuantos.
+    pub fn clear_matching(&self, filter: &crate::ClearFilter) -> usize {
+        let mut st = self.lock();
+        let before = st.map.len();
+        st.map.retain(|h, e| !(filter.time_matches(e.observed) && filter.site_matches(h)));
+        let removed = before - st.map.len();
+        if removed > 0 {
+            st.dirty = true;
+        }
+        removed
+    }
+
     pub(crate) fn take_dirty_snapshot(&self) -> Option<Vec<u8>> {
         let mut st = self.lock();
         if !st.dirty {
@@ -146,7 +161,7 @@ impl HstsStore {
         let now = time::now();
         let mut out = String::new();
         for (h, e) in st.map.iter().filter(|(_, e)| e.expires > now) {
-            out.push_str(&format!("{}\t{}\t{}\n", h, e.expires, e.include_subdomains as u8));
+            out.push_str(&format!("{}\t{}\t{}\t{}\n", h, e.expires, e.include_subdomains as u8, e.observed));
         }
         Some(out.into_bytes())
     }
@@ -157,13 +172,15 @@ impl HstsStore {
         let mut st = self.lock();
         for line in text.lines().take(MAX_ENTRIES) {
             let f: Vec<&str> = line.split('\t').collect();
-            if f.len() != 3 || f[0].is_empty() || f[0].len() > 253 {
+            // La cuarta columna (cuando se vio) es opcional: las versiones anteriores no la tenian.
+            if !(3..=4).contains(&f.len()) || f[0].is_empty() || f[0].len() > 253 {
                 continue;
             }
             let Ok(exp) = f[1].parse::<i64>() else { continue };
+            let observed = f.get(3).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0).clamp(0, now);
             if exp > now {
                 let exp = exp.min(now.saturating_add(MAX_AGE_CAP));
-                st.map.insert(f[0].to_ascii_lowercase(), Entry { expires: exp, include_subdomains: f[2] == "1" });
+                st.map.insert(f[0].to_ascii_lowercase(), Entry { expires: exp, include_subdomains: f[2] == "1", observed });
             }
         }
         st.dirty = false;
@@ -200,5 +217,27 @@ mod tests {
         let t = HstsStore::new();
         t.load_snapshot(&snap);
         assert!(t.is_known("x.example.com"));
+        // Formato anterior, sin la hora en que se vio.
+        let u = HstsStore::new();
+        u.load_snapshot(format!("old.org\t{}\t0\n", time::now() + 100).as_bytes());
+        assert!(u.is_known("old.org"));
+    }
+
+    #[test]
+    fn clear_by_time_and_site() {
+        let s = HstsStore::new();
+        s.observe("a.example.com", "max-age=100");
+        s.observe("other.org", "max-age=100");
+        let now = time::now();
+        // Nada visto antes de ayer.
+        assert_eq!(s.clear_matching(&crate::ClearFilter { since: 0, until: now - 86_400, site: None }), 0);
+        assert_eq!(s.clear_matching(&crate::ClearFilter::site("www.example.com")), 1);
+        assert!(!s.is_known("a.example.com") && s.is_known("other.org"));
+        assert_eq!(s.clear_matching(&crate::ClearFilter::since(now - 60)), 1);
+        assert!(!s.is_known("other.org"));
+        // Las cargadas sin hora solo caen al borrar desde el principio.
+        s.load_snapshot(format!("old.org\t{}\t0\n", now + 100).as_bytes());
+        assert_eq!(s.clear_matching(&crate::ClearFilter::since(now - 3600)), 0);
+        assert_eq!(s.clear_matching(&crate::ClearFilter::since(0)), 1);
     }
 }

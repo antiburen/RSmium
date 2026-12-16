@@ -297,7 +297,8 @@ input, select, button, textarea {
 input, select, textarea { box-sizing: border-box; }
 
 input, select, button, textarea {
-  font: 13.3333px system-ui;
+  /* Chrome en Windows: Arial de 13.333px. */
+  font: 13.3333px Arial;
   color: FieldText;
 }
 

@@ -184,7 +184,8 @@ impl Engine<'_> {
         is_scroller(&x.style) && !x.is(OVERFLOW_TO_VIEWPORT) && x.kind != Kind::Table
     }
 
-    /// `text-align` con `match-parent` resuelto, que `rsm-css` deja como palabra clave.
+    /// `text-align` usado. `rsm-css` ya resuelve `match-parent`; aqui se cubren los estilos
+    /// hechos a mano (cajas anonimas) que aun lo lleven.
     pub fn text_align(&self, b: u32) -> TextAlign {
         let mut i = b;
         loop {

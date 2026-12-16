@@ -166,6 +166,10 @@ pub const COPY_PATH: &str = "Copiar ruta";
 pub const DL_COMPLETE: &str = "Completada";
 pub const DL_CANCELLED: &str = "Cancelada";
 pub const DL_FAILED: &str = "Error en la descarga";
+pub const DL_INTERRUPTED: &str = "Interrumpida";
+pub const RESUME: &str = "Reanudar";
+pub const CHANGE: &str = "Cambiar";
+pub const CHOOSE_DOWNLOAD_DIR: &str = "Elegir la carpeta de descargas";
 pub const SAVE_AS: &str = "Guardar como";
 
 pub fn dl_progress(received: u64, total: u64) -> String {
@@ -211,7 +215,7 @@ pub fn about(version: &str) -> String {
 pub const CLEAR_RANGE: &str = "Intervalo de tiempo";
 pub const CLEAR_RANGES: [&str; 5] = ["Última hora", "Últimas 24 horas", "Últimos 7 días", "Últimas 4 semanas", "Desde siempre"];
 pub const CLEAR_HISTORY: &str = "Historial de navegación";
-pub const CLEAR_COOKIES: &str = "Cookies y otros datos de sitios (todos, sin intervalo)";
+pub const CLEAR_COOKIES: &str = "Cookies y otros datos de sitios";
 pub const CLEAR_CACHE: &str = "Archivos e imágenes almacenados en caché";
 pub const CLEAR_DOWNLOADS: &str = "Historial de descargas";
 pub const CLEAR_BUTTON: &str = "Borrar datos";
@@ -284,7 +288,7 @@ pub fn cert_no_bypass(host: &str) -> String {
 
 pub fn cert_lines(c: &CertificateInfo) -> Vec<String> {
     let date = |t: i64| {
-        let (y, m, d, _, _) = crate::app::pages_civil(t);
+        let (y, m, d, _, _) = crate::app::local_civil(t);
         format!("{d:02}/{m:02}/{y}")
     };
     let fp: String = c.sha256.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().chunks(8).map(|ch| ch.join(":")).collect::<Vec<_>>().join(" ");

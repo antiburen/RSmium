@@ -191,3 +191,45 @@ fn viewport_change_relayouts_and_memory_is_reclaimed() {
     p.styles.restyle(&p.doc, &NoState);
     p.layout.update(&p.doc, &p.styles, StyleChange::Unknown);
 }
+
+/// La posicion estatica de una caja posicionada depende de su `display` especificado, no de
+/// la etiqueta.
+#[test]
+fn static_position_uses_the_specified_display() {
+    if !has_fonts() {
+        return;
+    }
+    let p = page(
+        "<div style=\"width:300px\">texto <div id=a style=\"display:inline;position:absolute\">x</div>\
+         <span id=b style=\"display:block;position:absolute\">y</span></div>",
+    );
+    let (a, b) = (p.rect("a"), p.rect("b"));
+    // En linea: tras el texto, en la misma linea.
+    assert!(a.x > 20.0 && a.y == 0.0, "{a:?}");
+    // De bloque: al principio de la linea siguiente.
+    assert!(b.x == 0.0 && b.y >= 15.0, "{b:?}");
+}
+
+/// Si el layout no vio una pasada de estilos, revisa todos los elementos.
+#[test]
+fn skipped_style_passes_are_still_applied() {
+    let mut p = page(
+        "<div id=a style=\"height:10px\"></div><div id=b style=\"height:10px\"></div>\
+         <div id=c style=\"height:10px\"></div>",
+    );
+    let set = |p: &mut Page, id: &str, style: &str| {
+        let n = p.id(id);
+        let old = p.doc.attr(n, "style").map(str::to_string);
+        p.doc.set_attr(n, "style", style);
+        p.styles.attribute_changed(&p.doc, n, "style", old.as_deref());
+    };
+    set(&mut p, "a", "height:20px");
+    p.styles.restyle(&p.doc, &NoState);
+    set(&mut p, "b", "height:30px");
+    p.update();
+    assert_eq!((p.rect("a").h, p.rect("b").h, p.rect("c").y), (20.0, 30.0, 50.0));
+    // Y con cada pasada vista, solo los recalculados.
+    set(&mut p, "c", "height:5px");
+    p.update();
+    assert_eq!((p.rect("c").y, p.rect("c").h), (50.0, 5.0));
+}

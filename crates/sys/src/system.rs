@@ -154,6 +154,43 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Idiomas maximos que se devuelven.
+const MAX_LANGUAGES: usize = 64;
+/// Unidades UTF-16 maximas de la lista de idiomas.
+const MAX_LANGUAGE_UNITS: u32 = 16 * 1024;
+
+/// Idiomas que el usuario prefiere para la interfaz segun Windows, del mas al menos
+/// preferido, como etiquetas BCP 47 (`es-ES`, `en-US`...). Con ellos la aplicacion decide
+/// en que idioma mostrarse y cual pide a los sitios.
+pub fn preferred_languages() -> io::Result<Vec<String>> {
+    let (mut count, mut len) = (0u32, 0u32);
+    // SAFETY: con bufer nulo solo se escribe el tamano necesario en `len`.
+    w32::check(unsafe { k32::GetUserPreferredUILanguages(k32::MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut len) })?;
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    if len > MAX_LANGUAGE_UNITS {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "lista de idiomas demasiado larga"));
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` es escribible durante `len` unidades.
+    w32::check(unsafe { k32::GetUserPreferredUILanguages(k32::MUI_LANGUAGE_NAME, &mut count, buf.as_mut_ptr(), &mut len) })?;
+    buf.truncate(len as usize);
+    Ok(parse_multi_sz(&buf))
+}
+
+/// Lista `a\0b\0\0` a cadenas, sin vacias ni repetidas.
+fn parse_multi_sz(buf: &[u16]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in buf.split(|&c| c == 0).filter(|p| !p.is_empty()) {
+        let s = String::from_utf16_lossy(part);
+        if !out.contains(&s) && out.len() < MAX_LANGUAGES {
+            out.push(s);
+        }
+    }
+    out
+}
+
 /// Si el usuario prefiere el tema oscuro para aplicaciones.
 pub fn prefers_dark_theme() -> bool {
     let key = w32::wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").unwrap_or_default();
@@ -250,6 +287,16 @@ mod tests {
         let m = LowMemoryMonitor::new().unwrap();
         let _ = m.is_low().unwrap();
         let _ = m.wait(Some(Duration::from_millis(1))).unwrap();
+    }
+
+    #[test]
+    fn languages() {
+        let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(parse_multi_sz(&w("es-ES\0en-US\0es-ES\0\0")), ["es-ES", "en-US"]);
+        assert!(parse_multi_sz(&w("\0\0")).is_empty());
+        let langs = preferred_languages().unwrap();
+        assert!(!langs.is_empty());
+        assert!(langs.iter().all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')), "{langs:?}");
     }
 
     #[test]

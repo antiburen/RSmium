@@ -44,7 +44,6 @@ La validación de certificados TLS no se puede desactivar; la revocación se com
 
 No soportado o pendiente:
 - Gestos de touchpad de precisión (sin fases ni inercia) y arrastrar y soltar que no sea de archivos.
-- Diálogos de archivo modernos (se usa el diálogo clásico).
 - Certificados de cliente, pinning y Certificate Transparency.
 - La renegociación de TLS 1.2 no está probada contra un servidor real.
 - El renderer no recibe las rutas del perfil en su entorno, pero sí la del ejecutable, que puede contener el nombre de usuario si se instala en su carpeta.
@@ -74,11 +73,12 @@ No soportado o pendiente:
 Probado con servidores locales hostiles (cabeceras infinitas, bombas de compresión, HTTP/2 malformado).
 
 No soportado o pendiente:
-- HTTP/3, autenticación HTTP, peticiones de rango y respuestas 206 en caché.
+- HTTP/3 y autenticación HTTP. Las respuestas 206 no se guardan en caché.
 - Cuerpos de subida en streaming y progreso de subida.
 - Cookies `Partitioned`, lista de precarga HSTS, ORB/CORB y Client Hints.
 - Proxy del sistema: solo proxy HTTP explícito, y con proxy no se aplica la protección de red local.
-- HTTPS primero se aplica también a `localhost` y a direcciones IP.
+- HTTPS primero se aplica también a las direcciones IP que no son de loopback.
+- Las entradas HSTS guardadas por versiones anteriores no tienen fecha: solo se borran al borrar desde siempre.
 
 ## text
 
@@ -136,16 +136,17 @@ Medido en release: arranque en 64 ms; 14 MB de memoria privada en reposo y 50 MB
 No soportado o pendiente:
 - Motor de páginas real: hoy se muestra el texto de la respuesta sin interpretar.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
-- Arrastrar pestañas entre ventanas; carpetas y edición de marcadores; elegir la carpeta de descargas.
+- Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
 - iframes en proceso aparte, `blob:` y esquemas externos como `mailto:`.
 - Imprimir, guardar página, ver código fuente y herramientas de desarrollo.
-- Las horas del historial se muestran en UTC; volver a una página enviada por POST la pide por GET.
-- Las cookies se borran todas a la vez, no por intervalo de tiempo.
-- El idioma de las peticiones y de la interfaz está fijado en español.
+- Volver a una página enviada por POST la pide por GET.
+- `localStorage` y los permisos se borran enteros, sin intervalo de tiempo.
+- Las descargas interrumpidas solo se reanudan en la misma sesión: al salir se borran sus temporales.
+- La interfaz solo está en español (el idioma de las peticiones sale de Windows).
 
 ## layout
 
-Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 290 de 302 casos (96 %).
+Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 292 de 302 casos (97 %).
 En casos aleatorios: 99,5 % en los pequeños, 97,3 % en los medianos y 92 % en los muy grandes.
 
 No soportado o pendiente:

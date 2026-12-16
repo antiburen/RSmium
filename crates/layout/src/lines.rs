@@ -1090,49 +1090,11 @@ impl Engine<'_> {
         }
     }
 
-    /// Antes de sacarla del flujo, la caja era de bloque. `rsm-css` solo da el `display` ya
-    /// convertido, asi que se deduce del elemento.
+    /// Antes de sacarla del flujo, la caja era de bloque: su posicion estatica empieza en
+    /// la linea siguiente.
     fn was_block(&self, bx: u32) -> bool {
         let x = self.t.b(bx);
-        if x.part != Part::Element {
-            return false;
-        }
-        let Some(e) = x.node.and_then(|n| self.doc.element(n)) else {
-            return false;
-        };
-        !matches!(
-            &*e.name.as_str(),
-            "a" | "span"
-                | "b"
-                | "i"
-                | "em"
-                | "strong"
-                | "small"
-                | "img"
-                | "svg"
-                | "button"
-                | "input"
-                | "label"
-                | "code"
-                | "sub"
-                | "sup"
-                | "s"
-                | "u"
-                | "select"
-                | "textarea"
-                | "abbr"
-                | "cite"
-                | "kbd"
-                | "mark"
-                | "q"
-                | "time"
-                | "var"
-                | "video"
-                | "canvas"
-                | "iframe"
-                | "object"
-                | "audio"
-        )
+        x.part == Part::Element && !x.style.original_display.is_inline_level()
     }
 }
 

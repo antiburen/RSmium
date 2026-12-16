@@ -601,7 +601,66 @@ fn font_size_keywords_and_monospace() {
     assert_eq!(value(&doc, &e, "a", "font-size"), "13px");
     assert_eq!(value(&doc, &e, "b", "font-size"), "13px");
     assert_eq!(value(&doc, &e, "c", "font-size"), "16px");
-    assert_eq!(value(&doc, &e, "f", "font-size"), "16.25px");
+    // Con un tamano explicito en un ancestro no se escala, como en Chrome.
+    assert_eq!(value(&doc, &e, "f", "font-size"), "20px");
+    // Los `em` del propio elemento usan ya el tamano escalado: el margen de `<pre>` es 13px.
+    assert_eq!(value(&doc, &e, "a", "margin-top"), "13px");
+}
+
+#[test]
+fn monospace_scaling_follows_how_size_was_given() {
+    let (doc, e) = styled(
+        "<html><body>\
+         <div id=em style='font-size: 2em'><code id=a></code></div>\
+         <div id=pc style='font-size: 150%'><code id=b></code></div>\
+         <div id=px style='font-size: 10px'><span style='font-size: 2em'><code id=d></code></span></div>\
+         <code id=e style='font-size: 1em'></code>\
+         <code id=f style='font-size: 16px'></code>\
+         <code id=g style='font-size: medium; line-height: 2em'></code>\
+         <pre id=h style='font-family: monospace, serif'></pre>\
+         <textarea id=t></textarea><button id=u></button>\
+         </body></html>",
+        "#e, #g { margin-left: 1em }",
+    );
+    let v = |id: &str, p: &str| value(&doc, &e, id, p);
+    // Relativo a un tamano por palabra clave: se escala.
+    assert_eq!(v("a", "font-size"), "26px");
+    assert_eq!(v("b", "font-size"), "19.5px");
+    // Relativo a uno explicito: no.
+    assert_eq!(v("d", "font-size"), "20px");
+    assert_eq!(v("e", "font-size"), "13px");
+    assert_eq!(v("e", "margin-left"), "13px");
+    assert_eq!(v("f", "font-size"), "16px");
+    // La palabra clave del propio elemento ya da el tamano monoespaciado.
+    assert_eq!(v("g", "font-size"), "13px");
+    assert_eq!(v("g", "line-height"), "26px");
+    assert_eq!(v("g", "margin-left"), "13px");
+    // Con otra familia en la lista no es monoespaciada.
+    assert_eq!(v("h", "font-size"), "16px");
+    // Los controles de formulario fijan Arial de 13.333px; el `<textarea>` no se escala.
+    assert_eq!(v("t", "font-size"), "13.3333px");
+    assert_eq!(v("u", "font-size"), "13.3333px");
+    assert_eq!(v("u", "font-family"), "\"Arial\"");
+}
+
+#[test]
+fn match_parent_resolves_against_the_parent() {
+    let (doc, e) = styled(
+        "<html><body><ul id=a><li id=b><span id=c></span></li></ul>\
+         <ul dir=rtl><li id=d></li></ul>\
+         <div style='text-align: end'><p id=f style='text-align: match-parent'></p></div>\
+         <div style='text-align: center'><p id=g style='text-align: -webkit-match-parent'></p></div>\
+         </body></html>",
+        "",
+    );
+    let v = |id: &str| value(&doc, &e, id, "text-align");
+    assert_eq!(v("a"), "start");
+    assert_eq!(v("b"), "left");
+    // Los hijos heredan el valor ya resuelto.
+    assert_eq!(v("c"), "left");
+    assert_eq!(v("d"), "right");
+    assert_eq!(v("f"), "right");
+    assert_eq!(v("g"), "center");
 }
 
 #[test]
@@ -725,4 +784,21 @@ fn keyframes_and_animated_values() {
     e.set_animated(p, None);
     e.restyle(&doc, &NoState);
     assert_eq!(value(&doc, &e, "p", "opacity"), "1");
+}
+
+#[test]
+fn original_display_survives_blockification() {
+    let (doc, e) = styled(
+        "<html><body><span id=a style='position: absolute'></span>\
+         <span id=b style='float: left; display: inline-flex'></span>\
+         <div id=c style='position: fixed'></div><span id=d></span>\
+         <div style='display: flex'><span id=f></span></div></body></html>",
+        "",
+    );
+    let s = |id: &str| e.style(by_id(&doc, id)).unwrap();
+    assert_eq!((s("a").layout.display, s("a").original_display), (Display::Block, Display::Inline));
+    assert_eq!((s("b").layout.display, s("b").original_display), (Display::Flex, Display::InlineFlex));
+    assert_eq!(s("c").original_display, Display::Block);
+    assert_eq!(s("d").original_display, Display::Inline);
+    assert_eq!((s("f").layout.display, s("f").original_display), (Display::Block, Display::Inline));
 }

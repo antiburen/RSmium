@@ -356,10 +356,15 @@ pub fn shape(font: &Font, text: &str, base: u32, params: &ShapeParams) -> Vec<Sh
         fallback_marks(font, &mut buf);
     }
     gpos::propagate_attachments(&mut buf);
-    // Ignorables por defecto sin glifo: se ocultan.
+    // Ignorables por defecto sin glifo: se ocultan. El guion opcional (U+00AD) tampoco se
+    // ve aunque la fuente lo tenga: solo aparece si la linea se parte ahi, y eso lo dibuja
+    // quien coloca las lineas.
     let scale = params.size / font.units_per_em() as f32;
     let mut out: Vec<ShapedGlyph> = Vec::with_capacity(buf.len());
     for (g, p) in buf.info.iter().zip(buf.pos.iter()) {
+        if g.codepoint == 0xAD && !g.substituted {
+            continue;
+        }
         if unicode::is_default_ignorable(g.codepoint) && !g.substituted && (g.glyph == 0 || g.codepoint == 0x200D || g.codepoint == 0x200C) {
             continue;
         }

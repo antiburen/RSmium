@@ -21,7 +21,9 @@ pub enum AppMsg {
     NavDone { tab: u64, nav: u64 },
     NavError { tab: u64, nav: u64, error: NetError },
     DlProgress { id: u64, received: u64, total: Option<u64> },
-    DlDone { id: u64, result: Result<PathBuf, String> },
+    /// Fin de una descarga. Si fallo por la red, `partial` dice cuantos bytes quedaron en el
+    /// archivo temporal, desde los que se puede reanudar.
+    DlDone { id: u64, result: Result<PathBuf, String>, partial: Option<u64> },
 }
 
 pub enum Decision {
@@ -79,10 +81,61 @@ fn run(mut fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, in_flight: InFlight, rx: mps
 }
 
 fn download(fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, id: u64, path: PathBuf) {
-    let part = crate::downloads::partial(&path);
+    write_download(fetch, &inbox, id, &path, 0);
+}
+
+/// Reanuda una descarga interrumpida con una peticion de rango desde `offset`. Si el servidor
+/// manda el archivo entero (no admite rangos o cambio), se empieza de cero.
+pub fn spawn_resume(fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, id: u64, path: PathBuf, offset: u64) {
+    let run = move || {
+        let mut fetch = fetch;
+        let start = loop {
+            match fetch.recv() {
+                Some(Event::Head(h)) => {
+                    break match h.status {
+                        206 if h.content_range().is_some_and(|r| r.start == offset) => Some(offset),
+                        200 => Some(0),
+                        _ => None,
+                    };
+                }
+                Some(Event::Error(e)) if !matches!(e, NetError::Cancelled) => {
+                    inbox.push(AppMsg::DlDone { id, result: Err(e.to_string()), partial: Some(offset) });
+                    return;
+                }
+                Some(Event::Data(_) | Event::Progress { .. }) => {}
+                // Cancelada antes de empezar.
+                Some(Event::Done { .. } | Event::Error(_)) | None => break None,
+            }
+        };
+        match start {
+            Some(from) => write_download(fetch, &inbox, id, &path, from),
+            None => {
+                let _ = std::fs::remove_file(crate::downloads::partial(&path));
+                inbox.push(AppMsg::DlDone { id, result: Err(crate::strings::DL_FAILED.into()), partial: None });
+            }
+        }
+    };
+    let _ = std::thread::Builder::new().name("rsm-descarga".into()).stack_size(256 << 10).spawn(run);
+}
+
+/// Escribe el cuerpo en el archivo temporal (a partir de `offset`, si se reanuda) y lo pasa a
+/// su nombre final al terminar. Si se cancela, el temporal se borra; si falla la red, se
+/// conserva para reanudar.
+fn write_download(fetch: Fetch, inbox: &Inbox<AppMsg>, id: u64, path: &std::path::Path, offset: u64) {
+    let part = crate::downloads::partial(path);
+    let mut received = offset;
+    let mut keep = false;
     let result = (|| -> Result<PathBuf, String> {
-        let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-        let mut received = 0u64;
+        let mut f = if offset > 0 {
+            let f = std::fs::OpenOptions::new().write(true).open(&part).map_err(|e| e.to_string())?;
+            // Lo que hubiera de mas tras el punto de reanudacion se descarta.
+            f.set_len(offset).map_err(|e| e.to_string())?;
+            let mut f = f;
+            std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+            f
+        } else {
+            std::fs::File::create(&part).map_err(|e| e.to_string())?
+        };
         let mut total = None;
         let mut last = Instant::now();
         for ev in fetch {
@@ -95,26 +148,32 @@ fn download(fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, id: u64, path: PathBuf) {
                         inbox.push(AppMsg::DlProgress { id, received, total });
                     }
                 }
-                Event::Progress { total: t, .. } => total = t,
+                Event::Progress { total: t, .. } => total = t.map(|t| t + offset),
                 Event::Done { .. } => {
                     f.flush().map_err(|e| e.to_string())?;
                     drop(f);
-                    let dest = if path.exists() { crate::downloads::unique_path(path.parent().unwrap_or(&path), &path.file_name().unwrap_or_default().to_string_lossy()) } else { path.clone() };
+                    let dest = if path.exists() { crate::downloads::unique_path(path.parent().unwrap_or(path), &path.file_name().unwrap_or_default().to_string_lossy()) } else { path.to_path_buf() };
                     std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
                     let _ = crate::downloads::mark_of_the_web(&dest);
                     inbox.push(AppMsg::DlProgress { id, received, total: Some(received) });
                     return Ok(dest);
                 }
-                Event::Error(e) => return Err(e.to_string()),
+                Event::Error(NetError::Cancelled) => break,
+                Event::Error(e) => {
+                    let _ = f.flush();
+                    keep = received > 0;
+                    return Err(e.to_string());
+                }
                 Event::Head(_) => {}
             }
         }
         Err(crate::strings::DL_CANCELLED.into())
     })();
-    if result.is_err() {
+    if result.is_err() && !keep {
         let _ = std::fs::remove_file(&part);
     }
-    inbox.push(AppMsg::DlDone { id, result });
+    let partial = (result.is_err() && keep).then_some(received);
+    inbox.push(AppMsg::DlDone { id, result, partial });
 }
 
 /// Lo escrito en el omnibox: URL o busqueda.
@@ -203,6 +262,86 @@ mod tests {
             Some(Input::Url(u)) => Some(u.as_str().to_string()),
             _ => None,
         }
+    }
+
+    /// Servidor que corta la primera descarga a los 40 bytes y atiende rangos despues.
+    fn flaky_server(body: Vec<u8>) -> u16 {
+        use std::io::{BufRead, BufReader};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut range = None;
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        range = v.trim().trim_end_matches('-').parse::<usize>().ok();
+                    }
+                }
+                let len = body.len();
+                let _ = match range {
+                    Some(from) => {
+                        let head = format!("HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nContent-Range: bytes {from}-{}/{len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", len - 1, len - from);
+                        s.write_all(head.as_bytes()).and_then(|_| s.write_all(&body[from..]))
+                    }
+                    None => {
+                        let head = format!("HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+                        s.write_all(head.as_bytes()).and_then(|_| s.write_all(&body[..40]))
+                    }
+                };
+            }
+        });
+        port
+    }
+
+    fn done(inbox: &Inbox<AppMsg>) -> (Result<PathBuf, String>, Option<u64>) {
+        for _ in 0..200 {
+            for m in inbox.drain(64) {
+                if let AppMsg::DlDone { result, partial, .. } = m {
+                    return (result, partial);
+                }
+            }
+            inbox.wait(Duration::from_millis(50));
+        }
+        panic!("la descarga no termino");
+    }
+
+    #[test]
+    fn interrupted_download_resumes_with_a_range() {
+        let body: Vec<u8> = (0..100u8).collect();
+        let port = flaky_server(body.clone());
+        let dir = std::env::temp_dir().join(format!("rsm-reanudar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("datos.bin");
+        let part = crate::downloads::partial(&path);
+        let client = rsm_net::Client::new(rsm_net::Config::default()).unwrap();
+        let inbox: Arc<Inbox<AppMsg>> = Inbox::new(Arc::new(|| {}));
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/datos.bin")).unwrap();
+
+        // Primer intento: la conexion se corta y el temporal se conserva.
+        let mut fetch = client.fetch(rsm_net::Request::get(url.clone()));
+        assert!(matches!(fetch.recv(), Some(Event::Head(_))));
+        write_download(fetch, &inbox, 1, &path, 0);
+        let (result, partial) = done(&inbox);
+        assert!(result.is_err());
+        assert_eq!(partial, Some(40));
+        assert_eq!(std::fs::read(&part).unwrap(), &body[..40]);
+
+        // Reanudacion desde el byte 40.
+        let fetch = client.fetch(rsm_net::Request::get(url).with_range(40, None, Some("\"v1\"")));
+        spawn_resume(fetch, inbox.clone(), 1, path.clone(), 40);
+        let (result, partial) = done(&inbox);
+        assert_eq!(result.unwrap(), path);
+        assert_eq!(partial, None);
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        assert!(!part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

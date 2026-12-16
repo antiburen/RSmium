@@ -163,6 +163,8 @@ pub struct Layout {
     painted: OnceCell<Vec<PaintItem>>,
     container_sizes: HashMap<NodeId, (f32, f32)>,
     stale: bool,
+    /// Ultima pasada de estilos revisada (`StyleEngine::restyle_generation`).
+    style_generation: u64,
 }
 
 impl Layout {
@@ -182,6 +184,7 @@ impl Layout {
             painted: OnceCell::new(),
             container_sizes: HashMap::new(),
             stale: true,
+            style_generation: 0,
         }
     }
 
@@ -221,6 +224,7 @@ impl Layout {
         self.tree.mark_all();
         self.text.forget_styles();
         self.stale = true;
+        self.style_generation = 0;
     }
 
     // --- Calculo ---
@@ -233,7 +237,11 @@ impl Layout {
         change: StyleChange,
     ) -> LayoutStats {
         if change == StyleChange::Unknown {
-            self.tree.scan_styles(doc, styles);
+            // Si `rsm-css` sabe que elementos recalculo desde la ultima revision, basta con
+            // mirar esos; si no, se comparan todos.
+            let only = styles.restyled_since(self.style_generation);
+            self.tree.scan_styles(doc, styles, only);
+            self.style_generation = styles.restyle_generation();
             // Aunque solo cambie la pintura, el apilamiento puede ser otro.
             self.painted.take();
         }

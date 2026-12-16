@@ -8,7 +8,7 @@ mod paint;
 pub mod tab;
 pub mod window;
 
-pub use pages::civil as pages_civil;
+pub use pages::{civil as pages_civil, local_civil};
 
 use crate::host::fonts::FontShare;
 use crate::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
@@ -39,6 +39,30 @@ pub struct Download {
     pub incognito: bool,
     pub rec: DownloadRecord,
     pub cancel: Option<Canceller>,
+    /// `ETag` fuerte o `Last-Modified` de la respuesta, para reanudar sin mezclar versiones.
+    pub validator: Option<String>,
+    /// Bytes que quedaron en el archivo temporal tras un fallo de red: se puede reanudar.
+    pub partial: Option<u64>,
+}
+
+impl Download {
+    pub fn resumable(&self) -> bool {
+        self.rec.state == profile::DL_FAILED && self.partial.is_some()
+    }
+
+    /// Borra el archivo temporal, si lo hay.
+    fn remove_partial(&mut self) {
+        if !self.rec.path.is_empty() {
+            let _ = std::fs::remove_file(crate::downloads::partial(std::path::Path::new(&self.rec.path)));
+        }
+        self.partial = None;
+    }
+}
+
+/// Validador con el que reanudar una descarga: un `ETag` fuerte o, si no, `Last-Modified`.
+fn download_validator(head: &rsm_net::ResponseHead) -> Option<String> {
+    let etag = head.headers.get("etag").map(str::trim).filter(|e| !e.is_empty() && !e.starts_with("W/"));
+    etag.or_else(|| head.headers.get("last-modified").map(str::trim)).filter(|v| v.len() <= 256).map(str::to_string)
 }
 
 pub struct ClosedTab {
@@ -155,12 +179,11 @@ pub struct App {
 }
 
 fn net_context(profile: &Profile, incognito: bool) -> NetContext {
+    let languages = rsm_sys::system::preferred_languages().unwrap_or_default();
     let cfg = Config {
         incognito,
         profile_dir: if incognito { None } else { profile.net_dir() },
-        accept_language: "es-ES,es;q=0.9,en;q=0.8".into(),
-        // Conexion y negociacion TLS: un intento de HTTPS primero que no responde cae antes al aviso.
-        connect_timeout: Duration::from_secs(10),
+        accept_language: crate::locale::accept_language(&languages),
         ..Config::default()
     };
     let client = Client::new(cfg.clone()).unwrap_or_else(|_| Client::new(Config { profile_dir: None, incognito: true, ..cfg }).expect("cliente en memoria"));
@@ -222,7 +245,12 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         exiting: false,
     };
     for d in app.s.profile.downloads.clone() {
-        app.s.downloads.push(Download { id: d.id, incognito: false, rec: d, cancel: None });
+        let mut d = Download { id: d.id, incognito: false, rec: d, cancel: None, validator: None, partial: None };
+        // Lo que quedo a medias en una sesion anterior no se puede reanudar: fuera el temporal.
+        if d.rec.state != profile::DL_COMPLETE {
+            d.remove_partial();
+        }
+        app.s.downloads.push(d);
         app.s.next_id = app.s.next_id.max(app.s.downloads.last().map_or(0, |d| d.id));
     }
     if let Some(script) = &opts.test_script {
@@ -419,9 +447,13 @@ impl App {
     fn shutdown(&mut self) {
         self.save(true);
         let _ = self.s.normal.client.flush();
-        for d in &self.s.downloads {
-            if let Some(c) = &d.cancel {
+        // Lo que quede a medias no sobrevive a la sesion: se cancela y se borra el temporal.
+        for d in &mut self.s.downloads {
+            if let Some(c) = d.cancel.take() {
                 c.cancel();
+            }
+            if d.rec.state != profile::DL_COMPLETE {
+                d.remove_partial();
             }
         }
         self.s.procs.shutdown();
@@ -535,6 +567,14 @@ impl App {
         if win.incognito && !self.windows.iter().any(|x| x.incognito) {
             // Sin ventanas de incognito: se olvida todo su estado.
             self.s.incog = None;
+            for d in self.s.downloads.iter_mut().filter(|d| d.incognito) {
+                if let Some(c) = d.cancel.take() {
+                    c.cancel();
+                }
+                if d.rec.state != profile::DL_COMPLETE {
+                    d.remove_partial();
+                }
+            }
             self.s.downloads.retain(|d| !d.incognito);
             self.s.closed.retain(|c| !c.incognito);
         }
@@ -894,10 +934,14 @@ impl App {
                     }
                 }
             }
-            AppMsg::DlDone { id, result } => {
+            AppMsg::DlDone { id, result, partial } => {
                 let mut rec = None;
                 if let Some(d) = self.s.downloads.iter_mut().find(|d| d.id == id) {
                     d.cancel = None;
+                    d.partial = partial.filter(|_| d.rec.state != profile::DL_CANCELLED);
+                    if let Some(n) = d.partial {
+                        d.rec.received = n;
+                    }
                     match result {
                         Ok(p) => {
                             d.rec.state = profile::DL_COMPLETE;
@@ -905,7 +949,7 @@ impl App {
                             d.rec.name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             d.rec.total = d.rec.received;
                         }
-                        Err(_) if d.rec.state == profile::DL_CANCELLED => {}
+                        Err(_) if d.rec.state == profile::DL_CANCELLED => d.remove_partial(),
                         Err(_) => d.rec.state = profile::DL_FAILED,
                     }
                     if !d.incognito {
@@ -1033,7 +1077,7 @@ impl App {
         let name = crate::downloads::suggested_name(head.headers.get("content-disposition"), &head.url, &mime);
         let dir = self.s.profile.download_dir(self.s.custom_profile);
         let path = if self.s.profile.settings.ask_download_location && !self.s.test {
-            match rsm_sys::window::dialog::save_file(Some(&self.windows[w].win), s::SAVE_AS, &[], &name) {
+            match rsm_sys::window::dialog::save_file_in(Some(&self.windows[w].win), s::SAVE_AS, &[], &name, Some(&dir)) {
                 Ok(Some(p)) => Some(p),
                 _ => None,
             }
@@ -1061,8 +1105,9 @@ impl App {
             state: profile::DL_IN_PROGRESS,
             started: profile::now(),
         };
+        let validator = download_validator(head);
         let _ = decide.send(Decision::Download { id, path });
-        self.s.downloads.push(Download { id, incognito: incog, rec, cancel });
+        self.s.downloads.push(Download { id, incognito: incog, rec, cancel, validator, partial: None });
         // Una pestana abierta solo para la descarga se cierra.
         if self.windows[w].tabs[t].entries.is_empty() && self.windows[w].tabs.len() > 1 {
             self.close_tab(w, t);
@@ -1070,6 +1115,32 @@ impl App {
         if let Some(win) = self.windows.get_mut(w) {
             win.overlay = Some(Overlay::Downloads);
             win.redraw();
+        }
+    }
+
+    /// Reanuda una descarga interrumpida desde lo que ya hay en su archivo temporal.
+    fn resume_download(&mut self, id: u64) {
+        let Some(d) = self.s.downloads.iter().find(|d| d.id == id && d.resumable()) else { return };
+        let (incog, path, validator) = (d.incognito, PathBuf::from(&d.rec.path), d.validator.clone());
+        let Ok(url) = Url::parse(&d.rec.url) else { return };
+        let offset = std::fs::metadata(crate::downloads::partial(&path)).map_or(0, |m| m.len());
+        // Si se descargo por HTTP es que el usuario ya lo habia aceptado.
+        let http = url.scheme() == "http";
+        let mut req = Request::get(url);
+        req.allow_http_fallback = http;
+        if offset > 0 {
+            req = req.with_range(offset, None, validator.as_deref());
+        }
+        let fetch = self.s.ctx(incog).client.fetch(req);
+        let cancel = fetch.canceller();
+        let Some(d) = self.s.downloads.iter_mut().find(|d| d.id == id) else { return };
+        d.cancel = Some(cancel);
+        d.partial = None;
+        d.rec.state = profile::DL_IN_PROGRESS;
+        d.rec.received = offset;
+        nav::spawn_resume(fetch, self.s.inbox.clone(), id, path, offset);
+        for w in &mut self.windows {
+            w.redraw();
         }
     }
 
@@ -1573,7 +1644,9 @@ impl App {
                     let host = u.host_str().unwrap_or("").to_string();
                     let origin = u.origin().serialize();
                     let ctx = self.s.ctx(incog);
-                    ctx.client.cookies().clear_site(&host);
+                    let site = rsm_net::ClearFilter::site(&host);
+                    ctx.client.cookies().clear_matching(&site);
+                    ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
                     self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
                     self.s.profile.dirty_settings = true;
@@ -1681,10 +1754,28 @@ impl App {
                         c.cancel();
                     }
                     d.rec.state = profile::DL_CANCELLED;
+                    // Una interrumpida ya no tiene hilo que borre su temporal.
+                    d.remove_partial();
                 }
                 self.windows[w].redraw();
             }
+            PageAction::ResumeDownload(id) => self.resume_download(id),
+            PageAction::ChooseDownloadDir => {
+                if self.s.test {
+                    return;
+                }
+                let current = self.s.profile.download_dir(self.s.custom_profile);
+                let start = current.is_dir().then_some(current.as_path());
+                if let Ok(Some(dir)) = rsm_sys::window::dialog::pick_folder(Some(&self.windows[w].win), s::CHOOSE_DOWNLOAD_DIR, start) {
+                    self.s.profile.settings.download_dir = dir.display().to_string();
+                    self.s.profile.dirty_settings = true;
+                    self.windows[w].redraw();
+                }
+            }
             PageAction::ClearDownloads => {
+                for d in self.s.downloads.iter_mut().filter(|d| d.incognito == incog && d.rec.state != profile::DL_IN_PROGRESS) {
+                    d.remove_partial();
+                }
                 self.s.downloads.retain(|d| d.incognito != incog || d.rec.state == profile::DL_IN_PROGRESS);
                 if !incog {
                     self.s.profile.downloads.clear();
@@ -1713,18 +1804,20 @@ impl App {
             self.s.closed.retain(|c| c.incognito);
         }
         let ctx = self.s.ctx(incognito).clone();
+        let filter = rsm_net::ClearFilter::since(since);
         if flags & 2 != 0 {
-            // Las cookies no guardan fecha de uso por intervalo: se borran todas.
-            ctx.client.cookies().clear();
+            // Cookies y HSTS por la fecha en que se crearon o se vieron.
+            ctx.client.cookies().clear_matching(&filter);
+            ctx.client.hsts().clear_matching(&filter);
+            // `localStorage` y los permisos no guardan fechas: se borran enteros.
             ctx.storage.clear();
-            ctx.client.hsts().clear();
             if !incognito {
                 self.s.profile.settings.permissions.clear();
                 self.s.profile.dirty_settings = true;
             }
         }
         if flags & 4 != 0 {
-            ctx.client.cache().clear();
+            ctx.client.cache().clear_matching(&filter);
         }
         if flags & 8 != 0 {
             self.s.downloads.retain(|d| d.incognito != incognito || d.rec.state == profile::DL_IN_PROGRESS || d.rec.started < since);

@@ -9,6 +9,7 @@ pub mod app;
 pub mod downloads;
 pub mod host;
 pub mod inbox;
+pub mod locale;
 pub mod profile;
 pub mod renderer;
 pub mod storage;

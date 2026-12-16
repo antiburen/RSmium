@@ -40,6 +40,14 @@ macro_rules! properties {
             $( pub $gfield: Rc<$Group>, )*
             /// Propiedades personalizadas.
             pub custom: Rc<CustomMap>,
+            /// `display` especificado, antes de convertirlo en bloque por estar flotado, fuera
+            /// de flujo, ser la raiz o hijo de un contenedor flex o grid. Decide la posicion
+            /// estatica de las cajas posicionadas.
+            pub original_display: Display,
+            /// El tamano de fuente se dio con una longitud absoluta (o relativa a otro que lo
+            /// era), no con una palabra clave: entonces no se escala al entrar o salir de una
+            /// familia monoespaciada. Se hereda.
+            pub explicit_font_size: bool,
         }
 
         #[repr(u16)]
@@ -116,6 +124,8 @@ macro_rules! properties {
                 Self {
                     $( $gfield: Rc::new($Group { $( $field: $init, )* }), )*
                     custom: Rc::default(),
+                    original_display: Display::Inline,
+                    explicit_font_size: false,
                 }
             }
 
@@ -124,6 +134,8 @@ macro_rules! properties {
                 Self {
                     $( $gfield: if $inherited { parent.$gfield.clone() } else { initial.$gfield.clone() }, )*
                     custom: parent.custom.clone(),
+                    original_display: initial.original_display,
+                    explicit_font_size: parent.explicit_font_size,
                 }
             }
 

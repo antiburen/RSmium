@@ -336,18 +336,14 @@ pub enum Size {
     MaxContent,
     FitContent,
     Stretch,
-    /// `fit-content(limite)`.
+    /// `fit-content(limite)`. Como en Chrome, el analizador no lo produce: solo vale en las
+    /// pistas de una rejilla.
     FitContentLimit(LengthPercentage),
     Length(LengthPercentage),
 }
 
 impl Size {
     fn intrinsic(p: &mut Parser, cx: &Ctx) -> Option<Self> {
-        if let Some(mut f) = p.function("fit-content") {
-            let v = parse_lp(&mut f, cx, Range::NonNegative)?;
-            f.finish()?;
-            return Some(Self::FitContentLimit(v));
-        }
         let k = p.attempt(|p| {
             Some(match &*crate::util::lower(p.ident()?) {
                 "min-content" | "-webkit-min-content" | "-moz-min-content" => Self::MinContent,

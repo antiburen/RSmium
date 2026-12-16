@@ -196,6 +196,23 @@ struct Fetcher {
     security: SecurityInfo,
     /// `redirect: manual` y la respuesta es una redireccion.
     manual_redirect: bool,
+    /// Limite del intento de subida a HTTPS en curso.
+    upgrade_deadline: Option<Instant>,
+}
+
+/// Hosts que HTTPS primero deja ir por HTTP: `localhost`, `*.localhost` y direcciones de
+/// loopback, que no salen del equipo.
+pub(crate) fn is_https_first_exempt(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    let bare = h.trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_loopback(),
+        Ok(IpAddr::V6(v6)) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v| v.is_loopback()),
+        Err(_) => false,
+    }
 }
 
 fn is_upgrade_failure(e: &NetError) -> bool {
@@ -235,6 +252,7 @@ impl Fetcher {
             upgraded: Vec::new(),
             security: SecurityInfo::default(),
             manual_redirect: false,
+            upgrade_deadline: None,
         }
     }
 
@@ -299,7 +317,7 @@ impl Fetcher {
             if self.inner.hsts.is_known(&host) {
                 set_https(&mut url)?;
                 self.security.hsts_upgraded = true;
-            } else if !self.inner.is_http_allowed(&host) {
+            } else if !self.inner.is_http_allowed(&host) && !is_https_first_exempt(&host) {
                 if self.upgraded.iter().any(|u| u == original.as_str()) {
                     // El sitio redirige de HTTPS a HTTP: bucle. Solo se sigue si hay permiso.
                     if !self.req.allow_http_fallback {
@@ -317,7 +335,12 @@ impl Fetcher {
         if url.scheme() == "http" && policy::is_mixed_content(self.req.initiator.as_ref(), self.req.destination, &url) {
             return Err(NetError::Blocked(BlockReason::MixedContent));
         }
-        match self.fetch_url(&url) {
+        if https_first {
+            self.upgrade_deadline = Some(Instant::now() + self.inner.config.https_upgrade_timeout);
+        }
+        let attempt = self.fetch_url(&url);
+        self.upgrade_deadline = None;
+        match attempt {
             Ok(r) => {
                 self.url = url.clone();
                 if let Some(last) = self.url_list.last_mut() {
@@ -339,6 +362,14 @@ impl Fetcher {
                 Ok(r)
             }
             Err(e) => Err(e),
+        }
+    }
+
+    /// Plazo `d` recortado al limite del intento de subida a HTTPS, si lo hay.
+    fn limit(&self, d: Duration) -> Duration {
+        match self.upgrade_deadline {
+            Some(end) => d.min(end.saturating_duration_since(Instant::now()).max(Duration::from_millis(1))),
+            None => d,
         }
     }
 
@@ -412,7 +443,9 @@ impl Fetcher {
         if !self.author_headers.contains("accept-language") && !cfg.accept_language.is_empty() {
             h.append("accept-language", &cfg.accept_language);
         }
-        h.append("accept-encoding", "gzip, deflate, br");
+        // Un rango se cuenta sobre el cuerpo tal cual: sin compresion (Fetch, 4.5).
+        let encoding = if self.author_headers.contains("range") { "identity" } else { "gzip, deflate, br" };
+        h.append("accept-encoding", encoding);
         if let Some(r) = policy::compute_referrer(self.req.referrer.as_ref(), url, self.referrer_policy) {
             h.append("referer", &r);
         }
@@ -452,7 +485,8 @@ impl Fetcher {
         let partition = self.partition(url);
         let key = cache::cache_key(&partition, url.without_fragment().as_str());
         let mut mode = self.req.cache;
-        let conditional_author = ["if-modified-since", "if-none-match", "if-unmodified-since", "if-match", "if-range"]
+        // Con estas cabeceras la respuesta no es la normal: ni se toma de la cache ni se guarda.
+        let conditional_author = ["if-modified-since", "if-none-match", "if-unmodified-since", "if-match", "if-range", "range"]
             .iter()
             .any(|n| self.author_headers.contains(n));
         if mode == CacheMode::Default && conditional_author {
@@ -660,9 +694,10 @@ impl Fetcher {
         };
         let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &self.ctx.cancel)?;
         let ip_ok = |ip: IpAddr| proxy.is_some() || self.ip_allowed(ip);
-        let tcp = connect::connect(addrs, cfg.connect_timeout, &self.ctx.cancel, &ip_ok)?;
-        let _ = tcp.set_read_timeout(Some(cfg.connect_timeout));
-        let _ = tcp.set_write_timeout(Some(cfg.connect_timeout));
+        let tcp = connect::connect(addrs, self.limit(cfg.connect_timeout), &self.ctx.cancel, &ip_ok)?;
+        let handshake = self.limit(cfg.connect_timeout);
+        let _ = tcp.set_read_timeout(Some(handshake));
+        let _ = tcp.set_write_timeout(Some(handshake));
         let mut tcp = tcp;
         if proxy.is_some() && https {
             proxy_connect(&mut tcp, &url.host_port())?;
@@ -672,6 +707,8 @@ impl Fetcher {
         }
         self.ctx.check()?;
         let tls = TlsStream::connect(tcp, &bare, ALPN).map_err(NetError::from_tls)?;
+        // La conexion puede reutilizarse despues: recupera los plazos normales.
+        let _ = tls.get_ref().set_read_timeout(Some(cfg.connect_timeout));
         let _ = tls.get_ref().set_write_timeout(Some(cfg.read_timeout));
         Ok(Stream::Tls(Box::new(tls)))
     }
@@ -694,7 +731,7 @@ impl Fetcher {
             (e, r)
         };
         conn.write_all(&data).map_err(retry)?;
-        let head = h1::read_head(&mut conn, &self.ctx, self.inner.config.response_timeout).map_err(retry)?;
+        let head = h1::read_head(&mut conn, &self.ctx, self.limit(self.inner.config.response_timeout)).map_err(retry)?;
         let (framing, reusable) = h1::framing(&head, *method == Method::Head).map_err(|e| (e, false))?;
         let remote = conn.stream.tcp().peer_addr().ok();
         let tls = match &conn.stream {
@@ -734,7 +771,7 @@ impl Fetcher {
         let data: Arc<[u8]> = Arc::from(body.bytes());
         let mut stream = conn.open(fields, data).map_err(|e| (e, true))?;
         let (status, headers) = stream
-            .wait_head(&self.ctx, self.inner.config.response_timeout)
+            .wait_head(&self.ctx, self.limit(self.inner.config.response_timeout))
             .map_err(|e| (e.error, e.retryable))?;
         Ok(Resp {
             status,
@@ -966,4 +1003,19 @@ fn proxy_connect(tcp: &mut std::net::TcpStream, authority: &str) -> Result<(), N
         return Err(NetError::Protocol("el proxy rechazo CONNECT".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_https_first_exempt;
+
+    #[test]
+    fn https_first_exemptions() {
+        for h in ["localhost", "LOCALHOST.", "app.localhost", "127.0.0.1", "127.8.9.1", "[::1]", "[::ffff:127.0.0.1]"] {
+            assert!(is_https_first_exempt(h), "{h}");
+        }
+        for h in ["example.com", "localhost.example.com", "mylocalhost", "10.0.0.1", "192.168.1.1", "[::2]", "[fe80::1]", ""] {
+            assert!(!is_https_first_exempt(h), "{h}");
+        }
+    }
 }

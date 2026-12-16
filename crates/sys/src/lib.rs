@@ -5,5 +5,6 @@ pub mod ipc;
 pub mod process;
 pub mod sandbox;
 pub mod system;
+pub mod time;
 pub mod window;
 mod w32;

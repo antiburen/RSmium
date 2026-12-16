@@ -313,6 +313,22 @@ impl Request {
         }
     }
 
+    /// Pide solo los bytes desde `start` (hasta `end` incluido, si se da), por ejemplo para
+    /// reanudar una descarga. Con `validator` (el `ETag` o el `Last-Modified` de la respuesta
+    /// anterior) el servidor manda el recurso entero si cambio. Una peticion de rango no usa
+    /// la cache ni se guarda en ella, y pide el cuerpo sin comprimir.
+    pub fn with_range(mut self, start: u64, end: Option<u64>, validator: Option<&str>) -> Request {
+        let end = end.filter(|e| *e >= start).map(|e| e.to_string()).unwrap_or_default();
+        self.headers.set("range", &format!("bytes={start}-{end}"));
+        match validator.map(str::trim).filter(|v| !v.is_empty() && !v.contains(['\r', '\n'])) {
+            Some(v) => {
+                self.headers.set("if-range", v);
+            }
+            None => self.headers.remove("if-range"),
+        }
+        self
+    }
+
     /// Sitio de nivel superior efectivo para `url` (la navegacion de nivel superior usa el suyo).
     pub(crate) fn effective_top_site(&self, url: &Url) -> Site {
         match (&self.top_level_site, self.destination) {

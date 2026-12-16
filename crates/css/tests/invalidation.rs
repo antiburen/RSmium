@@ -495,3 +495,49 @@ fn random_round(css: &str, mut seed: u64) {
         assert_matches_full_restyle(&doc, &e, css, &st);
     }
 }
+
+#[test]
+fn restyled_list_names_only_what_was_recalculated() {
+    let css = ".item { top: 1px } .on { display: none } .x { left: 2px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    // La primera pasada es completa: no hay lista.
+    let first = e.restyle_generation();
+    assert_ne!(first, 0);
+    assert_eq!(e.restyled_since(0), None);
+
+    let (p1, p3, s) = (by_id(&doc, "p1"), by_id(&doc, "p3"), by_id(&doc, "s"));
+    set_attr(&mut doc, &mut e, p1, "class", "item x");
+    e.restyle(&doc, &NoState);
+    assert_eq!(e.restyled_since(first), Some(&[p1][..]));
+    let second = e.restyle_generation();
+    assert_ne!(second, first);
+    // Sin cambios no hay pasada nueva, y la lista sigue siendo la de la ultima.
+    e.restyle(&doc, &NoState);
+    assert_eq!(e.restyle_generation(), second);
+    assert_eq!(e.restyled_since(first), Some(&[p1][..]));
+
+    // Al ocultar un elemento, sus descendientes pierden el estilo y tambien se apuntan.
+    set_attr(&mut doc, &mut e, p3, "class", "item on");
+    e.restyle(&doc, &NoState);
+    let list = e.restyled_since(second).unwrap();
+    assert!(list.contains(&p3) && list.contains(&s), "{list:?}");
+    // Quien se salto una pasada debe revisarlo todo.
+    assert_eq!(e.restyled_since(first), None);
+
+    // Los elementos retirados del arbol cuentan en la pasada siguiente.
+    let third = e.restyle_generation();
+    let p2 = by_id(&doc, "p2");
+    remove(&mut doc, &mut e, p2, false);
+    let i = by_id(&doc, "i");
+    set_attr(&mut doc, &mut e, i, "class", "x");
+    e.restyle(&doc, &NoState);
+    let list = e.restyled_since(third).unwrap();
+    assert!(list.contains(&p2) && list.contains(&i), "{list:?}");
+
+    // Una pasada completa no da lista.
+    let fourth = e.restyle_generation();
+    e.invalidate_all();
+    e.restyle(&doc, &NoState);
+    assert_eq!(e.restyled_since(fourth), None);
+}

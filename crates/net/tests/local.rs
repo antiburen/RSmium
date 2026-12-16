@@ -146,18 +146,125 @@ fn get_keepalive_and_headers() {
     assert_eq!(r.header("sec-fetch-site").as_deref(), Some("none"));
 }
 
+/// Cliente que sale por un proxy local: asi un host cualquiera llega al servidor de pruebas
+/// sin ser de loopback.
+fn proxied(srv: &Server, https_upgrade_timeout: Duration) -> Client {
+    Client::new(Config {
+        proxy: Some(Proxy { host: "127.0.0.1".into(), port: srv.addr.port() }),
+        response_timeout: Duration::from_secs(5),
+        https_upgrade_timeout,
+        ..Config::default()
+    })
+    .unwrap()
+}
+
 #[test]
 fn https_first_requires_authorization() {
-    let srv = serve(|s, _, _| respond(s, "200 OK", &[], b"x"));
-    let c = client();
-    let e = c.fetch(Request::navigate(srv.url("/"))).collect().unwrap_err();
+    // El proxy rechaza el CONNECT: el intento por HTTPS falla.
+    let srv = serve(|s, req, _| {
+        if req.line().starts_with("CONNECT") {
+            return respond(s, "502 Bad Gateway", &[], b"");
+        }
+        respond(s, "200 OK", &[], b"x")
+    });
+    let c = proxied(&srv, Duration::from_secs(3));
+    let url = Url::parse("http://sitio.example/").unwrap();
+    let e = c.fetch(Request::navigate(url.clone())).collect().unwrap_err();
     assert!(matches!(e, NetError::HttpsUpgradeFailed(_)), "{e:?}");
     // Con permiso para esta peticion: HTTPS falla y se vuelve a HTTP.
-    let mut r = Request::navigate(srv.url("/"));
+    let mut r = Request::navigate(url);
     r.allow_http_fallback = true;
     let (head, body, _) = c.fetch(r).collect().unwrap();
     assert_eq!(body, b"x");
     assert!(head.security.http_fallback);
+}
+
+#[test]
+fn https_first_skips_loopback() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[], b"x"));
+    let c = client();
+    // Sin autorizar HTTP: 127.0.0.1 no se intenta por HTTPS.
+    let (head, body, _) = c.fetch(Request::navigate(srv.url("/"))).collect().unwrap();
+    assert_eq!(body, b"x");
+    assert!(!head.security.https_first_upgraded && !head.security.http_fallback);
+    assert!(head.security.tls.is_none());
+    // `localhost` tampoco.
+    let url = Url::parse(&format!("http://localhost:{}/", srv.addr.port())).unwrap();
+    let (_, body, _) = c.fetch(Request::navigate(url)).collect().unwrap();
+    assert_eq!(body, b"x");
+}
+
+#[test]
+fn https_upgrade_has_its_own_short_timeout() {
+    // El proxy acepta el CONNECT y no contesta nunca: el intento debe abandonarse pronto.
+    let srv = serve(|s, req, _| {
+        if req.line().starts_with("CONNECT") {
+            std::thread::sleep(Duration::from_secs(10));
+            return false;
+        }
+        respond(s, "200 OK", &[], b"x")
+    });
+    let c = proxied(&srv, Duration::from_millis(400));
+    assert_eq!(c.config().connect_timeout, Duration::from_secs(30), "las conexiones normales no se acortan");
+    let mut r = Request::navigate(Url::parse("http://lento.example/").unwrap());
+    r.allow_http_fallback = true;
+    let start = std::time::Instant::now();
+    let (head, body, _) = c.fetch(r).collect().unwrap();
+    assert_eq!(body, b"x");
+    assert!(head.security.http_fallback);
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+#[test]
+fn range_requests_resume_and_skip_cache() {
+    let full: Vec<u8> = (0..100u8).collect();
+    let data = full.clone();
+    let srv = serve(move |s, req, _| {
+        let cc = ("Cache-Control", "max-age=600");
+        match req.header("range") {
+            Some(r) if req.header("if-range").is_none_or(|v| v == "\"v1\"") => {
+                let start: usize = r.trim_start_matches("bytes=").trim_end_matches('-').parse().unwrap();
+                let cr = format!("bytes {start}-99/100");
+                respond(s, "206 Partial Content", &[cc, ("ETag", "\"v1\""), ("Content-Range", &cr)], &data[start..])
+            }
+            _ => respond(s, "200 OK", &[cc, ("ETag", "\"v1\"")], &data),
+        }
+    });
+    let c = http_client();
+    let url = srv.url("/archivo");
+    let (head, body, _) = c.fetch(Request::get(url.clone()).with_range(60, None, Some("\"v1\""))).collect().unwrap();
+    assert_eq!(head.status, 206);
+    assert_eq!(body, &full[60..]);
+    assert_eq!(head.content_range(), Some(ContentRange { start: 60, end: 99, total: Some(100) }));
+    {
+        let reqs = srv.reqs.lock().unwrap();
+        assert_eq!(reqs[0].header("range").as_deref(), Some("bytes=60-"));
+        assert_eq!(reqs[0].header("if-range").as_deref(), Some("\"v1\""));
+        assert_eq!(reqs[0].header("accept-encoding").as_deref(), Some("identity"));
+    }
+    // La 206 no se guardo: la peticion normal va a la red y recibe todo.
+    let (head, body, _) = c.fetch(Request::get(url.clone())).collect().unwrap();
+    assert_eq!((head.status, head.from_cache), (200, false));
+    assert_eq!(body, full);
+    assert_eq!(head.content_range(), None);
+    // Y un rango no se sirve de la cache aunque ya este el recurso entero.
+    let (head, body, _) = c.fetch(Request::get(url.clone()).with_range(90, None, None)).collect().unwrap();
+    assert_eq!((head.status, head.from_cache), (206, false));
+    assert_eq!(body, &full[90..]);
+    // Con otro validador el servidor manda el recurso entero.
+    let (head, body, _) = c.fetch(Request::get(url).with_range(90, None, Some("\"v2\""))).collect().unwrap();
+    assert_eq!(head.status, 200);
+    assert_eq!(body.len(), 100);
+    assert_eq!(srv.count(), 4);
+}
+
+#[test]
+fn content_range_parsing() {
+    assert_eq!(ContentRange::parse("bytes 0-9/10"), Some(ContentRange { start: 0, end: 9, total: Some(10) }));
+    assert_eq!(ContentRange::parse("bytes 5-9/*"), Some(ContentRange { start: 5, end: 9, total: None }));
+    for bad in ["bytes */10", "bytes 9-5/10", "bytes 0-10/10", "items 0-1/2", "bytes -1-2/3", "bytes 0-1/x"] {
+        assert_eq!(ContentRange::parse(bad), None, "{bad}");
+    }
 }
 
 #[test]

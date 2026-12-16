@@ -296,6 +296,55 @@ pub struct TOKEN_DEFAULT_DACL {
     pub DefaultDacl: *mut ACL,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SYSTEMTIME {
+    pub wYear: u16,
+    pub wMonth: u16,
+    pub wDayOfWeek: u16,
+    pub wDay: u16,
+    pub wHour: u16,
+    pub wMinute: u16,
+    pub wSecond: u16,
+    pub wMilliseconds: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct FILETIME {
+    pub dwLowDateTime: u32,
+    pub dwHighDateTime: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TIME_ZONE_INFORMATION {
+    pub Bias: i32,
+    pub StandardName: [u16; 32],
+    pub StandardDate: SYSTEMTIME,
+    pub StandardBias: i32,
+    pub DaylightName: [u16; 32],
+    pub DaylightDate: SYSTEMTIME,
+    pub DaylightBias: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DYNAMIC_TIME_ZONE_INFORMATION {
+    pub Bias: i32,
+    pub StandardName: [u16; 32],
+    pub StandardDate: SYSTEMTIME,
+    pub StandardBias: i32,
+    pub DaylightName: [u16; 32],
+    pub DaylightDate: SYSTEMTIME,
+    pub DaylightBias: i32,
+    pub TimeZoneKeyName: [u16; 128],
+    pub DynamicDaylightTimeDisabled: u8,
+}
+
+pub const TIME_ZONE_ID_INVALID: u32 = 0xFFFF_FFFF;
+pub const MUI_LANGUAGE_NAME: u32 = 0x8;
+
 // ---------- funciones ----------
 #[link(name = "kernel32", kind = "raw-dylib")]
 unsafe extern "system" {
@@ -395,6 +444,35 @@ unsafe extern "system" {
     pub fn LocalFree(h: *mut c_void) -> *mut c_void;
     pub fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> BOOL;
     pub fn MulDiv(a: i32, b: i32, c: i32) -> i32;
+    pub fn GetDynamicTimeZoneInformation(tz: *mut DYNAMIC_TIME_ZONE_INFORMATION) -> u32;
+    pub fn GetTimeZoneInformationForYear(
+        year: u16,
+        dtzi: *const DYNAMIC_TIME_ZONE_INFORMATION,
+        tzi: *mut TIME_ZONE_INFORMATION,
+    ) -> BOOL;
+    pub fn SystemTimeToTzSpecificLocalTimeEx(
+        tz: *const DYNAMIC_TIME_ZONE_INFORMATION,
+        utc: *const SYSTEMTIME,
+        local: *mut SYSTEMTIME,
+    ) -> BOOL;
+    pub fn TzSpecificLocalTimeToSystemTimeEx(
+        tz: *const DYNAMIC_TIME_ZONE_INFORMATION,
+        local: *const SYSTEMTIME,
+        utc: *mut SYSTEMTIME,
+    ) -> BOOL;
+    pub fn SystemTimeToTzSpecificLocalTime(
+        tz: *const TIME_ZONE_INFORMATION,
+        utc: *const SYSTEMTIME,
+        local: *mut SYSTEMTIME,
+    ) -> BOOL;
+    pub fn TzSpecificLocalTimeToSystemTime(
+        tz: *const TIME_ZONE_INFORMATION,
+        local: *const SYSTEMTIME,
+        utc: *mut SYSTEMTIME,
+    ) -> BOOL;
+    pub fn SystemTimeToFileTime(st: *const SYSTEMTIME, ft: *mut FILETIME) -> BOOL;
+    pub fn FileTimeToSystemTime(ft: *const FILETIME, st: *mut SYSTEMTIME) -> BOOL;
+    pub fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, len: *mut u32) -> BOOL;
 }
 
 #[link(name = "advapi32", kind = "raw-dylib")]

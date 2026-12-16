@@ -8,6 +8,7 @@
 //! proteccion de red local sobre la IP resuelta y ninguna peticion que no pida el integrador.
 
 pub mod cache;
+mod clear;
 mod client;
 mod connect;
 pub mod cookies;
@@ -26,6 +27,7 @@ mod schemes;
 mod store;
 pub mod time;
 
+pub use clear::ClearFilter;
 pub use client::{Client, Config, Proxy};
 pub use connect::address_space;
 pub use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase};
@@ -34,6 +36,6 @@ pub use policy::{CHROME_MAJOR, compute_referrer, default_user_agent};
 pub use request::{
     AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request,
 };
-pub use response::{Canceller, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
+pub use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
 pub use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion};
 pub use schemes::{DataUrl, parse_data_url};

@@ -139,10 +139,39 @@ pub fn civil(ts: i64) -> (i64, u32, u32, u32, u32) {
     (y, m, d, (secs / 3600) as u32, ((secs % 3600) / 60) as u32)
 }
 
+/// Segundos que se suman a un instante UTC para tener la hora local, con el horario de
+/// verano que corresponda a ese instante. Se recuerdan por cuartos de hora durante un minuto:
+/// una pagina consulta muchos instantes seguidos.
+pub fn local_offset(ts: i64) -> i64 {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<(Option<std::time::Instant>, HashMap<i64, i64>)> = RefCell::new((None, HashMap::new()));
+    }
+    let key = ts.div_euclid(900);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0.is_none_or(|t| t.elapsed().as_secs() >= 60) || c.1.len() >= 4096 {
+            *c = (Some(std::time::Instant::now()), HashMap::new());
+        }
+        *c.1.entry(key).or_insert_with(|| rsm_sys::time::offsets_at(ts.saturating_mul(1000)).map_or(0, |o| i64::from(o.total_minutes) * 60))
+    })
+}
+
+/// Fecha civil en la hora local de Windows: (ano, mes, dia, hora, minuto).
+pub fn local_civil(ts: i64) -> (i64, u32, u32, u32, u32) {
+    civil(ts.saturating_add(local_offset(ts)))
+}
+
+/// Dia local de un instante, contado desde 1970-01-01.
+pub fn local_day(ts: i64) -> i64 {
+    ts.saturating_add(local_offset(ts)).div_euclid(86_400)
+}
+
 pub fn date_label(ts: i64) -> String {
-    let today = profile::now().div_euclid(86_400);
-    let day = ts.div_euclid(86_400);
-    let (y, m, d, _, _) = civil(ts);
+    let today = local_day(profile::now());
+    let day = local_day(ts);
+    let (y, m, d, _, _) = local_civil(ts);
     match today - day {
         0 => s::TODAY.into(),
         1 => s::YESTERDAY.into(),
@@ -281,7 +310,7 @@ fn history(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     }
     let mut last_day = i64::MIN;
     for e in entries.iter().take(2000) {
-        let day = e.last_visit.div_euclid(86_400);
+        let day = local_day(e.last_visit);
         if day != last_day {
             last_day = day;
             y += 8.0;
@@ -298,7 +327,7 @@ fn history(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
         if hot {
             g.p.rrect(row, 6.0, t.menu_hover);
         }
-        let (_, _, _, hh, mm) = civil(e.last_visit);
+        let (_, _, _, hh, mm) = local_civil(e.last_visit);
         g.p.text_in(&format!("{hh:02}:{mm:02}"), Rect::new(row.x + 8.0, row.y, 50.0, row.h), 12.0, t.text_dim, false, Align::Left);
         g.p.icon(Icon::Globe, Rect::new(row.x + 64.0, row.y + 10.0, 16.0, 16.0), t.icon);
         let title = if e.title.is_empty() { e.url.clone() } else { e.title.clone() };
@@ -347,6 +376,7 @@ fn download_status(d: &super::Download) -> String {
     match d.rec.state {
         profile::DL_COMPLETE => format!("{} \u{2013} {}", s::DL_COMPLETE, s::bytes(d.rec.received)),
         profile::DL_CANCELLED => s::DL_CANCELLED.into(),
+        profile::DL_FAILED if d.resumable() => format!("{} \u{2013} {}", s::DL_INTERRUPTED, s::bytes(d.rec.received)),
         profile::DL_FAILED => s::DL_FAILED.into(),
         _ if d.rec.total > 0 => s::dl_progress(d.rec.received, d.rec.total),
         _ => s::bytes(d.rec.received),
@@ -376,6 +406,11 @@ fn downloads(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
         g.p.text_in(&d.rec.url, Rect::new(card.x + 70.0, card.y + 34.0, card.w - 90.0, 20.0), 12.0, t.text_dim, false, Align::Left);
         g.p.text_in(&download_status(d), Rect::new(card.x + 70.0, card.y + 56.0, card.w - 300.0, 24.0), 12.0, t.text_dim, false, Align::Left);
         if d.rec.state == profile::DL_IN_PROGRESS {
+            let b = Rect::new(card.right() - 130.0, card.y + 50.0, 110.0, 30.0);
+            g.button(b, s::CANCEL, PageAction::CancelDownload(d.id), false);
+        } else if d.resumable() {
+            let b = Rect::new(card.right() - 250.0, card.y + 50.0, 110.0, 30.0);
+            g.button(b, s::RESUME, PageAction::ResumeDownload(d.id), true);
             let b = Rect::new(card.right() - 130.0, card.y + 50.0, 110.0, 30.0);
             g.button(b, s::CANCEL, PageAction::CancelDownload(d.id), false);
         } else if d.rec.state == profile::DL_COMPLETE {
@@ -430,7 +465,8 @@ fn settings(g: &mut Pg, sh: &Shared) {
     let card = section(g, x, &mut y, cw, s::DOWNLOADS, 2);
     let dir = sh.profile.download_dir(sh.custom_profile).display().to_string();
     g.text(s::SET_DOWNLOAD_DIR, Rect::new(card.x + 16.0, card.y + 4.0, 160.0, 44.0), 13.0, t.text, false);
-    g.text(&dir, Rect::new(card.x + 180.0, card.y + 4.0, cw - 196.0, 44.0), 12.0, t.text_dim, false);
+    g.text(&dir, Rect::new(card.x + 180.0, card.y + 4.0, cw - 316.0, 44.0), 12.0, t.text_dim, false);
+    g.button(Rect::new(card.right() - 120.0, card.y + 11.0, 104.0, 30.0), s::CHANGE, PageAction::ChooseDownloadDir, false);
     g.toggle(Rect::new(card.x, card.y + 48.0, cw, 44.0), s::SET_ASK_DOWNLOAD, st.ask_download_location, PageAction::Setting(SettingChange::AskDownload(!st.ask_download_location)));
     // Privacidad.
     let card = section(g, x, &mut y, cw, s::SET_PRIVACY, 3);
@@ -653,5 +689,16 @@ mod tests {
         assert_eq!(super::civil(0), (1970, 1, 1, 0, 0));
         assert_eq!(super::civil(1_797_379_200 + 3600 * 13 + 60 * 5), (2026, 12, 16, 13, 5));
         assert_eq!(super::civil(951_782_400), (2000, 2, 29, 0, 0));
+    }
+
+    #[test]
+    fn local_dates_follow_windows() {
+        for ts in [0, 951_782_400, 1_797_379_200, 1_782_900_000] {
+            let o = rsm_sys::time::offsets_at(ts * 1000).unwrap();
+            let off = i64::from(o.total_minutes) * 60;
+            assert_eq!(super::local_offset(ts), off);
+            assert_eq!(super::local_civil(ts), super::civil(ts + off));
+            assert_eq!(super::local_day(ts), (ts + off).div_euclid(86_400));
+        }
     }
 }

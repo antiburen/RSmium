@@ -443,6 +443,50 @@ impl HttpCache {
         }
     }
 
+    /// Borra las entradas guardadas en el intervalo del filtro cuya URL o particion son de su
+    /// sitio. Devuelve cuantas. Las del disco se identifican leyendo solo su cabecera.
+    pub fn clear_matching(&self, filter: &crate::ClearFilter) -> usize {
+        let mut gone: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut g = self.lock();
+        let keys: Vec<String> = g
+            .mem
+            .iter()
+            .filter(|(k, e)| filter.cache_key_matches(k, e.resp.response_time))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            if let Some(e) = g.mem.remove(&k) {
+                g.mem_bytes -= e.size;
+                g.mem_lru.remove(&e.tick);
+            }
+            gone.insert(k);
+        }
+        let names: Vec<String> = g.disk.keys().cloned().collect();
+        drop(g);
+        let Some(dir) = &self.dir else { return gone.len() };
+        let mut doomed = Vec::new();
+        for name in names {
+            match read_entry_head(&dir.join(&name)) {
+                Some((key, time)) if filter.cache_key_matches(&key, time) => {
+                    gone.insert(key);
+                    doomed.push(name);
+                }
+                Some(_) => {}
+                // Ilegible: solo se borra si se borra todo.
+                None if filter.is_everything() => {
+                    gone.insert(name.clone());
+                    doomed.push(name);
+                }
+                None => {}
+            }
+        }
+        let mut g = self.lock();
+        for name in doomed {
+            self.remove_disk(&mut g, &name);
+        }
+        gone.len()
+    }
+
     /// Bytes usados en memoria y en disco.
     pub fn usage(&self) -> (usize, u64) {
         let g = self.lock();
@@ -476,6 +520,31 @@ fn encode_entry(key: &str, r: &CachedResponse) -> Vec<u8> {
     out.extend_from_slice(&hb);
     out.extend_from_slice(&r.body);
     out
+}
+
+/// Cabeceras maximas que se leen de una entrada para conocer su clave.
+const MAX_ENTRY_HEAD: u64 = 1 << 20;
+
+/// Clave y hora de respuesta de una entrada del disco, sin leer el cuerpo.
+fn read_entry_head(path: &std::path::Path) -> Option<(String, i64)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut pre = [0u8; DISK_MAGIC.len() + 8];
+    f.read_exact(&mut pre).ok()?;
+    if &pre[..DISK_MAGIC.len()] != DISK_MAGIC {
+        return None;
+    }
+    let hl = u64::from_le_bytes(pre[DISK_MAGIC.len()..].try_into().ok()?);
+    if hl > MAX_ENTRY_HEAD {
+        return None;
+    }
+    let mut head = vec![0u8; hl as usize];
+    f.read_exact(&mut head).ok()?;
+    let head = std::str::from_utf8(&head).ok()?;
+    let mut lines = head.split('\n');
+    let key = crate::store::unescape(lines.next()?);
+    let response_time: i64 = lines.nth(3)?.parse().ok()?;
+    Some((key, response_time))
 }
 
 fn decode_entry(data: &[u8]) -> Option<CachedResponse> {
@@ -531,6 +600,7 @@ pub fn invalidation_targets(resp: &Headers) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ClearFilter;
 
     fn h(pairs: &[(&str, &str)]) -> Headers {
         let mut x = Headers::new();
@@ -607,6 +677,41 @@ mod tests {
         assert_eq!(r.body.len(), 3000);
         assert_eq!(r.headers.get("cache-control"), Some("max-age=60"));
         c2.clear();
+        assert_eq!(c2.usage(), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_by_time_and_site() {
+        let dir = std::env::temp_dir().join(format!("rsm-net-cache-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = HttpCache::new(1 << 20, 1 << 20, Some(dir.clone()));
+        let now = time::now();
+        let entries = [
+            ("https://a.com https://a.com/x", now - 7200),
+            ("https://a.com https://cdn.b.com/y", now - 60),
+            ("https://b.com https://b.com/z", now - 60),
+            ("https://c.com https://c.com/w", now - 7200),
+        ];
+        for (key, t) in entries {
+            let mut r = resp(h(&[("cache-control", "max-age=600")]), b"x");
+            r.url = key.into();
+            r.response_time = t;
+            c.store(key, r);
+        }
+        // Ultima hora y solo b.com: la de b.com y la de su CDN, aunque la particion sea otra.
+        let f = ClearFilter { since: now - 3600, until: i64::MAX, site: Some("b.com".into()) };
+        assert_eq!(c.clear_matching(&f), 2);
+        assert!(c.lookup("https://b.com https://b.com/z").is_none());
+        assert!(c.lookup("https://a.com https://cdn.b.com/y").is_none());
+        assert!(c.lookup("https://a.com https://a.com/x").is_some());
+        // Una instancia nueva solo tiene el disco: el sitio se lee de la cabecera de cada archivo.
+        let c2 = HttpCache::new(1 << 20, 1 << 20, Some(dir.clone()));
+        assert_eq!(c2.clear_matching(&ClearFilter::site("www.c.com")), 1);
+        assert!(c2.lookup("https://c.com https://c.com/w").is_none());
+        assert!(c2.lookup("https://a.com https://a.com/x").is_some());
+        assert_eq!(c2.clear_matching(&ClearFilter::all()), 1);
         assert_eq!(c2.usage(), (0, 0));
         let _ = std::fs::remove_dir_all(&dir);
     }

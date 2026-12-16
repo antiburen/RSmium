@@ -132,6 +132,27 @@ pub struct StyleEngine {
     stamp: u32,
     viewport_used: bool,
     needs_sweep: bool,
+    /// Pasada actual y anterior de `restyle` (ver [`StyleEngine::restyle_generation`]).
+    generation: u64,
+    prev_generation: u64,
+    /// Elementos recalculados o retirados en la ultima pasada; `None` si hay que mirar todos.
+    restyled: Option<Vec<NodeId>>,
+    /// Elementos retirados desde la ultima pasada; `None` si fueron demasiados.
+    removed: Option<Vec<NodeId>>,
+}
+
+/// Numeracion de las pasadas, comun a todos los motores para que no se confundan.
+static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Anade `node` a una lista de elementos, o la anula si se llena.
+fn note(list: &mut Option<Vec<NodeId>>, node: NodeId) {
+    if let Some(l) = list {
+        if l.len() >= MAX_RESTYLED_LIST {
+            *list = None;
+        } else {
+            l.push(node);
+        }
+    }
 }
 
 thread_local! {
@@ -479,6 +500,10 @@ impl StyleEngine {
             stamp: 0,
             viewport_used: false,
             needs_sweep: false,
+            generation: 0,
+            prev_generation: 0,
+            restyled: None,
+            removed: Some(Vec::new()),
         }
     }
 
@@ -746,9 +771,13 @@ impl StyleEngine {
         next: Option<NodeId>,
     ) {
         if doc.get(node).is_some() {
-            self.data.remove(&node);
+            if self.data.remove(&node).is_some() {
+                note(&mut self.removed, node);
+            }
             for d in doc.descendants(node) {
-                self.data.remove(&d);
+                if self.data.remove(&d).is_some() {
+                    note(&mut self.removed, d);
+                }
             }
         } else {
             self.needs_sweep = true;
@@ -831,6 +860,10 @@ impl StyleEngine {
         self.stamp = self.stamp.wrapping_add(1);
         let stamp = self.stamp;
         let dirty = std::mem::take(&mut self.dirty);
+        self.prev_generation = self.generation;
+        self.generation = NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let removed = self.removed.replace(Vec::new());
+        let mut restyled = if dirty.all { None } else { removed };
         if dirty.all {
             self.cache.map.clear();
             self.cache.recent.clear();
@@ -951,10 +984,13 @@ impl StyleEngine {
                 let was_shown = old.is_some_and(|o| o.style.layout.display != Display::None);
                 let shown = new.style.layout.display != Display::None;
                 data.insert(node, new);
+                note(&mut restyled, node);
                 if !shown {
                     if was_shown {
                         for d in doc.descendants(node) {
-                            data.remove(&d);
+                            if data.remove(&d).is_some() {
+                                note(&mut restyled, d);
+                            }
                         }
                     }
                     continue;
@@ -974,12 +1010,31 @@ impl StyleEngine {
             }
         }
         let stats = pass.stats;
+        self.restyled = restyled;
         self.viewport_used |= viewport_used.get();
         if dirty.all {
             // Lo que no se visito en la pasada completa ya no esta en el arbol o no tiene caja.
             self.data.retain(|_, d| d.stamp == stamp);
         }
         stats
+    }
+
+    /// Numero de la ultima pasada de [`restyle`](Self::restyle) que recalculo algo. Es
+    /// distinto en cada pasada y en cada motor; 0 antes de la primera.
+    pub fn restyle_generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Elementos cuyo estilo pudo cambiar en la ultima pasada que recalculo algo: los
+    /// recalculados y los que perdieron su estilo (por quedar sin caja o salir del arbol).
+    /// Solo si `since` es la pasada anterior a esa, para que quien la use no se salte
+    /// ninguna. `None` si fue una pasada completa, si se recalcularon demasiados elementos
+    /// o si `since` no es la anterior: entonces hay que revisar todos.
+    pub fn restyled_since(&self, since: u64) -> Option<&[NodeId]> {
+        if since != self.prev_generation || self.generation == 0 {
+            return None;
+        }
+        self.restyled.as_deref()
     }
 
     /// Estilo computado de un elemento con caja. `None` para nodos que no son elementos, para

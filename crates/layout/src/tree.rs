@@ -343,39 +343,56 @@ impl Tree {
 
     /// Compara los estilos con los de la ultima pasada. Los cambios que solo afectan a la
     /// pintura se aplican en el sitio; los demas marcan el elemento.
-    pub fn scan_styles(&mut self, doc: &Document, styles: &StyleEngine) {
+    /// Con `only`, solo se miran esos elementos: los que `rsm-css` recalculo desde la
+    /// pasada anterior.
+    pub fn scan_styles(&mut self, doc: &Document, styles: &StyleEngine, only: Option<&[NodeId]>) {
         if self.all_dirty {
             return;
         }
-        for i in 0..self.slots.len() {
-            let Some(s) = &self.slots[i] else { continue };
-            let (node, bx) = (s.node, s.bx);
-            if s.dirty || doc.element(node).is_none() {
-                continue;
+        match only {
+            Some(list) => {
+                for &n in list {
+                    if self.slot(n).is_some() {
+                        self.scan_slot(doc, styles, n.index());
+                    }
+                }
             }
-            let new = styles.style(node);
-            let same = match (&s.style, &new) {
-                (None, None) => continue,
-                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-                _ => false,
-            };
-            let pseudo = self.pseudo_changed(node, bx, styles, !same);
-            if same && !pseudo {
-                continue;
+            None => {
+                for i in 0..self.slots.len() {
+                    self.scan_slot(doc, styles, i);
+                }
             }
-            let paint = !pseudo
-                && bx != NONE
-                && !self.b(bx).is(SPILLED)
-                && matches!((&s.style, &new), (Some(a), Some(b)) if only_paint_differs(a, b));
-            if !paint {
-                self.mark(doc, node);
-                continue;
-            }
-            let Some(new) = new else { continue };
-            self.repaint_style(bx, &new);
-            if let Some(s) = self.slot_mut(node) {
-                s.style = Some(new);
-            }
+        }
+    }
+
+    fn scan_slot(&mut self, doc: &Document, styles: &StyleEngine, i: usize) {
+        let Some(s) = &self.slots[i] else { return };
+        let (node, bx) = (s.node, s.bx);
+        if s.dirty || doc.element(node).is_none() {
+            return;
+        }
+        let new = styles.style(node);
+        let same = match (&s.style, &new) {
+            (None, None) => return,
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        };
+        let pseudo = self.pseudo_changed(node, bx, styles, !same);
+        if same && !pseudo {
+            return;
+        }
+        let paint = !pseudo
+            && bx != NONE
+            && !self.b(bx).is(SPILLED)
+            && matches!((&s.style, &new), (Some(a), Some(b)) if only_paint_differs(a, b));
+        if !paint {
+            self.mark(doc, node);
+            return;
+        }
+        let Some(new) = new else { return };
+        self.repaint_style(bx, &new);
+        if let Some(s) = self.slot_mut(node) {
+            s.style = Some(new);
         }
     }
 

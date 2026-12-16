@@ -82,7 +82,11 @@ fn box_model_and_sizes() {
         ("padding: auto", "padding", "0px"),
         ("width: 50%", "width", "50%"),
         ("width: min-content", "width", "min-content"),
-        ("width: fit-content(10em)", "width", "fit-content(160px)"),
+        // Como en Chrome, `fit-content()` solo vale en las pistas de una rejilla.
+        ("width: fit-content(10em)", "width", "auto"),
+        ("height: fit-content(10px)", "height", "auto"),
+        ("max-width: fit-content(10px)", "max-width", "none"),
+        ("width: 5px; width: fit-content(10px)", "width", "5px"),
         ("width: -webkit-fill-available", "width", "stretch"),
         ("height: 10", "height", "auto"),
         ("height: 0", "height", "0px"),

@@ -57,6 +57,10 @@ pub struct Config {
     pub read_timeout: Duration,
     /// Plazo total por defecto de una peticion.
     pub total_timeout: Duration,
+    /// Plazo del intento de subir a HTTPS una URL `http:` (HTTPS primero): conexion,
+    /// negociacion TLS y cabecera de la respuesta. Solo se aplica a ese intento; las
+    /// conexiones normales siguen con sus plazos.
+    pub https_upgrade_timeout: Duration,
     /// Bytes maximos de un cuerpo ya descomprimido.
     pub max_body_bytes: u64,
     pub memory_cache_bytes: usize,
@@ -82,6 +86,7 @@ impl Default for Config {
             response_timeout: Duration::from_secs(60),
             read_timeout: Duration::from_secs(60),
             total_timeout: Duration::from_secs(30 * 60),
+            https_upgrade_timeout: Duration::from_secs(3),
             max_body_bytes: 1 << 30,
             memory_cache_bytes: 32 << 20,
             disk_cache_bytes: 256 << 20,

@@ -9,7 +9,7 @@ use crate::parser::Parser;
 use crate::properties::{ComputedStyle, Font, LonghandId, PropertyValue, parse_value};
 use crate::shorthand;
 use crate::stylist::Origin;
-use crate::token::tokenize;
+use crate::token::{Token, tokenize};
 use crate::util::FastMap;
 use crate::values::*;
 use std::cell::Cell;
@@ -176,6 +176,43 @@ fn is_monospace(font: &Font) -> bool {
     matches!(&*font.font_family, [FontFamily::Generic(GenericFamily::Monospace)])
 }
 
+/// Forma en que se dio `font-size`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SizeKind {
+    /// `medium`, `small`...: ya se calcula con el tamano predeterminado de su familia.
+    Keyword,
+    /// Porcentaje, `em`, `larger`...: explicito solo si lo era el del padre.
+    Relative,
+    Absolute,
+}
+
+/// Clasifica el texto de `font-size` (o del shorthand `font`, hasta la `/` de la altura de
+/// linea).
+fn font_size_kind(text: &str) -> SizeKind {
+    for t in tokenize(text) {
+        match &t.token {
+            Token::Delim('/') => break,
+            Token::Ident(k) => match &*crate::util::lower(k) {
+                "xx-small" | "x-small" | "small" | "medium" | "large" | "x-large" | "xx-large"
+                | "xxx-large" | "-webkit-xxx-large" => return SizeKind::Keyword,
+                "larger" | "smaller" => return SizeKind::Relative,
+                _ => {}
+            },
+            Token::Percentage(_) => return SizeKind::Relative,
+            Token::Dimension { unit, .. } => {
+                let u = crate::util::lower(unit);
+                let u = u.strip_prefix('r').unwrap_or(&u);
+                if matches!(u, "em" | "ex" | "ch" | "cap" | "ic" | "lh") {
+                    return SizeKind::Relative;
+                }
+                return SizeKind::Absolute;
+            }
+            _ => {}
+        }
+    }
+    SizeKind::Absolute
+}
+
 /// Calcula las propiedades personalizadas del elemento, con deteccion de ciclos.
 fn compute_custom(
     winners: Vec<(&Rc<str>, &Value)>,
@@ -334,20 +371,65 @@ impl Computer<'_> {
         }
     }
 
-    /// Ajustes que el estandar aplica tras la cascada.
-    fn adjust(&mut self, input: &ElementInput, font_size_set: bool) {
+    /// Al entrar o salir de una familia monoespaciada, un tamano que no sea explicito se
+    /// escala segun el predeterminado de cada tipo de fuente, como en Chrome. Va antes de
+    /// calcular nada que dependa del tamano (`line-height`, `em` del resto).
+    fn scale_monospace(&mut self, declared: Option<&Winner>) {
+        let parent_explicit = self.parent.explicit_font_size;
+        let kind = match declared.map(|w| w.source) {
+            None => None,
+            Some(Source::Direct(_) | Source::Decl(Value::Parsed(_))) => Some(SizeKind::Absolute),
+            Some(Source::Decl(Value::Wide(CssWide::Initial))) => Some(SizeKind::Keyword),
+            Some(Source::Decl(Value::Wide(_))) => Some(SizeKind::Relative),
+            Some(Source::Decl(Value::Raw(r))) => Some(self.raw_size_kind(r)),
+        };
+        let explicit = match kind {
+            None | Some(SizeKind::Relative) => parent_explicit,
+            Some(SizeKind::Keyword) => false,
+            Some(SizeKind::Absolute) => true,
+        };
         let s = &mut self.style;
-        // Al entrar o salir de una familia monoespaciada sin tamano propio, el tamano se
-        // escala segun el predeterminado de cada tipo de fuente.
+        s.explicit_font_size = explicit;
         let (mono, parent_mono) = (is_monospace(&s.font), is_monospace(&self.parent.font));
-        if !font_size_set && mono != parent_mono {
-            let d = self.env.device;
-            let ratio = d.default_monospace_size / d.default_font_size.max(1.0);
-            let size = s.font.font_size.0 * if mono { ratio } else { 1.0 / ratio.max(0.01) };
-            s.set(PropertyValue::font_size(Length(size)));
+        // Una palabra clave del propio elemento ya usa el tamano de su familia.
+        if explicit || kind == Some(SizeKind::Keyword) || mono == parent_mono {
+            return;
+        }
+        let d = self.env.device;
+        let ratio = d.default_monospace_size / d.default_font_size.max(1.0);
+        let size = s.font.font_size.0 * if mono { ratio } else { 1.0 / ratio.max(0.01) };
+        s.set(PropertyValue::font_size(Length(size)));
+    }
+
+    fn raw_size_kind(&self, raw: &RawValue) -> SizeKind {
+        if !raw.has_vars {
+            return font_size_kind(&raw.text);
+        }
+        let custom = &self.style.custom;
+        let lookup = |name: &str| custom.get(name).cloned();
+        let sub = Substitution { lookup: &lookup, budget: self.env.var_budget };
+        sub.run(&raw.text).map_or(SizeKind::Absolute, |t| font_size_kind(&t))
+    }
+
+    /// Ajustes que el estandar aplica tras la cascada.
+    fn adjust(&mut self, input: &ElementInput) {
+        let s = &mut self.style;
+        // `match-parent` toma el valor del padre, con `start` y `end` segun su direccion.
+        if s.text.text_align == TextAlign::MatchParent {
+            let p = &self.parent.text;
+            let rtl = p.direction == Direction::Rtl;
+            let a = match p.text_align {
+                TextAlign::Start | TextAlign::MatchParent if rtl => TextAlign::Right,
+                TextAlign::Start | TextAlign::MatchParent => TextAlign::Left,
+                TextAlign::End if rtl => TextAlign::Left,
+                TextAlign::End => TextAlign::Right,
+                a => a,
+            };
+            s.set(PropertyValue::text_align(a));
         }
         {
             let l = &s.layout;
+            s.original_display = l.display;
             let out_of_flow = matches!(l.position, Position::Absolute | Position::Fixed);
             if out_of_flow && l.float != Float::None {
                 s.set(PropertyValue::float(Float::None));
@@ -514,6 +596,9 @@ pub(crate) fn cascade(
     // Fase 1: propiedades de las que dependen las demas. Los `em` se refieren al padre.
     let parent_font = parent.font.clone();
     for (n, id) in EARLY.iter().enumerate() {
+        if *id == LonghandId::line_height {
+            c.scale_monospace(winners.get(LonghandId::font_size).as_ref());
+        }
         let Some(w) = winners.get(*id) else { continue };
         let own_font;
         let font: &Font = if n + 1 == EARLY.len() {
@@ -526,7 +611,6 @@ pub(crate) fn cascade(
         c.apply(*id, &w, &cx);
         env.viewport_used.set(env.viewport_used.get() | cx.viewport_used.get());
     }
-    let font_size_set = winners.get(LonghandId::font_size).is_some();
 
     // Las logicas compiten con sus fisicas segun el orden de la cascada.
     let (mode, dir) = (c.style.text.writing_mode, c.style.text.direction);
@@ -563,6 +647,6 @@ pub(crate) fn cascade(
     for id in &scratch.touched {
         winners.slots[id.index()] = 0;
     }
-    c.adjust(input, font_size_set);
+    c.adjust(input);
     c.style
 }

@@ -310,11 +310,14 @@ dll_api! { pub struct Shell32 from "shell32.dll" {
     fn DragFinish(drop: HANDLE);
     fn SHGetKnownFolderPath(id: *const GUID, flags: u32, token: HANDLE, path: *mut *mut u16) -> HRESULT;
     fn ShellExecuteExW(info: *mut SHELLEXECUTEINFOW) -> BOOL;
+    fn SHCreateItemFromParsingName(path: *const u16, bc: *mut c_void, riid: *const GUID, out: *mut *mut c_void) -> HRESULT;
 }}
 
 dll_api! { pub struct Ole32 from "ole32.dll" {
     fn CoTaskMemFree(p: *mut c_void);
     fn CoInitializeEx(r: *mut c_void, flags: u32) -> HRESULT;
+    fn CoUninitialize();
+    fn CoCreateInstance(clsid: *const GUID, outer: *mut c_void, ctx: u32, riid: *const GUID, out: *mut *mut c_void) -> HRESULT;
 }}
 
 dll_api! { pub struct Comdlg32 from "comdlg32.dll" {

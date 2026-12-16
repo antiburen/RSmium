@@ -211,7 +211,7 @@ pub struct CookieJar {
     block_third_party: bool,
 }
 
-fn registrable_or_host(host: &str) -> String {
+pub(crate) fn registrable_or_host(host: &str) -> String {
     if is_ip_host(host) {
         return host.to_string();
     }
@@ -483,6 +483,18 @@ impl CookieJar {
         st.dirty = true;
     }
 
+    /// Borra las cookies creadas en el intervalo del filtro y de su sitio. Devuelve cuantas.
+    pub fn clear_matching(&self, filter: &crate::ClearFilter) -> usize {
+        let mut st = self.lock();
+        let before = st.cookies.len();
+        st.cookies.retain(|c| !(filter.time_matches(c.creation) && filter.site_matches(&c.domain)));
+        let removed = before - st.cookies.len();
+        if removed > 0 {
+            st.dirty = true;
+        }
+        removed
+    }
+
     pub fn len(&self) -> usize {
         self.lock().cookies.len()
     }
@@ -598,6 +610,33 @@ mod tests {
         let url = u(url);
         let top = Site::from_url(&url);
         jar.cookie_header(&ctx(&url, &top))
+    }
+
+    #[test]
+    fn clear_by_time_and_site() {
+        let jar = CookieJar::new(true);
+        let now = time::now();
+        let old = now - 7200;
+        let exp = now + 86_400;
+        let snap = format!(
+            "a\t1\twww.example.com\t1\t/\t{exp}\t0\t0\tl\t{old}\t{old}\n\
+             b\t1\tother.org\t1\t/\t{exp}\t0\t0\tl\t{old}\t{old}\n"
+        );
+        jar.load_snapshot(snap.as_bytes());
+        assert!(set(&jar, "https://example.com/", "c=1"));
+        assert!(set(&jar, "https://other.org/", "d=1"));
+        assert_eq!(jar.len(), 4);
+        // Ultima hora de example.com: solo la recien creada.
+        let f = crate::ClearFilter::since(now - 3600).with_site("sub.example.com");
+        assert_eq!(jar.clear_matching(&f), 1);
+        assert_eq!(get(&jar, "https://www.example.com/").as_deref(), Some("a=1"));
+        // Ultima hora de todos los sitios.
+        assert_eq!(jar.clear_matching(&crate::ClearFilter::since(now - 3600)), 1);
+        assert_eq!(get(&jar, "https://other.org/").as_deref(), Some("b=1"));
+        // Todo lo de other.org.
+        assert_eq!(jar.clear_matching(&crate::ClearFilter::site("other.org")), 1);
+        assert_eq!(jar.len(), 1);
+        assert!(jar.take_dirty_snapshot().is_some());
     }
 
     #[test]

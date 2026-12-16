@@ -240,3 +240,22 @@ fn every_system_font_parses_without_panic() {
     }
     eprintln!("caras abiertas: {n}");
 }
+
+#[test]
+fn soft_hyphen_is_invisible() {
+    let f = need!(open("arial.ttf", 0));
+    // Arial tiene glifo para U+00AD, pero no debe verse ni ocupar.
+    assert_ne!(f.glyph_index('\u{AD}'), 0);
+    let p = params(16.0, false, Script::LATIN);
+    let with = shape(&f, "ab\u{AD}c\u{AD}", 0, &p);
+    let without = shape(&f, "abc", 0, &p);
+    assert_eq!(with.len(), 3);
+    let ids = |g: &[rsm_text::shape::ShapedGlyph]| g.iter().map(|g| g.id).collect::<Vec<_>>();
+    assert_eq!(ids(&with), ids(&without));
+    let width = |g: &[rsm_text::shape::ShapedGlyph]| g.iter().map(|g| g.x_advance).sum::<f32>();
+    assert_eq!(width(&with), width(&without));
+    // Las letras conservan su posicion en el texto original.
+    assert_eq!(with[2].cluster, 4);
+    // Solo, no produce nada.
+    assert!(shape(&f, "\u{AD}", 0, &p).is_empty());
+}

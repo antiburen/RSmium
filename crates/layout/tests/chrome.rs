@@ -70,14 +70,14 @@ macro_rules! sections {
 }
 
 sections! {
-    block 77
-    inline 67
+    block 78
+    inline 68
     flex 51
     table 45
     grid 45
     multicol 5
     // Combinaciones generadas al azar con semilla fija.
-    random 691
+    random 693
 }
 
 /// Elementos de todo el documento, en el orden de `querySelectorAll('*')`.

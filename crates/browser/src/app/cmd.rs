@@ -33,7 +33,10 @@ pub enum PageAction {
     ClearFlag(u8),
     DoClear,
     CancelDownload(u64),
+    ResumeDownload(u64),
     ClearDownloads,
+    /// Elegir la carpeta de descargas con el selector del sistema.
+    ChooseDownloadDir,
     FocusSearch,
     CopyText(String),
 }

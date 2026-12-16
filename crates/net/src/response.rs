@@ -65,6 +65,47 @@ pub struct ResponseHead {
     pub referrer_policy: Option<crate::request::ReferrerPolicy>,
 }
 
+/// `Content-Range` de una respuesta 206: bytes `start..=end` de un total de `total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentRange {
+    pub start: u64,
+    pub end: u64,
+    /// `None` si el servidor no conoce el tamano (`*`).
+    pub total: Option<u64>,
+}
+
+impl ContentRange {
+    /// Analiza `bytes start-end/total`. `None` si no es valido o es `bytes */total`.
+    pub fn parse(v: &str) -> Option<ContentRange> {
+        let rest = v.trim().strip_prefix("bytes")?.trim_start();
+        let (range, total) = rest.split_once('/')?;
+        let (a, b) = range.trim().split_once('-')?;
+        let num = |s: &str| {
+            let s = s.trim();
+            (!s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())).then(|| s.parse::<u64>().ok()).flatten()
+        };
+        let (start, end) = (num(a)?, num(b)?);
+        let total = match total.trim() {
+            "*" => None,
+            t => Some(num(t)?),
+        };
+        if end < start || total.is_some_and(|t| end >= t) {
+            return None;
+        }
+        Some(ContentRange { start, end, total })
+    }
+}
+
+impl ResponseHead {
+    /// Rango servido en una respuesta 206; `None` en cualquier otra.
+    pub fn content_range(&self) -> Option<ContentRange> {
+        if self.status != 206 {
+            return None;
+        }
+        self.headers.get("content-range").and_then(ContentRange::parse)
+    }
+}
+
 /// Evento de una peticion en curso.
 #[derive(Debug)]
 pub enum Event {
