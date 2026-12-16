@@ -139,7 +139,7 @@ impl Deps {
         for (i, c) in sel.compounds.iter().enumerate() {
             if i > 0 {
                 scope = match sel.compounds[i - 1].combinator {
-                    Combinator::Descendant | Combinator::Child => DEP_SUBTREE,
+                    Combinator::Descendant | Combinator::Child | Combinator::Slot | Combinator::Part => DEP_SUBTREE,
                     Combinator::NextSibling | Combinator::LaterSibling => {
                         self.forward = true;
                         // El compuesto de la derecha no es el sujeto: el cambio de un
@@ -169,6 +169,10 @@ impl Deps {
             Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => {
                 self.list(l, scope);
             }
+            Simple::Host(Some(l)) => self.list(l, scope | DEP_SUBTREE),
+            Simple::HostContext(l) => self.list(l, DEP_SUBTREE),
+            Simple::Part(_) => self.add_attrs(&["part"], scope),
+            Simple::Host(None) => {}
             Simple::Has(rel) => {
                 self.has = true;
                 for r in rel.iter() {
@@ -393,6 +397,10 @@ pub(crate) struct Stylist {
     pub media_results: Vec<bool>,
     /// Hay reglas para algun pseudoelemento.
     pub has_pseudo_rules: bool,
+    /// Reglas cuyo sujeto es `:host`, `::slotted()` o `::part()`: no van en los indices.
+    pub host_rules: Vec<u32>,
+    pub slotted_rules: Vec<u32>,
+    pub part_rules: Vec<u32>,
 }
 
 struct Walk<'a> {
@@ -422,6 +430,20 @@ impl Stylist {
             }
         }
         for (i, rule) in st.rules.iter().enumerate() {
+            let subject = &rule.selector().compounds[0];
+            let special = if rule.selector().compounds.len() > 1 && subject.combinator == Combinator::Slot {
+                Some(&mut st.slotted_rules)
+            } else if rule.selector().compounds.len() > 1 && subject.combinator == Combinator::Part {
+                Some(&mut st.part_rules)
+            } else if subject.parts.iter().any(|p| matches!(p, Simple::Host(_) | Simple::HostContext(_))) {
+                Some(&mut st.host_rules)
+            } else {
+                None
+            };
+            if let Some(list) = special {
+                list.push(i as u32);
+                continue;
+            }
             let mut buckets = Vec::new();
             rule.selector().buckets(&mut buckets);
             for b in buckets {

@@ -569,7 +569,7 @@ impl Processes {
     }
 
     /// Empieza un documento: fija lo que el navegador sabe de el y cancela lo anterior.
-    pub fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead) -> Option<DocumentId> {
+    pub fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId> {
         let doc = self.next_doc;
         self.next_doc += 1;
         let p = self.pages.get_mut(&page)?;
@@ -587,7 +587,7 @@ impl Processes {
         let secure = origin.is_potentially_trustworthy();
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
-        let context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net);
+        let context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
         let _ = self.send_page(page, context);
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
     }

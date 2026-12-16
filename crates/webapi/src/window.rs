@@ -329,6 +329,10 @@ impl Window {
         crate::cssom::install(&mut rt).map_err(err)?;
         crate::data::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
         crate::net::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        crate::custom::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        crate::shadow::install(&cx, &mut rt);
+        crate::shadow::install_members(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        crate::extras::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
         let mut w = Window { rt, cx };
         w.setup_global().map_err(|v| w.rt.to_js_error(v).to_string())?;
         Ok(w)
@@ -370,6 +374,7 @@ impl Window {
         let o2 = out.clone();
         let cx2 = self.cx.clone();
         *self.cx.job.borrow_mut() = Some(Box::new(move |rt: &mut Runtime| {
+            crate::custom::catch_up(&cx2, rt);
             let r = f(&cx2, rt);
             *o2.borrow_mut() = Some(r);
             // Punto de control de microtareas dentro del mismo presupuesto.
@@ -514,6 +519,9 @@ impl Window {
     }
     fn set_ready_state(&mut self, s: &'static str) {
         self.cx.page.borrow_mut().ready_state = s;
+        if s == "interactive" {
+            crate::extras::on_interactive(&self.cx);
+        }
         self.run(|cx, rt| {
             let root = cx.doc().root();
             let _ = crate::events::fire(cx, rt, crate::events::Tgt::Node(root), "readystatechange", false, false, true);
@@ -535,6 +543,7 @@ impl Window {
             crate::events::with_event(cx, d, |e| e.trusted = true);
             cx.slot_set(rt, ev, "target", dv)?;
             crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d)?;
+            crate::extras::on_load(cx, rt)?;
             let (ev, d) = crate::events::new_event(cx, rt, "PageTransitionEvent", "pageshow", false, false)?;
             crate::events::with_event(cx, d, |e| e.trusted = true);
             crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d)?;
@@ -692,6 +701,7 @@ impl Window {
     pub fn resized(&mut self) {
         self.run(|cx, rt| {
             let _ = crate::events::fire(cx, rt, crate::events::Tgt::Window, "resize", false, false, true);
+            let _ = crate::extras::on_resize(cx, rt);
             let _ = crate::window_api::evaluate_media(cx, rt);
         });
     }

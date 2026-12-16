@@ -131,7 +131,15 @@ fn create_element(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     let html = is_html_document(cx, &cx.doc(), doc);
     let local = if html { name.to_ascii_lowercase() } else { name };
+    let opts = call.arg(1);
+    let is = if opts.is_object() { dict_str(cx, rt, opts, "is")? } else { None };
+    if let Some(n) = crate::custom::create_for_script(cx, rt, doc, &local, is.as_deref())? {
+        return cx.wrap(rt, n);
+    }
     let n = domcore::create_element(cx, rt, Namespace::Html, &local)?;
+    if let Some(is) = &is {
+        crate::custom::set_is_value(cx, n, is);
+    }
     if !html {
         // En XML solo los documentos XHTML crean elementos HTML; el resto, sin espacio.
         let ct = cx.s.borrow().docs.get(&doc).map(|i| i.content_type.clone());

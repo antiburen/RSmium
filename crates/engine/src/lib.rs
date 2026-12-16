@@ -32,6 +32,7 @@ mod pool;
 mod script;
 mod scripted;
 mod selection;
+mod shadow;
 mod svg;
 mod util;
 mod view;

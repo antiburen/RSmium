@@ -40,15 +40,17 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
     for s in scripts {
         crate::scripts::on_connected(cx, rt, s)?;
     }
+    crate::custom::after_insert(cx, rt, nodes);
     Ok(())
 }
 
 /// Tras quitar `node` de `parent`.
 pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, was_connected: bool) -> Res<()> {
-    let _ = (rt, parent);
+    let _ = parent;
     if !was_connected {
         return Ok(());
     }
+    crate::custom::after_remove(cx, rt, node);
     // "focus fixup": el foco que estaba dentro vuelve al cuerpo, sin eventos.
     let focused = cx.page.borrow().focused;
     if let Some(f) = focused
@@ -62,6 +64,10 @@ pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: Node
 
 /// Tras cambiar un atributo.
 pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str, ns: Option<Atom>, old: Option<&str>) -> Res<()> {
+    crate::custom::attribute_changed(cx, rt, el, local, ns, old);
+    if ns.is_none() && (local == "slot" || local == "name") {
+        crate::shadow::slot_attribute_changed(cx, rt, el)?;
+    }
     if ns.is_some() {
         return Ok(());
     }

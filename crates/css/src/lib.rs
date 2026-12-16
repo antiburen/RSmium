@@ -24,6 +24,7 @@ mod named_colors;
 mod parser;
 mod properties;
 mod selector;
+mod shadow;
 mod shorthand;
 mod stylesheet;
 mod stylist;

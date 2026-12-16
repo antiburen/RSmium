@@ -785,6 +785,7 @@ impl App {
         self.cancel_nav(w, t);
         let incog = self.windows[w].incognito;
         let mut r = req.unwrap_or_else(|| Request::navigate(url.clone()));
+        let referrer = r.referrer.clone().map(|u| (u, r.referrer_policy));
         if tr == Transition::Reload {
             r.cache = rsm_net::CacheMode::NoCache;
         }
@@ -794,7 +795,7 @@ impl App {
         let tab_id = self.windows[w].tabs[t].id;
         let decide = nav::spawn(fetch, self.s.inbox.clone(), self.s.in_flight.clone(), tab_id, nav_id);
         let tab = &mut self.windows[w].tabs[t];
-        tab.nav = Some(NavInFlight { id: nav_id, url, transition: tr, cancel: Some(cancel), decide: Some(decide), doc: None, replace: false, started: Instant::now() });
+        tab.nav = Some(NavInFlight { id: nav_id, url, transition: tr, cancel: Some(cancel), decide: Some(decide), doc: None, replace: false, started: Instant::now(), referrer });
         tab.loading = true;
         tab.progress = 0.05;
         tab.load_start = Instant::now();
@@ -1029,7 +1030,15 @@ impl App {
             }
         };
         self.s.procs.set_zoom(page, zoom);
-        let Some(doc) = self.s.procs.load_document(page, &head) else {
+        // `document.referrer` con la politica aplicada, y la longitud del historial de sesion.
+        let (referrer, history_length) = {
+            let tb = &self.windows[w].tabs[t];
+            let nav = tb.nav.as_ref();
+            let referrer = nav.and_then(|n| n.referrer.as_ref()).and_then(|(u, p)| rsm_net::compute_referrer(Some(u), &head.url, *p)).unwrap_or_default();
+            let (tr, replace) = nav.map_or((Transition::Link, false), |n| (n.transition, n.replace));
+            (referrer, tb.length_after(tr, replace))
+        };
+        let Some(doc) = self.s.procs.load_document(page, &head, referrer, history_length) else {
             let _ = decide.send(Decision::Cancel);
             return;
         };

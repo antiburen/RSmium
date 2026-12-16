@@ -139,6 +139,8 @@ pub struct StyleEngine {
     restyled: Option<Vec<NodeId>>,
     /// Elementos retirados desde la ultima pasada; `None` si fueron demasiados.
     removed: Option<Vec<NodeId>>,
+    /// Hojas de los arboles de sombra y las adoptadas por el documento.
+    scoped: crate::shadow::Scoped,
 }
 
 /// Numeracion de las pasadas, comun a todos los motores para que no se confundan.
@@ -184,6 +186,8 @@ enum Work {
 struct Pass<'a> {
     doc: &'a Document,
     stylist: &'a Stylist,
+    /// Reglas de cada arbol de sombra con hojas.
+    scoped: &'a FastMap<NodeId, Rc<Stylist>>,
     state: &'a dyn ElementState,
     cx: MatchContext<'a>,
     cx_visited: MatchContext<'a>,
@@ -197,7 +201,9 @@ struct Pass<'a> {
     use_filter: bool,
     scratch: Scratch,
     candidates: Vec<u32>,
-    matched: Vec<(Option<PseudoElement>, u32)>,
+    /// Reglas que cumple el elemento: pseudoelemento, indice, reglas de las que sale y
+    /// profundidad de su arbol (contexto de encapsulado).
+    matched: Vec<(Option<PseudoElement>, u32, &'a Stylist, u8)>,
     root_font: Option<Rc<Font>>,
     stats: RestyleStats,
     names: Names,
@@ -210,7 +216,30 @@ struct ParentStyles {
     visited: Option<Rc<ComputedStyle>>,
 }
 
-impl Pass<'_> {
+/// Que reglas de un arbol se prueban con un elemento.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuleSet {
+    /// Las del propio arbol del elemento.
+    Own,
+    /// Solo las de agente de usuario y usuario (elementos en arboles de sombra).
+    NotAuthor,
+    /// `:host` del arbol de sombra del elemento.
+    Host,
+    /// `::slotted()` del arbol del slot que lo recibe.
+    Slotted,
+    /// `::part()` del arbol del anfitrion.
+    Part,
+}
+
+/// Reglas de un arbol que se prueban con un elemento.
+struct Scope<'a> {
+    stylist: &'a Stylist,
+    shadow: Option<NodeId>,
+    depth: u8,
+    set: RuleSet,
+}
+
+impl<'a> Pass<'a> {
     /// Contenedor de consultas mas cercano con ese nombre: (ancho, alto, eje en linea vertical).
     fn container(
         &self,
@@ -245,11 +274,72 @@ impl Pass<'_> {
         visited: bool,
     ) {
         self.matched.clear();
-        let stylist = self.stylist;
-        stylist.candidates(e, self.names, &mut self.candidates);
+        let doc = self.doc;
+        if !doc.has_shadow_trees() {
+            return self.match_set(data, node, e, visited, Scope { stylist: self.stylist, shadow: None, depth: 0, set: RuleSet::Own });
+        }
+        let own = doc.containing_shadow_root(node);
+        let own_depth = own.map_or(0, |r| crate::shadow::tree_depth(doc, r));
+        match own {
+            None => self.match_set(data, node, e, visited, Scope { stylist: self.stylist, shadow: None, depth: 0, set: RuleSet::Own }),
+            Some(r) => {
+                self.match_set(data, node, e, visited, Scope { stylist: self.stylist, shadow: None, depth: own_depth, set: RuleSet::NotAuthor });
+                if let Some(st) = self.scoped.get(&r) {
+                    self.match_set(data, node, e, visited, Scope { stylist: st, shadow: Some(r), depth: own_depth, set: RuleSet::Own });
+                }
+            }
+        }
+        if let Some(r) = doc.shadow_root(node)
+            && let Some(st) = self.scoped.get(&r)
+        {
+            self.match_set(data, node, e, visited, Scope { stylist: st, shadow: Some(r), depth: own_depth.saturating_add(1), set: RuleSet::Host });
+        }
+        let mut slot = doc.assigned_slot(node);
+        for _ in 0..MAX_SELECTOR_DEPTH {
+            let Some(sl) = slot else { break };
+            let r = doc.root_of(sl);
+            if let Some(st) = self.scoped.get(&r) {
+                let d = crate::shadow::tree_depth(doc, r);
+                self.match_set(data, node, e, visited, Scope { stylist: st, shadow: Some(r), depth: d, set: RuleSet::Slotted });
+            }
+            slot = doc.assigned_slot(sl);
+        }
+        if let Some(r) = own
+            && e.attr("part").is_some()
+            && let Some(h) = doc.shadow_host(r)
+        {
+            let t = doc.root_of(h);
+            let d = own_depth.saturating_sub(1);
+            if t == doc.root() {
+                self.match_set(data, node, e, visited, Scope { stylist: self.stylist, shadow: None, depth: d, set: RuleSet::Part });
+            } else if let Some(st) = self.scoped.get(&t) {
+                self.match_set(data, node, e, visited, Scope { stylist: st, shadow: Some(t), depth: d, set: RuleSet::Part });
+            }
+        }
+    }
+
+    fn match_set(
+        &mut self,
+        data: &FastMap<NodeId, ElementData>,
+        node: NodeId,
+        e: &Element,
+        visited: bool,
+        scope: Scope<'a>,
+    ) {
+        let Scope { stylist, shadow, depth, set } = scope;
+        match set {
+            RuleSet::Own | RuleSet::NotAuthor => stylist.candidates(e, self.names, &mut self.candidates),
+            RuleSet::Host => self.candidates.clone_from(&stylist.host_rules),
+            RuleSet::Slotted => self.candidates.clone_from(&stylist.slotted_rules),
+            RuleSet::Part => self.candidates.clone_from(&stylist.part_rules),
+        }
         let cx = if visited { &self.cx_visited } else { &self.cx };
+        cx.set_shadow_scope(shadow);
         for &i in &self.candidates {
             let rule = &stylist.rules[i as usize];
+            if set == RuleSet::NotAuthor && rule.origin == Origin::Author {
+                continue;
+            }
             if self.use_filter && !self.filter.may_match(&rule.hashes) {
                 continue;
             }
@@ -265,18 +355,19 @@ impl Pass<'_> {
             }
             self.stats.selectors_tested += 1;
             if cx.matches(rule.selector(), node) {
-                self.matched.push((rule.pseudo, i));
+                self.matched.push((rule.pseudo, i, stylist, depth));
             }
         }
+        cx.set_shadow_scope(None);
     }
 
     fn applied(&self, pseudo: Option<PseudoElement>, extra: &[Applied]) -> Vec<Applied> {
         let mut list: Vec<Applied> = extra.to_vec();
-        for (p, i) in &self.matched {
-            if *p != pseudo {
+        for &(p, i, stylist, depth) in &self.matched {
+            if p != pseudo {
                 continue;
             }
-            let rule = &self.stylist.rules[*i as usize];
+            let rule = &stylist.rules[i as usize];
             for important in [false, true] {
                 if if important { rule.has_important } else { rule.has_normal } {
                     list.push(Applied {
@@ -287,6 +378,7 @@ impl Pass<'_> {
                         specificity: rule.specificity,
                         order: rule.order,
                         attached: false,
+                        depth,
                     });
                 }
             }
@@ -366,7 +458,12 @@ impl Pass<'_> {
         self.stats.elements += 1;
         // Declaraciones propias del elemento: atributos de presentacion y `style`.
         let mut own: Vec<Applied> = Vec::new();
-        let author = |block: Rc<DeclarationBlock>, attached: bool, order: u32| {
+        let own_depth = if self.doc.has_shadow_trees() {
+            self.doc.containing_shadow_root(node).map_or(0, |r| crate::shadow::tree_depth(self.doc, r))
+        } else {
+            0
+        };
+        let author = move |block: Rc<DeclarationBlock>, attached: bool, order: u32| {
             let has = |i: bool| block.declarations().iter().any(|d| d.important == i);
             let present = [(false, has(false)), (true, has(true))];
             present.into_iter().filter(|p| p.1).map(move |(important, _)| Applied {
@@ -378,6 +475,7 @@ impl Pass<'_> {
                 specificity: 0,
                 order,
                 attached,
+                depth: own_depth,
             })
         };
         let names = self.names;
@@ -425,7 +523,7 @@ impl Pass<'_> {
         }
 
         let mut pseudos = Vec::new();
-        if self.stylist.has_pseudo_rules && self.matched.iter().any(|m| m.0.is_some()) {
+        if self.matched.iter().any(|m| m.0.is_some()) {
             for pseudo in PseudoElement::ALL {
                 // Solo se calculan los pseudoelementos que el elemento puede tener.
                 let applies = match pseudo {
@@ -504,6 +602,24 @@ impl StyleEngine {
             prev_generation: 0,
             restyled: None,
             removed: Some(Vec::new()),
+            scoped: Default::default(),
+        }
+    }
+
+    /// Hojas de un arbol de sombra (`<style>` de dentro y `adoptedStyleSheets`), en orden.
+    pub fn set_shadow_sheets(&mut self, root: NodeId, sheets: Vec<Rc<StyleSheet>>) {
+        if self.scoped.set(root, sheets) {
+            self.invalidate_all();
+        }
+    }
+
+    /// Hojas de `document.adoptedStyleSheets`, que van detras de las del documento.
+    pub fn set_adopted_sheets(&mut self, sheets: Vec<Rc<StyleSheet>>) {
+        let same = sheets.len() == self.scoped.document.len()
+            && sheets.iter().zip(&self.scoped.document).all(|(a, b)| Rc::ptr_eq(a, b));
+        if !same {
+            self.scoped.document = sheets;
+            self.sheets_changed();
         }
     }
 
@@ -528,6 +644,7 @@ impl StyleEngine {
                 _ => false,
             };
         let old_media = self.stylist.take().map(|s| s.media_results.clone());
+        self.scoped.clear_built();
         self.base = base_style(&self.device);
         if only_size && !self.viewport_used && old_media.is_some() {
             let quirks = self.stylist_quirks;
@@ -593,6 +710,7 @@ impl StyleEngine {
             all.push((ua_quirks, Origin::UserAgent));
         }
         all.extend(self.sheets.iter().map(|s| (s.1.clone(), s.2)));
+        all.extend(self.scoped.document.iter().map(|s| (s.clone(), Origin::Author)));
         Stylist::build(&all, &self.device)
     }
 
@@ -698,14 +816,28 @@ impl StyleEngine {
             "cellpadding" | "dir" | "lang" => flags |= DEP_SUBTREE,
             _ => {}
         }
+        let flags = flags | self.shadow_flags(doc, node);
         self.apply_flags(doc, node, flags);
     }
 
     /// Avisa de que cambiaron los indicadores de estado de un elemento.
     pub fn state_changed(&mut self, doc: &Document, node: NodeId, changed: StateFlags) {
         let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
-        let flags = stylist.deps.state(changed);
+        let mut flags = stylist.deps.state(changed);
+        if flags != 0 || !self.scoped.sheets.is_empty() {
+            flags |= self.shadow_flags(doc, node);
+        }
         self.apply_flags(doc, node, flags);
+    }
+
+    /// Las dependencias de las hojas de sombra no se registran: un elemento que esta en un
+    /// arbol de sombra, lo recibe un slot o es anfitrion se recalcula con su subarbol.
+    fn shadow_flags(&self, doc: &Document, node: NodeId) -> u8 {
+        if self.scoped.sheets.is_empty() || !doc.has_shadow_trees() {
+            return 0;
+        }
+        let related = doc.shadow_root(node).is_some() || doc.assigned_slot(node).is_some() || doc.containing_shadow_root(node).is_some();
+        if related { DEP_SELF | DEP_SUBTREE } else { 0 }
     }
 
     /// Marca los hermanos a los que puede afectar que cambie lo que hay entre `prev` y
@@ -774,9 +906,17 @@ impl StyleEngine {
             if self.data.remove(&node).is_some() {
                 note(&mut self.removed, node);
             }
+            let shadow = doc.has_shadow_trees();
             for d in doc.descendants(node) {
                 if self.data.remove(&d).is_some() {
                     note(&mut self.removed, d);
+                }
+            }
+            if shadow {
+                for d in doc.shadow_including_inclusive_descendants(node) {
+                    if self.data.remove(&d).is_some() {
+                        note(&mut self.removed, d);
+                    }
                 }
             }
         } else {
@@ -824,8 +964,19 @@ impl StyleEngine {
     fn dirty_roots(&mut self, doc: &Document) -> Vec<(usize, NodeId, bool)> {
         let mut roots = Vec::new();
         let mut steps = 0;
+        let shadow = doc.has_shadow_trees();
         for (n, subtree) in &self.dirty.nodes {
-            let depth = doc.ancestors(*n).count();
+            let depth = if shadow {
+                let mut d = 0;
+                let mut cur = doc.flat_parent(*n);
+                while let Some(p) = cur {
+                    d += 1;
+                    cur = doc.flat_parent(p);
+                }
+                d
+            } else {
+                doc.ancestors(*n).count()
+            };
             steps += depth;
             if steps > MAX_INCREMENTAL_STEPS {
                 self.invalidate_all();
@@ -840,6 +991,8 @@ impl StyleEngine {
     /// Recalcula los estilos pendientes. Con el motor recien creado, los de todo el documento.
     pub fn restyle(&mut self, doc: &Document, state: &dyn ElementState) -> RestyleStats {
         let stylist = self.ensure_stylist(doc);
+        self.scoped.ensure(doc, &self.device);
+        let scoped = self.scoped.built.clone();
         for (parent, repeated) in std::mem::take(&mut self.dirty.parents) {
             if repeated {
                 for c in doc.children(parent).filter(|c| doc.element(*c).is_some()) {
@@ -879,6 +1032,7 @@ impl StyleEngine {
         let mut pass = Pass {
             doc,
             stylist: &stylist,
+            scoped: &scoped,
             state,
             cx: MatchContext::new(doc, state),
             cx_visited,
@@ -917,7 +1071,7 @@ impl StyleEngine {
             if data.get(&start).is_some_and(|d| d.stamp == stamp && (d.forced || !subtree)) {
                 continue;
             }
-            let Some(parent) = doc.get(start).and_then(|n| n.parent()) else { continue };
+            let Some(parent) = doc.flat_parent(start) else { continue };
             if !doc.is_connected(start) {
                 continue;
             }
@@ -929,10 +1083,12 @@ impl StyleEngine {
                 continue;
             }
             pass.filter.clear();
-            for a in doc.ancestors(start) {
+            let mut up = doc.flat_parent(start);
+            while let Some(a) = up {
                 if let Some(e) = doc.element(a) {
                     pass.filter.push(e);
                 }
+                up = doc.flat_parent(a);
             }
             stack.push(Work::Enter(start, subtree));
             while let Some(work) = stack.pop() {
@@ -947,7 +1103,7 @@ impl StyleEngine {
                 };
                 let Some(e) = doc.element(node) else { continue };
                 let parents =
-                    match doc.get(node).and_then(|n| n.parent()).and_then(|p| data.get(&p)) {
+                    match doc.flat_parent(node).and_then(|p| data.get(&p)) {
                         Some(p) => ParentStyles {
                             style: Some(p.style.clone()),
                             visited: p.visited.clone(),
@@ -987,7 +1143,7 @@ impl StyleEngine {
                 note(&mut restyled, node);
                 if !shown {
                     if was_shown {
-                        for d in doc.descendants(node) {
+                        for d in doc.flat_descendants(node) {
                             if data.remove(&d).is_some() {
                                 note(&mut restyled, d);
                             }
@@ -1001,7 +1157,7 @@ impl StyleEngine {
                     let first = stack.len();
                     // Un hijo sin estilo previo (por ejemplo, recien mostrado) arrastra su subarbol.
                     stack.extend(
-                        doc.children(node)
+                        doc.flat_children(node)
                             .filter(|c| doc.element(*c).is_some())
                             .map(|c| Work::Enter(c, force || !was_shown)),
                     );
@@ -1107,13 +1263,17 @@ impl StyleEngine {
             return None;
         }
         let stylist = self.ensure_stylist(doc);
-        // Ancestros sin estilo, del mas lejano al propio nodo.
+        self.scoped.ensure(doc, &self.device);
+        let scoped = self.scoped.built.clone();
+        // Ancestros sin estilo, del mas lejano al propio nodo (en el arbol aplanado).
         let mut chain = vec![node];
-        for a in doc.ancestors(node) {
+        let mut cur = doc.flat_parent(node);
+        while let Some(a) = cur {
             if doc.element(a).is_none() || self.data.contains_key(&a) {
                 break;
             }
             chain.push(a);
+            cur = doc.flat_parent(a);
         }
         let initial = ComputedStyle::initial();
         let var_budget = Cell::new(MAX_PASS_VAR_BYTES);
@@ -1123,6 +1283,7 @@ impl StyleEngine {
         let mut pass = Pass {
             doc,
             stylist: &stylist,
+            scoped: &scoped,
             state,
             cx: MatchContext::new(doc, state),
             cx_visited: MatchContext::new(doc, state),
@@ -1150,8 +1311,7 @@ impl StyleEngine {
         let top = *chain.last()?;
         let mut parents = ParentStyles {
             style: doc
-                .get(top)
-                .and_then(|n| n.parent())
+                .flat_parent(top)
                 .and_then(|p| self.data.get(&p))
                 .map(|d| d.style.clone()),
             visited: None,

@@ -377,10 +377,13 @@ fn inner_html_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 pub(crate) fn inner_html_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_node(cx, rt, call)?;
     let markup = if call.arg(0).is_null() { String::new() } else { arg_str(cx, rt, call, 0)? };
+    let host = cx.doc().shadow_host(n);
     let context = if cx.doc().element(n).is_some() {
         n
+    } else if let Some(h) = host {
+        h
     } else {
-        // ShadowRoot no existe; para fragmentos se usa un <body> como contexto.
+        // Para fragmentos se usa un <body> como contexto.
         let b = domcore::create_element(cx, rt, Namespace::Html, "body")?;
         cx.s.borrow_mut().pending_free.push(b);
         b

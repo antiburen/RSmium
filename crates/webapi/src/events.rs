@@ -338,6 +338,9 @@ fn composed_path(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let p = cx.slot_get(rt, call.this, "path")?;
     let dispatching = event_data(cx, rt, call.this).and_then(|d| with_event(cx, d, |e| e.dispatching)).unwrap_or(false);
     if dispatching && p.is_object() {
+        if cx.doc().has_shadow_trees() {
+            return crate::shadow::visible_path(cx, rt, call.this, p);
+        }
         let f = cx.misc(rt, "arrayCopy");
         return call_fn(cx, rt, f, &[p]);
     }
@@ -564,12 +567,12 @@ pub(crate) fn target_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Tgt> {
 }
 
 /// Ruta del evento: objetivo, antepasados y (si procede) la ventana.
-fn event_path(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ty: &str) -> Res<Vec<(Tgt, Value)>> {
+fn event_path(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ty: &str, composed: bool) -> Res<Vec<(Tgt, Value)>> {
     let mut path = vec![(target, target_val)];
     if let Tgt::Node(n) = target {
         let (ancestors, reaches_main) = {
             let d = cx.doc();
-            let anc: Vec<NodeId> = d.ancestors(n).collect();
+            let anc: Vec<NodeId> = if d.has_shadow_trees() { crate::shadow::event_parents(&d, n, composed) } else { d.ancestors(n).collect() };
             let main = anc.last().copied().unwrap_or(n) == d.root() || n == d.root();
             (anc, main)
         };
@@ -630,32 +633,70 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
     if !keep {
         cx.slot_set(rt, ev, "target", target_val)?;
     }
-    let path = event_path(cx, rt, target, target_val, &ty)?;
+    let shadow = matches!(target, Tgt::Node(_)) && cx.doc().has_shadow_trees();
+    if shadow && with_event(cx, d, |e| e.trusted).unwrap_or(false) && crate::shadow::composed_type(&ty) {
+        with_event(cx, d, |e| e.composed = true);
+    }
+    let composed = with_event(cx, d, |e| e.composed).unwrap_or(false);
+    let path = event_path(cx, rt, target, target_val, &ty, composed)?;
     let vals: Vec<Value> = path.iter().map(|p| p.1).filter(|v| !v.is_undefined()).collect();
     let pv = array(rt, &vals);
     cx.slot_set(rt, ev, "path", pv)?;
     let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
+    // Objetivo que ve cada punto del camino (redirigido fuera de los arboles de sombra).
+    let retarget = |rt: &mut Runtime, i: usize| -> Res<()> {
+        if !shadow {
+            return Ok(());
+        }
+        let Tgt::Node(t) = target else { return Ok(()) };
+        let r = {
+            let doc = cx.doc();
+            let at = match path[i].0 {
+                Tgt::Node(x) => x,
+                _ => doc.root(),
+            };
+            crate::shadow::retarget(&doc, t, at)
+        };
+        let v = cx.wrap(rt, r)?;
+        cx.slot_set(rt, ev, "target", v)
+    };
     // Captura: de la ventana hacia el objetivo.
     for i in (1..path.len()).rev() {
         if with_event(cx, d, |e| e.stop).unwrap_or(true) {
             break;
         }
         let (t, v) = path[i];
+        if !v.is_undefined() {
+            retarget(rt, i)?;
+        }
         invoke_listeners(cx, rt, t, v, ev, d, &ty, CAPTURING)?;
     }
     if !with_event(cx, d, |e| e.stop).unwrap_or(true) {
         let (t, v) = path[0];
+        retarget(rt, 0)?;
         invoke_listeners(cx, rt, t, v, ev, d, &ty, AT_TARGET)?;
     }
     if bubbles {
-        for &(t, v) in path.iter().skip(1) {
+        for (i, &(t, v)) in path.iter().enumerate().skip(1) {
             if with_event(cx, d, |e| e.stop).unwrap_or(true) {
                 break;
+            }
+            if !v.is_undefined() {
+                retarget(rt, i)?;
             }
             invoke_listeners(cx, rt, t, v, ev, d, &ty, BUBBLING)?;
         }
     }
     cx.slot_set(rt, ev, "currentTarget", Value::NULL)?;
+    if shadow
+        && let Tgt::Node(t) = target
+        && cx.doc().containing_shadow_root(t).is_some()
+    {
+        // "clear targets": tras despachar, el objetivo dentro de una sombra no se ve.
+        cx.slot_set(rt, ev, "target", Value::NULL)?;
+    } else if shadow {
+        cx.slot_set(rt, ev, "target", target_val)?;
+    }
     let canceled = with_event(cx, d, |e| {
         e.dispatching = false;
         e.phase = NONE;

@@ -198,6 +198,7 @@ impl ElementState for State<'_> {
         on(ui.target == Some(n), StateFlags::TARGET);
         on(ui.visited.contains(&n), StateFlags::VISITED);
         on(self.within.contains(&n), StateFlags::FOCUS_WITHIN);
+        on(!self.doc.is_defined(n), StateFlags::UNDEFINED);
         if ui.focus == Some(n) {
             on(true, StateFlags::FOCUS);
             on(ui.focus_visible, StateFlags::FOCUS_VISIBLE);
@@ -267,6 +268,8 @@ pub(crate) struct View {
     scrolled: HashMap<NodeId, (f32, f32)>,
     glides: Vec<Glide>,
     hidden_since: Option<Instant>,
+    /// Hojas de los arboles de sombra.
+    shadow: crate::shadow::ShadowSheets,
 }
 
 fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
@@ -321,6 +324,7 @@ impl View {
             scrolled: HashMap::new(),
             glides: Vec::new(),
             hidden_since: (!env.visible).then(Instant::now),
+            shadow: Default::default(),
             env,
         };
         v.size_layout();
@@ -483,9 +487,36 @@ impl View {
         self.check_fonts = true;
     }
 
+    /// Arbol aplanado y hojas de los arboles de sombra: lo que cambio desde la ultima vez.
+    fn sync_shadow(&mut self, doc: &Document) {
+        if doc.has_shadow_trees() {
+            let changes = doc.take_flat_changes();
+            if !changes.is_empty() && self.laid_out {
+                for n in changes {
+                    if doc.get(n).is_some() {
+                        self.styles.invalidate_subtree(n);
+                        self.layout.children_changed(doc, n);
+                    }
+                }
+                self.dirty = true;
+                self.relayout = true;
+                self.check_fonts = true;
+            }
+        }
+        let base = self.shared.base.borrow().as_str().to_string();
+        if let Some((roots, document)) = self.shadow.collect(doc, &base) {
+            for (root, sheets) in roots {
+                self.styles.set_shadow_sheets(root, sheets);
+            }
+            self.styles.set_adopted_sheets(document);
+            self.dirty = true;
+            self.check_fonts = true;
+        }
+    }
+
     /// Cambio el estado de un control: sus pseudoclases pueden ser otras.
     pub fn control_changed(&mut self, doc: &Document, n: NodeId) {
-        let all = StateFlags::CHECKED | StateFlags::HAS_VALUE | StateFlags::INVALID | StateFlags::USER_INTERACTED;
+        let all = StateFlags::CHECKED | StateFlags::HAS_VALUE | StateFlags::INVALID | StateFlags::USER_INTERACTED | StateFlags::UNDEFINED;
         self.styles.state_changed(doc, n, all);
         self.dirty = true;
         self.canvas.stale = true;
@@ -496,6 +527,7 @@ impl View {
     /// Pone al dia estilos y layout. Es barato si no hay nada pendiente.
     pub fn flush(&mut self, doc: &Document, now: Instant) {
         self.root = doc.document_element();
+        self.sync_shadow(doc);
         let mut change = StyleChange::None;
         if self.dirty {
             self.dirty = false;

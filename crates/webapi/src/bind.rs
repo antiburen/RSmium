@@ -30,7 +30,7 @@ impl Cls {
     }
     pub fn method(mut self, name: &str, arity: u32, f: impl Hf) -> Self {
         let cx = self.cx.clone();
-        self.b = self.b.method(name, arity, move |rt, call| f(&cx, rt, call));
+        self.b = self.b.method(name, arity, move |rt, call| crate::custom::scoped(&cx, rt, |rt| f(&cx, rt, call)));
         self
     }
     pub fn static_method(mut self, name: &str, arity: u32, f: impl Hf) -> Self {
@@ -45,7 +45,7 @@ impl Cls {
     }
     pub fn accessor(mut self, name: &str, g: impl Hf, s: impl Hf) -> Self {
         let (c1, c2) = (self.cx.clone(), self.cx.clone());
-        self.b = self.b.accessor(name, move |rt, call| g(&c1, rt, call), move |rt, call| s(&c2, rt, call));
+        self.b = self.b.accessor(name, move |rt, call| g(&c1, rt, call), move |rt, call| crate::custom::scoped(&c2, rt, |rt| s(&c2, rt, call)));
         self
     }
     /// Lee y escribe un atributo de contenido.
@@ -56,12 +56,32 @@ impl Cls {
     }
     pub fn named_setter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str, Value) -> Result<bool, Value> + 'static) -> Self {
         let cx = self.cx.clone();
-        self.b = self.b.named_setter(move |rt, d, n, v| f(&cx, rt, d, n, v));
+        self.b = self.b.named_setter(move |rt, d, n, v| {
+            if !cx.ce.on.get() {
+                return f(&cx, rt, d, n, v);
+            }
+            let mut out = Ok(false);
+            crate::custom::scoped(&cx, rt, |rt| {
+                out = f(&cx, rt, d, n, v);
+                Ok(Value::UNDEFINED)
+            })?;
+            out
+        });
         self
     }
     pub fn named_deleter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self {
         let cx = self.cx.clone();
-        self.b = self.b.named_deleter(move |rt, d, n| f(&cx, rt, d, n));
+        self.b = self.b.named_deleter(move |rt, d, n| {
+            if !cx.ce.on.get() {
+                return f(&cx, rt, d, n);
+            }
+            let mut out = Ok(false);
+            crate::custom::scoped(&cx, rt, |rt| {
+                out = f(&cx, rt, d, n);
+                Ok(Value::UNDEFINED)
+            })?;
+            out
+        });
         self
     }
     pub fn named_enum(mut self, f: impl Fn(&Cx, &mut Runtime, u64) -> Vec<String> + 'static) -> Self {

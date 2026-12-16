@@ -42,6 +42,9 @@ pub(crate) fn element_state(cx: &Cx, node: NodeId) -> StateFlags {
     }
     if let (Ok(d), Ok(s)) = (cx.doc.try_borrow(), cx.s.try_borrow()) {
         f |= crate::forms::state_flags(cx, d.get(), &s, node);
+        if !d.get().is_defined(node) {
+            f |= StateFlags::UNDEFINED.0;
+        }
     }
     StateFlags(f)
 }

@@ -29,11 +29,14 @@ pub(crate) struct Applied {
     pub order: u32,
     /// Procede del atributo `style`: gana a cualquier regla de su mismo origen e importancia.
     pub attached: bool,
+    /// Limites de sombra entre el arbol de la regla y el documento. Entre declaraciones
+    /// normales gana el contexto exterior; entre importantes, el interior.
+    pub depth: u8,
 }
 
 impl Applied {
     /// Clave de orden: mayor gana.
-    fn key(&self) -> (u8, bool, u32, u32, u32) {
+    fn key(&self) -> (u8, u8, bool, u32, u32, u32) {
         let tier = match (self.important, self.origin) {
             (false, Origin::UserAgent) => 0,
             (false, Origin::User) => 1,
@@ -44,7 +47,8 @@ impl Applied {
         };
         // Entre declaraciones importantes, el orden de las capas se invierte.
         let layer = if self.important { u32::MAX - self.layer } else { self.layer };
-        (tier, self.attached, layer, self.specificity, self.order)
+        let context = if self.important { self.depth } else { u8::MAX - self.depth };
+        (tier, context, self.attached, layer, self.specificity, self.order)
     }
 
     /// Ordena de mayor a menor prioridad.

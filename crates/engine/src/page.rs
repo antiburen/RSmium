@@ -783,7 +783,8 @@ impl Doc {
                     self.view.set_visited(doc, n);
                 }
             }
-            "link" => {
+            // Las hojas de los arboles de sombra no son del documento.
+            "link" if doc.containing_shadow_root(n).is_none() => {
                 if scripted {
                     self.drop_sheets(n);
                 }
@@ -833,7 +834,7 @@ impl Doc {
                     self.title = Some(t);
                 }
             }
-            "style" => {
+            "style" if doc.containing_shadow_root(n).is_none() => {
                 let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
                 let text = doc.text_content(n);
                 if css && !text.trim().is_empty() {

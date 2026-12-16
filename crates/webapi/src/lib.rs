@@ -18,13 +18,18 @@
 //!
 //! # No soportado
 //!
-//! Estas API faltan de verdad (`'x' in window` es falso): Shadow DOM, custom
-//! elements, `WebSocket`, `EventSource`, workers, `indexedDB`, Cache API,
-//! service workers, `navigator.clipboard`, `sendBeacon`, geolocalizacion,
+//! Estas API faltan de verdad (`'x' in window` es falso): `WebSocket`,
+//! `EventSource`, workers, `indexedDB`, Cache API, service workers,
+//! `navigator.clipboard`, `FontFace`, geolocalizacion,
 //! dispositivos, notificaciones, WebRTC, WebGL y contextos de `canvas`
 //! (`getContext` devuelve null), reproduccion de medios (`play`...),
 //! `Audio`, Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
 //! `CDATASection` creado por script y streams de bytes o de escritura.
+//!
+//! Shadow DOM y custom elements: el arbol de sombra, los slots y el arbol
+//! aplanado estan en `rsm-dom`; aqui las API, los eventos y las reacciones. Los
+//! elementos que crea el parser se mejoran al empezar la siguiente tarea, no al
+//! crearse; no hay registros con ambito ni elementos asociados a formularios.
 //!
 //! Limitaciones: modulos ES (se registran en [`Window::module_scripts`] y no
 //! se ejecutan); los iframes no tienen documento (`contentWindow` es null);
@@ -43,6 +48,7 @@ mod classes;
 mod collections;
 mod csp;
 mod cssom;
+mod custom;
 mod cx;
 mod data;
 mod document;
@@ -52,6 +58,7 @@ mod elements;
 mod events;
 mod eventloop;
 mod exc;
+mod extras;
 mod focus;
 mod forms;
 mod geometry;
@@ -68,6 +75,7 @@ mod observers;
 mod page;
 mod range;
 mod scripts;
+mod shadow;
 mod state;
 mod traversal;
 mod window;

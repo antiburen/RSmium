@@ -234,12 +234,18 @@ pub(crate) fn check_capacity(cx: &Cx, rt: &mut Runtime, extra: usize) -> Res<()>
 }
 
 /// "adopt": quita el nodo de su padre (y de su documento).
-pub(crate) fn adopt(cx: &Cx, rt: &mut Runtime, node: NodeId, _into: NodeId) -> Res<()> {
+pub(crate) fn adopt(cx: &Cx, rt: &mut Runtime, node: NodeId, into: NodeId) -> Res<()> {
+    let docs = cx.ce.on.get().then(|| {
+        let new = if is_document(&cx.doc(), into) { into } else { crate::node::owner_document(cx, into) };
+        (crate::node::owner_document(cx, node), new)
+    });
     if parent(&cx.doc(), node).is_some() {
         remove(cx, rt, node, false)?;
     }
-    let mut s = cx.s.borrow_mut();
-    s.owner_doc.remove(&node);
+    cx.s.borrow_mut().owner_doc.remove(&node);
+    if let Some((old, new)) = docs {
+        crate::custom::adopted(cx, rt, node, old, new);
+    }
     Ok(())
 }
 
@@ -281,6 +287,7 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
         crate::mutation::queue_child_list(cx, rt, parent, &nodes, &[], prev, child)?;
     }
     crate::insertion::after_insert(cx, rt, parent, &nodes)?;
+    crate::shadow::after_mutation(cx, rt);
     Ok(())
 }
 
@@ -318,6 +325,7 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
     crate::mutation::add_transient(cx, rt, par, node)?;
     crate::insertion::after_remove(cx, rt, node, par, was_connected)?;
     cx.moved(rt, node, old_root)?;
+    crate::shadow::after_mutation(cx, rt);
     Ok(())
 }
 
@@ -559,7 +567,7 @@ pub(crate) fn clone_node(cx: &Cx, rt: &mut Runtime, node: NodeId, deep: bool) ->
     }
     // El nodo nuevo es una raiz separada sin envoltorios: se libera si nadie lo usa.
     cx.s.borrow_mut().pending_free.push(copy);
-    let _ = rt;
+    crate::custom::after_clone(cx, rt, &pairs);
     Ok(copy)
 }
 

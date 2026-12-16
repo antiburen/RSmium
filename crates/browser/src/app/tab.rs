@@ -99,6 +99,8 @@ pub struct NavInFlight {
     pub doc: Option<(PageId, DocumentId)>,
     pub replace: bool,
     pub started: Instant,
+    /// Documento que la pidio y su politica, para `document.referrer`.
+    pub referrer: Option<(Url, Option<rsm_net::ReferrerPolicy>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -228,6 +230,16 @@ impl Tab {
     }
 
     /// Anade (o sustituye) la entrada confirmada.
+    /// Entradas que tendra el historial de sesion tras confirmar una navegacion (`history.length`).
+    pub fn length_after(&self, transition: Transition, replace: bool) -> u32 {
+        let n = match transition {
+            Transition::BackForward(_) | Transition::Reload => self.entries.len(),
+            _ if replace && self.index.is_some() => self.entries.len(),
+            _ => self.index.map_or(0, |i| i + 1) + 1,
+        };
+        n.clamp(1, 50) as u32
+    }
+
     pub fn commit_entry(&mut self, e: Entry, transition: Transition, replace: bool) {
         match transition {
             Transition::BackForward(i) if i < self.entries.len() => {

@@ -290,7 +290,9 @@ impl Tree {
         if let Some(s) = self.slot_mut(node) {
             s.dirty = true;
         }
-        for a in doc.ancestors(node) {
+        let mut up = doc.flat_parent(node);
+        while let Some(a) = up {
+            up = doc.flat_parent(a);
             match self.slot_mut(a) {
                 // Un ancestro ya avisado tiene avisados a los suyos.
                 Some(s) if s.kid_dirty => break,
@@ -643,7 +645,7 @@ impl Tree {
         while frames.len() > 1 {
             let i = frames.len() - 1;
             if let Some(c) = frames[i].next {
-                frames[i].next = src.doc.get(c).and_then(|n| n.next_sibling());
+                frames[i].next = src.doc.flat_next_sibling(c);
                 self.enter(src, c, &mut frames);
                 continue;
             }
@@ -750,7 +752,7 @@ impl Tree {
                 bx: NONE,
                 sink,
                 out: Vec::new(),
-                next: data.first_child(),
+                next: doc.flat_first_child(node),
                 style,
                 depth,
                 // Sin caja propia no se sabe que habia debajo: se recorre, sin forzar.
@@ -814,7 +816,7 @@ impl Tree {
             bx: b,
             sink: if spilled { sink } else { frames.len() },
             out: Vec::new(),
-            next: data.first_child(),
+            next: doc.flat_first_child(node),
             style: style.clone(),
             // Una tabla puede anadir una fila y una celda anonimas.
             depth: depth + if kind == Kind::Table { 3 } else { 1 },

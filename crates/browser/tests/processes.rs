@@ -99,7 +99,7 @@ fn load(p: &mut Processes, net: &NetContext, url: &str) -> (u32, u64) {
     let page = p
         .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true })
         .unwrap();
-    let doc = p.load_document(page, &head).unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
     assert!(p.document_data(page, doc, &body));
     p.document_end(page, doc, None);
     (page, doc)

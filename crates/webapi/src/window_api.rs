@@ -420,13 +420,15 @@ fn perf_entry(cx: &Cx, rt: &mut Runtime, class: &str, name: &str, ty: &str, star
     cx.slot_set(rt, v, "detail", detail)?;
     Ok(v)
 }
-fn perf_entries(cx: &Cx, rt: &mut Runtime) -> Res<Value> {
+pub(crate) fn perf_entries(cx: &Cx, rt: &mut Runtime) -> Res<Value> {
     let g = rt.global_object();
     let v = cx.slot_get(rt, g, "perfEntries")?;
     if v.is_object() {
         return Ok(v);
     }
-    let a = array(rt, &[]);
+    // La entrada de navegacion va siempre la primera.
+    let nav = crate::extras::nav_entry(cx, rt)?;
+    let a = array(rt, &[nav]);
     cx.slot_set(rt, g, "perfEntries", a)?;
     Ok(a)
 }
@@ -436,7 +438,8 @@ fn push_entry(cx: &Cx, rt: &mut Runtime, e: Value) -> Res<()> {
     if n >= 1 << 16 {
         return Ok(());
     }
-    rt.define_property(list, &n.to_string(), e, true).map_err(|e| cx.jerr(e))
+    rt.define_property(list, &n.to_string(), e, true).map_err(|e| cx.jerr(e))?;
+    crate::extras::perf_notify(cx, rt, e)
 }
 fn find_mark(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Option<f64>> {
     let list = perf_entries(cx, rt)?;
