@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rsm_dom::{XLINK_NAMESPACE, XML_NAMESPACE, XMLNS_NAMESPACE, Atom, Attribute, Document, Element, Namespace, NodeData, NodeId, QuirksMode};
+use rsm_dom::{XLINK_NAMESPACE, XML_NAMESPACE, XMLNS_NAMESPACE, Atom, Attribute, Document, Element, Namespace, NodeData, NodeId, QuirksMode, ShadowMode, ShadowRoot};
 
 use crate::tags::{adjust_foreign_attr, adjust_svg_attr, adjust_svg_tag, N};
 use crate::tokenizer::{Attr, Doctype, State, Tag, Token};
@@ -190,6 +190,10 @@ pub(crate) struct TreeBuilder {
     selects: HashMap<NodeId, (NodeId, Option<NodeId>)>,
     /// Opciones cerradas pendientes de reflejar en `selectedcontent`: (option, select).
     closed_options: Vec<(NodeId, NodeId)>,
+    /// Plantillas `shadowrootmode` abiertas: su contenido es una raiz de sombra.
+    shadow_templates: Vec<NodeId>,
+    /// Plantillas declarativas ya cerradas, pendientes de liberar.
+    finished_shadow_templates: Vec<NodeId>,
 }
 
 impl TreeBuilder {
@@ -221,6 +225,8 @@ impl TreeBuilder {
             notes: Vec::new(),
             selects: HashMap::new(),
             closed_options: Vec::new(),
+            shadow_templates: Vec::new(),
+            finished_shadow_templates: Vec::new(),
         }
     }
 
@@ -577,7 +583,8 @@ impl TreeBuilder {
     }
 
     fn inside_template(&self) -> bool {
-        self.has(N::Template) || self.context.as_ref().is_some_and(|c| c.is(N::Template))
+        let templates = self.counts[N::Template as usize] as usize;
+        templates > self.shadow_templates.len() || self.context.as_ref().is_some_and(|c| c.is(N::Template))
     }
 
     fn create_element(&mut self, doc: &mut Document, tag: &Tag, ns: Namespace) -> (NodeId, Entry) {
@@ -641,6 +648,12 @@ impl TreeBuilder {
 
     fn insert_element(&mut self, doc: &mut Document, tag: &Tag, ns: Namespace) -> NodeId {
         self.flush_text(doc);
+        for t in std::mem::take(&mut self.finished_shadow_templates) {
+            if let Some(e) = doc.element_mut(t) {
+                e.template_contents = None;
+            }
+            doc.free_subtree(t);
+        }
         while self.stack.len() >= MAX_DEPTH {
             self.pop();
         }
@@ -1259,7 +1272,9 @@ impl TreeBuilder {
                     self.frameset_ok = false;
                     self.mode = Mode::InTemplate;
                     self.template_modes.push(Mode::InTemplate);
-                    self.insert_html(doc, &t);
+                    if !self.declarative_shadow(doc, &t) {
+                        self.insert_html(doc, &t);
+                    }
                     None
                 }
                 "head" => None,
@@ -1288,9 +1303,53 @@ impl TreeBuilder {
         Some(t)
     }
 
+    /// Shadow DOM declarativo: `<template shadowrootmode>` adjunta una raiz de sombra al
+    /// nodo actual en vez de insertarse. Devuelve si lo hizo.
+    fn declarative_shadow(&mut self, doc: &mut Document, t: &Tag) -> bool {
+        let mode = match t.attr("shadowrootmode").map(|m| m.to_ascii_lowercase()) {
+            Some(m) if m == "open" => ShadowMode::Open,
+            Some(m) if m == "closed" => ShadowMode::Closed,
+            _ => return false,
+        };
+        // No en el analisis de fragmentos (`innerHTML`) ni sobre el elemento raiz.
+        if self.fragment_root.is_some() || self.context.is_some() || self.stack.len() < 2 {
+            return false;
+        }
+        let Some(host) = self.current().map(|e| e.id) else { return false };
+        let ok = doc.element(host).is_some_and(|e| rsm_dom::can_host_shadow(e.namespace, &e.name.as_str())) && doc.shadow_root(host).is_none();
+        if !ok {
+            return false;
+        }
+        self.flush_text(doc);
+        let mut info = ShadowRoot::new(host, mode);
+        info.declarative = true;
+        info.delegates_focus = t.attr("shadowrootdelegatesfocus").is_some();
+        info.clonable = t.attr("shadowrootclonable").is_some();
+        info.serializable = t.attr("shadowrootserializable").is_some();
+        info.manual = t.attr("shadowrootslotassignment").is_some_and(|v| v.eq_ignore_ascii_case("manual"));
+        let Some(root) = doc.attach_shadow(host, info) else { return false };
+        let (id, entry) = self.create_element(doc, t, Namespace::Html);
+        if let Some(old) = Self::template_contents(doc, id) {
+            doc.free_subtree(old);
+        }
+        if let Some(e) = doc.element_mut(id) {
+            e.template_contents = Some(root);
+        }
+        self.shadow_templates.push(id);
+        self.push(entry);
+        true
+    }
+
     fn end_template(&mut self) {
         if !self.has(N::Template) {
             return;
+        }
+        // La plantilla de un Shadow DOM declarativo no queda en el arbol: se libera sin su contenido.
+        if let Some(top) = self.stack.iter().rev().find(|e| e.is(N::Template)).map(|e| e.id)
+            && self.shadow_templates.last() == Some(&top)
+        {
+            self.shadow_templates.pop();
+            self.finished_shadow_templates.push(top);
         }
         self.generate_implied_thoroughly();
         self.pop_until_html(N::Template);

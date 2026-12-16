@@ -250,8 +250,8 @@ pub(crate) enum Op {
     WithSet(R, R, R),
     ToObject(R, R),
     ImportMeta(R),
-    /// `import()`: no soportado; da una promesa rechazada.
-    DynImport(R),
+    /// `import()`: destino, especificador y opciones.
+    DynImport(R, R, R),
 }
 
 /// Marca de CallEval cuando los argumentos van en un array.
@@ -435,6 +435,34 @@ pub(crate) struct Unit {
     pub consts: Vec<Const>,
     pub funcs: Vec<FnOut>,
     pub globals: Vec<(u32, GlobalKind)>,
+    pub module: Option<Box<ModuleOut>>,
+}
+
+/// Nombre tomado de otro modulo; `name` ausente es el espacio de nombres.
+#[derive(Debug)]
+pub(crate) struct EntryOut {
+    pub request: u32,
+    pub name: Option<u32>,
+    /// Celda que recibe la importacion o constante con el nombre exportado.
+    pub target: u32,
+    pub pos: u32,
+}
+
+/// Tablas de enlazado de un modulo. Los textos son indices de constantes. La funcion
+/// raiz recibe como capturas las celdas, en el orden de `cells`.
+#[derive(Debug, Default)]
+pub(crate) struct ModuleOut {
+    /// Si la variable nace en zona muerta.
+    pub cells: Vec<bool>,
+    pub requests: Vec<(u32, Option<u32>, u32)>,
+    pub imports: Vec<EntryOut>,
+    pub indirect: Vec<EntryOut>,
+    pub stars: Vec<u32>,
+    /// (nombre exportado, celda)
+    pub locals: Vec<(u32, u32)>,
+    pub has_tla: bool,
+    /// El ultimo hijo de la raiz instancia las funciones declaradas al enlazar.
+    pub has_init: bool,
 }
 
 pub(crate) fn push_varint(out: &mut Vec<u8>, mut n: u32) {

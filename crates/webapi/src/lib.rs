@@ -18,22 +18,26 @@
 //!
 //! # No soportado
 //!
-//! Estas API faltan de verdad (`'x' in window` es falso): Shadow DOM, custom
-//! elements, `WebSocket`, `EventSource`, workers, `indexedDB`, Cache API,
-//! service workers, `navigator.clipboard`, `sendBeacon`, geolocalizacion,
+//! Estas API faltan de verdad (`'x' in window` es falso): `WebSocket`,
+//! `EventSource`, workers, `indexedDB`, Cache API, service workers,
+//! `navigator.clipboard`, `FontFace`, geolocalizacion,
 //! dispositivos, notificaciones, WebRTC, WebGL y contextos de `canvas`
 //! (`getContext` devuelve null), reproduccion de medios (`play`...),
 //! `Audio`, Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
 //! `CDATASection` creado por script y streams de bytes o de escritura.
 //!
-//! Limitaciones: modulos ES (se registran en [`Window::module_scripts`] y no
-//! se ejecutan); los iframes no tienen documento (`contentWindow` es null);
+//! Shadow DOM y custom elements: el arbol de sombra, los slots y el arbol
+//! aplanado estan en `rsm-dom`; aqui las API, los eventos y las reacciones. Los
+//! elementos que crea el parser se mejoran al empezar la siguiente tarea, no al
+//! crearse; no hay registros con ambito ni elementos asociados a formularios.
+//!
+//! Limitaciones: los iframes no tienen documento (`contentWindow` es null);
 //! XHR sincrono lanza `InvalidAccessError`; `document.write` solo funciona
 //! durante el analisis; las URL `javascript:` no se navegan; `eval` no se
 //! restringe por CSP (si los temporizadores con cadena); `innerText` es una
 //! aproximacion sin layout; las cadenas del DOM son UTF-8, asi que los
 //! surrogates sueltos en nodos de texto se sustituyen por U+FFFD;
-//! `StyleSheetList` y `CSSRuleList` no admiten `[i]` (si `item(i)`);
+//! `StyleSheetList` y `CSSRuleList` son fotos del momento, no listas vivas;
 //! profundidad maxima de insercion por script [`limits::MAX_DEPTH`].
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
@@ -43,6 +47,7 @@ mod classes;
 mod collections;
 mod csp;
 mod cssom;
+mod custom;
 mod cx;
 mod data;
 mod document;
@@ -52,6 +57,7 @@ mod elements;
 mod events;
 mod eventloop;
 mod exc;
+mod extras;
 mod focus;
 mod forms;
 mod geometry;
@@ -60,6 +66,7 @@ mod input;
 mod insertion;
 pub mod limits;
 mod markup;
+mod modules;
 mod mutation;
 mod net;
 mod node;
@@ -68,6 +75,7 @@ mod observers;
 mod page;
 mod range;
 mod scripts;
+mod shadow;
 mod state;
 mod traversal;
 mod window;

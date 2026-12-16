@@ -329,6 +329,11 @@ impl Window {
         crate::cssom::install(&mut rt).map_err(err)?;
         crate::data::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
         crate::net::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        crate::custom::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        crate::shadow::install(&cx, &mut rt);
+        crate::shadow::install_members(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        crate::extras::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        crate::modules::install(&cx, &mut rt);
         let mut w = Window { rt, cx };
         w.setup_global().map_err(|v| w.rt.to_js_error(v).to_string())?;
         Ok(w)
@@ -370,6 +375,7 @@ impl Window {
         let o2 = out.clone();
         let cx2 = self.cx.clone();
         *self.cx.job.borrow_mut() = Some(Box::new(move |rt: &mut Runtime| {
+            crate::custom::catch_up(&cx2, rt);
             let r = f(&cx2, rt);
             *o2.borrow_mut() = Some(r);
             // Punto de control de microtareas dentro del mismo presupuesto.
@@ -514,6 +520,9 @@ impl Window {
     }
     fn set_ready_state(&mut self, s: &'static str) {
         self.cx.page.borrow_mut().ready_state = s;
+        if s == "interactive" {
+            crate::extras::on_interactive(&self.cx);
+        }
         self.run(|cx, rt| {
             let root = cx.doc().root();
             let _ = crate::events::fire(cx, rt, crate::events::Tgt::Node(root), "readystatechange", false, false, true);
@@ -535,6 +544,7 @@ impl Window {
             crate::events::with_event(cx, d, |e| e.trusted = true);
             cx.slot_set(rt, ev, "target", dv)?;
             crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d)?;
+            crate::extras::on_load(cx, rt)?;
             let (ev, d) = crate::events::new_event(cx, rt, "PageTransitionEvent", "pageshow", false, false)?;
             crate::events::with_event(cx, d, |e| e.trusted = true);
             crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d)?;
@@ -545,10 +555,15 @@ impl Window {
     pub fn pending_scripts(&self) -> usize {
         self.cx.page.borrow().scripts.pending_count()
     }
-    /// `<script type=module>` encontrados y no ejecutados: punto de conexion para
-    /// cuando `rsm-js` evalue modulos.
+    /// Elementos `<script type=module>` preparados hasta ahora, ejecutados o no.
     pub fn module_scripts(&self) -> Vec<NodeId> {
-        self.cx.page.borrow().scripts.modules.clone()
+        self.cx.page.borrow().scripts.module_nodes.clone()
+    }
+    /// Atiende un `<link rel=modulepreload>` (o uno cuyos atributos cambiaron).
+    pub fn preload_module(&mut self, link: NodeId) {
+        self.run(move |cx, rt| {
+            let _ = crate::modules::preload(cx, rt, link);
+        });
     }
     /// Anade una politica CSP (por ejemplo, de un `<meta http-equiv>`).
     pub fn add_csp(&mut self, header: &str) {
@@ -560,7 +575,7 @@ impl Window {
     /// Cabecera de una respuesta pedida con [`Host::fetch`].
     pub fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead) {
         let ct = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| h.1.clone());
-        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref()) {
+        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref()) || crate::modules::fetch_head(&self.cx, id, head) {
             return;
         }
         let head = head.clone();
@@ -570,7 +585,7 @@ impl Window {
     }
     /// Datos del cuerpo de una respuesta.
     pub fn fetch_data(&mut self, id: crate::RequestId, data: &[u8]) {
-        if crate::scripts::fetch_data(&self.cx, id, data) {
+        if crate::scripts::fetch_data(&self.cx, id, data) || crate::modules::fetch_data(&self.cx, id, data) {
             return;
         }
         let data = data.to_vec();
@@ -581,14 +596,15 @@ impl Window {
     /// Fin de una respuesta (`ok` falso: error de red, abortada o bloqueada).
     pub fn fetch_finished(&mut self, id: crate::RequestId, ok: bool) {
         self.run(move |cx, rt| {
-            if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true) {
+            if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true) && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true) {
                 let _ = crate::net::on_finished(cx, rt, id, ok);
             }
         });
     }
     /// Da por fallidas todas las peticiones de scripts pendientes (sin red).
     pub fn fail_pending_fetches(&mut self) {
-        let ids: Vec<crate::RequestId> = self.cx.page.borrow().scripts.fetches.keys().copied().collect();
+        let mut ids: Vec<crate::RequestId> = self.cx.page.borrow().scripts.fetches.keys().copied().collect();
+        ids.extend(crate::modules::requests(&self.cx));
         for id in ids {
             self.fetch_finished(id, false);
         }
@@ -713,6 +729,7 @@ impl Window {
     pub fn resized(&mut self) {
         self.run(|cx, rt| {
             let _ = crate::events::fire(cx, rt, crate::events::Tgt::Window, "resize", false, false, true);
+            let _ = crate::extras::on_resize(cx, rt);
             let _ = crate::window_api::evaluate_media(cx, rt);
         });
     }

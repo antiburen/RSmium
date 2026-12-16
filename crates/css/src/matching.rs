@@ -138,6 +138,9 @@ pub struct MatchContext<'a> {
     pub visited: VisitedMode,
     /// Elemento al que se refiere `:scope` (y `&` sin regla que lo contenga).
     pub scope: Option<NodeId>,
+    /// Raiz de sombra del arbol al que pertenecen las reglas que se comparan (`None` para el
+    /// documento): decide `:host`, `::slotted()` y hasta donde suben los combinadores.
+    shadow: Cell<Option<NodeId>>,
     steps: Cell<u32>,
     slow_budget: Cell<u64>,
     has_anchor: Cell<Option<NodeId>>,
@@ -154,6 +157,7 @@ impl<'a> MatchContext<'a> {
             quirks: doc.quirks_mode == rsm_dom::QuirksMode::Quirks,
             visited: VisitedMode::Hidden,
             scope: None,
+            shadow: Cell::new(None),
             steps: Cell::new(0),
             slow_budget: Cell::new(MAX_HAS_STEPS),
             has_anchor: Cell::new(None),
@@ -179,9 +183,55 @@ impl<'a> MatchContext<'a> {
         self.doc.element(node)
     }
 
+    /// Fija el arbol de sombra de las reglas que se van a comparar.
+    pub fn set_shadow_scope(&self, root: Option<NodeId>) {
+        self.shadow.set(root);
+    }
+
     fn parent_element(&self, node: NodeId) -> Option<NodeId> {
         let p = self.doc.get(node)?.parent()?;
-        self.element(p).map(|_| p)
+        if self.element(p).is_some() {
+            return Some(p);
+        }
+        // Desde la raiz del arbol de sombra se sube al anfitrion (que solo cumple `:host`).
+        match self.shadow.get() {
+            Some(r) if r == p => self.doc.shadow_host(r),
+            _ => None,
+        }
+    }
+
+    /// Slot del arbol de sombra de las reglas que recibe el nodo (siguiendo los slots anidados).
+    fn slot_in_scope(&self, node: NodeId) -> Option<NodeId> {
+        let r = self.shadow.get()?;
+        let mut s = self.doc.assigned_slot(node)?;
+        for _ in 0..crate::limits::MAX_SELECTOR_DEPTH {
+            if self.doc.root_of(s) == r {
+                return Some(s);
+            }
+            s = self.doc.assigned_slot(s)?;
+        }
+        None
+    }
+
+    /// Anfitrion del arbol de sombra del nodo, si esta en el arbol de las reglas.
+    fn part_host(&self, node: NodeId) -> Option<NodeId> {
+        let r = self.doc.containing_shadow_root(node)?;
+        let h = self.doc.shadow_host(r)?;
+        let scope_root = self.shadow.get().unwrap_or_else(|| self.doc.root());
+        (self.doc.root_of(h) == scope_root).then_some(h)
+    }
+
+    /// El nodo es el anfitrion del arbol de las reglas: solo cumple `:host` y `:host-context()`.
+    fn featureless(&self, node: NodeId) -> bool {
+        self.shadow.get().is_some_and(|r| self.doc.shadow_host(r) == Some(node))
+    }
+
+    /// Compara con las reglas del arbol exterior (los argumentos de `:host()`).
+    fn outside<T>(&self, f: impl FnOnce() -> T) -> T {
+        let saved = self.shadow.replace(None);
+        let r = f();
+        self.shadow.set(saved);
+        r
     }
 
     fn prev_element(&self, node: NodeId) -> Option<NodeId> {
@@ -258,6 +308,8 @@ impl<'a> MatchContext<'a> {
         let first = |from: NodeId, comb: Combinator| match comb {
             Combinator::Descendant | Combinator::Child => self.parent_element(from),
             Combinator::NextSibling | Combinator::LaterSibling => self.prev_element(from),
+            Combinator::Slot => self.slot_in_scope(from),
+            Combinator::Part => self.part_host(from),
         };
         // Cada entrada es un candidato para el compuesto `i`. Como mucho hay una alternativa
         // pendiente por compuesto, asi que la pila nunca supera su numero.
@@ -280,7 +332,7 @@ impl<'a> MatchContext<'a> {
             let retry = match comb {
                 Combinator::Descendant => !matched || next != Combinator::Descendant,
                 Combinator::LaterSibling => !matched || next == Combinator::NextSibling,
-                Combinator::Child | Combinator::NextSibling => false,
+                Combinator::Child | Combinator::NextSibling | Combinator::Slot | Combinator::Part => false,
             };
             if retry {
                 stack.push((i, first(n, comb)));
@@ -304,6 +356,12 @@ impl<'a> MatchContext<'a> {
     }
 
     fn compound(&self, c: &Compound, node: NodeId, e: &Element, depth: u16) -> bool {
+        if self.shadow.get().is_some()
+            && self.featureless(node)
+            && !c.parts.iter().any(|s| matches!(s, Simple::Host(_) | Simple::HostContext(_)))
+        {
+            return false;
+        }
         c.parts.iter().all(|s| self.simple(s, node, e, depth))
     }
 
@@ -315,6 +373,34 @@ impl<'a> MatchContext<'a> {
         let html = e.namespace == Namespace::Html;
         match s {
             Simple::Universal => true,
+            Simple::Host(arg) => {
+                self.featureless(node)
+                    && arg.as_ref().is_none_or(|l| self.outside(|| self.any(l, node, depth)))
+            }
+            Simple::HostContext(l) => {
+                if !self.featureless(node) {
+                    return false;
+                }
+                self.outside(|| {
+                    let mut cur = Some(node);
+                    let mut n = 0;
+                    while let Some(c) = cur {
+                        n += 1;
+                        if n > MAX_SELECTOR_DEPTH as usize * 64 || !self.step() {
+                            return false;
+                        }
+                        if self.element(c).is_some() && self.any(l, c, depth) {
+                            return true;
+                        }
+                        cur = self.doc.shadow_including_parent(c);
+                    }
+                    false
+                })
+            }
+            Simple::Part(names) => {
+                let parts = Names::attr(e, Atom::new("part")).unwrap_or("");
+                names.iter().all(|n| parts.split_ascii_whitespace().any(|p| p == &**n))
+            }
             Simple::Type { name, name_lower } => e.name == if html { *name_lower } else { *name },
             Simple::Namespace(ns) => *ns == Some(e.namespace),
             Simple::DefaultNamespace(ns) => *ns == e.namespace,
@@ -466,6 +552,7 @@ impl<'a> MatchContext<'a> {
             Combinator::Child if shallow => self.doc.children(anchor).any(test),
             Combinator::Descendant | Combinator::Child => self.doc.descendants(anchor).any(test),
             Combinator::NextSibling if shallow => self.next_element(anchor).is_some_and(test),
+            Combinator::Slot | Combinator::Part => false,
             Combinator::NextSibling | Combinator::LaterSibling => {
                 let mut found = false;
                 let mut cur = self.next_element(anchor);

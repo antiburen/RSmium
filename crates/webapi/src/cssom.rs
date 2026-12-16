@@ -74,7 +74,7 @@ fn inline_block(cx: &Cx, n: NodeId) -> DeclarationBlock {
 }
 
 fn rule_block(cx: &Cx, sheet: u64, path: &[usize]) -> Option<DeclarationBlock> {
-    let s = cx.host().style_sheet(sheet)?;
+    let s = crate::shadow::style_sheet(cx, sheet)?;
     let rule = rule_at(&s.rules, path)?;
     match rule {
         CssRule::Style(r) => Some((*r.block).clone()),
@@ -113,7 +113,7 @@ fn write_block(cx: &Cx, rt: &mut Runtime, s: &StyleData, b: &DeclarationBlock) -
         StyleData::Rule { sheet, path } => {
             let p = path.clone();
             let nb = b.clone();
-            cx.host().modify_style_sheet(*sheet, &mut |sh| {
+            crate::shadow::modify_style_sheet(cx, *sheet, &mut |sh| {
                 if let Some(CssRule::Style(r)) = rule_at_mut(&mut sh.rules, &p) {
                     *r.block_mut() = nb.clone();
                 }
@@ -241,14 +241,14 @@ fn sheet_object(cx: &Cx, rt: &mut Runtime, info: &crate::host::SheetInfo) -> Hos
     define(cx, rt, cache, &key, v)?;
     Ok(v)
 }
-fn sheet_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
+pub(crate) fn sheet_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
     let d = cx.obj_data(rt, v)?;
     match cx.s.borrow().objs.get(d) {
         Some(ObjData::Sheet(s)) => Some(s.id),
         _ => None,
     }
 }
-fn this_sheet(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
+pub(crate) fn this_sheet(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
     match sheet_of(cx, rt, call.this) {
         Some(s) => Ok(s),
         None => Err(cx.type_error(rt, "Illegal invocation")),
@@ -275,8 +275,17 @@ pub(crate) fn style_sheets(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostRe
     let a = array(rt, &items);
     let c = cx.c().get("StyleSheetList");
     let l = cx.new_obj(rt, c, ObjData::Plain)?;
+    expose_items(cx, rt, l, &items)?;
     cx.slot_set(rt, l, "a", a)?;
     Ok(l)
+}
+
+/// Acceso `lista[i]`: las listas son una foto del momento en que se piden.
+fn expose_items(cx: &Cx, rt: &mut Runtime, list: Value, items: &[Value]) -> Res<()> {
+    for (i, v) in items.iter().enumerate() {
+        rt.set_index(list, i as u32, *v).map_err(|e| cx.jerr(e))?;
+    }
+    Ok(())
 }
 
 /// `sheet` de `<style>` y `<link>`.
@@ -311,7 +320,7 @@ fn rule_object(cx: &Cx, rt: &mut Runtime, sheet_v: Value, sheet: u64, path: Vec<
     Ok(v)
 }
 fn rules_list(cx: &Cx, rt: &mut Runtime, sheet_v: Value, sheet: u64, prefix: &[usize]) -> HostResult {
-    let Some(s) = cx.host().style_sheet(sheet) else { return Ok(array(rt, &[])) };
+    let Some(s) = crate::shadow::style_sheet(cx, sheet) else { return Ok(array(rt, &[])) };
     let rules: &[CssRule] = if prefix.is_empty() { &s.rules } else { rule_at(&s.rules, prefix).map_or(&[], |r| r.child_rules()) };
     let mut items = Vec::new();
     for (i, r) in rules.iter().enumerate() {
@@ -322,6 +331,7 @@ fn rules_list(cx: &Cx, rt: &mut Runtime, sheet_v: Value, sheet: u64, prefix: &[u
     let a = array(rt, &items);
     let c = cx.c().get("CSSRuleList");
     let l = cx.new_obj(rt, c, ObjData::Plain)?;
+    expose_items(cx, rt, l, &items)?;
     cx.slot_set(rt, l, "a", a)?;
     Ok(l)
 }
@@ -332,7 +342,7 @@ fn rule_path(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<(u64, Vec<usize>
     }
 }
 fn with_rule<R>(cx: &Cx, sheet: u64, path: &[usize], f: impl FnOnce(&CssRule) -> R) -> Option<R> {
-    let s = cx.host().style_sheet(sheet)?;
+    let s = crate::shadow::style_sheet(cx, sheet)?;
     rule_at(&s.rules, path).map(f)
 }
 
@@ -612,18 +622,21 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             "disabled",
             |cx, rt, call| {
                 let id = this_sheet(cx, rt, call)?;
-                boolean(cx.host().style_sheet(id).is_some_and(|s| s.disabled))
+                boolean(crate::shadow::style_sheet(cx, id).is_some_and(|s| s.disabled))
             },
             |cx, rt, call| {
                 let id = this_sheet(cx, rt, call)?;
                 let v = to_bool(rt, call.arg(0));
-                cx.host().modify_style_sheet(id, &mut |s| s.disabled = v);
+                crate::shadow::modify_style_sheet(cx, id, &mut |s| s.disabled = v);
                 UNDEF
             },
         )
         .plain(rt, reg);
     Cls::new(cx, "CSSStyleSheet")
         .parent(ss)
+        .ctor(crate::shadow::sheet_ctor)
+        .method("replaceSync", 1, |cx, rt, call| crate::shadow::sheet_replace(cx, rt, call, false))
+        .method("replace", 1, |cx, rt, call| crate::shadow::sheet_replace(cx, rt, call, true))
         .getter("cssRules", |cx, rt, call| {
             let id = this_sheet(cx, rt, call)?;
             rules_list(cx, rt, call.this, id, &[])
@@ -638,7 +651,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let text = arg_str(cx, rt, call, 0)?;
             let idx = if call.arg(1).is_undefined() { 0 } else { to_u32(cx, rt, call.arg(1))? as usize };
             let mut res = Err(rsm_css::CssError::IndexSize);
-            let found = cx.host().modify_style_sheet(id, &mut |s| res = s.insert_rule(&text, idx));
+            let found = crate::shadow::modify_style_sheet(cx, id, &mut |s| res = s.insert_rule(&text, idx));
             match (found, res) {
                 (true, Ok(i)) => num(i as f64),
                 (_, Err(rsm_css::CssError::IndexSize)) => Err(dom_err(cx, rt, "IndexSizeError", "The index provided is larger than the number of rules.")),
@@ -649,7 +662,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let id = this_sheet(cx, rt, call)?;
             let idx = to_u32(cx, rt, call.arg(0))? as usize;
             let mut res = Err(rsm_css::CssError::IndexSize);
-            cx.host().modify_style_sheet(id, &mut |s| res = s.delete_rule(idx));
+            crate::shadow::modify_style_sheet(cx, id, &mut |s| res = s.delete_rule(idx));
             match res {
                 Ok(()) => UNDEF,
                 Err(_) => Err(dom_err(cx, rt, "IndexSizeError", "The index provided is larger than the number of rules.")),
@@ -686,7 +699,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             |cx, rt, call| {
                 let (s, p) = rule_path(cx, rt, call)?;
                 let v = arg_str(cx, rt, call, 0)?;
-                cx.host().modify_style_sheet(s, &mut |sh| {
+                crate::shadow::modify_style_sheet(cx, s, &mut |sh| {
                     if let Some(CssRule::Style(r)) = rule_at_mut(&mut sh.rules, &p) {
                         r.set_selector_text(&v);
                     }

@@ -449,6 +449,48 @@ fn random_mutations_match_a_full_restyle() {
     }
 }
 
+#[test]
+fn random_mutations_with_has_match_a_full_restyle() {
+    // Cada hoja pone a prueba una forma distinta de acotar lo que depende de `:has()`.
+    let sheets = [
+        "div:has(.a) { top: 1px } .b:has(> .c) span { left: 1px } p:has(~ .d) { right: 1px }",
+        "div:has(+ .a) { top: 1px } .b:has(.c + p) { left: 1px } .c + .b:has(span) { right: 1px }",
+        "p:has(:hover) { top: 1px } body:has([title]) .a { left: 1px } div:has(:is(.a, .b.c)) { right: 1px }",
+        "p:has(:last-child) { top: 1px } p:has(:not(.a)) { left: 1px }",
+        ".a:has(> :not(.d):nth-of-type(2)) { top: 1px } .b:not(:has(.c)) span { left: 1px } :is(.c, .e):has(:hover) { right: 1px }",
+        ".a { &:has(> .b) { top: 1px } } .b:has(> p:has(~ .c)) { left: 1px } :not(:has(.d)) > .c { right: 1px }",
+        "div:has(.a:not(.b > *)) { top: 1px } div:has(:empty) { left: 1px } p:has(p:has(+ .e)) { right: 1px }",
+    ];
+    for (i, css) in sheets.iter().enumerate() {
+        for seed in [1, 2] {
+            random_round(css, 0x9abc_def1_1234_5679_u64.wrapping_mul(2 * (seed + 7 * i as u64) + 1));
+        }
+    }
+}
+
+#[test]
+fn has_ignores_nodes_that_cannot_match() {
+    let css = "html:has(dialog[open]) { top: 1px } body:has(.abierto) p { left: 1px } form:has(:checked) { right: 1px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let body = by_id(&doc, "body");
+    let script = doc.create_element("script");
+    doc.set_attr(script, "src", "x.js");
+    doc.insert_before(body, script, None).unwrap();
+    e.node_inserted(&doc, script);
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1);
+    remove(&mut doc, &mut e, script, false);
+    assert_eq!(e.restyle(&doc, &NoState).elements, 0);
+    // Uno que si puede cumplirlo llega a todos.
+    let div = doc.create_element("div");
+    doc.set_attr(div, "class", "abierto");
+    doc.insert_before(body, div, None).unwrap();
+    e.node_inserted(&doc, div);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p1", "left"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
 fn random_round(css: &str, mut seed: u64) {
     let mut rnd = move |n: usize| {
         seed ^= seed << 13;

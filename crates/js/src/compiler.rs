@@ -14,6 +14,8 @@ pub(crate) type CResult<T> = PResult<T>;
 pub(crate) enum Loc {
     Reg(R),
     Cell(R),
+    /// Celda recibida como captura de la funcion raiz (modulos).
+    Up(u16),
     Global,
 }
 
@@ -105,6 +107,8 @@ pub(crate) struct Compiler<'a> {
     strs: IdMap<Name, u32>,
     eval_env: Option<Arc<EvalEnv>>,
     goal_eval: bool,
+    /// El codigo pertenece a un modulo.
+    module: bool,
     /// Posicion del texto analizado dentro del fuente.
     pub base: u32,
     /// Nivel de las funciones aplazadas que se encuentren.
@@ -119,9 +123,6 @@ const TOO_BIG: &str = "Function is too large to compile";
 pub(crate) const TOO_DEEP: &str = "Expression is too deeply nested to compile";
 
 pub(crate) fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, base: u32, max_depth: u32) -> CResult<Unit> {
-    if matches!(goal, Goal::Module) {
-        return err(0, "Module evaluation is not supported");
-    }
     let mut c = Compiler {
         ast: &p.ast,
         names: &p.names,
@@ -132,6 +133,7 @@ pub(crate) fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, base: 
         strs: IdMap::default(),
         eval_env: env,
         goal_eval: matches!(goal, Goal::Eval(_)),
+        module: matches!(goal, Goal::Module) || matches!(goal, Goal::Lazy(g) if g.module),
         base,
         level: if let Goal::Lazy(g) = goal { g.level + 1 } else { 1 },
         depth: 0,
@@ -139,6 +141,10 @@ pub(crate) fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, base: 
     };
     if matches!(goal, Goal::Lazy(_)) {
         c.function(p.root, None)?;
+        return Ok(c.unit);
+    }
+    if matches!(goal, Goal::Module) {
+        c.module_root(p.root)?;
         return Ok(c.unit);
     }
     c.root(p.root, matches!(goal, Goal::Function(_)))?;
@@ -377,6 +383,10 @@ impl<'a> Compiler<'a> {
             let &Node::FuncDecl(fid) = self.ast.get(n) else { continue };
             let Some(name) = self.ast.funcs[fid as usize].name else { continue };
             let name = if name == K_DEFAULT { K_STARDEFAULT } else { name };
+            if matches!(self.scopes[si].vars.get(&name), Some(Var { loc: Loc::Up(_), .. })) {
+                // Ya se creo al enlazar el modulo.
+                continue;
+            }
             let t = self.tmp()?;
             self.closure(fid, t, None)?;
             match self.scopes[si].vars.get(&name).map(|v| v.loc) {
@@ -390,6 +400,7 @@ impl<'a> Compiler<'a> {
                     let c = self.cstr(name);
                     self.emit(Op::DefGlobalFunc(t, c));
                 }
+                Some(Loc::Up(_)) => {}
                 None => {
                     // Variable de `eval` que vive fuera: se resuelve como cualquier otra.
                     let res = self.resolve(name)?;
@@ -469,6 +480,7 @@ impl<'a> Compiler<'a> {
             Loc::Global => Ref::Global,
             Loc::Reg(r) if owner == cur => Ref::Reg(r),
             Loc::Cell(r) if owner == cur => Ref::Cell(r),
+            Loc::Up(i) => Ref::Up(self.upval_root(cur, i)?),
             // Una variable de otra funcion siempre esta en una celda.
             Loc::Reg(r) | Loc::Cell(r) => Ref::Up(self.upval(cur, owner, r)?),
         })
@@ -820,6 +832,91 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    /// Codigo de un modulo: las importaciones y las variables que usan otras funciones (o se
+    /// exportan) viven en celdas que crea el enlazado; el resto, en registros.
+    fn module_root(&mut self, id: FuncId) -> CResult<()> {
+        let ast = self.ast;
+        let f = &ast.funcs[id as usize];
+        let sc = &ast.scopes[f.scope as usize];
+        let mut out = ModuleOut { has_tla: f.is_async, ..ModuleOut::default() };
+        let mut vars: IdMap<Name, Var> = IdMap::default();
+        for d in &sc.decls {
+            if d.captured || d.kind == DeclKind::Import {
+                if out.cells.len() >= 0xFFF0 {
+                    return err(0, TOO_BIG);
+                }
+                vars.insert(d.name, Var { loc: Loc::Up(out.cells.len() as u16), kind: d.kind, init: !d.kind.tdz() });
+                out.cells.push(d.kind.tdz());
+            }
+        }
+        for &(spec, kind, pos) in &ast.module.requests {
+            out.requests.push((self.cstr(spec), kind.map(|k| self.cstr(k)), pos));
+        }
+        let cell = |vars: &IdMap<Name, Var>, n: Name| match vars.get(&n) {
+            Some(Var { loc: Loc::Up(i), .. }) => Ok(*i as u32),
+            _ => err(0, TOO_BIG),
+        };
+        for e in &ast.module.imports {
+            out.imports.push(EntryOut { request: e.request, name: e.name.map(|n| self.cstr(n)), target: cell(&vars, e.local)?, pos: e.pos });
+        }
+        for e in &ast.module.indirect {
+            out.indirect.push(EntryOut { request: e.request, name: e.name.map(|n| self.cstr(n)), target: self.cstr(e.local), pos: e.pos });
+        }
+        for &(export, local) in &ast.exports {
+            if let Some(l) = local {
+                out.locals.push((self.cstr(export), cell(&vars, l)?));
+            }
+        }
+        out.stars = ast.module.stars.clone();
+
+        // Las funciones declaradas existen desde el enlazado, antes de evaluar nada.
+        let mut st = self.new_fn(id);
+        st.out.flags = flags::NO_CTOR | flags::STRICT;
+        st.out.name = self.cstr(K_EMPTY);
+        st.is_async = false;
+        self.fns.push(st);
+        self.scopes.push(CScope { id: f.scope, f: 0, kind: ScopeKind::Module, vars: vars.clone(), sloppy_eval: false, top: 0, empties: Vec::new() });
+        for &n in &sc.funcs {
+            let &Node::FuncDecl(fid) = ast.get(n) else { continue };
+            let Some(name) = ast.funcs[fid as usize].name else { continue };
+            let name = if name == K_DEFAULT { K_STARDEFAULT } else { name };
+            if let Some(Var { loc: Loc::Up(i), .. }) = self.scopes[0].vars.get(&name).copied() {
+                let t = self.tmp()?;
+                self.closure(fid, t, None)?;
+                self.emit(Op::SetUp(i, t));
+                self.release(t);
+                out.has_init = true;
+            }
+        }
+        self.emit(Op::RetUndef);
+        self.scopes.pop();
+        let init = self.finish_fn();
+
+        let mut st = self.new_fn(id);
+        st.out.flags = flags::NO_CTOR | flags::STRICT | if f.is_async { flags::ASYNC } else { 0 };
+        st.out.name = self.cstr(K_EMPTY);
+        self.fns.push(st);
+        if f.is_async {
+            self.emit(Op::GenStart);
+        }
+        for d in &sc.decls {
+            if let std::collections::hash_map::Entry::Vacant(e) = vars.entry(d.name) {
+                e.insert(Var { loc: Loc::Reg(self.tmp()?), kind: d.kind, init: !d.kind.tdz() });
+            }
+        }
+        self.scopes.push(CScope { id: f.scope, f: 0, kind: ScopeKind::Module, vars, sloppy_eval: false, top: 0, empties: Vec::new() });
+        self.init_scope_vars()?;
+        for &s in f.body.iter() {
+            self.stmt(s)?;
+        }
+        self.emit(Op::RetUndef);
+        self.exit_scope();
+        self.f().out.children.push(init);
+        self.finish_fn();
+        self.unit.module = Some(Box::new(out));
+        Ok(())
+    }
+
     /// Ambito raiz de un `eval`: en modo laxo las `var` y funciones salen al exterior.
     fn enter_eval_scope(&mut self, id: ScopeId, strict: bool) -> CResult<()> {
         let sc = &self.ast.scopes[id as usize];
@@ -926,7 +1023,7 @@ impl<'a> Compiler<'a> {
                     _ => return err(f.start, TOO_BIG),
                 }
             }
-            let goal = LazyGoal { kind: f.kind, is_async: f.is_async, is_gen: f.is_gen, level: self.level };
+            let goal = LazyGoal { kind: f.kind, is_async: f.is_async, is_gen: f.is_gen, level: self.level, module: self.module };
             let out = &mut self.fns[fi].out;
             out.flags = fl | flags::LAZY;
             out.lazy = Some(Box::new(LazyOut { vars: vars.into(), pos: lazy.pos + self.base, goal }));
@@ -1287,11 +1384,12 @@ impl<'a> Compiler<'a> {
             // El objeto de variables de `eval` se consulta despues de las declaraciones de su ambito.
             list.sort_unstable_by_key(|&(n, _)| (n == K_EVALVARS, n));
             for (name, v) in list {
-                let r = match v.loc {
-                    Loc::Reg(r) | Loc::Cell(r) => r,
-                    _ => continue,
+                let desc = match v.loc {
+                    Loc::Reg(r) | Loc::Cell(r) if owner == cur => UpDesc { from_reg: true, idx: r },
+                    Loc::Reg(r) | Loc::Cell(r) => UpDesc { from_reg: false, idx: self.upval(cur, owner, r)? },
+                    Loc::Up(i) => UpDesc { from_reg: false, idx: self.upval_root(cur, i)? },
+                    Loc::Global => continue,
                 };
-                let desc = if owner == cur { UpDesc { from_reg: true, idx: r } } else { UpDesc { from_reg: false, idx: self.upval(cur, owner, r)? } };
                 let text = self.names.list[name as usize].clone();
                 if text.first() == Some(&35) {
                     private.push(text.to_vec());
@@ -1326,7 +1424,7 @@ impl<'a> Compiler<'a> {
             && (self.fns.len() > 1 || !self.goal_eval)
             && self.fns.iter().rev().take_while(|x| x.kind == FuncKind::Arrow).count() < self.fns.len()
         {
-            let root = std::ptr::eq(f, &self.fns[0]) && self.scopes.first().is_some_and(|s| matches!(s.kind, ScopeKind::Script | ScopeKind::Eval));
+            let root = std::ptr::eq(f, &self.fns[0]) && self.scopes.first().is_some_and(|s| matches!(s.kind, ScopeKind::Script | ScopeKind::Eval | ScopeKind::Module));
             if !root {
                 ctx.super_prop = !matches!(f.kind, FuncKind::Normal);
                 ctx.super_call = f.kind == FuncKind::DerivedCtor;

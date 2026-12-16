@@ -251,7 +251,8 @@ fn get_root_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Ok(call.this);
     }
     let n = this_node(cx, rt, call)?;
-    let r = domcore::root_of(&cx.doc(), n);
+    let composed = dict_bool(cx, rt, call.arg(0), "composed", false)?;
+    let r = crate::shadow::root_node(cx, n, composed);
     cx.wrap(rt, r)
 }
 

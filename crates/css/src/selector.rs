@@ -13,6 +13,10 @@ pub enum Combinator {
     Child,
     NextSibling,
     LaterSibling,
+    /// Del elemento al slot que lo recibe (`::slotted()`): el compuesto de la izquierda es el slot.
+    Slot,
+    /// Del elemento al anfitrion de su arbol de sombra (`::part()`).
+    Part,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -176,6 +180,12 @@ pub enum Simple {
     Parent(Option<SelectorList>),
     /// Elemento respecto al que se evalua un `:has()`. Solo lo genera el analizador.
     HasAnchor,
+    /// `:host` y `:host(<compuesto>)`.
+    Host(Option<SelectorList>),
+    /// `:host-context(<compuesto>)`.
+    HostContext(SelectorList),
+    /// Nombres de `::part()`: el elemento los tiene todos en su atributo `part`.
+    Part(Box<[Box<str>]>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -257,6 +267,9 @@ impl Simple {
                 1 << 10
             }
             Self::Is(l) | Self::Not(l) => l.max_specificity(),
+            Self::Host(l) => add_specificity(1 << 10, l.as_ref().map_or(0, SelectorList::max_specificity)),
+            Self::HostContext(l) => add_specificity(1 << 10, l.max_specificity()),
+            Self::Part(_) => 1,
             Self::Parent(l) => l.as_ref().map_or(1 << 10, SelectorList::max_specificity),
             Self::Has(l) => l.iter().map(|r| r.selector.specificity).max().unwrap_or(0),
             Self::Nth(n) => {
@@ -362,6 +375,17 @@ impl Simple {
                 out.push(')');
             }
             Self::Parent(_) => out.push('&'),
+            Self::Host(None) => out.push_str(":host"),
+            Self::Host(Some(l)) => list(":host(", l, out),
+            Self::HostContext(l) => list(":host-context(", l, out),
+            Self::Part(names) => {
+                out.push_str("::part(");
+                for (i, n) in names.iter().enumerate() {
+                    out.push_str(if i > 0 { " " } else { "" });
+                    write_ident(n, out);
+                }
+                out.push(')');
+            }
             Self::HasAnchor | Self::DefaultNamespace(_) => {}
         }
     }
@@ -403,6 +427,7 @@ impl Selector {
             Combinator::Child => "> ",
             Combinator::NextSibling => "+ ",
             Combinator::LaterSibling => "~ ",
+            Combinator::Slot | Combinator::Part => "",
         };
         out.push_str(lead);
         self.write_compounds(n, out);
@@ -415,7 +440,8 @@ impl Selector {
             for p in c.parts.iter() {
                 p.write(out);
             }
-            if out.len() == start {
+            let shadow_lead = i > 0 && matches!(self.compounds[i - 1].combinator, Combinator::Slot | Combinator::Part);
+            if out.len() == start && !shadow_lead {
                 out.push('*');
             }
             if i > 0 {
@@ -424,8 +450,13 @@ impl Selector {
                     Combinator::Child => " > ",
                     Combinator::NextSibling => " + ",
                     Combinator::LaterSibling => " ~ ",
+                    Combinator::Slot => "::slotted(",
+                    Combinator::Part => "",
                 });
             }
+        }
+        if n > 1 && self.compounds[0].combinator == Combinator::Slot {
+            out.push(')');
         }
     }
 
@@ -517,11 +548,14 @@ pub struct SelectorParser<'a> {
     /// Prefijos declarados con `@namespace`; la entrada de prefijo vacio es el predeterminado.
     pub namespaces: &'a [(Box<str>, Option<Namespace>)],
     parts: usize,
+    /// Anidamiento dentro de pseudoclases funcionales (ahi no valen `::slotted` ni `::part`).
+    depth: u32,
+    shadow_tail: Option<(Combinator, Vec<Simple>)>,
 }
 
 impl<'a> SelectorParser<'a> {
     pub fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self {
-        Self { parent, nested, namespaces: &[], parts: 0 }
+        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None }
     }
 
     /// Lista de selectores; un solo selector invalido invalida la lista entera.
@@ -585,6 +619,14 @@ impl<'a> SelectorParser<'a> {
                 parts: parts.into(),
                 combinator: pending.unwrap_or(Combinator::Descendant),
             });
+            if let Some((comb, sub)) = self.shadow_tail.take() {
+                compounds.push(Compound { parts: sub.into(), combinator: comb });
+                pseudo = pe;
+                if !p.at_end() && p.peek() != Some(&Token::Comma) {
+                    return None;
+                }
+                break;
+            }
             if pe.is_some() {
                 pseudo = pe;
                 break;
@@ -680,11 +722,13 @@ impl<'a> SelectorParser<'a> {
     }
 
     /// Devuelve las partes, el pseudoelemento que cierra el selector y si aparece `&`.
+    /// `::slotted()` y `::part()` dejan su compuesto en `self.shadow_tail`.
     fn compound(&mut self, p: &mut Parser) -> Option<(Vec<Simple>, Option<PseudoElement>, bool)> {
         p.skip_ws();
         let mut parts = Vec::new();
         let mut refs = false;
         let mut any = self.type_selector(p, &mut parts)?;
+        self.shadow_tail = None;
         loop {
             match p.peek_raw() {
                 Some(Token::Hash { value, id: true }) => parts.push(Simple::Id((&**value).into())),
@@ -712,6 +756,7 @@ impl<'a> SelectorParser<'a> {
                         p.next_raw();
                     }
                     match p.next_raw()? {
+                        Token::Ident(name) if !double && lower(name) == "host" => parts.push(Simple::Host(None)),
                         Token::Ident(name) => {
                             let class = PseudoClass::from_name(&lower(name)).filter(|_| !double);
                             if let Some(c) = class {
@@ -733,6 +778,56 @@ impl<'a> SelectorParser<'a> {
                             let mut inner = p.nested();
                             parts.push(self.functional(&lower(name), &mut inner)?);
                         }
+                        Token::Function(name) if double && self.depth == 0 => {
+                            let name = lower(name);
+                            let mut inner = p.nested();
+                            let tail = match &*name {
+                                "slotted" => {
+                                    self.depth += 1;
+                                    let r = self.compound(&mut inner);
+                                    self.depth -= 1;
+                                    let (sub, pe, _) = r?;
+                                    if pe.is_some() || self.shadow_tail.is_some() {
+                                        return None;
+                                    }
+                                    inner.finish()?;
+                                    (Combinator::Slot, sub)
+                                }
+                                "part" => {
+                                    let mut names = Vec::new();
+                                    while let Some(n) = inner.ident() {
+                                        names.push(Box::<str>::from(n));
+                                    }
+                                    inner.finish()?;
+                                    if names.is_empty() {
+                                        return None;
+                                    }
+                                    (Combinator::Part, vec![Simple::Part(names.into())])
+                                }
+                                _ => return None,
+                            };
+                            self.count()?;
+                            let (comb, mut sub) = tail;
+                            // Tras `::part()` se admiten pseudoclases; tras ambos, un pseudoelemento.
+                            let mut pe = None;
+                            while p.peek_raw() == Some(&Token::Colon) {
+                                p.next_raw();
+                                let dbl = p.peek_raw() == Some(&Token::Colon);
+                                if dbl {
+                                    p.next_raw();
+                                }
+                                let Some(Token::Ident(n)) = p.next_raw() else { return None };
+                                match PseudoClass::from_name(&lower(n)).filter(|_| !dbl && comb == Combinator::Part) {
+                                    Some(c) => sub.push(Simple::Pseudo(c)),
+                                    None => {
+                                        pe = Some(PseudoElement::from_name(n)?);
+                                        break;
+                                    }
+                                }
+                            }
+                            self.shadow_tail = Some((comb, sub));
+                            return Some((parts, pe, refs));
+                        }
                         _ => return None,
                     }
                     self.count()?;
@@ -749,7 +844,23 @@ impl<'a> SelectorParser<'a> {
     }
 
     fn functional(&mut self, name: &str, p: &mut Parser) -> Option<Simple> {
+        self.depth += 1;
+        let r = self.functional_inner(name, p);
+        self.depth -= 1;
+        r
+    }
+
+    fn functional_inner(&mut self, name: &str, p: &mut Parser) -> Option<Simple> {
         let simple = match name {
+            "host" | "host-context" => {
+                let (parts, pe, _) = self.compound(p)?;
+                if pe.is_some() || self.shadow_tail.is_some() {
+                    return None;
+                }
+                let sel = Selector::new(vec![Compound { parts: parts.into(), combinator: Combinator::Descendant }], None);
+                let list = SelectorList(Rc::from(vec![sel]));
+                if name == "host" { Simple::Host(Some(list)) } else { Simple::HostContext(list) }
+            }
             "is" | "matches" | "-webkit-any" | "-moz-any" => Simple::Is(self.forgiving_list(p)),
             "where" => Simple::Where(self.forgiving_list(p)),
             "not" => {

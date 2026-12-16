@@ -215,6 +215,9 @@ pub(crate) struct Cx {
     pub terminated: Cell<bool>,
     pub reporting: Cell<u32>,
     pub page: RefCell<crate::page::PageState>,
+    pub ce: crate::custom::Ce,
+    pub sh: crate::shadow::ShadowState,
+    pub ex: crate::extras::Extras,
     pub me: RefCell<std::rc::Weak<Cx>>,
 }
 
@@ -245,6 +248,9 @@ impl Cx {
             terminated: Cell::new(false),
             reporting: Cell::new(0),
             page: RefCell::new(page),
+            ce: Default::default(),
+            sh: Default::default(),
+            ex: Default::default(),
             me: RefCell::new(std::rc::Weak::new()),
         }
     }
@@ -449,7 +455,11 @@ impl Cx {
             }
             match s.template_of.get(&top) {
                 Some(&t) if d.get(t).is_some() && t != cur => cur = t,
-                _ => return top,
+                // Un arbol de sombra pertenece al arbol de su anfitrion.
+                _ => match d.shadow_host(top) {
+                    Some(h) if h != cur => cur = h,
+                    _ => return top,
+                },
             }
         }
         cur
@@ -528,6 +538,7 @@ impl Cx {
             if let Some(t) = d.element(n).and_then(|e| e.template_contents) {
                 stack.push(t);
             }
+            stack.extend(d.shadow_root(n));
         }
         out
     }
@@ -621,7 +632,11 @@ impl Cx {
                 }
             }
             for d in fin.objs {
-                s.objs.remove(d);
+                if let Some(crate::obj::ObjData::Sheet(sd)) = s.objs.remove(d)
+                    && sd.id & crate::shadow::CONSTRUCTED != 0
+                {
+                    self.sh.forget_sheets(&[sd.id]);
+                }
                 s.listeners.remove(&d);
             }
             for d in fin.keepers {
@@ -646,7 +661,7 @@ impl Cx {
             {
                 let d = self.doc();
                 let Some(node) = d.get(root) else { continue };
-                if node.parent().is_some() || root == main {
+                if node.parent().is_some() || root == main || d.is_shadow_root(root) {
                     continue;
                 }
             }
@@ -680,6 +695,9 @@ impl Cx {
             s.node_extra.remove(&n);
             s.docs.remove(&n);
             s.owner_doc.remove(&n);
+            self.ce.forget(n);
+            self.sh.forget_root(n);
+            stack.extend(d.shadow_root(n));
             if let Some(t) = d.element(n).and_then(|e| e.template_contents) {
                 s.template_of.remove(&t);
                 stack.push(t);

@@ -40,6 +40,18 @@ const KNOWN_PLAIN: &[&str] = &[
     "basefont", "big", "center", "nobr", "noembed", "noframes", "plaintext", "rb", "rtc", "strike", "tt", "listing", "xmp", "menuitem", "slot",
 ];
 
+/// Interfaz de un elemento HTML con ese nombre local.
+pub(crate) fn html_interface(cx: &Cx, name: &str) -> ClassId {
+    let c = cx.c();
+    if let Some(id) = c.tags.get(name) {
+        return *id;
+    }
+    if name == "slot" {
+        return c.get("HTMLSlotElement");
+    }
+    if name.contains('-') || KNOWN_PLAIN.contains(&name) { c.get("HTMLElement") } else { c.get("HTMLUnknownElement") }
+}
+
 pub(crate) fn class_for_node(cx: &Cx, d: &Document, n: NodeId) -> ClassId {
     let c = cx.c();
     match d.get(n).map(|x| &x.data) {
@@ -53,6 +65,9 @@ pub(crate) fn class_for_node(cx: &Cx, d: &Document, n: NodeId) -> ClassId {
                 Namespace::Html => {
                     if let Some(id) = c.tags.get(&*name) {
                         return *id;
+                    }
+                    if *name == *"slot" {
+                        return c.get("HTMLSlotElement");
                     }
                     if name.contains('-') || KNOWN_PLAIN.contains(&&*name) {
                         c.get("HTMLElement")
@@ -72,6 +87,7 @@ pub(crate) fn class_for_node(cx: &Cx, d: &Document, n: NodeId) -> ClassId {
         Some(NodeData::Comment(_)) => c.get("Comment"),
         Some(NodeData::ProcessingInstruction { .. }) => c.get("ProcessingInstruction"),
         Some(NodeData::Doctype { .. }) => c.get("DocumentType"),
+        Some(NodeData::DocumentFragment) if d.is_shadow_root(n) => c.get("ShadowRoot"),
         Some(NodeData::DocumentFragment) => c.get("DocumentFragment"),
         Some(NodeData::Document) => {
             if n == d.root() {
@@ -115,5 +131,8 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::data::register(cx, rt, &mut reg)?;
     crate::net::register(cx, rt, &mut reg)?;
     crate::window_api::register(cx, rt, &mut reg)?;
+    crate::custom::register(cx, rt, &mut reg)?;
+    crate::shadow::register(cx, rt, &mut reg)?;
+    crate::extras::register(cx, rt, &mut reg)?;
     Ok(Classes { keeper, by_name: reg.by_name, tags })
 }

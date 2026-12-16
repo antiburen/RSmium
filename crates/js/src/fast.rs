@@ -63,7 +63,7 @@ impl Runtime {
     /// La busqueda de `key` en `o` puede no depender solo de su forma y su prototipo.
     fn exotic_for(&self, o: ObjId, key: PropKey) -> bool {
         match &self.heap.obj(o).kind {
-            Kind::Proxy(..) => true,
+            Kind::Proxy(..) | Kind::Namespace(_) => true,
             &Kind::Host(class, _) => self.host_hooks(class),
             Kind::Array(_) | Kind::Prim(_) => key == atom::LENGTH,
             // Las cadenas numericas canonicas ("1.5", "-0", "Infinity", "NaN") son indices.
@@ -238,7 +238,7 @@ impl Runtime {
             if let Some(ics) = self.warm_ics(code) {
                 ics[k].put(Ic { shape: LEX_SHAPE, slot, proto: ProtoRef::NONE, holder: g, epoch: 0, kind: IcKind::Own });
             }
-        } else if !matches!(self.heap.obj(g).kind, Kind::Proxy(..) | Kind::Host(..))
+        } else if !matches!(self.heap.obj(g).kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_))
             && let Some((slot, _)) = self.heap.lookup(self.heap.obj(g).shape, PropKey::Str(id))
             && let Some(ics) = self.warm_ics(code)
         {

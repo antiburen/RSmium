@@ -187,11 +187,18 @@ fn woff2(data: &[u8]) -> Result<Vec<u8>, FontError> {
     }
     let mut xmins: Vec<i16> = Vec::new();
     if let Some(g) = glyf_t {
-        let (glyf, loca, xm) = reconstruct_glyf(g).ok_or(m)?;
-        if loca.len() != loca_orig && loca_orig != 0 {
+        let (glyf, offsets, xm) = reconstruct_glyf(g).ok_or(m)?;
+        let short = u16_at(g, 6) == Some(0);
+        if loca_orig != 0 && loca_orig != offsets.len() * if short { 2 } else { 4 } {
             return Err(m);
         }
         xmins = xm;
+        let (loca, long) = build_loca(&offsets, short);
+        if long
+            && let Some(f) = tables.iter_mut().find(|t| &t.0 == b"head").and_then(|t| t.1.get_mut(50..52))
+        {
+            f.copy_from_slice(&1u16.to_be_bytes());
+        }
         tables.push((*b"glyf", glyf));
         tables.push((*b"loca", loca));
     }
@@ -237,10 +244,24 @@ fn with_sign(flag: u8, v: i32) -> i32 {
     if flag & 1 != 0 { v } else { -v }
 }
 
-/// Reconstruye glyf y loca; devuelve tambien el xMin de cada glifo.
-fn reconstruct_glyf(d: &[u8]) -> Option<(Vec<u8>, Vec<u8>, Vec<i16>)> {
+/// Tabla loca, y si usa el formato largo. Los glifos reconstruidos ocupan mas que los
+/// originales: aunque la fuente declare el corto (`short`), puede que ya no quepan en el.
+fn build_loca(offsets: &[usize], short: bool) -> (Vec<u8>, bool) {
+    let short = short && offsets.last().is_none_or(|&o| o / 2 <= 0xFFFF);
+    let mut loca = Vec::with_capacity(offsets.len() * 4);
+    for &o in offsets {
+        if short {
+            loca.extend_from_slice(&((o / 2) as u16).to_be_bytes());
+        } else {
+            loca.extend_from_slice(&(o as u32).to_be_bytes());
+        }
+    }
+    (loca, !short)
+}
+
+/// Reconstruye glyf; devuelve tambien donde empieza cada glifo (y el final) y su xMin.
+fn reconstruct_glyf(d: &[u8]) -> Option<(Vec<u8>, Vec<usize>, Vec<i16>)> {
     let ng = u16_at(d, 4)? as usize;
-    let index_fmt = u16_at(d, 6)?;
     let option = u16_at(d, 2)?;
     let mut off = 36usize;
     let mut stream = |i: usize| -> Option<Reader> {
@@ -260,17 +281,10 @@ fn reconstruct_glyf(d: &[u8]) -> Option<(Vec<u8>, Vec<u8>, Vec<i16>)> {
     let bitmap_len = 4 * ng.div_ceil(32);
     let bbox_bitmap = bbox.bytes(bitmap_len)?;
     let mut glyf = Vec::new();
-    let mut loca = Vec::with_capacity((ng + 1) * 4);
+    let mut offsets = Vec::with_capacity(ng + 1);
     let mut xmins = Vec::with_capacity(ng);
-    let push_loca = |loca: &mut Vec<u8>, v: usize| {
-        if index_fmt == 0 {
-            loca.extend_from_slice(&((v / 2) as u16).to_be_bytes());
-        } else {
-            loca.extend_from_slice(&(v as u32).to_be_bytes());
-        }
-    };
     for g in 0..ng {
-        push_loca(&mut loca, glyf.len());
+        offsets.push(glyf.len());
         let nc = ncont.i16()?;
         let has_bbox = bbox_bitmap[g / 8] & (0x80 >> (g % 8)) != 0;
         if nc == 0 {
@@ -410,6 +424,18 @@ fn reconstruct_glyf(d: &[u8]) -> Option<(Vec<u8>, Vec<u8>, Vec<i16>)> {
             return None;
         }
     }
-    push_loca(&mut loca, glyf.len());
-    Some((glyf, loca, xmins))
+    offsets.push(glyf.len());
+    Some((glyf, offsets, xmins))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_loca;
+
+    #[test]
+    fn loca_grows_when_glyphs_do_not_fit() {
+        assert_eq!(build_loca(&[0, 4, 0x1FFFC], true), (vec![0, 0, 0, 2, 0xFF, 0xFE], false));
+        assert_eq!(build_loca(&[0, 0x20000], true), (vec![0, 0, 0, 0, 0, 2, 0, 0], true));
+        assert_eq!(build_loca(&[0, 4], false), (vec![0, 0, 0, 0, 0, 0, 0, 4], true));
+    }
 }

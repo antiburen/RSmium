@@ -290,7 +290,18 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
     ),
     ("HTMLTableRowElement", "HTMLElement", &["tr"], &[("align", R::S("align")), ("ch", R::S("char")), ("chOff", R::S("charoff")), ("vAlign", R::S("valign")), ("bgColor", R::S("bgcolor"))]),
     ("HTMLTableSectionElement", "HTMLElement", &["thead", "tbody", "tfoot"], &[("align", R::S("align")), ("ch", R::S("char")), ("chOff", R::S("charoff")), ("vAlign", R::S("valign"))]),
-    ("HTMLTemplateElement", "HTMLElement", &["template"], &[]),
+    (
+        "HTMLTemplateElement",
+        "HTMLElement",
+        &["template"],
+        &[
+            ("shadowRootMode", R::E("shadowrootmode", &["open", "closed"], "", "")),
+            ("shadowRootDelegatesFocus", R::B("shadowrootdelegatesfocus")),
+            ("shadowRootClonable", R::B("shadowrootclonable")),
+            ("shadowRootSerializable", R::B("shadowrootserializable")),
+            ("shadowRootSlotAssignment", R::E("shadowrootslotassignment", &["named", "manual"], "named", "named")),
+        ],
+    ),
     (
         "HTMLTextAreaElement",
         "HTMLElement",
@@ -357,7 +368,7 @@ pub(crate) fn parse_float(s: &str) -> Option<f64> {
     None
 }
 
-fn reflect(c: Cls, prop: &'static str, r: R) -> Cls {
+pub(crate) fn reflect(c: Cls, prop: &'static str, r: R) -> Cls {
     match r {
         R::S(a) => {
             let (g, s) = crate::element::reflect_str(a);
@@ -1224,7 +1235,7 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
 
 /// Registra `HTMLElement` y todas sus subclases. Devuelve etiqueta -> clase.
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<HashMap<&'static str, ClassId>> {
-    html_element_class(cx, reg).node(rt, reg);
+    html_element_class(cx, reg).ctor(crate::custom::html_ctor).node(rt, reg);
     let mut tags = HashMap::new();
     for &(name, parent, tag_list, attrs) in HTML_CLASSES {
         let mut c = Cls::new(cx, name).parent(reg.get(parent));
@@ -1232,6 +1243,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
             c = reflect(c, p, r);
         }
         c = class_extras(cx, name, c);
+        if name != "HTMLUnknownElement" && !tag_list.is_empty() {
+            c = c.ctor(crate::custom::html_ctor);
+        }
         let id = c.node(rt, reg);
         for &t in tag_list {
             tags.insert(t, id);

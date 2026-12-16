@@ -73,6 +73,7 @@ impl Document {
             }
         }
         self.version += 1;
+        self.shadow_after_link(parent, child);
     }
 
     /// Separa el nodo de su padre conservando su subarbol. No libera memoria.
@@ -97,6 +98,7 @@ impl Document {
             }
         }
         self.version += 1;
+        self.shadow_after_unlink(parent, id);
     }
 
     /// Separa y libera el nodo con todo su subarbol, incluido el contenido de `<template>`.
@@ -111,7 +113,10 @@ impl Document {
         while let Some(n) = stack.pop() {
             stack.extend(self.children(n));
             stack.extend(self.element(n).and_then(|e| e.template_contents));
+            stack.extend(self.shadow_root(n));
+            self.shadow_forget(n);
             self.form_owners.remove(&n);
+            self.custom.remove(&n);
             let slot = &mut self.slots[n.index as usize];
             if slot.generation == n.generation && slot.node.take().is_some() {
                 // Un hueco con la generacion agotada se retira en vez de repetir ids.
@@ -138,8 +143,12 @@ impl Document {
         Descendants { doc: self, top: id, next: self.get(id).and_then(|n| n.first_child) }
     }
 
+    /// Conectado al documento, atravesando los limites de sombra.
     pub fn is_connected(&self, id: NodeId) -> bool {
-        id == self.root || self.ancestors(id).any(|a| a == self.root)
+        if self.shadows.is_empty() {
+            return id == self.root || self.ancestors(id).any(|a| a == self.root);
+        }
+        self.shadow_including_root(id) == self.root
     }
 }
 

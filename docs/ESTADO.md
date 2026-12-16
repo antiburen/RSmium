@@ -2,7 +2,7 @@
 
 | Crate | Estado |
 |---|---|
-| dom | Árbol en arena con ids generacionales, recorridos iterativos y pruebas |
+| dom | Árbol en arena con ids generacionales, recorridos iterativos, árboles de sombra con slots y árbol aplanado, y pruebas |
 | html | Parser HTML completo (tokenizador, construcción del árbol, fragmentos, serialización, codificaciones) |
 | url | URL Standard completo, IDNA, orígenes y sitios (Public Suffix List) |
 | sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer, TLS (Schannel), CNG y DPAPI |
@@ -12,12 +12,12 @@
 | text | Fuentes OpenType (TrueType, CFF, variables, color, WOFF/WOFF2), base de fuentes, shaping, bidi, saltos de línea y rasterizado de glifos |
 | gfx | Display list con formato binario validado y rasterizador por software en paralelo, por tiles y por zonas dañadas |
 | css | Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA |
-| js | ES2023 en scripts: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
+| js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
-| webapi | API web para scripts: DOM, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
-| engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos |
+| webapi | API web para scripts y módulos (grafos, mapas de importación, `import()`): DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
+| engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos y de módulo |
 
 ## html
 
@@ -26,7 +26,9 @@ Los 4 fallos son casos `<?...` que el estándar actual trata como instrucciones 
 
 No soportado:
 - Codificaciones CJK heredadas (gbk, gb18030, big5, euc-jp, iso-2022-jp, shift_jis, euc-kr): esas páginas se leen como windows-1252.
-- Shadow DOM declarativo (`shadowrootmode`), custom elements, sanitizer y parseo especulativo.
+- Sanitizer y parseo especulativo. El Shadow DOM declarativo (`<template shadowrootmode>`) sí se analiza, salvo en el
+  análisis de fragmentos (como en el estándar; no hay `setHTMLUnsafe`).
+- Los custom elements no se construyen al crearlos el parser: se mejoran al empezar la siguiente tarea (ver webapi).
 - Informe de errores de parseo.
 - A partir de 512 elementos abiertos, el contenido más profundo se aplana como hermanos.
 
@@ -111,19 +113,24 @@ No soportado o pendiente:
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
 - `mask-*`, propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
 - Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
-- Selectores de Shadow DOM.
+- Estilos encapsulados: hojas por árbol de sombra (`<style>` y `adoptedStyleSheets`), `:host`, `:host()`,
+  `:host-context()`, `::slotted()`, `::part()` y orden de los contextos de encapsulado; la herencia sigue el árbol
+  aplanado. Sin `exportparts`. Las dependencias de las hojas de sombra no se registran: un cambio en un elemento de un
+  árbol de sombra, anfitrión o asignado a un slot recalcula su subárbol; `:host-context()` no se invalida al cambiar
+  los ancestros del anfitrión.
 - Los valores se releen normalizados (`red` como `rgb(255, 0, 0)`), no como se escribieron.
 - Con `:has()` en alguna hoja, insertar o quitar nodos recalcula todo el documento.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.
 
 ## js
 
-Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 39 081 de 39 189 pruebas aplicables (99,72 %).
-Contando como fallo las 9 808 omitidas por características no soportadas, 79,76 %. Sin compilación JIT, por seguridad:
+Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 40 191 de 40 299 pruebas aplicables (99,73 %),
+incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior y módulos JSON.
+Contando como fallo las 8 698 omitidas por características no soportadas, 82,03 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
 
 No soportado o pendiente:
-- Módulos ES: se analizan, pero no se evalúan; `import()` rechaza su promesa.
+- Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.
 - `Intl`, `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y varios realms por runtime.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
 - RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
@@ -146,7 +153,8 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
 - Un script colgado se corta a los 20 s; a los 8 s el navegador ya ofrece esperar o salir. Heap de 384 MB por página.
 
 No soportado o pendiente:
-- `document.referrer` llega vacío y `history.length` vale 1; `sessionStorage` se pierde si la pestaña cambia de sitio.
+- `document.referrer` sale de la navegación con su política (vacío al volver atrás o recargar); `history.length` es el
+  de la pestaña, con un máximo de 50. `sessionStorage` se pierde si la pestaña cambia de sitio.
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
@@ -169,6 +177,7 @@ No soportado o pendiente:
 - Anotaciones `ruby`, `text-wrap: balance/pretty`, perspectiva y 3D (se aplanan a 2D).
 - Al partir una palabra no se vuelve a dar forma a sus letras (se nota en árabe).
 - Más allá de 150 niveles de cajas, el contenido se aplana como hermanos.
+- Las cajas salen del árbol aplanado (Shadow DOM), pero los contadores y la numeración de listas siguen el árbol del DOM.
 - Consumo alto en páginas de mucho texto: unos 57 MiB para 10 000 párrafos.
 - Una caja ajustada al contenido con `overflow: auto` no se ensancha al aparecer la barra de desplazamiento.
 
@@ -178,16 +187,39 @@ Conformidad medida con web-platform-tests (`dom`, `html/dom` y `domparsing`): 64
 La cifra la domina `html/dom`, casi todo reflexión de atributos (95,6 %); sin ese directorio es el 49,7 %.
 El arnés solo termina en 722 de 1 302 archivos, sobre todo por la falta de iframes.
 
+Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
+de incorporarlos: `custom-elements` del 0,4 % al 70,2 % (3 169 de 4 514 subpruebas), `shadow-dom` del 2,7 % al 34 % (366 de 1 078) y `dom`
+del 61,4 % al 62,1 %. Lo que falta en `shadow-dom` es sobre todo foco, `relatedTarget` y propuestas aún en borrador.
+
 Contra la huella digital: `navigator` y `screen` dan valores genéricos y redondeados, `performance.now` tiene
-0,1 ms de resolución y no existen `deviceMemory`, `connection`, `getBattery` ni `userAgentData`.
+0,1 ms de resolución, `visualViewport` repite `innerWidth`/`innerHeight` con escala 1, `document.fonts` no enumera
+fuentes y no existen `deviceMemory`, `connection`, `getBattery` ni `userAgentData`.
+
+Custom elements: definición, mejora (también de los elementos del parser), reacciones con su pila de colas y la cola de
+respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatures` y `ElementInternals` con
+`shadowRoot` y `states`. Shadow DOM: `attachShadow`, slots con asignación por nombre y manual, `slotchange`,
+`composedPath` y redirección de eventos, `getRootNode({composed})`, hojas construidas (`new CSSStyleSheet`,
+`replace`) y `adoptedStyleSheets`. Los elementos con `id` (y los `embed`, `form`, `img` y `object` con `name`) son
+propiedades de la ventana, por detrás de los globales reales.
+
+Módulos: se descargan en paralelo con CORS, cada uno pasa por la CSP y por `integrity` (atributo o mapa de importación), y
+los que fallan por la red se pueden reintentar. Límites por página: 10 000 módulos, 1 000 niveles, 32 MiB por módulo y
+128 MiB en total. No admiten CSS (`type: "css"`) y la CSP no se vuelve a comprobar tras una redirección.
 
 No soportado (las API ausentes faltan de verdad, no son simulacros):
-- Acceso a los elementos por `id` como variables globales, `PerformanceObserver`, `document.fonts`, `navigator.sendBeacon`
-  y `visualViewport`.
-- Shadow DOM, custom elements, Web Animations, fullscreen y popover.
+- Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
+  están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
+  (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.
+- Shadow DOM: `delegatesFocus` y la navegación con tabulador no entran en las sombras; `elementFromPoint` y
+  `relatedTarget` no se redirigen; las `<link rel=stylesheet>` de un árbol de sombra no se cargan; no se clonan ni
+  serializan raíces de sombra (`clonable`, `getHTML`). Con varios elementos del mismo nombre, la ventana da el primero.
+- `PerformanceObserver` solo conoce `mark`, `measure` y `navigation` (sin `paint` ni `resource`), y los tiempos de la
+  navegación son los del cambio de `readyState`. `document.fonts.check` responde según haya terminado la carga y
+  `load` no devuelve fuentes; no existe `FontFace`.
+- Web Animations, fullscreen y popover.
 - `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
 - Contextos de canvas, WebGL, reproducción de medios, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
-- Iframes sin documento propio; módulos ES sin evaluar; XHR síncrono; `document.write` fuera del análisis.
+- Iframes sin documento propio; XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.
@@ -197,18 +229,20 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 Comparado a la vista con Chrome 159 sin JavaScript: example.org, Hacker News, DuckDuckGo lite, rust-lang.org,
 Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde el logotipo en color y varios iconos.
 
-Con scripts (clásicos, en el orden del estándar: bloqueantes, `defer`, `async`, `document.write`), medido en release en
-diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (The Guardian, 5,8 s), `load` entre 150 ms y
-1,1 s, 18 a 124 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
-con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. Cinco de los diez
-sitios cargan módulos ES que no se ejecutan (GitHub, MDN, DuckDuckGo, El País, The Guardian): se ve su contenido
-estático; DuckDuckGo cae a su versión HTML. docs.rs necesita custom elements.
+Con scripts (clásicos y módulos, en el orden del estándar: bloqueantes, `defer`, `async`, `document.write`), medido en release en
+diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 0,8 s, porque antes
+compila 68 módulos; The Guardian, 2,5 s), `load` entre 175 ms y 1,1 s (The Guardian, 4,3 s), 18 a 126 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
+con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. The Guardian monta ya sus
+componentes con módulos. GitHub, MDN y docs.rs ejecutan los suyos hasta que piden custom elements, y conservan su
+contenido estático. DuckDuckGo queda en blanco porque su versión con módulos exige `Intl`; antes servía la de HTML.
 
 El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su
 código, y las consultas de geometría y estilo que hace un script ven sus propios cambios.
 
 No soportado o pendiente:
-- Con scripts: los scripts no esperan a las hojas de estilo pendientes; las hojas que añade un script van al final de la
+- Shadow DOM: estilo, layout, pintura y punteria usan el árbol aplanado; las `<link>` de hojas dentro de una sombra
+  no se cargan.
+- Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
   cascada; `scroll` solo se avisa para el documento; los eventos de transición no llevan `propertyName`; la selección
   hecha por scripts no se pinta; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.

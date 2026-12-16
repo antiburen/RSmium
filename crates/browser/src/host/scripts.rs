@@ -160,7 +160,7 @@ impl ScriptPolicy {
     }
 
     /// Mensaje que precede al documento `doc` de `page`.
-    pub fn context(&self, page: PageId, doc: DocumentId, ctx: &DocContext, net: &NetContext) -> ToRenderer {
+    pub fn context(&self, page: PageId, doc: DocumentId, ctx: &DocContext, net: &NetContext, referrer: String, history_length: u32) -> ToRenderer {
         let enabled = self.allows(&ctx.url);
         let opaque = ctx.origin.is_opaque();
         let (mut cookies, mut local, mut visited) = (String::new(), Vec::new(), Vec::new());
@@ -188,7 +188,7 @@ impl ScriptPolicy {
         {
             visited = list.iter().cloned().collect();
         }
-        ToRenderer::ScriptContext { page, doc, enabled, cookies_allowed: enabled && !opaque, cookies, local, visited, referrer: String::new(), history_length: 1, time_origin_ms: unix_ms() }
+        ToRenderer::ScriptContext { page, doc, enabled, cookies_allowed: enabled && !opaque, cookies, local, visited, referrer, history_length: history_length.max(1), time_origin_ms: unix_ms() }
     }
 }
 

@@ -283,7 +283,7 @@ impl Runtime {
     }
 
     // ---- entrada y salida de la maquina ----
-    fn enter(&mut self) {
+    pub(crate) fn enter(&mut self) {
         if self.frames.is_empty() && self.native_depth == 0 {
             self.tmp.clear();
             self.ticks = TICKS;
@@ -310,7 +310,7 @@ impl Runtime {
             }
         }
     }
-    fn leave<T>(&mut self, r: Res<T>) -> Result<T, JsError> {
+    pub(crate) fn leave<T>(&mut self, r: Res<T>) -> Result<T, JsError> {
         let top = self.frames.is_empty() && self.native_depth == 0;
         let out = match r {
             Ok(v) => Ok(v),
@@ -341,7 +341,7 @@ impl Runtime {
         let read = |rt: &mut Runtime, key: PropKey| -> Option<String> {
             let mut cur = e.as_obj()?;
             for _ in 0..32 {
-                if matches!(rt.heap.obj(cur).kind, Kind::Proxy(..) | Kind::Host(..)) {
+                if matches!(rt.heap.obj(cur).kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_)) {
                     return None;
                 }
                 match rt.own(cur, key) {

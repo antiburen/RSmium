@@ -37,11 +37,11 @@ fn antihuellas() {
         eq(navigator.plugins.length, 0); eq(navigator.mimeTypes.length, 0); eq(navigator.webdriver, false); eq(navigator.language, 'en-US');
         eq('deviceMemory' in navigator, false); eq('getBattery' in navigator, false); eq('connection' in navigator, false);
         eq('mediaDevices' in navigator, false); eq('geolocation' in navigator, false); eq('clipboard' in navigator, false); eq('serviceWorker' in navigator, false);
-        eq('userAgentData' in navigator, false); eq('sendBeacon' in navigator, false);
+        eq('userAgentData' in navigator, false); eq('sendBeacon' in navigator, true);
         eq(screen.width % 100, 0); eq(screen.colorDepth, 24); eq(devicePixelRatio, 1);
         const t = performance.now(); eq(Math.round(t * 10) / 10, t, 'resolucion reducida');
         eq('WebSocket' in window, false); eq('Worker' in window, false); eq('indexedDB' in window, false); eq('caches' in window, false);
-        eq('customElements' in window, false); eq('ShadowRoot' in window, false); eq('Audio' in window, false); eq('RTCPeerConnection' in window, false);
+        eq('customElements' in window, true); eq('Audio' in window, false); eq('RTCPeerConnection' in window, false);
         eq('CanvasRenderingContext2D' in window, false); eq('WebGLRenderingContext' in window, false); eq('Notification' in window, false);
         "#,
     );

@@ -5,9 +5,13 @@
 //! son iterativos, porque la profundidad del arbol la decide la pagina.
 
 mod atom;
+mod custom;
+mod shadow;
 mod tree;
 
 pub use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS};
+pub use custom::{CustomState, is_valid_custom_element_name};
+pub use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow};
 pub use tree::{Ancestors, Children, Descendants};
 
 use std::collections::HashMap;
@@ -171,6 +175,24 @@ pub struct Document {
     version: u64,
     /// Formulario que el parser asocio a cada control. Aparte porque pocos nodos lo tienen.
     form_owners: HashMap<NodeId, NodeId>,
+    /// Estado de elemento personalizado guardado (los demas se deducen del nombre).
+    custom: HashMap<NodeId, CustomState>,
+    /// Raiz de sombra -> sus datos.
+    shadows: HashMap<NodeId, ShadowRoot>,
+    /// Anfitrion -> raiz de sombra.
+    shadow_of: HashMap<NodeId, NodeId>,
+    /// Slot -> nodos asignados, en orden.
+    assigned: HashMap<NodeId, Vec<NodeId>>,
+    /// Nodo asignado -> su slot y su posicion en el.
+    slot_of: HashMap<NodeId, (NodeId, u32)>,
+    /// Cambios del arbol aplanado pendientes de leer por el estilo y el layout.
+    flat_changes: std::cell::RefCell<Vec<NodeId>>,
+    /// Hojas adoptadas (`adoptedStyleSheets`) por raiz de arbol, opacas para este crate.
+    adopted: HashMap<NodeId, Vec<std::rc::Rc<dyn std::any::Any>>>,
+    adopted_version: u64,
+    /// Asignaciones manuales (`slot.assign()`).
+    manual: HashMap<NodeId, Vec<NodeId>>,
+    slot_changes: Vec<NodeId>,
     pub quirks_mode: QuirksMode,
 }
 
@@ -189,6 +211,16 @@ impl Document {
             root,
             version: 0,
             form_owners: HashMap::new(),
+            custom: HashMap::new(),
+            shadows: HashMap::new(),
+            shadow_of: HashMap::new(),
+            assigned: HashMap::new(),
+            slot_of: HashMap::new(),
+            flat_changes: Default::default(),
+            adopted: HashMap::new(),
+            adopted_version: 0,
+            manual: HashMap::new(),
+            slot_changes: Vec::new(),
             quirks_mode: QuirksMode::default(),
         };
         doc.create(NodeData::Document);

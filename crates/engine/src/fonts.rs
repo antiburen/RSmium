@@ -34,6 +34,7 @@ enum State {
 }
 
 struct Face {
+    id: usize,
     rule: Rc<FontFaceRule>,
     family: String,
     state: State,
@@ -66,20 +67,20 @@ impl FontSource for PageSource {
     }
 }
 
-/// Descarga que hay que iniciar.
+/// Descarga que hay que iniciar; `face` es el identificador de la cara.
 pub(crate) struct FontRequest {
     pub face: usize,
     pub url: rsm_css::values::UrlRef,
 }
 
-type Opened = (u64, usize, Option<Font>);
+type Opened = (usize, Option<Font>);
 
 pub(crate) struct WebFonts {
     base: Arc<FontDb>,
     faces: Vec<Face>,
     by_family: HashMap<String, Vec<usize>>,
-    /// Cambia al sustituir la lista de reglas, para descartar resultados antiguos.
-    generation: u64,
+    /// Ultimo identificador de cara repartido: una descarga cuya cara ya no existe se ignora.
+    next_id: usize,
     bytes: usize,
     tx: Sender<Opened>,
     rx: Receiver<Opened>,
@@ -93,7 +94,7 @@ pub(crate) struct WebFonts {
 impl WebFonts {
     pub fn new(base: Arc<FontDb>, waker: Waker) -> Self {
         let (tx, rx) = channel();
-        Self { base, faces: Vec::new(), by_family: HashMap::new(), generation: 0, bytes: 0, tx, rx, waker, keys: Vec::new(), stale: false }
+        Self { base, faces: Vec::new(), by_family: HashMap::new(), next_id: 0, bytes: 0, tx, rx, waker, keys: Vec::new(), stale: false }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -107,16 +108,22 @@ impl WebFonts {
         if same {
             return false;
         }
-        // Las descargas en curso se identifican por posicion: solo se conserva el prefijo.
-        let keep = rules.iter().zip(&self.faces).take_while(|(a, b)| Rc::ptr_eq(a, &b.rule) || **a == b.rule).count();
-        let lost = self.faces[keep..].iter().any(|f| matches!(f.state, State::Ready { .. }));
-        self.faces.truncate(keep);
-        if lost {
-            self.generation += 1;
+        // Las caras que siguen, esten donde esten, conservan su estado y su descarga.
+        let mut old: Vec<Option<Face>> = std::mem::take(&mut self.faces).into_iter().map(Some).collect();
+        for rule in rules.into_iter().take(MAX_WEB_FONTS) {
+            let same = |f: &&mut Option<Face>| f.as_ref().is_some_and(|f| Rc::ptr_eq(&rule, &f.rule) || *rule == *f.rule);
+            let face = old.iter_mut().find(same).and_then(Option::take).unwrap_or_else(|| {
+                self.next_id += 1;
+                Face { id: self.next_id, family: rule.family.trim().to_lowercase(), rule, state: State::Idle, next: 0, buf: Vec::new() }
+            });
+            self.faces.push(face);
         }
-        for rule in rules.into_iter().skip(keep).take(MAX_WEB_FONTS.saturating_sub(keep)) {
-            let family = rule.family.trim().to_lowercase();
-            self.faces.push(Face { rule, family, state: State::Idle, next: 0, buf: Vec::new() });
+        let mut lost = false;
+        for f in old.into_iter().flatten() {
+            if let State::Ready { data, .. } = f.state {
+                lost = true;
+                self.bytes = self.bytes.saturating_sub(data.map_or(0, |d| d.len()));
+            }
         }
         self.by_family.clear();
         for (i, f) in self.faces.iter().enumerate() {
@@ -242,7 +249,7 @@ impl WebFonts {
                             _ => now,
                         };
                         f.state = State::Loading { since };
-                        return Some(FontRequest { face: i, url: url.clone() });
+                        return Some(FontRequest { face: f.id, url: url.clone() });
                     }
                 }
             }
@@ -251,8 +258,8 @@ impl WebFonts {
         None
     }
 
-    pub fn receive(&mut self, i: usize, data: &[u8]) {
-        if let Some(f) = self.faces.get_mut(i)
+    pub fn receive(&mut self, id: usize, data: &[u8]) {
+        if let Some(f) = self.faces.iter_mut().find(|f| f.id == id)
             && f.buf.len() + data.len() <= MAX_FONT_BYTES
         {
             f.buf.extend_from_slice(data);
@@ -260,14 +267,15 @@ impl WebFonts {
     }
 
     /// Fin de una descarga. Si fallo, devuelve la del siguiente origen.
-    pub fn finish(&mut self, i: usize, ok: bool, now: Instant) -> Option<FontRequest> {
-        let f = self.faces.get_mut(i)?;
+    pub fn finish(&mut self, id: usize, ok: bool, now: Instant) -> Option<FontRequest> {
+        let i = self.faces.iter().position(|f| f.id == id)?;
+        let f = &mut self.faces[i];
         if !ok || f.buf.is_empty() || f.buf.len() >= MAX_FONT_BYTES {
             return self.start(i, now);
         }
-        let (buf, tx, waker, g) = (std::mem::take(&mut f.buf), self.tx.clone(), self.waker.clone(), self.generation);
+        let (buf, tx, waker) = (std::mem::take(&mut f.buf), self.tx.clone(), self.waker.clone());
         pool::spawn(move || {
-            if tx.send((g, i, Font::from_bytes(buf, 0).ok())).is_ok() {
+            if tx.send((id, Font::from_bytes(buf, 0).ok())).is_ok() {
                 waker();
             }
         });
@@ -278,10 +286,8 @@ impl WebFonts {
     /// pagina y si alguna cara se descarto (su texto, quiza oculto, pasa a la de reserva).
     pub fn poll(&mut self, now: Instant) -> (Vec<FontRequest>, bool, bool) {
         let (mut retry, mut changed, mut dropped) = (Vec::new(), false, false);
-        while let Ok((g, i, font)) = self.rx.try_recv() {
-            if g != self.generation || i >= self.faces.len() {
-                continue;
-            }
+        while let Ok((id, font)) = self.rx.try_recv() {
+            let Some(i) = self.faces.iter().position(|f| f.id == id) else { continue };
             let fits = font.as_ref().is_some_and(|f| self.bytes + f.data_bytes() <= FONT_BUDGET);
             let Some(font) = font.filter(|_| fits) else {
                 retry.extend(self.start(i, now));
