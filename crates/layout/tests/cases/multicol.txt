@@ -1,0 +1,16 @@
+## dos columnas
+<div style="columns:2;width:400px;column-gap:20px">Texto que se reparte en dos columnas de la misma altura mas o menos, con varias lineas en cada una para ver el equilibrio.</div>
+## tres con parrafos
+<div style="column-count:3"><p>Primer parrafo con algo de texto que ocupa varias lineas en columnas estrechas.</p><p>Segundo parrafo con algo de texto que ocupa varias lineas en columnas estrechas.</p><p>Tercer parrafo.</p></div>
+## por ancho
+<div style="column-width:150px"><div style="height:40px"></div><div style="height:40px"></div><div style="height:40px"></div><div style="height:40px"></div></div>
+## alto fijo y relleno secuencial
+<div style="columns:3;height:100px;column-fill:auto"><div style="height:60px"></div><div style="height:60px"></div><div style="height:30px"></div></div>
+## bloques con borde
+<div style="columns:2;padding:10px;border:1px solid"><div style="border:2px solid;padding:5px">Texto dentro de una caja con borde que se parte entre dos columnas porque no cabe entera en la primera de ellas, o eso parece.</div></div>
+## imagen indivisible
+<div style="columns:2"><div style="height:30px"></div><img style="display:block" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='70'/%3E"><div style="height:30px"></div></div>
+## articulo
+<style>h2{margin:0 0 10px}p{margin:0 0 10px}</style><div style="columns:2;column-gap:30px"><h2>Titulo</h2><p>Un parrafo de introduccion que ocupa unas cuantas lineas de la primera columna del articulo.</p><p>Otro parrafo de desarrollo que ocupa tambien unas cuantas lineas y puede caer en la otra columna.</p><ul><li>uno</li><li>dos</li><li>tres</li></ul><p>Cierre.</p></div>
+## tarjetas indivisibles
+<style>.c{break-inside:avoid;height:50px;margin-bottom:10px}</style><div style="columns:3"><div class="c"></div><div class="c" style="height:80px"></div><div class="c"></div><div class="c"></div><div class="c"></div></div>

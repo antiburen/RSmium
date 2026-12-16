@@ -15,6 +15,7 @@
 | js | ES2023 en scripts: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio; **motor de páginas provisional que solo muestra texto** |
+| layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
 | el resto | En desarrollo o pendiente |
 
 ## html
@@ -141,3 +142,17 @@ No soportado o pendiente:
 - Las horas del historial se muestran en UTC; volver a una página enviada por POST la pide por GET.
 - Las cookies se borran todas a la vez, no por intervalo de tiempo.
 - El idioma de las peticiones y de la interfaz está fijado en español.
+
+## layout
+
+Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 290 de 302 casos (96 %).
+En casos aleatorios: 99,5 % en los pequeños, 97,3 % en los medianos y 92 % en los muy grandes.
+
+No soportado o pendiente:
+- Modos de escritura verticales, `::first-line`, `::first-letter` y guionado automático.
+- `subgrid` (se aproxima con pistas iguales), `column-span` y partir flex, grid o tablas entre columnas.
+- Anotaciones `ruby`, `text-wrap: balance/pretty`, perspectiva y 3D (se aplanan a 2D).
+- Al partir una palabra no se vuelve a dar forma a sus letras (se nota en árabe).
+- Más allá de 150 niveles de cajas, el contenido se aplana como hermanos.
+- Consumo alto en páginas de mucho texto: unos 57 MiB para 10 000 párrafos.
+- Una caja ajustada al contenido con `overflow: auto` no se ensancha al aparecer la barra de desplazamiento.

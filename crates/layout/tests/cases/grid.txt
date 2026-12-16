@@ -1,0 +1,94 @@
+## columnas fijas
+<div style="display:grid;grid-template-columns:100px 50px 200px"><div>a</div><div>b</div><div>c</div><div>d</div></div>
+## fr
+<div style="display:grid;grid-template-columns:1fr 2fr 100px;gap:10px"><div>a</div><div>b</div><div>c</div></div>
+## fr menor que uno
+<div style="display:grid;grid-template-columns:0.2fr 0.3fr"><div>a</div><div>b</div></div>
+## fr con contenido grande
+<div style="display:grid;width:200px;grid-template-columns:1fr 1fr"><div>palabralarguisimasinespacios</div><div>b</div></div><div style="display:grid;width:200px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)"><div>palabralarguisimasinespacios</div><div>b</div></div>
+## auto
+<div style="display:grid;grid-template-columns:auto auto"><div>a</div><div>texto mas largo</div></div><div style="display:grid;grid-template-columns:auto auto;justify-content:start"><div>a</div><div>texto mas largo</div></div>
+## min y max content
+<div style="display:grid;grid-template-columns:min-content max-content auto"><div>uno dos</div><div>uno dos</div><div>uno dos</div></div>
+## minmax
+<div style="display:grid;width:300px;grid-template-columns:minmax(50px,100px) minmax(100px,1fr)"><div>a</div><div>b</div></div><div style="display:grid;width:120px;grid-template-columns:minmax(50px,100px) minmax(50px,100px)"><div>a</div><div>b</div></div>
+## fit-content
+<div style="display:grid;grid-template-columns:fit-content(50px) fit-content(200px) 1fr"><div>uno dos tres</div><div>uno</div><div>x</div></div>
+## repeat
+<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px"><div>a</div><div>b</div><div>c</div><div>d</div></div>
+## auto-fill
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px"><div>a</div><div>b</div></div>
+## auto-fit
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px"><div>a</div><div>b</div></div>
+## auto-fill fijo
+<div style="display:grid;width:330px;grid-template-columns:repeat(auto-fill,100px);justify-content:center"><div>a</div><div>b</div><div>c</div><div>d</div></div>
+## filas
+<div style="display:grid;grid-template-rows:50px auto 30px"><div>a</div><div>b</div><div>c</div><div>d</div></div>
+## filas fr con alto
+<div style="display:grid;height:200px;grid-template-rows:1fr 2fr 50px"><div>a</div><div>b</div><div>c</div></div>
+## filas fr sin alto
+<div style="display:grid;grid-template-rows:1fr 2fr"><div style="height:20px"></div><div style="height:20px"></div></div>
+## auto rows
+<div style="display:grid;grid-auto-rows:40px;grid-template-columns:1fr 1fr"><div>a</div><div>b</div><div>c</div></div><div style="display:grid;grid-auto-rows:20px 30px"><div>a</div><div>b</div><div>c</div></div>
+## filas que se estiran
+<div style="display:grid;height:100px"><div>a</div><div>b</div></div>
+## colocacion por linea
+<div style="display:grid;grid-template-columns:repeat(4,50px);grid-auto-rows:20px"><div style="grid-column:2/4"></div><div style="grid-column:1/-1"></div><div style="grid-column:3;grid-row:3"></div><div style="grid-column:-2/-1;grid-row:1"></div></div>
+## span
+<div style="display:grid;grid-template-columns:repeat(3,50px);grid-auto-rows:20px"><div style="grid-column:span 2"></div><div style="grid-column:span 2"></div><div style="grid-row:span 2"></div><div></div></div>
+## denso
+<div style="display:grid;grid-template-columns:repeat(3,50px);grid-auto-rows:20px;grid-auto-flow:dense"><div style="grid-column:span 2"></div><div style="grid-column:span 2"></div><div></div><div></div></div>
+## flujo por columnas
+<div style="display:grid;grid-auto-flow:column;grid-template-rows:20px 20px;grid-auto-columns:50px"><div></div><div></div><div></div></div><div style="display:grid;grid-auto-flow:column;gap:5px"><div>a</div><div>bbbb</div></div>
+## areas
+<div style="display:grid;grid-template-areas:'h h' 'n m' 'f f';grid-template-columns:100px 1fr;grid-template-rows:30px 60px 20px"><div style="grid-area:m"></div><div style="grid-area:h"></div><div style="grid-area:f"></div><div style="grid-area:n"></div></div>
+## lineas con nombre
+<div style="display:grid;grid-template-columns:[a] 50px [b] 60px [c] 70px [d];grid-auto-rows:10px"><div style="grid-column:b/d"></div><div style="grid-column:a/c"></div><div style="grid-column:c"></div></div>
+## filas implicitas antes
+<div style="display:grid;grid-template-columns:50px 50px;grid-auto-columns:20px;grid-auto-rows:10px"><div style="grid-column:-4"></div><div style="grid-column:1"></div><div style="grid-column:4"></div></div>
+## alineacion de elementos
+<style>.g{display:grid;grid-template-columns:100px 100px;grid-auto-rows:50px}</style><div class="g" style="align-items:center;justify-items:center"><div>a</div><div style="width:20px;height:10px"></div></div><div class="g"><div style="justify-self:end;align-self:end">a</div><div style="justify-self:start">b</div></div>
+## alineacion de contenido
+<style>.g{display:grid;grid-template-columns:50px 50px;grid-auto-rows:20px;height:100px;width:200px}</style><div class="g" style="justify-content:center;align-content:center"><div></div><div></div><div></div></div><div class="g" style="justify-content:space-between;align-content:space-between"><div></div><div></div><div></div></div><div class="g" style="justify-content:space-evenly;align-content:end"><div></div><div></div></div>
+## place-items center
+<div style="display:grid;place-items:center;height:100px"><div style="width:30px;height:20px"></div></div>
+## margenes auto
+<div style="display:grid;grid-template-columns:100px"><div style="margin:auto;width:20px;height:10px"></div><div style="margin:5px"></div></div>
+## baseline
+<div style="display:grid;grid-template-columns:auto auto;align-items:baseline;justify-content:start"><div style="font-size:30px">A</div><div>b</div></div>
+## elementos que abarcan auto
+<div style="display:grid;grid-template-columns:auto auto auto;justify-content:start"><div style="grid-column:span 2;width:200px;height:10px"></div><div>c</div><div>a</div><div>bbb</div><div>c</div></div>
+## abarca con fijo
+<div style="display:grid;grid-template-columns:50px auto;justify-content:start"><div style="grid-column:span 2;width:200px;height:10px"></div><div>a</div><div>b</div></div>
+## porcentajes
+<div style="display:grid;width:400px;grid-template-columns:25% 75%;gap:5%"><div>a</div><div>b</div><div>c</div></div>
+## absoluto en grid
+<div style="display:grid;position:relative;grid-template-columns:100px 100px;grid-template-rows:50px 50px"><div style="position:absolute;grid-column:2;grid-row:2;inset:0"></div><div style="position:absolute;right:0;bottom:0;width:10px;height:10px"></div><div>a</div></div>
+## alto porcentual
+<div style="display:grid;grid-template-rows:100px"><div><div style="height:50%"></div></div></div><div style="display:grid;height:100px"><div style="height:50%"></div></div>
+## imagen en grid
+<div style="display:grid;grid-template-columns:100px 1fr"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="width:100%" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"></div>
+## grid anidado
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div style="display:grid;grid-template-columns:1fr 1fr"><div>a</div><div>b</div></div><div>c<br>c</div></div>
+## inline-grid
+<div>x <span style="display:inline-grid;grid-template-columns:20px 30px"><i>a</i><i>b</i></span> y</div>
+## ancho ajustado
+<div style="display:grid;width:max-content;grid-template-columns:auto 50px;gap:10px"><div>uno dos</div><div>x</div></div><div style="float:left"><div style="display:grid;grid-template-columns:1fr 1fr"><div>uno dos</div><div>x</div></div></div>
+## texto anonimo
+<div style="display:grid;grid-template-columns:100px 100px">suelto<b>negrita</b></div>
+## rtl
+<div dir="rtl" style="display:grid;grid-template-columns:50px 100px;width:300px"><div>a</div><div>b</div></div>
+## order
+<div style="display:grid;grid-template-columns:50px 50px"><div style="order:1">a</div><div>b</div></div>
+## min-width auto
+<div style="display:grid;width:100px;grid-template-columns:1fr"><div style="overflow:hidden">palabralarguisimasinespacios</div></div><div style="display:grid;width:100px"><div style="min-width:0">palabralarguisimasinespacios</div></div>
+## pagina completa
+<div style="display:grid;min-height:300px;grid-template-rows:auto 1fr auto"><header>cabecera</header><main>contenido</main><footer>pie</footer></div>
+## huecos y filas auto
+<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px 16px;padding:10px;border:1px solid"><div style="height:30px"></div><div></div><div></div><div style="height:15px"></div></div>
+## subgrid
+<div style="display:grid;grid-template-columns:50px 100px 70px"><div style="grid-column:2/4;display:grid;grid-template-columns:subgrid"><div>a</div><div>b</div></div></div>
+## margenes negativos y desborde
+<div style="display:grid;grid-template-columns:100px;grid-auto-rows:30px"><div style="margin:-5px"></div><div style="width:150px;height:50px"></div></div>
+## aspect-ratio en grid
+<div style="display:grid;grid-template-columns:repeat(3,1fr)"><div style="aspect-ratio:1"></div><div style="aspect-ratio:2"></div><div></div></div>

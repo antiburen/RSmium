@@ -1,0 +1,318 @@
+//! Mutaciones aleatorias con semilla fija: el layout incremental debe dar lo mismo que uno
+//! hecho desde cero.
+
+mod common;
+use common::*;
+use rsm_css::{Device, NoState, StyleEngine};
+use rsm_dom::{Document, NodeId};
+use rsm_layout::{Layout, StyleChange};
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % n.max(1)
+    }
+    fn pick<'a>(&mut self, v: &[&'a str]) -> &'a str {
+        v[self.next(v.len())]
+    }
+}
+
+const STYLES: &[&str] = &[
+    "",
+    "display:none",
+    "display:contents",
+    "display:flex",
+    "display:flex;flex-direction:column;height:120px",
+    "display:flex;flex-wrap:wrap;gap:4px",
+    "display:grid;grid-template-columns:1fr auto 50px",
+    "display:inline-block;padding:3px",
+    "display:inline",
+    "display:table",
+    "display:table-cell;vertical-align:middle",
+    "display:list-item;margin-left:30px;list-style:decimal",
+    "float:left;width:40%",
+    "float:right;margin:5px",
+    "clear:both",
+    "position:relative;top:3px;left:2px",
+    "position:absolute;right:0;bottom:0",
+    "position:absolute",
+    "position:fixed;top:5px",
+    "position:sticky;top:0",
+    "margin:20px 0",
+    "margin:-5px 10px 15px",
+    "padding:1em;border:2px solid",
+    "width:50%;height:50%",
+    "height:80px;overflow:auto",
+    "overflow:hidden;width:120px;white-space:nowrap;text-overflow:ellipsis",
+    "color:red;background:blue",
+    "opacity:.5;z-index:2",
+    "font-size:24px;line-height:1.1",
+    "text-align:center;letter-spacing:1px",
+    "flex:1;min-width:0",
+    "transform:translate(5px,5px)",
+    "columns:2",
+    "width:min-content",
+    "text-transform:uppercase;font-weight:bold",
+    "direction:rtl",
+    "counter-increment:c 2",
+];
+
+const SHEET: &str = "<style>.a{color:green}.b{font-size:20px}.c::before{content:counter(c) ' '}\
+    .d > *{margin:4px}.e{display:flex}.f::after{content:'fin';float:right}\
+    div:empty{height:7px}li:nth-child(2n){padding:2px}</style>";
+
+struct World {
+    doc: Document,
+    styles: StyleEngine,
+    layout: Layout,
+    device: Device,
+    root: NodeId,
+}
+
+fn elements(doc: &Document, root: NodeId) -> Vec<NodeId> {
+    let mut v: Vec<NodeId> = doc
+        .descendants(root)
+        .filter(|n| doc.element(*n).is_some())
+        .collect();
+    v.push(root);
+    v
+}
+
+impl World {
+    fn new() -> Self {
+        let p = page(&format!("{SHEET}<div id=r></div>"));
+        let root = p.id("r");
+        let device = p.styles.device().clone();
+        Self {
+            doc: p.doc,
+            styles: p.styles,
+            layout: p.layout,
+            device,
+            root,
+        }
+    }
+
+    fn insert(&mut self, rng: &mut Rng) {
+        let all = elements(&self.doc, self.root);
+        let parent = all[rng.next(all.len())];
+        let kids: Vec<NodeId> = self.doc.children(parent).collect();
+        let before = kids.get(rng.next(kids.len() + 1)).copied();
+        let node = if rng.next(3) == 0 {
+            let t = rng.pick(&[
+                "texto",
+                " uno dos tres ",
+                "   ",
+                "palabralarguisima otra",
+                "שלום",
+            ]);
+            self.doc.create_text(t)
+        } else {
+            let tag = rng.pick(&["div", "span", "p", "ul", "li", "b", "br", "ol", "button"]);
+            let e = self.doc.create_element(tag);
+            self.doc.set_attr(e, "style", rng.pick(STYLES));
+            e
+        };
+        self.doc.insert_before(parent, node, before).unwrap();
+        self.styles.node_inserted(&self.doc, node);
+        self.styles.text_changed(&self.doc, parent);
+        self.layout.children_changed(&self.doc, parent);
+    }
+
+    fn remove(&mut self, rng: &mut Rng, free: bool) {
+        let all: Vec<NodeId> = self.doc.descendants(self.root).collect();
+        if all.is_empty() {
+            return;
+        }
+        // Se prefieren subarboles pequenos, para que el documento crezca.
+        let picks = [0; 4].map(|_| all[rng.next(all.len())]);
+        let node = picks
+            .into_iter()
+            .min_by_key(|n| self.doc.descendants(*n).count())
+            .unwrap();
+        let n = self.doc.get(node).unwrap();
+        let (parent, prev, next) = (n.parent().unwrap(), n.prev_sibling(), n.next_sibling());
+        if free {
+            self.doc.free_subtree(node);
+        } else {
+            self.doc.detach(node);
+        }
+        self.styles
+            .node_removed(&self.doc, parent, node, prev, next);
+        self.layout.children_changed(&self.doc, parent);
+        if !free {
+            // Se vuelve a colgar en otro sitio.
+            let all = elements(&self.doc, self.root);
+            let to = all[rng.next(all.len())];
+            self.doc.append(to, node).unwrap();
+            self.styles.node_inserted(&self.doc, node);
+            self.layout.children_changed(&self.doc, to);
+        }
+    }
+
+    fn mutate(&mut self, rng: &mut Rng) {
+        let all = elements(&self.doc, self.root);
+        match rng.next(10) {
+            0..=3 => self.insert(rng),
+            4 => self.remove(rng, true),
+            5 => self.remove(rng, false),
+            6 | 7 => {
+                let e = all[rng.next(all.len())];
+                let old = self.doc.attr(e, "style").map(str::to_string);
+                self.doc.set_attr(e, "style", rng.pick(STYLES));
+                self.styles
+                    .attribute_changed(&self.doc, e, "style", old.as_deref());
+            }
+            8 => {
+                let e = all[rng.next(all.len())];
+                let old = self.doc.attr(e, "class").map(str::to_string);
+                self.doc
+                    .set_attr(e, "class", rng.pick(&["a", "b", "c", "d", "e", "f", ""]));
+                self.styles
+                    .attribute_changed(&self.doc, e, "class", old.as_deref());
+            }
+            _ => {
+                let texts: Vec<NodeId> = self
+                    .doc
+                    .descendants(self.root)
+                    .filter(|n| self.doc.get(*n).unwrap().as_text().is_some())
+                    .collect();
+                if texts.is_empty() {
+                    return;
+                }
+                let t = texts[rng.next(texts.len())];
+                let new = rng.pick(&["cambiado", "", "otro texto mas largo que antes", " "]);
+                if let Some(rsm_dom::NodeData::Text(s)) = self.doc.data_mut(t) {
+                    *s = new.to_string();
+                }
+                let parent = self.doc.get(t).unwrap().parent().unwrap();
+                self.styles.text_changed(&self.doc, parent);
+                self.layout.node_changed(&self.doc, t);
+            }
+        }
+    }
+
+    fn fresh(&self) -> (String, String) {
+        let (mut layout, _) = new_layout();
+        let mut styles = engine_for(&self.doc, self.device.clone());
+        styles.restyle(&self.doc, &NoState);
+        layout.update(&self.doc, &styles, StyleChange::Unknown);
+        (dump(&self.doc, &layout), paint_dump(&layout))
+    }
+}
+
+/// Lista de pintado sin identificadores internos.
+fn paint_dump(l: &Layout) -> String {
+    let mut s = String::new();
+    for i in l.paint() {
+        let source = l.paint_source(i);
+        let color = l.paint_style(i).map(|s| s.resolve_color(&s.text.color));
+        s.push_str(&format!("{:?} {:?} {source:?} {color:?}\n", i.kind, i.rect));
+        if let Some(g) = l.glyph_run(i) {
+            s.push_str(&format!("  {:?}\n", g.glyphs));
+        }
+    }
+    s
+}
+
+fn run(seed: u64, steps: usize, batch: usize) {
+    let mut rng = Rng(seed);
+    let mut w = World::new();
+    for _ in 0..40 {
+        w.insert(&mut rng);
+    }
+    for step in 0..steps {
+        for _ in 0..1 + rng.next(batch) {
+            w.mutate(&mut rng);
+        }
+        let s = w.styles.restyle(&w.doc, &NoState);
+        w.layout.update(&w.doc, &w.styles, s.into());
+        let (rects, paint) = w.fresh();
+        assert_eq!(
+            dump(&w.doc, &w.layout),
+            rects,
+            "semilla {seed}, paso {step}"
+        );
+        let got = paint_dump(&w.layout);
+        if got != paint {
+            let d = got.lines().zip(paint.lines()).find(|(a, b)| a != b);
+            panic!("pintura distinta: semilla {seed}, paso {step}: {d:?}");
+        }
+    }
+    // El documento final no es trivial.
+    assert!(dump(&w.doc, &w.layout).lines().count() > 10);
+}
+
+#[test]
+fn incremental_equals_full() {
+    for seed in 1..=12 {
+        run(seed * 0x9E37_79B9, 60, 3);
+    }
+}
+
+#[test]
+fn incremental_equals_full_in_batches() {
+    for seed in 1..=4 {
+        run(seed * 0x1234_5678_9ABC, 25, 20);
+    }
+}
+
+/// Un cambio pequeno en un documento grande solo rehace lo que lo rodea.
+#[test]
+fn small_change_is_cheap() {
+    let mut body = String::new();
+    for i in 0..500 {
+        body.push_str(&format!("<div><p id=p{i}>Parrafo {i}</p><p>Otro</p></div>"));
+    }
+    let mut p = page(&body);
+    let n = p.id("p250");
+    let t = p.doc.get(n).unwrap().first_child().unwrap();
+    if let Some(rsm_dom::NodeData::Text(s)) = p.doc.data_mut(t) {
+        *s = "cambiado".into();
+    }
+    p.layout.node_changed(&p.doc, t);
+    let s = p.update();
+    assert_eq!(s.shaped, 1, "{s:?}");
+    assert!(s.laid_out <= 8, "{s:?}");
+    // Un cambio de color no recoloca nada.
+    let old = p.doc.attr(n, "style").map(str::to_string);
+    p.doc.set_attr(n, "style", "color: red");
+    p.styles
+        .attribute_changed(&p.doc, n, "style", old.as_deref());
+    assert_eq!(p.update(), rsm_layout::LayoutStats::default());
+    // Sin cambios, nada.
+    assert_eq!(p.update(), rsm_layout::LayoutStats::default());
+}
+
+/// Semillas que en su dia dieron un resultado distinto al completo.
+#[test]
+fn past_failures() {
+    for seed in [
+        323_841_163_818,
+        403_474_236_888,
+        2_734_068_842_070,
+        4_069_250_033_877,
+    ] {
+        run(seed, 60, 3);
+    }
+    for seed in [27_040_737_178_803, 134_930_279_009_808, 136_806_965_098_491] {
+        run(seed, 60, 3);
+    }
+    for seed in [
+        10_508_399_130_530_700,
+        10_828_655_104_032_588,
+        44_675_708_303_513_376,
+    ] {
+        run(seed, 25, 20);
+    }
+    for seed in [
+        602_421_502_155_395_196,
+        617_233_340_929_857_516,
+        1_608_045_274_949_667_384,
+    ] {
+        run(seed, 25, 20);
+    }
+}

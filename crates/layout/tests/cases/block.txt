@@ -1,0 +1,159 @@
+## ancho auto y fijo
+<div><div style="width:200px;height:20px"></div><div style="height:10px"></div></div>
+## porcentajes
+<div style="width:300px"><div style="width:50%;height:10px;padding:5%;margin:10%"></div></div>
+## tercios sin desbordar
+<div style="width:100px"><div style="float:left;width:33.3333%;height:10px"></div><div style="float:left;width:33.3333%;height:10px"></div><div style="float:left;width:33.3333%;height:10px"></div></div>
+## border-box
+<div style="box-sizing:border-box;width:200px;height:50px;padding:10px;border:5px solid"><div style="height:100%"></div></div>
+## border-box menor que relleno
+<div style="box-sizing:border-box;width:10px;height:10px;padding:20px;border:5px solid"></div>
+## margenes auto
+<div style="width:200px;margin:0 auto;height:10px"></div><div style="width:200px;margin-left:auto;height:10px"></div><div style="width:200px;margin-right:auto;height:10px"></div>
+## margen auto sin sitio
+<div style="width:100px"><div style="width:200px;margin:0 auto;height:10px"></div></div>
+## margen negativo
+<div style="width:200px;margin-left:50px"><div style="margin:0 -20px;height:10px"></div></div>
+## colapso entre hermanos
+<div style="height:10px;margin-bottom:20px"></div><div style="height:10px;margin-top:30px"></div>
+## colapso con negativos
+<div style="height:10px;margin-bottom:20px"></div><div style="height:10px;margin-top:-30px"></div><div style="height:10px;margin-top:-5px;margin-bottom:-8px"></div><div style="height:10px;margin-top:15px"></div>
+## colapso padre hijo
+<div style="margin-top:10px"><div style="margin-top:30px;height:10px;margin-bottom:15px"></div></div><div style="height:5px"></div>
+## colapso profundo
+<div style="margin-top:5px"><div style="margin-top:10px"><div style="margin-top:40px"><div style="height:10px;margin-bottom:25px"></div></div></div></div><div style="margin-top:20px;height:5px"></div>
+## colapso roto por borde
+<div style="border-top:1px solid;margin-top:10px"><div style="margin-top:30px;height:10px;margin-bottom:15px"></div></div><div style="height:5px"></div>
+## colapso roto por relleno
+<div style="padding-bottom:1px"><div style="margin:20px 0;height:10px"></div></div><div style="height:5px"></div>
+## colapso con alto fijo
+<div style="height:50px"><div style="margin:20px 0;height:10px"></div></div><div style="height:5px"></div>
+## caja que se atraviesa
+<div style="height:10px"></div><div style="margin:20px 0"></div><div style="margin:30px 0"></div><div style="height:10px;margin-top:5px"></div>
+## atravesada con hijos
+<div style="height:10px"></div><div style="margin:20px 0"><div style="margin:35px 0"></div></div><div style="height:10px"></div>
+## atravesada al principio
+<div><div style="margin:20px 0"></div><div style="margin-top:10px;height:10px"></div></div>
+## colapso con overflow
+<div style="overflow:hidden;margin:10px 0"><div style="margin:20px 0;height:10px"></div></div><div style="height:5px"></div>
+## flow-root
+<div style="display:flow-root"><div style="margin:20px 0;height:10px"></div></div><div style="height:5px"></div>
+## min y max ancho
+<div style="width:50%;min-width:400px;height:5px"></div><div style="max-width:100px;height:5px"></div><div style="min-width:300px;max-width:200px;height:5px"></div>
+## min y max alto
+<div style="min-height:50px"></div><div style="max-height:20px"><div style="height:50px"></div></div><div style="height:100px;max-height:30px;min-height:60px"></div>
+## min-height y margenes
+<div style="min-height:50px"><div style="margin-bottom:20px;height:60px"></div></div><div style="height:5px"></div>
+## alto porcentual
+<div style="height:200px"><div style="height:50%"><div style="height:50%"></div></div></div><div><div style="height:50%">x</div></div>
+## tamanos intrinsecos
+<div style="width:min-content;border:1px solid">hola mundo</div><div style="width:max-content">hola mundo</div><div style="width:fit-content">hola mundo</div><div style="width:fit-content(50px)">hola mundo</div>
+## aspect-ratio
+<div style="width:200px;aspect-ratio:2/1"></div><div style="height:50px;aspect-ratio:3/1"></div><div style="width:100px;aspect-ratio:1;padding:10px"></div><div style="width:100px;aspect-ratio:1;padding:10px;box-sizing:border-box"></div>
+## aspect-ratio con contenido
+<div style="width:50px;aspect-ratio:1"><div style="height:80px"></div></div><div style="width:50px;aspect-ratio:1;min-height:0"><div style="height:80px"></div></div>
+## flotados basicos
+<div style="float:left;width:100px;height:50px"></div><div style="float:right;width:100px;height:30px"></div><div style="height:20px"></div><p style="margin:0">texto</p>
+## flotados que no caben
+<div style="width:250px"><div style="float:left;width:100px;height:50px"></div><div style="float:left;width:100px;height:30px"></div><div style="float:left;width:100px;height:20px"></div><div style="float:right;width:30px;height:20px"></div></div>
+## flotados con margenes
+<div style="float:left;width:100px;height:50px;margin:10px"></div><div style="float:left;width:50px;height:20px;margin:5px 0 0 -15px"></div>
+## clear
+<div style="float:left;width:100px;height:50px"></div><div style="float:right;width:100px;height:80px"></div><div style="clear:left;height:10px"></div><div style="clear:both;height:10px"></div>
+## clear con margen
+<div style="float:left;width:100px;height:50px"></div><div style="clear:both;height:10px;margin-top:20px"></div><div style="height:10px;margin-top:20px"></div>
+## clear con margen mayor
+<div style="float:left;width:100px;height:50px"></div><div style="clear:both;height:10px;margin-top:80px"></div>
+## clearfix
+<style>.c::after{content:"";display:block;clear:both}.t::after{content:"";display:table;clear:both}</style><div class="c"><div style="float:left;width:50px;height:60px"></div></div><div class="t"><div style="float:left;width:50px;height:40px"></div></div><div style="height:10px"></div>
+## contenedor sin flujo
+<div><div style="float:left;width:50px;height:60px"></div></div><div style="height:10px"></div>
+## bfc junto a flotado
+<div style="float:left;width:100px;height:50px"></div><div style="overflow:hidden;height:20px"></div><div style="overflow:hidden;height:20px;margin-left:120px"></div><div style="overflow:hidden;height:20px;margin-left:30px"></div>
+## bfc que no cabe
+<div style="width:300px"><div style="float:left;width:200px;height:50px"></div><div style="overflow:hidden;height:20px;width:150px"></div></div>
+## bfc centrado junto a flotado
+<div style="float:left;width:100px;height:50px"></div><div style="overflow:hidden;height:20px;width:200px;margin:0 auto"></div>
+## flotado entre bloques con margen
+<div style="margin-bottom:20px;height:10px"></div><div style="float:left;width:50px;height:10px"></div><div style="margin-top:30px;height:10px"></div>
+## flotado en hijo
+<div style="border:1px solid"><div style="float:left;width:100px;height:60px"></div><div style="height:10px"></div></div><div>texto al lado</div>
+## relative
+<div style="position:relative;top:10px;left:20px;width:50px;height:10px"><div style="height:5px"></div></div><div style="position:relative;bottom:5px;right:-5px;width:50px;height:10px"></div><div style="height:50px"><div style="position:relative;top:50%;height:5px"></div></div>
+## absolute
+<div style="position:relative;width:300px;height:200px;border:10px solid;padding:5px"><div style="position:absolute;left:10px;top:20px;width:50px;height:30px"></div><div style="position:absolute;right:10px;bottom:20px;width:50px;height:30px"></div><div style="position:absolute;left:10px;right:20px;top:5px;bottom:15px"></div><div style="position:absolute;inset:0;margin:auto;width:100px;height:40px"></div></div>
+## absolute estatico
+<div style="position:relative;padding:20px"><div style="height:10px;margin-bottom:15px"></div><div style="position:absolute;width:10px;height:10px"></div><div style="height:10px;margin-top:25px"></div></div>
+## absolute ajustado
+<div style="position:relative;width:200px;height:50px"><div style="position:absolute;left:0">hola</div><div style="position:absolute;right:0;top:0">texto bastante largo que no cabe en una sola linea</div></div>
+## absolute porcentajes
+<div style="position:relative;width:200px;height:100px"><div style="position:absolute;left:10%;top:20%;width:50%;height:25%;margin:5%;padding:5%"></div></div>
+## absolute sin contenedor
+<div style="padding:30px"><div style="position:absolute;left:0;bottom:0;width:10px;height:10px"></div><div style="position:absolute;width:10px;height:10px"></div></div>
+## absolute sobrerrestringido
+<div style="position:relative;width:200px;height:100px"><div style="position:absolute;left:10px;right:10px;width:50px;top:10px;bottom:10px;height:20px"></div><div style="position:absolute;left:10px;right:10px;width:50px;margin-left:auto;top:40px;height:5px"></div></div>
+## fixed
+<div style="height:1000px"></div><div style="position:fixed;right:0;top:0;width:50px;height:20px"></div><div style="position:fixed;bottom:10px;left:10%;width:50%;height:20px"></div>
+## fixed en transform
+<div style="transform:translate(10px,20px);margin:30px;width:200px;height:100px"><div style="position:fixed;right:0;top:0;width:50px;height:20px"></div></div>
+## transform
+<div style="width:100px;height:50px;transform:rotate(90deg)"><div style="width:10px;height:10px"></div></div><div style="width:100px;height:50px;transform:scale(2);transform-origin:0 0"></div><div style="width:100px;height:50px;translate:10px 50%;rotate:45deg"></div>
+## sticky sin desplazar
+<div style="height:100px"><div style="position:sticky;top:20px;height:10px"></div></div><div style="height:300px;overflow:auto"><div style="height:50px"></div><div style="position:sticky;bottom:0;height:10px"></div><div style="height:500px"></div></div>
+## sticky abajo
+<div style="height:200px;overflow:hidden"><div style="height:300px"></div><div style="position:sticky;bottom:10px;height:20px"></div></div>
+## overflow auto con barra
+<div style="width:200px;height:100px;overflow:auto"><div style="height:200px"></div></div><div style="width:200px;height:100px;overflow:auto"><div style="width:300px;height:20px"></div></div><div style="width:200px;height:100px;overflow:scroll"><div style="height:100%"></div></div>
+## overflow auto doble
+<div style="width:200px;height:100px;overflow:auto"><div style="width:190px;height:120px"></div><div style="height:10px"></div></div>
+## overflow anidado
+<div style="width:200px;height:100px;overflow-y:scroll"><div style="overflow:auto;height:80px"><div style="height:200px"></div></div></div>
+## pagina con scroll
+<div style="height:1200px"></div><div style="width:50%;height:10px"></div>
+## logicas
+<div style="margin-inline:10px 20px;padding-block:5px 8px;inline-size:100px;block-size:20px"></div><div dir="rtl" style="margin-inline:10px 20px;inline-size:100px;block-size:20px"></div>
+## rtl bloques
+<div dir="rtl" style="width:300px"><div style="width:100px;height:10px"></div><div style="width:100px;margin-right:20px;height:10px"></div><div style="float:inline-start;width:50px;height:10px"></div></div>
+## center antiguo
+<center><div style="width:100px;height:10px"></div>texto</center>
+## display contents
+<div style="display:contents"><div style="height:10px"></div><div style="height:20px"></div></div>
+## display none
+<div style="height:10px"></div><div style="display:none"><p>x</p></div><div style="height:20px"></div>
+## bloque dentro de linea
+<div>antes <span>uno <div style="height:20px">bloque</div> dos</span> despues</div>
+## bloque dentro de linea con borde
+<div><span style="border:5px solid;padding:3px">uno<div style="height:20px"></div>dos</span></div>
+## anonimas
+<div>texto<p>parrafo</p>mas texto<div style="height:5px"></div></div>
+## parrafos y titulos
+<h1>Titulo</h1><p>Un parrafo.</p><h2>Otro</h2><p>Segundo parrafo.</p><blockquote>Cita</blockquote><pre>a
+  b</pre><hr>
+## listas
+<ul><li>uno</li><li>dos<ul><li>tres</li></ul></li></ul><ol><li>uno</li><li><p>dos</p></li><li></li></ol>
+## lista interior
+<ul style="list-style-position:inside"><li>uno</li><li>dos</li></ul><ol style="list-style-position:inside"><li><span>uno</span></li></ol>
+## definiciones
+<dl><dt>a</dt><dd>b</dd><dt>c</dt><dd>d</dd></dl>
+## imagen en bloque
+<img style="display:block" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="display:block;width:40px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="display:block;height:80px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="display:block;max-width:50%;width:700px;height:auto" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E">
+## imagen con limites
+<img style="display:block;max-width:50px;max-height:10px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="display:block;min-width:100px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="display:block;min-width:100px;max-height:45px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="display:block;padding:10px;border:1px solid;box-sizing:border-box;width:60px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E">
+## imagen absoluta
+<div style="position:relative;width:200px;height:100px"><img style="position:absolute;left:0;right:0;top:0;bottom:0;margin:auto" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="position:absolute;width:100%;height:100%" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"></div>
+## canvas e iframe
+<canvas style="display:block;width:100px"></canvas><iframe style="display:block"></iframe><iframe style="display:block;width:100px;border:0"></iframe>
+## fieldset
+<fieldset><legend>Titulo</legend><div style="height:20px"></div></fieldset><fieldset style="border:10px solid;margin:0;padding:5px"><div style="height:20px"></div></fieldset>
+## details
+<details><summary>Resumen</summary><p>Oculto</p></details><details open><summary>Resumen</summary><p>Visible</p></details>
+## calc
+<div style="width:calc(100% - 50px);height:calc(10px + 1em)"></div><div style="width:min(50%, 200px);height:5px"></div>
+## margen porcentual profundo
+<div style="width:400px"><div style="margin-top:5%"><div style="margin-top:10%;height:10px"></div></div></div>
+## flotado derecho bajo texto
+<div style="width:300px">Texto antes del flotado que ocupa lineas <div style="float:right;width:100px;height:50px"></div> y texto que sigue despues para ver como se reparte alrededor del flotado derecho.</div>
+## clip y visible
+<div style="overflow:clip;width:100px;height:50px"><div style="margin:20px;width:200px;height:10px"></div></div>
+## alto cero con hijo flotado y borde
+<div style="border:2px solid"><span style="float:left">flotado</span></div><div>siguiente</div>

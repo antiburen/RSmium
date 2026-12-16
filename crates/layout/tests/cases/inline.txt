@@ -1,0 +1,144 @@
+## una linea
+<p>Hola mundo</p>
+## varias lineas
+<div style="width:200px">El veloz murcielago hindu comia feliz cardillo y kiwi. La ciguena tocaba el saxofon detras del palenque de paja.</div>
+## espacios colapsados
+<div>  uno   dos
+   tres  </div><div><b>uno </b> dos<i> tres</i></div>
+## alineaciones
+<div style="width:200px"><p style="text-align:left">uno dos</p><p style="text-align:center">uno dos</p><p style="text-align:right">uno dos</p><p style="text-align:end">uno dos</p></div>
+## justificado
+<div style="width:200px;text-align:justify">El veloz <b>murcielago</b> hindu comia feliz <i>cardillo</i> y kiwi. La ciguena tocaba</div>
+## justificado ultima
+<div style="width:200px;text-align:justify;text-align-last:justify">El veloz <b>murcielago</b></div><div style="width:200px;text-align:justify">uno <b>dos</b><br>tres <b>cuatro</b></div>
+## caja en linea con bordes
+<div style="width:200px">texto <span style="border:3px solid;padding:2px 10px;margin:0 5px">que ocupa varias lineas de la caja</span> y sigue</div>
+## cajas anidadas
+<div>a <span>b <em>c <strong>d</strong></em></span> e</div>
+## caja vacia
+<div>a<span></span>b<span style="padding:5px"></span>c</div><div><span></span></div><div><span style="border-left:1px solid"></span></div>
+## inline-block
+<div>texto <div style="display:inline-block;width:50px;height:30px"></div> mas <div style="display:inline-block">dentro<br>dos lineas</div> fin</div>
+## inline-block ancho
+<div style="width:150px"><div style="display:inline-block">texto que tiene que partirse en varias lineas</div></div>
+## inline-block con overflow
+<div>a<div style="display:inline-block;overflow:hidden">dentro</div>b</div>
+## inline-block margenes
+<div>a<div style="display:inline-block;margin:10px 5px;width:20px;height:20px"></div>b</div>
+## inline-blocks que saltan
+<div style="width:120px"><div style="display:inline-block;width:50px;height:10px"></div> <div style="display:inline-block;width:50px;height:10px"></div> <div style="display:inline-block;width:50px;height:10px"></div></div>
+## vertical-align
+<div style="font-size:20px">x<span style="vertical-align:sub;font-size:10px">sub</span><span style="vertical-align:super;font-size:10px">sup</span><span style="vertical-align:top;font-size:10px">top</span><span style="vertical-align:bottom;font-size:10px">bot</span><span style="vertical-align:middle;font-size:10px">mid</span></div>
+## vertical-align texto
+<div style="font-size:20px">x<span style="vertical-align:text-top;font-size:10px">tt</span><span style="vertical-align:text-bottom;font-size:10px">tb</span><span style="vertical-align:5px">cinco</span><span style="vertical-align:-50%">pct</span></div>
+## vertical-align atomicos
+<div>x<div style="display:inline-block;vertical-align:top;width:10px;height:50px"></div><div style="display:inline-block;vertical-align:middle;width:10px;height:30px"></div><div style="display:inline-block;vertical-align:bottom;width:10px;height:20px"></div><div style="display:inline-block;vertical-align:baseline;width:10px;height:20px"></div></div>
+## vertical-align grupo
+<div>x<span style="vertical-align:top">a<div style="display:inline-block;width:10px;height:60px"></div></span><span style="vertical-align:bottom">b</span></div>
+## sub y sup
+<p>H<sub>2</sub>O y x<sup>2</sup></p>
+## line-height
+<div style="line-height:30px">texto</div><div style="line-height:2">texto <span style="font-size:30px">grande</span></div><div style="line-height:10px">texto</div><div style="line-height:150%">texto<span style="line-height:40px">alto</span></div>
+## fuentes mezcladas
+<div>Arial <span style="font-family:'Times New Roman'">Times</span> <span style="font-family:Consolas">Consolas</span> <span style="font-family:'Segoe UI'">Segoe</span></div>
+## tamanos mezclados
+<div style="width:300px">normal <span style="font-size:32px">grande</span> <small>chico</small> y mas texto para que salte de linea al menos una vez</div>
+## letter y word spacing
+<div><span style="letter-spacing:2px">espaciado</span> <span style="word-spacing:10px">uno dos tres</span> <span style="letter-spacing:-1px">junto</span></div>
+## text-indent
+<div style="width:200px;text-indent:40px">Texto con sangria en la primera linea y sin ella en las demas</div><div style="width:200px;text-indent:-20px;padding-left:20px">Texto con sangria negativa en la primera linea</div>
+## white-space pre
+<div style="white-space:pre;width:100px">uno  dos
+	tab
+ tres  </div>
+## white-space pre-wrap
+<div style="white-space:pre-wrap;width:100px">uno  dos tres cuatro
+cinco   seis siete</div>
+## white-space pre-line
+<div style="white-space:pre-line;width:100px">uno   dos tres cuatro
+   cinco</div>
+## nowrap
+<div style="white-space:nowrap;width:100px">uno dos tres cuatro cinco</div><div style="width:100px">uno <span style="white-space:nowrap">dos tres cuatro</span> cinco seis</div>
+## break-spaces
+<div style="white-space:break-spaces;width:60px">uno          dos</div>
+## tab-size
+<pre style="tab-size:4;font-family:Consolas">a	b
+abcd	c</pre>
+## word-break
+<div style="width:80px;word-break:break-all">palabralarguisima corta</div><div style="width:80px;overflow-wrap:break-word">palabralarguisima corta</div><div style="width:80px;overflow-wrap:anywhere">corta palabralarguisima</div><div style="width:80px">palabralarguisima corta</div>
+## anywhere y min-content
+<div style="width:min-content;overflow-wrap:anywhere">abc def</div><div style="width:min-content;overflow-wrap:break-word">abc def</div>
+## guion opcional
+<div style="width:80px">super&shy;cali&shy;fragi&shy;listico</div><div style="width:80px;hyphens:none">super&shy;cali&shy;fragi&shy;listico</div><div>super&shy;cali</div>
+## guiones y barras
+<div style="width:60px">uno-dos-tres-cuatro</div><div style="width:60px">http://ejemplo.com/ruta/larga?x=1</div>
+## wbr y nbsp
+<div style="width:60px">larguisi<wbr>mapalabra</div><div style="width:60px">uno&nbsp;dos&nbsp;tres</div>
+## br
+<div>uno<br>dos<br><br>tres</div><div><br></div><div>uno<br></div>
+## text-transform
+<div><span style="text-transform:uppercase">hola ma&shy;s</span> <span style="text-transform:capitalize">hola mundo cruel</span> <span style="text-transform:lowercase">HOLA</span></div>
+## texto con flotado
+<div style="width:200px"><div style="float:left;width:60px;height:40px"></div>Texto que rodea a un flotado por la izquierda y despues vuelve a ocupar todo el ancho</div>
+## flotado en medio
+<div style="width:200px">Texto <span style="float:right;width:50px;height:30px"></span>que rodea a un flotado por la derecha y sigue</div>
+## flotado que no cabe en la linea
+<div style="width:200px">Texto de casi una linea <span style="float:left;width:150px;height:30px"></span>que sigue despues</div>
+## palabra que no cabe junto al flotado
+<div style="width:120px"><div style="float:left;width:80px;height:40px"></div>larguisima palabra</div>
+## imagen en linea
+<div>texto <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='40'/%3E"> mas <img style="vertical-align:middle" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='40'/%3E"> fin</div>
+## imagenes seguidas
+<div style="width:100px"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='10'/%3E"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='10'/%3E"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='10'/%3E"></div>
+## ellipsis
+<div style="width:100px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"><span>texto que no cabe</span></div>
+## line-clamp
+<div style="width:150px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden">Texto largo que ocupa mas de dos lineas y que por tanto se tiene que cortar</div><div style="height:5px"></div>
+## rtl
+<div dir="rtl" style="width:200px">hola mundo <b>negrita</b></div>
+## bidi
+<div style="width:300px">uno <span>שלום עולם</span> dos</div><div dir="rtl" style="width:300px">שלום <span>hello world</span> עולם</div>
+## bdo y dir
+<div><bdo dir="rtl">abc</bdo> <span dir="rtl">x, y!</span> z</div>
+## arabe
+<div dir="rtl" style="width:200px">مرحبا بالعالم <span style="padding:0 10px;border:1px solid">هذا نص</span> طويل بعض الشيء</div>
+## cjk
+<div style="width:100px">日本語のテキストは、どこでも改行できます。</div><div style="width:100px;word-break:keep-all">日本語 テキスト</div>
+## relative en linea
+<div>a <span style="position:relative;top:5px;left:10px">movido <b>dentro</b></span> c</div>
+## absolute en linea
+<div style="position:relative">hola <span style="position:absolute;width:10px;height:10px"></span>mundo</div><div>uno <span style="position:relative">dos<span style="position:absolute;right:0;bottom:0;width:5px;height:5px"></span></span></div>
+## absolute bloque en linea
+<div style="position:relative">hola <div style="position:absolute;width:10px;height:10px"></div>mundo</div>
+## before y after
+<style>.q::before{content:"« "}.q::after{content:" »";padding:5px}.b::before{content:"";display:inline-block;width:20px;height:5px}</style><div><span class="q">cita</span> <span class="b">bloque</span></div><q>comillas <q>dentro</q></q>
+## contadores
+<style>h4{counter-increment:a;margin:0}h4::before{content:counter(a) ". "}body{counter-reset:a 8}.r::before{content:counter(a,upper-roman) " "}</style><h4><i>uno</i></h4><h4><i>dos</i></h4><div class="r"><i>x</i></div>
+## contadores anidados
+<style>ol{counter-reset:s;list-style:none;padding:0;margin:0}li::before{counter-increment:s;content:counters(s,".") " "}</style><ol><li><i>a</i></li><li><i>b</i><ol><li><i>c</i></li><li><i>d</i></li></ol></li><li><i>e</i></li></ol>
+## attr
+<style>.a::after{content:attr(data-x) "!"}</style><span class="a" data-x="valor">t</span><i>s</i>
+## padding vertical no afecta
+<div>uno<br><span style="padding:20px 0;border:2px solid">dos</span><br>tres</div>
+## intrinsecos de linea
+<div style="float:left">uno dos <b>tres</b></div><div style="float:left;width:min-content">uno dos <span style="padding:5px">tres</span></div><div style="float:left;white-space:nowrap;width:min-content">uno dos</div>
+## inline-block en min-content
+<div style="width:min-content"><div style="display:inline-block;width:40px;height:10px"></div><div style="display:inline-block;width:40px;height:10px"></div> texto</div>
+## boton
+<style>button,input{font:13.3333px Arial}</style><button>Pulsa</button> <button style="width:100px;height:50px">Pulsa</button> <input type="submit" value="Enviar">
+## small-caps y negrita
+<div><b>negrita</b> <i>cursiva</i> <b><i>ambas</i></b> <span style="font-weight:600">600</span></div>
+## fuente de respaldo
+<div>texto <span>✓ ★ →</span> fin</div>
+## decoracion y enlaces
+<div><a href="#">enlace</a>, <u>sub</u>. <s>tach</s>; <code>codigo</code></div>
+## espacios junto a atomicos
+<div>a <div style="display:inline-block;width:10px;height:10px"></div> <div style="display:inline-block;width:10px;height:10px"></div>b</div>
+## sangria y centro
+<div style="width:200px;text-align:center;text-indent:20px">uno dos tres cuatro cinco seis siete ocho</div>
+## inline-table e inline-flex
+<div>a <span style="display:inline-flex"><i>uno</i><b>dos</b></span> b</div>
+## contents en linea
+<div>a <span style="display:contents">b <b>c</b></span> d</div>
+## boton con la fuente del navegador
+<button>Pulsa</button>

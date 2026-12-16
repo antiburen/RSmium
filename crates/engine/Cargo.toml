@@ -12,7 +12,6 @@ rsm-dom.workspace = true
 rsm-html.workspace = true
 rsm-css.workspace = true
 rsm-js.workspace = true
-rsm-webapi.workspace = true
 rsm-image.workspace = true
 rsm-text.workspace = true
 rsm-gfx.workspace = true

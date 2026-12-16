@@ -1,0 +1,26 @@
+## basico
+<div style="margin:10px;border:5px solid;padding:7px;width:100px;height:50px"><div style="height:20px"></div></div>
+## posicionado
+<div style="position:relative;margin:20px;border:3px solid"><div style="margin:5px;height:10px"><div style="height:5px"></div></div><div style="position:absolute;left:30px;top:40px;width:10px;height:10px"></div></div>
+## scroll
+<div style="overflow:auto;width:100px;height:80px;padding:10px;border:2px solid"><div style="width:200px;height:300px;margin:5px"></div></div>
+## desborde oculto
+<div style="overflow:hidden;width:100px;height:80px"><div style="width:200px;height:30px"></div><div style="position:relative;left:150px;top:100px;width:20px;height:20px"></div></div>
+## desborde visible
+<div style="width:100px;height:80px"><div style="width:200px;height:130px"></div></div>
+## absoluto en scroll
+<div style="position:relative;overflow:auto;width:100px;height:80px"><div style="position:absolute;left:150px;top:120px;width:20px;height:20px"></div></div>
+## transformado en scroll
+<div style="overflow:auto;width:100px;height:80px"><div style="width:50px;height:50px;transform:translate(100px,100px)"></div></div>
+## relleno final
+<div style="overflow:auto;width:100px;height:80px;padding:20px"><div style="height:200px;margin-bottom:15px"></div></div>
+## tabla
+<table><tbody><tr><td style="padding:10px"><div style="width:50px;height:20px"></div></td></tr></tbody></table>
+## en linea
+<div style="margin:10px">texto <span style="border:2px solid">en <b>linea</b></span></div>
+## flex con scroll
+<div style="display:flex;overflow:auto;width:100px;height:50px;padding:10px"><div style="flex:0 0 80px;height:70px"></div><div style="flex:0 0 80px"></div></div>
+## rtl con scroll
+<div dir="rtl" style="overflow:auto;width:100px;height:50px"><div style="width:200px;height:20px"></div></div>
+## grid con scroll
+<div style="display:grid;overflow:auto;width:100px;height:50px;grid-template-columns:80px 80px;padding:5px"><div style="height:90px"></div><div></div></div>

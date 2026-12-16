@@ -1,1 +1,286 @@
-//! Layout: bloque, inline, flex, grid y tablas
+//! Layout: bloque, linea, flex, grid y tablas.
+//!
+//! Recorrido habitual del integrador:
+//! 1. [`Layout::new`] con el [`TextShaper`] y quien conoce el tamano del contenido
+//!    reemplazado ([`ReplacedContent`]).
+//! 2. Tras cada cambio del DOM, el aviso correspondiente ([`Layout::node_changed`]...) y,
+//!    despues de `StyleEngine::restyle`, [`Layout::update`].
+//! 3. Consultas de geometria, orden de pintado y deteccion de punteria sobre el resultado.
+//!
+//! El desplazamiento no exige volver a colocar nada: se guarda aparte
+//! ([`Layout::set_scroll`]) y lo aplican las consultas y la pintura.
+
+mod block;
+mod borders;
+mod caret;
+mod classify;
+mod engine;
+mod flex;
+mod fragment;
+mod generated;
+mod geom;
+mod grid;
+mod grid_place;
+mod inline;
+pub mod limits;
+mod lines;
+mod multicol;
+mod paint;
+mod positioned;
+mod query;
+mod table;
+mod text;
+mod tree;
+
+pub use caret::TextPosition;
+pub use engine::LayoutStats;
+pub use fragment::{CollapsedEdge, Frag, ItemKind, Line, LineItem, Lines, Link};
+pub use geom::{Affine, MAX_LEN, Rect, Sides};
+pub use paint::{GlyphPos, GlyphRun, PaintItem, PaintKind};
+pub use query::{Hit, ScrollMetrics};
+pub use text::{FontRef, ShaperMetrics, text_style};
+pub use tree::Part;
+
+use engine::Engine;
+use fragment::Store;
+use query::Geometry;
+use rsm_css::values::UrlRef;
+use rsm_css::{ComputedStyle, StyleEngine};
+use rsm_dom::{Document, NodeId, QuirksMode};
+use rsm_text::TextShaper;
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use text::TextCtx;
+use tree::{NONE, Tree};
+
+/// Tamano natural del contenido de un elemento reemplazado, en px CSS.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct NaturalSize {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    /// Proporcion ancho/alto, si no se deduce de las medidas (SVG con `viewBox`).
+    pub aspect_ratio: Option<f32>,
+    /// El ancho y el alto son independientes (controles de formulario, `<iframe>`).
+    pub no_ratio: bool,
+    /// Linea base desde el borde superior del contenido.
+    pub baseline: Option<f32>,
+}
+
+impl NaturalSize {
+    /// Contenido con medidas y proporcion propias, como una imagen.
+    pub fn fixed(width: f32, height: f32) -> Self {
+        Self {
+            width: Some(width),
+            height: Some(height),
+            ..Self::default()
+        }
+    }
+
+    /// Contenido sin proporcion, como un control de formulario.
+    pub fn control(width: f32, height: f32, baseline: Option<f32>) -> Self {
+        Self {
+            no_ratio: true,
+            baseline,
+            ..Self::fixed(width, height)
+        }
+    }
+
+    pub fn ratio(&self) -> Option<f32> {
+        if self.no_ratio {
+            return None;
+        }
+        let own = match (self.width, self.height) {
+            (Some(w), Some(h)) => Some(w / h),
+            _ => None,
+        };
+        self.aspect_ratio
+            .or(own)
+            .filter(|r| r.is_finite() && *r > 0.0)
+    }
+}
+
+/// Lo implementa el integrador, que conoce imagenes, controles, `<canvas>` e `<iframe>`.
+pub trait ReplacedContent {
+    /// Tamano natural del elemento. `None` si se comporta como uno corriente (por ejemplo,
+    /// un `<object>` que muestra su contenido alternativo). Cuando cambie, hay que avisar con
+    /// [`Layout::node_changed`].
+    fn natural_size(
+        &self,
+        doc: &Document,
+        node: NodeId,
+        style: &ComputedStyle,
+    ) -> Option<NaturalSize>;
+
+    /// Tamano de una imagen de `content` o `list-style-image`; `None` si no esta disponible.
+    fn image_size(&self, _url: &UrlRef) -> Option<NaturalSize> {
+        None
+    }
+}
+
+/// Que se sabe de los estilos desde la ultima pasada.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StyleChange {
+    /// `restyle` no recalculo ningun elemento.
+    None,
+    /// Alguno pudo cambiar: se comparan todos con los de la pasada anterior.
+    Unknown,
+}
+
+impl From<rsm_css::RestyleStats> for StyleChange {
+    fn from(s: rsm_css::RestyleStats) -> Self {
+        if s.elements == 0 {
+            Self::None
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+/// Ocupacion aproximada de memoria.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryUsage {
+    pub boxes: usize,
+    /// Arbol de cajas, con el texto preparado y los glifos.
+    pub box_bytes: usize,
+    pub fragments: usize,
+    pub fragment_bytes: usize,
+}
+
+pub struct Layout {
+    tree: Tree,
+    store: Store,
+    text: TextCtx,
+    replaced: Rc<dyn ReplacedContent>,
+    viewport: (f32, f32),
+    bar: f32,
+    quirks: bool,
+    /// Fragmento del viewport.
+    root: u32,
+    scroll: HashMap<NodeId, (f32, f32)>,
+    root_scroll: (f32, f32),
+    geometry: OnceCell<Geometry>,
+    painted: OnceCell<Vec<PaintItem>>,
+    container_sizes: HashMap<NodeId, (f32, f32)>,
+    stale: bool,
+}
+
+impl Layout {
+    pub fn new(shaper: Rc<TextShaper>, replaced: Rc<dyn ReplacedContent>) -> Self {
+        Self {
+            tree: Tree::new(),
+            store: Store::default(),
+            text: TextCtx::new(shaper),
+            replaced,
+            viewport: (1280.0, 720.0),
+            bar: 15.0,
+            quirks: false,
+            root: NONE,
+            scroll: HashMap::new(),
+            root_scroll: (0.0, 0.0),
+            geometry: OnceCell::new(),
+            painted: OnceCell::new(),
+            container_sizes: HashMap::new(),
+            stale: true,
+        }
+    }
+
+    /// Tamano del viewport, con las barras de desplazamiento incluidas.
+    pub fn set_viewport(&mut self, width: f32, height: f32) {
+        let v = (geom::snap(width).max(0.0), geom::snap(height).max(0.0));
+        if v != self.viewport {
+            self.viewport = v;
+            self.stale = true;
+        }
+    }
+
+    /// Ancho de las barras de desplazamiento clasicas; 0 si flotan sobre el contenido.
+    pub fn set_scrollbar_width(&mut self, width: f32) {
+        if width != self.bar {
+            self.bar = width.clamp(0.0, 100.0);
+            self.tree.clear_caches();
+            self.stale = true;
+        }
+    }
+
+    // --- Avisos ---
+
+    /// Cambio el texto de un nodo, un atributo que afecta a su caja (`start`, `value`, `span`,
+    /// `colspan`...) o el tamano de su contenido reemplazado.
+    pub fn node_changed(&mut self, doc: &Document, node: NodeId) {
+        self.tree.mark(doc, node);
+    }
+
+    /// Se insertaron, quitaron o movieron hijos de `parent`.
+    pub fn children_changed(&mut self, doc: &Document, parent: NodeId) {
+        self.tree.mark(doc, parent);
+    }
+
+    /// Olvida todo: hojas de fuentes nuevas, cambio de documento...
+    pub fn invalidate_all(&mut self) {
+        self.tree.mark_all();
+        self.text.forget_styles();
+        self.stale = true;
+    }
+
+    // --- Calculo ---
+
+    /// Pone al dia el layout. `styles` debe estar recalculado para el estado actual de `doc`.
+    pub fn update(
+        &mut self,
+        doc: &Document,
+        styles: &StyleEngine,
+        change: StyleChange,
+    ) -> LayoutStats {
+        if change == StyleChange::Unknown {
+            self.tree.scan_styles(doc, styles);
+            // Aunque solo cambie la pintura, el apilamiento puede ser otro.
+            self.painted.take();
+        }
+        let quirks = doc.quirks_mode == QuirksMode::Quirks;
+        if quirks != self.quirks {
+            self.quirks = quirks;
+            self.tree.mark_all();
+        }
+        if !self.tree.is_dirty() && !self.stale && self.root != NONE {
+            return LayoutStats::default();
+        }
+        self.geometry.take();
+        self.painted.take();
+        self.stale = false;
+        let repl = self.replaced.clone();
+        self.tree.update(doc, styles, &*repl);
+        let budget = limits::LAYOUT_BUDGET + 64 * self.tree.boxes.len();
+        let mut e = Engine {
+            t: &mut self.tree,
+            f: &mut self.store,
+            doc,
+            text: &mut self.text,
+            vw: self.viewport.0,
+            vh: self.viewport.1,
+            bar: self.bar,
+            quirks,
+            budget,
+            stats: LayoutStats::default(),
+        };
+        let f = e.viewport();
+        let mut stats = e.stats;
+        stats.boxes = self.tree.rebuilt;
+        self.root = self.store.add(f);
+        self.store.collect(&self.tree, self.root);
+        self.scroll.retain(|n, _| doc.get(*n).is_some());
+        self.clamp_scrolls();
+        stats
+    }
+
+    pub fn memory_usage(&self) -> MemoryUsage {
+        let (boxes, box_bytes) = self.tree.memory();
+        let (fragments, fragment_bytes) = self.store.memory();
+        MemoryUsage {
+            boxes,
+            box_bytes,
+            fragments,
+            fragment_bytes,
+        }
+    }
+}

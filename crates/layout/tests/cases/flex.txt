@@ -1,0 +1,102 @@
+## fila basica
+<div style="display:flex"><div style="width:100px;height:20px"></div><div style="width:50px;height:40px"></div><div>texto</div></div>
+## crecer
+<div style="display:flex"><div style="flex:1;height:10px"></div><div style="flex:2;height:10px"></div><div style="flex:1 0 100px;height:10px"></div></div>
+## crecer con fraccion
+<div style="display:flex;width:400px"><div style="flex-grow:0.25;width:50px;height:10px"></div><div style="flex-grow:0.25;width:50px;height:10px"></div></div>
+## encoger
+<div style="display:flex;width:300px"><div style="width:200px;height:10px"></div><div style="width:200px;height:10px;flex-shrink:3"></div><div style="width:100px;height:10px;flex-shrink:0"></div></div>
+## limites al crecer
+<div style="display:flex;width:500px"><div style="flex:1;max-width:50px;height:10px"></div><div style="flex:1;min-width:300px;height:10px"></div><div style="flex:1;height:10px"></div></div>
+## minimo automatico
+<div style="display:flex;width:100px"><div style="flex:1">palabralarga otra</div><div style="flex:1">x</div></div><div style="display:flex;width:100px"><div style="flex:1;min-width:0">palabralarga otra</div><div style="flex:1">x</div></div><div style="display:flex;width:100px"><div style="flex:1;overflow:hidden">palabralarga otra</div><div style="flex:1">x</div></div>
+## minimo con ancho
+<div style="display:flex;width:100px"><div style="width:80px"><div style="width:120px;height:5px"></div></div><div style="width:80px"><div style="width:30px;height:5px"></div></div></div>
+## justify-content
+<style>.f{display:flex;width:300px}.f div{width:50px;height:10px}</style><div class="f" style="justify-content:center"><div></div><div></div></div><div class="f" style="justify-content:flex-end"><div></div><div></div></div><div class="f" style="justify-content:space-between"><div></div><div></div><div></div></div><div class="f" style="justify-content:space-around"><div></div><div></div><div></div></div><div class="f" style="justify-content:space-evenly"><div></div><div></div><div></div></div>
+## justify con desborde
+<style>.f{display:flex;width:80px}.f div{width:50px;height:10px;flex-shrink:0}</style><div class="f" style="justify-content:center"><div></div><div></div></div><div class="f" style="justify-content:safe center"><div></div><div></div></div><div class="f" style="justify-content:space-between"><div></div><div></div></div><div class="f" style="justify-content:space-around"><div></div><div></div></div><div class="f" style="justify-content:flex-end"><div></div><div></div></div>
+## align-items
+<style>.f{display:flex;height:60px}.f div{width:50px}</style><div class="f" style="align-items:center"><div style="height:10px"></div><div>a</div></div><div class="f" style="align-items:flex-end"><div style="height:10px"></div><div>a</div></div><div class="f" style="align-items:stretch"><div style="height:10px"></div><div>a</div></div><div class="f"><div style="align-self:center">a</div><div style="align-self:flex-start">a</div><div style="max-height:30px"></div></div>
+## baseline
+<div style="display:flex;align-items:baseline"><div style="font-size:30px">Ag</div><div style="font-size:12px">bg</div><div style="padding-top:20px">c</div><div style="height:15px;width:10px"></div></div>
+## margenes auto
+<div style="display:flex;width:300px;height:100px"><div style="margin-left:auto;width:50px;height:10px"></div><div style="margin:auto;width:50px;height:10px"></div></div>
+## margen auto vertical
+<div style="display:flex;flex-direction:column;height:200px;width:100px"><div style="height:20px"></div><div style="margin-top:auto;height:20px"></div></div>
+## row-reverse
+<div style="display:flex;flex-direction:row-reverse;width:300px"><div style="width:50px;height:10px"></div><div style="width:70px;height:10px"></div></div><div style="display:flex;flex-direction:row-reverse;width:300px;justify-content:start"><div style="width:50px;height:10px"></div><div style="width:70px;height:10px"></div></div>
+## rtl
+<div dir="rtl" style="display:flex;width:300px"><div style="width:50px;height:10px"></div><div style="width:70px;height:10px"></div></div><div dir="rtl" style="display:flex;width:300px;justify-content:flex-end"><div style="width:50px;height:10px"></div><div style="width:70px;height:10px"></div></div><div dir="rtl" style="display:flex;flex-direction:column;width:300px;align-items:flex-start"><div style="width:50px;height:10px"></div></div>
+## columna
+<div style="display:flex;flex-direction:column;width:200px"><div style="height:20px"></div><div>texto</div><div style="align-self:center">centro</div><div style="align-self:flex-end;width:50px">fin</div></div>
+## columna que crece
+<div style="display:flex;flex-direction:column;height:200px;width:100px"><div style="flex:1"></div><div style="height:30px"></div><div style="flex:2"><div style="height:100%"></div></div></div>
+## columna que encoge
+<div style="display:flex;flex-direction:column;height:50px;width:100px"><div style="height:40px"></div><div style="height:40px"><div style="height:35px"></div></div></div>
+## columna inversa
+<div style="display:flex;flex-direction:column-reverse;height:100px;width:100px"><div style="height:10px"></div><div style="height:20px"></div></div>
+## columna min-height
+<div style="display:flex;flex-direction:column;min-height:150px"><div>cabecera</div><div style="flex:1">centro</div><div>pie</div></div>
+## order
+<div style="display:flex"><div style="order:2;width:10px;height:10px"></div><div style="width:20px;height:10px"></div><div style="order:-1;width:30px;height:10px"></div></div>
+## wrap
+<div style="display:flex;flex-wrap:wrap;width:250px"><div style="width:100px;height:20px"></div><div style="width:100px;height:30px"></div><div style="width:100px;height:10px"></div><div style="width:60px;height:10px;flex-grow:1"></div></div>
+## wrap con alto
+<div style="display:flex;flex-wrap:wrap;width:150px;height:200px"><div style="width:100px;height:20px"></div><div style="width:100px"></div></div><div style="display:flex;flex-wrap:wrap;width:150px;height:200px;align-content:center"><div style="width:100px;height:20px"></div><div style="width:100px;height:20px"></div></div><div style="display:flex;flex-wrap:wrap;width:150px;height:200px;align-content:space-between"><div style="width:100px;height:20px"></div><div style="width:100px;height:20px"></div></div>
+## wrap-reverse
+<div style="display:flex;flex-wrap:wrap-reverse;width:150px;height:100px"><div style="width:100px;height:20px"></div><div style="width:100px;height:20px"></div></div>
+## wrap en columna
+<div style="display:flex;flex-direction:column;flex-wrap:wrap;width:300px;height:100px"><div style="height:60px;width:50px"></div><div style="height:60px;width:70px"></div><div style="height:30px"></div></div>
+## gap
+<div style="display:flex;flex-wrap:wrap;gap:10px 20px;width:250px"><div style="width:100px;height:20px"></div><div style="width:100px;height:30px"></div><div style="width:100px;height:10px"></div></div><div style="display:flex;flex-direction:column;gap:5%;height:100px"><div style="flex:1"></div><div style="flex:1"></div></div>
+## flex-basis
+<div style="display:flex;width:400px"><div style="flex-basis:100px;width:200px;height:10px"></div><div style="flex-basis:25%;height:10px"></div><div style="flex-basis:content;width:200px">abc</div><div style="flex:0 0 auto;width:30px"></div></div>
+## flex-basis con relleno
+<div style="display:flex;width:400px"><div style="flex:0 0 100px;padding:10px;border:1px solid"></div><div style="flex:0 0 100px;padding:10px;border:1px solid;box-sizing:border-box"></div><div style="flex:1 1 0;padding:20px"></div></div>
+## texto anonimo
+<div style="display:flex">texto suelto <b>negrita</b> mas texto</div>
+## texto que encoge
+<div style="display:flex;width:200px"><div>Un texto bastante largo que ocupa mas de una linea</div><div style="flex-shrink:0">otro texto</div></div>
+## absoluto en flex
+<div style="display:flex;position:relative;width:200px;height:100px;justify-content:center;align-items:center"><div style="position:absolute;width:20px;height:10px"></div><div style="width:50px;height:20px"></div></div><div style="display:flex;position:relative;width:200px;height:100px;justify-content:flex-end"><div style="position:absolute;width:20px;height:10px"></div></div>
+## anidados
+<div style="display:flex;height:100px"><div style="flex:1;display:flex;flex-direction:column"><div style="flex:1"></div><div style="height:20px"></div></div><div style="flex:1;display:flex;align-items:center"><div>centro</div></div></div>
+## porcentaje en estirado
+<div style="display:flex;width:200px"><div style="height:80px;width:50px"></div><div style="width:50px"><div style="height:50%"></div></div></div>
+## imagen en flex
+<div style="display:flex;width:300px"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="flex:1" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"></div><div style="display:flex;width:300px;align-items:flex-start"><img style="flex:1" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="width:200px;min-width:0" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"></div>
+## imagen en columna
+<div style="display:flex;flex-direction:column;width:200px"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"><img style="align-self:flex-start" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='40'/%3E"></div>
+## aspect-ratio en flex
+<div style="display:flex;height:100px"><div style="aspect-ratio:2/1"></div><div style="aspect-ratio:1;align-self:flex-start;width:30px"></div></div><div style="display:flex;width:200px"><div style="flex:1;aspect-ratio:1"></div><div style="flex:1"></div></div>
+## inline-flex
+<div>a <span style="display:inline-flex;gap:5px"><i>uno</i><b>dos</b></span> b</div>
+## ancho ajustado
+<div style="display:flex;width:max-content;gap:10px"><div>uno dos</div><div>tres</div></div><div style="display:flex;width:min-content"><div>uno dos</div><div>tres</div></div><div style="float:left"><div style="display:flex;flex-direction:column"><div>uno</div><div>uno dos tres</div></div></div>
+## display contents
+<div style="display:flex"><div style="display:contents"><span>a</span><div style="flex:1">b</div></div><div>c</div></div>
+## before como elemento
+<style>.p::before{content:"»";margin-right:5px}.p::after{content:"";flex:1;height:3px}</style><div class="p" style="display:flex"><div>a</div></div>
+## flotados ignorados
+<div style="display:flex"><div style="float:right;width:20px;height:10px"></div><div style="clear:both;width:20px;height:10px"></div></div>
+## margenes no colapsan
+<div style="display:flex;flex-direction:column"><div style="margin:10px 0;height:10px"></div><div style="margin:10px 0;height:10px"><p>x</p></div></div>
+## overflow auto en columna
+<div style="display:flex;flex-direction:column;height:100px"><div style="height:20px;flex-shrink:0"></div><div style="overflow:auto"><div style="height:300px"></div></div></div>
+## centrado total
+<div style="display:flex;min-height:200px;align-items:center;justify-content:center"><div style="width:50px;height:50px"></div></div>
+## barra lateral
+<div style="display:flex"><nav style="width:150px;flex-shrink:0"><ul style="margin:0;padding:0"><li>uno</li></ul></nav><main style="flex:1;min-width:0"><p>Contenido principal de la pagina con un parrafo largo que ocupa mas de una linea entera seguro.</p></main></div>
+## tarjetas
+<style>.c{flex:1 1 150px;border:1px solid;padding:10px;margin:5px}</style><div style="display:flex;flex-wrap:wrap"><div class="c">uno</div><div class="c">dos<br>dos</div><div class="c">tres</div><div class="c">cuatro</div><div class="c">cinco</div></div>
+## alto porcentual de elemento
+<div style="display:flex;height:100px"><div style="height:50%;width:20px"></div><div style="width:20px;min-height:80%"></div></div><div style="display:flex"><div style="height:50%;width:20px">x</div></div>
+## tabla en flex
+<div style="display:flex"><table style="border-spacing:0"><tbody><tr><td>a</td><td>b</td></tr></tbody></table><div>c</div></div>
+## boton flex
+<style>button{font:13.3333px Arial}</style><div style="display:flex;height:60px"><button>Uno</button><button style="flex:1">Dos</button></div>
+## max-height en columna
+<div style="display:flex;flex-direction:column;max-height:60px"><div style="height:50px"></div><div style="height:50px"></div></div>
+## align-self baseline en varias lineas
+<div style="display:flex;flex-wrap:wrap;width:100px;align-items:baseline"><div style="width:60px;font-size:30px">A</div><div style="width:60px;padding-top:5px">b</div><div style="width:30px;font-size:10px">c</div></div>

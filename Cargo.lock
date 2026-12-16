@@ -30,7 +30,6 @@ dependencies = [
  "rsm-layout",
  "rsm-text",
  "rsm-url",
- "rsm-webapi",
 ]
 
 [[package]]
@@ -111,6 +110,7 @@ name = "rsmium"
 version = "0.1.0"
 dependencies = [
  "rsm-codec",
+ "rsm-engine",
  "rsm-gfx",
  "rsm-image",
  "rsm-net",

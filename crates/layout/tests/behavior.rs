@@ -1,0 +1,193 @@
+//! Consultas para scripts, desplazamiento, texto y pintado.
+
+mod common;
+use common::*;
+use rsm_css::NoState;
+use rsm_layout::*;
+
+#[test]
+fn scrolling_moves_content_without_layout() {
+    let mut p = page(
+        "<div id=s style=\"overflow:auto;width:100px;height:100px\"><div style=\"height:50px\"></div>\
+         <div id=k style=\"position:sticky;top:10px;height:20px\"></div><div id=a style=\"height:400px\"></div></div>\
+         <div id=f style=\"position:fixed;top:0;width:5px;height:5px\"></div><div style=\"height:2000px\"></div>",
+    );
+    let (s, html) = (p.id("s"), p.doc.document_element().unwrap());
+    assert_eq!(p.layout.scroll_metrics(s).max_top, 370.0);
+    assert_eq!(p.layout.set_scroll(s, 0.0, 60.0), (0.0, 60.0));
+    assert_eq!(p.rect("a").y, 10.0);
+    assert_eq!(p.rect("k").y, 10.0);
+    assert_eq!(p.layout.set_scroll(s, 50.0, 1e9), (0.0, 370.0));
+    assert_eq!(p.layout.set_scroll(html, 0.0, 30.0), (0.0, 30.0));
+    assert_eq!(p.rect("s").y, -30.0);
+    assert_eq!(p.rect("f").y, 0.0);
+    assert_eq!(p.update(), LayoutStats::default());
+    // Al encoger el contenido, la posicion vuelve a su rango.
+    let a = p.id("a");
+    p.doc.set_attr(a, "style", "height:100px");
+    p.styles.attribute_changed(&p.doc, a, "style", None);
+    p.update();
+    assert_eq!(p.layout.scroll_metrics(s).top, 70.0);
+}
+
+#[test]
+fn text_positions_round_trip() {
+    if !has_fonts() {
+        return;
+    }
+    for (dir, text) in [
+        (
+            "ltr",
+            "hola   mundo con\n varias palabras  que saltan de linea",
+        ),
+        ("rtl", "שלום עולם טוב"),
+        ("ltr", "uno שלום dos"),
+        ("ltr", "fin con ligaduras e\u{301} y ñ 👩‍👩‍👧 x"),
+    ] {
+        let p = page(&format!(
+            "<div id=t dir={dir} style=\"width:150px\">{text}</div>"
+        ));
+        let n = p.doc.get(p.id("t")).unwrap().first_child().unwrap();
+        let mut seen = 0;
+        for (i, c) in text.char_indices() {
+            if !c.is_alphabetic() {
+                continue;
+            }
+            let rects = p.layout.range_rects(n, i..i + c.len_utf8());
+            let Some(r) = rects.first().filter(|r| r.w > 2.0) else {
+                continue;
+            };
+            // Un punto cerca de cada lado de la letra da una de sus dos fronteras.
+            for x in [r.x + r.w * 0.2, r.x + r.w * 0.8] {
+                let at = p.layout.position_at(&p.doc, x, r.y + r.h / 2.0).unwrap();
+                assert_eq!(at.node, n);
+                let next = i + c.len_utf8();
+                let near = at.offset == i || (next..=next + 2).contains(&at.offset);
+                assert!(near, "{text}: {i} -> {at:?}");
+            }
+            let caret = p
+                .layout
+                .caret_rect(TextPosition { node: n, offset: i })
+                .unwrap();
+            // Entre dos direcciones, el cursor puede ir tambien junto al caracter anterior.
+            let before = text[..i].char_indices().next_back().map_or(i, |p| p.0);
+            let near = p.layout.range_rects(n, before..i);
+            let edge = near
+                .iter()
+                .chain([r])
+                .any(|r| (caret.x - r.x).abs() < 0.1 || (caret.x - r.right()).abs() < 0.1);
+            assert!(edge && caret.h > 0.0, "{text}: {i} {caret:?} {r:?}");
+            seen += 1;
+        }
+        assert!(seen > 5);
+        // Fuera del texto, la posicion mas cercana.
+        assert!(p.layout.position_at(&p.doc, 149.0, 1.0).is_some());
+        assert!(
+            p.layout
+                .caret_rect(TextPosition {
+                    node: n,
+                    offset: text.len()
+                })
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn containers_report_their_size() {
+    let mut p = page(
+        "<style>#c{container-type:inline-size;padding:5px}@container (min-width:300px){#x{height:50px}}\
+         @container (max-width:299px){#x{height:20px}}</style><div id=w><div id=c><div id=x></div></div></div>",
+    );
+    let settle = |p: &mut Page| {
+        for _ in 0..4 {
+            let v = p.layout.take_container_changes();
+            if v.is_empty() {
+                return;
+            }
+            for (n, s) in v {
+                p.styles.set_container_size(n, Some(s));
+            }
+            p.update();
+        }
+        panic!("no se estabiliza");
+    };
+    settle(&mut p);
+    assert_eq!(p.rect("x").h, 50.0);
+    let w = p.id("w");
+    p.doc.set_attr(w, "style", "width:200px");
+    p.styles.attribute_changed(&p.doc, w, "style", None);
+    p.update();
+    settle(&mut p);
+    assert_eq!((p.rect("x").w, p.rect("x").h), (190.0, 20.0));
+}
+
+#[test]
+fn paint_list_is_balanced_and_complete() {
+    let p = page(
+        "<div style=\"opacity:.5;transform:rotate(5deg);overflow:hidden;height:50px;border:1px solid\">\
+         <ul><li>uno</li></ul><div style=\"overflow:hidden;width:20px\"></div></div>\
+         <p id=e style=\"width:60px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis\">texto largo de mas</p>\
+         <table style=\"border-collapse:collapse\"><tbody><tr><td style=\"border:1px solid\">x</td></tr></tbody></table>\
+         <div style=\"columns:2;column-rule:1px solid\">uno<br>dos<br>tres<br>cuatro</div>\
+         <img src=\"data: width='10' height='10'\"><b style=\"visibility:hidden\">no</b>",
+    );
+    let (mut open, mut text) = (Vec::new(), String::new());
+    let mut kinds = Vec::new();
+    for i in p.layout.paint() {
+        match i.kind {
+            PaintKind::PushClip => open.push(PaintKind::PopClip),
+            PaintKind::PushLayer => open.push(PaintKind::PopLayer),
+            PaintKind::PushTransform(_) => open.push(PaintKind::PopTransform),
+            PaintKind::PopClip | PaintKind::PopLayer | PaintKind::PopTransform => {
+                assert_eq!(open.pop(), Some(i.kind));
+            }
+            PaintKind::Text => {
+                let r = p.layout.glyph_run(i).unwrap();
+                assert!(!r.glyphs.is_empty() && r.baseline > i.rect.y);
+                assert!(r.glyphs.windows(2).all(|w| w[0].x <= w[1].x));
+                let (n, _) = p.layout.paint_source(i).unwrap();
+                text.push_str(p.doc.get(n).and_then(|n| n.as_text()).unwrap_or("?"));
+            }
+            PaintKind::CollapsedBorders => assert_eq!(p.layout.collapsed_borders(i).len(), 4),
+            PaintKind::ColumnRules => assert_eq!(p.layout.column_rules(i).len(), 1),
+            _ => {}
+        }
+        kinds.push(std::mem::discriminant(&i.kind));
+    }
+    assert!(open.is_empty());
+    assert!(text.contains("uno") && text.contains("texto largo") && !text.contains("no<"));
+    for k in [
+        PaintKind::Canvas,
+        PaintKind::Symbol,
+        PaintKind::Replaced,
+        PaintKind::CollapsedBorders,
+        PaintKind::ColumnRules,
+        PaintKind::PushLayer,
+        PaintKind::Extra { hyphen: false },
+    ] {
+        assert!(kinds.contains(&std::mem::discriminant(&k)), "falta {k:?}");
+    }
+}
+
+#[test]
+fn viewport_change_relayouts_and_memory_is_reclaimed() {
+    let mut p = page(&"<p>Parrafo con algo de texto para repartir</p>".repeat(300));
+    let before = p.layout.memory_usage();
+    for i in 0..60 {
+        p.layout.set_viewport(300.0 + i as f32, 400.0);
+        let s = p.update();
+        // Cambiar el ancho no vuelve a dar forma al texto.
+        assert_eq!(s.shaped, 0);
+    }
+    let after = p.layout.memory_usage();
+    assert!(
+        after.fragments < before.fragments * 6,
+        "{before:?} {after:?}"
+    );
+    let mut d = p.styles.device().clone();
+    d.width = 300.0;
+    p.styles.set_device(d);
+    p.styles.restyle(&p.doc, &NoState);
+    p.layout.update(&p.doc, &p.styles, StyleChange::Unknown);
+}
