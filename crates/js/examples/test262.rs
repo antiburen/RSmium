@@ -21,6 +21,8 @@ const UNSUPPORTED: &[&str] = &[
     "cross-realm", "host-gc-required", "legacy-regexp", "IsHTMLDDA", "import-bytes", "import-text", "Atomics.waitAsync", "Atomics.pause", "canonical-tz", "immutable-arraybuffer",
     "nonextensible-applies-to-private", "await-dictionary", "joint-iteration", "iterator-chunking", "error-stack-accessor", "export-defer", "Iterator.prototype.join",
     "iterator-includes", "regexp-buffer-boundaries",
+    // Intl: lo que el motor declara como no soportado.
+    "Intl.DurationFormat", "Intl.Locale-info", "Intl.Era-monthcode", "intl-normative-optional",
 ];
 
 #[derive(Default, Clone)]
@@ -289,7 +291,7 @@ fn main() {
     let filter = args.get(1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
     let step: usize = opt("--cada").and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut files = Vec::new();
-    for d in ["language", "built-ins", "annexB"] {
+    for d in ["language", "built-ins", "annexB", "intl402"] {
         collect(&root.join("test").join(d), &mut files);
     }
     files.retain(|f| f.to_string_lossy().replace('\\', "/").contains(&filter));
@@ -357,16 +359,23 @@ fn main() {
         let _ = h.join();
     }
     let st = stats.lock().unwrap();
+    // La cifra de `intl402` va aparte de la del lenguaje.
     let mut t = [0usize; 3];
+    let mut intl = [0usize; 3];
     for (d, s) in st.iter() {
         println!("{d:45} {:6}/{:6}  omitidos {:5}", s[0], s[1], s[2]);
+        let sum = if d.starts_with("intl402") { &mut intl } else { &mut t };
         for i in 0..3 {
-            t[i] += s[i];
+            sum[i] += s[i];
         }
     }
     let pct = |a: usize, b: usize| 100.0 * a as f64 / b.max(1) as f64;
     println!("APLICABLES {}/{} = {:.2}%", t[0], t[1], pct(t[0], t[1]));
     println!("TOTAL (omitidos cuentan como fallo) {}/{} = {:.2}%", t[0], t[1] + t[2], pct(t[0], t[1] + t[2]));
+    if intl[1] + intl[2] > 0 {
+        println!("INTL402 APLICABLES {}/{} = {:.2}%", intl[0], intl[1], pct(intl[0], intl[1]));
+        println!("INTL402 TOTAL (omitidos cuentan como fallo) {}/{} = {:.2}%", intl[0], intl[1] + intl[2], pct(intl[0], intl[1] + intl[2]));
+    }
     let mut f = fails.lock().unwrap();
     f.sort();
     if let Some(p) = opt("--fallos") {

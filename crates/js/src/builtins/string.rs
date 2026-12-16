@@ -264,19 +264,8 @@ fn last_index_of(rt: &mut Runtime, a: Args) -> Res<Value> {
 fn locale_compare(rt: &mut Runtime, a: Args) -> Res<Value> {
     let s = rt.this_str(&a, "localeCompare")?;
     let t = rt.to_str(rt.arg(&a, 0))?;
-    // Sin Intl: orden por puntos de codigo tras normalizar a NFC.
-    let norm = |x: &Str| -> Vec<u32> {
-        let v = x.view();
-        let mut cps = Vec::with_capacity(v.len());
-        let mut i = 0;
-        while let Some((c, n)) = v.code_point(i) {
-            cps.push(c);
-            i += n;
-        }
-        if cps.iter().all(|&c| c < 0x300) { cps } else { crate::unicode::normalize(cps.into_iter(), true, false) }
-    };
-    rt.work(s.len() + t.len())?;
-    Ok(Value::int(norm(&s).cmp(&norm(&t)) as i32))
+    let o = crate::intl::collator::locale_compare(rt, &s, &t, rt.arg(&a, 1), rt.arg(&a, 2))?;
+    Ok(Value::int(o as i32))
 }
 fn normalize(rt: &mut Runtime, a: Args) -> Res<Value> {
     let s = rt.this_str(&a, "normalize")?;
@@ -384,6 +373,12 @@ fn substr(rt: &mut Runtime, a: Args) -> Res<Value> {
     Ok(rt.substr(&s, start, start + n))
 }
 /// toLowerCase (0) y toUpperCase (1).
+/// toLocaleLowerCase y toLocaleUpperCase: ningun idioma incluido tiene reglas propias.
+fn locale_change_case(rt: &mut Runtime, a: Args) -> Res<Value> {
+    rt.this_str(&a, "toLocaleLowerCase")?;
+    rt.canonical_locales(rt.arg(&a, 0))?;
+    change_case(rt, a)
+}
 fn change_case(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (upper, _) = rt.fn_data(&a);
     let s = rt.this_str(&a, "toLowerCase")?;
@@ -670,9 +665,9 @@ pub(super) fn init(rt: &mut Runtime) {
     rt.method(p, "substring", 2, substring);
     rt.method(p, "substr", 2, substr);
     rt.method_magic(p, "toLowerCase", 0, change_case, 0);
-    rt.method_magic(p, "toLocaleLowerCase", 0, change_case, 0);
+    rt.method_magic(p, "toLocaleLowerCase", 0, locale_change_case, 0);
     rt.method_magic(p, "toUpperCase", 0, change_case, 1);
-    rt.method_magic(p, "toLocaleUpperCase", 0, change_case, 1);
+    rt.method_magic(p, "toLocaleUpperCase", 0, locale_change_case, 1);
     rt.method_magic(p, "trim", 0, trim, 0);
     let ts = rt.method_magic(p, "trimStart", 0, trim, 1);
     let te = rt.method_magic(p, "trimEnd", 0, trim, 2);

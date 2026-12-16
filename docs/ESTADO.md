@@ -12,7 +12,7 @@
 | text | Fuentes OpenType (TrueType, CFF, variables, color, WOFF/WOFF2), base de fuentes, shaping, bidi, saltos de línea y rasterizado de glifos |
 | gfx | Display list con formato binario validado y rasterizador por software en paralelo, por tiles y por zonas dañadas |
 | css | Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA |
-| js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins y RegExp; API para clases y funciones del anfitrión |
+| js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
@@ -129,12 +129,29 @@ incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior 
 Contando como fallo las 8 698 omitidas por características no soportadas, 82,03 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
 
+`Intl` (ECMA-402): 1 007 de 1 075 pruebas aplicables de `intl402` (93,67 %); contando como fallo las 2 346 omitidas (casi
+todas de `Temporal`), 29,44 %. Contrastado además con Chrome 159 en 1 539 expresiones propias: 1 520 coinciden y las
+otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Collator`, `NumberFormat`, `DateTimeFormat`,
+`PluralRules`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Segmenter` y los métodos `toLocale*` y `localeCompare`.
+- Idiomas: es (es-419, es-MX), en (en-GB), fr, de, it, pt (pt-PT), ca, gl y eu. Una variante regional sin datos usa la más
+  cercana; un idioma sin datos, el del navegador o `en-US`, y `supportedLocalesOf` no lo anuncia. Gallego y euskera no
+  están contrastados: Chrome no trae sus datos.
+- Datos: CLDR 48.1 y Unicode 17 en 535 832 bytes dentro del ejecutable, generados por `crates/js/tools/gen_intl.py`. Se
+  leen sin copiarlos y solo si la página los usa. Los objetos de `Intl` añaden 19 KiB de heap y unos 0,05 ms a cada runtime
+  (de 312 a 331 KiB y de 0,54 a 0,60 ms).
+- Privacidad: el idioma es el de `navigator.language` y el nombre de la zona se deduce de la tabla de `Date`: se anuncia la
+  primera de las que comparten reglas (`Europe/Madrid` para toda Europa central), o `Etc/Unknown` si no encaja ninguna.
+
 No soportado o pendiente:
 - Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.
-- `Intl`, `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y varios realms por runtime.
+- `Intl`: `DurationFormat`, `getWeekInfo` y similares de `Locale`, calendarios distintos del gregoriano, dígitos no latinos
+  y variantes de colación; fuera de latín, griego y cirílico se ordena por punto de código. `Segmenter` no usa diccionarios
+  (chino, japonés, tailandés). Zonas: la local, UTC, desplazamientos fijos y unas sesenta zonas IANA cuya regla actual se
+  aplica a cualquier fecha; las demás dan RangeError. Sin las mayúsculas propias del turco, azerí y lituano.
+- `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y varios realms por runtime.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
 - RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
-- `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo. No conoce nombres de zona.
+- `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo.
 - El límite de memoria es una estimación del motor, no contrastada con la RAM real del proceso.
 
 ## rsmium
@@ -235,8 +252,8 @@ Con scripts (clásicos y módulos, en el orden del estándar: bloqueantes, `defe
 diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 0,8 s, porque antes
 compila 68 módulos; The Guardian, 2,5 s), `load` entre 175 ms y 1,1 s (The Guardian, 4,3 s), 18 a 126 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
 con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. The Guardian monta ya sus
-componentes con módulos. GitHub, MDN y docs.rs ejecutan los suyos hasta que piden custom elements, y conservan su
-contenido estático. DuckDuckGo queda en blanco porque su versión con módulos exige `Intl`; antes servía la de HTML.
+componentes con módulos. GitHub muestra la lista de archivos y el README, y DuckDuckGo sus resultados (los dos exigen
+`Intl`). Stack Overflow no pasa de la verificación de Cloudflare, que necesita iframes.
 
 El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su
 código, y las consultas de geometría y estilo que hace un script ven sus propios cambios.

@@ -687,6 +687,8 @@ pub(crate) enum Kind {
     Host(u32, u64),
     /// Espacio de nombres de un modulo.
     Namespace(Box<NamespaceData>),
+    /// Objeto de `Intl` con su estado interno.
+    Intl(Box<crate::intl::IntlData>),
 }
 
 /// Exportaciones de un modulo, ordenadas por nombre, con la celda de cada una.
@@ -941,6 +943,7 @@ impl Marks<'_> {
                     self.value(c);
                 }
             }
+            Kind::Intl(d) => self.value(d.held),
             Kind::Namespace(n) => {
                 self.value(n.tag);
                 for &(k, c) in &n.names {

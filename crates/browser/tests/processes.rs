@@ -203,10 +203,24 @@ fn end_to_end_local_server() {
 
 #[test]
 fn scrolling_does_not_wait_for_a_busy_script() {
+    let frames = wheel_frames_while_busy(false);
+    assert!(frames >= 8, "{frames} fotogramas");
+}
+
+#[test]
+fn reduced_motion_scrolls_in_one_step() {
+    let frames = wheel_frames_while_busy(true);
+    assert!((1..=2).contains(&frames), "{frames} fotogramas");
+}
+
+/// Fotogramas que produce una muesca de rueda mientras un script bloquea la pagina.
+fn wheel_frames_while_busy(reduced_motion: bool) -> u32 {
     use rsm_protocol::{InputEvent, Modifiers, MouseButton};
     let (port, _log) = server();
     let net = net();
     let mut p = processes("engine_child_entry", vec![]);
+    // Fijada aqui: los Windows de servidor traen las animaciones desactivadas.
+    p.scripts.reduced_motion = reduced_motion;
     let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/ocupada"));
     let title = |what: &'static str| move |e: &PageEvent| matches!(e, PageEvent::Title { title, .. } if title.starts_with(what));
     let mut complete = false;
@@ -227,13 +241,13 @@ fn scrolling_does_not_wait_for_a_busy_script() {
         false
     });
     assert!(!evs.iter().any(title("libre")), "el script ya habia terminado");
-    assert!(frames >= 8, "{frames} fotogramas");
     assert_ne!(before[..], p.content(page).expect("contenido").data[..]);
     // Al terminar, la pagina sabe donde quedo.
     let evs = pump_until(&mut p, Duration::from_secs(10), title("libre"));
     assert!(evs.iter().any(title("libre")), "{evs:?}");
     p.close_page(page);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+    frames
 }
 
 #[test]
