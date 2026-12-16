@@ -571,6 +571,13 @@ impl Dib {
     }
 }
 
+impl Dib {
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: los mismos w*h pixeles de 4 bytes que `pixels_mut`, sin exigencia de alineacion.
+        unsafe { std::slice::from_raw_parts_mut(self.bits.cast(), self.w as usize * self.h as usize * 4) }
+    }
+}
+
 impl Drop for Dib {
     fn drop(&mut self) {
         // SAFETY: objetos creados en `new`, liberados en orden inverso.
@@ -1562,6 +1569,42 @@ impl Window {
         // SAFETY: DC de ventana obtenido y liberado aqui; blits dentro de la superficie.
         unsafe {
             (gdi.GdiFlush)();
+            let dc = (u.GetDC)(hwnd);
+            if dc.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            for r in &rects {
+                (gdi.BitBlt)(dc, r.x, r.y, r.width, r.height, dib.dc, r.x, r.y, SRCCOPY);
+            }
+            (u.ReleaseDC)(hwnd, dc);
+        }
+        Ok(())
+    }
+
+    /// La superficie de la ventana ya tiene ese tamano y conserva lo ultimo que se pinto.
+    pub fn has_surface(&self, width: u32, height: u32) -> bool {
+        self.st.surface.borrow().as_ref().is_some_and(|s| s.w == width && s.h == height)
+    }
+
+    /// Pinta directamente en la superficie de la ventana y muestra lo pintado. `paint` recibe
+    /// los pixeles (BGRA, filas seguidas de `width` pixeles); `changed` son las zonas que va a
+    /// cambiar. Si la superficie no tenia ese tamano ([`Self::has_surface`]) empieza en negro.
+    pub fn draw(&self, width: u32, height: u32, changed: &[Rect], paint: impl FnOnce(&mut [u8])) -> io::Result<()> {
+        let gdi = self.st.lp.gui.g;
+        let mut surf = self.st.surface.borrow_mut();
+        if surf.as_ref().is_none_or(|s| s.w != width || s.h != height) {
+            *surf = None;
+            *surf = Some(Dib::new(gdi, width, height)?);
+        }
+        let Some(dib) = surf.as_mut() else { return Ok(()) };
+        // SAFETY: GdiFlush no tiene argumentos: termina los dibujos pendientes sobre el bufer.
+        unsafe { (gdi.GdiFlush)() };
+        let bounds = Rect::new(0, 0, width as i32, height as i32);
+        let rects: Vec<Rect> = changed.iter().filter_map(|r| r.intersect(&bounds)).collect();
+        paint(dib.bytes_mut());
+        let (u, hwnd) = (self.u(), self.hwnd());
+        // SAFETY: DC de ventana obtenido y liberado aqui; blits dentro de la superficie.
+        unsafe {
             let dc = (u.GetDC)(hwnd);
             if dc.is_null() {
                 return Err(io::Error::last_os_error());

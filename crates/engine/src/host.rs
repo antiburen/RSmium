@@ -26,6 +26,9 @@ pub struct PageOptions {
     pub visible: bool,
     pub dark: bool,
     pub reduced_motion: bool,
+    /// El anfitrion presenta la pagina con un [`crate::compose::Composer`]: recoge lo grabado
+    /// con [`crate::Page::commit`] y avisa de los desplazamientos con [`crate::Page::scrolled`].
+    pub composited: bool,
     pub waker: Waker,
 }
 

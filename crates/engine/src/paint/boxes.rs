@@ -101,12 +101,13 @@ impl Painter<'_> {
     /// Fondo del lienzo: el de la raiz o el del `<body>`, sobre todo el viewport.
     pub(super) fn canvas_background(&mut self, st: &ComputedStyle, i: &PaintItem) {
         let Some((n, _)) = self.v.layout.paint_source(i) else { return };
-        let view = i.rect;
         // Las imagenes se colocan respecto a la caja de la raiz, que se desplaza con la pagina.
-        let root = self.doc.document_element().and_then(|r| self.v.layout.bounding_client_rect(r)).unwrap_or(view);
+        let root = self.doc.document_element().and_then(|r| self.v.layout.bounding_client_rect(r)).unwrap_or(i.rect);
         let m = self.doc.document_element().map(|r| self.v.layout.scroll_metrics(r)).unwrap_or_default();
-        let area = LRect::new(root.x.min(-m.left), root.y.min(-m.top), m.width.max(view.w), m.height.max(view.h));
-        self.background(st, area, Some(n), Some(view), None, Radii::default());
+        let area = LRect::new(root.x.min(-m.left), root.y.min(-m.top), m.width.max(i.rect.w), m.height.max(i.rect.h));
+        // Se pinta el documento entero y no solo lo visible: asi el fondo se mueve con el.
+        let whole = LRect::new(area.x, area.y, area.w.max(i.rect.w), area.h.max(i.rect.h)).union(i.rect);
+        self.background(st, area, Some(n), Some(whole), None, Radii::default());
     }
 
     /// Sombras, fondo y bordes. `ends` indica si la caja tiene sus bordes izquierdo y derecho.
@@ -251,7 +252,6 @@ impl Painter<'_> {
         }
         if color.a > 0 {
             let (q, rr) = zone(self, n - 1);
-            let q = self.rec.clip_to_view(&q);
             self.rec.rounded_rect(q, rr, color);
         }
         for k in (0..n).rev() {
@@ -261,6 +261,7 @@ impl Painter<'_> {
                 continue;
             }
             let fixed = bg.background_attachment.cycle(k) == Some(&BgAttachment::Fixed);
+            self.rec.rigid |= fixed;
             let origin = bg.background_origin.cycle(k).copied().unwrap_or(BgBox::PaddingBox);
             let area = if fixed {
                 view

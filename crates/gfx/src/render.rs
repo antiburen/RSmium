@@ -17,6 +17,8 @@ use std::time::Instant;
 pub const MAX_LINES: usize = 1 << 23;
 /// Profundidad maxima de pilas (recortes, transformaciones y capas).
 pub const MAX_STACK: usize = 256;
+/// Pixeles que justifican otro hilo.
+const MIN_PIXELS_PER_THREAD: i64 = 48_000;
 /// Desenfoque maximo (desviacion tipica) admitido.
 pub const MAX_SIGMA: f32 = 100.0;
 
@@ -33,6 +35,18 @@ impl Default for RenderOptions {
         let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
         RenderOptions { threads: n, tile_width: 256, tile_height: 32 }
     }
+}
+
+/// Que se usa de una display list y como se recoloca, sin copiarla.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Part<'a> {
+    /// Traslacion de toda la lista.
+    pub origin: Point,
+    /// Traslaciones que sustituyen a la de esos `PushTransform`, por indice creciente.
+    pub moves: &'a [(u32, Point)],
+    /// Intervalos de elementos que no hace falta pintar, en orden y sin solaparse. Deben
+    /// contener aperturas y cierres equilibrados.
+    pub skip: &'a [(u32, u32)],
 }
 
 /// Estadisticas de un fotograma.
@@ -207,13 +221,24 @@ impl Renderer {
     }
 
     /// Convierte la lista a operaciones de dispositivo.
-    fn prepare(&self, list: &DisplayList, r: &mut Rasterizer) -> Vec<Op> {
+    fn prepare(&self, list: &DisplayList, part: Part<'_>, r: &mut Rasterizer) -> Vec<Op> {
         let mut ops = Vec::with_capacity(list.items.len());
-        let mut ts: Vec<Transform> = vec![Transform::IDENTITY];
+        let mut ts: Vec<Transform> = vec![Transform::translate(part.origin.x, part.origin.y)];
         // 0 recorte, 1 transformacion, 2 capa.
         let mut kinds: Vec<u8> = Vec::new();
         let mut total_lines = 0usize;
-        for it in &list.items {
+        let (mut moves, mut skip) = (part.moves.iter().peekable(), part.skip.iter().peekable());
+        let mut next = 0usize;
+        while let Some(it) = list.items.get(next) {
+            let at = next as u32;
+            next += 1;
+            while skip.peek().is_some_and(|s| s.1 <= at) {
+                skip.next();
+            }
+            if let Some(s) = skip.peek().filter(|s| s.0 <= at) {
+                next = s.1 as usize;
+                continue;
+            }
             let t = *ts.last().unwrap_or(&Transform::IDENTITY);
             let is_push = matches!(it, Item::PushClipRect(_) | Item::PushClipRoundedRect(..) | Item::PushClipPath(..) | Item::PushTransform(_) | Item::PushLayer { .. });
             if is_push && kinds.len() >= MAX_STACK {
@@ -330,6 +355,11 @@ impl Renderer {
                 }
                 Item::PushTransform(m) => {
                     kinds.push(1);
+                    while moves.peek().is_some_and(|m| m.0 < at) {
+                        moves.next();
+                    }
+                    let moved = moves.peek().filter(|m| m.0 == at).map(|m| Transform::translate(m.1.x, m.1.y));
+                    let m = moved.as_ref().unwrap_or(m);
                     let nt = if m.is_finite() { t.pre(m) } else { t };
                     ts.push(if nt.is_finite() { nt } else { t });
                 }
@@ -586,6 +616,12 @@ impl Renderer {
     /// Pinta `list` en `target` (BGRA8 premultiplicado, `stride` bytes por fila) solo en `damage`.
     /// Si `damage` esta vacio se repinta todo.
     pub fn render(&self, list: &DisplayList, target: &mut [u8], width: u32, height: u32, stride: usize, damage: &[IRect]) -> RenderStats {
+        self.render_part(list, Part::default(), target, width, height, stride, damage)
+    }
+
+    /// Como [`Self::render`], con solo una parte de la lista y recolocando algunos grupos.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_part(&self, list: &DisplayList, part: Part<'_>, target: &mut [u8], width: u32, height: u32, stride: usize, damage: &[IRect]) -> RenderStats {
         let mut stats = RenderStats::default();
         let (w, h) = (width as i32, height as i32);
         if width == 0 || height == 0 || stride < width as usize * 4 || target.len() < stride * (height as usize - 1) + width as usize * 4 {
@@ -593,20 +629,21 @@ impl Renderer {
         }
         let t0 = Instant::now();
         let mut r = Rasterizer::new(1, 1);
-        let ops = self.prepare(list, &mut r);
+        let ops = self.prepare(list, part, &mut r);
         stats.ops = ops.len();
         stats.prepare_us = t0.elapsed().as_micros() as u64;
         let t1 = Instant::now();
         let full = IRect::new(0, 0, w, h);
         let mut dmg: Vec<IRect> = if damage.is_empty() { vec![full] } else { damage.iter().map(|d| d.intersect(&full)).filter(|d| !d.is_empty()).collect() };
-        // Une rectangulos solapados.
+        // Une los rectangulos solapados, salvo que juntos abarquen mucho mas que por separado.
+        let size = |r: IRect| i64::from(r.w) * i64::from(r.h);
         let mut merged = true;
         while merged {
             merged = false;
             'o: for i in 0..dmg.len() {
                 for j in i + 1..dmg.len() {
-                    if dmg[i].intersects(&dmg[j]) {
-                        let u = dmg[i].union(&dmg[j]);
+                    let u = dmg[i].union(&dmg[j]);
+                    if dmg[i].intersects(&dmg[j]) && size(u) <= size(dmg[i]) + size(dmg[j]) {
                         dmg[i] = u;
                         dmg.swap_remove(j);
                         merged = true;
@@ -618,7 +655,9 @@ impl Renderer {
         let th = self.options.tile_height.clamp(8, 1024) as i32;
         let tw = self.options.tile_width.clamp(16, 4096) as i32;
         let bg = list.background.premul();
-        let threads = self.options.threads.clamp(1, 64);
+        // Por debajo de cierta superficie cuesta mas arrancar un hilo que pintar.
+        let pixels: i64 = dmg.iter().map(|d| i64::from(d.w) * i64::from(d.h)).sum();
+        let threads = self.options.threads.clamp(1, 64).min((pixels / MIN_PIXELS_PER_THREAD) as usize + 1);
         let rows_per_band = th as usize;
         let bands: Vec<(usize, &mut [u8])> = target.chunks_mut(stride * rows_per_band).enumerate().filter(|(i, _)| {
             let y0 = *i as i32 * th;

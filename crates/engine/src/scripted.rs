@@ -62,9 +62,10 @@ impl Doc {
         })?;
         let doc = self.dom.doc();
         for (n, st) in controls {
-            if self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected) {
-                self.view.control_changed(doc, n);
-                self.view.content_resized(doc, n);
+            let changed = self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected);
+            for c in changed {
+                self.view.control_changed(doc, c);
+                self.view.content_resized(doc, c);
             }
         }
         Some(r)
@@ -201,8 +202,9 @@ impl Doc {
             return Some(now);
         }
         let at = s.window.next_wakeup().map(|ms| if ms <= 0.0 { now } else { s.instant(ms).max(now) });
-        // Un fotograma pendiente lo pide `request_frame`; aqui solo la espera minima.
-        let frame = s.window.wants_animation_frame().then(|| self.frame_at.map_or(now, |f| (f + FRAME).max(now)));
+        // Un fotograma pendiente lo pide `request_frame`; aqui solo la espera minima. Los
+        // callbacks de reposo y los observadores nuevos tambien corren en el fotograma.
+        let frame = (s.window.wants_animation_frame() || s.window.wants_idle() || s.window.has_new_observations()).then(|| self.frame_at.map_or(now, |f| (f + FRAME).max(now)));
         [at, frame].into_iter().flatten().min()
     }
 
@@ -254,11 +256,13 @@ impl Doc {
             self.js(move |w| w.run_animation_frame(ms));
             self.drain(host);
         }
-        // Los observadores solo pueden tener novedades si cambio el layout o el desplazamiento.
+        // Los observadores solo pueden tener novedades si cambio el layout o el
+        // desplazamiento, o si hay objetivos nuevos.
         let at = self.now();
         self.view.flush(self.dom.doc(), at);
         let seen = (self.view.style_gen, self.view.root_scroll(self.dom.doc()));
-        if seen != self.observed {
+        let fresh = self.dom.script().is_some_and(|s| s.window.has_new_observations());
+        if seen != self.observed || fresh {
             self.observed = seen;
             self.js(|w| {
                 w.run_resize_observers();

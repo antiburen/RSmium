@@ -90,3 +90,9 @@
 <table style="width:100px"><tbody><tr><td><img style="max-width:100%" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='40'/%3E"></td></tr></tbody></table>
 ## filas con porcentaje
 <table style="height:200px;border-spacing:0"><tbody><tr style="height:25%"><td>a</td></tr><tr><td>b</td></tr></tbody></table>
+## figura flotada con pie e imagen acotada
+<figure style="display:table;border-collapse:collapse;float:right;margin:8px 0 20px 22px"><a style="display:block;border:1px solid;border-bottom:0"><img style="max-width:calc(100% - 8px);margin:3px;border:1px solid;vertical-align:middle" width=200 height=80 src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='80'/%3E"></a><figcaption style="display:table-caption;caption-side:bottom;padding:0 6px 6px;border:1px solid;border-top:0">Pie de la figura con un texto bastante mas largo que la imagen</figcaption></figure><p>texto alrededor</p>
+## figura en un hueco estrecho
+<div style="width:120px"><figure style="display:table;margin:0"><div><img style="max-width:100%;height:auto" width=200 height=80 src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='80'/%3E"></div><figcaption style="display:table-caption;caption-side:bottom">Pie de la figura</figcaption></figure></div>
+## celda con imagen acotada
+<table><tbody><tr><td><img style="max-width:100%"  src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='80'/%3E"></td><td>texto</td></tr></tbody></table><table><tbody><tr><td><img style="width:50%"  src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='80'/%3E"></td></tr></tbody></table>

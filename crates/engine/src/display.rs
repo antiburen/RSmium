@@ -3,7 +3,12 @@
 //! De cada orden de dibujo se guarda una huella de su aspecto, independiente de su posicion,
 //! ademas de donde esta y que ocupa. Asi, tras desplazar la pagina, lo que solo se movio con
 //! ella no se vuelve a pintar.
+//!
+//! La lista abarca mas que el viewport y anota que grupos no siguen al documento (fijos,
+//! `sticky`, pulgar de la barra), para poder desplazarla sin volver a grabarla: ver
+//! [`crate::compose`].
 
+use crate::compose::{Move, Space};
 use rsm_gfx::{
     BlendMode, BorderSide, Builder, Color, DisplayList, FillRule, Filter, GlyphInstance, IRect, Image, ImageQuality, Item, Paint, Path, Point, Radii, Rect, Stroke,
     Transform,
@@ -90,15 +95,23 @@ impl Hash {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Mark {
-    hash: u64,
+    pub hash: u64,
     /// Posicion en el dispositivo del punto al que se refiere la huella.
-    at: (f32, f32),
-    bounds: IRect,
+    pub at: (f32, f32),
+    pub bounds: IRect,
+    /// Tamano de un rectangulo liso, que no entra en la huella: si solo cambia el, basta con
+    /// repintar la diferencia.
+    pub size: Option<(f32, f32)>,
+    /// Elementos de la lista que lo dibujan.
+    pub items: (u32, u32),
+    /// Indice en los espacios de la lista.
+    pub space: u16,
 }
 
 struct Clip {
     hash: u64,
-    at: (f32, f32),
+    /// `None` en el limite de un espacio, que no recorta: solo acota lo que se graba.
+    at: Option<(f32, f32)>,
     /// Recorte efectivo en el dispositivo, con los anteriores.
     bounds: Rect,
 }
@@ -109,11 +122,13 @@ struct Layer {
     outset: f32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Open {
     Clip,
     Transform,
     Layer,
+    /// Grupo con su propio espacio: el anterior y cuantos recortes habia.
+    Space(u16, usize),
     /// Los dos anteriores se cierran juntos.
     Joined,
 }
@@ -125,17 +140,28 @@ pub(crate) struct Recorder {
     clips: Vec<Clip>,
     layers: Vec<Layer>,
     stack: Vec<Open>,
+    /// Zona que abarca la lista; contiene al viewport.
     view: Rect,
+    port: Rect,
+    /// El primero es el del propio documento.
+    spaces: Vec<Space>,
+    space: u16,
+    moves: Vec<Move>,
+    /// Algo depende del desplazamiento de una forma que no es una traslacion.
+    pub rigid: bool,
 }
 
 /// Lista terminada con sus marcas.
 pub(crate) struct Recorded {
     pub list: Arc<DisplayList>,
     pub marks: Vec<Mark>,
+    pub spaces: Vec<Space>,
+    pub moves: Vec<Move>,
+    pub rigid: bool,
 }
 
 impl Recorder {
-    pub fn new(width: f32, height: f32, background: Color) -> Self {
+    pub fn new(view: Rect, port: Rect, background: Color) -> Self {
         Self {
             b: Builder::new().with_background(background),
             marks: Vec::new(),
@@ -143,12 +169,35 @@ impl Recorder {
             clips: Vec::new(),
             layers: Vec::new(),
             stack: Vec::new(),
-            view: Rect::new(0.0, 0.0, width, height),
+            view,
+            port,
+            spaces: vec![Space::Document],
+            space: 0,
+            moves: Vec::new(),
+            rigid: false,
         }
     }
 
     fn ctm(&self) -> Transform {
         self.transforms.last().copied().unwrap_or(Transform::IDENTITY)
+    }
+
+    /// Lo que se dibuje hasta el `pop` sigue su propia regla al desplazar el documento.
+    pub fn push_space(&mut self, s: Space) {
+        if self.transforms.len() > 1 || self.spaces.len() >= usize::from(u16::MAX) {
+            // Dentro de una transformacion el movimiento no es una simple traslacion.
+            self.rigid = true;
+            return self.push_transform(Transform::IDENTITY);
+        }
+        self.stack.push(Open::Space(self.space, self.clips.len()));
+        // Los recortes de fuera se mueven de otra forma: no sirven para descartar nada.
+        let bounds = if matches!(s, Space::Fixed) { self.port } else { self.view };
+        self.clips.push(Clip { hash: 0, at: None, bounds });
+        self.spaces.push(s);
+        let id = (self.spaces.len() - 1) as u16;
+        self.moves.push(Move { item: self.b.len() as u32, space: id, parent: self.space });
+        self.space = id;
+        self.b.push_transform(Transform::IDENTITY);
     }
 
     /// Sin transformaciones abiertas las coordenadas son las del dispositivo.
@@ -183,7 +232,9 @@ impl Recorder {
         let at = t.apply_xy(r.x, r.y);
         h.k(t.a).k(t.b).k(t.c).k(t.d);
         for c in &self.clips {
-            h.l(c.hash).f(c.at.0 - at.0).f(c.at.1 - at.1);
+            if let Some(c_at) = c.at {
+                h.l(c.hash).f(c_at.0 - at.0).f(c_at.1 - at.1);
+            }
         }
         for l in &self.layers {
             h.l(l.hash);
@@ -192,7 +243,8 @@ impl Recorder {
         let d = t.map_rect(r).inflate(o, o);
         let limit = self.clips.last().map_or(self.view, |c| c.bounds);
         let d = d.intersect(&if o > 0.0 { limit.inflate(o, o) } else { limit }).intersect(&self.view);
-        self.marks.push(Mark { hash: h.0, at, bounds: d.round_out().inflate(1) });
+        let item = self.b.len() as u32;
+        self.marks.push(Mark { hash: h.0, at, bounds: d.round_out().inflate(1), size: None, items: (item, item + 1), space: self.space });
         true
     }
 
@@ -206,8 +258,15 @@ impl Recorder {
             return;
         }
         let mut h = Hash::new(1);
-        h.size(&r).radii(&radii).paint(&p, Point::new(r.x, r.y));
+        let flat = matches!(p, Paint::Solid(_)) && radii.is_zero() && self.plain();
+        if !flat {
+            h.size(&r);
+        }
+        h.radii(&radii).paint(&p, Point::new(r.x, r.y));
         if self.mark(h, &r) {
+            if let Some(m) = self.marks.last_mut().filter(|_| flat) {
+                m.size = Some((r.w, r.h));
+            }
             self.b.rounded_rect(r, radii, p);
         }
     }
@@ -303,6 +362,9 @@ impl Recorder {
             self.b.push(i);
         }
         self.b.push(Item::PopTransform);
+        if let Some(m) = self.marks.last_mut() {
+            m.items.1 = self.b.len() as u32;
+        }
     }
 
     fn open_clip(&mut self, mut h: Hash, r: &Rect) {
@@ -311,7 +373,7 @@ impl Recorder {
         h.k(t.a).k(t.b).k(t.c).k(t.d);
         let up = self.clips.last().map_or(self.view, |c| c.bounds);
         let bounds = t.map_rect(r).intersect(&up);
-        self.clips.push(Clip { hash: h.0, at, bounds });
+        self.clips.push(Clip { hash: h.0, at: Some(at), bounds });
         self.stack.push(Open::Clip);
     }
 
@@ -399,6 +461,11 @@ impl Recorder {
                 self.layers.pop();
                 self.b.pop_layer();
             }
+            Some(Open::Space(outer, clips)) => {
+                self.clips.truncate(clips);
+                self.space = outer;
+                self.b.pop_transform();
+            }
             None => {}
         }
     }
@@ -416,21 +483,26 @@ impl Recorder {
 
     pub fn finish(mut self) -> Recorded {
         self.pop_to(0);
-        Recorded { list: Arc::new(self.b.finish()), marks: self.marks }
+        self.marks.shrink_to_fit();
+        Recorded { list: Arc::new(self.b.finish()), marks: self.marks, spaces: self.spaces, moves: self.moves, rigid: self.rigid }
     }
 }
 
 /// Zonas del dispositivo que difieren entre lo pintado y lo nuevo, si los pixeles de `area`
-/// se desplazan antes `by`.
+/// se desplazan antes `by`. Las marcas llegan ya en su posicion de cada fotograma.
 pub(crate) fn damage(old: &[Mark], new: &[Mark], by: (i32, i32), area: IRect) -> Vec<IRect> {
-    let moved = |m: &Mark| if by == (0, 0) { m.bounds } else { IRect::new(m.bounds.x + by.0, m.bounds.y + by.1, m.bounds.w, m.bounds.h).union(&outside(m.bounds, area)) };
+    let moved = |m: &Mark| if by == (0, 0) { m.bounds } else { m.bounds.translate(by.0, by.1).union(&outside(m.bounds, area)) };
     let delta = (by.0 as f32, by.1 as f32);
-    let same = |a: &Mark, b: &Mark| a.hash == b.hash && (b.at.0 - a.at.0 - delta.0).abs() < 0.01 && (b.at.1 - a.at.1 - delta.1).abs() < 0.01;
+    let place = |a: &Mark, b: &Mark| (b.at.0 - a.at.0 - delta.0).abs() < 0.01 && (b.at.1 - a.at.1 - delta.1).abs() < 0.01;
+    let exact = |a: &Mark, b: &Mark| place(a, b) && a.size == b.size;
+    let same = |a: &Mark, b: &Mark| a.hash == b.hash && (exact(a, b) || alike(a, b, by, area));
     let mut z = Zones::default();
     let (mut i, mut j) = (0, 0);
     while i < old.len() && j < new.len() {
         if same(&old[i], &new[j]) {
-            // Lo recortado en el borde de la zona desplazada asoma ahora mas.
+            if !exact(&old[i], &new[j]) {
+                difference(moved(&old[i]), new[j].bounds).into_iter().for_each(|r| z.add(r));
+            }
             (i, j) = (i + 1, j + 1);
             continue;
         }
@@ -448,13 +520,48 @@ pub(crate) fn damage(old: &[Mark], new: &[Mark], by: (i32, i32), area: IRect) ->
             }
         }
         let (a, b) = found.unwrap_or((1, 1));
-        old[i..i + a].iter().for_each(|m| z.add(moved(m)));
-        new[j..j + b].iter().for_each(|m| z.add(m.bounds));
+        old[i..(i + a).min(old.len())].iter().for_each(|m| z.add(moved(m)));
+        new[j..(j + b).min(new.len())].iter().for_each(|m| z.add(m.bounds));
         (i, j) = (i + a, j + b);
     }
-    old[i..].iter().for_each(|m| z.add(moved(m)));
-    new[j..].iter().for_each(|m| z.add(m.bounds));
+    old[i.min(old.len())..].iter().for_each(|m| z.add(moved(m)));
+    new[j.min(new.len())..].iter().for_each(|m| z.add(m.bounds));
     z.0
+}
+
+/// Dos rectangulos lisos del mismo color que coinciden en casi todo lo visible.
+fn alike(a: &Mark, b: &Mark, by: (i32, i32), area: IRect) -> bool {
+    if a.size.is_none() || b.size.is_none() {
+        return false;
+    }
+    let size = |r: IRect| i64::from(r.w.max(0)) * i64::from(r.h.max(0));
+    let (x, y) = (a.bounds.translate(by.0, by.1).intersect(&area), b.bounds.intersect(&area));
+    let common = size(x.intersect(&y));
+    common > 0 && common * 2 > size(x.union(&y))
+}
+
+/// Lo que cubre solo uno de los dos rectangulos, en franjas.
+fn difference(a: IRect, b: IRect) -> Vec<IRect> {
+    let i = a.intersect(&b);
+    if i.is_empty() {
+        return vec![a, b];
+    }
+    let mut v = Vec::new();
+    for r in [a, b] {
+        // Las marcas llevan un pixel de margen: las franjas se solapan con lo comun.
+        v.extend(
+            [
+                IRect::from_ltrb(r.x, r.y, r.right(), i.y + 2),
+                IRect::from_ltrb(r.x, i.bottom() - 2, r.right(), r.bottom()),
+                IRect::from_ltrb(r.x, r.y, i.x + 2, r.bottom()),
+                IRect::from_ltrb(i.right() - 2, r.y, r.right(), r.bottom()),
+            ]
+            .into_iter()
+            .zip([r.y < i.y, r.bottom() > i.bottom(), r.x < i.x, r.right() > i.right()])
+            .filter_map(|(q, differs)| differs.then_some(q)),
+        );
+    }
+    v
 }
 
 /// `r` si se sale de `area`: esos pixeles no se desplazan.
@@ -463,22 +570,23 @@ fn outside(r: IRect, area: IRect) -> IRect {
 }
 
 #[derive(Default)]
-struct Zones(Vec<IRect>);
+pub(crate) struct Zones(pub Vec<IRect>);
 
 impl Zones {
-    fn add(&mut self, r: IRect) {
+    pub fn add(&mut self, r: IRect) {
         if r.is_empty() {
             return;
         }
         let mut r = r;
-        // Absorbe las que toca; al crecer puede tocar otras.
-        while let Some(i) = self.0.iter().position(|z| z.intersects(&r)) {
+        let area = |r: IRect| i64::from(r.w) * i64::from(r.h);
+        // Absorbe las que toca, salvo que juntas abarquen mucho mas que por separado; al
+        // crecer puede tocar otras.
+        while let Some(i) = self.0.iter().position(|z| z.intersects(&r) && area(z.union(&r)) <= area(*z) + area(r)) {
             r = r.union(&self.0.swap_remove(i));
         }
         self.0.push(r);
         if self.0.len() > MAX_ZONES {
             // Se unen las dos que menos superficie anaden.
-            let area = |r: IRect| i64::from(r.w) * i64::from(r.h);
             let mut best = (i64::MAX, 0, 1);
             for i in 0..self.0.len() {
                 for j in i + 1..self.0.len() {
@@ -503,7 +611,7 @@ mod tests {
     const AREA: IRect = IRect::new(0, 0, 100, 100);
 
     fn boxes(v: &[(f32, f32, Color)]) -> Vec<Mark> {
-        let mut r = Recorder::new(100.0, 100.0, Color::WHITE);
+        let mut r = Recorder::new(Rect::new(0.0, 0.0, 100.0, 100.0), Rect::new(0.0, 0.0, 100.0, 100.0), Color::WHITE);
         for (x, y, c) in v {
             r.rect(Rect::new(*x, *y, 10.0, 10.0), *c);
         }
@@ -539,7 +647,7 @@ mod tests {
     #[test]
     fn clip_change_damages_content() {
         let make = |w: f32| {
-            let mut r = Recorder::new(100.0, 100.0, Color::WHITE);
+            let mut r = Recorder::new(Rect::new(0.0, 0.0, 100.0, 100.0), Rect::new(0.0, 0.0, 100.0, 100.0), Color::WHITE);
             r.push_clip(Rect::new(0.0, 0.0, w, 50.0), Radii::default());
             r.rect(Rect::new(0.0, 0.0, 90.0, 10.0), RED);
             r.pop();

@@ -1184,9 +1184,7 @@ impl App {
                 if active {
                     let win = &mut self.windows[w];
                     let (cx, cy, _, _) = win.layout.content_px;
-                    for r in damage {
-                        win.damage_px(rsm_sys::window::Rect::new(r.x + cx, r.y + cy, r.width, r.height));
-                    }
+                    win.damage_page(damage.iter().map(|r| rsm_sys::window::Rect::new(r.x + cx, r.y + cy, r.width, r.height)));
                 }
             }
             PageEvent::Title { title, .. } => {

@@ -229,6 +229,31 @@ pub enum Item {
     PopLayer,
 }
 
+impl Item {
+    /// Zona que puede tocar, en sus propias coordenadas; `None` si solo abre o cierra grupos.
+    pub fn bounds(&self) -> Option<Rect> {
+        Some(match self {
+            Item::Rect { rect, .. } | Item::RoundedRect { rect, .. } | Item::Border { rect, .. } => *rect,
+            Item::FillPath { path, .. } => path.bounds(),
+            Item::StrokePath { path, stroke, .. } => {
+                let e = stroke.width * stroke.miter_limit.max(1.0);
+                path.bounds().inflate(e, e)
+            }
+            Item::Image { dest, .. } => *dest,
+            Item::Glyphs { size, glyphs, .. } => {
+                let of = |g: &GlyphInstance| Rect::new(g.x, g.y, 0.0, 0.0).inflate(*size * 2.0, *size * 2.0);
+                let first = of(glyphs.first()?);
+                glyphs.iter().fold(first, |a, g| a.union(&of(g)))
+            }
+            Item::BoxShadow { rect, offset, blur, spread, .. } => {
+                let e = blur * 1.5 + spread.max(0.0) + 1.0;
+                rect.union(&rect.translate(offset.x, offset.y)).inflate(e, e)
+            }
+            _ => return None,
+        })
+    }
+}
+
 /// Lista de dibujo con sus recursos.
 #[derive(Debug, Clone, Default)]
 pub struct DisplayList {
@@ -287,6 +312,13 @@ impl Builder {
         }
         self.list.images.push(img.clone());
         ImageId(self.list.images.len() as u32 - 1)
+    }
+    /// Elementos grabados hasta ahora.
+    pub fn len(&self) -> usize {
+        self.list.items.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.list.items.is_empty()
     }
     pub fn push(&mut self, item: Item) -> &mut Self {
         self.list.items.push(item);

@@ -56,6 +56,8 @@ wire_enum! {
             local: Vec<(String, String)>, visited: Vec<String>, referrer: String, history_length: u32,
             time_origin_ms: i64,
         },
+        /// Hubo un refresco del monitor despues de un `FrameRequest`.
+        FrameTick = 31 { page: PageId },
     }
 }
 
@@ -99,6 +101,8 @@ wire_enum! {
         HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 },
         /// `location.reload()`.
         Reload = 25 { page: PageId, doc: DocumentId },
+        /// Pide un `FrameTick` tras el proximo refresco del monitor.
+        FrameRequest = 26 { page: PageId },
     }
 }
 

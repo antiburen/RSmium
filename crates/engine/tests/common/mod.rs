@@ -187,9 +187,17 @@ impl Test {
     }
 
     pub fn sized(width: u32, height: u32, scale: f32) -> Test {
-        let o = PageOptions { fonts: fonts(), width, height, scale, zoom: 1.0, visible: true, dark: false, reduced_motion: false, waker: Arc::new(|| {}) };
+        let o = PageOptions { fonts: fonts(), width, height, scale, zoom: 1.0, visible: true, dark: false, reduced_motion: false, composited: false, waker: Arc::new(|| {}) };
         let now = Instant::now();
         Test { page: Page::new(o), host: Fake::default(), now, script: None, services: Rc::default(), headers: Vec::new(), real: now }
+    }
+
+    /// Pagina cuyo desplazamiento presenta un compositor.
+    pub fn composited() -> Test {
+        let mut t = Self::new();
+        let o = PageOptions { fonts: fonts(), width: W, height: H, scale: 1.0, zoom: 1.0, visible: true, dark: false, reduced_motion: false, composited: true, waker: Arc::new(|| {}) };
+        t.page = Page::new(o);
+        t
     }
 
     /// Pagina que ejecuta los scripts de sus documentos.
@@ -206,6 +214,11 @@ impl Test {
             time_zone: vec![TimeChange { from_ms: 0, offset_min: 60 }, TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 }, TimeChange { from_ms: 1_729_990_800_000, offset_min: 60 }],
         });
         t
+    }
+
+    /// Con scripts y compositor.
+    pub fn scripted_composited() -> Test {
+        Test { page: Self::composited().page, ..Self::scripted() }
     }
 
     /// Ejecuta codigo en la pagina y devuelve su resultado como texto.

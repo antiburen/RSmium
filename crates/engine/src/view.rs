@@ -4,6 +4,7 @@
 //! que podra responder sus consultas con esta misma estructura.
 
 use crate::anim::Animations;
+use crate::compose::{OwnWheel, Space};
 use crate::controls;
 
 use crate::fonts::{FontRequest, WebFonts};
@@ -18,7 +19,7 @@ use crate::util::{self, trim};
 use rsm_css::values::UrlRef;
 use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, StateFlags, StyleEngine};
 use rsm_dom::{Document, Namespace, NodeId};
-use rsm_layout::{Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
+use rsm_layout::{Anchor, Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
 use rsm_text::{FontDb, TextShaper};
 use rsm_url::Url;
 use std::cell::{Ref, RefCell};
@@ -49,6 +50,8 @@ pub(crate) struct Env {
     pub waker: Waker,
     /// El documento ejecuta scripts (`@media (scripting)`).
     pub scripting: bool,
+    /// Un compositor del anfitrion desplaza el documento (ver [`crate::compose`]).
+    pub composited: bool,
 }
 
 impl Env {
@@ -270,6 +273,10 @@ pub(crate) struct View {
     hidden_since: Option<Instant>,
     /// Hojas de los arboles de sombra.
     shadow: crate::shadow::ShadowSheets,
+    /// Elementos con oyentes de la rueda que pueden cancelarla.
+    pub wheel_blockers: Vec<NodeId>,
+    /// Destino de la ultima animacion pedida al compositor y cuando acaba.
+    goal: Option<((f32, f32), Instant)>,
 }
 
 fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
@@ -325,6 +332,8 @@ impl View {
             glides: Vec::new(),
             hidden_since: (!env.visible).then(Instant::now),
             shadow: Default::default(),
+            wheel_blockers: Vec::new(),
+            goal: None,
             env,
         };
         v.size_layout();
@@ -609,7 +618,7 @@ impl View {
 
     /// Queda algo por recalcular.
     pub fn pending(&self) -> bool {
-        self.dirty || self.relayout || self.animate || self.canvas.stale
+        self.dirty || self.relayout || self.animate || self.canvas.stale || self.canvas.order.is_some()
     }
 
     // --- Recursos ---
@@ -762,26 +771,67 @@ impl View {
         let m = self.layout.scroll_metrics(n);
         let s = self.env.px();
         let snap = |v: f32, max: f32| if v >= max { max } else { (v * s).round() / s };
-        let (x, y) = (snap(x, m.max_left), snap(y, m.max_top));
+        let root = doc.document_element() == Some(n);
+        let (mut x, mut y) = (snap(x, m.max_left), snap(y, m.max_top));
+        if root {
+            // Siempre en pixeles enteros, tambien al final: asi se aprovecha lo pintado.
+            (x, y) = (x.min((m.max_left * s).floor() / s), y.min((m.max_top * s).floor() / s));
+        }
         let at = self.layout.set_scroll(n, x, y);
         let moved = at != (m.left, m.top);
-        if moved {
+        if root && self.env.composited {
+            self.canvas.order((at.0 * s, at.1 * s), None);
+            self.canvas.stale |= self.canvas.frame.as_ref().is_none_or(|f| f.rigid || !f.covers((at.0 * s, at.1 * s), 0.0));
+        } else if moved {
             self.canvas.stale = true;
-            if doc.document_element() != Some(n) {
-                if at == (0.0, 0.0) {
-                    self.scrolled.remove(&n);
-                } else {
-                    self.scrolled.insert(n, at);
-                }
+        }
+        if moved && !root {
+            if at == (0.0, 0.0) {
+                self.scrolled.remove(&n);
+            } else {
+                self.scrolled.insert(n, at);
             }
         }
         moved
     }
 
+    /// Zonas donde la rueda no desplaza sin mas el documento: cajas con barra propia, controles
+    /// que desplazan su contenido y elementos con oyentes que pueden cancelarla.
+    pub fn own_wheel(&self) -> Vec<OwnWheel> {
+        let s = self.env.px();
+        let f = |v: f32| (v * s).clamp(-1e9, 1e9);
+        let mut out = Vec::new();
+        let mut add = |n: NodeId, axes: (bool, bool)| {
+            let Some(r) = self.layout.bounding_client_rect(n).filter(|r| r.w > 0.0 && r.h > 0.0) else { return };
+            let rect = rsm_gfx::Rect::from_ltrb(f(r.x), f(r.y), f(r.right()), f(r.bottom())).round_out();
+            let (space, axes) = match self.layout.anchor_of(n) {
+                None => (Space::Document, axes),
+                Some(Anchor::Sticky(r)) => (Space::Sticky(r, s), axes),
+                Some(_) => (Space::Fixed, axes),
+            };
+            out.push(OwnWheel { rect, space, axes });
+        };
+        for n in self.layout.scroll_boxes() {
+            let m = self.layout.scroll_metrics(n);
+            add(n, (m.max_left - m.min_left > 0.5, m.max_top > 0.5));
+        }
+        for n in &self.wheel_blockers {
+            add(*n, (true, true));
+        }
+        for n in self.shared.forms.borrow().scrollable() {
+            add(n, (false, true));
+        }
+        if self.popup.is_some() {
+            out.push(OwnWheel { rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32), space: Space::Fixed, axes: (true, true) });
+        }
+        out
+    }
+
     /// Desplaza con una animacion corta, sumandose a la que hubiera.
     pub fn glide_by(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
         let m = self.layout.scroll_metrics(n);
-        let base = self.glides.iter().find(|g| g.node == n).map_or((m.left, m.top), |g| g.to);
+        let goal = self.goal.filter(|g| g.1 > now && doc.document_element() == Some(n)).map(|g| g.0);
+        let base = self.glides.iter().find(|g| g.node == n).map(|g| g.to).or(goal).unwrap_or((m.left, m.top));
         self.glide_to(doc, n, base.0 + dx, base.1 + dy, now, Duration::from_millis(150))
     }
 
@@ -796,11 +846,18 @@ impl View {
         if self.env.reduced_motion || !self.env.visible {
             return self.scroll_to(doc, n, to.0, to.1);
         }
+        if self.env.composited && doc.document_element() == Some(n) && self.canvas.frame.as_ref().is_some_and(|f| !f.rigid) {
+            let s = self.env.px();
+            self.canvas.order((to.0 * s, to.1 * s), Some(time));
+            self.goal = Some((to, now + time));
+            return true;
+        }
         self.glides.push(Glide { node: n, from: (m.left, m.top), to, start: now, time });
         true
     }
 
     pub fn stop_glide(&mut self, n: NodeId) {
+        self.goal = None;
         self.glides.retain(|g| g.node != n);
     }
 

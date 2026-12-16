@@ -28,11 +28,22 @@ fn renderer_child_entry() {
 }
 
 #[test]
+fn engine_child_entry() {
+    if sandbox::is_sandboxed_child() {
+        rsmium::renderer::child_main(rsmium::renderer::ENGINE);
+    }
+}
+
+#[test]
 fn hostile_child_entry() {
     if sandbox::is_sandboxed_child() {
         hostile_main();
     }
 }
+
+/// Se queda bloqueada en un bucle de dos segundos al recibir una pulsacion.
+const BUSY: &str = "<!DOCTYPE html><title>lista</title><body style='margin:0;height:20000px;background:linear-gradient(red,blue)'><script>
+addEventListener('mousedown', () => { document.title = 'bloqueada'; setTimeout(() => { const t = Date.now(); while (Date.now() - t < 2000); document.title = 'libre ' + (scrollY > 0); }, 50); });</script>";
 
 fn fonts() -> Arc<FontShare> {
     static F: OnceLock<Arc<FontShare>> = OnceLock::new();
@@ -63,6 +74,7 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let (ct, body): (&str, Vec<u8>) = match path.as_str() {
                     "/" => ("text/html; charset=utf-8", b"<html><head><title>Prueba local</title></head><body>Hola RSmium desde el servidor local</body></html>".to_vec()),
+                    "/ocupada" => ("text/html; charset=utf-8", BUSY.as_bytes().to_vec()),
                     "/secreto" => ("text/html", b"SECRETO-DE-OTRO-ORIGEN".to_vec()),
                     "/dato.txt" => ("text/plain", b"dato publico".to_vec()),
                     _ => ("text/plain", b"no encontrado".to_vec()),
@@ -186,6 +198,41 @@ fn end_to_end_local_server() {
     p.close_page(page);
     p.close_page(page2);
     assert_eq!(p.process_count(), 0);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+#[test]
+fn scrolling_does_not_wait_for_a_busy_script() {
+    use rsm_protocol::{InputEvent, Modifiers, MouseButton};
+    let (port, _log) = server();
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/ocupada"));
+    let title = |what: &'static str| move |e: &PageEvent| matches!(e, PageEvent::Title { title, .. } if title.starts_with(what));
+    let mut complete = false;
+    pump_until(&mut p, Duration::from_secs(30), |e| {
+        complete |= matches!(e, PageEvent::LoadState { state: LoadState::Complete, .. });
+        complete && matches!(e, PageEvent::Frame { .. })
+    });
+    assert!(complete);
+    p.input(page, InputEvent::MouseDown { button: MouseButton::Left, x: 100, y: 100, clicks: 1, mods: Modifiers::default() });
+    assert!(pump_until(&mut p, Duration::from_secs(10), title("bloqueada")).iter().any(title("bloqueada")));
+    std::thread::sleep(Duration::from_millis(200));
+    let before = p.content(page).expect("contenido").data.to_vec();
+    // Con la pagina ocupada, la rueda mueve el documento, y con muchos pasos.
+    p.input(page, InputEvent::Wheel { x: 100, y: 100, dx: 0.0, dy: -3.0, precise: false, mods: Modifiers::default() });
+    let mut frames = 0;
+    let evs = pump_until(&mut p, Duration::from_millis(900), |e| {
+        frames += u32::from(matches!(e, PageEvent::Frame { .. }));
+        false
+    });
+    assert!(!evs.iter().any(title("libre")), "el script ya habia terminado");
+    assert!(frames >= 8, "{frames} fotogramas");
+    assert_ne!(before[..], p.content(page).expect("contenido").data[..]);
+    // Al terminar, la pagina sabe donde quedo.
+    let evs = pump_until(&mut p, Duration::from_secs(10), title("libre"));
+    assert!(evs.iter().any(title("libre")), "{evs:?}");
+    p.close_page(page);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 

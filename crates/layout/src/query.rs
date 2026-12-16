@@ -6,7 +6,7 @@ use crate::classify::{has_transform, is_scroller};
 use crate::engine::margins;
 use crate::fragment::{Frag, ItemKind, frag_flag};
 use crate::geom::{Affine, Rect};
-use crate::paint::{PaintItem, PaintKind, transform_of};
+use crate::paint::{Anchor, PaintItem, PaintKind, transform_of};
 use crate::positioned::relative_offset;
 use crate::tree::{Kind, NONE, Part, flag::*};
 use rsm_css::values::*;
@@ -214,13 +214,22 @@ impl Layout {
 
     /// Desplazamiento de una caja `position: sticky` con el scroll actual.
     fn sticky(&self, placed: u32) -> (f32, f32) {
+        let Some((s, at, _)) = self.sticky_rule(placed) else {
+            return (0.0, 0.0);
+        };
+        (s.x.at(at.0), s.y.at(at.1))
+    }
+
+    /// Como sigue al scroll una caja `position: sticky`: su regla, el desplazamiento actual
+    /// del contenedor y si ese contenedor es el documento.
+    pub(crate) fn sticky_rule(&self, placed: u32) -> Option<(Sticky, (f32, f32), bool)> {
         let g = self.geo();
         let p = g.placed[placed as usize];
         let f = self.store.get(p.frag);
         let b = self.tree.b(f.bx);
         let l = &b.style.layout;
         if l.position != Position::Sticky || f.flags & frag_flag::TABLE_GRID != 0 {
-            return (0.0, 0.0);
+            return None;
         }
         // Posicion dentro del contenido del contenedor con scroll.
         let (mut x, mut y) = (p.x, p.y);
@@ -240,24 +249,24 @@ impl Layout {
                 let (port, s) = (c.padding_box(), self.scroll_of(c));
                 let m = margins(&b.style, port.w).used();
                 let lim = limit.unwrap_or(Rect::new(-x, -y, c.overflow.w, c.overflow.h));
-                let dx = stick(
-                    (x, f.w),
-                    (l.left.resolve(port.w), l.right.resolve(port.w)),
-                    (port.x + s.0, port.right() + s.0),
-                    (lim.x + m.l, lim.right() - m.r),
-                );
-                let dy = stick(
-                    (y, f.h),
-                    (l.top.resolve(port.h), l.bottom.resolve(port.h)),
-                    (port.y + s.1, port.bottom() + s.1),
-                    (lim.y + m.t, lim.bottom() - m.b),
-                );
-                return (dx, dy);
+                let x = StickyAxis {
+                    pos: (x, f.w),
+                    inset: (l.left.resolve(port.w), l.right.resolve(port.w)),
+                    port: (port.x, port.right()),
+                    limit: (lim.x + m.l, lim.right() - m.r),
+                };
+                let y = StickyAxis {
+                    pos: (y, f.h),
+                    inset: (l.top.resolve(port.h), l.bottom.resolve(port.h)),
+                    port: (port.y, port.bottom()),
+                    limit: (lim.y + m.t, lim.bottom() - m.b),
+                };
+                return Some((Sticky { x, y }, s, root));
             }
             (x, y) = (x + q.x, y + q.y);
             i = q.parent;
         }
-        (0.0, 0.0)
+        None
     }
 
     /// Desplazamiento `relative` que un bloque recibe de las cajas en linea que parte.
@@ -480,6 +489,45 @@ impl Layout {
         };
         let at = self.scroll.get(&node).copied().unwrap_or_default();
         self.scroll_metrics_of(f, at, crate::engine::rtl(&self.tree.b(f.bx).style))
+    }
+
+    /// Elementos que muestran solo una parte de su contenido y pueden desplazarla, sin contar
+    /// el documento.
+    pub fn scroll_boxes(&self) -> Vec<NodeId> {
+        let boxes = self.tree.boxes.iter().filter(|b| {
+            b.part == Part::Element
+                && !b.is(OVERFLOW_TO_VIEWPORT)
+                && (matches!(b.style.layout.overflow_x, Overflow::Auto | Overflow::Scroll)
+                    || matches!(b.style.layout.overflow_y, Overflow::Auto | Overflow::Scroll))
+        });
+        let moves = |n: &NodeId| {
+            let m = self.scroll_metrics(*n);
+            m.max_top > 0.5 || m.max_left - m.min_left > 0.5
+        };
+        boxes
+            .filter_map(|b| b.node)
+            .filter(|n| !self.is_root(*n))
+            .filter(moves)
+            .collect()
+    }
+
+    /// A que sigue un elemento cuando se desplaza el documento; `None` si se mueve con el.
+    pub fn anchor_of(&self, node: NodeId) -> Option<Anchor> {
+        let g = self.geo();
+        let mut i = self.local_rects(node).first()?.0;
+        while i != NONE {
+            let p = g.placed[i as usize];
+            if p.parent != NONE {
+                if self.store.get(p.frag).flags & frag_flag::FIXED != 0 {
+                    return Some(Anchor::Fixed);
+                }
+                if let Some((rule, _, true)) = self.sticky_rule(i) {
+                    return Some(Anchor::Sticky(rule));
+                }
+            }
+            i = p.parent;
+        }
+        None
     }
 
     /// Desplaza un elemento (o el documento, si es la raiz) y devuelve la posicion final, ya
@@ -726,6 +774,32 @@ impl Layout {
         let t = self.block_frag(node)?.extra.as_ref()?.tracks.as_ref()?;
         Some((&t.0, &t.1))
     }
+}
+
+/// Regla `position: sticky` de un eje. `pos` es (posicion, longitud); `inset`, las distancias
+/// pedidas a cada borde; `port`, la zona visible sin desplazar; `limit`, el contenedor visto
+/// desde la caja.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct StickyAxis {
+    pos: (f32, f32),
+    inset: (Option<f32>, Option<f32>),
+    port: (f32, f32),
+    limit: (f32, f32),
+}
+
+impl StickyAxis {
+    /// Cuanto se aparta la caja de su sitio con ese scroll.
+    pub fn at(&self, scroll: f32) -> f32 {
+        let port = (self.port.0 + scroll, self.port.1 + scroll);
+        stick(self.pos, self.inset, port, self.limit)
+    }
+}
+
+/// Regla completa de una caja `position: sticky`.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Sticky {
+    pub x: StickyAxis,
+    pub y: StickyAxis,
 }
 
 /// Desplazamiento `sticky` en un eje. `pos` es (posicion, longitud); `inset`, las distancias

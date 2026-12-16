@@ -12,7 +12,8 @@ mod text;
 
 pub(crate) use text::draw_run;
 
-use crate::display::{Mark, Recorded, Recorder, damage};
+use crate::compose::{Composer, Composition, Frame, ScrollOrder, Space};
+use crate::display::{Recorded, Recorder};
 use crate::forms::Kind;
 use crate::images::Status;
 use crate::svg;
@@ -24,11 +25,11 @@ use rsm_css::values::*;
 use rsm_css::{ComputedStyle, VisitedColors};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::{BlendMode, Color, DisplayList, FillRule, Filter, IRect, Image as Bitmap, ImageQuality, Path, Point, Radii, Rect, Transform};
-use rsm_layout::{Affine, MAX_LEN, PaintItem, PaintKind, Part};
+use rsm_layout::{Affine, Anchor, MAX_LEN, PaintItem, PaintKind, Part};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Lado maximo de las coordenadas que se envian al rasterizador.
 const FAR: f32 = 1e6;
@@ -38,20 +39,26 @@ type Vector = (u64, u64, (u32, u32), Arc<DisplayList>);
 /// Imagen de origen (para saber que sigue viva) y la que se obtuvo de ella.
 type Derived = (Arc<Bitmap>, Arc<Bitmap>);
 
+/// Viewports que abarca la lista por encima y por debajo de lo visible, para que el
+/// compositor pueda desplazar sin esperar a la pagina.
+const OVERSCAN: f32 = 1.5;
+/// Se vuelve a grabar cuando quedan menos viewports por delante.
+const REFILL: f32 = 0.6;
+
 /// Ultimo fotograma y caches de pintura.
 #[derive(Default)]
 pub(crate) struct Canvas {
     /// Hay que volver a generar la lista.
     pub stale: bool,
-    list: Option<Arc<DisplayList>>,
-    marks: Vec<Mark>,
-    scroll: (f32, f32),
-    /// Estado que corresponde a los pixeles que ya se entregaron.
-    shown: Option<(Vec<Mark>, (f32, f32))>,
-    /// Pixeles desplazados desde entonces.
-    shift: (i32, i32),
-    area: IRect,
-    background: Color,
+    pub frame: Option<Arc<Frame>>,
+    /// Desplazamiento que el compositor aun no conoce, y el numero de la ultima orden.
+    pub order: Option<ScrollOrder>,
+    pub serial: u32,
+    /// Fotograma ya entregado al compositor.
+    handed: bool,
+    /// Compositor propio, cuando el anfitrion no tiene uno.
+    local: Composer,
+    ready: Option<Composition>,
     /// `<svg>` del documento ya convertidos: (generacion de estilos, version del documento).
     vectors: HashMap<NodeId, Vector>,
     /// Mosaicos de imagenes de fondo pequenas.
@@ -63,14 +70,20 @@ pub(crate) struct Canvas {
 impl Canvas {
     /// Los pixeles anteriores ya no valen.
     pub fn forget(&mut self) {
-        self.shown = None;
+        self.local.forget();
         self.stale = true;
+    }
+
+    /// El desplazamiento lo decidio la pagina: el compositor debe adoptarlo.
+    pub fn order(&mut self, to: (f32, f32), glide: Option<Duration>) {
+        self.serial = self.serial.wrapping_add(1);
+        self.order = Some(ScrollOrder { serial: self.serial, to, glide });
     }
 
     pub fn memory(&self) -> usize {
         let vectors: usize = self.vectors.values().map(|v| v.3.bytes()).sum();
         let tiles: usize = self.tiles.values().map(|t| t.1.bytes()).chain(self.tinted.values().map(|t| t.1.bytes())).sum();
-        vectors + tiles + self.marks.len() * 2 * size_of::<Mark>()
+        vectors + tiles + self.frame.as_ref().map_or(0, |f| f.memory())
     }
 }
 
@@ -95,43 +108,67 @@ pub(crate) struct Painter<'a> {
 
 impl View {
     /// Genera la lista si hace falta y devuelve las zonas que cambian respecto a lo entregado.
-    /// `None`: hay que repintar todo.
+    /// `None`: hay que repintar todo. Con un compositor fuera, las zonas las decide el: solo se
+    /// avisa de que hay algo nuevo.
     pub fn frame(&mut self, doc: &Document, now: Instant) -> Option<Vec<IRect>> {
-        if self.canvas.stale || self.canvas.list.is_none() {
+        if self.canvas.stale || self.canvas.frame.is_none() {
             self.record(doc, now);
         }
         let c = &mut self.canvas;
-        let Some((old, at)) = &c.shown else { return None };
-        let s = self.env.px();
-        let by = (((at.0 - c.scroll.0) * s).round() as i32, ((at.1 - c.scroll.1) * s).round() as i32);
-        let big = by.0.unsigned_abs() >= self.env.width || by.1.unsigned_abs() >= self.env.height;
-        if big {
-            c.shift = (0, 0);
+        if self.env.composited {
+            return if c.handed && c.order.is_none() { Some(Vec::new()) } else { None };
+        }
+        let fresh = !c.local.has_shown();
+        if let Some(f) = &c.frame {
+            // Sin compositor, el desplazamiento es siempre el de la pagina.
+            let serial = c.local.position().1.wrapping_add(1);
+            c.local.commit(f.clone(), Some(ScrollOrder { serial, to: f.scroll, glide: None }), now);
+        }
+        if let Some(n) = c.local.compose() {
+            match &mut c.ready {
+                // Lo preparado y no entregado se acumula.
+                Some(p) => p.merge(n),
+                None => c.ready = Some(n),
+            }
+        }
+        if fresh {
             return None;
         }
-        c.shift = by;
-        let mut z = damage(old, &c.marks, by, c.area);
-        if by != (0, 0) {
-            let a = c.area;
-            // Lo que asoma por el borde hacia el que se desplaza.
-            let strips = [
-                IRect::from_ltrb(a.x, a.y, a.right(), a.y + by.1.max(0)),
-                IRect::from_ltrb(a.x, a.bottom() + by.1.min(0), a.right(), a.bottom()),
-                IRect::from_ltrb(a.x, a.y, a.x + by.0.max(0), a.bottom()),
-                IRect::from_ltrb(a.right() + by.0.min(0), a.y, a.right(), a.bottom()),
-            ];
-            z.extend(strips.into_iter().filter(|r| !r.is_empty()));
-        }
-        Some(z)
+        Some(c.ready.as_ref().map_or(Vec::new(), |r| r.damage.clone()))
     }
 
     /// Lista para rasterizar y desplazamiento previo. A partir de aqui se da por mostrada.
     pub fn present(&mut self, doc: &Document, now: Instant) -> (Arc<DisplayList>, Option<(i32, i32, IRect)>) {
         self.frame(doc, now);
         let c = &mut self.canvas;
-        let shift = std::mem::take(&mut c.shift);
-        c.shown = Some((c.marks.clone(), c.scroll));
-        (c.list.clone().unwrap_or_default(), (shift != (0, 0)).then_some((shift.0, shift.1, c.area)))
+        let scroll = c.ready.take().and_then(|r| r.scroll);
+        (c.frame.as_ref().map(|f| f.list.clone()).unwrap_or_default(), scroll)
+    }
+
+    /// Lo que el compositor aun no tiene: el fotograma, si cambio, y la orden de desplazamiento.
+    pub fn hand_over(&mut self, doc: &Document, now: Instant) -> (Option<Arc<Frame>>, Option<ScrollOrder>) {
+        if self.canvas.stale || self.canvas.frame.is_none() {
+            self.record(doc, now);
+        }
+        let c = &mut self.canvas;
+        let frame = if std::mem::replace(&mut c.handed, true) { None } else { c.frame.clone() };
+        (frame, c.order.take())
+    }
+
+    /// El compositor desplazo el documento por su cuenta.
+    pub fn follow(&mut self, doc: &Document, to: (f32, f32), serial: u32) -> bool {
+        let Some(root) = doc.document_element() else { return false };
+        if serial != self.canvas.serial {
+            return false;
+        }
+        let s = self.env.px();
+        let was = self.root_scroll(doc);
+        let at = self.layout.set_scroll(root, to.0 / s, to.1 / s);
+        let margin = REFILL * self.env.height as f32;
+        if self.canvas.frame.as_ref().is_none_or(|f| f.rigid || !f.covers(to, margin)) {
+            self.canvas.stale = true;
+        }
+        at != was
     }
 
     fn record(&mut self, doc: &Document, now: Instant) {
@@ -140,13 +177,25 @@ impl View {
         self.shared.images.borrow_mut().begin_frame();
         let background = self.backdrop(doc);
         let highlights = self.highlights(doc);
-        let scroll = self.root_scroll(doc);
+        let s = self.env.px();
+        let root = doc.document_element();
+        let m = root.map(|r| self.layout.scroll_metrics(r)).unwrap_or_default();
         canvas.vectors.retain(|n, _| doc.get(*n).is_some());
+        let port = Rect::new(0.0, 0.0, w, h);
+        let view = if self.env.composited {
+            // Solo crece en los ejes que se desplazan, y nada mas que hasta donde se llega.
+            let (x, y) = (w * OVERSCAN / 3.0, (h * OVERSCAN).round());
+            let reach = |v: f32, max: f32| v.max(0.0).min(max.max(0.0)).ceil();
+            let (l, r) = (reach((m.left - m.min_left) * s, x), reach((m.max_left - m.left) * s, x));
+            Rect::from_ltrb(-l, -reach(m.top * s, y), w + r, h + reach((m.max_top - m.top) * s, y))
+        } else {
+            port
+        };
         let mut p = Painter {
             v: self,
             doc,
-            rec: Recorder::new(w, h, background),
-            s: self.env.px(),
+            rec: Recorder::new(view, port, background),
+            s,
             now,
             canvas: std::mem::take(&mut canvas),
             highlights,
@@ -157,17 +206,27 @@ impl View {
         p.run();
         let Painter { rec, canvas: c, missing, .. } = p;
         canvas = c;
-        let Recorded { list, marks } = rec.finish();
+        let Recorded { list, marks, spaces, moves, rigid } = rec.finish();
         self.shared.images.borrow_mut().end_frame();
         missing.iter().for_each(|k| self.request_image(k));
-        let root = doc.document_element().map(|r| self.layout.client_rect(r)).unwrap_or_default();
-        let s = self.env.px();
-        canvas.area = IRect::new(0, 0, ((root.w * s).round() as i32).min(w as i32), ((root.h * s).round() as i32).min(h as i32));
-        if canvas.background != background {
-            canvas.background = background;
-            canvas.shown = None;
-        }
-        (canvas.list, canvas.marks, canvas.scroll, canvas.stale) = (Some(list), marks, scroll, false);
+        let client = root.map(|r| self.layout.client_rect(r)).unwrap_or_default();
+        let frame = Frame {
+            list,
+            width: self.env.width,
+            height: self.env.height,
+            marks,
+            spaces,
+            moves,
+            scroll: (m.left * s, m.top * s),
+            range: [(m.min_left * s, (m.max_left * s).floor()), (0.0, (m.max_top * s).floor())],
+            area: IRect::new(0, 0, ((client.w * s).round() as i32).min(w as i32), ((client.h * s).round() as i32).min(h as i32)),
+            cover: view.round_out(),
+            rigid,
+            own_wheel: if self.env.composited { self.own_wheel() } else { Vec::new() },
+            scale: s,
+            reduced_motion: self.env.reduced_motion,
+        };
+        (canvas.frame, canvas.stale, canvas.handed) = (Some(Arc::new(frame)), false, false);
         self.canvas = canvas;
     }
 
@@ -233,8 +292,8 @@ impl<'a> Painter<'a> {
         // Los grupos abiertos que no se emitieron por quedar fuera.
         let mut skipped = 0usize;
         for (at, i) in v.layout.paint().iter().enumerate() {
-            let opens = matches!(i.kind, PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer);
-            let closes = matches!(i.kind, PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer);
+            let opens = matches!(i.kind, PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer | PaintKind::PushAnchor(_));
+            let closes = matches!(i.kind, PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer | PaintKind::PopAnchor);
             if skipped > 0 {
                 skipped = (skipped + usize::from(opens)) - usize::from(closes);
                 continue;
@@ -280,6 +339,18 @@ impl<'a> Painter<'a> {
             PaintKind::PushLayer => {
                 let Some(st) = self.v.layout.paint_style(i) else { return false };
                 self.layer(st, i.rect)
+            }
+            PaintKind::PushAnchor(a) => {
+                let space = match a {
+                    Anchor::Fixed => Space::Fixed,
+                    Anchor::Sticky(s) => Space::Sticky(s, self.s),
+                    Anchor::Complex => {
+                        self.rec.rigid = true;
+                        Space::Fixed
+                    }
+                };
+                self.rec.push_space(space);
+                true
             }
             _ => true,
         }
@@ -463,8 +534,8 @@ impl<'a> Painter<'a> {
         let mut depth = 0i32;
         for i in &items[at + 1..] {
             match i.kind {
-                PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer => depth += 1,
-                PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer => depth -= 1,
+                PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer | PaintKind::PushAnchor(_) => depth += 1,
+                PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer | PaintKind::PopAnchor => depth -= 1,
                 PaintKind::Text if out.points.len() < 1 << 18 => {
                     let inside = l.paint_source(i).is_some_and(|(n, _)| Some(n) == owner || self.doc.ancestors(n).any(|a| Some(a) == owner));
                     if inside {

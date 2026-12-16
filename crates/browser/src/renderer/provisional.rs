@@ -6,12 +6,13 @@
 //! texto tal cual, en monoespaciada y con ajuste de linea; las imagenes se decodifican y se
 //! muestran. Lo indica en un aviso visible en la propia pagina.
 
-use super::engine::{EngineHost, EngineInit, PageEngine, PaintOutput};
+use super::engine::{EngineHost, EngineInit, PageEngine};
+use rsm_engine::{Commit, compose::Frame};
 use crate::strings as s;
 use rsm_gfx::{Builder, Color, ImageQuality, Point, Rect as GRect};
 use rsm_protocol::{
     ColorScheme, ContextMenuInfo, Cursor, DocumentId, EditCommand, InputEvent, LoadState, MediaKind, MouseButton, NetErrorCode,
-    Rect, ResponseHead, StopFindAction, edit_flags,
+    ResponseHead, StopFindAction, edit_flags,
 };
 use rsm_sys::window::vk;
 use rsm_text::{FamilyName, TextShaper, TextStyle};
@@ -37,7 +38,6 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         dark: init.scheme == ColorScheme::Dark,
         doc: None,
         scroll_y: 0.0,
-        pending_scroll: 0,
         wrap_cols: 0,
         matches: Vec::new(),
         active: None,
@@ -69,7 +69,6 @@ struct Provisional {
     dark: bool,
     doc: Option<Doc>,
     scroll_y: f32,
-    pending_scroll: i32,
     wrap_cols: usize,
     matches: Vec<(usize, usize)>,
     active: Option<usize>,
@@ -129,10 +128,8 @@ impl Provisional {
 
     fn scroll_to(&mut self, host: &mut dyn EngineHost, y: f32) {
         let y = y.clamp(0.0, self.max_scroll()).round();
-        let d = (y - self.scroll_y) as i32;
-        if d != 0 {
+        if y != self.scroll_y {
             self.scroll_y = y;
-            self.pending_scroll = self.pending_scroll.saturating_add(d);
             host.invalidate(None);
         }
     }
@@ -259,7 +256,6 @@ impl PageEngine for Provisional {
             image: None,
         });
         self.scroll_y = 0.0;
-        self.pending_scroll = 0;
         self.matches.clear();
         self.active = None;
         self.select_all = false;
@@ -315,7 +311,6 @@ impl PageEngine for Provisional {
         self.scale = scale;
         self.rewrap();
         self.scroll_y = self.scroll_y.min(self.max_scroll());
-        self.pending_scroll = 0;
         host.invalidate(None);
     }
 
@@ -323,7 +318,6 @@ impl PageEngine for Provisional {
         self.zoom = zoom;
         self.rewrap();
         self.scroll_y = self.scroll_y.min(self.max_scroll());
-        self.pending_scroll = 0;
         host.invalidate(None);
     }
 
@@ -334,7 +328,6 @@ impl PageEngine for Provisional {
 
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {
         if visible {
-            self.pending_scroll = 0;
             host.invalidate(None);
         }
     }
@@ -424,7 +417,7 @@ impl PageEngine for Provisional {
         }
     }
 
-    fn paint(&mut self, _host: &mut dyn EngineHost, _damage: &[Rect]) -> PaintOutput {
+    fn commit(&mut self, _host: &mut dyn EngineHost) -> Option<Commit> {
         let (bg, fg, dim, banner, banner_fg, sel, hit, hit_active) = if self.dark {
             (
                 Color::rgb(0x20, 0x21, 0x24),
@@ -449,9 +442,6 @@ impl PageEngine for Provisional {
             )
         };
         let mut b = Builder::new().with_background(bg);
-        let scroll = (self.pending_scroll != 0 && self.pending_scroll.unsigned_abs() < self.height)
-            .then(|| (0, -self.pending_scroll, Rect::new(0, 0, self.width as i32, self.height as i32)));
-        self.pending_scroll = 0;
         let px = self.px();
         let m = self.margin();
         let w = self.width as f32;
@@ -505,7 +495,7 @@ impl PageEngine for Provisional {
             }
         }
         b.pop_transform();
-        PaintOutput { list: Arc::new(b.finish()), scroll }
+        Some(Commit { frame: Some(Arc::new(Frame::still(Arc::new(b.finish()), self.width, self.height))), order: None })
     }
 
     fn memory_bytes(&self) -> usize {

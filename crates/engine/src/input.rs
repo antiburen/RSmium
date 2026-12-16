@@ -823,6 +823,25 @@ impl Doc {
         });
     }
 
+    fn wheel_event(&mut self, x: f32, y: f32, dx: f32, dy: f32, hit: Option<NodeId>) -> bool {
+        match hit.or(self.dom.doc().document_element()) {
+            Some(t) => self.dispatch(t, DomEvent::Wheel { x, y, dx, dy }),
+            None => true,
+        }
+    }
+
+    /// La rueda ya la atendio el compositor: solo falta que la vean los scripts.
+    pub(crate) fn wheel_seen(&mut self, event: &InputEvent) {
+        let InputEvent::Wheel { x, y, dx, dy, mods, .. } = event else { return };
+        self.input.mods = *mods;
+        if self.dom.script().is_some_and(|s| s.window.listens_to(&["wheel", "mousewheel"])) {
+            let (x, y) = self.css(*x, *y);
+            self.flush();
+            let hit = self.view.layout.hit_test(x, y).map(|h| h.element);
+            self.wheel_event(x, y, -dx * WHEEL_STEP, -dy * WHEEL_STEP, hit);
+        }
+    }
+
     fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, precise: bool, mods: Modifiers) {
         if mods.ctrl {
             return;
@@ -840,9 +859,7 @@ impl Doc {
             return;
         }
         let hit = self.view.layout.hit_test(x, y).map(|h| h.element);
-        if let Some(t) = hit.or(doc.document_element())
-            && !self.dispatch(t, DomEvent::Wheel { x, y, dx, dy })
-        {
+        if !self.wheel_event(x, y, dx, dy, hit) {
             return;
         }
         let doc = self.dom.doc();
