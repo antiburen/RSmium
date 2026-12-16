@@ -471,7 +471,8 @@ mod tests {
     fn modern_dialogs_are_configured() {
         let dir = std::env::temp_dir();
         let same = |a: &Path, b: &Path| {
-            let n = |p: &Path| p.to_string_lossy().trim_end_matches('\\').to_lowercase();
+            // La misma carpeta puede llegar con nombre corto (8.3) o largo.
+            let n = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
             n(a) == n(b)
         };
         let filters = [FileFilter { name: "Texto".into(), patterns: "*.txt".into() }, FileFilter { name: "Todo".into(), patterns: "*.*".into() }];
