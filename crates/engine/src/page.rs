@@ -151,6 +151,8 @@ pub struct Page {
     /// Enlaces que el anfitrion da por visitados para los documentos siguientes.
     visited: Rc<std::collections::HashSet<String>>,
     pub(crate) doc: Option<Doc>,
+    /// Cuando acabo el ultimo calculo de estilos y layout, y lo que costo.
+    laid: Option<(Instant, Duration)>,
 }
 
 fn decode_css(bytes: &[u8], charset: Option<String>) -> String {
@@ -192,7 +194,7 @@ impl Page {
             scripting: false,
             composited: o.composited,
         };
-        Page { env, ahead: Duration::ZERO, visited: Rc::default(), doc: None }
+        Page { env, ahead: Duration::ZERO, visited: Rc::default(), doc: None, laid: None }
     }
 
     /// Enlaces que se pintan como visitados en los documentos que se carguen a partir de
@@ -402,11 +404,22 @@ impl Page {
         if d.paint_blocked(now) {
             return;
         }
+        // Mientras llega el documento no se recalcula con cada trozo: en una pagina grande
+        // cada pasada cuesta mas que analizarlo, y la carga se iria en eso.
+        if !d.parsed
+            && let Some((at, cost)) = self.laid
+            && at.elapsed() < cost * 2
+        {
+            host.request_frame();
+            return;
+        }
+        let began = Instant::now();
         d.prepare(host, now);
         match d.view.frame(d.dom.doc(), now) {
             None => host.invalidate(None),
             Some(zones) => zones.into_iter().for_each(|z| host.invalidate(Some(z))),
         }
+        self.laid = Some((Instant::now(), began.elapsed()));
         // El calculo de estilos puede haber iniciado una transicion.
         if !moving && d.view.animating() {
             host.request_frame();

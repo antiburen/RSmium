@@ -274,6 +274,10 @@ No soportado o pendiente:
   Medido en es.wikipedia.org/wiki/España a 1400×900: 1,2-1,5 ms de mediana por fotograma y 16,7 ms entre fotogramas
   (máximo 17-33 ms); 103 MB de memoria privada del renderer al cargar y 125 MB tras recorrerla. De esa memoria, el heap
   de JavaScript es lo mayor (unos 36 MB; en elpais.com, 65 de 92 MB): pendiente de reducir en `rsm-js`.
+- Mientras llega el documento, estilos y layout no se recalculan con cada trozo de red sino dejando entre pasadas el
+  doble de lo que costó la última, y el renderer no atiende mensajes más de 12 ms seguidos sin pasar por la pantalla:
+  en la portada de theguardian.com el primer pintado baja de 4,4-6,9 s a 0,5-0,7 s (mediana de 5 cargas: 0,56 s) y la carga
+  completa de 6-11 s a 1,7-3,2 s (mediana 1,9 s).
 - Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
   basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
 - Filtros SVG, `border-image`, `background-blend-mode`; máscaras por luminancia. `backdrop-filter` no se aplica
