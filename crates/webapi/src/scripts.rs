@@ -1,0 +1,495 @@
+//! Scripts clasicos: preparacion, orden (`async`, `defer`, bloqueantes del
+//! parser, insertados por el DOM), `currentScript`, `document.write` y CSP.
+//!
+//! Los modulos ES no se evaluan (el motor JS no los soporta): los
+//! `<script type=module>` se registran como pendientes en
+//! [`crate::Window::module_scripts`], que es el punto de conexion para cuando el
+//! motor los admita. Por la misma razon, los scripts `nomodule` si se ejecutan.
+
+use crate::bind::*;
+use crate::csp::{Kind, Policy};
+use crate::cx::{Cx, Res, UNDEF};
+use crate::events::{self, Tgt};
+use crate::exc::dom_err;
+use crate::host::{ConsoleLevel, Destination, FetchRequest, RequestId};
+use rsm_dom::{Namespace, NodeData, NodeId};
+use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
+use std::collections::HashMap;
+
+/// Bytes maximos de un script externo.
+pub const MAX_SCRIPT_BYTES: usize = 64 << 20;
+
+pub(crate) struct Pending {
+    pub node: Rooted,
+    pub url: String,
+    pub source: Option<String>,
+    pub failed: bool,
+    pub request: Option<RequestId>,
+}
+
+#[derive(Default)]
+pub(crate) struct ScriptState {
+    pub policies: Vec<Policy>,
+    pub current: Option<NodeId>,
+    pub blocking: Option<Pending>,
+    pub defer: Vec<Pending>,
+    pub in_order: Vec<Pending>,
+    pub async_set: Vec<Pending>,
+    /// Peticion -> (bytes recibidos, charset de la respuesta, estado HTTP).
+    pub fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16)>,
+    pub modules: Vec<NodeId>,
+    pub parsing: bool,
+    pub dcl_fired: bool,
+    pub write_depth: u32,
+}
+
+impl ScriptState {
+    pub fn pending_count(&self) -> usize {
+        self.blocking.is_some() as usize + self.defer.len() + self.in_order.len() + self.async_set.len()
+    }
+}
+
+/// `eval` y temporizadores con cadena.
+pub(crate) fn eval_allowed(cx: &Cx) -> bool {
+    cx.page.borrow().scripts.policies.iter().all(|p| p.allows_eval())
+}
+fn csp_inline(cx: &Cx, kind: Kind, nonce: &str, source: &str) -> bool {
+    let policies = cx.page.borrow().scripts.policies.clone();
+    let mut h = cx.host();
+    policies.iter().all(|p| p.allows_inline(kind, nonce, source, &mut **h))
+}
+pub(crate) fn inline_handler_allowed(cx: &Cx, _rt: &mut Runtime, _el: Option<NodeId>, code: &str) -> Res<bool> {
+    let ok = csp_inline(cx, Kind::Attribute, "", code);
+    if !ok {
+        cx.console(ConsoleLevel::Error, "Refused to execute inline event handler because it violates the Content Security Policy.");
+    }
+    Ok(ok)
+}
+
+/// Hasta ahora no hay politicas que restrinjan atributos concretos.
+pub(crate) fn check_trusted_attr(_cx: &Cx, _rt: &mut Runtime, _el: NodeId, _name: &str) -> Res<()> {
+    Ok(())
+}
+
+fn script_type(cx: &Cx, n: NodeId) -> Option<&'static str> {
+    let d = cx.doc();
+    let ty = crate::domcore::get_attr(&d, n, "type");
+    let lang = crate::domcore::get_attr(&d, n, "language");
+    let t = match (ty, lang) {
+        (Some(t), _) if !t.trim().is_empty() => t.trim().to_ascii_lowercase(),
+        (None, Some(l)) if !l.is_empty() => format!("text/{}", l.to_ascii_lowercase()),
+        _ => return Some("classic"),
+    };
+    const JS: &[&str] = &[
+        "application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript", "text/ecmascript", "text/javascript", "text/javascript1.0",
+        "text/javascript1.1", "text/javascript1.2", "text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript", "text/x-ecmascript",
+        "text/x-javascript",
+    ];
+    if JS.contains(&t.as_str()) {
+        Some("classic")
+    } else if t == "module" {
+        Some("module")
+    } else {
+        None
+    }
+}
+
+/// Un `<script>` quedo conectado (o recibio `src` o texto): "prepare the script element".
+pub(crate) fn on_connected(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()> {
+    let flags = cx.s.borrow().node_extra.get(&n).map(|x| x.script).unwrap_or_default();
+    if flags.already_started || flags.parser_inserted {
+        return Ok(());
+    }
+    prepare(cx, rt, n, false)?;
+    Ok(())
+}
+
+/// Resultado de preparar un script del parser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptOutcome {
+    /// Ejecutado, descartado o diferido: el parser sigue.
+    Continue,
+    /// Script externo bloqueante: el parser debe esperar a
+    /// [`crate::Window::blocking_script_ready`].
+    Blocking,
+}
+
+/// "prepare the script element". `parser` indica si lo inserto el parser.
+pub(crate) fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<ScriptOutcome> {
+    {
+        let d = cx.doc();
+        if d.element(n).is_none_or(|e| e.namespace == Namespace::MathMl) {
+            return Ok(ScriptOutcome::Continue);
+        }
+    }
+    let (has_src, text, connected) = {
+        let d = cx.doc();
+        (crate::domcore::has_attr(&d, n, "src"), crate::domcore::child_text(&d, n), d.is_connected(n))
+    };
+    if !has_src && text.is_empty() || !connected {
+        return Ok(ScriptOutcome::Continue);
+    }
+    let Some(ty) = script_type(cx, n) else { return Ok(ScriptOutcome::Continue) };
+    {
+        let mut s = cx.s.borrow_mut();
+        let x = s.node_extra.entry(n).or_default();
+        if x.script.already_started {
+            return Ok(ScriptOutcome::Continue);
+        }
+        x.script.already_started = true;
+    }
+    if ty == "module" {
+        cx.page.borrow_mut().scripts.modules.push(n);
+        cx.console(ConsoleLevel::Warn, "Module scripts are not supported yet; the script was not executed.");
+        return Ok(ScriptOutcome::Continue);
+    }
+    let (nonce, is_async, defer, non_blocking) = {
+        let d = cx.doc();
+        let s = cx.s.borrow();
+        let x = s.node_extra.get(&n).map(|x| x.script).unwrap_or_default();
+        (
+            crate::domcore::get_attr(&d, n, "nonce").unwrap_or_default(),
+            crate::domcore::has_attr(&d, n, "async"),
+            crate::domcore::has_attr(&d, n, "defer"),
+            !parser && !x.non_blocking_cleared(),
+        )
+    };
+    if !has_src {
+        if !csp_inline(cx, Kind::Element, &nonce, &text) {
+            cx.console(ConsoleLevel::Error, "Refused to execute inline script because it violates the Content Security Policy.");
+            return Ok(ScriptOutcome::Continue);
+        }
+        execute(cx, rt, n, &text, None)?;
+        return Ok(ScriptOutcome::Continue);
+    }
+    let src = crate::domcore::get_attr(&cx.doc(), n, "src").unwrap_or_default();
+    let w = cx.wrap(rt, n)?;
+    let Some(url) = crate::page::resolve(cx, &src).filter(|_| !src.is_empty()) else {
+        crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "error", false, false)?;
+        return Ok(ScriptOutcome::Continue);
+    };
+    let doc_url = crate::page::doc_url(cx);
+    let csp_ok = cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(&url, &doc_url, &nonce, parser));
+    if !csp_ok {
+        cx.console(ConsoleLevel::Error, &format!("Refused to load the script '{}' because it violates the Content Security Policy.", url.as_str()));
+        crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "error", false, false)?;
+        return Ok(ScriptOutcome::Continue);
+    }
+    let cors = crate::domcore::get_attr(&cx.doc(), n, "crossorigin");
+    let req = FetchRequest {
+        url: url.as_str().to_string(),
+        method: "GET".into(),
+        headers: Vec::new(),
+        body: None,
+        mode: if cors.is_some() { "cors".into() } else { "no-cors".into() },
+        credentials: if cors.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("use-credentials")) { "include".into() } else { "same-origin".into() },
+        cache: "default".into(),
+        redirect: "follow".into(),
+        referrer_policy: crate::domcore::get_attr(&cx.doc(), n, "referrerpolicy").unwrap_or_default(),
+        integrity: crate::domcore::get_attr(&cx.doc(), n, "integrity").unwrap_or_default(),
+        keepalive: false,
+        destination: Destination::Script,
+    };
+    let id = cx.host().fetch(req);
+    let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id };
+    if let Some(id) = id {
+        cx.page.borrow_mut().scripts.fetches.insert(id, (Vec::new(), None, 0));
+    }
+    let mut p = cx.page.borrow_mut();
+    let st = &mut p.scripts;
+    if parser && defer && !is_async {
+        st.defer.push(pending);
+        return Ok(ScriptOutcome::Continue);
+    }
+    if parser && !is_async {
+        st.blocking = Some(pending);
+        return Ok(ScriptOutcome::Blocking);
+    }
+    if !parser && !is_async && !non_blocking {
+        st.in_order.push(pending);
+    } else {
+        st.async_set.push(pending);
+    }
+    drop(p);
+    if id.is_none() {
+        // Sin red: el script falla y se informa en una tarea.
+        run_ready(cx, rt)?;
+    }
+    Ok(ScriptOutcome::Continue)
+}
+
+impl crate::obj::ScriptFlags {
+    /// `async` implicito retirado (el script pidio `async = false`).
+    pub(crate) fn non_blocking_cleared(&self) -> bool {
+        self.non_blocking
+    }
+}
+
+/// Ejecuta un script clasico con `currentScript` apuntando al elemento.
+pub(crate) fn execute(cx: &Cx, rt: &mut Runtime, n: NodeId, source: &str, url: Option<&str>) -> Res<()> {
+    if !cx.doc().is_connected(n) {
+        return Ok(());
+    }
+    let prev = cx.page.borrow().scripts.current;
+    cx.page.borrow_mut().scripts.current = Some(n);
+    let name = match url {
+        Some(u) => u.to_string(),
+        None => cx.page.borrow().url.as_str().to_string(),
+    };
+    let r = run_source(cx, rt, source, &name);
+    cx.page.borrow_mut().scripts.current = prev;
+    r?;
+    if url.is_some() {
+        events::fire(cx, rt, Tgt::Node(n), "load", false, false, true)?;
+    }
+    Ok(())
+}
+
+/// Evalua codigo de script; las excepciones se informan.
+pub(crate) fn run_source(cx: &Cx, rt: &mut Runtime, source: &str, name: &str) -> Res<()> {
+    match rt.eval(source, name) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let v = cx.jerr(e);
+            if cx.is_term(v) {
+                return Err(v);
+            }
+            events::report_exception(cx, rt, v)
+        }
+    }
+}
+
+fn decode(bytes: &[u8], charset: Option<&str>, attr: Option<&str>) -> String {
+    use rsm_html::encoding::{Decoder, Encoding, sniff_bom};
+    let (enc, skip) = match sniff_bom(bytes) {
+        Some((e, n)) => (e, n),
+        None => {
+            let e = charset.or(attr).and_then(|c| Encoding::for_label(c.trim().as_bytes())).unwrap_or(Encoding::Utf8);
+            (e, 0)
+        }
+    };
+    let mut d = Decoder::new(enc);
+    let mut out = String::new();
+    d.decode(&bytes[skip..], true, &mut out);
+    out
+}
+
+/// Respuesta de red para un script: devuelve si la peticion era de un script.
+pub(crate) fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>) -> bool {
+    let mut p = cx.page.borrow_mut();
+    match p.scripts.fetches.get_mut(&id) {
+        Some(f) => {
+            f.2 = status;
+            f.1 = content_type.and_then(|ct| ct.split(';').find_map(|x| x.trim().strip_prefix("charset=").map(|c| c.trim_matches('"').to_string())));
+            true
+        }
+        None => false,
+    }
+}
+pub(crate) fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {
+    let mut p = cx.page.borrow_mut();
+    match p.scripts.fetches.get_mut(&id) {
+        Some(f) => {
+            if f.0.len() + data.len() <= MAX_SCRIPT_BYTES {
+                f.0.extend_from_slice(data);
+            } else {
+                f.2 = 0;
+            }
+            true
+        }
+        None => false,
+    }
+}
+pub(crate) fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool> {
+    let Some((bytes, charset, status)) = cx.page.borrow_mut().scripts.fetches.remove(&id) else { return Ok(false) };
+    let good = ok && (status == 0 || (200..300).contains(&status));
+    {
+        let mut p = cx.page.borrow_mut();
+        let st = &mut p.scripts;
+        let all = st.blocking.iter_mut().chain(st.defer.iter_mut()).chain(st.in_order.iter_mut()).chain(st.async_set.iter_mut());
+        for s in all {
+            if s.request == Some(id) {
+                if good {
+                    let attr = None;
+                    s.source = Some(decode(&bytes, charset.as_deref(), attr));
+                } else {
+                    s.failed = true;
+                }
+            }
+        }
+    }
+    run_ready(cx, rt)?;
+    Ok(true)
+}
+
+fn run_pending(cx: &Cx, rt: &mut Runtime, p: Pending) -> Res<()> {
+    let w = p.node.get(rt);
+    let Some(n) = cx.node_of(rt, w) else { return Ok(()) };
+    if p.failed {
+        events::fire(cx, rt, Tgt::Node(n), "error", false, false, true)?;
+        return Ok(());
+    }
+    let src = p.source.unwrap_or_default();
+    execute(cx, rt, n, &src, Some(&p.url))
+}
+
+/// Ejecuta los scripts asincronos y en orden que ya esten listos.
+pub(crate) fn run_ready(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    loop {
+        let next = {
+            let mut p = cx.page.borrow_mut();
+            let st = &mut p.scripts;
+            if let Some(i) = st.async_set.iter().position(|s| s.source.is_some() || s.failed) {
+                Some(st.async_set.remove(i))
+            } else if st.in_order.first().is_some_and(|s| s.source.is_some() || s.failed) {
+                Some(st.in_order.remove(0))
+            } else {
+                None
+            }
+        };
+        match next {
+            Some(p) => run_pending(cx, rt, p)?,
+            None => break,
+        }
+    }
+    try_finish_defer(cx, rt)
+}
+
+/// Script bloqueante listo para ejecutarse.
+pub(crate) fn blocking_ready(cx: &Cx) -> bool {
+    cx.page.borrow().scripts.blocking.as_ref().is_some_and(|s| s.source.is_some() || s.failed)
+}
+pub(crate) fn has_blocking(cx: &Cx) -> bool {
+    cx.page.borrow().scripts.blocking.is_some()
+}
+pub(crate) fn run_blocking(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    if !blocking_ready(cx) {
+        return Ok(());
+    }
+    let p = cx.page.borrow_mut().scripts.blocking.take();
+    if let Some(p) = p {
+        run_pending(cx, rt, p)?;
+    }
+    Ok(())
+}
+
+/// Tras terminar el analisis: scripts diferidos y `DOMContentLoaded`.
+pub(crate) fn try_finish_defer(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let ready = {
+        let p = cx.page.borrow();
+        !p.scripts.parsing && !p.scripts.dcl_fired && p.scripts.blocking.is_none() && p.scripts.defer.iter().all(|s| s.source.is_some() || s.failed)
+    };
+    if !ready {
+        return Ok(());
+    }
+    let list = std::mem::take(&mut cx.page.borrow_mut().scripts.defer);
+    for p in list {
+        run_pending(cx, rt, p)?;
+    }
+    cx.page.borrow_mut().scripts.dcl_fired = true;
+    let root = cx.doc().root();
+    events::fire(cx, rt, Tgt::Node(root), "DOMContentLoaded", true, false, true)?;
+    Ok(())
+}
+
+// ---- document.write y compania ----
+
+fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResult {
+    let doc = crate::node::this_node(cx, rt, call)?;
+    if doc != cx.doc().root() {
+        return Err(dom_err(cx, rt, "InvalidStateError", "Only the main document supports write()."));
+    }
+    let mut text = String::new();
+    for i in 0..call.args.len() {
+        text.push_str(&arg_str(cx, rt, call, i)?);
+    }
+    if newline {
+        text.push('\n');
+    }
+    if cx.page.borrow().scripts.write_depth > 32 {
+        return UNDEF;
+    }
+    let ok = {
+        let mut slot = cx.doc.borrow_mut();
+        match &mut *slot {
+            crate::cx::DocSlot::Parsing(p) => p.write(&text),
+            crate::cx::DocSlot::Owned(_) => false,
+        }
+    };
+    if !ok {
+        // Sin punto de insercion (documento ya cargado o script asincrono): se ignora.
+        cx.console(ConsoleLevel::Warn, "document.write() outside of the parser is ignored.");
+    }
+    UNDEF
+}
+pub(crate) fn document_write(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    write(cx, rt, call, false)
+}
+pub(crate) fn document_writeln(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    write(cx, rt, call, true)
+}
+pub(crate) fn document_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    crate::node::this_node(cx, rt, call)?;
+    // `document.open()` durante el analisis no hace nada; despues no se admite.
+    Ok(call.this)
+}
+pub(crate) fn document_close(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    crate::node::this_node(cx, rt, call)?;
+    UNDEF
+}
+pub(crate) fn current_script(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let doc = crate::node::this_node(cx, rt, call)?;
+    if doc != cx.doc().root() {
+        return Ok(Value::NULL);
+    }
+    let c = cx.page.borrow().scripts.current;
+    cx.wrap_opt(rt, c)
+}
+
+pub(crate) fn script_mixin(c: Cls) -> Cls {
+    c.accessor(
+        "async",
+        |cx, rt, call| {
+            let n = crate::element::this_element(cx, rt, call)?;
+            let d = cx.doc();
+            let non_blocking = cx.s.borrow().node_extra.get(&n).is_none_or(|x| !x.script.non_blocking && !x.script.parser_inserted);
+            boolean(crate::domcore::has_attr(&d, n, "async") || non_blocking)
+        },
+        |cx, rt, call| {
+            let n = crate::element::this_element(cx, rt, call)?;
+            let v = to_bool(rt, call.arg(0));
+            cx.s.borrow_mut().node_extra.entry(n).or_default().script.non_blocking = !v;
+            if v {
+                crate::domcore::set_attribute(cx, rt, n, None, None, "async", "")?;
+            } else {
+                crate::domcore::remove_attribute(cx, rt, n, None, "async")?;
+            }
+            UNDEF
+        },
+    )
+    .accessor(
+        "text",
+        |cx, rt, call| {
+            let n = crate::element::this_element(cx, rt, call)?;
+            let t = crate::domcore::child_text(&cx.doc(), n);
+            sv(rt, &t)
+        },
+        |cx, rt, call| {
+            let n = crate::element::this_element(cx, rt, call)?;
+            let v = arg_str(cx, rt, call, 0)?;
+            crate::domcore::string_replace_all(cx, rt, n, &v)?;
+            UNDEF
+        },
+    )
+    .static_method("supports", 1, |cx, rt, call| {
+        let t = arg_str(cx, rt, call, 0)?;
+        boolean(t == "classic")
+    })
+}
+
+/// Marca un script como insertado por el parser (antes de que el parser lo cierre).
+pub(crate) fn mark_parser_inserted(cx: &Cx, n: NodeId) {
+    cx.s.borrow_mut().node_extra.entry(n).or_default().script.parser_inserted = true;
+}
+
+pub(crate) fn _unused(_: NodeData) {}

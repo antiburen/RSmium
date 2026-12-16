@@ -1,0 +1,432 @@
+//! Lo que el crate pide al integrador: geometria, estilos, red, navegacion,
+//! almacenamiento, consola, dialogos, reloj, portapapeles, foco y avisos de
+//! mutacion. Todo tiene un valor por defecto conservador, para que un `Host`
+//! de pruebas solo implemente lo que necesita.
+//!
+//! Las decisiones de seguridad (CORS, cookies, origen, cuotas) las toma el
+//! integrador o el proceso navegador: este crate solo niega antes, nunca
+//! concede.
+
+use rsm_dom::{Document, NodeId};
+use std::rc::Rc;
+
+/// Rectangulo en px CSS, relativo al viewport salvo que se indique otra cosa.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Medidas de desplazamiento y cliente de un elemento (o del documento).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollMetrics {
+    pub scroll_left: f64,
+    pub scroll_top: f64,
+    pub scroll_width: f64,
+    pub scroll_height: f64,
+    pub client_left: f64,
+    pub client_top: f64,
+    pub client_width: f64,
+    pub client_height: f64,
+}
+
+/// Caja de `offsetTop`, `offsetLeft`... y su `offsetParent`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OffsetBox {
+    pub parent: Option<NodeId>,
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Viewport y escala del dispositivo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: f64,
+    pub height: f64,
+    pub scroll_x: f64,
+    pub scroll_y: f64,
+    /// Pixeles fisicos por px CSS.
+    pub device_pixel_ratio: f64,
+}
+impl Default for Viewport {
+    fn default() -> Self {
+        Viewport { width: 1280.0, height: 720.0, scroll_x: 0.0, scroll_y: 0.0, device_pixel_ratio: 1.0 }
+    }
+}
+
+/// Tamanos que observa `ResizeObserver`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BoxSizes {
+    pub content: Rect,
+    /// (inline, block) de la caja de borde.
+    pub border_box: (f64, f64),
+    /// (inline, block) de la caja de contenido.
+    pub content_box: (f64, f64),
+    /// (inline, block) en pixeles de dispositivo.
+    pub device_pixel_content_box: (f64, f64),
+}
+
+/// Geometria para `IntersectionObserver`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Intersection {
+    pub bounding: Rect,
+    pub root_bounds: Rect,
+    pub intersection: Rect,
+    pub is_intersecting: bool,
+}
+
+/// Comportamiento de desplazamiento pedido por el script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollBehavior {
+    Auto,
+    Instant,
+    Smooth,
+}
+
+/// Nivel de un mensaje de consola.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsoleLevel {
+    Log,
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+/// Almacenamiento web.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageKind {
+    Local,
+    Session,
+}
+
+/// Fallo de una escritura en el almacenamiento.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageError {
+    /// Se supero la cuota: el script recibe `QuotaExceededError`.
+    Quota,
+    /// Almacenamiento no disponible para este documento: `SecurityError`.
+    Denied,
+}
+
+/// Algoritmos de `crypto.subtle.digest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DigestAlgorithm {
+    Sha1,
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+/// Identificador de una peticion de red hecha a traves del `Host`.
+pub type RequestId = u64;
+
+/// Destino de una peticion (Fetch `destination`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Empty,
+    Script,
+    Style,
+    Image,
+    Document,
+}
+
+/// Peticion de red que el script quiere hacer. El integrador (y el proceso
+/// navegador) aplican CORS, cookies, cabeceras prohibidas y politicas; lo que se
+/// descarta aqui solo es lo que ya se sabe prohibido.
+#[derive(Clone, Debug)]
+pub struct FetchRequest {
+    pub url: String,
+    pub method: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Rc<[u8]>>,
+    /// `cors`, `no-cors`, `same-origin` o `navigate`.
+    pub mode: String,
+    /// `omit`, `same-origin` o `include`.
+    pub credentials: String,
+    /// `default`, `no-store`, `reload`, `no-cache`, `force-cache`, `only-if-cached`.
+    pub cache: String,
+    /// `follow`, `error` o `manual`.
+    pub redirect: String,
+    pub referrer_policy: String,
+    pub integrity: String,
+    pub keepalive: bool,
+    pub destination: Destination,
+}
+
+/// Cabecera de la respuesta, tal como el integrador la deja ver al script
+/// (ya filtrada segun su tipo).
+#[derive(Clone, Debug, Default)]
+pub struct ResponseHead {
+    pub url: String,
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    /// `basic`, `cors`, `opaque`, `opaqueredirect`, `default` o `error`.
+    pub response_type: String,
+    pub redirected: bool,
+}
+
+/// Navegacion pedida por la pagina (enlace, formulario, `location`, `window.open`).
+#[derive(Clone, Debug)]
+pub struct NavigationRequest {
+    pub url: String,
+    pub method: String,
+    pub body: Option<Vec<u8>>,
+    pub content_type: Option<String>,
+    /// `_self`, `_blank`, nombre de destino...
+    pub target: String,
+    /// Iniciada durante una activacion del usuario (evento de confianza).
+    pub user_gesture: bool,
+    /// Reemplazar la entrada actual del historial.
+    pub replace: bool,
+}
+/// El integrador. Lo implementa `rsm-engine`; en las pruebas, un `Host` de mentira.
+///
+/// Ningun metodo puede volver a entrar en la [`crate::Window`]: se llaman con
+/// el documento prestado.
+pub trait Host {
+    // ---- reloj ----
+    /// Milisegundos monotonicos desde el inicio de la navegacion.
+    fn now(&mut self) -> f64;
+
+    // ---- consola y dialogos ----
+    /// `source` y `line` situan el mensaje (vacio y 0 si no se conocen).
+    fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
+        let _ = (level, message, source, line);
+    }
+    /// `alert`. El integrador puede mostrarlo sin esperar respuesta.
+    fn alert(&mut self, message: &str) {
+        let _ = message;
+    }
+    /// `confirm`. Si el integrador no puede esperar la respuesta, devuelve
+    /// falso (como un dialogo suprimido).
+    fn confirm(&mut self, message: &str) -> bool {
+        let _ = message;
+        false
+    }
+    fn prompt(&mut self, message: &str, default: &str) -> Option<String> {
+        let _ = (message, default);
+        None
+    }
+
+    // ---- geometria y desplazamiento ----
+    fn viewport(&mut self) -> Viewport {
+        Viewport::default()
+    }
+    /// Rectangulos de borde de las cajas del elemento, relativos al viewport.
+    /// Vacio si no tiene caja.
+    fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect> {
+        let _ = (doc, node);
+        Vec::new()
+    }
+    /// Rectangulos de un rango de texto o de nodos (`Range.getClientRects`).
+    fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect> {
+        let _ = (doc, start, end);
+        Vec::new()
+    }
+    /// Medidas de desplazamiento. `None` es el elemento de desplazamiento del documento.
+    fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics {
+        let _ = (doc, node);
+        ScrollMetrics::default()
+    }
+    fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox {
+        let _ = (doc, node);
+        OffsetBox::default()
+    }
+    /// Desplaza un elemento (o el viewport con `None`) a la posicion dada.
+    fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior) {
+        let _ = (doc, node, x, y, behavior);
+    }
+    /// `scrollIntoView`: `block` e `inline` son `start`, `center`, `end` o `nearest`.
+    fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior) {
+        let _ = (doc, node, block, inline, behavior);
+    }
+    fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
+        let _ = (doc, x, y);
+        None
+    }
+    fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes> {
+        let _ = (doc, node);
+        None
+    }
+    /// `root` es `None` para el viewport. `margin` son los margenes ya en px
+    /// (arriba, derecha, abajo, izquierda).
+    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<Intersection> {
+        let _ = (doc, target, root, margin);
+        None
+    }
+    /// Tamano natural de una imagen ya decodificada.
+    fn image_natural_size(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32)> {
+        let _ = (doc, node);
+        None
+    }
+
+    // ---- estilos ----
+    /// Estilo computado (resolviendo `restyle` si hace falta). `pseudo` es
+    /// `before`, `after`, `marker`...
+    fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
+        let _ = (doc, node, pseudo);
+        None
+    }
+    /// Valor usado que solo conoce el layout (`width`, `margin-top`...). `None`
+    /// deja el valor computado.
+    fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
+        let _ = (doc, node, pseudo, property);
+        None
+    }
+    /// Evalua una consulta de medios con el dispositivo actual.
+    fn media_matches(&mut self, query: &str) -> bool {
+        let _ = query;
+        false
+    }
+    /// Hojas de estilo del documento, en orden (para `document.styleSheets`).
+    fn style_sheets(&mut self, doc: &Document) -> Vec<SheetInfo> {
+        let _ = doc;
+        Vec::new()
+    }
+    fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>> {
+        let _ = id;
+        None
+    }
+    /// Modifica una hoja (CSSOM). Devuelve falso si ya no existe.
+    fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool {
+        let _ = (id, f);
+        false
+    }
+
+    // ---- red ----
+    /// Empieza una peticion. La respuesta llega con [`crate::Window::fetch_response`],
+    /// [`crate::Window::fetch_data`] y [`crate::Window::fetch_finished`].
+    fn fetch(&mut self, request: FetchRequest) -> Option<RequestId> {
+        let _ = request;
+        None
+    }
+    fn abort_fetch(&mut self, id: RequestId) {
+        let _ = id;
+    }
+
+    // ---- navegacion e historial ----
+    fn navigate(&mut self, request: NavigationRequest) {
+        let _ = request;
+    }
+    fn reload(&mut self) {}
+
+    /// Navegacion en el mismo documento (`pushState`, `replaceState`, cambio
+    /// de `location.hash`) ya validada: solo cambia la URL.
+    fn history_update(&mut self, url: &str, replace: bool) {
+        let _ = (url, replace);
+    }
+    /// `history.go(delta)`; el integrador avisa luego con `popstate`.
+    fn history_go(&mut self, delta: i32) {
+        let _ = delta;
+    }
+    fn history_length(&mut self) -> u32 {
+        1
+    }
+
+    // ---- almacenamiento y cookies ----
+    fn storage_get(&mut self, kind: StorageKind, key: &str) -> Result<Option<String>, StorageError> {
+        let _ = (kind, key);
+        Err(StorageError::Denied)
+    }
+    fn storage_set(&mut self, kind: StorageKind, key: &str, value: &str) -> Result<(), StorageError> {
+        let _ = (kind, key, value);
+        Err(StorageError::Denied)
+    }
+    fn storage_remove(&mut self, kind: StorageKind, key: &str) -> Result<(), StorageError> {
+        let _ = (kind, key);
+        Err(StorageError::Denied)
+    }
+    fn storage_clear(&mut self, kind: StorageKind) -> Result<(), StorageError> {
+        let _ = kind;
+        Err(StorageError::Denied)
+    }
+    /// Claves en orden estable.
+    fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError> {
+        let _ = kind;
+        Err(StorageError::Denied)
+    }
+    /// `document.cookie` (solo cookies no `HttpOnly`, decididas por el navegador).
+    fn cookie_get(&mut self) -> String {
+        String::new()
+    }
+    fn cookie_set(&mut self, cookie: &str) {
+        let _ = cookie;
+    }
+
+    // ---- pagina ----
+    /// El titulo del documento cambio.
+    fn title_changed(&mut self, title: &str) {
+        let _ = title;
+    }
+    /// Hay callbacks de `requestAnimationFrame` pendientes: pedir un fotograma.
+    fn request_animation_frame(&mut self) {}
+
+    // ---- foco ----
+    /// El foco del documento cambio por un script.
+    fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>) {
+        let _ = (doc, node);
+    }
+    /// `document.hasFocus()`.
+    fn has_focus(&mut self) -> bool {
+        true
+    }
+    /// Estado de interaccion que solo conoce el integrador (`HOVER`, `ACTIVE`,
+    /// `TARGET`...). El foco y el estado de los formularios los pone este crate.
+    fn interaction_state(&self, node: NodeId) -> rsm_css::StateFlags {
+        let _ = node;
+        rsm_css::StateFlags::NONE
+    }
+
+    // ---- criptografia (por CNG en el integrador) ----
+    fn random_bytes(&mut self, out: &mut [u8]);
+    fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
+        let _ = (algorithm, data);
+        None
+    }
+
+    // ---- avisos de mutacion (para `StyleEngine` y el layout) ----
+    /// Un nodo (con su subarbol) entro en el arbol.
+    fn node_inserted(&mut self, doc: &Document, node: NodeId) {
+        let _ = (doc, node);
+    }
+    /// Un nodo salio de `parent`, donde estaba entre `prev` y `next`.
+    fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>) {
+        let _ = (doc, parent, node, prev, next);
+    }
+    /// Cambio un atributo; `old` es el valor anterior.
+    fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
+        let _ = (doc, node, name, old);
+    }
+    /// Cambio el texto de un nodo de caracteres hijo de `parent`.
+    fn text_changed(&mut self, doc: &Document, parent: NodeId) {
+        let _ = (doc, parent);
+    }
+    /// Un elemento conectado que carga recursos (`img`, `link`, `style`, `iframe`...)
+    /// cambio de forma relevante (insertado, `src` o `href` nuevo).
+    fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
+        let _ = (doc, node);
+    }
+    /// La seleccion cambio.
+    fn selection_changed(&mut self, doc: &Document) {
+        let _ = doc;
+    }
+}
+
+/// Hoja de estilo que muestra `document.styleSheets`.
+#[derive(Clone, Debug)]
+pub struct SheetInfo {
+    /// Identificador estable que entiende [`Host::style_sheet`].
+    pub id: u64,
+    /// `<style>` o `<link>` propietario.
+    pub owner: Option<NodeId>,
+    pub href: Option<String>,
+    pub title: Option<String>,
+    pub media: String,
+    pub disabled: bool,
+}

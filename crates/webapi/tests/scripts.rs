@@ -1,0 +1,175 @@
+//! Fase 7: scripts clasicos, orden, currentScript, document.write y CSP.
+
+mod common;
+use common::*;
+use rsm_webapi::*;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Carga una pagina sirviendo los scripts externos de `files`. `order` decide en
+/// que orden responde la red a los no bloqueantes (por URL).
+fn load(html: &str, files: &[(&str, &str)], order: &[&str], csp: &[&str]) -> (Window, Rc<Shared>) {
+    let shared = Rc::new(Shared::default());
+    let files: HashMap<String, String> = files.iter().map(|(k, v)| (format!("https://example.test/{k}"), v.to_string())).collect();
+    let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
+    parser.feed_str(html);
+    parser.finish();
+    let opts = WindowOptions { url: "https://example.test/".into(), csp: csp.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+    let mut w = Window::with_parser(Box::new(TestHost(shared.clone())), opts, parser).unwrap();
+    let serve = |w: &mut Window, sh: &Shared, url_filter: Option<&str>, served: &mut usize| {
+        let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+        for (id, r) in reqs.iter().skip(*served) {
+            if url_filter.is_some_and(|u| !r.url.ends_with(u)) {
+                continue;
+            }
+            match files.get(&r.url) {
+                Some(src) => {
+                    let head = ResponseHead { url: r.url.clone(), status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), "text/javascript".into())], response_type: "basic".into(), redirected: false };
+                    w.fetch_response(*id, &head);
+                    w.fetch_data(*id, src.as_bytes());
+                    w.fetch_finished(*id, true);
+                }
+                None => w.fetch_finished(*id, false),
+            }
+        }
+    };
+    loop {
+        let ev = w.parser().unwrap().run();
+        match ev {
+            rsm_html::ParseEvent::Script(n) => {
+                if w.parser_script(n) == ScriptOutcome::Blocking {
+                    // Responde solo a la ultima peticion (la bloqueante).
+                    let last = shared.fetches.borrow().len();
+                    let reqs: Vec<(RequestId, FetchRequest)> = shared.fetches.borrow().clone();
+                    let url = reqs[last - 1].1.url.rsplit('/').next().unwrap().to_string();
+                    let mut s = last - 1;
+                    serve(&mut w, &shared, Some(&url), &mut s);
+                    assert!(w.blocking_script_ready());
+                    w.run_blocking_script();
+                }
+                w.parser().unwrap().script_finished();
+            }
+            rsm_html::ParseEvent::Done => break,
+            _ => {}
+        }
+    }
+    w.finish_parsing();
+    for u in order {
+        let mut s = 0;
+        serve(&mut w, &shared, Some(u), &mut s);
+        w.run_tasks(100);
+    }
+    w.run_tasks(100);
+    w.fire_load();
+    (w, shared)
+}
+
+#[test]
+fn orden_de_ejecucion() {
+    let html = r#"<!DOCTYPE html><html><head>
+        <script>var log = ['inline1'];</script>
+        <script src="defer1.js" defer></script>
+        <script src="async1.js" async></script>
+        <script src="block.js"></script>
+        <script src="defer2.js" defer></script>
+        <script>log.push('inline2:' + document.currentScript.textContent.length); document.addEventListener('DOMContentLoaded', () => log.push('dcl'));</script>
+        </head><body><p id=p>x</p><script>log.push('body:' + !!document.getElementById('p'))</script></body></html>"#;
+    let files = [
+        ("defer1.js", "log.push('defer1:' + document.currentScript.src.split('/').pop())"),
+        ("defer2.js", "log.push('defer2')"),
+        ("async1.js", "log.push('async1')"),
+        ("block.js", "log.push('block:' + document.readyState)"),
+    ];
+    let (mut w, sh) = load(html, &files, &["defer2.js", "async1.js", "defer1.js"], &[]);
+    let log = js(&mut w, "log.join()");
+    assert_eq!(log, "inline1,block:loading,inline2:135,body:true,async1,defer1:defer1.js,defer2,dcl");
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+#[test]
+fn scripts_dinamicos() {
+    let html = "<!DOCTYPE html><body><script>var log = [];</script></body>";
+    let (mut w, sh) = load(html, &[], &[], &[]);
+    js(
+        &mut w,
+        r#"
+        const s = document.createElement('script'); s.textContent = "log.push('inline-dyn:' + (document.currentScript === s2ref()))"; window.s2ref = () => s;
+        document.body.appendChild(s);
+        const a = document.createElement('script'); a.src = 'a.js'; a.async = false; document.body.appendChild(a);
+        const b = document.createElement('script'); b.src = 'b.js'; b.async = false; b.onload = () => log.push('b-load'); document.body.appendChild(b);
+        const c = document.createElement('script'); c.src = 'c.js'; c.onerror = () => log.push('c-error'); document.body.appendChild(c);
+        const m = document.createElement('script'); m.type = 'module'; m.textContent = 'log.push("module")'; document.body.appendChild(m);
+        const n = document.createElement('script'); n.noModule = true; n.textContent = 'log.push("nomodule")'; document.body.appendChild(n);
+        const t = document.createElement('script'); t.type = 'text/plain'; t.textContent = 'log.push("texto")'; document.body.appendChild(t);
+        "#,
+    );
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    assert_eq!(reqs.len(), 3);
+    let ok = |w: &mut Window, id: RequestId, src: &str| {
+        let head = ResponseHead { url: String::new(), status: 200, status_text: "OK".into(), headers: vec![], response_type: "basic".into(), redirected: false };
+        w.fetch_response(id, &head);
+        w.fetch_data(id, src.as_bytes());
+        w.fetch_finished(id, true);
+    };
+    // b llega antes que a, pero se ejecutan en orden de insercion.
+    ok(&mut w, reqs[1].0, "log.push('b')");
+    ok(&mut w, reqs[0].0, "log.push('a')");
+    w.fetch_finished(reqs[2].0, false);
+    w.run_tasks(10);
+    assert_eq!(js(&mut w, "log.join()"), "inline-dyn:true,nomodule,a,b,b-load,c-error");
+    assert_eq!(w.module_scripts().len(), 1);
+}
+
+#[test]
+fn document_write() {
+    let html = r#"<!DOCTYPE html><body><script>document.write('<p id=w>escrito</p><script>window.w2 = document.getElementById("w").textContent<\/script>');</script><span>fin</span></body>"#;
+    let (mut w, _) = load(html, &[], &[], &[]);
+    assert_eq!(js(&mut w, "w2 + ':' + document.body.children.length + ':' + document.body.lastElementChild.tagName"), "escrito:4:SPAN");
+}
+
+#[test]
+fn csp_scripts() {
+    let html = r#"<!DOCTYPE html><head><script>window.log = ['sin-nonce'];</script>
+        <script nonce="abc">window.log = ['nonce'];</script>
+        <script src="https://otro.test/x.js"></script>
+        <script src="/ok.js"></script>
+        </head><body><button id=b onclick="log.push('handler')">x</button></body>"#;
+    let (mut w, sh) = load(html, &[("ok.js", "log.push('ok.js')")], &[], &["script-src 'self' 'nonce-abc'"]);
+    js(&mut w, "document.getElementById('b').click(); setTimeout('log.push(\"cadena\")', 0);");
+    w.run_tasks(10);
+    assert_eq!(js(&mut w, "log.join()"), "nonce,ok.js");
+    let errs = errors(&sh);
+    assert!(errs.iter().any(|e| e.contains("Refused to execute inline script")), "{errs:?}");
+    assert!(errs.iter().any(|e| e.contains("otro.test")), "{errs:?}");
+    assert!(errs.iter().any(|e| e.contains("inline event handler")), "{errs:?}");
+    // Sin red para el origen ajeno: el navegador ni siquiera recibe la peticion.
+    assert!(!sh.fetches.borrow().iter().any(|r| r.1.url.contains("otro.test")));
+}
+
+#[test]
+fn csp_hashes_e_inline() {
+    let src = "window.h = 1;";
+    let hash = window_api_b64(&fake_digest(src.as_bytes()));
+    let html = format!("<!DOCTYPE html><script>{src}</script><script>window.h2 = 1;</script><div id=d onclick=\"window.c = 1\"></div>");
+    let policy = format!("script-src 'sha256-{hash}'");
+    let (mut w, _) = load(&html, &[], &[], &[&policy]);
+    js(&mut w, "document.getElementById('d').click();");
+    assert_eq!(js(&mut w, "[window.h, window.h2, window.c].join()"), "1,,");
+    let (mut w, _) = load("<!DOCTYPE html><script>window.u = 1</script><div id=d onclick=\"window.c = 2\"></div>", &[], &[], &["script-src 'unsafe-inline'"]);
+    js(&mut w, "document.getElementById('d').click();");
+    assert_eq!(js(&mut w, "[window.u, window.c].join()"), "1,2");
+}
+
+fn window_api_b64(b: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for ch in b.chunks(3) {
+        let v = [ch[0], *ch.get(1).unwrap_or(&0), *ch.get(2).unwrap_or(&0)];
+        let n = (v[0] as u32) << 16 | (v[1] as u32) << 8 | v[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if ch.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if ch.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}

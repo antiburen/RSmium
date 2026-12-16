@@ -1,0 +1,343 @@
+//! Geometria: `DOMRect`, `DOMRectList`, `getBoundingClientRect`, medidas de
+//! cliente y desplazamiento, `offset*`, `scroll*` y `elementFromPoint`. Todo lo
+//! calcula el integrador.
+
+use crate::bind::*;
+use crate::cx::{Cx, Res, UNDEF};
+use crate::element::this_element;
+use crate::host::{Rect, ScrollBehavior};
+use crate::obj::ObjData;
+use rsm_dom::NodeId;
+use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use std::rc::Rc;
+
+pub(crate) fn union(rects: &[Rect]) -> Rect {
+    let mut it = rects.iter().filter(|r| r.width != 0.0 || r.height != 0.0);
+    let Some(first) = it.next().or(rects.first()) else { return Rect::default() };
+    let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.x + first.width, first.y + first.height);
+    for r in it {
+        x0 = x0.min(r.x);
+        y0 = y0.min(r.y);
+        x1 = x1.max(r.x + r.width);
+        y1 = y1.max(r.y + r.height);
+    }
+    Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+}
+
+fn make_rect(cx: &Cx, rt: &mut Runtime, class: &str, r: Rect, call: Option<&CallInfo>) -> HostResult {
+    let c = cx.c().get(class);
+    let v = match call {
+        Some(call) => cx.new_obj_for(rt, call, c, ObjData::Plain)?,
+        None => cx.new_obj(rt, c, ObjData::Plain)?,
+    };
+    for (k, n) in [("x", r.x), ("y", r.y), ("w", r.width), ("h", r.height)] {
+        cx.slot_set(rt, v, k, Value::number(n))?;
+    }
+    Ok(v)
+}
+pub(crate) fn dom_rect(cx: &Cx, rt: &mut Runtime, r: Rect) -> HostResult {
+    make_rect(cx, rt, "DOMRect", r, None)
+}
+pub(crate) fn rect_list(cx: &Cx, rt: &mut Runtime, rects: &[Rect]) -> HostResult {
+    let c = cx.c().get("DOMRectList");
+    cx.new_obj(rt, c, ObjData::Rects(rects.to_vec()))
+}
+fn rects_of(cx: &Cx, d: u64) -> Option<Vec<Rect>> {
+    match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Rects(r)) => Some(r.clone()),
+        _ => None,
+    }
+}fn rect_field(cx: &Cx, rt: &mut Runtime, v: Value, k: &str) -> Res<f64> {
+    let x = cx.slot_get(rt, v, k)?;
+    match x.as_number() {
+        Some(n) => Ok(n),
+        None => Err(cx.type_error(rt, "Illegal invocation")),
+    }
+}
+fn rect_get(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let x = rect_field(cx, rt, call.this, "x")?;
+        let y = rect_field(cx, rt, call.this, "y")?;
+        let w = rect_field(cx, rt, call.this, "w")?;
+        let h = rect_field(cx, rt, call.this, "h")?;
+        num(match which {
+            "x" => x,
+            "y" => y,
+            "width" => w,
+            "height" => h,
+            "top" => y.min(y + h),
+            "bottom" => y.max(y + h),
+            "left" => x.min(x + w),
+            _ => x.max(x + w),
+        })
+    }
+}
+fn rect_set(slot: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        rect_field(cx, rt, call.this, slot)?;
+        let n = to_num(cx, rt, call.arg(0))?;
+        cx.slot_set(rt, call.this, slot, Value::number(n))?;
+        UNDEF
+    }
+}
+
+fn client_rects(cx: &Cx, n: NodeId) -> Vec<Rect> {
+    if !cx.doc().is_connected(n) {
+        return Vec::new();
+    }
+    cx.with_host(|h, d| h.client_rects(d, n))
+}
+
+fn metrics(cx: &Cx, n: NodeId) -> crate::host::ScrollMetrics {
+    let d = cx.doc();
+    let is_root = d.document_element() == Some(n) || (d.quirks_mode == rsm_dom::QuirksMode::Quirks && crate::document::body_of(&d, d.root()) == Some(n));
+    drop(d);
+    cx.with_host(|h, d| h.scroll_metrics(d, if is_root { None } else { Some(n) }))
+}
+
+fn scroll_opts(cx: &Cx, rt: &mut Runtime, call: &CallInfo, rel: bool, n: Option<NodeId>) -> Res<()> {
+    let cur = match n {
+        Some(n) => metrics(cx, n),
+        None => {
+            let vp = cx.host().viewport();
+            crate::host::ScrollMetrics { scroll_left: vp.scroll_x, scroll_top: vp.scroll_y, ..Default::default() }
+        }
+    };
+    let (mut x, mut y, mut behavior) = (if rel { 0.0 } else { cur.scroll_left }, if rel { 0.0 } else { cur.scroll_top }, ScrollBehavior::Auto);
+    if call.arg(0).is_object() {
+        if let Some(v) = dict_num(cx, rt, call.arg(0), "left")? {
+            x = v;
+        }
+        if let Some(v) = dict_num(cx, rt, call.arg(0), "top")? {
+            y = v;
+        }
+        if let Some(b) = dict_str(cx, rt, call.arg(0), "behavior")? {
+            behavior = match b.as_str() {
+                "smooth" => ScrollBehavior::Smooth,
+                "instant" => ScrollBehavior::Instant,
+                _ => ScrollBehavior::Auto,
+            };
+        }
+    } else if !call.args.is_empty() {
+        x = to_num(cx, rt, call.arg(0))?;
+        y = to_num(cx, rt, call.arg(1))?;
+    }
+    let fix = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let (x, y) = if rel { (cur.scroll_left + fix(x), cur.scroll_top + fix(y)) } else { (fix(x), fix(y)) };
+    cx.with_host(|h, d| h.scroll_to(d, n, x, y, behavior));
+    Ok(())
+}
+pub(crate) fn window_scroll(cx: &Cx, rt: &mut Runtime, call: &CallInfo, rel: bool) -> HostResult {
+    scroll_opts(cx, rt, call, rel, None)?;
+    UNDEF
+}
+
+fn metric(which: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        let m = metrics(cx, n);
+        num(match which {
+            0 => m.client_top,
+            1 => m.client_left,
+            2 => m.client_width,
+            3 => m.client_height,
+            4 => m.scroll_top,
+            5 => m.scroll_left,
+            6 => m.scroll_width,
+            _ => m.scroll_height,
+        })
+    }
+}
+fn set_scroll(top: bool) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        let v = to_num(cx, rt, call.arg(0))?;
+        let v = if v.is_finite() { v } else { 0.0 };
+        let m = metrics(cx, n);
+        let (x, y) = if top { (m.scroll_left, v) } else { (v, m.scroll_top) };
+        let root = cx.doc().document_element() == Some(n);
+        cx.with_host(|h, d| h.scroll_to(d, if root { None } else { Some(n) }, x, y, ScrollBehavior::Auto));
+        UNDEF
+    }
+}
+
+pub(crate) fn element_mixin(c: Cls) -> Cls {
+    c.method("getClientRects", 0, |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        let r = client_rects(cx, n);
+        rect_list(cx, rt, &r)
+    })
+    .method("getBoundingClientRect", 0, |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        let r = client_rects(cx, n);
+        dom_rect(cx, rt, union(&r))
+    })
+    .getter("clientTop", metric(0))
+    .getter("clientLeft", metric(1))
+    .getter("clientWidth", metric(2))
+    .getter("clientHeight", metric(3))
+    .accessor("scrollTop", metric(4), set_scroll(true))
+    .accessor("scrollLeft", metric(5), set_scroll(false))
+    .getter("scrollWidth", metric(6))
+    .getter("scrollHeight", metric(7))
+    .method("scroll", 0, |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        scroll_opts(cx, rt, call, false, Some(n))?;
+        UNDEF
+    })
+    .method("scrollTo", 0, |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        scroll_opts(cx, rt, call, false, Some(n))?;
+        UNDEF
+    })
+    .method("scrollBy", 0, |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        scroll_opts(cx, rt, call, true, Some(n))?;
+        UNDEF
+    })
+    .method("scrollIntoView", 0, |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        let a = call.arg(0);
+        let (mut block, mut inline, mut behavior) = ("start".to_string(), "nearest".to_string(), ScrollBehavior::Auto);
+        if a.is_object() {
+            if let Some(b) = dict_str(cx, rt, a, "block")? {
+                block = b;
+            }
+            if let Some(i) = dict_str(cx, rt, a, "inline")? {
+                inline = i;
+            }
+            if dict_str(cx, rt, a, "behavior")?.as_deref() == Some("smooth") {
+                behavior = ScrollBehavior::Smooth;
+            }
+        } else if !a.is_undefined() && !rt.to_boolean(a) {
+            block = "end".into();
+        }
+        cx.with_host(|h, d| h.scroll_into_view(d, n, &block, &inline, behavior));
+        UNDEF
+    })
+    .method("checkVisibility", 0, |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        boolean(cx.with_host(|h, d| h.computed_style(d, n, None)).is_some())
+    })
+}
+
+fn offset(which: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        if !cx.doc().is_connected(n) {
+            return if which == 0 { Ok(Value::NULL) } else { num(0.0) };
+        }
+        let b = cx.with_host(|h, d| h.offset_box(d, n));
+        match which {
+            0 => cx.wrap_opt(rt, b.parent),
+            1 => num(b.top),
+            2 => num(b.left),
+            3 => num(b.width),
+            _ => num(b.height),
+        }
+    }
+}
+pub(crate) fn offset_mixin(c: Cls) -> Cls {
+    c.getter("offsetParent", offset(0)).getter("offsetTop", offset(1)).getter("offsetLeft", offset(2)).getter("offsetWidth", offset(3)).getter("offsetHeight", offset(4))
+}
+
+pub(crate) fn element_from_point(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    need(cx, rt, call, 2, "elementFromPoint")?;
+    let x = to_num(cx, rt, call.arg(0))?;
+    let y = to_num(cx, rt, call.arg(1))?;
+    if !x.is_finite() || !y.is_finite() {
+        return Err(cx.type_error(rt, "The provided double value is non-finite."));
+    }
+    let r = cx.with_host(|h, d| h.element_from_point(d, x, y));
+    cx.wrap_opt(rt, r)
+}
+pub(crate) fn elements_from_point(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    need(cx, rt, call, 2, "elementsFromPoint")?;
+    let x = to_num(cx, rt, call.arg(0))?;
+    let y = to_num(cx, rt, call.arg(1))?;
+    let r = cx.with_host(|h, d| h.element_from_point(d, x, y));
+    let mut items = Vec::new();
+    if let Some(n) = r {
+        let chain: Vec<NodeId> = {
+            let d = cx.doc();
+            std::iter::once(n).chain(d.ancestors(n)).filter(|&a| d.element(a).is_some()).collect()
+        };
+        for a in chain {
+            items.push(cx.wrap(rt, a)?);
+        }
+    }
+    Ok(array(rt, &items))
+}
+
+pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    let ctor = |class: &'static str| {
+        move |cx: &Cx, rt: &mut Runtime, call: &CallInfo| -> HostResult {
+            let mut v = [0.0; 4];
+            for (i, x) in v.iter_mut().enumerate() {
+                if !call.arg(i).is_undefined() {
+                    *x = to_num(cx, rt, call.arg(i))?;
+                }
+            }
+            make_rect(cx, rt, class, Rect { x: v[0], y: v[1], width: v[2], height: v[3] }, Some(call))
+        }
+    };
+    let mut ro = Cls::new(cx, "DOMRectReadOnly").ctor(ctor("DOMRectReadOnly"));
+    for k in ["x", "y", "width", "height", "top", "right", "bottom", "left"] {
+        ro = ro.getter(k, rect_get(k));
+    }
+    let ro = ro
+        .method("toJSON", 0, |cx, rt, call| {
+            let o = rt.object();
+            for k in ["x", "y", "width", "height", "top", "right", "bottom", "left"] {
+                let v = rect_get(k)(cx, rt, call)?;
+                define(cx, rt, o, k, v)?;
+            }
+            Ok(o)
+        })
+        .static_method("fromRect", 0, |cx, rt, call| {
+            let o = call.arg(0);
+            let mut v = [0.0; 4];
+            for (i, k) in ["x", "y", "width", "height"].iter().enumerate() {
+                v[i] = dict_num(cx, rt, o, k)?.unwrap_or(0.0);
+            }
+            make_rect(cx, rt, "DOMRectReadOnly", Rect { x: v[0], y: v[1], width: v[2], height: v[3] }, None)
+        })
+        .obj(rt, reg);
+    Cls::new(cx, "DOMRect")
+        .parent(ro)
+        .ctor(ctor("DOMRect"))
+        .accessor("x", rect_get("x"), rect_set("x"))
+        .accessor("y", rect_get("y"), rect_set("y"))
+        .accessor("width", rect_get("width"), rect_set("w"))
+        .accessor("height", rect_get("height"), rect_set("h"))
+        .static_method("fromRect", 0, |cx, rt, call| {
+            let o = call.arg(0);
+            let mut v = [0.0; 4];
+            for (i, k) in ["x", "y", "width", "height"].iter().enumerate() {
+                v[i] = dict_num(cx, rt, o, k)?.unwrap_or(0.0);
+            }
+            dom_rect(cx, rt, Rect { x: v[0], y: v[1], width: v[2], height: v[3] })
+        })
+        .obj(rt, reg);
+    Cls::new(cx, "DOMRectList")
+        .getter("length", |cx, rt, call| {
+            let r = cx.obj_data(rt, call.this).and_then(|d| rects_of(cx, d));
+            num(r.map_or(0, |r| r.len()) as f64)
+        })
+        .method("item", 1, |cx, rt, call| {
+            let i = to_u32(cx, rt, call.arg(0))?;
+            let r = cx.obj_data(rt, call.this).and_then(|d| rects_of(cx, d)).and_then(|r| r.get(i as usize).copied());
+            match r {
+                Some(r) => dom_rect(cx, rt, r),
+                None => Ok(Value::NULL),
+            }
+        })
+        .indexed(
+            |cx, rt, d, i| match rects_of(cx, d).and_then(|r| r.get(i as usize).copied()) {
+                Some(r) => dom_rect(cx, rt, r).map(Some),
+                None => Ok(None),
+            },
+            |cx, _, d| rects_of(cx, d).map_or(0, |r| r.len() as u32),
+        )
+        .obj(rt, reg);    Ok(())
+}

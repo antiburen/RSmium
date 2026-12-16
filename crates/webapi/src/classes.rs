@@ -1,0 +1,119 @@
+//! Registro de todas las clases y eleccion de la clase de cada nodo.
+
+use crate::bind::{Cls, Reg};
+use crate::cx::{Cx, Res};
+use rsm_dom::{Document, Namespace, NodeData, NodeId};
+use rsm_js::{ClassId, Runtime, Value};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub(crate) struct Classes {
+    pub keeper: ClassId,
+    by_name: HashMap<String, ClassId>,
+    tags: HashMap<&'static str, ClassId>,
+}
+
+impl Classes {
+    pub fn get(&self, name: &str) -> ClassId {
+        match self.by_name.get(name) {
+            Some(c) => *c,
+            None => self.keeper,
+        }
+    }
+}
+
+/// Constantes numericas en el constructor y el prototipo.
+pub(crate) fn constants(rt: &mut Runtime, class: ClassId, list: &[(&str, u16)]) -> Res<()> {
+    let ctor = rt.class_constructor(class);
+    let proto = rt.class_prototype(class);
+    for &(n, v) in list {
+        rt.define_property(ctor, n, Value::number(v as f64), true).map_err(|e| e.value)?;
+        rt.define_property(proto, n, Value::number(v as f64), true).map_err(|e| e.value)?;
+    }
+    Ok(())
+}
+
+/// Elementos HTML conocidos sin interfaz propia (no son `HTMLUnknownElement`).
+const KNOWN_PLAIN: &[&str] = &[
+    "abbr", "address", "article", "aside", "b", "bdi", "bdo", "cite", "code", "dd", "dfn", "dt", "em", "figcaption", "figure", "footer", "header", "hgroup", "i", "kbd",
+    "main", "mark", "nav", "noscript", "rp", "rt", "ruby", "s", "samp", "search", "section", "small", "strong", "sub", "summary", "sup", "u", "var", "wbr", "acronym",
+    "basefont", "big", "center", "nobr", "noembed", "noframes", "plaintext", "rb", "rtc", "strike", "tt", "listing", "xmp", "menuitem", "slot",
+];
+
+pub(crate) fn class_for_node(cx: &Cx, d: &Document, n: NodeId) -> ClassId {
+    let c = cx.c();
+    match d.get(n).map(|x| &x.data) {
+        Some(NodeData::Element(e)) => {
+            let other = cx.s.borrow().node_extra.get(&n).is_some_and(|x| x.other_ns.is_some());
+            if other {
+                return c.get("Element");
+            }
+            let name = e.name.as_str();
+            match e.namespace {
+                Namespace::Html => {
+                    if let Some(id) = c.tags.get(&*name) {
+                        return *id;
+                    }
+                    if name.contains('-') || KNOWN_PLAIN.contains(&&*name) {
+                        c.get("HTMLElement")
+                    } else {
+                        c.get("HTMLUnknownElement")
+                    }
+                }
+                Namespace::Svg => match &*name {
+                    "svg" => c.get("SVGSVGElement"),
+                    "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "image" | "use" | "foreignObject" | "a" => c.get("SVGGraphicsElement"),
+                    _ => c.get("SVGElement"),
+                },
+                Namespace::MathMl => c.get("MathMLElement"),
+            }
+        }
+        Some(NodeData::Text(_)) => c.get("Text"),
+        Some(NodeData::Comment(_)) => c.get("Comment"),
+        Some(NodeData::ProcessingInstruction { .. }) => c.get("ProcessingInstruction"),
+        Some(NodeData::Doctype { .. }) => c.get("DocumentType"),
+        Some(NodeData::DocumentFragment) => c.get("DocumentFragment"),
+        Some(NodeData::Document) => {
+            if n == d.root() {
+                if cx.page.borrow().content_type.contains("xml") { c.get("XMLDocument") } else { c.get("HTMLDocument") }
+            } else {
+                match cx.s.borrow().docs.get(&n) {
+                    Some(i) if i.html => c.get("HTMLDocument"),
+                    Some(_) => c.get("XMLDocument"),
+                    None => c.get("Document"),
+                }
+            }
+        }
+        None => c.get("Node"),
+    }
+}
+
+/// Registra todas las clases. Devuelve el registro final.
+pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
+    let mut reg = Reg::default();
+    let fin = cx.fin.clone();
+    let keeper = Cls::new(cx, "RsmKeeper").finalizer(crate::cx::keeper_finalizer(fin)).plain(rt, &mut reg);
+    let g = rt.global_object();
+    let _ = rt.delete_property(g, "RsmKeeper");
+    crate::exc::register(cx, rt, &mut reg)?;
+    crate::events::register(cx, rt, &mut reg)?;
+    crate::node::register(cx, rt, &mut reg)?;
+    crate::attrs::register(cx, rt, &mut reg)?;
+    crate::element::register(cx, rt, &mut reg)?;
+    crate::forms::register(cx, rt, &mut reg)?;
+    let tags = crate::elements::register(cx, rt, &mut reg)?;
+    crate::document::register(cx, rt, &mut reg)?;
+    crate::collections::register(cx, rt, &mut reg)?;
+    crate::mutation::register(cx, rt, &mut reg)?;
+    crate::range::register(cx, rt, &mut reg)?;
+    crate::traversal::register(cx, rt, &mut reg)?;
+    crate::geometry::register(cx, rt, &mut reg)?;
+    crate::cssom::register(cx, rt, &mut reg)?;
+    crate::markup::register(cx, rt, &mut reg)?;
+    crate::eventloop::register(cx, rt, &mut reg)?;
+    crate::observers::register(cx, rt, &mut reg)?;
+    crate::data::register(cx, rt, &mut reg)?;
+    crate::net::register(cx, rt, &mut reg)?;
+    crate::window_api::register(cx, rt, &mut reg)?;
+    Ok(Classes { keeper, by_name: reg.by_name, tags })
+}

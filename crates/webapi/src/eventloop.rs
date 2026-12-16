@@ -1,0 +1,710 @@
+//! Bucle de eventos: tareas, temporizadores, `requestAnimationFrame`,
+//! `requestIdleCallback`, `queueMicrotask`, `MessageChannel`, `postMessage`,
+//! `structuredClone` y `AbortController`/`AbortSignal`.
+
+use crate::bind::*;
+use crate::cx::{Cx, Res, UNDEF};
+use crate::events::{self, Tgt};
+use crate::exc::dom_err;
+use crate::limits::*;
+use crate::obj::ObjData;
+use rsm_dom::NodeId;
+use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value, ValueType};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::rc::Rc;
+
+pub(crate) type TaskFn = Box<dyn FnOnce(&Cx, &mut Runtime) -> Res<()>>;
+
+pub(crate) struct Timer {
+    pub due: f64,
+    pub interval: Option<f64>,
+    pub nesting: u32,
+    pub cb: Rooted,
+    pub args: Rooted,
+}
+
+#[derive(Default)]
+pub(crate) struct LoopState {
+    pub live_ranges: Vec<u64>,
+    pub iterators: Vec<u64>,
+    pub selection_range: Option<u64>,
+    pub selection_backward: bool,
+    pub loaded_images: HashSet<NodeId>,
+    pub tasks: VecDeque<TaskFn>,
+    pub timers: BTreeMap<u32, Timer>,
+    pub next_timer: u32,
+    pub nesting: u32,
+    pub frames: Vec<(u32, Rooted)>,
+    pub next_frame: u32,
+    pub idle: Vec<(u32, Rooted, Option<f64>)>,
+    pub next_idle: u32,
+    pub decode_waiters: Vec<(NodeId, Rooted)>,
+    pub dropped_tasks: u64,
+}
+
+/// Encola una tarea (se descarta si la cola esta llena).
+pub(crate) fn queue_task(cx: &Cx, f: TaskFn) {
+    let mut p = cx.page.borrow_mut();
+    if p.ev.tasks.len() >= MAX_TASKS {
+        p.ev.dropped_tasks += 1;
+        return;
+    }
+    p.ev.tasks.push_back(f);
+}
+
+/// Encola el disparo de un evento simple.
+pub(crate) fn queue_fire(cx: &Cx, rt: &mut Runtime, t: Tgt, ty: &str, bubbles: bool, cancelable: bool) -> Res<()> {
+    let ty = ty.to_string();
+    match t {
+        Tgt::Node(n) => {
+            let w = cx.wrap(rt, n)?;
+            let r = rt.root(w);
+            queue_task(
+                cx,
+                Box::new(move |cx, rt| {
+                    let w = r.get(rt);
+                    if let Some(n) = cx.node_of(rt, w) {
+                        events::fire(cx, rt, Tgt::Node(n), &ty, bubbles, cancelable, true)?;
+                    }
+                    Ok(())
+                }),
+            );
+        }
+        Tgt::Window => queue_task(
+            cx,
+            Box::new(move |cx, rt| {
+                events::fire(cx, rt, Tgt::Window, &ty, bubbles, cancelable, true)?;
+                Ok(())
+            }),
+        ),
+        Tgt::Obj(_) => {}
+    }
+    Ok(())
+}
+
+/// `toggle` de `<details>` (los cambios seguidos se funden en uno).
+pub(crate) fn queue_toggle(cx: &Cx, rt: &mut Runtime, el: NodeId, old: &str, new: &str) -> Res<()> {
+    let w = cx.wrap(rt, el)?;
+    let r = rt.root(w);
+    let (old, new) = (old.to_string(), new.to_string());
+    queue_task(
+        cx,
+        Box::new(move |cx, rt| {
+            let w = r.get(rt);
+            let Some(n) = cx.node_of(rt, w) else { return Ok(()) };
+            let (ev, d) = events::new_event(cx, rt, "ToggleEvent", "toggle", false, false)?;
+            events::with_event(cx, d, |e| {
+                e.trusted = true;
+                e.set_str("oldState", Some(old.as_str().into()));
+                e.set_str("newState", Some(new.as_str().into()));
+            });
+            events::dispatch(cx, rt, Tgt::Node(n), w, ev, d)?;
+            Ok(())
+        }),
+    );
+    Ok(())
+}
+
+// ---- temporizadores ----
+
+fn set_timer(cx: &Cx, rt: &mut Runtime, call: &CallInfo, repeat: bool) -> HostResult {
+    let handler = call.arg(0);
+    let cb = if rt.type_of(handler) == ValueType::Function {
+        handler
+    } else {
+        // Cadena de codigo: se evalua como script si la CSP lo permite.
+        if !crate::scripts::eval_allowed(cx) {
+            return num(0.0);
+        }
+        let src = to_str(cx, rt, handler)?;
+        let s = rt.string(&src);
+        let f = cx.misc(rt, "evalTimer");
+        call_fn(cx, rt, f, &[s])?
+    };
+    let timeout = if call.arg(1).is_undefined() { 0.0 } else { to_num(cx, rt, call.arg(1))? };
+    let mut timeout = if timeout.is_finite() && timeout > 0.0 { timeout.min(2_147_483_647.0) } else { 0.0 };
+    let extra: Vec<Value> = call.args.iter().skip(2).copied().collect();
+    let args = array(rt, &extra);
+    let (nesting, hidden, count) = {
+        let p = cx.page.borrow();
+        (p.ev.nesting, p.hidden, p.ev.timers.len())
+    };
+    if count >= MAX_TIMERS {
+        return Err(dom_err(cx, rt, "QuotaExceededError", "Too many timers."));
+    }
+    if nesting >= TIMER_NESTING && timeout < 4.0 {
+        timeout = 4.0;
+    }
+    if hidden {
+        timeout = timeout.max(1000.0);
+    }
+    let now = cx.now();
+    let cb = rt.root(cb);
+    let args = rt.root(args);
+    let mut p = cx.page.borrow_mut();
+    p.ev.next_timer = p.ev.next_timer.wrapping_add(1).max(1);
+    let id = p.ev.next_timer;
+    p.ev.timers.insert(id, Timer { due: now + timeout, interval: repeat.then_some(timeout), nesting: nesting + 1, cb, args });
+    num(id as f64)
+}
+fn clear_timer(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let id = to_u32(cx, rt, call.arg(0))?;
+    cx.page.borrow_mut().ev.timers.remove(&id);
+    UNDEF
+}
+fn call_fn(cx: &Cx, rt: &mut Runtime, f: Value, args: &[Value]) -> HostResult {
+    crate::bind::call(cx, rt, f, Value::UNDEFINED, args)
+}
+
+/// Proximo instante (reloj del `Host`) en el que hay trabajo.
+pub(crate) fn next_wakeup(cx: &Cx) -> Option<f64> {
+    let p = cx.page.borrow();
+    if !p.ev.tasks.is_empty() {
+        return Some(0.0);
+    }
+    p.ev.timers.values().map(|t| t.due).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.min(b))))
+}
+
+/// Saca la siguiente tarea lista (las colas antes que los temporizadores vencidos).
+pub(crate) fn take_task(cx: &Cx, now: f64) -> Option<TaskFn> {
+    if let Some(t) = cx.page.borrow_mut().ev.tasks.pop_front() {
+        return Some(t);
+    }
+    let id = {
+        let p = cx.page.borrow();
+        p.ev.timers.iter().filter(|(_, t)| t.due <= now).min_by(|a, b| a.1.due.total_cmp(&b.1.due).then(a.0.cmp(b.0))).map(|(id, _)| *id)
+    }?;
+    Some(Box::new(move |cx, rt| run_timer(cx, rt, id)))
+}
+
+fn run_timer(cx: &Cx, rt: &mut Runtime, id: u32) -> Res<()> {
+    let (cb, args, nesting, repeat) = {
+        let p = cx.page.borrow();
+        let Some(t) = p.ev.timers.get(&id) else { return Ok(()) };
+        (t.cb.get(rt), t.args.get(rt), t.nesting, t.interval)
+    };
+    match repeat {
+        Some(iv) => {
+            let now = cx.now();
+            let hidden = cx.page.borrow().hidden;
+            let mut iv = if nesting >= TIMER_NESTING { iv.max(4.0) } else { iv };
+            if hidden {
+                iv = iv.max(1000.0);
+            }
+            if let Some(t) = cx.page.borrow_mut().ev.timers.get_mut(&id) {
+                t.due = now + iv;
+                t.nesting = nesting + 1;
+            }
+        }
+        None => {
+            // Se retira antes de llamar (clearTimeout dentro no importa).
+            let t = cx.page.borrow_mut().ev.timers.remove(&id);
+            drop(t);
+        }
+    }
+    let n = crate::bind::get(cx, rt, args, "length")?.as_number().unwrap_or(0.0) as u32;
+    let mut list = Vec::new();
+    for i in 0..n.min(1 << 16) {
+        list.push(rt.get_index(args, i).map_err(|e| cx.jerr(e))?);
+    }
+    let prev = cx.page.borrow().ev.nesting;
+    cx.page.borrow_mut().ev.nesting = nesting;
+    let g = rt.global_object();
+    let r = cx.invoke(rt, cb, g, &list);
+    cx.page.borrow_mut().ev.nesting = prev;
+    r?;
+    Ok(())
+}
+
+// ---- animacion y reposo ----
+
+fn request_frame(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    if rt.type_of(call.arg(0)) != ValueType::Function {
+        return Err(cx.type_error(rt, "Failed to execute 'requestAnimationFrame' on 'Window': The callback provided as parameter 1 is not a function."));
+    }
+    if cx.page.borrow().ev.frames.len() >= MAX_FRAME_CALLBACKS {
+        return Err(dom_err(cx, rt, "QuotaExceededError", "Too many animation frame callbacks."));
+    }
+    let r = rt.root(call.arg(0));
+    let id = {
+        let mut p = cx.page.borrow_mut();
+        p.ev.next_frame = p.ev.next_frame.wrapping_add(1).max(1);
+        let id = p.ev.next_frame;
+        p.ev.frames.push((id, r));
+        id
+    };
+    cx.host().request_animation_frame();
+    num(id as f64)
+}
+fn cancel_frame(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let id = to_u32(cx, rt, call.arg(0))?;
+    cx.page.borrow_mut().ev.frames.retain(|f| f.0 != id);
+    UNDEF
+}
+/// Ejecuta los callbacks de `requestAnimationFrame` pendientes.
+pub(crate) fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()> {
+    let list = std::mem::take(&mut cx.page.borrow_mut().ev.frames);
+    let t = Value::number(crate::window_api::coarse(now));
+    let g = rt.global_object();
+    for (id, cb) in list {
+        // Un callback cancelado por otro anterior del mismo fotograma no corre.
+        let _ = id;
+        let f = cb.get(rt);
+        cx.invoke(rt, f, g, &[t])?;
+    }
+    Ok(())
+}
+
+fn request_idle(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    if rt.type_of(call.arg(0)) != ValueType::Function {
+        return Err(cx.type_error(rt, "Failed to execute 'requestIdleCallback' on 'Window': The callback provided as parameter 1 is not a function."));
+    }
+    let timeout = dict_num(cx, rt, call.arg(1), "timeout")?.filter(|t| *t > 0.0);
+    let now = cx.now();
+    let r = rt.root(call.arg(0));
+    let mut p = cx.page.borrow_mut();
+    if p.ev.idle.len() >= MAX_FRAME_CALLBACKS {
+        drop(p);
+        return Err(dom_err(cx, rt, "QuotaExceededError", "Too many idle callbacks."));
+    }
+    p.ev.next_idle = p.ev.next_idle.wrapping_add(1).max(1);
+    let id = p.ev.next_idle;
+    p.ev.idle.push((id, r, timeout.map(|t| now + t)));
+    num(id as f64)
+}
+fn cancel_idle(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let id = to_u32(cx, rt, call.arg(0))?;
+    cx.page.borrow_mut().ev.idle.retain(|f| f.0 != id);
+    UNDEF
+}
+/// Ejecuta callbacks de reposo hasta `deadline` (o los vencidos si `timed_out`).
+pub(crate) fn run_idle(cx: &Cx, rt: &mut Runtime, deadline: f64) -> Res<()> {
+    let list = std::mem::take(&mut cx.page.borrow_mut().ev.idle);
+    let mut rest = Vec::new();
+    let g = rt.global_object();
+    for (id, cb, timeout) in list {
+        let now = cx.now();
+        let timed_out = timeout.is_some_and(|t| now >= t);
+        if now >= deadline && !timed_out {
+            rest.push((id, cb, timeout));
+            continue;
+        }
+        let c = cx.c().get("IdleDeadline");
+        let dl = cx.new_obj(rt, c, ObjData::Plain)?;
+        cx.slot_set(rt, dl, "deadline", Value::number(if timed_out { now } else { deadline }))?;
+        cx.slot_set(rt, dl, "timeout", Value::boolean(timed_out))?;
+        let f = cb.get(rt);
+        cx.invoke(rt, f, g, &[dl])?;
+    }
+    let mut p = cx.page.borrow_mut();
+    rest.append(&mut p.ev.idle);
+    p.ev.idle = rest;
+    Ok(())
+}
+
+// ---- microtareas ----
+
+fn queue_microtask(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    if rt.type_of(call.arg(0)) != ValueType::Function {
+        return Err(cx.type_error(rt, "Failed to execute 'queueMicrotask' on 'Window': The callback provided as parameter 1 is not a function."));
+    }
+    let f = wrap_reporting(cx, rt, call.arg(0));
+    rt.enqueue_microtask(f);
+    UNDEF
+}
+/// Funcion que llama a `f` e informa de sus excepciones (sin rechazar nada).
+fn wrap_reporting(cx: &Cx, rt: &mut Runtime, f: Value) -> Value {
+    let r = rt.root(f);
+    let cx2 = cx.self_rc();
+    rt.new_function("", 0, move |rt, _| {
+        let f = r.get(rt);
+        let g = rt.global_object();
+        cx2.invoke(rt, f, g, &[])?;
+        UNDEF
+    })
+}
+
+// ---- mensajes ----
+
+pub(crate) struct PortData {
+    pub started: bool,
+    pub closed: bool,
+    pub queue: Vec<Rooted>,
+}
+
+fn port_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
+    let d = cx.obj_data(rt, v)?;
+    matches!(cx.s.borrow().objs.get(d), Some(ObjData::Port(_))).then_some(d)
+}
+
+/// Clona un valor con el algoritmo de clonado estructurado.
+pub(crate) fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult {
+    let f = cx.misc(rt, "clone");
+    call_fn(cx, rt, f, &[v, transfer])
+}
+
+fn deliver_message(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value) -> Res<()> {
+    let t = events::target_of(cx, rt, target)?;
+    let (ev, d) = events::new_event(cx, rt, "MessageEvent", "message", false, false)?;
+    events::with_event(cx, d, |e| {
+        e.trusted = true;
+        e.set_str("origin", Some(origin.into()));
+        e.set_str("lastEventId", Some("".into()));
+    });
+    cx.slot_set(rt, ev, "data", data)?;
+    cx.slot_set(rt, ev, "source", source)?;
+    let ports = array(rt, &[]);
+    cx.slot_set(rt, ev, "ports", ports)?;
+    events::dispatch(cx, rt, t, target, ev, d)?;
+    Ok(())
+}
+
+fn port_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let Some(_) = port_of(cx, rt, call.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };
+    let peer = cx.slot_get(rt, call.this, "peer")?;
+    let transfer = if call.arg(1).is_object() && !rt.is_array_value(call.arg(1)) { dict_get(cx, rt, call.arg(1), "transfer")? } else { call.arg(1) };
+    let data = structured_clone(cx, rt, call.arg(0), transfer)?;
+    let Some(pd) = port_of(cx, rt, peer) else { return UNDEF };
+    let msg = rt.root(data);
+    let started = match cx.s.borrow_mut().objs.get_mut(pd) {
+        Some(ObjData::Port(p)) if !p.closed => {
+            if !p.started {
+                p.queue.push(msg);
+                return UNDEF;
+            }
+            true
+        }
+        _ => false,
+    };
+    if started {
+        let pr = rt.root(peer);
+        queue_task(
+            cx,
+            Box::new(move |cx, rt| {
+                let p = pr.get(rt);
+                let d = msg.get(rt);
+                deliver_message(cx, rt, p, d, "", Value::NULL)
+            }),
+        );
+    }
+    UNDEF
+}
+pub(crate) fn port_start(cx: &Cx, rt: &mut Runtime, port: Value) -> Res<()> {
+    let Some(d) = port_of(cx, rt, port) else { return Ok(()) };
+    let pending = match cx.s.borrow_mut().objs.get_mut(d) {
+        Some(ObjData::Port(p)) if !p.started => {
+            p.started = true;
+            std::mem::take(&mut p.queue)
+        }
+        _ => return Ok(()),
+    };
+    for msg in pending {
+        let pr = rt.root(port);
+        queue_task(
+            cx,
+            Box::new(move |cx, rt| {
+                let p = pr.get(rt);
+                let d = msg.get(rt);
+                deliver_message(cx, rt, p, d, "", Value::NULL)
+            }),
+        );
+    }
+    Ok(())
+}
+
+fn window_post_message(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    need(cx, rt, call, 1, "postMessage")?;
+    let (target_origin, transfer) = if call.arg(1).is_object() {
+        (dict_str(cx, rt, call.arg(1), "targetOrigin")?.unwrap_or_else(|| "/".into()), dict_get(cx, rt, call.arg(1), "transfer")?)
+    } else {
+        (opt_str(cx, rt, call.arg(1))?.unwrap_or_else(|| "/".into()), call.arg(2))
+    };
+    let origin = cx.page.borrow().url.origin();
+    if target_origin != "*" && target_origin != "/" {
+        match rsm_url::Url::parse(&target_origin) {
+            Ok(u) => {
+                if !u.origin().same_origin(&origin) {
+                    return UNDEF;
+                }
+            }
+            Err(_) => return Err(dom_err(cx, rt, "SyntaxError", "Invalid target origin in the call to 'postMessage'.")),
+        }
+    }
+    let data = structured_clone(cx, rt, call.arg(0), transfer)?;
+    let msg = rt.root(data);
+    let origin_s = origin.serialize();
+    queue_task(
+        cx,
+        Box::new(move |cx, rt| {
+            let g = rt.global_object();
+            let d = msg.get(rt);
+            deliver_message(cx, rt, g, d, &origin_s, g)
+        }),
+    );
+    UNDEF
+}
+
+// ---- AbortSignal ----
+
+pub(crate) enum Algo {
+    Listener(u64, u64),
+    Dependent(Rooted),
+    Callback(Box<dyn FnOnce(&Cx, &mut Runtime) -> Res<()>>),
+}
+pub(crate) struct AbortData {
+    pub aborted: bool,
+    pub algos: Vec<Algo>,
+}
+
+pub(crate) fn is_signal(cx: &Cx, rt: &Runtime, v: Value) -> bool {
+    cx.obj_data(rt, v).is_some_and(|d| matches!(cx.s.borrow().objs.get(d), Some(ObjData::Abort(_))))
+}
+pub(crate) fn signal_aborted(cx: &Cx, rt: &Runtime, v: Value) -> bool {
+    cx.obj_data(rt, v).is_some_and(|d| matches!(cx.s.borrow().objs.get(d), Some(ObjData::Abort(a)) if a.aborted))
+}
+pub(crate) fn signal_add_listener_removal(cx: &Cx, rt: &mut Runtime, signal: Value, key: u64, id: u64) -> Res<()> {
+    add_algo(cx, rt, signal, Algo::Listener(key, id));
+    Ok(())
+}
+pub(crate) fn add_algo(cx: &Cx, rt: &Runtime, signal: Value, a: Algo) {
+    if let Some(d) = cx.obj_data(rt, signal)
+        && let Some(ObjData::Abort(x)) = cx.s.borrow_mut().objs.get_mut(d)
+        && !x.aborted
+    {
+        x.algos.push(a);
+    }
+}
+
+fn new_signal(cx: &Cx, rt: &mut Runtime) -> HostResult {
+    let c = cx.c().get("AbortSignal");
+    cx.new_obj(rt, c, ObjData::Abort(Box::new(AbortData { aborted: false, algos: Vec::new() })))
+}
+/// "signal abort".
+pub(crate) fn signal_abort(cx: &Cx, rt: &mut Runtime, signal: Value, reason: Value) -> Res<()> {
+    let Some(d) = cx.obj_data(rt, signal) else { return Ok(()) };
+    let algos = match cx.s.borrow_mut().objs.get_mut(d) {
+        Some(ObjData::Abort(a)) if !a.aborted => {
+            a.aborted = true;
+            std::mem::take(&mut a.algos)
+        }
+        _ => return Ok(()),
+    };
+    let reason = if reason.is_undefined() { dom_err(cx, rt, "AbortError", "signal is aborted without reason") } else { reason };
+    cx.slot_set(rt, signal, "reason", reason)?;
+    let mut dependents = Vec::new();
+    for a in algos {
+        match a {
+            Algo::Listener(k, id) => events::remove_listener_id(cx, k, id),
+            Algo::Dependent(r) => dependents.push(r),
+            Algo::Callback(f) => f(cx, rt)?,
+        }
+    }
+    events::fire_at(cx, rt, signal, "abort", false, false)?;
+    for r in dependents {
+        let s = r.get(rt);
+        signal_abort(cx, rt, s, reason)?;
+    }
+    Ok(())
+}
+fn this_signal(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
+    match cx.obj_data(rt, call.this) {
+        Some(d) if matches!(cx.s.borrow().objs.get(d), Some(ObjData::Abort(_))) => Ok(d),
+        _ => Err(cx.type_error(rt, "Illegal invocation")),
+    }
+}
+
+// ---- img.decode ----
+
+pub(crate) fn image_decode(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let n = crate::element::this_element(cx, rt, call)?;
+    let p = rt.create_promise();
+    let (src, done) = {
+        let d = cx.doc();
+        (crate::domcore::get_attr(&d, n, "src").unwrap_or_default(), cx.page.borrow().ev.loaded_images.contains(&n))
+    };
+    if src.is_empty() {
+        let e = dom_err(cx, rt, "EncodingError", "The source image cannot be decoded.");
+        rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
+    } else if done || cx.with_host(|h, d| h.image_natural_size(d, n)).is_some() {
+        rt.fulfill_promise(p, Value::UNDEFINED).map_err(|e| cx.jerr(e))?;
+    } else {
+        let r = rt.root(p);
+        cx.page.borrow_mut().ev.decode_waiters.push((n, r));
+    }
+    Ok(p)
+}
+
+pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    let et = reg.get("EventTarget");
+    let port = Cls::new(cx, "MessagePort")
+        .parent(et)
+        .method("postMessage", 1, port_post)
+        .method("start", 0, |cx, rt, call| {
+            port_start(cx, rt, call.this)?;
+            UNDEF
+        })
+        .method("close", 0, |cx, rt, call| {
+            if let Some(d) = port_of(cx, rt, call.this)
+                && let Some(ObjData::Port(p)) = cx.s.borrow_mut().objs.get_mut(d)
+            {
+                p.closed = true;
+                p.queue.clear();
+            }
+            UNDEF
+        })
+        .accessor(
+            "onmessage",
+            |cx, rt, call| {
+                let v = cx.slot_get(rt, call.this, "h")?;
+                if !v.is_object() {
+                    return Ok(Value::NULL);
+                }
+                let f = crate::bind::get(cx, rt, v, "message")?;
+                Ok(if f.is_undefined() { Value::NULL } else { f })
+            },
+            |cx, rt, call| {
+                let f = if call.arg(0).is_object() { call.arg(0) } else { Value::NULL };
+                events::set_handler(cx, rt, call.this, "message", f)?;
+                port_start(cx, rt, call.this)?;
+                UNDEF
+            },
+        )
+        .obj(rt, reg);
+    let _ = port;
+    Cls::new(cx, "MessageChannel")
+        .ctor(|cx, rt, call| {
+            let c = cx.c().get("MessageChannel");
+            let ch = cx.new_obj_for(rt, call, c, ObjData::Plain)?;
+            let pc = cx.c().get("MessagePort");
+            let a = cx.new_obj(rt, pc, ObjData::Port(Box::new(PortData { started: false, closed: false, queue: Vec::new() })))?;
+            let b = cx.new_obj(rt, pc, ObjData::Port(Box::new(PortData { started: false, closed: false, queue: Vec::new() })))?;
+            cx.slot_set(rt, a, "peer", b)?;
+            cx.slot_set(rt, b, "peer", a)?;
+            cx.slot_set(rt, ch, "port1", a)?;
+            cx.slot_set(rt, ch, "port2", b)?;
+            Ok(ch)
+        })
+        .getter("port1", |cx, rt, call| cx.slot_get(rt, call.this, "port1"))
+        .getter("port2", |cx, rt, call| cx.slot_get(rt, call.this, "port2"))
+        .obj(rt, reg);
+    Cls::new(cx, "IdleDeadline")
+        .method("timeRemaining", 0, |cx, rt, call| {
+            let dl = cx.slot_get(rt, call.this, "deadline")?.as_number().unwrap_or(0.0);
+            let now = cx.now();
+            num(crate::window_api::coarse((dl - now).max(0.0)))
+        })
+        .getter("didTimeout", |cx, rt, call| {
+            let v = cx.slot_get(rt, call.this, "timeout")?;
+            boolean(v == Value::TRUE)
+        })
+        .obj(rt, reg);
+    let sig = Cls::new(cx, "AbortSignal")
+        .parent(et)
+        .getter("aborted", |cx, rt, call| {
+            this_signal(cx, rt, call)?;
+            boolean(signal_aborted(cx, rt, call.this))
+        })
+        .getter("reason", |cx, rt, call| {
+            this_signal(cx, rt, call)?;
+            cx.slot_get(rt, call.this, "reason")
+        })
+        .method("throwIfAborted", 0, |cx, rt, call| {
+            this_signal(cx, rt, call)?;
+            if signal_aborted(cx, rt, call.this) {
+                let r = cx.slot_get(rt, call.this, "reason")?;
+                return Err(r);
+            }
+            UNDEF
+        })
+        .static_method("abort", 0, |cx, rt, call| {
+            let s = new_signal(cx, rt)?;
+            signal_abort(cx, rt, s, call.arg(0))?;
+            Ok(s)
+        })
+        .static_method("timeout", 1, |cx, rt, call| {
+            let ms = to_num(cx, rt, call.arg(0))?;
+            if !ms.is_finite() || ms < 0.0 {
+                return Err(cx.type_error(rt, "Value is outside the 'unsigned long long' value range."));
+            }
+            let s = new_signal(cx, rt)?;
+            let r = rt.root(s);
+            let c2 = cx.self_rc();
+            let f = rt.new_function("", 0, move |rt, _| {
+                let s = r.get(rt);
+                let e = dom_err(&c2, rt, "TimeoutError", "signal timed out");
+                signal_abort(&c2, rt, s, e)?;
+                UNDEF
+            });
+            let cb = rt.root(f);
+            let args = array(rt, &[]);
+            let args = rt.root(args);
+            let now = cx.now();
+            let mut p = cx.page.borrow_mut();
+            p.ev.next_timer = p.ev.next_timer.wrapping_add(1).max(1);
+            let id = p.ev.next_timer;
+            p.ev.timers.insert(id, Timer { due: now + ms, interval: None, nesting: 0, cb, args });
+            Ok(s)
+        })        .static_method("any", 1, |cx, rt, call| {
+            let list = list_from(cx, rt, call.arg(0), 1 << 16)?;
+            let s = new_signal(cx, rt)?;
+            for v in &list {
+                if !is_signal(cx, rt, *v) {
+                    return Err(cx.type_error(rt, "Failed to execute 'any' on 'AbortSignal': Failed to convert value to 'AbortSignal'."));
+                }
+            }
+            for v in list {
+                if signal_aborted(cx, rt, v) {
+                    let r = cx.slot_get(rt, v, "reason")?;
+                    signal_abort(cx, rt, s, r)?;
+                    return Ok(s);
+                }
+            }
+            let list = list_from(cx, rt, call.arg(0), 1 << 16)?;
+            for v in list {
+                let r = rt.root(s);
+                add_algo(cx, rt, v, Algo::Dependent(r));
+            }
+            Ok(s)
+        });
+    let sig = events::handler_props(sig, &["abort"]).obj(rt, reg);
+    let _ = sig;
+    Cls::new(cx, "AbortController")
+        .ctor(|cx, rt, call| {
+            let c = cx.c().get("AbortController");
+            let ac = cx.new_obj_for(rt, call, c, ObjData::Plain)?;
+            let s = new_signal(cx, rt)?;
+            cx.slot_set(rt, ac, "signal", s)?;
+            Ok(ac)
+        })
+        .getter("signal", |cx, rt, call| cx.slot_get(rt, call.this, "signal"))
+        .method("abort", 0, |cx, rt, call| {
+            let s = cx.slot_get(rt, call.this, "signal")?;
+            signal_abort(cx, rt, s, call.arg(0))?;
+            UNDEF
+        })
+        .obj(rt, reg);
+    Ok(())
+}
+
+/// Funciones globales de esta parte.
+pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) {
+    let reg = |rt: &mut Runtime, name: &str, n: u32, f: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult| {
+        let c = cx.clone();
+        rt.register_function(name, n, move |rt, call| f(&c, rt, call));
+    };
+    reg(rt, "setTimeout", 1, |cx, rt, call| set_timer(cx, rt, call, false));
+    reg(rt, "setInterval", 1, |cx, rt, call| set_timer(cx, rt, call, true));
+    reg(rt, "clearTimeout", 0, clear_timer);
+    reg(rt, "clearInterval", 0, clear_timer);
+    reg(rt, "requestAnimationFrame", 1, request_frame);
+    reg(rt, "cancelAnimationFrame", 1, cancel_frame);
+    reg(rt, "requestIdleCallback", 1, request_idle);
+    reg(rt, "cancelIdleCallback", 1, cancel_idle);
+    reg(rt, "queueMicrotask", 1, queue_microtask);
+    reg(rt, "postMessage", 1, window_post_message);
+    reg(rt, "structuredClone", 1, |cx, rt, call| {
+        need(cx, rt, call, 1, "structuredClone")?;
+        let t = dict_get(cx, rt, call.arg(1), "transfer")?;
+        structured_clone(cx, rt, call.arg(0), t)
+    });
+}

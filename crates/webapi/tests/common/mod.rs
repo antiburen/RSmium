@@ -1,0 +1,229 @@
+//! `Host` de mentira para las pruebas y utilidades comunes.
+#![allow(dead_code)]
+
+use rsm_dom::{Document, NodeId};
+use rsm_webapi::*;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// Estado observable del `Host` de pruebas.
+#[derive(Default)]
+pub struct Shared {
+    pub now: Cell<f64>,
+    pub console: RefCell<Vec<(ConsoleLevel, String)>>,
+    pub navigations: RefCell<Vec<NavigationRequest>>,
+    pub history: RefCell<Vec<(String, bool)>>,
+    pub fetches: RefCell<Vec<(RequestId, FetchRequest)>>,
+    pub aborted: RefCell<Vec<RequestId>>,
+    pub local: RefCell<BTreeMap<String, String>>,
+    pub session: RefCell<BTreeMap<String, String>>,
+    pub cookies: RefCell<Vec<String>>,
+    pub alerts: RefCell<Vec<String>>,
+    pub focus: RefCell<Option<NodeId>>,
+    pub mutations: Cell<u32>,
+    pub frames_requested: Cell<u32>,
+    pub rects: RefCell<Vec<(String, Rect)>>,
+    pub media: RefCell<Vec<String>>,
+    pub titles: RefCell<Vec<String>>,
+    pub next_id: Cell<u64>,
+    pub seed: Cell<u64>,
+}
+
+pub struct TestHost(pub Rc<Shared>);
+
+/// Resumen no criptografico para probar CSP con hashes.
+pub fn fake_digest(data: &[u8]) -> Vec<u8> {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut out = Vec::with_capacity(32);
+    for round in 0..4u64 {
+        for &b in data {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^= round;
+        out.extend_from_slice(&h.to_le_bytes());
+    }
+    out
+}
+
+impl Host for TestHost {
+    fn now(&mut self) -> f64 {
+        self.0.now.get()
+    }
+    fn console(&mut self, level: ConsoleLevel, message: &str, _source: &str, _line: u32) {
+        self.0.console.borrow_mut().push((level, message.to_string()));
+    }
+    fn alert(&mut self, message: &str) {
+        self.0.alerts.borrow_mut().push(message.to_string());
+    }
+    fn confirm(&mut self, _message: &str) -> bool {
+        true
+    }
+    fn prompt(&mut self, _message: &str, default: &str) -> Option<String> {
+        Some(format!("{default}!"))
+    }
+    fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect> {
+        let id = doc.attr(node, "id").unwrap_or("").to_string();
+        self.0.rects.borrow().iter().filter(|r| r.0 == id).map(|r| r.1).collect()
+    }
+    fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes> {
+        let r = self.client_rects(doc, node).first().copied()?;
+        Some(BoxSizes { content: r, border_box: (r.width, r.height), content_box: (r.width, r.height), device_pixel_content_box: (r.width, r.height) })
+    }
+    fn intersection(&mut self, doc: &Document, target: NodeId, _root: Option<NodeId>, margin: [f64; 4]) -> Option<Intersection> {
+        let b = self.client_rects(doc, target).first().copied()?;
+        let root = Rect { x: -margin[3], y: -margin[0], width: 1280.0 + margin[1] + margin[3], height: 720.0 + margin[0] + margin[2] };
+        let x0 = b.x.max(root.x);
+        let y0 = b.y.max(root.y);
+        let x1 = (b.x + b.width).min(root.x + root.width);
+        let y1 = (b.y + b.height).min(root.y + root.height);
+        let hit = x1 >= x0 && y1 >= y0;
+        let inter = if hit { Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } } else { Rect::default() };
+        Some(Intersection { bounding: b, root_bounds: root, intersection: inter, is_intersecting: hit })
+    }
+    fn media_matches(&mut self, query: &str) -> bool {
+        self.0.media.borrow().iter().any(|m| m == query)
+    }
+    fn fetch(&mut self, request: FetchRequest) -> Option<RequestId> {
+        let id = self.0.next_id.get() + 1;
+        self.0.next_id.set(id);
+        self.0.fetches.borrow_mut().push((id, request));
+        Some(id)
+    }
+    fn abort_fetch(&mut self, id: RequestId) {
+        self.0.aborted.borrow_mut().push(id);
+    }
+    fn navigate(&mut self, request: NavigationRequest) {
+        self.0.navigations.borrow_mut().push(request);
+    }
+    fn history_update(&mut self, url: &str, replace: bool) {
+        self.0.history.borrow_mut().push((url.to_string(), replace));
+    }
+    fn storage_get(&mut self, kind: StorageKind, key: &str) -> Result<Option<String>, StorageError> {
+        Ok(self.store(kind).borrow().get(key).cloned())
+    }
+    fn storage_set(&mut self, kind: StorageKind, key: &str, value: &str) -> Result<(), StorageError> {
+        let s = self.store(kind);
+        let used: usize = s.borrow().iter().map(|(k, v)| k.len() + v.len()).sum();
+        if used + key.len() + value.len() > 5000 {
+            return Err(StorageError::Quota);
+        }
+        s.borrow_mut().insert(key.into(), value.into());
+        Ok(())
+    }
+    fn storage_remove(&mut self, kind: StorageKind, key: &str) -> Result<(), StorageError> {
+        self.store(kind).borrow_mut().remove(key);
+        Ok(())
+    }
+    fn storage_clear(&mut self, kind: StorageKind) -> Result<(), StorageError> {
+        self.store(kind).borrow_mut().clear();
+        Ok(())
+    }
+    fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError> {
+        Ok(self.store(kind).borrow().keys().cloned().collect())
+    }
+    fn cookie_get(&mut self) -> String {
+        self.0.cookies.borrow().iter().map(|c| c.split(';').next().unwrap_or("").trim().to_string()).collect::<Vec<_>>().join("; ")
+    }
+    fn cookie_set(&mut self, cookie: &str) {
+        let name = cookie.split('=').next().unwrap_or("").trim().to_string();
+        let mut c = self.0.cookies.borrow_mut();
+        c.retain(|x| x.split('=').next().unwrap_or("").trim() != name);
+        c.push(cookie.to_string());
+    }
+    fn focus_changed(&mut self, _doc: &Document, node: Option<NodeId>) {
+        *self.0.focus.borrow_mut() = node;
+    }
+    fn random_bytes(&mut self, out: &mut [u8]) {
+        let mut x = self.0.seed.get() | 1;
+        for b in out.iter_mut() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = x as u8;
+        }
+        self.0.seed.set(x);
+    }
+    fn digest(&mut self, _algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
+        Some(fake_digest(data))
+    }
+    fn node_inserted(&mut self, _doc: &Document, _node: NodeId) {
+        self.0.mutations.set(self.0.mutations.get() + 1);
+    }
+    fn request_animation_frame(&mut self) {
+        self.0.frames_requested.set(self.0.frames_requested.get() + 1);
+    }
+    fn title_changed(&mut self, title: &str) {
+        self.0.titles.borrow_mut().push(title.to_string());
+    }
+}
+
+impl TestHost {
+    fn store(&self, kind: StorageKind) -> &RefCell<BTreeMap<String, String>> {
+        match kind {
+            StorageKind::Local => &self.0.local,
+            StorageKind::Session => &self.0.session,
+        }
+    }
+}
+
+/// Ventana con un documento HTML vacio (`<html><head></head><body></body></html>`).
+pub fn window() -> (Window, Rc<Shared>) {
+    window_with("<!DOCTYPE html><html><head><title>prueba</title></head><body></body></html>", WindowOptions { url: "https://example.test/dir/page.html".into(), ..Default::default() })
+}
+
+/// Ventana con el documento analizado a partir de `html` (los scripts del
+/// marcado se ejecutan como lo haria el motor).
+pub fn window_with(html: &str, opts: WindowOptions) -> (Window, Rc<Shared>) {
+    let shared = Rc::new(Shared { seed: Cell::new(0x9e3779b97f4a7c15), ..Default::default() });
+    let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
+    parser.feed_str(html);
+    parser.finish();
+    let mut w = Window::with_parser(Box::new(TestHost(shared.clone())), opts, parser).expect("ventana");
+    loop {
+        let ev = w.parser().expect("parser").run();
+        match ev {
+            rsm_html::ParseEvent::Script(n) => {
+                let out = w.parser_script(n);
+                if out == ScriptOutcome::Blocking {
+                    // Sin red en estas pruebas: se da por fallido.
+                    w.fail_pending_fetches();
+                    w.run_blocking_script();
+                }
+                w.parser().expect("parser").script_finished();
+            }
+            rsm_html::ParseEvent::Done => break,
+            _ => {}
+        }
+    }
+    w.finish_parsing();
+    (w, shared)
+}
+
+/// Ejecuta JS y falla la prueba si lanza.
+pub fn js(w: &mut Window, src: &str) -> String {
+    match w.eval(src, "prueba.js") {
+        Ok(s) => s,
+        Err(e) => panic!("error JS: {e}\n--- codigo ---\n{src}"),
+    }
+}
+
+/// Prelude de aserciones para las pruebas en JS.
+pub const ASSERT: &str = r#"
+function assert(c, m) { if (!c) throw new Error('assert: ' + (m || '')); }
+function eq(a, b, m) { if (a !== b && !(a !== a && b !== b)) throw new Error('eq: ' + (m || '') + ' got ' + String(a) + ' want ' + String(b)); }
+function throws(f, name, m) { try { f(); } catch (e) { if (name && e.name !== name) throw new Error('throws: ' + (m || '') + ' got ' + e.name + ' want ' + name); return; } throw new Error('throws: ' + (m || '') + ' no lanzo'); }
+"#;
+
+/// Ejecuta un bloque de pruebas en JS con el prelude de aserciones.
+pub fn check(w: &mut Window, src: &str) {
+    let code = format!("{ASSERT}\n(function(){{\n{src}\n}})(); 'ok'");
+    let r = js(w, &code);
+    assert_eq!(r, "ok");
+}
+
+/// Mensajes de consola de nivel error.
+pub fn errors(s: &Shared) -> Vec<String> {
+    s.console.borrow().iter().filter(|c| c.0 == ConsoleLevel::Error).map(|c| c.1.clone()).collect()
+}

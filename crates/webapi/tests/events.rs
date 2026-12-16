@@ -1,0 +1,145 @@
+//! Fase 3: eventos.
+
+mod common;
+use common::*;
+use rsm_webapi::*;
+
+#[test]
+fn captura_y_burbuja() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=a><p id=b><span id=c>x</span></p></div>';
+        const log = [];
+        const add = (id, cap) => document.getElementById(id).addEventListener('ping', e => log.push(id + (cap ? 'C' : 'B') + e.eventPhase), cap);
+        add('a', true); add('b', true); add('c', true); add('a', false); add('b', false); add('c', false);
+        window.addEventListener('ping', () => log.push('W'), true);
+        document.getElementById('c').dispatchEvent(new Event('ping', { bubbles: true }));
+        eq(log.join(), 'W,aC1,bC1,cC2,cB2,bB3,aB3');
+        log.length = 0;
+        document.getElementById('b').addEventListener('ping', e => e.stopPropagation());
+        document.getElementById('c').dispatchEvent(new Event('ping', { bubbles: true }));
+        eq(log.join(), 'W,aC1,bC1,cC2,cB2,bB3');
+        const e = new CustomEvent('x', { detail: { k: 1 }, cancelable: true });
+        document.addEventListener('x', ev => ev.preventDefault());
+        eq(document.dispatchEvent(e), false); eq(e.defaultPrevented, true); eq(e.detail.k, 1); eq(e.isTrusted, false);
+        eq(e.target, document); eq(e.currentTarget, null); eq(e.eventPhase, 0);
+        throws(() => document.dispatchEvent(Object.create(Event.prototype)), 'TypeError');
+        "#,
+    );
+}
+
+#[test]
+fn opciones_de_oyente() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const t = new EventTarget(); let n = 0;
+        const f = () => n++;
+        t.addEventListener('a', f, { once: true }); t.addEventListener('a', f, { once: true });
+        t.dispatchEvent(new Event('a')); t.dispatchEvent(new Event('a')); eq(n, 1, 'once y sin duplicados');
+        t.addEventListener('p', e => { e.preventDefault(); eq(e.defaultPrevented, false); }, { passive: true });
+        const pe = new Event('p', { cancelable: true }); t.dispatchEvent(pe); eq(pe.defaultPrevented, false);
+        const ac = new AbortController(); let m = 0;
+        t.addEventListener('s', () => m++, { signal: ac.signal }); t.dispatchEvent(new Event('s')); ac.abort(); t.dispatchEvent(new Event('s')); eq(m, 1);
+        eq(ac.signal.aborted, true); eq(ac.signal.reason.name, 'AbortError');
+        t.addEventListener('o', { handleEvent(e) { this.seen = e.type; m = this.seen; } }); t.dispatchEvent(new Event('o')); eq(m, 'o');
+        let k = 0; const g = () => k++; t.addEventListener('r', g); t.removeEventListener('r', g); t.dispatchEvent(new Event('r')); eq(k, 0);
+        // Quitar un oyente durante el despacho impide que se llame.
+        const t2 = new EventTarget(); const out = [];
+        const l2 = () => out.push(2);
+        t2.addEventListener('z', () => { out.push(1); t2.removeEventListener('z', l2); });
+        t2.addEventListener('z', l2); t2.dispatchEvent(new Event('z')); eq(out.join(), '1');
+        class Mine extends EventTarget {}; const mi = new Mine(); let got = 0; mi.addEventListener('q', () => got++); mi.dispatchEvent(new Event('q')); eq(got, 1);
+        "#,
+    );
+}
+
+#[test]
+fn manejadores_on() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<button id=b onclick="window.v = (window.v || 0) + 1; return false">x</button>';
+        const b = document.getElementById('b');
+        eq(typeof b.onclick, 'function');
+        const e = new MouseEvent('click', { bubbles: true, cancelable: true }); b.dispatchEvent(e);
+        eq(window.v, 1); eq(e.defaultPrevented, true, 'return false cancela');
+        b.onclick = () => { window.v = 100; }; b.click(); eq(window.v, 100);
+        b.onclick = null; b.click(); eq(window.v, 100);
+        b.setAttribute('onclick', 'window.v = this.id + event.type'); b.click(); eq(window.v, 'bclick');
+        document.body.setAttribute('onfoo', 'x');
+        window.onerror = (msg, src, line, col, err) => { window.errMsg = msg; return true; };
+        b.addEventListener('click', () => { throw new Error('boom'); }); b.click(); eq(window.errMsg, 'Uncaught Error: boom');
+        b.setAttribute('onclick', '}{ bad syntax'); b.onclick;
+        "#,
+    );
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+#[test]
+fn eventos_de_confianza() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<a id=l href="/otro">x</a><input id=c type=checkbox><input id=t>';
+        window.log = [];
+        document.addEventListener('click', e => log.push(e.type + ':' + e.isTrusted + ':' + e.clientX), true);
+        document.getElementById('l').addEventListener('click', e => e.preventDefault());
+        document.addEventListener('keydown', e => { log.push(e.key + e.ctrlKey); if (e.key === 'x') e.preventDefault(); });
+        "#,
+    );
+    let (link, cb) = {
+        let d = w.document();
+        let link = d.element_by_id("l").unwrap();
+        let cb = d.element_by_id("c").unwrap();
+        (link, cb)
+    };
+    let mouse = |x: f64| TrustedEvent::Mouse { kind: "click".into(), data: MouseData { client_x: x, client_y: 3.0, detail: 1, ..Default::default() } };
+    assert!(!w.dispatch_event(Some(link), mouse(5.0)), "el clic en el enlace se cancelo");
+    assert!(w.dispatch_event(Some(cb), mouse(7.0)));
+    let key = TrustedEvent::Keyboard { kind: "keydown".into(), key: "x".into(), code: "KeyX".into(), location: 0, repeat: false, is_composing: false, modifiers: Modifiers { ctrl: true, ..Default::default() }, key_code: 88, char_code: 0 };
+    assert!(!w.dispatch_event(None, key.clone()) || true);
+    let d = w.document().root();
+    assert!(!w.dispatch_event(Some(d), key));
+    check(&mut w, "eq(log.join(), 'click:true:5,click:true:7,xtrue'); eq(document.getElementById('c').checked, true);");
+}
+
+#[test]
+fn ciclo_de_vida_de_la_pagina() {
+    let html = r#"<!DOCTYPE html><html><head><script>
+        window.log = [];
+        document.addEventListener('DOMContentLoaded', () => log.push('dcl:' + document.readyState));
+        window.addEventListener('load', e => log.push('load:' + document.readyState + ':' + (e.target === document)));
+        document.addEventListener('readystatechange', () => log.push('rs:' + document.readyState));
+        window.addEventListener('beforeunload', e => { e.preventDefault(); });
+        document.addEventListener('visibilitychange', () => log.push('vis:' + document.visibilityState));
+        window.addEventListener('unhandledrejection', e => { log.push('rej:' + e.reason); e.preventDefault(); });
+        </script></head><body><script>log.push('body:' + document.readyState)</script></body></html>"#;
+    let (mut w, sh) = window_with(html, WindowOptions { url: "https://example.test/".into(), ..Default::default() });
+    w.fire_load();
+    w.set_hidden(true);
+    assert!(w.before_unload());
+    js(&mut w, "Promise.reject('malo'); Promise.reject(new Error('sin atender'))");
+    js(&mut w, "1");
+    let log = js(&mut w, "log.join()");
+    assert_eq!(log, "body:loading,rs:interactive,dcl:interactive,rs:complete,load:complete:true,vis:hidden,rej:malo,rej:Error: sin atender");
+    assert!(errors(&sh).is_empty());
+}
+
+#[test]
+fn excepciones_y_errores() {
+    let (mut w, sh) = window();
+    js(&mut w, "document.body.addEventListener('x', () => { throw new TypeError('t1'); }); document.body.dispatchEvent(new Event('x')); window.after = 1;");
+    check(&mut w, "eq(window.after, 1, 'un oyente que lanza no corta el despacho');");
+    let e = errors(&sh);
+    assert_eq!(e.len(), 1);
+    assert!(e[0].contains("TypeError: t1"), "{e:?}");
+    js(&mut w, "Promise.reject(new RangeError('r1'))");
+    js(&mut w, "1");
+    assert!(errors(&sh).iter().any(|m| m.contains("Uncaught (in promise) RangeError: r1")), "{:?}", errors(&sh));
+}

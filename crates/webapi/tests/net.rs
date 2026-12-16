@@ -1,0 +1,149 @@
+//! Fase 6: red y datos.
+
+mod common;
+use common::*;
+use rsm_webapi::*;
+
+fn respond(w: &mut Window, id: RequestId, status: u16, ct: &str, body: &[u8]) {
+    let head = ResponseHead { url: "https://example.test/api".into(), status, status_text: "OK".into(), headers: vec![("Content-Type".into(), ct.into()), ("X-Uno".into(), "1".into())], response_type: "basic".into(), redirected: false };
+    w.fetch_response(id, &head);
+    let (a, b) = body.split_at(body.len() / 2);
+    w.fetch_data(id, a);
+    w.fetch_data(id, b);
+    w.fetch_finished(id, true);
+}
+
+#[test]
+fn fetch_y_respuestas() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        fetch('api?x=1', { method: 'post', body: JSON.stringify({ a: 1 }), headers: { 'X-Mio': 'v', 'Cookie': 'robada' } })
+          .then(r => { log.push(r.status + ':' + r.ok + ':' + r.headers.get('x-uno') + ':' + r.url); return r.json(); })
+          .then(j => log.push('json:' + j.k));
+        fetch('https://example.test/stream').then(async r => { const rd = r.body.getReader(); let n = 0; for (;;) { const x = await rd.read(); if (x.done) break; n += x.value.length; } log.push('stream:' + n); });
+        const ac = new AbortController(); fetch('/lento', { signal: ac.signal }).catch(e => log.push('abort:' + e.name)); ac.abort();
+        fetch('data:text/plain;base64,aG9sYQ==').then(r => r.text()).then(t => log.push('data:' + t));
+        fetch('ftp://x/').catch(e => log.push('ftp:' + e.name));
+        fetch('/falla').catch(e => log.push('red:' + e.message));
+        "#,
+    );
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    assert_eq!(reqs.len(), 4);
+    let (id0, r0) = &reqs[0];
+    assert_eq!(r0.url, "https://example.test/dir/api?x=1");
+    assert_eq!(r0.method, "POST");
+    assert!(r0.headers.iter().any(|h| h.0 == "x-mio"));
+    assert!(!r0.headers.iter().any(|h| h.0 == "cookie"), "cabecera prohibida descartada");
+    assert_eq!(r0.body.as_deref(), Some(&b"{\"a\":1}"[..]));
+    assert_eq!(sh.aborted.borrow().as_slice(), [reqs[2].0]);
+    respond(&mut w, *id0, 200, "application/json", b"{\"k\":7}");
+    respond(&mut w, reqs[1].0, 200, "text/plain", &[b'z'; 1000]);
+    w.fetch_finished(reqs[3].0, false);
+    w.run_tasks(10);
+    js(&mut w, "1");
+    let log = js(&mut w, "log.sort().join('|')");
+    assert_eq!(log, "200:true:1:https://example.test/api|abort:AbortError|data:hola|ftp:TypeError|json:7|red:Failed to fetch|stream:1000");
+}
+
+#[test]
+fn request_response_headers() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const h = new Headers({ 'B': '2', 'a': ' 1 ' }); h.append('a', 'x'); eq(h.get('A'), '1, x'); eq([...h.keys()].join(), 'a,b');
+        h.set('c', '3'); h.delete('b'); assert(!h.has('b')); throws(() => h.append('mal nombre', 'v'), 'TypeError');
+        const r = new Request('/x', { method: 'put', body: 'abc', headers: h }); eq(r.method, 'PUT'); eq(r.url, 'https://example.test/x'); eq(r.headers.get('c'), '3');
+        throws(() => new Request('/x', { method: 'TRACE' }), 'TypeError');
+        throws(() => new Request('/x', { body: 'b' }), 'TypeError');
+        const res = new Response('{"v":2}', { status: 201, headers: { 'content-type': 'application/json' } });
+        eq(res.status, 201); eq(res.ok, true); eq(res.headers.get('content-type'), 'application/json');
+        throws(() => new Response('', { status: 99 }), 'RangeError');
+        throws(() => Response.error().headers.set('a', 'b'), 'TypeError');
+        eq(Response.redirect('/a', 301).headers.get('location'), 'https://example.test/a');
+        window.p = Promise.all([res.clone().json(), res.text(), Response.json({ q: 1 }).json(), new Blob(['xy'], { type: 'Text/Plain' }).text()]).then(v => window.res = v[0].v + v[1] + v[2].q + v[3]);
+        "#,
+    );
+    js(&mut w, "1");
+    assert_eq!(js(&mut w, "res"), "2{\"v\":2}1xy");
+}
+
+#[test]
+fn xhr() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const x = new XMLHttpRequest(); window.x = x;
+        x.onreadystatechange = () => log.push('rs' + x.readyState);
+        x.onload = () => log.push('load:' + x.status + ':' + x.responseText + ':' + x.getResponseHeader('x-uno'));
+        x.onloadend = () => log.push('end');
+        x.open('GET', '/datos'); x.setRequestHeader('X-A', '1'); x.send();
+        try { new XMLHttpRequest().open('GET', '/', false); } catch (e) { log.push(e.name); }
+        const j = new XMLHttpRequest(); j.responseType = 'json'; j.onload = () => log.push('json:' + j.response.n); j.open('GET', 'data:application/json,%7B%22n%22%3A5%7D'); j.send();
+        "#,
+    );
+    let id = sh.fetches.borrow()[0].0;
+    respond(&mut w, id, 200, "text/plain", b"hola mundo");
+    w.run_tasks(10);
+    let log = js(&mut w, "log.join('|')");
+    assert_eq!(log, "rs1|InvalidAccessError|rs2|rs3|rs3|rs4|load:200:hola mundo:1|end|json:5");
+}
+
+#[test]
+fn datos() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const u = new URL('../a/b?c=1#d', 'https://h.test/x/y'); eq(u.href, 'https://h.test/a/b?c=1#d'); eq(u.searchParams.get('c'), '1');
+        u.searchParams.append('e', 'f g'); eq(u.search, '?c=1&e=f+g'); u.search = '?z=9'; eq(u.searchParams.get('z'), '9');
+        throws(() => new URL('nada'), 'TypeError'); eq(URL.canParse('https://ok'), true); eq(URL.parse('mal'), null);
+        const sp = new URLSearchParams({ b: '2', a: '1' }); sp.sort(); eq(sp.toString(), 'a=1&b=2'); eq([...sp].length, 2); eq(sp.size, 2);
+        eq(new URLSearchParams([['x', '1'], ['x', '2']]).getAll('x').join(), '1,2');
+        const b = new Blob(['ab', new Uint8Array([99]), new Blob(['d'])]); eq(b.size, 4); eq(b.slice(1, -1).size, 2);
+        const f = new File(['x'], 'n.txt', { type: 'text/plain', lastModified: 5 }); eq(f.name, 'n.txt'); eq(f.lastModified, 5); assert(f instanceof Blob);
+        const fd = new FormData(); fd.append('a', '1'); fd.append('f', f); fd.set('a', '2'); eq(fd.get('a'), '2'); eq(fd.get('f').name, 'n.txt'); eq([...fd.keys()].join(), 'a,f');
+        const te = new TextEncoder(); const bytes = te.encode('ñ€'); eq(bytes.length, 5); eq(new TextDecoder().decode(bytes), 'ñ€');
+        const dst = new Uint8Array(3); const r = te.encodeInto('añb', dst); eq(r.read, 2); eq(r.written, 3);
+        throws(() => new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xff])), 'TypeError');
+        eq(new TextDecoder('windows-1252').decode(new Uint8Array([0x80])), '€'); eq(new TextDecoder('latin1').encoding, 'windows-1252');
+        const td = new TextDecoder(); eq(td.decode(new Uint8Array([0xe2, 0x82]), { stream: true }) + td.decode(new Uint8Array([0xac])), '€');
+        const ou = URL.createObjectURL(b); assert(ou.startsWith('blob:https://example.test/'));
+        const fr = new FileReader(); fr.onload = () => window.fr = fr.result; fr.readAsDataURL(new Blob(['hi'], { type: 'text/plain' }));
+        const rs = new ReadableStream({ start(c) { c.enqueue(1); c.enqueue(2); c.close(); } });
+        window.rsOut = []; (async () => { for await (const v of rs) rsOut.push(v); })();
+        "#,
+    );
+    w.run_tasks(10);
+    js(&mut w, "1");
+    assert_eq!(js(&mut w, "fr + ' ' + rsOut.join()"), "data:text/plain;base64,aGk= 1,2");
+}
+
+#[test]
+fn almacenamiento_y_cookies() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        localStorage.setItem('a', '1'); eq(localStorage.getItem('a'), '1'); eq(localStorage.a, '1'); localStorage.b = 2; eq(localStorage.length, 2);
+        eq(localStorage.key(0), 'a'); delete localStorage.a; eq(localStorage.getItem('a'), null); sessionStorage.x = 'y'; eq(sessionStorage.x, 'y');
+        throws(() => localStorage.setItem('big', 'x'.repeat(10000)), 'QuotaExceededError');
+        eq(Object.keys(localStorage).join(), 'b');
+        document.cookie = 'k=v; Path=/'; document.cookie = 'z=1'; eq(document.cookie, 'k=v; z=1');
+        document.cookie = 'mal=\u0001';
+        "#,
+    );
+    assert_eq!(sh.cookies.borrow().len(), 2);
+    assert_eq!(sh.local.borrow().get("b").map(String::as_str), Some("2"));
+}
+
+#[test]
+fn origen_opaco_sin_almacenamiento() {
+    let (mut w, _) = window_with("<p>x</p>", WindowOptions { url: "data:text/html,x".into(), ..Default::default() });
+    check(&mut w, "throws(() => localStorage, 'SecurityError'); throws(() => document.cookie, 'SecurityError');");
+}

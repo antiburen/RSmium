@@ -1,0 +1,1400 @@
+//! `EventTarget`, `Event` y sus subclases, despacho con captura y burbuja,
+//! manejadores `on*` (de propiedad y de atributo) e informe de excepciones.
+
+use crate::bind::*;
+use crate::cx::{Cx, Listener, Res, UNDEF, slot};
+use crate::exc::dom_err;
+use crate::obj::ObjData;
+use rsm_dom::NodeId;
+use rsm_js::{CallInfo, HostResult, Runtime, Value, ValueType};
+use std::cell::Cell;
+use std::rc::Rc;
+
+pub const NONE: u8 = 0;
+pub const CAPTURING: u8 = 1;
+pub const AT_TARGET: u8 = 2;
+pub const BUBBLING: u8 = 3;
+
+/// Campo de un evento.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum F {
+    /// Numero (por defecto 0).
+    N,
+    /// Booleano.
+    B,
+    /// Cadena (por defecto "").
+    S,
+    /// Cadena o null (por defecto null).
+    Sn,
+    /// Valor JS (por defecto null).
+    J,
+    /// Valor JS (por defecto undefined).
+    Ju,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct EventData {
+    pub ty: Rc<str>,
+    pub bubbles: bool,
+    pub cancelable: bool,
+    pub composed: bool,
+    pub stop: bool,
+    pub stop_immediate: bool,
+    pub canceled: bool,
+    pub in_passive: bool,
+    pub initialized: bool,
+    pub dispatching: bool,
+    pub trusted: bool,
+    pub phase: u8,
+    pub time: f64,
+    pub nums: Vec<(&'static str, f64)>,
+    pub strs: Vec<(&'static str, Option<Rc<str>>)>,
+}
+impl EventData {
+    pub fn num(&self, k: &str) -> f64 {
+        self.nums.iter().find(|x| x.0 == k).map_or(0.0, |x| x.1)
+    }
+    pub fn set_num(&mut self, k: &'static str, v: f64) {
+        match self.nums.iter_mut().find(|x| x.0 == k) {
+            Some(x) => x.1 = v,
+            None => self.nums.push((k, v)),
+        }
+    }
+    pub fn str(&self, k: &str) -> Option<Rc<str>> {
+        self.strs.iter().find(|x| x.0 == k).and_then(|x| x.1.clone())
+    }
+    pub fn set_str(&mut self, k: &'static str, v: Option<Rc<str>>) {
+        match self.strs.iter_mut().find(|x| x.0 == k) {
+            Some(x) => x.1 = v,
+            None => self.strs.push((k, v)),
+        }
+    }
+}
+
+/// Clases de evento: (nombre, padre, miembros del diccionario de inicializacion).
+pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
+    ("CustomEvent", "Event", &[("detail", F::J)]),
+    ("UIEvent", "Event", &[("view", F::J), ("detail", F::N), ("which", F::N)]),
+    (
+        "MouseEvent",
+        "UIEvent",
+        &[
+            ("screenX", F::N),
+            ("screenY", F::N),
+            ("clientX", F::N),
+            ("clientY", F::N),
+            ("ctrlKey", F::B),
+            ("shiftKey", F::B),
+            ("altKey", F::B),
+            ("metaKey", F::B),
+            ("button", F::N),
+            ("buttons", F::N),
+            ("relatedTarget", F::J),
+            ("movementX", F::N),
+            ("movementY", F::N),
+        ],
+    ),
+    (
+        "PointerEvent",
+        "MouseEvent",
+        &[
+            ("pointerId", F::N),
+            ("width", F::N),
+            ("height", F::N),
+            ("pressure", F::N),
+            ("tangentialPressure", F::N),
+            ("tiltX", F::N),
+            ("tiltY", F::N),
+            ("twist", F::N),
+            ("altitudeAngle", F::N),
+            ("azimuthAngle", F::N),
+            ("pointerType", F::S),
+            ("isPrimary", F::B),
+        ],
+    ),
+    ("WheelEvent", "MouseEvent", &[("deltaX", F::N), ("deltaY", F::N), ("deltaZ", F::N), ("deltaMode", F::N)]),
+    ("FocusEvent", "UIEvent", &[("relatedTarget", F::J)]),
+    (
+        "KeyboardEvent",
+        "UIEvent",
+        &[
+            ("key", F::S),
+            ("code", F::S),
+            ("location", F::N),
+            ("ctrlKey", F::B),
+            ("shiftKey", F::B),
+            ("altKey", F::B),
+            ("metaKey", F::B),
+            ("repeat", F::B),
+            ("isComposing", F::B),
+            ("charCode", F::N),
+            ("keyCode", F::N),
+        ],
+    ),
+    ("InputEvent", "UIEvent", &[("data", F::Sn), ("isComposing", F::B), ("inputType", F::S), ("dataTransfer", F::J)]),
+    ("CompositionEvent", "UIEvent", &[("data", F::S)]),
+    ("ErrorEvent", "Event", &[("message", F::S), ("filename", F::S), ("lineno", F::N), ("colno", F::N), ("error", F::Ju)]),
+    ("PromiseRejectionEvent", "Event", &[("promise", F::J), ("reason", F::Ju)]),
+    ("MessageEvent", "Event", &[("data", F::J), ("origin", F::S), ("lastEventId", F::S), ("source", F::J), ("ports", F::J)]),
+    ("ProgressEvent", "Event", &[("lengthComputable", F::B), ("loaded", F::N), ("total", F::N)]),
+    ("HashChangeEvent", "Event", &[("oldURL", F::S), ("newURL", F::S)]),
+    ("PopStateEvent", "Event", &[("state", F::J)]),
+    ("PageTransitionEvent", "Event", &[("persisted", F::B)]),
+    ("StorageEvent", "Event", &[("key", F::Sn), ("oldValue", F::Sn), ("newValue", F::Sn), ("url", F::S), ("storageArea", F::J)]),
+    ("SubmitEvent", "Event", &[("submitter", F::J)]),
+    ("ToggleEvent", "Event", &[("oldState", F::S), ("newState", F::S)]),
+    ("BeforeUnloadEvent", "Event", &[]),
+    ("MediaQueryListEvent", "Event", &[("media", F::S), ("matches", F::B)]),
+    ("AnimationEvent", "Event", &[("animationName", F::S), ("elapsedTime", F::N), ("pseudoElement", F::S)]),
+    ("TransitionEvent", "Event", &[("propertyName", F::S), ("elapsedTime", F::N), ("pseudoElement", F::S)]),
+];
+
+fn members_of(class: &str) -> Vec<(&'static str, F)> {
+    // Miembros propios y heredados.
+    let mut out = Vec::new();
+    let mut cur = class;
+    while let Some(&(_, parent, m)) = EVENT_CLASSES.iter().find(|c| c.0 == cur) {
+        for &(n, f) in m.iter().rev() {
+            if !out.iter().any(|x: &(&str, F)| x.0 == n) {
+                out.push((n, f));
+            }
+        }
+        cur = parent;
+    }
+    out.reverse();
+    out
+}
+
+pub(crate) fn event_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
+    let d = cx.obj_data(rt, v)?;
+    matches!(cx.s.borrow().objs.get(d), Some(ObjData::Event(_))).then_some(d)
+}
+pub(crate) fn with_event<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut EventData) -> R) -> Option<R> {
+    match cx.s.borrow_mut().objs.get_mut(d) {
+        Some(ObjData::Event(e)) => Some(f(e)),
+        _ => None,
+    }
+}
+fn this_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
+    match event_data(cx, rt, call.this) {
+        Some(d) => Ok(d),
+        None => Err(cx.type_error(rt, "Illegal invocation")),
+    }
+}
+
+/// Crea un evento de la clase dada, ya inicializado.
+pub(crate) fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool, cancelable: bool) -> Res<(Value, u64)> {
+    let c = cx.c().get(class);
+    let time = crate::window_api::coarse_now(cx);
+    let data = EventData { ty: ty.into(), bubbles, cancelable, initialized: true, time, ..Default::default() };
+    let v = cx.new_obj(rt, c, ObjData::Event(Box::new(data)))?;
+    let d = cx.obj_data(rt, v).unwrap_or(0);
+    Ok((v, d))
+}
+
+fn event_ctor(class: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        if call.new_target.is_none() {
+            return Err(cx.type_error(rt, &format!("Failed to construct '{class}': Please use the 'new' operator.")));
+        }
+        need(cx, rt, call, 1, class)?;
+        let ty = arg_str(cx, rt, call, 0)?;
+        let dict = call.arg(1);
+        if !dict.is_nullish() && !dict.is_object() {
+            return Err(cx.type_error(rt, "The provided value is not of type 'EventInit'."));
+        }
+        let bubbles = dict_bool(cx, rt, dict, "bubbles", false)?;
+        let cancelable = dict_bool(cx, rt, dict, "cancelable", false)?;
+        let composed = dict_bool(cx, rt, dict, "composed", false)?;
+        let mut data = EventData { ty: ty.into(), bubbles, cancelable, composed, initialized: true, time: crate::window_api::coarse_now(cx), ..Default::default() };
+        let mut js: Vec<(&'static str, Value)> = Vec::new();
+        for (name, f) in members_of(class) {
+            let v = dict_get(cx, rt, dict, name)?;
+            match f {
+                F::N => data.nums.push((name, if v.is_undefined() { 0.0 } else { to_num(cx, rt, v)? })),
+                F::B => data.nums.push((name, if rt.to_boolean(v) { 1.0 } else { 0.0 })),
+                F::S => data.strs.push((name, Some(if v.is_undefined() { "".into() } else { to_str(cx, rt, v)?.into() }))),
+                F::Sn => data.strs.push((name, if v.is_nullish() { None } else { Some(to_str(cx, rt, v)?.into()) })),
+                F::J | F::Ju => {
+                    if name == "relatedTarget" && !v.is_nullish() && !is_event_target(cx, rt, v) {
+                        return Err(cx.type_error(rt, "Failed to read the 'relatedTarget' property: The provided value is not of type 'EventTarget'."));
+                    }
+                    if name == "promise" && class == "PromiseRejectionEvent" && !v.is_object() {
+                        return Err(cx.type_error(rt, "Failed to read the 'promise' property: Required member is undefined."));
+                    }
+                    js.push((name, if v.is_undefined() && f == F::J { Value::NULL } else { v }));
+                }
+            }
+        }
+        if class == "PointerEvent" {
+            if dict_get(cx, rt, dict, "width")?.is_undefined() {
+                data.set_num("width", 1.0);
+            }
+            if dict_get(cx, rt, dict, "height")?.is_undefined() {
+                data.set_num("height", 1.0);
+            }
+        }
+        if class == "KeyboardEvent" || class == "MouseEvent" || class == "UIEvent" {
+            // `which` es heredado; se deja en el valor del diccionario.
+        }
+        let c = cx.c().get(class);
+        let v = cx.new_obj_for(rt, call, c, ObjData::Event(Box::new(data)))?;
+        for (name, jv) in js {
+            cx.slot_set(rt, v, name, jv)?;
+        }
+        Ok(v)
+    }
+}
+
+fn is_event_target(cx: &Cx, rt: &mut Runtime, v: Value) -> bool {
+    if rt.strict_equals(v, rt.global_object()) || cx.node_of(rt, v).is_some() {
+        return true;
+    }
+    let p = rt.class_prototype(cx.c().get("EventTarget"));
+    let f = cx.misc(rt, "isProtoOf");
+    matches!(rt.call_raw(f, p, &[v]), Ok(r) if rt.to_boolean(r))
+}
+
+fn ev_num(name: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let d = this_event(cx, rt, call)?;
+        num(with_event(cx, d, |e| e.num(name)).unwrap_or(0.0))
+    }
+}
+fn ev_bool(name: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let d = this_event(cx, rt, call)?;
+        boolean(with_event(cx, d, |e| e.num(name) != 0.0).unwrap_or(false))
+    }
+}
+fn ev_str(name: &'static str, nullable: bool) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let d = this_event(cx, rt, call)?;
+        match with_event(cx, d, |e| e.str(name)).flatten() {
+            Some(s) => sv(rt, &s),
+            None if nullable => Ok(Value::NULL),
+            None => sv(rt, ""),
+        }
+    }
+}
+fn ev_js(name: &'static str, default_null: bool) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        this_event(cx, rt, call)?;
+        let v = cx.slot_get(rt, call.this, name)?;
+        Ok(if v.is_undefined() && default_null { Value::NULL } else { v })
+    }
+}
+
+fn modifier_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let d = this_event(cx, rt, call)?;
+    let key = arg_str(cx, rt, call, 0)?;
+    let field = match key.as_str() {
+        "Control" => "ctrlKey",
+        "Shift" => "shiftKey",
+        "Alt" => "altKey",
+        "Meta" => "metaKey",
+        _ => return boolean(false),
+    };
+    boolean(with_event(cx, d, |e| e.num(field) != 0.0).unwrap_or(false))
+}
+
+fn init_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let d = this_event(cx, rt, call)?;
+    need(cx, rt, call, 1, "initEvent")?;
+    let ty = arg_str(cx, rt, call, 0)?;
+    let bubbles = to_bool(rt, call.arg(1));
+    let cancelable = to_bool(rt, call.arg(2));
+    with_event(cx, d, |e| {
+        if e.dispatching {
+            return;
+        }
+        e.initialized = true;
+        e.stop = false;
+        e.stop_immediate = false;
+        e.canceled = false;
+        e.trusted = false;
+        e.ty = ty.into();
+        e.bubbles = bubbles;
+        e.cancelable = cancelable;
+    });
+    if !with_event(cx, d, |e| e.dispatching).unwrap_or(true) {
+        cx.slot_set(rt, call.this, "target", Value::NULL)?;
+    }
+    UNDEF
+}
+
+fn prevent_default(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let d = this_event(cx, rt, call)?;
+    with_event(cx, d, |e| {
+        if e.cancelable && !e.in_passive {
+            e.canceled = true;
+        }
+    });
+    UNDEF
+}
+
+fn composed_path(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    this_event(cx, rt, call)?;
+    let p = cx.slot_get(rt, call.this, "path")?;
+    let dispatching = event_data(cx, rt, call.this).and_then(|d| with_event(cx, d, |e| e.dispatching)).unwrap_or(false);
+    if dispatching && p.is_object() {
+        let f = cx.misc(rt, "arrayCopy");
+        return call_fn(cx, rt, f, &[p]);
+    }
+    Ok(array(rt, &[]))
+}
+
+fn call_fn(cx: &Cx, rt: &mut Runtime, f: Value, args: &[Value]) -> HostResult {
+    crate::bind::call(cx, rt, f, Value::UNDEFINED, args)
+}
+
+// ---- EventTarget ----
+
+/// Objetivo de un despacho.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tgt {
+    Window,
+    Node(NodeId),
+    /// Otro `EventTarget` (XHR, AbortSignal, MessagePort...), por su dato.
+    Obj(u64),
+}
+
+/// Clave de los oyentes de un objeto JS (`None` si no es un `EventTarget`).
+fn listener_key(_cx: &Cx, rt: &mut Runtime, v: Value) -> Option<u64> {
+    if v.is_undefined() || rt.strict_equals(v, rt.global_object()) {
+        return Some(0);
+    }
+    let (_, d) = rt.host_data(v)?;
+    match crate::cx::unpack(d).0 {
+        crate::cx::TAG_NODE => Some(d),
+        crate::cx::TAG_OBJ => Some(d),
+        _ => None,
+    }
+}
+fn this_target(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<(Value, u64)> {
+    let this = if call.this.is_nullish() { rt.global_object() } else { call.this };
+    match listener_key(cx, rt, this) {
+        Some(k) => {
+            cx.slots_or_stamp(rt, this)?;
+            Ok((this, k))
+        }
+        None => {
+            // Objeto JS que hereda de EventTarget (subclase sin envoltorio): se le da clave propia.
+            if is_event_target(cx, rt, this) {
+                let k = plain_target_key(cx, rt, this)?;
+                return Ok((this, k));
+            }
+            Err(cx.type_error(rt, "Illegal invocation"))
+        }
+    }
+}
+/// `new EventTarget()` y subclases del script: clave guardada en su ranura privada.
+fn plain_target_key(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<u64> {
+    let k = cx.slot_get(rt, v, "key")?;
+    if let Some(n) = k.as_number() {
+        return Ok(n as u64);
+    }
+    let key = {
+        let mut s = cx.s.borrow_mut();
+        s.listener_serial += 1;
+        (4u64 << 56) | s.listener_serial
+    };
+    cx.slot_set(rt, v, "key", Value::number(key as f64))?;
+    Ok(key)
+}
+
+pub(crate) struct AddOptions {
+    pub capture: bool,
+    pub once: bool,
+    pub passive: Option<bool>,
+    pub signal: Value,
+}
+
+/// `addEventListener` con todo ya convertido. Devuelve el id del oyente.
+pub(crate) fn add_listener(cx: &Cx, rt: &mut Runtime, target: Value, key: u64, ty: &str, cb: Value, o: AddOptions) -> Res<Option<u64>> {
+    if cb.is_nullish() {
+        return Ok(None);
+    }
+    if o.signal.is_object() && crate::eventloop::signal_aborted(cx, rt, o.signal) {
+        return Ok(None);
+    }
+    let existing: Vec<Listener> = cx.s.borrow().listeners.get(&key).map(|v| v.iter().filter(|l| &*l.ty == ty && l.capture == o.capture && !l.handler).cloned().collect()).unwrap_or_default();
+    if !existing.is_empty() {
+        let store = cx.slot_obj(rt, target, slot::LISTENERS)?;
+        for l in existing {
+            let f = get(cx, rt, store, &l.id.to_string())?;
+            if rt.strict_equals(f, cb) {
+                return Ok(None);
+            }
+        }
+    }
+    if cx.s.borrow().listeners.get(&key).is_some_and(|v| v.len() >= crate::limits::MAX_LISTENERS) {
+        return Err(dom_err(cx, rt, "QuotaExceededError", "Too many event listeners."));
+    }
+    let passive = o.passive.unwrap_or_else(|| default_passive(cx, rt, key, ty));
+    let id = {
+        let mut s = cx.s.borrow_mut();
+        s.listener_serial += 1;
+        s.listener_serial
+    };
+    let store = cx.slot_obj(rt, target, slot::LISTENERS)?;
+    define(cx, rt, store, &id.to_string(), cb)?;
+    cx.s.borrow_mut().listeners.entry(key).or_default().push(Listener {
+        id,
+        ty: ty.into(),
+        capture: o.capture,
+        once: o.once,
+        passive,
+        removed: Rc::new(Cell::new(false)),
+        handler: false,
+    });
+    if o.signal.is_object() {
+        crate::eventloop::signal_add_listener_removal(cx, rt, o.signal, key, id)?;
+    }
+    Ok(Some(id))
+}
+
+/// Pasivo por defecto: `touchstart`, `touchmove`, `wheel`, `mousewheel` en
+/// ventana, documento, `<html>` o `<body>`.
+fn default_passive(cx: &Cx, rt: &Runtime, key: u64, ty: &str) -> bool {
+    if !matches!(ty, "touchstart" | "touchmove" | "wheel" | "mousewheel") {
+        return false;
+    }
+    if key == 0 {
+        return true;
+    }
+    let (_, _, idx) = crate::cx::unpack(key);
+    let s = cx.s.borrow();
+    let Some(n) = s.wraps.get(idx as usize).and_then(|w| (w.data == key).then_some(w.node).flatten()) else { return false };
+    drop(s);
+    let d = cx.doc();
+    let _ = rt;
+    n == d.root() || d.document_element() == Some(n) || crate::document::body_of(&d, d.root()) == Some(n)
+}
+
+/// Quita un oyente por id (de una senal abortada).
+pub(crate) fn remove_listener_id(cx: &Cx, key: u64, id: u64) {
+    let mut s = cx.s.borrow_mut();
+    if let Some(list) = s.listeners.get_mut(&key)
+        && let Some(i) = list.iter().position(|l| l.id == id)
+    {
+        list[i].removed.set(true);
+        list.remove(i);
+    }
+}
+
+fn parse_options(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<AddOptions> {
+    if !v.is_object() {
+        return Ok(AddOptions { capture: rt.to_boolean(v), once: false, passive: None, signal: Value::UNDEFINED });
+    }
+    let capture = dict_bool(cx, rt, v, "capture", false)?;
+    let once = dict_bool(cx, rt, v, "once", false)?;
+    let p = dict_get(cx, rt, v, "passive")?;
+    let passive = if p.is_undefined() { None } else { Some(rt.to_boolean(p)) };
+    let signal = dict_get(cx, rt, v, "signal")?;
+    if !signal.is_undefined() && !crate::eventloop::is_signal(cx, rt, signal) {
+        return Err(cx.type_error(rt, "Failed to read the 'signal' property from 'AddEventListenerOptions': Failed to convert value to 'AbortSignal'."));
+    }
+    Ok(AddOptions { capture, once, passive, signal })
+}
+
+fn add_event_listener(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let (target, key) = this_target(cx, rt, call)?;
+    need(cx, rt, call, 2, "addEventListener")?;
+    let ty = arg_str(cx, rt, call, 0)?;
+    let cb = call.arg(1);
+    if !cb.is_nullish() && !cb.is_object() {
+        return Err(cx.type_error(rt, "Failed to execute 'addEventListener' on 'EventTarget': The callback provided as parameter 2 is not an object."));
+    }
+    let o = parse_options(cx, rt, call.arg(2))?;
+    add_listener(cx, rt, target, key, &ty, cb, o)?;
+    UNDEF
+}
+fn remove_event_listener(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let (target, key) = this_target(cx, rt, call)?;
+    need(cx, rt, call, 2, "removeEventListener")?;
+    let ty = arg_str(cx, rt, call, 0)?;
+    let cb = call.arg(1);
+    let capture = if call.arg(2).is_object() { dict_bool(cx, rt, call.arg(2), "capture", false)? } else { rt.to_boolean(call.arg(2)) };
+    if cb.is_nullish() {
+        return UNDEF;
+    }
+    let cands: Vec<u64> = cx.s.borrow().listeners.get(&key).map(|v| v.iter().filter(|l| *l.ty == *ty && l.capture == capture && !l.handler).map(|l| l.id).collect()).unwrap_or_default();
+    if cands.is_empty() {
+        return UNDEF;
+    }
+    let store = cx.slot_obj(rt, target, slot::LISTENERS)?;
+    for id in cands {
+        let f = get(cx, rt, store, &id.to_string())?;
+        if rt.strict_equals(f, cb) {
+            remove_listener_id(cx, key, id);
+            rt.delete_property(store, &id.to_string()).map_err(|e| cx.jerr(e))?;
+            break;
+        }
+    }
+    UNDEF
+}
+fn dispatch_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let (target, _) = this_target(cx, rt, call)?;
+    let Some(d) = event_data(cx, rt, call.arg(0)) else {
+        return Err(cx.type_error(rt, "Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'."));
+    };
+    let (dispatching, init) = with_event(cx, d, |e| (e.dispatching, e.initialized)).unwrap_or((true, false));
+    if dispatching || !init {
+        return Err(dom_err(cx, rt, "InvalidStateError", "The event is already being dispatched or was not initialized."));
+    }
+    with_event(cx, d, |e| e.trusted = false);
+    let t = target_of(cx, rt, target)?;
+    let r = dispatch(cx, rt, t, target, call.arg(0), d)?;
+    boolean(r)
+}
+
+/// `Tgt` de un objeto JS.
+pub(crate) fn target_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Tgt> {
+    if rt.strict_equals(v, rt.global_object()) {
+        return Ok(Tgt::Window);
+    }
+    if let Some(n) = cx.node_of(rt, v) {
+        return Ok(Tgt::Node(n));
+    }
+    match listener_key(cx, rt, v) {
+        Some(k) => Ok(Tgt::Obj(k)),
+        None => Ok(Tgt::Obj(plain_target_key(cx, rt, v)?)),
+    }
+}
+
+/// Ruta del evento: objetivo, antepasados y (si procede) la ventana.
+fn event_path(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ty: &str) -> Res<Vec<(Tgt, Value)>> {
+    let mut path = vec![(target, target_val)];
+    if let Tgt::Node(n) = target {
+        let (ancestors, reaches_main) = {
+            let d = cx.doc();
+            let anc: Vec<NodeId> = d.ancestors(n).collect();
+            let main = anc.last().copied().unwrap_or(n) == d.root() || n == d.root();
+            (anc, main)
+        };
+        for a in ancestors {
+            let v = node_value_if_needed(cx, rt, a, ty)?;
+            path.push((Tgt::Node(a), v));
+        }
+        if reaches_main && ty != "load" {
+            path.push((Tgt::Window, rt.global_object()));
+        }
+    }
+    Ok(path)
+}
+
+/// Envoltorio si el nodo puede tener oyentes (o un atributo `on*` para el tipo).
+fn node_value_if_needed(cx: &Cx, rt: &mut Runtime, n: NodeId, ty: &str) -> Res<Value> {
+    if let Some(w) = cx.existing_wrapper(rt, n) {
+        return Ok(w);
+    }
+    let has_attr = {
+        let d = cx.doc();
+        d.element(n).is_some_and(|e| e.attributes.iter().any(|a| a.namespace.is_none() && a.name.as_str().strip_prefix("on").is_some_and(|x| x.eq_ignore_ascii_case(ty))))
+    };
+    if has_attr { cx.wrap(rt, n) } else { Ok(Value::UNDEFINED) }
+}
+
+thread_local! {
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Despacha un evento. Devuelve falso si se cancelo la accion por defecto.
+pub(crate) fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool> {
+    let depth = DEPTH.with(|x| x.get());
+    if depth >= crate::limits::MAX_DISPATCH_DEPTH {
+        // Recursion de eventos sin fin: se corta como lo haria la pila.
+        return Err(cx.range_error(rt, "Maximum event dispatch depth exceeded"));
+    }
+    DEPTH.with(|x| x.set(depth + 1));
+    let r = dispatch_inner(cx, rt, target, target_val, ev, d);
+    DEPTH.with(|x| x.set(depth));
+    if r.is_err() {
+        with_event(cx, d, |e| {
+            e.dispatching = false;
+            e.phase = NONE;
+        });
+    }
+    r
+}
+
+fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool> {
+    let ty = with_event(cx, d, |e| {
+        e.dispatching = true;
+        e.ty.clone()
+    })
+    .unwrap_or_else(|| "".into());
+    // El `load` de la ventana lleva el documento como objetivo.
+    let keep = target == Tgt::Window && &*ty == "load" && cx.slot_get(rt, ev, "target")?.is_object();
+    if !keep {
+        cx.slot_set(rt, ev, "target", target_val)?;
+    }
+    let path = event_path(cx, rt, target, target_val, &ty)?;
+    let vals: Vec<Value> = path.iter().map(|p| p.1).filter(|v| !v.is_undefined()).collect();
+    let pv = array(rt, &vals);
+    cx.slot_set(rt, ev, "path", pv)?;
+    let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
+    // Captura: de la ventana hacia el objetivo.
+    for i in (1..path.len()).rev() {
+        if with_event(cx, d, |e| e.stop).unwrap_or(true) {
+            break;
+        }
+        let (t, v) = path[i];
+        invoke_listeners(cx, rt, t, v, ev, d, &ty, CAPTURING)?;
+    }
+    if !with_event(cx, d, |e| e.stop).unwrap_or(true) {
+        let (t, v) = path[0];
+        invoke_listeners(cx, rt, t, v, ev, d, &ty, AT_TARGET)?;
+    }
+    if bubbles {
+        for &(t, v) in path.iter().skip(1) {
+            if with_event(cx, d, |e| e.stop).unwrap_or(true) {
+                break;
+            }
+            invoke_listeners(cx, rt, t, v, ev, d, &ty, BUBBLING)?;
+        }
+    }
+    cx.slot_set(rt, ev, "currentTarget", Value::NULL)?;
+    let canceled = with_event(cx, d, |e| {
+        e.dispatching = false;
+        e.phase = NONE;
+        e.stop = false;
+        e.stop_immediate = false;
+        e.canceled
+    })
+    .unwrap_or(false);
+    Ok(!canceled)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: u64, ty: &str, phase: u8) -> Res<()> {
+    if tv.is_undefined() {
+        return Ok(());
+    }
+    let key = match t {
+        Tgt::Window => 0,
+        Tgt::Obj(k) => k,
+        Tgt::Node(_) => match rt.host_data(tv) {
+            Some((_, k)) => k,
+            None => return Ok(()),
+        },
+    };
+    // Manejador de atributo aun no registrado (nodos del parser).
+    ensure_attribute_handler(cx, rt, t, tv, key, ty)?;
+    let list: Vec<Listener> = match cx.s.borrow().listeners.get(&key) {
+        Some(v) => v.iter().filter(|l| *l.ty == *ty).cloned().collect(),
+        None => return Ok(()),
+    };
+    if list.is_empty() {
+        return Ok(());
+    }
+    with_event(cx, d, |e| e.phase = phase);
+    cx.slot_set(rt, ev, "currentTarget", tv)?;
+    // En el objetivo se llaman primero los de captura y luego el resto.
+    let ordered: Vec<Listener> = if phase == AT_TARGET {
+        list.iter().filter(|l| l.capture).chain(list.iter().filter(|l| !l.capture)).cloned().collect()
+    } else {
+        list
+    };
+    for l in ordered {
+        if l.removed.get() {
+            continue;
+        }
+        if (phase == CAPTURING && !l.capture) || (phase == BUBBLING && l.capture) {
+            continue;
+        }
+        if l.once {
+            remove_listener_id(cx, key, l.id);
+        }
+        let store = cx.slot_get(rt, tv, slot::LISTENERS)?;
+        let cb = if l.handler {
+            handler_value(cx, rt, t, tv, ty)?
+        } else if store.is_object() {
+            get(cx, rt, store, &l.id.to_string())?
+        } else {
+            Value::UNDEFINED
+        };
+        if l.once && store.is_object() {
+            rt.delete_property(store, &l.id.to_string()).map_err(|e| cx.jerr(e))?;
+        }
+        if cb.is_nullish() {
+            continue;
+        }
+        with_event(cx, d, |e| e.in_passive = l.passive);
+        if l.handler {
+            call_handler(cx, rt, t, tv, cb, ev, d, ty)?;
+        } else if rt.type_of(cb) == ValueType::Function {
+            cx.invoke(rt, cb, tv, &[ev])?;
+        } else {
+            match rt.get_property(cb, "handleEvent") {
+                Ok(f) if rt.type_of(f) == ValueType::Function => {
+                    cx.invoke(rt, f, cb, &[ev])?;
+                }
+                Ok(_) => {
+                    let e = cx.type_error(rt, "handleEvent is not a function");
+                    report_exception(cx, rt, e)?;
+                }
+                Err(e) => {
+                    let v = cx.jerr(e);
+                    if cx.is_term(v) {
+                        return Err(v);
+                    }
+                    report_exception(cx, rt, v)?;
+                }
+            }
+        }
+        with_event(cx, d, |e| e.in_passive = false);
+        if with_event(cx, d, |e| e.stop_immediate).unwrap_or(true) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+// ---- manejadores on* ----
+
+/// Manejadores globales (de `GlobalEventHandlers`) que exponen elementos, documento y ventana.
+pub(crate) const GLOBAL_HANDLERS: &[&str] = &[
+    "abort", "auxclick", "beforeinput", "beforematch", "beforetoggle", "blur", "cancel", "canplay", "canplaythrough", "change", "click", "close", "contextlost",
+    "contextmenu", "contextrestored", "copy", "cuechange", "cut", "dblclick", "drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop",
+    "durationchange", "emptied", "ended", "error", "focus", "focusin", "focusout", "formdata", "input", "invalid", "keydown", "keypress", "keyup", "load", "loadeddata",
+    "loadedmetadata", "loadstart", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste", "pause", "play", "playing",
+    "progress", "ratechange", "reset", "resize", "scroll", "scrollend", "securitypolicyviolation", "seeked", "seeking", "select", "selectionchange", "selectstart",
+    "slotchange", "stalled", "submit", "suspend", "timeupdate", "toggle", "volumechange", "waiting", "wheel", "pointerdown", "pointermove", "pointerup",
+    "pointercancel", "pointerover", "pointerout", "pointerenter", "pointerleave", "gotpointercapture", "lostpointercapture", "animationstart", "animationend",
+    "animationiteration", "animationcancel", "transitionrun", "transitionstart", "transitionend", "transitioncancel",
+];
+/// Manejadores de ventana (`WindowEventHandlers`), reflejados tambien en `<body>`.
+pub(crate) const WINDOW_HANDLERS: &[&str] = &[
+    "afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow",
+    "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload", "pagereveal", "pageswap",
+];
+/// Manejadores de `<body>` que en realidad son de la ventana.
+const BODY_FORWARDED: &[&str] = &["blur", "error", "focus", "load", "resize", "scroll"];
+
+fn handler_store(cx: &Cx, rt: &mut Runtime, tv: Value) -> Res<Value> {
+    cx.slot_obj(rt, tv, slot::HANDLERS)
+}
+
+/// Destino real del manejador: `<body onload>` se refiere a la ventana.
+fn handler_owner(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str) -> Res<(Value, Tgt)> {
+    if let Some(n) = cx.node_of(rt, tv) {
+        let is_body = cx.doc().element(n).is_some_and(|e| e.is_html("body") || e.is_html("frameset"));
+        if is_body && (WINDOW_HANDLERS.contains(&ty) || BODY_FORWARDED.contains(&ty)) {
+            return Ok((rt.global_object(), Tgt::Window));
+        }
+        return Ok((tv, Tgt::Node(n)));
+    }
+    let t = target_of(cx, rt, tv)?;
+    Ok((tv, t))
+}
+
+fn ensure_handler_listener(cx: &Cx, key: u64, ty: &str) {
+    let mut s = cx.s.borrow_mut();
+    let list = s.listeners.entry(key).or_default();
+    if !list.iter().any(|l| l.handler && *l.ty == *ty) {
+        let id = {
+            // El id solo distingue; no hay funcion guardada por id.
+            u64::MAX - list.len() as u64
+        };
+        list.push(Listener { id, ty: ty.into(), capture: false, once: false, passive: false, removed: Rc::new(Cell::new(false)), handler: true });
+    }
+}
+fn remove_handler_listener(cx: &Cx, key: u64, ty: &str) {
+    let mut s = cx.s.borrow_mut();
+    if let Some(list) = s.listeners.get_mut(&key)
+        && let Some(i) = list.iter().position(|l| l.handler && *l.ty == *ty)
+    {
+        list[i].removed.set(true);
+        list.remove(i);
+    }
+}
+fn key_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<u64> {
+    match listener_key(cx, rt, v) {
+        Some(k) => Ok(k),
+        None => plain_target_key(cx, rt, v),
+    }
+}
+
+/// Fija el manejador `on<ty>` (propiedad).
+pub(crate) fn set_handler(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, f: Value) -> Res<()> {
+    let (owner, _) = handler_owner(cx, rt, tv, ty)?;
+    let key = key_of(cx, rt, owner)?;
+    let store = handler_store(cx, rt, owner)?;
+    rt.delete_property(store, &format!("src:{ty}")).map_err(|e| cx.jerr(e))?;
+    if f.is_object() {
+        define(cx, rt, store, ty, f)?;
+        ensure_handler_listener(cx, key, ty);
+    } else {
+        rt.delete_property(store, ty).map_err(|e| cx.jerr(e))?;
+        remove_handler_listener(cx, key, ty);
+    }
+    Ok(())
+}
+
+/// Atributo de contenido `on<ty>` cambiado en un elemento.
+pub(crate) fn attribute_handler_changed(cx: &Cx, rt: &mut Runtime, el: NodeId, ty: &str, value: Option<&str>) -> Res<()> {
+    let w = cx.wrap(rt, el)?;
+    let (owner, _) = handler_owner(cx, rt, w, ty)?;
+    let key = key_of(cx, rt, owner)?;
+    let store = handler_store(cx, rt, owner)?;
+    match value {
+        Some(src) => {
+            rt.delete_property(store, ty).map_err(|e| cx.jerr(e))?;
+            let s = rt.string(src);
+            define(cx, rt, store, &format!("src:{ty}"), s)?;
+            // El elemento que da el codigo (body puede reflejar a la ventana).
+            define(cx, rt, store, &format!("el:{ty}"), w)?;
+            ensure_handler_listener(cx, key, ty);
+        }
+        None => {
+            rt.delete_property(store, ty).map_err(|e| cx.jerr(e))?;
+            rt.delete_property(store, &format!("src:{ty}")).map_err(|e| cx.jerr(e))?;
+            remove_handler_listener(cx, key, ty);
+        }
+    }
+    Ok(())
+}
+
+fn ensure_attribute_handler(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, key: u64, ty: &str) -> Res<()> {
+    let already = cx.s.borrow().listeners.get(&key).is_some_and(|v| v.iter().any(|l| l.handler && *l.ty == *ty));
+    if already {
+        return Ok(());
+    }
+    let marker = format!("seen:{ty}");
+    let src = match t {
+        Tgt::Node(n) => {
+            let d = cx.doc();
+            let is_body = d.element(n).is_some_and(|e| e.is_html("body") || e.is_html("frameset"));
+            if is_body && (WINDOW_HANDLERS.contains(&ty) || BODY_FORWARDED.contains(&ty)) {
+                return Ok(());
+            }
+            d.element(n).and_then(|e| e.attributes.iter().find(|a| a.namespace.is_none() && a.name.as_str().strip_prefix("on") == Some(ty)).map(|a| a.value.to_string()))
+        }
+        Tgt::Window => {
+            if !(WINDOW_HANDLERS.contains(&ty) || BODY_FORWARDED.contains(&ty)) {
+                return Ok(());
+            }
+            let d = cx.doc();
+            crate::document::body_of(&d, d.root()).and_then(|b| d.element(b).and_then(|e| e.attr(&format!("on{ty}")).map(str::to_string)))
+        }
+        Tgt::Obj(_) => None,
+    };
+    let Some(src) = src else { return Ok(()) };
+    // Solo una vez por objetivo y tipo: si el script lo quito, no se resucita.
+    let store = handler_store(cx, rt, tv)?;
+    if !get(cx, rt, store, &marker)?.is_undefined() {
+        return Ok(());
+    }
+    define(cx, rt, store, &marker, Value::TRUE)?;
+    let s = rt.string(&src);
+    define(cx, rt, store, &format!("src:{ty}"), s)?;
+    let el = match t {
+        Tgt::Window => {
+            let b = {
+                let d = cx.doc();
+                crate::document::body_of(&d, d.root())
+            };
+            cx.wrap_opt(rt, b)?
+        }
+        _ => tv,
+    };
+    define(cx, rt, store, &format!("el:{ty}"), el)?;
+    ensure_handler_listener(cx, key, ty);
+    Ok(())
+}
+
+/// Valor actual del manejador (compilando el atributo si hace falta).
+fn handler_value(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ty: &str) -> Res<Value> {
+    let _ = t;
+    let store = handler_store(cx, rt, tv)?;
+    let src = get(cx, rt, store, &format!("src:{ty}"))?;
+    if src.is_string() {
+        let el = get(cx, rt, store, &format!("el:{ty}"))?;
+        rt.delete_property(store, &format!("src:{ty}")).map_err(|e| cx.jerr(e))?;
+        let code = to_str(cx, rt, src)?;
+        let f = compile_handler(cx, rt, tv, el, ty, &code)?;
+        if f.is_object() {
+            define(cx, rt, store, ty, f)?;
+        } else {
+            rt.delete_property(store, ty).map_err(|e| cx.jerr(e))?;
+        }
+        return Ok(f);
+    }
+    let v = get(cx, rt, store, ty)?;
+    Ok(if v.is_undefined() { Value::NULL } else { v })
+}
+
+/// Compila el codigo de un atributo `on*` con el ambito del estandar.
+fn compile_handler(cx: &Cx, rt: &mut Runtime, tv: Value, el: Value, ty: &str, code: &str) -> Res<Value> {
+    let el_node = cx.node_of(rt, el);
+    if !crate::scripts::inline_handler_allowed(cx, rt, el_node, code)? {
+        return Ok(Value::NULL);
+    }
+    let is_window = rt.strict_equals(tv, rt.global_object());
+    let args = if is_window && ty == "error" { "event, source, lineno, colno, error" } else { "event" };
+    let (doc, form) = match el_node {
+        Some(n) => {
+            let doc = crate::document::doc_of(cx, &cx.doc(), n);
+            let form = crate::forms::form_owner(cx, &cx.doc(), n);
+            (cx.wrap(rt, doc)?, cx.wrap_opt(rt, form)?)
+        }
+        None => (Value::NULL, Value::NULL),
+    };
+    let f = cx.misc(rt, "compileHandler");
+    let a = rt.string(args);
+    let c = rt.string(code);
+    let el_scope = if el.is_object() { el } else { Value::NULL };
+    match rt.call_raw(f, Value::UNDEFINED, &[a, c, doc, form, el_scope]) {
+        Ok(v) => Ok(v),
+        Err(e) if cx.is_term(e) => Err(e),
+        Err(e) => {
+            report_exception(cx, rt, e)?;
+            Ok(Value::NULL)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn call_handler(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, f: Value, ev: Value, d: u64, ty: &str) -> Res<()> {
+    if rt.type_of(f) != ValueType::Function {
+        return Ok(());
+    }
+    let is_error = t == Tgt::Window && ty == "error" && cx.c().get("ErrorEvent") == rt.host_data(ev).map(|x| x.0).unwrap_or(cx.c().get("Event"));
+    let r = if is_error {
+        let msg = ev_field_str(cx, d, "message");
+        let file = ev_field_str(cx, d, "filename");
+        let line = with_event(cx, d, |e| e.num("lineno")).unwrap_or(0.0);
+        let col = with_event(cx, d, |e| e.num("colno")).unwrap_or(0.0);
+        let err = cx.slot_get(rt, ev, "error")?;
+        let m = rt.string(&msg);
+        let fv = rt.string(&file);
+        cx.invoke(rt, f, tv, &[m, fv, Value::number(line), Value::number(col), err])?
+    } else {
+        cx.invoke(rt, f, tv, &[ev])?
+    };
+    let Some(r) = r else { return Ok(()) };
+    if is_error {
+        if r == Value::TRUE {
+            with_event(cx, d, |e| {
+                if e.cancelable {
+                    e.canceled = true
+                }
+            });
+        }
+    } else if ty == "beforeunload" {
+        if !r.is_nullish() {
+            with_event(cx, d, |e| {
+                if e.cancelable {
+                    e.canceled = true
+                }
+            });
+            let s = to_str(cx, rt, r)?;
+            with_event(cx, d, |e| e.set_str("returnValue", Some(s.into())));
+        }
+    } else if r == Value::FALSE {
+        with_event(cx, d, |e| {
+            if e.cancelable && !e.in_passive {
+                e.canceled = true
+            }
+        });
+    }
+    Ok(())
+}
+
+fn ev_field_str(cx: &Cx, d: u64, k: &str) -> String {
+    with_event(cx, d, |e| e.str(k)).flatten().map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// Anade las propiedades `on<tipo>` a una clase.
+pub(crate) fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls {
+    for &ty in types {
+        let ty: &'static str = ty.trim_end_matches('_');
+        if ty.contains(char::is_uppercase) {
+            continue;
+        }
+        let name: &'static str = Box::leak(format!("on{ty}").into_boxed_str());
+        c = c.accessor(
+            name,
+            move |cx, rt, call| {
+                let this = if call.this.is_nullish() { rt.global_object() } else { call.this };
+                let (owner, t) = handler_owner(cx, rt, this, ty)?;
+                if listener_key(cx, rt, owner).is_none() && !is_event_target(cx, rt, owner) {
+                    return Err(cx.type_error(rt, "Illegal invocation"));
+                }
+                let key = key_of(cx, rt, owner)?;
+                ensure_attribute_handler(cx, rt, t, owner, key, ty)?;
+                handler_value(cx, rt, t, owner, ty)
+            },
+            move |cx, rt, call| {
+                let this = if call.this.is_nullish() { rt.global_object() } else { call.this };
+                let v = call.arg(0);
+                let f = if v.is_object() { v } else { Value::NULL };
+                set_handler(cx, rt, this, ty, f)?;
+                UNDEF
+            },
+        );
+    }
+    c
+}
+
+// ---- informe de errores ----
+
+/// Informa de una excepcion no capturada: evento `error` en la ventana y, si
+/// nadie lo cancela, la consola.
+pub(crate) fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()> {
+    if cx.is_term(v) {
+        return Err(v);
+    }
+    let (mut message, source, line, col) = describe(cx, rt, v);
+    if !message.starts_with("Uncaught") {
+        message = format!("Uncaught {message}");
+    }
+    let depth = cx.reporting.get();
+    let mut handled = false;
+    if depth == 0 {
+        cx.reporting.set(1);
+        let r = (|| -> Res<bool> {
+            let (ev, d) = new_event(cx, rt, "ErrorEvent", "error", false, true)?;
+            with_event(cx, d, |e| {
+                e.trusted = true;
+                e.set_str("message", Some(message.as_str().into()));
+                e.set_str("filename", Some(source.as_str().into()));
+                e.set_num("lineno", line as f64);
+                e.set_num("colno", col as f64);
+            });
+            cx.slot_set(rt, ev, "error", v)?;
+            let g = rt.global_object();
+            dispatch(cx, rt, Tgt::Window, g, ev, d).map(|ok| !ok)
+        })();
+        cx.reporting.set(0);
+        match r {
+            Ok(h) => handled = h,
+            Err(e) if cx.is_term(e) => return Err(e),
+            Err(_) => {}
+        }
+    }
+    if !handled {
+        cx.host().console(crate::host::ConsoleLevel::Error, &message, &source, line);
+    }
+    Ok(())
+}
+
+/// Mensaje, fuente, linea y columna de un valor lanzado.
+pub(crate) fn describe(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32) {
+    if cx.obj_data(rt, v).is_some() {
+        // Objetos del anfitrion (DOMException): nombre y mensaje por sus getters.
+        let n = rt.get_property(v, "name").ok().and_then(|x| rt.value_to_string(x).ok()).unwrap_or_default();
+        let m = rt.get_property(v, "message").ok().and_then(|x| rt.value_to_string(x).ok()).unwrap_or_default();
+        return (if m.is_empty() { n } else { format!("{n}: {m}") }, String::new(), 0, 0);
+    }
+    let e = rt.to_js_error(v);
+    let msg = if e.name.is_empty() { e.message.clone() } else { format!("{}: {}", e.name, e.message) };
+    (msg, e.source, e.line, e.column)
+}
+
+// ---- createEvent ----
+
+pub(crate) fn create_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    need(cx, rt, call, 1, "createEvent")?;
+    let name = arg_str(cx, rt, call, 0)?.to_ascii_lowercase();
+    let class = match name.as_str() {
+        "event" | "events" | "htmlevents" | "svgevents" => "Event",
+        "customevent" => "CustomEvent",
+        "uievent" | "uievents" => "UIEvent",
+        "mouseevent" | "mouseevents" => "MouseEvent",
+        "keyboardevent" => "KeyboardEvent",
+        "focusevent" => "FocusEvent",
+        "messageevent" => "MessageEvent",
+        "hashchangeevent" => "HashChangeEvent",
+        "storageevent" => "StorageEvent",
+        "errorevent" => "ErrorEvent",
+        "compositionevent" => "CompositionEvent",
+        "beforeunloadevent" => "BeforeUnloadEvent",
+        "progressevent" => "ProgressEvent",
+        "popstateevent" => "PopStateEvent",
+        "pagetransitionevent" => "PageTransitionEvent",
+        _ => return Err(dom_err(cx, rt, "NotSupportedError", &format!("The provided event type ('{name}') is invalid."))),
+    };
+    let c = cx.c().get(class);
+    let mut data = EventData { ty: "".into(), time: crate::window_api::coarse_now(cx), ..Default::default() };
+    for (n, f) in members_of(class) {
+        match f {
+            F::N | F::B => data.nums.push((n, 0.0)),
+            F::S => data.strs.push((n, Some("".into()))),
+            F::Sn => data.strs.push((n, None)),
+            _ => {}
+        }
+    }
+    cx.new_obj(rt, c, ObjData::Event(Box::new(data)))
+}
+
+fn init_custom_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    init_event(cx, rt, call)?;
+    let d = this_event(cx, rt, call)?;
+    if !with_event(cx, d, |e| e.dispatching).unwrap_or(true) {
+        cx.slot_set(rt, call.this, "detail", call.arg(3))?;
+    }
+    UNDEF
+}
+fn init_ui_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    init_event(cx, rt, call)?;
+    let d = this_event(cx, rt, call)?;
+    let detail = to_i32(cx, rt, call.arg(4))?;
+    cx.slot_set(rt, call.this, "view", if call.arg(3).is_undefined() { Value::NULL } else { call.arg(3) })?;
+    with_event(cx, d, |e| e.set_num("detail", detail as f64));
+    UNDEF
+}
+fn init_mouse_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    init_ui_event(cx, rt, call)?;
+    let d = this_event(cx, rt, call)?;
+    let names = ["screenX", "screenY", "clientX", "clientY"];
+    for (i, n) in names.iter().enumerate() {
+        let v = to_i32(cx, rt, call.arg(5 + i))?;
+        with_event(cx, d, |e| e.set_num(n, v as f64));
+    }
+    let mods = ["ctrlKey", "altKey", "shiftKey", "metaKey"];
+    for (i, n) in mods.iter().enumerate() {
+        let v = to_bool(rt, call.arg(9 + i));
+        with_event(cx, d, |e| e.set_num(n, if v { 1.0 } else { 0.0 }));
+    }
+    let b = to_i32(cx, rt, call.arg(13))? as i16;
+    with_event(cx, d, |e| e.set_num("button", b as f64));
+    cx.slot_set(rt, call.this, "relatedTarget", if call.arg(14).is_undefined() { Value::NULL } else { call.arg(14) })?;
+    UNDEF
+}
+fn init_keyboard_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    init_ui_event(cx, rt, call)?;
+    let d = this_event(cx, rt, call)?;
+    let key = opt_str(cx, rt, call.arg(4))?.unwrap_or_default();
+    let loc = to_u32(cx, rt, call.arg(5))?;
+    with_event(cx, d, |e| {
+        e.set_str("key", Some(key.into()));
+        e.set_num("location", loc as f64);
+        e.set_num("detail", 0.0);
+    });
+    let mods = ["ctrlKey", "altKey", "shiftKey", "metaKey"];
+    for (i, n) in mods.iter().enumerate() {
+        let v = to_bool(rt, call.arg(6 + i));
+        with_event(cx, d, |e| e.set_num(n, if v { 1.0 } else { 0.0 }));
+    }
+    UNDEF
+}
+
+fn mouse_page(axis: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let d = this_event(cx, rt, call)?;
+        let (c, dispatching) = with_event(cx, d, |e| (e.num(if axis == 0 { "clientX" } else { "clientY" }), e.dispatching)).unwrap_or((0.0, false));
+        let _ = dispatching;
+        let vp = cx.host().viewport();
+        num(c + if axis == 0 { vp.scroll_x } else { vp.scroll_y })
+    }
+}
+fn mouse_offset(axis: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let d = this_event(cx, rt, call)?;
+        let c = with_event(cx, d, |e| e.num(if axis == 0 { "clientX" } else { "clientY" })).unwrap_or(0.0);
+        let t = cx.slot_get(rt, call.this, "target")?;
+        let origin = match cx.node_of(rt, t) {
+            Some(n) => cx.with_host(|h, doc| h.client_rects(doc, n)).first().map(|r| if axis == 0 { r.x } else { r.y }).unwrap_or(0.0),
+            None => 0.0,
+        };
+        num(c - origin)
+    }
+}
+
+pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    let et = Cls::new(cx, "EventTarget")
+        .ctor(|cx, rt, call| {
+            let c = cx.c().get("EventTarget");
+            let v = cx.new_obj_for(rt, call, c, ObjData::Plain)?;
+            Ok(v)
+        })
+        .method("addEventListener", 2, add_event_listener)
+        .method("removeEventListener", 2, remove_event_listener)
+        .method("dispatchEvent", 1, dispatch_event)
+        .obj(rt, reg);
+    let _ = et;
+    let ev = Cls::new(cx, "Event")
+        .ctor(event_ctor("Event"))
+        .getter("type", |cx, rt, call| {
+            let d = this_event(cx, rt, call)?;
+            let t = with_event(cx, d, |e| e.ty.clone()).unwrap_or_else(|| "".into());
+            sv(rt, &t)
+        })
+        .getter("target", ev_js("target", true))
+        .getter("srcElement", ev_js("target", true))
+        .getter("currentTarget", ev_js("currentTarget", true))
+        .method("composedPath", 0, composed_path)
+        .getter("eventPhase", |cx, rt, call| {
+            let d = this_event(cx, rt, call)?;
+            num(with_event(cx, d, |e| e.phase).unwrap_or(0) as f64)
+        })
+        .method("stopPropagation", 0, |cx, rt, call| {
+            let d = this_event(cx, rt, call)?;
+            with_event(cx, d, |e| e.stop = true);
+            UNDEF
+        })
+        .accessor(
+            "cancelBubble",
+            |cx, rt, call| {
+                let d = this_event(cx, rt, call)?;
+                boolean(with_event(cx, d, |e| e.stop).unwrap_or(false))
+            },
+            |cx, rt, call| {
+                let d = this_event(cx, rt, call)?;
+                if to_bool(rt, call.arg(0)) {
+                    with_event(cx, d, |e| e.stop = true);
+                }
+                UNDEF
+            },
+        )
+        .method("stopImmediatePropagation", 0, |cx, rt, call| {
+            let d = this_event(cx, rt, call)?;
+            with_event(cx, d, |e| {
+                e.stop = true;
+                e.stop_immediate = true
+            });
+            UNDEF
+        })
+        .getter("bubbles", |cx, rt, call| {
+            let d = this_event(cx, rt, call)?;
+            boolean(with_event(cx, d, |e| e.bubbles).unwrap_or(false))
+        })
+        .getter("cancelable", |cx, rt, call| {
+            let d = this_event(cx, rt, call)?;
+            boolean(with_event(cx, d, |e| e.cancelable).unwrap_or(false))
+        })
+        .accessor(
+            "returnValue",
+            |cx, rt, call| {
+                let d = this_event(cx, rt, call)?;
+                boolean(!with_event(cx, d, |e| e.canceled).unwrap_or(false))
+            },
+            |cx, rt, call| {
+                let d = this_event(cx, rt, call)?;
+                if !to_bool(rt, call.arg(0)) {
+                    with_event(cx, d, |e| {
+                        if e.cancelable && !e.in_passive {
+                            e.canceled = true
+                        }
+                    });
+                }
+                UNDEF
+            },
+        )
+        .method("preventDefault", 0, prevent_default)
+        .getter("defaultPrevented", |cx, rt, call| {
+            let d = this_event(cx, rt, call)?;
+            boolean(with_event(cx, d, |e| e.canceled).unwrap_or(false))
+        })
+        .getter("composed", |cx, rt, call| {
+            let d = this_event(cx, rt, call)?;
+            boolean(with_event(cx, d, |e| e.composed).unwrap_or(false))
+        })
+        .getter("isTrusted", |cx, rt, call| {
+            let d = this_event(cx, rt, call)?;
+            boolean(with_event(cx, d, |e| e.trusted).unwrap_or(false))
+        })
+        .getter("timeStamp", |cx, rt, call| {
+            let d = this_event(cx, rt, call)?;
+            num(with_event(cx, d, |e| e.time).unwrap_or(0.0))
+        })
+        .method("initEvent", 1, init_event)
+        .obj(rt, reg);
+    crate::classes::constants(rt, ev, &[("NONE", 0), ("CAPTURING_PHASE", 1), ("AT_TARGET", 2), ("BUBBLING_PHASE", 3)])?;
+    for &(name, parent, members) in EVENT_CLASSES {
+        let mut c = Cls::new(cx, name).parent(reg.get(parent)).ctor(event_ctor(name));
+        for &(m, f) in members {
+            c = match f {
+                F::N => c.getter(m, ev_num(m)),
+                F::B => c.getter(m, ev_bool(m)),
+                F::S => c.getter(m, ev_str(m, false)),
+                F::Sn => c.getter(m, ev_str(m, true)),
+                F::J => c.getter(m, ev_js(m, true)),
+                F::Ju => c.getter(m, ev_js(m, false)),
+            };
+        }
+        c = match name {
+            "CustomEvent" => c.method("initCustomEvent", 1, init_custom_event),
+            "UIEvent" => c.method("initUIEvent", 1, init_ui_event),
+            "MouseEvent" => c
+                .method("initMouseEvent", 1, init_mouse_event)
+                .method("getModifierState", 1, modifier_state)
+                .getter("pageX", mouse_page(0))
+                .getter("pageY", mouse_page(1))
+                .getter("x", ev_num("clientX"))
+                .getter("y", ev_num("clientY"))
+                .getter("offsetX", mouse_offset(0))
+                .getter("offsetY", mouse_offset(1)),
+            "KeyboardEvent" => c.method("initKeyboardEvent", 1, init_keyboard_event).method("getModifierState", 1, modifier_state),
+            "PointerEvent" => c.method("getCoalescedEvents", 0, |_, rt, _| Ok(array(rt, &[]))).method("getPredictedEvents", 0, |_, rt, _| Ok(array(rt, &[]))),
+            "BeforeUnloadEvent" => c.accessor(
+                "returnValue",
+                |cx, rt, call| {
+                    let d = this_event(cx, rt, call)?;
+                    let v = with_event(cx, d, |e| e.str("returnValue")).flatten().unwrap_or_else(|| "".into());
+                    sv(rt, &v)
+                },
+                |cx, rt, call| {
+                    let d = this_event(cx, rt, call)?;
+                    let v = arg_str(cx, rt, call, 0)?;
+                    with_event(cx, d, |e| {
+                        if e.cancelable {
+                            e.canceled = true
+                        }
+                        e.set_str("returnValue", Some(v.into()))
+                    });
+                    UNDEF
+                },
+            ),
+            _ => c,
+        };
+        let id = c.obj(rt, reg);
+        match name {
+            "KeyboardEvent" => crate::classes::constants(rt, id, &[("DOM_KEY_LOCATION_STANDARD", 0), ("DOM_KEY_LOCATION_LEFT", 1), ("DOM_KEY_LOCATION_RIGHT", 2), ("DOM_KEY_LOCATION_NUMPAD", 3)])?,
+            "WheelEvent" => crate::classes::constants(rt, id, &[("DOM_DELTA_PIXEL", 0), ("DOM_DELTA_LINE", 1), ("DOM_DELTA_PAGE", 2)])?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Despacha un evento simple (`Event`) en un objetivo.
+pub(crate) fn fire(cx: &Cx, rt: &mut Runtime, target: Tgt, ty: &str, bubbles: bool, cancelable: bool, trusted: bool) -> Res<bool> {
+    let tv = match target {
+        Tgt::Window => rt.global_object(),
+        Tgt::Node(n) => cx.wrap(rt, n)?,
+        Tgt::Obj(_) => return Ok(true),
+    };
+    let (ev, d) = new_event(cx, rt, "Event", ty, bubbles, cancelable)?;
+    with_event(cx, d, |e| e.trusted = trusted);
+    dispatch(cx, rt, target, tv, ev, d)
+}
+/// Despacha un evento simple en un objeto JS (XHR, senales...).
+pub(crate) fn fire_at(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, bubbles: bool, cancelable: bool) -> Res<bool> {
+    let t = target_of(cx, rt, tv)?;
+    let (ev, d) = new_event(cx, rt, "Event", ty, bubbles, cancelable)?;
+    with_event(cx, d, |e| e.trusted = true);
+    dispatch(cx, rt, t, tv, ev, d)
+}
+
+
+/// `unhandledrejection` en la ventana; si nadie lo cancela, a la consola.
+pub(crate) fn unhandled_rejection(cx: &Cx, rt: &mut Runtime, promise: Value) -> Res<()> {
+    let reason = match rt.promise_state(promise) {
+        Some(Err(r)) => r,
+        _ => return Ok(()),
+    };
+    let (ev, d) = new_event(cx, rt, "PromiseRejectionEvent", "unhandledrejection", false, true)?;
+    with_event(cx, d, |e| e.trusted = true);
+    cx.slot_set(rt, ev, "promise", promise)?;
+    cx.slot_set(rt, ev, "reason", reason)?;
+    let g = rt.global_object();
+    if dispatch(cx, rt, Tgt::Window, g, ev, d)? {
+        let (msg, src, line, _) = describe(cx, rt, reason);
+        cx.host().console(crate::host::ConsoleLevel::Error, &format!("Uncaught (in promise) {msg}"), &src, line);
+    }
+    Ok(())
+}

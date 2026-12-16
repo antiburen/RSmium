@@ -1,0 +1,234 @@
+//! Fase 2: DOM.
+
+mod common;
+use common::*;
+
+#[test]
+fn nodos_basicos() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const d = document.createElement('DIV');
+        eq(d.nodeType, 1); eq(d.tagName, 'DIV'); eq(d.localName, 'div'); eq(d.namespaceURI, 'http://www.w3.org/1999/xhtml');
+        assert(d instanceof HTMLDivElement && d instanceof HTMLElement && d instanceof Element && d instanceof Node && d instanceof EventTarget);
+        const t = document.createTextNode('hola');
+        d.appendChild(t);
+        eq(d.textContent, 'hola'); eq(t.parentNode, d); eq(t.nodeName, '#text'); eq(t.data, 'hola'); eq(t.length, 4);
+        d.append('x', document.createElement('b'), 'y');
+        eq(d.childNodes.length, 4); eq(d.children.length, 1); eq(d.firstElementChild.tagName, 'B');
+        const live = d.childNodes; d.prepend('0'); eq(live.length, 5); eq(live[0].data, '0');
+        eq(d.lastChild.data, 'y'); eq(d.lastChild.previousSibling.tagName, 'B');
+        d.normalize(); eq(d.childNodes.length, 3, 'normalize'); eq(d.firstChild.data, '0holax');
+        throws(() => d.appendChild(d), 'HierarchyRequestError');
+        throws(() => document.appendChild(document.createElement('p')), 'HierarchyRequestError');
+        throws(() => d.removeChild(document.body), 'NotFoundError');
+        const c = d.cloneNode(true); assert(c.isEqualNode(d)); assert(c !== d); eq(c.parentNode, null);
+        eq(d.compareDocumentPosition(d.firstChild), Node.DOCUMENT_POSITION_CONTAINED_BY | Node.DOCUMENT_POSITION_FOLLOWING);
+        document.body.appendChild(d); assert(d.isConnected); assert(document.contains(d.firstChild));
+        eq(d.ownerDocument, document); eq(d.getRootNode(), document);
+        const b = d.querySelector('b'); b.replaceWith('Z'); eq(d.textContent, '0holaxZy');
+        d.firstChild.splitText(2); eq(d.firstChild.data, '0h'); eq(d.firstChild.nextSibling.data, 'olax');
+        eq(d.firstChild.wholeText, '0holaxZy');
+        d.replaceChildren(); eq(d.childNodes.length, 0);
+        eq(Node.ELEMENT_NODE, 1); eq(d.TEXT_NODE, 3);
+        "#,
+    );
+}
+
+#[test]
+fn atributos_y_listas() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const d = document.createElement('div');
+        d.setAttribute('ID', 'a'); eq(d.id, 'a'); eq(d.getAttribute('id'), 'a');
+        d.className = 'x y'; eq(d.classList.length, 2); assert(d.classList.contains('y'));
+        d.classList.add('z', 'x'); eq(d.className, 'x y z');
+        d.classList.remove('x'); eq(d.className, 'y z');
+        eq(d.classList.toggle('w'), true); eq(d.classList.toggle('w'), false);
+        assert(d.classList.replace('y', 'q')); eq(d.className, 'q z');
+        throws(() => d.classList.add(''), 'SyntaxError');
+        throws(() => d.classList.add('a b'), 'InvalidCharacterError');
+        eq([...d.classList].join(), 'q,z');
+        eq(d.classList, d.classList, 'misma lista');
+        d.dataset.fooBar = '1'; eq(d.getAttribute('data-foo-bar'), '1'); eq(d.dataset.fooBar, '1');
+        assert('fooBar' in d.dataset); delete d.dataset.fooBar; eq(d.hasAttribute('data-foo-bar'), false);
+        eq(d.attributes.length, 2); const a = d.attributes[0]; eq(a.name, 'id'); eq(a.value, 'a'); eq(a.ownerElement, d);
+        eq(d.getAttributeNode('id'), a, 'identidad Attr'); a.value = 'b'; eq(d.id, 'b');
+        d.removeAttribute('id'); eq(a.ownerElement, null); eq(a.value, 'b');
+        d.setAttributeNode(a); eq(d.id, 'b');
+        assert(d.toggleAttribute('hidden')); assert(d.hidden);
+        d.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', '#x');
+        eq(d.getAttributeNS('http://www.w3.org/1999/xlink', 'href'), '#x');
+        eq(d.getAttributeNames().join(), 'class,id,hidden,xlink:href');
+        throws(() => d.setAttribute('a b', '1'), 'InvalidCharacterError');
+        "#,
+    );
+}
+
+#[test]
+fn html_y_selectores() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const b = document.body;
+        b.innerHTML = '<ul id=l><li class=a>1</li><li class="a b">2</li><li>3</li></ul><p>t<script>window.mal = 1<\/script></p>';
+        eq(window.mal, undefined, 'innerHTML no ejecuta scripts');
+        eq(b.querySelectorAll('li.a').length, 2);
+        eq(document.getElementById('l').children.length, 3);
+        eq(b.querySelector('li:nth-child(2)').textContent, '2');
+        const li = b.querySelector('.b'); eq(li.closest('ul').id, 'l'); assert(li.matches('ul > li.b'));
+        throws(() => b.querySelector('##'), 'SyntaxError');
+        const coll = document.getElementsByTagName('li'); eq(coll.length, 3);
+        b.querySelector('ul').appendChild(document.createElement('li')); eq(coll.length, 4, 'coleccion viva');
+        eq(document.getElementsByClassName('a').length, 2);
+        eq(b.querySelector('ul').outerHTML.slice(0, 13), '<ul id="l"><l');
+        b.querySelector('p').insertAdjacentHTML('beforeend', '<i>x</i>');
+        eq(b.querySelector('p').lastChild.tagName, 'I');
+        b.querySelector('p').insertAdjacentText('afterbegin', 'A'); eq(b.querySelector('p').firstChild.data, 'A');
+        const tpl = document.createElement('template'); tpl.innerHTML = '<b>t</b>';
+        eq(tpl.childNodes.length, 0); eq(tpl.content.firstChild.tagName, 'B'); eq(tpl.innerHTML, '<b>t</b>');
+        const imp = document.importNode(tpl.content, true); eq(imp.firstChild.textContent, 't');
+        const all = b.querySelectorAll('*'); assert(all.length > 5); all.forEach(e => assert(e.nodeType === 1));
+        eq(document.title, 'prueba'); document.title = 'nuevo'; eq(document.querySelector('title').textContent, 'nuevo');
+        eq(document.head.nodeName, 'HEAD'); eq(document.doctype.name, 'html'); eq(document.compatMode, 'CSS1Compat');
+        "#,
+    );
+}
+
+#[test]
+fn parser_y_serializador() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const p = new DOMParser();
+        const d = p.parseFromString('<p id=a>hola</p><script>window.mal=1<\/script>', 'text/html');
+        eq(d.getElementById('a').textContent, 'hola'); eq(window.mal, undefined);
+        assert(d instanceof Document); eq(d.body.childNodes.length, 2);
+        const x = p.parseFromString('<root xmlns="urn:x"><a:b xmlns:a="urn:a" c="1">t</a:b><e/></root>', 'application/xml');
+        eq(x.documentElement.namespaceURI, 'urn:x'); eq(x.documentElement.firstChild.prefix, 'a');
+        eq(x.documentElement.firstChild.localName, 'b'); eq(x.documentElement.firstChild.namespaceURI, 'urn:a');
+        const s = new XMLSerializer().serializeToString(x.documentElement);
+        assert(s.indexOf('<a:b xmlns:a="urn:a" c="1">t</a:b>') >= 0, s);
+        const bad = p.parseFromString('<a><b></a>', 'text/xml');
+        eq(bad.documentElement.localName, 'parsererror');
+        throws(() => p.parseFromString('', 'text/plain'), 'TypeError');
+        const h = document.implementation.createHTMLDocument('t'); eq(h.title, 't'); assert(h.body);
+        const dd = document.implementation.createDocument(null, 'r'); eq(dd.documentElement.localName, 'r');
+        "#,
+    );
+}
+
+#[test]
+fn rangos_y_recorridos() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const b = document.body; b.innerHTML = '<p>abcdef</p><p>ghi</p>';
+        const t = b.firstChild.firstChild;
+        const r = document.createRange(); r.setStart(t, 1); r.setEnd(b.lastChild.firstChild, 2);
+        eq(r.toString(), 'bcdefgh'); eq(r.commonAncestorContainer, b);
+        const f = r.cloneContents(); eq(f.textContent, 'bcdefgh');
+        t.insertData(0, 'X'); eq(r.startOffset, 2, 'rango vivo');
+        r.deleteContents(); eq(b.textContent, 'Xai'); eq(r.collapsed, true);
+        b.innerHTML = '<div><span>1</span><span>2</span></div>';
+        const w = document.createTreeWalker(b, NodeFilter.SHOW_ELEMENT);
+        const names = []; while (w.nextNode()) names.push(w.currentNode.tagName); eq(names.join(), 'DIV,SPAN,SPAN');
+        const it = document.createNodeIterator(b, NodeFilter.SHOW_TEXT, { acceptNode: n => n.data === '2' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP });
+        eq(it.nextNode().data, '2'); eq(it.nextNode(), null);
+        const sel = getSelection(); sel.selectAllChildren(b.firstChild); eq(sel.toString(), '12'); eq(sel.rangeCount, 1);
+        sel.collapse(b, 0); assert(sel.isCollapsed); sel.removeAllRanges(); eq(sel.rangeCount, 0);
+        const r2 = new Range(); r2.selectNodeContents(b.firstChild); const sp = document.createElement('em');
+        r2.surroundContents(sp); eq(b.firstChild.firstChild.tagName, 'EM');
+        "#,
+    );
+}
+
+#[test]
+fn mutation_observer() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        window.recs = [];
+        const d = document.createElement('div'); document.body.appendChild(d);
+        window.mo = new MutationObserver((list, obs) => { for (const r of list) recs.push(r.type + ':' + (r.attributeName || '') + ':' + (r.oldValue || '') + ':' + r.addedNodes.length + ':' + r.removedNodes.length); });
+        mo.observe(d, { attributes: true, attributeOldValue: true, childList: true, subtree: true, characterData: true });
+        d.setAttribute('a', '1'); d.setAttribute('a', '2');
+        d.appendChild(document.createTextNode('x')); d.firstChild.data = 'y'; d.firstChild.remove();
+        eq(mo.takeRecords().length, 5); d.id = 'q';
+        "#,
+    );
+    check(&mut w, "eq(recs.join('|'), 'attributes:id::0:0'); mo.disconnect(); document.body.firstChild.id = 'z';");
+    check(&mut w, "eq(recs.length, 1);");
+}
+
+#[test]
+fn formularios() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<form id=f action="/enviar"><input name=a value=1><input name=b type=checkbox checked><input type=radio name=r value=x checked><input type=radio name=r value=y>' +
+          '<select name=s><option>uno<option selected value=2>dos</select><textarea name=t>txt</textarea><input name=req required><button id=go>Go</button></form>';
+        const f = document.forms[0]; eq(f, document.getElementById('f'));
+        eq(f.elements.length, 8); eq(f.elements.a.value, '1'); eq(f.a.value, '1', 'acceso con nombre');
+        const i = f.elements[0]; i.value = 'nuevo'; eq(i.value, 'nuevo'); eq(i.getAttribute('value'), '1'); eq(i.defaultValue, '1');
+        const s = f.elements.s; eq(s.value, '2'); eq(s.selectedIndex, 1); s.selectedIndex = 0; eq(s.value, 'uno');
+        eq(s.options.length, 2); s.options.add(new Option('tres', '3')); eq(s.length, 3);
+        const r = document.querySelectorAll('[type=radio]'); r[1].checked = true; eq(r[0].checked, false);
+        eq(f.elements.r.value, 'y'); eq(f.elements.t.value, 'txt');
+        const req = f.elements.req; eq(req.validity.valueMissing, true); eq(req.checkValidity(), false); eq(f.checkValidity(), false);
+        req.value = 'ok'; eq(req.validity.valid, true);
+        const n = document.createElement('input'); n.type = 'number'; n.value = 'abc'; eq(n.value, ''); n.value = '5'; eq(n.valueAsNumber, 5);
+        n.min = '10'; eq(n.validity.rangeUnderflow, true); n.stepUp(); eq(n.value, '10');
+        const e = document.createElement('input'); e.type = 'email'; e.value = 'x'; eq(e.validity.typeMismatch, true);
+        const p = document.createElement('input'); p.pattern = '[a-z]+'; p.value = 'ABC'; eq(p.validity.patternMismatch, true);
+        const cb = f.elements.b; cb.click(); eq(cb.checked, false);
+        const fd = []; f.addEventListener('submit', ev => { fd.push(ev.submitter && ev.submitter.id); ev.preventDefault(); });
+        document.getElementById('go').click(); eq(fd.join(), 'go');
+        window.fdCount = fd.length;
+        f.requestSubmit && (f.onsubmit = null);
+        "#,
+    );
+    // Envio real: navega con los datos codificados.
+    check(&mut w, "const f = document.forms[0]; f.submit();");
+    let nav = sh.navigations.borrow();
+    let last = nav.last().expect("navegacion");
+    assert!(last.url.starts_with("https://example.test/enviar?a=nuevo&r=y&s=uno&t=txt&req=ok"), "{}", last.url);
+}
+
+#[test]
+fn elementos_html() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const a = document.createElement('a'); a.href = 'sub/x.html?q=1#h';
+        eq(a.href, 'https://example.test/dir/sub/x.html?q=1#h'); eq(a.pathname, '/dir/sub/x.html'); eq(a.search, '?q=1'); eq(a.hash, '#h'); eq(a.host, 'example.test');
+        a.search = 'z=2'; eq(a.getAttribute('href'), 'https://example.test/dir/sub/x.html?z=2#h');
+        const img = new Image(10, 20); eq(img.width, 10); eq(img.getAttribute('height'), '20'); assert(img instanceof HTMLImageElement);
+        img.src = '/i.png'; eq(img.src, 'https://example.test/i.png'); eq(img.crossOrigin, null); img.crossOrigin = 'x'; eq(img.crossOrigin, 'anonymous');
+        const inp = document.createElement('input'); eq(inp.type, 'text'); inp.type = 'BOGUS'; eq(inp.type, 'text'); eq(inp.size, 20); throws(() => inp.size = 0, 'IndexSizeError');
+        const ol = document.createElement('ol'); eq(ol.start, 1); ol.setAttribute('start', 'x'); eq(ol.start, 1);
+        const td = document.createElement('td'); eq(td.colSpan, 1);
+        const t = document.createElement('table'); const row = t.insertRow(); row.insertCell().textContent = 'c'; eq(t.rows.length, 1); eq(t.tBodies.length, 1); eq(row.cells[0].textContent, 'c');
+        t.createCaption().textContent = 'cap'; eq(t.firstChild.tagName, 'CAPTION');
+        const c = document.createElement('canvas'); eq(c.width, 300); eq(c.getContext('2d'), null);
+        eq(typeof HTMLMediaElement.prototype.play, 'undefined', 'sin reproduccion');
+        const dl = document.createElement('dialog'); document.body.append(dl); dl.showModal(); assert(dl.open); dl.close('r'); eq(dl.returnValue, 'r'); assert(!dl.open);
+        const u = document.createElement('foo'); assert(u instanceof HTMLUnknownElement); assert(document.createElement('x-y').constructor === HTMLElement);
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); assert(svg instanceof SVGSVGElement); eq(svg.tagName, 'svg');
+        svg.setAttribute('class', 'k'); eq(svg.className.baseVal, 'k');
+        const div = document.createElement('div'); div.innerHTML = 'a<br>b<p>c</p>'; eq(div.innerText, 'a\nb\nc');
+        div.tabIndex = 3; eq(div.tabIndex, 3); eq(document.createElement('button').tabIndex, 0); eq(document.createElement('span').tabIndex, -1);
+        const sel = document.createElement('select'); sel.innerHTML = '<option>a</option><option>b</option>'; eq(sel.selectedOptions.length, 1); sel.multiple = true; eq(sel.selectedOptions.length, 0);
+        const det = document.createElement('details'); det.open = true; eq(det.getAttribute('open'), '');
+        "#,
+    );
+}

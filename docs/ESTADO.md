@@ -16,7 +16,8 @@
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio; **motor de páginas provisional que solo muestra texto** |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
-| el resto | En desarrollo o pendiente |
+| webapi | API web para scripts: DOM, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento; aún sin conectar al motor |
+| engine | En desarrollo |
 
 ## html
 
@@ -157,3 +158,20 @@ No soportado o pendiente:
 - Más allá de 150 niveles de cajas, el contenido se aplana como hermanos.
 - Consumo alto en páginas de mucho texto: unos 57 MiB para 10 000 párrafos.
 - Una caja ajustada al contenido con `overflow: auto` no se ensancha al aparecer la barra de desplazamiento.
+
+## webapi
+
+Conformidad medida con web-platform-tests (`dom`, `html/dom` y `domparsing`): 64 786 de 73 544 subpruebas (88,1 %).
+La cifra la domina `html/dom`, casi todo reflexión de atributos (95,6 %); sin ese directorio es el 49,7 %.
+El arnés solo termina en 722 de 1 302 archivos, sobre todo por la falta de iframes.
+
+Contra la huella digital: `navigator` y `screen` dan valores genéricos y redondeados, `performance.now` tiene
+0,1 ms de resolución y no existen `deviceMemory`, `connection`, `getBattery` ni `userAgentData`.
+
+No soportado (las API ausentes faltan de verdad, no son simulacros):
+- Shadow DOM, custom elements, Web Animations, fullscreen y popover.
+- `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
+- Contextos de canvas, WebGL, reproducción de medios, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
+- Iframes sin documento propio; módulos ES sin evaluar; XHR síncrono; `document.write` fuera del análisis.
+- La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
+- Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.

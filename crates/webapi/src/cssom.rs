@@ -1,0 +1,630 @@
+//! CSSOM basico: `element.style`, `getComputedStyle`, `document.styleSheets`,
+//! `CSSStyleSheet` (`cssRules`, `insertRule`, `deleteRule`, `disabled`) y
+//! `CSSStyleRule`. Las hojas las guarda el integrador; aqui solo se piden.
+
+use crate::bind::*;
+use crate::cx::{Cx, Res, UNDEF};
+use crate::exc::dom_err;
+use crate::obj::ObjData;
+use rsm_css::{CssRule, DeclarationBlock, LonghandId, ParseOptions, PropertyId};
+use rsm_dom::NodeId;
+use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use std::rc::Rc;
+
+#[derive(Clone)]
+pub(crate) enum StyleData {
+    Inline(NodeId),
+    Computed { node: NodeId, pseudo: Option<String> },
+    /// Regla de estilo: hoja y ruta de indices.
+    Rule { sheet: u64, path: Vec<usize> },
+}
+
+pub(crate) struct SheetData {
+    pub id: u64,
+    pub href: Option<String>,
+    pub title: Option<String>,
+    pub media: String,
+}
+
+/// `font-size` -> `fontSize` y viceversa.
+fn camel_to_kebab(name: &str) -> String {
+    if name.starts_with("--") {
+        return name.to_string();
+    }
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+        let _ = i;
+    }
+    if let Some(rest) = out.strip_prefix("webkit-") {
+        return format!("-webkit-{rest}");
+    }
+    if out == "css-float" {
+        return "float".into();
+    }
+    out
+}
+
+fn style_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<StyleData> {
+    let d = cx.obj_data(rt, v)?;
+    match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Style(s)) => Some((**s).clone()),
+        _ => None,
+    }
+}
+fn this_style(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<StyleData> {
+    match style_data(cx, rt, call.this) {
+        Some(s) => Ok(s),
+        None => Err(cx.type_error(rt, "Illegal invocation")),
+    }
+}
+
+fn opts(cx: &Cx) -> ParseOptions {
+    ParseOptions { quirks: cx.doc().quirks_mode == rsm_dom::QuirksMode::Quirks, base: Some(crate::page::base_url(cx).as_str().into()) }
+}
+
+fn inline_block(cx: &Cx, n: NodeId) -> DeclarationBlock {
+    let text = crate::domcore::get_attr(&cx.doc(), n, "style").unwrap_or_default();
+    DeclarationBlock::parse(&text, &opts(cx))
+}
+
+fn rule_block(cx: &Cx, sheet: u64, path: &[usize]) -> Option<DeclarationBlock> {
+    let s = cx.host().style_sheet(sheet)?;
+    let rule = rule_at(&s.rules, path)?;
+    match rule {
+        CssRule::Style(r) => Some((*r.block).clone()),
+        _ => None,
+    }
+}
+fn rule_at<'a>(rules: &'a [CssRule], path: &[usize]) -> Option<&'a CssRule> {
+    let (first, rest) = path.split_first()?;
+    let r = rules.get(*first)?;
+    if rest.is_empty() { Some(r) } else { rule_at(r.child_rules(), rest) }
+}
+fn rule_at_mut<'a>(rules: &'a mut [CssRule], path: &[usize]) -> Option<&'a mut CssRule> {
+    let (first, rest) = path.split_first()?;
+    let r = rules.get_mut(*first)?;
+    if rest.is_empty() {
+        return Some(r);
+    }
+    match r {
+        CssRule::Style(s) => rule_at_mut(&mut s.rules, rest),
+        CssRule::Media { rules, .. } | CssRule::Supports { rules, .. } | CssRule::Layer { rules, .. } => rule_at_mut(rules, rest),
+        _ => None,
+    }
+}
+
+/// Bloque de declaraciones actual del objeto (computado: `None`).
+fn block_of(cx: &Cx, s: &StyleData) -> Option<DeclarationBlock> {
+    match s {
+        StyleData::Inline(n) => Some(inline_block(cx, *n)),
+        StyleData::Rule { sheet, path } => rule_block(cx, *sheet, path),
+        StyleData::Computed { .. } => None,
+    }
+}
+fn write_block(cx: &Cx, rt: &mut Runtime, s: &StyleData, b: &DeclarationBlock) -> Res<()> {
+    match s {
+        StyleData::Inline(n) => crate::domcore::set_attribute(cx, rt, *n, None, None, "style", &b.css_text()),
+        StyleData::Rule { sheet, path } => {
+            let p = path.clone();
+            let nb = b.clone();
+            cx.host().modify_style_sheet(*sheet, &mut |sh| {
+                if let Some(CssRule::Style(r)) = rule_at_mut(&mut sh.rules, &p) {
+                    *r.block_mut() = nb.clone();
+                }
+            });
+            Ok(())
+        }
+        StyleData::Computed { .. } => Err(dom_err(cx, rt, "NoModificationAllowedError", "Failed to set a property on 'CSSStyleDeclaration': These styles are computed, and therefore read-only.")),
+    }
+}
+
+fn computed_value(cx: &Cx, node: NodeId, pseudo: Option<&str>, name: &str) -> String {
+    if let Some(v) = cx.with_host(|h, d| h.used_value(d, node, pseudo, name)) {
+        return v;
+    }
+    match cx.with_host(|h, d| h.computed_style(d, node, pseudo)) {
+        Some(st) => st.resolved_value(name),
+        None => String::new(),
+    }
+}
+
+fn get_value(cx: &Cx, s: &StyleData, name: &str) -> String {
+    let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
+    match s {
+        StyleData::Computed { node, pseudo } => computed_value(cx, *node, pseudo.as_deref(), &name),
+        _ => block_of(cx, s).map(|b| b.property_value(&name)).unwrap_or_default(),
+    }
+}
+fn set_value(cx: &Cx, rt: &mut Runtime, s: &StyleData, name: &str, value: &str, priority: &str) -> Res<()> {
+    if matches!(s, StyleData::Computed { .. }) {
+        return write_block(cx, rt, s, &DeclarationBlock::parse("", &opts(cx)));
+    }
+    let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
+    if !name.starts_with("--") && PropertyId::parse(&name).is_none() {
+        return Ok(());
+    }
+    let important = priority.eq_ignore_ascii_case("important");
+    if !priority.is_empty() && !important {
+        return Ok(());
+    }
+    let mut b = block_of(cx, s).unwrap_or_else(|| DeclarationBlock::parse("", &opts(cx)));
+    let changed = b.set_property(&name, value, important, &opts(cx));
+    if changed || value.trim().is_empty() {
+        write_block(cx, rt, s, &b)?;
+    }
+    Ok(())
+}
+
+/// Objeto `CSSStyleDeclaration` (con la misma identidad en cada acceso si `cache`).
+fn style_object(cx: &Cx, rt: &mut Runtime, data: StyleData, owner: Value, cache: Option<&str>) -> HostResult {
+    if let Some(k) = cache {
+        let v = cx.slot_get(rt, owner, k)?;
+        if v.is_object() {
+            return Ok(v);
+        }
+    }
+    let c = cx.c().get("CSSStyleDeclaration");
+    let v = cx.new_obj(rt, c, ObjData::Style(Box::new(data)))?;
+    cx.slot_set(rt, v, "owner", owner)?;
+    if let Some(k) = cache {
+        cx.slot_set(rt, owner, k, v)?;
+    }
+    Ok(v)
+}
+
+pub(crate) fn style_mixin(c: Cls) -> Cls {
+    c.accessor(
+        "style",
+        |cx, rt, call| {
+            let n = crate::element::this_element(cx, rt, call)?;
+            style_object(cx, rt, StyleData::Inline(n), call.this, Some("style"))
+        },
+        |cx, rt, call| {
+            let n = crate::element::this_element(cx, rt, call)?;
+            let v = arg_str(cx, rt, call, 0)?;
+            crate::domcore::set_attribute(cx, rt, n, None, None, "style", &v)?;
+            UNDEF
+        },
+    )
+}
+
+pub(crate) fn get_computed_style(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    need(cx, rt, call, 1, "getComputedStyle")?;
+    let Some(n) = cx.node_of(rt, call.arg(0)).filter(|&n| cx.doc().element(n).is_some()) else {
+        return Err(cx.type_error(rt, "Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'."));
+    };
+    let pseudo = opt_str(cx, rt, call.arg(1))?.filter(|p| !p.is_empty()).map(|p| p.trim_start_matches(':').to_ascii_lowercase());
+    style_object(cx, rt, StyleData::Computed { node: n, pseudo }, call.arg(0), None)
+}
+
+fn decl_len(cx: &Cx, s: &StyleData) -> usize {
+    match s {
+        StyleData::Computed { node, pseudo } => {
+            if cx.with_host(|h, d| h.computed_style(d, *node, pseudo.as_deref())).is_some() {
+                LonghandId::ALL.len()
+            } else {
+                0
+            }
+        }
+        _ => block_of(cx, s).map_or(0, |b| b.len()),
+    }
+}
+fn decl_item(cx: &Cx, s: &StyleData, i: usize) -> Option<String> {
+    match s {
+        StyleData::Computed { .. } => LonghandId::ALL.get(i).map(|l| l.name().to_string()),
+        _ => block_of(cx, s).and_then(|b| b.item(i).map(|x| x.to_string())),
+    }
+}
+
+// ---- hojas ----
+
+fn sheet_object(cx: &Cx, rt: &mut Runtime, info: &crate::host::SheetInfo) -> HostResult {
+    let g = rt.global_object();
+    let cache = cx.slot_obj(rt, g, "sheets")?;
+    let key = info.id.to_string();
+    let v = get(cx, rt, cache, &key)?;
+    if v.is_object() {
+        return Ok(v);
+    }
+    let c = cx.c().get("CSSStyleSheet");
+    let v = cx.new_obj(rt, c, ObjData::Sheet(Box::new(SheetData { id: info.id, href: info.href.clone(), title: info.title.clone(), media: info.media.clone() })))?;
+    if let Some(o) = info.owner {
+        let w = cx.wrap(rt, o)?;
+        cx.slot_set(rt, v, "owner", w)?;
+    }
+    define(cx, rt, cache, &key, v)?;
+    Ok(v)
+}
+fn sheet_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
+    let d = cx.obj_data(rt, v)?;
+    match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Sheet(s)) => Some(s.id),
+        _ => None,
+    }
+}
+fn this_sheet(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
+    match sheet_of(cx, rt, call.this) {
+        Some(s) => Ok(s),
+        None => Err(cx.type_error(rt, "Illegal invocation")),
+    }
+}
+fn sheet_field(cx: &Cx, rt: &Runtime, v: Value, f: impl FnOnce(&SheetData) -> Option<String>) -> Option<String> {
+    let d = cx.obj_data(rt, v)?;
+    match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Sheet(s)) => f(s),
+        _ => None,
+    }
+}
+
+pub(crate) fn style_sheets(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let doc = crate::node::this_node(cx, rt, call)?;
+    if doc != cx.doc().root() {
+        return Ok(array(rt, &[]));
+    }
+    let infos = cx.with_host(|h, d| h.style_sheets(d));
+    let mut items = Vec::new();
+    for i in &infos {
+        items.push(sheet_object(cx, rt, i)?);
+    }
+    let a = array(rt, &items);
+    let c = cx.c().get("StyleSheetList");
+    let l = cx.new_obj(rt, c, ObjData::Plain)?;
+    cx.slot_set(rt, l, "a", a)?;
+    Ok(l)
+}
+
+/// `sheet` de `<style>` y `<link>`.
+pub(crate) fn sheet_owner_mixin(c: Cls) -> Cls {
+    c.getter("sheet", |cx, rt, call| {
+        let n = crate::element::this_element(cx, rt, call)?;
+        let infos = cx.with_host(|h, d| h.style_sheets(d));
+        match infos.iter().find(|i| i.owner == Some(n)) {
+            Some(i) => sheet_object(cx, rt, i),
+            None => Ok(Value::NULL),
+        }
+    })
+}
+
+fn rule_type(r: &CssRule) -> u16 {
+    match r {
+        CssRule::Style(_) => 1,
+        CssRule::Media { .. } => 4,
+        CssRule::Supports { .. } => 12,
+        _ => 0,
+    }
+}
+fn rule_object(cx: &Cx, rt: &mut Runtime, sheet_v: Value, sheet: u64, path: Vec<usize>, r: &CssRule) -> HostResult {
+    let class = match r {
+        CssRule::Style(_) => "CSSStyleRule",
+        CssRule::Media { .. } => "CSSMediaRule",
+        _ => "CSSRule",
+    };
+    let c = cx.c().get(class);
+    let v = cx.new_obj(rt, c, ObjData::Style(Box::new(StyleData::Rule { sheet, path })))?;
+    cx.slot_set(rt, v, "sheet", sheet_v)?;
+    Ok(v)
+}
+fn rules_list(cx: &Cx, rt: &mut Runtime, sheet_v: Value, sheet: u64, prefix: &[usize]) -> HostResult {
+    let Some(s) = cx.host().style_sheet(sheet) else { return Ok(array(rt, &[])) };
+    let rules: &[CssRule] = if prefix.is_empty() { &s.rules } else { rule_at(&s.rules, prefix).map_or(&[], |r| r.child_rules()) };
+    let mut items = Vec::new();
+    for (i, r) in rules.iter().enumerate() {
+        let mut p = prefix.to_vec();
+        p.push(i);
+        items.push(rule_object(cx, rt, sheet_v, sheet, p, r)?);
+    }
+    let a = array(rt, &items);
+    let c = cx.c().get("CSSRuleList");
+    let l = cx.new_obj(rt, c, ObjData::Plain)?;
+    cx.slot_set(rt, l, "a", a)?;
+    Ok(l)
+}
+fn rule_path(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<(u64, Vec<usize>)> {
+    match style_data(cx, rt, call.this) {
+        Some(StyleData::Rule { sheet, path }) => Ok((sheet, path)),
+        _ => Err(cx.type_error(rt, "Illegal invocation")),
+    }
+}
+fn with_rule<R>(cx: &Cx, sheet: u64, path: &[usize], f: impl FnOnce(&CssRule) -> R) -> Option<R> {
+    let s = cx.host().style_sheet(sheet)?;
+    rule_at(&s.rules, path).map(f)
+}
+
+fn list_get(cx: &Cx, rt: &mut Runtime, v: Value, i: u32) -> Res<Value> {
+    let a = cx.slot_get(rt, v, "a")?;
+    if !a.is_object() {
+        return Ok(Value::NULL);
+    }
+    let x = rt.get_index(a, i).map_err(|e| cx.jerr(e))?;
+    Ok(if x.is_undefined() { Value::NULL } else { x })
+}
+fn list_len(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<f64> {
+    let a = cx.slot_get(rt, v, "a")?;
+    if !a.is_object() {
+        return Ok(0.0);
+    }
+    Ok(get(cx, rt, a, "length")?.as_number().unwrap_or(0.0))
+}
+
+pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    Cls::new(cx, "CSSStyleDeclaration")
+        .accessor(
+            "cssText",
+            |cx, rt, call| {
+                let s = this_style(cx, rt, call)?;
+                let t = block_of(cx, &s).map(|b| b.css_text()).unwrap_or_default();
+                sv(rt, &t)
+            },
+            |cx, rt, call| {
+                let s = this_style(cx, rt, call)?;
+                let v = arg_str(cx, rt, call, 0)?;
+                let b = DeclarationBlock::parse(&v, &opts(cx));
+                write_block(cx, rt, &s, &b)?;
+                UNDEF
+            },
+        )
+        .getter("length", |cx, rt, call| {
+            let s = this_style(cx, rt, call)?;
+            num(decl_len(cx, &s) as f64)
+        })
+        .method("item", 1, |cx, rt, call| {
+            let s = this_style(cx, rt, call)?;
+            let i = to_u32(cx, rt, call.arg(0))?;
+            let v = decl_item(cx, &s, i as usize).unwrap_or_default();
+            sv(rt, &v)
+        })
+        .method("getPropertyValue", 1, |cx, rt, call| {
+            let s = this_style(cx, rt, call)?;
+            let name = arg_str(cx, rt, call, 0)?;
+            let v = get_value(cx, &s, &name);
+            sv(rt, &v)
+        })
+        .method("getPropertyPriority", 1, |cx, rt, call| {
+            let s = this_style(cx, rt, call)?;
+            let name = arg_str(cx, rt, call, 0)?;
+            let imp = block_of(cx, &s).is_some_and(|b| b.property_is_important(&name.to_ascii_lowercase()));
+            sv(rt, if imp { "important" } else { "" })
+        })
+        .method("setProperty", 2, |cx, rt, call| {
+            let s = this_style(cx, rt, call)?;
+            let name = arg_str(cx, rt, call, 0)?;
+            let value = if call.arg(1).is_null() { String::new() } else { arg_str(cx, rt, call, 1)? };
+            let pri = opt_str(cx, rt, call.arg(2))?.unwrap_or_default();
+            set_value(cx, rt, &s, &name, &value, &pri)?;
+            UNDEF
+        })
+        .method("removeProperty", 1, |cx, rt, call| {
+            let s = this_style(cx, rt, call)?;
+            let name = arg_str(cx, rt, call, 0)?.to_ascii_lowercase();
+            if matches!(s, StyleData::Computed { .. }) {
+                return Err(dom_err(cx, rt, "NoModificationAllowedError", "These styles are computed, and therefore read-only."));
+            }
+            let mut b = block_of(cx, &s).unwrap_or_else(|| DeclarationBlock::parse("", &opts(cx)));
+            let old = b.remove_property(&name);
+            if old.is_some() {
+                write_block(cx, rt, &s, &b)?;
+            }
+            sv(rt, &old.unwrap_or_default())
+        })
+        .getter("parentRule", |_, _, _| Ok(Value::NULL))
+        .accessor(
+            "cssFloat",
+            |cx, rt, call| {
+                let s = this_style(cx, rt, call)?;
+                let v = get_value(cx, &s, "float");
+                sv(rt, &v)
+            },
+            |cx, rt, call| {
+                let s = this_style(cx, rt, call)?;
+                let v = arg_str(cx, rt, call, 0)?;
+                set_value(cx, rt, &s, "float", &v, "")?;
+                UNDEF
+            },
+        )
+        .indexed(
+            |cx, rt, d, i| {
+                let s = match cx.s.borrow().objs.get(d) {
+                    Some(ObjData::Style(s)) => (**s).clone(),
+                    _ => return Ok(None),
+                };
+                Ok(decl_item(cx, &s, i as usize).map(|v| rt.string(&v)))
+            },
+            |cx, _, d| {
+                let s = match cx.s.borrow().objs.get(d) {
+                    Some(ObjData::Style(s)) => (**s).clone(),
+                    _ => return 0,
+                };
+                decl_len(cx, &s) as u32
+            },
+        )
+        .named_getter(|cx, rt, d, name| {
+            let kebab = camel_to_kebab(name);
+            if kebab.starts_with("--") || PropertyId::parse(&kebab).is_none() {
+                return Ok(None);
+            }
+            let s = match cx.s.borrow().objs.get(d) {
+                Some(ObjData::Style(s)) => (**s).clone(),
+                _ => return Ok(None),
+            };
+            let v = get_value(cx, &s, &kebab);
+            Ok(Some(rt.string(&v)))
+        })
+        .named_setter(|cx, rt, d, name, v| {
+            let kebab = camel_to_kebab(name);
+            if kebab.starts_with("--") || PropertyId::parse(&kebab).is_none() {
+                return Ok(false);
+            }
+            let s = match cx.s.borrow().objs.get(d) {
+                Some(ObjData::Style(s)) => (**s).clone(),
+                _ => return Ok(false),
+            };
+            let val = if v.is_null() { String::new() } else { to_str(cx, rt, v)? };
+            set_value(cx, rt, &s, &kebab, &val, "")?;
+            Ok(true)
+        })
+        .obj(rt, reg);
+    Cls::new(cx, "StyleSheetList")
+        .getter("length", |cx, rt, call| num(list_len(cx, rt, call.this)?))
+        .method("item", 1, |cx, rt, call| {
+            let i = to_u32(cx, rt, call.arg(0))?;
+            list_get(cx, rt, call.this, i)
+        })
+        .obj(rt, reg);
+    Cls::new(cx, "CSSRuleList")
+        .getter("length", |cx, rt, call| num(list_len(cx, rt, call.this)?))
+        .method("item", 1, |cx, rt, call| {
+            let i = to_u32(cx, rt, call.arg(0))?;
+            list_get(cx, rt, call.this, i)
+        })
+        .obj(rt, reg);
+    let ss = Cls::new(cx, "StyleSheet")
+        .getter("type", |_, rt, _| sv(rt, "text/css"))
+        .getter("href", |cx, rt, call| match sheet_field(cx, rt, call.this, |s| s.href.clone()) {
+            Some(h) => sv(rt, &h),
+            None => Ok(Value::NULL),
+        })
+        .getter("title", |cx, rt, call| match sheet_field(cx, rt, call.this, |s| s.title.clone()) {
+            Some(h) => sv(rt, &h),
+            None => Ok(Value::NULL),
+        })
+        .getter("ownerNode", |cx, rt, call| {
+            let v = cx.slot_get(rt, call.this, "owner")?;
+            Ok(if v.is_undefined() { Value::NULL } else { v })
+        })
+        .getter("parentStyleSheet", |_, _, _| Ok(Value::NULL))
+        .getter("media", |cx, rt, call| {
+            let m = sheet_field(cx, rt, call.this, |s| Some(s.media.clone())).unwrap_or_default();
+            sv(rt, &m)
+        })
+        .accessor(
+            "disabled",
+            |cx, rt, call| {
+                let id = this_sheet(cx, rt, call)?;
+                boolean(cx.host().style_sheet(id).is_some_and(|s| s.disabled))
+            },
+            |cx, rt, call| {
+                let id = this_sheet(cx, rt, call)?;
+                let v = to_bool(rt, call.arg(0));
+                cx.host().modify_style_sheet(id, &mut |s| s.disabled = v);
+                UNDEF
+            },
+        )
+        .plain(rt, reg);
+    Cls::new(cx, "CSSStyleSheet")
+        .parent(ss)
+        .getter("cssRules", |cx, rt, call| {
+            let id = this_sheet(cx, rt, call)?;
+            rules_list(cx, rt, call.this, id, &[])
+        })
+        .getter("rules", |cx, rt, call| {
+            let id = this_sheet(cx, rt, call)?;
+            rules_list(cx, rt, call.this, id, &[])
+        })
+        .getter("ownerRule", |_, _, _| Ok(Value::NULL))
+        .method("insertRule", 1, |cx, rt, call| {
+            let id = this_sheet(cx, rt, call)?;
+            let text = arg_str(cx, rt, call, 0)?;
+            let idx = if call.arg(1).is_undefined() { 0 } else { to_u32(cx, rt, call.arg(1))? as usize };
+            let mut res = Err(rsm_css::CssError::IndexSize);
+            let found = cx.host().modify_style_sheet(id, &mut |s| res = s.insert_rule(&text, idx));
+            match (found, res) {
+                (true, Ok(i)) => num(i as f64),
+                (_, Err(rsm_css::CssError::IndexSize)) => Err(dom_err(cx, rt, "IndexSizeError", "The index provided is larger than the number of rules.")),
+                _ => Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to parse the rule '{text}'."))),
+            }
+        })
+        .method("deleteRule", 1, |cx, rt, call| {
+            let id = this_sheet(cx, rt, call)?;
+            let idx = to_u32(cx, rt, call.arg(0))? as usize;
+            let mut res = Err(rsm_css::CssError::IndexSize);
+            cx.host().modify_style_sheet(id, &mut |s| res = s.delete_rule(idx));
+            match res {
+                Ok(()) => UNDEF,
+                Err(_) => Err(dom_err(cx, rt, "IndexSizeError", "The index provided is larger than the number of rules.")),
+            }
+        })
+        .obj(rt, reg);
+    let rule = Cls::new(cx, "CSSRule")
+        .getter("type", |cx, rt, call| {
+            let (s, p) = rule_path(cx, rt, call)?;
+            num(with_rule(cx, s, &p, rule_type).unwrap_or(0) as f64)
+        })
+        .getter("cssText", |cx, rt, call| {
+            let (s, p) = rule_path(cx, rt, call)?;
+            let t = with_rule(cx, s, &p, |r| r.css_text()).unwrap_or_default();
+            sv(rt, &t)
+        })
+        .getter("parentStyleSheet", |cx, rt, call| cx.slot_get(rt, call.this, "sheet"))
+        .getter("parentRule", |_, _, _| Ok(Value::NULL))
+        .obj(rt, reg);
+    crate::classes::constants(rt, rule, &[("STYLE_RULE", 1), ("CHARSET_RULE", 2), ("IMPORT_RULE", 3), ("MEDIA_RULE", 4), ("FONT_FACE_RULE", 5), ("PAGE_RULE", 6), ("KEYFRAMES_RULE", 7), ("KEYFRAME_RULE", 8), ("NAMESPACE_RULE", 10), ("SUPPORTS_RULE", 12)])?;
+    Cls::new(cx, "CSSStyleRule")
+        .parent(rule)
+        .accessor(
+            "selectorText",
+            |cx, rt, call| {
+                let (s, p) = rule_path(cx, rt, call)?;
+                let t = with_rule(cx, s, &p, |r| {
+                    let full = r.css_text();
+                    full.split_once('{').map(|x| x.0.trim().to_string()).unwrap_or_default()
+                })
+                .unwrap_or_default();
+                sv(rt, &t)
+            },
+            |cx, rt, call| {
+                let (s, p) = rule_path(cx, rt, call)?;
+                let v = arg_str(cx, rt, call, 0)?;
+                cx.host().modify_style_sheet(s, &mut |sh| {
+                    if let Some(CssRule::Style(r)) = rule_at_mut(&mut sh.rules, &p) {
+                        r.set_selector_text(&v);
+                    }
+                });
+                UNDEF
+            },
+        )
+        .getter("style", |cx, rt, call| {
+            let (s, p) = rule_path(cx, rt, call)?;
+            style_object(cx, rt, StyleData::Rule { sheet: s, path: p }, call.this, Some("style"))
+        })
+        .getter("cssRules", |cx, rt, call| {
+            let (s, p) = rule_path(cx, rt, call)?;
+            let sheet = cx.slot_get(rt, call.this, "sheet")?;
+            rules_list(cx, rt, sheet, s, &p)
+        })
+        .obj(rt, reg);
+    Cls::new(cx, "CSSMediaRule")
+        .parent(rule)
+        .getter("cssRules", |cx, rt, call| {
+            let (s, p) = rule_path(cx, rt, call)?;
+            let sheet = cx.slot_get(rt, call.this, "sheet")?;
+            rules_list(cx, rt, sheet, s, &p)
+        })
+        .getter("conditionText", |cx, rt, call| {
+            let (s, p) = rule_path(cx, rt, call)?;
+            let t = with_rule(cx, s, &p, |r| {
+                let full = r.css_text();
+                full.trim_start_matches("@media").split_once('{').map(|x| x.0.trim().to_string()).unwrap_or_default()
+            })
+            .unwrap_or_default();
+            sv(rt, &t)
+        })
+        .obj(rt, reg);
+    Ok(())
+}
+
+/// Iteradores de las listas del CSSOM.
+pub(crate) fn install(rt: &mut Runtime) -> Result<(), rsm_js::JsError> {
+    rt.eval(
+        "(() => { const d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true });\
+         for (const C of [StyleSheetList, CSSRuleList]) d(C.prototype, Symbol.iterator, function* () { for (let i = 0; i < this.length; i++) yield this.item(i); });\
+         d(CSSStyleDeclaration.prototype, Symbol.iterator, Array.prototype.values); })()",
+        "cssom",
+    )?;
+    Ok(())
+}
