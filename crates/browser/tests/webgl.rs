@@ -133,6 +133,7 @@ fn run(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool) -> Outcome
         gpu_test: gpu_test.map(Into::into),
         no_gpu,
         webgl2: tag == "three" && std::env::var_os("WEBGL_THREE_WEBGL2").is_some(),
+        incognito: tag.contains("incognito"),
         urls: vec!["rsm://ajustes/".into()],
         ..Options::default()
     };
@@ -363,6 +364,21 @@ fn quadrants_clip(tag: &str) -> Vec<u8> {
 /// de 64x64 y deja en el titulo los cuatro cuadrantes leidos con `readPixels`.
 const VIDEO_PAGE: &str = r#"<!doctype html><body style="margin:0"><video id=v src="/v.mp4" autoplay muted loop width=64 height=64></video><canvas id=c width=64 height=64></canvas><script>
 const v = document.getElementById('v');
+// `#2d`: por el lienzo 2D (`drawImage` y `getImageData`) en vez de WebGL.
+if (location.hash === '#2d') {
+  const ctx = document.getElementById('c').getContext('2d');
+  let n = 0;
+  const step2d = () => {
+    if (v.readyState >= 2 && v.currentTime > 0.3) {
+      ctx.drawImage(v, 0, 0, 64, 64);
+      const at = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data.slice(0, 3)).join(',');
+      document.title = 'video:' + [at(16, 16), at(48, 16), at(16, 48), at(48, 48)].join('|') + '|0';
+    } else if (++n < 3000) requestAnimationFrame(step2d);
+    else document.title = 'video:sin-fotogramas';
+  };
+  requestAnimationFrame(step2d);
+  throw 'fin';
+}
 const gl = document.getElementById('c').getContext('webgl');
 const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
 const p = gl.createProgram();
@@ -442,7 +458,7 @@ fn video_page_server(data: Vec<u8>) -> u16 {
 
 /// Un video real subido como textura (`texImage2D(video)`) da su fotograma: `mode` es el modo
 /// de prueba del proceso de GPU (`sin-dxva`: lo decodifica el proceso de medios).
-fn video_upload(tag: &str, mode: Option<&str>) {
+fn video_upload(tag: &str, mode: Option<&str>, hash: &str) {
     if sandbox::is_sandboxed_child() {
         return;
     }
@@ -451,7 +467,7 @@ fn video_upload(tag: &str, mode: Option<&str>) {
         return;
     }
     let port = video_page_server(quadrants_clip(tag));
-    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo video: 60\ntitulo titulos.txt\nsalir\n");
+    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/{hash}\nesperar_carga\nesperar_titulo video: 60\ntitulo titulos.txt\nsalir\n");
     let expected = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
     let o = run(tag, &s, mode, false);
     assert_eq!(o.code, 0);
@@ -469,13 +485,26 @@ fn video_upload(tag: &str, mode: Option<&str>) {
 
 #[test]
 fn video_from_the_media_process_uploads_as_a_texture() {
-    video_upload("video-medios", Some("sin-dxva"));
+    video_upload("video-medios", Some("sin-dxva"), "");
 }
 
-/// Con el video decodificado en el proceso de GPU, el renderer no tiene sus pixeles y la textura
-/// sale negra: falla hoy (ver docs/estado/webgl.md); se activa cuando se arregle.
+/// Video decodificado en el proceso de GPU: la textura se llena de GPU a GPU.
 #[test]
-#[ignore = "video decodificado en la GPU: texImage2D(video) da negro (pendiente)"]
 fn video_decoded_on_the_gpu_uploads_as_a_texture() {
-    video_upload("video-gpu", None);
+    video_upload("video-gpu", None, "");
+}
+
+/// `drawImage(video)` en un lienzo 2D con el video en la GPU: el navegador lee el fotograma del
+/// proceso de GPU para el renderer.
+#[test]
+fn video_decoded_on_the_gpu_draws_on_a_2d_canvas() {
+    video_upload("video-gpu-2d", None, "#2d");
+}
+
+/// En incognito el video no se decodifica en la GPU (su proceso de GPU solo presenta): los dos
+/// caminos dan el fotograma por el proceso de medios.
+#[test]
+fn video_in_incognito_uploads_and_draws() {
+    video_upload("video-incognito", None, "");
+    video_upload("video-incognito-2d", None, "#2d");
 }

@@ -748,13 +748,29 @@ impl w::Host for Bridge {
     fn webgl2_enabled(&mut self) -> bool {
         self.services(false, |s| s.webgl2_enabled())
     }
+    fn video_player(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32, u32)> {
+        self.view(None, |v, _| {
+            if !doc.element(node).is_some_and(|e| e.is_html("video")) {
+                return None;
+            }
+            let m = v.shared.media.borrow();
+            let st = m.state(node)?;
+            Some((m.player_of(node)?, st.width, st.height))
+        })
+    }
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<w::ImageSource> {
+        // Video decodificado en la GPU: su fotograma lo lee el navegador del proceso de GPU.
+        let player = self.view(None, |v, _| if doc.element(node).is_some_and(|e| e.is_html("video")) { v.shared.media.borrow().player_of(node) } else { None });
+        let gpu = player.and_then(|p| self.services(None, |s| s.video_frame(p)));
         self.view(None, |v, _| {
             let e = doc.element(node)?;
             // Con `crossorigin` el motor pide la imagen con CORS: si llego, paso la comprobacion.
             let cors = e.attr("crossorigin").is_some();
             if e.is_html("video") {
                 let url = v.shared.media.borrow().state(node).map(|s| s.current_src)?;
+                if let Some((w, h, px)) = gpu {
+                    return Some(w::ImageSource { bitmap: w::Bitmap::new(w, h, px.into())?, url, cors });
+                }
                 let img = v.shared.media.borrow_mut().picture(node, f32::MAX)?;
                 return Some(w::ImageSource { bitmap: w::Bitmap::new(img.width, img.height, img.data.clone())?, url, cors });
             }

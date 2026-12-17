@@ -6,6 +6,9 @@ use rsm_sys::gpu::gl::Driver;
 use rsm_webgl::gl::formats::Storage;
 use rsm_webgl::gl::remote::{Assembler, PixelFormat, Reply, Request};
 
+/// Dibuja un fotograma de video: (flujo, fotograma, destino, ancho, alto, voltear) -> hecho.
+pub type VideoDraw<'a> = dyn FnMut(u32, u32, &rsm_sys::gpu::gl::Rtv, u32, u32, bool) -> bool + 'a;
+
 pub struct Server {
     make: Box<dyn FnMut() -> Option<Executor>>,
     exec: Option<Executor>,
@@ -51,10 +54,17 @@ impl Server {
 
     /// Atiende un mensaje del renderer. Cualquier cosa mal formada pierde el contexto.
     pub fn handle(&mut self, msg: &[u8]) -> Vec<u8> {
-        self.reply(msg).encode()
+        self.reply(msg, None).encode()
     }
 
-    fn reply(&mut self, msg: &[u8]) -> Reply {
+    /// Como [`Server::handle`], y las copias de video (`VideoTextureAt`, que solo crea el
+    /// navegador) las dibuja `draw(stream, frame, destino, ancho, alto, voltear)` en la vista de
+    /// destino del nivel pedido; falso si ese fotograma ya no esta.
+    pub fn handle_with_video(&mut self, msg: &[u8], draw: &mut VideoDraw<'_>) -> Vec<u8> {
+        self.reply(msg, Some(draw)).encode()
+    }
+
+    fn reply(&mut self, msg: &[u8], video: Option<&mut VideoDraw<'_>>) -> Reply {
         let Ok(req) = Request::decode(msg) else {
             self.lose("mensaje mal formado");
             return Reply::Rejected;
@@ -101,6 +111,25 @@ impl Server {
                     Some(r) => Reply::Pixels { width: r.width, height: r.height, format: PixelFormat::Rgba8, data: r.data },
                     None => Reply::NoPixels,
                 }
+            }
+            Request::VideoTextureAt { stream, frame, target, level, flip } => {
+                let Some(draw) = video else { return Reply::NoPixels };
+                match e.video_target(target, level) {
+                    Ok(Some((rtv, w, h))) => {
+                        if draw(stream, frame, &rtv, w, h, flip) {
+                            Reply::Ok
+                        } else {
+                            Reply::NoPixels
+                        }
+                    }
+                    Ok(None) => Reply::NoPixels,
+                    Err(_) => Reply::Lost,
+                }
+            }
+            // Las peticiones de video del renderer las resuelve el navegador: aqui no llegan.
+            Request::VideoTexture { .. } | Request::VideoPixels { .. } | Request::VideoPixelsAt { .. } => {
+                self.lose("peticion de video sin resolver");
+                Reply::Rejected
             }
             Request::ReadBuffer { serial, offset, len } => {
                 if len as usize > rsm_webgl::gl::remote::MAX_PIXELS {

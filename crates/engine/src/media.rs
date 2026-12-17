@@ -388,6 +388,11 @@ impl Medias {
     }
 
     /// Imagen actual del video para un hueco de ese ancho en pixeles.
+    /// Reproductor (de la pagina) de un elemento de medios.
+    pub fn player_of(&self, n: NodeId) -> Option<u32> {
+        self.map.get(&n)?.player
+    }
+
     pub fn picture(&mut self, n: NodeId, width: f32) -> Option<Arc<Image>> {
         let m = self.map.get_mut(&n)?;
         let Some((reader, control)) = m.frames.as_mut().zip(m.control.as_ref()) else { return m.picture.clone() };

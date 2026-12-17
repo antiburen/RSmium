@@ -597,7 +597,7 @@ impl Texture {
 /// Vista para muestrear.
 pub struct Srv(ComPtr);
 /// Vista de destino de color.
-pub struct Rtv(ComPtr);
+pub struct Rtv(pub(crate) ComPtr);
 /// Vista de profundidad y plantilla.
 pub struct Dsv(ComPtr);
 

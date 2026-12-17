@@ -8,7 +8,7 @@
 
 use super::{HostMsg, PageEvent, Processes};
 use rsm_protocol::{PageId, ToRenderer};
-use rsm_webgl::gl::remote::Reply;
+use rsm_webgl::gl::remote::{Reply, Request};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,7 +43,32 @@ pub(super) struct GlRoutes {
 
 impl Processes {
     pub(super) fn on_gl(&mut self, host: u32, page: PageId, ctx: u32, data: Vec<u8>, out: &mut Vec<PageEvent>) {
-        let _ = out;
+        if !self.pages.contains_key(&page) {
+            return;
+        }
+        // Video como textura o como pixeles: se resuelve aqui, solo con los videos de la pagina.
+        // Las variantes resueltas (`*At`) solo las crea el navegador: si llegan del renderer, miente.
+        let mut data = data;
+        match data.first() {
+            Some(7 | 8) => return self.violation(host, "WebGL: peticion de video ya resuelta".into(), out),
+            Some(5 | 6) if ctx != 0 => {
+                let resolved = match Request::decode(&data) {
+                    Ok(Request::VideoTexture { player, target, level, flip }) => {
+                        self.media.gpu_frame(page, player).map(|(stream, frame)| Request::VideoTextureAt { stream, frame, target, level, flip })
+                    }
+                    Ok(Request::VideoPixels { player }) => self.media.gpu_frame(page, player).map(|(stream, frame)| Request::VideoPixelsAt { stream, frame }),
+                    _ => return self.violation(host, "WebGL: peticion de video mal formada".into(), out),
+                };
+                match resolved {
+                    Some(r) if !r.from_renderer() => data = r.encode(),
+                    _ => {
+                        self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::NoPixels.encode()) });
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
         let Some(p) = self.pages.get(&page) else { return };
         let incognito = p.net.incognito;
         let gpu = if incognito { self.gpu_incognito.clone() } else { self.gpu.clone() };

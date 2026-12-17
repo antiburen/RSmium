@@ -818,6 +818,18 @@ impl MediaHub {
         }
     }
 
+    /// Flujo del proceso de GPU y fotograma que se muestra del video `id` de `page`, si se
+    /// decodifica alli (para que WebGL y el lienzo 2D lo lean sin pasar por el renderer). Solo
+    /// los videos de esa pagina: el renderer no puede nombrar otros.
+    pub fn gpu_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)> {
+        let p = self.find(page, id)?;
+        if !p.gpu_ok || !p.gpu_active.load(Ordering::Acquire) {
+            return None;
+        }
+        let f = (*lock(&p.gpu_frame))?;
+        Some((p.key, f))
+    }
+
     fn find(&self, page: PageId, id: PlayerId) -> Option<Arc<Player>> {
         // El identificador lo elige la pagina: si lo repite, cuenta el ultimo.
         lock(&self.inner.players).values().filter(|p| p.page == page && p.id == id).max_by_key(|p| p.key).cloned()

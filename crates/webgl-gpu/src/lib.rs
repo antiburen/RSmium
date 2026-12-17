@@ -13,4 +13,4 @@ mod exec;
 mod server;
 
 pub use exec::{Executor, Lost, ReadBack};
-pub use server::Server;
+pub use server::{Server, VideoDraw};

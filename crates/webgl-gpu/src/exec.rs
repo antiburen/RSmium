@@ -1424,6 +1424,34 @@ impl Executor {
         io(self.dev.draw(&draw))
     }
 
+    /// Vista de destino del nivel `level` de la textura enlazada a `target` (2D o cara de cubo)
+    /// y su tamano, para copiar alli un fotograma de video. `None` si no hay textura o su
+    /// formato no es de color de 8 bits.
+    pub fn video_target(&mut self, target: u32, level: u32) -> Result<Option<(d3d::Rtv, u32, u32)>, Lost> {
+        if self.lost.is_some() {
+            return lost("contexto perdido");
+        }
+        let slot = match target {
+            TEXTURE_2D => 0,
+            t if is_cube_face(t) => 1,
+            _ => return Ok(None),
+        };
+        let Some(tex) = self.st.units[self.st.active_unit as usize][slot].clone() else { return Ok(None) };
+        let face = if slot == 1 { face(target) } else { 0 };
+        let Some(l) = tex.borrow().levels.get(level as usize).and_then(|x| x[face as usize]) else { return Ok(None) };
+        if !matches!(l.storage, Storage::Rgba8 | Storage::Srgb8A8) || l.w == 0 || l.h == 0 {
+            return Ok(None);
+        }
+        self.ensure_texture(&tex)?;
+        let serial = tex.borrow().track.serial;
+        let Some(g) = self.texs.get(&serial) else { return Ok(None) };
+        if level >= g.levels {
+            return Ok(None);
+        }
+        let rtv = io(self.dev.rtv(&g.tex, level, if g.cube { face } else { 0 }))?;
+        Ok(Some((rtv, l.w, l.h)))
+    }
+
     /// Bytes de un buffer (`getBufferSubData`) tras ejecutar todo lo recibido.
     pub fn buffer_bytes(&self, serial: u64, offset: u32, len: u32) -> Option<Vec<u8>> {
         if self.lost.is_some() {

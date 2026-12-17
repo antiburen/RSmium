@@ -39,10 +39,14 @@ Fuentes de imagen: los `ImageBitmap` llevan su propia orientación y premultipli
 desempaquetado no se les aplican) y, con `premultiplyAlpha: "none"`, sus píxeles sin premultiplicar; `UNPACK_FLIP_Y`
 voltea la imagen entera antes de tomar el rectángulo de `UNPACK_SKIP_*`, y las imágenes del DOM valen para
 `texImage3D`. WebGL en `OffscreenCanvas` del hilo principal (como fuente de imágenes y con `transferToImageBitmap`;
-sin eventos de pérdida ni todavía en workers). Vídeo como textura (`crates/browser/tests/webgl.rs`): bien cuando lo
-decodifica el proceso de medios; **cuando lo decodifica la GPU la textura sale negra** (el renderer no tiene los
-píxeles del fotograma; la prueba está marcada `ignore` hasta arreglarlo, previsiblemente con una copia de GPU a GPU en
-el proceso de GPU).
+sin eventos de pérdida ni todavía en workers). Vídeo como fuente (`crates/browser/tests/webgl.rs`, con un vídeo H.264 real): si lo decodifica la GPU,
+`texImage2D(video)` copia el fotograma de GPU a GPU dentro del proceso de GPU (NV12 a RGBA con el sombreador de la
+composición, en el nivel de la textura) y los lectores en CPU (`drawImage(video)`, `createImageBitmap`, captura) reciben
+una lectura acotada del fotograma (BGRA, como mucho 1280x720) leída en el proceso de GPU; si no, salen de los
+fotogramas del proceso de medios. El renderer nombra solo sus reproductores (`Request::VideoTexture`/`VideoPixels`);
+el navegador los resuelve a flujo y fotograma solo dentro de la página (`MediaHub::gpu_frame`), y las variantes
+resueltas que mande un renderer lo expulsan. Incógnito no decodifica en la GPU: lee por el proceso de medios. Las
+reglas de origen no cambian (vídeo de otro origen sin CORS: `SecurityError` en WebGL, lienzo 2D contaminado).
 
 Sin soporte en WebGL 2: retroalimentación de transformaciones (`beginTransformFeedback` da `INVALID_OPERATION`),
 texturas comprimidas, subir datos a texturas de profundidad e

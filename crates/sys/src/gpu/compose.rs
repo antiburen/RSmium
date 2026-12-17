@@ -255,9 +255,25 @@ impl Compositor {
     /// en 0..1) si se da.
     pub fn draw(&self, dev: &Device, target: &Texture, clear: Option<[f32; 4]>, quads: &[Quad<'_>]) -> io::Result<()> {
         let rtv = dev.render_target(target)?;
+        self.draw_on(dev, rtv.as_ptr(), target.width(), target.height(), clear, quads)
+    }
+
+    /// Dibuja un fotograma de video (NV12) en una vista de destino de WebGL de `width`x`height`
+    /// (cualquier formato de color: el sombreador da RGB y alfa 1), todo en la GPU. `flip`
+    /// voltea en vertical. Para `texImage2D(video)` sin pasar por la CPU.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_video(&self, dev: &Device, target: &super::gl::Rtv, width: u32, height: u32, tex: &VideoTexture, uv: [f32; 4], m: [[f32; 4]; 3], flip: bool) -> io::Result<()> {
+        if width == 0 || height == 0 || width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE {
+            return Err(invalid("destino de video invalido"));
+        }
+        let uv = if flip { [uv[0], uv[3], uv[2], uv[1]] } else { uv };
+        let q = Quad { source: Source::Nv12(tex, m), uv, dst: [0.0, 0.0, width as f32, height as f32], clip: None, blend: false };
+        self.draw_on(dev, target.0.as_ptr(), width, height, None, &[q])
+    }
+
+    fn draw_on(&self, dev: &Device, rtv_p: *mut c_void, width: u32, height: u32, clear: Option<[f32; 4]>, quads: &[Quad<'_>]) -> io::Result<()> {
         let c = dev.context.as_ptr();
-        let (tw, th) = (target.width() as f32, target.height() as f32);
-        let rtv_p = rtv.as_ptr();
+        let (tw, th) = (width as f32, height as f32);
         if let Some(rgba) = clear {
             // SAFETY: ClearRenderTargetView es la posicion 50.
             unsafe { com_call!(c, 50, fn(*mut c_void, *const f32), rtv_p, rgba.as_ptr()) };
@@ -285,8 +301,8 @@ impl Compositor {
             }
             let [x, y, w, h] = q.dst;
             let mut k = Constants { dst: [x / tw * 2.0 - 1.0, 1.0 - y / th * 2.0, (x + w) / tw * 2.0 - 1.0, 1.0 - (y + h) / th * 2.0], uv: q.uv, m: [[0.0; 4]; 3] };
-            let clip = q.clip.unwrap_or([0, 0, target.width() as i32, target.height() as i32]);
-            let sc = RECT { left: clip[0].max(0), top: clip[1].max(0), right: clip[0].saturating_add(clip[2]).min(target.width() as i32), bottom: clip[1].saturating_add(clip[3]).min(target.height() as i32) };
+            let clip = q.clip.unwrap_or([0, 0, width as i32, height as i32]);
+            let sc = RECT { left: clip[0].max(0), top: clip[1].max(0), right: clip[0].saturating_add(clip[2]).min(width as i32), bottom: clip[1].saturating_add(clip[3]).min(height as i32) };
             if sc.right <= sc.left || sc.bottom <= sc.top {
                 continue;
             }

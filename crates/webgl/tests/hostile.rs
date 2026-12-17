@@ -95,3 +95,25 @@ fn mutations() {
         }
     }
 }
+
+/// Las peticiones de video del renderer nombran sus propios reproductores; las resueltas (con
+/// flujo y fotograma del proceso de GPU) solo las crea el navegador.
+#[test]
+fn video_requests_round_trip_and_only_the_browser_resolves() {
+    use rsm_webgl::gl::remote::Request;
+    let all = [
+        Request::VideoTexture { player: 3, target: 0x0DE1, level: 0, flip: true },
+        Request::VideoPixels { player: 3 },
+        Request::VideoTextureAt { stream: 9, frame: 12, target: 0x0DE1, level: 1, flip: false },
+        Request::VideoPixelsAt { stream: 9, frame: 12 },
+    ];
+    for r in &all {
+        assert_eq!(&Request::decode(&r.encode()).unwrap(), r);
+    }
+    assert!(all[0].from_renderer() && all[1].from_renderer());
+    assert!(!all[2].from_renderer() && !all[3].from_renderer());
+    // Un booleano que no es 0 ni 1: mal formado.
+    let mut bad = all[0].encode();
+    bad[13] = 2;
+    assert!(Request::decode(&bad).is_err());
+}

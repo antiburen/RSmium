@@ -426,6 +426,9 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
         if pbo {
             return err(cx, d, GlError::InvalidOperation);
         }
+        if short && !sub && u.skip_pixels == 0 && u.skip_rows == 0 && video_gpu_upload(cx, rt, d, src, target, level, internal, format, ty, u.flip) {
+            return UNDEF;
+        }
         let px: Option<(u32, u32, Vec<u8>)> = if let Some(id) = crate::canvas::image_data_of(cx, rt, src)? {
             Some(id)
         } else {

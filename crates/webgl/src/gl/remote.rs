@@ -50,6 +50,17 @@ pub enum Request {
     Reset,
     /// Bytes de un buffer (`getBufferSubData`), por su serie (la misma en los dos extremos).
     ReadBuffer { serial: u64, offset: u32, len: u32 },
+    /// Del renderer: copiar el fotograma actual del video `player` de la pagina al nivel `level`
+    /// de la textura enlazada a `target` (ya definido con su tamano), volteado con `flip`. El
+    /// navegador lo resuelve a [`Request::VideoTextureAt`] si el video se decodifica en la GPU.
+    VideoTexture { player: u32, target: u32, level: u32, flip: bool },
+    /// Del renderer: el fotograma actual del video `player` de la pagina en BGRA (para el
+    /// lienzo 2D y demas lectores). El navegador lo resuelve a [`Request::VideoPixelsAt`].
+    VideoPixels { player: u32 },
+    /// Del navegador al proceso de GPU (nunca del renderer): copia de GPU a GPU del fotograma.
+    VideoTextureAt { stream: u32, frame: u32, target: u32, level: u32, flip: bool },
+    /// Del navegador al proceso de GPU (nunca del renderer): lectura acotada del fotograma.
+    VideoPixelsAt { stream: u32, frame: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +81,25 @@ pub enum Reply {
     Rejected,
     /// Bytes de un buffer.
     Bytes(Vec<u8>),
+}
+
+fn flag(v: u32) -> Result<bool, Malformed> {
+    match v {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Malformed),
+    }
+}
+
+/// Lado maximo de la lectura de un fotograma de video (`Request::VideoPixelsAt`): cabe en una
+/// respuesta (1280x720 en BGRA son 3,5 MiB); uno mayor se reduce manteniendo la proporcion.
+pub const MAX_VIDEO_PIXELS: u32 = 1280 * 720;
+
+impl Request {
+    /// Lo que puede pedir un renderer (las variantes `*At` solo las crea el navegador).
+    pub fn from_renderer(&self) -> bool {
+        !matches!(self, Request::VideoTextureAt { .. } | Request::VideoPixelsAt { .. })
+    }
 }
 
 fn u32le(b: &[u8], i: usize) -> Result<u32, Malformed> {
@@ -97,6 +127,27 @@ impl Request {
                 v.push(*last as u8);
             }
             Request::Reset => v.push(3),
+            Request::VideoTexture { player, target, level, flip } => {
+                v.push(5);
+                for n in [*player, *target, *level, *flip as u32] {
+                    v.extend_from_slice(&n.to_le_bytes());
+                }
+            }
+            Request::VideoPixels { player } => {
+                v.push(6);
+                v.extend_from_slice(&player.to_le_bytes());
+            }
+            Request::VideoTextureAt { stream, frame, target, level, flip } => {
+                v.push(7);
+                for n in [*stream, *frame, *target, *level, *flip as u32] {
+                    v.extend_from_slice(&n.to_le_bytes());
+                }
+            }
+            Request::VideoPixelsAt { stream, frame } => {
+                v.push(8);
+                v.extend_from_slice(&stream.to_le_bytes());
+                v.extend_from_slice(&frame.to_le_bytes());
+            }
             Request::ReadBuffer { serial, offset, len } => {
                 v.push(4);
                 v.extend_from_slice(&serial.to_le_bytes());
@@ -124,6 +175,16 @@ impl Request {
                 },
             },
             (3, 0) => Request::Reset,
+            (5, 16) => Request::VideoTexture { player: u32le(rest, 0)?, target: u32le(rest, 4)?, level: u32le(rest, 8)?, flip: flag(u32le(rest, 12)?)? },
+            (6, 4) => Request::VideoPixels { player: u32le(rest, 0)? },
+            (7, 20) => Request::VideoTextureAt {
+                stream: u32le(rest, 0)?,
+                frame: u32le(rest, 4)?,
+                target: u32le(rest, 8)?,
+                level: u32le(rest, 12)?,
+                flip: flag(u32le(rest, 16)?)?,
+            },
+            (8, 8) => Request::VideoPixelsAt { stream: u32le(rest, 0)?, frame: u32le(rest, 4)? },
             (4, 16) => {
                 let serial = u64::from_le_bytes(rest[0..8].try_into().map_err(|_| Malformed)?);
                 Request::ReadBuffer { serial, offset: u32le(rest, 8)?, len: u32le(rest, 12)? }

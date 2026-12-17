@@ -200,6 +200,10 @@ pub(super) fn tex_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo, sub: bool) -
         format = a_u32(cx, rt, call, o)?;
         ty = a_u32(cx, rt, call, o + 1)?;
         let src = call.arg(o + 2);
+        // Video decodificado en la GPU: su fotograma se copia a la textura sin salir de ella.
+        if !sub && video_gpu_upload(cx, rt, d, src, target, level, internal, format, ty, flip) {
+            return UNDEF;
+        }
         let px: Option<(u32, u32, Vec<u8>)> = if let Some(id) = crate::canvas::image_data_of(cx, rt, src)? {
             Some(id)
         } else {

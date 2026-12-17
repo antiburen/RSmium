@@ -217,6 +217,9 @@ impl e::ScriptServices for Services {
     fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
         Some(super::webgl::link()?.backend(self.gl.0, self.gl.1))
     }
+    fn video_frame(&mut self, player: u32) -> Option<(u32, u32, Vec<u8>)> {
+        super::webgl::link()?.video_pixels(self.gl.0, self.gl.1, player)
+    }
     fn webgl2_enabled(&mut self) -> bool {
         std::env::var_os(super::webgl::ENV_WEBGL2).is_some()
     }

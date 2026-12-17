@@ -716,6 +716,12 @@ pub trait Host {
     fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>> {
         None
     }
+    /// Reproductor de la pagina y tamano natural de un `<video>`, para copiar su fotograma a una
+    /// textura WebGL sin pasar por el renderer. `None` si no es un video con reproductor.
+    fn video_player(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32, u32)> {
+        let _ = (doc, node);
+        None
+    }
     /// `getContext('webgl2')` da un contexto (si no, null y sin sus interfaces). Oculto por
     /// defecto mientras WebGL 2 no este completo.
     fn webgl2_enabled(&mut self) -> bool {

@@ -79,6 +79,12 @@ pub trait WebGlBackend {
     fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>> {
         None
     }
+    /// Copia el fotograma actual del video `player` de la pagina al nivel `level` de la textura
+    /// enlazada a `target` (ya definido con el tamano del video), de GPU a GPU. Falso si no se
+    /// puede (el video no se decodifica en la GPU): entonces se suben sus pixeles.
+    fn video_copy(&mut self, _player: u32, _target: u32, _level: u32, _flip: bool) -> bool {
+        false
+    }
     /// Imagen actual del lienzo por defecto sin presentarla (no se borra): para usar el lienzo
     /// como fuente de una imagen en la misma tarea en que se dibujo.
     fn peek_frame(&mut self) -> Option<GlPixels> {
@@ -175,6 +181,9 @@ impl WebGlBackend for RemoteGl {
     }
     fn reset(&mut self) -> bool {
         matches!(self.ask(&remote::Request::Reset), Some(remote::Reply::Ok))
+    }
+    fn video_copy(&mut self, player: u32, target: u32, level: u32, flip: bool) -> bool {
+        matches!(self.ask(&remote::Request::VideoTexture { player, target, level, flip }), Some(remote::Reply::Ok))
     }
     fn read_buffer(&mut self, serial: u64, offset: u32, len: u32) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(len as usize);
@@ -427,6 +436,50 @@ pub(crate) fn canvas_snapshot(cx: &Cx, rt: &mut Runtime, el: Value) -> Res<Optio
         g.shown.clone()
     })
     .flatten())
+}
+
+/// `texImage2D(video)` de GPU a GPU: define el nivel con el tamano del video y pide la copia
+/// del fotograma (el navegador comprueba que el video es de esta pagina). Verdadero si se hizo
+/// o si la orden dio un error de GL (ya anotado); falso para seguir subiendo sus pixeles.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn video_gpu_upload(
+    cx: &Cx,
+    rt: &mut Runtime,
+    d: u64,
+    src: Value,
+    target: u32,
+    level: i32,
+    internal: u32,
+    format: u32,
+    ty: u32,
+    flip: bool,
+) -> bool {
+    let Some(n) = cx.node_of(rt, src) else { return false };
+    let Some((player, w, h)) = cx.with_host(|h, doc| h.video_player(doc, n)) else { return false };
+    if w == 0 || h == 0 || level < 0 || format != RGBA || ty != UNSIGNED_BYTE || !matches!(internal, RGBA | RGBA8 | SRGB8_ALPHA8) {
+        return false;
+    }
+    // Reglas de origen: un video de otro origen sin CORS no se sube (lo dice la ruta normal).
+    let Some(url) = cx.with_host(|h, doc| h.media_state(doc, n)).map(|s| s.current_src) else { return false };
+    let page = cx.page.borrow().url.origin();
+    let cors = cx.doc().attr(n, "crossorigin").is_some();
+    let clean = cors || rsm_url::Url::parse(&url).is_ok_and(|u| u.scheme() == "data" || u.origin().same_origin(&page));
+    if !clean {
+        return false;
+    }
+    with(cx, d, |g| {
+        if g.lost {
+            return true;
+        }
+        if g.call(Cmd::TexImage2D { target, level, internal, width: w as i32, height: h as i32, format, ty, data: None }).is_err() {
+            return true;
+        }
+        if !g.send() {
+            return true;
+        }
+        g.backend.as_mut().is_some_and(|b| b.video_copy(player, target, level as u32, flip))
+    })
+    .unwrap_or(false)
 }
 
 /// Contexto de `this`, con el tamano del lienzo al dia.

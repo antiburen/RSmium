@@ -219,6 +219,12 @@ proceso de medios (demultiplexa, audio, decide cuándo toca cada fotograma)
   vista, el renderer lo dibuja desde la memoria compartida de fotogramas o nadie lo ve: el navegador lo pasa a software
   (`MediaHub::reconcile`, con 2 s de margen entre cambios) y lo devuelve a la GPU cuando vuelve a componerlo él.
 
+- **Lectura de fotogramas.** WebGL (`texImage2D(video)`) y los lectores en CPU (`drawImage`, `createImageBitmap`)
+  piden el fotograma con `rsm_webgl::gl::remote::Request::VideoTexture`/`VideoPixels` por el canal de WebGL; el
+  navegador comprueba que el reproductor es de la página y pasa `VideoTextureAt`/`VideoPixelsAt` (flujo y fotograma)
+  al proceso de GPU, que dibuja el fotograma en la textura de WebGL (`Compositor::draw_video`) o lo lee acotado
+  (`Videos::frame_for_read`: el pedido o el más cercano que quede).
+
 **Punto de entrada para otro códec (VP9 del módulo de WebM)**, sin tocar el resto:
 
 1. Proceso de GPU: `rsmium::gpu::video::open_decoder(codec, width, height, config, device)` devuelve el

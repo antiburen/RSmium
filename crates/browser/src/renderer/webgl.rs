@@ -57,6 +57,9 @@ pub fn deliver(ctx: u32, data: Vec<u8>) {
     }
 }
 
+/// Contexto reservado para las lecturas de fotogramas de video (no es de WebGL).
+const VIDEO_CTX: u32 = u32::MAX;
+
 pub fn link() -> Option<Arc<GlLink>> {
     LINK.get().cloned()
 }
@@ -91,6 +94,18 @@ impl GlLink {
         let ok = self.ask(page, doc, 0, Vec::new()).is_some_and(|r| r == [1]);
         *lock(&self.probe) = Some((Instant::now(), ok));
         ok
+    }
+
+    /// Fotograma actual del video `player` de la pagina si se decodifica en la GPU: lo
+    /// resuelve el navegador (solo videos de esta pagina) y lo lee el proceso de GPU.
+    pub fn video_pixels(&self, page: PageId, doc: DocumentId, player: u32) -> Option<(u32, u32, Vec<u8>)> {
+        use rsm_webgl::gl::remote::{Reply, Request};
+        let r = self.ask(page, doc, VIDEO_CTX, Request::VideoPixels { player }.encode())?;
+        let Ok(Reply::Bytes(b)) = Reply::decode(&r) else { return None };
+        let w = u32::from_le_bytes(b.get(0..4)?.try_into().ok()?);
+        let h = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?);
+        let px = b.get(8..)?;
+        (w > 0 && h > 0 && px.len() as u64 == w as u64 * h as u64 * 4).then(|| (w, h, px.to_vec()))
     }
 
     /// Contexto nuevo para un documento.
