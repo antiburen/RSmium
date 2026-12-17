@@ -1,6 +1,9 @@
 //! Mide la conformidad con test262 a partir de una copia externa de la suite.
 //!
-//! Uso: `cargo run -p rsm-js --example test262 -- <dir test262> [filtro] [--fallos fichero] [--estres]`
+//! Uso: `cargo run -p rsm-js --example test262 -- <dir test262> [filtro] [--fallos fichero] [--estres] [--realms]`
+//!
+//! Con `--realms` solo se pasan las pruebas de varios realms (`cross-realm`), que por defecto se
+//! omiten para que la cifra principal sea comparable.
 //! Conviene el perfil de desarrollo: el de release aborta ante un panico.
 
 use rsm_js::{DynamicImport, ErrorKind, ErrorType, JsError, Limits, ModuleId, Rooted, Runtime, Value};
@@ -98,6 +101,16 @@ fn install_host(rt: &mut Runtime) {
         rt.eval(&s, "evalScript").map_err(|e| e.value)
     });
     let _ = rt.set_property(root.get(rt), "evalScript", eval);
+    let create = rt.new_function("createRealm", 0, |rt, _| {
+        let Some(r) = rt.create_realm() else { return Err(rt.string("demasiados realms")) };
+        let Some(prev) = rt.enter_realm(r) else { return Err(Value::UNDEFINED) };
+        install_host(rt);
+        let g = rt.global_object();
+        let h = rt.get_property(g, "$262");
+        rt.enter_realm(prev);
+        h.map_err(|e| e.value)
+    });
+    let _ = rt.set_property(root.get(rt), "createRealm", create);
     let global = rt.global_object();
     let _ = rt.set_property(root.get(rt), "global", global);
     let h = root.get(rt);
@@ -288,6 +301,7 @@ fn main() {
     };
     let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
     let stress = args.iter().any(|a| a == "--estres");
+    let realms = args.iter().any(|a| a == "--realms");
     let filter = args.get(1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
     let step: usize = opt("--cada").and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut files = Vec::new();
@@ -324,7 +338,8 @@ fn main() {
                 let dir: String = rel.split('/').take(2).collect::<Vec<_>>().join("/");
                 let meta = parse_meta(&src);
                 let is = |x: &str| meta.flags.iter().any(|f| f == x);
-                let skip = meta.features.iter().any(|x| UNSUPPORTED.contains(&x.as_str())) || is("CanBlockIsTrue");
+                let cross = meta.features.iter().any(|x| x == "cross-realm");
+                let skip = meta.features.iter().any(|x| UNSUPPORTED.contains(&x.as_str()) && !(realms && x == "cross-realm")) || is("CanBlockIsTrue") || (realms && !cross);
                 if skip {
                     stats.lock().unwrap().entry(dir).or_default()[2] += 1;
                     continue;

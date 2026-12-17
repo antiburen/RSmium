@@ -171,7 +171,7 @@ fn html(path: &str) -> Option<String> {
         "/politica" => page(
             "<video id=v src=/clip.mp4 width=320 height=180></video>",
             "await when('canplaythrough'); try { await v.play(); say('sono'); } catch (e) { say(e.name); } v.muted = true; await v.play(); say('en silencio si');
-             addEventListener('mousedown', async () => { v.pause(); v.muted = false; await v.play(); say('con gesto si'); }); say('LISTO');",
+             addEventListener('mousedown', async () => { v.pause(); v.muted = false; await v.play(); say('con gesto si'); }); v.addEventListener('pause', () => say('pausa')); say('LISTO');",
         ),
         "/fuentes" => page(
             "<video muted autoplay loop width=320 height=180><source src=/a.ogv type='video/ogg'><source src=/no-existe.mp4 type='video/mp4'><source src=/mudo.mp4 type='video/mp4; codecs=\"avc1.42E01E\"'></video>",
@@ -236,6 +236,8 @@ fn html(path: &str) -> Option<String> {
              say('LISTO');",
         ),
         "/controles" => page("<video controls muted src=/clip.mp4 width=320 height=180></video>", "await when('canplaythrough'); for (const n of ['play', 'pause', 'seeked']) v.addEventListener(n, () => say(n + ' ' + v.currentTime.toFixed(1))); say('LISTO');"),
+        "/marco" => Some("<!DOCTYPE html><body style='margin:0'><iframe id=f src=/politica style='border:0;width:320px;height:200px;display:block'></iframe><script>
+            const v = { play() {} }; addEventListener('keydown', () => { f.style.display = 'none'; });</script>".to_string()),
         _ if path.starts_with("/roto") => page(
             &format!("<video muted src='{}' width=320 height=180></video>", path.replace("/roto", "/malo")),
             "v.addEventListener('error', () => say('FIN error ' + v.error.code)); v.addEventListener('ended', () => say('FIN entero')); v.play().catch(() => {}); ",
@@ -488,13 +490,49 @@ fn autoplay_policy_sound_meter_and_tab_mute() {
     assert!(m.mean_energy > 0.01, "{m:?}");
     assert_eq!(r.audible, [true]);
     // Pestana en silencio: el reloj sigue y no sale nada mas.
-    r.p.media.set_page_muted(r.page, true);
+    r.p.set_tab_muted(r.page, true);
     r.run_for(Duration::from_millis(100));
     let a = r.p.media.meters(r.page)[0];
     r.wait_for(|r| r.p.media.meters(r.page)[0].clock > a.clock + 0.2);
     let b = r.p.media.meters(r.page)[0];
     assert!(b.clock > a.clock + 0.2, "el reloj no avanza en silencio: {a:?} {b:?}");
     assert!((b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
+}
+
+/// Un video en un marco: el gesto que vale es el que recibe el marco, el sonido es de la
+/// pestana (que lo silencia) y si la pagina deja de mostrar el marco, se para.
+#[test]
+fn media_in_a_frame() {
+    let mut r = open("/marco");
+    let said = r.until("LISTO");
+    assert_eq!(said[..2], ["NotAllowedError".to_string(), "en silencio si".to_string()]);
+    // Un clic en la pagina que lo contiene no autoriza al marco.
+    r.click(500, 300);
+    r.run_for(Duration::from_millis(300));
+    assert!(r.audible.is_empty() && !r.said().iter().any(|l| l.contains("gesto")));
+    r.click(20, 190);
+    r.until("con gesto si");
+    r.run_for(Duration::from_millis(400));
+    assert_eq!(r.audible, [true], "suena la pestana");
+    let frame = r.p.frame_pages(r.page)[0].0;
+    r.p.set_tab_muted(r.page, true);
+    r.run_for(Duration::from_millis(100));
+    let a = r.p.media.meters(frame)[0];
+    r.run_for(Duration::from_millis(300));
+    let b = r.p.media.meters(frame)[0];
+    assert!(b.clock > a.clock && (b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
+    r.p.set_tab_muted(r.page, false);
+    let before = r.said().iter().filter(|l| *l == "pausa").count();
+    let key = InputEvent::Key { key: 0x41, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() };
+    r.click(500, 300);
+    r.p.input(r.page, key);
+    let end = Instant::now() + Duration::from_secs(10);
+    while r.said().iter().filter(|l| *l == "pausa").count() == before {
+        assert!(Instant::now() < end, "{:?}", r.said());
+        r.pump(Duration::from_millis(20));
+    }
+    r.run_for(Duration::from_millis(400));
+    assert_eq!(r.audible.last(), Some(&false), "{:?}", r.audible);
 }
 
 #[test]

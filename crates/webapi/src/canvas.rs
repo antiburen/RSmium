@@ -330,7 +330,30 @@ fn ctx_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
     matches!(cx.s.borrow().objs.get(d), Some(ObjData::Ctx2D(_))).then_some(d)
 }
 fn this_ctx(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
-    ctx_of(cx, rt, call.this).ok_or_else(|| cx.type_error(rt, "Illegal invocation"))
+    let d = ctx_of(cx, rt, call.this).ok_or_else(|| cx.type_error(rt, "Illegal invocation"))?;
+    sync_size(cx, d);
+    Ok(d)
+}
+
+/// Si el script cambio `width` o `height` del `<canvas>`, el lienzo se redimensiona (y se
+/// borra) y el contexto vuelve a su estado inicial, como pide el estandar.
+fn sync_size(cx: &Cx, d: u64) {
+    let Some(surface) = with_ctx(cx, d, |c| c.surface.clone()) else { return };
+    let Some(n) = surface.borrow().node else { return };
+    let (w, h) = element_size(cx, n);
+    let changed = {
+        let b = surface.borrow();
+        !b.detached && (b.width != w || b.height != h)
+    };
+    if changed {
+        surface.borrow_mut().resize(cx, w, h);
+        touch(cx, &surface);
+        with_ctx(cx, d, |c| {
+            c.st = St::default();
+            c.stack.clear();
+            c.path.clear();
+        });
+    }
 }
 fn with_ctx<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut Ctx2D) -> R) -> Option<R> {
     match cx.s.borrow_mut().objs.get_mut(d) {
@@ -1100,7 +1123,7 @@ fn measure_text(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 // ---- pixeles ----
 
 fn site_of(cx: &Cx) -> String {
-    let o = cx.page.borrow().url.origin();
+    let o = cx.page.borrow().origin();
     o.registrable_domain().map(str::to_string).unwrap_or_else(|| o.serialize())
 }
 

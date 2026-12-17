@@ -1,5 +1,5 @@
 //! Datos: `Blob`, `File`, `FileReader`, `FormData`, `URL`, `URLSearchParams`,
-//! `TextEncoder`, `TextDecoder`, `ReadableStream` basico, `localStorage` y
+//! `TextEncoder`, `TextDecoder`, `ReadableStream` basico (el resto de flujos, en `streams.js`), `localStorage` y
 //! `sessionStorage`.
 
 use crate::bind::*;
@@ -572,7 +572,7 @@ fn decode_text(c: &mut CodecData, input: &[u8], stream: bool) -> Option<String> 
 
 pub(crate) fn storage(cx: &Cx, rt: &mut Runtime, kind: StorageKind) -> HostResult {
     let key = if kind == StorageKind::Local { "localStorage" } else { "sessionStorage" };
-    let opaque = cx.page.borrow().url.origin().is_opaque();
+    let opaque = cx.page.borrow().origin().is_opaque();
     if opaque {
         return Err(dom_err(cx, rt, "SecurityError", &format!("Failed to read the '{key}' property from 'Window': Access is denied for this document.")));
     }
@@ -892,7 +892,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             r[6] = (r[6] & 0x0f) | 0x40;
             r[8] = (r[8] & 0x3f) | 0x80;
             let h: String = r.iter().map(|x| format!("{x:02x}")).collect();
-            let origin = cx.page.borrow().url.origin().serialize();
+            let origin = cx.page.borrow().origin().serialize();
             let url = format!("blob:{origin}/{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]);
             let root = source.then(|| rt.root(call.arg(0)));
             let mut p = cx.page.borrow_mut();
@@ -1377,5 +1377,6 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         let v = rt.get_property(f, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }
+    rt.eval(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
     Ok(())
 }

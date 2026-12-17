@@ -293,6 +293,37 @@ pub struct ResponseHead {
     pub redirected: bool,
 }
 
+/// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador
+/// la resuelve contra el arbol que solo el conoce.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum WindowRef {
+    Top,
+    Parent,
+    /// Marco de este documento, por la clave de su elemento (ver [`crate::frame_key`]).
+    Child(u32),
+    /// Otro marco del arbol, por el identificador que le dio el navegador.
+    Frame(u32),
+    /// Marco de otra ventana por su nombre o su posicion (`w.frames[x]`). Existe o no segun el
+    /// arbol en el momento de usarla.
+    Named(NamedBase, FrameSel),
+}
+
+/// Ventana en la que se busca un [`WindowRef::Named`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NamedBase {
+    Top,
+    Parent,
+    Child(u32),
+    Frame(u32),
+}
+
+/// Como se elige el marco de un [`WindowRef::Named`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FrameSel {
+    Index(u32),
+    Name(std::rc::Rc<str>),
+}
+
 /// Navegacion pedida por la pagina (enlace, formulario, `location`, `window.open`).
 #[derive(Clone, Debug)]
 pub struct NavigationRequest {
@@ -478,6 +509,25 @@ pub trait Host {
     // ---- navegacion e historial ----
     fn navigate(&mut self, request: NavigationRequest) {
         let _ = request;
+    }
+    /// `postMessage` a otra ventana, ya serializado. `target_origin` es `*` o un origen. El
+    /// origen del remitente lo pone el navegador.
+    ///
+    /// `ports` son los puertos que lleva: (identificador, el de su otro extremo).
+    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        let _ = (target, target_origin, data, ports);
+    }
+    /// Mensaje para el puerto `port`, que esta en otra ventana.
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        let _ = (port, data, ports);
+    }
+    /// El puerto `port`, que esta en otra ventana, ya no tiene a nadie al otro lado.
+    fn port_close(&mut self, port: u64) {
+        let _ = port;
+    }
+    /// Navega otra ventana (`otra.location = url`).
+    fn navigate_window(&mut self, target: WindowRef, url: &str, replace: bool, user_gesture: bool) {
+        let _ = (target, url, replace, user_gesture);
     }
     fn reload(&mut self) {}
 

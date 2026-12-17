@@ -162,11 +162,11 @@ impl ScriptPolicy {
 
     /// Mensaje que precede al documento `doc` de `page`.
     pub fn context(&self, page: PageId, doc: DocumentId, ctx: &DocContext, net: &NetContext, referrer: String, history_length: u32) -> ToRenderer {
-        let enabled = self.allows(&ctx.url);
+        let enabled = self.allows(&ctx.url) || ctx.url.scheme() == "about" && ctx.network_url().is_some_and(|u| self.allows(&u));
         let opaque = ctx.origin.is_opaque();
         let (mut cookies, mut local, mut visited) = (String::new(), Vec::new(), Vec::new());
-        if enabled && !opaque {
-            let c = CookieContext { url: &ctx.url, top_level_site: &ctx.top_site, same_site: SameSiteContext::SameSite, http_api: false };
+        if let Some(url) = ctx.network_url().filter(|_| enabled) {
+            let c = CookieContext { url: &url, top_level_site: &ctx.top_site, same_site: SameSiteContext::SameSite, http_api: false };
             cookies = net.client.cookies().cookie_header(&c).unwrap_or_default();
             if cookies.len() > limits::MAX_COOKIE_STRING {
                 cookies.clear();

@@ -187,3 +187,36 @@ fn web_fonts_survive_style_sheet_changes() {
     assert_eq!(urls, ["https://example.test/dir/f.woff2", "https://example.test/dir/g.woff2"]);
     assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
 }
+
+#[test]
+fn use_takes_symbols_from_same_origin_svg_files() {
+    let mut t = Test::sized(100, 60, 1.0);
+    let sprite = "<svg xmlns='http://www.w3.org/2000/svg'><style>.b{fill:rgb(0,0,255)}</style>\
+                  <symbol id=v viewBox='0 0 10 10'><rect width=10 height=10 fill='rgb(0,128,0)'/></symbol>\
+                  <symbol id=a viewBox='0 0 10 10'><rect class=b width=10 height=10 /></symbol></svg>";
+    t.resource("https://example.test/dir/iconos.svg", "image/svg+xml", sprite);
+    t.resource("https://otro.test/iconos.svg", "image/svg+xml", sprite);
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0}svg{display:block}</style>\
+         <svg width=20 height=20><use href='iconos.svg#v'/></svg>\
+         <svg width=20 height=20><use xlink:href='/dir/iconos.svg#a' width=20 height=20 /></svg>\
+         <svg width=20 height=20><use href='https://otro.test/iconos.svg#v'/></svg>",
+    );
+    // Un solo archivo por URL, y nada de otro origen.
+    assert_eq!(t.urls(), ["https://example.test/dir/iconos.svg"]);
+    let r = &t.host.requests[0].1;
+    assert_eq!(r.mode, RequestMode::SameOrigin);
+    let px = raster(&t.paint(), 100, 60);
+    assert_eq!(pixel(&px, 100, 10, 10), (0, 128, 0));
+    // Las reglas del `<style>` del archivo valen para sus simbolos.
+    assert_eq!(pixel(&px, 100, 10, 30), (0, 0, 255));
+    assert_eq!(pixel(&px, 100, 10, 50), (255, 255, 255));
+}
+
+#[test]
+fn use_applies_page_rules_to_hidden_symbols() {
+    let mut t = Test::sized(100, 60, 1.0);
+    t.load("<!DOCTYPE html><style>body{margin:0}svg{display:block}.b{fill:rgb(0,0,255)}</style><svg style='display:none'><symbol id=a viewBox='0 0 10 10'><rect class=b width=10 height=10 /></symbol></svg><svg width=20 height=20><use href='#a'/></svg>");
+    let px = raster(&t.paint(), 100, 60);
+    assert_eq!(pixel(&px, 100, 10, 10), (0, 0, 255));
+}

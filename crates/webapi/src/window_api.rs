@@ -709,17 +709,19 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .obj(rt, reg);
     Cls::new(cx, "PerformanceMark").parent(entry).getter("detail", entry_get("detail")).obj(rt, reg);
     Cls::new(cx, "PerformanceMeasure").parent(entry).getter("detail", entry_get("detail")).obj(rt, reg);
+    let pn = Cls::new(cx, "PerformanceNavigation")
+        .getter("type", |_, _, _| num(0.0))
+        .getter("redirectCount", |_, _, _| num(0.0))
+        .obj(rt, reg);
+    crate::classes::constants(rt, pn, &[("TYPE_NAVIGATE", 0), ("TYPE_RELOAD", 1), ("TYPE_BACK_FORWARD", 2), ("TYPE_RESERVED", 255)])?;
     let perf = Cls::new(cx, "Performance")
         .parent(reg.get("EventTarget"))
         .method("now", 0, |cx, _, _| num(coarse_now(cx)))
         .getter("timeOrigin", |cx, _, _| num(coarse(cx.page.borrow().time_origin)))
         .getter("timing", |cx, rt, _| legacy_timing(cx, rt))
         .getter("navigation", |cx, rt, _| {
-            let o = rt.object();
-            for k in ["type", "redirectCount"] {
-                define(cx, rt, o, k, Value::number(0.0))?;
-            }
-            Ok(o)
+            let c = cx.c().get("PerformanceNavigation");
+            cx.new_obj(rt, c, ObjData::Plain)
         })
         .method("mark", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "mark")?;
@@ -964,11 +966,11 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("window", |_, rt, _| Ok(rt.global_object()))
         .getter("self", |_, rt, _| Ok(rt.global_object()))
         .getter("frames", |_, rt, _| Ok(rt.global_object()))
-        .getter("top", |_, rt, _| Ok(rt.global_object()))
-        .getter("parent", |_, rt, _| Ok(rt.global_object()))
+        .getter("top", |cx, rt, _| crate::frames::top(cx, rt))
+        .getter("parent", |cx, rt, _| crate::frames::parent(cx, rt))
         .getter("opener", |_, _, _| Ok(Value::NULL))
-        .getter("frameElement", |_, _, _| Ok(Value::NULL))
-        .getter("length", |_, _, _| num(0.0))
+        .getter("frameElement", |cx, rt, _| crate::blank::frame_element(cx, rt))
+        .getter("length", |cx, _, _| num(f64::from(crate::frames::frame_count(cx))))
         .getter("closed", |_, _, _| boolean(false))
         .accessor(
             "name",
@@ -997,7 +999,7 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("isSecureContext", |cx, _, _| boolean(crate::page::secure_context(cx)))
         .getter("crossOriginIsolated", |_, _, _| boolean(false))
         .getter("origin", |cx, rt, _| {
-            let o = cx.page.borrow().url.origin().serialize();
+            let o = cx.page.borrow().origin().serialize();
             sv(rt, &o)
         })
         .getter("innerWidth", |cx, _, _| num(cx.host().viewport().width.floor()))

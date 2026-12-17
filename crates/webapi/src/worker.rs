@@ -29,7 +29,7 @@ use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, InterruptHandle, Rooted, Runtime, Value, ValueType};
 use rsm_url::Url;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -406,9 +406,15 @@ fn transfer_port(cx: &Cx, rt: &mut Runtime, v: Value, d: u64) -> Res<HostItem> {
     };
     // Lo que ya habia llegado viaja con el puerto.
     let mut pending = Vec::with_capacity(queued.len());
-    for q in queued {
-        let v = q.get(rt);
-        pending.push(serialize(cx, rt, v, Value::UNDEFINED)?);
+    for (data, ports) in queued {
+        let v = data.get(rt);
+        // Los puertos que llevaba cada mensaje viajan transferidos con el.
+        let held: Vec<Value> = ports.iter().map(|r| r.get(rt)).collect();
+        let transfer = if held.is_empty() { Value::UNDEFINED } else { rt.array(&held) };
+        let keep = rt.root(transfer);
+        let items = serialize(cx, rt, v, transfer);
+        drop(keep);
+        pending.push(items?);
     }
     let r = cx.wk.ports.borrow_mut().remove(&id);
     drop(r);
@@ -435,8 +441,8 @@ pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> 
             Item::Host(HostItem::Port { id, peer, pending }) => {
                 let mut queue = Vec::with_capacity(pending.len());
                 for items in pending {
-                    let (v, _) = deserialize_ports(cx, rt, items)?;
-                    queue.push(rt.root(v));
+                    let (v, held) = deserialize_ports(cx, rt, items)?;
+                    queue.push((rt.root(v), held.iter().map(|p| rt.root(*p)).collect()));
                 }
                 let c = cx.c().get("MessagePort");
                 let pd = crate::eventloop::PortData { started: false, closed: false, queue, remote: Some(peer), id };
@@ -455,11 +461,21 @@ pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> 
     Ok((r?, ports))
 }
 
-fn port_ids(items: &[Item]) -> impl Iterator<Item = (u64, u64)> + '_ {
-    items.iter().filter_map(|i| match i {
-        Item::Host(HostItem::Port { id, peer, .. }) => Some((*id, *peer)),
-        _ => None,
-    })
+/// Puertos de un mensaje, tambien los que van en mensajes pendientes de otros puertos.
+fn port_ids(items: &[Item]) -> Vec<(u64, u64)> {
+    fn add(items: &[Item], out: &mut Vec<(u64, u64)>) {
+        for i in items {
+            if let Item::Host(HostItem::Port { id, peer, pending }) = i {
+                out.push((*id, *peer));
+                for m in pending {
+                    add(m, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    add(items, &mut out);
+    out
 }
 
 /// `postMessage` de un puerto cuyo otro extremo esta en otro hilo.
@@ -480,25 +496,42 @@ pub(crate) fn port_send(cx: &Cx, rt: &mut Runtime, target: u64, data: Value, tra
 
 /// Lleva un mensaje de puerto a quien tenga ahora el puerto `target` (en la ventana).
 fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>, size: usize) {
-    let dest = {
+    if cx.wk.outside.borrow().contains(&target) {
+        match export(cx, from, &items, crate::limits::MAX_WINDOW_MESSAGE) {
+            Ok((data, ports)) => cx.host().port_message(target, data, ports),
+            Err(why) => cx.console(ConsoleLevel::Warn, &format!("A message to another window was dropped: {why}")),
+        }
+        return;
+    }
+    {
         let mut slot = cx.wk.parent.borrow_mut();
-        let Some(p) = slot.as_mut() else { return };
-        let Some(&dest) = p.owners.get(&target) else { return };
-        for (id, peer) in port_ids(&items) {
-            p.owners.insert(id, dest);
-            p.owners.entry(peer).or_insert(from);
-        }
-        if dest != 0 {
-            if let Some(h) = p.workers.get(&dest).filter(|h| !h.shared.closing.load(Ordering::SeqCst)) {
-                h.shared.down_bytes.fetch_add(size, Ordering::SeqCst);
-                h.shared.down_count.fetch_add(1, Ordering::SeqCst);
-                let _ = h.down.send(Down::Port(target, items, size));
+        let here = cx.wk.ports.borrow().contains_key(&target);
+        match slot.as_mut() {
+            // Sin workers, los puertos son todos de esta ventana.
+            None if !here => return,
+            None => {}
+            Some(p) => {
+                let Some(dest) = p.owners.get(&target).copied().or(here.then_some(0)) else { return };
+                for (id, peer) in port_ids(&items) {
+                    p.owners.insert(id, dest);
+                    p.owners.entry(peer).or_insert(from);
+                }
+                if dest != 0 {
+                    if let Some(h) = p.workers.get(&dest).filter(|h| !h.shared.closing.load(Ordering::SeqCst)) {
+                        h.shared.down_bytes.fetch_add(size, Ordering::SeqCst);
+                        h.shared.down_count.fetch_add(1, Ordering::SeqCst);
+                        let _ = h.down.send(Down::Port(target, items, size));
+                    }
+                    return;
+                }
             }
-            return;
         }
-        dest
-    };
-    let _ = dest;
+    }
+    queue_port_incoming(cx, target, items);
+}
+
+/// Encola la entrega de un mensaje a un puerto de este hilo.
+fn queue_port_incoming(cx: &Cx, target: u64, items: Vec<Item>) {
     let cell = RefCell::new(Some(items));
     crate::eventloop::queue_task(
         cx,
@@ -507,6 +540,54 @@ fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>, size: usize) {
             port_incoming(cx, rt, target, items)
         }),
     );
+}
+
+/// Prepara un mensaje que sale hacia otra ventana (`from`: el worker que lo manda, o 0): los
+/// puertos que lleva dejan de estar aqui.
+pub(crate) fn export(cx: &Cx, from: u32, items: &[Item], max: usize) -> Result<crate::message::Encoded, &'static str> {
+    let (data, ports) = crate::message::encode(items, max)?;
+    let mut outside = cx.wk.outside.borrow_mut();
+    let mut slot = cx.wk.parent.borrow_mut();
+    for &(id, peer) in &ports {
+        outside.insert(id);
+        // Si el otro extremo tampoco esta aqui, esta ventana ya no pinta nada en el canal.
+        let gone = outside.remove(&peer);
+        if let Some(p) = slot.as_mut() {
+            p.owners.remove(&id);
+            if !gone {
+                p.owners.entry(peer).or_insert(from);
+            }
+        }
+    }
+    Ok((data, ports))
+}
+
+/// Lee un mensaje de otra ventana y anota que sus puertos llegan aqui.
+pub(crate) fn import(cx: &Cx, data: &[u8], ports: &[(u64, u64)]) -> Option<Vec<Item>> {
+    let items = crate::message::decode(data, ports)?;
+    let mut outside = cx.wk.outside.borrow_mut();
+    let mut slot = cx.wk.parent.borrow_mut();
+    for &(id, peer) in ports {
+        outside.insert(peer);
+        if let Some(p) = slot.as_mut() {
+            p.owners.insert(id, 0);
+        }
+    }
+    Some(items)
+}
+
+/// Mensaje de otra ventana para el puerto `target`, que esta aqui o en un worker de esta.
+pub(crate) fn port_from_window(cx: &Cx, target: u64, data: &[u8], ports: &[(u64, u64)]) {
+    let Some(items) = import(cx, data, ports) else { return };
+    let size = message_size(&items);
+    route_port(cx, 0, target, items, size);
+}
+
+/// Se cerro un puerto de este hilo cuyo otro extremo es `peer`.
+pub(crate) fn port_closed(cx: &Cx, peer: u64) {
+    if cx.wk.outside.borrow_mut().remove(&peer) {
+        cx.host().port_close(peer);
+    }
 }
 
 /// Llega un mensaje para un puerto de este hilo.
@@ -522,10 +603,11 @@ fn port_incoming(cx: &Cx, rt: &mut Runtime, target: u64, items: Vec<Item>) -> Re
     };
     let Some(d) = port_data(cx, rt, port) else { return Ok(()) };
     let msg = rt.root(v);
+    let held: Vec<Rooted> = ports.iter().map(|p| rt.root(*p)).collect();
     let started = match cx.s.borrow_mut().objs.get_mut(d) {
         Some(ObjData::Port(p)) if !p.closed => {
             if !p.started {
-                p.queue.push(msg);
+                p.queue.push((msg, held));
                 return Ok(());
             }
             true
@@ -639,13 +721,26 @@ impl Shared {
     }
 }
 
-/// Presupuesto de la pagina, que liberan los propios hilos al acabar.
+/// Presupuesto de workers y lienzos de una pagina. Los documentos de sus marcos que viven en
+/// el mismo proceso lo comparten (el integrador da el mismo a todos); lo liberan los propios
+/// hilos al acabar.
+#[derive(Clone, Default)]
+pub struct PageBudget {
+    workers: Arc<Budget>,
+    pub(crate) canvas: Arc<AtomicUsize>,
+}
+
+impl PageBudget {
+    /// Algun documento lo sigue usando ademas de quien pregunta.
+    pub fn shared(&self) -> bool {
+        Arc::strong_count(&self.workers) > 1
+    }
+}
+
 #[derive(Default)]
 struct Budget {
     live: AtomicUsize,
     heap: AtomicUsize,
-    /// Mensajes del worker sin atender.
-    pending: AtomicUsize,
 }
 
 /// Lo que la ventana sabe de un worker.
@@ -665,6 +760,8 @@ struct Parent {
     tx: Sender<(u32, Up)>,
     rx: Receiver<(u32, Up)>,
     budget: Arc<Budget>,
+    /// Mensajes de los workers sin atender.
+    pending: Arc<AtomicUsize>,
     services: Arc<dyn ThreadServices>,
     workers: HashMap<u32, Handle>,
     next: u32,
@@ -688,7 +785,7 @@ pub(crate) struct Child {
     up: Sender<(u32, Up)>,
     down: Receiver<Down>,
     shared: Arc<Shared>,
-    budget: Arc<Budget>,
+    pending: Arc<AtomicUsize>,
     services: Arc<dyn ThreadServices>,
     next_req: Cell<u64>,
     /// Lo recibido mientras se esperaba otra cosa (`importScripts`).
@@ -704,9 +801,9 @@ pub(crate) struct Child {
 }
 impl Child {
     fn send(&self, m: Up) {
-        self.budget.pending.fetch_add(1, Ordering::SeqCst);
+        self.pending.fetch_add(1, Ordering::SeqCst);
         if self.up.send((self.id, m)).is_err() {
-            self.budget.pending.fetch_sub(1, Ordering::SeqCst);
+            self.pending.fetch_sub(1, Ordering::SeqCst);
             return;
         }
         self.services.wake();
@@ -731,6 +828,10 @@ pub(crate) struct Workers {
     /// Puertos de este hilo cuyo otro extremo esta (o estuvo) en otro, por identificador.
     pub ports: RefCell<HashMap<u64, Rooted>>,
     next_port: Cell<u64>,
+    /// Presupuesto que comparte con los demas documentos de su pagina.
+    pub budget: RefCell<PageBudget>,
+    /// Puertos que ahora estan en otra ventana: lo que se les mande sale por el integrador.
+    outside: RefCell<HashSet<u64>>,
 }
 
 fn child(cx: &Cx) -> Option<Rc<Child>> {
@@ -769,6 +870,8 @@ struct Init {
     languages: Vec<String>,
     time_origin: f64,
     time_zone: Vec<(i64, i32)>,
+    /// Origen de la pagina, si no es el de su URL (marcos aislados).
+    origin: Option<String>,
     /// Politicas de la pagina, que el worker hereda.
     csp: Vec<crate::csp::Policy>,
     /// Fuente ya obtenido (`blob:` y `data:`).
@@ -778,6 +881,7 @@ struct Init {
     down: Receiver<Down>,
     shared: Arc<Shared>,
     budget: Arc<Budget>,
+    pending: Arc<AtomicUsize>,
     services: Arc<dyn ThreadServices>,
     canvas_budget: Arc<AtomicUsize>,
     canvas_noise: bool,
@@ -790,11 +894,11 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let Some(url) = crate::page::resolve(cx, &spec) else {
         return Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to construct 'Worker': The URL '{spec}' is invalid.")));
     };
-    let doc = crate::page::doc_url(cx);
-    let origin = doc.origin();
+    let doc = crate::page::policy_url(cx);
+    let origin = cx.page.borrow().origin();
     let allowed = match url.scheme() {
-        "data" => true,
-        "blob" => url.origin().same_origin(&origin),
+        // Las `blob:` se buscan entre las de esta misma ventana.
+        "data" | "blob" => true,
         _ => url.origin().same_origin(&origin),
     };
     if !allowed {
@@ -823,7 +927,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let mut slot = cx.wk.parent.borrow_mut();
     let p = slot.get_or_insert_with(|| {
         let (tx, rx) = mpsc::channel();
-        Parent { tx, rx, budget: Arc::default(), services: services.clone(), workers: HashMap::new(), next: 0, routes: HashMap::new(), owners: HashMap::new() }
+        Parent { tx, rx, budget: cx.wk.budget.borrow().workers.clone(), pending: Arc::default(), services: services.clone(), workers: HashMap::new(), next: 0, routes: HashMap::new(), owners: HashMap::new() }
     });
     // Limites de la pagina.
     let used = p.budget.heap.load(Ordering::SeqCst);
@@ -855,6 +959,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         languages: page.languages.clone(),
         time_origin: page.time_origin,
         time_zone: cx.wk.time_zone.borrow().clone(),
+        origin: page.frame.origin.as_ref().map(|o| o.serialize()),
         csp: page.scripts.policies.clone(),
         source,
         heap,
@@ -862,6 +967,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         down: drx,
         shared: shared.clone(),
         budget: p.budget.clone(),
+        pending: p.pending.clone(),
         services: p.services.clone(),
         canvas_budget: cx.cv.budget(),
         canvas_noise: !cx.cv.no_noise.get(),
@@ -942,7 +1048,7 @@ fn worker_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     h.shared.down_bytes.fetch_add(size, Ordering::SeqCst);
     h.shared.down_count.fetch_add(1, Ordering::SeqCst);
-    let ids: Vec<(u64, u64)> = port_ids(&items).collect();
+    let ids: Vec<(u64, u64)> = port_ids(&items);
     let _ = h.down.send(Down::Message(items, size));
     drop(p);
     if !ids.is_empty()
@@ -995,7 +1101,7 @@ pub(crate) fn live_threads(cx: &Cx) -> usize {
 
 /// Hay mensajes de algun worker sin atender.
 pub(crate) fn has_pending(cx: &Cx) -> bool {
-    cx.wk.parent.borrow().as_ref().is_some_and(|p| p.budget.pending.load(Ordering::SeqCst) > 0)
+    cx.wk.parent.borrow().as_ref().is_some_and(|p| p.pending.load(Ordering::SeqCst) > 0)
 }
 
 /// Atiende lo que mandaron los workers: peticiones de red al momento; mensajes, errores y
@@ -1008,7 +1114,7 @@ pub(crate) fn pump(cx: &Cx) -> bool {
             let Some(p) = slot.as_ref() else { return did };
             match p.rx.try_recv() {
                 Ok(m) => {
-                    p.budget.pending.fetch_sub(1, Ordering::SeqCst);
+                    p.pending.fetch_sub(1, Ordering::SeqCst);
                     m
                 }
                 Err(_) => return did,
@@ -1248,6 +1354,7 @@ struct ExitGuard {
     id: u32,
     heap: usize,
     budget: Arc<Budget>,
+    pending: Arc<AtomicUsize>,
     up: Sender<(u32, Up)>,
     services: Arc<dyn ThreadServices>,
 }
@@ -1255,22 +1362,22 @@ impl Drop for ExitGuard {
     fn drop(&mut self) {
         self.budget.live.fetch_sub(1, Ordering::SeqCst);
         self.budget.heap.fetch_sub(self.heap, Ordering::SeqCst);
-        self.budget.pending.fetch_add(1, Ordering::SeqCst);
+        self.pending.fetch_add(1, Ordering::SeqCst);
         if self.up.send((self.id, Up::Exited)).is_err() {
-            self.budget.pending.fetch_sub(1, Ordering::SeqCst);
+            self.pending.fetch_sub(1, Ordering::SeqCst);
         }
         self.services.wake();
     }
 }
 
 fn thread_main(init: Init) {
-    let _guard = ExitGuard { id: init.id, heap: init.heap, budget: init.budget.clone(), up: init.up.clone(), services: init.services.clone() };
+    let _guard = ExitGuard { id: init.id, heap: init.heap, budget: init.budget.clone(), pending: init.pending.clone(), up: init.up.clone(), services: init.services.clone() };
     let child = Rc::new(Child {
         id: init.id,
         up: init.up,
         down: init.down,
         shared: init.shared,
-        budget: init.budget,
+        pending: init.pending,
         services: init.services,
         next_req: Cell::new(0),
         deferred: RefCell::default(),
@@ -1295,7 +1402,9 @@ fn thread_main(init: Init) {
         csp: Vec::new(),
         cookies_allowed: false,
         time_origin: init.time_origin,
+        origin: init.origin,
         canvas_noise: init.canvas_noise,
+        ..crate::WindowOptions::default()
     };
     let mut w = match crate::Window::new_worker(Box::new(host), options, child.clone(), init.csp) {
         Ok(w) => w,
@@ -1624,7 +1733,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("isSecureContext", |cx, _, _| boolean(crate::page::secure_context(cx)))
         .getter("crossOriginIsolated", |_, _, _| boolean(false))
         .getter("origin", |cx, rt, _| {
-            let o = cx.page.borrow().url.origin().serialize();
+            let o = cx.page.borrow().origin().serialize();
             sv(rt, &o)
         })
         .method("importScripts", 0, import_scripts)

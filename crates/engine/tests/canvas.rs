@@ -192,8 +192,10 @@ fn hostil_estado_y_valores() {
 fn hostil_lienzos_en_bucle() {
     let mut t = hostil();
     // Lienzos creados y descartados en bucle no se acumulan.
-    for _ in 0..3 {
-        t.js("for (let i = 0; i < 300; i++) { const e = document.createElement('canvas'); e.width = 500; e.height = 500; e.getContext('2d').fillRect(0, 0, 500, 500); }");
+    // En tandas de 100: cada tanda es una tarea y debe caber en su presupuesto de tiempo
+    // tambien con la maquina cargada; lo que se comprueba es la memoria, no la velocidad.
+    for _ in 0..9 {
+        t.js("for (let i = 0; i < 100; i++) { const e = document.createElement('canvas'); e.width = 500; e.height = 500; e.getContext('2d').fillRect(0, 0, 500, 500); }");
         t.page.collect_garbage();
     }
     let errs: Vec<&str> = t.errors().into_iter().filter(|e| e.contains("canvas memory")).collect();
@@ -217,4 +219,14 @@ fn volcado_para_comparar() {
     for e in t.errors() {
         eprintln!("{e}");
     }
+}
+
+#[test]
+fn cambiar_el_tamano_redimensiona_y_reinicia() {
+    let mut t = page("<canvas id=c></canvas><script>window.x = c.getContext('2d'); x.fillStyle = 'red'; x.fillRect(0, 0, 10, 10);</script>");
+    // Como hace Chart.js: tamano nuevo (con escala del dispositivo) tras crear el contexto.
+    t.js("c.width = 600; c.height = 300; c.style.width = '300px'; c.style.height = '150px'; x.scale(2, 2); x.fillStyle = 'blue'; x.fillRect(100, 50, 50, 50);");
+    assert_eq!(t.js("x.fillStyle + '|' + x.getImageData(0, 0, 600, 300).width"), "#0000ff|600");
+    assert!(near(px(&mut t, "x", 250, 150), [0, 0, 255, 255], 1));
+    assert!(near(px(&mut t, "x", 5, 5), [0, 0, 0, 0], 1), "el lienzo se borra al cambiar de tamano");
 }

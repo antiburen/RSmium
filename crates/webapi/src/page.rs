@@ -33,6 +33,8 @@ pub(crate) struct PageState {
     pub blob_urls: std::collections::HashMap<String, (String, std::rc::Rc<[u8]>)>,
     /// URL `blob:` de cada `MediaSource` (la URL lo mantiene vivo hasta revocarla).
     pub media_sources: std::collections::HashMap<String, rsm_js::Rooted>,
+    /// Lugar de la ventana en el arbol de marcos y las otras ventanas que conoce.
+    pub frame: crate::frames::FrameState,
 }
 
 impl PageState {
@@ -64,13 +66,26 @@ impl PageState {
             media: Default::default(),
             blob_urls: Default::default(),
             media_sources: Default::default(),
+            frame: Default::default(),
         }
+    }
+
+    /// Origen del documento: el que fijo el navegador o, si no dijo nada, el de su URL.
+    pub fn origin(&self) -> rsm_url::Origin {
+        self.frame.origin.clone().unwrap_or_else(|| self.url.origin())
     }
 }
 
 /// URL del documento.
 pub(crate) fn doc_url(cx: &Cx) -> Url {
     cx.page.borrow().url.clone()
+}
+
+/// URL del documento para su politica de contenido: en uno `about:`, la del origen heredado.
+pub(crate) fn policy_url(cx: &Cx) -> Url {
+    let p = cx.page.borrow();
+    let inherited = p.frame.origin.as_ref().filter(|o| p.url.scheme() == "about" && !o.is_opaque());
+    inherited.and_then(|o| Url::parse(&o.serialize()).ok()).unwrap_or_else(|| p.url.clone())
 }
 
 /// URL base del documento: el primer `<base href>` o la URL del documento.
@@ -81,7 +96,7 @@ pub(crate) fn base_url(cx: &Cx) -> Url {
     {
         return u.clone();
     }
-    let url = doc_url(cx);
+    let url = cx.page.borrow().frame.base.clone().unwrap_or_else(|| doc_url(cx));
     let href = {
         let d = cx.doc();
         d.descendants(d.root()).find_map(|n| d.element(n).filter(|e| e.is_html("base")).and_then(|e| e.attr("href")).map(str::to_string))
@@ -103,9 +118,9 @@ pub(crate) fn resolve(cx: &Cx, s: &str) -> Option<Url> {
 /// `document.cookie` es accesible (origen no opaco y cookies permitidas).
 pub(crate) fn cookie_allowed(cx: &Cx) -> bool {
     let p = cx.page.borrow();
-    p.cookies_allowed && !p.url.origin().is_opaque() && matches!(p.url.scheme(), "http" | "https")
+    p.cookies_allowed && !p.origin().is_opaque() && (p.frame.origin.is_some() || matches!(p.url.scheme(), "http" | "https"))
 }
 /// Contexto seguro (HTTPS, localhost...).
 pub(crate) fn secure_context(cx: &Cx) -> bool {
-    cx.page.borrow().url.is_potentially_trustworthy()
+    policy_url(cx).is_potentially_trustworthy()
 }

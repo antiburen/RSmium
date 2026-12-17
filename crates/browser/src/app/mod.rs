@@ -1052,7 +1052,7 @@ impl App {
         tb.page = Some(page);
         tb.audible = false;
         if tb.muted {
-            self.s.procs.media.set_page_muted(page, true);
+            self.s.procs.set_tab_muted(page, true);
         }
         tb.zoom = zoom;
         let (tr, replace) = tb.nav.as_ref().map_or((Transition::Link, false), |n| (n.transition, n.replace));
@@ -1409,7 +1409,7 @@ impl App {
                 if let Some(tb) = self.windows[w].tabs.get_mut(i) {
                     tb.muted = !tb.muted;
                     if let Some(p) = tb.page {
-                        self.s.procs.media.set_page_muted(p, tb.muted);
+                        self.s.procs.set_tab_muted(p, tb.muted);
                     }
                     self.windows[w].damage_strip();
                 }

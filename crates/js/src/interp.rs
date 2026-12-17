@@ -77,13 +77,25 @@ impl Runtime {
         }
         if code.flags & flags::CLASS != 0 && new_target.is_empty() {
             let n = self.s(code.name).to_string();
-            return Err(self.type_err(&format!("Class constructor {n} cannot be invoked without 'new'")));
+            // El error es del realm de la clase.
+            let prev = self.enter_fn_realm(func)?;
+            let e = self.type_err(&format!("Class constructor {n} cannot be invoked without 'new'"));
+            if let Some(p) = prev {
+                self.restore_realm(p);
+            }
+            return Err(e);
         }
         // La ventana de registros empieza en los propios argumentos, que asi no se copian.
         let base = args;
         let nregs = code.nregs as usize;
         if self.frames.len() >= self.limits.call_depth || base + nregs > self.limits.stack_values {
             return Err(self.overflow());
+        }
+        // El marco corre en el realm de la funcion; `arguments` y el resto ya son de el.
+        let (mut fl, mut prev) = (fl, 0);
+        if let Some(p) = self.enter_fn_realm(func)? {
+            fl |= F_REALM;
+            prev = p;
         }
         let np = code.nparams as usize;
         let n = argc.min(np);
@@ -104,7 +116,7 @@ impl Runtime {
             self.stack.truncate(base + n);
             self.stack.resize(base + nregs, Value::UNDEFINED);
         }
-        self.frames.push(Frame { pc: 0, base: base as u32, func, this, new_target, dst, flags: fl, co: None });
+        self.frames.push(Frame { pc: 0, base: base as u32, func, this, new_target, dst, flags: fl, co: None, realm: prev });
         Ok(())
     }
 
@@ -136,6 +148,9 @@ impl Runtime {
             if matches!(self.heap.obj(nt).kind, Kind::Proxy(_, h) if h.is_null()) {
                 return Err(self.type_err("Cannot use a revoked proxy as a constructor"));
             }
+            // Sin `prototype` propio, el intrinseco del realm de `new_target`.
+            let realm = self.function_realm(nt)?;
+            return Ok(Value::obj(self.intrinsic_in(realm, default)));
         }
         Ok(Value::obj(self.proto(default)))
     }
@@ -185,8 +200,22 @@ impl Runtime {
                 self.push_frame(fo, this, args, argc, new_target, NO_DST, fl)?;
                 self.run(stop)
             }
-            &Kind::Native(f, _) | &Kind::NativeData(f, _) => f(self, Args { this, base: args as u32, argc: argc as u32, new_target, callee: fo }),
-            &Kind::HostFn(i) => self.call_host(i, fo, this, args, argc, new_target),
+            &Kind::Native(f, _) | &Kind::NativeData(f, _) => {
+                let prev = self.enter_fn_realm(fo)?;
+                let r = f(self, Args { this, base: args as u32, argc: argc as u32, new_target, callee: fo });
+                if let Some(p) = prev {
+                    self.restore_realm(p);
+                }
+                r
+            }
+            &Kind::HostFn(i) => {
+                let prev = self.enter_fn_realm(fo)?;
+                let r = self.call_host(i, fo, this, args, argc, new_target);
+                if let Some(p) = prev {
+                    self.restore_realm(p);
+                }
+                r
+            }
             Kind::Bound(b) => {
                 let (target, bthis, pre) = (b.0, b.1, b.2.clone());
                 let mut all = pre;
@@ -257,7 +286,7 @@ impl Runtime {
                     return Ok(None);
                 }
             }
-            let Some(f) = self.frames.pop() else { return Err(exc) };
+            let Some(f) = self.pop_frame() else { return Err(exc) };
             self.stack.truncate(f.base as usize);
             if let Some(co) = f.co
                 && exc != Value::TERMINATE
@@ -286,7 +315,7 @@ impl Runtime {
     // ---- corrutinas ----
     /// Guarda el marco superior en su corrutina y lo retira.
     fn suspend(&mut self, pc: u32) -> Option<Frame> {
-        let f = self.frames.pop()?;
+        let f = self.pop_frame()?;
         let base = f.base as usize;
         if let Some(co) = f.co
             && let Kind::Gen(g) = &mut self.heap.objs.items[co.0 as usize].kind
@@ -315,6 +344,15 @@ impl Runtime {
             }
             return Err(self.overflow());
         }
+        let realm = match self.enter_fn_realm(func) {
+            Ok(r) => r,
+            Err(e) => {
+                if let Kind::Gen(g) = &mut self.heap.obj_mut(co).kind {
+                    g.state = GenState::Done;
+                }
+                return Err(e);
+            }
+        };
         let stop = self.frames.len();
         let base = self.stack.len();
         self.stack.extend_from_slice(&regs);
@@ -353,7 +391,8 @@ impl Runtime {
             }
             _ => {}
         }
-        self.frames.push(Frame { pc, base: base as u32, func, this, new_target: nt, dst: NO_DST, flags: F_RESUMED, co: Some(co) });
+        let fl = if realm.is_some() { F_RESUMED | F_REALM } else { F_RESUMED };
+        self.frames.push(Frame { pc, base: base as u32, func, this, new_target: nt, dst: NO_DST, flags: fl, co: Some(co), realm: realm.unwrap_or(0) });
         self.native_depth += 1;
         let r = if throw {
             match self.unwind(v, stop) {
@@ -1187,7 +1226,7 @@ impl Runtime {
                                     tri!(self.push_frame(fo, reg!(b + 1), args, argc as usize, Value::EMPTY, (base + d as usize) as u32, 0));
                                     continue 'frames;
                                 }
-                                Kind::Native(nf, _) | Kind::NativeData(nf, _) => {
+                                Kind::Native(nf, _) | Kind::NativeData(nf, _) if self.heap.obj(fo).realm == self.heap.realm => {
                                     sync!();
                                     let a = Args { this: reg!(b + 1), base: args as u32, argc: argc as u32, new_target: Value::EMPTY, callee: fo };
                                     let r = tri!(nf(self, a));
@@ -1282,7 +1321,7 @@ impl Runtime {
                     }
                     Op::Ret(_) | Op::RetUndef => {
                         let mut v = if let Op::Ret(r) = op { reg!(r) } else { Value::UNDEFINED };
-                        let Some(f) = self.frames.pop() else { return Ok(v) };
+                        let Some(f) = self.pop_frame() else { return Ok(v) };
                         if f.flags & F_CONSTRUCT != 0 && !v.is_object() {
                             v = f.this;
                         }
@@ -1312,7 +1351,7 @@ impl Runtime {
                     Op::RetCtor(r) => {
                         let v = reg!(r);
                         if v.is_object() {
-                            let Some(f) = self.frames.pop() else { return Ok(v) };
+                            let Some(f) = self.pop_frame() else { return Ok(v) };
                             self.finish_frame(&f, v, stop);
                             ret!(v);
                         }

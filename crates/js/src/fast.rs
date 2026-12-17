@@ -304,12 +304,16 @@ impl Runtime {
     #[inline(always)]
     fn push_simple(&mut self, func: ObjId, code: &Code, this: Value, args: usize, argc: usize, dst: u32) -> bool {
         let end = args + code.nregs as usize;
-        if code.flags & (flags::CLASS | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) != 0 || self.frames.len() >= self.limits.call_depth || end > self.limits.stack_values {
+        if code.flags & (flags::CLASS | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) != 0
+            || self.frames.len() >= self.limits.call_depth
+            || end > self.limits.stack_values
+            || self.heap.obj(func).realm != self.heap.realm
+        {
             return false;
         }
         self.stack.truncate(args + argc.min(code.nparams as usize));
         self.stack.resize(end, Value::UNDEFINED);
-        self.frames.push(Frame { pc: 0, base: args as u32, func, this, new_target: Value::EMPTY, dst, flags: 0, co: None });
+        self.frames.push(Frame { pc: 0, base: args as u32, func, this, new_target: Value::EMPTY, dst, flags: 0, co: None, realm: 0 });
         true
     }
 
@@ -633,7 +637,9 @@ impl Runtime {
                         if ic.shape.0 < LEX_SHAPE.0 {
                             ic = p.1.get();
                         }
-                        if ic.shape == LEX_SHAPE {
+                        // La cache es de un objeto global concreto: el de otro realm no vale.
+                        if ic.holder != self.global {
+                        } else if ic.shape == LEX_SHAPE {
                             r = self.lex_vals[ic.slot as usize].0;
                         } else if ic.shape == GLOBAL_SHAPE && ic.epoch == self.heap.ic_epoch {
                             r = self.heap.obj(ic.holder).slots[ic.slot as usize];
@@ -649,6 +655,7 @@ impl Runtime {
                     if let Some(ics) = code.ics.get()
                         && let ic = ics[k as usize].0.get()
                         && ic.shape == LEX_SHAPE
+                        && ic.holder == self.global
                         && let e = &mut self.lex_vals[ic.slot as usize]
                         && !e.1
                         && !e.0.is_empty()
@@ -1006,13 +1013,13 @@ impl Runtime {
                                 enter!();
                             }
                         }
-                        Kind::Native(nf, _) | Kind::NativeData(nf, _) => {
+                        Kind::Native(nf, _) | Kind::NativeData(nf, _) if self.heap.obj(fo).realm == self.heap.realm => {
                             let a = Args { this, base: args as u32, argc: argc as u32, new_target: Value::EMPTY, callee: fo };
                             let r = call_rt!(nf(self, a));
                             reg!(d) = r;
                             self.tmp.truncate(tmp_base);
                         }
-                        Kind::HostFn(i) => {
+                        Kind::HostFn(i) if self.heap.obj(fo).realm == self.heap.realm => {
                             let r = call_rt!(self.call_host(i, fo, this, args, argc as usize, Value::EMPTY));
                             reg!(d) = r;
                         }
@@ -1032,7 +1039,7 @@ impl Runtime {
                             tri!(self.push_frame(fo, this, args, argc as usize, f, (base + d as usize) as u32, F_CONSTRUCT));
                             enter!();
                         }
-                        &(Kind::Native(nf, _) | Kind::NativeData(nf, _)) if x.flags & oflags::CTOR != 0 => {
+                        &(Kind::Native(nf, _) | Kind::NativeData(nf, _)) if x.flags & oflags::CTOR != 0 && x.realm == self.heap.realm => {
                             let a = Args { this: Value::UNDEFINED, base: args as u32, argc: argc as u32, new_target: f, callee: fo };
                             let r = call_rt!(nf(self, a));
                             reg!(d) = r;
@@ -1044,7 +1051,8 @@ impl Runtime {
                 Op::Ret(_) | Op::RetUndef => {
                     let mut v = if let Op::Ret(r) = op { reg!(r) } else { Value::UNDEFINED };
                     let f = &self.frames[fi];
-                    if f.co.is_some() {
+                    // Las corrutinas y la vuelta a otro realm van por el camino general.
+                    if f.co.is_some() || f.flags & F_REALM != 0 {
                         slow!();
                     }
                     if f.flags & F_CONSTRUCT != 0 && !v.is_object() {

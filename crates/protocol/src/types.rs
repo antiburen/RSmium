@@ -232,6 +232,122 @@ wire_enum! {
     }
 }
 
+/// Identificador estable de un marco dentro de su pestana; lo asigna el navegador.
+pub type FrameId = u32;
+
+wire_enum! {
+    /// Otra ventana del mismo arbol de marcos, vista desde quien envia o recibe el mensaje.
+    /// El navegador la resuelve contra el arbol que solo el conoce: un renderer no puede
+    /// nombrar una ventana de otra pestana.
+    pub enum WindowRef {
+        Top = 1 {},
+        Parent = 2 {},
+        /// Marco hijo, por la clave que eligio el documento que lo contiene.
+        Child = 3 { frame: u32 },
+        /// Cualquier otro marco del arbol, por su identificador estable.
+        Frame = 4 { id: FrameId },
+        /// Marco de otra ventana por su nombre o su posicion (`w.frames[x]`): `base` es esa
+        /// ventana ([`window_base`]), con `id` si es un hijo o un marco; `index` es la posicion,
+        /// o `u32::MAX` si cuenta `name`.
+        Named = 5 { base: u8, id: u32, index: u32, name: String },
+    }
+}
+
+/// Ventana sobre la que se busca un marco de [`WindowRef::Named`].
+pub mod window_base {
+    pub const TOP: u8 = 1;
+    pub const PARENT: u8 = 2;
+    pub const CHILD: u8 = 3;
+    pub const FRAME: u8 = 4;
+}
+
+impl WindowRef {
+    /// La referencia tiene sentido (los nombres, acotados).
+    pub fn is_valid(&self) -> bool {
+        match self {
+            WindowRef::Named { base, index, name, .. } => {
+                (window_base::TOP..=window_base::FRAME).contains(base) && name.len() <= crate::limits::MAX_FRAME_NAME && (*index == u32::MAX) != name.is_empty()
+            }
+            _ => true,
+        }
+    }
+}
+
+/// Bits del atributo `sandbox` de un marco. Sin [`sandbox::ON`] el marco no esta aislado y
+/// el resto de bits no cuenta; con el, cada bit es un permiso concedido.
+pub mod sandbox {
+    pub const ON: u32 = 1;
+    pub const SCRIPTS: u32 = 1 << 1;
+    pub const SAME_ORIGIN: u32 = 1 << 2;
+    pub const FORMS: u32 = 1 << 3;
+    pub const POPUPS: u32 = 1 << 4;
+    pub const POPUPS_ESCAPE: u32 = 1 << 5;
+    pub const TOP_NAVIGATION: u32 = 1 << 6;
+    pub const TOP_NAVIGATION_BY_USER: u32 = 1 << 7;
+    pub const MODALS: u32 = 1 << 8;
+    pub const DOWNLOADS: u32 = 1 << 9;
+    pub const POINTER_LOCK: u32 = 1 << 10;
+    pub const ORIENTATION_LOCK: u32 = 1 << 11;
+    pub const PRESENTATION: u32 = 1 << 12;
+    pub const STORAGE_ACCESS_BY_USER: u32 = 1 << 13;
+    pub const TOP_NAVIGATION_CUSTOM: u32 = 1 << 14;
+    pub const ALL: u32 = (1 << 15) - 1;
+
+    /// Valor del atributo: `None` si el marco no lo lleva.
+    pub fn parse(attr: Option<&str>) -> u32 {
+        let Some(a) = attr else { return 0 };
+        let mut f = ON;
+        for t in a.split_ascii_whitespace().take(64) {
+            f |= match t.to_ascii_lowercase().as_str() {
+                "allow-scripts" => SCRIPTS,
+                "allow-same-origin" => SAME_ORIGIN,
+                "allow-forms" => FORMS,
+                "allow-popups" => POPUPS,
+                "allow-popups-to-escape-sandbox" => POPUPS_ESCAPE,
+                "allow-top-navigation" => TOP_NAVIGATION,
+                "allow-top-navigation-by-user-activation" => TOP_NAVIGATION_BY_USER,
+                "allow-modals" => MODALS,
+                "allow-downloads" => DOWNLOADS,
+                "allow-pointer-lock" => POINTER_LOCK,
+                "allow-orientation-lock" => ORIENTATION_LOCK,
+                "allow-presentation" => PRESENTATION,
+                "allow-storage-access-by-user-activation" => STORAGE_ACCESS_BY_USER,
+                "allow-top-navigation-to-custom-protocols" => TOP_NAVIGATION_CUSTOM,
+                _ => 0,
+            };
+        }
+        f
+    }
+
+    /// El marco puede hacer lo que concede `bit`: no esta aislado o lo lleva.
+    pub fn allows(flags: u32, bit: u32) -> bool {
+        flags & ON == 0 || flags & bit != 0
+    }
+
+    /// Un marco no puede tener mas permisos que quien lo contiene.
+    pub fn inherit(parent: u32, own: u32) -> u32 {
+        match (parent & ON != 0, own & ON != 0) {
+            (false, _) => own,
+            (true, false) => parent,
+            (true, true) => ON | (parent & own),
+        }
+    }
+}
+
+wire_struct! {
+    /// Donde muestra un documento a uno de sus marcos, en pixeles fisicos de su superficie.
+    pub struct FramePlacement {
+        /// Clave del marco.
+        pub frame: u32,
+        /// Caja de contenido del marco; puede salirse de la superficie.
+        pub rect: Rect,
+        /// Parte de `rect` que dejan ver los recortes de sus ancestros.
+        pub clip: Rect,
+        /// Zonas en las que el documento pinta algo por encima del marco.
+        pub covers: Vec<Rect>,
+    }
+}
+
 /// Disposicion de una superficie compartida con doble buffer: cabecera de 64 bytes y dos
 /// buferes BGRA premultiplicados de `width * height * 4` bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

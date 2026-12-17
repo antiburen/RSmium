@@ -209,6 +209,8 @@ pub struct CookieJar {
     inner: Mutex<Store>,
     /// Bloqueo de cookies de terceros (activo por defecto).
     block_third_party: bool,
+    /// Sitios de nivel superior en los que el usuario permite las cookies de terceros.
+    third_party_allowed: Mutex<std::collections::HashSet<String>>,
 }
 
 pub(crate) fn registrable_or_host(host: &str) -> String {
@@ -220,7 +222,29 @@ pub(crate) fn registrable_or_host(host: &str) -> String {
 
 impl CookieJar {
     pub fn new(block_third_party: bool) -> CookieJar {
-        CookieJar { inner: Mutex::new(Store::default()), block_third_party }
+        CookieJar { inner: Mutex::new(Store::default()), block_third_party, third_party_allowed: Mutex::default() }
+    }
+
+    /// Excepcion del usuario: en las paginas de `top_level_site` los marcos y recursos de
+    /// otros sitios usan sus cookies (las `SameSite=None`), o dejan de usarlas.
+    pub fn allow_third_party(&self, top_level_site: &Site, allow: bool) {
+        let mut set = self.third_party_allowed.lock().unwrap_or_else(|p| p.into_inner());
+        let key = top_level_site.serialize();
+        if allow && set.len() < 10_000 {
+            set.insert(key);
+        } else {
+            set.remove(&key);
+        }
+    }
+
+    /// Las paginas de ese sitio tienen la excepcion.
+    pub fn third_party_allowed(&self, top_level_site: &Site) -> bool {
+        self.third_party_allowed.lock().unwrap_or_else(|p| p.into_inner()).contains(&top_level_site.serialize())
+    }
+
+    /// La peticion es de terceros y sus cookies se bloquean.
+    pub fn blocks(&self, ctx: &CookieContext<'_>) -> bool {
+        self.blocked(ctx)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -232,7 +256,7 @@ impl CookieJar {
 
     /// `true` si la peticion es de terceros y se bloquea.
     fn blocked(&self, ctx: &CookieContext<'_>) -> bool {
-        self.block_third_party && Site::from_url(ctx.url) != *ctx.top_level_site
+        self.block_third_party && Site::from_url(ctx.url) != *ctx.top_level_site && !self.third_party_allowed(ctx.top_level_site)
     }
 
     /// Guarda las cookies de una respuesta. Devuelve cuantas se aceptaron.
@@ -718,6 +742,17 @@ mod tests {
         assert_eq!(jar.store_response(&c, std::iter::once("t2=1; SameSite=None; Secure")), 0);
         let open = CookieJar::new(false);
         assert_eq!(open.store_response(&c, std::iter::once("t2=1; SameSite=None; Secure")), 1);
+        // Excepcion del usuario para un sitio de nivel superior: solo vale en sus paginas, y
+        // solo deja pasar las cookies que el propio sitio marco para uso entre sitios.
+        assert!(set(&jar, "https://tracker.com/", "lax=1"));
+        jar.allow_third_party(&top, true);
+        assert!(jar.third_party_allowed(&top) && !jar.blocks(&c));
+        assert_eq!(jar.cookie_header(&c).as_deref(), Some("t=1"));
+        assert_eq!(jar.store_response(&c, std::iter::once("t2=1; SameSite=None; Secure")), 1);
+        let other = Site::from_url(&u("https://shop.com/"));
+        assert_eq!(jar.cookie_header(&CookieContext { same_site: SameSiteContext::CrossSite, ..ctx(&url, &other) }), None);
+        jar.allow_third_party(&top, false);
+        assert_eq!(jar.cookie_header(&c), None);
     }
 
     #[test]

@@ -299,6 +299,8 @@ pub(crate) struct Object {
     /// Longitud de los arrays.
     pub len: u32,
     pub flags: u8,
+    /// Realm en el que se creo; el de una funcion es el que se activa al llamarla.
+    pub realm: u16,
 }
 const _: () = assert!(size_of::<Object>() <= 64);
 
@@ -818,6 +820,8 @@ pub(crate) struct Heap {
     pub pinned: u32,
     /// (clase, dato) de objetos del anfitrion liberados, pendientes de finalizar.
     pub finalize: Vec<(u32, u64)>,
+    /// Realm activo: el de los objetos que se crean.
+    pub realm: u16,
 }
 
 struct StrKey(Str);
@@ -1121,6 +1125,7 @@ impl Heap {
             chars: vec![StrId(u32::MAX); 256],
             pinned: 0,
             finalize: Vec::new(),
+            realm: 0,
         };
         for _ in 0..FIXED_SHAPES {
             h.shapes.alloc(Shape::default());
@@ -1747,6 +1752,7 @@ impl Heap {
             _ => {}
         }
         self.charge(64);
+        o.realm = self.realm;
         ObjId(self.objs.alloc(o))
     }
     pub fn alloc_cell(&mut self, a: Value, b: Value) -> CellId {
@@ -1891,7 +1897,9 @@ impl Heap {
         }
     }
 
-    pub fn finish_gc(&mut self) {
+    /// Marca todo lo alcanzable desde lo ya marcado (y los efemerones). Puede llamarse varias
+    /// veces, anadiendo raices entre medias, antes de `finish_gc`.
+    pub fn trace(&mut self) {
         self.drain();
         // Efemerones: el valor de un WeakMap vive solo si vive su clave.
         loop {
@@ -1913,6 +1921,23 @@ impl Heap {
             }
             self.drain();
         }
+    }
+
+    /// Para cada realm de `want`, si alguno de sus objetos esta marcado.
+    pub fn marked_realms(&self, want: &[bool]) -> Vec<bool> {
+        let mut out = vec![false; want.len()];
+        self.objs.each(|i, o| {
+            let r = o.realm as usize;
+            if want.get(r).copied().unwrap_or(false) && !out[r] && self.objs.is_marked(i) {
+                out[r] = true;
+            }
+        });
+        out
+    }
+
+    pub fn finish_gc(&mut self) {
+        self.trace();
+        // El marcado de `weak` se consume aqui; `trace` pudo llamarse antes varias veces.
         for w in std::mem::take(&mut self.weak) {
             let mut kind = std::mem::take(&mut self.objs.items[w.0 as usize].kind);
             match &mut kind {

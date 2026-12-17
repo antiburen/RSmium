@@ -138,5 +138,6 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::custom::register(cx, rt, &mut reg)?;
     crate::shadow::register(cx, rt, &mut reg)?;
     crate::extras::register(cx, rt, &mut reg)?;
+    crate::frames::register(cx, rt, &mut reg)?;
     Ok(Classes { keeper, by_name: reg.by_name, tags })
 }

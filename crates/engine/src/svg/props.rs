@@ -96,7 +96,13 @@ pub(crate) fn own_custom(st: &ComputedStyle, parent: Option<&ComputedStyle>, nam
 
 /// Color CSS suelto; `currentColor` se resuelve con `current`.
 pub(crate) fn parse_color(s: &str, current: Color) -> Option<Color> {
-    let s = util::trim(s);
+    parse_color_in(s, current, false)
+}
+
+/// Como [`parse_color`], con `light-dark()` resuelto para el esquema de color del elemento.
+pub(crate) fn parse_color_in(s: &str, current: Color, dark: bool) -> Option<Color> {
+    let s = scheme(s, dark);
+    let s = util::trim(&s);
     if s.is_empty() || s.contains([';', '}']) {
         return None;
     }
@@ -109,6 +115,38 @@ pub(crate) fn parse_color(s: &str, current: Color) -> Option<Color> {
         // Los colores del sistema dependen del elemento.
         _ => None,
     }
+}
+
+/// Sustituye cada `light-dark(a, b)` por `a` o `b`: sin elemento, la hoja no puede resolverlo.
+fn scheme(s: &str, dark: bool) -> Cow<'_, str> {
+    const NAME: &str = "light-dark(";
+    let find = |t: &str| t.as_bytes().windows(NAME.len()).position(|w| w.eq_ignore_ascii_case(NAME.as_bytes()));
+    if find(s).is_none() {
+        return Cow::Borrowed(s);
+    }
+    let mut out = s.to_string();
+    // Cada vuelta quita una funcion; las anidadas quedan para las siguientes.
+    for _ in 0..16 {
+        let Some(at) = find(&out) else { break };
+        let args = at + NAME.len();
+        let (mut depth, mut comma, mut end) = (0usize, None, None);
+        for (i, c) in out[args..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    end = Some(args + i);
+                    break;
+                }
+                ')' => depth -= 1,
+                ',' if depth == 0 && comma.is_none() => comma = Some(args + i),
+                _ => {}
+            }
+        }
+        let (Some(comma), Some(end)) = (comma, end) else { return Cow::Owned(String::new()) };
+        let pick = if dark { out[comma + 1..end].trim().to_string() } else { out[args..comma].trim().to_string() };
+        out.replace_range(at..=end, &pick);
+    }
+    Cow::Owned(out)
 }
 
 /// Longitud en px; los porcentajes se refieren a `base`.
@@ -223,5 +261,8 @@ mod tests {
         assert_eq!(parse_color("#f00", Color::BLACK), Some(Color::rgb(255, 0, 0)));
         assert_eq!(parse_color("currentColor", Color::WHITE), Some(Color::WHITE));
         assert_eq!(parse_color("red;x:1", Color::WHITE), None);
+        assert_eq!(parse_color_in("light-dark(red, color-mix(in srgb, blue, blue))", Color::WHITE, true), Some(Color::rgb(0, 0, 255)));
+        assert_eq!(parse_color_in("light-dark(rgb(1, 2, 3), red)", Color::WHITE, false), Some(Color::rgb(1, 2, 3)));
+        assert_eq!(parse_color_in("light-dark(red", Color::WHITE, false), None);
     }
 }

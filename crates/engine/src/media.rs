@@ -617,6 +617,15 @@ impl Doc {
         true
     }
 
+    /// Pausa todo lo que suena o se reproduce.
+    pub(crate) fn media_pause(&mut self) {
+        let base = self.view.shared.base();
+        let nodes: Vec<NodeId> = self.view.shared.media.borrow().map.iter().filter(|(_, m)| !m.el.paused).map(|(n, _)| *n).collect();
+        for n in nodes {
+            self.view.shared.media.borrow_mut().action(self.dom.doc(), n, &base, w::MediaAction::Pause);
+        }
+    }
+
     /// Cierra todos los reproductores (el documento se va).
     pub(crate) fn media_close(&mut self, host: &mut dyn Host) {
         let mut g = self.view.shared.media.borrow_mut();

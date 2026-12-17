@@ -72,7 +72,7 @@ macro_rules! sections {
 sections! {
     block 80
     inline 71
-    flex 51
+    flex 52
     table 48
     grid 53
     multicol 5

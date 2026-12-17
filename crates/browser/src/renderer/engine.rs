@@ -142,6 +142,18 @@ pub trait EngineHost {
     fn history_go(&mut self, delta: i32);
     /// `location.reload()` de la pagina.
     fn reload(&mut self);
+    /// Carga algo en el marco `frame` del documento.
+    fn frame_navigate(&mut self, frame: u32, req: FrameNavigation);
+    fn frame_detach(&mut self, frame: u32);
+    /// `postMessage` a otra ventana del arbol de marcos.
+    fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>);
+    /// Mensaje para un puerto que esta en otra ventana.
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>);
+    fn port_close(&mut self, port: u64);
+    /// El elemento del marco tiene caja, o dejo de tenerla.
+    fn frame_rendered(&mut self, frame: u32, rendered: bool);
+    /// Navegacion de otra ventana, por referencia o por nombre.
+    fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest);
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str);
     fn media_command(&mut self, player: PlayerId, command: MediaCommand);
     fn media_close(&mut self, player: PlayerId);
@@ -150,6 +162,34 @@ pub trait EngineHost {
     fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp);
     /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
     fn set_fullscreen(&mut self, on: bool);
+}
+
+/// Lo que un documento pide cargar en uno de sus marcos.
+#[derive(Debug, Clone)]
+pub struct FrameNavigation {
+    pub url: String,
+    pub srcdoc: Option<String>,
+    pub name: String,
+    /// Bits de [`rsm_protocol::sandbox`].
+    pub sandbox: u32,
+    pub referrer_policy: ReferrerPolicy,
+    pub replace: bool,
+    pub no_scrollbars: bool,
+}
+
+/// Lo que el navegador decidio de una pagina que es un marco.
+#[derive(Debug, Clone)]
+pub struct FrameContext {
+    pub doc: DocumentId,
+    /// Agrupa los documentos de una pestana que comparten proceso.
+    pub tab: PageId,
+    pub depth: u8,
+    pub origin: String,
+    pub base: String,
+    pub sandbox: u32,
+    pub name: String,
+    pub cookies_blocked: bool,
+    pub no_scrollbars: bool,
 }
 
 /// Motor de una pagina. Los metodos por defecto no hacen nada.
@@ -178,6 +218,16 @@ pub trait PageEngine {
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str) {}
+    /// Llega antes del `load_document` del documento `ctx.doc` cuando la pagina es un marco.
+    fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext) {}
+    /// El marco `frame` del documento termino de cargar.
+    fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {}
+    /// `postMessage` de otra ventana; el origen lo puso el navegador.
+    fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {}
+    /// Mensaje de otra ventana para un puerto de esta.
+    fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {}
+    /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
+    fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.
     fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext) {}
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {}

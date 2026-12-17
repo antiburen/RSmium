@@ -25,6 +25,7 @@ mod edit;
 mod fieldtext;
 mod fonts;
 mod forms;
+mod frames;
 mod hooks;
 pub mod host;
 mod images;

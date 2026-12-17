@@ -37,6 +37,13 @@ impl Runtime {
                 c = s;
             }
         } else if let Some(co) = c.as_obj() {
+            // El `Array` de otro realm cuenta como si no hubiera constructor.
+            if self.is_ctor(c) {
+                let realm = self.function_realm(co)?;
+                if realm != self.heap.realm && co == self.intrinsic_in(realm, P::ArrayCtor) {
+                    return self.array_with_len(len as f64);
+                }
+            }
             c = self.get_o(co, sym::SPECIES)?;
             if c.is_null() {
                 c = Value::UNDEFINED;

@@ -363,11 +363,11 @@ pub(crate) enum Tgt {
 }
 
 /// Clave de los oyentes de un objeto JS (`None` si no es un `EventTarget`).
-fn listener_key(_cx: &Cx, rt: &mut Runtime, v: Value) -> Option<u64> {
+fn listener_key(cx: &Cx, rt: &mut Runtime, v: Value) -> Option<u64> {
     if v.is_undefined() || rt.strict_equals(v, rt.global_object()) {
         return Some(0);
     }
-    let (_, d) = rt.host_data(v)?;
+    let (_, d) = cx.own_data(rt, v)?;
     match crate::cx::unpack(d).0 {
         crate::cx::TAG_NODE => Some(d),
         crate::cx::TAG_OBJ => Some(d),

@@ -76,6 +76,12 @@ impl Canvas {
         self.stale = true;
     }
 
+    /// Los `<svg>` ya convertidos no valen: ha llegado algo que citan.
+    pub fn forget_vectors(&mut self) {
+        self.vectors.clear();
+        self.stale = true;
+    }
+
     /// El desplazamiento lo decidio la pagina: el compositor debe adoptarlo.
     pub fn order(&mut self, to: (f32, f32), glide: Option<Duration>) {
         self.serial = self.serial.wrapping_add(1);
@@ -223,7 +229,7 @@ impl View {
         p.run();
         let Painter { rec, canvas: c, missing, .. } = p;
         canvas = c;
-        let Recorded { list, marks, spaces, moves, rigid, videos } = rec.finish();
+        let Recorded { list, marks, slots, spaces, moves, rigid, videos } = rec.finish();
         self.shared.images.borrow_mut().end_frame();
         missing.iter().for_each(|k| self.request_image(k));
         let client = root.map(|r| self.layout.client_rect(r)).unwrap_or_default();
@@ -232,6 +238,7 @@ impl View {
             width: self.env.width,
             height: self.env.height,
             marks,
+            slots,
             spaces,
             moves,
             scroll: (m.left * s, m.top * s),
@@ -258,6 +265,10 @@ impl View {
     /// Color del lienzo sin fondo propio.
     fn backdrop(&self, doc: &Document) -> Color {
         let root = doc.document_element().and_then(|r| self.styles.style(r));
+        if self.env.subframe {
+            // Un marco sin fondo propio deja ver el documento que lo contiene.
+            return Color::TRANSPARENT;
+        }
         if root.is_some_and(|s| s.inherited.color_scheme.use_dark(self.env.dark)) { Color::rgb(18, 18, 18) } else { Color::WHITE }
     }
 
@@ -675,6 +686,8 @@ impl<'a> Painter<'a> {
             Some((_, Status::Loading, _)) => {}
             _ if e.is_html("img") => controls::paint_broken(self, i.rect, st, e.attr("alt")),
             _ if e.is_html("progress") || e.is_html("meter") => controls::paint_meter(self, n, i.rect, st),
+            // El contenido de un marco lo pinta su propio documento: aqui solo va el hueco.
+            _ if crate::frames::is_frame(e) => self.rec.frame_slot(crate::frames::key(n), &self.snap(i.rect)),
             _ => {}
         }
     }
@@ -788,7 +801,7 @@ impl<'a> Painter<'a> {
         let cached = self.canvas.vectors.get(&n).filter(|c| (c.0, c.1) == key && c.2 == size).map(|c| c.3.clone());
         let list = cached.unwrap_or_else(|| {
             let shaper = self.v.shared.shaper();
-            let l = Arc::new(svg::render(self.doc, Some(&self.v.styles), &shaper, n, r.w, r.h));
+            let l = Arc::new(svg::render(self.doc, Some((&self.v.styles, &self.v.svg_hidden.1)), &shaper, n, r.w, r.h, Some(&self.v.shared)));
             let old = self.canvas.vectors.insert(n, (key.0, key.1, size, l.clone()));
             // Si sale igual, se conserva la anterior para no repintarla.
             match old {
