@@ -206,3 +206,31 @@ fn frames_by_index_and_name() {
         "#,
     );
 }
+
+/// YouTube toma `pushState` y `replaceState` del `history` de un marco en blanco y los enlaza al
+/// de la pagina: actuan sobre la pagina (su URL, su estado y su historial), como en Chrome.
+#[test]
+fn history_methods_from_a_blank_frame_act_on_their_this() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe');
+        document.body.appendChild(f);
+        const fh = f.contentWindow.history;
+        const push = fh.pushState.bind(window.history), replace = fh.replaceState.bind(window.history);
+        push({ n: 1 }, '', '/resultados?q=zoo');
+        eq(location.href, 'https://example.test/resultados?q=zoo');
+        eq(history.state.n, 1);
+        eq(f.contentWindow.location.href, 'about:blank');
+        eq(fh.state, null);
+        replace({ n: 2 }, '', '/ver?v=1');
+        eq(location.pathname + location.search, '/ver?v=1');
+        eq(Object.getOwnPropertyDescriptor(f.contentWindow.History.prototype, 'state').get.call(history).n, 2);
+        throws(() => push(null, '', 'https://otro.test/'), 'SecurityError');
+        // En su propio documento siguen siendo del marco.
+        throws(() => fh.pushState(null, '', '/x'), 'SecurityError');
+        "#,
+    );
+    assert_eq!(sh.history.borrow().len(), 2);
+}

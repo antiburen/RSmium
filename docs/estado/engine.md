@@ -51,6 +51,10 @@ No soportado o pendiente:
 - Análisis especulativo: mientras el parser espera a un script, se miran por delante los bytes ya recibidos y se piden
   hojas, scripts clásicos e imágenes (no `srcset`, `<picture>`, `loading=lazy` ni módulos); el elemento usa luego esa
   respuesta. Como mucho 64 peticiones y 32 MiB; lo que nadie reclama se cancela al acabar el análisis.
+- Fuentes web: solo el texto que se pinta las pide (no el de `display: none` ni el de `<script>`), y las consultas de layout
+  de los scripts no las buscan (lo hace la siguiente vuelta de la página, salvo con caras `local()` pendientes). En una
+  página de vídeo de YouTube esa búsqueda se llevaba el 63 % del tiempo de CPU del renderer: recorría los megas de JSON de
+  sus `<script>` tras cada cambio del DOM seguido de una lectura de geometría.
 - Medido en release (mediana de 3, ms desde la cabecera del documento, caché fría; primer pintado / carga completa):
   es.wikipedia.org/wiki/España 284 / 1559 (Chrome 159 sin ventana: 318 / 351), github.com/rust-lang/rust 647 / 1022
   (605 / 392), www.apple.com/es/ 172 / 656 (219 / 537), duckduckgo.com/?q=rust 183 / 1586 (479 / 646). En Chrome la

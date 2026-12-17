@@ -290,6 +290,8 @@ pub(crate) struct View {
     /// Ya hubo una pasada completa: los avisos del DOM sirven de algo.
     laid_out: bool,
     check_fonts: bool,
+    /// La pasada en curso la pidio un script: ver [`View::flush_for_script`].
+    script_flush: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
     pub style_gen: u64,
     /// Estilos de lo que muestran los `<use>` sin tener caja, con la pasada y la version del
@@ -359,6 +361,7 @@ impl View {
             relayout: true,
             laid_out: false,
             check_fonts: true,
+            script_flush: false,
             style_gen: 0,
             svg_hidden: ((u64::MAX, 0), Default::default()),
             scrolled: HashMap::new(),
@@ -644,6 +647,7 @@ impl View {
             crate::svg::page_hidden_styles(doc, &mut self.styles, &st, &mut self.svg_hidden.1);
         }
         if change == StyleChange::None && !self.relayout && self.laid_out {
+            self.scan_fonts(doc, now);
             return;
         }
         if change != StyleChange::None {
@@ -662,20 +666,36 @@ impl View {
                 self.scroll_to(doc, n, x, y);
             }
         }
-        if std::mem::take(&mut self.check_fonts) {
-            if self.fonts.set_rules(self.styles.font_faces()) {
-                // Se retiro una fuente en uso.
-                self.rebuild_fonts(doc);
-                return self.flush(doc, now);
-            }
-            let (req, ready) = self.fonts.needed(doc, &self.styles, now);
-            self.want_fonts.extend(req);
-            if ready {
-                // Fuentes locales: ya estan disponibles.
-                self.rebuild_fonts(doc);
-                self.check_fonts = false;
-                self.flush(doc, now);
-            }
+        self.scan_fonts(doc, now);
+    }
+
+    /// Como [`View::flush`], para una consulta de un script (`offsetWidth`, `getComputedStyle`...).
+    /// No busca que fuentes web hacen falta: recorrer el documento tras cada cambio del DOM
+    /// costaba mas que el resto de la consulta, y sus descargas no empiezan hasta la siguiente
+    /// vuelta de la pagina, que si las busca. Con caras locales si, porque estan al momento.
+    pub fn flush_for_script(&mut self, doc: &Document, now: Instant) {
+        self.script_flush = !self.fonts.has_local();
+        self.flush(doc, now);
+        self.script_flush = false;
+    }
+
+    /// Busca las fuentes web que hacen falta si algo pudo cambiarlas.
+    fn scan_fonts(&mut self, doc: &Document, now: Instant) {
+        if self.script_flush || !std::mem::take(&mut self.check_fonts) {
+            return;
+        }
+        if self.fonts.set_rules(self.styles.font_faces()) {
+            // Se retiro una fuente en uso.
+            self.rebuild_fonts(doc);
+            return self.flush(doc, now);
+        }
+        let (req, ready) = self.fonts.needed(doc, &self.styles, now);
+        self.want_fonts.extend(req);
+        if ready {
+            // Fuentes locales: ya estan disponibles.
+            self.rebuild_fonts(doc);
+            self.check_fonts = false;
+            self.flush(doc, now);
         }
     }
 

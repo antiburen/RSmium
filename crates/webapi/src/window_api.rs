@@ -595,45 +595,60 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .obj(rt, reg);
     Cls::new(cx, "History")
-        .getter("length", |cx, _, _| num(cx.host().history_length() as f64))
-        .getter("state", |cx, rt, _| {
-            let g = rt.global_object();
-            let v = cx.slot_get(rt, g, "historyState")?;
-            Ok(if v.is_undefined() { Value::NULL } else { v })
-        })
+        .getter("length", on_history(|cx, _, _| num(cx.host().history_length() as f64)))
+        .getter(
+            "state",
+            on_history(|cx, rt, _| {
+                let g = rt.global_object();
+                let v = cx.slot_get(rt, g, "historyState")?;
+                Ok(if v.is_undefined() { Value::NULL } else { v })
+            }),
+        )
         .accessor(
             "scrollRestoration",
-            |cx, rt, _| {
+            on_history(|cx, rt, _| {
                 let m = cx.page.borrow().scroll_restoration_manual;
                 sv(rt, if m { "manual" } else { "auto" })
-            },
-            |cx, rt, call| {
+            }),
+            on_history(|cx, rt, call| {
                 let v = arg_str(cx, rt, call, 0)?;
                 if v == "manual" || v == "auto" {
                     cx.page.borrow_mut().scroll_restoration_manual = v == "manual";
                 }
                 UNDEF
-            },
+            }),
         )
-        .method("pushState", 2, |cx, rt, call| history_state(cx, rt, call, false))
-        .method("replaceState", 2, |cx, rt, call| history_state(cx, rt, call, true))
-        .method("go", 0, |cx, rt, call| {
-            let d = to_i32(cx, rt, call.arg(0))?;
-            if d == 0 {
-                cx.host().reload();
-            } else {
-                cx.host().history_go(d);
-            }
-            UNDEF
-        })
-        .method("back", 0, |cx, _, _| {
-            cx.host().history_go(-1);
-            UNDEF
-        })
-        .method("forward", 0, |cx, _, _| {
-            cx.host().history_go(1);
-            UNDEF
-        })
+        .method("pushState", 2, on_history(|cx, rt, call| history_state(cx, rt, call, false)))
+        .method("replaceState", 2, on_history(|cx, rt, call| history_state(cx, rt, call, true)))
+        .method(
+            "go",
+            0,
+            on_history(|cx, rt, call| {
+                let d = to_i32(cx, rt, call.arg(0))?;
+                if d == 0 {
+                    cx.host().reload();
+                } else {
+                    cx.host().history_go(d);
+                }
+                UNDEF
+            }),
+        )
+        .method(
+            "back",
+            0,
+            on_history(|cx, _, _| {
+                cx.host().history_go(-1);
+                UNDEF
+            }),
+        )
+        .method(
+            "forward",
+            0,
+            on_history(|cx, _, _| {
+                cx.host().history_go(1);
+                UNDEF
+            }),
+        )
         .obj(rt, reg);
     navigator_common(Cls::new(cx, "Navigator"))
         .getter("cookieEnabled", |cx, _, _| boolean(crate::page::cookie_allowed(cx)))
@@ -891,6 +906,19 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .obj(rt, reg);
     register_window(cx, rt, reg)
+}
+
+/// Los miembros de `History` actuan sobre la ventana de su `this`, que puede ser otra del mismo
+/// runtime: YouTube toma `pushState` del `history` de un marco en blanco y lo enlaza al de la
+/// pagina (`bind(window.history)`), y Chrome lo aplica a la pagina, no al marco.
+fn on_history(f: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| match crate::blank::owner(cx, rt, call.this) {
+        Some(o) => match o.realm.get() {
+            Some(realm) => crate::blank::in_realm(rt, realm, |rt| f(&o, rt, call)),
+            None => f(cx, rt, call),
+        },
+        None => f(cx, rt, call),
+    }
 }
 
 /// Entradas del historial de un documento cuyo estado se recuerda.

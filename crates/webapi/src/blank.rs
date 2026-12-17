@@ -179,6 +179,23 @@ pub(crate) fn descendants(cx: &Cx) -> Vec<Child> {
     out
 }
 
+/// Ventana del mismo runtime a la que pertenece `v`, si no es `cx`: la que la contiene o
+/// cualquiera de sus documentos en blanco. `None` si es de `cx` o de ninguna conocida.
+pub(crate) fn owner(cx: &Cx, rt: &Runtime, v: Value) -> Option<Rc<Cx>> {
+    let realm = rt.realm_of(v)?;
+    if cx.realm.get() == Some(realm) {
+        return None;
+    }
+    let mut top = cx.me.borrow().upgrade()?;
+    while let Some((p, _)) = up(&top) {
+        top = p;
+    }
+    if top.realm.get() == Some(realm) {
+        return Some(top);
+    }
+    descendants(&top).into_iter().find(|c| c.realm == realm).map(|c| c.cx)
+}
+
 /// Quien contiene a esta ventana, si es un documento en blanco.
 fn up(cx: &Cx) -> Option<(Rc<Cx>, NodeId)> {
     let u = cx.blank.up.borrow();
