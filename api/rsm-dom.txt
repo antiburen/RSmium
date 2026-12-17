@@ -44,6 +44,7 @@ Document:: fn is_empty(&self) -> bool
 Document:: fn is_shadow_root(&self, n: NodeId) -> bool
 Document:: fn len(&self) -> usize
 Document:: fn manual_assignment(&self, slot: NodeId) -> &[NodeId]
+Document:: fn may_have_base(&self) -> bool
 Document:: fn new() -> Self
 Document:: fn node_at(&self, index: usize) -> Option<NodeId>
 Document:: fn parser_form_owner(&self, control: NodeId) -> Option<NodeId>

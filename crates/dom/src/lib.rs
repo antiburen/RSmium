@@ -194,6 +194,8 @@ pub struct Document {
     manual: HashMap<NodeId, Vec<NodeId>>,
     slot_changes: Vec<NodeId>,
     pub quirks_mode: QuirksMode,
+    /// Se ha creado alguna vez un `<base>` HTML: si no, la URL base no depende del arbol.
+    base_seen: bool,
 }
 
 impl Default for Document {
@@ -222,6 +224,7 @@ impl Document {
             manual: HashMap::new(),
             slot_changes: Vec::new(),
             quirks_mode: QuirksMode::default(),
+            base_seen: false,
         };
         doc.create(NodeData::Document);
         doc
@@ -246,8 +249,19 @@ impl Document {
         self.len() == 0
     }
 
+    /// Puede haber un `<base>` HTML en el documento (se creo alguno). Si es `false`, buscarlo
+    /// por el arbol no hace falta: la URL base es la del documento.
+    pub fn may_have_base(&self) -> bool {
+        self.base_seen
+    }
+
     /// Crea un nodo separado del arbol.
     pub fn create(&mut self, data: NodeData) -> NodeId {
+        if let NodeData::Element(e) = &data
+            && e.is_html("base")
+        {
+            self.base_seen = true;
+        }
         let node =
             Node { data, parent: None, prev: None, next: None, first_child: None, last_child: None };
         self.version += 1;

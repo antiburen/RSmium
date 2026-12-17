@@ -212,6 +212,49 @@ fn clonar_una_respuesta_que_aun_llega() {
     assert_eq!(js(&mut w, "log.sort().join('|')"), "abortada:AbortError|copia:7|original:{\"k\":7}|otra:7");
 }
 
+/// Mirar `body` no gasta el cuerpo: YouTube comprueba `r.body && r.body.getReader` y luego clona la
+/// respuesta para leer el primer trozo y despues la lee por un lector. Antes `clone()` lanzaba
+/// "body is already used" y la pagina del video salia como "Conectate a Internet".
+#[test]
+fn mirar_body_no_gasta_la_respuesta() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        fetch('api').then(async r => {
+          log.push('used:' + r.bodyUsed + ':' + typeof r.body.getReader + ':' + r.bodyUsed);
+          const h = r.clone().body.getReader();
+          const first = await h.read();
+          h.cancel();
+          log.push('primero:' + first.value[0]);
+          const x = r.body.getReader(); let n = 0;
+          for (;;) { const c = await x.read(); if (c.done) break; n += c.value.length; }
+          log.push('todo:' + n + ':' + r.bodyUsed);
+          try { r.clone(); } catch (e) { log.push('clon:' + e.name); }
+        });
+        fetch('otra').then(r => { r.body; return r.json(); }).then(j => log.push('json:' + j[0].k));
+        fetch('tercera').then(r => { r.body; const c = r.clone(); return Promise.all([c.text(), r.text()]); }).then(v => log.push('dos:' + v.join('+')));
+        "#,
+    );
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    let head = ResponseHead { url: "https://example.test/api".into(), status: 200, status_text: "OK".into(), headers: vec![("Content-Type".into(), "application/json".into())], response_type: "basic".into(), redirected: false };
+    for (id, _) in &reqs {
+        w.fetch_response(*id, &head);
+    }
+    w.run_tasks(10);
+    js(&mut w, "1");
+    for (id, _) in &reqs {
+        w.fetch_data(*id, b"[{\"k\":");
+        w.fetch_data(*id, b"7}]");
+        w.fetch_finished(*id, true);
+    }
+    w.run_tasks(20);
+    js(&mut w, "1");
+    w.run_tasks(20);
+    assert_eq!(js(&mut w, "log.sort().join('|')"), "clon:TypeError|dos:[{\"k\":7}]+[{\"k\":7}]|json:7|primero:91|todo:9:true|used:false:function:false");
+}
+
 #[test]
 fn mirar_body_no_consume_la_respuesta() {
     // Apollo comprueba `response.body` antes de leer con `text()`: mirar el flujo no lo gasta.

@@ -21,6 +21,9 @@ respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatu
 `replace`) y `adoptedStyleSheets`. Los elementos con `id` (y los `embed`, `form`, `img` y `object` con `name`) son
 propiedades de la ventana, por detrás de los globales reales.
 
+`document.all` es un `HTMLAllCollection` vivo que emula `undefined` (`typeof` da `"undefined"`, es falso y `== null`), como en
+los navegadores; el saneador de plantillas de Polymer de YouTube lo usa de centinela. No se puede llamar (`document.all(0)`).
+
 Módulos: se descargan en paralelo con CORS, cada uno pasa por la CSP y por `integrity` (atributo o mapa de importación), y
 los que fallan por la red se pueden reintentar. Límites por página: 10 000 módulos, 1 000 niveles, 32 MiB por módulo y
 128 MiB en total. No admiten CSS (`type: "css"`) y la CSP no se vuelve a comprobar tras una redirección.
@@ -84,6 +87,9 @@ compone sobre el lienzo; la página pinta la instantánea del lienzo sin copiarl
 Flujos: `ReadableStream` (sin flujos de bytes ni lectores BYOB), `WritableStream`, `TransformStream`,
 `TextDecoderStream`, `TextEncoderStream`, `pipeTo` (con `signal` y `prevent*`), `pipeThrough` y `tee`. La
 contrapresión es mínima: cada escritura espera a la anterior, `ready` no espera y no se usan las estrategias de cola.
+El cuerpo de `Response` y `Request` sigue el estándar: mirar `body` no lo gasta (`bodyUsed` solo cambia al leer o cancelar el
+flujo), `clone()` lo bifurca y `text()`, `json()`... lo leen entero aunque la página ya tomara `body`. YouTube clona así la
+respuesta de `get_watch`; antes fallaba y la página del vídeo salía como «Conéctate a Internet».
 
 No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers y CSP propia del

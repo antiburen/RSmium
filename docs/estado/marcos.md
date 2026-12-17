@@ -13,6 +13,8 @@ globales (`contentWindow.Array`, `eval`...), y desde dentro `parent`, `top` y `f
 realm del mismo runtime: se crea la primera vez que se pide (unos 0,9 MB de heap de JavaScript). Al quitar el marco o cargar en
 él otra cosa deja de estar en el marco, pero lo que se tomó de él sigue funcionando (hay scripts, como el desafío de Cloudflare,
 que sacan así funciones limpias), y se suelta entero cuando nada lo alcanza. Hasta 32 por documento.
+Sus métodos y accesores actúan sobre la ventana dueña de su `this`, como en Chrome: YouTube enlaza el `pushState` de un marco en
+blanco al `history` de la página para navegar.
 
 `frames[i]`, `frames[nombre]` y `window[nombre]` dan las ventanas de los marcos del documento (el nombre de un marco va antes que
 el `id` de un elemento), y en una ventana de otro origen dan sus marcos por posición o nombre: el navegador los resuelve contra

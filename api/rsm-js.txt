@@ -87,6 +87,7 @@ Runtime:: fn run_microtasks(&mut self) -> Result<(), JsError>
 Runtime:: fn run_prepared(&mut self, p: Prepared) -> Result<Value, crate::JsError>
 Runtime:: fn set_default_locale(&mut self, tag: &str)
 Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static)
+Runtime:: fn set_emulates_undefined(&mut self, v: Value)
 Runtime:: fn set_gc_stress(&mut self, on: bool)
 Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
 Runtime:: fn set_import_meta_hook(&mut self, f: impl Fn(&mut Runtime, ModuleId, Value) + 'static)

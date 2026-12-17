@@ -284,7 +284,7 @@ impl Bridge {
     /// Como [`Bridge::view`], con estilos y layout al dia.
     fn fresh<R>(&mut self, doc: &Document, d: R, f: impl FnOnce(&mut View) -> R) -> R {
         self.view(d, |v, now| {
-            v.flush(doc, now);
+            v.flush_for_script(doc, now);
             f(v)
         })
     }
@@ -418,7 +418,7 @@ impl w::Host for Bridge {
         let Some(n) = node.or(doc.document_element()) else { return };
         self.q.borrow_mut().scrolled = true;
         self.view((), |v, now| {
-            v.flush(doc, now);
+            v.flush_for_script(doc, now);
             let (x, y) = (if x.is_finite() { x as f32 } else { 0.0 }, if y.is_finite() { y as f32 } else { 0.0 });
             if behavior == w::ScrollBehavior::Smooth {
                 v.glide_to(doc, n, x, y, now, Duration::from_millis(300));

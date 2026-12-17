@@ -310,4 +310,33 @@
 
   const all = { WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream, TransformStreamDefaultController, TextDecoderStream, TextEncoderStream };
   for (const k in all) { tag(all[k], k); def(g, k, all[k]); }
+
+  // Para el cuerpo de `Response` cuando la pagina ya tomo su flujo (`body`) sin leerlo:
+  // `clone()` lo bifurca y `text()`, `json()`... lo leen entero.
+  const tee = RSp.tee, U8 = Uint8Array, u8set = U8.prototype.set;
+  const readAll = async s => {
+    const r = apply(getReader, s, []), parts = [];
+    let n = 0;
+    for (;;) {
+      const x = await apply(rRead, r, []);
+      if (x.done) break;
+      const v = x.value;
+      parts[parts.length] = new U8(v.buffer, v.byteOffset, v.byteLength);
+      n += v.byteLength;
+    }
+    apply(rRelease, r, []);
+    const out = new U8(n);
+    let o = 0;
+    for (let i = 0; i < parts.length; i++) { apply(u8set, out, [parts[i], o]); o += parts[i].length; }
+    return out;
+  };
+  let Resp = null;
+  return {
+    tee: s => apply(tee, s, []),
+    consumeStream: (s, m, headers) => {
+      Resp = Resp || g.Response;
+      const f = Resp.prototype[m];
+      return readAll(s).then(b => apply(f, new Resp(b, { headers }), []));
+    },
+  };
 })();
