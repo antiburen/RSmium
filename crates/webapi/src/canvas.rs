@@ -318,6 +318,22 @@ pub(crate) struct Offscreen {
 pub(crate) struct BitmapData {
     pub image: Option<Bitmap>,
     pub clean: bool,
+    /// `premultiplyAlpha` de `createImageBitmap`: `premultiply` (verdadero), `none` (falso) o
+    /// `default` (`None`). Lo usa WebGL, que no aplica a un `ImageBitmap` sus propios ajustes.
+    pub premul: Option<bool>,
+    /// Con `premultiplyAlpha: "none"` desde un `ImageData`, sus pixeles RGBA sin premultiplicar
+    /// (fila 0 arriba): la imagen interna esta premultiplicada y pierde el color donde el alfa es 0.
+    pub straight: Option<Arc<Vec<u8>>>,
+}
+
+/// `premultiplyAlpha` de un `ImageBitmap` y sus pixeles sin premultiplicar si los guarda (`None`
+/// si `v` no es un `ImageBitmap`).
+pub(crate) fn bitmap_premul(cx: &Cx, rt: &Runtime, v: Value) -> Option<(Option<bool>, Option<Arc<Vec<u8>>>)> {
+    let d = cx.obj_data(rt, v)?;
+    match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Bitmap(b)) => Some((b.premul, b.straight.clone())),
+        _ => None,
+    }
 }
 
 pub(crate) struct PatternData {
@@ -638,6 +654,12 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
         return Err(cx.type_error(rt, &format!("Failed to execute '{what}': The provided value is not of a supported image source type.")));
     }
     if let Some(d) = cx.obj_data(rt, v) {
+        // `OffscreenCanvas` con contexto WebGL: su dibujo.
+        if matches!(cx.s.borrow().objs.get(d), Some(ObjData::Offscreen(_)))
+            && let Some(b) = crate::webgl::canvas_snapshot(cx, rt, v)?
+        {
+            return Ok(Source::Image(b, true));
+        }
         let r = match cx.s.borrow().objs.get(d) {
             Some(ObjData::Bitmap(b)) => Some(b.image.clone().map(|i| (i, b.clean))),
             Some(ObjData::Offscreen(o)) => {
@@ -1347,10 +1369,10 @@ fn get_context(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen."));
     }
     if matches!(kind.as_str(), "webgl" | "experimental-webgl") {
-        return crate::webgl::get_context(cx, rt, n, el, existing, mode, call.arg(1), false);
+        return crate::webgl::get_context(cx, rt, Some(n), el, existing, mode, call.arg(1), false);
     }
     if kind == "webgl2" {
-        return crate::webgl::get_context(cx, rt, n, el, existing, mode, call.arg(1), true);
+        return crate::webgl::get_context(cx, rt, Some(n), el, existing, mode, call.arg(1), true);
     }
     if kind != "2d" || mode.as_number().is_some_and(|m| m >= 3.0) {
         return Ok(Value::NULL);
@@ -1469,6 +1491,13 @@ fn new_offscreen(cx: &Cx, rt: &mut Runtime, surface: Rc<RefCell<Surface>>, call:
     }
 }
 
+/// Tamano de un `OffscreenCanvas` (para WebGL).
+pub(crate) fn offscreen_dims(cx: &Cx, rt: &mut Runtime, v: Value) -> Option<(u32, u32)> {
+    let s = offscreen_of(cx, rt, v).ok()?;
+    let b = s.borrow();
+    Some((b.width, b.height))
+}
+
 fn offscreen_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Rc<RefCell<Surface>>> {
     let s = cx.obj_data(rt, v).and_then(|d| match cx.s.borrow().objs.get(d) {
         Some(ObjData::Offscreen(o)) => Some(o.surface.clone()),
@@ -1520,10 +1549,14 @@ fn offscreen_get_context(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResu
     if s.borrow().detached {
         return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'getContext' on 'OffscreenCanvas': OffscreenCanvas object is detached."));
     }
-    if kind != "2d" {
+    let existing = cx.slot_get(rt, call.this, "ctx")?;
+    let mode = cx.slot_get(rt, call.this, "mode")?;
+    if matches!(kind.as_str(), "webgl" | "webgl2") {
+        return crate::webgl::get_context(cx, rt, None, call.this, existing, mode, call.arg(1), kind == "webgl2");
+    }
+    if kind != "2d" || mode.as_number().is_some_and(|m| m >= 3.0) {
         return Ok(Value::NULL);
     }
-    let existing = cx.slot_get(rt, call.this, "ctx")?;
     if existing.is_object() {
         return Ok(existing);
     }
@@ -1577,6 +1610,10 @@ fn transfer_to_image_bitmap(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostR
     if s.borrow().detached || !has_ctx {
         return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': Cannot transfer an ImageBitmap from an OffscreenCanvas with no context or that is detached."));
     }
+    // Contexto WebGL: su dibujo.
+    if let Some(b) = crate::webgl::canvas_snapshot(cx, rt, call.this)? {
+        return new_bitmap(cx, rt, Some(b), true);
+    }
     let (img, clean) = {
         let b = s.borrow();
         (b.snapshot().or_else(|| blank(b.width.max(1), b.height.max(1))), b.origin_clean)
@@ -1601,7 +1638,7 @@ pub(crate) fn bitmap_from(cx: &Cx, rt: &mut Runtime, img: Option<Bitmap>, clean:
 
 fn new_bitmap(cx: &Cx, rt: &mut Runtime, img: Option<Bitmap>, clean: bool) -> HostResult {
     let c = cx.c().get("ImageBitmap");
-    cx.new_obj(rt, c, ObjData::Bitmap(Box::new(BitmapData { image: img, clean })))
+    cx.new_obj(rt, c, ObjData::Bitmap(Box::new(BitmapData { image: img, clean, premul: None, straight: None })))
 }
 
 /// Saca la superficie de un `OffscreenCanvas` para transferirlo a otro hilo.
@@ -1702,7 +1739,9 @@ fn create_image_bitmap(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 fn create_image_bitmap_inner(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Option<Value>> {
     need(cx, rt, call, 1, "createImageBitmap")?;
     let src = call.arg(0);
+    let mut straight_src: Option<Vec<u8>> = None;
     let (img, clean) = if let Some((w, h, bytes)) = image_data_of(cx, rt, src)? {
+        straight_src = Some(bytes.clone());
         match Bitmap::from_rgba(w, h, &bytes) {
             Some(b) => (b, true),
             None => return Ok(None),
@@ -1717,11 +1756,14 @@ fn create_image_bitmap_inner(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<
             None => return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'createImageBitmap': The source image could not be decoded.")),
         }
     } else {
+        // De otro `ImageBitmap`: sus pixeles sin premultiplicar, si los tiene.
+        straight_src = bitmap_premul(cx, rt, src).and_then(|b| b.1).map(|v| v.as_ref().clone());
         match image_source(cx, rt, src, "createImageBitmap")? {
             Source::Image(b, c) => (b, c),
             Source::NotReady => return Ok(None),
         }
     };
+    let (src_w, src_h) = (img.width, img.height);
     let (mut sx, mut sy, mut sw, mut sh) = (0i64, 0i64, img.width as i64, img.height as i64);
     let opts_at = if call.args.len() >= 5 {
         let mut v = Vec::new();
@@ -1761,7 +1803,32 @@ fn create_image_bitmap_inner(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<
     let whole = sx == 0 && sy == 0 && sw == img.width as i64 && sh == img.height as i64 && dw == img.width && dh == img.height && !flip;
     let out = if whole { Some(img) } else { crop_scale(&img, sx, sy, sw as u32, sh as u32, dw, dh, quality != "pixelated", flip) };
     let Some(out) = out else { return Err(cx.range_error(rt, "Failed to execute 'createImageBitmap': The ImageBitmap is too large.")) };
-    new_bitmap(cx, rt, Some(out), clean).map(Some)
+    let premul = match dict_str(cx, rt, opts, "premultiplyAlpha")?.as_deref() {
+        Some("premultiply") => Some(true),
+        Some("none") => Some(false),
+        _ => None,
+    };
+    // Pixeles sin premultiplicar de un `ImageData` recortado (sin escalar), para WebGL.
+    let straight = match (straight_src, premul) {
+        (Some(src), Some(false)) if dw == sw as u32 && dh == sh as u32 && sx >= 0 && sy >= 0 && sx + sw <= src_w as i64 && sy + sh <= src_h as i64 => {
+            let mut v = Vec::with_capacity(sw as usize * sh as usize * 4);
+            for r in 0..sh as usize {
+                let rr = if flip { sh as usize - 1 - r } else { r };
+                let at = ((sy as usize + rr) * src_w as usize + sx as usize) * 4;
+                v.extend_from_slice(&src[at..at + sw as usize * 4]);
+            }
+            Some(Arc::new(v))
+        }
+        _ => None,
+    };
+    let o = new_bitmap(cx, rt, Some(out), clean)?;
+    if let Some(d) = cx.obj_data(rt, o)
+        && let Some(ObjData::Bitmap(b)) = cx.s.borrow_mut().objs.get_mut(d)
+    {
+        b.premul = premul;
+        b.straight = straight;
+    }
+    Ok(Some(o))
 }
 
 // ---- registro ----

@@ -29,12 +29,20 @@ y de comparación, bloques de uniformes, `copyBufferSubData` y `getBufferSubData
 `readPixels` de formatos enteros y reales con `PACK_*`, consultas y sincronización. **Oculto por defecto** hasta que
 pase el 90 % de su suite y se vea como en Chrome: `getContext('webgl2')` da null salvo con `--webgl2` (o el ajuste de
 las pruebas). Con él, three.js (r149) usa WebGL 2 y su escena contra Chrome queda con las 64 medias a 1 nivel. Suites de Khronos por el motor (`crates/engine/tests/webgl_cts.rs`: lienzo 2D, imágenes, vídeo e `ImageBitmap` de
-verdad, ejecutor WARP): WebGL 1, 95,5 % de 64 510 comprobaciones y 586 de 734 archivos sin fallos; WebGL 2, 54,8 % de
-248 786 comprobaciones y 212 de 1 175 archivos sin fallos. Por el arnés de `rsm-webapi` (sin lienzo 2D ni imágenes,
+verdad, ejecutor WARP): WebGL 1, 97,4 % de 73 798 comprobaciones y 622 de 734 archivos sin fallos; WebGL 2, 86,5 % de
+272 228 comprobaciones y 726 de 1 175 archivos sin fallos. Por el arnés de `rsm-webapi` (sin lienzo 2D ni imágenes,
 así que no ejecuta esas pruebas) daban 98,9 % y 74,8 %. Lo que más resta ahora en WebGL 2: subidas desde `ImageBitmap`
-y vídeo (unas 500 pruebas de `textures`), WebGL en `OffscreenCanvas` (no soportado: las 68 de `webgl_canvas` se
-cortan al crearlo) y la retroalimentación de transformaciones. Mínimos de las dos en
+y vídeo (unas 500 pruebas de `textures`), WebGL en `OffscreenCanvas` (las 68 de `webgl_canvas` se cortaban al crearlo; ya existe) y la retroalimentación de transformaciones. Mínimos de las dos en
 `pruebas/minimos.txt` (`cargo x suites`, carpeta en `WEBGL_CTS_DIR`).
+
+Fuentes de imagen: los `ImageBitmap` llevan su propia orientación y premultiplicación (los ajustes de
+desempaquetado no se les aplican) y, con `premultiplyAlpha: "none"`, sus píxeles sin premultiplicar; `UNPACK_FLIP_Y`
+voltea la imagen entera antes de tomar el rectángulo de `UNPACK_SKIP_*`, y las imágenes del DOM valen para
+`texImage3D`. WebGL en `OffscreenCanvas` del hilo principal (como fuente de imágenes y con `transferToImageBitmap`;
+sin eventos de pérdida ni todavía en workers). Vídeo como textura (`crates/browser/tests/webgl.rs`): bien cuando lo
+decodifica el proceso de medios; **cuando lo decodifica la GPU la textura sale negra** (el renderer no tiene los
+píxeles del fotograma; la prueba está marcada `ignore` hasta arreglarlo, previsiblemente con una copia de GPU a GPU en
+el proceso de GPU).
 
 Sin soporte en WebGL 2: retroalimentación de transformaciones (`beginTransformFeedback` da `INVALID_OPERATION`),
 texturas comprimidas, subir datos a texturas de profundidad e

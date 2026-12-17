@@ -82,7 +82,8 @@ fn child_main(test: Option<String>) -> ! {
     };
     let adapter = device.adapter().ok();
     let compositor = Compositor::new(&device);
-    let dxva_h264 = rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device).is_ok();
+    // Pruebas: `sin-dxva` hace como si la GPU no decodificara video (se decodifica en el proceso de medios).
+    let dxva_h264 = test != Some("sin-dxva") && rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device).is_ok();
     let error = match (&adapter, &compositor) {
         (None, _) => "adaptador desconocido".to_string(),
         (_, Err(e)) => format!("compositor: {e}"),

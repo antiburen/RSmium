@@ -15,6 +15,11 @@ fn gl_window() -> (rsm_webapi::Window, std::rc::Rc<Shared>) {
 }
 
 const PROGRAM: &str = r#"
+// `readPixels` lleva la perturbacion contra huellas (clave aleatoria por sesion): +-1 por canal.
+function nearpx(got, want, m) {
+  const g = String(got).split(',').map(Number), w = String(want).split(',').map(Number);
+  if (g.length !== w.length || g.some((x, i) => Math.abs(x - w[i]) > 1)) throw new Error('nearpx: ' + (m || '') + ' got ' + got + ' want ' + want);
+}
 function prog(vs, fs) {
   const v = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(v, vs); gl.compileShader(v);
   assert(gl.getShaderParameter(v, gl.COMPILE_STATUS), gl.getShaderInfoLog(v));
@@ -213,11 +218,11 @@ fn premultiplies_packed_uploads() {
         // 4444: rojo 15, alfa 5 -> rojo 5 (85 de 255).
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_SHORT_4_4_4_4, new Uint16Array([0xF005]));
         gl.drawArrays(gl.TRIANGLES, 0, 6);
-        eq(px(8, 8), '85,0,0,85');
+        nearpx(px(8, 8), '85,0,0,85');
         // 5551 con alfa 0: todo a cero.
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_SHORT_5_5_5_1, new Uint16Array([0xF800]));
         gl.drawArrays(gl.TRIANGLES, 0, 6);
-        eq(px(8, 8), '0,0,0,0');
+        nearpx(px(8, 8), '0,0,0,0');
         "#
     );
     check(&mut w, &script);
@@ -238,13 +243,13 @@ fn webgl_canvas_is_an_image_source() {
         texturedQuad();
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c2);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
-        eq(px(8, 8), '0,255,0,255', 'en la misma tarea');
+        nearpx(px(8, 8), '0,255,0,255', 'en la misma tarea');
         "#
     );
     check(&mut w, &script);
     w.run_tasks(10);
     check(
         &mut w,
-        "gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c2); gl.drawArrays(gl.TRIANGLES, 0, 6); const b = new Uint8Array(4); gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); eq(Array.from(b).join(), '0,255,0,255', 'tras presentarlo');",
+        "gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c2); gl.drawArrays(gl.TRIANGLES, 0, 6); const b = new Uint8Array(4); gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); const v = Array.from(b); assert(v[0] <= 1 && v[1] >= 254 && v[2] <= 1 && v[3] >= 254, 'tras presentarlo ' + v);",
     );
 }
