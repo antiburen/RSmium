@@ -1,7 +1,5 @@
 //! CELT: FFT y MDCT inversas y filtro peine (RFC 6716, 4.3.5-4.3.7).
 
-#![allow(clippy::needless_range_loop)]
-
 use super::*;
 
 // ---------------------------------------------------------------------------------------

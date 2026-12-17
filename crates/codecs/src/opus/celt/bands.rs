@@ -1,7 +1,5 @@
 //! CELT: cuantificacion vectorial piramidal y reparto de bandas (RFC 6716, 4.3.4).
 
-#![allow(clippy::needless_range_loop)]
-
 use super::*;
 
 // ---------------------------------------------------------------------------------------
@@ -247,17 +245,17 @@ pub(super) struct BandCtx<'a, 'b> {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn quant_band(
-    pub(super) cx: &mut BandCtx,
-    pub(super) x: &mut [f32],
-    pub(super) y: Option<&mut [f32]>,
-    pub(super) n: usize,
-    pub(super) b: i32,
-    pub(super) big_b: usize,
+    cx: &mut BandCtx,
+    x: &mut [f32],
+    y: Option<&mut [f32]>,
+    n: usize,
+    b: i32,
+    big_b: usize,
     mut lowband: Option<&mut [f32]>,
-    pub(super) lm: i32,
-    pub(super) lowband_out: Option<&mut [f32]>,
-    pub(super) level: i32,
-    pub(super) gain: f32,
+    lm: i32,
+    lowband_out: Option<&mut [f32]>,
+    level: i32,
+    gain: f32,
     mut fill: u32,
 ) -> u32 {
     let i = cx.band;
@@ -420,19 +418,19 @@ pub(super) fn quant_band(
 /// reparte los bits entre ellas.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn split_band(
-    pub(super) cx: &mut BandCtx,
-    pub(super) x: &mut [f32],
-    pub(super) y: &mut [f32],
-    pub(super) stereo: bool,
-    pub(super) n: usize,
+    cx: &mut BandCtx,
+    x: &mut [f32],
+    y: &mut [f32],
+    stereo: bool,
+    n: usize,
     mut b: i32,
-    pub(super) b_blocks: usize,
-    pub(super) b0: usize,
-    pub(super) lowband: Option<&mut [f32]>,
-    pub(super) lm: i32,
-    pub(super) lowband_out: Option<&mut [f32]>,
-    pub(super) level: i32,
-    pub(super) gain: f32,
+    b_blocks: usize,
+    b0: usize,
+    lowband: Option<&mut [f32]>,
+    lm: i32,
+    lowband_out: Option<&mut [f32]>,
+    level: i32,
+    gain: f32,
     mut fill: u32,
 ) -> u32 {
     let i = cx.band;
