@@ -244,6 +244,10 @@ Cifras con 50 000 elementos y 5 000 reglas: primer cálculo 400 ms, cambio de cl
 No soportado o pendiente:
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
 - `mask-mode` (las máscaras solo usan el canal alfa), propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
+- Las propiedades de pintado de SVG (`fill`, `stroke`, `stroke-width`, opacidades...) no están en la cascada: se guardan
+  como propiedades personalizadas internas que heredan (`rsm_css::svg`). Las hojas, el atributo `style` y el CSSOM de los
+  scripts (`style.fill`, `setProperty`, `getComputedStyle`) las ven con su nombre; `stop-color` y `stop-opacity` heredan
+  aunque no deberían.
 - Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
 - Estilos encapsulados: hojas por árbol de sombra (`<style>` y `adoptedStyleSheets`), `:host`, `:host()`,
   `:host-context()`, `::slotted()`, `::part()` y orden de los contextos de encapsulado; la herencia sigue el árbol

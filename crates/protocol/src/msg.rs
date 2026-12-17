@@ -7,7 +7,9 @@ use crate::wire_enum;
 use crate::{PROTOCOL_VERSION, limits};
 
 wire_enum! {
-    /// Del navegador al renderer.
+    /// Del navegador al renderer. Etiquetas por areas: 1-47 nucleo, 48-59 cache de ida y vuelta,
+    /// 60-89 marcos, 90-99 autorrelleno, 100-109 WebSocket, 110-119 IndexedDB y, desde 200, un
+    /// bloque de 100 por area nueva (200-299: modo de prueba y diagnostico).
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
         Init = 1 { version: u16, font_index: Bytes, font_files: u32, scheme: ColorScheme, locale: String },
@@ -101,9 +103,9 @@ wire_enum! {
         WsClosed = 104 { page: PageId, doc: DocumentId, socket: u32, code: u16, reason: String, clean: bool },
         /// Rellena el formulario del campo `field` de `doc` con lo que eligio el usuario.
         AutofillFill = 90 { page: PageId, doc: DocumentId, field: u32, values: Vec<(FieldRole, String)> },
-        /// Solo en el modo de prueba (`--prueba`): evalua `code` en el documento activo y
-        /// escribe el resultado o la excepcion en su consola.
-        TestEval = 120 { page: PageId, code: String },
+        /// Bloque 200-299: modo de prueba y diagnostico. Solo en el modo de prueba (`--prueba`):
+        /// evalua `code` en el documento activo y escribe el resultado o la excepcion en su consola.
+        TestEval = 200 { page: PageId, code: String },
     }
 }
 
