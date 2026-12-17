@@ -10,6 +10,14 @@ Shady CSS, como YouTube: `.titulo.style-scope.ytd-video-renderer`) no hacen que 
 su componente: con 20 componentes de 40 reglas, de 368 429 selectores probados a 9 029. Los candidatos ya no se ordenan.
 Una hoja de autor que se añade al final (sin capas) amplía la tabla de reglas en vez de rehacerla.
 
+Recálculo en paralelo (estudiado y descartado por ahora): el estilo va en el hilo principal, como en Blink. Repartir el
+emparejado de selectores entre hilos exigiría una tabla de átomos compartida (hoy es `thread_local` en `rsm-dom`), un
+`Document` sin `RefCell`, `Arc` en la tabla de reglas, los selectores y los bloques de declaraciones, y una foto `Sync` de
+los estados; la cascada, además, `ComputedStyle` en `Arc` en css, layout y engine. En YouTube el estilo es un 28 % de la
+tarea larga tras abrir un vídeo (el emparejado, un 60 % de eso): el techo sería un 12-20 % de esa tarea, con el riesgo
+de ralentizar el caso de un solo hilo. Lo que ya podía ir fuera del hilo principal (forma del texto, imágenes, pintado)
+no llega al 1 % de su tiempo.
+
 No soportado o pendiente:
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
 - `mask-mode` (las máscaras solo usan el canal alfa), propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
