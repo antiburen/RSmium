@@ -54,13 +54,107 @@ fn any_sampler(t: Ty) -> Option<(Dim, Scalar, bool)> {
 
 /// Nombres de todas las funciones predefinidas (para saber si un nombre lo es).
 pub const NAMES: &[&str] = &[
-    "radians", "degrees", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "pow", "exp", "log", "exp2", "log2", "sqrt", "inversesqrt", "abs", "sign", "floor", "trunc",
-    "round", "roundEven", "ceil", "fract", "mod", "modf", "min", "max", "clamp", "mix", "step", "smoothstep", "isnan", "isinf", "floatBitsToInt", "floatBitsToUint", "intBitsToFloat", "uintBitsToFloat",
-    "packSnorm2x16", "unpackSnorm2x16", "packUnorm2x16", "unpackUnorm2x16", "packHalf2x16", "unpackHalf2x16", "length", "distance", "dot", "cross", "normalize", "faceforward", "reflect", "refract",
-    "matrixCompMult", "outerProduct", "transpose", "determinant", "inverse", "lessThan", "lessThanEqual", "greaterThan", "greaterThanEqual", "equal", "notEqual", "any", "all", "not", "texture2D",
-    "texture2DProj", "texture2DLod", "texture2DProjLod", "textureCube", "textureCubeLod", "texture2DLodEXT", "texture2DProjLodEXT", "textureCubeLodEXT", "texture2DGradEXT", "texture2DProjGradEXT",
-    "textureCubeGradEXT", "dFdx", "dFdy", "fwidth", "textureSize", "texture", "textureProj", "textureLod", "textureOffset", "texelFetch", "texelFetchOffset", "textureProjOffset", "textureLodOffset",
-    "textureProjLod", "textureProjLodOffset", "textureGrad", "textureGradOffset", "textureProjGrad", "textureProjGradOffset",
+    "radians",
+    "degrees",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "sinh",
+    "cosh",
+    "tanh",
+    "asinh",
+    "acosh",
+    "atanh",
+    "pow",
+    "exp",
+    "log",
+    "exp2",
+    "log2",
+    "sqrt",
+    "inversesqrt",
+    "abs",
+    "sign",
+    "floor",
+    "trunc",
+    "round",
+    "roundEven",
+    "ceil",
+    "fract",
+    "mod",
+    "modf",
+    "min",
+    "max",
+    "clamp",
+    "mix",
+    "step",
+    "smoothstep",
+    "isnan",
+    "isinf",
+    "floatBitsToInt",
+    "floatBitsToUint",
+    "intBitsToFloat",
+    "uintBitsToFloat",
+    "packSnorm2x16",
+    "unpackSnorm2x16",
+    "packUnorm2x16",
+    "unpackUnorm2x16",
+    "packHalf2x16",
+    "unpackHalf2x16",
+    "length",
+    "distance",
+    "dot",
+    "cross",
+    "normalize",
+    "faceforward",
+    "reflect",
+    "refract",
+    "matrixCompMult",
+    "outerProduct",
+    "transpose",
+    "determinant",
+    "inverse",
+    "lessThan",
+    "lessThanEqual",
+    "greaterThan",
+    "greaterThanEqual",
+    "equal",
+    "notEqual",
+    "any",
+    "all",
+    "not",
+    "texture2D",
+    "texture2DProj",
+    "texture2DLod",
+    "texture2DProjLod",
+    "textureCube",
+    "textureCubeLod",
+    "texture2DLodEXT",
+    "texture2DProjLodEXT",
+    "textureCubeLodEXT",
+    "texture2DGradEXT",
+    "texture2DProjGradEXT",
+    "textureCubeGradEXT",
+    "dFdx",
+    "dFdy",
+    "fwidth",
+    "textureSize",
+    "texture",
+    "textureProj",
+    "textureLod",
+    "textureOffset",
+    "texelFetch",
+    "texelFetchOffset",
+    "textureProjOffset",
+    "textureLodOffset",
+    "textureProjLod",
+    "textureProjLodOffset",
+    "textureGrad",
+    "textureGradOffset",
+    "textureProjGrad",
+    "textureProjGradOffset",
 ];
 
 /// Es una funcion de texturas (no se pliega ni cuenta como expresion de indice constante).
@@ -77,12 +171,51 @@ pub fn resolve(name: &str, a: &[Ty], cx: &Cx) -> Option<Result<(&'static str, Ty
     let available = match name {
         "texture2D" | "texture2DProj" | "textureCube" => !es3,
         "texture2DLod" | "texture2DProjLod" | "textureCubeLod" => !es3 && !cx.frag(),
-        "texture2DLodEXT" | "texture2DProjLodEXT" | "textureCubeLodEXT" | "texture2DGradEXT" | "texture2DProjGradEXT" | "textureCubeGradEXT" => !es3 && cx.frag() && cx.ext("GL_EXT_shader_texture_lod"),
+        "texture2DLodEXT" | "texture2DProjLodEXT" | "textureCubeLodEXT" | "texture2DGradEXT" | "texture2DProjGradEXT" | "textureCubeGradEXT" => {
+            !es3 && cx.frag() && cx.ext("GL_EXT_shader_texture_lod")
+        }
         "dFdx" | "dFdy" | "fwidth" => cx.frag() && (es3 || cx.ext("GL_OES_standard_derivatives")),
-        "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "trunc" | "round" | "roundEven" | "modf" | "isnan" | "isinf" | "floatBitsToInt" | "floatBitsToUint" | "intBitsToFloat" | "uintBitsToFloat"
-        | "packSnorm2x16" | "unpackSnorm2x16" | "packUnorm2x16" | "unpackUnorm2x16" | "packHalf2x16" | "unpackHalf2x16" | "outerProduct" | "transpose" | "determinant" | "inverse" | "textureSize" | "texture"
-        | "textureProj" | "textureLod" | "textureOffset" | "texelFetch" | "texelFetchOffset" | "textureProjOffset" | "textureLodOffset" | "textureProjLod" | "textureProjLodOffset" | "textureGrad"
-        | "textureGradOffset" | "textureProjGrad" | "textureProjGradOffset" => es3,
+        "sinh"
+        | "cosh"
+        | "tanh"
+        | "asinh"
+        | "acosh"
+        | "atanh"
+        | "trunc"
+        | "round"
+        | "roundEven"
+        | "modf"
+        | "isnan"
+        | "isinf"
+        | "floatBitsToInt"
+        | "floatBitsToUint"
+        | "intBitsToFloat"
+        | "uintBitsToFloat"
+        | "packSnorm2x16"
+        | "unpackSnorm2x16"
+        | "packUnorm2x16"
+        | "unpackUnorm2x16"
+        | "packHalf2x16"
+        | "unpackHalf2x16"
+        | "outerProduct"
+        | "transpose"
+        | "determinant"
+        | "inverse"
+        | "textureSize"
+        | "texture"
+        | "textureProj"
+        | "textureLod"
+        | "textureOffset"
+        | "texelFetch"
+        | "texelFetchOffset"
+        | "textureProjOffset"
+        | "textureLodOffset"
+        | "textureProjLod"
+        | "textureProjLodOffset"
+        | "textureGrad"
+        | "textureGradOffset"
+        | "textureProjGrad"
+        | "textureProjGradOffset" => es3,
         _ => true,
     };
     if !available {
@@ -90,7 +223,11 @@ pub fn resolve(name: &str, a: &[Ty], cx: &Cx) -> Option<Result<(&'static str, Ty
     }
     let num3 = |t: Ty| gen_f(t) || (es3 && (gen_i(t) || gen_u(t)));
     let r: Option<Ty> = match (name, a) {
-        ("radians" | "degrees" | "sin" | "cos" | "tan" | "asin" | "acos" | "exp" | "log" | "exp2" | "log2" | "sqrt" | "inversesqrt" | "floor" | "ceil" | "fract" | "normalize", [x]) if gen_f(*x) => Some(*x),
+        (
+            "radians" | "degrees" | "sin" | "cos" | "tan" | "asin" | "acos" | "exp" | "log" | "exp2" | "log2" | "sqrt" | "inversesqrt" | "floor" | "ceil"
+            | "fract" | "normalize",
+            [x],
+        ) if gen_f(*x) => Some(*x),
         ("sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "trunc" | "round" | "roundEven", [x]) if gen_f(*x) => Some(*x),
         ("dFdx" | "dFdy" | "fwidth", [x]) if gen_f(*x) => Some(*x),
         ("abs" | "sign", [x]) if gen_f(*x) || (es3 && gen_i(*x)) => Some(*x),
@@ -124,7 +261,9 @@ pub fn resolve(name: &str, a: &[Ty], cx: &Cx) -> Option<Result<(&'static str, Ty
         },
         ("determinant", [m]) if matches!(m.kind, Kind::Mat(c, r) if c == r) && m.array == 0 => Some(Ty::FLOAT),
         ("inverse", [m]) if matches!(m.kind, Kind::Mat(c, r) if c == r) && m.array == 0 => Some(*m),
-        ("lessThan" | "lessThanEqual" | "greaterThan" | "greaterThanEqual", [x, y]) if vecn(*x) && x == y && (gen_f(*x) || gen_i(*x) || (es3 && gen_u(*x))) => Some(x.with_scalar(Scalar::Bool)),
+        ("lessThan" | "lessThanEqual" | "greaterThan" | "greaterThanEqual", [x, y]) if vecn(*x) && x == y && (gen_f(*x) || gen_i(*x) || (es3 && gen_u(*x))) => {
+            Some(x.with_scalar(Scalar::Bool))
+        }
         ("equal" | "notEqual", [x, y]) if vecn(*x) && x == y => Some(x.with_scalar(Scalar::Bool)),
         ("any" | "all", [x]) if vecn(*x) && gen_b(*x) => Some(Ty::BOOL),
         ("not", [x]) if vecn(*x) && gen_b(*x) => Some(*x),
@@ -134,12 +273,18 @@ pub fn resolve(name: &str, a: &[Ty], cx: &Cx) -> Option<Result<(&'static str, Ty
         ("texture2DProj", [s, c]) if sampler(*s, Dim::D2, Scalar::Float, false) && (*c == vf(3) || *c == vf(4)) => Some(vf(4)),
         ("texture2DProj", [s, c, b]) if cx.frag() && sampler(*s, Dim::D2, Scalar::Float, false) && (*c == vf(3) || *c == vf(4)) && is_f(*b) => Some(vf(4)),
         ("texture2DLod" | "texture2DLodEXT", [s, c, l]) if sampler(*s, Dim::D2, Scalar::Float, false) && *c == vf(2) && is_f(*l) => Some(vf(4)),
-        ("texture2DProjLod" | "texture2DProjLodEXT", [s, c, l]) if sampler(*s, Dim::D2, Scalar::Float, false) && (*c == vf(3) || *c == vf(4)) && is_f(*l) => Some(vf(4)),
+        ("texture2DProjLod" | "texture2DProjLodEXT", [s, c, l]) if sampler(*s, Dim::D2, Scalar::Float, false) && (*c == vf(3) || *c == vf(4)) && is_f(*l) => {
+            Some(vf(4))
+        }
         ("textureCube", [s, c]) if sampler(*s, Dim::Cube, Scalar::Float, false) && *c == vf(3) => Some(vf(4)),
         ("textureCube", [s, c, b]) if cx.frag() && sampler(*s, Dim::Cube, Scalar::Float, false) && *c == vf(3) && is_f(*b) => Some(vf(4)),
         ("textureCubeLod" | "textureCubeLodEXT", [s, c, l]) if sampler(*s, Dim::Cube, Scalar::Float, false) && *c == vf(3) && is_f(*l) => Some(vf(4)),
         ("texture2DGradEXT", [s, c, dx, dy]) if sampler(*s, Dim::D2, Scalar::Float, false) && *c == vf(2) && *dx == vf(2) && *dy == vf(2) => Some(vf(4)),
-        ("texture2DProjGradEXT", [s, c, dx, dy]) if sampler(*s, Dim::D2, Scalar::Float, false) && (*c == vf(3) || *c == vf(4)) && *dx == vf(2) && *dy == vf(2) => Some(vf(4)),
+        ("texture2DProjGradEXT", [s, c, dx, dy])
+            if sampler(*s, Dim::D2, Scalar::Float, false) && (*c == vf(3) || *c == vf(4)) && *dx == vf(2) && *dy == vf(2) =>
+        {
+            Some(vf(4))
+        }
         ("textureCubeGradEXT", [s, c, dx, dy]) if sampler(*s, Dim::Cube, Scalar::Float, false) && *c == vf(3) && *dx == vf(3) && *dy == vf(3) => Some(vf(4)),
         // Texturas de GLSL ES 3.00.
         _ if es3 && is_texture(name) => texture3(name, a, cx),
@@ -212,7 +357,15 @@ fn texture3(name: &str, a: &[Ty], cx: &Cx) -> Option<Ty> {
         },
         "textureProjOffset" => match rest {
             [c, o] if matches!(dim, Dim::D2 | Dim::D3) && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4))) && *o == ivec(g) => Some(res),
-            [c, o, b] if bias_ok && matches!(dim, Dim::D2 | Dim::D3) && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4))) && *o == ivec(g) && is_f(*b) => Some(res),
+            [c, o, b]
+                if bias_ok
+                    && matches!(dim, Dim::D2 | Dim::D3)
+                    && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4)))
+                    && *o == ivec(g)
+                    && is_f(*b) =>
+            {
+                Some(res)
+            }
             _ => None,
         },
         "textureLodOffset" => match rest {
@@ -220,11 +373,26 @@ fn texture3(name: &str, a: &[Ty], cx: &Cx) -> Option<Ty> {
             _ => None,
         },
         "textureProjLod" => match rest {
-            [c, l] if matches!(dim, Dim::D2 | Dim::D3) && !(shadow && dim != Dim::D2) && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4))) && is_f(*l) => Some(res),
+            [c, l]
+                if matches!(dim, Dim::D2 | Dim::D3)
+                    && !(shadow && dim != Dim::D2)
+                    && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4)))
+                    && is_f(*l) =>
+            {
+                Some(res)
+            }
             _ => None,
         },
         "textureProjLodOffset" => match rest {
-            [c, l, o] if matches!(dim, Dim::D2 | Dim::D3) && !(shadow && dim != Dim::D2) && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4))) && is_f(*l) && *o == ivec(g) => Some(res),
+            [c, l, o]
+                if matches!(dim, Dim::D2 | Dim::D3)
+                    && !(shadow && dim != Dim::D2)
+                    && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4)))
+                    && is_f(*l)
+                    && *o == ivec(g) =>
+            {
+                Some(res)
+            }
             _ => None,
         },
         "textureGrad" => match rest {
@@ -236,11 +404,23 @@ fn texture3(name: &str, a: &[Ty], cx: &Cx) -> Option<Ty> {
             _ => None,
         },
         "textureProjGrad" => match rest {
-            [c, dx, dy] if matches!(dim, Dim::D2 | Dim::D3) && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4))) && *dx == vf(g) && *dy == vf(g) => Some(res),
+            [c, dx, dy]
+                if matches!(dim, Dim::D2 | Dim::D3) && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4))) && *dx == vf(g) && *dy == vf(g) =>
+            {
+                Some(res)
+            }
             _ => None,
         },
         "textureProjGradOffset" => match rest {
-            [c, dx, dy, o] if matches!(dim, Dim::D2 | Dim::D3) && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4))) && *dx == vf(g) && *dy == vf(g) && *o == ivec(g) => Some(res),
+            [c, dx, dy, o]
+                if matches!(dim, Dim::D2 | Dim::D3)
+                    && (*c == vf(n + 1) || (dim == Dim::D2 && !shadow && *c == vf(4)))
+                    && *dx == vf(g)
+                    && *dy == vf(g)
+                    && *o == ivec(g) =>
+            {
+                Some(res)
+            }
             _ => None,
         },
         _ => None,
@@ -260,7 +440,9 @@ pub fn fold(name: &str, tys: &[Ty], args: &[&[Cv]], ret: Ty) -> Option<Vec<Cv>> 
     let n = ret.comps() as usize;
     let f1 = |f: &dyn Fn(f32) -> f32| -> Option<Vec<Cv>> { Some((0..n).map(|i| Cv::F(f(at(args[0], i).f()))).collect()) };
     let f2 = |f: &dyn Fn(f32, f32) -> f32| -> Option<Vec<Cv>> { Some((0..n).map(|i| Cv::F(f(at(args[0], i).f(), at(args[1], i).f()))).collect()) };
-    let f3 = |f: &dyn Fn(f32, f32, f32) -> f32| -> Option<Vec<Cv>> { Some((0..n).map(|i| Cv::F(f(at(args[0], i).f(), at(args[1], i).f(), at(args[2], i).f()))).collect()) };
+    let f3 = |f: &dyn Fn(f32, f32, f32) -> f32| -> Option<Vec<Cv>> {
+        Some((0..n).map(|i| Cv::F(f(at(args[0], i).f(), at(args[1], i).f(), at(args[2], i).f()))).collect())
+    };
     let int = tys.first().is_some_and(|t| t.scalar() == Some(Scalar::Int));
     let uint = tys.first().is_some_and(|t| t.scalar() == Some(Scalar::Uint));
     let dotp = |a: &[Cv], b: &[Cv]| a.iter().zip(b).map(|(x, y)| x.f() * y.f()).sum::<f32>();
@@ -290,7 +472,15 @@ pub fn fold(name: &str, tys: &[Ty], args: &[&[Cv]], ret: Ty) -> Option<Vec<Cv>> 
         "abs" if int => Some((0..n).map(|i| Cv::I(at(args[0], i).i().wrapping_abs())).collect()),
         "abs" => f1(&f32::abs),
         "sign" if int => Some((0..n).map(|i| Cv::I(at(args[0], i).i().signum())).collect()),
-        "sign" => f1(&|x| if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }),
+        "sign" => f1(&|x| {
+            if x > 0.0 {
+                1.0
+            } else if x < 0.0 {
+                -1.0
+            } else {
+                0.0
+            }
+        }),
         "floor" => f1(&f32::floor),
         "ceil" => f1(&f32::ceil),
         "trunc" => f1(&f32::trunc),
@@ -307,7 +497,9 @@ pub fn fold(name: &str, tys: &[Ty], args: &[&[Cv]], ret: Ty) -> Option<Vec<Cv>> 
         "clamp" if int => Some((0..n).map(|i| Cv::I(at(args[0], i).i().max(at(args[1], i).i()).min(at(args[2], i).i()))).collect()),
         "clamp" if uint => Some((0..n).map(|i| Cv::U(at(args[0], i).u().max(at(args[1], i).u()).min(at(args[2], i).u()))).collect()),
         "clamp" => f3(&|x, lo, hi| x.max(lo).min(hi)),
-        "mix" if tys.get(2).is_some_and(|t| t.scalar() == Some(Scalar::Bool)) => Some((0..n).map(|i| if at(args[2], i).b() { at(args[1], i) } else { at(args[0], i) }).collect()),
+        "mix" if tys.get(2).is_some_and(|t| t.scalar() == Some(Scalar::Bool)) => {
+            Some((0..n).map(|i| if at(args[2], i).b() { at(args[1], i) } else { at(args[0], i) }).collect())
+        }
         "mix" => f3(&|x, y, a| x * (1.0 - a) + y * a),
         "step" => f2(&|e, x| if x < e { 0.0 } else { 1.0 }),
         "smoothstep" => f3(&|e0, e1, x| {

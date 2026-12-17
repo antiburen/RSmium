@@ -311,9 +311,9 @@ impl Format {
             Format::Rgba8 => (28, 28, 28),
             Format::Rgba16F => (10, 10, 10),
             Format::Rgba32F => (2, 2, 2),
-            Format::D16 => (53, 56, 55),    // R16_TYPELESS, R16_UNORM, D16_UNORM
-            Format::D24S8 => (44, 46, 45),  // R24G8_TYPELESS, R24_UNORM_X8_TYPELESS, D24_UNORM_S8_UINT
-            Format::D32F => (39, 41, 40),   // R32_TYPELESS, R32_FLOAT, D32_FLOAT
+            Format::D16 => (53, 56, 55),   // R16_TYPELESS, R16_UNORM, D16_UNORM
+            Format::D24S8 => (44, 46, 45), // R24G8_TYPELESS, R24_UNORM_X8_TYPELESS, D24_UNORM_S8_UINT
+            Format::D32F => (39, 41, 40),  // R32_TYPELESS, R32_FLOAT, D32_FLOAT
         }
     }
 }
@@ -695,7 +695,12 @@ impl Device {
         let init = SUBRESOURCE_DATA { pSysMem: zeros.as_ptr().cast(), SysMemPitch: 0, SysMemSlicePitch: 0 };
         let mut b = null();
         // SAFETY: CreateBuffer es la posicion 3; datos iniciales de `size` bytes (a cero).
-        let b = unsafe { ComPtr::from_out(com_call!(self.dev.as_ptr(), 3, fn(*const BUFFER_DESC, *const SUBRESOURCE_DATA, *mut *mut c_void) -> HRESULT, &d, &init, &mut b), b)? };
+        let b = unsafe {
+            ComPtr::from_out(
+                com_call!(self.dev.as_ptr(), 3, fn(*const BUFFER_DESC, *const SUBRESOURCE_DATA, *mut *mut c_void) -> HRESULT, &d, &init, &mut b),
+                b,
+            )?
+        };
         Ok(Buffer { b, size, kind })
     }
 
@@ -720,7 +725,9 @@ impl Device {
         };
         // SAFETY: UpdateSubresource es la posicion 48; la caja esta dentro del buffer y `data`
         // tiene exactamente sus bytes.
-        unsafe { com_call!(self.ctx.as_ptr(), 48, fn(*mut c_void, u32, *const BOX, *const c_void, u32, u32), b.b.as_ptr(), 0, pbox, data.as_ptr().cast(), 0, 0) };
+        unsafe {
+            com_call!(self.ctx.as_ptr(), 48, fn(*mut c_void, u32, *const BOX, *const c_void, u32, u32), b.b.as_ptr(), 0, pbox, data.as_ptr().cast(), 0, 0)
+        };
         Ok(())
     }
 
@@ -772,7 +779,12 @@ impl Device {
     fn create_tex(&self, td: &TEXTURE2D_DESC) -> io::Result<ComPtr> {
         let mut t = null();
         // SAFETY: CreateTexture2D es la posicion 5; sin datos iniciales.
-        unsafe { ComPtr::from_out(com_call!(self.dev.as_ptr(), 5, fn(*const TEXTURE2D_DESC, *const c_void, *mut *mut c_void) -> HRESULT, td, std::ptr::null(), &mut t), t) }
+        unsafe {
+            ComPtr::from_out(
+                com_call!(self.dev.as_ptr(), 5, fn(*const TEXTURE2D_DESC, *const c_void, *mut *mut c_void) -> HRESULT, td, std::ptr::null(), &mut t),
+                t,
+            )
+        }
     }
 
     /// Pone a cero todos los niveles y capas (nada de memoria de video ajena).
@@ -833,7 +845,9 @@ impl Device {
         let bx = BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
         let sub = level + layer * d.levels;
         // SAFETY: UpdateSubresource (48) con una caja dentro del subrecurso y `need` bytes.
-        unsafe { com_call!(self.ctx.as_ptr(), 48, fn(*mut c_void, u32, *const BOX, *const c_void, u32, u32), t.t.as_ptr(), sub, &bx, data.as_ptr().cast(), pitch, 0) };
+        unsafe {
+            com_call!(self.ctx.as_ptr(), 48, fn(*mut c_void, u32, *const BOX, *const c_void, u32, u32), t.t.as_ptr(), sub, &bx, data.as_ptr().cast(), pitch, 0)
+        };
         Ok(())
     }
 
@@ -849,7 +863,18 @@ impl Device {
 
     /// Copia un rectangulo de un nivel/capa de `src` a `dst` (mismo formato).
     #[allow(clippy::too_many_arguments)]
-    pub fn copy_region(&self, dst: &Texture, dst_level: u32, dst_layer: u32, dx: u32, dy: u32, src: &Texture, src_level: u32, src_layer: u32, rect: [u32; 4]) -> io::Result<()> {
+    pub fn copy_region(
+        &self,
+        dst: &Texture,
+        dst_level: u32,
+        dst_layer: u32,
+        dx: u32,
+        dy: u32,
+        src: &Texture,
+        src_level: u32,
+        src_layer: u32,
+        rect: [u32; 4],
+    ) -> io::Result<()> {
         let (sd, dd) = (src.desc, dst.desc);
         if sd.format != dd.format || sd.samples != 1 || dd.samples != 1 {
             return Err(invalid("formatos distintos"));
@@ -863,7 +888,11 @@ impl Device {
         }
         let (sw, sh) = ((sd.width >> src_level).max(1), (sd.height >> src_level).max(1));
         let (dw, dh) = ((dd.width >> dst_level).max(1), (dd.height >> dst_level).max(1));
-        if x.checked_add(w).is_none_or(|e| e > sw) || y.checked_add(h).is_none_or(|e| e > sh) || dx.checked_add(w).is_none_or(|e| e > dw) || dy.checked_add(h).is_none_or(|e| e > dh) {
+        if x.checked_add(w).is_none_or(|e| e > sw)
+            || y.checked_add(h).is_none_or(|e| e > sh)
+            || dx.checked_add(w).is_none_or(|e| e > dw)
+            || dy.checked_add(h).is_none_or(|e| e > dh)
+        {
             return Err(invalid("copia fuera de las texturas"));
         }
         let bx = BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
@@ -911,15 +940,43 @@ impl Device {
             return Err(invalid("rectangulo fuera de la textura"));
         }
         let (res, _, _) = d.format.dxgi();
-        let sd = TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: res, SampleCount: 1, SampleQuality: 0, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ, MiscFlags: 0 };
+        let sd = TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: res,
+            SampleCount: 1,
+            SampleQuality: 0,
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ,
+            MiscFlags: 0,
+        };
         let staging = self.create_tex(&sd)?;
         let bx = BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
         // SAFETY: CopySubresourceRegion (46) del rectangulo, dentro del origen, al (0,0) del
         // destino, que tiene su tamano.
-        unsafe { com_call!(self.ctx.as_ptr(), 46, fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const BOX), staging.as_ptr(), 0, 0, 0, 0, t.t.as_ptr(), level + layer * d.levels, &bx) };
+        unsafe {
+            com_call!(
+                self.ctx.as_ptr(),
+                46,
+                fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const BOX),
+                staging.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                t.t.as_ptr(),
+                level + layer * d.levels,
+                &bx
+            )
+        };
         let mut m = MAPPED { pData: null(), RowPitch: 0, DepthPitch: 0 };
         // SAFETY: Map (14) de lectura del subrecurso 0 de una textura de staging.
-        hr_check(unsafe { com_call!(self.ctx.as_ptr(), 14, fn(*mut c_void, u32, u32, u32, *mut MAPPED) -> HRESULT, staging.as_ptr(), 0, D3D11_MAP_READ, 0, &mut m) })?;
+        hr_check(unsafe {
+            com_call!(self.ctx.as_ptr(), 14, fn(*mut c_void, u32, u32, u32, *mut MAPPED) -> HRESULT, staging.as_ptr(), 0, D3D11_MAP_READ, 0, &mut m)
+        })?;
         let row = w as usize * d.format.bytes() as usize;
         let mut out = Vec::with_capacity(row * h as usize);
         if !m.pData.is_null() && m.RowPitch as usize >= row {
@@ -954,7 +1011,9 @@ impl Device {
         };
         let mut v = null();
         // SAFETY: CreateShaderResourceView es la posicion 7, con una descripcion valida para el recurso.
-        let v = unsafe { ComPtr::from_out(com_call!(self.dev.as_ptr(), 7, fn(*mut c_void, *const VIEW_DESC, *mut *mut c_void) -> HRESULT, t.t.as_ptr(), &vd, &mut v), v)? };
+        let v = unsafe {
+            ComPtr::from_out(com_call!(self.dev.as_ptr(), 7, fn(*mut c_void, *const VIEW_DESC, *mut *mut c_void) -> HRESULT, t.t.as_ptr(), &vd, &mut v), v)?
+        };
         Ok(Srv(v))
     }
 
@@ -974,7 +1033,9 @@ impl Device {
         };
         let mut v = null();
         // SAFETY: CreateRenderTargetView es la posicion 9.
-        let v = unsafe { ComPtr::from_out(com_call!(self.dev.as_ptr(), 9, fn(*mut c_void, *const VIEW_DESC, *mut *mut c_void) -> HRESULT, t.t.as_ptr(), &vd, &mut v), v)? };
+        let v = unsafe {
+            ComPtr::from_out(com_call!(self.dev.as_ptr(), 9, fn(*mut c_void, *const VIEW_DESC, *mut *mut c_void) -> HRESULT, t.t.as_ptr(), &vd, &mut v), v)?
+        };
         Ok(Rtv(v))
     }
 
@@ -993,7 +1054,9 @@ impl Device {
         };
         let mut v = null();
         // SAFETY: CreateDepthStencilView es la posicion 10.
-        let v = unsafe { ComPtr::from_out(com_call!(self.dev.as_ptr(), 10, fn(*mut c_void, *const DSV_DESC, *mut *mut c_void) -> HRESULT, t.t.as_ptr(), &vd, &mut v), v)? };
+        let v = unsafe {
+            ComPtr::from_out(com_call!(self.dev.as_ptr(), 10, fn(*mut c_void, *const DSV_DESC, *mut *mut c_void) -> HRESULT, t.t.as_ptr(), &vd, &mut v), v)?
+        };
         Ok(Dsv(v))
     }
 
@@ -1008,7 +1071,9 @@ impl Device {
             return;
         }
         // SAFETY: ClearDepthStencilView es la posicion 53.
-        unsafe { com_call!(self.ctx.as_ptr(), 53, fn(*mut c_void, u32, f32, u8), v.0.as_ptr(), flags, depth.unwrap_or(1.0).clamp(0.0, 1.0), stencil.unwrap_or(0)) };
+        unsafe {
+            com_call!(self.ctx.as_ptr(), 53, fn(*mut c_void, u32, f32, u8), v.0.as_ptr(), flags, depth.unwrap_or(1.0).clamp(0.0, 1.0), stencil.unwrap_or(0))
+        };
     }
 
     // ---- sombreadores y estados ----
@@ -1016,14 +1081,40 @@ impl Device {
     pub fn vertex_shader(&self, code: &[u8]) -> io::Result<VertexShader> {
         let mut s = null();
         // SAFETY: CreateVertexShader (12) valida el codigo que recibe con su longitud.
-        let s = unsafe { ComPtr::from_out(com_call!(self.dev.as_ptr(), 12, fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT, code.as_ptr().cast(), code.len(), null(), &mut s), s)? };
+        let s = unsafe {
+            ComPtr::from_out(
+                com_call!(
+                    self.dev.as_ptr(),
+                    12,
+                    fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT,
+                    code.as_ptr().cast(),
+                    code.len(),
+                    null(),
+                    &mut s
+                ),
+                s,
+            )?
+        };
         Ok(VertexShader { s, code: code.to_vec() })
     }
 
     pub fn pixel_shader(&self, code: &[u8]) -> io::Result<PixelShader> {
         let mut s = null();
         // SAFETY: CreatePixelShader (15) valida el codigo que recibe con su longitud.
-        let s = unsafe { ComPtr::from_out(com_call!(self.dev.as_ptr(), 15, fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT, code.as_ptr().cast(), code.len(), null(), &mut s), s)? };
+        let s = unsafe {
+            ComPtr::from_out(
+                com_call!(
+                    self.dev.as_ptr(),
+                    15,
+                    fn(*const c_void, usize, *mut c_void, *mut *mut c_void) -> HRESULT,
+                    code.as_ptr().cast(),
+                    code.len(),
+                    null(),
+                    &mut s
+                ),
+                s,
+            )?
+        };
         Ok(PixelShader(s))
     }
 
@@ -1053,7 +1144,16 @@ impl Device {
         // validas durante la llamada.
         let l = unsafe {
             ComPtr::from_out(
-                com_call!(self.dev.as_ptr(), 11, fn(*const INPUT_ELEMENT, u32, *const c_void, usize, *mut *mut c_void) -> HRESULT, descs.as_ptr(), descs.len() as u32, vs.code.as_ptr().cast(), vs.code.len(), &mut l),
+                com_call!(
+                    self.dev.as_ptr(),
+                    11,
+                    fn(*const INPUT_ELEMENT, u32, *const c_void, usize, *mut *mut c_void) -> HRESULT,
+                    descs.as_ptr(),
+                    descs.len() as u32,
+                    vs.code.as_ptr().cast(),
+                    vs.code.len(),
+                    &mut l
+                ),
                 l,
             )?
         };
@@ -1191,8 +1291,20 @@ impl Device {
         let c = self.ctx.as_ptr();
         let rtvs: Vec<*mut c_void> = d.rtvs.iter().map(|r| r.map_or(null(), |r| r.0.as_ptr())).collect();
         let dsv = d.dsv.map_or(null(), |v| v.0.as_ptr());
-        let vp = VIEWPORT { x: d.viewport[0], y: d.viewport[1], w: d.viewport[2], h: d.viewport[3], min: d.viewport[4].clamp(0.0, 1.0), max: d.viewport[5].clamp(0.0, 1.0) };
-        let sc = RECT { left: d.scissor[0], top: d.scissor[1], right: d.scissor[0].saturating_add(d.scissor[2].max(0)), bottom: d.scissor[1].saturating_add(d.scissor[3].max(0)) };
+        let vp = VIEWPORT {
+            x: d.viewport[0],
+            y: d.viewport[1],
+            w: d.viewport[2],
+            h: d.viewport[3],
+            min: d.viewport[4].clamp(0.0, 1.0),
+            max: d.viewport[5].clamp(0.0, 1.0),
+        };
+        let sc = RECT {
+            left: d.scissor[0],
+            top: d.scissor[1],
+            right: d.scissor[0].saturating_add(d.scissor[2].max(0)),
+            bottom: d.scissor[1].saturating_add(d.scissor[3].max(0)),
+        };
         let cbs = [d.cbuffers[0].b.as_ptr(), d.cbuffers[1].b.as_ptr()];
         let srvs = |t: &[(Option<&Srv>, Option<&Sampler>)]| -> (Vec<*mut c_void>, Vec<*mut c_void>) {
             (t.iter().map(|x| x.0.map_or(null(), |s| s.0.as_ptr())).collect(), t.iter().map(|x| x.1.map_or(null(), |s| s.0.as_ptr())).collect())
@@ -1238,7 +1350,16 @@ impl Device {
                 com_call!(c, 10, fn(u32, u32, *const *mut c_void), 0, ps_smp.len() as u32, ps_smp.as_ptr());
             }
             if !vbs.is_empty() {
-                com_call!(c, 18, fn(u32, u32, *const *mut c_void, *const u32, *const u32), 0, vbs.len() as u32, vbs.as_ptr(), strides.as_ptr(), offsets.as_ptr());
+                com_call!(
+                    c,
+                    18,
+                    fn(u32, u32, *const *mut c_void, *const u32, *const u32),
+                    0,
+                    vbs.len() as u32,
+                    vbs.as_ptr(),
+                    strides.as_ptr(),
+                    offsets.as_ptr()
+                );
             }
             if let Some(ix) = &d.index {
                 com_call!(c, 19, fn(*mut c_void, u32, u32), ix.buffer.b.as_ptr(), if ix.wide { DXGI_FORMAT_R32_UINT } else { DXGI_FORMAT_R16_UINT }, ix.offset);

@@ -276,7 +276,7 @@ ventana, coste que aquí no se mide.
 ### 4.2 Decodificar H.264 1080p30 (ms de CPU por fotograma, sin copiar los fotogramas)
 
 Vídeo generado de 10 s, 300 fotogramas, con movimiento y ruido (salió a 21 Mb/s, más pesado que el vídeo de
-referencia de `ESTADO.md`, de 8 Mb/s):
+referencia de `docs/estado/medios.md`, de 8 Mb/s):
 
 | | Tanda 1 | Tanda 2 | Tanda 3 | % de un núcleo a 30 fps |
 |---|---|---|---|---|
@@ -297,7 +297,7 @@ Vídeo generado por `medios_prueba` (`cargo run --release -p rsmium --example me
 30 10`), en bucle y en silencio, ventana de 1600×900 en modo de prueba. CPU de todos los procesos del navegador durante
 20 s, con la reproducción ya en marcha, en % de un núcleo (`GetProcessTimes`); no incluye DWM. Tres tandas
 intercaladas, en la misma sesión y con el equipo cargado por otros procesos (de ahí que el software salga por encima
-del 37 % de `ESTADO.md`):
+del 37 % de `docs/estado/medios.md`):
 
 | | Tanda 1 | Tanda 2 | Tanda 3 | **Mediana** | Reparto típico |
 |---|---|---|---|---|---|

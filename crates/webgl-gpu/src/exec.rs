@@ -2,7 +2,10 @@
 //! orden.
 
 use rsm_sys::gpu::gl as d3d;
-use rsm_sys::gpu::gl::{Address, BlendDesc, BlendFactor, BlendOp, BufferKind, Call, Compare, Cull, DepthDesc, Device, Driver, Format, RasterDesc, SamplerDesc, StencilFace, StencilOp, TextureDesc, Topology, VertexFormat};
+use rsm_sys::gpu::gl::{
+    Address, BlendDesc, BlendFactor, BlendOp, BufferKind, Call, Compare, Cull, DepthDesc, Device, Driver, Format, RasterDesc, SamplerDesc, StencilFace,
+    StencilOp, TextureDesc, Topology, VertexFormat,
+};
 use rsm_webgl::gl::consts::*;
 use rsm_webgl::gl::formats::{self, Storage};
 use rsm_webgl::gl::{Attachment, Cmd, DrawInfo, LinkedProgram, Reader, State, TextureObj};
@@ -221,7 +224,8 @@ impl Executor {
         let dr_cb = dev.buffer(16, BufferKind::Constant)?;
         let black = |dev: &Device, cube: bool| -> std::io::Result<GpuTex> {
             let layers = if cube { 6 } else { 1 };
-            let tex = dev.texture(TextureDesc { width: 1, height: 1, levels: 1, layers, cube, format: Format::Rgba8, render: false, sampled: true, samples: 1 })?;
+            let tex =
+                dev.texture(TextureDesc { width: 1, height: 1, levels: 1, layers, cube, format: Format::Rgba8, render: false, sampled: true, samples: 1 })?;
             for l in 0..layers {
                 dev.write_texture(&tex, 0, l, [0, 0, 1, 1], &[0, 0, 0, 255], 4)?;
             }
@@ -397,9 +401,10 @@ impl Executor {
                     let serial = t.borrow().track.serial;
                     if let Some(g) = self.texs.get(&serial)
                         && g.levels > 1
-                            && let Some(srv) = &g.srv {
-                                io(self.dev.generate_mips(&g.tex, srv))?;
-                            }
+                        && let Some(srv) = &g.srv
+                    {
+                        io(self.dev.generate_mips(&g.tex, srv))?;
+                    }
                 }
             }
             Cmd::RenderbufferStorage { .. } => {
@@ -409,14 +414,30 @@ impl Executor {
                 self.texs.remove(&serial);
                 let st = formats::renderbuffer_storage(r.internal, &self.st.exts).unwrap_or(Storage::Rgba8);
                 if r.w > 0 && r.h > 0 {
-                    let tex = io(self.dev.texture(TextureDesc { width: r.w, height: r.h, levels: 1, layers: 1, cube: false, format: d3d_format(st), render: true, sampled: !st_is_depth(st), samples: 1 }))?;
+                    let tex = io(self.dev.texture(TextureDesc {
+                        width: r.w,
+                        height: r.h,
+                        levels: 1,
+                        layers: 1,
+                        cube: false,
+                        format: d3d_format(st),
+                        render: true,
+                        sampled: !st_is_depth(st),
+                        samples: 1,
+                    }))?;
                     let srv = if st_is_depth(st) { None } else { Some(io(self.dev.srv(&tex))?) };
                     self.texs.insert(serial, GpuTex { tex, srv, w: r.w, h: r.h, levels: 1, storage: st, cube: false });
                 }
             }
             Cmd::FramebufferTexture2D { .. } => {
                 if let Some(fb) = self.st.framebuffer.clone() {
-                    let texs: Vec<_> = fb.borrow().att.iter().flatten().filter_map(|a| if let Attachment::Texture { tex, .. } = a { Some(tex.clone()) } else { None }).collect();
+                    let texs: Vec<_> = fb
+                        .borrow()
+                        .att
+                        .iter()
+                        .flatten()
+                        .filter_map(|a| if let Attachment::Texture { tex, .. } = a { Some(tex.clone()) } else { None })
+                        .collect();
                     for t in texs {
                         self.ensure_texture(&t)?;
                     }
@@ -465,13 +486,28 @@ impl Executor {
         let cube = tt.faces() == 6;
         let levels = if b.w.is_power_of_two() && b.h.is_power_of_two() && !st_is_depth(storage) { 32 - b.w.max(b.h).leading_zeros() } else { 1 };
         if let Some(g) = self.texs.get(&serial)
-            && g.w == b.w && g.h == b.h && g.storage == storage && g.cube == cube && g.levels == levels {
-                return Ok(());
-            }
+            && g.w == b.w
+            && g.h == b.h
+            && g.storage == storage
+            && g.cube == cube
+            && g.levels == levels
+        {
+            return Ok(());
+        }
         if cube && b.w != b.h {
             return Ok(());
         }
-        let tex = io(self.dev.texture(TextureDesc { width: b.w, height: b.h, levels, layers: if cube { 6 } else { 1 }, cube, format: d3d_format(storage), render: true, sampled: true, samples: 1 }))?;
+        let tex = io(self.dev.texture(TextureDesc {
+            width: b.w,
+            height: b.h,
+            levels,
+            layers: if cube { 6 } else { 1 },
+            cube,
+            format: d3d_format(storage),
+            render: true,
+            sampled: true,
+            samples: 1,
+        }))?;
         let srv = Some(io(self.dev.srv(&tex))?);
         self.texs.insert(serial, GpuTex { tex, srv, w: b.w, h: b.h, levels, storage, cube });
         Ok(())
@@ -507,7 +543,17 @@ impl Executor {
         if level >= dst.levels || dst.storage != Storage::Rgba8 || src.desc().format != Format::Rgba8 {
             return Ok(());
         }
-        let _ = io(self.dev.copy_region(&dst.tex, level, if dst.cube { face } else { 0 }, (dx + x0 - x) as u32, (dy + y0 - y) as u32, src, src_level, src_layer, [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]));
+        let _ = io(self.dev.copy_region(
+            &dst.tex,
+            level,
+            if dst.cube { face } else { 0 },
+            (dx + x0 - x) as u32,
+            (dy + y0 - y) as u32,
+            src,
+            src_level,
+            src_layer,
+            [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32],
+        ));
         Ok(())
     }
 
@@ -536,14 +582,34 @@ impl Executor {
         if w == 0 || h == 0 {
             return Ok(());
         }
-        let tex = io(self.dev.texture(TextureDesc { width: w, height: h, levels: 1, layers: 1, cube: false, format: Format::Rgba8, render: true, sampled: true, samples: 1 }))?;
+        let tex = io(self.dev.texture(TextureDesc {
+            width: w,
+            height: h,
+            levels: 1,
+            layers: 1,
+            cube: false,
+            format: Format::Rgba8,
+            render: true,
+            sampled: true,
+            samples: 1,
+        }))?;
         if !self.st.attrs.alpha {
             let rtv = io(self.dev.rtv(&tex, 0, 0))?;
             self.dev.clear(&rtv, [0.0, 0.0, 0.0, 1.0]);
         }
         self.default_color = Some(GpuTex { tex, srv: None, w, h, levels: 1, storage: Storage::Rgba8, cube: false });
         if self.st.attrs.depth || self.st.attrs.stencil {
-            self.default_depth = Some(io(self.dev.texture(TextureDesc { width: w, height: h, levels: 1, layers: 1, cube: false, format: Format::D24S8, render: true, sampled: false, samples: 1 }))?);
+            self.default_depth = Some(io(self.dev.texture(TextureDesc {
+                width: w,
+                height: h,
+                levels: 1,
+                layers: 1,
+                cube: false,
+                format: Format::D24S8,
+                render: true,
+                sampled: false,
+                samples: 1,
+            }))?);
         }
         Ok(())
     }
@@ -557,7 +623,15 @@ impl Executor {
                     Some(d) => Some(io(self.dev.dsv(d, 0, 0))?),
                     None => None,
                 };
-                Ok(Some(Target { rtvs: vec![rtv], dsv, w: c.w, h: c.h, has_depth: self.st.attrs.depth, has_stencil: self.st.attrs.stencil, no_alpha: !self.st.attrs.alpha }))
+                Ok(Some(Target {
+                    rtvs: vec![rtv],
+                    dsv,
+                    w: c.w,
+                    h: c.h,
+                    has_depth: self.st.attrs.depth,
+                    has_stencil: self.st.attrs.stencil,
+                    no_alpha: !self.st.attrs.alpha,
+                }))
             }
             Some(fb) => {
                 let f = fb.borrow();
@@ -578,17 +652,21 @@ impl Executor {
                 while rtvs.len() > 1 && rtvs.last().is_some_and(|r| r.is_none()) {
                     rtvs.pop();
                 }
-                let ds = f.att[rsm_webgl::gl::ATT_DEPTH_STENCIL].as_ref().or(f.att[rsm_webgl::gl::ATT_DEPTH].as_ref()).or(f.att[rsm_webgl::gl::ATT_STENCIL].as_ref());
+                let ds = f.att[rsm_webgl::gl::ATT_DEPTH_STENCIL]
+                    .as_ref()
+                    .or(f.att[rsm_webgl::gl::ATT_DEPTH].as_ref())
+                    .or(f.att[rsm_webgl::gl::ATT_STENCIL].as_ref());
                 let mut dsv = None;
                 let (mut has_depth, mut has_stencil) = (false, false);
                 if let Some(a) = ds {
                     let serial = a.serial();
                     if let Some(g) = self.texs.get(&serial)
-                        && st_is_depth(g.storage) {
-                            dsv = Some(io(self.dev.dsv(&g.tex, 0, 0))?);
-                            has_depth = f.att[rsm_webgl::gl::ATT_STENCIL].is_none();
-                            has_stencil = f.att[rsm_webgl::gl::ATT_DEPTH].is_none() && g.storage == Storage::Depth24Stencil8;
-                        }
+                        && st_is_depth(g.storage)
+                    {
+                        dsv = Some(io(self.dev.dsv(&g.tex, 0, 0))?);
+                        has_depth = f.att[rsm_webgl::gl::ATT_STENCIL].is_none();
+                        has_stencil = f.att[rsm_webgl::gl::ATT_DEPTH].is_none() && g.storage == Storage::Depth24Stencil8;
+                    }
                 }
                 Ok(Some(Target { rtvs, dsv, w, h, has_depth, has_stencil, no_alpha: false }))
             }
@@ -624,11 +702,16 @@ impl Executor {
     fn clear(&mut self, mask: u32) -> Result<(), Lost> {
         let Some(t) = self.target()? else { return Ok(()) };
         let st = &self.st;
-        let (scissor_test, scissor, depth_mask, swm, clear_stencil, clear_depth) = (st.caps.scissor_test, st.scissor, st.depth_mask, st.stencil[0].write_mask, st.clear_stencil, st.clear_depth);
+        let (scissor_test, scissor, depth_mask, swm, clear_stencil, clear_depth) =
+            (st.caps.scissor_test, st.scissor, st.depth_mask, st.stencil[0].write_mask, st.clear_stencil, st.clear_depth);
         let color = mask & COLOR_BUFFER_BIT != 0;
         let depth = mask & DEPTH_BUFFER_BIT != 0 && t.has_depth;
         let stencil = mask & STENCIL_BUFFER_BIT != 0 && t.has_stencil;
-        let full = !st.caps.scissor_test || (st.scissor[0] <= 0 && st.scissor[1] <= 0 && st.scissor[0] as i64 + st.scissor[2] as i64 >= t.w as i64 && st.scissor[1] as i64 + st.scissor[3] as i64 >= t.h as i64);
+        let full = !st.caps.scissor_test
+            || (st.scissor[0] <= 0
+                && st.scissor[1] <= 0
+                && st.scissor[0] as i64 + st.scissor[2] as i64 >= t.w as i64
+                && st.scissor[1] as i64 + st.scissor[3] as i64 >= t.h as i64);
         let cm = st.color_mask;
         let mut cc = st.clear_color;
         if t.no_alpha {
@@ -659,11 +742,34 @@ impl Executor {
             cbd.extend_from_slice(&v.to_le_bytes());
         }
         let mask_bits = if color { (cm[0] as u8) | (cm[1] as u8) << 1 | (cm[2] as u8) << 2 | ((cm[3] && !t.no_alpha) as u8) << 3 } else { 0 };
-        let bd = BlendDesc { enable: false, src: BlendFactor::One, dst: BlendFactor::Zero, op: BlendOp::Add, src_a: BlendFactor::One, dst_a: BlendFactor::Zero, op_a: BlendOp::Add, mask: mask_bits };
+        let bd = BlendDesc {
+            enable: false,
+            src: BlendFactor::One,
+            dst: BlendFactor::Zero,
+            op: BlendOp::Add,
+            src_a: BlendFactor::One,
+            dst_a: BlendFactor::Zero,
+            op_a: BlendOp::Add,
+            mask: mask_bits,
+        };
         let n = t.rtvs.len().max(1);
         self.blend_state(vec![bd; n])?;
-        let keep = StencilFace { fail: StencilOp::Keep, depth_fail: StencilOp::Keep, pass: if stencil { StencilOp::Replace } else { StencilOp::Keep }, func: Compare::Always };
-        let dd = DepthDesc { depth_test: depth, depth_write: depth && depth_mask, depth_func: Compare::Always, stencil, read_mask: 0xff, write_mask: swm as u8, front: keep, back: keep };
+        let keep = StencilFace {
+            fail: StencilOp::Keep,
+            depth_fail: StencilOp::Keep,
+            pass: if stencil { StencilOp::Replace } else { StencilOp::Keep },
+            func: Compare::Always,
+        };
+        let dd = DepthDesc {
+            depth_test: depth,
+            depth_write: depth && depth_mask,
+            depth_func: Compare::Always,
+            stencil,
+            read_mask: 0xff,
+            write_mask: swm as u8,
+            front: keep,
+            back: keep,
+        };
         let ds = self.depth_state(dd)?;
         let rs = self.raster_state(Cull::None, false, 0, 0.0, scissor_test)?;
         let cp = self.clear.as_ref().expect("creado");
@@ -914,9 +1020,10 @@ impl Executor {
             } else {
                 list.extend_from_slice(&src);
                 if let Some(f) = src.first()
-                    && src.len() > 1 {
-                        list.push(*f);
-                    }
+                    && src.len() > 1
+                {
+                    list.push(*f);
+                }
             }
             if list.is_empty() {
                 return Ok(());
@@ -988,7 +1095,12 @@ impl Executor {
         let const_alpha = st.blend_func.iter().any(|f| matches!(*f, CONSTANT_ALPHA | ONE_MINUS_CONSTANT_ALPHA));
         let bc = st.blend_color;
         let blend_factor_v = if const_alpha { [bc[3]; 4] } else { bc };
-        let face_desc = |f: &rsm_webgl::gl::StencilFace| StencilFace { fail: stencil_op(f.fail), depth_fail: stencil_op(f.zfail), pass: stencil_op(f.zpass), func: compare(f.func) };
+        let face_desc = |f: &rsm_webgl::gl::StencilFace| StencilFace {
+            fail: stencil_op(f.fail),
+            depth_fail: stencil_op(f.zfail),
+            pass: stencil_op(f.zpass),
+            func: compare(f.func),
+        };
         let stencil_on = st.caps.stencil_test && t.has_stencil;
         // El frente de GL (con la y invertida) se ve al reves en Direct3D.
         let front_ccw = st.front_face == CW;
@@ -1046,7 +1158,18 @@ impl Executor {
             }
         }
         let default_sampler_key = {
-            let dummy = TextureObj { track: rsm_webgl_dummy_track(), target: None, levels: Vec::new(), min_filter: NEAREST, mag_filter: NEAREST, wrap_s: CLAMP_TO_EDGE, wrap_t: CLAMP_TO_EDGE, anisotropy: 1.0, bytes: 0, version: 0 };
+            let dummy = TextureObj {
+                track: rsm_webgl_dummy_track(),
+                target: None,
+                levels: Vec::new(),
+                min_filter: NEAREST,
+                mag_filter: NEAREST,
+                wrap_s: CLAMP_TO_EDGE,
+                wrap_t: CLAMP_TO_EDGE,
+                anisotropy: 1.0,
+                bytes: 0,
+                version: 0,
+            };
             self.sampler_for(&dummy, 1)?
         };
         // Uniformes.
@@ -1064,7 +1187,8 @@ impl Executor {
         {
             let gp = self.progs.get_mut(&lp.serial).and_then(|p| p.as_mut()).expect("programa creado");
             if !elems.is_empty() && !gp.layouts.contains_key(&layout_key) {
-                let ie: Vec<d3d::InputElement> = elems.iter().map(|(loc, f, div)| d3d::InputElement { location: *loc, format: *f, slot: *loc, offset: 0, divisor: *div }).collect();
+                let ie: Vec<d3d::InputElement> =
+                    elems.iter().map(|(loc, f, div)| d3d::InputElement { location: *loc, format: *f, slot: *loc, offset: 0, divisor: *div }).collect();
                 let l = io(self.dev.input_layout(&gp.vs, &ie))?;
                 gp.layouts.insert(layout_key.clone(), l);
             }
@@ -1204,9 +1328,10 @@ impl Executor {
                 self.dev.clear(&rtv, [0.0, 0.0, 0.0, if self.st.attrs.alpha { 0.0 } else { 1.0 }]);
             }
             if let Some(d) = &self.default_depth
-                && let Ok(v) = self.dev.dsv(d, 0, 0) {
-                    self.dev.clear_depth(&v, Some(1.0), Some(0));
-                }
+                && let Ok(v) = self.dev.dsv(d, 0, 0)
+            {
+                self.dev.clear_depth(&v, Some(1.0), Some(0));
+            }
         }
     }
 }

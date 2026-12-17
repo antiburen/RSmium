@@ -422,6 +422,32 @@ impl EventLoop {
         Ok(())
     }
 
+    /// Atiende los mensajes pendientes del hilo sin esperar ni llamar a ningun manejador (los
+    /// eventos se descartan). Para quien tiene ventanas abiertas pero no usa [`Self::run`], como
+    /// las pruebas: una ventana cuyo hilo no atiende mensajes en 5 s pasa a «no responde» y DWM
+    /// la sustituye por un fantasma.
+    pub fn pump(&self) {
+        let lp = &*self.shared;
+        if lp.handler.get().is_some() {
+            return;
+        }
+        let u = lp.gui.u;
+        // SAFETY: MSG a cero es valido como bufer de salida.
+        let mut msg: gui::MSG = unsafe { std::mem::zeroed() };
+        for _ in 0..1000 {
+            // SAFETY: `msg` es escribible; PM_REMOVE = 1; sin filtro de ventana.
+            if unsafe { (u.PeekMessageW)(&mut msg, std::ptr::null_mut(), 0, 0, 1) } == 0 {
+                break;
+            }
+            // SAFETY: mensaje recien obtenido.
+            unsafe {
+                (u.TranslateMessage)(&msg);
+                (u.DispatchMessageW)(&msg);
+            }
+        }
+        lp.queue.borrow_mut().clear();
+    }
+
     /// Pide terminar `run` al volver al bucle.
     pub fn exit(&self) {
         // SAFETY: sin punteros.

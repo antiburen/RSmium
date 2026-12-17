@@ -30,7 +30,14 @@ fn parse(text: &str) -> Vec<Case> {
         };
         let rest = rest.strip_prefix("--- vs\n").unwrap_or(rest);
         let (vs, fs) = rest.split_once("\n--- fs\n").unwrap_or((rest, ""));
-        out.push(Case { name: f[0].to_string(), vs: vs.to_string(), fs: fs.trim_end_matches('\n').to_string(), vs_ok: b(f[1]), fs_ok: b(f[2]), link_ok: f[3] == "1" });
+        out.push(Case {
+            name: f[0].to_string(),
+            vs: vs.to_string(),
+            fs: fs.trim_end_matches('\n').to_string(),
+            vs_ok: b(f[1]),
+            fs_ok: b(f[2]),
+            link_ok: f[3] == "1",
+        });
     }
     out
 }
@@ -48,13 +55,16 @@ fn khronos_glsl_cases() {
         let f = compile(&c.fs, Stage::Fragment, &opts);
         let mut why = None;
         if c.vs_ok == Some(true)
-            && let Err(e) = &v {
-                why = Some(format!("vs deberia compilar: {e}"));
-            }
-        if c.fs_ok == Some(true) && why.is_none()
-            && let Err(e) = &f {
-                why = Some(format!("fs deberia compilar: {e}"));
-            }
+            && let Err(e) = &v
+        {
+            why = Some(format!("vs deberia compilar: {e}"));
+        }
+        if c.fs_ok == Some(true)
+            && why.is_none()
+            && let Err(e) = &f
+        {
+            why = Some(format!("fs deberia compilar: {e}"));
+        }
         if why.is_none() {
             match (v, f) {
                 (Ok(v), Ok(f)) => {

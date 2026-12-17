@@ -5,7 +5,11 @@ use common::*;
 
 fn gl_window() -> (rsm_webapi::Window, std::rc::Rc<Shared>) {
     let shared = std::rc::Rc::new(Shared { seed: std::cell::Cell::new(0x9e3779b97f4a7c15), webgl: std::cell::Cell::new(true), ..Default::default() });
-    let (mut w, s) = window_with_shared("<!DOCTYPE html><html><head></head><body></body></html>", rsm_webapi::WindowOptions { url: "https://example.test/".into(), ..Default::default() }, shared);
+    let (mut w, s) = window_with_shared(
+        "<!DOCTYPE html><html><head></head><body></body></html>",
+        rsm_webapi::WindowOptions { url: "https://example.test/".into(), ..Default::default() },
+        shared,
+    );
     js(&mut w, "var c = document.createElement('canvas'); c.width = 16; c.height = 16; document.body.appendChild(c); var gl = c.getContext('webgl');");
     (w, s)
 }
@@ -26,7 +30,10 @@ function px(x, y) { const b = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RG
 #[test]
 fn no_backend_no_context() {
     let (mut w, _) = window();
-    check(&mut w, "eq('WebGLRenderingContext' in window, false); const c = document.createElement('canvas'); eq(c.getContext('webgl'), null); eq(c.getContext('webgl2'), null); assert(c.getContext('2d') === null || typeof c.getContext('2d') === 'object');");
+    check(
+        &mut w,
+        "eq('WebGLRenderingContext' in window, false); const c = document.createElement('canvas'); eq(c.getContext('webgl'), null); eq(c.getContext('webgl2'), null); assert(c.getContext('2d') === null || typeof c.getContext('2d') === 'object');",
+    );
 }
 
 #[test]

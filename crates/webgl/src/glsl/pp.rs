@@ -51,8 +51,8 @@ pub struct Output {
 }
 
 const PUNCTS: [&str; 49] = [
-    "<<=", ">>=", "++", "--", "<=", ">=", "==", "!=", "&&", "||", "^^", "+=", "-=", "*=", "/=", "%=", "&=", "^=", "|=", "<<", ">>", "##", "+", "-",
-    "*", "/", "%", "<", ">", "!", "~", "=", "&", "|", "^", "?", ":", ";", ",", ".", "(", ")", "[", "]", "{", "}", "#", "\\", "@",
+    "<<=", ">>=", "++", "--", "<=", ">=", "==", "!=", "&&", "||", "^^", "+=", "-=", "*=", "/=", "%=", "&=", "^=", "|=", "<<", ">>", "##", "+", "-", "*", "/",
+    "%", "<", ">", "!", "~", "=", "&", "|", "^", "?", ":", ";", ",", ".", "(", ")", "[", "]", "{", "}", "#", "\\", "@",
 ];
 
 #[derive(Clone)]
@@ -65,7 +65,9 @@ struct Macro {
 
 impl Macro {
     fn same(&self, o: &Macro) -> bool {
-        self.params == o.params && self.body.len() == o.body.len() && self.body.iter().zip(&o.body).all(|(a, b)| a.text == b.text && a.kind == b.kind && (a.space == b.space || std::ptr::eq(a, &self.body[0])))
+        self.params == o.params
+            && self.body.len() == o.body.len()
+            && self.body.iter().zip(&o.body).all(|(a, b)| a.text == b.text && a.kind == b.kind && (a.space == b.space || std::ptr::eq(a, &self.body[0])))
     }
 }
 
@@ -139,7 +141,39 @@ fn clean(src: &str) -> Result<Vec<(String, u32)>, Error> {
             i += 1;
             continue;
         }
-        let ok = c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-' | '/' | '*' | '%' | '<' | '>' | '[' | ']' | '(' | ')' | '{' | '}' | '^' | '|' | '&' | '~' | '=' | '!' | ':' | ';' | ',' | '?' | '#' | ' ' | '\t' | '\x0b' | '\x0c');
+        let ok = c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                '_' | '.'
+                    | '+'
+                    | '-'
+                    | '/'
+                    | '*'
+                    | '%'
+                    | '<'
+                    | '>'
+                    | '['
+                    | ']'
+                    | '('
+                    | ')'
+                    | '{'
+                    | '}'
+                    | '^'
+                    | '|'
+                    | '&'
+                    | '~'
+                    | '='
+                    | '!'
+                    | ':'
+                    | ';'
+                    | ','
+                    | '?'
+                    | '#'
+                    | ' '
+                    | '\t'
+                    | '\x0b'
+                    | '\x0c'
+            );
         if !ok {
             return Err(Error::at(line, &c.to_string(), "invalid character"));
         }
@@ -175,7 +209,8 @@ fn tokenize(text: &str, line: u32) -> Result<Vec<Token>, Error> {
         } else if c.is_ascii_digit() || (c == b'.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
             i += 1;
             while i < b.len() {
-                let sign = (b[i] == b'+' || b[i] == b'-') && matches!(b[i - 1], b'e' | b'E') && !text[start..i].starts_with("0x") && !text[start..i].starts_with("0X");
+                let sign =
+                    (b[i] == b'+' || b[i] == b'-') && matches!(b[i - 1], b'e' | b'E') && !text[start..i].starts_with("0x") && !text[start..i].starts_with("0X");
                 if sign || b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'.' {
                     i += 1;
                 } else {
@@ -409,9 +444,10 @@ impl Pp<'_> {
                     return Err(Error::at(line, &id.text, "invalid macro name"));
                 }
                 if let Some(m) = self.macros.get(&id.text)
-                    && m.predefined {
-                        return Err(Error::at(line, &id.text, "predefined macro undefined"));
-                    }
+                    && m.predefined
+                {
+                    return Err(Error::at(line, &id.text, "predefined macro undefined"));
+                }
                 self.macros.remove(&id.text);
             }
             "error" => {
@@ -510,7 +546,8 @@ impl Pp<'_> {
             if self.version == Version::Es300 || &*name.text == "__LINE__" || &*name.text == "__FILE__" || &*name.text == "__VERSION__" {
                 return Err(Error::at(line, &name.text, "macro names containing \"__\" are reserved"));
             }
-            self.warnings.push(format!("WARNING: 0:{line}: '{}' : macro name with a double underscore is reserved - unintented behavior is possible", name.text));
+            self.warnings
+                .push(format!("WARNING: 0:{line}: '{}' : macro name with a double underscore is reserved - unintented behavior is possible", name.text));
         }
         if &*name.text == "defined" {
             return Err(Error::at(line, "defined", "invalid macro name"));
@@ -647,21 +684,22 @@ impl Pp<'_> {
                     let mut subst: Vec<Token> = Vec::new();
                     for b in &m.body {
                         if b.kind == TokKind::Ident
-                            && let Some(pi) = params.iter().position(|p| *p == b.text) {
-                                if expanded[pi].is_none() {
-                                    let a = std::mem::take(&mut args[pi]);
-                                    expanded[pi] = Some(self.expand(a, depth + 1)?);
-                                }
-                                let e = expanded[pi].as_ref().expect("expandido");
-                                for (k, x) in e.iter().enumerate() {
-                                    let mut x = x.clone();
-                                    if k == 0 {
-                                        x.space = b.space;
-                                    }
-                                    subst.push(x);
-                                }
-                                continue;
+                            && let Some(pi) = params.iter().position(|p| *p == b.text)
+                        {
+                            if expanded[pi].is_none() {
+                                let a = std::mem::take(&mut args[pi]);
+                                expanded[pi] = Some(self.expand(a, depth + 1)?);
                             }
+                            let e = expanded[pi].as_ref().expect("expandido");
+                            for (k, x) in e.iter().enumerate() {
+                                let mut x = x.clone();
+                                if k == 0 {
+                                    x.space = b.space;
+                                }
+                                subst.push(x);
+                            }
+                            continue;
+                        }
                         subst.push(b.clone());
                     }
                     if subst.len() > limits::MAX_TOKENS {

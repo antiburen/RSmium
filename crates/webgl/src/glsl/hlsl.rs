@@ -380,9 +380,12 @@ impl<'a> Em<'a> {
 
     fn expr(&mut self, e: &Expr) -> Result<String, String> {
         if let Some(c) = &e.c
-            && e.ty.array == 0 && matches!(e.ty.kind, Kind::Vec(..) | Kind::Mat(..)) && !side_effects(e) {
-                return self.const_str(e.ty, c);
-            }
+            && e.ty.array == 0
+            && matches!(e.ty.kind, Kind::Vec(..) | Kind::Mat(..))
+            && !side_effects(e)
+        {
+            return self.const_str(e.ty, c);
+        }
         match &e.k {
             Ek::Const => self.const_str(e.ty, e.c.as_deref().ok_or("constant without value")?),
             Ek::Var(v) => {
@@ -427,9 +430,10 @@ impl<'a> Em<'a> {
             }
             Ek::Index(b, ix) => {
                 if (b.ty.array > 0 || b.ty.is_matrix())
-                    && let Some(p) = self.uniform_path(e)? {
-                        return self.uniform_value(p);
-                    }
+                    && let Some(p) = self.uniform_path(e)?
+                {
+                    return self.uniform_value(p);
+                }
                 let bs = self.expr(b)?;
                 let i = self.idx(ix, b.ty.index_bound())?;
                 Ok(format!("{bs}[{i}]"))
@@ -641,7 +645,10 @@ impl<'a> Em<'a> {
             return Ok(format!("(({ts})({first}))"));
         }
         // Vector exacto con argumentos del mismo tipo de escalar: constructor de HLSL.
-        if ty.is_vector() && args.iter().all(|a| (a.ty.is_scalar() || a.ty.is_vector()) && a.ty.scalar() == Some(target)) && args.iter().map(|a| a.ty.comps()).sum::<u32>() == ty.comps() {
+        if ty.is_vector()
+            && args.iter().all(|a| (a.ty.is_scalar() || a.ty.is_vector()) && a.ty.scalar() == Some(target))
+            && args.iter().map(|a| a.ty.comps()).sum::<u32>() == ty.comps()
+        {
             return Ok(format!("{ts}({})", vals.join(", ")));
         }
         // Ayudante general: recibe cada argumento una vez y lista las componentes.
@@ -664,7 +671,18 @@ impl<'a> Em<'a> {
         }
         if from_matrix {
             let (Kind::Mat(sc, sr), Kind::Mat(dc, dr)) = (args[0].ty.kind, ty.kind) else { unreachable!() };
-            comps = (0..dc).flat_map(|i| (0..dr).map(move |j| (i, j))).map(|(i, j)| if i < sc && j < sr { format!("a0[{i}][{j}]") } else if i == j { "1.0".into() } else { "0.0".into() }).collect();
+            comps = (0..dc)
+                .flat_map(|i| (0..dr).map(move |j| (i, j)))
+                .map(|(i, j)| {
+                    if i < sc && j < sr {
+                        format!("a0[{i}][{j}]")
+                    } else if i == j {
+                        "1.0".into()
+                    } else {
+                        "0.0".into()
+                    }
+                })
+                .collect();
         }
         comps.truncate(need);
         let elem = match target {
@@ -705,7 +723,8 @@ impl<'a> Em<'a> {
             }
             "min" | "max" | "clamp" | "step" | "smoothstep" => {
                 // Escalares repetidos a vector de forma explicita.
-                let parts: Vec<String> = args.iter().zip(&v).map(|(x, s)| if x.ty.is_scalar() && !ty.is_scalar() { format!("(({ts})({s}))") } else { s.clone() }).collect();
+                let parts: Vec<String> =
+                    args.iter().zip(&v).map(|(x, s)| if x.ty.is_scalar() && !ty.is_scalar() { format!("(({ts})({s}))") } else { s.clone() }).collect();
                 format!("{name}({})", parts.join(", "))
             }
             "matrixCompMult" => format!("({} * {})", a(0), a(1)),
@@ -727,7 +746,9 @@ impl<'a> Em<'a> {
             "unpackHalf2x16" => format!("float2(f16tof32({0} & 0xffffu), f16tof32({0} >> 16))", a(0)),
             "packUnorm2x16" => format!("(uint(round(saturate({0}.x) * 65535.0)) | (uint(round(saturate({0}.y) * 65535.0)) << 16))", a(0)),
             "unpackUnorm2x16" => format!("(float2({0} & 0xffffu, {0} >> 16) / 65535.0)", a(0)),
-            "packSnorm2x16" => format!("((uint(int(round(clamp({0}.x, -1.0, 1.0) * 32767.0))) & 0xffffu) | (uint(int(round(clamp({0}.y, -1.0, 1.0) * 32767.0))) << 16))", a(0)),
+            "packSnorm2x16" => {
+                format!("((uint(int(round(clamp({0}.x, -1.0, 1.0) * 32767.0))) & 0xffffu) | (uint(int(round(clamp({0}.y, -1.0, 1.0) * 32767.0))) << 16))", a(0))
+            }
             "unpackSnorm2x16" => format!("clamp(float2(int({0} << 16) >> 16, int({0}) >> 16) / 32767.0, -1.0, 1.0)", a(0)),
             "outerProduct" => {
                 let (Kind::Vec(_, c), Kind::Vec(_, r)) = (args[0].ty.kind, args[1].ty.kind) else { return Err("outerProduct".into()) };
@@ -744,9 +765,9 @@ impl<'a> Em<'a> {
                 format!("{key}({})", a(0))
             }
             "modf" => format!("modf({}, {})", a(0), a(1)),
-            "radians" | "degrees" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "pow" | "exp" | "log" | "exp2" | "log2" | "sqrt" | "abs" | "floor" | "ceil"
-            | "trunc" | "round" | "normalize" | "length" | "distance" | "dot" | "cross" | "faceforward" | "reflect" | "refract" | "any" | "all" | "isnan" | "isinf" | "transpose" | "determinant"
-            | "fwidth" => format!("{name}({})", v.join(", ")),
+            "radians" | "degrees" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "pow" | "exp" | "log" | "exp2" | "log2"
+            | "sqrt" | "abs" | "floor" | "ceil" | "trunc" | "round" | "normalize" | "length" | "distance" | "dot" | "cross" | "faceforward" | "reflect"
+            | "refract" | "any" | "all" | "isnan" | "isinf" | "transpose" | "determinant" | "fwidth" => format!("{name}({})", v.join(", ")),
             _ => return Err(format!("built-in function '{name}' is not supported")),
         })
     }
@@ -1067,7 +1088,8 @@ impl<'a> Em<'a> {
             src.push_str("};\n\n");
         }
         // Uniformes y recursos.
-        let _ = writeln!(src, "cbuffer _U : register(b0)\n{{\n    uint4 _u[{}];\n}};\ncbuffer _D : register(b1)\n{{\n    float4 _dr;\n}};\n", self.p.regs.max(1));
+        let _ =
+            writeln!(src, "cbuffer _U : register(b0)\n{{\n    uint4 _u[{}];\n}};\ncbuffer _D : register(b1)\n{{\n    float4 _dr;\n}};\n", self.p.regs.max(1));
         for (i, u) in self.p.uniforms.iter().enumerate() {
             let slot = if self.st == Stage::Vertex { u.slot_vs } else { u.slot_fs };
             let (Some(slot), Kind::Sampler(st)) = (slot, u.var.ty.kind) else { continue };

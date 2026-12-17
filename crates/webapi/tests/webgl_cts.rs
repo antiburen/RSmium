@@ -75,7 +75,14 @@ fn serve(w: &mut Window, sh: &Shared, root: &Path, served: &mut usize) {
                 "text/html"
             };
             let status = if body.is_some() { 200 } else { 404 };
-            let head = ResponseHead { url: r.url.clone(), status, status_text: "".into(), headers: vec![("content-type".into(), ct.into())], response_type: "basic".into(), redirected: false };
+            let head = ResponseHead {
+                url: r.url.clone(),
+                status,
+                status_text: "".into(),
+                headers: vec![("content-type".into(), ct.into())],
+                response_type: "basic".into(),
+                redirected: false,
+            };
             w.fetch_response(id, &head);
             if let Some(b) = body {
                 w.fetch_data(id, &b);
@@ -97,11 +104,13 @@ fn sync_xhr_shim(root: &Path) -> String {
                 continue;
             }
             let n = p.to_string_lossy().to_string();
-            if [".vert", ".frag", ".vs", ".fs", ".glsl", ".txt"].iter().any(|x| n.ends_with(x)) && !n.ends_with("00_test_list.txt")
+            if [".vert", ".frag", ".vs", ".fs", ".glsl", ".txt"].iter().any(|x| n.ends_with(x))
+                && !n.ends_with("00_test_list.txt")
                 && let Ok(t) = std::fs::read_to_string(&p)
-                    && t.len() < 64 << 10 {
-                        out.push((format!("/{}", p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/")), t));
-                    }
+                && t.len() < 64 << 10
+            {
+                out.push((format!("/{}", p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/")), t));
+            }
         }
     }
     thread_local! { static CACHE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) }; }
@@ -235,7 +244,10 @@ fn khronos_webgl1_conformance() {
     let (mut p, mut fl, mut n, mut clean, mut done) = (0, 0, 0, 0, 0);
     for (d, (dp, df, dn, dc, dd)) in &by_dir {
         let t = dp + df;
-        eprintln!("{d:36} {dp:6}/{t:6} comprobaciones ({:5.1} %), archivos sin fallos {dc}/{dn}, terminados {dd}", if t > 0 { *dp as f64 * 100.0 / t as f64 } else { 0.0 });
+        eprintln!(
+            "{d:36} {dp:6}/{t:6} comprobaciones ({:5.1} %), archivos sin fallos {dc}/{dn}, terminados {dd}",
+            if t > 0 { *dp as f64 * 100.0 / t as f64 } else { 0.0 }
+        );
         p += dp;
         fl += df;
         n += dn;
@@ -243,5 +255,9 @@ fn khronos_webgl1_conformance() {
         done += dd;
     }
     let t = p + fl;
-    eprintln!("TOTAL {p}/{t} comprobaciones ({:.1} %), archivos sin fallos {clean}/{n} ({:.1} %), terminados {done}", if t > 0 { p as f64 * 100.0 / t as f64 } else { 0.0 }, clean as f64 * 100.0 / n.max(1) as f64);
+    eprintln!(
+        "TOTAL {p}/{t} comprobaciones ({:.1} %), archivos sin fallos {clean}/{n} ({:.1} %), terminados {done}",
+        if t > 0 { p as f64 * 100.0 / t as f64 } else { 0.0 },
+        clean as f64 * 100.0 / n.max(1) as f64
+    );
 }

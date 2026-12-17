@@ -52,6 +52,11 @@ wire_struct! {
 }
 
 wire_enum! {
+    // Etiquetas por area, como en `msg.rs`: un mensaje nuevo toma la siguiente libre de su area y un
+    // area nueva reserva aqui un bloque de 100 a partir de 100 (lo comprueba `cargo x comprobar`).
+    // rango 1..=5: nucleo (latido y superficies de las ventanas)
+    // rango 6..=11: video por DXVA
+    // rango 12..=99: WebGL
     /// Del navegador al proceso de GPU.
     pub enum ToGpu {
         /// Latido: debe contestar con `Pong` con el mismo numero.
@@ -83,6 +88,11 @@ wire_enum! {
 }
 
 wire_enum! {
+    // Mismo criterio que `ToGpu`.
+    // rango 1..=5: nucleo (saludo, latido y superficies de las ventanas)
+    // rango 6..=9: video por DXVA
+    // rango 10..=10: nucleo (perdida del dispositivo)
+    // rango 11..=99: WebGL
     /// Del proceso de GPU al navegador. Todo se valida como hostil.
     pub enum FromGpu {
         Hello = 1 { version: u16 },

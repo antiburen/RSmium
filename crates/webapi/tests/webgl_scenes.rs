@@ -27,12 +27,17 @@ function grab(gl) { const p = new Uint8Array(4 * 64 * 64); gl.readPixels(0, 0, 6
 
 /// (nombre, cuerpo que dibuja en `gl`).
 const SCENES: &[(&str, &str)] = &[
-    ("colores", r#"
+    (
+        "colores",
+        r#"
         prog(gl, 'attribute vec2 a; attribute vec3 b; varying vec3 c; void main(){ c = b; gl_Position = vec4(a, 0.0, 1.0); }',
                  'precision mediump float; varying vec3 c; void main(){ gl_FragColor = vec4(c, 1.0); }');
         attr(gl, 0, 2, [-0.9,-0.9, 0.9,-0.7, -0.2,0.9]); attr(gl, 1, 3, [1,0,0, 0,1,0, 0,0,1]);
-        gl.clearColor(0.1, 0.2, 0.3, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);"#),
-    ("textura_lineal_mipmaps", r#"
+        gl.clearColor(0.1, 0.2, 0.3, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);"#,
+    ),
+    (
+        "textura_lineal_mipmaps",
+        r#"
         prog(gl, 'attribute vec2 a; varying vec2 uv; void main(){ uv = a * 1.5 + 0.5; gl_Position = vec4(a, 0.0, 1.0); }',
                  'precision mediump float; varying vec2 uv; uniform sampler2D t; void main(){ gl_FragColor = texture2D(t, uv); }');
         attr(gl, 0, 2, [-1,-1, 1,-1, 1,1, -1,1]);
@@ -42,16 +47,22 @@ const SCENES: &[(&str, &str)] = &[
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 8, 8, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT);
-        gl.drawArrays(gl.TRIANGLE_FAN, 0, 4);"#),
-    ("profundidad_y_mezcla", r#"
+        gl.drawArrays(gl.TRIANGLE_FAN, 0, 4);"#,
+    ),
+    (
+        "profundidad_y_mezcla",
+        r#"
         prog(gl, 'attribute vec3 a; attribute vec4 b; varying vec4 c; void main(){ c = b; gl_Position = vec4(a, 1.0); }',
                  'precision mediump float; varying vec4 c; void main(){ gl_FragColor = c; }');
         attr(gl, 0, 3, [-0.8,-0.8,0.5, 0.8,-0.8,0.5, 0,0.8,0.5,  -0.8,0.8,-0.2, 0.8,0.8,0.9, 0,-0.8,-0.2]);
         attr(gl, 1, 4, [1,0,0,1, 1,0,0,1, 1,0,0,1, 0,1,0,0.5, 0,1,0,0.5, 0,1,0,0.5]);
         gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);"#),
-    ("cubo_indices_perspectiva", r#"
+        gl.drawArrays(gl.TRIANGLES, 0, 6);"#,
+    ),
+    (
+        "cubo_indices_perspectiva",
+        r#"
         prog(gl, 'attribute vec3 a; uniform mat4 p; uniform mat4 m; varying vec3 n; void main(){ n = a * 0.5 + 0.5; gl_Position = p * m * vec4(a, 1.0); }',
                  'precision mediump float; varying vec3 n; void main(){ gl_FragColor = vec4(n, 1.0); }');
         attr(gl, 0, 3, [-1,-1,-1, 1,-1,-1, 1,1,-1, -1,1,-1, -1,-1,1, 1,-1,1, 1,1,1, -1,1,1]);
@@ -63,8 +74,11 @@ const SCENES: &[(&str, &str)] = &[
         gl.uniformMatrix4fv(gl.getUniformLocation(pr, 'm'), false, [c,s*s2,-s*c2,0, 0,c2,s2,0, s,-c*s2,c*c2,0, 0,0,-5,1]);
         gl.clearColor(1, 1, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK);
-        gl.drawElements(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0);"#),
-    ("framebuffer_tijera_plantilla", r#"
+        gl.drawElements(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0);"#,
+    ),
+    (
+        "framebuffer_tijera_plantilla",
+        r#"
         const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 32, 32, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -88,8 +102,11 @@ const SCENES: &[(&str, &str)] = &[
         gl.enable(gl.SCISSOR_TEST); gl.scissor(8, 8, 48, 40); gl.clearColor(1, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.SCISSOR_TEST);
         prog(gl, 'attribute vec2 a; varying vec2 uv; void main(){ uv = a * 0.5 + 0.5; gl_Position = vec4(a * 0.7, 0.0, 1.0); }',
                  'precision mediump float; varying vec2 uv; uniform sampler2D t; void main(){ gl_FragColor = texture2D(t, uv); }');
-        attr(gl, 0, 2, [-1,-1, 1,-1, 1,1, -1,1]); gl.drawArrays(gl.TRIANGLE_FAN, 0, 4);"#),
-    ("funciones_glsl", r#"
+        attr(gl, 0, 2, [-1,-1, 1,-1, 1,1, -1,1]); gl.drawArrays(gl.TRIANGLE_FAN, 0, 4);"#,
+    ),
+    (
+        "funciones_glsl",
+        r#"
         prog(gl, 'attribute vec2 a; varying vec2 p; void main(){ p = a; gl_Position = vec4(a, 0.0, 1.0); }',
                  'precision highp float; varying vec2 p; uniform float k[3]; struct S { vec2 o; float r; };' +
                  'float f(S s, vec2 q) { return smoothstep(s.r, s.r - 0.1, length(q - s.o)); }' +
@@ -98,8 +115,11 @@ const SCENES: &[(&str, &str)] = &[
                  ' mat2 r = mat2(cos(0.5), sin(0.5), -sin(0.5), cos(0.5)); vec2 q = r * p; c.z = step(0.0, q.x) * 0.5 + clamp(q.y, 0.0, 0.5);' +
                  ' gl_FragColor = vec4(mix(c, vec3(1.0, 0.8, 0.2), v), 1.0); }');
         gl.uniform1fv(gl.getUniformLocation(gl.getParameter(gl.CURRENT_PROGRAM), 'k'), [1, 2, 3]);
-        attr(gl, 0, 2, [-1,-1, 1,-1, 1,1, -1,1]); gl.drawArrays(gl.TRIANGLE_FAN, 0, 4);"#),
-    ("atributos_bytes_y_constante", r#"
+        attr(gl, 0, 2, [-1,-1, 1,-1, 1,1, -1,1]); gl.drawArrays(gl.TRIANGLE_FAN, 0, 4);"#,
+    ),
+    (
+        "atributos_bytes_y_constante",
+        r#"
         prog(gl, 'attribute vec2 a; attribute vec4 b; varying vec4 c; void main(){ c = b; gl_Position = vec4(a / 100.0, 0.0, 1.0); }',
                  'precision mediump float; varying vec4 c; void main(){ gl_FragColor = c; }');
         buf(gl, gl.ARRAY_BUFFER, new Int16Array([-90,-90, 90,-90, 0,90])); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.SHORT, false, 0, 0);
@@ -107,7 +127,8 @@ const SCENES: &[(&str, &str)] = &[
         gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
         gl.disableVertexAttribArray(1); gl.vertexAttrib4f(1, 0.5, 0.5, 0.5, 1);
         buf(gl, gl.ARRAY_BUFFER, new Int16Array([-100,90, -60,90, -100,60])); gl.vertexAttribPointer(0, 2, gl.SHORT, false, 0, 0);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);"#),
+        gl.drawArrays(gl.TRIANGLES, 0, 3);"#,
+    ),
 ];
 
 /// JS de una escena: crea su lienzo y devuelve sus pixeles en hexadecimal (o el error).
@@ -169,7 +190,13 @@ fn scenes_render_and_match_reference() {
         }
         if diff * 100 > px {
             let first = (0..px).find(|i| (0..4).any(|c| mine[i * 4 + c].abs_diff(other[i * 4 + c]) > 3)).unwrap_or(0);
-            report.push(format!("  primer pixel distinto ({}, {}): aqui {:?}, referencia {:?}", first % SIZE as usize, first / SIZE as usize, &mine[first * 4..first * 4 + 4], &other[first * 4..first * 4 + 4]));
+            report.push(format!(
+                "  primer pixel distinto ({}, {}): aqui {:?}, referencia {:?}",
+                first % SIZE as usize,
+                first / SIZE as usize,
+                &mine[first * 4..first * 4 + 4],
+                &other[first * 4..first * 4 + 4]
+            ));
         }
         report.push(format!("{name}: {diff} de {px} pixeles distintos ({:.2} %), diferencia maxima {max}", 100.0 * diff as f64 / px as f64));
     }

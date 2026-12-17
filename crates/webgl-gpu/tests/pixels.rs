@@ -56,7 +56,11 @@ const VS: &str = "attribute vec2 p; attribute vec4 c; varying vec4 v; void main(
 const FS: &str = "precision mediump float; varying vec4 v; uniform float k; void main(){ gl_FragColor = v * k; }";
 
 fn quad_buffer(id: u32, verts: &[f32]) -> Vec<Cmd> {
-    vec![Cmd::CreateBuffer(id), Cmd::BindBuffer(ARRAY_BUFFER, id), Cmd::BufferData { target: ARRAY_BUFFER, size: (verts.len() * 4) as u32, data: Some(f32s(verts)), usage: STATIC_DRAW }]
+    vec![
+        Cmd::CreateBuffer(id),
+        Cmd::BindBuffer(ARRAY_BUFFER, id),
+        Cmd::BufferData { target: ARRAY_BUFFER, size: (verts.len() * 4) as u32, data: Some(f32s(verts)), usage: STATIC_DRAW },
+    ]
 }
 
 #[test]
@@ -118,7 +122,11 @@ fn fan_indices_generic_attrib_and_texture() {
     assert_eq!(px(&mut e, 2, 13), [0, 0, 255, 255]);
     assert_eq!(px(&mut e, 13, 13), [255, 255, 255, 255]);
     // Incompleta (sin mipmaps con filtro por defecto): negro opaco.
-    e.submit(&enc(&[Cmd::TexParameterI { target: TEXTURE_2D, pname: TEXTURE_MIN_FILTER, value: NEAREST_MIPMAP_LINEAR as i32 }, Cmd::DrawArrays { mode: TRIANGLE_FAN, first: 0, count: 4, instances: 0 }])).unwrap();
+    e.submit(&enc(&[
+        Cmd::TexParameterI { target: TEXTURE_2D, pname: TEXTURE_MIN_FILTER, value: NEAREST_MIPMAP_LINEAR as i32 },
+        Cmd::DrawArrays { mode: TRIANGLE_FAN, first: 0, count: 4, instances: 0 },
+    ]))
+    .unwrap();
     assert_eq!(px(&mut e, 2, 2), [0, 0, 0, 255]);
     // generateMipmap la completa.
     e.submit(&enc(&[Cmd::GenerateMipmap(TEXTURE_2D), Cmd::DrawArrays { mode: TRIANGLE_FAN, first: 0, count: 4, instances: 0 }])).unwrap();
@@ -200,7 +208,11 @@ fn hostile_streams_lose_the_context() {
     // Dibujo fuera de rango.
     let mut c = program(1, VS, FS);
     c.extend(quad_buffer(10, &[0.0; 4]));
-    c.extend([Cmd::VertexAttribPointer { index: 0, size: 2, ty: FLOAT, normalized: false, stride: 0, offset: 0 }, Cmd::EnableVertexAttribArray(0), Cmd::DrawArrays { mode: TRIANGLES, first: 0, count: 300, instances: 0 }]);
+    c.extend([
+        Cmd::VertexAttribPointer { index: 0, size: 2, ty: FLOAT, normalized: false, stride: 0, offset: 0 },
+        Cmd::EnableVertexAttribArray(0),
+        Cmd::DrawArrays { mode: TRIANGLES, first: 0, count: 300, instances: 0 },
+    ]);
     assert!(e.submit(&enc(&c)).is_err());
     // Bytes aleatorios: nunca panic.
     let mut seed = 0x9E3779B97F4A7C15u64;

@@ -201,6 +201,7 @@ dll_api! { pub struct User32 from "user32.dll" {
     fn DestroyWindow(h: HWND) -> BOOL;
     fn DefWindowProcW(h: HWND, m: u32, w: usize, l: isize) -> isize;
     fn GetMessageW(msg: *mut MSG, h: HWND, min: u32, max: u32) -> BOOL;
+    fn PeekMessageW(msg: *mut MSG, h: HWND, min: u32, max: u32, remove: u32) -> BOOL;
     fn TranslateMessage(msg: *const MSG) -> BOOL;
     fn DispatchMessageW(msg: *const MSG) -> isize;
     fn PostMessageW(h: HWND, m: u32, w: usize, l: isize) -> BOOL;

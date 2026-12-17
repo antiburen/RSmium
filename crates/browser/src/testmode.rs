@@ -2,8 +2,8 @@
 //! teclado del sistema ni quitar el foco) y las captura con `Window::capture`.
 //!
 //! Una orden por linea (`#` comenta). Coordenadas en DIP de la ventana:
-//! `esperar <ms>`, `esperar_carga`, `esperar_gpu` (a que cada ventana presente por GPU o esta no
-//! este disponible), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
+//! `esperar <ms>`, `esperar_carga`, `esperar_gpu [s]` (a que cada ventana presente por GPU o esta
+//! no este disponible; 40 s como mucho por defecto), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
@@ -94,7 +94,9 @@ impl Runner {
                     return false;
                 }
                 "esperar_gpu" => {
-                    self.wait_gpu = Some(now + Duration::from_secs(40));
+                    // Plazo opcional en segundos (40 por defecto).
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(40).clamp(1, 600);
+                    self.wait_gpu = Some(now + Duration::from_secs(secs));
                     self.wait_until = Some(now + Duration::from_millis(150));
                     return false;
                 }

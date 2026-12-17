@@ -36,7 +36,14 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Lo llama el proceso al arrancar con su canal.
 pub fn install(chan: Arc<Channel>) {
-    let _ = LINK.set(Arc::new(GlLink { chan, slots: Mutex::default(), cv: Condvar::new(), busy: Mutex::new(()), next: AtomicU32::new(0), probe: Mutex::new(None) }));
+    let _ = LINK.set(Arc::new(GlLink {
+        chan,
+        slots: Mutex::default(),
+        cv: Condvar::new(),
+        busy: Mutex::new(()),
+        next: AtomicU32::new(0),
+        probe: Mutex::new(None),
+    }));
 }
 
 /// Lo llama el hilo lector con cada `ToRenderer::Gl`.
@@ -74,9 +81,10 @@ impl GlLink {
     /// Hay WebGL en este perfil ahora (con cache de unos segundos).
     pub fn supported(&self, page: PageId, doc: DocumentId) -> bool {
         if let Some((at, ok)) = *lock(&self.probe)
-            && at.elapsed() < PROBE_TTL {
-                return ok;
-            }
+            && at.elapsed() < PROBE_TTL
+        {
+            return ok;
+        }
         let ok = self.ask(page, doc, 0, Vec::new()).is_some_and(|r| r == [1]);
         *lock(&self.probe) = Some((Instant::now(), ok));
         ok

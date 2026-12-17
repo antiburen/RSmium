@@ -560,10 +560,11 @@ fn view_bytes(rt: &Runtime, v: Value) -> Option<(&'static str, Vec<u8>)> {
 fn number_list(cx: &Cx, rt: &mut Runtime, v: Value, float: bool, what: &str) -> Res<Vec<u32>> {
     let want = if float { "Float32Array" } else { "Int32Array" };
     if let Some(t) = rt.typed_array_type(v)
-        && t == want {
-            let b = rt.buffer_bytes(v).unwrap_or(&[]);
-            return Ok(b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
-        }
+        && t == want
+    {
+        let b = rt.buffer_bytes(v).unwrap_or(&[]);
+        return Ok(b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
+    }
     if rt.is_array_value(v) || (v.is_object() && rt.typed_array_type(v).is_some()) {
         let lv = get(cx, rt, v, "length")?;
         let len = to_u32(cx, rt, lv)? as usize;
@@ -603,7 +604,8 @@ enum Out {
     Obj(GlKind, u32),
 }
 
-const HELPERS_JS: &str = "(() => { 'use strict'; return { f32: b => new Float32Array(b), i32: b => new Int32Array(b), u32: b => new Uint32Array(b), list: (...a) => a }; })()";
+const HELPERS_JS: &str =
+    "(() => { 'use strict'; return { f32: b => new Float32Array(b), i32: b => new Int32Array(b), u32: b => new Uint32Array(b), list: (...a) => a }; })()";
 
 fn out(cx: &Cx, rt: &mut Runtime, d: u64, o: Out) -> HostResult {
     let typed = |rt: &mut Runtime, name: &str, bytes: Vec<u8>| -> HostResult {
@@ -721,9 +723,10 @@ fn delete(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: GlKind, what: &str) 
     });
     if ok == Some(true)
         && let Some(od) = cx.obj_data(rt, v)
-            && let Some(ObjData::GlObj(o)) = cx.s.borrow_mut().objs.get_mut(od) {
-                o.deleted = true;
-            }
+        && let Some(ObjData::GlObj(o)) = cx.s.borrow_mut().objs.get_mut(od)
+    {
+        o.deleted = true;
+    }
     UNDEF
 }
 
@@ -796,7 +799,13 @@ fn uniform(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: UKind, vector: bool
     let d = this(cx, rt, call)?;
     let matrix = matches!(kind, UKind::Mat(_));
     let n = kind.comps();
-    let argc = if matrix { 3 } else if vector { 2 } else { 1 + n };
+    let argc = if matrix {
+        3
+    } else if vector {
+        2
+    } else {
+        1 + n
+    };
     need_n(cx, rt, call, argc, what)?;
     let loc = call.arg(0);
     let data: Vec<u32> = if matrix {
@@ -836,7 +845,10 @@ fn uniform(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: UKind, vector: bool
         if g.lost {
             return;
         }
-        let ok = lctx == d && epoch == g.epoch && g.st.program.as_ref().is_some_and(|p| p.borrow().linked.as_ref().is_some_and(|l| l.borrow().serial == link)) && g.st.programs.get(&program).is_some_and(|p| g.st.program.as_ref().is_some_and(|c| Rc::ptr_eq(c, p)));
+        let ok = lctx == d
+            && epoch == g.epoch
+            && g.st.program.as_ref().is_some_and(|p| p.borrow().linked.as_ref().is_some_and(|l| l.borrow().serial == link))
+            && g.st.programs.get(&program).is_some_and(|p| g.st.program.as_ref().is_some_and(|c| Rc::ptr_eq(c, p)));
         if !ok {
             g.set_error(GlError::InvalidOperation);
             return;
@@ -917,8 +929,12 @@ fn convert_rgba(rgba: &[u8], w: usize, h: usize, format: u32, ty: u32, flip: boo
                 (LUMINANCE, UNSIGNED_BYTE) => out.push(lum),
                 (ALPHA, UNSIGNED_BYTE) => out.push(a),
                 (RGB, UNSIGNED_SHORT_5_6_5) => out.extend_from_slice(&((((r as u16) >> 3) << 11 | ((g as u16) >> 2) << 5 | (b as u16) >> 3).to_le_bytes())),
-                (RGBA, UNSIGNED_SHORT_4_4_4_4) => out.extend_from_slice(&((((r as u16) >> 4) << 12 | ((g as u16) >> 4) << 8 | ((b as u16) >> 4) << 4 | (a as u16) >> 4).to_le_bytes())),
-                (RGBA, UNSIGNED_SHORT_5_5_5_1) => out.extend_from_slice(&((((r as u16) >> 3) << 11 | ((g as u16) >> 3) << 6 | ((b as u16) >> 3) << 1 | (a as u16) >> 7).to_le_bytes())),
+                (RGBA, UNSIGNED_SHORT_4_4_4_4) => {
+                    out.extend_from_slice(&((((r as u16) >> 4) << 12 | ((g as u16) >> 4) << 8 | ((b as u16) >> 4) << 4 | (a as u16) >> 4).to_le_bytes()))
+                }
+                (RGBA, UNSIGNED_SHORT_5_5_5_1) => {
+                    out.extend_from_slice(&((((r as u16) >> 3) << 11 | ((g as u16) >> 3) << 6 | ((b as u16) >> 3) << 1 | (a as u16) >> 7).to_le_bytes()))
+                }
                 (_, FLOAT) => {
                     let c = [r, g, b, a].map(|v| v as f32 / 255.0);
                     let pick: &[f32] = match format {
@@ -1056,7 +1072,14 @@ fn tex_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo, sub: bool) -> HostResul
             match crate::canvas::source_bitmap(cx, rt, src, what)? {
                 Some((b, clean)) => {
                     if !clean {
-                        return Err(dom_err(cx, rt, "SecurityError", &format!("Failed to execute '{what}' on 'WebGLRenderingContext': The image element contains cross-origin data, and may not be loaded.")));
+                        return Err(dom_err(
+                            cx,
+                            rt,
+                            "SecurityError",
+                            &format!(
+                                "Failed to execute '{what}' on 'WebGLRenderingContext': The image element contains cross-origin data, and may not be loaded."
+                            ),
+                        ));
                     }
                     let rgba = b.read_rgba(0, 0, b.width, b.height);
                     Some((b.width, b.height, rgba))
@@ -1158,9 +1181,10 @@ fn read_pixels(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         }
     }
     if bpp == 4
-        && let Some(key) = crate::canvas::noise_key(cx) {
-            crate::canvas_style::perturb(&mut rows, key, x, y, w as u32);
-        }
+        && let Some(key) = crate::canvas::noise_key(cx)
+    {
+        crate::canvas_style::perturb(&mut rows, key, x, y, w as u32);
+    }
     if let Some(out) = rt.buffer_bytes_mut(dst) {
         for r in 0..h as usize {
             let s = &rows[r * row..(r + 1) * row];
@@ -1340,7 +1364,9 @@ fn parameter(g: &mut GlCtx, p: u32) -> Out {
             _ => UNSIGNED_BYTE,
         } as f64),
         FRAGMENT_SHADER_DERIVATIVE_HINT_OES if e.standard_derivatives => Out::Num(s.hint_derivative as f64),
-        VERTEX_ARRAY_BINDING_OES if e.vertex_array_object => find(GlKind::VertexArray, s.vao.as_ref().and_then(|v| v.borrow().track.as_ref().map(|t| t.serial)), g),
+        VERTEX_ARRAY_BINDING_OES if e.vertex_array_object => {
+            find(GlKind::VertexArray, s.vao.as_ref().and_then(|v| v.borrow().track.as_ref().map(|t| t.serial)), g)
+        }
         MAX_TEXTURE_MAX_ANISOTROPY_EXT if e.anisotropic => Out::Num(caps::MAX_TEXTURE_MAX_ANISOTROPY as f64),
         MAX_COLOR_ATTACHMENTS_WEBGL if e.draw_buffers => Out::Num(caps::MAX_COLOR_ATTACHMENTS as f64),
         MAX_DRAW_BUFFERS_WEBGL if e.draw_buffers => Out::Num(caps::MAX_DRAW_BUFFERS as f64),
@@ -1471,7 +1497,11 @@ fn active_info(cx: &Cx, rt: &mut Runtime, call: &CallInfo, uniform: bool) -> Hos
             return None;
         };
         let lp = l.borrow();
-        let v = if uniform { lp.prog.active_uniforms().get(index as usize).map(|u| u.var.clone()) } else { lp.prog.attribs.get(index as usize).map(|a| a.var.clone()) };
+        let v = if uniform {
+            lp.prog.active_uniforms().get(index as usize).map(|u| u.var.clone())
+        } else {
+            lp.prog.attribs.get(index as usize).map(|a| a.var.clone())
+        };
         if v.is_none() {
             g.set_error(GlError::InvalidValue);
         }
@@ -1533,7 +1563,9 @@ fn get_uniform(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         Some(ObjData::GlLoc(l)) => Some((l.ctx, l.program, l.link, l.leaf, l.elem)),
         _ => None,
     });
-    let Some((lctx, lprog, link, leaf, elem)) = l else { return Err(cx.type_error(rt, "Failed to execute 'getUniform' on 'WebGLRenderingContext': parameter 2 is not of type 'WebGLUniformLocation'.")) };
+    let Some((lctx, lprog, link, leaf, elem)) = l else {
+        return Err(cx.type_error(rt, "Failed to execute 'getUniform' on 'WebGLRenderingContext': parameter 2 is not of type 'WebGLUniformLocation'."));
+    };
     let o = with(cx, d, |g| {
         if g.lost {
             return Out::Null;
@@ -1564,7 +1596,8 @@ fn get_uniform(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             Kind::Vec(_, n) => (1, n as usize),
             _ => (0, 0),
         };
-        let words: Vec<u32> = (0..cols).flat_map(|c| (0..rows).map(move |r| (c, r))).map(|(c, r)| lp.regs.get(base + c * 4 + r).copied().unwrap_or(0)).collect();
+        let words: Vec<u32> =
+            (0..cols).flat_map(|c| (0..rows).map(move |r| (c, r))).map(|(c, r)| lp.regs.get(base + c * 4 + r).copied().unwrap_or(0)).collect();
         match t.scalar() {
             Some(Scalar::Float) if words.len() == 1 => Out::Num(f32::from_bits(words[0]) as f64),
             Some(Scalar::Float) => Out::F32(words.iter().map(|w| f32::from_bits(*w)).collect()),
@@ -1788,12 +1821,16 @@ fn attachment_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 let serial = a.serial();
                 let (kind, id) = match a {
                     gl::Attachment::Texture { .. } => (GlKind::Texture, g.st.textures.iter().find(|(_, t)| t.borrow().track.serial == serial).map(|x| *x.0)),
-                    gl::Attachment::Renderbuffer(_) => (GlKind::Renderbuffer, g.st.renderbuffers.iter().find(|(_, t)| t.borrow().track.serial == serial).map(|x| *x.0)),
+                    gl::Attachment::Renderbuffer(_) => {
+                        (GlKind::Renderbuffer, g.st.renderbuffers.iter().find(|(_, t)| t.borrow().track.serial == serial).map(|x| *x.0))
+                    }
                 };
                 id.map_or(Out::Null, |i| Out::Obj(kind, i))
             }
             (FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL, Some(gl::Attachment::Texture { level, .. })) => Out::Num(*level as f64),
-            (FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE, Some(gl::Attachment::Texture { target, .. })) => Out::Num(if *target == TEXTURE_2D { 0.0 } else { *target as f64 }),
+            (FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE, Some(gl::Attachment::Texture { target, .. })) => {
+                Out::Num(if *target == TEXTURE_2D { 0.0 } else { *target as f64 })
+            }
             _ => {
                 g.set_error(if a.is_none() { GlError::InvalidOperation } else { GlError::InvalidEnum });
                 Out::Null
@@ -1840,7 +1877,13 @@ fn draw_instanced(cx: &Cx, rt: &mut Runtime, call: &CallInfo, elements: bool) ->
     need(cx, rt, call, if elements { 5 } else { 4 }, what)?;
     let mode = a_u32(cx, rt, call, 0)?;
     let cmd = if elements {
-        Cmd::DrawElements { mode, count: a_i32(cx, rt, call, 1)?, ty: a_u32(cx, rt, call, 2)?, offset: a_i64(cx, rt, call, 3)?, instances: a_i32(cx, rt, call, 4)? }
+        Cmd::DrawElements {
+            mode,
+            count: a_i32(cx, rt, call, 1)?,
+            ty: a_u32(cx, rt, call, 2)?,
+            offset: a_i64(cx, rt, call, 3)?,
+            instances: a_i32(cx, rt, call, 4)?,
+        }
     } else {
         Cmd::DrawArrays { mode, first: a_i32(cx, rt, call, 1)?, count: a_i32(cx, rt, call, 2)?, instances: a_i32(cx, rt, call, 3)? }
     };
@@ -1981,14 +2024,20 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("bindFramebuffer", 2, |cx, rt, call| bind(cx, rt, call, GlKind::Framebuffer, "bindFramebuffer"))
         .method("bindRenderbuffer", 2, |cx, rt, call| bind(cx, rt, call, GlKind::Renderbuffer, "bindRenderbuffer"))
         .method("bindTexture", 2, |cx, rt, call| bind(cx, rt, call, GlKind::Texture, "bindTexture"))
-        .method("blendColor", 4, |cx, rt, call| simple(cx, rt, call, 4, "blendColor", |cx, rt, call| Ok(Cmd::BlendColor([a_f32(cx, rt, call, 0)?, a_f32(cx, rt, call, 1)?, a_f32(cx, rt, call, 2)?, a_f32(cx, rt, call, 3)?]))))
+        .method("blendColor", 4, |cx, rt, call| {
+            simple(cx, rt, call, 4, "blendColor", |cx, rt, call| {
+                Ok(Cmd::BlendColor([a_f32(cx, rt, call, 0)?, a_f32(cx, rt, call, 1)?, a_f32(cx, rt, call, 2)?, a_f32(cx, rt, call, 3)?]))
+            })
+        })
         .method("blendEquation", 1, |cx, rt, call| {
             simple(cx, rt, call, 1, "blendEquation", |cx, rt, call| {
                 let m = a_u32(cx, rt, call, 0)?;
                 Ok(Cmd::BlendEquation(m, m))
             })
         })
-        .method("blendEquationSeparate", 2, |cx, rt, call| simple(cx, rt, call, 2, "blendEquationSeparate", |cx, rt, call| Ok(Cmd::BlendEquation(a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?))))
+        .method("blendEquationSeparate", 2, |cx, rt, call| {
+            simple(cx, rt, call, 2, "blendEquationSeparate", |cx, rt, call| Ok(Cmd::BlendEquation(a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?)))
+        })
         .method("blendFunc", 2, |cx, rt, call| {
             simple(cx, rt, call, 2, "blendFunc", |cx, rt, call| {
                 let (s, d) = (a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?);
@@ -1996,7 +2045,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             })
         })
         .method("blendFuncSeparate", 4, |cx, rt, call| {
-            simple(cx, rt, call, 4, "blendFuncSeparate", |cx, rt, call| Ok(Cmd::BlendFunc(a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?, a_u32(cx, rt, call, 3)?)))
+            simple(cx, rt, call, 4, "blendFuncSeparate", |cx, rt, call| {
+                Ok(Cmd::BlendFunc(a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?, a_u32(cx, rt, call, 3)?))
+            })
         })
         .method("bufferData", 3, |cx, rt, call| {
             let d = this(cx, rt, call)?;
@@ -2010,11 +2061,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 Some(Cmd::BufferData { target, size: bytes.len() as u32, data: Some(bytes), usage })
             } else {
                 let n = a_i64(cx, rt, call, 1)?;
-                if n < 0 || n > u32::MAX as i64 {
-                    None
-                } else {
-                    Some(Cmd::BufferData { target, size: n as u32, data: None, usage })
-                }
+                if n < 0 || n > u32::MAX as i64 { None } else { Some(Cmd::BufferData { target, size: n as u32, data: None, usage }) }
             };
             with(cx, d, |g| {
                 if !g.lost {
@@ -2064,11 +2111,17 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             .unwrap_or(0) as f64)
         })
         .method("clear", 1, |cx, rt, call| simple(cx, rt, call, 1, "clear", |cx, rt, call| Ok(Cmd::Clear(a_u32(cx, rt, call, 0)?))))
-        .method("clearColor", 4, |cx, rt, call| simple(cx, rt, call, 4, "clearColor", |cx, rt, call| Ok(Cmd::ClearColor([a_f32(cx, rt, call, 0)?, a_f32(cx, rt, call, 1)?, a_f32(cx, rt, call, 2)?, a_f32(cx, rt, call, 3)?]))))
+        .method("clearColor", 4, |cx, rt, call| {
+            simple(cx, rt, call, 4, "clearColor", |cx, rt, call| {
+                Ok(Cmd::ClearColor([a_f32(cx, rt, call, 0)?, a_f32(cx, rt, call, 1)?, a_f32(cx, rt, call, 2)?, a_f32(cx, rt, call, 3)?]))
+            })
+        })
         .method("clearDepth", 1, |cx, rt, call| simple(cx, rt, call, 1, "clearDepth", |cx, rt, call| Ok(Cmd::ClearDepth(a_f32(cx, rt, call, 0)?))))
         .method("clearStencil", 1, |cx, rt, call| simple(cx, rt, call, 1, "clearStencil", |cx, rt, call| Ok(Cmd::ClearStencil(a_i32(cx, rt, call, 0)?))))
         .method("colorMask", 4, |cx, rt, call| {
-            simple(cx, rt, call, 4, "colorMask", |_, rt, call| Ok(Cmd::ColorMask([to_bool(rt, call.arg(0)), to_bool(rt, call.arg(1)), to_bool(rt, call.arg(2)), to_bool(rt, call.arg(3))])))
+            simple(cx, rt, call, 4, "colorMask", |_, rt, call| {
+                Ok(Cmd::ColorMask([to_bool(rt, call.arg(0)), to_bool(rt, call.arg(1)), to_bool(rt, call.arg(2)), to_bool(rt, call.arg(3))]))
+            })
         })
         .method("compileShader", 1, |cx, rt, call| one_obj(cx, rt, call, GlKind::Shader, "compileShader", Cmd::CompileShader))
         .method("linkProgram", 1, |cx, rt, call| one_obj(cx, rt, call, GlKind::Program, "linkProgram", Cmd::LinkProgram))
@@ -2177,17 +2230,31 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("deleteTexture", 1, |cx, rt, call| delete(cx, rt, call, GlKind::Texture, "deleteTexture"))
         .method("depthFunc", 1, |cx, rt, call| simple(cx, rt, call, 1, "depthFunc", |cx, rt, call| Ok(Cmd::DepthFunc(a_u32(cx, rt, call, 0)?))))
         .method("depthMask", 1, |cx, rt, call| simple(cx, rt, call, 1, "depthMask", |_, rt, call| Ok(Cmd::DepthMask(to_bool(rt, call.arg(0))))))
-        .method("depthRange", 2, |cx, rt, call| simple(cx, rt, call, 2, "depthRange", |cx, rt, call| Ok(Cmd::DepthRange(a_f32(cx, rt, call, 0)?, a_f32(cx, rt, call, 1)?))))
+        .method("depthRange", 2, |cx, rt, call| {
+            simple(cx, rt, call, 2, "depthRange", |cx, rt, call| Ok(Cmd::DepthRange(a_f32(cx, rt, call, 0)?, a_f32(cx, rt, call, 1)?)))
+        })
         .method("disable", 1, |cx, rt, call| simple(cx, rt, call, 1, "disable", |cx, rt, call| Ok(Cmd::Disable(a_u32(cx, rt, call, 0)?))))
         .method("enable", 1, |cx, rt, call| simple(cx, rt, call, 1, "enable", |cx, rt, call| Ok(Cmd::Enable(a_u32(cx, rt, call, 0)?))))
-        .method("disableVertexAttribArray", 1, |cx, rt, call| simple(cx, rt, call, 1, "disableVertexAttribArray", |cx, rt, call| Ok(Cmd::DisableVertexAttribArray(a_u32(cx, rt, call, 0)?))))
-        .method("enableVertexAttribArray", 1, |cx, rt, call| simple(cx, rt, call, 1, "enableVertexAttribArray", |cx, rt, call| Ok(Cmd::EnableVertexAttribArray(a_u32(cx, rt, call, 0)?))))
+        .method("disableVertexAttribArray", 1, |cx, rt, call| {
+            simple(cx, rt, call, 1, "disableVertexAttribArray", |cx, rt, call| Ok(Cmd::DisableVertexAttribArray(a_u32(cx, rt, call, 0)?)))
+        })
+        .method("enableVertexAttribArray", 1, |cx, rt, call| {
+            simple(cx, rt, call, 1, "enableVertexAttribArray", |cx, rt, call| Ok(Cmd::EnableVertexAttribArray(a_u32(cx, rt, call, 0)?)))
+        })
         .method("drawArrays", 3, |cx, rt, call| {
-            simple(cx, rt, call, 3, "drawArrays", |cx, rt, call| Ok(Cmd::DrawArrays { mode: a_u32(cx, rt, call, 0)?, first: a_i32(cx, rt, call, 1)?, count: a_i32(cx, rt, call, 2)?, instances: 1 }))
+            simple(cx, rt, call, 3, "drawArrays", |cx, rt, call| {
+                Ok(Cmd::DrawArrays { mode: a_u32(cx, rt, call, 0)?, first: a_i32(cx, rt, call, 1)?, count: a_i32(cx, rt, call, 2)?, instances: 1 })
+            })
         })
         .method("drawElements", 4, |cx, rt, call| {
             simple(cx, rt, call, 4, "drawElements", |cx, rt, call| {
-                Ok(Cmd::DrawElements { mode: a_u32(cx, rt, call, 0)?, count: a_i32(cx, rt, call, 1)?, ty: a_u32(cx, rt, call, 2)?, offset: a_i64(cx, rt, call, 3)?, instances: 1 })
+                Ok(Cmd::DrawElements {
+                    mode: a_u32(cx, rt, call, 0)?,
+                    count: a_i32(cx, rt, call, 1)?,
+                    ty: a_u32(cx, rt, call, 2)?,
+                    offset: a_i64(cx, rt, call, 3)?,
+                    instances: 1,
+                })
             })
         })
         .method("finish", 0, |cx, rt, call| {
@@ -2294,11 +2361,17 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("getParameter", 1, get_parameter)
         .method("getFramebufferAttachmentParameter", 3, attachment_param)
         .method("getProgramParameter", 2, program_param)
-        .method("getProgramInfoLog", 1, |cx, rt, call| text_of(cx, rt, call, GlKind::Program, "getProgramInfoLog", |g, id| g.st.programs.get(&id).map(|p| p.borrow().log.clone())))
+        .method("getProgramInfoLog", 1, |cx, rt, call| {
+            text_of(cx, rt, call, GlKind::Program, "getProgramInfoLog", |g, id| g.st.programs.get(&id).map(|p| p.borrow().log.clone()))
+        })
         .method("getRenderbufferParameter", 2, renderbuffer_param)
         .method("getShaderParameter", 2, shader_param)
-        .method("getShaderInfoLog", 1, |cx, rt, call| text_of(cx, rt, call, GlKind::Shader, "getShaderInfoLog", |g, id| g.st.shaders.get(&id).map(|s| s.borrow().log.clone())))
-        .method("getShaderSource", 1, |cx, rt, call| text_of(cx, rt, call, GlKind::Shader, "getShaderSource", |g, id| g.st.shaders.get(&id).map(|s| s.borrow().source.clone())))
+        .method("getShaderInfoLog", 1, |cx, rt, call| {
+            text_of(cx, rt, call, GlKind::Shader, "getShaderInfoLog", |g, id| g.st.shaders.get(&id).map(|s| s.borrow().log.clone()))
+        })
+        .method("getShaderSource", 1, |cx, rt, call| {
+            text_of(cx, rt, call, GlKind::Shader, "getShaderSource", |g, id| g.st.shaders.get(&id).map(|s| s.borrow().source.clone()))
+        })
         .method("getShaderPrecisionFormat", 2, |cx, rt, call| {
             let d = this(cx, rt, call)?;
             need_n(cx, rt, call, 2, "getShaderPrecisionFormat")?;
@@ -2386,20 +2459,38 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("pixelStorei", 2, |cx, rt, call| {
             simple(cx, rt, call, 2, "pixelStorei", |cx, rt, call| {
                 let p = a_u32(cx, rt, call, 0)?;
-                let v = if matches!(p, UNPACK_FLIP_Y_WEBGL | UNPACK_PREMULTIPLY_ALPHA_WEBGL) { to_bool(rt, call.arg(1)) as i32 } else { a_i32(cx, rt, call, 1)? };
+                let v =
+                    if matches!(p, UNPACK_FLIP_Y_WEBGL | UNPACK_PREMULTIPLY_ALPHA_WEBGL) { to_bool(rt, call.arg(1)) as i32 } else { a_i32(cx, rt, call, 1)? };
                 Ok(Cmd::PixelStore(p, v))
             })
         })
-        .method("polygonOffset", 2, |cx, rt, call| simple(cx, rt, call, 2, "polygonOffset", |cx, rt, call| Ok(Cmd::PolygonOffset(a_f32(cx, rt, call, 0)?, a_f32(cx, rt, call, 1)?))))
+        .method("polygonOffset", 2, |cx, rt, call| {
+            simple(cx, rt, call, 2, "polygonOffset", |cx, rt, call| Ok(Cmd::PolygonOffset(a_f32(cx, rt, call, 0)?, a_f32(cx, rt, call, 1)?)))
+        })
         .method("readPixels", 7, read_pixels)
         .method("renderbufferStorage", 4, |cx, rt, call| {
             simple(cx, rt, call, 4, "renderbufferStorage", |cx, rt, call| {
-                Ok(Cmd::RenderbufferStorage { target: a_u32(cx, rt, call, 0)?, internal: a_u32(cx, rt, call, 1)?, width: a_i32(cx, rt, call, 2)?, height: a_i32(cx, rt, call, 3)? })
+                Ok(Cmd::RenderbufferStorage {
+                    target: a_u32(cx, rt, call, 0)?,
+                    internal: a_u32(cx, rt, call, 1)?,
+                    width: a_i32(cx, rt, call, 2)?,
+                    height: a_i32(cx, rt, call, 3)?,
+                })
             })
         })
-        .method("sampleCoverage", 2, |cx, rt, call| simple(cx, rt, call, 2, "sampleCoverage", |cx, rt, call| Ok(Cmd::SampleCoverage(a_f32(cx, rt, call, 0)?, to_bool(rt, call.arg(1))))))
-        .method("scissor", 4, |cx, rt, call| simple(cx, rt, call, 4, "scissor", |cx, rt, call| Ok(Cmd::Scissor([a_i32(cx, rt, call, 0)?, a_i32(cx, rt, call, 1)?, a_i32(cx, rt, call, 2)?, a_i32(cx, rt, call, 3)?]))))
-        .method("viewport", 4, |cx, rt, call| simple(cx, rt, call, 4, "viewport", |cx, rt, call| Ok(Cmd::Viewport([a_i32(cx, rt, call, 0)?, a_i32(cx, rt, call, 1)?, a_i32(cx, rt, call, 2)?, a_i32(cx, rt, call, 3)?]))))
+        .method("sampleCoverage", 2, |cx, rt, call| {
+            simple(cx, rt, call, 2, "sampleCoverage", |cx, rt, call| Ok(Cmd::SampleCoverage(a_f32(cx, rt, call, 0)?, to_bool(rt, call.arg(1)))))
+        })
+        .method("scissor", 4, |cx, rt, call| {
+            simple(cx, rt, call, 4, "scissor", |cx, rt, call| {
+                Ok(Cmd::Scissor([a_i32(cx, rt, call, 0)?, a_i32(cx, rt, call, 1)?, a_i32(cx, rt, call, 2)?, a_i32(cx, rt, call, 3)?]))
+            })
+        })
+        .method("viewport", 4, |cx, rt, call| {
+            simple(cx, rt, call, 4, "viewport", |cx, rt, call| {
+                Ok(Cmd::Viewport([a_i32(cx, rt, call, 0)?, a_i32(cx, rt, call, 1)?, a_i32(cx, rt, call, 2)?, a_i32(cx, rt, call, 3)?]))
+            })
+        })
         .method("shaderSource", 2, |cx, rt, call| {
             let d = this(cx, rt, call)?;
             need_n(cx, rt, call, 2, "shaderSource")?;
@@ -2418,23 +2509,54 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             }
             UNDEF
         })
-        .method("stencilFunc", 3, |cx, rt, call| simple(cx, rt, call, 3, "stencilFunc", |cx, rt, call| Ok(Cmd::StencilFunc(FRONT_AND_BACK, a_u32(cx, rt, call, 0)?, a_i32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?))))
-        .method("stencilFuncSeparate", 4, |cx, rt, call| {
-            simple(cx, rt, call, 4, "stencilFuncSeparate", |cx, rt, call| Ok(Cmd::StencilFunc(a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?, a_i32(cx, rt, call, 2)?, a_u32(cx, rt, call, 3)?)))
+        .method("stencilFunc", 3, |cx, rt, call| {
+            simple(cx, rt, call, 3, "stencilFunc", |cx, rt, call| {
+                Ok(Cmd::StencilFunc(FRONT_AND_BACK, a_u32(cx, rt, call, 0)?, a_i32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?))
+            })
         })
-        .method("stencilMask", 1, |cx, rt, call| simple(cx, rt, call, 1, "stencilMask", |cx, rt, call| Ok(Cmd::StencilMask(FRONT_AND_BACK, a_u32(cx, rt, call, 0)?))))
-        .method("stencilMaskSeparate", 2, |cx, rt, call| simple(cx, rt, call, 2, "stencilMaskSeparate", |cx, rt, call| Ok(Cmd::StencilMask(a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?))))
-        .method("stencilOp", 3, |cx, rt, call| simple(cx, rt, call, 3, "stencilOp", |cx, rt, call| Ok(Cmd::StencilOp(FRONT_AND_BACK, a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?))))
+        .method("stencilFuncSeparate", 4, |cx, rt, call| {
+            simple(cx, rt, call, 4, "stencilFuncSeparate", |cx, rt, call| {
+                Ok(Cmd::StencilFunc(a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?, a_i32(cx, rt, call, 2)?, a_u32(cx, rt, call, 3)?))
+            })
+        })
+        .method("stencilMask", 1, |cx, rt, call| {
+            simple(cx, rt, call, 1, "stencilMask", |cx, rt, call| Ok(Cmd::StencilMask(FRONT_AND_BACK, a_u32(cx, rt, call, 0)?)))
+        })
+        .method("stencilMaskSeparate", 2, |cx, rt, call| {
+            simple(cx, rt, call, 2, "stencilMaskSeparate", |cx, rt, call| Ok(Cmd::StencilMask(a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?)))
+        })
+        .method("stencilOp", 3, |cx, rt, call| {
+            simple(cx, rt, call, 3, "stencilOp", |cx, rt, call| {
+                Ok(Cmd::StencilOp(FRONT_AND_BACK, a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?))
+            })
+        })
         .method("stencilOpSeparate", 4, |cx, rt, call| {
-            simple(cx, rt, call, 4, "stencilOpSeparate", |cx, rt, call| Ok(Cmd::StencilOp(a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?, a_u32(cx, rt, call, 3)?)))
+            simple(cx, rt, call, 4, "stencilOpSeparate", |cx, rt, call| {
+                Ok(Cmd::StencilOp(a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?, a_u32(cx, rt, call, 3)?))
+            })
         })
         .method("texImage2D", 6, |cx, rt, call| tex_image(cx, rt, call, false))
         .method("texSubImage2D", 7, |cx, rt, call| tex_image(cx, rt, call, true))
-        .method("texParameterf", 3, |cx, rt, call| simple(cx, rt, call, 3, "texParameterf", |cx, rt, call| Ok(Cmd::TexParameterF { target: a_u32(cx, rt, call, 0)?, pname: a_u32(cx, rt, call, 1)?, value: a_f32(cx, rt, call, 2)? })))
-        .method("texParameteri", 3, |cx, rt, call| simple(cx, rt, call, 3, "texParameteri", |cx, rt, call| Ok(Cmd::TexParameterI { target: a_u32(cx, rt, call, 0)?, pname: a_u32(cx, rt, call, 1)?, value: a_i32(cx, rt, call, 2)? })))
+        .method("texParameterf", 3, |cx, rt, call| {
+            simple(cx, rt, call, 3, "texParameterf", |cx, rt, call| {
+                Ok(Cmd::TexParameterF { target: a_u32(cx, rt, call, 0)?, pname: a_u32(cx, rt, call, 1)?, value: a_f32(cx, rt, call, 2)? })
+            })
+        })
+        .method("texParameteri", 3, |cx, rt, call| {
+            simple(cx, rt, call, 3, "texParameteri", |cx, rt, call| {
+                Ok(Cmd::TexParameterI { target: a_u32(cx, rt, call, 0)?, pname: a_u32(cx, rt, call, 1)?, value: a_i32(cx, rt, call, 2)? })
+            })
+        })
         .method("vertexAttribPointer", 6, |cx, rt, call| {
             simple(cx, rt, call, 6, "vertexAttribPointer", |cx, rt, call| {
-                Ok(Cmd::VertexAttribPointer { index: a_u32(cx, rt, call, 0)?, size: a_i32(cx, rt, call, 1)?, ty: a_u32(cx, rt, call, 2)?, normalized: to_bool(rt, call.arg(3)), stride: a_i32(cx, rt, call, 4)?, offset: a_i64(cx, rt, call, 5)? })
+                Ok(Cmd::VertexAttribPointer {
+                    index: a_u32(cx, rt, call, 0)?,
+                    size: a_i32(cx, rt, call, 1)?,
+                    ty: a_u32(cx, rt, call, 2)?,
+                    normalized: to_bool(rt, call.arg(3)),
+                    stride: a_i32(cx, rt, call, 4)?,
+                    offset: a_i64(cx, rt, call, 5)?,
+                })
             })
         });
     // uniform* y vertexAttrib*.
@@ -2458,7 +2580,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         let vav = format!("vertexAttrib{n}fv");
         let (va2, vav2) = (va.clone(), vav.clone());
         let nn = n as usize;
-        c = c.method(&va, 1 + n as u32, move |cx, rt, call| vertex_attrib(cx, rt, call, nn, false, &va2)).method(&vav, 2, move |cx, rt, call| vertex_attrib(cx, rt, call, nn, true, &vav2));
+        c = c
+            .method(&va, 1 + n as u32, move |cx, rt, call| vertex_attrib(cx, rt, call, nn, false, &va2))
+            .method(&vav, 2, move |cx, rt, call| vertex_attrib(cx, rt, call, nn, true, &vav2));
     }
     let ctx_class = c.obj(rt, reg);
     let list: Vec<(&str, u16)> = WEBGL1.iter().map(|(n, v)| (*n, *v as u16)).collect();
@@ -2512,9 +2636,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 if ok == Some(true) {
                     with(cx, d, |g| g.objs.remove(&(GlKind::VertexArray, id)));
                     if let Some(od) = cx.obj_data(rt, call.arg(0))
-                        && let Some(ObjData::GlObj(o)) = cx.s.borrow_mut().objs.get_mut(od) {
-                            o.deleted = true;
-                        }
+                        && let Some(ObjData::GlObj(o)) = cx.s.borrow_mut().objs.get_mut(od)
+                    {
+                        o.deleted = true;
+                    }
                 }
             }
             UNDEF
@@ -2590,7 +2715,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             UNDEF
         })
         .obj(rt, reg);
-    let mut db: Vec<(String, u32)> = vec![("MAX_COLOR_ATTACHMENTS_WEBGL".into(), MAX_COLOR_ATTACHMENTS_WEBGL), ("MAX_DRAW_BUFFERS_WEBGL".into(), MAX_DRAW_BUFFERS_WEBGL)];
+    let mut db: Vec<(String, u32)> =
+        vec![("MAX_COLOR_ATTACHMENTS_WEBGL".into(), MAX_COLOR_ATTACHMENTS_WEBGL), ("MAX_DRAW_BUFFERS_WEBGL".into(), MAX_DRAW_BUFFERS_WEBGL)];
     for i in 0..16 {
         db.push((format!("COLOR_ATTACHMENT{i}_WEBGL"), COLOR_ATTACHMENT0 + i));
         db.push((format!("DRAW_BUFFER{i}_WEBGL"), DRAW_BUFFER0_WEBGL + i));
@@ -2599,17 +2725,34 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     consts(rt, reg, "WEBGL_draw_buffers", &db_ref)?;
     let simple_exts: [(&str, &[(&str, u32)]); 13] = [
         ("EXT_blend_minmax", &[("MIN_EXT", MIN_EXT), ("MAX_EXT", MAX_EXT)]),
-        ("EXT_color_buffer_half_float", &[("RGBA16F_EXT", RGBA16F_EXT), ("FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT", FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT), ("UNSIGNED_NORMALIZED_EXT", UNSIGNED_NORMALIZED_EXT)]),
+        (
+            "EXT_color_buffer_half_float",
+            &[
+                ("RGBA16F_EXT", RGBA16F_EXT),
+                ("FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT", FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT),
+                ("UNSIGNED_NORMALIZED_EXT", UNSIGNED_NORMALIZED_EXT),
+            ],
+        ),
         ("EXT_frag_depth", &[]),
         ("EXT_shader_texture_lod", &[]),
-        ("EXT_texture_filter_anisotropic", &[("TEXTURE_MAX_ANISOTROPY_EXT", TEXTURE_MAX_ANISOTROPY_EXT), ("MAX_TEXTURE_MAX_ANISOTROPY_EXT", MAX_TEXTURE_MAX_ANISOTROPY_EXT)]),
+        (
+            "EXT_texture_filter_anisotropic",
+            &[("TEXTURE_MAX_ANISOTROPY_EXT", TEXTURE_MAX_ANISOTROPY_EXT), ("MAX_TEXTURE_MAX_ANISOTROPY_EXT", MAX_TEXTURE_MAX_ANISOTROPY_EXT)],
+        ),
         ("OES_element_index_uint", &[]),
         ("OES_standard_derivatives", &[("FRAGMENT_SHADER_DERIVATIVE_HINT_OES", FRAGMENT_SHADER_DERIVATIVE_HINT_OES)]),
         ("OES_texture_float", &[]),
         ("OES_texture_float_linear", &[]),
         ("OES_texture_half_float", &[("HALF_FLOAT_OES", HALF_FLOAT_OES)]),
         ("OES_texture_half_float_linear", &[]),
-        ("WEBGL_color_buffer_float", &[("RGBA32F_EXT", RGBA32F_EXT), ("FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT", FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT), ("UNSIGNED_NORMALIZED_EXT", UNSIGNED_NORMALIZED_EXT)]),
+        (
+            "WEBGL_color_buffer_float",
+            &[
+                ("RGBA32F_EXT", RGBA32F_EXT),
+                ("FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT", FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT),
+                ("UNSIGNED_NORMALIZED_EXT", UNSIGNED_NORMALIZED_EXT),
+            ],
+        ),
         ("WEBGL_depth_texture", &[("UNSIGNED_INT_24_8_WEBGL", UNSIGNED_INT_24_8_WEBGL)]),
     ];
     for (name, list) in simple_exts {

@@ -69,10 +69,11 @@ impl Processes {
         let key = (host, page, ctx);
         // Un contexto de un proceso de GPU anterior ya se perdio: empieza de nuevo (Reset).
         if let Some(gid) = self.gl.by_client.get(&key).copied()
-            && self.gl.by_gid.get(&gid).is_some_and(|c| c.epoch != epoch) {
-                self.gl.by_client.remove(&key);
-                self.gl.by_gid.remove(&gid);
-            }
+            && self.gl.by_gid.get(&gid).is_some_and(|c| c.epoch != epoch)
+        {
+            self.gl.by_client.remove(&key);
+            self.gl.by_gid.remove(&gid);
+        }
         let gid = match self.gl.by_client.get(&key) {
             Some(g) => *g,
             None => {

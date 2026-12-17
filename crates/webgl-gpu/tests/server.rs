@@ -32,7 +32,16 @@ fn large_texture_crosses_several_messages() {
             Cmd::Init { attrs: Attrs { alpha: true, ..Attrs::default() }, width: 4, height: 4 },
             Cmd::CreateTexture(1),
             Cmd::BindTexture(TEXTURE_2D, 1),
-            Cmd::TexImage2D { target: TEXTURE_2D, level: 0, internal: RGBA, width: w as i32, height: h as i32, format: RGBA, ty: UNSIGNED_BYTE, data: Some(px.clone()) },
+            Cmd::TexImage2D {
+                target: TEXTURE_2D,
+                level: 0,
+                internal: RGBA,
+                width: w as i32,
+                height: h as i32,
+                format: RGBA,
+                ty: UNSIGNED_BYTE,
+                data: Some(px.clone())
+            },
             Cmd::CreateFramebuffer(2),
             Cmd::BindFramebuffer(FRAMEBUFFER, 2),
             Cmd::FramebufferTexture2D { target: FRAMEBUFFER, attachment: COLOR_ATTACHMENT0, textarget: TEXTURE_2D, tex: 1, level: 0 },

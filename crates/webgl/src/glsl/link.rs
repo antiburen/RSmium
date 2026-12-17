@@ -131,7 +131,9 @@ fn same_type(a: &Shader, ta: Ty, b: &Shader, tb: Ty) -> bool {
     match (ta.kind, tb.kind) {
         (Kind::Struct(x), Kind::Struct(y)) => {
             let (sx, sy) = (&a.structs[x as usize], &b.structs[y as usize]);
-            sx.name == sy.name && sx.fields.len() == sy.fields.len() && sx.fields.iter().zip(&sy.fields).all(|(f, g)| f.0 == g.0 && f.2 == g.2 && same_type(a, f.1, b, g.1))
+            sx.name == sy.name
+                && sx.fields.len() == sy.fields.len()
+                && sx.fields.iter().zip(&sy.fields).all(|(f, g)| f.0 == g.0 && f.2 == g.2 && same_type(a, f.1, b, g.1))
         }
         (x, y) => x == y,
     }
@@ -160,7 +162,15 @@ impl Leaves<'_> {
                 let stride = regs_of(self.sh, t.elem());
                 let size = t.array.max(1);
                 let gl = if t.array > 0 { format!("{name}[0]") } else { name.clone() };
-                self.out.push(Uniform { var: ActiveVar { name: gl, ty: t.elem(), size, prec }, base: name, is_array: t.array > 0, reg: self.reg, stride, slot_vs: None, slot_fs: None });
+                self.out.push(Uniform {
+                    var: ActiveVar { name: gl, ty: t.elem(), size, prec },
+                    base: name,
+                    is_array: t.array > 0,
+                    reg: self.reg,
+                    stride,
+                    slot_vs: None,
+                    slot_fs: None,
+                });
                 self.reg += stride * size;
             }
         }
@@ -355,7 +365,10 @@ pub fn link(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)]) -> Resul
     if regs > 4096 {
         return err("too many uniforms");
     }
-    if slots[0] > caps::MAX_VERTEX_TEXTURE_IMAGE_UNITS || slots[1] > caps::MAX_TEXTURE_IMAGE_UNITS || slots[0] + slots[1] > caps::MAX_COMBINED_TEXTURE_IMAGE_UNITS {
+    if slots[0] > caps::MAX_VERTEX_TEXTURE_IMAGE_UNITS
+        || slots[1] > caps::MAX_TEXTURE_IMAGE_UNITS
+        || slots[0] + slots[1] > caps::MAX_COMBINED_TEXTURE_IMAGE_UNITS
+    {
         return err("too many samplers");
     }
     // ---- atributos ----
@@ -421,13 +434,16 @@ impl Program {
             }
             if u.is_array
                 && let Some(rest) = name.strip_prefix(u.base.as_str())
-                    && let Some(ix) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']'))
-                        && !ix.is_empty() && ix.bytes().all(|b| b.is_ascii_digit()) && !(ix.len() > 1 && ix.starts_with('0')) {
-                            let k: u64 = ix.parse().ok()?;
-                            if k < u.var.size as u64 {
-                                return Some((i as u32, k as u32));
-                            }
-                        }
+                && let Some(ix) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']'))
+                && !ix.is_empty()
+                && ix.bytes().all(|b| b.is_ascii_digit())
+                && !(ix.len() > 1 && ix.starts_with('0'))
+            {
+                let k: u64 = ix.parse().ok()?;
+                if k < u.var.size as u64 {
+                    return Some((i as u32, k as u32));
+                }
+            }
         }
         None
     }

@@ -89,8 +89,9 @@ fn mutations() {
         }
         let (a, b) = (String::from_utf8_lossy(&a).into_owned(), String::from_utf8_lossy(&b).into_owned());
         if let (Ok(v), Ok(f)) = (compile(&a, Stage::Vertex, &o), compile(&b, Stage::Fragment, &o))
-            && let Ok(p) = link::link(Rc::new(v), Rc::new(f), &[]) {
-                let _ = hlsl::emit(&p);
-            }
+            && let Ok(p) = link::link(Rc::new(v), Rc::new(f), &[])
+        {
+            let _ = hlsl::emit(&p);
+        }
     }
 }

@@ -143,7 +143,9 @@ fn run(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool) -> Outcome
 fn script(port: u16, incognito: bool) -> String {
     let mut s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 1500\ntitulo titulos.txt\ncapturar normal.png\n");
     if incognito {
-        s += &format!("tecla ctrl+shift+n\nesperar 1000\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 2500\ntitulo titulos.txt\ncapturar incognito.png\n");
+        s += &format!(
+            "tecla ctrl+shift+n\nesperar 1000\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 2500\ntitulo titulos.txt\ncapturar incognito.png\n"
+        );
     }
     s += "salir\n";
     s
@@ -265,7 +267,8 @@ fn three_server(lib: Vec<u8>) -> u16 {
                 }
                 let req = String::from_utf8_lossy(&buf).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let (ct, body): (&str, &[u8]) = if path == "/three.min.js" { ("text/javascript", &lib[..]) } else { ("text/html; charset=utf-8", THREE_PAGE.as_bytes()) };
+                let (ct, body): (&str, &[u8]) =
+                    if path == "/three.min.js" { ("text/javascript", &lib[..]) } else { ("text/html; charset=utf-8", THREE_PAGE.as_bytes()) };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body));
             });

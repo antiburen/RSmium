@@ -368,8 +368,19 @@ pub enum Stmt {
     Expr(Expr),
     Block(Vec<Stmt>),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
-    For { init: Option<Box<Stmt>>, cond: Option<Expr>, cond_decl: Option<(VarId, Expr)>, step: Option<Expr>, body: Box<Stmt>, unroll: bool },
-    While { cond: Expr, cond_decl: Option<(VarId, Expr)>, body: Box<Stmt> },
+    For {
+        init: Option<Box<Stmt>>,
+        cond: Option<Expr>,
+        cond_decl: Option<(VarId, Expr)>,
+        step: Option<Expr>,
+        body: Box<Stmt>,
+        unroll: bool,
+    },
+    While {
+        cond: Expr,
+        cond_decl: Option<(VarId, Expr)>,
+        body: Box<Stmt>,
+    },
     DoWhile(Box<Stmt>, Expr),
     Switch(Expr, Vec<Stmt>),
     /// `case` (con valor) o `default` (`None`) dentro de un `switch`.

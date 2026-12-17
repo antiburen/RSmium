@@ -278,7 +278,10 @@ impl TestHost {
 
 /// Ventana con un documento HTML vacio (`<html><head></head><body></body></html>`).
 pub fn window() -> (Window, Rc<Shared>) {
-    window_with("<!DOCTYPE html><html><head><title>prueba</title></head><body></body></html>", WindowOptions { url: "https://example.test/dir/page.html".into(), ..Default::default() })
+    window_with(
+        "<!DOCTYPE html><html><head><title>prueba</title></head><body></body></html>",
+        WindowOptions { url: "https://example.test/dir/page.html".into(), ..Default::default() },
+    )
 }
 
 /// Ventana con el documento analizado a partir de `html` (los scripts del

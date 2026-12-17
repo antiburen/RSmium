@@ -175,7 +175,12 @@ impl Attachment {
                 if !r.defined {
                     return None;
                 }
-                Some((r.w, r.h, formats::renderbuffer_storage(r.internal, &Exts { color_buffer_float: true, color_buffer_half_float: true, ..Exts::default() })?, r.internal))
+                Some((
+                    r.w,
+                    r.h,
+                    formats::renderbuffer_storage(r.internal, &Exts { color_buffer_float: true, color_buffer_half_float: true, ..Exts::default() })?,
+                    r.internal,
+                ))
             }
         }
     }
@@ -514,7 +519,9 @@ impl State {
         check(self.fb_status() == FRAMEBUFFER_COMPLETE, GlError::InvalidFramebufferOperation)?;
         let Some((st, _)) = self.read_format() else { return Err(GlError::InvalidOperation) };
         let impl_ty = if matches!(st, Storage::Rgba32F | Storage::Rgba16F) { FLOAT } else { UNSIGNED_BYTE };
-        if !matches!(format, RGBA | RGB | ALPHA) || !matches!(ty, UNSIGNED_BYTE | FLOAT | UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 | HALF_FLOAT_OES) {
+        if !matches!(format, RGBA | RGB | ALPHA)
+            || !matches!(ty, UNSIGNED_BYTE | FLOAT | UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 | HALF_FLOAT_OES)
+        {
             return Err(GlError::InvalidEnum);
         }
         let ok = (format == RGBA && ty == impl_ty) || (format == RGBA && ty == UNSIGNED_BYTE && impl_ty == UNSIGNED_BYTE);
@@ -553,7 +560,8 @@ impl State {
             CreateBuffer(id) => {
                 State::new_id(&self.buffers, *id)?;
                 let t = self.track();
-                self.buffers.insert(*id, shared(BufferObj { track: t, size: 0, usage: STATIC_DRAW, kind: None, shadow: Vec::new(), max_cache: HashMap::new() }));
+                self.buffers
+                    .insert(*id, shared(BufferObj { track: t, size: 0, usage: STATIC_DRAW, kind: None, shadow: Vec::new(), max_cache: HashMap::new() }));
             }
             DeleteBuffer(id) => {
                 let b = self.buffers.remove(id).ok_or(GlError::InvalidOperation)?;
@@ -627,7 +635,18 @@ impl State {
                 let t = self.track();
                 self.textures.insert(
                     *id,
-                    shared(TextureObj { track: t, target: None, levels: Vec::new(), min_filter: NEAREST_MIPMAP_LINEAR, mag_filter: LINEAR, wrap_s: REPEAT, wrap_t: REPEAT, anisotropy: 1.0, bytes: 0, version: 0 }),
+                    shared(TextureObj {
+                        track: t,
+                        target: None,
+                        levels: Vec::new(),
+                        min_filter: NEAREST_MIPMAP_LINEAR,
+                        mag_filter: LINEAR,
+                        wrap_s: REPEAT,
+                        wrap_t: REPEAT,
+                        anisotropy: 1.0,
+                        bytes: 0,
+                        version: 0,
+                    }),
                 );
             }
             DeleteTexture(id) => {
@@ -785,12 +804,19 @@ impl State {
             RenderbufferStorage { target, internal, width, height } => {
                 check(*target == RENDERBUFFER, GlError::InvalidEnum)?;
                 let st = formats::renderbuffer_storage(*internal, &self.exts).ok_or(GlError::InvalidEnum)?;
-                check(*width >= 0 && *height >= 0 && *width as u32 <= caps::MAX_RENDERBUFFER_SIZE && *height as u32 <= caps::MAX_RENDERBUFFER_SIZE, GlError::InvalidValue)?;
+                check(
+                    *width >= 0 && *height >= 0 && *width as u32 <= caps::MAX_RENDERBUFFER_SIZE && *height as u32 <= caps::MAX_RENDERBUFFER_SIZE,
+                    GlError::InvalidValue,
+                )?;
                 let r = self.renderbuffer.clone().ok_or(GlError::InvalidOperation)?;
                 let new = st.bytes() as u64 * *width as u64 * *height as u64;
                 let old = {
                     let rr = r.borrow();
-                    if rr.defined { formats::renderbuffer_storage(rr.internal, &self.exts).map_or(0, |s| s.bytes() as u64 * rr.w as u64 * rr.h as u64) } else { 0 }
+                    if rr.defined {
+                        formats::renderbuffer_storage(rr.internal, &self.exts).map_or(0, |s| s.bytes() as u64 * rr.w as u64 * rr.h as u64)
+                    } else {
+                        0
+                    }
                 };
                 self.charge(old, new)?;
                 let mut rr = r.borrow_mut();
@@ -863,7 +889,10 @@ impl State {
                 check(matches!(*ty, VERTEX_SHADER | FRAGMENT_SHADER), GlError::InvalidEnum)?;
                 State::new_id(&self.shaders, *id)?;
                 let t = self.track();
-                self.shaders.insert(*id, shared(ShaderObj { track: t, ty: *ty, source: String::new(), compiled: None, compile_status: false, log: String::new(), deleted: false }));
+                self.shaders.insert(
+                    *id,
+                    shared(ShaderObj { track: t, ty: *ty, source: String::new(), compiled: None, compile_status: false, log: String::new(), deleted: false }),
+                );
             }
             DeleteShader(id) => {
                 let s = self.shaders.remove(id).ok_or(GlError::InvalidOperation)?;
@@ -894,7 +923,19 @@ impl State {
             CreateProgram(id) => {
                 State::new_id(&self.programs, *id)?;
                 let t = self.track();
-                self.programs.insert(*id, shared(ProgramObj { track: t, vs: None, fs: None, bindings: Vec::new(), link_status: false, log: String::new(), linked: None, deleted: false }));
+                self.programs.insert(
+                    *id,
+                    shared(ProgramObj {
+                        track: t,
+                        vs: None,
+                        fs: None,
+                        bindings: Vec::new(),
+                        link_status: false,
+                        log: String::new(),
+                        linked: None,
+                        deleted: false,
+                    }),
+                );
             }
             DeleteProgram(id) => {
                 let p = self.programs.remove(id).ok_or(GlError::InvalidOperation)?;
@@ -971,7 +1012,8 @@ impl State {
                 check(self.exts.vertex_array_object, GlError::InvalidOperation)?;
                 State::new_id(&self.vaos, *id)?;
                 let t = self.track();
-                self.vaos.insert(*id, shared(VaoObj { track: Some(t), attribs: vec![AttribState::default(); caps::MAX_VERTEX_ATTRIBS as usize], element: None }));
+                self.vaos
+                    .insert(*id, shared(VaoObj { track: Some(t), attribs: vec![AttribState::default(); caps::MAX_VERTEX_ATTRIBS as usize], element: None }));
             }
             DeleteVertexArray(id) => {
                 check(self.exts.vertex_array_object, GlError::InvalidOperation)?;
@@ -1244,9 +1286,10 @@ impl State {
         check(st == Storage::Rgba8, GlError::InvalidOperation)?;
         check(alpha || !matches!(internal, ALPHA | LUMINANCE_ALPHA | RGBA), GlError::InvalidOperation)?;
         if let Some(fb) = &self.framebuffer
-            && let Some(Attachment::Texture { tex: t, target: tt, level: l }) = &fb.borrow().att[0] {
-                check(!(Rc::ptr_eq(t, tex) && *l == level && *tt == target), GlError::InvalidOperation)?;
-            }
+            && let Some(Attachment::Texture { tex: t, target: tt, level: l }) = &fb.borrow().att[0]
+        {
+            check(!(Rc::ptr_eq(t, tex) && *l == level && *tt == target), GlError::InvalidOperation)?;
+        }
         Ok(())
     }
 
@@ -1256,7 +1299,10 @@ impl State {
         let mut tt = t.borrow_mut();
         match pname {
             TEXTURE_MIN_FILTER => {
-                check(matches!(v, NEAREST | LINEAR | NEAREST_MIPMAP_NEAREST | LINEAR_MIPMAP_NEAREST | NEAREST_MIPMAP_LINEAR | LINEAR_MIPMAP_LINEAR), GlError::InvalidEnum)?;
+                check(
+                    matches!(v, NEAREST | LINEAR | NEAREST_MIPMAP_NEAREST | LINEAR_MIPMAP_NEAREST | NEAREST_MIPMAP_LINEAR | LINEAR_MIPMAP_LINEAR),
+                    GlError::InvalidEnum,
+                )?;
                 tt.min_filter = v;
             }
             TEXTURE_MAG_FILTER => {
@@ -1403,7 +1449,12 @@ impl State {
         // Plantilla: frente y dorso coherentes (WebGL).
         let (f, b) = (self.stencil[0], self.stencil[1]);
         let bits = 0xff;
-        check(f.reference.clamp(0, bits) == b.reference.clamp(0, bits) && f.value_mask & 0xff == b.value_mask & 0xff && f.write_mask & 0xff == b.write_mask & 0xff, GlError::InvalidOperation)?;
+        check(
+            f.reference.clamp(0, bits) == b.reference.clamp(0, bits)
+                && f.value_mask & 0xff == b.value_mask & 0xff
+                && f.write_mask & 0xff == b.write_mask & 0xff,
+            GlError::InvalidOperation,
+        )?;
         Ok(if instances == 0 && !self.exts.instanced_arrays { 1 } else { instances.max(0) as u32 })
     }
 
@@ -1479,11 +1530,17 @@ pub fn framebuffer_status(fb: &FramebufferObj, exts: &Exts) -> u32 {
             return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
         }
         let ok = match i {
-            ATT_DEPTH => matches!(a, Attachment::Renderbuffer(_)) && fmt == DEPTH_COMPONENT16 || matches!(a, Attachment::Texture { .. }) && fmt == DEPTH_COMPONENT,
+            ATT_DEPTH => {
+                matches!(a, Attachment::Renderbuffer(_)) && fmt == DEPTH_COMPONENT16 || matches!(a, Attachment::Texture { .. }) && fmt == DEPTH_COMPONENT
+            }
             ATT_STENCIL => fmt == STENCIL_INDEX8,
             ATT_DEPTH_STENCIL => fmt == DEPTH_STENCIL,
             _ => match a {
-                Attachment::Renderbuffer(_) => matches!(fmt, RGBA4 | RGB565 | RGB5_A1) || (fmt == RGBA32F_EXT && exts.color_buffer_float) || (fmt == RGBA16F_EXT && exts.color_buffer_half_float),
+                Attachment::Renderbuffer(_) => {
+                    matches!(fmt, RGBA4 | RGB565 | RGB5_A1)
+                        || (fmt == RGBA32F_EXT && exts.color_buffer_float)
+                        || (fmt == RGBA16F_EXT && exts.color_buffer_half_float)
+                }
                 Attachment::Texture { .. } => match st {
                     Storage::Rgba8 => matches!(fmt, RGBA | RGB),
                     Storage::Rgba32F => fmt == RGBA && (exts.texture_float || exts.color_buffer_float),

@@ -52,7 +52,12 @@ pub enum Reply {
     Ok,
     /// El contexto se perdio (ordenes hostiles o dispositivo perdido).
     Lost,
-    Pixels { width: u32, height: u32, format: PixelFormat, data: Vec<u8> },
+    Pixels {
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        data: Vec<u8>,
+    },
     /// Sin pixeles (franja fuera del lienzo o lectura imposible).
     NoPixels,
     /// El renderer envio algo mal formado o que no pasa la validacion: miente. El contexto se

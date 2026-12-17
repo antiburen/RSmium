@@ -97,7 +97,12 @@ fn fold_bin(op: Bin, l: &Expr, r: &Expr, ty: Ty) -> Option<Vec<Cv>> {
                 (Kind::Mat(c1, r1), Kind::Mat(c2, _)) => {
                     let (c1, r1, c2) = (c1 as usize, r1 as usize, c2 as usize);
                     // Resultado c2 columnas de r1 filas; (j, i) = sum_k l(k, i) * r(j, k).
-                    Some((0..c2).flat_map(|j| (0..r1).map(move |i| (j, i))).map(|(j, i)| Cv::F((0..c1).map(|k| lc[k * r1 + i].f() * rc[j * c1 + k].f()).sum())).collect())
+                    Some(
+                        (0..c2)
+                            .flat_map(|j| (0..r1).map(move |i| (j, i)))
+                            .map(|(j, i)| Cv::F((0..c1).map(|k| lc[k * r1 + i].f() * rc[j * c1 + k].f()).sum()))
+                            .collect(),
+                    )
                 }
                 _ => None,
             }
@@ -280,7 +285,11 @@ impl P<'_> {
                     Storage::Uniform => Some("can't modify a uniform"),
                     Storage::Attribute => Some("can't modify an attribute"),
                     Storage::Varying if self.stage == Stage::Fragment => Some("can't modify a varying"),
-                    Storage::Builtin(b) if !matches!(b, Builtin::Position | Builtin::PointSize | Builtin::FragColor | Builtin::FragData | Builtin::FragDepth) => Some("l-value required"),
+                    Storage::Builtin(b)
+                        if !matches!(b, Builtin::Position | Builtin::PointSize | Builtin::FragColor | Builtin::FragData | Builtin::FragDepth) =>
+                    {
+                        Some("l-value required")
+                    }
                     _ => None,
                 };
                 if let Some(m) = ro {
@@ -324,7 +333,15 @@ impl P<'_> {
             return self.err_at(line, "?", "boolean expression expected");
         }
         if a.ty != b.ty {
-            return self.err_at(line, ":", &format!("wrong operand types - no operation ':' exists that takes a left-hand operand of type '{}' and a right operand of type '{}'", self.sh.type_name(a.ty), self.sh.type_name(b.ty)));
+            return self.err_at(
+                line,
+                ":",
+                &format!(
+                    "wrong operand types - no operation ':' exists that takes a left-hand operand of type '{}' and a right operand of type '{}'",
+                    self.sh.type_name(a.ty),
+                    self.sh.type_name(b.ty)
+                ),
+            );
         }
         if self.sh.contains_array(a.ty) {
             return self.err_at(line, "?:", "ternary operator is not allowed for arrays");
@@ -487,7 +504,14 @@ impl P<'_> {
             _ => numeric,
         };
         if !ok {
-            return self.err_at(line, tok, &format!("wrong operand type - no operation '{tok}' exists that takes an operand of type {} (or there is no acceptable conversion)", self.sh.type_name(t)));
+            return self.err_at(
+                line,
+                tok,
+                &format!(
+                    "wrong operand type - no operation '{tok}' exists that takes an operand of type {} (or there is no acceptable conversion)",
+                    self.sh.type_name(t)
+                ),
+            );
         }
         if matches!(op, Un::PreInc | Un::PreDec | Un::PostInc | Un::PostDec) {
             self.lvalue(&e, line, tok)?;
@@ -587,9 +611,12 @@ impl P<'_> {
         }
         // gl_FragData: indice constante 0 sin WEBGL_draw_buffers.
         if let Ek::Var(v) = base.k
-            && self.sh.vars[v as usize].storage == Storage::Builtin(Builtin::FragData) && !self.exts.iter().any(|e| e == "GL_EXT_draw_buffers") && const_ix != Some(0) {
-                return self.err_at(line, "[", "array index for gl_FragData must be constant zero");
-            }
+            && self.sh.vars[v as usize].storage == Storage::Builtin(Builtin::FragData)
+            && !self.exts.iter().any(|e| e == "GL_EXT_draw_buffers")
+            && const_ix != Some(0)
+        {
+            return self.err_at(line, "[", "array index for gl_FragData must be constant zero");
+        }
         if !self.es3() && !cie(&self.sh, &ix) {
             let root = root_var(&base).map(|v| self.sh.vars[v as usize].storage);
             let uniform_vs = self.stage == Stage::Vertex && root == Some(Storage::Uniform) && !self.sh.contains_sampler(rt);
@@ -900,7 +927,10 @@ impl P<'_> {
             }
             let c = args[0].c.as_ref().map(|v| {
                 let (Kind::Mat(sc, sr), Kind::Mat(dc, dr)) = (args[0].ty.kind, ty.kind) else { unreachable!() };
-                (0..dc).flat_map(|i| (0..dr).map(move |j| (i, j))).map(|(i, j)| if i < sc && j < sr { v[(i * sr + j) as usize] } else { Cv::F((i == j) as u8 as f32) }).collect()
+                (0..dc)
+                    .flat_map(|i| (0..dr).map(move |j| (i, j)))
+                    .map(|(i, j)| if i < sc && j < sr { v[(i * sr + j) as usize] } else { Cv::F((i == j) as u8 as f32) })
+                    .collect()
             });
             return Ok(mk(Ek::Ctor(args), ty, c, line));
         }
