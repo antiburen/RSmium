@@ -239,9 +239,10 @@ impl Images {
         });
     }
 
-    /// Hay pixeles encargados a otro hilo que aun no han llegado.
+    /// Hay pixeles encargados a otro hilo que aun no han llegado (tambien el primer fotograma de
+    /// una animacion que ya se reproduce).
     pub fn decoding(&self) -> bool {
-        self.entries.values().any(|e| e.pending.is_some())
+        self.entries.values().any(|e| e.pending.is_some() || e.player.as_ref().is_some_and(|p| !p.over) && e.bitmap.is_none())
     }
 
     /// Alguna imagen espera a que otro hilo termine de analizarla.

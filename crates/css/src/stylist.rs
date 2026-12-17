@@ -132,6 +132,9 @@ pub(crate) struct Deps {
     /// Si el sujeto de esa regla no exige nombres, los del compuesto de su izquierda y el
     /// combinador que los separa.
     cur_left: Option<(Vec<u32>, Combinator)>,
+    /// Dentro del argumento de un `:has()`: sus dependencias de hermanos las atiende la
+    /// invalidacion de `:has()` (sus anclas), no el recorrido de hermanos.
+    in_has: u32,
     /// Para esos sujetos sin nombre de dependencias de hermanos que bajan: los nombres de los
     /// elementos cuyo subarbol (`.t > *`), cuyo hermano siguiente (`.t + *`) o cuyos hermanos
     /// posteriores (`.t ~ *`) pueden ser sujeto.
@@ -339,7 +342,7 @@ impl Deps {
 
     /// Una dependencia de hermanos que, con `subtree`, alcanza a sus descendientes.
     fn sibling_reach(&mut self, subtree: bool) {
-        if subtree {
+        if subtree && self.in_has == 0 {
             self.sibling_subtree = true;
             match (&self.cur_subject, &self.cur_left) {
                 (Some(keys), _) => self.sibling_targets.extend(keys.iter().map(|k| (*k, ()))),
@@ -497,10 +500,12 @@ impl Deps {
                 let (subject, left) = (self.cur_subject.take(), self.cur_left.take());
                 let sib = |c: &Combinator| matches!(c, Combinator::NextSibling | Combinator::LaterSibling);
                 self.has_siblings |= rel.iter().any(|r| sib(&r.combinator) || r.selector.compounds.iter().any(|c| sib(&c.combinator)));
+                self.in_has += 1;
                 for r in rel.iter() {
                     self.selector(&r.selector, DEP_HAS);
                     self.scan_has(&r.selector);
                 }
+                self.in_has -= 1;
                 self.cur_key = k;
                 (self.cur_subject, self.cur_left) = (subject, left);
             }

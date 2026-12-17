@@ -126,8 +126,9 @@ pub(crate) struct Scratch {
     /// explicito): ese elemento depende de algo mas que de lo heredable del padre.
     pub(crate) parent_dep: bool,
     /// Variables heredadas de las que depende la ultima cascada, resumidas con
-    /// [`crate::custom::var_bit`]; todos los bits si declaro propiedades personalizadas.
-    pub(crate) var_refs: u64,
+    pub(crate) var_refs: crate::custom::VarRefs,
+    /// Las variables propias de la ultima cascada, si declaro alguna.
+    pub(crate) own_vars: Option<OwnVars>,
     /// Propiedades heredadas independientes ([`INDEPENDENT`]) que la ultima cascada declaro.
     pub(crate) declared_indep: u8,
 }
@@ -148,7 +149,8 @@ impl Default for Scratch {
             slots: vec![0; LonghandId::COUNT],
             touched: Vec::new(),
             parent_dep: false,
-            var_refs: 0,
+            var_refs: crate::custom::VarRefs::None,
+            own_vars: None,
             declared_indep: 0,
         }
     }
@@ -237,12 +239,27 @@ fn font_size_kind(text: &str) -> SizeKind {
     SizeKind::Absolute
 }
 
+/// Variables propias de un elemento ya calculadas, antes de unirlas a las heredadas.
+pub(crate) type OwnVars = Rc<HashMap<Rc<str>, Option<Rc<str>>>>;
+
+/// Mapa de un elemento con sus variables propias sobre las de su padre.
+pub(crate) fn custom_over(parent: &Rc<CustomMap>, own: &OwnVars) -> Rc<CustomMap> {
+    if own.is_empty() {
+        return parent.clone();
+    }
+    // Sin cambios respecto al padre, se comparte su mapa.
+    if own.iter().all(|(k, v)| parent.get(k) == v.as_ref()) {
+        return parent.clone();
+    }
+    Rc::new(CustomMap::child(parent, (**own).clone()))
+}
+
 /// Calcula las propiedades personalizadas del elemento, con deteccion de ciclos.
 fn compute_custom(
     winners: Vec<(&Rc<str>, &Value)>,
     parent: &Rc<CustomMap>,
     budget: &Cell<usize>,
-) -> Rc<CustomMap> {
+) -> (Rc<CustomMap>, OwnVars) {
     let mut own: HashMap<Rc<str>, Option<Rc<str>>> = HashMap::new();
     let mut pending: Vec<(&Rc<str>, &RawValue)> = Vec::new();
     for (name, value) in winners {
@@ -307,14 +324,8 @@ fn compute_custom(
             }
         }
     }
-    if own.is_empty() {
-        return parent.clone();
-    }
-    // Sin cambios respecto al padre, se comparte su mapa.
-    if own.iter().all(|(k, v)| parent.get(k) == v.as_ref()) {
-        return parent.clone();
-    }
-    Rc::new(CustomMap::child(parent, own))
+    let own = Rc::new(own);
+    (custom_over(parent, &own), own)
 }
 
 struct Computer<'a> {
@@ -546,7 +557,7 @@ pub(crate) fn cascade(
     let mut custom: HashMap<&Rc<str>, Option<&Value>> = HashMap::new();
     let mut custom_floors: HashMap<&Rc<str>, Floor> = HashMap::new();
     let mut rank = 0;
-    let mut var_refs = 0u64;
+    let (mut var_list, mut var_all) = (Vec::new(), false);
     scratch.touched.clear();
     for a in applied {
         for d in a.block.declarations().iter().rev().filter(|d| d.important == a.important) {
@@ -582,11 +593,8 @@ pub(crate) fn cascade(
                     if let Value::Raw(r) = &d.value
                         && r.has_vars
                     {
-                        var_refs |= if r.deps.is_empty() {
-                            u64::MAX
-                        } else {
-                            r.deps.iter().fold(0, |b, n| b | crate::custom::var_bit(n))
-                        };
+                        var_all |= r.deps.is_empty();
+                        var_list.extend(r.deps.iter().map(|n| crate::custom::var_hash(n)));
                     }
                     winners.set(*l, w);
                 }
@@ -623,14 +631,27 @@ pub(crate) fn cascade(
         }
     }
 
-    if !custom.is_empty() || !custom_floors.is_empty() {
-        var_refs = u64::MAX;
+    // Las variables propias dependen de las heredadas que usan; con `revert` o palabras clave
+    // (`inherit`...), de todas.
+    var_all |= !custom_floors.is_empty();
+    for v in custom.values().flatten() {
+        match v {
+            Value::Raw(r) => {
+                var_all |= r.has_vars && r.deps.is_empty();
+                var_list.extend(r.deps.iter().map(|n| crate::custom::var_hash(n)));
+            }
+            _ => var_all = true,
+        }
     }
+    let var_refs = if var_all { crate::custom::VarRefs::All } else { crate::custom::VarRefs::from_hashes(var_list) };
     scratch.declared_indep = scratch.touched.iter().fold(0, |m, id| m | independent_bit(*id));
     let mut style = ComputedStyle::inheriting(parent, env.initial);
+    scratch.own_vars = None;
     if !custom.is_empty() {
         let list = custom.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
-        style.custom = compute_custom(list, &parent.custom, env.var_budget);
+        let (map, own) = compute_custom(list, &parent.custom, env.var_budget);
+        style.custom = map;
+        scratch.own_vars = Some(own);
     }
     let mut c = Computer { env, parent, style, parent_dep: false, expanded: FastMap::default() };
 

@@ -49,8 +49,9 @@ struct ElementData {
     /// Tomo del padre algo que no se hereda: se recalcula aunque solo cambie eso del padre.
     parent_dep: bool,
     /// Variables heredadas que usan el elemento, sus pseudoelementos o su estilo de visitado
-    /// ([`crate::custom::var_bit`]; todos los bits si declara propiedades personalizadas).
-    var_refs: u64,
+    var_refs: crate::custom::VarRefs,
+    /// Sus variables propias, para rehacer su mapa sobre otro del padre sin pasar por la cascada.
+    own_vars: Option<crate::cascade::OwnVars>,
     /// Propiedades independientes que declaran el elemento, sus pseudoelementos o su estilo de
     /// visitado ([`crate::cascade::INDEPENDENT`]).
     declared_indep: u8,
@@ -75,7 +76,8 @@ struct CacheEntry {
     extra: u64,
     style: Rc<ComputedStyle>,
     parent_dep: bool,
-    var_refs: u64,
+    var_refs: crate::custom::VarRefs,
+    own_vars: Option<crate::cascade::OwnVars>,
     declared_indep: u8,
 }
 
@@ -208,7 +210,7 @@ enum Work {
     Enter(NodeId, bool),
     /// Al padre solo le cambiaron variables o propiedades independientes y el elemento no
     /// depende de ellas mas que por herencia: las toma sin pasar por la cascada.
-    Inherit(NodeId, (u64, u8)),
+    Inherit(NodeId, InheritChange),
     Leave(NodeId),
 }
 
@@ -450,7 +452,8 @@ impl<'a> Pass<'a> {
         {
             self.stats.shared += 1;
             self.scratch.parent_dep = e.parent_dep;
-            self.scratch.var_refs = e.var_refs;
+            self.scratch.var_refs = e.var_refs.clone();
+            self.scratch.own_vars = e.own_vars.clone();
             self.scratch.declared_indep = e.declared_indep;
             return e.style.clone();
         }
@@ -473,7 +476,8 @@ impl<'a> Pass<'a> {
                 extra,
                 style: style.clone(),
                 parent_dep: self.scratch.parent_dep,
-                var_refs: self.scratch.var_refs,
+                var_refs: self.scratch.var_refs.clone(),
+                own_vars: self.scratch.own_vars.clone(),
                 declared_indep: self.scratch.declared_indep,
             };
             self.cache.map.insert(key, entry);
@@ -554,7 +558,8 @@ impl<'a> Pass<'a> {
         };
         let style = self.style_from(&applied, &input, false);
         let parent_dep = self.scratch.parent_dep;
-        let mut var_refs = self.scratch.var_refs;
+        let mut var_refs = self.scratch.var_refs.clone();
+        let own_vars = self.scratch.own_vars.clone();
         let mut declared_indep = self.scratch.declared_indep;
         if is_root {
             self.root_font = Some(style.font.clone());
@@ -588,7 +593,10 @@ impl<'a> Pass<'a> {
                     pseudo: true,
                 };
                 let ps = self.style_from(&applied, &input, false);
-                var_refs |= self.scratch.var_refs;
+                var_refs = var_refs.union(&self.scratch.var_refs);
+                if self.scratch.own_vars.is_some() {
+                    var_refs = crate::custom::VarRefs::All;
+                }
                 declared_indep |= self.scratch.declared_indep;
                 // Sin contenido, `::before` y `::after` no generan caja.
                 let generated = matches!(pseudo, PseudoElement::Before | PseudoElement::After);
@@ -612,13 +620,16 @@ impl<'a> Pass<'a> {
                 pseudo: false,
             };
             let v = self.style_from(&applied, &input, true);
-            var_refs |= self.scratch.var_refs;
+            var_refs = var_refs.union(&self.scratch.var_refs);
+            if self.scratch.own_vars.is_some() {
+                var_refs = crate::custom::VarRefs::All;
+            }
             declared_indep |= self.scratch.declared_indep;
             Some(v)
         } else {
             None
         };
-        ElementData { style, visited, pseudos, stamp: 0, forced: false, parent_dep, var_refs, declared_indep }
+        ElementData { style, visited, pseudos, stamp: 0, forced: false, parent_dep, var_refs, own_vars, declared_indep }
     }
 }
 
@@ -636,9 +647,13 @@ fn same_heritable(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && a.layout.display.is_flex_or_grid() == b.layout.display.is_flex_or_grid()
 }
 
-/// Lo que cambio de lo heredable cuando solo son variables ([`crate::custom::var_bit`]) o
-/// propiedades independientes ([`crate::cascade::INDEPENDENT`]); `None` si cambio algo mas.
-fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<(u64, u8)> {
+/// Lo que cambio de lo heredable cuando solo son variables ([`crate::custom::var_hash`],
+/// ordenadas) o propiedades independientes ([`crate::cascade::INDEPENDENT`]); `None` si cambio
+/// algo mas.
+/// El tercer campo dice si no cambio nada mas (ni lo que no se hereda): entonces tambien pueden
+/// tomarlo los hijos que piden con `inherit` algo que no se hereda.
+type InheritChange = (Rc<[u32]>, u8, bool);
+fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange> {
     fn eq<T: PartialEq>(x: &Rc<T>, y: &Rc<T>) -> bool {
         Rc::ptr_eq(x, y) || x == y
     }
@@ -662,17 +677,30 @@ fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<(u64, u8)> {
             return None;
         }
     }
-    let vars = if eq(&a.custom, &b.custom) { 0 } else { b.custom.changed_bits(&a.custom) };
-    Some((vars, indep))
+    let vars: Rc<[u32]> = if eq(&a.custom, &b.custom) { Rc::from([]) } else { b.custom.changed_vars(&a.custom).into() };
+    // Mismos valores con otra forma: los hijos que heredan el mapa tienen que tomar el nuevo, y
+    // los que declaran variables propias, rehacer el suyo.
+    if vars.is_empty() && !eq(&a.custom, &b.custom) {
+        return None;
+    }
+    let mut c = b.clone();
+    c.custom = a.custom.clone();
+    for id in crate::cascade::INDEPENDENT {
+        c.copy_from(id, a);
+    }
+    let pure = c == *a;
+    Some((vars, indep, pure))
 }
 
 /// El hijo puede tomar del padre lo que cambio sin recalcularse: no usa esas variables, no
 /// declara esas propiedades, no tiene cambios propios pendientes ni toma nada mas del padre.
-fn takes_inherited(d: &ElementData, (vars, indep): (u64, u8), stamp: u32, dirty: bool) -> bool {
-    d.var_refs & vars == 0
+fn takes_inherited(d: &ElementData, (vars, indep, pure): &InheritChange, stamp: u32, dirty: bool) -> bool {
+    let indep = *indep;
+    let parent_dep = d.parent_dep && !*pure;
+    !d.var_refs.intersects(vars)
         && d.declared_indep & indep == 0
         && (indep == 0 || d.visited.is_none())
-        && !d.parent_dep
+        && !parent_dep
         && d.stamp != stamp
         && !dirty
 }
@@ -1459,10 +1487,16 @@ impl StyleEngine {
                         let Some(e) = doc.element(n) else { continue };
                         let Some(parent) = doc.flat_parent(n).and_then(|p| data.get(&p)).map(|p| p.style.clone()) else { continue };
                         let Some(d) = data.get_mut(&n) else { continue };
-                        let take = |s: &Rc<ComputedStyle>, from: &ComputedStyle, old: &Rc<crate::custom::CustomMap>| {
+                        let own_vars = d.own_vars.clone();
+                        let take = |s: &Rc<ComputedStyle>, from: &ComputedStyle, old: &Rc<crate::custom::CustomMap>, main: bool| {
                             let mut c = (**s).clone();
-                            if change.0 != 0 && (Rc::ptr_eq(&c.custom, old) || c.custom == *old) {
-                                c.custom = from.custom.clone();
+                            match (&own_vars, main) {
+                                // Sus variables propias (no usan las que cambiaron) sobre las nuevas.
+                                (Some(own), true) => c.custom = crate::cascade::custom_over(&from.custom, own),
+                                // Sin propias, el mapa es el del padre.
+                                (None, true) => c.custom = from.custom.clone(),
+                                _ if Rc::ptr_eq(&c.custom, old) || c.custom == *old => c.custom = from.custom.clone(),
+                                _ => {}
                             }
                             for (i, id) in crate::cascade::INDEPENDENT.iter().enumerate() {
                                 if change.1 & (1 << i) != 0 {
@@ -1472,18 +1506,20 @@ impl StyleEngine {
                             c
                         };
                         let old_custom = d.style.custom.clone();
-                        let style = take(&d.style, &parent, &old_custom);
+                        let style = take(&d.style, &parent, &old_custom, true);
                         if style == *d.style {
                             continue;
                         }
                         let style = Rc::new(style);
                         // Pseudoelementos y estilo de visitado heredan del elemento.
                         for p in &mut d.pseudos {
-                            p.1 = Rc::new(take(&p.1, &style, &old_custom));
+                            p.1 = Rc::new(take(&p.1, &style, &old_custom, false));
                         }
                         if let Some(v) = &d.visited {
-                            d.visited = Some(Rc::new(take(v, &style, &old_custom)));
+                            d.visited = Some(Rc::new(take(v, &style, &old_custom, false)));
                         }
+                        // Con variables propias, a sus hijos solo les llegan las que no tapa.
+                        let vars: Rc<[u32]> = if own_vars.is_some() && !change.0.is_empty() { style.custom.changed_vars(&old_custom).into() } else { change.0.clone() };
                         d.style = style;
                         d.stamp = stamp;
                         d.forced = false;
@@ -1495,7 +1531,10 @@ impl StyleEngine {
                         stack.push(Work::Leave(n));
                         let first = stack.len();
                         stack.extend(doc.flat_children(n).filter(|c| doc.element(*c).is_some()).map(|c| {
-                            if data.get(&c).is_some_and(|d| takes_inherited(d, change, stamp, dirty.nodes.contains_key(&c))) { Work::Inherit(c, change) } else { Work::Enter(c, false) }
+                            // Este elemento solo cambio en eso: sus hijos lo toman igual aunque pidan
+                            // con `inherit` lo que no se hereda.
+                            let change = (vars.clone(), change.1, true);
+                            if data.get(&c).is_some_and(|d| takes_inherited(d, &change, stamp, dirty.nodes.contains_key(&c))) { Work::Inherit(c, change) } else { Work::Enter(c, false) }
                         }));
                         stack[first..].reverse();
                         continue;
@@ -1550,7 +1589,7 @@ impl StyleEngine {
                     Some(o) if !heritable && same(&o.visited, &new.visited) => inherit_change(&o.style, &new.style),
                     _ => None,
                 }
-                .filter(|c| *c != (0, 0));
+                .filter(|c| !c.0.is_empty() || c.1 != 0);
                 let containers = old.is_some_and(|o| {
                     o.style.layout.container_type != new.style.layout.container_type
                         || o.style.layout.container_name != new.style.layout.container_name
@@ -1579,10 +1618,10 @@ impl StyleEngine {
                             .filter(|c| doc.element(*c).is_some())
                             .filter(|c| all || data.get(c).is_none_or(|d| d.parent_dep))
                             .map(|c| {
-                                if let Some(change) = inherited.filter(|_| !deep)
+                                if let Some(change) = inherited.as_ref().filter(|_| !deep)
                                     && data.get(&c).is_some_and(|d| takes_inherited(d, change, stamp, dirty.nodes.contains_key(&c)))
                                 {
-                                    Work::Inherit(c, change)
+                                    Work::Inherit(c, change.clone())
                                 } else {
                                     Work::Enter(c, deep)
                                 }
@@ -1894,3 +1933,4 @@ pub fn interpolate(from: &PropertyValue, to: &PropertyValue, t: f32) -> Property
     }
     from.lerp(to, t).unwrap_or_else(|| if t < 0.5 { from.clone() } else { to.clone() })
 }
+

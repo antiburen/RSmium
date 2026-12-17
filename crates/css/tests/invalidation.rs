@@ -139,6 +139,73 @@ fn variable_change_skips_elements_without_var() {
     assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
 
+/// Con cientos de variables (como apple.com), cambiar una solo recalcula a quien usa esa: la
+/// dependencia se guarda por nombre, sin resumenes que colisionen.
+#[test]
+fn variable_change_reaches_only_users_of_that_variable() {
+    let mut css = String::from(":root {");
+    for i in 0..200 {
+        css.push_str(&format!(" --v{i}: {i}px;"));
+    }
+    css.push_str(" } [data-open] { --v0: 99px }");
+    let mut html = String::from("<html><body id=body>");
+    for i in 0..200 {
+        css.push_str(&format!(" .u{i} {{ left: var(--v{i}) }}"));
+        html.push_str(&format!("<p id=p{i} class=u{i}>x</p>"));
+    }
+    html.push_str("</body></html>");
+    let mut doc = dom(&html);
+    let mut e = engine_with(&doc, &css);
+    let root = doc.document_element().unwrap();
+    set_attr(&mut doc, &mut e, root, "data-open", "");
+    // `<html>` y `p0`, el unico que usa `--v0`.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 2);
+    assert_eq!(value(&doc, &e, "p0", "left"), "99px");
+    assert_eq!(value(&doc, &e, "p7", "left"), "7px");
+    assert_matches_full_restyle(&doc, &e, &css, &NoState);
+}
+
+/// Un hijo que pide con `inherit` algo que no se hereda tambien toma sin cascada un cambio de
+/// variables del padre, si al padre no le cambio nada mas.
+#[test]
+fn explicit_inherit_children_take_variable_changes() {
+    let css = ":root { --a: 1px } [data-open] { --a: 5px } #box { width: 10px } #box.w { width: var(--a) } .item { width: inherit }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let root = doc.document_element().unwrap();
+    set_attr(&mut doc, &mut e, root, "data-open", "");
+    // Solo `<html>`: nadie usa `--a` y el ancho de `#box` no cambia.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1);
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Con el ancho de `#box` hecho de `--a`, sus hijos con `inherit` si se recalculan.
+    let bx = by_id(&doc, "box");
+    set_attr(&mut doc, &mut e, bx, "class", "box w");
+    e.restyle(&doc, &NoState);
+    doc.remove_attr(root, "data-open");
+    e.attribute_changed(&doc, root, "data-open", Some(""));
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p1", "width"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// Un elemento que declara sus propias variables tambien toma las nuevas de su padre sin pasar por
+/// la cascada, si no usa las que cambian.
+#[test]
+fn elements_with_own_variables_take_new_inherited_ones() {
+    let css = ":root { --a: 1px; --b: 2px } [data-open] { --a: 5px } #box { --c: var(--b) } #other { --a: 9px } #s { left: var(--a) } .item { top: var(--c) } i { left: var(--a) }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let root = doc.document_element().unwrap();
+    set_attr(&mut doc, &mut e, root, "data-open", "");
+    // `<html>` y `#s` (usa `--a`); `#box` declara `--c` con `--b`, que no cambio; `#other` tapa `--a`.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 2);
+    assert_eq!(value(&doc, &e, "s", "left"), "5px");
+    assert_eq!(value(&doc, &e, "p1", "top"), "2px");
+    assert_eq!(value(&doc, &e, "i", "left"), "9px");
+    assert_eq!(e.style(by_id(&doc, "p1")).unwrap().custom.get("--a").map(|v| v.to_string()), Some("5px".to_string()));
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
 /// El menu de apple.com muestra su desplegable con `visibility`: los descendientes que no la
 /// declaran la copian del padre sin pasar por la cascada.
 #[test]
@@ -641,6 +708,9 @@ fn random_mutations_with_has_match_a_full_restyle() {
         "div:has(.a:not(.b > *)) { top: 1px } div:has(:empty) { left: 1px } p:has(p:has(+ .e)) { right: 1px }",
         // Anclas seguidas de un combinador de hermanos.
         ".a:has(.b) + p { top: 1px } .c:has(> .d) ~ div span { left: 1px } :is(.e:has(.a) + .b) .c { right: 1px }",
+        // Variables propias y heredadas, y propiedades independientes.
+        ".a { --x: 1px; visibility: hidden } .b { --y: var(--x) } .c { left: var(--y) } .d { top: var(--x); visibility: visible } [title] { --x: 3px } .e { pointer-events: none }",
+        ".a { --x: 1px } [title] { --x: 4px } .b { width: var(--x); visibility: hidden } .c { width: inherit } .d { height: inherit } .e { --y: 2px }",
         // Dependencias de hermanos que bajan hasta un sujeto sin nombre (como apple.com).
         ".a:first-child .b + * { top: 1px } .c ~ div .d ~ * { left: 1px } p:last-child .e > * { right: 1px } .b:nth-child(2) .c * { bottom: 1px }",
         // Atributos dentro de `:has()` con un nombre (como apple.com) y sin el.
@@ -730,6 +800,35 @@ fn sibling_changes_with_a_nameless_subject_stay_narrow() {
     let count = e.restyle(&doc, &NoState).elements;
     assert!(count < 20, "recalculados {count}");
     assert_eq!(value(&doc, &e, "p0", "left"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// apple.com: `.b:not(:has(> .v:only-child))`. La dependencia de hermanos de dentro del `:has()` la
+/// atienden sus anclas; no obliga a recalcular el subarbol de cada hermano que cambia.
+#[test]
+fn sibling_dependencies_inside_has_do_not_drag_subtrees() {
+    let css = ".t:not(:has(> .v:only-child)) { left: 1px } i { top: 1px }";
+    let mut html = String::from("<html><body id=body><div id=t class=t><p id=v class=v>v</p></div><div id=list><div id=first>a</div><div id=big>");
+    for _ in 0..60 {
+        html.push_str("<i>x</i>");
+    }
+    html.push_str("</div></div></body></html>");
+    let mut doc = dom(&html);
+    let mut e = engine_with(&doc, css);
+    assert_eq!(value(&doc, &e, "t", "left"), "auto");
+    // Quitar un hermano de `#big`: no hace falta su subarbol.
+    let first = by_id(&doc, "first");
+    remove(&mut doc, &mut e, first, false);
+    let n = e.restyle(&doc, &NoState).elements;
+    assert!(n < 20, "recalculados {n}");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Un hermano junto a `.v` si cambia el `:has()`.
+    let t = by_id(&doc, "t");
+    let x = doc.create_element("span");
+    doc.insert_before(t, x, None).unwrap();
+    e.node_inserted(&doc, x);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "t", "left"), "1px");
     assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
 
