@@ -442,7 +442,8 @@ fn open(inner: &Arc<Inner>, req: &WsRequest, sh: &Shared) -> Result<Opened, NetE
             }
         }
     };
-    let cctx = CookieContext { url: &cookie_url, top_level_site: &top, same_site, http_api: true };
+    // Los WebSocket no heredan el acceso de la Storage Access API (como Chrome hoy).
+    let cctx = CookieContext { url: &cookie_url, top_level_site: &top, same_site, http_api: true, storage_access: false };
     if req.credentials
         && let Some(c) = inner.cookies.cookie_header(&cctx)
     {

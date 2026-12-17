@@ -441,12 +441,17 @@ fn network_policy_is_enforced() {
     assert!(matches!(ev[0], WsEvent::Error(NetError::Blocked(BlockReason::LocalNetwork))), "{ev:?}");
 }
 
+fn rsm_net_cookie_ctx<'a>(url: &'a Url, top: &'a Site) -> crate::cookies::CookieContext<'a> {
+    crate::cookies::CookieContext { url, top_level_site: top, same_site: crate::cookies::SameSiteContext::SameSite, http_api: false, storage_access: false }
+}
+
 #[test]
 fn cookies_are_sent_and_stored() {
     let c = client();
     let page = Url::parse("http://127.0.0.1/").unwrap();
     let top = Site::from_url(&page);
-    c.cookies().set_from_script(&page, &top, "sid=abc; path=/");
+    let ctx = rsm_net_cookie_ctx(&page, &top);
+    c.cookies().set_from_script(&ctx, "sid=abc; path=/");
     let srv = serve(|mut s| {
         let h = handshake(&mut s, &Hs { cookie: Some("nuevo=1; path=/"), ..Hs::default() });
         assert!(h.contains("Cookie: sid=abc"), "{h}");
