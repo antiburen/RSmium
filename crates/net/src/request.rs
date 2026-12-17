@@ -267,6 +267,9 @@ pub struct Request {
     pub allow_local_network: bool,
     /// Plazo total. `None` = el de la configuracion.
     pub timeout: Option<Duration>,
+    /// Sitio cuyo documento obtuvo acceso a sus cookies sin particionar (Storage Access API):
+    /// las peticiones a ese sitio las usan aunque sean de terceros. Lo pone el navegador.
+    pub storage_access: Option<Site>,
 }
 
 impl Request {
@@ -291,6 +294,7 @@ impl Request {
             allow_http_fallback: false,
             allow_local_network: false,
             timeout: None,
+            storage_access: None,
         }
     }
 

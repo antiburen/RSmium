@@ -67,6 +67,18 @@ impl Runtime {
     fn regex_run(&mut self, re: &Regex, s: &Str, at: usize, sticky: bool) -> Res<bool> {
         match re.exec(s.view(), at, sticky, &mut self.regex_scratch) {
             Ok(hit) => {
+                if hit {
+                    let caps = &self.regex_scratch.caps[..(re.ncaps as usize * 2).min(self.regex_scratch.caps.len())];
+                    match &mut self.legacy_match {
+                        Some((t, c)) => {
+                            *t = s.clone();
+                            c.clear();
+                            c.extend_from_slice(caps);
+                        }
+                        None => self.legacy_match = Some((s.clone(), caps.to_vec())),
+                    }
+                    self.legacy_input = None;
+                }
                 // Se paga el tramo recorrido.
                 let end = if hit { self.regex_scratch.caps[1] } else { s.len() };
                 self.work(end.saturating_sub(at) / 4 + 64)?;
@@ -758,11 +770,60 @@ fn sym_split(rt: &mut Runtime, a: Args) -> Res<Value> {
     Ok(Value::obj(out))
 }
 
+fn legacy_get(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let (which, _) = rt.fn_data(&a);
+    let empty = Value::str(sk(atom::EMPTY));
+    if which == 10
+        && let Some(s) = rt.legacy_input.clone()
+    {
+        let n = s.len();
+        return Ok(rt.substr(&s, 0, n));
+    }
+    let Some((s, caps)) = rt.legacy_match.clone() else { return Ok(empty) };
+    let n = caps.len() / 2;
+    let v = match which {
+        1..=9 if (which as usize) < n => rt.capture(&s, &caps, which as usize),
+        10 => {
+            let l = s.len();
+            rt.substr(&s, 0, l)
+        }
+        11 => rt.capture(&s, &caps, 0),
+        12 if n > 1 => rt.capture(&s, &caps, n - 1),
+        13 => rt.substr(&s, 0, caps[0]),
+        14 => {
+            let l = s.len();
+            rt.substr(&s, caps[1].min(l), l)
+        }
+        _ => empty,
+    };
+    Ok(if v.is_undefined() { empty } else { v })
+}
+fn legacy_set_input(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let v = rt.arg(&a, 0);
+    let id = rt.to_str_id(v)?;
+    rt.legacy_input = Some(rt.s(id));
+    Ok(Value::UNDEFINED)
+}
+
 pub(super) fn init(rt: &mut Runtime) {
     let p = rt.proto(P::RegExp);
     let c = rt.make_ctor("RegExp", 2, regexp_ctor, p);
     rt.protos[P::RegExpCtor as usize] = c;
     rt.species_getter(c);
+    // Propiedades heredadas de la ultima coincidencia, que muchas bibliotecas aun usan.
+    let legacy: [(&str, i32); 17] = [
+        ("$1", 1), ("$2", 2), ("$3", 3), ("$4", 4), ("$5", 5), ("$6", 6), ("$7", 7), ("$8", 8), ("$9", 9),
+        ("lastMatch", 11), ("$&", 11), ("lastParen", 12), ("$+", 12), ("leftContext", 13), ("$`", 13), ("rightContext", 14), ("$'", 14),
+    ];
+    for (n, m) in legacy {
+        rt.getter_magic(c, n, legacy_get, m);
+    }
+    for n in ["input", "$_"] {
+        let g = rt.native_data(&format!("get {n}"), 0, legacy_get, 10, Value::UNDEFINED);
+        let s = rt.native_fn(&format!("set {n}"), 1, legacy_set_input);
+        let k = rt.key(n);
+        let _ = rt.define(c, k, crate::object::Desc::accessor(Value::obj(g), Value::obj(s), A_C));
+    }
     let e = rt.method(p, "exec", 1, exec);
     rt.protos[P::RegExpExec as usize] = e;
     rt.method(p, "test", 1, test);

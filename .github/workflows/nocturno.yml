@@ -1,0 +1,53 @@
+name: Nocturno
+
+# Pruebas completas y suites externas (test262 y web-platform-tests) comparadas con
+# pruebas/minimos.txt. Las suites se descargan al vuelo en el commit fijado en pruebas/suites.txt,
+# solo las carpetas necesarias, y nunca entran en el repositorio.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+# Sin acciones de terceros: solo las herramientas que ya trae el runner.
+permissions:
+  contents: read
+
+jobs:
+  nocturno:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Obtener el código
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+      - name: Rust estable
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy rustfmt
+          rustc -vV
+      - name: Descargar las suites externas
+        run: |
+          while read -r nombre repo commit carpetas; do
+            case "$nombre" in ''|'#'*) continue ;; esac
+            dir="$RUNNER_TEMP/suites/$nombre"
+            git init -q "$dir"
+            git -C "$dir" remote add origin "$repo"
+            git -C "$dir" sparse-checkout set $carpetas
+            git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$commit"
+            git -C "$dir" checkout -q FETCH_HEAD
+          done < pruebas/suites.txt
+          echo "RSM_TEST262_DIR=$RUNNER_TEMP/suites/test262" >> "$GITHUB_ENV"
+          echo "RSM_WPT_DIR=$RUNNER_TEMP/suites/wpt" >> "$GITHUB_ENV"
+      - name: Comprobaciones
+        run: cargo x comprobar
+      # Completo y suites; con --exigir falla si alguna suite con minimos no se pudo ejecutar
+      # (html5lib no se descarga todavia: no tiene minimos).
+      - name: Pruebas nocturnas
+        run: cargo x probar nocturno --exigir

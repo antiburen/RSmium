@@ -40,6 +40,31 @@ const MITIGATIONS_2: u64 = (1 << 12) // MODULE_TAMPERING_PROTECTION_ALWAYS_ON
     | (1 << 16) // RESTRICT_INDIRECT_BRANCH_PREDICTION_ALWAYS_ON
     | (1 << 24); // SPECULATIVE_STORE_BYPASS_DISABLE_ALWAYS_ON
 
+/// Modo de error de todo proceso aislado: SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+/// SEM_NOOPENFILEERRORBOX. Sin el, cuando la politica de firmas bloquea una DLL que otro
+/// programa inyecta (p. ej. la captura de pantalla de un controlador), o el proceso falla,
+/// Windows muestra un dialogo modal en el escritorio del usuario y el hilo espera respuesta.
+pub const QUIET_ERROR_MODE: u32 = 0x0001 | 0x0002 | 0x8000;
+
+/// Pone el modo de error silencioso en este proceso (los hijos aislados lo llaman al arrancar;
+/// ademas lo heredan de [`launch`]).
+pub fn quiet_errors() {
+    k32::SetErrorMode(k32::GetErrorMode() | QUIET_ERROR_MODE);
+}
+
+/// Diagnostico para las pruebas de aislamiento: intenta cargar `name` desde System32 y la
+/// descarga en el acto. Con «solo binarios de Microsoft», una DLL de otro fabricante falla
+/// (0xC0000428 traducido a error de Win32) sin dialogo si el modo de error es el silencioso.
+pub fn try_load_system_dll(name: &str) -> io::Result<()> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "nombre de biblioteca invalido"));
+    }
+    let m = w32::load_system_library(name)?;
+    // SAFETY: modulo recien cargado por este codigo; nadie mas lo usa.
+    unsafe { k32::FreeLibrary(m) };
+    Ok(())
+}
+
 /// Perfil de aislamiento de un proceso de medios.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaProfile {
@@ -64,7 +89,7 @@ pub enum MediaProfile {
 /// - [`MediaProfile::Extensions`]: lo descrito en su documentacion, solo para los medios
 ///   que lo necesitan.
 pub fn media_config(profile: MediaProfile) -> SandboxConfig {
-    let relax = Relax { capabilities: vec!["registryRead".into()], unrestricted_token: profile == MediaProfile::Extensions };
+    let relax = Relax { capabilities: vec!["registryRead".into()], unrestricted_token: profile == MediaProfile::Extensions, ..Relax::default() };
     SandboxConfig { app_container: "RSmium.Medios".into(), less_privileged: profile == MediaProfile::Strict, relax, ..SandboxConfig::default() }
 }
 
@@ -79,10 +104,42 @@ pub fn verify_current_media(profile: MediaProfile) -> io::Result<SandboxStatus> 
         && s.dynamic_code_prohibited
         && s.strict_handle_checks
         && s.extension_points_disabled
+        && s.quiet_errors
         && s.no_remote_images
         && s.child_processes_blocked
         && s.microsoft_signed_only;
     if ok { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso de medios no aislado: {s:?}"))) }
+}
+
+/// Configuracion del proceso de GPU: el perfil de medios estricto (sandbox del renderer mas
+/// `registryRead`) con las llamadas al sistema de win32k permitidas. Direct3D llega al nucleo
+/// grafico por ellas: sin win32k no se crea ningun dispositivo, ni WARP; sin `registryRead` no
+/// se encuentra el controlador. Todo lo demas se conserva: LPAC, token restringido, integridad
+/// baja, solo binarios de Microsoft, sin codigo dinamico, sin procesos hijos y el job sin
+/// portapapeles ni handles de ventanas ajenas (medido en `docs/GPU.md`).
+pub fn gpu_config() -> SandboxConfig {
+    let mut c = media_config(MediaProfile::Strict);
+    c.app_container = "RSmium.Gpu".into();
+    c.relax.win32k = true;
+    c
+}
+
+/// Como [`verify_current`], para el proceso de GPU: todo menos win32k desactivado.
+pub fn verify_current_gpu() -> io::Result<SandboxStatus> {
+    let s = current_status()?;
+    let ok = s.app_container
+        && s.restricted_token
+        && s.integrity_rid <= 0x1000
+        && s.in_job
+        && !s.win32k_disabled
+        && s.dynamic_code_prohibited
+        && s.strict_handle_checks
+        && s.extension_points_disabled
+        && s.quiet_errors
+        && s.no_remote_images
+        && s.child_processes_blocked
+        && s.microsoft_signed_only;
+    if ok { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso de GPU no aislado: {s:?}"))) }
 }
 
 /// Si este proceso puede leer el registro del usuario (`true`) o el de la maquina (`false`).
@@ -129,6 +186,29 @@ pub struct Relax {
     pub unrestricted_token: bool,
     /// Capacidades con nombre del AppContainer (p. ej. `lpacCom`).
     pub capabilities: Vec<String>,
+    /// No desactiva las llamadas al sistema de win32k (user32, gdi32 y el nucleo grafico).
+    pub win32k: bool,
+    /// Permite generar codigo en tiempo de ejecucion (sin Arbitrary Code Guard).
+    pub dynamic_code: bool,
+    /// Permite cargar DLL que no firma Microsoft (p. ej. los controladores de la GPU).
+    pub non_microsoft_binaries: bool,
+}
+
+impl Relax {
+    /// Mitigaciones de creacion de proceso con estas relajaciones.
+    fn mitigations(&self) -> [u64; 2] {
+        let mut m1 = MITIGATIONS_1;
+        if self.win32k {
+            m1 &= !(3 << 28);
+        }
+        if self.dynamic_code {
+            m1 &= !(3 << 36);
+        }
+        if self.non_microsoft_binaries {
+            m1 &= !(3 << 44);
+        }
+        [m1, MITIGATIONS_2]
+    }
 }
 
 impl Default for SandboxConfig {
@@ -243,9 +323,12 @@ impl AppContainerSid {
         // se crea la primera vez, sin capacidades; si ya existe se deriva el SID.
         // SAFETY: cadenas validas terminadas en NUL; sin capacidades; `sid` recibe un SID
         // que se libera con FreeSid.
-        // La creacion concurrente del mismo perfil devuelve E_UNEXPECTED: se serializa.
+        // La creacion concurrente del mismo perfil falla de formas variadas (E_UNEXPECTED, acceso
+        // denegado, entorno incorrecto, archivo en uso): se serializa dentro del proceso y,
+        // con un mutex con nombre, entre todos los procesos de la sesion que lancen hijos.
         static PROFILE_LOCK: Mutex<()> = Mutex::new(());
         let _g = PROFILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _cross = ProfileMutex::acquire();
         let hr = unsafe { (api.CreateAppContainerProfile)(w.as_ptr(), w.as_ptr(), w.as_ptr(), std::ptr::null(), 0, &mut sid) };
         const HR_ALREADY_EXISTS: i32 = 0x8007_00B7u32 as i32;
         const HR_UNEXPECTED: i32 = 0x8000_FFFFu32 as i32;
@@ -267,6 +350,31 @@ impl Drop for AppContainerSid {
     fn drop(&mut self) {
         // SAFETY: SID devuelto por DeriveAppContainerSidFromAppContainerName.
         unsafe { k32::FreeSid(self.0) };
+    }
+}
+
+/// Mutex con nombre de la sesion alrededor de la creacion de perfiles de AppContainer. Si no se
+/// puede crear o esperar, se sigue sin el (los reintentos de [`launch`] cubren el choque).
+struct ProfileMutex(Option<OwnedHandle>);
+
+impl ProfileMutex {
+    fn acquire() -> ProfileMutex {
+        let Ok(name) = w32::wide("Local\\RSmium.PerfilesAppContainer") else { return ProfileMutex(None) };
+        // SAFETY: nombre terminado en NUL; sin atributos de seguridad; no se toma al crear.
+        let h = unsafe { k32::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        let Ok(h) = w32::owned_or_null(h) else { return ProfileMutex(None) };
+        // SAFETY: handle de mutex valido. WAIT_ABANDONED (0x80) tambien da la propiedad.
+        let r = unsafe { k32::WaitForSingleObject(h.as_raw_handle(), 10_000) };
+        if r == k32::WAIT_OBJECT_0 || r == 0x80 { ProfileMutex(Some(h)) } else { ProfileMutex(None) }
+    }
+}
+
+impl Drop for ProfileMutex {
+    fn drop(&mut self) {
+        if let Some(h) = &self.0 {
+            // SAFETY: este hilo tiene el mutex (se adquirio en `acquire`).
+            unsafe { k32::ReleaseMutex(h.as_raw_handle()) };
+        }
     }
 }
 
@@ -603,7 +711,10 @@ static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 /// El sistema esta tocando a la vez el mismo perfil de AppContainer (otro navegador que
 /// arranca): mientras tanto su carpeta o su clave del registro no existen.
 fn transient(text: &str) -> bool {
-    ["os error 2)", "os error 3)", "os error -2147024894)", "os error -2147024893)", "os error -2147023878)"].iter().any(|c| text.ends_with(c))
+    // 31 (ERROR_GEN_FAILURE) y 0x80070020 (ERROR_SHARING_VIOLATION): CreateProcessAsUserW y el
+    // perfil del AppContainer los devuelven a veces cuando muchos procesos se crean a la vez
+    // (visto con el equipo saturado); al repetirlo funciona.
+    ["os error 2)", "os error 3)", "os error 31)", "os error -2147024864)", "os error -2147024894)", "os error -2147024893)", "os error -2147023878)"].iter().any(|c| text.ends_with(c))
 }
 
 /// Lanza el propio ejecutable aislado. Devuelve el proceso y el extremo del canal del padre.
@@ -692,7 +803,7 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
         CapabilityCount: cap_sids.list.len() as u32,
         Reserved: 0,
     };
-    let mitigations: [u64; 2] = [MITIGATIONS_1, MITIGATIONS_2];
+    let mitigations: [u64; 2] = cfg.relax.mitigations();
     let child_policy: u32 = 1; // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
     let lpac_policy: u32 = 1; // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
 
@@ -714,6 +825,10 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     si.lpAttributeList = attrs.ptr();
     // SAFETY: se rellena por CreateProcessAsUserW.
     let mut pi: k32::PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // El hijo hereda el modo de error del padre al crearse: se pone el silencioso solo durante
+    // la creacion (bajo SPAWN_LOCK), para que ningun fallo de carga anterior a su primera
+    // instruccion abra un dialogo.
+    let parent_mode = k32::SetErrorMode(k32::GetErrorMode() | QUIET_ERROR_MODE);
     // SAFETY: todos los punteros (lineas de comando, entorno, atributos y lo que estos
     // referencian) viven durante la llamada; el token es una restriccion del token propio.
     let ok = unsafe {
@@ -732,6 +847,7 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
         )
     };
     let create_err = io::Error::last_os_error();
+    k32::SetErrorMode(parent_mode);
     drop(attrs);
     drop(inheritable);
     drop(guard);
@@ -789,6 +905,7 @@ static CHANNEL_TAKEN: AtomicBool = AtomicBool::new(false);
 
 /// Toma el canal heredado del padre. Solo funciona una vez por proceso.
 pub fn child_channel(limits: Limits) -> io::Result<Channel> {
+    quiet_errors();
     let v = std::env::var(ENV_IPC).map_err(|_| io::Error::new(io::ErrorKind::NotFound, "sin canal heredado"))?;
     let value: usize = v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "valor de canal invalido"))?;
     if value == 0 || CHANNEL_TAKEN.swap(true, Ordering::AcqRel) {
@@ -825,6 +942,8 @@ pub struct SandboxStatus {
     pub force_relocate_images: bool,
     pub high_entropy_aslr: bool,
     pub font_loading_disabled: bool,
+    /// Modo de error sin dialogos ([`QUIET_ERROR_MODE`]).
+    pub quiet_errors: bool,
 }
 
 fn policy(p: i32) -> u32 {
@@ -864,6 +983,7 @@ pub fn current_status() -> io::Result<SandboxStatus> {
         force_relocate_images: aslr & 2 != 0,
         high_entropy_aslr: aslr & 4 != 0,
         font_loading_disabled: policy(k32::ProcessFontDisablePolicy) & 1 != 0,
+        quiet_errors: k32::GetErrorMode() & QUIET_ERROR_MODE == QUIET_ERROR_MODE,
     })
 }
 
@@ -879,6 +999,7 @@ pub fn verify_current() -> io::Result<SandboxStatus> {
         && s.dynamic_code_prohibited
         && s.strict_handle_checks
         && s.extension_points_disabled
+        && s.quiet_errors
         && s.no_remote_images
         && s.child_processes_blocked;
     if ok { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso no aislado: {s:?}"))) }
@@ -906,7 +1027,7 @@ mod tests {
 
     #[test]
     fn only_profile_races_are_retried() {
-        for code in [2, 3, 0x8007_0002u32 as i32, 0x8007_0003u32 as i32, 0x8007_03FAu32 as i32] {
+        for code in [2, 3, 31, 0x8007_0020u32 as i32, 0x8007_0002u32 as i32, 0x8007_0003u32 as i32, 0x8007_03FAu32 as i32] {
             assert!(transient(&ctx("paso", io::Error::from_raw_os_error(code)).to_string()), "{code}");
         }
         for code in [5, 87, 0x8007_0005u32 as i32] {
@@ -920,6 +1041,14 @@ mod tests {
         let b = env_block(&[("B".into(), "2".into()), ("a".into(), "1".into())]).unwrap();
         assert_eq!(String::from_utf16(&b).unwrap(), "a=1\0B=2\0\0");
         assert!(env_block(&[("A=B".into(), "x".into())]).is_err());
+    }
+
+    #[test]
+    fn relaxations_only_clear_their_own_mitigation() {
+        assert_eq!(Relax::default().mitigations(), [MITIGATIONS_1, MITIGATIONS_2]);
+        let all = Relax { win32k: true, dynamic_code: true, non_microsoft_binaries: true, ..Relax::default() }.mitigations();
+        assert_eq!(MITIGATIONS_1 & !all[0], (1 << 28) | (1 << 36) | (1 << 44));
+        assert_eq!(all[1], MITIGATIONS_2);
     }
 
     #[test]

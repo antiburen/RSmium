@@ -427,13 +427,18 @@ pub(crate) fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> 
     };
     {
         let mut p = cx.page.borrow_mut();
+        // Sin `charset` en la respuesta vale el atributo `charset` del elemento y, si no, la
+        // codificacion del documento.
+        let doc_charset = p.charset.clone();
         let st = &mut p.scripts;
         let all = st.blocking.iter_mut().chain(st.defer.iter_mut()).chain(st.in_order.iter_mut()).chain(st.async_set.iter_mut());
         for s in all {
             if s.request == Some(id) {
                 if good {
-                    let attr = None;
-                    s.source = Some(decode(&bytes, charset.as_deref(), attr));
+                    let v = s.node.get(rt);
+                    let own = cx.node_of(rt, v).and_then(|n| cx.doc().attr(n, "charset").map(str::to_string));
+                    let attr = own.filter(|c| rsm_html::encoding::Encoding::for_label(c.trim().as_bytes()).is_some()).unwrap_or_else(|| doc_charset.clone());
+                    s.source = Some(decode(&bytes, charset.as_deref(), Some(&attr)));
                 } else {
                     s.failed = true;
                 }

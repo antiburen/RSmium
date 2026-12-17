@@ -1,0 +1,111 @@
+//! Web Animations: `Element.animate()`, `Animation` y `KeyframeEffect`.
+
+mod common;
+use common::*;
+use rsm_css::values::{AnimationDirection, AnimationFillMode};
+use rsm_webapi::*;
+
+fn advance(w: &mut Window, sh: &Shared, ms: f64) {
+    sh.now.set(sh.now.get() + ms);
+    w.run_tasks(10_000);
+}
+
+#[test]
+fn animate_avanza_y_termina() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=a></div><img id=i>';
+        const a = document.getElementById('a').animate([{ opacity: 0 }, { opacity: 1, transform: 'scale(2)' }], { duration: 200, easing: 'ease-out', fill: 'forwards' });
+        eq(a instanceof Animation, true); eq(a instanceof EventTarget, true);
+        eq(a.playState, 'running'); eq(a.currentTime, 0); eq(a.effect.target.id, 'a');
+        const k = a.effect.getKeyframes();
+        eq(k.length, 2); eq(k[1].computedOffset, 1); eq(k[1].transform, 'scale(2)'); eq(k[0].opacity, '0');
+        eq(a.effect.getTiming().duration, 200); eq(a.effect.getComputedTiming().endTime, 200);
+        window.log = [];
+        a.onfinish = e => log.push('onfinish:' + e.currentTime + ':' + (e instanceof AnimationPlaybackEvent));
+        a.addEventListener('finish', () => log.push('finish'));
+        a.finished.then(x => log.push('promesa:' + (x === a)));
+        eq(document.getElementById('a').getAnimations()[0], a); eq(document.getAnimations().length, 1);
+        // El ejemplo de GitHub: una animacion pausada sobre una imagen sin cargar.
+        const b = document.getElementById('i').animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease-out', fill: 'backwards' });
+        b.pause(); eq(b.playState, 'paused'); b.cancel(); eq(b.playState, 'idle'); eq(b.currentTime, null);
+        window.a = a;
+        "#,
+    );
+    {
+        let m = sh.animations.borrow();
+        let s = m.values().next().unwrap().as_ref().unwrap();
+        assert_eq!(s.keyframes, vec![(0.0, None, "opacity:0".to_string()), (1.0, None, "opacity:1;transform:scale(2)".to_string())]);
+        assert_eq!((s.duration, s.fill, s.direction, s.easing.as_str(), s.paused, s.rate), (0.2, AnimationFillMode::Forwards, AnimationDirection::Normal, "ease-out", false, 1.0));
+        assert_eq!(m.values().nth(1).unwrap(), &None, "cancelada: el motor la retira");
+    }
+    advance(&mut w, &sh, 100.0);
+    check(&mut w, "eq(a.currentTime, 100); eq(a.playState, 'running'); eq(log.length, 0);");
+    advance(&mut w, &sh, 150.0);
+    advance(&mut w, &sh, 1.0);
+    check(
+        &mut w,
+        "eq(a.playState, 'finished'); eq(a.currentTime, 200); eq(log.join(), 'promesa:true,onfinish:200:true,finish'); eq(document.getAnimations().length, 1, 'rellena: sigue en efecto');",
+    );
+    let m = sh.animations.borrow();
+    let s = m.values().next().unwrap().as_ref().unwrap();
+    assert!(s.paused && (s.current_time - 0.2).abs() < 1e-6, "{s:?}");
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+#[test]
+fn control_de_la_reproduccion() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<p id=p></p>';
+        const p = document.getElementById('p');
+        const a = p.animate({ opacity: [1, 0.5, 0], offset: [0, 0.2], easing: 'steps(2)' }, 1000);
+        const k = a.effect.getKeyframes();
+        eq(k.map(f => f.computedOffset).join(), '0,0.2,1'); eq(k[1].easing, 'steps(2)');
+        a.pause(); a.currentTime = 250; eq(a.playState, 'paused'); eq(a.startTime, null);
+        a.playbackRate = 2; eq(a.currentTime, 250);
+        a.play(); eq(a.playState, 'running');
+        window.a = a;
+        let rejected = '';
+        a.finished.catch(e => { rejected = e.name; });
+        window.check = () => rejected;
+        throws(() => p.animate([{ opacity: 1, offset: 0.8 }, { opacity: 0, offset: 0.2 }]), 'TypeError');
+        throws(() => p.animate([], { duration: -1 }), 'TypeError');
+        const inf = p.animate([], { iterations: Infinity, duration: 10 });
+        throws(() => inf.finish(), 'InvalidStateError');
+        inf.cancel();
+        const e = new KeyframeEffect(p, { color: ['red', 'blue'] }, { duration: 50, delay: 10 });
+        const b = new Animation(e, document.timeline);
+        eq(b.playState, 'idle'); b.play(); eq(b.effect.getComputedTiming().progress, null, 'antes del retraso');
+        window.b = b;
+        "#,
+    );
+    advance(&mut w, &sh, 40.0);
+    check(&mut w, "eq(a.currentTime, 330); eq(b.playState, 'running'); eq(b.effect.getComputedTiming().progress, 0.6);");
+    check(&mut w, "a.reverse(); eq(a.playbackRate, -2); a.cancel(); eq(a.playState, 'idle');");
+    w.run_tasks(100);
+    check(&mut w, "eq(check(), 'AbortError'); b.finish(); eq(b.currentTime, 60); eq(b.playState, 'finished'); eq(document.getAnimations().length, 0, 'sin relleno no queda en efecto');");
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+#[test]
+fn las_tapadas_se_retiran() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<p id=p></p>';
+        const p = document.getElementById('p');
+        window.list = [];
+        for (let i = 0; i < 5; i++) { const x = p.animate({ opacity: [0, 1] }, { duration: 10, fill: 'forwards' }); x.finish(); list.push(x); }
+        eq(p.getAnimations().length, 1); eq(list[0].replaceState, 'removed'); eq(list[4].replaceState, 'active');
+        const q = p.animate({ transform: ['none', 'scale(2)'] }, { duration: 10, fill: 'forwards' }); q.finish();
+        eq(p.getAnimations().length, 2, 'otra propiedad no tapa');
+        "#,
+    );
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}

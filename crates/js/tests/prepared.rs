@@ -91,7 +91,8 @@ fn limites_distintos_compilan_otra_vez() {
 
 #[test]
 fn modulos_preparados() {
-    let src = format!("{}\nexport const r = f7(7, 1) + ':' + import.meta.url;\nglobalThis.hecho = r;", big_source().split("for (let i").next().unwrap_or_default());
+    let src =
+        format!("{}\nexport const r = f7(7, 1) + ':' + import.meta.url;\nglobalThis.hecho = r;", big_source().split("for (let i").next().unwrap_or_default());
     let mut rt = Runtime::new(Limits::default());
     rt.set_import_meta_hook(|rt, _, meta| {
         let v = rt.string("app:m");

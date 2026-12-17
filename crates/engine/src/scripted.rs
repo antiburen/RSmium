@@ -370,6 +370,17 @@ impl Doc {
         for (sid, r) in q.fetches {
             self.script_fetch(host, sid, r);
         }
+        for op in q.ws {
+            match op {
+                script::WsOp::Open(id, r) => host.ws_open(id as u32, &r.url, &r.protocols),
+                script::WsOp::Send(id, d) => match d {
+                    w::WsData::Text(s) => host.ws_send(id as u32, false, s.into_bytes()),
+                    w::WsData::Binary(b) => host.ws_send(id as u32, true, b),
+                },
+                script::WsOp::Close(id, code, reason) => host.ws_close(id as u32, code, &reason),
+                script::WsOp::Abort(id) => host.ws_abort(id as u32),
+            }
+        }
         for sid in q.aborts {
             let id = self.fetches.iter().find(|(_, f)| matches!(f, Fetch::Script(s, ..) if *s == sid)).map(|(id, _)| *id);
             if let Some(id) = id {
@@ -407,6 +418,9 @@ impl Doc {
                 script::Outgoing::Port(port, data, ports) => host.port_message(port, data, ports),
                 script::Outgoing::Close(port) => host.port_close(port),
             }
+        }
+        for (ctx, data) in q.idb {
+            host.idb_send(ctx, data);
         }
         for (target, url, replace, user_gesture) in q.window_navs {
             let req = NavigationRequest { url, method: "GET", body: None, content_type: None, disposition: Disposition::CurrentTab, user_gesture, replace };
@@ -541,11 +555,13 @@ impl Queue {
             && self.canvases.is_empty()
             && self.fetches.is_empty()
             && self.aborts.is_empty()
+            && self.ws.is_empty()
             && self.navigations.is_empty()
             && !self.reload
             && self.history.is_empty()
             && self.go.is_empty()
             && self.messages.is_empty()
+            && self.idb.is_empty()
             && self.window_navs.is_empty()
             && self.title.is_none()
             && !self.frame

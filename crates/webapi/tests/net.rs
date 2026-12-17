@@ -178,3 +178,32 @@ fn flujos_de_escritura_y_transformacion() {
     js(&mut w, "1");
     assert_eq!(js(&mut w, "log.sort().join('|')"), "bytes:7|cerrado:ab|error:no|mayus:XY!|tee:3,3|texto:a€b");
 }
+
+#[test]
+fn clonar_una_respuesta_que_aun_llega() {
+    // Muchas bibliotecas (Apollo, medidores de rendimiento) clonan la respuesta en cuanto
+    // llega la cabecera y leen las dos copias.
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        fetch('api').then(r => { const c = r.clone(); const d = c.clone();
+          c.json().then(j => log.push('copia:' + j.k)); r.text().then(t => log.push('original:' + t)); d.arrayBuffer().then(b => log.push('otra:' + b.byteLength)); });
+        const ac = new AbortController();
+        fetch('lento', { signal: ac.signal }).then(r => { const c = r.clone(); window.ac = ac; c.text().catch(e => log.push('abortada:' + e.name)); });
+        "#,
+    );
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    let head = ResponseHead { url: "https://example.test/api".into(), status: 200, status_text: "OK".into(), headers: vec![("Content-Type".into(), "application/json".into())], response_type: "basic".into(), redirected: false };
+    w.fetch_response(reqs[0].0, &head);
+    w.fetch_response(reqs[1].0, &head);
+    w.run_tasks(10);
+    w.fetch_data(reqs[0].0, b"{\"k\":");
+    js(&mut w, "ac.abort(); 1");
+    w.fetch_data(reqs[0].0, b"7}");
+    w.fetch_finished(reqs[0].0, true);
+    w.run_tasks(10);
+    js(&mut w, "1");
+    assert_eq!(js(&mut w, "log.sort().join('|')"), "abortada:AbortError|copia:7|original:{\"k\":7}|otra:7");
+}

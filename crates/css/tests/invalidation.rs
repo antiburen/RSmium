@@ -541,9 +541,13 @@ fn random_mutations_match_a_full_restyle() {
     // Y mezclas en las que un paso no basta.
     let far = ".a + .b + .c { top: 1px } :first-child + .b { left: 1px } :is(.a + .b) + p { right: 1px } div:last-child ~ .c { bottom: 1px }
         :only-child + .a span { color: red } p:first-of-type { order: 2 }";
+    // Junto con lo no heredado que algun hijo pide con `inherit` y `:has()` con `:empty`.
+    let mixed = ".a + .b { width: 7px } .c { width: inherit; height: inherit } div:last-child > .b { height: 3px }
+        .b:has(> :empty) + p { top: 1px } :root { --v: 1 } .e { display: flex }";
     for seed in [5, 6, 7] {
         random_round(near, 0x1234_5678_9abc_def1_u64.wrapping_mul(2 * seed + 1));
         random_round(far, 0x2234_5678_9abc_def1_u64.wrapping_mul(2 * seed + 1));
+        random_round(mixed, 0x3234_5678_9abc_def1_u64.wrapping_mul(2 * seed + 1));
     }
 }
 
@@ -670,6 +674,56 @@ fn targeted_sheets_and_changes_while_pending_match_a_full_restyle() {
         }
     }
     assert!(partial > 50, "casi todo se recalculo entero ({partial})");
+}
+
+#[test]
+fn non_inherited_changes_skip_children_that_do_not_ask_for_them() {
+    let css = ".on { top: 5px; width: 10px } .k { width: inherit } .flex { display: flex }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let (p3, s) = (by_id(&doc, "p3"), by_id(&doc, "s"));
+    let before = e.style(s).unwrap();
+    set_attr(&mut doc, &mut e, p3, "class", "item on");
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1, "el hijo no toma nada de lo que cambio");
+    assert!(Rc::ptr_eq(&before, &e.style(s).unwrap()));
+    // Con `inherit` de una propiedad que no se hereda, si.
+    set_attr(&mut doc, &mut e, s, "class", "k");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s", "width"), "10px");
+    set_attr(&mut doc, &mut e, p3, "class", "item");
+    assert_eq!(e.restyle(&doc, &NoState).elements, 2);
+    assert_eq!(value(&doc, &e, "s", "width"), "auto");
+    // Un padre flex convierte a sus hijos en bloques.
+    set_attr(&mut doc, &mut e, p3, "class", "item flex");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s", "display"), "block");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn text_only_reaches_has_through_empty() {
+    // Con `:empty` fuera de `:has()`, el texto no puede cambiar ningun `:has()`.
+    let css = "div:has(> p) { top: 1px } div:has(*) p { left: 1px } p:empty { right: 1px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let p1 = by_id(&doc, "p1");
+    let t = doc.create_text("mas");
+    doc.insert_before(p1, t, None).unwrap();
+    e.node_inserted(&doc, t);
+    assert!(e.restyle(&doc, &NoState).elements <= 1);
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Dentro de `:has()`, si.
+    let css = "div:has(p:empty) { top: 1px }";
+    let mut doc = dom("<html><body><div id=d><p id=p></p></div></body></html>");
+    let mut e = engine_with(&doc, css);
+    assert_eq!(value(&doc, &e, "d", "top"), "1px");
+    let p = by_id(&doc, "p");
+    let t = doc.create_text("x");
+    doc.insert_before(p, t, None).unwrap();
+    e.node_inserted(&doc, t);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "d", "top"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
 
 fn random_round(css: &str, mut seed: u64) {

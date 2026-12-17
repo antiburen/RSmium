@@ -511,6 +511,24 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Entrada del contexto de apilamiento `top`, que recorta con `clip`. Al que no tiene a
+    /// `top` entre sus contenedores (un fijo, o un absoluto que sale por encima) no le recorta.
+    fn clipped_entry(&mut self, e: Entry, top: u32, clip: Option<Rect>) {
+        let Some(r) = clip else { return self.entry(e, top) };
+        let g = self.l.geo();
+        let mut p = g.placed[e.placed as usize].parent;
+        while p != NONE && p != top {
+            p = g.placed[p as usize].parent;
+        }
+        if p == top {
+            return self.entry(e, top);
+        }
+        self.pop(PaintKind::PopClip);
+        self.entry(e, top);
+        let bx = self.frag(top).bx;
+        self.push(PaintKind::PushClip, r, bx, top);
+    }
+
     /// Pinta un fragmento de forma atomica. Con `real` es un contexto de apilamiento.
     fn layer(&mut self, i: u32, real: bool) {
         let (bx, flags, w, h) = {
@@ -537,7 +555,15 @@ impl<'a> Painter<'a> {
                 .then_outer(transform_of(&st, Rect::new(0.0, 0.0, w, h)));
             self.push(PaintKind::PushTransform(m), Rect::default(), bx, i);
         }
-        let group = !viewport && real && layered(&st);
+        let list = if real {
+            self.collect(i, NONE)
+        } else {
+            Vec::new()
+        };
+        // Todo contexto de apilamiento es un grupo aislado: lo que se mezcla dentro
+        // (`mix-blend-mode`) lo hace con el, no con lo que hay detras.
+        let blends = |e: &Entry| self.l.tree.b(self.frag(e.placed).bx).style.effects.mix_blend_mode != BlendMode::Normal;
+        let group = !viewport && real && (layered(&st) || list.iter().any(blends));
         if group {
             let r = self.border_box(i);
             self.push(PaintKind::PushLayer, r, bx, i);
@@ -549,19 +575,14 @@ impl<'a> Painter<'a> {
         if let Some(r) = clip {
             self.push(PaintKind::PushClip, r, bx, i);
         }
-        let list = if real {
-            self.collect(i, NONE)
-        } else {
-            Vec::new()
-        };
         for e in list.iter().filter(|e| e.z < 0) {
-            self.entry(*e, i);
+            self.clipped_entry(*e, i, clip);
         }
         for phase in [Phase::Blocks, Phase::Floats, Phase::Inline, Phase::Outline] {
             self.walk(i, phase);
         }
         for e in list.iter().filter(|e| e.z >= 0) {
-            self.entry(*e, i);
+            self.clipped_entry(*e, i, clip);
         }
         if clip.is_some() {
             self.pop(PaintKind::PopClip);

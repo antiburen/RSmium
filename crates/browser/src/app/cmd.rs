@@ -17,6 +17,8 @@ pub enum SettingChange {
     Javascript(bool),
     /// Permite el video WebM/VP9, que se decodifica con un aislamiento menor.
     Webm(bool),
+    /// «Usar aceleracion por hardware cuando este disponible» (se aplica al reiniciar).
+    Gpu(bool),
 }
 
 /// Accion de un elemento de una pagina interna o de error.
@@ -44,6 +46,9 @@ pub enum PageAction {
     CopyText(String),
     /// Gestor de contrasenas y direcciones.
     Pw(super::autofill::PwAction),
+    /// Quita una excepcion de cookies de terceros o una decision de acceso al almacenamiento
+    /// (su clave entre los permisos del perfil).
+    RemoveCookieSetting(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +108,8 @@ pub enum Cmd {
     ResetPermissions,
     /// Permite o bloquea JavaScript en el sitio de la pestana activa.
     ToggleSiteScripts,
+    /// Da o quita al sitio de la pestana activa la excepcion de cookies de terceros.
+    ToggleThirdPartyCookies,
     OpenPopup,
     Paste,
     /// Fila de la lista de autorrelleno.

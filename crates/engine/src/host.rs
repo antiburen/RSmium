@@ -182,7 +182,7 @@ pub struct NavigationRequest {
     pub replace: bool,
 }
 
-pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, validate_message};
+pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, WsNotice, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]
@@ -361,6 +361,20 @@ pub struct Painted {
 pub trait Host {
     fn fetch(&mut self, req: FetchRequest) -> RequestId;
     fn cancel_fetch(&mut self, id: RequestId);
+    /// Abre el WebSocket `socket` (numero unico en el documento). Lo que llegue de el entra
+    /// con [`crate::Page::ws_notice`].
+    fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
+        let _ = (socket, url, protocols);
+    }
+    fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
+        let _ = (socket, binary, data);
+    }
+    fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str) {
+        let _ = (socket, code, reason);
+    }
+    fn ws_abort(&mut self, socket: u32) {
+        let _ = socket;
+    }
     fn set_title(&mut self, title: &str);
     /// Icono RGBA no premultiplicado, de 64x64 como mucho.
     fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>);
@@ -416,6 +430,11 @@ pub trait Host {
     /// Nadie queda en este documento al otro lado del puerto `port`.
     fn port_close(&mut self, port: u64) {
         let _ = port;
+    }
+    /// Mensajes de IndexedDB del documento (`ctx` 0) o de un worker suyo para el navegador;
+    /// las respuestas llegan con [`crate::Page::idb_message`].
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
     }
     /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
@@ -528,6 +547,16 @@ pub trait ScriptServices {
     }
     fn set_cookie(&mut self, line: &str) {
         let _ = line;
+    }
+    /// `document.hasStorageAccess()` en un marco.
+    fn storage_access(&mut self) -> bool {
+        true
+    }
+    /// `document.requestStorageAccess()` en un marco: `Some` si ya se sabe; si no, la
+    /// respuesta llega con `Page::storage_access_reply(id, ..)`.
+    fn request_storage_access(&mut self, id: u32) -> Option<bool> {
+        let _ = id;
+        Some(self.storage_access())
     }
     /// `session` elige `sessionStorage`.
     fn storage(&mut self, session: bool, op: StorageOp<'_>) -> Result<StorageReply, StorageError> {

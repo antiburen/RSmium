@@ -250,3 +250,55 @@ fn optical_size_follows_font_size_unless_disabled() {
     // Lo explicito prevalece: va despues.
     assert_eq!(opsz("c"), Some(9.0));
 }
+
+#[test]
+fn overflow_clip_spares_descendants_it_does_not_contain() {
+    // Un fijo dentro de una caja absoluta con `overflow: hidden` no lo recorta ella (su bloque
+    // contenedor es el viewport); a un absoluto que si contiene, si.
+    let p = page(
+        "<div id=m style=\"position:absolute;top:0;left:0;width:100px;height:100px;overflow:hidden;z-index:1\">\
+         <div id=f style=\"position:fixed;bottom:0;left:0;width:50px;height:20px;background:red;z-index:2\"></div>\
+         <div id=a style=\"position:absolute;top:150px;width:50px;height:20px;background:blue;z-index:2\"></div></div>",
+    );
+    let (f, a) = (p.id("f"), p.id("a"));
+    let mut depth = 0;
+    let mut seen = Vec::new();
+    for i in p.layout.paint() {
+        match i.kind {
+            PaintKind::PushClip => depth += 1,
+            PaintKind::PopClip => depth -= 1,
+            PaintKind::Box { .. } => {
+                if let Some((n, _)) = p.layout.paint_source(i)
+                    && (n == f || n == a)
+                {
+                    seen.push((n == f, depth));
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(seen, vec![(true, 0), (false, 1)]);
+}
+
+#[test]
+fn stacking_contexts_isolate_blended_children() {
+    // Un contexto de apilamiento es un grupo aislado: el `mix-blend-mode` de dentro se mezcla
+    // con el y no con lo de detras (los mosaicos de Leaflet llevan `plus-lighter`).
+    let p = page(
+        "<div id=s style=\"position:absolute;z-index:1;width:100px;height:100px\">\
+         <img id=t src=\"data: width='10' height='10'\" style=\"position:absolute;mix-blend-mode:plus-lighter\"></div>\
+         <div id=n style=\"position:absolute;top:200px;z-index:1;width:10px;height:10px\"></div>",
+    );
+    let s = p.id("s");
+    let (mut layers, mut plain) = (0, 0);
+    for i in p.layout.paint() {
+        if i.kind == PaintKind::PushLayer {
+            match p.layout.paint_source(i) {
+                Some((n, _)) if n == s => layers += 1,
+                _ => plain += 1,
+            }
+        }
+    }
+    assert_eq!(layers, 1, "el contexto con un hijo mezclado abre un grupo");
+    assert_eq!(plain, 1, "el propio hijo mezclado; el contexto sin mezclas no");
+}

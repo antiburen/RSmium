@@ -11,17 +11,20 @@ pub mod broker;
 pub mod embed;
 pub mod fonts;
 mod frames;
+pub mod gpu;
+mod idb;
 pub mod media;
 mod mediastream;
 pub mod mixer;
 mod ports;
 pub mod scripts;
+pub mod storage_access;
+mod sockets;
 mod vsync;
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
 use broker::DocContext;
-use rsm_net::cookies::{CookieContext, SameSiteContext};
 use rsm_net::{Canceller, Client};
 use rsm_protocol::{
     ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION,
@@ -66,6 +69,8 @@ pub struct HostConfig {
     pub media: media::MediaConfig,
     /// Admite el gestor de contrasenas en `http://` de loopback (solo pruebas).
     pub autofill_loopback_http: bool,
+    /// Proceso de GPU (apagado por defecto aqui; la aplicacion lo enciende segun el ajuste).
+    pub gpu: gpu::GpuConfig,
 }
 
 impl Default for HostConfig {
@@ -84,6 +89,7 @@ impl Default for HostConfig {
             log_console: false,
             media: media::MediaConfig::default(),
             autofill_loopback_http: false,
+            gpu: gpu::GpuConfig::default(),
         }
     }
 }
@@ -192,6 +198,10 @@ pub enum PageEvent {
     LoadState { page: PageId, state: LoadState, progress: f32 },
     FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool },
     Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin },
+    /// El documento de `origin` en el marco `frame` pide acceso a sus cookies de terceros
+    /// (`requestStorageAccess`) y hay que preguntar al usuario: se responde con
+    /// [`Processes::storage_access_reply`].
+    StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin },
     Clipboard { page: PageId, text: String },
     SameDocument { page: PageId, url: Url, replace: bool },
     TextInput { page: PageId, editable: bool, caret: Rect },
@@ -286,6 +296,10 @@ struct PageState {
     last_input: Option<Instant>,
     pending_edit: Option<(u32, Instant)>,
     dialog_open: bool,
+    /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
+    storage_access: Option<DocumentId>,
+    /// Pregunta al usuario pendiente de `requestStorageAccess`: (peticion, documento).
+    saa_prompt: Option<(RequestId, DocumentId)>,
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     tree: frames::Node,
@@ -331,6 +345,14 @@ pub struct Processes {
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     deferred: Vec<PageEvent>,
     pub media: media::MediaHub,
+    /// Proceso de GPU (ver [`gpu`]).
+    pub gpu: gpu::GpuHost,
+    /// El de las ventanas de incognito.
+    pub gpu_incognito: gpu::GpuHost,
+    /// IndexedDB de los dos perfiles.
+    pub idb: crate::idb::IdbHub,
+    /// WebSocket de las paginas (ver [`sockets`]).
+    sockets: sockets::Sockets,
 }
 
 /// Mensajes maximos procesados por llamada a `poll`.
@@ -359,10 +381,14 @@ fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
 impl Processes {
     pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
-        let inbox = Inbox::new(waker);
+        let inbox = Inbox::new(waker.clone());
         let events = inbox.clone();
         let media = media::MediaHub::new(cfg.media.clone(), Arc::new(move |e| events.push(HostMsg::Media(e))));
         media.probe();
+        let gpu = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), true);
+        media.set_gpu(gpu.clone());
+        // Incognito tiene su propio proceso de GPU: nunca ve pixeles del perfil normal ni al reves.
+        let gpu_incognito = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), false);
         Processes {
             cfg,
             hosts: HashMap::new(),
@@ -386,6 +412,10 @@ impl Processes {
             ports: ports::Ports::default(),
             deferred: Vec::new(),
             media,
+            gpu,
+            gpu_incognito,
+            idb: crate::idb::IdbHub::new(),
+            sockets: sockets::Sockets::default(),
         }
     }
 
@@ -496,6 +526,8 @@ impl Processes {
                 last_input: None,
                 pending_edit: None,
                 dialog_open: false,
+                storage_access: None,
+                saa_prompt: None,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
             },
@@ -520,6 +552,7 @@ impl Processes {
         for c in p.fetches.values() {
             c.cancel();
         }
+        self.sockets.close_page(page);
         self.media.forget_page(page);
         let _ = self.send(p.host, ToRenderer::ClosePage { page });
         let empty = if let Some(h) = self.hosts.get_mut(&p.host) {
@@ -559,6 +592,7 @@ impl Processes {
 
     fn kill_host(&mut self, id: u32, reason: GoneReason, out: &mut Vec<PageEvent>) {
         let Some(h) = self.hosts.remove(&id) else { return };
+        self.idb.gone(|c| c.host == id);
         if self.by_key.get(&h.key) == Some(&id) {
             self.by_key.remove(&h.key);
         }
@@ -573,6 +607,7 @@ impl Processes {
             // Si era un marco, la pestana que lo contiene sigue con el marco vacio.
             let frame = self.page_lost(page, out);
             self.media.forget_page(page);
+            self.sockets.close_page(page);
             if let Some(p) = self.pages.remove(&page) {
                 for c in p.fetches.values() {
                     c.cancel();
@@ -638,10 +673,18 @@ impl Processes {
 
     /// Compone los videos de la pagina en `out`: ver [`media::MediaHub::composite`].
     pub fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32)) {
+        self.composite_videos_except(page, zone, out, stride, origin, &[]);
+    }
+
+    /// Como [`Self::composite_videos`], sin los videos de `except` (los compone el proceso de GPU).
+    pub fn composite_videos_except(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32), except: &[rsm_protocol::PlayerId]) {
         let Some(p) = self.pages.get(&page).filter(|p| !p.videos.is_empty()) else { return };
         if let Some(c) = &p.content {
             let mut cover = p.cover.lock().unwrap_or_else(|e| e.into_inner());
-            self.media.composite(page, &p.videos, &c.data, c.width as usize, &mut cover, zone, out, stride, origin);
+            let layers: Vec<rsm_protocol::VideoRect> = p.videos.iter().filter(|v| !except.contains(&v.player)).copied().collect();
+            if !layers.is_empty() {
+                self.media.composite(page, &layers, &c.data, c.width as usize, &mut cover, zone, out, stride, origin);
+            }
         }
     }
 
@@ -688,6 +731,7 @@ impl Processes {
         // Los marcos del documento anterior se van con el.
         self.drop_frames(page);
         self.ports.forget(page);
+        self.idb.gone(|c| c.page == page);
         self.set_csp(page, head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect());
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
@@ -695,6 +739,7 @@ impl Processes {
         }
         p.fetches.clear();
         self.media.close_page(page);
+        self.sockets.close_page(page);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;
@@ -892,6 +937,10 @@ impl Processes {
     /// Procesa mensajes pendientes y la vigilancia periodica.
     pub fn poll(&mut self, out: &mut Vec<PageEvent>) {
         out.append(&mut self.deferred);
+        self.idb.tick();
+        if self.idb.has_out() {
+            self.deliver_idb();
+        }
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
         for m in msgs {
             match m {
@@ -1087,7 +1136,12 @@ impl Processes {
             | B::PostMessage { page, doc, .. }
             | B::PortMessage { page, doc, .. }
             | B::PortClose { page, doc, .. }
+            | B::Idb { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
+            | B::WsOpen { page, doc, .. }
+            | B::WsSend { page, doc, .. }
+            | B::WsClose { page, doc, .. }
+            | B::WsAbort { page, doc, .. }
             | B::NavigateFrame { page, doc, .. }
             | B::AutofillFocus { page, doc, .. }
             | B::FormSubmitted { page, doc, .. }
@@ -1119,12 +1173,12 @@ impl Processes {
         let framed = p.tree.link.is_some();
         let top = self.top_of(page);
         let cross = framed && self.cross_site(page);
-        let same_site = if cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite };
         let frame_flags = if framed { self.frame_sandbox(page) } else { 0 };
         if framed {
             match &m {
                 B::TitleChanged { .. } | B::FaviconChanged { .. } | B::FindResult { .. } => return,
                 B::LoadStateChanged { state, .. } => return self.frame_load_state(page, *state),
+                B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => return self.on_storage_access_request(page, *request, top, out),
                 B::PermissionRequest { request, .. } => {
                     let _ = self.send(host_id, ToRenderer::PermissionReply { page, request: *request, granted: false });
                     return;
@@ -1143,6 +1197,7 @@ impl Processes {
             B::PostMessage { target, target_origin, data, ports, .. } => return self.on_post_message(page, &target, &target_origin, data, &ports),
             B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports),
             B::PortClose { port, .. } => return self.ports.close(page, port),
+            B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             // Los marcos aun no tienen pantalla completa: su video ocupa el marco.
             B::Fullscreen { .. } if framed => return,
@@ -1290,20 +1345,19 @@ impl Processes {
                     .as_ref()
                     .and_then(|c| {
                         let url = c.network_url()?;
-                        let ctx = CookieContext { url: &url, top_level_site: &c.top_site, same_site, http_api: false };
-                        p.net.client.cookies().cookie_header(&ctx)
+                        p.net.client.cookies().cookie_header(&storage_access::script_cookies(p, c, &url, cross))
                     })
                     .unwrap_or_default();
                 let _ = self.send(host_id, ToRenderer::CookieReply { page, request, cookies });
             }
             B::SetCookie { line, .. } => {
                 if let Some((c, url)) = p.ctx.as_ref().and_then(|c| Some((c, c.network_url()?))) {
-                    p.net.client.cookies().set_from_script(&url, &c.top_site, &line);
+                    p.net.client.cookies().set_from_script(&storage_access::script_cookies(p, c, &url, cross), &line);
                 }
             }
             B::Storage { request, op, .. } => {
                 let result = match &p.ctx {
-                    Some(c) if !c.origin.is_opaque() => p.net.storage.apply(&c.top_site.serialize(), &c.origin.serialize(), &op),
+                    Some(c) if !c.origin.is_opaque() => p.net.storage.apply(&storage_access::storage_partition(c, &p.net), &c.origin.serialize(), &op),
                     _ => rsm_protocol::StorageResult::Failed {},
                 };
                 let _ = self.send(host_id, ToRenderer::StorageReply { page, request, result });
@@ -1322,6 +1376,10 @@ impl Processes {
                 }
                 push_console(p, text);
             }
+            // El documento de nivel superior ya tiene acceso a lo suyo.
+            B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => {
+                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: true });
+            }
             B::PermissionRequest { request, kind, .. } => {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
@@ -1336,7 +1394,7 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
                 }
-                let req = match broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy) {
+                let mut req = match broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy) {
                     Ok(r) => r,
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
@@ -1344,6 +1402,10 @@ impl Processes {
                         return;
                     }
                 };
+                // Con acceso concedido, sus peticiones a su propio sitio llevan sus cookies.
+                if storage_access::has_access(p) {
+                    req.storage_access = Some(Site::from_origin(&ctx.origin));
+                }
                 let fetch = p.net.client.fetch(req);
                 p.fetches.insert(request, fetch.canceller());
                 let Some(h) = self.hosts.get_mut(&host_id) else { return };
@@ -1358,6 +1420,17 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::Failed));
                 }
             }
+            B::WsOpen { doc, socket, url, protocols, .. } => {
+                let Some(ctx) = &p.ctx else { return };
+                let Some(h) = self.hosts.get(&host_id) else { return };
+                let verdict = self.sockets.open(h.chan.clone(), &p.net.client, ctx, page, doc, socket, &url, protocols);
+                if verdict == sockets::Verdict::Duplicate {
+                    self.violation(host_id, format!("WebSocket {socket} repetido"), out);
+                }
+            }
+            B::WsSend { doc, socket, binary, data, .. } => self.sockets.send(page, doc, socket, binary, data.0),
+            B::WsClose { doc, socket, code, reason, .. } => self.sockets.close(page, doc, socket, code, &reason),
+            B::WsAbort { doc, socket, .. } => self.sockets.abort(page, doc, socket),
             B::MediaOpen { player, url, cors, mime, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 use rsm_protocol::{CacheMode, Credentials, Destination, MediaCors, RedirectMode, ReferrerPolicy, RequestMode};
@@ -1370,7 +1443,7 @@ impl Processes {
                 match req {
                     Ok(r) => {
                         let Some(h) = self.hosts.get(&host_id) else { return };
-                        self.media.open(host_id, page, player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime);
+                        self.media.open(host_id, page, player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, !p.net.incognito);
                     }
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
@@ -1381,7 +1454,7 @@ impl Processes {
             }
             B::MediaOpenMse { player, .. } => {
                 let Some(h) = self.hosts.get(&host_id) else { return };
-                self.media.open_mse(host_id, page, player, h.process.clone(), h.chan.clone());
+                self.media.open_mse(host_id, page, player, h.process.clone(), h.chan.clone(), !p.net.incognito);
             }
             B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
@@ -1429,7 +1502,7 @@ impl Processes {
             B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
-            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } => {}
+            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }

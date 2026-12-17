@@ -23,6 +23,18 @@ const H: u32 = 180;
 const FPS: u32 = 30;
 const SECONDS: u32 = 3;
 
+/// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
+#[test]
+fn gpu_child_entry() {
+    if rsm_sys::sandbox::is_sandboxed_child() {
+        rsmium::gpu::child_entry();
+    }
+}
+
+fn gpu_on() -> rsmium::host::gpu::GpuConfig {
+    rsmium::host::gpu::GpuConfig { enabled: true, launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()), ..Default::default() }
+}
+
 #[test]
 fn engine_child_entry() {
     if sandbox::is_sandboxed_child() {
@@ -189,7 +201,7 @@ fn html(path: &str) -> Option<String> {
         "/sinrango" => page("<video muted src=/sinrango.mp4 width=320 height=180></video>", "await when('canplaythrough'); v.currentTime = 2.5; await when('seeked'); say('FIN ' + v.currentTime.toFixed(1));"),
         "/ocupado" => page(
             "<video muted autoplay loop src=/mudo.mp4 width=320 height=180></video>",
-            "await when('playing'); say('LISTO'); setTimeout(() => { const t = Date.now(); while (Date.now() - t < 3000); say('FIN'); }, 300);",
+            "await when('playing'); say('LISTO'); document.addEventListener('click', () => setTimeout(() => { say('OCUPADA'); const t = Date.now(); while (Date.now() - t < 3000); say('FIN'); }, 0), { once: true });",
         ),
         "/mse" => page(
             "<video muted width=320 height=180></video>",
@@ -240,7 +252,7 @@ fn html(path: &str) -> Option<String> {
             const v = { play() {} }; addEventListener('keydown', () => { f.style.display = 'none'; });</script>".to_string()),
         _ if path.starts_with("/roto") => page(
             &format!("<video muted src='{}' width=320 height=180></video>", path.replace("/roto", "/malo")),
-            "v.addEventListener('error', () => say('FIN error ' + v.error.code)); v.addEventListener('ended', () => say('FIN entero')); v.play().catch(() => {}); ",
+            "v.addEventListener('error', () => { say('MOTIVO ' + v.error.message); say('FIN error ' + v.error.code); }); v.addEventListener('ended', () => say('FIN entero')); v.addEventListener('playing', () => say('REPRODUCIENDO')); v.play().catch(() => {}); ",
         ),
         _ => None,
     }
@@ -330,6 +342,7 @@ fn open_with(path: &str, extensions: bool) -> Run {
     let cfg = HostConfig {
         launch_args: args("engine_child_entry"),
         media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions },
+        gpu: gpu_on(),
         ..HostConfig::default()
     };
     let mut p = Processes::new(cfg, FONTS.get_or_init(|| Arc::new(FontShare::system())).clone(), Arc::new(|| {}));
@@ -395,6 +408,15 @@ impl Run {
         while !f(self) && Instant::now() < end {
             self.pump(Duration::from_millis(20));
         }
+    }
+
+    /// Espera a que el mezclador haya mezclado algo despues de este momento (su reloj avanza):
+    /// un cambio de ganancia se aplica en la siguiente mezcla, con una rampa corta para que no
+    /// chasquee, asi que hasta entonces aun suena. Con el equipo cargado esa mezcla puede tardar
+    /// mas que cualquier espera fija.
+    fn mixed_since_now(&mut self, page: u32) {
+        let c = self.p.media.meters(page)[0].clock;
+        self.wait_for(|r| r.p.media.meters(page)[0].clock > c + 0.05);
     }
 
     fn click(&mut self, x: i32, y: i32) {
@@ -491,7 +513,8 @@ fn autoplay_policy_sound_meter_and_tab_mute() {
     assert_eq!(r.audible, [true]);
     // Pestana en silencio: el reloj sigue y no sale nada mas.
     r.p.set_tab_muted(r.page, true);
-    r.run_for(Duration::from_millis(100));
+    let page = r.page;
+    r.mixed_since_now(page);
     let a = r.p.media.meters(r.page)[0];
     r.wait_for(|r| r.p.media.meters(r.page)[0].clock > a.clock + 0.2);
     let b = r.p.media.meters(r.page)[0];
@@ -516,9 +539,9 @@ fn media_in_a_frame() {
     assert_eq!(r.audible, [true], "suena la pestana");
     let frame = r.p.frame_pages(r.page)[0].0;
     r.p.set_tab_muted(r.page, true);
-    r.run_for(Duration::from_millis(100));
+    r.mixed_since_now(frame);
     let a = r.p.media.meters(frame)[0];
-    r.run_for(Duration::from_millis(300));
+    r.wait_for(|r| r.p.media.meters(frame)[0].clock > a.clock + 0.2);
     let b = r.p.media.meters(frame)[0];
     assert!(b.clock > a.clock && (b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
     r.p.set_tab_muted(r.page, false);
@@ -653,8 +676,16 @@ fn media_source_with_separate_audio_and_video() {
 fn a_busy_page_does_not_freeze_the_video() {
     let mut r = open("/ocupado");
     r.until("LISTO");
-    // El script empieza a ocupar la pagina 300 ms despues de avisar.
-    r.run_for(Duration::from_millis(500));
+    // Antes de ocupar la pagina, el video tiene que estar ya en pantalla: con el equipo cargado
+    // `playing` puede llegar antes que el primer fotograma, y entonces no se veria nada que no
+    // tiene que ver con la pagina ocupada.
+    let visible = |r: &Run| (0..3).any(|s| near(r.light(160, 90), shown(luma(s))));
+    r.wait_for(visible);
+    assert!(visible(&r), "el video no llego a verse antes de ocupar la pagina: luz {}", r.light(160, 90));
+    // Ocupa la pagina: el clic arranca un bucle de 3 s en la siguiente tarea (lo que diga la
+    // pagina mientras tanto no sale hasta que acaba, asi que no se espera a «OCUPADA»).
+    r.click(160, 90);
+    r.run_for(Duration::from_millis(200));
     let mut seen = Vec::new();
     let end = Instant::now() + Duration::from_millis(2500);
     while Instant::now() < end && !r.said().iter().any(|l| l == "FIN") {
@@ -688,12 +719,20 @@ fn corrupt_files_end_in_an_element_error() {
 #[test]
 fn killing_the_decoder_only_breaks_the_element() {
     let mut r = open("/roto-corte-100");
-    let end = Instant::now() + Duration::from_secs(15);
-    while r.p.media.meters(r.page).first().is_none_or(|m| m.clock < 0.3) && Instant::now() < end {
+    // Lo que se prueba exige que el elemento ya este reproduciendo: con el equipo cargado el reloj
+    // del navegador puede avanzar antes de que el renderer reciba los metadatos, y un error con el
+    // elemento aun sin datos es, segun el estandar, «fuente no admitida» (4), no de decodificacion.
+    let end = Instant::now() + Duration::from_secs(60);
+    let playing = |r: &Run| r.said().iter().any(|l| l == "REPRODUCIENDO") && r.p.media.meters(r.page).first().is_some_and(|m| m.clock >= 0.3);
+    while !playing(&r) && Instant::now() < end && !r.said().iter().any(|l| l.starts_with("FIN")) {
         r.pump(Duration::from_millis(20));
     }
+    let before = r.said();
+    assert!(!before.iter().any(|l| l.starts_with("FIN")), "el video fallo antes de matar el decodificador: {before:?}");
+    assert!(playing(&r), "el video no llego a reproducirse en 60 s: {before:?}");
     r.p.media.kill_processes();
-    assert_eq!(r.until("FIN").last().unwrap(), "FIN error 3");
+    let said = r.until("FIN");
+    assert_eq!(said.last().unwrap(), "FIN error 3", "{said:?}");
     assert!(r.p.has_page(r.page));
 }
 

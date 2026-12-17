@@ -29,9 +29,29 @@ fn copy_rows(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: us
     }
 }
 
+/// Deja transparentes los pixeles de `r` en los que la pagina es transparente (el hueco de un
+/// video) y que ninguna capa de la interfaz tapa.
+fn punch(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: usize, r: &SRect, overlays: &[SRect]) {
+    for y in r.y..r.y + r.height {
+        for x in r.x..r.x + r.width {
+            if overlays.iter().any(|o| o.x <= x && x < o.x + o.width && o.y <= y && y < o.y + o.height) {
+                continue;
+            }
+            let from = ((y - origin.1) as usize * img.width as usize + (x - origin.0) as usize) * 4;
+            if img.data.get(from + 3) == Some(&0)
+                && let Some(d) = px.get_mut(y as usize * stride + x as usize * 4..y as usize * stride + x as usize * 4 + 4)
+            {
+                d.copy_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+}
+
 /// Lo mas que se sigue viendo el documento anterior mientras la pagina nueva no pinta (el
 /// mismo tope con que el renderer retiene el primer pintado).
 const HOLD: std::time::Duration = std::time::Duration::from_secs(5);
+/// Tras un fallo del proceso de GPU con una ventana, lo que tarda en volver a intentarse.
+const GPU_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl BrowserWindow {
     /// Pinta lo danado y lo presenta.
@@ -39,9 +59,12 @@ impl BrowserWindow {
         if self.w == 0 || self.h == 0 {
             return;
         }
-        if !self.full_damage && self.damage.is_empty() && self.page_damage.is_empty() {
+        if !self.full_damage && self.damage.is_empty() && self.page_damage.is_empty() && !self.gpu_video_dirty {
             return;
         }
+        self.gpu_video_dirty = false;
+        self.sync_gpu(sh);
+        self.third_party = super::pages::third_party_state(self, sh);
         self.compute_layout(sh.profile.settings.show_bookmarks_bar, sh.profile.settings.show_home_button, sh.has_downloads(self.incognito));
         let full = SRect::new(0, 0, self.w as i32, self.h as i32);
         let (cx, cy, cw, ch) = self.layout.content_px;
@@ -49,7 +72,11 @@ impl BrowserWindow {
             (View::Web, Some(page)) => sh.procs.content(page).filter(|i| (i.width, i.height) == (cw, ch)).cloned(),
             _ => None,
         };
-        let mut ui: Vec<SRect> = if self.full_damage || !self.win.has_surface(self.w, self.h) { vec![full] } else { self.damage.iter().filter_map(|r| r.intersect(&full)).collect() };
+        let has_surface = match &self.gpu {
+            Some(g) => g.has_surface(self.w, self.h),
+            None => self.win.has_surface(self.w, self.h),
+        };
+        let mut ui: Vec<SRect> = if self.full_damage || !has_surface { vec![full] } else { self.damage.iter().filter_map(|r| r.intersect(&full)).collect() };
         // Lo que solo cambio en la pagina se copia tal cual, salvo donde la interfaz tapa.
         let zones = std::mem::take(&mut self.page_damage);
         let mut direct: Vec<SRect> = Vec::new();
@@ -73,25 +100,112 @@ impl BrowserWindow {
         let stride = self.w as usize * 4;
         let page = self.tab().page;
         let videos = page.map_or(&[][..], |p| sh.procs.videos(p));
-        let _ = self.win.draw(self.w, self.h, &changed, |px| {
+        let (w, h) = (self.w, self.h);
+        // Videos que compone el proceso de GPU debajo de la ventana (solo si esta presenta por GPU).
+        let offset = |r: rsm_protocol::Rect| rsm_protocol::Rect::new(r.x + cx, r.y + cy, r.width, r.height);
+        let gpu_layers: Vec<(rsm_protocol::PlayerId, rsm_protocol::gpu::VideoLayer)> = match (&self.gpu, page, &content) {
+            (Some(_), Some(page), Some(_)) => videos
+                .iter()
+                .filter_map(|v| {
+                    let (stream, frame) = sh.procs.media.gpu_layer(page, v.player)?;
+                    let a = offset(v.area);
+                    let area = SRect::new(a.x, a.y, a.width, a.height).intersect(&port)?;
+                    Some((v.player, rsm_protocol::gpu::VideoLayer { stream, frame, dest: offset(v.dest), area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height) }))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let on_gpu: Vec<rsm_protocol::PlayerId> = gpu_layers.iter().map(|l| l.0).collect();
+        let overlays = self.overlays.clone();
+        let paint = |px: &mut [u8]| {
             if let Some(img) = &content {
                 for r in &direct {
                     // Un video tapa toda la zona: se compone directamente, sin copiar antes.
                     let covered = |v: &rsm_protocol::VideoRect| [v.area, v.dest].iter().all(|a| a.x + cx <= r.x && a.y + cy <= r.y && a.x + a.width + cx >= r.x + r.width && a.y + a.height + cy >= r.y + r.height);
-                    if !videos.iter().any(covered) {
+                    if !videos.iter().filter(|v| !on_gpu.contains(&v.player)).any(covered) {
                         copy_rows(img, (cx, cy), px, stride, r);
                     }
                     if let Some(page) = page {
-                        sh.procs.composite_videos(page, (r.x - cx, r.y - cy, r.width, r.height), px, stride, (cx, cy));
+                        sh.procs.composite_videos_except(page, (r.x - cx, r.y - cy, r.width, r.height), px, stride, (cx, cy), &on_gpu);
                     }
                 }
             }
             if let Some(list) = &list {
                 let irects: Vec<rsm_gfx::IRect> = ui.iter().map(|r| rsm_gfx::IRect::new(r.x, r.y, r.width, r.height)).collect();
-                sh.raster.render(list, px, self.w, self.h, stride, &irects);
+                sh.raster.render(list, px, w, h, stride, &irects);
             }
-        });
+            // Donde la pagina deja ver un video de la GPU y la interfaz no tapa, transparente:
+            // el proceso de GPU pone el video debajo.
+            if let Some(img) = &content {
+                for (_, l) in &gpu_layers {
+                    let area = SRect::new(l.area.x, l.area.y, l.area.width, l.area.height);
+                    for r in changed.iter().filter_map(|c| c.intersect(&area)) {
+                        punch(img, (cx, cy), px, stride, &r, &overlays);
+                    }
+                }
+            }
+        };
+        let layers: Vec<rsm_protocol::gpu::VideoLayer> = gpu_layers.iter().map(|l| l.1).collect();
+        match &mut self.gpu {
+            Some(g) => {
+                if g.draw(w, h, &changed, &layers, paint).is_err() {
+                    // El proceso de GPU fallo o no llego a tiempo: de vuelta a GDI en el acto,
+                    // repintando todo, y otro intento dentro de un rato.
+                    self.gpu = None;
+                    self.gpu_retry = Some(Instant::now() + GPU_RETRY);
+                    self.full_damage = true;
+                    self.win.request_redraw();
+                }
+            }
+            None => {
+                let _ = self.win.draw(w, h, &changed, paint);
+            }
+        }
         self.last_paint = Some(Instant::now());
+    }
+
+    /// El proceso de GPU de esta ventana: incognito tiene el suyo.
+    pub fn gpu_host<'a>(&self, sh: &'a Shared) -> &'a crate::host::gpu::GpuHost {
+        if self.incognito { &sh.procs.gpu_incognito } else { &sh.procs.gpu }
+    }
+
+    /// Si hay algo pendiente con el proceso de GPU que requiera pasar por `paint`.
+    pub fn gpu_needs_paint(&self, sh: &Shared) -> bool {
+        self.gpu_pending.is_some()
+            || self.gpu.as_ref().is_some_and(|g| !g.alive())
+            || (self.gpu.is_none() && self.gpu_epoch != Some(self.gpu_host(sh).epoch()))
+            || self.gpu_retry.is_some_and(|t| Instant::now() >= t)
+    }
+
+    /// Pasa a presentar por el proceso de GPU cuando esta disponible, y vuelve a GDI si muere.
+    /// Nunca espera: la superficie se pide y se usa cuando llega.
+    fn sync_gpu(&mut self, sh: &Shared) {
+        use crate::host::gpu::{GpuPending, PendingState};
+        let host = self.gpu_host(sh);
+        if self.incognito {
+            host.ensure_started();
+        }
+        if self.gpu.as_ref().is_some_and(|g| !g.alive()) {
+            self.gpu = None;
+            self.full_damage = true;
+        }
+        if let Some(p) = self.gpu_pending.take() {
+            match p.poll(&self.win) {
+                PendingState::Ready(g) => {
+                    self.gpu = Some(g);
+                    self.full_damage = true;
+                }
+                PendingState::Waiting(p) => self.gpu_pending = Some(p),
+                PendingState::Failed => self.gpu_retry = Some(Instant::now() + GPU_RETRY),
+            }
+        }
+        let epoch = host.epoch();
+        let due = self.gpu_retry.is_none_or(|t| Instant::now() >= t);
+        if self.gpu.is_none() && self.gpu_pending.is_none() && due && (self.gpu_epoch != Some(epoch) || self.gpu_retry.is_some()) {
+            self.gpu_epoch = Some(epoch);
+            self.gpu_retry = None;
+            self.gpu_pending = GpuPending::request(host, &self.win);
+        }
     }
 
     /// Lista de dibujo de la ventana entera, con la pagina debajo de la interfaz.
@@ -426,6 +540,13 @@ impl BrowserWindow {
             p.icon(Icon::NewWindow, pr.inflate(-5.0, -5.0), t.danger);
             p.hit(pr, Hit::Popup);
         }
+        if let Some(r) = l.third_party {
+            if self.hover == Some(Hit::ThirdParty) || matches!(self.overlay, Some(Overlay::ThirdParty)) {
+                p.rrect(r, 14.0, t.button_hover);
+            }
+            p.icon(if self.third_party == Some(true) { Icon::Eye } else { Icon::EyeOff }, r.inflate(-5.0, -5.0), t.icon);
+            p.hit(r, Hit::ThirdParty);
+        }
         let starred = tab.url().is_some_and(|u| sh.profile.is_bookmarked(u.as_str()));
         if tab.url().is_some() && tab.is_internal() != Some(Internal::NewTab) {
             if self.hover == Some(Hit::Star) {
@@ -588,7 +709,15 @@ impl BrowserWindow {
             p.hit(r, Hit::Overlay);
             p.text_in(&s::wants(&pp.origin.serialize()), Rect::new(r.x + 20.0, r.y + 14.0, r.w - 40.0, 22.0), 13.0, t.text, true, Align::Left);
             p.icon(Icon::Info, Rect::new(r.x + 20.0, r.y + 48.0, 18.0, 18.0), t.icon);
-            p.text_in(s::permission_name(pp.kind), Rect::new(r.x + 46.0, r.y + 46.0, r.w - 66.0, 22.0), 13.0, t.text, false, Align::Left);
+            // Acceso al almacenamiento: lo pide un marco y vale solo dentro de este sitio.
+            let what = match (pp.kind, tab.url().and_then(|u| u.host_str())) {
+                (rsm_protocol::PermissionKind::StorageAccess, Some(top)) => s::storage_access_prompt(top),
+                (k, _) => s::permission_name(k).to_string(),
+            };
+            let lines = crate::ui::wrap(p.fonts, &what, 13.0, r.w - 66.0);
+            for (i, line) in lines.iter().take(2).enumerate() {
+                p.text_in(line, Rect::new(r.x + 46.0, r.y + 46.0 + i as f32 * 20.0, r.w - 66.0, 22.0), 13.0, t.text, false, Align::Left);
+            }
             self.button(p, t, Rect::new(r.right() - 20.0 - 96.0, r.bottom() - 48.0, 96.0, 34.0), s::ALLOW, Hit::PermAllow, false);
             self.button(p, t, Rect::new(r.right() - 20.0 - 200.0, r.bottom() - 48.0, 96.0, 34.0), s::BLOCK, Hit::PermBlock, false);
         }
@@ -632,6 +761,7 @@ impl BrowserWindow {
         match ov {
             Overlay::Menu(m) => self.paint_menu(p, sh, t, m, l),
             Overlay::SiteInfo => super::pages::paint_site_info(p, self, sh, t, l),
+            Overlay::ThirdParty => super::pages::paint_third_party(p, self, sh, t, l),
             Overlay::Downloads => super::pages::paint_downloads_bubble(p, self, sh, t, l),
             Overlay::BookmarkAdded(added) => {
                 let r = Rect::new(l.star.right() - 320.0, l.star.bottom() + 10.0, 320.0, 124.0);

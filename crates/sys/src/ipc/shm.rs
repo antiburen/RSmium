@@ -170,6 +170,16 @@ impl SharedMemory {
         self.access
     }
 
+    /// Inicio de la vista para quien copia directamente de ella (la GPU sube texturas desde
+    /// aqui). Solo dentro de este crate y con el rango comprobado con [`Self::check_range`].
+    pub(crate) fn base_ptr(&self) -> *const u8 {
+        self.ptr.as_ptr()
+    }
+
+    pub(crate) fn check_range(&self, offset: usize, n: usize) -> io::Result<()> {
+        self.range(offset, n)
+    }
+
     fn range(&self, offset: usize, n: usize) -> io::Result<()> {
         match offset.checked_add(n) {
             Some(end) if end <= self.len => Ok(()),

@@ -49,6 +49,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-idb"
+version = "0.1.0"
+dependencies = [
+ "rsm-codec",
+]
+
+[[package]]
 name = "rsm-image"
 version = "0.1.0"
 dependencies = [
@@ -107,10 +114,15 @@ dependencies = [
  "rsm-css",
  "rsm-dom",
  "rsm-html",
+ "rsm-idb",
  "rsm-js",
  "rsm-media",
  "rsm-url",
 ]
+
+[[package]]
+name = "rsm-xtask"
+version = "0.1.0"
 
 [[package]]
 name = "rsmium"
@@ -119,6 +131,7 @@ dependencies = [
  "rsm-codec",
  "rsm-engine",
  "rsm-gfx",
+ "rsm-idb",
  "rsm-image",
  "rsm-media",
  "rsm-net",
@@ -126,4 +139,5 @@ dependencies = [
  "rsm-sys",
  "rsm-text",
  "rsm-url",
+ "rsm-webapi",
 ]

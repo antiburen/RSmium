@@ -20,6 +20,18 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
+#[test]
+fn gpu_child_entry() {
+    if rsm_sys::sandbox::is_sandboxed_child() {
+        rsmium::gpu::child_entry();
+    }
+}
+
+fn gpu_on() -> rsmium::host::gpu::GpuConfig {
+    rsmium::host::gpu::GpuConfig { enabled: true, launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()), ..Default::default() }
+}
+
 #[test]
 fn renderer_child_entry() {
     if sandbox::is_sandboxed_child() {
@@ -100,6 +112,7 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
         launch_env: env,
         ping_interval: Duration::from_millis(300),
         hang_timeout: Duration::from_secs(3),
+        gpu: gpu_on(),
         ..HostConfig::default()
     };
     Processes::new(cfg, fonts(), Arc::new(|| {}))
@@ -346,6 +359,52 @@ fn hostile_main() -> ! {
                 }
             }
         }
+        "ws_duplicado" => {
+            let open = |socket| ToBrowser::WsOpen { page, doc, socket, url: "ws://127.0.0.1:1/".into(), protocols: vec![] };
+            send(&open(1));
+            send(&open(1));
+        }
+        "ws_ajeno" => {
+            // Abrir en un documento que no existe, o una orden con codigo de cierre invalido.
+            send(&ToBrowser::WsOpen { page, doc: doc + 7, socket: 1, url: "ws://127.0.0.1:1/".into(), protocols: vec![] });
+        }
+        "sockets" => {
+            let open = |socket, url: &str| ToBrowser::WsOpen { page, doc, socket, url: url.into(), protocols: vec!["chat".into()] };
+            send(&open(1, &format!("ws://127.0.0.1:{port2}/eco")));
+            // Sin cifrar hacia un host que no es la propia maquina, y un esquema que no es de WebSocket.
+            send(&open(2, "ws://publico.invalid/x"));
+            send(&open(3, "ftp://127.0.0.1/x"));
+            // Ordenes sobre conexiones que no existen: se ignoran.
+            send(&ToBrowser::WsSend { page, doc, socket: 99, binary: false, data: rsm_protocol::Bytes(b"x".to_vec()) });
+            send(&ToBrowser::WsClose { page, doc, socket: 98, code: None, reason: String::new() });
+            let mut closed = 0;
+            let mut sent_text = false;
+            while closed < 3 {
+                let Ok(b) = chan.recv() else { break };
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::WsOpened { socket, protocol, .. }) => {
+                        send(&report(format!("abierto {socket} {protocol}")));
+                        if !sent_text {
+                            sent_text = true;
+                            send(&ToBrowser::WsSend { page, doc, socket, binary: false, data: rsm_protocol::Bytes(b"hola".to_vec()) });
+                        }
+                    }
+                    Ok(ToRenderer::WsMessage { socket, binary, data, .. }) => {
+                        send(&report(format!("mensaje {socket} {binary} {}", String::from_utf8_lossy(&data.0))));
+                        send(&ToBrowser::WsClose { page, doc, socket, code: Some(1000), reason: "fin".into() });
+                    }
+                    Ok(ToRenderer::WsFailed { socket, .. }) => {
+                        send(&report(format!("fallo {socket}")));
+                    }
+                    Ok(ToRenderer::WsClosed { socket, code, clean, .. }) => {
+                        closed += 1;
+                        send(&report(format!("cerrado {socket} {code} {clean}")));
+                    }
+                    _ => {}
+                }
+            }
+            send(&report("terminado".into()));
+        }
         "peticiones" => {
             send(&fetch(page, doc, 1, "file:///C:/Windows/win.ini", vec![]));
             let headers = vec![("Origin".into(), "https://victima.example".into()), ("Cookie".into(), "robada=1".into())];
@@ -442,6 +501,7 @@ fn renderer_over_memory_limit_is_killed() {
         launch_args: ["hostile_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: vec![("RSM_HOSTIL".into(), "memoria".into())],
         soft_memory_limit: 128 << 20,
+        gpu: gpu_on(),
         ..HostConfig::default()
     };
     let mut p = Processes::new(cfg, fonts(), Arc::new(|| {}));
@@ -454,6 +514,98 @@ fn renderer_over_memory_limit_is_killed() {
 fn hostile_flood_is_killed() {
     let v = expect_killed("inundacion");
     assert!(v[0].contains("mensajes"), "{v:?}");
+}
+
+/// Servidor WebSocket de eco; guarda la cabecera del apreton de manos.
+fn ws_server() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let log2 = log.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let log = log2.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 1];
+                while !buf.ends_with(b"\r\n\r\n") {
+                    if s.read_exact(&mut b).is_err() {
+                        return;
+                    }
+                    buf.push(b[0]);
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                log.lock().unwrap().push(head.clone());
+                let key = head.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap_or("").trim().to_string();
+                let digest = rsm_sys::crypto::hash(rsm_sys::crypto::HashAlg::Sha1, format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()).unwrap();
+                let reply = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\nSec-WebSocket-Protocol: chat\r\n\r\n",
+                    rsm_codec::base64::encode(&digest)
+                );
+                if s.write_all(reply.as_bytes()).is_err() {
+                    return;
+                }
+                loop {
+                    let mut h = [0u8; 2];
+                    if s.read_exact(&mut h).is_err() {
+                        return;
+                    }
+                    let len = (h[1] & 0x7F) as usize;
+                    let mut mask = [0u8; 4];
+                    if s.read_exact(&mut mask).is_err() {
+                        return;
+                    }
+                    let mut p = vec![0u8; len];
+                    if s.read_exact(&mut p).is_err() {
+                        return;
+                    }
+                    for (i, x) in p.iter_mut().enumerate() {
+                        *x ^= mask[i & 3];
+                    }
+                    let op = h[0] & 0x0F;
+                    let mut out = vec![0x80 | op, len as u8];
+                    out.extend_from_slice(&p);
+                    if s.write_all(&out).is_err() || op == 8 {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, log)
+}
+
+#[test]
+fn websockets_are_opened_by_the_browser_and_mediated() {
+    let (wsport, wslog) = ws_server();
+    let (mut p, page, _) = hostile("sockets", vec![("RSM_PUERTO2".into(), wsport.to_string().into())]);
+    let end = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("terminado")) {
+        pump_until(&mut p, Duration::from_millis(300), |_| false);
+    }
+    let joined = p.console(page).join("\n");
+    println!("{joined}");
+    assert!(joined.contains("terminado"), "{joined}");
+    assert!(joined.contains("abierto 1 chat"), "{joined}");
+    assert!(joined.contains("mensaje 1 false hola"), "{joined}");
+    assert!(joined.contains("cerrado 1 1005 true") || joined.contains("cerrado 1 1000 true"), "{joined}");
+    // Las que la politica no admite fallan sin tocar la red.
+    assert!(joined.contains("fallo 2") && joined.contains("cerrado 2 1006 false"), "{joined}");
+    assert!(joined.contains("fallo 3") && joined.contains("cerrado 3 1006 false"), "{joined}");
+    // El servidor vio el origen del documento puesto por el navegador.
+    let head = wslog.lock().unwrap().join("\n");
+    assert!(head.contains("Origin: http://127.0.0.1:"), "{head}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+}
+
+#[test]
+fn hostile_websocket_orders_are_killed() {
+    let v = expect_killed("ws_duplicado");
+    assert!(v[0].contains("repetido"), "{v:?}");
+    let v = expect_killed("ws_ajeno");
+    assert!(v[0].contains("documento"), "{v:?}");
 }
 
 #[test]

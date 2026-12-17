@@ -356,6 +356,14 @@ unsafe extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> HMODULE;
     pub fn GetProcAddress(module: HMODULE, name: *const u8) -> *mut c_void;
     pub fn CloseHandle(h: HANDLE) -> BOOL;
+    pub fn FreeLibrary(module: HMODULE) -> BOOL;
+    pub safe fn SetErrorMode(mode: u32) -> u32;
+    pub safe fn GetErrorMode() -> u32;
+    pub fn GetProcessTimes(p: HANDLE, creation: *mut FILETIME, exit: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
+    pub fn QueryProcessCycleTime(p: HANDLE, cycles: *mut u64) -> BOOL;
+    pub fn QueryThreadCycleTime(t: HANDLE, cycles: *mut u64) -> BOOL;
+    pub fn GetSystemTimes(idle: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
+    pub fn GetThreadTimes(t: HANDLE, creation: *mut FILETIME, exit: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
     pub fn CreateNamedPipeW(
         name: *const u16,
         open_mode: u32,
@@ -432,6 +440,7 @@ unsafe extern "system" {
     pub fn CreateMemoryResourceNotification(kind: i32) -> HANDLE;
     pub fn QueryMemoryResourceNotification(h: HANDLE, state: *mut BOOL) -> BOOL;
     pub fn CreateMutexW(sa: *const SECURITY_ATTRIBUTES, owner: BOOL, name: *const u16) -> HANDLE;
+    pub fn ReleaseMutex(m: HANDLE) -> BOOL;
     pub fn SetPriorityClass(h: HANDLE, class: u32) -> BOOL;
     pub fn GetCurrentThread() -> HANDLE;
     pub fn SetThreadPriority(h: HANDLE, priority: i32) -> BOOL;

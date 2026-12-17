@@ -42,6 +42,8 @@ pub enum Hit {
     Star,
     Zoom,
     Popup,
+    /// Indicador de cookies de terceros en el omnibox.
+    ThirdParty,
     Downloads,
     AppMenu,
     Bookmark(usize),
@@ -107,6 +109,8 @@ pub struct Menu {
 pub enum Overlay {
     Menu(Menu),
     SiteInfo,
+    /// Burbuja del indicador de cookies de terceros.
+    ThirdParty,
     Downloads,
     BookmarkAdded(bool),
 }
@@ -172,6 +176,7 @@ pub struct Layout {
     pub star: Rect,
     pub zoom: Option<Rect>,
     pub popup: Option<Rect>,
+    pub third_party: Option<Rect>,
     pub downloads: Option<Rect>,
     pub menu: Rect,
     pub find: Option<Rect>,
@@ -180,6 +185,16 @@ pub struct Layout {
 
 pub struct BrowserWindow {
     pub win: Window,
+    /// Presentacion por el proceso de GPU; sin ella, GDI.
+    pub gpu: Option<crate::host::gpu::GpuWindow>,
+    /// Ultima vez que se intento crear `gpu` (epoca del proceso de GPU).
+    pub gpu_epoch: Option<u32>,
+    /// Superficie pedida y aun sin respuesta (mientras, GDI).
+    pub gpu_pending: Option<crate::host::gpu::GpuPending>,
+    /// Tras un fallo de esta ventana, cuando volver a intentarlo.
+    pub gpu_retry: Option<Instant>,
+    /// Solo cambio un fotograma de video que compone el proceso de GPU: se presenta sin pintar.
+    pub gpu_video_dirty: bool,
     pub incognito: bool,
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -203,6 +218,9 @@ pub struct BrowserWindow {
     pub omni: Omnibox,
     pub find: FindBar,
     pub overlay: Option<Overlay>,
+    /// Indicador de cookies de terceros del sitio de la pestana activa: `Some(true)` si tiene
+    /// excepcion, `Some(false)` si alguna se bloqueo, `None` si no hay nada que mostrar.
+    pub third_party: Option<bool>,
     pub drag: Option<TabDrag>,
     pub page_actions: Vec<PageAction>,
     pub page_ui: PageUi,
@@ -267,12 +285,18 @@ impl BrowserWindow {
             drag: None,
             page_actions: Vec::new(),
             page_ui: PageUi { clear_range: 4, clear_flags: 1 | 2 | 4, ..PageUi::default() },
+            third_party: None,
             layout: Layout::default(),
             frozen_tab_w: None,
             content_buttons: 0,
             cursor: Cursor::Arrow,
             dark,
             last_paint: None,
+            gpu: None,
+            gpu_epoch: None,
+            gpu_pending: None,
+            gpu_retry: None,
+            gpu_video_dirty: false,
             page_focus: None,
         }
     }
@@ -413,6 +437,10 @@ impl BrowserWindow {
         if t.is_some_and(|t| t.opener_popup_blocked.is_some()) {
             ix -= 30.0;
             l.popup = Some(Rect::new(ix, oy + 4.0, 28.0, 28.0));
+        }
+        if self.third_party.is_some() {
+            ix -= 30.0;
+            l.third_party = Some(Rect::new(ix, oy + 4.0, 28.0, 28.0));
         }
         if self.find.open {
             let fw = 380.0f32.min(w - 16.0);
@@ -862,6 +890,11 @@ impl BrowserWindow {
             Hit::Star => out.push(Cmd::ToggleBookmark),
             Hit::Zoom => out.push(Cmd::ZoomReset),
             Hit::Popup => out.push(Cmd::OpenPopup),
+            Hit::ThirdParty => {
+                self.overlay = if matches!(self.overlay, Some(Overlay::ThirdParty)) { None } else { Some(Overlay::ThirdParty) };
+                self.blur_omnibox();
+                self.redraw();
+            }
             Hit::Downloads => {
                 self.overlay = if matches!(self.overlay, Some(Overlay::Downloads)) { None } else { Some(Overlay::Downloads) };
                 self.redraw();
@@ -936,6 +969,7 @@ impl BrowserWindow {
                     (Some(Overlay::SiteInfo), 1) => Some(Cmd::ResetPermissions),
                     (Some(Overlay::SiteInfo), 2) => Some(Cmd::ZoomReset),
                     (Some(Overlay::SiteInfo), 3) => Some(Cmd::ToggleSiteScripts),
+                    (Some(Overlay::SiteInfo), 4) | (Some(Overlay::ThirdParty), 0) => Some(Cmd::ToggleThirdPartyCookies),
                     _ => None,
                 };
                 self.close_overlay();

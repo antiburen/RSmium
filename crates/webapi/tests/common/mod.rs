@@ -28,9 +28,15 @@ pub struct Shared {
     pub rects: RefCell<Vec<(String, Rect)>>,
     pub media: RefCell<Vec<String>>,
     pub titles: RefCell<Vec<String>>,
+    /// WebSocket: lo que pidieron las paginas, como texto (`open:url|p1,p2`, `send:id:texto`...).
+    pub ws: RefCell<Vec<String>>,
     pub next_id: Cell<u64>,
     pub seed: Cell<u64>,
     pub threads: Arc<TestThreads>,
+    /// Ultimo estado de cada animacion de `Element.animate()` que se paso al `Host`.
+    pub animations: RefCell<BTreeMap<u64, Option<ScriptAnimation>>>,
+    /// Corrientes de IndexedDB enviadas: (contexto, bytes).
+    pub idb: RefCell<Vec<(u32, Vec<u8>)>>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -59,6 +65,9 @@ impl Host for TestHost {
     }
     fn alert(&mut self, message: &str) {
         self.0.alerts.borrow_mut().push(message.to_string());
+    }
+    fn script_animation(&mut self, _doc: &Document, _node: NodeId, id: u64, animation: Option<&ScriptAnimation>) {
+        self.0.animations.borrow_mut().insert(id, animation.cloned());
     }
     fn confirm(&mut self, _message: &str) -> bool {
         true
@@ -96,6 +105,25 @@ impl Host for TestHost {
     }
     fn abort_fetch(&mut self, id: RequestId) {
         self.0.aborted.borrow_mut().push(id);
+    }
+    fn ws_open(&mut self, request: WsOpen) -> Option<WsId> {
+        let id = self.0.next_id.get() + 1;
+        self.0.next_id.set(id);
+        self.0.ws.borrow_mut().push(format!("open:{id}:{}|{}", request.url, request.protocols.join(",")));
+        Some(id)
+    }
+    fn ws_send(&mut self, id: WsId, data: WsData) {
+        let d = match data {
+            WsData::Text(s) => format!("text:{s}"),
+            WsData::Binary(b) => format!("bin:{b:?}"),
+        };
+        self.0.ws.borrow_mut().push(format!("send:{id}:{d}"));
+    }
+    fn ws_close(&mut self, id: WsId, code: Option<u16>, reason: &str) {
+        self.0.ws.borrow_mut().push(format!("close:{id}:{code:?}:{reason}"));
+    }
+    fn ws_abort(&mut self, id: WsId) {
+        self.0.ws.borrow_mut().push(format!("abort:{id}"));
     }
     fn navigate(&mut self, request: NavigationRequest) {
         self.0.navigations.borrow_mut().push(request);
@@ -162,6 +190,9 @@ impl Host for TestHost {
     }
     fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>> {
         Some(self.0.threads.clone())
+    }
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.0.idb.borrow_mut().push((ctx, data));
     }
 }
 

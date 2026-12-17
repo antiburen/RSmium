@@ -9,11 +9,12 @@ use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
 
 /// Version de este protocolo.
-pub const MEDIA_PROTOCOL_VERSION: u16 = 3;
+pub const MEDIA_PROTOCOL_VERSION: u16 = 4;
 /// Trozo maximo de datos del medio por mensaje.
 pub const MAX_MEDIA_CHUNK: usize = 256 << 10;
-/// Mensaje maximo en cualquiera de los dos sentidos.
-pub const MAX_MEDIA_MESSAGE: usize = MAX_MEDIA_CHUNK + 1024;
+/// Mensaje maximo en cualquiera de los dos sentidos (el mayor: un paquete de video para el
+/// proceso de GPU).
+pub const MAX_MEDIA_MESSAGE: usize = crate::gpu::MAX_GPU_PACKET + 1024;
 /// Tamano maximo que el proceso de medios puede pedir que se le adelante.
 pub const MAX_MEDIA_WINDOW: u64 = 64 << 20;
 /// Formatos distintos que se anuncian.
@@ -25,8 +26,9 @@ wire_enum! {
         /// Pide la lista de formatos que este proceso decodifica de verdad.
         Probe = 1 {},
         /// Abre un reproductor. `container`: ver `rsm_media::mime::Container`. `length` < 0:
-        /// desconocida. `control` y `audio`: memoria compartida valida en este proceso.
-        Open = 2 { player: PlayerId, container: u8, length: i64, seekable: bool, control: u64, audio: u64, audio_len: u64 },
+        /// desconocida. `control` y `audio`: memoria compartida valida en este proceso. `gpu`: el
+        /// video H.264 se decodifica en el proceso de GPU (mensajes `Gpu*`).
+        Open = 2 { player: PlayerId, container: u8, length: i64, seekable: bool, control: u64, audio: u64, audio_len: u64, gpu: bool },
         /// Bytes del medio a partir de `offset`, de la descarga numero `stream` (ver `Want`).
         Data = 3 { player: PlayerId, stream: u32, offset: u64, data: Bytes },
         /// La descarga termino en `offset` (fin del recurso si `error` es falso).
@@ -39,8 +41,18 @@ wire_enum! {
         Close = 8 { player: PlayerId },
         Shutdown = 9 {},
         /// Abre un reproductor de Media Source Extensions: los datos llegan con `Mse`.
-        OpenMse = 10 { player: PlayerId, control: u64, audio: u64, audio_len: u64 },
+        OpenMse = 10 { player: PlayerId, control: u64, audio: u64, audio_len: u64, gpu: bool },
         Mse = 11 { player: PlayerId, op: MseOp },
+        /// Respuesta del proceso de GPU a `GpuOpen`.
+        GpuOpened = 12 { player: PlayerId, ok: bool },
+        /// Fotograma decodificado que se queda en la GPU con el numero `frame`.
+        GpuFrame = 13 { player: PlayerId, generation: u32, frame: u32, time: i64, duration: i64, width: u32, height: u32 },
+        GpuDrained = 14 { player: PlayerId, generation: u32 },
+        /// El proceso de GPU fallo o murio: se sigue por software.
+        GpuLost = 15 { player: PlayerId },
+        /// Ya se puede decodificar en el proceso de GPU: el reproductor pasa en el siguiente
+        /// fotograma clave.
+        GpuReady = 16 { player: PlayerId },
     }
 }
 
@@ -64,6 +76,17 @@ wire_enum! {
         Error = 10 { player: PlayerId, code: u8, message: String },
         /// Hay un fotograma nuevo publicado en la memoria compartida.
         Frame = 11 { player: PlayerId },
+        /// Decodificar el video en el proceso de GPU. `config`: SPS y PPS con codigos de inicio.
+        GpuOpen = 12 { player: PlayerId, codec: u8, width: u32, height: u32, config: Bytes },
+        /// Muestra comprimida (Annex B) para el decodificador del proceso de GPU.
+        GpuPacket = 13 { player: PlayerId, generation: u32, time: i64, duration: i64, key: bool, data: Bytes },
+        GpuFlush = 14 { player: PlayerId, generation: u32 },
+        GpuDrain = 15 { player: PlayerId, generation: u32 },
+        /// Ya no hacen falta este fotograma ni los anteriores no mostrados.
+        GpuRelease = 16 { player: PlayerId, frame: u32 },
+        /// Toca mostrar este fotograma (como `Frame`, pero el fotograma esta en la GPU).
+        GpuShow = 17 { player: PlayerId, frame: u32 },
+        GpuClose = 18 { player: PlayerId },
     }
 }
 
@@ -104,6 +127,7 @@ impl ToMedia {
             ToMedia::OpenMse { audio_len, .. } => check(*audio_len <= 64 << 20, "apertura"),
             ToMedia::Mse { op, .. } => check(op.is_valid(), "MediaSource"),
             ToMedia::Data { data, .. } => check(data.0.len() <= MAX_MEDIA_CHUNK, "trozo"),
+            ToMedia::GpuFrame { time, duration, width, height, .. } => check(*time >= 0 && *duration >= 0 && side(*width) && side(*height), "fotograma"),
             ToMedia::Frames { len, width, height, .. } => check(side(*width) && side(*height) && *len <= 1 << 30, "fotogramas"),
             ToMedia::Seek { ticks, .. } => check((0..=MAX_MEDIA_TICKS).contains(ticks), "salto"),
             _ => Ok(()),
@@ -145,6 +169,8 @@ impl FromMedia {
             FromMedia::Buffered { ranges, .. } => check(ranges.len() <= 16 && ranges.iter().all(|r| r.0 <= r.1), "tramos"),
             FromMedia::Seeked { ticks, .. } => check((0..=MAX_MEDIA_TICKS).contains(ticks), "salto"),
             FromMedia::Error { code, message, .. } => check((2..=4).contains(code) && message.len() <= 256, "error"),
+            FromMedia::GpuOpen { codec, width, height, config, .. } => check((crate::gpu::VIDEO_CODEC_H264..=crate::gpu::VIDEO_CODEC_VP9).contains(codec) && side(*width) && side(*height) && config.0.len() <= crate::gpu::MAX_VIDEO_CONFIG, "video"),
+            FromMedia::GpuPacket { time, duration, data, .. } => check(*time >= 0 && *duration >= 0 && !data.0.is_empty() && data.0.len() <= crate::gpu::MAX_GPU_PACKET, "paquete"),
             _ => Ok(()),
         }
     }
@@ -158,7 +184,9 @@ mod tests {
     fn round_trip_and_validation() {
         let to = [
             ToMedia::Probe {},
-            ToMedia::Open { player: 3, container: 1, length: -1, seekable: true, control: 7, audio: 8, audio_len: 4096 },
+            ToMedia::Open { player: 3, container: 1, length: -1, seekable: true, control: 7, audio: 8, audio_len: 4096, gpu: true },
+            ToMedia::GpuFrame { player: 3, generation: 1, frame: 2, time: 0, duration: 1, width: 1920, height: 1080 },
+            ToMedia::GpuLost { player: 3 },
             ToMedia::Data { player: 3, stream: 1, offset: 1 << 40, data: Bytes(vec![1, 2, 3]) },
             ToMedia::DataEnd { player: 3, stream: 1, offset: 9, error: true },
             ToMedia::Frames { player: 3, handle: 5, len: 1 << 20, width: 640, height: 360 },
@@ -182,6 +210,9 @@ mod tests {
             FromMedia::Ended { player: 1 },
             FromMedia::Error { player: 1, code: 3, message: "x".into() },
             FromMedia::Frame { player: 1 },
+            FromMedia::GpuOpen { player: 1, codec: 1, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1]) },
+            FromMedia::GpuPacket { player: 1, generation: 0, time: 0, duration: 1, key: true, data: Bytes(vec![1; 300_000]) },
+            FromMedia::GpuShow { player: 1, frame: 3 },
         ];
         for m in from {
             assert_eq!(FromMedia::decode(&m.encode()).unwrap(), m);
@@ -197,6 +228,9 @@ mod tests {
             FromMedia::Buffered { player: 1, ranges: vec![(5, 1)] },
             FromMedia::Error { player: 1, code: 1, message: String::new() },
             FromMedia::Formats { formats: vec!["../x".into()] },
+            FromMedia::GpuPacket { player: 1, generation: 0, time: -5, duration: 1, key: true, data: Bytes(vec![1]) },
+            FromMedia::GpuPacket { player: 1, generation: 0, time: 0, duration: 1, key: true, data: Bytes(vec![]) },
+            FromMedia::GpuOpen { player: 1, codec: 1, width: 0, height: 1080, config: Bytes(vec![]) },
         ] {
             assert!(FromMedia::decode(&bad.encode()).is_err(), "{bad:?}");
         }
