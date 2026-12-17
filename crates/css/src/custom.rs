@@ -89,6 +89,24 @@ impl CustomMap {
     fn is_empty(&self) -> bool {
         self.parent.is_none() && self.own.is_empty()
     }
+
+    /// Bits ([`var_bit`]) de las variables con distinto valor en los dos mapas.
+    pub(crate) fn changed_bits(&self, o: &CustomMap) -> u64 {
+        let mut bits = 0;
+        for n in self.names().into_iter().chain(o.names()) {
+            if bits & var_bit(&n) == 0 && self.get(&n) != o.get(&n) {
+                bits |= var_bit(&n);
+            }
+        }
+        bits
+    }
+}
+
+/// Resumen de un conjunto de nombres de variables en 64 bits (un bit por nombre, con
+/// colisiones): si dos resumenes no comparten bits, los conjuntos no comparten nombres.
+pub(crate) fn var_bit(name: &str) -> u64 {
+    let h = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    1 << (h % 64)
 }
 
 /// Valores de `env()`. No se exponen datos del dispositivo: las zonas seguras son nulas.

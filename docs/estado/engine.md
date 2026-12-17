@@ -25,7 +25,7 @@ No soportado o pendiente:
 - Shadow DOM: estilo, layout, pintura y punteria usan el árbol aplanado; las `<link>` de hojas dentro de una sombra
   no se cargan.
 - Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
-  cascada; `scroll` solo se avisa para el documento; los eventos de transición no llevan `propertyName`; la selección
+  cascada; `scroll` solo se avisa para el documento; la selección
   hecha por scripts no se pinta; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
@@ -57,6 +57,9 @@ No soportado o pendiente:
   segunda cifra es `load`; aquí, además, que no quede trabajo en otros hilos.
 - Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
   basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
+- Transiciones y animaciones CSS avisan con todos sus eventos (`transitionrun/start/end/cancel`, `animationstart/iteration/end/cancel`)
+  con `propertyName` o `animationName` y `elapsedTime`; una transición interrumpida sigue desde el valor que mostraba y, al
+  invertirse, se acorta como en la especificación. Sin eventos ni transiciones en pseudoelementos.
 - Filtros SVG, `border-image`, `background-blend-mode`; máscaras por luminancia. `backdrop-filter` no se aplica
   dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
 - `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento y en `scrollIntoView()`; `scroll-snap-*` no.

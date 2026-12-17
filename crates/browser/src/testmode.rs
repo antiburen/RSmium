@@ -1,5 +1,6 @@
 //! Modo de prueba: un guion inyecta eventos en las propias ventanas (sin tocar el raton ni el
-//! teclado del sistema ni quitar el foco) y las captura con `Window::capture`.
+//! teclado del sistema ni quitar el foco) y las captura con `Window::capture`. El raton real se
+//! ignora mientras dura: el puntero de la pagina solo lo mueven `mover` y `clic`.
 //!
 //! Una orden por linea (`#` comenta). Coordenadas en DIP de la ventana:
 //! `esperar <ms>`, `esperar_carga`, `esperar_gpu [s]` (a que cada ventana presente por GPU o esta
@@ -31,6 +32,8 @@ pub struct Runner {
     max_gap: Duration,
     window: usize,
     base: PathBuf,
+    /// Ultima posicion del raton que movio el guion (px fisicos de la ventana).
+    mouse: Option<(i32, i32)>,
 }
 
 impl Runner {
@@ -38,7 +41,17 @@ impl Runner {
         let text = std::fs::read_to_string(path)?;
         let text = text.trim_start_matches('\u{FEFF}');
         let lines = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
-        Ok(Runner { lines, pc: 0, wait_until: None, wait_load: None, wait_gpu: None, last_step: None, max_gap: Duration::ZERO, window: 0, base: path.parent().map(Path::to_path_buf).unwrap_or_default() })
+        Ok(Runner { lines, pc: 0, wait_until: None, wait_load: None, wait_gpu: None, last_step: None, max_gap: Duration::ZERO, window: 0, base: path.parent().map(Path::to_path_buf).unwrap_or_default(), mouse: None })
+    }
+
+    /// El raton real del sistema no participa en la prueba: solo pasan los movimientos que
+    /// publico el propio guion con `mover`.
+    pub fn mouse_allowed(&self, ev: &WindowEvent) -> bool {
+        match ev {
+            WindowEvent::MouseMove { x, y, area: HitArea::Client, .. } => self.mouse == Some((*x, *y)),
+            WindowEvent::MouseMove { .. } | WindowEvent::MouseLeave => false,
+            _ => true,
+        }
     }
 
     fn path(&self, p: &str) -> PathBuf {
@@ -116,7 +129,11 @@ impl Runner {
                 }
                 "teclear" => app.window_event(el, w, WindowEvent::Text(rest.to_string())),
                 // Mensaje real de raton publicado a la propia ventana (pasa por el bucle de eventos).
-                "mover" => app.windows[w].win.simulate_mouse_move(px(num(0)), px(num(1))),
+                "mover" => {
+                    let (x, y) = (px(num(0)), px(num(1)));
+                    self.mouse = Some((x, y));
+                    app.windows[w].win.simulate_mouse_move(x, y);
+                }
                 "simular" => simulate(app, w, rest),
                 "clic" => {
                     let (x, y) = (px(num(0)), px(num(1)));
@@ -127,6 +144,7 @@ impl Runner {
                     };
                     let clicks = if args.get(2) == Some(&"doble") { 2 } else { 1 };
                     let m = Modifiers::default();
+                    self.mouse = Some((x, y));
                     app.window_event(el, w, WindowEvent::MouseMove { x, y, area: HitArea::Client, mods: m });
                     app.window_event(el, w, WindowEvent::MouseDown { button, x, y, area: HitArea::Client, clicks, mods: m });
                     if w < app.windows.len() {

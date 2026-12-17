@@ -662,7 +662,24 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("availTop", |_, _, _| num(0.0))
         .getter("colorDepth", |_, _, _| num(24.0))
         .getter("pixelDepth", |_, _, _| num(24.0))
+        .getter("orientation", win_obj("ScreenOrientation", "screenOrientation"))
         .obj(rt, reg);
+    // Orientacion de una pantalla de escritorio: la del viewport redondeado, sin giro ni bloqueo.
+    let orientation = Cls::new(cx, "ScreenOrientation")
+        .parent(reg.get("EventTarget"))
+        .getter("type", |cx, rt, _| {
+            let (w, h) = screen_size(cx);
+            sv(rt, if w >= h { "landscape-primary" } else { "portrait-primary" })
+        })
+        .getter("angle", |_, _, _| num(0.0))
+        .method("lock", 1, |cx, rt, _| {
+            let p = rt.create_promise();
+            let e = dom_err(cx, rt, "NotSupportedError", "screen.orientation.lock() is not available on this device.");
+            rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
+            Ok(p)
+        })
+        .method("unlock", 0, |_, _, _| UNDEF);
+    events::handler_props(orientation, &["change"]).obj(rt, reg);
     let mql = Cls::new(cx, "MediaQueryList")
         .parent(reg.get("EventTarget"))
         .getter("media", |cx, rt, call| {

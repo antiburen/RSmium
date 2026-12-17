@@ -125,6 +125,20 @@ pub(crate) struct Scratch {
     /// La ultima cascada tomo del padre alguna propiedad que no se hereda (`inherit`
     /// explicito): ese elemento depende de algo mas que de lo heredable del padre.
     pub(crate) parent_dep: bool,
+    /// Variables heredadas de las que depende la ultima cascada, resumidas con
+    /// [`crate::custom::var_bit`]; todos los bits si declaro propiedades personalizadas.
+    pub(crate) var_refs: u64,
+    /// Propiedades heredadas independientes ([`INDEPENDENT`]) que la ultima cascada declaro.
+    pub(crate) declared_indep: u8,
+}
+
+/// Propiedades heredadas que nada mas usa al calcular (como las "independent inherited
+/// properties" de Blink): si en el padre solo cambian ellas, un hijo que no las declara las
+/// copia sin pasar por la cascada.
+pub(crate) const INDEPENDENT: [LonghandId; 2] = [LonghandId::visibility, LonghandId::pointer_events];
+
+pub(crate) fn independent_bit(id: LonghandId) -> u8 {
+    INDEPENDENT.iter().position(|x| *x == id).map_or(0, |i| 1 << i)
 }
 
 impl Default for Scratch {
@@ -134,6 +148,8 @@ impl Default for Scratch {
             slots: vec![0; LonghandId::COUNT],
             touched: Vec::new(),
             parent_dep: false,
+            var_refs: 0,
+            declared_indep: 0,
         }
     }
 }
@@ -530,6 +546,7 @@ pub(crate) fn cascade(
     let mut custom: HashMap<&Rc<str>, Option<&Value>> = HashMap::new();
     let mut custom_floors: HashMap<&Rc<str>, Floor> = HashMap::new();
     let mut rank = 0;
+    let mut var_refs = 0u64;
     scratch.touched.clear();
     for a in applied {
         for d in a.block.declarations().iter().rev().filter(|d| d.important == a.important) {
@@ -562,6 +579,15 @@ pub(crate) fn cascade(
                         rank,
                         important: a.important,
                     };
+                    if let Value::Raw(r) = &d.value
+                        && r.has_vars
+                    {
+                        var_refs |= if r.deps.is_empty() {
+                            u64::MAX
+                        } else {
+                            r.deps.iter().fold(0, |b, n| b | crate::custom::var_bit(n))
+                        };
+                    }
                     winners.set(*l, w);
                 }
                 DeclId::Custom(name) => {
@@ -597,6 +623,10 @@ pub(crate) fn cascade(
         }
     }
 
+    if !custom.is_empty() || !custom_floors.is_empty() {
+        var_refs = u64::MAX;
+    }
+    scratch.declared_indep = scratch.touched.iter().fold(0, |m, id| m | independent_bit(*id));
     let mut style = ComputedStyle::inheriting(parent, env.initial);
     if !custom.is_empty() {
         let list = custom.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
@@ -660,5 +690,6 @@ pub(crate) fn cascade(
     }
     c.adjust(input);
     scratch.parent_dep = c.parent_dep;
+    scratch.var_refs = var_refs;
     c.style
 }

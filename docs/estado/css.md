@@ -21,6 +21,10 @@ No soportado o pendiente:
   anteriores; una hoja nueva o retirada cuyas reglas exigen todas algún nombre, solo a esos elementos. Recalculan todo:
   `:has()` anidados o seguidos de `+`/`~`, hojas con `@font-face`, `@keyframes`, capas, importaciones o anidamiento, y
   reglas cuyo sujeto no exige nombre (`*`, `:root`) cuando cambia algo de lo que dependen.
+- Si a un elemento solo le cambian variables (`--x`) o `visibility`/`pointer-events`, sus descendientes que no usan
+  esas variables (con `var()`) ni declaran esas propiedades las copian sin pasar por la cascada. Un `:has()` fuera
+  del sujeto (`body:has(.x) .item`) y los combinadores de hermanos que bajan (`.a ~ .b .c`) recalculan del subárbol
+  solo a los posibles sujetos; con un sujeto sin nombre (`.b > *`), el subárbol del compuesto de su izquierda.
 - Insertar o quitar texto solo afecta a `:has()` si hay `:empty` dentro de él. Si a un elemento solo le cambia lo que
   no se hereda, de sus hijos se recalculan los que lo piden con `inherit`.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.

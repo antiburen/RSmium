@@ -48,6 +48,12 @@ struct ElementData {
     forced: bool,
     /// Tomo del padre algo que no se hereda: se recalcula aunque solo cambie eso del padre.
     parent_dep: bool,
+    /// Variables heredadas que usan el elemento, sus pseudoelementos o su estilo de visitado
+    /// ([`crate::custom::var_bit`]; todos los bits si declara propiedades personalizadas).
+    var_refs: u64,
+    /// Propiedades independientes que declaran el elemento, sus pseudoelementos o su estilo de
+    /// visitado ([`crate::cascade::INDEPENDENT`]).
+    declared_indep: u8,
 }
 
 /// Colores con los que se pinta un elemento que esta dentro de un enlace visitado. No deben
@@ -69,6 +75,8 @@ struct CacheEntry {
     extra: u64,
     style: Rc<ComputedStyle>,
     parent_dep: bool,
+    var_refs: u64,
+    declared_indep: u8,
 }
 
 /// Estilos ya calculados, por el conjunto de declaraciones aplicadas y el estilo del padre.
@@ -186,6 +194,9 @@ fn base_style(device: &Device) -> Rc<ComputedStyle> {
 
 enum Work {
     Enter(NodeId, bool),
+    /// Al padre solo le cambiaron variables o propiedades independientes y el elemento no
+    /// depende de ellas mas que por herencia: las toma sin pasar por la cascada.
+    Inherit(NodeId, (u64, u8)),
     Leave(NodeId),
 }
 
@@ -427,6 +438,8 @@ impl<'a> Pass<'a> {
         {
             self.stats.shared += 1;
             self.scratch.parent_dep = e.parent_dep;
+            self.scratch.var_refs = e.var_refs;
+            self.scratch.declared_indep = e.declared_indep;
             return e.style.clone();
         }
         let mut style = cascade(applied, input, &self.env, &mut self.scratch);
@@ -448,6 +461,8 @@ impl<'a> Pass<'a> {
                 extra,
                 style: style.clone(),
                 parent_dep: self.scratch.parent_dep,
+                var_refs: self.scratch.var_refs,
+                declared_indep: self.scratch.declared_indep,
             };
             self.cache.map.insert(key, entry);
         }
@@ -527,6 +542,8 @@ impl<'a> Pass<'a> {
         };
         let style = self.style_from(&applied, &input, false);
         let parent_dep = self.scratch.parent_dep;
+        let mut var_refs = self.scratch.var_refs;
+        let mut declared_indep = self.scratch.declared_indep;
         if is_root {
             self.root_font = Some(style.font.clone());
         }
@@ -559,6 +576,8 @@ impl<'a> Pass<'a> {
                     pseudo: true,
                 };
                 let ps = self.style_from(&applied, &input, false);
+                var_refs |= self.scratch.var_refs;
+                declared_indep |= self.scratch.declared_indep;
                 // Sin contenido, `::before` y `::after` no generan caja.
                 let generated = matches!(pseudo, PseudoElement::Before | PseudoElement::After);
                 if !generated || matches!(ps.misc.content, Content::Items(_)) {
@@ -580,11 +599,14 @@ impl<'a> Pass<'a> {
                 animated: animated.as_deref(),
                 pseudo: false,
             };
-            Some(self.style_from(&applied, &input, true))
+            let v = self.style_from(&applied, &input, true);
+            var_refs |= self.scratch.var_refs;
+            declared_indep |= self.scratch.declared_indep;
+            Some(v)
         } else {
             None
         };
-        ElementData { style, visited, pseudos, stamp: 0, forced: false, parent_dep }
+        ElementData { style, visited, pseudos, stamp: 0, forced: false, parent_dep, var_refs, declared_indep }
     }
 }
 
@@ -600,6 +622,47 @@ fn same_heritable(a: &ComputedStyle, b: &ComputedStyle) -> bool {
         && eq(&a.custom, &b.custom)
         && a.explicit_font_size == b.explicit_font_size
         && a.layout.display.is_flex_or_grid() == b.layout.display.is_flex_or_grid()
+}
+
+/// Lo que cambio de lo heredable cuando solo son variables ([`crate::custom::var_bit`]) o
+/// propiedades independientes ([`crate::cascade::INDEPENDENT`]); `None` si cambio algo mas.
+fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<(u64, u8)> {
+    fn eq<T: PartialEq>(x: &Rc<T>, y: &Rc<T>) -> bool {
+        Rc::ptr_eq(x, y) || x == y
+    }
+    let rest = eq(&a.font, &b.font)
+        && eq(&a.text, &b.text)
+        && a.explicit_font_size == b.explicit_font_size
+        && a.layout.display.is_flex_or_grid() == b.layout.display.is_flex_or_grid();
+    if !rest {
+        return None;
+    }
+    let mut indep = 0;
+    if !eq(&a.inherited, &b.inherited) {
+        let mut c = b.clone();
+        for (i, id) in crate::cascade::INDEPENDENT.iter().enumerate() {
+            if a.get(*id) != b.get(*id) {
+                indep |= 1 << i;
+                c.copy_from(*id, a);
+            }
+        }
+        if !eq(&a.inherited, &c.inherited) {
+            return None;
+        }
+    }
+    let vars = if eq(&a.custom, &b.custom) { 0 } else { b.custom.changed_bits(&a.custom) };
+    Some((vars, indep))
+}
+
+/// El hijo puede tomar del padre lo que cambio sin recalcularse: no usa esas variables, no
+/// declara esas propiedades, no tiene cambios propios pendientes ni toma nada mas del padre.
+fn takes_inherited(d: &ElementData, (vars, indep): (u64, u8), stamp: u32, dirty: bool) -> bool {
+    d.var_refs & vars == 0
+        && d.declared_indep & indep == 0
+        && (indep == 0 || d.visited.is_none())
+        && !d.parent_dep
+        && d.stamp != stamp
+        && !dirty
 }
 
 impl StyleEngine {
@@ -828,14 +891,33 @@ impl StyleEngine {
         {
             let mut next = doc.get(node).and_then(|n| n.next_sibling());
             while let Some(s) = next {
-                if doc.element(s).is_some() {
-                    self.mark(s, true);
-                }
+                self.mark_sibling(doc, s);
                 next = doc.get(s).and_then(|n| n.next_sibling());
             }
         }
         if flags & (DEP_SELF | DEP_SUBTREE) != 0 {
             self.mark(node, flags & DEP_SUBTREE != 0);
+        }
+    }
+
+    /// Marca un hermano afectado por un cambio entre hermanos y, de su subarbol, a quien puede
+    /// alcanzar ese cambio (`.a ~ .b .c`: los `.c`).
+    fn mark_sibling(&mut self, doc: &Document, s: NodeId) {
+        if doc.element(s).is_none() {
+            return;
+        }
+        let Some(stylist) = self.stylist.clone() else { return self.mark(s, true) };
+        match stylist.deps.sibling_targets() {
+            None => self.mark(s, false),
+            Some(Some(targets)) if !doc.has_shadow_trees() => {
+                self.mark(s, false);
+                for d in doc.descendants(s) {
+                    if doc.element(d).is_some_and(|e| crate::stylist::has_name(targets, e)) {
+                        self.mark(d, false);
+                    }
+                }
+            }
+            Some(_) => self.mark(s, true),
         }
     }
 
@@ -929,13 +1011,19 @@ impl StyleEngine {
         let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
         let deps = &stylist.deps;
         let Some((siblings, subtree)) = deps.has_reach() else { return self.invalidate_all() };
+        // Si los selectores afectados exigen nombres a su sujeto, del subarbol de las anclas
+        // solo se recalculan los que los tienen, no el documento entero.
+        let targets = deps.has_subtree_targets().filter(|_| subtree && !doc.has_shadow_trees());
+        let anchor_subtree = subtree && targets.is_none();
+        let mut anchors: Vec<NodeId> = Vec::new();
         let (mut cur, mut before, mut seen) = (parent, prev, 0usize);
         loop {
             if siblings {
                 while let Some(s) = before {
                     seen += 1;
                     if doc.element(s).is_some_and(|e| deps.may_anchor(e)) {
-                        self.mark(s, subtree);
+                        self.mark(s, anchor_subtree);
+                        anchors.push(s);
                     }
                     before = doc.get(s).and_then(|n| n.prev_sibling());
                     if seen > MAX_HAS_INVALIDATION {
@@ -946,13 +1034,32 @@ impl StyleEngine {
             let Some(a) = cur else { break };
             seen += 1;
             if doc.element(a).is_some_and(|e| deps.may_anchor(e)) {
-                self.mark(a, subtree);
+                self.mark(a, anchor_subtree);
+                anchors.push(a);
             }
             if seen > MAX_HAS_INVALIDATION {
                 return self.invalidate_all();
             }
             before = doc.get(a).and_then(|n| n.prev_sibling());
             cur = doc.get(a).and_then(|n| n.parent());
+        }
+        // Del subarbol de cada ancla (sin repetir los que estan dentro de otra), los que pueden
+        // ser sujeto de esos selectores.
+        if let Some((targets, deep)) = targets {
+            let set: FastMap<NodeId, ()> = anchors.iter().map(|a| (*a, ())).collect();
+            for a in &anchors {
+                if doc.ancestors(*a).any(|x| set.contains_key(&x)) {
+                    continue;
+                }
+                for d in doc.descendants(*a) {
+                    let Some(e) = doc.element(d) else { continue };
+                    if !deep.is_empty() && crate::stylist::has_name(deep, e) {
+                        self.mark(d, true);
+                    } else if crate::stylist::has_name(targets, e) {
+                        self.mark(d, false);
+                    }
+                }
+            }
         }
     }
 
@@ -980,23 +1087,17 @@ impl StyleEngine {
         {
             return;
         }
-        let subtree = deps.sibling_subtree;
-        let mut walk = |start: Option<NodeId>, forward: bool| {
+        for (start, forward) in [(next, true), (prev, false)] {
+            if !(if forward { deps.forward } else { deps.backward }) {
+                continue;
+            }
             let mut cur = start;
             while let Some(n) = cur {
-                if doc.element(n).is_some() {
-                    self.mark(n, subtree);
-                }
+                self.mark_sibling(doc, n);
                 cur = doc
                     .get(n)
                     .and_then(|x| if forward { x.next_sibling() } else { x.prev_sibling() });
             }
-        };
-        if deps.forward {
-            walk(next, true);
-        }
-        if deps.backward {
-            walk(prev, false);
         }
     }
 
@@ -1113,8 +1214,9 @@ impl StyleEngine {
         let scoped = self.scoped.built.clone();
         for (parent, repeated) in std::mem::take(&mut self.dirty.parents) {
             if repeated {
-                for c in doc.children(parent).filter(|c| doc.element(*c).is_some()) {
-                    self.mark(c, true);
+                let children: Vec<NodeId> = doc.children(parent).collect();
+                for c in children {
+                    self.mark_sibling(doc, c);
                 }
             }
         }
@@ -1218,6 +1320,53 @@ impl StyleEngine {
                         }
                         continue;
                     }
+                    Work::Inherit(n, change) => {
+                        // Cambiar `--x` o `visibility` en un antepasado no recalcula todo su
+                        // subarbol: lo que no los usa solo copia los valores nuevos.
+                        let Some(e) = doc.element(n) else { continue };
+                        let Some(parent) = doc.flat_parent(n).and_then(|p| data.get(&p)).map(|p| p.style.clone()) else { continue };
+                        let Some(d) = data.get_mut(&n) else { continue };
+                        let take = |s: &Rc<ComputedStyle>, from: &ComputedStyle, old: &Rc<crate::custom::CustomMap>| {
+                            let mut c = (**s).clone();
+                            if change.0 != 0 && (Rc::ptr_eq(&c.custom, old) || c.custom == *old) {
+                                c.custom = from.custom.clone();
+                            }
+                            for (i, id) in crate::cascade::INDEPENDENT.iter().enumerate() {
+                                if change.1 & (1 << i) != 0 {
+                                    c.copy_from(*id, from);
+                                }
+                            }
+                            c
+                        };
+                        let old_custom = d.style.custom.clone();
+                        let style = take(&d.style, &parent, &old_custom);
+                        if style == *d.style {
+                            continue;
+                        }
+                        let style = Rc::new(style);
+                        // Pseudoelementos y estilo de visitado heredan del elemento.
+                        for p in &mut d.pseudos {
+                            p.1 = Rc::new(take(&p.1, &style, &old_custom));
+                        }
+                        if let Some(v) = &d.visited {
+                            d.visited = Some(Rc::new(take(v, &style, &old_custom)));
+                        }
+                        d.style = style;
+                        d.stamp = stamp;
+                        d.forced = false;
+                        note(&mut restyled, n);
+                        if d.style.layout.display == Display::None {
+                            continue;
+                        }
+                        pass.filter.push(e);
+                        stack.push(Work::Leave(n));
+                        let first = stack.len();
+                        stack.extend(doc.flat_children(n).filter(|c| doc.element(*c).is_some()).map(|c| {
+                            if data.get(&c).is_some_and(|d| takes_inherited(d, change, stamp, dirty.nodes.contains_key(&c))) { Work::Inherit(c, change) } else { Work::Enter(c, false) }
+                        }));
+                        stack[first..].reverse();
+                        continue;
+                    }
                 };
                 let Some(e) = doc.element(node) else { continue };
                 let parents =
@@ -1262,6 +1411,13 @@ impl StyleEngine {
                 let heritable = old.is_some_and(|o| {
                     same_heritable(&o.style, &new.style) && same(&o.visited, &new.visited)
                 });
+                // Solo cambiaron las variables que se heredan: cuales.
+                // Si solo cambiaron variables o propiedades independientes, cuales.
+                let inherited = match old {
+                    Some(o) if !heritable && same(&o.visited, &new.visited) => inherit_change(&o.style, &new.style),
+                    _ => None,
+                }
+                .filter(|c| *c != (0, 0));
                 let containers = old.is_some_and(|o| {
                     o.style.layout.container_type != new.style.layout.container_type
                         || o.style.layout.container_name != new.style.layout.container_name
@@ -1284,11 +1440,20 @@ impl StyleEngine {
                     let first = stack.len();
                     // Un hijo sin estilo previo (por ejemplo, recien mostrado) arrastra su subarbol.
                     let all = force || !was_shown || !heritable || containers;
+                    let deep = force || !was_shown || containers;
                     stack.extend(
                         doc.flat_children(node)
                             .filter(|c| doc.element(*c).is_some())
                             .filter(|c| all || data.get(c).is_none_or(|d| d.parent_dep))
-                            .map(|c| Work::Enter(c, force || !was_shown || containers)),
+                            .map(|c| {
+                                if let Some(change) = inherited.filter(|_| !deep)
+                                    && data.get(&c).is_some_and(|d| takes_inherited(d, change, stamp, dirty.nodes.contains_key(&c)))
+                                {
+                                    Work::Inherit(c, change)
+                                } else {
+                                    Work::Enter(c, deep)
+                                }
+                            }),
                     );
                     stack[first..].reverse();
                 }

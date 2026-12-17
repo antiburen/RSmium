@@ -950,6 +950,9 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
             T::Keyboard { kind: "keypress".into(), key: c.to_string(), code: String::new(), location: 0, repeat: false, is_composing: false, modifiers: mods(m), key_code: *c as u32, char_code: *c as u32 }
         }
         DomEvent::BeforeInput(text) => T::Input { kind: "beforeinput".into(), data: Some(text.clone()), input_type: "insertText".into(), is_composing: false },
+        // Al milisegundo, como lo dan los demas navegadores (0.1 y no 0.10000000149).
+        DomEvent::Anim { kind, name, elapsed } if kind.starts_with("transition") => T::Transition { kind: (*kind).into(), property: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 },
+        DomEvent::Anim { kind, name, elapsed } => T::Animation { kind: (*kind).into(), name: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 },
         DomEvent::Simple("input") => T::Input { kind: "input".into(), data: None, input_type: "insertText".into(), is_composing: false },
         DomEvent::Simple(kind) => {
             let bubbles = !matches!(*kind, "load" | "error" | "toggle");

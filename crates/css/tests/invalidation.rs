@@ -116,6 +116,72 @@ fn ancestor_class_restyles_matching_descendants() {
     assert_eq!(e.restyle(&doc, &NoState).elements, 1);
 }
 
+/// apple.com cambia variables en `<html>` al abrir su menu: solo se recalculan los elementos
+/// que las usan; los demas toman el mapa nuevo sin pasar por la cascada.
+#[test]
+fn variable_change_skips_elements_without_var() {
+    let css = ":root { --tono: blue; --otra: 3px } [data-open] { --tono: red } #s { color: var(--tono) } #i { left: var(--otra) } .item { top: 1px } p::before { content: 'x' }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let root = doc.document_element().unwrap();
+    set_attr(&mut doc, &mut e, root, "data-open", "");
+    let stats = e.restyle(&doc, &NoState);
+    // `<html>` y `#s`, que usa la variable; `#i` usa otra que no cambio.
+    assert_eq!(stats.elements, 2);
+    assert_eq!(value(&doc, &e, "s", "color"), "rgb(255, 0, 0)");
+    let other = e.style(by_id(&doc, "i")).unwrap();
+    assert_eq!(other.custom.get("--tono").map(|v| v.to_string()), Some("red".to_string()));
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    doc.remove_attr(root, "data-open");
+    e.attribute_changed(&doc, root, "data-open", Some(""));
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s", "color"), "rgb(0, 0, 255)");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// El menu de apple.com muestra su desplegable con `visibility`: los descendientes que no la
+/// declaran la copian del padre sin pasar por la cascada.
+#[test]
+fn visibility_change_is_copied_to_descendants() {
+    let css = "#box { visibility: hidden } #box.on { visibility: visible } #p2 { visibility: visible } .item { top: 1px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let bx = by_id(&doc, "box");
+    set_attr(&mut doc, &mut e, bx, "class", "box on");
+    // `#box`, y `#p2` porque declara la suya; `p1`, `p3` y `s` la copian.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 2);
+    assert_eq!(value(&doc, &e, "s", "visibility"), "visible");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    set_attr(&mut doc, &mut e, bx, "class", "box");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p1", "visibility"), "hidden");
+    assert_eq!(value(&doc, &e, "p2", "visibility"), "visible");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// Un cambio en un hermano recalcula a los siguientes, no sus subarboles, salvo los que pueden
+/// ser sujeto de un selector que baje desde ellos (`.on ~ div .x`: los `.x`).
+#[test]
+fn sibling_changes_do_not_drag_whole_subtrees() {
+    let css = ".on ~ div { left: 1px } .on ~ div .x { top: 1px } i { right: 1px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let bx = by_id(&doc, "box");
+    set_attr(&mut doc, &mut e, bx, "class", "box on");
+    // `#box` y `#other`; `i` no es `.x`.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 2);
+    assert_eq!(value(&doc, &e, "other", "left"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    let i = by_id(&doc, "i");
+    set_attr(&mut doc, &mut e, i, "class", "x");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "i", "top"), "1px");
+    set_attr(&mut doc, &mut e, bx, "class", "box");
+    assert_eq!(e.restyle(&doc, &NoState).elements, 3);
+    assert_eq!(value(&doc, &e, "i", "top"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
 #[test]
 fn sibling_combinators() {
     let css = ".sel + p { top: 1px } .sel ~ p span { left: 2px } p:first-child { right: 3px }";
@@ -580,6 +646,45 @@ fn has_ignores_nodes_that_cannot_match() {
     e.node_inserted(&doc, div);
     e.restyle(&doc, &NoState);
     assert_eq!(value(&doc, &e, "p1", "left"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// Un `:has()` fuera del sujeto (`body:has(.abierto) .item`) solo recalcula, del subarbol de sus
+/// anclas, los elementos que pueden ser el sujeto (los `.item`), no el documento entero.
+#[test]
+fn has_outside_the_subject_restyles_only_its_subjects() {
+    let css = "body:has(.abierto) .item { left: 1px } span { top: 1px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let body = by_id(&doc, "body");
+    let div = doc.create_element("div");
+    doc.set_attr(div, "class", "abierto");
+    doc.insert_before(body, div, None).unwrap();
+    e.node_inserted(&doc, div);
+    // `body` (la unica ancla posible), los tres `.item` y el nuevo; no `#box`, `#other` ni `span`.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 5);
+    assert_eq!(value(&doc, &e, "p1", "left"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    remove(&mut doc, &mut e, div, false);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p3", "left"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// Con un sujeto sin nombre (`.a:has(.x) .b > *`) se recalcula el subarbol de los `.b`.
+#[test]
+fn has_with_a_nameless_subject_restyles_below_its_left_compound() {
+    let css = "body:has(.abierto) .box > * { left: 1px } span { top: 1px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let body = by_id(&doc, "body");
+    let div = doc.create_element("div");
+    doc.set_attr(div, "class", "abierto");
+    doc.insert_before(body, div, None).unwrap();
+    e.node_inserted(&doc, div);
+    // `body`, `#box` con sus cuatro descendientes y el nuevo; no `#other` ni `i`.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 7);
+    assert_eq!(value(&doc, &e, "p2", "left"), "1px");
     assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
 

@@ -77,6 +77,10 @@ pub(crate) struct Deps {
     pub empty: bool,
     /// Alguna de esas dependencias alcanza tambien a los descendientes del hermano.
     pub sibling_subtree: bool,
+    /// Nombres que exigen los sujetos de esos selectores, y si alguno no exige ninguno: a
+    /// quien del subarbol del hermano puede afectar.
+    sibling_subtree_keys: FastMap<u32, ()>,
+    sibling_subtree_any: bool,
     pub has: bool,
     /// Algun argumento de `:has()` puede cambiar de resultado con cualquier nodo.
     has_any: bool,
@@ -97,6 +101,13 @@ pub(crate) struct Deps {
     has_siblings: bool,
     /// Algun `:has()` no esta en el sujeto: su resultado afecta tambien a los descendientes.
     has_subtree: bool,
+    /// Nombres que exigen los sujetos de esos selectores (`.abierto:has(.x) .menu`: `.menu`), y
+    /// si alguno no exige ninguno: a quien del subarbol del ancla puede afectar.
+    has_subtree_keys: FastMap<u32, ()>,
+    /// Si el sujeto no exige nombres (`.a:has(.x) .b > *`), los del compuesto de su izquierda
+    /// (`.b`), cuyo subarbol entero puede cambiar.
+    has_subtree_deep: FastMap<u32, ()>,
+    has_subtree_any: bool,
     /// Casos que no se acotan (`:has()` anidados, o seguidos de un combinador de hermanos).
     has_complex: bool,
     /// Conjuntos de invalidacion: para cada nombre que algun selector pide a un ancestro del
@@ -115,6 +126,9 @@ const MAX_HAS_SCAN: usize = 64;
 fn is_metadata(name: &str) -> bool {
     matches!(name, "script" | "style" | "link" | "meta" | "title" | "noscript" | "base")
 }
+
+/// Conjunto de nombres ya resumidos (`class_key`, `id_key`...).
+pub type NameSet = FastMap<u32, ()>;
 
 pub(crate) fn class_key(s: &str) -> u32 {
     name_hash(s)
@@ -188,6 +202,12 @@ impl Deps {
         (!self.has_complex).then_some((self.has_siblings, self.has_subtree))
     }
 
+    /// Descendientes del ancla de un `:has()` a los que puede afectar su resultado, por los
+    /// nombres que deben tener: `None` si pueden ser todos.
+    pub fn has_subtree_targets(&self) -> Option<(&NameSet, &NameSet)> {
+        (!self.has_subtree_any).then_some((&self.has_subtree_keys, &self.has_subtree_deep))
+    }
+
     /// Insertar o quitar `node`, que iba delante de `next`, puede cambiar el resultado de algun
     /// `:has()`. Ante la duda, si.
     pub fn may_affect_has(&self, doc: &Document, node: NodeId, next: Option<NodeId>) -> bool {
@@ -255,6 +275,23 @@ impl Deps {
             }
         }
         self.has_any = true;
+    }
+
+    fn note_sibling_subtree(&mut self, reaches: bool) {
+        if !reaches {
+            return;
+        }
+        self.sibling_subtree = true;
+        match &self.cur_subject {
+            Some(keys) => self.sibling_subtree_keys.extend(keys.iter().map(|k| (*k, ()))),
+            None => self.sibling_subtree_any = true,
+        }
+    }
+
+    /// Del subarbol de un hermano afectado, a quien puede alcanzar el cambio: `None` si al
+    /// hermano solo; `Some(None)` si a todo; si no, a los que tienen esos nombres.
+    pub fn sibling_targets(&self) -> Option<Option<&FastMap<u32, ()>>> {
+        self.sibling_subtree.then(|| (!self.sibling_subtree_any).then_some(&self.sibling_subtree_keys))
     }
 
     fn add_name(&mut self, key: u32, scope: u8) {
@@ -330,7 +367,7 @@ impl Deps {
                         self.forward = true;
                         // El compuesto de la derecha no es el sujeto: el cambio de un
                         // hermano llega a descendientes de otro.
-                        self.sibling_subtree |= i > 1 || outer != DEP_SELF;
+                        self.note_sibling_subtree(i > 1 || outer != DEP_SELF);
                         DEP_SIBLINGS
                     }
                 };
@@ -343,7 +380,21 @@ impl Deps {
                     self.has_subject_any = true;
                 }
                 self.has_subject_keys.extend(keys.into_iter().map(|k| (k, ())));
-                self.has_subtree |= i != 0 || outer != DEP_SELF;
+                if i != 0 || outer != DEP_SELF {
+                    self.has_subtree = true;
+                    let mut left = Vec::new();
+                    match &self.cur_subject {
+                        Some(keys) => self.has_subtree_keys.extend(keys.iter().map(|k| (*k, ()))),
+                        None if outer == DEP_SELF
+                            && i >= 1
+                            && matches!(sel.compounds[0].combinator, Combinator::Descendant | Combinator::Child)
+                            && subject_keys(&sel.compounds[1].parts, &mut left, 0) =>
+                        {
+                            self.has_subtree_deep.extend(left.into_iter().map(|k| (k, ())));
+                        }
+                        None => self.has_subtree_any = true,
+                    }
+                }
                 self.has_complex |= outer & DEP_HAS != 0 || i > 0 && matches!(sel.compounds[i - 1].combinator, Combinator::NextSibling | Combinator::LaterSibling);
             }
             for p in c.parts.iter() {
@@ -392,7 +443,7 @@ impl Deps {
                 self.cur_subject = subject;
             }
             Simple::Nth(n) => {
-                self.sibling_subtree |= scope != DEP_SELF;
+                self.note_sibling_subtree(scope != DEP_SELF);
                 match n.kind {
                     NthKind::Child | NthKind::OfType => self.forward = true,
                     NthKind::LastChild | NthKind::LastOfType => self.backward = true,
@@ -451,16 +502,16 @@ impl Deps {
                 P::Empty => self.empty = true,
                 P::FirstChild | P::FirstOfType => {
                     self.forward = true;
-                    self.sibling_subtree |= scope != DEP_SELF;
+                    self.note_sibling_subtree(scope != DEP_SELF);
                 }
                 P::LastChild | P::LastOfType => {
                     self.backward = true;
-                    self.sibling_subtree |= scope != DEP_SELF;
+                    self.note_sibling_subtree(scope != DEP_SELF);
                 }
                 P::OnlyChild | P::OnlyOfType => {
                     self.forward = true;
                     self.backward = true;
-                    self.sibling_subtree |= scope != DEP_SELF;
+                    self.note_sibling_subtree(scope != DEP_SELF);
                 }
                 P::Root | P::Scope => {}
             },

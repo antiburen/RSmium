@@ -360,6 +360,11 @@ impl App {
         match ev {
             Event::Window { id, event } => {
                 let Some(w) = self.windows.iter().position(|x| x.win.id() == id) else { return };
+                // En modo de prueba solo cuenta el raton del guion: el del usuario puede estar
+                // encima de la ventana y moveria el puntero de la pagina a destiempo.
+                if self.test.as_ref().is_some_and(|t| !t.mouse_allowed(&event)) {
+                    return;
+                }
                 self.window_event(el, w, event);
             }
             Event::Wake => self.pump(el),
