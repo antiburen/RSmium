@@ -40,6 +40,8 @@ const TIDY_MIN: usize = 4 << 20;
 const TIDY_AFTER: Duration = Duration::from_secs(2);
 const TIDY_PERIOD: Duration = Duration::from_secs(30);
 const CARET_BLINK: Duration = Duration::from_millis(530);
+/// Desplazamientos recordados de las entradas del historial de un documento.
+const MAX_ENTRY_SCROLLS: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DocKind {
@@ -140,6 +142,12 @@ pub(crate) struct Doc {
     refresh: Option<(Instant, String)>,
     started: Instant,
     pub(crate) painted: bool,
+    /// Entrada actual del historial entre las de este documento (0, la que lo cargo), y el
+    /// desplazamiento con que se dejo cada una.
+    entry: u32,
+    entry_scroll: HashMap<u32, (f32, f32)>,
+    /// El parser ya abrio `<body>` (o `<frameset>`): las hojas del `<head>` ya se conocen.
+    body_seen: bool,
     reported: Option<(LoadState, u8)>,
     styles_seen: u64,
     /// Ultimo nodo que toco el parser: sus ancestros siguen abiertos.
@@ -149,6 +157,22 @@ pub(crate) struct Doc {
     moved: bool,
     pub caret_at: Instant,
     pub(crate) ahead: Duration,
+    /// Analisis especulativo del HTML que el parser aun no ha alcanzado (ver `preload`).
+    scanner: Option<crate::preload::Scanner>,
+    /// Base que fijaria un `<base>` visto por el escaner.
+    scan_base: Option<Url>,
+    preloads: Vec<Preload>,
+    /// URL ya pedidas por el documento, para no adelantarlas otra vez.
+    asked: std::collections::HashSet<Rc<str>>,
+}
+
+/// Peticion adelantada y lo que ha llegado de ella.
+struct Preload {
+    req: FetchRequest,
+    id: RequestId,
+    head: Option<ResponseHead>,
+    body: Vec<u8>,
+    done: Option<bool>,
 }
 
 /// Novedades para el compositor. Sin `frame`, sigue valiendo el anterior.
@@ -210,6 +234,7 @@ impl Page {
             scripting: false,
             composited: o.composited,
             subframe: false,
+            no_scrollbars: false,
             formats: None,
             video_overlay: false,
         };
@@ -220,6 +245,7 @@ impl Page {
     /// de ahora. Su lienzo no tiene fondo propio y sus scripts ven `parent` y `top`.
     pub fn set_frame(&mut self, frame: FrameOptions) {
         self.env.subframe = true;
+        self.env.no_scrollbars = frame.no_scrollbars;
         self.frame = Some(frame);
     }
 
@@ -481,15 +507,54 @@ impl Page {
         self.sync(host);
     }
 
-    /// El historial volvio a otra URL de este mismo documento.
-    pub fn restore_same_document(&mut self, host: &mut dyn Host, url: &str) {
+    /// Cache de ida y vuelta: si el documento lo admite, le avisa con `pagehide` (`persisted`)
+    /// y devuelve `true`; desde entonces el anfitrion no debe llamar a `tick` ni pintar hasta
+    /// [`Self::thaw`]. No lo admiten (como en Chrome) los documentos sin terminar de cargar, con
+    /// peticiones en curso (tambien `fetch` y XHR de sus scripts), con reproductores de medios
+    /// abiertos, con workers o con oyentes de `unload`.
+    pub fn freeze(&mut self, host: &mut dyn Host) -> bool {
+        let Some(d) = &mut self.doc else { return false };
+        if !d.can_freeze() {
+            return false;
+        }
+        d.js(|w| w.page_transition(false, true));
+        d.drain(host);
+        // Un oyente de `pagehide` pudo pedir algo a la red: entonces ya no se puede.
+        d.can_freeze()
+    }
+
+    /// Sale de la cache de ida y vuelta: `pageshow` con `persisted` y a pintar.
+    pub fn thaw(&mut self, host: &mut dyn Host) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.page_transition(true, true));
+        }
+        host.invalidate(None);
+        host.request_frame();
+        self.sync(host);
+    }
+
+    /// El historial volvio a otra URL de este mismo documento: la entrada `index` de las suyas,
+    /// contando desde la que lo cargo (0).
+    pub fn restore_same_document(&mut self, host: &mut dyn Host, url: &str, index: u32) {
         if let Some(d) = &mut self.doc
             && let Ok(u) = Url::parse(url)
         {
-            d.go_to_fragment(&u);
+            let doc = d.dom.doc();
+            if d.entry_scroll.len() < MAX_ENTRY_SCROLLS {
+                d.entry_scroll.insert(d.entry, d.view.root_scroll(doc));
+            }
+            d.entry = index;
+            // Como Chrome: la entrada vuelve donde se dejo; si no se conoce, a su fragmento.
+            match (d.entry_scroll.get(&index).copied(), doc.document_element()) {
+                (Some((x, y)), Some(root)) => {
+                    d.view.stop_glide(root);
+                    d.view.scroll_to(doc, root, x, y);
+                }
+                _ => d.go_to_fragment(&u),
+            }
             d.url = u;
             let url = url.to_string();
-            d.js(move |w| w.history_traversed(&url));
+            d.js(move |w| w.history_traversed(&url, index));
         }
         self.sync(host);
     }
@@ -656,6 +721,14 @@ impl Page {
         self.doc.as_ref().map_or((0.0, 0.0), |d| d.view.root_scroll(d.dom.doc()))
     }
 
+    /// Rellena el formulario del campo `field` (el ultimo anunciado con
+    /// [`host::Host::autofill_focus`]). Devuelve los campos rellenados.
+    pub fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize {
+        let n = self.doc.as_mut().map_or(0, |d| d.autofill(field, values));
+        self.sync(host);
+        n
+    }
+
     /// Valor actual de un control de formulario.
     pub fn control_value(&self, node: NodeId) -> Option<String> {
         let d = self.doc.as_ref()?;
@@ -760,12 +833,19 @@ impl Doc {
             refresh: None,
             started: now,
             painted: false,
+            entry: 0,
+            entry_scroll: HashMap::new(),
+            body_seen: false,
             reported: None,
             styles_seen: u64::MAX,
             last: None,
             fragment_pending: false,
             moved: false,
             caret_at: now + CARET_BLINK,
+            scanner: (kind == DocKind::Html).then(crate::preload::Scanner::default),
+            scan_base: None,
+            preloads: Vec::new(),
+            asked: std::collections::HashSet::new(),
         }
     }
 
@@ -824,6 +904,9 @@ impl Doc {
                     }
                 }
                 self.dom.feed(data);
+                let enc = self.pump(host);
+                self.speculate(host, data);
+                return enc;
             }
             DocKind::Text => {
                 if self.received <= MAX_PLAIN_TEXT
@@ -873,6 +956,21 @@ impl Doc {
         // Si el parser espera a un script, seguira cuando llegue (`resume`).
         self.pump(host);
         self.report(host);
+    }
+
+    /// Anota en el historial una navegacion dentro del documento.
+    pub(crate) fn note_same_document(&mut self, host: &mut dyn Host, url: &Url, replace: bool) {
+        host.same_document_navigation(url.as_str(), replace);
+        if !replace {
+            if self.entry_scroll.len() < MAX_ENTRY_SCROLLS {
+                let doc = self.dom.doc();
+                self.entry_scroll.insert(self.entry, self.view.root_scroll(doc));
+            }
+            self.entry = self.entry.saturating_add(1);
+            // Las entradas siguientes dejan de existir.
+            let e = self.entry;
+            self.entry_scroll.retain(|k, _| *k < e);
+        }
     }
 
     pub(crate) fn pump_more(&mut self, host: &mut dyn Host) {
@@ -927,6 +1025,8 @@ impl Doc {
                 ParseEvent::Done => {
                     self.parsed = true;
                     self.raw = None;
+                    self.scanner = None;
+                    self.drop_preloads(host);
                     self.js(|w| w.finish_parsing());
                     self.drain(host);
                     break;
@@ -945,6 +1045,9 @@ impl Doc {
 
     fn inserted(&mut self, host: &mut dyn Host, n: NodeId) {
         self.last = Some(n);
+        if !self.body_seen {
+            self.body_seen = self.dom.doc().element(n).is_some_and(|e| e.is_html("body") || e.is_html("frameset"));
+        }
         self.view.node_inserted(self.dom.doc(), n);
         self.element_added(host, n, false);
     }
@@ -1106,9 +1209,111 @@ impl Doc {
         }
     }
 
+    /// Mira por delante lo recibido mientras el parser espera a un script, y adelanta las
+    /// peticiones de lo que encuentra.
+    fn speculate(&mut self, host: &mut dyn Host, data: &[u8]) {
+        let Some(scanner) = &mut self.scanner else { return };
+        let mut found = Vec::new();
+        scanner.feed(data, &mut found);
+        // Sin espera, el parser ya ha visto estos mismos bytes y pedido lo suyo.
+        if !self.blocked || self.stopped || !self.dom.scripted() {
+            return;
+        }
+        use crate::preload::Found;
+        for f in found {
+            let base = self.scan_base.as_ref().unwrap_or(&self.base);
+            let (url, dest, cors) = match f {
+                Found::Base(h) => {
+                    if self.scan_base.is_none() && !self.base_set {
+                        self.scan_base = self.url.join(trim(&h)).ok();
+                    }
+                    continue;
+                }
+                Found::Sheet { href, media, cors } => {
+                    if media.as_deref().is_some_and(|m| !MediaList::parse_str(m).matches(self.view.styles.device())) {
+                        continue;
+                    }
+                    (base.join(trim(&href)), Destination::Style, cors)
+                }
+                Found::Script { src, cors } => (base.join(trim(&src)), Destination::Script, cors),
+                Found::Image { src, cors } => (base.join(trim(&src)), Destination::Image, cors),
+            };
+            let Some(mut url) = url.ok().filter(allowed).filter(|u| matches!(u.scheme(), "http" | "https")) else { continue };
+            if dest == Destination::Image {
+                url.set_fragment(None);
+            }
+            if self.preloads.len() >= MAX_PRELOADS || self.asked.contains(url.as_str()) || self.preloads.iter().any(|p| p.req.url == url.as_str()) {
+                continue;
+            }
+            let mut req = self.request(url.as_str(), dest, cors.as_deref(), None);
+            if dest == Destination::Script && cors.is_none() {
+                // Como los pide la ventana (ver `rsm_webapi`).
+                req.credentials = Credentials::SameOrigin;
+            }
+            let id = host.fetch(req.clone());
+            self.preloads.push(Preload { req, id, head: None, body: Vec::new(), done: None });
+        }
+    }
+
+    /// Cancela y olvida lo adelantado que nadie reclamo.
+    fn drop_preloads(&mut self, host: &mut dyn Host) {
+        for p in self.preloads.drain(..) {
+            if p.done.is_none() {
+                host.cancel_fetch(p.id);
+            }
+        }
+    }
+
+    /// Lo adelantado para `req`, si lo hay: pasa a ser la peticion de `what`.
+    fn adopt(&mut self, host: &mut dyn Host, req: &FetchRequest, what: Fetch) -> Result<(), Fetch> {
+        let same = |p: &FetchRequest| p.url == req.url && p.destination == req.destination && p.mode == req.mode && p.credentials == req.credentials && req.method == "GET" && req.body.is_none() && req.headers.is_empty();
+        let Some(i) = self.preloads.iter().position(|p| same(&p.req)) else { return Err(what) };
+        let p = self.preloads.swap_remove(i);
+        self.fetches.insert(p.id, what);
+        if let Some(h) = &p.head {
+            self.response(host, p.id, h);
+        }
+        if !p.body.is_empty() {
+            self.body(p.id, &p.body);
+        }
+        if let Some(ok) = p.done {
+            self.end(host, p.id, ok);
+        }
+        Ok(())
+    }
+
+    /// Respuesta de una peticion adelantada que aun no reclama nadie. `false` si no es una.
+    fn preload_event(&mut self, id: RequestId, head: Option<&ResponseHead>, data: Option<&[u8]>, end: Option<bool>) -> bool {
+        let used: usize = self.preloads.iter().map(|p| p.body.len()).sum();
+        let Some(p) = self.preloads.iter_mut().find(|p| p.id == id) else { return false };
+        if let Some(h) = head {
+            p.head = Some(h.clone());
+        }
+        if let Some(d) = data.filter(|_| !p.req.url.is_empty()) {
+            if used + d.len() > MAX_PRELOAD_BYTES {
+                // Sin sitio: se descarta y el elemento lo pedira de nuevo.
+                p.done = Some(false);
+                p.req.url.clear();
+            } else {
+                p.body.extend_from_slice(d);
+            }
+        }
+        if let Some(ok) = end {
+            p.done = Some(ok && p.done != Some(false));
+        }
+        true
+    }
+
     /// Pide un recurso, o lo deja en cola si ya hay demasiados en curso.
     pub(crate) fn start(&mut self, host: &mut dyn Host, req: FetchRequest, what: Fetch) {
         self.counts.0 += 1;
+        if self.asked.len() < 4096 {
+            self.asked.insert(req.url.as_str().into());
+        }
+        let what = match self.adopt(host, &req, what) {
+            Ok(()) => return,
+            Err(what) => what,
+        };
         let blob = req.url.starts_with("blob:");
         if blob || req.url.starts_with("data:") {
             // No sale de la maquina: se resuelve aqui, sin pasar por el navegador.
@@ -1140,6 +1345,7 @@ impl Doc {
     }
 
     fn cancel_all(&mut self, host: &mut dyn Host) {
+        self.drop_preloads(host);
         let mut scripts = Vec::new();
         for (id, what) in self.fetches.drain() {
             if id < RequestId::MAX / 2 {
@@ -1161,6 +1367,9 @@ impl Doc {
     }
 
     pub(crate) fn response(&mut self, _host: &mut dyn Host, id: RequestId, head: &ResponseHead) {
+        if !self.fetches.contains_key(&id) && self.preload_event(id, Some(head), None, None) {
+            return;
+        }
         match self.fetches.get(&id) {
             // Con `integrity`, el script no ve nada hasta comprobar el cuerpo entero.
             Some(Fetch::Script(_, _, Some(_))) => {
@@ -1183,6 +1392,9 @@ impl Doc {
     }
 
     pub(crate) fn body(&mut self, id: RequestId, data: &[u8]) {
+        if !self.fetches.contains_key(&id) && self.preload_event(id, None, Some(data), None) {
+            return;
+        }
         match self.fetches.get(&id) {
             Some(Fetch::Script(_, _, Some(_))) => {
                 if let Some((_, b)) = self.buffers.get_mut(&id)
@@ -1216,6 +1428,9 @@ impl Doc {
     }
 
     pub(crate) fn end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool) {
+        if !self.fetches.contains_key(&id) && self.preload_event(id, None, None, Some(ok)) {
+            return;
+        }
         let Some(what) = self.fetches.remove(&id) else { return };
         self.counts.1 += 1;
         let buffered = self.buffers.remove(&id);
@@ -1527,6 +1742,11 @@ impl Doc {
 
     // --- Estado ---
 
+    /// El documento puede quedarse congelado en la cache de ida y vuelta.
+    fn can_freeze(&self) -> bool {
+        self.parsed && self.finished && !self.failed && !self.stopped && !self.blocked && self.fetches.is_empty() && self.queue.is_empty() && !self.view.shared.media.borrow().has_players() && self.dom.script().is_none_or(|s| !s.window.blocks_back_forward_cache())
+    }
+
     /// Recursos de los que depende que la carga se de por terminada.
     fn busy(&self) -> bool {
         // Un `fetch` de la pagina (una espera larga, por ejemplo) no retrasa `load`.
@@ -1569,9 +1789,17 @@ impl Doc {
         }
     }
 
-    /// El primer pintado espera a las hojas de estilo que ya se conocen.
-    fn paint_blocked(&self, now: Instant) -> bool {
-        !self.painted && !self.stopped && self.view.slots.iter().any(|s| s.loading) && now < self.started + PAINT_BLOCK
+    /// El primer pintado espera a que el parser salga del `<head>` y a las hojas de estilo que ya
+    /// se conocen, con un tope. Mientras, se sigue viendo lo anterior: un documento vacio o sin
+    /// sus hojas no se pinta, porque pintarlo contaria como primer pintado y lo que llegara
+    /// despues ya no esperaria a nadie.
+    pub(crate) fn paint_blocked(&self, now: Instant) -> bool {
+        !self.painted && !self.stopped && self.holding() && now < self.started + PAINT_BLOCK
+    }
+
+    /// Hay algo por lo que retener el primer pintado (sin contar el tope).
+    fn holding(&self) -> bool {
+        self.view.slots.iter().any(|s| s.loading) || !(self.body_seen || self.parsed || self.finished)
     }
 
     /// Estilos, layout y recursos al dia antes de generar un fotograma.
@@ -1603,6 +1831,7 @@ impl Doc {
         self.report_rendered_frames(host);
         self.start_wanted(host);
         self.update_text_input(host);
+        self.update_autofill_focus(host);
     }
 
     fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {
@@ -1660,7 +1889,7 @@ impl Doc {
             }
             wake(Some(self.caret_at));
         }
-        if !self.painted && self.view.slots.iter().any(|s| s.loading) {
+        if !self.painted && self.holding() {
             wake(Some(self.started + PAINT_BLOCK));
         }
         wake(media);

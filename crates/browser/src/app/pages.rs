@@ -12,6 +12,8 @@ use crate::strings as s;
 use crate::ui::{Align, Icon, Painter, theme::Theme};
 use rsm_gfx::{Color, Rect};
 
+mod passwords;
+
 type P<'a> = Painter<'a, Hit>;
 
 /// Contexto de dibujo de una pagina con desplazamiento y acciones.
@@ -196,6 +198,8 @@ pub fn paint(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, c: Rect, acti
         View::Internal(Internal::Downloads) => downloads(&mut g, w, sh),
         View::Internal(Internal::Settings) => settings(&mut g, sh),
         View::Internal(Internal::ClearData) => clear_data(&mut g, w),
+        View::Internal(Internal::Passwords) => passwords::passwords(&mut g, w, sh),
+        View::Internal(Internal::Addresses) => passwords::addresses(&mut g, w, sh),
         View::Error(e) => error(&mut g, w, e),
         View::Unloaded => {
             let cw = 560.0f32.min(c.w - 48.0);
@@ -468,6 +472,17 @@ fn settings(g: &mut Pg, sh: &Shared) {
     g.text(&dir, Rect::new(card.x + 180.0, card.y + 4.0, cw - 316.0, 44.0), 12.0, t.text_dim, false);
     g.button(Rect::new(card.right() - 120.0, card.y + 11.0, 104.0, 30.0), s::CHANGE, PageAction::ChooseDownloadDir, false);
     g.toggle(Rect::new(card.x, card.y + 48.0, cw, 44.0), s::SET_ASK_DOWNLOAD, st.ask_download_location, PageAction::Setting(SettingChange::AskDownload(!st.ask_download_location)));
+    // Autocompletar y contrasenas.
+    let card = section(g, x, &mut y, cw, s::AUTOFILL, 2);
+    for (k, (label, icon, page)) in [(s::PASSWORDS, Icon::Lock, Internal::Passwords), (s::ADDRESSES, Icon::Home, Internal::Addresses)].into_iter().enumerate() {
+        let row = Rect::new(card.x, card.y + 4.0 + k as f32 * 44.0, cw, 44.0);
+        if g.act(row, PageAction::Open(page.url().into())) {
+            g.p.rect(row, t.menu_hover);
+        }
+        g.p.icon(icon, Rect::new(row.x + 16.0, row.y + 12.0, 20.0, 20.0), t.icon);
+        g.p.text_in(label, Rect::new(row.x + 48.0, row.y, cw - 80.0, row.h), 13.0, t.text, false, Align::Left);
+        g.p.icon(Icon::ChevronRight, Rect::new(row.right() - 36.0, row.y + 12.0, 20.0, 20.0), t.icon);
+    }
     // Privacidad.
     let card = section(g, x, &mut y, cw, s::SET_PRIVACY, 6);
     let js = sh.procs.scripts.enabled;

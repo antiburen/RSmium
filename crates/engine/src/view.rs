@@ -54,6 +54,8 @@ pub(crate) struct Env {
     pub composited: bool,
     /// La pagina es un marco dentro de otra: su lienzo no tiene fondo propio.
     pub subframe: bool,
+    /// Marco con `scrolling="no"`: el viewport no tiene barras.
+    pub no_scrollbars: bool,
     /// Formatos de medios que el sistema decodifica, si ya se sabe.
     pub formats: Option<rsm_media::mime::Formats>,
     /// El anfitrion compone los videos por debajo de la pagina ([`crate::compose::VideoLayer`]).
@@ -376,6 +378,7 @@ impl View {
         self.layout.set_viewport(w, h);
         // Las barras no crecen con el zoom de la pagina.
         self.layout.set_scrollbar_width(15.0 / self.env.zoom.max(0.1));
+        self.layout.set_viewport_scrollable(!self.env.no_scrollbars);
         self.relayout = true;
     }
 

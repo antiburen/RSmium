@@ -12,13 +12,16 @@
 //! este crate no puede elegir ninguna de las dos cosas. Los puertos transferidos siguen
 //! hablando entre ventanas por el mismo camino.
 //!
-//! No soportado: `frames[i]` y `length` de ventanas ajenas, `frameElement` fuera de los
-//! documentos en blanco y `window.open` con `opener`.
+//! Los marcos de otra ventana se piden por posicion o nombre (`w.frames[x]`) con una referencia
+//! que el navegador resuelve al usarla; la de la propia ventana por su nombre es ella misma.
+//!
+//! No soportado: `length` de ventanas ajenas (0), `frameElement` fuera de los documentos en
+//! blanco y `window.open` con `opener`.
 
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::exc::dom_err;
-use crate::host::WindowRef;
+use crate::host::{FrameSel, NamedBase, WindowRef};
 use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
@@ -37,6 +40,24 @@ pub(crate) struct FrameState {
     pub remotes: Vec<(WindowRef, rsm_js::Rooted)>,
 }
 
+/// Nombre de marco mas largo que se busca.
+const MAX_NAME: usize = 1024;
+
+/// Marco hijo de la ventana remota del objeto con dato `d`, por nombre o posicion.
+fn child_ref(cx: &Cx, d: u64, sel: FrameSel) -> Option<WindowRef> {
+    let base = match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Remote(r)) => match r {
+            WindowRef::Top => NamedBase::Top,
+            WindowRef::Parent => NamedBase::Parent,
+            WindowRef::Child(k) => NamedBase::Child(*k),
+            WindowRef::Frame(id) => NamedBase::Frame(*id),
+            WindowRef::Named(..) => return None,
+        },
+        _ => return None,
+    };
+    Some(WindowRef::Named(base, sel))
+}
+
 /// Lo que se puede tocar de una ventana de otro origen.
 const CROSS_ORIGIN: &[&str] = &["window", "self", "location", "close", "closed", "focus", "blur", "frames", "length", "top", "opener", "parent", "postMessage"];
 
@@ -53,9 +74,13 @@ fn depth(cx: &Cx) -> u8 {
 /// La misma ventana vista siempre con la misma referencia: en un marco de primer nivel el
 /// padre es la ventana superior. `None` es la propia ventana.
 fn canonical(cx: &Cx, r: WindowRef) -> Option<WindowRef> {
-    match (r, depth(cx)) {
+    match (&r, depth(cx)) {
         (WindowRef::Top | WindowRef::Parent, 0) => None,
         (WindowRef::Parent, 1) => Some(WindowRef::Top),
+        // `parent.frames[mi nombre]` es esta misma ventana.
+        (WindowRef::Named(NamedBase::Parent, FrameSel::Name(n)), d) if d > 0 && **n == *cx.page.borrow().window_name => None,
+        (WindowRef::Named(NamedBase::Top, FrameSel::Name(n)), 1) if **n == *cx.page.borrow().window_name => None,
+        (WindowRef::Named(NamedBase::Parent, s), 1) => Some(WindowRef::Named(NamedBase::Top, s.clone())),
         _ => Some(r),
     }
 }
@@ -67,7 +92,7 @@ pub(crate) fn remote(cx: &Cx, rt: &mut Runtime, r: WindowRef) -> HostResult {
         return Ok(v);
     }
     let c = cx.c().get("RsmWindowProxy");
-    let v = cx.new_obj(rt, c, ObjData::Remote(r))?;
+    let v = cx.new_obj(rt, c, ObjData::Remote(r.clone()))?;
     let root = rt.root(v);
     let mut p = cx.page.borrow_mut();
     // Las de marcos que ya no existen se olvidan cuando la tabla crece.
@@ -81,7 +106,7 @@ pub(crate) fn remote(cx: &Cx, rt: &mut Runtime, r: WindowRef) -> HostResult {
 fn this_ref(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<WindowRef> {
     let d = cx.obj_data(rt, call.this);
     match d.and_then(|d| match cx.s.borrow().objs.get(d) {
-        Some(ObjData::Remote(r)) => Some(*r),
+        Some(ObjData::Remote(r)) => Some(r.clone()),
         _ => None,
     }) {
         Some(r) => Ok(r),
@@ -125,6 +150,18 @@ pub(crate) fn content_window(cx: &Cx, rt: &mut Runtime, n: NodeId) -> HostResult
     remote(cx, rt, WindowRef::Child(frame_key(n)))
 }
 
+/// Ventana del marco `i` del documento, en orden.
+pub(crate) fn nth_frame(cx: &Cx, rt: &mut Runtime, i: u32) -> Res<Option<Value>> {
+    let n = {
+        let d = cx.doc();
+        d.descendants(d.root()).filter(|n| d.element(*n).is_some_and(|e| e.is_html("iframe"))).take(crate::limits::MAX_FRAMES).nth(i as usize)
+    };
+    match n {
+        Some(n) => content_window(cx, rt, n).map(Some),
+        None => Ok(None),
+    }
+}
+
 /// `window.length`: marcos del documento.
 pub(crate) fn frame_count(cx: &Cx) -> u32 {
     let d = cx.doc();
@@ -166,13 +203,28 @@ fn navigate(cx: &Cx, target: WindowRef, url: &str, replace: bool) {
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let me = |_: &Cx, _: &mut Runtime, call: &CallInfo| -> HostResult { Ok(call.this) };
     Cls::new(cx, "RsmWindowProxy")
-        // Lo demas de una ventana de otro origen no se puede leer ni escribir.
-        .named_getter(|cx, rt, _, name| {
+        // De una ventana de otro origen se leen sus marcos por nombre o posicion; lo demas que
+        // no este en la lista no se puede leer. Un nombre que tambien es de la API de `Window`
+        // lanza siempre, para que nadie confunda otra ventana con una del mismo origen.
+        .named_getter(|cx, rt, d, name| {
             if CROSS_ORIGIN.contains(&name) || name == "then" {
                 return Ok(None);
             }
+            let g = rt.global_object();
+            let api = rt.has_property(g, name).unwrap_or(true);
+            if !api && name.len() <= MAX_NAME && let Some(r) = child_ref(cx, d, FrameSel::Name(name.into())) {
+                return remote(cx, rt, r).map(Some);
+            }
             Err(dom_err(cx, rt, "SecurityError", &format!("Blocked a frame from accessing a cross-origin frame (property '{}').", name.chars().take(64).collect::<String>())))
         })
+        .indexed(
+            |cx, rt, d, i| match child_ref(cx, d, FrameSel::Index(i)) {
+                Some(r) if (i as usize) < crate::limits::MAX_FRAMES => remote(cx, rt, r).map(Some),
+                _ => Ok(None),
+            },
+            // Cuantos marcos tiene no se sabe aqui: no se enumeran.
+            |_, _, _| 0,
+        )
         .named_setter(|cx, rt, _, name, _| {
             if name == "location" {
                 return Ok(false);
@@ -206,7 +258,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 let c2 = cx.self_rc();
                 let nav = rt.new_function("", 2, move |rt, call| {
                     let url = rt.value_to_string(call.arg(0)).map_err(|e| c2.jerr(e))?;
-                    navigate(&c2, target, &url, to_bool(rt, call.arg(1)));
+                    navigate(&c2, target.clone(), &url, to_bool(rt, call.arg(1)));
                     UNDEF
                 });
                 let make = rt.eval(LOCATION, "rsm:frames").map_err(|e| cx.jerr(e))?;

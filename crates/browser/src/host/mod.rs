@@ -6,6 +6,7 @@
 //! navegador al confirmar la navegacion) y que peticiones tiene abiertas. Un mensaje
 //! malformado o imposible expulsa al renderer.
 
+mod autofill;
 pub mod broker;
 pub mod embed;
 pub mod fonts;
@@ -33,7 +34,7 @@ use rsm_url::{Origin, Site, Url};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,8 @@ pub struct HostConfig {
     pub log_console: bool,
     /// Procesos de medios y salida de audio.
     pub media: media::MediaConfig,
+    /// Admite el gestor de contrasenas en `http://` de loopback (solo pruebas).
+    pub autofill_loopback_http: bool,
 }
 
 impl Default for HostConfig {
@@ -81,6 +84,7 @@ impl Default for HostConfig {
             max_font_requests: 512,
             log_console: false,
             media: media::MediaConfig::default(),
+            autofill_loopback_http: false,
         }
     }
 }
@@ -198,12 +202,20 @@ pub enum PageEvent {
     /// `location.reload()` de la pagina.
     Reload { page: PageId },
     Gone { page: PageId, reason: GoneReason },
+    /// Respuesta a [`Processes::freeze`].
+    Frozen { page: PageId, ok: bool },
     /// La pagina empezo o dejo de emitir sonido.
     Audible { page: PageId, audible: bool },
     /// Hay un fotograma de video nuevo que componer en la pagina.
     VideoFrame { page: PageId },
     /// Un video de la pagina pide ocupar toda la pantalla, o deja de hacerlo.
     Fullscreen { page: PageId, on: bool },
+    /// El foco del teclado paso a un campo rellenable del documento `doc` de `frame` (la propia
+    /// pestana o uno de sus marcos), o salio de el. `origin` lo fijo el navegador; la caja ya
+    /// esta en coordenadas de la pestana.
+    AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin },
+    /// Se envio un formulario con contrasena en un documento que admite el autorrelleno.
+    FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool },
 }
 
 /// Memoria de un proceso renderer.
@@ -266,6 +278,8 @@ struct PageState {
     visible: bool,
     surface: Option<Surface>,
     content: Option<Arc<rsm_gfx::Image>>,
+    /// Donde `content` tapa los videos; se olvida lo que la pagina repinta.
+    cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
     videos: Vec<rsm_protocol::VideoRect>,
     next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
@@ -479,6 +493,7 @@ impl Processes {
                 visible: o.visible,
                 surface: None,
                 content: None,
+                cover: Mutex::default(),
                 videos: Vec::new(),
                 next_videos: None,
                 fetches: HashMap::new(),
@@ -610,6 +625,7 @@ impl Processes {
             }
         }
         p.content = rsm_gfx::Image::new(p.width, p.height, data);
+        p.cover.get_mut().unwrap_or_else(|e| e.into_inner()).reset();
         p.surface = Some(Surface { id, shm, layout });
         let m = ToRenderer::Surface { page, surface: id, handle: handle.0, width: p.width, height: p.height };
         let _ = h.chan.send(m.encode());
@@ -630,7 +646,8 @@ impl Processes {
     pub fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32)) {
         let Some(p) = self.pages.get(&page).filter(|p| !p.videos.is_empty()) else { return };
         if let Some(c) = &p.content {
-            self.media.composite(page, &p.videos, &c.data, c.width as usize, zone, out, stride, origin);
+            let mut cover = p.cover.lock().unwrap_or_else(|e| e.into_inner());
+            self.media.composite(page, &p.videos, &c.data, c.width as usize, &mut cover, zone, out, stride, origin);
         }
     }
 
@@ -702,6 +719,32 @@ impl Processes {
 
     pub fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool {
         data.chunks(limits::MAX_DATA_CHUNK).all(|c| self.send_page(page, ToRenderer::DocumentData { page, doc, data: rsm_protocol::Bytes(c.to_vec()) }))
+    }
+
+    /// Documento actual de una pagina.
+    pub fn page_doc(&self, page: PageId) -> Option<DocumentId> {
+        self.pages.get(&page).map(|p| p.doc)
+    }
+
+    /// Cache de ida y vuelta: oculta la pagina y le pide que se congele (responde con
+    /// [`PageEvent::Frozen`]).
+    pub fn freeze(&mut self, page: PageId) {
+        self.set_visible(page, false);
+        self.send_page(page, ToRenderer::Freeze { page });
+    }
+
+    /// Saca una pagina de la cache de ida y vuelta; el llamante la hace visible antes.
+    pub fn thaw(&mut self, page: PageId) {
+        self.send_page(page, ToRenderer::Thaw { page });
+    }
+
+    /// Vuelve a la entrada `index` del historial del documento `doc`, que sigue en la pagina.
+    pub fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool {
+        let Some(p) = self.pages.get_mut(&page).filter(|p| p.doc == doc) else { return false };
+        if let Some(c) = p.ctx.as_mut() {
+            c.url = url.clone();
+        }
+        self.send_page(page, ToRenderer::RestoreSameDocument { page, doc, url: url.as_str().into(), index })
     }
 
     pub fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>) {
@@ -1023,6 +1066,7 @@ impl Processes {
             | B::ClipboardWrite { page, .. }
             | B::MediaCommand { page, .. }
             | B::MediaClose { page, .. }
+            | B::MediaMse { page, .. }
             | B::Fullscreen { page, .. }
             | B::VideoLayers { page, .. }
             | B::TextInputState { page, .. } => (*page, None),
@@ -1040,8 +1084,11 @@ impl Processes {
             | B::PermissionRequest { page, doc, .. }
             | B::Fetch { page, doc, .. }
             | B::MediaOpen { page, doc, .. }
+            | B::MediaOpenMse { page, doc, .. }
             | B::HistoryGo { page, doc, .. }
             | B::Reload { page, doc, .. }
+            | B::SameDocumentNavigation { page, doc, .. }
+            | B::Frozen { page, doc, .. }
             | B::FrameNavigate { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
@@ -1053,7 +1100,9 @@ impl Processes {
             | B::WsClose { page, doc, .. }
             | B::WsAbort { page, doc, .. }
             | B::NavigateFrame { page, doc, .. }
-            | B::SameDocumentNavigation { page, doc, .. } => (*page, Some(*doc)),
+            | B::AutofillFocus { page, doc, .. }
+            | B::FormSubmitted { page, doc, .. }
+            => (*page, Some(*doc)),
             B::FramePlacements { page, .. } => (*page, None),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => return,
         };
@@ -1096,7 +1145,7 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, .. } => return self.on_frame_navigate(page, frame, &url, srcdoc, name, sandbox, referrer_policy),
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, no_scrollbars, .. } => return self.on_frame_navigate(page, frame, &url, srcdoc, (name, no_scrollbars), sandbox, referrer_policy),
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
             B::PostMessage { data, ports, .. } | B::PortMessage { data, ports, .. } if !rsm_engine::host::validate_message(&data.0, ports.len()) => {
@@ -1111,6 +1160,8 @@ impl Processes {
             B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, .. } => {
                 return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, user_gesture, replace, out);
             }
+            B::AutofillFocus { doc, field, .. } => return self.on_autofill_focus(page, doc, field, out),
+            B::FormSubmitted { form, .. } => return self.on_form_submitted(page, form, out),
             _ => {}
         }
         let p = self.pages.get_mut(&page).expect("pagina existe");
@@ -1127,7 +1178,9 @@ impl Processes {
                 let stride = s.layout.stride();
                 if let Some(content) = p.content.as_mut().filter(|c| c.width == w && c.height == h) {
                     let dst = image_bytes_mut(content);
+                    let cover = p.cover.get_mut().unwrap_or_else(|e| e.into_inner());
                     for r in &rects {
+                        cover.forget(r.y.max(0) as usize, (r.y + r.height).max(0) as usize);
                         for y in r.y..r.y + r.height {
                             let off = y as usize * stride + r.x as usize * 4;
                             let len = r.width as usize * 4;
@@ -1348,6 +1401,11 @@ impl Processes {
                     }
                 }
             }
+            B::MediaOpenMse { player, .. } => {
+                let Some(h) = self.hosts.get(&host_id) else { return };
+                self.media.open_mse(host_id, page, player, h.process.clone(), h.chan.clone());
+            }
+            B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
             B::MediaClose { player, .. } => self.media.close(page, player),
             // Entrar exige un gesto reciente del usuario en esa pagina; salir, no.
@@ -1390,9 +1448,11 @@ impl Processes {
                 }
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
+            B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } => {}
+            B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }
 }

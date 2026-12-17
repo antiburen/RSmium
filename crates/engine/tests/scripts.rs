@@ -420,3 +420,48 @@ fn script_heap_is_collected_when_the_page_settles() {
     }
     assert_eq!(t.js("typeof r.deref()"), "object");
 }
+
+/// Mientras el parser espera a un script, lo que viene detras ya se esta pidiendo; cuando el
+/// parser llega, usa esas respuestas sin pedir nada otra vez.
+#[test]
+fn blocked_parser_preloads_what_follows() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.js", "text/javascript", "console.log('a ' + document.styleSheets.length)");
+    t.resource("https://example.test/dir/b.css", "text/css", "#p { color: rgb(0, 128, 0) }");
+    t.resource("https://example.test/dir/c.js", "text/javascript", "console.log('c')");
+    t.resource("https://example.test/dir/d.png", "image/png", png(2, 2, [0, 0, 255, 255]));
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), t.script.clone());
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><script src=a.js></script><!-- <img src=no.png> --><link rel=stylesheet href=b.css>");
+    t.page.document_data(&mut t.host, b"<script src=c.js></script><p id=p>x</p><img src='d.png#f' id=i>");
+    let urls = t.urls();
+    assert_eq!(urls, ["https://example.test/dir/a.js", "https://example.test/dir/b.css", "https://example.test/dir/c.js", "https://example.test/dir/d.png"]);
+    t.page.document_end(&mut t.host, false);
+    t.settle();
+    // Cada recurso se pidio una sola vez y el orden de ejecucion es el de siempre.
+    assert_eq!(t.urls().len(), 4, "{:?}", t.host.requests);
+    assert_eq!(t.logs(), ["a 0", "c"]);
+    assert_eq!(t.style("p", "color"), "rgb(0, 128, 0)");
+    assert_eq!(t.rect("i")[2], 2.0);
+    assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
+}
+
+/// Cache de ida y vuelta: `pagehide` y `pageshow` con `persisted`, y lo que la impide.
+#[test]
+fn freeze_and_thaw_fire_page_transition_events() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>addEventListener('pagehide', e => console.log('hide ' + e.persisted)); addEventListener('pageshow', e => console.log('show ' + e.persisted)); var n = 0; setInterval(() => n++, 10);</script><p>x</p>");
+    assert_eq!(t.logs(), ["show false"]);
+    assert!(t.page.freeze(&mut t.host));
+    t.page.thaw(&mut t.host);
+    assert_eq!(t.logs(), ["show false", "hide true", "show true"]);
+    // Con un oyente de `unload`, o con una peticion en curso, no se puede.
+    t.js("addEventListener('unload', () => {})");
+    assert!(!t.page.freeze(&mut t.host));
+    let mut t = Test::scripted();
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), t.script.clone());
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><script>fetch('lenta')</script>");
+    t.page.document_end(&mut t.host, false);
+    t.tick(10);
+    assert!(t.urls().contains(&"https://example.test/dir/lenta"));
+    assert!(!t.page.freeze(&mut t.host));
+}

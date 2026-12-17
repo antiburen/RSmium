@@ -16,6 +16,8 @@ pub enum Internal {
     Downloads,
     Settings,
     ClearData,
+    Passwords,
+    Addresses,
 }
 
 impl Internal {
@@ -28,8 +30,11 @@ impl Internal {
             "historial" | "history" => Internal::History,
             "marcadores" | "bookmarks" => Internal::Bookmarks,
             "descargas" | "downloads" => Internal::Downloads,
+            "contrasenas" | "passwords" => Internal::Passwords,
             "ajustes" | "settings" => {
-                if u.path().contains("borrar") {
+                if u.path().contains("direcciones") {
+                    Internal::Addresses
+                } else if u.path().contains("borrar") {
                     Internal::ClearData
                 } else {
                     Internal::Settings
@@ -47,6 +52,8 @@ impl Internal {
             Internal::Downloads => "rsm://descargas/",
             Internal::Settings => "rsm://ajustes/",
             Internal::ClearData => "rsm://ajustes/borrar",
+            Internal::Passwords => "rsm://contrasenas/",
+            Internal::Addresses => "rsm://ajustes/direcciones",
         }
     }
 }
@@ -78,6 +85,8 @@ pub struct Entry {
     pub favicon: Option<Arc<rsm_gfx::Image>>,
     /// Cuerpo de un POST (al volver se repite como GET; ver ESTADO).
     pub post: bool,
+    /// Documento que la creo: volver a otra entrada del mismo documento no lo recarga.
+    pub doc: Option<(PageId, DocumentId)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +130,20 @@ pub struct PermissionPrompt {
     pub origin: Origin,
 }
 
+/// Pagina congelada en la cache de ida y vuelta de una pestana, con lo que el navegador
+/// mostraba de ella.
+pub struct Cached {
+    pub page: PageId,
+    pub doc: DocumentId,
+    /// Entrada del historial en la que estaba.
+    pub entry: usize,
+    pub security: Security,
+    pub zoom: f32,
+    pub at: Instant,
+    /// El renderer confirmo que se congelo.
+    pub confirmed: bool,
+}
+
 pub struct Tab {
     pub id: u64,
     pub entries: Vec<Entry>,
@@ -148,6 +171,13 @@ pub struct Tab {
     /// Desplazamiento de las paginas internas.
     pub scroll: f32,
     pub opener_popup_blocked: Option<Url>,
+    /// Cache de ida y vuelta: paginas anteriores de esta pestana, vivas y congeladas.
+    pub bfcache: Vec<Cached>,
+    /// El documento actual podria entrar en ella (HTTP(S), sin `Cache-Control: no-store`).
+    pub cacheable: bool,
+    /// Ultima imagen del documento anterior, que se sigue viendo hasta el primer fotograma de una
+    /// pagina nueva (la del documento anterior quedo congelada o cerrada).
+    pub held: Option<(Arc<rsm_gfx::Image>, Instant)>,
 }
 
 impl Tab {
@@ -178,6 +208,9 @@ impl Tab {
             permission: None,
             scroll: 0.0,
             opener_popup_blocked: None,
+            bfcache: Vec::new(),
+            cacheable: false,
+            held: None,
         }
     }
 
@@ -219,6 +252,17 @@ impl Tab {
         self.entry().and_then(|e| e.favicon.as_ref())
     }
 
+    /// Si la entrada `j` es del documento que se esta viendo, la posicion de `j` entre las de
+    /// ese documento (0, la que lo cargo).
+    pub fn same_document_index(&self, j: usize) -> Option<(PageId, DocumentId, u32)> {
+        let d = self.entry()?.doc?;
+        if self.entries.get(j)?.doc != Some(d) || self.page != Some(d.0) {
+            return None;
+        }
+        let first = (0..=j).rev().take_while(|&k| self.entries[k].doc == Some(d)).last()?;
+        Some((d.0, d.1, (j - first) as u32))
+    }
+
     pub fn can_back(&self) -> bool {
         self.index.is_some_and(|i| i > 0)
     }
@@ -255,6 +299,7 @@ impl Tab {
                 if let Some(cur) = self.entry_mut() {
                     cur.url = e.url;
                     cur.post = e.post;
+                    cur.doc = e.doc;
                 }
             }
             _ if replace && self.index.is_some() => {
@@ -272,5 +317,36 @@ impl Tab {
                 self.index = Some(self.entries.len() - 1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(url: &str, doc: Option<(PageId, DocumentId)>) -> Entry {
+        Entry { url: Url::parse(url).unwrap(), title: String::new(), favicon: None, post: false, doc }
+    }
+
+    #[test]
+    fn entries_of_the_shown_document_are_found_by_position() {
+        let mut t = Tab::new(1);
+        t.commit_entry(entry("https://a.test/", Some((1, 1))), Transition::Typed, false);
+        t.commit_entry(entry("https://a.test/#x", Some((1, 1))), Transition::Link, false);
+        t.commit_entry(entry("https://a.test/b", Some((1, 2))), Transition::Link, false);
+        t.commit_entry(entry("https://a.test/b#/media/f", Some((1, 2))), Transition::Link, false);
+        t.page = Some(1);
+        // Desde la ultima: la anterior es del mismo documento (posicion 0 de las suyas).
+        assert_eq!(t.same_document_index(2), Some((1, 2, 0)));
+        // Las del documento anterior no: hay que cargarlo (o sacarlo de la cache).
+        assert_eq!(t.same_document_index(1), None);
+        // Con otra pagina en la pestana, ninguna.
+        t.page = Some(7);
+        assert_eq!(t.same_document_index(2), None);
+        // Al recargar, la entrada pasa a ser del documento nuevo.
+        t.page = Some(1);
+        t.commit_entry(entry("https://a.test/b#/media/f", Some((1, 3))), Transition::Reload, false);
+        assert_eq!(t.entry().unwrap().doc, Some((1, 3)));
+        assert_eq!(t.same_document_index(2), None);
     }
 }

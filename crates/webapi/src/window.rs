@@ -676,6 +676,27 @@ impl Window {
         .flatten()
         .unwrap_or(false)
     }
+    /// `pagehide` (al guardarla en la cache de ida y vuelta, con `persisted`) o `pageshow` (al
+    /// sacarla de ella).
+    pub fn page_transition(&mut self, show: bool, persisted: bool) {
+        self.run(move |cx, rt| {
+            let g = rt.global_object();
+            let ty = if show { "pageshow" } else { "pagehide" };
+            if let Ok((ev, d)) = crate::events::new_event(cx, rt, "PageTransitionEvent", ty, false, false) {
+                crate::events::with_event(cx, d, |e| {
+                    e.trusted = true;
+                    e.set_num("persisted", if persisted { 1.0 } else { 0.0 });
+                });
+                let _ = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d);
+            }
+        });
+    }
+    /// La pagina no puede entrar en la cache de ida y vuelta: escucha `unload` (como Chrome) o
+    /// tiene workers vivos.
+    pub fn blocks_back_forward_cache(&self) -> bool {
+        let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
+        unload || self.worker_threads() > 0
+    }
     /// `pagehide` y `unload` antes de descartar la pagina.
     pub fn unload(&mut self) {
         self.run(|cx, rt| {
@@ -688,18 +709,47 @@ impl Window {
         });
     }
     /// El usuario recorrio el historial a una entrada del mismo documento.
-    pub fn history_traversed(&mut self, url: &str) {
-        if let Ok(u) = Url::parse(url) {
-            self.cx.page.borrow_mut().url = u;
+    /// El historial volvio a la entrada `index` de este documento (0, la que lo cargo), con `url`.
+    pub fn history_traversed(&mut self, url: &str, index: u32) {
+        let old = self.cx.page.borrow().url.clone();
+        let new = Url::parse(url).ok();
+        if let Some(u) = &new {
+            self.cx.page.borrow_mut().url = u.clone();
         }
-        self.run(|cx, rt| {
+        {
+            let mut p = self.cx.page.borrow_mut();
+            p.history_pos = index.min(p.history_len.saturating_sub(1));
+        }
+        // Cambio solo el fragmento: tambien `hashchange`, tras `popstate`.
+        let hash = new.filter(|u| u.fragment() != old.fragment() && u.without_fragment().as_str() == old.without_fragment().as_str()).map(|u| (old.as_str().to_string(), u.as_str().to_string()));
+        self.run(move |cx, rt| {
             let g = rt.global_object();
-            let state = cx.slot_get(rt, g, "historyState").unwrap_or(Value::NULL);
+            let pos = cx.page.borrow().history_pos;
+            let state = cx.slot_get(rt, g, &format!("historyState#{pos}")).unwrap_or(Value::NULL);
+            let state = if state.is_undefined() { Value::NULL } else { state };
+            let _ = cx.slot_set(rt, g, "historyState", state);
             if let Ok((ev, d)) = crate::events::new_event(cx, rt, "PopStateEvent", "popstate", false, false) {
                 crate::events::with_event(cx, d, |e| e.trusted = true);
                 let _ = cx.slot_set(rt, ev, "state", if state.is_undefined() { Value::NULL } else { state });
                 let _ = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d);
             }
+            if let Some((o, n)) = &hash
+                && let Ok((ev, d)) = crate::events::new_event(cx, rt, "HashChangeEvent", "hashchange", false, false)
+            {
+                crate::events::with_event(cx, d, |e| {
+                    e.trusted = true;
+                    e.set_str("oldURL", Some(o.as_str().into()));
+                    e.set_str("newURL", Some(n.as_str().into()));
+                });
+                let _ = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d);
+            }
+        });
+    }
+    /// Un enlace del documento lleva a un fragmento suyo: navega como `location.href = url`.
+    pub fn fragment_navigated(&mut self, url: &str) {
+        let Ok(u) = Url::parse(url) else { return };
+        self.run(move |cx, rt| {
+            let _ = crate::window_api::navigate_to(cx, rt, u, false, "");
         });
     }
     /// Cambio el viewport o las preferencias: reevalua `matchMedia`.
@@ -747,6 +797,18 @@ impl Window {
     }
 
     /// Evento o resultado de `play()` de un elemento multimedia: se encola como tarea.
+    /// Adjunta a `node` el `MediaSource` de la URL `blob:` que eligio. `false` si no es la
+    /// de ningun `MediaSource` disponible (entonces se trata como cualquier otra URL).
+    pub fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool {
+        let url = url.to_string();
+        self.run(move |cx, rt| crate::mse::attach(cx, rt, &url, node)).unwrap_or(false)
+    }
+
+    /// `node` deja de usar su `MediaSource`, si tenia.
+    pub fn media_source_detach(&mut self, node: NodeId) {
+        self.run(move |cx, rt| crate::mse::detach(cx, rt, node));
+    }
+
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
         self.run(move |cx, rt| {
             let _ = crate::media::notice(cx, rt, node, notice);

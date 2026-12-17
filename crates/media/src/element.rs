@@ -92,6 +92,8 @@ pub enum Update {
     /// `duration` < 0: desconocida. Tiempos en unidades de 100 ns.
     Metadata { duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool, seekable: bool },
     Ready(u8),
+    /// Solo cambia la duracion (`MediaSource.duration`); < 0: infinita.
+    Duration(i64),
     Buffered { ranges: Vec<(i64, i64)>, done: bool },
     Seeked { seq: u32, ticks: i64 },
     Ended,
@@ -627,6 +629,13 @@ impl Element {
                 }
             }
             Update::Ready(state) => self.ready_state(state.min(4), m, activated, clock),
+            Update::Duration(duration) => {
+                let d = if duration < 0 { f64::INFINITY } else { to_seconds(duration) };
+                if self.ready > 0 && d != self.duration {
+                    self.duration = d;
+                    self.fire("durationchange");
+                }
+            }
             Update::Buffered { ranges, done } => {
                 let r = TimeRanges::from_pairs(ranges.iter().map(|r| (to_seconds(r.0), to_seconds(r.1))));
                 if r != self.buffered {

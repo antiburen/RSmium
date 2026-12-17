@@ -83,6 +83,8 @@ pub(crate) struct Queue {
     /// (elemento, alineacion vertical).
     pub reveal: Vec<(NodeId, crate::input::Align)>,
     pub scrolled: bool,
+    /// Formularios que los scripts enviaron.
+    pub submitted: Vec<NodeId>,
     next_fetch: u64,
     next_ws: u64,
 }
@@ -613,6 +615,12 @@ impl w::Host for Bridge {
     fn reload(&mut self) {
         self.q.borrow_mut().reload = true;
     }
+    fn form_submitted(&mut self, form: NodeId) {
+        let mut q = self.q.borrow_mut();
+        if q.submitted.len() < 16 {
+            q.submitted.push(form);
+        }
+    }
     fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         self.q.borrow_mut().message(data.len(), Outgoing::Window(target, target_origin.to_string(), data, ports));
     }
@@ -778,6 +786,13 @@ impl w::Host for Bridge {
     }
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         self.view("", |v, _| v.shared.media.borrow().formats().can_play_type(mime))
+    }
+    fn media_source(&mut self, doc: &Document, node: NodeId, request: w::MseRequest) {
+        self.view((), |v, _| {
+            let base = v.shared.base();
+            v.canvas.stale = true;
+            v.shared.media.borrow_mut().media_source(doc, node, &base, request);
+        })
     }
 
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {

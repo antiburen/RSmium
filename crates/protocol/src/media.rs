@@ -4,12 +4,12 @@
 //! mensajes se validan igual que los de un renderer. Nunca ve URL, cookies ni cabeceras:
 //! solo los bytes del medio y ordenes de reproduccion.
 
-use crate::types::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE, PlayerId};
+use crate::types::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE, MseOp, PlayerId};
 use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
 
 /// Version de este protocolo.
-pub const MEDIA_PROTOCOL_VERSION: u16 = 2;
+pub const MEDIA_PROTOCOL_VERSION: u16 = 3;
 /// Trozo maximo de datos del medio por mensaje.
 pub const MAX_MEDIA_CHUNK: usize = 256 << 10;
 /// Mensaje maximo en cualquiera de los dos sentidos.
@@ -38,6 +38,9 @@ wire_enum! {
         Visible = 7 { player: PlayerId, visible: bool },
         Close = 8 { player: PlayerId },
         Shutdown = 9 {},
+        /// Abre un reproductor de Media Source Extensions: los datos llegan con `Mse`.
+        OpenMse = 10 { player: PlayerId, control: u64, audio: u64, audio_len: u64 },
+        Mse = 11 { player: PlayerId, op: MseOp },
     }
 }
 
@@ -98,6 +101,8 @@ impl ToMedia {
     pub fn validate(&self) -> Result<(), DecodeError> {
         match self {
             ToMedia::Open { length, audio_len, .. } => check(*length >= -1 && *audio_len <= 64 << 20, "apertura"),
+            ToMedia::OpenMse { audio_len, .. } => check(*audio_len <= 64 << 20, "apertura"),
+            ToMedia::Mse { op, .. } => check(op.is_valid(), "MediaSource"),
             ToMedia::Data { data, .. } => check(data.0.len() <= MAX_MEDIA_CHUNK, "trozo"),
             ToMedia::Frames { len, width, height, .. } => check(side(*width) && side(*height) && *len <= 1 << 30, "fotogramas"),
             ToMedia::Seek { ticks, .. } => check((0..=MAX_MEDIA_TICKS).contains(ticks), "salto"),

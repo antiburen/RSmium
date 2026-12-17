@@ -170,8 +170,19 @@ pub trait EngineHost {
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str);
     fn media_command(&mut self, player: PlayerId, command: MediaCommand);
     fn media_close(&mut self, player: PlayerId);
+    /// Reproductor de un `MediaSource` de la pagina, y lo que este le pasa.
+    fn media_open_mse(&mut self, player: PlayerId);
+    fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp);
     /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
     fn set_fullscreen(&mut self, on: bool);
+    /// El foco paso a un campo rellenable (o salio, con `None`).
+    fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>) {
+        let _ = field;
+    }
+    /// Se va a enviar un formulario con contrasena.
+    fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm) {
+        let _ = form;
+    }
 }
 
 /// Lo que un documento pide cargar en uno de sus marcos.
@@ -184,6 +195,7 @@ pub struct FrameNavigation {
     pub sandbox: u32,
     pub referrer_policy: ReferrerPolicy,
     pub replace: bool,
+    pub no_scrollbars: bool,
 }
 
 /// Lo que el navegador decidio de una pagina que es un marco.
@@ -198,6 +210,7 @@ pub struct FrameContext {
     pub sandbox: u32,
     pub name: String,
     pub cookies_blocked: bool,
+    pub no_scrollbars: bool,
 }
 
 /// Motor de una pagina. Los metodos por defecto no hacen nada.
@@ -227,7 +240,12 @@ pub trait PageEngine {
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool) {}
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
-    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str) {}
+    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {}
+    /// Cache de ida y vuelta: `true` si el documento admite quedarse congelado.
+    fn freeze(&mut self, host: &mut dyn EngineHost) -> bool {
+        false
+    }
+    fn thaw(&mut self, host: &mut dyn EngineHost) {}
     /// Llega antes del `load_document` del documento `ctx.doc` cuando la pagina es un marco.
     fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext) {}
     /// El marco `frame` del documento termino de cargar.
@@ -258,6 +276,10 @@ pub trait PageEngine {
     /// La rueda ya la atendio el compositor: solo falta que la vean los scripts.
     fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent) {
         let _ = (host, event);
+    }
+    /// Rellena el formulario del campo `field` con lo que eligio el usuario en el navegador.
+    fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)]) {
+        let _ = (host, field, values);
     }
     /// Memoria propia aproximada en bytes (diagnostico).
     fn memory_bytes(&self) -> usize {

@@ -420,6 +420,14 @@ impl e::Host for Bridge<'_> {
     fn text_input_state(&mut self, editable: bool, caret: IRect) {
         self.0.text_input_state(editable, rect(caret));
     }
+    fn autofill_focus(&mut self, field: Option<rsm_engine::autofill::FocusedField>) {
+        self.0.autofill_focus(field.and_then(super::autofill::field_out));
+    }
+    fn form_submitted(&mut self, form: rsm_engine::autofill::Submitted) {
+        if let Some(f) = super::autofill::submitted_out(form) {
+            self.0.form_submitted(f);
+        }
+    }
     fn invalidate(&mut self, r: Option<IRect>) {
         self.0.invalidate(r.map(rect));
     }
@@ -482,6 +490,36 @@ impl e::Host for Bridge<'_> {
             C::Visible(visible) => p::MediaCommand::Visible { visible },
         });
     }
+    fn media_open_mse(&mut self, player: u32) {
+        self.0.media_open_mse(player);
+    }
+    fn media_source(&mut self, player: u32, r: e::MseRequest) {
+        use e::MseRequest as R;
+        match r {
+            R::Tracks(t) => {
+                let tracks = t
+                    .into_iter()
+                    .take(p::MAX_MSE_TRACKS)
+                    .filter(|t| t.config.len() <= p::MAX_MSE_CONFIG)
+                    .map(|t| p::MseTrack { id: t.id, video: t.video, a: t.a.min(1 << 20), b: t.b.min(1 << 20), config: p::Bytes(t.config) })
+                    .collect();
+                self.0.media_mse(player, p::MseOp::Tracks { tracks });
+            }
+            R::Samples { track, samples, data } => {
+                // Los bytes primero y en trozos; despues las muestras, que los consumen.
+                for c in data.chunks(p::MAX_MSE_DATA) {
+                    self.0.media_mse(player, p::MseOp::Data { track, data: p::Bytes(c.to_vec()) });
+                }
+                for c in samples.chunks(p::MAX_MSE_FRAMES) {
+                    let frames = c.iter().map(|s| p::MseFrame { pts: s.pts, dts: s.dts, duration: s.duration.max(0), size: s.size, key: s.key }).collect();
+                    self.0.media_mse(player, p::MseOp::Frames { track, frames });
+                }
+            }
+            R::Remove { track, start, end } => self.0.media_mse(player, p::MseOp::Remove { track, start, end: end.max(start) }),
+            R::Ended(ended) => self.0.media_mse(player, p::MseOp::End { ended }),
+            R::Duration(_) | R::Buffered(_) | R::Error(..) => {}
+        }
+    }
     fn media_close(&mut self, player: u32) {
         self.0.media_close(player);
     }
@@ -497,7 +535,7 @@ impl e::Host for Bridge<'_> {
     fn frame_navigate(&mut self, key: u32, r: e::FrameRequest) {
         let sandbox = p::sandbox::parse(r.sandbox.as_deref());
         let policy = referrer(r.referrer_policy);
-        self.0.frame_navigate(key, super::engine::FrameNavigation { url: r.url, srcdoc: r.srcdoc, name: r.name, sandbox, referrer_policy: policy, replace: r.replace });
+        self.0.frame_navigate(key, super::engine::FrameNavigation { url: r.url, srcdoc: r.srcdoc, name: r.name, sandbox, referrer_policy: policy, replace: r.replace, no_scrollbars: r.no_scrollbars });
     }
     fn frame_detach(&mut self, key: u32) {
         self.0.frame_detach(key);
@@ -534,6 +572,20 @@ fn window_ref(w: e::WindowRef) -> p::WindowRef {
         e::WindowRef::Parent => p::WindowRef::Parent {},
         e::WindowRef::Child(frame) => p::WindowRef::Child { frame },
         e::WindowRef::Frame(id) => p::WindowRef::Frame { id },
+        e::WindowRef::Named(base, sel) => {
+            use p::window_base as b;
+            let (base, id) = match base {
+                e::NamedBase::Top => (b::TOP, 0),
+                e::NamedBase::Parent => (b::PARENT, 0),
+                e::NamedBase::Child(k) => (b::CHILD, k),
+                e::NamedBase::Frame(id) => (b::FRAME, id),
+            };
+            let (index, name) = match sel {
+                e::FrameSel::Index(i) => (i, String::new()),
+                e::FrameSel::Name(n) => (u32::MAX, n.to_string()),
+            };
+            p::WindowRef::Named { base, id, index, name }
+        }
     }
 }
 
@@ -693,6 +745,10 @@ impl Engine {
 }
 
 impl PageEngine for Engine {
+    fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(p::autofill::FieldRole, String)]) {
+        self.page.autofill(&mut Bridge(host), field, &super::autofill::values_in(values));
+        self.after(host);
+    }
     fn media_event(&mut self, host: &mut dyn EngineHost, player: p::PlayerId, event: p::MediaEvent) {
         if let Some(u) = media_update(event) {
             self.page.media_event(&mut Bridge(host), player, u);
@@ -717,6 +773,9 @@ impl PageEngine for Engine {
             p::WindowRef::Parent {} => e::WindowRef::Parent,
             p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
             p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
+            // Un hermano con nombre: el mismo objeto que `parent.frames[nombre]`.
+            p::WindowRef::Named { base, index: u32::MAX, name, .. } if base == p::window_base::PARENT => e::WindowRef::Named(e::NamedBase::Parent, e::FrameSel::Name(name.into())),
+            p::WindowRef::Named { .. } => return,
         };
         self.page.frame_message(&mut Bridge(host), source, origin, data, ports);
         self.after(host);
@@ -748,7 +807,7 @@ impl PageEngine for Engine {
             tab = f.tab;
             // El origen de un marco lo fija el navegador: puede ser opaco o el de quien lo contiene.
             origin = Some(rsm_url::Url::parse(&f.origin).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
-            self.page.set_frame(e::FrameOptions { depth: f.depth, origin: f.origin, base: f.base, name: f.name, forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS) });
+            self.page.set_frame(e::FrameOptions { depth: f.depth, origin: f.origin, base: f.base, name: f.name, forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS), no_scrollbars: f.no_scrollbars });
         }
         let script = {
             let mut s = self.services.borrow_mut();
@@ -871,8 +930,17 @@ impl PageEngine for Engine {
     fn stop(&mut self, host: &mut dyn EngineHost) {
         self.page.stop(&mut Bridge(host));
     }
-    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str) {
-        self.page.restore_same_document(&mut Bridge(host), url);
+    fn freeze(&mut self, host: &mut dyn EngineHost) -> bool {
+        let ok = self.page.freeze(&mut Bridge(host));
+        self.flush(host);
+        ok
+    }
+    fn thaw(&mut self, host: &mut dyn EngineHost) {
+        self.page.thaw(&mut Bridge(host));
+        self.after(host);
+    }
+    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {
+        self.page.restore_same_document(&mut Bridge(host), url, index);
     }
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         let next = self.page.tick(&mut Bridge(host), now);

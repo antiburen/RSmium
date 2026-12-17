@@ -46,10 +46,12 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::PermissionReply { page: 1, request: 2, granted: false },
         ToRenderer::CookieReply { page: 1, request: 3, cookies: "a=b".into() },
         ToRenderer::StorageReply { page: 1, request: 3, result: StorageResult::Keys { keys: vec!["k".into()] } },
-        ToRenderer::RestoreSameDocument { page: 1, doc: 9, url: "https://example.org/#x".into() },
+        ToRenderer::RestoreSameDocument { page: 1, doc: 9, url: "https://example.org/#x".into(), index: 2 },
         ToRenderer::SetColorScheme { scheme: ColorScheme::Light },
         ToRenderer::Ping { seq: 5 },
         ToRenderer::Shutdown {},
+        ToRenderer::Freeze { page: 3 },
+        ToRenderer::Thaw { page: 3 },
         ToRenderer::Environment { reduced_motion: true, time_zone: vec![(0, 60), (1_711_846_800_000, 120)], languages: vec!["es-ES".into(), "es".into()] },
         ToRenderer::ScriptContext {
             page: 1,
@@ -63,7 +65,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             history_length: 3,
             time_origin_ms: 1_700_000_000_000,
         },
-        ToRenderer::FrameContext { page: 4, doc: 9, tab: 1, depth: 1, origin: "https://b.example".into(), base: String::new(), sandbox: sandbox::ON | sandbox::SCRIPTS, name: "mapa".into(), cookies_blocked: true },
+        ToRenderer::FrameContext { page: 4, doc: 9, tab: 1, depth: 1, origin: "https://b.example".into(), base: String::new(), sandbox: sandbox::ON | sandbox::SCRIPTS, name: "mapa".into(), cookies_blocked: true, no_scrollbars: true },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage { page: 1, doc: 2, source: WindowRef::Child { frame: 3 }, origin: "null".into(), data: Bytes(vec![1, 2]), ports: vec![(1, 2)] },
         ToRenderer::PortMessage { page: 1, doc: 2, port: 1 << 63, data: Bytes(vec![0]), ports: vec![] },
@@ -142,9 +144,10 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::HistoryGo { page: 1, doc: 2, delta: -1 },
         ToBrowser::Reload { page: 1, doc: 2 },
         ToBrowser::FrameRequest { page: 1 },
+        ToBrowser::Frozen { page: 1, doc: 2, ok: true },
         ToBrowser::FrameNavigate {
             page: 1, doc: 2, frame: 3, url: "about:srcdoc".into(), srcdoc: Some("<p>hola".into()), name: "n".into(),
-            sandbox: sandbox::parse(Some("allow-scripts allow-forms")), referrer_policy: ReferrerPolicy::NoReferrer, replace: false,
+            sandbox: sandbox::parse(Some("allow-scripts allow-forms")), referrer_policy: ReferrerPolicy::NoReferrer, replace: false, no_scrollbars: true,
         },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
@@ -340,11 +343,23 @@ fn surface_layout() {
 #[test]
 fn frame_messages_are_bounded() {
     let nav = |name: &str, sandbox: u32| ToBrowser::FrameNavigate {
-        page: 1, doc: 1, frame: 1, url: "about:blank".into(), srcdoc: None, name: name.into(), sandbox, referrer_policy: ReferrerPolicy::Default, replace: false,
+        page: 1, doc: 1, frame: 1, url: "about:blank".into(), srcdoc: None, name: name.into(), sandbox, referrer_policy: ReferrerPolicy::Default, replace: false, no_scrollbars: false,
     };
     assert!(nav("ok", 0).validate().is_ok());
     assert!(nav(&"n".repeat(limits::MAX_FRAME_NAME + 1), 0).validate().is_err());
     assert!(nav("ok", sandbox::ALL + 1).validate().is_err());
+    // Un marco por nombre o posicion: base conocida, y nombre o posicion, no los dos.
+    let post = |target: WindowRef| ToBrowser::PostMessage { page: 1, doc: 1, target, target_origin: "*".into(), data: Bytes(vec![0]), ports: vec![] };
+    let named = |base: u8, index: u32, name: &str| WindowRef::Named { base, id: 0, index, name: name.into() };
+    assert!(post(named(window_base::PARENT, u32::MAX, "ctl")).validate().is_ok());
+    assert!(post(named(window_base::TOP, 2, "")).validate().is_ok());
+    assert!(post(named(0, u32::MAX, "ctl")).validate().is_err());
+    assert!(post(named(window_base::FRAME + 1, 0, "")).validate().is_err());
+    assert!(post(named(window_base::PARENT, 1, "a")).validate().is_err());
+    assert!(post(named(window_base::PARENT, u32::MAX, "")).validate().is_err());
+    assert!(post(named(window_base::PARENT, u32::MAX, &"n".repeat(limits::MAX_FRAME_NAME + 1))).validate().is_err());
+    let m = post(named(window_base::CHILD, u32::MAX, "uno"));
+    assert_eq!(ToBrowser::decode(&m.encode()).unwrap(), m);
     let place = |n: usize, covers: usize| ToBrowser::FramePlacements {
         page: 1,
         frames: (0..n).map(|i| FramePlacement { frame: i as u32, rect: Rect::new(0, 0, 1, 1), clip: Rect::new(0, 0, 1, 1), covers: vec![Rect::new(0, 0, 1, 1); covers] }).collect(),

@@ -47,9 +47,11 @@ pub enum MediaUpdate {
 
 /// Orden pendiente para el anfitrion.
 enum Order {
-    Open { player: u32, url: String, cors: MediaCors, mime: String },
+    Open { player: u32, node: NodeId, url: String, cors: MediaCors, mime: String },
     Command(u32, Command),
-    Close(u32),
+    Close(u32, NodeId),
+    /// Datos del `MediaSource` adjunto.
+    Mse(u32, w::MseRequest),
 }
 
 pub(crate) struct Media {
@@ -71,6 +73,11 @@ pub(crate) struct Media {
     looping: bool,
     /// El anfitrion compone la imagen: la pagina no convierte ni repinta cada fotograma.
     overlay: bool,
+    /// El reproductor es de un `MediaSource` de la pagina; su duracion la lleva este.
+    mse: bool,
+    mse_duration: i64,
+    /// Ya se dieron los metadatos de sus pistas (los del reproductor llegan despues y sobran).
+    mse_meta: bool,
 }
 
 impl Media {
@@ -132,14 +139,21 @@ impl Medias {
         self.map.is_empty()
     }
 
+    /// Algun elemento tiene un reproductor abierto (o a punto de abrirse).
+    pub fn has_players(&self) -> bool {
+        self.map.values().any(|m| m.player.is_some()) || !self.orders.is_empty()
+    }
+
     /// Tamano natural del video, si ya se conoce.
     pub fn size(&self, n: NodeId) -> Option<(u32, u32)> {
         self.map.get(&n).map(|m| (m.el.width, m.el.height)).filter(|s| s.0 > 0 && s.1 > 0)
     }
 
-    /// Reproductor de `n` si ya tiene memoria de fotogramas: se puede componer fuera.
+    /// Reproductor de `n` si ya ha publicado algun fotograma: se puede componer fuera. Antes no
+    /// se abre hueco, que el anfitrion llenaria de negro: un video sin `poster` que aun no tiene
+    /// imagen (o que fallo antes de tenerla) no tapa lo que hay debajo, como en Chrome.
     pub fn overlay_player(&self, n: NodeId) -> Option<u32> {
-        self.map.get(&n).filter(|m| m.frames.is_some()).and_then(|m| m.player)
+        self.map.get(&n).filter(|m| m.frames.as_ref().is_some_and(|f| f.peek().is_some())).and_then(|m| m.player)
     }
 
     pub fn set_overlay(&mut self, n: NodeId, on: bool) {
@@ -160,7 +174,8 @@ impl Medias {
         let resolve = |s: &str| {
             let s = trim(s);
             let u = (!s.is_empty()).then(|| base.join(s).ok()).flatten()?;
-            crate::view::allowed(&u).then(|| u.as_str().to_string())
+            // `blob:` puede ser un `MediaSource` de la pagina (se resuelve al abrir).
+            (crate::view::allowed(&u) || u.scheme() == "blob").then(|| u.as_str().to_string())
         };
         let source = |c: NodeId| {
             let e = doc.element(c).filter(|e| e.is_html("source"))?;
@@ -199,6 +214,9 @@ impl Medias {
             touched: None,
             looping: false,
             overlay: false,
+            mse: false,
+            mse_duration: -1,
+            mse_meta: false,
         });
         Some(m)
     }
@@ -248,11 +266,12 @@ impl Medias {
                     (m.control, m.frames, m.seen, m.picture) = (None, None, None, None);
                     (m.started, m.watched) = (false, true);
                     m.pool.clear();
-                    self.orders.push(Order::Open { player: self.next, url, cors, mime });
+                    (m.mse, m.mse_duration, m.mse_meta) = (false, -1, false);
+                    self.orders.push(Order::Open { player: self.next, node: n, url, cors, mime });
                 }
                 Out::Close => {
                     if let Some(p) = m.player.take() {
-                        self.orders.push(Order::Close(p));
+                        self.orders.push(Order::Close(p, n));
                     }
                     (m.control, m.frames) = (None, None);
                 }
@@ -270,6 +289,41 @@ impl Medias {
         let target = if is_media(doc, n) { Some(n) } else { doc.get(n).and_then(|x| x.parent()).filter(|p| is_media(doc, *p)) };
         if let Some(t) = target {
             self.with(doc, t, base, |e, m, _, _| e.sources_changed(m));
+        }
+    }
+
+    /// Datos o cambios del `MediaSource` adjunto a `n`.
+    pub fn media_source(&mut self, doc: &Document, n: NodeId, base: &Url, r: w::MseRequest) {
+        let Some(m) = self.map.get_mut(&n).filter(|m| m.mse) else { return };
+        let Some(player) = m.player else { return };
+        match r {
+            w::MseRequest::Duration(d) => {
+                let t = if d.is_finite() { rsm_media::to_ticks(d) } else { -1 };
+                m.mse_duration = t;
+                self.with(doc, n, base, |e, mk, activated, clock| e.update(Update::Duration(t), mk, activated, clock));
+            }
+            w::MseRequest::Buffered(ranges) => {
+                let ranges = ranges.iter().map(|r| (rsm_media::to_ticks(r.0), rsm_media::to_ticks(r.1))).collect();
+                self.with(doc, n, base, |e, mk, activated, clock| e.update(Update::Buffered { ranges, done: false }, mk, activated, clock));
+            }
+            w::MseRequest::Error(code, message) => {
+                self.with(doc, n, base, |e, mk, activated, clock| e.update(Update::Error { code, message }, mk, activated, clock));
+            }
+            w::MseRequest::Tracks(tracks) => {
+                // HAVE_METADATA en cuanto todos los `SourceBuffer` tienen pistas, sin esperar al
+                // reproductor: como en Chrome, la pagina ve la duracion al acabar de anadir.
+                let first = !std::mem::replace(&mut m.mse_meta, true);
+                let video = tracks.iter().find(|t| t.video).map(|t| (t.a, t.b));
+                let has_audio = tracks.iter().any(|t| !t.video);
+                let duration = m.mse_duration;
+                self.orders.push(Order::Mse(player, w::MseRequest::Tracks(tracks)));
+                if first {
+                    let (width, height) = video.unwrap_or((0, 0));
+                    let u = Update::Metadata { duration, width, height, has_audio, has_video: video.is_some(), seekable: true };
+                    self.with(doc, n, base, |e, mk, activated, clock| e.update(u, mk, activated, clock));
+                }
+            }
+            other => self.orders.push(Order::Mse(player, other)),
         }
     }
 
@@ -412,7 +466,16 @@ impl Doc {
                     m.seen = None;
                 }
             }
-            MediaUpdate::State(s) => {
+            MediaUpdate::State(mut s) => {
+                // La duracion de un `MediaSource` la decide la pagina, no el reproductor.
+                if let (Update::Metadata { duration, seekable, .. }, Some(m)) = (&mut s, g.map.get(&n))
+                    && m.mse
+                {
+                    if m.mse_meta {
+                        return;
+                    }
+                    (*duration, *seekable) = (m.mse_duration, true);
+                }
                 if doc.get(n).is_some() {
                     g.with(doc, n, &base, |e, m, activated, clock| e.update(s, m, activated, clock));
                 }
@@ -440,7 +503,7 @@ impl Doc {
             if doc.get(n).is_none() {
                 // El nodo ya no existe.
                 if let Some(p) = g.map.remove(&n).and_then(|m| m.player) {
-                    g.orders.push(Order::Close(p));
+                    g.orders.push(Order::Close(p, n));
                 }
                 g.full = g.full.filter(|f| *f != n);
                 continue;
@@ -520,9 +583,26 @@ impl Doc {
         };
         for o in orders {
             match o {
-                Order::Open { player, url, cors, mime } => host.media_open(player, &url, cors, &mime),
+                Order::Open { player, node, url, cors, mime } => {
+                    // Una URL `blob:` puede ser de un `MediaSource` de la pagina: no hay red.
+                    let mse = url.starts_with("blob:") && self.dom.scripted() && self.js(|w| w.media_source_attach(&url, node)).unwrap_or(false);
+                    if mse {
+                        if let Some(m) = self.view.shared.media.borrow_mut().map.get_mut(&node) {
+                            m.mse = true;
+                        }
+                        host.media_open_mse(player);
+                    } else {
+                        host.media_open(player, &url, cors, &mime);
+                    }
+                }
                 Order::Command(p, c) => host.media_command(p, c),
-                Order::Close(p) => host.media_close(p),
+                Order::Close(p, node) => {
+                    host.media_close(p);
+                    if self.dom.scripted() {
+                        self.js(|w| w.media_source_detach(node));
+                    }
+                }
+                Order::Mse(p, r) => host.media_source(p, r),
             }
         }
         for n in resized {

@@ -6,6 +6,7 @@
 //!
 //! Coordenadas: pixeles fisicos de la pagina, con la escala del dispositivo incluida.
 
+pub use rsm_webapi::MseRequest;
 use rsm_gfx::{DisplayList, IRect};
 use rsm_text::FontDb;
 use std::sync::Arc;
@@ -181,7 +182,7 @@ pub struct NavigationRequest {
     pub replace: bool,
 }
 
-pub use rsm_webapi::{PageBudget, WindowRef, WsNotice, validate_message};
+pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, WsNotice, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]
@@ -195,6 +196,8 @@ pub struct FrameRequest {
     pub referrer_policy: Option<ReferrerPolicy>,
     /// No anade una entrada al historial (la primera carga del marco).
     pub replace: bool,
+    /// `scrolling="no"`: el documento del marco no muestra barras.
+    pub no_scrollbars: bool,
 }
 
 /// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
@@ -209,6 +212,8 @@ pub struct FrameOptions {
     pub name: String,
     /// El atributo `sandbox` del marco impide enviar formularios.
     pub forms_blocked: bool,
+    /// `scrolling="no"` en el elemento del marco: sin barras en el viewport.
+    pub no_scrollbars: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -442,6 +447,14 @@ pub trait Host {
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str) {
         let _ = (player, url, cors, mime);
     }
+    /// Abre un reproductor alimentado por un `MediaSource` de la pagina (ver [`Self::media_source`]).
+    fn media_open_mse(&mut self, player: u32) {
+        let _ = player;
+    }
+    /// Datos del `MediaSource` de un reproductor abierto con [`Self::media_open_mse`].
+    fn media_source(&mut self, player: u32, request: MseRequest) {
+        let _ = (player, request);
+    }
     fn media_command(&mut self, player: u32, command: rsm_media::element::Command) {
         let _ = (player, command);
     }
@@ -451,6 +464,14 @@ pub trait Host {
     /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
     fn set_fullscreen(&mut self, on: bool) {
         let _ = on;
+    }
+    /// El foco paso a un campo que se puede autorrellenar (o salio de el, con `None`).
+    fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>) {
+        let _ = field;
+    }
+    /// Se va a enviar un formulario con contrasena.
+    fn form_submitted(&mut self, form: crate::autofill::Submitted) {
+        let _ = form;
     }
 }
 

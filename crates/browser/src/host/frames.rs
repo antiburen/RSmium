@@ -77,6 +77,8 @@ pub(super) struct Frame {
     received: usize,
     /// El documento que lo contiene espera el aviso de fin de carga.
     pending_load: bool,
+    /// Su elemento lleva `scrolling="no"`.
+    no_scrollbars: bool,
 }
 
 /// Lo que una pagina sabe del arbol: su lugar y sus marcos.
@@ -228,6 +230,12 @@ impl Processes {
 
     fn child_frame(&self, page: PageId, key: u32) -> Option<FrameId> {
         self.pages.get(&page)?.tree.children.iter().copied().find(|f| self.frames.get(f).is_some_and(|x| x.key == key))
+    }
+
+    /// Si la pagina contiene marcos: la cache de ida y vuelta no la congela, porque sus marcos
+    /// viven en otros procesos que seguirian ejecutando tareas y red.
+    pub fn has_frames(&self, top: PageId) -> bool {
+        self.pages.get(&top).is_some_and(|p| !p.tree.children.is_empty()) || self.frames.values().any(|f| f.top == top)
     }
 
     /// Paginas de los marcos de una pestana (diagnostico y pruebas): (pagina, profundidad, URL).
@@ -406,7 +414,9 @@ impl Processes {
     // ---- navegacion de marcos ----
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn on_frame_navigate(&mut self, page: PageId, key: u32, url: &str, srcdoc: Option<String>, name: String, flags: u32, policy: ReferrerPolicy) {
+    /// `name`: el nombre del marco y si su elemento lleva `scrolling="no"`.
+    pub(super) fn on_frame_navigate(&mut self, page: PageId, key: u32, url: &str, srcdoc: Option<String>, name: (String, bool), flags: u32, policy: ReferrerPolicy) {
+        let (name, no_scrollbars) = name;
         let Some(p) = self.pages.get(&page) else { return };
         if p.ctx.is_none() {
             return;
@@ -432,7 +442,7 @@ impl Processes {
                 self.next_frame = self.next_frame.wrapping_add(1).max(1);
                 self.frames.insert(
                     id,
-                    Frame { parent: page, key, top, depth: depth + 1, name: String::new(), sandbox: 0, referrer_policy: policy, page: None, nav: None, received: 0, pending_load: false },
+                    Frame { parent: page, key, top, depth: depth + 1, name: String::new(), sandbox: 0, referrer_policy: policy, page: None, nav: None, received: 0, pending_load: false, no_scrollbars },
                 );
                 if let Some(p) = self.pages.get_mut(&page) {
                     p.tree.children.push(id);
@@ -442,6 +452,7 @@ impl Processes {
         };
         if let Some(f) = self.frames.get_mut(&id) {
             f.name = name;
+            f.no_scrollbars = no_scrollbars;
             f.sandbox = sandbox::inherit(parent_flags, flags);
             f.referrer_policy = policy;
             f.pending_load = true;
@@ -569,7 +580,7 @@ impl Processes {
     /// el y lo anuncia al renderer. Devuelve su pagina y su documento.
     fn commit_frame(&mut self, id: FrameId, mut ctx: DocContext, response: rsm_protocol::ResponseHead, csp: Vec<String>, inherits_process: bool) -> Option<(PageId, DocumentId)> {
         let f = self.frames.get(&id)?;
-        let (parent, top, depth, flags, name, old) = (f.parent, f.top, f.depth, f.sandbox, f.name.clone(), f.page);
+        let (parent, top, depth, flags, name, old, no_scrollbars) = (f.parent, f.top, f.depth, f.sandbox, f.name.clone(), f.page, f.no_scrollbars);
         let isolated = flags & sandbox::ON != 0 && flags & sandbox::SAME_ORIGIN == 0;
         if isolated {
             ctx.origin = Origin::new_opaque();
@@ -646,7 +657,7 @@ impl Processes {
         }
         self.send_page(page, context);
         let name: String = name.chars().take(256).collect();
-        self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party });
+        self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, no_scrollbars });
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some((page, doc))
     }
 
@@ -743,7 +754,33 @@ impl Processes {
                 let f = self.frames.get(id)?;
                 (f.top == self.top_of(page)).then_some(f.page).flatten()
             }
+            WindowRef::Named { .. } => self.frames.get(&self.named_frame(page, w)?)?.page,
         }
+    }
+
+    /// Ningun otro marco de `holder` se llama `name`.
+    fn unique_child_name(&self, holder: PageId, name: &str) -> bool {
+        let Some(p) = self.pages.get(&holder) else { return false };
+        p.tree.children.iter().filter(|k| self.frames.get(k).is_some_and(|f| f.name == name)).count() == 1
+    }
+
+    /// Marco de [`WindowRef::Named`]: el hijo de esa ventana con ese nombre o en esa posicion.
+    fn named_frame(&self, page: PageId, w: &WindowRef) -> Option<FrameId> {
+        let WindowRef::Named { base, id, index, name } = w else { return None };
+        use rsm_protocol::window_base as b;
+        let base = match *base {
+            b::TOP => WindowRef::Top {},
+            b::PARENT => WindowRef::Parent {},
+            b::CHILD => WindowRef::Child { frame: *id },
+            b::FRAME => WindowRef::Frame { id: *id },
+            _ => return None,
+        };
+        let holder = self.resolve(page, &base)?;
+        let kids = &self.pages.get(&holder)?.tree.children;
+        if *index != u32::MAX {
+            return kids.get(*index as usize).copied();
+        }
+        kids.iter().copied().find(|k| self.frames.get(k).is_some_and(|f| f.name == *name))
     }
 
     /// Marco (no pagina) al que apunta una referencia: existe aunque este vacio.
@@ -753,6 +790,7 @@ impl Processes {
             WindowRef::Frame { id } => self.frames.get(id).filter(|f| f.top == self.top_of(page)).map(|_| *id),
             WindowRef::Parent {} => self.frame_of(self.frame_of(page)?.1.parent).map(|f| f.0),
             WindowRef::Top {} => None,
+            WindowRef::Named { .. } => self.named_frame(page, w),
         }
     }
 
@@ -774,6 +812,11 @@ impl Processes {
             (_, Some((_, t))) if t.parent == page => WindowRef::Parent {},
             (None, _) => WindowRef::Top {},
             (Some((_, s)), _) if s.parent == to => WindowRef::Child { frame: s.key },
+            // Un hermano con un nombre que no repite ningun otro: por su nombre, como lo busca
+            // el destino en `parent.frames`.
+            (Some((_, s)), Some((_, t))) if s.parent == t.parent && !s.name.is_empty() && self.unique_child_name(s.parent, &s.name) => {
+                WindowRef::Named { base: rsm_protocol::window_base::PARENT, id: 0, index: u32::MAX, name: s.name.clone() }
+            }
             (Some((id, _)), _) => WindowRef::Frame { id },
         };
         let (doc, origin) = (dest.doc, from.origin.serialize());

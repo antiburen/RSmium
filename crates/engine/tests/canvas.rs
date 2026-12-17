@@ -194,8 +194,10 @@ fn hostil_lienzos_en_bucle() {
     // Lienzos creados y descartados en bucle no se acumulan.
     // En tandas de 100: cada tanda es una tarea y debe caber en su presupuesto de tiempo
     // tambien con la maquina cargada; lo que se comprueba es la memoria, no la velocidad.
-    for _ in 0..9 {
-        t.js("for (let i = 0; i < 100; i++) { const e = document.createElement('canvas'); e.width = 500; e.height = 500; e.getContext('2d').fillRect(0, 0, 500, 500); }");
+    // 900 lienzos de 1 MB (mas que el presupuesto de 384 MB si no se liberasen), en tandas
+    // pequenas para que cada tarea quepa en su tiempo aunque la maquina este muy cargada.
+    for _ in 0..36 {
+        t.js("for (let i = 0; i < 25; i++) { const e = document.createElement('canvas'); e.width = 500; e.height = 500; e.getContext('2d').fillRect(0, 0, 500, 500); }");
         t.page.collect_garbage();
     }
     let errs: Vec<&str> = t.errors().into_iter().filter(|e| e.contains("canvas memory")).collect();

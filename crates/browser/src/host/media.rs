@@ -14,9 +14,8 @@ use super::mediastream;
 use super::mixer::{Listener, Meter, Mixer, Notice};
 use crate::media;
 use rsm_media::mime::Formats;
-use rsm_media::scale::{Scaler, under};
+use rsm_media::scale::{Cover, Placement, compose};
 use rsm_media::shared::{FrameLayout, FrameReader};
-use rsm_media::yuv::{Converter, Matrix};
 use rsm_protocol::VideoRect;
 use rsm_net::{Client, Request};
 use rsm_protocol::media::{FromMedia, ToMedia};
@@ -103,6 +102,8 @@ pub(super) struct Player {
     pub early: Mutex<Early>,
     /// Fotogramas del video, para componerlos en la ventana.
     frames: Mutex<Option<Arc<Mutex<FrameReader<media::Shm>>>>>,
+    /// Hacia el hilo que alimenta un reproductor de Media Source Extensions.
+    mse: Mutex<Option<std::sync::mpsc::Sender<rsm_protocol::MseOp>>>,
 }
 
 /// Ultimo valor de cada orden que llego antes de tiempo.
@@ -524,6 +525,7 @@ impl MediaHub {
             seek: AtomicU32::new(0),
             early: Mutex::default(),
             frames: Mutex::new(None),
+            mse: Mutex::new(None),
         });
         {
             let mut g = lock(&inner.players);
@@ -543,6 +545,60 @@ impl MediaHub {
         });
         if spawned.is_err() {
             inner.close(key);
+        }
+    }
+
+    /// Abre un reproductor alimentado por un `MediaSource` de la pagina.
+    pub fn open_mse(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>) {
+        let inner = &self.inner;
+        let key = inner.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = Arc::new(Player {
+            key,
+            page,
+            id,
+            host,
+            renderer,
+            chan,
+            process: Mutex::new(None),
+            want: Mutex::new(None),
+            cv: Condvar::new(),
+            closed: AtomicBool::new(false),
+            errored: AtomicBool::new(false),
+            length: Mutex::new(None),
+            duration: Mutex::new(-1),
+            seek: AtomicU32::new(0),
+            early: Mutex::default(),
+            frames: Mutex::new(None),
+            mse: Mutex::new(Some(tx)),
+        });
+        {
+            let mut g = lock(&inner.players);
+            if g.values().filter(|x| x.page == page).count() >= MAX_PLAYERS_PER_PAGE {
+                drop(g);
+                return p.fail(4, "demasiados reproductores en la pagina");
+            }
+            g.insert(key, p.clone());
+        }
+        let i2 = inner.clone();
+        let spawned = std::thread::Builder::new().name("rsm-medios-mse".into()).stack_size(512 << 10).spawn(move || {
+            if let Err((code, why)) = mediastream::run_mse(&i2, &p, &rx)
+                && !p.closed()
+            {
+                p.fail(code, &why);
+            }
+        });
+        if spawned.is_err() {
+            inner.close(key);
+        }
+    }
+
+    /// Datos o cambios del `MediaSource` de un reproductor (ya validados).
+    pub fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp) {
+        if let Some(p) = self.find(page, id)
+            && let Some(tx) = &*lock(&p.mse)
+        {
+            let _ = tx.send(op);
         }
     }
 
@@ -658,10 +714,10 @@ impl MediaHub {
 
     /// Compone los videos de una pagina por debajo de lo que esta pinto. `over` son los
     /// pixeles de la pagina (BGRA premultiplicado, filas de `width` pixeles): donde son
-    /// transparentes se ve el video. Se escribe en `out` solo la zona `zone` (x, y, ancho y
+    /// transparentes se ve el video. `cover` recuerda donde no lo son. Se escribe en `out` solo la zona `zone` (x, y, ancho y
     /// alto, en pixeles de la pagina), que en `out` empieza desplazada `origin`.
     #[allow(clippy::too_many_arguments)]
-    pub fn composite(&self, page: PageId, layers: &[VideoRect], over: &[u8], width: usize, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32)) {
+    pub fn composite(&self, page: PageId, layers: &[VideoRect], over: &[u8], width: usize, cover: &mut Cover, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32)) {
         let height = (over.len() / 4).checked_div(width).unwrap_or(0);
         let mut line: Vec<u8> = Vec::new();
         for l in layers {
@@ -669,36 +725,10 @@ impl MediaHub {
             let y0 = l.area.y.max(zone.1).max(l.dest.y).max(0);
             let x1 = (l.area.x + l.area.width).min(zone.0 + zone.2).min(l.dest.x + l.dest.width).min(width as i32);
             let y1 = (l.area.y + l.area.height).min(zone.1 + zone.3).min(l.dest.y + l.dest.height).min(height as i32);
-            if x1 <= x0 || y1 <= y0 || x0 + origin.0 < 0 || y0 + origin.1 < 0 {
-                continue;
-            }
-            let n = (x1 - x0) as usize * 4;
-            line.clear();
-            line.resize(n, 0);
+            let at = Placement { dest: (l.dest.x, l.dest.y, l.dest.width, l.dest.height), clip: (x0, y0, x1, y1) };
             let source = self.find(page, l.player).and_then(|p| lock(&p.frames).clone());
             let mut reader = source.as_ref().map(|s| lock(s));
-            // Sin fotograma todavia, o con otro tamano en camino: negro.
-            let mut frame = reader.as_mut().and_then(|r| {
-                let (slot, info) = r.begin()?;
-                let layout = r.layout();
-                let scaler = Scaler::new(layout.width as usize, layout.height as usize, (l.dest.x, l.dest.y, l.dest.width, l.dest.height))?;
-                Some((r, slot, Converter::new(Matrix::from_code(info.matrix), info.full_range), scaler))
-            });
-            for y in y0..y1 {
-                let drawn = frame.as_mut().is_some_and(|(r, slot, conv, scaler)| {
-                    scaler.row(x0, y, &mut line, &mut |row, o| r.row(*slot, row).map(|(luma, chroma)| conv.row(luma, chroma, o)).is_some())
-                });
-                if !drawn {
-                    for p in line.as_chunks_mut::<4>().0 {
-                        *p = [0, 0, 0, 255];
-                    }
-                }
-                let at = (y as usize * width + x0 as usize) * 4;
-                let to = (y + origin.1) as usize * stride + (x0 + origin.0) as usize * 4;
-                if let (Some(o), Some(d)) = (over.get(at..at + n), out.get_mut(to..to + n)) {
-                    under(&line, o, d);
-                }
-            }
+            compose(reader.as_deref_mut(), &at, over, width, cover, out, stride, origin, &mut line);
         }
     }
 

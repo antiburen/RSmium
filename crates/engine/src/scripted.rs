@@ -233,7 +233,9 @@ impl Doc {
             }
         }
         let due = self.frame_at.is_none_or(|f| now >= f + FRAME);
-        if self.view.env.visible && due {
+        // Mientras el primer pintado espera a las hojas no hay "actualizar el renderizado": un
+        // layout del documento sin estilos se tiraria al llegar la hoja.
+        if self.view.env.visible && due && !self.paint_blocked(now) {
             self.frame(host, now);
         }
         if self.dom.script().is_some_and(|s| s.window.wants_animation_frame()) {
@@ -396,7 +398,7 @@ impl Doc {
             if u == self.url {
                 continue;
             }
-            host.same_document_navigation(u.as_str(), replace);
+            self.note_same_document(host, &u, replace);
             let moved = u.fragment() != self.url.fragment() && u.without_fragment().as_str() == self.url.without_fragment().as_str();
             if !self.base_set {
                 self.view.set_base(&u);
@@ -423,6 +425,11 @@ impl Doc {
         }
         if q.reload {
             host.reload();
+        }
+        for form in q.submitted {
+            if self.dom.doc().get(form).is_some() {
+                self.report_submission(host, form);
+            }
         }
         for n in q.navigations {
             let method = if n.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };

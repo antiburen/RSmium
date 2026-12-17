@@ -243,6 +243,8 @@ pub(crate) struct Tree {
     pub body: Option<u32>,
     /// Cajas creadas en la ultima pasada.
     pub rebuilt: usize,
+    /// El viewport no muestra barras ni se desplaza con la rueda (`<iframe scrolling=no>`).
+    pub viewport_hidden: bool,
 }
 
 /// Estilo de un `::before` o `::after` que genera caja: con `display: none` no hay ninguna.
@@ -270,6 +272,7 @@ impl Tree {
             viewport_overflow: (Overflow::Visible, Overflow::Visible),
             body: None,
             rebuilt: 0,
+            viewport_hidden: false,
         }
     }
 
@@ -537,6 +540,9 @@ impl Tree {
         };
         if let Some(f) = from {
             self.viewport_overflow = of(self, f);
+        }
+        if self.viewport_hidden {
+            self.viewport_overflow = (Overflow::Hidden, Overflow::Hidden);
         }
         for b in [Some(self.root), body].into_iter().flatten() {
             let want = from == Some(b);

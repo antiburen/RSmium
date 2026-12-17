@@ -10,6 +10,7 @@
 //! cache acotada ([`cache`]).
 
 pub mod cache;
+mod mse;
 mod player;
 
 use cache::Cache;
@@ -137,11 +138,15 @@ fn formats() -> Vec<String> {
 struct Handle {
     cache: Arc<Cache>,
     tx: mpsc::Sender<Cmd>,
+    mse: Option<Arc<mse::Store>>,
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
         self.cache.close();
+        if let Some(m) = &self.mse {
+            m.close();
+        }
     }
 }
 
@@ -189,8 +194,15 @@ fn run(chan: &Arc<Channel>) {
             ToMedia::Probe {} => {
                 let _ = chan.send(&FromMedia::Formats { formats: formats() }.encode());
             }
-            ToMedia::Open { player, container: code, length, seekable, control, audio, audio_len } => {
-                let Some(kind) = mime::Container::from_code(code) else { return };
+            ToMedia::Open { .. } | ToMedia::OpenMse { .. } => {
+                let (player, kind, length, seekable, control, audio, audio_len) = match m {
+                    ToMedia::Open { player, container: code, length, seekable, control, audio, audio_len } => {
+                        let Some(kind) = mime::Container::from_code(code) else { return };
+                        (player, Some(kind), length, seekable, control, audio, audio_len)
+                    }
+                    ToMedia::OpenMse { player, control, audio, audio_len } => (player, None, -1, true, control, audio, audio_len),
+                    _ => return,
+                };
                 let open = |h: u64, len: usize| SharedMemory::open_received(SharedHandle(h), len, SharedAccess::ReadWrite).map(Shm);
                 let (Ok(control), Ok(audio)) = (open(control, CONTROL_LEN), open(audio, audio_len as usize)) else { return };
                 if players.len() >= MAX_PLAYERS {
@@ -203,13 +215,14 @@ fn run(chan: &Arc<Channel>) {
                 let pulse = Arc::new(Pulse::default());
                 let entry = Watched { player, pulse: Arc::downgrade(&pulse), control: control.clone(), step: None, seconds: 0 };
                 watched.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
-                let o = Opened { player, container: container(kind), cache: cache.clone(), control, audio, chan: chan.clone(), rx, pulse };
+                let store = kind.is_none().then(|| Arc::new(mse::Store::default()));
+                let o = Opened { player, container: container(kind.unwrap_or(mime::Container::Mp4)), mse: store.clone(), cache: cache.clone(), control, audio, chan: chan.clone(), rx, pulse };
                 let spawned = std::thread::Builder::new().name("rsm-medios".into()).spawn(move || player::run(o));
                 if spawned.is_err() {
                     let _ = chan.send(&FromMedia::Error { player, code: 3, message: "sin hilo".into() }.encode());
                     continue;
                 }
-                players.insert(player, Handle { cache, tx });
+                players.insert(player, Handle { cache, tx, mse: store });
             }
             ToMedia::Data { player, stream, offset, data } => {
                 if let Some(p) = players.get(&player) {
@@ -235,6 +248,14 @@ fn run(chan: &Arc<Channel>) {
             ToMedia::Visible { player, visible } => {
                 if let Some(p) = players.get(&player) {
                     let _ = p.tx.send(Cmd::Visible(visible));
+                }
+            }
+            ToMedia::Mse { player, op } => {
+                if let Some(store) = players.get(&player).and_then(|p| p.mse.as_ref())
+                    && let Err(why) = store.apply(op)
+                {
+                    let _ = chan.send(&FromMedia::Error { player, code: 3, message: why.into() }.encode());
+                    players.remove(&player);
                 }
             }
             ToMedia::Close { player } => {
