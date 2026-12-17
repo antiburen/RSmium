@@ -8,6 +8,8 @@ license.workspace = true
 
 [dependencies]
 rsm-sys.workspace = true
+rsm-webgl.workspace = true
+rsm-webgl-gpu.workspace = true
 rsm-codec.workspace = true
 rsm-url.workspace = true
 rsm-net.workspace = true
@@ -17,6 +19,8 @@ rsm-gfx.workspace = true
 rsm-protocol.workspace = true
 rsm-engine.workspace = true
 rsm-media.workspace = true
+rsm-webapi.workspace = true
+rsm-idb.workspace = true
 
 [lints]
 workspace = true

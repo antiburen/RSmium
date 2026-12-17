@@ -1,7 +1,7 @@
 //! Pixeles: las ordenes de WebGL se ejecutan en un dispositivo WARP (determinista) y se
 //! comprueba lo dibujado.
 
-use rsm_sys::webgl::Driver;
+use rsm_sys::gpu::gl::Driver;
 use rsm_webgl::gl::consts::*;
 use rsm_webgl::gl::{Attrs, Cmd, UKind};
 use rsm_webgl_gpu::Executor;

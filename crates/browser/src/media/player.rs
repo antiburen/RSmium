@@ -8,6 +8,7 @@
 use super::Shm;
 use super::cache::Cache;
 use super::mse::Store;
+use super::remote::{self, GpuFrame, Remote};
 use rsm_media::audio::to_stereo;
 use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, RingWriter};
 use rsm_protocol::media::FromMedia;
@@ -75,6 +76,8 @@ pub struct Opened {
     pub chan: Arc<Channel>,
     pub rx: mpsc::Receiver<Cmd>,
     pub pulse: Arc<Pulse>,
+    /// El navegador permite decodificar el video en el proceso de GPU; sus respuestas llegan aqui.
+    pub gpu: Option<Arc<remote::Shared>>,
 }
 
 pub fn run(o: Opened) {
@@ -117,6 +120,16 @@ impl Source {
             Source::Mse(s) => s.video_decoder(i),
         }
     }
+    /// Tamano y SPS/PPS de un flujo H.264 (para decodificarlo en el proceso de GPU).
+    fn h264_config(&self, i: u32) -> Option<(u32, u32, Vec<u8>)> {
+        match self {
+            Source::File(d) => match d.video_config(i).ok()? {
+                (rsm_sys::media::Codec::H264, w, h, seq) => Some((w, h, seq)),
+                _ => None,
+            },
+            Source::Mse(s) => s.h264_config(i),
+        }
+    }
     fn audio_decoder(&self, i: u32) -> io::Result<AudioDecoder> {
         match self {
             Source::File(d) => d.audio_decoder(i),
@@ -147,12 +160,82 @@ impl Source {
     }
 }
 
+/// Donde se decodifica el video.
+enum VDec {
+    Local(VideoDecoder),
+    /// En el proceso de GPU: los fotogramas se quedan alli.
+    Gpu(Remote),
+}
+
+impl VDec {
+    fn push(&mut self, p: &Packet) -> io::Result<bool> {
+        match self {
+            VDec::Local(d) => d.push(p),
+            VDec::Gpu(r) => r.push(p),
+        }
+    }
+    fn pull(&mut self) -> io::Result<Option<Ready>> {
+        Ok(match self {
+            VDec::Local(d) => d.pull()?.map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Local(f) }),
+            VDec::Gpu(r) => r.pull()?.map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Gpu(f) }),
+        })
+    }
+    fn drain(&mut self) {
+        match self {
+            VDec::Local(d) => d.drain(),
+            VDec::Gpu(r) => r.drain(),
+        }
+    }
+    fn flush(&mut self) {
+        match self {
+            VDec::Local(d) => d.flush(),
+            VDec::Gpu(r) => r.flush(),
+        }
+    }
+    fn size(&self) -> Option<(u32, u32)> {
+        match self {
+            VDec::Local(d) => d.format().map(|f| display_size(&f)),
+            VDec::Gpu(r) => Some((r.width, r.height)),
+        }
+    }
+    fn is_gpu(&self) -> bool {
+        matches!(self, VDec::Gpu(_))
+    }
+}
+
+enum Decoded {
+    Local(VideoFrame),
+    Gpu(GpuFrame),
+}
+
+/// Fotograma listo para mostrarse cuando le toque.
+struct Ready {
+    time: i64,
+    duration: i64,
+    frame: Decoded,
+}
+
+impl Ready {
+    fn size(&self) -> (u32, u32) {
+        match &self.frame {
+            Decoded::Local(f) => (f.format.width, f.format.height),
+            Decoded::Gpu(f) => (f.width, f.height),
+        }
+    }
+    fn gpu_id(&self) -> Option<u32> {
+        match &self.frame {
+            Decoded::Gpu(f) => Some(f.frame),
+            Decoded::Local(_) => None,
+        }
+    }
+}
+
 struct Video {
     stream: u32,
-    dec: VideoDecoder,
+    dec: VDec,
     parked: VecDeque<Packet>,
     parked_bytes: usize,
-    ready: VecDeque<VideoFrame>,
+    ready: VecDeque<Ready>,
     writer: Option<FrameWriter<Shm>>,
     /// Tamano pedido al navegador y aun sin respuesta.
     asked: Option<(u32, u32)>,
@@ -198,6 +281,7 @@ struct Player {
 }
 
 struct Shared {
+    gpu: Option<Arc<remote::Shared>>,
     player: u32,
     cache: Arc<Cache>,
     control: Arc<Control<Arc<Shm>>>,
@@ -208,7 +292,7 @@ struct Shared {
 
 impl Player {
     fn open(o: Opened) -> Result<Player, Failure> {
-        let Opened { player, container, mse, cache, control, audio, chan, rx, pulse } = o;
+        let Opened { player, container, mse, cache, control, audio, chan, rx, pulse, gpu } = o;
         pulse.enter();
         let demux = match mse {
             Some(store) => {
@@ -225,7 +309,7 @@ impl Player {
         // Primer flujo de cada clase que se pueda decodificar.
         for (index, kind) in demux.streams() {
             match kind {
-                StreamKind::Video if video.is_none() => match demux.video_decoder(index) {
+                StreamKind::Video if video.is_none() => match open_video(&demux, index, player, &chan, gpu.as_ref().filter(|g| g.take_ready())) {
                     Ok(dec) => {
                         video = Some(Video { stream: index, dec, parked: VecDeque::new(), parked_bytes: 0, ready: VecDeque::new(), writer: None, asked: None, finished: false, draining: false, drained: false, end: 0 })
                     }
@@ -254,17 +338,14 @@ impl Player {
             demux.select(s).map_err(|e| (4, e))?;
         }
         let (w, h) = match &video {
-            Some(v) => {
-                let f = v.dec.format().ok_or_else(|| decode_error(io::Error::other("video sin formato")))?;
-                display_size(&f)
-            }
+            Some(v) => v.dec.size().ok_or_else(|| decode_error(io::Error::other("video sin formato")))?,
             None => (0, 0),
         };
         let duration = demux.duration().map_or(-1, |d| d.min(MAX_MEDIA_TICKS));
         let meta = FromMedia::Metadata { player, duration, width: w, height: h, has_audio: audio.is_some(), has_video: video.is_some() };
         let _ = chan.send(&meta.encode());
         let open_streams = usize::from(video.is_some()) + usize::from(audio.is_some());
-        let o = Shared { player, cache, control, chan, rx, pulse };
+        let o = Shared { gpu, player, cache, control, chan, rx, pulse };
         Ok(Player { o, demux, video, audio, open_streams, visible: true, from: 0, preview: true, seeking: None, state: 1, ended: false, last_ranges: None })
     }
 
@@ -355,14 +436,40 @@ impl Player {
         let clock = self.o.control.clock();
         let Some(v) = &mut self.video else { return };
         if !self.visible && !self.preview {
-            // Nadie mira: ni se copian.
+            // Nadie mira: ni se copian (ni se muestran los que estan en la GPU, que se sueltan).
+            let mut released = None;
             while v.ready.front().is_some_and(|f| f.time <= clock) {
-                v.end = v.ready.pop_front().map_or(v.end, |f| f.time + f.duration);
+                let f = v.ready.pop_front().expect("hay fotograma");
+                v.end = f.time + f.duration;
+                released = f.gpu_id().or(released);
+            }
+            if let (Some(id), VDec::Gpu(r)) = (released, &v.dec) {
+                r.release(id);
             }
             return;
         }
         let Some(front) = v.ready.front() else { return };
-        let (w, h) = (front.format.width, front.format.height);
+        let (w, h) = front.size();
+        if front.gpu_id().is_some() {
+            // En la GPU: nada que copiar; se dice cual toca y el navegador lo compone.
+            let mut due = None;
+            if self.preview {
+                due = v.ready.pop_front();
+            }
+            while v.ready.front().is_some_and(|f| f.time <= clock) {
+                if let (Some(skipped), VDec::Gpu(r)) = (due.as_ref().and_then(Ready::gpu_id), &v.dec) {
+                    r.release(skipped);
+                }
+                due = v.ready.pop_front();
+            }
+            let Some(f) = due else { return };
+            v.end = f.time + f.duration;
+            self.preview = false;
+            if let (Some(id), VDec::Gpu(r)) = (f.gpu_id(), &v.dec) {
+                r.show(id);
+            }
+            return;
+        }
         if v.writer.as_ref().is_none_or(|x| (x.layout().width, x.layout().height) != (w, h)) {
             if v.asked != Some((w, h)) && w <= MAX_VIDEO_SIDE && h <= MAX_VIDEO_SIDE {
                 v.asked = Some((w, h));
@@ -380,8 +487,8 @@ impl Player {
         let Some(f) = due else { return };
         v.end = f.time + f.duration;
         self.preview = false;
-        if let Some(w) = &mut v.writer {
-            publish(w, &self.o.control, &f);
+        if let (Some(w), Decoded::Local(frame)) = (&mut v.writer, &f.frame) {
+            publish(w, &self.o.control, frame);
             let _ = self.o.chan.send(&FromMedia::Frame { player: self.o.player }.encode());
         }
     }
@@ -464,7 +571,19 @@ impl Player {
                 v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
                 v.dec.flush();
             }
-            match v.dec.pull().map_err(decode_error)? {
+            // Paso a la GPU en un fotograma clave, si el navegador aviso de que ya se puede.
+            if !v.dec.is_gpu()
+                && v.parked.front().is_some_and(|p| p.keyframe)
+                && let Some(g) = self.o.gpu.as_ref().filter(|g| g.take_ready())
+                && let Ok(VDec::Gpu(r)) = open_video(&self.demux, v.stream, self.o.player, &self.o.chan, Some(g))
+            {
+                v.dec = VDec::Gpu(r);
+            }
+            let pulled = match v.dec.pull() {
+                Err(e) if v.dec.is_gpu() => return fallback(v, &self.demux, e),
+                r => r.map_err(decode_error)?,
+            };
+            match pulled {
                 Some(f) => {
                     // Anterior al punto de salto: solo servia de referencia.
                     if f.time + f.duration.max(1) > self.from {
@@ -474,7 +593,11 @@ impl Player {
                 }
                 None => {
                     if let Some(p) = v.parked.front() {
-                        if v.dec.push(p).map_err(decode_error)? {
+                        let pushed = match v.dec.push(p) {
+                            Err(e) if v.dec.is_gpu() => return fallback(v, &self.demux, e),
+                            r => r.map_err(decode_error)?,
+                        };
+                        if pushed {
                             v.parked_bytes -= v.parked.pop_front().map_or(0, |p| p.size());
                         }
                         return Ok(true);
@@ -538,7 +661,8 @@ impl Player {
             }
             Demuxed::FormatChanged(i) => {
                 if let Some(v) = self.video.as_mut().filter(|v| v.stream == i) {
-                    v.dec = self.demux.video_decoder(i).map_err(decode_error)?;
+                    // Un cambio de formato a mitad sigue siempre por software.
+                    v.dec = VDec::Local(self.demux.video_decoder(i).map_err(decode_error)?);
                 }
                 if let Some(a) = self.audio.as_mut().filter(|a| a.stream == i) {
                     a.dec = self.demux.audio_decoder(i).map_err(decode_error)?;
@@ -620,6 +744,29 @@ fn align(a: &mut Audio, start: usize, time: i64, rate: u32, from: i64) {
     }
     a.ring.begin(rate, from);
     a.started = true;
+}
+
+/// Decodificador del flujo `index`: en el proceso de GPU si el navegador lo permite y es H.264,
+/// y si no (o si falla al abrirlo) por software.
+fn open_video(demux: &Source, index: u32, player: u32, chan: &Arc<Channel>, gpu: Option<&Arc<remote::Shared>>) -> io::Result<VDec> {
+    if let (Some(shared), Some((w, h, config))) = (gpu, demux.h264_config(index))
+        && let Ok(r) = Remote::open(player, chan.clone(), shared.clone(), rsm_protocol::gpu::VIDEO_CODEC_H264, w, h, config)
+    {
+        return Ok(VDec::Gpu(r));
+    }
+    demux.video_decoder(index).map(VDec::Local)
+}
+
+/// El proceso de GPU fallo: se sigue por software desde el siguiente fotograma clave que haya.
+/// Los fotogramas que estaban en la GPU se pierden.
+fn fallback(v: &mut Video, demux: &Source, why: io::Error) -> Result<bool, Failure> {
+    let _ = why;
+    v.dec = VDec::Local(demux.video_decoder(v.stream).map_err(decode_error)?);
+    v.ready.clear();
+    if let Some(k) = v.parked.iter().position(|p| p.keyframe) {
+        v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
+    }
+    Ok(true)
 }
 
 /// Tamano natural: la zona visible con la relacion de aspecto del pixel aplicada.

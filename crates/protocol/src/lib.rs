@@ -8,6 +8,7 @@
 //! comprueba ademas que la pagina, el documento y la peticion le pertenecen.
 
 pub mod autofill;
+pub mod gpu;
 pub mod media;
 pub mod msg;
 pub mod types;
@@ -18,7 +19,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 12;
+pub const PROTOCOL_VERSION: u16 = 13;
 
 /// Limites semanticos de los mensajes.
 pub mod limits {
@@ -65,6 +66,10 @@ pub mod limits {
     pub const MAX_MESSAGE: usize = 4 << 20;
     /// Puertos que puede llevar.
     pub const MAX_MESSAGE_PORTS: usize = 64;
+    /// Mensaje de WebGL entre renderer, navegador y proceso de GPU (ver `rsm_webgl::gl::remote`).
+    pub const MAX_GL_MESSAGE: usize = 4 << 20;
+    /// Trozo de la corriente de IndexedDB (ver `rsm_idb::tlv`) en un mensaje.
+    pub const MAX_IDB_CHUNK: usize = 4 << 20;
     /// Bytes de un mensaje de WebSocket (texto o binario) entre el navegador y el renderer.
     pub const MAX_WS_MESSAGE: usize = 4 << 20;
     /// Bytes del motivo de un cierre de WebSocket: lo que cabe en una trama de control.

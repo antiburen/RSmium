@@ -5,7 +5,7 @@
 | dom | Árbol en arena con ids generacionales, recorridos iterativos, árboles de sombra con slots y árbol aplanado, y pruebas |
 | html | Parser HTML completo (tokenizador, construcción del árbol, fragmentos, serialización, codificaciones) |
 | url | URL Standard completo, IDNA, orígenes y sitios (Public Suffix List) |
-| sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI |
+| sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI; prototipo de Direct3D 11, DirectComposition y DXVA |
 | codec | inflate, zlib, gzip, brotli (de una vez y en streaming), compresor deflate, CRC32, Adler32, base64 |
 | image | PNG y APNG, JPEG, GIF, WebP, BMP e ICO; animaciones bajo demanda; codificador PNG |
 | net | HTTP/1.1 y HTTP/2 sobre TLS, cookies, caché, HSTS, CORS y políticas de privacidad |
@@ -14,12 +14,13 @@
 | css | Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA |
 | js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
-| rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
+| rsmium | Interfaz, perfil, descargas, incógnito, un renderer en sandbox por sitio y un proceso de GPU aislado que presenta las ventanas |
 | media | Estado de `<audio>` y `<video>`, detección de formatos, MP4 fragmentado para MSE, conversión de color, composición bajo la página y memoria compartida de los reproductores |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
 | webapi | API web para scripts y módulos (grafos, mapas de importación, `import()`): DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
 | webgl | Compilador de GLSL ES 1.00 a HLSL (preprocesador, análisis, validación de WebGL, enlace), estado de GL de WebGL 1 validado y flujo de órdenes |
 | webgl-gpu | Ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos para el proceso de GPU |
+| idb | IndexedDB del navegador: claves y rangos del estándar, mensajes validados, transacciones con su planificación, cursores, registro en disco cifrado con compactación y cuotas |
 | engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos y de módulo |
 
 ## html
@@ -47,6 +48,10 @@ No soportado: consultas con codificación distinta de UTF-8.
 El sandbox se comprueba con un proceso hijo real: sin red (tampoco loopback), sin acceso a la carpeta
 del usuario, sin crear ni abrir procesos y sin portapapeles; solo IPC y memoria compartida.
 La validación de certificados TLS no se puede desactivar; la revocación se comprueba con fallo suave.
+
+Prototipo de GPU (`gpu`, sin usar aún por el navegador): dispositivo Direct3D 11, sombreadores compilados con
+`d3dcompiler_47.dll`, texturas y superficies de composición compartidas entre procesos y presentación por
+DirectComposition; diseño, tabla de compatibilidad con el sandbox y medidas en `docs/GPU.md`.
 
 No soportado o pendiente:
 - Gestos de touchpad de precisión (sin fases ni inercia) y arrastrar y soltar que no sea de archivos.
@@ -101,20 +106,25 @@ tranquilo Chrome bajó a 33 %; el ruido entre tandas es de varios puntos. Lo que
   del vídeo (FFmpeg en Chrome gasta unos 10 para todo su renderer) y el resto demultiplexar, el audio y copiar cada fotograma
   a la memoria compartida.
 
-Decodificar y componer por GPU (no hecho). Lo que haría falta:
-- Decodificar: un `ID3D11Device` con soporte de vídeo en el proceso de medios, entregado al decodificador de Media Foundation
+Con el proceso de GPU (activado por defecto), el H.264 se decodifica por DXVA en él y se compone debajo de la ventana
+sin pasar por la CPU: 14 % de un núcleo de mediana frente a 48 % por software y 16 % de Chrome con aceleración, en la
+misma sesión (`docs/GPU.md`, 2.7 y 4.4). Con el vídeo dentro de una transformación o capa, o en incógnito, sigue por
+software. Lo que sigue describe el camino por software y la propuesta original.
+
+Decodificar y componer por GPU (diseño, prototipo y medidas en `docs/GPU.md`: Direct3D solo funciona con
+win32k y `registryRead`, y con eso el resto del sandbox se conserva). Lo que haría falta:
+- Decodificar: un `ID3D11Device` con soporte de vídeo (en el proceso de GPU, según la propuesta), entregado al decodificador de Media Foundation
   con un `IMFDXGIDeviceManager` (`MFT_MESSAGE_SET_D3D_MANAGER`). Los fotogramas salen como texturas NV12 en la GPU; se
   comparten con el navegador por un handle NT (`IDXGIResource1::CreateSharedHandle`) que el navegador duplica, como hoy la
   memoria compartida. Si el dispositivo no se crea o el controlador está en una lista de bloqueo, se sigue por software.
 - Componer: la ventana dejaría GDI por DirectComposition: la página en una cadena de intercambio con alfa premultiplicado y
   cada vídeo en un visual por debajo, con una cadena de intercambio NV12 que DWM convierte y escala (o un plano de
-  superposición del hardware). El navegador no está aislado, así que esa parte no toca el sandbox; el renderer no cambia.
-- Sandbox del proceso de medios, que es lo delicado: abrir el adaptador carga el controlador del fabricante (DLL de modo
-  usuario) en el proceso. Habría que comprobar si pasa la política de «solo binarios de Microsoft» (los controladores llevan
-  firma WHQL, que no es la de los binarios de Windows; Chrome no aplica esa política a su proceso de GPU); varios
-  controladores generan código en tiempo de ejecución, incompatible con «sin código dinámico»; y dentro de un AppContainer
-  de privilegios reducidos D3D11 necesita capacidades adicionales. Lo probable es un tercer perfil, «medios con GPU», con
-  esas relajaciones, que el usuario pueda apagar, y lanzarlo solo si existe decodificación por hardware para el códec. El
+  superposición del hardware). Según la propuesta, dibuja el proceso de GPU y el navegador solo muestra su superficie, sin
+  cargar el controlador; el renderer no cambia.
+- Sandbox, medido con hijos reales en una NVIDIA RTX 2060 (`docs/GPU.md`): sin win32k no se crea ningún dispositivo, ni
+  WARP, y sin `registryRead` no se encuentra el controlador; con ambas cosas funcionan dispositivo, sombreadores, DXVA y
+  superficies compartidas conservando LPAC, token restringido, «solo binarios de Microsoft» y «sin código dinámico». La
+  propuesta es decodificar en un proceso de GPU con ese perfil, apagable por el usuario. AMD e Intel están sin medir. El
   hardware y el controlador pasan a procesar datos hostiles: Chrome lo asume con listas de controladores defectuosos.
 
 Media Source Extensions (`MediaSource`, `SourceBuffer`, `SourceBufferList`, `URL.createObjectURL(mediaSource)`): el renderer
@@ -229,7 +239,7 @@ No soportado o pendiente:
 Cifras medidas a 1920×1080 con texto denso (13 000 glifos): 1,9 ms por fotograma con 16 hilos y 5,7 ms con uno.
 
 No soportado o pendiente:
-- Sin aceleración por GPU: todo el rasterizado es por software.
+- Sin aceleración por GPU: todo el rasterizado es por software (la composición por GPU está diseñada en `docs/GPU.md`).
 - Bordes `dotted`, `dashed`, `groove` y `ridge` aproximados; las uniones de trazos pueden oscurecerse ligeramente.
 - Los glifos de color rotados o sesgados se dibujan como contorno en el color del texto.
 
@@ -254,6 +264,8 @@ No soportado o pendiente:
   anteriores; una hoja nueva o retirada cuyas reglas exigen todas algún nombre, solo a esos elementos. Recalculan todo:
   `:has()` anidados o seguidos de `+`/`~`, hojas con `@font-face`, `@keyframes`, capas, importaciones o anidamiento, y
   reglas cuyo sujeto no exige nombre (`*`, `:root`) cuando cambia algo de lo que dependen.
+- Insertar o quitar texto solo afecta a `:has()` si hay `:empty` dentro de él. Si a un elemento solo le cambia lo que
+  no se hereda, de sus hijos se recalculan los que lo piden con `inherit`.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.
 
 ## js
@@ -290,6 +302,8 @@ No soportado o pendiente:
   y funciones cuando `prototype` no es un objeto, y el realm de algunos errores de constructores derivados.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
 - RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
+  Sí están `RegExp.$1`…`$9`, `input`, `lastMatch`, `lastParen`, `leftContext` y `rightContext` (los usan detectores de
+  navegador como Detectizr), sin el matiz de realms y subclases de la propuesta: test262 sigue omitiendo `legacy-regexp`.
 - `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo.
 - El límite de memoria es una estimación del motor, no contrastada con la RAM real del proceso.
 
@@ -306,7 +320,8 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
 - Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
-- Un script colgado se corta a los 20 s; a los 8 s el navegador ya ofrece esperar o salir. Heap de 384 MB por página.
+- Un script colgado se corta a los 20 s, y la consola dice dónde estaba; a los 8 s el navegador ya ofrece esperar o salir.
+  Heap de 384 MB por página. Los errores sin capturar llegan a la consola con su traza, como en Chrome.
 
 Cookies de terceros (bloqueadas por defecto), como en Chrome:
 - Las particionadas (`Partitioned`, que exigen `Secure`) se aceptan de terceros y solo se ven bajo el mismo sitio de
@@ -352,7 +367,8 @@ No soportado o pendiente:
 - Imprimir, guardar página, ver código fuente y herramientas de desarrollo.
 - Volver a una página enviada por POST la pide por GET.
 - Una tarea de script larga (compilar y ejecutar un script grande) no se interrumpe: la entrada espera a que acabe.
-- `localStorage` y los permisos se borran enteros, sin intervalo de tiempo.
+- `localStorage` y los permisos se borran enteros, sin intervalo de tiempo. IndexedDB se borra por el último cambio de cada
+  origen (entero el origen si cambió dentro del intervalo).
 - Las descargas interrumpidas solo se reanudan en la misma sesión: al salir se borran sus temporales.
 - La interfaz solo está en español (el idioma de las peticiones sale de Windows).
 
@@ -445,6 +461,38 @@ No soportado o pendiente:
   preguntar). El marco aislado necesita `allow-storage-access-by-user-activation`.
 - Descargas iniciadas en un marco. Un marco aislado solo abre pestañas con `allow-popups-to-escape-sandbox`.
 - Sin medir con web-platform-tests.
+
+### IndexedDB
+
+`indexedDB.open/deleteDatabase/databases/cmp`, versiones con `upgradeneeded`, `blocked` y `versionchange` entre pestañas,
+almacenes con clave en línea o generada, índices (únicos, `multiEntry`, rutas de array), transacciones `readonly`, `readwrite`
+y `versionchange` con su ciclo de vida, `commit()` y aborto (con vuelta atrás del esquema), `IDBRequest`, cursores con
+`continue`, `continuePrimaryKey`, `advance`, `update` y `delete`, `IDBKeyRange`, `getAll`, `getAllKeys`, `getAllRecords` y las
+opciones `IDBGetAllOptions`, `count` y la comparación de claves del estándar. Los valores son el clonado estructurado (con
+`Blob`, `File`, `ArrayBuffer`, vistas, `Date`, `Map`, `Set`...). Funciona en ventanas y en workers dedicados.
+
+Los datos están en el proceso navegador, particionados por sitio de nivel superior y origen: un registro de escrituras por
+origen, cifrado con DPAPI como el resto del perfil, que se compacta reescribiéndolo entero (temporal, a disco y renombrado) cuando
+crece más del doble que los datos. Durabilidad relajada como en Chrome: lo confirmado va a disco en como mucho un segundo. En
+incógnito nada toca el disco. Se borra desde «Borrar datos de navegación» (cookies y datos de sitios, por intervalo) y desde el
+panel del sitio. Cuotas: 512 MB por origen y 4 GB en total; valores de hasta 128 MB y claves de hasta 1 MB. Todo lo que llega
+del renderer se valida como hostil (identificadores, ámbitos, modos, tamaños); un error de forma expulsa al renderer.
+
+Conformidad con web-platform-tests (`IndexedDB`, en el arnés de `rsm-webapi`): 1328/1397 subpruebas (95,1 %). Casi todo lo
+que falla depende de lo que el arnés no tiene (marcos de otro origen, `RemoteContextHelper`, workers dentro del arnés,
+`SharedArrayBuffer`, `Float16Array`, Storage Buckets) o de clonar `DOMMatrix`, `DOMPoint` e `ImageData`.
+
+Medido en release con 100 000 registros pequeños en una transacción: 1,8 s para encolar los `put` y 2,4 s hasta `complete`;
+`getAll` de todos 1,6 s; recorrerlos con un cursor 0,8 s (con lectura anticipada); 1 000 `get` sueltos de uno en uno 0,1 s. Con
+esos datos cargados el navegador ocupa 40 MB de memoria privada (17 MB son los datos) y el archivo 18 MB.
+
+No soportado o pendiente:
+- Los datos de un origen se cargan enteros en memoria del navegador mientras alguna página los usa (se sueltan al cerrarse).
+- No hay punto de control de microtareas tras cada oyente, sino tras cada evento: una promesa resuelta en un oyente se ve
+  después de todos los oyentes de ese evento (la transacción sigue activa).
+- Un `Proxy` de un array se acepta como clave; `SharedArrayBuffer` y `Float16Array` no existen.
+- El documento inicial en blanco de un marco lanza `SecurityError` al usar IndexedDB.
+- Sin eventos de cuota del sistema ni `navigator.storage`; sin Storage Buckets.
 
 ## layout
 
@@ -563,13 +611,17 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - `PerformanceObserver` solo conoce `mark`, `measure` y `navigation` (sin `paint` ni `resource`), y los tiempos de la
   navegación son los del cambio de `readyState`. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
-- Web Animations, API de pantalla completa y popover.
+- Web Animations: `Element.animate()`, `Animation` (reproducir, pausar, cancelar, terminar, invertir, velocidad, tiempos,
+  `finished`, eventos y retirada de las tapadas), `KeyframeEffect`, `document.timeline` y `getAnimations()`. Falta la
+  composición `add`/`accumulate`, `iterationStart` al pintar, otras líneas de tiempo y que `getAnimations()` incluya las de
+  CSS. El reloj lo lleva la página: `finish` llega con un temporizador y no con el fotograma.
+- API de pantalla completa y popover.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
   mensaje de más de 4 MiB, enviado o recibido, hace fallar la conexión (límite de la IPC) y la CSP `connect-src` solo
   se aplica a `WebSocket` (ni `fetch`, ni XHR, ni `EventSource` la comprueban en el renderer). `EventSource`: sin
   reintento tras un 5xx (como la especificación: cualquier respuesta que no sea 200 `text/event-stream` cierra),
   `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
-- `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
+- `SharedWorker`, service workers y la Cache API (`caches`, `Cache`: faltan de verdad). IndexedDB tiene su propia sección.
 - WebGL 2, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
@@ -577,29 +629,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.
 
 ## webgl
-WebGL 1 completo en API (`WebGLRenderingContext`, objetos, `getParameter`, errores de GL, pérdida y restauración del
-contexto) con `ANGLE_instanced_arrays`, `OES_vertex_array_object`, `OES_standard_derivatives`, `OES_element_index_uint`,
-`OES_texture_float`/`_half_float` (+`_linear`), `WEBGL_depth_texture`, `EXT_texture_filter_anisotropic`, `EXT_blend_minmax`,
-`EXT_shader_texture_lod`, `EXT_frag_depth`, `WEBGL_draw_buffers`, `WEBGL_color_buffer_float`, `EXT_color_buffer_half_float` y
-`WEBGL_lose_context`. El renderer valida cada llamada con el estado de GL de `rsm-webgl` y solo envía las válidas; el
-proceso de GPU las decodifica y vuelve a aplicar con el mismo estado (cualquier discrepancia pierde el contexto) y las
-ejecuta en Direct3D 11 (`rsm-webgl-gpu`). Los sombreadores se analizan y validan con un compilador propio (reglas del
-Apéndice A, identificadores reservados, longitud de tokens, anidamiento, recursión) y se traducen a HLSL de modelo 5.
-
-- Privacidad: `getParameter` da valores fijos de Chrome en Windows (no los de la GPU), no existe
-  `WEBGL_debug_renderer_info` ni extensiones de tiempo, y `readPixels` lleva la perturbación de `getImageData`.
-- Sin proceso de GPU (o sin el ajuste de aceleración), las interfaces de WebGL no existen y `getContext` da null.
-- Medidas: 98,1 % de los casos de sombreadores extraíbles de la suite de Khronos (los demás dependen de JavaScript de la
-  propia prueba) y todo programa enlazado compila en HLSL; escenas propias contra Chrome sin cabeza: 7 de 7 iguales salvo
-  5 píxeles de borde como mucho; suite de Khronos de WebGL 1 por la API: ver `tests/webgl_cts.rs` (lee la suite de
-  `WEBGL_CTS_DIR`).
-
-No soportado: WebGL 2 y GLSL ES 3.00 (el analizador acepta buena parte de 3.00, pero no hay API ni traducción completa),
-`OffscreenCanvas` con WebGL, texturas comprimidas, multimuestreo (`antialias` se informa falso), `gl_PointSize` (los
-puntos miden un píxel y `gl_PointCoord` vale 0,5), muestrear texturas de profundidad, `copyTexImage2D` a formatos de
-luminancia o alfa (copia RGBA tal cual), conversión de espacio de color al subir imágenes, y los objetos de GL viven
-hasta su `delete*` o hasta que desaparece el contexto (no los libera el recolector). El lienzo WebGL se compone leyendo
-sus píxeles en cada fotograma (falta la capa de composición en el proceso de GPU).
+Ver [estado/webgl.md](estado/webgl.md).
 
 ## engine
 

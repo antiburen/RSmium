@@ -53,8 +53,11 @@ pub enum Reply {
     /// El contexto se perdio (ordenes hostiles o dispositivo perdido).
     Lost,
     Pixels { width: u32, height: u32, format: PixelFormat, data: Vec<u8> },
-    /// Tamano del lienzo por defecto (respuesta a una franja fuera de el).
+    /// Sin pixeles (franja fuera del lienzo o lectura imposible).
     NoPixels,
+    /// El renderer envio algo mal formado o que no pasa la validacion: miente. El contexto se
+    /// pierde y el navegador expulsa al renderer.
+    Rejected,
 }
 
 fn u32le(b: &[u8], i: usize) -> Result<u32, Malformed> {
@@ -126,6 +129,7 @@ impl Reply {
                 v.extend_from_slice(data);
             }
             Reply::NoPixels => v.push(3),
+            Reply::Rejected => v.push(4),
         }
         v
     }
@@ -139,6 +143,7 @@ impl Reply {
             0 if rest.is_empty() => Reply::Ok,
             1 if rest.is_empty() => Reply::Lost,
             3 if rest.is_empty() => Reply::NoPixels,
+            4 if rest.is_empty() => Reply::Rejected,
             2 => {
                 let width = u32le(rest, 0)?;
                 let height = u32le(rest, 4)?;

@@ -1,6 +1,6 @@
 //! Lo que emite el traductor compila con el compilador de HLSL del sistema.
 
-use rsm_sys::webgl::{Stage as DStage, compile as d3d_compile};
+use rsm_sys::gpu::gl::{Stage as DStage, compile as d3d_compile};
 use rsm_webgl::glsl::{Options, Stage, compile, hlsl, link};
 use std::rc::Rc;
 

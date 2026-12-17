@@ -1131,7 +1131,7 @@ impl Doc {
             Key::PageDown => self.scroll_by(from, 0.0, page, true),
             Key::PageUp => self.scroll_by(from, 0.0, -page, true),
             Key::Space => self.scroll_by(from, 0.0, if mods.shift { -page } else { page }, true),
-            Key::Home | Key::End => {
+            Key::Home | Key::End if !matches!(self.view.layout.viewport_overflow().1, Overflow::Hidden | Overflow::Clip) => {
                 let m = self.view.layout.scroll_metrics(root);
                 let to = if key == Key::Home { 0.0 } else { m.max_top };
                 self.view.glide_to(doc, root, m.left, to, now, Duration::from_millis(250));

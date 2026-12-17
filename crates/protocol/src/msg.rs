@@ -87,6 +87,12 @@ wire_enum! {
         PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
         FrameRendered = 64 { page: PageId, rendered: bool },
+        /// Trozo de la corriente de respuestas de IndexedDB para el documento (`ctx` 0) o uno
+        /// de sus workers.
+        /// Respuesta del contexto WebGL `ctx` (formato de `rsm_webgl::gl::remote`); `ctx` 0 dice si
+        /// hay WebGL (un byte, 1 o 0).
+        Gl = 300 { ctx: u32, data: Bytes },
+        Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
         /// llevan el documento para que el renderer ignore lo que llegue tras una navegacion.
         WsOpened = 100 { page: PageId, doc: DocumentId, socket: u32, protocol: String, extensions: String },
@@ -176,6 +182,12 @@ wire_enum! {
         FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
         /// Videos de la superficie `surface` a partir de su proximo `FrameReady`.
         VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> },
+        /// Trozo de la corriente de peticiones de IndexedDB del documento (`ctx` 0) o de uno de
+        /// sus workers. El navegador la reensambla y valida cada elemento.
+        /// Mensaje para el contexto WebGL `ctx` del documento (numero que elige el renderer); `ctx` 0
+        /// sin datos pregunta si hay WebGL. Espera siempre un `Gl` de vuelta.
+        Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
         /// conexion la hace el navegador, que comprueba origen, contenido mixto y red local.
         WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> },
@@ -323,6 +335,8 @@ impl ToRenderer {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            Gl { data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE, "webgl"),
+            Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             WsOpened { protocol, extensions, .. } => {
                 max_len(protocol, 1024, "subprotocolo")?;
                 max_len(extensions, 1024, "extensiones")
@@ -443,6 +457,8 @@ impl ToBrowser {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            Gl { ctx, data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE && (*ctx != 0 || data.0.is_empty()), "webgl"),
+            Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             NavigateFrame { name, url, method, body, content_type, window, .. } => {
                 check(window.as_ref().is_none_or(WindowRef::is_valid), "ventana")?;
                 check_url(url)?;

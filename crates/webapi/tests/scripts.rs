@@ -185,3 +185,26 @@ fn document_write_se_analiza_en_el_acto() {
     assert_eq!(js(&mut w, "[...document.querySelectorAll('p')].map(p => p.id).join()"), "a,b,c");
     assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
 }
+
+/// Un script clasico sin `charset` en la respuesta se lee con la codificacion del documento,
+/// salvo que el elemento diga otra con su atributo `charset`.
+#[test]
+fn codificacion_de_los_scripts_externos() {
+    for (doc_charset, attr, bytes, want) in [
+        ("UTF-8", None, "window.t = 'ñá€';".as_bytes().to_vec(), "ñá€"),
+        ("windows-1252", None, b"window.t = '\xF1\xE1\x80';".to_vec(), "ñá€"),
+        ("UTF-8", Some("windows-1252"), b"window.t = '\xF1';".to_vec(), "ñ"),
+    ] {
+        let opts = WindowOptions { url: "https://example.test/".into(), charset: doc_charset.into(), ..Default::default() };
+        let (mut w, sh) = window_with("<!DOCTYPE html><head></head>", opts);
+        let set = attr.map(|a| format!("s.charset = '{a}';")).unwrap_or_default();
+        js(&mut w, &format!("const s = document.createElement('script'); s.src = 'a.js'; {set} document.head.append(s);"));
+        let (id, r) = sh.fetches.borrow().last().cloned().unwrap();
+        let head = ResponseHead { url: r.url, status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), "text/javascript".into())], response_type: "basic".into(), redirected: false };
+        w.fetch_response(id, &head);
+        w.fetch_data(id, &bytes);
+        w.fetch_finished(id, true);
+        w.run_tasks(100);
+        assert_eq!(js(&mut w, "window.t"), want, "{doc_charset} {attr:?}");
+    }
+}

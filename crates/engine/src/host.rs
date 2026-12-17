@@ -431,6 +431,11 @@ pub trait Host {
     fn port_close(&mut self, port: u64) {
         let _ = port;
     }
+    /// Mensajes de IndexedDB del documento (`ctx` 0) o de un worker suyo para el navegador;
+    /// las respuestas llegan con [`crate::Page::idb_message`].
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         let _ = (key, rendered);
@@ -563,6 +568,14 @@ pub trait ScriptServices {
     }
     /// Criptografia para los workers. Sin ella la pagina no puede crear workers.
     fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>> {
+        None
+    }
+    /// Hay WebGL (proceso de GPU). Sin el, sus interfaces no existen.
+    fn webgl_supported(&mut self) -> bool {
+        false
+    }
+    /// Contexto WebGL nuevo en el proceso de GPU.
+    fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
         None
     }
 }

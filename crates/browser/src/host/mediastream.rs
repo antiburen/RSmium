@@ -235,6 +235,8 @@ fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Option<Container>, total: Opt
     let media = proc.process.as_handle();
     let hc = control.share_with(media, SharedAccess::ReadWrite).map_err(err)?;
     let ha = audio.share_with(media, SharedAccess::ReadWrite).map_err(err)?;
+    // Video H.264 en el proceso de GPU si lo hay (y no es incognito).
+    let gpu = p.gpu_ok && inner.gpu_h264();
     let message = match kind {
         Some(kind) => ToMedia::Open {
             player: p.key,
@@ -244,8 +246,9 @@ fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Option<Container>, total: Opt
             control: hc.0,
             audio: ha.0,
             audio_len: audio.len() as u64,
+            gpu,
         },
-        None => ToMedia::OpenMse { player: p.key, control: hc.0, audio: ha.0, audio_len: audio.len() as u64 },
+        None => ToMedia::OpenMse { player: p.key, control: hc.0, audio: ha.0, audio_len: audio.len() as u64, gpu },
     };
     let mixer = inner.mixer();
     if !mixer.add(p.key, Arc::new(Shm(control)), Shm(audio)) {

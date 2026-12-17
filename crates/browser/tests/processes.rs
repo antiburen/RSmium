@@ -20,6 +20,18 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
+#[test]
+fn gpu_child_entry() {
+    if rsm_sys::sandbox::is_sandboxed_child() {
+        rsmium::gpu::child_entry();
+    }
+}
+
+fn gpu_on() -> rsmium::host::gpu::GpuConfig {
+    rsmium::host::gpu::GpuConfig { enabled: true, launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()), ..Default::default() }
+}
+
 #[test]
 fn renderer_child_entry() {
     if sandbox::is_sandboxed_child() {
@@ -100,6 +112,7 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
         launch_env: env,
         ping_interval: Duration::from_millis(300),
         hang_timeout: Duration::from_secs(3),
+        gpu: gpu_on(),
         ..HostConfig::default()
     };
     Processes::new(cfg, fonts(), Arc::new(|| {}))
@@ -488,6 +501,7 @@ fn renderer_over_memory_limit_is_killed() {
         launch_args: ["hostile_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: vec![("RSM_HOSTIL".into(), "memoria".into())],
         soft_memory_limit: 128 << 20,
+        gpu: gpu_on(),
         ..HostConfig::default()
     };
     let mut p = Processes::new(cfg, fonts(), Arc::new(|| {}));

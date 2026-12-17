@@ -1,0 +1,230 @@
+//! Decodificador de video que vive en el proceso de GPU (DXVA).
+//!
+//! El reproductor sigue decidiendo aqui que se decodifica y cuando se muestra cada fotograma;
+//! solo cambia donde se decodifica: las muestras comprimidas van, por el navegador, al proceso
+//! de GPU, y vuelven numeros de fotograma con su tiempo. Los pixeles no pasan nunca por la CPU.
+//! Si el proceso de GPU falla, el reproductor sigue por software ([`super::player`]).
+
+use rsm_protocol::Bytes;
+use rsm_protocol::media::FromMedia;
+use rsm_sys::ipc::Channel;
+use rsm_sys::media::Packet;
+use std::collections::VecDeque;
+use std::io;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Muestras enviadas cuyo fotograma aun no ha vuelto. El decodificador por hardware retiene
+/// hasta un bufer de imagenes entero (16 en H.264) antes de entregar la primera si el flujo no
+/// dice cuanto reordena: con menos margen se quedaria esperando entrada para siempre.
+const MAX_IN_FLIGHT: usize = 24;
+/// Lo que se espera a que el proceso de GPU acepte o vacie, antes de darlo por perdido.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+/// Con el cupo lleno y sin fotogramas durante este tiempo, el proceso de GPU no decodifica este
+/// video: se sigue por software.
+const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Fotograma decodificado en el proceso de GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuFrame {
+    pub generation: u32,
+    pub frame: u32,
+    pub time: i64,
+    pub duration: i64,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Default)]
+struct State {
+    opened: Option<bool>,
+    frames: VecDeque<GpuFrame>,
+    drained: Option<u32>,
+    lost: bool,
+    /// El navegador avisa de que ya se puede usar el proceso de GPU.
+    ready: bool,
+}
+
+/// Lo que comparte el hilo del canal (que recibe las respuestas) con el del reproductor.
+#[derive(Default)]
+pub struct Shared {
+    st: Mutex<State>,
+    cv: Condvar,
+}
+
+fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Shared {
+    pub fn opened(&self, ok: bool) {
+        lock(&self.st).opened = Some(ok);
+        self.cv.notify_all();
+    }
+    pub fn frame(&self, f: GpuFrame) {
+        let mut g = lock(&self.st);
+        // Lo que se acumula sin que el reproductor lo recoja lo limita el proceso de GPU, que
+        // no guarda mas de una docena; aqui se acota igual.
+        if g.frames.len() < 64 {
+            g.frames.push_back(f);
+        }
+        drop(g);
+        self.cv.notify_all();
+    }
+    pub fn drained(&self, generation: u32) {
+        lock(&self.st).drained = Some(generation);
+        self.cv.notify_all();
+    }
+    pub fn ready(&self) {
+        lock(&self.st).ready = true;
+    }
+
+    /// Si llego el aviso de [`Self::ready`] (y lo consume).
+    pub fn take_ready(&self) -> bool {
+        std::mem::take(&mut lock(&self.st).ready)
+    }
+
+    pub fn lost(&self) {
+        lock(&self.st).lost = true;
+        self.cv.notify_all();
+    }
+}
+
+fn lost_error() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "proceso de GPU perdido")
+}
+
+pub struct Remote {
+    player: u32,
+    chan: Arc<Channel>,
+    shared: Arc<Shared>,
+    generation: u32,
+    in_flight: usize,
+    draining: bool,
+    /// Ultima vez que volvio un fotograma (o que se abrio).
+    progress: Instant,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Remote {
+    /// Abre el decodificador en el proceso de GPU y espera su respuesta.
+    pub fn open(player: u32, chan: Arc<Channel>, shared: Arc<Shared>, codec: u8, width: u32, height: u32, config: Vec<u8>) -> io::Result<Remote> {
+        *lock(&shared.st) = State::default();
+        chan.send(&FromMedia::GpuOpen { player, codec, width, height, config: Bytes(config) }.encode()).map_err(|_| lost_error())?;
+        let deadline = Instant::now() + OPEN_TIMEOUT;
+        let mut g = lock(&shared.st);
+        loop {
+            if g.lost {
+                return Err(lost_error());
+            }
+            match g.opened {
+                Some(true) => break,
+                Some(false) => return Err(io::Error::new(io::ErrorKind::Unsupported, "el proceso de GPU no abre este video")),
+                None => {}
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(lost_error());
+            }
+            g = shared.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        drop(g);
+        Ok(Remote { player, chan, shared, generation: 0, in_flight: 0, draining: false, progress: Instant::now(), width, height })
+    }
+
+    fn send(&self, m: FromMedia) -> io::Result<()> {
+        self.chan.send(&m.encode()).map_err(|_| lost_error())
+    }
+
+    /// Entrega una muestra. `false`: hay que recoger fotogramas antes de repetirla.
+    pub fn push(&mut self, p: &Packet) -> io::Result<bool> {
+        {
+            let mut g = lock(&self.shared.st);
+            if g.lost {
+                return Err(lost_error());
+            }
+            if self.in_flight >= MAX_IN_FLIGHT && g.frames.is_empty() {
+                // Espera breve a que vuelva algo: sin ella el reproductor giraria en vacio.
+                g = self.shared.cv.wait_timeout(g, Duration::from_millis(20)).unwrap_or_else(|e| e.into_inner()).0;
+                if g.frames.is_empty() {
+                    if self.progress.elapsed() > STALL_TIMEOUT {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "el proceso de GPU no entrega fotogramas"));
+                    }
+                    return Ok(false);
+                }
+            }
+            if self.in_flight >= MAX_IN_FLIGHT {
+                if g.frames.is_empty() && self.progress.elapsed() > STALL_TIMEOUT {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "el proceso de GPU no entrega fotogramas"));
+                }
+                return Ok(false);
+            }
+        }
+        let data = p.to_vec()?;
+        if data.is_empty() {
+            return Ok(true);
+        }
+        if data.len() > rsm_protocol::gpu::MAX_GPU_PACKET {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "muestra de video demasiado grande"));
+        }
+        self.send(FromMedia::GpuPacket { player: self.player, generation: self.generation, time: p.time.max(0), duration: p.duration(), key: p.keyframe, data: Bytes(data) })?;
+        self.in_flight += 1;
+        Ok(true)
+    }
+
+    /// Siguiente fotograma ya decodificado, o `None` si hace falta mas entrada.
+    pub fn pull(&mut self) -> io::Result<Option<GpuFrame>> {
+        let deadline = Instant::now() + DRAIN_TIMEOUT;
+        let mut g = lock(&self.shared.st);
+        loop {
+            if g.lost {
+                return Err(lost_error());
+            }
+            while let Some(f) = g.frames.pop_front() {
+                if f.generation == self.generation {
+                    self.in_flight = self.in_flight.saturating_sub(1);
+                    self.progress = Instant::now();
+                    return Ok(Some(f));
+                }
+            }
+            // Vaciando: lo retenido sale antes del aviso de fin; hasta entonces se espera.
+            if !self.draining || g.drained == Some(self.generation) {
+                return Ok(None);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            g = self.shared.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    pub fn drain(&mut self) {
+        self.draining = true;
+        let _ = self.send(FromMedia::GpuDrain { player: self.player, generation: self.generation });
+    }
+
+    /// Descarta lo pendiente (tras un salto).
+    pub fn flush(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        (self.in_flight, self.draining, self.progress) = (0, false, Instant::now());
+        lock(&self.shared.st).frames.clear();
+        let _ = self.send(FromMedia::GpuFlush { player: self.player, generation: self.generation });
+    }
+
+    pub fn show(&self, frame: u32) {
+        let _ = self.send(FromMedia::GpuShow { player: self.player, frame });
+    }
+
+    pub fn release(&self, frame: u32) {
+        let _ = self.send(FromMedia::GpuRelease { player: self.player, frame });
+    }
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        let _ = self.send(FromMedia::GpuClose { player: self.player });
+    }
+}

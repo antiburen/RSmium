@@ -12,6 +12,7 @@ rsm-dom.workspace = true
 rsm-html.workspace = true
 rsm-css.workspace = true
 rsm-js.workspace = true
+rsm-idb.workspace = true
 rsm-media.workspace = true
 rsm-webgl.workspace = true
 

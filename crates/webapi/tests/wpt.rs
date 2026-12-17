@@ -54,7 +54,9 @@ fn wrapper(path: &Path, url_path: &str) -> String {
             scripts.push_str(&format!("<script src=\"{}\"></script>\n", rest.trim()));
         }
     }
-    let file = url_path.rsplit('/').next().unwrap_or("");
+    // El script es el propio `.js`, no la pagina generada.
+    let _ = url_path;
+    let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     format!("<!DOCTYPE html><meta charset=utf-8><script src=\"/resources/testharness.js\"></script><script src=\"/resources/testharnessreport.js\"></script>\n{scripts}<div id=log></div><script src=\"{file}\"></script>")
 }
 
@@ -100,6 +102,24 @@ fn serve(w: &mut Window, sh: &Shared, root: &Path, served: &mut usize) {
     }
 }
 
+/// IndexedDB: el motor del navegador, en el mismo hilo. Devuelve si hubo trafico.
+fn serve_idb(w: &mut Window, sh: &Shared, b: &mut rsm_idb::Backend, streams: &mut std::collections::HashMap<u32, rsm_idb::tlv::Stream>) -> bool {
+    let msgs: Vec<(u32, Vec<u8>)> = std::mem::take(&mut *sh.idb.borrow_mut());
+    let mut any = !msgs.is_empty();
+    let origin = (ORIGIN.to_string(), ORIGIN.to_string());
+    for (ctx, data) in msgs {
+        let Ok(frames) = streams.entry(ctx).or_default().push(&data) else { continue };
+        for f in frames {
+            let _ = b.handle(rsm_idb::Client { host: 1, page: 1, doc: 1, ctx }, &origin, f);
+        }
+    }
+    for (c, bytes) in b.take_out() {
+        any = true;
+        w.idb_message(c.ctx, &bytes);
+    }
+    any
+}
+
 /// Ejecuta un archivo de prueba: (subpruebas superadas, totales, estado del arnes).
 fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
@@ -140,9 +160,28 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     }
     w.finish_parsing();
     let mut loaded = false;
-    for _ in 0..400 {
+    let mut idb = rsm_idb::Backend::new(idb_extractor());
+    idb.set_injector(idb_injector());
+    let mut streams = std::collections::HashMap::new();
+    let mut idle = 0;
+    let start = std::time::Instant::now();
+    for _ in 0..200_000 {
         serve(&mut w, &shared, root, &mut served);
         w.run_tasks(1000);
+        if serve_idb(&mut w, &shared, &mut idb, &mut streams) {
+            w.run_tasks(1000);
+            if start.elapsed() < Duration::from_secs(20) {
+                continue;
+            }
+        }
+        idle += 1;
+        if idle > 400 {
+            break;
+        }
+        if idle > 20 {
+            // Los workers van en otros hilos: se les da tiempo real.
+            std::thread::sleep(Duration::from_millis(1));
+        }
         if w.wants_animation_frame() {
             let t = shared.now.get();
             w.run_animation_frame(t);
@@ -163,6 +202,11 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
         }
     }
     let r = w.eval("typeof __wpt === 'undefined' ? '' : __wpt.filter(t => t[1] === 0).length + '|' + __wpt.length + '|' + __wptStatus + '|' + (__wptMessage || '').slice(0, 200) + '|' + __wpt.filter(t => t[1] !== 0).slice(0, 3).map(t => t[0].slice(0, 60) + ' => ' + String(t[2]).slice(0, 160)).join(' ;; ')", "wpt").unwrap_or_default();
+    if std::env::var("RSM_WPT_CONSOLE").is_ok() {
+        for c in shared.console.borrow().iter() {
+            eprintln!("  consola: {:?} {}", c.0, c.1);
+        }
+    }
     if r.is_empty() {
         return (0, 0, "sin resultados".into());
     }
@@ -183,7 +227,11 @@ fn web_platform_tests() {
     for d in dirs.split(',') {
         let mut files = Vec::new();
         collect(&root.join(d.trim()), &mut files);
+        let filter = std::env::var("RSM_WPT_FILTER").unwrap_or_default();
         for f in files {
+            if !filter.is_empty() && !f.to_string_lossy().contains(&filter) {
+                continue;
+            }
             let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
             let key = rel.rsplit_once('/').map_or("", |x| x.0).to_string();
             let r = std::panic::catch_unwind(|| run_file(&root, &f));

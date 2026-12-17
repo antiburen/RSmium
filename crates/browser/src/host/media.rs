@@ -22,6 +22,8 @@ use rsm_protocol::media::{FromMedia, ToMedia};
 use rsm_protocol::{MediaCommand, MediaEvent, PageId, PlayerId, ToRenderer};
 use rsm_sys::ipc::{AsyncChannel, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, MediaProfile, SandboxedProcess};
+use super::gpu::GpuHost;
+use rsm_protocol::gpu::{FromGpu, ToGpu};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
@@ -36,6 +38,18 @@ const MEMORY_LIMIT: usize = 2 << 30;
 /// Un proceso de medios sin reproductores se conserva este tiempo por si llega otro.
 const LINGER: Duration = Duration::from_secs(10);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Contadores del video por GPU (diagnostico: pagina de estado y pruebas): paquetes enviados,
+/// fotogramas decodificados, fotogramas mostrados y perdidas.
+static GPU_STATS: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+
+pub fn gpu_stats() -> [u32; 4] {
+    [0, 1, 2, 3].map(|i| GPU_STATS[i].load(Ordering::Relaxed))
+}
+
+fn count(i: usize) {
+    GPU_STATS[i].fetch_add(1, Ordering::Relaxed);
+}
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -104,6 +118,15 @@ pub(super) struct Player {
     frames: Mutex<Option<Arc<Mutex<FrameReader<media::Shm>>>>>,
     /// Hacia el hilo que alimenta un reproductor de Media Source Extensions.
     mse: Mutex<Option<std::sync::mpsc::Sender<rsm_protocol::MseOp>>>,
+    /// Puede decodificar en el proceso de GPU (no en incognito: ese perfil tiene el suyo y no
+    /// mezcla pixeles con el normal).
+    pub gpu_ok: bool,
+    /// Fotograma de la GPU que toca mostrar.
+    gpu_frame: Mutex<Option<u32>>,
+    /// Su video se decodifica en el proceso de GPU.
+    gpu_active: AtomicBool,
+    /// Ultimo cambio pedido entre GPU y software (para no alternar sin parar).
+    gpu_switched: Mutex<Option<Instant>>,
 }
 
 /// Ultimo valor de cada orden que llego antes de tiempo.
@@ -175,6 +198,11 @@ pub(super) struct Inner {
     mixer: Mutex<Option<Arc<Mixer>>>,
     pub muted: Mutex<Vec<PageId>>,
     pub hidden: Mutex<Vec<PageId>>,
+    /// Proceso de GPU del perfil normal, para decodificar video H.264 con DXVA.
+    gpu: Mutex<Option<GpuHost>>,
+    /// Alguna ventana del perfil normal se presenta por el proceso de GPU: solo entonces se
+    /// decodifica alli (si no, nadie podria componer esos fotogramas).
+    gpu_compositing: AtomicBool,
 }
 
 /// Todos los reproductores del navegador.
@@ -348,7 +376,14 @@ impl Inner {
             | F::Seeked { player, .. }
             | F::Ended { player }
             | F::Frame { player }
-            | F::Error { player, .. } => *player,
+            | F::Error { player, .. }
+            | F::GpuOpen { player, .. }
+            | F::GpuPacket { player, .. }
+            | F::GpuFlush { player, .. }
+            | F::GpuDrain { player, .. }
+            | F::GpuRelease { player, .. }
+            | F::GpuShow { player, .. }
+            | F::GpuClose { player } => *player,
         };
         let Some(p) = self.player(key) else { return };
         if p.host != owner.0 {
@@ -404,12 +439,100 @@ impl Inner {
                 mixer.play(key, false);
                 p.fail(code, &message);
             }
+            F::GpuOpen { codec, width, height, config, .. } => self.gpu_open(&p, codec, width, height, config.0),
+            F::GpuPacket { generation, time, duration, key: k, data, .. } => {
+                count(0);
+                self.to_gpu(&p, ToGpu::VideoPacket { stream: key, generation, time, duration, key: k, data })
+            }
+
+            F::GpuFlush { generation, .. } => self.to_gpu(&p, ToGpu::VideoFlush { stream: key, generation }),
+            F::GpuDrain { generation, .. } => self.to_gpu(&p, ToGpu::VideoDrain { stream: key, generation }),
+            F::GpuRelease { frame, .. } => self.to_gpu(&p, ToGpu::VideoRelease { stream: key, frame }),
+            F::GpuClose { .. } => {
+                *lock(&p.gpu_frame) = None;
+                p.gpu_active.store(false, Ordering::Release);
+                self.to_gpu(&p, ToGpu::VideoClose { stream: key });
+            }
+            F::GpuShow { frame, .. } => {
+                count(2);
+                // El anterior sigue en pantalla hasta la proxima presentacion: el proceso de GPU
+                // conserva el que se muestra aunque se suelte.
+                if frame > 1 {
+                    self.to_gpu(&p, ToGpu::VideoRelease { stream: key, frame: frame - 1 });
+                }
+                *lock(&p.gpu_frame) = Some(frame);
+                (self.listener)(HubEvent::Frame { page: p.page });
+            }
             F::Hello { .. } | F::Formats { .. } => {}
+        }
+    }
+
+    fn gpu(&self) -> Option<GpuHost> {
+        lock(&self.gpu).clone()
+    }
+
+    pub(super) fn gpu_h264(&self) -> bool {
+        self.gpu_compositing.load(Ordering::Acquire) && self.gpu().is_some_and(|g| g.dxva_h264())
+    }
+
+    /// Abre el decodificador en el proceso de GPU; sus respuestas van al proceso de medios.
+    fn gpu_open(self: &Arc<Self>, p: &Arc<Player>, codec: u8, width: u32, height: u32, config: Vec<u8>) {
+        let tell = |p: &Player, m: ToMedia| {
+            if let Some(proc) = &*lock(&p.process) {
+                let _ = proc.chan.send(m.encode());
+            }
+        };
+        let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264()) else {
+            return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
+        };
+        p.gpu_active.store(true, Ordering::Release);
+        let weak = Arc::downgrade(p);
+        let sink: super::gpu::VideoSink = Arc::new(move |m: FromGpu| {
+            let Some(p) = weak.upgrade() else { return };
+            let player = p.key;
+            let to = match m {
+                FromGpu::VideoOpened { ok, .. } => ToMedia::GpuOpened { player, ok },
+                FromGpu::VideoFrame { generation, frame, time, duration, width, height, .. } => {
+                    count(1);
+                    ToMedia::GpuFrame { player, generation, frame, time, duration, width, height }
+                }
+                FromGpu::VideoDrained { generation, .. } => ToMedia::GpuDrained { player, generation },
+                _ => {
+                    count(3);
+                    // Error del decodificador o proceso de GPU perdido: el reproductor sigue por
+                    // software y este video deja de componerse desde la GPU.
+                    *lock(&p.gpu_frame) = None;
+                    p.gpu_active.store(false, Ordering::Release);
+                    ToMedia::GpuLost { player }
+                }
+            };
+            if let Some(proc) = &*lock(&p.process) {
+                let _ = proc.chan.send(to.encode());
+            }
+        });
+        if !gpu.open_video(p.key, codec, width, height, config, sink) {
+            tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
+        }
+    }
+
+    fn to_gpu(&self, p: &Arc<Player>, m: ToGpu) {
+        let sent = p.gpu_ok && self.gpu().is_some_and(|g| g.video(m));
+        if !sent {
+            *lock(&p.gpu_frame) = None;
+            p.gpu_active.store(false, Ordering::Release);
+            if let Some(proc) = &*lock(&p.process) {
+                let _ = proc.chan.send(ToMedia::GpuLost { player: p.key }.encode());
+            }
         }
     }
 
     fn close(&self, key: u32) {
         let Some(p) = lock(&self.players).remove(&key) else { return };
+        if lock(&p.gpu_frame).take().is_some()
+            && let Some(g) = self.gpu()
+        {
+            g.video(ToGpu::VideoClose { stream: key });
+        }
         p.close();
         let mixer = lock(&self.mixer).clone();
         if let Some(m) = mixer {
@@ -434,8 +557,93 @@ impl MediaHub {
                 mixer: Mutex::new(None),
                 muted: Mutex::default(),
                 hidden: Mutex::default(),
+                gpu: Mutex::new(None),
+                gpu_compositing: AtomicBool::new(false),
             }),
         }
+    }
+
+    /// Proceso de GPU con el que decodificar video (perfil normal).
+    pub fn set_gpu(&self, gpu: GpuHost) {
+        *lock(&self.inner.gpu) = Some(gpu);
+    }
+
+    /// Si alguna ventana se presenta por el proceso de GPU. Al dejar de haberla, los videos que
+    /// se decodificaban alli siguen por software.
+    pub fn set_gpu_compositing(&self, on: bool) {
+        if self.inner.gpu_compositing.swap(on, Ordering::AcqRel) == on {
+            return;
+        }
+        let players: Vec<Arc<Player>> = lock(&self.inner.players).values().cloned().collect();
+        if on {
+            // Los que se abrieron por software pasan a la GPU en su siguiente fotograma clave.
+            if self.inner.gpu_h264() {
+                for p in players.iter().filter(|p| p.gpu_ok && !p.gpu_active.load(Ordering::Acquire)) {
+                    if let Some(proc) = &*lock(&p.process) {
+                        let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
+                    }
+                }
+            }
+            return;
+        }
+        for p in players {
+            if lock(&p.gpu_frame).take().is_some() || p.gpu_active.swap(false, Ordering::AcqRel) {
+                if let Some(g) = self.inner.gpu() {
+                    g.video(ToGpu::VideoClose { stream: p.key });
+                }
+                if let Some(proc) = &*lock(&p.process) {
+                    let _ = proc.chan.send(ToMedia::GpuLost { player: p.key }.encode());
+                }
+            }
+        }
+    }
+
+    /// Ajusta donde se decodifica cada video segun donde se compone: si el navegador lo pone
+    /// debajo de la ventana (`composited`), puede ir en la GPU; si lo dibuja el renderer (dentro
+    /// de una transformacion o una capa) necesita los fotogramas en memoria, por software.
+    pub fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool) {
+        if !self.inner.gpu_compositing.load(Ordering::Acquire) {
+            return;
+        }
+        let players: Vec<Arc<Player>> = lock(&self.inner.players).values().filter(|p| p.gpu_ok).cloned().collect();
+        for p in players {
+            let want = composited(p.page, p.id);
+            let active = p.gpu_active.load(Ordering::Acquire);
+            if want == active {
+                continue;
+            }
+            let mut last = lock(&p.gpu_switched);
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                continue;
+            }
+            *last = Some(Instant::now());
+            drop(last);
+            let Some(proc) = lock(&p.process).clone() else { continue };
+            if want {
+                if self.inner.gpu_h264() {
+                    let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
+                }
+            } else {
+                *lock(&p.gpu_frame) = None;
+                p.gpu_active.store(false, Ordering::Release);
+                if let Some(g) = self.inner.gpu() {
+                    g.video(ToGpu::VideoClose { stream: p.key });
+                }
+                let _ = proc.chan.send(ToMedia::GpuLost { player: p.key }.encode());
+            }
+        }
+    }
+
+    /// Reproductores cuyo video se decodifica ahora en el proceso de GPU.
+    pub fn gpu_players(&self) -> usize {
+        lock(&self.inner.players).values().filter(|p| p.gpu_active.load(Ordering::Acquire)).count()
+    }
+
+    /// Fotograma en la GPU que hay que componer para este video: (flujo, fotograma).
+    pub fn gpu_layer(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)> {
+        let p = self.find(page, id)?;
+        let f = (*lock(&p.gpu_frame))?;
+        Some((p.key, f))
     }
 
     /// Averigua en segundo plano que formatos hay: crea de verdad cada decodificador dentro de
@@ -505,7 +713,7 @@ impl MediaHub {
 
     /// Abre un reproductor. `request` es la peticion ya construida por el intermediario.
     #[allow(clippy::too_many_arguments)]
-    pub fn open(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String) {
+    pub fn open(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, gpu_ok: bool) {
         let inner = &self.inner;
         let key = inner.next.fetch_add(1, Ordering::Relaxed);
         let p = Arc::new(Player {
@@ -526,6 +734,10 @@ impl MediaHub {
             early: Mutex::default(),
             frames: Mutex::new(None),
             mse: Mutex::new(None),
+            gpu_ok,
+            gpu_frame: Mutex::new(None),
+            gpu_active: AtomicBool::new(false),
+            gpu_switched: Mutex::new(Some(Instant::now())),
         });
         {
             let mut g = lock(&inner.players);
@@ -549,7 +761,7 @@ impl MediaHub {
     }
 
     /// Abre un reproductor alimentado por un `MediaSource` de la pagina.
-    pub fn open_mse(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>) {
+    pub fn open_mse(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool) {
         let inner = &self.inner;
         let key = inner.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -571,6 +783,10 @@ impl MediaHub {
             early: Mutex::default(),
             frames: Mutex::new(None),
             mse: Mutex::new(Some(tx)),
+            gpu_ok,
+            gpu_frame: Mutex::new(None),
+            gpu_active: AtomicBool::new(false),
+            gpu_switched: Mutex::new(Some(Instant::now())),
         });
         {
             let mut g = lock(&inner.players);

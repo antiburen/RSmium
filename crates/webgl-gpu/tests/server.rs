@@ -1,7 +1,7 @@
 //! El servidor del proceso de GPU: flujo troceado en mensajes de 4 MiB, lecturas por franjas y
 //! mensajes hostiles.
 
-use rsm_sys::webgl::Driver;
+use rsm_sys::gpu::gl::Driver;
 use rsm_webgl::gl::consts::*;
 use rsm_webgl::gl::remote::{MAX_MESSAGE, Reply, Request, command_messages};
 use rsm_webgl::gl::{Attrs, Cmd};
@@ -50,8 +50,8 @@ fn large_texture_crosses_several_messages() {
 #[test]
 fn hostile_messages_lose_the_context() {
     let mut s = Server::new(Driver::Warp);
-    assert_eq!(Reply::decode(&s.handle(&[9, 9, 9])), Ok(Reply::Lost));
-    assert_eq!(Reply::decode(&s.handle(&Request::Commands(vec![]).encode())), Ok(Reply::Lost), "sigue perdido");
+    assert_eq!(Reply::decode(&s.handle(&[9, 9, 9])), Ok(Reply::Rejected));
+    assert_eq!(Reply::decode(&s.handle(&Request::Commands(vec![]).encode())), Ok(Reply::Rejected), "sigue perdido");
     assert_eq!(Reply::decode(&s.handle(&Request::Reset.encode())), Ok(Reply::Ok));
     // Una orden que anuncia un tamano enorme y nunca llega: se acumula como mucho el limite.
     let mut head = vec![0u8];
@@ -64,11 +64,11 @@ fn hostile_messages_lose_the_context() {
     big.extend_from_slice(&u32::MAX.to_le_bytes());
     big.push(1);
     big.extend_from_slice(&u32::MAX.to_le_bytes());
-    assert_eq!(Reply::decode(&s.handle(&big)), Ok(Reply::Lost), "longitud por encima del limite");
+    assert_eq!(Reply::decode(&s.handle(&big)), Ok(Reply::Rejected), "longitud por encima del limite");
     // Lectura enorme pedida de una vez.
     s.handle(&Request::Reset.encode());
     s.handle(&head);
-    assert_eq!(Reply::decode(&s.handle(&Request::ReadPixels { x: 0, y: 0, w: 100_000, h: 100_000 }.encode())), Ok(Reply::Lost));
+    assert_eq!(Reply::decode(&s.handle(&Request::ReadPixels { x: 0, y: 0, w: 100_000, h: 100_000 }.encode())), Ok(Reply::Rejected));
     // Bytes al azar: nunca panic.
     let mut seed = 0x2545F4914F6CDD1Du64;
     let mut s = Server::new(Driver::Warp);

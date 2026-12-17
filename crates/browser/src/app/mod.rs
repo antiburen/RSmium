@@ -83,6 +83,23 @@ pub struct Options {
     pub urls: Vec<String>,
     pub log_console: bool,
     pub window_size: Option<(u32, u32)>,
+    /// Sin proceso de GPU en esta sesion, se diga lo que se diga en la configuracion.
+    pub no_gpu: bool,
+    /// Pruebas que ejecutan la aplicacion dentro de su propio binario: como relanzarlo para
+    /// cada clase de proceso aislado.
+    pub child_launch: Option<ChildLaunch>,
+    /// Pruebas: comportamiento del proceso de GPU (ver [`crate::gpu::ENV_TEST`]) y fabricante
+    /// que se anade a la lista de bloqueo.
+    pub gpu_test: Option<String>,
+    pub gpu_block_vendor: Option<u32>,
+}
+
+/// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
+#[derive(Clone, Debug, Default)]
+pub struct ChildLaunch {
+    pub renderer: Vec<std::ffi::OsString>,
+    pub media: Vec<std::ffi::OsString>,
+    pub gpu: Vec<std::ffi::OsString>,
 }
 
 pub fn parse_args(args: &[String]) -> Options {
@@ -99,6 +116,8 @@ pub fn parse_args(args: &[String]) -> Options {
             o.window_size = v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
         } else if a == "--incognito" {
             o.incognito = true;
+        } else if a == "--sin-gpu" {
+            o.no_gpu = true;
         } else if a == "--consola" {
             o.log_console = true;
         } else if !a.starts_with("--") {
@@ -198,9 +217,35 @@ fn net_context(profile: &Profile, incognito: bool) -> NetContext {
     NetContext { client, storage, incognito }
 }
 
+/// Proceso de GPU segun el ajuste. En modo de prueba, `RSM_GPU_PRUEBA` (comportamiento del
+/// proceso de GPU, ver [`crate::gpu::ENV_TEST`]) y `RSM_GPU_BLOQUEO` (fabricante en
+/// hexadecimal que se pone en la lista de bloqueo) permiten provocar fallos.
+fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig {
+    let mut c = crate::host::gpu::GpuConfig { enabled: !opts.no_gpu && crate::host::scripts::gpu_enabled(&profile.settings.permissions), ..Default::default() };
+    if opts.test_script.is_some() {
+        if let Some(v) = opts.gpu_test.clone().or_else(|| std::env::var(crate::gpu::ENV_TEST).ok()) {
+            c.launch_env.push((crate::gpu::ENV_TEST.into(), v.into()));
+        }
+        let env_block = std::env::var("RSM_GPU_BLOQUEO").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok());
+        if let Some(v) = opts.gpu_block_vendor.or(env_block) {
+            c.extra_blocklist.push((v, None, None));
+        }
+    }
+    if let Some(l) = &opts.child_launch {
+        c.launch_args = Some(l.gpu.clone());
+    }
+    c
+}
+
 /// Ejecuta la aplicacion. Devuelve el codigo de salida.
 pub fn run(opts: Options, started: Instant) -> i32 {
-    let Ok(el) = EventLoop::new() else { return 1 };
+    let el = match EventLoop::new() {
+        Ok(el) => el,
+        Err(e) => {
+            eprintln!("rsmium: bucle de eventos: {e}");
+            return 1;
+        }
+    };
     let proxy = el.proxy();
     let waker: Waker = Arc::new(move || {
         let _ = proxy.wake();
@@ -216,12 +261,21 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let cfg = HostConfig {
         log_console: opts.log_console,
         // En modo de prueba nunca suena nada: el audio va a un sumidero que solo lo mide.
-        media: crate::host::media::MediaConfig { null_audio: opts.test_script.is_some(), launch_args: None, extensions: crate::host::scripts::webm_allowed(&profile.settings.permissions) },
+        media: crate::host::media::MediaConfig {
+            null_audio: opts.test_script.is_some(),
+            launch_args: opts.child_launch.as_ref().map(|l| l.media.clone()),
+            extensions: crate::host::scripts::webm_allowed(&profile.settings.permissions),
+        },
+        launch_args: opts.child_launch.as_ref().map_or_else(|| HostConfig::default().launch_args, |l| l.renderer.clone()),
         // El formulario local de las pruebas va por http://127.0.0.1.
         autofill_loopback_http: opts.test_script.is_some(),
+        gpu: gpu_config(&opts, &profile),
         ..HostConfig::default()
     };
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
+    if let Some(d) = &profile.dir {
+        procs.idb.open_profile(&d.join("IndexedDB"), true);
+    }
     procs.scripts.load(&profile.settings.permissions, &rsm_sys::system::preferred_languages().unwrap_or_default());
     let test = opts.test_script.is_some();
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 4 << 20, 1 << 20);
@@ -295,6 +349,9 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     }
     let r = el.run(|ev| app.event(&el, ev));
     app.shutdown();
+    if let Err(e) = &r {
+        eprintln!("rsmium: bucle de eventos: {e}");
+    }
     i32::from(r.is_err())
 }
 
@@ -392,6 +449,26 @@ impl App {
         if !self.s.inbox.is_empty() {
             self.s.inbox.wake();
         }
+        // El proceso de GPU arranco, murio, se relanzo o entrego una superficie: cada ventana
+        // afectada se repinta y decide.
+        for w in &mut self.windows {
+            if w.gpu_needs_paint(&self.s) {
+                w.full_damage = true;
+                w.win.request_redraw();
+            }
+        }
+        // El video solo se decodifica en la GPU mientras una ventana normal la usa para presentar.
+        let composing = self.windows.iter().any(|w| !w.incognito && w.gpu.is_some());
+        self.s.procs.media.set_gpu_compositing(composing);
+        // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU.
+        let shown: Vec<(rsm_protocol::PageId, rsm_protocol::PlayerId)> = self
+            .windows
+            .iter()
+            .filter(|w| !w.incognito && w.gpu.is_some())
+            .filter_map(|w| w.tab().page)
+            .flat_map(|page| self.s.procs.videos(page).iter().map(move |v| (page, v.player)))
+            .collect();
+        self.s.procs.media.reconcile(|page, player| shown.contains(&(page, player)));
     }
 
     fn tick(&mut self, el: &EventLoop) {
@@ -437,6 +514,7 @@ impl App {
 
     pub fn save(&mut self, force_session: bool) {
         self.s.profile.save();
+        self.s.procs.idb.flush();
         self.s.autofill.save();
         if let Some(items) = self.s.normal.storage.take_dirty() {
             self.s.profile.save_storage(items);
@@ -1262,6 +1340,13 @@ impl App {
                 if active {
                     let win = &mut self.windows[w];
                     let (cx, cy, _, _) = win.layout.content_px;
+                    // Todos los videos de la pagina estan en la GPU: basta presentar de nuevo.
+                    let videos = self.s.procs.videos(page);
+                    if win.gpu.is_some() && !videos.is_empty() && videos.iter().all(|v| self.s.procs.media.gpu_layer(page, v.player).is_some()) {
+                        win.gpu_video_dirty = true;
+                        win.win.request_redraw();
+                        return;
+                    }
                     // Solo el rectangulo del video: ni la pagina ni la interfaz se vuelven a pintar.
                     win.damage_page(self.s.procs.videos(page).iter().map(|v| rsm_sys::window::Rect::new(v.area.x + cx, v.area.y + cy, v.area.width, v.area.height)));
                 }
@@ -1788,6 +1873,7 @@ impl App {
                     ctx.client.cookies().clear_matching(&site);
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
+                    self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
                     self.s.profile.dirty_settings = true;
                 }
@@ -1867,6 +1953,10 @@ impl App {
             SettingChange::Webm(v) => {
                 crate::host::scripts::set_webm_allowed(&mut st.permissions, v);
                 self.s.procs.media.set_extensions(v);
+            }
+            SettingChange::Gpu(v) => {
+                crate::host::scripts::set_gpu_enabled(&mut st.permissions, v);
+                self.s.procs.gpu.set_enabled(v);
             }
         }
         self.s.profile.dirty_settings = true;
@@ -2000,8 +2090,10 @@ impl App {
             ctx.client.cookies().clear_matching(&filter);
             ctx.client.cookies().clear_blocked_log();
             ctx.client.hsts().clear_matching(&filter);
-            // `localStorage` no guarda fechas: se borra entero.
+            // `localStorage` no guarda fechas: se borra entero. IndexedDB, por el ultimo cambio de
+            // cada origen.
             ctx.storage.clear();
+            self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
             if !incognito {
                 self.s.procs.scripts.clear_visited();
             }

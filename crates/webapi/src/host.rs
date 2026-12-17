@@ -383,6 +383,24 @@ pub struct ImageState {
     pub complete: bool,
 }
 
+/// Animacion de `Element.animate()`, tal como la describe el script en este instante.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptAnimation {
+    /// Posicion (0 a 1), curva hasta el siguiente y declaraciones CSS de cada fotograma clave.
+    pub keyframes: Vec<(f32, Option<String>, String)>,
+    /// Segundos.
+    pub duration: f32,
+    pub delay: f32,
+    pub iterations: f32,
+    pub direction: rsm_css::values::AnimationDirection,
+    pub fill: rsm_css::values::AnimationFillMode,
+    pub easing: String,
+    /// Tiempo local, en segundos, en el instante del cambio.
+    pub current_time: f32,
+    pub rate: f32,
+    pub paused: bool,
+}
+
 pub trait Host {
     // ---- reloj ----
     /// Milisegundos monotonicos desde el inicio de la navegacion.
@@ -618,6 +636,13 @@ pub trait Host {
         let _ = kind;
         Err(StorageError::Denied)
     }
+    /// Mensajes de IndexedDB para el proceso navegador (corriente de `rsm_idb::tlv`). `ctx` es
+    /// 0 para la ventana y el numero del worker para los suyos. Las respuestas llegan con
+    /// [`crate::Window::idb_message`]. Sin integrador que las atienda, las peticiones no
+    /// terminan nunca.
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// `document.cookie` (solo cookies no `HttpOnly`, decididas por el navegador).
     fn cookie_get(&mut self) -> String {
         String::new()
@@ -643,6 +668,11 @@ pub trait Host {
     }
     /// Hay callbacks de `requestAnimationFrame` pendientes: pedir un fotograma.
     fn request_animation_frame(&mut self) {}
+    /// Crea, cambia (`Some`) o retira (`None`) la animacion `id` de `Element.animate()` en
+    /// `node`. Sin integrador, las animaciones no se ven pero su reloj avanza igual.
+    fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&ScriptAnimation>) {
+        let _ = (doc, node, id, animation);
+    }
 
     // ---- foco ----
     /// El foco del documento cambio por un script.

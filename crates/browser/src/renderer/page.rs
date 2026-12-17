@@ -140,6 +140,8 @@ struct Services {
     origin: String,
     history_length: u32,
     out: VecDeque<Out>,
+    /// Pagina y documento en cuyo nombre se abren los contextos WebGL.
+    gl: (p::PageId, p::DocumentId),
 }
 
 impl Services {
@@ -209,6 +211,12 @@ impl e::ThreadCrypto for SysCrypto {
 }
 
 impl e::ScriptServices for Services {
+    fn webgl_supported(&mut self) -> bool {
+        super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
+    }
+    fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
+        Some(super::webgl::link()?.backend(self.gl.0, self.gl.1))
+    }
     fn thread_crypto(&mut self) -> Option<std::sync::Arc<dyn e::ThreadCrypto>> {
         Some(std::sync::Arc::new(SysCrypto))
     }
@@ -583,6 +591,9 @@ impl e::Host for Bridge<'_> {
     fn port_close(&mut self, port: u64) {
         self.0.port_close(port);
     }
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.0.idb(ctx, data);
+    }
     fn navigate_frame(&mut self, window: Option<e::WindowRef>, name: &str, r: e::NavigationRequest) {
         let req = NavigationRequest {
             url: r.url,
@@ -819,6 +830,10 @@ impl PageEngine for Engine {
         self.page.port_message(&mut Bridge(host), port, data, ports);
         self.after(host);
     }
+    fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
+        self.page.idb_message(&mut Bridge(host), ctx, data);
+        self.after(host);
+    }
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {
         self.page.set_rendered(&mut Bridge(host), rendered);
         self.after(host);
@@ -848,6 +863,7 @@ impl PageEngine for Engine {
         }
         let script = {
             let mut s = self.services.borrow_mut();
+            s.gl = (host.page(), doc);
             s.out.clear();
             s.local.clear();
             (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);

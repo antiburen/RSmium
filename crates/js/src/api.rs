@@ -1068,6 +1068,11 @@ impl Runtime {
     pub fn interrupt_handle(&self) -> InterruptHandle {
         InterruptHandle(self.interrupt.clone())
     }
+    /// Pila del script en el momento en que se agoto su presupuesto de tiempo (vacia si no
+    /// se ha agotado desde la ultima llamada). Lineas `    at ...`, como en `Error.prototype.stack`.
+    pub fn take_timeout_trace(&mut self) -> String {
+        std::mem::take(&mut self.stop_trace)
+    }
     /// Bytes estimados en uso por el heap gestionado.
     pub fn memory_usage(&self) -> usize {
         self.heap.bytes

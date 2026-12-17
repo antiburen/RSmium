@@ -8,13 +8,17 @@
 //! (prefers-reduced-motion)`, como en los demas navegadores; el motor solo las aplica a su
 //! propio desplazamiento suave.
 //!
+//! Las animaciones de `Element.animate()` llegan ya resueltas desde los scripts, que llevan su
+//! reloj: aqui solo se muestrean, por encima de las de CSS.
+//!
 //! No soportado: `animation-composition` distinto de `replace`, propiedades personalizadas,
 //! transiciones en pseudoelementos y `@starting-style`.
 
 use crate::limits::MAX_ANIMATIONS;
 use rsm_css::values::{AnimationDirection, AnimationFillMode, AnimationName, AnimationPlayState, Easing, IterationCount, TransitionBehavior, TransitionProperty};
-use rsm_css::{ComputedStyle, DeclId, ElementState, KeyframesRule, LonghandId, PropertyId, PropertyValue, StyleEngine, interpolate};
+use rsm_css::{ComputedStyle, DeclId, DeclarationBlock, ElementState, Keyframe, KeyframesRule, LonghandId, ParseOptions, PropertyId, PropertyValue, StyleEngine, interpolate};
 use rsm_dom::{Document, NodeId};
+use rsm_webapi::ScriptAnimation;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -48,6 +52,17 @@ struct Animation {
     easing: Easing,
     frames: Vec<Frame>,
     over: bool,
+    /// Velocidad y tiempo local en `start` (solo distintos de 1 y 0 en las de scripts).
+    rate: f32,
+    offset: f32,
+    /// Curva del progreso de cada vuelta (la `easing` de `Element.animate()`).
+    progress_easing: Option<Easing>,
+}
+
+struct Scripted {
+    node: NodeId,
+    id: u64,
+    anim: Animation,
 }
 
 #[derive(Default)]
@@ -71,12 +86,15 @@ pub(crate) struct Animations {
     /// Elementos a los que se impusieron valores en la ultima pasada.
     applied: HashSet<NodeId>,
     pub events: Vec<Event>,
+    /// Animaciones de scripts, en orden de creacion.
+    scripted: Vec<Scripted>,
 }
 
 impl Animations {
     /// Hay algo que avanza con el tiempo.
     pub fn running(&self) -> bool {
         self.targets.values().any(|t| !t.transitions.is_empty() || t.animations.iter().any(|a| !a.over && a.paused.is_none()))
+            || self.scripted.iter().any(|s| s.anim.paused.is_none() && !s.anim.over)
     }
 
     /// Retira los valores impuestos, para que el proximo calculo de los estilos verdaderos.
@@ -121,7 +139,74 @@ impl Animations {
     }
 
     fn total(&self) -> usize {
-        self.targets.values().map(|t| t.transitions.len() + t.animations.len()).sum()
+        self.targets.values().map(|t| t.transitions.len() + t.animations.len()).sum::<usize>() + self.scripted.len()
+    }
+
+    /// Crea, cambia (`Some`) o retira (`None`) la animacion `id` de un script sobre `n`.
+    /// Los estilos de `n` han de estar al dia.
+    pub fn set_scripted(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, (n, id): (NodeId, u64), spec: Option<&ScriptAnimation>, now: Instant) {
+        let pos = self.scripted.iter().position(|s| s.node == n && s.id == id);
+        let Some(spec) = spec else {
+            if let Some(i) = pos {
+                self.scripted.remove(i);
+            }
+            return;
+        };
+        if pos.is_none() && self.total() >= MAX_ANIMATIONS {
+            return;
+        }
+        // Los fotogramas se resuelven sin los valores animados que tenga ahora.
+        if self.applied.remove(&n) {
+            styles.set_animated(n, None);
+        }
+        let Some(base) = styles.style(n) else { return };
+        let opts = ParseOptions::default();
+        let block = |css: &str| Rc::new(DeclarationBlock::parse(css, &opts));
+        let rule = KeyframesRule {
+            name: "".into(),
+            frames: spec
+                .keyframes
+                .iter()
+                .take(256)
+                .map(|(at, easing, css)| {
+                    let css = match easing {
+                        Some(e) => format!("{css};animation-timing-function:{e}"),
+                        None => css.clone(),
+                    };
+                    Keyframe { offsets: vec![at.clamp(0.0, 1.0)], block: block(&css) }
+                })
+                .collect(),
+        };
+        let mut frames = frames(doc, styles, state, n, &base, &rule);
+        // Sin curva propia, cada tramo es lineal (en CSS seria la de la animacion).
+        let linear = Easing::Linear;
+        for f in &mut frames {
+            f.easing.get_or_insert_with(|| linear.clone());
+        }
+        let progress_easing = styles
+            .computed_style(doc, state, n, Some(&block(&format!("animation-timing-function:{}", spec.easing))))
+            .and_then(|st| st.animation.animation_timing_function.first().cloned())
+            .filter(|e| *e != Easing::Linear);
+        let anim = Animation {
+            name: "".into(),
+            start: now,
+            paused: spec.paused.then_some(now),
+            duration: spec.duration.max(0.0),
+            delay: spec.delay,
+            count: spec.iterations.max(0.0),
+            direction: spec.direction,
+            fill: spec.fill,
+            easing: linear,
+            frames,
+            over: false,
+            rate: spec.rate,
+            offset: spec.current_time,
+            progress_easing,
+        };
+        match pos {
+            Some(i) => self.scripted[i].anim = anim,
+            None => self.scripted.push(Scripted { node: n, id, anim }),
+        }
     }
 
     fn transition(&mut self, n: NodeId, old: Rc<ComputedStyle>, new: &Rc<ComputedStyle>, now: Instant) {
@@ -196,6 +281,9 @@ impl Animations {
                 easing: a.animation_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE),
                 frames,
                 over,
+                rate: 1.0,
+                offset: 0.0,
+                progress_easing: None,
             });
         }
         if let Some(t) = self.targets.get_mut(&n) {
@@ -206,6 +294,11 @@ impl Animations {
     /// Impone los valores de este instante. Devuelve `true` si hay que recalcular estilos.
     pub fn apply(&mut self, styles: &mut StyleEngine, now: Instant) -> bool {
         let mut changed = false;
+        // Las de scripts van por encima de las de CSS.
+        let mut scripted: HashMap<NodeId, HashMap<LonghandId, PropertyValue>> = HashMap::new();
+        for s in &mut self.scripted {
+            s.anim.sample(now, scripted.entry(s.node).or_default());
+        }
         for (n, t) in &mut self.targets {
             let mut values: HashMap<LonghandId, PropertyValue> = HashMap::new();
             for a in &mut t.animations {
@@ -225,20 +318,16 @@ impl Animations {
                 }
                 !done
             });
-            if values.is_empty() {
-                if self.applied.remove(n) {
-                    styles.set_animated(*n, None);
-                    changed = true;
-                }
-                continue;
+            if let Some(s) = scripted.remove(n) {
+                values.extend(s);
             }
-            let mut v: Vec<PropertyValue> = values.into_values().collect();
-            v.sort_unstable_by_key(|p| p.id());
-            styles.set_animated(*n, Some(v.into()));
-            self.applied.insert(*n);
-            changed = true;
+            changed |= impose(styles, &mut self.applied, *n, values);
         }
-        let gone: Vec<NodeId> = self.applied.iter().copied().filter(|n| !self.targets.contains_key(n)).collect();
+        for (n, values) in scripted {
+            changed |= impose(styles, &mut self.applied, n, values);
+        }
+        let live: HashSet<NodeId> = self.scripted.iter().map(|s| s.node).collect();
+        let gone: Vec<NodeId> = self.applied.iter().copied().filter(|n| !self.targets.contains_key(n) && !live.contains(n)).collect();
         for n in gone {
             self.applied.remove(&n);
             styles.set_animated(n, None);
@@ -257,7 +346,24 @@ impl Animations {
             t.transitions.values_mut().for_each(|x| x.start += by);
             t.animations.iter_mut().filter(|a| a.paused.is_none()).for_each(|a| a.start += by);
         }
+        self.scripted.iter_mut().filter(|s| s.anim.paused.is_none()).for_each(|s| s.anim.start += by);
     }
+}
+
+/// Impone a `n` los valores de este instante, o le retira los que tuviera si no hay ninguno.
+fn impose(styles: &mut StyleEngine, applied: &mut HashSet<NodeId>, n: NodeId, values: HashMap<LonghandId, PropertyValue>) -> bool {
+    if values.is_empty() {
+        if applied.remove(&n) {
+            styles.set_animated(n, None);
+            return true;
+        }
+        return false;
+    }
+    let mut v: Vec<PropertyValue> = values.into_values().collect();
+    v.sort_unstable_by_key(|p| p.id());
+    styles.set_animated(n, Some(v.into()));
+    applied.insert(n);
+    true
 }
 
 impl Transition {
@@ -277,7 +383,7 @@ impl Animation {
     /// Anade a `out` los valores de este instante.
     fn sample(&mut self, now: Instant, out: &mut HashMap<LonghandId, PropertyValue>) {
         let now = self.paused.unwrap_or(now);
-        let t = now.saturating_duration_since(self.start).as_secs_f32() - self.delay;
+        let t = now.saturating_duration_since(self.start).as_secs_f32() * self.rate + self.offset - self.delay;
         let active = if self.duration > 0.0 { self.duration * self.count } else { 0.0 };
         let backwards = matches!(self.fill, AnimationFillMode::Backwards | AnimationFillMode::Both);
         let forwards = matches!(self.fill, AnimationFillMode::Forwards | AnimationFillMode::Both);
@@ -309,6 +415,9 @@ impl Animation {
         };
         if reverse {
             p = 1.0 - p;
+        }
+        if let Some(e) = &self.progress_easing {
+            p = e.eval(p);
         }
         let mut ids: HashSet<LonghandId> = HashSet::new();
         for f in &self.frames {
@@ -437,6 +546,39 @@ mod tests {
             assert!((o - v).abs() < 0.01, "{ms}: {o}");
         }
         assert!(!a.running());
+    }
+
+    #[test]
+    fn script_animation_samples_and_holds() {
+        let (doc, mut s, n, mut a) = setup("#a{opacity:1}");
+        let t0 = Instant::now();
+        let mut spec = ScriptAnimation {
+            keyframes: vec![(0.0, None, "opacity:0".into()), (1.0, None, "opacity:.5".into())],
+            duration: 1.0,
+            delay: 0.0,
+            iterations: 1.0,
+            direction: AnimationDirection::Normal,
+            fill: AnimationFillMode::Forwards,
+            easing: "linear".into(),
+            current_time: 0.5,
+            rate: 0.5,
+            paused: false,
+        };
+        a.set_scripted(&doc, &mut s, &NoState, (n, 7), Some(&spec), t0);
+        assert!(a.running());
+        // Medio segundo a media velocidad: de 0,5 a 0,75.
+        a.apply(&mut s, t0 + Duration::from_millis(500));
+        assert!((opacity(&doc, &mut s, n) - 0.375).abs() < 0.01);
+        spec.paused = true;
+        spec.current_time = 1.0;
+        a.set_scripted(&doc, &mut s, &NoState, (n, 7), Some(&spec), t0);
+        assert!(!a.running());
+        a.apply(&mut s, t0 + Duration::from_secs(9));
+        let o = opacity(&doc, &mut s, n);
+        assert!((o - 0.5).abs() < 0.01, "rellena hacia delante: {o}");
+        a.set_scripted(&doc, &mut s, &NoState, (n, 7), None, t0);
+        a.apply(&mut s, t0);
+        assert_eq!(opacity(&doc, &mut s, n), 1.0);
     }
 
     #[test]

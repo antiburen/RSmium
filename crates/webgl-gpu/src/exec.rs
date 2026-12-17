@@ -1,8 +1,8 @@
 //! El ejecutor: estado de GL propio, recursos de Direct3D por objeto y traduccion de cada
 //! orden.
 
-use rsm_sys::webgl as d3d;
-use rsm_sys::webgl::{Address, BlendDesc, BlendFactor, BlendOp, BufferKind, Call, Compare, Cull, DepthDesc, Device, Driver, Format, RasterDesc, SamplerDesc, StencilFace, StencilOp, TextureDesc, Topology, VertexFormat};
+use rsm_sys::gpu::gl as d3d;
+use rsm_sys::gpu::gl::{Address, BlendDesc, BlendFactor, BlendOp, BufferKind, Call, Compare, Cull, DepthDesc, Device, Driver, Format, RasterDesc, SamplerDesc, StencilFace, StencilOp, TextureDesc, Topology, VertexFormat};
 use rsm_webgl::gl::consts::*;
 use rsm_webgl::gl::formats::{self, Storage};
 use rsm_webgl::gl::{Attachment, Cmd, DrawInfo, LinkedProgram, Reader, State, TextureObj};
@@ -60,6 +60,8 @@ struct ClearProg {
 
 pub struct Executor {
     dev: Device,
+    /// La perdida fue por ordenes invalidas (renderer hostil), no por el dispositivo.
+    rejected: bool,
     st: State,
     lost: Option<Lost>,
     bufs: HashMap<u64, GpuBuf>,
@@ -211,7 +213,11 @@ struct Target {
 
 impl Executor {
     pub fn new(driver: Driver) -> std::io::Result<Executor> {
-        let dev = Device::new(driver)?;
+        Executor::with_device(Device::new(driver)?)
+    }
+
+    /// Sobre un dispositivo ya creado (el de la composicion del proceso de GPU).
+    pub fn with_device(dev: Device) -> std::io::Result<Executor> {
         let dr_cb = dev.buffer(16, BufferKind::Constant)?;
         let black = |dev: &Device, cube: bool| -> std::io::Result<GpuTex> {
             let layers = if cube { 6 } else { 1 };
@@ -226,6 +232,7 @@ impl Executor {
         let black_cube = black(&dev, true)?;
         Ok(Executor {
             dev,
+            rejected: false,
             st: State::new(),
             lost: None,
             bufs: HashMap::new(),
@@ -262,7 +269,10 @@ impl Executor {
         while !r.done() {
             let res = match r.next_cmd() {
                 Ok(c) => self.one(&c),
-                Err(_) => lost("orden mal formada"),
+                Err(_) => {
+                    self.rejected = true;
+                    lost("orden mal formada")
+                }
             };
             if let Err(e) = res {
                 self.lost = Some(e.clone());
@@ -286,9 +296,15 @@ impl Executor {
         self.check_device()
     }
 
-    /// Marca el contexto perdido (por ejemplo, flujo mal formado al reensamblar).
+    /// Marca el contexto perdido por ordenes invalidas (por ejemplo, flujo mal formado).
     pub fn mark_lost(&mut self, why: &str) {
+        self.rejected = true;
         self.lost.get_or_insert_with(|| Lost(why.into()));
+    }
+
+    /// La perdida fue por ordenes invalidas del renderer.
+    pub fn rejected(&self) -> bool {
+        self.rejected
     }
 
     fn check_device(&mut self) -> Result<(), Lost> {
@@ -303,7 +319,10 @@ impl Executor {
     fn one(&mut self, c: &Cmd) -> Result<(), Lost> {
         let info = match self.st.apply(c) {
             Ok(i) => i,
-            Err(e) => return lost(format!("orden invalida del renderer ({e:?}): {}", short(c))),
+            Err(e) => {
+                self.rejected = true;
+                return lost(format!("orden invalida del renderer ({e:?}): {}", short(c)));
+            }
         };
         for s in self.st.take_freed() {
             self.bufs.remove(&s);

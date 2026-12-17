@@ -240,6 +240,8 @@ dll_api! { pub struct User32 from "user32.dll" {
     fn IsIconic(h: HWND) -> BOOL;
     fn IsWindow(h: HWND) -> BOOL;
     fn IsWindowVisible(h: HWND) -> BOOL;
+    fn EnumWindows(cb: unsafe extern "system" fn(HWND, isize) -> BOOL, param: isize) -> BOOL;
+    fn GetWindowTextW(h: HWND, buf: *mut u16, len: i32) -> i32;
     fn OpenClipboard(h: HWND) -> BOOL;
     fn CloseClipboard() -> BOOL;
     fn EmptyClipboard() -> BOOL;

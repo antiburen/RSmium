@@ -35,6 +35,10 @@ pub struct Shared {
     pub threads: Arc<TestThreads>,
     /// Contextos WebGL con un ejecutor WARP en el propio proceso.
     pub webgl: Cell<bool>,
+    /// Ultimo estado de cada animacion de `Element.animate()` que se paso al `Host`.
+    pub animations: RefCell<BTreeMap<u64, Option<ScriptAnimation>>>,
+    /// Corrientes de IndexedDB enviadas: (contexto, bytes).
+    pub idb: RefCell<Vec<(u32, Vec<u8>)>>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -70,7 +74,7 @@ impl WebGlBackend for WarpGl {
         Some(GlPixels { width: r.width, height: r.height, format: gl_format(r.storage), data: r.data })
     }
     fn reset(&mut self) -> bool {
-        self.0 = rsm_webgl_gpu::Executor::new(rsm_sys::webgl::Driver::Warp).ok();
+        self.0 = rsm_webgl_gpu::Executor::new(rsm_sys::gpu::gl::Driver::Warp).ok();
         self.0.is_some()
     }
 }
@@ -92,7 +96,7 @@ impl Host for TestHost {
             return None;
         }
         // Por mensajes, como con el proceso de GPU, con su servidor en el propio proceso.
-        let mut server = rsm_webgl_gpu::Server::new(rsm_sys::webgl::Driver::Warp);
+        let mut server = rsm_webgl_gpu::Server::new(rsm_sys::gpu::gl::Driver::Warp);
         Some(Box::new(RemoteGl::new(Box::new(move |m| Some(server.handle(m))))))
     }
     fn now(&mut self) -> f64 {
@@ -103,6 +107,9 @@ impl Host for TestHost {
     }
     fn alert(&mut self, message: &str) {
         self.0.alerts.borrow_mut().push(message.to_string());
+    }
+    fn script_animation(&mut self, _doc: &Document, _node: NodeId, id: u64, animation: Option<&ScriptAnimation>) {
+        self.0.animations.borrow_mut().insert(id, animation.cloned());
     }
     fn confirm(&mut self, _message: &str) -> bool {
         true
@@ -225,6 +232,9 @@ impl Host for TestHost {
     }
     fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>> {
         Some(self.0.threads.clone())
+    }
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.0.idb.borrow_mut().push((ctx, data));
     }
 }
 

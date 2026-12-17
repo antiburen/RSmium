@@ -1,0 +1,314 @@
+//! WebGL de extremo a extremo: el navegador entero, con el renderer y el proceso de GPU reales
+//! en su sandbox, dibuja una pagina servida desde 127.0.0.1 y la pagina deja su resultado en el
+//! titulo. Casos: GPU normal (y en incognito, con su propio proceso de GPU), GPU desactivada
+//! (WebGL no existe) y proceso de GPU que cae en mitad del dibujo (contexto perdido, nada se
+//! cuelga). Las pruebas que necesitan una GPU de hardware se omiten (y lo dicen) si no la hay.
+
+use rsm_sys::sandbox;
+use rsmium::app::{ChildLaunch, Options};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+#[test]
+fn engine_child_entry() {
+    if sandbox::is_sandboxed_child() {
+        rsmium::renderer::child_main(rsmium::renderer::ENGINE);
+    }
+}
+
+#[test]
+fn media_child_entry() {
+    if sandbox::is_sandboxed_child() {
+        rsmium::media::child_entry();
+    }
+}
+
+#[test]
+fn gpu_child_entry() {
+    if sandbox::is_sandboxed_child() {
+        rsmium::gpu::child_entry();
+    }
+}
+
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn args(entry: &str) -> Vec<std::ffi::OsString> {
+    [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()
+}
+
+fn hardware() -> bool {
+    rsm_sys::gpu::Device::create(rsm_sys::gpu::Driver::Hardware, false).ok().and_then(|d| d.adapter().ok()).is_some_and(|a| !a.software)
+}
+
+/// Pagina que dibuja un triangulo rojo que cubre el lienzo, lee el centro y deja en el titulo
+/// `webgl:rojo`, `webgl:perdido`, `webgl:sin-interfaz`, `webgl:sin-contexto` o lo leido.
+const PAGE: &str = r#"<!doctype html><body style="margin:0;background:#fff"><canvas id=c width=200 height=200></canvas><script>
+const out = s => { document.title = 'webgl:' + s; };
+const c = document.getElementById('c');
+c.addEventListener('webglcontextlost', e => out('perdido'));
+if (typeof WebGLRenderingContext === 'undefined') { out('sin-interfaz'); } else {
+  const gl = c.getContext('webgl');
+  if (!gl) { out('sin-contexto'); } else {
+    const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
+    const p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }'));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float; void main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }'));
+    gl.linkProgram(p); gl.useProgram(p);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.clearColor(0, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const px = new Uint8Array(4); gl.readPixels(100, 100, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    if (gl.isContextLost()) out('perdido');
+    else out(px[0] >= 254 && px[1] <= 1 && px[2] <= 1 ? 'rojo' : 'leido-' + Array.from(px).join('-'));
+  }
+}
+</script></body>"#;
+
+fn server() -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", PAGE.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(PAGE.as_bytes()));
+            });
+        }
+    });
+    port
+}
+
+struct Outcome {
+    dir: PathBuf,
+    code: i32,
+    elapsed: Duration,
+}
+
+impl Outcome {
+    /// Pixeles rojos puros de una captura (el lienzo WebGL compuesto en la pagina).
+    fn red_pixels(&self, name: &str) -> usize {
+        let Ok(data) = std::fs::read(self.dir.join(name)) else { return 0 };
+        let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
+        let Ok(img) = rsm_image::decode(&data, &limits) else { return 0 };
+        img.rgba.as_chunks::<4>().0.iter().filter(|p| p[0] > 240 && p[1] < 16 && p[2] < 16).count()
+    }
+
+    fn titles(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("titulos.txt")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+}
+
+impl Drop for Outcome {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+fn run(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool) -> Outcome {
+    let dir = std::env::temp_dir().join(format!("rsmium-webgl-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(dir.join("guion.txt"), script).unwrap();
+    let opts = Options {
+        profile_dir: Some(dir.join("perfil")),
+        custom_profile: true,
+        test_script: Some(dir.join("guion.txt")),
+        window_size: Some((900, 600)),
+        child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+        gpu_test: gpu_test.map(Into::into),
+        no_gpu,
+        urls: vec!["rsm://ajustes/".into()],
+        ..Options::default()
+    };
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let t = Instant::now();
+    let code = rsmium::app::run(opts, Instant::now());
+    Outcome { dir, code, elapsed: t.elapsed() }
+}
+
+fn script(port: u16, incognito: bool) -> String {
+    let mut s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 1500\ntitulo titulos.txt\ncapturar normal.png\n");
+    if incognito {
+        s += &format!("tecla ctrl+shift+n\nesperar 1000\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 2500\ntitulo titulos.txt\ncapturar incognito.png\n");
+    }
+    s += "salir\n";
+    s
+}
+
+#[test]
+fn draws_through_the_gpu_process_in_both_profiles() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let s = script(port, true);
+    let o = run("normal", &s, None, false);
+    assert_eq!(o.code, 0);
+    let t = o.titles();
+    println!("{t:?} en {:?}", o.elapsed);
+    assert_eq!(t, vec!["webgl:rojo".to_string(), "webgl:rojo".to_string()], "dibujo por el proceso de GPU (normal e incognito)");
+    // El lienzo (200x200 CSS) se ve en la ventana: por lo menos esa superficie de rojo.
+    for shot in ["normal.png", "incognito.png"] {
+        let red = o.red_pixels(shot);
+        assert!(red >= 30_000, "{shot}: {red} pixeles rojos");
+    }
+}
+
+#[test]
+fn without_gpu_webgl_does_not_exist() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server();
+    let s = format!("navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 1000\ntitulo titulos.txt\nsalir\n");
+    let o = run("sin-gpu", &s, None, true);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()]);
+    // Proceso de GPU sin dispositivo (o en la lista de bloqueo): tampoco.
+    let o = run("sin-dispositivo", &format!("esperar_gpu\n{s}"), Some("sin-gpu"), false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()]);
+}
+
+#[test]
+fn gpu_crash_in_the_middle_of_a_draw_loses_the_context() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let s = script(port, false);
+    let o = run("caida", &s, Some("caida-gl"), false);
+    assert_eq!(o.code, 0);
+    let t = o.titles();
+    println!("{t:?} en {:?}", o.elapsed);
+    assert_eq!(t, vec!["webgl:perdido".to_string()], "contexto perdido, no colgado");
+    assert!(o.elapsed < Duration::from_secs(60), "nada se cuelga: {:?}", o.elapsed);
+}
+
+/// Escena de three.js (lo carga la pagina desde `/three.min.js`): luces, materiales estandar,
+/// Phong y Lambert, textura con mipmaps e indices. Deja en el titulo `three:` y la media de
+/// color de cada celda de 32x32 del lienzo de 256x256 (8x8 celdas), en hexadecimal.
+const THREE_PAGE: &str = r#"<!doctype html><body style="margin:0"><canvas id=c width=256 height=256></canvas>
+<script src="three.min.js"></script><script>
+try {
+  const canvas = document.getElementById('c');
+  const r = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true });
+  r.setPixelRatio(1); r.setSize(256, 256, false);
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x203040);
+  const cam = new THREE.PerspectiveCamera(50, 1, 0.1, 100); cam.position.set(2, 2, 4); cam.lookAt(0, 0, 0);
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 1.2), new THREE.MeshStandardMaterial({ color: 0xff8800, roughness: 0.5, metalness: 0.1 }));
+  box.rotation.set(0.4, 0.7, 0); scene.add(box);
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.6, 32, 16), new THREE.MeshPhongMaterial({ color: 0x2288ff, shininess: 60 }));
+  ball.position.set(-1.4, 0.2, 0.3); scene.add(ball);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.15, 16, 48), new THREE.MeshLambertMaterial({ color: 0x44dd66 }));
+  ring.position.set(1.3, -0.3, 0.8); ring.rotation.x = 1.0; scene.add(ring);
+  const tex = new Uint8Array(64 * 64 * 4);
+  for (let i = 0; i < 64 * 64; i++) { const on = ((i % 64 >> 3) + (i >> 9)) & 1; tex.set(on ? [240, 240, 240, 255] : [60, 30, 90, 255], i * 4); }
+  const t = new THREE.DataTexture(tex, 64, 64); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(4, 4);
+  t.magFilter = THREE.NearestFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(6, 6), new THREE.MeshBasicMaterial({ map: t }));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -0.9; scene.add(floor);
+  scene.add(new THREE.AmbientLight(0x404040));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.9); sun.position.set(3, 5, 2); scene.add(sun);
+  r.render(scene, cam);
+  const gl = r.getContext(); const px = new Uint8Array(256 * 256 * 4);
+  gl.readPixels(0, 0, 256, 256, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  let s = '';
+  for (let cy = 0; cy < 8; cy++) for (let cx = 0; cx < 8; cx++) {
+    const sum = [0, 0, 0];
+    for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) { const i = ((cy * 32 + y) * 256 + cx * 32 + x) * 4; sum[0] += px[i]; sum[1] += px[i + 1]; sum[2] += px[i + 2]; }
+    for (const v of sum) { const a = Math.round(v / 1024); s += (a < 16 ? '0' : '') + a.toString(16); }
+  }
+  document.title = 'three:' + s;
+} catch (e) { document.title = 'three-error:' + e.message; }
+</script></body>"#;
+
+fn three_server(lib: Vec<u8>) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let lib = std::sync::Arc::new(lib);
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let lib = lib.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (ct, body): (&str, &[u8]) = if path == "/three.min.js" { ("text/javascript", &lib[..]) } else { ("text/html; charset=utf-8", THREE_PAGE.as_bytes()) };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body));
+            });
+        }
+    });
+    port
+}
+
+/// Pagina real con three.js, comparada con otro navegador. three.js no esta en el repositorio:
+/// `WEBGL_THREE_JS` es la ruta de `three.min.js`; con `WEBGL_THREE_HTML` se escribe la pagina
+/// (para abrirla en otro navegador junto a `three.min.js`) y con `WEBGL_THREE_REF` (el DOM que
+/// guardo ese navegador) se comparan las medias de color. Sin `WEBGL_THREE_JS` no hace nada.
+#[test]
+fn three_js_scene_matches_reference() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let Ok(lib) = std::env::var("WEBGL_THREE_JS") else { return };
+    if let Ok(p) = std::env::var("WEBGL_THREE_HTML") {
+        std::fs::write(p, THREE_PAGE).unwrap();
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = three_server(std::fs::read(lib).unwrap());
+    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 2500\ntitulo titulos.txt\ncapturar three.png\nsalir\n");
+    let o = run("three", &s, None, false);
+    assert_eq!(o.code, 0);
+    let t = o.titles().first().cloned().unwrap_or_default();
+    let Some(ours) = t.strip_prefix("three:") else { panic!("{t}") };
+    let Ok(reference) = std::env::var("WEBGL_THREE_REF") else { return };
+    let r = std::fs::read_to_string(reference).unwrap();
+    let theirs: String = r.split("three:").nth(1).unwrap_or("").chars().take_while(char::is_ascii_hexdigit).collect();
+    assert_eq!(theirs.len(), ours.len(), "referencia");
+    let byte = |s: &str, i: usize| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap_or(0);
+    let cells = ours.len() / 6;
+    let (mut max, mut far) = (0u8, 0);
+    for c in 0..cells {
+        let d = (0..3).map(|k| byte(ours, c * 3 + k).abs_diff(byte(&theirs, c * 3 + k))).max().unwrap_or(0);
+        max = max.max(d);
+        far += (d > 6) as usize;
+    }
+    println!("three.js: {far} de {cells} celdas con mas de 6 de diferencia, maxima {max}");
+    assert!(far * 20 <= cells, "demasiadas celdas distintas: {far} de {cells}");
+}

@@ -61,6 +61,8 @@ pub(crate) struct Queue {
     pub go: Vec<i32>,
     /// Mensajes a otras ventanas y sus puertos, en orden.
     pub messages: Vec<Outgoing>,
+    /// IndexedDB: (contexto, bytes). No se descartan: sin ellos las transacciones no acaban.
+    pub idb: Vec<(u32, Vec<u8>)>,
     /// Bytes que suman.
     queued: usize,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
@@ -630,6 +632,9 @@ impl w::Host for Bridge {
     fn port_close(&mut self, port: u64) {
         self.q.borrow_mut().message(0, Outgoing::Close(port));
     }
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.q.borrow_mut().idb.push((ctx, data));
+    }
     fn navigate_window(&mut self, target: w::WindowRef, url: &str, replace: bool, user_gesture: bool) {
         let mut q = self.q.borrow_mut();
         if q.window_navs.len() < 16 {
@@ -697,6 +702,9 @@ impl w::Host for Bridge {
     fn request_animation_frame(&mut self) {
         self.q.borrow_mut().frame = true;
     }
+    fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&w::ScriptAnimation>) {
+        self.view((), |v, now| v.script_animation(doc, node, id, animation, now));
+    }
 
     fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>) {
         self.q.borrow_mut().focus = Some(node);
@@ -730,6 +738,12 @@ impl w::Host for Bridge {
     }
     fn canvas_backend(&mut self) -> Option<Box<dyn w::CanvasBackend>> {
         Some(Box::new(crate::canvas2d::GfxCanvas::new(self.kit()?)))
+    }
+    fn webgl_supported(&mut self) -> bool {
+        self.services(false, |s| s.webgl_supported())
+    }
+    fn webgl_backend(&mut self) -> Option<Box<dyn w::WebGlBackend>> {
+        self.services(None, |s| s.webgl_backend())
     }
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<w::ImageSource> {
         self.view(None, |v, _| {

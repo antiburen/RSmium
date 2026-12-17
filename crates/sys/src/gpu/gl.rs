@@ -1,18 +1,91 @@
-//! Dispositivo Direct3D 11 con lo que necesita WebGL. Los metodos COM se llaman por su posicion
+//! Lo que necesita WebGL de Direct3D 11 (buffers, texturas de varios formatos, vistas, estados,
+//! sombreadores de modelo 5 y dibujo), sobre el mismo dispositivo que la composicion
+//! ([`super::Device`]). El ejecutor de WebGL ya ha validado todo lo que pide: aqui se vuelven a
+//! comprobar tamanos y rangos antes de cada llamada, para que un error del ejecutor no llegue
+//! nunca al controlador como acceso fuera de limites. Los metodos COM se llaman por su posicion
 //! en la tabla virtual, como en `media::com`.
 
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
-use crate::media::com::{ComPtr, com_call, hr_check, hr_error};
-use crate::w32::{HRESULT, dll_api};
+use super::d3d::D3dCompiler;
+use crate::media::com::{ComPtr, com_call, hr_check};
+use crate::w32::HRESULT;
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
 use std::marker::PhantomData;
 
-dll_api! { pub(crate) struct D3d11 from "d3d11.dll" {
-    fn D3D11CreateDevice(adapter: *mut c_void, driver: u32, software: *mut c_void, flags: u32, levels: *const u32, count: u32, sdk: u32, device: *mut *mut c_void, level: *mut u32, context: *mut *mut c_void) -> HRESULT;
-}}
+pub use super::Driver;
+
+/// Tamano maximo de una fuente HLSL.
+pub const MAX_HLSL: usize = 4 << 20;
+
+const D3DCOMPILE_ENABLE_STRICTNESS: u32 = 1 << 11;
+const D3DCOMPILE_OPTIMIZATION_LEVEL1: u32 = 0;
+const D3DCOMPILE_IEEE_STRICTNESS: u32 = 1 << 13;
+
+/// Etapa del sombreador.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Vertex,
+    Pixel,
+}
+
+/// Compila HLSL de modelo 5 con el compilador del sistema. El error lleva el registro del
+/// compilador. Sin macros ni `#include`: el compilador no abre archivos.
+pub fn compile(source: &str, entry: &str, stage: Stage) -> Result<Vec<u8>, String> {
+    if source.len() > MAX_HLSL {
+        return Err("HLSL demasiado grande".into());
+    }
+    if entry.is_empty() || entry.len() > 64 || !entry.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err("punto de entrada invalido".into());
+    }
+    let api = D3dCompiler::get().map_err(|e| e.to_string())?;
+    let entry_z = format!("{entry}\0");
+    let target: &[u8] = match stage {
+        Stage::Vertex => b"vs_5_0\0",
+        Stage::Pixel => b"ps_5_0\0",
+    };
+    let (mut code, mut errors) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: fuente de `len` bytes; nombre, entrada y perfil terminados en NUL; sin macros ni
+    // includes; las salidas reciben blobs con una referencia propia.
+    let hr = unsafe {
+        (api.D3DCompile)(
+            source.as_ptr().cast(),
+            source.len(),
+            c"webgl".as_ptr().cast(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            entry_z.as_ptr(),
+            target.as_ptr(),
+            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL1 | D3DCOMPILE_IEEE_STRICTNESS,
+            0,
+            &mut code,
+            &mut errors,
+        )
+    };
+    // SAFETY: referencias cedidas por D3DCompile (o nulas).
+    let (code, errors) = unsafe { (ComPtr::from_raw(code), ComPtr::from_raw(errors)) };
+    let msg = errors.map(|e| clean_log(&String::from_utf8_lossy(blob(&e)))).unwrap_or_default();
+    match code {
+        Some(c) if hr >= 0 => Ok(blob(&c).to_vec()),
+        _ => Err(format!("0x{:08X} {msg}", hr as u32)),
+    }
+}
+
+/// Registro del compilador sin la ruta del directorio actual (que antepone al nombre).
+fn clean_log(s: &str) -> String {
+    s.trim_end_matches('\0')
+        .lines()
+        .map(|l| match l.find("webgl(") {
+            Some(i) => &l[i..],
+            None => l,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
 
 /// Lado maximo de una textura (Direct3D 11, nivel 11_0).
 pub const MAX_SIDE: u32 = 16384;
@@ -21,9 +94,6 @@ pub const MAX_BUFFER: u32 = 1 << 30;
 /// Ranuras de textura por etapa y de vertices.
 pub const MAX_SLOTS: usize = 16;
 
-const D3D_DRIVER_TYPE_HARDWARE: u32 = 1;
-const D3D_DRIVER_TYPE_WARP: u32 = 5;
-const D3D11_SDK_VERSION: u32 = 7;
 const FL_11_0: u32 = 0xb000;
 const D3D11_USAGE_DEFAULT: u32 = 0;
 const D3D11_USAGE_STAGING: u32 = 3;
@@ -207,14 +277,6 @@ struct SAMPLER_DESC {
 
 fn invalid(what: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, what)
-}
-
-/// Tipo de dispositivo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Driver {
-    Hardware,
-    /// Rasterizador por software de Microsoft (pruebas).
-    Warp,
 }
 
 /// Formato de una textura o un renderbuffer.
@@ -581,7 +643,9 @@ pub struct Draw<'a> {
     pub call: Call,
 }
 
-/// Dispositivo con su contexto inmediato. Se puede mover de hilo pero no compartir.
+/// Dispositivo para WebGL: el de la composicion (comparte dispositivo y contexto inmediato) o
+/// uno propio. Se puede mover de hilo pero no compartir.
+#[derive(Clone)]
 pub struct Device {
     dev: ComPtr,
     ctx: ComPtr,
@@ -593,24 +657,18 @@ fn null() -> *mut c_void {
 }
 
 impl Device {
-    /// Crea un dispositivo de nivel 11_0 o superior.
+    /// Dispositivo propio de nivel 11_0 o superior.
     pub fn new(driver: Driver) -> io::Result<Device> {
-        let api = D3d11::get()?;
-        let kind = match driver {
-            Driver::Hardware => D3D_DRIVER_TYPE_HARDWARE,
-            Driver::Warp => D3D_DRIVER_TYPE_WARP,
-        };
-        let levels = [FL_11_0];
-        let (mut dev, mut ctx, mut level) = (null(), null(), 0u32);
-        // SAFETY: adaptador por defecto, lista de un nivel, salidas escribibles.
-        let hr = unsafe { (api.D3D11CreateDevice)(null(), kind, null(), 0, levels.as_ptr(), 1, D3D11_SDK_VERSION, &mut dev, &mut level, &mut ctx) };
-        // SAFETY: referencias cedidas (o nulas si fallo).
-        let (dev, ctx) = unsafe { (ComPtr::from_raw(dev), ComPtr::from_raw(ctx)) };
-        hr_check(hr)?;
-        match (dev, ctx) {
-            (Some(dev), Some(ctx)) => Ok(Device { dev, ctx, _not_sync: PhantomData }),
-            _ => Err(hr_error(hr)),
+        Device::share(&super::Device::create(driver, false)?)
+    }
+
+    /// Usa el dispositivo de la composicion. Exige nivel 11_0 (sombreadores de modelo 5 y 32
+    /// registros entre etapas).
+    pub fn share(d: &super::Device) -> io::Result<Device> {
+        if d.feature_level() < FL_11_0 {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "WebGL necesita Direct3D 11_0"));
         }
+        Ok(Device { dev: d.device.clone(), ctx: d.context.clone(), _not_sync: PhantomData })
     }
 
     /// El dispositivo se perdio (reinicio del controlador, GPU retirada).
@@ -1212,5 +1270,15 @@ fn alpha_factor(f: BlendFactor) -> BlendFactor {
         BlendFactor::DestColor => BlendFactor::DestAlpha,
         BlendFactor::InvDestColor => BlendFactor::InvDestAlpha,
         o => o,
+    }
+}
+
+fn blob(b: &ComPtr) -> &[u8] {
+    // SAFETY: ID3DBlob::GetBufferPointer y GetBufferSize son las posiciones 3 y 4; el blob vive
+    // mientras `b` y no cambia de tamano.
+    unsafe {
+        let p = com_call!(b.as_ptr(), 3, fn() -> *const u8,);
+        let n = com_call!(b.as_ptr(), 4, fn() -> usize,);
+        if p.is_null() { &[] } else { std::slice::from_raw_parts(p, n) }
     }
 }

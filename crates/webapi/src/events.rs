@@ -74,6 +74,7 @@ impl EventData {
 /// Clases de evento: (nombre, padre, miembros del diccionario de inicializacion).
 pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("CustomEvent", "Event", &[("detail", F::J)]),
+    ("IDBVersionChangeEvent", "Event", &[("oldVersion", F::N), ("newVersion", F::J)]),
     ("UIEvent", "Event", &[("view", F::J), ("detail", F::N), ("which", F::N)]),
     (
         "MouseEvent",
@@ -603,6 +604,85 @@ fn node_value_if_needed(cx: &Cx, rt: &mut Runtime, n: NodeId, ty: &str) -> Res<V
 
 thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Excepciones informadas en este hilo (para saber si un oyente lanzo).
+    static REPORTED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Cuantas excepciones se han informado hasta ahora en este hilo.
+pub(crate) fn reported() -> u64 {
+    REPORTED.with(|x| x.get())
+}
+
+/// Algun objeto de `path` escucha eventos `ty` (si nadie escucha, despachar no se ve).
+pub(crate) fn anyone_listens(cx: &Cx, rt: &mut Runtime, path: &[Value], ty: &str) -> bool {
+    for v in path {
+        let Some(k) = listener_key(cx, rt, *v) else { return true };
+        if cx.s.borrow().listeners.get(&k).is_some_and(|l| l.iter().any(|x| *x.ty == *ty)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Despacha un evento por una ruta dada (objetivo y sus padres, como la de IndexedDB:
+/// peticion, transaccion y base de datos). Devuelve falso si se cancelo.
+pub(crate) fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u64) -> Res<bool> {
+    let depth = DEPTH.with(|x| x.get());
+    if depth >= crate::limits::MAX_DISPATCH_DEPTH || path.is_empty() {
+        return Err(cx.range_error(rt, "Maximum event dispatch depth exceeded"));
+    }
+    DEPTH.with(|x| x.set(depth + 1));
+    let r = (|| -> Res<bool> {
+        let ty = with_event(cx, d, |e| {
+            e.dispatching = true;
+            e.ty.clone()
+        })
+        .unwrap_or_else(|| "".into());
+        cx.slot_set(rt, ev, "target", path[0])?;
+        let mut tg = Vec::with_capacity(path.len());
+        for v in path {
+            tg.push((target_of(cx, rt, *v)?, *v));
+        }
+        let pv = array(rt, path);
+        cx.slot_set(rt, ev, "path", pv)?;
+        let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
+        let stopped = || with_event(cx, d, |e| e.stop).unwrap_or(true);
+        for i in (1..tg.len()).rev() {
+            if stopped() {
+                break;
+            }
+            invoke_listeners(cx, rt, tg[i].0, tg[i].1, ev, d, &ty, CAPTURING)?;
+        }
+        if !stopped() {
+            invoke_listeners(cx, rt, tg[0].0, tg[0].1, ev, d, &ty, AT_TARGET)?;
+        }
+        if bubbles {
+            for &(t, v) in tg.iter().skip(1) {
+                if stopped() {
+                    break;
+                }
+                invoke_listeners(cx, rt, t, v, ev, d, &ty, BUBBLING)?;
+            }
+        }
+        cx.slot_set(rt, ev, "currentTarget", Value::NULL)?;
+        let canceled = with_event(cx, d, |e| {
+            e.dispatching = false;
+            e.phase = NONE;
+            e.stop = false;
+            e.stop_immediate = false;
+            e.canceled
+        })
+        .unwrap_or(false);
+        Ok(!canceled)
+    })();
+    DEPTH.with(|x| x.set(depth));
+    if r.is_err() {
+        with_event(cx, d, |e| {
+            e.dispatching = false;
+            e.phase = NONE;
+        });
+    }
+    r
 }
 
 /// Despacha un evento. Devuelve falso si se cancelo la accion por defecto.
@@ -1090,7 +1170,8 @@ pub(crate) fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()> {
     if cx.is_term(v) {
         return Err(v);
     }
-    let (mut message, source, line, col) = describe(cx, rt, v);
+    REPORTED.with(|x| x.set(x.get() + 1));
+    let (mut message, source, line, col, stack) = describe_full(cx, rt, v);
     if !message.starts_with("Uncaught") {
         message = format!("Uncaught {message}");
     }
@@ -1119,22 +1200,31 @@ pub(crate) fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()> {
         }
     }
     if !handled && !crate::worker::forward_error(cx, &message, &source, line, col) {
-        cx.host().console(crate::host::ConsoleLevel::Error, &message, &source, line);
+        cx.host().console(crate::host::ConsoleLevel::Error, &console_text(&message, &stack), &source, line);
     }
     Ok(())
 }
 
 /// Mensaje, fuente, linea y columna de un valor lanzado.
 pub(crate) fn describe(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32) {
+    let (m, s, l, c, _) = describe_full(cx, rt, v);
+    (m, s, l, c)
+}
+/// Como [`describe`], con la traza (`    at ...`) si el valor la tiene.
+pub(crate) fn describe_full(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32, String) {
     if cx.obj_data(rt, v).is_some() {
         // Objetos del anfitrion (DOMException): nombre y mensaje por sus getters.
         let n = rt.get_property(v, "name").ok().and_then(|x| rt.value_to_string(x).ok()).unwrap_or_default();
         let m = rt.get_property(v, "message").ok().and_then(|x| rt.value_to_string(x).ok()).unwrap_or_default();
-        return (if m.is_empty() { n } else { format!("{n}: {m}") }, String::new(), 0, 0);
+        return (if m.is_empty() { n } else { format!("{n}: {m}") }, String::new(), 0, 0, String::new());
     }
     let e = rt.to_js_error(v);
     let msg = if e.name.is_empty() { e.message.clone() } else { format!("{}: {}", e.name, e.message) };
-    (msg, e.source, e.line, e.column)
+    (msg, e.source, e.line, e.column, e.stack)
+}
+/// Texto de consola de un error: el mensaje y, debajo, su traza, como en los demas navegadores.
+fn console_text(message: &str, stack: &str) -> String {
+    if stack.is_empty() { message.to_string() } else { format!("{message}\n{stack}") }
 }
 
 // ---- createEvent ----
@@ -1436,8 +1526,8 @@ pub(crate) fn unhandled_rejection(cx: &Cx, rt: &mut Runtime, promise: Value) -> 
     cx.slot_set(rt, ev, "reason", reason)?;
     let g = rt.global_object();
     if dispatch(cx, rt, Tgt::Window, g, ev, d)? {
-        let (msg, src, line, _) = describe(cx, rt, reason);
-        cx.host().console(crate::host::ConsoleLevel::Error, &format!("Uncaught (in promise) {msg}"), &src, line);
+        let (msg, src, line, _, stack) = describe_full(cx, rt, reason);
+        cx.host().console(crate::host::ConsoleLevel::Error, &console_text(&format!("Uncaught (in promise) {msg}"), &stack), &src, line);
     }
     Ok(())
 }
