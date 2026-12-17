@@ -26,6 +26,8 @@ mod response;
 mod schemes;
 mod store;
 pub mod time;
+pub mod ws;
+mod wsframe;
 
 pub use clear::ClearFilter;
 pub use client::{Client, Config, Proxy};
@@ -38,4 +40,5 @@ pub use request::{
 };
 pub use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
 pub use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion};
+pub use ws::{MAX_MESSAGE as WS_MAX_MESSAGE, MAX_QUEUED_OUT as WS_MAX_QUEUED_OUT, SendError as WsSendError, WebSocket, WsController, WsEvent, WsRequest, valid_close_code as ws_valid_close_code};
 pub use schemes::{DataUrl, parse_data_url};

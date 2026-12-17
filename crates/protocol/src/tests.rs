@@ -70,6 +70,11 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::FrameMessage { page: 1, doc: 2, source: WindowRef::Child { frame: 3 }, origin: "null".into(), data: Bytes(vec![1, 2]), ports: vec![(1, 2)] },
         ToRenderer::PortMessage { page: 1, doc: 2, port: 1 << 63, data: Bytes(vec![0]), ports: vec![] },
         ToRenderer::FrameRendered { page: 1, rendered: false },
+        ToRenderer::WsOpened { page: 1, doc: 2, socket: 3, protocol: "chat".into(), extensions: "permessage-deflate".into() },
+        ToRenderer::WsMessage { page: 1, doc: 2, socket: 3, binary: true, data: Bytes(vec![1, 2, 3]) },
+        ToRenderer::WsSent { page: 1, doc: 2, socket: 3, bytes: 99 },
+        ToRenderer::WsFailed { page: 1, doc: 2, socket: 3 },
+        ToRenderer::WsClosed { page: 1, doc: 2, socket: 3, code: 1006, reason: "x".into(), clean: false },
     ]
 }
 
@@ -157,6 +162,11 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             page: 1, doc: 2, window: Some(WindowRef::Frame { id: 8 }), name: String::new(), url: "https://a.example/".into(), method: "GET".into(),
             body: None, content_type: None, user_gesture: true, replace: false,
         },
+        ToBrowser::WsOpen { page: 1, doc: 2, socket: 3, url: "wss://a.example/s".into(), protocols: vec!["a".into(), "b".into()] },
+        ToBrowser::WsSend { page: 1, doc: 2, socket: 3, binary: false, data: Bytes(b"hola".to_vec()) },
+        ToBrowser::WsClose { page: 1, doc: 2, socket: 3, code: Some(1000), reason: "adios".into() },
+        ToBrowser::WsClose { page: 1, doc: 2, socket: 3, code: None, reason: String::new() },
+        ToBrowser::WsAbort { page: 1, doc: 2, socket: 3 },
     ]
 }
 
@@ -369,4 +379,24 @@ fn frame_messages_are_bounded() {
     assert_eq!(sandbox::inherit(outer, inner), outer);
     assert_eq!(sandbox::inherit(outer, 0), outer);
     assert_eq!(sandbox::inherit(0, inner), inner);
+}
+
+#[test]
+fn websocket_messages_are_bounded() {
+    let open = |url: &str, protocols: Vec<String>| ToBrowser::WsOpen { page: 1, doc: 1, socket: 1, url: url.into(), protocols };
+    assert!(open("wss://a.example/", vec!["chat".into()]).validate().is_ok());
+    assert!(open("", vec![]).validate().is_err());
+    assert!(open("wss://a.example/", vec!["a b".into()]).validate().is_err(), "espacio en un subprotocolo");
+    assert!(open("wss://a.example/", vec![String::new()]).validate().is_err());
+    assert!(open("wss://a.example/", (0..=limits::MAX_WS_PROTOCOLS).map(|i| format!("p{i}")).collect()).validate().is_err());
+    let send = |n: usize| ToBrowser::WsSend { page: 1, doc: 1, socket: 1, binary: true, data: Bytes(vec![0; n]) };
+    assert!(send(limits::MAX_WS_MESSAGE).validate().is_ok() && send(limits::MAX_WS_MESSAGE + 1).validate().is_err());
+    let close = |code: Option<u16>, reason: &str| ToBrowser::WsClose { page: 1, doc: 1, socket: 1, code, reason: reason.into() };
+    assert!(close(None, "").validate().is_ok() && close(Some(1000), "ok").validate().is_ok() && close(Some(3000), "").validate().is_ok() && close(Some(4999), "").validate().is_ok());
+    for bad in [999, 1001, 1005, 1006, 2999, 5000] {
+        assert!(close(Some(bad), "").validate().is_err(), "{bad}");
+    }
+    assert!(close(Some(1000), &"x".repeat(limits::MAX_WS_REASON + 1)).validate().is_err());
+    let msg = |n: usize| ToRenderer::WsMessage { page: 1, doc: 1, socket: 1, binary: false, data: Bytes(vec![b'a'; n]) };
+    assert!(msg(limits::MAX_WS_MESSAGE).validate().is_ok() && msg(limits::MAX_WS_MESSAGE + 1).validate().is_err());
 }

@@ -17,6 +17,7 @@ pub mod mixer;
 mod ports;
 pub mod scripts;
 pub mod storage_access;
+mod sockets;
 mod vsync;
 
 use crate::inbox::{Inbox, Waker};
@@ -339,6 +340,8 @@ pub struct Processes {
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     deferred: Vec<PageEvent>,
     pub media: media::MediaHub,
+    /// WebSocket de las paginas (ver [`sockets`]).
+    sockets: sockets::Sockets,
 }
 
 /// Mensajes maximos procesados por llamada a `poll`.
@@ -394,6 +397,7 @@ impl Processes {
             ports: ports::Ports::default(),
             deferred: Vec::new(),
             media,
+            sockets: sockets::Sockets::default(),
         }
     }
 
@@ -530,6 +534,7 @@ impl Processes {
         for c in p.fetches.values() {
             c.cancel();
         }
+        self.sockets.close_page(page);
         self.media.forget_page(page);
         let _ = self.send(p.host, ToRenderer::ClosePage { page });
         let empty = if let Some(h) = self.hosts.get_mut(&p.host) {
@@ -583,6 +588,7 @@ impl Processes {
             // Si era un marco, la pestana que lo contiene sigue con el marco vacio.
             let frame = self.page_lost(page, out);
             self.media.forget_page(page);
+            self.sockets.close_page(page);
             if let Some(p) = self.pages.remove(&page) {
                 for c in p.fetches.values() {
                     c.cancel();
@@ -705,6 +711,7 @@ impl Processes {
         }
         p.fetches.clear();
         self.media.close_page(page);
+        self.sockets.close_page(page);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;
@@ -1098,6 +1105,10 @@ impl Processes {
             | B::PortMessage { page, doc, .. }
             | B::PortClose { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
+            | B::WsOpen { page, doc, .. }
+            | B::WsSend { page, doc, .. }
+            | B::WsClose { page, doc, .. }
+            | B::WsAbort { page, doc, .. }
             | B::NavigateFrame { page, doc, .. }
             | B::AutofillFocus { page, doc, .. }
             | B::FormSubmitted { page, doc, .. }
@@ -1375,6 +1386,17 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::Failed));
                 }
             }
+            B::WsOpen { doc, socket, url, protocols, .. } => {
+                let Some(ctx) = &p.ctx else { return };
+                let Some(h) = self.hosts.get(&host_id) else { return };
+                let verdict = self.sockets.open(h.chan.clone(), &p.net.client, ctx, page, doc, socket, &url, protocols);
+                if verdict == sockets::Verdict::Duplicate {
+                    self.violation(host_id, format!("WebSocket {socket} repetido"), out);
+                }
+            }
+            B::WsSend { doc, socket, binary, data, .. } => self.sockets.send(page, doc, socket, binary, data.0),
+            B::WsClose { doc, socket, code, reason, .. } => self.sockets.close(page, doc, socket, code, &reason),
+            B::WsAbort { doc, socket, .. } => self.sockets.abort(page, doc, socket),
             B::MediaOpen { player, url, cors, mime, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 use rsm_protocol::{CacheMode, Credentials, Destination, MediaCors, RedirectMode, ReferrerPolicy, RequestMode};

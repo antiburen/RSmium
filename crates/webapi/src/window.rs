@@ -544,6 +544,15 @@ impl Window {
             }
         });
     }
+    /// Novedad de una conexion abierta con [`Host::ws_open`].
+    pub fn ws_notice(&mut self, id: crate::WsId, notice: crate::WsNotice) {
+        if crate::worker::route_ws(&self.cx, id, &notice) {
+            return;
+        }
+        self.run(move |cx, rt| {
+            let _ = crate::websocket::on_notice(cx, rt, id, notice);
+        });
+    }
     /// Da por fallidas todas las peticiones de scripts pendientes (sin red).
     pub fn fail_pending_fetches(&mut self) {
         let mut ids: Vec<crate::RequestId> = self.cx.page.borrow().scripts.fetches.keys().copied().collect();

@@ -14,6 +14,7 @@ pub mod provisional;
 
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use compositor::{Msg, Positions};
+use rsm_engine::host::WsNotice;
 use rsm_protocol::{
     Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
     PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
@@ -239,6 +240,20 @@ impl EngineHost for PageCtx {
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
+    }
+    fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
+        self.out.push(ToBrowser::WsOpen { page: self.id, doc: self.doc, socket, url: url.into(), protocols });
+    }
+    fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
+        if data.len() <= limits::MAX_WS_MESSAGE {
+            self.out.push(ToBrowser::WsSend { page: self.id, doc: self.doc, socket, binary, data: Bytes(data) });
+        }
+    }
+    fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str) {
+        self.out.push(ToBrowser::WsClose { page: self.id, doc: self.doc, socket, code, reason: reason.into() });
+    }
+    fn ws_abort(&mut self, socket: u32) {
+        self.out.push(ToBrowser::WsAbort { page: self.id, doc: self.doc, socket });
     }
     fn set_title(&mut self, title: &str) {
         let mut t: String = title.chars().filter(|c| !c.is_control()).collect();
@@ -570,6 +585,11 @@ impl Process {
             | T::FrameMessage { page, .. }
             | T::PortMessage { page, .. }
             | T::FrameRendered { page, .. }
+            | T::WsOpened { page, .. }
+            | T::WsMessage { page, .. }
+            | T::WsSent { page, .. }
+            | T::WsFailed { page, .. }
+            | T::WsClosed { page, .. }
             | T::AutofillFill { page, .. }
             => *page,
         };
@@ -606,6 +626,14 @@ impl Process {
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
             T::MediaEvent { player, event, .. } => e.media_event(h, player, event),
+            T::WsOpened { doc, socket, protocol, extensions, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Opened { protocol, extensions }),
+            T::WsMessage { doc, socket, binary, data, .. } if doc == h.doc => {
+                let n = if binary { WsNotice::Binary(data.0) } else { WsNotice::Text(String::from_utf8_lossy(&data.0).into_owned()) };
+                e.ws_notice(h, socket, n)
+            }
+            T::WsSent { doc, socket, bytes, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Sent(bytes as usize)),
+            T::WsFailed { doc, socket, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Error),
+            T::WsClosed { doc, socket, code, reason, clean, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Closed { code, reason, clean }),
             T::RestoreSameDocument { doc, url, index, .. } if doc == h.doc => e.restore_same_document(h, &url, index),
             T::Freeze { page } => {
                 let ok = e.freeze(h);

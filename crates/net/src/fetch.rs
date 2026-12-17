@@ -478,6 +478,21 @@ impl Fetcher {
         if self.req.destination.is_navigation() {
             h.append("upgrade-insecure-requests", "1");
         }
+        // Fetch, HTTP-network-or-cache fetch: el modo de cache se cuenta al servidor.
+        match self.req.cache {
+            CacheMode::NoStore | CacheMode::Reload => {
+                if !self.author_headers.contains("pragma") {
+                    h.append("pragma", "no-cache");
+                }
+                if !self.author_headers.contains("cache-control") {
+                    h.append("cache-control", "no-cache");
+                }
+            }
+            CacheMode::NoCache if !self.author_headers.contains("cache-control") => {
+                h.append("cache-control", "max-age=0");
+            }
+            _ => {}
+        }
         for (n, v) in self.author_headers.iter() {
             if n != "user-agent" {
                 h.append(n, v);
@@ -990,7 +1005,7 @@ fn set_https(url: &mut Url) -> Result<(), NetError> {
 }
 
 /// Abre un tunel con CONNECT a traves del proxy.
-fn proxy_connect(tcp: &mut std::net::TcpStream, authority: &str) -> Result<(), NetError> {
+pub(crate) fn proxy_connect(tcp: &mut std::net::TcpStream, authority: &str) -> Result<(), NetError> {
     let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
     tcp.write_all(req.as_bytes()).map_err(|e| NetError::from_io(&e, TimeoutPhase::Connect))?;
     let mut buf = Vec::new();

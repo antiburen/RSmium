@@ -32,7 +32,7 @@ const BAD_PORTS: &[u16] = &[
 ];
 
 pub fn is_bad_port(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https") && url.port().is_some_and(|p| BAD_PORTS.contains(&p))
+    matches!(url.scheme(), "http" | "https" | "ws" | "wss") && url.port().is_some_and(|p| BAD_PORTS.contains(&p))
 }
 
 /// URL potencialmente confiable (contexto seguro).

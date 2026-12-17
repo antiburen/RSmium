@@ -367,6 +367,14 @@ impl Page {
         }
     }
 
+    /// Novedad del WebSocket `socket` del documento.
+    pub fn ws_notice(&mut self, host: &mut dyn Host, socket: u32, notice: rsm_webapi::WsNotice) {
+        if let Some(d) = &mut self.doc {
+            d.js(move |w| w.ws_notice(u64::from(socket), notice));
+        }
+        self.sync(host);
+    }
+
     pub fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool) {
         if let Some(d) = &mut self.doc {
             d.end(host, id, ok);

@@ -679,6 +679,11 @@ impl From<NetRequest> for FetchRequest {
 enum Up {
     Fetch(u64, NetRequest),
     Abort(u64),
+    /// Conexiones WebSocket: la ventana las abre y reparte lo que llega.
+    WsOpen(u64, crate::host::WsOpen),
+    WsSend(u64, crate::host::WsData),
+    WsClose(u64, Option<u16>, String),
+    WsAbort(u64),
     Console(ConsoleLevel, String, String, u32),
     Message(Vec<Item>, usize),
     /// Mensaje para el puerto con ese identificador.
@@ -697,6 +702,7 @@ enum Down {
     Head(u64, ResponseHead),
     Data(u64, Vec<u8>),
     Done(u64, bool),
+    Ws(u64, crate::host::WsNotice),
     Terminate,
 }
 
@@ -767,6 +773,8 @@ struct Parent {
     next: u32,
     /// Peticion de la ventana -> (worker, peticion del worker).
     routes: HashMap<RequestId, (u32, u64)>,
+    /// Conexion WebSocket de la ventana -> (worker, conexion del worker).
+    ws_routes: HashMap<crate::host::WsId, (u32, u64)>,
     /// Puerto -> donde esta ahora (0 es la ventana).
     owners: HashMap<u64, u32>,
 }
@@ -927,7 +935,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let mut slot = cx.wk.parent.borrow_mut();
     let p = slot.get_or_insert_with(|| {
         let (tx, rx) = mpsc::channel();
-        Parent { tx, rx, budget: cx.wk.budget.borrow().workers.clone(), pending: Arc::default(), services: services.clone(), workers: HashMap::new(), next: 0, routes: HashMap::new(), owners: HashMap::new() }
+        Parent { tx, rx, budget: cx.wk.budget.borrow().workers.clone(), pending: Arc::default(), services: services.clone(), workers: HashMap::new(), next: 0, routes: HashMap::new(), ws_routes: HashMap::new(), owners: HashMap::new() }
     });
     // Limites de la pagina.
     let used = p.budget.heap.load(Ordering::SeqCst);
@@ -1081,10 +1089,17 @@ fn terminate(cx: &Cx, id: u32) {
         for a in &aborts {
             p.routes.remove(a);
         }
-        (obj, aborts)
+        let socks: Vec<crate::host::WsId> = p.ws_routes.iter().filter(|(_, r)| r.0 == id).map(|(k, _)| *k).collect();
+        for s in &socks {
+            p.ws_routes.remove(s);
+        }
+        (obj, (aborts, socks))
     };
-    for a in aborts {
+    for a in aborts.0 {
         cx.host().abort_fetch(a);
+    }
+    for s in aborts.1 {
+        cx.host().ws_abort(s);
     }
     drop(obj);
 }
@@ -1151,6 +1166,49 @@ pub(crate) fn pump(cx: &Cx) -> bool {
                 };
                 if let Some(r) = rid {
                     cx.host().abort_fetch(r);
+                }
+            }
+            Up::WsOpen(wid, req) => {
+                let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
+                let sid = if alive { cx.host().ws_open(req) } else { None };
+                let mut slot = cx.wk.parent.borrow_mut();
+                let Some(p) = slot.as_mut() else { continue };
+                match sid {
+                    Some(s) => {
+                        p.ws_routes.insert(s, (id, wid));
+                    }
+                    None => {
+                        if let Some(h) = p.workers.get(&id) {
+                            let _ = h.down.send(Down::Ws(wid, crate::host::WsNotice::Error));
+                            let _ = h.down.send(Down::Ws(wid, crate::host::WsNotice::Closed { code: 1006, reason: String::new(), clean: false }));
+                        }
+                    }
+                }
+            }
+            Up::WsSend(wid, data) => {
+                let sid = cx.wk.parent.borrow().as_ref().and_then(|p| p.ws_routes.iter().find(|(_, v)| **v == (id, wid)).map(|(k, _)| *k));
+                if let Some(s) = sid {
+                    cx.host().ws_send(s, data);
+                }
+            }
+            Up::WsClose(wid, code, reason) => {
+                let sid = cx.wk.parent.borrow().as_ref().and_then(|p| p.ws_routes.iter().find(|(_, v)| **v == (id, wid)).map(|(k, _)| *k));
+                if let Some(s) = sid {
+                    cx.host().ws_close(s, code, &reason);
+                }
+            }
+            Up::WsAbort(wid) => {
+                let sid = {
+                    let mut slot = cx.wk.parent.borrow_mut();
+                    let Some(p) = slot.as_mut() else { continue };
+                    let s = p.ws_routes.iter().find(|(_, v)| **v == (id, wid)).map(|(k, _)| *k);
+                    if let Some(s) = s {
+                        p.ws_routes.remove(&s);
+                    }
+                    s
+                };
+                if let Some(s) = sid {
+                    cx.host().ws_abort(s);
                 }
             }
             Up::Console(level, msg, src, line) => cx.host().console(level, &msg, &src, line),
@@ -1229,10 +1287,17 @@ pub(crate) fn pump(cx: &Cx) -> bool {
                         p.routes.remove(a);
                     }
                     p.owners.retain(|_, o| *o != id);
-                    aborts
+                    let socks: Vec<crate::host::WsId> = p.ws_routes.iter().filter(|(_, r)| r.0 == id).map(|(k, _)| *k).collect();
+                    for s in &socks {
+                        p.ws_routes.remove(s);
+                    }
+                    (aborts, socks)
                 };
-                for a in aborts {
+                for a in aborts.0 {
                     cx.host().abort_fetch(a);
+                }
+                for s in aborts.1 {
+                    cx.host().ws_abort(s);
                 }
                 // El objeto se suelta en una tarea: los eventos ya encolados aun lo encuentran.
                 crate::eventloop::queue_task(
@@ -1291,6 +1356,20 @@ pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
     }
 }
 
+/// Novedad de una conexion WebSocket abierta por un worker: devuelve si lo era.
+pub(crate) fn route_ws(cx: &Cx, id: crate::host::WsId, n: &crate::host::WsNotice) -> bool {
+    let mut slot = cx.wk.parent.borrow_mut();
+    let Some(p) = slot.as_mut() else { return false };
+    let Some(&(w, wid)) = p.ws_routes.get(&id) else { return false };
+    if matches!(n, crate::host::WsNotice::Closed { .. }) {
+        p.ws_routes.remove(&id);
+    }
+    if let Some(h) = p.workers.get(&w) {
+        let _ = h.down.send(Down::Ws(wid, n.clone()));
+    }
+    true
+}
+
 /// Respuesta de red para una peticion de un worker: devuelve si lo era.
 pub(crate) fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool {
     route(cx, id, false, |wid| Down::Head(wid, head.clone()))
@@ -1340,6 +1419,23 @@ impl Host for WorkerHost {
     }
     fn abort_fetch(&mut self, id: RequestId) {
         self.child.send(Up::Abort(id));
+    }
+    fn ws_open(&mut self, request: crate::host::WsOpen) -> Option<crate::host::WsId> {
+        if self.child.closing() {
+            return None;
+        }
+        let id = self.child.next_id();
+        self.child.send(Up::WsOpen(id, request));
+        Some(id)
+    }
+    fn ws_send(&mut self, id: crate::host::WsId, data: crate::host::WsData) {
+        self.child.send(Up::WsSend(id, data));
+    }
+    fn ws_close(&mut self, id: crate::host::WsId, code: Option<u16>, reason: &str) {
+        self.child.send(Up::WsClose(id, code, reason.to_string()));
+    }
+    fn ws_abort(&mut self, id: crate::host::WsId) {
+        self.child.send(Up::WsAbort(id));
     }
     fn random_bytes(&mut self, out: &mut [u8]) {
         self.child.services.random_bytes(out);
@@ -1508,6 +1604,7 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>) {
                 Down::Head(id, head) => w.fetch_response(id, &head),
                 Down::Data(id, data) => w.fetch_data(id, &data),
                 Down::Done(id, ok) => w.fetch_finished(id, ok),
+                Down::Ws(id, n) => w.ws_notice(id, n),
             }
         }
         if child.closing() {
@@ -1707,7 +1804,7 @@ const WORKER_GLOBALS: &[&str] = &[
     "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "Crypto", "SubtleCrypto", "DOMRect",
     "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMMatrix", "DOMMatrixReadOnly", "DOMQuad", "WorkerGlobalScope", "DedicatedWorkerGlobalScope", "WorkerNavigator",
     "WorkerLocation", "ImageData", "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "Path2D", "CanvasGradient", "CanvasPattern", "TextMetrics",
-    "createImageBitmap",
+    "createImageBitmap", "WebSocket", "CloseEvent", "EventSource",
 ];
 /// Interfaces que solo existen en los workers.
 const WORKER_ONLY: &[&str] = &["WorkerGlobalScope", "DedicatedWorkerGlobalScope", "WorkerNavigator", "WorkerLocation", "OffscreenCanvasRenderingContext2D"];
