@@ -59,6 +59,17 @@ impl Default for Viewport {
     }
 }
 
+/// Geometria de un elemento de SVG en sus unidades de usuario.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgGeometry {
+    /// Caja de lo que dibuja, sin trazo. `None` si no dibuja nada.
+    pub bbox: Option<Rect>,
+    /// Longitud de su trazado (0 si no es una forma).
+    pub length: f64,
+    /// Punto a la distancia pedida a lo largo del trazado.
+    pub point: Option<(f64, f64)>,
+}
+
 /// Tamanos que observa `ResizeObserver`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BoxSizes {
@@ -464,6 +475,12 @@ pub trait Host {
     }
     fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes> {
         let _ = (doc, node);
+        None
+    }
+    /// Geometria de un elemento de SVG (`getBBox`, `getTotalLength`); con `at`, tambien el punto
+    /// a esa distancia del trazado. `None` si no hay.
+    fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<SvgGeometry> {
+        let _ = (doc, node, at);
         None
     }
     /// `root` es `None` para el viewport. `margin` son los margenes ya en px

@@ -116,7 +116,10 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
 - Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
-  herencia, pero sin sus miembros propios (`getTotalLength`, `x.baseVal`, `getBBox` de cada tipo...).
+  herencia. De sus miembros propios están `getBBox` (sin el texto, que da caja vacía, ni `use` o `<image>`),
+  `getTotalLength` y `getPointAtLength` (las curvas se miden sobre una poligonal: diferencias por debajo de la milésima) y
+  `viewBox` (`animVal` igual a `baseVal`, no hay animaciones de SVG). `getPointAtLength` devuelve un `DOMPoint`. Faltan los
+  demás (`x.baseVal`, `getCTM`, `getScreenCTM`, `isPointInFill`...).
 - `DataTransfer` solo para los objetos que crea un script (`new DataTransfer()`): no hay arrastrar y soltar ni portapapeles
   que los llenen, y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,

@@ -37,9 +37,11 @@ fn blank_frames_are_reachable_synchronously() {
         eq(cd.body.innerHTML, '<p>hola</p>');
         assert(p instanceof cw.HTMLParagraphElement && !(p instanceof HTMLParagraphElement), 'clases del marco');
         eq(p.ownerDocument, cd);
-        // Un nodo de una ventana no entra en el documento de otra.
-        throws(() => document.body.appendChild(p), 'TypeError');
-        eq(document.body.lastChild, f);
+        // Un nodo de una ventana pasa al documento de otra (ver `nodos_que_pasan_de_una_ventana_a_otra`).
+        document.body.appendChild(p);
+        eq(document.body.lastChild, p);
+        eq(cd.body.innerHTML, '');
+        p.remove();
         // Lo que se escribe en su global se lee desde fuera y al reves.
         cw.eval('var dentro = 1; function llama(g) { return g() + dentro }');
         eq(cw.dentro, 1);
@@ -247,4 +249,102 @@ fn metodos_de_otro_realm_aceptan_objetos_de_su_interfaz() {
         const p = cw.document.createElement('p'); Element.prototype.setAttribute.call(p, 'id', 'q'); eq(p.id, 'q');
         "#,
     );
+}
+
+#[test]
+fn mover_un_marco_le_da_una_ventana_nueva() {
+    // Como en los navegadores, sacar un marco del documento descarta su ventana, aunque se
+    // vuelva a insertar en la misma operacion (`appendChild` de un nodo ya conectado). Hay
+    // scripts que instrumentan la ventana de nuevo tras moverlo (Vueling).
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe');
+        document.body.appendChild(f);
+        document.body.appendChild(document.createElement('p'));
+        const w1 = f.contentWindow;
+        Object.defineProperty(w1, 'marca', { get() { return 1 }, enumerable: true });
+        document.body.appendChild(f);
+        const w2 = f.contentWindow;
+        assert(w2 && w2 !== w1, 'ventana nueva');
+        eq(w2.marca, undefined);
+        Object.defineProperty(w2, 'marca', { get() { return 2 } });
+        eq(w2.marca, 2);
+        eq(f.contentDocument, w2.document);
+        eq(w2.frameElement, f);
+        eq(document.body.lastChild, f);
+        "#,
+    );
+}
+
+#[test]
+fn nodos_que_pasan_de_una_ventana_a_otra() {
+    // Patron de Airbnb: se crean un estilo y un elemento en la pagina y se insertan en el
+    // documento de un marco en blanco. El nodo es el mismo objeto antes y despues.
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe');
+        document.body.appendChild(f);
+        const cd = f.contentWindow.document;
+        const s = document.createElement('style');
+        s.textContent = 'div { width: 1rem }';
+        const d = document.createElement('div');
+        d.dato = 7;
+        d.innerHTML = '<b id="x">hola</b>';
+        const b = d.firstChild;
+        document.body.appendChild(d);
+        let registros = [];
+        new MutationObserver(r => registros.push(r.length)).observe(document.body, { childList: true });
+        eq(cd.head.appendChild(s), s);
+        cd.body.append(d, 'texto');
+        eq(d.parentNode, cd.body);
+        eq(d.ownerDocument, cd);
+        eq(s.ownerDocument, cd);
+        eq(cd.body.innerHTML, '<div><b id="x">hola</b></div>texto');
+        eq(d.dato, 7);
+        eq(d.firstChild, b);
+        eq(cd.getElementById('x'), b);
+        eq(cd.querySelector('style').textContent, 'div { width: 1rem }');
+        eq(document.body.contains(d), false);
+        eq(d instanceof HTMLDivElement, true, 'conserva su prototipo');
+        // Observar su tamano desde la pagina: el documento en blanco no tiene layout y no avisa.
+        const ro = new ResizeObserver(() => { window.avisos = (window.avisos || 0) + 1; });
+        ro.observe(d); ro.unobserve(d);
+        // Y de vuelta, con adoptNode.
+        eq(document.adoptNode(b), b);
+        eq(b.ownerDocument, document);
+        eq(b.parentNode, null);
+        document.body.appendChild(b);
+        eq(document.getElementById('x'), b);
+        eq(d.innerHTML, '');
+        // Lo que no se sabe trasladar lo dice.
+        const i = document.createElement('input');
+        throws(() => cd.body.appendChild(i), 'NotSupportedError');
+        const l = document.createElement('p');
+        l.addEventListener('click', () => {});
+        throws(() => cd.body.appendChild(l), 'NotSupportedError');
+        throws(() => cd.body.appendChild(document), 'HierarchyRequestError');
+        Promise.resolve().then(() => { window.regs = registros.join(); });
+        window.guardado = [d, s, cd];
+        "#,
+    );
+    w.run_tasks(5);
+    for _ in 0..3 {
+        w.collect_garbage();
+        w.run_tasks(2);
+    }
+    // Tras recoger basura en las dos ventanas, lo trasladado sigue entero.
+    check(
+        &mut w,
+        r#"
+        const [d, s, cd] = guardado;
+        eq(d.dato, 7); eq(d.parentNode, cd.body); eq(s.parentNode, cd.head);
+        eq(cd.body.firstChild, d); eq(d.style.width, ''); d.style.width = '2px'; eq(d.getAttribute('style'), 'width: 2px;');
+        "#,
+    );
+    // Un registro por la salida de `d` y otro por la entrada de `b`, en la misma entrega.
+    check(&mut w, "eq(regs, '2')");
 }

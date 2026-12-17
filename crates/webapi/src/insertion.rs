@@ -56,6 +56,8 @@ pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: Node
         return Ok(());
     }
     crate::custom::after_remove(cx, rt, node);
+    // Un marco que sale del documento pierde su ventana aunque se vuelva a insertar enseguida.
+    crate::blank::close_disconnected(cx, rt);
     // "focus fixup": el foco que estaba dentro vuelve al cuerpo, sin eventos.
     let focused = cx.page.borrow().focused;
     if let Some(f) = focused

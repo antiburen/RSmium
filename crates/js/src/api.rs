@@ -893,6 +893,21 @@ impl Runtime {
             _ => None,
         }
     }
+    /// Pasa un objeto del anfitrion a otra clase, dato y realm, conservando su prototipo y sus
+    /// propiedades (un nodo que adopta otra ventana del mismo runtime). Solo entre clases que
+    /// interceptan las mismas propiedades; `false` si no se puede.
+    pub fn rehome_host_object(&mut self, v: Value, class: ClassId, data: u64, realm: RealmId) -> bool {
+        let Some(o) = v.as_obj() else { return false };
+        let Kind::Host(old, _) = self.heap.obj(o).kind else { return false };
+        let live = matches!(self.realms.get(realm.0 as usize), Some(crate::runtime::RealmSlot::Active | crate::runtime::RealmSlot::Parked(_)));
+        if !live || self.classes.get(class.0 as usize).is_none() || self.host_hooks(old) != self.host_hooks(class.0) {
+            return false;
+        }
+        let ob = self.heap.obj_mut(o);
+        ob.kind = Kind::Host(class.0, data);
+        ob.realm = realm.0;
+        true
+    }
     /// Sustituye el dato opaco de un objeto del anfitrion.
     pub fn set_host_data(&mut self, v: Value, data: u64) -> bool {
         let Some(o) = v.as_obj() else { return false };

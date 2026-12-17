@@ -29,8 +29,13 @@ memoria privada.
 No soportado o pendiente:
 - Acceso síncrono a marcos del mismo origen que ya cargaron algo (`srcdoc`, `src` del mismo origen): se ven como de otro origen.
 - El documento inicial en blanco no se pinta (lo que se ve es un `about:blank` vacío aparte), no tiene layout (la geometría da
-  ceros), no descarga nada, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana no se puede insertar
-  en el documento de otra (lanza `TypeError`).
+  ceros), no descarga nada, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana pasa al documento de
+  otra al insertarlo (`appendChild`, `append`, `adoptNode`...), conservando su objeto, salvo si él o sus descendientes tienen
+  oyentes de eventos, raíz de sombra o estado propio fuera del árbol (elementos personalizados, controles de formulario,
+  scripts, plantillas, marcos, lienzos, vídeo y audio): entonces lanza `NotSupportedError`. `importNode` de un nodo de otra
+  ventana tampoco está. Sacar un marco del documento, aunque se vuelva a insertar enseguida, le da una ventana nueva.
+  Un `ResizeObserver` de una ventana acepta elementos del documento en blanco de un marco pero no los vigila (sin layout no
+  cambian de tamaño); si el elemento vuelve después a un documento con layout, no avisa. `IntersectionObserver` no los acepta.
   Los métodos y atributos de la plataforma sí aceptan como `this` objetos de su interfaz de la otra ventana (los atiende la
   ventana dueña del objeto), como en el estándar; sus argumentos tienen que ser de esa misma ventana.
 - `length` de una ventana de otro origen es 0 y sus marcos no se enumeran. El mismo marco visto por posición (`frames[0]`) y

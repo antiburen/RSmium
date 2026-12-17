@@ -1386,13 +1386,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         });
     let svg = crate::events::handler_props(svg, crate::events::GLOBAL_HANDLERS);
     let svg_id = svg.node(rt, reg);
-    let gfx = Cls::new(cx, "SVGGraphicsElement").parent(svg_id).node(rt, reg);
+    let gfx = crate::svgdom::graphics(Cls::new(cx, "SVGGraphicsElement").parent(svg_id)).node(rt, reg);
     Cls::new(cx, "SVGSVGElement").parent(gfx).node(rt, reg);
     // Interfaces de cada elemento de SVG (las bibliotecas preguntan `instanceof SVGPathElement`).
-    // Sus miembros propios (`getTotalLength`, `x.baseVal`...) aun no estan: ver docs/estado/webapi.md.
+    // De sus miembros propios hay pocos: ver docs/estado/webapi.md.
     for (name, parent) in SVG_INTERFACES {
         let p = reg.get(parent);
-        Cls::new(cx, name).parent(p).node(rt, reg);
+        let c = Cls::new(cx, name).parent(p);
+        let c = if *name == "SVGGeometryElement" { crate::svgdom::geometry(c) } else { c };
+        c.node(rt, reg);
     }
     let anim_class = |cx: &Cx, rt: &mut Runtime, call: &CallInfo| -> Res<NodeId> {
         let el = cx.slot_get(rt, call.this, "el")?;
