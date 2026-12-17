@@ -1,5 +1,5 @@
 //! Datos: `Blob`, `File`, `FileReader`, `FormData`, `URL`, `URLSearchParams`,
-//! `TextEncoder`, `TextDecoder`, `ReadableStream` basico, `localStorage` y
+//! `TextEncoder`, `TextDecoder`, `ReadableStream` basico (el resto de flujos, en `streams.js`), `localStorage` y
 //! `sessionStorage`.
 
 use crate::bind::*;
@@ -1363,5 +1363,6 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         let v = rt.get_property(f, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }
+    rt.eval(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
     Ok(())
 }

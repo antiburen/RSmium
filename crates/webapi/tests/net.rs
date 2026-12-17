@@ -147,3 +147,34 @@ fn origen_opaco_sin_almacenamiento() {
     let (mut w, _) = window_with("<p>x</p>", WindowOptions { url: "data:text/html,x".into(), ..Default::default() });
     check(&mut w, "throws(() => localStorage, 'SecurityError'); throws(() => document.cookie, 'SecurityError');");
 }
+
+#[test]
+fn flujos_de_escritura_y_transformacion() {
+    let (mut w, sh) = window();
+    check(
+        &mut w,
+        r#"
+        throws(() => new WritableStream({ type: 'bytes' }), 'RangeError'); throws(() => new TransformStream({ readableType: 'x' }), 'RangeError');
+        eq(Object.prototype.toString.call(new TransformStream()), '[object TransformStream]'); eq(new TextDecoderStream('latin1').encoding, 'windows-1252');
+        window.log = [];
+        const got = []; const ws = new WritableStream({ write(c) { got.push(c); }, close() { log.push('cerrado:' + got.join('')); } });
+        const wr = ws.getWriter(); assert(ws.locked); throws(() => ws.getWriter(), 'TypeError'); wr.write('a'); wr.write('b'); wr.close();
+        const up = new TransformStream({ transform(c, ctl) { ctl.enqueue(c.toUpperCase()); }, flush(ctl) { ctl.enqueue('!'); } });
+        const src = new ReadableStream({ start(c) { c.enqueue('x'); c.enqueue('y'); c.close(); } });
+        (async () => { let s = ''; for await (const v of src.pipeThrough(up)) s += v; log.push('mayus:' + s); })();
+        const bad = new WritableStream({ write() { throw new Error('no'); } });
+        new ReadableStream({ start(c) { c.enqueue(1); } }).pipeTo(bad).catch(e => log.push('error:' + e.message));
+        const [t1, t2] = new ReadableStream({ start(c) { c.enqueue(1); c.enqueue(2); c.close(); } }).tee();
+        (async () => { let a = 0, b = 0; for await (const v of t1) a += v; for await (const v of t2) b += v; log.push('tee:' + a + ',' + b); })();
+        const bytes = new ReadableStream({ start(c) { c.enqueue('añ'); c.enqueue('\ud83d'); c.enqueue('\ude00'); c.close(); } }).pipeThrough(new TextEncoderStream());
+        (async () => { let n = 0; for await (const v of bytes) n += v.length; log.push('bytes:' + n); })();
+        fetch('trozos').then(async r => { const rd = r.body.pipeThrough(new TextDecoderStream()).getReader(); let s = ''; for (;;) { const { done, value } = await rd.read(); if (done) break; s += value; } log.push('texto:' + s); });
+        "#,
+    );
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    // El euro queda partido entre los dos trozos.
+    respond(&mut w, reqs[0].0, 200, "text/plain", "a€b".as_bytes());
+    w.run_tasks(10);
+    js(&mut w, "1");
+    assert_eq!(js(&mut w, "log.sort().join('|')"), "bytes:7|cerrado:ab|error:no|mayus:XY!|tee:3,3|texto:a€b");
+}

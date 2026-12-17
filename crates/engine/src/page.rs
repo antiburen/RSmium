@@ -1205,8 +1205,7 @@ impl Doc {
             Fetch::Sprite(url) => {
                 if let Some((_, bytes)) = buffered.filter(|b| ok && b.0.ok()) {
                     self.view.shared.sprites.borrow_mut().receive(&url, &bytes);
-                    self.view.canvas.vectors.clear();
-                    self.view.canvas.stale = true;
+                    self.view.canvas.forget_vectors();
                 }
             }
             Fetch::Icon => {

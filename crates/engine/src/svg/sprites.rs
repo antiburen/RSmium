@@ -1,6 +1,6 @@
 //! Archivos SVG de los que un `<use href="archivo.svg#id">` toma un simbolo.
 
-use super::{MAX_SVG_BYTES, document, stylesheet};
+use super::{Hidden, MAX_SVG_BYTES, document, stylesheet};
 use rsm_css::StyleEngine;
 use rsm_dom::Document;
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ const MAX_FILES: usize = 16;
 
 pub(crate) struct Sprite {
     pub doc: Document,
-    pub styles: Option<StyleEngine>,
+    pub styles: Option<(StyleEngine, Hidden)>,
 }
 
 /// Los de una pagina. `None`: pedido y sin llegar, o no se pudo usar.

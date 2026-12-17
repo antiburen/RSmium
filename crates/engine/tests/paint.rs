@@ -136,6 +136,21 @@ fn inline_svg_and_svg_images() {
 }
 
 #[test]
+fn svg_fills_follow_the_color_scheme() {
+    let mut t = Test::sized(300, 200, 1.0);
+    t.load(
+        "<!DOCTYPE html><style>.d{color-scheme:dark} .f{fill:light-dark(rgb(255,0,0),rgb(0,0,255))} .s{stroke:light-dark(red,color-mix(in srgb,LIGHT-DARK(red,rgb(0,128,0)),rgb(0,128,0)))}</style><body style='margin:0'>
+         <svg width=40 height=40 style='display:block'><rect class=f width=40 height=40 /></svg>
+         <div class=d><svg width=40 height=40 style='display:block'><rect class=f width=40 height=40 /></svg>
+         <svg width=40 height=40 style='display:block'><rect class=s x=10 y=10 width=20 height=20 fill=none stroke-width=10 /></svg></div>",
+    );
+    let p = raster(&t.paint(), 300, 200);
+    px!(p, 20, 20, RED);
+    px!(p, 20, 60, BLUE);
+    px!(p, 10, 100, GREEN);
+}
+
+#[test]
 fn device_scale_draws_sharper_not_bigger_layout() {
     let mut t = Test::sized(600, 400, 2.0);
     t.load("<!DOCTYPE html><body style='margin:0'><div id=d style='width:100px;height:50px;background:red'></div>");

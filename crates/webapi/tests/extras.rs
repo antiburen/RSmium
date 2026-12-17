@@ -150,7 +150,7 @@ fn tiempos_antiguos_y_medidas() {
         const t = performance.timing;
         assert(t.navigationStart > 0 || performance.timeOrigin === 0);
         assert(t.responseEnd >= t.navigationStart);
-        eq(performance.navigation.type, 0);
+        eq(performance.navigation.type, 0); eq(PerformanceNavigation.TYPE_BACK_FORWARD, 2); assert(performance.navigation instanceof PerformanceNavigation); eq(performance.navigation.TYPE_RELOAD, 1);
         performance.mark('m');
         const e = performance.measure('x', 'navigationStart', 'm');
         eq(e.startTime, 0);

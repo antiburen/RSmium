@@ -145,6 +145,7 @@ No soportado o pendiente:
 - Shaping de escrituras índicas, jemer y birmano; saltos de línea de tailandés, lao y jemer.
 - Hinting (el texto se dibuja en escala de grises sin hinting) y texto vertical.
 - Emoji en formatos `sbix`, `CBDT` y `SVG`; variaciones de COLRv1; `MVAR` y `avar` v2.
+- Con `font-optical-sizing: auto` el eje `opsz` sigue al tamaño de letra; ningún otro eje se ajusta solo.
 - Colecciones dentro de WOFF2. La reconstrucción de `glyf` en WOFF2 y CFF2 con `blend` no están probados con archivos reales.
 - Las fuentes del sistema se usan mapeadas desde su archivo (solo ocupa memoria lo que se consulta y lo comparten
   todos los procesos); las fuentes web siguen enteras en memoria, dentro de un presupuesto.
@@ -315,6 +316,10 @@ compone sobre el lienzo; la página pinta la instantánea del lienzo sin copiarl
   transformaciones, composición, sombras, trazados, estilos, imágenes, píxeles); lo que baja la cifra son propuestas
   (`drawElementImage`, capas, HDR, gama amplia), el texto con fuentes web y `ImageBitmap` desde vídeo o con EXIF.
 
+Flujos: `ReadableStream` (sin flujos de bytes ni lectores BYOB), `WritableStream`, `TransformStream`,
+`TextDecoderStream`, `TextEncoderStream`, `pipeTo` (con `signal` y `prevent*`), `pipeThrough` y `tee`. La
+contrapresión es mínima: cada escritura espera a la anterior, `ready` no espera y no se usan las estrategias de cola.
+
 No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers y CSP propia del
   worker (hereda la de la página).
@@ -343,7 +348,12 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 ## engine
 
 Comparado a la vista con Chrome 159 sin JavaScript: example.org, Hacker News, DuckDuckGo lite, rust-lang.org,
-Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde el logotipo en color y varios iconos.
+Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde varios iconos.
+
+SVG en la página: `<use>` toma símbolos del propio documento y de archivos de sprites del mismo origen (como mucho 16
+por página, con las reglas de su `<style>`); a lo que muestra un `<use>` sin tener caja (`<symbol>`, `<defs>`, un
+`<svg>` oculto) se le aplican las hojas, como a la copia en los demás navegadores (hasta 4 096 elementos). Los colores
+con `light-dark()` siguen el `color-scheme` del elemento.
 
 Con scripts (clásicos y módulos, en el orden del estándar: bloqueantes, `defer`, `async`, `document.write`), medido en release en
 diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 0,8 s, porque antes

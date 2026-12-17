@@ -76,6 +76,12 @@ impl Canvas {
         self.stale = true;
     }
 
+    /// Los `<svg>` ya convertidos no valen: ha llegado algo que citan.
+    pub fn forget_vectors(&mut self) {
+        self.vectors.clear();
+        self.stale = true;
+    }
+
     /// El desplazamiento lo decidio la pagina: el compositor debe adoptarlo.
     pub fn order(&mut self, to: (f32, f32), glide: Option<Duration>) {
         self.serial = self.serial.wrapping_add(1);
@@ -788,7 +794,7 @@ impl<'a> Painter<'a> {
         let cached = self.canvas.vectors.get(&n).filter(|c| (c.0, c.1) == key && c.2 == size).map(|c| c.3.clone());
         let list = cached.unwrap_or_else(|| {
             let shaper = self.v.shared.shaper();
-            let l = Arc::new(svg::render(self.doc, Some(&self.v.styles), &shaper, n, r.w, r.h, Some(&self.v.shared)));
+            let l = Arc::new(svg::render(self.doc, Some((&self.v.styles, &self.v.svg_hidden.1)), &shaper, n, r.w, r.h, Some(&self.v.shared)));
             let old = self.canvas.vectors.insert(n, (key.0, key.1, size, l.clone()));
             // Si sale igual, se conserva la anterior para no repintarla.
             match old {
