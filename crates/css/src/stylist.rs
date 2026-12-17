@@ -833,6 +833,17 @@ impl Stylist {
                 st.rules[rule].layer = layer.map_or(UNLAYERED, |l| ranks[l]);
             }
         }
+        // Cuantas reglas podrian ir con cada clave, para indexar cada una por la mas rara.
+        let mut uses: FastMap<Bucket, u32> = FastMap::default();
+        let mut keys = Vec::new();
+        for rule in &st.rules {
+            keys.clear();
+            rule.selector().subject_keys(&mut keys);
+            for k in &keys {
+                *uses.entry(*k).or_default() += 1;
+            }
+        }
+        let uses = |b: &Bucket| uses.get(b).copied().unwrap_or(0);
         for (i, rule) in st.rules.iter().enumerate() {
             let subject = &rule.selector().compounds[0];
             let special = if rule.selector().compounds.len() > 1 && subject.combinator == Combinator::Slot {
@@ -849,7 +860,7 @@ impl Stylist {
                 continue;
             }
             let mut buckets = Vec::new();
-            rule.selector().buckets(&mut buckets);
+            rule.selector().buckets(&mut buckets, &uses);
             for b in buckets {
                 let list = match b {
                     Bucket::Id(h) => st.by_id.entry(h).or_default(),

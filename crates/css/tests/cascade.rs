@@ -804,3 +804,20 @@ fn original_display_survives_blockification() {
     assert_eq!(s("d").original_display, Display::Inline);
     assert_eq!((s("f").layout.display, s("f").original_display), (Display::Block, Display::Inline));
 }
+
+#[test]
+fn rules_are_indexed_by_their_rarest_class() {
+    // CSS atomico: miles de reglas `.dir.atm_N` comparten `.dir`. Indexadas por `.dir`, cada
+    // elemento con esa clase compararia todas; por la clase rara, solo la suya.
+    let mut css = String::new();
+    for i in 0..2000 {
+        css.push_str(&format!(".dir.atm_{i} {{ order: {i} }}\n"));
+    }
+    let doc = dom("<html><body><div id=a class='dir atm_7'></div><div id=b class='dir atm_1999'></div></body></html>");
+    let mut engine = StyleEngine::new(Device::default());
+    engine.add_sheet(sheet(&css), Origin::Author);
+    let stats = engine.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &engine, "a", "order"), "7");
+    assert_eq!(value(&doc, &engine, "b", "order"), "1999");
+    assert!(stats.selectors_tested < 100, "selectores comparados: {}", stats.selectors_tested);
+}

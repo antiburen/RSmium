@@ -215,7 +215,7 @@ pub struct Selector {
 pub struct SelectorList(pub Rc<[Selector]>);
 
 /// Clave por la que se indexa una regla segun su compuesto sujeto.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Bucket {
     Id(u32),
     Class(u32),
@@ -461,12 +461,19 @@ impl Selector {
     }
 
     /// Claves bajo las que indexar la regla. Varias cuando el sujeto es `:is()` o `&`.
-    pub(crate) fn buckets(&self, out: &mut Vec<Bucket>) {
+    /// Claves por las que indexar la regla. Entre claves de la misma clase gana la que `uses`
+    /// diga que es mas rara: `.comun.rara` va con `rara`, no con todas las de `comun`.
+    pub(crate) fn buckets(&self, out: &mut Vec<Bucket>, uses: &dyn Fn(&Bucket) -> u32) {
         let start = out.len();
-        if !compound_buckets(&self.compounds[0], out, 0) {
+        if !compound_buckets(&self.compounds[0], out, 0, uses) {
             out.truncate(start);
             out.push(Bucket::Universal);
         }
+    }
+
+    /// Claves posibles del compuesto sujeto (para contar cuanto se repite cada una).
+    pub(crate) fn subject_keys(&self, out: &mut Vec<Bucket>) {
+        out.extend(self.compounds[0].parts.iter().filter_map(simple_bucket));
     }
 
     /// Hasta cuatro hashes de nombres que algun ancestro del sujeto debe tener.
@@ -497,23 +504,27 @@ impl Selector {
     }
 }
 
-fn compound_buckets(c: &Compound, out: &mut Vec<Bucket>, depth: u8) -> bool {
+fn simple_bucket(p: &Simple) -> Option<Bucket> {
+    Some(match p {
+        Simple::Id(s) => Bucket::Id(name_hash(s)),
+        Simple::Class(s) => Bucket::Class(name_hash(s)),
+        Simple::Type { name_lower, .. } => Bucket::Tag(name_hash(&name_lower.as_str())),
+        Simple::Attr(a) => Bucket::Attr(name_hash(&a.name_lower.as_str())),
+        _ => return None,
+    })
+}
+
+fn compound_buckets(c: &Compound, out: &mut Vec<Bucket>, depth: u8, uses: &dyn Fn(&Bucket) -> u32) -> bool {
     let mut best: Option<Bucket> = None;
-    for p in c.parts.iter() {
-        let b = match p {
-            Simple::Id(s) => Bucket::Id(name_hash(s)),
-            Simple::Class(s) => Bucket::Class(name_hash(s)),
-            Simple::Type { name_lower, .. } => Bucket::Tag(name_hash(&name_lower.as_str())),
-            Simple::Attr(a) => Bucket::Attr(name_hash(&a.name_lower.as_str())),
-            _ => continue,
-        };
+    for b in c.parts.iter().filter_map(simple_bucket) {
         let rank = |b: &Bucket| match b {
             Bucket::Id(_) => 4,
             Bucket::Class(_) => 3,
             Bucket::Tag(_) => 2,
             _ => 1,
         };
-        if best.as_ref().is_none_or(|x| rank(&b) > rank(x)) {
+        let better = best.as_ref().is_none_or(|x| rank(&b) > rank(x) || (rank(&b) == rank(x) && uses(&b) < uses(x)));
+        if better {
             best = Some(b);
         }
     }
@@ -531,7 +542,7 @@ fn compound_buckets(c: &Compound, out: &mut Vec<Bucket>, depth: u8) -> bool {
             continue;
         }
         let start = out.len();
-        if l.0.iter().all(|s| compound_buckets(&s.compounds[0], out, depth + 1)) {
+        if l.0.iter().all(|s| compound_buckets(&s.compounds[0], out, depth + 1, uses)) {
             return true;
         }
         out.truncate(start);

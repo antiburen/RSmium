@@ -967,8 +967,33 @@ impl Runtime {
             _ => None,
         }
     }
+    /// Quita de `obj` los campos privados cuyo valor es `held` (el almacen privado que le puso el
+    /// anfitrion de una ventana, que se lleva otra). Los demas campos privados se quedan.
+    /// Devuelve cuantos quito.
+    pub fn drop_private_holding(&mut self, obj: Value, held: Value) -> usize {
+        let Some(o) = obj.as_obj() else { return 0 };
+        let keys: Vec<PropKey> = self
+            .heap
+            .own_shape_keys(o)
+            .into_iter()
+            .filter(|(k, _)| matches!(k, PropKey::Sym(s) if self.heap.syms.items[s.0 as usize].private))
+            .map(|(k, _)| k)
+            .collect();
+        let mut n = 0;
+        for k in keys {
+            let same = match self.get_own(o, k).ok().flatten() {
+                Some(d) if d.get.is_undefined() && d.set.is_undefined() => self.strict_equals(d.value, held),
+                _ => false,
+            };
+            if same {
+                self.heap.remove_prop(o, k);
+                n += 1;
+            }
+        }
+        n
+    }
     /// Pasa un objeto del anfitrion a otra clase, dato y realm, conservando su prototipo y sus
-    /// propiedades salvo los campos privados (un nodo que adopta otra ventana del mismo runtime). Solo entre clases que
+    /// propiedades (un nodo que adopta otra ventana del mismo runtime). Solo entre clases que
     /// interceptan las mismas propiedades; `false` si no se puede.
     pub fn rehome_host_object(&mut self, v: Value, class: ClassId, data: u64, realm: RealmId) -> bool {
         let Some(o) = v.as_obj() else { return false };
@@ -981,18 +1006,6 @@ impl Runtime {
         let ob = self.heap.obj_mut(o);
         ob.kind = Kind::Host(class.0, data);
         ob.realm = realm.0;
-        // Sus campos privados son los del anfitrion de la ventana de antes (su almacen): se
-        // sueltan para que no retengan aquel realm.
-        let private: Vec<PropKey> = self
-            .heap
-            .own_shape_keys(o)
-            .into_iter()
-            .filter(|(k, _)| matches!(k, PropKey::Sym(s) if self.heap.syms.items[s.0 as usize].private))
-            .map(|(k, _)| k)
-            .collect();
-        for k in private {
-            self.heap.remove_prop(o, k);
-        }
         true
     }
     /// Sustituye el dato opaco de un objeto del anfitrion.
