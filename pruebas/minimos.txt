@@ -16,9 +16,9 @@ wpt-webapi html/dom 59447
 codec-opus vectores 24
 codec-vp9 vectores 303
 
-# Suites de Khronos de WebGL por la API, en WARP (crates/webapi/tests/webgl_cts.rs): comprobaciones
-# superadas y archivos sin fallos.
-webgl-khronos comprobaciones 43865
-webgl-khronos archivos 560
-webgl2-khronos comprobaciones 49073
-webgl2-khronos archivos 687
+# Suites de Khronos de WebGL a traves del motor, en WARP (crates/engine/tests/webgl_cts.rs):
+# comprobaciones superadas y archivos sin fallos.
+webgl-khronos comprobaciones 61579
+webgl-khronos archivos 586
+webgl2-khronos comprobaciones 136290
+webgl2-khronos archivos 212

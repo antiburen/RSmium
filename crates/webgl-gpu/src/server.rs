@@ -23,6 +23,11 @@ fn format(s: Storage) -> PixelFormat {
 
 impl Server {
     /// Contexto con dispositivo propio. Si el dispositivo no se crea, todo responde `Lost`.
+    /// Con WARP (el rasterizador por software de Direct3D), para pruebas.
+    pub fn warp() -> Server {
+        Server::new(Driver::Warp)
+    }
+
     pub fn new(driver: Driver) -> Server {
         Server::with_factory(Box::new(move || Executor::new(driver).ok()))
     }

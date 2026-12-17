@@ -40,6 +40,7 @@ dependencies = [
  "rsm-text",
  "rsm-url",
  "rsm-webapi",
+ "rsm-webgl-gpu",
 ]
 
 [[package]]
