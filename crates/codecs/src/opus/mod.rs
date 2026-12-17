@@ -426,7 +426,8 @@ impl OpusDecoder {
             redundancy = if mode == Mode::Hybrid { rd_storage.bit_logp(12) } else { true };
             if redundancy {
                 celt_to_silk = rd_storage.bit_logp(1);
-                redundancy_bytes = if mode == Mode::Hybrid { rd_storage.uint(256) as usize + 2 } else { len.saturating_sub(((rd_storage.tell() + 7) >> 3) as usize) };
+                redundancy_bytes =
+                    if mode == Mode::Hybrid { rd_storage.uint(256) as usize + 2 } else { len.saturating_sub(((rd_storage.tell() + 7) >> 3) as usize) };
                 len = len.saturating_sub(redundancy_bytes);
                 if (len * 8) < rd_storage.tell().max(0) as usize {
                     len = 0;

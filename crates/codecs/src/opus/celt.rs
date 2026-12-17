@@ -32,8 +32,7 @@ const TRIM_ICDF: [u8; 11] = [126, 124, 119, 109, 87, 41, 19, 9, 4, 2, 0];
 const SPREAD_ICDF: [u8; 4] = [25, 23, 2, 0];
 const TAPSET_ICDF: [u8; 3] = [2, 1, 0];
 const SMALL_ENERGY_ICDF: [u8; 3] = [2, 1, 0];
-const TF_SELECT_TABLE: [[i8; 8]; 4] =
-    [[0, -1, 0, -1, 0, -1, 0, -1], [0, -1, 0, -2, 1, 0, 1, -1], [0, -2, 0, -3, 2, 0, 1, -1], [0, -2, 0, -3, 3, 0, 1, -1]];
+const TF_SELECT_TABLE: [[i8; 8]; 4] = [[0, -1, 0, -1, 0, -1, 0, -1], [0, -1, 0, -2, 1, 0, 1, -1], [0, -2, 0, -3, 2, 0, 1, -1], [0, -2, 0, -3, 3, 0, 1, -1]];
 const PRED_COEF: [f32; 4] = [29440.0 / 32768.0, 26112.0 / 32768.0, 21248.0 / 32768.0, 16384.0 / 32768.0];
 const BETA_COEF: [f32; 4] = [30147.0 / 32768.0, 22282.0 / 32768.0, 12124.0 / 32768.0, 6554.0 / 32768.0];
 const BETA_INTRA: f32 = 4915.0 / 32768.0;
@@ -463,9 +462,10 @@ fn quant_band(
         }
         b0 = b_blocks;
         if b0 > 1
-            && let Some(lb) = lowband.as_deref_mut() {
-                deinterleave_hadamard(lb, n_b >> recombine, b0 << recombine, long_blocks, cx.tmp);
-            }
+            && let Some(lb) = lowband.as_deref_mut()
+        {
+            deinterleave_hadamard(lb, n_b >> recombine, b0 << recombine, long_blocks, cx.tmp);
+        }
     }
     let n_b0 = n_b;
 
@@ -1195,7 +1195,14 @@ impl CeltDecoder {
         r
     }
 
-    fn decode_with<'a>(&mut self, sc: &mut Scratch, data: Option<&'a [u8]>, ext: Option<&mut RangeDecoder<'a>>, pcm: &mut [f32], frame_size: usize) -> Result<usize, ()> {
+    fn decode_with<'a>(
+        &mut self,
+        sc: &mut Scratch,
+        data: Option<&'a [u8]>,
+        ext: Option<&mut RangeDecoder<'a>>,
+        pcm: &mut [f32],
+        frame_size: usize,
+    ) -> Result<usize, ()> {
         let lm = match frame_size {
             120 => 0,
             240 => 1,
@@ -1528,7 +1535,14 @@ impl CeltDecoder {
         }
     }
 
-    fn unquant_energy_finalise(&mut self, rd: &mut RangeDecoder, fine_quant: &[i32; NB_EBANDS], fine_priority: &[i32; NB_EBANDS], mut bits_left: i32, c_count: usize) {
+    fn unquant_energy_finalise(
+        &mut self,
+        rd: &mut RangeDecoder,
+        fine_quant: &[i32; NB_EBANDS],
+        fine_priority: &[i32; NB_EBANDS],
+        mut bits_left: i32,
+        c_count: usize,
+    ) {
         for prio in 0..2 {
             let mut i = self.start;
             while i < self.end && bits_left >= c_count as i32 {
@@ -1575,7 +1589,16 @@ impl CeltDecoder {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn anti_collapse(&self, x: &mut [[f32; N_MAX]; 2], masks: &[u8; 2 * NB_EBANDS], lm: usize, c_count: usize, _n: usize, pulses: &[i32; NB_EBANDS], mut seed: u32) {
+    fn anti_collapse(
+        &self,
+        x: &mut [[f32; N_MAX]; 2],
+        masks: &[u8; 2 * NB_EBANDS],
+        lm: usize,
+        c_count: usize,
+        _n: usize,
+        pulses: &[i32; NB_EBANDS],
+        mut seed: u32,
+    ) {
         for i in self.start..self.end {
             let n0 = (ebands(i + 1) - ebands(i)) as usize;
             let depth = (1 + pulses[i]) / ((n0 as i32) << lm);
@@ -1744,7 +1767,18 @@ impl CeltDecoder {
                 }
                 let mem = &mut self.decode_mem[c];
                 let pf = self.postfilter_period.clamp(COMBFILTER_MINPERIOD, MAX_PERIOD - 2);
-                comb_filter(mem, out_mem_off + MAX_PERIOD, pf, pf, OVERLAP, self.postfilter_gain, self.postfilter_gain, self.postfilter_tapset, self.postfilter_tapset, 0);
+                comb_filter(
+                    mem,
+                    out_mem_off + MAX_PERIOD,
+                    pf,
+                    pf,
+                    OVERLAP,
+                    self.postfilter_gain,
+                    self.postfilter_gain,
+                    self.postfilter_tapset,
+                    self.postfilter_tapset,
+                    0,
+                );
                 mem.copy_within(out_mem_off + n..out_mem_off + MAX_PERIOD + OVERLAP, out_mem_off);
                 let win = &t::WINDOW;
                 for i in 0..OVERLAP / 2 {
@@ -1762,7 +1796,8 @@ impl CeltDecoder {
                 let mut eo = [0f32; OVERLAP];
                 {
                     let g = -self.postfilter_gain;
-                    let (g10, g11, g12) = (g * COMB_GAINS[self.postfilter_tapset][0], g * COMB_GAINS[self.postfilter_tapset][1], g * COMB_GAINS[self.postfilter_tapset][2]);
+                    let (g10, g11, g12) =
+                        (g * COMB_GAINS[self.postfilter_tapset][0], g * COMB_GAINS[self.postfilter_tapset][1], g * COMB_GAINS[self.postfilter_tapset][2]);
                     let xs = |k: isize| tmpbuf[(MAX_PERIOD as isize + k).clamp(0, (MAX_PERIOD + OVERLAP - 1) as isize) as usize];
                     let t1 = pf as isize;
                     for (i, o) in eo.iter_mut().enumerate() {
@@ -2310,10 +2345,9 @@ fn quant_all_bands(
         } else {
             0
         };
-        if (bs as i32 - n as i32 >= (m * ebands(start) as usize) as i32 || i == start + 1)
-            && (update_lowband || lowband_offset == 0) {
-                lowband_offset = i;
-            }
+        if (bs as i32 - n as i32 >= (m * ebands(start) as usize) as i32 || i == start + 1) && (update_lowband || lowband_offset == 0) {
+            lowband_offset = i;
+        }
         if i == start + 1 && start + 2 <= NB_EBANDS {
             // RFC 8251: se repite parte de la primera banda para poder plegar la segunda.
             let n1 = m * (ebands(start + 1) - ebands(start)) as usize;
@@ -2429,7 +2463,12 @@ mod tests {
     fn ifft_matches_dft() {
         for n in [480usize, 240, 120, 60] {
             let inp: Vec<Cpx> = (0..n).map(|k| Cpx { r: ((k * 7 % 13) as f32) - 6.0, i: ((k * 3 % 5) as f32) - 2.0 }).collect();
-            let plan = &mdct_plans()[match n { 480 => 0, 240 => 1, 120 => 2, _ => 3 }];
+            let plan = &mdct_plans()[match n {
+                480 => 0,
+                240 => 1,
+                120 => 2,
+                _ => 3,
+            }];
             let mut out: Vec<Cpx> = plan.perm.iter().map(|&p| inp[usize::from(p)]).collect();
             plan.ifft(&mut out);
             for k in [0usize, 1, 7, n / 2, n - 1] {

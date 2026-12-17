@@ -81,11 +81,7 @@ fn bench_conv(name: &str, w: usize, f: Conv, src: &[u8], ss: usize, reference: &
 }
 
 fn main() {
-    println!(
-        "caracteristicas del binario: sse4.1={} avx2={}",
-        cfg!(target_feature = "sse4.1"),
-        cfg!(target_feature = "avx2")
-    );
+    println!("caracteristicas del binario: sse4.1={} avx2={}", cfg!(target_feature = "sse4.1"), cfg!(target_feature = "avx2"));
     let mut rng = Rng(0x9E3779B97F4A7C15);
     let coefs: Vec<[i16; 64]> = (0..2048).map(|_| std::array::from_fn(|_| (rng.next() % 601) as i16 - 300)).collect();
     let base: Vec<u8> = (0..coefs.len() * 64 + 64).map(|_| rng.next() as u8).collect();

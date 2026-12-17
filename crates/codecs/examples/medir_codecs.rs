@@ -2,9 +2,12 @@
 //! decodifica la pista entera, como hace Chrome con `decodeAudioData`, y se mide reloj y CPU del
 //! proceso. La comparacion con Chrome y Media Foundation esta en `docs/WEBM.md`.
 //!
-//! Uso: `cargo run --release -p rsm-codecs --example medir_codecs -- <archivo.webm> audio [veces]`.
+//! En video se decodifican todos los fotogramas de la pista sin mostrarlos.
+//!
+//! Uso: `cargo run --release -p rsm-codecs --example medir_codecs -- <archivo.webm> audio|video [veces]`.
 
 use rsm_codecs::opus::{Head, MultiDecoder};
+use rsm_codecs::vp9;
 use rsm_media::webm::{Codec, Demuxer, TrackKind};
 use rsm_sys::process::current_cpu_time;
 use std::time::Instant;
@@ -18,8 +21,11 @@ fn main() -> Result<(), String> {
     let kind = if mode == "video" { TrackKind::Video } else { TrackKind::Audio };
     let probe = Demuxer::open(&data).map_err(|e| e.message())?;
     let track = probe.tracks.iter().find(|t| t.kind == kind).cloned().ok_or("no hay esa pista")?;
+    if track.codec == Codec::Vp9 {
+        return video(&data, track.number, times);
+    }
     if track.codec != Codec::Opus {
-        return Err(format!("por ahora solo Opus (la pista es {:?})", track.codec));
+        return Err(format!("por ahora solo Opus y VP9 (la pista es {:?})", track.codec));
     }
     let head = Head::parse(&track.codec_private).ok_or("OpusHead no valida")?;
     let channels = head.channels;
@@ -48,6 +54,36 @@ fn main() -> Result<(), String> {
         wall * 1e3,
         cpu * 1e3,
         seconds / cpu.max(1e-9)
+    );
+    Ok(())
+}
+
+fn video(data: &Vec<u8>, track: u64, times: u32) -> Result<(), String> {
+    let (mut frames, mut size) = (0u64, (0, 0));
+    let cpu0 = current_cpu_time().map_err(|e| e.to_string())?;
+    let t0 = Instant::now();
+    for _ in 0..times {
+        let mut demux = Demuxer::open(data).map_err(|e| e.message())?;
+        let mut dec = vp9::Decoder::new();
+        while let Some(f) = demux.next(data).map_err(|e| e.message())? {
+            if f.track != track {
+                continue;
+            }
+            if let Some(fr) = dec.decode(&f.data).map_err(|e| format!("{e:?}"))? {
+                frames += 1;
+                size = (fr.width, fr.height);
+            }
+        }
+    }
+    let wall = t0.elapsed().as_secs_f64();
+    let cpu = (current_cpu_time().map_err(|e| e.to_string())? - cpu0).as_secs_f64();
+    println!(
+        "VP9 {}x{}: {frames} fotogramas en {:.0} ms de reloj y {:.0} ms de CPU: {:.2} ms de CPU por fotograma",
+        size.0,
+        size.1,
+        wall * 1e3,
+        cpu * 1e3,
+        cpu * 1e3 / frames.max(1) as f64
     );
     Ok(())
 }

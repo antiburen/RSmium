@@ -714,11 +714,8 @@ impl Channel {
         }
         let (energy1, shift1) = sum_sqr_shift(&exc_buf[..psl]);
         let (energy2, shift2) = sum_sqr_shift(&exc_buf[psl..2 * psl]);
-        let rand_start = if (energy1 >> shift2) < (energy2 >> shift1) {
-            ((pnb - 1) * psl).saturating_sub(RAND_BUF_SIZE)
-        } else {
-            (pnb * psl).saturating_sub(RAND_BUF_SIZE)
-        };
+        let rand_start =
+            if (energy1 >> shift2) < (energy2 >> shift1) { ((pnb - 1) * psl).saturating_sub(RAND_BUF_SIZE) } else { (pnb * psl).saturating_sub(RAND_BUF_SIZE) };
         let mut b_q14 = self.plc.ltp_coef_q14;
         let mut rand_scale_q14 = self.plc.rand_scale_q14;
         let att = (self.loss_cnt.clamp(0, 1)) as usize;
@@ -1470,7 +1467,13 @@ impl Default for SilkDecoder {
 
 impl SilkDecoder {
     pub fn new() -> SilkDecoder {
-        SilkDecoder { ch: [Channel::new(), Channel::new()], stereo: Stereo::default(), n_channels_api: 0, n_channels_internal: 0, prev_decode_only_middle: false }
+        SilkDecoder {
+            ch: [Channel::new(), Channel::new()],
+            stereo: Stereo::default(),
+            n_channels_api: 0,
+            n_channels_internal: 0,
+            prev_decode_only_middle: false,
+        }
     }
 
     pub fn reset(&mut self) {

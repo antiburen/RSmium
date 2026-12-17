@@ -256,5 +256,20 @@ Decisión tomada: decodificación por GPU (DXVA) cuando esté disponible y, si n
     real por segundo de CPU, frente a 180x de Chrome (libopus).
   - Las tablas numéricas (`silk_tables.rs` y `celt_tables.rs`) se generan desde el texto de RFC 6716 (sección 4 y su
     implementación de referencia, que la RFC declara normativa). Son datos de la especificación; todo el código es
-    propio.
-- Pendiente: VP9, VP8, Vorbis, integración en el perfil estricto y ruta DXVA.
+    propio. Llevan en su cabecera la procedencia exacta y el aviso de licencia BSD de esa implementación; están en la
+    lista de datos de terceros de `docs/NORMAS.md`.
+  - La prueba de conformidad imprime `SUITE codec-opus vectores N` (vector y número de canales que pasan) para
+    `pruebas/minimos.txt`.
+- En curso: VP9 perfil 0 (8 bits, 4:2:0) en `rsm-codecs`, escrito desde el documento de la especificación (v0.7);
+  cada tabla de `vp9/tables.rs` indica la sección de la que sale. Superfotogramas (anexo B), las tres referencias
+  con escalado, teselas, segmentación, adaptación de probabilidades, vectores del fotograma anterior y filtro de bucle.
+  - Conformidad: los 303 vectores oficiales de VP9 perfil 0 (WebM e IVF, carpeta `RSM_VP9_VECTORES`) coinciden bit a
+    bit, por MD5 de cada fotograma calculado con CNG; incluidos escalado de referencias, tamaños de 2 a 19200 píxeles y
+    SVC con tres capas espaciales (como libvpx, de una supertrama se muestra el último fotograma visible). Imprime
+    `SUITE codec-vp9 vectores N`.
+  - Entradas hostiles: 3000 paquetes aleatorios (la mitad con cabecera de fotograma clave válida) y tres vectores con
+    bits cambiados en 20 rondas, sin pánicos.
+  - Rendimiento: aún es la versión directa de la especificación, 89 ms de CPU por fotograma 1080p (Chrome, 5 ms).
+    Siguiente paso: transformadas e interpolación rápidas con `rsm_sys::simd`, filtro de bucle por bordes, sin
+    reservas por bloque, y teselas y filtro en varios hilos.
+- Pendiente: optimizar VP9, VP8, Vorbis, integración en el perfil estricto y ruta DXVA.

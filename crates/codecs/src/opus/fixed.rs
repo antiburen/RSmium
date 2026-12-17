@@ -160,11 +160,7 @@ pub fn log2lin(in_log_q7: i32) -> i32 {
     let out = 1i32 << (in_log_q7 >> 7);
     let frac = in_log_q7 & 0x7F;
     let t = smlawb(frac, smulbb(frac, 128 - frac), -174);
-    if in_log_q7 < 2048 {
-        out.wrapping_add(out.wrapping_mul(t) >> 7)
-    } else {
-        out.wrapping_add((out >> 7).wrapping_mul(t))
-    }
+    if in_log_q7 < 2048 { out.wrapping_add(out.wrapping_mul(t) >> 7) } else { out.wrapping_add((out >> 7).wrapping_mul(t)) }
 }
 
 pub fn lin2log(in_lin: i32) -> i32 {

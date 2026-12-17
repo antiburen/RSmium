@@ -40,15 +40,29 @@ macro_rules! token {
 
 token!(
     /// SSE2, SSE3 y SSSE3 (`pshufb`, `pmaddubsw`, `pmulhrsw`).
-    Ssse3, "sse2", "sse3", "ssse3"
+    Ssse3,
+    "sse2",
+    "sse3",
+    "ssse3"
 );
 token!(
     /// Hasta SSE4.1 (`pmulld`, `pminsd`, `blendv`...).
-    Sse41, "sse2", "sse3", "ssse3", "sse4.1"
+    Sse41,
+    "sse2",
+    "sse3",
+    "ssse3",
+    "sse4.1"
 );
 token!(
     /// AVX2 y todo lo anterior a ella (incluido AVX).
-    Avx2, "sse2", "sse3", "ssse3", "sse4.1", "sse4.2", "avx", "avx2"
+    Avx2,
+    "sse2",
+    "sse3",
+    "ssse3",
+    "sse4.1",
+    "sse4.2",
+    "avx",
+    "avx2"
 );
 
 impl Avx2 {

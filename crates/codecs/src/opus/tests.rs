@@ -198,6 +198,7 @@ fn official_vectors() {
     let Ok(dir) = std::env::var("RSM_OPUS_VECTORES") else { return };
     let dir = std::path::PathBuf::from(dir);
     let mut failed = Vec::new();
+    let mut passed = 0;
     for i in 1..=12 {
         let name = format!("testvector{i:02}");
         let Ok(bit) = std::fs::read(dir.join(format!("{name}.bit"))) else { continue };
@@ -213,9 +214,13 @@ fn official_vectors() {
             println!("{name} ({channels} canales): {} paquetes, calidad {q:.1}", packets.len());
             if q < 0.0 {
                 failed.push(format!("{name}/{channels}: {q:.1}"));
+            } else {
+                passed += 1;
             }
         }
     }
+    // Cifra para `pruebas/minimos.txt` (la recoge `cargo x suites`): vector y canales que pasan.
+    println!("SUITE codec-opus vectores {passed}");
     assert!(failed.is_empty(), "no pasan: {failed:?}");
 }
 
@@ -286,7 +291,8 @@ fn diagnose_vectors() {
         let name = format!("testvector{i:02}");
         let Ok(bit) = std::fs::read(dir.join(format!("{name}.bit"))) else { continue };
         let packets = read_bit_file(&bit);
-        let reference: Vec<i16> = std::fs::read(dir.join(format!("{name}.dec"))).unwrap().as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let reference: Vec<i16> =
+            std::fs::read(dir.join(format!("{name}.dec"))).unwrap().as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
         let mut dec = OpusDecoder::new(2);
         let mut pcm = vec![0f32; MAX_PACKET_SAMPLES * 2];
         let mut pos = 0usize;
@@ -322,7 +328,8 @@ fn diagnose_scale() {
     let dir = std::path::PathBuf::from(dir);
     let bit = std::fs::read(dir.join("testvector11.bit")).unwrap();
     let packets = read_bit_file(&bit);
-    let reference: Vec<i16> = std::fs::read(dir.join("testvector11.dec")).unwrap().as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    let reference: Vec<i16> =
+        std::fs::read(dir.join("testvector11.dec")).unwrap().as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
     let mut dec = OpusDecoder::new(2);
     let mut pcm = vec![0f32; MAX_PACKET_SAMPLES * 2];
     let mut pos = 0;
