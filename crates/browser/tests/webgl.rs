@@ -132,6 +132,7 @@ fn run(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool) -> Outcome
         child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
         gpu_test: gpu_test.map(Into::into),
         no_gpu,
+        webgl2: tag == "three" && std::env::var_os("WEBGL_THREE_WEBGL2").is_some(),
         urls: vec!["rsm://ajustes/".into()],
         ..Options::default()
     };
@@ -245,7 +246,7 @@ try {
     for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) { const i = ((cy * 32 + y) * 256 + cx * 32 + x) * 4; sum[0] += px[i]; sum[1] += px[i + 1]; sum[2] += px[i + 2]; }
     for (const v of sum) { const a = Math.round(v / 1024); s += (a < 16 ? '0' : '') + a.toString(16); }
   }
-  document.title = 'three:' + s;
+  document.title = 'three:' + s + (r.capabilities.isWebGL2 ? '|2' : '|1');
 } catch (e) { document.title = 'three-error:' + e.message; }
 </script></body>"#;
 
@@ -297,11 +298,15 @@ fn three_js_scene_matches_reference() {
         return;
     }
     let port = three_server(std::fs::read(lib).unwrap());
-    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 2500\ntitulo titulos.txt\ncapturar three.png\nsalir\n");
+    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo three 60\ntitulo titulos.txt\ncapturar three.png\nsalir\n");
     let o = run("three", &s, None, false);
     assert_eq!(o.code, 0);
     let t = o.titles().first().cloned().unwrap_or_default();
     let Some(ours) = t.strip_prefix("three:") else { panic!("{t}") };
+    // Con `WEBGL_THREE_WEBGL2` el navegador lleva `--webgl2` y three.js tiene que usar WebGL 2.
+    let (ours, version) = ours.split_once('|').unwrap_or((ours, ""));
+    let want = if std::env::var_os("WEBGL_THREE_WEBGL2").is_some() { "2" } else { "1" };
+    assert_eq!(version, want, "version de WebGL que usa three.js");
     let Ok(reference) = std::env::var("WEBGL_THREE_REF") else { return };
     let r = std::fs::read_to_string(reference).unwrap();
     let theirs: String = r.split("three:").nth(1).unwrap_or("").chars().take_while(char::is_ascii_hexdigit).collect();

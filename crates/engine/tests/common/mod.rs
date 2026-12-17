@@ -194,6 +194,8 @@ pub struct Services {
     pub local: BTreeMap<String, String>,
     pub session: BTreeMap<String, String>,
     pub cookies: Vec<String>,
+    /// WebGL con un ejecutor WARP en el proceso (y WebGL 2 activado).
+    pub webgl: bool,
 }
 
 /// Criptografia de mentira para los workers de las pruebas.
@@ -208,6 +210,19 @@ impl rsm_engine::host::ThreadCrypto for TestCrypto {
 }
 
 impl ScriptServices for Services {
+    fn webgl_supported(&mut self) -> bool {
+        self.webgl
+    }
+    fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
+        if !self.webgl {
+            return None;
+        }
+        let mut server = rsm_webgl_gpu::Server::warp();
+        Some(Box::new(rsm_webapi::RemoteGl::new(Box::new(move |m| Some(server.handle(m))))))
+    }
+    fn webgl2_enabled(&mut self) -> bool {
+        self.webgl
+    }
     fn thread_crypto(&mut self) -> Option<std::sync::Arc<dyn rsm_engine::host::ThreadCrypto>> {
         Some(std::sync::Arc::new(TestCrypto))
     }
@@ -273,7 +288,18 @@ impl Test {
     }
 
     pub fn sized(width: u32, height: u32, scale: f32) -> Test {
-        let o = PageOptions { fonts: fonts(), width, height, scale, zoom: 1.0, visible: true, dark: false, reduced_motion: false, composited: false, waker: Arc::new(|| {}) };
+        let o = PageOptions {
+            fonts: fonts(),
+            width,
+            height,
+            scale,
+            zoom: 1.0,
+            visible: true,
+            dark: false,
+            reduced_motion: false,
+            composited: false,
+            waker: Arc::new(|| {}),
+        };
         let now = Instant::now();
         Test { page: Page::new(o), host: Fake::default(), now, script: None, services: Rc::default(), headers: Vec::new(), real: now }
     }
@@ -281,7 +307,18 @@ impl Test {
     /// Pagina cuyo desplazamiento presenta un compositor.
     pub fn composited() -> Test {
         let mut t = Self::new();
-        let o = PageOptions { fonts: fonts(), width: W, height: H, scale: 1.0, zoom: 1.0, visible: true, dark: false, reduced_motion: false, composited: true, waker: Arc::new(|| {}) };
+        let o = PageOptions {
+            fonts: fonts(),
+            width: W,
+            height: H,
+            scale: 1.0,
+            zoom: 1.0,
+            visible: true,
+            dark: false,
+            reduced_motion: false,
+            composited: true,
+            waker: Arc::new(|| {}),
+        };
         t.page = Page::new(o);
         t
     }
@@ -299,7 +336,11 @@ impl Test {
             time_origin_ms: 1_700_000_000_000.0,
             budget: Default::default(),
             canvas_noise: true,
-            time_zone: vec![TimeChange { from_ms: 0, offset_min: 60 }, TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 }, TimeChange { from_ms: 1_729_990_800_000, offset_min: 60 }],
+            time_zone: vec![
+                TimeChange { from_ms: 0, offset_min: 60 },
+                TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 },
+                TimeChange { from_ms: 1_729_990_800_000, offset_min: 60 },
+            ],
         });
         t
     }
