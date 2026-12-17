@@ -554,9 +554,9 @@ pub trait Host {
     fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>> {
         None
     }
-    /// Imagen actual de un `<img>` (o fotograma de un `<video>`) para dibujarla, y si es del
-    /// mismo origen o paso CORS (si no, contamina el lienzo). `None` si aun no esta decodificada.
-    fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<(crate::Bitmap, bool)> {
+    /// Imagen actual de un `<img>` (o fotograma de un `<video>`) a su tamano natural, para
+    /// dibujarla. `None` si aun no esta decodificada.
+    fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<crate::ImageSource> {
         let _ = (doc, node);
         None
     }

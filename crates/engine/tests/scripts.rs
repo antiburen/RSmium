@@ -401,3 +401,22 @@ fn accordion_rows_collapse_with_a_transition() {
     t.tick(20).tick(400);
     assert_eq!(t.js("getComputedStyle(p).gridTemplateRows + '|' + p.offsetHeight + '|' + z.offsetTop"), "200px|200|200");
 }
+
+/// Con la pagina quieta se recoge la basura sin que nadie lo pida, y una pagina pequena no
+/// programa nada.
+#[test]
+fn script_heap_is_collected_when_the_page_settles() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>var vivo = []; for (let i = 0; i < 90000; i++) vivo.push({ i }); var r = new WeakRef({ a: 1 });</script>");
+    assert_eq!(t.js("typeof r.deref()"), "object");
+    for _ in 0..8 {
+        t.tick(1000);
+    }
+    assert_eq!(t.js("typeof r.deref() + '|' + vivo.length + '|' + vivo[89999].i"), "undefined|90000|89999");
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>var r = new WeakRef({ a: 1 });</script>");
+    for _ in 0..8 {
+        t.tick(1000);
+    }
+    assert_eq!(t.js("typeof r.deref()"), "object");
+}

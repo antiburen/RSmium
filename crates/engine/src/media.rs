@@ -69,6 +69,8 @@ pub(crate) struct Media {
     /// Ultimo movimiento del raton sobre los controles.
     pub touched: Option<Instant>,
     looping: bool,
+    /// El anfitrion compone la imagen: la pagina no convierte ni repinta cada fotograma.
+    overlay: bool,
 }
 
 impl Media {
@@ -135,6 +137,22 @@ impl Medias {
         self.map.get(&n).map(|m| (m.el.width, m.el.height)).filter(|s| s.0 > 0 && s.1 > 0)
     }
 
+    /// Reproductor de `n` si ya tiene memoria de fotogramas: se puede componer fuera.
+    pub fn overlay_player(&self, n: NodeId) -> Option<u32> {
+        self.map.get(&n).filter(|m| m.frames.is_some()).and_then(|m| m.player)
+    }
+
+    pub fn set_overlay(&mut self, n: NodeId, on: bool) {
+        if let Some(m) = self.map.get_mut(&n) {
+            m.overlay = on;
+            if on {
+                // Los fotogramas convertidos ya no hacen falta.
+                (m.picture, m.seen) = (None, None);
+                m.pool.clear();
+            }
+        }
+    }
+
     /// Lo que dice ahora el marcado del elemento.
     fn markup(&self, doc: &Document, n: NodeId, base: &Url) -> Markup {
         let Some(e) = doc.element(n) else { return Markup::default() };
@@ -180,6 +198,7 @@ impl Medias {
             watched: true,
             touched: None,
             looping: false,
+            overlay: false,
         });
         Some(m)
     }
@@ -453,7 +472,7 @@ impl Doc {
             if let Some(t) = m.el.tick(now) {
                 next = Some(next.map_or(t, |x| x.min(t)));
             }
-            if watched && m.el.has_video {
+            if watched && m.el.has_video && !m.overlay {
                 let seq = m.control.as_ref().map_or(0, Control::frame_seq);
                 redraw |= seq != 0 && m.frames.is_some() && m.seen.map(|s| s.0) != Some(seq);
                 if m.el.advancing() {

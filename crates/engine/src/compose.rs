@@ -93,6 +93,8 @@ pub struct Frame {
     /// Solo la pagina puede desplazar.
     pub(crate) rigid: bool,
     pub(crate) own_wheel: Vec<OwnWheel>,
+    /// Huecos por los que se ven videos.
+    pub(crate) videos: Vec<crate::display::Hole>,
     /// Pixeles fisicos por px CSS.
     pub(crate) scale: f32,
     pub(crate) reduced_motion: bool,
@@ -117,6 +119,7 @@ impl Frame {
             cover: full,
             rigid: true,
             own_wheel: Vec::new(),
+            videos: Vec::new(),
             scale: 1.0,
             reduced_motion: false,
         }
@@ -239,6 +242,17 @@ pub struct Composition {
     pub damage: Vec<IRect>,
 }
 
+/// Video que el anfitrion compone por debajo de la pagina, donde esta es transparente.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VideoLayer {
+    /// Reproductor, como en [`crate::host::Host::media_open`].
+    pub player: u32,
+    /// Donde va el fotograma entero, en pixeles del viewport.
+    pub dest: IRect,
+    /// Parte del viewport en la que puede verse.
+    pub area: IRect,
+}
+
 impl Composition {
     /// Anade lo que cambio despues, cuando esta composicion aun no se ha pintado.
     pub(crate) fn merge(&mut self, next: Composition) {
@@ -308,6 +322,19 @@ impl Composer {
     /// Desplazamiento actual en pixeles fisicos y la ultima orden que refleja.
     pub fn position(&self) -> ((f32, f32), u32) {
         (self.at, self.serial)
+    }
+
+    /// Videos de lo ultimo grabado, donde quedan con el desplazamiento actual.
+    pub fn videos(&self) -> Vec<VideoLayer> {
+        let Some(f) = &self.frame else { return Vec::new() };
+        let full = IRect::new(0, 0, f.width as i32, f.height as i32);
+        let place = |h: &crate::display::Hole| {
+            let d = f.shift(h.space, self.at);
+            let area = h.area.translate(d.0, d.1).intersect(&full);
+            let dest = h.dest.round_out().translate(d.0, d.1);
+            (!area.is_empty()).then_some(VideoLayer { player: h.player, dest, area })
+        };
+        f.videos.iter().filter_map(place).collect()
     }
 
     /// Tamano del viewport para el que se grabo lo ultimo.

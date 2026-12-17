@@ -55,7 +55,36 @@ pub struct Fake {
     pub frame_navigations: Vec<(Option<WindowRef>, String, NavigationRequest)>,
     /// Recursos por URL: (tipo, bytes).
     pub resources: HashMap<String, (String, Vec<u8>)>,
+    /// Lo que no esta en `resources` se busca en disco: (origen, carpeta raiz).
+    pub disk: Option<(String, std::path::PathBuf)>,
     served: usize,
+}
+
+impl Fake {
+    /// Recurso de la carpeta de `disk`, si la URL es de su origen.
+    pub fn disk_resource(&self, url: &str) -> Option<(String, Vec<u8>)> {
+        let (origin, root) = self.disk.as_ref()?;
+        let path = url.strip_prefix(origin.as_str())?.split(['?', '#']).next()?;
+        if path.contains("..") {
+            return None;
+        }
+        let body = std::fs::read(root.join(path.trim_start_matches('/'))).ok()?;
+        let ct = match path.rsplit('.').next().unwrap_or("") {
+            "js" => "text/javascript",
+            "css" => "text/css",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            "ttf" => "font/ttf",
+            "woff" => "font/woff",
+            "woff2" => "font/woff2",
+            "json" => "application/json",
+            "txt" => "text/plain",
+            _ => "text/html",
+        };
+        Some((ct.into(), body))
+    }
 }
 
 impl Host for Fake {
@@ -260,6 +289,7 @@ impl Test {
             task_time: Duration::from_secs(2),
             time_origin_ms: 1_700_000_000_000.0,
             budget: Default::default(),
+            canvas_noise: true,
             time_zone: vec![TimeChange { from_ms: 0, offset_min: 60 }, TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 }, TimeChange { from_ms: 1_729_990_800_000, offset_min: 60 }],
         });
         t
@@ -318,7 +348,7 @@ impl Test {
             if self.host.cancelled.contains(&id) {
                 continue;
             }
-            match self.host.resources.get(&req.url).cloned() {
+            match self.host.resources.get(&req.url).cloned().or_else(|| self.host.disk_resource(&req.url)) {
                 Some((ct, body)) => {
                     self.page.fetch_response(&mut self.host, id, &head(&req.url, &ct));
                     for c in body.chunks(1000) {

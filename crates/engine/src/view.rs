@@ -56,6 +56,8 @@ pub(crate) struct Env {
     pub subframe: bool,
     /// Formatos de medios que el sistema decodifica, si ya se sabe.
     pub formats: Option<rsm_media::mime::Formats>,
+    /// El anfitrion compone los videos por debajo de la pagina ([`crate::compose::VideoLayer`]).
+    pub video_overlay: bool,
 }
 
 impl Env {
@@ -86,6 +88,8 @@ pub(crate) struct Shared {
     pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
     pub media: RefCell<crate::media::Medias>,
+    /// Contenido actual de cada `<canvas>` con contexto.
+    pub canvases: RefCell<HashMap<NodeId, Arc<rsm_gfx::Image>>>,
     pub shaper: RefCell<Rc<TextShaper>>,
     base: RefCell<Url>,
     urls: RefCell<HashMap<UrlRef, Option<Rc<str>>>>,
@@ -321,6 +325,7 @@ impl View {
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
             media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
+            canvases: RefCell::default(),
             shaper: RefCell::new(shaper.clone()),
             base: RefCell::new(base.clone()),
             urls: RefCell::default(),

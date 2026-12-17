@@ -17,6 +17,7 @@ use rsm_sys::media::{
 };
 use std::collections::VecDeque;
 use std::io;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -28,12 +29,38 @@ const MAX_PARKED: usize = 48 << 20;
 const LATE: i64 = TICKS_PER_SECOND / 2;
 /// Hueco de audio que se rellena con silencio como maximo.
 const MAX_SILENCE: i64 = 10 * TICKS_PER_SECOND;
-const HEADER_TIMEOUT: Duration = Duration::from_secs(60);
+/// La cabecera puede tardar lo que tarde la red; de un analizador atascado se ocupa [`Pulse`].
+const HEADER_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub enum Cmd {
     Frames(Shm, u32, u32),
     Seek(i64, u32),
     Visible(bool),
+}
+
+/// Senal de vida de un reproductor. Un archivo malicioso puede dejar atascado para siempre el
+/// analizador o el decodificador del sistema, y a ese hilo no se le puede interrumpir: un
+/// vigilante lo detecta y avisa a la pagina.
+#[derive(Default)]
+pub struct Pulse {
+    /// Pasos empezados; impar mientras uno esta en curso.
+    steps: AtomicU32,
+}
+
+impl Pulse {
+    fn enter(&self) {
+        self.steps.fetch_or(1, Ordering::AcqRel);
+    }
+    fn leave(&self) {
+        let s = self.steps.load(Ordering::Acquire);
+        if s & 1 == 1 {
+            self.steps.store(s.wrapping_add(1), Ordering::Release);
+        }
+    }
+    /// Paso en curso, si lo hay.
+    pub fn current(&self) -> Option<u32> {
+        Some(self.steps.load(Ordering::Acquire)).filter(|s| s & 1 == 1)
+    }
 }
 
 pub struct Opened {
@@ -44,6 +71,7 @@ pub struct Opened {
     pub audio: Shm,
     pub chan: Arc<Channel>,
     pub rx: mpsc::Receiver<Cmd>,
+    pub pulse: Arc<Pulse>,
 }
 
 pub fn run(o: Opened) {
@@ -121,11 +149,13 @@ struct Shared {
     control: Arc<Control<Arc<Shm>>>,
     chan: Arc<Channel>,
     rx: mpsc::Receiver<Cmd>,
+    pulse: Arc<Pulse>,
 }
 
 impl Player {
     fn open(o: Opened) -> Result<Player, Failure> {
-        let Opened { player, container, cache, control, audio, chan, rx } = o;
+        let Opened { player, container, cache, control, audio, chan, rx, pulse } = o;
+        pulse.enter();
         let demux = Demuxer::open(cache.clone(), container, HEADER_TIMEOUT).map_err(|e| (4, e))?;
         let mut failed: Option<io::Error> = None;
         let mut video = None;
@@ -172,7 +202,7 @@ impl Player {
         let meta = FromMedia::Metadata { player, duration, width: w, height: h, has_audio: audio.is_some(), has_video: video.is_some() };
         let _ = chan.send(&meta.encode());
         let open_streams = usize::from(video.is_some()) + usize::from(audio.is_some());
-        let o = Shared { player, cache, control, chan, rx };
+        let o = Shared { player, cache, control, chan, rx, pulse };
         Ok(Player { o, demux, video, audio, open_streams, visible: true, from: 0, preview: true, seeking: None, state: 1, ended: false, last_ranges: None })
     }
 
@@ -188,10 +218,12 @@ impl Player {
             if self.o.control.running() {
                 self.o.cache.set_playing();
             }
+            self.o.pulse.enter();
             self.present();
             self.feed_ring();
             let busy = self.advance()?;
             self.report();
+            self.o.pulse.leave();
             let wait = if busy { Duration::ZERO } else { self.idle_time() };
             match self.o.rx.recv_timeout(wait) {
                 Ok(c) => {
@@ -288,6 +320,7 @@ impl Player {
         self.preview = false;
         if let Some(w) = &mut v.writer {
             publish(w, &self.o.control, &f);
+            let _ = self.o.chan.send(&FromMedia::Frame { player: self.o.player }.encode());
         }
     }
 

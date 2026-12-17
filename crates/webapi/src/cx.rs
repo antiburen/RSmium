@@ -618,6 +618,9 @@ impl Cx {
     /// nadie alcanza. Solo se llama fuera de cualquier operacion del DOM.
     pub fn collect(&self, rt: &mut Runtime) {
         let fin = std::mem::take(&mut *self.fin.borrow_mut());
+        if !fin.objs.is_empty() {
+            crate::worker::finalized(self, &fin.objs);
+        }
         {
             let mut s = self.s.borrow_mut();
             for d in fin.wraps {

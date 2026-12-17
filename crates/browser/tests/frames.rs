@@ -615,6 +615,42 @@ fn transferred_ports_connect_windows_and_workers() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Lo que espera en un puerto sin leer viaja con el a otro proceso, tambien un puerto que iba
+/// en uno de esos mensajes con lo que esperaba en el.
+#[test]
+fn pending_port_messages_cross_processes_with_the_port() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page(
+        "/hijo",
+        "<!DOCTYPE html><script>
+        const vistos = [];
+        const di = d => { vistos.push(d); if (vistos.length === 4) parent.postMessage(vistos.sort().join(','), '*'); };
+        onmessage = e => { e.ports[0].onmessage = m => { di(m.data); if (m.ports[0]) m.ports[0].onmessage = x => di(x.data); }; };
+        </script>",
+    );
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><iframe id=f src='{}'></iframe><script>
+            const canal = new MessageChannel(), dentro = new MessageChannel();
+            canal.port1.postMessage('uno');
+            dentro.port1.postMessage('dentro');
+            canal.port1.postMessage('dos', [dentro.port2]);
+            onmessage = e => document.title = e.data;
+            f.onload = () => {{ f.contentWindow.postMessage('toma', '*', [canal.port2]); canal.port1.postMessage('tres'); }};
+            </script>",
+            b.url("/hijo")
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump(&mut p, &mut seen, Duration::from_secs(30), |_, s| s.title().contains(','));
+    assert_eq!(seen.title(), "dentro,dos,tres,uno", "{:#?}", p.console(page));
+    assert_eq!(p.process_count(), 2);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// Los workers de los marcos que comparten proceso con su pagina cuentan para el mismo limite.
 #[test]
 fn workers_in_frames_count_for_their_page() {

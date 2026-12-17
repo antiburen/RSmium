@@ -191,7 +191,7 @@ impl Runtime {
         }
         let strict = stub.flags & flags::STRICT != 0;
         let env = Arc::new(EvalEnv { vars, ctx: EvalCtx::default(), strict });
-        let text = source.text.view().slice(lazy.pos as usize, stub.src.1 as usize).to_units();
+        let text = source.text.units(lazy.pos as usize, stub.src.1 as usize);
         let unit = match front_end(&text, &Goal::Lazy(lazy.goal), strict, self.limits.parse_depth, Some(env), lazy.pos) {
             Ok(u) => u,
             Err(e) => return Err(self.syntax_err(&e, &source)),

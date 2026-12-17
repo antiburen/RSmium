@@ -331,6 +331,18 @@ impl Doc {
             self.view.popup = None;
             self.show_caret();
         }
+        // Lienzos redibujados: solo cambia su imagen en la lista grabada.
+        if !q.canvases.is_empty() {
+            let mut map = self.view.shared.canvases.borrow_mut();
+            for (n, frame) in q.canvases {
+                match frame.and_then(|f| crate::canvas2d::image_of(&f)) {
+                    Some(img) => map.insert(n, img),
+                    None => map.remove(&n),
+                };
+            }
+            drop(map);
+            self.view.canvas.stale = true;
+        }
         // Recursos de los elementos nuevos o cambiados.
         for (n, forced) in q.images {
             // Varios cambios seguidos del mismo elemento son una sola carga.
@@ -519,6 +531,7 @@ impl Queue {
         self.console.is_empty()
             && self.console_dropped == 0
             && self.alerts.is_empty()
+            && self.canvases.is_empty()
             && self.fetches.is_empty()
             && self.aborts.is_empty()
             && self.navigations.is_empty()

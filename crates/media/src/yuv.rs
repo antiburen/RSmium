@@ -1,6 +1,6 @@
 //! Conversion de 4:2:0 de 8 bits (NV12) a BGRA opaco.
 //!
-//! Aritmetica entera de coma fija con 8 bits de fraccion, en bucles sin saltos ni
+//! Aritmetica entera de coma fija de 16 bits, en bucles sin saltos ni
 //! comprobaciones de limites por pixel para que el compilador los vectorice. La crominancia
 //! se repite por vecino mas cercano: cada par UV sirve a un bloque de 2x2 pixeles.
 
@@ -23,59 +23,85 @@ impl Matrix {
 }
 
 /// Pares de pixeles que se convierten a la vez.
-const LANES: usize = 8;
+const LANES: usize = 16;
+/// Bits de fraccion de los coeficientes.
+const SHIFT: u32 = 6;
 
-#[inline(always)]
-fn clip(v: i32) -> u32 {
-    (v >> 8).clamp(0, 255) as u32
-}
-
-/// Coeficientes de una conversion concreta.
+/// Coeficientes de una conversion concreta, en coma fija de 6 bits: asi todo cabe en enteros
+/// de 16 bits, que es con lo que un procesador sin AVX2 hace mas pixeles a la vez.
 #[derive(Clone, Copy, Debug)]
 pub struct Converter {
-    y_off: i32,
-    cy: i32,
-    rv: i32,
-    gu: i32,
-    gv: i32,
-    bu: i32,
+    y_off: u8,
+    /// Con 7 bits de fraccion: se aplica sin signo y se reduce a la mitad.
+    cy: u16,
+    rv: i16,
+    gu: i16,
+    gv: i16,
+    bu: i16,
 }
 
 impl Converter {
     pub fn new(matrix: Matrix, full_range: bool) -> Converter {
-        let (cy, y_off) = if full_range { (256, 0) } else { (298, 16) };
+        let (cy, y_off) = if full_range { (128, 0) } else { (149, 16) };
         let (rv, gu, gv, bu) = match (matrix, full_range) {
-            (Matrix::Bt601, false) => (409, -100, -208, 516),
-            (Matrix::Bt709, false) => (459, -55, -136, 541),
-            (Matrix::Bt2020, false) => (430, -48, -167, 548),
-            (Matrix::Bt601, true) => (359, -88, -183, 454),
-            (Matrix::Bt709, true) => (403, -48, -120, 475),
-            (Matrix::Bt2020, true) => (377, -42, -146, 481),
+            (Matrix::Bt601, false) => (102, -25, -52, 129),
+            (Matrix::Bt709, false) => (115, -14, -34, 135),
+            (Matrix::Bt2020, false) => (107, -12, -42, 137),
+            (Matrix::Bt601, true) => (90, -22, -46, 113),
+            (Matrix::Bt709, true) => (101, -12, -30, 119),
+            (Matrix::Bt2020, true) => (94, -11, -37, 120),
         };
         Converter { y_off, cy, rv, gu, gv, bu }
     }
 
-    /// Aportacion de la crominancia a rojo, verde y azul, con el redondeo incluido.
+    /// Luminancia ya escalada, con el redondeo del desplazamiento final incluido.
     #[inline(always)]
-    fn chroma(&self, u: i32, v: i32) -> (i32, i32, i32) {
-        (self.rv * v + 128, self.gu * u + self.gv * v + 128, self.bu * u + 128)
+    fn luma(&self, y: u8) -> i16 {
+        // Por debajo del negro nominal se queda en negro: restar sin signo es lo que permite
+        // hacer esto con bytes.
+        ((u16::from(y.saturating_sub(self.y_off)) * self.cy) >> 1) as i16 + (1 << (SHIFT - 1))
     }
 
-    /// `LANES` pares de pixeles por pasos separados (canales, suma, empaquetado): cada bucle
-    /// hace una sola cosa sobre vectores de tamano fijo, que es lo que se vectoriza bien.
+    /// Aportacion de la crominancia a rojo, verde y azul.
+    #[inline(always)]
+    fn chroma(&self, u: u8, v: u8) -> (i16, i16, i16) {
+        let (u, v) = (i16::from(u) - 128, i16::from(v) - 128);
+        (self.rv * v, self.gu * u + self.gv * v, self.bu * u)
+    }
+
+    #[inline(always)]
+    fn channel(l: i16, c: i16) -> u8 {
+        (l.saturating_add(c) >> SHIFT).clamp(0, 255) as u8
+    }
+
+    #[inline(always)]
+    fn pixel(&self, y: u8, (r, g, b): (i16, i16, i16)) -> [u8; 4] {
+        let l = self.luma(y);
+        [Self::channel(l, b), Self::channel(l, g), Self::channel(l, r), 255]
+    }
+
+    /// `LANES` pares de pixeles por pasos separados (crominancia, luminancia, suma y
+    /// empaquetado): cada bucle hace una sola cosa sobre vectores de tamano fijo.
     #[inline(always)]
     fn block(&self, y: &[u8; 2 * LANES], uv: &[u8; 2 * LANES], out: &mut [u8; 8 * LANES]) {
-        let (mut r, mut g, mut b) = ([0i32; LANES], [0i32; LANES], [0i32; LANES]);
+        let (mut r, mut g, mut b) = ([0i16; 2 * LANES], [0i16; 2 * LANES], [0i16; 2 * LANES]);
         for i in 0..LANES {
-            (r[i], g[i], b[i]) = self.chroma(i32::from(uv[2 * i]) - 128, i32::from(uv[2 * i + 1]) - 128);
+            let c = self.chroma(uv[2 * i], uv[2 * i + 1]);
+            (r[2 * i], g[2 * i], b[2 * i]) = c;
+            (r[2 * i + 1], g[2 * i + 1], b[2 * i + 1]) = c;
         }
-        let mut px = [0u32; 2 * LANES];
+        let mut l = [0i16; 2 * LANES];
         for i in 0..2 * LANES {
-            let l = (i32::from(y[i]) - self.y_off) * self.cy;
-            px[i] = clip(l + b[i / 2]) | (clip(l + g[i / 2]) << 8) | (clip(l + r[i / 2]) << 16) | 0xFF00_0000;
+            l[i] = self.luma(y[i]);
         }
-        for (o, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(px) {
-            *o = p.to_le_bytes();
+        let (mut rr, mut gg, mut bb) = ([0u8; 2 * LANES], [0u8; 2 * LANES], [0u8; 2 * LANES]);
+        for i in 0..2 * LANES {
+            rr[i] = Self::channel(l[i], r[i]);
+            gg[i] = Self::channel(l[i], g[i]);
+            bb[i] = Self::channel(l[i], b[i]);
+        }
+        for (i, o) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *o = [bb[i], gg[i], rr[i], 255];
         }
     }
 
@@ -91,21 +117,15 @@ impl Converter {
             self.block(yy, c, o);
         }
         for ((yy, c), o) in ya[whole * 2..].as_chunks::<2>().0.iter().zip(ca[whole * 2..].as_chunks::<2>().0).zip(oa[whole * 8..].as_chunks_mut::<8>().0) {
-            let (r, g, b) = self.chroma(i32::from(c[0]) - 128, i32::from(c[1]) - 128);
-            for (k, y) in yy.iter().enumerate() {
-                let y = (i32::from(*y) - self.y_off) * self.cy;
-                o[k * 4..k * 4 + 4].copy_from_slice(&[clip(y + b) as u8, clip(y + g) as u8, clip(y + r) as u8, 255]);
-            }
+            let c = self.chroma(c[0], c[1]);
+            o[..4].copy_from_slice(&self.pixel(yy[0], c));
+            o[4..].copy_from_slice(&self.pixel(yy[1], c));
         }
         // Ancho impar: el ultimo pixel usa el ultimo par de crominancia.
-        if let (Some(&yl), Some(o), true) = (yb.first(), ob.as_chunks_mut::<4>().0.first_mut(), uv.len() >= pairs * 2 + 2 || pairs > 0) {
-            let at = if uv.len() >= pairs * 2 + 2 { pairs * 2 } else { pairs * 2 - 2 };
-            let (u, v) = (i32::from(uv[at]) - 128, i32::from(uv[at + 1]) - 128);
-            let y0 = (i32::from(yl) - self.y_off) * self.cy;
-            o[0] = ((y0 + self.bu * u + 128) >> 8).clamp(0, 255) as u8;
-            o[1] = ((y0 + self.gu * u + self.gv * v + 128) >> 8).clamp(0, 255) as u8;
-            o[2] = ((y0 + self.rv * v + 128) >> 8).clamp(0, 255) as u8;
-            o[3] = 255;
+        if let (Some(&yl), Some(o)) = (yb.first(), ob.as_chunks_mut::<4>().0.first_mut()) {
+            let at = if uv.len() >= pairs * 2 + 2 { Some(pairs * 2) } else { (pairs * 2).checked_sub(2) };
+            let c = at.map_or((0, 0, 0), |at| self.chroma(uv[at], uv[at + 1]));
+            *o = self.pixel(yl, c);
         }
     }
 
@@ -113,13 +133,8 @@ impl Converter {
     /// bloque de 2x2 con su par de crominancia.
     pub fn half_row(&self, y0: &[u8], y1: &[u8], uv: &[u8], out: &mut [u8]) {
         for (((a, b), c), o) in y0.as_chunks::<2>().0.iter().zip(y1.as_chunks::<2>().0).zip(uv.as_chunks::<2>().0).zip(out.as_chunks_mut::<4>().0) {
-            let (u, v) = (i32::from(c[0]) - 128, i32::from(c[1]) - 128);
-            let sum = i32::from(a[0]) + i32::from(a[1]) + i32::from(b[0]) + i32::from(b[1]);
-            let y = (((sum + 2) >> 2) - self.y_off) * self.cy + 128;
-            o[0] = ((y + self.bu * u) >> 8).clamp(0, 255) as u8;
-            o[1] = ((y + self.gu * u + self.gv * v) >> 8).clamp(0, 255) as u8;
-            o[2] = ((y + self.rv * v) >> 8).clamp(0, 255) as u8;
-            o[3] = 255;
+            let sum = u16::from(a[0]) + u16::from(a[1]) + u16::from(b[0]) + u16::from(b[1]);
+            *o = self.pixel(((sum + 2) >> 2) as u8, self.chroma(c[0], c[1]));
         }
     }
 
@@ -165,7 +180,8 @@ mod tests {
     fn matches_floating_point_reference() {
         let conv = Converter::new(Matrix::Bt601, false);
         let mut worst = 0i32;
-        for y in (0..=255u8).step_by(5) {
+        // Dentro del rango nominal de la luminancia; fuera de el se satura a negro o blanco.
+        for y in (16..=235u8).step_by(3) {
             for u in (0..=255u8).step_by(17) {
                 for v in (0..=255u8).step_by(17) {
                     let mut out = [0u8; 8];

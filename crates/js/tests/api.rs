@@ -208,6 +208,8 @@ fn modulos_solo_analisis() {
 #[test]
 fn memoria_y_zona_horaria() {
     let mut rt = Runtime::new(Limits { heap_bytes: 4 << 20, ..Limits::default() });
+    // Recolectar a peticion suelta ademas las tablas de consulta creadas al arrancar.
+    rt.collect_garbage();
     let base = rt.memory_usage();
     assert!(base < 1 << 20, "un runtime vacio ocupa {base} bytes");
     rt.eval("var x = 'a'.repeat(1 << 20)", "m.js").unwrap();

@@ -330,7 +330,30 @@ fn ctx_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
     matches!(cx.s.borrow().objs.get(d), Some(ObjData::Ctx2D(_))).then_some(d)
 }
 fn this_ctx(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
-    ctx_of(cx, rt, call.this).ok_or_else(|| cx.type_error(rt, "Illegal invocation"))
+    let d = ctx_of(cx, rt, call.this).ok_or_else(|| cx.type_error(rt, "Illegal invocation"))?;
+    sync_size(cx, d);
+    Ok(d)
+}
+
+/// Si el script cambio `width` o `height` del `<canvas>`, el lienzo se redimensiona (y se
+/// borra) y el contexto vuelve a su estado inicial, como pide el estandar.
+fn sync_size(cx: &Cx, d: u64) {
+    let Some(surface) = with_ctx(cx, d, |c| c.surface.clone()) else { return };
+    let Some(n) = surface.borrow().node else { return };
+    let (w, h) = element_size(cx, n);
+    let changed = {
+        let b = surface.borrow();
+        !b.detached && (b.width != w || b.height != h)
+    };
+    if changed {
+        surface.borrow_mut().resize(cx, w, h);
+        touch(cx, &surface);
+        with_ctx(cx, d, |c| {
+            c.st = St::default();
+            c.stack.clear();
+            c.path.clear();
+        });
+    }
 }
 fn with_ctx<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut Ctx2D) -> R) -> Option<R> {
     match cx.s.borrow_mut().objs.get_mut(d) {
@@ -583,8 +606,10 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
             (e.is_some_and(|e| e.is_html("img")), e.is_some_and(|e| e.is_html("canvas")), e.is_some_and(|e| e.is_html("video")), e.is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg && &*e.name.as_str() == "image"))
         };
         if is_img || is_video {
-            if let Some((b, clean)) = cx.with_host(|h, d| h.image_bitmap(d, n)) {
-                return Ok(Source::Image(b, clean));
+            if let Some(src) = cx.with_host(|h, d| h.image_bitmap(d, n)) {
+                let page = cx.page.borrow().url.origin();
+                let clean = src.cors || rsm_url::Url::parse(&src.url).is_ok_and(|u| u.scheme() == "data" || u.origin().same_origin(&page));
+                return Ok(Source::Image(src.bitmap, clean));
             }
             let st = cx.with_host(|h, d| h.image_state(d, n));
             if is_img && st.complete && st.natural.is_none() && !st.current_src.is_empty() {
@@ -1109,7 +1134,8 @@ fn read_pixels(cx: &Cx, rt: &mut Runtime, s: &Surface, x: i32, y: i32, w: u32, h
     }
     let mut px = match s.backend.as_ref() {
         Some(b) => b.read(x, y, w, h),
-        None => vec![0u8; w as usize * h as usize * 4],
+        None if (w as u64) * (h as u64) * 4 <= MAX_IMAGE_DATA => vec![0u8; w as usize * h as usize * 4],
+        None => return Err(cx.range_error(rt, "Out of memory reading the canvas.")),
     };
     if !cx.cv.no_noise.get() {
         perturb(&mut px, site_key(&site_of(cx)), x, y, w);
@@ -1265,6 +1291,10 @@ fn encode_surface(cx: &Cx, rt: &mut Runtime, s: &Surface, mime: &str, quality: O
     }
     if !s.origin_clean {
         return Err(dom_err(cx, rt, "SecurityError", &format!("Failed to execute '{what}': Tainted canvases may not be exported.")));
+    }
+    // Un lienzo sin pixeles (demasiado grande) no se exporta.
+    if s.backend.is_none() {
+        return Ok(None);
     }
     let px = read_pixels(cx, rt, s, 0, 0, s.width, s.height, what)?;
     let enc = match s.backend.as_ref() {

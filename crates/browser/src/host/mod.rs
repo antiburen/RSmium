@@ -199,6 +199,8 @@ pub enum PageEvent {
     Gone { page: PageId, reason: GoneReason },
     /// La pagina empezo o dejo de emitir sonido.
     Audible { page: PageId, audible: bool },
+    /// Hay un fotograma de video nuevo que componer en la pagina.
+    VideoFrame { page: PageId },
     /// Un video de la pagina pide ocupar toda la pantalla, o deja de hacerlo.
     Fullscreen { page: PageId, on: bool },
 }
@@ -263,6 +265,9 @@ struct PageState {
     visible: bool,
     surface: Option<Surface>,
     content: Option<Arc<rsm_gfx::Image>>,
+    /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
+    videos: Vec<rsm_protocol::VideoRect>,
+    next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
     fetches: HashMap<RequestId, Canceller>,
     last_input: Option<Instant>,
     pending_edit: Option<(u32, Instant)>,
@@ -470,6 +475,8 @@ impl Processes {
                 visible: o.visible,
                 surface: None,
                 content: None,
+                videos: Vec::new(),
+                next_videos: None,
                 fetches: HashMap::new(),
                 last_input: None,
                 pending_edit: None,
@@ -606,6 +613,27 @@ impl Processes {
     pub fn content(&self, page: PageId) -> Option<&Arc<rsm_gfx::Image>> {
         // Con marcos, lo que se muestra es la pagina con ellos encima.
         self.pages.get(&page).and_then(|p| p.tree.composed.as_ref().or(p.content.as_ref()))
+    }
+
+    /// Videos que hay que componer por debajo de [`Self::content`].
+    pub fn videos(&self, page: PageId) -> &[rsm_protocol::VideoRect] {
+        self.pages.get(&page).map_or(&[], |p| &p.videos)
+    }
+
+    /// Compone los videos de la pagina en `out`: ver [`media::MediaHub::composite`].
+    pub fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32)) {
+        let Some(p) = self.pages.get(&page).filter(|p| !p.videos.is_empty()) else { return };
+        if let Some(c) = &p.content {
+            self.media.composite(page, &p.videos, &c.data, c.width as usize, zone, out, stride, origin);
+        }
+    }
+
+    /// Lo que se ve de la pagina: su contenido con los videos ya compuestos.
+    pub fn snapshot(&self, page: PageId) -> Option<Vec<u8>> {
+        let c = self.content(page)?;
+        let mut out = c.data.to_vec();
+        self.composite_videos(page, (0, 0, c.width as i32, c.height as i32), &mut out, c.width as usize * 4, (0, 0));
+        Some(out)
     }
 
     pub fn has_page(&self, page: PageId) -> bool {
@@ -838,6 +866,11 @@ impl Processes {
                         self.page_audible(page, audible, out);
                     }
                 }
+                HostMsg::Media(media::HubEvent::Frame { page }) => {
+                    if self.pages.get(&page).is_some_and(|p| p.visible && !p.videos.is_empty()) {
+                        out.push(PageEvent::VideoFrame { page });
+                    }
+                }
                 HostMsg::Media(media::HubEvent::Formats(f)) => {
                     for h in self.hosts.values() {
                         let _ = h.chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
@@ -984,6 +1017,7 @@ impl Processes {
             | B::MediaCommand { page, .. }
             | B::MediaClose { page, .. }
             | B::Fullscreen { page, .. }
+            | B::VideoLayers { page, .. }
             | B::TextInputState { page, .. } => (*page, None),
             B::TitleChanged { page, doc, .. }
             | B::FaviconChanged { page, doc, .. }
@@ -1070,8 +1104,12 @@ impl Processes {
         }
         let p = self.pages.get_mut(&page).expect("pagina existe");
         match m {
+            B::VideoLayers { surface, videos, .. } => p.next_videos = Some((surface, videos)),
             B::FrameReady { surface, buffer, damage, .. } => {
                 let Some(s) = p.surface.as_ref().filter(|s| s.id == surface) else { return };
+                if let Some((_, v)) = p.next_videos.take_if(|n| n.0 == surface) {
+                    p.videos = v;
+                }
                 let (w, h) = (s.layout.width, s.layout.height);
                 let rects: Vec<Rect> = if damage.is_empty() { vec![Rect::new(0, 0, w as i32, h as i32)] } else { damage.iter().filter_map(|r| r.clip(w, h)).collect() };
                 let Some(base) = s.layout.buffer_offset(buffer) else { return };

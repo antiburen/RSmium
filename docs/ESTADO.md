@@ -77,7 +77,8 @@ Relajaciones respecto al renderer, todas en `sandbox::media_config`:
   al apagarlo, los procesos que hubiera mueren en el acto.
 
 Cifras en release, vídeo H.264 de 1080p a 30 fps y 8 Mb/s en bucle y en silencio, en % de un núcleo: 65-84 % en total
-(decodificación 26-41 %, renderer 30-32 %, navegador 9-11 %) y 220-225 MB de memoria privada. Chrome sin ventana, con el mismo
+(decodificación 26-41 %, renderer 30-32 %, navegador 9-11 %) y 220-225 MB de memoria privada; tras componer el vídeo en el
+navegador, 51 % de mediana (decodificación 28 %, navegador 23 %, renderer 0 %) y 203 MB. Chrome sin ventana, con el mismo
 vídeo: 20 % y 392 MB con aceleración; 41 % y 231 MB con todo por software. Sin ventana Chrome no presenta en pantalla, así
 que la comparación le favorece algo.
 
@@ -96,8 +97,11 @@ No soportado o pendiente:
 - Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
 - `playbackRate` cambia también el tono (`preservesPitch` no existe). Los giros de vídeo (`rotate` del MP4) se ignoran.
 - `buffered` es proporcional a los bytes, no al índice del archivo. La CSP `media-src` no se aplica.
-- Un vídeo sigue avanzando mientras el compositor desplaza la página, pero cada fotograma lo convierte y lo graba el hilo de
-  la página: un script que lo ocupe congela la imagen, no el sonido. Llevarlo al hilo del compositor está pendiente.
+- La imagen la compone el navegador por debajo de la página, en un hueco transparente: no pasa por el renderer y sigue aunque un
+  script lo ocupe. Dentro de una transformación o de una capa (opacidad, filtros, mezclas) aún se dibuja como una imagen
+  desde el hilo de la página.
+- Un archivo puede atascar para siempre el analizador de Windows: a los 10 s sin avanzar (sin contar la red) el elemento recibe
+  `error`, y ese hilo queda ocupado hasta que el proceso de medios termina.
 - Hasta que termina la comprobación de formatos (unas décimas al arrancar), `canPlayType` supone H.264, AAC, MP3 y WAV.
 - La latencia de salida (unos 120 ms en cola) no se descuenta más allá de lo que informa WASAPI, y la sincronía no se ha medido
   con un dispositivo real: las pruebas usan un sumidero nulo.
@@ -250,8 +254,7 @@ No soportado o pendiente:
 - Acceso síncrono entre ventanas del mismo origen: `contentDocument` es `null` y `contentWindow`, `parent` y `top` solo ofrecen lo
   que se permite entre orígenes distintos (`postMessage`, `location`, `parent`, `top`). Un marco en blanco no tiene documento ni
   globales (`contentWindow.eval`, `contentWindow.Array`). Exige varios realms por runtime en `rsm-js`. `frameElement` es `null`.
-- `frames[i]`, `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana. Los mensajes sin leer de un puerto se
-  pierden al transferirlo.
+- `frames[i]`, `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.
 - Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
 - Historial: navegar un marco no añade entradas. `<frame>`, `<object>` y `<embed>` con documentos.
 - El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la
@@ -314,12 +317,45 @@ dos workers); errores sin capturar llegan al `Worker` como `ErrorEvent`; `termin
 una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
 Límites por página: 16 workers vivos y 512 MiB de heap entre todos (los que pasan del límite reciben `error`); colas de
 mensajes de 64 MiB o 65 536 mensajes por sentido (el worker espera; la página descarta con aviso). Medido: 8 workers
-arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap.
+arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap. Un `Worker` que nadie escucha ni alcanza se termina
+al recogerlo el GC; los mensajes que esperaban en un puerto viajan con él al transferirlo. web-platform-tests de `workers`
+(a través del motor, sin los manejadores en Python del servidor de WPT): 519 de 963 subpruebas (53,9 %); lo que falta es
+sobre todo `SharedWorker`, workers anidados y pruebas que necesitan esos manejadores.
+
+Canvas 2D (`getContext('2d')`, `OffscreenCanvas` también en workers, `transferControlToOffscreen`): estado completo,
+transformaciones, trazados y `Path2D` (con datos SVG), relleno y trazo con guiones, uniones y extremos, gradientes
+lineales, radiales y cónicos, patrones, texto (`fillText`, `strokeText`, `measureText` completo, con las mismas fuentes y
+la misma selección que el layout), `drawImage` desde `img`, `video`, `canvas`, `OffscreenCanvas` e `ImageBitmap`,
+`getImageData`/`putImageData`, sombras, las 26 operaciones de composición y mezcla, `filter` (blur, color y
+`drop-shadow`), `clip`, `isPointInPath`/`isPointInStroke`, `toDataURL`, `toBlob`, `convertToBlob`, `ImageData`,
+`createImageBitmap` (también desde `Blob`). Rasteriza `rsm-gfx` sin `unsafe`: cada orden en una capa de su tamaño que se
+compone sobre el lienzo; la página pinta la instantánea del lienzo sin copiarla, y redibujarlo solo daña su caja.
+- Contaminación: una imagen de otro origen sin CORS (o un lienzo o patrón contaminados) impide leer los píxeles
+  (`SecurityError`).
+- Huella digital: lo que leen los scripts (`getImageData`, `toDataURL`, `toBlob`, `convertToBlob`) lleva una
+  perturbación mínima y estable por sitio y sesión: en uno de cada 32 píxeles visibles, elegido con una clave SipHash
+  aleatoria del proceso (uno por sitio) mezclada con el sitio, la posición y el color, cambia el bit menos significativo de
+  un canal. El mismo dibujo da lo mismo en el mismo sitio y sesión; ningún color cambia en más de 1. `measureText` usa
+  las fuentes que ya expone el layout, así que no revela más.
+- Límites: 384 MiB de píxeles de lienzos por página (incluidos sus workers), lados de hasta 32 767, 4 096 niveles de
+  `save()`, 4 Mi puntos por trazado; lo que no cabe se queda sin píxeles (`toDataURL` da `data:,`).
+- Comparado con Chrome 159 en 12 escenas propias de 300×200: diferencia media por canal de 0 a 2,4 (el texto, por el
+  hinting) y como mucho un 2,6 % de píxeles con más de 32 de diferencia. web-platform-tests de `html/canvas/element`:
+  1 813 de 3 851 subpruebas (47,1 %); las secciones de la API básica están entre el 82 y el 100 % (estado,
+  transformaciones, composición, sombras, trazados, estilos, imágenes, píxeles); lo que baja la cifra son propuestas
+  (`drawElementImage`, capas, HDR, gama amplia), el texto con fuentes web y `ImageBitmap` desde vídeo o con EXIF.
+- Extremo a extremo: una demo de Chart.js 4 (barras, rosco y líneas con relleno) se ve como en Chrome. En
+  stackoverflow.com la verificación de Cloudflare ya no falla con `undefined is not a constructor`: ahora pide
+  `contentWindow.eval` de un iframe (`Cannot read properties of null (reading "eval")`), que necesita iframes con documento.
 
 No soportado (las API ausentes faltan de verdad, no son simulacros):
-- Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers, CSP propia del worker
-  (hereda la de la página) y mensajes encolados en un puerto antes de transferirlo (se pierden). Un `Worker` sin
-  terminar sigue vivo aunque el script ya no lo alcance.
+- Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers y CSP propia del
+  worker (hereda la de la página).
+- Canvas: WebGL, `bitmaprenderer` y WebGPU (`getContext` devuelve null), `captureStream`, regiones de pulsación,
+  `drawFocusIfNeeded` y `scrollPathIntoView` (no hacen nada), fuentes web en el texto del lienzo (solo las del sistema),
+  `getTransform` devuelve un objeto con `a`..`f` (no hay `DOMMatrix`), `currentcolor` es negro, `alpha: false` solo
+  pinta el fondo negro inicial, gama amplia y HDR, y no hay codificador JPEG ni WebP (se entrega PNG, como permite el
+  estándar). Con `crossorigin` se da la imagen por limpia si cargó (el motor la pide con CORS).
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
   (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.
@@ -331,7 +367,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `load` no devuelve fuentes; no existe `FontFace`.
 - Web Animations, API de pantalla completa y popover.
 - `WebSocket`, `EventSource`, `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
-- Contextos de canvas, WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
+- WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
@@ -367,8 +403,11 @@ No soportado o pendiente:
   presupuesto en bytes), al ritmo del refresco del monitor y sin esperar a scripts ni a layout. Solo el del documento:
   las cajas con barra propia y las páginas con fondos fijos o `sticky` dentro de transformaciones los mueve la página.
   Medido en es.wikipedia.org/wiki/España a 1400×900: 1,2-1,5 ms de mediana por fotograma y 16,7 ms entre fotogramas
-  (máximo 17-33 ms); 103 MB de memoria privada del renderer al cargar y 125 MB tras recorrerla. De esa memoria, el heap
-  de JavaScript es lo mayor (unos 36 MB; en elpais.com, 65 de 92 MB): pendiente de reducir en `rsm-js`.
+  (máximo 17-33 ms).
+- Memoria privada del renderer 9 s después de cargar (mediana de 3): elpais.com 114 MB, github.com/rust-lang/rust
+  103 MB, duckduckgo.com 83 MB y es.wikipedia.org/wiki/España 88 MB (antes 139, 137, 112 y 103). Con la página
+  quieta se recoge la basura de los scripts y se compactan sus tablas (unos 14 ms, como mucho cada 30 s), y el
+  ejecutable usa el montón por segmentos de Windows (`crates/browser/rsmium.manifest`).
 - Mientras llega el documento, estilos y layout no se recalculan con cada trozo de red sino dejando entre pasadas el
   doble de lo que costó la última, y el renderer no atiende mensajes más de 12 ms seguidos sin pasar por la pantalla:
   en la portada de theguardian.com el primer pintado baja de 4,4-6,9 s a 0,5-0,7 s (mediana de 5 cargas: 0,56 s) y la carga

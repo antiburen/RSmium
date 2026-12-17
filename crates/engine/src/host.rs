@@ -549,4 +549,7 @@ pub struct ScriptOptions {
     pub time_zone: Vec<TimeChange>,
     /// Presupuesto de workers y lienzos, comun a los documentos de una pagina y sus marcos.
     pub budget: PageBudget,
+    /// Perturbar los pixeles que leen los scripts de los lienzos (defensa contra la huella
+    /// digital). Solo se desactiva para medir conformidad.
+    pub canvas_noise: bool,
 }

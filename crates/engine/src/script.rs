@@ -69,6 +69,8 @@ pub(crate) struct Queue {
     pub resources: Vec<NodeId>,
     /// `<img>` cuya imagen puede ser otra, y si la cambiaron sus atributos.
     pub images: Vec<(NodeId, bool)>,
+    /// Contenido nuevo de `<canvas>` (el ultimo de cada uno).
+    pub canvases: Vec<(NodeId, Option<w::Bitmap>)>,
     /// Se quito algun nodo.
     pub removed: bool,
     /// Elementos cuyo texto cambio.
@@ -122,14 +124,14 @@ pub(crate) struct Script {
 
 impl Script {
     /// Crea la ventana, que se queda con el parser. `doc` es (URL, tipo, codificacion) del
-    /// documento y `clock`, el origen de su reloj y el adelanto actual. Falla si el motor JS
-    /// no arranca.
-    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration), frame: Option<&host::FrameOptions>, waker: host::Waker) -> Result<Script, String> {
-        let ((url, content_type, charset), (start, ahead)) = (doc, clock);
+    /// documento; `clock`, el origen de su reloj y el adelanto actual, y `env`, con que despertar
+    /// al motor y sus fuentes. Falla si el motor JS no arranca.
+    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration), frame: Option<&host::FrameOptions>, env: (host::Waker, std::sync::Arc<rsm_text::FontDb>)) -> Result<Script, String> {
+        let ((url, content_type, charset), (start, ahead), (waker, fonts)) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
         let clock = Rc::new(Clock { start, ahead: Cell::new(ahead) });
-        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), warned: false, waker, threads: None };
+        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), warned: false, waker, threads: None, kit: None, fonts };
         let options = w::WindowOptions {
             url: url.as_str().to_string(),
             referrer: o.referrer.clone(),
@@ -146,6 +148,7 @@ impl Script {
             origin: frame.map(|f| f.origin.clone()),
             base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
             budget: o.budget.clone(),
+            canvas_noise: o.canvas_noise,
         };
         let mut window = w::Window::with_parser(Box::new(bridge), options, parser)?;
         let zone: Vec<(i64, i32)> = o.time_zone.iter().map(|c| (c.from_ms, c.offset_min)).collect();
@@ -209,12 +212,16 @@ struct Bridge {
     waker: host::Waker,
     /// Servicios de los workers, creados con el primero.
     threads: Option<std::sync::Arc<dyn w::ThreadServices>>,
+    /// Rasterizador y texto de los lienzos, creados con el primero.
+    kit: Option<std::sync::Arc<crate::canvas2d::CanvasKit>>,
+    fonts: std::sync::Arc<rsm_text::FontDb>,
 }
 
 /// Lo que los workers piden desde su hilo: la criptografia del anfitrion y despertar al motor.
 struct Threads {
     crypto: std::sync::Arc<dyn host::ThreadCrypto>,
     waker: host::Waker,
+    kit: Option<std::sync::Arc<crate::canvas2d::CanvasKit>>,
 }
 
 impl w::ThreadServices for Threads {
@@ -233,9 +240,23 @@ impl w::ThreadServices for Threads {
     fn wake(&self) {
         (self.waker)();
     }
+    fn canvas_backend(&self) -> Option<Box<dyn w::CanvasBackend>> {
+        Some(Box::new(crate::canvas2d::GfxCanvas::new(self.kit.clone()?)))
+    }
+    fn decode_image(&self, bytes: &[u8]) -> Option<w::Bitmap> {
+        crate::canvas2d::decode(bytes)
+    }
 }
 
 impl Bridge {
+    /// Rasterizador de lienzos de la pagina (tambien para sus workers).
+    fn kit(&mut self) -> Option<std::sync::Arc<crate::canvas2d::CanvasKit>> {
+        if self.kit.is_none() {
+            self.kit = Some(crate::canvas2d::CanvasKit::new(self.fonts.clone()));
+        }
+        self.kit.clone()
+    }
+
     /// Usa la vista prestada. Fuera de un prestamo (no deberia ocurrir) responde `d`.
     fn view<R>(&mut self, d: R, f: impl FnOnce(&mut View, Instant) -> R) -> R {
         let now = self.clock.now();
@@ -653,10 +674,42 @@ impl w::Host for Bridge {
     fn random_bytes(&mut self, out: &mut [u8]) {
         self.services((), |s| s.random_bytes(out));
     }
+    fn canvas_backend(&mut self) -> Option<Box<dyn w::CanvasBackend>> {
+        Some(Box::new(crate::canvas2d::GfxCanvas::new(self.kit()?)))
+    }
+    fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<w::ImageSource> {
+        self.view(None, |v, _| {
+            let e = doc.element(node)?;
+            // Con `crossorigin` el motor pide la imagen con CORS: si llego, paso la comprobacion.
+            let cors = e.attr("crossorigin").is_some();
+            if e.is_html("video") {
+                let url = v.shared.media.borrow().state(node).map(|s| s.current_src)?;
+                let img = v.shared.media.borrow_mut().picture(node, f32::MAX)?;
+                return Some(w::ImageSource { bitmap: w::Bitmap::new(img.width, img.height, img.data.clone())?, url, cors });
+            }
+            let (img, status, _) = v.shared.node_image(node)?;
+            if status != crate::images::Status::Ready {
+                return None;
+            }
+            let b = v.shared.images.borrow_mut().natural_bitmap(&img.key)?;
+            Some(w::ImageSource { bitmap: w::Bitmap::new(b.width, b.height, b.data.clone())?, url: img.key.to_string(), cors })
+        })
+    }
+    fn canvas_frame(&mut self, _doc: &Document, node: NodeId, frame: Option<w::Bitmap>) {
+        let mut q = self.q.borrow_mut();
+        q.canvases.retain(|c| c.0 != node);
+        if q.canvases.len() < MAX_QUEUED {
+            q.canvases.push((node, frame));
+        }
+    }
+    fn decode_image(&mut self, bytes: &[u8]) -> Option<w::Bitmap> {
+        crate::canvas2d::decode(bytes)
+    }
     fn thread_services(&mut self) -> Option<std::sync::Arc<dyn w::ThreadServices>> {
         if self.threads.is_none() {
             let crypto = self.services(None, |s| s.thread_crypto())?;
-            self.threads = Some(std::sync::Arc::new(Threads { crypto, waker: self.waker.clone() }));
+            let kit = self.kit();
+            self.threads = Some(std::sync::Arc::new(Threads { crypto, waker: self.waker.clone(), kit }));
         }
         self.threads.clone()
     }

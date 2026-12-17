@@ -1185,6 +1185,7 @@ impl App {
             | PageEvent::Reload { page }
             | PageEvent::Audible { page, .. }
             | PageEvent::Fullscreen { page, .. }
+            | PageEvent::VideoFrame { page }
             | PageEvent::Gone { page, .. } => *page,
         };
         let Some((w, t)) = self.find_page(page) else { return };
@@ -1196,6 +1197,14 @@ impl App {
                     let win = &mut self.windows[w];
                     let (cx, cy, _, _) = win.layout.content_px;
                     win.damage_page(damage.iter().map(|r| rsm_sys::window::Rect::new(r.x + cx, r.y + cy, r.width, r.height)));
+                }
+            }
+            PageEvent::VideoFrame { page } => {
+                if active {
+                    let win = &mut self.windows[w];
+                    let (cx, cy, _, _) = win.layout.content_px;
+                    // Solo el rectangulo del video: ni la pagina ni la interfaz se vuelven a pintar.
+                    win.damage_page(self.s.procs.videos(page).iter().map(|v| rsm_sys::window::Rect::new(v.area.x + cx, v.area.y + cy, v.area.width, v.area.height)));
                 }
             }
             PageEvent::Title { title, .. } => {

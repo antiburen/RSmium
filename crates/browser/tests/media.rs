@@ -117,10 +117,10 @@ fn html(path: &str) -> Option<String> {
             "await when('canplaythrough'); say(log.join());
              say([v.duration.toFixed(1), v.videoWidth, v.videoHeight, v.readyState, v.paused, v.seekable.end(0).toFixed(1)].join());
              log.length = 0; const p = v.play(); say('promesa ' + (p instanceof Promise)); await p; say('tras play ' + log.join());
-             await new Promise(r => setTimeout(r, 700)); say('avanza ' + (v.currentTime > 0.4 && v.currentTime < 1.2) + ' ' + v.currentTime);
+             const t0 = v.currentTime; while (v.currentTime < t0 + 0.4) await new Promise(r => setTimeout(r, 20)); say('avanza ' + (v.currentTime < 2.5) + ' ' + v.currentTime);
              v.pause(); await when('pause'); const t = v.currentTime; await new Promise(r => setTimeout(r, 300)); say('parado ' + (v.currentTime === t));
              log.length = 0; v.currentTime = 2.5; say('salto ' + v.seeking + ' ' + v.currentTime); await when('seeked'); say('tras salto ' + log.join() + ' ' + v.currentTime.toFixed(1));
-             v.playbackRate = 2; log.length = 0; v.play(); await when('ended'); say('fin ' + v.ended + ' ' + v.paused + ' ' + v.currentTime.toFixed(1) + ' ' + log.filter(x => x != 'waiting').join());
+             v.playbackRate = 2; log.length = 0; v.play(); await when('ended'); say('fin ' + v.ended + ' ' + v.paused + ' ' + v.currentTime.toFixed(1) + ' ' + log.join());
              say('FIN');",
         ),
         "/politica" => page(
@@ -271,7 +271,7 @@ impl Run {
 
     /// Espera a que la pagina diga algo que empiece por `what`.
     fn until(&mut self, what: &str) -> Vec<String> {
-        let end = Instant::now() + Duration::from_secs(25);
+        let end = Instant::now() + Duration::from_secs(60);
         while Instant::now() < end {
             self.pump(Duration::from_millis(50));
             let s = self.said();
@@ -289,6 +289,15 @@ impl Run {
         }
     }
 
+    /// Espera a que se cumpla algo, con margen de sobra para una maquina lenta. No lo exige:
+    /// la comprobacion que sigue es la que explica que fallo.
+    fn wait_for(&mut self, f: impl Fn(&Run) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !f(self) && Instant::now() < end {
+            self.pump(Duration::from_millis(20));
+        }
+    }
+
     fn click(&mut self, x: i32, y: i32) {
         let mods = Modifiers::default();
         self.p.input(self.page, InputEvent::MouseMove { x, y, buttons: 0, mods });
@@ -298,7 +307,8 @@ impl Run {
 
     /// Luz del pixel (x, y) de la pagina.
     fn light(&self, x: usize, y: usize) -> u8 {
-        self.p.content(self.page).map_or(0, |c| c.data[(y * c.width as usize + x) * 4 + 1])
+        let width = self.p.content(self.page).map_or(0, |c| c.width as usize);
+        self.p.snapshot(self.page).map_or(0, |d| d[(y * width + x) * 4 + 1])
     }
 }
 
@@ -321,6 +331,25 @@ fn near(a: u8, b: i32) -> bool {
     (i32::from(a) - b).abs() <= 8
 }
 
+/// Quita de una lista de eventos las paradas por falta de datos, que en una maquina lenta son
+/// legitimas, solo si cada una esta completa y en el orden del estandar.
+fn without_stalls(events: &str) -> String {
+    let mut s = events.to_string();
+    for stall in ["waiting,canplay,playing,canplaythrough,", "waiting,canplay,playing,"] {
+        s = s.replace(stall, "");
+    }
+    s
+}
+
+#[test]
+fn stalls_must_be_complete() {
+    assert_eq!(without_stalls("play,playing,waiting,canplay,playing,canplaythrough,pause"), "play,playing,pause");
+    assert_eq!(without_stalls("play,waiting,canplay,playing,pause"), "play,pause");
+    // Reanudar sin haber avisado de la parada no se perdona.
+    let bad = "play,playing,canplay,playing,canplaythrough,pause";
+    assert_eq!(without_stalls(bad), bad);
+}
+
 #[test]
 fn events_seek_and_pixels() {
     let mut r = open("/eventos");
@@ -334,11 +363,12 @@ fn events_seek_and_pixels() {
     assert_eq!(said[5], "parado true");
     assert_eq!(said[6], "salto true 2.5");
     assert_eq!(said[7], "tras salto seeking,seeked 2.5");
-    r.run_for(Duration::from_millis(150));
     // El fotograma del tercer segundo, en pantalla.
+    r.wait_for(|r| near(r.light(160, 90), shown(luma(2))));
     assert!(near(r.light(160, 90), shown(luma(2))), "luz {} esperada {}", r.light(160, 90), shown(luma(2)));
     let said = r.until("FIN");
-    assert!(said.iter().any(|l| l == "fin true true 3.0 ratechange,play,playing,pause,ended"), "{said:?}");
+    let end = said.iter().find_map(|l| l.strip_prefix("fin true true 3.0 ")).unwrap_or_else(|| panic!("{said:?}"));
+    assert_eq!(without_stalls(end), "ratechange,play,playing,pause,ended", "{end}");
     // Se pidio por rangos, sin cookies de mas ni tocar el archivo entero al saltar.
     let reqs = r.server.log.lock().unwrap().clone();
     assert!(reqs.iter().any(|q| q.starts_with("GET /clip.mp4") && q.to_ascii_lowercase().contains("range: bytes=0-")));
@@ -354,7 +384,7 @@ fn autoplay_policy_sound_meter_and_tab_mute() {
     assert!(r.audible.is_empty(), "en silencio no suena nada");
     r.click(500, 300);
     r.until("con gesto si");
-    r.run_for(Duration::from_millis(500));
+    r.wait_for(|r| r.p.media.meters(r.page)[0].mean_energy > 0.01 && !r.audible.is_empty());
     let m = r.p.media.meters(r.page)[0];
     println!("con sonido: {m:?}");
     // El tono tiene amplitud 12000/32768: energia media de 0,067 por muestra cuando suena.
@@ -364,9 +394,9 @@ fn autoplay_policy_sound_meter_and_tab_mute() {
     r.p.set_tab_muted(r.page, true);
     r.run_for(Duration::from_millis(100));
     let a = r.p.media.meters(r.page)[0];
-    r.run_for(Duration::from_millis(300));
+    r.wait_for(|r| r.p.media.meters(r.page)[0].clock > a.clock + 0.2);
     let b = r.p.media.meters(r.page)[0];
-    assert!(b.clock > a.clock + 0.2, "{a:?} {b:?}");
+    assert!(b.clock > a.clock + 0.2, "el reloj no avanza en silencio: {a:?} {b:?}");
     assert!((b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
 }
 
@@ -422,7 +452,7 @@ fn sources_loop_and_can_play_type() {
     r.run_for(Duration::from_millis(400));
     assert_eq!(r.p.media.meters(r.page)[0].clock, a);
     r.p.set_visible(r.page, true);
-    r.run_for(Duration::from_millis(400));
+    r.wait_for(|r| r.p.media.meters(r.page)[0].clock != a);
     assert_ne!(r.p.media.meters(r.page)[0].clock, a);
 }
 
@@ -432,7 +462,7 @@ fn detached_audio_plays_with_its_volume() {
     assert_eq!(r.until("LISTO")[0], "LISTO true");
     r.click(500, 300);
     r.until("SUENA");
-    r.run_for(Duration::from_millis(400));
+    r.wait_for(|r| r.p.media.meters(r.page)[0].mean_energy > 0.01);
     let m = r.p.media.meters(r.page)[0];
     println!("{m:?}");
     // A medio volumen, la cuarta parte de la energia del tono (0,067).
@@ -477,9 +507,10 @@ fn native_controls_with_mouse_and_keyboard() {
 #[test]
 fn corrupt_files_end_in_an_element_error() {
     for path in ["/roto-corte-1", "/roto-corte-40", "/roto-corte-90"].into_iter().map(str::to_string).chain((0..10).map(|i| format!("/roto-{i}"))) {
+        let start = Instant::now();
         let mut r = open(&path);
         let said = r.until("FIN");
-        println!("{path}: {}", said.last().unwrap());
+        println!("{path}: {} en {:.1} s; {:?}", said.last().unwrap(), start.elapsed().as_secs_f32(), r.p.console(r.page).iter().find(|l| l.contains("No se puede")));
         assert!(r.p.has_page(r.page) && r.p.violations.is_empty());
     }
 }

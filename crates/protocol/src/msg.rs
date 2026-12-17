@@ -153,6 +153,8 @@ wire_enum! {
         PortClose = 66 { page: PageId, doc: DocumentId, port: u64 },
         /// El elemento del marco tiene caja en la pagina, o dejo de tenerla (`display: none`).
         FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
+        /// Videos de la superficie `surface` a partir de su proximo `FrameReady`.
+        VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> },
     }
 }
 
@@ -403,6 +405,7 @@ impl ToBrowser {
                     no_controls(c, "tipo")
                 })
             }
+            VideoLayers { videos, .. } => check(videos.len() <= 16 && videos.iter().all(|v| v.dest.is_sane() && v.area.is_sane() && v.dest.width > 0 && v.dest.height > 0), "videos"),
             ClipboardWrite { text, .. } => max_len(text, limits::MAX_CLIPBOARD_TEXT, "portapapeles"),
             SameDocumentNavigation { url, .. } => check_url(url),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),

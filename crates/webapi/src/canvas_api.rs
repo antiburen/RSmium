@@ -53,6 +53,16 @@ impl Bitmap {
     }
 }
 
+/// Imagen de un elemento para el lienzo y de donde vino, para decidir si lo contamina.
+#[derive(Clone, Debug)]
+pub struct ImageSource {
+    pub bitmap: Bitmap,
+    /// URL de la que salio la imagen (tras redirecciones, si se conocen).
+    pub url: String,
+    /// Se pidio y se obtuvo con CORS (`crossorigin`).
+    pub cors: bool,
+}
+
 /// Orden de un trazado.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathVerb {
