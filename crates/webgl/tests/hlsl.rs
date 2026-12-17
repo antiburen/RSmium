@@ -148,3 +148,82 @@ fn struct_ctor_uniform_array_and_vector_index() {
           gl_FragColor = vec4(mix(c, vec3(1.0, 0.8, 0.2), v), 1.0); }",
     );
 }
+
+fn build3(vs: &str, fs: &str) -> (String, String) {
+    let o = Options { max_draw_buffers: 8, webgl2: true, ..Options::default() };
+    let v = compile(vs, Stage::Vertex, &o).unwrap_or_else(|e| panic!("vs: {e}\n{vs}"));
+    let f = compile(fs, Stage::Fragment, &o).unwrap_or_else(|e| panic!("fs: {e}\n{fs}"));
+    let p = link::link(Rc::new(v), Rc::new(f), &[]).unwrap_or_else(|e| panic!("link: {e}"));
+    let out = hlsl::emit(&p).unwrap_or_else(|e| panic!("hlsl: {e}"));
+    if let Err(e) = d3d_compile(&out.vs, hlsl::VS_ENTRY, DStage::Vertex) {
+        panic!("vs no compila: {e}\n{}", numbered(&out.vs));
+    }
+    if let Err(e) = d3d_compile(&out.ps, hlsl::PS_ENTRY, DStage::Pixel) {
+        panic!("ps no compila: {e}\n{}", numbered(&out.ps));
+    }
+    (out.vs, out.ps)
+}
+
+#[test]
+fn glsl_es3_features() {
+    build3(
+        r#"#version 300 es
+        layout(location = 0) in vec3 pos;
+        in ivec2 id;
+        in uvec4 bits;
+        uniform Camera { mat4 view; layout(row_major) mat4 proj; vec3 eye; float time; } cam;
+        layout(std140) uniform Lights { vec4 color[4]; mat3 basis; int count; };
+        uniform mat2x3 skew;
+        flat out int vid;
+        flat out uvec2 vbits;
+        out vec3 world;
+        centroid out vec2 uv;
+        float[3] weights(float k) { return float[3](k, k * 2.0, k * 3.0); }
+        void main() {
+            float w[3] = weights(cam.time);
+            vec3 s = skew * vec2(1.0, 2.0);
+            int n = 0;
+            for (int i = 0; i < count; ++i) { n += i; }
+            while (n > 10) { n -= 3; }
+            do { n++; } while (n < 2);
+            switch (n % 3) { case 0: s.x += 1.0; break; case 1: s.y += 1.0; break; default: s.z = float(n); }
+            uint u = bits.x ^ (bits.y << 2u) | ~bits.z;
+            vbits = uvec2(u, bits.w >> 1);
+            vid = gl_VertexID + gl_InstanceID + id.x;
+            world = basis * pos + s + color[1].rgb * w[2] + cam.eye;
+            uv = pos.xy;
+            gl_Position = cam.proj * cam.view * vec4(pos, 1.0);
+        }"#,
+        r#"#version 300 es
+        precision highp float;
+        precision highp sampler3D;
+        precision highp sampler2DArray;
+        precision highp sampler2DShadow;
+        precision highp isampler2D;
+        uniform sampler2D tex;
+        uniform sampler3D vol;
+        uniform sampler2DArray layers;
+        uniform sampler2DShadow shadow;
+        uniform samplerCube env;
+        uniform isampler2D ids;
+        flat in int vid;
+        flat in uvec2 vbits;
+        in vec3 world;
+        centroid in vec2 uv;
+        layout(location = 0) out vec4 color;
+        layout(location = 1) out ivec2 extra;
+        void main() {
+            vec4 a = texture(tex, uv) + textureLod(tex, uv, 1.0) + textureOffset(tex, uv, ivec2(1, -1)) + texelFetch(tex, ivec2(3, 4), 0);
+            vec4 b = texture(vol, world) + texture(layers, vec3(uv, 2.0)) + textureGrad(tex, uv, vec2(0.1), vec2(0.1)) + textureProj(tex, vec3(uv, 2.0));
+            float sh = texture(shadow, vec3(uv, 0.5)) + textureProj(shadow, vec4(uv, 0.5, 2.0));
+            ivec2 sz = textureSize(tex, 0) + textureSize(layers, 0).xy;
+            ivec4 iv = texture(ids, uv) + texelFetch(ids, ivec2(0), 0);
+            vec4 e = texture(env, normalize(world));
+            float d = dFdx(world.x) + length(fwidth(uv));
+            bool nanv = isnan(world.x) || any(isinf(world));
+            color = a + b + e + vec4(sh, d, float(sz.x + iv.x + vid), nanv ? 1.0 : 0.0) + vec4(unpackHalf2x16(packHalf2x16(uv)), round(world.x), roundEven(world.y));
+            extra = ivec2(vbits) + iv.yz;
+            gl_FragDepth = 0.5;
+        }"#,
+    );
+}

@@ -60,6 +60,9 @@ pub struct Varying {
     pub cols: u8,
     pub vs_var: VarId,
     pub fs_var: VarId,
+    /// Interpolacion y tipo de las filas (las planas y las enteras van en filas propias).
+    pub interp: Interp,
+    pub scalar: Scalar,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +70,187 @@ pub struct Attrib {
     pub var: ActiveVar,
     pub location: u32,
     pub vs_var: VarId,
+}
+
+/// Miembro de un bloque de uniformes, con su disposicion `std140`.
+#[derive(Clone, Debug)]
+pub struct BlockUniform {
+    /// Nombre de GL (`Bloque.miembro`, `Bloque.m[0]`, `Bloque.s.f`).
+    pub var: ActiveVar,
+    pub offset: u32,
+    pub array_stride: u32,
+    pub matrix_stride: u32,
+    pub row_major: bool,
+}
+
+/// Bloque de uniformes enlazado (cada elemento de una matriz de bloques es uno).
+#[derive(Clone, Debug)]
+pub struct LinkedBlock {
+    /// Nombre de GL (`Bloque` o `Bloque[2]`).
+    pub name: String,
+    pub data_size: u32,
+    pub members: Vec<BlockUniform>,
+    /// Ranura del `cbuffer` en cada etapa que lo usa (`b2` en adelante).
+    pub slot_vs: Option<u32>,
+    pub slot_fs: Option<u32>,
+    /// Bloque de cada sombreador: (bloque, elemento).
+    pub vs: Option<(u32, u32)>,
+    pub fs: Option<(u32, u32)>,
+}
+
+/// Bloques de uniformes por etapa (Direct3D tiene 14 ranuras: 2 para los uniformes sueltos).
+pub const MAX_BLOCKS_PER_STAGE: u32 = 12;
+pub const MAX_BLOCK_BYTES: u32 = 65536;
+
+/// Alineacion y tamano en `std140`.
+pub fn std140(sh: &Shader, t: Ty, row_major: bool) -> (u32, u32) {
+    let one = |t: Ty| -> (u32, u32) {
+        match t.kind {
+            Kind::Vec(_, n) => {
+                let size = 4 * n as u32;
+                (if n == 3 { 16 } else { size }, size)
+            }
+            Kind::Mat(c, r) => {
+                let n = if row_major { r } else { c } as u32;
+                (16, 16 * n)
+            }
+            Kind::Struct(i) => {
+                let mut off = 0u32;
+                let mut align = 16u32;
+                for f in &sh.structs[i as usize].fields {
+                    let (a, s) = std140(sh, f.1, row_major);
+                    off = off.div_ceil(a) * a + s;
+                    align = align.max(a);
+                }
+                (align, off.div_ceil(16) * 16)
+            }
+            _ => (4, 4),
+        }
+    };
+    if t.array > 0 {
+        let (a, s) = one(t.elem());
+        let stride = s.max(a).div_ceil(16) * 16;
+        (16, stride.saturating_mul(t.array))
+    } else {
+        one(t)
+    }
+}
+
+/// Paso de los elementos de una matriz de elementos en `std140`.
+pub fn std140_stride(sh: &Shader, elem: Ty, row_major: bool) -> u32 {
+    let (a, s) = std140(sh, elem, row_major);
+    s.max(a).div_ceil(16) * 16
+}
+
+/// Desplazamientos de los campos de una estructura en `std140`.
+pub fn std140_offsets(sh: &Shader, sid: u32, rows: &[bool]) -> Vec<u32> {
+    let mut off = 0u32;
+    let mut out = Vec::new();
+    for (k, f) in sh.structs[sid as usize].fields.iter().enumerate() {
+        let rm = rows.get(k).copied().unwrap_or(false);
+        let (a, s) = std140(sh, f.1, rm);
+        off = off.div_ceil(a) * a;
+        out.push(off);
+        off += s;
+    }
+    out
+}
+
+/// Miembros con nombre de GL de un tipo dentro de un bloque.
+fn block_members(sh: &Shader, t: Ty, name: String, base: u32, row_major: bool, prec: Prec, out: &mut Vec<BlockUniform>) {
+    match t.kind {
+        Kind::Struct(sid) => {
+            let n = t.array.max(1);
+            let stride = std140_stride(sh, t.elem(), row_major);
+            let offs = std140_offsets(sh, sid, &vec![row_major; sh.structs[sid as usize].fields.len()]);
+            for k in 0..n {
+                let prefix = if t.array > 0 { format!("{name}[{k}]") } else { name.clone() };
+                for (f, o) in sh.structs[sid as usize].fields.iter().zip(&offs) {
+                    block_members(sh, f.1, format!("{prefix}.{}", f.0), base + k * stride + o, row_major, f.2, out);
+                }
+            }
+        }
+        _ => {
+            let elem = t.elem();
+            let array_stride = if t.array > 0 { std140_stride(sh, elem, row_major) } else { 0 };
+            let matrix_stride = if elem.is_matrix() { 16 } else { 0 };
+            let gl = if t.array > 0 { format!("{name}[0]") } else { name };
+            out.push(BlockUniform {
+                var: ActiveVar { name: gl, ty: elem, size: t.array.max(1), prec },
+                offset: base,
+                array_stride,
+                matrix_stride,
+                row_major: row_major && elem.is_matrix(),
+            });
+        }
+    }
+}
+
+/// Elementos de los bloques de un sombreador: (bloque, elemento, nombre de GL, usado).
+fn block_elems(sh: &Shader) -> Vec<(u32, u32, String, bool)> {
+    let mut out = Vec::new();
+    for (bid, b) in sh.blocks.iter().enumerate() {
+        let used = sh.vars.iter().any(|v| v.used && matches!(v.storage, Storage::Block(x) | Storage::BlockMember(x, _) if x == bid as u32));
+        for k in 0..b.array.max(1) {
+            let name = if b.array > 0 { format!("{}[{k}]", b.name) } else { b.name.to_string() };
+            out.push((bid as u32, k, name, used));
+        }
+    }
+    out
+}
+
+/// Bloques de los dos sombreadores, emparejados por nombre.
+fn link_blocks(vs: &Shader, fs: &Shader) -> Result<Vec<LinkedBlock>, LinkError> {
+    let mut out: Vec<LinkedBlock> = Vec::new();
+    for (stage, sh) in [(Stage::Vertex, vs), (Stage::Fragment, fs)] {
+        let mut slots = 0u32;
+        for (bid, elem, name, used) in block_elems(sh) {
+            let b = &sh.blocks[bid as usize];
+            let ty = Ty { kind: Kind::Struct(b.struct_id), array: 0 };
+            let mut members = Vec::new();
+            let offs = std140_offsets(sh, b.struct_id, &b.row_major);
+            for (i, f) in sh.structs[b.struct_id as usize].fields.iter().enumerate() {
+                block_members(sh, f.1, format!("{}.{}", b.name, f.0), offs[i], b.row_major[i], f.2, &mut members);
+            }
+            let size = std140(sh, ty, false).1.max(16);
+            if size > MAX_BLOCK_BYTES {
+                return err(format!("uniform block '{}' is too large", b.name));
+            }
+            let slot = if used {
+                slots += 1;
+                if slots > MAX_BLOCKS_PER_STAGE {
+                    return err("too many uniform blocks");
+                }
+                Some(slots - 1)
+            } else {
+                None
+            };
+            match out.iter_mut().find(|l| l.name == name) {
+                Some(l) => {
+                    let same = l.data_size == size
+                        && l.members.len() == members.len()
+                        && l.members.iter().zip(&members).all(|(a, b)| a.var == b.var && a.offset == b.offset && a.row_major == b.row_major);
+                    if !same {
+                        return err(format!("uniform block '{}' differs between the vertex and fragment shaders", b.name));
+                    }
+                    l.fs = Some((bid, elem));
+                    l.slot_fs = slot;
+                }
+                None => {
+                    let mut l = LinkedBlock { name, data_size: size, members, slot_vs: None, slot_fs: None, vs: None, fs: None };
+                    if stage == Stage::Vertex {
+                        l.vs = Some((bid, elem));
+                        l.slot_vs = slot;
+                    } else {
+                        l.fs = Some((bid, elem));
+                        l.slot_fs = slot;
+                    }
+                    out.push(l);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Programa enlazado.
@@ -86,6 +270,8 @@ pub struct Program {
     pub fs_textures: u32,
     /// Salidas de color del sombreador de fragmentos.
     pub color_outputs: u32,
+    /// Bloques de uniformes (WebGL 2).
+    pub blocks: Vec<LinkedBlock>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,17 +474,33 @@ pub fn link(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)]) -> Resul
                 }
                 let (cols, rows) = pack_shape(fv.ty);
                 let n = fv.ty.array.max(1);
-                varyings.push(Varying { name: fv.name.clone(), ty: fv.ty, row: 0, col: 0, rows, cols, vs_var: vid, fs_var: fid });
+                let scalar = fv.ty.scalar().unwrap_or(Scalar::Float);
+                let interp = if scalar != Scalar::Float { Interp::Flat } else { fv.interp };
+                varyings.push(Varying { name: fv.name.clone(), ty: fv.ty, row: 0, col: 0, rows, cols, vs_var: vid, fs_var: fid, interp, scalar });
                 shapes.push((cols, rows * n));
             }
         }
     }
-    let Some(places) = pack_varyings(&shapes, caps::MAX_VARYING_VECTORS) else { return err("Could not pack varying: too many varyings") };
-    for (v, (r, c)) in varyings.iter_mut().zip(places) {
-        v.row = r;
-        v.col = c;
+    // Se comprueba el empaquetado de GLSL con todos; en HLSL las filas planas o enteras van aparte.
+    if pack_varyings(&shapes, caps::MAX_VARYING_VECTORS).is_none() {
+        return err("Could not pack varying: too many varyings");
     }
-    let varying_rows = varyings.iter().map(|v| v.row + v.rows * v.ty.array.max(1)).max().unwrap_or(0);
+    let smooth: Vec<usize> = (0..varyings.len()).filter(|&i| varyings[i].interp != Interp::Flat).collect();
+    let sshapes: Vec<(u8, u32)> = smooth.iter().map(|&i| shapes[i]).collect();
+    let places = pack_varyings(&sshapes, caps::MAX_VARYING_VECTORS).unwrap_or_default();
+    for (&i, (r, c)) in smooth.iter().zip(places) {
+        varyings[i].row = r;
+        varyings[i].col = c;
+    }
+    let mut varying_rows = smooth.iter().map(|&i| varyings[i].row + varyings[i].rows * varyings[i].ty.array.max(1)).max().unwrap_or(0);
+    for v in varyings.iter_mut().filter(|v| v.interp == Interp::Flat) {
+        v.row = varying_rows;
+        v.col = 0;
+        varying_rows += v.rows * v.ty.array.max(1);
+    }
+    if varying_rows > caps::MAX_VARYING_VECTORS + 1 {
+        return err("Could not pack varying: too many varyings");
+    }
     // ---- uniformes ----
     let mut leaves = Leaves { sh: &vs, out: Vec::new(), reg: 0 };
     let mut roots = Vec::new();
@@ -419,10 +621,16 @@ pub fn link(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)]) -> Resul
         }
     };
     let _ = names;
-    Ok(Program { vs, fs, attribs, uniforms, roots, regs, varyings, varying_rows, vs_textures: slots[0], fs_textures: slots[1], color_outputs })
+    let blocks = link_blocks(&vs, &fs)?;
+    Ok(Program { blocks, vs, fs, attribs, uniforms, roots, regs, varyings, varying_rows, vs_textures: slots[0], fs_textures: slots[1], color_outputs })
 }
 
 impl Program {
+    /// Bloque enlazado de un bloque de un sombreador.
+    pub fn block_of(&self, stage: Stage, bid: u32, elem: u32) -> Option<(usize, &LinkedBlock)> {
+        self.blocks.iter().enumerate().find(|(_, b)| if stage == Stage::Vertex { b.vs == Some((bid, elem)) } else { b.fs == Some((bid, elem)) })
+    }
+
     /// `getUniformLocation`: hoja y elemento.
     pub fn uniform_location(&self, name: &str) -> Option<(u32, u32)> {
         if name.is_empty() || name.len() > 1024 {

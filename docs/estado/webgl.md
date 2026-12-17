@@ -20,7 +20,21 @@ Apéndice A, identificadores reservados, longitud de tokens, anidamiento, recurs
   terminan necesitan un lienzo 2D que el arnés no tiene); una escena de three.js en el navegador entero, contra Chrome:
   las 64 medias de color a 1 nivel como mucho.
 
-No soportado: WebGL 2 y GLSL ES 3.00 (el analizador acepta buena parte de 3.00, pero no hay API ni traducción completa),
+WebGL 2, en curso: el compilador ya traduce GLSL ES 3.00 a HLSL (bloques de uniformes con disposición `std140` y
+`row_major`, varyings `flat` y enteros, salidas enteras y múltiples, todas las funciones de textura de 3.00 incluidas las
+de sombra, `Lod`, `Grad`, `Offset`, `Proj`, `texelFetch` y `textureSize`, `switch`, funciones que devuelven matrices de
+valores y bucles con declaraciones en la condición): 16 de 16 casos extraíbles de `conformance2/glsl3` (el resto de esa
+carpeta necesita la API). La capa de Direct3D admite los formatos con tamaño de WebGL 2 (enteros, `snorm`, `sRGB`,
+`R11G11B10F`, `RGB9_E5`, `RGB10_A2`, profundidad de 32 bits con plantilla), texturas 3D y matrices de texturas,
+resolución de multimuestreo, lectura y copia de buffers y hasta 14 buffers de constantes por dibujo. El estado de GL
+compartido (`rsm-webgl`, `gl/state2.rs`, `gl/cmd2.rs`, `gl/formats2.rs`) ya valida y codifica las órdenes de WebGL 2:
+formatos internos con tamaño y su conversión, texturas 3D y matrices, `texStorage*`, muestreadores, enlaces indexados
+de buffers y bloques de uniformes, `copyBufferSubData`, atributos enteros, `uniform*ui` y matrices no cuadradas,
+`clearBuffer*`, `blitFramebuffer`, multimuestreo, framebuffers de lectura y dibujo, `readBuffer` y consultas. Falta
+ejecutarlas en Direct3D y la API (`WebGL2RenderingContext`); mientras tanto `getContext('webgl2')` da null y three.js
+usa WebGL 1.
+
+No soportado: la API de WebGL 2 (ver arriba),
 `OffscreenCanvas` con WebGL, texturas comprimidas, multimuestreo (`antialias` se informa falso), `gl_PointSize` (los
 puntos miden un píxel y `gl_PointCoord` vale 0,5), muestrear texturas de profundidad, `copyTexImage2D` a formatos de
 luminancia o alfa (copia RGBA tal cual), conversión de espacio de color al subir imágenes, y los objetos de GL viven

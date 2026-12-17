@@ -64,6 +64,22 @@ struct UPath {
     off: Off,
     leaf: Option<u32>,
     elem: Option<String>,
+    /// Origen: `_u` (uniformes sueltos, un registro por hoja) o `_ub<n>` (bloque `std140`).
+    buf: String,
+    std140: bool,
+    /// Componente de inicio dentro del registro (solo en `std140`).
+    comp: u32,
+    row_major: bool,
+}
+
+/// Copia de una matriz de elementos uniforme usada entera.
+#[derive(Clone, PartialEq)]
+struct Copy {
+    buf: String,
+    std140: bool,
+    row_major: bool,
+    reg: u32,
+    ty: Ty,
 }
 
 struct Em<'a> {
@@ -75,7 +91,9 @@ struct Em<'a> {
     tmp: u32,
     ind: usize,
     /// Copias de matrices de elementos uniformes usadas enteras: (registro, tipo, nombre).
-    copies: Vec<(u32, Ty, String)>,
+    copies: Vec<(Copy, String)>,
+    /// La funcion que se emite devuelve una matriz de elementos (por `out _ret`).
+    array_ret: bool,
 }
 
 fn indent(n: usize) -> String {
@@ -98,7 +116,7 @@ fn side_effects(e: &Expr) -> bool {
 impl<'a> Em<'a> {
     fn new(p: &'a Program, st: Stage) -> Em<'a> {
         let sh: &Shader = if st == Stage::Vertex { &p.vs } else { &p.fs };
-        Em { p, sh, st, helpers: Vec::new(), pre: Vec::new(), tmp: 0, ind: 0, copies: Vec::new() }
+        Em { p, sh, st, helpers: Vec::new(), pre: Vec::new(), tmp: 0, ind: 0, copies: Vec::new(), array_ret: false }
     }
 
     fn helper(&mut self, key: &str, code: impl FnOnce(&mut Self) -> Result<String, String>) -> Result<(), String> {
@@ -209,28 +227,88 @@ impl<'a> Em<'a> {
 
     // ---- uniformes ----
 
+    fn block_root(&self, bid: u32, elem: u32) -> Result<UPath, String> {
+        let (k, _) = self.p.block_of(self.st, bid, elem).ok_or("uniform block without layout")?;
+        let b = &self.sh.blocks[bid as usize];
+        Ok(UPath {
+            ty: Ty { kind: Kind::Struct(b.struct_id), array: 0 },
+            off: Off { k: 0, terms: Vec::new() },
+            leaf: None,
+            elem: None,
+            buf: format!("_ub{k}"),
+            std140: true,
+            comp: 0,
+            row_major: false,
+        })
+    }
+
     fn uniform_path(&mut self, e: &Expr) -> Result<Option<UPath>, String> {
         match &e.k {
-            Ek::Var(v) if self.sh.var(*v).storage == Storage::Uniform => {
-                let r = self.p.root(self.st, *v).ok_or("uniform without layout")?;
-                Ok(Some(UPath { ty: e.ty, off: Off { k: r.reg, terms: Vec::new() }, leaf: Some(r.leaf), elem: None }))
+            Ek::Var(v) => match self.sh.var(*v).storage {
+                Storage::Uniform => {
+                    let r = self.p.root(self.st, *v).ok_or("uniform without layout")?;
+                    Ok(Some(UPath {
+                        ty: e.ty,
+                        off: Off { k: r.reg, terms: Vec::new() },
+                        leaf: Some(r.leaf),
+                        elem: None,
+                        buf: "_u".into(),
+                        std140: false,
+                        comp: 0,
+                        row_major: false,
+                    }))
+                }
+                Storage::Block(bid) if e.ty.array == 0 => Ok(Some(self.block_root(bid, 0)?)),
+                Storage::Block(_) => Err("arrays of uniform blocks can only be used indexed".into()),
+                Storage::BlockMember(bid, m) => {
+                    let mut p = self.block_root(bid, 0)?;
+                    let b = &self.sh.blocks[bid as usize];
+                    let offs = super::link::std140_offsets(self.sh, b.struct_id, &b.row_major);
+                    p.off.k = offs[m as usize] / 16;
+                    p.comp = (offs[m as usize] % 16) / 4;
+                    p.row_major = b.row_major[m as usize];
+                    p.ty = e.ty;
+                    Ok(Some(p))
+                }
+                _ => Ok(None),
+            },
+            Ek::Index(b, ix) if matches!(b.k, Ek::Var(v) if matches!(self.sh.var(v).storage, Storage::Block(_))) => {
+                let Ek::Var(v) = b.k else { unreachable!() };
+                let Storage::Block(bid) = self.sh.var(v).storage else { unreachable!() };
+                let k = ix.c.as_ref().ok_or("dynamic uniform block index")?[0].i().clamp(0, b.ty.array as i32 - 1) as u32;
+                Ok(Some(self.block_root(bid, k)?))
             }
             Ek::Field(b, i) => {
                 let Some(mut p) = self.uniform_path(b)? else { return Ok(None) };
                 let Kind::Struct(sid) = p.ty.kind else { return Ok(None) };
-                let fields = &self.sh.structs[sid as usize].fields;
-                let (mut r, mut l) = (0u32, 0u32);
-                for f in &fields[..*i as usize] {
-                    r += regs_of(self.sh, f.1);
-                    l += leaves_of(self.sh, f.1);
+                if p.std140 {
+                    // Bloques: los miembros directos llevan su propio `row_major`.
+                    let direct = matches!(b.k, Ek::Var(_) | Ek::Index(..)) && v_of(b).is_some_and(|v| matches!(self.sh.var(*v).storage, Storage::Block(_)));
+                    let rows: Vec<bool> = if direct { self.block_rows(b) } else { vec![p.row_major; self.sh.structs[sid as usize].fields.len()] };
+                    let offs = super::link::std140_offsets(self.sh, sid, &rows);
+                    let o = p.comp * 4 + offs[*i as usize];
+                    p.off.k += o / 16;
+                    p.comp = (o % 16) / 4;
+                    p.row_major = rows[*i as usize];
+                } else {
+                    let fields = &self.sh.structs[sid as usize].fields;
+                    let (mut r, mut l) = (0u32, 0u32);
+                    for f in &fields[..*i as usize] {
+                        r += regs_of(self.sh, f.1);
+                        l += leaves_of(self.sh, f.1);
+                    }
+                    p.off.k += r;
+                    p.leaf = p.leaf.map(|x| x + l);
                 }
-                p.off.k += r;
-                p.leaf = p.leaf.map(|x| x + l);
                 p.ty = e.ty;
                 Ok(Some(p))
             }
             Ek::Index(b, ix) if b.ty.array > 0 || b.ty.is_matrix() => {
                 let Some(mut p) = self.uniform_path(b)? else { return Ok(None) };
+                // Una matriz guardada por filas no tiene sus columnas seguidas: se carga entera.
+                if b.ty.is_matrix() && p.std140 && p.row_major {
+                    return Ok(None);
+                }
                 let n = b.ty.index_bound();
                 let elem = e.ty;
                 let konst = ix.c.as_ref().map(|c| c[0].i().clamp(0, n as i32 - 1) as u32);
@@ -248,11 +326,11 @@ impl<'a> Em<'a> {
                         None => self.idx(ix, n)?,
                     });
                 } else {
-                    let stride = regs_of(self.sh, elem);
+                    let stride = if p.std140 { super::link::std140_stride(self.sh, elem, p.row_major) / 16 } else { regs_of(self.sh, elem) };
                     match konst {
                         Some(k) => {
                             p.off.k += k * stride;
-                            if elem.is_struct() {
+                            if elem.is_struct() && !p.std140 {
                                 p.leaf = p.leaf.map(|x| x + k * leaves_of(self.sh, elem));
                             }
                         }
@@ -272,11 +350,22 @@ impl<'a> Em<'a> {
         }
     }
 
-    /// Carga de un valor uniforme no matriz de elementos.
-    fn load(&mut self, t: Ty, o: &str) -> Result<String, String> {
+    fn block_rows(&self, e: &Expr) -> Vec<bool> {
+        match v_of(e) {
+            Some(v) => match self.sh.var(*v).storage {
+                Storage::Block(bid) => self.sh.blocks[bid as usize].row_major.clone(),
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        }
+    }
+
+    /// Carga de `buf` en el registro `o` (y la componente `comp`, en `std140`).
+    fn load_from(&mut self, buf: &str, std140: bool, row_major: bool, t: Ty, o: &str, comp: u32) -> Result<String, String> {
+        let sw = |n: u8, c: u32| -> String { (c..c + n as u32).map(|k| COMP[(k as usize).min(3)]).collect() };
         Ok(match t.kind {
             Kind::Vec(s, n) => {
-                let r = format!("_u[{o}].{}", SW[n as usize - 1]);
+                let r = format!("{buf}[{o}].{}", sw(n, comp));
                 match s {
                     Scalar::Float => format!("asfloat({r})"),
                     Scalar::Int => format!("asint({r})"),
@@ -284,30 +373,39 @@ impl<'a> Em<'a> {
                     Scalar::Bool => format!("({r} != 0u)"),
                 }
             }
+            Kind::Mat(c, rr) if std140 && row_major => {
+                // Filas de GL seguidas: la matriz de HLSL (traspuesta de la de GL) es su traspuesta.
+                let rows: Vec<String> = (0..rr).map(|j| format!("asfloat({buf}[{o} + {j}].{})", sw(c, 0))).collect();
+                format!("transpose(float{rr}x{c}({}))", rows.join(", "))
+            }
             Kind::Mat(c, rr) => {
-                let parts: Vec<String> = (0..c).map(|i| format!("asfloat(_u[{o} + {i}].{})", SW[rr as usize - 1])).collect();
+                let parts: Vec<String> = (0..c).map(|i| format!("asfloat({buf}[{o} + {i}].{})", sw(rr, 0))).collect();
                 format!("float{c}x{rr}({})", parts.join(", "))
             }
             Kind::Struct(sid) => {
-                let name = format!("_ld_{}", self.sh.structs[sid as usize].hlsl);
+                let layout = if std140 { if row_major { "_r" } else { "_c" } } else { "" };
+                let name = format!("_ld{}_{}{layout}", buf.trim_start_matches('_'), self.sh.structs[sid as usize].hlsl);
                 let key = name.clone();
+                let buf = buf.to_string();
                 self.helper(&key, |me| {
                     let sd = me.sh.structs[sid as usize].clone();
                     let mut s = format!("{} {name}(int o)\n{{\n    {} r = ({})0;\n", sd.hlsl, sd.hlsl, sd.hlsl);
+                    let offs = if std140 { super::link::std140_offsets(me.sh, sid, &vec![row_major; sd.fields.len()]) } else { Vec::new() };
                     let mut off = 0u32;
                     for (i, f) in sd.fields.iter().enumerate() {
                         let fname = me.field_name(sid, i as u32);
-                        if f.1.is_sampler() || me.sh.contains_sampler(f.1) {
+                        if me.sh.contains_sampler(f.1) {
                             return Err("structures with samplers cannot be used as values".into());
                         }
+                        let (reg, comp) = if std140 { (offs[i] / 16, (offs[i] % 16) / 4) } else { (off, 0) };
                         if f.1.array > 0 {
-                            let stride = regs_of(me.sh, f.1.elem());
+                            let stride = if std140 { super::link::std140_stride(me.sh, f.1.elem(), row_major) / 16 } else { regs_of(me.sh, f.1.elem()) };
                             for k in 0..f.1.array {
-                                let v = me.load(f.1.elem(), &format!("o + {}", off + k * stride))?;
+                                let v = me.load_from(&buf, std140, row_major, f.1.elem(), &format!("o + {}", reg + k * stride), 0)?;
                                 let _ = writeln!(s, "    r.{fname}[{k}] = {v};");
                             }
                         } else {
-                            let v = me.load(f.1, &format!("o + {off}"))?;
+                            let v = me.load_from(&buf, std140, row_major, f.1, &format!("o + {reg}"), comp)?;
                             let _ = writeln!(s, "    r.{fname} = {v};");
                         }
                         off += regs_of(me.sh, f.1);
@@ -326,18 +424,19 @@ impl<'a> Em<'a> {
             if !p.off.terms.is_empty() {
                 return Err("dynamic whole-array uniform values are not supported".into());
             }
-            if let Some(c) = self.copies.iter().find(|c| c.0 == p.off.k && c.1 == p.ty) {
-                return Ok(c.2.clone());
+            let c = Copy { buf: p.buf.clone(), std140: p.std140, row_major: p.row_major, reg: p.off.k, ty: p.ty };
+            if let Some((_, n)) = self.copies.iter().find(|x| x.0 == c) {
+                return Ok(n.clone());
             }
             let name = format!("_uc{}", self.copies.len());
-            self.copies.push((p.off.k, p.ty, name.clone()));
+            self.copies.push((c, name.clone()));
             return Ok(name);
         }
         if p.ty.is_sampler() {
             return Err("samplers can only be used as function arguments".into());
         }
         let o = p.off.render();
-        self.load(p.ty, &o)
+        self.load_from(&p.buf.clone(), p.std140, p.row_major, p.ty, &o, p.comp)
     }
 
     /// Indice acotado a `[0, n)`.
@@ -389,7 +488,7 @@ impl<'a> Em<'a> {
         match &e.k {
             Ek::Const => self.const_str(e.ty, e.c.as_deref().ok_or("constant without value")?),
             Ek::Var(v) => {
-                if self.sh.var(*v).storage == Storage::Uniform {
+                if matches!(self.sh.var(*v).storage, Storage::Uniform | Storage::Block(_) | Storage::BlockMember(..)) {
                     let p = self.uniform_path(e)?.ok_or("uniform")?;
                     return self.uniform_value(p);
                 }
@@ -462,6 +561,16 @@ impl<'a> Em<'a> {
                     } else {
                         parts.push(self.expr(a)?);
                     }
+                }
+                let ret = self.sh.funcs[*f as usize].ret;
+                if ret.array > 0 {
+                    let t = self.fresh();
+                    let d = self.decl(ret, &t)?;
+                    let z = self.zero_init(ret)?;
+                    parts.push(t.clone());
+                    self.pre.push(format!("{d} = {z};"));
+                    self.pre.push(format!("{}({});", self.fname(*f), parts.join(", ")));
+                    return Ok(t);
                 }
                 Ok(format!("{}({})", self.fname(*f), parts.join(", ")))
             }
@@ -773,43 +882,111 @@ impl<'a> Em<'a> {
     }
 
     fn texture(&mut self, name: &str, args: &[Expr]) -> Result<String, String> {
+        let Kind::Sampler(st) = args[0].ty.kind else { return Err("texture without sampler".into()) };
         let (t, s) = self.res_names(&args[0])?;
-        let c = self.expr(&args[1])?;
-        let rest: Vec<String> = args[2..].iter().map(|a| self.expr(a)).collect::<Result<_, _>>()?;
+        let v: Vec<String> = args[1..].iter().map(|a| self.expr(a)).collect::<Result<_, _>>()?;
         let frag = self.st == Stage::Fragment;
-        let proj = |me: &mut Self, ct: Ty, c: &str| -> Result<String, String> {
-            let n = ct.vec_size();
-            let key = format!("_proj{n}");
-            let k2 = key.clone();
-            let w = if n == 3 { "z" } else { "w" };
-            me.helper(&key, |_| Ok(format!("float2 {k2}(float{n} p)\n{{\n    return p.xy / p.{w};\n}}\n")))?;
-            Ok(format!("{key}({c})"))
+        let base = match name {
+            "texture2D" | "textureCube" => "texture",
+            "texture2DProj" => "textureProj",
+            "texture2DLod" | "texture2DLodEXT" | "textureCubeLod" | "textureCubeLodEXT" => "textureLod",
+            "texture2DProjLod" | "texture2DProjLodEXT" => "textureProjLod",
+            "texture2DGradEXT" | "textureCubeGradEXT" => "textureGrad",
+            "texture2DProjGradEXT" => "textureProjGrad",
+            n => n,
         };
-        Ok(match name {
-            "texture2D" | "textureCube" => match rest.as_slice() {
-                [b] => format!("{t}.SampleBias({s}, {c}, {b})"),
-                _ if frag => format!("{t}.Sample({s}, {c})"),
-                _ => format!("{t}.SampleLevel({s}, {c}, 0.0)"),
-            },
-            "texture2DProj" => {
-                let pc = proj(self, args[1].ty, &c)?;
-                match rest.as_slice() {
-                    [b] => format!("{t}.SampleBias({s}, {pc}, {b})"),
-                    _ if frag => format!("{t}.Sample({s}, {pc})"),
-                    _ => format!("{t}.SampleLevel({s}, {pc}, 0.0)"),
+        let (tt, _) = res_types(st);
+        let key = tt.replace(['<', '>'], "_");
+        let dims = match st.dim {
+            Dim::D2 | Dim::Cube => 2,
+            Dim::D3 | Dim::D2Array => 3,
+        };
+        if base == "textureSize" {
+            let name = format!("_tsize_{key}");
+            let k2 = name.clone();
+            let (decl, ret) = match st.dim {
+                Dim::D2 | Dim::Cube => ("uint w, h, n; t.GetDimensions(uint(lod), w, h, n);", "int2(w, h)"),
+                Dim::D3 => ("uint w, h, d, n; t.GetDimensions(uint(lod), w, h, d, n);", "int3(w, h, d)"),
+                Dim::D2Array => ("uint w, h, d, n; t.GetDimensions(uint(lod), w, h, d, n);", "int3(w, h, d)"),
+            };
+            self.helper(&name, |_| Ok(format!("int{dims} {k2}({tt} t, int lod)\n{{\n    {decl}\n    return {ret};\n}}\n")))?;
+            return Ok(format!("{name}({t}, {})", v[0]));
+        }
+        if base == "texelFetch" || base == "texelFetchOffset" {
+            let off = if base == "texelFetchOffset" { format!(", {}", v[2]) } else { String::new() };
+            return Ok(format!("{t}.Load(int{}({}, {}){off})", dims + 1, v[0], v[1]));
+        }
+        let proj = base.contains("Proj");
+        let lod = base.contains("Lod");
+        let grad = base.contains("Grad");
+        let has_off = base.contains("Offset");
+        // Argumentos tras las coordenadas: lod | (dx, dy) ; luego desplazamiento ; luego sesgo.
+        let mut rest = v[1..].iter();
+        let lodv = if lod { rest.next().cloned() } else { None };
+        let gradv = if grad { Some((rest.next().cloned().unwrap_or_default(), rest.next().cloned().unwrap_or_default())) } else { None };
+        let offv = if has_off { rest.next().map(|o| format!(", {o}")) } else { None }.unwrap_or_default();
+        let bias = rest.next().cloned();
+        // Coordenadas (proyectadas si hace falta) y referencia de comparacion.
+        let ct = args[1].ty;
+        let n = ct.vec_size();
+        let c = v[0].clone();
+        let tmp = self.fresh();
+        let ctype = self.hty(ct)?;
+        self.pre.push(format!("{ctype} {tmp} = {c};"));
+        let (loc, reference) = if proj {
+            let w = format!("{tmp}.{}", COMP[n as usize - 1]);
+            match (st.dim, st.shadow) {
+                (Dim::D2, false) => (format!("({tmp}.xy / {w})"), None),
+                (Dim::D2, true) => (format!("({tmp}.xy / {w})"), Some(format!("({tmp}.z / {w})"))),
+                _ => (format!("({tmp}.xyz / {w})"), None),
+            }
+        } else if st.shadow {
+            match st.dim {
+                Dim::D2 => (format!("{tmp}.xy"), Some(format!("{tmp}.z"))),
+                _ => (format!("{tmp}.xyz"), Some(format!("{tmp}.w"))),
+            }
+        } else if st.dim == Dim::D2Array {
+            (format!("float3({tmp}.xy, floor({tmp}.z + 0.5))"), None)
+        } else {
+            (tmp.clone(), None)
+        };
+        // Texturas enteras: sin filtrado, se lee el texel que cae en la coordenada.
+        if st.scalar != Scalar::Float {
+            let lv = lodv.clone().unwrap_or_else(|| "0".into());
+            let name = format!("_tfetch_{key}");
+            let k2 = name.clone();
+            let cty = if dims == 2 && st.dim != Dim::Cube { "float2" } else { "float3" };
+            let body = match st.dim {
+                Dim::D2 => {
+                    "uint w, h, n; t.GetDimensions(uint(lod), w, h, n); int2 p = clamp(int2(floor(c * float2(w, h))), int2(0, 0), int2(w, h) - 1); return t.Load(int3(p, lod));"
+                }
+                Dim::D3 => {
+                    "uint w, h, d, n; t.GetDimensions(uint(lod), w, h, d, n); int3 p = clamp(int3(floor(c * float3(w, h, d))), int3(0, 0, 0), int3(w, h, d) - 1); return t.Load(int4(p, lod));"
+                }
+                Dim::D2Array => {
+                    "uint w, h, d, n; t.GetDimensions(uint(lod), w, h, d, n); int2 p = clamp(int2(floor(c.xy * float2(w, h))), int2(0, 0), int2(w, h) - 1); return t.Load(int4(p, clamp(int(c.z), 0, int(d) - 1), lod));"
+                }
+                Dim::Cube => return Err("integer cube textures are not supported".into()),
+            };
+            let ret = if st.scalar == Scalar::Int { "int4" } else { "uint4" };
+            self.helper(&name, |_| Ok(format!("{ret} {k2}({tt} t, {cty} c, int lod)\n{{\n    {body}\n}}\n")))?;
+            return Ok(format!("{name}({t}, {loc}, int({lv}))"));
+        }
+        Ok(match (reference, lodv, gradv) {
+            (Some(r), l, g) => {
+                if frag && l.is_none() && g.is_none() {
+                    format!("{t}.SampleCmp({s}, {loc}, {r}{offv})")
+                } else {
+                    format!("{t}.SampleCmpLevelZero({s}, {loc}, {r}{offv})")
                 }
             }
-            "texture2DLod" | "texture2DLodEXT" | "textureCubeLod" | "textureCubeLodEXT" => format!("{t}.SampleLevel({s}, {c}, {})", rest[0]),
-            "texture2DProjLod" | "texture2DProjLodEXT" => {
-                let pc = proj(self, args[1].ty, &c)?;
-                format!("{t}.SampleLevel({s}, {pc}, {})", rest[0])
-            }
-            "texture2DGradEXT" | "textureCubeGradEXT" => format!("{t}.SampleGrad({s}, {c}, {}, {})", rest[0], rest[1]),
-            "texture2DProjGradEXT" => {
-                let pc = proj(self, args[1].ty, &c)?;
-                format!("{t}.SampleGrad({s}, {pc}, {}, {})", rest[0], rest[1])
-            }
-            _ => return Err(format!("texture function '{name}' is not supported yet")),
+            (None, Some(l), _) => format!("{t}.SampleLevel({s}, {loc}, {l}{offv})"),
+            (None, None, Some((dx, dy))) => format!("{t}.SampleGrad({s}, {loc}, {dx}, {dy}{offv})"),
+            (None, None, None) => match bias {
+                Some(b) if frag => format!("{t}.SampleBias({s}, {loc}, {b}{offv})"),
+                _ if frag => format!("{t}.Sample({s}, {loc}{offv})"),
+                _ => format!("{t}.SampleLevel({s}, {loc}, 0.0{offv})"),
+            },
         })
     }
 
@@ -877,39 +1054,40 @@ impl<'a> Em<'a> {
                 if let Some(i) = init {
                     self.stmt(i, out)?;
                 }
-                let cs = match (cond, cond_decl) {
-                    (_, Some(_)) => return Err("declarations in for conditions are not supported yet".into()),
-                    (Some(c), None) => self.expr(c)?,
-                    (None, None) => "true".into(),
-                };
+                let (cpre, cs) = self.loop_cond(cond.as_ref(), cond_decl.as_ref())?;
+                let saved = std::mem::take(&mut self.pre);
                 let ss = match step {
                     Some(e) => self.expr(e)?,
                     None => String::new(),
                 };
-                if !self.pre.is_empty() {
-                    return Err("complex loop conditions are not supported yet".into());
+                let spre = std::mem::replace(&mut self.pre, saved);
+                if !spre.is_empty() {
+                    return Err("loop steps with short-circuit side effects are not supported".into());
                 }
-                let unroll = indexes_samplers(body);
                 // Sin atributo, el compilador desenrolla si hace falta (escrituras en componentes
                 // con indice variable, derivadas); las matrices de muestreadores lo exigen.
-                if unroll {
+                if indexes_samplers(body) {
                     self.line(out, "[unroll]");
                 }
-                self.line(out, &format!("for (; {cs}; {ss})"));
-                self.sub(body, out)?;
+                if cpre.is_empty() {
+                    self.line(out, &format!("for (; {cs}; {ss})"));
+                    self.sub(body, out)?;
+                } else {
+                    self.line(out, &format!("for (; ; {ss})"));
+                    self.loop_body(&cpre, &cs, body, out)?;
+                }
                 self.ind -= 1;
                 self.line(out, "}");
             }
             Stmt::While { cond, cond_decl, body } => {
-                if cond_decl.is_some() {
-                    return Err("declarations in while conditions are not supported yet".into());
+                let (cpre, cs) = self.loop_cond(Some(cond), cond_decl.as_ref())?;
+                if cpre.is_empty() {
+                    self.line(out, &format!("while ({cs})"));
+                    self.sub(body, out)?;
+                } else {
+                    self.line(out, "while (true)");
+                    self.loop_body(&cpre, &cs, body, out)?;
                 }
-                let cs = self.expr(cond)?;
-                if !self.pre.is_empty() {
-                    return Err("complex loop conditions are not supported yet".into());
-                }
-                self.line(out, &format!("while ({cs})"));
-                self.sub(body, out)?;
             }
             Stmt::DoWhile(body, cond) => {
                 self.line(out, "do");
@@ -923,15 +1101,53 @@ impl<'a> Em<'a> {
             Stmt::Switch(e, body) => {
                 let es = self.expr(e)?;
                 self.flush_pre(out);
+                // Grupos: etiquetas seguidas y sus sentencias.
+                let mut groups: Vec<(Vec<Option<i64>>, Vec<&Stmt>)> = Vec::new();
+                for st in body {
+                    match st {
+                        Stmt::Case(v) => {
+                            if groups.last().is_none_or(|g| !g.1.is_empty()) {
+                                groups.push((Vec::new(), Vec::new()));
+                            }
+                            groups.last_mut().expect("grupo").0.push(*v);
+                        }
+                        st => {
+                            if let Some(g) = groups.last_mut() {
+                                g.1.push(st);
+                            }
+                        }
+                    }
+                }
+                let ends = |v: &[&Stmt]| matches!(v.last(), Some(Stmt::Break | Stmt::Return(_) | Stmt::Continue | Stmt::Discard));
                 self.line(out, &format!("switch ({es})"));
                 self.line(out, "{");
                 self.ind += 1;
-                for s in body {
-                    match s {
-                        Stmt::Case(Some(v)) => self.line(out, &format!("case {v}:")),
-                        Stmt::Case(None) => self.line(out, "default:"),
-                        s => self.stmt(s, out)?,
+                for i in 0..groups.len() {
+                    for l in &groups[i].0 {
+                        match l {
+                            Some(v) => self.line(out, &format!("case {v}:")),
+                            None => self.line(out, "default:"),
+                        }
                     }
+                    // HLSL no admite caer al caso siguiente: se copian sus sentencias.
+                    self.line(out, "{");
+                    self.ind += 1;
+                    let mut j = i;
+                    loop {
+                        for st in &groups[j].1 {
+                            self.stmt(st, out)?;
+                        }
+                        if ends(&groups[j].1) {
+                            break;
+                        }
+                        j += 1;
+                        if j == groups.len() {
+                            self.line(out, "break;");
+                            break;
+                        }
+                    }
+                    self.ind -= 1;
+                    self.line(out, "}");
                 }
                 self.ind -= 1;
                 self.line(out, "}");
@@ -944,9 +1160,46 @@ impl<'a> Em<'a> {
             Stmt::Return(Some(e)) => {
                 let v = self.expr(e)?;
                 self.flush_pre(out);
-                self.line(out, &format!("return {v};"));
+                if self.array_ret {
+                    self.line(out, &format!("_ret = {v};"));
+                    self.line(out, "return;");
+                } else {
+                    self.line(out, &format!("return {v};"));
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Condicion de un bucle: sentencias previas (con la declaracion de `cond_decl`) y valor.
+    fn loop_cond(&mut self, cond: Option<&Expr>, decl: Option<&(VarId, Expr)>) -> Result<(Vec<String>, String), String> {
+        let saved = std::mem::take(&mut self.pre);
+        let r = match (cond, decl) {
+            (_, Some((v, init))) => {
+                let val = self.expr(init)?;
+                let name = self.vname(*v);
+                self.pre.push(format!("bool {name} = {val};"));
+                Ok(name)
+            }
+            (Some(c), None) => self.expr(c),
+            (None, None) => Ok("true".into()),
+        };
+        let pre = std::mem::replace(&mut self.pre, saved);
+        Ok((pre, r?))
+    }
+
+    /// Cuerpo de un bucle cuya condicion necesita sentencias: se evalua al principio de cada
+    /// vuelta y sale con `break`.
+    fn loop_body(&mut self, pre: &[String], cs: &str, body: &Stmt, out: &mut String) -> Result<(), String> {
+        self.line(out, "{");
+        self.ind += 1;
+        for p in pre {
+            self.line(out, p);
+        }
+        self.line(out, &format!("if (!({cs})) break;"));
+        self.sub(body, out)?;
+        self.ind -= 1;
+        self.line(out, "}");
         Ok(())
     }
 
@@ -987,7 +1240,13 @@ impl<'a> Em<'a> {
             };
             ps.push(format!("{q}{}", self.decl(v.ty, &n)?));
         }
-        let ret = if fd.ret.array > 0 { return Err("functions returning arrays are not supported yet".into()) } else { self.hty(fd.ret)? };
+        // HLSL no devuelve matrices de elementos: van en un parametro `out` al final.
+        let ret = if fd.ret.array > 0 {
+            ps.push(format!("out {}", self.decl(fd.ret, "_ret")?));
+            "void".to_string()
+        } else {
+            self.hty(fd.ret)?
+        };
         Ok(format!("{ret} {}({})", self.fname(f), ps.join(", ")))
     }
 
@@ -1010,13 +1269,19 @@ impl<'a> Em<'a> {
                 }
             }
         }
+        self.array_ret = fd.ret.array > 0;
+        if self.array_ret {
+            let z = self.zero_elem(fd.ret)?;
+            self.line(out, &format!("for (int _i = 0; _i < {}; ++_i) _ret[_i] = {z};", fd.ret.array));
+        }
         for s in fd.body.as_deref().unwrap_or(&[]) {
             self.stmt(s, out)?;
         }
-        if fd.ret.kind != Kind::Void {
+        if fd.ret.kind != Kind::Void && fd.ret.array == 0 {
             let z = self.zero_elem(fd.ret)?;
             self.line(out, &format!("return {z};"));
         }
+        self.array_ret = false;
         out.push_str("}\n\n");
         Ok(())
     }
@@ -1090,6 +1355,12 @@ impl<'a> Em<'a> {
         // Uniformes y recursos.
         let _ =
             writeln!(src, "cbuffer _U : register(b0)\n{{\n    uint4 _u[{}];\n}};\ncbuffer _D : register(b1)\n{{\n    float4 _dr;\n}};\n", self.p.regs.max(1));
+        for (k, b) in self.p.blocks.iter().enumerate() {
+            let slot = if self.st == Stage::Vertex { b.slot_vs } else { b.slot_fs };
+            if let Some(slot) = slot {
+                let _ = writeln!(src, "cbuffer _B{k} : register(b{})\n{{\n    uint4 _ub{k}[{}];\n}};", 2 + slot, b.data_size.div_ceil(16).max(1));
+            }
+        }
         for (i, u) in self.p.uniforms.iter().enumerate() {
             let slot = if self.st == Stage::Vertex { u.slot_vs } else { u.slot_fs };
             let (Some(slot), Kind::Sampler(st)) = (slot, u.var.ty.kind) else { continue };
@@ -1125,13 +1396,13 @@ impl<'a> Em<'a> {
         // Copias de matrices de elementos uniformes.
         let copies = std::mem::take(&mut self.copies);
         let mut copy_init = String::new();
-        for (reg, ty, name) in &copies {
-            let d = self.decl(*ty, name)?;
-            let z = self.zero_init(*ty)?;
+        for (c, name) in &copies {
+            let d = self.decl(c.ty, name)?;
+            let z = self.zero_init(c.ty)?;
             let _ = writeln!(src, "static {d} = {z};");
-            let stride = regs_of(sh, ty.elem());
-            for k in 0..ty.array {
-                let v = self.load(ty.elem(), &(reg + k * stride).to_string())?;
+            let stride = if c.std140 { super::link::std140_stride(sh, c.ty.elem(), c.row_major) / 16 } else { regs_of(sh, c.ty.elem()) };
+            for k in 0..c.ty.array {
+                let v = self.load_from(&c.buf, c.std140, c.row_major, c.ty.elem(), &(c.reg + k * stride).to_string(), 0)?;
                 let _ = writeln!(copy_init, "    {name}[{k}] = {v};");
             }
         }
@@ -1155,7 +1426,15 @@ impl<'a> Em<'a> {
     fn vary_struct(&self) -> String {
         let mut s = String::from("struct _Vary\n{\n    float4 _pos : SV_Position;\n");
         for r in 0..self.p.varying_rows {
-            let _ = writeln!(s, "    float4 _r{r} : TEXCOORD{r};");
+            let v = self.p.varyings.iter().find(|v| r >= v.row && r < v.row + v.rows * v.ty.array.max(1));
+            let (q, t) = match v.map(|v| (v.interp, v.scalar)) {
+                Some((_, Scalar::Int)) => ("nointerpolation ", "int4"),
+                Some((_, Scalar::Uint)) => ("nointerpolation ", "uint4"),
+                Some((Interp::Flat, _)) => ("nointerpolation ", "float4"),
+                Some((Interp::Centroid, _)) => ("centroid ", "float4"),
+                _ => ("", "float4"),
+            };
+            let _ = writeln!(s, "    {q}{t} _r{r} : TEXCOORD{r};");
         }
         s.push_str("};\n\n");
         s
@@ -1284,10 +1563,10 @@ impl<'a> Em<'a> {
                     let loc = v.location.unwrap_or(0);
                     if v.ty.array > 0 {
                         for k in 0..v.ty.array {
-                            let _ = writeln!(s, "    _o._c{} = {n}[{k}]{};", loc + k, pad4(v.ty.vec_size(), v.ty.scalar()));
+                            let _ = writeln!(s, "    _o._c{} = {};", loc + k, pad4(&format!("{n}[{k}]"), v.ty.vec_size(), v.ty.scalar()));
                         }
                     } else {
-                        let _ = writeln!(s, "    _o._c{loc} = {n}{};", pad4(v.ty.vec_size(), v.ty.scalar()));
+                        let _ = writeln!(s, "    _o._c{loc} = {};", pad4(&n, v.ty.vec_size(), v.ty.scalar()));
                     }
                 }
             }
@@ -1301,16 +1580,18 @@ impl<'a> Em<'a> {
 }
 
 /// Sufijo que completa un vector de salida a 4 componentes.
-fn pad4(n: u8, s: Option<Scalar>) -> String {
-    if n == 4 {
-        return String::new();
-    }
-    let _ = s;
-    // Se usa una conversion explicita a 4 componentes con ceros.
+/// Valor de salida de cuatro componentes a partir de `n`.
+fn pad4(v: &str, n: u8, s: Option<Scalar>) -> String {
+    let t = match s {
+        Some(Scalar::Int) => "int4",
+        Some(Scalar::Uint) => "uint4",
+        _ => "float4",
+    };
     match n {
-        1 => ".xxxx * float4(1, 0, 0, 0)".into(),
-        2 => ".xyyy * float4(1, 1, 0, 0)".into(),
-        _ => ".xyzz * float4(1, 1, 1, 0)".into(),
+        4 => v.to_string(),
+        1 => format!("{t}({v}, 0, 0, 0)"),
+        2 => format!("{t}({v}, 0, 0)"),
+        _ => format!("{t}({v}, 0)"),
     }
 }
 
@@ -1361,5 +1642,14 @@ fn inverse_helper(name: &str, n: u8) -> String {
         _ => format!(
             "float4x4 {name}(float4x4 m)\n{{\n    float4x4 r;\n    float a00 = m[0][0], a01 = m[0][1], a02 = m[0][2], a03 = m[0][3];\n    float a10 = m[1][0], a11 = m[1][1], a12 = m[1][2], a13 = m[1][3];\n    float a20 = m[2][0], a21 = m[2][1], a22 = m[2][2], a23 = m[2][3];\n    float a30 = m[3][0], a31 = m[3][1], a32 = m[3][2], a33 = m[3][3];\n    float b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10, b02 = a00 * a13 - a03 * a10;\n    float b03 = a01 * a12 - a02 * a11, b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12;\n    float b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30, b08 = a20 * a33 - a23 * a30;\n    float b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;\n    float d = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;\n    r[0] = float4(a11 * b11 - a12 * b10 + a13 * b09, a02 * b10 - a01 * b11 - a03 * b09, a31 * b05 - a32 * b04 + a33 * b03, a22 * b04 - a21 * b05 - a23 * b03);\n    r[1] = float4(a12 * b08 - a10 * b11 - a13 * b07, a00 * b11 - a02 * b08 + a03 * b07, a32 * b02 - a30 * b05 - a33 * b01, a20 * b05 - a22 * b02 + a23 * b01);\n    r[2] = float4(a10 * b10 - a11 * b08 + a13 * b06, a01 * b08 - a00 * b10 - a03 * b06, a30 * b04 - a31 * b02 + a33 * b00, a21 * b02 - a20 * b04 - a23 * b00);\n    r[3] = float4(a11 * b07 - a10 * b09 - a12 * b06, a00 * b09 - a01 * b07 + a02 * b06, a31 * b01 - a30 * b03 - a32 * b00, a20 * b03 - a21 * b01 + a22 * b00);\n    return r / d;\n}}\n"
         ),
+    }
+}
+
+/// Variable de una expresion que es una variable o un elemento de ella.
+fn v_of(e: &Expr) -> Option<&VarId> {
+    match &e.k {
+        Ek::Var(v) => Some(v),
+        Ek::Index(b, _) => v_of(b),
+        _ => None,
     }
 }

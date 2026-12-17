@@ -47,7 +47,8 @@ fn khronos_glsl_cases() {
     let Ok(path) = std::env::var("WEBGL_CTS_GLSL") else { return };
     let text = std::fs::read_to_string(path).expect("casos");
     let cases = parse(&text);
-    let opts = Options { max_draw_buffers: 1, ..Options::default() };
+    let webgl2 = std::env::var("WEBGL_CTS_WEBGL2").is_ok();
+    let opts = Options { max_draw_buffers: if webgl2 { 8 } else { 1 }, webgl2, ..Options::default() };
     let (mut pass, mut d3d_fail) = (0, 0);
     let mut failures = Vec::new();
     for c in &cases {

@@ -19,7 +19,7 @@ fn enc(list: &[Cmd]) -> Vec<u8> {
 
 fn exec() -> Executor {
     let mut e = Executor::new(Driver::Warp).expect("WARP");
-    let attrs = Attrs { alpha: true, depth: true, stencil: true, antialias: false, premultiplied_alpha: true, preserve_drawing_buffer: true };
+    let attrs = Attrs { alpha: true, depth: true, stencil: true, antialias: false, premultiplied_alpha: true, preserve_drawing_buffer: true, webgl2: false };
     e.submit(&enc(&[Cmd::Init { attrs, width: W, height: H }])).unwrap();
     e
 }

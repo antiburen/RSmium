@@ -22,6 +22,8 @@ pub struct Attrs {
     pub antialias: bool,
     pub premultiplied_alpha: bool,
     pub preserve_drawing_buffer: bool,
+    /// Contexto de WebGL 2.
+    pub webgl2: bool,
 }
 
 /// Tipo de los datos de `uniform*`.
@@ -33,13 +35,18 @@ pub enum UKind {
     Int(u8),
     /// `uniformMatrix{n}fv`.
     Mat(u8),
+    /// `uniform{n}ui` (WebGL 2).
+    Uint(u8),
+    /// `uniformMatrix{c}x{r}fv` (WebGL 2): columnas y filas.
+    MatCR(u8, u8),
 }
 
 impl UKind {
     pub fn comps(self) -> usize {
         match self {
-            UKind::Float(n) | UKind::Int(n) => n as usize,
+            UKind::Float(n) | UKind::Int(n) | UKind::Uint(n) => n as usize,
             UKind::Mat(n) => n as usize * n as usize,
+            UKind::MatCR(c, r) => c as usize * r as usize,
         }
     }
 }
@@ -235,38 +242,40 @@ pub enum Cmd {
         offset: i64,
         instances: i32,
     },
+    /// Ordenes de WebGL 2.
+    V2(super::cmd2::Cmd2),
 }
 
 /// Error de forma al decodificar: el emisor es hostil o esta roto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Malformed;
 
-struct W<'a>(&'a mut Vec<u8>);
+pub(super) struct W<'a>(pub(super) &'a mut Vec<u8>);
 
 impl W<'_> {
-    fn u8(&mut self, v: u8) {
+    pub(super) fn u8(&mut self, v: u8) {
         self.0.push(v);
     }
-    fn u32(&mut self, v: u32) {
+    pub(super) fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
-    fn i32(&mut self, v: i32) {
+    pub(super) fn i32(&mut self, v: i32) {
         self.u32(v as u32);
     }
-    fn i64(&mut self, v: i64) {
+    pub(super) fn i64(&mut self, v: i64) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
-    fn f32(&mut self, v: f32) {
+    pub(super) fn f32(&mut self, v: f32) {
         self.u32(v.to_bits());
     }
-    fn b(&mut self, v: bool) {
+    pub(super) fn b(&mut self, v: bool) {
         self.u8(v as u8);
     }
-    fn bytes(&mut self, v: &[u8]) {
+    pub(super) fn bytes(&mut self, v: &[u8]) {
         self.u32(v.len() as u32);
         self.0.extend_from_slice(v);
     }
-    fn opt(&mut self, v: &Option<Vec<u8>>) {
+    pub(super) fn opt(&mut self, v: &Option<Vec<u8>>) {
         match v {
             Some(d) => {
                 self.u8(1);
@@ -275,7 +284,7 @@ impl W<'_> {
             None => self.u8(0),
         }
     }
-    fn str(&mut self, s: &str) {
+    pub(super) fn str(&mut self, s: &str) {
         self.bytes(s.as_bytes());
     }
 }
@@ -303,7 +312,7 @@ impl<'a> Reader<'a> {
     pub fn short(&self) -> bool {
         self.short
     }
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Malformed> {
+    pub(super) fn take(&mut self, n: usize) -> Result<&'a [u8], Malformed> {
         let end = self.i.checked_add(n).ok_or(Malformed)?;
         if end > self.b.len() {
             self.short = true;
@@ -313,45 +322,45 @@ impl<'a> Reader<'a> {
         self.i = end;
         Ok(s)
     }
-    fn u8(&mut self) -> Result<u8, Malformed> {
+    pub(super) fn u8(&mut self) -> Result<u8, Malformed> {
         Ok(self.take(1)?[0])
     }
-    fn u32(&mut self) -> Result<u32, Malformed> {
+    pub(super) fn u32(&mut self) -> Result<u32, Malformed> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().map_err(|_| Malformed)?))
     }
-    fn i32(&mut self) -> Result<i32, Malformed> {
+    pub(super) fn i32(&mut self) -> Result<i32, Malformed> {
         Ok(self.u32()? as i32)
     }
-    fn i64(&mut self) -> Result<i64, Malformed> {
+    pub(super) fn i64(&mut self) -> Result<i64, Malformed> {
         Ok(i64::from_le_bytes(self.take(8)?.try_into().map_err(|_| Malformed)?))
     }
-    fn f32(&mut self) -> Result<f32, Malformed> {
+    pub(super) fn f32(&mut self) -> Result<f32, Malformed> {
         Ok(f32::from_bits(self.u32()?))
     }
-    fn b(&mut self) -> Result<bool, Malformed> {
+    pub(super) fn b(&mut self) -> Result<bool, Malformed> {
         match self.u8()? {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err(Malformed),
         }
     }
-    fn bytes(&mut self, max: usize) -> Result<Vec<u8>, Malformed> {
+    pub(super) fn bytes(&mut self, max: usize) -> Result<Vec<u8>, Malformed> {
         let n = self.u32()? as usize;
         if n > max {
             return Err(Malformed);
         }
         Ok(self.take(n)?.to_vec())
     }
-    fn opt(&mut self) -> Result<Option<Vec<u8>>, Malformed> {
+    pub(super) fn opt(&mut self) -> Result<Option<Vec<u8>>, Malformed> {
         if self.b()? { Ok(Some(self.bytes(MAX_PAYLOAD)?)) } else { Ok(None) }
     }
-    fn str(&mut self) -> Result<String, Malformed> {
+    pub(super) fn str(&mut self) -> Result<String, Malformed> {
         String::from_utf8(self.bytes(MAX_TEXT)?).map_err(|_| Malformed)
     }
-    fn f4(&mut self) -> Result<[f32; 4], Malformed> {
+    pub(super) fn f4(&mut self) -> Result<[f32; 4], Malformed> {
         Ok([self.f32()?, self.f32()?, self.f32()?, self.f32()?])
     }
-    fn i4(&mut self) -> Result<[i32; 4], Malformed> {
+    pub(super) fn i4(&mut self) -> Result<[i32; 4], Malformed> {
         Ok([self.i32()?, self.i32()?, self.i32()?, self.i32()?])
     }
 
@@ -368,6 +377,7 @@ impl<'a> Reader<'a> {
                     antialias: self.b()?,
                     premultiplied_alpha: self.b()?,
                     preserve_drawing_buffer: self.b()?,
+                    webgl2: self.b()?,
                 },
                 width: self.u32()?,
                 height: self.u32()?,
@@ -470,6 +480,8 @@ impl<'a> Reader<'a> {
                     (0, 1..=4) => UKind::Float(n),
                     (1, 1..=4) => UKind::Int(n),
                     (2, 2..=4) => UKind::Mat(n),
+                    (3, 1..=4) => UKind::Uint(n),
+                    (4, _) if (2..=4).contains(&(n >> 4)) && (2..=4).contains(&(n & 15)) => UKind::MatCR(n >> 4, n & 15),
                     _ => return Err(Malformed),
                 };
                 let count = self.u32()? as usize;
@@ -517,6 +529,7 @@ impl<'a> Reader<'a> {
             74 => Clear(self.u32()?),
             75 => DrawArrays { mode: self.u32()?, first: self.i32()?, count: self.i32()?, instances: self.i32()? },
             76 => DrawElements { mode: self.u32()?, count: self.i32()?, ty: self.u32()?, offset: self.i64()?, instances: self.i32()? },
+            77 => V2(super::cmd2::Cmd2::decode(self)?),
             _ => return Err(Malformed),
         })
     }
@@ -530,7 +543,7 @@ impl Cmd {
         match self {
             Init { attrs: a, width, height } => {
                 w.u8(0);
-                for b in [a.alpha, a.depth, a.stencil, a.antialias, a.premultiplied_alpha, a.preserve_drawing_buffer] {
+                for b in [a.alpha, a.depth, a.stencil, a.antialias, a.premultiplied_alpha, a.preserve_drawing_buffer, a.webgl2] {
                     w.b(b);
                 }
                 w.u32(*width);
@@ -688,6 +701,8 @@ impl Cmd {
                     UKind::Float(n) => (0, *n),
                     UKind::Int(n) => (1, *n),
                     UKind::Mat(n) => (2, *n),
+                    UKind::Uint(n) => (3, *n),
+                    UKind::MatCR(c, r) => (4, (c << 4) | r),
                 };
                 w.u8(k);
                 w.u8(n);
@@ -806,6 +821,10 @@ impl Cmd {
                 w.u32(*ty);
                 w.i64(*offset);
                 w.i32(*instances);
+            }
+            V2(c) => {
+                w.u8(77);
+                c.encode(&mut w);
             }
         }
     }
