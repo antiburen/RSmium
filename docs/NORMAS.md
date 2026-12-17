@@ -9,6 +9,8 @@ Chromium es referencia de arquitectura y comportamiento, nunca una dependencia.
 2. **No se implementa criptografia propia.** TLS, hashes y aleatoriedad van por Schannel/CNG (`rsm-sys`).
    La validacion de certificados nunca se desactiva ni se hace opcional.
 3. **`unsafe` solo en `rsm-sys`**, tras API segura y con comentario `// SAFETY:`.
+   SIMD solo por `rsm_sys::simd`: un justificante que existe tras detectar la CPU, `simd_fn!` para declarar la funcion
+   acelerada (cuerpo en codigo seguro) y cargas y almacenes desde referencias. Ninguna otra via para intrinsecas.
 4. **Toda entrada web es hostil.** Ni panics, ni recursion sin limite, ni reservas de memoria
    dictadas por un tamano declarado en la entrada. Limites explicitos en constantes.
 5. **Privacidad por defecto.** Sin telemetria ni peticiones que el usuario no haya provocado.

@@ -56,7 +56,7 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 ## Crates (cada uno solo depende de los anteriores que se indican)
 | Crate | Depende de | Funcion |
 |---|---|---|
-| sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI |
+| sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; SIMD seguro (`simd`) |
 | codec | - | inflate, gzip, zlib, brotli, checksums, base64 |
 | url | - | URL Standard, origenes, sitio registrable |
 | net | sys, codec, url | HTTP/1.1 y HTTP/2, cookies, cache, HSTS |
@@ -69,6 +69,7 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 | gfx | text | display list y rasterizador |
 | media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |
 | layout | dom, css, text | arbol de cajas y fragmentos |
+| codecs | (sys en pruebas) | decodificadores propios de WebM (Opus; VP9, VP8 y Vorbis en curso), solo para el proceso de medios |
 | webapi | url, dom, html, css, js, media | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |

@@ -7,6 +7,14 @@ name = "rsm-codec"
 version = "0.1.0"
 
 [[package]]
+name = "rsm-codecs"
+version = "0.1.0"
+dependencies = [
+ "rsm-media",
+ "rsm-sys",
+]
+
+[[package]]
 name = "rsm-css"
 version = "0.1.0"
 dependencies = [

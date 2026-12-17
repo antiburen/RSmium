@@ -225,3 +225,36 @@ Integración, sin relajar nada:
 - Hilos: los mismos escalones que `video_threads` para VP9; el audio, uno por reproductor como hoy.
 - Puerta de rendimiento: antes de cambiar el valor por defecto, `medir_webm` con el decodificador propio frente a las cifras de
   la sección 2, en el mismo equipo y en las mismas condiciones.
+
+## 5. Progreso de la fase 2
+
+Decisión tomada: decodificación por GPU (DXVA) cuando esté disponible y, si no, decodificadores propios acelerados con
+`rsm_sys::simd`. No se copia código de ningún proyecto ajeno.
+
+- Hecho: `rsm_sys::simd` (justificantes `Ssse3`/`Sse41`/`Avx2`, `simd_fn!`, cargas y almacenes desde referencias y `chunk`).
+  Hay pruebas, y doctests `compile_fail` que demuestran que un `unsafe` escrito en el cuerpo y un justificante fabricado a
+  mano se rechazan. Es la única vía para SIMD según `docs/NORMAS.md`.
+- Hecho: `rsm_media::webm`, el demultiplexor. Lee cabeceras, pistas (VP8, VP9, AV1, Opus, Vorbis; las cifradas o comprimidas
+  se marcan), bloques simples y grupos, lacing Xiph, fijo y EBML, `DiscardPadding`, segmentos y clústeres de tamaño
+  desconocido, y salta por `Cues` o recorriendo clústeres. Tiene 6000 variantes mutadas con semilla fija y lee los archivos
+  reales de la carpeta `RSM_WEBM_MUESTRAS` si existe. Aún no lo usa el proceso de medios.
+- Hecho: Opus en el crate `rsm-codecs` (`#![forbid(unsafe_code)]`, sin dependencias en tiempo de ejecución). Incluye
+  la capa SILK en el punto fijo exacto de la especificación con su remuestreo a 48 kHz, la capa CELT en coma flotante,
+  los modos híbridos, la redundancia, las transiciones entre modos y la ocultación de pérdidas. Las correcciones de
+  RFC 8251 están aplicadas. Además lee `OpusHead` y decodifica multiflujo (familia 1, hasta 8 canales): Media
+  Foundation no decodifica el 5.1 que usa Wikimedia Commons.
+  - Conformidad: los 12 vectores oficiales de RFC 8251, leídos de la carpeta `RSM_OPUS_VECTORES`. El estado final del
+    decodificador de rango coincide en todos los paquetes. La calidad es de 99,2-100 en estéreo y de 96-99,8 en mono,
+    medida con la misma métrica que la herramienta de comparación de la RFC, reescrita en las pruebas. La RFC
+    recomienda más de 90 a 48 kHz.
+  - Entradas hostiles: 40.000 paquetes aleatorios con cada configuración de TOC y todos los paquetes de los vectores
+    mutados o truncados, con comprobación de desbordamientos (perfil de desarrollo), sin pánicos y sin muestras no
+    finitas.
+  - Rendimiento: `cargo run --release -p rsm-codecs --example medir_codecs -- <archivo.webm> audio` demultiplexa y
+    decodifica dentro del tiempo medido, como `decodeAudioData`. Con la banda sonora 5.1 de Big Buck Bunny (Wikimedia
+    Commons, 634 s, 4 flujos) y cinco rondas intercaladas con Chrome en el mismo equipo cargado: mediana de 212x tiempo
+    real por segundo de CPU, frente a 180x de Chrome (libopus).
+  - Las tablas numéricas (`silk_tables.rs` y `celt_tables.rs`) se generan desde el texto de RFC 6716 (sección 4 y su
+    implementación de referencia, que la RFC declara normativa). Son datos de la especificación; todo el código es
+    propio.
+- Pendiente: VP9, VP8, Vorbis, integración en el perfil estricto y ruta DXVA.
