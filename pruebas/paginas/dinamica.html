@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Referencia: dinamica</title>
+<style>
+  .fila { display: flex; gap: 4px; } .celda { width: 20px; height: 20px; background: hsl(200, 50%, 60%); }
+</style>
+</head>
+<body>
+<!-- Pagina de referencia para medir la memoria (cargo x presupuestos): DOM creado por scripts. -->
+<h1>Pagina de referencia dinamica</h1>
+<div id="malla"></div>
+<ul id="lista"></ul>
+<script>
+  "use strict";
+  const malla = document.getElementById("malla");
+  for (let f = 0; f < 40; f++) {
+    const fila = document.createElement("div");
+    fila.className = "fila";
+    for (let c = 0; c < 30; c++) {
+      const d = document.createElement("div");
+      d.className = "celda";
+      d.style.background = "hsl(" + ((f * 30 + c) % 360) + ", 50%, 60%)";
+      fila.appendChild(d);
+    }
+    malla.appendChild(fila);
+  }
+  const lista = document.getElementById("lista");
+  const datos = [];
+  for (let i = 0; i < 2000; i++) {
+    datos.push({ n: i, texto: "elemento " + i, pares: i % 2 === 0 });
+  }
+  for (const d of datos.filter((x) => x.pares).slice(0, 500)) {
+    const li = document.createElement("li");
+    li.textContent = d.texto + " (" + JSON.stringify(d).length + ")";
+    lista.appendChild(li);
+  }
+  document.title = "Referencia: dinamica (" + document.querySelectorAll("*").length + " nodos)";
+</script>
+</body>
+</html>

@@ -487,6 +487,13 @@ impl Runtime {
     pub fn caller_realm(&self) -> RealmId {
         self.realm_id(self.frames.last().map_or(self.heap.realm, |f| self.heap.obj(f.func).realm))
     }
+    /// Marca un objeto para que emule `undefined` como `document.all` ([[IsHTMLDDA]]): `typeof`
+    /// da `"undefined"`, es falso y `== null`, pero `=== undefined` no.
+    pub fn set_emulates_undefined(&mut self, v: Value) {
+        if let Some(o) = v.as_obj() {
+            self.heap.obj_mut(o).flags |= crate::heap::oflags::HTMLDDA;
+        }
+    }
     /// Realm en el que se creo un objeto. `None` si no es un objeto.
     pub fn realm_of(&self, v: Value) -> Option<RealmId> {
         Some(self.realm_id(self.heap.obj(v.as_obj()?).realm))

@@ -17,8 +17,7 @@
 //!   posicion del documento.
 //!
 //! No soportado: los scripts no esperan a las hojas de estilo pendientes; `scroll` solo se
-//! avisa para el documento, no para cajas con desplazamiento propio; los eventos de fin de
-//! transicion no llevan `propertyName`; el aviso de validacion nativo no se muestra cuando el
+//! avisa para el documento, no para cajas con desplazamiento propio; el aviso de validacion nativo no se muestra cuando el
 //! envio lo inicia un clic (si el evento `invalid`).
 
 use crate::hooks::DomEvent;
@@ -232,7 +231,7 @@ impl Doc {
         }
         for e in std::mem::take(&mut self.view.anims.events) {
             if self.dom.doc().is_connected(e.node) {
-                self.dispatch(e.node, DomEvent::Simple(e.kind));
+                self.dispatch(e.node, DomEvent::Anim { kind: e.kind, name: e.name, elapsed: e.elapsed });
             }
         }
         self.drain(host);

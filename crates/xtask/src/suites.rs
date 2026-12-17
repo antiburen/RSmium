@@ -68,6 +68,22 @@ pub const SUITES: &[Suite] = &[
         leer: leer_solo_genericas,
     },
     Suite {
+        nombre: "webgl-khronos",
+        variable: "WEBGL_CTS_DIR",
+        descripcion: "suite de Khronos de WebGL 1 (`conformance/`) por el motor, en WARP: `comprobaciones` superadas y `archivos` sin fallos",
+        argumentos: &["test", "--locked", "-q", "--release", "-p", "rsm-engine", "--test", "webgl_cts", "khronos_webgl1_conformance", "--", "--nocapture"],
+        carpetas_wpt: false,
+        leer: leer_solo_genericas,
+    },
+    Suite {
+        nombre: "webgl2-khronos",
+        variable: "WEBGL_CTS_DIR",
+        descripcion: "suite de Khronos de WebGL 2 (`conformance2/`) por el motor, en WARP: `comprobaciones` superadas y `archivos` sin fallos",
+        argumentos: &["test", "--locked", "-q", "--release", "-p", "rsm-engine", "--test", "webgl_cts", "khronos_webgl2_conformance", "--", "--nocapture"],
+        carpetas_wpt: false,
+        leer: leer_solo_genericas,
+    },
+    Suite {
         nombre: "codec-vp9",
         variable: "RSM_VP9_VECTORES",
         descripcion: "vectores oficiales de VP9 perfil 0: `vectores` conformes bit a bit; la cifra la dan lineas `SUITE`",

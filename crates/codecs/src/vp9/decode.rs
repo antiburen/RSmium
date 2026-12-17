@@ -3,6 +3,7 @@
 
 use super::bits::BoolDecoder;
 use super::frame::Frame;
+use super::lf::LoopFilter;
 use super::probs::{self, Counts, Probs};
 use super::recon;
 use super::tables as t;
@@ -92,7 +93,7 @@ pub(crate) struct FrameCtx<'a> {
     mi_cols: usize,
     refs: [Option<Arc<Frame>>; 3],
     use_prev_mvs: bool,
-    prev_mvs: &'a [PrevMv],
+    prev_mvs: &'a [MiInfo],
     prev_seg: &'a [u8],
     seg_q: [[i32; 4]; 8],
 }
@@ -114,7 +115,8 @@ struct Tile<'a, 'b> {
     coef: [i32; 1024],
     token_cache: [u8; 1024],
     eob_total: u32,
-    pred: Vec<u16>,
+    scratch: recon::Scratch,
+    comp: Vec<u8>,
 }
 
 fn tile_offset(i: usize, mis: usize, log2: u32) -> usize {
@@ -124,7 +126,18 @@ fn tile_offset(i: usize, mis: usize, log2: u32) -> usize {
 }
 
 /// Decodifica todas las teselas y devuelve la informacion de modo del fotograma.
-pub(crate) fn decode_tiles(dec: &Decoder, h: &Header, data: &[u8], frame: &mut Frame, counts: &mut Counts) -> Result<Vec<MiInfo>, Error> {
+/// `mi` se rellena con la informacion de modo del fotograma (se reutiliza su memoria).
+/// Con `lf`, ademas aplica el filtro de bucle a cada fila de superbloques en cuanto puede.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_tiles(
+    dec: &Decoder,
+    h: &Header,
+    data: &[u8],
+    frame: &mut Frame,
+    counts: &mut Counts,
+    mi: &mut Vec<MiInfo>,
+    mut lf: Option<&mut LoopFilter>,
+) -> Result<(), Error> {
     let mi_cols = (h.width + 7) >> 3;
     let mi_rows = (h.height + 7) >> 3;
     let sb_cols = (mi_cols + 7) >> 3;
@@ -134,7 +147,7 @@ pub(crate) fn decode_tiles(dec: &Decoder, h: &Header, data: &[u8], frame: &mut F
             refs[i] = dec.refs[h.ref_frame_idx[i]].as_ref().filter(|r| scale_valid(h.width, h.height, r.frame.width, r.frame.height)).map(|r| r.frame.clone());
         }
     }
-    let use_prev_mvs = !h.error_resilient && !h.intra && dec.last_show_frame && dec.prev_mvs.len() == mi_rows * mi_cols;
+    let use_prev_mvs = !h.error_resilient && !h.intra && dec.last_show_frame && dec.prev_mi.len() == mi_rows * mi_cols;
     let mut seg_q = [[0i32; 4]; 8];
     for (s, q) in seg_q.iter_mut().enumerate() {
         let mut qi = h.base_q_idx;
@@ -155,18 +168,27 @@ pub(crate) fn decode_tiles(dec: &Decoder, h: &Header, data: &[u8], frame: &mut F
         mi_cols,
         refs,
         use_prev_mvs,
-        prev_mvs: &dec.prev_mvs,
+        prev_mvs: &dec.prev_mi,
         prev_seg: &dec.prev_segment_ids,
         seg_q,
     };
-    let mut mi = vec![MiInfo::default(); mi_rows * mi_cols];
+    mi.clear();
+    mi.resize(mi_rows * mi_cols, MiInfo::default());
     let mut above_nonzero: [Vec<u8>; 3] = [vec![0; sb_cols * 16 + 16], vec![0; sb_cols * 16 + 16], vec![0; sb_cols * 16 + 16]];
     let mut above_partition = vec![0u8; sb_cols * 8 + 8];
     let mut above_seg_pred = vec![0u8; mi_cols + 8];
     let tile_cols = 1usize << h.tile_cols_log2;
     let tile_rows = 1usize << h.tile_rows_log2;
     let mut pos = 0usize;
+    // Con el filtro de bucle, cada fila de superbloques se filtra en cuanto la siguiente esta
+    // decodificada (la prediccion intra de esa siguiente lee la ultima fila sin filtrar): asi las
+    // muestras siguen en la cache. Por eso se decodifican las teselas de una fila de teselas
+    // de fila en fila de superbloques, cada una con su decodificador booleano.
+    let mut filtered = 0usize;
     for tile_row in 0..tile_rows {
+        let row_start = tile_offset(tile_row, mi_rows, h.tile_rows_log2);
+        let row_end = tile_offset(tile_row + 1, mi_rows, h.tile_rows_log2);
+        let mut decoders = Vec::with_capacity(tile_cols);
         for tile_col in 0..tile_cols {
             let last = tile_row == tile_rows - 1 && tile_col == tile_cols - 1;
             let size = if last {
@@ -177,32 +199,40 @@ pub(crate) fn decode_tiles(dec: &Decoder, h: &Header, data: &[u8], frame: &mut F
                 u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize
             };
             let end = pos.checked_add(size).filter(|&e| e <= data.len()).ok_or(Error::Invalid("tesela truncada"))?;
-            let row_start = tile_offset(tile_row, mi_rows, h.tile_rows_log2);
-            let row_end = tile_offset(tile_row + 1, mi_rows, h.tile_rows_log2);
             let col_start = tile_offset(tile_col, mi_cols, h.tile_cols_log2);
             let col_end = tile_offset(tile_col + 1, mi_cols, h.tile_cols_log2);
             let d = BoolDecoder::new(&data[pos..end]).ok_or(Error::Invalid("tesela vacia"))?;
-            let mut tile = Tile {
-                f: &fctx,
-                d,
-                counts,
-                mi: &mut mi,
-                frame,
-                col_start,
-                col_end,
-                above_nonzero: &mut above_nonzero,
-                left_nonzero: [[0; 16]; 3],
-                above_partition: &mut above_partition,
-                left_partition: [0; 8],
-                above_seg_pred: &mut above_seg_pred,
-                left_seg_pred: [0; 8],
-                coef: [0; 1024],
-                token_cache: [0; 1024],
-                eob_total: 0,
-                pred: vec![0; 64 * 64],
-            };
-            let mut r = row_start;
-            while r < row_end {
+            decoders.push(Some((d, col_start, col_end)));
+            pos = end;
+        }
+        let Some(Some((d, _, _))) = decoders.first().cloned() else { continue };
+        let mut tile = Tile {
+            f: &fctx,
+            d,
+            counts: &mut *counts,
+            mi: mi.as_mut_slice(),
+            frame: &mut *frame,
+            col_start: 0,
+            col_end: 0,
+            above_nonzero: &mut above_nonzero,
+            left_nonzero: [[0; 16]; 3],
+            above_partition: &mut above_partition,
+            left_partition: [0; 8],
+            above_seg_pred: &mut above_seg_pred,
+            left_seg_pred: [0; 8],
+            coef: [0; 1024],
+            token_cache: [0; 1024],
+            eob_total: 0,
+            scratch: recon::Scratch::new(),
+            comp: vec![0; 64 * 64],
+        };
+        let mut r = row_start;
+        while r < row_end {
+            for slot in decoders.iter_mut() {
+                let Some((d, col_start, col_end)) = slot.take() else { continue };
+                tile.d = d;
+                tile.col_start = col_start;
+                tile.col_end = col_end;
                 tile.left_nonzero = [[0; 16]; 3];
                 tile.left_partition = [0; 8];
                 tile.left_seg_pred = [0; 8];
@@ -211,12 +241,25 @@ pub(crate) fn decode_tiles(dec: &Decoder, h: &Header, data: &[u8], frame: &mut F
                     tile.decode_partition(r, c, BLOCK_64X64, 0)?;
                     c += 8;
                 }
-                r += 8;
+                *slot = Some((tile.d.clone(), col_start, col_end));
             }
-            pos = end;
+            if let Some(lf) = lf.as_deref_mut()
+                && r >= 8
+            {
+                lf.filter_row(tile.mi, tile.frame, r - 8);
+                filtered = r;
+            }
+            r += 8;
         }
     }
-    Ok(mi)
+    if let Some(lf) = lf {
+        let mut r = filtered;
+        while r < mi_rows {
+            lf.filter_row(mi, frame, r);
+            r += 8;
+        }
+    }
+    Ok(())
 }
 
 impl Tile<'_, '_> {
@@ -969,16 +1012,14 @@ impl Tile<'_, '_> {
         let mut context_counter = 0usize;
         let search = &t::MV_REF_BLOCKS[usize::from(b.size) * 16..usize::from(b.size) * 16 + 16];
         let sign_bias = &self.f.persist.ref_frame_sign_bias;
-        let add = |list: &mut [Mv; 2], count: &mut usize, mv: Mv| {
-            if *count >= 2 {
-                return;
-            }
-            if *count > 0 && mv == list[0] {
+        #[inline(always)]
+        fn add(list: &mut [Mv; 2], count: &mut usize, mv: Mv) {
+            if *count >= 2 || (*count > 0 && mv == list[0]) {
                 return;
             }
             list[*count] = mv;
             *count += 1;
-        };
+        }
         for i in 0..2 {
             let cr = b.mi_row as isize + isize::from(search[2 * i]);
             let cc = b.mi_col as isize + isize::from(search[2 * i + 1]);
@@ -1014,33 +1055,35 @@ impl Tile<'_, '_> {
         if let Some(pm) = prev {
             for j in 0..2 {
                 if pm.ref_frame[j] == ref_frame {
-                    add(&mut list, &mut count, pm.mv[j]);
+                    add(&mut list, &mut count, pm.mv[j][3]);
                     break;
                 }
             }
         }
-        let diff_add = |list: &mut [Mv; 2], count: &mut usize, frames: [i8; 2], mvs: [Mv; 2]| {
+        #[inline(always)]
+        fn diff_add(list: &mut [Mv; 2], count: &mut usize, frames: [i8; 2], mvs: [Mv; 2], sign_bias: &[bool; 4], ref_frame: i8) {
             let mvs_same = mvs[0] == mvs[1];
-            let scale = |f: i8, mv: Mv| -> Mv { if sign_bias[f as usize] != sign_bias[ref_frame as usize] { [-mv[0], -mv[1]] } else { mv } };
+            let bias = |f: i8| sign_bias[(f as usize) & 3];
+            let scale = |f: i8, mv: Mv| -> Mv { if bias(f) != bias(ref_frame) { [mv[0].wrapping_neg(), mv[1].wrapping_neg()] } else { mv } };
             if frames[0] > INTRA_FRAME && frames[0] != ref_frame {
                 add(list, count, scale(frames[0], mvs[0]));
             }
             if frames[1] > INTRA_FRAME && frames[1] != ref_frame && !mvs_same {
                 add(list, count, scale(frames[1], mvs[1]));
             }
-        };
+        }
         if different_ref_found {
             for i in 0..8 {
                 let cr = b.mi_row as isize + isize::from(search[2 * i]);
                 let cc = b.mi_col as isize + isize::from(search[2 * i + 1]);
                 if self.is_inside(cr, cc) {
                     let m = self.mi_at(cr as usize, cc as usize);
-                    diff_add(&mut list, &mut count, m.ref_frame, [m.mv[0][3], m.mv[1][3]]);
+                    diff_add(&mut list, &mut count, m.ref_frame, [m.mv[0][3], m.mv[1][3]], sign_bias, ref_frame);
                 }
             }
         }
         if let Some(pm) = prev {
-            diff_add(&mut list, &mut count, pm.ref_frame, pm.mv);
+            diff_add(&mut list, &mut count, pm.ref_frame, [pm.mv[0][3], pm.mv[1][3]], sign_bias, ref_frame);
         }
         let ctx = usize::from(t::COUNTER_TO_CONTEXT[context_counter.min(18)]);
         for mv in list.iter_mut() {
@@ -1177,10 +1220,17 @@ impl Tile<'_, '_> {
                             nonzero = eob > 0;
                             if eob > 0 {
                                 let n = (tx_sz + 2) as u32;
-                                let n0 = 1usize << n;
-                                let mut coef = [0i32; 1024];
-                                coef[..n0 * n0].copy_from_slice(&self.coef[..n0 * n0]);
-                                recon::reconstruct(&mut self.frame.planes[plane], start_x, start_y, &mut coef[..n0 * n0], n, tx_type, f.h.lossless);
+                                recon::reconstruct(
+                                    &mut self.frame.planes[plane],
+                                    start_x,
+                                    start_y,
+                                    &mut self.coef,
+                                    n,
+                                    tx_type,
+                                    f.h.lossless,
+                                    eob,
+                                    self.scratch.avx2(),
+                                );
                             }
                         }
                     }
@@ -1214,24 +1264,11 @@ impl Tile<'_, '_> {
         }
     }
 
-    /// Lee los coeficientes de un bloque de transformada ya descuantizados en `self.coef`;
-    /// devuelve la posicion final (0 si no hay ninguno).
+    /// Lee los coeficientes de un bloque de transformada ya descuantizados en `self.coef` (que
+    /// esta a cero y deja a cero [`recon::reconstruct`]); devuelve cuantos se leyeron.
     fn tokens(&mut self, b: &Block, plane: usize, start_x: usize, start_y: usize, tx_sz: usize, tx_type: u8) -> usize {
-        let n = 4usize << tx_sz;
         let seg_eob = 16usize << (tx_sz << 1);
-        let scan: &[u16] = match (tx_sz, tx_type) {
-            (0, recon::ADST_DCT) => &t::ROW_SCAN_4X4,
-            (0, recon::DCT_ADST) => &t::COL_SCAN_4X4,
-            (0, _) => &t::DEFAULT_SCAN_4X4,
-            (1, recon::ADST_DCT) => &t::ROW_SCAN_8X8,
-            (1, recon::DCT_ADST) => &t::COL_SCAN_8X8,
-            (1, _) => &t::DEFAULT_SCAN_8X8,
-            (2, recon::ADST_DCT) => &t::ROW_SCAN_16X16,
-            (2, recon::DCT_ADST) => &t::COL_SCAN_16X16,
-            (2, _) => &t::DEFAULT_SCAN_16X16,
-            _ => &t::DEFAULT_SCAN_32X32,
-        };
-        self.coef[..n * n].fill(0);
+        let (scan, nb) = scan_tables(tx_sz, tx_type);
         // Contexto inicial.
         let (sx, sy) = if plane > 0 { (self.frame.ss_x, self.frame.ss_y) } else { (0, 0) };
         let max_x4 = (2 * self.f.mi_cols) >> sx;
@@ -1254,56 +1291,41 @@ impl Tile<'_, '_> {
         let q = &self.f.seg_q[usize::from(b.seg_id)];
         let (dcq, acq) = if plane == 0 { (q[0], q[1]) } else { (q[2], q[3]) };
         let dq_shift = u32::from(tx_sz == 3);
+        let bands: &[u8] = if tx_sz == 0 { &t::COEFBAND_4X4 } else { &t::COEFBAND_8X8PLUS };
+        let more_counts = &mut self.counts.more_coefs[tx_sz][ptype][is_inter];
+        let token_counts = &mut self.counts.token[tx_sz][ptype][is_inter];
+        let d = &mut self.d;
+        let cache = &mut self.token_cache;
         let mut check_eob = true;
         let mut c = 0usize;
-        while c < seg_eob {
-            let pos = usize::from(scan[c]);
-            let band = usize::from(if tx_sz == 0 { t::COEFBAND_4X4[c] } else { t::COEFBAND_8X8PLUS[c] });
+        let n = scan.len().min(nb.len()).min(seg_eob).min(bands.len());
+        while c < n {
+            let pos = usize::from(scan[c]) & 1023;
+            let band = usize::from(bands[c]).min(5);
             if c > 0 {
                 // Vecinos ya decodificados.
-                let i = pos / n;
-                let j = pos % n;
-                let (a, bb) = if i > 0 && j > 0 {
-                    let a = (i - 1) * n + j;
-                    let a2 = i * n + j - 1;
-                    match tx_type {
-                        recon::DCT_ADST => (a, a),
-                        recon::ADST_DCT => (a2, a2),
-                        _ => (a, a2),
-                    }
-                } else if i > 0 {
-                    ((i - 1) * n + j, (i - 1) * n + j)
-                } else {
-                    (i * n + j - 1, i * n + j - 1)
-                };
-                ctx = (1 + usize::from(self.token_cache[a]) + usize::from(self.token_cache[bb])) >> 1;
+                let [a, bb] = nb[c];
+                ctx = (1 + usize::from(cache[usize::from(a) & 1023]) + usize::from(cache[usize::from(bb) & 1023])) >> 1;
             }
+            let ctx = ctx.min(5);
             let p = &probs[band][ctx];
             if check_eob {
-                let more = self.d.read(p[0]);
-                self.counts.more_coefs[tx_sz][ptype][is_inter][band][ctx][usize::from(more)] += 1;
+                let more = d.read(p[0]);
+                more_counts[band][ctx][usize::from(more)] += 1;
                 if !more {
                     break;
                 }
             }
-            let token = if !self.d.read(p[1]) {
+            let token = if !d.read(p[1]) {
                 0
-            } else if !self.d.read(p[2]) {
+            } else if !d.read(p[2]) {
                 1
             } else {
                 // Resto del arbol con las probabilidades de Pareto.
-                let pr = p[2];
-                let x = (usize::from(pr) - 1) / 2;
-                let pareto = |node: usize| -> u8 {
-                    if pr & 1 != 0 {
-                        t::PARETO_TABLE[x * 8 + node - 2]
-                    } else {
-                        ((u16::from(t::PARETO_TABLE[x * 8 + node - 2]) + u16::from(t::PARETO_TABLE[(x + 1).min(127) * 8 + node - 2])) >> 1) as u8
-                    }
-                };
+                let pareto = &PARETO_FULL[usize::from(p[2])];
                 let mut n = 4usize;
                 loop {
-                    let bit = usize::from(self.d.read(pareto(n >> 1)));
+                    let bit = usize::from(d.read(pareto[(n >> 1) - 2]));
                     let next = probs::TOKEN_TREE[n + bit];
                     if next <= 0 {
                         break (-next) as usize;
@@ -1311,17 +1333,17 @@ impl Tile<'_, '_> {
                     n = next as usize;
                 }
             };
-            self.counts.token[tx_sz][ptype][is_inter][band][ctx][token.min(2)] += 1;
-            self.token_cache[pos] = t::ENERGY_CLASS[token];
+            token_counts[band][ctx][token.min(2)] += 1;
+            cache[pos] = t::ENERGY_CLASS[token.min(10)];
             if token == 0 {
                 check_eob = false;
             } else {
-                let coef = read_coef(&mut self.d, token);
-                let v = if self.d.read_bit() { -coef } else { coef };
+                let coef = read_coef(d, token);
+                let v = if d.read_bit() { -coef } else { coef };
                 let qv = if c == 0 { dcq } else { acq };
-                let deq = i64::from(v) * i64::from(qv);
-                let deq = if dq_shift == 1 { deq / 2 } else { deq };
-                self.coef[pos] = deq.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                // `|v|` no llega a 2^15 (14 bits extra como mucho) ni `qv` a 2^11: cabe en `i32`.
+                let deq = v.wrapping_mul(qv);
+                self.coef[pos] = if dq_shift == 1 { deq / 2 } else { deq };
                 check_eob = true;
             }
             c += 1;
@@ -1339,9 +1361,8 @@ impl Tile<'_, '_> {
         let f = self.f;
         let is_compound = b.ref_frame[1] > INTRA_FRAME;
         let (sx, sy) = if plane > 0 { (self.frame.ss_x, self.frame.ss_y) } else { (0, 0) };
-        let mut preds = [[0u16; 64 * 64]; 2];
         let nlist = 1 + usize::from(is_compound);
-        for (rl, pred) in preds.iter_mut().enumerate().take(nlist) {
+        for rl in 0..nlist {
             let bm = &b.block_mvs[rl];
             let mv: [i32; 2] = if plane == 0 || b.size >= BLOCK_8X8 || (sx == 0 && sy == 0) {
                 [i32::from(bm[block_idx][0]), i32::from(bm[block_idx][1])]
@@ -1368,38 +1389,60 @@ impl Tile<'_, '_> {
             // Escalado (8.5.2.3).
             let Some(rf) = f.refs[(b.ref_frame[rl] - 1).clamp(0, 2) as usize].as_ref() else { continue };
             let (rw, rh) = (rf.width as i64, rf.height as i64);
-            let (fw, fh) = (f.h.width as i64, f.h.height as i64);
-            let x_scale = (rw << 14) / fw;
-            let y_scale = (rh << 14) / fh;
-            let base_x = ((x as i64 * x_scale) >> 14) as i32;
-            let base_y = ((y as i64 * y_scale) >> 14) as i32;
-            let luma_x = if plane > 0 { (x << sx) as i64 } else { x as i64 };
-            let luma_y = if plane > 0 { (y << sy) as i64 } else { y as i64 };
-            let frac_x = (((16 * luma_x * x_scale) >> 14) & 15) as i32;
-            let frac_y = (((16 * luma_y * y_scale) >> 14) & 15) as i32;
-            let dx = ((i64::from(cmv_c) * x_scale) >> 14) as i32 + frac_x;
-            let dy = ((i64::from(cmv_r) * y_scale) >> 14) as i32 + frac_y;
-            let step_x = ((16 * x_scale) >> 14) as i32;
-            let step_y = ((16 * y_scale) >> 14) as i32;
-            let start_x = (base_x << 4) + dx;
-            let start_y = (base_y << 4) + dy;
+            let (start_x, start_y, step_x, step_y) = if rf.width == f.h.width && rf.height == f.h.height {
+                // Sin escalado la formula general se queda en la posicion mas el vector.
+                (((x as i32) << 4) + cmv_c, ((y as i32) << 4) + cmv_r, 16, 16)
+            } else {
+                let (fw, fh) = (f.h.width as i64, f.h.height as i64);
+                let x_scale = (rw << 14) / fw;
+                let y_scale = (rh << 14) / fh;
+                let base_x = ((x as i64 * x_scale) >> 14) as i32;
+                let base_y = ((y as i64 * y_scale) >> 14) as i32;
+                let luma_x = if plane > 0 { (x << sx) as i64 } else { x as i64 };
+                let luma_y = if plane > 0 { (y << sy) as i64 } else { y as i64 };
+                let frac_x = (((16 * luma_x * x_scale) >> 14) & 15) as i32;
+                let frac_y = (((16 * luma_y * y_scale) >> 14) & 15) as i32;
+                let dx = ((i64::from(cmv_c) * x_scale) >> 14) as i32 + frac_x;
+                let dy = ((i64::from(cmv_r) * y_scale) >> 14) as i32 + frac_y;
+                let step_x = ((16 * x_scale) >> 14) as i32;
+                let step_y = ((16 * y_scale) >> 14) as i32;
+                let start_x = (base_x << 4) + dx;
+                let start_y = (base_y << 4) + dy;
+                (start_x, start_y, step_x, step_y)
+            };
             let rp = &rf.planes[plane];
             let last_x = ((rw as i32 + sx as i32) >> sx) - 1;
             let last_y = ((rh as i32 + sy as i32) >> sy) - 1;
-            recon::predict_inter_block(rp, last_x, last_y, start_x, start_y, step_x, step_y, w, h, usize::from(b.interp_filter).min(3), &mut pred[..w * h]);
-        }
-        let p = &mut self.frame.planes[plane];
-        for r in 0..h {
-            let row = (y + r) * p.stride + x;
-            if row + w > p.data.len() {
-                break;
+            let filter = usize::from(b.interp_filter).min(3);
+            if rl == 0 {
+                // La primera prediccion va directa al fotograma; la segunda (compuesta) se promedia.
+                let p = &mut self.frame.planes[plane];
+                let stride = p.stride;
+                let Some(dst) = p.data.get_mut(y * stride + x..) else { return };
+                if (h - 1) * stride + w > dst.len() {
+                    return;
+                }
+                recon::predict_inter_block(rp, last_x, last_y, start_x, start_y, step_x, step_y, w, h, filter, dst, stride, &mut self.scratch);
+            } else {
+                recon::predict_inter_block(rp, last_x, last_y, start_x, start_y, step_x, step_y, w, h, filter, &mut self.comp, w, &mut self.scratch);
+                let p = &mut self.frame.planes[plane];
+                let stride = p.stride;
+                if (y + h - 1) * stride + x + w > p.data.len() {
+                    return;
+                }
+                if let Some(a) = self.scratch.avx2()
+                    && crate::dsp::mc::avg(a, &mut p.data[y * stride + x..], stride, &self.comp, w, h)
+                {
+                    continue;
+                }
+                for r in 0..h {
+                    let d = &mut p.data[(y + r) * stride + x..(y + r) * stride + x + w];
+                    for (px, &q) in d.iter_mut().zip(&self.comp[r * w..r * w + w]) {
+                        *px = ((u16::from(*px) + u16::from(q) + 1) >> 1) as u8;
+                    }
+                }
             }
-            for c in 0..w {
-                p.data[row + c] =
-                    if is_compound { ((u32::from(preds[0][r * w + c]) + u32::from(preds[1][r * w + c]) + 1) >> 1) as u8 } else { preds[0][r * w + c] as u8 };
-            }
         }
-        let _ = &self.pred;
     }
 }
 
@@ -1434,6 +1477,26 @@ const CAT_PROBS: [&[u8]; 7] = [
     &[254, 254, 254, 252, 249, 243, 230, 196, 177, 153, 140, 133, 130, 129],
 ];
 
+/// Probabilidades de los nodos 2 a 9 del arbol de tokens para cada probabilidad del nodo 2
+/// (9.3.1, `pareto`): las impares salen de `PARETO_TABLE` y las pares son la media de sus dos
+/// filas vecinas. La entrada 0 no la usa ninguna probabilidad valida.
+static PARETO_FULL: [[u8; 8]; 256] = {
+    let mut out = [[128u8; 8]; 256];
+    let mut pr = 1;
+    while pr < 256 {
+        let x = (pr - 1) / 2;
+        let x1 = if x + 1 < 127 { x + 1 } else { 127 };
+        let mut k = 0;
+        while k < 8 {
+            out[pr][k] =
+                if pr & 1 != 0 { t::PARETO_TABLE[x * 8 + k] } else { ((t::PARETO_TABLE[x * 8 + k] as u16 + t::PARETO_TABLE[x1 * 8 + k] as u16) >> 1) as u8 };
+            k += 1;
+        }
+        pr += 1;
+    }
+    out
+};
+
 fn read_coef(d: &mut BoolDecoder, token: usize) -> i32 {
     let cat = usize::from(t::EXTRA_BITS[token * 3]);
     let num_extra = usize::from(t::EXTRA_BITS[token * 3 + 1]);
@@ -1444,4 +1507,61 @@ fn read_coef(d: &mut BoolDecoder, token: usize) -> i32 {
         coef += bit << (num_extra - 1 - e);
     }
     coef
+}
+
+/// Barrido de un tamano y tipo de transformada y, para cada posicion del barrido, las dos
+/// posiciones vecinas ya decodificadas que dan el contexto del coeficiente (9.3.2, `more_coefs`
+/// y `token`): arriba y a la izquierda, o dos veces la misma segun el tipo. Se calculan una vez.
+fn scan_tables(tx_sz: usize, tx_type: u8) -> (&'static [u16], &'static [[u16; 2]]) {
+    static TABLES: std::sync::OnceLock<Vec<Vec<[u16; 2]>>> = std::sync::OnceLock::new();
+    let kind = match tx_type {
+        recon::ADST_DCT if tx_sz < 3 => 1,
+        recon::DCT_ADST if tx_sz < 3 => 2,
+        _ => 0,
+    };
+    let scan_of = |tx_sz: usize, kind: usize| -> &'static [u16] {
+        match (tx_sz, kind) {
+            (0, 1) => &t::ROW_SCAN_4X4,
+            (0, 2) => &t::COL_SCAN_4X4,
+            (0, _) => &t::DEFAULT_SCAN_4X4,
+            (1, 1) => &t::ROW_SCAN_8X8,
+            (1, 2) => &t::COL_SCAN_8X8,
+            (1, _) => &t::DEFAULT_SCAN_8X8,
+            (2, 1) => &t::ROW_SCAN_16X16,
+            (2, 2) => &t::COL_SCAN_16X16,
+            (2, _) => &t::DEFAULT_SCAN_16X16,
+            _ => &t::DEFAULT_SCAN_32X32,
+        }
+    };
+    let tables = TABLES.get_or_init(|| {
+        let mut out = Vec::new();
+        for tx_sz in 0..4 {
+            for kind in 0..3 {
+                let n = 4usize << tx_sz;
+                let nb = scan_of(tx_sz, kind)
+                    .iter()
+                    .map(|&pos| {
+                        let (i, j) = (usize::from(pos) / n, usize::from(pos) % n);
+                        let up = (i.max(1) - 1) * n + j;
+                        let left = i * n + j.max(1) - 1;
+                        let (a, b) = if i > 0 && j > 0 {
+                            match kind {
+                                2 => (up, up),
+                                1 => (left, left),
+                                _ => (up, left),
+                            }
+                        } else if i > 0 {
+                            (up, up)
+                        } else {
+                            (left, left)
+                        };
+                        [a as u16, b as u16]
+                    })
+                    .collect();
+                out.push(nb);
+            }
+        }
+        out
+    });
+    (scan_of(tx_sz, kind), &tables[tx_sz * 3 + kind])
 }

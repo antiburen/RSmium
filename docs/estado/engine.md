@@ -25,7 +25,7 @@ No soportado o pendiente:
 - Shadow DOM: estilo, layout, pintura y punteria usan el árbol aplanado; las `<link>` de hojas dentro de una sombra
   no se cargan.
 - Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
-  cascada; `scroll` solo se avisa para el documento; los eventos de transición no llevan `propertyName`; la selección
+  cascada; `scroll` solo se avisa para el documento; la selección
   hecha por scripts no se pinta; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
@@ -51,12 +51,21 @@ No soportado o pendiente:
 - Análisis especulativo: mientras el parser espera a un script, se miran por delante los bytes ya recibidos y se piden
   hojas, scripts clásicos e imágenes (no `srcset`, `<picture>`, `loading=lazy` ni módulos); el elemento usa luego esa
   respuesta. Como mucho 64 peticiones y 32 MiB; lo que nadie reclama se cancela al acabar el análisis.
+- Fuentes web: solo el texto que se pinta las pide (no el de `display: none` ni el de `<script>`), y las consultas de layout
+  de los scripts no las buscan (lo hace la siguiente vuelta de la página, salvo con caras `local()` pendientes). En una
+  página de vídeo de YouTube esa búsqueda se llevaba el 63 % del tiempo de CPU del renderer: recorría los megas de JSON de
+  sus `<script>` tras cada cambio del DOM seguido de una lectura de geometría.
 - Medido en release (mediana de 3, ms desde la cabecera del documento, caché fría; primer pintado / carga completa):
   es.wikipedia.org/wiki/España 284 / 1559 (Chrome 159 sin ventana: 318 / 351), github.com/rust-lang/rust 647 / 1022
   (605 / 392), www.apple.com/es/ 172 / 656 (219 / 537), duckduckgo.com/?q=rust 183 / 1586 (479 / 646). En Chrome la
   segunda cifra es `load`; aquí, además, que no quede trabajo en otros hilos.
 - Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
   basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
+- `getComputedStyle` recalcula los estilos pendientes sin forzar el layout, salvo para valores que dependen de él
+  (`width`, `height`, pistas de grid) o con consultas de contenedor.
+- Transiciones y animaciones CSS avisan con todos sus eventos (`transitionrun/start/end/cancel`, `animationstart/iteration/end/cancel`)
+  con `propertyName` o `animationName` y `elapsedTime`; una transición interrumpida sigue desde el valor que mostraba y, al
+  invertirse, se acorta como en la especificación. Sin eventos ni transiciones en pseudoelementos.
 - Filtros SVG, `border-image`, `background-blend-mode`; máscaras por luminancia. `backdrop-filter` no se aplica
   dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
 - `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento y en `scrollIntoView()`; `scroll-snap-*` no.

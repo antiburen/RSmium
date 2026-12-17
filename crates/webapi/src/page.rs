@@ -112,7 +112,12 @@ pub(crate) fn base_url(cx: &Cx) -> Url {
     let url = cx.page.borrow().frame.base.clone().unwrap_or_else(|| doc_url(cx));
     let href = {
         let d = cx.doc();
-        d.descendants(d.root()).find_map(|n| d.element(n).filter(|e| e.is_html("base")).and_then(|e| e.attr("href")).map(str::to_string))
+        // Sin ningun `<base>` creado no hay que recorrer el documento (YouTube lo pide tras cada cambio de estilo).
+        if !d.may_have_base() {
+            None
+        } else {
+            d.descendants(d.root()).find_map(|n| d.element(n).filter(|e| e.is_html("base")).and_then(|e| e.attr("href")).map(str::to_string))
+        }
     };
     let base = match href {
         Some(h) => Url::parse_with_base(&h, Some(&url)).ok().filter(|u| !matches!(u.scheme(), "data" | "javascript")).unwrap_or(url),

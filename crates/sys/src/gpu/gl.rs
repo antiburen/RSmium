@@ -788,8 +788,9 @@ pub struct Draw<'a> {
     pub vs: &'a VertexShader,
     pub ps: &'a PixelShader,
     pub layout: Option<&'a InputLayout>,
-    /// Buffers de constantes de las dos etapas (`b0` en adelante).
+    /// Buffers de constantes del sombreador de vertices y del de pixeles (`b0` en adelante).
     pub cbuffers: &'a [Option<&'a Buffer>],
+    pub ps_cbuffers: &'a [Option<&'a Buffer>],
     pub vs_textures: &'a [(Option<&'a Srv>, Option<&'a Sampler>)],
     pub ps_textures: &'a [(Option<&'a Srv>, Option<&'a Sampler>)],
     /// (buffer, paso, desplazamiento).
@@ -1599,13 +1600,14 @@ impl Device {
             || d.ps_textures.len() > MAX_SLOTS
             || d.vertex_buffers.len() > MAX_SLOTS
             || d.cbuffers.len() > MAX_CBUFFERS
+            || d.ps_cbuffers.len() > MAX_CBUFFERS
         {
             return Err(invalid("demasiados recursos"));
         }
         if d.vertex_buffers.iter().flatten().any(|v| v.0.kind != BufferKind::Vertex || v.1 > 2048 || v.2 > v.0.size) {
             return Err(invalid("buffer de vertices invalido"));
         }
-        if d.cbuffers.iter().flatten().any(|b| b.kind != BufferKind::Constant) {
+        if d.cbuffers.iter().chain(d.ps_cbuffers.iter()).flatten().any(|b| b.kind != BufferKind::Constant) {
             return Err(invalid("buffer de constantes invalido"));
         }
         if let Some(ix) = &d.index {
@@ -1640,6 +1642,7 @@ impl Device {
             bottom: d.scissor[1].saturating_add(d.scissor[3].max(0)),
         };
         let cbs: Vec<*mut c_void> = d.cbuffers.iter().map(|b| b.map_or(null(), |b| b.b.as_ptr())).collect();
+        let ps_cbs: Vec<*mut c_void> = d.ps_cbuffers.iter().map(|b| b.map_or(null(), |b| b.b.as_ptr())).collect();
         let srvs = |t: &[(Option<&Srv>, Option<&Sampler>)]| -> (Vec<*mut c_void>, Vec<*mut c_void>) {
             (t.iter().map(|x| x.0.map_or(null(), |s| s.0.as_ptr())).collect(), t.iter().map(|x| x.1.map_or(null(), |s| s.0.as_ptr())).collect())
         };
@@ -1675,7 +1678,9 @@ impl Device {
             com_call!(c, 17, fn(*mut c_void), d.layout.map_or(null(), |l| l.0.as_ptr()));
             if !cbs.is_empty() {
                 com_call!(c, 7, fn(u32, u32, *const *mut c_void), 0, cbs.len() as u32, cbs.as_ptr());
-                com_call!(c, 16, fn(u32, u32, *const *mut c_void), 0, cbs.len() as u32, cbs.as_ptr());
+            }
+            if !ps_cbs.is_empty() {
+                com_call!(c, 16, fn(u32, u32, *const *mut c_void), 0, ps_cbs.len() as u32, ps_cbs.as_ptr());
             }
             if !vs_srv.is_empty() {
                 com_call!(c, 25, fn(u32, u32, *const *mut c_void), 0, vs_srv.len() as u32, vs_srv.as_ptr());

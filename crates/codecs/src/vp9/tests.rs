@@ -242,3 +242,76 @@ fn compare_with_system_decoder() {
     }
     println!("{n} fotogramas iguales en luma");
 }
+
+#[test]
+#[ignore]
+fn bench_inter_kernel() {
+    use super::frame::Frame;
+    use super::recon::{Scratch, predict_inter_block};
+    let mut f = Frame::new(1920, 1088, 1, 1);
+    let mut rng = Rng(12345);
+    for v in f.planes[0].data.iter_mut() {
+        *v = rng.next() as u8;
+    }
+    let mut dst = vec![0u8; 1920 * 1088];
+    let mut sc = Scratch::new();
+    for &w in &[4usize, 8, 16, 32, 64] {
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let mut px = 0usize;
+            let mut by = 64;
+            while by + w + 64 < 1088 {
+                let mut bx = 64;
+                while bx + w + 64 < 1920 {
+                    let x = (bx as i32) * 16 + (rng.next() % 15) as i32 + 1;
+                    let y = (by as i32) * 16 + (rng.next() % 15) as i32 + 1;
+                    predict_inter_block(&f.planes[0], 1919, 1087, x, y, 16, 16, w, w, 0, &mut dst[by * 1920 + bx..], 1920, &mut sc);
+                    px += w * w;
+                    bx += w;
+                }
+                by += w;
+            }
+            best = best.min(t.elapsed().as_secs_f64() * 1e9 / px as f64);
+        }
+        println!("bloques de {w}: {best:.2} ns por muestra (2D)");
+    }
+}
+
+/// Las transformadas AVX2 dan lo mismo que las escalares con valores de 16 bits (el limite de
+/// 8.7.2 para entradas conformes).
+#[test]
+fn simd_transforms_match_scalar() {
+    use super::txfm;
+    use crate::dsp::txfm_x8;
+    let Some(a) = rsm_sys::simd::Avx2::detect() else { return };
+    let mut rng = Rng(0xDEAD_BEEF);
+    let mut val = || ((rng.next() % 4096) as i32 - 2048) * if rng.next().is_multiple_of(8) { 8 } else { 1 };
+    macro_rules! check {
+        ($n:literal, $scalar:path, $simd:path) => {
+            for _ in 0..200 {
+                let mut m = [[0i32; 8]; $n];
+                for row in m.iter_mut() {
+                    for v in row.iter_mut() {
+                        *v = val();
+                    }
+                }
+                let mut expect = m;
+                for l in 0..8 {
+                    let mut col: [i32; $n] = std::array::from_fn(|k| m[k][l]);
+                    $scalar(&mut col);
+                    for k in 0..$n {
+                        expect[k][l] = col[k];
+                    }
+                }
+                $simd(a, &mut m);
+                assert_eq!(m, expect, stringify!($simd));
+            }
+        };
+    }
+    check!(8, txfm::idct8, txfm_x8::idct8_x8);
+    check!(16, txfm::idct16, txfm_x8::idct16_x8);
+    check!(32, txfm::idct32, txfm_x8::idct32_x8);
+    check!(8, txfm::iadst8, txfm_x8::iadst8_x8);
+    check!(16, txfm::iadst16, txfm_x8::iadst16_x8);
+}

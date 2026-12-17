@@ -30,6 +30,12 @@ struct Transition {
     delay: f32,
     duration: f32,
     easing: Easing,
+    /// Ya paso el retraso (se avisó con `transitionstart`).
+    started: bool,
+    /// Valor de partida para detectar que se invierte, y cuanto se acorta al invertirla
+    /// (CSS Transitions, "reversing-adjusted start value" y "reversing shortening factor").
+    reverse_from: PropertyValue,
+    shortening: f32,
 }
 
 /// Fotograma clave con sus valores ya calculados para el elemento.
@@ -52,6 +58,9 @@ struct Animation {
     easing: Easing,
     frames: Vec<Frame>,
     over: bool,
+    /// Ya empezo su fase activa (se aviso con `animationstart`) y vuelta en la que va.
+    started: bool,
+    turn: f32,
     /// Velocidad y tiempo local en `start` (solo distintos de 1 y 0 en las de scripts).
     rate: f32,
     offset: f32,
@@ -71,17 +80,20 @@ struct Target {
     animations: Vec<Animation>,
 }
 
-/// Aviso para los scripts.
+/// Aviso para los scripts: `transition*` con la propiedad o `animation*` con el nombre de la
+/// animacion, y el tiempo transcurrido de la fase activa en segundos.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Event {
     pub node: NodeId,
     pub kind: &'static str,
+    pub name: Rc<str>,
+    pub elapsed: f32,
 }
 
 #[derive(Default)]
 pub(crate) struct Animations {
     targets: HashMap<NodeId, Target>,
-    /// Estilo anterior de los elementos con transiciones.
+    /// Estilo anterior de cada elemento con estilo (el "before-change style" de CSS Transitions).
     before: HashMap<NodeId, Rc<ComputedStyle>>,
     /// Elementos a los que se impusieron valores en la ultima pasada.
     applied: HashSet<NodeId>,
@@ -111,6 +123,9 @@ impl Animations {
         let mut animated: HashSet<NodeId> = HashSet::new();
         for n in doc.descendants(doc.root()) {
             let Some(st) = styles.style(n) else { continue };
+            // El estilo anterior se guarda de todos: una transicion puede declararse en el
+            // mismo cambio que la provoca (`.abierto{height:300px;transition:height .3s}`).
+            before.insert(n, st.clone());
             if Rc::ptr_eq(&st.animation, &initial.animation) {
                 continue;
             }
@@ -121,7 +136,6 @@ impl Animations {
                 {
                     self.transition(n, old.clone(), &st, now);
                 }
-                before.insert(n, st.clone());
                 animated.insert(n);
             }
             if a.animation_name.iter().any(|x| *x != AnimationName::None) {
@@ -130,8 +144,15 @@ impl Animations {
             }
         }
         self.before = before;
+        let events = &mut self.events;
         self.targets.retain(|n, t| {
             if !animated.contains(n) {
+                for (id, x) in &t.transitions {
+                    events.push(Event { node: *n, kind: "transitioncancel", name: id.name().into(), elapsed: x.active(now) });
+                }
+                for a in t.animations.iter().filter(|a| !a.over) {
+                    events.push(Event { node: *n, kind: "animationcancel", name: a.name.clone(), elapsed: a.active(now) });
+                }
                 return false;
             }
             !t.transitions.is_empty() || !t.animations.is_empty()
@@ -199,6 +220,8 @@ impl Animations {
             easing: linear,
             frames,
             over: false,
+            started: false,
+            turn: 0.0,
             rate: spec.rate,
             offset: spec.current_time,
             progress_easing,
@@ -214,8 +237,16 @@ impl Animations {
         let room = MAX_ANIMATIONS.saturating_sub(self.total());
         let changed = old.diff(new);
         let t = self.targets.entry(n).or_default();
-        // Lo que ya no cambia de destino sigue su curso.
-        t.transitions.retain(|id, x| new.get(*id) == x.to);
+        // Lo que ya no cambia de destino sigue su curso; lo demas se cancela desde donde iba.
+        let mut cancelled: HashMap<LonghandId, Transition> = HashMap::new();
+        for (id, x) in std::mem::take(&mut t.transitions) {
+            if new.get(id) == x.to {
+                t.transitions.insert(id, x);
+            } else {
+                self.events.push(Event { node: n, kind: "transitioncancel", name: id.name().into(), elapsed: x.active(now) });
+                cancelled.insert(id, x);
+            }
+        }
         for id in changed.into_iter().take(room) {
             if (LonghandId::transition_property.index()..=LonghandId::animation_composition.index()).contains(&id.index()) {
                 continue;
@@ -226,21 +257,34 @@ impl Animations {
                 TransitionProperty::Named(name) => PropertyId::parse(&name.0).is_some_and(|p| p.longhands().contains(&id)),
             });
             let Some((i, _)) = found else { continue };
-            let duration = a.transition_duration.cycle(i).map_or(0.0, |d| d.0);
-            let delay = a.transition_delay.cycle(i).map_or(0.0, |d| d.0);
+            let mut duration = a.transition_duration.cycle(i).map_or(0.0, |d| d.0).max(0.0);
+            let mut delay = a.transition_delay.cycle(i).map_or(0.0, |d| d.0);
             let to = new.get(id);
             if t.transitions.get(&id).is_some_and(|x| x.to == to) {
                 continue;
             }
-            let from = t.transitions.get(&id).map_or_else(|| old.get(id), |x| x.value(now));
-            t.transitions.remove(&id);
+            // Una transicion interrumpida sigue desde el valor que mostraba, no desde el final.
+            let running = cancelled.remove(&id);
+            let from = running.as_ref().map_or_else(|| old.get(id), |x| x.value(now));
             let discrete = from.lerp(&to, 0.5).is_none() && !matches!(from, PropertyValue::visibility(_));
             let allowed = a.transition_behavior.cycle(i) == Some(&TransitionBehavior::AllowDiscrete);
-            if duration.max(0.0) + delay <= 0.0 || from == to || (discrete && !allowed) {
+            if duration + delay <= 0.0 || from == to || (discrete && !allowed) {
                 continue;
             }
             let easing = a.transition_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE);
-            t.transitions.insert(id, Transition { from, to, start: now, delay, duration, easing });
+            // Volver al valor de partida de la que se interrumpio tarda lo que esta llevaba.
+            let (mut reverse_from, mut shortening) = (from.clone(), 1.0);
+            if let Some(x) = running.filter(|x| x.reverse_from == to) {
+                let done = x.easing.eval(x.progress(now));
+                shortening = (done * x.shortening + (1.0 - x.shortening)).abs().clamp(0.0, 1.0);
+                reverse_from = x.to.clone();
+                duration *= shortening;
+                if delay < 0.0 {
+                    delay *= shortening;
+                }
+            }
+            self.events.push(Event { node: n, kind: "transitionrun", name: id.name().into(), elapsed: (-delay).clamp(0.0, duration) });
+            t.transitions.insert(id, Transition { from, to, start: now, delay, duration, easing, started: false, reverse_from, shortening });
         }
     }
 
@@ -253,7 +297,7 @@ impl Animations {
             let AnimationName::Name(name) = name else { continue };
             let Some(rule) = styles.keyframes(&name.0) else { continue };
             let kept = old.iter().position(|o| o.name == name.0).map(|k| old.remove(k));
-            let (start, mut paused, over) = kept.map_or((now, None, false), |o| (o.start, o.paused, o.over));
+            let (start, mut paused, over, started, turn) = kept.map_or((now, None, false, false, 0.0), |o| (o.start, o.paused, o.over, o.started, o.turn));
             let mut start = start;
             let stop = a.animation_play_state.cycle(i) == Some(&AnimationPlayState::Paused);
             match (stop, paused) {
@@ -281,10 +325,16 @@ impl Animations {
                 easing: a.animation_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE),
                 frames,
                 over,
+                started,
+                turn,
                 rate: 1.0,
                 offset: 0.0,
                 progress_easing: None,
             });
+        }
+        // Las que salieron de `animation-name` sin acabar se cancelan.
+        for o in old.iter().filter(|o| !o.over) {
+            self.events.push(Event { node: n, kind: "animationcancel", name: o.name.clone(), elapsed: o.active(now) });
         }
         if let Some(t) = self.targets.get_mut(&n) {
             t.animations = list;
@@ -304,15 +354,33 @@ impl Animations {
             for a in &mut t.animations {
                 let was = a.over;
                 a.sample(now, &mut values);
+                let local = a.local(now);
+                let active_len = a.duration * a.count;
+                if !a.started && (local >= 0.0 || a.over) {
+                    a.started = true;
+                    self.events.push(Event { node: *n, kind: "animationstart", name: a.name.clone(), elapsed: (-a.delay).clamp(0.0, active_len.max(0.0)) });
+                }
+                if !a.over && a.duration > 0.0 && local > 0.0 {
+                    let turn = (local / a.duration).floor();
+                    if turn > a.turn {
+                        a.turn = turn;
+                        self.events.push(Event { node: *n, kind: "animationiteration", name: a.name.clone(), elapsed: turn * a.duration });
+                    }
+                }
                 if a.over && !was {
-                    self.events.push(Event { node: *n, kind: "animationend" });
+                    self.events.push(Event { node: *n, kind: "animationend", name: a.name.clone(), elapsed: active_len.max(0.0) });
                 }
             }
             // Una transicion en curso queda por encima de las animaciones.
             t.transitions.retain(|id, x| {
-                let done = x.elapsed(now) >= x.delay + x.duration;
+                let elapsed = x.elapsed(now);
+                if !x.started && elapsed >= x.delay {
+                    x.started = true;
+                    self.events.push(Event { node: *n, kind: "transitionstart", name: id.name().into(), elapsed: (-x.delay).clamp(0.0, x.duration) });
+                }
+                let done = elapsed >= x.delay + x.duration;
                 if done {
-                    self.events.push(Event { node: *n, kind: "transitionend" });
+                    self.events.push(Event { node: *n, kind: "transitionend", name: id.name().into(), elapsed: x.duration });
                 } else {
                     values.insert(*id, x.value(now));
                 }
@@ -370,8 +438,16 @@ impl Transition {
     fn elapsed(&self, now: Instant) -> f32 {
         now.saturating_duration_since(self.start).as_secs_f32()
     }
+    /// Parte recorrida, de 0 a 1.
+    fn progress(&self, now: Instant) -> f32 {
+        if self.duration > 0.0 { ((self.elapsed(now) - self.delay) / self.duration).clamp(0.0, 1.0) } else { 1.0 }
+    }
+    /// Tiempo de la fase activa (para `elapsedTime`).
+    fn active(&self, now: Instant) -> f32 {
+        (self.elapsed(now) - self.delay).clamp(0.0, self.duration)
+    }
     fn value(&self, now: Instant) -> PropertyValue {
-        let t = if self.duration > 0.0 { ((self.elapsed(now) - self.delay) / self.duration).clamp(0.0, 1.0) } else { 1.0 };
+        let t = self.progress(now);
         if t == 0.0 {
             return self.from.clone();
         }
@@ -380,10 +456,19 @@ impl Transition {
 }
 
 impl Animation {
+    /// Tiempo local desde el final del retraso (negativo mientras dura).
+    fn local(&self, now: Instant) -> f32 {
+        let now = self.paused.unwrap_or(now);
+        now.saturating_duration_since(self.start).as_secs_f32() * self.rate + self.offset - self.delay
+    }
+    /// Tiempo de la fase activa (para `elapsedTime`).
+    fn active(&self, now: Instant) -> f32 {
+        let len = if self.count.is_finite() { self.duration * self.count } else { f32::MAX };
+        self.local(now).clamp(0.0, len.max(0.0))
+    }
     /// Anade a `out` los valores de este instante.
     fn sample(&mut self, now: Instant, out: &mut HashMap<LonghandId, PropertyValue>) {
-        let now = self.paused.unwrap_or(now);
-        let t = now.saturating_duration_since(self.start).as_secs_f32() * self.rate + self.offset - self.delay;
+        let t = self.local(now);
         let active = if self.duration > 0.0 { self.duration * self.count } else { 0.0 };
         let backwards = matches!(self.fill, AnimationFillMode::Backwards | AnimationFillMode::Both);
         let forwards = matches!(self.fill, AnimationFillMode::Forwards | AnimationFillMode::Both);
@@ -532,7 +617,8 @@ mod tests {
         a.apply(&mut s, t0 + Duration::from_millis(1001));
         assert_eq!(opacity(&doc, &mut s, n), 0.0);
         assert!(!a.running());
-        assert_eq!(a.events, vec![Event { node: n, kind: "transitionend" }]);
+        let seen: Vec<(&str, &str, f32)> = a.events.iter().map(|e| (e.kind, &*e.name, e.elapsed)).collect();
+        assert_eq!(seen, vec![("transitionrun", "opacity", 0.0), ("transitionstart", "opacity", 0.0), ("transitionend", "opacity", 1.0)]);
     }
 
     #[test]

@@ -220,3 +220,31 @@ fn use_applies_page_rules_to_hidden_symbols() {
     let px = raster(&t.paint(), 100, 60);
     assert_eq!(pixel(&px, 100, 10, 10), (0, 0, 255));
 }
+
+/// Solo el texto que se pinta pide fuentes, como en Chrome: el de `<script>` (YouTube lleva ahi
+/// megas de JSON) y el que esta en `display: none` no descargan su subconjunto. Antes se recorria
+/// todo ese texto en cada consulta de layout de un script.
+#[test]
+fn unrendered_text_does_not_request_web_fonts() {
+    let mut t = Test::new();
+    t.load(
+        "<!DOCTYPE html><style>@font-face{font-family:F;src:url(cir.woff2);unicode-range:U+0400-04FF} @font-face{font-family:F;src:url(lat.woff2);unicode-range:U+0000-00FF}
+         body{font-family:F,Arial} .h{display:none}</style><p>hola</p><div class=h><span>привет</span></div><script type=text/plain>привет</script>",
+    );
+    assert_eq!(t.urls(), ["https://example.test/dir/lat.woff2"]);
+}
+
+/// Las consultas de layout de un script no buscan fuentes, pero el texto que anadieron las pide
+/// en la siguiente vuelta de la pagina aunque nada mas cambie.
+#[test]
+fn text_added_by_script_requests_fonts_after_a_layout_query() {
+    let mut t = Test::scripted();
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html"), t.script.clone());
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><style>@font-face{font-family:F;src:url(cir.woff2);unicode-range:U+0400-04FF} body{font-family:F,Arial}</style><p id=p>hola</p>");
+    t.page.document_end(&mut t.host, false);
+    t.tick(0).paint();
+    assert!(t.urls().is_empty());
+    t.js("const p = document.getElementById('p'); p.textContent = 'привет'; p.offsetWidth");
+    t.tick(0).paint();
+    assert_eq!(t.urls(), ["https://example.test/dir/cir.woff2"]);
+}

@@ -284,7 +284,7 @@ impl Bridge {
     /// Como [`Bridge::view`], con estilos y layout al dia.
     fn fresh<R>(&mut self, doc: &Document, d: R, f: impl FnOnce(&mut View) -> R) -> R {
         self.view(d, |v, now| {
-            v.flush(doc, now);
+            v.flush_for_script(doc, now);
             f(v)
         })
     }
@@ -418,7 +418,7 @@ impl w::Host for Bridge {
         let Some(n) = node.or(doc.document_element()) else { return };
         self.q.borrow_mut().scrolled = true;
         self.view((), |v, now| {
-            v.flush(doc, now);
+            v.flush_for_script(doc, now);
             let (x, y) = (if x.is_finite() { x as f32 } else { 0.0 }, if y.is_finite() { y as f32 } else { 0.0 });
             if behavior == w::ScrollBehavior::Smooth {
                 v.glide_to(doc, n, x, y, now, Duration::from_millis(300));
@@ -512,17 +512,21 @@ impl w::Host for Bridge {
     }
 
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
-        self.fresh(doc, None, |v| match pseudo {
-            None => v.styles.style(node),
-            Some(p) => {
-                let p = match p.trim_start_matches(':') {
-                    "before" => PseudoElement::Before,
-                    "after" => PseudoElement::After,
-                    "marker" => PseudoElement::Marker,
-                    "placeholder" => PseudoElement::Placeholder,
-                    _ => return None,
-                };
-                v.styles.pseudo_style(node, p)
+        // Los valores computados no dependen del layout: no hace falta esperarlo.
+        self.view(None, |v, now| {
+            v.flush_style(doc, now);
+            match pseudo {
+                None => v.styles.style(node),
+                Some(p) => {
+                    let p = match p.trim_start_matches(':') {
+                        "before" => PseudoElement::Before,
+                        "after" => PseudoElement::After,
+                        "marker" => PseudoElement::Marker,
+                        "placeholder" => PseudoElement::Placeholder,
+                        _ => return None,
+                    };
+                    v.styles.pseudo_style(node, p)
+                }
             }
         })
     }
@@ -766,6 +770,9 @@ impl w::Host for Bridge {
     fn webgl_backend(&mut self) -> Option<Box<dyn w::WebGlBackend>> {
         self.services(None, |s| s.webgl_backend())
     }
+    fn webgl2_enabled(&mut self) -> bool {
+        self.services(false, |s| s.webgl2_enabled())
+    }
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<w::ImageSource> {
         self.view(None, |v, _| {
             let e = doc.element(node)?;
@@ -977,6 +984,9 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
             T::Keyboard { kind: "keypress".into(), key: c.to_string(), code: String::new(), location: 0, repeat: false, is_composing: false, modifiers: mods(m), key_code: *c as u32, char_code: *c as u32 }
         }
         DomEvent::BeforeInput(text) => T::Input { kind: "beforeinput".into(), data: Some(text.clone()), input_type: "insertText".into(), is_composing: false },
+        // Al milisegundo, como lo dan los demas navegadores (0.1 y no 0.10000000149).
+        DomEvent::Anim { kind, name, elapsed } if kind.starts_with("transition") => T::Transition { kind: (*kind).into(), property: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 },
+        DomEvent::Anim { kind, name, elapsed } => T::Animation { kind: (*kind).into(), name: name.to_string(), elapsed: (f64::from(*elapsed) * 1000.0).round() / 1000.0 },
         DomEvent::Simple("input") => T::Input { kind: "input".into(), data: None, input_type: "insertText".into(), is_composing: false },
         DomEvent::Simple(kind) => {
             let bubbles = !matches!(*kind, "load" | "error" | "toggle");

@@ -43,6 +43,10 @@ pub enum TrustedEvent {
     Keyboard { kind: String, key: String, code: String, location: u32, repeat: bool, is_composing: bool, modifiers: Modifiers, key_code: u32, char_code: u32 },
     /// `beforeinput` o `input`.
     Input { kind: String, data: Option<String>, input_type: String, is_composing: bool },
+    /// `animationstart`, `animationiteration`, `animationend` o `animationcancel`; `elapsed` en segundos.
+    Animation { kind: String, name: String, elapsed: f64 },
+    /// `transitionrun`, `transitionstart`, `transitionend` o `transitioncancel`; `elapsed` en segundos.
+    Transition { kind: String, property: String, elapsed: f64 },
     /// Cualquier otro (`scroll`, `change`, `select`, `scrollend`...).
     Simple { kind: String, bubbles: bool, cancelable: bool },
 }
@@ -99,6 +103,8 @@ pub(crate) fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>
         TrustedEvent::Wheel { .. } => ("WheelEvent", "wheel".to_string(), true, true),
         TrustedEvent::Keyboard { kind, .. } => ("KeyboardEvent", kind.clone(), true, true),
         TrustedEvent::Input { kind, .. } => ("InputEvent", kind.clone(), true, kind == "beforeinput"),
+        TrustedEvent::Animation { kind, .. } => ("AnimationEvent", kind.clone(), true, false),
+        TrustedEvent::Transition { kind, .. } => ("TransitionEvent", kind.clone(), true, false),
         TrustedEvent::Simple { kind, bubbles, cancelable } => ("Event", kind.clone(), *bubbles, *cancelable),
     };
     let (v, d) = events::new_event(cx, rt, class, &ty, bubbles, cancelable)?;
@@ -108,7 +114,7 @@ pub(crate) fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>
     };
     events::with_event(cx, d, |e| {
         e.trusted = true;
-        e.composed = !matches!(ev, TrustedEvent::Simple { .. });
+        e.composed = !matches!(ev, TrustedEvent::Simple { .. } | TrustedEvent::Animation { .. } | TrustedEvent::Transition { .. });
         match ev {
             TrustedEvent::Mouse { data, .. } => mouse_fields(e, data),
             TrustedEvent::Pointer { data, pointer_id, pointer_type, width, height, pressure, is_primary, .. } => {
@@ -143,10 +149,20 @@ pub(crate) fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>
                 e.set_str("inputType", Some(input_type.as_str().into()));
                 e.set_num("isComposing", *is_composing as u8 as f64);
             }
+            TrustedEvent::Animation { name, elapsed, .. } => {
+                e.set_str("animationName", Some(name.as_str().into()));
+                e.set_num("elapsedTime", *elapsed);
+                e.set_str("pseudoElement", Some("".into()));
+            }
+            TrustedEvent::Transition { property, elapsed, .. } => {
+                e.set_str("propertyName", Some(property.as_str().into()));
+                e.set_num("elapsedTime", *elapsed);
+                e.set_str("pseudoElement", Some("".into()));
+            }
             TrustedEvent::Simple { .. } => {}
         }
     });
-    if class != "Event" {
+    if !matches!(class, "Event" | "AnimationEvent" | "TransitionEvent") {
         let g = rt.global_object();
         cx.slot_set(rt, v, "view", g)?;
     }

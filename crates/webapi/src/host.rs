@@ -733,6 +733,11 @@ pub trait Host {
     fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>> {
         None
     }
+    /// `getContext('webgl2')` da un contexto (si no, null y sin sus interfaces). Oculto por
+    /// defecto mientras WebGL 2 no este completo.
+    fn webgl2_enabled(&mut self) -> bool {
+        false
+    }
     /// Imagen actual de un `<img>` (o fotograma de un `<video>`) a su tamano natural, para
     /// dibujarla. `None` si aun no esta decodificada.
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<crate::ImageSource> {

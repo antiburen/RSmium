@@ -11,7 +11,7 @@
 use crate::host::Waker;
 use crate::limits::*;
 use crate::pool;
-use rsm_css::values::{ContentItem, FontFamily};
+use rsm_css::values::{ContentItem, Display, FontFamily};
 use rsm_css::{Font as CssFont, FontDisplay, FontFaceRule, FontSource as CssSource, PseudoElement, StyleEngine, values::Content};
 use rsm_dom::Document;
 use rsm_text::{FontBytes, FaceInfo, Font, FontDb, FontSource, FontStyle};
@@ -101,6 +101,11 @@ impl WebFonts {
         self.faces.is_empty()
     }
 
+    /// Alguna cara sin pedir tiene un origen `local()`, que se carga sin esperar a la red.
+    pub fn has_local(&self) -> bool {
+        self.faces.iter().any(|f| matches!(f.state, State::Idle) && f.rule.sources.iter().any(|s| matches!(s, CssSource::Local(_))))
+    }
+
     /// Adopta las reglas activas. Las caras que siguen conservan su estado. Devuelve `true` si
     /// desaparecio alguna que se estaba usando.
     pub fn set_rules(&mut self, rules: Vec<Rc<FontFaceRule>>) -> bool {
@@ -133,34 +138,61 @@ impl WebFonts {
         lost
     }
 
-    /// Busca que caras necesita el texto del documento e inicia sus descargas.
+    /// Busca que caras necesita el texto que se muestra e inicia sus descargas. Como en Chrome,
+    /// el texto que no se pinta (`display: none`, el de `<script>` y `<style>`) no pide fuentes.
     pub fn needed(&mut self, doc: &Document, styles: &StyleEngine, now: Instant) -> (Vec<FontRequest>, bool) {
         let mut out = Vec::new();
-        if self.faces.is_empty() || !self.faces.iter().any(|f| matches!(f.state, State::Idle)) {
+        let idle = self.faces.iter().filter(|f| matches!(f.state, State::Idle)).count();
+        if idle == 0 {
             return (out, false);
         }
         let mut wanted: HashSet<usize> = HashSet::new();
         let mut groups: HashMap<*const CssFont, Vec<Vec<usize>>> = HashMap::new();
-        for n in doc.descendants(doc.root()) {
-            let Some(node) = doc.get(n) else { continue };
+        let mut next = doc.get(doc.root()).and_then(|n| n.first_child());
+        while let Some(n) = next {
+            let Some(node) = doc.get(n) else { break };
+            let mut descend = false;
             if let Some(t) = node.as_text() {
                 if let Some(st) = node.parent().and_then(|p| styles.style(p)) {
                     self.want(&st.font, t, &mut groups, &mut wanted);
                 }
             } else if node.as_element().is_some() {
-                for p in [PseudoElement::Before, PseudoElement::After] {
-                    let Some(st) = styles.pseudo_style(n, p) else { continue };
-                    if let Content::Items(items) = &st.misc.content {
-                        for i in items.iter() {
-                            if let ContentItem::Text(s) = i {
-                                self.want(&st.font, s, &mut groups, &mut wanted);
+                let st = styles.style(n);
+                // Sin estilo o sin caja, nada de lo de dentro se pinta.
+                descend = st.as_ref().is_some_and(|s| s.layout.display != Display::None);
+                if descend {
+                    for p in [PseudoElement::Before, PseudoElement::After] {
+                        let Some(pst) = styles.pseudo_style(n, p) else { continue };
+                        if let Content::Items(items) = &pst.misc.content {
+                            for i in items.iter() {
+                                if let ContentItem::Text(s) = i {
+                                    self.want(&pst.font, s, &mut groups, &mut wanted);
+                                }
                             }
                         }
                     }
+                    let control = node.as_element().is_some_and(|e| e.is_html("input") || e.is_html("textarea") || e.is_html("select"));
+                    if control && let Some(st) = &st {
+                        self.want(&st.font, "a", &mut groups, &mut wanted);
+                    }
                 }
-                let control = node.as_element().is_some_and(|e| e.is_html("input") || e.is_html("textarea") || e.is_html("select"));
-                if control && let Some(st) = styles.style(n) {
-                    self.want(&st.font, "a", &mut groups, &mut wanted);
+            } else {
+                descend = true;
+            }
+            if wanted.len() >= idle {
+                break;
+            }
+            next = if descend { node.first_child() } else { None };
+            // Siguiente en orden de documento sin bajar.
+            let mut at = n;
+            while next.is_none() {
+                let Some(x) = doc.get(at) else { break };
+                if let Some(s) = x.next_sibling() {
+                    next = Some(s);
+                } else if let Some(p) = x.parent().filter(|p| *p != doc.root()) {
+                    at = p;
+                } else {
+                    break;
                 }
             }
         }
@@ -178,7 +210,8 @@ impl WebFonts {
         (out, ready)
     }
 
-    /// Anota las caras que hacen falta para pintar `text` con `font`.
+    /// Anota las caras que hacen falta para pintar `text` con `font`. Solo mira las que aun no
+    /// se han pedido: las demas ya no cambian nada.
     fn want(&self, font: &Rc<CssFont>, text: &str, groups: &mut HashMap<*const CssFont, Vec<Vec<usize>>>, out: &mut HashSet<usize>) {
         let lists = groups.entry(Rc::as_ptr(font)).or_insert_with(|| {
             let named = font.font_family.iter().filter_map(|f| match f {
@@ -187,14 +220,17 @@ impl WebFonts {
             });
             named.map(|l| self.best(l, font)).collect()
         });
-        if lists.is_empty() {
+        if lists.is_empty() || text.trim().is_empty() {
             return;
         }
         for l in lists.iter() {
             for &i in l {
+                if !matches!(self.faces[i].state, State::Idle) || out.contains(&i) {
+                    continue;
+                }
                 let r = &self.faces[i].rule.unicode_range;
                 let covers = r.is_empty() || text.chars().any(|c| !c.is_whitespace() && r.iter().any(|r| (r.0..=r.1).contains(&(c as u32))));
-                if covers && !text.trim().is_empty() {
+                if covers {
                     out.insert(i);
                 }
             }

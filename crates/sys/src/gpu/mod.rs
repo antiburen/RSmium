@@ -14,9 +14,11 @@ mod compose;
 mod d3d;
 pub mod gl;
 mod present;
+mod vdec;
 
 pub use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle};
 pub use compose::{Compositor, Quad, Source, VideoTexture, yuv_matrix};
+pub use vdec::{HwCodec, HwDecoder, buffer as hw_buffer};
 pub use present::{Presenter, SurfaceProducer, SurfaceView, composition_device};
 pub(crate) use d3d::IID_ID3D11TEXTURE2D as IID_TEXTURE2D;
 

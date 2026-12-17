@@ -47,9 +47,28 @@ pub fn gpu_stats() -> [u32; 4] {
     [0, 1, 2, 3].map(|i| GPU_STATS[i].load(Ordering::Relaxed))
 }
 
+/// Por que dejaron la GPU los ultimos videos (diagnostico para las pruebas).
+static GPU_EXITS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+fn left_gpu(why: &'static str) {
+    let mut g = lock(&GPU_EXITS);
+    if g.len() >= 16 {
+        g.remove(0);
+    }
+    g.push(why);
+}
+
+/// Motivos de las ultimas salidas de la GPU.
+pub fn gpu_exits() -> Vec<&'static str> {
+    lock(&GPU_EXITS).clone()
+}
+
 fn count(i: usize) {
     GPU_STATS[i].fetch_add(1, Ordering::Relaxed);
 }
+
+/// Numero de salto de la vuelta de `loop` (los de la pagina empiezan en 1).
+const LOOP_SEQ: u32 = 0;
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -112,6 +131,10 @@ pub(super) struct Player {
     pub length: Mutex<Option<u64>>,
     duration: Mutex<i64>,
     seek: AtomicU32,
+    /// Hay un salto de la pagina sin terminar.
+    seeking: AtomicBool,
+    /// Atributo `loop`: el final vuelve al principio aqui, sin esperar a la pagina.
+    looping: AtomicBool,
     /// Ordenes recibidas antes de que hubiera proceso o reloj.
     pub early: Mutex<Early>,
     /// Fotogramas del video, para componerlos en la ventana.
@@ -125,6 +148,10 @@ pub(super) struct Player {
     gpu_frame: Mutex<Option<u32>>,
     /// Su video se decodifica en el proceso de GPU.
     gpu_active: AtomicBool,
+    /// Y no tiene otra via (HEVC): no se pasa a software al dejar de componerse por GPU.
+    gpu_only: AtomicBool,
+    /// Desde cuando esta en la GPU sin componerse alli.
+    gpu_unwanted: Mutex<Option<Instant>>,
     /// Ultimo cambio pedido entre GPU y software (para no alternar sin parar).
     gpu_switched: Mutex<Option<Instant>>,
 }
@@ -427,14 +454,30 @@ impl Inner {
                 p.tell(MediaEvent::Buffered { ranges: ranges.iter().map(|r| (t(r.0), t(r.1))).collect(), done });
             }
             F::Seeked { seq, ticks, .. } => {
-                // Solo cuenta el ultimo salto pedido.
+                // Solo cuenta el ultimo salto pedido. El 0 es la vuelta de `loop`, que la pagina
+                // ya conoce por `Looped`.
                 if seq == p.seek.load(Ordering::Acquire) {
                     mixer.seeked(key);
-                    p.tell(MediaEvent::Seeked { seq, ticks });
+                    if seq != LOOP_SEQ {
+                        p.seeking.store(false, Ordering::Release);
+                        p.tell(MediaEvent::Seeked { seq, ticks });
+                    }
                 }
             }
             F::Frame { .. } => (self.listener)(HubEvent::Frame { page: p.page }),
-            F::Ended { .. } => p.tell(MediaEvent::Ended {}),
+            F::Ended { .. } => {
+                // Con `loop`, de vuelta al principio aqui mismo: si la pagina esta ocupada (un
+                // script largo), el video sigue en bucle. Si hay un salto suyo en curso, o el
+                // recurso no admite saltos, decide la pagina.
+                if p.looping.load(Ordering::Acquire) && !p.seeking.load(Ordering::Acquire) && lock(&p.length).is_some() && !p.errored.load(Ordering::Acquire) {
+                    p.seek.store(LOOP_SEQ, Ordering::Release);
+                    mixer.seek(key, 0);
+                    p.to_media(&ToMedia::Seek { player: key, ticks: 0, seq: LOOP_SEQ });
+                    p.tell(MediaEvent::Looped {});
+                } else {
+                    p.tell(MediaEvent::Ended {});
+                }
+            }
             F::Error { code, message, .. } => {
                 mixer.play(key, false);
                 p.fail(code, &message);
@@ -449,6 +492,9 @@ impl Inner {
             F::GpuDrain { generation, .. } => self.to_gpu(&p, ToGpu::VideoDrain { stream: key, generation }),
             F::GpuRelease { frame, .. } => self.to_gpu(&p, ToGpu::VideoRelease { stream: key, frame }),
             F::GpuClose { .. } => {
+                if p.gpu_active.load(Ordering::Acquire) {
+                    left_gpu("el proceso de medios lo cerro");
+                }
                 *lock(&p.gpu_frame) = None;
                 p.gpu_active.store(false, Ordering::Release);
                 self.to_gpu(&p, ToGpu::VideoClose { stream: key });
@@ -472,7 +518,7 @@ impl Inner {
     }
 
     pub(super) fn gpu_h264(&self) -> bool {
-        self.gpu_compositing.load(Ordering::Acquire) && self.gpu().is_some_and(|g| g.dxva_h264())
+        self.gpu_compositing.load(Ordering::Acquire) && self.gpu().is_some_and(|g| g.dxva_h264() || g.dxva_hevc())
     }
 
     /// Abre el decodificador en el proceso de GPU; sus respuestas van al proceso de medios.
@@ -482,10 +528,13 @@ impl Inner {
                 let _ = proc.chan.send(m.encode());
             }
         };
-        let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264()) else {
+        // HEVC no tiene otra via: se decodifica aunque ahora mismo no se componga por GPU.
+        let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
+        let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && if hevc { g.dxva_hevc() } else { self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264() }) else {
             return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
         };
         p.gpu_active.store(true, Ordering::Release);
+        p.gpu_only.store(hevc, Ordering::Release);
         let weak = Arc::downgrade(p);
         let sink: super::gpu::VideoSink = Arc::new(move |m: FromGpu| {
             let Some(p) = weak.upgrade() else { return };
@@ -499,6 +548,7 @@ impl Inner {
                 FromGpu::VideoDrained { generation, .. } => ToMedia::GpuDrained { player, generation },
                 _ => {
                     count(3);
+                    left_gpu("error o caida en el proceso de GPU");
                     // Error del decodificador o proceso de GPU perdido: el reproductor sigue por
                     // software y este video deja de componerse desde la GPU.
                     *lock(&p.gpu_frame) = None;
@@ -518,6 +568,7 @@ impl Inner {
     fn to_gpu(&self, p: &Arc<Player>, m: ToGpu) {
         let sent = p.gpu_ok && self.gpu().is_some_and(|g| g.video(m));
         if !sent {
+            left_gpu("no se pudo enviar al proceso de GPU");
             *lock(&p.gpu_frame) = None;
             p.gpu_active.store(false, Ordering::Release);
             if let Some(proc) = &*lock(&p.process) {
@@ -586,8 +637,9 @@ impl MediaHub {
             }
             return;
         }
-        for p in players {
+        for p in players.into_iter().filter(|p| !p.gpu_only.load(Ordering::Acquire)) {
             if lock(&p.gpu_frame).take().is_some() || p.gpu_active.swap(false, Ordering::AcqRel) {
+                left_gpu("la ventana dejo de componer por GPU");
                 if let Some(g) = self.inner.gpu() {
                     g.video(ToGpu::VideoClose { stream: p.key });
                 }
@@ -605,12 +657,22 @@ impl MediaHub {
         if !self.inner.gpu_compositing.load(Ordering::Acquire) {
             return;
         }
-        let players: Vec<Arc<Player>> = lock(&self.inner.players).values().filter(|p| p.gpu_ok).cloned().collect();
+        let players: Vec<Arc<Player>> = lock(&self.inner.players).values().filter(|p| p.gpu_ok && !p.gpu_only.load(Ordering::Acquire)).cloned().collect();
         for p in players {
             let want = composited(p.page, p.id);
             let active = p.gpu_active.load(Ordering::Acquire);
             if want == active {
+                *lock(&p.gpu_unwanted) = None;
                 continue;
+            }
+            // Dejar la GPU solo si dura: un instante sin componerse (un repintado, la ventana
+            // esperando una superficie) no pasa el video a software, que se ve como un parpadeo.
+            if active {
+                let mut since = lock(&p.gpu_unwanted);
+                if since.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(1) {
+                    continue;
+                }
+                *since = None;
             }
             let mut last = lock(&p.gpu_switched);
             if last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
@@ -624,6 +686,7 @@ impl MediaHub {
                     let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
                 }
             } else {
+                left_gpu("no se ve en una ventana por GPU");
                 *lock(&p.gpu_frame) = None;
                 p.gpu_active.store(false, Ordering::Release);
                 if let Some(g) = self.inner.gpu() {
@@ -689,6 +752,25 @@ impl MediaHub {
         self.inner.current_formats()
     }
 
+    /// Formatos para un renderer de ese perfil: HEVC, que solo se decodifica por hardware, si
+    /// el proceso de GPU lo decodifica y no es incognito (cuyo proceso de GPU solo presenta).
+    pub fn formats_for(&self, incognito: bool) -> Option<Formats> {
+        let f = self.inner.current_formats()?;
+        if incognito || !self.inner.gpu().is_some_and(|g| g.dxva_hevc()) {
+            return Some(f);
+        }
+        let mut names = f.names().to_vec();
+        names.push(rsm_media::mime::codec::HEVC.to_string());
+        Some(Formats::new(names))
+    }
+
+    /// Vuelve a anunciar los formatos (cambio en el proceso de GPU).
+    pub fn refresh_formats(&self) {
+        if let Some(f) = self.inner.current_formats() {
+            (self.inner.listener)(HubEvent::Formats(f));
+        }
+    }
+
     pub fn extensions(&self) -> bool {
         self.inner.extensions.load(Ordering::Acquire)
     }
@@ -731,12 +813,16 @@ impl MediaHub {
             length: Mutex::new(None),
             duration: Mutex::new(-1),
             seek: AtomicU32::new(0),
+            seeking: AtomicBool::new(false),
+            looping: AtomicBool::new(false),
             early: Mutex::default(),
             frames: Mutex::new(None),
             mse: Mutex::new(None),
             gpu_ok,
             gpu_frame: Mutex::new(None),
             gpu_active: AtomicBool::new(false),
+            gpu_only: AtomicBool::new(false),
+            gpu_unwanted: Mutex::new(None),
             gpu_switched: Mutex::new(Some(Instant::now())),
         });
         {
@@ -780,12 +866,16 @@ impl MediaHub {
             length: Mutex::new(None),
             duration: Mutex::new(-1),
             seek: AtomicU32::new(0),
+            seeking: AtomicBool::new(false),
+            looping: AtomicBool::new(false),
             early: Mutex::default(),
             frames: Mutex::new(None),
             mse: Mutex::new(Some(tx)),
             gpu_ok,
             gpu_frame: Mutex::new(None),
             gpu_active: AtomicBool::new(false),
+            gpu_only: AtomicBool::new(false),
+            gpu_unwanted: Mutex::new(None),
             gpu_switched: Mutex::new(Some(Instant::now())),
         });
         {
@@ -827,8 +917,13 @@ impl MediaHub {
         let Some(p) = self.find(page, id) else { return };
         let mixer = self.inner.mixer();
         let mut early = lock(&p.early);
-        if let MediaCommand::Seek { seq, .. } = c {
-            p.seek.store(seq, Ordering::Release);
+        match c {
+            MediaCommand::Seek { seq, .. } => {
+                p.seek.store(seq, Ordering::Release);
+                p.seeking.store(true, Ordering::Release);
+            }
+            MediaCommand::Loop { on } => return p.looping.store(on, Ordering::Release),
+            _ => {}
         }
         if !early.open {
             match c {
@@ -838,6 +933,7 @@ impl MediaHub {
                 MediaCommand::Rate { rate } => early.rate = Some(rate),
                 MediaCommand::Volume { volume, muted } => early.volume = Some((volume, muted)),
                 MediaCommand::Visible { visible } => early.hidden = !visible,
+                MediaCommand::Loop { .. } => {}
             }
             return;
         }
@@ -858,6 +954,7 @@ impl MediaHub {
                 early.hidden = !visible;
                 p.to_media(&ToMedia::Visible { player: p.key, visible });
             }
+            MediaCommand::Loop { .. } => {}
         }
     }
 

@@ -28,6 +28,14 @@ No soportado o pendiente:
   hermano contiguo (`+`, `:first-child`, `:last-child`, `:only-child`), a ese hermano y, de su subárbol, a los que
   pueden ser sujeto. Recalculan todo: hojas con capas, importaciones, anidamiento o `:has()`, y reglas cuyo sujeto no
   exige nombre (`*`) cuando cambia algo de lo que dependen.
+- Si a un elemento solo le cambian variables (`--x`) o `visibility`/`pointer-events`, sus descendientes que no usan
+  esas variables (con `var()`) ni declaran esas propiedades las copian sin pasar por la cascada. Un `:has()` fuera
+  del sujeto (`body:has(.x) .item`) y los cambios entre hermanos que bajan (`.a ~ .b .c`) recalculan del subárbol
+  solo a los posibles sujetos; con un sujeto sin nombre tras un `:has()` (`.b > *`), el subárbol del compuesto de su
+  izquierda. Cambiar un atributo, clase o id de un elemento que no puede cumplir el compuesto del
+  `:has()` que lo pide (`:has(.precio[style])` y el `style` de otro elemento) no busca anclas. Si el sujeto no tiene nombre tras una dependencia de
+  hermanos (`.card:first-child .t + *`), se recalculan los que siguen a un `.t` (o el subárbol de los `.t` con `>` o
+  descendiente); los sujetos de esos subárboles se buscan una vez por pasada.
 - Insertar o quitar texto solo afecta a `:has()` si hay `:empty` dentro de él. Si a un elemento solo le cambia lo que
   no se hereda, de sus hijos se recalculan los que lo piden con `inherit`.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.

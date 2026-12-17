@@ -24,12 +24,15 @@ use rsm_sys::window::{Rect as SRect, Window};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-/// Sin respuesta al latido durante este tiempo: colgado.
-pub const HANG_TIMEOUT: Duration = Duration::from_secs(3);
+/// Sin respuesta al latido durante este tiempo: colgado. Como el vigilante de Chrome, 10 s: con
+/// el equipo saturado un proceso sano puede tardar segundos en tener turno, y cada falsa caida
+/// acerca la GPU a quedar desactivada. La interfaz no lo nota: nunca espera mas que
+/// [`PRESENT_TIMEOUT`] por fotograma.
+pub const HANG_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 /// Lo que puede tardar en saludar y describir su adaptador, en total. Es generoso: la primera vez
 /// que se ejecuta un binario nuevo el antivirus del sistema puede retener el arranque varios
@@ -40,7 +43,9 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 /// Lo que la interfaz espera a que se suba un fotograma. Pasado este tiempo la ventana vuelve a
 /// GDI en el acto (el latido decide aparte si el proceso esta colgado): como mucho un instante
 /// sin pintar.
-const PRESENT_TIMEOUT: Duration = Duration::from_millis(300);
+pub const PRESENT_TIMEOUT: Duration = Duration::from_millis(300);
+/// Sin confirmar una presentacion en este tiempo, la ventana vuelve a GDI.
+const STALL_LIMIT: Duration = Duration::from_secs(2);
 /// Caidas que desactivan la GPU hasta reiniciar, y en cuanto tiempo.
 pub const MAX_CRASHES: usize = 3;
 pub const CRASH_WINDOW: Duration = Duration::from_secs(300);
@@ -76,6 +81,8 @@ pub struct AdapterInfo {
     pub device: u32,
     pub driver: u64,
     pub dxva_h264: bool,
+    /// HEVC Main por hardware (la unica forma en que se reproduce HEVC).
+    pub dxva_hevc: bool,
 }
 
 /// Estado visible (pagina de estado y pruebas).
@@ -137,6 +144,8 @@ struct State {
     status: GpuStatus,
     proc: Option<Arc<Proc>>,
     crashes: Vec<Instant>,
+    /// Motivo de cada caida (las ultimas), para diagnosticar.
+    crash_log: Vec<String>,
     /// Hay un lanzamiento en curso.
     launching: bool,
 }
@@ -148,6 +157,8 @@ pub(crate) struct Inner {
     next_surface: AtomicU32,
     /// Cambia cada vez que muere un proceso: las ventanas vuelven a GDI.
     epoch: AtomicU32,
+    /// La espera mas larga de la interfaz a este proceso (ms) desde que se leyo.
+    max_wait: AtomicU64,
 }
 
 /// El proceso de GPU del navegador (se clona barato: todos los clones son el mismo).
@@ -167,10 +178,11 @@ impl GpuHost {
         };
         let inner = Arc::new(Inner {
             cfg: Mutex::new(cfg),
-            state: Mutex::new(State { status, proc: None, crashes: Vec::new(), launching: false }),
+            state: Mutex::new(State { status, proc: None, crashes: Vec::new(), crash_log: Vec::new(), launching: false }),
             waker,
             next_surface: AtomicU32::new(1),
             epoch: AtomicU32::new(0),
+            max_wait: AtomicU64::new(0),
         });
         if start {
             Inner::start(&inner);
@@ -188,6 +200,17 @@ impl GpuHost {
 
     pub fn status(&self) -> GpuStatus {
         lock(&self.inner.state).status.clone()
+    }
+
+    /// La espera mas larga del hilo de la interfaz a este proceso desde la ultima llamada (la
+    /// unica es la de cada fotograma, acotada por [`PRESENT_TIMEOUT`]).
+    pub fn take_max_wait(&self) -> Duration {
+        Duration::from_millis(self.inner.max_wait.swap(0, Ordering::AcqRel))
+    }
+
+    /// Motivos de las ultimas caidas.
+    pub fn crash_log(&self) -> Vec<String> {
+        lock(&self.inner.state).crash_log.clone()
     }
 
     /// El ajuste del usuario.
@@ -214,6 +237,11 @@ impl GpuHost {
     /// Si hay decodificacion H.264 por hardware ahora mismo.
     pub fn dxva_h264(&self) -> bool {
         matches!(self.status(), GpuStatus::Running(AdapterInfo { dxva_h264: true, .. })) && self.process().is_some()
+    }
+
+    /// Si hay decodificacion HEVC por hardware ahora mismo.
+    pub fn dxva_hevc(&self) -> bool {
+        matches!(self.status(), GpuStatus::Running(AdapterInfo { dxva_hevc: true, .. })) && self.process().is_some()
     }
 
     /// Pid del proceso (pruebas).
@@ -364,9 +392,9 @@ impl Inner {
         let deadline = Instant::now() + START_TIMEOUT;
         let hello = rx.recv_timeout(START_TIMEOUT);
         let info = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        let (description, vendor, device, driver, software, dxva_h264, error) = match (hello, info) {
-            (Ok(FromGpu::Hello { version }), Ok(FromGpu::Info { description, vendor, device, driver, software, dxva_h264, error })) if version == GPU_PROTOCOL_VERSION => {
-                (description, vendor, device, driver, software, dxva_h264, error)
+        let (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error) = match (hello, info) {
+            (Ok(FromGpu::Hello { version }), Ok(FromGpu::Info { description, vendor, device, driver, software, dxva_h264, dxva_hevc, error })) if version == GPU_PROTOCOL_VERSION => {
+                (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error)
             }
             _ => {
                 let _ = process.kill();
@@ -400,7 +428,7 @@ impl Inner {
         });
         *lock(&slot) = Some(Arc::downgrade(&p));
         self.heartbeat(&p);
-        Ok((p, AdapterInfo { description, vendor, device, driver, dxva_h264 }))
+        Ok((p, AdapterInfo { description, vendor, device, driver, dxva_h264, dxva_hevc }))
     }
 
     fn heartbeat(self: &Arc<Self>, p: &Arc<Proc>) {
@@ -495,6 +523,10 @@ impl Inner {
             let now = Instant::now();
             g.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
             g.crashes.push(now);
+            if g.crash_log.len() >= 16 {
+                g.crash_log.remove(0);
+            }
+            g.crash_log.push(why.chars().take(200).collect());
             if g.crashes.len() >= MAX_CRASHES {
                 g.status = GpuStatus::Unavailable(format!("desactivada tras {MAX_CRASHES} caidas (la ultima: {why})"));
                 false
@@ -526,6 +558,11 @@ pub struct GpuWindow {
     seq: u32,
     /// Se presento entero con este tamano.
     complete: bool,
+    /// Presentacion enviada que aun no se confirmo (numero y desde cuando): hasta entonces no
+    /// se escribe la memoria compartida.
+    waiting: Option<(u32, Instant)>,
+    /// Hubo cambios que no se pudieron subir mientras se esperaba: falta una presentacion.
+    behind: bool,
     _view: SurfaceView,
 }
 
@@ -584,6 +621,8 @@ impl GpuPending {
                 buf: Vec::new(),
                 seq: 0,
                 complete: false,
+                waiting: None,
+                behind: false,
                 _view: v,
             }),
             Err(_) => {
@@ -620,11 +659,40 @@ impl GpuWindow {
         self.complete && (self.width, self.height) == (width, height)
     }
 
+    fn confirmed(&self, seq: u32) -> bool {
+        lock(&self.proc.presented).get(&self.id) == Some(&seq)
+    }
+
+    /// Hay cambios sin presentar y ya se pueden subir: conviene repintar.
+    pub fn wants_redraw(&self) -> bool {
+        self.behind && self.waiting.is_none_or(|(seq, at)| self.confirmed(seq) || at.elapsed() >= STALL_LIMIT)
+    }
+
     /// Como [`Window::draw`], y ademas compone `videos` (fotogramas en la GPU) debajo.
+    ///
+    /// Cada fotograma espera como mucho [`PRESENT_TIMEOUT`] a que el proceso de GPU lo suba. Si
+    /// no llega a tiempo (equipo cargado) la ventana sigue en la GPU: los cambios se guardan y se
+    /// suben en cuanto confirme, sin volver a GDI ni pasar los videos a software (lo que se ve
+    /// como un parpadeo). Solo si no confirma en [`STALL_LIMIT`] se da por perdido.
     pub fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()> {
         if !self.alive() {
             return Err(std::io::Error::other("proceso de GPU terminado"));
         }
+        if let Some((seq, at)) = self.waiting {
+            if self.confirmed(seq) {
+                self.waiting = None;
+            } else if at.elapsed() >= STALL_LIMIT {
+                return Err(std::io::Error::other("el proceso de GPU no presenta"));
+            } else if (self.width, self.height) == (width, height) {
+                // Aun leyendo la memoria: se pinta en la copia propia y se sube despues entero.
+                paint(&mut self.buf);
+                (self.behind, self.complete) = (true, false);
+                return Ok(());
+            } else {
+                return Err(std::io::Error::other("el proceso de GPU no presenta a tiempo"));
+            }
+        }
+        self.behind = false;
         let len = width as usize * height as usize * 4;
         if (self.width, self.height) != (width, height) || self.shm.is_none() {
             let shm = SharedMemory::create(len)?;
@@ -656,15 +724,28 @@ impl GpuWindow {
             return Err(std::io::Error::other("proceso de GPU terminado"));
         }
         // Se espera a que lo suba: hasta entonces no se puede volver a escribir la memoria.
-        let deadline = Instant::now() + PRESENT_TIMEOUT;
+        let start = Instant::now();
+        let deadline = start + PRESENT_TIMEOUT;
         let p = &self.proc;
         let mut g = lock(&p.presented);
-        while g.get(&self.id) != Some(&seq) {
+        let r = loop {
+            if g.get(&self.id) == Some(&seq) {
+                break Ok(true);
+            }
+            if !p.alive() {
+                break Err(std::io::Error::other("proceso de GPU terminado"));
+            }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || !p.alive() {
-                return Err(std::io::Error::other("el proceso de GPU no presenta a tiempo"));
+            if left.is_zero() {
+                break Ok(false);
             }
             g = p.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+        };
+        drop(g);
+        let waited = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.host.max_wait.fetch_max(waited, Ordering::AcqRel);
+        if !r? {
+            self.waiting = Some((seq, start));
         }
         self.complete = true;
         Ok(())

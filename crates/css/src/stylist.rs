@@ -95,6 +95,10 @@ pub(crate) struct Deps {
     has_empty: bool,
     /// Algun compuesto de `:has()` solo pide estados, como `:has(:checked)`.
     has_stateful: bool,
+    /// Para cada nombre que pide un compuesto del argumento de un `:has()`, los demas nombres que
+    /// exige ese compuesto (`.precio[style]`: para `style`, `.precio`); `None` si alguno no
+    /// exige otro. Cambiar ese nombre en un elemento sin ninguno de ellos no mueve el `:has()`.
+    has_gate: FastMap<u32, Option<FastMap<u32, ()>>>,
     /// Nombres (etiqueta, id, clase o atributo) sin los que ningun otro compuesto de `:has()`
     /// puede cumplirse.
     has_keys: FastMap<u32, ()>,
@@ -106,6 +110,13 @@ pub(crate) struct Deps {
     has_siblings: bool,
     /// Algun `:has()` no esta en el sujeto: su resultado afecta tambien a los descendientes.
     has_subtree: bool,
+    /// Nombres que exigen los sujetos de esos selectores (`.abierto:has(.x) .menu`: `.menu`), y
+    /// si alguno no exige ninguno: a quien del subarbol del ancla puede afectar.
+    has_subtree_keys: FastMap<u32, ()>,
+    /// Si el sujeto no exige nombres (`.a:has(.x) .b > *`), los del compuesto de su izquierda
+    /// (`.b`), cuyo subarbol entero puede cambiar.
+    has_subtree_deep: FastMap<u32, ()>,
+    has_subtree_any: bool,
     /// Algun `:has()` va seguido de un combinador de hermanos (`.a:has(.x) + .b`): su resultado
     /// afecta tambien a los hermanos posteriores del ancla y a sus descendientes. Los `:has()`
     /// anidados no piden nada mas: sus anclas tambien estan entre los ancestros del cambio y sus
@@ -118,6 +129,15 @@ pub(crate) struct Deps {
     subtree_sets: FastMap<u32, Option<FastMap<u32, ()>>>,
     /// Nombres que exige el sujeto del selector que se esta registrando (`None`: ninguno).
     cur_subject: Option<Vec<u32>>,
+    /// Si el sujeto de esa regla no exige nombres, los del compuesto de su izquierda y el
+    /// combinador que los separa.
+    cur_left: Option<(Vec<u32>, Combinator)>,
+    /// Para esos sujetos sin nombre de dependencias de hermanos que bajan: los nombres de los
+    /// elementos cuyo subarbol (`.t > *`), cuyo hermano siguiente (`.t + *`) o cuyos hermanos
+    /// posteriores (`.t ~ *`) pueden ser sujeto.
+    pub sibling_deep: FastMap<u32, ()>,
+    pub sibling_next: FastMap<u32, ()>,
+    pub sibling_after: FastMap<u32, ()>,
 }
 
 /// Elementos de un subarbol que se revisan antes de darlo por relevante para `:has()`.
@@ -127,6 +147,9 @@ const MAX_HAS_SCAN: usize = 64;
 fn is_metadata(name: &str) -> bool {
     matches!(name, "script" | "style" | "link" | "meta" | "title" | "noscript" | "base")
 }
+
+/// Conjunto de nombres ya resumidos (`class_key`, `id_key`...).
+pub type NameSet = FastMap<u32, ()>;
 
 pub(crate) fn class_key(s: &str) -> u32 {
     name_hash(s)
@@ -199,6 +222,12 @@ impl Deps {
         (self.has_siblings, self.has_subtree, self.has_later)
     }
 
+    /// Descendientes del ancla de un `:has()` a los que puede afectar su resultado, por los
+    /// nombres que deben tener: `None` si pueden ser todos.
+    pub fn has_subtree_targets(&self) -> Option<(&NameSet, &NameSet)> {
+        (!self.has_subtree_any).then_some((&self.has_subtree_keys, &self.has_subtree_deep))
+    }
+
     /// Insertar o quitar `node`, que iba delante de `next`, puede cambiar el resultado de algun
     /// `:has()`. Ante la duda, si.
     pub fn may_affect_has(&self, doc: &Document, node: NodeId, next: Option<NodeId>) -> bool {
@@ -230,6 +259,20 @@ impl Deps {
         self.has_stateful && !is_metadata(&e.name.as_str()) || has_name(&self.has_keys, e)
     }
 
+    /// Cambiar en `e` los nombres `keys` (atributo, clases o id que cambian) puede cambiar el
+    /// resultado de algun `:has()`: `e` puede cumplir algun compuesto de su argumento, antes o
+    /// despues del cambio.
+    pub fn attr_may_affect_has(&self, e: &Element, keys: &[u32]) -> bool {
+        keys.iter().any(|k| {
+            self.names.get(k).is_some_and(|s| s & DEP_HAS != 0)
+                && match self.has_gate.get(k) {
+                    Some(Some(others)) => has_name(others, e) || keys.iter().any(|x| others.contains_key(x)),
+                    // Sin conjunto (o pedido por un estado, como `checked`): puede ser cualquiera.
+                    _ => true,
+                }
+        })
+    }
+
     /// Anota de que nombres depende el argumento de un `:has()`.
     fn scan_has(&mut self, sel: &Selector) {
         for c in sel.compounds.iter() {
@@ -240,6 +283,21 @@ impl Deps {
             }
             self.has_any |= c.parts.iter().any(is_positional);
             self.scan_compound(&c.parts);
+            self.gate_compound(&c.parts);
+        }
+    }
+
+    fn gate_compound(&mut self, parts: &[Simple]) {
+        let own: Vec<u32> = parts.iter().filter_map(name_key).collect();
+        let mut all = Vec::new();
+        referenced_names(parts, &mut all, 0);
+        for k in all {
+            let others: Vec<u32> = own.iter().copied().filter(|o| *o != k).collect();
+            let e = self.has_gate.entry(k).or_insert_with(|| Some(FastMap::default()));
+            match e {
+                Some(m) if !others.is_empty() => m.extend(others.into_iter().map(|o| (o, ()))),
+                _ => *e = None,
+            }
         }
     }
     fn scan_compound(&mut self, parts: &[Simple]) {
@@ -283,9 +341,17 @@ impl Deps {
     fn sibling_reach(&mut self, subtree: bool) {
         if subtree {
             self.sibling_subtree = true;
-            match &self.cur_subject {
-                Some(keys) => self.sibling_targets.extend(keys.iter().map(|k| (*k, ()))),
-                None => self.sibling_any = true,
+            match (&self.cur_subject, &self.cur_left) {
+                (Some(keys), _) => self.sibling_targets.extend(keys.iter().map(|k| (*k, ()))),
+                (None, Some((keys, c))) => {
+                    let set = match c {
+                        Combinator::NextSibling => &mut self.sibling_next,
+                        Combinator::LaterSibling => &mut self.sibling_after,
+                        _ => &mut self.sibling_deep,
+                    };
+                    set.extend(keys.iter().map(|k| (*k, ())));
+                }
+                (None, None) => self.sibling_any = true,
             }
         }
     }
@@ -294,8 +360,13 @@ impl Deps {
     pub fn rule_selector(&mut self, sel: &Selector) {
         let mut keys = Vec::new();
         self.cur_subject = sel.compounds.first().is_some_and(|c| subject_keys(&c.parts, &mut keys, 0)).then_some(keys);
+        let mut left = Vec::new();
+        self.cur_left = (self.cur_subject.is_none() && sel.compounds.len() > 1 && subject_keys(&sel.compounds[1].parts, &mut left, 0))
+            .then(|| (left, sel.compounds[0].combinator))
+            .filter(|(_, c)| matches!(c, Combinator::Descendant | Combinator::Child | Combinator::NextSibling | Combinator::LaterSibling));
         self.selector(sel, DEP_SELF);
         self.cur_subject = None;
+        self.cur_left = None;
     }
 
     /// Elementos de su subarbol a los que puede afectar el cambio de los nombres `keys` en un
@@ -371,7 +442,21 @@ impl Deps {
                     self.has_subject_any = true;
                 }
                 self.has_subject_keys.extend(keys.into_iter().map(|k| (k, ())));
-                self.has_subtree |= i != 0 || outer != DEP_SELF;
+                if i != 0 || outer != DEP_SELF {
+                    self.has_subtree = true;
+                    let mut left = Vec::new();
+                    match &self.cur_subject {
+                        Some(keys) => self.has_subtree_keys.extend(keys.iter().map(|k| (*k, ()))),
+                        None if outer == DEP_SELF
+                            && i >= 1
+                            && matches!(sel.compounds[0].combinator, Combinator::Descendant | Combinator::Child)
+                            && subject_keys(&sel.compounds[1].parts, &mut left, 0) =>
+                        {
+                            self.has_subtree_deep.extend(left.into_iter().map(|k| (k, ())));
+                        }
+                        None => self.has_subtree_any = true,
+                    }
+                }
                 self.has_later |= i > 0 && matches!(sel.compounds[i - 1].combinator, Combinator::NextSibling | Combinator::LaterSibling);
             }
             for p in c.parts.iter() {
@@ -395,21 +480,21 @@ impl Deps {
             }
             // Estos miran a otros elementos: su nombre no se hereda.
             Simple::Host(Some(l)) => {
-                let (k, subject) = (self.cur_key.take(), self.cur_subject.take());
+                let (k, subject, left) = (self.cur_key.take(), self.cur_subject.take(), self.cur_left.take());
                 self.list(l, scope | DEP_SUBTREE);
-                (self.cur_key, self.cur_subject) = (k, subject);
+                (self.cur_key, self.cur_subject, self.cur_left) = (k, subject, left);
             }
             Simple::HostContext(l) => {
-                let (k, subject) = (self.cur_key.take(), self.cur_subject.take());
+                let (k, subject, left) = (self.cur_key.take(), self.cur_subject.take(), self.cur_left.take());
                 self.list(l, DEP_SUBTREE);
-                (self.cur_key, self.cur_subject) = (k, subject);
+                (self.cur_key, self.cur_subject, self.cur_left) = (k, subject, left);
             }
             Simple::Part(_) => self.add_attrs(&["part"], scope),
             Simple::Host(None) => {}
             Simple::Has(rel) => {
                 self.has = true;
                 let k = self.cur_key.take();
-                let subject = self.cur_subject.take();
+                let (subject, left) = (self.cur_subject.take(), self.cur_left.take());
                 let sib = |c: &Combinator| matches!(c, Combinator::NextSibling | Combinator::LaterSibling);
                 self.has_siblings |= rel.iter().any(|r| sib(&r.combinator) || r.selector.compounds.iter().any(|c| sib(&c.combinator)));
                 for r in rel.iter() {
@@ -417,7 +502,7 @@ impl Deps {
                     self.scan_has(&r.selector);
                 }
                 self.cur_key = k;
-                self.cur_subject = subject;
+                (self.cur_subject, self.cur_left) = (subject, left);
             }
             Simple::Nth(n) => {
                 self.sibling_reach(scope != DEP_SELF);
@@ -593,6 +678,27 @@ fn name_key(s: &Simple) -> Option<u32> {
         Simple::Class(c) => Some(class_key(c)),
         Simple::Attr(a) => Some(attr_key(&a.name_lower.as_str())),
         _ => None,
+    }
+}
+
+/// Nombres que pide un compuesto, tambien dentro de `:is()`, `:where()`, `:not()` y `of S`.
+fn referenced_names(parts: &[Simple], out: &mut Vec<u32>, depth: u32) {
+    for p in parts {
+        if let Some(k) = name_key(p) {
+            out.push(k);
+        }
+        let list = match p {
+            Simple::Is(l) | Simple::Where(l) | Simple::Not(l) => Some(l),
+            Simple::Nth(n) => n.of.as_ref(),
+            _ => None,
+        };
+        if let Some(l) = list.filter(|_| depth < 8) {
+            for s in l.0.iter() {
+                for c in s.compounds.iter() {
+                    referenced_names(&c.parts, out, depth + 1);
+                }
+            }
+        }
     }
 }
 

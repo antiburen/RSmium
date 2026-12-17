@@ -234,3 +234,64 @@ fn elementos_html() {
         "#,
     );
 }
+
+/// `document.all` existe y emula `undefined`. El saneador de plantillas de Polymer que usa
+/// YouTube deja pasar un valor vacio con `!v && v !== document.all`; sin `document.all`, un
+/// `undefined` acababa en `hidden = "zClosurez"` y ocultaba los resultados de busqueda.
+#[test]
+fn document_all() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<p id="x">a</p><a name="n"></a>';
+        const all = document.all;
+        eq(typeof all, 'undefined');
+        eq(all === undefined, false);
+        eq(all == undefined, true);
+        eq(all == null, true);
+        eq(!all, true);
+        eq(all ? 1 : 2, 2);
+        eq(all ?? 'x', all);
+        eq(document.all, all);
+        eq(Object.prototype.toString.call(all), '[object HTMLAllCollection]');
+        eq(all.length, document.getElementsByTagName('*').length);
+        eq(all[0], document.documentElement);
+        eq(all.item(0), document.documentElement);
+        eq(all.x, document.getElementById('x'));
+        eq(all.namedItem('x'), document.getElementById('x'));
+        eq(all.item('x'), document.getElementById('x'));
+        eq(all.n, document.querySelector('a'));
+        eq(all.nada, undefined);
+        const keep = v => !v && v !== document.all;
+        eq(keep(undefined), true);
+        eq(keep(null), true);
+        eq(keep(0), true);
+        eq(keep(all), false);
+        "#,
+    );
+}
+
+/// El acceso por nombre en la ventana da lo mismo buscando nombres sueltos que con el indice
+/// entero (a partir de unas cuantas busquedas en la misma version del documento), y se entera
+/// de cada cambio.
+#[test]
+fn elementos_con_nombre_en_la_ventana() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<p id="uno">1</p><img name="dos"><p id="dos">otro</p><span name="tres"></span><p id="eval">x</p>';
+        const look = () => [window.uno && uno.id, window.dos && dos.localName, typeof window.tres, typeof eval];
+        eq(look().join(), 'uno,img,undefined,function');
+        // Mas nombres de los que se buscan sueltos en una version: se indexa y da lo mismo.
+        for (let i = 0; i < 20; i++) eq(window['nada' + i], undefined);
+        eq(look().join(), 'uno,img,undefined,function');
+        document.getElementById('uno').id = 'cuatro';
+        eq(window.uno, undefined);
+        eq(window.cuatro.textContent, '1');
+        document.querySelector('img').remove();
+        eq(window.dos.textContent, 'otro');
+        "#,
+    );
+}

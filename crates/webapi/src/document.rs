@@ -553,6 +553,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         )
         .accessor("body", doc_getter(|_, d, doc| body_of(d, doc)), set_body)
         .getter("head", doc_getter(|_, d, doc| head_of(d, doc)))
+        .getter("all", |cx, rt, call| {
+            let doc = this_doc(cx, rt, call)?;
+            crate::collections::all_collection(cx, rt, doc)
+        })
         .getter("images", coll(|| crate::collections::CollKind::Images, "images"))
         .getter("embeds", coll(|| crate::collections::CollKind::Embeds, "embeds"))
         .getter("plugins", coll(|| crate::collections::CollKind::Embeds, "embeds"))

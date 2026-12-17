@@ -224,7 +224,7 @@ impl Attachment {
                 let t = tex.borrow();
                 let face = face_index(*target);
                 let l = t.levels.get(*level as usize)?[face]?;
-                Some((l.w, l.h, l.storage, l.format))
+                Some((l.w, l.h, l.storage, l.internal))
             }
             Attachment::Renderbuffer(rb) => {
                 let r = rb.borrow();

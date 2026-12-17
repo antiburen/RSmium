@@ -71,6 +71,8 @@ pub(crate) struct Media {
     /// Ultimo movimiento del raton sobre los controles.
     pub touched: Option<Instant>,
     looping: bool,
+    /// Ultimo `loop` comunicado, y a que reproductor.
+    loop_sent: Option<(u32, bool)>,
     /// El anfitrion compone la imagen: la pagina no convierte ni repinta cada fotograma.
     overlay: bool,
     /// El reproductor es de un `MediaSource` de la pagina; su duracion la lleva este.
@@ -213,6 +215,7 @@ impl Medias {
             watched: true,
             touched: None,
             looping: false,
+            loop_sent: None,
             overlay: false,
             mse: false,
             mse_duration: -1,
@@ -530,6 +533,15 @@ impl Doc {
                         g.orders.push(Order::Command(p, Command::Visible(watched)));
                     }
                 }
+            }
+            let Some(m) = g.map.get_mut(&n) else { continue };
+            // `loop` lo aplica el reproductor: asi un script ocupado no detiene el bucle.
+            let looping = doc.element(n).is_some_and(|e| e.attr("loop").is_some());
+            if let Some(p) = m.player
+                && m.loop_sent != Some((p, looping))
+            {
+                m.loop_sent = Some((p, looping));
+                g.orders.push(Order::Command(p, Command::Loop(looping)));
             }
             let Some(m) = g.map.get_mut(&n) else { continue };
             if let Some(t) = m.el.tick(now) {

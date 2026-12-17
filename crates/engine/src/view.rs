@@ -210,7 +210,8 @@ struct State<'a> {
     ui: &'a Ui,
     forms: Ref<'a, Forms>,
     doc: &'a Document,
-    within: HashSet<NodeId>,
+    /// El foco y sus ancestros: pocos, y se consulta por cada elemento.
+    within: Vec<NodeId>,
 }
 
 impl ElementState for State<'_> {
@@ -293,9 +294,15 @@ pub(crate) struct View {
     animate: bool,
     /// El layout hay que revisarlo aunque no cambien los estilos.
     relayout: bool,
+    /// Se recalcularon estilos para leerlos (`flush_style`) y el layout aun no los ha visto.
+    style_pending: bool,
+    /// Pasadas de layout hechas (para pruebas y diagnostico).
+    pub layout_passes: u64,
     /// Ya hubo una pasada completa: los avisos del DOM sirven de algo.
     laid_out: bool,
     check_fonts: bool,
+    /// La pasada en curso la pidio un script: ver [`View::flush_for_script`].
+    script_flush: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
     pub style_gen: u64,
     /// Estilos de lo que muestran los `<use>` sin tener caja, con la pasada y la version del
@@ -363,8 +370,11 @@ impl View {
             dirty: true,
             animate: false,
             relayout: true,
+            style_pending: false,
+            layout_passes: 0,
             laid_out: false,
             check_fonts: true,
+            script_flush: false,
             style_gen: 0,
             svg_hidden: ((u64::MAX, 0), Default::default()),
             scrolled: HashMap::new(),
@@ -634,10 +644,21 @@ impl View {
 
     // --- Calculo ---
 
-    /// Pone al dia estilos y layout. Es barato si no hay nada pendiente.
-    pub fn flush(&mut self, doc: &Document, now: Instant) {
+    /// Pone al dia solo los estilos, para leerlos (`getComputedStyle`) sin esperar al layout. Con
+    /// consultas de contenedor, que dependen del layout, lo pone todo al dia.
+    pub fn flush_style(&mut self, doc: &Document, now: Instant) {
+        if !self.laid_out || self.styles.uses_container_queries() {
+            return self.flush(doc, now);
+        }
         self.root = doc.document_element();
         self.sync_shadow(doc);
+        if self.restyle_step(doc, now) != StyleChange::None {
+            self.style_pending = true;
+        }
+    }
+
+    /// Recalcula estilos y animaciones pendientes. Devuelve si cambio algo.
+    fn restyle_step(&mut self, doc: &Document, now: Instant) -> StyleChange {
         let mut change = StyleChange::None;
         if self.dirty {
             self.dirty = false;
@@ -667,7 +688,20 @@ impl View {
             let st = state(&self.ui, &self.shared, doc);
             crate::svg::page_hidden_styles(doc, &mut self.styles, &st, &mut self.svg_hidden.1);
         }
+        change
+    }
+
+    /// Pone al dia estilos y layout. Es barato si no hay nada pendiente.
+    pub fn flush(&mut self, doc: &Document, now: Instant) {
+        self.root = doc.document_element();
+        self.sync_shadow(doc);
+        let mut change = self.restyle_step(doc, now);
+        // Estilos recalculados antes solo para leerlos: el layout aun no los ha visto.
+        if std::mem::take(&mut self.style_pending) {
+            change = StyleChange::Unknown;
+        }
         if change == StyleChange::None && !self.relayout && self.laid_out {
+            self.scan_fonts(doc, now);
             return;
         }
         if change != StyleChange::None {
@@ -676,6 +710,7 @@ impl View {
             self.check_fonts |= self.fonts.take_stale();
         }
         let first = !self.laid_out;
+        self.layout_passes += 1;
         self.relayout = false;
         self.laid_out = true;
         self.layout.update(doc, &self.styles, if first { StyleChange::Unknown } else { change });
@@ -686,20 +721,36 @@ impl View {
                 self.scroll_to(doc, n, x, y);
             }
         }
-        if std::mem::take(&mut self.check_fonts) {
-            if self.fonts.set_rules(self.styles.font_faces()) {
-                // Se retiro una fuente en uso.
-                self.rebuild_fonts(doc);
-                return self.flush(doc, now);
-            }
-            let (req, ready) = self.fonts.needed(doc, &self.styles, now);
-            self.want_fonts.extend(req);
-            if ready {
-                // Fuentes locales: ya estan disponibles.
-                self.rebuild_fonts(doc);
-                self.check_fonts = false;
-                self.flush(doc, now);
-            }
+        self.scan_fonts(doc, now);
+    }
+
+    /// Como [`View::flush`], para una consulta de un script (`offsetWidth`, `getComputedStyle`...).
+    /// No busca que fuentes web hacen falta: recorrer el documento tras cada cambio del DOM
+    /// costaba mas que el resto de la consulta, y sus descargas no empiezan hasta la siguiente
+    /// vuelta de la pagina, que si las busca. Con caras locales si, porque estan al momento.
+    pub fn flush_for_script(&mut self, doc: &Document, now: Instant) {
+        self.script_flush = !self.fonts.has_local();
+        self.flush(doc, now);
+        self.script_flush = false;
+    }
+
+    /// Busca las fuentes web que hacen falta si algo pudo cambiarlas.
+    fn scan_fonts(&mut self, doc: &Document, now: Instant) {
+        if self.script_flush || !std::mem::take(&mut self.check_fonts) {
+            return;
+        }
+        if self.fonts.set_rules(self.styles.font_faces()) {
+            // Se retiro una fuente en uso.
+            self.rebuild_fonts(doc);
+            return self.flush(doc, now);
+        }
+        let (req, ready) = self.fonts.needed(doc, &self.styles, now);
+        self.want_fonts.extend(req);
+        if ready {
+            // Fuentes locales: ya estan disponibles.
+            self.rebuild_fonts(doc);
+            self.check_fonts = false;
+            self.flush(doc, now);
         }
     }
 
@@ -725,7 +776,7 @@ impl View {
 
     /// Queda algo por recalcular.
     pub fn pending(&self) -> bool {
-        self.dirty || self.relayout || self.animate || self.canvas.stale || self.canvas.order.is_some()
+        self.dirty || self.relayout || self.style_pending || self.animate || self.canvas.stale || self.canvas.order.is_some()
     }
 
     // --- Recursos ---

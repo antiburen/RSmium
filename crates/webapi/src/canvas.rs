@@ -622,6 +622,10 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
             if w == 0 || h == 0 {
                 return Err(dom_err(cx, rt, "InvalidStateError", &format!("Failed to execute '{what}': The image argument is a canvas element with a width or height of 0.")));
             }
+            // Lienzo WebGL: su dibujo (el lienzo WebGL nunca queda contaminado).
+            if let Some(b) = crate::webgl::canvas_snapshot(cx, rt, v)? {
+                return Ok(Source::Image(b, true));
+            }
             let s = cx.cv.elements.borrow().get(&n).cloned();
             return Ok(match s.map(|s| (s.borrow().snapshot(), s.borrow().origin_clean)) {
                 Some((Some(b), clean)) => Source::Image(b, clean),
@@ -1343,9 +1347,12 @@ fn get_context(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen."));
     }
     if matches!(kind.as_str(), "webgl" | "experimental-webgl") {
-        return crate::webgl::get_context(cx, rt, n, el, existing, mode, call.arg(1));
+        return crate::webgl::get_context(cx, rt, n, el, existing, mode, call.arg(1), false);
     }
-    if kind != "2d" || mode.as_number() == Some(3.0) {
+    if kind == "webgl2" {
+        return crate::webgl::get_context(cx, rt, n, el, existing, mode, call.arg(1), true);
+    }
+    if kind != "2d" || mode.as_number().is_some_and(|m| m >= 3.0) {
         return Ok(Value::NULL);
     }
     if existing.is_object() {

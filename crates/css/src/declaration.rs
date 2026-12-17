@@ -45,7 +45,7 @@ pub struct RawValue {
     pub has_vars: bool,
     /// El texto es el de este shorthand y hay que expandirlo para obtener la longhand.
     pub shorthand: Option<ShorthandId>,
-    /// Propiedades personalizadas a las que hace referencia.
+    /// Propiedades personalizadas a las que hace referencia (con `var()`).
     pub deps: Box<[Box<str>]>,
     pub base: Option<Rc<str>>,
     pub quirks: bool,
@@ -299,7 +299,8 @@ pub(crate) fn parse_declaration(
                 PropertyId::Shorthand(s) => Some(s),
                 _ => None,
             };
-            let value = wide.map_or_else(|| raw(shorthand, Vec::new()), Value::Wide);
+            // Las variables que usa sirven para no recalcularla cuando cambian otras.
+            let value = wide.map_or_else(|| raw(shorthand, deps), Value::Wide);
             for l in id.longhands() {
                 push(l, value.clone());
             }

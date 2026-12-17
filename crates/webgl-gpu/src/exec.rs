@@ -12,6 +12,8 @@ use rsm_webgl::gl::{Attachment, Cmd, DrawInfo, LinkedProgram, Reader, State, Tex
 use rsm_webgl::glsl::{hlsl, ir::Kind};
 use std::collections::HashMap;
 
+mod v2;
+
 /// El contexto se perdio: orden hostil o dispositivo perdido. No se ejecuta nada mas.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lost(pub String);
@@ -26,8 +28,10 @@ pub struct ReadBack {
 }
 
 /// Textura de una ranura: (serie, clave del muestreador, cubo).
-type TexKey = Option<(u64, Option<SamplerKey>, bool)>;
-type SamplerKey = (u32, u32, u32, u32, u32, u32);
+/// (serie, muestreador, tipo de textura: 0 2D, 1 cubo, 2 3D, 3 matriz).
+type TexKey = Option<(u64, Option<SamplerKey>, usize)>;
+/// Filtros, envolturas (s, t, r), anisotropia, niveles, comparacion y LOD minimo y maximo.
+type SamplerKey = (u32, u32, [u32; 3], u32, u32, u32, u32, u32);
 
 struct GpuBuf {
     data: Vec<u8>,
@@ -45,6 +49,8 @@ struct GpuTex {
     levels: u32,
     storage: Storage,
     cube: bool,
+    /// Textura 3D o matriz: la capa es la rodaja o el elemento.
+    layered: bool,
 }
 
 struct GpuProg {
@@ -73,12 +79,14 @@ pub struct Executor {
     default_color: Option<GpuTex>,
     default_depth: Option<d3d::Texture>,
     dr_cb: d3d::Buffer,
-    black_2d: GpuTex,
-    black_cube: GpuTex,
+    /// Texturas negras opacas para unidades sin textura completa, por tipo (2D, cubo, 3D, matriz).
+    blacks: Vec<GpuTex>,
+    /// Buffers de constantes de los bloques de uniformes: (etapa, ranura).
+    ubos: HashMap<(usize, u32), d3d::Buffer>,
     blends: HashMap<Vec<BlendDesc>, d3d::BlendState>,
     depths: HashMap<DepthDesc, d3d::DepthState>,
     rasters: HashMap<(Cull, bool, i32, u32, bool), d3d::RasterState>,
-    samplers: HashMap<(u32, u32, u32, u32, u32, u32), d3d::Sampler>,
+    samplers: HashMap<SamplerKey, d3d::Sampler>,
     clear: Option<ClearProg>,
     /// Errores del traductor o del compilador de HLSL (diagnostico).
     pub errors: Vec<String>,
@@ -194,6 +202,7 @@ fn blend_op(e: u32) -> BlendOp {
 fn vertex_format(ty: u32, size: u8, normalized: bool) -> Option<VertexFormat> {
     let f = match (ty, normalized) {
         (FLOAT, _) => VertexFormat::F32(size),
+        (rsm_webgl::gl::consts2::HALF_FLOAT, _) => VertexFormat::F16(size),
         (UNSIGNED_BYTE, true) => VertexFormat::U8N(size),
         (BYTE, true) => VertexFormat::I8N(size),
         (UNSIGNED_SHORT, true) => VertexFormat::U16N(size),
@@ -208,6 +217,7 @@ fn component(data: &[u8], at: usize, ty: u32, normalized: bool) -> f32 {
     let g = |n: usize| data.get(at..at + n);
     match ty {
         FLOAT => g(4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        rsm_webgl::gl::consts2::HALF_FLOAT => g(2).map_or(0.0, |b| rsm_webgl::gl::formats2::f16_to_f32(u16::from_le_bytes([b[0], b[1]]))),
         UNSIGNED_BYTE => g(1).map_or(0.0, |b| if normalized { b[0] as f32 / 255.0 } else { b[0] as f32 }),
         BYTE => g(1).map_or(0.0, |b| {
             let v = b[0] as i8 as f32;
@@ -256,12 +266,13 @@ impl Executor {
     /// Sobre un dispositivo ya creado (el de la composicion del proceso de GPU).
     pub fn with_device(dev: Device) -> std::io::Result<Executor> {
         let dr_cb = dev.buffer(16, BufferKind::Constant)?;
-        let black = |dev: &Device, cube: bool| -> std::io::Result<GpuTex> {
+        let black = |dev: &Device, kind: usize| -> std::io::Result<GpuTex> {
+            let cube = kind == 1;
             let layers = if cube { 6 } else { 1 };
             let tex = dev.texture(TextureDesc {
-                array: false,
+                array: kind == 3,
                 depth: 1,
-                three_d: false,
+                three_d: kind == 2,
                 width: 1,
                 height: 1,
                 levels: 1,
@@ -276,10 +287,9 @@ impl Executor {
                 dev.write_texture(&tex, 0, l, [0, 0, 1, 1], &[0, 0, 0, 255], 4)?;
             }
             let srv = dev.srv(&tex)?;
-            Ok(GpuTex { tex, srv: Some(srv), w: 1, h: 1, levels: 1, storage: Storage::Rgba8, cube })
+            Ok(GpuTex { tex, srv: Some(srv), w: 1, h: 1, levels: 1, storage: Storage::Rgba8, cube, layered: kind >= 2 })
         };
-        let black_2d = black(&dev, false)?;
-        let black_cube = black(&dev, true)?;
+        let blacks = (0..4).map(|k| black(&dev, k)).collect::<std::io::Result<Vec<_>>>()?;
         Ok(Executor {
             dev,
             rejected: false,
@@ -291,8 +301,8 @@ impl Executor {
             default_color: None,
             default_depth: None,
             dr_cb,
-            black_2d,
-            black_cube,
+            blacks,
+            ubos: HashMap::new(),
             blends: HashMap::new(),
             depths: HashMap::new(),
             rasters: HashMap::new(),
@@ -406,6 +416,13 @@ impl Executor {
                     }
                 }
             }
+            Cmd::V2(c2) => self.run_v2(c2)?,
+            Cmd::TexImage2D { target, level, width, height, format, ty, data, .. } if self.st.exts.webgl2 => {
+                self.upload_v2(*target, *level as u32, [0, 0, 0], [*width as u32, *height as u32, 1], *format, *ty, data.as_deref(), true)?;
+            }
+            Cmd::TexSubImage2D { target, level, x, y, width, height, format, ty, data } if self.st.exts.webgl2 => {
+                self.upload_v2(*target, *level as u32, [*x as u32, *y as u32, 0], [*width as u32, *height as u32, 1], *format, *ty, Some(data), false)?;
+            }
             Cmd::TexImage2D { target, level, width, height, format, ty, data, .. } => {
                 let tex = self.image_tex(*target);
                 self.ensure_texture(&tex)?;
@@ -475,7 +492,7 @@ impl Executor {
                         samples: 1,
                     }))?;
                     let srv = if st_is_depth(st) { None } else { Some(io(self.dev.srv(&tex))?) };
-                    self.texs.insert(serial, GpuTex { tex, srv, w: r.w, h: r.h, levels: 1, storage: st, cube: false });
+                    self.texs.insert(serial, GpuTex { tex, srv, w: r.w, h: r.h, levels: 1, storage: st, cube: false, layered: false });
                 }
             }
             Cmd::FramebufferTexture2D { .. } => {
@@ -511,49 +528,76 @@ impl Executor {
     fn bound_buffer(&self, target: u32) -> Option<(u64, u32)> {
         let b = match target {
             ARRAY_BUFFER => self.st.array_buffer.clone(),
-            _ => self.st.current_vao().borrow().element.clone(),
+            ELEMENT_ARRAY_BUFFER => self.st.current_vao().borrow().element.clone(),
+            t => self.st.v2.bound.get(&t).cloned(),
         }?;
         let bb = b.borrow();
         Some((bb.track.serial, bb.size))
     }
 
     fn image_tex(&self, target: u32) -> rsm_webgl::gl::Shared<TextureObj> {
-        let slot = (target != TEXTURE_2D) as usize;
+        let slot = match target {
+            TEXTURE_2D => 0,
+            rsm_webgl::gl::consts2::TEXTURE_3D => 2,
+            rsm_webgl::gl::consts2::TEXTURE_2D_ARRAY => 3,
+            _ => 1,
+        };
         self.st.units[self.st.active_unit as usize][slot].clone().expect("validado: hay textura enlazada")
     }
 
     /// Crea (o recrea) la textura de Direct3D segun su nivel base.
     fn ensure_texture(&mut self, t: &rsm_webgl::gl::Shared<TextureObj>) -> Result<(), Lost> {
+        use rsm_webgl::gl::consts2::{TEXTURE_2D_ARRAY, TEXTURE_3D};
         let tt = t.borrow();
         let serial = tt.track.serial;
         let Some(b) = tt.base() else { return Ok(()) };
-        if b.w == 0 || b.h == 0 {
+        if b.w == 0 || b.h == 0 || b.d == 0 {
             self.texs.remove(&serial);
             return Ok(());
         }
         let storage = b.storage;
         let cube = tt.faces() == 6;
-        let levels = if b.w.is_power_of_two() && b.h.is_power_of_two() && !st_is_depth(storage) { 32 - b.w.max(b.h).leading_zeros() } else { 1 };
-        if let Some(g) = self.texs.get(&serial)
-            && g.w == b.w
-            && g.h == b.h
-            && g.storage == storage
-            && g.cube == cube
-            && g.levels == levels
-        {
-            return Ok(());
+        let three_d = tt.target == Some(TEXTURE_3D);
+        let array = tt.target == Some(TEXTURE_2D_ARRAY);
+        let side = if three_d { b.w.max(b.h).max(b.d) } else { b.w.max(b.h) };
+        let full = 32 - side.leading_zeros();
+        let levels = match tt.immutable {
+            Some(n) => n.min(full),
+            None if self.st.exts.webgl2 => full,
+            None if b.w.is_power_of_two() && b.h.is_power_of_two() && !st_is_depth(storage) => full,
+            None => 1,
+        };
+        let layered = three_d || array;
+        if let Some(g) = self.texs.get(&serial) {
+            let d = g.tex.desc();
+            let same_d = if three_d {
+                d.depth == b.d
+            } else if array {
+                d.layers == b.d
+            } else {
+                true
+            };
+            if g.w == b.w && g.h == b.h && g.storage == storage && g.cube == cube && g.layered == layered && g.levels == levels && same_d {
+                return Ok(());
+            }
         }
         if cube && b.w != b.h {
             return Ok(());
         }
         let tex = io(self.dev.texture(TextureDesc {
-            array: false,
-            depth: 1,
-            three_d: false,
+            array,
+            depth: if three_d { b.d } else { 1 },
+            three_d,
             width: b.w,
             height: b.h,
             levels,
-            layers: if cube { 6 } else { 1 },
+            layers: if cube {
+                6
+            } else if array {
+                b.d
+            } else {
+                1
+            },
             cube,
             format: d3d_format(storage),
             render: true,
@@ -561,7 +605,7 @@ impl Executor {
             samples: 1,
         }))?;
         let srv = Some(io(self.dev.srv(&tex))?);
-        self.texs.insert(serial, GpuTex { tex, srv, w: b.w, h: b.h, levels, storage, cube });
+        self.texs.insert(serial, GpuTex { tex, srv, w: b.w, h: b.h, levels, storage, cube, layered });
         Ok(())
     }
 
@@ -575,7 +619,7 @@ impl Executor {
             return Ok(());
         }
         let pitch = rect[2] * g.storage.bytes();
-        io(self.dev.write_texture(&g.tex, level, if g.cube { face } else { 0 }, rect, data, pitch))
+        io(self.dev.write_texture(&g.tex, level, if g.cube || g.layered { face } else { 0 }, rect, data, pitch))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -598,7 +642,7 @@ impl Executor {
         let _ = io(self.dev.copy_region(
             &dst.tex,
             level,
-            if dst.cube { face } else { 0 },
+            if dst.cube || dst.layered { face } else { 0 },
             (dx + x0 - x) as u32,
             (dy + y0 - y) as u32,
             src,
@@ -656,7 +700,7 @@ impl Executor {
             let rtv = io(self.dev.rtv(&tex, 0, 0))?;
             self.dev.clear(&rtv, [0.0, 0.0, 0.0, 1.0]);
         }
-        self.default_color = Some(GpuTex { tex, srv: None, w, h, levels: 1, storage: Storage::Rgba8, cube: false });
+        self.default_color = Some(GpuTex { tex, srv: None, w, h, levels: 1, storage: Storage::Rgba8, cube: false, layered: false });
         if self.st.attrs.depth || self.st.attrs.stencil {
             self.default_depth = Some(io(self.dev.texture(TextureDesc {
                 array: false,
@@ -722,12 +766,18 @@ impl Executor {
                 let (mut has_depth, mut has_stencil) = (false, false);
                 if let Some(a) = ds {
                     let serial = a.serial();
+                    let (level, layer) = match a {
+                        Attachment::Texture { target, level, layer, .. } => (*level, if is_cube_face(*target) { face(*target) } else { *layer }),
+                        Attachment::Renderbuffer(_) => (0, 0),
+                    };
                     if let Some(g) = self.texs.get(&serial)
                         && st_is_depth(g.storage)
+                        && level < g.levels
                     {
-                        dsv = Some(io(self.dev.dsv(&g.tex, 0, 0))?);
-                        has_depth = f.att[rsm_webgl::gl::ATT_STENCIL].is_none();
-                        has_stencil = f.att[rsm_webgl::gl::ATT_DEPTH].is_none() && g.storage == Storage::Depth24Stencil8;
+                        dsv = Some(io(self.dev.dsv(&g.tex, level, if g.cube || g.layered { layer } else { 0 }))?);
+                        let both = f.att[rsm_webgl::gl::ATT_DEPTH_STENCIL].is_some();
+                        has_depth = both || f.att[rsm_webgl::gl::ATT_DEPTH].is_some();
+                        has_stencil = (both || f.att[rsm_webgl::gl::ATT_STENCIL].is_some()) && g.storage.has_stencil();
                     }
                 }
                 Ok(Some(Target { rtvs, dsv, w, h, has_depth, has_stencil, no_alpha: false }))
@@ -737,9 +787,9 @@ impl Executor {
 
     fn view_rtv(&mut self, a: &Attachment) -> Result<Option<d3d::Rtv>, Lost> {
         let (serial, level, layer) = match a {
-            Attachment::Texture { tex, target, level, .. } => {
+            Attachment::Texture { tex, target, level, layer } => {
                 self.ensure_texture(tex)?;
-                (tex.borrow().track.serial, *level, face(*target))
+                (tex.borrow().track.serial, *level, if *target == TEXTURE_2D || is_cube_face(*target) { face(*target) } else { *layer })
             }
             Attachment::Renderbuffer(r) => (r.borrow().track.serial, 0, 0),
         };
@@ -747,7 +797,7 @@ impl Executor {
         if st_is_depth(g.storage) || level >= g.levels {
             return Ok(None);
         }
-        Ok(Some(io(self.dev.rtv(&g.tex, level, if g.cube { layer } else { 0 }))?))
+        Ok(Some(io(self.dev.rtv(&g.tex, level, if g.cube || g.layered { layer } else { 0 }))?))
     }
 
     fn blend_state(&mut self, descs: Vec<BlendDesc>) -> Result<&d3d::BlendState, Lost> {
@@ -851,6 +901,7 @@ impl Executor {
             ps: &cp.ps,
             layout: None,
             cbuffers: &[Some(&cp.cb)],
+            ps_cbuffers: &[Some(&cp.cb)],
             vs_textures: &[],
             ps_textures: &[],
             vertex_buffers: &[],
@@ -884,10 +935,23 @@ impl Executor {
         Ok(key)
     }
 
-    fn sampler_for(&mut self, t: &TextureObj, levels: u32) -> Result<(u32, u32, u32, u32, u32, u32), Lost> {
-        let key = (t.min_filter, t.mag_filter, t.wrap_s, t.wrap_t, t.anisotropy.to_bits(), levels);
+    /// Muestreador de una textura: el de la unidad (`bindSampler`) si hay, si no sus
+    /// parametros. `shadow`: muestreador de sombra (comparacion).
+    fn sampler_for(&mut self, t: &TextureObj, unit: Option<usize>, levels: u32, shadow: bool) -> Result<SamplerKey, Lost> {
+        let so = unit.and_then(|u| self.st.v2.unit_samplers.get(u).cloned().flatten());
+        let (min_f, mag_f, wraps, min_lod, max_lod, cfunc) = match &so {
+            Some(s) => {
+                let s = s.borrow();
+                (s.min_filter, s.mag_filter, [s.wrap_s, s.wrap_t, s.wrap_r], s.min_lod, s.max_lod, s.compare_func)
+            }
+            None => (t.min_filter, t.mag_filter, [t.wrap_s, t.wrap_t, t.wrap_r], t.min_lod, t.max_lod, t.compare_func),
+        };
+        let lo = min_lod.max(0.0).max(t.base_level as f32).min(levels.saturating_sub(1) as f32);
+        let hi = max_lod.min(t.max_level as f32).min(levels.saturating_sub(1) as f32).max(lo);
+        let compare_key = if shadow { cfunc } else { 0 };
+        let key: SamplerKey = (min_f, mag_f, wraps, t.anisotropy.to_bits(), levels, compare_key, lo.to_bits(), hi.to_bits());
         if !self.samplers.contains_key(&key) {
-            let (min_linear, mip) = match t.min_filter {
+            let (min_linear, mip) = match min_f {
                 NEAREST => (false, None),
                 LINEAR => (true, None),
                 NEAREST_MIPMAP_NEAREST => (false, Some(false)),
@@ -902,13 +966,13 @@ impl Executor {
             };
             let d = SamplerDesc {
                 min_linear,
-                mag_linear: t.mag_filter == LINEAR,
+                mag_linear: mag_f == LINEAR,
                 mip_linear: mip,
-                address: [addr(t.wrap_s), addr(t.wrap_t), Address::Clamp],
+                address: [addr(wraps[0]), addr(wraps[1]), addr(wraps[2])],
                 anisotropy: t.anisotropy as u32,
-                min_lod: 0.0,
-                max_lod: levels.saturating_sub(1) as f32,
-                compare: None,
+                min_lod: lo,
+                max_lod: hi,
+                compare: shadow.then(|| compare(cfunc)),
             };
             let s = io(self.dev.sampler(&d))?;
             if self.samplers.len() > 4096 {
@@ -969,11 +1033,15 @@ impl Executor {
     fn draw(&mut self, mode: u32, info: DrawInfo, elements: Option<(u32, u32)>, first: u32, count: u32) -> Result<(), Lost> {
         let Some((lo, hi)) = info.vertices else { return Ok(()) };
         let _ = lo;
+        if self.st.caps.rasterizer_discard {
+            return Ok(());
+        }
         let Some(l) = self.st.current_linked() else { return Ok(()) };
         let lp = l.borrow();
         if !self.program(&lp)? {
             return Ok(());
         }
+        let ubo_slots = self.update_ubos(&lp)?;
         let Some(t) = self.target()? else { return Ok(()) };
         let st = &self.st;
         // Cara a eliminar.
@@ -1007,12 +1075,31 @@ impl Executor {
             for loc in a.location..a.location + span {
                 let at = &v.attribs[loc as usize];
                 if !at.enabled {
-                    elems.push((loc, VertexFormat::F32(4), 0));
+                    let f = match a.var.ty.scalar() {
+                        Some(rsm_webgl::glsl::ir::Scalar::Int) => VertexFormat::I32(4),
+                        Some(rsm_webgl::glsl::ir::Scalar::Uint) => VertexFormat::U32(4),
+                        _ => VertexFormat::F32(4),
+                    };
+                    elems.push((loc, f, 0));
                     sources.push((loc, Src::Generic(loc)));
                     continue;
                 }
                 let Some(b) = &at.buffer else { return Ok(()) };
                 let serial = b.borrow().track.serial;
+                if at.integer {
+                    let (f, conv) = v2::int_vertex_format(at.ty, at.size);
+                    if !conv {
+                        elems.push((loc, f, at.divisor));
+                        sources.push((loc, Src::Buf(serial, at.eff_stride(), at.offset)));
+                    } else {
+                        let n = (info.instances.max(1) - 1).checked_div(at.divisor).map_or(hi + 1, |k| k + 1);
+                        let data = self.bufs.get(&serial).map(|g| g.data.as_slice()).unwrap_or(&[]);
+                        let out = v2::widen_ints(data, at.offset as usize, at.eff_stride() as usize, at.ty, at.size as usize, n as usize);
+                        elems.push((loc, f, at.divisor));
+                        sources.push((loc, Src::Temp(out, at.size as u32 * 4)));
+                    }
+                    continue;
+                }
                 match vertex_format(at.ty, at.size, at.normalized) {
                     Some(f) => {
                         elems.push((loc, f, at.divisor));
@@ -1193,22 +1280,26 @@ impl Executor {
         let mut tex_keys: [Vec<TexKey>; 2] = [Vec::new(), Vec::new()];
         for (leaf, u) in prog.uniforms.iter().enumerate() {
             let Kind::Sampler(s) = u.var.ty.kind else { continue };
-            let cube = s.dim == rsm_webgl::glsl::ir::Dim::Cube;
+            let kind = rsm_webgl::gl::dim_slot(s.dim);
             for (stage, slot) in [(0, u.slot_vs), (1, u.slot_fs)] {
                 let Some(slot) = slot else { continue };
                 for e in 0..u.var.size {
                     let unit = lp.samplers[leaf][e as usize] as usize;
-                    let tex = self.st.units.get(unit).and_then(|x| x[cube as usize].clone());
+                    let tex = self.st.units.get(unit).and_then(|x| x[kind].clone());
+                    let complete = tex.as_ref().is_some_and(|t| {
+                        let tt = t.borrow();
+                        if self.st.exts.webgl2 { self.st.texture_usable(&tt, unit, s) } else { tt.sampling_complete(&self.st.exts) }
+                    });
                     let entry = match tex {
-                        Some(t) if t.borrow().sampling_complete(&self.st.exts) => {
+                        Some(t) if complete => {
                             self.ensure_texture(&t)?;
                             let tt = t.borrow();
                             let serial = tt.track.serial;
                             let levels = self.texs.get(&serial).map_or(1, |g| g.levels.min(tt.complete_levels().max(1)));
-                            let skey = self.sampler_for(&tt, levels)?;
-                            Some((serial, Some(skey), cube))
+                            let skey = self.sampler_for(&tt, Some(unit), levels, s.shadow)?;
+                            Some((serial, Some(skey), kind))
                         }
-                        _ => Some((0, None, cube)),
+                        _ => Some((0, None, kind)),
                     };
                     let i = (slot + e) as usize;
                     let v = &mut tex_keys[stage];
@@ -1228,7 +1319,7 @@ impl Executor {
                 wrap_r: CLAMP_TO_EDGE,
                 ..TextureObj::new(rsm_webgl_dummy_track())
             };
-            self.sampler_for(&dummy, 1)?
+            self.sampler_for(&dummy, None, 1, false)?
         };
         // Uniformes.
         {
@@ -1288,8 +1379,8 @@ impl Executor {
                         let srv = self.texs.get(serial).and_then(|g| g.srv.as_ref());
                         (srv, self.samplers.get(sk))
                     }
-                    Some((_, _, cube)) => {
-                        let b = if *cube { &self.black_cube } else { &self.black_2d };
+                    Some((_, _, kind)) => {
+                        let b = &self.blacks[*kind];
                         (b.srv.as_ref(), self.samplers.get(&default_sampler_key))
                     }
                     None => (None, None),
@@ -1299,6 +1390,15 @@ impl Executor {
         let vs_tex = tex_refs(&tex_keys[0]);
         let ps_tex = tex_refs(&tex_keys[1]);
         let rtv_refs: Vec<Option<&d3d::Rtv>> = t.rtvs.iter().map(|r| r.as_ref()).collect();
+        let mut stage_cbs: [Vec<Option<&d3d::Buffer>>; 2] = [vec![Some(&gp.cb), Some(&self.dr_cb)], vec![Some(&gp.cb), Some(&self.dr_cb)]];
+        for (stage, slot) in &ubo_slots {
+            let v = &mut stage_cbs[*stage];
+            let i = 2 + *slot as usize;
+            if v.len() <= i {
+                v.resize(i + 1, None);
+            }
+            v[i] = self.ubos.get(&(*stage, *slot));
+        }
         let draw = d3d::Draw {
             rtvs: &rtv_refs,
             dsv: t.dsv.as_ref(),
@@ -1312,7 +1412,8 @@ impl Executor {
             vs: &gp.vs,
             ps: &gp.ps,
             layout: gp.layouts.get(&layout_key),
-            cbuffers: &[Some(&gp.cb), Some(&self.dr_cb)],
+            cbuffers: &stage_cbs[0],
+            ps_cbuffers: &stage_cbs[1],
             vs_textures: &vs_tex,
             ps_textures: &ps_tex,
             vertex_buffers: &vbs,
@@ -1321,6 +1422,16 @@ impl Executor {
             call,
         };
         io(self.dev.draw(&draw))
+    }
+
+    /// Bytes de un buffer (`getBufferSubData`) tras ejecutar todo lo recibido.
+    pub fn buffer_bytes(&self, serial: u64, offset: u32, len: u32) -> Option<Vec<u8>> {
+        if self.lost.is_some() {
+            return None;
+        }
+        let g = self.bufs.get(&serial)?;
+        let end = (offset as usize).checked_add(len as usize)?;
+        g.data.get(offset as usize..end).map(<[u8]>::to_vec)
     }
 
     /// `readPixels`: rectangulo del destino de lectura en su almacenamiento (lo de fuera, cero).
@@ -1400,6 +1511,10 @@ fn rsm_webgl_dummy_track() -> rsm_webgl::gl::Track {
 
 fn st_is_depth(s: Storage) -> bool {
     matches!(s, Storage::Depth16 | Storage::Depth24Stencil8)
+}
+
+fn is_cube_face(target: u32) -> bool {
+    (TEXTURE_CUBE_MAP_POSITIVE_X..=TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(&target)
 }
 
 fn face(target: u32) -> u32 {

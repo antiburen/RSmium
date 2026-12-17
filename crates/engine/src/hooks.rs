@@ -18,7 +18,9 @@ pub(crate) enum DomEvent {
     KeyPress(char),
     /// `beforeinput` con el texto que se va a insertar.
     BeforeInput(String),
-    /// Eventos sin datos: `input`, `change`, `submit`, `reset`, `scroll`, `toggle`,
-    /// `transitionend`, `animationend`...
+    /// `animation*` o `transition*`: nombre de la animacion o propiedad y tiempo transcurrido en
+    /// segundos.
+    Anim { kind: &'static str, name: std::rc::Rc<str>, elapsed: f32 },
+    /// Eventos sin datos: `input`, `change`, `submit`, `reset`, `scroll`, `toggle`...
     Simple(&'static str),
 }

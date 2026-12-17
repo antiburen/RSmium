@@ -1,0 +1,59 @@
+# Interfaz publica de rsm-codec (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Adler32:: fn finish(&self) -> u32
+Adler32:: fn new() -> Adler32
+Adler32:: fn update(&mut self, data: &[u8])
+Crc32:: fn finish(&self) -> u32
+Crc32:: fn new() -> Crc32
+Crc32:: fn update(&mut self, data: &[u8])
+Decoder:: fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<Status, Error>
+Decoder:: fn finish(&mut self, out: &mut Vec<u8>) -> Result<(), Error>
+Decoder:: fn is_done(&self) -> bool
+Decoder:: fn new(format: Format, max_output: usize) -> Decoder
+Decoder:: fn total_out(&self) -> u64
+Error::ChecksumMismatch
+Error::Corrupt(&'static str)
+Error::OutputLimit
+Error::Truncated
+Error::Unsupported(&'static str)
+Format::Brotli
+Format::Deflate
+Format::Gzip
+Format::HttpDeflate
+Format::Zlib
+base64: fn decode_forgiving(s: &[u8]) -> Option<Vec<u8>>
+base64: fn decode_strict(s: &[u8]) -> Option<Vec<u8>>
+base64: fn decode_url(s: &[u8]) -> Option<Vec<u8>>
+base64: fn encode(data: &[u8]) -> String
+base64: fn encode_url(data: &[u8], pad: bool) -> String
+checksum: fn adler32(data: &[u8]) -> u32
+checksum: fn crc32(data: &[u8]) -> u32
+checksum: struct Adler32
+checksum: struct Crc32
+container: Status::Done
+container: Status::NeedInput
+container: enum Status
+container: struct Decoder
+deflate: fn compress(data: &[u8]) -> Vec<u8>
+deflate: fn compress_level(data: &[u8], level: u8) -> Vec<u8>
+deflate: fn gzip_compress(data: &[u8]) -> Vec<u8>
+deflate: fn zlib_compress(data: &[u8]) -> Vec<u8>
+enum Error
+enum Format
+fn brotli_decompress(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error>
+fn decompress(format: Format, input: &[u8], max_output: usize) -> Result<Vec<u8>, Error>
+fn decompress_partial(format: Format, input: &[u8], max_output: usize) -> (Vec<u8>, Result<(), Error>)
+fn gzip_decompress(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error>
+fn inflate(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error>
+fn zlib_decompress(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error>
+impl Adler32
+impl Crc32
+impl Decoder
+impl Default for Adler32
+impl Default for Crc32
+impl std::error::Error for Error
+impl std::fmt::Display for Error
+mod base64
+mod checksum
+mod deflate
+use checksum::{Adler32, Crc32, adler32, crc32}
+use container::{Decoder, Status}

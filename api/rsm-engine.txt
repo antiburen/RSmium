@@ -1,0 +1,476 @@
+# Interfaz publica de rsm-engine (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Composer:: fn animate(&mut self, now: Instant)
+Composer:: fn commit(&mut self, frame: Arc<Frame>, order: Option<ScrollOrder>, now: Instant)
+Composer:: fn compose(&mut self) -> Option<Composition>
+Composer:: fn dirty(&self) -> bool
+Composer:: fn forget(&mut self)
+Composer:: fn frames(&self) -> Vec<PlacedFrame>
+Composer:: fn gliding(&self) -> bool
+Composer:: fn order(&mut self, o: ScrollOrder, now: Instant)
+Composer:: fn position(&self) -> ((f32, f32), u32)
+Composer:: fn reset(&mut self)
+Composer:: fn size(&self) -> Option<(u32, u32)>
+Composer:: fn videos(&self) -> Vec<VideoLayer>
+Composer:: fn wheel(&mut self, x: i32, y: i32, by: (f32, f32), smooth: bool, now: Instant) -> bool
+Frame:: fn memory(&self) -> usize
+Frame:: fn still(list: Arc<DisplayList>, width: u32, height: u32) -> Frame
+Page:: fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize
+Page:: fn collect_garbage(&mut self)
+Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
+Page:: fn computed(&mut self, node: NodeId, property: &str) -> Option<String>
+Page:: fn control_value(&self, node: NodeId) -> Option<String>
+Page:: fn document(&self) -> Option<&Document>
+Page:: fn document_data(&mut self, host: &mut dyn Host, data: &[u8])
+Page:: fn document_end(&mut self, host: &mut dyn Host, failed: bool)
+Page:: fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>)
+Page:: fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>>
+Page:: fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8])
+Page:: fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool)
+Page:: fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead)
+Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward: bool, match_case: bool, next: bool)
+Page:: fn frame_boxes(&self) -> Vec<(u32, IRect)>
+Page:: fn frame_loaded(&mut self, host: &mut dyn Host, key: u32)
+Page:: fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
+Page:: fn freeze(&mut self, host: &mut dyn Host) -> bool
+Page:: fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
+Page:: fn idle(&self) -> bool
+Page:: fn image_count(&self) -> usize
+Page:: fn input(&mut self, host: &mut dyn Host, event: &InputEvent)
+Page:: fn layout_passes(&self) -> u64
+Page:: fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>)
+Page:: fn media_event(&mut self, host: &mut dyn Host, player: u32, update: crate::media::MediaUpdate)
+Page:: fn memory_bytes(&self) -> usize
+Page:: fn new(o: PageOptions) -> Page
+Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
+Page:: fn paint(&mut self, host: &mut dyn Host) -> Painted
+Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
+Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32)
+Page:: fn restore_same_document(&mut self, host: &mut dyn Host, url: &str, index: u32)
+Page:: fn scripted(&self) -> bool
+Page:: fn scroll_position(&self) -> (f32, f32)
+Page:: fn scrolled(&mut self, host: &mut dyn Host, to: (f32, f32), serial: u32)
+Page:: fn selected_text(&self) -> String
+Page:: fn set_dark(&mut self, host: &mut dyn Host, dark: bool)
+Page:: fn set_frame(&mut self, frame: FrameOptions)
+Page:: fn set_media_formats(&mut self, formats: rsm_media::mime::Formats)
+Page:: fn set_reduced_motion(&mut self, host: &mut dyn Host, reduced: bool)
+Page:: fn set_rendered(&mut self, host: &mut dyn Host, rendered: bool)
+Page:: fn set_video_overlay(&mut self, on: bool)
+Page:: fn set_visible(&mut self, host: &mut dyn Host, visible: bool)
+Page:: fn set_visited_links(&mut self, urls: Vec<String>)
+Page:: fn set_zoom(&mut self, host: &mut dyn Host, zoom: f32)
+Page:: fn stop(&mut self, host: &mut dyn Host)
+Page:: fn stop_find(&mut self, host: &mut dyn Host, action: StopFind)
+Page:: fn storage_access_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool)
+Page:: fn thaw(&mut self, host: &mut dyn Host)
+Page:: fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant>
+Page:: fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent)
+Page:: fn ws_notice(&mut self, host: &mut dyn Host, socket: u32, notice: rsm_webapi::WsNotice)
+ReferrerPolicy:: fn parse(s: &str) -> Option<ReferrerPolicy>
+ResponseHead:: fn charset(&self) -> Option<String>
+ResponseHead:: fn header(&self, name: &str) -> Option<&str>
+ResponseHead:: fn mime(&self) -> String
+ResponseHead:: fn ok(&self) -> bool
+Role:: fn is_credential(self) -> bool
+Role:: fn is_password(self) -> bool
+autofill: FieldInfo.autocomplete: String
+autofill: FieldInfo.hints: String
+autofill: FieldInfo.ty: String
+autofill: FieldInfo.value: String
+autofill: FocusedField.form: FormKind
+autofill: FocusedField.id: u32
+autofill: FocusedField.rect: IRect
+autofill: FocusedField.role: Role
+autofill: FormKind::Change
+autofill: FormKind::Login
+autofill: FormKind::Signup
+autofill: Role::City
+autofill: Role::Country
+autofill: Role::CurrentPassword
+autofill: Role::Email
+autofill: Role::FamilyName
+autofill: Role::FullName
+autofill: Role::GivenName
+autofill: Role::NewPassword
+autofill: Role::Organization
+autofill: Role::PostalCode
+autofill: Role::Region
+autofill: Role::Street
+autofill: Role::Tel
+autofill: Role::Username
+autofill: Submitted.kind: FormKind
+autofill: Submitted.old_password: String
+autofill: Submitted.password: String
+autofill: Submitted.username: String
+autofill: const MAX_VALUE: usize
+autofill: enum FormKind
+autofill: enum Role
+autofill: fn classify(fields: &[FieldInfo], use_values: bool) -> (Vec<Option<Role>>, Option<FormKind>)
+autofill: fn submitted(fields: &[FieldInfo]) -> Option<Submitted>
+autofill: struct FieldInfo
+autofill: struct FocusedField
+autofill: struct Submitted
+compose: Composition.damage: Vec<IRect>
+compose: Composition.frame: Arc<Frame>
+compose: Composition.moves: Vec<(u32, Point)>
+compose: Composition.origin: Point
+compose: Composition.scroll: Option<(i32, i32, IRect)>
+compose: Composition.skip: Vec<(u32, u32)>
+compose: Frame.height: u32
+compose: Frame.list: Arc<DisplayList>
+compose: Frame.width: u32
+compose: PlacedFrame.clip: IRect
+compose: PlacedFrame.covers: Vec<IRect>
+compose: PlacedFrame.key: u32
+compose: PlacedFrame.rect: IRect
+compose: ScrollOrder.by: Option<(f32, f32)>
+compose: ScrollOrder.glide: Option<Duration>
+compose: ScrollOrder.serial: u32
+compose: ScrollOrder.to: (f32, f32)
+compose: VideoLayer.area: IRect
+compose: VideoLayer.dest: IRect
+compose: VideoLayer.player: u32
+compose: struct Composer
+compose: struct Composition
+compose: struct Frame
+compose: struct PlacedFrame
+compose: struct ScrollOrder
+compose: struct VideoLayer
+host: CacheMode::Default
+host: CacheMode::ForceCache
+host: CacheMode::NoCache
+host: CacheMode::NoStore
+host: CacheMode::OnlyIfCached
+host: CacheMode::Reload
+host: ConsoleLevel::Debug
+host: ConsoleLevel::Error
+host: ConsoleLevel::Info
+host: ConsoleLevel::Log
+host: ConsoleLevel::Warn
+host: ContextMenu.editable: bool
+host: ContextMenu.flags: EditFlags
+host: ContextMenu.image_url: Option<String>
+host: ContextMenu.link_text: String
+host: ContextMenu.link_url: Option<String>
+host: ContextMenu.selection: String
+host: ContextMenu.x: i32
+host: ContextMenu.y: i32
+host: Credentials::Include
+host: Credentials::Omit
+host: Credentials::SameOrigin
+host: Cursor::Arrow
+host: Cursor::Crosshair
+host: Cursor::Hand
+host: Cursor::Help
+host: Cursor::Hidden
+host: Cursor::Move
+host: Cursor::NotAllowed
+host: Cursor::Progress
+host: Cursor::ResizeEW
+host: Cursor::ResizeNESW
+host: Cursor::ResizeNS
+host: Cursor::ResizeNWSE
+host: Cursor::Text
+host: Cursor::Wait
+host: Destination::Empty
+host: Destination::Font
+host: Destination::Image
+host: Destination::Script
+host: Destination::Style
+host: DigestAlg::Sha1
+host: DigestAlg::Sha256
+host: DigestAlg::Sha384
+host: DigestAlg::Sha512
+host: Disposition::BackgroundTab
+host: Disposition::CurrentTab
+host: Disposition::ForegroundTab
+host: Disposition::NewWindow
+host: EditCommand::Copy
+host: EditCommand::Cut
+host: EditCommand::Delete
+host: EditCommand::Paste
+host: EditCommand::Redo
+host: EditCommand::SelectAll
+host: EditCommand::Undo
+host: EditCommand::Unselect
+host: EditFlags.copy: bool
+host: EditFlags.cut: bool
+host: EditFlags.delete: bool
+host: EditFlags.paste: bool
+host: EditFlags.redo: bool
+host: EditFlags.select_all: bool
+host: EditFlags.undo: bool
+host: FetchRequest.body: Option<Vec<u8>>, pub cache: CacheMode, pub redirect: RedirectMode,
+host: FetchRequest.credentials: Credentials
+host: FetchRequest.destination: Destination
+host: FetchRequest.headers: Vec<(String, String)>
+host: FetchRequest.method: String
+host: FetchRequest.mode: RequestMode
+host: FetchRequest.referrer_policy: Option<ReferrerPolicy>
+host: FetchRequest.url: String
+host: FrameOptions.base: String
+host: FrameOptions.depth: u8
+host: FrameOptions.forms_blocked: bool
+host: FrameOptions.name: String
+host: FrameOptions.no_scrollbars: bool
+host: FrameOptions.origin: String
+host: FrameRequest.name: String
+host: FrameRequest.no_scrollbars: bool
+host: FrameRequest.referrer_policy: Option<ReferrerPolicy>
+host: FrameRequest.replace: bool
+host: FrameRequest.sandbox: Option<String>
+host: FrameRequest.srcdoc: Option<String>
+host: FrameRequest.url: String
+host: HashAlg::Sha256
+host: HashAlg::Sha384
+host: HashAlg::Sha512
+host: Host: fn alert(&mut self, message: &str)
+host: Host: fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>)
+host: Host: fn cancel_fetch(&mut self, id: RequestId)
+host: Host: fn clipboard_write(&mut self, command_id: u32, text: &str)
+host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
+host: Host: fn context_menu(&mut self, menu: ContextMenu)
+host: Host: fn digest(&mut self, alg: HashAlg, data: &[u8]) -> Option<Vec<u8>>
+host: Host: fn fetch(&mut self, req: FetchRequest) -> RequestId
+host: Host: fn find_result(&mut self, find_id: u32, matches: u32, active: u32)
+host: Host: fn form_submitted(&mut self, form: crate::autofill::Submitted)
+host: Host: fn frame_detach(&mut self, key: u32)
+host: Host: fn frame_navigate(&mut self, key: u32, req: FrameRequest)
+host: Host: fn frame_rendered(&mut self, key: u32, rendered: bool)
+host: Host: fn history_go(&mut self, delta: i32)
+host: Host: fn idb_send(&mut self, ctx: u32, data: Vec<u8>)
+host: Host: fn invalidate(&mut self, rect: Option<IRect>)
+host: Host: fn load_state(&mut self, state: LoadState, progress: f32)
+host: Host: fn media_close(&mut self, player: u32)
+host: Host: fn media_command(&mut self, player: u32, command: rsm_media::element::Command)
+host: Host: fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str)
+host: Host: fn media_open_mse(&mut self, player: u32)
+host: Host: fn media_source(&mut self, player: u32, request: MseRequest)
+host: Host: fn navigate(&mut self, req: NavigationRequest)
+host: Host: fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest)
+host: Host: fn port_close(&mut self, port: u64)
+host: Host: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
+host: Host: fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
+host: Host: fn reload(&mut self)
+host: Host: fn request_frame(&mut self)
+host: Host: fn same_document_navigation(&mut self, url: &str, replace: bool)
+host: Host: fn set_cursor(&mut self, cursor: Cursor)
+host: Host: fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>)
+host: Host: fn set_fullscreen(&mut self, on: bool)
+host: Host: fn set_hover_link(&mut self, url: Option<&str>)
+host: Host: fn set_title(&mut self, title: &str)
+host: Host: fn text_input_state(&mut self, editable: bool, caret: IRect)
+host: Host: fn warn(&mut self, message: &str, source: &str)
+host: Host: fn ws_abort(&mut self, socket: u32)
+host: Host: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
+host: Host: fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String])
+host: Host: fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>)
+host: InputEvent::Focus(bool)
+host: InputEvent::ImeCommit(String)
+host: InputEvent::ImeEnd
+host: InputEvent::ImePreedit { text: String, cursor: Option<usize> }
+host: InputEvent::KeyDown { key: Key, vk: u16, mods: Modifiers }
+host: InputEvent::KeyUp { key: Key, vk: u16, mods: Modifiers }
+host: InputEvent::MouseDown { button: MouseButton, x: i32, y: i32, clicks: u8, mods: Modifiers }
+host: InputEvent::MouseLeave
+host: InputEvent::MouseMove { x: i32, y: i32, left: bool, mods: Modifiers }
+host: InputEvent::MouseUp { button: MouseButton, x: i32, y: i32, mods: Modifiers }
+host: InputEvent::Text(String)
+host: InputEvent::Wheel { x: i32, y: i32, dx: f32, dy: f32, precise: bool, mods: Modifiers }
+host: Key::Backspace
+host: Key::Delete
+host: Key::Down
+host: Key::End
+host: Key::Enter
+host: Key::Escape
+host: Key::F4
+host: Key::Home
+host: Key::Left
+host: Key::Other
+host: Key::PageDown
+host: Key::PageUp
+host: Key::Right
+host: Key::Space
+host: Key::Tab
+host: Key::Up
+host: LoadState::Complete
+host: LoadState::Failed
+host: LoadState::Interactive
+host: LoadState::Started
+host: MediaCors::Anonymous
+host: MediaCors::None
+host: MediaCors::UseCredentials
+host: Modifiers.alt: bool
+host: Modifiers.ctrl: bool
+host: Modifiers.meta: bool
+host: Modifiers.shift: bool
+host: MouseButton::Left
+host: MouseButton::Middle
+host: MouseButton::Other
+host: MouseButton::Right
+host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool,
+host: NavigationRequest.method: &'static str
+host: NavigationRequest.url: String
+host: PageOptions.composited: bool
+host: PageOptions.dark: bool
+host: PageOptions.fonts: Arc<FontDb>
+host: PageOptions.height: u32
+host: PageOptions.reduced_motion: bool
+host: PageOptions.scale: f32
+host: PageOptions.visible: bool
+host: PageOptions.waker: Waker
+host: PageOptions.width: u32
+host: PageOptions.zoom: f32
+host: Painted.list: Arc<DisplayList>
+host: Painted.scroll: Option<(i32, i32, IRect)>
+host: RedirectMode::Error
+host: RedirectMode::Follow
+host: RedirectMode::Manual
+host: ReferrerPolicy::NoReferrer
+host: ReferrerPolicy::NoReferrerWhenDowngrade
+host: ReferrerPolicy::Origin
+host: ReferrerPolicy::OriginWhenCrossOrigin
+host: ReferrerPolicy::SameOrigin
+host: ReferrerPolicy::StrictOrigin
+host: ReferrerPolicy::StrictOriginWhenCrossOrigin
+host: ReferrerPolicy::UnsafeUrl
+host: RequestMode::Cors
+host: RequestMode::NoCors
+host: RequestMode::SameOrigin
+host: ResponseHead.content_type: String
+host: ResponseHead.cors: bool
+host: ResponseHead.headers: Vec<(String, String)>
+host: ResponseHead.opaque: bool
+host: ResponseHead.redirected: bool
+host: ResponseHead.status: u16
+host: ResponseHead.status_text: String
+host: ResponseHead.url: String
+host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub time_origin_ms: f64, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool,
+host: ScriptServices: fn cookies(&mut self) -> String
+host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
+host: ScriptServices: fn history_length(&mut self) -> u32
+host: ScriptServices: fn random_bytes(&mut self, out: &mut [u8])
+host: ScriptServices: fn request_storage_access(&mut self, id: u32) -> Option<bool>
+host: ScriptServices: fn set_cookie(&mut self, line: &str)
+host: ScriptServices: fn storage(&mut self, session: bool, op: StorageOp<'_>) -> Result<StorageReply, StorageError>
+host: ScriptServices: fn storage_access(&mut self) -> bool
+host: ScriptServices: fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>>
+host: ScriptServices: fn webgl2_enabled(&mut self) -> bool
+host: ScriptServices: fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>
+host: ScriptServices: fn webgl_supported(&mut self) -> bool
+host: StopFind::Activate
+host: StopFind::Clear
+host: StopFind::KeepSelection
+host: StorageError::Denied
+host: StorageError::Quota
+host: StorageOp::Clear
+host: StorageOp::Get(&'a str)
+host: StorageOp::Keys
+host: StorageOp::Remove(&'a str)
+host: StorageOp::Set(&'a str, &'a str)
+host: StorageReply::Done
+host: StorageReply::Keys(Vec<String>)
+host: StorageReply::Value(Option<String>)
+host: ThreadCrypto: fn digest(&self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
+host: ThreadCrypto: fn random_bytes(&self, out: &mut [u8])
+host: TimeChange.from_ms: i64
+host: TimeChange.offset_min: i32
+host: enum CacheMode
+host: enum ConsoleLevel
+host: enum Credentials
+host: enum Cursor
+host: enum Destination
+host: enum DigestAlg
+host: enum Disposition
+host: enum EditCommand
+host: enum HashAlg
+host: enum InputEvent
+host: enum Key
+host: enum LoadState
+host: enum MediaCors
+host: enum MouseButton
+host: enum RedirectMode
+host: enum ReferrerPolicy
+host: enum RequestMode
+host: enum StopFind
+host: enum StorageError
+host: enum StorageOp<'a>
+host: enum StorageReply
+host: struct ContextMenu
+host: struct EditFlags
+host: struct FetchRequest
+host: struct FrameOptions
+host: struct FrameRequest
+host: struct Modifiers
+host: struct NavigationRequest
+host: struct PageOptions
+host: struct Painted
+host: struct ResponseHead
+host: struct ScriptOptions
+host: struct TimeChange
+host: trait Host
+host: trait ScriptServices
+host: trait ThreadCrypto: Send + Sync
+host: type RequestId = u32
+host: type Waker = Arc<dyn Fn() + Send + Sync>
+host: use rsm_webapi::MseRequest
+host: use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, WsNotice, validate_message}
+impl Composer
+impl Composition
+impl FieldInfo
+impl Frame
+impl Page
+impl ReferrerPolicy
+impl ResponseHead
+impl Role
+limits: const FONT_BUDGET: usize
+limits: const IMAGE_DATA_BUDGET: usize
+limits: const IMAGE_IDLE_BUDGET: usize
+limits: const IMAGE_PIXEL_BUDGET: usize
+limits: const LIST_BUDGET: usize
+limits: const MAX_ANIMATIONS: usize
+limits: const MAX_COPY: usize
+limits: const MAX_DOCUMENT: usize
+limits: const MAX_FETCHES: usize
+limits: const MAX_FIELD: usize
+limits: const MAX_FONT_BYTES: usize
+limits: const MAX_FORM_BODY: usize
+limits: const MAX_FRAMES: usize
+limits: const MAX_IMAGES: usize
+limits: const MAX_IMAGE_BYTES: usize
+limits: const MAX_IMPORT_DEPTH: usize
+limits: const MAX_INSERTED: usize
+limits: const MAX_LAYERS: usize
+limits: const MAX_MATCHES: usize
+limits: const MAX_MESSAGE: usize
+limits: const MAX_PLAIN_TEXT: usize
+limits: const MAX_PLAYERS: usize
+limits: const MAX_PRELOADS: usize
+limits: const MAX_PRELOAD_BYTES: usize
+limits: const MAX_RESTART_BYTES: usize
+limits: const MAX_SCRIPT: usize
+limits: const MAX_SHEET: usize
+limits: const MAX_SHEETS: usize
+limits: const MAX_SRCDOC: usize
+limits: const MAX_SVG_BYTES: usize
+limits: const MAX_SVG_ITEMS: usize
+limits: const MAX_TILES: usize
+limits: const MAX_UNDO: usize
+limits: const MAX_URL: usize
+limits: const MAX_VISITED: usize
+limits: const MAX_WEB_FONTS: usize
+media: MediaUpdate::Control(Box<dyn SharedBytes>)
+media: MediaUpdate::Frames { memory: Box<dyn SharedBytes>, width: u32, height: u32 }
+media: MediaUpdate::State(Update)
+media: enum MediaUpdate
+mod autofill
+mod compose
+mod host
+mod limits
+page: Commit.frame: Option<Arc<Frame>>, pub order: Option<ScrollOrder>,
+page: struct Commit
+page: struct Page
+use compose::VideoLayer
+use media::MediaUpdate
+use page::{Commit, Page}
+use rsm_js::set_compile_thread_init

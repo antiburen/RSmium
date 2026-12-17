@@ -67,7 +67,7 @@ fn child_main(test: Option<String>) -> ! {
         let _ = chan.send(&[0xFF, 0xFF, 0xFF]);
         let _ = chan.send(&FromGpu::SurfaceReady { surface: 999, handle: 4 }.encode());
     }
-    let info = |error: String| FromGpu::Info { description: String::new(), vendor: 0, device: 0, driver: 0, software: false, dxva_h264: false, error };
+    let info = |error: String| FromGpu::Info { description: String::new(), vendor: 0, device: 0, driver: 0, software: false, dxva_h264: false, dxva_hevc: false, error };
     let device = match (test, Device::create(Driver::Hardware, true)) {
         (Some("sin-gpu"), _) => Err("sin GPU (prueba)".to_string()),
         (_, Ok(d)) => Ok(d),
@@ -83,13 +83,14 @@ fn child_main(test: Option<String>) -> ! {
     let adapter = device.adapter().ok();
     let compositor = Compositor::new(&device);
     let dxva_h264 = rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device).is_ok();
+    let dxva_hevc = device.supports_hw_codec(rsm_sys::gpu::HwCodec::HevcMain);
     let error = match (&adapter, &compositor) {
         (None, _) => "adaptador desconocido".to_string(),
         (_, Err(e)) => format!("compositor: {e}"),
         _ => String::new(),
     };
     let a = adapter.unwrap_or(rsm_sys::gpu::AdapterInfo { description: String::new(), vendor_id: 0, device_id: 0, dedicated_video_memory: 0, software: true, driver_version: 0 });
-    send(FromGpu::Info { description: clip(&a.description), vendor: a.vendor_id, device: a.device_id, driver: a.driver_version, software: a.software, dxva_h264, error: error.clone() });
+    send(FromGpu::Info { description: clip(&a.description), vendor: a.vendor_id, device: a.device_id, driver: a.driver_version, software: a.software, dxva_h264, dxva_hevc, error: error.clone() });
     let Ok(compositor) = compositor.map_err(|_| ()).and_then(|c| if error.is_empty() { Ok(c) } else { Err(()) }) else { std::process::exit(0) };
     match test {
         Some("colgado") => loop {
@@ -242,14 +243,16 @@ impl Gpu {
 
     fn present(&mut self, surface: u32, width: u32, height: u32, full: bool, damage: &[Rect], videos: &[VideoLayer]) -> std::io::Result<()> {
         let Some(s) = self.surfaces.get_mut(&surface) else { return Ok(()) };
+        // Sin los pixeles de este tamano no se toca nada: redimensionar antes dejaria en pantalla
+        // memoria sin iniciar.
+        let Some((shm, pw, ph)) = &s.pixels else { return Ok(()) };
+        if (*pw, *ph) != (width, height) {
+            return Ok(());
+        }
         if (s.width, s.height) != (width, height) {
             s.producer.resize(width, height)?;
             s.content = self.device.create_texture(width, height)?;
             (s.width, s.height, s.stale) = (width, height, true);
-        }
-        let Some((shm, pw, ph)) = &s.pixels else { return Ok(()) };
-        if (*pw, *ph) != (width, height) {
-            return Ok(());
         }
         let full = s.stale || full || damage.len() > MAX_GPU_DAMAGE;
         let rects: Vec<Rect> = if full { vec![Rect::new(0, 0, width as i32, height as i32)] } else { damage.iter().filter_map(|r| r.clip(width, height)).collect() };

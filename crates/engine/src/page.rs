@@ -695,6 +695,11 @@ impl Page {
 
     // --- Consultas, para pruebas y diagnostico ---
 
+    /// Pasadas de layout del documento actual.
+    pub fn layout_passes(&self) -> u64 {
+        self.doc.as_ref().map_or(0, |d| d.view.layout_passes)
+    }
+
     /// No queda trabajo en otros hilos cuyo resultado cambie lo pintado.
     pub fn idle(&self) -> bool {
         self.doc.as_ref().is_none_or(|d| d.parsed && !d.busy() && !d.view.shared.images.borrow().decoding())

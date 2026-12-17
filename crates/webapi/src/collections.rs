@@ -251,6 +251,24 @@ pub(crate) fn collection(cx: &Cx, rt: &mut Runtime, root: NodeId, kind: CollKind
     cx.slot_set(rt, v, "owner", w)?;
     Ok(v)
 }
+/// `document.all`: todos los elementos del documento, en un objeto que emula `undefined`
+/// (`typeof document.all == 'undefined'`, falso en condiciones) como en los navegadores. Hay
+/// codigo que lo usa como centinela, como el saneador de plantillas de Polymer de YouTube
+/// (`!v && v !== document.all`).
+pub(crate) fn all_collection(cx: &Cx, rt: &mut Runtime, doc: NodeId) -> HostResult {
+    let w = cx.wrap(rt, doc)?;
+    let v = cx.slot_get(rt, w, "all")?;
+    if v.is_object() {
+        return Ok(v);
+    }
+    let c = cx.c().get("HTMLAllCollection");
+    let v = cx.new_obj(rt, c, ObjData::Collection(Box::new(CollData { root: doc, kind: CollKind::Tag("*".into()), cache: RefCell::new((0, Vec::new())) })))?;
+    cx.slot_set(rt, v, "owner", w)?;
+    rt.set_emulates_undefined(v);
+    cx.slot_set(rt, w, "all", v)?;
+    Ok(v)
+}
+
 /// Coleccion cacheada en una ranura del nodo raiz (misma identidad en cada acceso).
 pub(crate) fn cached_collection(cx: &Cx, rt: &mut Runtime, root: NodeId, key: &str, kind: CollKind) -> HostResult {
     let w = cx.wrap(rt, root)?;
@@ -292,6 +310,44 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let d = this_data(cx, rt, call)?;
             let i = to_u32(cx, rt, call.arg(0))?;
             let n = item(cx, d, i);
+            cx.wrap_opt(rt, n)
+        })
+        .method("namedItem", 1, |cx, rt, call| {
+            let d = this_data(cx, rt, call)?;
+            let name = arg_str(cx, rt, call, 0)?;
+            let n = named(cx, d, &name);
+            cx.wrap_opt(rt, n)
+        })
+        .indexed(
+            |cx, rt, d, i| match item(cx, d, i) {
+                Some(n) => cx.wrap(rt, n).map(Some),
+                None => Ok(None),
+            },
+            |cx, _, d| length(cx, d),
+        )
+        .named_getter(|cx, rt, d, name| match named(cx, d, name) {
+            Some(n) => cx.wrap(rt, n).map(Some),
+            None => Ok(None),
+        })
+        .named_enum(|cx, _, d| names(cx, d))
+        .obj(rt, reg);
+    // Sin `[[Call]]`: `document.all(0)` no se admite.
+    Cls::new(cx, "HTMLAllCollection")
+        .getter("length", |cx, rt, call| {
+            let d = this_data(cx, rt, call)?;
+            Ok(Value::number(length(cx, d) as f64))
+        })
+        .method("item", 0, |cx, rt, call| {
+            let d = this_data(cx, rt, call)?;
+            let v = call.arg(0);
+            if v.is_undefined() {
+                return Ok(Value::NULL);
+            }
+            let s = crate::bind::to_str(cx, rt, v)?;
+            let n = match s.parse::<u32>() {
+                Ok(i) if i.to_string() == s => item(cx, d, i),
+                _ => named(cx, d, &s),
+            };
             cx.wrap_opt(rt, n)
         })
         .method("namedItem", 1, |cx, rt, call| {

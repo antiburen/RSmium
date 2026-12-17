@@ -1,0 +1,220 @@
+# Interfaz publica de rsm-js (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+CallInfo:: fn arg(&self, i: usize) -> Value
+ClassBuilder:: fn accessor(mut self, name: &str, get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static, set: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
+ClassBuilder:: fn constructor(mut self, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
+ClassBuilder:: fn finalizer(mut self, f: impl FnMut(u64) + 'static) -> Self
+ClassBuilder:: fn getter(mut self, name: &str, get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
+ClassBuilder:: fn indexed_getter(mut self, f: impl Fn(&mut Runtime, u64, u32) -> Result<Option<Value>, Value> + 'static) -> Self
+ClassBuilder:: fn indexed_length(mut self, f: impl Fn(&mut Runtime, u64) -> u32 + 'static) -> Self
+ClassBuilder:: fn indexed_setter(mut self, f: impl Fn(&mut Runtime, u64, u32, Value) -> Result<bool, Value> + 'static) -> Self
+ClassBuilder:: fn method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
+ClassBuilder:: fn movable(mut self) -> Self
+ClassBuilder:: fn named_deleter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self
+ClassBuilder:: fn named_enumerator(mut self, f: impl Fn(&mut Runtime, u64) -> Vec<String> + 'static) -> Self
+ClassBuilder:: fn named_getter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self
+ClassBuilder:: fn named_setter(mut self, f: impl Fn(&mut Runtime, u64, &str, Value) -> Result<bool, Value> + 'static) -> Self
+ClassBuilder:: fn new(name: &str) -> ClassBuilder
+ClassBuilder:: fn parent(mut self, parent: ClassId) -> Self
+ClassBuilder:: fn static_method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
+InterruptHandle:: fn clear(&self)
+InterruptHandle:: fn interrupt(&self)
+LazyWork:: fn run(mut self)
+Prepared:: fn lazy_work(&self) -> Option<LazyWork>
+Prepared:: fn module(text: Vec<u16>, name: &str, limits: &Limits) -> Prepared
+Prepared:: fn name(&self) -> &str
+Prepared:: fn script(text: Vec<u16>, name: &str, limits: &Limits) -> Prepared
+Rooted:: fn get(&self, rt: &Runtime) -> Value
+Runtime:: fn array(&mut self, items: &[Value]) -> Value
+Runtime:: fn array_buffer(&mut self, bytes: &[u8]) -> Result<Value, JsError>
+Runtime:: fn buffer_bytes(&self, v: Value) -> Option<&[u8]>
+Runtime:: fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]>
+Runtime:: fn call_function(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, JsError>
+Runtime:: fn call_raw(&mut self, f: Value, this: Value, args: &[Value]) -> HostResult
+Runtime:: fn caller_realm(&self) -> RealmId
+Runtime:: fn check_syntax_of(&mut self, source: &str, name: &str, module: bool) -> Result<(), JsError>
+Runtime:: fn class_constructor(&self, class: ClassId) -> Value
+Runtime:: fn class_prototype(&self, class: ClassId) -> Value
+Runtime:: fn collect_garbage(&mut self)
+Runtime:: fn compile_json_module(&mut self, source: &str, name: &str) -> Result<ModuleId, JsError>
+Runtime:: fn compile_module(&mut self, source: &str, name: &str) -> Result<ModuleId, JsError>
+Runtime:: fn compile_prepared_module(&mut self, p: Prepared) -> Result<crate::ModuleId, crate::JsError>
+Runtime:: fn construct_object(&mut self, f: Value, args: &[Value]) -> Result<Value, JsError>
+Runtime:: fn create_promise(&mut self) -> Value
+Runtime:: fn create_realm(&mut self) -> Option<RealmId>
+Runtime:: fn current_realm(&self) -> RealmId
+Runtime:: fn define_property(&mut self, obj: Value, name: &str, value: Value, enumerable: bool) -> Result<(), JsError>
+Runtime:: fn delete_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
+Runtime:: fn detach_array_buffer(&mut self, v: Value) -> Option<Vec<u8>>
+Runtime:: fn drop_precompiled(&mut self)
+Runtime:: fn enqueue_microtask(&mut self, f: Value)
+Runtime:: fn enter_realm(&mut self, realm: RealmId) -> Option<RealmId>
+Runtime:: fn eval(&mut self, source: &str, name: &str) -> Result<Value, JsError>
+Runtime:: fn eval_utf16(&mut self, source: &[u16], name: &str) -> Result<Value, JsError>
+Runtime:: fn evaluate_module(&mut self, module: ModuleId) -> Result<Value, JsError>
+Runtime:: fn finish_dynamic_import(&mut self, promise: Value, module: Result<ModuleId, Value>) -> Result<(), JsError>
+Runtime:: fn fulfill_promise(&mut self, promise: Value, value: Value) -> Result<(), JsError>
+Runtime:: fn gc_count(&self) -> u64
+Runtime:: fn get_index(&mut self, obj: Value, index: u32) -> Result<Value, JsError>
+Runtime:: fn get_property(&mut self, obj: Value, name: &str) -> Result<Value, JsError>
+Runtime:: fn global_object(&self) -> Value
+Runtime:: fn has_pending_microtasks(&self) -> bool
+Runtime:: fn has_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
+Runtime:: fn host_class_slots(&self) -> usize
+Runtime:: fn host_data(&self, v: Value) -> Option<(ClassId, u64)>
+Runtime:: fn interrupt_handle(&self) -> InterruptHandle
+Runtime:: fn is_array_value(&self, v: Value) -> bool
+Runtime:: fn limits(&self) -> &Limits
+Runtime:: fn link_module(&mut self, module: ModuleId) -> Result<(), JsError>
+Runtime:: fn memory_usage(&self) -> usize
+Runtime:: fn module_namespace(&mut self, module: ModuleId) -> Result<Value, JsError>
+Runtime:: fn module_requests(&self, module: ModuleId) -> Vec<ModuleRequest>
+Runtime:: fn new(limits: Limits) -> Runtime
+Runtime:: fn new_error(&mut self, kind: ErrorType, message: &str) -> Value
+Runtime:: fn new_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value
+Runtime:: fn new_host_object(&mut self, class: ClassId, data: u64) -> Value
+Runtime:: fn new_host_object_for(&mut self, info: &CallInfo, class: ClassId, data: u64) -> HostResult
+Runtime:: fn object(&mut self) -> Value
+Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Result<Value, Value>) + 'static)
+Runtime:: fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, JsError>
+Runtime:: fn promise_state(&self, promise: Value) -> Option<Result<Value, Value>>
+Runtime:: fn realm_global(&self, realm: RealmId) -> Option<Value>
+Runtime:: fn realm_is_alive(&self, realm: RealmId) -> bool
+Runtime:: fn realm_of(&self, v: Value) -> Option<RealmId>
+Runtime:: fn register_class(&mut self, b: ClassBuilder) -> ClassId
+Runtime:: fn register_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value
+Runtime:: fn rehome_host_object(&mut self, v: Value, class: ClassId, data: u64, realm: RealmId) -> bool
+Runtime:: fn reject_promise_with(&mut self, promise: Value, reason: Value) -> Result<(), JsError>
+Runtime:: fn remove_realm(&mut self, realm: RealmId) -> bool
+Runtime:: fn root(&mut self, v: Value) -> Rooted
+Runtime:: fn run_microtasks(&mut self) -> Result<(), JsError>
+Runtime:: fn run_prepared(&mut self, p: Prepared) -> Result<Value, crate::JsError>
+Runtime:: fn set_default_locale(&mut self, tag: &str)
+Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static)
+Runtime:: fn set_emulates_undefined(&mut self, v: Value)
+Runtime:: fn set_gc_stress(&mut self, on: bool)
+Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
+Runtime:: fn set_import_meta_hook(&mut self, f: impl Fn(&mut Runtime, ModuleId, Value) + 'static)
+Runtime:: fn set_index(&mut self, obj: Value, index: u32, value: Value) -> Result<(), JsError>
+Runtime:: fn set_module_dependency(&mut self, module: ModuleId, index: usize, dependency: ModuleId)
+Runtime:: fn set_property(&mut self, obj: Value, name: &str, value: Value) -> Result<(), JsError>
+Runtime:: fn set_time_budget(&mut self, budget: Option<Duration>)
+Runtime:: fn set_timezone(&mut self, changes: &[(i64, i32)])
+Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)
+Runtime:: fn strict_equals(&mut self, a: Value, b: Value) -> bool
+Runtime:: fn string(&mut self, s: &str) -> Value
+Runtime:: fn string_utf16(&mut self, s: &[u16]) -> Value
+Runtime:: fn take_timeout_trace(&mut self) -> String
+Runtime:: fn take_unhandled_rejections(&mut self) -> Vec<Value>
+Runtime:: fn to_boolean(&self, v: Value) -> bool
+Runtime:: fn to_js_error(&mut self, e: Value) -> JsError
+Runtime:: fn type_of(&self, v: Value) -> ValueType
+Runtime:: fn typed_array_type(&self, v: Value) -> Option<&'static str>
+Runtime:: fn value_to_number(&mut self, v: Value) -> Result<f64, JsError>
+Runtime:: fn value_to_string(&mut self, v: Value) -> Result<String, JsError>
+Runtime:: fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError>
+Value:: const FALSE: Value = Value(SPECIAL | 2)
+Value:: const NULL: Value = Value(SPECIAL | 1)
+Value:: const TRUE: Value = Value(SPECIAL | 3)
+Value:: const UNDEFINED: Value = Value(SPECIAL)
+Value:: fn as_bool(self) -> Option<bool>
+Value:: fn as_number(self) -> Option<f64>
+Value:: fn boolean(b: bool) -> Value
+Value:: fn is_bigint(self) -> bool
+Value:: fn is_null(self) -> bool
+Value:: fn is_nullish(self) -> bool
+Value:: fn is_number(self) -> bool
+Value:: fn is_object(self) -> bool
+Value:: fn is_string(self) -> bool
+Value:: fn is_symbol(self) -> bool
+Value:: fn is_undefined(self) -> bool
+Value:: fn number(n: f64) -> Value
+api: CallInfo.args: Vec<Value>
+api: CallInfo.callee: Value
+api: CallInfo.new_target: Option<Value>
+api: CallInfo.this: Value
+api: ErrorKind::Interrupted
+api: ErrorKind::Thrown
+api: ErrorKind::Timeout
+api: ErrorType::Error
+api: ErrorType::RangeError
+api: ErrorType::ReferenceError
+api: ErrorType::SyntaxError
+api: ErrorType::TypeError
+api: JsError.column: u32
+api: JsError.kind: ErrorKind
+api: JsError.line: u32
+api: JsError.message: String
+api: JsError.name: String
+api: JsError.source: String
+api: JsError.stack: String
+api: JsError.value: Value
+api: ValueType::BigInt
+api: ValueType::Boolean
+api: ValueType::Function
+api: ValueType::Null
+api: ValueType::Number
+api: ValueType::Object
+api: ValueType::String
+api: ValueType::Symbol
+api: ValueType::Undefined
+api: enum ErrorKind
+api: enum ErrorType
+api: enum ValueType
+api: struct CallInfo
+api: struct ClassBuilder
+api: struct ClassId(pub(crate) u32)
+api: struct InterruptHandle(Arc<AtomicBool>)
+api: struct JsError
+api: struct RealmId(pub(crate) u16, pub(crate) u16)
+api: struct Rooted
+api: type HostResult = Result<Value, Value>
+eval: fn compile_threads() -> bool
+eval: fn set_compile_thread_init(f: Box<dyn Fn() + Send + Sync>)
+eval: fn spawn_compile(job: Box<dyn FnOnce() + Send>) -> bool
+eval: struct LazyWork
+eval: struct Prepared
+impl CallInfo
+impl ClassBuilder
+impl Default for Limits
+impl Default for Value
+impl Drop for Rooted
+impl Drop for Runtime
+impl From<bool> for Value
+impl From<f64> for Value
+impl From<i32> for Value
+impl From<u32> for Value
+impl InterruptHandle
+impl LazyWork
+impl Prepared
+impl Rooted
+impl Runtime
+impl Value
+impl fmt::Debug for Value
+impl std::error::Error for JsError
+impl std::fmt::Display for JsError
+modules: DynamicImport.module: Option<ModuleId>
+modules: DynamicImport.module_type: Option<String>
+modules: DynamicImport.promise: Value
+modules: DynamicImport.referrer: String
+modules: DynamicImport.specifier: String
+modules: ModuleRequest.column: u32
+modules: ModuleRequest.line: u32
+modules: ModuleRequest.module_type: Option<String>
+modules: ModuleRequest.specifier: String
+modules: struct DynamicImport
+modules: struct ModuleId(pub(crate) u32)
+modules: struct ModuleRequest
+runtime: Limits.call_depth: usize
+runtime: Limits.heap_bytes: usize
+runtime: Limits.native_depth: u32
+runtime: Limits.parse_depth: u32
+runtime: Limits.stack_values: usize
+runtime: const MAX_REALMS: usize
+runtime: struct Limits
+runtime: struct Runtime
+use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType}
+use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile}
+use modules::{DynamicImport, ModuleId, ModuleRequest}
+use runtime::{Limits, MAX_REALMS, Runtime}
+use value::Value
+value: struct Value(u64)

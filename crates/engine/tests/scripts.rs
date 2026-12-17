@@ -217,6 +217,86 @@ fn class_triggered_transitions_fire_events() {
     assert_eq!(t.js("String(fin)"), "1");
 }
 
+/// Menus como el de apple.com: esperan `transitionend` de una propiedad concreta y `animationend`
+/// de una animacion por su nombre, y se cancelan al cambiar de opinion.
+///
+/// El reloj de la prueba suma el tiempo real entre fotogramas (NORMAS, regla 9): lo que no debe
+/// acabar dura 200 s y lo que se comprueba no depende de cuanto mas pase.
+#[test]
+fn animation_events_carry_names_and_cancel() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>@keyframes entra{from{opacity:0}to{opacity:1}} @keyframes gira{to{opacity:.5}}
+         #d{width:100px;height:0;transition:height 200s linear,width 100ms linear} #d.a{height:20000px;width:200px}
+         #e.a{animation:entra 100ms linear infinite} #e.b{animation:gira 1s linear}</style><body style='margin:0'><div id=d></div><div id=e>x</div>
+         <script>var log = []; for (const k of ['transitionrun','transitionstart','transitionend','transitioncancel','animationstart','animationiteration','animationend','animationcancel'])
+         document.body.addEventListener(k, ev => log.push(ev.type + ':' + (ev.propertyName || ev.animationName) + ':' + ev.elapsedTime + ':' + ev.target.id + ':' + ev.constructor.name));</script>",
+    );
+    t.paint();
+    t.js("d.className = 'a'; e.className = 'a'");
+    // Los avisos de un fotograma salen en el siguiente.
+    t.tick(20).tick(130).tick(1);
+    // Fin del ancho y una vuelta de la animacion; el alto sigue a medias.
+    let s = t.js("log.join(' ')");
+    for want in ["transitionrun:height:0:d:TransitionEvent", "transitionstart:width:0:d", "transitionend:width:0.1:d", "animationstart:entra:0:e:AnimationEvent", "animationiteration:entra:"] {
+        assert!(s.contains(want), "{want} en {s}");
+    }
+    assert!(!s.contains("transitionend:height"), "{s}");
+    // Se cambia de opinion: la animacion se cancela y el alto vuelve desde donde estaba, no desde
+    // el final (20000 px).
+    let h = t.rect("d")[3];
+    assert!(h > 0.0 && h < 10000.0, "{h}");
+    t.js("log = []; d.className = ''; e.className = 'b'");
+    t.tick(1).tick(1);
+    let back = t.rect("d")[3];
+    assert!(back < 10000.0, "vuelve desde {h}, no desde el final: {back}");
+    let s = t.js("log.join(' ')");
+    for want in ["transitioncancel:height", "transitionrun:height", "animationcancel:entra", "animationstart:gira"] {
+        assert!(s.contains(want), "{want} en {s}");
+    }
+    // Volver al principio tarda lo que llevaba recorrido (una fraccion de segundo), no los 200 s.
+    t.tick(5000).tick(20);
+    assert_eq!(t.rect("d")[3], 0.0);
+    assert!(t.js("log.join(' ')").contains("transitionend:height"));
+}
+
+/// La transicion puede declararse en la misma clase que cambia el valor (el desplegable de
+/// apple.com espera su `transitionend` de `height` para darse por abierto).
+#[test]
+fn transition_declared_with_the_change() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>#d{height:0;overflow:hidden} #d.a{height:20000px;transition:height 200s linear}</style><body style='margin:0'><div id=d></div><script>var fin = ''; d.addEventListener('transitionend', e => fin += e.propertyName);</script>");
+    t.paint();
+    t.js("d.className = 'a'");
+    t.tick(100);
+    let h = t.rect("d")[3];
+    assert!(h > 0.0 && h < 20000.0, "a medio camino: {h}");
+    t.tick(200_000).tick(20);
+    assert_eq!(t.rect("d")[3], 20000.0);
+    assert_eq!(t.js("fin"), "height");
+}
+
+/// apple.com lee `getComputedStyle(...).getPropertyValue(...)` tras cambiar estilos en cada
+/// fotograma: leer un valor computado recalcula los estilos pero no fuerza el layout.
+#[test]
+fn computed_style_reads_do_not_force_layout() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>.on{color:red} p{width:10px}</style><body><p id=a>x</p><p id=b>y</p>");
+    t.paint();
+    // Veinte veces escribir y leer valores que no dependen del layout: correctos y, como mucho, el
+    // layout del final.
+    let before = t.page.layout_passes();
+    let v = t.js("var out = ''; for (var i = 0; i < 20; i++) { a.className = i % 2 ? 'on' : ''; b.style.width = (20 + i) + 'px'; b.style.setProperty('--x', String(i)); out = getComputedStyle(a).getPropertyValue('color') + '|' + getComputedStyle(b).getPropertyValue('--x') + '|' + getComputedStyle(b).getPropertyValue('display'); } out");
+    assert_eq!(v, "rgb(255, 0, 0)|19|block");
+    assert!(t.page.layout_passes() <= before + 1, "{} pasadas", t.page.layout_passes() - before);
+    // Una medida que si depende del layout lo sigue pidiendo cada vez.
+    let before = t.page.layout_passes();
+    assert_eq!(t.js("var w = 0; for (var i = 0; i < 20; i++) { b.style.width = (30 + i) + 'px'; w = b.offsetWidth; } w"), "49");
+    assert!(t.page.layout_passes() >= before + 20);
+    t.paint();
+    assert_eq!(t.rect("b")[2], 49.0);
+}
+
 #[test]
 fn storage_cookies_history_and_dialogs() {
     let mut t = Test::scripted();

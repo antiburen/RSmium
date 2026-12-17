@@ -1,0 +1,555 @@
+# Interfaz publica de rsm-media (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Bits:: fn bit(&mut self) -> Option<u32>
+Bits:: fn flag(&mut self) -> Option<bool>
+Bits:: fn left(&self) -> usize
+Bits:: fn new(data: &'a [u8]) -> Self
+Bits:: fn pos(&self) -> usize
+Bits:: fn se(&mut self) -> Option<i32>
+Bits:: fn se_range(&mut self, min: i32, max: i32) -> Option<i32>
+Bits:: fn skip(&mut self, n: usize) -> Option<()>
+Bits:: fn u(&mut self, n: u32) -> Option<u32>
+Bits:: fn ue(&mut self) -> Option<u32>
+Bits:: fn ue_max(&mut self, max: u32) -> Option<u32>
+Codec:: fn is_video(&self) -> bool
+Container:: const ALL: [Container; 6] = [Container::Mp4, Container::Mp3, Container::Adts, Container::Wav, Container::WebM, Container::Flac]
+Container:: fn detect(head: &[u8], content_type: &str, hint: &str) -> Option<Container>
+Container:: fn from_code(c: u8) -> Option<Container>
+Container:: fn from_mime(essence: &str) -> Option<Container>
+Container:: fn name(self) -> &'static str
+Container:: fn needs_extensions(self) -> bool
+Container:: fn sniff(head: &[u8]) -> Option<Container>
+Control:: fn blocked(&self) -> bool
+Control:: fn clock(&self) -> i64
+Control:: fn clock_serial(&self) -> u32
+Control:: fn frame_seq(&self) -> u32
+Control:: fn level(&self) -> f32
+Control:: fn media_flags(&self) -> u32
+Control:: fn running(&self) -> bool
+Control:: fn set_blocked(&self, on: bool)
+Control:: fn set_clock(&self, ticks: i64, running: bool)
+Control:: fn set_level(&self, v: f32)
+Control:: fn set_media_flags(&self, flags: u32)
+Control:: fn valid(&self) -> bool
+Converter:: fn half_row(&self, y0: &[u8], y1: &[u8], uv: &[u8], out: &mut [u8])
+Converter:: fn new(matrix: Matrix, full_range: bool) -> Converter
+Converter:: fn nv12(&self, y: &[u8], y_stride: usize, uv: &[u8], uv_stride: usize, width: usize, height: usize, out: &mut [u8], out_stride: usize) -> bool
+Converter:: fn row(&self, y: &[u8], uv: &[u8], out: &mut [u8])
+Cover:: fn forget(&mut self, y0: usize, y1: usize)
+Cover:: fn reset(&mut self)
+Decoder:: fn drain(&mut self) -> Vec<Event>
+Decoder:: fn feed(&mut self, au: &[u8], time: i64, duration: i64) -> Result<Vec<Event>, Error>
+Decoder:: fn flush(&mut self)
+Decoder:: fn new() -> Self
+Decoder:: fn surfaces(&self) -> u8
+Demuxer:: fn next(&mut self, src: &dyn Source) -> Res<Option<Frame>>
+Demuxer:: fn open(src: &dyn Source) -> Res<Demuxer>
+Demuxer:: fn seek(&mut self, src: &dyn Source, time_ns: i64) -> Res<()>
+Demuxer:: fn track(&self, number: u64) -> Option<&Track>
+Element:: fn advancing(&self) -> bool
+Element:: fn current_time(&self, clock: Option<i64>) -> f64
+Element:: fn has_output(&self) -> bool
+Element:: fn load(&mut self, m: &Markup, clock: Option<i64>)
+Element:: fn new(muted: bool) -> Element
+Element:: fn pause(&mut self, m: &Markup, clock: Option<i64>)
+Element:: fn play(&mut self, m: &Markup, promise: Option<u32>, activated: bool, clock: Option<i64>)
+Element:: fn played(&self, clock: Option<i64>) -> TimeRanges
+Element:: fn seek(&mut self, to: f64, clock: Option<i64>)
+Element:: fn seekable(&self) -> TimeRanges
+Element:: fn set_default_rate(&mut self, rate: f64) -> bool
+Element:: fn set_rate(&mut self, rate: f64, clock: Option<i64>) -> bool
+Element:: fn set_suspended(&mut self, on: bool, clock: Option<i64>)
+Element:: fn set_volume(&mut self, volume: f64, muted: bool, activated: bool, clock: Option<i64>)
+Element:: fn silent(&self) -> bool
+Element:: fn source_changed(&mut self, m: &Markup, clock: Option<i64>)
+Element:: fn sources_changed(&mut self, m: &Markup)
+Element:: fn suspended(&self) -> bool
+Element:: fn take(&mut self) -> Vec<Out>
+Element:: fn tick(&mut self, now: Instant) -> Option<Instant>
+Element:: fn update(&mut self, u: Update, m: &Markup, activated: bool, clock: Option<i64>)
+Error:: fn message(&self) -> &'static str
+Error:: fn message(&self) -> String
+Formats:: fn can_play_type(&self, mime: &str) -> &'static str
+Formats:: fn container(&self, c: Container) -> bool
+Formats:: fn has(&self, name: &str) -> bool
+Formats:: fn names(&self) -> &[String]
+Formats:: fn new(names: Vec<String>) -> Formats
+Formats:: fn worth_trying(&self, mime: &str) -> bool
+FrameLayout:: fn chroma_rows(&self) -> usize
+FrameLayout:: fn new(width: u32, height: u32) -> Option<FrameLayout>
+FrameLayout:: fn stride(&self) -> usize
+FrameLayout:: fn total_len(&self) -> usize
+FrameReader:: fn begin(&mut self) -> Option<(usize, FrameInfo)>
+FrameReader:: fn intact(&self, slot: usize, serial: u32) -> bool
+FrameReader:: fn layout(&self) -> FrameLayout
+FrameReader:: fn new(mem: M, layout: FrameLayout) -> Option<FrameReader<M>>
+FrameReader:: fn peek(&self) -> Option<(u32, bool)>
+FrameReader:: fn read(&mut self, mut row: impl FnMut(usize, &[u8], &[u8])) -> Option<FrameInfo>
+FrameReader:: fn row(&mut self, slot: usize, r: usize) -> Option<(&[u8], &[u8])>
+FrameWriter:: fn layout(&self) -> FrameLayout
+FrameWriter:: fn new(mem: M, layout: FrameLayout) -> Option<FrameWriter<M>>
+FrameWriter:: fn publish<C: SharedBytes>(&mut self, control: &Control<C>, time: i64, matrix: u32, full_range: bool, mut rows: impl FnMut(bool, usize, &mut dyn FnMut(&[u8])))
+Init:: fn track(&self, id: u32) -> Option<&Track>
+LocalBytes:: fn new(len: usize) -> LocalBytes
+Matrix:: fn from_code(c: u32) -> Matrix
+Parser:: fn next(&mut self, init: Option<&Init>) -> Res<Option<Item>>
+Parser:: fn pending(&self) -> usize
+Parser:: fn push(&mut self, data: &[u8])
+Parser:: fn reset(&mut self)
+Refusal:: fn message(self) -> &'static str
+Refusal:: fn name(self) -> &'static str
+Resampler:: fn process(&mut self, input: &[f32], rate: f64, out: &mut Vec<f32>, max_out: usize) -> usize
+Resampler:: fn reset(&mut self)
+RingReader:: fn available(&self) -> usize
+RingReader:: fn new(mem: M) -> Option<RingReader<M>>
+RingReader:: fn position(&self) -> u64
+RingReader:: fn read(&mut self, out: &mut Vec<f32>, max: usize) -> usize
+RingReader:: fn segment(&mut self) -> (Segment, bool)
+RingWriter:: fn begin(&mut self, rate: u32, start: i64)
+RingWriter:: fn free(&self) -> usize
+RingWriter:: fn new(mem: M) -> Option<RingWriter<M>>
+RingWriter:: fn queued(&self) -> usize
+RingWriter:: fn write(&mut self, samples: &[f32]) -> usize
+Scaler:: fn new(src_width: usize, src_height: usize, dest: (i32, i32, i32, i32)) -> Option<Scaler>
+Scaler:: fn row(&mut self, x: i32, y: i32, out: &mut [u8], fetch: &mut dyn FnMut(usize, &mut [u8]) -> bool) -> bool
+ScalingLists:: fn parse(b: &mut Bits) -> Option<ScalingLists>
+Sps:: fn ctb_log2(&self) -> u32
+Sps:: fn is_10bit(&self) -> bool
+Sps:: fn max_poc_lsb(&self) -> i32
+Sps:: fn min_cb(&self) -> u32
+Sps:: fn pic_size_in_ctbs(&self) -> u32
+StRps:: fn num_delta_pocs(&self) -> u32
+TimeRanges:: fn add(&mut self, start: f64, end: f64)
+TimeRanges:: fn contains(&self, t: f64) -> bool
+TimeRanges:: fn end(&self, i: usize) -> Option<f64>
+TimeRanges:: fn end_of(&self, t: f64) -> Option<f64>
+TimeRanges:: fn from_pairs(pairs: impl IntoIterator<Item = (f64, f64)>) -> TimeRanges
+TimeRanges:: fn is_empty(&self) -> bool
+TimeRanges:: fn iter(&self) -> impl Iterator<Item = (f64, f64)> + '_
+TimeRanges:: fn len(&self) -> usize
+TimeRanges:: fn nearest(&self, t: f64) -> Option<f64>
+TimeRanges:: fn new() -> TimeRanges
+TimeRanges:: fn start(&self, i: usize) -> Option<f64>
+audio: fn apply_gain(samples: &mut [f32], from: f32, to: f32)
+audio: fn energy(samples: &[f32]) -> f64
+audio: fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>)
+audio: struct Resampler
+const TICKS: i64
+element: Command::Loop(bool)
+element: Command::Pause
+element: Command::Play
+element: Command::Rate(f64)
+element: Command::Seek { ticks: i64, seq: u32 }
+element: Command::Visible(bool)
+element: Command::Volume(f64, bool)
+element: Element.buffered: TimeRanges
+element: Element.current_src: String
+element: Element.default_rate: f64
+element: Element.duration: f64
+element: Element.ended: bool
+element: Element.error: Option<(u8, String)>
+element: Element.has_audio: bool
+element: Element.has_video: bool
+element: Element.height: u32
+element: Element.muted: bool
+element: Element.network: Network
+element: Element.paused: bool
+element: Element.rate: f64
+element: Element.ready: u8
+element: Element.seeking: bool
+element: Element.volume: f64
+element: Element.width: u32
+element: Markup.autoplay: bool
+element: Markup.looping: bool
+element: Markup.preload_none: bool
+element: Markup.sources: Vec<Source>
+element: Markup.src: Option<Source>
+element: Network::Empty = 0
+element: Network::Idle = 1
+element: Network::Loading = 2
+element: Network::NoSource = 3
+element: Out::Close
+element: Out::Command(Command)
+element: Out::Fire(&'static str)
+element: Out::Open { url: String, mime: String }
+element: Out::Reject(Vec<u32>, Refusal)
+element: Out::Resolve(Vec<u32>)
+element: Out::SourceError(usize)
+element: Refusal::Abort
+element: Refusal::NotAllowed
+element: Refusal::NotSupported
+element: Source.mime: String
+element: Source.url: Option<String>
+element: Update::Buffered { ranges: Vec<(i64, i64)>, done: bool }
+element: Update::Duration(i64)
+element: Update::Ended
+element: Update::Error { code: u8, message: String }
+element: Update::Looped
+element: Update::Metadata { duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool, seekable: bool }
+element: Update::Ready(u8)
+element: Update::Seeked { seq: u32, ticks: i64 }
+element: const MAX_SOURCES: usize
+element: const RATES: std::ops::RangeInclusive<f64>
+element: enum Command
+element: enum Network
+element: enum Out
+element: enum Refusal
+element: enum Update
+element: struct Element
+element: struct Markup
+element: struct Source
+fmp4: Codec::Aac { config: Vec<u8>, channels: u32, rate: u32 }
+fmp4: Codec::Avc { config: Vec<u8>, width: u32, height: u32 }
+fmp4: Error::Malformed(&'static str)
+fmp4: Error::Unsupported(&'static str)
+fmp4: Frame.dts: i64
+fmp4: Frame.duration: i64
+fmp4: Frame.key: bool
+fmp4: Frame.offset: usize
+fmp4: Frame.pts: i64
+fmp4: Frame.size: usize
+fmp4: Frame.track: u32
+fmp4: Init.duration: Option<f64>
+fmp4: Init.tracks: Vec<Track>
+fmp4: Item::Init(Init)
+fmp4: Item::Media { frames: Vec<Frame>, data: Vec<u8> }
+fmp4: Track.codec: Codec
+fmp4: Track.id: u32
+fmp4: Track.timescale: u32
+fmp4: const MAX_BOX: u64
+fmp4: const MAX_CONFIG: usize
+fmp4: const MAX_SAMPLES: usize
+fmp4: const MAX_TRACKS: usize
+fmp4: enum Codec
+fmp4: enum Error
+fmp4: enum Item
+fmp4: fn avc_parameter_sets(avcc: &[u8]) -> Option<(usize, Vec<Vec<u8>>)>
+fmp4: fn avc_to_annexb(sample: &[u8], length: usize, prefix: &[Vec<u8>], out: &mut Vec<u8>) -> Option<()>
+fmp4: struct Frame
+fmp4: struct Init
+fmp4: struct Parser
+fmp4: struct Track
+fn to_seconds(ticks: i64) -> f64
+fn to_ticks(seconds: f64) -> i64
+hevc: Error::Unsupported(&'static str)
+hevc: Event::Configure { width: u32, height: u32, ten_bit: bool, surfaces: u8 }
+hevc: Event::Decode(Job)
+hevc: Event::Output { slot: u8, time: i64, duration: i64, crop: (u32, u32, u32, u32) }
+hevc: Job.pic_params: Vec<u8>
+hevc: Job.qmatrix: Option<Vec<u8>>, pub bitstream: Vec<u8>, pub slices: Vec<u8>,
+hevc: Job.slot: u8
+hevc: const MAX_NALS: usize
+hevc: const MAX_SURFACES: u8
+hevc: enum Error
+hevc: enum Event
+hevc: struct Decoder
+hevc: struct Job
+hevc::bits: Nal.data: &'a [u8]
+hevc::bits: Nal.kind: u8
+hevc::bits: Nal.layer: u8
+hevc::bits: Nal.tid: u8
+hevc::bits: fn ceil_log2(n: u32) -> u32
+hevc::bits: fn rbsp(nal: &[u8], max: usize) -> Vec<u8>
+hevc::bits: fn split_annexb(data: &[u8], max: usize) -> Vec<Nal<'_>>
+hevc::bits: struct Bits<'a>
+hevc::bits: struct Nal<'a>
+hevc::dxva: Current.after: &'a [u8]
+hevc::dxva: Current.before: &'a [u8]
+hevc::dxva: Current.feedback: u32
+hevc::dxva: Current.idr: bool
+hevc::dxva: Current.intra: bool
+hevc::dxva: Current.irap: bool
+hevc::dxva: Current.lt_curr: &'a [u8]
+hevc::dxva: Current.poc: i32
+hevc::dxva: Current.refs: &'a [RefEntry]
+hevc::dxva: Current.slot: u8
+hevc::dxva: Current.st_rps_bits: u32
+hevc::dxva: Current.st_rps_ref_num_delta_pocs: u32
+hevc::dxva: RefEntry.long_term: bool
+hevc::dxva: RefEntry.poc: i32
+hevc::dxva: RefEntry.slot: u8
+hevc::dxva: const PIC_PARAMS_LEN: usize
+hevc::dxva: const QMATRIX_LEN: usize
+hevc::dxva: const SLICE_LEN: usize
+hevc::dxva: fn bitstream(slices: &[&[u8]]) -> (Vec<u8>, Vec<u8>)
+hevc::dxva: fn pic_params(sps: &Sps, pps: &Pps, c: &Current) -> Vec<u8>
+hevc::dxva: fn qmatrix(l: &ScalingLists) -> Vec<u8>
+hevc::dxva: struct Current<'a>
+hevc::dxva: struct RefEntry
+hevc::ps: Pps.beta_offset_div2: i8
+hevc::ps: Pps.cabac_init_present: bool
+hevc::ps: Pps.cb_qp_offset: i8
+hevc::ps: Pps.column_width_minus1: Vec<u16>
+hevc::ps: Pps.constrained_intra_pred: bool
+hevc::ps: Pps.cr_qp_offset: i8
+hevc::ps: Pps.cu_qp_delta: bool
+hevc::ps: Pps.deblocking_disabled: bool
+hevc::ps: Pps.deblocking_override_enabled: bool
+hevc::ps: Pps.dependent_slice_segments_enabled: bool
+hevc::ps: Pps.diff_cu_qp_delta_depth: u8
+hevc::ps: Pps.entropy_coding_sync: bool
+hevc::ps: Pps.id: u8
+hevc::ps: Pps.init_qp_minus26: i8
+hevc::ps: Pps.lists_modification_present: bool
+hevc::ps: Pps.log2_parallel_merge_level_minus2: u8
+hevc::ps: Pps.loop_filter_across_slices: bool
+hevc::ps: Pps.loop_filter_across_tiles: bool
+hevc::ps: Pps.num_extra_slice_header_bits: u8
+hevc::ps: Pps.num_ref_idx_l0_default_active_minus1: u8
+hevc::ps: Pps.num_ref_idx_l1_default_active_minus1: u8
+hevc::ps: Pps.num_tile_columns_minus1: u8
+hevc::ps: Pps.num_tile_rows_minus1: u8
+hevc::ps: Pps.output_flag_present: bool
+hevc::ps: Pps.row_height_minus1: Vec<u16>
+hevc::ps: Pps.scaling_lists: Option<ScalingLists>
+hevc::ps: Pps.sign_data_hiding: bool
+hevc::ps: Pps.slice_chroma_qp_offsets_present: bool
+hevc::ps: Pps.slice_header_extension_present: bool
+hevc::ps: Pps.sps_id: u8
+hevc::ps: Pps.tc_offset_div2: i8
+hevc::ps: Pps.tiles: bool
+hevc::ps: Pps.transform_skip: bool
+hevc::ps: Pps.transquant_bypass: bool
+hevc::ps: Pps.uniform_spacing: bool
+hevc::ps: Pps.weighted_bipred: bool
+hevc::ps: Pps.weighted_pred: bool
+hevc::ps: ScalingLists.dc16: [u8; 6]
+hevc::ps: ScalingLists.dc32: [u8; 2]
+hevc::ps: ScalingLists.s16: [[u8; 64]; 6]
+hevc::ps: ScalingLists.s32: [[u8; 64]; 2]
+hevc::ps: ScalingLists.s4: [[u8; 16]; 6]
+hevc::ps: ScalingLists.s8: [[u8; 64]; 6]
+hevc::ps: SliceHeader.dependent: bool
+hevc::ps: SliceHeader.first_slice_in_pic: bool
+hevc::ps: SliceHeader.lt: Vec<(i32, bool, Option<i64>)>
+hevc::ps: SliceHeader.no_output_of_prior_pics: bool
+hevc::ps: SliceHeader.pic_output: bool
+hevc::ps: SliceHeader.poc_lsb: i32
+hevc::ps: SliceHeader.pps_id: u8
+hevc::ps: SliceHeader.slice_type: u8
+hevc::ps: SliceHeader.st_rps: StRps
+hevc::ps: Sps.amp: bool
+hevc::ps: Sps.bit_depth_chroma_minus8: u8
+hevc::ps: Sps.bit_depth_luma_minus8: u8
+hevc::ps: Sps.chroma_format_idc: u8
+hevc::ps: Sps.crop: (u32, u32, u32, u32)
+hevc::ps: Sps.height: u32
+hevc::ps: Sps.id: u8
+hevc::ps: Sps.log2_diff_max_min_cb: u8
+hevc::ps: Sps.log2_diff_max_min_pcm_cb: u8
+hevc::ps: Sps.log2_diff_max_min_tb: u8
+hevc::ps: Sps.log2_max_poc_lsb: u8
+hevc::ps: Sps.log2_min_cb_minus3: u8
+hevc::ps: Sps.log2_min_pcm_cb_minus3: u8
+hevc::ps: Sps.log2_min_tb_minus2: u8
+hevc::ps: Sps.long_term_present: bool
+hevc::ps: Sps.lt_sps: Vec<(u32, bool)>
+hevc::ps: Sps.max_dec_pic_buffering_minus1: u8
+hevc::ps: Sps.max_num_reorder_pics: u8
+hevc::ps: Sps.max_th_depth_inter: u8
+hevc::ps: Sps.max_th_depth_intra: u8
+hevc::ps: Sps.pcm: bool
+hevc::ps: Sps.pcm_bit_depth_chroma_minus1: u8
+hevc::ps: Sps.pcm_bit_depth_luma_minus1: u8
+hevc::ps: Sps.pcm_loop_filter_disabled: bool
+hevc::ps: Sps.profile_idc: u8
+hevc::ps: Sps.sao: bool
+hevc::ps: Sps.scaling_list_enabled: bool
+hevc::ps: Sps.scaling_lists: Option<ScalingLists>
+hevc::ps: Sps.separate_colour_plane: bool
+hevc::ps: Sps.st_rps: Vec<StRps>
+hevc::ps: Sps.strong_intra_smoothing: bool
+hevc::ps: Sps.temporal_mvp: bool
+hevc::ps: Sps.width: u32
+hevc::ps: StRps.bits: u32
+hevc::ps: StRps.ref_num_delta_pocs: u32
+hevc::ps: StRps.s0: Vec<(i32, bool)>
+hevc::ps: StRps.s1: Vec<(i32, bool)>
+hevc::ps: const DEFAULT_INTER: [u8; 64]
+hevc::ps: const DEFAULT_INTRA: [u8; 64]
+hevc::ps: const MAX_LT_SPS: usize
+hevc::ps: const MAX_RPS_PICS: usize
+hevc::ps: const MAX_SIDE: u32
+hevc::ps: const MAX_ST_RPS: usize
+hevc::ps: const SLICE_I: u8
+hevc::ps: fn parse_pps(rbsp: &[u8]) -> Option<Pps>
+hevc::ps: fn parse_slice_header(rbsp: &[u8], nal_type: u8, ps: impl Fn(u8) -> Option<(std::sync::Arc<Sps>, std::sync::Arc<Pps>)>) -> Option<SliceHeader>
+hevc::ps: fn parse_sps(rbsp: &[u8]) -> Option<Sps>
+hevc::ps: fn st_ref_pic_set(b: &mut Bits, idx: usize, num_sets: usize, sets: &[StRps]) -> Option<StRps>
+hevc::ps: struct Pps
+hevc::ps: struct ScalingLists
+hevc::ps: struct SliceHeader
+hevc::ps: struct Sps
+hevc::ps: struct StRps
+impl Codec
+impl Container
+impl Converter
+impl Cover
+impl Decoder
+impl Default for Decoder
+impl Default for Element
+impl Default for ScalingLists
+impl Demuxer
+impl Element
+impl Error
+impl Formats
+impl FrameLayout
+impl From<io::Error> for Error
+impl Init
+impl LocalBytes
+impl Matrix
+impl Parser
+impl Refusal
+impl Resampler
+impl Scaler
+impl ScalingLists
+impl SharedBytes for LocalBytes
+impl Sps
+impl StRps
+impl TimeRanges
+impl Track
+impl<'a> Bits<'a>
+impl<M: SharedBytes> Control<M>
+impl<M: SharedBytes> FrameReader<M>
+impl<M: SharedBytes> FrameWriter<M>
+impl<M: SharedBytes> RingReader<M>
+impl<M: SharedBytes> RingWriter<M>
+mime: Container::Adts = 3
+mime: Container::Flac = 6
+mime: Container::Mp3 = 2
+mime: Container::Mp4 = 1
+mime: Container::Wav = 4
+mime: Container::WebM = 5
+mime: enum Container
+mime: fn essence(mime: &str) -> String
+mime: struct Formats(Vec<String>)
+mime::codec: const AAC: &str
+mime::codec: const AV1: &str
+mime::codec: const FLAC: &str
+mime::codec: const H264: &str
+mime::codec: const HEVC: &str
+mime::codec: const MP3: &str
+mime::codec: const OPUS: &str
+mime::codec: const PCM: &str
+mime::codec: const VORBIS: &str
+mime::codec: const VP8: &str
+mime::codec: const VP9: &str
+mod audio
+mod element
+mod fmp4
+mod hevc
+mod hevc::bits
+mod hevc::dxva
+mod hevc::ps
+mod mime
+mod mime::codec
+mod ranges
+mod scale
+mod shared
+mod webm
+mod yuv
+ranges: struct TimeRanges(Vec<(f64, f64)>)
+scale: Placement.clip: (i32, i32, i32, i32)
+scale: Placement.dest: (i32, i32, i32, i32)
+scale: fn compose<M: SharedBytes>(reader: Option<&mut FrameReader<M>>, at: &Placement, over: &[u8], width: usize, cover: &mut Cover, out: &mut [u8], stride: usize, origin: (i32, i32), line: &mut Vec<u8>)
+scale: fn under(video: &[u8], over: &[u8], out: &mut [u8])
+scale: struct Cover
+scale: struct Placement
+scale: struct Scaler
+shared: FrameInfo.full_range: bool
+shared: FrameInfo.matrix: u32
+shared: FrameInfo.serial: u32
+shared: FrameInfo.time: i64
+shared: FrameLayout.height: u32
+shared: FrameLayout.width: u32
+shared: Segment.base: u64
+shared: Segment.generation: u32
+shared: Segment.rate: u32
+shared: Segment.start: i64
+shared: SharedBytes: fn is_empty(&self) -> bool
+shared: SharedBytes: fn len(&self) -> usize
+shared: SharedBytes: fn load_u32(&self, offset: usize) -> u32
+shared: SharedBytes: fn load_u64(&self, offset: usize) -> u64
+shared: SharedBytes: fn read(&self, offset: usize, dst: &mut [u8]) -> bool
+shared: SharedBytes: fn store_u32(&self, offset: usize, v: u32)
+shared: SharedBytes: fn store_u64(&self, offset: usize, v: u64)
+shared: SharedBytes: fn write(&self, offset: usize, src: &[u8]) -> bool
+shared: const CLOCK_RUNNING: u32
+shared: const CONTROL_LEN: usize
+shared: const FRAME_SLOTS: usize
+shared: const MAX_FRAME_SIDE: u32
+shared: const MEDIA_AUDIO_DONE: u32
+shared: const MEDIA_FINISHED: u32
+shared: const MEDIA_STARVING: u32
+shared: fn ring_len(frames: usize) -> usize
+shared: struct Control<M>(pub M)
+shared: struct FrameInfo
+shared: struct FrameLayout
+shared: struct FrameReader<M>
+shared: struct FrameWriter<M>
+shared: struct LocalBytes
+shared: struct RingReader<M>
+shared: struct RingWriter<M>
+shared: struct Segment
+shared: trait SharedBytes
+webm: Codec::Av1
+webm: Codec::Opus
+webm: Codec::Other
+webm: Codec::Vorbis
+webm: Codec::Vp8
+webm: Codec::Vp9
+webm: Demuxer.duration_ns: Option<u64>
+webm: Demuxer.timestamp_scale: u64
+webm: Demuxer.tracks: Vec<Track>
+webm: Error::Invalid(&'static str)
+webm: Error::Io(io::Error)
+webm: Error::Truncated
+webm: Error::Unsupported(&'static str)
+webm: Frame.data: Vec<u8>
+webm: Frame.discard_padding_ns: i64
+webm: Frame.duration_ns: Option<u64>
+webm: Frame.keyframe: bool
+webm: Frame.time_ns: i64
+webm: Frame.track: u64
+webm: Source: fn len(&self) -> Option<u64>
+webm: Source: fn read_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize>
+webm: Track.bit_depth: u32
+webm: Track.channels: u32
+webm: Track.codec: Codec
+webm: Track.codec_delay_ns: u64
+webm: Track.codec_id: String
+webm: Track.codec_private: Vec<u8>
+webm: Track.default_duration_ns: u64
+webm: Track.display_height: u32
+webm: Track.display_width: u32
+webm: Track.enabled: bool
+webm: Track.encoded: bool
+webm: Track.height: u32
+webm: Track.kind: TrackKind
+webm: Track.matrix: u32
+webm: Track.number: u64
+webm: Track.range: u32
+webm: Track.sample_rate: f64
+webm: Track.seek_preroll_ns: u64
+webm: Track.width: u32
+webm: TrackKind::Audio
+webm: TrackKind::Other
+webm: TrackKind::Video
+webm: const MAX_BLOCK: u64
+webm: const MAX_CODEC_PRIVATE: usize
+webm: const MAX_CUES: usize
+webm: const MAX_CUES_ELEMENT: u64
+webm: const MAX_HEADER_ELEMENT: u64
+webm: const MAX_TRACKS: usize
+webm: enum Codec
+webm: enum Error
+webm: enum TrackKind
+webm: struct Demuxer
+webm: struct Frame
+webm: struct Track
+webm: trait Source
+yuv: Matrix::Bt2020 = 2
+yuv: Matrix::Bt601 = 0
+yuv: Matrix::Bt709 = 1
+yuv: enum Matrix
+yuv: fn interleave(u: &[u8], v: &[u8], out: &mut [u8])
+yuv: struct Converter

@@ -1,9 +1,11 @@
 //! Modo de prueba: un guion inyecta eventos en las propias ventanas (sin tocar el raton ni el
-//! teclado del sistema ni quitar el foco) y las captura con `Window::capture`.
+//! teclado del sistema ni quitar el foco) y las captura con `Window::capture`. El raton real se
+//! ignora mientras dura: el puntero de la pagina solo lo mueven `mover` y `clic`.
 //!
 //! Una orden por linea (`#` comenta). Coordenadas en DIP de la ventana:
 //! `esperar <ms>`, `esperar_carga`, `esperar_gpu [s]` (a que cada ventana presente por GPU o esta
-//! no este disponible; 40 s como mucho por defecto), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
+//! no este disponible; 40 s como mucho por defecto), `esperar_video_gpu <n> [s]` (a que haya `n`
+//! videos decodificandose en el proceso de GPU), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
@@ -27,11 +29,19 @@ pub struct Runner {
     wait_until: Option<Instant>,
     wait_load: Option<Instant>,
     wait_gpu: Option<Instant>,
+    /// Espera a que la GPU quede desactivada (o apagada).
+    wait_gpu_off: Option<Instant>,
+    /// Espera a que haya este numero de videos decodificandose en el proceso de GPU.
+    wait_video_gpu: Option<(usize, Instant)>,
+    /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
+    wait_title: Option<(String, Instant)>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
     last_step: Option<Instant>,
     max_gap: Duration,
     window: usize,
     base: PathBuf,
+    /// Ultima posicion del raton que movio el guion (px fisicos de la ventana).
+    mouse: Option<(i32, i32)>,
 }
 
 impl Runner {
@@ -39,7 +49,17 @@ impl Runner {
         let text = std::fs::read_to_string(path)?;
         let text = text.trim_start_matches('\u{FEFF}');
         let lines = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
-        Ok(Runner { lines, pc: 0, wait_until: None, wait_load: None, wait_gpu: None, last_step: None, max_gap: Duration::ZERO, window: 0, base: path.parent().map(Path::to_path_buf).unwrap_or_default() })
+        Ok(Runner { lines, pc: 0, wait_until: None, wait_load: None, wait_gpu: None, wait_gpu_off: None, wait_video_gpu: None, wait_title: None, last_step: None, max_gap: Duration::ZERO, window: 0, base: path.parent().map(Path::to_path_buf).unwrap_or_default(), mouse: None })
+    }
+
+    /// El raton real del sistema no participa en la prueba: solo pasan los movimientos que
+    /// publico el propio guion con `mover`.
+    pub fn mouse_allowed(&self, ev: &WindowEvent) -> bool {
+        match ev {
+            WindowEvent::MouseMove { x, y, area: HitArea::Client, .. } => self.mouse == Some((*x, *y)),
+            WindowEvent::MouseMove { .. } | WindowEvent::MouseLeave => false,
+            _ => true,
+        }
     }
 
     fn path(&self, p: &str) -> PathBuf {
@@ -50,9 +70,17 @@ impl Runner {
     /// Ejecuta ordenes hasta una espera. Devuelve `true` al terminar el guion.
     pub fn step(&mut self, app: &mut App, el: &EventLoop) -> bool {
         let now = Instant::now();
-        if let Some(t) = self.last_step.replace(now) {
-            self.max_gap = self.max_gap.max(now - t);
+        // Hueco desde que acabo el paso anterior: lo que tarda el propio guion (capturas,
+        // informes) no es la interfaz bloqueada.
+        if let Some(t) = self.last_step {
+            self.max_gap = self.max_gap.max(now.saturating_duration_since(t));
         }
+        let done = self.step_inner(app, el, now);
+        self.last_step = Some(Instant::now());
+        done
+    }
+
+    fn step_inner(&mut self, app: &mut App, el: &EventLoop, now: Instant) -> bool {
         if let Some(t) = self.wait_until {
             if now < t {
                 return false;
@@ -69,11 +97,37 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
+        if let Some((n, limit)) = self.wait_video_gpu {
+            if app.s.procs.media.gpu_players() != n && now < limit {
+                return false;
+            }
+            self.wait_video_gpu = None;
+        }
+        if let Some(limit) = self.wait_gpu_off {
+            let off = matches!(app.s.procs.gpu.status(), crate::host::gpu::GpuStatus::Unavailable(_) | crate::host::gpu::GpuStatus::Off);
+            if !off && now < limit {
+                return false;
+            }
+            self.wait_gpu_off = None;
+            self.wait_until = Some(now + Duration::from_millis(300));
+            return false;
+        }
         if let Some(limit) = self.wait_gpu {
             if !gpu_settled(app) && now < limit {
                 return false;
             }
             self.wait_gpu = None;
+            self.wait_until = Some(now + Duration::from_millis(300));
+            return false;
+        }
+        if let Some((prefix, limit)) = &self.wait_title {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let done = app.windows.get(w).is_some_and(|x| x.tab().title().starts_with(prefix.as_str()));
+            if !done && now < *limit {
+                return false;
+            }
+            self.wait_title = None;
+            // Margen para que se pinte el fotograma que acompana al titulo.
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
@@ -94,16 +148,40 @@ impl Runner {
                     self.wait_until = Some(now + Duration::from_millis(num(0) as u64));
                     return false;
                 }
+                "esperar_video_gpu" => {
+                    // `esperar_video_gpu <n> [s]`: hasta que haya `n` videos en la GPU (el tope, 180 s
+                    // por defecto, solo protege de una prueba colgada).
+                    let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_video_gpu = Some((n, now + Duration::from_secs(secs)));
+                    return false;
+                }
                 "esperar_gpu" => {
-                    // Plazo opcional en segundos (40 por defecto).
-                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(40).clamp(1, 600);
+                    // Plazo opcional en segundos. Es solo un tope contra cuelgues de la prueba: con el
+                    // equipo saturado arrancar el proceso puede llevar decenas de segundos.
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_gpu = Some(now + Duration::from_secs(secs));
+                    self.wait_until = Some(now + Duration::from_millis(150));
+                    return false;
+                }
+                "esperar_gpu_desactivada" => {
+                    // Hasta que tres caidas desactiven la GPU (tope opcional en segundos).
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(280).clamp(1, 600);
+                    self.wait_gpu_off = Some(now + Duration::from_secs(secs));
                     self.wait_until = Some(now + Duration::from_millis(150));
                     return false;
                 }
                 "esperar_carga" => {
                     self.wait_load = Some(now + Duration::from_secs(25));
                     self.wait_until = Some(now + Duration::from_millis(150));
+                    return false;
+                }
+                "esperar_titulo" => {
+                    // `esperar_titulo <prefijo> [segundos]`: hasta que el titulo empiece por el prefijo
+                    // (lo pone la pagina cuando termina), sin depender de la carga de la maquina.
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    self.wait_title = Some((args.first().copied().unwrap_or("").to_string(), now + Duration::from_secs(secs)));
+                    self.wait_until = Some(now + Duration::from_millis(50));
                     return false;
                 }
                 "ventana" => self.window = num(0) as usize,
@@ -117,7 +195,11 @@ impl Runner {
                 }
                 "teclear" => app.window_event(el, w, WindowEvent::Text(rest.to_string())),
                 // Mensaje real de raton publicado a la propia ventana (pasa por el bucle de eventos).
-                "mover" => app.windows[w].win.simulate_mouse_move(px(num(0)), px(num(1))),
+                "mover" => {
+                    let (x, y) = (px(num(0)), px(num(1)));
+                    self.mouse = Some((x, y));
+                    app.windows[w].win.simulate_mouse_move(x, y);
+                }
                 "simular" => simulate(app, w, rest),
                 "clic" => {
                     let (x, y) = (px(num(0)), px(num(1)));
@@ -128,6 +210,7 @@ impl Runner {
                     };
                     let clicks = if args.get(2) == Some(&"doble") { 2 } else { 1 };
                     let m = Modifiers::default();
+                    self.mouse = Some((x, y));
                     app.window_event(el, w, WindowEvent::MouseMove { x, y, area: HitArea::Client, mods: m });
                     app.window_event(el, w, WindowEvent::MouseDown { button, x, y, area: HitArea::Client, clicks, mods: m });
                     if w < app.windows.len() {
@@ -209,6 +292,12 @@ impl Runner {
                     // Estado del proceso de GPU y como presenta cada ventana.
                     let path = self.path(rest);
                     let mut out = format!("estado {:?}\npid {:?}\nincognito {:?} {:?}\n", app.s.procs.gpu.status(), app.s.procs.gpu.pid(), app.s.procs.gpu_incognito.status(), app.s.procs.gpu_incognito.pid());
+                    out.push_str(&format!("tiempo_ms {}\n", app.s.started.elapsed().as_millis()));
+                    out.push_str(&format!("caidas {:?}\n", app.s.procs.gpu.crash_log()));
+                    out.push_str(&format!("lento_pintar_bombear_temporizador_ventana_ms {:?}\n", app.slowest.map(|d| d.as_millis())));
+                    out.push_str(&format!("salidas_gpu {:?}\n", crate::host::media::gpu_exits()));
+                    out.push_str(&format!("espera_gpu_max {}\n", app.s.procs.gpu.take_max_wait().max(app.s.procs.gpu_incognito.take_max_wait()).as_millis()));
+                    app.slowest = [Duration::ZERO; 4];
                     out.push_str(&format!("bloqueo_max {}\nvideos_gpu {}\nvideo_gpu_paquetes_fotogramas_mostrados_perdidas {:?}\n", self.max_gap.as_millis(), app.s.procs.media.gpu_players(), crate::host::media::gpu_stats()));
                     self.max_gap = Duration::ZERO;
                     for (i, win) in app.windows.iter().enumerate() {
