@@ -245,6 +245,30 @@ wire_enum! {
         Child = 3 { frame: u32 },
         /// Cualquier otro marco del arbol, por su identificador estable.
         Frame = 4 { id: FrameId },
+        /// Marco de otra ventana por su nombre o su posicion (`w.frames[x]`): `base` es esa
+        /// ventana ([`window_base`]), con `id` si es un hijo o un marco; `index` es la posicion,
+        /// o `u32::MAX` si cuenta `name`.
+        Named = 5 { base: u8, id: u32, index: u32, name: String },
+    }
+}
+
+/// Ventana sobre la que se busca un marco de [`WindowRef::Named`].
+pub mod window_base {
+    pub const TOP: u8 = 1;
+    pub const PARENT: u8 = 2;
+    pub const CHILD: u8 = 3;
+    pub const FRAME: u8 = 4;
+}
+
+impl WindowRef {
+    /// La referencia tiene sentido (los nombres, acotados).
+    pub fn is_valid(&self) -> bool {
+        match self {
+            WindowRef::Named { base, index, name, .. } => {
+                (window_base::TOP..=window_base::FRAME).contains(base) && name.len() <= crate::limits::MAX_FRAME_NAME && (*index == u32::MAX) != name.is_empty()
+            }
+            _ => true,
+        }
     }
 }
 

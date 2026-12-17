@@ -256,7 +256,7 @@ pub struct ResponseHead {
 
 /// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador
 /// la resuelve contra el arbol que solo el conoce.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WindowRef {
     Top,
     Parent,
@@ -264,6 +264,25 @@ pub enum WindowRef {
     Child(u32),
     /// Otro marco del arbol, por el identificador que le dio el navegador.
     Frame(u32),
+    /// Marco de otra ventana por su nombre o su posicion (`w.frames[x]`). Existe o no segun el
+    /// arbol en el momento de usarla.
+    Named(NamedBase, FrameSel),
+}
+
+/// Ventana en la que se busca un [`WindowRef::Named`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NamedBase {
+    Top,
+    Parent,
+    Child(u32),
+    Frame(u32),
+}
+
+/// Como se elige el marco de un [`WindowRef::Named`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FrameSel {
+    Index(u32),
+    Name(std::rc::Rc<str>),
 }
 
 /// Navegacion pedida por la pagina (enlace, formulario, `location`, `window.open`).

@@ -23,8 +23,9 @@ pub const MAX_PERF_OBSERVERS: usize = 1024;
 
 #[derive(Default)]
 pub(crate) struct Extras {
-    /// Indice nombre -> elemento para el acceso por nombre, valido para una version del documento.
-    named: RefCell<(u64, HashMap<Box<str>, NodeId>)>,
+    /// Indice nombre -> elemento para el acceso por nombre, valido para una version del documento;
+    /// aparte, los marcos por su nombre, que van antes.
+    named: RefCell<(u64, HashMap<Box<str>, NodeId>, HashMap<Box<str>, NodeId>)>,
     /// Instantes (ms desde el origen) en que el documento paso a `interactive` y a `complete`.
     pub interactive: Cell<f64>,
     pub complete: Cell<f64>,
@@ -33,7 +34,8 @@ pub(crate) struct Extras {
 
 // ---- elementos con nombre en la ventana ----
 
-fn named_element(cx: &Cx, name: &str) -> Option<NodeId> {
+/// Elemento con ese nombre en la ventana; `true` si es un marco (cuenta su ventana, no el elemento).
+fn named_element(cx: &Cx, name: &str) -> Option<(NodeId, bool)> {
     if name.is_empty() || name.len() > 1024 {
         return None;
     }
@@ -42,9 +44,17 @@ fn named_element(cx: &Cx, name: &str) -> Option<NodeId> {
     let mut cache = cx.ex.named.try_borrow_mut().ok()?;
     if cache.0 != d.version() || cache.1.is_empty() && cache.0 == 0 {
         cache.1.clear();
+        cache.2.clear();
         cache.0 = d.version();
         for n in d.descendants(d.root()) {
             let Some(e) = d.element(n) else { continue };
+            if e.is_html("iframe")
+                && let Some(nm) = e.attr("name").filter(|v| !v.is_empty())
+                && !cache.2.contains_key(nm)
+                && cache.2.len() < crate::limits::MAX_FRAMES
+            {
+                cache.2.insert(nm.into(), n);
+            }
             if let Some(id) = e.id()
                 && !cache.1.contains_key(id)
                 && cache.1.len() < 1 << 20
@@ -61,7 +71,10 @@ fn named_element(cx: &Cx, name: &str) -> Option<NodeId> {
             }
         }
     }
-    cache.1.get(name).copied()
+    if let Some(&n) = cache.2.get(name) {
+        return Some((n, true));
+    }
+    cache.1.get(name).map(|&n| (n, false))
 }
 
 // ---- rendimiento ----
@@ -384,9 +397,12 @@ fn vp(f: fn(&crate::host::Viewport, &crate::host::ScrollMetrics) -> f64) -> impl
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let wp = Cls::new(cx, "WindowProperties")
         .named_getter(|cx, rt, _, name| match named_element(cx, name) {
-            Some(n) => cx.wrap(rt, n).map(Some),
+            Some((n, true)) => crate::frames::content_window(cx, rt, n).map(Some),
+            Some((n, false)) => cx.wrap(rt, n).map(Some),
             None => Ok(None),
         })
+        // `window[i]`: la ventana del marco i-esimo.
+        .indexed(|cx, rt, _, i| crate::frames::nth_frame(cx, rt, i), |cx, _, _| crate::frames::frame_count(cx))
         .plain(rt, reg);
     let g = rt.global_object();
     let _ = rt.delete_property(g, "WindowProperties");

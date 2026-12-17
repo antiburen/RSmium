@@ -67,7 +67,8 @@ wire_enum! {
         /// `cookies_blocked` sus cookies son de terceros y estan bloqueadas: `document.cookie`
         /// se lee vacio y no escribe nada. `tab` agrupa los documentos de una pestana que
         /// comparten proceso, para sus limites.
-        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool },
+        /// `no_scrollbars`: el elemento del marco lleva `scrolling="no"`.
+        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, no_scrollbars: bool },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -131,7 +132,7 @@ wire_enum! {
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
-            sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool,
+            sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, no_scrollbars: bool,
         },
         /// El elemento del marco salio del documento.
         FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 },
@@ -278,7 +279,8 @@ impl ToRenderer {
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
                 check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL, "marco")
             }
-            FrameMessage { origin, data, ports, .. } => {
+            FrameMessage { origin, data, ports, source, .. } => {
+                check(source.is_valid(), "ventana")?;
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
@@ -388,13 +390,15 @@ impl ToBrowser {
                 check(frames.len() <= limits::MAX_FRAMES_PER_DOCUMENT, "demasiados marcos")?;
                 check(frames.iter().all(|f| f.rect.is_sane() && f.clip.is_sane() && f.covers.len() <= limits::MAX_FRAME_COVERS && f.covers.iter().all(Rect::is_sane)), "marco")
             }
-            PostMessage { target_origin, data, ports, .. } => {
+            PostMessage { target_origin, data, ports, target, .. } => {
+                check(target.is_valid(), "ventana")?;
                 max_len(target_origin, limits::MAX_ORIGIN, "origen de destino")?;
                 check(!target_origin.is_empty(), "origen de destino")?;
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
-            NavigateFrame { name, url, method, body, content_type, .. } => {
+            NavigateFrame { name, url, method, body, content_type, window, .. } => {
+                check(window.as_ref().is_none_or(WindowRef::is_valid), "ventana")?;
                 check_url(url)?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
                 no_controls(name, "nombre de marco")?;

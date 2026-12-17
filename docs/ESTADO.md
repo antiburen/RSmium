@@ -198,7 +198,8 @@ otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Co
   primera de las que comparten reglas (`Europe/Madrid` para toda Europa central), o `Etc/Unknown` si no encaja ninguna.
 - Varios realms por runtime, cada uno con su global e intrínsecos; una función corre en el suyo. Las pruebas `cross-realm`
   de test262 (que la cifra de arriba omite): 156 de 164 y las de `intl402`, 10 de 10. Hasta 4 096 realms en la vida de un
-  runtime; uno retirado se suelta cuando no se ejecuta nada y sus funciones dejan de poder llamarse.
+  runtime. Uno retirado sigue funcionando mientras se alcance algo suyo desde fuera y el recolector lo suelta cuando no; lo que
+  el anfitrión guarda de él (raíces y clases) no lo mantiene vivo.
 
 No soportado o pendiente:
 - Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.
@@ -254,10 +255,17 @@ Límites: 256 marcos por documento y por pestaña, 12 niveles y 24 procesos de m
 El documento inicial de un marco en blanco (sin `src` o con `about:blank`, sin `srcdoc`) existe en cuanto el elemento entra en el
 documento y es del mismo origen: `contentWindow` y `contentDocument` dan su ventana y su documento de verdad, con sus propios
 globales (`contentWindow.Array`, `eval`...), y desde dentro `parent`, `top` y `frameElement` dan los de quien lo contiene. Es otro
-realm del mismo runtime: se crea la primera vez que se pide (unos 0,9 MB de heap de JavaScript) y se suelta entero al quitar el
-marco o al cargar en él otra cosa. Hasta 32 por documento. De una ventana de otro origen solo se leen `postMessage`, `location`,
+realm del mismo runtime: se crea la primera vez que se pide (unos 0,9 MB de heap de JavaScript). Al quitar el marco o cargar en
+él otra cosa deja de estar en el marco, pero lo que se tomó de él sigue funcionando (hay scripts, como el desafío de Cloudflare,
+que sacan así funciones limpias), y se suelta entero cuando nada lo alcanza. Hasta 32 por documento.
+
+`frames[i]`, `frames[nombre]` y `window[nombre]` dan las ventanas de los marcos del documento (el nombre de un marco va antes que
+el `id` de un elemento), y en una ventana de otro origen dan sus marcos por posición o nombre: el navegador los resuelve contra
+el árbol al usarlos. Un hermano con nombre único es el mismo objeto como `parent.frames[nombre]` y como `e.source`, y
+`parent.frames[mi nombre]` es la propia ventana. De una ventana de otro origen solo se leen además `postMessage`, `location`,
 `parent`, `top`, `frames`, `closed`, `focus`, `blur`, `close`, `length`, `opener`, `window` y `self`, y solo se escribe
-`location`: lo demás lanza `SecurityError`.
+`location`: lo demás lanza `SecurityError`. `scrolling="no"` quita las barras al documento del marco y el desplazamiento con la
+rueda (no el de los scripts), igual que `overflow: hidden` en la raíz, que ahora también impide el de la rueda.
 
 Medido en release con 5 cargas alternas: una página sin marcos carga en 26-39 ms (25-36 ms antes; una carga de las cinco tardó
 82 ms) y su renderer ocupa lo mismo (10,4-10,6 MB; antes 10,4-10,7 MB). Un marco de otro sitio sencillo añade de 2 a 7 MB de
@@ -268,7 +276,9 @@ No soportado o pendiente:
 - El documento inicial en blanco no se pinta (lo que se ve es un `about:blank` vacío aparte), no tiene layout (la geometría da
   ceros), no descarga nada, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana no se puede insertar
   en el documento de otra (lanza `TypeError`).
-- `frames[i]`, `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.
+- `length` de una ventana de otro origen es 0 y sus marcos no se enumeran. El mismo marco visto por posición (`frames[0]`) y
+  por nombre, o por su identificador como `e.source` si su nombre se repite, son objetos distintos.
+- `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.
 - Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
 - Historial: navegar un marco no añade entradas. `<frame>`, `<object>` y `<embed>` con documentos.
 - El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la

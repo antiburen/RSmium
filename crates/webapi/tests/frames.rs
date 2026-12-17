@@ -104,8 +104,11 @@ fn blank_windows_go_away_with_their_frame() {
     check(
         &mut w,
         r#"
-        // La ventana retirada ya no ejecuta nada.
-        throws(() => g(), 'TypeError');
+        // Lo que se tomo del marco antes de quitarlo sigue funcionando, como en los navegadores
+        // (hay scripts que lo usan para conseguir funciones sin tocar).
+        eq(g(), 1);
+        eq(viejo.Function('return 2')(), 2);
+        eq(viejo.document.createElement('b').outerHTML, '<b></b>');
         // Con `src` o `srcdoc`, o aislado, el marco es de otra ventana.
         const a = document.createElement('iframe'); a.src = 'https://otro.test/'; document.body.appendChild(a);
         eq(a.contentDocument, null);
@@ -172,4 +175,34 @@ fn many_blank_frames_free_their_memory() {
     // Cada documento en blanco ocupa lo suyo y al retirarlo se recupera casi todo.
     eprintln!("base {base}, con 20 marcos {with}, sin ellos {without}");
     assert!(without < base + (with - base) / 10, "{base}: {with} -> {without}");
+}
+
+#[test]
+fn frames_by_index_and_name() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const a = document.createElement('iframe'); a.name = 'uno'; document.body.appendChild(a);
+        const b = document.createElement('iframe'); b.name = 'dos'; b.src = 'https://otro.test/'; document.body.appendChild(b);
+        const div = document.createElement('div'); div.id = 'uno'; document.body.appendChild(div);
+        eq(length, 2);
+        eq(frames[0], a.contentWindow);
+        eq(window[1], b.contentWindow);
+        eq(frames[2], undefined);
+        // El nombre de un marco va antes que el id de un elemento.
+        eq(window.uno, a.contentWindow);
+        eq(frames.dos, b.contentWindow);
+        // De una ventana de otro origen: sus marcos por nombre o posicion, pero no su API.
+        const rw = b.contentWindow;
+        const hijo = rw.frames.ctl;
+        assert(hijo && typeof hijo.postMessage === 'function', 'marco por nombre');
+        eq(rw.frames.ctl, hijo);
+        eq(rw[0], rw.frames[0]);
+        assert(rw[0] !== hijo, 'por posicion es otra referencia');
+        throws(() => rw.document, 'SecurityError');
+        throws(() => rw.alert, 'SecurityError');
+        throws(() => hijo.document, 'SecurityError');
+        "#,
+    );
 }

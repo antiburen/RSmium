@@ -181,7 +181,7 @@ pub struct NavigationRequest {
     pub replace: bool,
 }
 
-pub use rsm_webapi::{PageBudget, WindowRef, validate_message};
+pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]
@@ -195,6 +195,8 @@ pub struct FrameRequest {
     pub referrer_policy: Option<ReferrerPolicy>,
     /// No anade una entrada al historial (la primera carga del marco).
     pub replace: bool,
+    /// `scrolling="no"`: el documento del marco no muestra barras.
+    pub no_scrollbars: bool,
 }
 
 /// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
@@ -209,6 +211,8 @@ pub struct FrameOptions {
     pub name: String,
     /// El atributo `sandbox` del marco impide enviar formularios.
     pub forms_blocked: bool,
+    /// `scrolling="no"` en el elemento del marco: sin barras en el viewport.
+    pub no_scrollbars: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

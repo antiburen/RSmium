@@ -485,7 +485,7 @@ impl e::Host for Bridge<'_> {
     fn frame_navigate(&mut self, key: u32, r: e::FrameRequest) {
         let sandbox = p::sandbox::parse(r.sandbox.as_deref());
         let policy = referrer(r.referrer_policy);
-        self.0.frame_navigate(key, super::engine::FrameNavigation { url: r.url, srcdoc: r.srcdoc, name: r.name, sandbox, referrer_policy: policy, replace: r.replace });
+        self.0.frame_navigate(key, super::engine::FrameNavigation { url: r.url, srcdoc: r.srcdoc, name: r.name, sandbox, referrer_policy: policy, replace: r.replace, no_scrollbars: r.no_scrollbars });
     }
     fn frame_detach(&mut self, key: u32) {
         self.0.frame_detach(key);
@@ -522,6 +522,20 @@ fn window_ref(w: e::WindowRef) -> p::WindowRef {
         e::WindowRef::Parent => p::WindowRef::Parent {},
         e::WindowRef::Child(frame) => p::WindowRef::Child { frame },
         e::WindowRef::Frame(id) => p::WindowRef::Frame { id },
+        e::WindowRef::Named(base, sel) => {
+            use p::window_base as b;
+            let (base, id) = match base {
+                e::NamedBase::Top => (b::TOP, 0),
+                e::NamedBase::Parent => (b::PARENT, 0),
+                e::NamedBase::Child(k) => (b::CHILD, k),
+                e::NamedBase::Frame(id) => (b::FRAME, id),
+            };
+            let (index, name) = match sel {
+                e::FrameSel::Index(i) => (i, String::new()),
+                e::FrameSel::Name(n) => (u32::MAX, n.to_string()),
+            };
+            p::WindowRef::Named { base, id, index, name }
+        }
     }
 }
 
@@ -705,6 +719,9 @@ impl PageEngine for Engine {
             p::WindowRef::Parent {} => e::WindowRef::Parent,
             p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
             p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
+            // Un hermano con nombre: el mismo objeto que `parent.frames[nombre]`.
+            p::WindowRef::Named { base, index: u32::MAX, name, .. } if base == p::window_base::PARENT => e::WindowRef::Named(e::NamedBase::Parent, e::FrameSel::Name(name.into())),
+            p::WindowRef::Named { .. } => return,
         };
         self.page.frame_message(&mut Bridge(host), source, origin, data, ports);
         self.after(host);
@@ -736,7 +753,7 @@ impl PageEngine for Engine {
             tab = f.tab;
             // El origen de un marco lo fija el navegador: puede ser opaco o el de quien lo contiene.
             origin = Some(rsm_url::Url::parse(&f.origin).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
-            self.page.set_frame(e::FrameOptions { depth: f.depth, origin: f.origin, base: f.base, name: f.name, forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS) });
+            self.page.set_frame(e::FrameOptions { depth: f.depth, origin: f.origin, base: f.base, name: f.name, forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS), no_scrollbars: f.no_scrollbars });
         }
         let script = {
             let mut s = self.services.borrow_mut();

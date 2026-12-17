@@ -106,7 +106,8 @@
 //! todos con el mismo heap, limites, microtareas y registro de simbolos. Un objeto recuerda el
 //! realm en que se creo, y al llamar a una funcion se activa el suyo. El anfitrion crea uno con
 //! [`Runtime::create_realm`], entra con [`Runtime::enter_realm`] y lo suelta con
-//! [`Runtime::remove_realm`]. Los objetos se pasan de uno a otro sin copia ni envoltorio.
+//! [`Runtime::remove_realm`], que lo deja vivo mientras se alcance algo suyo. Los objetos se
+//! pasan de uno a otro sin copia ni envoltorio.
 //!
 //! ```
 //! let mut rt = rsm_js::Runtime::new(Default::default());

@@ -171,6 +171,7 @@ pub struct FrameNavigation {
     pub sandbox: u32,
     pub referrer_policy: ReferrerPolicy,
     pub replace: bool,
+    pub no_scrollbars: bool,
 }
 
 /// Lo que el navegador decidio de una pagina que es un marco.
@@ -185,6 +186,7 @@ pub struct FrameContext {
     pub sandbox: u32,
     pub name: String,
     pub cookies_blocked: bool,
+    pub no_scrollbars: bool,
 }
 
 /// Motor de una pagina. Los metodos por defecto no hacen nada.

@@ -297,8 +297,8 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars } = req;
+        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars });
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -553,7 +553,9 @@ impl Process {
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
             T::MediaEvent { player, event, .. } => e.media_event(h, player, event),
             T::RestoreSameDocument { doc, url, .. } if doc == h.doc => e.restore_same_document(h, &url),
-            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, .. } => e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked }),
+            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars, .. } => {
+                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars })
+            }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
