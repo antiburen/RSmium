@@ -128,6 +128,8 @@ wire_enum! {
     // rango 90..=99: autorrelleno y formularios
     // rango 100..=109: WebSocket
     // rango 110..=119: IndexedDB
+    // rango 200..=299: modo de prueba y diagnostico
+    // rango 300..=399: WebGL
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
