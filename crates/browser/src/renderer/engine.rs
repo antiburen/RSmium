@@ -115,6 +115,19 @@ pub trait EngineHost {
     fn fonts(&self) -> &Arc<FontDb>;
     fn fetch(&mut self, req: FetchRequest) -> RequestId;
     fn cancel_fetch(&mut self, id: RequestId);
+    /// WebSocket `socket` del documento actual: abrir, enviar, cerrar y cortar.
+    fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
+        let _ = (socket, url, protocols);
+    }
+    fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
+        let _ = (socket, binary, data);
+    }
+    fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str) {
+        let _ = (socket, code, reason);
+    }
+    fn ws_abort(&mut self, socket: u32) {
+        let _ = socket;
+    }
     fn set_title(&mut self, title: &str);
     /// Icono RGBA no premultiplicado (maximo 256x256).
     fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>);
@@ -150,6 +163,10 @@ pub trait EngineHost {
     /// Mensaje para un puerto que esta en otra ventana.
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>);
     fn port_close(&mut self, port: u64);
+    /// Corriente de IndexedDB del documento (`ctx` 0) o de uno de sus workers.
+    fn idb(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// El elemento del marco tiene caja, o dejo de tenerla.
     fn frame_rendered(&mut self, frame: u32, rendered: bool);
     /// Navegacion de otra ventana, por referencia o por nombre.
@@ -210,6 +227,8 @@ pub trait PageEngine {
     fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead) {}
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8]) {}
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>) {}
+    /// Novedad de un WebSocket del documento actual.
+    fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice) {}
     fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32);
     fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32) {}
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {}
@@ -239,6 +258,8 @@ pub trait PageEngine {
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {}
     /// Mensaje de otra ventana para un puerto de esta.
     fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {}
+    /// Respuestas de IndexedDB para el documento (`ctx` 0) o uno de sus workers.
+    fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.

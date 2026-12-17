@@ -58,7 +58,9 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 
-fn video(data: &Vec<u8>, track: u64, times: u32) -> Result<(), String> {
+fn video(data: &[u8], track: u64, times: u32) -> Result<(), String> {
+    // El demultiplexor lee de un `Source` con tamano conocido.
+    let data = &data.to_vec();
     let (mut frames, mut size) = (0u64, (0, 0));
     let cpu0 = current_cpu_time().map_err(|e| e.to_string())?;
     let t0 = Instant::now();

@@ -302,6 +302,8 @@ pub struct Runtime {
     pub(crate) deadline: Option<Instant>,
     pub(crate) ticks: u32,
     pub(crate) stop: Option<Stop>,
+    /// Traza de donde se agoto el presupuesto de tiempo, para informar de ella.
+    pub(crate) stop_trace: String,
     pub(crate) native_depth: u32,
     pub(crate) host_fns: Vec<Option<HostFn>>,
     pub(crate) free_host_fns: Vec<u32>,
@@ -314,6 +316,10 @@ pub struct Runtime {
     pub(crate) unhandled: Vec<ObjId>,
     pub(crate) regex_cache: HashMap<(Vec<u16>, Vec<u16>), Rc<crate::regexp::Regex>>,
     pub(crate) regex_scratch: crate::regexp::Scratch,
+    /// Ultima coincidencia, para `RegExp.$1`, `RegExp.lastMatch`... (Annex B de hecho): el
+    /// texto, sus capturas y lo que se haya asignado a `RegExp.input`.
+    pub(crate) legacy_match: Option<(crate::strings::Str, Vec<usize>)>,
+    pub(crate) legacy_input: Option<crate::strings::Str>,
     /// Forma inicial de los RegExp, forma de RegExp.prototype y ranura de su `exec`.
     pub(crate) regex_shapes: Option<(ShapeId, ShapeId, u32)>,
     pub(crate) small_ints: Vec<StrId>,
@@ -386,6 +392,7 @@ impl Runtime {
             deadline: None,
             ticks: TICKS,
             stop: None,
+            stop_trace: String::new(),
             native_depth: 0,
             host_fns: Vec::new(),
             free_host_fns: Vec::new(),
@@ -397,6 +404,8 @@ impl Runtime {
             unhandled: Vec::new(),
             regex_cache: HashMap::new(),
             regex_scratch: Default::default(),
+            legacy_match: None,
+            legacy_input: None,
             regex_shapes: None,
             small_ints: Vec::new(),
             in_gc: false,
@@ -975,6 +984,16 @@ impl Runtime {
     /// Anade la propiedad `stack` con la descripcion del error y la traza actual.
     pub(crate) fn capture_stack(&mut self, o: ObjId) {
         let mut out = self.stack_header(o);
+        out.push_str(&self.trace());
+        if out.ends_with('\n') {
+            out.pop();
+        }
+        let s = self.str(&out);
+        self.heap.add_prop(o, atom::STACK, A_WC, s);
+    }
+    /// Lineas `    at nombre (fuente:linea:columna)` de la pila actual, cada una con su salto.
+    pub(crate) fn trace(&self) -> String {
+        let mut out = String::new();
         let n = self.frames.len();
         for f in self.frames.iter().rev().take(12) {
             let Some(code) = self.heap.func(f.func).map(|d| &d.code) else { continue };
@@ -990,11 +1009,7 @@ impl Runtime {
         if n > 12 {
             out.push_str("    ...\n");
         }
-        if out.ends_with('\n') {
-            out.pop();
-        }
-        let s = self.str(&out);
-        self.heap.add_prop(o, atom::STACK, A_WC, s);
+        out
     }
     /// Descripcion corta de un valor para mensajes de error.
     pub(crate) fn show(&mut self, v: Value) -> String {
@@ -1026,6 +1041,19 @@ impl Runtime {
             _ => "?".into(),
         }
     }
+    /// Como [`Runtime::not_fn`], para una llamada del propio script: nombra lo llamado con su
+    /// texto, como los demas navegadores (`o.metodo is not a function`).
+    pub(crate) fn call_site_not_fn(&mut self, v: Value) -> Value {
+        let callee = self.frames.last().and_then(|f| {
+            let code = &self.heap.func(f.func)?.code;
+            let pos = crate::bytecode::find_pos(&code.pos, f.pc.saturating_sub(1)) as usize;
+            callee_text(&code.consts.source.text, pos)
+        });
+        match callee {
+            Some(c) => self.type_err(&format!("{c} is not a function")),
+            None => self.not_fn(v),
+        }
+    }
     pub(crate) fn not_fn(&mut self, v: Value) -> Value {
         let s = self.show(v);
         self.type_err(&format!("{s} is not a function"))
@@ -1044,6 +1072,7 @@ impl Runtime {
             && Instant::now() >= d
         {
             self.stop = Some(Stop::Timeout);
+            self.stop_trace = self.trace();
             return Err(Value::TERMINATE);
         }
         Ok(())
@@ -1370,4 +1399,39 @@ impl Runtime {
         self.rng ^= self.rng >> 27;
         (self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
     }
+}
+
+/// Texto de lo que se llama en la llamada cuyo `(` esta en `pos`: hacia atras, nombres, puntos
+/// y corchetes o parentesis equilibrados. `None` si no parece una expresion sencilla.
+fn callee_text(text: &crate::heap::SrcText, pos: usize) -> Option<String> {
+    const MAX: usize = 120;
+    if pos >= text.len() || text.units(pos, pos + 1) != [u16::from(b'(')] {
+        return None;
+    }
+    let from = pos.saturating_sub(MAX);
+    let u = text.units(from, pos);
+    let mut i = u.len();
+    let mut depth: Vec<u16> = Vec::new();
+    while i > 0 {
+        let c = u[i - 1];
+        let ident = c == u16::from(b'$') || c == u16::from(b'_') || char::from_u32(c.into()).is_some_and(char::is_alphanumeric);
+        if c == u16::from(b']') || c == u16::from(b')') {
+            depth.push(c);
+        } else if c == u16::from(b'[') || c == u16::from(b'(') {
+            let want = if c == u16::from(b'[') { u16::from(b']') } else { u16::from(b')') };
+            if depth.pop() != Some(want) {
+                break;
+            }
+        } else if depth.is_empty() && !(ident || c == u16::from(b'.') || c == u16::from(b'?') || c == u16::from(b'#')) {
+            break;
+        }
+        i -= 1;
+    }
+    if !depth.is_empty() || i == 0 && from > 0 {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&u[i..]);
+    let s = s.trim_start_matches(['.', '?']);
+    let first = s.chars().next()?;
+    (first.is_alphabetic() || matches!(first, '$' | '_' | '#' | '(' | '[')).then(|| s.to_string())
 }

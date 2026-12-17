@@ -12,6 +12,7 @@
 pub mod cache;
 mod mse;
 mod player;
+mod remote;
 
 use cache::Cache;
 use player::{Cmd, Opened, Pulse};
@@ -139,6 +140,7 @@ struct Handle {
     cache: Arc<Cache>,
     tx: mpsc::Sender<Cmd>,
     mse: Option<Arc<mse::Store>>,
+    gpu: Option<Arc<remote::Shared>>,
 }
 
 impl Drop for Handle {
@@ -195,12 +197,12 @@ fn run(chan: &Arc<Channel>) {
                 let _ = chan.send(&FromMedia::Formats { formats: formats() }.encode());
             }
             ToMedia::Open { .. } | ToMedia::OpenMse { .. } => {
-                let (player, kind, length, seekable, control, audio, audio_len) = match m {
-                    ToMedia::Open { player, container: code, length, seekable, control, audio, audio_len } => {
+                let (player, kind, length, seekable, control, audio, audio_len, gpu) = match m {
+                    ToMedia::Open { player, container: code, length, seekable, control, audio, audio_len, gpu } => {
                         let Some(kind) = mime::Container::from_code(code) else { return };
-                        (player, Some(kind), length, seekable, control, audio, audio_len)
+                        (player, Some(kind), length, seekable, control, audio, audio_len, gpu)
                     }
-                    ToMedia::OpenMse { player, control, audio, audio_len } => (player, None, -1, true, control, audio, audio_len),
+                    ToMedia::OpenMse { player, control, audio, audio_len, gpu } => (player, None, -1, true, control, audio, audio_len, gpu),
                     _ => return,
                 };
                 let open = |h: u64, len: usize| SharedMemory::open_received(SharedHandle(h), len, SharedAccess::ReadWrite).map(Shm);
@@ -216,13 +218,19 @@ fn run(chan: &Arc<Channel>) {
                 let entry = Watched { player, pulse: Arc::downgrade(&pulse), control: control.clone(), step: None, seconds: 0 };
                 watched.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
                 let store = kind.is_none().then(|| Arc::new(mse::Store::default()));
-                let o = Opened { player, container: container(kind.unwrap_or(mime::Container::Mp4)), mse: store.clone(), cache: cache.clone(), control, audio, chan: chan.clone(), rx, pulse };
+                // Siempre: el navegador puede avisar despues de que ya hay proceso de GPU.
+                let shared = Arc::new(remote::Shared::default());
+                if gpu {
+                    shared.ready();
+                }
+                let gpu = Some(shared);
+                let o = Opened { player, container: container(kind.unwrap_or(mime::Container::Mp4)), mse: store.clone(), cache: cache.clone(), control, audio, chan: chan.clone(), rx, pulse, gpu: gpu.clone() };
                 let spawned = std::thread::Builder::new().name("rsm-medios".into()).spawn(move || player::run(o));
                 if spawned.is_err() {
                     let _ = chan.send(&FromMedia::Error { player, code: 3, message: "sin hilo".into() }.encode());
                     continue;
                 }
-                players.insert(player, Handle { cache, tx, mse: store });
+                players.insert(player, Handle { cache, tx, mse: store, gpu });
             }
             ToMedia::Data { player, stream, offset, data } => {
                 if let Some(p) = players.get(&player) {
@@ -256,6 +264,31 @@ fn run(chan: &Arc<Channel>) {
                 {
                     let _ = chan.send(&FromMedia::Error { player, code: 3, message: why.into() }.encode());
                     players.remove(&player);
+                }
+            }
+            ToMedia::GpuOpened { player, ok } => {
+                if let Some(g) = players.get(&player).and_then(|p| p.gpu.as_ref()) {
+                    g.opened(ok);
+                }
+            }
+            ToMedia::GpuFrame { player, generation, frame, time, duration, width, height } => {
+                if let Some(g) = players.get(&player).and_then(|p| p.gpu.as_ref()) {
+                    g.frame(remote::GpuFrame { generation, frame, time, duration, width, height });
+                }
+            }
+            ToMedia::GpuDrained { player, generation } => {
+                if let Some(g) = players.get(&player).and_then(|p| p.gpu.as_ref()) {
+                    g.drained(generation);
+                }
+            }
+            ToMedia::GpuReady { player } => {
+                if let Some(g) = players.get(&player).and_then(|p| p.gpu.as_ref()) {
+                    g.ready();
+                }
+            }
+            ToMedia::GpuLost { player } => {
+                if let Some(g) = players.get(&player).and_then(|p| p.gpu.as_ref()) {
+                    g.lost();
                 }
             }
             ToMedia::Close { player } => {

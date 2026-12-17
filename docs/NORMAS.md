@@ -21,9 +21,23 @@ Chromium es referencia de arquitectura y comportamiento, nunca una dependencia.
 5. **Privacidad por defecto.** Sin telemetria ni peticiones que el usuario no haya provocado.
    Cookies de terceros bloqueadas, almacenamiento particionado por sitio de nivel superior, HTTPS primero.
 6. **RAM medida.** Preferir arenas, indices u32 y datos compartidos. Las caches llevan presupuesto en bytes.
-7. **Lo no soportado se declara** en `docs/ESTADO.md`; no se simula con stubs que aparenten funcionar.
+7. **Lo no soportado se declara** en `docs/estado/`; no se simula con stubs que aparenten funcionar.
+8. **Las pruebas no se debilitan para que pasen.** Si cambia el comportamiento, se corrige el codigo, no la prueba.
+   Quitar o relajar comprobaciones, anadir `#[ignore]` o `should_panic`, subir plazos, limites o tolerancias, anadir
+   reintentos, saltarse casos por plataforma (`cfg`), cambiar valores esperados, borrar pruebas o bajar los minimos de
+   `pruebas/minimos.txt` solo se admite declarado y justificado en el informe de la entrega. `cargo x vigilar-pruebas`
+   lo senala sobre el diff. Cada correccion de un fallo lleva su prueba de regresion, que falla sin la correccion.
+9. **Las pruebas no dependen de la carga de la maquina.** Varios agentes compilan y prueban a la vez: un plazo de
+   reloj de pared que pasa en una maquina libre falla en una cargada. Para presupuestos se mide tiempo de CPU del
+   proceso o se cuenta trabajo (pasos, iteraciones, mensajes); se espera a un evento o a una condicion, no a que
+   pase un tiempo. Si hace falta reloj, el plazo es generoso (decenas de segundos; subirlo se declara como dice la
+   regla 8) y no cambia lo que la prueba
+   demuestra: se comprueba el resultado, no lo rapido que llega. Una prueba inestable (`cargo x probar` la
+   marca INESTABLE al repetirla a solas) es un fallo que se arregla, nunca se ignora ni se reintenta.
 
 ## Trabajo
 - Arquitectura y dependencias entre crates: `docs/ARQUITECTURA.md`.
-- Antes de dar algo por hecho: `cargo test -p <crate>` y `cargo clippy -p <crate> --all-targets`.
+- Flujo a escala (fichas de crate, `cargo x comprobar`, `cargo x probar afectado`, estado por area):
+  `docs/ARQUITECTURA.md`, "Como trabajar en el proyecto a escala".
+- Antes de dar algo por hecho: `cargo x comprobar` y `cargo x probar afectado <rutas>`.
 

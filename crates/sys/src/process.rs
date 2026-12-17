@@ -41,16 +41,6 @@ pub fn current_memory_usage() -> io::Result<MemoryUsage> {
     memory_usage(current_process())
 }
 
-/// CPU que ha gastado un proceso, sumando modo usuario y nucleo de todos sus hilos (requiere
-/// PROCESS_QUERY_LIMITED_INFORMATION).
-pub fn cpu_time(process: BorrowedHandle<'_>) -> io::Result<std::time::Duration> {
-    let (mut created, mut exited, mut kernel, mut user) = Default::default();
-    // SAFETY: las cuatro estructuras son escribibles y del tipo que espera la funcion.
-    w32::check(unsafe { k32::GetProcessTimes(process.as_raw_handle(), &mut created, &mut exited, &mut kernel, &mut user) })?;
-    let ticks = |t: k32::FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-    Ok(std::time::Duration::from_nanos((ticks(kernel) + ticks(user)).saturating_mul(100)))
-}
-
 pub fn current_cpu_time() -> io::Result<std::time::Duration> {
     cpu_time(current_process())
 }
@@ -144,6 +134,69 @@ pub fn raise_current_thread() -> io::Result<()> {
     const THREAD_PRIORITY_HIGHEST: i32 = 2;
     // SAFETY: pseudo-handle del hilo actual, siempre valido.
     w32::check(unsafe { k32::SetThreadPriority(k32::GetCurrentThread(), THREAD_PRIORITY_HIGHEST) })
+}
+
+fn filetime(f: &k32::FILETIME) -> std::time::Duration {
+    std::time::Duration::from_nanos(((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)).saturating_mul(100))
+}
+
+/// Tiempo de CPU (usuario mas nucleo) que lleva gastado `process`, con todos sus hilos.
+pub fn cpu_time(process: BorrowedHandle<'_>) -> io::Result<std::time::Duration> {
+    let mut t = [k32::FILETIME::default(); 4];
+    let [c, e, k, u] = &mut t;
+    // SAFETY: `process` es un handle valido y las cuatro salidas son escribibles.
+    w32::check(unsafe { k32::GetProcessTimes(process.as_raw_handle(), c, e, k, u) })?;
+    Ok(filetime(&t[2]) + filetime(&t[3]))
+}
+
+/// Ciclos de procesador que llevan gastados todos los hilos de `process`. A diferencia de
+/// [`cpu_time`], que se reparte por ticks de reloj (15,6 ms), es exacto: sirve para medir
+/// trabajos cortos.
+pub fn cpu_cycles(process: BorrowedHandle<'_>) -> io::Result<u64> {
+    let mut c = 0u64;
+    // SAFETY: `process` es valido y `c` escribible.
+    w32::check(unsafe { k32::QueryProcessCycleTime(process.as_raw_handle(), &mut c) })?;
+    Ok(c)
+}
+
+/// Ciclos por segundo del contador de [`cpu_cycles`], estimados girando unos milisegundos.
+pub fn cycles_per_second() -> io::Result<f64> {
+    let mut best = 0.0f64;
+    for _ in 0..5 {
+        let (mut a, mut b) = (0u64, 0u64);
+        let t = std::time::Instant::now();
+        // SAFETY: pseudo-handle del hilo actual; salida escribible.
+        w32::check(unsafe { k32::QueryThreadCycleTime(k32::GetCurrentThread(), &mut a) })?;
+        while t.elapsed() < std::time::Duration::from_millis(20) {
+            std::hint::spin_loop();
+        }
+        let e = t.elapsed();
+        // SAFETY: igual que arriba.
+        w32::check(unsafe { k32::QueryThreadCycleTime(k32::GetCurrentThread(), &mut b) })?;
+        // Si el hilo pierde el procesador salen menos ciclos: vale la mayor estimacion.
+        best = best.max(b.saturating_sub(a) as f64 / e.as_secs_f64());
+    }
+    Ok(best)
+}
+
+/// Tiempo de CPU ocupado de todo el sistema (todos los procesadores, sin el tiempo ocioso):
+/// incluye lo que gastan por nosotros otros procesos, como el compositor de ventanas.
+pub fn system_busy_time() -> io::Result<std::time::Duration> {
+    let mut t = [k32::FILETIME::default(); 3];
+    let [i, k, u] = &mut t;
+    // SAFETY: tres salidas escribibles.
+    w32::check(unsafe { k32::GetSystemTimes(i, k, u) })?;
+    // El tiempo de nucleo incluye el ocioso.
+    Ok((filetime(&t[1]) + filetime(&t[2])).saturating_sub(filetime(&t[0])))
+}
+
+/// Tiempo de CPU que lleva gastado el hilo actual.
+pub fn current_thread_cpu_time() -> io::Result<std::time::Duration> {
+    let mut t = [k32::FILETIME::default(); 4];
+    let [c, e, k, u] = &mut t;
+    // SAFETY: pseudo-handle del hilo actual, siempre valido; salidas escribibles.
+    w32::check(unsafe { k32::GetThreadTimes(k32::GetCurrentThread(), c, e, k, u) })?;
+    Ok(filetime(&t[2]) + filetime(&t[3]))
 }
 
 /// Clase de prioridad actual (valor Win32, p. ej. 0x40 = idle, 0x20 = normal).

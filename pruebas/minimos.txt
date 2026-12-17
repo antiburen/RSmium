@@ -1,0 +1,17 @@
+# Minimos de las suites externas: cifras de casos o subpruebas superados que no pueden bajar.
+# Formato: `suite clave valor`. `cargo x suites` las mide y avisa cuando conviene subirlas;
+# bajarlas es debilitar las pruebas (NORMAS, regla 8) y `cargo x vigilar-pruebas` lo senala.
+# Versiones de las suites: pruebas/suites.txt. Carpetas: RSM_TEST262_DIR, RSM_WPT_DIR,
+# RSM_HTML5LIB_DIR (ver crates/xtask/README.md).
+
+# test262 (`cargo run -p rsm-js --example test262`): `language`, `built-ins` y `annexB` aplicables; `intl402` aparte.
+test262 aplicables 40193
+test262 intl402 1007
+
+# web-platform-tests en el arnes de rsm-webapi (subpruebas superadas por carpeta).
+wpt-webapi IndexedDB 1328
+wpt-webapi dom 5599
+wpt-webapi domparsing 243
+wpt-webapi html/dom 59447
+codec-opus vectores 24
+codec-vp9 vectores 303

@@ -360,6 +360,7 @@ impl Processes {
     /// Lo que el resto de la pestana debe saber de una pagina que se va.
     fn leave(&mut self, page: PageId) {
         self.ports.forget(page);
+        self.idb.gone(|c| c.page == page);
         if self.is_frame_page(page) && self.pages.get(&page).is_some_and(|p| p.tree.audible) {
             let mut deferred = std::mem::take(&mut self.deferred);
             self.page_audible(page, false, &mut deferred);
@@ -624,6 +625,7 @@ impl Processes {
         let enabled = scripts_allowed && self.scripts.allows(&policy_url);
         self.media.close_page(page);
         self.ports.forget(page);
+        self.idb.gone(|c| c.page == page);
         let origin = ctx.origin.serialize();
         let secure = ctx.origin.is_potentially_trustworthy() && self.pages.get(&top).and_then(|t| t.ctx.as_ref()).is_some_and(|c| c.origin.is_potentially_trustworthy());
         let base = if ctx.url.scheme() == "about" { parent_url.as_str().to_string() } else { String::new() };
@@ -639,13 +641,12 @@ impl Processes {
         p.ctx = Some(ctx);
         let p = self.pages.get(&page)?;
         let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, String::new(), 1);
-        // Donde las cookies de terceros estan bloqueadas, el documento ni las ve ni las escribe;
-        // si hay otro sitio por medio, solo ve las que admiten uso entre sitios.
+        // Donde las cookies de terceros estan bloqueadas, el documento solo ve y escribe las
+        // particionadas; si hay otro sitio por medio, solo las que admiten uso entre sitios.
         let cross = self.cross_site(page);
         let (mut third_party, mut seen) = (false, None);
         if let Some((c, url)) = p.ctx.as_ref().and_then(|c| Some((c, c.network_url()?))) {
-            use rsm_net::cookies::{CookieContext, SameSiteContext};
-            let cc = CookieContext { url: &url, top_level_site: &c.top_site, same_site: if cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite }, http_api: false };
+            let cc = super::storage_access::script_cookies(p, c, &url, cross);
             third_party = p.net.client.cookies().blocks(&cc);
             seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
         }
@@ -653,7 +654,7 @@ impl Processes {
         if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, .. } = &mut context {
             *cookies_allowed = enabled && !opaque;
             *e = enabled;
-            *cookies = seen.filter(|_| *cookies_allowed && !third_party).unwrap_or_default();
+            *cookies = seen.filter(|_| *cookies_allowed).unwrap_or_default();
         }
         self.send_page(page, context);
         let name: String = name.chars().take(256).collect();

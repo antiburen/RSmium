@@ -1,0 +1,3 @@
+# Formato de `cargo fmt` (lo comprueba `cargo x comprobar`). Lineas largas como el resto del codigo.
+max_width = 160
+use_small_heuristics = "Max"

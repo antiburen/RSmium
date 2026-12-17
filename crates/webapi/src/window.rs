@@ -309,6 +309,7 @@ impl Window {
                     let _ = crate::events::report_exception(&cx2, rt, v);
                 }
             }
+            crate::idb::after_task(&cx2, rt);
         }));
         let t = self.cx.hp().trampoline.get(&self.rt);
         let r = self.rt.call_function(t, Value::UNDEFINED, &[]);
@@ -317,7 +318,9 @@ impl Window {
         }
         if self.cx.terminated.replace(false) && !crate::worker::closing(&self.cx) {
             self.rt.interrupt_handle().clear();
-            self.cx.console(crate::host::ConsoleLevel::Error, "A script exceeded its time budget and was stopped.");
+            let trace = self.rt.take_timeout_trace();
+            let msg = "A script exceeded its time budget and was stopped.";
+            self.cx.console(crate::host::ConsoleLevel::Error, &if trace.is_empty() { msg.to_string() } else { format!("{msg}\n{}", trace.trim_end()) });
         }
         self.after_task();
         out.borrow_mut().take()
@@ -544,6 +547,15 @@ impl Window {
             }
         });
     }
+    /// Novedad de una conexion abierta con [`Host::ws_open`].
+    pub fn ws_notice(&mut self, id: crate::WsId, notice: crate::WsNotice) {
+        if crate::worker::route_ws(&self.cx, id, &notice) {
+            return;
+        }
+        self.run(move |cx, rt| {
+            let _ = crate::websocket::on_notice(cx, rt, id, notice);
+        });
+    }
     /// Da por fallidas todas las peticiones de scripts pendientes (sin red).
     pub fn fail_pending_fetches(&mut self) {
         let mut ids: Vec<crate::RequestId> = self.cx.page.borrow().scripts.fetches.keys().copied().collect();
@@ -686,7 +698,7 @@ impl Window {
     /// tiene workers vivos.
     pub fn blocks_back_forward_cache(&self) -> bool {
         let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
-        unload || self.worker_threads() > 0
+        unload || self.worker_threads() > 0 || self.cx.idb.busy.get()
     }
     /// `pagehide` y `unload` antes de descartar la pagina.
     pub fn unload(&mut self) {
@@ -778,6 +790,15 @@ impl Window {
             let _ = crate::frames::receive(cx, rt, source, &origin, items);
         });
     }
+    /// Respuestas de IndexedDB del navegador (ver [`Host::idb_send`]): `ctx` 0 es esta ventana;
+    /// otro, el worker con ese numero.
+    pub fn idb_message(&mut self, ctx: u32, data: &[u8]) {
+        if ctx == 0 {
+            crate::idb::receive(&self.cx, data);
+        } else {
+            crate::worker::idb_to_worker(&self.cx, ctx, data);
+        }
+    }
     /// Mensaje de otra ventana para un puerto que esta aqui (ver [`Host::port_message`]).
     pub fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)]) {
         crate::worker::port_from_window(&self.cx, port, data, ports);
@@ -798,6 +819,12 @@ impl Window {
     /// `node` deja de usar su `MediaSource`, si tenia.
     pub fn media_source_detach(&mut self, node: NodeId) {
         self.run(move |cx, rt| crate::mse::detach(cx, rt, node));
+    }
+
+    /// El navegador respondio a `document.requestStorageAccess()` (la peticion `id` que paso
+    /// por [`crate::Host::request_storage_access`]).
+    pub fn storage_access_reply(&mut self, id: u32, granted: bool) {
+        self.run(move |cx, _| crate::document::storage_access_reply(cx, id, granted));
     }
 
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
@@ -1004,6 +1031,7 @@ pub(crate) fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, 
     crate::worker::install(&cx, rt, worker).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::canvas::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     setup_global(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    crate::idb::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     cx.realm.set(Some(rt.current_realm()));
     Ok(cx)
 }

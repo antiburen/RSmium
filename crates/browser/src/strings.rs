@@ -118,6 +118,38 @@ pub fn cookies_in_use(n: usize) -> String {
     }
 }
 
+// Cookies de terceros
+pub const THIRD_PARTY_COOKIES: &str = "Cookies de terceros";
+pub const TP_BLOCKED_TITLE: &str = "Cookies de terceros bloqueadas";
+pub const TP_ALLOWED_TITLE: &str = "Cookies de terceros permitidas";
+pub const TP_BLOCKED_TEXT: &str = "Este sitio no puede usar cookies ni datos de otros sitios. Si algo no funciona, como iniciar sesión con otro servicio, puedes permitirlas solo aquí.";
+pub const TP_ALLOWED_TEXT: &str = "Los sitios incrustados en este pueden usar sus cookies y datos. Si lo quitas, volverán a bloquearse.";
+pub const TP_ALLOW_BUTTON: &str = "Permitir cookies de terceros";
+pub const TP_BLOCK_BUTTON: &str = "Volver a bloquearlas";
+pub const SET_THIRD_PARTY_TEXT: &str = "Bloqueadas en todos los sitios salvo en los de esta lista. Las cookies particionadas se permiten, separadas por sitio.";
+pub const SET_THIRD_PARTY_NONE: &str = "No hay excepciones ni accesos recordados.";
+
+/// Lista corta de sitios: los primeros y cuantos mas hay.
+pub fn tp_sites(hosts: &[String]) -> String {
+    let shown: Vec<&str> = hosts.iter().take(3).map(String::as_str).collect();
+    match hosts.len().saturating_sub(3) {
+        0 => format!("Bloqueadas: {}", shown.join(", ")),
+        n => format!("Bloqueadas: {} y {n} más", shown.join(", ")),
+    }
+}
+
+pub fn tp_exception(host: &str) -> String {
+    format!("Permitidas en {host}")
+}
+
+pub fn tp_access(embedded: &str, top: &str, granted: bool) -> String {
+    format!("{embedded} dentro de {top}: acceso {}", if granted { ALLOWED } else { BLOCKED })
+}
+
+pub fn storage_access_prompt(top: &str) -> String {
+    format!("Usar sus cookies e información mientras navegas por {top}")
+}
+
 // Marcadores
 pub const BOOKMARK_ADDED: &str = "Marcador añadido";
 pub const BOOKMARK_REMOVED: &str = "Marcador eliminado";
@@ -151,6 +183,7 @@ pub fn permission_name(k: PermissionKind) -> &'static str {
         PermissionKind::ClipboardRead => "Ver el texto y las imágenes copiados en el portapapeles",
         PermissionKind::Midi => "Usar tus dispositivos MIDI",
         PermissionKind::PersistentStorage => "Almacenar datos de forma persistente",
+        PermissionKind::StorageAccess => "Usar cookies e información del sitio",
     }
 }
 
@@ -163,6 +196,7 @@ pub fn permission_short(k: u32) -> String {
         4 => "Portapapeles",
         5 => "MIDI",
         6 => "Almacenamiento",
+        7 => "Cookies de terceros",
         _ => "Permiso",
     }
     .into()
@@ -219,6 +253,23 @@ pub const SET_WEBM_TEXT: &str = "Windows solo carga estos códecs en un proceso 
 pub const SET_PRIVACY: &str = "Privacidad y seguridad";
 pub const SET_PRIVACY_TEXT: &str = "Siempre activos: HTTPS primero, cookies de terceros bloqueadas, almacenamiento separado por sitio, sin sugerencias remotas ni telemetría.";
 pub const SET_ABOUT: &str = "Acerca de RSmium";
+pub const SET_SYSTEM: &str = "Sistema";
+pub const SET_GPU: &str = "Usar aceleración por hardware cuando esté disponible";
+pub const SET_GPU_TEXT: &str = "La composición de las ventanas y el vídeo usan la tarjeta gráfica en un proceso aislado, sin red ni acceso a tus archivos. El cambio se aplica al reiniciar RSmium.";
+
+/// Estado de la aceleración por hardware para Configuración.
+pub fn gpu_status(status: &crate::host::gpu::GpuStatus, enabled: bool) -> String {
+    use crate::host::gpu::GpuStatus;
+    match status {
+        GpuStatus::Off if enabled => "Se activará al reiniciar.".into(),
+        GpuStatus::Off => "Desactivada: todo se dibuja y decodifica en el procesador.".into(),
+        GpuStatus::Starting => "Iniciando…".into(),
+        GpuStatus::Idle => "Se iniciará cuando haga falta.".into(),
+        GpuStatus::Running(_) if !enabled => "Se desactivará al reiniciar.".into(),
+        GpuStatus::Running(a) => format!("En uso: {}{}", a.description, if a.dxva_h264 { ", con decodificación de vídeo H.264" } else { "" }),
+        GpuStatus::Unavailable(why) => format!("No disponible: {why}"),
+    }
+}
 
 pub fn about(version: &str) -> String {
     format!("RSmium {version}, navegador escrito desde cero en Rust. Motor de páginas provisional.")
@@ -231,6 +282,7 @@ pub const CLEAR_HISTORY: &str = "Historial de navegación";
 pub const CLEAR_COOKIES: &str = "Cookies y otros datos de sitios";
 pub const CLEAR_CACHE: &str = "Archivos e imágenes almacenados en caché";
 pub const CLEAR_DOWNLOADS: &str = "Historial de descargas";
+pub const CLEAR_SITE_SETTINGS: &str = "Permisos y excepciones de sitios";
 pub const CLEAR_BUTTON: &str = "Borrar datos";
 
 // Errores
