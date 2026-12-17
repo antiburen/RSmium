@@ -245,6 +245,11 @@ pub(crate) struct Tree {
     pub rebuilt: usize,
 }
 
+/// Estilo de un `::before` o `::after` que genera caja: con `display: none` no hay ninguna.
+fn shown_pseudo(styles: &StyleEngine, node: NodeId, p: PseudoElement) -> Option<Rc<ComputedStyle>> {
+    styles.pseudo_style(node, p).filter(|s| s.layout.display != Display::None)
+}
+
 impl Tree {
     pub fn new() -> Self {
         Self {
@@ -737,7 +742,7 @@ impl Tree {
         if style.layout.display == Display::Contents && !is_root && !maybe_replaced(e) {
             s.bx = NONE;
             let pseudo =
-                [PseudoElement::Before, PseudoElement::After].map(|p| styles.pseudo_style(node, p));
+                [PseudoElement::Before, PseudoElement::After].map(|p| shown_pseudo(styles, node, p));
             let [before, after] = pseudo.clone();
             if pseudo.iter().any(Option::is_some) {
                 self.loose.insert(node, pseudo);
@@ -851,12 +856,12 @@ impl Tree {
             });
             pre.extend(m);
         }
-        if let Some(p) = styles.pseudo_style(node, PseudoElement::Before) {
+        if let Some(p) = shown_pseudo(styles, node, PseudoElement::Before) {
             let p = prior(self, Part::Before)
                 .unwrap_or_else(|| self.pseudo_box(src, node, Part::Before, p));
             pre.push(p);
         }
-        if let Some(p) = styles.pseudo_style(node, PseudoElement::After) {
+        if let Some(p) = shown_pseudo(styles, node, PseudoElement::After) {
             f.after = Some((node, p));
         }
         if let Some(label) = button_label(e) {

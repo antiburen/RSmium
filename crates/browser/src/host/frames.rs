@@ -101,6 +101,11 @@ pub(super) struct Node {
     focus: Option<PageId>,
     /// Pagina del dialogo abierto.
     dialog: Option<PageId>,
+    /// El usuario silencio la pestana.
+    muted: bool,
+    // --- En cualquier pagina ---
+    /// Esta sonando.
+    audible: bool,
 }
 
 pub(super) enum FrameEv {
@@ -344,9 +349,20 @@ impl Processes {
         }
     }
 
+    /// Lo que el resto de la pestana debe saber de una pagina que se va.
+    fn leave(&mut self, page: PageId) {
+        self.ports.forget(page);
+        if self.is_frame_page(page) && self.pages.get(&page).is_some_and(|p| p.tree.audible) {
+            let mut deferred = std::mem::take(&mut self.deferred);
+            self.page_audible(page, false, &mut deferred);
+            self.deferred = deferred;
+        }
+    }
+
     /// La pagina se cierra: si era el documento de un marco, el marco queda vacio.
     pub(super) fn page_closing(&mut self, page: PageId) {
         self.drop_frames(page);
+        self.leave(page);
         if let Some((id, top)) = self.frame_of(page).map(|f| (f.0, f.1.top)) {
             if let Some(f) = self.frames.get_mut(&id) {
                 f.page = None;
@@ -359,6 +375,7 @@ impl Processes {
     /// pestana sigue, con el marco vacio.
     pub(super) fn page_lost(&mut self, page: PageId, out: &mut Vec<PageEvent>) -> bool {
         self.drop_frames(page);
+        self.leave(page);
         let Some((id, top)) = self.frame_of(page).map(|f| (f.0, f.1.top)) else { return false };
         if let Some(f) = self.frames.get_mut(&id) {
             f.page = None;
@@ -580,6 +597,9 @@ impl Processes {
                 let page = self.create_page(PageOptions { key, net, width: w, height: h, scale, zoom, visible }).ok()?;
                 self.pages.get_mut(&page)?.tree.link = Some(id);
                 self.frames.get_mut(&id)?.page = Some(page);
+                if self.pages.get(&top).is_some_and(|t| t.tree.muted) {
+                    self.media.set_page_muted(page, true);
+                }
                 self.layout_children(parent);
                 page
             }
@@ -591,6 +611,8 @@ impl Processes {
         // vienen de ella siguen al que los contiene.
         let policy_url = if matches!(ctx.url.scheme(), "http" | "https") { ctx.url.clone() } else { parent_url.clone() };
         let enabled = scripts_allowed && self.scripts.allows(&policy_url);
+        self.media.close_page(page);
+        self.ports.forget(page);
         let origin = ctx.origin.serialize();
         let secure = ctx.origin.is_potentially_trustworthy() && self.pages.get(&top).and_then(|t| t.ctx.as_ref()).is_some_and(|c| c.origin.is_potentially_trustworthy());
         let base = if ctx.url.scheme() == "about" { parent_url.as_str().to_string() } else { String::new() };
@@ -624,7 +646,7 @@ impl Processes {
         }
         self.send_page(page, context);
         let name: String = name.chars().take(256).collect();
-        self.send_page(page, ToRenderer::FrameContext { page, doc, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party });
+        self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party });
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some((page, doc))
     }
 
@@ -736,7 +758,7 @@ impl Processes {
 
     /// `postMessage` entre ventanas. El origen que ve el destino es el que el navegador
     /// conoce del remitente, y el destino solo lo recibe si su origen es el exigido.
-    pub(super) fn on_post_message(&mut self, page: PageId, target: &WindowRef, target_origin: &str, data: Bytes) {
+    pub(super) fn on_post_message(&mut self, page: PageId, target: &WindowRef, target_origin: &str, data: Bytes, ports: &[(u64, u64)]) {
         let Some(to) = self.resolve(page, target) else { return };
         let (Some(from), Some(dest)) = (self.pages.get(&page).and_then(|p| p.ctx.as_ref()), self.pages.get(&to)) else { return };
         let Some(dctx) = dest.ctx.as_ref() else { return };
@@ -754,8 +776,56 @@ impl Processes {
             (Some((_, s)), _) if s.parent == to => WindowRef::Child { frame: s.key },
             (Some((id, _)), _) => WindowRef::Frame { id },
         };
-        let m = ToRenderer::FrameMessage { page: to, doc: dest.doc, source, origin: from.origin.serialize(), data };
-        self.send_page(to, m);
+        let (doc, origin) = (dest.doc, from.origin.serialize());
+        let Some(ports) = self.ports.translate(page, to, ports) else { return };
+        self.send_page(to, ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
+    }
+
+    /// Mensaje para un puerto que esta en otra ventana. Solo llega si el navegador dio ese
+    /// puerto (o su par) a `page`.
+    pub(super) fn on_port_message(&mut self, page: PageId, port: u64, data: Bytes, ports: &[(u64, u64)]) {
+        let Some((to, port)) = self.ports.target(page, port) else { return };
+        let Some(doc) = self.pages.get(&to).map(|p| p.doc) else { return };
+        let Some(ports) = self.ports.translate(page, to, ports) else { return };
+        self.send_page(to, ToRenderer::PortMessage { page: to, doc, port, data, ports });
+    }
+
+    // ---- sonido ----
+
+    /// Una pagina empezo a sonar o callo: quien suena, para el usuario, es la pestana.
+    pub(super) fn page_audible(&mut self, page: PageId, audible: bool, out: &mut Vec<PageEvent>) {
+        let top = self.top_of(page);
+        let was = self.tab_audible(top);
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.tree.audible = audible;
+        }
+        let is = self.tab_audible(top);
+        if was != is {
+            out.push(PageEvent::Audible { page: top, audible: is });
+        }
+    }
+
+    fn tab_audible(&self, top: PageId) -> bool {
+        let sounds = |p: PageId| self.pages.get(&p).is_some_and(|p| p.tree.audible);
+        sounds(top) || self.frames.values().filter(|f| f.top == top).filter_map(|f| f.page).any(sounds)
+    }
+
+    /// Silencia una pestana entera, con sus marcos presentes y futuros.
+    pub fn set_tab_muted(&mut self, top: PageId, muted: bool) {
+        if let Some(t) = self.pages.get_mut(&top) {
+            t.tree.muted = muted;
+        }
+        self.media.set_page_muted(top, muted);
+        for p in self.frames.values().filter(|f| f.top == top).filter_map(|f| f.page) {
+            self.media.set_page_muted(p, muted);
+        }
+    }
+
+    /// El elemento de un marco perdio su caja o la recupero.
+    pub(super) fn on_frame_rendered(&mut self, page: PageId, key: u32, rendered: bool) {
+        if let Some(child) = self.child_frame(page, key).and_then(|f| self.frames.get(&f)?.page) {
+            self.send_page(child, ToRenderer::FrameRendered { page: child, rendered });
+        }
     }
 
     fn find_named(&self, top: PageId, name: &str) -> Option<FrameId> {

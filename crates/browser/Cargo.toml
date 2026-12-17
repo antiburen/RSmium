@@ -16,6 +16,7 @@ rsm-text.workspace = true
 rsm-gfx.workspace = true
 rsm-protocol.workspace = true
 rsm-engine.workspace = true
+rsm-media.workspace = true
 
 [lints]
 workspace = true

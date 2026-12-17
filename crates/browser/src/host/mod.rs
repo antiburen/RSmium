@@ -10,6 +10,10 @@ pub mod broker;
 pub mod embed;
 pub mod fonts;
 mod frames;
+pub mod media;
+mod mediastream;
+pub mod mixer;
+mod ports;
 pub mod scripts;
 mod vsync;
 
@@ -57,6 +61,8 @@ pub struct HostConfig {
     pub max_font_requests: u32,
     /// Escribe la consola de las paginas en stderr.
     pub log_console: bool,
+    /// Procesos de medios y salida de audio.
+    pub media: media::MediaConfig,
 }
 
 impl Default for HostConfig {
@@ -73,6 +79,7 @@ impl Default for HostConfig {
             message_rate: 2_000,
             max_font_requests: 512,
             log_console: false,
+            media: media::MediaConfig::default(),
         }
     }
 }
@@ -190,6 +197,10 @@ pub enum PageEvent {
     /// `location.reload()` de la pagina.
     Reload { page: PageId },
     Gone { page: PageId, reason: GoneReason },
+    /// La pagina empezo o dejo de emitir sonido.
+    Audible { page: PageId, audible: bool },
+    /// Un video de la pagina pide ocupar toda la pantalla, o deja de hacerlo.
+    Fullscreen { page: PageId, on: bool },
 }
 
 /// Memoria de un proceso renderer.
@@ -207,6 +218,7 @@ enum HostMsg {
     FetchDone { host: u32, page: PageId, request: RequestId },
     /// Novedad de la descarga del documento de un marco.
     Frame { frame: rsm_protocol::FrameId, nav: u64, ev: frames::FrameEv },
+    Media(media::HubEvent),
 }
 
 #[derive(Default)]
@@ -295,8 +307,11 @@ pub struct Processes {
     /// Marcos de todas las pestanas (ver [`frames`]).
     frames: HashMap<rsm_protocol::FrameId, frames::Frame>,
     next_frame: rsm_protocol::FrameId,
+    /// Canales de mensajes entre ventanas.
+    ports: ports::Ports,
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     deferred: Vec<PageEvent>,
+    pub media: media::MediaHub,
 }
 
 /// Mensajes maximos procesados por llamada a `poll`.
@@ -325,12 +340,16 @@ fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
 impl Processes {
     pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
+        let inbox = Inbox::new(waker);
+        let events = inbox.clone();
+        let media = media::MediaHub::new(cfg.media.clone(), Arc::new(move |e| events.push(HostMsg::Media(e))));
+        media.probe();
         Processes {
             cfg,
             hosts: HashMap::new(),
             by_key: HashMap::new(),
             pages: HashMap::new(),
-            inbox: Inbox::new(waker),
+            inbox,
             fonts,
             font_server,
             next_host: 1,
@@ -345,7 +364,9 @@ impl Processes {
             vsync: vsync::Vsync::new(),
             frames: HashMap::new(),
             next_frame: 1,
+            ports: ports::Ports::default(),
             deferred: Vec::new(),
+            media,
         }
     }
 
@@ -399,6 +420,9 @@ impl Processes {
         };
         let _ = chan.send(init.encode());
         let _ = chan.send(self.scripts.environment().encode());
+        if let Some(f) = self.media.formats() {
+            let _ = chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
+        }
         let now = Instant::now();
         self.hosts.insert(
             id,
@@ -474,6 +498,7 @@ impl Processes {
         for c in p.fetches.values() {
             c.cancel();
         }
+        self.media.forget_page(page);
         let _ = self.send(p.host, ToRenderer::ClosePage { page });
         let empty = if let Some(h) = self.hosts.get_mut(&p.host) {
             h.pages.retain(|&x| x != page);
@@ -495,6 +520,7 @@ impl Processes {
             if self.by_key.get(&h.key) == Some(&id) {
                 self.by_key.remove(&h.key);
             }
+            self.media.close_host(id);
             // Margen breve para salir por si mismo; despues el job lo termina.
             let _ = h.process.wait(Some(Duration::from_millis(200)));
             h.chan.close();
@@ -516,6 +542,7 @@ impl Processes {
         }
         h.chan.close();
         let _ = h.process.kill();
+        self.media.close_host(id);
         for page in h.pages {
             if !self.pages.contains_key(&page) {
                 // Era un marco de otra pagina de este renderer, que ya se llevo por delante.
@@ -523,6 +550,7 @@ impl Processes {
             }
             // Si era un marco, la pestana que lo contiene sigue con el marco vacio.
             let frame = self.page_lost(page, out);
+            self.media.forget_page(page);
             if let Some(p) = self.pages.remove(&page) {
                 for c in p.fetches.values() {
                     c.cancel();
@@ -614,12 +642,14 @@ impl Processes {
         self.next_doc += 1;
         // Los marcos del documento anterior se van con el.
         self.drop_frames(page);
+        self.ports.forget(page);
         self.set_csp(page, head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect());
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
             c.cancel();
         }
         p.fetches.clear();
+        self.media.close_page(page);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;
@@ -688,6 +718,7 @@ impl Processes {
             p.content = None;
         }
         let host = p.host;
+        self.media.set_page_visible(page, visible);
         self.send_page(page, ToRenderer::Visibility { page, visible });
         if visible {
             self.make_surface(page);
@@ -802,6 +833,16 @@ impl Processes {
                         Err(e) => self.on_channel_error(host, e, out),
                     }
                 }
+                HostMsg::Media(media::HubEvent::Audible { page, audible }) => {
+                    if self.pages.contains_key(&page) {
+                        self.page_audible(page, audible, out);
+                    }
+                }
+                HostMsg::Media(media::HubEvent::Formats(f)) => {
+                    for h in self.hosts.values() {
+                        let _ = h.chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
+                    }
+                }
                 HostMsg::FetchDone { host, page, request } => {
                     if let Some(p) = self.pages.get_mut(&page) {
                         p.fetches.remove(&request);
@@ -865,6 +906,7 @@ impl Processes {
         }
         if now.duration_since(self.last_memory_check) >= Duration::from_secs(2) {
             self.last_memory_check = now;
+            self.media.housekeeping(now);
             let over: Vec<u32> = self
                 .hosts
                 .iter()
@@ -939,6 +981,9 @@ impl Processes {
             | B::FindResult { page, .. }
             | B::CancelFetch { page, .. }
             | B::ClipboardWrite { page, .. }
+            | B::MediaCommand { page, .. }
+            | B::MediaClose { page, .. }
+            | B::Fullscreen { page, .. }
             | B::TextInputState { page, .. } => (*page, None),
             B::TitleChanged { page, doc, .. }
             | B::FaviconChanged { page, doc, .. }
@@ -953,11 +998,15 @@ impl Processes {
             | B::Console { page, doc, .. }
             | B::PermissionRequest { page, doc, .. }
             | B::Fetch { page, doc, .. }
+            | B::MediaOpen { page, doc, .. }
             | B::HistoryGo { page, doc, .. }
             | B::Reload { page, doc, .. }
             | B::FrameNavigate { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
+            | B::PortMessage { page, doc, .. }
+            | B::PortClose { page, doc, .. }
+            | B::FrameRendered { page, doc, .. }
             | B::NavigateFrame { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. } => (*page, Some(*doc)),
             B::FramePlacements { page, .. } => (*page, None),
@@ -1005,7 +1054,15 @@ impl Processes {
             B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, .. } => return self.on_frame_navigate(page, frame, &url, srcdoc, name, sandbox, referrer_policy),
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
-            B::PostMessage { target, target_origin, data, .. } => return self.on_post_message(page, &target, &target_origin, data),
+            B::PostMessage { data, ports, .. } | B::PortMessage { data, ports, .. } if !rsm_engine::host::validate_message(&data.0, ports.len()) => {
+                return self.violation(host_id, "mensaje entre ventanas mal formado".into(), out);
+            }
+            B::PostMessage { target, target_origin, data, ports, .. } => return self.on_post_message(page, &target, &target_origin, data, &ports),
+            B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports),
+            B::PortClose { port, .. } => return self.ports.close(page, port),
+            B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
+            // Los marcos aun no tienen pantalla completa: su video ocupa el marco.
+            B::Fullscreen { .. } if framed => return,
             B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, .. } => {
                 return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, user_gesture, replace, out);
             }
@@ -1210,6 +1267,35 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::Failed));
                 }
             }
+            B::MediaOpen { player, url, cors, mime, .. } => {
+                let Some(ctx) = &p.ctx else { return };
+                use rsm_protocol::{CacheMode, Credentials, Destination, MediaCors, RedirectMode, ReferrerPolicy, RequestMode};
+                let (mode, credentials) = match cors {
+                    MediaCors::None => (RequestMode::NoCors, Credentials::Include),
+                    MediaCors::Anonymous => (RequestMode::Cors, Credentials::SameOrigin),
+                    MediaCors::UseCredentials => (RequestMode::Cors, Credentials::Include),
+                };
+                let req = broker::build_request(ctx, &url, "GET", &[], None, Destination::Media, mode, credentials, CacheMode::Default, RedirectMode::Follow, ReferrerPolicy::Default);
+                match req {
+                    Ok(r) => {
+                        let Some(h) = self.hosts.get(&host_id) else { return };
+                        self.media.open(host_id, page, player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime);
+                    }
+                    Err(broker::Reject::Policy(why)) => {
+                        push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
+                        let event = rsm_protocol::MediaEvent::Error { code: 4, message: why.into() };
+                        let _ = self.send(host_id, ToRenderer::MediaEvent { page, player, event });
+                    }
+                }
+            }
+            B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
+            B::MediaClose { player, .. } => self.media.close(page, player),
+            // Entrar exige un gesto reciente del usuario en esa pagina; salir, no.
+            B::Fullscreen { on, .. } => {
+                if !on || (p.visible && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION)) {
+                    out.push(PageEvent::Fullscreen { page, on });
+                }
+            }
             B::CancelFetch { request, .. } => {
                 if let Some(c) = p.fetches.remove(&request) {
                     c.cancel();
@@ -1246,6 +1332,7 @@ impl Processes {
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
+            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } => {}
         }
     }
 }

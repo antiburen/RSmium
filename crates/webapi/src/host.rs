@@ -9,6 +9,7 @@
 
 use rsm_dom::{Document, NodeId};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Rectangulo en px CSS, relativo al viewport salvo que se indique otra cosa.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -111,6 +112,86 @@ pub enum StorageError {
     Quota,
     /// Almacenamiento no disponible para este documento: `SecurityError`.
     Denied,
+}
+
+/// Estado de un elemento `<audio>` o `<video>`, tal como lo ven los scripts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaState {
+    pub paused: bool,
+    pub ended: bool,
+    pub seeking: bool,
+    pub muted: bool,
+    pub network: u8,
+    pub ready: u8,
+    pub current_time: f64,
+    /// `NaN` si no se conoce.
+    pub duration: f64,
+    pub volume: f64,
+    pub rate: f64,
+    pub default_rate: f64,
+    pub current_src: String,
+    /// Codigo y mensaje de `MediaError`.
+    pub error: Option<(u8, String)>,
+    pub width: u32,
+    pub height: u32,
+}
+impl Default for MediaState {
+    fn default() -> Self {
+        MediaState {
+            paused: true,
+            ended: false,
+            seeking: false,
+            muted: false,
+            network: 0,
+            ready: 0,
+            current_time: 0.0,
+            duration: f64::NAN,
+            volume: 1.0,
+            rate: 1.0,
+            default_rate: 1.0,
+            current_src: String::new(),
+            error: None,
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+/// Tramos de tiempo de un elemento multimedia.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaRanges {
+    Buffered,
+    Played,
+    Seekable,
+}
+
+/// Lo que un script pide a un elemento multimedia.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MediaAction {
+    /// `load()`.
+    Load,
+    /// El atributo `src` cambio.
+    Source,
+    /// `play()`: el resultado llega con [`MediaNotice`] y este identificador.
+    Play { promise: u32 },
+    Pause,
+    Seek(f64),
+    Rate(f64),
+    DefaultRate(f64),
+    Volume(f64),
+    Muted(bool),
+}
+
+/// Lo que el integrador cuenta a los scripts de un elemento multimedia (ver
+/// [`crate::Window::media_notice`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaNotice {
+    /// Evento simple, sin burbuja.
+    Fire(&'static str),
+    /// Promesas de `play()` que se cumplen.
+    Resolve(Vec<u32>),
+    /// Promesas que se rechazan con un `DOMException` de ese nombre y mensaje.
+    Reject(Vec<u32>, &'static str, &'static str),
 }
 
 /// Algoritmos de `crypto.subtle.digest`.
@@ -298,6 +379,27 @@ pub trait Host {
         let _ = (doc, node, forced);
     }
 
+    // ---- medios ----
+    /// Estado de un `<audio>` o `<video>`. `None` si no se reproducen medios.
+    fn media_state(&mut self, doc: &Document, node: NodeId) -> Option<MediaState> {
+        let _ = (doc, node);
+        None
+    }
+    fn media_ranges(&mut self, doc: &Document, node: NodeId, kind: MediaRanges) -> Vec<(f64, f64)> {
+        let _ = (doc, node, kind);
+        Vec::new()
+    }
+    /// Ejecuta una orden. `false` si el valor no se admite.
+    fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool {
+        let _ = (doc, node, action);
+        true
+    }
+    /// `canPlayType`: `""`, `"maybe"` o `"probably"`.
+    fn can_play_type(&mut self, mime: &str) -> &'static str {
+        let _ = mime;
+        ""
+    }
+
     // ---- estilos ----
     /// Estilo computado (resolviendo `restyle` si hace falta). `pseudo` es
     /// `before`, `after`, `marker`...
@@ -348,8 +450,18 @@ pub trait Host {
     }
     /// `postMessage` a otra ventana, ya serializado. `target_origin` es `*` o un origen. El
     /// origen del remitente lo pone el navegador.
-    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>) {
-        let _ = (target, target_origin, data);
+    ///
+    /// `ports` son los puertos que lleva: (identificador, el de su otro extremo).
+    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        let _ = (target, target_origin, data, ports);
+    }
+    /// Mensaje para el puerto `port`, que esta en otra ventana.
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        let _ = (port, data, ports);
+    }
+    /// El puerto `port`, que esta en otra ventana, ya no tiene a nadie al otro lado.
+    fn port_close(&mut self, port: u64) {
+        let _ = port;
     }
     /// Navega otra ventana (`otra.location = url`).
     fn navigate_window(&mut self, target: WindowRef, url: &str, replace: bool, user_gesture: bool) {
@@ -431,6 +543,33 @@ pub trait Host {
         None
     }
 
+    /// Servicios que pueden usarse desde otros hilos (workers). Sin ellos no hay workers:
+    /// `new Worker` lanza `NotSupportedError`.
+    fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>> {
+        None
+    }
+
+    // ---- canvas ----
+    /// Lienzo nuevo para un contexto 2D. Sin el, `getContext('2d')` da un contexto sin pixeles.
+    fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>> {
+        None
+    }
+    /// Imagen actual de un `<img>` (o fotograma de un `<video>`) para dibujarla, y si es del
+    /// mismo origen o paso CORS (si no, contamina el lienzo). `None` si aun no esta decodificada.
+    fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<(crate::Bitmap, bool)> {
+        let _ = (doc, node);
+        None
+    }
+    /// Nuevo contenido de un `<canvas>` (`None`: sin pixeles).
+    fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>) {
+        let _ = (doc, node, frame);
+    }
+    /// Decodifica una imagen (`createImageBitmap(blob)`).
+    fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap> {
+        let _ = bytes;
+        None
+    }
+
     // ---- avisos de mutacion (para `StyleEngine` y el layout) ----
     /// Un nodo (con su subarbol) entro en el arbol.
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {
@@ -470,4 +609,25 @@ pub struct SheetInfo {
     pub title: Option<String>,
     pub media: String,
     pub disabled: bool,
+}
+
+/// Lo que un worker necesita del integrador desde su propio hilo.
+pub trait ThreadServices: Send + Sync {
+    /// Aleatoriedad del sistema (CNG), como [`Host::random_bytes`].
+    fn random_bytes(&self, out: &mut [u8]);
+    fn digest(&self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
+        let _ = (algorithm, data);
+        None
+    }
+    /// Un worker dejo algo para la pagina: el integrador debe volver a consultar
+    /// [`crate::Window::next_wakeup`] (y ejecutar sus tareas) cuanto antes.
+    fn wake(&self);
+    /// Lienzo para un `OffscreenCanvas` del worker.
+    fn canvas_backend(&self) -> Option<Box<dyn crate::CanvasBackend>> {
+        None
+    }
+    fn decode_image(&self, bytes: &[u8]) -> Option<crate::Bitmap> {
+        let _ = bytes;
+        None
+    }
 }

@@ -1,0 +1,522 @@
+//! Reproduccion extremo a extremo con procesos reales: navegador, renderer y proceso de
+//! medios en sus sandbox, contra un servidor local con peticiones de rango.
+//!
+//! Los archivos se generan aqui con los codificadores del sistema. No suena nada: el audio va
+//! siempre a un sumidero nulo que mide las muestras ([`MediaConfig::null_audio`]).
+
+use rsm_net::{Client, Config, Request};
+use rsm_protocol::{InputEvent, Modifiers, MouseButton};
+use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
+use rsm_sys::sandbox;
+use rsm_url::Url;
+use rsmium::host::fonts::FontShare;
+use rsmium::host::media::MediaConfig;
+use rsmium::host::{HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
+use rsmium::storage::LocalStorage;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const W: u32 = 320;
+const H: u32 = 180;
+const FPS: u32 = 30;
+const SECONDS: u32 = 3;
+
+#[test]
+fn engine_child_entry() {
+    if sandbox::is_sandboxed_child() {
+        rsmium::renderer::child_main(rsmium::renderer::ENGINE);
+    }
+}
+
+#[test]
+fn media_child_entry() {
+    if sandbox::is_sandboxed_child() {
+        rsmium::media::child_entry();
+    }
+}
+
+/// Video gris: oscuro el primer segundo, medio el segundo y claro el tercero. Con un tono.
+fn clip() -> &'static [u8] {
+    static V: OnceLock<Vec<u8>> = OnceLock::new();
+    V.get_or_init(|| make("clip.mp4", true))
+}
+
+/// El mismo video sin pista de audio.
+fn mute_clip() -> &'static [u8] {
+    static V: OnceLock<Vec<u8>> = OnceLock::new();
+    V.get_or_init(|| make("mudo.mp4", false))
+}
+
+fn luma(second: u32) -> u8 {
+    [50, 120, 200][second.min(2) as usize]
+}
+
+fn make(name: &str, sound: bool) -> Vec<u8> {
+    let dir = std::env::temp_dir().join(format!("rsmium-medios-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    let mut w = MediaWriter::create(&path).unwrap();
+    let v = w.add_h264(W, H, FPS, 300_000).unwrap();
+    let a = sound.then(|| w.add_aac(48_000, 2).unwrap());
+    let dur = TICKS_PER_SECOND / i64::from(FPS);
+    for f in 0..FPS * SECONDS {
+        let mut frame = vec![luma(f / FPS); (W * H) as usize];
+        frame.resize((W * H * 3 / 2) as usize, 128);
+        w.write(v, &frame, i64::from(f) * dur, dur).unwrap();
+        if let Some(a) = a {
+            let per = 48_000 / FPS;
+            let pcm: Vec<u8> = (f * per..(f + 1) * per)
+                .flat_map(|i| {
+                    let s = ((f64::from(i) / 48_000.0 * 440.0 * std::f64::consts::TAU).sin() * 12_000.0) as i16;
+                    let b = s.to_le_bytes();
+                    [b[0], b[1], b[0], b[1]]
+                })
+                .collect();
+            w.write(a, &pcm, i64::from(f) * dur, dur).unwrap();
+        }
+    }
+    w.finish().unwrap();
+    let d = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+    d
+}
+
+/// Cambia bytes al azar con semilla fija, respetando la cabecera que identifica el formato.
+fn mutate(data: &[u8], seed: u64, changes: usize) -> Vec<u8> {
+    let mut d = data.to_vec();
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    for _ in 0..changes {
+        let i = 12 + (next() as usize) % (d.len() - 12);
+        d[i] = next() as u8;
+    }
+    d
+}
+
+const SCRIPT: &str = "<script>
+const v = document.querySelector('video,audio'); const log = [];
+for (const n of ['loadstart','durationchange','loadedmetadata','loadeddata','canplay','canplaythrough','play','playing','pause','seeking','seeked','ended','error','waiting','emptied','volumechange','ratechange'])
+  v.addEventListener(n, () => { log.push(n); });
+const say = t => console.log('R:' + t);
+const when = n => new Promise(r => v.addEventListener(n, r, { once: true }));
+</script>";
+
+fn html(path: &str) -> Option<String> {
+    let page = |media: &str, script: &str| Some(format!("<!DOCTYPE html><body style='margin:0;background:#fff'>{media}{SCRIPT}<script>(async () => {{ try {{ {script} }} catch (e) {{ say('excepcion ' + e); }} }})();</script>"));
+    match path {
+        "/eventos" => page(
+            "<video id=v src=/clip.mp4 muted width=320 height=180></video>",
+            "await when('canplaythrough'); say(log.join());
+             say([v.duration.toFixed(1), v.videoWidth, v.videoHeight, v.readyState, v.paused, v.seekable.end(0).toFixed(1)].join());
+             log.length = 0; const p = v.play(); say('promesa ' + (p instanceof Promise)); await p; say('tras play ' + log.join());
+             await new Promise(r => setTimeout(r, 700)); say('avanza ' + (v.currentTime > 0.4 && v.currentTime < 1.2) + ' ' + v.currentTime);
+             v.pause(); await when('pause'); const t = v.currentTime; await new Promise(r => setTimeout(r, 300)); say('parado ' + (v.currentTime === t));
+             log.length = 0; v.currentTime = 2.5; say('salto ' + v.seeking + ' ' + v.currentTime); await when('seeked'); say('tras salto ' + log.join() + ' ' + v.currentTime.toFixed(1));
+             v.playbackRate = 2; log.length = 0; v.play(); await when('ended'); say('fin ' + v.ended + ' ' + v.paused + ' ' + v.currentTime.toFixed(1) + ' ' + log.filter(x => x != 'waiting').join());
+             say('FIN');",
+        ),
+        "/politica" => page(
+            "<video id=v src=/clip.mp4 width=320 height=180></video>",
+            "await when('canplaythrough'); try { await v.play(); say('sono'); } catch (e) { say(e.name); } v.muted = true; await v.play(); say('en silencio si');
+             addEventListener('mousedown', async () => { v.pause(); v.muted = false; await v.play(); say('con gesto si'); }); v.addEventListener('pause', () => say('pausa')); say('LISTO');",
+        ),
+        "/fuentes" => page(
+            "<video muted autoplay loop width=320 height=180><source src=/a.ogv type='video/ogg'><source src=/no-existe.mp4 type='video/mp4'><source src=/mudo.mp4 type='video/mp4; codecs=\"avc1.42E01E\"'></video>",
+            "for (const s of v.querySelectorAll('source')) s.addEventListener('error', () => say('error en ' + s.getAttribute('src')));
+             await when('playing'); say('elegida ' + v.currentSrc.split('/').pop());
+             say(['video/mp4', 'video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'audio/mpeg', 'video/ogg', 'x/y'].map(t => v.canPlayType(t)).join('|'));
+             await when('seeked'); say('FIN');",
+        ),
+        "/audio" => page("<audio></audio>", "const a = new Audio('/clip.mp4'); a.volume = 0.5; addEventListener('mousedown', async () => { await a.play(); say('SUENA'); }); say('LISTO ' + (a instanceof HTMLAudioElement));"),
+        "/webm" => page(
+            "<video muted src=/falso.webm width=320 height=180></video>",
+            "say('tipos ' + ['video/webm', 'video/webm; codecs=\"vp9, opus\"', 'audio/webm; codecs=opus', 'video/mp4'].map(t => v.canPlayType(t)).join('|'));
+             v.addEventListener('error', () => say('FIN error ' + v.error.code)); v.play().catch(() => {});",
+        ),
+        "/sinrango" => page("<video muted src=/sinrango.mp4 width=320 height=180></video>", "await when('canplaythrough'); v.currentTime = 2.5; await when('seeked'); say('FIN ' + v.currentTime.toFixed(1));"),
+        "/controles" => page("<video controls muted src=/clip.mp4 width=320 height=180></video>", "await when('canplaythrough'); for (const n of ['play', 'pause', 'seeked']) v.addEventListener(n, () => say(n + ' ' + v.currentTime.toFixed(1))); say('LISTO');"),
+        "/marco" => Some("<!DOCTYPE html><body style='margin:0'><iframe id=f src=/politica style='border:0;width:320px;height:200px;display:block'></iframe><script>
+            const v = { play() {} }; addEventListener('keydown', () => { f.style.display = 'none'; });</script>".to_string()),
+        _ if path.starts_with("/roto") => page(
+            &format!("<video muted src='{}' width=320 height=180></video>", path.replace("/roto", "/malo")),
+            "v.addEventListener('error', () => say('FIN error ' + v.error.code)); v.addEventListener('ended', () => say('FIN entero')); v.play().catch(() => {}); ",
+        ),
+        _ => None,
+    }
+}
+
+struct Server {
+    port: u16,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+fn server() -> Server {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log2 = log.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let log = log2.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                log.lock().unwrap().push(req.clone());
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let range = req.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string)).and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                let (ct, body, ranges): (&str, Vec<u8>, bool) = if let Some(h) = html(&path) {
+                    ("text/html; charset=utf-8", h.into_bytes(), false)
+                } else if path == "/clip.mp4" {
+                    ("video/mp4", clip().to_vec(), true)
+                } else if path == "/mudo.mp4" {
+                    ("video/mp4", mute_clip().to_vec(), true)
+                } else if path == "/falso.webm" {
+                    // Cabecera EBML y relleno: basta para que el navegador lo tome por WebM.
+                    let mut d = vec![0x1A, 0x45, 0xDF, 0xA3];
+                    d.resize(4096, 0x55);
+                    ("video/webm", d, true)
+                } else if path == "/sinrango.mp4" {
+                    ("video/mp4", clip().to_vec(), false)
+                } else if let Some(n) = path.strip_prefix("/malo-corte-").and_then(|n| n.parse::<usize>().ok()) {
+                    ("video/mp4", clip()[..clip().len() * n / 100].to_vec(), true)
+                } else if let Some(n) = path.strip_prefix("/malo-").and_then(|n| n.parse::<u64>().ok()) {
+                    ("video/mp4", mutate(clip(), n, 40 + n as usize * 60), true)
+                } else {
+                    let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                };
+                let head = match range.filter(|r| ranges && *r < body.len()) {
+                    Some(r) => format!("HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Range: bytes {r}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len() - 1, body.len(), body.len() - r),
+                    None => format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()),
+                };
+                let from = range.filter(|_| ranges).unwrap_or(0).min(body.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(&body[from..]));
+            });
+        }
+    });
+    Server { port, log }
+}
+
+struct Run {
+    p: Processes,
+    page: u32,
+    server: Server,
+    audible: Vec<bool>,
+}
+
+fn open(path: &str) -> Run {
+    open_with(path, false)
+}
+
+fn open_with(path: &str, extensions: bool) -> Run {
+    static FONTS: OnceLock<Arc<FontShare>> = OnceLock::new();
+    let server = server();
+    let args = |entry: &str| [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect::<Vec<_>>();
+    let cfg = HostConfig {
+        launch_args: args("engine_child_entry"),
+        media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions },
+        ..HostConfig::default()
+    };
+    let mut p = Processes::new(cfg, FONTS.get_or_init(|| Arc::new(FontShare::system())).clone(), Arc::new(|| {}));
+    // Los formatos del sistema, antes de que ningun script pregunte.
+    let end = Instant::now() + Duration::from_secs(30);
+    while p.media.formats().is_none() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
+    let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito: true };
+    let url = format!("http://127.0.0.1:{}{path}", server.port);
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let page = p.create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net, width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    p.document_data(page, doc, &body);
+    p.document_end(page, doc, None);
+    Run { p, page, server, audible: Vec::new() }
+}
+
+impl Run {
+    fn pump(&mut self, time: Duration) -> bool {
+        self.p.wait(time.min(Duration::from_millis(50)));
+        let mut out = Vec::new();
+        self.p.poll(&mut out);
+        for e in &out {
+            match e {
+                PageEvent::Audible { audible, .. } => self.audible.push(*audible),
+                PageEvent::Gone { reason, .. } => panic!("el renderer murio: {reason:?}"),
+                _ => {}
+            }
+        }
+        !out.is_empty()
+    }
+
+    fn said(&self) -> Vec<String> {
+        self.p.console(self.page).iter().filter_map(|l| l.split_once("R:").map(|x| x.1.to_string())).collect()
+    }
+
+    /// Espera a que la pagina diga algo que empiece por `what`.
+    fn until(&mut self, what: &str) -> Vec<String> {
+        let end = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < end {
+            self.pump(Duration::from_millis(50));
+            let s = self.said();
+            if s.iter().any(|l| l.starts_with(what)) {
+                return s;
+            }
+        }
+        panic!("no llego «{what}»: {:?}\n{:?}", self.said(), self.p.console(self.page));
+    }
+
+    fn run_for(&mut self, time: Duration) {
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            self.pump(Duration::from_millis(20));
+        }
+    }
+
+    fn click(&mut self, x: i32, y: i32) {
+        let mods = Modifiers::default();
+        self.p.input(self.page, InputEvent::MouseMove { x, y, buttons: 0, mods });
+        self.p.input(self.page, InputEvent::MouseDown { button: MouseButton::Left, x, y, clicks: 1, mods });
+        self.p.input(self.page, InputEvent::MouseUp { button: MouseButton::Left, x, y, mods });
+    }
+
+    /// Luz del pixel (x, y) de la pagina.
+    fn light(&self, x: usize, y: usize) -> u8 {
+        self.p.content(self.page).map_or(0, |c| c.data[(y * c.width as usize + x) * 4 + 1])
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        // Nunca se abre un dispositivo de audio.
+        let m = self.p.media.meters(self.page);
+        if !std::thread::panicking() {
+            assert!(m.iter().all(|m| !m.device_open && m.device_energy == 0.0), "{m:?}");
+        }
+    }
+}
+
+/// Nivel que deja en pantalla el gris `y` de rango limitado.
+fn shown(y: u8) -> i32 {
+    ((i32::from(y) - 16) * 298 + 128) >> 8
+}
+
+fn near(a: u8, b: i32) -> bool {
+    (i32::from(a) - b).abs() <= 8
+}
+
+#[test]
+fn events_seek_and_pixels() {
+    let mut r = open("/eventos");
+    let said = r.until("tras salto");
+    println!("{said:#?}");
+    assert_eq!(said[0], "loadstart,durationchange,loadedmetadata,loadeddata,canplay,canplaythrough");
+    assert_eq!(said[1], "3.0,320,180,4,true,3.0");
+    assert_eq!(said[2], "promesa true");
+    assert_eq!(said[3], "tras play play,playing");
+    assert!(said[4].starts_with("avanza true"), "{}", said[4]);
+    assert_eq!(said[5], "parado true");
+    assert_eq!(said[6], "salto true 2.5");
+    assert_eq!(said[7], "tras salto seeking,seeked 2.5");
+    r.run_for(Duration::from_millis(150));
+    // El fotograma del tercer segundo, en pantalla.
+    assert!(near(r.light(160, 90), shown(luma(2))), "luz {} esperada {}", r.light(160, 90), shown(luma(2)));
+    let said = r.until("FIN");
+    assert!(said.iter().any(|l| l == "fin true true 3.0 ratechange,play,playing,pause,ended"), "{said:?}");
+    // Se pidio por rangos, sin cookies de mas ni tocar el archivo entero al saltar.
+    let reqs = r.server.log.lock().unwrap().clone();
+    assert!(reqs.iter().any(|q| q.starts_with("GET /clip.mp4") && q.to_ascii_lowercase().contains("range: bytes=0-")));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+#[test]
+fn autoplay_policy_sound_meter_and_tab_mute() {
+    let mut r = open("/politica");
+    let said = r.until("LISTO");
+    assert_eq!(said[..2], ["NotAllowedError".to_string(), "en silencio si".to_string()]);
+    r.run_for(Duration::from_millis(300));
+    assert!(r.audible.is_empty(), "en silencio no suena nada");
+    r.click(500, 300);
+    r.until("con gesto si");
+    r.run_for(Duration::from_millis(500));
+    let m = r.p.media.meters(r.page)[0];
+    println!("con sonido: {m:?}");
+    // El tono tiene amplitud 12000/32768: energia media de 0,067 por muestra cuando suena.
+    assert!(m.mean_energy > 0.01, "{m:?}");
+    assert_eq!(r.audible, [true]);
+    // Pestana en silencio: el reloj sigue y no sale nada mas.
+    r.p.set_tab_muted(r.page, true);
+    r.run_for(Duration::from_millis(100));
+    let a = r.p.media.meters(r.page)[0];
+    r.run_for(Duration::from_millis(300));
+    let b = r.p.media.meters(r.page)[0];
+    assert!(b.clock > a.clock + 0.2, "{a:?} {b:?}");
+    assert!((b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
+}
+
+/// Un video en un marco: el gesto que vale es el que recibe el marco, el sonido es de la
+/// pestana (que lo silencia) y si la pagina deja de mostrar el marco, se para.
+#[test]
+fn media_in_a_frame() {
+    let mut r = open("/marco");
+    let said = r.until("LISTO");
+    assert_eq!(said[..2], ["NotAllowedError".to_string(), "en silencio si".to_string()]);
+    // Un clic en la pagina que lo contiene no autoriza al marco.
+    r.click(500, 300);
+    r.run_for(Duration::from_millis(300));
+    assert!(r.audible.is_empty() && !r.said().iter().any(|l| l.contains("gesto")));
+    r.click(20, 190);
+    r.until("con gesto si");
+    r.run_for(Duration::from_millis(400));
+    assert_eq!(r.audible, [true], "suena la pestana");
+    let frame = r.p.frame_pages(r.page)[0].0;
+    r.p.set_tab_muted(r.page, true);
+    r.run_for(Duration::from_millis(100));
+    let a = r.p.media.meters(frame)[0];
+    r.run_for(Duration::from_millis(300));
+    let b = r.p.media.meters(frame)[0];
+    assert!(b.clock > a.clock && (b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
+    r.p.set_tab_muted(r.page, false);
+    let before = r.said().iter().filter(|l| *l == "pausa").count();
+    let key = InputEvent::Key { key: 0x41, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() };
+    r.click(500, 300);
+    r.p.input(r.page, key);
+    let end = Instant::now() + Duration::from_secs(10);
+    while r.said().iter().filter(|l| *l == "pausa").count() == before {
+        assert!(Instant::now() < end, "{:?}", r.said());
+        r.pump(Duration::from_millis(20));
+    }
+    r.run_for(Duration::from_millis(400));
+    assert_eq!(r.audible.last(), Some(&false), "{:?}", r.audible);
+}
+
+#[test]
+fn sources_loop_and_can_play_type() {
+    let mut r = open("/fuentes");
+    let said = r.until("FIN");
+    println!("{said:#?}");
+    assert!(said.contains(&"error en /a.ogv".to_string()));
+    assert!(said.contains(&"error en /no-existe.mp4".to_string()));
+    assert!(said.contains(&"elegida mudo.mp4".to_string()));
+    assert!(said.contains(&"maybe|probably|probably||".to_string()));
+    // Oculta y muda: el reloj se para de verdad.
+    r.p.set_visible(r.page, false);
+    r.run_for(Duration::from_millis(700));
+    let a = r.p.media.meters(r.page)[0].clock;
+    r.run_for(Duration::from_millis(400));
+    assert_eq!(r.p.media.meters(r.page)[0].clock, a);
+    r.p.set_visible(r.page, true);
+    r.run_for(Duration::from_millis(400));
+    assert_ne!(r.p.media.meters(r.page)[0].clock, a);
+}
+
+#[test]
+fn detached_audio_plays_with_its_volume() {
+    let mut r = open("/audio");
+    assert_eq!(r.until("LISTO")[0], "LISTO true");
+    r.click(500, 300);
+    r.until("SUENA");
+    r.run_for(Duration::from_millis(400));
+    let m = r.p.media.meters(r.page)[0];
+    println!("{m:?}");
+    // A medio volumen, la cuarta parte de la energia del tono (0,067).
+    assert!((0.008..0.022).contains(&m.mean_energy), "{m:?}");
+}
+
+#[test]
+fn servers_without_ranges() {
+    let mut r = open("/sinrango");
+    assert_eq!(r.until("FIN").last().unwrap(), "FIN 2.5");
+}
+
+#[test]
+fn native_controls_with_mouse_and_keyboard() {
+    let mut r = open("/controles");
+    r.until("LISTO");
+    // Boton de reproducir, abajo a la izquierda.
+    r.click(22, 160);
+    r.until("play");
+    r.run_for(Duration::from_millis(300));
+    r.click(22, 160);
+    r.until("pause");
+    // Cerca del final de la barra de progreso, y despues Inicio con el teclado.
+    r.click(190, 160);
+    let said = r.until("seeked");
+    println!("{said:?}");
+    let t: f64 = said.last().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
+    assert!(t > 1.0, "{said:?}");
+    let key = |r: &mut Run, vk: u16| r.p.input(r.page, InputEvent::Key { key: vk, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() });
+    key(&mut r, 0x24);
+    r.until("seeked 0.0");
+    key(&mut r, 0x20);
+    let end = Instant::now() + Duration::from_secs(5);
+    while r.said().iter().filter(|l| l.starts_with("play")).count() < 2 && Instant::now() < end {
+        r.pump(Duration::from_millis(20));
+    }
+    assert_eq!(r.said().iter().filter(|l| l.starts_with("play")).count(), 2, "{:?}", r.said());
+}
+
+/// Archivos truncados y mutados: el elemento ve un error (o lo reproduce), y ni el navegador
+/// ni la pestana se enteran de lo que le pase al proceso de medios.
+#[test]
+fn corrupt_files_end_in_an_element_error() {
+    for path in ["/roto-corte-1", "/roto-corte-40", "/roto-corte-90"].into_iter().map(str::to_string).chain((0..10).map(|i| format!("/roto-{i}"))) {
+        let mut r = open(&path);
+        let said = r.until("FIN");
+        println!("{path}: {}", said.last().unwrap());
+        assert!(r.p.has_page(r.page) && r.p.violations.is_empty());
+    }
+}
+
+#[test]
+fn killing_the_decoder_only_breaks_the_element() {
+    let mut r = open("/roto-corte-100");
+    let end = Instant::now() + Duration::from_secs(15);
+    while r.p.media.meters(r.page).first().is_none_or(|m| m.clock < 0.3) && Instant::now() < end {
+        r.pump(Duration::from_millis(20));
+    }
+    r.p.media.kill_processes();
+    assert_eq!(r.until("FIN").last().unwrap(), "FIN error 3");
+    assert!(r.p.has_page(r.page));
+}
+
+/// El perfil de aislamiento menor (WebM) esta apagado por defecto: ni se anuncia ni se lanza,
+/// lo pida la pagina que lo pida. Solo existe mientras el usuario lo permite.
+#[test]
+fn webm_profile_only_launches_when_the_user_allows_it() {
+    let mut r = open("/webm");
+    let said = r.until("FIN");
+    println!("{said:?}");
+    assert_eq!(said[0], "tipos |||maybe");
+    assert_eq!(said.last().unwrap(), "FIN error 4");
+    assert!(!r.p.media.extensions());
+    assert_eq!(r.p.media.extension_processes(), 0);
+    assert!(r.p.media.formats().is_some_and(|f| !f.has("webm") && !f.has("vp9")));
+    assert!(r.p.has_page(r.page) && r.p.violations.is_empty());
+    drop(r);
+
+    // Permitido: el mismo archivo si llega a un proceso de ese perfil (que lo rechaza por roto).
+    let mut r = open_with("/webm", true);
+    r.until("FIN");
+    assert_eq!(r.p.media.extension_processes(), 1);
+    // Al retirar el permiso, el proceso muere en el acto y no vuelve a anunciarse.
+    r.p.media.set_extensions(false);
+    assert_eq!(r.p.media.extension_processes(), 0);
+    assert!(r.p.media.formats().is_some_and(|f| !f.has("webm")));
+}

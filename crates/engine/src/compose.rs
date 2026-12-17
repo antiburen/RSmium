@@ -26,6 +26,9 @@ const WHEEL_MAX: f32 = 500.0;
 /// Primer y segundo punto de control de su curva: arranque rapido y frenada larga.
 const CURVE_X1: f32 = 0.25;
 
+/// Pixeles alrededor de un fondo con filtro que pueden influir en el.
+const BACKDROP_REACH: i32 = 128;
+
 /// Regla que sigue un grupo de la lista cuando se desplaza el documento.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Space {
@@ -64,6 +67,9 @@ pub struct ScrollOrder {
     pub to: (f32, f32),
     /// Animado durante ese tiempo.
     pub glide: Option<Duration>,
+    /// Lo que avanza, si viene de la rueda o el teclado: cuenta desde donde vaya a parar el
+    /// compositor, que puede ir por delante de lo que sabe la pagina.
+    pub by: Option<(f32, f32)>,
 }
 
 /// Lo que grabo la pagina. Las medidas son pixeles fisicos.
@@ -278,6 +284,9 @@ impl Composer {
             return;
         }
         self.serial = o.serial;
+        if let Some(by) = o.by.filter(|_| self.frame.is_some()) {
+            return self.push(by, o.glide.is_some(), now);
+        }
         self.glide = None;
         let to = self.frame.as_ref().map_or(o.to, |f| f.clamp(o.to));
         match o.glide {
@@ -326,7 +335,13 @@ impl Composer {
         if f.rigid || f.own_wheel.iter().any(inside) {
             return false;
         }
-        let smooth = smooth && !f.reduced_motion;
+        self.push(by, smooth && !f.reduced_motion, now);
+        true
+    }
+
+    /// Suma `by` al destino actual.
+    fn push(&mut self, by: (f32, f32), smooth: bool, now: Instant) {
+        let Some(f) = self.frame.clone() else { return };
         let (from, speed) = match &self.glide {
             Some(g) => {
                 let (at, speed, _) = g.at(now);
@@ -339,17 +354,16 @@ impl Composer {
         if !smooth {
             self.glide = None;
             self.at = f.clamp((self.at.0 + by.0, self.at.1 + by.1));
-            return true;
+            return;
         }
         let d = (to.0 - from.0, to.1 - from.1);
         if d == (0.0, 0.0) {
-            return true;
+            return;
         }
         let ms = (d.0.abs().max(d.1.abs()) / f.scale * WHEEL_MS_PER_PX).clamp(WHEEL_MIN, WHEEL_MAX);
         // Al encadenar muescas se conserva la velocidad: si no, cada una frenaria en seco.
         let slope = |v: f32, d: f32| if d == 0.0 { 0.0 } else { (v * ms / 1000.0 / d).clamp(0.0, 4.0) };
         self.glide = Some(Glide { from, to, start: now, time: Duration::from_secs_f32(ms / 1000.0), slope: (slope(speed.0, d.0), slope(speed.1, d.1)) });
-        true
     }
 
     /// Avanza la animacion del desplazamiento.
@@ -423,11 +437,13 @@ impl Composer {
             let (a, b) = (of(m.space), of(m.parent));
             moves.push((m.item, Point::new((a.0 - b.0) as f32, (a.1 - b.1) as f32)));
         }
+        // Un fondo con filtro que se repinta necesita tambien lo que tiene alrededor.
+        let around: Vec<IRect> = f.marks.iter().filter(|m| m.backdrop).map(|m| (m.bounds, of(m.space))).map(|(b, d)| b.translate(d.0, d.1)).filter(|b| zones.iter().any(|z| z.intersects(b))).map(|b| b.inflate(BACKDROP_REACH)).collect();
         let mut skip: Vec<(u32, u32)> = Vec::new();
         for m in &f.marks {
             let d = of(m.space);
             let b = m.bounds.translate(d.0, d.1);
-            if zones.iter().any(|z| z.intersects(&b)) {
+            if zones.iter().chain(&around).any(|z| z.intersects(&b)) {
                 continue;
             }
             match skip.last_mut() {

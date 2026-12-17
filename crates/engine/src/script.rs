@@ -35,6 +35,15 @@ const MAX_CONSOLE: usize = 256;
 /// Peticiones, navegaciones y demas avisos que se guardan entre dos vaciados.
 const MAX_QUEUED: usize = 4096;
 
+/// Mensaje que sale hacia otra ventana.
+pub(crate) enum Outgoing {
+    /// `postMessage`: destino, origen exigido, datos y puertos que lleva.
+    Window(w::WindowRef, String, Vec<u8>, Vec<(u64, u64)>),
+    /// Para un puerto que esta en otra ventana.
+    Port(u64, Vec<u8>, Vec<(u64, u64)>),
+    Close(u64),
+}
+
 /// Lo que los scripts pidieron y aun no se ha atendido.
 #[derive(Default)]
 pub(crate) struct Queue {
@@ -48,8 +57,10 @@ pub(crate) struct Queue {
     /// Cambios de URL dentro del documento: (URL, reemplaza).
     pub history: Vec<(String, bool)>,
     pub go: Vec<i32>,
-    /// `postMessage` a otras ventanas: (destino, origen exigido, datos).
-    pub messages: Vec<(w::WindowRef, String, Vec<u8>)>,
+    /// Mensajes a otras ventanas y sus puertos, en orden.
+    pub messages: Vec<Outgoing>,
+    /// Bytes que suman.
+    queued: usize,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
     pub window_navs: Vec<(w::WindowRef, String, bool, bool)>,
     pub title: Option<String>,
@@ -76,6 +87,14 @@ impl Queue {
     pub fn take(&mut self) -> Queue {
         let next_fetch = self.next_fetch;
         std::mem::replace(self, Queue { next_fetch, ..Queue::default() })
+    }
+
+    /// Guarda un mensaje saliente. Un script que escribe sin parar no acumula memoria aqui.
+    fn message(&mut self, bytes: usize, m: Outgoing) {
+        if self.messages.len() < MAX_QUEUED && self.queued + bytes <= 2 * crate::limits::MAX_MESSAGE {
+            self.queued += bytes;
+            self.messages.push(m);
+        }
     }
 }
 
@@ -105,12 +124,12 @@ impl Script {
     /// Crea la ventana, que se queda con el parser. `doc` es (URL, tipo, codificacion) del
     /// documento y `clock`, el origen de su reloj y el adelanto actual. Falla si el motor JS
     /// no arranca.
-    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration), frame: Option<&host::FrameOptions>) -> Result<Script, String> {
+    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration), frame: Option<&host::FrameOptions>, waker: host::Waker) -> Result<Script, String> {
         let ((url, content_type, charset), (start, ahead)) = (doc, clock);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
         let clock = Rc::new(Clock { start, ahead: Cell::new(ahead) });
-        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), warned: false };
+        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), warned: false, waker, threads: None };
         let options = w::WindowOptions {
             url: url.as_str().to_string(),
             referrer: o.referrer.clone(),
@@ -126,10 +145,11 @@ impl Script {
             frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
             origin: frame.map(|f| f.origin.clone()),
             base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
+            budget: o.budget.clone(),
         };
         let mut window = w::Window::with_parser(Box::new(bridge), options, parser)?;
         let zone: Vec<(i64, i32)> = o.time_zone.iter().map(|c| (c.from_ms, c.offset_min)).collect();
-        window.runtime().set_timezone(&zone);
+        window.set_timezone(&zone);
         Ok(Script { window, loan, q, clock })
     }
 
@@ -186,6 +206,33 @@ struct Bridge {
     clock: Rc<Clock>,
     /// Ya se aviso de que los dialogos no bloquean.
     warned: bool,
+    waker: host::Waker,
+    /// Servicios de los workers, creados con el primero.
+    threads: Option<std::sync::Arc<dyn w::ThreadServices>>,
+}
+
+/// Lo que los workers piden desde su hilo: la criptografia del anfitrion y despertar al motor.
+struct Threads {
+    crypto: std::sync::Arc<dyn host::ThreadCrypto>,
+    waker: host::Waker,
+}
+
+impl w::ThreadServices for Threads {
+    fn random_bytes(&self, out: &mut [u8]) {
+        self.crypto.random_bytes(out);
+    }
+    fn digest(&self, algorithm: w::DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
+        let alg = match algorithm {
+            w::DigestAlgorithm::Sha1 => host::DigestAlg::Sha1,
+            w::DigestAlgorithm::Sha256 => host::DigestAlg::Sha256,
+            w::DigestAlgorithm::Sha384 => host::DigestAlg::Sha384,
+            w::DigestAlgorithm::Sha512 => host::DigestAlg::Sha512,
+        };
+        self.crypto.digest(alg, data)
+    }
+    fn wake(&self) {
+        (self.waker)();
+    }
 }
 
 impl Bridge {
@@ -423,7 +470,19 @@ impl w::Host for Bridge {
         })
     }
     fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
-        if pseudo.is_some() || !matches!(property, "width" | "height") {
+        if pseudo.is_some() {
+            return None;
+        }
+        if matches!(property, "grid-template-columns" | "grid-template-rows") {
+            // Las pistas reales, incluidas las implicitas; los nombres de linea no se escriben.
+            return self.fresh(doc, None, |v| {
+                let (cols, rows) = v.layout.grid_tracks(node)?;
+                let t = if property.ends_with("rows") { rows } else { cols };
+                let px = |x: &f32| format!("{}px", (f64::from(*x) * 1000.0).round() / 1000.0);
+                (!t.is_empty()).then(|| t.iter().map(px).collect::<Vec<_>>().join(" "))
+            });
+        }
+        if !matches!(property, "width" | "height") {
             return None;
         }
         self.fresh(doc, None, |v| {
@@ -493,13 +552,14 @@ impl w::Host for Bridge {
     fn reload(&mut self) {
         self.q.borrow_mut().reload = true;
     }
-    fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>) {
-        let mut q = self.q.borrow_mut();
-        // Un script que escribe sin parar a otra ventana no acumula memoria aqui.
-        let queued: usize = q.messages.iter().map(|m| m.2.len()).sum();
-        if q.messages.len() < MAX_QUEUED && queued + data.len() <= 2 * crate::limits::MAX_MESSAGE {
-            q.messages.push((target, target_origin.to_string(), data));
-        }
+    fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        self.q.borrow_mut().message(data.len(), Outgoing::Window(target, target_origin.to_string(), data, ports));
+    }
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        self.q.borrow_mut().message(data.len(), Outgoing::Port(port, data, ports));
+    }
+    fn port_close(&mut self, port: u64) {
+        self.q.borrow_mut().message(0, Outgoing::Close(port));
     }
     fn navigate_window(&mut self, target: w::WindowRef, url: &str, replace: bool, user_gesture: bool) {
         let mut q = self.q.borrow_mut();
@@ -593,6 +653,13 @@ impl w::Host for Bridge {
     fn random_bytes(&mut self, out: &mut [u8]) {
         self.services((), |s| s.random_bytes(out));
     }
+    fn thread_services(&mut self) -> Option<std::sync::Arc<dyn w::ThreadServices>> {
+        if self.threads.is_none() {
+            let crypto = self.services(None, |s| s.thread_crypto())?;
+            self.threads = Some(std::sync::Arc::new(Threads { crypto, waker: self.waker.clone() }));
+        }
+        self.threads.clone()
+    }
     fn digest(&mut self, algorithm: w::DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
         let alg = match algorithm {
             w::DigestAlgorithm::Sha1 => host::DigestAlg::Sha1,
@@ -601,6 +668,23 @@ impl w::Host for Bridge {
             w::DigestAlgorithm::Sha512 => host::DigestAlg::Sha512,
         };
         self.services(None, |s| s.digest(alg, data))
+    }
+
+    fn media_state(&mut self, _doc: &Document, node: NodeId) -> Option<w::MediaState> {
+        self.view(None, |v, _| v.shared.media.borrow().state(node))
+    }
+    fn media_ranges(&mut self, _doc: &Document, node: NodeId, kind: w::MediaRanges) -> Vec<(f64, f64)> {
+        self.view(Vec::new(), |v, _| v.shared.media.borrow().ranges(node, kind))
+    }
+    fn media_action(&mut self, doc: &Document, node: NodeId, action: w::MediaAction) -> bool {
+        self.view(true, |v, _| {
+            let base = v.shared.base();
+            v.canvas.stale = true;
+            v.shared.media.borrow_mut().action(doc, node, &base, action)
+        })
+    }
+    fn can_play_type(&mut self, mime: &str) -> &'static str {
+        self.view("", |v, _| v.shared.media.borrow().formats().can_play_type(mime))
     }
 
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {

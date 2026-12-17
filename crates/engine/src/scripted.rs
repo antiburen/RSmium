@@ -387,8 +387,12 @@ impl Doc {
         for d in q.go {
             host.history_go(d);
         }
-        for (target, origin, data) in q.messages {
-            host.post_message(target, &origin, data);
+        for m in q.messages {
+            match m {
+                script::Outgoing::Window(target, origin, data, ports) => host.post_message(target, &origin, data, ports),
+                script::Outgoing::Port(port, data, ports) => host.port_message(port, data, ports),
+                script::Outgoing::Close(port) => host.port_close(port),
+            }
         }
         for (target, url, replace, user_gesture) in q.window_navs {
             let req = NavigationRequest { url, method: "GET", body: None, content_type: None, disposition: Disposition::CurrentTab, user_gesture, replace };

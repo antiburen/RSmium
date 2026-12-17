@@ -54,6 +54,8 @@ pub(crate) struct Env {
     pub composited: bool,
     /// La pagina es un marco dentro de otra: su lienzo no tiene fondo propio.
     pub subframe: bool,
+    /// Formatos de medios que el sistema decodifica, si ya se sabe.
+    pub formats: Option<rsm_media::mime::Formats>,
 }
 
 impl Env {
@@ -83,6 +85,7 @@ pub(crate) struct Shared {
     /// `<img>` que un script cambio y aun no se han revisado.
     pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
+    pub media: RefCell<crate::media::Medias>,
     pub shaper: RefCell<Rc<TextShaper>>,
     base: RefCell<Url>,
     urls: RefCell<HashMap<UrlRef, Option<Rc<str>>>>,
@@ -93,6 +96,7 @@ impl Shared {
         self.shaper.borrow().clone()
     }
 
+    /// URL base del documento.
     pub fn base(&self) -> Url {
         self.base.borrow().clone()
     }
@@ -150,6 +154,7 @@ impl ReplacedContent for Shared {
             "canvas" => Some(NaturalSize::fixed(dim("width", 300.0), dim("height", 150.0))),
             "iframe" => Some(NaturalSize::control(300.0, 150.0, None)),
             "audio" => Some(NaturalSize::control(300.0, 54.0, None)),
+            "video" if self.media.borrow().size(n).is_some() => self.media.borrow().size(n).map(|(w, h)| NaturalSize::fixed(w as f32, h as f32)),
             "video" => Some(self.node_image(n).and_then(|i| i.2).unwrap_or(NaturalSize::fixed(300.0, 150.0))),
             // Sin complementos, se muestra su contenido alternativo.
             "object" | "embed" => None,
@@ -315,6 +320,7 @@ impl View {
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
+            media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
             shaper: RefCell::new(shaper.clone()),
             base: RefCell::new(base.clone()),
             urls: RefCell::default(),
@@ -858,7 +864,19 @@ impl View {
         let m = self.layout.scroll_metrics(n);
         let goal = self.goal.filter(|g| g.1 > now && doc.document_element() == Some(n)).map(|g| g.0);
         let base = self.glides.iter().find(|g| g.node == n).map(|g| g.to).or(goal).unwrap_or((m.left, m.top));
-        self.glide_to(doc, n, base.0 + dx, base.1 + dy, now, Duration::from_millis(150))
+        let before = self.canvas.order.take();
+        let moved = self.glide_to(doc, n, base.0 + dx, base.1 + dy, now, Duration::from_millis(150));
+        let mine = self.canvas.order.take();
+        self.canvas.order = before;
+        let Some(o) = mine else { return moved };
+        match o.glide {
+            Some(time) => {
+                let s = self.env.px();
+                self.canvas.order_by(o.to, (dx * s, dy * s), time);
+            }
+            None => self.canvas.order = Some(o),
+        }
+        moved
     }
 
     pub fn glide_to(&mut self, doc: &Document, n: NodeId, x: f32, y: f32, now: Instant, time: Duration) -> bool {

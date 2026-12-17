@@ -3,8 +3,8 @@
 //! Todo se emite en pixeles fisicos. Las cajas se ajustan a la rejilla de pixeles y las
 //! transformaciones se aplican encima, como hacen los demas navegadores.
 //!
-//! No soportado: `backdrop-filter`, filtros SVG por URL, mascaras que no sean un icono sobre un
-//! color, `background-blend-mode` y lineas `dashed`/`dotted` ajustadas a las esquinas.
+//! No soportado: filtros SVG por URL, mascaras por
+//! luminancia, `background-blend-mode` y lineas `dashed`/`dotted` ajustadas a las esquinas.
 
 mod boxes;
 mod gradient;
@@ -21,6 +21,7 @@ use crate::svg;
 use crate::util;
 use crate::view::View;
 use crate::controls;
+use crate::mediaui;
 use boxes::{inner_radii, outer_radii};
 use rsm_css::values::*;
 use rsm_css::{ComputedStyle, VisitedColors};
@@ -66,8 +67,6 @@ pub(crate) struct Canvas {
     vectors: HashMap<NodeId, Vector>,
     /// Mosaicos de imagenes de fondo pequenas.
     pub(self) tiles: HashMap<(usize, u32, u32), Derived>,
-    /// Iconos de mascara ya tenidos.
-    pub(self) tinted: HashMap<(usize, [u8; 4]), Derived>,
 }
 
 impl Canvas {
@@ -80,12 +79,26 @@ impl Canvas {
     /// El desplazamiento lo decidio la pagina: el compositor debe adoptarlo.
     pub fn order(&mut self, to: (f32, f32), glide: Option<Duration>) {
         self.serial = self.serial.wrapping_add(1);
-        self.order = Some(ScrollOrder { serial: self.serial, to, glide });
+        self.order = Some(ScrollOrder { serial: self.serial, to, glide, by: None });
+    }
+
+    /// Avance animado de `by`, que acabaria en `to` segun lo que sabe la pagina.
+    pub fn order_by(&mut self, to: (f32, f32), by: (f32, f32), glide: Duration) {
+        let by = match &self.order {
+            // Una orden fija que aun no ha salido manda: se le suma el avance.
+            Some(ScrollOrder { to: t, by: None, .. }) => return self.order((t.0 + by.0, t.1 + by.1), Some(glide)),
+            Some(ScrollOrder { by: Some(b), .. }) => (b.0 + by.0, b.1 + by.1),
+            None => by,
+        };
+        self.order(to, Some(glide));
+        if let Some(o) = &mut self.order {
+            o.by = Some(by);
+        }
     }
 
     pub fn memory(&self) -> usize {
         let vectors: usize = self.vectors.values().map(|v| v.3.bytes()).sum();
-        let tiles: usize = self.tiles.values().map(|t| t.1.bytes()).chain(self.tinted.values().map(|t| t.1.bytes())).sum();
+        let tiles: usize = self.tiles.values().map(|t| t.1.bytes()).sum();
         vectors + tiles + self.frame.as_ref().map_or(0, |f| f.memory())
     }
 }
@@ -125,7 +138,7 @@ impl View {
         if let Some(f) = &c.frame {
             // Sin compositor, el desplazamiento es siempre el de la pagina.
             let serial = c.local.position().1.wrapping_add(1);
-            c.local.commit(f.clone(), Some(ScrollOrder { serial, to: f.scroll, glide: None }), now);
+            c.local.commit(f.clone(), Some(ScrollOrder { serial, to: f.scroll, glide: None, by: None }), now);
         }
         if let Some(n) = c.local.compose() {
             match &mut c.ready {
@@ -226,7 +239,7 @@ impl View {
             range: [(m.min_left * s, (m.max_left * s).floor()), (0.0, (m.max_top * s).floor())],
             area: IRect::new(0, 0, ((client.w * s).round() as i32).min(w as i32), ((client.h * s).round() as i32).min(h as i32)),
             cover: view.round_out(),
-            rigid,
+            rigid: rigid || self.shared.media.borrow().full.is_some(),
             own_wheel: if self.env.composited { self.own_wheel() } else { Vec::new() },
             scale: s,
             reduced_motion: self.env.reduced_motion,
@@ -305,8 +318,14 @@ impl<'a> Painter<'a> {
 
     fn run(&mut self) {
         let v = self.v;
+        let full = v.shared.media.borrow().full;
+        if let Some(n) = full {
+            return self.fullscreen(n);
+        }
         // Los grupos abiertos que no se emitieron por quedar fuera.
         let mut skipped = 0usize;
+        // Grupos abiertos que son de un elemento con mascara.
+        let mut masks: Vec<Option<&PaintItem>> = Vec::new();
         for (at, i) in v.layout.paint().iter().enumerate() {
             let opens = matches!(i.kind, PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer | PaintKind::PushAnchor(_));
             let closes = matches!(i.kind, PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer | PaintKind::PopAnchor);
@@ -315,11 +334,19 @@ impl<'a> Painter<'a> {
                 continue;
             }
             if closes {
+                if let Some(Some(m)) = masks.pop()
+                    && let Some(st) = v.layout.paint_style(m)
+                {
+                    self.mask(st, m.rect);
+                }
                 self.rec.pop();
                 continue;
             }
             if opens {
-                if !self.open(i) {
+                if self.open(i) {
+                    let own = i.kind == PaintKind::PushLayer && v.layout.paint_style(i).is_some_and(rsm_layout::masked);
+                    masks.push(own.then_some(i));
+                } else {
                     skipped = 1;
                 }
                 continue;
@@ -377,9 +404,10 @@ impl<'a> Painter<'a> {
         if e.opacity.0 <= 0.0 {
             return false;
         }
-        let mut filters = Vec::new();
-        for f in e.filter.iter().take(32) {
-            filters.push(match f {
+        let convert = |list: &[FilterOp]| {
+            let mut filters = Vec::new();
+            for f in list.iter().take(32) {
+                filters.push(match f {
                 FilterOp::Blur(v) => Filter::Blur(v * self.s),
                 FilterOp::Brightness(v) => Filter::Brightness(*v),
                 FilterOp::Contrast(v) => Filter::Contrast(*v),
@@ -396,6 +424,14 @@ impl<'a> Painter<'a> {
                 },
                 FilterOp::Url(_) => continue,
             });
+            }
+            filters
+        };
+        let filters = convert(&e.filter);
+        let behind = convert(&e.backdrop_filter);
+        if !behind.is_empty() {
+            let q = self.snap(r);
+            self.rec.backdrop(q, outer_radii(st, r, self.s), behind);
         }
         let blend = blend_mode(e.mix_blend_mode);
         let clip = match &e.clip_path {
@@ -403,7 +439,7 @@ impl<'a> Painter<'a> {
             _ => None,
         };
         // Una capa se cierra con un solo `pop`: el recorte va dentro de una capa neutra.
-        let group = e.opacity.0 < 1.0 || blend != BlendMode::Normal || !filters.is_empty() || e.isolation == Isolation::Isolate;
+        let group = e.opacity.0 < 1.0 || blend != BlendMode::Normal || !filters.is_empty() || e.isolation == Isolation::Isolate || rsm_layout::masked(st);
         match (clip, group) {
             (Some((p, rule)), false) => self.rec.push_clip_path(p, rule),
             (Some((p, rule)), true) => {
@@ -624,21 +660,75 @@ impl<'a> Painter<'a> {
         if let Some(k) = kind.filter(|k| *k != Kind::ImageButton) {
             return controls::paint_content(self, n, k, st, i.rect);
         }
+        if e.is_html("video") && self.video(n, i, st) {
+            return;
+        }
+        if e.is_html("audio") {
+            return mediaui::paint(self, n, st, i.rect, false);
+        }
         match shared.node_image(n) {
             Some((image, Status::Ready, size)) => self.object(&image.key, size, i, st),
             Some((_, Status::Loading, _)) => {}
             _ if e.is_html("img") => controls::paint_broken(self, i.rect, st, e.attr("alt")),
             _ if e.is_html("progress") || e.is_html("meter") => controls::paint_meter(self, n, i.rect, st),
-            _ if e.is_html("video") => self.rec.rect(self.snap(i.rect), Color::BLACK),
             // El contenido de un marco lo pinta su propio documento: aqui solo va el hueco.
             _ if crate::frames::is_frame(e) => self.rec.frame_slot(crate::frames::key(n), &self.snap(i.rect)),
             _ => {}
         }
     }
 
+    /// Fotograma actual de un video y sus controles. `false` si toca el `poster` (o nada).
+    fn video(&mut self, n: NodeId, i: &PaintItem, st: &ComputedStyle) -> bool {
+        let shared = &self.v.shared;
+        let (size, poster) = {
+            let g = shared.media.borrow();
+            (g.size(n), g.get(n).is_none_or(|m| m.shows_poster()))
+        };
+        let has_poster = matches!(shared.node_image(n), Some((_, Status::Ready, _)));
+        let mut done = false;
+        if let Some((w, h)) = size.filter(|_| !(poster && has_poster)) {
+            let natural = rsm_layout::NaturalSize::fixed(w as f32, h as f32);
+            self.fitted(|p, w, _| p.v.shared.media.borrow_mut().picture(n, w), natural, i, st, ImageQuality::Low);
+            done = true;
+        }
+        if mediaui::has_controls(self.doc, n, false) {
+            if !done && has_poster && let Some((image, _, size)) = shared.node_image(n) {
+                self.object(&image.key, size, i, st);
+            }
+            mediaui::paint(self, n, st, i.rect, false);
+            done = true;
+        }
+        done
+    }
+
+    /// El video a pantalla completa, con sus controles, en vez de la pagina.
+    fn fullscreen(&mut self, n: NodeId) {
+        let Some(st) = self.v.styles.style(n) else { return };
+        let (w, h) = self.v.env.css_size();
+        let port = rsm_layout::Rect::new(0.0, 0.0, w, h);
+        let all = self.snap(port);
+        self.rec.rect(all, Color::BLACK);
+        let size = self.v.shared.media.borrow().size(n);
+        if let Some((vw, vh)) = size {
+            let k = (w / vw as f32).min(h / vh as f32);
+            let (iw, ih) = (vw as f32 * k, vh as f32 * k);
+            let dest = self.snap(rsm_layout::Rect::new((w - iw) / 2.0, (h - ih) / 2.0, iw, ih));
+            let picture = self.v.shared.media.borrow_mut().picture(n, dest.w);
+            if let Some(b) = picture {
+                self.rec.image(&b, whole(&b), dest, ImageQuality::Low);
+            }
+        }
+        mediaui::paint(self, n, &st, port, true);
+    }
+
     /// Imagen con `object-fit` y `object-position`, recortada al hueco.
     fn object(&mut self, key: &str, size: Option<rsm_layout::NaturalSize>, i: &PaintItem, st: &ComputedStyle) {
         let Some(size) = size else { return };
+        self.fitted(|p, w, h| p.bitmap(key, w, h), size, i, st, Self::quality(st));
+    }
+
+    /// Coloca en el hueco la imagen que da `get` para un ancho y alto en pixeles.
+    fn fitted(&mut self, get: impl FnOnce(&Self, f32, f32) -> Option<Arc<Bitmap>>, size: rsm_layout::NaturalSize, i: &PaintItem, st: &ComputedStyle, quality: ImageQuality) {
         let (bw, bh) = (i.rect.w, i.rect.h);
         let ratio = size.ratio();
         let natural = (size.width.unwrap_or(bw), size.height.unwrap_or(bh));
@@ -661,7 +751,7 @@ impl<'a> Painter<'a> {
         let (x, y) = (i.rect.x + p.x.resolve(bw - w), i.rect.y + p.y.resolve(bh - h));
         let dest = self.snap(rsm_layout::Rect::new(x, y, w, h));
         let frame = self.snap(i.rect);
-        let Some(b) = self.bitmap(key, dest.w, dest.h) else { return };
+        let Some(b) = get(self, dest.w, dest.h) else { return };
         // Los radios del elemento recortan tambien su contenido.
         let radii = boxes::content_radii(st, i.rect, self.s);
         let over = w > bw + 0.5 || h > bh + 0.5;
@@ -669,7 +759,7 @@ impl<'a> Painter<'a> {
         if clip {
             self.rec.push_clip(frame, radii);
         }
-        self.rec.image(&b, whole(&b), dest, Self::quality(st));
+        self.rec.image(&b, whole(&b), dest, quality);
         if clip {
             self.rec.pop();
         }

@@ -229,10 +229,20 @@ pub fn encode(list: &DisplayList) -> Vec<u8> {
                 w.t(t);
             }
             Item::PopTransform => w.u8(13),
-            Item::PushLayer { opacity, blend, filters } => {
-                w.u8(14);
-                w.f(*opacity);
-                w.u8(*blend as u8);
+            Item::PushLayer { filters, .. } | Item::Backdrop { filters, .. } => {
+                match it {
+                    Item::PushLayer { opacity, blend, .. } => {
+                        w.u8(14);
+                        w.f(*opacity);
+                        w.u8(*blend as u8);
+                    }
+                    Item::Backdrop { rect, radii, .. } => {
+                        w.u8(16);
+                        w.rect(rect);
+                        w.radii(radii);
+                    }
+                    _ => {}
+                }
                 w.u8(filters.len().min(MAX_FILTERS) as u8);
                 for f in filters.iter().take(MAX_FILTERS) {
                     match *f {
@@ -578,9 +588,9 @@ pub fn decode(data: &[u8], fonts: &dyn Fn(u64) -> Option<Font>) -> Result<Displa
             11 => Item::PopClip,
             12 => Item::PushTransform(r.t()?),
             13 => Item::PopTransform,
-            14 => {
-                let opacity = r.f()?;
-                let blend = *BlendMode::ALL.get(r.u8()? as usize).ok_or(DecodeError::BadValue)?;
+            tag @ (14 | 16) => {
+                let layer = if tag == 14 { Some((r.f()?, *BlendMode::ALL.get(r.u8()? as usize).ok_or(DecodeError::BadValue)?)) } else { None };
+                let area = if tag == 16 { Some((r.rect()?, r.radii()?)) } else { None };
                 let nf = r.u8()? as usize;
                 if nf > MAX_FILTERS {
                     return Err(DecodeError::TooLarge);
@@ -602,7 +612,11 @@ pub fn decode(data: &[u8], fonts: &dyn Fn(u64) -> Option<Font>) -> Result<Displa
                     };
                     filters.push(f);
                 }
-                Item::PushLayer { opacity, blend, filters }
+                match (layer, area) {
+                    (Some((opacity, blend)), _) => Item::PushLayer { opacity, blend, filters },
+                    (None, Some((rect, radii))) => Item::Backdrop { rect, radii, filters },
+                    (None, None) => return Err(DecodeError::BadValue),
+                }
             }
             15 => Item::PopLayer,
             _ => return Err(DecodeError::BadValue),

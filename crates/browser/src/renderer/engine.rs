@@ -11,7 +11,7 @@
 use rsm_engine::Commit;
 use rsm_protocol::{
     CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, DialogKind, Disposition, DocumentId,
-    EditCommand, InputEvent, LoadState, NetErrorCode, PageId, PermissionKind, Rect, RedirectMode, ReferrerPolicy, RequestId,
+    EditCommand, InputEvent, LoadState, MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PlayerId, PermissionKind, Rect, RedirectMode, ReferrerPolicy, RequestId,
     RequestMode, ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
 use rsm_text::FontDb;
@@ -146,9 +146,19 @@ pub trait EngineHost {
     fn frame_navigate(&mut self, frame: u32, req: FrameNavigation);
     fn frame_detach(&mut self, frame: u32);
     /// `postMessage` a otra ventana del arbol de marcos.
-    fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>);
+    fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>);
+    /// Mensaje para un puerto que esta en otra ventana.
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>);
+    fn port_close(&mut self, port: u64);
+    /// El elemento del marco tiene caja, o dejo de tenerla.
+    fn frame_rendered(&mut self, frame: u32, rendered: bool);
     /// Navegacion de otra ventana, por referencia o por nombre.
     fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest);
+    fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str);
+    fn media_command(&mut self, player: PlayerId, command: MediaCommand);
+    fn media_close(&mut self, player: PlayerId);
+    /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
+    fn set_fullscreen(&mut self, on: bool);
 }
 
 /// Lo que un documento pide cargar en uno de sus marcos.
@@ -167,6 +177,8 @@ pub struct FrameNavigation {
 #[derive(Debug, Clone)]
 pub struct FrameContext {
     pub doc: DocumentId,
+    /// Agrupa los documentos de una pestana que comparten proceso.
+    pub tab: PageId,
     pub depth: u8,
     pub origin: String,
     pub base: String,
@@ -206,10 +218,17 @@ pub trait PageEngine {
     /// El marco `frame` del documento termino de cargar.
     fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {}
     /// `postMessage` de otra ventana; el origen lo puso el navegador.
-    fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8]) {}
+    fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {}
+    /// Mensaje de otra ventana para un puerto de esta.
+    fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {}
+    /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
+    fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.
     fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext) {}
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {}
+    fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent) {}
+    /// Formatos de medios que el sistema decodifica de verdad.
+    fn set_media_formats(&mut self, formats: &[String]) {}
     /// Temporizadores y animaciones. Devuelve cuando quiere el siguiente `tick`.
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         None

@@ -1,0 +1,561 @@
+//! `<audio>` y `<video>` de un documento.
+//!
+//! Cada elemento tiene su maquina de estados ([`rsm_media::element`]), que comparten los
+//! scripts, los controles nativos y el reproductor. El reproductor es del anfitrion: aqui se
+//! le dan ordenes y se lee su memoria compartida (reloj y fotogramas).
+//!
+//! Un fotograma nuevo solo se convierte a BGRA cuando se va a pintar, y a mitad de resolucion
+//! si el hueco es pequeno. Los buferes se reutilizan.
+//!
+//! Un video que nadie ve (pestana oculta o fuera de la ventana) y que no suena se para de
+//! verdad: ni reloj, ni descarga, ni decodificacion. Si suena, solo deja de decodificar imagen.
+
+use crate::host::{Host, MediaCors};
+use crate::page::Doc;
+use crate::util::trim;
+use rsm_dom::{Document, NodeId};
+use rsm_gfx::Image;
+use rsm_media::element::{Command, Element, Markup, Network, Out, Source, Update};
+use rsm_media::mime::Formats;
+use rsm_media::shared::{Control, FrameLayout, FrameReader, SharedBytes};
+use rsm_media::yuv::{Converter, Matrix};
+use rsm_url::Url;
+use rsm_webapi as w;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Elementos con estado a la vez; los que pasen de aqui no cargan nada.
+const MAX_MEDIA: usize = 256;
+/// Buferes de fotograma que se conservan por video.
+const POOL: usize = 3;
+/// Los controles de un video se ocultan tras este tiempo sin mover el raton.
+pub(crate) const CONTROLS_IDLE: Duration = Duration::from_secs(3);
+/// Distancia a la ventana a la que un video se da por visible.
+const MARGIN: f32 = 100.0;
+
+type Mem = Box<dyn SharedBytes>;
+
+/// Novedad del reproductor `player` que abrio [`Host::media_open`].
+pub enum MediaUpdate {
+    /// Bloque de control (ver [`rsm_media::shared::Control`]), de solo lectura.
+    Control(Box<dyn SharedBytes>),
+    /// Memoria de fotogramas para video de ese tamano, de solo lectura.
+    Frames { memory: Box<dyn SharedBytes>, width: u32, height: u32 },
+    State(Update),
+}
+
+/// Orden pendiente para el anfitrion.
+enum Order {
+    Open { player: u32, url: String, cors: MediaCors, mime: String },
+    Command(u32, Command),
+    Close(u32),
+}
+
+pub(crate) struct Media {
+    pub el: Element,
+    player: Option<u32>,
+    control: Option<Control<Mem>>,
+    frames: Option<FrameReader<Mem>>,
+    /// Numero del ultimo fotograma convertido, y si se hizo a media resolucion.
+    seen: Option<(u32, bool)>,
+    picture: Option<Arc<Image>>,
+    pool: Vec<Arc<Image>>,
+    /// Ya se reprodujo o se salto: no se vuelve al `poster`.
+    started: bool,
+    connected: bool,
+    /// Ultima visibilidad comunicada al reproductor.
+    watched: bool,
+    /// Ultimo movimiento del raton sobre los controles.
+    pub touched: Option<Instant>,
+    looping: bool,
+}
+
+impl Media {
+    pub fn clock(&self) -> Option<i64> {
+        self.control.as_ref().map(Control::clock)
+    }
+    pub fn time(&self) -> f64 {
+        self.el.current_time(self.clock())
+    }
+    /// Se muestra el `poster` en vez de la imagen del video.
+    pub fn shows_poster(&self) -> bool {
+        !self.started
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Medias {
+    map: HashMap<NodeId, Media>,
+    next: u32,
+    formats: Option<Formats>,
+    /// El usuario toco la pagina: ya puede sonar.
+    pub activated: bool,
+    orders: Vec<Order>,
+    notices: Vec<(NodeId, w::MediaNotice)>,
+    /// Elementos cuyo tamano natural cambio.
+    resized: Vec<NodeId>,
+    /// Video a pantalla completa.
+    pub full: Option<NodeId>,
+}
+
+fn is_media(doc: &Document, n: NodeId) -> bool {
+    doc.element(n).is_some_and(|e| e.is_html("audio") || e.is_html("video"))
+}
+
+/// Contenedores y codecs que traen todas las ediciones normales de Windows: vale mientras el
+/// anfitrion averigua los de verdad, al arrancar.
+fn assumed() -> Formats {
+    Formats::new(["mp4", "mp3file", "adts", "wav", "h264", "aac", "mp3"].iter().map(|s| s.to_string()).collect())
+}
+
+impl Medias {
+    pub fn new(formats: Option<Formats>) -> Medias {
+        Medias { formats, ..Medias::default() }
+    }
+
+    pub fn formats(&self) -> Formats {
+        self.formats.clone().unwrap_or_else(assumed)
+    }
+
+    pub fn set_formats(&mut self, f: Formats) {
+        self.formats = Some(f);
+    }
+
+    pub fn get(&self, n: NodeId) -> Option<&Media> {
+        self.map.get(&n)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Tamano natural del video, si ya se conoce.
+    pub fn size(&self, n: NodeId) -> Option<(u32, u32)> {
+        self.map.get(&n).map(|m| (m.el.width, m.el.height)).filter(|s| s.0 > 0 && s.1 > 0)
+    }
+
+    /// Lo que dice ahora el marcado del elemento.
+    fn markup(&self, doc: &Document, n: NodeId, base: &Url) -> Markup {
+        let Some(e) = doc.element(n) else { return Markup::default() };
+        let formats = self.formats();
+        let resolve = |s: &str| {
+            let s = trim(s);
+            let u = (!s.is_empty()).then(|| base.join(s).ok()).flatten()?;
+            crate::view::allowed(&u).then(|| u.as_str().to_string())
+        };
+        let source = |c: NodeId| {
+            let e = doc.element(c).filter(|e| e.is_html("source"))?;
+            let mime = e.attr("type").map(|t| trim(t).to_string()).unwrap_or_default();
+            let url = e.attr("src").and_then(resolve).filter(|_| formats.worth_trying(&mime));
+            Some(Source { url, mime })
+        };
+        Markup {
+            src: e.attr("src").map(|s| Source { url: resolve(s), mime: String::new() }),
+            sources: doc.children(n).filter_map(source).take(rsm_media::element::MAX_SOURCES).collect(),
+            autoplay: e.attr("autoplay").is_some(),
+            looping: e.attr("loop").is_some(),
+            preload_none: e.attr("preload").is_some_and(|p| trim(p).eq_ignore_ascii_case("none")),
+        }
+    }
+
+    /// Estado del elemento, creandolo si hace falta.
+    fn entry(&mut self, doc: &Document, n: NodeId) -> Option<&mut Media> {
+        if !is_media(doc, n) {
+            return None;
+        }
+        if !self.map.contains_key(&n) && self.map.len() >= MAX_MEDIA {
+            return None;
+        }
+        let m = self.map.entry(n).or_insert_with(|| Media {
+            el: Element::new(doc.attr(n, "muted").is_some()),
+            player: None,
+            control: None,
+            frames: None,
+            seen: None,
+            picture: None,
+            pool: Vec::new(),
+            started: false,
+            connected: false,
+            watched: true,
+            touched: None,
+            looping: false,
+        });
+        Some(m)
+    }
+
+    /// Aplica `f` al estado del elemento y reparte lo que salga.
+    fn with<R>(&mut self, doc: &Document, n: NodeId, base: &Url, f: impl FnOnce(&mut Element, &Markup, bool, Option<i64>) -> R) -> Option<R> {
+        let markup = self.markup(doc, n, base);
+        let activated = self.activated;
+        let m = self.entry(doc, n)?;
+        m.looping = markup.looping;
+        let clock = m.clock();
+        let r = f(&mut m.el, &markup, activated, clock);
+        self.collect(doc, n);
+        Some(r)
+    }
+
+    /// Traduce lo que pidio la maquina de estados.
+    fn collect(&mut self, doc: &Document, n: NodeId) {
+        let Some(m) = self.map.get_mut(&n) else { return };
+        for o in m.el.take() {
+            match o {
+                Out::Fire(name) => {
+                    if matches!(name, "play" | "seeking") {
+                        m.started = true;
+                    }
+                    if matches!(name, "resize" | "emptied") {
+                        self.resized.push(n);
+                    }
+                    self.notices.push((n, w::MediaNotice::Fire(name)));
+                }
+                Out::SourceError(i) => {
+                    let source = doc.children(n).filter(|c| doc.element(*c).is_some_and(|e| e.is_html("source"))).nth(i);
+                    if let Some(s) = source {
+                        self.notices.push((s, w::MediaNotice::Fire("error")));
+                    }
+                }
+                Out::Resolve(p) => self.notices.push((n, w::MediaNotice::Resolve(p))),
+                Out::Reject(p, why) => self.notices.push((n, w::MediaNotice::Reject(p, why.name(), why.message()))),
+                Out::Open { url, mime } => {
+                    self.next = self.next.wrapping_add(1).max(1);
+                    let cors = match doc.attr(n, "crossorigin").map(|c| trim(c).to_ascii_lowercase()) {
+                        None => MediaCors::None,
+                        Some(c) if c == "use-credentials" => MediaCors::UseCredentials,
+                        Some(_) => MediaCors::Anonymous,
+                    };
+                    m.player = Some(self.next);
+                    (m.control, m.frames, m.seen, m.picture) = (None, None, None, None);
+                    (m.started, m.watched) = (false, true);
+                    m.pool.clear();
+                    self.orders.push(Order::Open { player: self.next, url, cors, mime });
+                }
+                Out::Close => {
+                    if let Some(p) = m.player.take() {
+                        self.orders.push(Order::Close(p));
+                    }
+                    (m.control, m.frames) = (None, None);
+                }
+                Out::Command(c) => {
+                    if let Some(p) = m.player {
+                        self.orders.push(Order::Command(p, c));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Un `<audio>`, `<video>` o `<source>` aparecio en el documento o cambio.
+    pub fn added(&mut self, doc: &Document, n: NodeId, base: &Url) {
+        let target = if is_media(doc, n) { Some(n) } else { doc.get(n).and_then(|x| x.parent()).filter(|p| is_media(doc, *p)) };
+        if let Some(t) = target {
+            self.with(doc, t, base, |e, m, _, _| e.sources_changed(m));
+        }
+    }
+
+    /// Orden de un script. `false` si el valor no se admite.
+    pub fn action(&mut self, doc: &Document, n: NodeId, base: &Url, a: w::MediaAction) -> bool {
+        self.with(doc, n, base, |e, m, activated, clock| {
+            match a {
+                w::MediaAction::Load => e.load(m, clock),
+                w::MediaAction::Source => e.source_changed(m, clock),
+                w::MediaAction::Play { promise } => e.play(m, Some(promise), activated, clock),
+                w::MediaAction::Pause => e.pause(m, clock),
+                w::MediaAction::Seek(t) => e.seek(t, clock),
+                w::MediaAction::Rate(r) => return e.set_rate(r, clock),
+                w::MediaAction::DefaultRate(r) => return e.set_default_rate(r),
+                w::MediaAction::Volume(v) => e.set_volume(v, e.muted, activated, clock),
+                w::MediaAction::Muted(v) => e.set_volume(e.volume, v, activated, clock),
+            }
+            true
+        })
+        .unwrap_or(true)
+    }
+
+    /// Orden del usuario a traves de los controles: siempre cuenta como gesto.
+    pub fn user(&mut self, doc: &Document, n: NodeId, base: &Url, f: impl FnOnce(&mut Element, &Markup, Option<i64>)) {
+        self.activated = true;
+        self.with(doc, n, base, |e, m, _, clock| f(e, m, clock));
+    }
+
+    pub fn touch(&mut self, n: NodeId, at: Option<Instant>) -> bool {
+        self.map.get_mut(&n).is_some_and(|m| std::mem::replace(&mut m.touched, at).is_none() == at.is_some())
+    }
+
+    pub fn state(&self, n: NodeId) -> Option<w::MediaState> {
+        let m = self.map.get(&n)?;
+        let e = &m.el;
+        Some(w::MediaState {
+            paused: e.paused,
+            ended: e.ended,
+            seeking: e.seeking,
+            muted: e.muted,
+            network: e.network as u8,
+            ready: e.ready,
+            current_time: m.time(),
+            duration: e.duration,
+            volume: e.volume,
+            rate: e.rate,
+            default_rate: e.default_rate,
+            current_src: e.current_src.clone(),
+            error: e.error.clone(),
+            width: e.width,
+            height: e.height,
+        })
+    }
+
+    pub fn ranges(&self, n: NodeId, kind: w::MediaRanges) -> Vec<(f64, f64)> {
+        let Some(m) = self.map.get(&n) else { return Vec::new() };
+        match kind {
+            w::MediaRanges::Buffered => m.el.buffered.iter().collect(),
+            w::MediaRanges::Played => m.el.played(m.clock()).iter().collect(),
+            w::MediaRanges::Seekable => m.el.seekable().iter().collect(),
+        }
+    }
+
+    /// Imagen actual del video para un hueco de ese ancho en pixeles.
+    pub fn picture(&mut self, n: NodeId, width: f32) -> Option<Arc<Image>> {
+        let m = self.map.get_mut(&n)?;
+        let Some((reader, control)) = m.frames.as_mut().zip(m.control.as_ref()) else { return m.picture.clone() };
+        let (seq, l) = (control.frame_seq(), reader.layout());
+        if seq == 0 {
+            return m.picture.clone();
+        }
+        let half = width * 2.0 <= l.width as f32 && l.width >= 64 && l.height >= 64;
+        if m.seen == Some((seq, half)) {
+            return m.picture.clone();
+        }
+        let (w, h) = if half { (l.width / 2, l.height / 2) } else { (l.width, l.height) };
+        let stride = w as usize * 4;
+        let free = m.pool.iter().position(|p| (p.width, p.height) == (w, h) && Arc::strong_count(p) == 1);
+        let mut image = match free {
+            Some(i) => m.pool.swap_remove(i),
+            None => Image::new(w, h, vec![0; stride * h as usize])?,
+        };
+        let done = Image::recycle(&mut image).and_then(|out| convert(reader, half, stride, out));
+        let spent = if done.is_some() {
+            m.seen = Some((seq, half));
+            m.picture.replace(image)
+        } else {
+            // Se estaba escribiendo: se intenta de nuevo en el proximo fotograma.
+            Some(image)
+        };
+        if let Some(s) = spent.filter(|s| (s.width, s.height) == (w, h)) {
+            m.pool.truncate(POOL - 1);
+            m.pool.push(s);
+        }
+        m.picture.clone()
+    }
+
+    /// Memoria aproximada de los fotogramas.
+    pub fn memory(&self) -> usize {
+        self.map.values().flat_map(|m| m.pool.iter().chain(&m.picture)).map(|i| i.data.len()).sum()
+    }
+}
+
+/// Convierte el fotograma publicado. `None` si no habia ninguno estable.
+fn convert(reader: &mut FrameReader<Mem>, half: bool, stride: usize, out: &mut [u8]) -> Option<()> {
+    let (matrix, full) = reader.peek()?;
+    let conv = Converter::new(Matrix::from_code(matrix), full);
+    let mut above: Vec<u8> = Vec::new();
+    reader.read(|r, y, uv| {
+        if !half {
+            if let Some(o) = out.get_mut(r * stride..(r + 1) * stride) {
+                conv.row(y, uv, o);
+            }
+        } else if r % 2 == 0 {
+            above.clear();
+            above.extend_from_slice(y);
+        } else if let Some(o) = out.get_mut(r / 2 * stride..(r / 2 + 1) * stride) {
+            conv.half_row(&above, y, uv, o);
+        }
+    })?;
+    Some(())
+}
+
+impl Doc {
+    /// Novedad del reproductor `player`.
+    pub(crate) fn media_event(&mut self, player: u32, u: MediaUpdate) {
+        let base = self.view.shared.base();
+        let doc = self.dom.doc();
+        let mut g = self.view.shared.media.borrow_mut();
+        let Some(n) = g.map.iter().find(|(_, m)| m.player == Some(player)).map(|(n, _)| *n) else { return };
+        match u {
+            MediaUpdate::Control(mem) => {
+                if let Some(m) = g.map.get_mut(&n) {
+                    m.control = Some(Control(mem)).filter(Control::valid);
+                }
+            }
+            MediaUpdate::Frames { memory, width, height } => {
+                if let Some(m) = g.map.get_mut(&n) {
+                    m.frames = FrameLayout::new(width, height).and_then(|l| FrameReader::new(memory, l));
+                    m.seen = None;
+                }
+            }
+            MediaUpdate::State(s) => {
+                if doc.get(n).is_some() {
+                    g.with(doc, n, &base, |e, m, activated, clock| e.update(s, m, activated, clock));
+                }
+            }
+        }
+        drop(g);
+        self.view.canvas.stale = true;
+    }
+
+    /// Paso periodico: visibilidad, avisos de tiempo y fotogramas nuevos. Devuelve cuando hace
+    /// falta el siguiente.
+    pub(crate) fn media_tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {
+        if self.view.shared.media.borrow().is_empty() {
+            return None;
+        }
+        let base = self.view.shared.base();
+        let nodes: Vec<NodeId> = self.view.shared.media.borrow().map.keys().copied().collect();
+        let (vw, vh) = self.view.env.css_size();
+        let shown = self.view.env.visible;
+        let mut next: Option<Instant> = None;
+        let mut redraw = false;
+        for n in nodes {
+            let doc = self.dom.doc();
+            let mut g = self.view.shared.media.borrow_mut();
+            if doc.get(n).is_none() {
+                // El nodo ya no existe.
+                if let Some(p) = g.map.remove(&n).and_then(|m| m.player) {
+                    g.orders.push(Order::Close(p));
+                }
+                g.full = g.full.filter(|f| *f != n);
+                continue;
+            }
+            let connected = doc.is_connected(n);
+            let full = g.full == Some(n);
+            let near = full
+                || self.view.layout.bounding_client_rect(n).is_some_and(|r| {
+                    r.w > 0.0 && r.h > 0.0 && r.x < vw + MARGIN && r.right() > -MARGIN && r.y < vh + MARGIN && r.bottom() > -MARGIN
+                });
+            let Some(m) = g.map.get_mut(&n) else { continue };
+            let gone = std::mem::replace(&mut m.connected, connected) && !connected;
+            let clock = m.clock();
+            // Un `<audio>` no muestra la imagen aunque su archivo la tenga.
+            let video = doc.element(n).is_some_and(|e| e.is_html("video"));
+            let watched = shown && connected && near && video;
+            if m.el.has_video {
+                // Fuera del documento no hay donde verlo, pero la pagina puede estar usandolo.
+                let idle = video && m.el.silent() && (!shown || (connected && !near));
+                m.el.set_suspended(idle, clock);
+                if watched != m.watched && m.player.is_some() {
+                    m.watched = watched;
+                    if let Some(p) = m.player {
+                        g.orders.push(Order::Command(p, Command::Visible(watched)));
+                    }
+                }
+            }
+            let Some(m) = g.map.get_mut(&n) else { continue };
+            if let Some(t) = m.el.tick(now) {
+                next = Some(next.map_or(t, |x| x.min(t)));
+            }
+            if watched && m.el.has_video {
+                let seq = m.control.as_ref().map_or(0, Control::frame_seq);
+                redraw |= seq != 0 && m.frames.is_some() && m.seen.map(|s| s.0) != Some(seq);
+                if m.el.advancing() {
+                    // Al ritmo del monitor: es quien marca cuando se puede mostrar otro.
+                    host.request_frame();
+                }
+            }
+            if shown && near && crate::mediaui::has_controls(doc, n, full) {
+                // La barra de progreso y la ocultacion de los controles.
+                if m.el.advancing() {
+                    let t = now + Duration::from_millis(250);
+                    next = Some(next.map_or(t, |x| x.min(t)));
+                    redraw |= !m.el.has_video;
+                }
+                if let Some(t) = m.touched.map(|t| t + CONTROLS_IDLE) {
+                    if t <= now {
+                        m.touched = None;
+                        redraw = true;
+                    } else {
+                        next = Some(next.map_or(t, |x| x.min(t)));
+                    }
+                }
+            }
+            if gone {
+                g.with(doc, n, &base, |e, m, _, clock| e.pause(m, clock));
+                if full {
+                    g.full = None;
+                    host.set_fullscreen(false);
+                }
+            } else {
+                g.collect(doc, n);
+            }
+        }
+        if redraw {
+            self.view.canvas.stale = true;
+        }
+        next
+    }
+
+    /// Entrega las ordenes al anfitrion y los avisos a los scripts. `true` si hubo avisos.
+    pub(crate) fn media_flush(&mut self, host: &mut dyn Host) -> bool {
+        let (orders, notices, resized) = {
+            let mut g = self.view.shared.media.borrow_mut();
+            (std::mem::take(&mut g.orders), std::mem::take(&mut g.notices), std::mem::take(&mut g.resized))
+        };
+        for o in orders {
+            match o {
+                Order::Open { player, url, cors, mime } => host.media_open(player, &url, cors, &mime),
+                Order::Command(p, c) => host.media_command(p, c),
+                Order::Close(p) => host.media_close(p),
+            }
+        }
+        for n in resized {
+            let doc = self.dom.doc();
+            if doc.is_connected(n) {
+                self.view.content_resized(doc, n);
+            }
+        }
+        if notices.is_empty() || !self.dom.scripted() {
+            return false;
+        }
+        for (n, x) in notices {
+            if self.dom.doc().get(n).is_some() {
+                self.js(move |w| w.media_notice(n, x));
+            }
+        }
+        true
+    }
+
+    /// Pausa todo lo que suena o se reproduce.
+    pub(crate) fn media_pause(&mut self) {
+        let base = self.view.shared.base();
+        let nodes: Vec<NodeId> = self.view.shared.media.borrow().map.iter().filter(|(_, m)| !m.el.paused).map(|(n, _)| *n).collect();
+        for n in nodes {
+            self.view.shared.media.borrow_mut().action(self.dom.doc(), n, &base, w::MediaAction::Pause);
+        }
+    }
+
+    /// Cierra todos los reproductores (el documento se va).
+    pub(crate) fn media_close(&mut self, host: &mut dyn Host) {
+        let mut g = self.view.shared.media.borrow_mut();
+        for p in g.map.drain().filter_map(|(_, m)| m.player) {
+            host.media_close(p);
+        }
+        if g.full.take().is_some() {
+            host.set_fullscreen(false);
+        }
+        g.orders.clear();
+        g.notices.clear();
+    }
+
+    /// Entra o sale de pantalla completa.
+    pub(crate) fn set_full(&mut self, host: &mut dyn Host, n: Option<NodeId>) {
+        let old = std::mem::replace(&mut self.view.shared.media.borrow_mut().full, n);
+        if old != n {
+            host.set_fullscreen(n.is_some());
+            self.view.canvas.forget();
+        }
+    }
+}
+
+/// Un elemento sin fuentes ni datos no tiene nada que controlar.
+pub(crate) fn playable(e: &Element) -> bool {
+    e.error.is_none() && !matches!(e.network, Network::Empty | Network::NoSource)
+}

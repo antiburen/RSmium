@@ -332,7 +332,12 @@ fn wrap_reporting(cx: &Cx, rt: &mut Runtime, f: Value) -> Value {
 pub(crate) struct PortData {
     pub started: bool,
     pub closed: bool,
-    pub queue: Vec<Rooted>,
+    /// Mensajes a la espera de `start`, con los puertos que llevan.
+    pub queue: Vec<(Rooted, Vec<Rooted>)>,
+    /// Puerto del otro extremo cuando esta en otro hilo (ver `worker`), por su identificador.
+    pub remote: Option<u64>,
+    /// Identificador de este puerto si alguna vez salio de su hilo (0 si no).
+    pub id: u64,
 }
 
 fn port_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
@@ -346,7 +351,8 @@ pub(crate) fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Va
     call_fn(cx, rt, f, &[v, transfer])
 }
 
-pub(crate) fn deliver_message(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value) -> Res<()> {
+/// Despacha un evento `message` en `target`, con los puertos transferidos (`event.ports`).
+pub(crate) fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value, ports: &[Value]) -> Res<()> {
     let t = events::target_of(cx, rt, target)?;
     let (ev, d) = events::new_event(cx, rt, "MessageEvent", "message", false, false)?;
     events::with_event(cx, d, |e| {
@@ -356,19 +362,35 @@ pub(crate) fn deliver_message(cx: &Cx, rt: &mut Runtime, target: Value, data: Va
     });
     cx.slot_set(rt, ev, "data", data)?;
     cx.slot_set(rt, ev, "source", source)?;
-    let ports = array(rt, &[]);
+    let ports = array(rt, ports);
+    let f = cx.misc(rt, "freeze");
+    let ports = call_fn(cx, rt, f, &[ports])?;
     cx.slot_set(rt, ev, "ports", ports)?;
     events::dispatch(cx, rt, t, target, ev, d)?;
     Ok(())
 }
 
 fn port_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let Some(_) = port_of(cx, rt, call.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };
-    let peer = cx.slot_get(rt, call.this, "peer")?;
+    let Some(me) = port_of(cx, rt, call.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };
     let transfer = if call.arg(1).is_object() && !rt.is_array_value(call.arg(1)) { dict_get(cx, rt, call.arg(1), "transfer")? } else { call.arg(1) };
-    let data = structured_clone(cx, rt, call.arg(0), transfer)?;
+    let remote = match cx.s.borrow().objs.get(me) {
+        Some(ObjData::Port(p)) if p.closed => return UNDEF,
+        Some(ObjData::Port(p)) => p.remote,
+        _ => None,
+    };
+    if let Some(target) = remote {
+        return crate::worker::port_send(cx, rt, target, call.arg(0), transfer);
+    }
+    let peer = cx.slot_get(rt, call.this, "peer")?;
+    // Sin transferencias basta con clonar; con ellas, el mismo camino que entre hilos.
+    let (data, ports) = if transfer.is_object() {
+        let items = crate::worker::serialize(cx, rt, call.arg(0), transfer)?;
+        crate::worker::deserialize_ports(cx, rt, items)?
+    } else {
+        (structured_clone(cx, rt, call.arg(0), transfer)?, Vec::new())
+    };
     let Some(pd) = port_of(cx, rt, peer) else { return UNDEF };
-    let msg = rt.root(data);
+    let msg = (rt.root(data), ports.iter().map(|p| rt.root(*p)).collect::<Vec<_>>());
     let started = match cx.s.borrow_mut().objs.get_mut(pd) {
         Some(ObjData::Port(p)) if !p.closed => {
             if !p.started {
@@ -385,8 +407,9 @@ fn port_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             cx,
             Box::new(move |cx, rt| {
                 let p = pr.get(rt);
-                let d = msg.get(rt);
-                deliver_message(cx, rt, p, d, "", Value::NULL)
+                let d = msg.0.get(rt);
+                let ports: Vec<Value> = msg.1.iter().map(|r| r.get(rt)).collect();
+                deliver_message_ports(cx, rt, p, d, "", Value::NULL, &ports)
             }),
         );
     }
@@ -407,8 +430,9 @@ pub(crate) fn port_start(cx: &Cx, rt: &mut Runtime, port: Value) -> Res<()> {
             cx,
             Box::new(move |cx, rt| {
                 let p = pr.get(rt);
-                let d = msg.get(rt);
-                deliver_message(cx, rt, p, d, "", Value::NULL)
+                let d = msg.0.get(rt);
+                let ports: Vec<Value> = msg.1.iter().map(|r| r.get(rt)).collect();
+                deliver_message_ports(cx, rt, p, d, "", Value::NULL, &ports)
             }),
         );
     }
@@ -433,15 +457,16 @@ fn window_post_message(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
             Err(_) => return Err(dom_err(cx, rt, "SyntaxError", "Invalid target origin in the call to 'postMessage'.")),
         }
     }
-    let data = structured_clone(cx, rt, call.arg(0), transfer)?;
-    let msg = rt.root(data);
+    let items = crate::worker::serialize(cx, rt, call.arg(0), transfer)?;
     let origin_s = origin.serialize();
+    let cell = std::cell::RefCell::new(Some(items));
     queue_task(
         cx,
         Box::new(move |cx, rt| {
+            let items = cell.borrow_mut().take().unwrap_or_default();
             let g = rt.global_object();
-            let d = msg.get(rt);
-            deliver_message(cx, rt, g, d, &origin_s, g)
+            let (d, ports) = crate::worker::deserialize_ports(cx, rt, items)?;
+            deliver_message_ports(cx, rt, g, d, &origin_s, g, &ports)
         }),
     );
     UNDEF
@@ -570,11 +595,20 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             UNDEF
         })
         .method("close", 0, |cx, rt, call| {
+            let (mut id, mut peer) = (0, None);
             if let Some(d) = port_of(cx, rt, call.this)
                 && let Some(ObjData::Port(p)) = cx.s.borrow_mut().objs.get_mut(d)
             {
                 p.closed = true;
                 p.queue.clear();
+                (id, peer) = (p.id, p.remote);
+            }
+            if let Some(peer) = peer {
+                crate::worker::port_closed(cx, peer);
+            }
+            if id != 0 {
+                let r = cx.wk.ports.borrow_mut().remove(&id);
+                drop(r);
             }
             UNDEF
         })
@@ -602,8 +636,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let c = cx.c().get("MessageChannel");
             let ch = cx.new_obj_for(rt, call, c, ObjData::Plain)?;
             let pc = cx.c().get("MessagePort");
-            let a = cx.new_obj(rt, pc, ObjData::Port(Box::new(PortData { started: false, closed: false, queue: Vec::new() })))?;
-            let b = cx.new_obj(rt, pc, ObjData::Port(Box::new(PortData { started: false, closed: false, queue: Vec::new() })))?;
+            let a = cx.new_obj(rt, pc, ObjData::Port(Box::new(PortData { started: false, closed: false, queue: Vec::new(), remote: None, id: 0 })))?;
+            let b = cx.new_obj(rt, pc, ObjData::Port(Box::new(PortData { started: false, closed: false, queue: Vec::new(), remote: None, id: 0 })))?;
             cx.slot_set(rt, a, "peer", b)?;
             cx.slot_set(rt, b, "peer", a)?;
             cx.slot_set(rt, ch, "port1", a)?;

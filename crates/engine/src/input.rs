@@ -11,11 +11,12 @@ use crate::controls::{self, Bar, Popup};
 use crate::forms::{self, Kind};
 use crate::hooks::DomEvent;
 use crate::host::*;
+use crate::mediaui::Part;
 use crate::page::Doc;
 use crate::paint;
 use crate::selection::{self, Selection};
 use crate::util::{collapse, trim, truncate};
-use rsm_css::values::{CursorKind, Overflow, UserSelect};
+use rsm_css::values::{AutoLength, CursorKind, Overflow, UserSelect};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::IRect;
 use rsm_layout::{Rect, TextPosition};
@@ -35,6 +36,8 @@ enum Drag {
     /// Seleccion dentro de un campo.
     Field(NodeId),
     Range(NodeId),
+    /// Barra de progreso o de volumen de un elemento multimedia.
+    Media(NodeId, Part),
     /// Tirador de una barra: elemento, si es la vertical, barra y punto de agarre.
     Bar(NodeId, bool, Bar, f32),
 }
@@ -45,6 +48,8 @@ pub(crate) struct InputState {
     mouse: Option<(f32, f32)>,
     /// Elemento sobre el que se pulso el boton izquierdo.
     pressed: Option<NodeId>,
+    /// Parte de los controles de un medio sobre la que se pulso.
+    media: Option<(NodeId, Part)>,
     drag: Drag,
     /// El arrastre cambio la seleccion: al soltar no hay clic.
     dragged: bool,
@@ -142,7 +147,8 @@ impl Doc {
             return k != Kind::Hidden && !forms::disabled(doc, n);
         }
         let tab = e.attr("tabindex").and_then(|t| trim(t).parse::<i32>().ok());
-        tab.is_some() || e.is_html("summary") || ((e.is_html("a") || e.is_html("area")) && e.attr("href").is_some())
+        let media = (e.is_html("audio") || e.is_html("video")) && e.attr("controls").is_some();
+        tab.is_some() || media || e.is_html("summary") || ((e.is_html("a") || e.is_html("area")) && e.attr("href").is_some())
     }
 
     /// Caja de relleno con sus barras, para localizar las barras de desplazamiento.
@@ -197,8 +203,24 @@ impl Doc {
         for a in chain.into_iter().chain([root]) {
             let Some(port) = self.scroll_box(a) else { continue };
             let client = self.view.layout.client_rect(a);
-            let port = Rect::new(port.x, port.y, client.w, client.h);
-            let Some(r) = self.view.layout.bounding_client_rect(n) else { return };
+            let mut port = Rect::new(port.x, port.y, client.w, client.h);
+            let Some(mut r) = self.view.layout.bounding_client_rect(n) else { return };
+            // `scroll-padding` encoge la zona util y `scroll-margin` agranda el destino.
+            if let Some(st) = self.view.styles.style(a) {
+                let m = &st.misc;
+                let side = |v: &AutoLength, base: f32| match v {
+                    AutoLength::Length(l) => l.resolve(base).max(0.0),
+                    AutoLength::Auto => 0.0,
+                };
+                let (t, b) = (side(&m.scroll_padding_top, port.h), side(&m.scroll_padding_bottom, port.h));
+                let (l, q) = (side(&m.scroll_padding_left, port.w), side(&m.scroll_padding_right, port.w));
+                port = Rect::new(port.x + l, port.y + t, (port.w - l - q).max(0.0), (port.h - t - b).max(0.0));
+            }
+            if let Some(st) = self.view.styles.style(n) {
+                let m = &st.misc;
+                let (t, b, l, q) = (m.scroll_margin_top.0, m.scroll_margin_bottom.0, m.scroll_margin_left.0, m.scroll_margin_right.0);
+                r = Rect::new(r.x - l, r.y - t, (r.w + l + q).max(0.0), (r.h + t + b).max(0.0));
+            }
             let axis = |lo: f32, len: f32, p0: f32, plen: f32, to: Align| match to {
                 Align::Start => lo - p0,
                 Align::End => lo + len - (p0 + plen),
@@ -253,6 +275,7 @@ impl Doc {
             self.flush();
             hit = self.view.layout.hit_test(x, y);
         }
+        self.media_hover(hit.map(|h| h.element));
         let doc = self.dom.doc();
         let over_popup = self.view.popup.as_ref().and_then(|p| controls::popup_row(&self.view, doc, p, x, y));
         if let (Some(row), Some(p)) = (over_popup, &mut self.view.popup) {
@@ -294,6 +317,10 @@ impl Doc {
     }
 
     pub(crate) fn handle_input(&mut self, host: &mut dyn Host, event: &InputEvent) {
+        if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. }) {
+            // Gesto del usuario: a partir de aqui la pagina puede reproducir con sonido.
+            self.view.shared.media.borrow_mut().activated = true;
+        }
         match event {
             InputEvent::MouseMove { mods, left, .. } => (self.input.mods, self.input.left) = (*mods, *left),
             InputEvent::MouseDown { mods, button, .. } => (self.input.mods, self.input.left) = (*mods, *button == MouseButton::Left || self.input.left),
@@ -397,7 +424,17 @@ impl Doc {
             self.input.pressed = None;
             return;
         }
-        let Some(h) = self.view.layout.hit_test(x, y) else { return };
+        let hit = self.view.layout.hit_test(x, y);
+        self.input.media = self.media_at(hit.filter(|h| !h.scrollbar).map(|h| h.element), x, y);
+        if let Some((n, part @ (Part::Track | Part::Volume))) = self.input.media {
+            self.input.drag = Drag::Media(n, part);
+            self.media_drag(n, part, x);
+        }
+        if self.view.shared.media.borrow().full.is_some() {
+            self.input.pressed = None;
+            return;
+        }
+        let Some(h) = hit else { return };
         if h.scrollbar {
             self.input.pressed = None;
             return self.press_bar(h.element, x, y);
@@ -413,6 +450,9 @@ impl Doc {
         let target = chain.iter().copied().find(|n| self.focusable(*n));
         let label = chain.iter().copied().find_map(|n| labeled(doc, n));
         self.focus(target, false);
+        if self.input.media.is_some() {
+            return;
+        }
         let doc = self.dom.doc();
         let Some(n) = target.filter(|n| *n == h.element || self.kind(*n).is_some()) else {
             if label.is_none() {
@@ -578,6 +618,7 @@ impl Doc {
                     self.dispatch(n, DomEvent::Simple("input"));
                 }
             }
+            Drag::Media(n, part) => self.media_drag(n, part, x),
             Drag::Bar(n, vertical, bar, grab) => {
                 let m = self.view.layout.scroll_metrics(n);
                 let (at, lo) = if vertical { (y, bar.track.y) } else { (x, bar.track.x) };
@@ -602,6 +643,7 @@ impl Doc {
                     _ => None,
                 };
                 let was_range = range.is_some();
+                let media = self.input.media.take().filter(|m| self.media_at(hit, x, y) == Some(*m));
                 self.input.drag = Drag::None;
                 let pressed = self.input.pressed.take();
                 let selected = self.input.dragged && self.view.selection.is_some_and(|s| !s.is_empty());
@@ -625,6 +667,9 @@ impl Doc {
                     && self.dispatch(t, DomEvent::Mouse { kind: "click", x, y, button: 0, clicks: 1 })
                 {
                     self.activate(host, t, mods, false);
+                }
+                if let Some((n, part)) = media {
+                    self.media_click(host, n, part);
                 }
             }
             MouseButton::Middle => {
@@ -767,13 +812,8 @@ impl Doc {
         self.view.set_target(doc, target);
         match target {
             Some(t) => {
-                self.flush();
-                let doc = self.dom.doc();
-                if let Some(r) = self.view.layout.bounding_client_rect(t) {
-                    let m = self.view.layout.scroll_metrics(root);
-                    self.view.stop_glide(root);
-                    self.view.scroll_to(doc, root, m.left, m.top + r.y);
-                }
+                self.view.stop_glide(root);
+                self.reveal(t, Align::Start);
             }
             None if raw.is_empty() || raw.eq_ignore_ascii_case("top") => {
                 self.view.stop_glide(root);
@@ -978,6 +1018,9 @@ impl Doc {
         }
         if key == Key::Tab && !mods.ctrl && !mods.alt {
             return self.tab(!mods.shift);
+        }
+        if !mods.ctrl && !mods.alt && !mods.meta && self.editing().is_none() && self.media_key(host, key, self.input.vk) {
+            return;
         }
         if let Some(n) = focus {
             if self.editing() == Some(n) && self.edit_key(host, n, key, mods) {

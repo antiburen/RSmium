@@ -52,7 +52,53 @@ pub fn display_url(u: &Url) -> String {
     if u.path() == "/" && u.query().is_none() && u.fragment().is_none() && t.ends_with('/') {
         t.pop();
     }
-    rsm_url::percent::percent_decode_str(&t).chars().filter(|c| !c.is_control()).collect()
+    readable(&t)
+}
+
+/// Descodifica las secuencias `%XX` que forman texto UTF-8 legible. Las que no (bytes sueltos
+/// de otra codificacion, caracteres de control) se dejan como estan: asi lo mostrado sigue
+/// siendo la direccion real.
+fn readable(t: &str) -> String {
+    let b = t.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let escape = |i: usize| match b.get(i..i + 3) {
+        Some([b'%', h, l]) => hex(*h).zip(hex(*l)).map(|(h, l)| h << 4 | l),
+        _ => None,
+    };
+    let (mut out, mut i) = (String::with_capacity(t.len()), 0);
+    while i < b.len() {
+        // Una racha de secuencias seguidas se descodifica junta.
+        let mut run = Vec::new();
+        while let Some(v) = escape(i + run.len() * 3) {
+            run.push(v);
+        }
+        if run.is_empty() {
+            let n = t[i..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&t[i..i + n]);
+            i += n;
+            continue;
+        }
+        let mut k = 0;
+        while k < run.len() {
+            let valid = match std::str::from_utf8(&run[k..]) {
+                Ok(s) => s,
+                Err(e) => std::str::from_utf8(&run[k..k + e.valid_up_to()]).unwrap_or(""),
+            };
+            match valid.chars().next() {
+                Some(c) if !c.is_control() => {
+                    out.push(c);
+                    k += c.len_utf8();
+                }
+                // Byte suelto o caracter de control: tal cual estaba escrito.
+                _ => {
+                    out.push_str(&t[i + k * 3..i + k * 3 + 3]);
+                    k += 1;
+                }
+            }
+        }
+        i += run.len() * 3;
+    }
+    out
 }
 
 fn strip(u: &str) -> &str {
@@ -162,5 +208,8 @@ mod tests {
         assert_eq!(v[0].url, "https://duckduckgo.com/?q=rust+lang");
         assert_eq!(display_url(&Url::parse("https://example.org/").unwrap()), "example.org");
         assert_eq!(display_url(&Url::parse("http://a.example/x%20y").unwrap()), "a.example/x y");
+        // Lo que no es UTF-8 valido se queda como esta, igual que los caracteres de control.
+        assert_eq!(display_url(&Url::parse("http://a.example/a%F1o/ca%C3%B1a%E9%C3%A9%C3?q=%0A%e2%82%ac").unwrap()), "a.example/a%F1o/caña%E9é%C3?q=%0A€");
+        assert_eq!(display_url(&Url::parse("http://a.example/100%25/%zz%4").unwrap()), "a.example/100%/%zz%4");
     }
 }

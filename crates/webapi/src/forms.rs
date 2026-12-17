@@ -2429,7 +2429,7 @@ fn option_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 cx.wrap(rt, o)
             }
 
-/// `Image` y `Option`: constructores cuyo prototipo es el de la interfaz.
+/// `Image`, `Option` y `Audio`: constructores cuyo prototipo es el de la interfaz.
 pub(crate) fn install_named_constructors(cx: &std::rc::Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c1 = cx.clone();
     let img = rt.new_function("", 2, move |rt, call| {
@@ -2445,16 +2445,19 @@ pub(crate) fn install_named_constructors(cx: &std::rc::Rc<Cx>, rt: &mut Runtime)
     });
     let c2 = cx.clone();
     let opt = rt.new_function("", 4, move |rt, call| option_ctor(&c2, rt, call));
+    let c3 = cx.clone();
+    let audio = rt.new_function("", 1, move |rt, call| crate::media::audio_ctor(&c3, rt, call));
     let f = rt.eval(
-        "(function (mkImage, mkOption) { 'use strict';\
+        "(function (mkImage, mkOption, mkAudio) { 'use strict';\
           const d = (name, mk, proto, len) => { const C = { [name]: function () { if (new.target === undefined) throw new TypeError(\"Failed to construct '\" + name + \"': Please use the 'new' operator.\"); return Reflect.apply(mk, undefined, arguments); } }[name];\
             Object.defineProperty(C, 'prototype', { value: proto, writable: false }); Object.defineProperty(C, 'length', { value: len });\
             Object.defineProperty(globalThis, name, { value: C, writable: true, configurable: true }); };\
-          d('Image', mkImage, HTMLImageElement.prototype, 0); d('Option', mkOption, HTMLOptionElement.prototype, 0); })",
+          d('Image', mkImage, HTMLImageElement.prototype, 0); d('Option', mkOption, HTMLOptionElement.prototype, 0);\
+          d('Audio', mkAudio, HTMLAudioElement.prototype, 0); })",
         "rsm:ctors",
     )
     .map_err(|e| cx.jerr(e))?;
-    rt.call_raw(f, Value::UNDEFINED, &[img, opt])?;
+    rt.call_raw(f, Value::UNDEFINED, &[img, opt, audio])?;
     Ok(())
 }
 pub(crate) fn register(cx: &std::rc::Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {

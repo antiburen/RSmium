@@ -5,7 +5,7 @@
 | dom | Árbol en arena con ids generacionales, recorridos iterativos, árboles de sombra con slots y árbol aplanado, y pruebas |
 | html | Parser HTML completo (tokenizador, construcción del árbol, fragmentos, serialización, codificaciones) |
 | url | URL Standard completo, IDNA, orígenes y sitios (Public Suffix List) |
-| sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer, TLS (Schannel), CNG y DPAPI |
+| sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI |
 | codec | inflate, zlib, gzip, brotli (de una vez y en streaming), compresor deflate, CRC32, Adler32, base64 |
 | image | PNG y APNG, JPEG, GIF, WebP, BMP e ICO; animaciones bajo demanda; codificador PNG |
 | net | HTTP/1.1 y HTTP/2 sobre TLS, cookies, caché, HSTS, CORS y políticas de privacidad |
@@ -15,6 +15,7 @@
 | js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
+| media | Estado de `<audio>` y `<video>`, detección de formatos, conversión de color y memoria compartida de los reproductores |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
 | webapi | API web para scripts y módulos (grafos, mapas de importación, `import()`): DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
 | engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos y de módulo |
@@ -51,6 +52,55 @@ No soportado o pendiente:
 - La renegociación de TLS 1.2 no está probada contra un servidor real.
 - El renderer no recibe las rutas del perfil en su entorno, pero sí la del ejecutable, que puede contener el nombre de usuario si se instala en su carpeta.
 - Mica, color de título y bordes solo en Windows 11.
+
+## Medios
+
+`<audio>`, `<video>` y `Audio()` con descarga progresiva, búsqueda, controles nativos (ratón, teclado y pantalla completa),
+indicador de sonido y silencio por pestaña. Los códecs son los de Windows; `canPlayType` responde según lo que un proceso de
+medios consigue crear de verdad al arrancar. En un Windows 11 con las extensiones VP9, AV1 y Web Media instaladas:
+
+| | Se reproduce |
+|---|---|
+| MP4 | H.264, AAC, MP3 |
+| WebM | VP8, VP9, Opus: solo si el usuario activa «Permitir vídeo WebM/VP9 con un aislamiento menor» (apagado por defecto) |
+| Sueltos | MP3, AAC (ADTS), WAV, FLAC |
+| No | HEVC, AV1, Vorbis, Ogg, HLS, DASH |
+
+Aislamiento del proceso que decodifica, comprobado con un hijo real tras decodificar un vídeo: sin red (tampoco loopback), sin
+leer ni listar archivos del usuario, sin crear procesos, sin win32k, sin código dinámico y solo con binarios de Microsoft.
+Relajaciones respecto al renderer, todas en `sandbox::media_config`:
+- Ambos perfiles: capacidad `registryRead` (lectura del registro de la máquina). Sin ella `MFStartup` devuelve `E_NOTIMPL`.
+- Solo el de extensiones (WebM): AppContainer sin privilegios reducidos y token sin listas restrictivas. **Ese proceso puede
+  leer el registro del usuario**, aunque no tiene por dónde sacarlo salvo el canal con el navegador. Por eso está apagado
+  por defecto, tras un ajuste de Configuración > Privacidad y seguridad. Apagado, `canPlayType` responde vacío para WebM, los
+  elementos reciben «fuente no admitida» y el navegador se niega a lanzar ese perfil lo pida quien lo pida (hay una prueba);
+  al apagarlo, los procesos que hubiera mueren en el acto.
+
+Cifras en release, vídeo H.264 de 1080p a 30 fps y 8 Mb/s en bucle y en silencio, en % de un núcleo: 65-84 % en total
+(decodificación 26-41 %, renderer 30-32 %, navegador 9-11 %) y 220-225 MB de memoria privada. Chrome sin ventana, con el mismo
+vídeo: 20 % y 392 MB con aceleración; 41 % y 231 MB con todo por software. Sin ventana Chrome no presenta en pantalla, así
+que la comparación le favorece algo.
+
+Pruebas con archivos truncados y mutados con semilla fija, y matando el decodificador a mitad: el elemento recibe `error` y la
+pestaña sigue. El vídeo de la portada de www.apple.com/es/ se reproduce en la propia página, y un vídeo VP9 de Wikimedia
+Commons se reproduce y admite saltos con el ajuste de WebM activado.
+
+No soportado o pendiente:
+- Media Source Extensions: sin ellas no funcionan YouTube ni los reproductores HLS/DASH en JavaScript. Haría falta
+  `MediaSource`/`SourceBuffer` (estados, cola de actualizaciones, `buffered` por pista), URL `blob:` para medios, un
+  demultiplexador propio de MP4 fragmentado (el de Windows exige el archivo entero) que entregue muestras a los mismos
+  decodificadores, y expulsión por cuota: unas 2 000 a 3 000 líneas.
+- DRM (EME): queda fuera.
+- Decodificación por hardware: exige abrir el dispositivo gráfico dentro del sandbox.
+- `requestFullscreen`, `requestVideoFrameCallback`, `textTracks`, subtítulos, `captureStream`, imagen en imagen y `setSinkId`.
+- Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
+- `playbackRate` cambia también el tono (`preservesPitch` no existe). Los giros de vídeo (`rotate` del MP4) se ignoran.
+- `buffered` es proporcional a los bytes, no al índice del archivo. La CSP `media-src` no se aplica.
+- Un vídeo sigue avanzando mientras el compositor desplaza la página, pero cada fotograma lo convierte y lo graba el hilo de
+  la página: un script que lo ocupe congela la imagen, no el sonido. Llevarlo al hilo del compositor está pendiente.
+- Hasta que termina la comprobación de formatos (unas décimas al arrancar), `canPlayType` supone H.264, AAC, MP3 y WAV.
+- La latencia de salida (unos 120 ms en cola) no se descuenta más allá de lo que informa WASAPI, y la sincronía no se ha medido
+  con un dispositivo real: las pruebas usan un sumidero nulo.
 
 ## codec
 
@@ -111,7 +161,7 @@ Cifras con 50 000 elementos y 5 000 reglas: primer cálculo 400 ms, cambio de cl
 
 No soportado o pendiente:
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
-- `mask-*`, propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
+- `mask-mode` (las máscaras solo usan el canal alfa), propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
 - Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
 - Estilos encapsulados: hojas por árbol de sombra (`<style>` y `adoptedStyleSheets`), `:host`, `:host()`,
   `:host-context()`, `::slotted()`, `::part()` y orden de los contextos de encapsulado; la herencia sigue el árbol
@@ -186,7 +236,8 @@ No soportado o pendiente:
 ### Marcos (`<iframe>`)
 
 Funcionan `src`, `srcdoc`, `data:`, `name` y `target`, marcos creados y quitados por script, `loading=lazy`, evento `load`,
-navegación dentro del marco, `postMessage` con clonado estructurado, `sandbox`, `referrerpolicy`, `X-Frame-Options`,
+navegación dentro del marco, `postMessage` con clonado estructurado y puertos y buffers transferibles (hasta 4 MiB), vídeo y audio
+(los autoriza un gesto en el propio marco, suenan como la pestaña y se paran si la página oculta el marco), `sandbox`, `referrerpolicy`, `X-Frame-Options`,
 `frame-ancestors` y `frame-src`. Un marco de otro sitio va en otro proceso, distinto también del de las pestañas de ese sitio; los
 del mismo sitio de una página comparten uno. Si el proceso de un marco cae o se cuelga, el marco queda vacío y la pestaña sigue.
 Límites: 256 marcos por documento y por pestaña, 12 niveles y 24 procesos de marcos por pestaña.
@@ -199,7 +250,9 @@ No soportado o pendiente:
 - Acceso síncrono entre ventanas del mismo origen: `contentDocument` es `null` y `contentWindow`, `parent` y `top` solo ofrecen lo
   que se permite entre orígenes distintos (`postMessage`, `location`, `parent`, `top`). Un marco en blanco no tiene documento ni
   globales (`contentWindow.eval`, `contentWindow.Array`). Exige varios realms por runtime en `rsm-js`. `frameElement` es `null`.
-- Transferir puertos o buffers a otra ventana, `frames[i]`, `window.open` con `opener`.
+- `frames[i]`, `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana. Los mensajes sin leer de un puerto se
+  pierden al transferirlo.
+- Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
 - Historial: navegar un marco no añade entradas. `<frame>`, `<object>` y `<embed>` con documentos.
 - El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la
   página pinta encima de un marco se respeta por rectángulos.
@@ -213,12 +266,12 @@ No soportado o pendiente:
 
 ## layout
 
-Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 297 de 307 casos (97 %).
+Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 308 de 315 casos (98 %).
 En casos aleatorios: 99,5 % en los pequeños, 97,3 % en los medianos y 92 % en los muy grandes.
 
 No soportado o pendiente:
 - Modos de escritura verticales, `::first-line`, `::first-letter` y guionado automático.
-- `subgrid` (se aproxima con pistas iguales), `column-span` y partir flex, grid o tablas entre columnas.
+- `column-span` y partir flex, grid o tablas entre columnas.
 - Anotaciones `ruby`, `text-wrap: balance/pretty`, perspectiva y 3D (se aplanan a 2D).
 - Al partir una palabra no se vuelve a dar forma a sus letras (se nota en árabe).
 - Más allá de 150 niveles de cajas, el contenido se aplana como hermanos.
@@ -251,7 +304,22 @@ Módulos: se descargan en paralelo con CORS, cada uno pasa por la CSP y por `int
 los que fallan por la red se pueden reintentar. Límites por página: 10 000 módulos, 1 000 niveles, 32 MiB por módulo y
 128 MiB en total. No admiten CSS (`type: "css"`) y la CSP no se vuelve a comprobar tras una redirección.
 
+Workers dedicados (`new Worker(url, {type, name, credentials})`, clásicos y de módulo, desde URL del mismo origen,
+`blob:` y `data:`): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
+32 MiB de heap y 60 s por tarea. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
+que la ventana), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
+`TextEncoder`... (las mismas clases de la ventana, sin las del documento). Toda su red pasa por el `Host` de la página.
+Mensajes con clonado estructurado entre hilos y transferencia de `ArrayBuffer` (sin copia) y `MessagePort` (también entre
+dos workers); errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
+una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
+Límites por página: 16 workers vivos y 512 MiB de heap entre todos (los que pasan del límite reciben `error`); colas de
+mensajes de 64 MiB o 65 536 mensajes por sentido (el worker espera; la página descarta con aviso). Medido: 8 workers
+arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap.
+
 No soportado (las API ausentes faltan de verdad, no son simulacros):
+- Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers, CSP propia del worker
+  (hereda la de la página) y mensajes encolados en un puerto antes de transferirlo (se pierden). Un `Worker` sin
+  terminar sigue vivo aunque el script ya no lo alcance.
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
   (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.
@@ -261,9 +329,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - `PerformanceObserver` solo conoce `mark`, `measure` y `navigation` (sin `paint` ni `resource`), y los tiempos de la
   navegación son los del cambio de `readyState`. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
-- Web Animations, fullscreen y popover.
-- `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
-- Contextos de canvas, WebGL, reproducción de medios, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
+- Web Animations, API de pantalla completa y popover.
+- `WebSocket`, `EventSource`, `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
+- Contextos de canvas, WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
@@ -301,10 +369,15 @@ No soportado o pendiente:
   Medido en es.wikipedia.org/wiki/España a 1400×900: 1,2-1,5 ms de mediana por fotograma y 16,7 ms entre fotogramas
   (máximo 17-33 ms); 103 MB de memoria privada del renderer al cargar y 125 MB tras recorrerla. De esa memoria, el heap
   de JavaScript es lo mayor (unos 36 MB; en elpais.com, 65 de 92 MB): pendiente de reducir en `rsm-js`.
+- Mientras llega el documento, estilos y layout no se recalculan con cada trozo de red sino dejando entre pasadas el
+  doble de lo que costó la última, y el renderer no atiende mensajes más de 12 ms seguidos sin pasar por la pantalla:
+  en la portada de theguardian.com el primer pintado baja de 4,4-6,9 s a 0,5-0,7 s (mediana de 5 cargas: 0,56 s) y la carga
+  completa de 6-11 s a 1,7-3,2 s (mediana 1,9 s).
 - Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
   basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
-- `@supports` da por admitido `mask-image`, que solo se pinta como icono de un color.
-- `backdrop-filter`, filtros SVG, `border-image`, `background-blend-mode`; máscaras solo como icono de un color.
+- Filtros SVG, `border-image`, `background-blend-mode`; máscaras por luminancia. `backdrop-filter` no se aplica
+  dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
+- `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento y en `scrollIntoView()`; `scroll-snap-*` no.
 - SVG: filtros, máscaras, patrones, marcadores, `<image>`, `foreignObject`, `textPath` y animaciones.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
 - Arrastrar y soltar, `contenteditable`, `accesskey` y desplazamiento automático al seleccionar.

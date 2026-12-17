@@ -58,17 +58,25 @@ wire_enum! {
         },
         /// Hubo un refresco del monitor despues de un `FrameRequest`.
         FrameTick = 31 { page: PageId },
+        MediaEvent = 32 { page: PageId, player: PlayerId, event: MediaEvent },
+        /// Formatos de medios que el sistema decodifica de verdad (ver `rsm_media::mime`).
+        MediaFormats = 33 { formats: Vec<String> },
         /// Precede al `LoadDocument` de `doc` cuando la pagina es un marco: lo que el
         /// navegador decidio de el. `origin` es su origen serializado (`null` si es opaco) y
         /// `base`, la URL base de un documento `about:` (vacia en los demas). Con
         /// `cookies_blocked` sus cookies son de terceros y estan bloqueadas: `document.cookie`
-        /// se lee vacio y no escribe nada.
-        FrameContext = 60 { page: PageId, doc: DocumentId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool },
+        /// se lee vacio y no escribe nada. `tab` agrupa los documentos de una pestana que
+        /// comparten proceso, para sus limites.
+        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
         /// que lo envio de verdad.
-        FrameMessage = 62 { page: PageId, doc: DocumentId, source: WindowRef, origin: String, data: Bytes },
+        FrameMessage = 62 { page: PageId, doc: DocumentId, source: WindowRef, origin: String, data: Bytes, ports: Vec<(u64, u64)> },
+        /// Mensaje para el puerto `port` de este documento, enviado desde otra ventana.
+        PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
+        /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
+        FrameRendered = 64 { page: PageId, rendered: bool },
     }
 }
 
@@ -114,6 +122,12 @@ wire_enum! {
         Reload = 25 { page: PageId, doc: DocumentId },
         /// Pide un `FrameTick` tras el proximo refresco del monitor.
         FrameRequest = 26 { page: PageId },
+        /// Abre un reproductor para `url`. `mime`: tipo declarado por la pagina, si lo hay.
+        MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String },
+        MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand },
+        MediaClose = 29 { page: PageId, player: PlayerId },
+        /// Un video de la pagina pasa a ocupar toda la pantalla, o deja de hacerlo.
+        Fullscreen = 30 { page: PageId, on: bool },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
@@ -123,14 +137,22 @@ wire_enum! {
         FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// Donde quedan los marcos del documento en el fotograma que sigue.
         FramePlacements = 62 { page: PageId, frames: Vec<FramePlacement> },
-        /// `postMessage` a otra ventana del arbol. `target_origin` es `*` o un origen.
-        PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes },
+        /// `postMessage` a otra ventana del arbol. `target_origin` es `*` o un origen. `ports`:
+        /// puertos que lleva (identificador y el de su otro extremo, en este documento); el
+        /// navegador los sustituye por los que valen en el destino.
+        PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> },
         /// Navegacion de otra ventana: `window` (por referencia) o, si falta, la que se llame
         /// `name` (`_parent`, `_top` o el nombre de un marco).
         NavigateFrame = 64 {
             page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String,
             body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool,
         },
+        /// Mensaje para un puerto que este documento entrego a otra ventana (o cuyo par recibio).
+        PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
+        /// Nadie queda en este documento al otro lado del puerto `port`.
+        PortClose = 66 { page: PageId, doc: DocumentId, port: u64 },
+        /// El elemento del marco tiene caja en la pagina, o dejo de tenerla (`display: none`).
+        FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
     }
 }
 
@@ -246,16 +268,19 @@ impl ToRenderer {
                 check(visited.iter().all(|u| u.len() <= limits::MAX_VISITED_URL), "visitados")?;
                 check(*history_length >= 1, "historial")
             }
+            MediaEvent { event, .. } => check(event.is_valid(), "evento de medios"),
+            MediaFormats { formats } => check(formats.len() <= 64 && formats.iter().all(|f| f.len() <= 64), "formatos de medios"),
             FrameContext { origin, base, name, depth, sandbox, .. } => {
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
                 max_len(base, limits::MAX_URL, "url base")?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
                 check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL, "marco")
             }
-            FrameMessage { origin, data, .. } => {
+            FrameMessage { origin, data, ports, .. } => {
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
-                check(data.0.len() <= limits::MAX_MESSAGE, "mensaje")
+                check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
+            PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
             FontData { file, shared } => {
                 check(*file < limits::MAX_FONT_FILES, "archivo de fuente")?;
                 check(shared.is_none_or(|(_, len)| len > 0 && len <= limits::MAX_FONT_BYTES), "fuente compartida")
@@ -345,6 +370,12 @@ impl ToBrowser {
                 check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_REQUEST_BODY), "cuerpo")
             }
             FontRequest { file } => check(*file < limits::MAX_FONT_FILES, "archivo de fuente"),
+            MediaOpen { url, mime, .. } => {
+                check_url(url)?;
+                max_len(mime, 256, "tipo de medio")?;
+                no_controls(mime, "tipo de medio")
+            }
+            MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
             FrameNavigate { url, srcdoc, name, sandbox, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;
@@ -355,11 +386,12 @@ impl ToBrowser {
                 check(frames.len() <= limits::MAX_FRAMES_PER_DOCUMENT, "demasiados marcos")?;
                 check(frames.iter().all(|f| f.rect.is_sane() && f.clip.is_sane() && f.covers.len() <= limits::MAX_FRAME_COVERS && f.covers.iter().all(Rect::is_sane)), "marco")
             }
-            PostMessage { target_origin, data, .. } => {
+            PostMessage { target_origin, data, ports, .. } => {
                 max_len(target_origin, limits::MAX_ORIGIN, "origen de destino")?;
                 check(!target_origin.is_empty(), "origen de destino")?;
-                check(data.0.len() <= limits::MAX_MESSAGE, "mensaje")
+                check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
+            PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
             NavigateFrame { name, url, method, body, content_type, .. } => {
                 check_url(url)?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;

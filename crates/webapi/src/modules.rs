@@ -63,6 +63,8 @@ pub(crate) enum Waiting {
     /// Un script de las listas de `scripts`, que lo reconoce por el numero de grafo.
     Script,
     Import(Rooted),
+    /// El script principal de un worker de modulo.
+    Worker,
 }
 
 struct Graph {
@@ -102,6 +104,8 @@ pub(crate) struct State {
     resolved: HashSet<String>,
     /// Bytes de fuentes recibidos.
     bytes: usize,
+    /// Grafo del script principal de un worker de modulo, ya completo.
+    pub worker_main: Option<Result<ModuleId, Fail>>,
 }
 
 // ---- mapas de importacion ----
@@ -463,6 +467,7 @@ fn advance(cx: &Cx, rt: &mut Runtime, g: u32, entry: usize) {
     match graph.waiting {
         Waiting::Import(promise) => st.imports.push((promise, outcome)),
         Waiting::Script => p.scripts.module_ready(g, outcome),
+        Waiting::Worker => st.worker_main = Some(outcome),
     }
 }
 
@@ -483,6 +488,34 @@ pub(crate) fn start_external(cx: &Cx, rt: &mut Runtime, g: u32, url: &Url, optio
     let e = fetch_entry(cx, url, false, Rc::new(options), integrity, 0);
     start(cx, rt, g, e, Waiting::Script);
 }
+/// Script principal de un worker de modulo.
+pub(crate) fn start_worker(cx: &Cx, rt: &mut Runtime, url: &Url, include: bool) {
+    let g = new_graph(cx);
+    let e = fetch_entry(cx, url, false, Rc::new(Options { include, ..Options::default() }), None, 0);
+    start(cx, rt, g, e, Waiting::Worker);
+}
+/// Script principal de un worker de modulo con el fuente ya obtenido (`blob:` y `data:`).
+pub(crate) fn start_worker_inline(cx: &Cx, rt: &mut Runtime, source: &str, base: Url) {
+    let g = new_graph(cx);
+    let e = push_entry(cx, Load::Loading, 0, false, Rc::default());
+    let load = compile(cx, rt, e, source, base);
+    cx.page.borrow_mut().scripts.modules.entries[e].load = load;
+    start(cx, rt, g, e, Waiting::Worker);
+}
+/// Ejecuta el script principal de un worker de modulo si ya esta listo. Devuelve si lo estaba.
+pub(crate) fn run_worker_main(cx: &Cx, rt: &mut Runtime) -> Res<bool> {
+    let Some(outcome) = cx.page.borrow_mut().scripts.modules.worker_main.take() else { return Ok(false) };
+    match outcome {
+        Ok(m) => run(cx, rt, m)?,
+        Err(Fail::Error(v)) => {
+            let v = v.get(rt);
+            events::report_exception(cx, rt, v)?;
+        }
+        Err(Fail::Fetch(msg)) => crate::worker::load_failed(cx, &msg),
+    }
+    Ok(true)
+}
+
 /// `<script type=module>` en linea.
 pub(crate) fn start_inline(cx: &Cx, rt: &mut Runtime, g: u32, source: &str, options: Options) {
     let e = push_entry(cx, Load::Loading, 0, false, Rc::new(options));

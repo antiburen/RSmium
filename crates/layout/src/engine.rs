@@ -5,6 +5,7 @@
 
 use crate::classify::is_scroller;
 use crate::fragment::{Constraint, Extra, Frag, Link, Store};
+use crate::grid_place::SubAxis;
 use crate::geom::{Rect, Sides, snap, snap_up};
 use crate::text::{FontStyleInfo, TextCtx};
 use crate::tree::{Cache, Kind, Tree, flag::*};
@@ -40,6 +41,8 @@ pub(crate) struct Engine<'a> {
     /// `overflow: auto` deja de repetir la suya. Solo lo alcanzan anidamientos patologicos.
     pub budget: usize,
     pub stats: LayoutStats,
+    /// Ejes (filas, columnas) que cada subrejilla toma de la rejilla que la contiene.
+    pub subs: std::collections::HashMap<u32, (Option<SubAxis>, Option<SubAxis>)>,
 }
 
 /// Margenes por lado; `None` es `auto`.

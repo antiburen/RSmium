@@ -12,6 +12,9 @@ fn is_resource(name: &str) -> bool {
 
 /// Tras insertar `nodes` en `parent`.
 pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[NodeId]) -> Res<()> {
+    if nodes.iter().any(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("source"))) {
+        picture_changed(cx, rt, parent)?;
+    }
     if !cx.doc().is_connected(parent) {
         return Ok(());
     }
@@ -46,7 +49,9 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
 
 /// Tras quitar `node` de `parent`.
 pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, was_connected: bool) -> Res<()> {
-    let _ = parent;
+    if cx.doc().element(node).is_some_and(|e| e.is_html("source")) {
+        picture_changed(cx, rt, parent)?;
+    }
     if !was_connected {
         return Ok(());
     }
@@ -90,16 +95,16 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
             let (o, n) = if value.is_some() { ("closed", "open") } else { ("open", "closed") };
             crate::eventloop::queue_toggle(cx, rt, el, o, n)?;
         }
+        // Aunque no este en el documento: `new Audio(src)` se reproduce igual.
+        ("audio" | "video", "src") if value.is_some() => cx.with_host(|h, d| {
+            h.media_action(d, el, crate::host::MediaAction::Source);
+        }),
         ("script", "src") if connected && old.is_none() && value.is_some() => crate::scripts::on_connected(cx, rt, el)?,
         ("img", "src" | "srcset" | "sizes" | "crossorigin" | "referrerpolicy") => image_changed(cx, rt, el, true)?,
         ("source", "srcset" | "sizes" | "media" | "type") => {
-            let images: Vec<NodeId> = {
-                let d = cx.doc();
-                let picture = d.get(el).and_then(|n| n.parent()).filter(|p| d.element(*p).is_some_and(|e| e.is_html("picture")));
-                picture.map_or(Vec::new(), |p| d.children(p).filter(|c| d.element(*c).is_some_and(|e| e.is_html("img"))).collect())
-            };
-            for i in images {
-                image_changed(cx, rt, i, true)?;
+            let parent = cx.doc().get(el).and_then(|n| n.parent());
+            if let Some(p) = parent {
+                picture_changed(cx, rt, p)?;
             }
         }
         (n, "src" | "href" | "srcset" | "rel" | "media" | "type" | "disabled" | "data") if is_resource(n) && connected => {
@@ -108,6 +113,21 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
         _ => {}
     }
     let _ = Tgt::Window;
+    Ok(())
+}
+
+/// Cambiaron los `<source>` de `parent`: si es un `<picture>`, sus `<img>` vuelven a elegir.
+fn picture_changed(cx: &Cx, rt: &mut Runtime, parent: NodeId) -> Res<()> {
+    let images: Vec<NodeId> = {
+        let d = cx.doc();
+        if !d.element(parent).is_some_and(|e| e.is_html("picture")) {
+            return Ok(());
+        }
+        d.children(parent).filter(|c| d.element(*c).is_some_and(|e| e.is_html("img"))).collect()
+    };
+    for i in images {
+        image_changed(cx, rt, i, true)?;
+    }
     Ok(())
 }
 

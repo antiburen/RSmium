@@ -674,6 +674,10 @@ fn backgrounds_and_gradients() {
         ("background: red", "background-color", "rgb(255, 0, 0)"),
         ("background: red", "background", "rgb(255, 0, 0)"),
         ("background: url(a.png)", "background-image", "url(\"a.png\")"),
+        ("-webkit-mask: url(a.png) 1px 2px / 3px no-repeat exclude", "mask-size", "3px"),
+        ("mask: url(a.png) 1px 2px / 3px no-repeat exclude, none", "mask-composite", "exclude, add"),
+        ("-webkit-mask-composite: source-in", "mask-composite", "intersect"),
+        ("mask: none", "mask", "none"),
         (
             "background: url('a b.png') no-repeat center / cover fixed content-box padding-box #fff",
             "background-image",

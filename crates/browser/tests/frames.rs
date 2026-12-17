@@ -556,6 +556,81 @@ fn embedded_sites_get_their_own_partition() {
     assert_eq!(p.process_count(), 3);
 }
 
+/// Un `MessagePort` transferido sigue conectado mientras pasa de ventana en ventana: la pagina
+/// se lo da a un marco de otro sitio, este a un marco suyo, y ese a un worker propio.
+#[test]
+fn transferred_ports_connect_windows_and_workers() {
+    let (a, b, c) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"), Site::start("127.0.0.3"));
+    c.page(
+        "/nieto",
+        "<!DOCTYPE html><script>
+        const w = new Worker(URL.createObjectURL(new Blob([`onmessage = e => { const p = e.ports[0]; p.onmessage = m => { m.ports[0].postMessage('por el nuevo'); p.postMessage({ eco: m.data, donde: origin }); }; p.postMessage('worker listo'); }`])));
+        onmessage = e => w.postMessage('toma', e.ports);
+        parent.postMessage('nieto listo', '*');
+        </script>",
+    );
+    b.page(
+        "/hijo",
+        &format!(
+            "<!DOCTYPE html><iframe id=n src='{}'></iframe><script>
+            let puerto = null, listo = false;
+            const pasa = () => {{ if (puerto && listo) n.contentWindow.postMessage('sigue', {{ targetOrigin: '{}', transfer: [puerto] }}); }};
+            onmessage = e => {{ if (e.source === n.contentWindow) listo = true; else puerto = e.data.p; pasa(); }};
+            </script>",
+            c.url("/nieto"),
+            c.base
+        ),
+    );
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><iframe id=f src='{}'></iframe><script>
+            const dichos = [], canal = new MessageChannel();
+            f.onload = () => {{
+              f.contentWindow.postMessage({{ p: canal.port2 }}, '*', [canal.port2]);
+              let usado = 'sin error'; try {{ f.contentWindow.postMessage(1, '*', [canal.port2]); }} catch (e) {{ usado = e.name; }}
+              dichos.push(usado);
+            }};
+            canal.port1.onmessage = e => {{
+              dichos.push(JSON.stringify(e.data));
+              if (e.data === 'worker listo') {{
+                const otro = new MessageChannel();
+                otro.port1.onmessage = m => {{ dichos.push(m.data); document.title = dichos.join(' | '); }};
+                canal.port1.postMessage({{ n: 7, buf: new Uint8Array([1, 2]) }}, [otro.port2]);
+              }}
+              document.title = dichos.join(' | ');
+            }};
+            </script>",
+            b.url("/hijo")
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump(&mut p, &mut seen, Duration::from_secs(30), |_, s| s.title().matches(" | ").count() == 3);
+    let t = seen.title();
+    assert!(t.starts_with("DataCloneError | \"worker listo\" | "), "{t}; {:#?}", p.console(page));
+    assert!(t.contains(&format!("{{\"eco\":{{\"n\":7,\"buf\":{{\"0\":1,\"1\":2}}}},\"donde\":\"{}\"}}", c.base)) && t.contains("por el nuevo"), "{t}");
+    assert_eq!(p.process_count(), 3);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Los workers de los marcos que comparten proceso con su pagina cuentan para el mismo limite.
+#[test]
+fn workers_in_frames_count_for_their_page() {
+    let a = Site::start("127.0.0.1");
+    let make = "const u = URL.createObjectURL(new Blob(['postMessage(1)']));
+        const pon = () => new Promise(r => { const w = new Worker(u); w.onmessage = () => r(1); w.onerror = () => r(0); });
+        const cuantos = async n => (await Promise.all(Array.from({ length: n }, pon))).reduce((x, y) => x + y, 0);";
+    a.page("/m", &format!("<!DOCTYPE html><script>{make} cuantos(10).then(n => parent.postMessage(n, '*'))</script>"));
+    a.page("/", &format!("<!DOCTYPE html><title>espera</title><script>{make} cuantos(10).then(n => {{ onmessage = e => document.title = 'total ' + n + '+' + e.data; const f = document.createElement('iframe'); f.src = '/m'; document.body.append(f); }})</script><body>"));
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    load(&mut p, &net(), &a.url("/"));
+    wait_title(&mut p, &mut seen, "total");
+    assert_eq!(seen.title(), "total 10+6");
+}
+
 // ------------------------------------------------------------------------------------------
 // Renderers hostiles
 // ------------------------------------------------------------------------------------------
@@ -564,6 +639,17 @@ fn embedded_sites_get_their_own_partition() {
 /// que el navegador le entrega; el que aloja el marco (de otro sitio, en otro proceso)
 /// ataca segun `RSM_HOSTIL`.
 fn hostile_main() -> ! {
+    // Una cadena en el formato de los mensajes entre ventanas.
+    let message = |s: &str| {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        let mut v = vec![4];
+        v.extend(5f64.to_bits().to_le_bytes());
+        v.push(5);
+        v.extend((units.len() as u32).to_le_bytes());
+        v.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+        Bytes(v)
+    };
+    let text_of = |b: &[u8]| String::from_utf16_lossy(&b.get(14..).unwrap_or_default().as_chunks::<2>().0.iter().map(|u| u16::from_le_bytes(*u)).collect::<Vec<_>>());
     if sandbox::verify_current().is_err() {
         std::process::exit(2);
     }
@@ -589,7 +675,7 @@ fn hostile_main() -> ! {
         }
     }
     let say = |text: String| send(&ToBrowser::Console { page, doc, level: rsm_protocol::ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
-    let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage { page, doc, target, target_origin: origin.into(), data: Bytes(text.as_bytes().to_vec()) };
+    let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage { page, doc, target, target_origin: origin.into(), data: message(text), ports: Vec::new() };
     if !framed {
         send(&ToBrowser::FrameNavigate { page, doc, frame: 7, url: target, srcdoc: None, name: "victima".into(), sandbox: 0, referrer_policy: ReferrerPolicy::Default, replace: true });
         send(&ToBrowser::FramePlacements { page, frames: vec![FramePlacement { frame: 7, rect: Rect::new(10, 10, 100, 100), clip: Rect::new(10, 10, 100, 100), covers: vec![] }] });
@@ -626,7 +712,7 @@ fn hostile_main() -> ! {
                 send(&ToBrowser::Pong { seq });
             }
             Ok(ToRenderer::FrameMessage { source, origin, data, .. }) => {
-                say(format!("mensaje origen={origin} fuente={source:?} datos={}", String::from_utf8_lossy(&data.0)));
+                say(format!("mensaje origen={origin} fuente={source:?} datos={}", text_of(&data.0)));
             }
             Ok(ToRenderer::FrameLoaded { frame, .. }) => {
                 say(format!("cargado {frame}"));

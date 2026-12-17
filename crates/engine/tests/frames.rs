@@ -12,7 +12,7 @@ fn message_changes_are_painted() {
     assert!(t.page.commit(&mut t.host).is_some_and(|c| c.frame.is_some()));
     assert!(t.page.commit(&mut t.host).is_some_and(|c| c.frame.is_none()));
     t.host.damage.clear();
-    t.page.frame_message(&mut t.host, WindowRef::Child(3), "https://otro.test", b"\"hola\"");
+    t.page.frame_message(&mut t.host, WindowRef::Child(3), "https://otro.test", &text("hola"), &[]);
     assert_eq!(t.js("document.getElementById('p').textContent"), "dicho: hola https://otro.test");
     assert!(!t.host.damage.is_empty());
     assert!(t.page.commit(&mut t.host).is_some_and(|c| c.frame.is_some()));
@@ -56,6 +56,17 @@ fn open(t: &mut Test, html: &str) {
         t.serve();
         t.tick(0);
     }
+}
+
+/// Una cadena en el formato de los mensajes entre ventanas.
+fn text(s: &str) -> Vec<u8> {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let mut v = vec![4];
+    v.extend(5f64.to_bits().to_le_bytes());
+    v.push(5);
+    v.extend((units.len() as u32).to_le_bytes());
+    v.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+    v
 }
 
 fn frame_url(t: &Test, i: usize) -> &str {
@@ -160,7 +171,7 @@ fn frame_slots_follow_scroll_and_report_covers() {
     assert!(covered(100, 117) && covered(70, 160) && !covered(200, 180), "{:?}", f.covers);
 
     // Al desplazar el documento el marco sube; la barra fija no, y lo tapa mas.
-    c.order(rsm_engine::compose::ScrollOrder { serial: 1, to: (0.0, 60.0), glide: None }, now);
+    c.order(rsm_engine::compose::ScrollOrder { serial: 1, to: (0.0, 60.0), glide: None, by: None }, now);
     let f = &c.frames()[0];
     assert_eq!(f.rect, IRect::new(65, 55, 300, 200));
     let covered = |x: i32, y: i32| f.covers.iter().any(|r| x >= r.x && y >= r.y && x < r.right() && y < r.bottom());
@@ -186,27 +197,27 @@ fn messages_to_other_windows_go_through_the_host() {
     let m = &t.host.messages;
     assert_eq!(m.len(), 3);
     assert_eq!((m[0].0, m[0].1.as_str()), (WindowRef::Child(key), "https://otro.test"));
-    assert_eq!(String::from_utf8_lossy(&m[0].2), r#"["o",["n",1,"lista",["a",[true,null,"x"]]]]"#);
     assert_eq!((m[1].1.as_str(), m[2].1.as_str()), ("*", "https://example.test"));
     for bad in ["() => 1", "Symbol('s')", "document.body", "window"] {
         assert_eq!(t.js(&format!("try {{ f.contentWindow.postMessage({bad}, '*'); 'paso' }} catch (e) {{ e.name }}")), "DataCloneError", "{bad}");
     }
     assert_eq!(t.js("try { f.contentWindow.postMessage(1, 'no es un origen'); 'paso' } catch (e) { e.name }"), "SyntaxError");
-    assert_eq!(t.js("try { f.contentWindow.postMessage(1, '*', [new ArrayBuffer(4)]); 'paso' } catch (e) { e.name }"), "DataCloneError");
-    assert_eq!(t.host.messages.len(), 3);
+    // Un buffer transferido se mueve: aqui queda vacio.
+    assert_eq!(t.js("const ab = new ArrayBuffer(4); f.contentWindow.postMessage(ab, '*', [ab]); ab.byteLength"), "0");
+    assert_eq!(t.host.messages.len(), 4);
 
     // Lo recibido se reconstruye: tipos, referencias repetidas y ciclos.
     t.js("f.contentWindow.postMessage((() => { const o = { f: new Date(7), m: new Map([['k', new Set([1])]]), b: new Uint8Array([1, 2, 255]).buffer, g: 12n, u: undefined, nan: NaN, e: new RangeError('mal') }; o.yo = o; o.dos = [o.f, o.f]; return o; })(), '*')");
     let data = t.host.messages.pop().unwrap().2;
     t.js("window.visto = null; addEventListener('message', e => { visto = e; })");
-    t.page.frame_message(&mut t.host, WindowRef::Child(key), "https://otro.test", &data);
+    t.page.frame_message(&mut t.host, WindowRef::Child(key), "https://otro.test", &data, &[]);
     assert_eq!(
         t.js("const d = visto.data; [visto.origin, visto.source === f.contentWindow, d.f.getTime(), d.m.get('k').has(1), new Uint8Array(d.b).join(), d.g === 12n, 'u' in d && d.u === undefined, Number.isNaN(d.nan), d.e instanceof RangeError && d.e.message, d.yo === d, d.dos[0] === d.f && d.dos[1] === d.f, visto.isTrusted].join(' ')"),
         "https://otro.test true 7 true 1,2,255 true true true mal true true true"
     );
     // Basura de un renderer hostil: se descarta sin romper nada.
-    t.page.frame_message(&mut t.host, WindowRef::Top, "https://otro.test", b"[\"t\",\"NoExiste\",[\"b\",\"00\"],0,1]");
-    t.page.frame_message(&mut t.host, WindowRef::Top, "https://otro.test", &[0xff, 0xfe]);
+    t.page.frame_message(&mut t.host, WindowRef::Top, "https://otro.test", &[99, 1, 2], &[]);
+    t.page.frame_message(&mut t.host, WindowRef::Top, "https://otro.test", &[4], &[]);
     assert!(t.errors().is_empty(), "{:?}", t.errors());
 
     // Navegar otra ventana y los destinos con nombre los resuelve el anfitrion.
@@ -248,4 +259,21 @@ fn a_page_that_is_a_frame() {
     assert_eq!(t.js("[origin, parent === top, parent !== window].join(' ')"), "null true true");
     assert_eq!(t.host.messages[0].0, WindowRef::Top);
     assert_eq!(t.js("try { localStorage.x = 1; 'paso' } catch (e) { e.name }"), "SecurityError");
+}
+
+/// Un marco con `display: none` se anuncia como no mostrado; salirse de la vista, no.
+#[test]
+fn hidden_frames_are_reported() {
+    let mut t = Test::scripted_composited();
+    open(&mut t, "<!DOCTYPE html><body><div id=d><iframe src='/a'></iframe></div><div style='height:9000px'>");
+    let key = t.host.frame_loads[0].0;
+    t.page.commit(&mut t.host);
+    t.js("scrollTo(0, 8000)");
+    t.page.commit(&mut t.host);
+    assert!(t.host.frame_rendered.is_empty());
+    t.js("document.getElementById('d').style.display = 'none'");
+    t.page.commit(&mut t.host);
+    t.js("document.getElementById('d').style.display = ''");
+    t.page.commit(&mut t.host);
+    assert_eq!(t.host.frame_rendered, [(key, false), (key, true)]);
 }

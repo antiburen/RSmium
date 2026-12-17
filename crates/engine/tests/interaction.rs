@@ -75,6 +75,15 @@ fn target_pseudo_class_and_initial_fragment() {
 }
 
 #[test]
+fn scroll_padding_and_margin_keep_the_target_clear_of_a_fixed_bar() {
+    let mut t = Test::new();
+    t.load_as("https://example.test/p#b", "text/html; charset=utf-8", b"<!DOCTYPE html><style>html{scroll-padding:60px 0 0} p{scroll-margin-block-start:15px}</style><div style='height:3000px'></div><p id=b>b</p><div style='height:3000px'></div>");
+    t.tick(20);
+    assert_eq!(t.rect("b")[1], 75.0);
+    assert_eq!(t.style("b", "scroll-margin"), "15px 0px 0px");
+}
+
+#[test]
 fn wheel_keyboard_and_nested_scrolling() {
     let mut t = Test::new();
     t.load("<!DOCTYPE html><body style='margin:0'><div id=s style='height:200px;overflow:auto'><div style='height:1000px'></div></div><div style='height:3000px'></div>");

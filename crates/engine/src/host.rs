@@ -181,7 +181,7 @@ pub struct NavigationRequest {
     pub replace: bool,
 }
 
-pub use rsm_webapi::WindowRef;
+pub use rsm_webapi::{PageBudget, WindowRef, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]
@@ -400,8 +400,21 @@ pub trait Host {
         let _ = key;
     }
     /// `postMessage` a otra ventana. El origen del remitente lo pone el anfitrion.
-    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>) {
-        let _ = (target, target_origin, data);
+    /// `ports`: los puertos que lleva, que el anfitrion sustituye por los del destino.
+    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        let _ = (target, target_origin, data, ports);
+    }
+    /// Mensaje para un puerto que esta en otra ventana.
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        let _ = (port, data, ports);
+    }
+    /// Nadie queda en este documento al otro lado del puerto `port`.
+    fn port_close(&mut self, port: u64) {
+        let _ = port;
+    }
+    /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
+    fn frame_rendered(&mut self, key: u32, rendered: bool) {
+        let _ = (key, rendered);
     }
     /// Navegacion de otra ventana: `window`, o la que se llame `name` (`_parent`, `_top` o un
     /// marco). Sin arbol de marcos, es una navegacion corriente.
@@ -411,6 +424,28 @@ pub trait Host {
             self.navigate(req);
         }
     }
+    /// Abre un reproductor para `url`; sus novedades llegan con [`crate::Page::media_event`].
+    fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str) {
+        let _ = (player, url, cors, mime);
+    }
+    fn media_command(&mut self, player: u32, command: rsm_media::element::Command) {
+        let _ = (player, command);
+    }
+    fn media_close(&mut self, player: u32) {
+        let _ = player;
+    }
+    /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
+    fn set_fullscreen(&mut self, on: bool) {
+        let _ = on;
+    }
+}
+
+/// Modo de la descarga de un medio (atributo `crossorigin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaCors {
+    None,
+    Anonymous,
+    UseCredentials,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -454,6 +489,12 @@ pub enum StorageError {
     Denied,
 }
 
+/// Aleatoriedad y resumenes que se pueden usar desde otros hilos (los workers).
+pub trait ThreadCrypto: Send + Sync {
+    fn random_bytes(&self, out: &mut [u8]);
+    fn digest(&self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>;
+}
+
 /// Servicios que los scripts necesitan con respuesta inmediata. El motor los llama mientras
 /// corre un script, asi que no pueden esperar al proceso navegador: quien los implementa
 /// responde con lo que ya tiene (una cache que el navegador valida y corrige despues).
@@ -474,6 +515,10 @@ pub trait ScriptServices {
     }
     fn history_length(&mut self) -> u32 {
         1
+    }
+    /// Criptografia para los workers. Sin ella la pagina no puede crear workers.
+    fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>> {
+        None
     }
 }
 
@@ -502,4 +547,6 @@ pub struct ScriptOptions {
     pub time_origin_ms: f64,
     /// Cambios de hora de la zona del usuario, por orden. Vacia: UTC.
     pub time_zone: Vec<TimeChange>,
+    /// Presupuesto de workers y lienzos, comun a los documentos de una pagina y sus marcos.
+    pub budget: PageBudget,
 }

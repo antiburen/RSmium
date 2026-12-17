@@ -39,3 +39,5 @@ pub const MAX_COOKIE_BYTES: usize = 4096;
 pub const TIMER_RESOLUTION_MS: f64 = 0.1;
 /// Marcos de un documento que cuenta `window.length`.
 pub const MAX_FRAMES: usize = 256;
+/// Bytes de un mensaje entre ventanas de procesos distintos.
+pub const MAX_WINDOW_MESSAGE: usize = 4 << 20;

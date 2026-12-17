@@ -1,0 +1,564 @@
+//! Un reproductor dentro del proceso de medios: demultiplexa, decodifica un poco por delante
+//! del reloj y publica cada fotograma cuando le toca.
+//!
+//! El reloj lo lleva el navegador (es quien tiene el dispositivo de audio) y se lee de la
+//! memoria de control. El audio se adelanta hasta llenar el anillo; la imagen, unos pocos
+//! fotogramas. Con las colas llenas el hilo duerme.
+
+use super::Shm;
+use super::cache::Cache;
+use rsm_media::audio::to_stereo;
+use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, RingWriter};
+use rsm_protocol::media::FromMedia;
+use rsm_protocol::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE};
+use rsm_sys::ipc::Channel;
+use rsm_sys::media::{
+    AudioDecoder, ColorMatrix, Container, Demuxed, Demuxer, Packet, PixelLayout, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFormat, VideoFrame,
+};
+use std::collections::VecDeque;
+use std::io;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+/// Fotogramas decodificados por delante del reloj.
+const VIDEO_AHEAD: usize = 4;
+/// Bytes comprimidos aparcados (flujos mal entrelazados, video oculto).
+const MAX_PARKED: usize = 48 << 20;
+/// Retraso a partir del cual se salta al siguiente fotograma clave.
+const LATE: i64 = TICKS_PER_SECOND / 2;
+/// Hueco de audio que se rellena con silencio como maximo.
+const MAX_SILENCE: i64 = 10 * TICKS_PER_SECOND;
+const HEADER_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub enum Cmd {
+    Frames(Shm, u32, u32),
+    Seek(i64, u32),
+    Visible(bool),
+}
+
+pub struct Opened {
+    pub player: u32,
+    pub container: Container,
+    pub cache: Arc<Cache>,
+    pub control: Arc<Control<Arc<Shm>>>,
+    pub audio: Shm,
+    pub chan: Arc<Channel>,
+    pub rx: mpsc::Receiver<Cmd>,
+}
+
+pub fn run(o: Opened) {
+    let (player, chan, cache) = (o.player, o.chan.clone(), o.cache.clone());
+    let r = Player::open(o).and_then(|mut p| p.run());
+    if let Err((code, e)) = r
+        && !cache.closed()
+    {
+        let code = if cache.failed() { 2 } else { code };
+        let message: String = e.to_string().chars().take(100).collect();
+        let _ = chan.send(&FromMedia::Error { player, code, message }.encode());
+    }
+}
+
+/// Codigo de `MediaError` y causa.
+type Failure = (u8, io::Error);
+
+fn decode_error(e: io::Error) -> Failure {
+    (3, e)
+}
+
+struct Video {
+    stream: u32,
+    dec: VideoDecoder,
+    parked: VecDeque<Packet>,
+    parked_bytes: usize,
+    ready: VecDeque<VideoFrame>,
+    writer: Option<FrameWriter<Shm>>,
+    /// Tamano pedido al navegador y aun sin respuesta.
+    asked: Option<(u32, u32)>,
+    /// El contenedor ya no tiene mas muestras de este flujo.
+    finished: bool,
+    /// Se aviso al decodificador de que no hay mas entrada, y ya salio todo.
+    draining: bool,
+    drained: bool,
+    /// Fin del ultimo fotograma publicado.
+    end: i64,
+}
+
+struct Audio {
+    stream: u32,
+    dec: AudioDecoder,
+    parked: VecDeque<Packet>,
+    parked_bytes: usize,
+    /// Estereo listo para el anillo.
+    pcm: Vec<f32>,
+    ring: RingWriter<Shm>,
+    started: bool,
+    finished: bool,
+    draining: bool,
+    drained: bool,
+}
+
+struct Player {
+    o: Shared,
+    demux: Demuxer,
+    video: Option<Video>,
+    audio: Option<Audio>,
+    /// Los flujos que aun no han llegado a su fin.
+    open_streams: usize,
+    visible: bool,
+    /// Descarta lo anterior a este instante (tras un salto).
+    from: i64,
+    /// Publica el primer fotograma sin esperar al reloj.
+    preview: bool,
+    seeking: Option<u32>,
+    state: u8,
+    ended: bool,
+    last_ranges: Option<(Instant, Vec<(u64, u64)>)>,
+}
+
+struct Shared {
+    player: u32,
+    cache: Arc<Cache>,
+    control: Arc<Control<Arc<Shm>>>,
+    chan: Arc<Channel>,
+    rx: mpsc::Receiver<Cmd>,
+}
+
+impl Player {
+    fn open(o: Opened) -> Result<Player, Failure> {
+        let Opened { player, container, cache, control, audio, chan, rx } = o;
+        let demux = Demuxer::open(cache.clone(), container, HEADER_TIMEOUT).map_err(|e| (4, e))?;
+        let mut failed: Option<io::Error> = None;
+        let mut video = None;
+        let mut sound = None;
+        // Primer flujo de cada clase que se pueda decodificar.
+        for s in demux.streams() {
+            match s.kind {
+                StreamKind::Video if video.is_none() => match demux.video_decoder(s.index) {
+                    Ok(dec) => {
+                        video = Some(Video { stream: s.index, dec, parked: VecDeque::new(), parked_bytes: 0, ready: VecDeque::new(), writer: None, asked: None, finished: false, draining: false, drained: false, end: 0 })
+                    }
+                    Err(e) => failed = Some(e),
+                },
+                StreamKind::Audio if sound.is_none() => match demux.audio_decoder(s.index) {
+                    Ok(dec) => sound = Some((s.index, dec)),
+                    Err(e) => failed = Some(e),
+                },
+                _ => {}
+            }
+        }
+        let audio = match sound {
+            Some((stream, dec)) => {
+                let ring = RingWriter::new(audio).ok_or_else(|| decode_error(io::Error::other("anillo de audio")))?;
+                Some(Audio { stream, dec, parked: VecDeque::new(), parked_bytes: 0, pcm: Vec::new(), ring, started: false, finished: false, draining: false, drained: false })
+            }
+            None => None,
+        };
+        // Un video sin imagen decodificable no se reproduce a medias: la pagina probara otra fuente.
+        let wanted_video = demux.streams().iter().any(|s| s.kind == StreamKind::Video);
+        if (video.is_none() && audio.is_none()) || (wanted_video && video.is_none()) {
+            return Err((4, failed.unwrap_or_else(|| io::Error::other("sin flujos reproducibles"))));
+        }
+        for s in [video.as_ref().map(|v| v.stream), audio.as_ref().map(|a| a.stream)].into_iter().flatten() {
+            demux.select(s, true).map_err(|e| (4, e))?;
+        }
+        let (w, h) = match &video {
+            Some(v) => {
+                let f = v.dec.format().ok_or_else(|| decode_error(io::Error::other("video sin formato")))?;
+                display_size(&f)
+            }
+            None => (0, 0),
+        };
+        let duration = demux.duration().map_or(-1, |d| d.min(MAX_MEDIA_TICKS));
+        let meta = FromMedia::Metadata { player, duration, width: w, height: h, has_audio: audio.is_some(), has_video: video.is_some() };
+        let _ = chan.send(&meta.encode());
+        let open_streams = usize::from(video.is_some()) + usize::from(audio.is_some());
+        let o = Shared { player, cache, control, chan, rx };
+        Ok(Player { o, demux, video, audio, open_streams, visible: true, from: 0, preview: true, seeking: None, state: 1, ended: false, last_ranges: None })
+    }
+
+    fn send(&self, m: FromMedia) {
+        let _ = self.o.chan.send(&m.encode());
+    }
+
+    fn run(&mut self) -> Result<(), Failure> {
+        loop {
+            if self.o.cache.closed() {
+                return Ok(());
+            }
+            if self.o.control.running() {
+                self.o.cache.set_playing();
+            }
+            self.present();
+            self.feed_ring();
+            let busy = self.advance()?;
+            self.report();
+            let wait = if busy { Duration::ZERO } else { self.idle_time() };
+            match self.o.rx.recv_timeout(wait) {
+                Ok(c) => {
+                    self.command(c)?;
+                    while let Ok(c) = self.o.rx.try_recv() {
+                        self.command(c)?;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        }
+    }
+
+    /// Cuanto dormir cuando las colas estan llenas.
+    fn idle_time(&self) -> Duration {
+        // Con audio esperando sitio en el anillo se vuelve pronto, tambien en pausa.
+        if self.audio.as_ref().is_some_and(|a| a.started && !a.pcm.is_empty()) {
+            return Duration::from_millis(10);
+        }
+        if !self.o.control.running() {
+            return Duration::from_millis(250);
+        }
+        let next = self.video.as_ref().and_then(|v| v.ready.front()).map(|f| f.time - self.o.control.clock());
+        let ms = next.map_or(40, |t| (t / (TICKS_PER_SECOND / 1000)).clamp(1, 40));
+        Duration::from_millis(ms as u64)
+    }
+
+    fn command(&mut self, c: Cmd) -> Result<(), Failure> {
+        match c {
+            Cmd::Frames(shm, w, h) => {
+                if let Some(v) = &mut self.video {
+                    v.writer = FrameLayout::new(w, h).and_then(|l| FrameWriter::new(shm, l));
+                    v.asked = None;
+                }
+            }
+            Cmd::Visible(visible) => self.visible = visible,
+            Cmd::Seek(ticks, seq) => {
+                self.demux.seek(ticks).map_err(decode_error)?;
+                let flags = self.o.control.media_flags();
+                self.o.control.set_media_flags(flags & !(MEDIA_FINISHED | MEDIA_AUDIO_DONE));
+                self.open_streams = 0;
+                if let Some(v) = &mut self.video {
+                    v.dec.flush();
+                    v.parked.clear();
+                    v.ready.clear();
+                    (v.parked_bytes, v.finished, v.draining, v.drained, v.end) = (0, false, false, false, ticks);
+                    self.open_streams += 1;
+                }
+                if let Some(a) = &mut self.audio {
+                    a.dec.flush();
+                    a.parked.clear();
+                    a.pcm.clear();
+                    (a.parked_bytes, a.finished, a.draining, a.drained, a.started) = (0, false, false, false, false);
+                    self.open_streams += 1;
+                }
+                (self.from, self.preview, self.seeking, self.ended) = (ticks, true, Some(seq), false);
+                // Para la pagina el salto ya es un `seeking`: solo se vuelve a avisar al llenarse.
+                self.state = 2;
+            }
+        }
+        Ok(())
+    }
+
+    /// Publica el fotograma que toca y descarta los que ya pasaron.
+    fn present(&mut self) {
+        let clock = self.o.control.clock();
+        let Some(v) = &mut self.video else { return };
+        if !self.visible && !self.preview {
+            // Nadie mira: ni se copian.
+            while v.ready.front().is_some_and(|f| f.time <= clock) {
+                v.end = v.ready.pop_front().map_or(v.end, |f| f.time + f.duration);
+            }
+            return;
+        }
+        let Some(front) = v.ready.front() else { return };
+        let (w, h) = (front.format.width, front.format.height);
+        if v.writer.as_ref().is_none_or(|x| (x.layout().width, x.layout().height) != (w, h)) {
+            if v.asked != Some((w, h)) && w <= MAX_VIDEO_SIDE && h <= MAX_VIDEO_SIDE {
+                v.asked = Some((w, h));
+                let _ = self.o.chan.send(&FromMedia::VideoConfig { player: self.o.player, width: w, height: h }.encode());
+            }
+            return;
+        }
+        let mut due = None;
+        if self.preview {
+            due = v.ready.pop_front();
+        }
+        while v.ready.front().is_some_and(|f| f.time <= clock) {
+            due = v.ready.pop_front();
+        }
+        let Some(f) = due else { return };
+        v.end = f.time + f.duration;
+        self.preview = false;
+        if let Some(w) = &mut v.writer {
+            publish(w, &self.o.control, &f);
+        }
+    }
+
+    /// Lleva al anillo lo que quepa del audio decodificado.
+    fn feed_ring(&mut self) {
+        if let Some(a) = &mut self.audio
+            && a.started
+            && !a.pcm.is_empty()
+        {
+            let n = a.ring.write(&a.pcm);
+            a.pcm.drain(..n * 2);
+        }
+    }
+
+    /// Decodifica un paso mas si hace falta. `false` si no hay nada que hacer por ahora.
+    fn advance(&mut self) -> Result<bool, Failure> {
+        let (mut want_video, mut want_audio) = (false, false);
+        if let Some(v) = &mut self.video {
+            if self.visible || self.preview {
+                want_video = v.ready.len() < VIDEO_AHEAD && !v.drained;
+            } else {
+                // Sin verse solo se guarda lo que hara falta para volver: desde el ultimo
+                // fotograma clave que ya paso.
+                let clock = self.o.control.clock();
+                let keep = v.parked.iter().rposition(|p| p.keyframe && p.time <= clock).unwrap_or(0);
+                if keep > 0 {
+                    v.parked_bytes -= v.parked.drain(..keep).map(|p| p.size()).sum::<usize>();
+                    v.dec.flush();
+                }
+                // Sin audio que marque el paso, se lee hasta el reloj.
+                want_video = self.audio.is_none() && self.open_streams > 0 && v.parked.back().is_none_or(|p| p.time < clock);
+            }
+        }
+        if let Some(a) = &self.audio {
+            want_audio = a.pcm.len() < 8192 && !a.drained;
+        }
+        if want_audio {
+            let a = self.audio.as_mut().expect("hay audio");
+            let start = a.pcm.len();
+            let mut raw = Vec::new();
+            match a.dec.pull(&mut raw).map_err(decode_error)? {
+                Some(c) => {
+                    let ch = a.dec.channels() as usize;
+                    let rate = a.dec.sample_rate();
+                    to_stereo(&raw, ch, &mut a.pcm);
+                    align(a, start, c.time, rate, self.from);
+                    return Ok(true);
+                }
+                None => {
+                    if let Some(p) = a.parked.front() {
+                        if a.dec.push(p).map_err(decode_error)? {
+                            a.parked_bytes -= a.parked.pop_front().map_or(0, |p| p.size());
+                        }
+                        return Ok(true);
+                    }
+                    if a.finished {
+                        if !std::mem::replace(&mut a.draining, true) {
+                            a.dec.drain();
+                            return Ok(true);
+                        }
+                        a.drained = true;
+                        if !a.started {
+                            // Nada que sonar desde aqui: un tramo vacio para que el reloj siga.
+                            a.ring.begin(a.dec.sample_rate(), self.from);
+                            a.started = true;
+                        }
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        if want_video && (self.visible || self.preview) {
+            let clock = self.o.control.clock();
+            let v = self.video.as_mut().expect("hay video");
+            // Muy por detras del reloj: se salta al ultimo fotograma clave que ya paso.
+            if v.ready.is_empty() && v.parked.front().is_some_and(|p| p.time < clock - LATE)
+                && let Some(k) = v.parked.iter().rposition(|p| p.keyframe && p.time <= clock).filter(|k| *k > 0)
+            {
+                v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
+                v.dec.flush();
+            }
+            match v.dec.pull().map_err(decode_error)? {
+                Some(f) => {
+                    // Anterior al punto de salto: solo servia de referencia.
+                    if f.time + f.duration.max(1) > self.from {
+                        v.ready.push_back(f);
+                    }
+                    return Ok(true);
+                }
+                None => {
+                    if let Some(p) = v.parked.front() {
+                        if v.dec.push(p).map_err(decode_error)? {
+                            v.parked_bytes -= v.parked.pop_front().map_or(0, |p| p.size());
+                        }
+                        return Ok(true);
+                    }
+                    if v.finished {
+                        if !std::mem::replace(&mut v.draining, true) {
+                            v.dec.drain();
+                            return Ok(true);
+                        }
+                        v.drained = true;
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        if (want_audio || want_video) && self.open_streams > 0 {
+            return self.read_packet().map(|_| true);
+        }
+        Ok(false)
+    }
+
+    /// Lee una muestra comprimida y la aparca en su flujo. Puede esperar a la red.
+    fn read_packet(&mut self) -> Result<(), Failure> {
+        match self.demux.read().map_err(decode_error)? {
+            Demuxed::Packet(p) => {
+                let (q, bytes) = match (&mut self.video, &mut self.audio) {
+                    (Some(v), _) if v.stream == p.stream => (&mut v.parked, &mut v.parked_bytes),
+                    (_, Some(a)) if a.stream == p.stream => (&mut a.parked, &mut a.parked_bytes),
+                    _ => return Ok(()),
+                };
+                *bytes += p.size();
+                q.push_back(p);
+                if *bytes > MAX_PARKED {
+                    return Err(decode_error(io::Error::other("flujos demasiado separados en el archivo")));
+                }
+            }
+            Demuxed::StreamEnd(i) => {
+                self.open_streams = self.open_streams.saturating_sub(1);
+                if let Some(v) = self.video.as_mut().filter(|v| v.stream == i) {
+                    v.finished = true;
+                }
+                if let Some(a) = self.audio.as_mut().filter(|a| a.stream == i) {
+                    a.finished = true;
+                }
+            }
+            Demuxed::FormatChanged(i) => {
+                if let Some(v) = self.video.as_mut().filter(|v| v.stream == i) {
+                    v.dec = self.demux.video_decoder(i).map_err(decode_error)?;
+                }
+                if let Some(a) = self.audio.as_mut().filter(|a| a.stream == i) {
+                    a.dec = self.demux.audio_decoder(i).map_err(decode_error)?;
+                }
+            }
+            Demuxed::Gap => {}
+        }
+        Ok(())
+    }
+
+    /// Cuenta al navegador lo que cambio.
+    fn report(&mut self) {
+        let video_first = self.video.is_none() || !self.preview || self.video.as_ref().is_some_and(|v| v.drained && v.ready.is_empty());
+        // Con audio ya en el anillo: quien reproduzca nada mas acabar el salto no se queda sin datos.
+        let audio_first = self.audio.as_ref().is_none_or(|a| a.started && (a.ring.queued() > 0 || a.drained));
+        if !(video_first && audio_first) {
+            return;
+        }
+        if let Some(seq) = self.seeking.take() {
+            self.send(FromMedia::Seeked { player: self.o.player, seq, ticks: self.from });
+        }
+        let video_done = self.video.as_ref().is_none_or(|v| v.drained && v.ready.is_empty());
+        let audio_done = self.audio.as_ref().is_none_or(|a| a.drained && a.pcm.is_empty());
+        // Sin verse, el video no llega a drenarse: manda el fin de los flujos.
+        let hidden_done = !self.visible && self.open_streams == 0;
+        let filled = self.video.as_ref().is_none_or(|v| v.drained || !self.visible || v.ready.len() >= VIDEO_AHEAD - 1)
+            && self.audio.as_ref().is_none_or(|a| a.drained || a.ring.free() < a.ring.queued());
+        let state = if filled { 4 } else { 2 };
+        if state > self.state {
+            self.state = state;
+            self.send(FromMedia::Ready { player: self.o.player, state });
+        }
+        if audio_done && self.audio.is_some() {
+            let flags = self.o.control.media_flags();
+            if flags & MEDIA_AUDIO_DONE == 0 {
+                self.o.control.set_media_flags(flags | MEDIA_AUDIO_DONE);
+            }
+        }
+        if (video_done || hidden_done) && audio_done && !self.ended {
+            let flags = self.o.control.media_flags();
+            if flags & MEDIA_FINISHED == 0 {
+                self.o.control.set_media_flags(flags | MEDIA_FINISHED);
+            }
+            let end = self.video.as_ref().map_or(0, |v| v.end.max(v.parked.back().map_or(0, |p| p.time)));
+            let quiet = self.audio.as_ref().is_none_or(|a| a.ring.queued() == 0);
+            if quiet && self.o.control.running() && self.o.control.clock() >= end {
+                self.ended = true;
+                self.send(FromMedia::Ended { player: self.o.player });
+            }
+        }
+        let now = Instant::now();
+        if self.last_ranges.as_ref().is_none_or(|(t, _)| now.duration_since(*t) >= Duration::from_millis(250)) {
+            let r = self.o.cache.ranges();
+            if self.last_ranges.as_ref().is_none_or(|(_, old)| *old != r) {
+                self.send(FromMedia::Buffered { player: self.o.player, ranges: r.clone() });
+            }
+            self.last_ranges = Some((now, r));
+        }
+    }
+}
+
+/// Coloca en el tiempo lo que se acaba de decodificar: al empezar un tramo recorta lo anterior
+/// al destino o rellena el hueco con silencio, y abre el anillo.
+fn align(a: &mut Audio, start: usize, time: i64, rate: u32, from: i64) {
+    if a.started {
+        return;
+    }
+    let frames = (a.pcm.len() - start) / 2;
+    let per = |t: i64| (i128::from(t) * i128::from(rate) / i128::from(TICKS_PER_SECOND)) as usize;
+    if time < from {
+        let cut = per(from - time).min(frames);
+        a.pcm.drain(start..start + cut * 2);
+        if cut == frames {
+            return;
+        }
+    } else if time > from {
+        let silence = per((time - from).min(MAX_SILENCE));
+        a.pcm.splice(start..start, std::iter::repeat_n(0.0, silence * 2));
+    }
+    a.ring.begin(rate, from);
+    a.started = true;
+}
+
+/// Tamano natural: la zona visible con la relacion de aspecto del pixel aplicada.
+fn display_size(f: &VideoFormat) -> (u32, u32) {
+    let w = u64::from(f.width) * u64::from(f.par.0) / u64::from(f.par.1.max(1));
+    ((w.clamp(1, u64::from(MAX_VIDEO_SIDE))) as u32, f.height)
+}
+
+/// Copia la zona visible a la memoria compartida como NV12.
+fn publish(w: &mut FrameWriter<Shm>, control: &Control<Arc<Shm>>, f: &VideoFrame) {
+    let fmt = f.format;
+    let matrix = match fmt.matrix {
+        ColorMatrix::Bt601 => 0,
+        ColorMatrix::Bt709 => 1,
+        ColorMatrix::Bt2020 => 2,
+    };
+    let (stride, ch) = (fmt.stride as usize, fmt.coded_height as usize);
+    let (cx, cy) = (fmt.crop_x as usize & !1, fmt.crop_y as usize & !1);
+    let width = fmt.width as usize;
+    let pairs = width.div_ceil(2);
+    let mut line = vec![0u8; pairs * 2];
+    let _ = f.with_data(|d| {
+        w.publish(control, f.time, matrix, fmt.full_range, |chroma, r, put| {
+            if !chroma {
+                let at = (cy + r) * stride + cx;
+                if let Some(s) = d.get(at..at + width) {
+                    put(s);
+                }
+                return;
+            }
+            let row = cy / 2 + r;
+            let base = stride * ch;
+            match fmt.layout {
+                PixelLayout::Nv12 => {
+                    let at = base + row * stride + cx;
+                    if let Some(s) = d.get(at..at + pairs * 2) {
+                        put(s);
+                    }
+                }
+                PixelLayout::I420 | PixelLayout::Yv12 => {
+                    let half = stride / 2;
+                    let plane = half * (ch / 2);
+                    let (a, b) = (base + row * half + cx / 2, base + plane + row * half + cx / 2);
+                    if let (Some(a), Some(b)) = (d.get(a..a + pairs), d.get(b..b + pairs)) {
+                        let (u, v) = if fmt.layout == PixelLayout::I420 { (a, b) } else { (b, a) };
+                        rsm_media::yuv::interleave(u, v, &mut line);
+                        put(&line);
+                    }
+                }
+            }
+        });
+    });
+}

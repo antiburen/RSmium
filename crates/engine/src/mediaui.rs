@@ -1,0 +1,324 @@
+//! Controles nativos de `<audio>` y `<video>` (atributo `controls`): disposicion, dibujo,
+//! raton y teclado. Los dibuja el motor, no hay arbol de sombra.
+//!
+//! Teclado con el foco en el elemento: Espacio o Intro reproducen o paran, izquierda y derecha
+//! saltan 5 s, arriba y abajo cambian el volumen, Inicio y Fin van a los extremos, M silencia,
+//! F alterna la pantalla completa y Escape sale de ella.
+
+use crate::controls::{self, label};
+use crate::host::{Host, Key};
+use crate::media::{Media, playable};
+use crate::page::Doc;
+use crate::paint::Painter;
+use rsm_css::ComputedStyle;
+use rsm_dom::{Document, NodeId};
+use rsm_gfx::{Color, FillRule, Path, Point, Radii};
+use rsm_layout::Rect as LRect;
+
+/// Alto de la barra y lado de sus botones, en px CSS.
+const BAR: f32 = 40.0;
+const SLIDER: f32 = 56.0;
+const PAD: f32 = 10.0;
+const TIME: f32 = 84.0;
+const SEEK_STEP: f64 = 5.0;
+const VOLUME_STEP: f64 = 0.05;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Play,
+    Track,
+    Time,
+    Mute,
+    Volume,
+    Full,
+    /// La imagen del video.
+    Picture,
+}
+
+pub(crate) fn has_controls(doc: &Document, n: NodeId, full: bool) -> bool {
+    full || doc.attr(n, "controls").is_some()
+}
+
+/// Partes de los controles dentro de la caja `r`; las que no caben se omiten.
+pub(crate) fn parts(r: LRect, m: &Media, video: bool) -> Vec<(Part, LRect)> {
+    let h = BAR.min(r.h);
+    let bar = LRect::new(r.x, if video { r.bottom() - h } else { r.y + (r.h - h) / 2.0 }, r.w, h);
+    let mut out = Vec::new();
+    let (mut left, mut right) = (bar.x + 4.0, bar.right() - 4.0);
+    let button = |x: f32| LRect::new(x, bar.y, h, h);
+    if right - left < h {
+        return out;
+    }
+    out.push((Part::Play, button(left)));
+    left += h;
+    if video && right - left >= h {
+        right -= h;
+        out.push((Part::Full, button(right)));
+    }
+    let sound = m.el.ready == 0 || m.el.has_audio;
+    if sound && right - left >= h {
+        if right - left >= h + SLIDER + TIME + 120.0 {
+            right -= SLIDER + PAD;
+            out.push((Part::Volume, LRect::new(right, bar.y, SLIDER, h)));
+        }
+        right -= h;
+        out.push((Part::Mute, button(right)));
+    }
+    if right - left >= TIME + 40.0 {
+        out.push((Part::Time, LRect::new(left, bar.y, TIME, h)));
+        left += TIME;
+    }
+    if right - left >= 30.0 {
+        out.push((Part::Track, LRect::new(left + PAD, bar.y, right - left - 2.0 * PAD, h)));
+    }
+    out
+}
+
+/// `m:ss` o `h:mm:ss`.
+pub(crate) fn clock_text(seconds: f64) -> String {
+    if !seconds.is_finite() {
+        return "--:--".into();
+    }
+    let s = seconds.clamp(0.0, 360_000_000.0) as u64;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+fn polygon(points: &[(f32, f32)]) -> Path {
+    let mut p = Path::new();
+    for (i, (x, y)) in points.iter().enumerate() {
+        if i == 0 { p.move_to(*x, *y) } else { p.line_to(*x, *y) };
+    }
+    p.close();
+    p
+}
+
+/// Dibuja los controles sobre la caja `r` del elemento.
+pub(crate) fn paint(p: &mut Painter, n: NodeId, st: &ComputedStyle, r: LRect, full: bool) {
+    let shared = &p.v.shared;
+    let media = shared.media.borrow();
+    let Some(m) = media.get(n) else { return };
+    let video = p.doc.element(n).is_some_and(|e| e.is_html("video"));
+    let focused = p.v.ui.focus == Some(n) && p.v.ui.focus_visible;
+    if video && !(m.el.paused || m.touched.is_some() || focused) {
+        return;
+    }
+    let list = parts(r, m, video);
+    let s = p.s;
+    let (ink, dim) = if video { (Color::WHITE, Color::rgba(255, 255, 255, 90)) } else { (Color::rgb(32, 33, 36), Color::rgba(32, 33, 36, 60)) };
+    if video {
+        let h = BAR.min(r.h);
+        let back = p.snap(LRect::new(r.x, r.bottom() - h, r.w, h));
+        p.rec.rect(back, Color::rgba(0, 0, 0, 150));
+    } else {
+        let q = p.snap(r);
+        p.rec.rounded_rect(q, Radii::uniform(q.h / 2.0), Color::rgb(241, 243, 244));
+    }
+    let on = playable(&m.el);
+    let faded = if on { ink } else { dim };
+    for (part, b) in list {
+        let (cx, cy) = ((b.x + b.w / 2.0) * s, (b.y + b.h / 2.0) * s);
+        let at = |x: f32, y: f32| (cx + x * s, cy + y * s);
+        match part {
+            Part::Play => {
+                if m.el.paused {
+                    p.rec.fill_path(polygon(&[at(-5.0, -7.0), at(7.0, 0.0), at(-5.0, 7.0)]), FillRule::NonZero, faded);
+                } else {
+                    for x in [-5.5, 1.5] {
+                        p.rec.fill_path(polygon(&[at(x, -7.0), at(x + 4.0, -7.0), at(x + 4.0, 7.0), at(x, 7.0)]), FillRule::NonZero, faded);
+                    }
+                }
+            }
+            Part::Time => {
+                let mut st = st.clone();
+                st.set(rsm_css::PropertyValue::font_size(rsm_css::values::Length(12.0)));
+                let text = format!("{} / {}", clock_text(m.time()), clock_text(if m.el.duration.is_nan() { 0.0 } else { m.el.duration }));
+                label(p, &st, &text, b.x + 2.0, b.y + b.h / 2.0 + 4.0, ink);
+            }
+            Part::Track => {
+                let bar = |x0: f32, x1: f32| LRect::new(x0, b.y + b.h / 2.0 - 2.0, (x1 - x0).max(0.0), 4.0);
+                let d = m.el.duration;
+                let place = |t: f64| b.x + b.w * if d.is_finite() && d > 0.0 { (t / d).clamp(0.0, 1.0) as f32 } else { 0.0 };
+                let radii = Radii::uniform(2.0 * s);
+                let whole = p.snap(bar(b.x, b.right()));
+                p.rec.rounded_rect(whole, radii, dim);
+                for (from, to) in m.el.buffered.iter() {
+                    let q = p.snap(bar(place(from), place(to)));
+                    p.rec.rounded_rect(q, radii, dim);
+                }
+                let x = place(m.time());
+                let done = p.snap(bar(b.x, x));
+                p.rec.rounded_rect(done, radii, ink);
+                p.rec.fill_path(Path::ellipse(Point::new(x * s, cy), 6.0 * s, 6.0 * s), FillRule::NonZero, faded);
+            }
+            Part::Mute => {
+                p.rec.fill_path(polygon(&[at(-8.0, -3.0), at(-4.0, -3.0), at(1.0, -7.0), at(1.0, 7.0), at(-4.0, 3.0), at(-8.0, 3.0)]), FillRule::NonZero, ink);
+                if m.el.muted || m.el.volume == 0.0 {
+                    for k in [1.0, -1.0] {
+                        p.rec.fill_path(polygon(&[at(3.0, -3.5 * k), at(4.0, -4.5 * k), at(9.0, 3.5 * k), at(8.0, 4.5 * k)]), FillRule::NonZero, ink);
+                    }
+                } else {
+                    p.rec.fill_path(polygon(&[at(3.0, -4.0), at(5.0, -4.0), at(5.0, 4.0), at(3.0, 4.0)]), FillRule::NonZero, ink);
+                    if m.el.volume > 0.5 {
+                        p.rec.fill_path(polygon(&[at(7.0, -6.5), at(9.0, -6.5), at(9.0, 6.5), at(7.0, 6.5)]), FillRule::NonZero, ink);
+                    }
+                }
+            }
+            Part::Volume => {
+                let v = if m.el.muted { 0.0 } else { m.el.volume as f32 };
+                let bar = |w: f32| LRect::new(b.x, b.y + b.h / 2.0 - 2.0, w, 4.0);
+                let radii = Radii::uniform(2.0 * s);
+                let (whole, done) = (p.snap(bar(b.w)), p.snap(bar(b.w * v)));
+                p.rec.rounded_rect(whole, radii, dim);
+                p.rec.rounded_rect(done, radii, ink);
+                p.rec.fill_path(Path::ellipse(Point::new((b.x + b.w * v) * s, cy), 5.0 * s, 5.0 * s), FillRule::NonZero, ink);
+            }
+            Part::Full => {
+                // Cuatro esquinas; hacia dentro cuando ya esta a pantalla completa.
+                for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    let (o, i) = if full { (3.0, 7.0) } else { (7.0, 3.0) };
+                    let t = if full { 1.5 } else { -1.5 };
+                    let (ox, oy) = (o * sx, o * sy);
+                    let path = [at(ox, oy), at(i * sx, oy), at(i * sx, oy + t * sy), at(ox + t * sx, oy + t * sy), at(ox + t * sx, i * sy), at(ox, i * sy)];
+                    p.rec.fill_path(polygon(&path), FillRule::NonZero, ink);
+                }
+            }
+            Part::Picture => {}
+        }
+    }
+}
+
+impl Doc {
+    /// Caja de contenido en la que se dibujan los controles de `n`.
+    fn media_box(&self, n: NodeId) -> Option<LRect> {
+        if self.view.shared.media.borrow().full == Some(n) {
+            let (w, h) = self.view.env.css_size();
+            return Some(LRect::new(0.0, 0.0, w, h));
+        }
+        controls::content_box(&self.view, n).map(|c| c.0)
+    }
+
+    /// Elemento multimedia con controles y parte que hay en un punto. `hit` es lo que hay ahi
+    /// segun el layout.
+    pub(crate) fn media_at(&self, hit: Option<NodeId>, x: f32, y: f32) -> Option<(NodeId, Part)> {
+        let g = self.view.shared.media.borrow();
+        let n = g.full.or(hit)?;
+        let m = g.get(n)?;
+        let doc = self.dom.doc();
+        if !has_controls(doc, n, g.full == Some(n)) {
+            return None;
+        }
+        let video = doc.element(n)?.is_html("video");
+        let r = self.media_box(n)?;
+        let inside = |b: &LRect| x >= b.x && x < b.right() && y >= b.y && y < b.bottom();
+        let found = parts(r, m, video).into_iter().find(|(_, b)| inside(b)).map(|p| p.0);
+        found.or((video && inside(&r) && y < r.bottom() - BAR).then_some(Part::Picture)).map(|p| (n, p))
+    }
+
+    /// El raton paso por encima: los controles se muestran un rato.
+    pub(crate) fn media_hover(&mut self, hit: Option<NodeId>) {
+        let now = self.now();
+        let woke = {
+            let mut g = self.view.shared.media.borrow_mut();
+            g.full.or(hit).is_some_and(|n| g.touch(n, Some(now)))
+        };
+        if woke {
+            self.view.canvas.stale = true;
+        }
+    }
+
+    /// Posicion del raton sobre la barra de progreso o la de volumen.
+    pub(crate) fn media_drag(&mut self, n: NodeId, part: Part, x: f32) {
+        let Some(r) = self.media_box(n) else { return };
+        let base = self.view.shared.base();
+        let doc = self.dom.doc();
+        let video = doc.element(n).is_some_and(|e| e.is_html("video"));
+        let mut g = self.view.shared.media.borrow_mut();
+        let Some(b) = g.get(n).and_then(|m| parts(r, m, video).into_iter().find(|p| p.0 == part)).map(|p| p.1) else { return };
+        let k = f64::from(((x - b.x) / b.w.max(1.0)).clamp(0.0, 1.0));
+        g.user(doc, n, &base, |e, _, clock| match part {
+            Part::Track if e.duration.is_finite() => e.seek(e.duration * k, clock),
+            Part::Volume => e.set_volume(k, false, true, clock),
+            _ => {}
+        });
+        drop(g);
+        self.view.canvas.stale = true;
+    }
+
+    /// Clic en una parte de los controles.
+    pub(crate) fn media_click(&mut self, host: &mut dyn Host, n: NodeId, part: Part) {
+        match part {
+            Part::Play | Part::Picture => self.media_user(n, |e, m, clock| if e.paused { e.play(m, None, true, clock) } else { e.pause(m, clock) }),
+            Part::Mute => self.media_user(n, |e, _, clock| {
+                // Con el volumen a cero, quitar el silencio no se oiria.
+                let v = if e.muted && e.volume == 0.0 { 0.5 } else { e.volume };
+                e.set_volume(v, !e.muted, true, clock);
+            }),
+            Part::Full => {
+                let on = self.view.shared.media.borrow().full != Some(n);
+                self.set_full(host, on.then_some(n));
+            }
+            Part::Track | Part::Volume | Part::Time => {}
+        }
+    }
+
+    fn media_user(&mut self, n: NodeId, f: impl FnOnce(&mut rsm_media::element::Element, &rsm_media::element::Markup, Option<i64>)) {
+        let base = self.view.shared.base();
+        self.view.shared.media.borrow_mut().user(self.dom.doc(), n, &base, f);
+        self.view.canvas.stale = true;
+    }
+
+    /// Tecla con el foco en un elemento con controles, o a pantalla completa. `true` si se uso.
+    pub(crate) fn media_key(&mut self, host: &mut dyn Host, key: Key, vk: u16) -> bool {
+        let full = self.view.shared.media.borrow().full;
+        let Some(n) = full.or(self.view.ui.focus) else { return false };
+        if self.view.shared.media.borrow().get(n).is_none() || !has_controls(self.dom.doc(), n, full == Some(n)) {
+            return false;
+        }
+        let jump = |d: f64| {
+            move |e: &mut rsm_media::element::Element, _: &rsm_media::element::Markup, clock: Option<i64>| {
+                let to = e.current_time(clock) + d;
+                e.seek(to.max(0.0), clock);
+            }
+        };
+        let louder = |d: f64| {
+            move |e: &mut rsm_media::element::Element, _: &rsm_media::element::Markup, clock: Option<i64>| {
+                e.set_volume((e.volume + d).clamp(0.0, 1.0), e.muted && d < 0.0, true, clock);
+            }
+        };
+        match key {
+            Key::Space | Key::Enter => self.media_click(host, n, Part::Play),
+            Key::Left => self.media_user(n, jump(-SEEK_STEP)),
+            Key::Right => self.media_user(n, jump(SEEK_STEP)),
+            Key::Up => self.media_user(n, louder(VOLUME_STEP)),
+            Key::Down => self.media_user(n, louder(-VOLUME_STEP)),
+            Key::Home => self.media_user(n, |e, _, clock| e.seek(0.0, clock)),
+            Key::End => self.media_user(n, |e, _, clock| {
+                if e.duration.is_finite() {
+                    e.seek(e.duration, clock);
+                }
+            }),
+            Key::Escape if full.is_some() => self.set_full(host, None),
+            Key::Other if vk == u16::from(b'M') => self.media_click(host, n, Part::Mute),
+            Key::Other if vk == u16::from(b'F') && self.dom.doc().element(n).is_some_and(|e| e.is_html("video")) => self.media_click(host, n, Part::Full),
+            _ => return false,
+        }
+        let now = self.now();
+        self.view.shared.media.borrow_mut().touch(n, Some(now));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times() {
+        assert_eq!(clock_text(0.0), "0:00");
+        assert_eq!(clock_text(75.9), "1:15");
+        assert_eq!(clock_text(3725.0), "1:02:05");
+        assert_eq!(clock_text(f64::INFINITY), "--:--");
+        assert_eq!(clock_text(f64::NAN), "--:--");
+    }
+}

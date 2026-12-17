@@ -358,3 +358,80 @@ impl SurfaceLayout {
         (buffer < Self::BUFFERS).then(|| Self::HEADER + self.buffer_len() * buffer as usize)
     }
 }
+
+/// Identificador de un reproductor de medios, elegido por el renderer; unico por pagina.
+pub type PlayerId = u32;
+
+/// Unidades de tiempo de los medios por segundo (100 ns).
+pub const MEDIA_TICKS: i64 = 10_000_000;
+/// Duracion maxima creible de un medio (un ano).
+pub const MAX_MEDIA_TICKS: i64 = 366 * 24 * 3600 * MEDIA_TICKS;
+/// Lado maximo de un fotograma de video.
+pub const MAX_VIDEO_SIDE: u32 = 8192;
+
+wire_unit_enum! {
+    /// Modo CORS de la descarga de un medio (atributo `crossorigin`).
+    pub enum MediaCors { None = 0, Anonymous = 1, UseCredentials = 2 }
+}
+
+wire_enum! {
+    /// Orden de la pagina a uno de sus reproductores.
+    pub enum MediaCommand {
+        Play = 1 {},
+        Pause = 2 {},
+        /// Salto a `ticks`; `seq` vuelve en `MediaEvent::Seeked`.
+        Seek = 3 { ticks: i64, seq: u32 },
+        Rate = 4 { rate: f32 },
+        Volume = 5 { volume: f32, muted: bool },
+        /// Si el video se ve: sin verse no se decodifica imagen.
+        Visible = 6 { visible: bool },
+    }
+}
+
+wire_enum! {
+    /// Novedad de un reproductor para su pagina.
+    pub enum MediaEvent {
+        /// Memoria compartida del reproductor, valida en el renderer: bloque de control (solo
+        /// lectura) con el reloj y el numero de fotograma.
+        Control = 1 { handle: u64 },
+        /// `duration` < 0: desconocida. `width` y `height`: tamano natural del video.
+        Metadata = 2 { duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool, seekable: bool },
+        /// Memoria de fotogramas (solo lectura) para video de `width` x `height`.
+        Frames = 3 { handle: u64, len: u64, width: u32, height: u32 },
+        /// `readyState` alcanzado (2 a 4).
+        Ready = 4 { state: u8 },
+        /// Tramos de tiempo descargados.
+        Buffered = 5 { ranges: Vec<(i64, i64)>, done: bool },
+        Seeked = 6 { seq: u32, ticks: i64 },
+        Ended = 7 {},
+        /// `code` como `MediaError.code` (2 red, 3 decodificacion, 4 fuente no admitida).
+        Error = 8 { code: u8, message: String },
+    }
+}
+
+impl MediaCommand {
+    pub fn is_valid(&self) -> bool {
+        match self {
+            MediaCommand::Seek { ticks, .. } => (0..=MAX_MEDIA_TICKS).contains(ticks),
+            MediaCommand::Rate { rate } => rate.is_finite() && (0.0625..=16.0).contains(rate),
+            MediaCommand::Volume { volume, .. } => volume.is_finite() && (0.0..=1.0).contains(volume),
+            _ => true,
+        }
+    }
+}
+
+impl MediaEvent {
+    pub fn is_valid(&self) -> bool {
+        match self {
+            MediaEvent::Metadata { duration, width, height, .. } => *duration <= MAX_MEDIA_TICKS && *width <= MAX_VIDEO_SIDE && *height <= MAX_VIDEO_SIDE,
+            MediaEvent::Frames { len, width, height, .. } => {
+                (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && *len <= 1 << 30
+            }
+            MediaEvent::Ready { state } => (1..=4).contains(state),
+            MediaEvent::Buffered { ranges, .. } => ranges.len() <= 64 && ranges.iter().all(|r| 0 <= r.0 && r.0 <= r.1 && r.1 <= MAX_MEDIA_TICKS),
+            MediaEvent::Seeked { ticks, .. } => (0..=MAX_MEDIA_TICKS).contains(ticks),
+            MediaEvent::Error { code, message } => (1..=4).contains(code) && message.len() <= 512,
+            _ => true,
+        }
+    }
+}

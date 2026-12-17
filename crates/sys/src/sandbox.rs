@@ -40,6 +40,67 @@ const MITIGATIONS_2: u64 = (1 << 12) // MODULE_TAMPERING_PROTECTION_ALWAYS_ON
     | (1 << 16) // RESTRICT_INDIRECT_BRANCH_PREDICTION_ALWAYS_ON
     | (1 << 24); // SPECULATIVE_STORE_BYPASS_DISABLE_ALWAYS_ON
 
+/// Perfil de aislamiento de un proceso de medios.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MediaProfile {
+    /// El sandbox del renderer mas la capacidad `registryRead`. Es el que se usa siempre que
+    /// los codecs que vienen con Windows bastan (H.264, AAC, MP3, Opus, FLAC, PCM).
+    Strict,
+    /// Para los codecs de extension (VP8/VP9), que Windows carga desde un paquete del usuario:
+    /// ademas de `registryRead`, el AppContainer deja de ser de privilegios reducidos y el
+    /// token no lleva grupos de solo denegacion ni SID restrictivos (el sistema no encuentra
+    /// el paquete sin la identidad del usuario; se probo a conservar cada restriccion por
+    /// separado). Consecuencia que hay que conocer: puede LEER el registro del usuario.
+    /// Sigue sin red, sin archivos del usuario, con integridad baja, sin win32k, sin codigo
+    /// dinamico, solo binarios de Microsoft y sin procesos hijos.
+    Extensions,
+}
+
+/// Configuracion base de un proceso de medios. Lo unico que cambia respecto al renderer:
+///
+/// - `registryRead` (ambos perfiles): `MFStartup` falla (E_NOTIMPL) si no puede leer la
+///   configuracion de Media Foundation en el registro de la maquina. Da lectura, nunca
+///   escritura, de las claves del sistema que admiten esa capacidad.
+/// - [`MediaProfile::Extensions`]: lo descrito en su documentacion, solo para los medios
+///   que lo necesitan.
+pub fn media_config(profile: MediaProfile) -> SandboxConfig {
+    let relax = Relax { capabilities: vec!["registryRead".into()], unrestricted_token: profile == MediaProfile::Extensions };
+    SandboxConfig { app_container: "RSmium.Medios".into(), less_privileged: profile == MediaProfile::Strict, relax, ..SandboxConfig::default() }
+}
+
+/// Como [`verify_current`], para un proceso de medios del perfil dado.
+pub fn verify_current_media(profile: MediaProfile) -> io::Result<SandboxStatus> {
+    let s = current_status()?;
+    let ok = s.app_container
+        && (s.restricted_token || profile == MediaProfile::Extensions)
+        && s.integrity_rid <= 0x1000
+        && s.in_job
+        && s.win32k_disabled
+        && s.dynamic_code_prohibited
+        && s.strict_handle_checks
+        && s.extension_points_disabled
+        && s.no_remote_images
+        && s.child_processes_blocked
+        && s.microsoft_signed_only;
+    if ok { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso de medios no aislado: {s:?}"))) }
+}
+
+/// Si este proceso puede leer el registro del usuario (`true`) o el de la maquina (`false`).
+/// Diagnostico para las pruebas de aislamiento.
+pub fn can_read_registry(user_hive: bool) -> bool {
+    let (root, key, val) = if user_hive {
+        (k32::HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer", "ShellState")
+    } else {
+        (-2147483646isize, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild")
+    };
+    let (Ok(key), Ok(val)) = (w32::wide(key), w32::wide(val)) else { return false };
+    let mut len = 0u32;
+    // SAFETY: cadenas terminadas en NUL; sin buffer de datos, solo se pregunta el tamano.
+    // RRF_RT_ANY = 0xFFFF; HKEY_LOCAL_MACHINE = 0x80000002.
+    let r = unsafe { k32::RegGetValueW(root, key.as_ptr(), val.as_ptr(), 0xFFFF, std::ptr::null_mut(), std::ptr::null_mut(), &mut len) };
+    r == 0
+}
+
 /// Configuracion del proceso aislado.
 #[derive(Clone, Debug)]
 pub struct SandboxConfig {
@@ -55,6 +116,19 @@ pub struct SandboxConfig {
     pub less_privileged: bool,
     /// Limites del canal del lado del padre.
     pub limits: Limits,
+    /// Relajaciones respecto al sandbox completo. Vacio (lo normal) = ninguna.
+    pub relax: Relax,
+}
+
+/// Lo que un proceso aislado puede tener de mas respecto al renderer. Cada campo que no sea
+/// el valor por defecto es una relajacion que hay que declarar y justificar donde se use.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relax {
+    /// No anade los SID restrictivos al token (sigue en AppContainer, sin privilegios y con
+    /// integridad baja).
+    pub unrestricted_token: bool,
+    /// Capacidades con nombre del AppContainer (p. ej. `lpacCom`).
+    pub capabilities: Vec<String>,
 }
 
 impl Default for SandboxConfig {
@@ -66,6 +140,7 @@ impl Default for SandboxConfig {
             app_container: "RSmium.Renderer".into(),
             less_privileged: true,
             limits: Limits::default(),
+            relax: Relax::default(),
         }
     }
 }
@@ -249,7 +324,7 @@ fn token_u32(token: HANDLE, class: i32) -> io::Result<u32> {
 
 /// Token restringido: sin privilegios, todos los grupos (y el usuario) solo para denegar
 /// salvo Everyone/Users/logon, y SIDs restrictivos Everyone, Users, RESTRICTED y logon.
-fn restricted_token(app_sid: PSID) -> io::Result<OwnedHandle> {
+fn restricted_token(app_sid: PSID, with_lists: bool) -> io::Result<OwnedHandle> {
     let mut raw: HANDLE = std::ptr::null_mut();
     // SAFETY: pseudo-handle del proceso actual; `raw` recibe un handle nuevo.
     w32::check(unsafe {
@@ -296,6 +371,10 @@ fn restricted_token(app_sid: PSID) -> io::Result<OwnedHandle> {
     if let Some(l) = logon {
         restrict.push(k32::SID_AND_ATTRIBUTES { Sid: l, Attributes: 0 });
     }
+    if !with_lists {
+        deny.clear();
+        restrict.clear();
+    }
     let mut new_raw: HANDLE = std::ptr::null_mut();
     // SAFETY: listas validas de SID que viven durante la llamada.
     w32::check(unsafe {
@@ -303,11 +382,11 @@ fn restricted_token(app_sid: PSID) -> io::Result<OwnedHandle> {
             th,
             k32::DISABLE_MAX_PRIVILEGE,
             deny.len() as u32,
-            deny.as_ptr(),
+            if deny.is_empty() { std::ptr::null() } else { deny.as_ptr() },
             0,
             std::ptr::null(),
             restrict.len() as u32,
-            restrict.as_ptr(),
+            if restrict.is_empty() { std::ptr::null() } else { restrict.as_ptr() },
             &mut new_raw,
         )
     })?;
@@ -339,6 +418,59 @@ fn restricted_token(app_sid: PSID) -> io::Result<OwnedHandle> {
         )
     })?;
     Ok(new_token)
+}
+
+w32::dll_api! { struct KernelBase from "kernelbase.dll" {
+    fn DeriveCapabilitySidsFromName(name: *const u16, group_sids: *mut *mut PSID, group_count: *mut u32, sids: *mut *mut PSID, count: *mut u32) -> w32::BOOL;
+}}
+
+/// SID de capacidades con nombre; se liberan al soltar.
+struct CapabilitySids {
+    arrays: Vec<(*mut PSID, u32)>,
+    list: Vec<k32::SID_AND_ATTRIBUTES>,
+}
+
+impl CapabilitySids {
+    fn derive(names: &[String]) -> io::Result<CapabilitySids> {
+        let mut c = CapabilitySids { arrays: Vec::new(), list: Vec::new() };
+        if names.is_empty() {
+            return Ok(c);
+        }
+        let api = KernelBase::get()?;
+        for name in names {
+            let w = w32::wide(name)?;
+            let (mut groups, mut sids): (*mut PSID, *mut PSID) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let (mut ngroups, mut nsids) = (0u32, 0u32);
+            // SAFETY: nombre terminado en NUL; las cuatro salidas reciben matrices reservadas
+            // con LocalAlloc que se liberan en Drop.
+            w32::check(unsafe { (api.DeriveCapabilitySidsFromName)(w.as_ptr(), &mut groups, &mut ngroups, &mut sids, &mut nsids) })?;
+            c.arrays.push((groups, ngroups));
+            c.arrays.push((sids, nsids));
+            for i in 0..nsids as usize {
+                // SAFETY: `sids` tiene `nsids` punteros a SID validos.
+                let sid = unsafe { *sids.add(i) };
+                c.list.push(k32::SID_AND_ATTRIBUTES { Sid: sid, Attributes: 4 }); // SE_GROUP_ENABLED
+            }
+        }
+        Ok(c)
+    }
+}
+
+impl Drop for CapabilitySids {
+    fn drop(&mut self) {
+        for &(array, n) in &self.arrays {
+            if array.is_null() {
+                continue;
+            }
+            // SAFETY: cada SID y la matriz se reservaron con LocalAlloc en DeriveCapabilitySidsFromName.
+            unsafe {
+                for i in 0..n as usize {
+                    k32::LocalFree(*array.add(i));
+                }
+                k32::LocalFree(array.cast());
+            }
+        }
+    }
 }
 
 fn create_job(memory_limit: usize) -> io::Result<OwnedHandle> {
@@ -469,7 +601,7 @@ pub fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     let exe = std::env::current_exe()?;
     let sysdir = crate::system::system_directory()?;
     let app = AppContainerSid::derive(&cfg.app_container).map_err(|e| ctx("AppContainer", e))?;
-    let token = restricted_token(app.0).map_err(|e| ctx("token restringido", e))?;
+    let token = restricted_token(app.0, !cfg.relax.unrestricted_token).map_err(|e| ctx("token restringido", e))?;
     let job = create_job(cfg.memory_limit).map_err(|e| ctx("job", e))?;
     let (server, client) = pipe_pair().map_err(|e| ctx("tuberia", e))?;
 
@@ -526,10 +658,11 @@ pub fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     // Valores apuntados por la lista de atributos: viven hasta despues de CreateProcess.
     let handle_list: [HANDLE; 1] = [inheritable.as_raw_handle()];
     let job_list: [HANDLE; 1] = [job.as_raw_handle()];
+    let mut cap_sids = CapabilitySids::derive(&cfg.relax.capabilities).map_err(|e| ctx("capacidades", e))?;
     let mut caps = k32::SECURITY_CAPABILITIES {
         AppContainerSid: app.0,
-        Capabilities: std::ptr::null_mut(),
-        CapabilityCount: 0,
+        Capabilities: if cap_sids.list.is_empty() { std::ptr::null_mut() } else { cap_sids.list.as_mut_ptr() },
+        CapabilityCount: cap_sids.list.len() as u32,
         Reserved: 0,
     };
     let mitigations: [u64; 2] = [MITIGATIONS_1, MITIGATIONS_2];
@@ -584,7 +717,7 @@ pub fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
 
     // Falla cerrado: comprobar desde fuera antes de dejar correr al hijo. Si algo no cuadra,
     // `child` se suelta y el proceso suspendido se termina.
-    verify_child(&child)?;
+    verify_child(&child, !cfg.relax.unrestricted_token)?;
     // SAFETY: hilo principal suspendido del hijo.
     if unsafe { k32::ResumeThread(thread.as_raw_handle()) } == u32::MAX {
         return Err(io::Error::last_os_error());
@@ -593,7 +726,7 @@ pub fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     Ok((child, channel))
 }
 
-fn verify_child(child: &SandboxedProcess) -> io::Result<()> {
+fn verify_child(child: &SandboxedProcess, want_restricted: bool) -> io::Result<()> {
     let mut raw: HANDLE = std::ptr::null_mut();
     // SAFETY: handle de proceso con acceso completo; `raw` recibe un handle nuevo.
     w32::check(unsafe { k32::OpenProcessToken(child.process.as_raw_handle(), k32::TOKEN_QUERY, &mut raw) })?;
@@ -606,7 +739,7 @@ fn verify_child(child: &SandboxedProcess) -> io::Result<()> {
     let mut in_job = 0;
     // SAFETY: handles validos.
     w32::check(unsafe { k32::IsProcessInJob(child.process.as_raw_handle(), child.job.as_raw_handle(), &mut in_job) })?;
-    if !app || !restricted || il > 0x1000 || in_job == 0 {
+    if !app || (want_restricted && !restricted) || il > 0x1000 || in_job == 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("sandbox incompleto (appcontainer={app}, restringido={restricted}, integridad=0x{il:x}, job={})", in_job != 0),

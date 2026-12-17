@@ -48,7 +48,7 @@ fn dom_changes_reach_style_and_layout() {
     t.paint();
     t.host.damage.clear();
     // Un cambio de clase se ve en el acto desde el script y despues en lo pintado.
-    assert_eq!(t.js("a.className = 'ancho'; a.getBoundingClientRect().width + '|' + a.offsetWidth + '|' + getComputedStyle(a).width"), "300|300|300px");
+    assert_eq!(t.js("a.className = 'ancho'; a.getBoundingClientRect().width + '|' + a.offsetWidth + '|' + getComputedStyle(a, null).width"), "300|300|300px");
     assert_eq!(&t.rect("a")[2..], [300.0, 20.0]);
     // Solo se dana la zona que cambio, no la pagina entera.
     assert!(!t.host.damage.is_empty() && t.host.damage.iter().all(|d| d.is_some_and(|r| r.h <= 40)), "{:?}", t.host.damage);
@@ -384,4 +384,20 @@ fn style_sheets_exist_as_soon_as_they_are_inserted() {
     assert_eq!(t.rect("a")[3], 30.0);
     t.js("document.head.lastElementChild.remove()");
     assert_eq!(t.rect("a")[3], 0.0);
+}
+
+#[test]
+fn accordion_rows_collapse_with_a_transition() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>body{margin:0} .t{display:grid;grid-template-rows:1fr;transition:grid-template-rows .1s;align-items:baseline;width:100cqw} .c .t{grid-template-rows:0fr} .t>div{overflow:hidden}</style><div id=a><div class=t id=p><div id=q><div style='height:200px'></div></div></div></div><div id=z>z</div>");
+    assert_eq!(t.rect("p")[3], 200.0);
+    t.js("a.className = 'c'");
+    t.tick(20).tick(50);
+    let h = t.rect("p")[3];
+    assert!(h > 0.0 && h < 200.0, "{h}");
+    t.tick(400).tick(400);
+    assert_eq!(t.js("getComputedStyle(p).gridTemplateRows + '|' + p.offsetHeight + '|' + z.offsetTop"), "0px|0|0");
+    t.js("a.className = ''");
+    t.tick(20).tick(400);
+    assert_eq!(t.js("getComputedStyle(p).gridTemplateRows + '|' + p.offsetHeight + '|' + z.offsetTop"), "200px|200|200");
 }

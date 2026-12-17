@@ -95,7 +95,7 @@ pub(crate) fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, ta
     Ok(())
 }
 
-fn loc_part(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+pub(crate) fn loc_part(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, _| {
         let u = crate::page::doc_url(cx);
         let v = match which {
@@ -441,6 +441,40 @@ fn push_entry(cx: &Cx, rt: &mut Runtime, e: Value) -> Res<()> {
     rt.define_property(list, &n.to_string(), e, true).map_err(|e| cx.jerr(e))?;
     crate::extras::perf_notify(cx, rt, e)
 }
+/// Atributos de `PerformanceTiming`.
+const TIMING: &[&str] = &[
+    "navigationStart", "unloadEventStart", "unloadEventEnd", "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd",
+    "secureConnectionStart", "requestStart", "responseStart", "responseEnd", "domLoading", "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd", "domComplete",
+    "loadEventStart", "loadEventEnd",
+];
+
+/// Un instante de `PerformanceTiming`, en ms desde el origen; 0 si no se conoce o no ha
+/// llegado. De la red no se da nada: los scripts no la ven.
+fn timing_value(cx: &Cx, name: &str) -> Option<f64> {
+    if !TIMING.contains(&name) {
+        return None;
+    }
+    Some(match name {
+        "domInteractive" | "domContentLoadedEventStart" | "domContentLoadedEventEnd" => cx.ex.interactive.get(),
+        "domComplete" | "loadEventStart" | "loadEventEnd" => cx.ex.complete.get(),
+        _ => 0.0,
+    })
+}
+
+/// `performance.timing` y `performance.navigation`, en desuso pero aun muy consultados.
+fn legacy_timing(cx: &Cx, rt: &mut Runtime) -> HostResult {
+    let o = rt.object();
+    let origin = coarse(cx.page.borrow().time_origin).floor();
+    for k in TIMING {
+        let v = timing_value(cx, k).unwrap_or(0.0);
+        // Sin dato, los de la peticion coinciden con el principio y los demas son 0.
+        let start = matches!(*k, "navigationStart" | "fetchStart" | "domainLookupStart" | "domainLookupEnd" | "connectStart" | "connectEnd" | "requestStart" | "responseStart" | "responseEnd" | "domLoading");
+        let v = if v > 0.0 { origin + v.floor() } else if start { origin } else { 0.0 };
+        define(cx, rt, o, k, Value::number(v))?;
+    }
+    Ok(o)
+}
+
 fn find_mark(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Option<f64>> {
     let list = perf_entries(cx, rt)?;
     let n = get(cx, rt, list, "length")?.as_number().unwrap_or(0.0) as u32;
@@ -505,6 +539,33 @@ pub(crate) fn rounded_dpr(v: f64) -> f64 {
     const STEPS: &[f64] = &[1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
     let v = if v.is_finite() && v > 0.0 { v } else { 1.0 };
     STEPS.iter().copied().min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs())).unwrap_or(1.0)
+}
+
+/// Lo que `Navigator` y `WorkerNavigator` tienen en comun: los mismos valores genericos.
+pub(crate) fn navigator_common(c: Cls) -> Cls {
+    c
+        .getter("userAgent", |_, rt, _| sv(rt, USER_AGENT))
+        .getter("appVersion", |_, rt, _| sv(rt, &USER_AGENT["Mozilla/".len()..]))
+        .getter("appName", |_, rt, _| sv(rt, "Netscape"))
+        .getter("appCodeName", |_, rt, _| sv(rt, "Mozilla"))
+        .getter("product", |_, rt, _| sv(rt, "Gecko"))
+        .getter("productSub", |_, rt, _| sv(rt, "20030107"))
+        .getter("vendor", |_, rt, _| sv(rt, ""))
+        .getter("vendorSub", |_, rt, _| sv(rt, ""))
+        .getter("platform", |_, rt, _| sv(rt, "Win32"))
+        .getter("language", move |cx, rt, _| {
+            let l = cx.page.borrow().languages.clone();
+            sv(rt, l.first().map_or("en-US", |s| s.as_str()))
+        })
+        .getter("languages", |cx, rt, _| {
+            let l = cx.page.borrow().languages.clone();
+            let v: Vec<Value> = l.iter().map(|s| rt.string(s)).collect();
+            let a = array(rt, &v);
+            let f = cx.misc(rt, "freeze");
+            crate::bind::call(cx, rt, f, Value::UNDEFINED, &[a])
+        })
+        .getter("onLine", |_, _, _| boolean(true))
+        .getter("hardwareConcurrency", |_, _, _| num(HARDWARE_CONCURRENCY as f64))
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
@@ -572,31 +633,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             UNDEF
         })
         .obj(rt, reg);
-    let langs = |cx: &Cx| cx.page.borrow().languages.clone();
-    Cls::new(cx, "Navigator")
-        .getter("userAgent", |_, rt, _| sv(rt, USER_AGENT))
-        .getter("appVersion", |_, rt, _| sv(rt, &USER_AGENT["Mozilla/".len()..]))
-        .getter("appName", |_, rt, _| sv(rt, "Netscape"))
-        .getter("appCodeName", |_, rt, _| sv(rt, "Mozilla"))
-        .getter("product", |_, rt, _| sv(rt, "Gecko"))
-        .getter("productSub", |_, rt, _| sv(rt, "20030107"))
-        .getter("vendor", |_, rt, _| sv(rt, ""))
-        .getter("vendorSub", |_, rt, _| sv(rt, ""))
-        .getter("platform", |_, rt, _| sv(rt, "Win32"))
-        .getter("language", move |cx, rt, _| {
-            let l = langs(cx);
-            sv(rt, l.first().map_or("en-US", |s| s.as_str()))
-        })
-        .getter("languages", |cx, rt, _| {
-            let l = cx.page.borrow().languages.clone();
-            let v: Vec<Value> = l.iter().map(|s| rt.string(s)).collect();
-            let a = array(rt, &v);
-            let f = cx.misc(rt, "freeze");
-            crate::bind::call(cx, rt, f, Value::UNDEFINED, &[a])
-        })
-        .getter("onLine", |_, _, _| boolean(true))
+    navigator_common(Cls::new(cx, "Navigator"))
         .getter("cookieEnabled", |cx, _, _| boolean(crate::page::cookie_allowed(cx)))
-        .getter("hardwareConcurrency", |_, _, _| num(HARDWARE_CONCURRENCY as f64))
         .getter("maxTouchPoints", |_, _, _| num(0.0))
         .getter("webdriver", |_, _, _| boolean(false))
         .getter("pdfViewerEnabled", |_, _, _| boolean(false))
@@ -675,6 +713,14 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .parent(reg.get("EventTarget"))
         .method("now", 0, |cx, _, _| num(coarse_now(cx)))
         .getter("timeOrigin", |cx, _, _| num(coarse(cx.page.borrow().time_origin)))
+        .getter("timing", |cx, rt, _| legacy_timing(cx, rt))
+        .getter("navigation", |cx, rt, _| {
+            let o = rt.object();
+            for k in ["type", "redirectCount"] {
+                define(cx, rt, o, k, Value::number(0.0))?;
+            }
+            Ok(o)
+        })
         .method("mark", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "mark")?;
             let name = arg_str(cx, rt, call, 0)?;
@@ -700,6 +746,14 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     return Ok(Some(n));
                 }
                 let s = to_str(cx, rt, v)?;
+                // Los instantes de `performance.timing` valen como marcas, salvo los que no
+                // han llegado.
+                if let Some(t) = timing_value(cx, &s) {
+                    if t == 0.0 && s != "navigationStart" {
+                        return Err(dom_err(cx, rt, "InvalidAccessError", &format!("'{s}' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.")));
+                    }
+                    return Ok(Some(t));
+                }
                 match find_mark(cx, rt, &s)? {
                     Some(t) => Ok(Some(t)),
                     None => Err(dom_err(cx, rt, "SyntaxError", &format!("The mark '{s}' does not exist."))),
@@ -879,8 +933,29 @@ fn dialog(kind: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     }
 }
 
-fn win_obj(class: &'static str, key: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+pub(crate) fn win_obj(class: &'static str, key: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, _| plain(cx, rt, class, key)
+}
+
+pub(crate) fn btoa(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    need(cx, rt, call, 1, "btoa")?;
+    let s = rt.value_to_utf16(call.arg(0)).map_err(|e| cx.jerr(e))?;
+    if s.iter().any(|&c| c > 0xFF) {
+        return Err(dom_err(cx, rt, "InvalidCharacterError", "The string to be encoded contains characters outside of the Latin1 range."));
+    }
+    let bytes: Vec<u8> = s.iter().map(|&c| c as u8).collect();
+    sv(rt, &base64_encode(&bytes))
+}
+pub(crate) fn atob(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    need(cx, rt, call, 1, "atob")?;
+    let s = arg_str(cx, rt, call, 0)?;
+    match base64_decode(&s) {
+        Some(b) => {
+            let u: Vec<u16> = b.iter().map(|&x| x as u16).collect();
+            Ok(rt.string_utf16(&u))
+        }
+        None => Err(dom_err(cx, rt, "InvalidCharacterError", "The string to be decoded is not correctly encoded.")),
+    }
 }
 
 fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
@@ -965,26 +1040,8 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             crate::events::report_exception(cx, rt, call.arg(0))?;
             UNDEF
         })
-        .method("btoa", 1, |cx, rt, call| {
-            need(cx, rt, call, 1, "btoa")?;
-            let s = rt.value_to_utf16(call.arg(0)).map_err(|e| cx.jerr(e))?;
-            if s.iter().any(|&c| c > 0xFF) {
-                return Err(dom_err(cx, rt, "InvalidCharacterError", "The string to be encoded contains characters outside of the Latin1 range."));
-            }
-            let bytes: Vec<u8> = s.iter().map(|&c| c as u8).collect();
-            sv(rt, &base64_encode(&bytes))
-        })
-        .method("atob", 1, |cx, rt, call| {
-            need(cx, rt, call, 1, "atob")?;
-            let s = arg_str(cx, rt, call, 0)?;
-            match base64_decode(&s) {
-                Some(b) => {
-                    let u: Vec<u16> = b.iter().map(|&x| x as u16).collect();
-                    Ok(rt.string_utf16(&u))
-                }
-                None => Err(dom_err(cx, rt, "InvalidCharacterError", "The string to be decoded is not correctly encoded.")),
-            }
-        })
+        .method("btoa", 1, btoa)
+        .method("atob", 1, atob)
         .getter("localStorage", |cx, rt, _| crate::data::storage(cx, rt, crate::host::StorageKind::Local))
         .getter("sessionStorage", |cx, rt, _| crate::data::storage(cx, rt, crate::host::StorageKind::Session));
     let w = events::handler_props(w, events::GLOBAL_HANDLERS);

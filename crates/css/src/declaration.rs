@@ -103,7 +103,7 @@ const ALIASES: [(&str, &str); 17] = [
 ];
 
 /// Propiedades que tambien se aceptan con prefijo `-webkit-` (o `-moz-` las marcadas).
-const PREFIXED: [&str; 44] = [
+const PREFIXED: [&str; 52] = [
     "align-content",
     "align-items",
     "align-self",
@@ -142,6 +142,14 @@ const PREFIXED: [&str; 44] = [
     "flex-wrap",
     "hyphens",
     "justify-content",
+    "mask",
+    "mask-clip",
+    "mask-composite",
+    "mask-image",
+    "mask-origin",
+    "mask-position",
+    "mask-repeat",
+    "mask-size",
     "order",
     "perspective",
     "tab-size",

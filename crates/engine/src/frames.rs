@@ -35,6 +35,8 @@ struct Live {
     /// Lo ultimo que se pidio: URL y `srcdoc`.
     wanted: (String, Option<String>),
     loading: bool,
+    /// El elemento tiene caja, segun lo ultimo que se dijo al anfitrion.
+    rendered: bool,
 }
 
 /// Marcos del documento que tienen (o esperan) contenido.
@@ -97,7 +99,8 @@ impl Doc {
             referrer_policy: e.attr("referrerpolicy").and_then(ReferrerPolicy::parse).or(self.policy),
             replace: !scripted || !self.frames.live.contains_key(&n),
         };
-        self.frames.live.insert(n, Live { wanted, loading: true });
+        let rendered = self.frames.live.get(&n).is_none_or(|l| l.rendered);
+        self.frames.live.insert(n, Live { wanted, loading: true, rendered });
         host.frame_navigate(key(n), req);
     }
 
@@ -131,8 +134,23 @@ impl Doc {
 
     fn load_frame_now(&mut self, host: &mut dyn Host, n: NodeId) {
         // Marcado como vivo para que `frame_changed` no lo vuelva a aplazar.
-        self.frames.live.insert(n, Live { wanted: (String::new(), None), loading: false });
+        self.frames.live.insert(n, Live { wanted: (String::new(), None), loading: false, rendered: true });
         self.frame_changed(host, n, false);
+    }
+
+    /// Avisa de los marcos cuyo elemento perdio su caja (`display: none`) o la recupero. Con el
+    /// layout al dia.
+    pub(crate) fn report_rendered_frames(&mut self, host: &mut dyn Host) {
+        if self.frames.live.is_empty() {
+            return;
+        }
+        for (n, l) in self.frames.live.iter_mut() {
+            let boxed = self.view.layout.bounding_client_rect(*n).is_some();
+            if boxed != l.rendered {
+                l.rendered = boxed;
+                host.frame_rendered(key(*n), boxed);
+            }
+        }
     }
 
     /// El anfitrion termino de cargar el marco `key` (bien o mal).

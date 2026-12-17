@@ -336,7 +336,7 @@ pub(crate) fn run_source(cx: &Cx, rt: &mut Runtime, source: &str, name: &str) ->
     }
 }
 
-fn decode(bytes: &[u8], charset: Option<&str>, attr: Option<&str>) -> String {
+pub(crate) fn decode(bytes: &[u8], charset: Option<&str>, attr: Option<&str>) -> String {
     use rsm_html::encoding::{Decoder, Encoding, sniff_bom};
     let (enc, skip) = match sniff_bom(bytes) {
         Some((e, n)) => (e, n),

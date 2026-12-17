@@ -17,6 +17,7 @@ rsm-gfx.workspace = true
 rsm-layout.workspace = true
 rsm-js.workspace = true
 rsm-webapi.workspace = true
+rsm-media.workspace = true
 
 [lints]
 workspace = true

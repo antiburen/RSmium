@@ -24,6 +24,7 @@ use rsm_engine::Page;
 use rsm_engine::host as e;
 use rsm_gfx::IRect;
 use rsm_protocol as p;
+use rsm_sys::ipc::{SharedAccess, SharedHandle, SharedMemory};
 use rsm_sys::window::vk;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -92,6 +93,17 @@ struct Engine {
     quota: (Instant, f64),
 }
 
+/// Presupuesto de workers y lienzos de una pestana: el mismo para todos sus documentos que
+/// viven en este proceso.
+fn budget(tab: p::PageId) -> e::PageBudget {
+    thread_local!(static ALL: RefCell<HashMap<p::PageId, e::PageBudget>> = RefCell::default());
+    ALL.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|_, b| b.shared());
+        all.entry(tab).or_default().clone()
+    })
+}
+
 /// Mensaje pendiente de enviar al navegador.
 enum Out {
     SetCookie(String),
@@ -156,7 +168,31 @@ fn apply_cookie(jar: &str, line: &str) -> String {
     all.join("; ")
 }
 
+/// Criptografia del sistema para los workers: CNG se puede usar desde cualquier hilo.
+struct SysCrypto;
+
+impl e::ThreadCrypto for SysCrypto {
+    fn random_bytes(&self, out: &mut [u8]) {
+        if rsm_sys::crypto::random_bytes(out).is_err() {
+            std::process::exit(7);
+        }
+    }
+    fn digest(&self, alg: e::DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
+        use rsm_sys::crypto::HashAlg as H;
+        let alg = match alg {
+            e::DigestAlg::Sha1 => H::Sha1,
+            e::DigestAlg::Sha256 => H::Sha256,
+            e::DigestAlg::Sha384 => H::Sha384,
+            e::DigestAlg::Sha512 => H::Sha512,
+        };
+        rsm_sys::crypto::hash(alg, data).ok()
+    }
+}
+
 impl e::ScriptServices for Services {
+    fn thread_crypto(&mut self) -> Option<std::sync::Arc<dyn e::ThreadCrypto>> {
+        Some(std::sync::Arc::new(SysCrypto))
+    }
     fn random_bytes(&mut self, out: &mut [u8]) {
         if rsm_sys::crypto::random_bytes(out).is_err() {
             // Sin aleatoriedad del sistema no se entrega nada predecible: el proceso no
@@ -413,6 +449,31 @@ impl e::Host for Bridge<'_> {
         let cut: String = message.chars().take(4096).collect();
         self.0.dialog(p::DialogKind::Alert, &cut, "");
     }
+    fn media_open(&mut self, player: u32, url: &str, cors: e::MediaCors, mime: &str) {
+        let cors = match cors {
+            e::MediaCors::None => p::MediaCors::None,
+            e::MediaCors::Anonymous => p::MediaCors::Anonymous,
+            e::MediaCors::UseCredentials => p::MediaCors::UseCredentials,
+        };
+        self.0.media_open(player, url, cors, mime);
+    }
+    fn media_command(&mut self, player: u32, c: rsm_media::element::Command) {
+        use rsm_media::element::Command as C;
+        self.0.media_command(player, match c {
+            C::Play => p::MediaCommand::Play {},
+            C::Pause => p::MediaCommand::Pause {},
+            C::Seek { ticks, seq } => p::MediaCommand::Seek { ticks: ticks.clamp(0, p::MAX_MEDIA_TICKS), seq },
+            C::Rate(r) => p::MediaCommand::Rate { rate: r as f32 },
+            C::Volume(v, muted) => p::MediaCommand::Volume { volume: v as f32, muted },
+            C::Visible(visible) => p::MediaCommand::Visible { visible },
+        });
+    }
+    fn media_close(&mut self, player: u32) {
+        self.0.media_close(player);
+    }
+    fn set_fullscreen(&mut self, on: bool) {
+        self.0.set_fullscreen(on);
+    }
     fn history_go(&mut self, delta: i32) {
         self.0.history_go(delta);
     }
@@ -427,8 +488,17 @@ impl e::Host for Bridge<'_> {
     fn frame_detach(&mut self, key: u32) {
         self.0.frame_detach(key);
     }
-    fn post_message(&mut self, target: e::WindowRef, target_origin: &str, data: Vec<u8>) {
-        self.0.post_message(window_ref(target), target_origin, data);
+    fn frame_rendered(&mut self, key: u32, rendered: bool) {
+        self.0.frame_rendered(key, rendered);
+    }
+    fn post_message(&mut self, target: e::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        self.0.post_message(window_ref(target), target_origin, data, ports);
+    }
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        self.0.port_message(port, data, ports);
+    }
+    fn port_close(&mut self, port: u64) {
+        self.0.port_close(port);
     }
     fn navigate_frame(&mut self, window: Option<e::WindowRef>, name: &str, r: e::NavigationRequest) {
         let req = NavigationRequest {
@@ -533,6 +603,27 @@ fn input(ev: &p::InputEvent) -> Option<e::InputEvent> {
     })
 }
 
+/// Traduce una novedad del reproductor. La memoria compartida se abre aqui, de solo lectura.
+fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
+    use p::MediaEvent as E;
+    use rsm_engine::MediaUpdate as U;
+    use rsm_media::element::Update as S;
+    let open = |handle: u64, len: usize| {
+        let shm = SharedMemory::open_received(SharedHandle(handle), len, SharedAccess::ReadOnly).ok()?;
+        Some(Box::new(crate::media::Shm(shm)))
+    };
+    Some(match ev {
+        E::Control { handle } => U::Control(open(handle, rsm_media::shared::CONTROL_LEN)?),
+        E::Frames { handle, len, width, height } => U::Frames { memory: open(handle, usize::try_from(len).ok()?)?, width, height },
+        E::Metadata { duration, width, height, has_audio, has_video, seekable } => U::State(S::Metadata { duration, width, height, has_audio, has_video, seekable }),
+        E::Ready { state } => U::State(S::Ready(state)),
+        E::Buffered { ranges, done } => U::State(S::Buffered { ranges, done }),
+        E::Seeked { seq, ticks } => U::State(S::Seeked { seq, ticks }),
+        E::Ended {} => U::State(S::Ended),
+        E::Error { code, message } => U::State(S::Error { code, message }),
+    })
+}
+
 impl Engine {
     /// Tras cada llamada al motor: envia, a ritmo acotado, lo que los scripts dejaron
     /// pendiente y pide la copia de cookies si puede estar atrasada.
@@ -588,6 +679,14 @@ impl Engine {
 }
 
 impl PageEngine for Engine {
+    fn media_event(&mut self, host: &mut dyn EngineHost, player: p::PlayerId, event: p::MediaEvent) {
+        if let Some(u) = media_update(event) {
+            self.page.media_event(&mut Bridge(host), player, u);
+        }
+    }
+    fn set_media_formats(&mut self, formats: &[String]) {
+        self.page.set_media_formats(rsm_media::mime::Formats::new(formats.to_vec()));
+    }
     fn script_context(&mut self, _host: &mut dyn EngineHost, ctx: ScriptContext) {
         self.context = Some(ctx);
     }
@@ -598,14 +697,22 @@ impl PageEngine for Engine {
         self.page.frame_loaded(&mut Bridge(host), frame);
         self.after(host);
     }
-    fn frame_message(&mut self, host: &mut dyn EngineHost, source: p::WindowRef, origin: &str, data: &[u8]) {
+    fn frame_message(&mut self, host: &mut dyn EngineHost, source: p::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {
         let source = match source {
             p::WindowRef::Top {} => e::WindowRef::Top,
             p::WindowRef::Parent {} => e::WindowRef::Parent,
             p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
             p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
         };
-        self.page.frame_message(&mut Bridge(host), source, origin, data);
+        self.page.frame_message(&mut Bridge(host), source, origin, data, ports);
+        self.after(host);
+    }
+    fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {
+        self.page.port_message(&mut Bridge(host), port, data, ports);
+        self.after(host);
+    }
+    fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {
+        self.page.set_rendered(&mut Bridge(host), rendered);
         self.after(host);
     }
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {
@@ -621,8 +728,10 @@ impl PageEngine for Engine {
         let ctx = self.context.take().filter(|c| c.doc == doc);
         let mut origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
         let mut cookies_blocked = false;
+        let mut tab = host.page();
         if let Some(f) = self.frame.take().filter(|f| f.doc == doc) {
             cookies_blocked = f.cookies_blocked;
+            tab = f.tab;
             // El origen de un marco lo fija el navegador: puede ser opaco o el de quien lo contiene.
             origin = Some(rsm_url::Url::parse(&f.origin).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
             self.page.set_frame(e::FrameOptions { depth: f.depth, origin: f.origin, base: f.base, name: f.name, forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS) });
@@ -649,6 +758,7 @@ impl PageEngine for Engine {
                         referrer: c.referrer,
                         languages: if self.environment.languages.is_empty() { vec!["en-US".into(), "en".into()] } else { self.environment.languages.clone() },
                         cookies_allowed: c.cookies_allowed,
+                        budget: budget(tab),
                         heap_bytes: JS_HEAP,
                         task_time: JS_TASK_TIME,
                         time_origin_ms: c.time_origin_ms as f64,
