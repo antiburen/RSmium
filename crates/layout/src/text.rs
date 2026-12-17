@@ -1,7 +1,7 @@
 //! Puente con `rsm-text`: estilos de fuente resueltos y metricas como las usa Chrome.
 
 use rsm_css::values::{
-    FontFamily, FontKerning, FontStyle as CssFontStyle, FontVariantCaps, GenericFamily, Spacing,
+    FontFamily, FontKerning, FontOpticalSizing, FontStyle as CssFontStyle, FontVariantCaps, GenericFamily, Spacing,
 };
 use rsm_css::{Font as CssFont, FontMetrics, FontMetricsProvider};
 use rsm_text::{FamilyName, Font, FontQuery, FontStyle, Synthesis, Tag, TextShaper, TextStyle};
@@ -199,10 +199,12 @@ pub fn text_style(f: &CssFont, lang: Option<&str>) -> TextStyle {
             },
         },
         features,
-        variations: f
-            .font_variation_settings
-            .iter()
-            .map(|s| (Tag(s.tag), s.value))
+        // Con `font-optical-sizing: auto` el eje `opsz` sigue al tamano; lo explicito va despues
+        // y prevalece.
+        variations: (f.font_optical_sizing == FontOpticalSizing::Auto)
+            .then_some((Tag(*b"opsz"), size))
+            .into_iter()
+            .chain(f.font_variation_settings.iter().map(|s| (Tag(s.tag), s.value)))
             .collect(),
         letter_spacing: letter,
         word_spacing: f.word_spacing.resolve(0.0, size),

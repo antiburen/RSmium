@@ -58,6 +58,8 @@ pub(crate) enum Fetch {
     Image(Rc<str>),
     Font(usize),
     Icon,
+    /// Archivo SVG citado por un `<use>`.
+    Sprite(Rc<str>),
 }
 
 /// Hoja en carga, con las que importa.
@@ -1160,7 +1162,7 @@ impl Doc {
                 let (sid, head) = (*sid, crate::script::response_head(head));
                 self.js(move |w| w.fetch_response(sid, &head));
             }
-            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Image(_)) => {
+            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Image(_) | Fetch::Sprite(_)) => {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
             // De una fuente solo se recuerda la cabecera si la respuesta es un error.
@@ -1185,7 +1187,7 @@ impl Doc {
                 let (sid, data) = (*sid, data.to_vec());
                 self.js(move |w| w.fetch_data(sid, &data));
             }
-            Some(Fetch::Sheet(_) | Fetch::Icon) => {
+            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Sprite(_)) => {
                 if let Some((_, b)) = self.buffers.get_mut(&id)
                     && b.len() + data.len() <= MAX_SHEET
                 {
@@ -1266,6 +1268,12 @@ impl Doc {
                 // Si era la ultima opcion, el texto que la esperaba ya se puede mostrar.
                 self.view.canvas.stale = true;
             }
+            Fetch::Sprite(url) => {
+                if let Some((_, bytes)) = buffered.filter(|b| ok && b.0.ok()) {
+                    self.view.shared.sprites.borrow_mut().receive(&url, &bytes);
+                    self.view.canvas.forget_vectors();
+                }
+            }
             Fetch::Icon => {
                 if let Some((_, bytes)) = buffered.filter(|_| ok) {
                     self.favicon(host, &bytes);
@@ -1307,6 +1315,14 @@ impl Doc {
         for (key, cors) in std::mem::take(&mut self.view.want_images) {
             let req = self.request(&key, Destination::Image, cors.as_deref(), None);
             self.start(host, req, Fetch::Image(key));
+        }
+        let sprites = self.view.shared.sprites.borrow_mut().take_wanted();
+        for key in sprites {
+            // Como los demas navegadores: solo del propio origen.
+            if Url::parse(&key).is_ok_and(|u| u.origin().same_origin(&self.url.origin())) {
+                let req = FetchRequest { mode: RequestMode::SameOrigin, ..self.request(&key, Destination::Image, None, None) };
+                self.start(host, req, Fetch::Sprite(key));
+            }
         }
         for FontRequest { face, url } in std::mem::take(&mut self.view.want_fonts) {
             match self.view.shared.resolve(&url) {

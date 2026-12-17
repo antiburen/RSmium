@@ -233,3 +233,20 @@ fn skipped_style_passes_are_still_applied() {
     p.update();
     assert_eq!((p.rect("c").y, p.rect("c").h), (50.0, 5.0));
 }
+
+#[test]
+fn optical_size_follows_font_size_unless_disabled() {
+    let p = page(
+        "<p id=a style='font-size:40px'>x</p><p id=b style='font-size:12px;font-optical-sizing:none'>x</p>\
+         <p id=c style=\"font-size:20px;font-variation-settings:'opsz' 9\">x</p>",
+    );
+    let opsz = |id: &str| {
+        let st = p.styles.style(p.id(id)).unwrap();
+        let t = text_style(&st.font, None);
+        t.variations.iter().rev().find(|v| v.0 == rsm_text::Tag(*b"opsz")).map(|v| v.1)
+    };
+    assert_eq!(opsz("a"), Some(40.0));
+    assert_eq!(opsz("b"), None);
+    // Lo explicito prevalece: va despues.
+    assert_eq!(opsz("c"), Some(9.0));
+}

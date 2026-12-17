@@ -709,17 +709,19 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .obj(rt, reg);
     Cls::new(cx, "PerformanceMark").parent(entry).getter("detail", entry_get("detail")).obj(rt, reg);
     Cls::new(cx, "PerformanceMeasure").parent(entry).getter("detail", entry_get("detail")).obj(rt, reg);
+    let pn = Cls::new(cx, "PerformanceNavigation")
+        .getter("type", |_, _, _| num(0.0))
+        .getter("redirectCount", |_, _, _| num(0.0))
+        .obj(rt, reg);
+    crate::classes::constants(rt, pn, &[("TYPE_NAVIGATE", 0), ("TYPE_RELOAD", 1), ("TYPE_BACK_FORWARD", 2), ("TYPE_RESERVED", 255)])?;
     let perf = Cls::new(cx, "Performance")
         .parent(reg.get("EventTarget"))
         .method("now", 0, |cx, _, _| num(coarse_now(cx)))
         .getter("timeOrigin", |cx, _, _| num(coarse(cx.page.borrow().time_origin)))
         .getter("timing", |cx, rt, _| legacy_timing(cx, rt))
         .getter("navigation", |cx, rt, _| {
-            let o = rt.object();
-            for k in ["type", "redirectCount"] {
-                define(cx, rt, o, k, Value::number(0.0))?;
-            }
-            Ok(o)
+            let c = cx.c().get("PerformanceNavigation");
+            cx.new_obj(rt, c, ObjData::Plain)
         })
         .method("mark", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "mark")?;

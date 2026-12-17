@@ -374,7 +374,24 @@ impl Engine<'_> {
                 (w, w)
             }
             Kind::Replaced => {
-                let w = self.replaced_content(b, None, None).0;
+                let mut w = self.replaced_content(b, None, None).0;
+                // Con alto automatico, sus limites pasan al ancho por la proporcion.
+                if let Some(r) = self.replaced_ratio(b)
+                    && self.height_value(b, &st.layout.height, 0.0, None).is_none()
+                {
+                    let ver = self.edges(b, 0.0).ver();
+                    let by = |s: &Size| {
+                        self.height_value(b, s, 0.0, None)
+                            .map(|v| (v - ver).max(0.0) * r)
+                    };
+                    let (lo, hi) = (by(&st.layout.min_height), by(&st.layout.max_height));
+                    if let Some(hi) = hi {
+                        w = w.min(hi);
+                    }
+                    if let Some(lo) = lo {
+                        w = w.max(lo);
+                    }
+                }
                 (w, w)
             }
             _ => self.block_min_max(b),

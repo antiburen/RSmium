@@ -88,6 +88,8 @@ pub(crate) struct Shared {
     pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
     pub media: RefCell<crate::media::Medias>,
+    /// Archivos SVG de los que se toman iconos.
+    pub sprites: RefCell<crate::svg::sprites::Sprites>,
     /// Contenido actual de cada `<canvas>` con contexto.
     pub canvases: RefCell<HashMap<NodeId, Arc<rsm_gfx::Image>>>,
     pub shaper: RefCell<Rc<TextShaper>>,
@@ -288,6 +290,9 @@ pub(crate) struct View {
     check_fonts: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
     pub style_gen: u64,
+    /// Estilos de lo que muestran los `<use>` sin tener caja, con la pasada y la version del
+    /// documento con que se calcularon.
+    pub svg_hidden: ((u64, u64), crate::svg::Hidden),
     /// Desplazamientos que no son cero, para conservarlos al cambiar de fuentes.
     scrolled: HashMap<NodeId, (f32, f32)>,
     glides: Vec<Glide>,
@@ -325,6 +330,7 @@ impl View {
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
             media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
+            sprites: RefCell::default(),
             canvases: RefCell::default(),
             shaper: RefCell::new(shaper.clone()),
             base: RefCell::new(base.clone()),
@@ -352,6 +358,7 @@ impl View {
             laid_out: false,
             check_fonts: true,
             style_gen: 0,
+            svg_hidden: ((u64::MAX, 0), Default::default()),
             scrolled: HashMap::new(),
             glides: Vec::new(),
             hidden_since: (!env.visible).then(Instant::now),
@@ -626,6 +633,12 @@ impl View {
                 self.styles.restyle(doc, &st);
                 change = StyleChange::Unknown;
             }
+        }
+        let key = (self.styles.restyle_generation(), doc.version());
+        if key != self.svg_hidden.0 {
+            self.svg_hidden.0 = key;
+            let st = state(&self.ui, &self.shared, doc);
+            crate::svg::page_hidden_styles(doc, &mut self.styles, &st, &mut self.svg_hidden.1);
         }
         if change == StyleChange::None && !self.relayout && self.laid_out {
             return;
