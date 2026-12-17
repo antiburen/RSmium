@@ -352,6 +352,7 @@ unsafe extern "system" {
     pub safe fn GetCurrentProcess() -> HANDLE;
     pub safe fn GetCurrentProcessId() -> u32;
     pub safe fn GetCurrentThreadId() -> u32;
+    pub fn GetProcessTimes(process: HANDLE, creation: *mut FILETIME, exit: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
     pub fn LoadLibraryExW(name: *const u16, file: HANDLE, flags: u32) -> HMODULE;
     pub fn GetModuleHandleW(name: *const u16) -> HMODULE;
     pub fn GetProcAddress(module: HMODULE, name: *const u8) -> *mut c_void;

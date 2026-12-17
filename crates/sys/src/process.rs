@@ -41,6 +41,20 @@ pub fn current_memory_usage() -> io::Result<MemoryUsage> {
     memory_usage(current_process())
 }
 
+/// CPU que ha gastado un proceso, sumando modo usuario y nucleo de todos sus hilos (requiere
+/// PROCESS_QUERY_LIMITED_INFORMATION).
+pub fn cpu_time(process: BorrowedHandle<'_>) -> io::Result<std::time::Duration> {
+    let (mut created, mut exited, mut kernel, mut user) = Default::default();
+    // SAFETY: las cuatro estructuras son escribibles y del tipo que espera la funcion.
+    w32::check(unsafe { k32::GetProcessTimes(process.as_raw_handle(), &mut created, &mut exited, &mut kernel, &mut user) })?;
+    let ticks = |t: k32::FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Ok(std::time::Duration::from_nanos((ticks(kernel) + ticks(user)).saturating_mul(100)))
+}
+
+pub fn current_cpu_time() -> io::Result<std::time::Duration> {
+    cpu_time(current_process())
+}
+
 /// Derechos con los que abrir otro proceso.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessAccess {
@@ -147,6 +161,9 @@ mod tests {
     fn own_memory() {
         let m = current_memory_usage().unwrap();
         assert!(m.working_set > 0 && m.private_bytes > 0);
+        let spin = std::time::Instant::now();
+        while spin.elapsed() < std::time::Duration::from_millis(30) {}
+        assert!(current_cpu_time().unwrap() > std::time::Duration::ZERO);
         let p = Process::open(current_pid(), ProcessAccess::QueryLimited).unwrap();
         assert!(p.memory_usage().unwrap().working_set > 0);
         assert!(Process::open(0xFFFF_FFF0, ProcessAccess::QueryLimited).is_err());
