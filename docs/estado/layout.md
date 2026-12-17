@@ -2,6 +2,10 @@
 
 **Resumen:** Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado.
 
+En flex y grid, un tramo de texto solo con espacios en blanco no forma elemento aunque `white-space` los conserve, como manda
+CSS. `-webkit-box` vertical con `-webkit-line-clamp` es un bloque con las líneas recortadas y sus hijos en línea siguen en
+línea (Chrome lo da como `flow-root`).
+
 Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 308 de 315 casos (98 %).
 En casos aleatorios: 99,5 % en los pequeños, 97,3 % en los medianos y 92 % en los muy grandes.
 

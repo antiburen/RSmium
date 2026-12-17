@@ -86,6 +86,8 @@ pub(crate) mod flag {
     pub const MULTICOL: u32 = 1 << 20;
     pub const FIELDSET: u32 = 1 << 21;
     pub const LEGEND: u32 = 1 << 22;
+    /// Texto solo de espacios en blanco, aunque `white-space` los conserve.
+    pub const BLANK: u32 = 1 << 23;
 }
 use flag::*;
 
@@ -699,13 +701,14 @@ impl Tree {
                         EMPTY
                     } else {
                         0
-                    };
+                    }
+                    | if only_white_space(text) { BLANK } else { 0 };
             }
             old
         } else {
             let blank = all_collapsible(text, &style);
             let mut x = self.new_box(Some(node), Part::Text, Kind::Text, style);
-            x.flags = INLINE_LEVEL | if blank { EMPTY } else { 0 };
+            x.flags = INLINE_LEVEL | if blank { EMPTY } else { 0 } | if only_white_space(text) { BLANK } else { 0 };
             let b = self.alloc(x);
             self.slot_entry(node).bx = b;
             b
@@ -1116,6 +1119,7 @@ impl Tree {
             ) || x.is(CELL | CAPTION))
     }
 
+    /// Texto solo de espacios que se colapsan.
     fn blank_text(&self, c: u32) -> bool {
         let x = self.b(c);
         x.kind == Kind::Text && x.is(EMPTY)
@@ -1206,7 +1210,10 @@ impl Tree {
                 run.push(c);
                 continue;
             }
-            if run.iter().any(|&r| !self.blank_text(r)) {
+            // Como en CSS, un tramo de texto de un contenedor flex o grid que solo tiene espacios en
+            // blanco no se pinta aunque `white-space` los conserve (las plantillas de YouTube dejan
+            // saltos de linea en elementos con `white-space: pre`, que si no ocupan varias lineas).
+            if run.iter().any(|&r| !self.blank_text(r) && !(self.b(r).kind == Kind::Text && self.b(r).is(BLANK))) {
                 let mut pieces = Vec::new();
                 self.collect(b, &run, &mut pieces);
                 let seq = pieces

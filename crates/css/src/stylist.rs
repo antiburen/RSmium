@@ -898,6 +898,11 @@ pub(crate) struct Stylist {
     by_tag: FastMap<u32, Vec<u32>>,
     by_attr: FastMap<u32, Vec<u32>>,
     universal: Vec<u32>,
+    /// Reglas que estan en mas de un indice (las de `:is()` con varias claves): las unicas que
+    /// pueden salir repetidas entre los candidatos.
+    multi: Vec<bool>,
+    /// Cuantas reglas llevan cada clase (o elemento personalizado) en el sujeto.
+    class_rules: FastMap<u32, u32>,
     /// Cadenas de condiciones de contenedor; la 0 esta vacia.
     pub containers: Vec<Vec<Rc<ContainerCondition>>>,
     pub keyframes: HashMap<Rc<str>, Rc<KeyframesRule>>,
@@ -939,7 +944,52 @@ impl Stylist {
                 st.rules[rule].layer = layer.map_or(UNLAYERED, |l| ranks[l]);
             }
         }
-        for (i, rule) in st.rules.iter().enumerate() {
+        st.index_from(0);
+        st
+    }
+
+    /// Anade al final las reglas de una hoja de autor, como si fuera la ultima al construir la
+    /// tabla (las paginas van anadiendo `<style>`: rehacer la tabla entera costaba un 5 % del
+    /// tiempo de YouTube). `false`, sin tocar nada, si la hoja usa capas, que cambian el orden de
+    /// las de antes: entonces hay que rehacerla.
+    pub fn append(&mut self, sheet: &StyleSheet, device: &Device) -> bool {
+        if uses_layers(&sheet.rules, 0) {
+            return false;
+        }
+        let start = self.rules.len();
+        let mut walk = Walk { device, origin: Origin::Author, layers: Layers::default(), rule_layers: Vec::new() };
+        let active = !sheet.disabled && sheet.media.matches(device);
+        self.media_results.push(active);
+        if active {
+            self.walk(&sheet.rules, &mut walk, None, None, 0, 0);
+        }
+        for (rule, _) in walk.rule_layers {
+            self.rules[rule].layer = UNLAYERED;
+        }
+        self.index_from(start);
+        true
+    }
+
+    /// Mete en los indices las reglas desde `start`.
+    fn index_from(&mut self, start: usize) {
+        let st = self;
+        // Cuantas reglas llevan cada clase en el sujeto, para indexar por la mas selectiva.
+        let mut seen = Vec::new();
+        for rule in &st.rules[start..] {
+            seen.clear();
+            crate::selector::subject_classes(rule.selector(), &mut seen);
+            seen.sort_unstable();
+            seen.dedup();
+            for h in &seen {
+                *st.class_rules.entry(*h).or_default() += 1;
+            }
+        }
+        let class_rules = std::mem::take(&mut st.class_rules);
+        let weight = |h: u32| class_rules.get(&h).copied().unwrap_or(0);
+        if !st.multi.is_empty() {
+            st.multi.resize(st.rules.len(), false);
+        }
+        for (i, rule) in st.rules.iter().enumerate().skip(start) {
             let subject = &rule.selector().compounds[0];
             let special = if rule.selector().compounds.len() > 1 && subject.combinator == Combinator::Slot {
                 Some(&mut st.slotted_rules)
@@ -955,7 +1005,13 @@ impl Stylist {
                 continue;
             }
             let mut buckets = Vec::new();
-            rule.selector().buckets(&mut buckets);
+            rule.selector().buckets(&mut buckets, &weight);
+            if buckets.len() > 1 {
+                if st.multi.is_empty() {
+                    st.multi = vec![false; st.rules.len()];
+                }
+                st.multi[i] = true;
+            }
             for b in buckets {
                 let list = match b {
                     Bucket::Id(h) => st.by_id.entry(h).or_default(),
@@ -969,7 +1025,7 @@ impl Stylist {
                 }
             }
         }
-        st
+        st.class_rules = class_rules;
     }
 
     fn add(
@@ -1085,7 +1141,9 @@ impl Stylist {
         }
     }
 
-    /// Indices, ordenados y sin repetir, de las reglas que podrian aplicarse al elemento.
+    /// Indices, sin repetir, de las reglas que podrian aplicarse al elemento. No van ordenados: la
+    /// cascada ordena despues lo que coincide, y ordenar aqui (cientos de indices por elemento)
+    /// se llevaba buena parte del recalculo de estilo.
     pub fn candidates(&self, e: &Element, names: Names, out: &mut Vec<u32>) {
         out.clear();
         let mut add = |list: Option<&Vec<u32>>| {
@@ -1110,7 +1168,29 @@ impl Stylist {
                 add(self.by_attr.get(&name_hash(&a.name.as_str())));
             }
         }
-        out.sort_unstable();
-        out.dedup();
+        if !self.multi.is_empty() {
+            let mut seen: Vec<u32> = Vec::new();
+            out.retain(|r| {
+                if !self.multi.get(*r as usize).copied().unwrap_or(false) {
+                    return true;
+                }
+                if seen.contains(r) {
+                    return false;
+                }
+                seen.push(*r);
+                true
+            });
+        }
     }
+}
+
+/// La hoja usa capas (`@layer` o `@import ... layer`), tambien en sus `@import`.
+fn uses_layers(rules: &[CssRule], depth: usize) -> bool {
+    rules.iter().any(|r| match r {
+        CssRule::Layer { .. } | CssRule::LayerStatement(_) => true,
+        CssRule::Import(i) => i.layer.is_some() || (depth < MAX_IMPORT_DEPTH && i.sheet.as_ref().is_some_and(|s| uses_layers(&s.rules, depth + 1))),
+        CssRule::Style(s) => uses_layers(&s.rules, depth),
+        CssRule::Media { rules, .. } | CssRule::Supports { rules, .. } | CssRule::Container { rules, .. } => uses_layers(rules, depth),
+        _ => false,
+    })
 }

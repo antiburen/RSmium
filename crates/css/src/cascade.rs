@@ -464,10 +464,16 @@ impl Computer<'_> {
             let l = &s.layout;
             let is_root = input.parent.is_none();
             let parent_display = self.parent.layout.display;
+            // `-webkit-box` vertical con `line-clamp` es un bloque con lineas recortadas (Chrome lo
+            // da como `flow-root`): sus hijos en linea siguen en linea. YouTube lo usa para cortar
+            // titulos de varias partes (`10.641.963` y ` comentarios` en una linea).
+            let clamped_parent = matches!(parent_display, Display::WebkitBox | Display::WebkitInlineBox)
+                && self.parent.misc.box_orient == crate::values::BoxOrient::Vertical
+                && self.parent.misc.line_clamp != crate::values::AutoInteger::Auto;
             let blockify = out_of_flow
                 || l.float != Float::None
                 || is_root
-                || (input.parent.is_some() && parent_display.is_flex_or_grid());
+                || (input.parent.is_some() && parent_display.is_flex_or_grid() && !clamped_parent);
             let mut display = if blockify { l.display.blockified() } else { l.display };
             if is_root && display == Display::Contents {
                 display = Display::Block;

@@ -312,3 +312,8 @@ pub(crate) fn classify_display(st: &ComputedStyle, blockify: bool) -> (Kind, u32
     }
     (kind, f)
 }
+
+/// El texto solo tiene espacios en blanco de documento (espacio, tabulador, saltos de linea).
+pub(crate) fn only_white_space(text: &str) -> bool {
+    text.bytes().all(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c'))
+}

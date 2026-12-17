@@ -40,6 +40,10 @@ struct Track {
     pending: Vec<u8>,
     /// Salto pendiente de resolver cuando haya datos.
     seek: Option<i64>,
+    /// Tras un salto ya resuelto: hasta este instante no se entregan las muestras H.264 que no son
+    /// de referencia (el reproductor las decodificaria solo para tirarlas). Con las muestras ya
+    /// entregadas desde el salto.
+    skip: Option<(i64, u32)>,
     end_sent: bool,
     /// Longitud de las NAL y SPS/PPS (H.264).
     avc: Option<(usize, Vec<Vec<u8>>)>,
@@ -111,7 +115,7 @@ impl Store {
                             if st.tracks.len() >= rsm_protocol::MAX_MSE_TRACKS {
                                 return Err("demasiadas pistas");
                             }
-                            st.tracks.push(Track { cfg: t, frames: Vec::new(), next: 0, pending: Vec::new(), seek: None, end_sent: false, avc })
+                            st.tracks.push(Track { cfg: t, frames: Vec::new(), next: 0, pending: Vec::new(), seek: None, skip: None, end_sent: false, avc })
                         }
                     }
                 }
@@ -244,6 +248,7 @@ impl Store {
         let mut g = lock(&self.st);
         for t in &mut g.tracks {
             t.seek = Some(ticks);
+            t.skip = None;
             t.end_sent = false;
         }
         g.changed.clear();
@@ -268,10 +273,15 @@ impl Store {
             {
                 t.next = i;
                 t.seek = None;
+                t.skip = t.avc.is_some().then_some((at, 0));
             }
             if t.seek.is_none() {
+                skip_disposable(t);
                 if let Some(f) = t.frames.get(t.next) {
                     t.next += 1;
+                    if let Some((_, n)) = &mut t.skip {
+                        *n += 1;
+                    }
                     control.set_blocked(false);
                     let packet = match &t.avc {
                         Some((length, sets)) => {
@@ -301,6 +311,57 @@ impl Store {
     }
 }
 
+/// Tras un salto, pasa de largo las muestras que no hace falta decodificar: H.264 que nadie usa
+/// de referencia y que acaban antes del punto pedido. Nunca la primera tras el salto (el
+/// decodificador necesita algo que sacar) ni nada que no se pueda analizar.
+fn skip_disposable(t: &mut Track) {
+    let Some((at, given)) = t.skip else { return };
+    let Some((length, _)) = &t.avc else {
+        t.skip = None;
+        return;
+    };
+    while let Some(f) = t.frames.get(t.next) {
+        // En orden de decodificacion: desde aqui todo se muestra en el punto pedido o despues.
+        if f.dts > at {
+            t.skip = None;
+            return;
+        }
+        if given == 0 || f.key || f.pts + f.duration.max(1) > at || !disposable_h264(&f.data, *length) {
+            return;
+        }
+        t.next += 1;
+    }
+}
+
+/// Muestra H.264 (NAL con prefijo de `length` bytes) cuyos cortes no son de referencia
+/// (`nal_ref_idc` cero en todos): ningun otro fotograma la necesita para decodificarse. `false`
+/// si no hay cortes o algo no se entiende.
+fn disposable_h264(data: &[u8], length: usize) -> bool {
+    if !(1..=4).contains(&length) {
+        return false;
+    }
+    let mut at = 0usize;
+    let mut slices = 0;
+    while at < data.len() {
+        let Some(head) = data.get(at..at + length) else { return false };
+        let n = head.iter().fold(0usize, |a, b| (a << 8) | usize::from(*b));
+        at += length;
+        let Some(&b) = data.get(at) else { return false };
+        if n == 0 || at + n > data.len() {
+            return false;
+        }
+        let (ref_idc, kind) = ((b >> 5) & 3, b & 0x1f);
+        if (1..=5).contains(&kind) {
+            if ref_idc != 0 || kind == 5 {
+                return false;
+            }
+            slices += 1;
+        }
+        at += n;
+    }
+    slices > 0
+}
+
 /// Muestra por la que empezar tras saltar a `at`: el ultimo fotograma clave que no pasa de
 /// `at` (o la ultima muestra, en audio); si no lo hay, una que empiece poco despues. `None`:
 /// aun no hay datos alli.
@@ -319,4 +380,46 @@ fn resolve(t: &Track, at: i64, ended: bool) -> Option<usize> {
     }
     // Al final del medio, sin nada mas que vaya a llegar.
     (ended && t.frames.last().is_none_or(|f| f.pts + f.duration <= at)).then_some(t.frames.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Muestra H.264 de un solo corte con prefijo de 4 bytes.
+    fn slice(ref_idc: u8, kind: u8) -> Box<[u8]> {
+        [0, 0, 0, 4, (ref_idc << 5) | kind, 0x88, 0x84, 0x21].into()
+    }
+
+    /// Lo que entrega `Store::read` tras resolver un salto a `at` desde la primera muestra.
+    fn deliver(frames: &[(i64, i64, u8, u8)], at: Option<i64>) -> Vec<i64> {
+        let cfg = MseTrack { id: 1, video: true, a: 16, b: 16, config: rsm_protocol::Bytes(Vec::new()) };
+        let frames = frames.iter().map(|&(pts, dts, r, k)| Stored { pts, dts, duration: 1, key: k == 5, data: slice(r, k) }).collect();
+        let mut t = Track { cfg, frames, next: 0, pending: Vec::new(), seek: None, skip: at.map(|a| (a, 0)), end_sent: false, avc: Some((4, Vec::new())) };
+        let mut out = Vec::new();
+        loop {
+            skip_disposable(&mut t);
+            let Some(f) = t.frames.get(t.next) else { return out };
+            out.push(f.pts);
+            t.next += 1;
+            if let Some((_, n)) = &mut t.skip {
+                *n += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn seek_skips_only_disposable_samples_before_the_target() {
+        // Orden de decodificacion: I0 P3 b1 b2 P6 b4 b5 B7(referencia) b8. Se pasan los b
+        // anteriores a 5; el que se muestra en 5, las referencias y lo posterior, no.
+        let gop = [(0, 0, 3, 5), (3, 1, 2, 1), (1, 2, 0, 1), (2, 3, 0, 1), (6, 4, 2, 1), (4, 5, 0, 1), (5, 6, 0, 1), (7, 7, 1, 1), (8, 8, 0, 1)];
+        assert_eq!(deliver(&gop, Some(5)), [0, 3, 6, 5, 7, 8]);
+        assert_eq!(deliver(&gop, None), [0, 3, 1, 2, 6, 4, 5, 7, 8], "sin salto, todo");
+        assert_eq!(deliver(&[(1, 0, 0, 1), (2, 1, 0, 1), (5, 2, 2, 1)], Some(4)), [1, 5], "la primera tras el salto, siempre");
+        assert!(!disposable_h264(&slice(1, 1), 4) && !disposable_h264(&slice(0, 5), 4) && !disposable_h264(&slice(0, 6), 4), "referencia, IDR o sin cortes");
+        assert!(!disposable_h264(&[0, 0, 0, 9, 1], 4) && !disposable_h264(&[], 4) && !disposable_h264(&slice(0, 1), 3), "lo que no se entiende se entrega");
+        assert!(disposable_h264(&[0, 2, 0x01, 0x88], 2), "prefijo de 2 bytes");
+        let two = [slice(0, 1).to_vec(), slice(2, 1).to_vec()].concat();
+        assert!(!disposable_h264(&two, 4), "dos cortes, uno de referencia");
+    }
 }

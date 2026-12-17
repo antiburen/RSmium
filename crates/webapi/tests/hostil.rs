@@ -78,7 +78,11 @@ fn millones_de_nodos_hasta_el_limite() {
 
 #[test]
 fn gc_bajo_estres() {
-    let (mut w, _) = window();
+    // Con el recolector tras cada reserva la tarea tarda varios segundos de reloj, y con la maquina
+    // cargada pasaba de los 10 s por tarea de una ventana normal: el plazo es el de la prueba, no
+    // lo que demuestra (NORMAS, regla 9).
+    let html = "<!DOCTYPE html><html><head><title>prueba</title></head><body></body></html>";
+    let (mut w, _) = window_with(html, WindowOptions { url: "https://example.test/dir/page.html".into(), task_time_limit: Duration::from_secs(120), ..Default::default() });
     w.runtime().set_gc_stress(true);
     check(
         &mut w,

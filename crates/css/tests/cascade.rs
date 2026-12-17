@@ -804,3 +804,19 @@ fn original_display_survives_blockification() {
     assert_eq!(s("d").original_display, Display::Inline);
     assert_eq!((s("f").layout.display, s("f").original_display), (Display::Block, Display::Inline));
 }
+
+/// Los hijos de un `-webkit-box` vertical con `line-clamp` no se convierten en bloques (Chrome lo
+/// trata como `flow-root`); los de un `-webkit-box` sin recorte, si (como los de un flex).
+#[test]
+fn clamped_webkit_box_keeps_inline_children() {
+    let (doc, e) = styled(
+        "<html><body><div style='display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1'><span id=a>1</span><span id=b> comentarios</span></div>\
+         <div style='display:-webkit-box;-webkit-box-orient:vertical'><span id=c></span></div>\
+         <div style='display:-webkit-box;-webkit-line-clamp:2'><span id=d></span></div></body></html>",
+        "",
+    );
+    let d = |id: &str| e.style(by_id(&doc, id)).unwrap().layout.display;
+    assert_eq!((d("a"), d("b")), (Display::Inline, Display::Inline));
+    assert_eq!(d("c"), Display::Block);
+    assert_eq!(d("d"), Display::Block);
+}
