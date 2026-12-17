@@ -8,6 +8,7 @@
 //! - [`ranges`]: los tramos de `TimeRanges`.
 //! - [`mime`]: contenedores, codecs, deteccion por contenido y `canPlayType`.
 //! - [`yuv`]: conversion de 4:2:0 a BGRA.
+//! - [`scale`]: coloca un fotograma en su rectangulo de destino, fila a fila.
 //! - [`shared`]: formato de la memoria compartida (reloj, fotogramas y audio).
 //! - [`audio`]: mezcla a estereo y cambio de velocidad.
 
@@ -15,6 +16,7 @@ pub mod audio;
 pub mod element;
 pub mod mime;
 pub mod ranges;
+pub mod scale;
 pub mod shared;
 pub mod yuv;
 

@@ -583,8 +583,10 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
             (e.is_some_and(|e| e.is_html("img")), e.is_some_and(|e| e.is_html("canvas")), e.is_some_and(|e| e.is_html("video")), e.is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg && &*e.name.as_str() == "image"))
         };
         if is_img || is_video {
-            if let Some((b, clean)) = cx.with_host(|h, d| h.image_bitmap(d, n)) {
-                return Ok(Source::Image(b, clean));
+            if let Some(src) = cx.with_host(|h, d| h.image_bitmap(d, n)) {
+                let page = cx.page.borrow().url.origin();
+                let clean = src.cors || rsm_url::Url::parse(&src.url).is_ok_and(|u| u.scheme() == "data" || u.origin().same_origin(&page));
+                return Ok(Source::Image(src.bitmap, clean));
             }
             let st = cx.with_host(|h, d| h.image_state(d, n));
             if is_img && st.complete && st.natural.is_none() && !st.current_src.is_empty() {
@@ -1109,7 +1111,8 @@ fn read_pixels(cx: &Cx, rt: &mut Runtime, s: &Surface, x: i32, y: i32, w: u32, h
     }
     let mut px = match s.backend.as_ref() {
         Some(b) => b.read(x, y, w, h),
-        None => vec![0u8; w as usize * h as usize * 4],
+        None if (w as u64) * (h as u64) * 4 <= MAX_IMAGE_DATA => vec![0u8; w as usize * h as usize * 4],
+        None => return Err(cx.range_error(rt, "Out of memory reading the canvas.")),
     };
     if !cx.cv.no_noise.get() {
         perturb(&mut px, site_key(&site_of(cx)), x, y, w);
@@ -1265,6 +1268,10 @@ fn encode_surface(cx: &Cx, rt: &mut Runtime, s: &Surface, mime: &str, quality: O
     }
     if !s.origin_clean {
         return Err(dom_err(cx, rt, "SecurityError", &format!("Failed to execute '{what}': Tainted canvases may not be exported.")));
+    }
+    // Un lienzo sin pixeles (demasiado grande) no se exporta.
+    if s.backend.is_none() {
+        return Ok(None);
     }
     let px = read_pixels(cx, rt, s, 0, 0, s.width, s.height, what)?;
     let enc = match s.backend.as_ref() {

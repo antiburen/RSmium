@@ -356,3 +356,25 @@ fn inset_shadow_of_a_small_circle_hugs_its_edge() {
         assert!(at(x, y) > 250, "({x}, {y}): {}", at(x, y));
     }
 }
+
+/// Un hueco transparente en lo ya pintado: recorte y capa vacia que conserva solo lo que
+/// cubre. Asi deja el motor sitio al video, que se compone por debajo de la pagina.
+#[test]
+fn empty_destination_in_layer_punches_a_hole() {
+    let mut b = white();
+    b.rect(Rect::new(0.0, 0.0, 64.0, 64.0), Color::rgb(255, 0, 0));
+    b.push_clip_rect(Rect::new(8.0, 8.0, 40.0, 20.0));
+    b.push_layer(1.0, BlendMode::DestinationIn, Vec::new());
+    b.pop_layer();
+    b.pop_clip();
+    // Lo pintado despues queda encima del hueco, con su alfa.
+    b.rect(Rect::new(40.0, 8.0, 8.0, 8.0), Color::rgba(0, 0, 255, 128));
+    let px = draw(&b.finish());
+    assert_eq!(at(&px, 20, 20), [0, 0, 0, 0]);
+    assert_eq!(at(&px, 8, 8), [0, 0, 0, 0]);
+    assert_eq!(at(&px, 47, 27), [0, 0, 0, 0]);
+    assert_eq!(at(&px, 4, 4), [0, 0, 255, 255]);
+    assert_eq!(at(&px, 48, 20), [0, 0, 255, 255]);
+    let over = at(&px, 44, 12);
+    assert!(over[0] >= 127 && over[0] <= 129 && over[2] == 0 && over[3] >= 127 && over[3] <= 129, "{over:?}");
+}

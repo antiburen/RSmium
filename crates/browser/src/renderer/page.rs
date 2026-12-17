@@ -60,9 +60,11 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         waker: init.waker.clone(),
     };
     let now = Instant::now();
+    let mut page = Page::new(options);
+    page.set_video_overlay(true);
     Box::new(Engine {
         waker: init.waker,
-        page: Page::new(options),
+        page,
         timing: None,
         environment: init.environment,
         context: None,
@@ -660,6 +662,7 @@ impl PageEngine for Engine {
                     s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
                     s.local = c.local.into_iter().collect();
                     c.enabled.then(|| e::ScriptOptions {
+                        canvas_noise: true,
                         services: self.services.clone(),
                         referrer: c.referrer,
                         languages: if self.environment.languages.is_empty() { vec!["en-US".into(), "en".into()] } else { self.environment.languages.clone() },

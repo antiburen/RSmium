@@ -433,6 +433,8 @@ unsafe extern "system" {
     pub fn QueryMemoryResourceNotification(h: HANDLE, state: *mut BOOL) -> BOOL;
     pub fn CreateMutexW(sa: *const SECURITY_ATTRIBUTES, owner: BOOL, name: *const u16) -> HANDLE;
     pub fn SetPriorityClass(h: HANDLE, class: u32) -> BOOL;
+    pub fn GetCurrentThread() -> HANDLE;
+    pub fn SetThreadPriority(h: HANDLE, priority: i32) -> BOOL;
     pub fn GetPriorityClass(h: HANDLE) -> u32;
     pub fn SetProcessInformation(h: HANDLE, class: i32, info: *const c_void, size: u32) -> BOOL;
     pub fn GetProcessMitigationPolicy(h: HANDLE, policy: i32, buf: *mut c_void, len: usize) -> BOOL;

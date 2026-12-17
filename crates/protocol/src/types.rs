@@ -317,6 +317,19 @@ wire_enum! {
     }
 }
 
+wire_struct! {
+    /// Video que el navegador compone por debajo de la pagina, donde su superficie es
+    /// transparente. En pixeles de la superficie.
+    #[derive(Copy, Eq)]
+    pub struct VideoRect {
+        pub player: PlayerId,
+        /// Donde va el fotograma entero.
+        pub dest: Rect,
+        /// Parte de la superficie en la que puede verse.
+        pub area: Rect,
+    }
+}
+
 impl MediaCommand {
     pub fn is_valid(&self) -> bool {
         match self {

@@ -267,7 +267,9 @@ impl Element {
             return s;
         }
         match clock {
-            Some(c) if !self.seeking && self.ready >= 1 && !self.ended => self.clamp(to_seconds(c)),
+            // Parado manda la posicion anotada al parar: la orden tarda en llegar al reproductor
+            // y su reloj avanza un poco mas.
+            Some(c) if self.running && !self.seeking && self.ready >= 1 && !self.ended => self.clamp(to_seconds(c)),
             _ => self.position,
         }
     }
@@ -982,6 +984,19 @@ mod tests {
         assert_eq!(e.take(), [Out::Fire("ratechange"), Out::Command(Command::Rate(2.0))]);
         assert!(e.set_rate(0.0, None));
         assert!(!e.advancing());
+    }
+
+    #[test]
+    fn time_is_frozen_while_paused() {
+        let m = src("a");
+        let mut e = loaded(&m);
+        e.play(&m, None, true, Some(0));
+        assert_eq!(e.current_time(Some(TICKS)), 1.0);
+        e.pause(&m, Some(TICKS));
+        // El reproductor aun no se ha enterado y su reloj sigue.
+        assert_eq!(e.current_time(Some(2 * TICKS)), 1.0);
+        e.play(&m, None, true, Some(2 * TICKS));
+        assert_eq!(e.current_time(Some(3 * TICKS)), 3.0);
     }
 
     #[test]

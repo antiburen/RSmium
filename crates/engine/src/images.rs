@@ -295,6 +295,29 @@ impl Images {
         self.entries.get(url)?.bitmap.clone()
     }
 
+    /// Pixeles de la imagen a su tamano natural (`drawImage`): si aun no los hay, se decodifican
+    /// en el acto y se guardan para la pagina.
+    pub fn natural_bitmap(&mut self, url: &str) -> Option<Bitmap> {
+        let e = self.entries.get_mut(url)?;
+        if e.status != Status::Ready || e.broken || e.is_svg {
+            return e.bitmap.clone().filter(|_| e.is_svg);
+        }
+        let (nw, nh) = e.size?.concrete();
+        let size = (nw.round().clamp(1.0, 32768.0) as u32, nh.round().clamp(1.0, 32768.0) as u32);
+        if let Some(b) = &e.bitmap
+            && (b.width, b.height) == size
+        {
+            return Some(b.clone());
+        }
+        if e.animated {
+            return e.bitmap.clone();
+        }
+        let b = decode(&e.data, size, size)?;
+        e.bitmap = Some(b.clone());
+        e.made_for = size;
+        Some(b)
+    }
+
     fn play(&mut self, url: &str, size: (u32, u32)) {
         let playing = self.entries.values().filter(|e| e.player.is_some()).count();
         let waker = self.waker.clone();

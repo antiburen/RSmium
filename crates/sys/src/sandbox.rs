@@ -183,6 +183,10 @@ impl SandboxedProcess {
         crate::process::memory_usage(self.process.as_handle())
     }
 
+    pub fn set_realtime_media(&self) -> io::Result<()> {
+        crate::process::set_realtime_media(self.process.as_handle())
+    }
+
     pub fn set_background(&self, background: bool) -> io::Result<()> {
         crate::process::set_background(self.process.as_handle(), background)
     }
@@ -596,8 +600,31 @@ fn ctx(step: &str, e: io::Error) -> io::Error {
 /// Serializa la creacion de hijos mientras exista un handle heredable temporal.
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
+/// El sistema esta tocando a la vez el mismo perfil de AppContainer (otro navegador que
+/// arranca): mientras tanto su carpeta o su clave del registro no existen.
+fn transient(text: &str) -> bool {
+    ["os error 2)", "os error 3)", "os error -2147024894)", "os error -2147024893)", "os error -2147023878)"].iter().any(|c| text.ends_with(c))
+}
+
 /// Lanza el propio ejecutable aislado. Devuelve el proceso y el extremo del canal del padre.
+///
+/// Reintenta solo los choques pasajeros al preparar el perfil del AppContainer; cada intento
+/// pasa por todas las comprobaciones, de modo que sigue fallando cerrado.
 pub fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
+    let mut tries = 0u32;
+    loop {
+        match launch_once(cfg) {
+            Err(e) if tries < 8 && transient(&e.to_string()) => {
+                tries += 1;
+                // Espera creciente y distinta en cada proceso, para no volver a coincidir.
+                std::thread::sleep(Duration::from_millis(u64::from(25 * tries + std::process::id() % 40)));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     let exe = std::env::current_exe()?;
     let sysdir = crate::system::system_directory()?;
     let app = AppContainerSid::derive(&cfg.app_container).map_err(|e| ctx("AppContainer", e))?;
@@ -875,6 +902,17 @@ mod tests {
         assert_eq!(quoted(&[r#"x"y"#]), r#""x\"y""#);
         assert_eq!(quoted(&[r"C:\dir with space\"]), r#""C:\dir with space\\""#);
         assert_eq!(quoted(&[r"a\\b"]), r"a\\b");
+    }
+
+    #[test]
+    fn only_profile_races_are_retried() {
+        for code in [2, 3, 0x8007_0002u32 as i32, 0x8007_0003u32 as i32, 0x8007_03FAu32 as i32] {
+            assert!(transient(&ctx("paso", io::Error::from_raw_os_error(code)).to_string()), "{code}");
+        }
+        for code in [5, 87, 0x8007_0005u32 as i32] {
+            assert!(!transient(&ctx("paso", io::Error::from_raw_os_error(code)).to_string()), "{code}");
+        }
+        assert!(!transient("sandbox incompleto (appcontainer=false)"));
     }
 
     #[test]

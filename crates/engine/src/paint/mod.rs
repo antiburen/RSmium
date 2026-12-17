@@ -223,7 +223,7 @@ impl View {
         p.run();
         let Painter { rec, canvas: c, missing, .. } = p;
         canvas = c;
-        let Recorded { list, marks, spaces, moves, rigid } = rec.finish();
+        let Recorded { list, marks, spaces, moves, rigid, videos } = rec.finish();
         self.shared.images.borrow_mut().end_frame();
         missing.iter().for_each(|k| self.request_image(k));
         let client = root.map(|r| self.layout.client_rect(r)).unwrap_or_default();
@@ -242,6 +242,7 @@ impl View {
             own_wheel: if self.env.composited { self.own_wheel() } else { Vec::new() },
             scale: s,
             reduced_motion: self.env.reduced_motion,
+            videos,
         };
         // Presupuesto en bytes: una pagina muy densa se graba con menos margen.
         let bytes = frame.memory();
@@ -658,6 +659,14 @@ impl<'a> Painter<'a> {
         if e.is_html("video") && self.video(n, i, st) {
             return;
         }
+        if e.is_html("canvas") {
+            let img = shared.canvases.borrow().get(&n).cloned();
+            if let Some(img) = img {
+                let natural = rsm_layout::NaturalSize::fixed(img.width as f32, img.height as f32);
+                self.fitted(|_, _, _| Some(img.clone()), natural, i, st, Self::quality(st));
+            }
+            return;
+        }
         if e.is_html("audio") {
             return mediaui::paint(self, n, st, i.rect, false);
         }
@@ -681,7 +690,14 @@ impl<'a> Painter<'a> {
         let mut done = false;
         if let Some((w, h)) = size.filter(|_| !(poster && has_poster)) {
             let natural = rsm_layout::NaturalSize::fixed(w as f32, h as f32);
-            self.fitted(|p, w, _| p.v.shared.media.borrow_mut().picture(n, w), natural, i, st, ImageQuality::Low);
+            let (dest, frame, radii) = self.fit(natural, i, st);
+            // Mejor un hueco que el anfitrion rellena sin pasar por la pagina; si no, la imagen.
+            let player = shared.media.borrow().overlay_player(n).filter(|_| self.v.env.video_overlay);
+            let holed = player.is_some_and(|p| self.rec.hole(p, dest, frame, radii));
+            shared.media.borrow_mut().set_overlay(n, holed);
+            if !holed {
+                self.fitted(|p, w, _| p.v.shared.media.borrow_mut().picture(n, w), natural, i, st, ImageQuality::Low);
+            }
             done = true;
         }
         if mediaui::has_controls(self.doc, n, false) {
@@ -706,7 +722,10 @@ impl<'a> Painter<'a> {
             let k = (w / vw as f32).min(h / vh as f32);
             let (iw, ih) = (vw as f32 * k, vh as f32 * k);
             let dest = self.snap(rsm_layout::Rect::new((w - iw) / 2.0, (h - ih) / 2.0, iw, ih));
-            let picture = self.v.shared.media.borrow_mut().picture(n, dest.w);
+            let player = self.v.shared.media.borrow().overlay_player(n).filter(|_| self.v.env.video_overlay);
+            let holed = player.is_some_and(|p| self.rec.hole(p, dest, all, Radii::default()));
+            self.v.shared.media.borrow_mut().set_overlay(n, holed);
+            let picture = if holed { None } else { self.v.shared.media.borrow_mut().picture(n, dest.w) };
             if let Some(b) = picture {
                 self.rec.image(&b, whole(&b), dest, ImageQuality::Low);
             }
@@ -722,6 +741,22 @@ impl<'a> Painter<'a> {
 
     /// Coloca en el hueco la imagen que da `get` para un ancho y alto en pixeles.
     fn fitted(&mut self, get: impl FnOnce(&Self, f32, f32) -> Option<Arc<Bitmap>>, size: rsm_layout::NaturalSize, i: &PaintItem, st: &ComputedStyle, quality: ImageQuality) {
+        let (dest, frame, radii) = self.fit(size, i, st);
+        let Some(b) = get(self, dest.w, dest.h) else { return };
+        let over = dest.x < frame.x - 0.5 || dest.y < frame.y - 0.5 || dest.right() > frame.right() + 0.5 || dest.bottom() > frame.bottom() + 0.5;
+        let clip = over || !radii.is_zero();
+        if clip {
+            self.rec.push_clip(frame, radii);
+        }
+        self.rec.image(&b, whole(&b), dest, quality);
+        if clip {
+            self.rec.pop();
+        }
+    }
+
+    /// Donde va un contenido de ese tamano natural segun `object-fit` y `object-position`, la
+    /// caja que lo recorta y sus radios, en pixeles.
+    fn fit(&self, size: rsm_layout::NaturalSize, i: &PaintItem, st: &ComputedStyle) -> (Rect, Rect, Radii) {
         let (bw, bh) = (i.rect.w, i.rect.h);
         let ratio = size.ratio();
         let natural = (size.width.unwrap_or(bw), size.height.unwrap_or(bh));
@@ -742,20 +777,8 @@ impl<'a> Painter<'a> {
         };
         let p = &st.layout.object_position;
         let (x, y) = (i.rect.x + p.x.resolve(bw - w), i.rect.y + p.y.resolve(bh - h));
-        let dest = self.snap(rsm_layout::Rect::new(x, y, w, h));
-        let frame = self.snap(i.rect);
-        let Some(b) = get(self, dest.w, dest.h) else { return };
         // Los radios del elemento recortan tambien su contenido.
-        let radii = boxes::content_radii(st, i.rect, self.s);
-        let over = w > bw + 0.5 || h > bh + 0.5;
-        let clip = over || !radii.is_zero();
-        if clip {
-            self.rec.push_clip(frame, radii);
-        }
-        self.rec.image(&b, whole(&b), dest, quality);
-        if clip {
-            self.rec.pop();
-        }
+        (self.snap(rsm_layout::Rect::new(x, y, w, h)), self.snap(i.rect), boxes::content_radii(st, i.rect, self.s))
     }
 
     fn inline_svg(&mut self, n: NodeId, r: rsm_layout::Rect) {

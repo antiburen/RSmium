@@ -16,6 +16,7 @@
 //!   vida de los scripts.
 
 mod anim;
+mod canvas2d;
 pub mod compose;
 mod controls;
 mod display;
@@ -43,5 +44,6 @@ mod svg;
 mod util;
 mod view;
 
+pub use compose::VideoLayer;
 pub use media::MediaUpdate;
 pub use page::{Commit, Page};
