@@ -1,4 +1,4 @@
-use rsm_dom::{Atom, Document, DomError, MAX_ATOMS, NodeData, NodeId};
+use rsm_dom::{Atom, Document, DomError, Element, MAX_ATOMS, Namespace, NodeData, NodeId};
 
 fn tree() -> (Document, NodeId, [NodeId; 3]) {
     let mut d = Document::new();
@@ -137,4 +137,21 @@ fn form_owner_does_not_outlive_nodes() {
     assert_eq!(d.parser_form_owner(input), Some(form));
     d.free_subtree(form);
     assert_eq!(d.parser_form_owner(input), None);
+}
+
+/// La URL base solo puede depender del arbol si alguna vez se creo un `<base>` HTML.
+#[test]
+fn may_have_base_only_after_creating_one() {
+    let mut d = Document::new();
+    let html = d.create_element("html");
+    d.append(d.root(), html).unwrap();
+    let p = d.create_element("p");
+    d.append(html, p).unwrap();
+    d.create(NodeData::Element(Element::new(Namespace::Svg, "base")));
+    assert!(!d.may_have_base());
+    let b = d.create_element("base");
+    assert!(d.may_have_base());
+    d.append(html, b).unwrap();
+    d.detach(b);
+    assert!(d.may_have_base(), "sigue siendo posible: no se cuentan los que salen");
 }

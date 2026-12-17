@@ -271,3 +271,27 @@ fn document_all() {
         "#,
     );
 }
+
+/// El acceso por nombre en la ventana da lo mismo buscando nombres sueltos que con el indice
+/// entero (a partir de unas cuantas busquedas en la misma version del documento), y se entera
+/// de cada cambio.
+#[test]
+fn elementos_con_nombre_en_la_ventana() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<p id="uno">1</p><img name="dos"><p id="dos">otro</p><span name="tres"></span><p id="eval">x</p>';
+        const look = () => [window.uno && uno.id, window.dos && dos.localName, typeof window.tres, typeof eval];
+        eq(look().join(), 'uno,img,undefined,function');
+        // Mas nombres de los que se buscan sueltos en una version: se indexa y da lo mismo.
+        for (let i = 0; i < 20; i++) eq(window['nada' + i], undefined);
+        eq(look().join(), 'uno,img,undefined,function');
+        document.getElementById('uno').id = 'cuatro';
+        eq(window.uno, undefined);
+        eq(window.cuatro.textContent, '1');
+        document.querySelector('img').remove();
+        eq(window.dos.textContent, 'otro');
+        "#,
+    );
+}
