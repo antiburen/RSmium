@@ -49,3 +49,4 @@ excepcion rsm-js/builtins       9500  2027-06-30  partir por familias de builtin
 excepcion rsmium/host           8500  2027-06-30  rsm-host en docs/DIVISION-DE-CRATES.md
 excepcion rsmium/app            8500  2027-06-30  interfaz y orquestacion; partir con rsmium
 excepcion rsm-webgl/glsl        8000  2027-06-30  compilador GLSL propio; candidato a crate aparte
+excepcion rsmium               27000  2027-03-31  partir mediaproc, renderer y host (docs/DIVISION-DE-CRATES.md) antes de esa fecha
