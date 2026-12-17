@@ -578,3 +578,4 @@ fn svg_paint_properties_through_the_cssom() {
     t.js("a.style.removeProperty('fill'); 0");
     assert_eq!(t.js("getComputedStyle(a).fill + ' ' + a.style.cssText.length"), "rgb(0, 0, 0) 0");
 }
+

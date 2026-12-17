@@ -125,6 +125,9 @@ struct Dirty {
     /// mas de uno, y se marcan todos a la vez al calcular: asi, muchos cambios seguidos bajo
     /// un mismo padre no cuestan un recorrido cada uno.
     parents: FastMap<NodeId, bool>,
+    /// Anclas de `:has()` de cuyo subarbol hay que marcar, al calcular, a los posibles sujetos:
+    /// se recorre una vez por pasada aunque cambien muchas cosas debajo.
+    has_anchors: FastMap<NodeId, ()>,
 }
 
 /// Hijos hasta los que un cambio entre hermanos los recorre en el acto en vez de agruparlo.
@@ -863,6 +866,7 @@ impl StyleEngine {
         self.dirty.all = true;
         self.dirty.nodes.clear();
         self.dirty.parents.clear();
+        self.dirty.has_anchors.clear();
     }
 
     pub fn invalidate_subtree(&mut self, node: NodeId) {
@@ -990,6 +994,11 @@ impl StyleEngine {
             }
             _ => {}
         }
+        // Si el elemento no puede cumplir ningun compuesto de un argumento de `:has()`, su
+        // cambio no mueve ningun `:has()` (`:has(.precio[style=...])` y un `style` cualquiera).
+        if flags & DEP_HAS != 0 && doc.element(node).is_some_and(|e| !deps.attr_may_affect_has(e, &keys)) {
+            flags &= !DEP_HAS;
+        }
         let shadow = self.shadow_flags(doc, node);
         whole |= shadow != 0 || doc.has_shadow_trees();
         let mut flags = flags | shadow;
@@ -1079,19 +1088,26 @@ impl StyleEngine {
         }
         // Del subarbol de cada ancla (sin repetir los que estan dentro de otra), los que pueden
         // ser sujeto de esos selectores.
-        if let Some((targets, deep)) = targets {
-            let set: FastMap<NodeId, ()> = anchors.iter().map(|a| (*a, ())).collect();
-            for a in &anchors {
-                if doc.ancestors(*a).any(|x| set.contains_key(&x)) {
-                    continue;
-                }
-                for d in doc.descendants(*a) {
-                    let Some(e) = doc.element(d) else { continue };
-                    if !deep.is_empty() && crate::stylist::has_name(deep, e) {
-                        self.mark(d, true);
-                    } else if crate::stylist::has_name(targets, e) {
-                        self.mark(d, false);
-                    }
+        if targets.is_some() && !self.dirty.all {
+            self.dirty.has_anchors.extend(anchors.into_iter().map(|a| (a, ())));
+        }
+    }
+
+    /// Marca, del subarbol de las anclas de `:has()` pendientes (sin repetir las que estan
+    /// dentro de otra), a los que pueden ser sujeto de esos selectores.
+    fn mark_has_subjects(&mut self, doc: &Document, stylist: &Stylist) {
+        let set = std::mem::take(&mut self.dirty.has_anchors);
+        let Some((targets, deep)) = stylist.deps.has_subtree_targets() else { return };
+        for a in set.keys() {
+            if !doc.is_connected(*a) || doc.ancestors(*a).any(|x| set.contains_key(&x)) {
+                continue;
+            }
+            for d in doc.descendants(*a) {
+                let Some(e) = doc.element(d) else { continue };
+                if !deep.is_empty() && crate::stylist::has_name(deep, e) {
+                    self.mark(d, true);
+                } else if crate::stylist::has_name(targets, e) {
+                    self.mark(d, false);
                 }
             }
         }
@@ -1282,6 +1298,10 @@ impl StyleEngine {
                     self.mark_sibling(doc, c);
                 }
             }
+        }
+        if !self.dirty.has_anchors.is_empty() {
+            let s = self.deps_stylist().unwrap_or_else(|| stylist.clone());
+            self.mark_has_subjects(doc, &s);
         }
         if !self.dirty.all && self.dirty.nodes.is_empty() {
             return RestyleStats::default();

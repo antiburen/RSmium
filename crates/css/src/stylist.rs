@@ -95,6 +95,10 @@ pub(crate) struct Deps {
     has_empty: bool,
     /// Algun compuesto de `:has()` solo pide estados, como `:has(:checked)`.
     has_stateful: bool,
+    /// Para cada nombre que pide un compuesto del argumento de un `:has()`, los demas nombres que
+    /// exige ese compuesto (`.precio[style]`: para `style`, `.precio`); `None` si alguno no
+    /// exige otro. Cambiar ese nombre en un elemento sin ninguno de ellos no mueve el `:has()`.
+    has_gate: FastMap<u32, Option<FastMap<u32, ()>>>,
     /// Nombres (etiqueta, id, clase o atributo) sin los que ningun otro compuesto de `:has()`
     /// puede cumplirse.
     has_keys: FastMap<u32, ()>,
@@ -246,6 +250,20 @@ impl Deps {
         self.has_stateful && !is_metadata(&e.name.as_str()) || has_name(&self.has_keys, e)
     }
 
+    /// Cambiar en `e` los nombres `keys` (atributo, clases o id que cambian) puede cambiar el
+    /// resultado de algun `:has()`: `e` puede cumplir algun compuesto de su argumento, antes o
+    /// despues del cambio.
+    pub fn attr_may_affect_has(&self, e: &Element, keys: &[u32]) -> bool {
+        keys.iter().any(|k| {
+            self.names.get(k).is_some_and(|s| s & DEP_HAS != 0)
+                && match self.has_gate.get(k) {
+                    Some(Some(others)) => has_name(others, e) || keys.iter().any(|x| others.contains_key(x)),
+                    // Sin conjunto (o pedido por un estado, como `checked`): puede ser cualquiera.
+                    _ => true,
+                }
+        })
+    }
+
     /// Anota de que nombres depende el argumento de un `:has()`.
     fn scan_has(&mut self, sel: &Selector) {
         for c in sel.compounds.iter() {
@@ -256,6 +274,21 @@ impl Deps {
             }
             self.has_any |= c.parts.iter().any(is_positional);
             self.scan_compound(&c.parts);
+            self.gate_compound(&c.parts);
+        }
+    }
+
+    fn gate_compound(&mut self, parts: &[Simple]) {
+        let own: Vec<u32> = parts.iter().filter_map(name_key).collect();
+        let mut all = Vec::new();
+        referenced_names(parts, &mut all, 0);
+        for k in all {
+            let others: Vec<u32> = own.iter().copied().filter(|o| *o != k).collect();
+            let e = self.has_gate.entry(k).or_insert_with(|| Some(FastMap::default()));
+            match e {
+                Some(m) if !others.is_empty() => m.extend(others.into_iter().map(|o| (o, ()))),
+                _ => *e = None,
+            }
         }
     }
     fn scan_compound(&mut self, parts: &[Simple]) {
@@ -623,6 +656,27 @@ fn name_key(s: &Simple) -> Option<u32> {
         Simple::Class(c) => Some(class_key(c)),
         Simple::Attr(a) => Some(attr_key(&a.name_lower.as_str())),
         _ => None,
+    }
+}
+
+/// Nombres que pide un compuesto, tambien dentro de `:is()`, `:where()`, `:not()` y `of S`.
+fn referenced_names(parts: &[Simple], out: &mut Vec<u32>, depth: u32) {
+    for p in parts {
+        if let Some(k) = name_key(p) {
+            out.push(k);
+        }
+        let list = match p {
+            Simple::Is(l) | Simple::Where(l) | Simple::Not(l) => Some(l),
+            Simple::Nth(n) => n.of.as_ref(),
+            _ => None,
+        };
+        if let Some(l) = list.filter(|_| depth < 8) {
+            for s in l.0.iter() {
+                for c in s.compounds.iter() {
+                    referenced_names(&c.parts, out, depth + 1);
+                }
+            }
+        }
     }
 }
 
