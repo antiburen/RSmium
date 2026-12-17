@@ -1411,6 +1411,11 @@ impl Window {
         self.st.hwnd()
     }
 
+    /// HWND para otros modulos de este crate (composicion por GPU).
+    pub(crate) fn raw_hwnd(&self) -> HWND {
+        self.st.hwnd()
+    }
+
     pub fn set_title(&self, title: &str) {
         let w: Vec<u16> = title.encode_utf16().filter(|&c| c != 0).chain(std::iter::once(0)).collect();
         // SAFETY: cadena terminada en NUL.

@@ -55,6 +55,10 @@ dll_api! { pub(crate) struct Mfplat from "mfplat.dll" {
     fn MFInvokeCallback(result: *mut c_void) -> HRESULT;
 }}
 
+dll_api! { pub(crate) struct MfplatDxgi from "mfplat.dll" {
+    fn MFCreateDXGIDeviceManager(token: *mut u32, out: *mut *mut c_void) -> HRESULT;
+}}
+
 dll_api! { pub(crate) struct Mfreadwrite from "mfreadwrite.dll" {
     fn MFCreateSourceReaderFromMediaSource(source: *mut c_void, attrs: *mut c_void, out: *mut *mut c_void) -> HRESULT;
     fn MFCreateSinkWriterFromURL(url: *const u16, stream: *mut c_void, attrs: *mut c_void, out: *mut *mut c_void) -> HRESULT;

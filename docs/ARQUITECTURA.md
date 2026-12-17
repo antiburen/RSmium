@@ -56,7 +56,7 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 ## Crates (cada uno solo depende de los anteriores que se indican)
 | Crate | Depende de | Funcion |
 |---|---|---|
-| sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI |
+| sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 y DirectComposition (prototipo, `docs/GPU.md`) |
 | codec | - | inflate, gzip, zlib, brotli, checksums, base64 |
 | url | - | URL Standard, origenes, sitio registrable |
 | net | sys, codec, url | HTTP/1.1 y HTTP/2, cookies, cache, HSTS |

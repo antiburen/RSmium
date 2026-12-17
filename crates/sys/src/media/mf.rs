@@ -31,6 +31,10 @@ const POOL_SAMPLES: usize = 8;
 
 const IID_IMFBYTESTREAMHANDLER: GUID = guid(0xBB420AA4, 0x765B, 0x4a1f, [0x91, 0xFE, 0xD6, 0xA8, 0xA1, 0x43, 0x92, 0x4C]);
 const IID_IMFMEDIASOURCE: GUID = guid(0x279a808d, 0xaec7, 0x40c8, [0x9c, 0x6b, 0xa6, 0xb4, 0x92, 0xc7, 0x8a, 0x66]);
+/// MF_SA_D3D11_AWARE: la transformada acepta un dispositivo Direct3D 11.
+const MF_SA_D3D11_AWARE: GUID = guid(0x206b4fc8, 0xfcf9, 0x4c51, [0xaf, 0xe3, 0x97, 0x64, 0x36, 0x9e, 0x33, 0xa0]);
+const IID_IMFDXGIBUFFER: GUID = guid(0xe7174cfa, 0x1c9e, 0x48b1, [0x88, 0x66, 0x62, 0x62, 0x26, 0xbf, 0xc2, 0x58]);
+const MFT_MESSAGE_SET_D3D_MANAGER: u32 = 2;
 const IID_IMFTRANSFORM: GUID = guid(0xbf94c121, 0x5b05, 0x4e6f, [0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d]);
 
 pub(crate) const MF_MT_MAJOR_TYPE: GUID = guid(0x48eba18e, 0xf8c9, 0x4687, [0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f]);
@@ -508,7 +512,29 @@ impl Demuxer {
         let mft = Transform::create_with(dll, &clsid, &self.native_type(index)?, |a| {
             let _ = a.set_u32(&CODECAPI_AV_DEC_NUM_WORKER_THREADS, threads.clamp(1, 64));
         })?;
-        let mut d = VideoDecoder { mft, format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
+        let mut d = VideoDecoder { mft, gpu: None, format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
+        d.negotiate()?;
+        Ok(d)
+    }
+
+    /// Decodificador de video en la GPU de `device` (DXVA). Los fotogramas quedan en texturas
+    /// NV12 de ese dispositivo; `with_data` los copia a memoria (lento: solo para comprobar).
+    pub fn video_decoder_gpu(&self, index: u32, device: &crate::gpu::Device) -> io::Result<VideoDecoder> {
+        let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;
+        if info.width == 0 || info.height == 0 || info.width > MAX_VIDEO_SIDE || info.height > MAX_VIDEO_SIDE || u64::from(info.width) * u64::from(info.height) > MAX_VIDEO_PIXELS {
+            return Err(invalid("tamano de video no admitido"));
+        }
+        let (dll, clsid) = info.codec.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "codec de video sin decodificador"))?;
+        let api = com::MfplatDxgi::get()?;
+        com::mf_startup()?;
+        let (mut token, mut m) = (0u32, std::ptr::null_mut());
+        // SAFETY: salidas escribibles; `m` recibe una referencia.
+        let manager = unsafe { ComPtr::from_out((api.MFCreateDXGIDeviceManager)(&mut token, &mut m), m)? };
+        // SAFETY: IMFDXGIDeviceManager::ResetDevice es la posicion 7; el dispositivo se creo con
+        // soporte de video y proteccion multihilo.
+        hr_check(unsafe { com_call!(manager.as_ptr(), 7, fn(*mut c_void, u32) -> HRESULT, device.raw().as_ptr(), token) })?;
+        let mft = Transform::create_full(dll, &clsid, &self.native_type(index)?, |_| {}, Some(&manager))?;
+        let mut d = VideoDecoder { mft, gpu: Some(manager), format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
         d.negotiate()?;
         Ok(d)
     }
@@ -572,11 +598,27 @@ impl Transform {
 
     /// Como [`Self::create`], ajustando antes los atributos de la transformada.
     fn create_with(dll: &str, clsid: &GUID, input: &ComPtr, setup: impl FnOnce(&Attrs)) -> io::Result<Transform> {
+        Self::create_full(dll, clsid, input, setup, None)
+    }
+
+    /// Como [`Self::create_with`]; con `manager`, la transformada decodifica en la GPU de ese
+    /// gestor de dispositivos DXGI (falla si no lo admite).
+    fn create_full(dll: &str, clsid: &GUID, input: &ComPtr, setup: impl FnOnce(&Attrs), manager: Option<&ComPtr>) -> io::Result<Transform> {
         let mft = com::create_from_dll(dll, clsid, &IID_IMFTRANSFORM)?;
         let mut attrs = std::ptr::null_mut();
         // SAFETY: GetAttributes es la posicion 8 de IMFTransform; la referencia pasa a ser nuestra.
         if let Ok(a) = unsafe { ComPtr::from_out(com_call!(mft.as_ptr(), 8, fn(*mut *mut c_void) -> HRESULT, &mut attrs), attrs) } {
+            if manager.is_some() && Attrs(&a).u32(&MF_SA_D3D11_AWARE).unwrap_or(0) == 0 {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "el decodificador no admite Direct3D 11"));
+            }
             setup(&Attrs(&a));
+        } else if manager.is_some() {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "decodificador sin atributos"));
+        }
+        if let Some(m) = manager {
+            // SAFETY: ProcessMessage es la posicion 23; el parametro es el puntero al gestor,
+            // que la transformada retiene con su propia referencia.
+            hr_check(unsafe { com_call!(mft.as_ptr(), 23, fn(u32, usize) -> HRESULT, MFT_MESSAGE_SET_D3D_MANAGER, m.as_ptr() as usize) })?;
         }
         // SAFETY: SetInputType es la posicion 15 de IMFTransform.
         hr_check(unsafe { com_call!(mft.as_ptr(), 15, fn(u32, *mut c_void, u32) -> HRESULT, 0, input.as_ptr(), 0) })?;
@@ -735,11 +777,46 @@ pub struct VideoFrame {
     sample: Option<ComPtr>,
     pool: Arc<Mutex<Vec<(u64, ComPtr)>>>,
     generation: u64,
+    /// La muestra es nuestra y vuelve al almacen; las que crea el decodificador (las de la GPU
+    /// salen de un conjunto fijo de superficies) se le devuelven soltandolas.
+    reusable: bool,
 }
 
 impl VideoFrame {
-    /// Entrega los planos (segun `format`) sin copiarlos.
+    fn dxgi_buffer(&self) -> Option<ComPtr> {
+        let sample = self.sample.as_ref()?;
+        let mut b = std::ptr::null_mut();
+        // SAFETY: IMFSample::GetBufferByIndex es la posicion 40; `b` recibe una referencia.
+        let buffer = unsafe { ComPtr::from_out(com_call!(sample.as_ptr(), 40, fn(u32, *mut *mut c_void) -> HRESULT, 0, &mut b), b) }.ok()?;
+        buffer.query(&IID_IMFDXGIBUFFER).ok()
+    }
+
+    /// Si el fotograma esta en una textura de la GPU.
+    pub fn on_gpu(&self) -> bool {
+        self.dxgi_buffer().is_some()
+    }
+
+    /// Copia a memoria un fotograma que esta en la GPU (NV12, `width` bytes por fila, con el
+    /// tamano de la textura). `device` es el del decodificador. Lento: para comprobar.
+    pub fn read_back_gpu(&self, device: &crate::gpu::Device) -> io::Result<(Vec<u8>, u32, u32)> {
+        let buffer = self.dxgi_buffer().ok_or_else(|| invalid("el fotograma no esta en la GPU"))?;
+        let (mut t, mut sub) = (std::ptr::null_mut(), 0u32);
+        // SAFETY: IMFDXGIBuffer::GetResource (3) da una referencia a la textura e
+        // IMFDXGIBuffer::GetSubresourceIndex (4) el indice dentro de su matriz.
+        let tex = unsafe {
+            let tex = ComPtr::from_out(com_call!(buffer.as_ptr(), 3, fn(*const GUID, *mut *mut c_void) -> HRESULT, &crate::gpu::IID_TEXTURE2D, &mut t), t)?;
+            hr_check(com_call!(buffer.as_ptr(), 4, fn(*mut u32) -> HRESULT, &mut sub))?;
+            tex
+        };
+        device.read_back_nv12(&tex, sub)
+    }
+
+    /// Entrega los planos (segun `format`) sin copiarlos. No sirve para fotogramas en la GPU
+    /// (ver [`Self::read_back_gpu`]): bloquear su buffer se queda esperando al decodificador.
     pub fn with_data<R>(&self, f: impl FnOnce(&[u8]) -> R) -> io::Result<R> {
+        if self.on_gpu() {
+            return Err(invalid("fotograma en la GPU"));
+        }
         let sample = self.sample.as_ref().ok_or_else(|| invalid("fotograma vacio"))?;
         let buffer = sample_buffer(sample)?;
         let need = self.format.min_len();
@@ -749,7 +826,7 @@ impl VideoFrame {
 
 impl Drop for VideoFrame {
     fn drop(&mut self) {
-        if let Some(s) = self.sample.take() {
+        if let Some(s) = self.sample.take().filter(|_| self.reusable) {
             let mut p = lock(&self.pool);
             if p.len() < POOL_SAMPLES {
                 p.push((self.generation, s));
@@ -771,9 +848,12 @@ fn video_threads(width: u32, height: u32) -> u32 {
     want.min(cpus).max(1)
 }
 
-/// Decodificador de video por software.
+/// Decodificador de video: por software, o en la GPU si se creo con
+/// [`Demuxer::video_decoder_gpu`].
 pub struct VideoDecoder {
     mft: Transform,
+    /// Gestor de dispositivos DXGI cuando decodifica en la GPU (se suelta despues del MFT).
+    gpu: Option<ComPtr>,
     format: Option<(VideoFormat, OutputStreamInfo)>,
     pool: Arc<Mutex<Vec<(u64, ComPtr)>>>,
     generation: u64,
@@ -838,7 +918,7 @@ impl VideoDecoder {
         let mft = Transform::create_with(dll, &clsid, &t, |a| {
             let _ = a.set_u32(&CODECAPI_AV_DEC_NUM_WORKER_THREADS, threads);
         })?;
-        let mut d = VideoDecoder { mft, format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
+        let mut d = VideoDecoder { mft, gpu: None, format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
         d.negotiate()?;
         Ok(d)
     }
@@ -888,6 +968,11 @@ impl VideoDecoder {
         self.format.as_ref().map(|f| f.0)
     }
 
+    /// Si decodifica en la GPU.
+    pub fn is_hardware(&self) -> bool {
+        self.gpu.is_some()
+    }
+
     /// Siguiente fotograma listo, o `None` si hace falta mas entrada.
     pub fn pull(&mut self) -> io::Result<Option<VideoFrame>> {
         for _ in 0..4 {
@@ -915,7 +1000,7 @@ impl VideoDecoder {
             match self.mft.output(own.as_ref())? {
                 Output::Sample(sample) => {
                     let (time, duration) = sample_time(&sample);
-                    return Ok(Some(VideoFrame { time, duration, format, sample: Some(sample), pool: self.pool.clone(), generation: self.generation }));
+                    return Ok(Some(VideoFrame { time, duration, format, sample: Some(sample), pool: self.pool.clone(), generation: self.generation, reusable: !provides }));
                 }
                 Output::NeedInput => {
                     if let Some(s) = own {

@@ -356,6 +356,11 @@ unsafe extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> HMODULE;
     pub fn GetProcAddress(module: HMODULE, name: *const u8) -> *mut c_void;
     pub fn CloseHandle(h: HANDLE) -> BOOL;
+    pub fn GetProcessTimes(p: HANDLE, creation: *mut FILETIME, exit: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
+    pub fn QueryProcessCycleTime(p: HANDLE, cycles: *mut u64) -> BOOL;
+    pub fn QueryThreadCycleTime(t: HANDLE, cycles: *mut u64) -> BOOL;
+    pub fn GetSystemTimes(idle: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
+    pub fn GetThreadTimes(t: HANDLE, creation: *mut FILETIME, exit: *mut FILETIME, kernel: *mut FILETIME, user: *mut FILETIME) -> BOOL;
     pub fn CreateNamedPipeW(
         name: *const u16,
         open_mode: u32,

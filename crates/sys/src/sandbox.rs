@@ -64,7 +64,7 @@ pub enum MediaProfile {
 /// - [`MediaProfile::Extensions`]: lo descrito en su documentacion, solo para los medios
 ///   que lo necesitan.
 pub fn media_config(profile: MediaProfile) -> SandboxConfig {
-    let relax = Relax { capabilities: vec!["registryRead".into()], unrestricted_token: profile == MediaProfile::Extensions };
+    let relax = Relax { capabilities: vec!["registryRead".into()], unrestricted_token: profile == MediaProfile::Extensions, ..Relax::default() };
     SandboxConfig { app_container: "RSmium.Medios".into(), less_privileged: profile == MediaProfile::Strict, relax, ..SandboxConfig::default() }
 }
 
@@ -129,6 +129,29 @@ pub struct Relax {
     pub unrestricted_token: bool,
     /// Capacidades con nombre del AppContainer (p. ej. `lpacCom`).
     pub capabilities: Vec<String>,
+    /// No desactiva las llamadas al sistema de win32k (user32, gdi32 y el nucleo grafico).
+    pub win32k: bool,
+    /// Permite generar codigo en tiempo de ejecucion (sin Arbitrary Code Guard).
+    pub dynamic_code: bool,
+    /// Permite cargar DLL que no firma Microsoft (p. ej. los controladores de la GPU).
+    pub non_microsoft_binaries: bool,
+}
+
+impl Relax {
+    /// Mitigaciones de creacion de proceso con estas relajaciones.
+    fn mitigations(&self) -> [u64; 2] {
+        let mut m1 = MITIGATIONS_1;
+        if self.win32k {
+            m1 &= !(3 << 28);
+        }
+        if self.dynamic_code {
+            m1 &= !(3 << 36);
+        }
+        if self.non_microsoft_binaries {
+            m1 &= !(3 << 44);
+        }
+        [m1, MITIGATIONS_2]
+    }
 }
 
 impl Default for SandboxConfig {
@@ -692,7 +715,7 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
         CapabilityCount: cap_sids.list.len() as u32,
         Reserved: 0,
     };
-    let mitigations: [u64; 2] = [MITIGATIONS_1, MITIGATIONS_2];
+    let mitigations: [u64; 2] = cfg.relax.mitigations();
     let child_policy: u32 = 1; // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
     let lpac_policy: u32 = 1; // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
 
@@ -920,6 +943,14 @@ mod tests {
         let b = env_block(&[("B".into(), "2".into()), ("a".into(), "1".into())]).unwrap();
         assert_eq!(String::from_utf16(&b).unwrap(), "a=1\0B=2\0\0");
         assert!(env_block(&[("A=B".into(), "x".into())]).is_err());
+    }
+
+    #[test]
+    fn relaxations_only_clear_their_own_mitigation() {
+        assert_eq!(Relax::default().mitigations(), [MITIGATIONS_1, MITIGATIONS_2]);
+        let all = Relax { win32k: true, dynamic_code: true, non_microsoft_binaries: true, ..Relax::default() }.mitigations();
+        assert_eq!(MITIGATIONS_1 & !all[0], (1 << 28) | (1 << 36) | (1 << 44));
+        assert_eq!(all[1], MITIGATIONS_2);
     }
 
     #[test]
