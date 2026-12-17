@@ -12,7 +12,7 @@
 //!   lienzo WebGL nunca queda contaminado.
 //! - Sin integrador no hay contexto (`getContext('webgl')` da null), como Chrome sin GPU.
 //!
-//! No soportado: WebGL 2, `OffscreenCanvas` con WebGL, texturas comprimidas, `antialias`
+//! No soportado: WebGL en workers, texturas comprimidas, `antialias`
 //! (el lienzo no tiene multimuestreo y `getContextAttributes` lo dice), `gl_PointSize` (los
 //! puntos miden un pixel), muestrear texturas de profundidad (WEBGL_depth_texture solo sirve como
 //! destino), y los objetos de GL no se liberan por recoleccion: viven hasta `delete*` o hasta que
@@ -269,6 +269,8 @@ pub(crate) struct GlCtx {
     x2: v2::Extra,
     /// Ultima imagen presentada (lo que se ve del lienzo).
     shown: Option<crate::Bitmap>,
+    /// `OffscreenCanvas` del contexto (si no es de un `<canvas>`).
+    offscreen: Option<Rooted>,
 }
 
 fn ctx_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
@@ -340,7 +342,7 @@ impl GlCtx {
 // ---- contexto ----
 
 /// `getContext('webgl')` (modo 3 del lienzo) y `getContext('webgl2')` (modo 4).
-pub(crate) fn get_context(cx: &Cx, rt: &mut Runtime, n: NodeId, el: Value, existing: Value, mode: Value, opts: Value, webgl2: bool) -> HostResult {
+pub(crate) fn get_context(cx: &Cx, rt: &mut Runtime, n: Option<NodeId>, el: Value, existing: Value, mode: Value, opts: Value, webgl2: bool) -> HostResult {
     let my_mode = if webgl2 { 4.0 } else { 3.0 };
     if webgl2 && !cx.with_host(|h, _| h.webgl2_enabled()) {
         return Ok(Value::NULL);
@@ -365,8 +367,12 @@ pub(crate) fn get_context(cx: &Cx, rt: &mut Runtime, n: NodeId, el: Value, exist
     let Some(backend) = cx.with_host(|h, _| h.webgl_backend()) else { return Ok(Value::NULL) };
     // Sin multimuestreo: el atributo efectivo es falso.
     let attrs = Attrs { antialias: false, ..req };
-    let (w, h) = crate::canvas::canvas_size(cx, n);
+    let (w, h) = match n {
+        Some(n) => crate::canvas::canvas_size(cx, n),
+        None => crate::canvas::offscreen_dims(cx, rt, el).unwrap_or((300, 150)),
+    };
     let (w, h) = (w.clamp(1, gl::MAX_CANVAS_SIDE), h.clamp(1, gl::MAX_CANVAS_SIDE));
+    let offscreen = if n.is_none() { Some(rt.root(el)) } else { None };
     let mut g = GlCtx {
         st: State::new(),
         backend: Some(backend),
@@ -375,7 +381,7 @@ pub(crate) fn get_context(cx: &Cx, rt: &mut Runtime, n: NodeId, el: Value, exist
         lost: false,
         lost_by_ext: false,
         restorable: false,
-        canvas: Some(n),
+        canvas: n,
         attrs,
         next_id: 0,
         epoch: 0,
@@ -387,6 +393,7 @@ pub(crate) fn get_context(cx: &Cx, rt: &mut Runtime, n: NodeId, el: Value, exist
         height: h,
         x2: v2::Extra::default(),
         shown: None,
+        offscreen,
     };
     if g.call(Cmd::Init { attrs, width: w, height: h }).is_err() {
         return Ok(Value::NULL);
@@ -425,9 +432,13 @@ pub(crate) fn canvas_snapshot(cx: &Cx, rt: &mut Runtime, el: Value) -> Res<Optio
 /// Contexto de `this`, con el tamano del lienzo al dia.
 fn this(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
     let d = ctx_of(cx, rt, call.this).ok_or_else(|| cx.type_error(rt, "Illegal invocation"))?;
-    let canvas = with(cx, d, |g| g.canvas).flatten();
-    if let Some(n) = canvas {
-        let (w, h) = crate::canvas::canvas_size(cx, n);
+    let (canvas, off) = with(cx, d, |g| (g.canvas, g.offscreen.as_ref().map(|r| r.get(rt)))).unwrap_or((None, None));
+    let size = match (canvas, off) {
+        (Some(n), _) => Some(crate::canvas::canvas_size(cx, n)),
+        (None, Some(o)) => crate::canvas::offscreen_dims(cx, rt, o),
+        _ => None,
+    };
+    if let Some((w, h)) = size {
         let (w, h) = (w.clamp(1, gl::MAX_CANVAS_SIDE), h.clamp(1, gl::MAX_CANVAS_SIDE));
         with(cx, d, |g| {
             if (g.width, g.height) != (w, h) {
