@@ -448,9 +448,11 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
             }
         };
         let Some((sw, sh, rgba)) = px else { return UNDEF };
-        if three {
-            return err(cx, d, GlError::InvalidOperation);
-        }
+        // Un `ImageBitmap` de un `ImageData` sin premultiplicar conserva el color donde el alfa es 0.
+        let rgba = match crate::canvas::bitmap_premul(cx, rt, src).and_then(|b| b.1) {
+            Some(s) if s.len() == rgba.len() => s.as_ref().clone(),
+            _ => rgba,
+        };
         if !formats2::known_format(format) || !formats2::known_type(ty) {
             return err(cx, d, GlError::InvalidEnum);
         }
@@ -458,17 +460,29 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
             w = sw as i32;
             h = sh as i32;
         }
-        // Rectangulo de la imagen a partir de `UNPACK_SKIP_*`.
-        let (cw, ch) = (w as usize, h as usize);
-        if u.skip_pixels + cw > sw as usize || u.skip_rows + ch > sh as usize {
+        let bm = crate::canvas::bitmap_premul(cx, rt, src);
+        let (flip, premul) = match &bm {
+            Some((p, _)) => (false, *p == Some(true)),
+            None => (u.flip, u.premul),
+        };
+        // Se voltea la imagen entera y despues se toma el rectangulo de `UNPACK_SKIP_*`; en 3D,
+        // `depth` imagenes de `UNPACK_IMAGE_HEIGHT` filas una debajo de otra.
+        let (cw, ch, cd) = (w as usize, h as usize, depth.max(1) as usize);
+        let img_rows = if three && u.image_height > 0 { u.image_height } else { ch };
+        let (sw, sh) = (sw as usize, sh as usize);
+        if u.skip_pixels + cw > sw || u.skip_rows + (cd - 1) * img_rows + ch > sh {
             return err(cx, d, GlError::InvalidOperation);
         }
-        let mut crop = Vec::with_capacity(cw * ch * 4);
-        for r in 0..ch {
-            let at = ((u.skip_rows + r) * sw as usize + u.skip_pixels) * 4;
-            crop.extend_from_slice(&rgba[at..at + cw * 4]);
+        let mut crop = Vec::with_capacity(cw * ch * cd * 4);
+        for z in 0..cd {
+            for r in 0..ch {
+                let row = u.skip_rows + z * img_rows + r;
+                let src_row = if flip { sh - 1 - row } else { row };
+                let at = (src_row * sw + u.skip_pixels) * 4;
+                crop.extend_from_slice(&rgba[at..at + cw * 4]);
+            }
         }
-        match convert_rgba2(&crop, cw, ch, format, ty, u.flip, u.premul) {
+        match convert_rgba2(&crop, cw, ch * cd, format, ty, false, premul) {
             Some(v) => Some(v),
             None => return err(cx, d, GlError::InvalidOperation),
         }

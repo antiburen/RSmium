@@ -222,11 +222,23 @@ pub(super) fn tex_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo, sub: bool) -
             }
         };
         let Some((sw, sh, rgba)) = px else { return UNDEF };
+        // Un `ImageBitmap` de un `ImageData` sin premultiplicar conserva el color donde el alfa es 0.
+        let rgba = match crate::canvas::bitmap_premul(cx, rt, src).and_then(|b| b.1) {
+            Some(s) if s.len() == rgba.len() => s.as_ref().clone(),
+            _ => rgba,
+        };
         if gl::formats::texel_bytes(format, ty).is_none() {
             return err(cx, GlError::InvalidEnum);
         }
         w = sw as i32;
         h = sh as i32;
+        // Un `ImageBitmap` lleva su propia orientacion y premultiplicacion: los ajustes de
+        // desempaquetado no se le aplican.
+        let bm = crate::canvas::bitmap_premul(cx, rt, src);
+        let (flip, premul) = match &bm {
+            Some((p, _)) => (false, *p == Some(true)),
+            None => (flip, premul),
+        };
         match convert_rgba(&rgba, sw as usize, sh as usize, format, ty, flip, premul) {
             Some(v) => data = Some(v),
             None => return err(cx, GlError::InvalidOperation),

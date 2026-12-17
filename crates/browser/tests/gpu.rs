@@ -463,7 +463,8 @@ fn hevc_plays_only_on_gpu() {
     let script = "setInterval(() => console.log('hevc ' + document.querySelector('video').canPlayType('video/mp4; codecs=\"hvc1.1.6.L93.B0\"')), 300);";
     let port = video_server_with(data, script);
     let run = |no_gpu: bool, tag: &str| {
-        let script = "esperar_gpu\nesperar_video_gpu 1\nesperar 2500\ngpu gpu.txt\nconsola consola.txt\ncapturar a.png\nsalir\n";
+        // Sin GPU no hay video en ella que esperar: solo a que la pagina diga lo suyo.
+        let script = if no_gpu { "esperar 3000\ngpu gpu.txt\nconsola consola.txt\nsalir\n" } else { "esperar_gpu\nesperar_video_gpu 1\nesperar 2500\ngpu gpu.txt\nconsola consola.txt\ncapturar a.png\nsalir\n" };
         let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::fs::write(dir.join("guion.txt"), script).unwrap();
@@ -493,6 +494,12 @@ fn hevc_plays_only_on_gpu() {
     let c = counters(&r[0]);
     assert!(c[1] > 0 && c[2] > 0, "decodifica y muestra fotogramas: {c:?}");
     assert!(o.painted("a.png"));
+    // Y se ve: la pagina abre el hueco aunque ningun fotograma pase por la memoria de la CPU
+    // (con HEVC nunca pasa ninguno). Grises del video en la caja, no la pagina en blanco.
+    let data = std::fs::read(o.dir.join("a.png")).unwrap_or_default();
+    let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
+    let gray = rsm_image::decode(&data, &limits).map_or(0, |img| img.rgba.as_chunks::<4>().0.iter().filter(|p| (40..235).contains(&p[1]) && p[0].abs_diff(p[1]) < 12 && p[2].abs_diff(p[1]) < 12).count());
+    assert!(gray > 100_000, "el HEVC se ve en su caja: {gray} pixeles grises");
     let (o, console) = run(true, "hevc-sin-gpu");
     assert_eq!(o.code, 0);
     assert!(console.contains("hevc ") && !console.contains("hevc probably") && !console.contains("hevc maybe"), "sin GPU no se anuncia: {console}");
@@ -529,6 +536,9 @@ fn leak_server(data: Vec<u8>) -> u16 {
                         ("video/mp4", data.to_vec())
                     }
                     "/rojo" => ("text/html; charset=utf-8", page("<div style='width:100vw;height:100vh;background:#ff00ff'></div>")),
+                    // El video sin retraso y, encima, una capa negra al 50 % (como los controles).
+                    "/capa" => ("text/html; charset=utf-8", page("<div style='position:relative;margin:20px;width:640px;height:360px'><video src='/rapido.mp4' autoplay muted loop width=640 height=360></video><div style='position:absolute;left:200px;top:280px;width:120px;height:50px;background:rgba(0,0,0,0.5)'></div></div>")),
+                    "/rapido.mp4" => ("video/mp4", data.to_vec()),
                     _ => ("text/html; charset=utf-8", page("<video src='/v.mp4' autoplay muted loop width=640 height=360 style='margin:20px'></video><p>texto</p>")),
                 };
                 let head = match range.filter(|r| ct == "video/mp4" && *r < body.len()) {
@@ -571,7 +581,10 @@ fn video_box_never_shows_other_content() {
     for i in 0..12 {
         script.push_str(&format!("esperar 250\ncapturar carga{i}.png\n"));
     }
-    script.push_str("esperar_video_gpu 1\nesperar 1000\ngpu gpu.txt\ncapturar video.png\n");
+    // Pasado el margen con que un video deja la GPU si no se compone alli (1 s), sigue en ella:
+    // la pagina abre el hueco aunque el video empezara directamente en la GPU, sin ningun
+    // fotograma en la memoria de la CPU.
+    script.push_str("esperar_video_gpu 1\nesperar 3000\ngpu gpu.txt\ncapturar video.png\n");
     script.push_str("tecla ctrl+t\nesperar 800\ncapturar nueva.png\ntecla ctrl+shift+tab\n");
     for i in 0..6 {
         script.push_str(&format!("esperar 150\ncapturar vuelta{i}.png\n"));
@@ -618,4 +631,92 @@ fn video_box_never_shows_other_content() {
         rsm_image::decode(&data, &limits).map_or(0, |img| img.rgba.as_chunks::<4>().0.iter().filter(|p| (40..220).contains(&p[1]) && p[0].abs_diff(p[1]) < 12 && p[2].abs_diff(p[1]) < 12).count())
     };
     assert!(gray("video.png") > 100_000, "el video se ve en su caja: {} pixeles grises", gray("video.png"));
+}
+
+/// Un arranque lento no es una caida mientras el proceso avance (gasta CPU): con el equipo
+/// saturado o el antivirus revisando el binario puede tardar decenas de segundos, y contarlo
+/// desactivaria la GPU toda la sesion. Uno que no avanza (duerme) si cuenta. En estas pruebas el
+/// plazo sin avanzar es de 2 s y los dos tardan 6 s en saludar.
+#[test]
+fn slow_gpu_start_is_not_a_crash_but_a_stuck_one_is() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let script = "esperar_gpu\ngpu gpu.txt\nsalir\n";
+    let o = run_app("lento", script, Some("lento"), None, false);
+    assert_not_hung(&o);
+    let r = o.reports();
+    println!("{r:?}");
+    assert!(r[0].contains("Running") && r[0].contains("caidas []"), "lento pero vivo: sin caidas: {}", r[0]);
+    let script = "esperar_gpu_desactivada\ngpu gpu.txt\nsalir\n";
+    let o = run_app("dormido", script, Some("dormido"), None, false);
+    assert_not_hung(&o);
+    let r = o.reports();
+    println!("{r:?}");
+    assert!(r[0].contains("Unavailable") && r[0].contains("no arranco"), "sin avanzar: cuenta como caida: {}", r[0]);
+}
+
+/// Lo que la pagina pinta semitransparente encima de un video de la GPU (los controles de un
+/// reproductor) se mezcla con el fotograma de ahora, nunca con uno viejo que quedo en la memoria
+/// de la ventana. El video empieza por software (la ventana aun pinta por GDI, con el fotograma
+/// mezclado en la CPU) y pasa a la GPU: la capa al 50 % tiene que seguir oscureciendo el video
+/// que hay debajo en cada captura (dentro, la mitad de luz que justo encima).
+#[test]
+fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = leak_server(clip());
+    let mut script = String::from("esperar_gpu\nesperar_video_gpu 1\n");
+    for i in 0..12 {
+        script.push_str(&format!("esperar 300\ncapturar c{i}.png\n"));
+    }
+    script.push_str("gpu gpu.txt\nsalir\n");
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-capa", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(dir.join("guion.txt"), &script).unwrap();
+    let opts = Options {
+        profile_dir: Some(dir.join("perfil")),
+        custom_profile: true,
+        test_script: Some(dir.join("guion.txt")),
+        window_size: Some((900, 600)),
+        child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+        urls: vec![format!("http://127.0.0.1:{port}/capa")],
+        ..Options::default()
+    };
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let t = Instant::now();
+    let code = rsmium::app::run(opts, Instant::now());
+    let o = Outcome { dir, code, elapsed: t.elapsed() };
+    drop(_g);
+    assert_not_hung(&o);
+    let r = o.reports();
+    assert!(r[0].contains("videos_gpu 1"), "el video se compone en la GPU: {}", r[0]);
+    let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
+    let mut bad = Vec::new();
+    for i in 0..12 {
+        let name = format!("c{i}.png");
+        let img = rsm_image::decode(&std::fs::read(o.dir.join(&name)).unwrap(), &limits).unwrap();
+        // El video empieza en x = 20 del contenido (que va de lado a lado) y en la primera fila
+        // no blanca bajo la barra; la capa, 280 filas mas abajo, de x = 220 a 340.
+        let px = |x: usize, y: usize| img.rgba[(y * img.width as usize + x) * 4 + 1];
+        let x = 280;
+        let Some(top) = (100..img.height as usize - 380).find(|&y| px(x, y) < 230 && px(x, y + 1) < 230) else {
+            bad.push((name, "no se encuentra la caja del video".to_string()));
+            continue;
+        };
+        let (inside, above) = (u32::from(px(x, top + 305)), u32::from(px(x, top + 270)));
+        if inside.abs_diff(above / 2) > 14 {
+            bad.push((name, format!("dentro {inside}, encima {above}")));
+        }
+    }
+    assert!(bad.is_empty(), "la capa semitransparente no oscurece el fotograma de ahora: {bad:?} (capturas en {})", o.dir.display());
 }

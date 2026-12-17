@@ -201,7 +201,7 @@ fn html(path: &str) -> Option<String> {
         "/sinrango" => page("<video muted src=/sinrango.mp4 width=320 height=180></video>", "await when('canplaythrough'); v.currentTime = 2.5; await when('seeked'); say('FIN ' + v.currentTime.toFixed(1));"),
         "/ocupado" => page(
             "<video muted autoplay loop src=/mudo.mp4 width=320 height=180></video>",
-            "await when('playing'); say('LISTO'); document.addEventListener('click', () => setTimeout(() => { say('OCUPADA'); const t = Date.now(); while (Date.now() - t < 3000); say('FIN'); }, 0), { once: true });",
+            "await when('playing'); say('LISTO'); document.addEventListener('click', () => setTimeout(() => { say('OCUPADA'); const t = Date.now(); while (Date.now() - t < 8000); say('FIN'); }, 0), { once: true });",
         ),
         "/mse" => page(
             "<video muted width=320 height=180></video>",
@@ -682,19 +682,24 @@ fn a_busy_page_does_not_freeze_the_video() {
     let visible = |r: &Run| (0..3).any(|s| near(r.light(160, 90), shown(luma(s))));
     r.wait_for(visible);
     assert!(visible(&r), "el video no llego a verse antes de ocupar la pagina: luz {}", r.light(160, 90));
-    // Ocupa la pagina: el clic arranca un bucle de 3 s en la siguiente tarea (lo que diga la
-    // pagina mientras tanto no sale hasta que acaba, asi que no se espera a «OCUPADA»).
-    // El bucle de 3 s empieza con el reloj en 2 s o mas: asi cruza siempre el final del video
-    // (que vuelve al principio por `loop` sin esperar a la pagina), venga cuando venga.
+    // Ocupa la pagina: el clic arranca un bucle de 8 s en la siguiente tarea (lo que diga la
+    // pagina mientras tanto no sale hasta que acaba, asi que no se espera a «OCUPADA»). Se mira
+    // 2,5 s: los 8 s dejan margen de sobra a una maquina lenta, donde este hilo puede tardar en
+    // volver a tener turno tras el clic (en la CI, con 3 s, el script llego a acabar antes).
+    // El bucle empieza con el reloj en 2 s o mas: asi cruza siempre el final del video (que
+    // vuelve al principio por `loop` sin esperar a la pagina), venga cuando venga.
     let page = r.page;
     let late = |r: &Run| r.p.media.meters(page).first().is_some_and(|m| m.clock >= 2.0);
     r.wait_for(late);
     assert!(late(&r), "el reloj del video no llego a 2 s");
     r.click(160, 90);
+    let clicked = Instant::now();
     r.run_for(Duration::from_millis(200));
     let mut seen = Vec::new();
+    let mut looks = 0;
     let end = Instant::now() + Duration::from_millis(2500);
     while Instant::now() < end && !r.said().iter().any(|l| l == "FIN") {
+        looks += 1;
         r.pump(Duration::from_millis(20));
         let l = r.light(160, 90);
         if let Some(level) = (0..3).find(|s| near(l, shown(luma(*s))))
@@ -703,10 +708,10 @@ fn a_busy_page_does_not_freeze_the_video() {
             seen.push(level);
         }
     }
-    assert!(!r.said().iter().any(|l| l == "FIN"), "el script acabo antes de tiempo: {:?}", r.said());
+    assert!(!r.said().iter().any(|l| l == "FIN"), "el script acabo antes de tiempo ({:?} desde el clic, {looks} miradas): {:?}", clicked.elapsed(), r.said());
     // En 2,5 s de un video de 3 s en bucle con un gris por segundo, empezando en el ultimo, se
     // ven al menos dos cambios.
-    assert!(seen.len() >= 3, "la imagen no avanzo mientras el script ocupaba la pagina: {seen:?}");
+    assert!(seen.len() >= 3, "la imagen no avanzo mientras el script ocupaba la pagina: {seen:?} ({looks} miradas)");
     r.until("FIN");
 }
 

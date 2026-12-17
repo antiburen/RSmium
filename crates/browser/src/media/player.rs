@@ -470,6 +470,8 @@ impl Player {
             self.preview = false;
             if let (Some(id), VDec::Gpu(r)) = (f.gpu_id(), &v.dec) {
                 r.show(id);
+                // Que la pagina sepa que ya hay imagen y abra el hueco donde la GPU la pone.
+                self.o.control.bump_frame_seq();
             }
             return;
         }

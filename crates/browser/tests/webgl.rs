@@ -322,3 +322,160 @@ fn three_js_scene_matches_reference() {
     println!("three.js: {far} de {cells} celdas con mas de 6 de diferencia, maxima {max}");
     assert!(far * 20 <= cells, "demasiadas celdas distintas: {far} de {cells}");
 }
+
+/// Video H.264 de 64x64 con cuatro colores: rojo arriba a la izquierda, verde arriba a la
+/// derecha, azul abajo a la izquierda y blanco abajo a la derecha (NV12, BT.601 limitado).
+fn quadrants_clip(tag: &str) -> Vec<u8> {
+    use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
+    let dir = std::env::temp_dir().join(format!("rsmium-webgl-video-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clip.mp4");
+    let (w, h) = (64usize, 64usize);
+    let mut wr = MediaWriter::create(&path).unwrap();
+    let v = wr.add_h264(w as u32, h as u32, 30, 1_000_000).unwrap();
+    let dur = TICKS_PER_SECOND / 30;
+    // (Y, U, V) de cada cuadrante.
+    let colors = [[81u8, 90, 240], [145, 54, 34], [41, 240, 110], [235, 128, 128]];
+    let q = |x: usize, y: usize| (y >= h / 2) as usize * 2 + (x >= w / 2) as usize;
+    let mut frame = vec![0u8; w * h * 3 / 2];
+    for y in 0..h {
+        for x in 0..w {
+            frame[y * w + x] = colors[q(x, y)][0];
+        }
+    }
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            let c = colors[q(x * 2, y * 2)];
+            frame[w * h + y * w + x * 2] = c[1];
+            frame[w * h + y * w + x * 2 + 1] = c[2];
+        }
+    }
+    for f in 0..90u32 {
+        wr.write(v, &frame, i64::from(f) * dur, dur).unwrap();
+    }
+    wr.finish().unwrap();
+    let data = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    data
+}
+
+/// Pagina que sube el video a una textura WebGL cuando ya reproduce, la dibuja en un lienzo
+/// de 64x64 y deja en el titulo los cuatro cuadrantes leidos con `readPixels`.
+const VIDEO_PAGE: &str = r#"<!doctype html><body style="margin:0"><video id=v src="/v.mp4" autoplay muted loop width=64 height=64></video><canvas id=c width=64 height=64></canvas><script>
+const v = document.getElementById('v');
+const gl = document.getElementById('c').getContext('webgl');
+const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
+const p = gl.createProgram();
+gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a; varying vec2 t; void main(){ t = a * 0.5 + 0.5; gl_Position = vec4(a, 0.0, 1.0); }'));
+gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float; varying vec2 t; uniform sampler2D s; void main(){ gl_FragColor = texture2D(s, t); }'));
+gl.linkProgram(p); gl.useProgram(p);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+const px = (x, y) => { const b = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); return Array.from(b.slice(0, 3)).join(','); };
+let tries = 0;
+function step() {
+  if (v.readyState >= 2 && v.currentTime > 0.3) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    // Sin UNPACK_FLIP_Y la fila 0 del video (arriba) es t = 0 (abajo del lienzo).
+    document.title = 'video:' + [px(16, 16), px(48, 16), px(16, 48), px(48, 48)].join('|') + '|' + gl.getError();
+  } else if (++tries < 3000) {
+    requestAnimationFrame(step);
+  } else {
+    document.title = 'video:sin-fotogramas';
+  }
+}
+requestAnimationFrame(step);
+</script>"#;
+
+fn video_page_server(data: Vec<u8>) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let data = std::sync::Arc::new(data);
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let data = data.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let range = req
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string))
+                    .and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                let (ct, body): (&str, &[u8]) = if path == "/v.mp4" { ("video/mp4", &data[..]) } else { ("text/html; charset=utf-8", VIDEO_PAGE.as_bytes()) };
+                let head = match range {
+                    Some(start) if ct == "video/mp4" && start < body.len() => {
+                        let part = &body[start..];
+                        let h = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            part.len(),
+                            body.len() - 1,
+                            body.len()
+                        );
+                        let _ = s.write_all(h.as_bytes()).and_then(|_| s.write_all(part));
+                        return;
+                    }
+                    _ => {
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", body.len())
+                    }
+                };
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body));
+            });
+        }
+    });
+    port
+}
+
+/// Un video real subido como textura (`texImage2D(video)`) da su fotograma: `mode` es el modo
+/// de prueba del proceso de GPU (`sin-dxva`: lo decodifica el proceso de medios).
+fn video_upload(tag: &str, mode: Option<&str>) {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_page_server(quadrants_clip(tag));
+    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo video: 60\ntitulo titulos.txt\nsalir\n");
+    let expected = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+    let o = run(tag, &s, mode, false);
+    assert_eq!(o.code, 0);
+    let t = o.titles().first().cloned().unwrap_or_default();
+    println!("{tag}: {t}");
+    let parts: Vec<&str> = t.strip_prefix("video:").unwrap_or("").split('|').collect();
+    assert_eq!(parts.len(), 5, "{tag}: {t}");
+    assert_eq!(parts[4], "0", "{tag}: sin errores de GL");
+    // Fila 0 del video abajo: abajo-izquierda del lienzo es el rojo, abajo-derecha el verde.
+    for (i, want) in expected.iter().enumerate() {
+        let got: Vec<i32> = parts[i].split(',').filter_map(|x| x.parse().ok()).collect();
+        assert!(got.len() == 3 && got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 40), "{tag}: cuadrante {i}: {got:?} en vez de {want:?}");
+    }
+}
+
+#[test]
+fn video_from_the_media_process_uploads_as_a_texture() {
+    video_upload("video-medios", Some("sin-dxva"));
+}
+
+/// Con el video decodificado en el proceso de GPU, el renderer no tiene sus pixeles y la textura
+/// sale negra: falla hoy (ver docs/estado/webgl.md); se activa cuando se arregle.
+#[test]
+#[ignore = "video decodificado en la GPU: texImage2D(video) da negro (pendiente)"]
+fn video_decoded_on_the_gpu_uploads_as_a_texture() {
+    video_upload("video-gpu", None);
+}
