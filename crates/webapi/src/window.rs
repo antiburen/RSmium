@@ -287,6 +287,7 @@ impl Window {
             crate::worker::setup_scope(&w.cx, &mut w.rt, &before, link).map_err(|v| w.rt.to_js_error(v).to_string())?;
         }
         crate::canvas::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
+        crate::webgl::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         Ok(w)
     }
 
@@ -348,6 +349,7 @@ impl Window {
             c.cx.collect(&mut self.rt);
         }
         crate::canvas::flush(&self.cx);
+        crate::webgl::flush(&self.cx, &mut self.rt);
     }
 
     // ---- documento ----
@@ -487,6 +489,8 @@ impl Window {
             crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d)?;
             Ok::<(), Value>(())
         });
+        // Las funciones compiladas por adelantado que la carga no uso ya no compensan su memoria.
+        self.rt.drop_precompiled();
     }
     /// Scripts (bloqueantes, diferidos, asincronos o en orden) aun sin ejecutar.
     pub fn pending_scripts(&self) -> usize {
@@ -570,7 +574,7 @@ impl Window {
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
     pub fn next_wakeup(&self) -> Option<f64> {
-        if crate::worker::has_pending(&self.cx) || crate::canvas::has_fresh_frames(&self.cx) {
+        if crate::worker::has_pending(&self.cx) || crate::canvas::has_fresh_frames(&self.cx) || crate::scripts::has_compiled(&self.cx) {
             return Some(0.0);
         }
         // Tambien lo de los documentos en blanco de sus marcos.
@@ -581,7 +585,7 @@ impl Window {
     /// tiempo y su punto de control de microtareas). Devuelve cuantas corrio.
     pub fn run_tasks(&mut self, max: usize) -> usize {
         // Lo que mandaron los workers (red, mensajes, errores) entra como tareas.
-        let pumped = crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx);
+        let pumped = crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx);
         crate::canvas::poll_placeholders(&self.cx);
         let mut n = 0;
         while n < max {

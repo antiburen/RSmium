@@ -73,10 +73,19 @@ pub(crate) struct Deps {
     pub forward: bool,
     /// Hay selectores que dependen de los hermanos posteriores (`:last-child`...).
     pub backward: bool,
+    /// Alguna de esas dependencias va mas alla del hermano contiguo (`~`, `:nth-child()`,
+    /// `:first-of-type`, `+` encadenados...). Si no, insertar o quitar un nodo, o cambiarle una
+    /// clase, solo afecta al elemento hermano de al lado.
+    pub forward_far: bool,
+    pub backward_far: bool,
     /// Hay selectores con `:empty`.
     pub empty: bool,
     /// Alguna de esas dependencias alcanza tambien a los descendientes del hermano.
     pub sibling_subtree: bool,
+    /// Nombres que exigen los sujetos de esas reglas, para no recalcular el subarbol entero del
+    /// hermano (`body:last-child .menu`); `sibling_any` si alguno no exige ninguno.
+    pub sibling_targets: FastMap<u32, ()>,
+    pub sibling_any: bool,
     pub has: bool,
     /// Algun argumento de `:has()` puede cambiar de resultado con cualquier nodo.
     has_any: bool,
@@ -97,8 +106,11 @@ pub(crate) struct Deps {
     has_siblings: bool,
     /// Algun `:has()` no esta en el sujeto: su resultado afecta tambien a los descendientes.
     has_subtree: bool,
-    /// Casos que no se acotan (`:has()` anidados, o seguidos de un combinador de hermanos).
-    has_complex: bool,
+    /// Algun `:has()` va seguido de un combinador de hermanos (`.a:has(.x) + .b`): su resultado
+    /// afecta tambien a los hermanos posteriores del ancla y a sus descendientes. Los `:has()`
+    /// anidados no piden nada mas: sus anclas tambien estan entre los ancestros del cambio y sus
+    /// hermanos anteriores.
+    has_later: bool,
     /// Conjuntos de invalidacion: para cada nombre que algun selector pide a un ancestro del
     /// sujeto (`.abierto .menu`), los nombres que exigen esos sujetos (`.menu`); `None` si
     /// alguno no exige ninguno. Al cambiar `.abierto` en `<html>` basta con recalcular los
@@ -181,11 +193,10 @@ impl Deps {
         self.has_subject_any || has_name(&self.has_subject_keys, e)
     }
 
-    /// Como se acota lo que invalida un cambio dentro de un `:has()`: `None` si no se puede
-    /// (hay que recalcular todo); si no, si el ancla puede ser un hermano anterior y si arrastra
-    /// a sus descendientes.
-    pub fn has_reach(&self) -> Option<(bool, bool)> {
-        (!self.has_complex).then_some((self.has_siblings, self.has_subtree))
+    /// Como se acota lo que invalida un cambio dentro de un `:has()`: si el ancla puede ser un
+    /// hermano anterior, si arrastra a sus descendientes y si a sus hermanos posteriores.
+    pub fn has_reach(&self) -> (bool, bool, bool) {
+        (self.has_siblings, self.has_subtree, self.has_later)
     }
 
     /// Insertar o quitar `node`, que iba delante de `next`, puede cambiar el resultado de algun
@@ -268,6 +279,17 @@ impl Deps {
         }
     }
 
+    /// Una dependencia de hermanos que, con `subtree`, alcanza a sus descendientes.
+    fn sibling_reach(&mut self, subtree: bool) {
+        if subtree {
+            self.sibling_subtree = true;
+            match &self.cur_subject {
+                Some(keys) => self.sibling_targets.extend(keys.iter().map(|k| (*k, ()))),
+                None => self.sibling_any = true,
+            }
+        }
+    }
+
     /// Registra el selector de una regla.
     pub fn rule_selector(&mut self, sel: &Selector) {
         let mut keys = Vec::new();
@@ -321,6 +343,12 @@ impl Deps {
         // elemento que el compuesto que lo contiene, y hereda su nombre.
         // Los compuestos van de derecha a izquierda: el primero es el sujeto.
         let inherited = self.cur_key;
+        // Un solo `+` que no esta a su vez entre hermanos solo mira al elemento anterior.
+        let sib = |c: &Compound| matches!(c.combinator, Combinator::NextSibling | Combinator::LaterSibling);
+        let n = sel.compounds.len().saturating_sub(1);
+        let sibs = sel.compounds[..n].iter().filter(|c| sib(c)).count();
+        let near = sibs == 1 && sel.compounds[..n].iter().all(|c| c.combinator != Combinator::LaterSibling) && outer & (DEP_HAS | DEP_SIBLINGS | DEP_ALL_SIBLINGS) == 0;
+        self.forward_far |= sibs > 0 && !near;
         for (i, c) in sel.compounds.iter().enumerate() {
             self.cur_key = best_key(&c.parts).or(if i == 0 { inherited } else { None });
             if i > 0 {
@@ -330,7 +358,7 @@ impl Deps {
                         self.forward = true;
                         // El compuesto de la derecha no es el sujeto: el cambio de un
                         // hermano llega a descendientes de otro.
-                        self.sibling_subtree |= i > 1 || outer != DEP_SELF;
+                        self.sibling_reach(i > 1 || outer != DEP_SELF);
                         DEP_SIBLINGS
                     }
                 };
@@ -344,7 +372,7 @@ impl Deps {
                 }
                 self.has_subject_keys.extend(keys.into_iter().map(|k| (k, ())));
                 self.has_subtree |= i != 0 || outer != DEP_SELF;
-                self.has_complex |= outer & DEP_HAS != 0 || i > 0 && matches!(sel.compounds[i - 1].combinator, Combinator::NextSibling | Combinator::LaterSibling);
+                self.has_later |= i > 0 && matches!(sel.compounds[i - 1].combinator, Combinator::NextSibling | Combinator::LaterSibling);
             }
             for p in c.parts.iter() {
                 self.simple(p, scope);
@@ -392,10 +420,10 @@ impl Deps {
                 self.cur_subject = subject;
             }
             Simple::Nth(n) => {
-                self.sibling_subtree |= scope != DEP_SELF;
+                self.sibling_reach(scope != DEP_SELF);
                 match n.kind {
-                    NthKind::Child | NthKind::OfType => self.forward = true,
-                    NthKind::LastChild | NthKind::LastOfType => self.backward = true,
+                    NthKind::Child | NthKind::OfType => (self.forward, self.forward_far) = (true, true),
+                    NthKind::LastChild | NthKind::LastOfType => (self.backward, self.backward_far) = (true, true),
                 }
                 if let Some(of) = &n.of {
                     let siblings = match n.kind {
@@ -449,18 +477,25 @@ impl Deps {
                 P::Playing | P::Paused => self.add_state(F::PLAYING, scope),
                 P::Open => self.add_attrs(&["open"], scope),
                 P::Empty => self.empty = true,
+                // `:first-child`, `:last-child` y `:only-child` solo cambian en el elemento contiguo al
+                // nodo insertado o quitado, salvo que a su vez los mire un hermano.
                 P::FirstChild | P::FirstOfType => {
                     self.forward = true;
-                    self.sibling_subtree |= scope != DEP_SELF;
+                    self.forward_far |= *p == P::FirstOfType || scope & (DEP_HAS | DEP_SIBLINGS | DEP_ALL_SIBLINGS) != 0;
+                    self.sibling_reach(scope != DEP_SELF);
                 }
                 P::LastChild | P::LastOfType => {
                     self.backward = true;
-                    self.sibling_subtree |= scope != DEP_SELF;
+                    self.backward_far |= *p == P::LastOfType || scope & (DEP_HAS | DEP_SIBLINGS | DEP_ALL_SIBLINGS) != 0;
+                    self.sibling_reach(scope != DEP_SELF);
                 }
                 P::OnlyChild | P::OnlyOfType => {
                     self.forward = true;
                     self.backward = true;
-                    self.sibling_subtree |= scope != DEP_SELF;
+                    let far = *p == P::OnlyOfType || scope & (DEP_HAS | DEP_SIBLINGS | DEP_ALL_SIBLINGS) != 0;
+                    self.forward_far |= far;
+                    self.backward_far |= far;
+                    self.sibling_reach(scope != DEP_SELF);
                 }
                 P::Root | P::Scope => {}
             },
@@ -475,27 +510,74 @@ impl Deps {
 }
 
 /// Nombre que un elemento necesita para cumplir `s`, si es de los que piden uno.
-/// Nombres de los que los sujetos de todas las reglas de `sheet` exigen alguno: solo a los
-/// elementos que tienen uno puede afectarles la hoja. `None` si alguna regla puede aplicarse a
-/// cualquiera o la hoja trae algo mas que reglas de estilo (fuentes, animaciones, capas,
-/// importaciones, anidamiento o `:has()`), que pide recalcular todo.
-pub(crate) fn sheet_subject_keys(sheet: &StyleSheet) -> Option<FastMap<u32, ()>> {
-    fn walk(rules: &[CssRule], out: &mut FastMap<u32, ()>, depth: u32) -> bool {
-        rules.iter().all(|r| match r {
-            CssRule::Style(s) => {
-                s.rules.is_empty()
-                    && s.selectors.0.iter().all(|sel| {
-                        let mut keys = Vec::new();
-                        let ok = !sel.compounds.iter().any(|c| c.parts.iter().any(contains_has)) && sel.compounds.first().is_some_and(|c| subject_keys(&c.parts, &mut keys, 0));
-                        out.extend(keys.into_iter().map(|k| (k, ())));
-                        ok
-                    })
+/// Elementos a los que puede afectar anadir o quitar una hoja: los que tienen alguno de `names`,
+/// los que tienen alguno de `subtrees` con todo su subarbol y, con `root`, la raiz.
+#[derive(Default)]
+pub(crate) struct SheetKeys {
+    pub names: FastMap<u32, ()>,
+    pub subtrees: FastMap<u32, ()>,
+    pub root: bool,
+}
+
+impl SheetKeys {
+    pub fn extend(&mut self, other: SheetKeys) {
+        self.names.extend(other.names);
+        self.subtrees.extend(other.subtrees);
+        self.root |= other.root;
+    }
+    /// El elemento `e`, que es la raiz si `is_root`, puede verse afectado: `Some(subarbol)`.
+    pub fn affects(&self, e: &Element, is_root: bool) -> Option<bool> {
+        if has_name(&self.subtrees, e) {
+            Some(true)
+        } else {
+            (is_root && self.root || has_name(&self.names, e)).then_some(false)
+        }
+    }
+}
+
+/// A que elementos puede afectar `sheet` (vease [`SheetKeys`]): los sujetos de todas sus reglas
+/// exigen algun nombre, son `:root`, o son cualquier hijo o descendiente (`.menu > *`) de quien
+/// tiene un nombre. Las fuentes no cambian ningun estilo y las animaciones nuevas solo piden que
+/// se recalcule algo (la raiz) para buscar a quien las usa. `None` si alguna regla puede aplicarse
+/// a cualquiera o la hoja trae otras cosas (capas, importaciones, anidamiento o `:has()`), que
+/// piden recalcular todo.
+pub(crate) fn sheet_subject_keys(sheet: &StyleSheet) -> Option<SheetKeys> {
+    fn selector(sel: &crate::selector::Selector, out: &mut SheetKeys) -> bool {
+        if sel.compounds.iter().any(|c| c.parts.iter().any(contains_has)) {
+            return false;
+        }
+        let Some(subject) = sel.compounds.first() else { return false };
+        let mut keys = Vec::new();
+        if subject_keys(&subject.parts, &mut keys, 0) {
+            out.names.extend(keys.into_iter().map(|k| (k, ())));
+            return true;
+        }
+        if subject.parts.iter().any(|p| matches!(p, Simple::Pseudo(crate::selector::PseudoClass::Root))) {
+            out.root = true;
+            return true;
+        }
+        let parent = sel.compounds.get(1).filter(|_| matches!(subject.combinator, Combinator::Child | Combinator::Descendant));
+        match parent.and_then(|c| best_key(&c.parts)) {
+            Some(k) => {
+                out.subtrees.insert(k, ());
+                true
             }
+            None => false,
+        }
+    }
+    fn walk(rules: &[CssRule], out: &mut SheetKeys, depth: u32) -> bool {
+        rules.iter().all(|r| match r {
+            CssRule::Style(s) => s.rules.is_empty() && s.selectors.0.iter().all(|sel| selector(sel, out)),
             CssRule::Media { rules, .. } | CssRule::Supports { rules, .. } => depth < 8 && walk(rules, out, depth + 1),
+            CssRule::FontFace(_) => true,
+            CssRule::Keyframes(_) => {
+                out.root = true;
+                true
+            }
             _ => false,
         })
     }
-    let mut out = FastMap::default();
+    let mut out = SheetKeys::default();
     walk(&sheet.rules, &mut out, 0).then_some(out)
 }
 

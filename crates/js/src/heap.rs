@@ -410,6 +410,8 @@ pub(crate) struct Source {
     pub text: SrcText,
     /// Posicion de inicio de cada linea.
     pub lines: Vec<u32>,
+    /// Funciones aplazadas ya compiladas en otro hilo.
+    pub pre: Option<std::sync::Arc<crate::eval::PreMap>>,
 }
 impl Source {
     pub fn new(name: &str, text: &[u16]) -> Source {
@@ -425,7 +427,7 @@ impl Source {
             }
             i += 1;
         }
-        Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines }
+        Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines, pre: None }
     }
     /// Linea y columna, ambas desde 1.
     pub fn line_col(&self, pos: u32) -> (u32, u32) {

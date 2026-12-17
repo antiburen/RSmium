@@ -2,10 +2,77 @@
 //! normalizacion de marcas, union arabe, GSUB, GPOS (o kern clasico) y posicionamiento
 //! de marcas de respaldo.
 
-use crate::font::layout::{self, Buffer, CLASS_BASE, CLASS_MARK, Ctx, FeatureRequest, Gdef, GlyphInfo, GlyphPos};
+use crate::font::layout::{self, Buffer, CLASS_BASE, CLASS_MARK, Ctx, FeatureRequest, Gdef, GlyphInfo, GlyphPos, PlannedLookup};
 use crate::font::reader::off16;
 use crate::font::{Font, Tag, gpos, gsub, kern};
 use crate::unicode::{self, Script, gc, jt};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Lo que se decide una vez por fuente, escritura, idioma y direccion: que consultas de GSUB y
+/// GPOS se aplican y si la fuente trae `kern` y `mark` para esa escritura. Leerlo de las tablas
+/// en cada palabra costaba tanto como darle forma.
+struct Plan {
+    gsub: Vec<PlannedLookup>,
+    gpos: Vec<PlannedLookup>,
+    has_kern: bool,
+    has_mark: bool,
+}
+
+/// Planes guardados por hilo, como mucho estos.
+const MAX_PLANS: usize = 256;
+
+/// Fuente, escritura, idioma y direccion.
+type PlanKey = (u64, Script, Option<Tag>, bool);
+
+thread_local! {
+    static PLANS: RefCell<HashMap<PlanKey, Rc<Plan>>> = RefCell::new(HashMap::new());
+}
+
+fn make_plan(font: &Font, params: &ShapeParams, joining: bool) -> Plan {
+    let feats = plan_features(params, joining);
+    let mut scripts = params.script.ot_tags();
+    if params.script.is_neutral() {
+        scripts = vec![Tag(*b"DFLT")];
+    }
+    let coords = font.coords();
+    let mut plan = Plan { gsub: Vec::new(), gpos: Vec::new(), has_kern: false, has_mark: false };
+    if let Some(d) = font.table(Tag(*b"GSUB")) {
+        let gs: Vec<FeatureRequest> = feats.iter().copied().filter(|f| f.stage < 20).collect();
+        plan.gsub = layout::collect_lookups(d, coords, &scripts, params.lang, &gs);
+    }
+    if let Some(d) = font.table(Tag(*b"GPOS")) {
+        let gp: Vec<FeatureRequest> = feats.iter().copied().filter(|f| f.stage >= 20).collect();
+        plan.gpos = layout::collect_lookups(d, coords, &scripts, params.lang, &gp);
+        let has = |f: &[u8; 4]| {
+            let one = [FeatureRequest { tag: Tag(*f), value: 1, mask: 1, stage: 0 }];
+            !layout::collect_lookups(d, coords, &scripts, params.lang, &one).is_empty()
+        };
+        (plan.has_kern, plan.has_mark) = (has(b"kern"), has(b"mark"));
+    }
+    plan
+}
+
+/// Plan de `font` para `params`. Con rasgos del usuario no se guarda.
+fn plan_for(font: &Font, params: &ShapeParams, joining: bool) -> Rc<Plan> {
+    if !params.features.is_empty() {
+        return Rc::new(make_plan(font, params, joining));
+    }
+    let key = (font.key(), params.script, params.lang, params.rtl);
+    if let Some(p) = PLANS.with(|m| m.borrow().get(&key).cloned()) {
+        return p;
+    }
+    let p = Rc::new(make_plan(font, params, joining));
+    PLANS.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= MAX_PLANS {
+            m.clear();
+        }
+        m.insert(key, p.clone());
+    });
+    p
+}
 
 /// Glifo posicionado en pixeles (y hacia abajo).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -281,20 +348,14 @@ pub fn shape(font: &Font, text: &str, base: u32, params: &ShapeParams) -> Vec<Sh
         }
     }
     let mut buf = Buffer::new(info, params.rtl);
-    let feats = plan_features(params, joining);
-    let mut scripts = params.script.ot_tags();
-    if params.script.is_neutral() {
-        scripts = vec![Tag(*b"DFLT")];
-    }
+    let plan = plan_for(font, params, joining);
     let coords = font.coords();
     // GSUB.
     if let Some(d) = font.table(Tag(*b"GSUB"))
         && let Some(ll) = off16(d, 0, 8)
     {
-        let gs: Vec<FeatureRequest> = feats.iter().copied().filter(|f| f.stage < 20).collect();
-        let lookups = layout::collect_lookups(d, coords, &scripts, params.lang, &gs);
         let ctx = Ctx { d, lookup_list: ll, gdef, coords };
-        for l in lookups {
+        for l in &plan.gsub {
             gsub::apply_lookup(&ctx, &mut buf, l.index, l.mask, l.value);
         }
     }
@@ -305,20 +366,10 @@ pub fn shape(font: &Font, text: &str, base: u32, params: &ShapeParams) -> Vec<Sh
     if let Some(d) = font.table(Tag(*b"GPOS"))
         && let Some(ll) = off16(d, 0, 8)
     {
-        let gp: Vec<FeatureRequest> = feats.iter().copied().filter(|f| f.stage >= 20).collect();
-        let lookups = layout::collect_lookups(d, coords, &scripts, params.lang, &gp);
-        // Comprueba si hay kern/mark en el script.
-        for f in [b"kern", b"mark"] {
-            let one = [FeatureRequest { tag: Tag(*f), value: 1, mask: 1, stage: 0 }];
-            let any = !layout::collect_lookups(d, coords, &scripts, params.lang, &one).is_empty();
-            if f == b"kern" {
-                has_kern_feature = any;
-            } else {
-                has_mark_feature = any;
-            }
-        }
+        // Si hay kern/mark en el script.
+        (has_kern_feature, has_mark_feature) = (plan.has_kern, plan.has_mark);
         let ctx = Ctx { d, lookup_list: ll, gdef, coords };
-        for l in lookups {
+        for l in &plan.gpos {
             gpos::apply_lookup(&ctx, &mut buf, l.index, l.mask);
         }
     }

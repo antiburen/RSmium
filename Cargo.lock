@@ -125,7 +125,25 @@ dependencies = [
  "rsm-idb",
  "rsm-js",
  "rsm-media",
+ "rsm-sys",
  "rsm-url",
+ "rsm-webgl",
+ "rsm-webgl-gpu",
+]
+
+[[package]]
+name = "rsm-webgl"
+version = "0.1.0"
+dependencies = [
+ "rsm-sys",
+]
+
+[[package]]
+name = "rsm-webgl-gpu"
+version = "0.1.0"
+dependencies = [
+ "rsm-sys",
+ "rsm-webgl",
 ]
 
 [[package]]
@@ -148,4 +166,6 @@ dependencies = [
  "rsm-text",
  "rsm-url",
  "rsm-webapi",
+ "rsm-webgl",
+ "rsm-webgl-gpu",
 ]

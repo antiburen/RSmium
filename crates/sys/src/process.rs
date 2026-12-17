@@ -136,6 +136,14 @@ pub fn raise_current_thread() -> io::Result<()> {
     w32::check(unsafe { k32::SetThreadPriority(k32::GetCurrentThread(), THREAD_PRIORITY_HIGHEST) })
 }
 
+/// Baja un nivel, dentro de su proceso, la prioridad del hilo actual: para trabajo de fondo que
+/// no debe quitarle tiempo al hilo principal.
+pub fn lower_current_thread() -> io::Result<()> {
+    const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+    // SAFETY: pseudo-handle del hilo actual, siempre valido.
+    w32::check(unsafe { k32::SetThreadPriority(k32::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) })
+}
+
 fn filetime(f: &k32::FILETIME) -> std::time::Duration {
     std::time::Duration::from_nanos(((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)).saturating_mul(100))
 }

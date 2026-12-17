@@ -140,6 +140,8 @@ struct Services {
     origin: String,
     history_length: u32,
     out: VecDeque<Out>,
+    /// Pagina y documento en cuyo nombre se abren los contextos WebGL.
+    gl: (p::PageId, p::DocumentId),
 }
 
 impl Services {
@@ -209,6 +211,12 @@ impl e::ThreadCrypto for SysCrypto {
 }
 
 impl e::ScriptServices for Services {
+    fn webgl_supported(&mut self) -> bool {
+        super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
+    }
+    fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
+        Some(super::webgl::link()?.backend(self.gl.0, self.gl.1))
+    }
     fn thread_crypto(&mut self) -> Option<std::sync::Arc<dyn e::ThreadCrypto>> {
         Some(std::sync::Arc::new(SysCrypto))
     }
@@ -855,6 +863,7 @@ impl PageEngine for Engine {
         }
         let script = {
             let mut s = self.services.borrow_mut();
+            s.gl = (host.page(), doc);
             s.out.clear();
             s.local.clear();
             (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);

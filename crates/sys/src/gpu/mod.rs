@@ -12,6 +12,7 @@
 
 mod compose;
 mod d3d;
+pub mod gl;
 mod present;
 
 pub use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle};

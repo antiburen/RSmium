@@ -7,6 +7,15 @@ incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior 
 Contando como fallo las 8 698 omitidas por características no soportadas, 82,03 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
 
+Compilación fuera del hilo que ejecuta (`Prepared`): el análisis y la compilación no dependen del heap, así que un
+script o módulo se prepara en otro hilo y el runtime solo lo carga y lo ejecuta, con el mismo resultado y los mismos
+errores. El motor lo usa con los scripts y módulos externos de 4 KiB o más: hasta que se compilan no están listos y la
+página sigue con lo suyo. Hay como mucho 3 hilos de compilación por proceso, con la pila amplia del análisis, prioridad
+por debajo de la normal y dos colas: lo que espera para ejecutarse va antes. La API permite además compilar allí por
+adelantado las funciones aplazadas (`Prepared::lazy_work`), cediendo a lo urgente; el motor no lo usa, porque dejaba
+7-10 MB más por página aun soltando lo no usado al acabar la carga. No hay caché de código: el bytecode no se guarda
+entre cargas.
+
 `Intl` (ECMA-402): 1 007 de 1 075 pruebas aplicables de `intl402` (93,67 %); contando como fallo las 2 346 omitidas (casi
 todas de `Temporal`), 29,44 %. Contrastado además con Chrome 159 en 1 539 expresiones propias: 1 520 coinciden y las
 otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Collator`, `NumberFormat`, `DateTimeFormat`,
