@@ -201,7 +201,7 @@ fn import_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Err(dom_err(cx, rt, "NotSupportedError", "The node provided is a document, which may not be imported."));
     }
     let deep = to_bool(rt, call.arg(1));
-    let c = domcore::clone_node(cx, rt, n, deep)?;
+    let c = domcore::clone_node_for(cx, rt, n, deep, true)?;
     if doc != cx.doc().root() {
         cx.s.borrow_mut().owner_doc.insert(c, doc);
     } else {
