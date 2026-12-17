@@ -118,13 +118,16 @@ fn script_time(script: &str) -> Duration {
 fn assert_not_hung(o: &Outcome, script: &str) {
     assert_eq!(o.code, 0, "la aplicacion debe terminar bien");
     let gpu_waits = script.lines().filter(|l| l.trim() == "esperar_gpu").count() as u32;
-    let budget = script_time(script) + Duration::from_secs(20) + Duration::from_secs(40) * gpu_waits;
+    let long: u64 = script.lines().filter_map(|l| l.trim().strip_prefix("esperar_gpu ")).filter_map(|v| v.trim().parse::<u64>().ok()).sum();
+    let budget = script_time(script) + Duration::from_secs(20) + Duration::from_secs(40) * gpu_waits + Duration::from_secs(long);
     assert!(o.elapsed < budget, "la interfaz se bloqueo: {:?} con {:?} de esperas", o.elapsed, script_time(script));
 }
 
 /// Capturas frecuentes mientras el proceso de GPU falla: ninguna sale sin pintar. Al final se
-/// espera a que la GPU quede en uso o desactivada (lanzar un binario recien compilado puede
-/// tardar: el antivirus lo examina la primera vez).
+/// espera a que la GPU quede en uso o desactivada. Desactivarla lleva tres ciclos de lanzar el
+/// proceso y verlo fallar: con el equipo saturado, cada lanzamiento puede llegar al plazo de
+/// arranque (30 s) mas el del latido (3 s), asi que se espera hasta 3 x 35 s. La interfaz no
+/// espera nada de eso: lo comprueba `max_block`.
 const FAILING: &str = "esperar 1500
 gpu gpu.txt
 capturar a.png
@@ -140,7 +143,7 @@ esperar 3000
 capturar f.png
 esperar 3000
 capturar g.png
-esperar_gpu
+esperar_gpu 110
 gpu gpu.txt
 capturar h.png
 salir

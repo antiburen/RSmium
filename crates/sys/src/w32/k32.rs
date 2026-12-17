@@ -440,6 +440,7 @@ unsafe extern "system" {
     pub fn CreateMemoryResourceNotification(kind: i32) -> HANDLE;
     pub fn QueryMemoryResourceNotification(h: HANDLE, state: *mut BOOL) -> BOOL;
     pub fn CreateMutexW(sa: *const SECURITY_ATTRIBUTES, owner: BOOL, name: *const u16) -> HANDLE;
+    pub fn ReleaseMutex(m: HANDLE) -> BOOL;
     pub fn SetPriorityClass(h: HANDLE, class: u32) -> BOOL;
     pub fn GetCurrentThread() -> HANDLE;
     pub fn SetThreadPriority(h: HANDLE, priority: i32) -> BOOL;
