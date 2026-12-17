@@ -207,7 +207,8 @@ struct State<'a> {
     ui: &'a Ui,
     forms: Ref<'a, Forms>,
     doc: &'a Document,
-    within: HashSet<NodeId>,
+    /// El foco y sus ancestros: pocos, y se consulta por cada elemento.
+    within: Vec<NodeId>,
 }
 
 impl ElementState for State<'_> {
@@ -287,6 +288,10 @@ pub(crate) struct View {
     animate: bool,
     /// El layout hay que revisarlo aunque no cambien los estilos.
     relayout: bool,
+    /// Se recalcularon estilos para leerlos (`flush_style`) y el layout aun no los ha visto.
+    style_pending: bool,
+    /// Pasadas de layout hechas (para pruebas y diagnostico).
+    pub layout_passes: u64,
     /// Ya hubo una pasada completa: los avisos del DOM sirven de algo.
     laid_out: bool,
     check_fonts: bool,
@@ -357,6 +362,8 @@ impl View {
             dirty: true,
             animate: false,
             relayout: true,
+            style_pending: false,
+            layout_passes: 0,
             laid_out: false,
             check_fonts: true,
             style_gen: 0,
@@ -610,10 +617,21 @@ impl View {
 
     // --- Calculo ---
 
-    /// Pone al dia estilos y layout. Es barato si no hay nada pendiente.
-    pub fn flush(&mut self, doc: &Document, now: Instant) {
+    /// Pone al dia solo los estilos, para leerlos (`getComputedStyle`) sin esperar al layout. Con
+    /// consultas de contenedor, que dependen del layout, lo pone todo al dia.
+    pub fn flush_style(&mut self, doc: &Document, now: Instant) {
+        if !self.laid_out || self.styles.uses_container_queries() {
+            return self.flush(doc, now);
+        }
         self.root = doc.document_element();
         self.sync_shadow(doc);
+        if self.restyle_step(doc, now) != StyleChange::None {
+            self.style_pending = true;
+        }
+    }
+
+    /// Recalcula estilos y animaciones pendientes. Devuelve si cambio algo.
+    fn restyle_step(&mut self, doc: &Document, now: Instant) -> StyleChange {
         let mut change = StyleChange::None;
         if self.dirty {
             self.dirty = false;
@@ -643,6 +661,18 @@ impl View {
             let st = state(&self.ui, &self.shared, doc);
             crate::svg::page_hidden_styles(doc, &mut self.styles, &st, &mut self.svg_hidden.1);
         }
+        change
+    }
+
+    /// Pone al dia estilos y layout. Es barato si no hay nada pendiente.
+    pub fn flush(&mut self, doc: &Document, now: Instant) {
+        self.root = doc.document_element();
+        self.sync_shadow(doc);
+        let mut change = self.restyle_step(doc, now);
+        // Estilos recalculados antes solo para leerlos: el layout aun no los ha visto.
+        if std::mem::take(&mut self.style_pending) {
+            change = StyleChange::Unknown;
+        }
         if change == StyleChange::None && !self.relayout && self.laid_out {
             return;
         }
@@ -652,6 +682,7 @@ impl View {
             self.check_fonts |= self.fonts.take_stale();
         }
         let first = !self.laid_out;
+        self.layout_passes += 1;
         self.relayout = false;
         self.laid_out = true;
         self.layout.update(doc, &self.styles, if first { StyleChange::Unknown } else { change });
@@ -701,7 +732,7 @@ impl View {
 
     /// Queda algo por recalcular.
     pub fn pending(&self) -> bool {
-        self.dirty || self.relayout || self.animate || self.canvas.stale || self.canvas.order.is_some()
+        self.dirty || self.relayout || self.style_pending || self.animate || self.canvas.stale || self.canvas.order.is_some()
     }
 
     // --- Recursos ---

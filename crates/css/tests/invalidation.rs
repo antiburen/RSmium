@@ -641,6 +641,8 @@ fn random_mutations_with_has_match_a_full_restyle() {
         "div:has(.a:not(.b > *)) { top: 1px } div:has(:empty) { left: 1px } p:has(p:has(+ .e)) { right: 1px }",
         // Anclas seguidas de un combinador de hermanos.
         ".a:has(.b) + p { top: 1px } .c:has(> .d) ~ div span { left: 1px } :is(.e:has(.a) + .b) .c { right: 1px }",
+        // Dependencias de hermanos que bajan hasta un sujeto sin nombre (como apple.com).
+        ".a:first-child .b + * { top: 1px } .c ~ div .d ~ * { left: 1px } p:last-child .e > * { right: 1px } .b:nth-child(2) .c * { bottom: 1px }",
         // Atributos dentro de `:has()` con un nombre (como apple.com) y sin el.
         ".d:has(.a[style=\"top: 1px\"]) { top: 1px } div:has(> [style]) p { left: 1px } :not(.b:has(.c[title])) { right: 1px }",
     ];
@@ -674,6 +676,60 @@ fn style_changes_reach_has_only_from_elements_that_can_match() {
     e.attribute_changed(&doc, p3, "style", Some("display: none;"));
     e.restyle(&doc, &NoState);
     assert_eq!(value(&doc, &e, "box", "left"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// Un `:has()` seguido de un combinador de hermanos (`.a:has(.x) + div .t`) recalcula, de los
+/// hermanos posteriores del ancla, a los posibles sujetos, no sus subarboles enteros.
+#[test]
+fn has_before_a_sibling_combinator_restyles_only_its_subjects() {
+    let css = ".box:has(.x) + div .t { left: 1px } i { top: 1px }";
+    let mut html = String::from("<html><body id=body><div id=box class=box><p id=p1>a</p></div><div id=other><span id=t class=t>t</span>");
+    for _ in 0..50 {
+        html.push_str("<i>x</i>");
+    }
+    html.push_str("</div></body></html>");
+    let mut doc = dom(&html);
+    let mut e = engine_with(&doc, css);
+    let p1 = by_id(&doc, "p1");
+    set_attr(&mut doc, &mut e, p1, "class", "x");
+    // `#box`, `p1`, `#other` y `.t`; no los cincuenta `i`.
+    let n = e.restyle(&doc, &NoState).elements;
+    assert!(n < 10, "recalculados {n}");
+    assert_eq!(value(&doc, &e, "t", "left"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    set_attr(&mut doc, &mut e, p1, "class", "");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "t", "left"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// `.icon-card:first-child .headline + *` (apple.com): el sujeto no tiene nombre; un cambio entre
+/// hermanos recalcula de sus subarboles los que siguen a un `.headline`, no todo.
+#[test]
+fn sibling_changes_with_a_nameless_subject_stay_narrow() {
+    let css = ".card:first-child .head + * { left: 1px } .card .box > * { top: 1px }";
+    let mut html = String::from("<html><body id=body><div id=list>");
+    for i in 0..2 {
+        html.push_str(&format!("<div class=card id=c{i}><h2 class=head>t</h2><p id=p{i}>x</p>"));
+        for _ in 0..40 {
+            html.push_str("<i>y</i>");
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("</div></body></html>");
+    let mut doc = dom(&html);
+    let mut e = engine_with(&doc, css);
+    assert_eq!(value(&doc, &e, "p0", "left"), "1px");
+    // Un elemento nuevo delante: `#c0` deja de ser el primero.
+    let list = by_id(&doc, "list");
+    let first = doc.children(list).next();
+    let n = doc.create_element("div");
+    doc.insert_before(list, n, first).unwrap();
+    e.node_inserted(&doc, n);
+    let count = e.restyle(&doc, &NoState).elements;
+    assert!(count < 20, "recalculados {count}");
+    assert_eq!(value(&doc, &e, "p0", "left"), "auto");
     assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
 

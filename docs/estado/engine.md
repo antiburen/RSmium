@@ -57,6 +57,8 @@ No soportado o pendiente:
   segunda cifra es `load`; aquí, además, que no quede trabajo en otros hilos.
 - Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
   basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
+- `getComputedStyle` recalcula los estilos pendientes sin forzar el layout, salvo para valores que dependen de él
+  (`width`, `height`, pistas de grid) o con consultas de contenedor.
 - Transiciones y animaciones CSS avisan con todos sus eventos (`transitionrun/start/end/cancel`, `animationstart/iteration/end/cancel`)
   con `propertyName` o `animationName` y `elapsedTime`; una transición interrumpida sigue desde el valor que mostraba y, al
   invertirse, se acorta como en la especificación. Sin eventos ni transiciones en pseudoelementos.

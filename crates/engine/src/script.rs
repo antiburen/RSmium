@@ -491,17 +491,21 @@ impl w::Host for Bridge {
     }
 
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
-        self.fresh(doc, None, |v| match pseudo {
-            None => v.styles.style(node),
-            Some(p) => {
-                let p = match p.trim_start_matches(':') {
-                    "before" => PseudoElement::Before,
-                    "after" => PseudoElement::After,
-                    "marker" => PseudoElement::Marker,
-                    "placeholder" => PseudoElement::Placeholder,
-                    _ => return None,
-                };
-                v.styles.pseudo_style(node, p)
+        // Los valores computados no dependen del layout: no hace falta esperarlo.
+        self.view(None, |v, now| {
+            v.flush_style(doc, now);
+            match pseudo {
+                None => v.styles.style(node),
+                Some(p) => {
+                    let p = match p.trim_start_matches(':') {
+                        "before" => PseudoElement::Before,
+                        "after" => PseudoElement::After,
+                        "marker" => PseudoElement::Marker,
+                        "placeholder" => PseudoElement::Placeholder,
+                        _ => return None,
+                    };
+                    v.styles.pseudo_style(node, p)
+                }
             }
         })
     }
