@@ -3,7 +3,7 @@
 //! Sirve para generar los archivos de prueba: usa los codificadores de Windows a traves del
 //! registro, asi que solo funciona fuera del sandbox.
 
-use super::com::{self, Attrs, ComPtr, GUID, com_call, hr_check};
+use super::com::{self, Attrs, ComPtr, GUID, com_call, fourcc, hr_check};
 use super::mf::*;
 use crate::w32::{self, HRESULT};
 use std::ffi::c_void;
@@ -11,6 +11,9 @@ use std::io;
 use std::path::Path;
 
 const MF_TRANSCODE_CONTAINERTYPE: GUID = com::guid(0x150ff23f, 0x4abc, 0x478b, [0xac, 0x4f, 0xe1, 0x91, 0x6f, 0xba, 0x1c, 0xca]);
+/// MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: permite codificadores de hardware (el de HEVC
+/// solo existe asi en la mayoria de equipos).
+const MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: GUID = com::guid(0xa634a91c, 0x822b, 0x41b9, [0xa4, 0x94, 0x4d, 0xe4, 0x64, 0x36, 0x12, 0xb0]);
 const CONTAINER_FMPEG4: GUID = com::guid(0x9ba876f1, 0x419f, 0x4b77, [0xa1, 0xe0, 0x35, 0x95, 0x9d, 0x9d, 0x40, 0x04]);
 
 /// Escritor de un archivo; el contenedor sale de la extension (`.mp4`, `.m4a`, `.mp3`).
@@ -28,21 +31,32 @@ fn media_type() -> io::Result<ComPtr> {
 
 impl MediaWriter {
     pub fn create(path: &Path) -> io::Result<MediaWriter> {
-        Self::open(path, false)
+        Self::open(path, false, false)
+    }
+
+    /// Como [`Self::create`], con codificadores de hardware (para HEVC: Windows no trae
+    /// codificador HEVC por software). Falla al anadir el flujo si no hay ninguno.
+    pub fn create_with_hardware(path: &Path) -> io::Result<MediaWriter> {
+        Self::open(path, false, true)
     }
 
     /// MP4 fragmentado (`moov` sin muestras y despues `moof` + `mdat`), como los de DASH.
     pub fn create_fragmented(path: &Path) -> io::Result<MediaWriter> {
-        Self::open(path, true)
+        Self::open(path, true, false)
     }
 
-    fn open(path: &Path, fragmented: bool) -> io::Result<MediaWriter> {
+    fn open(path: &Path, fragmented: bool, hardware: bool) -> io::Result<MediaWriter> {
         com::mf_startup()?;
         let api = com::Mfreadwrite::get()?;
         let url = w32::wide(path)?;
-        let attrs = if fragmented {
+        let attrs = if fragmented || hardware {
             let t = media_type()?;
-            Attrs(&t).set_guid(&MF_TRANSCODE_CONTAINERTYPE, &CONTAINER_FMPEG4)?;
+            if fragmented {
+                Attrs(&t).set_guid(&MF_TRANSCODE_CONTAINERTYPE, &CONTAINER_FMPEG4)?;
+            }
+            if hardware {
+                Attrs(&t).set_u32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            }
             Some(t)
         } else {
             None
@@ -68,6 +82,15 @@ impl MediaWriter {
 
     /// Flujo de video H.264 alimentado con fotogramas NV12 de `width`x`height`.
     pub fn add_h264(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32> {
+        self.add_video(&SUB_H264, width, height, fps, bitrate)
+    }
+
+    /// Flujo de video HEVC (necesita un codificador de hardware: [`Self::create_with_hardware`]).
+    pub fn add_hevc(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32> {
+        self.add_video(&fourcc(0x4356_4548), width, height, fps, bitrate)
+    }
+
+    fn add_video(&mut self, codec: &GUID, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32> {
         let make = |sub: &GUID| -> io::Result<ComPtr> {
             let t = media_type()?;
             let a = Attrs(&t);
@@ -79,7 +102,7 @@ impl MediaWriter {
             a.set_u32(&MF_MT_INTERLACE_MODE, 2)?;
             Ok(t)
         };
-        let out = make(&SUB_H264)?;
+        let out = make(codec)?;
         Attrs(&out).set_u32(&MF_MT_AVG_BITRATE, bitrate)?;
         let input = make(&SUB_NV12)?;
         self.add(&out, &input)

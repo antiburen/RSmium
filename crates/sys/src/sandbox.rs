@@ -323,9 +323,12 @@ impl AppContainerSid {
         // se crea la primera vez, sin capacidades; si ya existe se deriva el SID.
         // SAFETY: cadenas validas terminadas en NUL; sin capacidades; `sid` recibe un SID
         // que se libera con FreeSid.
-        // La creacion concurrente del mismo perfil devuelve E_UNEXPECTED: se serializa.
+        // La creacion concurrente del mismo perfil falla de formas variadas (E_UNEXPECTED, acceso
+        // denegado, entorno incorrecto, archivo en uso): se serializa dentro del proceso y,
+        // con un mutex con nombre, entre todos los procesos de la sesion que lancen hijos.
         static PROFILE_LOCK: Mutex<()> = Mutex::new(());
         let _g = PROFILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _cross = ProfileMutex::acquire();
         let hr = unsafe { (api.CreateAppContainerProfile)(w.as_ptr(), w.as_ptr(), w.as_ptr(), std::ptr::null(), 0, &mut sid) };
         const HR_ALREADY_EXISTS: i32 = 0x8007_00B7u32 as i32;
         const HR_UNEXPECTED: i32 = 0x8000_FFFFu32 as i32;
@@ -347,6 +350,31 @@ impl Drop for AppContainerSid {
     fn drop(&mut self) {
         // SAFETY: SID devuelto por DeriveAppContainerSidFromAppContainerName.
         unsafe { k32::FreeSid(self.0) };
+    }
+}
+
+/// Mutex con nombre de la sesion alrededor de la creacion de perfiles de AppContainer. Si no se
+/// puede crear o esperar, se sigue sin el (los reintentos de [`launch`] cubren el choque).
+struct ProfileMutex(Option<OwnedHandle>);
+
+impl ProfileMutex {
+    fn acquire() -> ProfileMutex {
+        let Ok(name) = w32::wide("Local\\RSmium.PerfilesAppContainer") else { return ProfileMutex(None) };
+        // SAFETY: nombre terminado en NUL; sin atributos de seguridad; no se toma al crear.
+        let h = unsafe { k32::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        let Ok(h) = w32::owned_or_null(h) else { return ProfileMutex(None) };
+        // SAFETY: handle de mutex valido. WAIT_ABANDONED (0x80) tambien da la propiedad.
+        let r = unsafe { k32::WaitForSingleObject(h.as_raw_handle(), 10_000) };
+        if r == k32::WAIT_OBJECT_0 || r == 0x80 { ProfileMutex(Some(h)) } else { ProfileMutex(None) }
+    }
+}
+
+impl Drop for ProfileMutex {
+    fn drop(&mut self) {
+        if let Some(h) = &self.0 {
+            // SAFETY: este hilo tiene el mutex (se adquirio en `acquire`).
+            unsafe { k32::ReleaseMutex(h.as_raw_handle()) };
+        }
     }
 }
 
@@ -683,7 +711,10 @@ static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 /// El sistema esta tocando a la vez el mismo perfil de AppContainer (otro navegador que
 /// arranca): mientras tanto su carpeta o su clave del registro no existen.
 fn transient(text: &str) -> bool {
-    ["os error 2)", "os error 3)", "os error -2147024894)", "os error -2147024893)", "os error -2147023878)"].iter().any(|c| text.ends_with(c))
+    // 31 (ERROR_GEN_FAILURE) y 0x80070020 (ERROR_SHARING_VIOLATION): CreateProcessAsUserW y el
+    // perfil del AppContainer los devuelven a veces cuando muchos procesos se crean a la vez
+    // (visto con el equipo saturado); al repetirlo funciona.
+    ["os error 2)", "os error 3)", "os error 31)", "os error -2147024864)", "os error -2147024894)", "os error -2147024893)", "os error -2147023878)"].iter().any(|c| text.ends_with(c))
 }
 
 /// Lanza el propio ejecutable aislado. Devuelve el proceso y el extremo del canal del padre.
@@ -996,7 +1027,7 @@ mod tests {
 
     #[test]
     fn only_profile_races_are_retried() {
-        for code in [2, 3, 0x8007_0002u32 as i32, 0x8007_0003u32 as i32, 0x8007_03FAu32 as i32] {
+        for code in [2, 3, 31, 0x8007_0020u32 as i32, 0x8007_0002u32 as i32, 0x8007_0003u32 as i32, 0x8007_03FAu32 as i32] {
             assert!(transient(&ctx("paso", io::Error::from_raw_os_error(code)).to_string()), "{code}");
         }
         for code in [5, 87, 0x8007_0005u32 as i32] {
