@@ -6,6 +6,7 @@
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
+//! `consola <archivo>` (mensajes de consola de la pagina activa),
 //! `memoria <archivo>`, `informe <archivo>`, `descartar <pestana>`, `cerrar_ventana`, `salir`.
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
@@ -159,6 +160,11 @@ impl Runner {
                     let path = self.path(rest);
                     let report = media_report(app, w);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(report.as_bytes()));
+                }
+                "consola" => {
+                    let path = self.path(rest);
+                    let lines = app.windows[w].tab().page.map(|p| app.s.procs.console(p)).unwrap_or_default();
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| lines.iter().try_for_each(|l| writeln!(f, "{l}")));
                 }
                 "informe" => {
                     let path = self.path(rest);

@@ -6,6 +6,7 @@
 //!
 //! Coordenadas: pixeles fisicos de la pagina, con la escala del dispositivo incluida.
 
+pub use rsm_webapi::MseRequest;
 use rsm_gfx::{DisplayList, IRect};
 use rsm_text::FontDb;
 use std::sync::Arc;
@@ -181,7 +182,7 @@ pub struct NavigationRequest {
     pub replace: bool,
 }
 
-pub use rsm_webapi::{PageBudget, WindowRef, validate_message};
+pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]
@@ -195,6 +196,8 @@ pub struct FrameRequest {
     pub referrer_policy: Option<ReferrerPolicy>,
     /// No anade una entrada al historial (la primera carga del marco).
     pub replace: bool,
+    /// `scrolling="no"`: el documento del marco no muestra barras.
+    pub no_scrollbars: bool,
 }
 
 /// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
@@ -209,6 +212,8 @@ pub struct FrameOptions {
     pub name: String,
     /// El atributo `sandbox` del marco impide enviar formularios.
     pub forms_blocked: bool,
+    /// `scrolling="no"` en el elemento del marco: sin barras en el viewport.
+    pub no_scrollbars: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -427,6 +432,14 @@ pub trait Host {
     /// Abre un reproductor para `url`; sus novedades llegan con [`crate::Page::media_event`].
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str) {
         let _ = (player, url, cors, mime);
+    }
+    /// Abre un reproductor alimentado por un `MediaSource` de la pagina (ver [`Self::media_source`]).
+    fn media_open_mse(&mut self, player: u32) {
+        let _ = player;
+    }
+    /// Datos del `MediaSource` de un reproductor abierto con [`Self::media_open_mse`].
+    fn media_source(&mut self, player: u32, request: MseRequest) {
+        let _ = (player, request);
     }
     fn media_command(&mut self, player: u32, command: rsm_media::element::Command) {
         let _ = (player, command);

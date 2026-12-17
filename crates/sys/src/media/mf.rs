@@ -50,6 +50,12 @@ pub(crate) const MF_MT_AUDIO_BITS_PER_SAMPLE: GUID = guid(0xf2deb57f, 0x40fa, 0x
 pub(crate) const MF_MT_AUDIO_BLOCK_ALIGNMENT: GUID = guid(0x322de230, 0x9eeb, 0x43bd, [0xab, 0x7a, 0xff, 0x41, 0x22, 0x51, 0x54, 0x1d]);
 pub(crate) const MF_MT_AUDIO_AVG_BYTES_PER_SECOND: GUID = guid(0x1aab75c8, 0xcfef, 0x451c, [0xab, 0x95, 0xac, 0x03, 0x4b, 0x8e, 0x17, 0x31]);
 const MF_PD_DURATION: GUID = guid(0x6c990d33, 0xbb8e, 0x477a, [0x85, 0x98, 0x0d, 0x5d, 0x96, 0xfc, 0xd8, 0x8a]);
+/// Hilos del decodificador de video (`CODECAPI_AVDecNumWorkerThreads`).
+const CODECAPI_AV_DEC_NUM_WORKER_THREADS: GUID = guid(0x9561c3e8, 0xea9e, 0x4435, [0x9b, 0x1e, 0xa9, 0x3e, 0x69, 0x18, 0x94, 0xd8]);
+const MF_MT_MPEG_SEQUENCE_HEADER: GUID = guid(0x3c036de7, 0x3ad0, 0x4c9e, [0x92, 0x16, 0xee, 0x6d, 0x6a, 0xc2, 0x1c, 0xb3]);
+const MF_MT_USER_DATA: GUID = guid(0xb6bc765f, 0x4c3b, 0x40a4, [0xbd, 0x51, 0x25, 0x35, 0xb6, 0x6f, 0xe0, 0x9d]);
+const MF_MT_AAC_PAYLOAD_TYPE: GUID = guid(0xbfbabe79, 0x7434, 0x4d1c, [0x94, 0xf0, 0x72, 0xa3, 0xb9, 0xe1, 0x71, 0x88]);
+const MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION: GUID = guid(0x7632f0e6, 0x9538, 0x4d61, [0xac, 0xda, 0xea, 0x29, 0xc8, 0xc1, 0x44, 0x56]);
 const MF_SAMPLE_CLEAN_POINT: GUID = guid(0x9cdf01d8, 0xa0f0, 0x43ba, [0xb0, 0x77, 0xea, 0xa0, 0x6c, 0xbd, 0x72, 0x8a]);
 
 pub(crate) const MAJOR_VIDEO: GUID = fourcc(0x7364_6976);
@@ -245,7 +251,42 @@ pub struct Packet {
     sample: ComPtr,
 }
 
+/// Muestra con estos bytes, tiempo y duracion (unidades de 100 ns).
+pub(crate) fn data_sample(data: &[u8], time: i64, duration: i64) -> io::Result<ComPtr> {
+    let api = com::mf_startup()?;
+    let len = u32::try_from(data.len()).ok().filter(|l| *l <= MAX_SAMPLE_BYTES).ok_or_else(|| invalid("muestra demasiado grande"))?;
+    let (mut s, mut b) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: creacion documentada; Lock/Unlock (3 y 4) delimitan la copia a un buffer de `len`
+    // bytes; SetCurrentLength es la 6; AddBuffer, SetSampleTime y SetSampleDuration son 42, 36 y 38.
+    unsafe {
+        let sample = ComPtr::from_out((api.MFCreateSample)(&mut s), s)?;
+        let buffer = ComPtr::from_out((api.MFCreateMemoryBuffer)(len.max(1), &mut b), b)?;
+        let mut p: *mut u8 = std::ptr::null_mut();
+        hr_check(com_call!(buffer.as_ptr(), 3, fn(*mut *mut u8, *mut u32, *mut u32) -> HRESULT, &mut p, std::ptr::null_mut(), std::ptr::null_mut()))?;
+        if p.is_null() {
+            return Err(invalid("buffer de medios invalido"));
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+        com_call!(buffer.as_ptr(), 4, fn() -> HRESULT,);
+        hr_check(com_call!(buffer.as_ptr(), 6, fn(u32) -> HRESULT, len))?;
+        hr_check(com_call!(sample.as_ptr(), 42, fn(*mut c_void) -> HRESULT, buffer.as_ptr()))?;
+        hr_check(com_call!(sample.as_ptr(), 36, fn(i64) -> HRESULT, time))?;
+        hr_check(com_call!(sample.as_ptr(), 38, fn(i64) -> HRESULT, duration))?;
+        Ok(sample)
+    }
+}
+
 impl Packet {
+    /// Muestra comprimida propia (Media Source Extensions): `data` en el formato que espera el
+    /// decodificador (H.264 con codigos de inicio, AAC sin cabecera ADTS).
+    pub fn new(stream: u32, data: &[u8], time: i64, duration: i64, keyframe: bool) -> io::Result<Packet> {
+        let sample = data_sample(data, time, duration.max(0))?;
+        if keyframe {
+            Attrs(&sample).set_u32(&MF_SAMPLE_CLEAN_POINT, 1)?;
+        }
+        Ok(Packet { stream, time, keyframe, sample })
+    }
+
     /// Bytes comprimidos de la muestra.
     pub fn size(&self) -> usize {
         let mut n = 0u32;
@@ -454,11 +495,19 @@ impl Demuxer {
     /// Decodificador de video para el flujo `index`.
     pub fn video_decoder(&self, index: u32) -> io::Result<VideoDecoder> {
         let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;
+        self.video_decoder_with(index, video_threads(info.width, info.height))
+    }
+
+    /// Como [`Self::video_decoder`], con `threads` hilos de decodificacion.
+    pub fn video_decoder_with(&self, index: u32, threads: u32) -> io::Result<VideoDecoder> {
+        let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;
         if info.width == 0 || info.height == 0 || info.width > MAX_VIDEO_SIDE || info.height > MAX_VIDEO_SIDE || u64::from(info.width) * u64::from(info.height) > MAX_VIDEO_PIXELS {
             return Err(invalid("tamano de video no admitido"));
         }
         let (dll, clsid) = info.codec.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "codec de video sin decodificador"))?;
-        let mft = Transform::create(dll, &clsid, &self.native_type(index)?)?;
+        let mft = Transform::create_with(dll, &clsid, &self.native_type(index)?, |a| {
+            let _ = a.set_u32(&CODECAPI_AV_DEC_NUM_WORKER_THREADS, threads.clamp(1, 64));
+        })?;
         let mut d = VideoDecoder { mft, format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
         d.negotiate()?;
         Ok(d)
@@ -518,7 +567,17 @@ enum Output {
 
 impl Transform {
     fn create(dll: &str, clsid: &GUID, input: &ComPtr) -> io::Result<Transform> {
+        Self::create_with(dll, clsid, input, |_| {})
+    }
+
+    /// Como [`Self::create`], ajustando antes los atributos de la transformada.
+    fn create_with(dll: &str, clsid: &GUID, input: &ComPtr, setup: impl FnOnce(&Attrs)) -> io::Result<Transform> {
         let mft = com::create_from_dll(dll, clsid, &IID_IMFTRANSFORM)?;
+        let mut attrs = std::ptr::null_mut();
+        // SAFETY: GetAttributes es la posicion 8 de IMFTransform; la referencia pasa a ser nuestra.
+        if let Ok(a) = unsafe { ComPtr::from_out(com_call!(mft.as_ptr(), 8, fn(*mut *mut c_void) -> HRESULT, &mut attrs), attrs) } {
+            setup(&Attrs(&a));
+        }
         // SAFETY: SetInputType es la posicion 15 de IMFTransform.
         hr_check(unsafe { com_call!(mft.as_ptr(), 15, fn(u32, *mut c_void, u32) -> HRESULT, 0, input.as_ptr(), 0) })?;
         Ok(Transform { mft })
@@ -699,6 +758,19 @@ impl Drop for VideoFrame {
     }
 }
 
+/// Hilos para decodificar un video de este tamano. Por defecto el decodificador usa uno por
+/// procesador logico, y con 16 gasta casi el doble de CPU en coordinarlos que con 4 (medido con
+/// 1080p30). Los mismos escalones que usa Chrome con FFmpeg.
+fn video_threads(width: u32, height: u32) -> u32 {
+    let cpus = std::thread::available_parallelism().map_or(2, |n| n.get() as u32);
+    let want = match u64::from(width) * u64::from(height) {
+        p if p <= 1280 * 720 => 2,
+        p if p <= 2048 * 1152 => 4,
+        _ => 8,
+    };
+    want.min(cpus).max(1)
+}
+
 /// Decodificador de video por software.
 pub struct VideoDecoder {
     mft: Transform,
@@ -736,7 +808,41 @@ fn video_format(t: &ComPtr, layout: PixelLayout) -> io::Result<VideoFormat> {
     Ok(VideoFormat { coded_width: cw, coded_height: ch, stride, crop_x: x, crop_y: y, width: w, height: h, par, layout, matrix, full_range })
 }
 
+fn new_type(major: &GUID, sub: &GUID) -> io::Result<ComPtr> {
+    let api = com::mf_startup()?;
+    let mut t = std::ptr::null_mut();
+    // SAFETY: `t` recibe una referencia.
+    let t = unsafe { ComPtr::from_out((api.MFCreateMediaType)(&mut t), t)? };
+    let a = Attrs(&t);
+    a.set_guid(&MF_MT_MAJOR_TYPE, major)?;
+    a.set_guid(&MF_MT_SUBTYPE, sub)?;
+    Ok(t)
+}
+
 impl VideoDecoder {
+    /// Decodificador H.264 sin demultiplexador del sistema. `sequence_header`: SPS y PPS con
+    /// codigos de inicio. Las muestras deben llevar codigos de inicio, no longitudes.
+    pub fn h264(width: u32, height: u32, sequence_header: &[u8]) -> io::Result<VideoDecoder> {
+        if width == 0 || height == 0 || width > MAX_VIDEO_SIDE || height > MAX_VIDEO_SIDE || u64::from(width) * u64::from(height) > MAX_VIDEO_PIXELS {
+            return Err(invalid("tamano de video no admitido"));
+        }
+        let t = new_type(&MAJOR_VIDEO, &SUB_H264)?;
+        let a = Attrs(&t);
+        a.set_pair(&MF_MT_FRAME_SIZE, width, height)?;
+        a.set_u32(&MF_MT_INTERLACE_MODE, 2)?;
+        if !sequence_header.is_empty() {
+            a.set_blob(&MF_MT_MPEG_SEQUENCE_HEADER, sequence_header)?;
+        }
+        let (dll, clsid) = Codec::H264.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "sin decodificador H.264"))?;
+        let threads = video_threads(width, height);
+        let mft = Transform::create_with(dll, &clsid, &t, |a| {
+            let _ = a.set_u32(&CODECAPI_AV_DEC_NUM_WORKER_THREADS, threads);
+        })?;
+        let mut d = VideoDecoder { mft, format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
+        d.negotiate()?;
+        Ok(d)
+    }
+
     /// Elige el tipo de salida (NV12 de preferencia) y lee su geometria.
     fn negotiate(&mut self) -> io::Result<()> {
         let mut chosen: Option<(ComPtr, PixelLayout, u32)> = None;
@@ -915,6 +1021,30 @@ pub struct AudioDecoder {
 }
 
 impl AudioDecoder {
+    /// Decodificador AAC sin demultiplexador del sistema: `config` es el AudioSpecificConfig y
+    /// las muestras van sin cabecera ADTS.
+    pub fn aac(rate: u32, channels: u32, config: &[u8]) -> io::Result<AudioDecoder> {
+        if !(4000..=96_000).contains(&rate) || channels == 0 || channels > MAX_AUDIO_CHANNELS || config.is_empty() || config.len() > 64 {
+            return Err(invalid("formato AAC no admitido"));
+        }
+        let t = new_type(&MAJOR_AUDIO, &SUB_AAC)?;
+        let a = Attrs(&t);
+        a.set_u32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
+        a.set_u32(&MF_MT_AUDIO_NUM_CHANNELS, channels)?;
+        a.set_u32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        a.set_u32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+        a.set_u32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0xFE)?;
+        // HEAACWAVEINFO sin WAVEFORMATEX: carga util 0 (crudo), perfil sin especificar, y detras
+        // la configuracion del flujo.
+        let mut user = vec![0u8, 0, 0xFE, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        user.extend_from_slice(config);
+        a.set_blob(&MF_MT_USER_DATA, &user)?;
+        let (dll, clsid) = Codec::Aac.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "sin decodificador AAC"))?;
+        let mft = Transform::create(dll, &clsid, &t)?;
+        let fmt = negotiate_audio(&mft)?;
+        Ok(AudioDecoder { mft: Some(mft), fmt, sample: None, pending: None })
+    }
+
     pub fn sample_rate(&self) -> u32 {
         self.fmt.rate
     }

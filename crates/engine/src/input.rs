@@ -180,7 +180,10 @@ impl Doc {
                 return Some(n);
             }
         }
-        Some(root)
+        // El viewport solo se desplaza por el usuario si su `overflow` lo permite.
+        let cut = |o: Overflow| matches!(o, Overflow::Hidden | Overflow::Clip);
+        let (ox, oy) = self.view.layout.viewport_overflow();
+        ((dy != 0.0 && !cut(oy)) || (dx != 0.0 && !cut(ox))).then_some(root)
     }
 
     fn scroll_by(&mut self, from: Option<NodeId>, dx: f32, dy: f32, smooth: bool) {

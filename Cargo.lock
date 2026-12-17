@@ -108,6 +108,7 @@ dependencies = [
  "rsm-dom",
  "rsm-html",
  "rsm-js",
+ "rsm-media",
  "rsm-url",
 ]
 

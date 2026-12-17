@@ -196,7 +196,7 @@ fn messages_to_other_windows_go_through_the_host() {
     t.js("f.contentWindow.postMessage({ n: 1, lista: [true, null, 'x'] }, 'https://otro.test/ruta'); f.contentWindow.postMessage('todos', '*'); f.contentWindow.postMessage('mio')");
     let m = &t.host.messages;
     assert_eq!(m.len(), 3);
-    assert_eq!((m[0].0, m[0].1.as_str()), (WindowRef::Child(key), "https://otro.test"));
+    assert_eq!((m[0].0.clone(), m[0].1.as_str()), (WindowRef::Child(key), "https://otro.test"));
     assert_eq!((m[1].1.as_str(), m[2].1.as_str()), ("*", "https://example.test"));
     for bad in ["() => 1", "Symbol('s')", "document.body", "window"] {
         assert_eq!(t.js(&format!("try {{ f.contentWindow.postMessage({bad}, '*'); 'paso' }} catch (e) {{ e.name }}")), "DataCloneError", "{bad}");
@@ -223,7 +223,7 @@ fn messages_to_other_windows_go_through_the_host() {
     // Navegar otra ventana y los destinos con nombre los resuelve el anfitrion.
     t.js("f.contentWindow.location = '/nueva'; f.contentWindow.location.replace('https://otro.test/b')");
     let n = &t.host.frame_navigations;
-    assert_eq!((n[0].0, n[0].2.url.as_str(), n[0].2.replace), (Some(WindowRef::Child(key)), "https://example.test/nueva", false));
+    assert_eq!((n[0].0.clone(), n[0].2.url.as_str(), n[0].2.replace), (Some(WindowRef::Child(key)), "https://example.test/nueva", false));
     assert_eq!((n[1].2.url.as_str(), n[1].2.replace), ("https://otro.test/b", true));
 }
 
@@ -232,14 +232,14 @@ fn messages_to_other_windows_go_through_the_host() {
 #[test]
 fn a_page_that_is_a_frame() {
     let mut t = Test::scripted();
-    t.page.set_frame(FrameOptions { depth: 2, origin: "https://padre.test".into(), base: "https://padre.test/dir/pagina".into(), name: "caja".into(), forms_blocked: true });
+    t.page.set_frame(FrameOptions { depth: 2, origin: "https://padre.test".into(), base: "https://padre.test/dir/pagina".into(), name: "caja".into(), forms_blocked: true, no_scrollbars: false });
     t.load_as("about:srcdoc", "text/html", b"<!DOCTYPE html><a id=a href='rel'>x</a><form id=fo method=post action='/envio'><button id=bo>enviar</button></form><a id=arriba target=_top href='/fuera'>salir</a><script>parent.postMessage('hola', '*'); top.postMessage('arriba', 'https://cima.test');</script>");
     assert_eq!(
         t.js("[origin, name, parent !== window, top !== window, parent !== top, parent.parent === top, top.top === top, frameElement, document.getElementById('a').href, (() => { try { return typeof parent.document } catch (e) { return e.name } })(), parent.closed].join(' ')"),
         "https://padre.test caja true true true true true  https://padre.test/dir/rel SecurityError false"
     );
     let m = &t.host.messages;
-    assert_eq!((m[0].0, m[0].1.as_str(), m[1].0, m[1].1.as_str()), (WindowRef::Parent, "*", WindowRef::Top, "https://cima.test"));
+    assert_eq!((m[0].0.clone(), m[0].1.as_str(), m[1].0.clone(), m[1].1.as_str()), (WindowRef::Parent, "*", WindowRef::Top, "https://cima.test"));
     // Sin fondo propio: deja ver lo que hay debajo.
     assert_eq!(t.paint().background, rsm_gfx::Color::TRANSPARENT);
     // `allow-forms` ausente: el envio no sale.
@@ -251,7 +251,7 @@ fn a_page_that_is_a_frame() {
     t.js("document.getElementById('arriba').click()");
     t.tick(10);
     let n = &t.host.frame_navigations;
-    assert_eq!((n[0].0, n[0].1.as_str(), n[0].2.url.as_str()), (None, "_top", "https://padre.test/fuera"));
+    assert_eq!((n[0].0.clone(), n[0].1.as_str(), n[0].2.url.as_str()), (None, "_top", "https://padre.test/fuera"));
     // En un marco de primer nivel, el padre es la ventana superior.
     let mut t = Test::scripted();
     t.page.set_frame(FrameOptions { depth: 1, origin: "null".into(), ..FrameOptions::default() });
@@ -276,4 +276,19 @@ fn hidden_frames_are_reported() {
     t.js("document.getElementById('d').style.display = ''");
     t.page.commit(&mut t.host);
     assert_eq!(t.host.frame_rendered, [(key, false), (key, true)]);
+}
+
+/// `<iframe scrolling=no>`: el documento del marco no reserva barras ni se desplaza con la
+/// rueda, pero un script si puede desplazarlo.
+#[test]
+fn frames_without_scrollbars() {
+    for no_scrollbars in [false, true] {
+        let mut t = Test::scripted();
+        t.page.set_frame(FrameOptions { depth: 1, origin: "https://padre.test".into(), base: String::new(), name: String::new(), forms_blocked: false, no_scrollbars });
+        t.load("<!DOCTYPE html><body style='margin:0'><div style='width:3000px;height:3000px'></div>");
+        t.input(InputEvent::Wheel { x: 100, y: 100, dx: 0.0, dy: -1.0, precise: true, mods: Default::default() });
+        let wheel = t.page.scroll_position().1;
+        let script = t.js("scrollTo(0, 50); scrollY");
+        assert_eq!((wheel > 0.0, script.as_str()), (!no_scrollbars, "50"), "scrolling=no {no_scrollbars}");
+    }
 }

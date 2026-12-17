@@ -4,6 +4,9 @@
 //! Las filas de origen se piden bajo demanda (ya en BGRA) y se guardan las dos ultimas, que
 //! es lo que hace falta para recorrer el destino de arriba abajo.
 
+use crate::shared::{FrameReader, SharedBytes};
+use crate::yuv::{Converter, Matrix};
+
 /// Fraccion con 8 bits.
 const ONE: u32 = 256;
 
@@ -98,20 +101,169 @@ fn place(i: usize, n: usize, m: usize) -> (u32, u32) {
     ((p >> 8) as u32, (p & 255) as u32)
 }
 
+/// Pixeles que se miran a la vez para saber si la pagina tapa algo del video.
+const BLOCK: usize = 64;
+
+/// O de los alfas: cero si todos los pixeles son transparentes. Sin salidas tempranas, para
+/// que el compilador lo vectorice.
+fn alpha(px: &[u8]) -> u8 {
+    px.as_chunks::<4>().0.iter().fold(0u8, |a, p| a | p[3])
+}
+
 /// Compone una fila de video por debajo de una fila ya pintada con alfa premultiplicado:
 /// donde lo pintado es transparente queda el video, y donde es opaco, lo pintado.
 pub fn under(video: &[u8], over: &[u8], out: &mut [u8]) {
     let n = video.len().min(over.len()).min(out.len()) / 4 * 4;
-    if over[..n].as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
-        out[..n].copy_from_slice(&video[..n]);
-        return;
-    }
-    for ((o, v), c) in out[..n].as_chunks_mut::<4>().0.iter_mut().zip(video.as_chunks::<4>().0).zip(over.as_chunks::<4>().0) {
+    out[..n].copy_from_slice(&video[..n]);
+    blend(&over[..n], &mut out[..n]);
+}
+
+/// Mezcla `over` encima de lo que ya hay en `out`.
+fn blend(over: &[u8], out: &mut [u8]) {
+    for (o, c) in out.as_chunks_mut::<4>().0.iter_mut().zip(over.as_chunks::<4>().0) {
         let k = 255 - u32::from(c[3]);
         for i in 0..3 {
-            o[i] = (u32::from(c[i]) + (u32::from(v[i]) * k + 127) / 255).min(255) as u8;
+            o[i] = (u32::from(c[i]) + (u32::from(o[i]) * k + 127) / 255).min(255) as u8;
         }
         o[3] = 255;
+    }
+}
+
+/// Donde pinta algo la pagina, por bloques de [`BLOCK`] pixeles de cada fila. Una pagina suele
+/// tapar el video en unos pocos pixeles (una barra de desplazamiento, unos controles) y dejar el
+/// resto transparente; mirarlo en cada fotograma costaria leer la pagina entera, asi que se
+/// mira una vez por fila y se olvida cuando la pagina cambia esa fila.
+#[derive(Default)]
+pub struct Cover {
+    width: usize,
+    words: usize,
+    bits: Vec<u64>,
+    known: Vec<bool>,
+}
+
+impl Cover {
+    /// Olvida todo (la pagina cambio de tamano o de contenido entero).
+    pub fn reset(&mut self) {
+        self.known.clear();
+    }
+
+    /// Olvida las filas `y0..y1`, que la pagina acaba de repintar.
+    pub fn forget(&mut self, y0: usize, y1: usize) {
+        let end = y1.min(self.known.len());
+        if y0 < end {
+            self.known[y0..end].fill(false);
+        }
+    }
+
+    /// Bloques de la fila `y` (que es `row`) donde la pagina no es transparente.
+    fn row(&mut self, y: usize, width: usize, row: &[u8]) -> &[u64] {
+        if self.width != width || self.known.len() <= y {
+            if self.width != width {
+                self.known.clear();
+            }
+            self.width = width;
+            self.words = width.div_ceil(BLOCK).div_ceil(64);
+            self.known.resize(y + 1, false);
+            self.bits.resize(self.known.len() * self.words, 0);
+        }
+        let bits = &mut self.bits[y * self.words..(y + 1) * self.words];
+        if !self.known[y] {
+            bits.fill(0);
+            for (b, px) in row.chunks(BLOCK * 4).enumerate() {
+                if alpha(px) != 0 {
+                    bits[b / 64] |= 1 << (b % 64);
+                }
+            }
+            self.known[y] = true;
+        }
+        bits
+    }
+}
+
+/// Donde va un fotograma en la pagina.
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    /// Rectangulo del fotograma entero (x, y, ancho y alto), en pixeles de la pagina.
+    pub dest: (i32, i32, i32, i32),
+    /// Zona que se escribe (x0, y0, x1, y1): dentro de `dest` y de la pagina.
+    pub clip: (i32, i32, i32, i32),
+}
+
+/// Compone un video por debajo de `over` (la pagina: BGRA premultiplicado, filas de `width`
+/// pixeles) en la zona `clip`, y lo escribe en `out` desplazado `origin`. Sin fotograma, negro.
+///
+/// Cada fila se convierte (y escala) directamente en su destino; despues se mezcla la pagina
+/// solo en los bloques donde pinta algo, que dice `cover`.
+#[allow(clippy::too_many_arguments)]
+pub fn compose<M: SharedBytes>(
+    reader: Option<&mut FrameReader<M>>,
+    at: &Placement,
+    over: &[u8],
+    width: usize,
+    cover: &mut Cover,
+    out: &mut [u8],
+    stride: usize,
+    origin: (i32, i32),
+    line: &mut Vec<u8>,
+) {
+    let (x0, y0, x1, y1) = at.clip;
+    if x1 <= x0 || y1 <= y0 || x0 < at.dest.0 || y0 < at.dest.1 || x0 < 0 || y0 < 0 || x0 + origin.0 < 0 || y0 + origin.1 < 0 {
+        return;
+    }
+    let px = (x1 - x0) as usize;
+    let n = px * 4;
+    if (x0 - at.dest.0) & 1 == 1 {
+        line.clear();
+        line.resize(n + 4, 0);
+    }
+    let mut frame = reader.and_then(|r| {
+        let (slot, info) = r.begin()?;
+        let l = r.layout();
+        let scaler = if (l.width as i32, l.height as i32) == (at.dest.2, at.dest.3) { None } else { Some(Scaler::new(l.width as usize, l.height as usize, at.dest)?) };
+        Some((r, slot, Converter::new(Matrix::from_code(info.matrix), info.full_range), scaler))
+    });
+    // Columna del fotograma de la que se parte, a escala 1: si es impar, su par de crominancia
+    // empieza un pixel antes.
+    let col = (x0 - at.dest.0) as usize;
+    let (even, skip) = (col & !1, col & 1);
+    for y in y0..y1 {
+        let from = (y as usize * width + x0 as usize) * 4;
+        let to = (y + origin.1) as usize * stride + (x0 + origin.0) as usize * 4;
+        let (Some(o), Some(d)) = (over.get(from..from + n), out.get_mut(to..to + n)) else { continue };
+        let drawn = match &mut frame {
+            Some((r, slot, conv, None)) => match r.row(*slot, (y - at.dest.1) as usize) {
+                Some((luma, chroma)) if even + skip + px <= luma.len() && even <= chroma.len() => {
+                    let (luma, chroma) = (&luma[even..even + skip + px], &chroma[even..]);
+                    if skip == 0 {
+                        conv.row(luma, chroma, d);
+                    } else {
+                        conv.row(luma, chroma, &mut line[..(skip + px) * 4]);
+                        d.copy_from_slice(&line[skip * 4..skip * 4 + n]);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            Some((r, slot, conv, Some(scaler))) => scaler.row(x0, y, d, &mut |row, o| r.row(*slot, row).map(|(luma, chroma)| conv.row(luma, chroma, o)).is_some()),
+            None => false,
+        };
+        if !drawn {
+            for p in d.as_chunks_mut::<4>().0 {
+                *p = [0, 0, 0, 255];
+            }
+        }
+        let row = (y as usize * width) * 4;
+        let Some(page_row) = over.get(row..row + width * 4) else { continue };
+        let bits = cover.row(y as usize, width, page_row);
+        // Bloques de la pagina que tapan algo de [x0, x1).
+        let (first, last) = (x0 as usize / BLOCK, (x1 as usize - 1) / BLOCK);
+        for b in first..=last {
+            if bits[b / 64] & (1 << (b % 64)) == 0 {
+                continue;
+            }
+            let (a, z) = ((b * BLOCK).max(x0 as usize) - x0 as usize, ((b + 1) * BLOCK).min(x1 as usize) - x0 as usize);
+            blend(&o[a * 4..z * 4], &mut d[a * 4..z * 4]);
+        }
     }
 }
 
@@ -181,6 +333,53 @@ mod tests {
         // Cada fila de origen se convierte una sola vez al bajar.
         assert_eq!(calls, [0, 1, 2, 3]);
         assert!(!Scaler::new(4, 4, (0, 0, 4, 4)).unwrap().row(0, 0, &mut out, &mut |_, _| false));
+    }
+
+    /// Fotograma de `w` x `h` cuya luminancia es la columna (y crominancia neutra), publicado.
+    fn published(w: u32, h: u32) -> FrameReader<std::sync::Arc<crate::shared::LocalBytes>> {
+        use crate::shared::{CONTROL_LEN, Control, FrameLayout, FrameWriter, LocalBytes};
+        let layout = FrameLayout::new(w, h).unwrap();
+        let mem = std::sync::Arc::new(LocalBytes::new(layout.total_len()));
+        let mut writer = FrameWriter::new(mem.clone(), layout).unwrap();
+        let luma: Vec<u8> = (0..w).map(|x| (x * 10) as u8).collect();
+        let chroma = vec![128u8; layout.stride()];
+        writer.publish(&Control(LocalBytes::new(CONTROL_LEN)), 0, 0, true, |c, _, put| put(if c { &chroma } else { &luma }));
+        FrameReader::new(mem, layout).unwrap()
+    }
+
+    #[test]
+    fn composes_under_the_page_in_place() {
+        let (pw, ph) = (200usize, 4usize);
+        let mut reader = published(16, 4);
+        // Pagina transparente salvo un pixel opaco rojo y uno a medias, lejos del primero.
+        let mut over = vec![0u8; pw * ph * 4];
+        over[(pw + 5) * 4..(pw + 6) * 4].copy_from_slice(&[0, 0, 255, 255]);
+        over[(pw + 7) * 4..(pw + 8) * 4].copy_from_slice(&[0, 0, 0, 128]);
+        let (mut out, mut cover, mut line) = (vec![9u8; pw * ph * 4], Cover::default(), Vec::new());
+        // Escala 1 desde una columna impar del fotograma: x = 3 de la pagina es su columna 1.
+        let at = Placement { dest: (2, 0, 16, 4), clip: (3, 0, 10, 4) };
+        compose(Some(&mut reader), &at, &over, pw, &mut cover, &mut out, pw * 4, (0, 0), &mut line);
+        let px = |out: &[u8], x: usize, y: usize| <[u8; 4]>::try_from(&out[(y * pw + x) * 4..][..4]).unwrap();
+        assert_eq!(px(&out, 3, 0), [10, 10, 10, 255]);
+        assert_eq!(px(&out, 9, 3), [70, 70, 70, 255]);
+        assert_eq!(px(&out, 2, 0), [9; 4], "fuera de la zona no se toca");
+        assert_eq!(px(&out, 10, 0), [9; 4]);
+        assert_eq!(px(&out, 5, 1), [0, 0, 255, 255], "lo opaco de la pagina tapa el video");
+        assert_eq!(px(&out, 7, 1), [25, 25, 25, 255], "y lo translucido se mezcla");
+        // Sin fotograma: negro, con la pagina encima igual.
+        compose::<std::sync::Arc<crate::shared::LocalBytes>>(None, &at, &over, pw, &mut cover, &mut out, pw * 4, (0, 0), &mut line);
+        assert_eq!(px(&out, 4, 1), [0, 0, 0, 255]);
+        assert_eq!(px(&out, 5, 1), [0, 0, 255, 255]);
+        // La pagina repinta una fila: se vuelve a mirar.
+        over[(pw + 5) * 4..(pw + 6) * 4].fill(0);
+        cover.forget(1, 2);
+        compose(Some(&mut reader), &at, &over, pw, &mut cover, &mut out, pw * 4, (0, 0), &mut line);
+        assert_eq!(px(&out, 5, 1), [30, 30, 30, 255]);
+        // Reducido a la mitad y desplazado en el destino.
+        let at = Placement { dest: (100, 1, 8, 2), clip: (100, 1, 108, 3) };
+        compose(Some(&mut reader), &at, &over, pw, &mut cover, &mut out, pw * 4, (0, 0), &mut line);
+        assert_eq!(px(&out, 100, 1)[3], 255);
+        assert!(px(&out, 107, 2)[0] > px(&out, 100, 2)[0]);
     }
 
     #[test]

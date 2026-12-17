@@ -92,29 +92,38 @@ fn index_properties_on_another_realms_prototypes_are_seen() {
 }
 
 #[test]
-fn removed_realms_stop_running_and_are_collected() {
+fn removed_realms_live_while_reachable_and_are_then_collected() {
     let (mut rt, main, other) = two();
-    in_realm(&mut rt, other, "var datos = { n: 7 }; function f() { return 1 } var grande = []; for (let i = 0; i < 20000; i++) grande.push({ i });");
-    ev_in(&mut rt, "var f = otro.f, d = otro.datos");
+    in_realm(&mut rt, other, "var datos = { n: 7 }; function f() { return datos.n + [].length } var grande = []; for (let i = 0; i < 20000; i++) grande.push({ i });");
+    ev_in(&mut rt, "var f = otro.f");
+    // Una raiz del anfitrion a un objeto del realm no basta para mantenerlo.
+    let held = rt.eval("otro.eval('(function () { return 2 })')", "raiz.js").unwrap();
+    let held = rt.root(held);
     rt.collect_garbage();
     let before = rt.memory_usage();
     assert!(rt.remove_realm(other));
     assert!(!rt.realm_is_alive(other) && !rt.remove_realm(other));
-    // Se retira al quedar en reposo: lo que se alcanza sigue vivo como datos.
-    assert_eq!(ev_in(&mut rt, "d.n"), "7");
-    assert_eq!(ev_in(&mut rt, "try { f() } catch (e) { e instanceof TypeError }"), "true");
-    assert!(rt.enter_realm(other).is_none() && rt.realm_global(other).is_none());
+    // Mientras algo de fuera lo alcance, su codigo sigue funcionando, con sus globales.
+    rt.collect_garbage();
+    assert_eq!(ev_in(&mut rt, "f() + ':' + otro.grande.length"), "7:20000");
+    assert!(rt.realm_global(other).is_some());
+    // Sin nada que lo alcance, se suelta entero.
     ev_in(&mut rt, "otro = undefined; f = undefined");
     rt.collect_garbage();
     assert!(rt.memory_usage() + 500_000 < before, "{} -> {}", before, rt.memory_usage());
+    assert!(rt.realm_global(other).is_none() && rt.enter_realm(other).is_none());
+    // La funcion que quedo enraizada ya no tiene realm: llamarla lanza.
+    let h = held.get(&rt);
+    assert!(rt.call_function(h, Value::UNDEFINED, &[]).is_err());
     assert_eq!(rt.current_realm(), main);
-    // El realm que esta en uso se retira cuando se sale de el.
+    // El realm activo no se suelta aunque se retire.
     let third = rt.create_realm().unwrap();
     rt.enter_realm(third).unwrap();
     rt.remove_realm(third);
-    assert_eq!(ev_in(&mut rt, "1 + 1"), "2");
+    rt.collect_garbage();
+    assert_eq!(ev_in(&mut rt, "var t = 1; t + 1"), "2");
     rt.enter_realm(main).unwrap();
-    ev_in(&mut rt, "0");
+    rt.collect_garbage();
     assert!(rt.enter_realm(third).is_none());
 }
 
@@ -167,4 +176,19 @@ fn many_realms_stay_bounded() {
     ev_in(&mut rt, "0");
     rt.collect_garbage();
     assert!(rt.memory_usage() * 4 < with, "{} -> {}", with, rt.memory_usage());
+}
+
+#[test]
+fn detached_realms_survive_collections_while_running() {
+    let (mut rt, _, other) = two();
+    in_realm(&mut rt, other, "var base = { k: 3 }; function trabaja(n) { let s = 0; for (let i = 0; i < n; i++) { const o = { i, a: [i] }; s += o.a[0] % base.k } return [s, Object.getPrototypeOf([]) === Array.prototype] } function* gen() { yield new Map([[1, base]]) }");
+    ev_in(&mut rt, "var t = otro.trabaja, g = otro.gen(); otro = undefined");
+    rt.remove_realm(other);
+    rt.set_gc_stress(true);
+    // El realm solo se alcanza por las funciones que guarda el otro; corre mientras se recolecta.
+    assert_eq!(ev_in(&mut rt, "var r = t(300); r[0] + ':' + r[1] + ':' + g.next().value.get(1).k"), "300:true:3");
+    rt.set_gc_stress(false);
+    ev_in(&mut rt, "t = g = r = undefined");
+    rt.collect_garbage();
+    assert!(rt.realm_global(other).is_none());
 }

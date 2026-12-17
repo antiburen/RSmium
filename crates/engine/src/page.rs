@@ -210,6 +210,7 @@ impl Page {
             scripting: false,
             composited: o.composited,
             subframe: false,
+            no_scrollbars: false,
             formats: None,
             video_overlay: false,
         };
@@ -220,6 +221,7 @@ impl Page {
     /// de ahora. Su lienzo no tiene fondo propio y sus scripts ven `parent` y `top`.
     pub fn set_frame(&mut self, frame: FrameOptions) {
         self.env.subframe = true;
+        self.env.no_scrollbars = frame.no_scrollbars;
         self.frame = Some(frame);
     }
 

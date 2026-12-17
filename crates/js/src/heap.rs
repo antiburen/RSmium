@@ -1897,7 +1897,9 @@ impl Heap {
         }
     }
 
-    pub fn finish_gc(&mut self) {
+    /// Marca todo lo alcanzable desde lo ya marcado (y los efemerones). Puede llamarse varias
+    /// veces, anadiendo raices entre medias, antes de `finish_gc`.
+    pub fn trace(&mut self) {
         self.drain();
         // Efemerones: el valor de un WeakMap vive solo si vive su clave.
         loop {
@@ -1919,6 +1921,23 @@ impl Heap {
             }
             self.drain();
         }
+    }
+
+    /// Para cada realm de `want`, si alguno de sus objetos esta marcado.
+    pub fn marked_realms(&self, want: &[bool]) -> Vec<bool> {
+        let mut out = vec![false; want.len()];
+        self.objs.each(|i, o| {
+            let r = o.realm as usize;
+            if want.get(r).copied().unwrap_or(false) && !out[r] && self.objs.is_marked(i) {
+                out[r] = true;
+            }
+        });
+        out
+    }
+
+    pub fn finish_gc(&mut self) {
+        self.trace();
+        // El marcado de `weak` se consume aqui; `trace` pudo llamarse antes varias veces.
         for w in std::mem::take(&mut self.weak) {
             let mut kind = std::mem::take(&mut self.objs.items[w.0 as usize].kind);
             match &mut kind {

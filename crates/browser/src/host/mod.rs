@@ -33,7 +33,7 @@ use rsm_url::{Origin, Site, Url};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -275,6 +275,8 @@ struct PageState {
     visible: bool,
     surface: Option<Surface>,
     content: Option<Arc<rsm_gfx::Image>>,
+    /// Donde `content` tapa los videos; se olvida lo que la pagina repinta.
+    cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
     videos: Vec<rsm_protocol::VideoRect>,
     next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
@@ -485,6 +487,7 @@ impl Processes {
                 visible: o.visible,
                 surface: None,
                 content: None,
+                cover: Mutex::default(),
                 videos: Vec::new(),
                 next_videos: None,
                 fetches: HashMap::new(),
@@ -614,6 +617,7 @@ impl Processes {
             }
         }
         p.content = rsm_gfx::Image::new(p.width, p.height, data);
+        p.cover.get_mut().unwrap_or_else(|e| e.into_inner()).reset();
         p.surface = Some(Surface { id, shm, layout });
         let m = ToRenderer::Surface { page, surface: id, handle: handle.0, width: p.width, height: p.height };
         let _ = h.chan.send(m.encode());
@@ -634,7 +638,8 @@ impl Processes {
     pub fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32)) {
         let Some(p) = self.pages.get(&page).filter(|p| !p.videos.is_empty()) else { return };
         if let Some(c) = &p.content {
-            self.media.composite(page, &p.videos, &c.data, c.width as usize, zone, out, stride, origin);
+            let mut cover = p.cover.lock().unwrap_or_else(|e| e.into_inner());
+            self.media.composite(page, &p.videos, &c.data, c.width as usize, &mut cover, zone, out, stride, origin);
         }
     }
 
@@ -1026,6 +1031,7 @@ impl Processes {
             | B::ClipboardWrite { page, .. }
             | B::MediaCommand { page, .. }
             | B::MediaClose { page, .. }
+            | B::MediaMse { page, .. }
             | B::Fullscreen { page, .. }
             | B::VideoLayers { page, .. }
             | B::TextInputState { page, .. } => (*page, None),
@@ -1043,6 +1049,7 @@ impl Processes {
             | B::PermissionRequest { page, doc, .. }
             | B::Fetch { page, doc, .. }
             | B::MediaOpen { page, doc, .. }
+            | B::MediaOpenMse { page, doc, .. }
             | B::HistoryGo { page, doc, .. }
             | B::Reload { page, doc, .. }
             | B::FrameNavigate { page, doc, .. }
@@ -1097,7 +1104,7 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, .. } => return self.on_frame_navigate(page, frame, &url, srcdoc, name, sandbox, referrer_policy),
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, no_scrollbars, .. } => return self.on_frame_navigate(page, frame, &url, srcdoc, (name, no_scrollbars), sandbox, referrer_policy),
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
             B::PostMessage { data, ports, .. } | B::PortMessage { data, ports, .. } if !rsm_engine::host::validate_message(&data.0, ports.len()) => {
@@ -1130,7 +1137,9 @@ impl Processes {
                 let stride = s.layout.stride();
                 if let Some(content) = p.content.as_mut().filter(|c| c.width == w && c.height == h) {
                     let dst = image_bytes_mut(content);
+                    let cover = p.cover.get_mut().unwrap_or_else(|e| e.into_inner());
                     for r in &rects {
+                        cover.forget(r.y.max(0) as usize, (r.y + r.height).max(0) as usize);
                         for y in r.y..r.y + r.height {
                             let off = y as usize * stride + r.x as usize * 4;
                             let len = r.width as usize * 4;
@@ -1340,6 +1349,11 @@ impl Processes {
                     }
                 }
             }
+            B::MediaOpenMse { player, .. } => {
+                let Some(h) = self.hosts.get(&host_id) else { return };
+                self.media.open_mse(host_id, page, player, h.process.clone(), h.chan.clone());
+            }
+            B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
             B::MediaClose { player, .. } => self.media.close(page, player),
             // Entrar exige un gesto reciente del usuario en esa pagina; salir, no.

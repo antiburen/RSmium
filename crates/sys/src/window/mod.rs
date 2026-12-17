@@ -1526,8 +1526,12 @@ impl Window {
     /// Pide un [`WindowEvent::RedrawRequested`].
     pub fn request_redraw(&self) {
         self.st.redraw_requested.set(true);
-        // SAFETY: ventana valida.
-        unsafe { (self.u().InvalidateRect)(self.hwnd(), std::ptr::null(), 0) };
+        // Basta un pixel para que llegue WM_PAINT: invalidar la ventana entera haria copiar en
+        // cada fotograma toda la superficie anterior antes de que la aplicacion pinte lo nuevo
+        // (que ya presenta ella misma, solo en las zonas que cambian).
+        let one = RECT { left: 0, top: 0, right: 1, bottom: 1 };
+        // SAFETY: ventana valida y rectangulo en la pila.
+        unsafe { (self.u().InvalidateRect)(self.hwnd(), &one, 0) };
     }
 
     /// Presenta `frame`. Solo se copian y muestran las zonas de `damage` (vacio = todo); si

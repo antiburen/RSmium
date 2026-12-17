@@ -738,6 +738,18 @@ impl Window {
     }
 
     /// Evento o resultado de `play()` de un elemento multimedia: se encola como tarea.
+    /// Adjunta a `node` el `MediaSource` de la URL `blob:` que eligio. `false` si no es la
+    /// de ningun `MediaSource` disponible (entonces se trata como cualquier otra URL).
+    pub fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool {
+        let url = url.to_string();
+        self.run(move |cx, rt| crate::mse::attach(cx, rt, &url, node)).unwrap_or(false)
+    }
+
+    /// `node` deja de usar su `MediaSource`, si tenia.
+    pub fn media_source_detach(&mut self, node: NodeId) {
+        self.run(move |cx, rt| crate::mse::detach(cx, rt, node));
+    }
+
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
         self.run(move |cx, rt| {
             let _ = crate::media::notice(cx, rt, node, notice);

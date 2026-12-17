@@ -114,6 +114,45 @@ pub enum StorageError {
     Denied,
 }
 
+/// Pista de un `MediaSource`: `a` y `b` son ancho y alto (video) o frecuencia y canales.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MseTrackInfo {
+    pub id: u32,
+    pub video: bool,
+    pub a: u32,
+    pub b: u32,
+    pub config: Vec<u8>,
+}
+
+/// Muestra codificada de un `MediaSource`, en unidades de 100 ns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MseSample {
+    pub pts: i64,
+    pub dts: i64,
+    pub duration: i64,
+    pub size: u32,
+    pub key: bool,
+}
+
+/// Lo que un `MediaSource` adjunto le pasa al reproductor de su elemento.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MseRequest {
+    /// Pistas de todos sus `SourceBuffer`, cuando ya las tienen todos (o cambia un codec).
+    Tracks(Vec<MseTrackInfo>),
+    /// Muestras de una pista y sus bytes seguidos.
+    Samples { track: u32, samples: Vec<MseSample>, data: Vec<u8> },
+    /// Quita lo que se presenta en [start, end) (100 ns) y lo que depende de ello.
+    Remove { track: u32, start: i64, end: i64 },
+    /// `endOfStream()` sin error, o se reabrio.
+    Ended(bool),
+    /// `duration` en segundos (infinita si no se sabe).
+    Duration(f64),
+    /// Tramos que tiene, en segundos.
+    Buffered(Vec<(f64, f64)>),
+    /// `endOfStream("network")` (2) o `"decode"` (3), o un segmento que no se pudo usar.
+    Error(u8, String),
+}
+
 /// Estado de un elemento `<audio>` o `<video>`, tal como lo ven los scripts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaState {
@@ -256,7 +295,7 @@ pub struct ResponseHead {
 
 /// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador
 /// la resuelve contra el arbol que solo el conoce.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WindowRef {
     Top,
     Parent,
@@ -264,6 +303,25 @@ pub enum WindowRef {
     Child(u32),
     /// Otro marco del arbol, por el identificador que le dio el navegador.
     Frame(u32),
+    /// Marco de otra ventana por su nombre o su posicion (`w.frames[x]`). Existe o no segun el
+    /// arbol en el momento de usarla.
+    Named(NamedBase, FrameSel),
+}
+
+/// Ventana en la que se busca un [`WindowRef::Named`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NamedBase {
+    Top,
+    Parent,
+    Child(u32),
+    Frame(u32),
+}
+
+/// Como se elige el marco de un [`WindowRef::Named`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FrameSel {
+    Index(u32),
+    Name(std::rc::Rc<str>),
 }
 
 /// Navegacion pedida por la pagina (enlace, formulario, `location`, `window.open`).
@@ -393,6 +451,10 @@ pub trait Host {
     fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool {
         let _ = (doc, node, action);
         true
+    }
+    /// Datos o cambios del `MediaSource` adjunto a `node`.
+    fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest) {
+        let _ = (doc, node, request);
     }
     /// `canPlayType`: `""`, `"maybe"` o `"probably"`.
     fn can_play_type(&mut self, mime: &str) -> &'static str {

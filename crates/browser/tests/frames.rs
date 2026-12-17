@@ -615,6 +615,43 @@ fn transferred_ports_connect_windows_and_workers() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Como hace Stripe: un marco busca a su hermano por nombre en `parent.frames` y le escribe;
+/// el hermano contesta a `e.source`, y la pagina ve sus marcos con `frames[nombre]`.
+#[test]
+fn sibling_frames_find_each_other_by_name() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page(
+        "/ctl",
+        "<!DOCTYPE html><script>
+        onmessage = e => { if (e.data === 'hola') e.source.postMessage('de ctl', '*'); };
+        </script>",
+    );
+    b.page(
+        "/campo",
+        "<!DOCTYPE html><script>
+        onmessage = e => parent.postMessage('campo oyo: ' + e.data + ' ' + (e.source === parent.frames.ctl) + ' ' + (parent.frames.campo === window), '*');
+        parent.frames.ctl.postMessage('hola', '*');
+        </script>",
+    );
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><iframe name=ctl src='{}'></iframe><script>
+            onmessage = e => {{ document.title = e.data + ' ' + !!window.frames.ctl + ' ' + (frames[0] === document.querySelector('iframe').contentWindow); }};
+            document.querySelector('iframe').onload = () => {{ const c = document.createElement('iframe'); c.name = 'campo'; c.src = '{}'; document.body.append(c); }};
+            </script>",
+            b.url("/ctl"),
+            b.url("/campo")
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump(&mut p, &mut seen, Duration::from_secs(30), |_, s| s.title().starts_with("campo"));
+    assert_eq!(seen.title(), "campo oyo: de ctl true true true true", "{:#?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// Lo que espera en un puerto sin leer viaja con el a otro proceso, tambien un puerto que iba
 /// en uno de esos mensajes con lo que esperaba en el.
 #[test]
@@ -713,7 +750,7 @@ fn hostile_main() -> ! {
     let say = |text: String| send(&ToBrowser::Console { page, doc, level: rsm_protocol::ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
     let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage { page, doc, target, target_origin: origin.into(), data: message(text), ports: Vec::new() };
     if !framed {
-        send(&ToBrowser::FrameNavigate { page, doc, frame: 7, url: target, srcdoc: None, name: "victima".into(), sandbox: 0, referrer_policy: ReferrerPolicy::Default, replace: true });
+        send(&ToBrowser::FrameNavigate { page, doc, frame: 7, url: target, srcdoc: None, name: "victima".into(), sandbox: 0, referrer_policy: ReferrerPolicy::Default, replace: true, no_scrollbars: false });
         send(&ToBrowser::FramePlacements { page, frames: vec![FramePlacement { frame: 7, rect: Rect::new(10, 10, 100, 100), clip: Rect::new(10, 10, 100, 100), covers: vec![] }] });
     } else {
         // La pagina que lo contiene es la 1: la primera que creo el navegador.
@@ -735,7 +772,7 @@ fn hostile_main() -> ! {
                 send(&ToBrowser::FramePlacements { page: 1, frames: vec![FramePlacement { frame: 7, rect: Rect::new(0, 0, 640, 400), clip: Rect::new(0, 0, 640, 400), covers: vec![] }] });
             }
             "navegar_ajeno" => {
-                send(&ToBrowser::FrameNavigate { page: 1, doc, frame: 7, url: "http://127.0.0.2/robo".into(), srcdoc: None, name: String::new(), sandbox: 0, referrer_policy: ReferrerPolicy::Default, replace: true });
+                send(&ToBrowser::FrameNavigate { page: 1, doc, frame: 7, url: "http://127.0.0.2/robo".into(), srcdoc: None, name: String::new(), sandbox: 0, referrer_policy: ReferrerPolicy::Default, replace: true, no_scrollbars: false });
             }
             "caida" => std::process::exit(9),
             "colgado" => std::thread::sleep(Duration::from_secs(120)),

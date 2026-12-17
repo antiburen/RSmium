@@ -157,6 +157,9 @@ pub trait EngineHost {
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str);
     fn media_command(&mut self, player: PlayerId, command: MediaCommand);
     fn media_close(&mut self, player: PlayerId);
+    /// Reproductor de un `MediaSource` de la pagina, y lo que este le pasa.
+    fn media_open_mse(&mut self, player: PlayerId);
+    fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp);
     /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
     fn set_fullscreen(&mut self, on: bool);
     /// El foco paso a un campo rellenable (o salio, con `None`).
@@ -179,6 +182,7 @@ pub struct FrameNavigation {
     pub sandbox: u32,
     pub referrer_policy: ReferrerPolicy,
     pub replace: bool,
+    pub no_scrollbars: bool,
 }
 
 /// Lo que el navegador decidio de una pagina que es un marco.
@@ -193,6 +197,7 @@ pub struct FrameContext {
     pub sandbox: u32,
     pub name: String,
     pub cookies_blocked: bool,
+    pub no_scrollbars: bool,
 }
 
 /// Motor de una pagina. Los metodos por defecto no hacen nada.

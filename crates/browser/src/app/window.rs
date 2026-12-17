@@ -314,7 +314,15 @@ impl BrowserWindow {
 
     /// La pagina tiene un fotograma nuevo: basta con copiar esas zonas.
     pub fn damage_page(&mut self, zones: impl IntoIterator<Item = SRect>) {
-        self.page_damage.extend(zones);
+        // Un video avisa en cada fotograma de la misma zona: sin esto, si la ventana tarda en
+        // pintar, se compondria varias veces lo mismo.
+        let inside = |a: &SRect, b: &SRect| b.x <= a.x && b.y <= a.y && a.x + a.width <= b.x + b.width && a.y + a.height <= b.y + b.height;
+        for z in zones {
+            if !self.page_damage.iter().any(|r| inside(&z, r)) {
+                self.page_damage.retain(|r| !inside(r, &z));
+                self.page_damage.push(z);
+            }
+        }
         self.win.request_redraw();
     }
 

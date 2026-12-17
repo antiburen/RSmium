@@ -747,6 +747,13 @@ impl w::Host for Bridge {
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         self.view("", |v, _| v.shared.media.borrow().formats().can_play_type(mime))
     }
+    fn media_source(&mut self, doc: &Document, node: NodeId, request: w::MseRequest) {
+        self.view((), |v, _| {
+            let base = v.shared.base();
+            v.canvas.stale = true;
+            v.shared.media.borrow_mut().media_source(doc, node, &base, request);
+        })
+    }
 
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {
         self.view((), |v, _| v.node_inserted(doc, node));
