@@ -218,3 +218,13 @@ fn volcado_para_comparar() {
         eprintln!("{e}");
     }
 }
+
+#[test]
+fn cambiar_el_tamano_redimensiona_y_reinicia() {
+    let mut t = page("<canvas id=c></canvas><script>window.x = c.getContext('2d'); x.fillStyle = 'red'; x.fillRect(0, 0, 10, 10);</script>");
+    // Como hace Chart.js: tamano nuevo (con escala del dispositivo) tras crear el contexto.
+    t.js("c.width = 600; c.height = 300; c.style.width = '300px'; c.style.height = '150px'; x.scale(2, 2); x.fillStyle = 'blue'; x.fillRect(100, 50, 50, 50);");
+    assert_eq!(t.js("x.fillStyle + '|' + x.getImageData(0, 0, 600, 300).width"), "#0000ff|600");
+    assert!(near(px(&mut t, "x", 250, 150), [0, 0, 255, 255], 1));
+    assert!(near(px(&mut t, "x", 5, 5), [0, 0, 0, 0], 1), "el lienzo se borra al cambiar de tamano");
+}
