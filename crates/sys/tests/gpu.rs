@@ -531,8 +531,31 @@ fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &r
     let params = format!("{}\n{}\n{}\n{}\n{}", h.0, data.len(), tcp.local_addr().unwrap(), secret.display(), rsm_sys::system::system_directory().unwrap().display());
     let mut run = Run { lines: Vec::new(), shared_ok: None, surface_ok: None, leaked: false };
     let mut view: Option<gpu::SurfaceView> = None;
+    // El canal se lee en otro hilo y este atiende los mensajes de la ventana mientras espera: con
+    // el equipo cargado el hijo tarda, y una ventana sin atender 5 s pasa a «no responde» y DWM
+    // la sustituye por un fantasma blanco, que es lo que se capturaba (no la superficie).
+    let chan = std::sync::Arc::new(chan);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = chan.clone();
+    std::thread::spawn(move || {
+        loop {
+            let m = reader.recv();
+            let end = m.is_err();
+            if tx.send(m).is_err() || end {
+                return;
+            }
+        }
+    });
     loop {
-        let m = match chan.recv() {
+        let m = loop {
+            el.pump();
+            match rx.recv_timeout(Duration::from_millis(15)) {
+                Ok(m) => break m,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err(rsm_sys::ipc::IpcError::Disconnected),
+            }
+        };
+        let m = match m {
             Ok(m) => String::from_utf8_lossy(&m).into_owned(),
             Err(e) => {
                 run.lines.push(format!("canal|{e}"));
@@ -584,6 +607,7 @@ fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &r
                 // mucho mas con el equipo cargado: hasta 10 s de reloj.
                 let until = std::time::Instant::now() + Duration::from_secs(10);
                 let seen = std::iter::from_fn(|| (std::time::Instant::now() < until).then_some(())).any(|_| {
+                    el.pump();
                     let _ = rsm_sys::window::wait_for_vblank();
                     std::thread::sleep(Duration::from_millis(10));
                     window.capture().is_ok_and(|img| {

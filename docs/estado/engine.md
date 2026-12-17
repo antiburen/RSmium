@@ -1,0 +1,67 @@
+# engine
+
+**Resumen:** Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos y de módulo.
+
+Comparado a la vista con Chrome 159 sin JavaScript: example.org, Hacker News, DuckDuckGo lite, rust-lang.org,
+Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde varios iconos.
+
+SVG en la página: `<use>` toma símbolos del propio documento y de archivos de sprites del mismo origen (como mucho 16
+por página, con las reglas de su `<style>`); a lo que muestra un `<use>` sin tener caja (`<symbol>`, `<defs>`, un
+`<svg>` oculto) se le aplican las hojas, como a la copia en los demás navegadores (hasta 4 096 elementos). Los colores
+con `light-dark()` siguen el `color-scheme` del elemento.
+
+Con scripts (clásicos y módulos, en el orden del estándar: bloqueantes, `defer`, `async`, `document.write`), medido en release en
+diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 0,8 s, porque antes
+compila 68 módulos; The Guardian, 2,5 s), `load` entre 175 ms y 1,1 s (The Guardian, 4,3 s), 18 a 126 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
+con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. The Guardian monta ya sus
+componentes con módulos. GitHub muestra la lista de archivos y el README, y DuckDuckGo sus resultados (los dos exigen
+`Intl`). Stack Overflow no pasa de la verificación de Cloudflare, que usa los globales
+de un marco en blanco (`contentWindow.eval`).
+
+El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su
+código, y las consultas de geometría y estilo que hace un script ven sus propios cambios.
+
+No soportado o pendiente:
+- Shadow DOM: estilo, layout, pintura y punteria usan el árbol aplanado; las `<link>` de hojas dentro de una sombra
+  no se cargan.
+- Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
+  cascada; `scroll` solo se avisa para el documento; los eventos de transición no llevan `propertyName`; la selección
+  hecha por scripts no se pinta; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
+  `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
+- `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
+- Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
+- `<object>`, `<embed>`, `<meta name=viewport>` y hojas alternativas.
+- Desplazamiento: lo anima y lo pinta un hilo compositor del renderer con una lista grabada de varias pantallas (con
+  presupuesto en bytes), al ritmo del refresco del monitor y sin esperar a scripts ni a layout. Solo el del documento:
+  las cajas con barra propia y las páginas con fondos fijos o `sticky` dentro de transformaciones los mueve la página.
+  Medido en es.wikipedia.org/wiki/España a 1400×900: 1,2-1,5 ms de mediana por fotograma y 16,7 ms entre fotogramas
+  (máximo 17-33 ms).
+- Memoria privada del renderer 9 s después de cargar (mediana de 3): elpais.com 114 MB, github.com/rust-lang/rust
+  103 MB, duckduckgo.com 83 MB y es.wikipedia.org/wiki/España 88 MB (antes 139, 137, 112 y 103). Con la página
+  quieta se recoge la basura de los scripts y se compactan sus tablas (unos 14 ms, como mucho cada 30 s), y el
+  ejecutable usa el montón por segmentos de Windows (`crates/browser/rsmium.manifest`).
+- Mientras llega el documento, estilos y layout no se recalculan con cada trozo de red sino dejando entre pasadas el
+  doble de lo que costó la última, y el renderer no atiende mensajes más de 12 ms seguidos sin pasar por la pantalla:
+  en la portada de theguardian.com el primer pintado baja de 4,4-6,9 s a 0,5-0,7 s (mediana de 5 cargas: 0,56 s) y la carga
+  completa de 6-11 s a 1,7-3,2 s (mediana 1,9 s).
+- Primer pintado: espera a que el parser salga del `<head>` y a sus hojas, con un tope de 5 s; mientras, no hay
+  "actualizar el renderizado" (ni `requestAnimationFrame` ni observadores) y se sigue viendo lo anterior. Antes, un
+  documento nuevo sin datos aún (red lenta o renderer ocupado) pintaba un fotograma vacío que contaba como primer
+  pintado, y lo que llegaba después se veía sin estilos hasta que llegaban sus hojas.
+- Análisis especulativo: mientras el parser espera a un script, se miran por delante los bytes ya recibidos y se piden
+  hojas, scripts clásicos e imágenes (no `srcset`, `<picture>`, `loading=lazy` ni módulos); el elemento usa luego esa
+  respuesta. Como mucho 64 peticiones y 32 MiB; lo que nadie reclama se cancela al acabar el análisis.
+- Medido en release (mediana de 3, ms desde la cabecera del documento, caché fría; primer pintado / carga completa):
+  es.wikipedia.org/wiki/España 284 / 1559 (Chrome 159 sin ventana: 318 / 351), github.com/rust-lang/rust 647 / 1022
+  (605 / 392), www.apple.com/es/ 172 / 656 (219 / 537), duckduckgo.com/?q=rust 183 / 1586 (479 / 646). En Chrome la
+  segunda cifra es `load`; aquí, además, que no quede trabajo en otros hilos.
+- Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
+  basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
+- Filtros SVG, `border-image`, `background-blend-mode`; máscaras por luminancia. `backdrop-filter` no se aplica
+  dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
+- `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento y en `scrollIntoView()`; `scroll-snap-*` no.
+- SVG: filtros, máscaras, patrones, marcadores, `<image>`, `foreignObject`, `textPath` y animaciones.
+- Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
+- Arrastrar y soltar, `contenteditable`, `accesskey` y desplazamiento automático al seleccionar.
+- `:visited` marca los enlaces seguidos en el propio documento y los que indique el anfitrión.
+- La página no pide `/favicon.ico` si no lo declara.

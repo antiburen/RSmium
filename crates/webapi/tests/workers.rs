@@ -364,3 +364,17 @@ fn xhr_sincrono_solo_en_workers() {
     assert_eq!(r, "rs1,rs4,load,200:hola:text/plain:0,NetworkError:4:0,TimeoutError,abc");
     check(&mut w, "const x = new XMLHttpRequest(); throws(() => x.open('GET', 'a', false), 'InvalidAccessError');");
 }
+
+/// Un worker puede reservar la memoria inicial de un programa de Emscripten sin WebAssembly
+/// (32 MiB en un `ArrayBuffer`, como el reproductor de Twitch), y no mucho mas que su limite.
+#[test]
+fn worker_reserva_la_memoria_de_emscripten() {
+    let (mut w, sh) = window();
+    let mut net = Net::new();
+    let code = "let r; try { const b = new ArrayBuffer(65536 * 512); new Uint8Array(b)[b.byteLength - 1] = 7; r = 'ok ' + b.byteLength; } catch (e) { r = e.name; }
+        let g; try { new ArrayBuffer(2 * 1024 * 1024 * 1024 - 1); g = 'no'; } catch (e) { g = e.name; } postMessage(r + ' ' + g);";
+    net.insert("https://example.test/dir/e.js".into(), ("text/javascript", code.into()));
+    let mut served = 0;
+    js(&mut w, "window.log = []; new Worker('e.js').onmessage = e => log.push(e.data);");
+    assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 1), "ok 33554432 RangeError");
+}

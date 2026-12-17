@@ -7,9 +7,19 @@ use crate::wire_enum;
 use crate::{PROTOCOL_VERSION, limits};
 
 wire_enum! {
-    /// Del navegador al renderer. Etiquetas por areas: 1-47 nucleo, 48-59 cache de ida y vuelta,
-    /// 60-89 marcos, 90-99 autorrelleno, 100-109 WebSocket, 110-119 IndexedDB y, desde 200, un
-    /// bloque de 100 por area nueva (200-299: modo de prueba y diagnostico).
+    // Etiquetas reservadas por area, iguales en los dos sentidos: un mensaje nuevo toma la
+    // siguiente libre del rango de su area. Un area nueva reserva aqui el siguiente bloque libre
+    // de 100 a partir de 200 (`cargo x comprobar` falla si dos rangos se solapan, si una etiqueta
+    // se repite o si queda fuera de los rangos). No se renumera: cambiar una etiqueta obliga a
+    // subir `PROTOCOL_VERSION`. Si un area se llena, se le anade otro rango (`120..=129: marcos`).
+    // rango 1..=47: nucleo (paginas, documentos, red, entrada, dialogos, medios)
+    // rango 48..=59: cache de ida y vuelta
+    // rango 60..=89: marcos y mensajes entre ventanas
+    // rango 90..=99: autorrelleno y formularios
+    // rango 100..=109: WebSocket
+    // rango 110..=119: IndexedDB
+    // rango 200..=299: modo de prueba y diagnostico
+    /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
         Init = 1 { version: u16, font_index: Bytes, font_files: u32, scheme: ColorScheme, locale: String },
@@ -110,6 +120,14 @@ wire_enum! {
 }
 
 wire_enum! {
+    // Los mismos rangos que `ToRenderer` (ver alli como se reservan).
+    // rango 1..=47: nucleo (paginas, documentos, red, entrada, dialogos, medios)
+    // rango 48..=59: cache de ida y vuelta
+    // rango 60..=89: marcos y mensajes entre ventanas
+    // rango 90..=99: autorrelleno y formularios
+    // rango 100..=109: WebSocket
+    // rango 110..=119: IndexedDB
+    // rango 200..=299: modo de prueba y diagnostico
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },

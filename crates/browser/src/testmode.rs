@@ -2,8 +2,8 @@
 //! teclado del sistema ni quitar el foco) y las captura con `Window::capture`.
 //!
 //! Una orden por linea (`#` comenta). Coordenadas en DIP de la ventana:
-//! `esperar <ms>`, `esperar_carga`, `esperar_gpu` (a que cada ventana presente por GPU o esta no
-//! este disponible), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
+//! `esperar <ms>`, `esperar_carga`, `esperar_gpu [s]` (a que cada ventana presente por GPU o esta
+//! no este disponible; 40 s como mucho por defecto), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
@@ -95,7 +95,9 @@ impl Runner {
                     return false;
                 }
                 "esperar_gpu" => {
-                    self.wait_gpu = Some(now + Duration::from_secs(40));
+                    // Plazo opcional en segundos (40 por defecto).
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(40).clamp(1, 600);
+                    self.wait_gpu = Some(now + Duration::from_secs(secs));
                     self.wait_until = Some(now + Duration::from_millis(150));
                     return false;
                 }
@@ -207,7 +209,7 @@ impl Runner {
                     // Estado del proceso de GPU y como presenta cada ventana.
                     let path = self.path(rest);
                     let mut out = format!("estado {:?}\npid {:?}\nincognito {:?} {:?}\n", app.s.procs.gpu.status(), app.s.procs.gpu.pid(), app.s.procs.gpu_incognito.status(), app.s.procs.gpu_incognito.pid());
-                    out.push_str(&format!("bloqueo_max {}\n", self.max_gap.as_millis()));
+                    out.push_str(&format!("bloqueo_max {}\nvideos_gpu {}\nvideo_gpu_paquetes_fotogramas_mostrados_perdidas {:?}\n", self.max_gap.as_millis(), app.s.procs.media.gpu_players(), crate::host::media::gpu_stats()));
                     self.max_gap = Duration::ZERO;
                     for (i, win) in app.windows.iter().enumerate() {
                         let how = win.gpu.as_ref().map_or("gdi".to_string(), |g| format!("gpu {}", g.pid()));
@@ -336,6 +338,7 @@ fn gpu_settled(app: &App) -> bool {
     use crate::host::gpu::GpuStatus;
     app.windows.iter().all(|w| match w.gpu_host(&app.s).status() {
         GpuStatus::Running(_) => w.gpu.is_some(),
+        GpuStatus::Idle => false,
         GpuStatus::Starting => false,
         GpuStatus::Off | GpuStatus::Unavailable(_) => true,
     })

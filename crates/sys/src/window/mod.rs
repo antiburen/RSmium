@@ -422,6 +422,32 @@ impl EventLoop {
         Ok(())
     }
 
+    /// Atiende los mensajes pendientes del hilo sin esperar ni llamar a ningun manejador (los
+    /// eventos se descartan). Para quien tiene ventanas abiertas pero no usa [`Self::run`], como
+    /// las pruebas: una ventana cuyo hilo no atiende mensajes en 5 s pasa a «no responde» y DWM
+    /// la sustituye por un fantasma.
+    pub fn pump(&self) {
+        let lp = &*self.shared;
+        if lp.handler.get().is_some() {
+            return;
+        }
+        let u = lp.gui.u;
+        // SAFETY: MSG a cero es valido como bufer de salida.
+        let mut msg: gui::MSG = unsafe { std::mem::zeroed() };
+        for _ in 0..1000 {
+            // SAFETY: `msg` es escribible; PM_REMOVE = 1; sin filtro de ventana.
+            if unsafe { (u.PeekMessageW)(&mut msg, std::ptr::null_mut(), 0, 0, 1) } == 0 {
+                break;
+            }
+            // SAFETY: mensaje recien obtenido.
+            unsafe {
+                (u.TranslateMessage)(&msg);
+                (u.DispatchMessageW)(&msg);
+            }
+        }
+        lp.queue.borrow_mut().clear();
+    }
+
     /// Pide terminar `run` al volver al bucle.
     pub fn exit(&self) {
         // SAFETY: sin punteros.
@@ -447,6 +473,39 @@ impl EventLoop {
     pub fn wait_for_vblank(&self) -> io::Result<()> {
         wait_for_vblank()
     }
+}
+
+/// Titulos de las ventanas de nivel superior visibles del escritorio que contienen alguno de
+/// `patterns`. Diagnostico para las pruebas: comprobar si Windows mostro un dialogo de error
+/// (p. ej. «Imagen incorrecta») sin interactuar con el.
+pub fn visible_window_titles(patterns: &[&str]) -> io::Result<Vec<String>> {
+    let u = User32::get()?;
+    let mut found: Vec<String> = Vec::new();
+    unsafe extern "system" fn each(h: HWND, param: isize) -> w32::BOOL {
+        // SAFETY: `param` es el puntero a la pareja (tabla, lista) que vive durante EnumWindows,
+        // que llama a esta funcion de forma sincrona en el mismo hilo.
+        let (u, out) = unsafe { &mut *(param as *mut (&User32, Vec<String>)) };
+        // SAFETY: ventana que entrega el sistema; bufer de 512 unidades.
+        unsafe {
+            if (u.IsWindowVisible)(h) != 0 {
+                let mut buf = [0u16; 512];
+                let n = (u.GetWindowTextW)(h, buf.as_mut_ptr(), buf.len() as i32);
+                if n > 0 {
+                    out.push(String::from_utf16_lossy(&buf[..n.min(512) as usize]));
+                }
+            }
+        }
+        1
+    }
+    let mut state: (&User32, Vec<String>) = (u, Vec::new());
+    // SAFETY: la retrollamada solo usa `state`, que vive hasta despues de la llamada.
+    unsafe { (u.EnumWindows)(each, (&raw mut state) as isize) };
+    for t in state.1 {
+        if patterns.iter().any(|p| t.contains(p)) {
+            found.push(t);
+        }
+    }
+    Ok(found)
 }
 
 /// Espera al siguiente refresco de la composicion (DWM). Puede llamarse desde cualquier

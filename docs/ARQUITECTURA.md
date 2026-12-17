@@ -99,6 +99,38 @@ worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
 | rsmium | todos | aplicacion, interfaz y orquestacion de procesos |
+| xtask | - | herramientas del proyecto (`cargo x`): comprobaciones, niveles de prueba y minimos de suites |
 
 ## Flujo
 bytes -> html -> DOM -> css -> layout -> display list (gfx) -> pixeles -> memoria compartida -> ventana
+
+## Como trabajar en el proyecto a escala
+El proyecto crece con muchos agentes en paralelo, cada uno en su copia, y un coordinador que fusiona.
+Para que eso no colapse:
+
+1. **Leer la ficha del crate** (`crates/<crate>/README.md`): proposito, dependencias permitidas, interfaz,
+   invariantes de seguridad, como probarlo y archivos clave. Solo se tocan los crates de la tarea.
+   Una dependencia nueva entre crates se refleja en la tabla de arriba y en las fichas.
+2. **Cada agente usa su propio `CARGO_TARGET_DIR`.** Las herramientas no usan git: lo que necesita un
+   diff lo recibe por la entrada estandar.
+3. **Mientras se trabaja:** `cargo x probar afectado <rutas>` (o con el diff por la entrada estandar)
+   prueba los crates tocados y todos los que dependen de ellos, con el grafo de los `Cargo.toml`.
+   `cargo x probar humo` (menos de un minuto en caliente) comprueba que el camino principal sigue vivo.
+   Con varios agentes en la misma maquina conviene `RSM_PRUEBAS_PROCESOS=2` (o `--procesos 2`): las pruebas
+   que lanzan renderers y procesos de medios se ejecutan con pocos hilos y de una copia en una copia.
+   Una prueba que `probar` marca `INESTABLE` es un fallo (NORMAS, regla 9); `--repetir N` ayuda a reproducirla.
+4. **Antes de entregar:** `cargo x comprobar` (formato, clippy, `unsafe`, dependencias, datos privados,
+   etiquetas del protocolo, fichas) y `cargo x probar afectado`. El coordinador, sobre el diff de la
+   entrega: `git diff | cargo x vigilar-pruebas`, y antes de fusionar, `cargo x probar completo`.
+5. **Regla de pruebas** (NORMAS, regla 8): no se debilita una prueba para que pase; si hace falta, se
+   declara y justifica en el informe. Cada correccion lleva su prueba de regresion. Las cifras de las
+   suites externas estan en `pruebas/minimos.txt` y solo suben; `cargo x probar nocturno` las comprueba.
+6. **Protocolo:** cada area tiene su rango de etiquetas declarado junto al enum (`crates/protocol/src/msg.rs`);
+   un mensaje nuevo toma la siguiente libre de su area y un area nueva reserva un bloque de 100 desde 200.
+7. **Estado:** lo que funciona y lo que no se anota en el archivo de su area en `docs/estado/`, nunca en
+   un archivo comun. Un area nueva es un archivo nuevo enlazado desde `docs/ESTADO.md`.
+8. **Archivos grandes:** `comprobar` avisa por encima de 2.000 lineas; se parte antes de seguir creciendo.
+   La division de los crates grandes esta propuesta en `docs/DIVISION-DE-CRATES.md`.
+
+Niveles de prueba: `humo` (compilar todo y `pruebas/humo.txt`), `afectado`, `completo` (`cargo test
+--workspace`, en cada push y PR) y `nocturno` (completo y suites externas con sus minimos, programado en CI).

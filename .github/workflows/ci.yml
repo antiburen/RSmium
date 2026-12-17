@@ -31,14 +31,22 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustup default stable
-          rustup component add clippy
+          rustup component add clippy rustfmt
           rustc -vV
-      - name: Sin dependencias externas
-        run: |
-          if grep -n '^source = ' Cargo.lock; then
-            echo "Cargo.lock contiene dependencias externas"; exit 1
-          fi
+      # Formato, clippy -D warnings, unsafe solo en crates/sys, dependencias solo por ruta (también en
+      # Cargo.lock), datos privados, etiquetas del protocolo, licencias y fichas de crates.
+      - name: Comprobaciones
+        run: cargo x comprobar
       - name: Pruebas
-        run: cargo test --workspace --locked
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo x probar completo
+      # Informativo: lo que el cambio pueda debilitar en las pruebas (NORMAS, regla 8) debe estar
+      # declarado en la descripción del PR. No bloquea: lo revisa quien fusiona.
+      - name: Vigilar pruebas
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch -q --depth 1 origin "$BASE"
+          if ! git diff "$BASE" HEAD | cargo x vigilar-pruebas; then
+            echo "::warning::vigilar-pruebas encontró cambios que pueden debilitar las pruebas; ver el registro de este paso"
+          fi

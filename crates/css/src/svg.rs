@@ -84,7 +84,6 @@ pub fn preprocess(css: &str) -> Cow<'_, str> {
     out.into()
 }
 
-
 /// Nombre con el que se guarda una propiedad: el renombrado si es de SVG.
 pub fn storage_name(name: &str) -> Cow<'_, str> {
     if PROPS.contains(&name) { format!("{PREFIX}{name}").into() } else { name.into() }

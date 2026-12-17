@@ -38,8 +38,9 @@ use std::time::{Duration, Instant};
 
 /// Workers vivos por pagina como maximo.
 pub const MAX_WORKERS: usize = 16;
-/// Heap de JavaScript de cada worker.
-pub const WORKER_HEAP_BYTES: usize = 32 << 20;
+/// Heap de JavaScript de cada worker. Los programas de Emscripten sin WebAssembly reservan de
+/// entrada una memoria de 32 MiB (`INITIAL_MEMORY`) ademas de su codigo: con 32 MiB no arrancaban.
+pub const WORKER_HEAP_BYTES: usize = 64 << 20;
 /// Heap de todos los workers de una pagina juntos (los heaps se reservan al arrancar y se
 /// liberan al terminar el hilo).
 pub const WORKERS_TOTAL_HEAP_BYTES: usize = MAX_WORKERS * WORKER_HEAP_BYTES;

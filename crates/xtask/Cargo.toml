@@ -1,0 +1,16 @@
+[package]
+name = "rsm-xtask"
+description = "Herramientas del proyecto: comprobaciones, niveles de prueba, minimos de suites y vigilancia de pruebas"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

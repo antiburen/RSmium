@@ -3,8 +3,8 @@
 Estado: **fase 2 en curso** (perfil aprobado: el de 2.5, activado por defecto). Hecho y probado de extremo a extremo:
 proceso de GPU real (`rsmium::gpu`, lanzado por `host::gpu`) con latido, caída a software y lista de bloqueo; la ventana
 se presenta por DirectComposition desde él sin que el navegador cargue el controlador; incógnito tiene su propio
-proceso de GPU; ajuste en Configuración > Sistema y `--sin-gpu`. Pendiente: vídeo por DXVA conectado a los
-reproductores y sus medidas.
+proceso de GPU; ajuste en Configuración > Sistema y `--sin-gpu`. Hecho también: vídeo H.264 por DXVA en el proceso de GPU
+(2.7); medidas en 4.4.
 
 Pruebas de fallo (`crates/browser/tests/gpu.rs`, la aplicación entera con sus procesos reales): proceso de GPU
 colgado, hostil (basura en el arranque), que se cae, que pierde el dispositivo, que contesta con superficies que no
@@ -198,6 +198,40 @@ Lo que pesa a favor: el perfil propuesto conserva todo salvo win32k, el navegado
 renderer no cambia y el vídeo es el caso más común de consumo. En contra: un proceso más con acceso a win32k y al
 controlador, y depender de la calidad de cada controlador.
 
+### 2.7 Vídeo por DXVA (hecho)
+
+```
+proceso de medios (demultiplexa, audio, decide cuándo toca cada fotograma)
+   --FromMedia::GpuOpen / GpuPacket (Annex B)--> navegador --ToGpu::VideoOpen / VideoPacket--> proceso de GPU
+   <--ToMedia::GpuFrame { frame, time }--        navegador <--FromGpu::VideoFrame--           (decodifica y guarda)
+   --FromMedia::GpuShow { frame }--> navegador: compone ese fotograma debajo de la ventana (ToGpu::Present, videos)
+```
+
+- El reproductor del proceso de medios (`media/player.rs`) no cambia de lógica: solo su decodificador, que puede ser
+  local o remoto (`media/remote.rs`). El remoto manda las muestras y recibe números de fotograma; los píxeles se
+  quedan en la GPU (copia GPU a GPU a una textura propia y conversión NV12 a RGB con un sombreador al componer).
+- Solo se decodifica en la GPU mientras alguna ventana normal se presenta por ella (si no, nadie podría componer esos
+  fotogramas). Al aparecer, los vídeos en curso pasan a la GPU en su siguiente fotograma clave (`ToMedia::GpuReady`);
+  al desaparecer, o si el proceso de GPU falla, se cuelga o deja de entregar fotogramas 3 s, el reproductor sigue por
+  software desde el siguiente fotograma clave (`ToMedia::GpuLost`).
+- Incógnito no decodifica en la GPU: tiene su propio proceso de GPU, que solo presenta.
+- Con el vídeo dentro de una transformación o una capa (opacidad, filtros), en una pestaña de fondo o fuera de la
+  vista, el renderer lo dibuja desde la memoria compartida de fotogramas o nadie lo ve: el navegador lo pasa a software
+  (`MediaHub::reconcile`, con 2 s de margen entre cambios) y lo devuelve a la GPU cuando vuelve a componerlo él.
+
+**Punto de entrada para otro códec (VP9 del módulo de WebM)**, sin tocar el resto:
+
+1. Proceso de GPU: `rsmium::gpu::video::open_decoder(codec, width, height, config, device)` devuelve el
+   decodificador de Media Foundation para `codec` (`rsm_protocol::gpu::VIDEO_CODEC_*`; `VIDEO_CODEC_VP9` = 2 ya está
+   reservado y validado en el protocolo). Debe entregar fotogramas NV12 en texturas DXGI, como `VideoDecoder::h264_gpu`
+   (`rsm-sys`), que muestra cómo pasar el dispositivo con `IMFDXGIDeviceManager`. Copias, numeración, composición y
+   caída a software no dependen del códec.
+2. Proceso de medios: `Source::h264_config` (en `media/player.rs`) da el tamaño y la configuración del flujo; para VP9
+   haría falta su equivalente y llamar a `Remote::open` con `VIDEO_CODEC_VP9`.
+3. Navegador: hoy solo se pide la GPU si el proceso de GPU anuncia H.264 (`FromGpu::Info::dxva_h264`); un VP9 por
+   hardware necesitaría su propio aviso. Ojo: WebM se demultiplexa en el perfil de medios de extensiones, que el
+   usuario activa aparte.
+
 ## 3. Pruebas del prototipo
 
 `cargo test -p rsm-sys --test gpu`:
@@ -242,7 +276,7 @@ ventana, coste que aquí no se mide.
 ### 4.2 Decodificar H.264 1080p30 (ms de CPU por fotograma, sin copiar los fotogramas)
 
 Vídeo generado de 10 s, 300 fotogramas, con movimiento y ruido (salió a 21 Mb/s, más pesado que el vídeo de
-referencia de `ESTADO.md`, de 8 Mb/s):
+referencia de `docs/estado/medios.md`, de 8 Mb/s):
 
 | | Tanda 1 | Tanda 2 | Tanda 3 | % de un núcleo a 30 fps |
 |---|---|---|---|---|
@@ -256,6 +290,25 @@ memoria compartida) y navegador 10 (convertir NV12 a BGRA y copiar 8 MB por GDI)
 puntos y desaparece la copia del fotograma; demultiplexar y audio siguen (unos 8-10); el navegador pasa de 10 a 1-2
 (solo órdenes y la composición de DWM, ya fuera de nuestro proceso). Total estimado: **10-15 % de un núcleo**, frente a
 los 20 % que da Chrome con aceleración. Se medirá de verdad en la fase 2.
+
+### 4.4 Medido con el navegador: H.264 1080p30 a 8,6 Mb/s
+
+Vídeo generado por `medios_prueba` (`cargo run --release -p rsmium --example medios_prueba -- v.mp4 <puerto> 1920 1080
+30 10`), en bucle y en silencio, ventana de 1600×900 en modo de prueba. CPU de todos los procesos del navegador durante
+20 s, con la reproducción ya en marcha, en % de un núcleo (`GetProcessTimes`); no incluye DWM. Tres tandas
+intercaladas, en la misma sesión y con el equipo cargado por otros procesos (de ahí que el software salga por encima
+del 37 % de `docs/estado/medios.md`):
+
+| | Tanda 1 | Tanda 2 | Tanda 3 | **Mediana** | Reparto típico |
+|---|---|---|---|---|---|
+| RSmium por software (`--sin-gpu`) | 47,7 | 50,1 | 36,8 | **47,7** | medios 37, navegador 10 |
+| RSmium con GPU | 16,5 | 14,1 | 12,8 | **14,1** | medios 8, GPU 4-5, navegador 1,5 |
+| Chrome con aceleración, sin ventana | 17,9 | 15,9 | 10,5 | **15,9** | GPU 4-7, navegador 3-6, resto 3-4 |
+
+Con GPU se decodificaron ~28-29 fotogramas por segundo, todos en el proceso de GPU (contadores de `gpu <archivo>` en
+el modo de prueba), y no apareció ningún diálogo. Lo que queda en el proceso de medios es demultiplexar, el audio y
+copiar cada muestra comprimida al canal. Chrome sin ventana no presenta en pantalla, así que la comparación le favorece
+algo.
 
 ## 5. WebGL
 
