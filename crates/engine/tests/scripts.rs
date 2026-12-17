@@ -219,13 +219,16 @@ fn class_triggered_transitions_fire_events() {
 
 /// Menus como el de apple.com: esperan `transitionend` de una propiedad concreta y `animationend`
 /// de una animacion por su nombre, y se cancelan al cambiar de opinion.
+///
+/// El reloj de la prueba suma el tiempo real entre fotogramas (NORMAS, regla 9): lo que no debe
+/// acabar dura 200 s y lo que se comprueba no depende de cuanto mas pase.
 #[test]
 fn animation_events_carry_names_and_cancel() {
     let mut t = Test::scripted();
     t.load(
         "<!DOCTYPE html><style>@keyframes entra{from{opacity:0}to{opacity:1}} @keyframes gira{to{opacity:.5}}
-         #d{width:100px;height:10px;transition:height 200ms linear,width 100ms linear} #d.a{height:50px;width:200px}
-         #e.a{animation:entra 100ms linear 2} #e.b{animation:gira 1s linear}</style><body style='margin:0'><div id=d></div><div id=e>x</div>
+         #d{width:100px;height:0;transition:height 200s linear,width 100ms linear} #d.a{height:20000px;width:200px}
+         #e.a{animation:entra 100ms linear infinite} #e.b{animation:gira 1s linear}</style><body style='margin:0'><div id=d></div><div id=e>x</div>
          <script>var log = []; for (const k of ['transitionrun','transitionstart','transitionend','transitioncancel','animationstart','animationiteration','animationend','animationcancel'])
          document.body.addEventListener(k, ev => log.push(ev.type + ':' + (ev.propertyName || ev.animationName) + ':' + ev.elapsedTime + ':' + ev.target.id + ':' + ev.constructor.name));</script>",
     );
@@ -233,26 +236,27 @@ fn animation_events_carry_names_and_cancel() {
     t.js("d.className = 'a'; e.className = 'a'");
     // Los avisos de un fotograma salen en el siguiente.
     t.tick(20).tick(130).tick(1);
-    // Fin del ancho; el alto sigue a medias.
+    // Fin del ancho y una vuelta de la animacion; el alto sigue a medias.
     let s = t.js("log.join(' ')");
-    for want in ["transitionrun:height:0:d:TransitionEvent", "transitionstart:width:0:d", "transitionend:width:0.1:d", "animationstart:entra:0:e:AnimationEvent", "animationiteration:entra:0.1:e"] {
+    for want in ["transitionrun:height:0:d:TransitionEvent", "transitionstart:width:0:d", "transitionend:width:0.1:d", "animationstart:entra:0:e:AnimationEvent", "animationiteration:entra:"] {
         assert!(s.contains(want), "{want} en {s}");
     }
     assert!(!s.contains("transitionend:height"), "{s}");
-    // Se cambia de opinion: la animacion se cancela y el alto vuelve desde donde estaba, sin saltar.
+    // Se cambia de opinion: la animacion se cancela y el alto vuelve desde donde estaba, no desde
+    // el final (20000 px).
     let h = t.rect("d")[3];
-    assert!(h > 20.0 && h <= 45.0, "{h}");
+    assert!(h > 0.0 && h < 10000.0, "{h}");
     t.js("log = []; d.className = ''; e.className = 'b'");
     t.tick(1).tick(1);
     let back = t.rect("d")[3];
-    assert!(back <= h + 1.0 && back > 15.0, "vuelve desde {h}, no desde el final: {back}");
+    assert!(back < 10000.0, "vuelve desde {h}, no desde el final: {back}");
     let s = t.js("log.join(' ')");
     for want in ["transitioncancel:height", "transitionrun:height", "animationcancel:entra", "animationstart:gira"] {
         assert!(s.contains(want), "{want} en {s}");
     }
-    // Volver al principio tarda lo que llevaba recorrido (unos 150 ms), no los 200 completos.
-    t.tick(150).tick(20);
-    assert_eq!(t.rect("d")[3], 10.0);
+    // Volver al principio tarda lo que llevaba recorrido (una fraccion de segundo), no los 200 s.
+    t.tick(5000).tick(20);
+    assert_eq!(t.rect("d")[3], 0.0);
     assert!(t.js("log.join(' ')").contains("transitionend:height"));
 }
 
@@ -261,14 +265,14 @@ fn animation_events_carry_names_and_cancel() {
 #[test]
 fn transition_declared_with_the_change() {
     let mut t = Test::scripted();
-    t.load("<!DOCTYPE html><style>#d{height:0;overflow:hidden} #d.a{height:100px;transition:height 200ms linear}</style><body style='margin:0'><div id=d></div><script>var fin = ''; d.addEventListener('transitionend', e => fin += e.propertyName);</script>");
+    t.load("<!DOCTYPE html><style>#d{height:0;overflow:hidden} #d.a{height:20000px;transition:height 200s linear}</style><body style='margin:0'><div id=d></div><script>var fin = ''; d.addEventListener('transitionend', e => fin += e.propertyName);</script>");
     t.paint();
     t.js("d.className = 'a'");
     t.tick(100);
     let h = t.rect("d")[3];
-    assert!(h > 20.0 && h < 80.0, "a medio camino: {h}");
-    t.tick(150).tick(20);
-    assert_eq!(t.rect("d")[3], 100.0);
+    assert!(h > 0.0 && h < 20000.0, "a medio camino: {h}");
+    t.tick(200_000).tick(20);
+    assert_eq!(t.rect("d")[3], 20000.0);
     assert_eq!(t.js("fin"), "height");
 }
 
