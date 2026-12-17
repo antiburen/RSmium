@@ -328,14 +328,39 @@ fn body_value(cx: &Cx, rt: &mut Runtime, this: Value, bytes: &[u8], how: u8) -> 
     }
 }
 
+/// Flujo que la pagina tomo del cuerpo (`body`), si lo hizo, y si ya no sirve para leerlo
+/// otra vez: bloqueado por un lector o con algo leido o cancelado. Mirar `body` no gasta nada.
+fn taken_stream(cx: &Cx, rt: &mut Runtime, this: Value) -> Res<Option<(Value, bool)>> {
+    let s = cx.slot_get(rt, this, "stream")?;
+    if !s.is_object() {
+        return Ok(None);
+    }
+    let locked = cx.slot_get(rt, s, "reader")?.is_object();
+    let disturbed = cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+    Ok(Some((s, locked || disturbed)))
+}
+
+/// Flujo por el que llega de la red el cuerpo de una respuesta cuya `body` ya se tomo.
+fn net_stream(cx: &Cx, rt: &mut Runtime, resp: Value) -> Res<Value> {
+    cx.slot_get(rt, resp, "netStream")
+}
+
 fn consume(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
     let Some(d) = cx.obj_data(rt, call.this).filter(|&d| body_of(cx, d).is_some()) else { return Err(cx.type_error(rt, "Illegal invocation")) };
     let (body, used) = body_of(cx, d).unwrap_or((Body::None, false));
-    if used || cx.slot_get(rt, call.this, "streamTaken")? == Value::TRUE {
+    let taken = taken_stream(cx, rt, call.this)?;
+    if used || taken.is_some_and(|t| t.1) {
         let e = cx.type_error(rt, "Failed to execute: body stream already read");
         return data::resolved(cx, rt, Err(e));
     }
     mark_used(cx, d);
+    if let Some((s, _)) = taken {
+        // Se lee el flujo entero; el resultado sale como el de una respuesta con esos bytes.
+        let f = cx.misc(rt, "consumeStream");
+        let m = rt.string(["text", "arrayBuffer", "json", "blob", "bytes", "formData"][usize::from(how.min(5))]);
+        let h = cx.slot_get(rt, call.this, "headers")?;
+        return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s, m, h]);
+    }
     match body {
         Body::None => {
             let r = body_value(cx, rt, call.this, &[], how);
@@ -368,8 +393,9 @@ fn body_mixin(c: Cls) -> Cls {
         .method("formData", 0, |cx, rt, call| consume(cx, rt, call, 5))
         .getter("bodyUsed", |cx, rt, call| {
             let d = cx.obj_data(rt, call.this).and_then(|d| body_of(cx, d));
-            let taken = cx.slot_get(rt, call.this, "streamTaken")? == Value::TRUE;
-            boolean(d.is_some_and(|x| x.1) || taken)
+            let s = cx.slot_get(rt, call.this, "stream")?;
+            let disturbed = s.is_object() && cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+            boolean(d.is_some_and(|x| x.1) || disturbed)
         })
         .getter("body", |cx, rt, call| {
             let Some(d) = cx.obj_data(rt, call.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };
@@ -383,7 +409,7 @@ fn body_mixin(c: Cls) -> Cls {
             }
             let s = data::host_stream(cx, rt)?;
             cx.slot_set(rt, call.this, "stream", s)?;
-            cx.slot_set(rt, call.this, "streamTaken", Value::TRUE)?;
+            cx.slot_set(rt, call.this, "netStream", s)?;
             match body {
                 Body::Bytes(b) => {
                     if !b.is_empty() {
@@ -764,7 +790,7 @@ fn fail_body(cx: &Cx, rt: &mut Runtime, resp: Value, reason: Value) -> Res<()> {
     if let Some(d) = response_of(cx, rt, resp) {
         with_resp(cx, d, |r| r.body = Body::Failed);
     }
-    let s = cx.slot_get(rt, resp, "stream")?;
+    let s = net_stream(cx, rt, resp)?;
     if s.is_object() {
         data::stream_error(cx, rt, s, reason)?;
     }
@@ -840,7 +866,7 @@ pub(crate) fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) ->
 
 /// Bytes del cuerpo para una de las respuestas de la peticion `id`.
 fn data_for(cx: &Cx, rt: &mut Runtime, id: RequestId, resp: Value, bytes: &[u8]) -> Res<()> {
-    let s = cx.slot_get(rt, resp, "stream")?;
+    let s = net_stream(cx, rt, resp)?;
     if s.is_object() {
         let ch = data::uint8(cx, rt, bytes)?;
         return data::stream_enqueue(cx, rt, s, ch);
@@ -898,7 +924,7 @@ fn finish_one(cx: &Cx, rt: &mut Runtime, resp: Value, ok: bool) -> Res<()> {
         b
     })
     .unwrap_or_else(|| Rc::from(&[][..]));
-    let s = cx.slot_get(rt, resp, "stream")?;
+    let s = net_stream(cx, rt, resp)?;
     if s.is_object() {
         data::stream_close(cx, rt, s)?;
     }
@@ -1351,8 +1377,23 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("clone", 0, |cx, rt, call| {
             let d = resp_field(cx, rt, call)?;
             let (used, body) = with_resp(cx, d, |r| (r.used, r.body.clone())).unwrap_or((true, Body::None));
-            if used || cx.slot_get(rt, call.this, "streamTaken")? == Value::TRUE {
+            let taken = taken_stream(cx, rt, call.this)?;
+            if used || taken.is_some_and(|t| t.1) {
                 return Err(cx.type_error(rt, "Failed to execute 'clone' on 'Response': Response body is already used"));
+            }
+            if let Some((s, _)) = taken {
+                // Ya se tomo `body` sin leerlo: el flujo se bifurca, como dice el estandar.
+                let f = cx.misc(rt, "tee");
+                let pair = crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s])?;
+                let (a, b) = (get(cx, rt, pair, "0")?, get(cx, rt, pair, "1")?);
+                cx.slot_set(rt, call.this, "stream", a)?;
+                let rd = with_resp(cx, d, |r| ResponseData { status: r.status, status_text: r.status_text.clone(), ty: r.ty.clone(), url: r.url.clone(), redirected: r.redirected, body: r.body.clone(), used: false, partial: Vec::new() });
+                let h = cx.slot_get(rt, call.this, "headers")?;
+                let hd = headers_of(cx, rt, h).and_then(|x| with_headers(cx, x, |y| y.clone())).unwrap_or(HeadersData { list: Vec::new(), guard: Guard::Immutable });
+                let Some(rd) = rd else { return Ok(Value::NULL) };
+                let copy = new_response(cx, rt, rd, hd, None)?;
+                cx.slot_set(rt, copy, "stream", b)?;
+                return Ok(copy);
             }
             // Con el cuerpo aun llegando, la copia se apunta a la misma peticion.
             let request = if matches!(body, Body::Pending) {
