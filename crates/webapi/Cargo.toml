@@ -13,6 +13,11 @@ rsm-html.workspace = true
 rsm-css.workspace = true
 rsm-js.workspace = true
 rsm-media.workspace = true
+rsm-webgl.workspace = true
+
+[dev-dependencies]
+rsm-webgl-gpu.workspace = true
+rsm-sys.workspace = true
 
 [lints]
 workspace = true

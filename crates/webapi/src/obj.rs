@@ -62,6 +62,16 @@ pub(crate) enum ObjData {
     SourceBuffer(Box<crate::mse::SbData>),
     /// `sourceBuffers` o `activeSourceBuffers` (indices como propiedades propias).
     SbList { source: u64 },
+    /// Contexto WebGL y sus objetos (`webgl`).
+    WebGl(Box<crate::webgl::GlCtx>),
+    GlObj(crate::webgl::GlObj),
+    GlLoc(crate::webgl::GlLoc),
+    /// `WebGLActiveInfo`: nombre, tamano y tipo.
+    GlInfo(Box<(String, i32, u32)>),
+    /// `WebGLShaderPrecisionFormat`: rangeMin, rangeMax, precision.
+    GlPrec([i32; 3]),
+    /// Objeto de una extension: contexto.
+    GlExt(u64),
 }
 
 #[derive(Clone)]

@@ -7,5 +7,6 @@ pub mod process;
 pub mod sandbox;
 pub mod system;
 pub mod time;
+pub mod webgl;
 pub mod window;
 mod w32;

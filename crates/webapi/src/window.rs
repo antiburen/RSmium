@@ -287,6 +287,7 @@ impl Window {
             crate::worker::setup_scope(&w.cx, &mut w.rt, &before, link).map_err(|v| w.rt.to_js_error(v).to_string())?;
         }
         crate::canvas::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
+        crate::webgl::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         Ok(w)
     }
 
@@ -345,6 +346,7 @@ impl Window {
             c.cx.collect(&mut self.rt);
         }
         crate::canvas::flush(&self.cx);
+        crate::webgl::flush(&self.cx, &mut self.rt);
     }
 
     // ---- documento ----

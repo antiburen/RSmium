@@ -53,6 +53,7 @@ mod canvas;
 mod canvas_api;
 mod canvas_path;
 mod canvas_style;
+mod webgl;
 mod classes;
 mod collections;
 mod csp;
@@ -100,6 +101,7 @@ mod worker;
 
 pub use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE};
 pub use canvas_api::*;
+pub use webgl::{GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};
 pub use canvas_path::MAX_PATH_POINTS;
 pub use csp::Policy as CspPolicy;
 pub use cx::DocSlot as Tree;

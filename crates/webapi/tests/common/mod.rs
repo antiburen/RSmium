@@ -33,6 +33,8 @@ pub struct Shared {
     pub next_id: Cell<u64>,
     pub seed: Cell<u64>,
     pub threads: Arc<TestThreads>,
+    /// Contextos WebGL con un ejecutor WARP en el propio proceso.
+    pub webgl: Cell<bool>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -52,7 +54,47 @@ pub fn fake_digest(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// WebGL sobre WARP en el propio proceso de pruebas.
+pub struct WarpGl(Option<rsm_webgl_gpu::Executor>);
+
+impl WebGlBackend for WarpGl {
+    fn submit(&mut self, cmds: &[u8]) -> bool {
+        self.0.as_mut().is_some_and(|e| e.submit(cmds).is_ok())
+    }
+    fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels> {
+        let r = self.0.as_mut()?.read_pixels(x, y, w, h)?;
+        Some(GlPixels { width: r.width, height: r.height, format: gl_format(r.storage), data: r.data })
+    }
+    fn frame(&mut self) -> Option<GlPixels> {
+        let r = self.0.as_mut()?.frame()?;
+        Some(GlPixels { width: r.width, height: r.height, format: gl_format(r.storage), data: r.data })
+    }
+    fn reset(&mut self) -> bool {
+        self.0 = rsm_webgl_gpu::Executor::new(rsm_sys::webgl::Driver::Warp).ok();
+        self.0.is_some()
+    }
+}
+
+fn gl_format(s: rsm_webgl::gl::formats::Storage) -> GlPixelFormat {
+    match s {
+        rsm_webgl::gl::formats::Storage::Rgba32F => GlPixelFormat::Rgba32F,
+        rsm_webgl::gl::formats::Storage::Rgba16F => GlPixelFormat::Rgba16F,
+        _ => GlPixelFormat::Rgba8,
+    }
+}
+
 impl Host for TestHost {
+    fn webgl_supported(&mut self) -> bool {
+        self.0.webgl.get()
+    }
+    fn webgl_backend(&mut self) -> Option<Box<dyn WebGlBackend>> {
+        if !self.0.webgl.get() {
+            return None;
+        }
+        // Por mensajes, como con el proceso de GPU, con su servidor en el propio proceso.
+        let mut server = rsm_webgl_gpu::Server::new(rsm_sys::webgl::Driver::Warp);
+        Some(Box::new(RemoteGl::new(Box::new(move |m| Some(server.handle(m))))))
+    }
     fn now(&mut self) -> f64 {
         self.0.now.get()
     }
@@ -232,7 +274,11 @@ pub fn window() -> (Window, Rc<Shared>) {
 /// Ventana con el documento analizado a partir de `html` (los scripts del
 /// marcado se ejecutan como lo haria el motor).
 pub fn window_with(html: &str, opts: WindowOptions) -> (Window, Rc<Shared>) {
-    let shared = Rc::new(Shared { seed: Cell::new(0x9e3779b97f4a7c15), ..Default::default() });
+    window_with_shared(html, opts, Rc::new(Shared { seed: Cell::new(0x9e3779b97f4a7c15), ..Default::default() }))
+}
+
+/// Como [`window_with`], con el estado del `Host` ya preparado.
+pub fn window_with_shared(html: &str, opts: WindowOptions, shared: Rc<Shared>) -> (Window, Rc<Shared>) {
     let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
     parser.feed_str(html);
     parser.finish();
