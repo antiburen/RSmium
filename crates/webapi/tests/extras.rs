@@ -190,7 +190,36 @@ fn tiempos_antiguos_y_medidas() {
         const e = performance.measure('x', 'navigationStart', 'm');
         eq(e.startTime, 0);
         let n; try { performance.measure('y', 'redirectStart'); } catch (x) { n = x.name; } eq(n, 'InvalidAccessError');
+        // Los de la peticion valen como el principio (AliExpress mide desde `fetchStart`).
+        eq(performance.measure('f', 'fetchStart').startTime, 0); eq(performance.measure('g', 'responseEnd', 'm').startTime, 0);
         try { performance.measure('y', 'noexiste'); } catch (x) { n = x.name; } eq(n, 'SyntaxError');
+        "#,
+    );
+}
+
+#[test]
+fn interfaces_de_svg_y_data_transfer() {
+    // Scripts de seguridad y graficas preguntan por estas interfaces (Vueling se paraba sin ellas).
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<svg><path/><rect/><g><text>t</text></g><linearGradient/><use/><foo/></svg>';
+        const q = s => document.querySelector(s);
+        eq(q('path') instanceof SVGPathElement && q('path') instanceof SVGGeometryElement && q('path') instanceof SVGGraphicsElement, true);
+        eq(q('rect').constructor.name + q('g').constructor.name + q('text').constructor.name, 'SVGRectElementSVGGElementSVGTextElement');
+        eq(q('text') instanceof SVGTextContentElement && q('linearGradient') instanceof SVGGradientElement && q('use') instanceof SVGUseElement, true);
+        eq(q('foo').constructor.name + ' ' + (q('svg') instanceof SVGSVGElement), 'SVGElement true');
+        eq(typeof SVGScriptElement.prototype, 'object'); throws(() => new SVGPathElement(), 'TypeError');
+        const dt = new DataTransfer();
+        dt.setData('text', 'hola'); dt.items.add('x', 'text/html');
+        eq(dt.getData('text/plain') + dt.getData('TEXT/HTML') + dt.types.join(), 'holaxtext/plain,text/html');
+        eq(dt.items.length + ':' + dt.items[1].type + ':' + dt.items[0].kind, '2:text/html:string');
+        throws(() => dt.items.add('y', 'text/html'), 'NotSupportedError');
+        dt.items.add(new File(['abc'], 'a.txt', { type: 'text/plain' }));
+        eq(dt.files.length + ' ' + dt.files[0].name + ' ' + dt.types.includes('Files'), '1 a.txt true');
+        dt.clearData(); eq(dt.types.join(), 'Files'); dt.dropEffect = 'copy'; dt.dropEffect = 'mal'; eq(dt.dropEffect, 'copy');
+        eq(dt.items[0] instanceof DataTransferItem && dt.items instanceof DataTransferItemList, true);
         "#,
     );
 }

@@ -739,6 +739,12 @@ impl w::Host for Bridge {
     fn canvas_backend(&mut self) -> Option<Box<dyn w::CanvasBackend>> {
         Some(Box::new(crate::canvas2d::GfxCanvas::new(self.kit()?)))
     }
+    fn webgl_supported(&mut self) -> bool {
+        self.services(false, |s| s.webgl_supported())
+    }
+    fn webgl_backend(&mut self) -> Option<Box<dyn w::WebGlBackend>> {
+        self.services(None, |s| s.webgl_backend())
+    }
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<w::ImageSource> {
         self.view(None, |v, _| {
             let e = doc.element(node)?;

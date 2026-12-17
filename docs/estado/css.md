@@ -8,6 +8,10 @@ Cifras con 50 000 elementos y 5 000 reglas: primer cálculo 400 ms, cambio de cl
 No soportado o pendiente:
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
 - `mask-mode` (las máscaras solo usan el canal alfa), propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
+- Las propiedades de pintado de SVG (`fill`, `stroke`, `stroke-width`, opacidades...) no están en la cascada: se guardan
+  como propiedades personalizadas internas que heredan (`rsm_css::svg`). Las hojas, el atributo `style` y el CSSOM de los
+  scripts (`style.fill`, `setProperty`, `getComputedStyle`) las ven con su nombre; `stop-color` y `stop-opacity` heredan
+  aunque no deberían.
 - Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
 - Estilos encapsulados: hojas por árbol de sombra (`<style>` y `adoptedStyleSheets`), `:host`, `:host()`,
   `:host-context()`, `::slotted()`, `::part()` y orden de los contextos de encapsulado; la herencia sigue el árbol
@@ -18,13 +22,17 @@ No soportado o pendiente:
 - Invalidación acotada: un cambio de clase, id o atributo recalcula solo los elementos que pueden ser sujeto de los
   selectores afectados (`.abierto .menu` en `<html>` recalcula los `.menu`); un estado (`:hover`...) pedido junto a un
   nombre solo afecta a quien lo tiene; dentro de `:has()`, solo a las posibles anclas entre los ancestros y sus hermanos
-  anteriores; una hoja nueva o retirada cuyas reglas exigen todas algún nombre, solo a esos elementos. Recalculan todo:
-  `:has()` anidados o seguidos de `+`/`~`, hojas con `@font-face`, `@keyframes`, capas, importaciones o anidamiento, y
-  reglas cuyo sujeto no exige nombre (`*`, `:root`) cuando cambia algo de lo que dependen.
+  anteriores (y, si van seguidos de `+`/`~`, a sus hermanos posteriores); una hoja nueva o retirada cuyas reglas exigen
+  todas algún nombre, son `:root` o cualquier hijo o descendiente de un nombre (`.menu > *`), solo a esos elementos (las
+  `@font-face` no recalculan nada y las `@keyframes`, la raíz); insertar o quitar un nodo cuando solo hay dependencias del
+  hermano contiguo (`+`, `:first-child`, `:last-child`, `:only-child`), a ese hermano y, de su subárbol, a los que
+  pueden ser sujeto. Recalculan todo: hojas con capas, importaciones, anidamiento o `:has()`, y reglas cuyo sujeto no
+  exige nombre (`*`) cuando cambia algo de lo que dependen.
 - Si a un elemento solo le cambian variables (`--x`) o `visibility`/`pointer-events`, sus descendientes que no usan
   esas variables (con `var()`) ni declaran esas propiedades las copian sin pasar por la cascada. Un `:has()` fuera
-  del sujeto (`body:has(.x) .item`) y los combinadores de hermanos que bajan (`.a ~ .b .c`) recalculan del subárbol
-  solo a los posibles sujetos; con un sujeto sin nombre (`.b > *`), el subárbol del compuesto de su izquierda.
+  del sujeto (`body:has(.x) .item`) y los cambios entre hermanos que bajan (`.a ~ .b .c`) recalculan del subárbol
+  solo a los posibles sujetos; con un sujeto sin nombre tras un `:has()` (`.b > *`), el subárbol del compuesto de su
+  izquierda.
 - Insertar o quitar texto solo afecta a `:has()` si hay `:empty` dentro de él. Si a un elemento solo le cambia lo que
   no se hereda, de sus hijos se recalculan los que lo piden con `inherit`.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.

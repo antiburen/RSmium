@@ -152,6 +152,9 @@ fn json_y_date() {
         ("String(new Date(0)) + '|' + new Date(0).toDateString()", "Thu Jan 01 1970 00:00:00 GMT+0000|Thu Jan 01 1970"),
         ("Date.parse('Tue, 15 Dec 2026 10:20:30 GMT') === Date.UTC(2026, 11, 15, 10, 20, 30) && Date.parse('2026-12-15T10:20:30+02:00') === Date.UTC(2026, 11, 15, 8, 20, 30)", "true"),
         ("Date.parse(String(new Date(1e12))) + Date.parse(new Date(1e12).toUTCString())", "2000000000000"),
+        // Formatos sin dia y fecha ISO con hora a la antigua, como en los demas navegadores.
+        ("['12/2026', '2026/12', 'Dec 2026', 'December 17, 2026'].map(s => new Date(s).getMonth() + '-' + new Date(s).getDate()).join()", "11-1,11-1,11-1,11-17"),
+        ("Date.parse('2026-12-17 10:00:00 GMT+0100') === Date.UTC(2026, 11, 17, 9) && isNaN(Date.parse('2026-02-30 10:00:00 GMT')) && isNaN(Date.parse('12/17'))", "true"),
         ("var d = new Date(Date.UTC(2021, 0, 31)); d.setUTCMonth(1); d.toISOString() + new Date(8.64e15 + 1).getTime()", "2021-03-03T00:00:00.000ZNaN"),
         ("new Date(-1).toISOString() + new Date(-62198755200000).toISOString()", "1969-12-31T23:59:59.999Z-000001-01-01T00:00:00.000Z"),
         ("typeof Date() + typeof (new Date() + 1) + typeof (new Date() - 1) + new Date(2020, 5).getMonth()", "stringstringnumber5"),
@@ -242,7 +245,7 @@ fn cabecera_de_stack() {
 
 #[test]
 fn globales_ausentes() {
-    check(&[("typeof SharedArrayBuffer + typeof Atomics + typeof FinalizationRegistry + typeof Intl.DurationFormat", "undefinedundefinedundefinedundefined")]);
+    check(&[("typeof SharedArrayBuffer + typeof Atomics + typeof FinalizationRegistry + typeof Intl.DurationFormat", "undefinedundefinedfunctionundefined")]);
 }
 
 /// Orden de microtareas y semantica de promesas.

@@ -410,6 +410,8 @@ pub(crate) struct Source {
     pub text: SrcText,
     /// Posicion de inicio de cada linea.
     pub lines: Vec<u32>,
+    /// Funciones aplazadas ya compiladas en otro hilo.
+    pub pre: Option<std::sync::Arc<crate::eval::PreMap>>,
 }
 impl Source {
     pub fn new(name: &str, text: &[u16]) -> Source {
@@ -425,7 +427,7 @@ impl Source {
             }
             i += 1;
         }
-        Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines }
+        Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines, pre: None }
     }
     /// Linea y columna, ambas desde 1.
     pub fn line_col(&self, pos: u32) -> (u32, u32) {
@@ -560,6 +562,13 @@ pub(crate) struct PromiseData {
 
 /// Entradas en orden de insercion y, aparte, una tabla hash de direccionamiento abierto
 /// con sus posiciones.
+#[derive(Default)]
+pub(crate) struct FinData {
+    pub cleanup: Value,
+    pub cells: Vec<(Value, Value, Value)>,
+    pub pending: Vec<Value>,
+}
+
 #[derive(Default)]
 pub(crate) struct MapData {
     /// Clave EMPTY: entrada borrada.
@@ -753,6 +762,9 @@ pub(crate) enum Kind {
     WeakMap(Box<HashMap<u64, Value>>),
     WeakSet(Box<HashMap<u64, Value>>),
     WeakRef(Value),
+    /// `FinalizationRegistry`: limpieza, celdas (objetivo debil, valor, testigo debil) y
+    /// valores de objetivos ya recogidos que esperan a la limpieza.
+    Finalizer(Box<FinData>),
     Promise(Box<PromiseData>),
     Gen(Box<GenData>),
     /// destino, manejador (NULL si revocado)
@@ -809,6 +821,8 @@ pub(crate) struct Heap {
     pub gc_count: u64,
     gray: Vec<Gray>,
     weak: Vec<ObjId>,
+    /// Registros de finalizacion con valores pendientes tras la ultima recoleccion.
+    pub(crate) fin_ready: Vec<ObjId>,
     epoch: u32,
     /// Version de los objetos vigilados por los caches de propiedades.
     pub ic_epoch: u32,
@@ -958,6 +972,16 @@ impl Marks<'_> {
             Kind::Plain | Kind::Native(..) | Kind::Error | Kind::Date(_) | Kind::Buffer(_) | Kind::Host(..) | Kind::HostFn(_) => {}
             // Las colecciones debiles se resuelven al final del marcado.
             Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_) => {}
+            // Del registro solo se alcanzan la limpieza y los valores; objetivos y testigos no.
+            Kind::Finalizer(f) => {
+                self.value(f.cleanup);
+                for c in &f.cells {
+                    self.value(c.1);
+                }
+                for &v in &f.pending {
+                    self.value(v);
+                }
+            }
             Kind::Func(f) => {
                 self.code(f.code_id);
                 for &v in f.upvals.iter() {
@@ -1119,6 +1143,7 @@ impl Heap {
             gc_count: 0,
             gray: Vec::new(),
             weak: Vec::new(),
+            fin_ready: Vec::new(),
             epoch: 0,
             ic_epoch: 0,
             pool: Vec::new(),
@@ -1844,7 +1869,7 @@ impl Heap {
                 Gray::Obj(o) => {
                     let ob = &self.objs.items[o.0 as usize];
                     m.object(ob);
-                    if matches!(ob.kind, Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_)) {
+                    if matches!(ob.kind, Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_) | Kind::Finalizer(_)) {
                         self.weak.push(o);
                     }
                 }
@@ -1943,6 +1968,21 @@ impl Heap {
             match &mut kind {
                 Kind::WeakMap(m) | Kind::WeakSet(m) => m.retain(|&k, _| self.is_marked(key_value(k))),
                 Kind::WeakRef(t) if !self.is_marked(*t) => *t = Value::UNDEFINED,
+                Kind::Finalizer(f) => {
+                    let before = f.pending.len();
+                    let mut keep = Vec::with_capacity(f.cells.len());
+                    for (t, held, token) in std::mem::take(&mut f.cells) {
+                        if self.is_marked(t) {
+                            keep.push((t, held, if self.is_marked(token) { token } else { Value::UNDEFINED }));
+                        } else {
+                            f.pending.push(held);
+                        }
+                    }
+                    f.cells = keep;
+                    if before == 0 && !f.pending.is_empty() {
+                        self.fin_ready.push(w);
+                    }
+                }
                 _ => {}
             }
             self.objs.items[w.0 as usize].kind = kind;

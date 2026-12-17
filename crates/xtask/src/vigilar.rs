@@ -229,7 +229,11 @@ pub fn vigilar(archivos: &[Archivo], leer: &dyn Fn(&str) -> Option<String>) -> V
         };
 
         if ruta == MINIMOS || ruta.ends_with(&format!("/{MINIMOS}")) {
-            out.extend(minimos(a));
+            out.extend(minimos(a, false));
+            continue;
+        }
+        if ruta == crate::presupuestos::ARCHIVO || ruta.ends_with(&format!("/{}", crate::presupuestos::ARCHIVO)) {
+            out.extend(minimos(a, true));
             continue;
         }
         if ruta.ends_with(FORMATO_PENDIENTE) {
@@ -416,7 +420,10 @@ fn nombre_fn(l: &str) -> Option<String> {
     (!n.is_empty()).then_some(n)
 }
 
-fn minimos(a: &Archivo) -> Vec<Hallazgo> {
+/// Minimos (no pueden bajar) o, con `maximos`, presupuestos (no pueden subir).
+fn minimos(a: &Archivo, maximos: bool) -> Vec<Hallazgo> {
+    let (quitado, empeora, que) =
+        if maximos { ("presupuesto-quitado", "presupuesto-subido", "presupuesto") } else { ("minimo-quitado", "minimo-bajado", "minimo") };
     let leer = |tipo: Tipo| -> BTreeMap<(String, String), (u64, usize, String)> {
         a.lineas
             .iter()
@@ -431,15 +438,15 @@ fn minimos(a: &Archivo) -> Vec<Hallazgo> {
             None => out.push(Hallazgo {
                 ruta: a.ruta().into(),
                 linea: *num,
-                codigo: "minimo-quitado",
-                mensaje: format!("se quita el minimo de {} {}", k.0, k.1),
+                codigo: quitado,
+                mensaje: format!("se quita el {que} de {} {}", k.0, k.1),
                 texto: texto.trim().into(),
             }),
-            Some((n, num2, t2)) if n < v => out.push(Hallazgo {
+            Some((n, num2, t2)) if (n < v) != maximos && n != v => out.push(Hallazgo {
                 ruta: a.ruta().into(),
                 linea: *num2,
-                codigo: "minimo-bajado",
-                mensaje: format!("baja el minimo de {} {} de {v} a {n}", k.0, k.1),
+                codigo: empeora,
+                mensaje: format!("{} el {que} de {} {} de {v} a {n}", if maximos { "sube" } else { "baja" }, k.0, k.1),
                 texto: t2.trim().into(),
             }),
             _ => {}
@@ -615,6 +622,14 @@ mod pruebas {
         assert!(h[0].mensaje.contains("de 40193 a 40100"));
         let subir = d("pruebas/minimos.txt", "-test262 aplicables 40193\n+test262 aplicables 40200\n+html5lib arbol 1788");
         assert!(analizar(&subir).is_empty());
+    }
+
+    #[test]
+    fn presupuestos_al_alza() {
+        let x = d("pruebas/presupuestos.txt", "-binario rsmium.exe 1000\n+binario rsmium.exe 1200\n-ram navegador-texto 50000\n");
+        assert_eq!(codigos(&x), ["presupuesto-subido", "presupuesto-quitado"]);
+        let bajar = d("pruebas/presupuestos.txt", "-binario rsmium.exe 1000\n+binario rsmium.exe 900");
+        assert!(analizar(&bajar).is_empty());
     }
 
     #[test]

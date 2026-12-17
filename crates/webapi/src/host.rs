@@ -708,6 +708,14 @@ pub trait Host {
     fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>> {
         None
     }
+    /// Hay WebGL (proceso de GPU disponible). Sin el, las interfaces de WebGL no existen.
+    fn webgl_supported(&mut self) -> bool {
+        false
+    }
+    /// Contexto WebGL nuevo (en el proceso de GPU). Sin el, `getContext('webgl')` da null.
+    fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>> {
+        None
+    }
     /// Imagen actual de un `<img>` (o fotograma de un `<video>`) a su tamano natural, para
     /// dibujarla. `None` si aun no esta decodificada.
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<crate::ImageSource> {

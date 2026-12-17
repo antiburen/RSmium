@@ -163,6 +163,7 @@ pub(crate) enum P {
     IntlSegmenter,
     IntlSegments,
     IntlSegmentIter,
+    FinRegistry,
     Count,
 }
 
@@ -298,6 +299,8 @@ pub struct Runtime {
     pub(crate) lex: IdMap<StrId, u32>,
     pub(crate) jobs: VecDeque<Job>,
     pub(crate) limits: Limits,
+    /// Funciones precompiladas en otros hilos, que se sueltan en la recoleccion en reposo.
+    pub(crate) precompiled: Vec<std::sync::Weak<crate::eval::PreMap>>,
     pub(crate) interrupt: Arc<AtomicBool>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) ticks: u32,
@@ -388,6 +391,7 @@ impl Runtime {
             lex: IdMap::default(),
             jobs: VecDeque::new(),
             limits,
+            precompiled: Vec::new(),
             interrupt: Arc::new(AtomicBool::new(false)),
             deadline: None,
             ticks: TICKS,
@@ -785,6 +789,10 @@ impl Runtime {
         }
         self.heap.finish_gc();
         self.in_gc = false;
+        // Limpieza de los `FinalizationRegistry` con objetivos recogidos: en una tarea aparte.
+        for r in std::mem::take(&mut self.heap.fin_ready) {
+            crate::builtins::schedule_cleanup(self, r);
+        }
         // Finalizadores del anfitrion: se ejecutan fuera del barrido y no reciben el runtime.
         let fin = std::mem::take(&mut self.heap.finalize);
         for (class, data) in fin {

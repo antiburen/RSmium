@@ -75,11 +75,7 @@ pub(crate) fn class_for_node(cx: &Cx, d: &Document, n: NodeId) -> ClassId {
                         c.get("HTMLUnknownElement")
                     }
                 }
-                Namespace::Svg => match &*name {
-                    "svg" => c.get("SVGSVGElement"),
-                    "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "image" | "use" | "foreignObject" | "a" => c.get("SVGGraphicsElement"),
-                    _ => c.get("SVGElement"),
-                },
+                Namespace::Svg => crate::elements::svg_interface(&name).map_or_else(|| c.get("SVGElement"), |i| c.get(i)),
                 Namespace::MathMl => c.get("MathMLElement"),
             }
         }
@@ -136,6 +132,7 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::window_api::register(cx, rt, &mut reg)?;
     crate::worker::register(cx, rt, &mut reg)?;
     crate::canvas::register(cx, rt, &mut reg)?;
+    crate::webgl::register(cx, rt, &mut reg)?;
     crate::custom::register(cx, rt, &mut reg)?;
     crate::shadow::register(cx, rt, &mut reg)?;
     crate::extras::register(cx, rt, &mut reg)?;

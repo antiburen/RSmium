@@ -31,6 +31,8 @@ No soportado o pendiente:
 - El documento inicial en blanco no se pinta (lo que se ve es un `about:blank` vacío aparte), no tiene layout (la geometría da
   ceros), no descarga nada, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana no se puede insertar
   en el documento de otra (lanza `TypeError`).
+  Los métodos y atributos de la plataforma sí aceptan como `this` objetos de su interfaz de la otra ventana (los atiende la
+  ventana dueña del objeto), como en el estándar; sus argumentos tienen que ser de esa misma ventana.
 - `length` de una ventana de otro origen es 0 y sus marcos no se enumeran. El mismo marco visto por posición (`frames[0]`) y
   por nombre, o por su identificador como `e.source` si su nombre se repite, son objetos distintos.
 - `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.

@@ -50,3 +50,5 @@ mod view;
 pub use compose::VideoLayer;
 pub use media::MediaUpdate;
 pub use page::{Commit, Page};
+/// Para bajar la prioridad de los hilos que compilan scripts (vease `rsm_js`).
+pub use rsm_js::set_compile_thread_init;

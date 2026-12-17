@@ -570,6 +570,14 @@ pub trait ScriptServices {
     fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>> {
         None
     }
+    /// Hay WebGL (proceso de GPU). Sin el, sus interfaces no existen.
+    fn webgl_supported(&mut self) -> bool {
+        false
+    }
+    /// Contexto WebGL nuevo en el proceso de GPU.
+    fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
+        None
+    }
 }
 
 /// Cambio de desplazamiento horario de la zona del usuario: desde `from_ms` (UTC, ms desde

@@ -10,11 +10,25 @@ use crate::exc::dom_err;
 use crate::host::{ConsoleLevel, Destination, FetchRequest, RequestId};
 use crate::modules::{self, Fail};
 use rsm_dom::{Namespace, NodeData, NodeId};
-use rsm_js::{CallInfo, HostResult, ModuleId, Rooted, Runtime, Value};
+use rsm_js::{CallInfo, HostResult, ModuleId, Prepared, Rooted, Runtime, Value};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// Bytes maximos de un script externo.
 pub const MAX_SCRIPT_BYTES: usize = 64 << 20;
+/// Desde este tamano, un script externo se decodifica y compila en un hilo de compilacion
+/// mientras la pagina sigue con lo suyo; los pequenos no compensan el viaje.
+pub(crate) const OFF_THREAD_BYTES: usize = 4 << 10;
+
+/// Lo que termino de compilarse en otro hilo: un script clasico (por su peticion) o un modulo
+/// (su entrada y su URL).
+pub(crate) enum Done {
+    Script(RequestId, Prepared),
+    Module(usize, String, Prepared),
+}
+
+/// Compilaciones terminadas en otros hilos que aun no recogio la pagina.
+pub(crate) type Compiled = Arc<Mutex<Vec<Done>>>;
 
 pub(crate) struct Pending {
     pub node: Rooted,
@@ -24,6 +38,8 @@ pub(crate) struct Pending {
     pub request: Option<RequestId>,
     /// Script de modulo: su grafo y, cuando `source` ya no es `None`, en que acabo.
     pub module: Option<(u32, Result<ModuleId, Fail>)>,
+    /// Codigo ya compilado en otro hilo (entonces `source` queda vacio).
+    pub prepared: Option<Prepared>,
 }
 
 #[derive(Default)]
@@ -39,6 +55,9 @@ pub(crate) struct ScriptState {
     pub modules: crate::modules::State,
     /// Elementos `<script type=module>` preparados.
     pub module_nodes: Vec<NodeId>,
+    /// Compilaciones en otros hilos: las terminadas y cuantas faltan.
+    pub compiled: Compiled,
+    pub compiling: usize,
     pub parsing: bool,
     pub dcl_fired: bool,
     pub write_depth: u32,
@@ -56,8 +75,9 @@ impl ScriptState {
             }
         }
     }
+    /// Scripts que aun no se ejecutaron, contando lo que se compila en otros hilos.
     pub fn pending_count(&self) -> usize {
-        self.blocking.is_some() as usize + self.defer.len() + self.in_order.len() + self.async_set.len()
+        self.blocking.is_some() as usize + self.defer.len() + self.in_order.len() + self.async_set.len() + self.compiling
     }
 }
 
@@ -221,7 +241,7 @@ pub(crate) fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res
         destination: Destination::Script,
     };
     let id = cx.host().fetch(req);
-    let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None };
+    let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None, prepared: None };
     if let Some(id) = id {
         cx.page.borrow_mut().scripts.fetches.insert(id, (Vec::new(), None, 0));
     }
@@ -271,6 +291,7 @@ fn prepare_module(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool, source: Re
         failed: false,
         request: None,
         module: Some((g, Err(Fail::Fetch(String::new())))),
+        prepared: None,
     };
     let ordered = cx.s.borrow().node_extra.get(&n).is_some_and(|x| x.script.non_blocking_cleared());
     {
@@ -303,6 +324,11 @@ impl crate::obj::ScriptFlags {
 
 /// Ejecuta un script clasico con `currentScript` apuntando al elemento.
 pub(crate) fn execute(cx: &Cx, rt: &mut Runtime, n: NodeId, source: &str, url: Option<&str>) -> Res<()> {
+    execute_with(cx, rt, n, source, url, None)
+}
+
+/// Como [`execute`]; con `prepared`, el codigo ya compilado en otro hilo.
+fn execute_with(cx: &Cx, rt: &mut Runtime, n: NodeId, source: &str, url: Option<&str>, prepared: Option<Prepared>) -> Res<()> {
     if !cx.doc().is_connected(n) {
         return Ok(());
     }
@@ -313,7 +339,13 @@ pub(crate) fn execute(cx: &Cx, rt: &mut Runtime, n: NodeId, source: &str, url: O
         None => cx.page.borrow().url.as_str().to_string(),
     };
     modules::note_classic(cx, &name, n);
-    let r = run_source(cx, rt, source, &name);
+    let r = match prepared {
+        Some(p) => {
+            let r = rt.run_prepared(p);
+            report(cx, rt, r)
+        }
+        None => run_source(cx, rt, source, &name),
+    };
     cx.page.borrow_mut().scripts.current = prev;
     r?;
     if url.is_some() {
@@ -324,7 +356,13 @@ pub(crate) fn execute(cx: &Cx, rt: &mut Runtime, n: NodeId, source: &str, url: O
 
 /// Evalua codigo de script; las excepciones se informan.
 pub(crate) fn run_source(cx: &Cx, rt: &mut Runtime, source: &str, name: &str) -> Res<()> {
-    match rt.eval(source, name) {
+    let r = rt.eval(source, name);
+    report(cx, rt, r)
+}
+
+/// Informa de la excepcion de un script, si la hubo.
+fn report(cx: &Cx, rt: &mut Runtime, r: Result<Value, rsm_js::JsError>) -> Res<()> {
+    match r {
         Ok(_) => Ok(()),
         Err(e) => {
             let v = cx.jerr(e);
@@ -380,6 +418,13 @@ pub(crate) fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {
 pub(crate) fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool> {
     let Some((bytes, charset, status)) = cx.page.borrow_mut().scripts.fetches.remove(&id) else { return Ok(false) };
     let good = ok && (status == 0 || (200..300).contains(&status));
+    let (bytes, charset) = match good && bytes.len() >= OFF_THREAD_BYTES {
+        true => match compile_off_thread(cx, rt, id, bytes, charset) {
+            Ok(()) => return Ok(true),
+            Err(back) => back,
+        },
+        false => (bytes, charset),
+    };
     {
         let mut p = cx.page.borrow_mut();
         // Sin `charset` en la respuesta vale el atributo `charset` del elemento y, si no, la
@@ -402,6 +447,110 @@ pub(crate) fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> 
     }
     run_ready(cx, rt)?;
     Ok(true)
+}
+
+/// Lo necesario para compilar en otro hilo, si este contexto puede: una ventana (no un worker,
+/// que no recoge lo compilado) con servicios para otros hilos y hilos de compilacion.
+pub(crate) fn off_thread(cx: &Cx) -> Option<(Arc<dyn crate::host::ThreadServices>, Compiled)> {
+    if crate::worker::thread_services(cx).is_some() || !rsm_js::compile_threads() {
+        return None;
+    }
+    let services = cx.host().thread_services()?;
+    Some((services, cx.page.borrow().scripts.compiled.clone()))
+}
+
+/// Ejecuta `compile` en un hilo de compilacion; lo que da queda para [`pump_compiled`]. Las
+/// funciones aplazadas no se compilan alli por adelantado (`Prepared::lazy_work`): en GitHub o
+/// DuckDuckGo quitaba de 50 a 150 ms al hilo de la pagina, pero dejaba 7-10 MB mas de memoria
+/// privada en el renderer, aun soltando lo no usado. Devuelve `false` si los hilos dejaron de existir.
+pub(crate) fn spawn_compile(cx: &Cx, (services, compiled): (Arc<dyn crate::host::ThreadServices>, Compiled), compile: impl FnOnce() -> Done + Send + 'static) -> bool {
+    let job = move || {
+        let done = compile();
+        if let Ok(mut d) = compiled.lock() {
+            d.push(done);
+        }
+        services.wake();
+    };
+    let ok = rsm_js::spawn_compile(Box::new(job));
+    if ok {
+        cx.page.borrow_mut().scripts.compiling += 1;
+    }
+    ok
+}
+
+/// Decodifica y compila en un hilo de compilacion el script de la peticion `id`, si lo espera un
+/// solo elemento: hasta que termine, el script no esta listo. Si no se puede, devuelve los datos.
+fn compile_off_thread(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: Vec<u8>, charset: Option<String>) -> Result<(), (Vec<u8>, Option<String>)> {
+    let url = {
+        let p = cx.page.borrow();
+        let st = &p.scripts;
+        let mut waiting = st.blocking.iter().chain(&st.defer).chain(&st.in_order).chain(&st.async_set).filter(|s| s.request == Some(id));
+        match (waiting.next(), waiting.next()) {
+            (Some(s), None) => s.url.clone(),
+            _ => return Err((bytes, charset)),
+        }
+    };
+    let Some(ctx) = off_thread(cx) else { return Err((bytes, charset)) };
+    let limits = rt.limits().clone();
+    let compile = move || {
+        let text: Vec<u16> = decode(&bytes, charset.as_deref(), None).encode_utf16().collect();
+        drop(bytes);
+        Done::Script(id, Prepared::script(text, &url, &limits))
+    };
+    if !spawn_compile(cx, ctx, compile) {
+        // Los hilos de compilacion dejaron de existir: el script no llegara.
+        let mut p = cx.page.borrow_mut();
+        let st = &mut p.scripts;
+        let all = st.blocking.iter_mut().chain(st.defer.iter_mut()).chain(st.in_order.iter_mut()).chain(st.async_set.iter_mut());
+        all.filter(|s| s.request == Some(id)).for_each(|s| s.failed = true);
+    }
+    Ok(())
+}
+
+/// Recoge lo que termino de compilarse en otros hilos: los scripts clasicos quedan listos y se
+/// ejecutan en una tarea los que puedan (el bloqueante lo ejecuta el integrador); cada modulo
+/// sigue con su grafo en una tarea. Devuelve si habia algo.
+pub(crate) fn pump_compiled(cx: &Cx) -> bool {
+    let done = {
+        let p = cx.page.borrow();
+        if p.scripts.compiling == 0 {
+            return false;
+        }
+        p.scripts.compiled.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default()
+    };
+    if done.is_empty() {
+        return false;
+    }
+    let mut scripts = false;
+    {
+        let mut p = cx.page.borrow_mut();
+        p.scripts.compiling = p.scripts.compiling.saturating_sub(done.len());
+    }
+    for d in done {
+        match d {
+            Done::Script(id, prepared) => {
+                let mut p = cx.page.borrow_mut();
+                let st = &mut p.scripts;
+                let all = st.blocking.iter_mut().chain(st.defer.iter_mut()).chain(st.in_order.iter_mut()).chain(st.async_set.iter_mut());
+                if let Some(s) = all.into_iter().find(|s| s.request == Some(id)) {
+                    s.source = Some(String::new());
+                    s.prepared = Some(prepared);
+                    scripts = true;
+                }
+            }
+            Done::Module(entry, url, prepared) => crate::eventloop::queue_task(cx, Box::new(move |cx, rt| modules::compiled(cx, rt, entry, &url, prepared))),
+        }
+    }
+    if scripts {
+        crate::eventloop::queue_task(cx, Box::new(run_ready));
+    }
+    true
+}
+
+/// Hay algo compilado en otros hilos esperando a la pagina.
+pub(crate) fn has_compiled(cx: &Cx) -> bool {
+    let p = cx.page.borrow();
+    p.scripts.compiling > 0 && p.scripts.compiled.lock().is_ok_and(|d| !d.is_empty())
 }
 
 fn run_pending(cx: &Cx, rt: &mut Runtime, p: Pending) -> Res<()> {
@@ -435,7 +584,7 @@ fn run_pending(cx: &Cx, rt: &mut Runtime, p: Pending) -> Res<()> {
         return Ok(());
     }
     let src = p.source.unwrap_or_default();
-    execute(cx, rt, n, &src, Some(&p.url))?;
+    execute_with(cx, rt, n, &src, Some(&p.url), p.prepared)?;
     checkpoint(cx, rt)
 }
 

@@ -1,15 +1,16 @@
 //! Del texto fuente al codigo cargado en el heap: scripts, `eval` y `Function`.
 
 use crate::bytecode::{Const, EnvKind, EnvVar, EvalEnv, Unit, flags};
+use std::collections::{HashMap, VecDeque};
 use crate::heap::*;
 use crate::lexer::SynErr;
-use crate::parser::{EvalCtx, Goal};
+use crate::parser::{EvalCtx, Goal, LazyGoal};
 use crate::runtime::*;
 use crate::strings::Str;
 use crate::value::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// Tamano maximo de un fuente en unidades UTF-16.
 pub(crate) const MAX_SOURCE: usize = 64 << 20;
@@ -33,12 +34,107 @@ fn parse_compile(text: &[u16], goal: &Goal, strict: bool, parse_depth: u32, comp
 
 /// Profundidad sintactica maxima admitida por la pila del hilo auxiliar.
 const MAX_PARSE_DEPTH: u32 = 4000;
+/// Hilos de compilacion en segundo plano por proceso.
+const MAX_COMPILE_THREADS: usize = 3;
+
+thread_local! {
+    /// El hilo actual tiene la pila amplia de los auxiliares: compila sin crear otro.
+    static BIG_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Trabajo pendiente de los hilos de compilacion: lo urgente (fuentes que esperan para
+/// ejecutarse) antes que la compilacion por adelantado de funciones aplazadas.
+#[derive(Default)]
+struct Queues {
+    urgent: VecDeque<Job>,
+    later: VecDeque<Job>,
+}
+
+struct Pool {
+    queues: Mutex<Queues>,
+    ready: Condvar,
+}
+
+impl Pool {
+    fn push(&self, job: Job, urgent: bool) -> bool {
+        let Ok(mut q) = self.queues.lock() else { return false };
+        if urgent { q.urgent.push_back(job) } else { q.later.push_back(job) }
+        self.ready.notify_one();
+        true
+    }
+    fn urgent_waiting(&self) -> bool {
+        self.queues.lock().is_ok_and(|q| !q.urgent.is_empty())
+    }
+    fn work(&self) {
+        BIG_THREAD.set(true);
+        if let Some(init) = THREAD_INIT.get() {
+            init();
+        }
+        loop {
+            let job = {
+                let Ok(mut q) = self.queues.lock() else { return };
+                loop {
+                    if let Some(j) = q.urgent.pop_front().or_else(|| q.later.pop_front()) {
+                        break j;
+                    }
+                    q = match self.ready.wait(q) {
+                        Ok(q) => q,
+                        Err(_) => return,
+                    };
+                }
+            };
+            job();
+        }
+    }
+}
+
+/// Lo que el integrador quiere hacer al empezar cada hilo de compilacion.
+static THREAD_INIT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Fija lo que se ejecuta al empezar cada hilo de compilacion (por ejemplo, bajar su
+/// prioridad). Solo cuenta la primera vez y antes de que se creen los hilos.
+pub fn set_compile_thread_init(f: Box<dyn Fn() + Send + Sync>) {
+    let _ = THREAD_INIT.set(f);
+}
+
+/// Hilos de compilacion del proceso, que se crean la primera vez.
+fn compile_pool() -> Option<&'static Pool> {
+    static POOL: OnceLock<Pool> = OnceLock::new();
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    let pool = POOL.get_or_init(|| Pool { queues: Mutex::default(), ready: Condvar::new() });
+    let started = STARTED.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, MAX_COMPILE_THREADS);
+        let mut any = false;
+        for i in 0..n {
+            any |= std::thread::Builder::new().name(format!("rsm-js-compile-{i}")).stack_size(BIG_STACK).spawn(move || pool.work()).is_ok();
+        }
+        any
+    });
+    started.then_some(pool)
+}
+
+/// El proceso tiene hilos de compilacion (si no los tenia, intenta crearlos).
+pub fn compile_threads() -> bool {
+    compile_pool().is_some()
+}
+
+/// Ejecuta `job` en uno de los hilos de compilacion del proceso, que tienen la pila amplia
+/// del hilo auxiliar y se reutilizan; va por delante de la compilacion por adelantado de
+/// funciones aplazadas. Devuelve `false` (sin ejecutarlo) si no hay hilos.
+pub fn spawn_compile(job: Box<dyn FnOnce() + Send>) -> bool {
+    compile_pool().is_some_and(|p| p.push(job, true))
+}
 
 /// Ejecuta `f(profundidad de analisis, profundidad de compilacion)`. Los fuentes
 /// pequenos y poco anidados se procesan en el hilo actual; el resto, en un hilo
 /// auxiliar con pila amplia (el resultado no depende del heap).
 fn on_big_stack<T: Send>(inline: bool, parse_depth: u32, f: impl Fn(u32, u32) -> Result<T, SynErr> + Sync) -> Result<T, SynErr> {
     let parse_depth = parse_depth.min(MAX_PARSE_DEPTH);
+    if BIG_THREAD.get() {
+        return f(parse_depth, BIG_COMPILE_DEPTH);
+    }
     let small = || f(parse_depth.min(INLINE_PARSE_DEPTH), INLINE_COMPILE_DEPTH);
     if inline {
         match small() {
@@ -62,7 +158,172 @@ fn parse_only(text: &[u16], goal: &Goal, parse_depth: u32) -> Result<(), SynErr>
     on_big_stack(text.len() <= INLINE_SOURCE, parse_depth, |p, _| crate::parser::parse(text, goal, false, p).map(|_| ()))
 }
 
+/// Funciones aplazadas de un fuente ya compiladas en otro hilo, por posicion: el runtime las
+/// toma en vez de compilarlas cuando se llaman por primera vez.
+#[derive(Default)]
+pub(crate) struct Precompiled {
+    units: HashMap<u32, Unit>,
+    /// El runtime ya no las quiere: el hilo deja de compilar.
+    closed: bool,
+}
+pub(crate) type PreMap = std::sync::Mutex<Precompiled>;
+
+/// Toma la funcion aplazada que empieza en `pos`, si ya se compilo en otro hilo.
+fn take_precompiled(pre: &Option<Arc<PreMap>>, pos: u32) -> Option<Unit> {
+    pre.as_ref()?.lock().ok()?.units.remove(&pos)
+}
+
+/// Lo necesario para compilar una funcion aplazada sin el runtime, igual que
+/// `Runtime::compile_lazy`.
+struct LazyJob {
+    pos: u32,
+    end: u32,
+    goal: LazyGoal,
+    strict: bool,
+    vars: Vec<EnvVar>,
+}
+
+fn lazy_jobs(unit: &Unit, out: &mut VecDeque<LazyJob>) {
+    for f in &unit.funcs {
+        let Some(lazy) = &f.lazy else { continue };
+        let name = |c: u32| match unit.consts.get(c as usize) {
+            Some(Const::Str(s)) => s.clone(),
+            _ => Arc::from([]),
+        };
+        let vars = lazy.vars.iter().map(|&(n, kind, chk)| EnvVar { name: name(n), kind: EnvKind::Var(kind), near: false, conflict: false, chk }).collect();
+        out.push_back(LazyJob { pos: lazy.pos, end: f.src.1, goal: lazy.goal, strict: f.flags & flags::STRICT != 0, vars });
+    }
+}
+
+/// Script clasico o modulo analizado y compilado fuera del runtime, en cualquier hilo (por
+/// ejemplo con [`spawn_compile`]), para que el hilo que ejecuta no cargue con ese trabajo. Un
+/// script se ejecuta con [`Runtime::run_prepared`] y un modulo se crea con
+/// [`Runtime::compile_prepared_module`]; el resultado es el mismo que sin preparar.
+pub struct Prepared {
+    name: String,
+    text: Arc<[u16]>,
+    depth: u32,
+    module: bool,
+    /// `None` si no se compilo (fuente demasiado grande): lo informa el runtime.
+    unit: Option<Result<Unit, SynErr>>,
+    pre: Arc<PreMap>,
+}
+
+/// Compilacion por adelantado de las funciones aplazadas de un fuente preparado (vease
+/// [`Prepared::lazy_work`]).
+pub struct LazyWork {
+    text: Arc<[u16]>,
+    depth: u32,
+    jobs: VecDeque<LazyJob>,
+    pre: Arc<PreMap>,
+}
+
+impl Prepared {
+    /// Analiza y compila `text` como script clasico con los limites que tendra el runtime.
+    pub fn script(text: Vec<u16>, name: &str, limits: &Limits) -> Prepared {
+        Self::new(text, name, limits, false)
+    }
+    /// Lo mismo para un modulo ES.
+    pub fn module(text: Vec<u16>, name: &str, limits: &Limits) -> Prepared {
+        Self::new(text, name, limits, true)
+    }
+    fn new(text: Vec<u16>, name: &str, limits: &Limits, module: bool) -> Prepared {
+        let depth = limits.parse_depth;
+        let goal = if module { Goal::Module } else { Goal::Script };
+        let unit = (text.len() <= MAX_SOURCE).then(|| front_end(&text, &goal, module, depth, None, 0));
+        Prepared { name: name.into(), text: text.into(), depth, module, unit, pre: Arc::default() }
+    }
+    /// Nombre de la fuente.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// Trabajo para compilar ya, en el hilo que preparo el fuente y despues de entregarlo, las
+    /// funciones que el runtime compilaria al llamarlas por primera vez; las que aun no esten
+    /// cuando se llamen las compila el runtime. Se abandona cuando el runtime suelta el fuente
+    /// o recoge la basura en reposo ([`Runtime::collect_garbage`]).
+    pub fn lazy_work(&self) -> Option<LazyWork> {
+        let mut jobs = VecDeque::new();
+        lazy_jobs(self.unit.as_ref()?.as_ref().ok()?, &mut jobs);
+        (!jobs.is_empty()).then(|| LazyWork { text: self.text.clone(), depth: self.depth, jobs, pre: self.pre.clone() })
+    }
+}
+
+impl LazyWork {
+    /// Compila las funciones pendientes, de la primera a la ultima y luego las que contienen. En
+    /// un hilo de compilacion, cede el paso a los fuentes que esperan: lo que falte sigue despues.
+    pub fn run(mut self) {
+        let pool = BIG_THREAD.get().then(compile_pool).flatten();
+        while let Some(j) = self.jobs.pop_front() {
+            if Arc::strong_count(&self.pre) <= 1 || self.pre.lock().map_or(true, |p| p.closed) {
+                return;
+            }
+            if let Some(pool) = pool.filter(|p| p.urgent_waiting()) {
+                self.jobs.push_front(j);
+                let rest = self;
+                pool.push(Box::new(move || rest.run()), false);
+                return;
+            }
+            let (from, to) = (j.pos as usize, (j.end as usize).min(self.text.len()));
+            let Some(text) = self.text.get(from..to) else { continue };
+            let env = Arc::new(EvalEnv { vars: j.vars, ctx: EvalCtx::default(), strict: j.strict });
+            let Ok(unit) = front_end(text, &Goal::Lazy(j.goal), j.strict, self.depth, Some(env), j.pos) else { continue };
+            lazy_jobs(&unit, &mut self.jobs);
+            match self.pre.lock() {
+                Ok(mut p) => p.units.insert(j.pos, unit),
+                Err(_) => return,
+            };
+        }
+    }
+}
+
 impl Runtime {
+    /// Ejecuta un script preparado con [`Prepared::script`]. No vacia la cola de microtareas.
+    pub fn run_prepared(&mut self, p: Prepared) -> Result<Value, crate::JsError> {
+        self.enter();
+        let r = self.eval_prepared(p);
+        self.leave(r)
+    }
+    fn eval_prepared(&mut self, p: Prepared) -> Res<Value> {
+        let f = match p.unit.filter(|_| p.depth == self.limits.parse_depth && !p.module) {
+            Some(unit) => {
+                self.charge(p.text.len())?;
+                self.keep_precompiled(&p.pre);
+                self.finish_source(&p.text, &p.name, &Goal::Script, unit, Box::default(), Some(p.pre))?
+            }
+            None => self.compile_source(&p.text, &p.name, Goal::Script, false, None, Box::default())?,
+        };
+        self.call(Value::obj(f), Value::UNDEFINED, &[])
+    }
+    /// Crea un modulo preparado con [`Prepared::module`], como [`Runtime::compile_module`].
+    pub fn compile_prepared_module(&mut self, p: Prepared) -> Result<crate::ModuleId, crate::JsError> {
+        self.enter();
+        let r = match p.unit.filter(|_| p.depth == self.limits.parse_depth && p.module) {
+            Some(unit) => {
+                self.keep_precompiled(&p.pre);
+                self.create_module_from(&p.text, &p.name, Some((unit, p.pre)))
+            }
+            None => self.create_module_from(&p.text, &p.name, None),
+        };
+        self.leave(r)
+    }
+    /// Apunta unas funciones precompiladas para soltarlas en la recoleccion en reposo.
+    fn keep_precompiled(&mut self, pre: &Arc<PreMap>) {
+        self.precompiled.retain(|w| w.strong_count() > 0);
+        self.precompiled.push(Arc::downgrade(pre));
+    }
+    /// Suelta las funciones compiladas por adelantado ([`Prepared::lazy_work`]) que nadie llego
+    /// a usar y detiene su compilacion. Tambien lo hace [`Runtime::collect_garbage`].
+    pub fn drop_precompiled(&mut self) {
+        for w in self.precompiled.drain(..) {
+            if let Some(p) = w.upgrade()
+                && let Ok(mut p) = p.lock()
+            {
+                p.units = HashMap::new();
+                p.closed = true;
+            }
+        }
+    }
+
     pub(crate) fn syntax_err(&mut self, e: &SynErr, src: &Source) -> Value {
         let (l, c) = src.line_col(e.pos);
         let kind = if e.too_deep { ErrKind::Range } else { ErrKind::Syntax };
@@ -192,7 +453,11 @@ impl Runtime {
         let strict = stub.flags & flags::STRICT != 0;
         let env = Arc::new(EvalEnv { vars, ctx: EvalCtx::default(), strict });
         let text = source.text.units(lazy.pos as usize, stub.src.1 as usize);
-        let unit = match front_end(&text, &Goal::Lazy(lazy.goal), strict, self.limits.parse_depth, Some(env), lazy.pos) {
+        let unit = match take_precompiled(&source.pre, lazy.pos) {
+            Some(u) => Ok(u),
+            None => front_end(&text, &Goal::Lazy(lazy.goal), strict, self.limits.parse_depth, Some(env), lazy.pos),
+        };
+        let unit = match unit {
             Ok(u) => u,
             Err(e) => return Err(self.syntax_err(&e, &source)),
         };
@@ -205,7 +470,14 @@ impl Runtime {
             return Err(self.range_err("Source text is too large"));
         }
         self.charge(text.len())?;
+        let unit = front_end(text, &goal, strict, self.limits.parse_depth, env, 0);
+        self.finish_source(text, name, &goal, unit, ups, None)
+    }
+
+    /// Carga lo que dio el analisis de un fuente (ya cobrado) y devuelve su funcion raiz.
+    fn finish_source(&mut self, text: &[u16], name: &str, goal: &Goal, unit: Result<Unit, SynErr>, ups: Box<[Value]>, pre: Option<Arc<PreMap>>) -> Res<ObjId> {
         let mut source = Source::new(name, text);
+        source.pre = pre;
         if !matches!(goal, Goal::Script) {
             // El codigo dinamico importa en nombre de quien lo ejecuta.
             let caller = self.frames.last().and_then(|f| self.heap.func(f.func)).map(|f| f.code.consts.source.clone());
@@ -216,7 +488,7 @@ impl Runtime {
         }
         let source = Rc::new(source);
         let is_eval = matches!(goal, Goal::Eval(_));
-        let unit = match front_end(text, &goal, strict, self.limits.parse_depth, env, 0) {
+        let unit = match unit {
             Ok(u) => u,
             Err(e) => return Err(self.syntax_err(&e, &source)),
         };

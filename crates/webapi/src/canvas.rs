@@ -655,6 +655,25 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
     Err(cx.type_error(rt, &format!("Failed to execute '{what}': The provided value is not of a supported image source type.")))
 }
 
+/// Imagen de una fuente para `texImage2D` de WebGL: mapa y si es del mismo origen. `None` si
+/// aun no esta lista.
+pub(crate) fn source_bitmap(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Option<(Bitmap, bool)>> {
+    Ok(match image_source(cx, rt, v, what)? {
+        Source::Image(b, clean) => Some((b, clean)),
+        Source::NotReady => None,
+    })
+}
+
+/// Clave de la perturbacion de lecturas del sitio, o `None` si esta desactivada.
+pub(crate) fn noise_key(cx: &Cx) -> Option<u64> {
+    (!cx.cv.no_noise.get()).then(|| site_key(&site_of(cx)))
+}
+
+/// Tamano de un `<canvas>` (para WebGL).
+pub(crate) fn canvas_size(cx: &Cx, n: NodeId) -> (u32, u32) {
+    element_size(cx, n)
+}
+
 /// Mapa transparente (lienzo sin pixeles todavia).
 fn blank(w: u32, h: u32) -> Option<Bitmap> {
     let n = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
@@ -1323,7 +1342,10 @@ fn get_context(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if mode.as_number() == Some(2.0) {
         return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen."));
     }
-    if kind != "2d" {
+    if matches!(kind.as_str(), "webgl" | "experimental-webgl") {
+        return crate::webgl::get_context(cx, rt, n, el, existing, mode, call.arg(1));
+    }
+    if kind != "2d" || mode.as_number() == Some(3.0) {
         return Ok(Value::NULL);
     }
     if existing.is_object() {

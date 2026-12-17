@@ -1,0 +1,936 @@
+# Interfaz publica de rsm-css (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+AbsColor:: const BLACK: Self = Self
+AbsColor:: const TRANSPARENT: Self = Self
+AbsColor:: fn convert(self, to: ColorSpace) -> Self
+AbsColor:: fn mix(self, other: Self, t: f32, space: ColorSpace, method: HueMethod) -> Self
+AbsColor:: fn new(space: ColorSpace, c: [f32; 3], alpha: f32) -> Self
+AbsColor:: fn rgb(hex: u32) -> Self
+AbsColor:: fn to_rgba8(self) -> [u8; 4]
+AbsColor:: fn to_srgb(self) -> [f32; 4]
+AbsColor:: fn write(&self, out: &mut String)
+Align:: const AUTO: Self = Self
+Align:: const NORMAL: Self = Self
+Align:: fn parse_align_content(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Align:: fn parse_align_items(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Align:: fn parse_align_self(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Align:: fn parse_justify_content(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Align:: fn parse_justify_items(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Align:: fn parse_justify_self(p: &mut Parser, cx: &Ctx) -> Option<Self>
+AspectRatio:: const AUTO: Self = Self
+AspectRatio:: fn value(&self) -> Option<f32>
+AutoLength:: const ZERO: Self = Self::Length(LengthPercentage::ZERO)
+AutoLength:: fn resolve(&self, base: f32) -> Option<f32>
+BgSize:: const AUTO: Self = Self::Size(AutoLength::Auto, AutoLength::Auto)
+Color:: const BLACK: Self = Self::Abs(AbsColor::BLACK)
+Color:: const TRANSPARENT: Self = Self::Abs(AbsColor::TRANSPARENT)
+Color:: fn is_transparent(&self) -> bool
+Color:: fn lerp(&self, other: &Self, t: f32) -> Self
+Color:: fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Color:: fn parse_with(p: &mut Parser, cx: &Ctx, hashless: bool) -> Option<Self>
+Color:: fn resolve(&self, current: AbsColor) -> AbsColor
+Color:: fn write(&self, out: &mut String)
+ColorScheme:: fn use_dark(&self, prefers_dark: bool) -> bool
+CssRule:: fn child_rules(&self) -> &[CssRule]
+CssRule:: fn css_text(&self) -> String
+CssWide:: fn as_str(self) -> &'static str
+CustomMap:: fn get(&self, name: &str) -> Option<&Rc<str>>
+CustomMap:: fn names(&self) -> Vec<Rc<str>>
+Declaration:: fn name(&self) -> Rc<str>
+DeclarationBlock:: fn css_text(&self) -> String
+DeclarationBlock:: fn declarations(&self) -> &[Declaration]
+DeclarationBlock:: fn is_empty(&self) -> bool
+DeclarationBlock:: fn item(&self, i: usize) -> Option<Rc<str>>
+DeclarationBlock:: fn len(&self) -> usize
+DeclarationBlock:: fn parse(text: &str, opts: &ParseOptions) -> Self
+DeclarationBlock:: fn property_is_important(&self, name: &str) -> bool
+DeclarationBlock:: fn property_value(&self, name: &str) -> String
+DeclarationBlock:: fn remove_property(&mut self, name: &str) -> Option<String>
+DeclarationBlock:: fn set_property(&mut self, name: &str, value: &str, important: bool, opts: &ParseOptions) -> bool
+Easing:: const EASE: Self = Self::CubicBezier(0.25, 0.1, 0.25, 1.0)
+Easing:: fn eval(&self, t: f32) -> f32
+FontMetrics:: fn fallback(size: f32) -> Self
+FontWeight:: const BOLD: Self = Self(700.0)
+FontWeight:: const NORMAL: Self = Self(400.0)
+Ident:: fn custom(p: &mut Parser, reserved: &[&str]) -> Option<Self>
+Image:: fn parse_some(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Image:: fn url(&self) -> Option<&UrlRef>
+ImageSides:: fn parse_outset(p: &mut Parser, cx: &Ctx) -> Option<Self>
+ImageSides:: fn parse_slice(p: &mut Parser, cx: &Ctx) -> Option<Self>
+ImageSides:: fn parse_width(p: &mut Parser, cx: &Ctx) -> Option<Self>
+ImageSides:: fn uniform(s: ImageSide) -> Self
+LengthPercentage:: const ZERO: Self = Self::Px(0.0)
+LengthPercentage:: fn as_px(&self) -> Option<f32>
+LengthPercentage:: fn from_far_side(&self) -> Self
+LengthPercentage:: fn has_percent(&self) -> bool
+LengthPercentage:: fn is_zero(&self) -> bool
+LengthPercentage:: fn lerp(&self, other: &Self, t: f32) -> Option<Self>
+LengthPercentage:: fn resolve(&self, base: f32) -> f32
+LengthPercentage:: fn resolve_non_negative(&self, base: f32) -> f32
+LengthPercentage:: fn write(&self, out: &mut String)
+LineHeight:: fn resolve(&self, font_size: f32, normal: impl FnOnce() -> f32) -> f32
+List:: fn cycle(&self, i: usize) -> Option<&T>
+List:: fn empty() -> Self
+List:: fn one(v: T) -> Self
+ListStyleType:: fn named(s: &str) -> Self
+MatchContext:: fn matches(&self, sel: &Selector, node: NodeId) -> bool
+MatchContext:: fn matches_list(&self, list: &SelectorList, node: NodeId) -> bool
+MatchContext:: fn new(doc: &'a Document, state: &'a dyn ElementState) -> Self
+MatchContext:: fn set_shadow_scope(&self, root: Option<NodeId>)
+MediaList:: fn matches(&self, device: &Device) -> bool
+MediaList:: fn parse(p: &mut Parser) -> Self
+MediaList:: fn parse_str(text: &str) -> Self
+Pair:: const ZERO: Self = Self
+Pair:: fn parse_lengths(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Point:: const CENTER: Self = Self
+Point:: fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Point:: fn parse_origin(p: &mut Parser, cx: &Ctx) -> Option<Self>
+PropertyId:: fn longhands(&self) -> Vec<LonghandId>
+PropertyId:: fn name(&self) -> Rc<str>
+PropertyId:: fn parse(name: &str) -> Option<Self>
+PseudoElement:: const ALL: [PseudoElement; 9] = [Self::Before, Self::After, Self::Marker, Self::Placeholder, Self::Selection, Self::FirstLine, Self::FirstLetter, Self::Backdrop, Self::FileSelectorButton]
+PseudoElement:: fn from_name(name: &str) -> Option<Self>
+PseudoElement:: fn name(self) -> &'static str
+RepeatStyle:: fn parse_border(p: &mut Parser, _: &Ctx) -> Option<Self>
+Selector:: fn specificity_parts(&self) -> (u32, u32, u32)
+Selector:: fn to_css(&self) -> String
+Selector:: fn write(&self, out: &mut String)
+SelectorList:: fn to_css(&self) -> String
+SelectorList:: fn write(&self, out: &mut String)
+Size:: fn parse_basis(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Size:: fn parse_max(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Size:: fn resolve(&self, base: Option<f32>) -> Option<f32>
+Spacing:: fn parse_gap(p: &mut Parser, cx: &Ctx) -> Option<Self>
+Spacing:: fn resolve(&self, normal: f32, base: f32) -> f32
+StateFlags:: const ACTIVE: Self = Self(1 <<1)
+StateFlags:: const AUTOFILL: Self = Self(1 <<18)
+StateFlags:: const CHECKED: Self = Self(1 <<7)
+StateFlags:: const CHECKED_DIRTY: Self = Self(1 <<8)
+StateFlags:: const FOCUS: Self = Self(1 <<2)
+StateFlags:: const FOCUS_VISIBLE: Self = Self(1 <<3)
+StateFlags:: const FOCUS_WITHIN: Self = Self(1 <<4)
+StateFlags:: const FULLSCREEN: Self = Self(1 <<15)
+StateFlags:: const HAS_VALUE: Self = Self(1 <<10)
+StateFlags:: const HOVER: Self = Self(1)
+StateFlags:: const INDETERMINATE: Self = Self(1 <<9)
+StateFlags:: const INVALID: Self = Self(1 <<12)
+StateFlags:: const MODAL: Self = Self(1 <<16)
+StateFlags:: const NONE: Self = Self(0)
+StateFlags:: const OUT_OF_RANGE: Self = Self(1 <<13)
+StateFlags:: const PLAYING: Self = Self(1 <<19)
+StateFlags:: const POPOVER_OPEN: Self = Self(1 <<17)
+StateFlags:: const TARGET: Self = Self(1 <<5)
+StateFlags:: const UNDEFINED: Self = Self(1 <<20)
+StateFlags:: const USER_INTERACTED: Self = Self(1 <<14)
+StateFlags:: const VALUE_DIRTY: Self = Self(1 <<11)
+StateFlags:: const VISITED: Self = Self(1 <<6)
+StateFlags:: fn contains(self, other: Self) -> bool
+StyleEngine:: fn add_sheet(&mut self, sheet: Rc<StyleSheet>, origin: Origin) -> SheetId
+StyleEngine:: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
+StyleEngine:: fn computed_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId, extra: Option<&Rc<DeclarationBlock>>) -> Option<Rc<ComputedStyle>>
+StyleEngine:: fn device(&self) -> &Device
+StyleEngine:: fn font_faces(&self) -> Vec<Rc<FontFaceRule>>
+StyleEngine:: fn insert_sheet_before(&mut self, sheet: Rc<StyleSheet>, origin: Origin, before: SheetId) -> SheetId
+StyleEngine:: fn invalidate_all(&mut self)
+StyleEngine:: fn invalidate_subtree(&mut self, node: NodeId)
+StyleEngine:: fn keyframes(&self, name: &str) -> Option<Rc<KeyframesRule>>
+StyleEngine:: fn memory_usage(&self) -> (usize, usize)
+StyleEngine:: fn new(device: Device) -> Self
+StyleEngine:: fn node_inserted(&mut self, doc: &Document, node: NodeId)
+StyleEngine:: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>)
+StyleEngine:: fn pseudo_style(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>>
+StyleEngine:: fn referenced_images(&self) -> Vec<UrlRef>
+StyleEngine:: fn remove_sheet(&mut self, id: SheetId) -> Option<Rc<StyleSheet>>
+StyleEngine:: fn restyle(&mut self, doc: &Document, state: &dyn ElementState) -> RestyleStats
+StyleEngine:: fn restyle_generation(&self) -> u64
+StyleEngine:: fn restyled_since(&self, since: u64) -> Option<&[NodeId]>
+StyleEngine:: fn set_adopted_sheets(&mut self, sheets: Vec<Rc<StyleSheet>>)
+StyleEngine:: fn set_animated(&mut self, node: NodeId, values: Option<Rc<[PropertyValue]>>)
+StyleEngine:: fn set_container_size(&mut self, node: NodeId, size: Option<(f32, f32)>)
+StyleEngine:: fn set_device(&mut self, device: Device)
+StyleEngine:: fn set_shadow_sheets(&mut self, root: NodeId, sheets: Vec<Rc<StyleSheet>>)
+StyleEngine:: fn sheet(&self, id: SheetId) -> Option<&Rc<StyleSheet>>
+StyleEngine:: fn sheet_mut(&mut self, id: SheetId) -> Option<&mut StyleSheet>
+StyleEngine:: fn state_changed(&mut self, doc: &Document, node: NodeId, changed: StateFlags)
+StyleEngine:: fn style(&self, node: NodeId) -> Option<Rc<ComputedStyle>>
+StyleEngine:: fn text_changed(&mut self, doc: &Document, parent: NodeId)
+StyleEngine:: fn visited_colors(&self, node: NodeId) -> Option<VisitedColors>
+StyleRule:: fn block_mut(&mut self) -> &mut DeclarationBlock
+StyleRule:: fn set_selector_text(&mut self, text: &str) -> bool
+StyleSheet:: fn css_text(&self) -> String
+StyleSheet:: fn delete_rule(&mut self, index: usize) -> Result<(), CssError>
+StyleSheet:: fn insert_rule(&mut self, text: &str, index: usize) -> Result<usize, CssError>
+StyleSheet:: fn parse(text: &str, options: ParseOptions) -> Self
+StyleSheet:: fn pending_imports(&self) -> Vec<(usize, &ImportRule)>
+StyleSheet:: fn resolve_import(&mut self, index: usize, sheet: Rc<StyleSheet>) -> bool
+TouchAction:: const AUTO: Self = Self
+TouchAction:: const NONE: Self = Self
+TrackSize:: const AUTO: Self = Self::Breadth(TrackBreadth::Auto)
+Transform:: fn is_none(&self) -> bool
+Transform:: fn none() -> Self
+Transform:: fn to_matrix(&self, width: f32, height: f32) -> Matrix
+TransformOp:: fn to_matrix(&self, width: f32, height: f32) -> Matrix
+Value:: fn write(&self, out: &mut String)
+calc: CalcNode::Func(MathFn, Box<[CalcNode]>)
+calc: CalcNode::Linear { px: f32, pct: f32 }
+calc: CalcNode::Scale(Box<CalcNode>, f32)
+calc: CalcNode::Sum(Box<[CalcNode]>)
+calc: LengthPercentage::Calc(Rc<CalcNode>)
+calc: LengthPercentage::Percent(f32)
+calc: LengthPercentage::Px(f32)
+calc: MathFn::Abs
+calc: MathFn::Clamp
+calc: MathFn::Hypot
+calc: MathFn::Max
+calc: MathFn::Min
+calc: MathFn::Mod
+calc: MathFn::Rem
+calc: MathFn::RoundDown
+calc: MathFn::RoundNearest
+calc: MathFn::RoundToZero
+calc: MathFn::RoundUp
+calc: enum CalcNode
+calc: enum LengthPercentage
+calc: enum MathFn
+color: AbsColor.alpha: f32
+color: AbsColor.c: [f32; 3]
+color: AbsColor.space: ColorSpace
+color: Color::Abs(AbsColor)
+color: Color::Current
+color: Color::Mix(Rc<ColorMix>)
+color: ColorMix.a: Color
+color: ColorMix.alpha: f32
+color: ColorMix.b: Color
+color: ColorMix.hue: HueMethod
+color: ColorMix.space: ColorSpace
+color: ColorMix.weight: f32
+color: ColorSpace::A98Rgb
+color: ColorSpace::DisplayP3
+color: ColorSpace::Hsl
+color: ColorSpace::Hwb
+color: ColorSpace::Lab
+color: ColorSpace::Lch
+color: ColorSpace::Legacy
+color: ColorSpace::Oklab
+color: ColorSpace::Oklch
+color: ColorSpace::ProphotoRgb
+color: ColorSpace::Rec2020
+color: ColorSpace::Srgb
+color: ColorSpace::SrgbLinear
+color: ColorSpace::XyzD50
+color: ColorSpace::XyzD65
+color: HueMethod::Decreasing
+color: HueMethod::Increasing
+color: HueMethod::Longer
+color: HueMethod::Shorter
+color: enum Color
+color: enum ColorSpace
+color: enum HueMethod
+color: struct AbsColor
+color: struct ColorMix
+context: FontMetrics.cap: f32
+context: FontMetrics.ch: f32
+context: FontMetrics.ex: f32
+context: FontMetrics.ic: f32
+context: FontMetrics.normal_line_height: f32
+context: FontMetricsProvider: fn metrics(&self, font: &Font) -> FontMetrics
+context: struct FontMetrics
+context: trait FontMetricsProvider
+custom: struct CustomMap
+declaration: CssWide::Inherit
+declaration: CssWide::Initial
+declaration: CssWide::Revert
+declaration: CssWide::RevertLayer
+declaration: CssWide::Unset
+declaration: DeclId::Custom(Rc<str>)
+declaration: DeclId::Longhand(LonghandId)
+declaration: Declaration.id: DeclId
+declaration: Declaration.important: bool
+declaration: Declaration.value: Value
+declaration: ParseOptions.base: Option<Rc<str>>,
+declaration: ParseOptions.quirks: bool
+declaration: PropertyId::Custom(Rc<str>)
+declaration: PropertyId::Longhand(LonghandId)
+declaration: PropertyId::Shorthand(ShorthandId)
+declaration: RawValue.base: Option<Rc<str>>, pub quirks: bool,
+declaration: RawValue.deps: Box<[Box<str>]>
+declaration: RawValue.has_vars: bool
+declaration: RawValue.shorthand: Option<ShorthandId>
+declaration: RawValue.text: Rc<str>
+declaration: Value::Parsed(PropertyValue)
+declaration: Value::Raw(Rc<RawValue>)
+declaration: Value::Wide(CssWide)
+declaration: enum CssWide
+declaration: enum DeclId
+declaration: enum PropertyId
+declaration: enum Value
+declaration: struct Declaration
+declaration: struct DeclarationBlock
+declaration: struct ParseOptions
+declaration: struct RawValue
+device: Contrast::Custom
+device: Contrast::Less
+device: Contrast::More
+device: Contrast::NoPreference
+device: Device.default_font_size: f32
+device: Device.default_monospace_size: f32
+device: Device.dppx: f32
+device: Device.fine_pointer: bool
+device: Device.font_metrics: Option<Rc<dyn FontMetricsProvider>>,
+device: Device.forced_colors: bool
+device: Device.height: f32
+device: Device.hover: bool
+device: Device.media: MediaType
+device: Device.prefers_contrast: Contrast
+device: Device.prefers_dark: bool
+device: Device.prefers_reduced_motion: bool
+device: Device.prefers_reduced_transparency: bool
+device: Device.screen_height: f32
+device: Device.screen_width: f32
+device: Device.scripting: bool
+device: Device.width: f32
+device: MediaType::Print
+device: MediaType::Screen
+device: enum Contrast
+device: enum MediaType
+device: struct Device
+engine: RestyleStats.elements: usize
+engine: RestyleStats.rules_matched: usize
+engine: RestyleStats.selectors_tested: usize
+engine: RestyleStats.shared: usize
+engine: VisitedColors.background_color: AbsColor
+engine: VisitedColors.border_colors: [AbsColor; 4]
+engine: VisitedColors.caret_color: Option<AbsColor>
+engine: VisitedColors.color: AbsColor
+engine: VisitedColors.column_rule_color: AbsColor
+engine: VisitedColors.outline_color: AbsColor
+engine: VisitedColors.text_decoration_color: AbsColor
+engine: fn interpolate(from: &PropertyValue, to: &PropertyValue, t: f32) -> PropertyValue
+engine: fn ua_stylesheets() -> (Rc<StyleSheet>, Rc<StyleSheet>)
+engine: struct RestyleStats
+engine: struct SheetId(u32)
+engine: struct StyleEngine
+engine: struct VisitedColors
+impl AbsColor
+impl Align
+impl AspectRatio
+impl AutoLength
+impl BgSize
+impl CalcNode
+impl Cmp
+impl Color
+impl ColorMix
+impl ColorScheme
+impl ColorSpace
+impl ContainerCondition
+impl CounterChange
+impl CssRule
+impl CssValue for Align
+impl CssValue for AnimationName
+impl CssValue for AspectRatio
+impl CssValue for AutoColor
+impl CssValue for AutoInteger
+impl CssValue for AutoLength
+impl CssValue for BgSize
+impl CssValue for ClipPath
+impl CssValue for Color
+impl CssValue for ColorScheme
+impl CssValue for Content
+impl CssValue for CounterChange
+impl CssValue for Cursor
+impl CssValue for Easing
+impl CssValue for FilterOp
+impl CssValue for FontFamily
+impl CssValue for FontSetting
+impl CssValue for FontStretch
+impl CssValue for FontStyle
+impl CssValue for FontWeight
+impl CssValue for GridAreas
+impl CssValue for GridAutoFlow
+impl CssValue for GridLine
+impl CssValue for GridTemplate
+impl CssValue for Ident
+impl CssValue for Image
+impl CssValue for ImageSides
+impl CssValue for Integer
+impl CssValue for IterationCount
+impl CssValue for Length
+impl CssValue for LengthPercentage
+impl CssValue for LineHeight
+impl CssValue for ListStyleType
+impl CssValue for NameList
+impl CssValue for Number
+impl CssValue for Pair
+impl CssValue for Point
+impl CssValue for Quotes
+impl CssValue for RepeatStyle
+impl CssValue for Shadow
+impl CssValue for SingleTransform
+impl CssValue for Size
+impl CssValue for Spacing
+impl CssValue for TabSize
+impl CssValue for TextDecorationLine
+impl CssValue for TextOverflow
+impl CssValue for Time
+impl CssValue for TouchAction
+impl CssValue for TrackSize
+impl CssValue for Transform
+impl CssValue for TransitionProperty
+impl CssValue for UrlRef
+impl CssValue for VerticalAlign
+impl CssValue for WillChange
+impl CssWide
+impl CustomMap
+impl Declaration
+impl DeclarationBlock
+impl Default for Device
+impl Device
+impl Easing
+impl ElementState for NoState
+impl Extent
+impl FontMetrics
+impl FontSetting
+impl FontStretch
+impl FontWeight
+impl Gradient
+impl GridAreas
+impl GridLine
+impl GridTemplate
+impl Ident
+impl Image
+impl ImageSides
+impl LengthPercentage
+impl LineHeight
+impl ListStyleType
+impl MathFn
+impl MediaFeature
+impl MediaList
+impl MediaQuery
+impl Pair
+impl PartialEq for AbsColor
+impl PartialEq for CustomMap
+impl Point
+impl PropertyId
+impl PseudoElement
+impl Repeat
+impl RepeatStyle
+impl Selector
+impl SelectorList
+impl Shadow
+impl ShapeRadius
+impl Simple
+impl SingleTransform
+impl Size
+impl Spacing
+impl StateFlags
+impl StyleEngine
+impl StyleRule
+impl StyleSheet
+impl Time
+impl TouchAction
+impl TrackBreadth
+impl TrackSize
+impl Transform
+impl TransformOp
+impl UrlRef
+impl Value
+impl std::ops::BitOr for StateFlags
+impl<'a> MatchContext<'a>
+impl<F> Condition<F>
+impl<T: CssValue> CssValue for List<T>
+impl<T: fmt::Debug> fmt::Debug for List<T>
+impl<T> Clone for List<T>
+impl<T> Deref for List<T>
+impl<T> From<Vec<T>> for List<T>
+impl<T> List<T>
+limits: const MAX_CACHE_ENTRIES: usize
+limits: const MAX_CALC_NODES: usize
+limits: const MAX_CUSTOM_CHAIN: u16
+limits: const MAX_GRID_LINE: i32
+limits: const MAX_HAS_INVALIDATION: usize
+limits: const MAX_HAS_STEPS: u64
+limits: const MAX_IMPORT_DEPTH: usize
+limits: const MAX_INCREMENTAL_STEPS: usize
+limits: const MAX_INLINE_CACHE_BYTES: usize
+limits: const MAX_MATCH_STEPS: u32
+limits: const MAX_NAMESPACES: usize
+limits: const MAX_PASS_VAR_BYTES: usize
+limits: const MAX_RESTYLED_LIST: usize
+limits: const MAX_RULE_DEPTH: usize
+limits: const MAX_SELECTOR_DEPTH: u16
+limits: const MAX_SELECTOR_PARTS: usize
+limits: const MAX_SHEET_BYTES: usize
+limits: const MAX_VALUE_DEPTH: u8
+limits: const MAX_VAR_BYTES: usize
+limits: const VAR_FREE_BYTES: usize
+matching: ElementState: fn state(&self, node: NodeId) -> StateFlags
+matching: MatchContext.doc: &'a Document
+matching: MatchContext.quirks: bool
+matching: MatchContext.scope: Option<NodeId>
+matching: MatchContext.state: &'a dyn ElementState
+matching: MatchContext.visited: VisitedMode
+matching: VisitedMode::Hidden
+matching: VisitedMode::Revealed
+matching: enum VisitedMode
+matching: fn closest(doc: &Document, state: &dyn ElementState, node: NodeId, list: &SelectorList) -> Option<NodeId>
+matching: fn matches(doc: &Document, state: &dyn ElementState, node: NodeId, list: &SelectorList) -> bool
+matching: fn query_selector(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Option<NodeId>
+matching: fn query_selector_all(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Vec<NodeId>
+matching: struct MatchContext<'a>
+matching: struct NoState
+matching: struct StateFlags(pub u32)
+matching: trait ElementState
+media: Cmp::Eq
+media: Cmp::Ge
+media: Cmp::Gt
+media: Cmp::Le
+media: Cmp::Lt
+media: Condition::Feature(F)
+media: Condition::Not(Box<Condition<F>>), And(Vec<Condition<F>>), Or(Vec<Condition<F>>), Unknown,
+media: ContainerCondition.name: Option<Box<str>>, pub condition: Condition<MediaFeature>, pub text: Box<str>,
+media: FeatureValue::Ident(Box<str>)
+media: FeatureValue::Number(f32)
+media: MediaFeature.name: Box<str>
+media: MediaFeature.tests: Vec<(Cmp, FeatureValue)>
+media: MediaList.queries: Vec<MediaQuery>
+media: MediaList.text: Box<str>
+media: MediaQuery.media_type: Option<Box<str>>, pub condition: Option<Condition<MediaFeature>>,
+media: MediaQuery.negated: bool
+media: enum Cmp
+media: enum Condition<F>
+media: enum FeatureValue
+media: struct ContainerCondition
+media: struct MediaFeature
+media: struct MediaList
+media: struct MediaQuery
+mod limits
+mod svg
+mod values
+selector: AttrOp::DashMatch
+selector: AttrOp::Equals
+selector: AttrOp::Exists
+selector: AttrOp::Includes
+selector: AttrOp::Prefix
+selector: AttrOp::Substring
+selector: AttrOp::Suffix
+selector: AttrSelector.ignore_case: Option<bool>
+selector: AttrSelector.name: Atom
+selector: AttrSelector.name_lower: Atom
+selector: AttrSelector.op: AttrOp
+selector: AttrSelector.value: Box<str>
+selector: Combinator::Child
+selector: Combinator::Descendant
+selector: Combinator::LaterSibling
+selector: Combinator::NextSibling
+selector: Combinator::Part
+selector: Combinator::Slot
+selector: Compound.combinator: Combinator
+selector: Compound.parts: Box<[Simple]>
+selector: Nth.a: i32
+selector: Nth.b: i32
+selector: Nth.kind: NthKind
+selector: Nth.of: Option<SelectorList>
+selector: NthKind::Child
+selector: NthKind::LastChild
+selector: NthKind::LastOfType
+selector: NthKind::OfType
+selector: PseudoElement::After
+selector: PseudoElement::Backdrop
+selector: PseudoElement::Before
+selector: PseudoElement::FileSelectorButton
+selector: PseudoElement::FirstLetter
+selector: PseudoElement::FirstLine
+selector: PseudoElement::Marker
+selector: PseudoElement::Placeholder
+selector: PseudoElement::Selection
+selector: PseudoElement::Unknown
+selector: RelativeSelector.combinator: Combinator
+selector: RelativeSelector.selector: Selector
+selector: Selector.compounds: Box<[Compound]>
+selector: Selector.pseudo_element: Option<PseudoElement>
+selector: Selector.specificity: u32
+selector: Simple::Attr(Box<AttrSelector>)
+selector: Simple::Class(Box<str>)
+selector: Simple::DefaultNamespace(Namespace)
+selector: Simple::Dir(bool)
+selector: Simple::Has(Box<[RelativeSelector]>)
+selector: Simple::HasAnchor
+selector: Simple::Host(Option<SelectorList>)
+selector: Simple::HostContext(SelectorList)
+selector: Simple::Id(Box<str>)
+selector: Simple::Is(SelectorList)
+selector: Simple::Lang(Box<[Box<str>]>)
+selector: Simple::Namespace(Option<Namespace>)
+selector: Simple::Not(SelectorList)
+selector: Simple::Nth(Box<Nth>)
+selector: Simple::Parent(Option<SelectorList>)
+selector: Simple::Part(Box<[Box<str>]>)
+selector: Simple::Pseudo(PseudoClass)
+selector: Simple::Type { name: Atom, name_lower: Atom }
+selector: Simple::Universal
+selector: Simple::Where(SelectorList)
+selector: enum AttrOp
+selector: enum Combinator
+selector: enum NthKind
+selector: enum PseudoElement
+selector: enum Simple
+selector: fn parse_selector_list(text: &str) -> Option<SelectorList>
+selector: struct AttrSelector
+selector: struct Compound
+selector: struct Nth
+selector: struct RelativeSelector
+selector: struct Selector
+selector: struct SelectorList(pub Rc<[Selector]>)
+stylesheet: CssError::IndexSize
+stylesheet: CssError::Syntax
+stylesheet: CssRule::Container { condition: Rc<ContainerCondition>, rules: Vec<CssRule> }
+stylesheet: CssRule::FontFace(Rc<FontFaceRule>)
+stylesheet: CssRule::Import(ImportRule)
+stylesheet: CssRule::Keyframes(Rc<KeyframesRule>)
+stylesheet: CssRule::Layer { name: Option<LayerName>, rules: Vec<CssRule> }
+stylesheet: CssRule::LayerStatement(Vec<LayerName>)
+stylesheet: CssRule::Media { media: MediaList, rules: Vec<CssRule> }
+stylesheet: CssRule::Namespace { prefix: Box<str>, url: Box<str> }
+stylesheet: CssRule::NestedDeclarations(Rc<DeclarationBlock>)
+stylesheet: CssRule::Page { selector: Box<str>, block: Rc<DeclarationBlock> }
+stylesheet: CssRule::Style(StyleRule)
+stylesheet: CssRule::Supports { condition: Box<str>, enabled: bool, rules: Vec<CssRule> }
+stylesheet: CssRule::Unknown { name: Box<str>, prelude: Box<str>, block: Option<Box<str>> },
+stylesheet: FontDisplay::Auto
+stylesheet: FontDisplay::Block
+stylesheet: FontDisplay::Fallback
+stylesheet: FontDisplay::Optional
+stylesheet: FontDisplay::Swap
+stylesheet: FontFaceRule.descriptors: Vec<(Box<str>, Box<str>)>
+stylesheet: FontFaceRule.display: FontDisplay
+stylesheet: FontFaceRule.family: Rc<str>
+stylesheet: FontFaceRule.sources: Vec<FontSource>
+stylesheet: FontFaceRule.stretch: (f32, f32)
+stylesheet: FontFaceRule.style: FontStyle
+stylesheet: FontFaceRule.unicode_range: Vec<(u32, u32)>
+stylesheet: FontFaceRule.weight: (f32, f32)
+stylesheet: FontSource::Url { url: UrlRef, format: Option<Box<str>> }, Local(Rc<str>),
+stylesheet: ImportRule.layer: Option<Option<LayerName>>, pub supports: Option<bool>, pub media: MediaList, pub sheet: Option<Rc<StyleSheet>>,
+stylesheet: ImportRule.url: UrlRef
+stylesheet: Keyframe.block: Rc<DeclarationBlock>
+stylesheet: Keyframe.offsets: Vec<f32>
+stylesheet: KeyframesRule.frames: Vec<Keyframe>
+stylesheet: KeyframesRule.name: Rc<str>
+stylesheet: StyleRule.block: Rc<DeclarationBlock>
+stylesheet: StyleRule.rules: Vec<CssRule>
+stylesheet: StyleRule.selectors: SelectorList
+stylesheet: StyleSheet.disabled: bool
+stylesheet: StyleSheet.media: MediaList
+stylesheet: StyleSheet.options: ParseOptions
+stylesheet: StyleSheet.rules: Vec<CssRule>
+stylesheet: enum CssError
+stylesheet: enum CssRule
+stylesheet: enum FontDisplay
+stylesheet: enum FontSource
+stylesheet: struct FontFaceRule
+stylesheet: struct ImportRule
+stylesheet: struct Keyframe
+stylesheet: struct KeyframesRule
+stylesheet: struct StyleRule
+stylesheet: struct StyleSheet
+stylesheet: type LayerName = Vec<Box<str>>
+stylist: Origin::Author
+stylist: Origin::User
+stylist: Origin::UserAgent
+stylist: enum Origin
+svg: const PREFIX: &str
+svg: const PROPS: &[&str]
+svg: fn preprocess(css: &str) -> Cow<'_, str>
+svg: fn public_name(name: &str) -> &str
+svg: fn storage_name(name: &str) -> Cow<'_, str>
+use calc::{CalcNode, LengthPercentage, MathFn}
+use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod}
+use context::{FontMetrics, FontMetricsProvider}
+use custom::CustomMap
+use declaration::{ CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value }
+use device::{Contrast, Device, MediaType}
+use engine::{RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets}
+use matching::{ ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all }
+use media::{ Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery }
+use properties::*
+use selector::{ AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list }
+use shorthand::ShorthandId
+use stylesheet::{ CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, StyleRule, StyleSheet }
+use stylist::Origin
+values: AutoColor::Auto
+values: AutoColor::Color(Color)
+values: AutoInteger::Auto
+values: AutoInteger::Value(i32)
+values: AutoLength::Auto
+values: AutoLength::Length(LengthPercentage)
+values: CssValue: const EMPTY: Option<&'static str> = None
+values: CssValue: const SEPARATOR: &'static str = ""
+values: CssValue: fn lerp(&self, _other: &Self, _t: f32) -> Option<Self>
+values: CssValue: fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self>
+values: CssValue: fn to_css(&self) -> String
+values: CssValue: fn write(&self, out: &mut String)
+values: Pair.x: LengthPercentage
+values: Pair.y: LengthPercentage
+values: Size::Auto
+values: Size::Content
+values: Size::FitContent
+values: Size::FitContentLimit(LengthPercentage)
+values: Size::Length(LengthPercentage)
+values: Size::MaxContent
+values: Size::MinContent
+values: Size::None
+values: Size::Stretch
+values: Spacing::Length(LengthPercentage)
+values: Spacing::Normal
+values: enum AutoColor
+values: enum AutoInteger
+values: enum AutoLength
+values: enum Size
+values: enum Spacing
+values: struct Ident(pub Rc<str>)
+values: struct Integer(pub i32)
+values: struct Length(pub f32)
+values: struct List<T>(Rc<[T]>)
+values: struct Number(pub f32)
+values: struct Pair
+values: trait CssValue: Clone + PartialEq
+values: use effects::*
+values: use grid::*
+values: use image::*
+values: use keywords::*
+values: use text::*
+values::effects: AnimationName::Name(Ident)
+values::effects: AnimationName::None
+values::effects: BasicShape::Inset { sides: [LengthPercentage; 4], radii: Option<Box<[Pair; 4]>> }, Circle { radius: ShapeRadius, at: Point }, Ellipse { x: ShapeRadius, y: ShapeRadius, at: Point }, Polygon { evenodd: bool, points: Vec<(LengthPercentage, LengthPercentage)> },
+values::effects: ClipPath::None
+values::effects: ClipPath::Shape(Rc<BasicShape>, BgBox)
+values::effects: ClipPath::Url(UrlRef)
+values::effects: Easing::CubicBezier(f32, f32, f32, f32)
+values::effects: Easing::Linear
+values::effects: Easing::Points(Rc<[(f32, f32)]>)
+values::effects: Easing::Steps(u32, StepPosition)
+values::effects: FilterOp::Blur(f32)
+values::effects: FilterOp::Brightness(f32)
+values::effects: FilterOp::Contrast(f32)
+values::effects: FilterOp::DropShadow(Shadow)
+values::effects: FilterOp::Grayscale(f32)
+values::effects: FilterOp::HueRotate(f32)
+values::effects: FilterOp::Invert(f32)
+values::effects: FilterOp::Opacity(f32)
+values::effects: FilterOp::Saturate(f32)
+values::effects: FilterOp::Sepia(f32)
+values::effects: FilterOp::Url(UrlRef)
+values::effects: IterationCount::Infinite
+values::effects: IterationCount::Number(f32)
+values::effects: Shadow.blur: f32
+values::effects: Shadow.color: Color
+values::effects: Shadow.inset: bool
+values::effects: Shadow.spread: f32
+values::effects: Shadow.x: f32
+values::effects: Shadow.y: f32
+values::effects: ShapeRadius::Extent(Extent)
+values::effects: ShapeRadius::Length(LengthPercentage)
+values::effects: StepPosition::JumpBoth
+values::effects: StepPosition::JumpEnd
+values::effects: StepPosition::JumpNone
+values::effects: StepPosition::JumpStart
+values::effects: TransformOp::Matrix(Box<Matrix>)
+values::effects: TransformOp::Perspective(Option<f32>)
+values::effects: TransformOp::Rotate(f32, f32, f32, f32)
+values::effects: TransformOp::Scale(f32, f32, f32)
+values::effects: TransformOp::Skew(f32, f32)
+values::effects: TransformOp::Translate(LengthPercentage, LengthPercentage, f32)
+values::effects: TransitionProperty::All
+values::effects: TransitionProperty::Named(Ident)
+values::effects: TransitionProperty::None
+values::effects: const IDENTITY: Matrix
+values::effects: enum AnimationName
+values::effects: enum BasicShape
+values::effects: enum ClipPath
+values::effects: enum Easing
+values::effects: enum FilterOp
+values::effects: enum IterationCount
+values::effects: enum ShapeRadius
+values::effects: enum StepPosition
+values::effects: enum TransformOp
+values::effects: enum TransitionProperty
+values::effects: fn multiply(a: &Matrix, b: &Matrix) -> Matrix
+values::effects: struct Shadow
+values::effects: struct SingleTransform(pub Option<TransformOp>)
+values::effects: struct Time(pub f32)
+values::effects: struct Transform(pub Rc<[TransformOp]>)
+values::effects: type Matrix = [f32; 16]
+values::grid: AreaGrid.columns: u32
+values::grid: AreaGrid.rows: Vec<Vec<Option<Ident>>>, pub areas: Vec<NamedArea>,
+values::grid: GridAutoFlow.column: bool
+values::grid: GridAutoFlow.dense: bool
+values::grid: GridLine::Auto
+values::grid: GridLine::Line { number: Option<i32>, name: Option<Ident> }
+values::grid: GridLine::Span { count: u32, name: Option<Ident> }
+values::grid: GridTemplate::None
+values::grid: GridTemplate::Subgrid(Rc<[TrackItem]>)
+values::grid: GridTemplate::Tracks(Rc<[TrackItem]>)
+values::grid: NamedArea.columns: std::ops::Range<u32>
+values::grid: NamedArea.name: Ident
+values::grid: NamedArea.rows: std::ops::Range<u32>
+values::grid: RepeatCount::AutoFill
+values::grid: RepeatCount::AutoFit
+values::grid: RepeatCount::Number(u32)
+values::grid: TrackBreadth::Auto
+values::grid: TrackBreadth::Flex(f32)
+values::grid: TrackBreadth::Length(LengthPercentage)
+values::grid: TrackBreadth::MaxContent
+values::grid: TrackBreadth::MinContent
+values::grid: TrackItem::Names(Rc<[Ident]>)
+values::grid: TrackItem::Repeat(RepeatCount, Rc<[TrackItem]>)
+values::grid: TrackItem::Size(TrackSize)
+values::grid: TrackSize::Breadth(TrackBreadth)
+values::grid: TrackSize::FitContent(LengthPercentage)
+values::grid: TrackSize::MinMax(TrackBreadth, TrackBreadth)
+values::grid: enum GridLine
+values::grid: enum GridTemplate
+values::grid: enum RepeatCount
+values::grid: enum TrackBreadth
+values::grid: enum TrackItem
+values::grid: enum TrackSize
+values::grid: struct AreaGrid
+values::grid: struct GridAreas(pub Option<Rc<AreaGrid>>)
+values::grid: struct GridAutoFlow
+values::grid: struct NamedArea
+values::image: AspectRatio.auto: bool
+values::image: AspectRatio.ratio: Option<(f32, f32)>
+values::image: BgSize::Contain
+values::image: BgSize::Cover
+values::image: BgSize::Size(AutoLength, AutoLength)
+values::image: Extent::ClosestCorner
+values::image: Extent::ClosestSide
+values::image: Extent::FarthestCorner
+values::image: Extent::FarthestSide
+values::image: Gradient.hue: HueMethod
+values::image: Gradient.kind: GradientKind
+values::image: Gradient.repeating: bool
+values::image: Gradient.space: ColorSpace
+values::image: Gradient.stops: Vec<GradientStop>
+values::image: GradientKind::Conic { from: f32, position: Point }
+values::image: GradientKind::Linear(LinearDirection)
+values::image: GradientKind::Radial { size: RadialSize, position: Point }
+values::image: GradientStop::Color(Color, Option<LengthPercentage>)
+values::image: GradientStop::Hint(LengthPercentage)
+values::image: Image::Gradient(Rc<Gradient>)
+values::image: Image::None
+values::image: Image::Url(UrlRef)
+values::image: ImageSide::Auto
+values::image: ImageSide::Length(LengthPercentage)
+values::image: ImageSide::Number(f32)
+values::image: ImageSides.fill: bool
+values::image: ImageSides.sides: [ImageSide; 4]
+values::image: LinearDirection::Angle(f32)
+values::image: LinearDirection::Corner { right: bool, bottom: bool }
+values::image: Point.x: LengthPercentage
+values::image: Point.y: LengthPercentage
+values::image: RadialSize::Circle(f32)
+values::image: RadialSize::Ellipse(LengthPercentage, LengthPercentage)
+values::image: RadialSize::Extent { circle: bool, extent: Extent }
+values::image: Repeat::NoRepeat
+values::image: Repeat::Repeat
+values::image: Repeat::Round
+values::image: Repeat::Space
+values::image: Repeat::Stretch
+values::image: RepeatStyle.x: Repeat
+values::image: RepeatStyle.y: Repeat
+values::image: UrlRef.base: Option<Rc<str>>,
+values::image: UrlRef.url: Rc<str>
+values::image: enum BgSize
+values::image: enum Extent
+values::image: enum GradientKind
+values::image: enum GradientStop
+values::image: enum Image
+values::image: enum ImageSide
+values::image: enum LinearDirection
+values::image: enum RadialSize
+values::image: enum Repeat
+values::image: struct AspectRatio
+values::image: struct Gradient
+values::image: struct ImageSides
+values::image: struct Point
+values::image: struct RepeatStyle
+values::image: struct UrlRef
+values::keywords: Align.kind: AlignKind
+values::keywords: Align.safe: bool
+values::keywords: struct Align
+values::text: ColorScheme.dark: bool
+values::text: ColorScheme.light: bool
+values::text: ColorScheme.only: bool
+values::text: Content::Items(Rc<[ContentItem]>)
+values::text: Content::None
+values::text: Content::Normal
+values::text: ContentItem::Attr(Rc<str>)
+values::text: ContentItem::CloseQuote
+values::text: ContentItem::Counter { name: Ident, style: ListStyleType }
+values::text: ContentItem::Counters { name: Ident, separator: Rc<str>, style: ListStyleType }
+values::text: ContentItem::Image(Image)
+values::text: ContentItem::NoCloseQuote
+values::text: ContentItem::NoOpenQuote
+values::text: ContentItem::OpenQuote
+values::text: ContentItem::Text(Rc<str>)
+values::text: CounterChange.name: Ident
+values::text: CounterChange.value: i32
+values::text: Cursor.images: Rc<[CursorImage]>
+values::text: Cursor.kind: CursorKind
+values::text: FontFamily::Generic(GenericFamily)
+values::text: FontFamily::Named(Rc<str>)
+values::text: FontSetting.tag: [u8; 4]
+values::text: FontSetting.value: f32
+values::text: FontStyle::Italic
+values::text: FontStyle::Normal
+values::text: FontStyle::Oblique(f32)
+values::text: LineHeight::Length(f32)
+values::text: LineHeight::Normal
+values::text: LineHeight::Number(f32)
+values::text: ListStyleType::Named(Ident)
+values::text: ListStyleType::None
+values::text: ListStyleType::Text(Rc<str>)
+values::text: Quotes::Auto
+values::text: Quotes::None
+values::text: Quotes::Pairs(Rc<[(Rc<str>, Rc<str>)]>)
+values::text: TabSize::Length(f32)
+values::text: TabSize::Spaces(f32)
+values::text: TextDecorationLine.line_through: bool
+values::text: TextDecorationLine.overline: bool
+values::text: TextDecorationLine.underline: bool
+values::text: TextOverflow::Clip
+values::text: TextOverflow::Ellipsis
+values::text: TextOverflow::Text(Rc<str>)
+values::text: TouchAction.double_tap_zoom: bool
+values::text: TouchAction.pan_x: bool
+values::text: TouchAction.pan_y: bool
+values::text: TouchAction.pinch_zoom: bool
+values::text: VerticalAlign::Baseline
+values::text: VerticalAlign::Bottom
+values::text: VerticalAlign::Length(LengthPercentage)
+values::text: VerticalAlign::Middle
+values::text: VerticalAlign::Sub
+values::text: VerticalAlign::Super
+values::text: VerticalAlign::TextBottom
+values::text: VerticalAlign::TextTop
+values::text: VerticalAlign::Top
+values::text: enum Content
+values::text: enum ContentItem
+values::text: enum FontFamily
+values::text: enum FontStyle
+values::text: enum LineHeight
+values::text: enum ListStyleType
+values::text: enum Quotes
+values::text: enum TabSize
+values::text: enum TextOverflow
+values::text: enum VerticalAlign
+values::text: struct ColorScheme
+values::text: struct CounterChange
+values::text: struct Cursor
+values::text: struct FontSetting
+values::text: struct FontStretch(pub f32)
+values::text: struct FontWeight(pub f32)
+values::text: struct NameList(pub Rc<[Ident]>)
+values::text: struct TextDecorationLine
+values::text: struct TouchAction
+values::text: struct WillChange(pub Rc<[Ident]>)
+values::text: type CursorImage = (UrlRef, Option<(f32, f32)>)

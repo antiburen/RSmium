@@ -4,6 +4,11 @@
 
 Conformidad con los archivos de prueba de Unicode 17.0: grafemas, palabras, saltos de línea y bidi al 100 %.
 
+Las consultas de GSUB y GPOS que aplica cada fuente se deciden una vez por escritura, idioma y dirección (salvo con
+rasgos del usuario) y se guardan por hilo, y al elegir la fuente de cada grafema se abre cada candidata una vez por
+tramo. En el primer layout de es.wikipedia.org/wiki/España, dar forma a sus 15 000 palabras distintas pasa de unos 75 a
+45 ms, y elegir las fuentes, de 40 a 20 ms.
+
 No soportado o pendiente:
 - Shaping de escrituras índicas, jemer y birmano; saltos de línea de tailandés, lao y jemer.
 - Hinting (el texto se dibuja en escala de grises sin hinting) y texto vertical.
