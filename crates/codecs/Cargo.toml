@@ -7,10 +7,11 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# Solo por la capa SIMD segura (`rsm_sys::simd`).
+rsm-sys.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 rsm-media.workspace = true
-rsm-sys.workspace = true

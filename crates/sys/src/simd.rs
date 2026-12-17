@@ -94,7 +94,7 @@ macro_rules! __simd_feature {
 /// Declara una funcion acelerada con SIMD y su envoltorio seguro.
 ///
 /// ```
-/// #![deny(unsafe_code)]
+/// #![forbid(unsafe_code)]
 /// use rsm_sys::simd::{self, Avx2};
 /// use std::arch::x86_64::*;
 ///
@@ -120,7 +120,7 @@ macro_rules! __simd_feature {
 /// Un `unsafe` escrito en el cuerpo se rechaza igual que en cualquier otro sitio:
 ///
 /// ```compile_fail
-/// #![deny(unsafe_code)]
+/// #![forbid(unsafe_code)]
 /// use rsm_sys::simd::Ssse3;
 /// use std::arch::x86_64::*;
 ///
@@ -169,7 +169,8 @@ macro_rules! __simd_fn_body {
             // primer argumento solo lo construye `detect()` tras comprobarla (su campo es
             // privado de `rsm_sys::simd`). Los argumentos son variables ya evaluadas: dentro de
             // este bloque no hay codigo del usuario.
-            #[allow(unsafe_code)]
+            // Sin `#[allow(unsafe_code)]`: el lint no se aplica a lo que expande una macro de otro
+            // crate, y un `allow` chocaria con `#![forbid(unsafe_code)]` en quien la usa.
             unsafe { inner $(::<$($g),+>)? ($($arg),*) }
         }
     };

@@ -10,10 +10,13 @@
 mod bits;
 mod decode;
 mod frame;
+mod kernels;
 mod lf;
 mod probs;
 mod recon;
 mod tables;
+mod txfm;
+mod txfm_x8;
 
 use bits::{BitReader, BoolDecoder};
 pub use frame::{Frame, Plane};
@@ -141,6 +144,8 @@ pub struct Decoder {
     /// Mapa de segmentos y vectores del fotograma anterior.
     prev_segment_ids: Vec<u8>,
     prev_mvs: Vec<PrevMv>,
+    /// Fotogramas que ya no usa nadie, para no reservar (ni poner a cero) uno nuevo cada vez.
+    pool: Vec<Frame>,
     pub(crate) threads: usize,
 }
 
@@ -175,6 +180,7 @@ impl Decoder {
             first_size: true,
             prev_segment_ids: Vec::new(),
             prev_mvs: Vec::new(),
+            pool: Vec::new(),
             threads: 1,
         }
     }
@@ -222,7 +228,12 @@ impl Decoder {
         self.compressed_header(&mut bd, &mut h);
         let tiles = &data[comp_end..];
         let mut counts = Counts::default();
-        let mut frame = Frame::new(h.width, h.height, 1, 1);
+        // Un fotograma reutilizado trae muestras viejas: la decodificacion escribe todo el area
+        // de bloques antes de leerla, igual que con uno nuevo.
+        let mut frame = match self.pool.pop() {
+            Some(f) if f.width == h.width && f.height == h.height => f,
+            _ => Frame::new(h.width, h.height, 1, 1),
+        };
         frame.color_space = h.color_space;
         frame.color_range = h.color_range;
         let mi = decode::decode_tiles(self, &h, tiles, &mut frame, &mut counts)?;
@@ -256,8 +267,13 @@ impl Decoder {
         self.last_frame_type = h.frame_type;
         let frame = Arc::new(frame);
         for i in 0..8 {
-            if (h.refresh_frame_flags >> i) & 1 == 1 {
-                self.refs[i] = Some(RefSlot { frame: frame.clone() });
+            // El fotograma que sale de la ranura vuelve a la reserva si ya no lo usa nadie.
+            if (h.refresh_frame_flags >> i) & 1 == 1
+                && let Some(old) = self.refs[i].replace(RefSlot { frame: frame.clone() })
+                && let Ok(f) = Arc::try_unwrap(old.frame)
+                && self.pool.len() < 2
+            {
+                self.pool.push(f);
             }
         }
         Ok(if h.show_frame { Some(frame) } else { None })
