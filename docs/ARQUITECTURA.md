@@ -140,7 +140,11 @@ Para que eso no colapse:
    Una prueba que `probar` marca `INESTABLE` es un fallo (NORMAS, regla 9); `--repetir N` ayuda a reproducirla.
 4. **Antes de entregar:** `cargo x comprobar` (formato, clippy, `unsafe`, dependencias, datos privados,
    etiquetas del protocolo, fichas) y `cargo x probar afectado`. El coordinador, sobre el diff de la
-   entrega: `git diff | cargo x vigilar-pruebas`, y antes de fusionar, `cargo x probar completo`.
+   entrega: `git diff | cargo x vigilar-pruebas`, `git diff | cargo x vigilar-alcance --declarados <lista>`
+   y, antes de fusionar, `cargo x probar completo`.
+   **Cada entrega enumera los archivos que toca** (una ruta por linea; es la lista de `--declarados`). Sin
+   encargo expreso no se lanza nada que reescriba archivos fuera de esa lista (`cargo fmt` sin archivo,
+   `cargo fix`, guiones sobre arboles): NORMAS, regla 10.
 5. **Regla de pruebas** (NORMAS, regla 8): no se debilita una prueba para que pase; si hace falta, se
    declara y justifica en el informe. Cada correccion lleva su prueba de regresion. Las cifras de las
    suites externas estan en `pruebas/minimos.txt` y solo suben; `cargo x probar nocturno` las comprueba.

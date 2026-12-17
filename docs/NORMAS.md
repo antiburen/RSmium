@@ -27,6 +27,15 @@ Chromium es referencia de arquitectura y comportamiento, nunca una dependencia.
    regla 8) y no cambia lo que la prueba
    demuestra: se comprueba el resultado, no lo rapido que llega. Una prueba inestable (`cargo x probar` la
    marca INESTABLE al repetirla a solas) es un fallo que se arregla, nunca se ignora ni se reintenta.
+10. **Cada cambio se queda en su alcance.** Muchos agentes trabajan a la vez sobre copias del mismo codigo: un cambio
+   masivo choca con todos. Sin encargo expreso del coordinador no se ejecuta nada que reescriba archivos fuera de lo
+   que la tarea toca: `cargo fmt` sin archivo, `cargo fix`, `cargo clippy --fix`, renombrados globales ni guiones que
+   recorran arboles de archivos. El formato se aplica archivo a archivo (`rustfmt --edition 2024 <archivo>`) y solo a
+   los nuevos o a los que no estan en `pruebas/formato-pendiente.txt`; el reformateo de la lista se hace de una vez,
+   cuando lo decida el coordinador. Un guion que modifique archivos se prueba antes sobre una copia en una carpeta
+   temporal y nunca vacia ni reescribe entero un archivo sin guardar antes el original. Cada entrega enumera los
+   archivos que toca y por que; lo que quede fuera de esa lista se descarta al fusionar. Un archivo perdido se
+   recupera del repositorio, no se reescribe de memoria. `cargo x vigilar-alcance` lo senala sobre el diff.
 
 ## Trabajo
 - Arquitectura y dependencias entre crates: `docs/ARQUITECTURA.md`.
