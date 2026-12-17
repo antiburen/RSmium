@@ -665,6 +665,46 @@ impl Runtime {
             _ => None,
         }
     }
+    /// Clase de una vista: `"Float32Array"`, `"DataView"`... `None` si no es una vista.
+    pub fn typed_array_type(&self, v: Value) -> Option<&'static str> {
+        use crate::heap::TKind;
+        match &self.heap.obj(v.as_obj()?).kind {
+            Kind::DataView(_) => Some("DataView"),
+            Kind::Typed(t) => Some(match t.kind {
+                TKind::I8 => "Int8Array",
+                TKind::U8 => "Uint8Array",
+                TKind::U8C => "Uint8ClampedArray",
+                TKind::I16 => "Int16Array",
+                TKind::U16 => "Uint16Array",
+                TKind::I32 => "Int32Array",
+                TKind::U32 => "Uint32Array",
+                TKind::F32 => "Float32Array",
+                TKind::F64 => "Float64Array",
+                TKind::I64 => "BigInt64Array",
+                TKind::U64 => "BigUint64Array",
+            }),
+            _ => None,
+        }
+    }
+    /// Como [`Runtime::buffer_bytes`], para escribir.
+    pub fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]> {
+        let o = v.as_obj()?;
+        let (buf, range) = match &self.heap.obj(o).kind {
+            Kind::Buffer(_) => (o, None),
+            Kind::Typed(t) | Kind::DataView(t) => {
+                let n = t.length? * t.kind.size();
+                (t.buffer, Some(t.offset..t.offset + n))
+            }
+            _ => return None,
+        };
+        match &mut self.heap.obj_mut(buf).kind {
+            Kind::Buffer(d) if !d.detached => match range {
+                Some(r) => d.data.get_mut(r),
+                None => Some(&mut d.data),
+            },
+            _ => None,
+        }
+    }
     /// Separa un ArrayBuffer (transferencia): queda vacio y devuelve sus bytes.
     pub fn detach_array_buffer(&mut self, v: Value) -> Option<Vec<u8>> {
         match &mut self.heap.obj_mut(v.as_obj()?).kind {

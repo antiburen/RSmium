@@ -11,6 +11,7 @@ pub mod engine;
 pub mod fonts;
 pub mod page;
 pub mod provisional;
+pub mod webgl;
 
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use compositor::{Msg, Positions};
@@ -80,6 +81,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         })
     };
     let Ok((comp, positions)) = compositor::spawn(chan.clone(), tx.clone()) else { return 5 };
+    webgl::install(chan.clone());
     let rcomp = comp.clone();
     let rchan = chan.clone();
     let rrep = replies.clone();
@@ -87,6 +89,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         while let Ok(b) = rchan.recv() {
             match ToRenderer::decode(&b) {
                 Ok(ToRenderer::FontData { file, shared }) => rrep.deliver(file, shared),
+                Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
                 Ok(m) => {
                     let mine = match compositor::route(&m) {
                         Some(true) => {
@@ -513,7 +516,7 @@ impl Process {
                 self.send(&ToBrowser::Pong { seq: *seq });
                 return true;
             }
-            T::Init { .. } | T::FontData { .. } => return true,
+            T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
             T::Environment { reduced_motion, time_zone, languages } => {
                 self.environment = Arc::new(Environment { reduced_motion: *reduced_motion, time_zone: time_zone.clone(), languages: languages.clone() });
                 for p in self.pages.values_mut() {

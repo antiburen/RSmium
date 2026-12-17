@@ -78,6 +78,23 @@ worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
 - `EventSource` no tiene ruta propia: va en JavaScript (`webapi/eventsource.js`) sobre `fetch` con cuerpo en streaming,
   en ventanas y workers.
 
+## WebGL
+```
+pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes validas--> RemoteGl (renderer)
+   --ToBrowser::Gl--> navegador (host/webgl.rs) --ToGpu::GlCommands (trozos de 4 MiB)--> proceso de GPU:
+   Server (webgl-gpu): Assembler + State::apply otra vez --> Direct3D 11 (el dispositivo de la composicion)
+   <--FromGpu::GlReply (Ok, Lost, Rejected, pixeles por franjas)-- navegador <--ToRenderer::Gl--
+```
+- El renderer nunca toca la GPU. Cada llamada se valida con el estado de GL de `rsm-webgl`; las que dan error se anotan
+  para `getError` y no se envían. El proceso de GPU aplica cada orden recibida al mismo estado y, si alguna no pasa, el
+  renderer miente: el contexto se pierde. Los sombreadores se compilan en los dos lados con el mismo compilador; el
+  proceso de GPU traduce a HLSL y compila con `d3dcompiler_47.dll`.
+- Formato: `rsm_webgl::gl::cmd` (órdenes) y `rsm_webgl::gl::remote` (peticiones y respuestas). Las lecturas de píxeles
+  van por franjas que caben en un mensaje. El integrador da un `WebGlBackend` (`Host::webgl_backend`); `RemoteGl` lo
+  implementa sobre una función que envía un mensaje y espera su respuesta, y el proceso de GPU crea un
+  `rsm_webgl_gpu::Server` por contexto y le pasa el contenido de cada `GlCommands` (detalles en `docs/GPU.md`, 5.4).
+- Direct3D esta en un solo sitio: `rsm_sys::gpu` (`gpu::gl` es lo que WebGL anade sobre el mismo dispositivo).
+
 ## Crates (cada uno solo depende de los anteriores que se indican)
 | Crate | Depende de | Funcion |
 |---|---|---|
@@ -96,6 +113,8 @@ worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
 | media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |
 | layout | dom, css, text | arbol de cajas y fragmentos |
 | webapi | url, dom, html, css, js, media, idb | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
+| webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
+| webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
 | rsmium | todos | aplicacion, interfaz y orquestacion de procesos |
