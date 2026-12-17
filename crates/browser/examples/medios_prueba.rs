@@ -1,6 +1,6 @@
 //! Genera un video de prueba y lo sirve para medir la reproduccion.
 //! Uso: `cargo run --release -p rsmium --example medios_prueba -- <archivo.mp4> <puerto>
-//! [ancho alto fps segundos]`. Escucha solo en 127.0.0.1 y admite peticiones de rango.
+//! [ancho alto fps segundos [hevc]]`. Escucha solo en 127.0.0.1 y admite peticiones de rango.
 //! Rutas: `/` (video en bucle y en silencio a su tamano), `/controles`, `/v.mp4` y `/salir`.
 
 use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
@@ -8,9 +8,17 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
 use std::path::Path;
 
-fn generate(path: &Path, (w, h, fps, seconds): (u32, u32, u32, u32)) -> std::io::Result<()> {
-    let mut out = MediaWriter::create(path)?;
-    let v = out.add_h264(w, h, fps, 8_000_000)?;
+fn generate(path: &Path, (w, h, fps, seconds): (u32, u32, u32, u32), hevc: bool) -> std::io::Result<()> {
+    let (mut out, v) = if hevc {
+        // Windows no trae codificador HEVC por software: el de la GPU.
+        let mut out = MediaWriter::create_with_hardware(path)?;
+        let v = out.add_hevc(w, h, fps, 8_000_000)?;
+        (out, v)
+    } else {
+        let mut out = MediaWriter::create(path)?;
+        let v = out.add_h264(w, h, fps, 8_000_000)?;
+        (out, v)
+    };
     let a = out.add_aac(48_000, 2)?;
     let dur = TICKS_PER_SECOND / i64::from(fps);
     let (wu, hu) = (w as usize, h as usize);
@@ -52,7 +60,7 @@ fn main() {
     let n = |i: usize, d: u32| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
     let size = (n(2, 1920), n(3, 1080), n(4, 30), n(5, 30));
     if !Path::new(&file).exists() {
-        generate(Path::new(&file), size).expect("generar");
+        generate(Path::new(&file), size, args.get(6).is_some_and(|c| c == "hevc")).expect("generar");
     }
     let l = TcpListener::bind(("127.0.0.1", port)).expect("puerto");
     println!("escuchando en 127.0.0.1:{port}");

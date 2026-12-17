@@ -169,7 +169,7 @@ impl FromMedia {
             FromMedia::Buffered { ranges, .. } => check(ranges.len() <= 16 && ranges.iter().all(|r| r.0 <= r.1), "tramos"),
             FromMedia::Seeked { ticks, .. } => check((0..=MAX_MEDIA_TICKS).contains(ticks), "salto"),
             FromMedia::Error { code, message, .. } => check((2..=4).contains(code) && message.len() <= 256, "error"),
-            FromMedia::GpuOpen { codec, width, height, config, .. } => check((crate::gpu::VIDEO_CODEC_H264..=crate::gpu::VIDEO_CODEC_VP9).contains(codec) && side(*width) && side(*height) && config.0.len() <= crate::gpu::MAX_VIDEO_CONFIG, "video"),
+            FromMedia::GpuOpen { codec, width, height, config, .. } => check((crate::gpu::VIDEO_CODEC_H264..=crate::gpu::VIDEO_CODEC_MAX).contains(codec) && side(*width) && side(*height) && config.0.len() <= crate::gpu::MAX_VIDEO_CONFIG, "video"),
             FromMedia::GpuPacket { time, duration, data, .. } => check(*time >= 0 && *duration >= 0 && !data.0.is_empty() && data.0.len() <= crate::gpu::MAX_GPU_PACKET, "paquete"),
             _ => Ok(()),
         }

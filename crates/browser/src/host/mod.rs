@@ -475,7 +475,7 @@ impl Processes {
         };
         let _ = chan.send(init.encode());
         let _ = chan.send(self.scripts.environment().encode());
-        if let Some(f) = self.media.formats() {
+        if let Some(f) = self.media.formats_for(key.incognito) {
             let _ = chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
         }
         let now = Instant::now();
@@ -978,9 +978,12 @@ impl Processes {
                         out.push(PageEvent::VideoFrame { page });
                     }
                 }
-                HostMsg::Media(media::HubEvent::Formats(f)) => {
+                HostMsg::Media(media::HubEvent::Formats(_)) => {
+                    // Cada renderer, los de su perfil: HEVC solo existe en el normal (por la GPU).
                     for h in self.hosts.values() {
-                        let _ = h.chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
+                        if let Some(f) = self.media.formats_for(h.key.incognito) {
+                            let _ = h.chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
+                        }
                     }
                 }
                 HostMsg::FetchDone { host, page, request } => {

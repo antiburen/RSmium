@@ -1,7 +1,9 @@
 //! Prediccion intra (8.5.1), prediccion inter (8.5.2) y transformadas inversas (8.7) de VP9.
 
 use super::frame::Plane;
+use super::kernels::{PAIR_TAPS, conv_h_block, conv_h_block16, conv_v_block, conv_v_block16};
 use super::tables as t;
+use rsm_sys::simd::{Avx2, Ssse3};
 
 pub const DC_PRED: u8 = 0;
 pub const V_PRED: u8 = 1;
@@ -223,8 +225,29 @@ pub fn predict_intra(
     }
 }
 
-/// Bloque de prediccion inter (8.5.2.4) desde `refp` con posicion y paso en 1/16 de muestra.
-/// `last_x` y `last_y` son la ultima muestra valida del plano de referencia.
+// ---------------------------------------------------------------------------------------
+// Prediccion inter (8.5.2.4)
+
+/// Filtro de 8 tomas de una fase; `k[3]` es la toma de la muestra actual.
+type Taps = [i32; 8];
+
+fn taps(filter: usize, frac: usize) -> Taps {
+    let f = &t::SUBPEL_FILTERS[filter * 128 + frac * 8..filter * 128 + frac * 8 + 8];
+    std::array::from_fn(|k| i32::from(f[k]))
+}
+
+#[inline(always)]
+fn filt(k: &Taps, s: &[u8]) -> u8 {
+    let mut acc = 64i32;
+    for i in 0..8 {
+        acc += k[i] * i32::from(s[i]);
+    }
+    clip1(acc >> 7)
+}
+
+/// Bloque de prediccion inter de `w` x `h` en `dst` (paso `dst_stride`) desde `refp`, con la
+/// posicion y el paso en 1/16 de muestra (8.5.2.4). `last_x` y `last_y` son la ultima muestra
+/// valida del plano de referencia: fuera de ella se repite el borde.
 #[allow(clippy::too_many_arguments)]
 pub fn predict_inter_block(
     refp: &Plane,
@@ -237,13 +260,146 @@ pub fn predict_inter_block(
     w: usize,
     h: usize,
     filter: usize,
-    out: &mut [u16],
+    dst: &mut [u8],
+    dst_stride: usize,
+    scratch: &mut Scratch,
+) {
+    if step_x != 16 || step_y != 16 {
+        return predict_scaled(refp, last_x, last_y, x, y, step_x, step_y, w, h, filter, dst, dst_stride);
+    }
+    let (ix, iy) = (x >> 4, y >> 4);
+    let (fx, fy) = ((x & 15) as usize, (y & 15) as usize);
+    // Ventana de origen: 3 muestras antes y 4 despues en cada eje.
+    let inside = ix - 3 >= 0 && iy - 3 >= 0 && ix + w as i32 + 4 <= last_x && iy + h as i32 + 4 <= last_y;
+    let (src, sstride, origin): (&[u8], usize, usize) = if inside {
+        (&refp.data, refp.stride, (iy - 3) as usize * refp.stride + (ix - 3) as usize)
+    } else {
+        let sw = w + 7;
+        let buf = &mut scratch.edge[..sw * (h + 7)];
+        // Columnas de la ventana que caen dentro: el resto repite la primera o la ultima.
+        let x0 = ix - 3;
+        let lo = (-x0).clamp(0, sw as i32) as usize;
+        let hi = (last_x + 1 - x0).clamp(lo as i32, sw as i32) as usize;
+        for r in 0..h + 7 {
+            let ry = (iy + r as i32 - 3).clamp(0, last_y) as usize;
+            let row = &refp.data[ry * refp.stride..ry * refp.stride + last_x as usize + 1];
+            let out = &mut buf[r * sw..r * sw + sw];
+            if lo < hi {
+                let from = (x0 + lo as i32) as usize;
+                out[lo..hi].copy_from_slice(&row[from..from + hi - lo]);
+            }
+            out[..lo].fill(row[0]);
+            out[hi..].fill(row[last_x as usize]);
+        }
+        (&scratch.edge[..], sw, 0)
+    };
+    let simd = scratch.simd;
+    let avx2 = scratch.avx2.filter(|_| w >= 16);
+    let conv_h = |s: &[u8], ss: usize, d: &mut [u8], ds: usize, rows: usize, k: &[[i8; 16]; 4]| -> usize {
+        match (avx2, simd) {
+            (Some(a), _) => conv_h_block16(a, s, ss, d, ds, w, rows, k),
+            (None, Some(t)) => conv_h_block(t, s, ss, d, ds, w, rows, k),
+            _ => 0,
+        }
+    };
+    let conv_v = |s: &[u8], ss: usize, d: &mut [u8], ds: usize, k: &[[i8; 16]; 4]| -> bool {
+        match (avx2, simd) {
+            (Some(a), _) => conv_v_block16(a, s, ss, d, ds, w, h, k),
+            (None, Some(t)) => conv_v_block(t, s, ss, d, ds, w, h, k),
+            _ => false,
+        }
+    };
+    match (fx, fy) {
+        (0, 0) => {
+            for r in 0..h {
+                let s = origin + (r + 3) * sstride + 3;
+                dst[r * dst_stride..r * dst_stride + w].copy_from_slice(&src[s..s + w]);
+            }
+        }
+        (_, 0) => {
+            let s = &src[origin + 3 * sstride..];
+            let done = conv_h(s, sstride, dst, dst_stride, h, &PAIR_TAPS[filter][fx]);
+            conv_h_scalar(s, sstride, dst, dst_stride, w, done..h, &taps(filter, fx));
+        }
+        (0, _) => {
+            let s = &src[origin + 3..];
+            if !conv_v(s, sstride, dst, dst_stride, &PAIR_TAPS[filter][fy]) {
+                conv_v_scalar(s, sstride, dst, dst_stride, w, h, &taps(filter, fy));
+            }
+        }
+        _ => {
+            let mid = &mut scratch.mid[..];
+            let s = &src[origin..];
+            let done = conv_h(s, sstride, mid, w, h + 7, &PAIR_TAPS[filter][fx]);
+            conv_h_scalar(s, sstride, mid, w, w, done..h + 7, &taps(filter, fx));
+            if !conv_v(mid, w, dst, dst_stride, &PAIR_TAPS[filter][fy]) {
+                conv_v_scalar(mid, w, dst, dst_stride, w, h, &taps(filter, fy));
+            }
+        }
+    }
+}
+
+fn conv_h_scalar(src: &[u8], sstride: usize, dst: &mut [u8], dstride: usize, w: usize, rows: std::ops::Range<usize>, k: &Taps) {
+    for r in rows {
+        let s = &src[r * sstride..];
+        let d = &mut dst[r * dstride..r * dstride + w];
+        for c in 0..w {
+            d[c] = filt(k, &s[c..c + 8]);
+        }
+    }
+}
+
+fn conv_v_scalar(src: &[u8], sstride: usize, dst: &mut [u8], dstride: usize, w: usize, h: usize, k: &Taps) {
+    for r in 0..h {
+        let d = &mut dst[r * dstride..r * dstride + w];
+        for c in 0..w {
+            let mut acc = 64i32;
+            for i in 0..8 {
+                acc += k[i] * i32::from(src[(r + i) * sstride + c]);
+            }
+            d[c] = clip1(acc >> 7);
+        }
+    }
+}
+
+/// Memoria de trabajo de la prediccion inter, reservada una vez por tesela.
+pub struct Scratch {
+    edge: Vec<u8>,
+    mid: Vec<u8>,
+    simd: Option<Ssse3>,
+    avx2: Option<Avx2>,
+}
+
+impl Scratch {
+    pub fn avx2(&self) -> Option<Avx2> {
+        self.avx2
+    }
+
+    pub fn new() -> Scratch {
+        Scratch { edge: vec![0; 71 * 71], mid: vec![0; 64 * 71], simd: Ssse3::detect(), avx2: Avx2::detect() }
+    }
+}
+
+/// Caso general con referencia escalada: tal cual la especificacion.
+#[allow(clippy::too_many_arguments)]
+fn predict_scaled(
+    refp: &Plane,
+    last_x: i32,
+    last_y: i32,
+    x: i32,
+    y: i32,
+    step_x: i32,
+    step_y: i32,
+    w: usize,
+    h: usize,
+    filter: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
 ) {
     let filters = &t::SUBPEL_FILTERS[filter * 128..filter * 128 + 128];
     let ih = (((h as i32 - 1) * step_y + 15) >> 4) as usize + 8;
-    let mut inter = [0u8; 330 * 64];
+    let mut inter = vec![0u8; ih * w];
     let stride = refp.stride;
-    let fast_x = step_x == 16 && (x >> 4) - 3 >= 0 && (x >> 4) + w as i32 + 4 <= last_x;
     for r in 0..ih {
         let ry = ((y >> 4) + r as i32 - 3).clamp(0, last_y) as usize;
         let row = &refp.data[ry * stride..];
@@ -251,16 +407,9 @@ pub fn predict_inter_block(
             let p = x + step_x * c as i32;
             let f = &filters[((p & 15) as usize) * 8..((p & 15) as usize) * 8 + 8];
             let mut s = 0i32;
-            if fast_x {
-                let base = ((p >> 4) - 3) as usize;
-                for k in 0..8 {
-                    s += i32::from(f[k]) * i32::from(row[base + k]);
-                }
-            } else {
-                for k in 0..8 {
-                    let cx = ((p >> 4) + k as i32 - 3).clamp(0, last_x) as usize;
-                    s += i32::from(f[k]) * i32::from(row[cx]);
-                }
+            for k in 0..8 {
+                let cx = ((p >> 4) + k as i32 - 3).clamp(0, last_x) as usize;
+                s += i32::from(f[k]) * i32::from(row[cx]);
             }
             inter[r * w + c] = clip1(round2(s, 7));
         }
@@ -272,9 +421,9 @@ pub fn predict_inter_block(
         for c in 0..w {
             let mut s = 0i32;
             for k in 0..8 {
-                s += i32::from(f[k]) * i32::from(inter[(base + k) * w + c]);
+                s += i32::from(f[k]) * i32::from(inter.get((base + k) * w + c).copied().unwrap_or(0));
             }
-            out[r * w + c] = u16::from(clip1(round2(s, 7)));
+            dst[r * dst_stride + c] = clip1(round2(s, 7));
         }
     }
 }
@@ -282,351 +431,186 @@ pub fn predict_inter_block(
 // ---------------------------------------------------------------------------------------
 // Transformadas (8.7)
 
+fn wht(t: &mut [i32; 4], shift: u32) {
+    let mut a = t[0] >> shift;
+    let mut c = t[1] >> shift;
+    let mut d = t[2] >> shift;
+    let mut b = t[3] >> shift;
+    a = a.wrapping_add(c);
+    d = d.wrapping_sub(b);
+    let e = (a.wrapping_sub(d)) >> 1;
+    b = e.wrapping_sub(b);
+    c = e.wrapping_sub(c);
+    a = a.wrapping_sub(b);
+    d = d.wrapping_add(c);
+    *t = [a, b, c, d];
+}
+
+/// Transformada 1D del tipo pedido sobre `v` (de 4 a 32 puntos; en 32 solo hay DCT).
 #[inline(always)]
-fn cos64(angle: i32) -> i64 {
-    let a2 = angle & 127;
-    let v = if a2 <= 32 {
-        t::COS64_LOOKUP[a2 as usize]
-    } else if a2 <= 64 {
-        -t::COS64_LOOKUP[(64 - a2) as usize]
-    } else if a2 <= 96 {
-        -t::COS64_LOOKUP[(a2 - 64) as usize]
-    } else {
-        t::COS64_LOOKUP[(128 - a2) as usize]
+fn tx1d<const N: usize>(v: &mut [i32; N], dct: bool) {
+    use super::txfm::*;
+    let s: &mut [i32] = v;
+    match (s.len(), dct) {
+        (4, true) => s.try_into().map_or((), idct4),
+        (4, false) => s.try_into().map_or((), iadst4),
+        (8, true) => s.try_into().map_or((), idct8),
+        (8, false) => s.try_into().map_or((), iadst8),
+        (16, true) => s.try_into().map_or((), idct16),
+        (16, false) => s.try_into().map_or((), iadst16),
+        _ => s.try_into().map_or((), idct32),
+    }
+}
+
+fn iadst4(t: &mut [i32; 4]) {
+    const S1: i64 = 5283;
+    const S2: i64 = 9929;
+    const S3: i64 = 13377;
+    const S4: i64 = 15212;
+    let [t0, t1, t2, t3] = t.map(i64::from);
+    let s0 = S1 * t0;
+    let s1 = S2 * t0;
+    let s2 = S3 * t1;
+    let s3 = S4 * t2;
+    let s4 = S1 * t2;
+    let s5 = S2 * t3;
+    let s6 = S4 * t3;
+    let s7 = S3 * (t0 - t2 + t3);
+    let x0 = s0 + s3 + s5;
+    let x1 = s1 - s4 - s6;
+    let r = |v: i64| ((v + (1 << 13)) >> 14) as i32;
+    *t = [r(x0 + s2), r(x1 + s2), r(s7), r(x0 + x1 - s2)];
+}
+
+/// Transformada inversa 2D (8.7.2) de `coef` (`N` x `N` por filas) sumada al destino en
+/// `(x, y)`. Deja `coef` a cero. `eob` es el numero de coeficientes leidos en orden de barrido:
+/// con uno solo y DCT en los dos sentidos el resultado es constante.
+#[allow(clippy::too_many_arguments)]
+pub fn reconstruct(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1024], n: u32, tx_type: u8, lossless: bool, eob: usize, avx2: Option<Avx2>) {
+    match n {
+        2 => recon_n::<4>(p, x, y, coef, tx_type, lossless, eob, None),
+        3 => recon_n::<8>(p, x, y, coef, tx_type, lossless, eob, avx2),
+        4 => recon_n::<16>(p, x, y, coef, tx_type, lossless, eob, avx2),
+        _ => recon_n::<32>(p, x, y, coef, tx_type, lossless, eob, avx2),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recon_n<const N: usize>(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1024], tx_type: u8, lossless: bool, eob: usize, avx2: Option<Avx2>) {
+    let shift = match N {
+        4 => 4,
+        8 => 5,
+        _ => 6,
     };
-    i64::from(v)
-}
-
-#[inline(always)]
-fn sin64(angle: i32) -> i64 {
-    cos64(angle - 32)
-}
-
-#[inline(always)]
-fn round2_64(x: i64, n: u32) -> i32 {
-    ((x + (1 << (n - 1))) >> n) as i32
-}
-
-fn brev(bits: u32, x: usize) -> usize {
-    let mut t = 0;
-    for i in 0..bits {
-        t |= ((x >> i) & 1) << (bits - 1 - i);
+    let stride = p.stride;
+    let Some(dst) = p.data.get_mut(y * stride + x..) else { return };
+    if (N - 1) * stride + N > dst.len() {
+        coef[..N * N].fill(0);
+        return;
     }
-    t
-}
-
-struct Tx<'a> {
-    t: &'a mut [i32],
-    s: [i64; 32],
-}
-
-impl Tx<'_> {
-    #[inline(always)]
-    fn b(&mut self, a: usize, b: usize, angle: i32, flip: bool) {
-        let ta = i64::from(self.t[a]);
-        let tb = i64::from(self.t[b]);
-        let x = ta * cos64(angle) - tb * sin64(angle);
-        let y = ta * sin64(angle) + tb * cos64(angle);
-        self.t[a] = round2_64(x, 14);
-        self.t[b] = round2_64(y, 14);
-        if flip {
-            self.t.swap(a, b);
+    if lossless && N == 4 {
+        let mut rows = [[0i32; 4]; 4];
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.copy_from_slice(&coef[i * 4..i * 4 + 4]);
+            wht(r, 2);
         }
-    }
-
-    #[inline(always)]
-    fn h(&mut self, a: usize, b: usize, flip: bool) {
-        let (a, b) = if flip { (b, a) } else { (a, b) };
-        let x = self.t[a];
-        let y = self.t[b];
-        self.t[a] = x.wrapping_add(y);
-        self.t[b] = x.wrapping_sub(y);
-    }
-
-    #[inline(always)]
-    fn sb(&mut self, a: usize, b: usize, angle: i32, flip: bool) {
-        let ta = i64::from(self.t[a]);
-        let tb = i64::from(self.t[b]);
-        self.s[a] = ta * cos64(angle) - tb * sin64(angle);
-        self.s[b] = ta * sin64(angle) + tb * cos64(angle);
-        if flip {
-            self.s.swap(a, b);
-        }
-    }
-
-    #[inline(always)]
-    fn sh(&mut self, a: usize, b: usize) {
-        let sa = self.s[a];
-        let sb = self.s[b];
-        self.t[a] = round2_64(sa + sb, 14);
-        self.t[b] = round2_64(sa - sb, 14);
-    }
-
-    fn dct_permute(&mut self, n: u32) {
-        let n0 = 1usize << n;
-        let mut copy = [0i32; 32];
-        copy[..n0].copy_from_slice(&self.t[..n0]);
-        for i in 0..n0 {
-            self.t[i] = copy[brev(n, i)];
-        }
-    }
-
-    fn idct(&mut self, n: u32) {
-        let n0 = 1usize << n;
-        let n1 = n0 >> 1;
-        let n2 = n0 >> 2;
-        let n3 = n0 >> 3;
-        let nn = n as usize;
-        if n == 2 {
-            self.b(0, 1, 16, true);
-        } else {
-            self.idct(n - 1);
-        }
-        for i in 0..n2 {
-            self.b(n1 + i, n0 - 1 - i, 32 - brev(5, n1 + i) as i32, false);
-        }
-        if n >= 3 {
-            for i in 0..n3 {
-                for j in 0..2 {
-                    self.h(n1 + 4 * i + 2 * j, n1 + 1 + 4 * i + 2 * j, j == 1);
-                }
+        coef[..16].fill(0);
+        for j in 0..4 {
+            let mut c = [rows[0][j], rows[1][j], rows[2][j], rows[3][j]];
+            wht(&mut c, 0);
+            for i in 0..4 {
+                let o = i * stride + j;
+                dst[o] = clip1(i32::from(dst[o]) + c[i]);
             }
         }
-        if n == 5 {
-            for i in 0..2 {
-                for j in 0..2 {
-                    self.b(n0 - nn + 3 - n2 * j - 4 * i, n1 + nn - 4 + n2 * j + 4 * i, 28 - 16 * i as i32 + 56 * j as i32, true);
-                }
-            }
-            for i in 0..2 {
-                for j in 0..4 {
-                    self.h(n1 + n3 * j + i, n1 + n2 - 5 + n3 * j - i, j & 1 == 1);
-                }
-            }
-        }
-        if n >= 4 {
-            for i in 0..=usize::from(n == 5) {
-                for j in 0..2 {
-                    self.b(n0 - nn + 2 - i - n2 * j, n1 + nn - 3 + i + n2 * j, 24 + 48 * j as i32, true);
-                }
-            }
-            for i in 0..(2 * nn - 6) {
-                for j in 0..2 {
-                    self.h(n1 + n2 * j + i, n1 + n2 - 1 + n2 * j - i, j & 1 == 1);
-                }
-            }
-        }
-        if n >= 3 {
-            for i in 0..n3 {
-                self.b(n0 - n3 - 1 - i, n1 + n3 + i, 16, true);
-            }
-        }
-        for i in 0..n1 {
-            self.h(i, n0 - 1 - i, false);
-        }
+        return;
     }
-
-    fn adst_in_permute(&mut self, n: u32) {
-        let n0 = 1usize << n;
-        let n1 = n0 >> 1;
-        let mut copy = [0i32; 32];
-        copy[..n0].copy_from_slice(&self.t[..n0]);
-        for i in 0..n1 {
-            self.t[2 * i] = copy[n0 - 1 - 2 * i];
-            self.t[2 * i + 1] = copy[2 * i];
-        }
-    }
-
-    fn adst_out_permute(&mut self, n: u32) {
-        let mut copy = [0i32; 32];
-        let n0 = 1usize << n;
-        copy[..n0].copy_from_slice(&self.t[..n0]);
-        if n == 4 {
-            for a in 0..2 {
-                for b in 0..2 {
-                    for c in 0..2 {
-                        for d in 0..2 {
-                            self.t[8 * a + 4 * b + 2 * c + d] = copy[8 * (d ^ c) + 4 * (c ^ b) + 2 * (b ^ a) + a];
-                        }
-                    }
-                }
-            }
-        } else {
-            for a in 0..2 {
-                for b in 0..2 {
-                    for c in 0..2 {
-                        self.t[4 * a + 2 * b + c] = copy[4 * (c ^ b) + 2 * (b ^ a) + a];
-                    }
-                }
+    if eob == 1 && tx_type == DCT_DCT {
+        let r = |v: i64| ((v + (1 << 13)) >> 14) as i32;
+        let a = r(i64::from(coef[0]) * 11585);
+        let v = round2(r(i64::from(a) * 11585), shift);
+        coef[0] = 0;
+        for i in 0..N {
+            for px in &mut dst[i * stride..i * stride + N] {
+                *px = clip1(i32::from(*px) + v);
             }
         }
+        return;
     }
-
-    fn adst4(&mut self) {
-        const S1: i64 = 5283;
-        const S2: i64 = 9929;
-        const S3: i64 = 13377;
-        const S4: i64 = 15212;
-        let t0 = i64::from(self.t[0]);
-        let t1 = i64::from(self.t[1]);
-        let t2 = i64::from(self.t[2]);
-        let t3 = i64::from(self.t[3]);
-        let s0 = S1 * t0;
-        let s1 = S2 * t0;
-        let s2 = S3 * t1;
-        let s3 = S4 * t2;
-        let s4 = S1 * t2;
-        let s5 = S2 * t3;
-        let s6 = S4 * t3;
-        let v = t0 - t2 + t3;
-        let s7 = S3 * v;
-        let x0 = s0 + s3 + s5;
-        let x1 = s1 - s4 - s6;
-        let x2 = s7;
-        let x3 = s2;
-        self.t[0] = round2_64(x0 + x3, 14);
-        self.t[1] = round2_64(x1 + x3, 14);
-        self.t[2] = round2_64(x2, 14);
-        self.t[3] = round2_64(x0 + x1 - x3, 14);
-    }
-
-    fn adst8(&mut self) {
-        self.adst_in_permute(3);
-        for i in 0..4 {
-            self.sb(2 * i, 1 + 2 * i, 30 - 8 * i as i32, true);
-        }
-        for i in 0..4 {
-            self.sh(i, 4 + i);
-        }
-        for i in 0..2 {
-            self.sb(4 + 3 * i, 5 + i, 24 - 16 * i as i32, true);
-        }
-        for i in 0..2 {
-            self.sh(4 + i, 6 + i);
-        }
-        for i in 0..2 {
-            self.h(i, 2 + i, false);
-        }
-        for i in 0..2 {
-            self.b(2 + 4 * i, 3 + 4 * i, 16, true);
-        }
-        self.adst_out_permute(3);
-        for i in 0..4 {
-            self.t[1 + 2 * i] = -self.t[1 + 2 * i];
-        }
-    }
-
-    fn adst16(&mut self) {
-        self.adst_in_permute(4);
-        for i in 0..8 {
-            self.sb(2 * i, 1 + 2 * i, 31 - 4 * i as i32, true);
-        }
-        for i in 0..8 {
-            self.sh(i, 8 + i);
-        }
-        for i in 0..4 {
-            self.sb(8 + 2 * i, 9 + 2 * i, 28 - 16 * i as i32, true);
-        }
-        for i in 0..4 {
-            self.sh(8 + i, 12 + i);
-        }
-        for i in 0..4 {
-            self.h(i, 4 + i, false);
-        }
-        for i in 0..2 {
-            for j in 0..2 {
-                self.sb(4 + 8 * i + 3 * j, 5 + 8 * i + j, 24 - 16 * j as i32, true);
-            }
-        }
-        for i in 0..2 {
-            for j in 0..2 {
-                self.sh(4 + 8 * j + i, 6 + 8 * j + i);
-            }
-        }
-        for i in 0..2 {
-            for j in 0..2 {
-                self.h(8 * j + i, 2 + 8 * j + i, false);
-            }
-        }
-        for i in 0..2 {
-            for j in 0..2 {
-                self.b(2 + 4 * j + 8 * i, 3 + 4 * j + 8 * i, 48 + 64 * (i ^ j) as i32, false);
-            }
-        }
-        self.adst_out_permute(4);
-        for i in 0..2 {
-            for j in 0..2 {
-                let k = 1 + 12 * j + 2 * i;
-                self.t[k] = -self.t[k];
-            }
-        }
-    }
-
-    fn adst(&mut self, n: u32) {
-        match n {
-            2 => self.adst4(),
-            3 => self.adst8(),
-            _ => self.adst16(),
-        }
-    }
-
-    fn wht(&mut self, shift: u32) {
-        let mut a = self.t[0] >> shift;
-        let mut c = self.t[1] >> shift;
-        let mut d = self.t[2] >> shift;
-        let mut b = self.t[3] >> shift;
-        a += c;
-        d -= b;
-        let e = (a - d) >> 1;
-        b = e - b;
-        c = e - c;
-        a -= b;
-        d += c;
-        self.t[0] = a;
-        self.t[1] = b;
-        self.t[2] = c;
-        self.t[3] = d;
-    }
-}
-
-/// Transformada inversa 2D (8.7.2) de `coef` (n0 x n0 por filas) y suma al destino.
-pub fn reconstruct(p: &mut Plane, x: usize, y: usize, coef: &mut [i32], n: u32, tx_type: u8, lossless: bool) {
-    let n0 = 1usize << n;
     let row_dct = tx_type == DCT_DCT || tx_type == ADST_DCT;
     let col_dct = tx_type == DCT_DCT || tx_type == DCT_ADST;
-    let mut buf = [0i32; 32];
-    for i in 0..n0 {
-        buf[..n0].copy_from_slice(&coef[i * n0..i * n0 + n0]);
-        let mut tx = Tx { t: &mut buf[..n0], s: [0; 32] };
-        if lossless {
-            tx.wht(2);
-        } else if row_dct {
-            tx.dct_permute(n);
-            tx.idct(n);
-        } else {
-            tx.adst(n);
-        }
-        coef[i * n0..i * n0 + n0].copy_from_slice(&buf[..n0]);
+    if let Some(a) = avx2 {
+        return recon_x8::<N>(a, dst, stride, coef, row_dct, col_dct, shift);
     }
-    let shift = (n + 2).min(6);
-    for j in 0..n0 {
-        for i in 0..n0 {
-            buf[i] = coef[i * n0 + j];
+    let mut m = [[0i32; N]; N];
+    for (i, row) in m.iter_mut().enumerate() {
+        let src = &mut coef[i * N..i * N + N];
+        if src.iter().all(|&v| v == 0) {
+            continue;
         }
-        let mut tx = Tx { t: &mut buf[..n0], s: [0; 32] };
-        if lossless {
-            tx.wht(0);
-        } else if col_dct {
-            tx.dct_permute(n);
-            tx.idct(n);
-        } else {
-            tx.adst(n);
+        row.copy_from_slice(src);
+        src.fill(0);
+        tx1d(row, row_dct);
+    }
+    for j in 0..N {
+        let mut col = [0i32; N];
+        for i in 0..N {
+            col[i] = m[i][j];
         }
-        for i in 0..n0 {
-            let v = if lossless { buf[i] } else { round2(buf[i], shift) };
-            let o = (y + i) * p.stride + x + j;
-            if o < p.data.len() {
-                p.data[o] = clip1(i32::from(p.data[o]) + v);
+        tx1d(&mut col, col_dct);
+        for i in 0..N {
+            let o = i * stride + j;
+            dst[o] = clip1(i32::from(dst[o]) + round2(col[i], shift));
+        }
+    }
+}
+
+/// 1D de `N` puntos sobre ocho columnas con AVX2 (`m[k]` son los ocho valores de la posicion `k`).
+fn tx_x8<const N: usize>(a: Avx2, m: &mut [[i32; 8]; N], dct: bool) {
+    use super::txfm_x8::*;
+    let s: &mut [[i32; 8]] = m;
+    match (s.len(), dct) {
+        (8, true) => s.try_into().map_or((), |m| idct8_x8(a, m)),
+        (8, false) => s.try_into().map_or((), |m| iadst8_x8(a, m)),
+        (16, true) => s.try_into().map_or((), |m| idct16_x8(a, m)),
+        (16, false) => s.try_into().map_or((), |m| iadst16_x8(a, m)),
+        _ => s.try_into().map_or((), |m| idct32_x8(a, m)),
+    }
+}
+
+/// [`recon_n`] con AVX2 para 8x8 o mas: filas de ocho en ocho y columnas de ocho en ocho, con
+/// los grupos de filas a cero saltados (su transformada es cero).
+fn recon_x8<const N: usize>(a: Avx2, dst: &mut [u8], stride: usize, coef: &mut [i32; 1024], row_dct: bool, col_dct: bool, shift: u32) {
+    // `t[g][k][l]`: valor `k` de la fila `8g + l` tras la transformada de filas.
+    let mut t = [[[0i32; 8]; N]; 4];
+    let groups = N / 8;
+    for g in 0..groups.min(4) {
+        let rows = &mut coef[g * 8 * N..(g + 1) * 8 * N];
+        if rows.iter().all(|&v| v == 0) {
+            continue;
+        }
+        let tg = &mut t[g];
+        for l in 0..8 {
+            for k in 0..N {
+                tg[k][l] = rows[l * N + k];
+            }
+        }
+        rows.fill(0);
+        tx_x8(a, tg, row_dct);
+    }
+    for h in 0..groups {
+        // `u[k][l]`: fila `k`, columna `8h + l`.
+        let mut u = [[0i32; 8]; N];
+        for k in 0..N {
+            for l in 0..8 {
+                u[k][l] = t[k / 8][8 * h + l][k % 8];
+            }
+        }
+        tx_x8(a, &mut u, col_dct);
+        for (k, row) in u.iter().enumerate() {
+            let d = &mut dst[k * stride + 8 * h..k * stride + 8 * h + 8];
+            for l in 0..8 {
+                d[l] = clip1(i32::from(d[l]) + round2(row[l], shift));
             }
         }
     }

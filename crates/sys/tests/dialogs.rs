@@ -9,6 +9,8 @@
 
 use rsm_sys::ipc::Limits;
 use rsm_sys::sandbox::{self, SandboxConfig};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// DLL de System32 que no firma Microsoft, de los fabricantes habituales.
@@ -19,7 +21,7 @@ fn dialogs_child_entry() {
     if !sandbox::is_sandboxed_child() {
         return;
     }
-    let chan = match sandbox::child_channel(Limits { read_timeout: Some(Duration::from_secs(30)), ..Limits::default() }) {
+    let chan = match sandbox::child_channel(Limits::default()) {
         Ok(c) => c,
         Err(_) => std::process::exit(3),
     };
@@ -45,19 +47,34 @@ fn dialogs_child_entry() {
 /// Titulos de los dialogos de error de carga de Windows (en espanol y en ingles).
 const DIALOG_TITLES: &[&str] = &["Imagen incorrecta", "Bad Image", "dialogs-"];
 
-/// Recibe del hijo; si vence el plazo, dice si hay un dialogo de error abierto en el escritorio
-/// (que explicaria la espera) o no (arranque lento).
-fn recv_or_explain(chan: &rsm_sys::ipc::Channel, label: &str, step: &str) -> Vec<u8> {
-    match chan.recv() {
-        Ok(m) => m,
-        Err(e) => {
-            let dialogs = rsm_sys::window::visible_window_titles(DIALOG_TITLES).unwrap_or_default();
-            if dialogs.is_empty() {
-                panic!("{label}: el hijo no respondio en el paso «{step}» ({e}); no hay ningun dialogo de error en el escritorio: arranque lento, no un dialogo");
+/// Recibe del hijo sin plazo de reloj: lo que demuestra la prueba no depende de lo que tarde el
+/// arranque en frio con el equipo cargado. Mientras se espera, un vigilante mira el escritorio:
+/// si aparece un dialogo de error, lo apunta y termina al hijo (el canal se rompe y la prueba
+/// falla diciendo cual era).
+fn recv_watched(chan: &rsm_sys::ipc::Channel, child: &sandbox::SandboxedProcess, label: &str, step: &str) -> Vec<u8> {
+    let done = AtomicBool::new(false);
+    let seen: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::Acquire) {
+                let dialogs = rsm_sys::window::visible_window_titles(DIALOG_TITLES).unwrap_or_default();
+                if !dialogs.is_empty() {
+                    *seen.lock().unwrap_or_else(|p| p.into_inner()) = dialogs;
+                    let _ = child.kill();
+                    return;
+                }
+                if child.wait(Some(Duration::from_millis(250))).ok().flatten().is_some() {
+                    return;
+                }
             }
-            panic!("{label}: el hijo no respondio en el paso «{step}» ({e}) y HAY DIALOGOS ABIERTOS: {dialogs:?}");
-        }
-    }
+        });
+        let r = chan.recv();
+        done.store(true, Ordering::Release);
+        r
+    });
+    let dialogs = seen.into_inner().unwrap_or_else(|p| p.into_inner());
+    assert!(dialogs.is_empty(), "{label}: HAY DIALOGOS DE ERROR en el paso «{step}»: {dialogs:?}");
+    r.unwrap_or_else(|e| panic!("{label}: el hijo termino en el paso «{step}» sin responder ({e}); no hubo dialogos"))
 }
 
 #[test]
@@ -74,30 +91,26 @@ fn sandboxed_child_never_shows_error_dialogs() {
     for (label, base) in [("renderer", SandboxConfig::default()), ("medios", sandbox::media_config(sandbox::MediaProfile::Strict)), ("gpu", sandbox::gpu_config())] {
         let cfg = SandboxConfig {
             args: ["dialogs_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
-            limits: Limits { read_timeout: Some(Duration::from_secs(60)), ..Limits::default() },
+            limits: Limits::default(),
             ..base
         };
         let (child, chan) = sandbox::launch(&cfg).expect("el sandbox debe poder aplicarse");
         // El arranque del hijo (que con un binario nuevo y el equipo cargado puede ser lento) no
-        // cuenta: su canal espera lo que haga falta hasta el saludo y el calentamiento.
-        let quiet = String::from_utf8_lossy(&recv_or_explain(&chan, label, "arranque")).into_owned();
+        // cuenta: se espera lo que haga falta, vigilando que no aparezca ningun dialogo.
+        let quiet = String::from_utf8_lossy(&recv_watched(&chan, &child, label, "arranque")).into_owned();
         assert_eq!(quiet, "silencioso|true", "{label}: el hijo debe heredar el modo de error silencioso");
         chan.send(name.as_bytes()).unwrap();
-        let warm = String::from_utf8_lossy(&recv_or_explain(&chan, label, "carga en frio")).into_owned();
+        let warm = String::from_utf8_lossy(&recv_watched(&chan, &child, label, "carga en frio")).into_owned();
         assert_eq!(warm, "calentamiento|false", "{label}: una DLL que no firma Microsoft no debe cargar");
-        let load = String::from_utf8_lossy(&recv_or_explain(&chan, label, "carga bloqueada")).into_owned();
+        let load = String::from_utf8_lossy(&recv_watched(&chan, &child, label, "carga bloqueada")).into_owned();
         println!("{label}: {name}: {load}");
         let f: Vec<&str> = load.split('|').collect();
         assert_eq!(f[1], "false", "{label}: una DLL que no firma Microsoft no debe cargar");
-        // Con dialogo, la carga esperaria a que alguien pulsara Aceptar. Sin el, y ya en caliente,
-        // tarda decimas. Si tardase, se dice si habia un dialogo.
-        let ms = f[3].parse::<u64>().unwrap();
-        if ms >= 10_000 {
-            let dialogs = rsm_sys::window::visible_window_titles(DIALOG_TITLES).unwrap_or_default();
-            panic!("{label}: la carga tardo {ms} ms; dialogos de error en el escritorio: {dialogs:?}");
-        }
-        assert_eq!(chan.recv().unwrap(), b"fin");
+        assert!(f[2].contains("577"), "{label}: la carga se rechaza por la firma (error 577): {load}");
+        // Con dialogo, la carga esperaria a que alguien pulsara Aceptar: el vigilante lo habria
+        // visto. Sin el, la carga vuelve sola, tarde lo que tarde.
+        assert_eq!(recv_watched(&chan, &child, label, "fin"), b"fin");
         let _ = chan.send(b"adios");
-        assert_eq!(child.wait(Some(Duration::from_secs(10))).unwrap(), Some(0));
+        assert_eq!(child.wait(None).unwrap(), Some(0));
     }
 }

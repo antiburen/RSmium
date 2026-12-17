@@ -4,8 +4,8 @@ Decodificadores propios de WebM: Opus (con multiflujo) y VP9 perfil 0 de 8 bits;
 Los usara solo el proceso de medios; el renderer no los enlaza. Estudio y plan en `docs/WEBM.md`.
 
 ## Dependencias permitidas
-Ninguna en tiempo de ejecucion. En pruebas y ejemplos, `rsm-media` (demultiplexor WebM) y `rsm-sys` (MD5 por CNG,
-CPU del proceso). La aceleracion SIMD, cuando llegue, solo por `rsm_sys::simd`.
+`rsm-sys`, solo por la capa SIMD segura (`rsm_sys::simd`). En pruebas y ejemplos, ademas `rsm-media` (demultiplexor
+WebM) y de `rsm-sys` el MD5 por CNG y la CPU del proceso.
 
 ## Interfaz publica
 `opus` (`OpusDecoder`, `MultiDecoder`, `Head`, `parse_packet_ext`), `vp9` (`Decoder`, `Frame`, `Plane`).

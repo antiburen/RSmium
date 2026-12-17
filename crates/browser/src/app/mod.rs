@@ -143,6 +143,8 @@ pub struct Shared {
     pub closed: Vec<ClosedTab>,
     pub next_id: u64,
     pub scale_override: Option<f32>,
+    /// Lo ultimo que se anuncio de HEVC por hardware.
+    pub gpu_hevc: bool,
     pub clipboard: bool,
     pub test: bool,
     pub window_size: Option<(u32, u32)>,
@@ -193,6 +195,9 @@ pub struct App {
     pub windows: Vec<BrowserWindow>,
     pub s: Shared,
     pub test: Option<crate::testmode::Runner>,
+    /// Lo que mas tardo en atenderse cada clase de evento (pintar, bombear, temporizador y
+    /// ventana) desde que se leyo: para que las pruebas sepan donde se bloqueo la interfaz.
+    pub slowest: [Duration; 4],
     fast_timer: Option<TimerId>,
     session_dirty: bool,
     last_save: Instant,
@@ -294,6 +299,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
+        gpu_hevc: false,
         clipboard: !test,
         test,
         window_size: opts.window_size,
@@ -306,6 +312,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         windows: Vec::new(),
         s,
         test: None,
+        slowest: [Duration::ZERO; 4],
         fast_timer: None,
         session_dirty: false,
         last_save: Instant::now(),
@@ -357,14 +364,24 @@ pub fn run(opts: Options, started: Instant) -> i32 {
 
 impl App {
     fn event(&mut self, el: &EventLoop, ev: Event) {
-        match ev {
+        let t = Instant::now();
+        let kind = match ev {
             Event::Window { id, event } => {
                 let Some(w) = self.windows.iter().position(|x| x.win.id() == id) else { return };
+                let kind = if matches!(event, WindowEvent::RedrawRequested) { 0 } else { 3 };
                 self.window_event(el, w, event);
+                kind
             }
-            Event::Wake => self.pump(el),
-            Event::Timer(_) => self.tick(el),
-        }
+            Event::Wake => {
+                self.pump(el);
+                1
+            }
+            Event::Timer(_) => {
+                self.tick(el);
+                2
+            }
+        };
+        self.slowest[kind] = self.slowest[kind].max(t.elapsed());
         if self.exiting {
             el.exit();
         }
@@ -460,6 +477,12 @@ impl App {
         // El video solo se decodifica en la GPU mientras una ventana normal la usa para presentar.
         let composing = self.windows.iter().any(|w| !w.incognito && w.gpu.is_some());
         self.s.procs.media.set_gpu_compositing(composing);
+        // Si cambia lo que decodifica el proceso de GPU, los renderers lo saben (canPlayType).
+        let hevc = self.s.procs.gpu.dxva_hevc();
+        if self.s.gpu_hevc != hevc {
+            self.s.gpu_hevc = hevc;
+            self.s.procs.media.refresh_formats();
+        }
         // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU.
         let shown: Vec<(rsm_protocol::PageId, rsm_protocol::PlayerId)> = self
             .windows

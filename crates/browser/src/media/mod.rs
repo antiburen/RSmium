@@ -119,7 +119,7 @@ fn formats() -> Vec<String> {
     let mut v: Vec<String> = mime::Container::ALL.into_iter().filter(|c| container(*c).available()).map(|c| c.name().to_string()).collect();
     for (c, name) in [
         (sys::Codec::H264, mime::codec::H264),
-        (sys::Codec::Hevc, mime::codec::HEVC),
+        // HEVC nunca por software: lo anuncia el navegador si el proceso de GPU lo decodifica.
         (sys::Codec::Vp8, mime::codec::VP8),
         (sys::Codec::Vp9, mime::codec::VP9),
         (sys::Codec::Av1, mime::codec::AV1),

@@ -684,6 +684,12 @@ fn a_busy_page_does_not_freeze_the_video() {
     assert!(visible(&r), "el video no llego a verse antes de ocupar la pagina: luz {}", r.light(160, 90));
     // Ocupa la pagina: el clic arranca un bucle de 3 s en la siguiente tarea (lo que diga la
     // pagina mientras tanto no sale hasta que acaba, asi que no se espera a «OCUPADA»).
+    // El bucle de 3 s empieza con el reloj en 2 s o mas: asi cruza siempre el final del video
+    // (que vuelve al principio por `loop` sin esperar a la pagina), venga cuando venga.
+    let page = r.page;
+    let late = |r: &Run| r.p.media.meters(page).first().is_some_and(|m| m.clock >= 2.0);
+    r.wait_for(late);
+    assert!(late(&r), "el reloj del video no llego a 2 s");
     r.click(160, 90);
     r.run_for(Duration::from_millis(200));
     let mut seen = Vec::new();
@@ -698,7 +704,8 @@ fn a_busy_page_does_not_freeze_the_video() {
         }
     }
     assert!(!r.said().iter().any(|l| l == "FIN"), "el script acabo antes de tiempo: {:?}", r.said());
-    // En 2,5 s de un bucle de 3 s con un gris por segundo se ven al menos dos cambios.
+    // En 2,5 s de un video de 3 s en bucle con un gris por segundo, empezando en el ultimo, se
+    // ven al menos dos cambios.
     assert!(seen.len() >= 3, "la imagen no avanzo mientras el script ocupaba la pagina: {seen:?}");
     r.until("FIN");
 }
