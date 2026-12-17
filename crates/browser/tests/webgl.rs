@@ -60,8 +60,9 @@ if (typeof WebGLRenderingContext === 'undefined') { out('sin-interfaz'); } else 
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.clearColor(0, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
     const px = new Uint8Array(4); gl.readPixels(100, 100, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    if (gl.isContextLost()) out('perdido');
-    else out(px[0] >= 254 && px[1] <= 1 && px[2] <= 1 ? 'rojo' : 'leido-' + Array.from(px).join('-'));
+    // El titulo, tras dos fotogramas: para entonces el lienzo ya esta compuesto en la ventana.
+    const res = gl.isContextLost() ? 'perdido' : px[0] >= 254 && px[1] <= 1 && px[2] <= 1 ? 'rojo' : 'leido-' + Array.from(px).join('-');
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (!document.title.startsWith('webgl:')) out(res); }));
   }
 }
 </script></body>"#;
@@ -141,10 +142,11 @@ fn run(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool) -> Outcome
 }
 
 fn script(port: u16, incognito: bool) -> String {
-    let mut s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 1500\ntitulo titulos.txt\ncapturar normal.png\n");
+    // Se espera al titulo que pone la pagina (no un tiempo fijo, que depende de la carga).
+    let mut s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\ncapturar normal.png\n");
     if incognito {
         s += &format!(
-            "tecla ctrl+shift+n\nesperar 1000\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 2500\ntitulo titulos.txt\ncapturar incognito.png\n"
+            "tecla ctrl+shift+n\nesperar 1000\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\ncapturar incognito.png\n"
         );
     }
     s += "salir\n";
@@ -180,7 +182,7 @@ fn without_gpu_webgl_does_not_exist() {
         return;
     }
     let port = server();
-    let s = format!("navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 1000\ntitulo titulos.txt\nsalir\n");
+    let s = format!("navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\nsalir\n");
     let o = run("sin-gpu", &s, None, true);
     assert_eq!(o.code, 0);
     assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()]);

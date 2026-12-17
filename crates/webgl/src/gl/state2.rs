@@ -224,6 +224,11 @@ impl State {
         Ok(s.storage)
     }
 
+    /// Almacenamiento de un formato de renderbuffer (`getInternalformatParameter`).
+    pub fn renderbuffer_format(&self, internal: u32) -> R<Storage> {
+        self.rb_storage(internal)
+    }
+
     /// Framebuffer de un destino (`FRAMEBUFFER`, y en WebGL 2 `DRAW_`/`READ_FRAMEBUFFER`).
     pub(super) fn fb_for(&self, target: u32) -> R<Option<Shared<FramebufferObj>>> {
         match target {
@@ -262,7 +267,7 @@ impl State {
     }
 
     /// Buffer de un destino de WebGL 2 (o de los de WebGL 1).
-    pub(super) fn bound_buffer_v2(&self, target: u32) -> R<Shared<BufferObj>> {
+    pub fn bound_buffer_v2(&self, target: u32) -> R<Shared<BufferObj>> {
         match target {
             ARRAY_BUFFER => self.array_buffer.clone().ok_or(GlError::InvalidOperation),
             ELEMENT_ARRAY_BUFFER => self.current_vao().borrow().element.clone().ok_or(GlError::InvalidOperation),
@@ -860,4 +865,73 @@ fn set_attachment_v2(fb: &mut FramebufferObj, slot: usize, a: Option<Attachment>
         fb.att[ATT_DEPTH_STENCIL] = None;
     }
     fb.att[slot] = a;
+}
+
+impl State {
+    /// La unidad `unit` puede muestrear `t` con el muestreador `s` del sombreador (WebGL 2): textura
+    /// completa con los filtros efectivos (los del objeto muestreador si hay) y del tipo que espera.
+    pub fn texture_usable(&self, t: &TextureObj, unit: usize, s: crate::glsl::ir::SamplerTy) -> bool {
+        let so = self.v2.unit_samplers.get(unit).cloned().flatten();
+        let (min_f, mag_f, cmode) = match &so {
+            Some(x) => {
+                let x = x.borrow();
+                (x.min_filter, x.mag_filter, x.compare_mode)
+            }
+            None => (t.min_filter, t.mag_filter, t.compare_mode),
+        };
+        let Some(b) = t.levels.get(t.base_level as usize).and_then(|l| l[0]) else { return false };
+        if b.w == 0 || b.h == 0 || b.d == 0 {
+            return false;
+        }
+        let faces = t.faces();
+        if faces == 6
+            && !(b.w == b.h && (0..6).all(|f| t.levels[t.base_level as usize][f].is_some_and(|x| x.w == b.w && x.h == b.h && x.internal == b.internal)))
+        {
+            return false;
+        }
+        let mip = !matches!(min_f, NEAREST | LINEAR);
+        if mip && t.immutable.is_none() {
+            let three = t.target == Some(TEXTURE_3D);
+            let top = t.max_level.min(t.levels.len().saturating_sub(1) as u32);
+            let mut lv = t.base_level;
+            let (mut w, mut h, mut d) = (b.w, b.h, b.d);
+            loop {
+                let ok = (0..faces)
+                    .all(|f| t.levels.get(lv as usize).and_then(|l| l[f]).is_some_and(|x| x.w == w && x.h == h && x.d == d && x.internal == b.internal));
+                if !ok {
+                    return false;
+                }
+                if lv >= top || (w == 1 && h == 1 && (!three || d == 1)) {
+                    break;
+                }
+                lv += 1;
+                w = (w / 2).max(1);
+                h = (h / 2).max(1);
+                if three {
+                    d = (d / 2).max(1);
+                }
+            }
+        }
+        let class = storage_class(b.storage);
+        let linear = mag_f == LINEAR || !matches!(min_f, NEAREST | NEAREST_MIPMAP_NEAREST);
+        match class {
+            Class::Int | Class::Uint if linear => return false,
+            Class::Depth if linear && cmode == NONE => return false,
+            _ => {}
+        }
+        if linear && matches!(b.storage, Storage::R32F | Storage::Rg32F | Storage::Rgba32F) && !self.exts.texture_float_linear {
+            return false;
+        }
+        // El tipo del muestreador tiene que casar con el de la textura.
+        let want = match s.scalar {
+            Scalar::Int => Class::Int,
+            Scalar::Uint => Class::Uint,
+            _ => Class::Float,
+        };
+        let have = match class {
+            Class::Norm | Class::Float | Class::Depth => Class::Float,
+            c => c,
+        };
+        want == have && (!s.shadow || class == Class::Depth)
+    }
 }

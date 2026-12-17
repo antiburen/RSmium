@@ -1343,9 +1343,12 @@ fn get_context(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen."));
     }
     if matches!(kind.as_str(), "webgl" | "experimental-webgl") {
-        return crate::webgl::get_context(cx, rt, n, el, existing, mode, call.arg(1));
+        return crate::webgl::get_context(cx, rt, n, el, existing, mode, call.arg(1), false);
     }
-    if kind != "2d" || mode.as_number() == Some(3.0) {
+    if kind == "webgl2" {
+        return crate::webgl::get_context(cx, rt, n, el, existing, mode, call.arg(1), true);
+    }
+    if kind != "2d" || mode.as_number().is_some_and(|m| m >= 3.0) {
         return Ok(Value::NULL);
     }
     if existing.is_object() {

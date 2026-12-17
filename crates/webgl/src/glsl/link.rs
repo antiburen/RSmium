@@ -210,7 +210,9 @@ fn link_blocks(vs: &Shader, fs: &Shader) -> Result<Vec<LinkedBlock>, LinkError> 
             let mut members = Vec::new();
             let offs = std140_offsets(sh, b.struct_id, &b.row_major);
             for (i, f) in sh.structs[b.struct_id as usize].fields.iter().enumerate() {
-                block_members(sh, f.1, format!("{}.{}", b.name, f.0), offs[i], b.row_major[i], f.2, &mut members);
+                // Con nombre de instancia, `Bloque.miembro`; sin el, el miembro a secas (como en GL).
+                let gl_name = if b.instance.is_some() { format!("{}.{}", b.name, f.0) } else { f.0.to_string() };
+                block_members(sh, f.1, gl_name, offs[i], b.row_major[i], f.2, &mut members);
             }
             let size = std140(sh, ty, false).1.max(16);
             if size > MAX_BLOCK_BYTES {
@@ -657,6 +659,21 @@ impl Program {
     }
 
     /// Uniformes activos (usados por alguna etapa).
+    /// Uniformes activos como los lista `getActiveUniform`: los sueltos y despues los miembros de
+    /// los bloques (una vez por nombre, aunque el bloque sea una matriz).
+    pub fn active_uniform_vars(&self) -> Vec<ActiveVar> {
+        let mut out: Vec<ActiveVar> = self.active_uniforms().into_iter().map(|u| u.var.clone()).collect();
+        let mut seen = std::collections::HashSet::new();
+        for b in &self.blocks {
+            for m in &b.members {
+                if seen.insert(m.var.name.clone()) {
+                    out.push(m.var.clone());
+                }
+            }
+        }
+        out
+    }
+
     pub fn active_uniforms(&self) -> Vec<&Uniform> {
         let mut used = vec![false; self.uniforms.len()];
         for r in &self.roots {

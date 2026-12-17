@@ -35,6 +35,8 @@ pub struct Shared {
     pub threads: Arc<TestThreads>,
     /// Contextos WebGL con un ejecutor WARP en el propio proceso.
     pub webgl: Cell<bool>,
+    /// WebGL 2 activado.
+    pub webgl2: Cell<bool>,
     /// Ultimo estado de cada animacion de `Element.animate()` que se paso al `Host`.
     pub animations: RefCell<BTreeMap<u64, Option<ScriptAnimation>>>,
     /// Corrientes de IndexedDB enviadas: (contexto, bytes).
@@ -90,6 +92,9 @@ fn gl_format(s: rsm_webgl::gl::formats::Storage) -> GlPixelFormat {
 impl Host for TestHost {
     fn webgl_supported(&mut self) -> bool {
         self.0.webgl.get()
+    }
+    fn webgl2_enabled(&mut self) -> bool {
+        self.0.webgl2.get()
     }
     fn webgl_backend(&mut self) -> Option<Box<dyn WebGlBackend>> {
         if !self.0.webgl.get() {

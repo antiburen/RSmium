@@ -745,6 +745,9 @@ impl w::Host for Bridge {
     fn webgl_backend(&mut self) -> Option<Box<dyn w::WebGlBackend>> {
         self.services(None, |s| s.webgl_backend())
     }
+    fn webgl2_enabled(&mut self) -> bool {
+        self.services(false, |s| s.webgl2_enabled())
+    }
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<w::ImageSource> {
         self.view(None, |v, _| {
             let e = doc.element(node)?;

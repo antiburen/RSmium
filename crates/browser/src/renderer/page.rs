@@ -217,6 +217,9 @@ impl e::ScriptServices for Services {
     fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
         Some(super::webgl::link()?.backend(self.gl.0, self.gl.1))
     }
+    fn webgl2_enabled(&mut self) -> bool {
+        std::env::var_os(super::webgl::ENV_WEBGL2).is_some()
+    }
     fn thread_crypto(&mut self) -> Option<std::sync::Arc<dyn e::ThreadCrypto>> {
         Some(std::sync::Arc::new(SysCrypto))
     }

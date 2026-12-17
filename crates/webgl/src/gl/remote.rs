@@ -23,6 +23,8 @@ pub enum PixelFormat {
     Rgba8,
     Rgba16F,
     Rgba32F,
+    /// El almacenamiento de la textura tal cual (formatos de WebGL 2), con sus bytes por pixel.
+    Raw(u8),
 }
 
 impl PixelFormat {
@@ -31,6 +33,7 @@ impl PixelFormat {
             PixelFormat::Rgba8 => 4,
             PixelFormat::Rgba16F => 8,
             PixelFormat::Rgba32F => 16,
+            PixelFormat::Raw(b) => b as u32,
         }
     }
 }
@@ -45,6 +48,8 @@ pub enum Request {
     Frame { y: u32, h: u32, last: bool },
     /// Contexto nuevo tras una perdida.
     Reset,
+    /// Bytes de un buffer (`getBufferSubData`), por su serie (la misma en los dos extremos).
+    ReadBuffer { serial: u64, offset: u32, len: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +68,8 @@ pub enum Reply {
     /// El renderer envio algo mal formado o que no pasa la validacion: miente. El contexto se
     /// pierde y el navegador expulsa al renderer.
     Rejected,
+    /// Bytes de un buffer.
+    Bytes(Vec<u8>),
 }
 
 fn u32le(b: &[u8], i: usize) -> Result<u32, Malformed> {
@@ -90,6 +97,12 @@ impl Request {
                 v.push(*last as u8);
             }
             Request::Reset => v.push(3),
+            Request::ReadBuffer { serial, offset, len } => {
+                v.push(4);
+                v.extend_from_slice(&serial.to_le_bytes());
+                v.extend_from_slice(&offset.to_le_bytes());
+                v.extend_from_slice(&len.to_le_bytes());
+            }
         }
         v
     }
@@ -111,6 +124,10 @@ impl Request {
                 },
             },
             (3, 0) => Request::Reset,
+            (4, 16) => {
+                let serial = u64::from_le_bytes(rest[0..8].try_into().map_err(|_| Malformed)?);
+                Request::ReadBuffer { serial, offset: u32le(rest, 8)?, len: u32le(rest, 12)? }
+            }
             _ => return Err(Malformed),
         })
     }
@@ -130,11 +147,16 @@ impl Reply {
                     PixelFormat::Rgba8 => 0,
                     PixelFormat::Rgba16F => 1,
                     PixelFormat::Rgba32F => 2,
+                    PixelFormat::Raw(b) => 16 + *b,
                 });
                 v.extend_from_slice(data);
             }
             Reply::NoPixels => v.push(3),
             Reply::Rejected => v.push(4),
+            Reply::Bytes(d) => {
+                v.push(5);
+                v.extend_from_slice(d);
+            }
         }
         v
     }
@@ -149,6 +171,7 @@ impl Reply {
             1 if rest.is_empty() => Reply::Lost,
             3 if rest.is_empty() => Reply::NoPixels,
             4 if rest.is_empty() => Reply::Rejected,
+            5 => Reply::Bytes(rest.to_vec()),
             2 => {
                 let width = u32le(rest, 0)?;
                 let height = u32le(rest, 4)?;
@@ -156,6 +179,7 @@ impl Reply {
                     Some(0) => PixelFormat::Rgba8,
                     Some(1) => PixelFormat::Rgba16F,
                     Some(2) => PixelFormat::Rgba32F,
+                    Some(b @ 17..=32) => PixelFormat::Raw(b - 16),
                     _ => return Err(Malformed),
                 };
                 let data = &rest[9..];

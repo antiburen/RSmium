@@ -10,6 +10,9 @@ use rsm_sys::ipc::Channel;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+/// Variable de entorno del renderer que activa WebGL 2 (la pone el navegador con `--webgl2`).
+pub const ENV_WEBGL2: &str = "RSM_WEBGL2";
 use std::time::{Duration, Instant};
 
 /// Espera maxima por una respuesta (el navegador contesta siempre, aunque sea con contexto
