@@ -156,7 +156,31 @@ fn apply_cookie(jar: &str, line: &str) -> String {
     all.join("; ")
 }
 
+/// Criptografia del sistema para los workers: CNG se puede usar desde cualquier hilo.
+struct SysCrypto;
+
+impl e::ThreadCrypto for SysCrypto {
+    fn random_bytes(&self, out: &mut [u8]) {
+        if rsm_sys::crypto::random_bytes(out).is_err() {
+            std::process::exit(7);
+        }
+    }
+    fn digest(&self, alg: e::DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
+        use rsm_sys::crypto::HashAlg as H;
+        let alg = match alg {
+            e::DigestAlg::Sha1 => H::Sha1,
+            e::DigestAlg::Sha256 => H::Sha256,
+            e::DigestAlg::Sha384 => H::Sha384,
+            e::DigestAlg::Sha512 => H::Sha512,
+        };
+        rsm_sys::crypto::hash(alg, data).ok()
+    }
+}
+
 impl e::ScriptServices for Services {
+    fn thread_crypto(&mut self) -> Option<std::sync::Arc<dyn e::ThreadCrypto>> {
+        Some(std::sync::Arc::new(SysCrypto))
+    }
     fn random_bytes(&mut self, out: &mut [u8]) {
         if rsm_sys::crypto::random_bytes(out).is_err() {
             // Sin aleatoriedad del sistema no se entrega nada predecible: el proceso no

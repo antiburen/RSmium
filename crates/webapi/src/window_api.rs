@@ -95,7 +95,7 @@ pub(crate) fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, ta
     Ok(())
 }
 
-fn loc_part(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+pub(crate) fn loc_part(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, _| {
         let u = crate::page::doc_url(cx);
         let v = match which {
@@ -541,6 +541,33 @@ pub(crate) fn rounded_dpr(v: f64) -> f64 {
     STEPS.iter().copied().min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs())).unwrap_or(1.0)
 }
 
+/// Lo que `Navigator` y `WorkerNavigator` tienen en comun: los mismos valores genericos.
+pub(crate) fn navigator_common(c: Cls) -> Cls {
+    c
+        .getter("userAgent", |_, rt, _| sv(rt, USER_AGENT))
+        .getter("appVersion", |_, rt, _| sv(rt, &USER_AGENT["Mozilla/".len()..]))
+        .getter("appName", |_, rt, _| sv(rt, "Netscape"))
+        .getter("appCodeName", |_, rt, _| sv(rt, "Mozilla"))
+        .getter("product", |_, rt, _| sv(rt, "Gecko"))
+        .getter("productSub", |_, rt, _| sv(rt, "20030107"))
+        .getter("vendor", |_, rt, _| sv(rt, ""))
+        .getter("vendorSub", |_, rt, _| sv(rt, ""))
+        .getter("platform", |_, rt, _| sv(rt, "Win32"))
+        .getter("language", move |cx, rt, _| {
+            let l = cx.page.borrow().languages.clone();
+            sv(rt, l.first().map_or("en-US", |s| s.as_str()))
+        })
+        .getter("languages", |cx, rt, _| {
+            let l = cx.page.borrow().languages.clone();
+            let v: Vec<Value> = l.iter().map(|s| rt.string(s)).collect();
+            let a = array(rt, &v);
+            let f = cx.misc(rt, "freeze");
+            crate::bind::call(cx, rt, f, Value::UNDEFINED, &[a])
+        })
+        .getter("onLine", |_, _, _| boolean(true))
+        .getter("hardwareConcurrency", |_, _, _| num(HARDWARE_CONCURRENCY as f64))
+}
+
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let mut loc = Cls::new(cx, "Location");
     for p in ["href", "protocol", "host", "hostname", "port", "pathname", "search", "hash"] {
@@ -606,31 +633,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             UNDEF
         })
         .obj(rt, reg);
-    let langs = |cx: &Cx| cx.page.borrow().languages.clone();
-    Cls::new(cx, "Navigator")
-        .getter("userAgent", |_, rt, _| sv(rt, USER_AGENT))
-        .getter("appVersion", |_, rt, _| sv(rt, &USER_AGENT["Mozilla/".len()..]))
-        .getter("appName", |_, rt, _| sv(rt, "Netscape"))
-        .getter("appCodeName", |_, rt, _| sv(rt, "Mozilla"))
-        .getter("product", |_, rt, _| sv(rt, "Gecko"))
-        .getter("productSub", |_, rt, _| sv(rt, "20030107"))
-        .getter("vendor", |_, rt, _| sv(rt, ""))
-        .getter("vendorSub", |_, rt, _| sv(rt, ""))
-        .getter("platform", |_, rt, _| sv(rt, "Win32"))
-        .getter("language", move |cx, rt, _| {
-            let l = langs(cx);
-            sv(rt, l.first().map_or("en-US", |s| s.as_str()))
-        })
-        .getter("languages", |cx, rt, _| {
-            let l = cx.page.borrow().languages.clone();
-            let v: Vec<Value> = l.iter().map(|s| rt.string(s)).collect();
-            let a = array(rt, &v);
-            let f = cx.misc(rt, "freeze");
-            crate::bind::call(cx, rt, f, Value::UNDEFINED, &[a])
-        })
-        .getter("onLine", |_, _, _| boolean(true))
+    navigator_common(Cls::new(cx, "Navigator"))
         .getter("cookieEnabled", |cx, _, _| boolean(crate::page::cookie_allowed(cx)))
-        .getter("hardwareConcurrency", |_, _, _| num(HARDWARE_CONCURRENCY as f64))
         .getter("maxTouchPoints", |_, _, _| num(0.0))
         .getter("webdriver", |_, _, _| boolean(false))
         .getter("pdfViewerEnabled", |_, _, _| boolean(false))
@@ -929,8 +933,29 @@ fn dialog(kind: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     }
 }
 
-fn win_obj(class: &'static str, key: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+pub(crate) fn win_obj(class: &'static str, key: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, _| plain(cx, rt, class, key)
+}
+
+pub(crate) fn btoa(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    need(cx, rt, call, 1, "btoa")?;
+    let s = rt.value_to_utf16(call.arg(0)).map_err(|e| cx.jerr(e))?;
+    if s.iter().any(|&c| c > 0xFF) {
+        return Err(dom_err(cx, rt, "InvalidCharacterError", "The string to be encoded contains characters outside of the Latin1 range."));
+    }
+    let bytes: Vec<u8> = s.iter().map(|&c| c as u8).collect();
+    sv(rt, &base64_encode(&bytes))
+}
+pub(crate) fn atob(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    need(cx, rt, call, 1, "atob")?;
+    let s = arg_str(cx, rt, call, 0)?;
+    match base64_decode(&s) {
+        Some(b) => {
+            let u: Vec<u16> = b.iter().map(|&x| x as u16).collect();
+            Ok(rt.string_utf16(&u))
+        }
+        None => Err(dom_err(cx, rt, "InvalidCharacterError", "The string to be decoded is not correctly encoded.")),
+    }
 }
 
 fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
@@ -1015,26 +1040,8 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             crate::events::report_exception(cx, rt, call.arg(0))?;
             UNDEF
         })
-        .method("btoa", 1, |cx, rt, call| {
-            need(cx, rt, call, 1, "btoa")?;
-            let s = rt.value_to_utf16(call.arg(0)).map_err(|e| cx.jerr(e))?;
-            if s.iter().any(|&c| c > 0xFF) {
-                return Err(dom_err(cx, rt, "InvalidCharacterError", "The string to be encoded contains characters outside of the Latin1 range."));
-            }
-            let bytes: Vec<u8> = s.iter().map(|&c| c as u8).collect();
-            sv(rt, &base64_encode(&bytes))
-        })
-        .method("atob", 1, |cx, rt, call| {
-            need(cx, rt, call, 1, "atob")?;
-            let s = arg_str(cx, rt, call, 0)?;
-            match base64_decode(&s) {
-                Some(b) => {
-                    let u: Vec<u16> = b.iter().map(|&x| x as u16).collect();
-                    Ok(rt.string_utf16(&u))
-                }
-                None => Err(dom_err(cx, rt, "InvalidCharacterError", "The string to be decoded is not correctly encoded.")),
-            }
-        })
+        .method("btoa", 1, btoa)
+        .method("atob", 1, atob)
         .getter("localStorage", |cx, rt, _| crate::data::storage(cx, rt, crate::host::StorageKind::Local))
         .getter("sessionStorage", |cx, rt, _| crate::data::storage(cx, rt, crate::host::StorageKind::Session));
     let w = events::handler_props(w, events::GLOBAL_HANDLERS);

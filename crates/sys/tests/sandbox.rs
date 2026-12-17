@@ -127,6 +127,19 @@ fn child_body(chan: &Channel) {
     send(chan, "memoria_compartida", false, r.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("ERROR {e}")));
     let _ = chan.send(b"ipc|PERMITIDO|mensajes enviados y recibidos por el canal");
 
+    // Hilos como los de los workers de una pagina: 16 con 4 MiB de pila, usada de verdad.
+    let hilos: Vec<_> = (0..16)
+        .map(|i| {
+            std::thread::Builder::new().stack_size(4 << 20).spawn(move || {
+                let buf = std::hint::black_box([i as u8; 3 << 20]);
+                buf.iter().map(|&b| b as usize).sum::<usize>()
+            })
+        })
+        .collect();
+    let creados = hilos.iter().filter(|h| h.is_ok()).count();
+    let suma: usize = hilos.into_iter().filter_map(|h| h.ok()?.join().ok()).sum();
+    let _ = chan.send(format!("hilos_workers|PERMITIDO|{creados} hilos, suma {suma}").as_bytes());
+
     // Portapapeles al final: con win32k desactivado ni siquiera puede cargarse user32.
     let r = rsm_sys::window::clipboard::get_text();
     send(chan, "leer_portapapeles", r.is_err(), match &r {
@@ -266,6 +279,8 @@ fn sandboxed_child_is_contained() {
     assert_eq!(&back, b"respuesta-del-hijo");
     assert_eq!(counter, 42);
     assert!(results.iter().any(|(n, _, _)| n == "ipc"));
+    let hilos = results.iter().find(|(n, _, _)| n == "hilos_workers").expect("falta hilos_workers");
+    assert_eq!(hilos.2, format!("16 hilos, suma {}", (0..16usize).sum::<usize>() * (3 << 20)));
     assert!(!leaked_tcp && !leaked_udp && !wrote);
     assert_eq!(exit, Some(0));
 }

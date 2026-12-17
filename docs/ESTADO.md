@@ -277,7 +277,22 @@ Módulos: se descargan en paralelo con CORS, cada uno pasa por la CSP y por `int
 los que fallan por la red se pueden reintentar. Límites por página: 10 000 módulos, 1 000 niveles, 32 MiB por módulo y
 128 MiB en total. No admiten CSS (`type: "css"`) y la CSP no se vuelve a comprobar tras una redirección.
 
+Workers dedicados (`new Worker(url, {type, name, credentials})`, clásicos y de módulo, desde URL del mismo origen,
+`blob:` y `data:`): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
+32 MiB de heap y 60 s por tarea. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
+que la ventana), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
+`TextEncoder`... (las mismas clases de la ventana, sin las del documento). Toda su red pasa por el `Host` de la página.
+Mensajes con clonado estructurado entre hilos y transferencia de `ArrayBuffer` (sin copia) y `MessagePort` (también entre
+dos workers); errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
+una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
+Límites por página: 16 workers vivos y 512 MiB de heap entre todos (los que pasan del límite reciben `error`); colas de
+mensajes de 64 MiB o 65 536 mensajes por sentido (el worker espera; la página descarta con aviso). Medido: 8 workers
+arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap.
+
 No soportado (las API ausentes faltan de verdad, no son simulacros):
+- Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers, CSP propia del worker
+  (hereda la de la página) y mensajes encolados en un puerto antes de transferirlo (se pierden). Un `Worker` sin
+  terminar sigue vivo aunque el script ya no lo alcance.
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
   (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.
@@ -288,7 +303,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   navegación son los del cambio de `readyState`. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
 - Web Animations, API de pantalla completa y popover.
-- `WebSocket`, `EventSource`, workers, service workers, `indexedDB` y caches.
+- `WebSocket`, `EventSource`, `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
 - Contextos de canvas, WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Iframes sin documento propio; XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
@@ -324,8 +339,11 @@ No soportado o pendiente:
   presupuesto en bytes), al ritmo del refresco del monitor y sin esperar a scripts ni a layout. Solo el del documento:
   las cajas con barra propia y las páginas con fondos fijos o `sticky` dentro de transformaciones los mueve la página.
   Medido en es.wikipedia.org/wiki/España a 1400×900: 1,2-1,5 ms de mediana por fotograma y 16,7 ms entre fotogramas
-  (máximo 17-33 ms); 103 MB de memoria privada del renderer al cargar y 125 MB tras recorrerla. De esa memoria, el heap
-  de JavaScript es lo mayor (unos 36 MB; en elpais.com, 65 de 92 MB): pendiente de reducir en `rsm-js`.
+  (máximo 17-33 ms).
+- Memoria privada del renderer 9 s después de cargar (mediana de 3): elpais.com 114 MB, github.com/rust-lang/rust
+  103 MB, duckduckgo.com 83 MB y es.wikipedia.org/wiki/España 88 MB (antes 139, 137, 112 y 103). Con la página
+  quieta se recoge la basura de los scripts y se compactan sus tablas (unos 14 ms, como mucho cada 30 s), y el
+  ejecutable usa el montón por segmentos de Windows (`crates/browser/rsmium.manifest`).
 - Mientras llega el documento, estilos y layout no se recalculan con cada trozo de red sino dejando entre pasadas el
   doble de lo que costó la última, y el renderer no atiende mensajes más de 12 ms seguidos sin pasar por la pantalla:
   en la portada de theguardian.com el primer pintado baja de 4,4-6,9 s a 0,5-0,7 s (mediana de 5 cargas: 0,56 s) y la carga

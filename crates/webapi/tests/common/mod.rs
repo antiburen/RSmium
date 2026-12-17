@@ -6,6 +6,8 @@ use rsm_webapi::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Estado observable del `Host` de pruebas.
 #[derive(Default)]
@@ -28,6 +30,7 @@ pub struct Shared {
     pub titles: RefCell<Vec<String>>,
     pub next_id: Cell<u64>,
     pub seed: Cell<u64>,
+    pub threads: Arc<TestThreads>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -156,6 +159,38 @@ impl Host for TestHost {
     }
     fn title_changed(&mut self, title: &str) {
         self.0.titles.borrow_mut().push(title.to_string());
+    }
+    fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>> {
+        Some(self.0.threads.clone())
+    }
+}
+
+/// Servicios de hilo de pruebas: aleatoriedad no criptografica y un contador de avisos.
+pub struct TestThreads {
+    pub seed: AtomicU64,
+    pub wakes: AtomicU64,
+}
+impl Default for TestThreads {
+    fn default() -> Self {
+        TestThreads { seed: AtomicU64::new(0x2545F4914F6CDD1D), wakes: AtomicU64::new(0) }
+    }
+}
+impl ThreadServices for TestThreads {
+    fn random_bytes(&self, out: &mut [u8]) {
+        for b in out.iter_mut() {
+            let mut x = self.seed.load(Ordering::Relaxed);
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.seed.store(x, Ordering::Relaxed);
+            *b = x as u8;
+        }
+    }
+    fn digest(&self, _algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
+        Some(fake_digest(data))
+    }
+    fn wake(&self) {
+        self.wakes.fetch_add(1, Ordering::Relaxed);
     }
 }
 

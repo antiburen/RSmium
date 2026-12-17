@@ -236,17 +236,23 @@ pub struct Window {
 impl Window {
     /// Ventana con un documento vacio (sin parser).
     pub fn new(host: Box<dyn Host>, options: WindowOptions) -> Result<Window, String> {
-        Self::build(host, options, DocSlot::Owned(Box::new(Document::new())))
+        Self::build(host, options, DocSlot::Owned(Box::new(Document::new())), None)
+    }
+    /// Contexto de un worker dedicado: mismas clases, global `DedicatedWorkerGlobalScope`.
+    pub(crate) fn new_worker(host: Box<dyn Host>, options: WindowOptions, link: Rc<crate::worker::Child>, policies: Vec<crate::csp::Policy>) -> Result<Window, String> {
+        let w = Self::build(host, options, DocSlot::Owned(Box::new(Document::new())), Some(link))?;
+        w.cx.page.borrow_mut().scripts.policies = policies;
+        Ok(w)
     }
     /// Ventana cuyo documento lo construye `parser`: el parser y los scripts
     /// comparten el mismo arbol. Al terminar, [`Window::finish_parsing`].
     pub fn with_parser(host: Box<dyn Host>, options: WindowOptions, parser: Parser) -> Result<Window, String> {
-        let w = Self::build(host, options, DocSlot::Parsing(Box::new(parser)))?;
+        let w = Self::build(host, options, DocSlot::Parsing(Box::new(parser)), None)?;
         w.cx.page.borrow_mut().scripts.parsing = true;
         Ok(w)
     }
 
-    fn build(host: Box<dyn Host>, o: WindowOptions, doc: DocSlot) -> Result<Window, String> {
+    fn build(host: Box<dyn Host>, o: WindowOptions, doc: DocSlot, worker: Option<Rc<crate::worker::Child>>) -> Result<Window, String> {
         let url = Url::parse(&o.url).or_else(|_| Url::parse("about:blank")).map_err(|e| e.to_string())?;
         let mut page = PageState::new(url);
         page.referrer = o.referrer.clone();
@@ -258,6 +264,11 @@ impl Window {
         page.scripts.policies = o.csp.iter().map(|h| crate::csp::Policy::parse(h)).collect();
         let mut rt = Runtime::new(o.limits);
         rt.set_time_budget(Some(o.task_time_limit));
+        // Nombres del lenguaje en el global, para quitar despues lo que no existe en un worker.
+        let before = match worker {
+            Some(_) => crate::worker::global_names(&mut rt).map_err(|e| e.to_string())?,
+            None => Vec::new(),
+        };
         // El mismo idioma que anuncia `navigator.language`, no el del sistema.
         rt.set_default_locale(o.languages.first().map_or("en-US", |s| s.as_str()));
         let cx = Rc::new(Cx::new(doc, host, page));
@@ -336,8 +347,14 @@ impl Window {
         crate::shadow::install_members(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
         crate::extras::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
         crate::modules::install(&cx, &mut rt);
+        crate::worker::install(&cx, &mut rt, worker.is_some()).map_err(|v| rt.to_js_error(v).to_string())?;
+        crate::canvas::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
         let mut w = Window { rt, cx };
         w.setup_global().map_err(|v| w.rt.to_js_error(v).to_string())?;
+        if let Some(link) = worker {
+            crate::worker::setup_scope(&w.cx, &mut w.rt, &before, link).map_err(|v| w.rt.to_js_error(v).to_string())?;
+        }
+        crate::canvas::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         Ok(w)
     }
 
@@ -394,7 +411,7 @@ impl Window {
         if r.as_ref().is_err_and(|e| e.kind != rsm_js::ErrorKind::Thrown) {
             self.cx.terminated.set(true);
         }
-        if self.cx.terminated.replace(false) {
+        if self.cx.terminated.replace(false) && !crate::worker::closing(&self.cx) {
             self.rt.interrupt_handle().clear();
             self.cx.console(crate::host::ConsoleLevel::Error, "A script exceeded its time budget and was stopped.");
         }
@@ -418,6 +435,7 @@ impl Window {
             self.cx.terminated.set(false);
         }
         self.cx.collect(&mut self.rt);
+        crate::canvas::flush(&self.cx);
     }
 
     // ---- documento ----
@@ -581,6 +599,9 @@ impl Window {
 
     /// Cabecera de una respuesta pedida con [`Host::fetch`].
     pub fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead) {
+        if crate::worker::route_head(&self.cx, id, head) {
+            return;
+        }
         let ct = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| h.1.clone());
         if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref()) || crate::modules::fetch_head(&self.cx, id, head) {
             return;
@@ -592,6 +613,9 @@ impl Window {
     }
     /// Datos del cuerpo de una respuesta.
     pub fn fetch_data(&mut self, id: crate::RequestId, data: &[u8]) {
+        if crate::worker::route_data(&self.cx, id, data) {
+            return;
+        }
         if crate::scripts::fetch_data(&self.cx, id, data) || crate::modules::fetch_data(&self.cx, id, data) {
             return;
         }
@@ -602,6 +626,9 @@ impl Window {
     }
     /// Fin de una respuesta (`ok` falso: error de red, abortada o bloqueada).
     pub fn fetch_finished(&mut self, id: crate::RequestId, ok: bool) {
+        if crate::worker::route_done(&self.cx, id, ok) {
+            return;
+        }
         self.run(move |cx, rt| {
             if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true) && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true) {
                 let _ = crate::net::on_finished(cx, rt, id, ok);
@@ -622,11 +649,17 @@ impl Window {
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
     pub fn next_wakeup(&self) -> Option<f64> {
+        if crate::worker::has_pending(&self.cx) || crate::canvas::has_fresh_frames(&self.cx) {
+            return Some(0.0);
+        }
         crate::eventloop::next_wakeup(&self.cx)
     }
     /// Ejecuta como mucho `max` tareas listas (cada una con su presupuesto de
     /// tiempo y su punto de control de microtareas). Devuelve cuantas corrio.
     pub fn run_tasks(&mut self, max: usize) -> usize {
+        // Lo que mandaron los workers (red, mensajes, errores) entra como tareas.
+        let pumped = crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx);
+        crate::canvas::poll_placeholders(&self.cx);
         let mut n = 0;
         while n < max {
             let now = self.cx.now();
@@ -636,7 +669,17 @@ impl Window {
             });
             n += 1;
         }
-        n
+        if n == 0 && pumped { 1 } else { n }
+    }
+    /// Reloj del `Host`, en milisegundos.
+    pub(crate) fn now_ms(&self) -> f64 {
+        self.cx.now()
+    }
+    /// Cambios de hora de la zona del usuario (como [`Runtime::set_timezone`]), tambien para
+    /// los workers que cree la pagina.
+    pub fn set_timezone(&mut self, changes: &[(i64, i32)]) {
+        self.rt.set_timezone(changes);
+        *self.cx.wk.time_zone.borrow_mut() = changes.to_vec();
     }
     /// Hay callbacks de `requestAnimationFrame` pendientes.
     pub fn wants_animation_frame(&self) -> bool {
@@ -848,6 +891,10 @@ impl Window {
     /// Objetos del anfitrion con estado vivo (eventos, colecciones...).
     pub fn host_object_count(&self) -> usize {
         self.cx.s.borrow().objs.len()
+    }
+    /// Hilos de workers de esta pagina que aun no han terminado.
+    pub fn worker_threads(&self) -> usize {
+        crate::worker::live_threads(&self.cx)
     }
     /// Bytes estimados del heap JS.
     pub fn js_heap_bytes(&self) -> usize {

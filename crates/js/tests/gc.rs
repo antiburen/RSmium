@@ -150,3 +150,43 @@ fn limite_de_memoria() {
         assert_eq!(rt.value_to_string(v).unwrap(), "2,4,6");
     }
 }
+
+/// Compactar a peticion no mueve nada vivo: ni objetos, ni cadenas, ni formas, ni codigo.
+#[test]
+fn compactar_conserva_lo_vivo() {
+    let mut rt = Runtime::new(Limits::default());
+    rt.eval(
+        "var vivos = [], s = Symbol('x'), grande = {}; \
+         for (let i = 0; i < 40; i++) grande['campo' + i] = i; \
+         function perezosa(a) { return () => a + '\u{f1}\u{20ac}' } \
+         (() => { for (let i = 0; i < 100000; i++) { const o = { i, t: 'texto' + i, [s]: i, f: () => i }; if (i % 997 == 0) vivos.push(o) } })()",
+        "a.js",
+    )
+    .unwrap();
+    let before = rt.memory_usage();
+    for round in 0..3 {
+        rt.collect_garbage();
+        // Lo nuevo ocupa los huecos que quedaron.
+        let src = format!(
+            "(() => {{ for (let i = 0; i < 20000; i++) ({{ a: i, b: 'n' + i + '{round}' }}); \
+              if (grande.campo39 !== 39 || 'campo40' in grande) return 'forma'; \
+              if (perezosa('a')() !== 'a\\u00f1\\u20ac') return 'codigo'; \
+              return vivos.length + ':' + vivos.every((o, k) => o.i === k * 997 && o.t === 'texto' + o.i && o[s] === o.i && o.f() === o.i) }})()"
+        );
+        let v = rt.eval(&src, "b.js").unwrap();
+        assert_eq!(rt.value_to_string(v).unwrap(), "101:true");
+    }
+    rt.collect_garbage();
+    assert!(rt.memory_usage() < before / 2, "{before} -> {}", rt.memory_usage());
+}
+
+/// El fuente se guarda por bloques: `toString` y la compilacion perezosa cruzan sus limites.
+#[test]
+fn fuente_por_bloques() {
+    let mut rt = Runtime::new(Limits::default());
+    for pad in [0, 4070, 4080, 4090, 4095, 8180] {
+        let src = format!("/*{}*/function f(a) {{ return a + 'ñandú €{}' }} var t = f.toString(); t.length + '|' + f('x').length + '|' + eval('(' + t + ')')('x').slice(0, 8)", "x".repeat(pad), "y".repeat(9000));
+        let v = rt.eval(&src, "c.js").unwrap();
+        assert_eq!(rt.value_to_string(v).unwrap(), format!("{}|{}|xñandú €", 9000 + 38, 9000 + 8), "{pad}");
+    }
+}

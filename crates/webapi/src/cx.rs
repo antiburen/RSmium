@@ -218,6 +218,8 @@ pub(crate) struct Cx {
     pub ce: crate::custom::Ce,
     pub sh: crate::shadow::ShadowState,
     pub ex: crate::extras::Extras,
+    pub wk: crate::worker::Workers,
+    pub cv: crate::canvas::CanvasState,
     pub me: RefCell<std::rc::Weak<Cx>>,
 }
 
@@ -251,6 +253,8 @@ impl Cx {
             ce: Default::default(),
             sh: Default::default(),
             ex: Default::default(),
+            wk: Default::default(),
+            cv: Default::default(),
             me: RefCell::new(std::rc::Weak::new()),
         }
     }
@@ -696,6 +700,7 @@ impl Cx {
             s.docs.remove(&n);
             s.owner_doc.remove(&n);
             self.ce.forget(n);
+            self.cv.forget(n);
             self.sh.forget_root(n);
             stack.extend(d.shadow_root(n));
             if let Some(t) = d.element(n).and_then(|e| e.template_contents) {

@@ -1,0 +1,1656 @@
+//! Workers dedicados: `Worker` en la ventana y `DedicatedWorkerGlobalScope` en el worker.
+//!
+//! Cada worker tiene su propio `Runtime` en su propio hilo, con su bucle de eventos, su heap
+//! y su presupuesto de tiempo por tarea. Por dentro es una [`crate::Window`] en modo worker:
+//! las mismas clases de este crate, con el global cambiado a `DedicatedWorkerGlobalScope` y
+//! sin nada que dependa del documento (el documento interno existe, pero ningun script puede
+//! alcanzarlo). Asi `fetch`, XHR, temporizadores, `Blob`, `URL`, `TextEncoder`, `crypto`,
+//! `performance` y los eventos son exactamente los de la ventana.
+//!
+//! - Red: el `Host` del worker no tiene red propia. Cada peticion sube a la ventana que lo creo,
+//!   que la hace con su `Host` como una mas de la pagina (el mismo intermediario, las mismas
+//!   politicas) y le reenvia la respuesta. Al terminar el worker se abortan las suyas.
+//! - Mensajes: se serializan a una lista de [`Item`]s que no depende del runtime y se
+//!   reconstruyen en el otro hilo. Los `ArrayBuffer` transferidos se mueven sin copiarse.
+//! - `terminate()` marca el cierre e interrumpe el runtime desde fuera: corta tambien un bucle
+//!   infinito o una espera de `importScripts`.
+//! - Limites por pagina: [`MAX_WORKERS`] vivos, [`WORKER_HEAP_BYTES`] de heap cada uno y
+//!   [`WORKERS_TOTAL_HEAP_BYTES`] entre todos; colas de mensajes acotadas en bytes.
+//!
+//! No soportado: workers anidados (`Worker` no existe dentro de un worker), `SharedWorker` y
+//! service workers (faltan de verdad), `requestAnimationFrame` en workers y CSP propia del
+//! worker (hereda la de la pagina).
+
+use crate::bind::*;
+use crate::cx::{Cx, Res, UNDEF};
+use crate::exc::dom_err;
+use crate::host::{ConsoleLevel, Destination, FetchRequest, Host, RequestId, ResponseHead, ThreadServices};
+use crate::obj::ObjData;
+use rsm_js::{CallInfo, HostResult, InterruptHandle, Rooted, Runtime, Value, ValueType};
+use rsm_url::Url;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Workers vivos por pagina como maximo.
+pub const MAX_WORKERS: usize = 16;
+/// Heap de JavaScript de cada worker.
+pub const WORKER_HEAP_BYTES: usize = 32 << 20;
+/// Heap de todos los workers de una pagina juntos (los heaps se reservan al arrancar y se
+/// liberan al terminar el hilo).
+pub const WORKERS_TOTAL_HEAP_BYTES: usize = MAX_WORKERS * WORKER_HEAP_BYTES;
+/// Heap minimo con el que se arranca un worker cuando el total ya esta casi agotado.
+const MIN_WORKER_HEAP: usize = 16 << 20;
+/// Pila del hilo de cada worker.
+pub const WORKER_STACK_BYTES: usize = 4 << 20;
+/// Tiempo maximo de una tarea de un worker (un worker puede calcular mucho, pero no colgarse).
+pub const WORKER_TASK_TIME: Duration = Duration::from_secs(60);
+/// Bytes maximos de un mensaje.
+pub const MAX_MESSAGE_BYTES: usize = 128 << 20;
+/// Bytes de mensajes en cola en cada sentido: el worker espera; la ventana descarta y avisa.
+pub const MAX_QUEUED_BYTES: usize = 64 << 20;
+/// Mensajes en cola en cada sentido.
+pub const MAX_QUEUED_MESSAGES: usize = 1 << 16;
+/// Mensajes del worker que la ventana atiende por tarea.
+const PUMP_BATCH: usize = 64;
+
+// ---- clonado estructurado entre hilos ----
+
+/// Pieza de un mensaje serializado: primitivos, bytes y objetos del anfitrion.
+pub(crate) enum Item {
+    Undef,
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(Vec<u16>),
+    Bytes(Vec<u8>),
+    Host(HostItem),
+}
+
+/// Objeto del anfitrion dentro de un mensaje.
+pub(crate) enum HostItem {
+    Blob { bytes: Vec<u8>, ty: String, file: Option<(String, f64)> },
+    /// `MessagePort` transferido: su identificador y el de su otro extremo.
+    Port { id: u64, peer: u64 },
+    ImageData { width: u32, height: u32, rgba: Vec<u8> },
+    Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool },
+    /// `OffscreenCanvas` transferido: su lienzo y, si dibuja un `<canvas>`, el enlace.
+    Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> },
+}
+
+impl Item {
+    fn size(&self) -> usize {
+        16 + match self {
+            Item::Str(s) => s.len() * 2,
+            Item::Bytes(b) => b.len(),
+            Item::Host(HostItem::Blob { bytes, ty, file }) => bytes.len() + ty.len() + file.as_ref().map_or(0, |f| f.0.len()),
+            Item::Host(HostItem::ImageData { rgba, .. }) => rgba.len(),
+            _ => 0,
+        }
+    }
+}
+
+fn message_size(items: &[Item]) -> usize {
+    items.iter().map(Item::size).sum()
+}
+
+/// Serializador y deserializador en JS, con las primitivas capturadas antes que la pagina.
+/// Formato: lista plana de etiquetas numericas seguidas de su contenido; los objetos se
+/// numeran en orden de aparicion para las referencias repetidas y los ciclos.
+const SER_JS: &str = r#"(function () {
+'use strict';
+const O = Object, gopd = O.getOwnPropertyDescriptor, defProp = O.defineProperty, ownKeys = Reflect.ownKeys, apply = Reflect.apply, from = Array.from, ArrayC = Array;
+const toStr = O.prototype.toString, tag = v => apply(toStr, v, []);
+const MapC = Map, mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapHas = Map.prototype.has, mapForEach = Map.prototype.forEach;
+const SetC = Set, setAdd = Set.prototype.add, setForEach = Set.prototype.forEach;
+const DateC = Date, dateValue = Date.prototype.valueOf, RegExpC = RegExp, reSource = gopd(RegExp.prototype, 'source').get, reFlags = gopd(RegExp.prototype, 'flags').get;
+const BooleanC = Boolean, NumberC = Number, StringC = String, BigIntC = BigInt, ErrorC = Error;
+const boolValue = Boolean.prototype.valueOf, numValue = Number.prototype.valueOf, strValue = String.prototype.valueOf, bigValue = BigInt.prototype.valueOf;
+const TA = O.getPrototypeOf(Uint8Array), taBuf = gopd(TA.prototype, 'buffer').get, taOff = gopd(TA.prototype, 'byteOffset').get, taLength = gopd(TA.prototype, 'length').get, taTag = gopd(TA.prototype, Symbol.toStringTag).get;
+const DV = DataView, dvBuf = gopd(DataView.prototype, 'buffer').get, dvOff = gopd(DataView.prototype, 'byteOffset').get, dvLen = gopd(DataView.prototype, 'byteLength').get;
+const ctors = { __proto__: null, Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array };
+const errors = { __proto__: null, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+const typed = { __proto__: null };
+for (const n in ctors) typed['[object ' + n + ']'] = true;
+function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
+let kindOf = null, fail = null;
+function ser(v, transfer) {
+  const out = [], memo = new MapC(), tset = new MapC(), tl = [];
+  let n = 0, count = 0;
+  if (transfer !== undefined && transfer !== null) {
+    const list = apply(from, ArrayC, [transfer]);
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      const k = t !== null && typeof t === 'object' ? (tag(t) === '[object ArrayBuffer]' ? 0 : kindOf(t)) : -1;
+      if (k !== 0 && k !== 2 && k !== 4 && k !== 5) throw fail('Value at index ' + i + ' does not have a transferable type.');
+      if (apply(mapHas, tset, [t])) throw fail('Value at index ' + i + ' is a duplicate of an earlier value.');
+      apply(mapSet, tset, [t, true]);
+      push(tl, t);
+    }
+  }
+  const go = (x, depth) => {
+    if (++count > 1048576 || depth > 2048) throw fail('Value too large or too deep to clone.');
+    const t = typeof x;
+    if (x === undefined) { push(out, 0); return; }
+    if (x === null) { push(out, 1); return; }
+    if (t === 'boolean') { push(out, x ? 2 : 3); return; }
+    if (t === 'number') { push(out, 4); push(out, x); return; }
+    if (t === 'string') { push(out, 5); push(out, x); return; }
+    if (t === 'bigint') { push(out, 6); push(out, x); return; }
+    if (t === 'symbol') throw fail('Symbol() could not be cloned.');
+    if (t === 'function') throw fail('function could not be cloned.');
+    if (apply(mapHas, memo, [x])) { push(out, 7); push(out, apply(mapGet, memo, [x])); return; }
+    apply(mapSet, memo, [x, n++]);
+    const hk = kindOf(x);
+    if (hk > 0) {
+      const tr = apply(mapHas, tset, [x]);
+      if ((hk === 2 || hk === 5) && !tr) throw fail('An object could not be cloned because it was not transferred.');
+      push(out, tr ? 26 : 22); push(out, x); return;
+    }
+    if (hk < 0) throw fail('The object could not be cloned.');
+    const k = tag(x);
+    switch (k) {
+      case '[object Boolean]': push(out, 8); push(out, apply(boolValue, x, [])); return;
+      case '[object Number]': push(out, 9); push(out, apply(numValue, x, [])); return;
+      case '[object String]': push(out, 10); push(out, apply(strValue, x, [])); return;
+      case '[object BigInt]': push(out, 11); push(out, apply(bigValue, x, [])); return;
+      case '[object Date]': push(out, 12); push(out, apply(dateValue, x, [])); return;
+      case '[object RegExp]': push(out, 13); push(out, apply(reSource, x, [])); push(out, apply(reFlags, x, [])); return;
+      case '[object ArrayBuffer]': push(out, apply(mapHas, tset, [x]) ? 25 : 14); push(out, x); return;
+      case '[object DataView]': push(out, 16); go(apply(dvBuf, x, []), depth + 1); push(out, apply(dvOff, x, [])); push(out, apply(dvLen, x, [])); return;
+      case '[object Map]': {
+        const e = []; apply(mapForEach, x, [(val, key) => { push(e, key); push(e, val); }]);
+        push(out, 17); push(out, e.length / 2);
+        for (let i = 0; i < e.length; i++) go(e[i], depth + 1);
+        return;
+      }
+      case '[object Set]': {
+        const e = []; apply(setForEach, x, [val => push(e, val)]);
+        push(out, 18); push(out, e.length);
+        for (let i = 0; i < e.length; i++) go(e[i], depth + 1);
+        return;
+      }
+      case '[object Error]': {
+        let name = StringC(x.name); if (!(name in errors)) name = 'Error';
+        const md = gopd(x, 'message'), sd = gopd(x, 'stack');
+        push(out, 19); push(out, name); push(out, md && 'value' in md ? StringC(md.value) : undefined); push(out, sd && 'value' in sd ? StringC(sd.value) : undefined);
+        return;
+      }
+      case '[object Array]': case '[object Object]': {
+        const keys = ownKeys(x), ks = [];
+        for (let i = 0; i < keys.length; i++) { const key = keys[i]; if (typeof key !== 'string') continue; const d = gopd(x, key); if (!d || !d.enumerable) continue; push(ks, key); }
+        if (k === '[object Array]') { push(out, 20); push(out, x.length); } else push(out, 21);
+        push(out, ks.length);
+        for (let i = 0; i < ks.length; i++) { push(out, ks[i]); go(x[ks[i]], depth + 1); }
+        return;
+      }
+    }
+    if (k in typed) { push(out, 15); push(out, apply(taTag, x, [])); go(apply(taBuf, x, []), depth + 1); push(out, apply(taOff, x, [])); push(out, apply(taLength, x, [])); return; }
+    throw fail('The object could not be cloned.');
+  };
+  go(v, 0);
+  // Los objetos transferidos que no estan en el valor viajan igual (`event.ports`).
+  for (let i = 0; i < tl.length; i++) { const t = tl[i]; if (tag(t) !== '[object ArrayBuffer]' && !apply(mapHas, memo, [t])) { push(out, 26); push(out, t); } }
+  return [out, tl];
+}
+function deser(a) {
+  let i = 0;
+  const objs = [];
+  const rd = () => a[i++];
+  const reg = o => { push(objs, o); return o; };
+  const go = depth => {
+    if (depth > 4096) throw fail('Malformed message.');
+    const t = rd();
+    switch (t) {
+      case 0: return undefined;
+      case 1: return null;
+      case 2: return true;
+      case 3: return false;
+      case 4: case 5: return rd();
+      case 6: return BigIntC(rd());
+      case 7: return objs[rd()];
+      case 8: return reg(new BooleanC(rd()));
+      case 9: return reg(new NumberC(rd()));
+      case 10: return reg(new StringC(rd()));
+      case 11: return reg(O(BigIntC(rd())));
+      case 12: return reg(new DateC(rd()));
+      case 13: { const s = rd(), f = rd(); return reg(new RegExpC(s, f)); }
+      case 14: case 22: case 25: case 26: return reg(rd());
+      case 15: { const slot = objs.length; push(objs, null); const name = rd(); const b = go(depth + 1); const off = rd(), len = rd(); const C = ctors[name]; if (!C) throw fail('Malformed message.'); const o = new C(b, off, len); objs[slot] = o; return o; }
+      case 16: { const slot = objs.length; push(objs, null); const b = go(depth + 1); const off = rd(), len = rd(); const o = new DV(b, off, len); objs[slot] = o; return o; }
+      case 17: { const m = reg(new MapC()); const c = rd(); for (let j = 0; j < c; j++) { const k = go(depth + 1); const v = go(depth + 1); apply(mapSet, m, [k, v]); } return m; }
+      case 18: { const s = reg(new SetC()); const c = rd(); for (let j = 0; j < c; j++) apply(setAdd, s, [go(depth + 1)]); return s; }
+      case 19: {
+        const name = rd(), msg = rd(), stack = rd(); const C = errors[name] || ErrorC;
+        const o = reg(msg === undefined ? new C() : new C(msg));
+        if (stack !== undefined) defProp(o, 'stack', { __proto__: null, value: stack, writable: true, configurable: true });
+        return o;
+      }
+      case 20: case 21: {
+        const o = reg(t === 20 ? new ArrayC(rd()) : {}); const c = rd();
+        for (let j = 0; j < c; j++) { const key = rd(); defProp(o, key, { __proto__: null, value: go(depth + 1), writable: true, enumerable: true, configurable: true }); }
+        return o;
+      }
+    }
+    throw fail('Malformed message.');
+  };
+  return go(0);
+}
+return { ser, deser, hooks: (k, f) => { kindOf = k; fail = f; } };
+})()"#;
+
+/// Clase de un objeto para el serializador: 0 si es un objeto JS normal, -1 si no se puede
+/// clonar, 1 serializable, 2 solo transferible (`MessagePort`).
+fn kind_of(cx: &Cx, rt: &Runtime, v: Value) -> i32 {
+    if cx.node_of(rt, v).is_some() {
+        return -1;
+    }
+    let Some(d) = cx.obj_data(rt, v) else {
+        return if rt.host_data(v).is_some() { -1 } else { 0 };
+    };
+    match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Blob(_) | ObjData::ImageData(..)) => 1,
+        Some(ObjData::Port(_)) => 2,
+        Some(ObjData::Bitmap(_)) => 4,
+        Some(ObjData::Offscreen(_)) => 5,
+        _ => -1,
+    }
+}
+
+/// Serializa `v` con su lista de transferencia. Los `ArrayBuffer` transferidos quedan separados.
+pub(crate) fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Vec<Item>> {
+    let f = cx.misc(rt, "wSer");
+    let r = call(cx, rt, f, Value::UNDEFINED, &[v, transfer])?;
+    let keep = rt.root(r);
+    let flat = rt.get_index(r, 0).map_err(|e| cx.jerr(e))?;
+    let tl = rt.get_index(r, 1).map_err(|e| cx.jerr(e))?;
+    let n = get(cx, rt, flat, "length")?.as_number().unwrap_or(0.0) as u32;
+    let mut items = Vec::with_capacity((n as usize).min(1 << 16));
+    let mut moved = Vec::new();
+    let mut total = 0usize;
+    for i in 0..n {
+        let x = rt.get_index(flat, i).map_err(|e| cx.jerr(e))?;
+        let it = match rt.type_of(x) {
+            ValueType::Undefined => Item::Undef,
+            ValueType::Null => Item::Null,
+            ValueType::Boolean => Item::Bool(x == Value::TRUE),
+            ValueType::Number => Item::Num(x.as_number().unwrap_or(f64::NAN)),
+            ValueType::String => Item::Str(rt.value_to_utf16(x).map_err(|e| cx.jerr(e))?),
+            ValueType::BigInt => Item::Str(rt.value_to_utf16(x).map_err(|e| cx.jerr(e))?),
+            _ => {
+                let tag = match items.last() {
+                    Some(Item::Num(t)) => *t as u32,
+                    _ => 0,
+                };
+                match tag {
+                    14 => match rt.buffer_bytes(x) {
+                        Some(b) => Item::Bytes(b.to_vec()),
+                        None => return Err(dom_err(cx, rt, "DataCloneError", "An ArrayBuffer is detached and could not be cloned.")),
+                    },
+                    25 => {
+                        if rt.buffer_bytes(x).is_none() {
+                            return Err(dom_err(cx, rt, "DataCloneError", "An ArrayBuffer is detached and could not be transferred."));
+                        }
+                        moved.push((items.len(), i));
+                        Item::Bytes(Vec::new())
+                    }
+                    22 | 26 => Item::Host(host_item(cx, rt, x, tag == 26)?),
+                    _ => return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned.")),
+                }
+            }
+        };
+        total += it.size();
+        if total > MAX_MESSAGE_BYTES {
+            return Err(dom_err(cx, rt, "DataCloneError", "The message is too large."));
+        }
+        items.push(it);
+    }
+    // Todo ha ido bien: ahora se separan los transferidos (sin copiar sus bytes).
+    for (k, i) in moved {
+        let x = rt.get_index(flat, i).map_err(|e| cx.jerr(e))?;
+        items[k] = Item::Bytes(rt.detach_array_buffer(x).unwrap_or_default());
+    }
+    let tn = get(cx, rt, tl, "length")?.as_number().unwrap_or(0.0) as u32;
+    for i in 0..tn {
+        let t = rt.get_index(tl, i).map_err(|e| cx.jerr(e))?;
+        rt.detach_array_buffer(t);
+    }
+    drop(keep);
+    Ok(items)
+}
+
+fn host_item(cx: &Cx, rt: &mut Runtime, v: Value, transferred: bool) -> Res<HostItem> {
+    if let Some(b) = crate::data::blob_of(cx, rt, v) {
+        return Ok(HostItem::Blob { bytes: b.bytes.to_vec(), ty: b.ty, file: b.file });
+    }
+    if let Some((width, height, rgba)) = crate::canvas::image_data_of(cx, rt, v)? {
+        return Ok(HostItem::ImageData { width, height, rgba });
+    }
+    if let Some(d) = cx.obj_data(rt, v) {
+        let bm = match cx.s.borrow_mut().objs.get_mut(d) {
+            Some(ObjData::Bitmap(b)) => Some((if transferred { b.image.take() } else { b.image.clone() }, b.clean)),
+            _ => None,
+        };
+        if let Some((image, clean)) = bm {
+            if image.is_none() {
+                return Err(dom_err(cx, rt, "DataCloneError", "An ImageBitmap is detached and could not be cloned."));
+            }
+            return Ok(HostItem::Bitmap { image, clean });
+        }
+        if matches!(cx.s.borrow().objs.get(d), Some(ObjData::Offscreen(_))) {
+            let (backend, width, height, clean, placeholder) = crate::canvas::take_offscreen(cx, rt, v)?;
+            return Ok(HostItem::Offscreen { backend, width, height, clean, placeholder });
+        }
+    }
+    if let Some(d) = port_data(cx, rt, v) {
+        return transfer_port(cx, rt, v, d);
+    }
+    Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned."))
+}
+
+fn port_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
+    let d = cx.obj_data(rt, v)?;
+    matches!(cx.s.borrow().objs.get(d), Some(ObjData::Port(_))).then_some(d)
+}
+
+fn new_port_id(cx: &Cx) -> u64 {
+    let ctx = child(cx).map_or(0, |c| c.id) as u64;
+    let n = cx.wk.next_port.get() + 1;
+    cx.wk.next_port.set(n);
+    (ctx << 32) | (n & 0xFFFF_FFFF)
+}
+
+/// Saca un puerto de este hilo: queda cerrado aqui y su otro extremo pasa a hablar con el
+/// identificador nuevo, donde quiera que acabe.
+fn transfer_port(cx: &Cx, rt: &mut Runtime, v: Value, d: u64) -> Res<HostItem> {
+    let (closed, remote, id) = match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Port(p)) => (p.closed, p.remote, p.id),
+        _ => (true, None, 0),
+    };
+    if closed {
+        return Err(dom_err(cx, rt, "DataCloneError", "A MessagePort could not be cloned because it was closed or already transferred."));
+    }
+    let id = if id == 0 { new_port_id(cx) } else { id };
+    let peer = match remote {
+        Some(p) => p,
+        None => {
+            let pv = cx.slot_get(rt, v, "peer")?;
+            let Some(pd) = port_data(cx, rt, pv) else { return Err(dom_err(cx, rt, "DataCloneError", "The MessagePort is not entangled.")) };
+            let pid = match cx.s.borrow().objs.get(pd) {
+                Some(ObjData::Port(p)) if p.id != 0 => p.id,
+                _ => 0,
+            };
+            let pid = if pid == 0 { new_port_id(cx) } else { pid };
+            if let Some(ObjData::Port(p)) = cx.s.borrow_mut().objs.get_mut(pd) {
+                p.id = pid;
+                p.remote = Some(id);
+            }
+            let r = rt.root(pv);
+            cx.wk.ports.borrow_mut().insert(pid, r);
+            pid
+        }
+    };
+    if let Some(ObjData::Port(p)) = cx.s.borrow_mut().objs.get_mut(d) {
+        p.closed = true;
+        p.queue.clear();
+        p.id = id;
+    }
+    let r = cx.wk.ports.borrow_mut().remove(&id);
+    drop(r);
+    Ok(HostItem::Port { id, peer })
+}
+
+/// Reconstruye un mensaje en este runtime; devuelve tambien los puertos que llegaron.
+pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Value, Vec<Value>)> {
+    let mut ports = Vec::new();
+    let arr = rt.array(&[]);
+    let keep = rt.root(arr);
+    for (i, it) in items.into_iter().enumerate() {
+        let v = match it {
+            Item::Undef => Value::UNDEFINED,
+            Item::Null => Value::NULL,
+            Item::Bool(b) => Value::boolean(b),
+            Item::Num(n) => Value::number(n),
+            Item::Str(s) => rt.string_utf16(&s),
+            Item::Bytes(b) => rt.array_buffer(&b).map_err(|e| cx.jerr(e))?,
+            Item::Host(HostItem::Blob { bytes, ty, file }) => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file })?,
+            Item::Host(HostItem::ImageData { width, height, rgba }) => crate::canvas::image_data_from(cx, rt, width, height, &rgba)?,
+            Item::Host(HostItem::Bitmap { image, clean }) => crate::canvas::bitmap_from(cx, rt, image, clean)?,
+            Item::Host(HostItem::Offscreen { backend, width, height, clean, placeholder }) => crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)?,
+            Item::Host(HostItem::Port { id, peer }) => {
+                let c = cx.c().get("MessagePort");
+                let pd = crate::eventloop::PortData { started: false, closed: false, queue: Vec::new(), remote: Some(peer), id };
+                let o = cx.new_obj(rt, c, ObjData::Port(Box::new(pd)))?;
+                let r = rt.root(o);
+                cx.wk.ports.borrow_mut().insert(id, r);
+                ports.push(o);
+                o
+            }
+        };
+        rt.define_property(arr, &i.to_string(), v, true).map_err(|e| cx.jerr(e))?;
+    }
+    let f = cx.misc(rt, "wDeser");
+    let r = call(cx, rt, f, Value::UNDEFINED, &[arr]);
+    drop(keep);
+    Ok((r?, ports))
+}
+
+fn port_ids(items: &[Item]) -> impl Iterator<Item = (u64, u64)> + '_ {
+    items.iter().filter_map(|i| match i {
+        Item::Host(HostItem::Port { id, peer }) => Some((*id, *peer)),
+        _ => None,
+    })
+}
+
+/// `postMessage` de un puerto cuyo otro extremo esta en otro hilo.
+pub(crate) fn port_send(cx: &Cx, rt: &mut Runtime, target: u64, data: Value, transfer: Value) -> HostResult {
+    let items = serialize(cx, rt, data, transfer)?;
+    let size = message_size(&items);
+    match child(cx) {
+        Some(c) => {
+            wait_room(cx, &c, size)?;
+            c.shared.up_bytes.fetch_add(size, Ordering::SeqCst);
+            c.shared.up_count.fetch_add(1, Ordering::SeqCst);
+            c.send(Up::Port(target, items, size));
+        }
+        None => route_port(cx, 0, target, items, size),
+    }
+    UNDEF
+}
+
+/// Lleva un mensaje de puerto a quien tenga ahora el puerto `target` (en la ventana).
+fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>, size: usize) {
+    let dest = {
+        let mut slot = cx.wk.parent.borrow_mut();
+        let Some(p) = slot.as_mut() else { return };
+        let Some(&dest) = p.owners.get(&target) else { return };
+        for (id, peer) in port_ids(&items) {
+            p.owners.insert(id, dest);
+            p.owners.entry(peer).or_insert(from);
+        }
+        if dest != 0 {
+            if let Some(h) = p.workers.get(&dest).filter(|h| !h.shared.closing.load(Ordering::SeqCst)) {
+                h.shared.down_bytes.fetch_add(size, Ordering::SeqCst);
+                h.shared.down_count.fetch_add(1, Ordering::SeqCst);
+                let _ = h.down.send(Down::Port(target, items, size));
+            }
+            return;
+        }
+        dest
+    };
+    let _ = dest;
+    let cell = RefCell::new(Some(items));
+    crate::eventloop::queue_task(
+        cx,
+        Box::new(move |cx, rt| {
+            let items = cell.borrow_mut().take().unwrap_or_default();
+            port_incoming(cx, rt, target, items)
+        }),
+    );
+}
+
+/// Llega un mensaje para un puerto de este hilo.
+fn port_incoming(cx: &Cx, rt: &mut Runtime, target: u64, items: Vec<Item>) -> Res<()> {
+    let Some(port) = cx.wk.ports.borrow().get(&target).map(|r| r.get(rt)) else { return Ok(()) };
+    let (v, ports) = match deserialize_ports(cx, rt, items) {
+        Ok(x) => x,
+        Err(e) if cx.is_term(e) => return Err(e),
+        Err(_) => {
+            crate::events::fire_at(cx, rt, port, "messageerror", false, false)?;
+            return Ok(());
+        }
+    };
+    let Some(d) = port_data(cx, rt, port) else { return Ok(()) };
+    let msg = rt.root(v);
+    let started = match cx.s.borrow_mut().objs.get_mut(d) {
+        Some(ObjData::Port(p)) if !p.closed => {
+            if !p.started {
+                p.queue.push(msg);
+                return Ok(());
+            }
+            true
+        }
+        _ => false,
+    };
+    if started {
+        let v = msg.get(rt);
+        crate::eventloop::deliver_message_ports(cx, rt, port, v, "", Value::NULL, &ports)?;
+    }
+    Ok(())
+}
+
+// ---- mensajes entre hilos ----
+
+/// Peticion de red de un worker, sin nada atado a su runtime.
+pub(crate) struct NetRequest {
+    url: String,
+    method: String,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+    mode: String,
+    credentials: String,
+    cache: String,
+    redirect: String,
+    referrer_policy: String,
+    integrity: String,
+    keepalive: bool,
+    destination: Destination,
+}
+impl From<FetchRequest> for NetRequest {
+    fn from(r: FetchRequest) -> Self {
+        NetRequest {
+            url: r.url,
+            method: r.method,
+            headers: r.headers,
+            body: r.body.map(|b| b.to_vec()),
+            mode: r.mode,
+            credentials: r.credentials,
+            cache: r.cache,
+            redirect: r.redirect,
+            referrer_policy: r.referrer_policy,
+            integrity: r.integrity,
+            keepalive: r.keepalive,
+            destination: r.destination,
+        }
+    }
+}
+impl From<NetRequest> for FetchRequest {
+    fn from(r: NetRequest) -> Self {
+        FetchRequest {
+            url: r.url,
+            method: r.method,
+            headers: r.headers,
+            body: r.body.map(Rc::from),
+            mode: r.mode,
+            credentials: r.credentials,
+            cache: r.cache,
+            redirect: r.redirect,
+            referrer_policy: r.referrer_policy,
+            integrity: r.integrity,
+            keepalive: r.keepalive,
+            destination: r.destination,
+        }
+    }
+}
+
+/// Del worker a la ventana.
+enum Up {
+    Fetch(u64, NetRequest),
+    Abort(u64),
+    Console(ConsoleLevel, String, String, u32),
+    Message(Vec<Item>, usize),
+    /// Mensaje para el puerto con ese identificador.
+    Port(u64, Vec<Item>, usize),
+    /// Excepcion sin capturar en el worker: (mensaje, fuente, linea, columna).
+    Error(String, String, u32, u32),
+    /// No se pudo obtener o ejecutar el script principal.
+    LoadError(String),
+    Exited,
+}
+
+/// De la ventana al worker.
+enum Down {
+    Message(Vec<Item>, usize),
+    Port(u64, Vec<Item>, usize),
+    Head(u64, ResponseHead),
+    Data(u64, Vec<u8>),
+    Done(u64, bool),
+    Terminate,
+}
+
+/// Estado de un worker compartido entre su hilo y la ventana.
+struct Shared {
+    closing: AtomicBool,
+    interrupt: Mutex<Option<InterruptHandle>>,
+    /// Bytes de mensajes en cola hacia la ventana y hacia el worker.
+    up_bytes: AtomicUsize,
+    up_count: AtomicUsize,
+    down_bytes: AtomicUsize,
+    down_count: AtomicUsize,
+}
+impl Shared {
+    fn terminate(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        if let Ok(g) = self.interrupt.lock()
+            && let Some(h) = g.as_ref()
+        {
+            h.interrupt();
+        }
+    }
+}
+
+/// Presupuesto de la pagina, que liberan los propios hilos al acabar.
+#[derive(Default)]
+struct Budget {
+    live: AtomicUsize,
+    heap: AtomicUsize,
+    /// Mensajes del worker sin atender.
+    pending: AtomicUsize,
+}
+
+/// Lo que la ventana sabe de un worker.
+struct Handle {
+    down: Sender<Down>,
+    shared: Arc<Shared>,
+    /// El objeto `Worker`, vivo mientras el worker pueda mandarle eventos.
+    obj: Option<Rooted>,
+}
+
+/// Lado de la ventana: los workers que creo.
+struct Parent {
+    tx: Sender<(u32, Up)>,
+    rx: Receiver<(u32, Up)>,
+    budget: Arc<Budget>,
+    services: Arc<dyn ThreadServices>,
+    workers: HashMap<u32, Handle>,
+    next: u32,
+    /// Peticion de la ventana -> (worker, peticion del worker).
+    routes: HashMap<RequestId, (u32, u64)>,
+    /// Puerto -> donde esta ahora (0 es la ventana).
+    owners: HashMap<u64, u32>,
+}
+impl Drop for Parent {
+    fn drop(&mut self) {
+        for h in self.workers.values() {
+            h.shared.terminate();
+            let _ = h.down.send(Down::Terminate);
+        }
+    }
+}
+
+/// Lado del worker: su enlace con la ventana.
+pub(crate) struct Child {
+    id: u32,
+    up: Sender<(u32, Up)>,
+    down: Receiver<Down>,
+    shared: Arc<Shared>,
+    budget: Arc<Budget>,
+    services: Arc<dyn ThreadServices>,
+    next_req: Cell<u64>,
+    /// Lo recibido mientras se esperaba otra cosa (`importScripts`).
+    deferred: RefCell<VecDeque<Down>>,
+    module: bool,
+    name: String,
+    /// `close()` ya se llamo.
+    closing: Cell<bool>,
+    /// Ya corrio el script principal: los mensajes pueden entregarse.
+    started: Cell<bool>,
+    /// Presupuesto de lienzos de la pagina.
+    canvas_budget: Arc<AtomicUsize>,
+}
+impl Child {
+    fn send(&self, m: Up) {
+        self.budget.pending.fetch_add(1, Ordering::SeqCst);
+        if self.up.send((self.id, m)).is_err() {
+            self.budget.pending.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+        self.services.wake();
+    }
+    fn next_id(&self) -> u64 {
+        let id = self.next_req.get() + 1;
+        self.next_req.set(id);
+        id
+    }
+    fn closing(&self) -> bool {
+        self.closing.get() || self.shared.closing.load(Ordering::SeqCst)
+    }
+}
+
+/// Estado de los workers en un contexto (ventana o worker).
+#[derive(Default)]
+pub(crate) struct Workers {
+    parent: RefCell<Option<Parent>>,
+    pub child: RefCell<Option<Rc<Child>>>,
+    /// Cambios de hora de la zona del usuario, para los runtimes de los workers.
+    pub time_zone: RefCell<Vec<(i64, i32)>>,
+    /// Puertos de este hilo cuyo otro extremo esta (o estuvo) en otro, por identificador.
+    pub ports: RefCell<HashMap<u64, Rooted>>,
+    next_port: Cell<u64>,
+}
+
+fn child(cx: &Cx) -> Option<Rc<Child>> {
+    cx.wk.child.borrow().clone()
+}
+
+/// Servicios del integrador si este contexto es un worker.
+pub(crate) fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>> {
+    child(cx).map(|c| c.services.clone())
+}
+
+// ---- lado de la ventana ----
+
+fn parse_options(cx: &Cx, rt: &mut Runtime, o: Value) -> Res<(bool, String, String)> {
+    let ty = dict_str(cx, rt, o, "type")?.unwrap_or_else(|| "classic".into());
+    let module = match ty.as_str() {
+        "classic" => false,
+        "module" => true,
+        _ => return Err(cx.type_error(rt, &format!("Failed to construct 'Worker': Failed to read the 'type' property from 'WorkerOptions': The provided value '{ty}' is not a valid enum value of type WorkerType."))),
+    };
+    let name = dict_str(cx, rt, o, "name")?.unwrap_or_default();
+    let cred = dict_str(cx, rt, o, "credentials")?.unwrap_or_else(|| "same-origin".into());
+    if !matches!(cred.as_str(), "omit" | "same-origin" | "include") {
+        return Err(cx.type_error(rt, &format!("Failed to construct 'Worker': The provided value '{cred}' is not a valid enum value of type RequestCredentials.")));
+    }
+    Ok((module, name, cred))
+}
+
+/// Lo que el hilo necesita para arrancar.
+struct Init {
+    id: u32,
+    url: String,
+    name: String,
+    module: bool,
+    credentials: String,
+    languages: Vec<String>,
+    time_origin: f64,
+    time_zone: Vec<(i64, i32)>,
+    /// Politicas de la pagina, que el worker hereda.
+    csp: Vec<crate::csp::Policy>,
+    /// Fuente ya obtenido (`blob:` y `data:`).
+    source: Option<Vec<u8>>,
+    heap: usize,
+    up: Sender<(u32, Up)>,
+    down: Receiver<Down>,
+    shared: Arc<Shared>,
+    budget: Arc<Budget>,
+    services: Arc<dyn ThreadServices>,
+    canvas_budget: Arc<AtomicUsize>,
+}
+
+fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    need(cx, rt, call, 1, "Worker")?;
+    let spec = arg_str(cx, rt, call, 0)?;
+    let (module, name, credentials) = parse_options(cx, rt, call.arg(1))?;
+    let Some(url) = crate::page::resolve(cx, &spec) else {
+        return Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to construct 'Worker': The URL '{spec}' is invalid.")));
+    };
+    let doc = crate::page::doc_url(cx);
+    let origin = doc.origin();
+    let allowed = match url.scheme() {
+        "data" => true,
+        "blob" => url.origin().same_origin(&origin),
+        _ => url.origin().same_origin(&origin),
+    };
+    if !allowed {
+        return Err(dom_err(cx, rt, "SecurityError", &format!("Failed to construct 'Worker': Script at '{}' cannot be accessed from origin '{}'.", url.as_str(), origin.serialize())));
+    }
+    if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_worker(&url, &doc)) {
+        return Err(dom_err(cx, rt, "SecurityError", &format!("Failed to construct 'Worker': Access to the script at '{}' is denied by the document's Content Security Policy.", url.as_str())));
+    }
+    let Some(services) = cx.host().thread_services() else {
+        return Err(dom_err(cx, rt, "NotSupportedError", "Failed to construct 'Worker': Workers are not available in this context."));
+    };
+    let class = cx.c().get("Worker");
+    let obj = cx.new_obj_for(rt, call, class, ObjData::Plain)?;
+    // Fuente local: se lee aqui, con los `blob:` de la ventana.
+    let source = if matches!(url.scheme(), "data" | "blob") {
+        match crate::net::local_response(cx, rt, &url)? {
+            Some((bytes, _)) => Some(bytes),
+            None => {
+                queue_error_event(cx, rt, obj)?;
+                return Ok(obj);
+            }
+        }
+    } else {
+        None
+    };
+    let mut slot = cx.wk.parent.borrow_mut();
+    let p = slot.get_or_insert_with(|| {
+        let (tx, rx) = mpsc::channel();
+        Parent { tx, rx, budget: Arc::default(), services: services.clone(), workers: HashMap::new(), next: 0, routes: HashMap::new(), owners: HashMap::new() }
+    });
+    // Limites de la pagina.
+    let used = p.budget.heap.load(Ordering::SeqCst);
+    let heap = WORKER_HEAP_BYTES.min(WORKERS_TOTAL_HEAP_BYTES.saturating_sub(used));
+    if p.budget.live.load(Ordering::SeqCst) >= MAX_WORKERS || heap < MIN_WORKER_HEAP {
+        drop(slot);
+        cx.console(ConsoleLevel::Error, &format!("The worker '{}' was not started: the page has too many workers.", url.as_str()));
+        queue_error_event(cx, rt, obj)?;
+        return Ok(obj);
+    }
+    p.next = p.next.wrapping_add(1).max(1);
+    let id = p.next;
+    let (dtx, drx) = mpsc::channel();
+    let shared = Arc::new(Shared {
+        closing: AtomicBool::new(false),
+        interrupt: Mutex::new(None),
+        up_bytes: AtomicUsize::new(0),
+        up_count: AtomicUsize::new(0),
+        down_bytes: AtomicUsize::new(0),
+        down_count: AtomicUsize::new(0),
+    });
+    let page = cx.page.borrow();
+    let init = Init {
+        id,
+        url: url.as_str().to_string(),
+        name,
+        module,
+        credentials,
+        languages: page.languages.clone(),
+        time_origin: page.time_origin,
+        time_zone: cx.wk.time_zone.borrow().clone(),
+        csp: page.scripts.policies.clone(),
+        source,
+        heap,
+        up: p.tx.clone(),
+        down: drx,
+        shared: shared.clone(),
+        budget: p.budget.clone(),
+        services: p.services.clone(),
+        canvas_budget: cx.cv.budget(),
+    };
+    drop(page);
+    let now = cx.host().now();
+    let init = Init { time_origin: init.time_origin + now, ..init };
+    p.budget.live.fetch_add(1, Ordering::SeqCst);
+    p.budget.heap.fetch_add(heap, Ordering::SeqCst);
+    let budget = p.budget.clone();
+    let spawned = std::thread::Builder::new().name("rsm-worker".into()).stack_size(WORKER_STACK_BYTES).spawn(move || thread_main(init));
+    if spawned.is_err() {
+        budget.live.fetch_sub(1, Ordering::SeqCst);
+        budget.heap.fetch_sub(heap, Ordering::SeqCst);
+        drop(slot);
+        cx.console(ConsoleLevel::Error, "The worker could not be started.");
+        queue_error_event(cx, rt, obj)?;
+        return Ok(obj);
+    }
+    let root = rt.root(obj);
+    p.workers.insert(id, Handle { down: dtx, shared, obj: Some(root) });
+    drop(slot);
+    cx.slot_set(rt, obj, "wid", Value::number(id as f64))?;
+    Ok(obj)
+}
+
+fn queue_error_event(cx: &Cx, rt: &mut Runtime, obj: Value) -> Res<()> {
+    let r = rt.root(obj);
+    crate::eventloop::queue_task(
+        cx,
+        Box::new(move |cx, rt| {
+            let o = r.get(rt);
+            crate::events::fire_at(cx, rt, o, "error", false, true)?;
+            Ok(())
+        }),
+    );
+    Ok(())
+}
+
+fn worker_id(cx: &Cx, rt: &mut Runtime, this: Value) -> Res<u32> {
+    let class = cx.c().get("Worker");
+    if !matches!(rt.host_data(this), Some((c, _)) if c == class) {
+        return Err(cx.type_error(rt, "Illegal invocation"));
+    }
+    Ok(cx.slot_get(rt, this, "wid")?.as_number().unwrap_or(0.0) as u32)
+}
+
+/// Lee la lista de transferencia de `postMessage(msg, transfer)` o `postMessage(msg, { transfer })`.
+fn transfer_arg(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Value> {
+    if v.is_object() && !rt.is_array_value(v) {
+        let has_iter = {
+            let f = cx.misc(rt, "hasIterator");
+            call(cx, rt, f, Value::UNDEFINED, &[v])? == Value::TRUE
+        };
+        if !has_iter {
+            return dict_get(cx, rt, v, "transfer");
+        }
+    }
+    Ok(v)
+}
+
+fn worker_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let id = worker_id(cx, rt, call.this)?;
+    need(cx, rt, call, 1, "postMessage")?;
+    let transfer = transfer_arg(cx, rt, call.arg(1))?;
+    let items = serialize(cx, rt, call.arg(0), transfer)?;
+    let size = message_size(&items);
+    let p = cx.wk.parent.borrow();
+    let Some(h) = p.as_ref().and_then(|p| p.workers.get(&id)) else { return UNDEF };
+    if h.shared.closing.load(Ordering::SeqCst) {
+        return UNDEF;
+    }
+    if h.shared.down_bytes.load(Ordering::SeqCst) + size > MAX_QUEUED_BYTES || h.shared.down_count.load(Ordering::SeqCst) >= MAX_QUEUED_MESSAGES {
+        drop(p);
+        cx.console(ConsoleLevel::Warn, "A message to a worker was dropped: the worker is not reading its messages.");
+        return UNDEF;
+    }
+    h.shared.down_bytes.fetch_add(size, Ordering::SeqCst);
+    h.shared.down_count.fetch_add(1, Ordering::SeqCst);
+    let ids: Vec<(u64, u64)> = port_ids(&items).collect();
+    let _ = h.down.send(Down::Message(items, size));
+    drop(p);
+    if !ids.is_empty()
+        && let Some(p) = cx.wk.parent.borrow_mut().as_mut()
+    {
+        for (pid, peer) in ids {
+            p.owners.insert(pid, id);
+            p.owners.entry(peer).or_insert(0);
+        }
+    }
+    UNDEF
+}
+
+fn worker_terminate(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let id = worker_id(cx, rt, call.this)?;
+    terminate(cx, id);
+    UNDEF
+}
+
+/// Termina un worker: no vuelve a ejecutar nada ni a entregar eventos.
+fn terminate(cx: &Cx, id: u32) {
+    let (obj, aborts) = {
+        let mut slot = cx.wk.parent.borrow_mut();
+        let Some(p) = slot.as_mut() else { return };
+        let Some(h) = p.workers.get_mut(&id) else { return };
+        h.shared.terminate();
+        let _ = h.down.send(Down::Terminate);
+        let obj = h.obj.take();
+        let aborts: Vec<RequestId> = p.routes.iter().filter(|(_, r)| r.0 == id).map(|(k, _)| *k).collect();
+        for a in &aborts {
+            p.routes.remove(a);
+        }
+        (obj, aborts)
+    };
+    for a in aborts {
+        cx.host().abort_fetch(a);
+    }
+    drop(obj);
+}
+
+/// Este contexto es un worker que se esta cerrando (no hay que avisar de la interrupcion).
+pub(crate) fn closing(cx: &Cx) -> bool {
+    child(cx).is_some_and(|c| c.closing())
+}
+
+/// Hilos de workers aun vivos.
+pub(crate) fn live_threads(cx: &Cx) -> usize {
+    cx.wk.parent.borrow().as_ref().map_or(0, |p| p.budget.live.load(Ordering::SeqCst))
+}
+
+/// Hay mensajes de algun worker sin atender.
+pub(crate) fn has_pending(cx: &Cx) -> bool {
+    cx.wk.parent.borrow().as_ref().is_some_and(|p| p.budget.pending.load(Ordering::SeqCst) > 0)
+}
+
+/// Atiende lo que mandaron los workers: peticiones de red al momento; mensajes, errores y
+/// consola como tareas. Devuelve si habia algo.
+pub(crate) fn pump(cx: &Cx) -> bool {
+    let mut did = false;
+    for _ in 0..PUMP_BATCH {
+        let next = {
+            let slot = cx.wk.parent.borrow();
+            let Some(p) = slot.as_ref() else { return did };
+            match p.rx.try_recv() {
+                Ok(m) => {
+                    p.budget.pending.fetch_sub(1, Ordering::SeqCst);
+                    m
+                }
+                Err(_) => return did,
+            }
+        };
+        did = true;
+        let (id, m) = next;
+        match m {
+            Up::Fetch(wid, req) => {
+                let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
+                let rid = if alive { cx.host().fetch(req.into()) } else { None };
+                let mut slot = cx.wk.parent.borrow_mut();
+                let Some(p) = slot.as_mut() else { continue };
+                match rid {
+                    Some(r) => {
+                        p.routes.insert(r, (id, wid));
+                    }
+                    None => {
+                        if let Some(h) = p.workers.get(&id) {
+                            let _ = h.down.send(Down::Done(wid, false));
+                        }
+                    }
+                }
+            }
+            Up::Abort(wid) => {
+                let rid = {
+                    let mut slot = cx.wk.parent.borrow_mut();
+                    let Some(p) = slot.as_mut() else { continue };
+                    let r = p.routes.iter().find(|(_, v)| **v == (id, wid)).map(|(k, _)| *k);
+                    if let Some(r) = r {
+                        p.routes.remove(&r);
+                    }
+                    r
+                };
+                if let Some(r) = rid {
+                    cx.host().abort_fetch(r);
+                }
+            }
+            Up::Console(level, msg, src, line) => cx.host().console(level, &msg, &src, line),
+            Up::Port(target, items, size) => {
+                if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
+                    h.shared.up_bytes.fetch_sub(size, Ordering::SeqCst);
+                    h.shared.up_count.fetch_sub(1, Ordering::SeqCst);
+                }
+                route_port(cx, id, target, items, size);
+            }
+            Up::Message(items, size) => {
+                if let Some(p) = cx.wk.parent.borrow_mut().as_mut() {
+                    if let Some(h) = p.workers.get(&id) {
+                        h.shared.up_bytes.fetch_sub(size, Ordering::SeqCst);
+                        h.shared.up_count.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    for (pid, peer) in port_ids(&items) {
+                        p.owners.insert(pid, 0);
+                        p.owners.entry(peer).or_insert(id);
+                    }
+                }
+                let cell = RefCell::new(Some(items));
+                crate::eventloop::queue_task(
+                    cx,
+                    Box::new(move |cx, rt| {
+                        let Some(obj) = live_object(cx, rt, id) else { return Ok(()) };
+                        let items = cell.borrow_mut().take().unwrap_or_default();
+                        match deserialize_ports(cx, rt, items) {
+                            Ok((v, ports)) => crate::eventloop::deliver_message_ports(cx, rt, obj, v, "", Value::NULL, &ports),
+                            Err(e) if cx.is_term(e) => Err(e),
+                            Err(_) => {
+                                crate::events::fire_at(cx, rt, obj, "messageerror", false, false)?;
+                                Ok(())
+                            }
+                        }
+                    }),
+                );
+            }
+            Up::Error(msg, src, line, col) => crate::eventloop::queue_task(
+                cx,
+                Box::new(move |cx, rt| {
+                    let Some(obj) = live_object(cx, rt, id) else { return Ok(()) };
+                    let (ev, d) = crate::events::new_event(cx, rt, "ErrorEvent", "error", false, true)?;
+                    crate::events::with_event(cx, d, |e| {
+                        e.trusted = true;
+                        e.set_str("message", Some(msg.as_str().into()));
+                        e.set_str("filename", Some(src.as_str().into()));
+                        e.set_num("lineno", line as f64);
+                        e.set_num("colno", col as f64);
+                    });
+                    cx.slot_set(rt, ev, "error", Value::NULL)?;
+                    let t = crate::events::target_of(cx, rt, obj)?;
+                    if crate::events::dispatch(cx, rt, t, obj, ev, d)? {
+                        cx.host().console(ConsoleLevel::Error, &msg, &src, line);
+                    }
+                    Ok(())
+                }),
+            ),
+            Up::LoadError(msg) => {
+                cx.console(ConsoleLevel::Error, &msg);
+                crate::eventloop::queue_task(
+                    cx,
+                    Box::new(move |cx, rt| {
+                        let Some(obj) = live_object(cx, rt, id) else { return Ok(()) };
+                        crate::events::fire_at(cx, rt, obj, "error", false, true)?;
+                        Ok(())
+                    }),
+                );
+            }
+            Up::Exited => {
+                let aborts = {
+                    let mut slot = cx.wk.parent.borrow_mut();
+                    let Some(p) = slot.as_mut() else { continue };
+                    let aborts: Vec<RequestId> = p.routes.iter().filter(|(_, r)| r.0 == id).map(|(k, _)| *k).collect();
+                    for a in &aborts {
+                        p.routes.remove(a);
+                    }
+                    p.owners.retain(|_, o| *o != id);
+                    aborts
+                };
+                for a in aborts {
+                    cx.host().abort_fetch(a);
+                }
+                // El objeto se suelta en una tarea: los eventos ya encolados aun lo encuentran.
+                crate::eventloop::queue_task(
+                    cx,
+                    Box::new(move |cx, _| {
+                        let h = cx.wk.parent.borrow_mut().as_mut().and_then(|p| p.workers.remove(&id));
+                        drop(h);
+                        Ok(())
+                    }),
+                );
+            }
+        }
+    }
+    did
+}
+
+fn live_object(cx: &Cx, rt: &Runtime, id: u32) -> Option<Value> {
+    let slot = cx.wk.parent.borrow();
+    let h = slot.as_ref()?.workers.get(&id)?;
+    if h.shared.closing.load(Ordering::SeqCst) && h.obj.is_none() {
+        return None;
+    }
+    h.obj.as_ref().map(|r| r.get(rt))
+}
+
+/// Respuesta de red para una peticion de un worker: devuelve si lo era.
+pub(crate) fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool {
+    route(cx, id, false, |wid| Down::Head(wid, head.clone()))
+}
+pub(crate) fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {
+    route(cx, id, false, |wid| Down::Data(wid, data.to_vec()))
+}
+pub(crate) fn route_done(cx: &Cx, id: RequestId, ok: bool) -> bool {
+    route(cx, id, true, |wid| Down::Done(wid, ok))
+}
+fn route(cx: &Cx, id: RequestId, last: bool, f: impl FnOnce(u64) -> Down) -> bool {
+    let mut slot = cx.wk.parent.borrow_mut();
+    let Some(p) = slot.as_mut() else { return false };
+    let Some(&(w, wid)) = p.routes.get(&id) else { return false };
+    if last {
+        p.routes.remove(&id);
+    }
+    if let Some(h) = p.workers.get(&w) {
+        let _ = h.down.send(f(wid));
+    }
+    true
+}
+
+// ---- lado del worker ----
+
+/// `Host` del worker: reloj propio, red y consola a traves de la ventana, criptografia del
+/// integrador. Lo demas (geometria, almacenamiento, navegacion) no existe en un worker.
+struct WorkerHost {
+    child: Rc<Child>,
+    start: Instant,
+}
+
+impl Host for WorkerHost {
+    fn now(&mut self) -> f64 {
+        self.start.elapsed().as_secs_f64() * 1000.0
+    }
+    fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
+        self.child.send(Up::Console(level, message.to_string(), source.to_string(), line));
+    }
+    fn fetch(&mut self, request: FetchRequest) -> Option<RequestId> {
+        if self.child.closing() {
+            return None;
+        }
+        let id = self.child.next_id();
+        self.child.send(Up::Fetch(id, request.into()));
+        Some(id)
+    }
+    fn abort_fetch(&mut self, id: RequestId) {
+        self.child.send(Up::Abort(id));
+    }
+    fn random_bytes(&mut self, out: &mut [u8]) {
+        self.child.services.random_bytes(out);
+    }
+    fn digest(&mut self, algorithm: crate::host::DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
+        self.child.services.digest(algorithm, data)
+    }
+}
+
+/// Libera el presupuesto y avisa a la ventana al salir el hilo, pase lo que pase.
+struct ExitGuard {
+    id: u32,
+    heap: usize,
+    budget: Arc<Budget>,
+    up: Sender<(u32, Up)>,
+    services: Arc<dyn ThreadServices>,
+}
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        self.budget.live.fetch_sub(1, Ordering::SeqCst);
+        self.budget.heap.fetch_sub(self.heap, Ordering::SeqCst);
+        self.budget.pending.fetch_add(1, Ordering::SeqCst);
+        if self.up.send((self.id, Up::Exited)).is_err() {
+            self.budget.pending.fetch_sub(1, Ordering::SeqCst);
+        }
+        self.services.wake();
+    }
+}
+
+fn thread_main(init: Init) {
+    let _guard = ExitGuard { id: init.id, heap: init.heap, budget: init.budget.clone(), up: init.up.clone(), services: init.services.clone() };
+    let child = Rc::new(Child {
+        id: init.id,
+        up: init.up,
+        down: init.down,
+        shared: init.shared,
+        budget: init.budget,
+        services: init.services,
+        next_req: Cell::new(0),
+        deferred: RefCell::default(),
+        module: init.module,
+        name: init.name,
+        closing: Cell::new(false),
+        started: Cell::new(false),
+        canvas_budget: init.canvas_budget,
+    });
+    if child.closing() {
+        return;
+    }
+    let host = WorkerHost { child: child.clone(), start: Instant::now() };
+    let options = crate::WindowOptions {
+        url: init.url.clone(),
+        referrer: String::new(),
+        content_type: "text/html".into(),
+        charset: "UTF-8".into(),
+        languages: init.languages,
+        limits: rsm_js::Limits { heap_bytes: init.heap, ..rsm_js::Limits::default() },
+        task_time_limit: WORKER_TASK_TIME,
+        csp: Vec::new(),
+        cookies_allowed: false,
+        time_origin: init.time_origin,
+    };
+    let mut w = match crate::Window::new_worker(Box::new(host), options, child.clone(), init.csp) {
+        Ok(w) => w,
+        Err(e) => {
+            child.send(Up::LoadError(format!("The worker could not be started: {e}")));
+            return;
+        }
+    };
+    w.runtime().set_timezone(&init.time_zone);
+    if let Ok(mut g) = child.shared.interrupt.lock() {
+        *g = Some(w.runtime().interrupt_handle());
+    }
+    if child.closing() {
+        return;
+    }
+    // Script principal.
+    let url = Url::parse(&init.url).ok();
+    let credentials = init.credentials;
+    if child.module {
+        let src = init.source.map(|b| crate::scripts::decode(&b, None, None));
+        w.run(move |cx, rt| match (src, url) {
+            (Some(s), Some(u)) => crate::modules::start_worker_inline(cx, rt, &s, u),
+            (None, Some(u)) => crate::modules::start_worker(cx, rt, &u, credentials == "include"),
+            _ => load_failed(cx, "The worker script URL is invalid."),
+        });
+    } else {
+        let src = match init.source {
+            Some(b) => Ok(crate::scripts::decode(&b, None, None)),
+            None => fetch_sync(&child, &init.url, Destination::Script, "same-origin", &credentials, true),
+        };
+        match src {
+            Ok(s) => {
+                let name = init.url.clone();
+                w.run(move |cx, rt| {
+                    let _ = crate::scripts::run_source(cx, rt, &s, &name);
+                });
+                child.started.set(true);
+            }
+            Err(Some(msg)) => {
+                child.send(Up::LoadError(msg));
+                return;
+            }
+            Err(None) => return,
+        }
+    }
+    event_loop(&mut w, &child);
+}
+
+/// Bucle de eventos del worker.
+fn event_loop(w: &mut crate::Window, child: &Rc<Child>) {
+    let mut held: VecDeque<Down> = VecDeque::new();
+    loop {
+        if child.closing() {
+            return;
+        }
+        // Lo que llego: primero lo aplazado, luego el canal.
+        let mut inbox: Vec<Down> = child.deferred.borrow_mut().drain(..).collect();
+        if child.started.get() {
+            inbox.extend(held.drain(..));
+        }
+        while let Ok(m) = child.down.try_recv() {
+            inbox.push(m);
+            if inbox.len() >= 256 {
+                break;
+            }
+        }
+        for m in inbox {
+            if child.closing() {
+                return;
+            }
+            match m {
+                Down::Terminate => return,
+                Down::Message(items, size) => {
+                    if !child.started.get() {
+                        held.push_back(Down::Message(items, size));
+                        continue;
+                    }
+                    child.shared.down_bytes.fetch_sub(size, Ordering::SeqCst);
+                    child.shared.down_count.fetch_sub(1, Ordering::SeqCst);
+                    w.run(move |cx, rt| {
+                        let g = rt.global_object();
+                        let r = match deserialize_ports(cx, rt, items) {
+                            Ok((v, ports)) => crate::eventloop::deliver_message_ports(cx, rt, g, v, "", Value::NULL, &ports),
+                            Err(e) if cx.is_term(e) => Err(e),
+                            Err(_) => crate::events::fire_at(cx, rt, g, "messageerror", false, false).map(|_| ()),
+                        };
+                        let _ = r;
+                    });
+                }
+                Down::Port(target, items, size) => {
+                    if !child.started.get() {
+                        held.push_back(Down::Port(target, items, size));
+                        continue;
+                    }
+                    child.shared.down_bytes.fetch_sub(size, Ordering::SeqCst);
+                    child.shared.down_count.fetch_sub(1, Ordering::SeqCst);
+                    w.run(move |cx, rt| {
+                        let _ = port_incoming(cx, rt, target, items);
+                    });
+                }
+                Down::Head(id, head) => w.fetch_response(id, &head),
+                Down::Data(id, data) => w.fetch_data(id, &data),
+                Down::Done(id, ok) => w.fetch_finished(id, ok),
+            }
+        }
+        if child.closing() {
+            return;
+        }
+        if child.module && !child.started.get() {
+            let ran = w.run(|cx, rt| crate::modules::run_worker_main(cx, rt).unwrap_or(true)).unwrap_or(true);
+            if ran {
+                child.started.set(true);
+                continue;
+            }
+        }
+        w.run_tasks(16);
+        if child.closing() {
+            return;
+        }
+        // Espera hasta el proximo temporizador o mensaje.
+        let wait = match w.next_wakeup() {
+            Some(t) => {
+                let now = w.now_ms();
+                Duration::from_secs_f64(((t - now).max(0.0) / 1000.0).min(3600.0))
+            }
+            None => Duration::from_secs(3600),
+        };
+        if wait.is_zero() || !child.deferred.borrow().is_empty() {
+            continue;
+        }
+        if !held.is_empty() && child.started.get() {
+            continue;
+        }
+        match child.down.recv_timeout(wait) {
+            Ok(m) => child.deferred.borrow_mut().push_back(m),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Descarga sincrona a traves de la ventana (script principal e `importScripts`). `Err(None)`
+/// si el worker se cierra mientras espera.
+fn fetch_sync(child: &Child, url: &str, destination: Destination, mode: &str, credentials: &str, check_mime: bool) -> Result<String, Option<String>> {
+    let id = child.next_id();
+    let req = NetRequest {
+        url: url.to_string(),
+        method: "GET".into(),
+        headers: Vec::new(),
+        body: None,
+        mode: mode.into(),
+        credentials: credentials.into(),
+        cache: "default".into(),
+        redirect: "follow".into(),
+        referrer_policy: String::new(),
+        integrity: String::new(),
+        keepalive: false,
+        destination,
+    };
+    child.send(Up::Fetch(id, req));
+    let (mut status, mut ct, mut bytes, mut too_big) = (0u16, None::<String>, Vec::new(), false);
+    let failed = || Some(format!("Failed to load the worker script '{url}'."));
+    loop {
+        if child.closing() {
+            child.send(Up::Abort(id));
+            return Err(None);
+        }
+        let m = match child.down.recv_timeout(Duration::from_millis(200)) {
+            Ok(m) => m,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Err(None),
+        };
+        match m {
+            Down::Head(i, h) if i == id => {
+                status = h.status;
+                ct = h.headers.iter().find(|x| x.0.eq_ignore_ascii_case("content-type")).map(|x| x.1.clone());
+            }
+            Down::Data(i, d) if i == id => {
+                if bytes.len() + d.len() > crate::scripts::MAX_SCRIPT_BYTES {
+                    too_big = true;
+                } else {
+                    bytes.extend_from_slice(&d);
+                }
+            }
+            Down::Done(i, ok) if i == id => {
+                if !ok || too_big || !(status == 0 || (200..300).contains(&status)) {
+                    return Err(failed());
+                }
+                if check_mime && let Some(t) = &ct {
+                    let essence = t.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+                    if !crate::scripts::is_js_mime(&essence) {
+                        return Err(Some(format!("Refused to execute script from '{url}' because its MIME type ('{essence}') is not executable.")));
+                    }
+                }
+                let charset = ct.as_deref().and_then(|t| t.split(';').find_map(|x| x.trim().strip_prefix("charset=").map(|c| c.trim_matches('"').to_string())));
+                return Ok(crate::scripts::decode(&bytes, charset.as_deref(), None));
+            }
+            Down::Terminate => {
+                child.shared.closing.store(true, Ordering::SeqCst);
+                return Err(None);
+            }
+            other => child.deferred.borrow_mut().push_back(other),
+        }
+    }
+}
+
+/// No se pudo cargar el script principal de un worker de modulo.
+pub(crate) fn load_failed(cx: &Cx, msg: &str) {
+    if let Some(c) = child(cx) {
+        c.send(Up::LoadError(msg.to_string()));
+        c.closing.set(true);
+    }
+}
+
+/// Excepcion sin capturar en un worker: sube a la ventana. Devuelve si este contexto es un worker.
+pub(crate) fn forward_error(cx: &Cx, message: &str, source: &str, line: u32, col: u32) -> bool {
+    match child(cx) {
+        Some(c) => {
+            c.send(Up::Error(message.to_string(), source.to_string(), line, col));
+            true
+        }
+        None => false,
+    }
+}
+
+fn import_scripts(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let Some(c) = child(cx) else { return Err(cx.type_error(rt, "Illegal invocation")) };
+    if c.module {
+        return Err(cx.type_error(rt, "Failed to execute 'importScripts' on 'WorkerGlobalScope': Module scripts don't support importScripts()."));
+    }
+    let mut urls = Vec::new();
+    for i in 0..call.args.len() {
+        let s = arg_str(cx, rt, call, i)?;
+        match crate::page::resolve(cx, &s) {
+            Some(u) => urls.push(u),
+            None => return Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '{s}' is invalid."))),
+        }
+    }
+    let doc = crate::page::doc_url(cx);
+    for u in urls {
+        let net_err = |cx: &Cx, rt: &mut Runtime| dom_err(cx, rt, "NetworkError", &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{}' failed to load.", u.as_str()));
+        if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(&u, &doc, "", false)) {
+            return Err(net_err(cx, rt));
+        }
+        let src = if matches!(u.scheme(), "data" | "blob") {
+            match crate::net::local_response(cx, rt, &u)? {
+                Some((b, _)) => crate::scripts::decode(&b, None, None),
+                None => return Err(net_err(cx, rt)),
+            }
+        } else {
+            match fetch_sync(&c, u.as_str(), Destination::Script, "no-cors", "same-origin", true) {
+                Ok(s) => s,
+                Err(Some(_)) => return Err(net_err(cx, rt)),
+                Err(None) => {
+                    cx.terminated.set(true);
+                    return Err(cx.hp().terminate);
+                }
+            }
+        };
+        rt.eval(&src, u.as_str()).map_err(|e| cx.jerr(e))?;
+    }
+    UNDEF
+}
+
+/// Si la ventana no lee, el worker espera (sin dejar de poder terminarse).
+fn wait_room(cx: &Cx, c: &Child, size: usize) -> Res<()> {
+    while c.shared.up_bytes.load(Ordering::SeqCst) + size > MAX_QUEUED_BYTES || c.shared.up_count.load(Ordering::SeqCst) >= MAX_QUEUED_MESSAGES {
+        if c.closing() {
+            cx.terminated.set(true);
+            return Err(cx.hp().terminate);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+fn scope_post(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let Some(c) = child(cx) else { return Err(cx.type_error(rt, "Illegal invocation")) };
+    need(cx, rt, call, 1, "postMessage")?;
+    let transfer = transfer_arg(cx, rt, call.arg(1))?;
+    let items = serialize(cx, rt, call.arg(0), transfer)?;
+    if c.closing() {
+        return UNDEF;
+    }
+    let size = message_size(&items);
+    wait_room(cx, &c, size)?;
+    c.shared.up_bytes.fetch_add(size, Ordering::SeqCst);
+    c.shared.up_count.fetch_add(1, Ordering::SeqCst);
+    c.send(Up::Message(items, size));
+    UNDEF
+}
+
+/// Nombres del global que existen en un worker (los anadidos por este crate; los del
+/// lenguaje se quedan todos).
+const WORKER_GLOBALS: &[&str] = &[
+    "EventTarget", "Event", "CustomEvent", "ErrorEvent", "MessageEvent", "PromiseRejectionEvent", "ProgressEvent", "DOMException", "AbortController", "AbortSignal",
+    "MessageChannel", "MessagePort", "Blob", "File", "FileReader", "URL", "URLSearchParams", "FormData", "TextEncoder", "TextDecoder", "ReadableStream",
+    "ReadableStreamDefaultReader", "ReadableStreamDefaultController", "Headers", "Request", "Response", "XMLHttpRequest", "XMLHttpRequestEventTarget",
+    "XMLHttpRequestUpload", "fetch", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "queueMicrotask", "structuredClone", "Performance",
+    "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "Crypto", "SubtleCrypto", "DOMRect",
+    "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMMatrix", "DOMMatrixReadOnly", "DOMQuad", "WorkerGlobalScope", "DedicatedWorkerGlobalScope", "WorkerNavigator",
+    "WorkerLocation", "ImageData", "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "Path2D", "CanvasGradient", "CanvasPattern", "TextMetrics",
+    "createImageBitmap",
+];
+/// Interfaces que solo existen en los workers.
+const WORKER_ONLY: &[&str] = &["WorkerGlobalScope", "DedicatedWorkerGlobalScope", "WorkerNavigator", "WorkerLocation", "OffscreenCanvasRenderingContext2D"];
+
+pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    let et = reg.get("EventTarget");
+    let w = Cls::new(cx, "Worker").parent(et).ctor(worker_ctor).method("postMessage", 1, worker_post).method("terminate", 0, worker_terminate);
+    crate::events::handler_props(w, &["message", "messageerror", "error"]).obj(rt, reg);
+    let mut loc = Cls::new(cx, "WorkerLocation");
+    for p in ["href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash"] {
+        loc = loc.getter(p, crate::window_api::loc_part(p));
+    }
+    loc.method("toString", 0, crate::window_api::loc_part("href")).obj(rt, reg);
+    crate::window_api::navigator_common(Cls::new(cx, "WorkerNavigator")).obj(rt, reg);
+    let scope = Cls::new(cx, "WorkerGlobalScope")
+        .parent(et)
+        .getter("self", |_, rt, _| Ok(rt.global_object()))
+        .getter("location", crate::window_api::win_obj("WorkerLocation", "location"))
+        .getter("navigator", crate::window_api::win_obj("WorkerNavigator", "navigator"))
+        .getter("performance", crate::window_api::win_obj("Performance", "performance"))
+        .getter("crypto", crate::window_api::win_obj("Crypto", "crypto"))
+        .getter("console", crate::window_api::win_obj("Console", "console"))
+        .getter("isSecureContext", |cx, _, _| boolean(crate::page::secure_context(cx)))
+        .getter("crossOriginIsolated", |_, _, _| boolean(false))
+        .getter("origin", |cx, rt, _| {
+            let o = cx.page.borrow().url.origin().serialize();
+            sv(rt, &o)
+        })
+        .method("importScripts", 0, import_scripts)
+        .method("btoa", 1, crate::window_api::btoa)
+        .method("atob", 1, crate::window_api::atob)
+        .method("reportError", 1, |cx, rt, call| {
+            need(cx, rt, call, 1, "reportError")?;
+            crate::events::report_exception(cx, rt, call.arg(0))?;
+            UNDEF
+        });
+    let scope = crate::events::handler_props(scope, &["error", "languagechange", "offline", "online", "rejectionhandled", "unhandledrejection"]).plain(rt, reg);
+    let ded = Cls::new(cx, "DedicatedWorkerGlobalScope")
+        .parent(scope)
+        .getter("name", |cx, rt, _| {
+            let n = child(cx).map(|c| c.name.clone()).unwrap_or_default();
+            sv(rt, &n)
+        })
+        .method("postMessage", 1, scope_post)
+        .method("close", 0, |cx, _, _| {
+            if let Some(c) = child(cx) {
+                c.closing.set(true);
+            }
+            UNDEF
+        });
+    crate::events::handler_props(ded, &["message", "messageerror"]).plain(rt, reg);
+    Ok(())
+}
+
+/// Ayudantes del serializador; en la ventana, ademas, se ocultan las interfaces de los workers.
+pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
+    let h = rt.eval(SER_JS, "rsm:clone").map_err(|e| cx.jerr(e))?;
+    for (k, name) in [("ser", "wSer"), ("deser", "wDeser")] {
+        let v = get(cx, rt, h, k)?;
+        cx.set_misc(rt, name, v);
+    }
+    let c1 = cx.clone();
+    let kind = rt.new_function("", 1, move |rt, call| Ok(Value::number(kind_of(&c1, rt, call.arg(0)) as f64)));
+    let c2 = cx.clone();
+    let fail = rt.new_function("", 1, move |rt, call| {
+        let m = rt.value_to_string(call.arg(0)).unwrap_or_default();
+        Ok(dom_err(&c2, rt, "DataCloneError", &m))
+    });
+    let hooks = get(cx, rt, h, "hooks")?;
+    call(cx, rt, hooks, Value::UNDEFINED, &[kind, fail])?;
+    if !worker {
+        let g = rt.global_object();
+        for n in WORKER_ONLY {
+            rt.delete_property(g, n).map_err(|e| cx.jerr(e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Todos los nombres propios (cadenas) del global, enumerables o no.
+pub(crate) fn global_names(rt: &mut Runtime) -> Result<Vec<String>, rsm_js::JsError> {
+    let a = rt.eval("Object.getOwnPropertyNames(globalThis)", "rsm:names")?;
+    let keep = rt.root(a);
+    let n = rt.get_property(a, "length")?.as_number().unwrap_or(0.0) as u32;
+    let mut out = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        let v = rt.get_index(a, i)?;
+        out.push(rt.value_to_string(v)?);
+    }
+    drop(keep);
+    Ok(out)
+}
+
+/// Convierte el global en `DedicatedWorkerGlobalScope`: prototipo nuevo y fuera todo lo que
+/// no existe en un worker. `before` son los nombres propios del global antes de registrar
+/// las clases (los del lenguaje).
+pub(crate) fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>) -> Res<()> {
+    let g = rt.global_object();
+    let proto = rt.class_prototype(cx.c().get("DedicatedWorkerGlobalScope"));
+    let f = cx.misc(rt, "setProto");
+    call(cx, rt, f, Value::UNDEFINED, &[g, proto])?;
+    let now = global_names(rt).map_err(|e| cx.jerr(e))?;
+    for name in now {
+        if before.contains(&name) || WORKER_GLOBALS.contains(&name.as_str()) {
+            continue;
+        }
+        rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;
+    }
+    cx.cv.set_budget(link.canvas_budget.clone());
+    *cx.wk.child.borrow_mut() = Some(link);
+    Ok(())
+}

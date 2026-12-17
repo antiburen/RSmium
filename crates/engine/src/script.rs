@@ -101,12 +101,12 @@ impl Script {
     /// Crea la ventana, que se queda con el parser. `doc` es (URL, tipo, codificacion) del
     /// documento y `clock`, el origen de su reloj y el adelanto actual. Falla si el motor JS
     /// no arranca.
-    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration)) -> Result<Script, String> {
+    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration), waker: host::Waker) -> Result<Script, String> {
         let ((url, content_type, charset), (start, ahead)) = (doc, clock);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
         let clock = Rc::new(Clock { start, ahead: Cell::new(ahead) });
-        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), warned: false };
+        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), warned: false, waker, threads: None };
         let options = w::WindowOptions {
             url: url.as_str().to_string(),
             referrer: o.referrer.clone(),
@@ -121,7 +121,7 @@ impl Script {
         };
         let mut window = w::Window::with_parser(Box::new(bridge), options, parser)?;
         let zone: Vec<(i64, i32)> = o.time_zone.iter().map(|c| (c.from_ms, c.offset_min)).collect();
-        window.runtime().set_timezone(&zone);
+        window.set_timezone(&zone);
         Ok(Script { window, loan, q, clock })
     }
 
@@ -178,6 +178,33 @@ struct Bridge {
     clock: Rc<Clock>,
     /// Ya se aviso de que los dialogos no bloquean.
     warned: bool,
+    waker: host::Waker,
+    /// Servicios de los workers, creados con el primero.
+    threads: Option<std::sync::Arc<dyn w::ThreadServices>>,
+}
+
+/// Lo que los workers piden desde su hilo: la criptografia del anfitrion y despertar al motor.
+struct Threads {
+    crypto: std::sync::Arc<dyn host::ThreadCrypto>,
+    waker: host::Waker,
+}
+
+impl w::ThreadServices for Threads {
+    fn random_bytes(&self, out: &mut [u8]) {
+        self.crypto.random_bytes(out);
+    }
+    fn digest(&self, algorithm: w::DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
+        let alg = match algorithm {
+            w::DigestAlgorithm::Sha1 => host::DigestAlg::Sha1,
+            w::DigestAlgorithm::Sha256 => host::DigestAlg::Sha256,
+            w::DigestAlgorithm::Sha384 => host::DigestAlg::Sha384,
+            w::DigestAlgorithm::Sha512 => host::DigestAlg::Sha512,
+        };
+        self.crypto.digest(alg, data)
+    }
+    fn wake(&self) {
+        (self.waker)();
+    }
 }
 
 impl Bridge {
@@ -582,6 +609,13 @@ impl w::Host for Bridge {
 
     fn random_bytes(&mut self, out: &mut [u8]) {
         self.services((), |s| s.random_bytes(out));
+    }
+    fn thread_services(&mut self) -> Option<std::sync::Arc<dyn w::ThreadServices>> {
+        if self.threads.is_none() {
+            let crypto = self.services(None, |s| s.thread_crypto())?;
+            self.threads = Some(std::sync::Arc::new(Threads { crypto, waker: self.waker.clone() }));
+        }
+        self.threads.clone()
     }
     fn digest(&mut self, algorithm: w::DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
         let alg = match algorithm {

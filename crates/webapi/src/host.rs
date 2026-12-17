@@ -9,6 +9,7 @@
 
 use rsm_dom::{Document, NodeId};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Rectangulo en px CSS, relativo al viewport salvo que se indique otra cosa.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -511,6 +512,33 @@ pub trait Host {
         None
     }
 
+    /// Servicios que pueden usarse desde otros hilos (workers). Sin ellos no hay workers:
+    /// `new Worker` lanza `NotSupportedError`.
+    fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>> {
+        None
+    }
+
+    // ---- canvas ----
+    /// Lienzo nuevo para un contexto 2D. Sin el, `getContext('2d')` da un contexto sin pixeles.
+    fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>> {
+        None
+    }
+    /// Imagen actual de un `<img>` (o fotograma de un `<video>`) para dibujarla, y si es del
+    /// mismo origen o paso CORS (si no, contamina el lienzo). `None` si aun no esta decodificada.
+    fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<(crate::Bitmap, bool)> {
+        let _ = (doc, node);
+        None
+    }
+    /// Nuevo contenido de un `<canvas>` (`None`: sin pixeles).
+    fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>) {
+        let _ = (doc, node, frame);
+    }
+    /// Decodifica una imagen (`createImageBitmap(blob)`).
+    fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap> {
+        let _ = bytes;
+        None
+    }
+
     // ---- avisos de mutacion (para `StyleEngine` y el layout) ----
     /// Un nodo (con su subarbol) entro en el arbol.
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {
@@ -550,4 +578,25 @@ pub struct SheetInfo {
     pub title: Option<String>,
     pub media: String,
     pub disabled: bool,
+}
+
+/// Lo que un worker necesita del integrador desde su propio hilo.
+pub trait ThreadServices: Send + Sync {
+    /// Aleatoriedad del sistema (CNG), como [`Host::random_bytes`].
+    fn random_bytes(&self, out: &mut [u8]);
+    fn digest(&self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
+        let _ = (algorithm, data);
+        None
+    }
+    /// Un worker dejo algo para la pagina: el integrador debe volver a consultar
+    /// [`crate::Window::next_wakeup`] (y ejecutar sus tareas) cuanto antes.
+    fn wake(&self);
+    /// Lienzo para un `OffscreenCanvas` del worker.
+    fn canvas_backend(&self) -> Option<Box<dyn crate::CanvasBackend>> {
+        None
+    }
+    fn decode_image(&self, bytes: &[u8]) -> Option<crate::Bitmap> {
+        let _ = bytes;
+        None
+    }
 }
