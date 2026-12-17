@@ -648,6 +648,14 @@ impl Page {
         self.doc.as_ref().map_or((0.0, 0.0), |d| d.view.root_scroll(d.dom.doc()))
     }
 
+    /// Rellena el formulario del campo `field` (el ultimo anunciado con
+    /// [`host::Host::autofill_focus`]). Devuelve los campos rellenados.
+    pub fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize {
+        let n = self.doc.as_mut().map_or(0, |d| d.autofill(field, values));
+        self.sync(host);
+        n
+    }
+
     /// Valor actual de un control de formulario.
     pub fn control_value(&self, node: NodeId) -> Option<String> {
         let d = self.doc.as_ref()?;
@@ -1595,6 +1603,7 @@ impl Doc {
         self.report_rendered_frames(host);
         self.start_wanted(host);
         self.update_text_input(host);
+        self.update_autofill_focus(host);
     }
 
     fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {

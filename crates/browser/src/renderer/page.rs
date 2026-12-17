@@ -420,6 +420,14 @@ impl e::Host for Bridge<'_> {
     fn text_input_state(&mut self, editable: bool, caret: IRect) {
         self.0.text_input_state(editable, rect(caret));
     }
+    fn autofill_focus(&mut self, field: Option<rsm_engine::autofill::FocusedField>) {
+        self.0.autofill_focus(field.and_then(super::autofill::field_out));
+    }
+    fn form_submitted(&mut self, form: rsm_engine::autofill::Submitted) {
+        if let Some(f) = super::autofill::submitted_out(form) {
+            self.0.form_submitted(f);
+        }
+    }
     fn invalidate(&mut self, r: Option<IRect>) {
         self.0.invalidate(r.map(rect));
     }
@@ -681,6 +689,10 @@ impl Engine {
 }
 
 impl PageEngine for Engine {
+    fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(p::autofill::FieldRole, String)]) {
+        self.page.autofill(&mut Bridge(host), field, &super::autofill::values_in(values));
+        self.after(host);
+    }
     fn media_event(&mut self, host: &mut dyn EngineHost, player: p::PlayerId, event: p::MediaEvent) {
         if let Some(u) = media_update(event) {
             self.page.media_event(&mut Bridge(host), player, u);

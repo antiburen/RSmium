@@ -81,6 +81,8 @@ pub(crate) struct Queue {
     /// (elemento, alineacion vertical).
     pub reveal: Vec<(NodeId, crate::input::Align)>,
     pub scrolled: bool,
+    /// Formularios que los scripts enviaron.
+    pub submitted: Vec<NodeId>,
     next_fetch: u64,
 }
 
@@ -572,6 +574,12 @@ impl w::Host for Bridge {
     }
     fn reload(&mut self) {
         self.q.borrow_mut().reload = true;
+    }
+    fn form_submitted(&mut self, form: NodeId) {
+        let mut q = self.q.borrow_mut();
+        if q.submitted.len() < 16 {
+            q.submitted.push(form);
+        }
     }
     fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         self.q.borrow_mut().message(data.len(), Outgoing::Window(target, target_origin.to_string(), data, ports));

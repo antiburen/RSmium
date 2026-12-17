@@ -448,6 +448,11 @@ pub trait Host {
     fn navigate(&mut self, request: NavigationRequest) {
         let _ = request;
     }
+    /// Se va a enviar el formulario `form` (antes de su `navigate`): el integrador puede
+    /// ofrecer guardar la contrasena.
+    fn form_submitted(&mut self, form: NodeId) {
+        let _ = form;
+    }
     /// `postMessage` a otra ventana, ya serializado. `target_origin` es `*` o un origen. El
     /// origen del remitente lo pone el navegador.
     ///

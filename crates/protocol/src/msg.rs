@@ -1,5 +1,6 @@
 //! Mensajes en ambos sentidos, con codificacion versionada y validacion semantica.
 
+use crate::autofill::{AutofillField, FieldRole, SubmittedForm};
 use crate::types::*;
 use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
@@ -77,6 +78,8 @@ wire_enum! {
         PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
         FrameRendered = 64 { page: PageId, rendered: bool },
+        /// Rellena el formulario del campo `field` de `doc` con lo que eligio el usuario.
+        AutofillFill = 90 { page: PageId, doc: DocumentId, field: u32, values: Vec<(FieldRole, String)> },
     }
 }
 
@@ -155,6 +158,10 @@ wire_enum! {
         FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
         /// Videos de la superficie `surface` a partir de su proximo `FrameReady`.
         VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> },
+        /// El foco paso a un campo rellenable (o salio, con `None`).
+        AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> },
+        /// Se va a enviar un formulario con contrasena.
+        FormSubmitted = 91 { page: PageId, doc: DocumentId, form: SubmittedForm },
     }
 }
 
@@ -283,6 +290,7 @@ impl ToRenderer {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            AutofillFill { values, .. } => check(crate::autofill::valid_fill(values), "autorrelleno"),
             FontData { file, shared } => {
                 check(*file < limits::MAX_FONT_FILES, "archivo de fuente")?;
                 check(shared.is_none_or(|(_, len)| len > 0 && len <= limits::MAX_FONT_BYTES), "fuente compartida")
@@ -410,6 +418,8 @@ impl ToBrowser {
             SameDocumentNavigation { url, .. } => check_url(url),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),
+            AutofillFocus { field, .. } => check(field.as_ref().is_none_or(|f| f.rect.is_sane()), "campo de autorrelleno"),
+            FormSubmitted { form, .. } => check(form.is_valid(), "formulario enviado"),
             _ => Ok(()),
         }
     }

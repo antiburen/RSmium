@@ -57,6 +57,8 @@ pub(crate) struct InputState {
     link: Option<String>,
     /// Ultimo estado de edicion comunicado al anfitrion.
     pub text_input: Option<Option<IRect>>,
+    /// Campo de autorrelleno anunciado al anfitrion.
+    pub autofill: crate::autofill::State,
     /// Coincidencia de busqueda mostrada.
     find_id: u32,
     /// Teclas modificadoras y boton izquierdo del ultimo evento, para los de los scripts.
@@ -861,6 +863,7 @@ impl Doc {
         if self.frame.as_ref().is_some_and(|f| f.forms_blocked) {
             return host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
         }
+        self.report_submission(host, form);
         let target = s.target.clone().or(self.default_target.clone());
         let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
         let req = NavigationRequest {

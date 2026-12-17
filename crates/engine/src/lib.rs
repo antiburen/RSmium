@@ -16,6 +16,7 @@
 //!   vida de los scripts.
 
 mod anim;
+pub mod autofill;
 mod canvas2d;
 pub mod compose;
 mod controls;

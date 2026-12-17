@@ -6,6 +6,7 @@
 //! navegador al confirmar la navegacion) y que peticiones tiene abiertas. Un mensaje
 //! malformado o imposible expulsa al renderer.
 
+mod autofill;
 pub mod broker;
 pub mod embed;
 pub mod fonts;
@@ -63,6 +64,8 @@ pub struct HostConfig {
     pub log_console: bool,
     /// Procesos de medios y salida de audio.
     pub media: media::MediaConfig,
+    /// Admite el gestor de contrasenas en `http://` de loopback (solo pruebas).
+    pub autofill_loopback_http: bool,
 }
 
 impl Default for HostConfig {
@@ -80,6 +83,7 @@ impl Default for HostConfig {
             max_font_requests: 512,
             log_console: false,
             media: media::MediaConfig::default(),
+            autofill_loopback_http: false,
         }
     }
 }
@@ -203,6 +207,12 @@ pub enum PageEvent {
     VideoFrame { page: PageId },
     /// Un video de la pagina pide ocupar toda la pantalla, o deja de hacerlo.
     Fullscreen { page: PageId, on: bool },
+    /// El foco del teclado paso a un campo rellenable del documento `doc` de `frame` (la propia
+    /// pestana o uno de sus marcos), o salio de el. `origin` lo fijo el navegador; la caja ya
+    /// esta en coordenadas de la pestana.
+    AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin },
+    /// Se envio un formulario con contrasena en un documento que admite el autorrelleno.
+    FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool },
 }
 
 /// Memoria de un proceso renderer.
@@ -1042,6 +1052,8 @@ impl Processes {
             | B::PortClose { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
             | B::NavigateFrame { page, doc, .. }
+            | B::AutofillFocus { page, doc, .. }
+            | B::FormSubmitted { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. } => (*page, Some(*doc)),
             B::FramePlacements { page, .. } => (*page, None),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => return,
@@ -1100,6 +1112,8 @@ impl Processes {
             B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, .. } => {
                 return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, user_gesture, replace, out);
             }
+            B::AutofillFocus { doc, field, .. } => return self.on_autofill_focus(page, doc, field, out),
+            B::FormSubmitted { form, .. } => return self.on_form_submitted(page, form, out),
             _ => {}
         }
         let p = self.pages.get_mut(&page).expect("pagina existe");
@@ -1371,6 +1385,7 @@ impl Processes {
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } => {}
+            B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }
 }

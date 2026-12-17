@@ -438,6 +438,14 @@ pub trait Host {
     fn set_fullscreen(&mut self, on: bool) {
         let _ = on;
     }
+    /// El foco paso a un campo que se puede autorrellenar (o salio de el, con `None`).
+    fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>) {
+        let _ = field;
+    }
+    /// Se va a enviar un formulario con contrasena.
+    fn form_submitted(&mut self, form: crate::autofill::Submitted) {
+        let _ = form;
+    }
 }
 
 /// Modo de la descarga de un medio (atributo `crossorigin`).

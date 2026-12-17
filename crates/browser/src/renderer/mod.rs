@@ -5,6 +5,7 @@
 //! dibujar; el compositor ([`compositor`]) lo rasteriza, lo desplaza y lo lleva a la superficie
 //! compartida sin depender del principal.
 
+mod autofill;
 pub mod compositor;
 pub mod engine;
 pub mod fonts;
@@ -283,6 +284,12 @@ impl EngineHost for PageCtx {
     fn text_input_state(&mut self, editable: bool, caret: Rect) {
         self.out.push(ToBrowser::TextInputState { page: self.id, editable, caret });
     }
+    fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>) {
+        self.out.push(ToBrowser::AutofillFocus { page: self.id, doc: self.doc, field });
+    }
+    fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm) {
+        self.out.push(ToBrowser::FormSubmitted { page: self.id, doc: self.doc, form });
+    }
     fn invalidate(&mut self, _rect: Option<Rect>) {
         // Que zonas cambian lo averigua el compositor al comparar.
         self.dirty = true;
@@ -517,6 +524,7 @@ impl Process {
             | T::FrameMessage { page, .. }
             | T::PortMessage { page, .. }
             | T::FrameRendered { page, .. }
+            | T::AutofillFill { page, .. }
             | T::RestoreSameDocument { page, .. } => *page,
         };
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
@@ -558,6 +566,7 @@ impl Process {
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
+            T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {
                 e.script_context(h, ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms });
             }

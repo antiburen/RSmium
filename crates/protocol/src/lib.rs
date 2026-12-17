@@ -7,6 +7,7 @@
 //! El renderer es hostil: que un mensaje se decodifique no lo hace legitimo; el navegador
 //! comprueba ademas que la pagina, el documento y la peticion le pertenecen.
 
+pub mod autofill;
 pub mod media;
 pub mod msg;
 pub mod types;

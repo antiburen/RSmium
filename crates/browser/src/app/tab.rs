@@ -16,6 +16,8 @@ pub enum Internal {
     Downloads,
     Settings,
     ClearData,
+    Passwords,
+    Addresses,
 }
 
 impl Internal {
@@ -28,8 +30,11 @@ impl Internal {
             "historial" | "history" => Internal::History,
             "marcadores" | "bookmarks" => Internal::Bookmarks,
             "descargas" | "downloads" => Internal::Downloads,
+            "contrasenas" | "passwords" => Internal::Passwords,
             "ajustes" | "settings" => {
-                if u.path().contains("borrar") {
+                if u.path().contains("direcciones") {
+                    Internal::Addresses
+                } else if u.path().contains("borrar") {
                     Internal::ClearData
                 } else {
                     Internal::Settings
@@ -47,6 +52,8 @@ impl Internal {
             Internal::Downloads => "rsm://descargas/",
             Internal::Settings => "rsm://ajustes/",
             Internal::ClearData => "rsm://ajustes/borrar",
+            Internal::Passwords => "rsm://contrasenas/",
+            Internal::Addresses => "rsm://ajustes/direcciones",
         }
     }
 }

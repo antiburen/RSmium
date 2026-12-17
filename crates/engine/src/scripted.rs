@@ -413,6 +413,11 @@ impl Doc {
         if q.reload {
             host.reload();
         }
+        for form in q.submitted {
+            if self.dom.doc().get(form).is_some() {
+                self.report_submission(host, form);
+            }
+        }
         for n in q.navigations {
             let method = if n.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };
             let target = trim(&n.target).to_ascii_lowercase();

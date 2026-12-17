@@ -7,6 +7,7 @@
 //! Hilos: [`EventLoop`] y [`Window`] pertenecen al hilo que los crea (no son `Send`).
 //! [`EventLoopProxy`] si lo es y sirve para despertar el bucle desde otro hilo.
 
+pub mod auth;
 pub mod clipboard;
 pub mod dialog;
 mod types;

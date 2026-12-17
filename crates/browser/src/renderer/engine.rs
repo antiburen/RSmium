@@ -159,6 +159,14 @@ pub trait EngineHost {
     fn media_close(&mut self, player: PlayerId);
     /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
     fn set_fullscreen(&mut self, on: bool);
+    /// El foco paso a un campo rellenable (o salio, con `None`).
+    fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>) {
+        let _ = field;
+    }
+    /// Se va a enviar un formulario con contrasena.
+    fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm) {
+        let _ = form;
+    }
 }
 
 /// Lo que un documento pide cargar en uno de sus marcos.
@@ -243,6 +251,10 @@ pub trait PageEngine {
     /// La rueda ya la atendio el compositor: solo falta que la vean los scripts.
     fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent) {
         let _ = (host, event);
+    }
+    /// Rellena el formulario del campo `field` con lo que eligio el usuario en el navegador.
+    fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)]) {
+        let _ = (host, field, values);
     }
     /// Memoria propia aproximada en bytes (diagnostico).
     fn memory_bytes(&self) -> usize {
