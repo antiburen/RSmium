@@ -61,7 +61,7 @@ fn links_navigate_with_the_right_disposition() {
     assert_eq!(t.host.same_document, ["https://example.test/dir/page.html#fin"]);
     assert!(t.page.scroll_position().1 > 1000.0);
     assert!(t.rect("fin")[1] < 600.0);
-    t.page.restore_same_document(&mut t.host, "https://example.test/dir/page.html");
+    t.page.restore_same_document(&mut t.host, "https://example.test/dir/page.html", 0);
     assert_eq!(t.page.scroll_position().1, 0.0);
 }
 

@@ -466,6 +466,9 @@ impl Fetcher {
                 h.append("sec-fetch-user", "?1");
             }
             h.append("sec-fetch-dest", self.req.destination.as_str());
+            if !self.author_headers.contains("priority") {
+                h.append("priority", self.req.destination.priority());
+            }
         }
         if self.req.destination.is_navigation() {
             h.append("upgrade-insecure-requests", "1");

@@ -36,6 +36,7 @@ mod page;
 mod paint;
 mod pictures;
 mod pool;
+mod preload;
 mod script;
 mod scripted;
 mod selection;

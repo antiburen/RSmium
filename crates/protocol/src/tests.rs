@@ -46,10 +46,12 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::PermissionReply { page: 1, request: 2, granted: false },
         ToRenderer::CookieReply { page: 1, request: 3, cookies: "a=b".into() },
         ToRenderer::StorageReply { page: 1, request: 3, result: StorageResult::Keys { keys: vec!["k".into()] } },
-        ToRenderer::RestoreSameDocument { page: 1, doc: 9, url: "https://example.org/#x".into() },
+        ToRenderer::RestoreSameDocument { page: 1, doc: 9, url: "https://example.org/#x".into(), index: 2 },
         ToRenderer::SetColorScheme { scheme: ColorScheme::Light },
         ToRenderer::Ping { seq: 5 },
         ToRenderer::Shutdown {},
+        ToRenderer::Freeze { page: 3 },
+        ToRenderer::Thaw { page: 3 },
         ToRenderer::Environment { reduced_motion: true, time_zone: vec![(0, 60), (1_711_846_800_000, 120)], languages: vec!["es-ES".into(), "es".into()] },
         ToRenderer::ScriptContext {
             page: 1,
@@ -132,6 +134,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::HistoryGo { page: 1, doc: 2, delta: -1 },
         ToBrowser::Reload { page: 1, doc: 2 },
         ToBrowser::FrameRequest { page: 1 },
+        ToBrowser::Frozen { page: 1, doc: 2, ok: true },
     ]
 }
 

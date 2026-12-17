@@ -141,6 +141,9 @@ pub struct StyleEngine {
     removed: Option<Vec<NodeId>>,
     /// Hojas de los arboles de sombra y las adoptadas por el documento.
     scoped: crate::shadow::Scoped,
+    /// Hojas anadidas o retiradas desde la ultima pasada que solo pueden afectar a los
+    /// elementos con alguno de estos nombres (ver [`sheet_subject_keys`]).
+    sheet_keys: Option<FastMap<u32, ()>>,
 }
 
 /// Numeracion de las pasadas, comun a todos los motores para que no se confundan.
@@ -603,6 +606,7 @@ impl StyleEngine {
             restyled: None,
             removed: Some(Vec::new()),
             scoped: Default::default(),
+            sheet_keys: None,
         }
     }
 
@@ -662,8 +666,8 @@ impl StyleEngine {
     pub fn add_sheet(&mut self, sheet: Rc<StyleSheet>, origin: Origin) -> SheetId {
         let id = SheetId(self.next_sheet);
         self.next_sheet += 1;
+        self.sheet_changed(&sheet);
         self.sheets.push((id, sheet, origin));
-        self.sheets_changed();
         id
     }
 
@@ -677,15 +681,31 @@ impl StyleEngine {
         let id = SheetId(self.next_sheet);
         self.next_sheet += 1;
         let at = self.sheets.iter().position(|s| s.0 == before).unwrap_or(self.sheets.len());
+        self.sheet_changed(&sheet);
         self.sheets.insert(at, (id, sheet, origin));
-        self.sheets_changed();
         id
     }
 
     pub fn remove_sheet(&mut self, id: SheetId) -> Option<Rc<StyleSheet>> {
         let at = self.sheets.iter().position(|s| s.0 == id)?;
-        self.sheets_changed();
-        Some(self.sheets.remove(at).1)
+        let sheet = self.sheets.remove(at).1;
+        self.sheet_changed(&sheet);
+        Some(sheet)
+    }
+
+    /// Se anadio o retiro `sheet`. Si todas sus reglas exigen al sujeto algun nombre, solo hay
+    /// que recalcular los elementos que lo tienen (y lo que hereden de ellos), no el documento
+    /// entero: en una pagina que va anadiendo `<style>` con sus scripts, cada hoja costaba un
+    /// recalculo completo.
+    fn sheet_changed(&mut self, sheet: &StyleSheet) {
+        let targeted = !self.dirty.all && (self.stylist.is_some() || self.sheet_keys.is_some());
+        match sheet_subject_keys(sheet).filter(|_| targeted) {
+            Some(keys) => {
+                self.stylist = None;
+                self.sheet_keys.get_or_insert_with(FastMap::default).extend(keys);
+            }
+            None => self.sheets_changed(),
+        }
     }
 
     pub fn sheet(&self, id: SheetId) -> Option<&Rc<StyleSheet>> {
@@ -700,6 +720,7 @@ impl StyleEngine {
 
     fn sheets_changed(&mut self) {
         self.stylist = None;
+        self.sheet_keys = None;
         self.invalidate_all();
     }
 
@@ -717,9 +738,20 @@ impl StyleEngine {
     fn ensure_stylist(&mut self, doc: &Document) -> Rc<Stylist> {
         let quirks = doc.quirks_mode == QuirksMode::Quirks;
         if self.stylist.is_none() || self.stylist_quirks != quirks {
+            let same_quirks = self.stylist_quirks == quirks;
             self.stylist = Some(Rc::new(self.build_stylist(quirks)));
             self.stylist_quirks = quirks;
-            self.dirty.all = true;
+            match self.sheet_keys.take() {
+                // Solo cambiaron hojas cuyas reglas exigen nombres: se recalculan esos.
+                Some(keys) if same_quirks && !self.dirty.all && !doc.has_shadow_trees() => {
+                    for n in doc.descendants(doc.root()) {
+                        if doc.element(n).is_some_and(|e| has_name(&keys, e)) {
+                            self.mark(n, false);
+                        }
+                    }
+                }
+                _ => self.dirty.all = true,
+            }
         }
         self.stylist.clone().unwrap_or_default()
     }
@@ -761,10 +793,8 @@ impl StyleEngine {
 
     fn apply_flags(&mut self, doc: &Document, node: NodeId, flags: u8) {
         if flags & DEP_HAS != 0 {
-            let parent = doc.get(node).and_then(|n| n.parent());
-            if self.stylist.as_ref().is_none_or(|s| s.deps.has_anchor(doc, parent)) {
-                return self.invalidate_all();
-            }
+            let n = doc.get(node);
+            self.invalidate_has(doc, n.and_then(|n| n.parent()), n.and_then(|n| n.prev_sibling()));
         }
         if flags & DEP_ALL_SIBLINGS != 0
             && !self.dirty.all
@@ -801,7 +831,11 @@ impl StyleEngine {
         let deps = &stylist.deps;
         let new = doc.attr(node, name);
         // El propio elemento siempre: el atributo puede ser de presentacion o `style`.
-        let mut flags = DEP_SELF | deps.attr(&name.to_ascii_lowercase());
+        let lower = name.to_ascii_lowercase();
+        let mut flags = DEP_SELF | deps.attr(&lower);
+        // Nombres que cambiaron, para acotar a quien afecta en el subarbol.
+        let mut keys = vec![crate::stylist::attr_key(&lower)];
+        let mut whole = false;
         match name {
             "class" => {
                 let (old, new) = (old.unwrap_or(""), new.unwrap_or(""));
@@ -812,21 +846,45 @@ impl StyleEngine {
                     .chain(new.split_ascii_whitespace().filter(|c| !has(old, c)));
                 for c in changed.take(MAX_SELECTOR_PARTS) {
                     flags |= deps.class(c);
+                    keys.push(crate::stylist::class_key(c));
                 }
             }
-            "id" => flags |= deps.id(old.unwrap_or("")) | deps.id(new.unwrap_or("")),
+            "id" => {
+                flags |= deps.id(old.unwrap_or("")) | deps.id(new.unwrap_or(""));
+                keys.extend([crate::stylist::id_key(old.unwrap_or("")), crate::stylist::id_key(new.unwrap_or(""))]);
+            }
             // Atributos que heredan los descendientes o que estos consultan.
-            "cellpadding" | "dir" | "lang" => flags |= DEP_SUBTREE,
+            "cellpadding" | "dir" | "lang" => {
+                flags |= DEP_SUBTREE;
+                whole = true;
+            }
             _ => {}
         }
-        let flags = flags | self.shadow_flags(doc, node);
+        let shadow = self.shadow_flags(doc, node);
+        whole |= shadow != 0 || doc.has_shadow_trees();
+        let mut flags = flags | shadow;
+        // Del subarbol, solo los que pueden ser sujeto de los selectores afectados.
+        if flags & DEP_SUBTREE != 0
+            && !whole
+            && !self.dirty.all
+            && let Some(targets) = deps.subtree_targets(&keys)
+        {
+            flags &= !DEP_SUBTREE;
+            if !targets.is_empty() {
+                for d in doc.descendants(node) {
+                    if doc.element(d).is_some_and(|e| crate::stylist::has_name(&targets, e)) {
+                        self.mark(d, false);
+                    }
+                }
+            }
+        }
         self.apply_flags(doc, node, flags);
     }
 
     /// Avisa de que cambiaron los indicadores de estado de un elemento.
     pub fn state_changed(&mut self, doc: &Document, node: NodeId, changed: StateFlags) {
         let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
-        let mut flags = stylist.deps.state(changed);
+        let mut flags = doc.element(node).map_or_else(|| stylist.deps.state(changed), |e| stylist.deps.state_of(e, changed));
         if flags != 0 || !self.scoped.sheets.is_empty() {
             flags |= self.shadow_flags(doc, node);
         }
@@ -843,6 +901,41 @@ impl StyleEngine {
         if related { DEP_SELF | DEP_SUBTREE } else { 0 }
     }
 
+    /// Algo cambio bajo `parent`, tras `prev`, que puede cambiar el resultado de algun `:has()`.
+    /// Solo pueden cambiar los de sus ancestros y, si algun `:has()` mira a hermanos, los de los
+    /// hermanos anteriores de cada uno: se marcan los que podrian ser el ancla, en vez de todo
+    /// el documento.
+    fn invalidate_has(&mut self, doc: &Document, parent: Option<NodeId>, prev: Option<NodeId>) {
+        let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
+        let deps = &stylist.deps;
+        let Some((siblings, subtree)) = deps.has_reach() else { return self.invalidate_all() };
+        let (mut cur, mut before, mut seen) = (parent, prev, 0usize);
+        loop {
+            if siblings {
+                while let Some(s) = before {
+                    seen += 1;
+                    if doc.element(s).is_some_and(|e| deps.may_anchor(e)) {
+                        self.mark(s, subtree);
+                    }
+                    before = doc.get(s).and_then(|n| n.prev_sibling());
+                    if seen > MAX_HAS_INVALIDATION {
+                        return self.invalidate_all();
+                    }
+                }
+            }
+            let Some(a) = cur else { break };
+            seen += 1;
+            if doc.element(a).is_some_and(|e| deps.may_anchor(e)) {
+                self.mark(a, subtree);
+            }
+            if seen > MAX_HAS_INVALIDATION {
+                return self.invalidate_all();
+            }
+            before = doc.get(a).and_then(|n| n.prev_sibling());
+            cur = doc.get(a).and_then(|n| n.parent());
+        }
+    }
+
     /// Marca los hermanos a los que puede afectar que cambie lo que hay entre `prev` y
     /// `next` (un nodo insertado o retirado), y al padre si depende de su contenido.
     fn structure_changed(
@@ -855,8 +948,8 @@ impl StyleEngine {
     ) {
         let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
         let deps = &stylist.deps;
-        if deps.has && deps.has_anchor(doc, parent) && deps.may_affect_has(doc, node, next) {
-            return self.invalidate_all();
+        if deps.has && deps.may_affect_has(doc, node, next) {
+            self.invalidate_has(doc, parent, prev);
         }
         if deps.empty
             && let Some(p) = parent.filter(|p| doc.element(*p).is_some())
@@ -932,8 +1025,9 @@ impl StyleEngine {
     /// Avisa de que cambio el texto contenido directamente en `parent` (afecta a `:empty`).
     pub fn text_changed(&mut self, doc: &Document, parent: NodeId) {
         let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
-        if stylist.deps.has && stylist.deps.empty && stylist.deps.has_anchor(doc, Some(parent)) {
-            return self.invalidate_all();
+        if stylist.deps.has && stylist.deps.empty {
+            let n = doc.get(parent);
+            self.invalidate_has(doc, n.and_then(|n| n.parent()), n.and_then(|n| n.prev_sibling()));
         }
         if stylist.deps.empty && doc.element(parent).is_some() {
             self.mark(parent, false);

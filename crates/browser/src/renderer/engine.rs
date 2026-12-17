@@ -174,7 +174,12 @@ pub trait PageEngine {
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool) {}
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
-    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str) {}
+    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {}
+    /// Cache de ida y vuelta: `true` si el documento admite quedarse congelado.
+    fn freeze(&mut self, host: &mut dyn EngineHost) -> bool {
+        false
+    }
+    fn thaw(&mut self, host: &mut dyn EngineHost) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.
     fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext) {}
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {}

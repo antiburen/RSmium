@@ -182,6 +182,8 @@ pub enum PageEvent {
     /// `location.reload()` de la pagina.
     Reload { page: PageId },
     Gone { page: PageId, reason: GoneReason },
+    /// Respuesta a [`Processes::freeze`].
+    Frozen { page: PageId, ok: bool },
     /// La pagina empezo o dejo de emitir sonido.
     Audible { page: PageId, audible: bool },
     /// Hay un fotograma de video nuevo que componer en la pagina.
@@ -652,6 +654,32 @@ impl Processes {
         data.chunks(limits::MAX_DATA_CHUNK).all(|c| self.send_page(page, ToRenderer::DocumentData { page, doc, data: rsm_protocol::Bytes(c.to_vec()) }))
     }
 
+    /// Documento actual de una pagina.
+    pub fn page_doc(&self, page: PageId) -> Option<DocumentId> {
+        self.pages.get(&page).map(|p| p.doc)
+    }
+
+    /// Cache de ida y vuelta: oculta la pagina y le pide que se congele (responde con
+    /// [`PageEvent::Frozen`]).
+    pub fn freeze(&mut self, page: PageId) {
+        self.set_visible(page, false);
+        self.send_page(page, ToRenderer::Freeze { page });
+    }
+
+    /// Saca una pagina de la cache de ida y vuelta; el llamante la hace visible antes.
+    pub fn thaw(&mut self, page: PageId) {
+        self.send_page(page, ToRenderer::Thaw { page });
+    }
+
+    /// Vuelve a la entrada `index` del historial del documento `doc`, que sigue en la pagina.
+    pub fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool {
+        let Some(p) = self.pages.get_mut(&page).filter(|p| p.doc == doc) else { return false };
+        if let Some(c) = p.ctx.as_mut() {
+            c.url = url.clone();
+        }
+        self.send_page(page, ToRenderer::RestoreSameDocument { page, doc, url: url.as_str().into(), index })
+    }
+
     pub fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>) {
         self.send_page(page, ToRenderer::DocumentEnd { page, doc, error });
     }
@@ -967,7 +995,8 @@ impl Processes {
             | B::MediaOpen { page, doc, .. }
             | B::HistoryGo { page, doc, .. }
             | B::Reload { page, doc, .. }
-            | B::SameDocumentNavigation { page, doc, .. } => (*page, Some(*doc)),
+            | B::SameDocumentNavigation { page, doc, .. }
+            | B::Frozen { page, doc, .. } => (*page, Some(*doc)),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => return,
         };
         let Some(p) = self.pages.get(&page) else {
@@ -1214,6 +1243,7 @@ impl Processes {
                 }
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
+            B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
         }
     }

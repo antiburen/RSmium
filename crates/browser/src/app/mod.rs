@@ -1,5 +1,6 @@
 //! Aplicacion: ventanas, pestanas, navegacion, descargas, perfil y bucle de eventos.
 
+mod bfcache;
 pub mod cmd;
 pub mod nav;
 pub mod omnibox;
@@ -406,8 +407,14 @@ impl App {
             self.last_mem = Instant::now();
             let low = self.low_mem.as_ref().is_some_and(|m| m.is_low().unwrap_or(false)) || rsm_sys::system::memory_status().is_ok_and(|m| m.load_percent >= 92);
             if low {
-                self.discard_one();
+                // Antes que descartar pestanas, lo que solo sirve para volver atras.
+                if self.windows.iter().any(|w| w.tabs.iter().any(|t| !t.bfcache.is_empty())) {
+                    self.evict_all_bfcache();
+                } else {
+                    self.discard_one();
+                }
             }
+            self.prune_bfcache();
         }
         if let Some(mut r) = self.test.take() {
             let done = r.step(self, el);
@@ -530,7 +537,7 @@ impl App {
             let t = self.new_tab(w, i, false);
             let tab = &mut self.windows[w].tabs[t];
             tab.pinned = st.pinned;
-            tab.commit_entry(Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false }, Transition::Generated, false);
+            tab.commit_entry(Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false, doc: None }, Transition::Generated, false);
             // Restauradas sin cargar: ninguna conexion al arrancar.
             tab.view = match Internal::from_url(&url) {
                 Some(i) => View::Internal(i),
@@ -598,6 +605,9 @@ impl App {
         }
         if let Some(p) = t.page {
             self.s.procs.close_page(p);
+        }
+        for c in &t.bfcache {
+            self.s.procs.close_page(c.page);
         }
     }
 
@@ -709,6 +719,7 @@ impl App {
 
     /// Descarta una pestana inactiva: termina su pagina y la recarga al activarla.
     pub fn discard(&mut self, w: usize, t: usize) {
+        self.evict_tab_bfcache(w, t);
         let tab = &mut self.windows[w].tabs[t];
         if let Some(p) = tab.page.take() {
             self.s.procs.close_page(p);
@@ -756,7 +767,7 @@ impl App {
         if let Some(p) = tab.page.take() {
             self.s.procs.close_page(p);
         }
-        tab.commit_entry(Entry { url, title: s::internal_title(i).into(), favicon: None, post: false }, tr, false);
+        tab.commit_entry(Entry { url, title: s::internal_title(i).into(), favicon: None, post: false, doc: None }, tr, false);
         tab.view = View::Internal(i);
         tab.security = Security::Internal;
         tab.loading = false;
@@ -817,7 +828,7 @@ impl App {
             self.s.procs.close_page(p);
         }
         let dangerous = matches!(kind, ErrorKind::Cert { .. });
-        tab.commit_entry(Entry { url, title: String::new(), favicon: None, post: false }, tr, false);
+        tab.commit_entry(Entry { url, title: String::new(), favicon: None, post: false, doc: None }, tr, false);
         tab.view = View::Error(kind);
         tab.security = if dangerous { Security::Dangerous } else { Security::None };
         tab.loading = false;
@@ -850,7 +861,23 @@ impl App {
             return;
         }
         let j = j as usize;
+        if self.restore_cached(w, t, j) {
+            return;
+        }
+        let tab = &self.windows[w].tabs[t];
         let url = tab.entries[j].url.clone();
+        // Otra entrada del mismo documento: `popstate`, sin recargar nada.
+        if let Some((page, doc, index)) = tab.same_document_index(j) {
+            self.cancel_nav(w, t);
+            if self.s.procs.restore_same_document(page, doc, &url, index) {
+                let tab = &mut self.windows[w].tabs[t];
+                tab.index = Some(j);
+                tab.loading = tab.nav.is_some();
+                self.windows[w].redraw();
+                self.session_dirty = true;
+                return;
+            }
+        }
         match Internal::from_url(&url) {
             Some(int) => self.navigate_internal(w, t, int, Transition::BackForward(j)),
             None => self.navigate(w, t, url, Transition::BackForward(j), None),
@@ -1003,6 +1030,14 @@ impl App {
         if Self::should_download(&head) {
             return self.start_download(w, t, &head, decide);
         }
+        // El documento que se deja, a la cache de ida y vuelta si puede (no al recargar ni al
+        // sustituir la entrada).
+        let park = self.windows[w].tabs[t].nav.as_ref().is_some_and(|n| !n.replace && n.transition != Transition::Reload);
+        let old = self.windows[w].tabs[t].page;
+        let held = old.and_then(|p| self.s.procs.content(p).cloned());
+        if park {
+            self.park_current(w, t);
+        }
         // Renderer del sitio de la URL final.
         let key = SiteKey::for_url(&head.url, incog);
         let host = head.url.host_str().unwrap_or("").to_string();
@@ -1049,6 +1084,8 @@ impl App {
         };
         let win = &mut self.windows[w];
         let tb = &mut win.tabs[t];
+        // Con otra pagina, lo ultimo de la anterior sigue a la vista hasta su primer fotograma.
+        tb.held = held.filter(|_| old != Some(page)).map(|i| (i, Instant::now()));
         tb.page = Some(page);
         tb.audible = false;
         if tb.muted {
@@ -1061,7 +1098,8 @@ impl App {
             n.cancel = None;
         }
         let url = head.url.clone();
-        tb.commit_entry(Entry { url: url.clone(), title: String::new(), favicon: None, post: false }, tr, replace);
+        tb.commit_entry(Entry { url: url.clone(), title: String::new(), favicon: None, post: false, doc: Some((page, doc)) }, tr, replace);
+        tb.cacheable = matches!(url.scheme(), "http" | "https") && !head.headers.get_list("cache-control").iter().any(|d| d.trim().eq_ignore_ascii_case("no-store"));
         tb.view = View::Web;
         tb.security = match url.scheme() {
             "https" => head.security.tls.clone().map_or(Security::None, |i| Security::Secure(Box::new(i))),
@@ -1088,6 +1126,7 @@ impl App {
         }
         win.redraw();
         self.session_dirty = true;
+        self.prune_bfcache();
     }
 
     fn start_download(&mut self, w: usize, t: usize, head: &rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
@@ -1186,13 +1225,20 @@ impl App {
             | PageEvent::Audible { page, .. }
             | PageEvent::Fullscreen { page, .. }
             | PageEvent::VideoFrame { page }
-            | PageEvent::Gone { page, .. } => *page,
+            | PageEvent::Gone { page, .. }
+            | PageEvent::Frozen { page, .. } => *page,
         };
+        if let PageEvent::Frozen { ok, .. } = e {
+            return self.on_frozen(page, ok);
+        }
         let Some((w, t)) = self.find_page(page) else { return };
         let active = self.windows[w].active == t;
         let incog = self.windows[w].incognito;
         match e {
             PageEvent::Frame { damage, .. } => {
+                if self.windows[w].tabs[t].held.take().is_some() {
+                    self.windows[w].redraw();
+                }
                 if active {
                     let win = &mut self.windows[w];
                     let (cx, cy, _, _) = win.layout.content_px;
@@ -1348,8 +1394,8 @@ impl App {
             }
             PageEvent::SameDocument { url, replace, .. } => {
                 let tb = &mut self.windows[w].tabs[t];
-                let title = tb.entry().map(|e| e.title.clone()).unwrap_or_default();
-                tb.commit_entry(Entry { url, title, favicon: tb.favicon().cloned(), post: false }, Transition::Link, replace);
+                let (title, doc) = tb.entry().map(|e| (e.title.clone(), e.doc)).unwrap_or_default();
+                tb.commit_entry(Entry { url, title, favicon: tb.favicon().cloned(), post: false, doc }, Transition::Link, replace);
                 self.windows[w].damage_strip();
             }
             PageEvent::TextInput { editable, caret, .. } => {
@@ -1364,6 +1410,7 @@ impl App {
             }
             PageEvent::HistoryGo { delta, .. } => self.go_history(w, t, delta),
             PageEvent::Reload { .. } => self.reload(w, t, false),
+            PageEvent::Frozen { .. } => {}
             PageEvent::Unresponsive { hung, .. } => {
                 self.windows[w].tabs[t].hung = hung;
                 self.windows[w].redraw();
@@ -1867,6 +1914,8 @@ impl App {
             _ => i64::MAX / 2,
         };
         let since = profile::now().saturating_sub(secs);
+        // Las paginas congeladas guardan copias de cookies y almacenamiento.
+        self.evict_all_bfcache();
         if flags & 1 != 0 && !incognito {
             self.s.profile.history.clear_since(since);
             self.s.profile.dirty_history = true;

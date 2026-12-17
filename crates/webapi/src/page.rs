@@ -28,6 +28,9 @@ pub(crate) struct PageState {
     pub console_counts: std::collections::HashMap<String, u32>,
     pub console_timers: std::collections::HashMap<String, f64>,
     pub scroll_restoration_manual: bool,
+    /// Entrada del historial de este documento en la que esta (0, la que lo cargo) y cuantas tiene.
+    pub history_pos: u32,
+    pub history_len: u32,
     pub net: crate::net::NetState,
     pub media: crate::media::Pending,
     pub blob_urls: std::collections::HashMap<String, (String, std::rc::Rc<[u8]>)>,
@@ -58,6 +61,8 @@ impl PageState {
             console_counts: Default::default(),
             console_timers: Default::default(),
             scroll_restoration_manual: false,
+            history_pos: 0,
+            history_len: 1,
             net: Default::default(),
             media: Default::default(),
             blob_urls: Default::default(),

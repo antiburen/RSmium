@@ -39,8 +39,9 @@ wire_enum! {
         PermissionReply = 22 { page: PageId, request: RequestId, granted: bool },
         CookieReply = 23 { page: PageId, request: RequestId, cookies: String },
         StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult },
-        /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`).
-        RestoreSameDocument = 25 { page: PageId, doc: DocumentId, url: String },
+        /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`). `index`:
+        /// posicion de la entrada entre las del documento, empezando por la que lo cargo.
+        RestoreSameDocument = 25 { page: PageId, doc: DocumentId, url: String, index: u32 },
         SetColorScheme = 26 { scheme: ColorScheme },
         Ping = 27 { seq: u32 },
         Shutdown = 28 {},
@@ -61,6 +62,11 @@ wire_enum! {
         MediaEvent = 32 { page: PageId, player: PlayerId, event: MediaEvent },
         /// Formatos de medios que el sistema decodifica de verdad (ver `rsm_media::mime`).
         MediaFormats = 33 { formats: Vec<String> },
+        /// Cache de ida y vuelta: la pagina deja de ejecutar tareas, temporizadores y red hasta
+        /// `Thaw`, si su documento lo admite (responde con `Frozen`).
+        Freeze = 48 { page: PageId },
+        /// La pagina congelada vuelve a mostrarse (`pageshow` con `persisted`).
+        Thaw = 49 { page: PageId },
     }
 }
 
@@ -114,6 +120,8 @@ wire_enum! {
         Fullscreen = 30 { page: PageId, on: bool },
         /// Videos de la superficie `surface` a partir de su proximo `FrameReady`.
         VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> },
+        /// Respuesta a `Freeze`: `ok` si el documento quedo congelado; si no, sigue como estaba.
+        Frozen = 48 { page: PageId, doc: DocumentId, ok: bool },
     }
 }
 

@@ -61,7 +61,14 @@ pub(crate) const DEP_ALL_SIBLINGS: u8 = 16;
 #[derive(Default)]
 pub(crate) struct Deps {
     names: FastMap<u32, u8>,
+    /// Estados de los que depende cada alcance en cualquier elemento.
     states: [u32; 5],
+    /// Estados de los que depende cada alcance solo en los elementos con ese nombre: el
+    /// compuesto que pide el estado exige tambien una etiqueta, id, clase o atributo. Asi,
+    /// `.menu:hover .x` no recalcula todo el documento cuando cambia el `:hover` de `<body>`.
+    state_names: [FastMap<u32, u32>; 5],
+    /// Nombre que exige el compuesto que se esta registrando.
+    cur_key: Option<u32>,
     /// Hay selectores que dependen de los hermanos anteriores (`+`, `~`, `:nth-child`...).
     pub forward: bool,
     /// Hay selectores que dependen de los hermanos posteriores (`:last-child`...).
@@ -80,10 +87,23 @@ pub(crate) struct Deps {
     /// Nombres (etiqueta, id, clase o atributo) sin los que ningun otro compuesto de `:has()`
     /// puede cumplirse.
     has_keys: FastMap<u32, ()>,
-    /// Nombres de los elementos que llevan un `:has()`, si todos tienen alguno y miran solo a
-    /// sus descendientes (`anchor_any` indica que no es asi).
-    anchor_keys: FastMap<u32, ()>,
-    anchor_any: bool,
+    /// Nombres de los compuestos que llevan un `:has()`, mire a donde mire, y si alguno no
+    /// exige ninguno: quien puede ser el ancla de un `:has()`.
+    has_subject_keys: FastMap<u32, ()>,
+    has_subject_any: bool,
+    /// Algun `:has()` mira a hermanos (`+`, `~`): el ancla puede ser un hermano anterior.
+    has_siblings: bool,
+    /// Algun `:has()` no esta en el sujeto: su resultado afecta tambien a los descendientes.
+    has_subtree: bool,
+    /// Casos que no se acotan (`:has()` anidados, o seguidos de un combinador de hermanos).
+    has_complex: bool,
+    /// Conjuntos de invalidacion: para cada nombre que algun selector pide a un ancestro del
+    /// sujeto (`.abierto .menu`), los nombres que exigen esos sujetos (`.menu`); `None` si
+    /// alguno no exige ninguno. Al cambiar `.abierto` en `<html>` basta con recalcular los
+    /// `.menu` de dentro, no el documento entero.
+    subtree_sets: FastMap<u32, Option<FastMap<u32, ()>>>,
+    /// Nombres que exige el sujeto del selector que se esta registrando (`None`: ninguno).
+    cur_subject: Option<Vec<u32>>,
 }
 
 /// Elementos de un subarbol que se revisan antes de darlo por relevante para `:has()`.
@@ -94,15 +114,15 @@ fn is_metadata(name: &str) -> bool {
     matches!(name, "script" | "style" | "link" | "meta" | "title" | "noscript" | "base")
 }
 
-fn class_key(s: &str) -> u32 {
+pub(crate) fn class_key(s: &str) -> u32 {
     name_hash(s)
 }
 
-fn id_key(s: &str) -> u32 {
+pub(crate) fn id_key(s: &str) -> u32 {
     name_hash(s) ^ 0x9e37_79b9
 }
 
-fn attr_key(s: &str) -> u32 {
+pub(crate) fn attr_key(s: &str) -> u32 {
     name_hash(s).rotate_left(13) ^ 0x85eb_ca6b
 }
 
@@ -126,20 +146,44 @@ impl Deps {
     pub fn state(&self, changed: StateFlags) -> u8 {
         let mut flags = 0;
         for (i, mask) in self.states.iter().enumerate() {
-            if mask & changed.0 != 0 {
+            let named = self.state_names[i].values().any(|m| m & changed.0 != 0);
+            if mask & changed.0 != 0 || named {
                 flags |= 1 << i;
             }
         }
         flags
     }
 
-    /// Algun ancestro de lo que cuelga de `parent` (o el mismo) podria llevar un `:has()`.
-    pub fn has_anchor(&self, doc: &Document, parent: Option<NodeId>) -> bool {
-        if self.anchor_any {
-            return true;
+    /// Como [`Self::state`], para un elemento concreto: los estados que solo piden compuestos
+    /// con un nombre que `e` no tiene no le afectan.
+    pub fn state_of(&self, e: &Element, changed: StateFlags) -> u8 {
+        let mut flags = 0;
+        for (i, mask) in self.states.iter().enumerate() {
+            let names = &self.state_names[i];
+            let hit = |k: u32| names.get(&k).is_some_and(|m| m & changed.0 != 0);
+            let named = !names.is_empty()
+                && (hit(tag_key(&e.name.as_str()))
+                    || e.attributes.iter().any(|a| {
+                        let n = a.name.as_str();
+                        hit(attr_key(&n)) || *n == *"id" && hit(id_key(&a.value)) || *n == *"class" && a.value.split_ascii_whitespace().any(|c| hit(class_key(c)))
+                    }));
+            if mask & changed.0 != 0 || named {
+                flags |= 1 << i;
+            }
         }
-        let Some(p) = parent else { return false };
-        std::iter::once(p).chain(doc.ancestors(p)).any(|n| doc.element(n).is_some_and(|e| has_name(&self.anchor_keys, e)))
+        flags
+    }
+
+    /// `e` podria ser el ancla de algun `:has()`.
+    pub fn may_anchor(&self, e: &Element) -> bool {
+        self.has_subject_any || has_name(&self.has_subject_keys, e)
+    }
+
+    /// Como se acota lo que invalida un cambio dentro de un `:has()`: `None` si no se puede
+    /// (hay que recalcular todo); si no, si el ancla puede ser un hermano anterior y si arrastra
+    /// a sus descendientes.
+    pub fn has_reach(&self) -> Option<(bool, bool)> {
+        (!self.has_complex).then_some((self.has_siblings, self.has_subtree))
     }
 
     /// Insertar o quitar `node`, que iba delante de `next`, puede cambiar el resultado de algun
@@ -171,18 +215,6 @@ impl Deps {
 
     fn may_match_in_has(&self, e: &Element) -> bool {
         self.has_stateful && !is_metadata(&e.name.as_str()) || has_name(&self.has_keys, e)
-    }
-
-    /// Anota que elementos pueden ser el sujeto de un `:has()` del compuesto `parts`.
-    fn scan_anchor(&mut self, parts: &[Simple]) {
-        if !parts.iter().any(contains_has) {
-            return;
-        }
-        let mut keys = Vec::new();
-        if parts.iter().any(|p| !has_on_subject(p)) || !subject_keys(parts, &mut keys, 0) {
-            self.anchor_any = true;
-        }
-        self.anchor_keys.extend(keys.into_iter().map(|k| (k, ())));
     }
 
     /// Anota de que nombres depende el argumento de un `:has()`.
@@ -224,12 +256,44 @@ impl Deps {
 
     fn add_name(&mut self, key: u32, scope: u8) {
         *self.names.entry(key).or_insert(0) |= scope;
+        if scope & DEP_SUBTREE != 0 {
+            let e = self.subtree_sets.entry(key).or_insert_with(|| Some(FastMap::default()));
+            match (e, &self.cur_subject) {
+                (Some(m), Some(keys)) => m.extend(keys.iter().map(|k| (*k, ()))),
+                (e, _) => *e = None,
+            }
+        }
+    }
+
+    /// Registra el selector de una regla.
+    pub fn rule_selector(&mut self, sel: &Selector) {
+        let mut keys = Vec::new();
+        self.cur_subject = sel.compounds.first().is_some_and(|c| subject_keys(&c.parts, &mut keys, 0)).then_some(keys);
+        self.selector(sel, DEP_SELF);
+        self.cur_subject = None;
+    }
+
+    /// Elementos de su subarbol a los que puede afectar el cambio de los nombres `keys` en un
+    /// elemento, por los nombres que deben tener: `None` si pueden ser todos.
+    pub fn subtree_targets(&self, keys: &[u32]) -> Option<FastMap<u32, ()>> {
+        let mut out = FastMap::default();
+        for k in keys {
+            match self.subtree_sets.get(k) {
+                Some(Some(m)) => out.extend(m.keys().map(|k| (*k, ()))),
+                Some(None) => return None,
+                None => {}
+            }
+        }
+        Some(out)
     }
 
     fn add_state(&mut self, state: StateFlags, scope: u8) {
-        for (i, mask) in self.states.iter_mut().enumerate() {
+        for i in 0..self.states.len() {
             if scope & (1 << i) != 0 {
-                *mask |= state.0;
+                match self.cur_key {
+                    Some(k) => *self.state_names[i].entry(k).or_insert(0) |= state.0,
+                    None => self.states[i] |= state.0,
+                }
             }
         }
     }
@@ -250,7 +314,12 @@ impl Deps {
     /// debe cumplirlo respecto al sujeto de la regla.
     fn selector(&mut self, sel: &Selector, outer: u8) {
         let mut scope = outer;
+        // El compuesto sujeto de un selector anidado (`:is()`, `:not()`...) se aplica al mismo
+        // elemento que el compuesto que lo contiene, y hereda su nombre.
+        // Los compuestos van de derecha a izquierda: el primero es el sujeto.
+        let inherited = self.cur_key;
         for (i, c) in sel.compounds.iter().enumerate() {
+            self.cur_key = best_key(&c.parts).or(if i == 0 { inherited } else { None });
             if i > 0 {
                 scope = match sel.compounds[i - 1].combinator {
                     Combinator::Descendant | Combinator::Child | Combinator::Slot | Combinator::Part => DEP_SUBTREE,
@@ -265,11 +334,20 @@ impl Deps {
                 // Dentro de `:has()` o de `of S` se conserva tambien ese alcance.
                 scope |= outer & (DEP_HAS | DEP_SIBLINGS | DEP_ALL_SIBLINGS);
             }
-            self.scan_anchor(&c.parts);
+            if c.parts.iter().any(contains_has) {
+                let mut keys = Vec::new();
+                if !subject_keys(&c.parts, &mut keys, 0) {
+                    self.has_subject_any = true;
+                }
+                self.has_subject_keys.extend(keys.into_iter().map(|k| (k, ())));
+                self.has_subtree |= i != 0 || outer != DEP_SELF;
+                self.has_complex |= outer & DEP_HAS != 0 || i > 0 && matches!(sel.compounds[i - 1].combinator, Combinator::NextSibling | Combinator::LaterSibling);
+            }
             for p in c.parts.iter() {
                 self.simple(p, scope);
             }
         }
+        self.cur_key = inherited;
     }
 
     fn simple(&mut self, s: &Simple, scope: u8) {
@@ -284,16 +362,31 @@ impl Deps {
             Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => {
                 self.list(l, scope);
             }
-            Simple::Host(Some(l)) => self.list(l, scope | DEP_SUBTREE),
-            Simple::HostContext(l) => self.list(l, DEP_SUBTREE),
+            // Estos miran a otros elementos: su nombre no se hereda.
+            Simple::Host(Some(l)) => {
+                let (k, subject) = (self.cur_key.take(), self.cur_subject.take());
+                self.list(l, scope | DEP_SUBTREE);
+                (self.cur_key, self.cur_subject) = (k, subject);
+            }
+            Simple::HostContext(l) => {
+                let (k, subject) = (self.cur_key.take(), self.cur_subject.take());
+                self.list(l, DEP_SUBTREE);
+                (self.cur_key, self.cur_subject) = (k, subject);
+            }
             Simple::Part(_) => self.add_attrs(&["part"], scope),
             Simple::Host(None) => {}
             Simple::Has(rel) => {
                 self.has = true;
+                let k = self.cur_key.take();
+                let subject = self.cur_subject.take();
+                let sib = |c: &Combinator| matches!(c, Combinator::NextSibling | Combinator::LaterSibling);
+                self.has_siblings |= rel.iter().any(|r| sib(&r.combinator) || r.selector.compounds.iter().any(|c| sib(&c.combinator)));
                 for r in rel.iter() {
                     self.selector(&r.selector, DEP_HAS);
                     self.scan_has(&r.selector);
                 }
+                self.cur_key = k;
+                self.cur_subject = subject;
             }
             Simple::Nth(n) => {
                 self.sibling_subtree |= scope != DEP_SELF;
@@ -379,6 +472,35 @@ impl Deps {
 }
 
 /// Nombre que un elemento necesita para cumplir `s`, si es de los que piden uno.
+/// Nombres de los que los sujetos de todas las reglas de `sheet` exigen alguno: solo a los
+/// elementos que tienen uno puede afectarles la hoja. `None` si alguna regla puede aplicarse a
+/// cualquiera o la hoja trae algo mas que reglas de estilo (fuentes, animaciones, capas,
+/// importaciones, anidamiento o `:has()`), que pide recalcular todo.
+pub(crate) fn sheet_subject_keys(sheet: &StyleSheet) -> Option<FastMap<u32, ()>> {
+    fn walk(rules: &[CssRule], out: &mut FastMap<u32, ()>, depth: u32) -> bool {
+        rules.iter().all(|r| match r {
+            CssRule::Style(s) => {
+                s.rules.is_empty()
+                    && s.selectors.0.iter().all(|sel| {
+                        let mut keys = Vec::new();
+                        let ok = !sel.compounds.iter().any(|c| c.parts.iter().any(contains_has)) && sel.compounds.first().is_some_and(|c| subject_keys(&c.parts, &mut keys, 0));
+                        out.extend(keys.into_iter().map(|k| (k, ())));
+                        ok
+                    })
+            }
+            CssRule::Media { rules, .. } | CssRule::Supports { rules, .. } => depth < 8 && walk(rules, out, depth + 1),
+            _ => false,
+        })
+    }
+    let mut out = FastMap::default();
+    walk(&sheet.rules, &mut out, 0).then_some(out)
+}
+
+/// El nombre mas selectivo que exige un compuesto: id, clase, atributo o, si no, etiqueta.
+fn best_key(parts: &[Simple]) -> Option<u32> {
+    parts.iter().find(|p| matches!(p, Simple::Id(_))).or_else(|| parts.iter().find(|p| matches!(p, Simple::Class(_)))).or_else(|| parts.iter().find(|p| matches!(p, Simple::Attr(_)))).and_then(name_key).or_else(|| parts.iter().find_map(name_key))
+}
+
 fn name_key(s: &Simple) -> Option<u32> {
     match s {
         Simple::Type { name_lower, .. } => Some(tag_key(&name_lower.as_str())),
@@ -390,7 +512,7 @@ fn name_key(s: &Simple) -> Option<u32> {
 }
 
 /// `e` tiene alguno de esos nombres como etiqueta, id, clase o atributo.
-fn has_name(keys: &FastMap<u32, ()>, e: &Element) -> bool {
+pub(crate) fn has_name(keys: &FastMap<u32, ()>, e: &Element) -> bool {
     let hit = |k: u32| keys.contains_key(&k);
     hit(tag_key(&e.name.as_str()))
         || e.attributes.iter().any(|a| {
@@ -403,7 +525,7 @@ fn has_name(keys: &FastMap<u32, ()>, e: &Element) -> bool {
 
 /// Nombres de los que hace falta alguno para cumplir `parts`; `false` si no se puede decir.
 fn subject_keys(parts: &[Simple], out: &mut Vec<u32>, depth: u32) -> bool {
-    if let Some(k) = parts.iter().find_map(name_key) {
+    if let Some(k) = best_key(parts) {
         out.push(k);
         return true;
     }
@@ -420,18 +542,6 @@ fn contains_has(s: &Simple) -> bool {
         Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => l.0.iter().any(|s| s.compounds.iter().any(|c| c.parts.iter().any(contains_has))),
         Simple::Nth(n) => n.of.as_ref().is_some_and(|l| l.0.iter().any(|s| s.compounds.iter().any(|c| c.parts.iter().any(contains_has)))),
         _ => false,
-    }
-}
-
-/// Los `:has()` de `s` se aplican al propio elemento y miran solo a sus descendientes.
-fn has_on_subject(s: &Simple) -> bool {
-    match s {
-        Simple::Has(rel) => rel.iter().all(|r| matches!(r.combinator, Combinator::Descendant | Combinator::Child)),
-        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => l.0.iter().all(|s| {
-            s.compounds.iter().enumerate().all(|(i, c)| if i == 0 { c.parts.iter().all(has_on_subject) } else { !c.parts.iter().any(contains_has) })
-        }),
-        Simple::Nth(_) => !contains_has(s),
-        _ => true,
     }
 }
 
@@ -678,7 +788,7 @@ impl Stylist {
             if sel.pseudo_element == Some(PseudoElement::Unknown) {
                 continue;
             }
-            self.deps.selector(sel, DEP_SELF);
+            self.deps.rule_selector(sel);
             self.has_pseudo_rules |= sel.pseudo_element.is_some();
             walk.rule_layers.push((self.rules.len(), layer));
             self.rules.push(Rule {

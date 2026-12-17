@@ -132,6 +132,11 @@ impl Medias {
         self.map.is_empty()
     }
 
+    /// Algun elemento tiene un reproductor abierto (o a punto de abrirse).
+    pub fn has_players(&self) -> bool {
+        self.map.values().any(|m| m.player.is_some()) || !self.orders.is_empty()
+    }
+
     /// Tamano natural del video, si ya se conoce.
     pub fn size(&self, n: NodeId) -> Option<(u32, u32)> {
         self.map.get(&n).map(|m| (m.el.width, m.el.height)).filter(|s| s.0 > 0 && s.1 > 0)

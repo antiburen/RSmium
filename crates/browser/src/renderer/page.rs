@@ -760,8 +760,17 @@ impl PageEngine for Engine {
     fn stop(&mut self, host: &mut dyn EngineHost) {
         self.page.stop(&mut Bridge(host));
     }
-    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str) {
-        self.page.restore_same_document(&mut Bridge(host), url);
+    fn freeze(&mut self, host: &mut dyn EngineHost) -> bool {
+        let ok = self.page.freeze(&mut Bridge(host));
+        self.flush(host);
+        ok
+    }
+    fn thaw(&mut self, host: &mut dyn EngineHost) {
+        self.page.thaw(&mut Bridge(host));
+        self.after(host);
+    }
+    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {
+        self.page.restore_same_document(&mut Bridge(host), url, index);
     }
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         let next = self.page.tick(&mut Bridge(host), now);

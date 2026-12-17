@@ -29,6 +29,10 @@ fn copy_rows(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: us
     }
 }
 
+/// Lo mas que se sigue viendo el documento anterior mientras la pagina nueva no pinta (el
+/// mismo tope con que el renderer retiene el primer pintado).
+const HOLD: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl BrowserWindow {
     /// Pinta lo danado y lo presenta.
     pub fn paint(&mut self, sh: &Shared) {
@@ -127,8 +131,9 @@ impl BrowserWindow {
         match &tab.view {
             View::Web => {
                 p.rect(c, t.content);
+                let held = tab.held.as_ref().filter(|h| h.1.elapsed() < HOLD).map(|h| &h.0);
                 if let Some(page) = tab.page
-                    && let Some(img) = sh.procs.content(page)
+                    && let Some(img) = sh.procs.content(page).or(held)
                 {
                     let r = Rect::new(c.x, c.y, img.width as f32 / self.scale, img.height as f32 / self.scale);
                     // Con videos, la interfaz que flota encima necesita la pagina ya compuesta.

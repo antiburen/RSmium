@@ -27,7 +27,7 @@ Los 4 fallos son casos `<?...` que el estándar actual trata como instrucciones 
 
 No soportado:
 - Codificaciones CJK heredadas (gbk, gb18030, big5, euc-jp, iso-2022-jp, shift_jis, euc-kr): esas páginas se leen como windows-1252.
-- Sanitizer y parseo especulativo. El Shadow DOM declarativo (`<template shadowrootmode>`) sí se analiza, salvo en el
+- Sanitizer. El análisis especulativo (pedir lo que viene detrás de un script que bloquea) lo hace el motor (ver engine). El Shadow DOM declarativo (`<template shadowrootmode>`) sí se analiza, salvo en el
   análisis de fragmentos (como en el estándar; no hay `setHTMLUnsafe`).
 - Los custom elements no se construyen al crearlos el parser: se mejoran al empezar la siguiente tarea (ver webapi).
 - Informe de errores de parseo.
@@ -131,6 +131,8 @@ Probado con servidores locales hostiles (cabeceras infinitas, bombas de compresi
 
 No soportado o pendiente:
 - HTTP/3 y autenticación HTTP. Las respuestas 206 no se guardan en caché.
+- Prioridades: se envía la cabecera `priority` (RFC 9218) como Chrome (documento, hojas y fuentes antes que scripts, y
+  estos antes que imágenes), pero el cliente no reordena sus propias peticiones ni las conexiones HTTP/1.1.
 - Cuerpos de subida en streaming y progreso de subida.
 - Cookies `Partitioned`, lista de precarga HSTS, ORB/CORB y Client Hints.
 - Proxy del sistema: solo proxy HTTP explícito, y con proxy no se aplica la protección de red local.
@@ -173,7 +175,12 @@ No soportado o pendiente:
   árbol de sombra, anfitrión o asignado a un slot recalcula su subárbol; `:host-context()` no se invalida al cambiar
   los ancestros del anfitrión.
 - Los valores se releen normalizados (`red` como `rgb(255, 0, 0)`), no como se escribieron.
-- Con `:has()` en alguna hoja, insertar o quitar nodos recalcula todo el documento.
+- Invalidación acotada: un cambio de clase, id o atributo recalcula solo los elementos que pueden ser sujeto de los
+  selectores afectados (`.abierto .menu` en `<html>` recalcula los `.menu`); un estado (`:hover`...) pedido junto a un
+  nombre solo afecta a quien lo tiene; dentro de `:has()`, solo a las posibles anclas entre los ancestros y sus hermanos
+  anteriores; una hoja nueva o retirada cuyas reglas exigen todas algún nombre, solo a esos elementos. Recalculan todo:
+  `:has()` anidados o seguidos de `+`/`~`, hojas con `@font-face`, `@keyframes`, capas, importaciones o anidamiento, y
+  reglas cuyo sujeto no exige nombre (`*`, `:root`) cuando cambia algo de lo que dependen.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.
 
 ## js
@@ -223,6 +230,22 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
 - Un script colgado se corta a los 20 s; a los 8 s el navegador ya ofrece esperar o salir. Heap de 384 MB por página.
 
+Historial y cache de ida y vuelta:
+- Volver a otra entrada del mismo documento (fragmentos, `pushState`, el visor de imágenes de Wikipedia) no recarga:
+  `popstate` con el estado de esa entrada (y `hashchange` si solo cambia el fragmento), y el desplazamiento con que se
+  dejó.
+- Al salir de un documento, su página queda viva y congelada en el proceso de su sitio (sin tareas, temporizadores ni
+  red) y volver atrás o adelante la muestra en un fotograma, con `pagehide`/`pageshow` y `persisted`. Presupuesto: las 2
+  más recientes por pestaña, 6 en total, 10 minutos, y ninguna con menos de 1 GB libre o más del 80 % de memoria en uso
+  (con poca memoria se vacía antes de descartar pestañas). Solo en memoria y por pestaña: cerrar la pestaña o la ventana
+  (también de incógnito) o borrar datos la vacía.
+- No entran, como en Chrome: documentos con `Cache-Control: no-store`, sin terminar de cargar, con peticiones en curso
+  (también `fetch`/XHR), con reproductores de medios abiertos, con workers o con oyentes de `unload`; tampoco al recargar
+  ni al sustituir la entrada, ni las páginas internas o de error.
+- Mientras la página nueva no pinta, se sigue viendo la imagen de la anterior (como mucho 5 s).
+- Entrada: el renderer atiende la entrada del usuario antes que la red y los avisos de sus hilos (como las tareas de
+  entrada de Chrome). Un clic en Wikipedia tras cargar se atendía en 0,6-1,1 s; ahora en 16-60 ms.
+
 No soportado o pendiente:
 - `document.referrer` sale de la navegación con su política (vacío al volver atrás o recargar); `history.length` es el
   de la pestaña, con un máximo de 50. `sessionStorage` se pierde si la pestaña cambia de sitio.
@@ -233,6 +256,7 @@ No soportado o pendiente:
 - iframes en proceso aparte, `blob:` y esquemas externos como `mailto:`.
 - Imprimir, guardar página, ver código fuente y herramientas de desarrollo.
 - Volver a una página enviada por POST la pide por GET.
+- Una tarea de script larga (compilar y ejecutar un script grande) no se interrumpe: la entrada espera a que acabe.
 - `localStorage` y los permisos se borran enteros, sin intervalo de tiempo.
 - Las descargas interrumpidas solo se reanudan en la misma sesión: al salir se borran sus temporales.
 - La interfaz solo está en español (el idioma de las peticiones sale de Windows).
@@ -380,6 +404,17 @@ No soportado o pendiente:
   doble de lo que costó la última, y el renderer no atiende mensajes más de 12 ms seguidos sin pasar por la pantalla:
   en la portada de theguardian.com el primer pintado baja de 4,4-6,9 s a 0,5-0,7 s (mediana de 5 cargas: 0,56 s) y la carga
   completa de 6-11 s a 1,7-3,2 s (mediana 1,9 s).
+- Primer pintado: espera a que el parser salga del `<head>` y a sus hojas, con un tope de 5 s; mientras, no hay
+  "actualizar el renderizado" (ni `requestAnimationFrame` ni observadores) y se sigue viendo lo anterior. Antes, un
+  documento nuevo sin datos aún (red lenta o renderer ocupado) pintaba un fotograma vacío que contaba como primer
+  pintado, y lo que llegaba después se veía sin estilos hasta que llegaban sus hojas.
+- Análisis especulativo: mientras el parser espera a un script, se miran por delante los bytes ya recibidos y se piden
+  hojas, scripts clásicos e imágenes (no `srcset`, `<picture>`, `loading=lazy` ni módulos); el elemento usa luego esa
+  respuesta. Como mucho 64 peticiones y 32 MiB; lo que nadie reclama se cancela al acabar el análisis.
+- Medido en release (mediana de 3, ms desde la cabecera del documento, caché fría; primer pintado / carga completa):
+  es.wikipedia.org/wiki/España 284 / 1559 (Chrome 159 sin ventana: 318 / 351), github.com/rust-lang/rust 647 / 1022
+  (605 / 392), www.apple.com/es/ 172 / 656 (219 / 537), duckduckgo.com/?q=rust 183 / 1586 (479 / 646). En Chrome la
+  segunda cifra es `load`; aquí, además, que no quede trabajo en otros hilos.
 - Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
   basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
 - Filtros SVG, `border-image`, `background-blend-mode`; máscaras por luminancia. `backdrop-filter` no se aplica

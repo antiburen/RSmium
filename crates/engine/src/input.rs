@@ -789,11 +789,21 @@ impl Doc {
         self.view.set_visited(self.dom.doc(), link);
         let same = url.without_fragment().as_str() == self.url.without_fragment().as_str();
         if same && url.fragment().is_some() && disposition == Disposition::CurrentTab {
-            self.go_to_fragment(&url);
-            if url != self.url {
-                host.same_document_navigation(url.as_str(), false);
-                self.url = url;
+            if self.dom.scripted() {
+                // Por la ventana, para que cambien `location` y llegue `hashchange`.
+                let u = url.as_str().to_string();
+                self.js(move |w| w.fragment_navigated(&u));
+                if url == self.url {
+                    // El mismo fragmento otra vez: no hay entrada nueva, pero si desplazamiento.
+                    self.go_to_fragment(&url);
+                }
+                return;
             }
+            if url != self.url {
+                self.note_same_document(host, &url, false);
+                self.url = url.clone();
+            }
+            self.go_to_fragment(&url);
             return;
         }
         host.navigate(NavigationRequest { url: url.into_string(), method: "GET", body: None, content_type: None, disposition, user_gesture: true, replace: false });

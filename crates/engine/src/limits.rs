@@ -14,6 +14,9 @@ pub const MAX_SHEET: usize = 16 << 20;
 pub const MAX_IMPORT_DEPTH: usize = 8;
 /// Subrecursos en curso a la vez; los demas esperan su turno.
 pub const MAX_FETCHES: usize = 64;
+/// Peticiones adelantadas por el analisis especulativo, y bytes que pueden guardar entre todas.
+pub const MAX_PRELOADS: usize = 64;
+pub const MAX_PRELOAD_BYTES: usize = 32 << 20;
 /// Imagenes distintas por documento.
 pub const MAX_IMAGES: usize = 8192;
 /// Bytes codificados de una imagen.
