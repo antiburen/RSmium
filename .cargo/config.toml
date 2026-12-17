@@ -1,0 +1,3 @@
+# `cargo x <orden>`: herramientas del proyecto (crates/xtask). `cargo x ayuda` las lista.
+[alias]
+x = "run --quiet --package rsm-xtask --"

@@ -121,6 +121,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-xtask"
+version = "0.1.0"
+
+[[package]]
 name = "rsmium"
 version = "0.1.0"
 dependencies = [

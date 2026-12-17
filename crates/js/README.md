@@ -1,0 +1,28 @@
+# rsm-js
+
+Motor JavaScript: lexer, parser, compilador a bytecode, maquina virtual, recolector de basura, builtins,
+RegExp, `Intl` y modulos ES. No conoce el DOM: el integrador expone sus objetos con funciones y clases
+del anfitrion.
+
+## Dependencias permitidas
+Ninguna (solo `std`).
+
+## Interfaz publica
+- `Runtime` con `Limits`: `eval`, modulos (`compile_module`, `link_module`, `evaluate_module`), realms,
+  microtareas, presupuesto de tiempo e `InterruptHandle`.
+- `Value`, `Rooted`, `ClassBuilder`, `CallInfo`, `JsError`, `DynamicImport`, `ModuleId`.
+
+## Invariantes de seguridad
+- Todo script es hostil: limites de memoria, pila, anidamiento y realms; RegExp con presupuesto de
+  pasos; interrupcion por tiempo o desde otro hilo. Nunca un panico por entrada de la pagina.
+- Sin JIT ni codigo generado en ejecucion (el renderer lo prohibe).
+- El GC solo libera lo que no alcanza ninguna raiz; lo que guarda el anfitrion va en `Rooted`.
+
+## Como probarlo
+`cargo test -p rsm-js` (`tests/hostile.rs` tarda unos 30 s). test262: `cargo x suites --solo test262`
+con `RSM_TEST262_DIR` (minimos en `pruebas/minimos.txt`). Humo: `-p rsm-js --test lang`.
+
+## Archivos clave
+`src/parser.rs`, `src/compiler.rs`, `src/compile_expr.rs`, `src/compile_stmt.rs`, `src/interp.rs`,
+`src/heap.rs`, `src/runtime.rs`, `src/api.rs`, `src/builtins/`, `src/intl/`, `src/regexp.rs`,
+`src/modules.rs`. Generado: `src/unicode_data.rs`. Ejecutor de test262: `examples/test262.rs`.
