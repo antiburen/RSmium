@@ -560,3 +560,22 @@ fn modal_dialogs_paint_in_the_top_layer() {
     let px = raster(&t.paint(), W, H);
     assert_eq!(pixel(&px, W, 400, 60), (0, 255, 0));
 }
+
+#[test]
+fn open_popovers_show_in_the_top_layer() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><div style='position:relative;z-index:0'>\
+         <div id=p popover style='width:200px;height:100px;padding:0;border:0;background:#f00'>hola</div>\
+         <div style='position:relative;z-index:5;height:600px;background:#0f0'></div></div>",
+    );
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0), "cerrado no se ve");
+    t.js("document.getElementById('p').showPopover(); 0");
+    let px = raster(&t.paint(), W, H);
+    // `inset: 0; margin: auto` en la ventana: centrado.
+    assert_eq!(pixel(&px, W, 400, 300), (255, 0, 0), "abierto, encima de todo");
+    t.js("document.getElementById('p').hidePopover(); 0");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0));
+}

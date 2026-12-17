@@ -473,3 +473,41 @@ fn lo_trasladado_no_queda_retenido_por_su_ventana_de_origen() {
     // Y en la ventana de origen no quedan ni sus nodos ni sus envoltorios.
     assert!(w.node_count() <= nodes && w.wrapper_count() <= wraps, "{} {} -> {} {}", nodes, wraps, w.node_count(), w.wrapper_count());
 }
+
+#[test]
+fn colecciones_de_otra_ventana_dan_sus_propios_nodos() {
+    // Los ganchos indexados y con nombre corren en el realm de su ventana: el envoltorio que
+    // crean es de esa ventana, no de la que pregunta (antes daba nodos de la otra o lanzaba).
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cw = f.contentWindow, cd = f.contentDocument;
+        for (let i = 0; i < 40; i++) document.body.appendChild(document.createElement('b')).id = 'top' + i;
+        cd.body.innerHTML = '<span id=s0></span><span id=s1></span><span id=s2></span><span id=s3></span>';
+        const el = cd.body.children[3];
+        eq(el.id, 's3'); eq(el, cd.getElementById('s3')); eq(el.parentNode, cd.body); eq(cd.body.contains(el), true);
+        const e2 = cd.getElementsByTagName('span')[2];
+        eq(e2.id + ' ' + (e2 === cd.getElementById('s2')), 's2 true');
+        eq(cd.getElementsByTagName('span').namedItem('s1').id, 's1');
+        // Y al reves: una coleccion de la pagina leida desde el marco.
+        for (let i = 0; i < 30; i++) cd.body.appendChild(cd.createElement('i')).id = 'marco' + i;
+        const host = document.createElement('div'); document.body.appendChild(host);
+        host.innerHTML = '<u id=u0></u><u id=u1></u><u id=u2></u>';
+        cw.c = host.children;
+        const u = cw.eval('c[2]');
+        eq(u.id, 'u2'); eq(u, document.getElementById('u2'));
+        u.id = 'cambiado';
+        eq(host.innerHTML, '<u id="u0"></u><u id="u1"></u><u id="cambiado"></u>');
+        eq(Array.from(cd.body.children).map(x => x.id).filter(x => !/^marco|^s/.test(x)).join(), '');
+        f.remove();
+        window.host = host;
+        "#,
+    );
+    for _ in 0..3 {
+        w.collect_garbage();
+        w.run_tasks(2);
+    }
+    check(&mut w, "eq(host.children[2].id, 'cambiado')");
+}

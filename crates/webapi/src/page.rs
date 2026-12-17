@@ -8,6 +8,8 @@ pub(crate) struct PageState {
     pub url: Url,
     pub focused: Option<NodeId>,
     pub focus_visible: bool,
+    /// Popovers abiertos, en el orden en que se abrieron.
+    pub popovers: Vec<NodeId>,
     pub mo: crate::mutation::MoState,
     /// (version del documento, URL base) calculada.
     pub base_cache: Option<(u64, Url)>,
@@ -47,6 +49,7 @@ impl PageState {
     pub fn new(url: Url) -> PageState {
         PageState {
             url,
+            popovers: Vec::new(),
             focused: None,
             focus_visible: false,
             mo: Default::default(),

@@ -112,6 +112,11 @@ pub(crate) struct NodeExtra {
     pub sel_backward: bool,
     pub script: ScriptFlags,
     pub dialog_modal: bool,
+    /// Popover abierto, y el boton que lo abrio.
+    pub popover_open: bool,
+    pub popover_invoker: Option<NodeId>,
+    /// `toggle` pendiente: numero del ultimo y estado de antes del primero.
+    pub popover_toggle: (u32, Option<&'static str>),
     pub return_value: Option<String>,
     /// Espacio de nombres de elementos que no son HTML, SVG ni MathML (o sin espacio).
     pub other_ns: Option<Rc<str>>,

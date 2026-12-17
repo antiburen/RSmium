@@ -703,7 +703,7 @@ fn inner_text_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 
 fn html_element_class(cx: &Rc<Cx>, reg: &Reg) -> Cls {
-    let mut c = Cls::new(cx, "HTMLElement").parent(reg.get("Element"));
+    let mut c = crate::popover::element_members(Cls::new(cx, "HTMLElement").parent(reg.get("Element")));
     for (p, r) in [
         ("title", R::S("title")),
         ("lang", R::S("lang")),
@@ -1229,6 +1229,7 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
         "HTMLLinkElement" | "HTMLStyleElement" => crate::cssom::sheet_owner_mixin(c),
         "HTMLScriptElement" => crate::scripts::script_mixin(c),
         "HTMLDialogElement" | "HTMLDetailsElement" => crate::forms::dialog_details_extras(name, c),
+        "HTMLButtonElement" | "HTMLInputElement" => crate::popover::invoker_members(crate::forms::form_extras(name, c)),
         _ => {
             let _ = cx;
             crate::forms::form_extras(name, c)
@@ -1236,7 +1237,6 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
     }
 }
 
-/// Registra `HTMLElement` y todas sus subclases. Devuelve etiqueta -> clase.
 /// Interfaces intermedias y de elementos de SVG, cada una tras su padre.
 const SVG_INTERFACES: &[(&str, &str)] = &[
     ("SVGGeometryElement", "SVGGraphicsElement"),
@@ -1330,6 +1330,7 @@ pub(crate) fn svg_interface(tag: &str) -> Option<&'static str> {
     })
 }
 
+/// Registra `HTMLElement` y todas sus subclases. Devuelve etiqueta -> clase.
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<HashMap<&'static str, ClassId>> {
     html_element_class(cx, reg).ctor(crate::custom::html_ctor).node(rt, reg);
     let mut tags = HashMap::new();

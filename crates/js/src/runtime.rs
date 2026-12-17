@@ -576,7 +576,8 @@ impl Runtime {
     /// Crea un realm con sus intrinsecos y su objeto global, sin activarlo.
     pub(crate) fn new_realm(&mut self) -> Option<u16> {
         // Un hueco de un realm ya soltado: de el no queda ningun objeto ni clase viva.
-        let reuse = self.realms.iter().position(|r| matches!(r, RealmSlot::Gone));
+        // Uno que agoto sus generaciones no se reutiliza: nunca vuelve un identificador viejo.
+        let reuse = self.realms.iter().enumerate().position(|(i, r)| matches!(r, RealmSlot::Gone) && self.realm_gens[i] < u16::MAX);
         if reuse.is_none() && self.realms.len() >= MAX_REALMS {
             return None;
         }
@@ -587,7 +588,7 @@ impl Runtime {
         match reuse {
             Some(i) => {
                 self.realms[i] = RealmSlot::Active;
-                self.realm_gens[i] = self.realm_gens[i].wrapping_add(1);
+                self.realm_gens[i] += 1;
             }
             None => {
                 self.realms.push(RealmSlot::Active);
@@ -837,7 +838,9 @@ impl Runtime {
         for i in std::mem::take(&mut self.dying_classes) {
             if let Some(c) = self.classes.get_mut(i as usize) {
                 c.finalizer = None;
-                self.free_classes.push(i);
+                if c.generation + 1 < crate::api::CLASS_GENS {
+                    self.free_classes.push(i);
+                }
             }
         }
     }

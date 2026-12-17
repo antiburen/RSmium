@@ -152,10 +152,21 @@ pub(crate) fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>
     }
     let rv = cx.wrap_opt(rt, related)?;
     cx.slot_set(rt, v, "relatedTarget", rv)?;
+    // Pulsar fuera de los popovers `auto` abiertos los cierra (cierre ligero).
+    if ty == "pointerdown" || (ty == "mousedown" && !cx.page.borrow().popovers.is_empty()) {
+        crate::popover::light_dismiss(cx, rt, match t {
+            Tgt::Node(n) => Some(n),
+            _ => None,
+        })?;
+    }
     let r = match t {
         Tgt::Node(n) if ty == "click" => crate::forms::dispatch_click(cx, rt, n, tv, v, d),
         _ => events::dispatch(cx, rt, t, tv, v, d),
     };
+    // Escape pide cerrar el popover de encima.
+    if ty == "keydown" && matches!(ev, TrustedEvent::Keyboard { key, .. } if key == "Escape") {
+        crate::popover::close_request(cx, rt)?;
+    }
     cx.page.borrow_mut().user_activation = prev;
     let _ = Value::UNDEFINED;
     r

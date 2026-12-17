@@ -223,3 +223,20 @@ fn interfaces_de_svg_y_data_transfer() {
         "#,
     );
 }
+
+#[test]
+fn la_entrada_de_navegacion_tiene_los_tiempos_de_recurso() {
+    // Google redondea `fetchStart`, `requestStart`... y exige que sean enteros (lanzaba `int32`).
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const e = performance.getEntriesByType('navigation')[0];
+        eq(e instanceof PerformanceResourceTiming, true);
+        for (const k of ['startTime', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd', 'transferSize', 'decodedBodySize'])
+            eq(Number.isFinite(e[k]), true, k);
+        eq(e.initiatorType, 'navigation'); eq(Array.isArray(e.serverTiming), true);
+        eq(typeof e.toJSON === 'function' ? typeof e.toJSON() : 'object', 'object');
+        "#,
+    );
+}

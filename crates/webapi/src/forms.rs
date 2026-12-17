@@ -560,7 +560,7 @@ pub(crate) fn labels_of(_cx: &Cx, d: &Document, ctrl: NodeId) -> Vec<NodeId> {
 
 // ---- deshabilitado y validez ----
 
-fn is_disabled(d: &Document, n: NodeId) -> bool {
+pub(crate) fn is_disabled(d: &Document, n: NodeId) -> bool {
     let name = local(d, n);
     if matches!(name.as_str(), "button" | "input" | "select" | "textarea" | "fieldset" | "optgroup") && has_attr(d, n, "disabled") {
         return true;
@@ -835,6 +835,9 @@ pub(crate) fn state_flags(cx: &Cx, d: &Document, s: &State, n: NodeId) -> u32 {
     }
     let mut f = 0;
     let x = s.node_extra.get(&n);
+    if x.is_some_and(|x| x.popover_open) {
+        f |= StateFlags::POPOVER_OPEN.0;
+    }
     match &*e.name.as_str() {
         "input" => {
             let t = input_type(d, n);
@@ -1208,6 +1211,10 @@ fn activate(cx: &Cx, rt: &mut Runtime, a: NodeId, target: NodeId) -> Res<()> {
             }
             let t = get_attr(&cx.doc(), a, "type").unwrap_or_default().to_ascii_lowercase();
             let form = form_owner(cx, &cx.doc(), a);
+            // Sin formulario que enviar o restablecer, abre o cierra su popover.
+            if (t == "button" || form.is_none()) && crate::popover::invoke(cx, rt, a)? {
+                return Ok(());
+            }
             match (t.as_str(), form) {
                 ("reset", Some(f)) => reset_form(cx, rt, f)?,
                 ("button", _) => {}
@@ -1237,6 +1244,9 @@ fn activate(cx: &Cx, rt: &mut Runtime, a: NodeId, target: NodeId) -> Res<()> {
                     if let Some(f) = form {
                         reset_form(cx, rt, f)?;
                     }
+                }
+                "button" => {
+                    crate::popover::invoke(cx, rt, a)?;
                 }
                 _ => {}
             }

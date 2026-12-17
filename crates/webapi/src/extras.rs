@@ -246,6 +246,12 @@ fn observe(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
 
 // ---- entrada de navegacion ----
 
+/// Miembros de `PerformanceResourceTiming` que no se miden.
+const RESOURCE_ZERO: &[&str] = &[
+    "workerStart", "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd",
+    "secureConnectionStart", "requestStart", "firstInterimResponseStart", "responseStart", "transferSize", "encodedBodySize", "decodedBodySize",
+];
+
 pub(crate) fn nav_entry(cx: &Cx, rt: &mut Runtime) -> HostResult {
     let g = rt.global_object();
     let v = cx.slot_get(rt, g, "navEntry")?;
@@ -444,8 +450,30 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("getEntriesByType", 1, |cx, rt, c| list_filter(cx, rt, c, false, true))
         .method("getEntriesByName", 1, |cx, rt, c| list_filter(cx, rt, c, true, false))
         .obj(rt, reg);
-    Cls::new(cx, "PerformanceNavigationTiming")
+    // Los tiempos de red de la peticion no se miden: valen 0, el inicio de la navegacion.
+    let mut res = Cls::new(cx, "PerformanceResourceTiming")
         .parent(reg.get("PerformanceEntry"))
+        .getter("initiatorType", |cx, rt, c| {
+            let nav = cx.slot_get(rt, c.this, "entryType")?;
+            let nav = rt.value_to_string(nav).unwrap_or_default() == "navigation";
+            sv(rt, if nav { "navigation" } else { "other" })
+        })
+        .getter("nextHopProtocol", |_, rt, _| sv(rt, ""))
+        .getter("renderBlockingStatus", |_, rt, _| sv(rt, "non-blocking"))
+        .getter("deliveryType", |_, rt, _| sv(rt, ""))
+        .getter("responseStatus", |_, _, _| num(200.0))
+        .getter("responseEnd", timing(|cx| cx.ex.interactive.get()))
+        .getter("serverTiming", |cx, rt, _| {
+            let a = rt.array(&[]);
+            let fr = cx.misc(rt, "freeze");
+            call(cx, rt, fr, Value::UNDEFINED, &[a])
+        });
+    for name in RESOURCE_ZERO {
+        res = res.getter(name, |_, _, _| num(0.0));
+    }
+    let res = res.obj(rt, reg);
+    Cls::new(cx, "PerformanceNavigationTiming")
+        .parent(res)
         .getter("type", |_, rt, _| sv(rt, "navigate"))
         .getter("redirectCount", |_, _, _| num(0.0))
         .getter("duration", timing(|cx| cx.ex.complete.get()))
