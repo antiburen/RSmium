@@ -2,10 +2,11 @@
 
 use super::decode::{MiInfo, NEARESTMV, NEARMV, NEWMV, uv_tx_size};
 use super::frame::Frame;
-use super::kernels::{loop_filter_cols, loop_filter_lanes, loop_filter_rows};
 use super::tables as t;
 use super::{Header, Persist, SEG_LVL_ALT_L};
-use rsm_sys::simd::Ssse3;
+use crate::dsp::kernels::{loop_filter_cols, loop_filter_lanes, loop_filter_rows};
+use crate::dsp::lf16::{Half, lf_cols16, lf_rows16};
+use rsm_sys::simd::{Avx2, Ssse3};
 
 const MAX_LOOP_FILTER: i32 = 63;
 const BLOCK_16X16: u8 = 6;
@@ -59,100 +60,206 @@ struct LfInfo {
     h8: [u8; 2],
 }
 
-pub(crate) fn loop_filter(h: &Header, p: &Persist, mi: &[MiInfo], frame: &mut Frame, _threads: usize) {
-    let lvl = lvl_lookup(h, p);
-    let simd = Ssse3::detect();
-    let mi_cols = (h.width + 7) >> 3;
-    let mi_rows = (h.height + 7) >> 3;
-    let (ssx, ssy) = (frame.ss_x, frame.ss_y);
-    let sharp = h.lf_sharpness;
-    let shift = if sharp > 4 {
-        2
-    } else if sharp > 0 {
-        1
-    } else {
-        0
-    };
-    // Umbrales por nivel (8.8.4).
-    let limits: [(i16, i16, i16); 64] = std::array::from_fn(|level| {
-        let level = level as i32;
-        let limit = if sharp > 0 { (level >> shift).clamp(1, 9 - sharp) } else { (level >> shift).max(1) };
-        (limit as i16, (2 * (level + 2) + limit) as i16, (level >> 4) as i16)
-    });
-    let info: Vec<LfInfo> = mi
-        .iter()
-        .map(|m| {
+/// Filtro de bucle de un fotograma, de fila en fila de superbloques: se puede llamar en cuanto
+/// la fila esta decodificada y la siguiente ya no necesita sus muestras sin filtrar.
+pub(crate) struct LoopFilter {
+    lvl: [[[u8; 2]; 4]; 8],
+    /// Umbrales por nivel (8.8.4).
+    limits: [(i16, i16, i16); 64],
+    mi_cols: usize,
+    mi_rows: usize,
+    simd: Option<Ssse3>,
+    avx2: Option<Avx2>,
+    /// `LfInfo` de las filas de bloques de 8x8 de la fila de superbloques en curso.
+    info: Vec<LfInfo>,
+}
+
+impl LoopFilter {
+    pub(crate) fn new(h: &Header, p: &Persist) -> LoopFilter {
+        let sharp = h.lf_sharpness;
+        let shift = if sharp > 4 {
+            2
+        } else if sharp > 0 {
+            1
+        } else {
+            0
+        };
+        let mi_cols = (h.width + 7) >> 3;
+        LoopFilter {
+            lvl: lvl_lookup(h, p),
+            limits: std::array::from_fn(|level| {
+                let level = level as i32;
+                let limit = if sharp > 0 { (level >> shift).clamp(1, 9 - sharp) } else { (level >> shift).max(1) };
+                (limit as i16, (2 * (level + 2) + limit) as i16, (level >> 4) as i16)
+            }),
+            mi_cols,
+            mi_rows: (h.height + 7) >> 3,
+            simd: Ssse3::detect(),
+            avx2: Avx2::detect(),
+            info: Vec::with_capacity(8 * mi_cols),
+        }
+    }
+
+    /// Filtra la fila de superbloques que empieza en la fila de bloques `row` (multiplo de 8).
+    pub(crate) fn filter_row(&mut self, mi: &[MiInfo], frame: &mut Frame, row: usize) {
+        let (mi_cols, mi_rows) = (self.mi_cols, self.mi_rows);
+        let (ssx, ssy) = (frame.ss_x, frame.ss_y);
+        let rows = row..(row + 8).min(mi_rows);
+        let Some(src) = mi.get(rows.start * mi_cols..rows.end * mi_cols) else { return };
+        let lvl = &self.lvl;
+        self.info.clear();
+        self.info.extend(src.iter().map(|m| {
             let mode_type = usize::from(m.y_mode == NEARESTMV || m.y_mode == NEARMV || m.y_mode == NEWMV);
             let s = usize::from(m.size);
             let s16 = usize::from(m.size.max(BLOCK_16X16));
             LfInfo {
-                level: lvl[usize::from(m.seg_id)][m.ref_frame[0].max(0) as usize][mode_type],
+                level: lvl[usize::from(m.seg_id) & 7][m.ref_frame[0].clamp(0, 3) as usize][mode_type],
                 tx: [m.tx_size, uv_tx_size(m.size, m.tx_size, ssx, ssy) as u8],
                 skip_inter: m.skip && m.ref_frame[0] > 0,
                 w8: [t::NUM_8X8_WIDE[s], t::NUM_8X8_WIDE[s16]],
                 h8: [t::NUM_8X8_HIGH[s], t::NUM_8X8_HIGH[s16]],
             }
-        })
-        .collect();
-    // Mismo orden que la especificacion (superbloque, plano, pasada, borde); dentro de un borde
-    // las muestras son independientes y se filtran de 8 en 8.
-    for row in (0..mi_rows).step_by(8) {
+        }));
+        let info = &self.info[..];
+        let limits = &self.limits;
+        let (simd, avx2) = (self.simd, self.avx2);
+        // Mismo orden que la especificacion (superbloque, plano, pasada, borde); dentro de un
+        // borde los tramos de 8 muestras son independientes.
         for col in (0..mi_cols).step_by(8) {
             for plane in 0..3 {
                 let (sub_x, sub_y) = if plane > 0 { (ssx, ssy) } else { (0, 0) };
                 let pi = usize::from(plane > 0);
                 for pass in 0..2 {
-                    let sub = if pass == 0 { sub_x } else { sub_y };
-                    let edge_len = if pass == 0 { 64 >> sub_y } else { 64 >> sub_x };
+                    // `sub_e`: submuestreo a traves del borde; `sub_s`: a lo largo.
+                    let (sub_e, sub_s) = if pass == 0 { (sub_x, sub_y) } else { (sub_y, sub_x) };
+                    let n_edges = 16 >> sub_e;
+                    let n_segs = 8 >> sub_s;
+                    let tab = edge_table(info, row, col, pass, (sub_x, sub_y), pi, (mi_cols, mi_rows));
                     let pl = &mut frame.planes[plane];
-                    for edge in 0..(16usize >> sub) {
-                        let is32 = edge % 8 == 0;
-                        for seg in 0..edge_len / 8 {
-                            let i0 = seg * 8;
-                            let (x, y) = if pass == 0 {
-                                (col * 8 + edge * (4 << sub_x), row * 8 + (i0 << sub_y))
-                            } else {
-                                (col * 8 + (i0 << sub_x), row * 8 + edge * (4 << sub_y))
-                            };
-                            if x >= 8 * mi_cols || y >= 8 * mi_rows || (pass == 0 && x == 0) || (pass == 1 && y == 0) {
-                                continue;
-                            }
-                            let loop_col = ((x >> 3) >> sub_x) << sub_x;
-                            let loop_row = ((y >> 3) >> sub_y) << sub_y;
-                            let m = info[loop_row * mi_cols + loop_col];
-                            if m.level == 0 {
-                                continue;
-                            }
-                            let tx_sz = usize::from(m.tx[pi]);
-                            let si = usize::from(sub != 0);
-                            let is_block_edge = if pass == 0 { x % (8 * usize::from(m.w8[si])) == 0 } else { y % (8 * usize::from(m.h8[si])) == 0 };
-                            let is_tx_edge = if pass == 1 && sub_x == 1 && mi_cols & 1 == 1 && edge & 1 == 1 && (x + 8) >= mi_cols * 8 {
-                                false
-                            } else {
-                                edge % (1 << tx_sz) == 0
-                            };
-                            if !(is_block_edge || (is_tx_edge && !m.skip_inter)) {
-                                continue;
-                            }
-                            // Tamano del filtro (8.8.3).
-                            let base = if tx_sz == 0 && is32 { 1 } else { tx_sz.min(2) };
-                            let at_last_col = pass == 0 && sub_x == 1 && (x >> 3) == mi_cols - 1;
-                            let at_last_row = pass == 1 && sub_y == 1 && (y >> 3) == mi_rows - 1;
-                            let size = if base == 2 && (at_last_col || at_last_row) { 1 } else { base };
-                            let (limit, blimit, thresh) = limits[usize::from(m.level).min(63)];
-                            let sg = Seg { size, limit, blimit, thresh };
-                            // Muestras validas del tramo (las de fuera del fotograma decodificado no).
-                            let valid = if pass == 0 {
-                                ((8 * mi_rows - y + (1 << sub_y) - 1) >> sub_y).min(8)
-                            } else {
-                                ((8 * mi_cols - x + (1 << sub_x) - 1) >> sub_x).min(8)
-                            };
-                            filter_segment(pl, x >> sub_x, y >> sub_y, pass == 0, sg, valid, simd);
+                    // Posicion en el plano del tramo `s` del borde `e`.
+                    let (bx, by) = ((col * 8) >> sub_x, (row * 8) >> sub_y);
+                    for (e, segs) in tab.iter().enumerate().take(n_edges) {
+                        if segs[..n_segs].iter().all(|&v| v == 0) {
+                            continue;
                         }
+                        let at = |s: usize| if pass == 0 { (bx + 4 * e, by + 8 * s) } else { (bx + 8 * s, by + 4 * e) };
+                        filter_edge(pl, &segs[..n_segs], at, pass == 0, limits, simd, avx2);
                     }
                 }
             }
         }
+    }
+}
+
+/// Que filtrar en cada tramo de 8 muestras de una pasada de un plano de un superbloque:
+/// `tab[borde][tramo]` (bordes de 4 en 4 muestras del plano) con el tamano del filtro mas uno
+/// en los bits 0-1 (0: nada), el nivel en los 2-7 y las muestras validas del tramo en los 8-11.
+/// Cada bloque de 8x8 del plano decide su borde de la izquierda (o de arriba) y el interior de
+/// 4 muestras con una sola consulta: los dos caen en el mismo bloque.
+fn edge_table(
+    info: &[LfInfo],
+    row: usize,
+    col: usize,
+    pass: usize,
+    (sub_x, sub_y): (usize, usize),
+    pi: usize,
+    (mi_cols, mi_rows): (usize, usize),
+) -> [[u16; 8]; 16] {
+    let mut tab = [[0u16; 8]; 16];
+    let sub_e = if pass == 0 { sub_x } else { sub_y };
+    let n_units = 8 >> sub_e;
+    let n_segs = if pass == 0 { 8 >> sub_y } else { 8 >> sub_x };
+    let si = usize::from(sub_e != 0);
+    let entry = |size: usize, level: u8, valid: usize| (size as u16 + 1) | (u16::from(level) << 2) | ((valid as u16) << 8);
+    for s in 0..n_segs {
+        for u in 0..n_units {
+            // Esquina en luma del bloque de 8x8 del plano: borde par `2u` y tramo `s`.
+            let (x, y) =
+                if pass == 0 { (col * 8 + u * (8 << sub_x), row * 8 + s * (8 << sub_y)) } else { (col * 8 + s * (8 << sub_x), row * 8 + u * (8 << sub_y)) };
+            if x >= 8 * mi_cols || y >= 8 * mi_rows {
+                continue;
+            }
+            let loop_col = ((x >> 3) >> sub_x) << sub_x;
+            let loop_row = ((y >> 3) >> sub_y) << sub_y;
+            let Some(m) = info.get((loop_row - row) * mi_cols + loop_col) else { continue };
+            if m.level == 0 {
+                continue;
+            }
+            let tx_sz = usize::from(m.tx[pi]);
+            // Muestras validas del tramo (las de fuera del fotograma decodificado no).
+            let valid = if pass == 0 { ((8 * mi_rows - y + (1 << sub_y) - 1) >> sub_y).min(8) } else { ((8 * mi_cols - x + (1 << sub_x) - 1) >> sub_x).min(8) };
+            let e = 2 * u;
+            if (pass == 0 && x > 0) || (pass == 1 && y > 0) {
+                let is_block_edge = if pass == 0 { x % (8 * usize::from(m.w8[si])) == 0 } else { y % (8 * usize::from(m.h8[si])) == 0 };
+                let is_tx_edge = e % (1 << tx_sz) == 0;
+                if is_block_edge || (is_tx_edge && !m.skip_inter) {
+                    // Tamano del filtro (8.8.3).
+                    let base = if tx_sz == 0 && e % 8 == 0 { 1 } else { tx_sz.min(2) };
+                    let at_last_col = pass == 0 && sub_x == 1 && (x >> 3) == mi_cols - 1;
+                    let at_last_row = pass == 1 && sub_y == 1 && (y >> 3) == mi_rows - 1;
+                    let size = if base == 2 && (at_last_col || at_last_row) { 1 } else { base };
+                    tab[e][s] = entry(size, m.level, valid);
+                }
+            }
+            // Borde impar, 4 muestras del plano mas alla: nunca es borde de bloque (los bloques
+            // miden 8 o mas) y solo es de transformada con 4x4; su filtro es siempre el de 4.
+            let (x1, y1) = if pass == 0 { (x + (4 << sub_x), y) } else { (x, y + (4 << sub_y)) };
+            if tx_sz == 0 && !m.skip_inter && x1 < 8 * mi_cols && y1 < 8 * mi_rows {
+                // Excepcion de la especificacion: croma con columnas de bloques impares.
+                let odd_chroma_end = pass == 1 && sub_x == 1 && mi_cols & 1 == 1 && (x1 + 8) >= mi_cols * 8;
+                if !odd_chroma_end {
+                    tab[e + 1][s] = entry(0, m.level, valid);
+                }
+            }
+        }
+    }
+    tab
+}
+
+/// Filtra los tramos de un borde (vertical con `across_x`) segun su `edge_table`, de dos en dos
+/// con AVX2 cuando estan enteros; `at(s)` es la posicion del tramo `s` en el plano.
+fn filter_edge(
+    p: &mut super::frame::Plane,
+    segs: &[u16],
+    at: impl Fn(usize) -> (usize, usize),
+    across_x: bool,
+    limits: &[(i16, i16, i16); 64],
+    simd: Option<Ssse3>,
+    avx2: Option<Avx2>,
+) {
+    let seg = |v: u16| {
+        let (limit, blimit, thresh) = limits[usize::from((v >> 2) & 63)];
+        Seg { size: usize::from(v & 3).saturating_sub(1), limit, blimit, thresh }
+    };
+    let valid = |v: u16| usize::from(v >> 8);
+    let half = |v: u16| {
+        let sg = seg(v);
+        Half { on: v != 0, size: sg.size as u8, limit: sg.limit as u8, blimit: sg.blimit as u8, thresh: sg.thresh as u8 }
+    };
+    let mut i = 0;
+    while i < segs.len() {
+        if let Some(a) = avx2
+            && i + 1 < segs.len()
+            && (segs[i] | segs[i + 1]) != 0
+            && (segs[i] == 0 || valid(segs[i]) == 8)
+            && (segs[i + 1] == 0 || valid(segs[i + 1]) == 8)
+        {
+            let (x, y) = at(i);
+            let halves = [half(segs[i]), half(segs[i + 1])];
+            let done = y
+                .checked_mul(p.stride)
+                .and_then(|o| o.checked_add(x))
+                .is_some_and(|q0| if across_x { lf_cols16(a, &mut p.data, q0, p.stride, &halves) } else { lf_rows16(a, &mut p.data, q0, p.stride, &halves) });
+            if done {
+                i += 2;
+                continue;
+            }
+        }
+        if segs[i] != 0 {
+            let (x, y) = at(i);
+            filter_segment(p, x, y, across_x, seg(segs[i]), valid(segs[i]), simd);
+        }
+        i += 1;
     }
 }
 

@@ -52,6 +52,7 @@ impl<'a> BitReader<'a> {
 const WINDOW: i32 = 64;
 
 /// Decodificador booleano con una ventana de 64 bits.
+#[derive(Clone)]
 pub struct BoolDecoder<'a> {
     data: &'a [u8],
     pos: usize,
