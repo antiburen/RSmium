@@ -212,8 +212,11 @@ impl Videos {
     }
 
     /// Textura, zona visible y matriz de color de un fotograma que se va a mostrar.
+    /// El fotograma `frame` del flujo o, si ya no esta (el navegador pide uno que se descarto),
+    /// el ultimo que se mostro: la caja nunca se queda sin imagen por eso.
     pub fn frame(&self, stream: u32, frame: u32) -> Option<Shown<'_>> {
-        let f = self.streams.get(&stream)?.frames.iter().find(|f| f.id == frame)?;
+        let s = self.streams.get(&stream)?;
+        let f = s.frames.iter().find(|f| f.id == frame).or_else(|| s.frames.iter().find(|f| Some(f.id) == s.shown))?;
         Some((&f.tex, f.uv, f.matrix))
     }
 

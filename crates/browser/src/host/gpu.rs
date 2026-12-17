@@ -44,6 +44,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 /// GDI en el acto (el latido decide aparte si el proceso esta colgado): como mucho un instante
 /// sin pintar.
 pub const PRESENT_TIMEOUT: Duration = Duration::from_millis(300);
+/// Sin confirmar una presentacion en este tiempo, la ventana vuelve a GDI.
+const STALL_LIMIT: Duration = Duration::from_secs(2);
 /// Caidas que desactivan la GPU hasta reiniciar, y en cuanto tiempo.
 pub const MAX_CRASHES: usize = 3;
 pub const CRASH_WINDOW: Duration = Duration::from_secs(300);
@@ -556,6 +558,11 @@ pub struct GpuWindow {
     seq: u32,
     /// Se presento entero con este tamano.
     complete: bool,
+    /// Presentacion enviada que aun no se confirmo (numero y desde cuando): hasta entonces no
+    /// se escribe la memoria compartida.
+    waiting: Option<(u32, Instant)>,
+    /// Hubo cambios que no se pudieron subir mientras se esperaba: falta una presentacion.
+    behind: bool,
     _view: SurfaceView,
 }
 
@@ -614,6 +621,8 @@ impl GpuPending {
                 buf: Vec::new(),
                 seq: 0,
                 complete: false,
+                waiting: None,
+                behind: false,
                 _view: v,
             }),
             Err(_) => {
@@ -650,11 +659,40 @@ impl GpuWindow {
         self.complete && (self.width, self.height) == (width, height)
     }
 
+    fn confirmed(&self, seq: u32) -> bool {
+        lock(&self.proc.presented).get(&self.id) == Some(&seq)
+    }
+
+    /// Hay cambios sin presentar y ya se pueden subir: conviene repintar.
+    pub fn wants_redraw(&self) -> bool {
+        self.behind && self.waiting.is_none_or(|(seq, at)| self.confirmed(seq) || at.elapsed() >= STALL_LIMIT)
+    }
+
     /// Como [`Window::draw`], y ademas compone `videos` (fotogramas en la GPU) debajo.
+    ///
+    /// Cada fotograma espera como mucho [`PRESENT_TIMEOUT`] a que el proceso de GPU lo suba. Si
+    /// no llega a tiempo (equipo cargado) la ventana sigue en la GPU: los cambios se guardan y se
+    /// suben en cuanto confirme, sin volver a GDI ni pasar los videos a software (lo que se ve
+    /// como un parpadeo). Solo si no confirma en [`STALL_LIMIT`] se da por perdido.
     pub fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()> {
         if !self.alive() {
             return Err(std::io::Error::other("proceso de GPU terminado"));
         }
+        if let Some((seq, at)) = self.waiting {
+            if self.confirmed(seq) {
+                self.waiting = None;
+            } else if at.elapsed() >= STALL_LIMIT {
+                return Err(std::io::Error::other("el proceso de GPU no presenta"));
+            } else if (self.width, self.height) == (width, height) {
+                // Aun leyendo la memoria: se pinta en la copia propia y se sube despues entero.
+                paint(&mut self.buf);
+                (self.behind, self.complete) = (true, false);
+                return Ok(());
+            } else {
+                return Err(std::io::Error::other("el proceso de GPU no presenta a tiempo"));
+            }
+        }
+        self.behind = false;
         let len = width as usize * height as usize * 4;
         if (self.width, self.height) != (width, height) || self.shm.is_none() {
             let shm = SharedMemory::create(len)?;
@@ -692,18 +730,23 @@ impl GpuWindow {
         let mut g = lock(&p.presented);
         let r = loop {
             if g.get(&self.id) == Some(&seq) {
-                break Ok(());
+                break Ok(true);
+            }
+            if !p.alive() {
+                break Err(std::io::Error::other("proceso de GPU terminado"));
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || !p.alive() {
-                break Err(std::io::Error::other("el proceso de GPU no presenta a tiempo"));
+            if left.is_zero() {
+                break Ok(false);
             }
             g = p.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
         };
         drop(g);
         let waited = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.host.max_wait.fetch_max(waited, Ordering::AcqRel);
-        r?;
+        if !r? {
+            self.waiting = Some((seq, start));
+        }
         self.complete = true;
         Ok(())
     }
