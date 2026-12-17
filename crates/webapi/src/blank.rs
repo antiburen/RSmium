@@ -201,7 +201,8 @@ pub(crate) fn descendants(cx: &Cx) -> Vec<Child> {
 pub(crate) fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)> {
     let mine = cx.realm.get()?;
     let r = rt.realm_of(this)?;
-    if r == mine {
+    // Una ventana cerrada ya no alcanza a las demas, ni las demas a ella.
+    if r == mine || !rt.realm_is_alive(mine) || !rt.realm_is_alive(r) {
         return None;
     }
     let mut root = cx.self_rc();

@@ -330,7 +330,8 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
 }
 
 /// "replace" (replaceChild).
-pub(crate) fn replace(cx: &Cx, rt: &mut Runtime, child: NodeId, node: NodeId, parent: NodeId) -> Res<()> {
+/// Comprobaciones de "replace".
+pub(crate) fn check_replace(cx: &Cx, rt: &mut Runtime, child: NodeId, node: NodeId, parent: NodeId) -> Res<()> {
     let err = {
         let d = cx.doc();
         if parent_of_checked(&d, child) != Some(parent) {
@@ -340,9 +341,14 @@ pub(crate) fn replace(cx: &Cx, rt: &mut Runtime, child: NodeId, node: NodeId, pa
             check_pre_insert_in(&d, node, parent, Some(child), Some(child))
         }
     };
-    if let Some((name, msg)) = err {
-        return Err(dom_err(cx, rt, name, msg));
+    match err {
+        Some((name, msg)) => Err(dom_err(cx, rt, name, msg)),
+        None => Ok(()),
     }
+}
+
+pub(crate) fn replace(cx: &Cx, rt: &mut Runtime, child: NodeId, node: NodeId, parent: NodeId) -> Res<()> {
+    check_replace(cx, rt, child, node, parent)?;
     let mut reference = cx.doc().get(child).and_then(|x| x.next_sibling());
     if reference == Some(node) {
         reference = cx.doc().get(node).and_then(|x| x.next_sibling());

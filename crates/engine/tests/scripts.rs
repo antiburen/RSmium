@@ -535,3 +535,28 @@ fn svg_geometry_for_scripts() {
     assert_eq!(t.js("s.getAttribute('viewBox') + ' ' + document.getElementById('r').getBBox().width"), "5 0 400 200 200");
     assert_eq!(t.js("try { s.viewBox.animVal.x = 1; 'no' } catch (e) { e.name }"), "NoModificationAllowedError");
 }
+
+#[test]
+fn modal_dialogs_paint_in_the_top_layer() {
+    // Como el aviso de donaciones de Wikipedia: un dialogo modal con `position: absolute`
+    // dentro de un contexto de apilamiento, seguido de contenido posicionado. En la capa
+    // superior se coloca contra el bloque contenedor inicial y tapa todo lo demas.
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><div style='position:relative;z-index:0'>\
+         <div style='margin-left:300px'><dialog id=d style='position:absolute;left:0;right:0;top:20px;width:200px;height:100px;margin:0 auto;padding:0;border:0;background:#f00'>hola</dialog></div>\
+         <div style='position:relative;z-index:5;height:300px;background:#0f0'></div></div>",
+    );
+    t.js("document.getElementById('d').show(); 0");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 60), (0, 255, 0), "sin modal no esta en la capa superior");
+    t.js("const d = document.getElementById('d'); d.close(); d.showModal(); 0");
+    let px = raster(&t.paint(), W, H);
+    // Centrado en la ventana (bloque contenedor inicial), no en su contenedor desplazado.
+    assert_eq!(pixel(&px, W, 400, 60), (255, 0, 0), "el modal tapa el contenido con z-index");
+    assert_eq!(pixel(&px, W, 310, 60), (255, 0, 0));
+    assert_eq!(t.js("getComputedStyle(d).position"), "absolute");
+    t.js("d.close(); 0");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 60), (0, 255, 0));
+}

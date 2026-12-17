@@ -348,3 +348,128 @@ fn nodos_que_pasan_de_una_ventana_a_otra() {
     // Un registro por la salida de `d` y otro por la entrada de `b`, en la misma entrega.
     check(&mut w, "eq(regs, '2')");
 }
+
+#[test]
+fn atributos_reemplazables_en_el_propio_global() {
+    // Como en los navegadores, `parent`, `self`, `frames` y `length` son accesores propios del
+    // global (quantummetric los lee con `getOwnPropertyDescriptor(window, 'parent')`), y
+    // asignarles los sustituye.
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const d = Object.getOwnPropertyDescriptor(window, 'parent');
+        eq(typeof d.get + typeof d.set + d.enumerable + d.configurable, 'functionfunctiontruetrue');
+        eq(d.get.call(window), window);
+        eq(Object.getOwnPropertyDescriptor(Window.prototype, 'parent'), undefined);
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cw = f.contentWindow;
+        eq(Object.getOwnPropertyDescriptor(cw, 'parent').get.call(cw), window);
+        eq(cw.eval('var self = 5; self'), 5);
+        eq(typeof Object.getOwnPropertyDescriptor(cw, 'self').value, 'number');
+        eq(cw.eval('frames.length'), 0);
+        "#,
+    );
+}
+
+/// Casos de la revision de seguridad del traslado de nodos entre ventanas.
+#[test]
+fn traslado_entre_ventanas_sin_estado_colgante() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const mk = () => { const f = document.createElement('iframe'); document.body.appendChild(f); return [f, f.contentDocument, f.contentWindow]; };
+        // Scripts de SVG (inertes o ya ejecutados): no se trasladan ni se ejecutan.
+        window.out = 'no';
+        let [f, cd] = mk();
+        const d = cd.createElement('div'); cd.body.appendChild(d);
+        d.innerHTML = '<svg><script>top.out = "ejecutado"</script></svg>';
+        throws(() => document.body.appendChild(d), 'NotSupportedError');
+        eq(window.out, 'no'); eq(d.parentNode, cd.body);
+        window.cuenta = 0;
+        const s = cd.createElementNS('http://www.w3.org/2000/svg', 'script'); s.textContent = 'top.cuenta++'; cd.body.appendChild(s);
+        eq(window.cuenta, 1);
+        throws(() => document.body.appendChild(s), 'NotSupportedError');
+        eq(window.cuenta, 1);
+        // Una insercion no valida no saca el nodo de su documento.
+        const p = document.createElement('p'); p.id = 'p'; document.body.appendChild(p);
+        const t = cd.createTextNode('x'); cd.body.appendChild(t);
+        throws(() => t.appendChild(p), 'HierarchyRequestError');
+        throws(() => cd.body.replaceChild(p, cd.createElement('i')), 'NotFoundError');
+        eq(document.getElementById('p'), p); eq(p.ownerDocument, document);
+        // Con rangos, iteradores u observadores sobre el subarbol, no se traslada.
+        const e = cd.createElement('div'); e.innerHTML = '<b>uno</b>';
+        const r = cd.createRange(); r.selectNodeContents(e.firstChild);
+        throws(() => document.body.appendChild(e), 'NotSupportedError');
+        r.detach && r.detach();
+        const e2 = cd.createElement('div'); cd.body.appendChild(e2);
+        new (f.contentWindow.MutationObserver)(() => {}).observe(e2, { childList: true });
+        throws(() => document.body.appendChild(e2), 'NotSupportedError');
+        const e3 = cd.createElement('div'); const it = cd.createNodeIterator(e3);
+        throws(() => document.body.appendChild(e3), 'NotSupportedError');
+        // El contenido de una plantilla se queda en su plantilla.
+        const tp = cd.createElement('template'); tp.innerHTML = '<b>1</b>'; cd.body.appendChild(tp);
+        const c = tp.content;
+        throws(() => document.body.appendChild(c), 'NotSupportedError');
+        eq(tp.content, c); eq(tp.innerHTML, '<b>1</b>');
+        // Un texto que corre JS no deja el nodo duplicado ni perdido.
+        const x = document.createElement('p'); x.id = 'x'; document.body.appendChild(x);
+        cd.body.append(x, { toString() { document.body.appendChild(x); return 'a'; } });
+        eq(x.ownerDocument, cd); eq(x.parentNode, cd.body); eq(document.getElementById('x'), null);
+        const y = document.createElement('p'); document.body.appendChild(y);
+        throws(() => cd.body.append(y, { toString() { throw new Error('boom'); } }));
+        eq(y.parentNode, document.body);
+        // Ida y vuelta muchas veces.
+        const q = document.createElement('p'); q.dato = 1;
+        for (let i = 0; i < 200; i++) { cd.body.appendChild(q); document.body.appendChild(q); }
+        eq(q.dato, 1); eq(q.ownerDocument, document);
+        // Ventanas cerradas: ni se les trae ni se les lleva nada.
+        const [g, gd, gw] = mk();
+        const b = gd.body, ap = gw.Node.prototype.appendChild, el = gd.createElement('div');
+        g.remove();
+        const z = document.createElement('p'); z.id = 'z'; document.body.appendChild(z);
+        throws(() => ap.call(b, z), 'TypeError');
+        throws(() => document.body.appendChild(el), 'TypeError');
+        throws(() => b.appendChild(z), 'TypeError');
+        eq(document.getElementById('z'), z);
+        "#,
+    );
+}
+
+#[test]
+fn lo_trasladado_no_queda_retenido_por_su_ventana_de_origen() {
+    // La ventana de origen suelta el envoltorio (guardian y almacen privado): cuando nadie lo
+    // alcanza, se recoge.
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        window.cd = f.contentDocument;
+        "#,
+    );
+    let (nodes, wraps) = (w.node_count(), w.wrapper_count());
+    check(
+        &mut w,
+        r#"
+        (() => {
+            const p = document.createElement('p'); p.innerHTML = '<b>x</b><i>y</i>';
+            const b = p.firstChild; b.dato = 1;
+            const suelto = document.createElement('div'); suelto.appendChild(document.createElement('span'));
+            window.refs = [new WeakRef(p), new WeakRef(b), new WeakRef(suelto.firstChild)];
+            cd.body.appendChild(p);
+            cd.body.appendChild(suelto.firstChild);
+            p.remove();
+            cd.body.lastChild.remove();
+        })();
+        "#,
+    );
+    for _ in 0..4 {
+        w.run_tasks(2);
+        w.collect_garbage();
+    }
+    check(&mut w, "eq(refs.map(r => r.deref() === undefined).join(), 'true,true,true')");
+    // Y en la ventana de origen no quedan ni sus nodos ni sus envoltorios.
+    assert!(w.node_count() <= nodes && w.wrapper_count() <= wraps, "{} {} -> {} {}", nodes, wraps, w.node_count(), w.wrapper_count());
+}

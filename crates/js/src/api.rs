@@ -34,10 +34,14 @@ impl CallInfo {
 
 /// Identificador de un realm de un [`Runtime`]: un objeto global con sus propios intrinsecos
 /// (`Object`, `Array`, `Error`...). Ver [`Runtime::create_realm`].
+///
+/// Los huecos de los realms que se sueltan se reutilizan: la generacion distingue un realm del
+/// que ocupo antes su hueco, y lo que se pida con un identificador viejo no hace nada.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct RealmId(pub(crate) u16);
+pub struct RealmId(pub(crate) u16, pub(crate) u16);
 
-/// Identificador de una clase registrada por el anfitrion.
+/// Identificador de una clase registrada por el anfitrion. Los huecos de las clases de realms
+/// soltados se reutilizan; la generacion que lleva distingue la clase de la que estuvo antes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ClassId(pub(crate) u32);
 
@@ -66,6 +70,7 @@ pub struct ClassBuilder {
     index_set: Option<IndexSet>,
     index_len: Option<IndexLen>,
     finalizer: Option<Box<dyn FnMut(u64)>>,
+    movable: bool,
 }
 
 impl ClassBuilder {
@@ -151,6 +156,12 @@ impl ClassBuilder {
         self.finalizer = Some(Box::new(f));
         self
     }
+    /// Sus objetos pueden pasar a otra clase marcada igual con
+    /// [`Runtime::rehome_host_object`] (nodos que cambian de documento).
+    pub fn movable(mut self) -> Self {
+        self.movable = true;
+        self
+    }
 }
 
 pub(crate) struct HostClass {
@@ -164,9 +175,19 @@ pub(crate) struct HostClass {
     index_set: Option<IndexSet>,
     index_len: Option<IndexLen>,
     pub finalizer: Option<Box<dyn FnMut(u64)>>,
-    /// Realm donde se registro.
+    /// Realm donde se registro ([`crate::runtime::DEAD_REALM`] si ese realm se solto).
     pub realm: u16,
+    pub movable: bool,
+    /// Generacion del hueco (ver [`ClassId`]).
+    pub generation: u32,
 }
+
+/// Bits del indice de una clase en su identificador; el resto es la generacion del hueco.
+pub(crate) const CLASS_INDEX_BITS: u32 = 22;
+const CLASS_INDEX_MASK: u32 = (1 << CLASS_INDEX_BITS) - 1;
+/// Generaciones por hueco. La ultima no se usa: `u32::MAX` marca las funciones del anfitrion
+/// en la lista de finalizacion.
+const CLASS_GENS: u32 = (1 << (32 - CLASS_INDEX_BITS)) - 1;
 
 impl HostClass {
     /// El realm de la clase se retiro: solo queda el finalizador para sus objetos.
@@ -285,10 +306,11 @@ pub enum ValueType {
 impl Drop for Runtime {
     /// Los objetos del anfitrion aun vivos se finalizan con el runtime.
     fn drop(&mut self) {
+        let classes = &mut self.classes;
         for (i, o) in self.heap.objs.items.iter().enumerate() {
             if let Kind::Host(class, data) = o.kind
                 && self.heap.objs.is_live(i as u32)
-                && let Some(f) = self.classes.get_mut(class as usize).and_then(|c| c.finalizer.as_mut())
+                && let Some(f) = classes.get_mut((class & CLASS_INDEX_MASK) as usize).filter(|e| e.generation == class >> CLASS_INDEX_BITS).and_then(|c| c.finalizer.as_mut())
             {
                 f(data);
             }
@@ -424,19 +446,22 @@ impl Runtime {
     /// Realm activo: el de [`Runtime::global_object`], donde se evalua lo que pida el anfitrion
     /// y al que pertenecen los objetos que se creen. Al llamar a una funcion se activa el suyo.
     pub fn current_realm(&self) -> RealmId {
-        RealmId(self.heap.realm)
+        self.realm_id(self.heap.realm)
     }
     /// Crea un realm nuevo, con intrinsecos y objeto global propios, sin activarlo. Comparte con
     /// los demas el heap, los limites, la cola de microtareas, el registro de simbolos y las
     /// clases del anfitrion ya registradas (que no se publican en su global). `None` si se
     /// alcanzo [`crate::MAX_REALMS`].
     pub fn create_realm(&mut self) -> Option<RealmId> {
-        self.new_realm().map(RealmId)
+        self.new_realm().map(|r| self.realm_id(r))
     }
     /// Activa `realm` y devuelve el que estaba activo, para volver a el despues. `None` (sin
     /// cambiar nada) si `realm` no existe o se retiro.
     pub fn enter_realm(&mut self, realm: RealmId) -> Option<RealmId> {
-        self.switch_realm(realm.0).ok().map(RealmId)
+        if !self.realm_current_gen(realm) {
+            return None;
+        }
+        self.switch_realm(realm.0).ok().map(|r| self.realm_id(r))
     }
     /// Retira `realm` (como el documento de un marco que se quita): su codigo sigue funcionando
     /// mientras algo de fuera alcance alguno de sus objetos, y cuando nada lo alcanza el
@@ -444,7 +469,7 @@ impl Runtime {
     /// del anfitrion no lo mantienen vivo: si se suelta, esos valores dejan de ser validos y
     /// llamar a una funcion suya que siguiera a mano lanza TypeError. Devuelve si existia.
     pub fn remove_realm(&mut self, realm: RealmId) -> bool {
-        if !self.realm_is_alive(realm) {
+        if !self.realm_is_alive(realm) || !self.realm_current_gen(realm) {
             return false;
         }
         if !self.detached.contains(&realm.0) {
@@ -454,24 +479,35 @@ impl Runtime {
     }
     /// El realm existe y no se ha pedido retirarlo.
     pub fn realm_is_alive(&self, realm: RealmId) -> bool {
-        matches!(self.realms.get(realm.0 as usize), Some(crate::runtime::RealmSlot::Active | crate::runtime::RealmSlot::Parked(_))) && !self.detached.contains(&realm.0)
+        self.realm_current_gen(realm)
+            && matches!(self.realms.get(realm.0 as usize), Some(crate::runtime::RealmSlot::Active | crate::runtime::RealmSlot::Parked(_))) && !self.detached.contains(&realm.0)
     }
     /// Realm del script que llamo a la funcion del anfitrion en curso (el del marco JS mas
     /// interno); el activo si no hay JS en marcha. Es lo que la web llama realm "incumbent".
     pub fn caller_realm(&self) -> RealmId {
-        RealmId(self.frames.last().map_or(self.heap.realm, |f| self.heap.obj(f.func).realm))
+        self.realm_id(self.frames.last().map_or(self.heap.realm, |f| self.heap.obj(f.func).realm))
     }
     /// Realm en el que se creo un objeto. `None` si no es un objeto.
     pub fn realm_of(&self, v: Value) -> Option<RealmId> {
-        Some(RealmId(self.heap.obj(v.as_obj()?).realm))
+        Some(self.realm_id(self.heap.obj(v.as_obj()?).realm))
     }
     /// Objeto global de `realm`, este o no activo.
     pub fn realm_global(&self, realm: RealmId) -> Option<Value> {
+        if !self.realm_current_gen(realm) {
+            return None;
+        }
         match self.realms.get(realm.0 as usize)? {
             crate::runtime::RealmSlot::Active => Some(Value::obj(self.global)),
             crate::runtime::RealmSlot::Parked(st) => Some(Value::obj(st.global)),
             crate::runtime::RealmSlot::Gone => None,
         }
+    }
+    fn realm_id(&self, r: u16) -> RealmId {
+        RealmId(r, self.realm_gens.get(r as usize).copied().unwrap_or(0))
+    }
+    /// El identificador es del realm que ocupa ahora su hueco.
+    fn realm_current_gen(&self, realm: RealmId) -> bool {
+        self.realm_gens.get(realm.0 as usize).copied().unwrap_or(0) == realm.1
     }
     /// Cadena JS a partir de UTF-8.
     pub fn string(&mut self, s: &str) -> Value {
@@ -801,8 +837,13 @@ impl Runtime {
 
     /// Registra una clase y publica su constructor en el objeto global.
     pub fn register_class(&mut self, b: ClassBuilder) -> ClassId {
-        let id = self.classes.len() as u32;
-        let parent = b.parent.and_then(|p| self.classes.get(p.0 as usize)).map(|c| (c.proto, c.ctor));
+        // Un hueco de una clase cuyo realm se solto, con otra generacion.
+        let (idx, generation) = match self.free_classes.pop() {
+            Some(i) => (i, (self.classes[i as usize].generation + 1) % CLASS_GENS),
+            None => (self.classes.len() as u32, 0),
+        };
+        let id = generation << CLASS_INDEX_BITS | idx;
+        let parent = b.parent.and_then(|p| self.class_ref(p.0)).map(|c| (c.proto, c.ctor));
         let proto = self.new_object();
         let name = b.name.clone();
         let ctor_fn: HostFn = match b.ctor {
@@ -836,7 +877,7 @@ impl Runtime {
         }
         let (g, k) = (self.global, self.key(&name));
         self.def(g, k, Value::obj(ctor), A_WC);
-        self.classes.push(HostClass {
+        let entry = HostClass {
             proto,
             ctor,
             named_get: b.named_get,
@@ -848,20 +889,37 @@ impl Runtime {
             index_len: b.index_len,
             finalizer: b.finalizer,
             realm: self.heap.realm,
-        });
+            movable: b.movable,
+            generation,
+        };
+        match self.classes.get_mut(idx as usize) {
+            Some(slot) => *slot = entry,
+            None => self.classes.push(entry),
+        }
         ClassId(id)
+    }
+    /// Huecos de la tabla de clases del anfitrion (en uso o libres), para medir.
+    pub fn host_class_slots(&self) -> usize {
+        self.classes.len()
+    }
+    /// Clase de un identificador, si sigue siendo la de su hueco.
+    pub(crate) fn class_ref(&self, c: u32) -> Option<&HostClass> {
+        self.classes.get((c & CLASS_INDEX_MASK) as usize).filter(|e| e.generation == c >> CLASS_INDEX_BITS)
+    }
+    pub(crate) fn class_mut(&mut self, c: u32) -> Option<&mut HostClass> {
+        self.classes.get_mut((c & CLASS_INDEX_MASK) as usize).filter(|e| e.generation == c >> CLASS_INDEX_BITS)
     }
     /// Constructor JS de una clase registrada.
     pub fn class_constructor(&self, class: ClassId) -> Value {
-        self.classes.get(class.0 as usize).map_or(Value::UNDEFINED, |c| Value::obj(c.ctor))
+        self.class_ref(class.0).map_or(Value::UNDEFINED, |c| Value::obj(c.ctor))
     }
     /// Prototipo JS de una clase registrada.
     pub fn class_prototype(&self, class: ClassId) -> Value {
-        self.classes.get(class.0 as usize).map_or(Value::UNDEFINED, |c| Value::obj(c.proto))
+        self.class_ref(class.0).map_or(Value::UNDEFINED, |c| Value::obj(c.proto))
     }
     /// Crea un objeto de la clase con un dato opaco de 64 bits.
     pub fn new_host_object(&mut self, class: ClassId, data: u64) -> Value {
-        let proto = self.classes.get(class.0 as usize).map_or(Value::NULL, |c| Value::obj(c.proto));
+        let proto = self.class_ref(class.0).map_or(Value::NULL, |c| Value::obj(c.proto));
         let o = self.new_obj_proto(proto, Kind::Host(class.0, data));
         if self.host_hooks(class.0) {
             self.heap.obj_mut(o).shape = EXOTIC_SHAPE;
@@ -870,7 +928,7 @@ impl Runtime {
     }
     /// La clase intercepta lecturas o escrituras de propiedades.
     pub(crate) fn host_hooks(&self, class: u32) -> bool {
-        self.classes.get(class as usize).is_some_and(|c| c.named_get.is_some() || c.index_get.is_some() || c.named_set.is_some() || c.index_set.is_some())
+        self.class_ref(class).is_some_and(|c| c.named_get.is_some() || c.index_get.is_some() || c.named_set.is_some() || c.index_set.is_some())
     }
     /// Como [`Runtime::new_host_object`], tomando el prototipo de `new.target`
     /// para admitir subclases declaradas en el script.
@@ -899,8 +957,9 @@ impl Runtime {
     pub fn rehome_host_object(&mut self, v: Value, class: ClassId, data: u64, realm: RealmId) -> bool {
         let Some(o) = v.as_obj() else { return false };
         let Kind::Host(old, _) = self.heap.obj(o).kind else { return false };
-        let live = matches!(self.realms.get(realm.0 as usize), Some(crate::runtime::RealmSlot::Active | crate::runtime::RealmSlot::Parked(_)));
-        if !live || self.classes.get(class.0 as usize).is_none() || self.host_hooks(old) != self.host_hooks(class.0) {
+        let movable = |c: u32| self.class_ref(c).is_some_and(|c| c.movable && c.realm != crate::runtime::DEAD_REALM);
+        let to_realm = self.class_ref(class.0).is_some_and(|c| c.realm == realm.0);
+        if !self.realm_is_alive(realm) || !to_realm || !movable(old) || !movable(class.0) || self.host_hooks(old) != self.host_hooks(class.0) {
             return false;
         }
         let ob = self.heap.obj_mut(o);
@@ -921,14 +980,14 @@ impl Runtime {
     }
 
     pub(crate) fn host_get(&mut self, class: u32, data: u64, o: ObjId, key: PropKey) -> Res<Option<Value>> {
-        let Some(c) = self.classes.get(class as usize) else { return Ok(None) };
+        let Some(c) = self.class_ref(class) else { return Ok(None) };
         if c.named_get.is_none() && c.index_get.is_none() {
             return Ok(None);
         }
         if !matches!(self.own(o, key), Own::None) {
             return Ok(None);
         }
-        let Some(c) = self.classes.get(class as usize) else { return Ok(None) };
+        let Some(c) = self.class_ref(class) else { return Ok(None) };
         let r = match key {
             PropKey::Index(i) => match c.index_get.clone() {
                 Some(f) => f(self, data, i)?,
@@ -946,14 +1005,14 @@ impl Runtime {
         Ok(r.map(|v| self.keep(v)))
     }
     pub(crate) fn host_set(&mut self, class: u32, data: u64, o: ObjId, key: PropKey, v: Value) -> Res<bool> {
-        let Some(c) = self.classes.get(class as usize) else { return Ok(false) };
+        let Some(c) = self.class_ref(class) else { return Ok(false) };
         if c.named_set.is_none() && c.index_set.is_none() {
             return Ok(false);
         }
         if !matches!(self.own(o, key), Own::None) {
             return Ok(false);
         }
-        let Some(c) = self.classes.get(class as usize) else { return Ok(false) };
+        let Some(c) = self.class_ref(class) else { return Ok(false) };
         match key {
             PropKey::Index(i) => match c.index_set.clone() {
                 Some(f) => f(self, data, i, v),
@@ -970,7 +1029,7 @@ impl Runtime {
         }
     }
     pub(crate) fn host_delete(&mut self, class: u32, data: u64, key: PropKey) -> Res<bool> {
-        let Some(c) = self.classes.get(class as usize) else { return Ok(true) };
+        let Some(c) = self.class_ref(class) else { return Ok(true) };
         match (key, c.named_delete.clone()) {
             (PropKey::Str(s), Some(f)) => {
                 let name = self.s(s).to_string();
@@ -980,7 +1039,7 @@ impl Runtime {
         }
     }
     pub(crate) fn host_keys(&mut self, class: u32, data: u64) -> Res<Vec<PropKey>> {
-        let Some(c) = self.classes.get(class as usize) else { return Ok(Vec::new()) };
+        let Some(c) = self.class_ref(class) else { return Ok(Vec::new()) };
         let (len, names) = (c.index_len.clone(), c.named_enum.clone());
         let mut out = Vec::new();
         if let Some(f) = len {

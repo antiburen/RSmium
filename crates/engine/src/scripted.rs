@@ -57,10 +57,21 @@ impl Doc {
             // Controles cuyo valor o marca cambiaron los scripts, leidos con el arbol aun prestado.
             let mut seen = HashSet::new();
             let changed = std::mem::take(&mut s.q.borrow_mut().controls);
-            let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter(|n| seen.insert(*n)).filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
-            (r, states)
+            let changed: Vec<NodeId> = changed.into_iter().filter(|n| seen.insert(*n)).collect();
+            // Dialogos modales: el estado que cuenta lo lleva la ventana.
+            let modal: Vec<(NodeId, bool)> = changed
+                .iter()
+                .filter(|&&n| s.window.document().element(n).is_some_and(|e| e.is_html("dialog")))
+                .map(|&n| (n, s.window.element_state(n).contains(rsm_css::StateFlags::MODAL)))
+                .collect();
+            let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
+            (r, (states, modal))
         })?;
+        let (controls, modal) = controls;
         let doc = self.dom.doc();
+        for (n, on) in modal {
+            self.view.modal_changed(doc, n, on);
+        }
         for (n, st) in controls {
             let changed = self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected);
             for c in changed {

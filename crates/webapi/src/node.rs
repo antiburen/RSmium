@@ -24,12 +24,14 @@ pub(crate) fn arg_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, wha
         _ => Err(cx.type_error(rt, &format!("Failed to execute '{what}' on 'Node': parameter {} is not of type 'Node'.", i + 1))),
     }
 }
-/// Nodo que se va a insertar: uno de otra ventana del mismo runtime se trae a esta.
-pub(crate) fn arg_node_moving(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, what: &str) -> Res<NodeId> {
+/// Nodo que se va a insertar: uno de otra ventana del mismo runtime se trae a esta, pero solo
+/// si `check` (las comprobaciones de la insercion, hechas sobre la copia) lo deja.
+pub(crate) fn arg_node_moving(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, what: &str, check: impl FnOnce(&Cx, &mut Runtime, NodeId) -> Res<()>) -> Res<NodeId> {
     if cx.node_of(rt, call.arg(i)).is_none()
-        && let Some(n) = crate::transplant::foreign(cx, rt, call.arg(i))?
+        && let Some(plan) = crate::transplant::prepare(cx, rt, call.arg(i))?
     {
-        return Ok(n);
+        check(cx, rt, plan.root())?;
+        return crate::transplant::commit(cx, rt, plan);
     }
     arg_node(cx, rt, call, i, what)
 }
@@ -102,22 +104,41 @@ fn get_owner_document(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult 
 }
 
 /// "convert nodes into a node" de las mezclas `ParentNode`/`ChildNode`.
-fn convert_nodes(cx: &Cx, rt: &mut Runtime, args: &[Value]) -> Res<Option<NodeId>> {
-    let mut nodes = Vec::with_capacity(args.len());
+/// "convert nodes into a node". Con un solo nodo, de otra ventana, `check` (la validez de la
+/// insercion) se hace antes de traerlo; con varios, como en los navegadores, van saliendo de
+/// donde estaban al juntarse.
+fn convert_nodes(cx: &Cx, rt: &mut Runtime, args: &[Value], check: impl Fn(&Cx, &mut Runtime, NodeId) -> Res<()>) -> Res<Option<NodeId>> {
+    // Primero los textos, que pueden correr JS; los nodos de otra ventana se traen despues,
+    // cuando ya nada puede cambiarlos.
+    let mut items: Vec<Result<Value, NodeId>> = Vec::with_capacity(args.len());
     for &a in args {
-        let n = match cx.node_of(rt, a) {
-            Some(n) => Some(n),
-            None => crate::transplant::foreign(cx, rt, a)?,
-        };
-        match n {
-            Some(n) => nodes.push(n),
-            None => {
-                let t = to_str(cx, rt, a)?;
-                domcore::check_capacity(cx, rt, 1)?;
-                let n = cx.doc_mut().create_text(t);
-                cx.s.borrow_mut().pending_free.push(n);
-                nodes.push(n);
-            }
+        if cx.node_of(rt, a).is_some() || crate::transplant::is_foreign_node(cx, rt, a) {
+            items.push(Ok(a));
+            continue;
+        }
+        let t = to_str(cx, rt, a)?;
+        domcore::check_capacity(cx, rt, 1)?;
+        let n = cx.doc_mut().create_text(t);
+        cx.s.borrow_mut().pending_free.push(n);
+        items.push(Err(n));
+    }
+    let single = items.len() == 1;
+    let mut nodes = Vec::with_capacity(items.len());
+    for it in items {
+        match it {
+            Err(n) => nodes.push(n),
+            Ok(a) => match cx.node_of(rt, a) {
+                Some(n) => nodes.push(n),
+                None => match crate::transplant::prepare(cx, rt, a)? {
+                    Some(plan) => {
+                        if single {
+                            check(cx, rt, plan.root())?;
+                        }
+                        nodes.push(crate::transplant::commit(cx, rt, plan)?);
+                    }
+                    None => return Err(cx.type_error(rt, "The node provided belongs to a window that is no longer available.")),
+                },
+            },
         }
     }
     if nodes.len() == 1 {
@@ -502,22 +523,22 @@ fn contains(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn insert_before(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let p = this_node(cx, rt, call)?;
     need(cx, rt, call, 2, "insertBefore")?;
-    let node = arg_node_moving(cx, rt, call, 0, "insertBefore")?;
     let child = arg_node_opt(cx, rt, call, 1, "insertBefore")?;
+    let node = arg_node_moving(cx, rt, call, 0, "insertBefore", |cx, rt, n| domcore::check_pre_insert(cx, rt, n, p, child))?;
     domcore::pre_insert(cx, rt, node, p, child)?;
     Ok(call.arg(0))
 }
 fn append_child(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let p = this_node(cx, rt, call)?;
-    let node = arg_node_moving(cx, rt, call, 0, "appendChild")?;
+    let node = arg_node_moving(cx, rt, call, 0, "appendChild", |cx, rt, n| domcore::check_pre_insert(cx, rt, n, p, None))?;
     domcore::append(cx, rt, node, p)?;
     Ok(call.arg(0))
 }
 fn replace_child(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let p = this_node(cx, rt, call)?;
     need(cx, rt, call, 2, "replaceChild")?;
-    let node = arg_node_moving(cx, rt, call, 0, "replaceChild")?;
     let child = arg_node(cx, rt, call, 1, "replaceChild")?;
+    let node = arg_node_moving(cx, rt, call, 0, "replaceChild", |cx, rt, n| domcore::check_replace(cx, rt, child, n, p))?;
     domcore::replace(cx, rt, child, node, p)?;
     Ok(call.arg(1))
 }
@@ -655,7 +676,7 @@ fn child_element_count(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 }
 fn prepend(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let p = this_node(cx, rt, call)?;
-    if let Some(node) = convert_nodes(cx, rt, &call.args)? {
+    if let Some(node) = convert_nodes(cx, rt, &call.args, |cx, rt, n| domcore::check_pre_insert(cx, rt, n, p, None))? {
         let first = cx.doc().get(p).and_then(|x| x.first_child());
         domcore::pre_insert(cx, rt, node, p, first)?;
     }
@@ -663,14 +684,14 @@ fn prepend(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 fn append(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let p = this_node(cx, rt, call)?;
-    if let Some(node) = convert_nodes(cx, rt, &call.args)? {
+    if let Some(node) = convert_nodes(cx, rt, &call.args, |cx, rt, n| domcore::check_pre_insert(cx, rt, n, p, None))? {
         domcore::append(cx, rt, node, p)?;
     }
     UNDEF
 }
 fn replace_children(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let p = this_node(cx, rt, call)?;
-    let node = convert_nodes(cx, rt, &call.args)?;
+    let node = convert_nodes(cx, rt, &call.args, |cx, rt, n| domcore::check_pre_insert(cx, rt, n, p, None))?;
     if let Some(n) = node {
         domcore::check_pre_insert(cx, rt, n, p, None)?;
     }
@@ -760,7 +781,7 @@ fn before(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let Some(parent) = domcore::parent(&cx.doc(), n) else { return UNDEF };
     let excluded = arg_nodes(cx, rt, &call.args);
     let prev = viable_sibling(&cx.doc(), n, &excluded, false);
-    if let Some(node) = convert_nodes(cx, rt, &call.args)? {
+    if let Some(node) = convert_nodes(cx, rt, &call.args, |cx, rt, x| domcore::check_pre_insert(cx, rt, x, parent, None))? {
         let reference = match prev {
             Some(p) => cx.doc().get(p).and_then(|x| x.next_sibling()),
             None => cx.doc().get(parent).and_then(|x| x.first_child()),
@@ -774,7 +795,7 @@ fn after(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let Some(parent) = domcore::parent(&cx.doc(), n) else { return UNDEF };
     let excluded = arg_nodes(cx, rt, &call.args);
     let next = viable_sibling(&cx.doc(), n, &excluded, true);
-    if let Some(node) = convert_nodes(cx, rt, &call.args)? {
+    if let Some(node) = convert_nodes(cx, rt, &call.args, |cx, rt, x| domcore::check_pre_insert(cx, rt, x, parent, None))? {
         domcore::pre_insert(cx, rt, node, parent, next)?;
     }
     UNDEF
@@ -784,7 +805,7 @@ fn replace_with(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let Some(parent) = domcore::parent(&cx.doc(), n) else { return UNDEF };
     let excluded = arg_nodes(cx, rt, &call.args);
     let next = viable_sibling(&cx.doc(), n, &excluded, true);
-    let node = convert_nodes(cx, rt, &call.args)?;
+    let node = convert_nodes(cx, rt, &call.args, |cx, rt, x| domcore::check_replace(cx, rt, n, x, parent))?;
     if domcore::parent(&cx.doc(), n) == Some(parent) {
         match node {
             Some(x) => domcore::replace(cx, rt, n, x, parent)?,

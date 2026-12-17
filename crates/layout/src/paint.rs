@@ -140,7 +140,8 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
     let e = &st.effects;
     let z = st.layout.z_index != AutoInteger::Auto;
     let atomic = kind != Kind::Inline;
-    (z && (st.layout.position != Position::Static || flags & ITEM != 0))
+    st.top_layer
+        || (z && (st.layout.position != Position::Static || flags & ITEM != 0))
         || matches!(st.layout.position, Position::Fixed | Position::Sticky)
         || e.opacity.0 < 1.0
         || !e.filter.is_empty()
@@ -288,7 +289,9 @@ impl<'a> Painter<'a> {
         let g = self.l.geo();
         self.strays = vec![false; g.placed.len()];
         for i in 1..g.placed.len() as u32 {
-            if !self.detached(i) {
+            // La capa superior se apila en el contexto raiz, que es el suyo en el arbol de
+            // fragmentos (su bloque contenedor es el inicial).
+            if !self.detached(i) || self.l.tree.b(self.frag(i).bx).style.top_layer {
                 continue;
             }
             // Contexto segun el arbol de fragmentos.
@@ -341,7 +344,9 @@ impl<'a> Painter<'a> {
 
     fn gather(&self, top: u32, from_item: u32, v: &mut Vec<Entry>) {
         let g = self.l.geo();
+        // La capa superior va encima de todo, en el orden del documento.
         let z = |st: &ComputedStyle| match st.layout.z_index {
+            _ if st.top_layer => i32::MAX,
             AutoInteger::Value(v) => v,
             AutoInteger::Auto => 0,
         };

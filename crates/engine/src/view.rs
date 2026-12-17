@@ -201,6 +201,8 @@ pub(crate) struct Ui {
     pub target: Option<NodeId>,
     pub visited: HashSet<NodeId>,
     pub caret_on: bool,
+    /// Dialogos modales abiertos (`:modal`, capa superior), segun los scripts.
+    pub modal: HashSet<NodeId>,
 }
 
 struct State<'a> {
@@ -223,6 +225,7 @@ impl ElementState for State<'_> {
         on(ui.active.contains(&n), StateFlags::ACTIVE);
         on(ui.target == Some(n), StateFlags::TARGET);
         on(ui.visited.contains(&n), StateFlags::VISITED);
+        on(ui.modal.contains(&n), StateFlags::MODAL);
         on(self.within.contains(&n), StateFlags::FOCUS_WITHIN);
         on(!self.doc.is_defined(n), StateFlags::UNDEFINED);
         if ui.focus == Some(n) {
@@ -601,8 +604,19 @@ impl View {
     }
 
     /// Cambio el estado de un control: sus pseudoclases pueden ser otras.
+    /// Los scripts abrieron o cerraron `n` como dialogo modal.
+    pub fn modal_changed(&mut self, doc: &Document, n: NodeId, modal: bool) {
+        let changed = if modal { self.ui.modal.insert(n) } else { self.ui.modal.remove(&n) };
+        if changed {
+            self.styles.state_changed(doc, n, StateFlags::MODAL);
+            self.dirty = true;
+            self.canvas.stale = true;
+        }
+    }
+
     pub fn control_changed(&mut self, doc: &Document, n: NodeId) {
-        let all = StateFlags::CHECKED | StateFlags::HAS_VALUE | StateFlags::INVALID | StateFlags::USER_INTERACTED | StateFlags::UNDEFINED;
+        // `:modal` tambien: `showModal` y `close` avisan por aqui.
+        let all = StateFlags::CHECKED | StateFlags::HAS_VALUE | StateFlags::INVALID | StateFlags::USER_INTERACTED | StateFlags::UNDEFINED | StateFlags::MODAL;
         self.styles.state_changed(doc, n, all);
         self.dirty = true;
         self.canvas.stale = true;

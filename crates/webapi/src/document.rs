@@ -214,7 +214,7 @@ fn adopt_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if crate::attrs::attr_of(cx, rt, call.arg(0)).is_some() {
         return Ok(call.arg(0));
     }
-    let n = crate::node::arg_node_moving(cx, rt, call, 0, "adoptNode")?;
+    let n = crate::node::arg_node_moving(cx, rt, call, 0, "adoptNode", |_, _, _| Ok(()))?;
     if is_document(&cx.doc(), n) {
         return Err(dom_err(cx, rt, "NotSupportedError", "The node provided is a document, which may not be adopted."));
     }

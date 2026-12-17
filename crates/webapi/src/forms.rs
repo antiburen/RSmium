@@ -1285,6 +1285,7 @@ pub(crate) fn close_dialog(cx: &Cx, rt: &mut Runtime, dl: NodeId, rv: Option<Str
             x.return_value = Some(v);
         }
     }
+    state_changed(cx, rt, dl);
     crate::eventloop::queue_fire(cx, rt, Tgt::Node(dl), "close", false, false)?;
     Ok(())
 }

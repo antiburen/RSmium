@@ -486,36 +486,47 @@ impl Cx {
             }
             s.wraps[n.index()] = Wrap { node: Some(n), val: v, data };
         }
-        // Su almacen privado era de la otra ventana: se vacia (sus cosas apuntan a su arbol).
+        // El almacen privado lo vacio la otra ventana (`forget_wrapper`); se reutiliza.
         let ws = self.slots(rt, v)?;
-        let ws = if ws.is_object() {
-            for k in rt.own_property_names(ws).map_err(|e| self.jerr(e))? {
-                rt.delete_property(ws, &k).map_err(|e| self.jerr(e))?;
-            }
-            ws
-        } else {
-            self.stamp(rt, v)?
-        };
+        let ws = if ws.is_object() { ws } else { self.stamp(rt, v)? };
         let root = self.tree_root(n);
         let k = self.keeper_for(rt, root)?;
         self.keeper_add_with(rt, k, v, data, Some(ws))?;
         Ok(true)
     }
-    /// Olvida el envoltorio de `n`, que se ha llevado otra ventana (ver `rehome_wrapper`).
-    pub(crate) fn forget_wrapper(&self, n: NodeId) -> Option<u64> {
-        let mut s = self.s.borrow_mut();
-        let w = s.wraps.get_mut(n.index())?;
-        if w.node != Some(n) {
-            return None;
+    /// Olvida el envoltorio `v` de `n`, que se lleva otra ventana (ver `rehome_wrapper`): sale
+    /// de su guardian y de las tablas de esta, y se vacia su almacen privado.
+    pub(crate) fn forget_wrapper(&self, rt: &mut Runtime, n: NodeId, v: Value) -> Res<()> {
+        let d = {
+            let s = self.s.borrow();
+            match s.wraps.get(n.index()) {
+                Some(w) if w.node == Some(n) && w.val == v => w.data,
+                _ => return Ok(()),
+            }
+        };
+        let k = self.slot_get(rt, v, slot::KEEPER)?;
+        if k.is_object() {
+            self.keeper_del(rt, k, d)?;
         }
-        let d = w.data;
-        *w = Wrap { node: None, val: Value::UNDEFINED, data: 0 };
+        let ws = self.slots(rt, v)?;
+        if ws.is_object() {
+            for key in rt.own_property_names(ws).map_err(|e| self.jerr(e))? {
+                rt.delete_property(ws, &key).map_err(|e| self.jerr(e))?;
+            }
+        }
+        let mut s = self.s.borrow_mut();
+        s.wraps[n.index()] = Wrap { node: None, val: Value::UNDEFINED, data: 0 };
+        s.listeners.remove(&d);
         if let Some(root) = s.keeper_root.remove(&d)
             && s.root_keeper.get(&root).is_some_and(|x| x.1 == d)
         {
             s.root_keeper.remove(&root);
         }
-        Some(d)
+        // Si hacia de guardian de su propio arbol, el arbol ya no lo tiene.
+        if s.root_keeper.get(&n).is_some_and(|x| x.1 == d) {
+            s.root_keeper.remove(&n);
+        }
+        Ok(())
     }
     pub fn wrap_opt(&self, rt: &mut Runtime, n: Option<NodeId>) -> Res<Value> {
         match n {
