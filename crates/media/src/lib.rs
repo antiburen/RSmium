@@ -8,6 +8,7 @@
 //! - [`ranges`]: los tramos de `TimeRanges`.
 //! - [`mime`]: contenedores, codecs, deteccion por contenido y `canPlayType`.
 //! - [`fmp4`]: MP4 fragmentado para Media Source Extensions.
+//! - [`hevc`]: analisis de HEVC y estado del decodificador para decodificar por hardware (DXVA).
 //! - [`yuv`]: conversion de 4:2:0 a BGRA.
 //! - [`scale`]: coloca un fotograma en su rectangulo de destino, fila a fila.
 //! - [`shared`]: formato de la memoria compartida (reloj, fotogramas y audio).
@@ -16,6 +17,7 @@
 pub mod audio;
 pub mod element;
 pub mod fmp4;
+pub mod hevc;
 pub mod mime;
 pub mod ranges;
 pub mod scale;

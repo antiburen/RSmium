@@ -34,6 +34,10 @@ pub const MAX_SURFACE_SIDE: u32 = 16_384;
 pub const VIDEO_CODEC_H264: u8 = 1;
 /// Reservado para VP9 por DXVA (lo conecta el modulo de WebM).
 pub const VIDEO_CODEC_VP9: u8 = 2;
+/// HEVC (H.265), solo por hardware: `config` lleva VPS, SPS y PPS con codigos de inicio.
+pub const VIDEO_CODEC_HEVC: u8 = 3;
+/// Mayor codigo de codec admitido.
+pub const VIDEO_CODEC_MAX: u8 = VIDEO_CODEC_HEVC;
 
 /// Texto libre (descripcion del adaptador, errores).
 pub const MAX_GPU_TEXT: usize = 256;
@@ -87,7 +91,7 @@ wire_enum! {
     pub enum FromGpu {
         Hello = 1 { version: u16 },
         /// Adaptador en uso. `error` no vacio: no hay dispositivo y el proceso va a terminar.
-        Info = 2 { description: String, vendor: u32, device: u32, driver: u64, software: bool, dxva_h264: bool, error: String },
+        Info = 2 { description: String, vendor: u32, device: u32, driver: u64, software: bool, dxva_h264: bool, dxva_hevc: bool, error: String },
         Pong = 3 { seq: u32 },
         /// `handle`: handle de superficie de composicion valido en el proceso de GPU.
         SurfaceReady = 4 { surface: u32, handle: u64 },
@@ -162,7 +166,7 @@ impl ToGpu {
                 "presentacion",
             ),
             ToGpu::VideoOpen { codec, width, height, config, .. } => {
-                check((VIDEO_CODEC_H264..=VIDEO_CODEC_VP9).contains(codec) && (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && config.0.len() <= MAX_VIDEO_CONFIG, "video")
+                check((VIDEO_CODEC_H264..=VIDEO_CODEC_MAX).contains(codec) && (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && config.0.len() <= MAX_VIDEO_CONFIG, "video")
             }
             ToGpu::VideoPacket { time, duration, data, .. } => check(*time >= 0 && *duration >= 0 && data.0.len() <= MAX_GPU_PACKET && !data.0.is_empty(), "paquete"),
             ToGpu::GlCommands { data, .. } => check(data.0.len() <= MAX_GL_COMMANDS, "ordenes de WebGL"),
@@ -227,7 +231,7 @@ mod tests {
         }
         let from = [
             FromGpu::Hello { version: GPU_PROTOCOL_VERSION },
-            FromGpu::Info { description: "GPU".into(), vendor: 0x10DE, device: 1, driver: 2, software: false, dxva_h264: true, error: String::new() },
+            FromGpu::Info { description: "GPU".into(), vendor: 0x10DE, device: 1, driver: 2, software: false, dxva_h264: true, dxva_hevc: true, error: String::new() },
             FromGpu::SurfaceReady { surface: 1, handle: 0x40 },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 1920, height: 1080, matrix: 1, full_range: false },
         ];
@@ -235,7 +239,7 @@ mod tests {
             assert_eq!(FromGpu::decode(&m.encode()).unwrap(), m);
         }
         for bad in [
-            FromGpu::Info { description: "x".repeat(MAX_GPU_TEXT + 1), vendor: 0, device: 0, driver: 0, software: false, dxva_h264: false, error: String::new() },
+            FromGpu::Info { description: "x".repeat(MAX_GPU_TEXT + 1), vendor: 0, device: 0, driver: 0, software: false, dxva_h264: false, dxva_hevc: false, error: String::new() },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 0, height: 1080, matrix: 1, full_range: false },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 10, height: 10, matrix: 9, full_range: false },
         ] {

@@ -1,0 +1,246 @@
+//! Decodificador de video de Direct3D 11 (DXVA) sin Media Foundation: el anfitrion analiza el
+//! flujo y entrega, por imagen, las estructuras de DXVA ya escritas (ver `rsm-media::hevc`); aqui
+//! solo se crean el decodificador y sus superficies y se le pasan esos bytes.
+//!
+//! Los bytes llegan de un analizador propio que ya los valido, pero describen datos hostiles: el
+//! controlador debe tolerar cualquier contenido (como con cualquier otro video por hardware).
+
+#![allow(non_snake_case, clippy::upper_case_acronyms)]
+
+use super::compose::{DXGI_FORMAT_P010, VideoTexture};
+use super::d3d::{DXGI_FORMAT_NV12, Device, TEXTURE2D_DESC, invalid};
+use super::MAX_TEXTURE_SIDE;
+use crate::media::com::{ComPtr, GUID, com_call, guid, hr_check, hr_error};
+use crate::w32::HRESULT;
+use std::ffi::c_void;
+use std::io;
+use std::time::{Duration, Instant};
+
+const IID_ID3D11VIDEODEVICE: GUID = guid(0x10ec4d5b, 0x975a, 0x4689, [0xb9, 0xe4, 0xd0, 0xaa, 0xc3, 0x0f, 0xe3, 0x33]);
+const IID_ID3D11VIDEOCONTEXT: GUID = guid(0x61f21c45, 0x3c0e, 0x4a74, [0x9c, 0xea, 0x67, 0x10, 0x0d, 0x9a, 0xd5, 0xe4]);
+const HEVC_MAIN: GUID = guid(0x5b11d51b, 0x2f4c, 0x4452, [0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0]);
+const HEVC_MAIN10: GUID = guid(0x107af0e0, 0xef1a, 0x4d19, [0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13]);
+const D3D11_BIND_DECODER: u32 = 0x200;
+const E_PENDING: HRESULT = 0x8000_000Au32 as i32;
+/// Superficies como mucho.
+pub const MAX_SURFACES: u32 = 32;
+/// Bytes de un bufer de datos como mucho (lo limita tambien el protocolo).
+const MAX_BUFFER: usize = 32 << 20;
+
+/// Tipos de bufer de DXVA (`D3D11_VIDEO_DECODER_BUFFER_TYPE`).
+pub mod buffer {
+    pub const PICTURE_PARAMETERS: u32 = 0;
+    pub const INVERSE_QUANTIZATION_MATRIX: u32 = 4;
+    pub const SLICE_CONTROL: u32 = 5;
+    pub const BITSTREAM: u32 = 6;
+}
+
+/// Codecs por esta via.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HwCodec {
+    HevcMain,
+    HevcMain10,
+}
+
+impl HwCodec {
+    fn profile(self) -> (GUID, u32) {
+        match self {
+            HwCodec::HevcMain => (HEVC_MAIN, DXGI_FORMAT_NV12),
+            HwCodec::HevcMain10 => (HEVC_MAIN10, DXGI_FORMAT_P010),
+        }
+    }
+}
+
+#[repr(C)]
+struct DECODER_DESC {
+    Guid: GUID,
+    SampleWidth: u32,
+    SampleHeight: u32,
+    OutputFormat: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct DECODER_CONFIG {
+    guid1: GUID,
+    guid2: GUID,
+    guid3: GUID,
+    ConfigBitstreamRaw: u32,
+    rest: [u32; 10],
+    ConfigMinRenderTargetBuffCount: u16,
+    ConfigDecoderSpecific: u16,
+}
+
+#[repr(C)]
+struct OUTPUT_VIEW_DESC {
+    DecodeProfile: GUID,
+    ViewDimension: u32,
+    ArraySlice: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct BUFFER_DESC {
+    BufferType: u32,
+    BufferIndex: u32,
+    DataOffset: u32,
+    DataSize: u32,
+    FirstMBaddress: u32,
+    NumMBsInBuffer: u32,
+    Width: u32,
+    Height: u32,
+    Stride: u32,
+    ReservedBits: u32,
+    pIV: usize,
+    IVSize: u32,
+    PartialEncryption: i32,
+    Encrypted: [u32; 3],
+}
+
+fn video_device(dev: &Device) -> io::Result<ComPtr> {
+    dev.raw().query(&IID_ID3D11VIDEODEVICE)
+}
+
+impl Device {
+    /// Si el adaptador decodifica `codec` por hardware.
+    pub fn supports_hw_codec(&self, codec: HwCodec) -> bool {
+        let Ok(vd) = video_device(self) else { return false };
+        let (want, format) = codec.profile();
+        // SAFETY: ID3D11VideoDevice::GetVideoDecoderProfileCount es la posicion 11.
+        let n = unsafe { com_call!(vd.as_ptr(), 11, fn() -> u32,) }.min(256);
+        let mut found = false;
+        for i in 0..n {
+            let mut g = GUID::default();
+            // SAFETY: GetVideoDecoderProfile (12) escribe un GUID.
+            if unsafe { com_call!(vd.as_ptr(), 12, fn(u32, *mut GUID) -> HRESULT, i, &mut g) } >= 0 && g == want {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return false;
+        }
+        let mut ok = 0i32;
+        // SAFETY: CheckVideoDecoderFormat (13) con el perfil y el formato de salida.
+        let hr = unsafe { com_call!(vd.as_ptr(), 13, fn(*const GUID, u32, *mut i32) -> HRESULT, &want, format, &mut ok) };
+        hr >= 0 && ok != 0
+    }
+}
+
+/// Decodificador con sus superficies (una matriz de texturas).
+pub struct HwDecoder {
+    video_context: ComPtr,
+    decoder: ComPtr,
+    surfaces: ComPtr,
+    views: Vec<ComPtr>,
+    ten_bit: bool,
+}
+
+impl HwDecoder {
+    pub fn new(dev: &Device, codec: HwCodec, width: u32, height: u32, surfaces: u32) -> io::Result<HwDecoder> {
+        if width == 0 || height == 0 || width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE || !(1..=MAX_SURFACES).contains(&surfaces) {
+            return Err(invalid("decodificador de tamano invalido"));
+        }
+        let vd = video_device(dev)?;
+        let video_context = dev.context.query(&IID_ID3D11VIDEOCONTEXT)?;
+        let (profile, format) = codec.profile();
+        let desc = DECODER_DESC { Guid: profile, SampleWidth: width, SampleHeight: height, OutputFormat: format };
+        let mut count = 0u32;
+        // SAFETY: GetVideoDecoderConfigCount (14).
+        hr_check(unsafe { com_call!(vd.as_ptr(), 14, fn(*const DECODER_DESC, *mut u32) -> HRESULT, &desc, &mut count) })?;
+        let mut chosen = None;
+        for i in 0..count.min(64) {
+            let mut c = DECODER_CONFIG::default();
+            // SAFETY: GetVideoDecoderConfig (15) escribe una configuracion.
+            if unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, &desc, i, &mut c) } >= 0 && c.ConfigBitstreamRaw == 1 {
+                chosen = Some(c);
+                break;
+            }
+        }
+        let config = chosen.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "el controlador no acepta cortes cortos"))?;
+        let mut d = std::ptr::null_mut();
+        // SAFETY: CreateVideoDecoder (3); `d` recibe una referencia.
+        let decoder = unsafe { ComPtr::from_out(com_call!(vd.as_ptr(), 3, fn(*const DECODER_DESC, *const DECODER_CONFIG, *mut *mut c_void) -> HRESULT, &desc, &config, &mut d), d)? };
+        let (aw, ah) = (width.next_multiple_of(16), height.next_multiple_of(16));
+        let td = TEXTURE2D_DESC {
+            Width: aw,
+            Height: ah,
+            MipLevels: 1,
+            ArraySize: surfaces,
+            Format: format,
+            SampleCount: 1,
+            SampleQuality: 0,
+            Usage: 0,
+            BindFlags: D3D11_BIND_DECODER,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let tex = dev.new_texture(&td)?.tex;
+        let mut views = Vec::with_capacity(surfaces as usize);
+        for i in 0..surfaces {
+            let vdesc = OUTPUT_VIEW_DESC { DecodeProfile: profile, ViewDimension: 1, ArraySlice: i };
+            let mut v = std::ptr::null_mut();
+            // SAFETY: CreateVideoDecoderOutputView (7) sobre la porcion `i` de la matriz.
+            views.push(unsafe { ComPtr::from_out(com_call!(vd.as_ptr(), 7, fn(*mut c_void, *const OUTPUT_VIEW_DESC, *mut *mut c_void) -> HRESULT, tex.as_ptr(), &vdesc, &mut v), v)? });
+        }
+        Ok(HwDecoder { video_context, decoder, surfaces: tex, views, ten_bit: format == DXGI_FORMAT_P010 })
+    }
+
+    pub fn ten_bit(&self) -> bool {
+        self.ten_bit
+    }
+
+    /// Decodifica una imagen en la superficie `slot` con estos bufers (tipo, bytes).
+    pub fn decode(&self, slot: u32, buffers: &[(u32, &[u8])]) -> io::Result<()> {
+        let view = self.views.get(slot as usize).ok_or_else(|| invalid("superficie inexistente"))?;
+        let (c, dec) = (self.video_context.as_ptr(), self.decoder.as_ptr());
+        // DecoderBeginFrame (9) devuelve E_PENDING mientras la superficie sigue ocupada.
+        let until = Instant::now() + Duration::from_millis(500);
+        loop {
+            // SAFETY: decodificador y vista validos; sin clave de contenido.
+            let hr = unsafe { com_call!(c, 9, fn(*mut c_void, *mut c_void, u32, *const c_void) -> HRESULT, dec, view.as_ptr(), 0, std::ptr::null()) };
+            if hr == E_PENDING && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            hr_check(hr)?;
+            break;
+        }
+        let mut descs = Vec::with_capacity(buffers.len());
+        let mut result = Ok(());
+        for (kind, data) in buffers {
+            let (mut size, mut ptr) = (0u32, std::ptr::null_mut::<c_void>());
+            // SAFETY: GetDecoderBuffer (7) da un bufer del controlador de `size` bytes.
+            let hr = unsafe { com_call!(c, 7, fn(*mut c_void, u32, *mut u32, *mut *mut c_void) -> HRESULT, dec, *kind, &mut size, &mut ptr) };
+            if hr < 0 || ptr.is_null() || data.len() > size as usize || data.len() > MAX_BUFFER {
+                if hr >= 0 {
+                    // SAFETY: ReleaseDecoderBuffer (8) del que se acaba de obtener.
+                    unsafe { com_call!(c, 8, fn(*mut c_void, u32) -> HRESULT, dec, *kind) };
+                }
+                result = Err(if hr < 0 { hr_error(hr) } else { invalid("bufer de decodificacion corto") });
+                break;
+            }
+            // SAFETY: el bufer tiene `size` >= data.len() bytes escribibles hasta liberarlo.
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
+                com_call!(c, 8, fn(*mut c_void, u32) -> HRESULT, dec, *kind);
+            }
+            descs.push(BUFFER_DESC { BufferType: *kind, DataSize: data.len() as u32, ..BUFFER_DESC::default() });
+        }
+        if result.is_ok() {
+            // SAFETY: SubmitDecoderBuffers (11) con descripciones de los bufers rellenados.
+            result = hr_check(unsafe { com_call!(c, 11, fn(*mut c_void, u32, *const BUFFER_DESC) -> HRESULT, dec, descs.len() as u32, descs.as_ptr()) });
+        }
+        // SAFETY: DecoderEndFrame (10) cierra el DecoderBeginFrame de arriba siempre.
+        let end = hr_check(unsafe { com_call!(c, 10, fn(*mut c_void) -> HRESULT, dec) });
+        result.and(end)
+    }
+
+    /// Copia la superficie `slot` a una textura propia (en la GPU).
+    pub fn copy_to(&self, dev: &Device, slot: u32, dst: &VideoTexture) -> io::Result<()> {
+        if slot as usize >= self.views.len() {
+            return Err(invalid("superficie inexistente"));
+        }
+        dev.copy_nv12(dst, &self.surfaces, slot)
+    }
+}
