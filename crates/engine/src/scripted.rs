@@ -233,7 +233,9 @@ impl Doc {
             }
         }
         let due = self.frame_at.is_none_or(|f| now >= f + FRAME);
-        if self.view.env.visible && due {
+        // Mientras el primer pintado espera a las hojas no hay "actualizar el renderizado": un
+        // layout del documento sin estilos se tiraria al llegar la hoja.
+        if self.view.env.visible && due && !self.paint_blocked(now) {
             self.frame(host, now);
         }
         if self.dom.script().is_some_and(|s| s.window.wants_animation_frame()) {
@@ -368,6 +370,17 @@ impl Doc {
         for (sid, r) in q.fetches {
             self.script_fetch(host, sid, r);
         }
+        for op in q.ws {
+            match op {
+                script::WsOp::Open(id, r) => host.ws_open(id as u32, &r.url, &r.protocols),
+                script::WsOp::Send(id, d) => match d {
+                    w::WsData::Text(s) => host.ws_send(id as u32, false, s.into_bytes()),
+                    w::WsData::Binary(b) => host.ws_send(id as u32, true, b),
+                },
+                script::WsOp::Close(id, code, reason) => host.ws_close(id as u32, code, &reason),
+                script::WsOp::Abort(id) => host.ws_abort(id as u32),
+            }
+        }
         for sid in q.aborts {
             let id = self.fetches.iter().find(|(_, f)| matches!(f, Fetch::Script(s, ..) if *s == sid)).map(|(id, _)| *id);
             if let Some(id) = id {
@@ -385,7 +398,7 @@ impl Doc {
             if u == self.url {
                 continue;
             }
-            host.same_document_navigation(u.as_str(), replace);
+            self.note_same_document(host, &u, replace);
             let moved = u.fragment() != self.url.fragment() && u.without_fragment().as_str() == self.url.without_fragment().as_str();
             if !self.base_set {
                 self.view.set_base(&u);
@@ -406,12 +419,20 @@ impl Doc {
                 script::Outgoing::Close(port) => host.port_close(port),
             }
         }
+        for (ctx, data) in q.idb {
+            host.idb_send(ctx, data);
+        }
         for (target, url, replace, user_gesture) in q.window_navs {
             let req = NavigationRequest { url, method: "GET", body: None, content_type: None, disposition: Disposition::CurrentTab, user_gesture, replace };
             host.navigate_frame(Some(target), "", req);
         }
         if q.reload {
             host.reload();
+        }
+        for form in q.submitted {
+            if self.dom.doc().get(form).is_some() {
+                self.report_submission(host, form);
+            }
         }
         for n in q.navigations {
             let method = if n.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };
@@ -534,11 +555,13 @@ impl Queue {
             && self.canvases.is_empty()
             && self.fetches.is_empty()
             && self.aborts.is_empty()
+            && self.ws.is_empty()
             && self.navigations.is_empty()
             && !self.reload
             && self.history.is_empty()
             && self.go.is_empty()
             && self.messages.is_empty()
+            && self.idb.is_empty()
             && self.window_navs.is_empty()
             && self.title.is_none()
             && !self.frame

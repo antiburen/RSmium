@@ -1,5 +1,7 @@
 //! Aplicacion: ventanas, pestanas, navegacion, descargas, perfil y bucle de eventos.
 
+mod bfcache;
+pub mod autofill;
 pub mod cmd;
 pub mod nav;
 pub mod omnibox;
@@ -128,6 +130,8 @@ pub struct Shared {
     pub started: Instant,
     pub first_paint: Option<Duration>,
     pub waker: Waker,
+    /// Gestor de contrasenas y direcciones.
+    pub autofill: autofill::AutofillState,
 }
 
 impl Shared {
@@ -202,18 +206,25 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         let _ = proxy.wake();
     });
     let fonts = Arc::new(FontShare::system());
-    let profile = match opts.profile_dir.clone().or_else(profile::default_dir) {
+    let profile_dir = opts.profile_dir.clone().or_else(profile::default_dir);
+    let profile = match profile_dir.clone() {
         Some(d) => Profile::open(&d),
         None => Profile::memory(),
     };
     let normal = net_context(&profile, false);
+    crate::host::storage_access::load(&profile.settings.permissions, normal.client.cookies());
     let cfg = HostConfig {
         log_console: opts.log_console,
         // En modo de prueba nunca suena nada: el audio va a un sumidero que solo lo mide.
         media: crate::host::media::MediaConfig { null_audio: opts.test_script.is_some(), launch_args: None, extensions: crate::host::scripts::webm_allowed(&profile.settings.permissions) },
+        // El formulario local de las pruebas va por http://127.0.0.1.
+        autofill_loopback_http: opts.test_script.is_some(),
         ..HostConfig::default()
     };
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
+    if let Some(d) = &profile.dir {
+        procs.idb.open_profile(&d.join("IndexedDB"), true);
+    }
     procs.scripts.load(&profile.settings.permissions, &rsm_sys::system::preferred_languages().unwrap_or_default());
     let test = opts.test_script.is_some();
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 4 << 20, 1 << 20);
@@ -238,6 +249,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         started,
         first_paint: None,
         waker,
+        autofill: autofill::AutofillState::open(profile_dir.as_deref(), test),
     };
     let mut app = App {
         windows: Vec::new(),
@@ -387,6 +399,7 @@ impl App {
 
     fn tick(&mut self, el: &EventLoop) {
         self.pump(el);
+        self.s.autofill.tick(self.s.clipboard);
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
         if loading && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
@@ -406,8 +419,14 @@ impl App {
             self.last_mem = Instant::now();
             let low = self.low_mem.as_ref().is_some_and(|m| m.is_low().unwrap_or(false)) || rsm_sys::system::memory_status().is_ok_and(|m| m.load_percent >= 92);
             if low {
-                self.discard_one();
+                // Antes que descartar pestanas, lo que solo sirve para volver atras.
+                if self.windows.iter().any(|w| w.tabs.iter().any(|t| !t.bfcache.is_empty())) {
+                    self.evict_all_bfcache();
+                } else {
+                    self.discard_one();
+                }
             }
+            self.prune_bfcache();
         }
         if let Some(mut r) = self.test.take() {
             let done = r.step(self, el);
@@ -421,6 +440,8 @@ impl App {
 
     pub fn save(&mut self, force_session: bool) {
         self.s.profile.save();
+        self.s.procs.idb.flush();
+        self.s.autofill.save();
         if let Some(items) = self.s.normal.storage.take_dirty() {
             self.s.profile.save_storage(items);
         }
@@ -530,7 +551,7 @@ impl App {
             let t = self.new_tab(w, i, false);
             let tab = &mut self.windows[w].tabs[t];
             tab.pinned = st.pinned;
-            tab.commit_entry(Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false }, Transition::Generated, false);
+            tab.commit_entry(Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false, doc: None }, Transition::Generated, false);
             // Restauradas sin cargar: ninguna conexion al arrancar.
             tab.view = match Internal::from_url(&url) {
                 Some(i) => View::Internal(i),
@@ -598,6 +619,9 @@ impl App {
         }
         if let Some(p) = t.page {
             self.s.procs.close_page(p);
+        }
+        for c in &t.bfcache {
+            self.s.procs.close_page(c.page);
         }
     }
 
@@ -709,6 +733,7 @@ impl App {
 
     /// Descarta una pestana inactiva: termina su pagina y la recarga al activarla.
     pub fn discard(&mut self, w: usize, t: usize) {
+        self.evict_tab_bfcache(w, t);
         let tab = &mut self.windows[w].tabs[t];
         if let Some(p) = tab.page.take() {
             self.s.procs.close_page(p);
@@ -756,7 +781,7 @@ impl App {
         if let Some(p) = tab.page.take() {
             self.s.procs.close_page(p);
         }
-        tab.commit_entry(Entry { url, title: s::internal_title(i).into(), favicon: None, post: false }, tr, false);
+        tab.commit_entry(Entry { url, title: s::internal_title(i).into(), favicon: None, post: false, doc: None }, tr, false);
         tab.view = View::Internal(i);
         tab.security = Security::Internal;
         tab.loading = false;
@@ -817,7 +842,7 @@ impl App {
             self.s.procs.close_page(p);
         }
         let dangerous = matches!(kind, ErrorKind::Cert { .. });
-        tab.commit_entry(Entry { url, title: String::new(), favicon: None, post: false }, tr, false);
+        tab.commit_entry(Entry { url, title: String::new(), favicon: None, post: false, doc: None }, tr, false);
         tab.view = View::Error(kind);
         tab.security = if dangerous { Security::Dangerous } else { Security::None };
         tab.loading = false;
@@ -850,7 +875,23 @@ impl App {
             return;
         }
         let j = j as usize;
+        if self.restore_cached(w, t, j) {
+            return;
+        }
+        let tab = &self.windows[w].tabs[t];
         let url = tab.entries[j].url.clone();
+        // Otra entrada del mismo documento: `popstate`, sin recargar nada.
+        if let Some((page, doc, index)) = tab.same_document_index(j) {
+            self.cancel_nav(w, t);
+            if self.s.procs.restore_same_document(page, doc, &url, index) {
+                let tab = &mut self.windows[w].tabs[t];
+                tab.index = Some(j);
+                tab.loading = tab.nav.is_some();
+                self.windows[w].redraw();
+                self.session_dirty = true;
+                return;
+            }
+        }
         match Internal::from_url(&url) {
             Some(int) => self.navigate_internal(w, t, int, Transition::BackForward(j)),
             None => self.navigate(w, t, url, Transition::BackForward(j), None),
@@ -1003,6 +1044,14 @@ impl App {
         if Self::should_download(&head) {
             return self.start_download(w, t, &head, decide);
         }
+        // El documento que se deja, a la cache de ida y vuelta si puede (no al recargar ni al
+        // sustituir la entrada).
+        let park = self.windows[w].tabs[t].nav.as_ref().is_some_and(|n| !n.replace && n.transition != Transition::Reload);
+        let old = self.windows[w].tabs[t].page;
+        let held = old.and_then(|p| self.s.procs.content(p).cloned());
+        if park {
+            self.park_current(w, t);
+        }
         // Renderer del sitio de la URL final.
         let key = SiteKey::for_url(&head.url, incog);
         let host = head.url.host_str().unwrap_or("").to_string();
@@ -1049,6 +1098,8 @@ impl App {
         };
         let win = &mut self.windows[w];
         let tb = &mut win.tabs[t];
+        // Con otra pagina, lo ultimo de la anterior sigue a la vista hasta su primer fotograma.
+        tb.held = held.filter(|_| old != Some(page)).map(|i| (i, Instant::now()));
         tb.page = Some(page);
         tb.audible = false;
         if tb.muted {
@@ -1061,7 +1112,8 @@ impl App {
             n.cancel = None;
         }
         let url = head.url.clone();
-        tb.commit_entry(Entry { url: url.clone(), title: String::new(), favicon: None, post: false }, tr, replace);
+        tb.commit_entry(Entry { url: url.clone(), title: String::new(), favicon: None, post: false, doc: Some((page, doc)) }, tr, replace);
+        tb.cacheable = matches!(url.scheme(), "http" | "https") && !head.headers.get_list("cache-control").iter().any(|d| d.trim().eq_ignore_ascii_case("no-store"));
         tb.view = View::Web;
         tb.security = match url.scheme() {
             "https" => head.security.tls.clone().map_or(Security::None, |i| Security::Secure(Box::new(i))),
@@ -1088,6 +1140,7 @@ impl App {
         }
         win.redraw();
         self.session_dirty = true;
+        self.prune_bfcache();
     }
 
     fn start_download(&mut self, w: usize, t: usize, head: &rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
@@ -1177,6 +1230,7 @@ impl App {
             | PageEvent::LoadState { page, .. }
             | PageEvent::FindResult { page, .. }
             | PageEvent::Permission { page, .. }
+            | PageEvent::StorageAccess { page, .. }
             | PageEvent::Clipboard { page, .. }
             | PageEvent::SameDocument { page, .. }
             | PageEvent::TextInput { page, .. }
@@ -1186,13 +1240,22 @@ impl App {
             | PageEvent::Audible { page, .. }
             | PageEvent::Fullscreen { page, .. }
             | PageEvent::VideoFrame { page }
+            | PageEvent::Frozen { page, .. }
+            | PageEvent::AutofillFocus { page, .. }
+            | PageEvent::FormSubmitted { page, .. }
             | PageEvent::Gone { page, .. } => *page,
         };
+        if let PageEvent::Frozen { ok, .. } = e {
+            return self.on_frozen(page, ok);
+        }
         let Some((w, t)) = self.find_page(page) else { return };
         let active = self.windows[w].active == t;
         let incog = self.windows[w].incognito;
         match e {
             PageEvent::Frame { damage, .. } => {
+                if self.windows[w].tabs[t].held.take().is_some() {
+                    self.windows[w].redraw();
+                }
                 if active {
                     let win = &mut self.windows[w];
                     let (cx, cy, _, _) = win.layout.content_px;
@@ -1316,6 +1379,11 @@ impl App {
                 win.redraw();
             }
             PageEvent::LoadState { state, progress, .. } => {
+                // Documento nuevo: la lista de sugerencias del anterior ya no vale.
+                if state == rsm_protocol::LoadState::Started && self.s.autofill.suggest.as_ref().is_some_and(|x| x.tab == self.windows[w].tabs[t].id) {
+                    self.s.autofill.close_suggest();
+                    self.windows[w].redraw();
+                }
                 let tb = &mut self.windows[w].tabs[t];
                 tb.progress = progress;
                 let done = matches!(state, rsm_protocol::LoadState::Complete | rsm_protocol::LoadState::Failed);
@@ -1341,6 +1409,16 @@ impl App {
                     }
                 }
             }
+            PageEvent::StorageAccess { frame, request, origin, .. } => {
+                // Una pregunta a la vez por pestana: la que llega con otra abierta se deniega.
+                let tb = &mut self.windows[w].tabs[t];
+                if tb.permission.is_some() || tb.dialog.is_some() {
+                    self.s.procs.storage_access_reply(frame, request, None);
+                } else {
+                    tb.permission = Some(tab::PermissionPrompt { page: frame, request, kind: rsm_protocol::PermissionKind::StorageAccess, origin });
+                    self.windows[w].redraw();
+                }
+            }
             PageEvent::Clipboard { text, .. } => {
                 if self.s.clipboard {
                     let _ = rsm_sys::window::clipboard::set_text(&text);
@@ -1348,8 +1426,8 @@ impl App {
             }
             PageEvent::SameDocument { url, replace, .. } => {
                 let tb = &mut self.windows[w].tabs[t];
-                let title = tb.entry().map(|e| e.title.clone()).unwrap_or_default();
-                tb.commit_entry(Entry { url, title, favicon: tb.favicon().cloned(), post: false }, Transition::Link, replace);
+                let (title, doc) = tb.entry().map(|e| (e.title.clone(), e.doc)).unwrap_or_default();
+                tb.commit_entry(Entry { url, title, favicon: tb.favicon().cloned(), post: false, doc }, Transition::Link, replace);
                 self.windows[w].damage_strip();
             }
             PageEvent::TextInput { editable, caret, .. } => {
@@ -1364,10 +1442,13 @@ impl App {
             }
             PageEvent::HistoryGo { delta, .. } => self.go_history(w, t, delta),
             PageEvent::Reload { .. } => self.reload(w, t, false),
+            PageEvent::Frozen { .. } => {}
             PageEvent::Unresponsive { hung, .. } => {
                 self.windows[w].tabs[t].hung = hung;
                 self.windows[w].redraw();
             }
+            PageEvent::AutofillFocus { frame, doc, field, origin, .. } => self.autofill_focus(w, t, frame, doc, field, origin),
+            PageEvent::FormSubmitted { origin, form, incognito, .. } => self.form_submitted(w, t, origin, form, incognito),
             PageEvent::Gone { reason, .. } => {
                 let tb = &mut self.windows[w].tabs[t];
                 tb.page = None;
@@ -1662,6 +1743,16 @@ impl App {
                 self.windows[w].focus = Focus::Content;
                 self.windows[w].redraw();
             }
+            Cmd::PermissionReply(g) if self.windows[w].tab().permission.as_ref().is_some_and(|p| p.kind == rsm_protocol::PermissionKind::StorageAccess) => {
+                if let Some(pp) = self.windows[w].tab_mut().permission.take()
+                    && let Some((embedded, top)) = self.s.procs.storage_access_reply(pp.page, pp.request, Some(g))
+                    && !incog
+                {
+                    crate::host::storage_access::remember_access(&mut self.s.profile.settings.permissions, &embedded, &top, Some(g));
+                    self.s.profile.dirty_settings = true;
+                }
+                self.windows[w].redraw();
+            }
             Cmd::PermissionReply(g) => {
                 if let Some(pp) = self.windows[w].tab_mut().permission.take() {
                     self.s.procs.permission_reply(pp.page, pp.request, g);
@@ -1701,6 +1792,7 @@ impl App {
                     ctx.client.cookies().clear_matching(&site);
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
+                    self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
                     self.s.profile.dirty_settings = true;
                 }
@@ -1723,6 +1815,23 @@ impl App {
                     self.reload(w, active, false);
                 }
             }
+            Cmd::ToggleThirdPartyCookies => {
+                let active = self.windows[w].active;
+                if let Some(u) = self.windows[w].tab().url().filter(|u| matches!(u.scheme(), "http" | "https")) {
+                    let site = rsm_url::Site::from_url(u);
+                    let jar = self.s.ctx(incog).client.cookies();
+                    let allow = !jar.third_party_allowed(&site);
+                    jar.allow_third_party(&site, allow);
+                    if !incog {
+                        crate::host::storage_access::remember_exception(&mut self.s.profile.settings.permissions, &site, allow);
+                        self.s.profile.dirty_settings = true;
+                    }
+                    // Los marcos y recursos ya cargados lo hicieron sin ella: se recarga.
+                    self.reload(w, active, false);
+                }
+            }
+            Cmd::Autofill(i) => self.autofill_pick(el, w, i),
+            Cmd::PasswordBubble(a) => self.password_bubble(w, a),
             Cmd::OpenPopup => {
                 if let Some(u) = self.windows[w].tab_mut().opener_popup_blocked.take() {
                     let t = self.new_tab(w, active + 1, true);
@@ -1853,6 +1962,21 @@ impl App {
                 self.windows[w].redraw();
             }
             PageAction::CopyText(t) => self.exec(el, w, Cmd::CopyText(t)),
+            PageAction::RemoveCookieSetting(key) => {
+                use crate::host::storage_access as sa;
+                let jar = self.s.normal.client.cookies();
+                if let Some(site) = key.strip_prefix(sa::EXCEPTION_PREFIX).and_then(sa::parse_site) {
+                    jar.allow_third_party(&site, false);
+                } else if let Some((e, t)) = key.strip_prefix(sa::ACCESS_PREFIX).and_then(|k| k.split_once(' ')).and_then(|(e, t)| Some((sa::parse_site(e)?, sa::parse_site(t)?))) {
+                    jar.set_storage_access(&e, &t, None);
+                }
+                self.s.profile.settings.permissions.retain(|(k, _)| *k != key);
+                self.s.profile.dirty_settings = true;
+                for win in &mut self.windows {
+                    win.redraw();
+                }
+            }
+            PageAction::Pw(a) => self.password_action(w, a),
             PageAction::FocusOmnibox | PageAction::FocusSearch | PageAction::ToggleAdvanced | PageAction::ClearRange(_) | PageAction::ClearFlag(_) => {}
         }
     }
@@ -1867,6 +1991,8 @@ impl App {
             _ => i64::MAX / 2,
         };
         let since = profile::now().saturating_sub(secs);
+        // Las paginas congeladas guardan copias de cookies y almacenamiento.
+        self.evict_all_bfcache();
         if flags & 1 != 0 && !incognito {
             self.s.profile.history.clear_since(since);
             self.s.profile.dirty_history = true;
@@ -1877,14 +2003,25 @@ impl App {
         if flags & 2 != 0 {
             // Cookies y HSTS por la fecha en que se crearon o se vieron.
             ctx.client.cookies().clear_matching(&filter);
+            ctx.client.cookies().clear_blocked_log();
             ctx.client.hsts().clear_matching(&filter);
-            // `localStorage` y los permisos no guardan fechas: se borran enteros.
+            // `localStorage` no guarda fechas: se borra entero. IndexedDB, por el ultimo cambio de
+            // cada origen.
             ctx.storage.clear();
+            self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
+            if !incognito {
+                self.s.procs.scripts.clear_visited();
+            }
+        }
+        if flags & 16 != 0 {
+            // Ajustes de sitios: permisos, excepciones de cookies de terceros y decisiones de
+            // acceso al almacenamiento. No guardan fechas: se borran enteros.
+            ctx.client.cookies().clear_third_party_exceptions();
+            ctx.client.cookies().clear_storage_access();
             if !incognito {
                 // La preferencia de JavaScript es un ajuste, no un dato de navegacion.
                 self.s.profile.settings.permissions.retain(|(k, _)| crate::host::scripts::ScriptPolicy::is_preference(k));
                 self.s.profile.dirty_settings = true;
-                self.s.procs.scripts.clear_visited();
             }
         }
         if flags & 4 != 0 {

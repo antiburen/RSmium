@@ -305,7 +305,6 @@ impl Runtime {
     // ---- entrada y salida de la maquina ----
     pub(crate) fn enter(&mut self) {
         if self.frames.is_empty() && self.native_depth == 0 {
-            self.reap_realms();
             self.tmp.clear();
             self.ticks = TICKS;
             self.stop = None;
@@ -435,22 +434,23 @@ impl Runtime {
     pub fn enter_realm(&mut self, realm: RealmId) -> Option<RealmId> {
         self.switch_realm(realm.0).ok().map(RealmId)
     }
-    /// Retira `realm`: se suelta su estado cuando no se este ejecutando nada y ya no este
-    /// activo, y desde entonces llamar a sus funciones lanza TypeError. Sus objetos viven
-    /// mientras los alcance otro objeto vivo; las raices ([`Runtime::root`]) ya no bastan, y un
-    /// valor enraizado de ese realm puede dejar de ser valido. Devuelve si existia.
+    /// Retira `realm` (como el documento de un marco que se quita): su codigo sigue funcionando
+    /// mientras algo de fuera alcance alguno de sus objetos, y cuando nada lo alcanza el
+    /// recolector lo suelta entero. Las raices ([`Runtime::root`]) a objetos suyos y sus clases
+    /// del anfitrion no lo mantienen vivo: si se suelta, esos valores dejan de ser validos y
+    /// llamar a una funcion suya que siguiera a mano lanza TypeError. Devuelve si existia.
     pub fn remove_realm(&mut self, realm: RealmId) -> bool {
         if !self.realm_is_alive(realm) {
             return false;
         }
-        if !self.doomed.contains(&realm.0) {
-            self.doomed.push(realm.0);
+        if !self.detached.contains(&realm.0) {
+            self.detached.push(realm.0);
         }
         true
     }
     /// El realm existe y no se ha pedido retirarlo.
     pub fn realm_is_alive(&self, realm: RealmId) -> bool {
-        matches!(self.realms.get(realm.0 as usize), Some(crate::runtime::RealmSlot::Active | crate::runtime::RealmSlot::Parked(_))) && !self.doomed.contains(&realm.0)
+        matches!(self.realms.get(realm.0 as usize), Some(crate::runtime::RealmSlot::Active | crate::runtime::RealmSlot::Parked(_))) && !self.detached.contains(&realm.0)
     }
     /// Realm del script que llamo a la funcion del anfitrion en curso (el del marco JS mas
     /// interno); el activo si no hay JS en marcha. Es lo que la web llama realm "incumbent".

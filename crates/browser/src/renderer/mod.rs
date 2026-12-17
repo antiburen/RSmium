@@ -5,6 +5,7 @@
 //! dibujar; el compositor ([`compositor`]) lo rasteriza, lo desplaza y lo lleva a la superficie
 //! compartida sin depender del principal.
 
+mod autofill;
 pub mod compositor;
 pub mod engine;
 pub mod fonts;
@@ -13,6 +14,7 @@ pub mod provisional;
 
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use compositor::{Msg, Positions};
+use rsm_engine::host::WsNotice;
 use rsm_protocol::{
     Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
     PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
@@ -20,7 +22,7 @@ use rsm_protocol::{
 use rsm_sys::ipc::{Channel, Limits};
 use rsm_sys::sandbox;
 use rsm_text::FontDb;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -111,34 +113,67 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     let source = Arc::new(fonts::IpcFontSource::new(files, chan.clone(), replies));
     let fonts = Arc::new(FontDb::new(faces, source, FONT_BUDGET));
     let mut p = Process { chan, comp, positions, fonts, pages: HashMap::new(), factory, scheme, waker, environment: Arc::default(), formats: Vec::new() };
+    // Lo recibido y aun sin atender: la entrada del usuario se adelanta al resto (ver `next`).
+    let mut backlog: VecDeque<Wake> = VecDeque::new();
     loop {
-        let timeout = p.next_deadline().map_or(Duration::from_secs(5), |d| d.saturating_duration_since(Instant::now()));
-        match rx.recv_timeout(timeout) {
-            Ok(m) => {
-                if !p.wake(m, &woken) {
-                    break;
-                }
-                // Procesa lo que ya este en cola antes de pintar.
-                // Sin pasarse: con mucho por llegar, la pantalla no puede esperar a todo.
-                let began = Instant::now();
-                let mut n = 0;
-                while let Ok(m) = rx.try_recv() {
-                    if !p.wake(m, &woken) {
-                        return 0;
-                    }
-                    n += 1;
-                    if n > 256 || began.elapsed() > DRAIN_BUDGET {
-                        break;
-                    }
-                }
+        if backlog.is_empty() {
+            let timeout = p.next_deadline().map_or(Duration::from_secs(5), |d| d.saturating_duration_since(Instant::now()));
+            match rx.recv_timeout(timeout) {
+                Ok(m) => backlog.push_back(m),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        // Procesa lo que ya este en cola antes de pintar.
+        // Sin pasarse: con mucho por llegar, la pantalla no puede esperar a todo.
+        let began = Instant::now();
+        let mut n = 0;
+        while let Some(m) = {
+            while let Ok(m) = rx.try_recv() {
+                backlog.push_back(m);
+            }
+            next(&mut backlog)
+        } {
+            if !p.wake(m, &woken) {
+                return 0;
+            }
+            n += 1;
+            // La entrada que siga esperando no se deja para despues del fotograma: es barata.
+            if (n > 256 || began.elapsed() > DRAIN_BUDGET) && !backlog.iter().take(PRIORITY_SCAN).any(is_input) {
+                break;
+            }
         }
         p.tick_and_paint();
     }
     0
 }
+
+/// Siguiente mensaje que atender. Como las tareas de entrada de Chrome, la entrada del usuario
+/// pasa por delante de la red y de los avisos de los hilos del motor: con una pagina que carga
+/// muchos scripts, un clic no espera a que se ejecuten todos los que ya llegaron. No adelanta a
+/// lo que cambia a que se refiere (otro documento, otro tamano, otra pagina), ni a otra entrada.
+fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
+    use ToRenderer as T;
+    let input = is_input;
+    let barrier = |w: &Wake| {
+        matches!(
+            w,
+            Wake::Message(T::LoadDocument { .. } | T::Resize { .. } | T::Visibility { .. } | T::CreatePage { .. } | T::ClosePage { .. } | T::Zoom { .. } | T::Shutdown {} | T::RestoreSameDocument { .. } | T::DialogReply { .. })
+        )
+    };
+    let at = backlog.iter().take(PRIORITY_SCAN).position(|w| input(w) || barrier(w)).filter(|i| input(&backlog[*i]));
+    match at {
+        Some(i) => backlog.remove(i),
+        None => backlog.pop_front(),
+    }
+}
+
+fn is_input(w: &Wake) -> bool {
+    matches!(w, Wake::Message(ToRenderer::Input { .. }) | Wake::Wheel(..) | Wake::Scrolled(_))
+}
+
+/// Mensajes en espera que se miran para adelantar la entrada.
+const PRIORITY_SCAN: usize = 4096;
 
 /// Lo que despierta al hilo principal.
 pub enum Wake {
@@ -205,6 +240,20 @@ impl EngineHost for PageCtx {
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
+    }
+    fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
+        self.out.push(ToBrowser::WsOpen { page: self.id, doc: self.doc, socket, url: url.into(), protocols });
+    }
+    fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
+        if data.len() <= limits::MAX_WS_MESSAGE {
+            self.out.push(ToBrowser::WsSend { page: self.id, doc: self.doc, socket, binary, data: Bytes(data) });
+        }
+    }
+    fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str) {
+        self.out.push(ToBrowser::WsClose { page: self.id, doc: self.doc, socket, code, reason: reason.into() });
+    }
+    fn ws_abort(&mut self, socket: u32) {
+        self.out.push(ToBrowser::WsAbort { page: self.id, doc: self.doc, socket });
     }
     fn set_title(&mut self, title: &str) {
         let mut t: String = title.chars().filter(|c| !c.is_control()).collect();
@@ -283,6 +332,12 @@ impl EngineHost for PageCtx {
     fn text_input_state(&mut self, editable: bool, caret: Rect) {
         self.out.push(ToBrowser::TextInputState { page: self.id, editable, caret });
     }
+    fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>) {
+        self.out.push(ToBrowser::AutofillFocus { page: self.id, doc: self.doc, field });
+    }
+    fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm) {
+        self.out.push(ToBrowser::FormSubmitted { page: self.id, doc: self.doc, form });
+    }
     fn invalidate(&mut self, _rect: Option<Rect>) {
         // Que zonas cambian lo averigua el compositor al comparar.
         self.dirty = true;
@@ -297,8 +352,8 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars } = req;
+        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars });
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -313,6 +368,11 @@ impl EngineHost for PageCtx {
     }
     fn port_close(&mut self, port: u64) {
         self.out.push(ToBrowser::PortClose { page: self.id, doc: self.doc, port });
+    }
+    fn idb(&mut self, ctx: u32, data: Vec<u8>) {
+        for c in data.chunks(limits::MAX_IDB_CHUNK) {
+            self.out.push(ToBrowser::Idb { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
+        }
     }
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         if data.len() <= limits::MAX_MESSAGE && !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
@@ -345,6 +405,14 @@ impl EngineHost for PageCtx {
     fn media_close(&mut self, player: PlayerId) {
         self.out.push(ToBrowser::MediaClose { page: self.id, player });
     }
+    fn media_open_mse(&mut self, player: PlayerId) {
+        self.out.push(ToBrowser::MediaOpenMse { page: self.id, doc: self.doc, player });
+    }
+    fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp) {
+        if op.is_valid() {
+            self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
+        }
+    }
     fn set_fullscreen(&mut self, on: bool) {
         self.out.push(ToBrowser::Fullscreen { page: self.id, on });
     }
@@ -361,6 +429,8 @@ struct Page {
     frame: bool,
     /// Cuando se entrego al compositor algo que aun no mostro.
     in_flight: Option<Instant>,
+    /// En la cache de ida y vuelta: ni tareas ni fotogramas.
+    frozen: bool,
 }
 
 struct Process {
@@ -482,7 +552,7 @@ impl Process {
                 let ctx = PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0 };
                 self.pages.insert(
                     *page,
-                    Page { engine, ctx, visible: *visible, next_tick: None, asked: false, frame: false, in_flight: None },
+                    Page { engine, ctx, visible: *visible, next_tick: None, asked: false, frame: false, in_flight: None, frozen: false },
                 );
                 return true;
             }
@@ -512,12 +582,22 @@ impl Process {
             | T::StorageReply { page, .. }
             | T::MediaEvent { page, .. }
             | T::ScriptContext { page, .. }
+            | T::RestoreSameDocument { page, .. }
+            | T::Freeze { page }
+            | T::Thaw { page }
             | T::FrameContext { page, .. }
             | T::FrameLoaded { page, .. }
             | T::FrameMessage { page, .. }
             | T::PortMessage { page, .. }
+            | T::Idb { page, .. }
             | T::FrameRendered { page, .. }
-            | T::RestoreSameDocument { page, .. } => *page,
+            | T::WsOpened { page, .. }
+            | T::WsMessage { page, .. }
+            | T::WsSent { page, .. }
+            | T::WsFailed { page, .. }
+            | T::WsClosed { page, .. }
+            | T::AutofillFill { page, .. }
+            => *page,
         };
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
         let (e, h) = (&mut p.engine, &mut p.ctx);
@@ -552,12 +632,35 @@ impl Process {
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
             T::MediaEvent { player, event, .. } => e.media_event(h, player, event),
-            T::RestoreSameDocument { doc, url, .. } if doc == h.doc => e.restore_same_document(h, &url),
-            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, .. } => e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked }),
+            T::WsOpened { doc, socket, protocol, extensions, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Opened { protocol, extensions }),
+            T::WsMessage { doc, socket, binary, data, .. } if doc == h.doc => {
+                let n = if binary { WsNotice::Binary(data.0) } else { WsNotice::Text(String::from_utf8_lossy(&data.0).into_owned()) };
+                e.ws_notice(h, socket, n)
+            }
+            T::WsSent { doc, socket, bytes, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Sent(bytes as usize)),
+            T::WsFailed { doc, socket, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Error),
+            T::WsClosed { doc, socket, code, reason, clean, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Closed { code, reason, clean }),
+            T::RestoreSameDocument { doc, url, index, .. } if doc == h.doc => e.restore_same_document(h, &url, index),
+            T::Freeze { page } => {
+                let ok = e.freeze(h);
+                p.frozen = ok;
+                h.out.push(ToBrowser::Frozen { page, doc: h.doc, ok });
+            }
+            T::Thaw { .. } => {
+                p.frozen = false;
+                e.thaw(h);
+                h.dirty = true;
+                p.next_tick = Some(Instant::now());
+            }
+            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars, .. } => {
+                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars })
+            }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
+            T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
+            T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {
                 e.script_context(h, ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms });
             }
@@ -573,12 +676,12 @@ impl Process {
             let commit = (p.ctx.dirty && p.visible).then(|| p.in_flight.map_or_else(Instant::now, |t| t + COMMIT_TIMEOUT));
             [p.next_tick, frame.filter(|_| p.visible), commit].into_iter().flatten().min()
         };
-        self.pages.values().filter_map(each).min()
+        self.pages.values().filter(|p| !p.frozen).filter_map(each).min()
     }
 
     fn tick_and_paint(&mut self) {
         let now = Instant::now();
-        for (id, p) in self.pages.iter_mut() {
+        for (id, p) in self.pages.iter_mut().filter(|(_, p)| !p.frozen) {
             // Los fotogramas de animacion van al ritmo del monitor, no al de los mensajes.
             let frame = std::mem::take(&mut p.frame) && p.visible;
             if frame || p.next_tick.is_some_and(|t| t <= now) {

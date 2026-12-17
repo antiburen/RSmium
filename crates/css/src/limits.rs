@@ -37,6 +37,8 @@ pub const MAX_INLINE_CACHE_BYTES: usize = 4 << 20;
 pub const MAX_NAMESPACES: usize = 256;
 /// Ancestros que puede recorrer una pasada incremental antes de que compense la completa.
 pub const MAX_INCREMENTAL_STEPS: usize = 1 << 22;
+/// Nodos que se revisan buscando anclas de `:has()` tras un cambio; con mas, se recalcula todo.
+pub const MAX_HAS_INVALIDATION: usize = 1 << 16;
 /// Elementos que se apuntan como recalculados en una pasada; con mas, se avisa de que hay que
 /// revisar todos.
 pub const MAX_RESTYLED_LIST: usize = 1 << 16;

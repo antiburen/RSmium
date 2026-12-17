@@ -491,11 +491,6 @@ impl Layout {
         self.scroll_metrics_of(f, at, crate::engine::rtl(&self.tree.b(f.bx).style))
     }
 
-    /// `overflow` del viewport (el de la raiz o, si es `visible`, el de `body`).
-    pub fn viewport_overflow(&self) -> (Overflow, Overflow) {
-        self.tree.viewport_overflow
-    }
-
     /// Elementos que muestran solo una parte de su contenido y pueden desplazarla, sin contar
     /// el documento.
     pub fn scroll_boxes(&self) -> Vec<NodeId> {

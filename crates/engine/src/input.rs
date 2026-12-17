@@ -57,6 +57,8 @@ pub(crate) struct InputState {
     link: Option<String>,
     /// Ultimo estado de edicion comunicado al anfitrion.
     pub text_input: Option<Option<IRect>>,
+    /// Campo de autorrelleno anunciado al anfitrion.
+    pub autofill: crate::autofill::State,
     /// Coincidencia de busqueda mostrada.
     find_id: u32,
     /// Teclas modificadoras y boton izquierdo del ultimo evento, para los de los scripts.
@@ -178,10 +180,10 @@ impl Doc {
                 return Some(n);
             }
         }
-        // Con `overflow: hidden` en el viewport el usuario no lo desplaza (los scripts, si).
+        // El viewport solo se desplaza por el usuario si su `overflow` lo permite.
+        let cut = |o: Overflow| matches!(o, Overflow::Hidden | Overflow::Clip);
         let (ox, oy) = self.view.layout.viewport_overflow();
-        let user = |o: Overflow| !matches!(o, Overflow::Hidden | Overflow::Clip);
-        ((dx != 0.0 && user(ox)) || (dy != 0.0 && user(oy))).then_some(root)
+        ((dy != 0.0 && !cut(oy)) || (dx != 0.0 && !cut(ox))).then_some(root)
     }
 
     fn scroll_by(&mut self, from: Option<NodeId>, dx: f32, dy: f32, smooth: bool) {
@@ -793,11 +795,21 @@ impl Doc {
         self.view.set_visited(self.dom.doc(), link);
         let same = url.without_fragment().as_str() == self.url.without_fragment().as_str();
         if same && url.fragment().is_some() && disposition == Disposition::CurrentTab {
-            self.go_to_fragment(&url);
-            if url != self.url {
-                host.same_document_navigation(url.as_str(), false);
-                self.url = url;
+            if self.dom.scripted() {
+                // Por la ventana, para que cambien `location` y llegue `hashchange`.
+                let u = url.as_str().to_string();
+                self.js(move |w| w.fragment_navigated(&u));
+                if url == self.url {
+                    // El mismo fragmento otra vez: no hay entrada nueva, pero si desplazamiento.
+                    self.go_to_fragment(&url);
+                }
+                return;
             }
+            if url != self.url {
+                self.note_same_document(host, &url, false);
+                self.url = url.clone();
+            }
+            self.go_to_fragment(&url);
             return;
         }
         self.go(host, target, NavigationRequest { url: url.into_string(), method: "GET", body: None, content_type: None, disposition, user_gesture: true, replace: false });
@@ -864,6 +876,7 @@ impl Doc {
         if self.frame.as_ref().is_some_and(|f| f.forms_blocked) {
             return host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
         }
+        self.report_submission(host, form);
         let target = s.target.clone().or(self.default_target.clone());
         let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
         let req = NavigationRequest {

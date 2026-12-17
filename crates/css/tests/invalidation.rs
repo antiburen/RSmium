@@ -206,6 +206,94 @@ fn state_changes() {
     assert_matches_full_restyle(&doc, &e, css, &st);
 }
 
+/// Un estado pedido junto a un nombre solo afecta a quien tiene ese nombre: pasar el raton por
+/// `<body>` no recalcula todo el documento por culpa de `.menu:hover .x`.
+#[test]
+fn state_changes_follow_the_compound_name() {
+    let css = ".menu:hover .x { left: 1px } :is(.b:hover) span { top: 2px } .c:has(:hover) { right: 3px } li:hover { bottom: 4px }";
+    let mut html = String::from("<html><body id=body><div id=menu class=menu><span id=x class=x></span></div><div id=c class=c><p id=deep></p></div><ul>");
+    for i in 0..200 {
+        html.push_str(&format!("<li id=l{i}><span></span></li>"));
+    }
+    html.push_str("</ul></body></html>");
+    let doc = dom(&html);
+    let mut e = engine_with(&doc, css);
+    let mut st = States::default();
+    let root = doc.document_element().unwrap();
+    let body = by_id(&doc, "body");
+    for n in [root, body] {
+        st.0.insert(n, StateFlags::HOVER);
+        e.state_changed(&doc, n, StateFlags::HOVER);
+    }
+    assert!(e.restyle(&doc, &st).elements <= 2, "solo los propios elementos");
+    assert_matches_full_restyle(&doc, &e, css, &st);
+    // Los que si tienen el nombre siguen recalculando su subarbol.
+    let (menu, deep, l3) = (by_id(&doc, "menu"), by_id(&doc, "deep"), by_id(&doc, "l3"));
+    for n in [menu, deep, l3] {
+        st.0.insert(n, StateFlags::HOVER);
+        e.state_changed(&doc, n, StateFlags::HOVER);
+    }
+    e.restyle(&doc, &st);
+    assert_eq!(value(&doc, &e, "x", "left"), "1px");
+    assert_eq!(value(&doc, &e, "c", "right"), "3px");
+    assert_eq!(value(&doc, &e, "l3", "bottom"), "4px");
+    assert_matches_full_restyle(&doc, &e, css, &st);
+}
+
+/// Cambiar una clase de `<html>` que piden los ancestros de unos pocos sujetos solo recalcula
+/// esos sujetos.
+#[test]
+fn class_changes_follow_invalidation_sets() {
+    let css = ".abierto .menu { color: red } .oscuro p.nota { top: 1px }";
+    let mut html = String::from("<html id=root><body><div class=menu id=m><span id=s>x</span></div><p class=nota id=n></p>");
+    for _ in 0..300 {
+        html.push_str("<div><p>texto</p></div>");
+    }
+    html.push_str("</body></html>");
+    let mut doc = dom(&html);
+    let mut e = engine_with(&doc, css);
+    let root = by_id(&doc, "root");
+    set_attr(&mut doc, &mut e, root, "class", "abierto oscuro");
+    let n = e.restyle(&doc, &NoState).elements;
+    assert!(n <= 4, "recalculados {n}");
+    assert_eq!(value(&doc, &e, "s", "color"), "rgb(255, 0, 0)", "la herencia llega a los hijos del sujeto");
+    assert_eq!(value(&doc, &e, "n", "top"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// Una hoja nueva cuyas reglas exigen nombres solo recalcula los elementos que los tienen; una
+/// que puede tocar a cualquiera, todo. Y al retirarla, lo mismo.
+#[test]
+fn added_and_removed_sheets_restyle_only_their_subjects() {
+    let base = "p { top: 1px }";
+    let extra = ".box { color: red } #s, .item span { left: 2px } @media (min-width: 1px) { .item { right: 3px } }";
+    let mut html = String::from("<html><body id=body><div id=box class=box><p id=p1 class=item>a</p><p id=p3 class=item><span id=s>c</span></p></div>");
+    for _ in 0..300 {
+        html.push_str("<section><i>x</i></section>");
+    }
+    html.push_str("</body></html>");
+    let doc = dom(&html);
+    let mut e = engine_with(&doc, base);
+    let id = e.add_sheet(sheet(extra), Origin::Author);
+    let n = e.restyle(&doc, &NoState).elements;
+    assert!(n < 20, "recalculados {n}");
+    assert_eq!(value(&doc, &e, "s", "left"), "2px");
+    assert_eq!(value(&doc, &e, "s", "color"), "rgb(255, 0, 0)", "lo heredado llega a los descendientes");
+    let mut both = StyleEngine::new(Device::default());
+    both.add_sheet(sheet(base), Origin::Author);
+    both.add_sheet(sheet(extra), Origin::Author);
+    both.restyle(&doc, &NoState);
+    for n in doc.descendants(doc.root()).filter(|n| doc.element(*n).is_some()) {
+        assert!(*e.style(n).unwrap() == *both.style(n).unwrap());
+    }
+    e.remove_sheet(id);
+    assert!(e.restyle(&doc, &NoState).elements < 20);
+    assert_matches_full_restyle(&doc, &e, base, &NoState);
+    // `:root` no exige nombre: todo.
+    e.add_sheet(sheet(":root { --x: 1 }"), Origin::Author);
+    assert!(e.restyle(&doc, &NoState).elements > 300);
+}
+
 #[test]
 fn tree_changes() {
     let css = "p { top: 1px } p:first-child { left: 2px } p:last-child { right: 3px } p:nth-child(even) { bottom: 4px } div:empty { width: 5px } .box > p > b { height: 6px }";
@@ -457,6 +545,10 @@ fn random_mutations_with_has_match_a_full_restyle() {
         "div:has(+ .a) { top: 1px } .b:has(.c + p) { left: 1px } .c + .b:has(span) { right: 1px }",
         "p:has(:hover) { top: 1px } body:has([title]) .a { left: 1px } div:has(:is(.a, .b.c)) { right: 1px }",
         "p:has(:last-child) { top: 1px } p:has(:not(.a)) { left: 1px }",
+        // Conjuntos de invalidacion: el sujeto exige un nombre, o ninguno, y hay herencia.
+        ".a .b { color: red } .c span { left: 1px } .a > p.c { top: 1px } .d * { right: 1px } .e :is(.b, p) { bottom: 1px }",
+        // Como en es.wikipedia.org: anclas con nombre que miran a hermanos y a descendientes.
+        "span:has(+ .b + .c:last-of-type) { top: 1px } .client .a:not(.x):has(.b, .e) p { left: 1px } .d:has(.c:empty) { right: 1px } .a:hover span { bottom: 1px }",
         ".a:has(> :not(.d):nth-of-type(2)) { top: 1px } .b:not(:has(.c)) span { left: 1px } :is(.c, .e):has(:hover) { right: 1px }",
         ".a { &:has(> .b) { top: 1px } } .b:has(> p:has(~ .c)) { left: 1px } :not(:has(.d)) > .c { right: 1px }",
         "div:has(.a:not(.b > *)) { top: 1px } div:has(:empty) { left: 1px } p:has(p:has(+ .e)) { right: 1px }",

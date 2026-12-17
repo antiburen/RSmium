@@ -111,6 +111,19 @@ impl Destination {
         }
     }
 
+    /// Cabecera `priority` (RFC 9218) con la que la piden los navegadores: lo que bloquea el
+    /// primer pintado (documento, hojas, fuentes) antes que los scripts, y estos antes que las
+    /// imagenes. Los servidores HTTP/2 y HTTP/3 que la atienden ordenan asi sus respuestas.
+    pub fn priority(self) -> &'static str {
+        match self {
+            Destination::Document | Destination::Iframe => "u=0, i",
+            Destination::Style | Destination::Font => "u=0",
+            Destination::Script | Destination::Worker | Destination::Empty => "u=1",
+            Destination::Manifest => "u=4",
+            Destination::Image | Destination::Media => "u=5, i",
+        }
+    }
+
     pub fn is_navigation(self) -> bool {
         matches!(self, Destination::Document | Destination::Iframe)
     }
@@ -254,6 +267,9 @@ pub struct Request {
     pub allow_local_network: bool,
     /// Plazo total. `None` = el de la configuracion.
     pub timeout: Option<Duration>,
+    /// Sitio cuyo documento obtuvo acceso a sus cookies sin particionar (Storage Access API):
+    /// las peticiones a ese sitio las usan aunque sean de terceros. Lo pone el navegador.
+    pub storage_access: Option<Site>,
 }
 
 impl Request {
@@ -278,6 +294,7 @@ impl Request {
             allow_http_fallback: false,
             allow_local_network: false,
             timeout: None,
+            storage_access: None,
         }
     }
 

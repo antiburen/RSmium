@@ -5,7 +5,8 @@
 //! `contentWindow`, `contentDocument`, sus globales y su DOM, y desde dentro `parent`, `top` y
 //! `frameElement`. Aqui ese documento es otra ventana en un realm nuevo del mismo runtime, con
 //! su propio `Cx` y su propio arbol. Se crea la primera vez que alguien la pide y se retira
-//! cuando el elemento sale del documento o el marco pasa a mostrar otra cosa.
+//! cuando el elemento sale del documento o el marco pasa a mostrar otra cosa; aun asi, lo que se
+//! tomo de ella sigue funcionando mientras se alcance (ver `Runtime::remove_realm`).
 //!
 //! Sus tareas (temporizadores, mensajes) corren desde el bucle de la ventana que la contiene.
 //! Hereda el origen, la URL base, la CSP y el presupuesto de workers y lienzos de esa ventana.
@@ -39,6 +40,11 @@ pub(crate) struct Blank {
     kids: RefCell<HashMap<NodeId, Child>>,
     /// Si esta ventana es el documento en blanco de un marco: quien la contiene y el elemento.
     up: RefCell<Option<(Weak<Cx>, NodeId)>>,
+}
+
+/// Esta ventana es el documento inicial en blanco de un marco.
+pub(crate) fn is_blank_frame(cx: &Cx) -> bool {
+    cx.blank.up.borrow().is_some()
 }
 
 /// Ejecuta `f` con `realm` activo. Si el realm ya no existe, en el activo.

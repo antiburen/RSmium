@@ -270,6 +270,11 @@ impl Attrs<'_> {
     pub fn set_pair(&self, key: &GUID, hi: u32, lo: u32) -> io::Result<()> {
         self.set_u64(key, (u64::from(hi) << 32) | u64::from(lo))
     }
+    pub fn set_blob(&self, key: &GUID, v: &[u8]) -> io::Result<()> {
+        let len = u32::try_from(v.len()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // SAFETY: SetBlob es la posicion 26 de IMFAttributes; copia `len` bytes de `v`.
+        hr_check(unsafe { com_call!(self.0.as_ptr(), 26, fn(*const GUID, *const u8, u32) -> HRESULT, key, v.as_ptr(), len) })
+    }
     pub fn set_guid(&self, key: &GUID, v: &GUID) -> io::Result<()> {
         // SAFETY: SetGUID es la posicion 24.
         hr_check(unsafe { com_call!(self.0.as_ptr(), 24, fn(*const GUID, *const GUID) -> HRESULT, key, v) })

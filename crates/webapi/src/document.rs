@@ -284,6 +284,83 @@ fn cookie_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let c = cx.host().cookie_get();
     sv(rt, &c)
 }
+/// Promesas de `requestStorageAccess` que esperan a la vez; las demas se rechazan.
+const MAX_STORAGE_ACCESS_WAITING: usize = 16;
+
+/// Storage Access API: lo que se sabe sin preguntar al navegador. `None` si hay que preguntar.
+fn storage_access_known(cx: &Cx) -> Option<bool> {
+    let p = cx.page.borrow();
+    if p.origin().is_opaque() {
+        return Some(false);
+    }
+    // El documento de nivel superior siempre tiene acceso a lo suyo.
+    (p.frame.depth == 0).then_some(true)
+}
+
+/// `document.hasStorageAccess()`.
+fn has_storage_access(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let doc = this_doc(cx, rt, call)?;
+    if doc != cx.doc().root() {
+        return crate::data::resolved(cx, rt, Ok(Value::boolean(false)));
+    }
+    let r = storage_access_known(cx).unwrap_or_else(|| cx.host().has_storage_access());
+    crate::data::resolved(cx, rt, Ok(Value::boolean(r)))
+}
+
+/// `document.requestStorageAccess()`: lo decide el navegador, que pregunta al usuario si
+/// hace falta (con un gesto reciente en el marco) y recuerda lo que conteste.
+fn request_storage_access(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let doc = this_doc(cx, rt, call)?;
+    let denied = |cx: &Cx, rt: &mut Runtime| {
+        let e = dom_err(cx, rt, "NotAllowedError", "Storage access is not allowed.");
+        crate::data::resolved(cx, rt, Err(e))
+    };
+    if doc != cx.doc().root() {
+        return denied(cx, rt);
+    }
+    match storage_access_known(cx) {
+        Some(true) => return crate::data::resolved(cx, rt, Ok(Value::UNDEFINED)),
+        Some(false) => return denied(cx, rt),
+        None => {}
+    }
+    if cx.page.borrow().storage_access.1.len() >= MAX_STORAGE_ACCESS_WAITING {
+        return denied(cx, rt);
+    }
+    let id = {
+        let mut p = cx.page.borrow_mut();
+        p.storage_access.0 = p.storage_access.0.wrapping_add(1).max(1);
+        p.storage_access.0
+    };
+    match cx.host().request_storage_access(id) {
+        Some(true) => crate::data::resolved(cx, rt, Ok(Value::UNDEFINED)),
+        Some(false) => denied(cx, rt),
+        None => {
+            let p = rt.create_promise();
+            let root = rt.root(p);
+            cx.page.borrow_mut().storage_access.1.insert(id, root);
+            Ok(p)
+        }
+    }
+}
+
+/// Respuesta del navegador a la peticion `id` de `requestStorageAccess`.
+pub(crate) fn storage_access_reply(cx: &Cx, id: u32, granted: bool) {
+    let Some(p) = cx.page.borrow_mut().storage_access.1.remove(&id) else { return };
+    crate::eventloop::queue_task(
+        cx,
+        Box::new(move |cx, rt| {
+            let v = p.get(rt);
+            if granted {
+                rt.fulfill_promise(v, Value::UNDEFINED).map_err(|e| cx.jerr(e))?;
+            } else {
+                let e = dom_err(cx, rt, "NotAllowedError", "Storage access is not allowed.");
+                rt.reject_promise_with(v, e).map_err(|e| cx.jerr(e))?;
+            }
+            Ok(())
+        }),
+    );
+}
+
 fn cookie_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = this_doc(cx, rt, call)?;
     let v = arg_str(cx, rt, call, 0)?;
@@ -489,6 +566,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             crate::collections::live_list(cx, rt, doc, crate::obj::NodeListData::ByName(doc, name.into()))
         })
         .accessor("cookie", cookie_get, cookie_set)
+        .method("hasStorageAccess", 0, has_storage_access)
+        .method("requestStorageAccess", 0, request_storage_access)
         .getter("readyState", ready_state)
         .getter("referrer", |cx, rt, _| {
             let r = cx.page.borrow().referrer.clone();

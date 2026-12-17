@@ -345,8 +345,8 @@ pub struct Runtime {
     pub(crate) modules: crate::modules::Modules,
     /// Realms por identificador; el activo es `heap.realm`.
     pub(crate) realms: Vec<RealmSlot>,
-    /// Realms que se retiraran en cuanto no se este ejecutando nada.
-    pub(crate) doomed: Vec<u16>,
+    /// Realms retirados que siguen vivos mientras se alcance alguno de sus objetos.
+    pub(crate) detached: Vec<u16>,
 }
 
 pub(crate) const TICKS: u32 = 2048;
@@ -420,7 +420,7 @@ impl Runtime {
             default_locale: String::new(),
             modules: Default::default(),
             realms: vec![RealmSlot::Active],
-            doomed: Vec::new(),
+            detached: Vec::new(),
         };
         crate::builtins::init(&mut rt);
         rt.tmp.clear();
@@ -579,27 +579,101 @@ impl Runtime {
         Some(id)
     }
 
-    /// Retira los realms pendientes si no se esta ejecutando nada.
-    pub(crate) fn reap_realms(&mut self) {
-        if self.doomed.is_empty() || !self.frames.is_empty() || self.native_depth != 0 {
-            return;
+    /// Marca el estado de un realm aparcado y lo que el anfitrion guarda de el (raices y clases).
+    fn mark_realm(&mut self, r: u16) {
+        if let Some(RealmSlot::Parked(st)) = self.realms.get(r as usize) {
+            for &p in &st.protos {
+                self.heap.mark(Value::obj(p));
+            }
+            for &s in st.fn_shapes.iter().flatten() {
+                self.heap.mark_shape(s);
+            }
+            if let Some((a, b, _)) = st.regex_shapes {
+                self.heap.mark_shape(a);
+                self.heap.mark_shape(b);
+            }
+            for &c in &st.typed_ctors {
+                self.heap.mark(Value::obj(c));
+            }
+            self.heap.mark(Value::obj(st.global));
+            for &k in st.lex.keys() {
+                self.heap.mark(Value::str(k));
+            }
+            for &(v, _) in &st.lex_vals {
+                self.heap.mark(v);
+            }
         }
+    }
+
+    /// Realm de un valor si es un objeto.
+    fn value_realm(&self, v: Value) -> Option<u16> {
+        // Comprobado: una raiz soltada puede guardar un identificador ya barrido.
+        v.as_obj().and_then(|o| self.heap.objs.items.get(o.0 as usize)).map(|x| x.realm)
+    }
+
+    /// Un realm retirado vive mientras se alcance alguno de sus objetos desde fuera de el: sus
+    /// raices del anfitrion y sus clases no cuentan, porque el anfitrion suele guardar ahi
+    /// funciones que a su vez guardan su estado. Los que nadie alcanza se sueltan aqui.
+    fn trace_detached(&mut self) {
+        let n = self.realms.len();
         let cur = self.heap.realm;
-        self.doomed.retain(|&r| {
-            if r == cur {
-                return true;
-            }
-            if let Some(slot) = self.realms.get_mut(r as usize) {
-                *slot = RealmSlot::Gone;
-            }
-            false
-        });
-        // Lo que el anfitrion dejo en las clases de esos realms (cierres con su estado) se suelta.
-        for c in &mut self.classes {
-            if matches!(self.realms.get(c.realm as usize), Some(RealmSlot::Gone)) {
-                c.retire();
+        let mut want = vec![false; n];
+        for &r in &self.detached {
+            if r != cur && matches!(self.realms.get(r as usize), Some(RealmSlot::Parked(_))) {
+                want[r as usize] = true;
             }
         }
+        let mut reached = vec![false; n];
+        // Los marcos que volveran a un realm lo necesitan.
+        let mut new: Vec<u16> = self.frames.iter().filter(|f| f.flags & F_REALM != 0).map(|f| f.realm).filter(|&r| want.get(r as usize).copied().unwrap_or(false)).collect();
+        loop {
+            new.sort_unstable();
+            new.dedup();
+            for &r in &new {
+                reached[r as usize] = true;
+                self.mark_realm(r);
+                let roots: Vec<Value> = self.roots.iter().filter(|x| x.1 > 0 && self.value_realm(x.0) == Some(r)).map(|x| x.0).collect();
+                for v in roots {
+                    self.heap.mark(v);
+                }
+                let classes: Vec<(ObjId, ObjId)> = self.classes.iter().filter(|c| c.realm == r).map(|c| (c.proto, c.ctor)).collect();
+                for (p, c) in classes {
+                    self.heap.mark(Value::obj(p));
+                    self.heap.mark(Value::obj(c));
+                }
+            }
+            self.heap.trace();
+            let m = self.heap.marked_realms(&want);
+            new = (0..n).filter(|&r| want[r] && m[r] && !reached[r]).map(|r| r as u16).collect();
+            if new.is_empty() {
+                break;
+            }
+        }
+        for r in 0..n {
+            if want[r] && !reached[r] {
+                self.realms[r] = RealmSlot::Gone;
+                // Las raices a sus objetos (que se barren ahora) pasan a `undefined`.
+                for i in 0..self.roots.len() {
+                    let (v, n) = self.roots[i];
+                    if n > 0 && self.value_realm(v) == Some(r as u16) {
+                        self.roots[i].0 = Value::UNDEFINED;
+                    }
+                }
+                // Lo que el anfitrion dejo en sus clases (cierres con su estado) se suelta.
+                for c in &mut self.classes {
+                    if c.realm as usize == r {
+                        c.retire();
+                    }
+                }
+            }
+        }
+        let realms = &self.realms;
+        self.detached.retain(|&r| matches!(realms.get(r as usize), Some(RealmSlot::Parked(_) | RealmSlot::Active)));
+    }
+
+    /// El realm se retiro (o se solto): lo que el anfitrion guarda de el no lo sostiene.
+    fn host_root_skipped(&self, r: Option<u16>) -> bool {
+        r.is_some_and(|r| self.detached.contains(&r) || matches!(self.realms.get(r as usize), Some(RealmSlot::Gone)))
     }
 
     // ---- raices y recoleccion ----
@@ -641,12 +715,11 @@ impl Runtime {
                 self.heap.mark(Value::obj(c));
             }
         }
-        // Las raices que apuntan a objetos de un realm retirado ya no los sostienen: el codigo
-        // de ese realm no puede volver a ejecutarse, y asi se rompen los ciclos entre el
-        // anfitrion y sus funciones.
-        let gone = self.realms.iter().any(|r| matches!(r, RealmSlot::Gone));
+        // Las raices de un realm retirado solo cuentan si el realm sigue alcanzable (ver
+        // `trace_detached`).
+        let special = !self.detached.is_empty() || self.realms.iter().any(|r| matches!(r, RealmSlot::Gone));
         for &(v, n) in &self.roots {
-            if n > 0 && !(gone && v.as_obj().is_some_and(|o| matches!(self.realms.get(self.heap.obj(o).realm as usize), Some(RealmSlot::Gone)))) {
+            if n > 0 && !(special && self.host_root_skipped(self.value_realm(v))) {
                 self.heap.mark(v);
             }
         }
@@ -670,28 +743,9 @@ impl Runtime {
         for &(v, _) in &self.lex_vals {
             self.heap.mark(v);
         }
-        for r in &self.realms {
-            if let RealmSlot::Parked(st) = r {
-                for &p in &st.protos {
-                    self.heap.mark(Value::obj(p));
-                }
-                for &s in st.fn_shapes.iter().flatten() {
-                    self.heap.mark_shape(s);
-                }
-                if let Some((a, b, _)) = st.regex_shapes {
-                    self.heap.mark_shape(a);
-                    self.heap.mark_shape(b);
-                }
-                for &c in &st.typed_ctors {
-                    self.heap.mark(Value::obj(c));
-                }
-                self.heap.mark(Value::obj(st.global));
-                for &k in st.lex.keys() {
-                    self.heap.mark(Value::str(k));
-                }
-                for &(v, _) in &st.lex_vals {
-                    self.heap.mark(v);
-                }
+        for r in 0..self.realms.len() as u16 {
+            if !self.detached.contains(&r) {
+                self.mark_realm(r);
             }
         }
         for j in &self.jobs {
@@ -713,8 +767,7 @@ impl Runtime {
             self.heap.mark(Value::sym(s));
         }
         for c in &self.classes {
-            // Las clases de un realm retirado se quedan solo con su finalizador.
-            if gone && matches!(self.realms.get(c.realm as usize), Some(RealmSlot::Gone)) {
+            if special && self.host_root_skipped(Some(c.realm)) {
                 continue;
             }
             self.heap.mark(Value::obj(c.proto));
@@ -726,6 +779,9 @@ impl Runtime {
         }
         for &s in &self.small_ints {
             self.heap.mark(Value::str(s));
+        }
+        if !self.detached.is_empty() {
+            self.trace_detached();
         }
         self.heap.finish_gc();
         self.in_gc = false;

@@ -1634,5 +1634,21 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         let v = rt.get_property(f, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }
+    // `EventSource` crea sus eventos de confianza con esta funcion, que el propio guion retira
+    // del global al arrancar.
+    let c2 = cx.clone();
+    rt.register_function("__rsm_fire", 6, move |rt, call| {
+        let (cx, target) = (&*c2, call.arg(0));
+        let kind = arg_str(cx, rt, call, 1)?;
+        let ty = arg_str(cx, rt, call, 2)?;
+        if kind == "message" {
+            let (origin, last) = (arg_str(cx, rt, call, 4)?, arg_str(cx, rt, call, 5)?);
+            crate::websocket::fire_message(cx, rt, target, &ty, call.arg(3), &origin, &last)?;
+        } else {
+            events::fire_at(cx, rt, target, &ty, false, false)?;
+        }
+        UNDEF
+    });
+    rt.eval(include_str!("eventsource.js"), "rsm:eventsource").map_err(|e| cx.jerr(e))?;
     Ok(())
 }

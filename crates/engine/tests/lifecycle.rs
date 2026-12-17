@@ -41,6 +41,40 @@ fn stylesheet_blocks_first_paint_and_keeps_document_order() {
     assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
 }
 
+/// Un documento nuevo no se pinta hasta salir del `<head>` con sus hojas cargadas: antes, un
+/// fotograma vacio (el documento sin datos aun) contaba como primer pintado y lo que llegaba
+/// despues se pintaba sin estilos mientras sus hojas seguian en camino.
+#[test]
+fn first_paint_waits_for_head_sheets_even_if_data_comes_late() {
+    let mut t = Test::composited();
+    t.resource("https://example.test/dir/a.css", "text/css", "#p{background:red}");
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), None);
+    // Aun sin datos (red lenta o renderer ocupado): nada que pintar, se sigue viendo lo anterior.
+    assert!(t.page.commit(&mut t.host).is_none());
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><html><head><title>t</title>");
+    assert!(t.page.commit(&mut t.host).is_none());
+    t.page.document_data(&mut t.host, b"<link rel=stylesheet href=a.css></head><body><p id=p>texto");
+    assert!(t.page.commit(&mut t.host).is_none(), "sin su hoja no se pinta");
+    t.serve();
+    let c = t.page.commit(&mut t.host).expect("con la hoja ya se pinta");
+    assert!(has_fill(&c.frame.expect("fotograma").list, RED));
+    // Un documento sin cuerpo tambien se pinta al terminar.
+    let mut t = Test::composited();
+    t.page.load_document(&mut t.host, &head("https://example.test/v", "text/html; charset=utf-8"), None);
+    t.page.document_data(&mut t.host, b"<title>vacio</title>");
+    assert!(t.page.commit(&mut t.host).is_none());
+    t.page.document_end(&mut t.host, false);
+    assert!(t.page.commit(&mut t.host).is_some());
+    // Con una hoja que no llega, el tope de 5 s.
+    let mut t = Test::composited();
+    t.page.load_document(&mut t.host, &head("https://example.test/l", "text/html; charset=utf-8"), None);
+    t.page.document_data(&mut t.host, b"<link rel=stylesheet href=lenta.css><p>x");
+    t.tick(4000);
+    assert!(t.page.commit(&mut t.host).is_none());
+    t.tick(1100);
+    assert!(t.page.commit(&mut t.host).is_some());
+}
+
 #[test]
 fn chunked_parsing_gives_the_same_layout() {
     let html = "<!DOCTYPE html><style>.b{margin:3px;padding:2px;border:1px solid}</style><body><div class=b id=a>uno <b>dos</b> tres<p id=p>parrafo largo que sigue y sigue con mas texto para ocupar varias lineas en una caja estrecha, y todavia un poco mas de texto.</p></div><ul><li id=l>elemento</ul><table><tr><td id=c>celda<td>otra</table><div id=z>final</div>";

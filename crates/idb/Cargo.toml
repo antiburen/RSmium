@@ -1,0 +1,13 @@
+[package]
+name = "rsm-idb"
+description = "IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-codec.workspace = true
+
+[lints]
+workspace = true

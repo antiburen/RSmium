@@ -7,6 +7,7 @@
 
 use super::Shm;
 use super::cache::Cache;
+use super::mse::Store;
 use rsm_media::audio::to_stereo;
 use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, RingWriter};
 use rsm_protocol::media::FromMedia;
@@ -66,6 +67,8 @@ impl Pulse {
 pub struct Opened {
     pub player: u32,
     pub container: Container,
+    /// Reproductor de Media Source Extensions: las muestras vienen de aqui y no de `cache`.
+    pub mse: Option<Arc<Store>>,
     pub cache: Arc<Cache>,
     pub control: Arc<Control<Arc<Shm>>>,
     pub audio: Shm,
@@ -91,6 +94,57 @@ type Failure = (u8, io::Error);
 
 fn decode_error(e: io::Error) -> Failure {
     (3, e)
+}
+
+/// De donde salen las muestras comprimidas.
+enum Source {
+    /// Un archivo, con el demultiplexador del sistema.
+    File(Demuxer),
+    /// Lo que la pagina anadio a su `MediaSource`.
+    Mse(Arc<Store>),
+}
+
+impl Source {
+    fn streams(&self) -> Vec<(u32, StreamKind)> {
+        match self {
+            Source::File(d) => d.streams().iter().map(|s| (s.index, s.kind)).collect(),
+            Source::Mse(s) => s.streams(),
+        }
+    }
+    fn video_decoder(&self, i: u32) -> io::Result<VideoDecoder> {
+        match self {
+            Source::File(d) => d.video_decoder(i),
+            Source::Mse(s) => s.video_decoder(i),
+        }
+    }
+    fn audio_decoder(&self, i: u32) -> io::Result<AudioDecoder> {
+        match self {
+            Source::File(d) => d.audio_decoder(i),
+            Source::Mse(s) => s.audio_decoder(i),
+        }
+    }
+    fn select(&self, i: u32) -> io::Result<()> {
+        match self {
+            Source::File(d) => d.select(i, true),
+            Source::Mse(_) => Ok(()),
+        }
+    }
+    fn duration(&self) -> Option<i64> {
+        match self {
+            Source::File(d) => d.duration(),
+            // La lleva la pagina (`MediaSource.duration`).
+            Source::Mse(_) => None,
+        }
+    }
+    fn seek(&self, ticks: i64) -> io::Result<()> {
+        match self {
+            Source::File(d) => d.seek(ticks),
+            Source::Mse(s) => {
+                s.seek(ticks);
+                Ok(())
+            }
+        }
+    }
 }
 
 struct Video {
@@ -127,7 +181,7 @@ struct Audio {
 
 struct Player {
     o: Shared,
-    demux: Demuxer,
+    demux: Source,
     video: Option<Video>,
     audio: Option<Audio>,
     /// Los flujos que aun no han llegado a su fin.
@@ -154,23 +208,31 @@ struct Shared {
 
 impl Player {
     fn open(o: Opened) -> Result<Player, Failure> {
-        let Opened { player, container, cache, control, audio, chan, rx, pulse } = o;
+        let Opened { player, container, mse, cache, control, audio, chan, rx, pulse } = o;
         pulse.enter();
-        let demux = Demuxer::open(cache.clone(), container, HEADER_TIMEOUT).map_err(|e| (4, e))?;
+        let demux = match mse {
+            Some(store) => {
+                if !store.wait_tracks() {
+                    return Err((4, io::Error::other("sin pistas")));
+                }
+                Source::Mse(store)
+            }
+            None => Source::File(Demuxer::open(cache.clone(), container, HEADER_TIMEOUT).map_err(|e| (4, e))?),
+        };
         let mut failed: Option<io::Error> = None;
         let mut video = None;
         let mut sound = None;
         // Primer flujo de cada clase que se pueda decodificar.
-        for s in demux.streams() {
-            match s.kind {
-                StreamKind::Video if video.is_none() => match demux.video_decoder(s.index) {
+        for (index, kind) in demux.streams() {
+            match kind {
+                StreamKind::Video if video.is_none() => match demux.video_decoder(index) {
                     Ok(dec) => {
-                        video = Some(Video { stream: s.index, dec, parked: VecDeque::new(), parked_bytes: 0, ready: VecDeque::new(), writer: None, asked: None, finished: false, draining: false, drained: false, end: 0 })
+                        video = Some(Video { stream: index, dec, parked: VecDeque::new(), parked_bytes: 0, ready: VecDeque::new(), writer: None, asked: None, finished: false, draining: false, drained: false, end: 0 })
                     }
                     Err(e) => failed = Some(e),
                 },
-                StreamKind::Audio if sound.is_none() => match demux.audio_decoder(s.index) {
-                    Ok(dec) => sound = Some((s.index, dec)),
+                StreamKind::Audio if sound.is_none() => match demux.audio_decoder(index) {
+                    Ok(dec) => sound = Some((index, dec)),
                     Err(e) => failed = Some(e),
                 },
                 _ => {}
@@ -184,12 +246,12 @@ impl Player {
             None => None,
         };
         // Un video sin imagen decodificable no se reproduce a medias: la pagina probara otra fuente.
-        let wanted_video = demux.streams().iter().any(|s| s.kind == StreamKind::Video);
+        let wanted_video = demux.streams().iter().any(|s| s.1 == StreamKind::Video);
         if (video.is_none() && audio.is_none()) || (wanted_video && video.is_none()) {
             return Err((4, failed.unwrap_or_else(|| io::Error::other("sin flujos reproducibles"))));
         }
         for s in [video.as_ref().map(|v| v.stream), audio.as_ref().map(|a| a.stream)].into_iter().flatten() {
-            demux.select(s, true).map_err(|e| (4, e))?;
+            demux.select(s).map_err(|e| (4, e))?;
         }
         let (w, h) = match &video {
             Some(v) => {
@@ -429,14 +491,30 @@ impl Player {
             }
         }
         if (want_audio || want_video) && self.open_streams > 0 {
-            return self.read_packet().map(|_| true);
+            return self.read_packet(want_audio, want_video).map(|_| true);
         }
         Ok(false)
     }
 
-    /// Lee una muestra comprimida y la aparca en su flujo. Puede esperar a la red.
-    fn read_packet(&mut self) -> Result<(), Failure> {
-        match self.demux.read().map_err(decode_error)? {
+    /// Lee una muestra comprimida y la aparca en su flujo. Puede esperar a la red (o, con Media
+    /// Source Extensions, a que la pagina anada datos del flujo que hace falta).
+    fn read_packet(&mut self, want_audio: bool, want_video: bool) -> Result<(), Failure> {
+        let next = match &self.demux {
+            Source::File(d) => d.read().map_err(decode_error)?,
+            Source::Mse(store) => {
+                let audio = self.audio.as_ref().filter(|a| want_audio && !a.finished).map(|a| a.stream);
+                let video = self.video.as_ref().filter(|v| want_video && !v.finished).map(|v| v.stream);
+                let mut got = Demuxed::Gap;
+                for s in [audio, video].into_iter().flatten() {
+                    got = store.read(s, &self.o.control).map_err(decode_error)?;
+                    if !matches!(got, Demuxed::Gap) {
+                        break;
+                    }
+                }
+                got
+            }
+        };
+        match next {
             Demuxed::Packet(p) => {
                 let (q, bytes) = match (&mut self.video, &mut self.audio) {
                     (Some(v), _) if v.stream == p.stream => (&mut v.parked, &mut v.parked_bytes),

@@ -12,6 +12,8 @@ use crate::strings as s;
 use crate::ui::{Align, Icon, Painter, theme::Theme};
 use rsm_gfx::{Color, Rect};
 
+mod passwords;
+
 type P<'a> = Painter<'a, Hit>;
 
 /// Contexto de dibujo de una pagina con desplazamiento y acciones.
@@ -196,6 +198,8 @@ pub fn paint(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, c: Rect, acti
         View::Internal(Internal::Downloads) => downloads(&mut g, w, sh),
         View::Internal(Internal::Settings) => settings(&mut g, sh),
         View::Internal(Internal::ClearData) => clear_data(&mut g, w),
+        View::Internal(Internal::Passwords) => passwords::passwords(&mut g, w, sh),
+        View::Internal(Internal::Addresses) => passwords::addresses(&mut g, w, sh),
         View::Error(e) => error(&mut g, w, e),
         View::Unloaded => {
             let cw = 560.0f32.min(c.w - 48.0);
@@ -468,6 +472,17 @@ fn settings(g: &mut Pg, sh: &Shared) {
     g.text(&dir, Rect::new(card.x + 180.0, card.y + 4.0, cw - 316.0, 44.0), 12.0, t.text_dim, false);
     g.button(Rect::new(card.right() - 120.0, card.y + 11.0, 104.0, 30.0), s::CHANGE, PageAction::ChooseDownloadDir, false);
     g.toggle(Rect::new(card.x, card.y + 48.0, cw, 44.0), s::SET_ASK_DOWNLOAD, st.ask_download_location, PageAction::Setting(SettingChange::AskDownload(!st.ask_download_location)));
+    // Autocompletar y contrasenas.
+    let card = section(g, x, &mut y, cw, s::AUTOFILL, 2);
+    for (k, (label, icon, page)) in [(s::PASSWORDS, Icon::Lock, Internal::Passwords), (s::ADDRESSES, Icon::Home, Internal::Addresses)].into_iter().enumerate() {
+        let row = Rect::new(card.x, card.y + 4.0 + k as f32 * 44.0, cw, 44.0);
+        if g.act(row, PageAction::Open(page.url().into())) {
+            g.p.rect(row, t.menu_hover);
+        }
+        g.p.icon(icon, Rect::new(row.x + 16.0, row.y + 12.0, 20.0, 20.0), t.icon);
+        g.p.text_in(label, Rect::new(row.x + 48.0, row.y, cw - 80.0, row.h), 13.0, t.text, false, Align::Left);
+        g.p.icon(Icon::ChevronRight, Rect::new(row.right() - 36.0, row.y + 12.0, 20.0, 20.0), t.icon);
+    }
     // Privacidad.
     let card = section(g, x, &mut y, cw, s::SET_PRIVACY, 6);
     let js = sh.procs.scripts.enabled;
@@ -483,6 +498,22 @@ fn settings(g: &mut Pg, sh: &Shared) {
     let webm = sh.procs.media.extensions();
     g.toggle(Rect::new(card.x, card.y + 4.0 + 176.0, cw, 44.0), s::SET_WEBM, webm, PageAction::Setting(SettingChange::Webm(!webm)));
     g.p.paragraph(s::SET_WEBM_TEXT, card.x + 16.0, card.y + 4.0 + 216.0, cw - 32.0, 12.0, t.text_dim, 19.0);
+    // Cookies de terceros: excepciones y accesos recordados del perfil.
+    use crate::host::storage_access as sa;
+    let jar = sh.normal.client.cookies();
+    let mut items: Vec<(String, String)> = jar.third_party_exceptions().iter().map(|e| (s::tp_exception(site_host(e)), format!("{}{e}", sa::EXCEPTION_PREFIX))).collect();
+    items.extend(jar.storage_access_decisions().iter().map(|(e, top, g)| (s::tp_access(site_host(e), site_host(top), *g), format!("{}{e} {top}", sa::ACCESS_PREFIX))));
+    items.truncate(MAX_COOKIE_SETTINGS_SHOWN);
+    let card = section(g, x, &mut y, cw, s::THIRD_PARTY_COOKIES, 1 + items.len().max(1));
+    g.p.paragraph(s::SET_THIRD_PARTY_TEXT, card.x + 16.0, card.y + 8.0, cw - 32.0, 12.0, t.text_dim, 19.0);
+    if items.is_empty() {
+        g.text(s::SET_THIRD_PARTY_NONE, Rect::new(card.x + 16.0, card.y + 48.0, cw - 32.0, 44.0), 13.0, t.text, false);
+    }
+    for (i, (label, key)) in items.into_iter().enumerate() {
+        let ry = card.y + 48.0 + i as f32 * 44.0;
+        g.text(&label, Rect::new(card.x + 16.0, ry, cw - 150.0, 44.0), 13.0, t.text, false);
+        g.button(Rect::new(card.right() - 120.0, ry + 7.0, 104.0, 30.0), s::REMOVE, PageAction::RemoveCookieSetting(key), false);
+    }
     // Acerca de.
     let card = section(g, x, &mut y, cw, s::SET_ABOUT, 1);
     g.text(&s::about(env!("CARGO_PKG_VERSION")), Rect::new(card.x + 16.0, card.y + 4.0, cw - 32.0, 44.0), 13.0, t.text, false);
@@ -492,7 +523,7 @@ fn clear_data(g: &mut Pg, w: &BrowserWindow) {
     let t = g.t;
     let (x, cw) = column(g.c, 600.0);
     let mut y = page_title(g, x, cw, s::CLEAR_DATA);
-    let card = g.r(x, y, cw, 470.0);
+    let card = g.r(x, y, cw, 506.0);
     g.card(card);
     let mut ry = card.y + 12.0;
     g.p.text_in(s::CLEAR_RANGE, Rect::new(card.x + 16.0, ry, cw - 32.0, 30.0), 13.0, t.text_dim, false, Align::Left);
@@ -502,7 +533,7 @@ fn clear_data(g: &mut Pg, w: &BrowserWindow) {
         ry += 36.0;
     }
     ry += 8.0;
-    for (bit, label) in [(1u8, s::CLEAR_HISTORY), (2, s::CLEAR_COOKIES), (4, s::CLEAR_CACHE), (8, s::CLEAR_DOWNLOADS)] {
+    for (bit, label) in [(1u8, s::CLEAR_HISTORY), (2, s::CLEAR_COOKIES), (4, s::CLEAR_CACHE), (8, s::CLEAR_DOWNLOADS), (16, s::CLEAR_SITE_SETTINGS)] {
         g.check(Rect::new(card.x, ry, cw, 36.0), label, w.page_ui.clear_flags & bit != 0, PageAction::ClearFlag(bit));
         ry += 36.0;
     }
@@ -597,7 +628,8 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
     let body_lines = if body.is_empty() { Vec::new() } else { crate::ui::wrap(p.fonts, body, 12.0, wdt - 70.0) };
     // JavaScript solo se decide para paginas de la red.
     let scripts = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.procs.scripts.allows(u));
-    let h = 64.0 + body_lines.len() as f32 * 18.0 + lines.len() as f32 * 20.0 + 16.0 + 40.0 + perms.len() as f32 * 22.0 + if perms.is_empty() { 0.0 } else { 40.0 } + if (tab.zoom - 1.0).abs() > 0.001 { 40.0 } else { 0.0 } + if scripts.is_some() { 40.0 } else { 0.0 } + 50.0;
+    let third_party = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.ctx(w.incognito).client.cookies().third_party_allowed(&rsm_url::Site::from_url(u)));
+    let h = if third_party.is_some() { 64.0 } else { 0.0 } + 64.0 + body_lines.len() as f32 * 18.0 + lines.len() as f32 * 20.0 + 16.0 + 40.0 + perms.len() as f32 * 22.0 + if perms.is_empty() { 0.0 } else { 40.0 } + if (tab.zoom - 1.0).abs() > 0.001 { 40.0 } else { 0.0 } + if scripts.is_some() { 40.0 } else { 0.0 } + 50.0;
     let r = Rect::new(x, y, wdt, h);
     p.shadow(r, 10.0, 18.0, t.shadow);
     p.rrect(r, 10.0, t.menu);
@@ -647,9 +679,68 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
         site_button(p, w, t, Rect::new(x + 200.0, yy + 1.0, 170.0, 30.0), if on { s::BLOCK_HERE } else { s::ALLOW_HERE }, Hit::BubbleAction(3));
         yy += 40.0;
     }
+    if let Some(on) = third_party {
+        p.text_in(&format!("{}: {}", s::THIRD_PARTY_COOKIES, if on { s::ALLOWED } else { s::BLOCKED }), Rect::new(x + 50.0, yy, wdt - 70.0, 24.0), 13.0, t.text, false, Align::Left);
+        site_button(p, w, t, Rect::new(x + 50.0, yy + 28.0, 200.0, 30.0), if on { s::BLOCK_HERE } else { s::ALLOW_HERE }, Hit::BubbleAction(4));
+        yy += 64.0;
+    }
     if !host.is_empty() {
         site_button(p, w, t, Rect::new(x + 50.0, yy + 4.0, 230.0, 32.0), s::CLEAR_SITE_DATA, Hit::BubbleAction(0));
     }
+}
+
+/// Excepciones y accesos que se listan en la configuracion.
+const MAX_COOKIE_SETTINGS_SHOWN: usize = 50;
+
+/// Host de un sitio serializado (`https://ejemplo.com` -> `ejemplo.com`).
+fn site_host(site: &str) -> &str {
+    site.split_once("://").map_or(site, |(_, h)| h)
+}
+
+/// Estado del indicador de cookies de terceros de la pestana activa (ver
+/// [`BrowserWindow::third_party`]).
+pub fn third_party_state(w: &BrowserWindow, sh: &Shared) -> Option<bool> {
+    let tab = w.tab();
+    let u = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && matches!(tab.view, View::Web))?;
+    let site = rsm_url::Site::from_url(u);
+    let jar = sh.ctx(w.incognito).client.cookies();
+    if jar.third_party_allowed(&site) {
+        Some(true)
+    } else {
+        (!jar.blocked_third_parties(&site).is_empty()).then_some(false)
+    }
+}
+
+/// Burbuja del indicador de cookies de terceros: que se bloqueo y la excepcion a mano.
+pub fn paint_third_party(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: &Layout) {
+    let (Some(anchor), Some(allowed)) = (l.third_party, w.third_party) else { return };
+    let Some(site) = w.tab().url().map(rsm_url::Site::from_url) else { return };
+    let hosts: Vec<String> = sh.ctx(w.incognito).client.cookies().blocked_third_parties(&site).iter().map(|h| site_host(h).to_string()).collect();
+    let wdt = 340.0;
+    let lines = crate::ui::wrap(p.fonts, if allowed { s::TP_ALLOWED_TEXT } else { s::TP_BLOCKED_TEXT }, 12.0, wdt - 40.0);
+    let list = (!allowed && !hosts.is_empty()).then(|| s::tp_sites(&hosts));
+    let h = 52.0 + lines.len() as f32 * 18.0 + if list.is_some() { 24.0 } else { 0.0 } + 56.0;
+    let r = Rect::new((anchor.right() - wdt).max(4.0), anchor.bottom() + 6.0, wdt, h);
+    p.shadow(r, 10.0, 18.0, t.shadow);
+    p.rrect(r, 10.0, t.menu);
+    p.hit(r, Hit::Overlay);
+    p.text_in(if allowed { s::TP_ALLOWED_TITLE } else { s::TP_BLOCKED_TITLE }, Rect::new(r.x + 20.0, r.y + 12.0, wdt - 70.0, 26.0), 15.0, t.text, true, Align::Left);
+    let cr = Rect::new(r.right() - 40.0, r.y + 10.0, 28.0, 28.0);
+    if w.hover == Some(Hit::BubbleClose) {
+        p.rrect(cr, 14.0, t.button_hover);
+    }
+    p.icon(Icon::Close, cr.inflate(-6.0, -6.0), t.icon);
+    p.hit(cr, Hit::BubbleClose);
+    let mut y = r.y + 46.0;
+    for line in &lines {
+        p.text_in(line, Rect::new(r.x + 20.0, y, wdt - 40.0, 18.0), 12.0, t.text_dim, false, Align::Left);
+        y += 18.0;
+    }
+    if let Some(list) = list {
+        p.text_in(&list, Rect::new(r.x + 20.0, y + 4.0, wdt - 40.0, 20.0), 12.0, t.text, false, Align::Left);
+        y += 24.0;
+    }
+    site_button(p, w, t, Rect::new(r.x + 20.0, y + 12.0, 220.0, 32.0), if allowed { s::TP_BLOCK_BUTTON } else { s::TP_ALLOW_BUTTON }, Hit::BubbleAction(0));
 }
 
 fn site_button(p: &mut P, w: &BrowserWindow, t: &Theme, r: Rect, label: &str, h: Hit) {

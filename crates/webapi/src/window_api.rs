@@ -68,6 +68,8 @@ pub(crate) fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, ta
     if same_doc {
         let old = cur.as_str().to_string();
         let new = url.as_str().to_string();
+        // Volver al mismo fragmento no anade entrada (tampoco la anota el motor).
+        history_entry(cx, rt, !replace && old != new, Value::NULL)?;
         cx.page.borrow_mut().url = url;
         cx.host().history_update(&new, replace);
         if old != new {
@@ -891,6 +893,32 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     register_window(cx, rt, reg)
 }
 
+/// Entradas del historial de un documento cuyo estado se recuerda.
+const MAX_HISTORY_STATES: u32 = 256;
+
+/// Pone el estado de la entrada actual o, con `push`, de una nueva tras ella (las que la
+/// seguian dejan de existir).
+pub(crate) fn history_entry(cx: &Cx, rt: &mut Runtime, push: bool, state: Value) -> Res<()> {
+    let g = rt.global_object();
+    let (pos, old_len) = {
+        let mut p = cx.page.borrow_mut();
+        let old = p.history_len;
+        if push {
+            p.history_pos = p.history_pos.saturating_add(1);
+            p.history_len = p.history_pos + 1;
+        }
+        (p.history_pos, old)
+    };
+    for i in pos + 1..old_len.min(MAX_HISTORY_STATES) {
+        cx.slot_set(rt, g, &format!("historyState#{i}"), Value::UNDEFINED)?;
+    }
+    cx.slot_set(rt, g, "historyState", state)?;
+    if pos < MAX_HISTORY_STATES {
+        cx.slot_set(rt, g, &format!("historyState#{pos}"), state)?;
+    }
+    Ok(())
+}
+
 fn history_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo, replace: bool) -> HostResult {
     need(cx, rt, call, 2, if replace { "replaceState" } else { "pushState" })?;
     let state = crate::eventloop::structured_clone(cx, rt, call.arg(0), Value::UNDEFINED)?;
@@ -906,8 +934,8 @@ fn history_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo, replace: bool) -> H
     if !same || (url.path() != cur.path() && cur.scheme() == "file") {
         return Err(dom_err(cx, rt, "SecurityError", "A history state object with URL cannot be created in a document with a different origin."));
     }
-    let g = rt.global_object();
-    cx.slot_set(rt, g, "historyState", state)?;
+    // Con la misma URL el motor no anota otra entrada: se trata como un reemplazo.
+    history_entry(cx, rt, !replace && url != cur, state)?;
     let s = url.as_str().to_string();
     cx.page.borrow_mut().url = url;
     cx.host().history_update(&s, replace);
