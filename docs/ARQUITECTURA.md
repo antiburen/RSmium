@@ -98,7 +98,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 ## Crates (cada uno solo depende de los anteriores que se indican)
 | Crate | Depende de | Funcion |
 |---|---|---|
-| sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 y DirectComposition (prototipo, `docs/GPU.md`) |
+| sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 y DirectComposition (`docs/GPU.md`); SIMD seguro (`simd`) |
 | codec | - | inflate, gzip, zlib, brotli, checksums, base64 |
 | url | - | URL Standard, origenes, sitio registrable |
 | net | sys, codec, url | HTTP/1.1 y HTTP/2, cookies, cache, HSTS |
@@ -112,6 +112,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | gfx | text | display list y rasterizador |
 | media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |
 | layout | dom, css, text | arbol de cajas y fragmentos |
+| codecs | (sys en pruebas) | decodificadores propios de WebM (Opus y VP9; VP8 y Vorbis en curso), solo para el proceso de medios |
 | webapi | url, dom, html, css, js, media, idb | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
 | webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |
