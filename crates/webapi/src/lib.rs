@@ -92,6 +92,7 @@ mod scripts;
 mod shadow;
 mod state;
 mod traversal;
+mod websocket;
 mod window;
 mod window_api;
 mod worker;

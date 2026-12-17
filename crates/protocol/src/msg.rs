@@ -77,6 +77,15 @@ wire_enum! {
         PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
         FrameRendered = 64 { page: PageId, rendered: bool },
+        /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
+        /// llevan el documento para que el renderer ignore lo que llegue tras una navegacion.
+        WsOpened = 90 { page: PageId, doc: DocumentId, socket: u32, protocol: String, extensions: String },
+        WsMessage = 91 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes },
+        /// Salieron `bytes` de los mensajes enviados (para `bufferedAmount`).
+        WsSent = 92 { page: PageId, doc: DocumentId, socket: u32, bytes: u32 },
+        /// La conexion fallo; va seguido de `WsClosed`.
+        WsFailed = 93 { page: PageId, doc: DocumentId, socket: u32 },
+        WsClosed = 94 { page: PageId, doc: DocumentId, socket: u32, code: u16, reason: String, clean: bool },
     }
 }
 
@@ -155,6 +164,14 @@ wire_enum! {
         FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
         /// Videos de la superficie `surface` a partir de su proximo `FrameReady`.
         VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> },
+        /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
+        /// conexion la hace el navegador, que comprueba origen, contenido mixto y red local.
+        WsOpen = 90 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> },
+        WsSend = 91 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes },
+        /// Empieza el cierre ordenado. `code`: `None`, 1000 o 3000..=4999.
+        WsClose = 92 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String },
+        /// Corta la conexion sin cerrar el protocolo (la pagina se va o la dio por fallida).
+        WsAbort = 93 { page: PageId, doc: DocumentId, socket: u32 },
     }
 }
 
@@ -283,6 +300,12 @@ impl ToRenderer {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            WsOpened { protocol, extensions, .. } => {
+                max_len(protocol, 1024, "subprotocolo")?;
+                max_len(extensions, 1024, "extensiones")
+            }
+            WsMessage { data, .. } => check(data.0.len() <= limits::MAX_WS_MESSAGE, "mensaje de WebSocket"),
+            WsClosed { reason, .. } => max_len(reason, limits::MAX_WS_REASON, "motivo de cierre"),
             FontData { file, shared } => {
                 check(*file < limits::MAX_FONT_FILES, "archivo de fuente")?;
                 check(shared.is_none_or(|(_, len)| len > 0 && len <= limits::MAX_FONT_BYTES), "fuente compartida")
@@ -404,6 +427,15 @@ impl ToBrowser {
                     max_len(c, 256, "tipo")?;
                     no_controls(c, "tipo")
                 })
+            }
+            WsOpen { url, protocols, .. } => {
+                check_url(url)?;
+                check(protocols.len() <= limits::MAX_WS_PROTOCOLS && protocols.iter().all(|p| !p.is_empty() && p.len() <= 256 && p.bytes().all(|b| b.is_ascii_graphic())), "subprotocolos")
+            }
+            WsSend { data, .. } => check(data.0.len() <= limits::MAX_WS_MESSAGE, "mensaje de WebSocket"),
+            WsClose { code, reason, .. } => {
+                check(code.is_none_or(|c| c == 1000 || (3000..=4999).contains(&c)), "codigo de cierre")?;
+                max_len(reason, limits::MAX_WS_REASON, "motivo de cierre")
             }
             VideoLayers { videos, .. } => check(videos.len() <= 16 && videos.iter().all(|v| v.dest.is_sane() && v.area.is_sane() && v.dest.width > 0 && v.dest.height > 0), "videos"),
             ClipboardWrite { text, .. } => max_len(text, limits::MAX_CLIPBOARD_TEXT, "portapapeles"),

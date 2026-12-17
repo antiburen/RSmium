@@ -206,6 +206,36 @@ pub enum DigestAlgorithm {
 /// Identificador de una peticion de red hecha a traves del `Host`.
 pub type RequestId = u64;
 
+/// Identificador de una conexion WebSocket abierta a traves del `Host`.
+pub type WsId = u64;
+
+/// Conexion WebSocket que la pagina quiere abrir (`ws:` o `wss:`, sin fragmento).
+#[derive(Clone, Debug)]
+pub struct WsOpen {
+    pub url: String,
+    pub protocols: Vec<String>,
+}
+
+/// Mensaje que la pagina envia por una conexion.
+#[derive(Clone, Debug)]
+pub enum WsData {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+/// Lo que el integrador cuenta de una conexion (ver [`crate::Window::ws_notice`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum WsNotice {
+    Opened { protocol: String, extensions: String },
+    Text(String),
+    Binary(Vec<u8>),
+    /// Salieron `n` bytes de los mensajes enviados (para `bufferedAmount`).
+    Sent(usize),
+    /// Fallo: va seguido de `Closed`.
+    Error,
+    Closed { code: u16, reason: String, clean: bool },
+}
+
 /// Destino de una peticion (Fetch `destination`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
@@ -441,6 +471,23 @@ pub trait Host {
         None
     }
     fn abort_fetch(&mut self, id: RequestId) {
+        let _ = id;
+    }
+    /// Abre una conexion WebSocket. Sus novedades llegan con [`crate::Window::ws_notice`].
+    /// `None` si no hay red: la pagina ve el fallo de la conexion.
+    fn ws_open(&mut self, request: WsOpen) -> Option<WsId> {
+        let _ = request;
+        None
+    }
+    fn ws_send(&mut self, id: WsId, data: WsData) {
+        let _ = (id, data);
+    }
+    /// Empieza el cierre ordenado.
+    fn ws_close(&mut self, id: WsId, code: Option<u16>, reason: &str) {
+        let _ = (id, code, reason);
+    }
+    /// Corta la conexion sin cerrar el protocolo (y deja de contar nada de ella).
+    fn ws_abort(&mut self, id: WsId) {
         let _ = id;
     }
 

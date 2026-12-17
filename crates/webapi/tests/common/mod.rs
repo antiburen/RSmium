@@ -28,6 +28,8 @@ pub struct Shared {
     pub rects: RefCell<Vec<(String, Rect)>>,
     pub media: RefCell<Vec<String>>,
     pub titles: RefCell<Vec<String>>,
+    /// WebSocket: lo que pidieron las paginas, como texto (`open:url|p1,p2`, `send:id:texto`...).
+    pub ws: RefCell<Vec<String>>,
     pub next_id: Cell<u64>,
     pub seed: Cell<u64>,
     pub threads: Arc<TestThreads>,
@@ -96,6 +98,25 @@ impl Host for TestHost {
     }
     fn abort_fetch(&mut self, id: RequestId) {
         self.0.aborted.borrow_mut().push(id);
+    }
+    fn ws_open(&mut self, request: WsOpen) -> Option<WsId> {
+        let id = self.0.next_id.get() + 1;
+        self.0.next_id.set(id);
+        self.0.ws.borrow_mut().push(format!("open:{id}:{}|{}", request.url, request.protocols.join(",")));
+        Some(id)
+    }
+    fn ws_send(&mut self, id: WsId, data: WsData) {
+        let d = match data {
+            WsData::Text(s) => format!("text:{s}"),
+            WsData::Binary(b) => format!("bin:{b:?}"),
+        };
+        self.0.ws.borrow_mut().push(format!("send:{id}:{d}"));
+    }
+    fn ws_close(&mut self, id: WsId, code: Option<u16>, reason: &str) {
+        self.0.ws.borrow_mut().push(format!("close:{id}:{code:?}:{reason}"));
+    }
+    fn ws_abort(&mut self, id: WsId) {
+        self.0.ws.borrow_mut().push(format!("abort:{id}"));
     }
     fn navigate(&mut self, request: NavigationRequest) {
         self.0.navigations.borrow_mut().push(request);

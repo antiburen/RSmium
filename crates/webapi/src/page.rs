@@ -29,6 +29,7 @@ pub(crate) struct PageState {
     pub console_timers: std::collections::HashMap<String, f64>,
     pub scroll_restoration_manual: bool,
     pub net: crate::net::NetState,
+    pub ws: crate::websocket::WsState,
     pub media: crate::media::Pending,
     pub blob_urls: std::collections::HashMap<String, (String, std::rc::Rc<[u8]>)>,
     /// Lugar de la ventana en el arbol de marcos y las otras ventanas que conoce.
@@ -61,6 +62,7 @@ impl PageState {
             console_timers: Default::default(),
             scroll_restoration_manual: false,
             net: Default::default(),
+            ws: Default::default(),
             media: Default::default(),
             blob_urls: Default::default(),
             frame: Default::default(),

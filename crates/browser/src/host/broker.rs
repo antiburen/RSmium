@@ -218,7 +218,7 @@ pub fn error_code(e: &NetError) -> p::NetErrorCode {
 }
 
 /// Envia con reintentos si la cola del renderer esta llena (el renderer no lee: se corta).
-fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
+pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
     let bytes = m.encode();
     loop {
         match chan.send(bytes.clone()) {

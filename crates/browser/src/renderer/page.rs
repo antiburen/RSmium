@@ -451,6 +451,18 @@ impl e::Host for Bridge<'_> {
         let cut: String = message.chars().take(4096).collect();
         self.0.dialog(p::DialogKind::Alert, &cut, "");
     }
+    fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
+        self.0.ws_open(socket, url, protocols.to_vec());
+    }
+    fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
+        self.0.ws_send(socket, binary, data);
+    }
+    fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str) {
+        self.0.ws_close(socket, code, reason);
+    }
+    fn ws_abort(&mut self, socket: u32) {
+        self.0.ws_abort(socket);
+    }
     fn media_open(&mut self, player: u32, url: &str, cors: e::MediaCors, mime: &str) {
         let cors = match cors {
             e::MediaCors::None => p::MediaCors::None,
@@ -791,6 +803,10 @@ impl PageEngine for Engine {
     }
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: p::RequestId, data: &[u8]) {
         self.page.fetch_data(&mut Bridge(host), id, data);
+    }
+    fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: e::WsNotice) {
+        self.page.ws_notice(&mut Bridge(host), socket, notice);
+        self.after(host);
     }
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: p::RequestId, error: Option<p::NetErrorCode>) {
         // La respuesta pudo fijar cookies.

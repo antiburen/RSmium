@@ -50,6 +50,23 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
   va a sonar no se abre: un sumidero nulo lleva el ritmo.
 - La maquina de estados de `HTMLMediaElement` (`rsm-media::element`) es pura: ni DOM ni procesos.
 
+## WebSocket y EventSource
+```
+pagina (JS) --Host::ws_*--> motor --ToBrowser::Ws*--> navegador (host/sockets.rs) --rsm_net::WebSocket--> servidor
+                 <--WsNotice-- <--ToRenderer::Ws*--  (un hilo por conexion)
+worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
+```
+- Las conexiones las abre solo el navegador. El renderer elige un numero de conexion por documento y pide abrir, enviar,
+  cerrar y cortar; el navegador comprueba que la pagina y el documento son suyos, vuelve a validar la URL (esquema,
+  contenido mixto, puertos vetados, red local sobre la IP resuelta, cookies con su politica de terceros) y aplica los
+  limites (conexiones por pagina y por origen, ritmo de envio, colas acotadas en bytes y mensajes de hasta 4 MiB por la
+  IPC). Cada mensaje de vuelta lleva el documento: lo de uno anterior se descarta. Al navegar, cerrar la pestana o morir
+  el renderer se cortan sus conexiones.
+- `rsm_net::ws` es el cliente (RFC 6455 sobre HTTP/1.1); `wsframe` son las tramas y los mensajes, puros y probados con
+  entradas hostiles. Un worker pide sus conexiones a la pagina que lo creo, como hace con `fetch`.
+- `EventSource` no tiene ruta propia: va en JavaScript (`webapi/eventsource.js`) sobre `fetch` con cuerpo en streaming,
+  en ventanas y workers.
+
 ## Crates (cada uno solo depende de los anteriores que se indican)
 | Crate | Depende de | Funcion |
 |---|---|---|

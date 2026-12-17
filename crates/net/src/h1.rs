@@ -197,7 +197,7 @@ fn split_lines(b: &[u8]) -> Vec<&[u8]> {
     b.split(|&c| c == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).collect()
 }
 
-fn parse_head(b: &[u8]) -> Result<RawHead, NetError> {
+pub(crate) fn parse_head(b: &[u8]) -> Result<RawHead, NetError> {
     let lines = split_lines(b);
     let status_line = lines.first().ok_or_else(|| NetError::Protocol("respuesta vacia".into()))?;
     let (http10, rest) = if let Some(r) = status_line.strip_prefix(b"HTTP/1.1") {

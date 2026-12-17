@@ -129,6 +129,20 @@ No soportado o pendiente:
 
 Probado con servidores locales hostiles (cabeceras infinitas, bombas de compresión, HTTP/2 malformado).
 
+WebSocket (RFC 6455, `ws:` y `wss:`; `ws.rs` y `wsframe.rs`): un hilo por conexión, sobre HTTP/1.1 (ALPN `http/1.1`, sin
+proxy HTTP/2). Apretón de manos con `Sec-WebSocket-Key` aleatoria de CNG y comprobación de `Accept` (SHA-1 de CNG),
+subprotocolos (el servidor solo puede elegir uno pedido), tramas de texto y binarias con fragmentación (los mensajes
+salientes de más de 256 KiB van en fragmentos, leyendo entre uno y otro para no bloquearse con un eco), ping/pong, cierre
+con código y motivo (códigos de cierre y UTF-8 validados), enmascarado de todas las tramas del cliente con máscara nueva
+por trama, UTF-8 estricto en los textos y `permessage-deflate` (sin contexto compartido en ningún sentido, acordado en el
+apretón de manos; el cliente nunca comprime lo que envía). Mismas políticas que `fetch`: contenido mixto, puertos vetados,
+HSTS, protección de red local sobre la IP resuelta, cookies con sus reglas de terceros (también se guardan las de
+`Set-Cookie` del 101) y `ws:` solo hacia loopback o hosts que el usuario autorizó. Límites: 16 MiB por mensaje (ya
+descomprimido: tope contra bombas) y por trama (la longitud declarada se compara antes de reservar nada), 16 MiB en cola de
+salida y de entrada (con la de entrada llena se deja de leer del socket), 512 conexiones, 30 s para una trama a medias,
+5 s de espera del cierre y plazos de DNS, conexión y respuesta de `Config`. Probado contra un servidor local propio con
+tramas hostiles (enmascaradas, reservadas, longitudes absurdas, UTF-8 inválido, cierre inválido, bomba de descompresión).
+
 No soportado o pendiente:
 - HTTP/3 y autenticación HTTP. Las respuestas 206 no se guardan en caché.
 - Cuerpos de subida en streaming y progreso de subida.
@@ -336,6 +350,21 @@ al recogerlo el GC; los mensajes que esperaban en un puerto viajan con él al tr
 (a través del motor, sin los manejadores en Python del servidor de WPT): 519 de 963 subpruebas (53,9 %); lo que falta es
 sobre todo `SharedWorker`, workers anidados y pruebas que necesitan esos manejadores.
 
+WebSocket (`WebSocket`, `CloseEvent`; ventana y workers): estados, `open`/`message`/`error`/`close`, `binaryType`
+(`blob` y `arraybuffer`), `bufferedAmount` (baja cuando el navegador confirma que salieron los bytes), `protocol`,
+`extensions`, `close(code, reason)` con sus excepciones y CSP `connect-src` (con `default-src`; `ws:` se compara como `http:`
+y `wss:` como `https:`). La conexión la abre solo el navegador (`host/sockets.rs`): el renderer pide abrir, enviar, cerrar
+y cortar por IPC, y el navegador valida origen, sitio de nivel superior, contenido mixto (`ws:` desde `https:` lanza
+`SecurityError`), red local, cookies y límites: 128 conexiones por página, 64 por origen, ritmo de envío, colas acotadas en
+bytes y mensajes de hasta 4 MiB por la IPC (uno mayor hace fallar la conexión); al navegar o cerrar una pestaña se cortan
+sus conexiones. Desde un worker, todo pasa por la página. `EventSource` (ventana y workers, en `eventsource.js` sobre el
+`fetch` con cuerpo en streaming): análisis del flujo (BOM, CR/LF/CRLF partidos entre trozos, comentarios, `event`, `data`,
+`id`, `retry`), eventos de confianza con nombre y `MessageEvent` (`origin`, `lastEventId`), `withCredentials`, `close`,
+reconexión tras `retry` (3 s por omisión) con `Last-Event-ID` y fallo definitivo si la respuesta no es 200 con
+`text/event-stream`. Tope de 16 MiB por línea o evento. web-platform-tests de `eventsource` contra un servidor propio en
+Python que imita los manejadores de wptserve: ver el informe de la entrega; las de `websockets` necesitan manejadores
+`.py_wsh` de pywebsocket y no se pudieron ejecutar.
+
 Canvas 2D (`getContext('2d')`, `OffscreenCanvas` también en workers, `transferControlToOffscreen`): estado completo,
 transformaciones, trazados y `Path2D` (con datos SVG), relleno y trazo con guiones, uniones y extremos, gradientes
 lineales, radiales y cónicos, patrones, texto (`fillText`, `strokeText`, `measureText` completo, con las mismas fuentes y
@@ -384,7 +413,12 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   navegación son los del cambio de `readyState`. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
 - Web Animations, API de pantalla completa y popover.
-- `WebSocket`, `EventSource`, `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
+- `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
+  mensaje de más de 4 MiB, enviado o recibido, hace fallar la conexión (límite de la IPC) y la CSP `connect-src` solo
+  se aplica a `WebSocket` (ni `fetch`, ni XHR, ni `EventSource` la comprueban en el renderer). `EventSource`: sin
+  reintento tras un 5xx (como la especificación: cualquier respuesta que no sea 200 `text/event-stream` cierra),
+  `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
+- `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
 - WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).

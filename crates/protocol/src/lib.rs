@@ -64,6 +64,12 @@ pub mod limits {
     pub const MAX_MESSAGE: usize = 4 << 20;
     /// Puertos que puede llevar.
     pub const MAX_MESSAGE_PORTS: usize = 64;
+    /// Bytes de un mensaje de WebSocket (texto o binario) entre el navegador y el renderer.
+    pub const MAX_WS_MESSAGE: usize = 4 << 20;
+    /// Bytes del motivo de un cierre de WebSocket: lo que cabe en una trama de control.
+    pub const MAX_WS_REASON: usize = 123;
+    /// Subprotocolos que puede pedir una conexion.
+    pub const MAX_WS_PROTOCOLS: usize = 32;
 
     pub const MIN_SCALE: f32 = 0.5;
     pub const MAX_SCALE: f32 = 8.0;

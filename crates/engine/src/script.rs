@@ -52,6 +52,8 @@ pub(crate) struct Queue {
     pub alerts: Vec<String>,
     pub fetches: Vec<(u64, w::FetchRequest)>,
     pub aborts: Vec<u64>,
+    /// Ordenes de WebSocket, en orden.
+    pub ws: Vec<WsOp>,
     pub navigations: Vec<w::NavigationRequest>,
     pub reload: bool,
     /// Cambios de URL dentro del documento: (URL, reemplaza).
@@ -82,13 +84,22 @@ pub(crate) struct Queue {
     pub reveal: Vec<(NodeId, crate::input::Align)>,
     pub scrolled: bool,
     next_fetch: u64,
+    next_ws: u64,
+}
+
+/// Orden de un script sobre una conexion WebSocket.
+pub(crate) enum WsOp {
+    Open(u64, w::WsOpen),
+    Send(u64, w::WsData),
+    Close(u64, Option<u16>, String),
+    Abort(u64),
 }
 
 impl Queue {
     /// Saca lo pendiente. El contador de peticiones sigue: sus identificadores no se repiten.
     pub fn take(&mut self) -> Queue {
-        let next_fetch = self.next_fetch;
-        std::mem::replace(self, Queue { next_fetch, ..Queue::default() })
+        let (next_fetch, next_ws) = (self.next_fetch, self.next_ws);
+        std::mem::replace(self, Queue { next_fetch, next_ws, ..Queue::default() })
     }
 
     /// Guarda un mensaje saliente. Un script que escribe sin parar no acumula memoria aqui.
@@ -562,6 +573,35 @@ impl w::Host for Bridge {
         if q.fetches.len() == before && q.aborts.len() < MAX_QUEUED {
             q.aborts.push(id);
         }
+    }
+
+    fn ws_open(&mut self, request: w::WsOpen) -> Option<w::WsId> {
+        let mut q = self.q.borrow_mut();
+        if q.ws.len() >= MAX_QUEUED {
+            return None;
+        }
+        // Numeros de 32 bits: son los del protocolo.
+        q.next_ws = (q.next_ws + 1) & 0xFFFF_FFFF;
+        let id = q.next_ws.max(1);
+        q.ws.push(WsOp::Open(id, request));
+        Some(id)
+    }
+    fn ws_send(&mut self, id: w::WsId, data: w::WsData) {
+        let mut q = self.q.borrow_mut();
+        let bytes = match &data {
+            w::WsData::Text(s) => s.len(),
+            w::WsData::Binary(b) => b.len(),
+        };
+        if q.ws.len() < MAX_QUEUED && q.queued + bytes <= 2 * crate::limits::MAX_MESSAGE.max(8 << 20) {
+            q.queued += bytes;
+            q.ws.push(WsOp::Send(id, data));
+        }
+    }
+    fn ws_close(&mut self, id: w::WsId, code: Option<u16>, reason: &str) {
+        self.q.borrow_mut().ws.push(WsOp::Close(id, code, reason.to_string()));
+    }
+    fn ws_abort(&mut self, id: w::WsId) {
+        self.q.borrow_mut().ws.push(WsOp::Abort(id));
     }
 
     fn navigate(&mut self, request: w::NavigationRequest) {

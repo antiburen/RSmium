@@ -35,6 +35,7 @@ pub(crate) enum ObjData {
     Request(Box<crate::net::RequestData>),
     Response(Box<crate::net::ResponseData>),
     Xhr(Box<crate::net::XhrData>),
+    Ws(Box<crate::websocket::WsData>),
     Reader(Box<crate::data::ReaderData>),
     TextCodec(Box<crate::data::CodecData>),
     Storage(crate::host::StorageKind),
