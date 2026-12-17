@@ -5,7 +5,7 @@ use super::frame::Frame;
 use super::tables as t;
 use super::{Header, Persist, SEG_LVL_ALT_L};
 use crate::dsp::kernels::{loop_filter_cols, loop_filter_lanes, loop_filter_rows};
-use crate::dsp::lf16::{Half, lf_cols16, lf_rows16};
+use crate::dsp::lf16::{Half, lf_cols_strip, lf_cols16, lf_rows16};
 use rsm_sys::simd::{Avx2, Ssse3};
 
 const MAX_LOOP_FILTER: i32 = 63;
@@ -138,6 +138,38 @@ impl LoopFilter {
                     let pl = &mut frame.planes[plane];
                     // Posicion en el plano del tramo `s` del borde `e`.
                     let (bx, by) = ((col * 8) >> sub_x, (row * 8) >> sub_y);
+                    if pass == 0
+                        && let Some(a) = avx2
+                        && n_segs % 2 == 0
+                    {
+                        // Bordes verticales por tiras de 16 filas: con muchos bordes, trasponer la
+                        // tira una vez sale mas barato que trasponer cada borde.
+                        for pair in 0..n_segs / 2 {
+                            let s0 = 2 * pair;
+                            let mut edges = [(0usize, [Half::default(); 2]); 16];
+                            let (mut n, mut whole) = (0, true);
+                            for e in 0..n_edges {
+                                let (v0, v1) = (tab[e][s0], tab[e][s0 + 1]);
+                                if v0 | v1 == 0 {
+                                    continue;
+                                }
+                                whole &= (v0 == 0 || v0 >> 8 == 8) && (v1 == 0 || v1 >> 8 == 8);
+                                edges[n] = (4 * e, [half(v0, limits), half(v1, limits)]);
+                                n += 1;
+                            }
+                            let q0 = (by + 8 * s0) * pl.stride + bx;
+                            if whole && n * 4 >= n_edges + 8 && lf_cols_strip(a, &mut pl.data, q0, pl.stride, 4 * n_edges, &edges[..n]) {
+                                continue;
+                            }
+                            for e in 0..n_edges {
+                                let segs = &tab[e][s0..s0 + 2];
+                                if segs[0] | segs[1] != 0 {
+                                    filter_edge(pl, segs, |s| (bx + 4 * e, by + 8 * (s0 + s)), true, limits, simd, avx2);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     for (e, segs) in tab.iter().enumerate().take(n_edges) {
                         if segs[..n_segs].iter().all(|&v| v == 0) {
                             continue;
@@ -190,8 +222,9 @@ fn edge_table(
             let valid = if pass == 0 { ((8 * mi_rows - y + (1 << sub_y) - 1) >> sub_y).min(8) } else { ((8 * mi_cols - x + (1 << sub_x) - 1) >> sub_x).min(8) };
             let e = 2 * u;
             if (pass == 0 && x > 0) || (pass == 1 && y > 0) {
-                let is_block_edge = if pass == 0 { x % (8 * usize::from(m.w8[si])) == 0 } else { y % (8 * usize::from(m.h8[si])) == 0 };
-                let is_tx_edge = e % (1 << tx_sz) == 0;
+                // Bloques y transformadas miden potencias de dos: mascaras en vez de divisiones.
+                let is_block_edge = if pass == 0 { x & (8 * usize::from(m.w8[si]) - 1) == 0 } else { y & (8 * usize::from(m.h8[si]) - 1) == 0 };
+                let is_tx_edge = e & ((1 << tx_sz) - 1) == 0;
                 if is_block_edge || (is_tx_edge && !m.skip_inter) {
                     // Tamano del filtro (8.8.3).
                     let base = if tx_sz == 0 && e % 8 == 0 { 1 } else { tx_sz.min(2) };
@@ -216,6 +249,12 @@ fn edge_table(
     tab
 }
 
+/// Parametros de un tramo de `edge_table` para los nucleos de 16 carriles.
+fn half(v: u16, limits: &[(i16, i16, i16); 64]) -> Half {
+    let (limit, blimit, thresh) = limits[usize::from((v >> 2) & 63)];
+    Half { on: v != 0, size: (v & 3).saturating_sub(1) as u8, limit: limit as u8, blimit: blimit as u8, thresh: thresh as u8 }
+}
+
 /// Filtra los tramos de un borde (vertical con `across_x`) segun su `edge_table`, de dos en dos
 /// con AVX2 cuando estan enteros; `at(s)` es la posicion del tramo `s` en el plano.
 fn filter_edge(
@@ -232,10 +271,7 @@ fn filter_edge(
         Seg { size: usize::from(v & 3).saturating_sub(1), limit, blimit, thresh }
     };
     let valid = |v: u16| usize::from(v >> 8);
-    let half = |v: u16| {
-        let sg = seg(v);
-        Half { on: v != 0, size: sg.size as u8, limit: sg.limit as u8, blimit: sg.blimit as u8, thresh: sg.thresh as u8 }
-    };
+    let half = |v: u16| half(v, limits);
     let mut i = 0;
     while i < segs.len() {
         if let Some(a) = avx2

@@ -1012,16 +1012,14 @@ impl Tile<'_, '_> {
         let mut context_counter = 0usize;
         let search = &t::MV_REF_BLOCKS[usize::from(b.size) * 16..usize::from(b.size) * 16 + 16];
         let sign_bias = &self.f.persist.ref_frame_sign_bias;
-        let add = |list: &mut [Mv; 2], count: &mut usize, mv: Mv| {
-            if *count >= 2 {
-                return;
-            }
-            if *count > 0 && mv == list[0] {
+        #[inline(always)]
+        fn add(list: &mut [Mv; 2], count: &mut usize, mv: Mv) {
+            if *count >= 2 || (*count > 0 && mv == list[0]) {
                 return;
             }
             list[*count] = mv;
             *count += 1;
-        };
+        }
         for i in 0..2 {
             let cr = b.mi_row as isize + isize::from(search[2 * i]);
             let cc = b.mi_col as isize + isize::from(search[2 * i + 1]);
@@ -1062,28 +1060,30 @@ impl Tile<'_, '_> {
                 }
             }
         }
-        let diff_add = |list: &mut [Mv; 2], count: &mut usize, frames: [i8; 2], mvs: [Mv; 2]| {
+        #[inline(always)]
+        fn diff_add(list: &mut [Mv; 2], count: &mut usize, frames: [i8; 2], mvs: [Mv; 2], sign_bias: &[bool; 4], ref_frame: i8) {
             let mvs_same = mvs[0] == mvs[1];
-            let scale = |f: i8, mv: Mv| -> Mv { if sign_bias[f as usize] != sign_bias[ref_frame as usize] { [-mv[0], -mv[1]] } else { mv } };
+            let bias = |f: i8| sign_bias[(f as usize) & 3];
+            let scale = |f: i8, mv: Mv| -> Mv { if bias(f) != bias(ref_frame) { [mv[0].wrapping_neg(), mv[1].wrapping_neg()] } else { mv } };
             if frames[0] > INTRA_FRAME && frames[0] != ref_frame {
                 add(list, count, scale(frames[0], mvs[0]));
             }
             if frames[1] > INTRA_FRAME && frames[1] != ref_frame && !mvs_same {
                 add(list, count, scale(frames[1], mvs[1]));
             }
-        };
+        }
         if different_ref_found {
             for i in 0..8 {
                 let cr = b.mi_row as isize + isize::from(search[2 * i]);
                 let cc = b.mi_col as isize + isize::from(search[2 * i + 1]);
                 if self.is_inside(cr, cc) {
                     let m = self.mi_at(cr as usize, cc as usize);
-                    diff_add(&mut list, &mut count, m.ref_frame, [m.mv[0][3], m.mv[1][3]]);
+                    diff_add(&mut list, &mut count, m.ref_frame, [m.mv[0][3], m.mv[1][3]], sign_bias, ref_frame);
                 }
             }
         }
         if let Some(pm) = prev {
-            diff_add(&mut list, &mut count, pm.ref_frame, [pm.mv[0][3], pm.mv[1][3]]);
+            diff_add(&mut list, &mut count, pm.ref_frame, [pm.mv[0][3], pm.mv[1][3]], sign_bias, ref_frame);
         }
         let ctx = usize::from(t::COUNTER_TO_CONTEXT[context_counter.min(18)]);
         for mv in list.iter_mut() {
@@ -1322,18 +1322,10 @@ impl Tile<'_, '_> {
                 1
             } else {
                 // Resto del arbol con las probabilidades de Pareto.
-                let pr = p[2];
-                let x = (usize::from(pr) - 1) / 2;
-                let pareto = |node: usize| -> u8 {
-                    if pr & 1 != 0 {
-                        t::PARETO_TABLE[x * 8 + node - 2]
-                    } else {
-                        ((u16::from(t::PARETO_TABLE[x * 8 + node - 2]) + u16::from(t::PARETO_TABLE[(x + 1).min(127) * 8 + node - 2])) >> 1) as u8
-                    }
-                };
+                let pareto = &PARETO_FULL[usize::from(p[2])];
                 let mut n = 4usize;
                 loop {
-                    let bit = usize::from(d.read(pareto(n >> 1)));
+                    let bit = usize::from(d.read(pareto[(n >> 1) - 2]));
                     let next = probs::TOKEN_TREE[n + bit];
                     if next <= 0 {
                         break (-next) as usize;
@@ -1349,9 +1341,9 @@ impl Tile<'_, '_> {
                 let coef = read_coef(d, token);
                 let v = if d.read_bit() { -coef } else { coef };
                 let qv = if c == 0 { dcq } else { acq };
-                let deq = i64::from(v) * i64::from(qv);
-                let deq = if dq_shift == 1 { deq / 2 } else { deq };
-                self.coef[pos] = deq.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                // `|v|` no llega a 2^15 (14 bits extra como mucho) ni `qv` a 2^11: cabe en `i32`.
+                let deq = v.wrapping_mul(qv);
+                self.coef[pos] = if dq_shift == 1 { deq / 2 } else { deq };
                 check_eob = true;
             }
             c += 1;
@@ -1484,6 +1476,26 @@ const CAT_PROBS: [&[u8]; 7] = [
     &[180, 157, 141, 134, 130],
     &[254, 254, 254, 252, 249, 243, 230, 196, 177, 153, 140, 133, 130, 129],
 ];
+
+/// Probabilidades de los nodos 2 a 9 del arbol de tokens para cada probabilidad del nodo 2
+/// (9.3.1, `pareto`): las impares salen de `PARETO_TABLE` y las pares son la media de sus dos
+/// filas vecinas. La entrada 0 no la usa ninguna probabilidad valida.
+static PARETO_FULL: [[u8; 8]; 256] = {
+    let mut out = [[128u8; 8]; 256];
+    let mut pr = 1;
+    while pr < 256 {
+        let x = (pr - 1) / 2;
+        let x1 = if x + 1 < 127 { x + 1 } else { 127 };
+        let mut k = 0;
+        while k < 8 {
+            out[pr][k] =
+                if pr & 1 != 0 { t::PARETO_TABLE[x * 8 + k] } else { ((t::PARETO_TABLE[x * 8 + k] as u16 + t::PARETO_TABLE[x1 * 8 + k] as u16) >> 1) as u8 };
+            k += 1;
+        }
+        pr += 1;
+    }
+    out
+};
 
 fn read_coef(d: &mut BoolDecoder, token: usize) -> i32 {
     let cat = usize::from(t::EXTRA_BITS[token * 3]);

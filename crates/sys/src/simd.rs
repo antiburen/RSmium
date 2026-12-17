@@ -16,6 +16,12 @@
 //!
 //! Dentro de una funcion declarada con [`simd_fn!`] las intrinsecas de valor de
 //! `std::arch::x86_64` (sumas, multiplicaciones, barajados...) ya son seguras.
+//!
+//! **Rendimiento:** en el cuerpo, mejor bucles con indices (`for i in a..b`) y `macro_rules!`
+//! locales que cierres y adaptadores de iteradores (`iter().enumerate().take()`, `step_by`,
+//! `array::map`...). Esas funciones genericas se compilan sin la caracteristica y a menudo no se
+//! integran en la funcion acelerada: cada vector pasa entonces por memoria y el nucleo se llena
+//! de llamadas y de accesos a la pila (en el filtro de bucle de VP9 costaba mas del doble).
 
 // Clippy toma las funciones seguras con `#[target_feature]` por `unsafe fn`: no lo son; solo
 // exigen que quien llama tenga la caracteristica, y eso lo comprueba el compilador.
