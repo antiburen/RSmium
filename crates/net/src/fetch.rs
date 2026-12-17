@@ -393,6 +393,11 @@ impl Fetcher {
         }
     }
 
+    /// La peticion va al sitio al que el documento tiene acceso sin particionar.
+    fn storage_access(&self, url: &Url) -> bool {
+        self.req.storage_access.as_ref().is_some_and(|s| *s == Site::from_url(url))
+    }
+
     fn same_site_ctx(&self, url: &Url) -> SameSiteContext {
         let url_site = Site::from_url(url);
         if url_site != self.top_site(url) {
@@ -454,7 +459,7 @@ impl Fetcher {
         }
         if self.include_credentials(url) {
             let top = self.top_site(url);
-            let cctx = CookieContext { url, top_level_site: &top, same_site: self.same_site_ctx(url), http_api: true };
+            let cctx = CookieContext { url, top_level_site: &top, same_site: self.same_site_ctx(url), http_api: true, storage_access: self.storage_access(url) };
             if let Some(c) = self.inner.cookies.cookie_header(&cctx) {
                 h.append("cookie", &c);
             }
@@ -472,6 +477,21 @@ impl Fetcher {
         }
         if self.req.destination.is_navigation() {
             h.append("upgrade-insecure-requests", "1");
+        }
+        // Fetch, HTTP-network-or-cache fetch: el modo de cache se cuenta al servidor.
+        match self.req.cache {
+            CacheMode::NoStore | CacheMode::Reload => {
+                if !self.author_headers.contains("pragma") {
+                    h.append("pragma", "no-cache");
+                }
+                if !self.author_headers.contains("cache-control") {
+                    h.append("cache-control", "no-cache");
+                }
+            }
+            CacheMode::NoCache if !self.author_headers.contains("cache-control") => {
+                h.append("cache-control", "max-age=0");
+            }
+            _ => {}
         }
         for (n, v) in self.author_headers.iter() {
             if n != "user-agent" {
@@ -812,7 +832,7 @@ impl Fetcher {
         if !resp.from_cache && matches!(url.scheme(), "http" | "https") {
             if self.include_credentials(&url) {
                 let top = self.top_site(&url);
-                let cctx = CookieContext { url: &url, top_level_site: &top, same_site: self.same_site_ctx(&url), http_api: true };
+                let cctx = CookieContext { url: &url, top_level_site: &top, same_site: self.same_site_ctx(&url), http_api: true, storage_access: self.storage_access(&url) };
                 self.inner.cookies.store_response(&cctx, resp.headers.get_all("set-cookie"));
             }
             if url.scheme() == "https"
@@ -985,7 +1005,7 @@ fn set_https(url: &mut Url) -> Result<(), NetError> {
 }
 
 /// Abre un tunel con CONNECT a traves del proxy.
-fn proxy_connect(tcp: &mut std::net::TcpStream, authority: &str) -> Result<(), NetError> {
+pub(crate) fn proxy_connect(tcp: &mut std::net::TcpStream, authority: &str) -> Result<(), NetError> {
     let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
     tcp.write_all(req.as_bytes()).map_err(|e| NetError::from_io(&e, TimeoutPhase::Connect))?;
     let mut buf = Vec::new();

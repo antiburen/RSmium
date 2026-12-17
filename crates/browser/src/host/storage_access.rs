@@ -1,0 +1,188 @@
+//! Cookies de terceros en los documentos: Storage Access API, particion de `localStorage` y el
+//! contexto de cookies de cada documento.
+//!
+//! Lo que un marco de otro sitio puede usar lo decide siempre el navegador: el renderer solo
+//! pide. Un documento obtiene acceso a sus cookies sin particionar si el usuario dio una
+//! excepcion al sitio de nivel superior o si pidio acceso (`requestStorageAccess`) y el usuario
+//! lo concedio para el par (sitio incrustado, sitio de nivel superior). La primera vez hace
+//! falta un gesto del usuario en el propio marco y se le pregunta; la decision se recuerda.
+
+use super::{DocContext, NetContext, PageEvent, PageState, Processes, USER_ACTIVATION};
+use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext};
+use rsm_protocol::{PageId, RequestId, ToRenderer, sandbox};
+use rsm_url::{Site, Url};
+
+/// El documento actual de la pagina tiene acceso concedido a sus cookies sin particionar
+/// (y el usuario no lo ha revocado desde entonces).
+pub(super) fn has_access(p: &PageState) -> bool {
+    let Some(c) = p.ctx.as_ref().filter(|_| p.storage_access == Some(p.doc)) else { return false };
+    p.net.client.cookies().storage_access(&Site::from_origin(&c.origin), &c.top_site) == Some(true)
+}
+
+/// Contexto de cookies de `document.cookie` del documento de `p` en `url`.
+pub(super) fn script_cookies<'a>(p: &PageState, c: &'a DocContext, url: &'a Url, cross: bool) -> CookieContext<'a> {
+    let same_site = if cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite };
+    CookieContext { url, top_level_site: &c.top_site, same_site, http_api: false, storage_access: has_access(p) }
+}
+
+/// Particion de `localStorage` de un documento: su sitio de nivel superior, salvo en un marco de
+/// otro sitio de una pagina con excepcion de cookies de terceros, que usa la suya propia.
+pub(super) fn storage_partition(ctx: &DocContext, net: &NetContext) -> String {
+    let own = Site::from_origin(&ctx.origin);
+    if !own.is_opaque() && own != ctx.top_site && net.client.cookies().third_party_allowed(&ctx.top_site) {
+        return own.serialize();
+    }
+    ctx.top_site.serialize()
+}
+
+/// Como se guardan entre los permisos del perfil (solo el normal: lo de incognito acaba con la
+/// sesion): `3pc:<sitio>` es una excepcion de cookies de terceros y `saa:<incrustado> <sitio>`,
+/// la decision sobre el acceso al almacenamiento del par.
+pub const EXCEPTION_KIND: u32 = 31;
+pub const ACCESS_KIND: u32 = 32;
+pub const EXCEPTION_PREFIX: &str = "3pc:";
+pub const ACCESS_PREFIX: &str = "saa:";
+
+/// Sitio a partir de su serializacion guardada, si es la de un sitio HTTP(S).
+pub fn parse_site(s: &str) -> Option<Site> {
+    let u = Url::parse(s).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    Some(Site::from_url(&u)).filter(|site| site.serialize() == s)
+}
+
+/// Lo que guarda el perfil, cargado en el almacen de cookies.
+pub fn load(permissions: &[(String, u32)], jar: &CookieJar) {
+    for (key, v) in permissions {
+        if let Some(site) = key.strip_prefix(EXCEPTION_PREFIX).filter(|_| v >> 1 == EXCEPTION_KIND).and_then(parse_site) {
+            jar.allow_third_party(&site, true);
+        } else if let Some((e, t)) = key.strip_prefix(ACCESS_PREFIX).filter(|_| v >> 1 == ACCESS_KIND).and_then(|k| k.split_once(' '))
+            && let (Some(e), Some(t)) = (parse_site(e), parse_site(t))
+        {
+            jar.set_storage_access(&e, &t, Some(v & 1 == 1));
+        }
+    }
+}
+
+/// Anota en el perfil la excepcion de `site` (o su retirada).
+pub fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool) {
+    let key = format!("{EXCEPTION_PREFIX}{}", site.serialize());
+    permissions.retain(|(k, _)| *k != key);
+    if allow && !site.is_opaque() {
+        permissions.push((key, (EXCEPTION_KIND << 1) | 1));
+    }
+}
+
+/// Anota en el perfil la decision sobre el acceso de `embedded` dentro de `top` (o la olvida).
+pub fn remember_access(permissions: &mut Vec<(String, u32)>, embedded: &Site, top: &Site, decision: Option<bool>) {
+    let key = format!("{ACCESS_PREFIX}{} {}", embedded.serialize(), top.serialize());
+    permissions.retain(|(k, _)| *k != key);
+    if let Some(g) = decision.filter(|_| !embedded.is_opaque() && !top.is_opaque()) {
+        permissions.push((key, (ACCESS_KIND << 1) | u32::from(g)));
+    }
+}
+
+/// La clave es una excepcion de cookies o una decision de acceso al almacenamiento.
+pub fn is_cookie_setting(key: &str) -> bool {
+    key.starts_with(EXCEPTION_PREFIX) || key.starts_with(ACCESS_PREFIX)
+}
+
+impl Processes {
+    /// `document.requestStorageAccess()` de un marco. Responde al momento salvo si hay que
+    /// preguntar al usuario: entonces avisa a la interfaz y espera a `storage_access_reply`.
+    pub(super) fn on_storage_access_request(&mut self, page: PageId, request: RequestId, top: PageId, out: &mut Vec<PageEvent>) {
+        let granted = self.storage_access_decision(page, request, top, out);
+        if let Some(g) = granted {
+            self.send_page(page, ToRenderer::PermissionReply { page, request, granted: g });
+        }
+    }
+
+    fn storage_access_decision(&mut self, page: PageId, request: RequestId, top: PageId, out: &mut Vec<PageEvent>) -> Option<bool> {
+        let flags = self.frame_sandbox(page);
+        let cross = self.cross_site(page);
+        let p = self.pages.get_mut(&page)?;
+        let Some(c) = p.ctx.as_ref().filter(|c| !c.origin.is_opaque()) else { return Some(false) };
+        // Un marco aislado solo puede pedirlo con `allow-storage-access-by-user-activation`.
+        if flags & sandbox::ON != 0 && !sandbox::allows(flags, sandbox::STORAGE_ACCESS_BY_USER) {
+            return Some(false);
+        }
+        let url = c.network_url()?;
+        let jar = p.net.client.cookies();
+        let probe = CookieContext { url: &url, top_level_site: &c.top_site, same_site: SameSiteContext::CrossSite, http_api: false, storage_access: false };
+        // Mismo sitio, o cookies de terceros ya permitidas aqui: no hay nada que conceder.
+        if !cross || !jar.blocks(&probe) {
+            return Some(true);
+        }
+        let embedded = Site::from_origin(&c.origin);
+        match jar.storage_access(&embedded, &c.top_site) {
+            Some(true) => {
+                p.storage_access = Some(p.doc);
+                Some(true)
+            }
+            Some(false) => Some(false),
+            None => {
+                // Preguntar exige un gesto reciente en el propio marco, y una pregunta a la vez.
+                let gesture = p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                let busy = p.saa_prompt.is_some_and(|(_, doc)| doc == p.doc);
+                if !gesture || busy {
+                    return Some(false);
+                }
+                let origin = c.origin.clone();
+                p.saa_prompt = Some((request, p.doc));
+                out.push(PageEvent::StorageAccess { page: top, frame: page, request, origin });
+                None
+            }
+        }
+    }
+
+    /// Respuesta del usuario a la pregunta de acceso al almacenamiento de `page`. `None` si la
+    /// cerro sin decidir: se deniega sin recordarlo. Devuelve el par (sitio incrustado, sitio de
+    /// nivel superior) cuya decision quedo recordada, para guardarla en el perfil.
+    pub fn storage_access_reply(&mut self, page: PageId, request: RequestId, decision: Option<bool>) -> Option<(Site, Site)> {
+        let p = self.pages.get_mut(&page)?;
+        // Solo cuenta la respuesta a la pregunta pendiente del documento que la hizo.
+        let (_, doc) = p.saa_prompt.filter(|&(req, doc)| req == request && doc == p.doc)?;
+        p.saa_prompt = None;
+        let c = p.ctx.as_ref()?;
+        let pair = (Site::from_origin(&c.origin), c.top_site.clone());
+        if let Some(g) = decision {
+            p.net.client.cookies().set_storage_access(&pair.0, &pair.1, Some(g));
+            if g {
+                p.storage_access = Some(doc);
+            }
+        }
+        self.send_page(page, ToRenderer::PermissionReply { page, request, granted: decision == Some(true) });
+        decision.map(|_| pair)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site(s: &str) -> Site {
+        Site::from_url(&Url::parse(s).unwrap())
+    }
+
+    #[test]
+    fn profile_keys_roundtrip() {
+        let (blog, login, cdn) = (site("https://blog.example/"), site("http://127.0.0.2:8080/"), site("https://cdn.example/"));
+        let mut perms = vec![("https://blog.example".to_string(), 1u32), ("js:*".to_string(), 60)];
+        remember_exception(&mut perms, &blog, true);
+        remember_access(&mut perms, &login, &blog, Some(true));
+        remember_access(&mut perms, &cdn, &blog, Some(false));
+        // Claves ajenas o mal formadas no cargan nada.
+        perms.push(("3pc:no es un sitio".into(), EXCEPTION_KIND << 1 | 1));
+        perms.push(("saa:https://a.example".into(), ACCESS_KIND << 1 | 1));
+        perms.push(("3pc:https://www.blog.example".into(), EXCEPTION_KIND << 1 | 1));
+        let jar = CookieJar::new(true);
+        load(&perms, &jar);
+        assert_eq!(jar.third_party_exceptions(), vec!["https://blog.example".to_string()]);
+        assert_eq!(jar.storage_access(&login, &blog), Some(true));
+        assert_eq!(jar.storage_access(&cdn, &blog), Some(false));
+        assert_eq!(jar.storage_access_decisions().len(), 2);
+        remember_exception(&mut perms, &blog, false);
+        remember_access(&mut perms, &login, &blog, None);
+        assert_eq!(perms.iter().filter(|(k, _)| is_cookie_setting(k)).count(), 4);
+        perms.retain(|(k, _)| !is_cookie_setting(k));
+        assert_eq!(perms.len(), 2);
+    }
+}

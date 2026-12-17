@@ -774,6 +774,30 @@ fn hostile_main() -> ! {
             "navegar_ajeno" => {
                 send(&ToBrowser::FrameNavigate { page: 1, doc, frame: 7, url: "http://127.0.0.2/robo".into(), srcdoc: None, name: String::new(), sandbox: 0, referrer_policy: ReferrerPolicy::Default, replace: true, no_scrollbars: false });
             }
+            // Cookies sin permiso: leer, escribir (sin particion y particionada), pedir acceso
+            // sin gesto y mandar una cabecera `Cookie` propia.
+            "cookies" | "acceso" => {
+                send(&ToBrowser::GetCookies { page, doc, request: 1 });
+                send(&ToBrowser::SetCookie { page, doc, line: "robada=1; SameSite=None; Secure; Path=/".into() });
+                send(&ToBrowser::SetCookie { page, doc, line: "chip=1; SameSite=None; Secure; Path=/; Partitioned".into() });
+                send(&ToBrowser::PermissionRequest { page, doc, request: 2, kind: rsm_protocol::PermissionKind::StorageAccess });
+                send(&ToBrowser::GetCookies { page, doc, request: 3 });
+                send(&ToBrowser::Fetch {
+                    page,
+                    doc,
+                    request: 4,
+                    url: target.replace("/marco", "/yo"),
+                    method: "GET".into(),
+                    headers: vec![("Cookie".into(), "sid=forjada".into())],
+                    body: None,
+                    destination: rsm_protocol::Destination::Empty,
+                    mode: rsm_protocol::RequestMode::Cors,
+                    credentials: rsm_protocol::Credentials::Include,
+                    cache: rsm_protocol::CacheMode::NoStore,
+                    redirect: rsm_protocol::RedirectMode::Follow,
+                    referrer_policy: ReferrerPolicy::Default,
+                });
+            }
             "caida" => std::process::exit(9),
             "colgado" => std::thread::sleep(Duration::from_secs(120)),
             _ => {}
@@ -790,6 +814,19 @@ fn hostile_main() -> ! {
             Ok(ToRenderer::FrameLoaded { frame, .. }) => {
                 say(format!("cargado {frame}"));
             }
+            Ok(ToRenderer::CookieReply { request, cookies, .. }) => {
+                say(format!("cookies {request}={cookies}"));
+            }
+            Ok(ToRenderer::PermissionReply { request, granted, .. }) => {
+                say(format!("permiso {request}={granted}"));
+                if granted {
+                    send(&ToBrowser::GetCookies { page, doc, request: 9 });
+                }
+            }
+            // Con un gesto de verdad del usuario en el marco, pide acceso.
+            Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if framed && scenario == "acceso" => {
+                send(&ToBrowser::PermissionRequest { page, doc, request: 5, kind: rsm_protocol::PermissionKind::StorageAccess });
+            }
             Ok(ToRenderer::Shutdown {}) | Err(_) => break,
             Ok(_) => {}
         }
@@ -799,12 +836,18 @@ fn hostile_main() -> ! {
 
 /// Pestana en 127.0.0.1 con un marco de 127.0.0.2, los dos en renderers hostiles.
 fn hostile(scenario: &str) -> (Processes, u32, Site, Site) {
+    hostile_in(scenario, &net(), |_| {})
+}
+
+/// Como [`hostile`], con el contexto de red dado y lo que `setup` sirva ademas el sitio del marco.
+fn hostile_in(scenario: &str, net: &NetContext, setup: impl FnOnce(&Site)) -> (Processes, u32, Site, Site) {
     let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
     a.page("/", "pestana");
     b.page("/marco", "marco");
+    setup(&b);
     let env = vec![("RSM_HOSTIL".into(), scenario.into()), ("RSM_MARCO".into(), b.url("/marco").into())];
     let mut p = processes("hostile_child_entry", env);
-    let page = load(&mut p, &net(), &a.url("/"));
+    let page = load(&mut p, net, &a.url("/"));
     assert_eq!(page, 1);
     (p, page, a, b)
 }
@@ -863,4 +906,150 @@ fn crashed_or_hung_frame_does_not_take_the_tab_down() {
         assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Unresponsive { .. })), "{scenario}: {:?}", seen.events);
         assert!(p.violations.is_empty(), "{scenario}");
     }
+}
+
+// ------------------------------------------------------------------------------------------
+// Cookies de terceros
+// ------------------------------------------------------------------------------------------
+
+fn site(url: &str) -> rsm_url::Site {
+    rsm_url::Site::from_url(&Url::parse(url).unwrap())
+}
+
+/// El usuario ya inicio sesion en `b` como primera parte: tiene una cookie de uso entre sitios
+/// y otra que no lo es.
+fn log_in(net: &NetContext, b: &Site) {
+    use rsm_net::cookies::{CookieContext, SameSiteContext};
+    let url = Url::parse(&b.url("/")).unwrap();
+    let top = rsm_url::Site::from_url(&url);
+    let ctx = CookieContext { url: &url, top_level_site: &top, same_site: SameSiteContext::SameSite, http_api: true, storage_access: false };
+    let lines = ["sid=1; SameSite=None; Secure; Path=/", "lax=1; Path=/"];
+    assert_eq!(net.client.cookies().store_response(&ctx, lines.into_iter()), 2);
+}
+
+fn console_line(p: &Processes, page: u32, end: &str) -> bool {
+    p.console(page).iter().any(|l| l.ends_with(end))
+}
+
+/// Un renderer hostil en un marco de otro sitio no lee ni escribe las cookies del sitio
+/// incrustado (solo las particionadas de esta pestana), no consigue acceso sin un gesto y no
+/// cuela cookies en sus peticiones.
+#[test]
+fn hostile_frame_cannot_use_third_party_cookies() {
+    let net = net();
+    let (mut p, page, a, b) = hostile_in("cookies", &net, |b| {
+        b.page("/yo", "yo");
+        log_in(&net, b);
+    });
+    let mut seen = Seen::default();
+    let done = |p: &Processes, _: &Seen| console_line(p, page, "cookies 3=chip=1") && !b.requests("/yo").is_empty();
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), done), "{:#?}", p.console(page));
+    assert!(console_line(&p, page, "cookies 1="), "{:#?}", p.console(page));
+    assert!(console_line(&p, page, "permiso 2=false"), "{:#?}", p.console(page));
+    let req = b.requests("/yo").join("").to_ascii_lowercase();
+    assert!(req.contains("cookie: chip=1\r\n") && !req.contains("sid=") && !req.contains("forjada"), "{req}");
+    let jar = net.client.cookies();
+    assert!(!jar.all().iter().any(|c| c.name == "robada"));
+    let (a_site, b_site) = (site(&a.base).serialize(), site(&b.base).serialize());
+    assert!(jar.all().iter().any(|c| c.name == "chip" && c.partition.as_deref() == Some(a_site.as_str())));
+    assert_eq!(jar.blocked_third_parties(&site(&a.base)), vec![b_site]);
+    assert_eq!(jar.storage_access(&site(&b.base), &site(&a.base)), None);
+    assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::StorageAccess { .. })), "{:?}", seen.events);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Con un gesto real en el marco, pedir acceso pregunta al usuario; si lo concede, el marco
+/// ve sus cookies sin particionar (solo las de uso entre sitios) y la decision se recuerda.
+#[test]
+fn storage_access_needs_a_gesture_and_the_user() {
+    let net = net();
+    let (mut p, page, a, b) = hostile_in("acceso", &net, |b| {
+        b.page("/yo", "yo");
+        log_in(&net, b);
+    });
+    let mut seen = Seen::default();
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |p, _| console_line(p, page, "permiso 2=false")), "{:#?}", p.console(page));
+    click(&mut p, page, 50, 50);
+    let asked = |_: &Processes, s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::StorageAccess { .. }));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), asked), "{:?}", seen.events);
+    let Some(PageEvent::StorageAccess { page: tab, frame, request, origin }) = seen.events.iter().find(|e| matches!(e, PageEvent::StorageAccess { .. })).cloned() else { unreachable!() };
+    assert_eq!((tab, request, origin.serialize()), (page, 5, b.base.clone()));
+    // Una respuesta a otra peticion no concede nada.
+    assert!(p.storage_access_reply(frame, 6, Some(true)).is_none());
+    let pair = p.storage_access_reply(frame, 5, Some(true)).unwrap();
+    assert_eq!((pair.0, pair.1), (site(&b.base), site(&a.base)));
+    assert!(p.storage_access_reply(frame, 5, Some(true)).is_none(), "solo se responde una vez");
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |p, _| console_line(p, page, "cookies 9=sid=1; chip=1")), "{:#?}", p.console(page));
+    assert!(console_line(&p, page, "permiso 5=true"));
+    assert_eq!(net.client.cookies().storage_access(&site(&b.base), &site(&a.base)), Some(true));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Marco de inicio de sesion incrustado, con el motor de verdad: sin acceso solo ve lo
+/// particionado; `requestStorageAccess` sin gesto se rechaza; con un clic y el permiso del
+/// usuario ve la sesion y sus peticiones la llevan; al volver a cargar no se pregunta otra vez.
+/// Una excepcion del sitio de nivel superior le da ademas su `localStorage` sin particionar.
+#[test]
+fn embedded_login_with_storage_access() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page("/yo", "yo");
+    b.page_with(
+        "/login",
+        "Set-Cookie: hdr=1; SameSite=None; Secure; Path=/; Partitioned\r\n",
+        "<!DOCTYPE html><body style='margin:0;background:blue'><script>
+const log = m => parent.postMessage(m, '*');
+(async () => {
+  log('inicio cookie=' + document.cookie + ' acceso=' + await document.hasStorageAccess() + ' ls=' + localStorage.getItem('k'));
+  try { await document.requestStorageAccess(); log('sin gesto: concedido'); } catch (e) { log('sin gesto: ' + e.name); }
+  document.cookie = 'w=1; SameSite=None; Secure; Path=/';
+  document.cookie = 'chip=1; SameSite=None; Secure; Path=/; Partitioned';
+  log('escrito cookie=' + document.cookie);
+})();
+addEventListener('mousedown', async () => {
+  try { await document.requestStorageAccess(); } catch (e) { log('clic: ' + e.name); return; }
+  const r = await fetch('/yo', { credentials: 'include' });
+  log('concedido cookie=' + document.cookie + ' acceso=' + await document.hasStorageAccess() + ' ' + await r.text());
+});
+</script>",
+    );
+    let top = format!("<!DOCTYPE html><title>a</title><body style='margin:0'><iframe src='{}' style='position:absolute;left:0;top:0;width:300px;height:200px;border:0'></iframe><script>addEventListener('message', e => document.title = e.data);</script>", b.url("/login"));
+    a.page("/", &top);
+    let net = net();
+    log_in(&net, &b);
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let saw = |what: &'static str| move |_: &Processes, s: &Seen| s.titles.iter().any(|t| t.starts_with(what));
+    let page = load(&mut p, &net, &a.url("/"));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), saw("escrito")), "{:?} {:#?}", seen.titles, p.console(page));
+    let t = seen.titles.join("\n");
+    assert!(t.contains("inicio cookie=hdr=1 acceso=false ls=null"), "{t}");
+    assert!(t.contains("sin gesto: NotAllowedError"), "{t}");
+    assert!(t.contains("escrito cookie=hdr=1; chip=1"), "{t}");
+    assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::StorageAccess { .. })));
+    // El usuario pulsa en el marco y concede el acceso.
+    click(&mut p, page, 50, 50);
+    let asked = |_: &Processes, s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::StorageAccess { .. }));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), asked), "{:?} {:#?}", seen.titles, p.console(page));
+    let Some(PageEvent::StorageAccess { frame, request, .. }) = seen.events.iter().find(|e| matches!(e, PageEvent::StorageAccess { .. })).cloned() else { unreachable!() };
+    p.storage_access_reply(frame, request, Some(true)).unwrap();
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), saw("concedido")), "{:?} {:#?}", seen.titles, p.console(page));
+    let t = seen.title().to_string();
+    assert!(t.contains("sid=1") && t.contains("chip=1") && !t.contains("lax") && t.ends_with("acceso=true yo"), "{t}");
+    let req = b.requests("/yo").join("").to_ascii_lowercase();
+    assert!(req.contains("sid=1") && !req.contains("lax=1"), "{req}");
+    // Otra carga de la pagina: la decision se recuerda y no hace falta gesto.
+    seen.titles.clear();
+    let again = load(&mut p, &net, &a.url("/"));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), saw("escrito")), "{:?} {:#?}", seen.titles, p.console(again));
+    assert!(seen.titles.iter().any(|t| t == "sin gesto: concedido"), "{:?}", seen.titles);
+    assert_eq!(seen.events.iter().filter(|e| matches!(e, PageEvent::StorageAccess { .. })).count(), 1);
+    // Con la excepcion del usuario para 127.0.0.1: cookies y `localStorage` propio desde el principio.
+    net.storage.apply(&site(&b.base).serialize(), &b.base, &rsm_protocol::StorageOp::Set { key: "k".into(), value: "v".into() });
+    net.client.cookies().allow_third_party(&site(&a.base), true);
+    seen.titles.clear();
+    let third = load(&mut p, &net, &a.url("/"));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), saw("escrito")), "{:?} {:#?}", seen.titles, p.console(third));
+    let first = seen.titles.iter().find(|t| t.starts_with("inicio")).cloned().unwrap_or_default();
+    assert!(first.contains("sid=1") && first.ends_with("acceso=true ls=v"), "{first}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

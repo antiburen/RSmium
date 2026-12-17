@@ -165,7 +165,7 @@ wire_unit_enum! {
 wire_unit_enum! {
     pub enum PermissionKind {
         Geolocation = 0, Notifications = 1, Camera = 2, Microphone = 3, ClipboardRead = 4, Midi = 5,
-        PersistentStorage = 6,
+        PersistentStorage = 6, StorageAccess = 7,
     }
 }
 

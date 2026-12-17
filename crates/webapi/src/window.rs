@@ -544,6 +544,15 @@ impl Window {
             }
         });
     }
+    /// Novedad de una conexion abierta con [`Host::ws_open`].
+    pub fn ws_notice(&mut self, id: crate::WsId, notice: crate::WsNotice) {
+        if crate::worker::route_ws(&self.cx, id, &notice) {
+            return;
+        }
+        self.run(move |cx, rt| {
+            let _ = crate::websocket::on_notice(cx, rt, id, notice);
+        });
+    }
     /// Da por fallidas todas las peticiones de scripts pendientes (sin red).
     pub fn fail_pending_fetches(&mut self) {
         let mut ids: Vec<crate::RequestId> = self.cx.page.borrow().scripts.fetches.keys().copied().collect();
@@ -798,6 +807,12 @@ impl Window {
     /// `node` deja de usar su `MediaSource`, si tenia.
     pub fn media_source_detach(&mut self, node: NodeId) {
         self.run(move |cx, rt| crate::mse::detach(cx, rt, node));
+    }
+
+    /// El navegador respondio a `document.requestStorageAccess()` (la peticion `id` que paso
+    /// por [`crate::Host::request_storage_access`]).
+    pub fn storage_access_reply(&mut self, id: u32, granted: bool) {
+        self.run(move |cx, _| crate::document::storage_access_reply(cx, id, granted));
     }
 
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {

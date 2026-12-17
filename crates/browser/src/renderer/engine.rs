@@ -115,6 +115,19 @@ pub trait EngineHost {
     fn fonts(&self) -> &Arc<FontDb>;
     fn fetch(&mut self, req: FetchRequest) -> RequestId;
     fn cancel_fetch(&mut self, id: RequestId);
+    /// WebSocket `socket` del documento actual: abrir, enviar, cerrar y cortar.
+    fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
+        let _ = (socket, url, protocols);
+    }
+    fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
+        let _ = (socket, binary, data);
+    }
+    fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str) {
+        let _ = (socket, code, reason);
+    }
+    fn ws_abort(&mut self, socket: u32) {
+        let _ = socket;
+    }
     fn set_title(&mut self, title: &str);
     /// Icono RGBA no premultiplicado (maximo 256x256).
     fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>);
@@ -210,6 +223,8 @@ pub trait PageEngine {
     fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead) {}
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8]) {}
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>) {}
+    /// Novedad de un WebSocket del documento actual.
+    fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice) {}
     fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32);
     fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32) {}
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {}

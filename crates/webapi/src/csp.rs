@@ -109,6 +109,20 @@ impl Policy {
         list.iter().any(|s| source_matches(s, url, doc))
     }
 
+    /// Conexiones de red de la pagina (`WebSocket`): `connect-src`, con `default-src` de respaldo.
+    /// `ws:` equivale a `http:` y `wss:` a `https:` al comparar con las fuentes.
+    pub(crate) fn allows_connect(&self, url: &Url, doc: &Url) -> bool {
+        let order = ["connect-src", "default-src"];
+        let Some(list) = order.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice())) else { return true };
+        let mut web = url.clone();
+        let _ = web.set_scheme(match url.scheme() {
+            "ws" => "http",
+            "wss" => "https",
+            s => s,
+        });
+        list.iter().any(|s| source_matches(s, url, doc) || source_matches(s, &web, doc))
+    }
+
     /// Script externo.
     pub(crate) fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool {
         let Some(list) = self.list(Kind::Element) else { return true };

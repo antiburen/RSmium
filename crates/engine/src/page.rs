@@ -270,6 +270,15 @@ impl Page {
         self.sync(host);
     }
 
+    /// Respuesta del anfitrion a `document.requestStorageAccess()` (la peticion `id` de
+    /// [`ScriptServices::request_storage_access`](crate::host::ScriptServices::request_storage_access)).
+    pub fn storage_access_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.storage_access_reply(id, granted));
+        }
+        self.sync(host);
+    }
+
     /// Mensaje de otra ventana para un puerto de esta.
     pub fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)]) {
         if data.len() > MAX_MESSAGE {
@@ -356,6 +365,14 @@ impl Page {
         if let Some(d) = &mut self.doc {
             d.body(id, data);
         }
+    }
+
+    /// Novedad del WebSocket `socket` del documento.
+    pub fn ws_notice(&mut self, host: &mut dyn Host, socket: u32, notice: rsm_webapi::WsNotice) {
+        if let Some(d) = &mut self.doc {
+            d.js(move |w| w.ws_notice(u64::from(socket), notice));
+        }
+        self.sync(host);
     }
 
     pub fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool) {

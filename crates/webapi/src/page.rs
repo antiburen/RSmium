@@ -32,12 +32,15 @@ pub(crate) struct PageState {
     pub history_pos: u32,
     pub history_len: u32,
     pub net: crate::net::NetState,
+    pub ws: crate::websocket::WsState,
     pub media: crate::media::Pending,
     pub blob_urls: std::collections::HashMap<String, (String, std::rc::Rc<[u8]>)>,
     /// URL `blob:` de cada `MediaSource` (la URL lo mantiene vivo hasta revocarla).
     pub media_sources: std::collections::HashMap<String, rsm_js::Rooted>,
     /// Lugar de la ventana en el arbol de marcos y las otras ventanas que conoce.
     pub frame: crate::frames::FrameState,
+    /// Promesas de `document.requestStorageAccess()` que esperan al navegador, y el ultimo numero.
+    pub storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>),
 }
 
 impl PageState {
@@ -68,10 +71,12 @@ impl PageState {
             history_pos: 0,
             history_len: 1,
             net: Default::default(),
+            ws: Default::default(),
             media: Default::default(),
             blob_urls: Default::default(),
             media_sources: Default::default(),
             frame: Default::default(),
+            storage_access: Default::default(),
         }
     }
 

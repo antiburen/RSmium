@@ -166,12 +166,12 @@ impl ScriptPolicy {
         let opaque = ctx.origin.is_opaque();
         let (mut cookies, mut local, mut visited) = (String::new(), Vec::new(), Vec::new());
         if let Some(url) = ctx.network_url().filter(|_| enabled) {
-            let c = CookieContext { url: &url, top_level_site: &ctx.top_site, same_site: SameSiteContext::SameSite, http_api: false };
+            let c = CookieContext { url: &url, top_level_site: &ctx.top_site, same_site: SameSiteContext::SameSite, http_api: false, storage_access: false };
             cookies = net.client.cookies().cookie_header(&c).unwrap_or_default();
             if cookies.len() > limits::MAX_COOKIE_STRING {
                 cookies.clear();
             }
-            let (partition, origin) = (ctx.top_site.serialize(), ctx.origin.serialize());
+            let (partition, origin) = (super::storage_access::storage_partition(ctx, net), ctx.origin.serialize());
             if let StorageResult::Keys { keys } = net.storage.apply(&partition, &origin, &StorageOp::Keys {}) {
                 let mut bytes = 0;
                 for key in keys {
