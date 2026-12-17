@@ -15,10 +15,15 @@ Error:: fn at(line: u32, token: &str, msg: &str) -> Error
 Error:: fn msg(msg: &str) -> Error
 Exts:: fn enable(&mut self, name: &str) -> bool
 Exts:: fn glsl_options(&self) -> crate::glsl::Options
+Exts:: fn offered(&self) -> &'static [&'static str]
+Exts:: fn webgl2_core() -> Exts
 GlError:: fn code(self) -> u32
+Level:: fn bytes(&self) -> u64
+Level:: fn v1(w: u32, h: u32, format: u32, ty: u32) -> Level
 PixelFormat:: fn bytes(self) -> u32
 Program:: fn active_uniforms(&self) -> Vec<&Uniform>
 Program:: fn attrib_location(&self, name: &str) -> Option<u32>
+Program:: fn block_of(&self, stage: Stage, bid: u32, elem: u32) -> Option<(usize, &LinkedBlock)>
 Program:: fn root(&self, stage: Stage, var: VarId) -> Option<&UniformRoot>
 Program:: fn uniform_location(&self, name: &str) -> Option<(u32, u32)>
 Reader:: fn done(&self) -> bool
@@ -41,15 +46,26 @@ State:: fn apply(&mut self, c: &Cmd) -> R<Option<DrawInfo>>
 State:: fn check_read_pixels(&self, w: i32, h: i32, format: u32, ty: u32) -> R<()>
 State:: fn current_linked(&self) -> Option<Rc<RefCell<LinkedProgram>>>
 State:: fn current_vao(&self) -> Shared<VaoObj>
+State:: fn fb_read_index(&self, f: &FramebufferObj) -> Option<usize>
 State:: fn fb_status(&self) -> u32
 State:: fn new() -> State
+State:: fn read_fb_status(&self) -> u32
 State:: fn read_format(&self) -> Option<(Storage, bool)>
+State:: fn read_pixels_format(&self) -> Option<(u32, u32)>
+State:: fn read_size(&self) -> (u32, u32)
 State:: fn take_freed(&self) -> Vec<u64>
 State:: fn target_size(&self) -> (u32, u32)
+State:: fn tex_slot(&self, target: u32) -> R<usize>
 Storage:: fn bytes(self) -> u32
+Storage:: fn comps(self) -> u32
+Storage:: fn has_stencil(self) -> bool
+Storage:: fn is_depth(self) -> bool
+Storage:: fn is_integer(self) -> bool
+Storage:: fn is_signed_integer(self) -> bool
 TextureObj:: fn base(&self) -> Option<Level>
 TextureObj:: fn complete_levels(&self) -> u32
 TextureObj:: fn faces(&self) -> usize
+TextureObj:: fn new(track: Track) -> TextureObj
 TextureObj:: fn sampling_complete(&self, exts: &Exts) -> bool
 Track:: fn detached() -> Track
 Ty:: const BOOL: Ty = Ty::vec(Scalar::Bool, 1)
@@ -103,11 +119,13 @@ caps: const MIN_PROGRAM_TEXEL_OFFSET: i32
 caps: const SUBPIXEL_BITS: u32
 gl: Exts.anisotropic: bool
 gl: Exts.blend_minmax: bool
+gl: Exts.color_buffer_float2: bool
 gl: Exts.color_buffer_float: bool
 gl: Exts.color_buffer_half_float: bool
 gl: Exts.depth_texture: bool
 gl: Exts.draw_buffers: bool
 gl: Exts.element_index_uint: bool
+gl: Exts.float_blend: bool
 gl: Exts.frag_depth: bool
 gl: Exts.instanced_arrays: bool
 gl: Exts.lose_context: bool
@@ -118,24 +136,30 @@ gl: Exts.texture_float_linear: bool
 gl: Exts.texture_half_float: bool
 gl: Exts.texture_half_float_linear: bool
 gl: Exts.vertex_array_object: bool
+gl: Exts.webgl2: bool
 gl: GlError::InvalidEnum
 gl: GlError::InvalidFramebufferOperation
 gl: GlError::InvalidOperation
 gl: GlError::InvalidValue
 gl: GlError::OutOfMemory
+gl: const EXTENSIONS2: &[&str]
 gl: const EXTENSIONS: &[&str]
 gl: enum GlError
 gl: struct Exts
+gl: use cmd2::Cmd2
 gl: use cmd::{Attrs, Cmd, Malformed, Reader, UKind, decode_all}
 gl: use state::*
+gl::cmd2: Cmd2::TexImage3D { target: u32, level: i32, internal: u32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Option<Vec<u8>> }, TexSubImage3D { target: u32, level: i32, x: i32, y: i32, z: i32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Vec<u8> }, TexStorage { target: u32, levels: i32, internal: u32, width: i32, height: i32, depth: i32 }, CopyTexSubImage3D { target: u32, level: i32, xoff: i32, yoff: i32, zoff: i32, x: i32, y: i32, width: i32, height: i32 }, CreateSampler(u32), DeleteSampler(u32), BindSampler(u32, u32), SamplerParameterI { sampler: u32, pname: u32, value: i32 }, SamplerParameterF { sampler: u32, pname: u32, value: f32 }, BindBufferRange { target: u32, index: u32, buffer: u32, offset: i64, size: i64 }, UniformBlockBinding { program: u32, block: u32, binding: u32 }, CopyBufferSubData { read: u32, write: u32, read_offset: i64, write_offset: i64, size: i64 }, VertexAttribIPointer { index: u32, size: i32, ty: u32, stride: i32, offset: i64 }, VertexAttribI { index: u32, v: [u32; 4], signed: bool }, ClearBuffer { buffer: u32, drawbuffer: i32, kind: u8, v: [u32; 4] }, BlitFramebuffer { src: [i32; 4], dst: [i32; 4], mask: u32, filter: u32 }, RenderbufferStorageMultisample { target: u32, samples: i32, internal: u32, width: i32, height: i32 }, FramebufferTextureLayer { target: u32, attachment: u32, tex: u32, level: i32, layer: i32 }, ReadBuffer(u32), CreateQuery(u32), DeleteQuery(u32), BeginQuery(u32, u32), EndQuery(u32),
+gl::cmd2: enum Cmd2
 gl::cmd: Attrs.alpha: bool
 gl::cmd: Attrs.antialias: bool
 gl::cmd: Attrs.depth: bool
 gl::cmd: Attrs.premultiplied_alpha: bool
 gl::cmd: Attrs.preserve_drawing_buffer: bool
 gl::cmd: Attrs.stencil: bool
+gl::cmd: Attrs.webgl2: bool
 gl::cmd: Cmd::BindBuffer(u32, u32)
-gl::cmd: Cmd::BufferData { target: u32, size: u32, data: Option<Vec<u8>>, usage: u32 }, BufferSubData { target: u32, offset: u32, data: Vec<u8> }, CreateTexture(u32), DeleteTexture(u32), ActiveTexture(u32), BindTexture(u32, u32), TexImage2D { target: u32, level: i32, internal: u32, width: i32, height: i32, format: u32, ty: u32, data: Option<Vec<u8>> }, TexSubImage2D { target: u32, level: i32, x: i32, y: i32, width: i32, height: i32, format: u32, ty: u32, data: Vec<u8> }, CompressedTexImage2D { target: u32, level: i32, internal: u32, width: i32, height: i32, data: Vec<u8> }, CopyTexImage2D { target: u32, level: i32, internal: u32, x: i32, y: i32, width: i32, height: i32 }, CopyTexSubImage2D { target: u32, level: i32, xoff: i32, yoff: i32, x: i32, y: i32, width: i32, height: i32 }, TexParameterI { target: u32, pname: u32, value: i32 }, TexParameterF { target: u32, pname: u32, value: f32 }, GenerateMipmap(u32), CreateRenderbuffer(u32), DeleteRenderbuffer(u32), BindRenderbuffer(u32, u32), RenderbufferStorage { target: u32, internal: u32, width: i32, height: i32 }, CreateFramebuffer(u32), DeleteFramebuffer(u32), BindFramebuffer(u32, u32), FramebufferRenderbuffer { target: u32, attachment: u32, rbtarget: u32, rb: u32 }, FramebufferTexture2D { target: u32, attachment: u32, textarget: u32, tex: u32, level: i32 }, DrawBuffers(Vec<u32>), CreateShader(u32, u32), DeleteShader(u32), ShaderSource(u32, String), CompileShader(u32), CreateProgram(u32), DeleteProgram(u32), AttachShader(u32, u32), DetachShader(u32, u32), BindAttribLocation(u32, u32, String), LinkProgram(u32), UseProgram(u32), Uniform { leaf: u32, elem: u32, kind: UKind, data: Vec<u32> }, CreateVertexArray(u32), DeleteVertexArray(u32), BindVertexArray(u32), VertexAttribPointer { index: u32, size: i32, ty: u32, normalized: bool, stride: i32, offset: i64 }, EnableVertexAttribArray(u32), DisableVertexAttribArray(u32), VertexAttrib(u32, [f32; 4]), VertexAttribDivisor(u32, u32), Enable(u32), Disable(u32), BlendColor([f32; 4]), BlendEquation(u32, u32), BlendFunc(u32, u32, u32, u32), ColorMask([bool; 4]), ClearColor([f32; 4]), ClearDepth(f32), ClearStencil(i32), CullFace(u32), FrontFace(u32), DepthFunc(u32), DepthMask(bool), DepthRange(f32, f32), StencilFunc(u32, u32, i32, u32), StencilOp(u32, u32, u32, u32), StencilMask(u32, u32), LineWidth(f32), PolygonOffset(f32, f32), SampleCoverage(f32, bool), Scissor([i32; 4]), Viewport([i32; 4]), Hint(u32, u32), PixelStore(u32, i32), Clear(u32), DrawArrays { mode: u32, first: i32, count: i32, instances: i32 }, DrawElements { mode: u32, count: i32, ty: u32, offset: i64, instances: i32 },
+gl::cmd: Cmd::BufferData { target: u32, size: u32, data: Option<Vec<u8>>, usage: u32 }, BufferSubData { target: u32, offset: u32, data: Vec<u8> }, CreateTexture(u32), DeleteTexture(u32), ActiveTexture(u32), BindTexture(u32, u32), TexImage2D { target: u32, level: i32, internal: u32, width: i32, height: i32, format: u32, ty: u32, data: Option<Vec<u8>> }, TexSubImage2D { target: u32, level: i32, x: i32, y: i32, width: i32, height: i32, format: u32, ty: u32, data: Vec<u8> }, CompressedTexImage2D { target: u32, level: i32, internal: u32, width: i32, height: i32, data: Vec<u8> }, CopyTexImage2D { target: u32, level: i32, internal: u32, x: i32, y: i32, width: i32, height: i32 }, CopyTexSubImage2D { target: u32, level: i32, xoff: i32, yoff: i32, x: i32, y: i32, width: i32, height: i32 }, TexParameterI { target: u32, pname: u32, value: i32 }, TexParameterF { target: u32, pname: u32, value: f32 }, GenerateMipmap(u32), CreateRenderbuffer(u32), DeleteRenderbuffer(u32), BindRenderbuffer(u32, u32), RenderbufferStorage { target: u32, internal: u32, width: i32, height: i32 }, CreateFramebuffer(u32), DeleteFramebuffer(u32), BindFramebuffer(u32, u32), FramebufferRenderbuffer { target: u32, attachment: u32, rbtarget: u32, rb: u32 }, FramebufferTexture2D { target: u32, attachment: u32, textarget: u32, tex: u32, level: i32 }, DrawBuffers(Vec<u32>), CreateShader(u32, u32), DeleteShader(u32), ShaderSource(u32, String), CompileShader(u32), CreateProgram(u32), DeleteProgram(u32), AttachShader(u32, u32), DetachShader(u32, u32), BindAttribLocation(u32, u32, String), LinkProgram(u32), UseProgram(u32), Uniform { leaf: u32, elem: u32, kind: UKind, data: Vec<u32> }, CreateVertexArray(u32), DeleteVertexArray(u32), BindVertexArray(u32), VertexAttribPointer { index: u32, size: i32, ty: u32, normalized: bool, stride: i32, offset: i64 }, EnableVertexAttribArray(u32), DisableVertexAttribArray(u32), VertexAttrib(u32, [f32; 4]), VertexAttribDivisor(u32, u32), Enable(u32), Disable(u32), BlendColor([f32; 4]), BlendEquation(u32, u32), BlendFunc(u32, u32, u32, u32), ColorMask([bool; 4]), ClearColor([f32; 4]), ClearDepth(f32), ClearStencil(i32), CullFace(u32), FrontFace(u32), DepthFunc(u32), DepthMask(bool), DepthRange(f32, f32), StencilFunc(u32, u32, i32, u32), StencilOp(u32, u32, u32, u32), StencilMask(u32, u32), LineWidth(f32), PolygonOffset(f32, f32), SampleCoverage(f32, bool), Scissor([i32; 4]), Viewport([i32; 4]), Hint(u32, u32), PixelStore(u32, i32), Clear(u32), DrawArrays { mode: u32, first: i32, count: i32, instances: i32 }, DrawElements { mode: u32, count: i32, ty: u32, offset: i64, instances: i32 }, V2(super::cmd2::Cmd2),
 gl::cmd: Cmd::CreateBuffer(u32)
 gl::cmd: Cmd::DeleteBuffer(u32)
 gl::cmd: Cmd::EnableExtension(String)
@@ -144,6 +168,8 @@ gl::cmd: Cmd::Resize { width: u32, height: u32 }
 gl::cmd: UKind::Float(u8)
 gl::cmd: UKind::Int(u8)
 gl::cmd: UKind::Mat(u8)
+gl::cmd: UKind::MatCR(u8, u8)
+gl::cmd: UKind::Uint(u8)
 gl::cmd: const MAX_DRAW_BUFFERS: usize
 gl::cmd: const MAX_PAYLOAD: usize
 gl::cmd: const MAX_TEXT: usize
@@ -153,6 +179,7 @@ gl::cmd: fn decode_all(b: &[u8]) -> Result<Vec<Cmd>, Malformed>
 gl::cmd: struct Attrs
 gl::cmd: struct Malformed
 gl::cmd: struct Reader<'a>
+gl::consts2: const TIMEOUT_IGNORED_JS: f64
 gl::consts: const COMPRESSED_RGBA_S3TC_DXT1_EXT: u32
 gl::consts: const COMPRESSED_RGBA_S3TC_DXT3_EXT: u32
 gl::consts: const COMPRESSED_RGBA_S3TC_DXT5_EXT: u32
@@ -174,11 +201,76 @@ gl::consts: const UNSIGNED_INT_24_8_WEBGL: u32
 gl::consts: const UNSIGNED_NORMALIZED_EXT: u32
 gl::consts: const VERTEX_ARRAY_BINDING_OES: u32
 gl::consts: const VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE: u32
+gl::formats2: Class::Depth
+gl::formats2: Class::Float
+gl::formats2: Class::Int
+gl::formats2: Class::Norm
+gl::formats2: Class::Uint
+gl::formats2: Render::Float
+gl::formats2: Render::No
+gl::formats2: Render::Yes
+gl::formats2: Sized.bits: [u8; 6]
+gl::formats2: Sized.class: Class
+gl::formats2: Sized.filter: bool
+gl::formats2: Sized.format: u32
+gl::formats2: Sized.internal: u32
+gl::formats2: Sized.render: Render
+gl::formats2: Sized.storage: Storage
+gl::formats2: Sized.types: &'static [u32]
+gl::formats2: const SIZED: &[Sized]
+gl::formats2: enum Class
+gl::formats2: enum Render
+gl::formats2: fn check_v2(internal: u32, format: u32, ty: u32) -> Result<Sized, GlError>
+gl::formats2: fn components(format: u32) -> Option<u32>
+gl::formats2: fn convert(st: Storage, format: u32, ty: u32, data: &[u8], n: usize) -> Option<Vec<u8>>
+gl::formats2: fn f16_to_f32(h: u16) -> f32
+gl::formats2: fn f32_to_f16(v: f32) -> u16
+gl::formats2: fn image_bytes(format: u32, ty: u32, n: u64) -> Option<usize>
+gl::formats2: fn known_format(f: u32) -> bool
+gl::formats2: fn known_type(t: u32) -> bool
+gl::formats2: fn sized(internal: u32) -> Option<&'static Sized>
+gl::formats2: fn texel_bytes(format: u32, ty: u32) -> Option<u32>
+gl::formats2: fn unsized_info(format: u32, ty: u32) -> Option<Sized>
+gl::formats2: struct Sized
 gl::formats: Storage::Depth16
 gl::formats: Storage::Depth24Stencil8
+gl::formats: Storage::Depth32F
+gl::formats: Storage::Depth32FStencil8
+gl::formats: Storage::R11G11B10F
+gl::formats: Storage::R16F
+gl::formats: Storage::R16I
+gl::formats: Storage::R16U
+gl::formats: Storage::R32F
+gl::formats: Storage::R32I
+gl::formats: Storage::R32U
+gl::formats: Storage::R8
+gl::formats: Storage::R8I
+gl::formats: Storage::R8Snorm
+gl::formats: Storage::R8U
+gl::formats: Storage::Rg16F
+gl::formats: Storage::Rg16I
+gl::formats: Storage::Rg16U
+gl::formats: Storage::Rg32F
+gl::formats: Storage::Rg32I
+gl::formats: Storage::Rg32U
+gl::formats: Storage::Rg8
+gl::formats: Storage::Rg8I
+gl::formats: Storage::Rg8Snorm
+gl::formats: Storage::Rg8U
+gl::formats: Storage::Rgb10A2
+gl::formats: Storage::Rgb10A2U
+gl::formats: Storage::Rgb9E5
 gl::formats: Storage::Rgba16F
+gl::formats: Storage::Rgba16I
+gl::formats: Storage::Rgba16U
 gl::formats: Storage::Rgba32F
+gl::formats: Storage::Rgba32I
+gl::formats: Storage::Rgba32U
 gl::formats: Storage::Rgba8
+gl::formats: Storage::Rgba8I
+gl::formats: Storage::Rgba8Snorm
+gl::formats: Storage::Rgba8U
+gl::formats: Storage::Srgb8A8
 gl::formats: enum Storage
 gl::formats: fn check_format_type(format: u32, ty: u32, exts: &Exts) -> Result<(), GlError>
 gl::formats: fn components(format: u32) -> Option<u32>
@@ -211,8 +303,8 @@ gl::remote: fn command_messages(stream: &[u8]) -> Vec<Vec<u8>>
 gl::remote: fn rows_per_message(w: u32, format: PixelFormat) -> u32
 gl::remote: struct Assembler
 gl::state: Attachment::Renderbuffer(Shared<RenderbufferObj>)
-gl::state: Attachment::Texture { tex: Shared<TextureObj>, target: u32, level: u32 }
-gl::state: AttribState.buffer: Option<Shared<BufferObj>>, pub divisor: u32,
+gl::state: Attachment::Texture { tex: Shared<TextureObj>, target: u32, level: u32, layer: u32 }
+gl::state: AttribState.buffer: Option<Shared<BufferObj>>, pub divisor: u32, pub integer: bool,
 gl::state: AttribState.enabled: bool
 gl::state: AttribState.normalized: bool
 gl::state: AttribState.offset: u32
@@ -231,6 +323,7 @@ gl::state: Caps.cull_face: bool
 gl::state: Caps.depth_test: bool
 gl::state: Caps.dither: bool
 gl::state: Caps.polygon_offset_fill: bool
+gl::state: Caps.rasterizer_discard: bool
 gl::state: Caps.sample_alpha_to_coverage: bool
 gl::state: Caps.sample_coverage: bool
 gl::state: Caps.scissor_test: bool
@@ -239,20 +332,26 @@ gl::state: DrawInfo.instances: u32
 gl::state: DrawInfo.vertices: Option<(u32, u32)>
 gl::state: FramebufferObj.att: [Option<Attachment>; 11]
 gl::state: FramebufferObj.draw_buffers: [u32; 8]
+gl::state: FramebufferObj.read_buffer: u32
 gl::state: FramebufferObj.track: Track
+gl::state: Level.d: u32
 gl::state: Level.format: u32
 gl::state: Level.h: u32
+gl::state: Level.internal: u32
+gl::state: Level.storage: Storage
 gl::state: Level.ty: u32
 gl::state: Level.w: u32
 gl::state: LinkedProgram.prog: Rc<Linked>
 gl::state: LinkedProgram.regs: Vec<u32>
-gl::state: LinkedProgram.samplers: Vec<Vec<u32>>, pub version: u64,
+gl::state: LinkedProgram.samplers: Vec<Vec<u32>>, pub version: u64, pub block_bindings: Vec<u32>,
 gl::state: LinkedProgram.serial: u64
 gl::state: ProgramObj.track: Track
 gl::state: ProgramObj.vs: Option<Shared<ShaderObj>>, pub fs: Option<Shared<ShaderObj>>, pub bindings: Vec<(String, u32)>, pub link_status: bool, pub log: String, pub linked: Option<Rc<RefCell<LinkedProgram>>>, pub deleted: bool,
 gl::state: RenderbufferObj.defined: bool
 gl::state: RenderbufferObj.h: u32
 gl::state: RenderbufferObj.internal: u32
+gl::state: RenderbufferObj.samples: u32
+gl::state: RenderbufferObj.storage: Storage
 gl::state: RenderbufferObj.track: Track
 gl::state: RenderbufferObj.version: u64
 gl::state: RenderbufferObj.w: u32
@@ -261,7 +360,7 @@ gl::state: ShaderObj.source: String
 gl::state: ShaderObj.track: Track
 gl::state: ShaderObj.ty: u32
 gl::state: State.attrs: Attrs
-gl::state: State.buffers: HashMap<u32, Shared<BufferObj>>, pub textures: HashMap<u32, Shared<TextureObj>>, pub renderbuffers: HashMap<u32, Shared<RenderbufferObj>>, pub framebuffers: HashMap<u32, Shared<FramebufferObj>>, pub shaders: HashMap<u32, Shared<ShaderObj>>, pub programs: HashMap<u32, Shared<ProgramObj>>, pub vaos: HashMap<u32, Shared<VaoObj>>, pub array_buffer: Option<Shared<BufferObj>>, pub default_vao: Shared<VaoObj>, pub vao: Option<Shared<VaoObj>>, pub active_unit: u32, pub units: Vec<[Option<Shared<TextureObj>>; 2]>, pub renderbuffer: Option<Shared<RenderbufferObj>>, pub framebuffer: Option<Shared<FramebufferObj>>, pub program: Option<Shared<ProgramObj>>, pub generic: [[f32; 4]; caps::MAX_VERTEX_ATTRIBS as usize], pub caps: Caps, pub blend_color: [f32; 4], pub blend_eq: [u32; 2], pub blend_func: [u32; 4], pub color_mask: [bool; 4], pub clear_color: [f32; 4], pub clear_depth: f32, pub clear_stencil: i32, pub cull_face: u32, pub front_face: u32, pub depth_func: u32, pub depth_mask: bool, pub depth_range: [f32; 2], pub stencil: [StencilFace; 2], pub line_width: f32, pub polygon_offset: [f32; 2], pub sample_coverage: (f32, bool), pub scissor: [i32; 4], pub viewport: [i32; 4], pub hint_mipmap: u32, pub hint_derivative: u32, pub pack_alignment: i32, pub unpack_alignment: i32, pub unpack_flip_y: bool, pub unpack_premultiply: bool, pub unpack_colorspace: u32, pub default_draw_buffer: u32, serial: u64, freed: Rc<RefCell<Vec<u64>>>, pub bytes: u64,
+gl::state: State.buffers: HashMap<u32, Shared<BufferObj>>, pub textures: HashMap<u32, Shared<TextureObj>>, pub renderbuffers: HashMap<u32, Shared<RenderbufferObj>>, pub framebuffers: HashMap<u32, Shared<FramebufferObj>>, pub shaders: HashMap<u32, Shared<ShaderObj>>, pub programs: HashMap<u32, Shared<ProgramObj>>, pub vaos: HashMap<u32, Shared<VaoObj>>, pub array_buffer: Option<Shared<BufferObj>>, pub default_vao: Shared<VaoObj>, pub vao: Option<Shared<VaoObj>>, pub active_unit: u32, pub units: Vec<[Option<Shared<TextureObj>>; 4]>, pub renderbuffer: Option<Shared<RenderbufferObj>>, pub framebuffer: Option<Shared<FramebufferObj>>, pub read_framebuffer: Option<Shared<FramebufferObj>>, pub program: Option<Shared<ProgramObj>>, pub generic: [[f32; 4]; caps::MAX_VERTEX_ATTRIBS as usize], pub caps: Caps, pub blend_color: [f32; 4], pub blend_eq: [u32; 2], pub blend_func: [u32; 4], pub color_mask: [bool; 4], pub clear_color: [f32; 4], pub clear_depth: f32, pub clear_stencil: i32, pub cull_face: u32, pub front_face: u32, pub depth_func: u32, pub depth_mask: bool, pub depth_range: [f32; 2], pub stencil: [StencilFace; 2], pub line_width: f32, pub polygon_offset: [f32; 2], pub sample_coverage: (f32, bool), pub scissor: [i32; 4], pub viewport: [i32; 4], pub hint_mipmap: u32, pub hint_derivative: u32, pub pack_alignment: i32, pub unpack_alignment: i32, pub unpack_flip_y: bool, pub unpack_premultiply: bool, pub unpack_colorspace: u32, pub default_draw_buffer: u32, pub read_buffer: u32, pub v2: super::state2::V2State, serial: u64, freed: Rc<RefCell<Vec<u64>>>, pub bytes: u64,
 gl::state: State.exts: Exts
 gl::state: State.height: u32
 gl::state: State.initialized: bool
@@ -274,13 +373,21 @@ gl::state: StencilFace.write_mask: u32
 gl::state: StencilFace.zfail: u32
 gl::state: StencilFace.zpass: u32
 gl::state: TextureObj.anisotropy: f32
+gl::state: TextureObj.base_level: u32
 gl::state: TextureObj.bytes: u64
+gl::state: TextureObj.compare_func: u32
+gl::state: TextureObj.compare_mode: u32
+gl::state: TextureObj.immutable: Option<u32>
 gl::state: TextureObj.levels: Vec<[Option<Level>; 6]>
 gl::state: TextureObj.mag_filter: u32
+gl::state: TextureObj.max_level: u32
+gl::state: TextureObj.max_lod: f32
 gl::state: TextureObj.min_filter: u32
+gl::state: TextureObj.min_lod: f32
 gl::state: TextureObj.target: Option<u32>
 gl::state: TextureObj.track: Track
 gl::state: TextureObj.version: u64
+gl::state: TextureObj.wrap_r: u32
 gl::state: TextureObj.wrap_s: u32
 gl::state: TextureObj.wrap_t: u32
 gl::state: Track.serial: u64
@@ -295,6 +402,7 @@ gl::state: const MAX_CONTEXT_BYTES: u64
 gl::state: const MAX_OBJECTS: usize
 gl::state: enum Attachment
 gl::state: enum BufKind
+gl::state: fn dim_slot(d: glsl::ir::Dim) -> usize
 gl::state: fn face_index(target: u32) -> usize
 gl::state: fn framebuffer_status(fb: &FramebufferObj, exts: &Exts) -> u32
 gl::state: fn type_bytes(ty: u32) -> u32
@@ -351,6 +459,8 @@ glsl::ir: Bin::Shl
 glsl::ir: Bin::Shr
 glsl::ir: Bin::Sub
 glsl::ir: Bin::Xor
+glsl::ir: Block.instance: Option<Rc<str>>, pub array: u32, pub struct_id: u32, pub row_major: Vec<bool>, pub line: u32,
+glsl::ir: Block.name: Rc<str>
 glsl::ir: Builtin::DepthRange
 glsl::ir: Builtin::FragColor
 glsl::ir: Builtin::FragCoord
@@ -409,6 +519,7 @@ glsl::ir: Scalar::Bool
 glsl::ir: Scalar::Float
 glsl::ir: Scalar::Int
 glsl::ir: Scalar::Uint
+glsl::ir: Shader.blocks: Vec<Block>
 glsl::ir: Shader.extensions: Vec<String>
 glsl::ir: Shader.funcs: Vec<Func>
 glsl::ir: Shader.invariant_all: bool
@@ -426,6 +537,8 @@ glsl::ir: Stmt::Decl(Vec<(VarId, Option<Expr>)>)
 glsl::ir: Stmt::Expr(Expr)
 glsl::ir: Stmt::If(Expr, Box<Stmt>, Option<Box<Stmt>>), For { init: Option<Box<Stmt>>, cond: Option<Expr>, cond_decl: Option<(VarId, Expr)>, step: Option<Expr>, body: Box<Stmt>, unroll: bool }, While { cond: Expr, cond_decl: Option<(VarId, Expr)>, body: Box<Stmt> }, DoWhile(Box<Stmt>, Expr), Switch(Expr, Vec<Stmt>), Case(Option<i64>), Break, Continue, Return(Option<Expr>), Discard, Empty,
 glsl::ir: Storage::Attribute
+glsl::ir: Storage::Block(u32)
+glsl::ir: Storage::BlockMember(u32, u32)
 glsl::ir: Storage::Builtin(Builtin)
 glsl::ir: Storage::Const
 glsl::ir: Storage::FragOut
@@ -476,6 +589,7 @@ glsl::ir: enum Storage
 glsl::ir: enum Top
 glsl::ir: enum Un
 glsl::ir: enum Version
+glsl::ir: struct Block
 glsl::ir: struct Expr
 glsl::ir: struct Func
 glsl::ir: struct SamplerTy
@@ -510,7 +624,20 @@ glsl::link: ActiveVar.ty: Ty
 glsl::link: Attrib.location: u32
 glsl::link: Attrib.var: ActiveVar
 glsl::link: Attrib.vs_var: VarId
+glsl::link: BlockUniform.array_stride: u32
+glsl::link: BlockUniform.matrix_stride: u32
+glsl::link: BlockUniform.offset: u32
+glsl::link: BlockUniform.row_major: bool
+glsl::link: BlockUniform.var: ActiveVar
+glsl::link: LinkedBlock.data_size: u32
+glsl::link: LinkedBlock.fs: Option<(u32, u32)>
+glsl::link: LinkedBlock.members: Vec<BlockUniform>
+glsl::link: LinkedBlock.name: String
+glsl::link: LinkedBlock.slot_fs: Option<u32>
+glsl::link: LinkedBlock.slot_vs: Option<u32>
+glsl::link: LinkedBlock.vs: Option<(u32, u32)>
 glsl::link: Program.attribs: Vec<Attrib>
+glsl::link: Program.blocks: Vec<LinkedBlock>
 glsl::link: Program.color_outputs: u32
 glsl::link: Program.fs: Rc<Shader>
 glsl::link: Program.fs_textures: u32
@@ -535,19 +662,28 @@ glsl::link: UniformRoot.var: VarId
 glsl::link: Varying.col: u8
 glsl::link: Varying.cols: u8
 glsl::link: Varying.fs_var: VarId
+glsl::link: Varying.interp: Interp
 glsl::link: Varying.name: Rc<str>
 glsl::link: Varying.row: u32
 glsl::link: Varying.rows: u32
+glsl::link: Varying.scalar: Scalar
 glsl::link: Varying.ty: Ty
 glsl::link: Varying.vs_var: VarId
+glsl::link: const MAX_BLOCKS_PER_STAGE: u32
+glsl::link: const MAX_BLOCK_BYTES: u32
 glsl::link: fn leaves_of(sh: &Shader, t: Ty) -> u32
 glsl::link: fn link(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)]) -> Result<Program, LinkError>
 glsl::link: fn pack_varyings(items: &[(u8, u32)], max_rows: u32) -> Option<Vec<(u32, u8)>>
 glsl::link: fn reachable(sh: &Shader) -> Vec<bool>
 glsl::link: fn regs_of(sh: &Shader, t: Ty) -> u32
+glsl::link: fn std140(sh: &Shader, t: Ty, row_major: bool) -> (u32, u32)
+glsl::link: fn std140_offsets(sh: &Shader, sid: u32, rows: &[bool]) -> Vec<u32>
+glsl::link: fn std140_stride(sh: &Shader, elem: Ty, row_major: bool) -> u32
 glsl::link: struct ActiveVar
 glsl::link: struct Attrib
+glsl::link: struct BlockUniform
 glsl::link: struct LinkError(pub String)
+glsl::link: struct LinkedBlock
 glsl::link: struct Program
 glsl::link: struct Uniform
 glsl::link: struct UniformRoot
@@ -556,6 +692,7 @@ impl Assembler
 impl Attachment
 impl AttribState
 impl Cmd
+impl Cmd2
 impl Cv
 impl Default for AttribState
 impl Default for State
@@ -564,6 +701,7 @@ impl Drop for Track
 impl Error
 impl Exts
 impl GlError
+impl Level
 impl PixelFormat
 impl Program
 impl Reply
@@ -582,8 +720,11 @@ impl<'a> Reader<'a>
 mod caps
 mod gl
 mod gl::cmd
+mod gl::cmd2
 mod gl::consts
+mod gl::consts2
 mod gl::formats
+mod gl::formats2
 mod gl::remote
 mod glsl
 mod glsl::hlsl

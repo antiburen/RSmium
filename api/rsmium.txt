@@ -250,6 +250,7 @@ Processes:: fn snapshot(&self, page: PageId) -> Option<Vec<u8>>
 Processes:: fn stop(&mut self, page: PageId)
 Processes:: fn stop_find(&mut self, page: PageId, action: StopFindAction)
 Processes:: fn storage_access_reply(&mut self, page: PageId, request: RequestId, decision: Option<bool>) -> Option<(Site, Site)>
+Processes:: fn test_eval(&mut self, page: PageId, code: &str)
 Processes:: fn thaw(&mut self, page: PageId)
 Processes:: fn top_of(&self, page: PageId) -> PageId
 Processes:: fn videos(&self, page: PageId) -> &[rsm_protocol::VideoRect]
@@ -1377,6 +1378,7 @@ renderer::engine: PageEngine: fn set_zoom(&mut self, host: &mut dyn EngineHost, 
 renderer::engine: PageEngine: fn stop(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction)
 renderer::engine: PageEngine: fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult)
+renderer::engine: PageEngine: fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str)
 renderer::engine: PageEngine: fn thaw(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant>
 renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent)

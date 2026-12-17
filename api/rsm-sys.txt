@@ -61,6 +61,7 @@ Device:: fn clear(&self, tex: &Texture, rgba: [f32; 4]) -> io::Result<()>
 Device:: fn clear(&self, v: &Rtv, rgba: [f32; 4])
 Device:: fn clear_depth(&self, v: &Dsv, depth: Option<f32>, stencil: Option<u8>)
 Device:: fn copy(&self, dst: &Texture, src: &Texture) -> io::Result<()>
+Device:: fn copy_buffer(&self, dst: &Buffer, src: &Buffer, offset: u32, size: u32) -> io::Result<()>
 Device:: fn copy_region(&self, dst: &Texture, dst_level: u32, dst_layer: u32, dx: u32, dy: u32, src: &Texture, src_level: u32, src_layer: u32, rect: [u32; 4]) -> io::Result<()>
 Device:: fn create(driver: Driver, video: bool) -> io::Result<Device>
 Device:: fn create_shared_texture(&self, width: u32, height: u32) -> io::Result<SharedTexture>
@@ -81,6 +82,7 @@ Device:: fn pixel_shader(&self, code: &[u8]) -> io::Result<PixelShader>
 Device:: fn program(&self, vertex: &[u8], pixel: &[u8]) -> io::Result<Program>
 Device:: fn raster_state(&self, r: &RasterDesc) -> io::Result<RasterState>
 Device:: fn read_back(&self, tex: &Texture) -> io::Result<Vec<u8>>
+Device:: fn read_buffer(&self, b: &Buffer, offset: u32, size: u32) -> io::Result<Vec<u8>>
 Device:: fn read_texture(&self, t: &Texture, level: u32, layer: u32, rect: [u32; 4]) -> io::Result<Vec<u8>>
 Device:: fn removed_reason(&self) -> Option<io::Error>
 Device:: fn resolve(&self, dst: &Texture, src: &Texture) -> io::Result<()>
@@ -105,6 +107,8 @@ EventLoop:: fn wait_for_vblank(&self) -> io::Result<()>
 EventLoopProxy:: fn wake(&self) -> io::Result<()>
 Format:: fn bytes(self) -> u32
 Format:: fn is_depth(self) -> bool
+Format:: fn is_integer(self) -> bool
+Format:: fn renderable(self) -> bool
 FrozenMemory:: fn new(m: SharedMemory) -> io::Result<FrozenMemory>
 HashAlg:: const fn output_len(self) -> usize
 Hasher:: fn algorithm(&self) -> HashAlg
@@ -168,6 +172,8 @@ SurfaceView:: fn new(window: &Window, surface: BorrowedHandle<'_>) -> io::Result
 Texture:: fn desc(&self) -> &TextureDesc
 Texture:: fn height(&self) -> u32
 Texture:: fn width(&self) -> u32
+TextureDesc:: fn level_size(&self, level: u32) -> (u32, u32, u32)
+TextureDesc:: fn plain(width: u32, height: u32, format: Format) -> TextureDesc
 TimeOffsets:: fn is_dst(&self) -> bool
 TimeOffsets:: fn standard_minutes(&self) -> i32
 TlsError:: fn certificate(&self) -> Option<&CertificateInfo>
@@ -339,7 +345,7 @@ gpu::gl: DepthDesc.stencil: bool
 gpu::gl: DepthDesc.write_mask: u8
 gpu::gl: Draw.blend: &'a BlendState
 gpu::gl: Draw.blend_factor: [f32; 4]
-gpu::gl: Draw.cbuffers: [&'a Buffer; 2]
+gpu::gl: Draw.cbuffers: &'a [Option<&'a Buffer>]
 gpu::gl: Draw.depth: &'a DepthState
 gpu::gl: Draw.dsv: Option<&'a Dsv>
 gpu::gl: Draw.index: Option<IndexBinding<'a>>, pub topology: Topology, pub call: Call,
@@ -357,9 +363,42 @@ gpu::gl: Draw.vs_textures: &'a [(Option<&'a Srv>, Option<&'a Sampler>)]
 gpu::gl: Format::D16
 gpu::gl: Format::D24S8
 gpu::gl: Format::D32F
+gpu::gl: Format::D32FS8
+gpu::gl: Format::R11G11B10F
+gpu::gl: Format::R16F
+gpu::gl: Format::R16I
+gpu::gl: Format::R16U
+gpu::gl: Format::R32F
+gpu::gl: Format::R32I
+gpu::gl: Format::R32U
+gpu::gl: Format::R8
+gpu::gl: Format::R8I
+gpu::gl: Format::R8Snorm
+gpu::gl: Format::R8U
+gpu::gl: Format::Rg16F
+gpu::gl: Format::Rg16I
+gpu::gl: Format::Rg16U
+gpu::gl: Format::Rg32F
+gpu::gl: Format::Rg32I
+gpu::gl: Format::Rg32U
+gpu::gl: Format::Rg8
+gpu::gl: Format::Rg8I
+gpu::gl: Format::Rg8Snorm
+gpu::gl: Format::Rg8U
+gpu::gl: Format::Rgb10A2
+gpu::gl: Format::Rgb10A2U
+gpu::gl: Format::Rgb9E5
 gpu::gl: Format::Rgba16F
+gpu::gl: Format::Rgba16I
+gpu::gl: Format::Rgba16U
 gpu::gl: Format::Rgba32F
+gpu::gl: Format::Rgba32I
+gpu::gl: Format::Rgba32U
 gpu::gl: Format::Rgba8
+gpu::gl: Format::Rgba8I
+gpu::gl: Format::Rgba8Snorm
+gpu::gl: Format::Rgba8U
+gpu::gl: Format::Srgb8A8
 gpu::gl: IndexBinding.buffer: &'a Buffer
 gpu::gl: IndexBinding.offset: u32
 gpu::gl: IndexBinding.wide: bool
@@ -396,7 +435,9 @@ gpu::gl: StencilOp::Invert = 6
 gpu::gl: StencilOp::Keep = 1
 gpu::gl: StencilOp::Replace = 3
 gpu::gl: StencilOp::Zero = 2
+gpu::gl: TextureDesc.array: bool
 gpu::gl: TextureDesc.cube: bool
+gpu::gl: TextureDesc.depth: u32
 gpu::gl: TextureDesc.format: Format
 gpu::gl: TextureDesc.height: u32
 gpu::gl: TextureDesc.layers: u32
@@ -404,6 +445,7 @@ gpu::gl: TextureDesc.levels: u32
 gpu::gl: TextureDesc.render: bool
 gpu::gl: TextureDesc.sampled: bool
 gpu::gl: TextureDesc.samples: u32
+gpu::gl: TextureDesc.three_d: bool
 gpu::gl: TextureDesc.width: u32
 gpu::gl: Topology::LineStrip
 gpu::gl: Topology::Lines
@@ -423,7 +465,10 @@ gpu::gl: VertexFormat::U32(u8)
 gpu::gl: VertexFormat::U8(u8)
 gpu::gl: VertexFormat::U8N(u8)
 gpu::gl: const MAX_BUFFER: u32
+gpu::gl: const MAX_CBUFFERS: usize
+gpu::gl: const MAX_DEPTH: u32
 gpu::gl: const MAX_HLSL: usize
+gpu::gl: const MAX_LAYERS: u32
 gpu::gl: const MAX_SIDE: u32
 gpu::gl: const MAX_SLOTS: usize
 gpu::gl: enum Address
@@ -512,6 +557,7 @@ impl SingleInstance
 impl SurfaceProducer
 impl SurfaceView
 impl Texture
+impl TextureDesc
 impl TimeOffsets
 impl TlsError
 impl VertexFormat

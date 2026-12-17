@@ -173,6 +173,7 @@ limits: const MAX_REQUEST_BODY: usize
 limits: const MAX_SCALE: f32
 limits: const MAX_SRCDOC: usize
 limits: const MAX_STORAGE_ITEM: usize
+limits: const MAX_TEST_CODE: usize
 limits: const MAX_TIME_CHANGES: usize
 limits: const MAX_TITLE: usize
 limits: const MAX_TO_BROWSER: usize
@@ -329,6 +330,7 @@ msg: ToRenderer::StopFind = 16 { page: PageId, action: StopFindAction }
 msg: ToRenderer::StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult }
 msg: ToRenderer::Surface = 4 { page: PageId, surface: u32, handle: u64, width: u32, height: u32 }
 msg: ToRenderer::SurfaceAck = 5 { page: PageId, surface: u32, buffer: u8 }
+msg: ToRenderer::TestEval = 200 { page: PageId, code: String }
 msg: ToRenderer::Thaw = 49 { page: PageId }
 msg: ToRenderer::Visibility = 14 { page: PageId, visible: bool }
 msg: ToRenderer::WsClosed = 104 { page: PageId, doc: DocumentId, socket: u32, code: u16, reason: String, clean: bool }

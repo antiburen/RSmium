@@ -503,6 +503,7 @@ media: struct MediaFeature
 media: struct MediaList
 media: struct MediaQuery
 mod limits
+mod svg
 mod values
 selector: AttrOp::DashMatch
 selector: AttrOp::Equals
@@ -636,6 +637,11 @@ stylist: Origin::Author
 stylist: Origin::User
 stylist: Origin::UserAgent
 stylist: enum Origin
+svg: const PREFIX: &str
+svg: const PROPS: &[&str]
+svg: fn preprocess(css: &str) -> Cow<'_, str>
+svg: fn public_name(name: &str) -> &str
+svg: fn storage_name(name: &str) -> Cow<'_, str>
 use calc::{CalcNode, LengthPercentage, MathFn}
 use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod}
 use context::{FontMetrics, FontMetricsProvider}
