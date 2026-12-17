@@ -347,11 +347,13 @@ pub struct FrameReader<M> {
     layout: FrameLayout,
     y: Vec<u8>,
     uv: Vec<u8>,
+    /// Hueco y fila de crominancia que hay en `uv`: dos filas seguidas comparten la misma.
+    uv_row: Option<(usize, usize)>,
 }
 
 impl<M: SharedBytes> FrameReader<M> {
     pub fn new(mem: M, layout: FrameLayout) -> Option<FrameReader<M>> {
-        (mem.len() >= layout.total_len()).then(|| FrameReader { mem, layout, y: vec![0; layout.stride()], uv: vec![0; layout.stride()] })
+        (mem.len() >= layout.total_len()).then(|| FrameReader { mem, layout, y: vec![0; layout.stride()], uv: vec![0; layout.stride()], uv_row: None })
     }
 
     pub fn layout(&self) -> FrameLayout {
@@ -368,7 +370,8 @@ impl<M: SharedBytes> FrameReader<M> {
 
     /// Empieza a leer el fotograma publicado por filas sueltas. Al acabar, [`Self::intact`]
     /// dice si lo leido es de un solo fotograma.
-    pub fn begin(&self) -> Option<(usize, FrameInfo)> {
+    pub fn begin(&mut self) -> Option<(usize, FrameInfo)> {
+        self.uv_row = None;
         let slot = self.mem.load_u32(F_FRONT) as usize;
         let base = (slot < FRAME_SLOTS).then(|| self.layout.slot(slot))?;
         let serial = self.mem.load_u32(base);
@@ -384,8 +387,14 @@ impl<M: SharedBytes> FrameReader<M> {
         if slot >= FRAME_SLOTS || r >= l.height as usize {
             return None;
         }
-        let ok = self.mem.read(l.luma(slot, r), &mut self.y[..w]) && self.mem.read(l.chroma(slot, r / 2), &mut self.uv);
-        ok.then_some((&self.y[..w], &self.uv[..]))
+        if self.uv_row != Some((slot, r / 2)) {
+            self.uv_row = None;
+            if !self.mem.read(l.chroma(slot, r / 2), &mut self.uv) {
+                return None;
+            }
+            self.uv_row = Some((slot, r / 2));
+        }
+        self.mem.read(l.luma(slot, r), &mut self.y[..w]).then_some((&self.y[..w], &self.uv[..]))
     }
 
     /// El hueco `slot` sigue teniendo el fotograma `serial`.
@@ -408,6 +417,7 @@ impl<M: SharedBytes> FrameReader<M> {
         }
         let info = FrameInfo { time: self.mem.load_u64(base + 8) as i64, matrix: self.mem.load_u32(base + 16), full_range: self.mem.load_u32(base + 20) != 0, serial };
         let w = l.width as usize;
+        self.uv_row = None;
         for r in 0..l.height as usize {
             if r % 2 == 0 && !self.mem.read(l.chroma(slot, r / 2), &mut self.uv) {
                 return None;

@@ -308,6 +308,14 @@ impl EngineHost for PageCtx {
     fn media_close(&mut self, player: PlayerId) {
         self.out.push(ToBrowser::MediaClose { page: self.id, player });
     }
+    fn media_open_mse(&mut self, player: PlayerId) {
+        self.out.push(ToBrowser::MediaOpenMse { page: self.id, doc: self.doc, player });
+    }
+    fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp) {
+        if op.is_valid() {
+            self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
+        }
+    }
     fn set_fullscreen(&mut self, on: bool) {
         self.out.push(ToBrowser::Fullscreen { page: self.id, on });
     }

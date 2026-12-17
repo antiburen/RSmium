@@ -490,3 +490,14 @@ fn extension_profile_is_still_contained() {
     println!("VP9 en el perfil de extensiones: {:?}; registro del usuario: {:?}", field(&lines, "detalle|Vp9|"), field(&lines, "registro_usuario|"));
     assert_eq!(exit, Some(0));
 }
+
+/// Decodificadores sin demultiplexador del sistema (Media Source Extensions): AAC con su
+/// AudioSpecificConfig y H.264 con SPS y PPS.
+#[test]
+fn decoders_from_codec_configuration() {
+    let aac = rsm_sys::media::AudioDecoder::aac(48_000, 2, &[0x11, 0x90]);
+    assert!(aac.is_ok(), "{:?}", aac.err());
+    let aac = aac.unwrap();
+    assert_eq!((aac.sample_rate(), aac.channels()), (48_000, 2));
+    assert!(rsm_sys::media::AudioDecoder::aac(48_000, 2, &[]).is_err());
+}

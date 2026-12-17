@@ -31,6 +31,8 @@ pub(crate) struct PageState {
     pub net: crate::net::NetState,
     pub media: crate::media::Pending,
     pub blob_urls: std::collections::HashMap<String, (String, std::rc::Rc<[u8]>)>,
+    /// URL `blob:` de cada `MediaSource` (la URL lo mantiene vivo hasta revocarla).
+    pub media_sources: std::collections::HashMap<String, rsm_js::Rooted>,
 }
 
 impl PageState {
@@ -61,6 +63,7 @@ impl PageState {
             net: Default::default(),
             media: Default::default(),
             blob_urls: Default::default(),
+            media_sources: Default::default(),
         }
     }
 }

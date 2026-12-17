@@ -114,6 +114,45 @@ pub enum StorageError {
     Denied,
 }
 
+/// Pista de un `MediaSource`: `a` y `b` son ancho y alto (video) o frecuencia y canales.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MseTrackInfo {
+    pub id: u32,
+    pub video: bool,
+    pub a: u32,
+    pub b: u32,
+    pub config: Vec<u8>,
+}
+
+/// Muestra codificada de un `MediaSource`, en unidades de 100 ns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MseSample {
+    pub pts: i64,
+    pub dts: i64,
+    pub duration: i64,
+    pub size: u32,
+    pub key: bool,
+}
+
+/// Lo que un `MediaSource` adjunto le pasa al reproductor de su elemento.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MseRequest {
+    /// Pistas de todos sus `SourceBuffer`, cuando ya las tienen todos (o cambia un codec).
+    Tracks(Vec<MseTrackInfo>),
+    /// Muestras de una pista y sus bytes seguidos.
+    Samples { track: u32, samples: Vec<MseSample>, data: Vec<u8> },
+    /// Quita lo que se presenta en [start, end) (100 ns) y lo que depende de ello.
+    Remove { track: u32, start: i64, end: i64 },
+    /// `endOfStream()` sin error, o se reabrio.
+    Ended(bool),
+    /// `duration` en segundos (infinita si no se sabe).
+    Duration(f64),
+    /// Tramos que tiene, en segundos.
+    Buffered(Vec<(f64, f64)>),
+    /// `endOfStream("network")` (2) o `"decode"` (3), o un segmento que no se pudo usar.
+    Error(u8, String),
+}
+
 /// Estado de un elemento `<audio>` o `<video>`, tal como lo ven los scripts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaState {
@@ -381,6 +420,10 @@ pub trait Host {
     fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool {
         let _ = (doc, node, action);
         true
+    }
+    /// Datos o cambios del `MediaSource` adjunto a `node`.
+    fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest) {
+        let _ = (doc, node, request);
     }
     /// `canPlayType`: `""`, `"maybe"` o `"probably"`.
     fn can_play_type(&mut self, mime: &str) -> &'static str {

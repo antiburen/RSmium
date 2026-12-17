@@ -76,6 +76,7 @@ mod markup;
 mod matrix;
 mod media;
 mod modules;
+mod mse;
 mod mutation;
 mod net;
 mod node;

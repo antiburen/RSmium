@@ -31,6 +31,9 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 - El dispositivo de audio lo abre el navegador, que solo recibe muestras ya decodificadas. Si nada
   va a sonar no se abre: un sumidero nulo lleva el ritmo.
 - La maquina de estados de `HTMLMediaElement` (`rsm-media::element`) es pura: ni DOM ni procesos.
+- Media Source Extensions: el renderer demultiplexa el MP4 fragmentado que anade la pagina (`rsm-media::fmp4`), decide que
+  muestras quedan y calcula `buffered`; las muestras van, por el navegador, al proceso de medios, que las guarda y las
+  decodifica como las de un archivo. No hay red: la URL `blob:` solo enlaza el elemento con su `MediaSource`.
 
 ## Crates (cada uno solo depende de los anteriores que se indican)
 | Crate | Depende de | Funcion |
@@ -46,9 +49,9 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | text | codec | TrueType/CFF, shaping, rasterizado de glifos |
 | gfx | text | display list y rasterizador |
-| media | - | estado de `HTMLMediaElement`, formatos, YUV a BGRA, memoria compartida de medios |
+| media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |
 | layout | dom, css, text | arbol de cajas y fragmentos |
-| webapi | url, dom, html, css, js | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
+| webapi | url, dom, html, css, js, media | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
 | rsmium | todos | aplicacion, interfaz y orquestacion de procesos |

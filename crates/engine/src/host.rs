@@ -6,6 +6,7 @@
 //!
 //! Coordenadas: pixeles fisicos de la pagina, con la escala del dispositivo incluida.
 
+pub use rsm_webapi::MseRequest;
 use rsm_gfx::{DisplayList, IRect};
 use rsm_text::FontDb;
 use std::sync::Arc;
@@ -363,6 +364,14 @@ pub trait Host {
     /// Abre un reproductor para `url`; sus novedades llegan con [`crate::Page::media_event`].
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str) {
         let _ = (player, url, cors, mime);
+    }
+    /// Abre un reproductor alimentado por un `MediaSource` de la pagina (ver [`Self::media_source`]).
+    fn media_open_mse(&mut self, player: u32) {
+        let _ = player;
+    }
+    /// Datos del `MediaSource` de un reproductor abierto con [`Self::media_open_mse`].
+    fn media_source(&mut self, player: u32, request: MseRequest) {
+        let _ = (player, request);
     }
     fn media_command(&mut self, player: u32, command: rsm_media::element::Command) {
         let _ = (player, command);

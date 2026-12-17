@@ -466,6 +466,36 @@ impl e::Host for Bridge<'_> {
             C::Visible(visible) => p::MediaCommand::Visible { visible },
         });
     }
+    fn media_open_mse(&mut self, player: u32) {
+        self.0.media_open_mse(player);
+    }
+    fn media_source(&mut self, player: u32, r: e::MseRequest) {
+        use e::MseRequest as R;
+        match r {
+            R::Tracks(t) => {
+                let tracks = t
+                    .into_iter()
+                    .take(p::MAX_MSE_TRACKS)
+                    .filter(|t| t.config.len() <= p::MAX_MSE_CONFIG)
+                    .map(|t| p::MseTrack { id: t.id, video: t.video, a: t.a.min(1 << 20), b: t.b.min(1 << 20), config: p::Bytes(t.config) })
+                    .collect();
+                self.0.media_mse(player, p::MseOp::Tracks { tracks });
+            }
+            R::Samples { track, samples, data } => {
+                // Los bytes primero y en trozos; despues las muestras, que los consumen.
+                for c in data.chunks(p::MAX_MSE_DATA) {
+                    self.0.media_mse(player, p::MseOp::Data { track, data: p::Bytes(c.to_vec()) });
+                }
+                for c in samples.chunks(p::MAX_MSE_FRAMES) {
+                    let frames = c.iter().map(|s| p::MseFrame { pts: s.pts, dts: s.dts, duration: s.duration.max(0), size: s.size, key: s.key }).collect();
+                    self.0.media_mse(player, p::MseOp::Frames { track, frames });
+                }
+            }
+            R::Remove { track, start, end } => self.0.media_mse(player, p::MseOp::Remove { track, start, end: end.max(start) }),
+            R::Ended(ended) => self.0.media_mse(player, p::MseOp::End { ended }),
+            R::Duration(_) | R::Buffered(_) | R::Error(..) => {}
+        }
+    }
     fn media_close(&mut self, player: u32) {
         self.0.media_close(player);
     }
