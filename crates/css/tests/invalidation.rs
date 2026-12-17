@@ -854,3 +854,58 @@ fn shady_scoped_rules_are_indexed_by_their_rarest_class() {
     assert!(s.elements >= 600, "{s:?}");
     assert_eq!(s.selectors_tested, i.selectors_tested, "{s:?} {i:?}");
 }
+
+/// Las hojas que se anaden al final amplian la tabla de reglas en vez de rehacerla; los estilos
+/// salen identicos a los de construirla de una vez con todas las hojas, tambien con `:is()` en
+/// varios indices, `@media`, `@keyframes`, `@font-face`, `!important`, una hoja con capas (que
+/// obliga a rehacerla) y otra insertada en medio.
+#[test]
+fn appended_sheets_match_a_full_rebuild() {
+    let markup = "<html><body><div id=a class='x style-scope comp'><p id=b class='y style-scope comp'>t</p></div>\
+                  <span id=c class='z'></span><b id=d class='w'></b></body></html>";
+    let sheets = [
+        ".x { color: red } .y { margin-left: 3px } @media (min-width: 1px) { .z { margin-top: 4px } }",
+        ":is(.y, .z) { padding-left: 2px } .style-scope.comp.x { color: blue } @keyframes k { to { opacity: 0 } }",
+        "@font-face { font-family: F; src: url(f.woff2) } .w { margin-right: 5px !important } .w { margin-right: 9px }",
+        ".comp .y, b { padding-top: 7px } @media (max-width: 1px) { .x { color: green } } p.y { color: purple }",
+        "@layer base { .z { margin-bottom: 1px } } .z { margin-bottom: 2px }",
+        "#c { margin-left: 8px } :is(#d, .x) { padding-right: 6px }",
+    ];
+    let doc = dom(markup);
+    let mut e = StyleEngine::new(Device::default());
+    e.restyle(&doc, &NoState);
+    let mut ids = Vec::new();
+    let mut used = Vec::new();
+    for (i, css) in sheets.iter().enumerate() {
+        ids.push(e.add_sheet(sheet(css), Origin::Author));
+        used.push(*css);
+        e.restyle(&doc, &NoState);
+        let mut fresh = StyleEngine::new(Device::default());
+        for c in &used {
+            fresh.add_sheet(sheet(c), Origin::Author);
+        }
+        fresh.restyle(&doc, &NoState);
+        for id in ["a", "b", "c", "d"] {
+            let n = by_id(&doc, id);
+            let (x, y) = (e.style(n).unwrap(), fresh.style(n).unwrap());
+            assert!(*x == *y, "hoja {i}, #{id}: {:?}", x.diff(&y));
+        }
+    }
+    // Todas menos la de capas ampliaron la tabla.
+    assert_eq!(e.stylist_appends(), 5);
+    // Una hoja en medio y otra retirada siguen dando lo mismo que construir de cero.
+    e.insert_sheet_before(sheet(".x { color: orange }"), Origin::Author, ids[1]);
+    e.remove_sheet(ids[3]);
+    e.add_sheet(sheet(".y { color: teal }"), Origin::Author);
+    e.restyle(&doc, &NoState);
+    let mut fresh = StyleEngine::new(Device::default());
+    for c in [sheets[0], ".x { color: orange }", sheets[1], sheets[2], sheets[4], sheets[5], ".y { color: teal }"] {
+        fresh.add_sheet(sheet(c), Origin::Author);
+    }
+    fresh.restyle(&doc, &NoState);
+    for id in ["a", "b", "c", "d"] {
+        let n = by_id(&doc, id);
+        assert!(*e.style(n).unwrap() == *fresh.style(n).unwrap(), "#{id}");
+    }
+    assert_eq!(e.stylist_appends(), 5, "tras insertar y retirar se rehace");
+}

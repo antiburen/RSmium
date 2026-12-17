@@ -8,6 +8,7 @@ Las reglas se indexan por la clave más selectiva de su sujeto: entre varias cla
 un elemento personalizado antes que una clase de más de 32 reglas. Así las hojas encapsuladas por clases (Polymer con
 Shady CSS, como YouTube: `.titulo.style-scope.ytd-video-renderer`) no hacen que cada elemento pruebe todas las reglas de
 su componente: con 20 componentes de 40 reglas, de 368 429 selectores probados a 9 029. Los candidatos ya no se ordenan.
+Una hoja de autor que se añade al final (sin capas) amplía la tabla de reglas en vez de rehacerla.
 
 No soportado o pendiente:
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.

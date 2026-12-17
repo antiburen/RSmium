@@ -131,6 +131,11 @@ pub struct StyleEngine {
     /// dependencias siguen sirviendo para lo que cambie en el documento, porque al rehacerlo se
     /// marcan todos los elementos con esos nombres.
     stale: Option<Rc<Stylist>>,
+    /// Tabla de antes y hojas de autor anadidas al final desde entonces, si no hubo otro cambio:
+    /// basta con anadirle sus reglas en vez de rehacerla.
+    appended: Option<(Rc<Stylist>, Vec<Rc<StyleSheet>>)>,
+    /// Veces que la tabla se amplio en vez de rehacerse.
+    grown: u32,
     stylist_quirks: bool,
     data: FastMap<NodeId, ElementData>,
     dirty: Dirty,
@@ -619,6 +624,8 @@ impl StyleEngine {
             next_sheet: 0,
             stylist: None,
             stale: None,
+            appended: None,
+            grown: 0,
             stylist_quirks: false,
             data: FastMap::default(),
             dirty: Dirty { all: true, ..Dirty::default() },
@@ -675,6 +682,7 @@ impl StyleEngine {
                 (Some(a), Some(b)) => Rc::ptr_eq(a, b),
                 _ => false,
             };
+        self.appended = None;
         let old_media = self.stylist.take().map(|s| s.media_results.clone());
         self.scoped.clear_built();
         self.base = base_style(&self.device);
@@ -694,7 +702,18 @@ impl StyleEngine {
     pub fn add_sheet(&mut self, sheet: Rc<StyleSheet>, origin: Origin) -> SheetId {
         let id = SheetId(self.next_sheet);
         self.next_sheet += 1;
+        // Al final de todas las hojas (no hay `adoptedStyleSheets` detras): se puede anadir a la
+        // tabla que ya hay.
+        let tail = origin == Origin::Author && self.scoped.document.is_empty();
+        let prev = match self.appended.take() {
+            Some(p) => Some(p),
+            None => self.stylist.clone().map(|s| (s, Vec::new())),
+        };
         self.sheet_changed(&sheet);
+        if tail && let Some((base, mut list)) = prev {
+            list.push(sheet.clone());
+            self.appended = Some((base, list));
+        }
         self.sheets.push((id, sheet, origin));
         id
     }
@@ -709,6 +728,7 @@ impl StyleEngine {
         let id = SheetId(self.next_sheet);
         self.next_sheet += 1;
         let at = self.sheets.iter().position(|s| s.0 == before).unwrap_or(self.sheets.len());
+        self.appended = None;
         self.sheet_changed(&sheet);
         self.sheets.insert(at, (id, sheet, origin));
         id
@@ -717,6 +737,7 @@ impl StyleEngine {
     pub fn remove_sheet(&mut self, id: SheetId) -> Option<Rc<StyleSheet>> {
         let at = self.sheets.iter().position(|s| s.0 == id)?;
         let sheet = self.sheets.remove(at).1;
+        self.appended = None;
         self.sheet_changed(&sheet);
         Some(sheet)
     }
@@ -738,6 +759,11 @@ impl StyleEngine {
         }
     }
 
+    /// Veces que la tabla de reglas se amplio con hojas nuevas en vez de rehacerse.
+    pub fn stylist_appends(&self) -> u32 {
+        self.grown
+    }
+
     pub fn sheet(&self, id: SheetId) -> Option<&Rc<StyleSheet>> {
         self.sheets.iter().find(|s| s.0 == id).map(|s| &s.1)
     }
@@ -749,6 +775,7 @@ impl StyleEngine {
     }
 
     fn sheets_changed(&mut self) {
+        self.appended = None;
         self.stylist = None;
         self.stale = None;
         self.sheet_keys = None;
@@ -770,7 +797,21 @@ impl StyleEngine {
         let quirks = doc.quirks_mode == QuirksMode::Quirks;
         if self.stylist.is_none() || self.stylist_quirks != quirks {
             let same_quirks = self.stylist_quirks == quirks;
-            self.stylist = Some(Rc::new(self.build_stylist(quirks)));
+            let appended = self.appended.take().filter(|_| same_quirks && self.stylist.is_none());
+            // La tabla de antes solo la tienen `stale` y `appended`: sin mas copias se amplia sin
+            // copiarla.
+            self.stale = None;
+            let grown = appended.and_then(|(base, sheets)| {
+                let mut st = Rc::try_unwrap(base).ok()?;
+                sheets.iter().all(|s| st.append(s, &self.device)).then_some(st)
+            });
+            self.stylist = Some(Rc::new(match grown {
+                Some(st) => {
+                    self.grown += 1;
+                    st
+                }
+                None => self.build_stylist(quirks),
+            }));
             self.stale = None;
             self.stylist_quirks = quirks;
             match self.sheet_keys.take() {
