@@ -48,6 +48,9 @@ macro_rules! properties {
             /// era), no con una palabra clave: entonces no se escala al entrar o salir de una
             /// familia monoespaciada. Se hereda.
             pub explicit_font_size: bool,
+            /// Esta en la capa superior (dialogo modal, popover abierto, pantalla completa): se
+            /// coloca contra el bloque contenedor inicial y se pinta encima de todo.
+            pub top_layer: bool,
         }
 
         #[repr(u16)]
@@ -126,6 +129,7 @@ macro_rules! properties {
                     custom: Rc::default(),
                     original_display: Display::Inline,
                     explicit_font_size: false,
+                    top_layer: false,
                 }
             }
 
@@ -136,6 +140,7 @@ macro_rules! properties {
                     custom: parent.custom.clone(),
                     original_display: initial.original_display,
                     explicit_font_size: parent.explicit_font_size,
+                    top_layer: false,
                 }
             }
 

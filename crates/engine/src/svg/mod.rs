@@ -7,10 +7,12 @@
 //! No soportado: filtros, mascaras, patrones, marcadores, `<image>`, `<foreignObject>`,
 //! `textPath` y animaciones.
 
+mod geometry;
 mod path;
 mod props;
 pub(crate) mod sprites;
 
+pub(crate) use geometry::geometry;
 pub(crate) use props::{own_custom, parse_color, preprocess};
 use props::parse_color_in;
 

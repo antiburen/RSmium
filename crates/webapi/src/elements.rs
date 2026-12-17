@@ -703,7 +703,7 @@ fn inner_text_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 
 fn html_element_class(cx: &Rc<Cx>, reg: &Reg) -> Cls {
-    let mut c = Cls::new(cx, "HTMLElement").parent(reg.get("Element"));
+    let mut c = crate::popover::element_members(Cls::new(cx, "HTMLElement").parent(reg.get("Element")));
     for (p, r) in [
         ("title", R::S("title")),
         ("lang", R::S("lang")),
@@ -1229,6 +1229,7 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
         "HTMLLinkElement" | "HTMLStyleElement" => crate::cssom::sheet_owner_mixin(c),
         "HTMLScriptElement" => crate::scripts::script_mixin(c),
         "HTMLDialogElement" | "HTMLDetailsElement" => crate::forms::dialog_details_extras(name, c),
+        "HTMLButtonElement" | "HTMLInputElement" => crate::popover::invoker_members(crate::forms::form_extras(name, c)),
         _ => {
             let _ = cx;
             crate::forms::form_extras(name, c)
@@ -1236,7 +1237,6 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
     }
 }
 
-/// Registra `HTMLElement` y todas sus subclases. Devuelve etiqueta -> clase.
 /// Interfaces intermedias y de elementos de SVG, cada una tras su padre.
 const SVG_INTERFACES: &[(&str, &str)] = &[
     ("SVGGeometryElement", "SVGGraphicsElement"),
@@ -1330,6 +1330,7 @@ pub(crate) fn svg_interface(tag: &str) -> Option<&'static str> {
     })
 }
 
+/// Registra `HTMLElement` y todas sus subclases. Devuelve etiqueta -> clase.
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<HashMap<&'static str, ClassId>> {
     html_element_class(cx, reg).ctor(crate::custom::html_ctor).node(rt, reg);
     let mut tags = HashMap::new();
@@ -1386,13 +1387,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         });
     let svg = crate::events::handler_props(svg, crate::events::GLOBAL_HANDLERS);
     let svg_id = svg.node(rt, reg);
-    let gfx = Cls::new(cx, "SVGGraphicsElement").parent(svg_id).node(rt, reg);
+    let gfx = crate::svgdom::graphics(Cls::new(cx, "SVGGraphicsElement").parent(svg_id)).node(rt, reg);
     Cls::new(cx, "SVGSVGElement").parent(gfx).node(rt, reg);
     // Interfaces de cada elemento de SVG (las bibliotecas preguntan `instanceof SVGPathElement`).
-    // Sus miembros propios (`getTotalLength`, `x.baseVal`...) aun no estan: ver docs/estado/webapi.md.
+    // De sus miembros propios hay pocos: ver docs/estado/webapi.md.
     for (name, parent) in SVG_INTERFACES {
         let p = reg.get(parent);
-        Cls::new(cx, name).parent(p).node(rt, reg);
+        let c = Cls::new(cx, name).parent(p);
+        let c = if *name == "SVGGeometryElement" { crate::svgdom::geometry(c) } else { c };
+        c.node(rt, reg);
     }
     let anim_class = |cx: &Cx, rt: &mut Runtime, call: &CallInfo| -> Res<NodeId> {
         let el = cx.slot_get(rt, call.this, "el")?;

@@ -123,6 +123,43 @@ for (const [n, C] of [['DOMMatrixReadOnly', DOMMatrixReadOnly], ['DOMMatrix', DO
 const SP = globalThis.SVGSVGElement && globalThis.SVGSVGElement.prototype, R = globalThis.DOMRect;
 if (SP && R) for (const [k, f] of [['createSVGRect', () => new R()], ['createSVGPoint', () => new DOMPoint()], ['createSVGMatrix', () => new DOMMatrix()]])
   Object.defineProperty(SP, k, { value: { [k]() { return f(); } }[k], writable: true, enumerable: true, configurable: true });
+// `viewBox`: SVGAnimatedRect con `baseVal` vivo (lee y escribe el atributo) y `animVal` de solo
+// lectura (no hay animaciones de SVG). Sin `viewBox` valido, todo es 0.
+const VB = new WeakMap(), getA = Element.prototype.getAttribute, setA = Element.prototype.setAttribute;
+const parseVB = el => {
+  const s = getA.call(el, 'viewBox');
+  const p = s === null ? [] : String(s).trim().split(/[\s,]+/).map(Number);
+  return p.length === 4 && p.every(Number.isFinite) && p[2] >= 0 && p[3] >= 0 ? p : [0, 0, 0, 0];
+};
+const rectProto = (ro) => {
+  const o = {};
+  ['x', 'y', 'width', 'height'].forEach((k, i) => Object.defineProperty(o, k, {
+    get() { return parseVB(VB.get(this)) [i]; },
+    set(v) {
+      if (ro) throw new DOMException('The object is read-only.', 'NoModificationAllowedError');
+      const p = parseVB(VB.get(this)); p[i] = Number(v); setA.call(VB.get(this), 'viewBox', p.join(' '));
+    }, enumerable: true, configurable: true }));
+  return o;
+};
+const BASE = rectProto(false), ANIM = rectProto(true);
+class SVGAnimatedRect { constructor() { throw new TypeError('Illegal constructor'); } }
+const AR = SVGAnimatedRect.prototype;
+for (const [k, P] of [['baseVal', BASE], ['animVal', ANIM]]) Object.defineProperty(AR, k, { get() {
+  const s = VB.get(this); if (!s) throw new TypeError('Illegal invocation');
+  if (!s[k]) { s[k] = Object.create(P); VB.set(s[k], s.el); }
+  return s[k];
+}, enumerable: true, configurable: true });
+Object.defineProperty(AR, Symbol.toStringTag, { value: 'SVGAnimatedRect', configurable: true });
+Object.defineProperty(globalThis, 'SVGAnimatedRect', { value: SVGAnimatedRect, writable: true, configurable: true });
+for (const n of ['SVGSVGElement', 'SVGSymbolElement', 'SVGMarkerElement', 'SVGPatternElement', 'SVGViewElement']) {
+  const C = globalThis[n]; if (!C) continue;
+  Object.defineProperty(C.prototype, 'viewBox', { get() {
+    if (!(this instanceof C)) throw new TypeError('Illegal invocation');
+    let a = VB.get(this);
+    if (!a) { a = Object.create(AR); VB.set(a, { el: this }); VB.set(this, a); }
+    return a;
+  }, enumerable: true, configurable: true });
+}
 })"#;
 
 /// Define las clases en el objeto global.

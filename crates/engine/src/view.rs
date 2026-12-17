@@ -201,6 +201,9 @@ pub(crate) struct Ui {
     pub target: Option<NodeId>,
     pub visited: HashSet<NodeId>,
     pub caret_on: bool,
+    /// Dialogos modales y popovers abiertos (`:modal`, `:popover-open`; capa superior), segun
+    /// los scripts.
+    pub layer: HashMap<NodeId, StateFlags>,
 }
 
 struct State<'a> {
@@ -223,6 +226,9 @@ impl ElementState for State<'_> {
         on(ui.active.contains(&n), StateFlags::ACTIVE);
         on(ui.target == Some(n), StateFlags::TARGET);
         on(ui.visited.contains(&n), StateFlags::VISITED);
+        if let Some(&l) = ui.layer.get(&n) {
+            on(true, l);
+        }
         on(self.within.contains(&n), StateFlags::FOCUS_WITHIN);
         on(!self.doc.is_defined(n), StateFlags::UNDEFINED);
         if ui.focus == Some(n) {
@@ -604,8 +610,26 @@ impl View {
     }
 
     /// Cambio el estado de un control: sus pseudoclases pueden ser otras.
+    /// Los scripts abrieron o cerraron `n` como dialogo modal o popover: `flags` son los de
+    /// `:modal` y `:popover-open` que tiene ahora.
+    pub fn layer_changed(&mut self, doc: &Document, n: NodeId, flags: StateFlags) {
+        let old = self.ui.layer.get(&n).copied().unwrap_or(StateFlags::NONE);
+        if old == flags {
+            return;
+        }
+        if flags == StateFlags::NONE {
+            self.ui.layer.remove(&n);
+        } else {
+            self.ui.layer.insert(n, flags);
+        }
+        self.styles.state_changed(doc, n, StateFlags::MODAL | StateFlags::POPOVER_OPEN);
+        self.dirty = true;
+        self.canvas.stale = true;
+    }
+
     pub fn control_changed(&mut self, doc: &Document, n: NodeId) {
-        let all = StateFlags::CHECKED | StateFlags::HAS_VALUE | StateFlags::INVALID | StateFlags::USER_INTERACTED | StateFlags::UNDEFINED;
+        // `:modal` tambien: `showModal` y `close` avisan por aqui.
+        let all = StateFlags::CHECKED | StateFlags::HAS_VALUE | StateFlags::INVALID | StateFlags::USER_INTERACTED | StateFlags::UNDEFINED | StateFlags::MODAL;
         self.styles.state_changed(doc, n, all);
         self.dirty = true;
         self.canvas.stale = true;

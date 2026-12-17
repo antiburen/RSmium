@@ -76,7 +76,7 @@ fn ranges(t: &[u32], shift: u32, f: impl Fn(u32) -> bool) -> Vec<(u32, u32)> {
     }
     out
 }
-const ALIASES: [(&str, &str); 26] = [
+const ALIASES: [(&str, &str); 44] = [
     ("Alpha", "Alphabetic"),
     ("CI", "Case_Ignorable"),
     ("CWCF", "Changes_When_Casefolded"),
@@ -103,6 +103,24 @@ const ALIASES: [(&str, &str); 26] = [
     ("space", "White_Space"),
     ("RI", "Regional_Indicator"),
     ("VS", "Variation_Selector"),
+    ("Bidi_C", "Bidi_Control"),
+    ("Bidi_M", "Bidi_Mirrored"),
+    ("CWKCF", "Changes_When_NFKC_Casefolded"),
+    ("Dep", "Deprecated"),
+    ("Dia", "Diacritic"),
+    ("Ext", "Extender"),
+    ("IDSB", "IDS_Binary_Operator"),
+    ("IDST", "IDS_Trinary_Operator"),
+    ("Ideo", "Ideographic"),
+    ("LOE", "Logical_Order_Exception"),
+    ("NChar", "Noncharacter_Code_Point"),
+    ("Pat_Syn", "Pattern_Syntax"),
+    ("Pat_WS", "Pattern_White_Space"),
+    ("QMark", "Quotation_Mark"),
+    ("SD", "Soft_Dotted"),
+    ("STerm", "Sentence_Terminal"),
+    ("Term", "Terminal_Punctuation"),
+    ("UIdeo", "Unified_Ideograph"),
 ];
 
 /// Rangos de una propiedad de `\p{...}`; None si no se admite.

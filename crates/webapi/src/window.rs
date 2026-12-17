@@ -1045,12 +1045,27 @@ pub(crate) fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, 
     Ok(cx)
 }
 
+const OWN_ATTRIBUTES: &str = r#"(function (g, P) {
+  for (const k of ['self', 'frames', 'parent', 'length']) {
+    const d = Object.getOwnPropertyDescriptor(P, k);
+    if (!d || !d.get) continue;
+    delete P[k];
+    const set = { set(v) { Object.defineProperty(this, k, { value: v, writable: true, enumerable: true, configurable: true }); } }.set;
+    Object.defineProperty(set, 'name', { value: 'set ' + k });
+    Object.defineProperty(g, k, { get: d.get, set, enumerable: true, configurable: true });
+  }
+})"#;
+
 fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let g = rt.global_object();
     let wp = rt.class_prototype(cx.c().get("Window"));
     let f = cx.misc(rt, "setProto");
     rt.call_raw(f, Value::UNDEFINED, &[g, wp])?;
     cx.stamp(rt, g)?;
+    // Los atributos de `Window` van en el propio global (WebIDL, [Global]); de momento solo estos,
+    // que son [Replaceable]: asignarles los sustituye por una propiedad de datos.
+    let own = rt.eval(OWN_ATTRIBUTES, "rsm:window-own").map_err(|e| cx.jerr(e))?;
+    rt.call_raw(own, Value::UNDEFINED, &[g, wp])?;
     // Ganchos del clonado estructurado.
     let c1 = cx.clone();
     let dce = rt.new_function("", 1, move |rt, call| {

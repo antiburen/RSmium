@@ -192,3 +192,153 @@ fn detached_realms_survive_collections_while_running() {
     rt.collect_garbage();
     assert!(rt.realm_global(other).is_none());
 }
+
+#[test]
+fn los_huecos_de_realms_soltados_se_reutilizan() {
+    // Cada marco que se quita retira un realm: sin reutilizar sus huecos, una pagina que
+    // crea y quita marcos agotaria `MAX_REALMS`.
+    let mut rt = runtime();
+    let first = rt.create_realm().unwrap();
+    assert!(rt.remove_realm(first));
+    rt.collect_garbage();
+    for i in 0..rsm_js::MAX_REALMS + 100 {
+        let r = rt.create_realm().unwrap_or_else(|| panic!("sin realm en la vuelta {i}"));
+        assert!(rt.remove_realm(r));
+        if i % 16 == 0 {
+            rt.collect_garbage();
+        }
+    }
+    rt.collect_garbage();
+    // El identificador viejo no alcanza al realm que ocupa ahora su hueco.
+    let now = rt.create_realm().unwrap();
+    assert!(!rt.realm_is_alive(first));
+    assert!(rt.realm_global(first).is_none());
+    assert!(rt.enter_realm(first).is_none());
+    assert!(!rt.remove_realm(first));
+    assert!(rt.realm_is_alive(now));
+}
+
+#[test]
+fn solo_los_objetos_de_clases_movibles_cambian_de_clase() {
+    let (mut rt, main, other) = two();
+    let plain = rt.register_class(ClassBuilder::new("Plano"));
+    let a = rt.register_class(ClassBuilder::new("NodoA").movable());
+    let va = rt.new_host_object(a, 1);
+    let vp = rt.new_host_object(plain, 2);
+    rt.enter_realm(other).unwrap();
+    let b = rt.register_class(ClassBuilder::new("NodoB").movable());
+    let plain_b = rt.register_class(ClassBuilder::new("PlanoB"));
+    rt.enter_realm(main).unwrap();
+    assert!(!rt.rehome_host_object(vp, b, 3, other), "de una clase no movible");
+    assert!(!rt.rehome_host_object(va, plain_b, 3, other), "a una clase no movible");
+    assert!(!rt.rehome_host_object(va, b, 3, main), "a un realm que no es el de la clase");
+    assert!(rt.rehome_host_object(va, b, 3, other));
+    assert_eq!(rt.realm_of(va), Some(other));
+    assert_eq!(rt.host_data(va).map(|d| d.1), Some(3));
+    // A un realm retirado, no.
+    let c = rt.new_host_object(a, 4);
+    rt.remove_realm(other);
+    assert!(!rt.rehome_host_object(c, b, 5, other));
+}
+
+#[test]
+fn las_clases_de_realms_soltados_dejan_su_hueco() {
+    // Cada documento en blanco registra todas las clases de la plataforma en su realm: sin
+    // reutilizar sus huecos, la tabla creceria con cada marco que se crea y se quita.
+    let mut rt = runtime();
+    let main = rt.current_realm();
+    let mut viejo = None;
+    for i in 0..300 {
+        let r = rt.create_realm().unwrap();
+        rt.enter_realm(r).unwrap();
+        for k in 0..20 {
+            let c = rt.register_class(ClassBuilder::new(&format!("C{k}")).finalizer(|_| {}));
+            let _ = rt.new_host_object(c, 1);
+            if i == 0 && k == 0 {
+                viejo = Some(c);
+            }
+        }
+        rt.enter_realm(main).unwrap();
+        rt.remove_realm(r);
+        rt.collect_garbage();
+    }
+    assert!(rt.host_class_slots() <= 60, "huecos de clases: {}", rt.host_class_slots());
+    // El identificador de una clase de un realm soltado no alcanza a la que ocupa su hueco.
+    assert!(rt.class_prototype(viejo.unwrap()).is_undefined());
+}
+
+#[test]
+fn un_objeto_vivo_mantiene_su_clase_y_su_realm() {
+    // Un objeto del anfitrion es del realm de su clase (aunque se cree con otro activo), asi
+    // que mientras viva ese realm no se suelta y su identificador de clase no se reutiliza.
+    let mut rt = runtime();
+    let main = rt.current_realm();
+    let r = rt.create_realm().unwrap();
+    rt.enter_realm(r).unwrap();
+    let old = rt.register_class(ClassBuilder::new("Vieja").named_getter(|rt, d, _| Ok(Some(rt.string(&format!("vieja:{d}"))))));
+    rt.enter_realm(main).unwrap();
+    let x = rt.new_host_object(old, 7);
+    assert_eq!(rt.realm_of(x), Some(r));
+    let g = rt.global_object();
+    rt.set_property(g, "x", x).unwrap();
+    rt.eval("Object.setPrototypeOf(x, null)", "a").unwrap();
+    rt.remove_realm(r);
+    for _ in 0..1100 {
+        let r2 = rt.create_realm().unwrap();
+        rt.enter_realm(r2).unwrap();
+        let c = rt.register_class(ClassBuilder::new("Nueva").named_getter(|rt, _, _| Ok(Some(rt.string("nueva")))));
+        rt.enter_realm(main).unwrap();
+        assert_ne!(rt.host_data(x).map(|d| d.0), Some(c));
+        rt.remove_realm(r2);
+        rt.collect_garbage();
+    }
+    assert_eq!(ev_in(&mut rt, "String(x.algo)"), "vieja:7");
+    // Los ganchos corren en el realm de la clase: lo que crean es de ese realm.
+    let r3 = rt.create_realm().unwrap();
+    rt.enter_realm(r3).unwrap();
+    let made = rt.register_class(ClassBuilder::new("Hace").named_getter(|rt, _, _| Ok(Some(rt.global_object()))));
+    let g3 = rt.global_object();
+    rt.enter_realm(main).unwrap();
+    let y = rt.new_host_object(made, 1);
+    rt.set_property(g, "y", y).unwrap();
+    rt.set_property(g, "g3", g3).unwrap();
+    assert_eq!(ev_in(&mut rt, "Object.setPrototypeOf(y, null); [y.global === g3, y.global === globalThis].join()"), "true,false");
+}
+
+#[test]
+fn los_huecos_que_agotan_generaciones_se_retiran() {
+    // Tras dar la vuelta, un identificador viejo volveria a valer: el hueco se deja de usar.
+    let mut rt = runtime();
+    let main = rt.current_realm();
+    let mut first = None;
+    for _ in 0..1100 {
+        let r = rt.create_realm().unwrap();
+        rt.enter_realm(r).unwrap();
+        let c = rt.register_class(ClassBuilder::new("C"));
+        first.get_or_insert(c);
+        rt.enter_realm(main).unwrap();
+        rt.remove_realm(r);
+        rt.collect_garbage();
+        assert!(rt.class_prototype(first.unwrap()).is_undefined() || c == first.unwrap());
+    }
+    assert!(rt.host_class_slots() >= 2, "el primer hueco se retiro al agotarse");
+}
+
+#[test]
+fn al_cambiar_de_clase_se_sueltan_los_campos_privados() {
+    // Son el almacen privado del anfitrion de la ventana de antes: retendrian su realm.
+    let (mut rt, main, other) = two();
+    let a = rt.register_class(ClassBuilder::new("NodoA").movable());
+    let v = rt.new_host_object(a, 1);
+    let g = rt.global_object();
+    rt.set_property(g, "v", v).unwrap();
+    assert_eq!(
+        ev_in(&mut rt, "class B { constructor(o) { return o } } class S extends B { #p = 1; static has(o) { return #p in o } } new S(v); v.visible = 2; globalThis.S = S; S.has(v)"),
+        "true"
+    );
+    rt.enter_realm(other).unwrap();
+    let b = rt.register_class(ClassBuilder::new("NodoB").movable());
+    rt.enter_realm(main).unwrap();
+    assert!(rt.rehome_host_object(v, b, 2, other));
+    assert_eq!(ev_in(&mut rt, "S.has(v) + ' ' + v.visible"), "false 2");
+}

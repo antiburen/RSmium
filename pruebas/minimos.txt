@@ -5,7 +5,7 @@
 # RSM_HTML5LIB_DIR, WEBGL_CTS_DIR (ver crates/xtask/README.md).
 
 # test262 (`cargo run -p rsm-js --example test262`): `language`, `built-ins` y `annexB` aplicables; `intl402` aparte.
-test262 aplicables 40241
+test262 aplicables 40261
 test262 intl402 1007
 
 # web-platform-tests en el arnes de rsm-webapi (subpruebas superadas por carpeta).

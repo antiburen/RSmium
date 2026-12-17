@@ -444,6 +444,27 @@ impl w::Host for Bridge {
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
         self.fresh(doc, None, |v| v.layout.hit_test(x as f32, y as f32).map(|h| h.element))
     }
+    fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<w::SvgGeometry> {
+        self.fresh(doc, None, |v| {
+            // Los porcentajes sin `viewBox` van contra la caja del `<svg>` mas externo.
+            let mut root = node;
+            let mut cur = node;
+            while let Some(p) = doc.get(cur).and_then(|x| x.parent()) {
+                if !doc.element(p).is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg) {
+                    break;
+                }
+                if doc.element(p).is_some_and(|e| e.name == *"svg") {
+                    root = p;
+                }
+                cur = p;
+            }
+            let vp = v.layout.bounding_client_rect(root).map_or((0.0, 0.0), |b| (b.w, b.h));
+            let shaper = v.shared.shaper();
+            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32))?;
+            let r = |b: rsm_gfx::Rect| w::Rect { x: f64::from(b.x), y: f64::from(b.y), width: f64::from(b.w), height: f64::from(b.h) };
+            Some(w::SvgGeometry { bbox: g.bbox.map(r), length: f64::from(g.length), point: g.point.map(|p| (f64::from(p.x), f64::from(p.y))) })
+        })
+    }
     fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<w::BoxSizes> {
         self.fresh(doc, None, |v| {
             let (b, cw, ch) = Bridge::content_size(v, node)?;

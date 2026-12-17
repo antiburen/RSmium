@@ -550,7 +550,17 @@ impl<'a> Pass<'a> {
             animated: animated.as_deref(),
             pseudo: false,
         };
-        let style = self.style_from(&applied, &input, false);
+        let mut style = self.style_from(&applied, &input, false);
+        // Capa superior: su posicion pasa a absoluta si no es absoluta o fija.
+        let flags = self.state.state(node);
+        let popover = flags.contains(StateFlags::POPOVER_OPEN) && e.attr("popover").is_some();
+        if (flags.contains(StateFlags::MODAL) || flags.contains(StateFlags::FULLSCREEN) || popover) && style.layout.display != Display::None {
+            let s = Rc::make_mut(&mut style);
+            s.top_layer = true;
+            if !matches!(s.layout.position, Position::Absolute | Position::Fixed) {
+                Rc::make_mut(&mut s.layout).position = Position::Absolute;
+            }
+        }
         let parent_dep = self.scratch.parent_dep;
         let mut var_refs = self.scratch.var_refs;
         let mut declared_indep = self.scratch.declared_indep;
@@ -1024,6 +1034,11 @@ impl StyleEngine {
     pub fn state_changed(&mut self, doc: &Document, node: NodeId, changed: StateFlags) {
         let Some(stylist) = self.deps_stylist() else { return self.invalidate_all() };
         let mut flags = doc.element(node).map_or_else(|| stylist.deps.state(changed), |e| stylist.deps.state_of(e, changed));
+        // Entrar o salir de la capa superior cambia su estilo aunque ninguna regla lo mire.
+        let top = StateFlags::MODAL.0 | StateFlags::FULLSCREEN.0 | StateFlags::POPOVER_OPEN.0;
+        if changed.0 & top != 0 {
+            flags |= DEP_SELF;
+        }
         if flags != 0 || !self.scoped.sheets.is_empty() {
             flags |= self.shadow_flags(doc, node);
         }

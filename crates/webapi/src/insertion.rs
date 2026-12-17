@@ -56,6 +56,11 @@ pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: Node
         return Ok(());
     }
     crate::custom::after_remove(cx, rt, node);
+    // Un marco que sale del documento pierde su ventana aunque se vuelva a insertar enseguida.
+    crate::blank::close_disconnected(cx, rt);
+    if !cx.page.borrow().popovers.is_empty() {
+        crate::popover::removed(cx, rt)?;
+    }
     // "focus fixup": el foco que estaba dentro vuelve al cuerpo, sin eventos.
     let focused = cx.page.borrow().focused;
     if let Some(f) = focused
@@ -70,6 +75,9 @@ pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: Node
 /// Tras cambiar un atributo.
 pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str, ns: Option<Atom>, old: Option<&str>) -> Res<()> {
     crate::custom::attribute_changed(cx, rt, el, local, ns, old);
+    if ns.is_none() && local == "popover" {
+        crate::popover::attribute_changed(cx, rt, el)?;
+    }
     if ns.is_none() && (local == "slot" || local == "name") {
         crate::shadow::slot_attribute_changed(cx, rt, el)?;
     }

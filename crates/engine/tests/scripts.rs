@@ -579,3 +579,62 @@ fn svg_paint_properties_through_the_cssom() {
     assert_eq!(t.js("getComputedStyle(a).fill + ' ' + a.style.cssText.length"), "rgb(0, 0, 0) 0");
 }
 
+#[test]
+fn svg_geometry_for_scripts() {
+    // Graficas y animaciones miden con `getBBox` y recorren trazados con `getPointAtLength`.
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><svg id=s width=200 height=100 viewBox='0 0 400 200'><g id=g transform='translate(10,20)'><rect id=r x=10 y=5 width=50% height=30 /><circle id=c cx=100 cy=100 r=10 transform='scale(2)'/></g><path id=p d='M0 0 L30 40 L30 0'/><path id=q d='M0 0 Q 50 100 100 0'/><g id=e></g></svg>");
+    let r = t.js("const b = id => { const r = document.getElementById(id).getBBox(); return [r.x, r.y, r.width, r.height].map(v => Math.round(v * 100) / 100).join(','); }; [b('r'), b('c'), b('g'), b('q'), b('e')].join(' | ')");
+    assert_eq!(r, "10,5,200,30 | 90,90,20,20 | 10,5,210,215 | 0,0,100,50 | 0,0,0,0");
+    let r = t.js("const p = document.getElementById('p'), q = document.getElementById('q'); const pt = p.getPointAtLength(60), end = p.getPointAtLength(1e9); [p.getTotalLength(), pt.x, pt.y, end.x + ':' + end.y, typeof pt.matrixTransform, Math.abs(q.getTotalLength() - 147.89) < 0.3].join(' ')");
+    assert_eq!(r, "90 30 30 30:0 function true");
+    let r = t.js("const vb = document.getElementById('s').viewBox; [vb.baseVal.width, vb.animVal.height, vb === s.viewBox, vb.baseVal === vb.baseVal].join(' ')");
+    assert_eq!(r, "400 200 true true");
+    t.js("s.viewBox.baseVal.x = 5; 0");
+    assert_eq!(t.js("s.getAttribute('viewBox') + ' ' + document.getElementById('r').getBBox().width"), "5 0 400 200 200");
+    assert_eq!(t.js("try { s.viewBox.animVal.x = 1; 'no' } catch (e) { e.name }"), "NoModificationAllowedError");
+}
+
+#[test]
+fn modal_dialogs_paint_in_the_top_layer() {
+    // Como el aviso de donaciones de Wikipedia: un dialogo modal con `position: absolute`
+    // dentro de un contexto de apilamiento, seguido de contenido posicionado. En la capa
+    // superior se coloca contra el bloque contenedor inicial y tapa todo lo demas.
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><div style='position:relative;z-index:0'>\
+         <div style='margin-left:300px'><dialog id=d style='position:absolute;left:0;right:0;top:20px;width:200px;height:100px;margin:0 auto;padding:0;border:0;background:#f00'>hola</dialog></div>\
+         <div style='position:relative;z-index:5;height:300px;background:#0f0'></div></div>",
+    );
+    t.js("document.getElementById('d').show(); 0");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 60), (0, 255, 0), "sin modal no esta en la capa superior");
+    t.js("const d = document.getElementById('d'); d.close(); d.showModal(); 0");
+    let px = raster(&t.paint(), W, H);
+    // Centrado en la ventana (bloque contenedor inicial), no en su contenedor desplazado.
+    assert_eq!(pixel(&px, W, 400, 60), (255, 0, 0), "el modal tapa el contenido con z-index");
+    assert_eq!(pixel(&px, W, 310, 60), (255, 0, 0));
+    assert_eq!(t.js("getComputedStyle(d).position"), "absolute");
+    t.js("d.close(); 0");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 60), (0, 255, 0));
+}
+
+#[test]
+fn open_popovers_show_in_the_top_layer() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><div style='position:relative;z-index:0'>\
+         <div id=p popover style='width:200px;height:100px;padding:0;border:0;background:#f00'>hola</div>\
+         <div style='position:relative;z-index:5;height:600px;background:#0f0'></div></div>",
+    );
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0), "cerrado no se ve");
+    t.js("document.getElementById('p').showPopover(); 0");
+    let px = raster(&t.paint(), W, H);
+    // `inset: 0; margin: auto` en la ventana: centrado.
+    assert_eq!(pixel(&px, W, 400, 300), (255, 0, 0), "abierto, encima de todo");
+    t.js("document.getElementById('p').hidePopover(); 0");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0));
+}

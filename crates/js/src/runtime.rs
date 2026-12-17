@@ -262,6 +262,8 @@ pub(crate) type HostFn = Rc<dyn Fn(&mut Runtime, &crate::CallInfo) -> Result<Val
 
 /// Realms que puede crear un runtime a lo largo de su vida (los retirados no se reutilizan).
 pub const MAX_REALMS: usize = 4096;
+/// Realm de las clases del anfitrion cuyo realm se solto: no se marcan ni se usan.
+pub(crate) const DEAD_REALM: u16 = u16::MAX;
 
 /// Estado propio de un realm que no esta activo. El del activo vive en el propio [`Runtime`].
 pub(crate) struct RealmState {
@@ -313,6 +315,9 @@ pub struct Runtime {
     pub(crate) spare_roots: Vec<u32>,
     pub(crate) budget: Option<std::time::Duration>,
     pub(crate) classes: Vec<crate::api::HostClass>,
+    /// Huecos de `classes` libres, y los que lo seran al acabar la recoleccion en curso.
+    pub(crate) free_classes: Vec<u32>,
+    pub(crate) dying_classes: Vec<u32>,
     pub(crate) sym_registry: HashMap<StrId, SymId>,
     pub(crate) rng: u64,
     /// Promesas rechazadas sin manejador, para avisar al anfitrion.
@@ -350,6 +355,8 @@ pub struct Runtime {
     pub(crate) realms: Vec<RealmSlot>,
     /// Realms retirados que siguen vivos mientras se alcance alguno de sus objetos.
     pub(crate) detached: Vec<u16>,
+    /// Generacion de cada hueco de `realms` (ver `RealmId`).
+    pub(crate) realm_gens: Vec<u16>,
 }
 
 pub(crate) const TICKS: u32 = 2048;
@@ -403,6 +410,8 @@ impl Runtime {
             spare_roots: Vec::new(),
             budget: None,
             classes: Vec::new(),
+            free_classes: Vec::new(),
+            dying_classes: Vec::new(),
             sym_registry: HashMap::new(),
             rng: seed,
             unhandled: Vec::new(),
@@ -425,6 +434,7 @@ impl Runtime {
             modules: Default::default(),
             realms: vec![RealmSlot::Active],
             detached: Vec::new(),
+            realm_gens: vec![0],
         };
         crate::builtins::init(&mut rt);
         rt.tmp.clear();
@@ -565,14 +575,26 @@ impl Runtime {
 
     /// Crea un realm con sus intrinsecos y su objeto global, sin activarlo.
     pub(crate) fn new_realm(&mut self) -> Option<u16> {
-        if self.realms.len() >= MAX_REALMS {
+        // Un hueco de un realm ya soltado: de el no queda ningun objeto ni clase viva.
+        // Uno que agoto sus generaciones no se reutiliza: nunca vuelve un identificador viejo.
+        let reuse = self.realms.iter().enumerate().position(|(i, r)| matches!(r, RealmSlot::Gone) && self.realm_gens[i] < u16::MAX);
+        if reuse.is_none() && self.realms.len() >= MAX_REALMS {
             return None;
         }
-        let id = self.realms.len() as u16;
+        let id = reuse.unwrap_or(self.realms.len()) as u16;
         let cur = self.heap.realm;
         let old = self.take_realm();
         self.realms[cur as usize] = RealmSlot::Parked(Box::new(old));
-        self.realms.push(RealmSlot::Active);
+        match reuse {
+            Some(i) => {
+                self.realms[i] = RealmSlot::Active;
+                self.realm_gens[i] += 1;
+            }
+            None => {
+                self.realms.push(RealmSlot::Active);
+                self.realm_gens.push(0);
+            }
+        }
         self.heap.realm = id;
         // Lo que este en uso por codigo en marcha sigue en `tmp`; lo nuevo cuelga del realm.
         let keep = self.tmp.len();
@@ -663,10 +685,13 @@ impl Runtime {
                         self.roots[i].0 = Value::UNDEFINED;
                     }
                 }
-                // Lo que el anfitrion dejo en sus clases (cierres con su estado) se suelta.
-                for c in &mut self.classes {
+                // Lo que el anfitrion dejo en sus clases (cierres con su estado) se suelta, y
+                // dejan de ser del hueco, que otro realm puede ocupar.
+                for (i, c) in self.classes.iter_mut().enumerate() {
                     if c.realm as usize == r {
                         c.retire();
+                        c.realm = DEAD_REALM;
+                        self.dying_classes.push(i as u32);
                     }
                 }
             }
@@ -771,7 +796,7 @@ impl Runtime {
             self.heap.mark(Value::sym(s));
         }
         for c in &self.classes {
-            if special && self.host_root_skipped(Some(c.realm)) {
+            if c.realm == DEAD_REALM || special && self.host_root_skipped(Some(c.realm)) {
                 continue;
             }
             self.heap.mark(Value::obj(c.proto));
@@ -804,8 +829,18 @@ impl Runtime {
                 }
                 continue;
             }
-            if let Some(f) = self.classes.get_mut(class as usize).and_then(|c| c.finalizer.as_mut()) {
+            if let Some(f) = self.class_mut(class).and_then(|c| c.finalizer.as_mut()) {
                 f(data);
+            }
+        }
+        // Las clases de los realms soltados en esta recoleccion ya no tienen objetos: sus
+        // huecos quedan libres.
+        for i in std::mem::take(&mut self.dying_classes) {
+            if let Some(c) = self.classes.get_mut(i as usize) {
+                c.finalizer = None;
+                if c.generation + 1 < crate::api::CLASS_GENS {
+                    self.free_classes.push(i);
+                }
             }
         }
     }
