@@ -255,10 +255,7 @@ impl Runner {
                     let mut out = format!("estado {:?}\npid {:?}\nincognito {:?} {:?}\n", app.s.procs.gpu.status(), app.s.procs.gpu.pid(), app.s.procs.gpu_incognito.status(), app.s.procs.gpu_incognito.pid());
                     out.push_str(&format!("tiempo_ms {}\n", app.s.started.elapsed().as_millis()));
                     out.push_str(&format!("caidas {:?}\n", app.s.procs.gpu.crash_log()));
-                    out.push_str(&format!("lento_pintar_bombear_temporizador_ventana_ms {:?}\n", app.slowest.map(|d| d.as_millis())));
-                    out.push_str(&format!("salidas_gpu {:?}\n", crate::host::media::gpu_exits()));
                     out.push_str(&format!("espera_gpu_max {}\n", app.s.procs.gpu.take_max_wait().max(app.s.procs.gpu_incognito.take_max_wait()).as_millis()));
-                    app.slowest = [Duration::ZERO; 4];
                     out.push_str(&format!("bloqueo_max {}\nvideos_gpu {}\nvideo_gpu_paquetes_fotogramas_mostrados_perdidas {:?}\n", self.max_gap.as_millis(), app.s.procs.media.gpu_players(), crate::host::media::gpu_stats()));
                     self.max_gap = Duration::ZERO;
                     for (i, win) in app.windows.iter().enumerate() {

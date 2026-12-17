@@ -216,7 +216,9 @@ impl<M: SharedBytes> Control<M> {
         self.0.store_u32(C_BLOCKED, u32::from(on));
     }
 
-    fn bump_frame_seq(&self) {
+    /// Hay un fotograma nuevo. Lo hace [`FrameWriter::publish`] y, para los que se quedan en la
+    /// GPU (que no pasan por el anillo), el reproductor al mostrarlos.
+    pub fn bump_frame_seq(&self) {
         self.0.store_u32(C_FRAME_SEQ, self.0.load_u32(C_FRAME_SEQ).wrapping_add(1));
     }
 

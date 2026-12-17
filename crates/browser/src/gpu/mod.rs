@@ -29,8 +29,9 @@ pub const ENV: &str = "RSM_GPU";
 /// cerrada): `colgado`, `hostil` (basura tras el saludo), `caida`, `sin-gpu`, `perdida` (pierde
 /// el dispositivo en la primera presentacion), `escritor` (intenta escribir en los pixeles de las
 /// ventanas; si pudiera, terminaria con 77), `ajeno` (contesta con superficies que no se pidieron)
-/// `handle` (entrega un handle que no es una superficie) y `caida-gl` (termina al recibir ordenes
-/// de WebGL, como si el controlador fallara en mitad de un dibujo).
+/// `handle` (entrega un handle que no es una superficie), `caida-gl` (termina al recibir ordenes
+/// de WebGL, como si el controlador fallara en mitad de un dibujo), `lento` (trabaja 6 s antes de
+/// saludar) y `dormido` (duerme 6 s antes de saludar).
 pub const ENV_TEST: &str = "RSM_GPU_PRUEBA";
 /// Superficies (ventanas) por proceso.
 const MAX_SURFACES: usize = 64;
@@ -59,6 +60,19 @@ fn child_main(test: Option<String>) -> ! {
         Err(_) => std::process::exit(3),
     };
     let send = |m: FromGpu| chan.send(&m.encode()).is_ok();
+    // Pruebas de arranque lento: `lento` trabaja 6 s antes de saludar (avanza, como con el
+    // equipo saturado) y `dormido` duerme 6 s (no avanza, como uno colgado).
+    match std::env::var(ENV_TEST).ok().as_deref() {
+        Some("lento") => {
+            let t = std::time::Instant::now();
+            let mut x = 0u64;
+            while t.elapsed() < Duration::from_secs(6) {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+        }
+        Some("dormido") => std::thread::sleep(Duration::from_secs(6)),
+        _ => {}
+    }
     if !send(FromGpu::Hello { version: GPU_PROTOCOL_VERSION }) {
         std::process::exit(4);
     }

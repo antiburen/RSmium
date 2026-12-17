@@ -195,9 +195,6 @@ pub struct App {
     pub windows: Vec<BrowserWindow>,
     pub s: Shared,
     pub test: Option<crate::testmode::Runner>,
-    /// Lo que mas tardo en atenderse cada clase de evento (pintar, bombear, temporizador y
-    /// ventana) desde que se leyo: para que las pruebas sepan donde se bloqueo la interfaz.
-    pub slowest: [Duration; 4],
     fast_timer: Option<TimerId>,
     session_dirty: bool,
     last_save: Instant,
@@ -229,6 +226,10 @@ fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig 
     let mut c = crate::host::gpu::GpuConfig { enabled: !opts.no_gpu && crate::host::scripts::gpu_enabled(&profile.settings.permissions), ..Default::default() };
     if opts.test_script.is_some() {
         if let Some(v) = opts.gpu_test.clone().or_else(|| std::env::var(crate::gpu::ENV_TEST).ok()) {
+            // Los arranques lentos de prueba duran segundos: el plazo sin avanzar, tambien.
+            if v == "lento" || v == "dormido" {
+                c.start_stall = Some(Duration::from_secs(2));
+            }
             c.launch_env.push((crate::gpu::ENV_TEST.into(), v.into()));
         }
         let env_block = std::env::var("RSM_GPU_BLOQUEO").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok());
@@ -312,7 +313,6 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         windows: Vec::new(),
         s,
         test: None,
-        slowest: [Duration::ZERO; 4],
         fast_timer: None,
         session_dirty: false,
         last_save: Instant::now(),
@@ -364,24 +364,14 @@ pub fn run(opts: Options, started: Instant) -> i32 {
 
 impl App {
     fn event(&mut self, el: &EventLoop, ev: Event) {
-        let t = Instant::now();
-        let kind = match ev {
+        match ev {
             Event::Window { id, event } => {
                 let Some(w) = self.windows.iter().position(|x| x.win.id() == id) else { return };
-                let kind = if matches!(event, WindowEvent::RedrawRequested) { 0 } else { 3 };
                 self.window_event(el, w, event);
-                kind
             }
-            Event::Wake => {
-                self.pump(el);
-                1
-            }
-            Event::Timer(_) => {
-                self.tick(el);
-                2
-            }
-        };
-        self.slowest[kind] = self.slowest[kind].max(t.elapsed());
+            Event::Wake => self.pump(el),
+            Event::Timer(_) => self.tick(el),
+        }
         if self.exiting {
             el.exit();
         }
