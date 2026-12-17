@@ -87,7 +87,7 @@ const PROTOCOL_VERSION: u16
 gpu: FromGpu::DeviceLost = 10 { reason: String }
 gpu: FromGpu::GlReply = 11 { context: u32, data: Bytes }
 gpu: FromGpu::Hello = 1 { version: u16 }
-gpu: FromGpu::Info = 2 { description: String, vendor: u32, device: u32, driver: u64, software: bool, dxva_h264: bool, error: String }
+gpu: FromGpu::Info = 2 { description: String, vendor: u32, device: u32, driver: u64, software: bool, dxva_h264: bool, dxva_hevc: bool, error: String }
 gpu: FromGpu::Pong = 3 { seq: u32 }
 gpu: FromGpu::Presented = 5 { surface: u32, seq: u32 }
 gpu: FromGpu::SurfaceReady = 4 { surface: u32, handle: u64 }
@@ -121,6 +121,8 @@ gpu: const MAX_GPU_VIDEOS: usize
 gpu: const MAX_SURFACE_SIDE: u32
 gpu: const MAX_VIDEO_CONFIG: usize
 gpu: const VIDEO_CODEC_H264: u8
+gpu: const VIDEO_CODEC_HEVC: u8
+gpu: const VIDEO_CODEC_MAX: u8
 gpu: const VIDEO_CODEC_VP9: u8
 gpu: enum FromGpu
 gpu: enum ToGpu
@@ -425,6 +427,7 @@ types: LoadState::Complete = 2
 types: LoadState::Failed = 3
 types: LoadState::Interactive = 1
 types: LoadState::Started = 0
+types: MediaCommand::Loop = 7 { on: bool }
 types: MediaCommand::Pause = 2 {}
 types: MediaCommand::Play = 1 {}
 types: MediaCommand::Rate = 4 { rate: f32 }
@@ -439,6 +442,7 @@ types: MediaEvent::Control = 1 { handle: u64 }
 types: MediaEvent::Ended = 7 {}
 types: MediaEvent::Error = 8 { code: u8, message: String }
 types: MediaEvent::Frames = 3 { handle: u64, len: u64, width: u32, height: u32 }
+types: MediaEvent::Looped = 9 {}
 types: MediaEvent::Metadata = 2 { duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool, seekable: bool }
 types: MediaEvent::Ready = 4 { state: u8 }
 types: MediaEvent::Seeked = 6 { seq: u32, ticks: i64 }

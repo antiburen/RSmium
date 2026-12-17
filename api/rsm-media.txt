@@ -1,4 +1,15 @@
 # Interfaz publica de rsm-media (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Bits:: fn bit(&mut self) -> Option<u32>
+Bits:: fn flag(&mut self) -> Option<bool>
+Bits:: fn left(&self) -> usize
+Bits:: fn new(data: &'a [u8]) -> Self
+Bits:: fn pos(&self) -> usize
+Bits:: fn se(&mut self) -> Option<i32>
+Bits:: fn se_range(&mut self, min: i32, max: i32) -> Option<i32>
+Bits:: fn skip(&mut self, n: usize) -> Option<()>
+Bits:: fn u(&mut self, n: u32) -> Option<u32>
+Bits:: fn ue(&mut self) -> Option<u32>
+Bits:: fn ue_max(&mut self, max: u32) -> Option<u32>
 Codec:: fn is_video(&self) -> bool
 Container:: const ALL: [Container; 6] = [Container::Mp4, Container::Mp3, Container::Adts, Container::Wav, Container::WebM, Container::Flac]
 Container:: fn detect(head: &[u8], content_type: &str, hint: &str) -> Option<Container>
@@ -25,6 +36,11 @@ Converter:: fn nv12(&self, y: &[u8], y_stride: usize, uv: &[u8], uv_stride: usiz
 Converter:: fn row(&self, y: &[u8], uv: &[u8], out: &mut [u8])
 Cover:: fn forget(&mut self, y0: usize, y1: usize)
 Cover:: fn reset(&mut self)
+Decoder:: fn drain(&mut self) -> Vec<Event>
+Decoder:: fn feed(&mut self, au: &[u8], time: i64, duration: i64) -> Result<Vec<Event>, Error>
+Decoder:: fn flush(&mut self)
+Decoder:: fn new() -> Self
+Decoder:: fn surfaces(&self) -> u8
 Demuxer:: fn next(&mut self, src: &dyn Source) -> Res<Option<Frame>>
 Demuxer:: fn open(src: &dyn Source) -> Res<Demuxer>
 Demuxer:: fn seek(&mut self, src: &dyn Source, time_ns: i64) -> Res<()>
@@ -95,6 +111,13 @@ RingWriter:: fn queued(&self) -> usize
 RingWriter:: fn write(&mut self, samples: &[f32]) -> usize
 Scaler:: fn new(src_width: usize, src_height: usize, dest: (i32, i32, i32, i32)) -> Option<Scaler>
 Scaler:: fn row(&mut self, x: i32, y: i32, out: &mut [u8], fetch: &mut dyn FnMut(usize, &mut [u8]) -> bool) -> bool
+ScalingLists:: fn parse(b: &mut Bits) -> Option<ScalingLists>
+Sps:: fn ctb_log2(&self) -> u32
+Sps:: fn is_10bit(&self) -> bool
+Sps:: fn max_poc_lsb(&self) -> i32
+Sps:: fn min_cb(&self) -> u32
+Sps:: fn pic_size_in_ctbs(&self) -> u32
+StRps:: fn num_delta_pocs(&self) -> u32
 TimeRanges:: fn add(&mut self, start: f64, end: f64)
 TimeRanges:: fn contains(&self, t: f64) -> bool
 TimeRanges:: fn end(&self, i: usize) -> Option<f64>
@@ -111,6 +134,7 @@ audio: fn energy(samples: &[f32]) -> f64
 audio: fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>)
 audio: struct Resampler
 const TICKS: i64
+element: Command::Loop(bool)
 element: Command::Pause
 element: Command::Play
 element: Command::Rate(f64)
@@ -159,6 +183,7 @@ element: Update::Buffered { ranges: Vec<(i64, i64)>, done: bool }
 element: Update::Duration(i64)
 element: Update::Ended
 element: Update::Error { code: u8, message: String }
+element: Update::Looped
 element: Update::Metadata { duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool, seekable: bool }
 element: Update::Ready(u8)
 element: Update::Seeked { seq: u32, ticks: i64 }
@@ -205,11 +230,164 @@ fmp4: struct Parser
 fmp4: struct Track
 fn to_seconds(ticks: i64) -> f64
 fn to_ticks(seconds: f64) -> i64
+hevc: Error::Unsupported(&'static str)
+hevc: Event::Configure { width: u32, height: u32, ten_bit: bool, surfaces: u8 }
+hevc: Event::Decode(Job)
+hevc: Event::Output { slot: u8, time: i64, duration: i64, crop: (u32, u32, u32, u32) }
+hevc: Job.pic_params: Vec<u8>
+hevc: Job.qmatrix: Option<Vec<u8>>, pub bitstream: Vec<u8>, pub slices: Vec<u8>,
+hevc: Job.slot: u8
+hevc: const MAX_NALS: usize
+hevc: const MAX_SURFACES: u8
+hevc: enum Error
+hevc: enum Event
+hevc: struct Decoder
+hevc: struct Job
+hevc::bits: Nal.data: &'a [u8]
+hevc::bits: Nal.kind: u8
+hevc::bits: Nal.layer: u8
+hevc::bits: Nal.tid: u8
+hevc::bits: fn ceil_log2(n: u32) -> u32
+hevc::bits: fn rbsp(nal: &[u8], max: usize) -> Vec<u8>
+hevc::bits: fn split_annexb(data: &[u8], max: usize) -> Vec<Nal<'_>>
+hevc::bits: struct Bits<'a>
+hevc::bits: struct Nal<'a>
+hevc::dxva: Current.after: &'a [u8]
+hevc::dxva: Current.before: &'a [u8]
+hevc::dxva: Current.feedback: u32
+hevc::dxva: Current.idr: bool
+hevc::dxva: Current.intra: bool
+hevc::dxva: Current.irap: bool
+hevc::dxva: Current.lt_curr: &'a [u8]
+hevc::dxva: Current.poc: i32
+hevc::dxva: Current.refs: &'a [RefEntry]
+hevc::dxva: Current.slot: u8
+hevc::dxva: Current.st_rps_bits: u32
+hevc::dxva: Current.st_rps_ref_num_delta_pocs: u32
+hevc::dxva: RefEntry.long_term: bool
+hevc::dxva: RefEntry.poc: i32
+hevc::dxva: RefEntry.slot: u8
+hevc::dxva: const PIC_PARAMS_LEN: usize
+hevc::dxva: const QMATRIX_LEN: usize
+hevc::dxva: const SLICE_LEN: usize
+hevc::dxva: fn bitstream(slices: &[&[u8]]) -> (Vec<u8>, Vec<u8>)
+hevc::dxva: fn pic_params(sps: &Sps, pps: &Pps, c: &Current) -> Vec<u8>
+hevc::dxva: fn qmatrix(l: &ScalingLists) -> Vec<u8>
+hevc::dxva: struct Current<'a>
+hevc::dxva: struct RefEntry
+hevc::ps: Pps.beta_offset_div2: i8
+hevc::ps: Pps.cabac_init_present: bool
+hevc::ps: Pps.cb_qp_offset: i8
+hevc::ps: Pps.column_width_minus1: Vec<u16>
+hevc::ps: Pps.constrained_intra_pred: bool
+hevc::ps: Pps.cr_qp_offset: i8
+hevc::ps: Pps.cu_qp_delta: bool
+hevc::ps: Pps.deblocking_disabled: bool
+hevc::ps: Pps.deblocking_override_enabled: bool
+hevc::ps: Pps.dependent_slice_segments_enabled: bool
+hevc::ps: Pps.diff_cu_qp_delta_depth: u8
+hevc::ps: Pps.entropy_coding_sync: bool
+hevc::ps: Pps.id: u8
+hevc::ps: Pps.init_qp_minus26: i8
+hevc::ps: Pps.lists_modification_present: bool
+hevc::ps: Pps.log2_parallel_merge_level_minus2: u8
+hevc::ps: Pps.loop_filter_across_slices: bool
+hevc::ps: Pps.loop_filter_across_tiles: bool
+hevc::ps: Pps.num_extra_slice_header_bits: u8
+hevc::ps: Pps.num_ref_idx_l0_default_active_minus1: u8
+hevc::ps: Pps.num_ref_idx_l1_default_active_minus1: u8
+hevc::ps: Pps.num_tile_columns_minus1: u8
+hevc::ps: Pps.num_tile_rows_minus1: u8
+hevc::ps: Pps.output_flag_present: bool
+hevc::ps: Pps.row_height_minus1: Vec<u16>
+hevc::ps: Pps.scaling_lists: Option<ScalingLists>
+hevc::ps: Pps.sign_data_hiding: bool
+hevc::ps: Pps.slice_chroma_qp_offsets_present: bool
+hevc::ps: Pps.slice_header_extension_present: bool
+hevc::ps: Pps.sps_id: u8
+hevc::ps: Pps.tc_offset_div2: i8
+hevc::ps: Pps.tiles: bool
+hevc::ps: Pps.transform_skip: bool
+hevc::ps: Pps.transquant_bypass: bool
+hevc::ps: Pps.uniform_spacing: bool
+hevc::ps: Pps.weighted_bipred: bool
+hevc::ps: Pps.weighted_pred: bool
+hevc::ps: ScalingLists.dc16: [u8; 6]
+hevc::ps: ScalingLists.dc32: [u8; 2]
+hevc::ps: ScalingLists.s16: [[u8; 64]; 6]
+hevc::ps: ScalingLists.s32: [[u8; 64]; 2]
+hevc::ps: ScalingLists.s4: [[u8; 16]; 6]
+hevc::ps: ScalingLists.s8: [[u8; 64]; 6]
+hevc::ps: SliceHeader.dependent: bool
+hevc::ps: SliceHeader.first_slice_in_pic: bool
+hevc::ps: SliceHeader.lt: Vec<(i32, bool, Option<i64>)>
+hevc::ps: SliceHeader.no_output_of_prior_pics: bool
+hevc::ps: SliceHeader.pic_output: bool
+hevc::ps: SliceHeader.poc_lsb: i32
+hevc::ps: SliceHeader.pps_id: u8
+hevc::ps: SliceHeader.slice_type: u8
+hevc::ps: SliceHeader.st_rps: StRps
+hevc::ps: Sps.amp: bool
+hevc::ps: Sps.bit_depth_chroma_minus8: u8
+hevc::ps: Sps.bit_depth_luma_minus8: u8
+hevc::ps: Sps.chroma_format_idc: u8
+hevc::ps: Sps.crop: (u32, u32, u32, u32)
+hevc::ps: Sps.height: u32
+hevc::ps: Sps.id: u8
+hevc::ps: Sps.log2_diff_max_min_cb: u8
+hevc::ps: Sps.log2_diff_max_min_pcm_cb: u8
+hevc::ps: Sps.log2_diff_max_min_tb: u8
+hevc::ps: Sps.log2_max_poc_lsb: u8
+hevc::ps: Sps.log2_min_cb_minus3: u8
+hevc::ps: Sps.log2_min_pcm_cb_minus3: u8
+hevc::ps: Sps.log2_min_tb_minus2: u8
+hevc::ps: Sps.long_term_present: bool
+hevc::ps: Sps.lt_sps: Vec<(u32, bool)>
+hevc::ps: Sps.max_dec_pic_buffering_minus1: u8
+hevc::ps: Sps.max_num_reorder_pics: u8
+hevc::ps: Sps.max_th_depth_inter: u8
+hevc::ps: Sps.max_th_depth_intra: u8
+hevc::ps: Sps.pcm: bool
+hevc::ps: Sps.pcm_bit_depth_chroma_minus1: u8
+hevc::ps: Sps.pcm_bit_depth_luma_minus1: u8
+hevc::ps: Sps.pcm_loop_filter_disabled: bool
+hevc::ps: Sps.profile_idc: u8
+hevc::ps: Sps.sao: bool
+hevc::ps: Sps.scaling_list_enabled: bool
+hevc::ps: Sps.scaling_lists: Option<ScalingLists>
+hevc::ps: Sps.separate_colour_plane: bool
+hevc::ps: Sps.st_rps: Vec<StRps>
+hevc::ps: Sps.strong_intra_smoothing: bool
+hevc::ps: Sps.temporal_mvp: bool
+hevc::ps: Sps.width: u32
+hevc::ps: StRps.bits: u32
+hevc::ps: StRps.ref_num_delta_pocs: u32
+hevc::ps: StRps.s0: Vec<(i32, bool)>
+hevc::ps: StRps.s1: Vec<(i32, bool)>
+hevc::ps: const DEFAULT_INTER: [u8; 64]
+hevc::ps: const DEFAULT_INTRA: [u8; 64]
+hevc::ps: const MAX_LT_SPS: usize
+hevc::ps: const MAX_RPS_PICS: usize
+hevc::ps: const MAX_SIDE: u32
+hevc::ps: const MAX_ST_RPS: usize
+hevc::ps: const SLICE_I: u8
+hevc::ps: fn parse_pps(rbsp: &[u8]) -> Option<Pps>
+hevc::ps: fn parse_slice_header(rbsp: &[u8], nal_type: u8, ps: impl Fn(u8) -> Option<(std::sync::Arc<Sps>, std::sync::Arc<Pps>)>) -> Option<SliceHeader>
+hevc::ps: fn parse_sps(rbsp: &[u8]) -> Option<Sps>
+hevc::ps: fn st_ref_pic_set(b: &mut Bits, idx: usize, num_sets: usize, sets: &[StRps]) -> Option<StRps>
+hevc::ps: struct Pps
+hevc::ps: struct ScalingLists
+hevc::ps: struct SliceHeader
+hevc::ps: struct Sps
+hevc::ps: struct StRps
 impl Codec
 impl Container
 impl Converter
 impl Cover
+impl Decoder
+impl Default for Decoder
 impl Default for Element
+impl Default for ScalingLists
 impl Demuxer
 impl Element
 impl Error
@@ -223,9 +401,13 @@ impl Parser
 impl Refusal
 impl Resampler
 impl Scaler
+impl ScalingLists
 impl SharedBytes for LocalBytes
+impl Sps
+impl StRps
 impl TimeRanges
 impl Track
+impl<'a> Bits<'a>
 impl<M: SharedBytes> Control<M>
 impl<M: SharedBytes> FrameReader<M>
 impl<M: SharedBytes> FrameWriter<M>
@@ -254,6 +436,10 @@ mime::codec: const VP9: &str
 mod audio
 mod element
 mod fmp4
+mod hevc
+mod hevc::bits
+mod hevc::dxva
+mod hevc::ps
 mod mime
 mod mime::codec
 mod ranges
