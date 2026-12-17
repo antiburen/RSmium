@@ -151,11 +151,15 @@ impl Medias {
         self.map.get(&n).map(|m| (m.el.width, m.el.height)).filter(|s| s.0 > 0 && s.1 > 0)
     }
 
-    /// Reproductor de `n` si ya ha publicado algun fotograma: se puede componer fuera. Antes no
-    /// se abre hueco, que el anfitrion llenaria de negro: un video sin `poster` que aun no tiene
-    /// imagen (o que fallo antes de tenerla) no tapa lo que hay debajo, como en Chrome.
+    /// Reproductor de `n` si ya ha mostrado algun fotograma (en el anillo o, si se decodifica en
+    /// la GPU, solo contado): se puede componer fuera. Antes no se abre hueco, que el anfitrion
+    /// llenaria de negro: un video sin `poster` que aun no tiene imagen (o que fallo antes de
+    /// tenerla) no tapa lo que hay debajo, como en Chrome.
     pub fn overlay_player(&self, n: NodeId) -> Option<u32> {
-        self.map.get(&n).filter(|m| m.frames.as_ref().is_some_and(|f| f.peek().is_some())).and_then(|m| m.player)
+        self.map
+            .get(&n)
+            .filter(|m| m.frames.as_ref().is_some_and(|f| f.peek().is_some()) || m.control.as_ref().is_some_and(|c| c.frame_seq() != 0))
+            .and_then(|m| m.player)
     }
 
     pub fn set_overlay(&mut self, n: NodeId, on: bool) {
