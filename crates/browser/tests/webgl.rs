@@ -120,6 +120,10 @@ impl Drop for Outcome {
 }
 
 fn run(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool) -> Outcome {
+    run_env(tag, script, gpu_test, no_gpu, Vec::new())
+}
+
+fn run_env(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool, renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Outcome {
     let dir = std::env::temp_dir().join(format!("rsmium-webgl-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
@@ -134,6 +138,7 @@ fn run(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool) -> Outcome
         no_gpu,
         webgl2: tag == "three" && std::env::var_os("WEBGL_THREE_WEBGL2").is_some(),
         incognito: tag.contains("incognito"),
+        renderer_env,
         urls: vec!["rsm://ajustes/".into()],
         ..Options::default()
     };
@@ -432,7 +437,16 @@ fn video_page_server(data: Vec<u8>) -> u16 {
                     .lines()
                     .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string))
                     .and_then(|r| r.split('-').next()?.parse::<usize>().ok());
-                let (ct, body): (&str, &[u8]) = if path == "/v.mp4" { ("video/mp4", &data[..]) } else { ("text/html; charset=utf-8", VIDEO_PAGE.as_bytes()) };
+                let (ct, body): (&str, &[u8]) = if path == "/v.mp4" {
+                    ("video/mp4", &data[..])
+                } else if path.starts_with("/propio") {
+                    // Control: una pagina con su propio video que tambien sondea.
+                    ("text/html; charset=utf-8", VIDEO_PAGE.as_bytes())
+                } else if path.starts_with("/sonda") {
+                    ("text/html; charset=utf-8", b"<!doctype html><p>sonda".as_slice())
+                } else {
+                    ("text/html; charset=utf-8", VIDEO_PAGE.as_bytes())
+                };
                 let head = match range {
                     Some(start) if ct == "video/mp4" && start < body.len() => {
                         let part = &body[start..];
@@ -507,4 +521,44 @@ fn video_decoded_on_the_gpu_draws_on_a_2d_canvas() {
 fn video_in_incognito_uploads_and_draws() {
     video_upload("video-incognito", None, "");
     video_upload("video-incognito-2d", None, "#2d");
+}
+
+/// Aislamiento de los videos de la GPU: mientras una pagina reproduce un video que se decodifica
+/// en la GPU, otras paginas (de otro origen y del mismo origen en otra ventana) cuyo renderer
+/// pide fotogramas nombrando reproductores que no son suyos (los vecinos y numeros al azar), por
+/// `VideoTexture` y por `VideoPixels`, no obtienen nada y siempre reciben respuesta.
+#[test]
+fn other_pages_cannot_read_a_gpu_video() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let victim = video_page_server(quadrants_clip("victima"));
+    let other = video_page_server(Vec::new());
+    // La victima es tambien el control: su pagina sondea con la misma sonda y lee su propio video
+    // (asi la sonda detectaria una fuga); despues, las otras paginas no leen nada.
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{victim}/propio/sonda-video\nesperar_carga\nesperar_titulo sonda: 90\ntitulo titulos.txt\ngpu gpu.txt\n\
+         tecla ctrl+n\nesperar 1000\nventana 1\nnavegar http://127.0.0.1:{other}/sonda-video\nesperar_carga\nesperar_titulo sonda: 90\ntitulo titulos.txt\n\
+         ventana 0\ngpu gpu.txt\ntecla ctrl+n\nesperar 1000\nventana 2\nnavegar http://127.0.0.1:{victim}/sonda-video\nesperar_carga\nesperar_titulo sonda: 90\ntitulo titulos.txt\n\
+         ventana 0\ngpu gpu.txt\nsalir\n"
+    );
+    let env = vec![("RSM_PRUEBA_SONDA_VIDEO".into(), "1".into())];
+    let o = run_env("video-sonda", &s, None, false, env);
+    assert_eq!(o.code, 0);
+    let t = o.titles();
+    println!("{t:?}");
+    assert_eq!(t.len(), 3, "{t:?}");
+    let own: u32 = t[0].strip_prefix("sonda:").and_then(|x| x.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+    assert!(own >= 1 && t[0].ends_with(" 0 140"), "control (su propio video): {}", t[0]);
+    // 70 reproductores (del 0 al 64, que incluyen el de la victima, y cinco al azar) por 2 caminos:
+    // ninguno da pixeles y todos contestan.
+    assert_eq!(t[1], "sonda:0 0 140", "otro origen");
+    assert_eq!(t[2], "sonda:0 0 140", "mismo origen, otra ventana");
+    // El video de la victima seguia en la GPU mientras tanto (si no, la sonda no probaria nada).
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert!(gpu.contains("videos_gpu 1"), "{gpu}");
 }

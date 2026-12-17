@@ -336,6 +336,16 @@ fn hostile_main() -> ! {
         "pagina_ajena" => {
             send(&fetch(page + 1000, doc, 1, "https://example.org/", vec![]));
         }
+        // Peticiones de video ya resueltas (flujo y fotograma del proceso de GPU): solo las crea el
+        // navegador; un renderer que las manda miente.
+        "video_resuelto" => {
+            let r = rsm_webgl::gl::remote::Request::VideoTextureAt { stream: 1, frame: 1, target: 0x0DE1, level: 0, flip: false };
+            send(&ToBrowser::Gl { page, doc, ctx: 1, data: rsm_protocol::Bytes(r.encode()) });
+        }
+        "video_pixeles_resuelto" => {
+            let r = rsm_webgl::gl::remote::Request::VideoPixelsAt { stream: 1, frame: 1 };
+            send(&ToBrowser::Gl { page, doc, ctx: u32::MAX, data: rsm_protocol::Bytes(r.encode()) });
+        }
         "doc_futuro" => {
             send(&fetch(page, doc + 5, 1, "https://example.org/", vec![]));
         }
@@ -469,6 +479,10 @@ fn hostile_invalid_messages_are_killed() {
     assert!(v[0].contains("ajena"), "{v:?}");
     let v = expect_killed("doc_futuro");
     assert!(v[0].contains("documento"), "{v:?}");
+    let v = expect_killed("video_resuelto");
+    assert!(v[0].contains("video ya resuelta"), "{v:?}");
+    let v = expect_killed("video_pixeles_resuelto");
+    assert!(v[0].contains("video ya resuelta"), "{v:?}");
 }
 
 #[test]

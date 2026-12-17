@@ -94,6 +94,8 @@ pub struct Options {
     pub gpu_block_vendor: Option<u32>,
     /// `--webgl2`: activa WebGL 2, oculto por defecto mientras no este completo.
     pub webgl2: bool,
+    /// Pruebas: variables de entorno de mas para los renderers.
+    pub renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
 
 /// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
@@ -274,7 +276,13 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         // El formulario local de las pruebas va por http://127.0.0.1.
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
-        launch_env: if opts.webgl2 { vec![(crate::renderer::webgl::ENV_WEBGL2.into(), "1".into())] } else { Vec::new() },
+        launch_env: {
+            let mut env = opts.renderer_env.clone();
+            if opts.webgl2 {
+                env.push((crate::renderer::webgl::ENV_WEBGL2.into(), "1".into()));
+            }
+            env
+        },
         ..HostConfig::default()
     };
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());

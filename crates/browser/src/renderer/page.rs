@@ -870,6 +870,19 @@ impl PageEngine for Engine {
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
+            // Solo pruebas: sonda de aislamiento de los videos (ver `webgl::ENV_PROBE`).
+            if response.url.ends_with("/sonda-video")
+                && std::env::var_os(super::webgl::ENV_PROBE).is_some()
+                && let Some(link) = super::webgl::link()
+            {
+                let page = host.page();
+                let control = response.url.contains("/propio/");
+                std::thread::spawn(move || {
+                    // Despues de que el documento ponga su propio titulo.
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    link.probe_foreign_videos(page, doc, control);
+                });
+            }
             s.out.clear();
             s.local.clear();
             (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);
