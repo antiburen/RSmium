@@ -196,12 +196,12 @@ impl Gpu {
                 }
                 vec![]
             }
-            ToGpu::Present { surface, seq, width, height, damage, videos } => {
+            ToGpu::Present { surface, seq, width, height, full, damage, videos } => {
                 if self.mode == Mode::Lose {
                     // Prueba: como si el controlador se hubiera reiniciado.
                     return vec![FromGpu::DeviceLost { reason: "dispositivo perdido (prueba)".into() }];
                 }
-                let _ = self.present(surface, width, height, &damage, &videos);
+                let _ = self.present(surface, width, height, full, &damage, &videos);
                 vec![FromGpu::Presented { surface, seq }]
             }
             ToGpu::DestroySurface { surface } => {
@@ -216,7 +216,7 @@ impl Gpu {
         }
     }
 
-    fn present(&mut self, surface: u32, width: u32, height: u32, damage: &[Rect], videos: &[VideoLayer]) -> std::io::Result<()> {
+    fn present(&mut self, surface: u32, width: u32, height: u32, full: bool, damage: &[Rect], videos: &[VideoLayer]) -> std::io::Result<()> {
         let Some(s) = self.surfaces.get_mut(&surface) else { return Ok(()) };
         if (s.width, s.height) != (width, height) {
             s.producer.resize(width, height)?;
@@ -227,7 +227,7 @@ impl Gpu {
         if (*pw, *ph) != (width, height) {
             return Ok(());
         }
-        let full = s.stale || damage.is_empty() || damage.len() > MAX_GPU_DAMAGE;
+        let full = s.stale || full || damage.len() > MAX_GPU_DAMAGE;
         let rects: Vec<Rect> = if full { vec![Rect::new(0, 0, width as i32, height as i32)] } else { damage.iter().filter_map(|r| r.clip(width, height)).collect() };
         for r in &rects {
             self.device.upload_rect_shared(&s.content, shm, 0, width as usize * 4, r.x as u32, r.y as u32, r.width as u32, r.height as u32)?;

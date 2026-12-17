@@ -29,6 +29,24 @@ fn copy_rows(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: us
     }
 }
 
+/// Deja transparentes los pixeles de `r` en los que la pagina es transparente (el hueco de un
+/// video) y que ninguna capa de la interfaz tapa.
+fn punch(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: usize, r: &SRect, overlays: &[SRect]) {
+    for y in r.y..r.y + r.height {
+        for x in r.x..r.x + r.width {
+            if overlays.iter().any(|o| o.x <= x && x < o.x + o.width && o.y <= y && y < o.y + o.height) {
+                continue;
+            }
+            let from = ((y - origin.1) as usize * img.width as usize + (x - origin.0) as usize) * 4;
+            if img.data.get(from + 3) == Some(&0)
+                && let Some(d) = px.get_mut(y as usize * stride + x as usize * 4..y as usize * stride + x as usize * 4 + 4)
+            {
+                d.copy_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+}
+
 /// Lo mas que se sigue viendo el documento anterior mientras la pagina nueva no pinta (el
 /// mismo tope con que el renderer retiene el primer pintado).
 const HOLD: std::time::Duration = std::time::Duration::from_secs(5);
@@ -41,9 +59,10 @@ impl BrowserWindow {
         if self.w == 0 || self.h == 0 {
             return;
         }
-        if !self.full_damage && self.damage.is_empty() && self.page_damage.is_empty() {
+        if !self.full_damage && self.damage.is_empty() && self.page_damage.is_empty() && !self.gpu_video_dirty {
             return;
         }
+        self.gpu_video_dirty = false;
         self.sync_gpu(sh);
         self.third_party = super::pages::third_party_state(self, sh);
         self.compute_layout(sh.profile.settings.show_bookmarks_bar, sh.profile.settings.show_home_button, sh.has_downloads(self.incognito));
@@ -82,16 +101,32 @@ impl BrowserWindow {
         let page = self.tab().page;
         let videos = page.map_or(&[][..], |p| sh.procs.videos(p));
         let (w, h) = (self.w, self.h);
+        // Videos que compone el proceso de GPU debajo de la ventana (solo si esta presenta por GPU).
+        let offset = |r: rsm_protocol::Rect| rsm_protocol::Rect::new(r.x + cx, r.y + cy, r.width, r.height);
+        let gpu_layers: Vec<(rsm_protocol::PlayerId, rsm_protocol::gpu::VideoLayer)> = match (&self.gpu, page, &content) {
+            (Some(_), Some(page), Some(_)) => videos
+                .iter()
+                .filter_map(|v| {
+                    let (stream, frame) = sh.procs.media.gpu_layer(page, v.player)?;
+                    let a = offset(v.area);
+                    let area = SRect::new(a.x, a.y, a.width, a.height).intersect(&port)?;
+                    Some((v.player, rsm_protocol::gpu::VideoLayer { stream, frame, dest: offset(v.dest), area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height) }))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let on_gpu: Vec<rsm_protocol::PlayerId> = gpu_layers.iter().map(|l| l.0).collect();
+        let overlays = self.overlays.clone();
         let paint = |px: &mut [u8]| {
             if let Some(img) = &content {
                 for r in &direct {
                     // Un video tapa toda la zona: se compone directamente, sin copiar antes.
                     let covered = |v: &rsm_protocol::VideoRect| [v.area, v.dest].iter().all(|a| a.x + cx <= r.x && a.y + cy <= r.y && a.x + a.width + cx >= r.x + r.width && a.y + a.height + cy >= r.y + r.height);
-                    if !videos.iter().any(covered) {
+                    if !videos.iter().filter(|v| !on_gpu.contains(&v.player)).any(covered) {
                         copy_rows(img, (cx, cy), px, stride, r);
                     }
                     if let Some(page) = page {
-                        sh.procs.composite_videos(page, (r.x - cx, r.y - cy, r.width, r.height), px, stride, (cx, cy));
+                        sh.procs.composite_videos_except(page, (r.x - cx, r.y - cy, r.width, r.height), px, stride, (cx, cy), &on_gpu);
                     }
                 }
             }
@@ -99,10 +134,21 @@ impl BrowserWindow {
                 let irects: Vec<rsm_gfx::IRect> = ui.iter().map(|r| rsm_gfx::IRect::new(r.x, r.y, r.width, r.height)).collect();
                 sh.raster.render(list, px, w, h, stride, &irects);
             }
+            // Donde la pagina deja ver un video de la GPU y la interfaz no tapa, transparente:
+            // el proceso de GPU pone el video debajo.
+            if let Some(img) = &content {
+                for (_, l) in &gpu_layers {
+                    let area = SRect::new(l.area.x, l.area.y, l.area.width, l.area.height);
+                    for r in changed.iter().filter_map(|c| c.intersect(&area)) {
+                        punch(img, (cx, cy), px, stride, &r, &overlays);
+                    }
+                }
+            }
         };
+        let layers: Vec<rsm_protocol::gpu::VideoLayer> = gpu_layers.iter().map(|l| l.1).collect();
         match &mut self.gpu {
             Some(g) => {
-                if g.draw(w, h, &changed, &[], paint).is_err() {
+                if g.draw(w, h, &changed, &layers, paint).is_err() {
                     // El proceso de GPU fallo o no llego a tiempo: de vuelta a GDI en el acto,
                     // repintando todo, y otro intento dentro de un rato.
                     self.gpu = None;

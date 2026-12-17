@@ -457,6 +457,18 @@ impl App {
                 w.win.request_redraw();
             }
         }
+        // El video solo se decodifica en la GPU mientras una ventana normal la usa para presentar.
+        let composing = self.windows.iter().any(|w| !w.incognito && w.gpu.is_some());
+        self.s.procs.media.set_gpu_compositing(composing);
+        // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU.
+        let shown: Vec<(rsm_protocol::PageId, rsm_protocol::PlayerId)> = self
+            .windows
+            .iter()
+            .filter(|w| !w.incognito && w.gpu.is_some())
+            .filter_map(|w| w.tab().page)
+            .flat_map(|page| self.s.procs.videos(page).iter().map(move |v| (page, v.player)))
+            .collect();
+        self.s.procs.media.reconcile(|page, player| shown.contains(&(page, player)));
     }
 
     fn tick(&mut self, el: &EventLoop) {
@@ -1328,6 +1340,13 @@ impl App {
                 if active {
                     let win = &mut self.windows[w];
                     let (cx, cy, _, _) = win.layout.content_px;
+                    // Todos los videos de la pagina estan en la GPU: basta presentar de nuevo.
+                    let videos = self.s.procs.videos(page);
+                    if win.gpu.is_some() && !videos.is_empty() && videos.iter().all(|v| self.s.procs.media.gpu_layer(page, v.player).is_some()) {
+                        win.gpu_video_dirty = true;
+                        win.win.request_redraw();
+                        return;
+                    }
                     // Solo el rectangulo del video: ni la pagina ni la interfaz se vuelven a pintar.
                     win.damage_page(self.s.procs.videos(page).iter().map(|v| rsm_sys::window::Rect::new(v.area.x + cx, v.area.y + cy, v.area.width, v.area.height)));
                 }

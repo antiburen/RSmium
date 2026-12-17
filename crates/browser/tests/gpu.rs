@@ -200,6 +200,8 @@ salir
     let pid = |s: &str, w: usize| s.lines().find(|l| l.starts_with(&format!("ventana {w} "))).and_then(|l| l.rsplit(' ').next()?.parse::<u32>().ok());
     assert_ne!(pid(&r[0], 0), pid(&r[2], 0), "debe ser otro proceso");
     // Incognito tiene su propio proceso de GPU: el normal nunca ve sus pixeles.
+    // Sin ventanas de incognito su proceso de GPU no existe (no gasta memoria).
+    assert!(r[2].contains("incognito Idle None"), "{}", r[2]);
     assert!(r[3].contains("ventana 1 incognito gpu"), "{}", r[3]);
     assert_ne!(pid(&r[3], 0), pid(&r[3], 1), "incognito no comparte proceso de GPU");
     assert!(max_block(&o) < MAX_BLOCK_MS, "la interfaz se bloqueo {} ms", max_block(&o));
@@ -287,3 +289,137 @@ salir
     }
 }
 
+
+// ---------------------------------------------------------------------------------------
+// Video por DXVA en el proceso de GPU
+// ---------------------------------------------------------------------------------------
+
+/// Video H.264 de 4 s, 640x360, que cambia de brillo cada segundo (sin audio).
+fn clip() -> Vec<u8> {
+    use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-video-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clip.mp4");
+    let mut w = MediaWriter::create(&path).unwrap();
+    let v = w.add_h264(640, 360, 30, 1_500_000).unwrap();
+    let dur = TICKS_PER_SECOND / 30;
+    for f in 0..120u32 {
+        let mut frame = vec![128u8; 640 * 360 * 3 / 2];
+        for (i, p) in frame[..640 * 360].iter_mut().enumerate() {
+            *p = (60 + (f / 30) * 40) as u8 + ((i % 640) / 64) as u8;
+        }
+        w.write(v, &frame, i64::from(f) * dur, dur).unwrap();
+    }
+    w.finish().unwrap();
+    let data = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    data
+}
+
+/// Servidor local con una pagina que reproduce el video en bucle y en silencio.
+fn video_server(data: Vec<u8>) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let data = std::sync::Arc::new(data);
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let data = data.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let range = req.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string)).and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                let (ct, body): (&str, &[u8]) = if path == "/v.mp4" {
+                    ("video/mp4", &data[..])
+                } else {
+                    ("text/html; charset=utf-8", b"<!doctype html><body style='margin:0'><video src='/v.mp4' autoplay muted loop width=640 height=360></video></body>".as_slice())
+                };
+                let head = match range.filter(|r| ct == "video/mp4" && *r < body.len()) {
+                    Some(r) => format!("HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Range: bytes {r}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len() - 1, body.len(), body.len() - r),
+                    None => format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()),
+                };
+                let from = range.filter(|_| ct == "video/mp4").unwrap_or(0).min(body.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(&body[from..]));
+            });
+        }
+    });
+    port
+}
+
+fn counters(report: &str) -> [u32; 4] {
+    let line = report.lines().find_map(|l| l.strip_prefix("video_gpu_paquetes_fotogramas_mostrados_perdidas ")).unwrap_or("[0, 0, 0, 0]");
+    let v: Vec<u32> = line.trim_matches(|c| c == '[' || c == ']').split(", ").filter_map(|x| x.parse().ok()).collect();
+    [v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(0), v.get(2).copied().unwrap_or(0), v.get(3).copied().unwrap_or(0)]
+}
+
+/// El video H.264 se decodifica en el proceso de GPU y se compone alli, sin pasar por la CPU;
+/// si el proceso de GPU muere, el reproductor sigue por software y la imagen no se va.
+#[test]
+fn video_decodes_on_gpu_and_survives_its_crash() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_server(clip());
+    let script = "esperar_gpu
+esperar 4000
+gpu gpu.txt
+capturar a.png
+esperar 1000
+gpu gpu.txt
+gpu_matar
+esperar 1500
+capturar b.png
+gpu gpu.txt
+esperar 1000
+esperar_gpu
+esperar 4000
+gpu gpu.txt
+capturar c.png
+salir
+";
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-video", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(dir.join("guion.txt"), script).unwrap();
+    let opts = Options {
+        profile_dir: Some(dir.join("perfil")),
+        custom_profile: true,
+        test_script: Some(dir.join("guion.txt")),
+        window_size: Some((900, 600)),
+        child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+        urls: vec![format!("http://127.0.0.1:{port}/")],
+        ..Options::default()
+    };
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let t = Instant::now();
+    let code = rsmium::app::run(opts, Instant::now());
+    let o = Outcome { dir, code, elapsed: t.elapsed() };
+    drop(_g);
+    assert_not_hung(&o, script);
+    let r = o.reports();
+    println!("{r:#?}");
+    assert_eq!(r.len(), 4);
+    let (c0, c1) = (counters(&r[0]), counters(&r[1]));
+    assert!(r[0].contains("videos_gpu 1"), "el video debe decodificarse en el proceso de GPU: {}", r[0]);
+    assert!(c1[1] > c0[1] && c1[2] > c0[2], "debe seguir decodificando y mostrando en la GPU: {c0:?} -> {c1:?}");
+    assert!(c1[2] >= 20, "unos 30 fotogramas por segundo mostrados: {c1:?}");
+    // Tras la caida, por software (videos_gpu 0) y la ventana pintada; luego vuelve a la GPU.
+    assert!(r[2].contains("videos_gpu 0"), "{}", r[2]);
+    assert!(r[3].contains("videos_gpu 1"), "relanzado, el video vuelve a la GPU: {}", r[3]);
+    for n in ["a.png", "b.png", "c.png"] {
+        assert!(o.painted(n), "{n} sin pintar");
+    }
+    assert!(max_block(&o) < MAX_BLOCK_MS, "la interfaz se bloqueo {} ms", max_block(&o));
+}

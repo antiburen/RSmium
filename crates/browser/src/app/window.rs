@@ -193,6 +193,8 @@ pub struct BrowserWindow {
     pub gpu_pending: Option<crate::host::gpu::GpuPending>,
     /// Tras un fallo de esta ventana, cuando volver a intentarlo.
     pub gpu_retry: Option<Instant>,
+    /// Solo cambio un fotograma de video que compone el proceso de GPU: se presenta sin pintar.
+    pub gpu_video_dirty: bool,
     pub incognito: bool,
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -294,6 +296,7 @@ impl BrowserWindow {
             gpu_epoch: None,
             gpu_pending: None,
             gpu_retry: None,
+            gpu_video_dirty: false,
             page_focus: None,
         }
     }

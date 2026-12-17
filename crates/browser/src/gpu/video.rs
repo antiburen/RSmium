@@ -45,14 +45,26 @@ fn clip(s: &str) -> String {
     s.chars().take(200).collect()
 }
 
+/// Punto de entrada de la decodificacion por hardware: un decodificador de Media Foundation
+/// sobre el dispositivo del proceso de GPU para `codec` (`VIDEO_CODEC_*`). Para anadir un codec
+/// basta con devolver aqui su decodificador (que debe entregar fotogramas NV12 en texturas DXGI,
+/// como [`VideoDecoder::h264_gpu`]); todo lo demas (copias, numeros de fotograma, composicion)
+/// no depende del codec.
+pub fn open_decoder(codec: u8, width: u32, height: u32, config: &[u8], dev: &Device) -> std::io::Result<VideoDecoder> {
+    match codec {
+        rsm_protocol::gpu::VIDEO_CODEC_H264 => VideoDecoder::h264_gpu(width, height, config, dev),
+        _ => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "codec sin decodificador por hardware")),
+    }
+}
+
 impl Videos {
     pub fn handle(&mut self, dev: &Device, m: ToGpu) -> Vec<FromGpu> {
         match m {
-            ToGpu::VideoOpen { stream, width, height, config } => {
+            ToGpu::VideoOpen { stream, codec, width, height, config } => {
                 if self.streams.len() >= MAX_STREAMS && !self.streams.contains_key(&stream) {
                     return vec![FromGpu::VideoOpened { stream, ok: false, message: "demasiados videos".into() }];
                 }
-                match VideoDecoder::h264_gpu(width, height, &config.0, dev) {
+                match open_decoder(codec, width, height, &config.0, dev) {
                     Ok(dec) => {
                         self.streams.insert(stream, Stream { dec, generation: 0, next: 1, frames: VecDeque::new(), free: Vec::new(), shown: None });
                         vec![FromGpu::VideoOpened { stream, ok: true, message: String::new() }]

@@ -30,6 +30,11 @@ pub const MAX_GPU_VIDEOS: usize = 16;
 pub const MAX_VIDEO_CONFIG: usize = 64 << 10;
 /// Lado maximo de una superficie de ventana.
 pub const MAX_SURFACE_SIDE: u32 = 16_384;
+/// Codecs que se pueden pedir al proceso de GPU ([`ToGpu::VideoOpen`]).
+pub const VIDEO_CODEC_H264: u8 = 1;
+/// Reservado para VP9 por DXVA (lo conecta el modulo de WebM).
+pub const VIDEO_CODEC_VP9: u8 = 2;
+
 /// Texto libre (descripcion del adaptador, errores).
 pub const MAX_GPU_TEXT: usize = 256;
 
@@ -56,11 +61,13 @@ wire_enum! {
         /// Memoria compartida (valida en el proceso de GPU, de solo lectura) con los pixeles BGRA
         /// premultiplicados de la ventana, `width * 4` bytes por fila.
         Pixels = 3 { surface: u32, handle: u64, len: u64, width: u32, height: u32 },
-        /// Sube las zonas danadas (vacio = todo), compone los videos debajo y presenta.
-        Present = 4 { surface: u32, seq: u32, width: u32, height: u32, damage: Vec<Rect>, videos: Vec<VideoLayer> },
+        /// Sube las zonas danadas (todo si `full`), compone los videos debajo y presenta. Sin
+        /// zonas y sin `full` solo cambian los videos.
+        Present = 4 { surface: u32, seq: u32, width: u32, height: u32, full: bool, damage: Vec<Rect>, videos: Vec<VideoLayer> },
         DestroySurface = 5 { surface: u32 },
-        /// Decodificador H.264 por hardware. `config`: SPS y PPS con codigos de inicio.
-        VideoOpen = 6 { stream: u32, width: u32, height: u32, config: Bytes },
+        /// Decodificador por hardware. `codec`: `VIDEO_CODEC_*`. `config`: para H.264, SPS y PPS
+        /// con codigos de inicio; para otros codecs, lo que defina su decodificador.
+        VideoOpen = 6 { stream: u32, codec: u8, width: u32, height: u32, config: Bytes },
         /// Muestra comprimida (Annex B). `generation` cambia con cada salto.
         VideoPacket = 7 { stream: u32, generation: u32, time: i64, duration: i64, key: bool, data: Bytes },
         /// Descarta lo pendiente (salto); lo siguiente es de `generation`.
@@ -154,8 +161,8 @@ impl ToGpu {
                 side(*width) && side(*height) && damage.len() <= MAX_GPU_DAMAGE && damage.iter().all(rect) && videos.len() <= MAX_GPU_VIDEOS && videos.iter().all(|v| rect(&v.dest) && rect(&v.area)),
                 "presentacion",
             ),
-            ToGpu::VideoOpen { width, height, config, .. } => {
-                check((1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && config.0.len() <= MAX_VIDEO_CONFIG, "video")
+            ToGpu::VideoOpen { codec, width, height, config, .. } => {
+                check((VIDEO_CODEC_H264..=VIDEO_CODEC_VP9).contains(codec) && (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && config.0.len() <= MAX_VIDEO_CONFIG, "video")
             }
             ToGpu::VideoPacket { time, duration, data, .. } => check(*time >= 0 && *duration >= 0 && data.0.len() <= MAX_GPU_PACKET && !data.0.is_empty(), "paquete"),
             ToGpu::GlCommands { data, .. } => check(data.0.len() <= MAX_GL_COMMANDS, "ordenes de WebGL"),
@@ -199,8 +206,8 @@ mod tests {
             ToGpu::Ping { seq: 1 },
             ToGpu::CreateSurface { surface: 1, width: 800, height: 600 },
             ToGpu::Pixels { surface: 1, handle: 9, len: 800 * 600 * 4, width: 800, height: 600 },
-            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, damage: vec![Rect::new(1, 2, 3, 4)], videos: vec![layer] },
-            ToGpu::VideoOpen { stream: 4, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1, 0x67]) },
+            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![Rect::new(1, 2, 3, 4)], videos: vec![layer] },
+            ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1, 0x67]) },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: 0, duration: 333_333, key: true, data: Bytes(vec![1]) },
             ToGpu::VideoRelease { stream: 4, frame: 7 },
             ToGpu::GlCommands { context: 1, data: Bytes(vec![]) },
@@ -211,10 +218,10 @@ mod tests {
         for bad in [
             ToGpu::CreateSurface { surface: 1, width: 0, height: 10 },
             ToGpu::Pixels { surface: 1, handle: 9, len: 10, width: 800, height: 600 },
-            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, damage: vec![Rect::new(0, 0, -1, 4)], videos: vec![] },
-            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, damage: vec![], videos: vec![layer; MAX_GPU_VIDEOS + 1] },
+            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![Rect::new(0, 0, -1, 4)], videos: vec![] },
+            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![], videos: vec![layer; MAX_GPU_VIDEOS + 1] },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: -1, duration: 0, key: true, data: Bytes(vec![1]) },
-            ToGpu::VideoOpen { stream: 4, width: 100_000, height: 1080, config: Bytes(vec![]) },
+            ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 100_000, height: 1080, config: Bytes(vec![]) },
         ] {
             assert!(ToGpu::decode(&bad.encode()).is_err(), "{bad:?}");
         }

@@ -83,6 +83,8 @@ pub struct AdapterInfo {
 pub enum GpuStatus {
     /// Apagada en la configuracion.
     Off,
+    /// Activada pero sin lanzar: se lanza cuando la primera ventana la necesita (incognito).
+    Idle,
     Starting,
     Running(AdapterInfo),
     /// No disponible en esta sesion, y por que.
@@ -142,7 +144,8 @@ pub(crate) struct Inner {
     epoch: AtomicU32,
 }
 
-/// El proceso de GPU del navegador.
+/// El proceso de GPU del navegador (se clona barato: todos los clones son el mismo).
+#[derive(Clone)]
 pub struct GpuHost {
     inner: Arc<Inner>,
 }
@@ -151,7 +154,11 @@ impl GpuHost {
     /// `start`: lanzarlo ya (perfil normal) o solo cuando haga falta ([`Self::ensure_started`],
     /// incognito, que tiene su propio proceso).
     pub fn new(cfg: GpuConfig, waker: Waker, start: bool) -> GpuHost {
-        let status = if cfg.enabled { GpuStatus::Starting } else { GpuStatus::Off };
+        let status = match (cfg.enabled, start) {
+            (false, _) => GpuStatus::Off,
+            (true, true) => GpuStatus::Starting,
+            (true, false) => GpuStatus::Idle,
+        };
         let inner = Arc::new(Inner {
             cfg: Mutex::new(cfg),
             state: Mutex::new(State { status, proc: None, crashes: Vec::new(), launching: false }),
@@ -216,10 +223,10 @@ impl GpuHost {
     }
 
     /// Abre un decodificador de video en el proceso de GPU. Sus mensajes van a `sink`.
-    pub fn open_video(&self, stream: u32, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool {
+    pub fn open_video(&self, stream: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool {
         let Some(p) = self.process() else { return false };
         lock(&p.videos).insert(stream, sink);
-        p.send(&ToGpu::VideoOpen { stream, width, height, config: Bytes(config) })
+        p.send(&ToGpu::VideoOpen { stream, codec, width, height, config: Bytes(config) })
     }
 
     /// Orden de video para un flujo abierto con [`Self::open_video`].
@@ -596,10 +603,11 @@ impl GpuWindow {
                 shm.write(at, &self.buf[at..at + r.width as usize * 4])?;
             }
         }
-        let damage: Vec<Rect> = if full || rects.len() > rsm_protocol::gpu::MAX_GPU_DAMAGE { Vec::new() } else { rects.iter().map(|r| Rect::new(r.x, r.y, r.width, r.height)).collect() };
+        let full = full || rects.len() > rsm_protocol::gpu::MAX_GPU_DAMAGE;
+        let damage: Vec<Rect> = if full { Vec::new() } else { rects.iter().map(|r| Rect::new(r.x, r.y, r.width, r.height)).collect() };
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
-        if !self.proc.send(&ToGpu::Present { surface: self.id, seq, width, height, damage, videos: videos.to_vec() }) {
+        if !self.proc.send(&ToGpu::Present { surface: self.id, seq, width, height, full, damage, videos: videos.to_vec() }) {
             return Err(std::io::Error::other("proceso de GPU terminado"));
         }
         // Se espera a que lo suba: hasta entonces no se puede volver a escribir la memoria.

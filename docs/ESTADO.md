@@ -104,7 +104,12 @@ tranquilo Chrome bajó a 33 %; el ruido entre tandas es de varios puntos. Lo que
   del vídeo (FFmpeg en Chrome gasta unos 10 para todo su renderer) y el resto demultiplexar, el audio y copiar cada fotograma
   a la memoria compartida.
 
-Decodificar y componer por GPU (no hecho; diseño, prototipo y medidas en `docs/GPU.md`: Direct3D solo funciona con
+Con el proceso de GPU (activado por defecto), el H.264 se decodifica por DXVA en él y se compone debajo de la ventana
+sin pasar por la CPU: 14 % de un núcleo de mediana frente a 48 % por software y 16 % de Chrome con aceleración, en la
+misma sesión (`docs/GPU.md`, 2.7 y 4.4). Con el vídeo dentro de una transformación o capa, o en incógnito, sigue por
+software. Lo que sigue describe el camino por software y la propuesta original.
+
+Decodificar y componer por GPU (diseño, prototipo y medidas en `docs/GPU.md`: Direct3D solo funciona con
 win32k y `registryRead`, y con eso el resto del sandbox se conserva). Lo que haría falta:
 - Decodificar: un `ID3D11Device` con soporte de vídeo (en el proceso de GPU, según la propuesta), entregado al decodificador de Media Foundation
   con un `IMFDXGIDeviceManager` (`MFT_MESSAGE_SET_D3D_MANAGER`). Los fotogramas salen como texturas NV12 en la GPU; se

@@ -200,7 +200,7 @@ impl Runner {
                     // Estado del proceso de GPU y como presenta cada ventana.
                     let path = self.path(rest);
                     let mut out = format!("estado {:?}\npid {:?}\nincognito {:?} {:?}\n", app.s.procs.gpu.status(), app.s.procs.gpu.pid(), app.s.procs.gpu_incognito.status(), app.s.procs.gpu_incognito.pid());
-                    out.push_str(&format!("bloqueo_max {}\n", self.max_gap.as_millis()));
+                    out.push_str(&format!("bloqueo_max {}\nvideos_gpu {}\nvideo_gpu_paquetes_fotogramas_mostrados_perdidas {:?}\n", self.max_gap.as_millis(), app.s.procs.media.gpu_players(), crate::host::media::gpu_stats()));
                     self.max_gap = Duration::ZERO;
                     for (i, win) in app.windows.iter().enumerate() {
                         let how = win.gpu.as_ref().map_or("gdi".to_string(), |g| format!("gpu {}", g.pid()));
@@ -329,6 +329,7 @@ fn gpu_settled(app: &App) -> bool {
     use crate::host::gpu::GpuStatus;
     app.windows.iter().all(|w| match w.gpu_host(&app.s).status() {
         GpuStatus::Running(_) => w.gpu.is_some(),
+        GpuStatus::Idle => false,
         GpuStatus::Starting => false,
         GpuStatus::Off | GpuStatus::Unavailable(_) => true,
     })
