@@ -3,6 +3,7 @@
 
 mod common;
 use common::*;
+use rsm_webapi::{FetchRequest, RequestId, ResponseHead};
 
 #[test]
 fn blank_frames_are_reachable_synchronously() {
@@ -233,4 +234,45 @@ fn history_methods_from_a_blank_frame_act_on_their_this() {
         "#,
     );
     assert_eq!(sh.history.borrow().len(), 2);
+}
+
+#[test]
+fn un_marco_en_blanco_no_roba_las_importaciones_de_la_pagina() {
+    // El documento en blanco comparte runtime con la pagina: crearlo no debe cambiar quien
+    // atiende `import()` (antes los modulos fallaban con "Failed to fetch module").
+    let (mut w, sh) = window();
+    js(&mut w, "const f = document.createElement('iframe'); document.body.append(f); f.contentWindow.document; import('./m.js').then(m => { window.v = m.v; }, e => { window.v = 'error ' + e.message; }); 1");
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    let (id, r) = reqs.iter().find(|r| r.1.url.ends_with("/m.js")).cloned().expect("la peticion del modulo llega al Host de la pagina");
+    let head = ResponseHead { url: r.url, status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), "text/javascript".into())], response_type: "basic".into(), redirected: false };
+    w.fetch_response(id, &head);
+    w.fetch_data(id, b"export const v = 7;");
+    w.fetch_finished(id, true);
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "String(window.v)"), "7");
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+#[test]
+fn metodos_de_otro_realm_aceptan_objetos_de_su_interfaz() {
+    // Hay bibliotecas que toman los metodos limpios de un marco en blanco y los llaman sobre la
+    // propia ventana (`window.INDaddEventListener = marco.contentWindow.addEventListener`).
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.append(f);
+        const cw = f.contentWindow;
+        window.otroAdd = cw.addEventListener;
+        let n = 0; window.otroAdd('ping', () => n++); window.dispatchEvent(new Event('ping')); eq(n, 1);
+        const ga = cw.Element.prototype.getAttribute, sa = cw.Element.prototype.setAttribute;
+        sa.call(document.body, 'data-x', '7'); eq(ga.call(document.body, 'data-x'), '7'); eq(document.body.dataset.x, '7');
+        eq(Object.getOwnPropertyDescriptor(cw.Node.prototype, 'nodeName').get.call(document.body), 'BODY');
+        // Otra interfaz sigue siendo un error.
+        throws(() => ga.call(window, 'a'), 'TypeError');
+        throws(() => cw.Node.prototype.appendChild.call({}, document.createElement('p')), 'TypeError');
+        // Y al reves: los de la pagina sobre los nodos del marco.
+        const p = cw.document.createElement('p'); Element.prototype.setAttribute.call(p, 'id', 'q'); eq(p.id, 'q');
+        "#,
+    );
 }

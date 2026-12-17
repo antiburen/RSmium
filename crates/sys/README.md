@@ -11,7 +11,10 @@ Ninguna (solo `std`). Es la base: no puede depender de otro crate del workspace.
 - `ipc`: canales con mensajes enmarcados y secciones de memoria compartida.
 - `process` y `sandbox`: lanzar renderers y procesos de medios con token restringido, AppContainer y
   capacidades minimas. Todo proceso se lanza por `sandbox::launch` (clippy prohibe `Command::new`).
-- `tls`, `crypto`: conexiones TLS y primitivas de CNG; la validacion de certificados no se desactiva.
+- `tls`, `crypto`: conexiones TLS y primitivas de CNG (MD5 solo para comprobar vectores de conformidad); la
+  validacion de certificados no se desactiva.
+- `simd`: unica via a las intrinsecas x86_64. Justificantes `Ssse3`/`Sse41`/`Avx2` que solo existen tras detectar la
+  CPU, la macro `simd_fn!` (cuerpo en codigo seguro) y cargas y almacenes desde referencias.
 - `media`: decodificacion por Media Foundation y salida de audio por WASAPI.
 - `system`, `time`: datos del sistema y relojes.
 
@@ -19,6 +22,8 @@ Ninguna (solo `std`). Es la base: no puede depender de otro crate del workspace.
 - Cada bloque `unsafe` lleva `// SAFETY:` y queda detras de una funcion segura: ningun llamante
   puede provocar comportamiento indefinido con argumentos validos de Rust.
 - No se implementa criptografia propia (NORMAS, regla 2).
+- `simd`: una funcion acelerada solo se puede llamar con el justificante de su caracteristica; el `unsafe` de la
+  llamada vive en la macro, dentro de este crate.
 - Los handles que cruzan a otro proceso se duplican con los permisos minimos.
 
 ## Como probarlo

@@ -240,6 +240,8 @@ pub trait PageEngine {
     fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction) {}
     fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>) {}
     fn stop(&mut self, host: &mut dyn EngineHost) {}
+    /// Orden `js` del modo de prueba: evalua `code` y escribe el resultado en la consola.
+    fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {}
     fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>) {}
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool) {}
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}

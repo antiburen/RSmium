@@ -11,6 +11,7 @@ pub mod engine;
 pub mod fonts;
 pub mod page;
 pub mod provisional;
+pub mod webgl;
 
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use compositor::{Msg, Positions};
@@ -63,6 +64,10 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }
+    // Los scripts se compilan en otros hilos: que no le quiten tiempo al principal.
+    rsm_engine::set_compile_thread_init(Box::new(|| {
+        let _ = rsm_sys::process::lower_current_thread();
+    }));
     let replies = Arc::new(fonts::FontReplies::default());
     let (tx, rx) = mpsc::channel::<Wake>();
     // Aviso de los hilos del motor: como mucho uno en cola.
@@ -76,6 +81,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         })
     };
     let Ok((comp, positions)) = compositor::spawn(chan.clone(), tx.clone()) else { return 5 };
+    webgl::install(chan.clone());
     let rcomp = comp.clone();
     let rchan = chan.clone();
     let rrep = replies.clone();
@@ -83,6 +89,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         while let Ok(b) = rchan.recv() {
             match ToRenderer::decode(&b) {
                 Ok(ToRenderer::FontData { file, shared }) => rrep.deliver(file, shared),
+                Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
                 Ok(m) => {
                     let mine = match compositor::route(&m) {
                         Some(true) => {
@@ -509,7 +516,7 @@ impl Process {
                 self.send(&ToBrowser::Pong { seq: *seq });
                 return true;
             }
-            T::Init { .. } | T::FontData { .. } => return true,
+            T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
             T::Environment { reduced_motion, time_zone, languages } => {
                 self.environment = Arc::new(Environment { reduced_motion: *reduced_motion, time_zone: time_zone.clone(), languages: languages.clone() });
                 for p in self.pages.values_mut() {
@@ -597,6 +604,7 @@ impl Process {
             | T::WsFailed { page, .. }
             | T::WsClosed { page, .. }
             | T::AutofillFill { page, .. }
+            | T::TestEval { page, .. }
             => *page,
         };
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
@@ -626,6 +634,7 @@ impl Process {
             T::StopFind { action, .. } => e.stop_find(h, action),
             T::Zoom { factor, .. } => e.set_zoom(h, factor),
             T::Stop { .. } => e.stop(h),
+            T::TestEval { code, .. } => e.test_eval(h, &code),
             T::Edit { command, command_id, text, .. } => e.edit(h, command, command_id, text.as_deref()),
             T::DialogReply { dialog, accepted, text, .. } => e.dialog_reply(h, dialog, accepted, text.as_deref()),
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),

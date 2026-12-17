@@ -1224,6 +1224,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .named_getter(|cx, rt, d, name| {
             let Some(k) = storage_kind(cx, d) else { return Ok(None) };
+            // Sin [LegacyOverrideBuiltIns]: una clave no tapa lo que hay en el prototipo
+            // (`sessionStorage.getItem` sigue siendo el metodo aunque haya una clave "getItem").
+            let proto = rt.class_prototype(cx.c().get("Storage"));
+            if rt.has_property(proto, name).map_err(|e| cx.jerr(e))? {
+                return Ok(None);
+            }
             Ok(storage_get(cx, rt, k, name)?.map(|v| rt.string(&v)))
         })
         .named_setter(|cx, rt, d, name, v| {

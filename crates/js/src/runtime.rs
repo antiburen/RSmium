@@ -298,6 +298,8 @@ pub struct Runtime {
     pub(crate) lex: IdMap<StrId, u32>,
     pub(crate) jobs: VecDeque<Job>,
     pub(crate) limits: Limits,
+    /// Funciones precompiladas en otros hilos, que se sueltan en la recoleccion en reposo.
+    pub(crate) precompiled: Vec<std::sync::Weak<crate::eval::PreMap>>,
     pub(crate) interrupt: Arc<AtomicBool>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) ticks: u32,
@@ -388,6 +390,7 @@ impl Runtime {
             lex: IdMap::default(),
             jobs: VecDeque::new(),
             limits,
+            precompiled: Vec::new(),
             interrupt: Arc::new(AtomicBool::new(false)),
             deadline: None,
             ticks: TICKS,

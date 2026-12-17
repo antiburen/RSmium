@@ -19,7 +19,7 @@
 use crate::cx::{Cx, DocSlot, Res};
 use crate::host::{ConsoleLevel, Host, StorageError, StorageKind};
 use rsm_dom::NodeId;
-use rsm_js::{RealmId, Runtime, Value};
+use rsm_js::{HostResult, RealmId, Runtime, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -179,21 +179,32 @@ pub(crate) fn descendants(cx: &Cx) -> Vec<Child> {
     out
 }
 
-/// Ventana del mismo runtime a la que pertenece `v`, si no es `cx`: la que la contiene o
-/// cualquiera de sus documentos en blanco. `None` si es de `cx` o de ninguna conocida.
-pub(crate) fn owner(cx: &Cx, rt: &Runtime, v: Value) -> Option<Rc<Cx>> {
-    let realm = rt.realm_of(v)?;
-    if cx.realm.get() == Some(realm) {
+/// Ventana del mismo runtime a la que pertenece `this` si es de otro realm (un documento en
+/// blanco o quien lo contiene). Un metodo de la plataforma acepta como `this` cualquier objeto de
+/// su interfaz aunque venga de otro realm, asi que se atiende con la ventana duena del objeto; la
+/// comprobacion de interfaz la sigue haciendo el propio metodo. Solo realms de este runtime.
+pub(crate) fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)> {
+    let mine = cx.realm.get()?;
+    let r = rt.realm_of(this)?;
+    if r == mine {
         return None;
     }
-    let mut top = cx.me.borrow().upgrade()?;
-    while let Some((p, _)) = up(&top) {
-        top = p;
+    let mut root = cx.self_rc();
+    while let Some((p, _)) = up(&root) {
+        root = p;
     }
-    if top.realm.get() == Some(realm) {
-        return Some(top);
+    if root.realm.get() == Some(r) {
+        return Some((root, r));
     }
-    descendants(&top).into_iter().find(|c| c.realm == realm).map(|c| c.cx)
+    descendants(&root).into_iter().find(|c| c.realm == r).map(|c| (c.cx, r))
+}
+
+/// Ejecuta `f` con la ventana duena de `this` (ver [`owner_of`]) y su realm activo.
+pub(crate) fn as_owner(cx: &Rc<Cx>, rt: &mut Runtime, this: Value, f: impl FnOnce(&Cx, &mut Runtime) -> HostResult) -> HostResult {
+    match owner_of(cx, rt, this) {
+        Some((other, realm)) => in_realm(rt, realm, |rt| f(&other, rt)),
+        None => f(cx, rt),
+    }
 }
 
 /// Quien contiene a esta ventana, si es un documento en blanco.

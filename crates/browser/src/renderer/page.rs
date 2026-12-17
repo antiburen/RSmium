@@ -140,6 +140,8 @@ struct Services {
     origin: String,
     history_length: u32,
     out: VecDeque<Out>,
+    /// Pagina y documento en cuyo nombre se abren los contextos WebGL.
+    gl: (p::PageId, p::DocumentId),
 }
 
 impl Services {
@@ -209,6 +211,12 @@ impl e::ThreadCrypto for SysCrypto {
 }
 
 impl e::ScriptServices for Services {
+    fn webgl_supported(&mut self) -> bool {
+        super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
+    }
+    fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
+        Some(super::webgl::link()?.backend(self.gl.0, self.gl.1))
+    }
     fn thread_crypto(&mut self) -> Option<std::sync::Arc<dyn e::ThreadCrypto>> {
         Some(std::sync::Arc::new(SysCrypto))
     }
@@ -855,6 +863,7 @@ impl PageEngine for Engine {
         }
         let script = {
             let mut s = self.services.borrow_mut();
+            s.gl = (host.page(), doc);
             s.out.clear();
             s.local.clear();
             (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);
@@ -1000,6 +1009,16 @@ impl PageEngine for Engine {
     }
     fn stop(&mut self, host: &mut dyn EngineHost) {
         self.page.stop(&mut Bridge(host));
+    }
+    fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {
+        use rsm_engine::host::Host as _;
+        let (level, text) = match self.page.eval(&mut Bridge(host), code) {
+            Some(Ok(v)) => (e::ConsoleLevel::Log, format!("[js] {v}")),
+            Some(Err(x)) => (e::ConsoleLevel::Error, format!("[js] {x}")),
+            None => (e::ConsoleLevel::Warn, "[js] el documento no ejecuta scripts".to_string()),
+        };
+        Bridge(host).console(level, &text, "", 0);
+        self.after(host);
     }
     fn freeze(&mut self, host: &mut dyn EngineHost) -> bool {
         let ok = self.page.freeze(&mut Bridge(host));

@@ -78,10 +78,27 @@ worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
 - `EventSource` no tiene ruta propia: va en JavaScript (`webapi/eventsource.js`) sobre `fetch` con cuerpo en streaming,
   en ventanas y workers.
 
+## WebGL
+```
+pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes validas--> RemoteGl (renderer)
+   --ToBrowser::Gl--> navegador (host/webgl.rs) --ToGpu::GlCommands (trozos de 4 MiB)--> proceso de GPU:
+   Server (webgl-gpu): Assembler + State::apply otra vez --> Direct3D 11 (el dispositivo de la composicion)
+   <--FromGpu::GlReply (Ok, Lost, Rejected, pixeles por franjas)-- navegador <--ToRenderer::Gl--
+```
+- El renderer nunca toca la GPU. Cada llamada se valida con el estado de GL de `rsm-webgl`; las que dan error se anotan
+  para `getError` y no se envían. El proceso de GPU aplica cada orden recibida al mismo estado y, si alguna no pasa, el
+  renderer miente: el contexto se pierde. Los sombreadores se compilan en los dos lados con el mismo compilador; el
+  proceso de GPU traduce a HLSL y compila con `d3dcompiler_47.dll`.
+- Formato: `rsm_webgl::gl::cmd` (órdenes) y `rsm_webgl::gl::remote` (peticiones y respuestas). Las lecturas de píxeles
+  van por franjas que caben en un mensaje. El integrador da un `WebGlBackend` (`Host::webgl_backend`); `RemoteGl` lo
+  implementa sobre una función que envía un mensaje y espera su respuesta, y el proceso de GPU crea un
+  `rsm_webgl_gpu::Server` por contexto y le pasa el contenido de cada `GlCommands` (detalles en `docs/GPU.md`, 5.4).
+- Direct3D esta en un solo sitio: `rsm_sys::gpu` (`gpu::gl` es lo que WebGL anade sobre el mismo dispositivo).
+
 ## Crates (cada uno solo depende de los anteriores que se indican)
 | Crate | Depende de | Funcion |
 |---|---|---|
-| sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 y DirectComposition (prototipo, `docs/GPU.md`) |
+| sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 y DirectComposition (`docs/GPU.md`); SIMD seguro (`simd`) |
 | codec | - | inflate, gzip, zlib, brotli, checksums, base64 |
 | url | - | URL Standard, origenes, sitio registrable |
 | net | sys, codec, url | HTTP/1.1 y HTTP/2, cookies, cache, HSTS |
@@ -95,7 +112,10 @@ worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
 | gfx | text | display list y rasterizador |
 | media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |
 | layout | dom, css, text | arbol de cajas y fragmentos |
+| codecs | (sys en pruebas) | decodificadores propios de WebM (Opus y VP9; VP8 y Vorbis en curso), solo para el proceso de medios |
 | webapi | url, dom, html, css, js, media, idb | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
+| webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
+| webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
 | rsmium | todos | aplicacion, interfaz y orquestacion de procesos |
@@ -121,7 +141,11 @@ Para que eso no colapse:
    Una prueba que `probar` marca `INESTABLE` es un fallo (NORMAS, regla 9); `--repetir N` ayuda a reproducirla.
 4. **Antes de entregar:** `cargo x comprobar` (formato, clippy, `unsafe`, dependencias, datos privados,
    etiquetas del protocolo, fichas) y `cargo x probar afectado`. El coordinador, sobre el diff de la
-   entrega: `git diff | cargo x vigilar-pruebas`, y antes de fusionar, `cargo x probar completo`.
+   entrega: `git diff | cargo x vigilar-pruebas`, `git diff | cargo x vigilar-alcance --declarados <lista>`
+   y, antes de fusionar, `cargo x probar completo`.
+   **Cada entrega enumera los archivos que toca** (una ruta por linea; es la lista de `--declarados`). Sin
+   encargo expreso no se lanza nada que reescriba archivos fuera de esa lista (`cargo fmt` sin archivo,
+   `cargo fix`, guiones sobre arboles): NORMAS, regla 10.
 5. **Regla de pruebas** (NORMAS, regla 8): no se debilita una prueba para que pase; si hace falta, se
    declara y justifica en el informe. Cada correccion lleva su prueba de regresion. Las cifras de las
    suites externas estan en `pruebas/minimos.txt` y solo suben; `cargo x probar nocturno` las comprueba.

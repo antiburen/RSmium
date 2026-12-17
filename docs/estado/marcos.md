@@ -13,9 +13,8 @@ globales (`contentWindow.Array`, `eval`...), y desde dentro `parent`, `top` y `f
 realm del mismo runtime: se crea la primera vez que se pide (unos 0,9 MB de heap de JavaScript). Al quitar el marco o cargar en
 él otra cosa deja de estar en el marco, pero lo que se tomó de él sigue funcionando (hay scripts, como el desafío de Cloudflare,
 que sacan así funciones limpias), y se suelta entero cuando nada lo alcanza. Hasta 32 por documento.
-Los miembros de `History` tomados de él actúan sobre la ventana de su `this`, como en Chrome: YouTube enlaza el `pushState` de un
-marco en blanco al `history` de la página para navegar. Los demás métodos y accesores del marco aplicados a objetos de la página
-aún lanzan `TypeError` (`Illegal invocation`).
+Sus métodos y accesores actúan sobre la ventana dueña de su `this`, como en Chrome: YouTube enlaza el `pushState` de un marco en
+blanco al `history` de la página para navegar.
 
 `frames[i]`, `frames[nombre]` y `window[nombre]` dan las ventanas de los marcos del documento (el nombre de un marco va antes que
 el `id` de un elemento), y en una ventana de otro origen dan sus marcos por posición o nombre: el navegador los resuelve contra
@@ -34,6 +33,8 @@ No soportado o pendiente:
 - El documento inicial en blanco no se pinta (lo que se ve es un `about:blank` vacío aparte), no tiene layout (la geometría da
   ceros), no descarga nada, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana no se puede insertar
   en el documento de otra (lanza `TypeError`).
+  Los métodos y atributos de la plataforma sí aceptan como `this` objetos de su interfaz de la otra ventana (los atiende la
+  ventana dueña del objeto), como en el estándar; sus argumentos tienen que ser de esa misma ventana.
 - `length` de una ventana de otro origen es 0 y sus marcos no se enumeran. El mismo marco visto por posición (`frames[0]`) y
   por nombre, o por su identificador como `e.source` si su nombre se repite, son objetos distintos.
 - `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.

@@ -26,6 +26,8 @@ rsm-engine = { path = "crates/engine" }
 rsm-protocol = { path = "crates/protocol" }
 rsm-webapi = { path = "crates/webapi" }
 rsm-media = { path = "crates/media" }
+rsm-webgl = { path = "crates/webgl" }
+rsm-webgl-gpu = { path = "crates/webgl-gpu" }
 rsm-idb = { path = "crates/idb" }
 
 [workspace.lints.rust]
