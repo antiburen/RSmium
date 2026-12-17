@@ -641,12 +641,40 @@ fn random_mutations_with_has_match_a_full_restyle() {
         "div:has(.a:not(.b > *)) { top: 1px } div:has(:empty) { left: 1px } p:has(p:has(+ .e)) { right: 1px }",
         // Anclas seguidas de un combinador de hermanos.
         ".a:has(.b) + p { top: 1px } .c:has(> .d) ~ div span { left: 1px } :is(.e:has(.a) + .b) .c { right: 1px }",
+        // Atributos dentro de `:has()` con un nombre (como apple.com) y sin el.
+        ".d:has(.a[style=\"top: 1px\"]) { top: 1px } div:has(> [style]) p { left: 1px } :not(.b:has(.c[title])) { right: 1px }",
     ];
     for (i, css) in sheets.iter().enumerate() {
         for seed in [1, 2] {
             random_round(css, 0x9abc_def1_1234_5679_u64.wrapping_mul(2 * (seed + 7 * i as u64) + 1));
         }
     }
+}
+
+/// apple.com tiene `:has(.precio[style="display: none;"])`: cambiar el `style` de un elemento que
+/// no puede ser `.precio` no busca anclas de `:has()`; el de uno que si, si.
+#[test]
+fn style_changes_reach_has_only_from_elements_that_can_match() {
+    let css = ".box:has(.p[style=\"display: none;\"]) { left: 1px } span { top: 1px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let (p1, p3) = (by_id(&doc, "p1"), by_id(&doc, "p3"));
+    set_attr(&mut doc, &mut e, p1, "style", "display: none;");
+    // Solo `p1`: no es `.p`, no puede cambiar el `:has()`.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1);
+    assert_eq!(value(&doc, &e, "box", "left"), "auto");
+    set_attr(&mut doc, &mut e, p3, "class", "item p");
+    e.restyle(&doc, &NoState);
+    set_attr(&mut doc, &mut e, p3, "style", "display: none;");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "box", "left"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Quitar el atributo tambien llega, aunque ya no lo tenga.
+    doc.remove_attr(p3, "style");
+    e.attribute_changed(&doc, p3, "style", Some("display: none;"));
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "box", "left"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
 
 #[test]
@@ -871,7 +899,11 @@ fn random_round(css: &str, mut seed: u64) {
                     let free = rnd(2) == 0;
                     remove(&mut doc, &mut e, pick, free);
                 }
-                8 => set_attr(&mut doc, &mut e, pick, "title", "x"),
+                8 if rnd(2) == 0 => set_attr(&mut doc, &mut e, pick, "title", "x"),
+                8 => {
+                    let v = ["top: 1px", "left: 2px", ""][rnd(3)];
+                    set_attr(&mut doc, &mut e, pick, "style", v);
+                }
                 _ => {
                     if st.0.remove(&pick).is_none() {
                         st.0.insert(pick, StateFlags::HOVER);
