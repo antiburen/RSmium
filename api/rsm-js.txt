@@ -8,6 +8,7 @@ ClassBuilder:: fn indexed_getter(mut self, f: impl Fn(&mut Runtime, u64, u32) ->
 ClassBuilder:: fn indexed_length(mut self, f: impl Fn(&mut Runtime, u64) -> u32 + 'static) -> Self
 ClassBuilder:: fn indexed_setter(mut self, f: impl Fn(&mut Runtime, u64, u32, Value) -> Result<bool, Value> + 'static) -> Self
 ClassBuilder:: fn method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
+ClassBuilder:: fn movable(mut self) -> Self
 ClassBuilder:: fn named_deleter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self
 ClassBuilder:: fn named_enumerator(mut self, f: impl Fn(&mut Runtime, u64) -> Vec<String> + 'static) -> Self
 ClassBuilder:: fn named_getter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self
@@ -58,6 +59,7 @@ Runtime:: fn get_property(&mut self, obj: Value, name: &str) -> Result<Value, Js
 Runtime:: fn global_object(&self) -> Value
 Runtime:: fn has_pending_microtasks(&self) -> bool
 Runtime:: fn has_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
+Runtime:: fn host_class_slots(&self) -> usize
 Runtime:: fn host_data(&self, v: Value) -> Option<(ClassId, u64)>
 Runtime:: fn interrupt_handle(&self) -> InterruptHandle
 Runtime:: fn is_array_value(&self, v: Value) -> bool
@@ -80,6 +82,7 @@ Runtime:: fn realm_is_alive(&self, realm: RealmId) -> bool
 Runtime:: fn realm_of(&self, v: Value) -> Option<RealmId>
 Runtime:: fn register_class(&mut self, b: ClassBuilder) -> ClassId
 Runtime:: fn register_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value
+Runtime:: fn rehome_host_object(&mut self, v: Value, class: ClassId, data: u64, realm: RealmId) -> bool
 Runtime:: fn reject_promise_with(&mut self, promise: Value, reason: Value) -> Result<(), JsError>
 Runtime:: fn remove_realm(&mut self, realm: RealmId) -> bool
 Runtime:: fn root(&mut self, v: Value) -> Rooted
@@ -162,7 +165,7 @@ api: struct ClassBuilder
 api: struct ClassId(pub(crate) u32)
 api: struct InterruptHandle(Arc<AtomicBool>)
 api: struct JsError
-api: struct RealmId(pub(crate) u16)
+api: struct RealmId(pub(crate) u16, pub(crate) u16)
 api: struct Rooted
 api: type HostResult = Result<Value, Value>
 eval: fn compile_threads() -> bool

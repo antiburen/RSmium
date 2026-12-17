@@ -321,6 +321,7 @@ host: Host: fn storage_remove(&mut self, kind: StorageKind, key: &str) -> Result
 host: Host: fn storage_set(&mut self, kind: StorageKind, key: &str, value: &str) -> Result<(), StorageError>
 host: Host: fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
 host: Host: fn style_sheets(&mut self, doc: &Document) -> Vec<SheetInfo>
+host: Host: fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<SvgGeometry>
 host: Host: fn text_changed(&mut self, doc: &Document, parent: NodeId)
 host: Host: fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>>
 host: Host: fn title_changed(&mut self, title: &str)
@@ -440,6 +441,9 @@ host: StorageError::Denied
 host: StorageError::Quota
 host: StorageKind::Local
 host: StorageKind::Session
+host: SvgGeometry.bbox: Option<Rect>
+host: SvgGeometry.length: f64
+host: SvgGeometry.point: Option<(f64, f64)>
 host: ThreadServices: fn canvas_backend(&self) -> Option<Box<dyn crate::CanvasBackend>>
 host: ThreadServices: fn decode_image(&self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: ThreadServices: fn digest(&self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
@@ -494,6 +498,7 @@ host: struct ResponseHead
 host: struct ScriptAnimation
 host: struct ScrollMetrics
 host: struct SheetInfo
+host: struct SvgGeometry
 host: struct Viewport
 host: struct WsOpen
 host: trait Host
