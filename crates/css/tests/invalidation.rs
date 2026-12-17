@@ -818,3 +818,39 @@ fn restyled_list_names_only_what_was_recalculated() {
     e.restyle(&doc, &NoState);
     assert_eq!(e.restyled_since(fourth), None);
 }
+
+/// Hojas encapsuladas por clases, como las de Polymer con Shady CSS: cada regla de un componente
+/// lleva la clase del componente (`.titulo.comp-3`) y todos sus elementos tambien. Las reglas se
+/// indexan por la clase menos repetida, asi que cada elemento solo prueba las suyas y no todas las
+/// de su componente; con un elemento personalizado (`x-item.comp`), por el elemento. Se cuenta
+/// el trabajo, no el tiempo.
+#[test]
+fn shady_scoped_rules_are_indexed_by_their_rarest_class() {
+    let (mut css, mut plain) = (String::new(), String::new());
+    let mut html = String::new();
+    for c in 0..20 {
+        for k in 0..30 {
+            css.push_str(&format!(".style-scope.comp-{c}.p{c}-{k} {{ margin-left: {k}px }}\n"));
+            plain.push_str(&format!(".p{c}-{k} {{ margin-left: {k}px }}\n"));
+            html.push_str(&format!("<b class=\"style-scope comp-{c} p{c}-{k}\" id=\"e{c}-{k}\"></b>"));
+        }
+        for k in 0..10 {
+            css.push_str(&format!("x-item-{k}.style-scope.comp-{c} {{ margin-right: {k}px }}\n"));
+            plain.push_str(&format!("x-item-{k} {{ margin-right: {k}px }}\n"));
+            html.push_str(&format!("<x-item-{k} class=\"style-scope comp-{c}\" id=\"t{c}-{k}\"></x-item-{k}>"));
+        }
+    }
+    let doc = dom(&format!("<html><body>{html}</body></html>"));
+    let mut e = StyleEngine::new(Device::default());
+    e.add_sheet(sheet(&css), Origin::Author);
+    let s = e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "e7-12", "margin-left"), "12px");
+    assert_eq!(value(&doc, &e, "t7-4", "margin-right"), "4px");
+    // Prueba los mismos selectores que con una sola clase por regla; antes, cada elemento probaba
+    // las 30 de su componente.
+    let mut ideal = StyleEngine::new(Device::default());
+    ideal.add_sheet(sheet(&plain), Origin::Author);
+    let i = ideal.restyle(&doc, &NoState);
+    assert!(s.elements >= 600, "{s:?}");
+    assert_eq!(s.selectors_tested, i.selectors_tested, "{s:?} {i:?}");
+}

@@ -792,6 +792,9 @@ pub(crate) struct Stylist {
     by_tag: FastMap<u32, Vec<u32>>,
     by_attr: FastMap<u32, Vec<u32>>,
     universal: Vec<u32>,
+    /// Reglas que estan en mas de un indice (las de `:is()` con varias claves): las unicas que
+    /// pueden salir repetidas entre los candidatos.
+    multi: Vec<bool>,
     /// Cadenas de condiciones de contenedor; la 0 esta vacia.
     pub containers: Vec<Vec<Rc<ContainerCondition>>>,
     pub keyframes: HashMap<Rc<str>, Rc<KeyframesRule>>,
@@ -833,6 +836,19 @@ impl Stylist {
                 st.rules[rule].layer = layer.map_or(UNLAYERED, |l| ranks[l]);
             }
         }
+        // Cuantas reglas llevan cada clase en el sujeto, para indexar por la mas selectiva.
+        let mut class_rules: FastMap<u32, u32> = FastMap::default();
+        let mut seen = Vec::new();
+        for rule in &st.rules {
+            seen.clear();
+            crate::selector::subject_classes(rule.selector(), &mut seen);
+            seen.sort_unstable();
+            seen.dedup();
+            for h in &seen {
+                *class_rules.entry(*h).or_default() += 1;
+            }
+        }
+        let weight = |h: u32| class_rules.get(&h).copied().unwrap_or(0);
         for (i, rule) in st.rules.iter().enumerate() {
             let subject = &rule.selector().compounds[0];
             let special = if rule.selector().compounds.len() > 1 && subject.combinator == Combinator::Slot {
@@ -849,7 +865,13 @@ impl Stylist {
                 continue;
             }
             let mut buckets = Vec::new();
-            rule.selector().buckets(&mut buckets);
+            rule.selector().buckets(&mut buckets, &weight);
+            if buckets.len() > 1 {
+                if st.multi.is_empty() {
+                    st.multi = vec![false; st.rules.len()];
+                }
+                st.multi[i] = true;
+            }
             for b in buckets {
                 let list = match b {
                     Bucket::Id(h) => st.by_id.entry(h).or_default(),
@@ -979,7 +1001,9 @@ impl Stylist {
         }
     }
 
-    /// Indices, ordenados y sin repetir, de las reglas que podrian aplicarse al elemento.
+    /// Indices, sin repetir, de las reglas que podrian aplicarse al elemento. No van ordenados: la
+    /// cascada ordena despues lo que coincide, y ordenar aqui (cientos de indices por elemento)
+    /// se llevaba buena parte del recalculo de estilo.
     pub fn candidates(&self, e: &Element, names: Names, out: &mut Vec<u32>) {
         out.clear();
         let mut add = |list: Option<&Vec<u32>>| {
@@ -1004,7 +1028,18 @@ impl Stylist {
                 add(self.by_attr.get(&name_hash(&a.name.as_str())));
             }
         }
-        out.sort_unstable();
-        out.dedup();
+        if !self.multi.is_empty() {
+            let mut seen: Vec<u32> = Vec::new();
+            out.retain(|r| {
+                if !self.multi.get(*r as usize).copied().unwrap_or(false) {
+                    return true;
+                }
+                if seen.contains(r) {
+                    return false;
+                }
+                seen.push(*r);
+                true
+            });
+        }
     }
 }

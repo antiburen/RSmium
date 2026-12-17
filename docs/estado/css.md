@@ -4,6 +4,10 @@
 
 Cifras con 50 000 elementos y 5 000 reglas: primer cálculo 400 ms, cambio de clase en un elemento menos de 0,1 ms,
 777 bytes de estilo por elemento. `:visited` solo afecta a colores de pintura y nunca es visible para los scripts.
+Las reglas se indexan por la clave más selectiva de su sujeto: entre varias clases, la que menos reglas comparten, y
+un elemento personalizado antes que una clase de más de 32 reglas. Así las hojas encapsuladas por clases (Polymer con
+Shady CSS, como YouTube: `.titulo.style-scope.ytd-video-renderer`) no hacen que cada elemento pruebe todas las reglas de
+su componente: con 20 componentes de 40 reglas, de 368 429 selectores probados a 9 029. Los candidatos ya no se ordenan.
 
 No soportado o pendiente:
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
