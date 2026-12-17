@@ -8,6 +8,7 @@
 //! comprueba ademas que la pagina, el documento y la peticion le pertenecen.
 
 pub mod autofill;
+pub mod gpu;
 pub mod media;
 pub mod msg;
 pub mod types;

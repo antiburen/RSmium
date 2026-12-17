@@ -5,7 +5,7 @@
 | dom | Árbol en arena con ids generacionales, recorridos iterativos, árboles de sombra con slots y árbol aplanado, y pruebas |
 | html | Parser HTML completo (tokenizador, construcción del árbol, fragmentos, serialización, codificaciones) |
 | url | URL Standard completo, IDNA, orígenes y sitios (Public Suffix List) |
-| sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI |
+| sys | Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI; prototipo de Direct3D 11, DirectComposition y DXVA |
 | codec | inflate, zlib, gzip, brotli (de una vez y en streaming), compresor deflate, CRC32, Adler32, base64 |
 | image | PNG y APNG, JPEG, GIF, WebP, BMP e ICO; animaciones bajo demanda; codificador PNG |
 | net | HTTP/1.1 y HTTP/2 sobre TLS, cookies, caché, HSTS, CORS y políticas de privacidad |
@@ -14,7 +14,7 @@
 | css | Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA |
 | js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
-| rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
+| rsmium | Interfaz, perfil, descargas, incógnito, un renderer en sandbox por sitio y un proceso de GPU aislado que presenta las ventanas |
 | media | Estado de `<audio>` y `<video>`, detección de formatos, MP4 fragmentado para MSE, conversión de color, composición bajo la página y memoria compartida de los reproductores |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
 | webapi | API web para scripts y módulos (grafos, mapas de importación, `import()`): DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
@@ -46,6 +46,10 @@ No soportado: consultas con codificación distinta de UTF-8.
 El sandbox se comprueba con un proceso hijo real: sin red (tampoco loopback), sin acceso a la carpeta
 del usuario, sin crear ni abrir procesos y sin portapapeles; solo IPC y memoria compartida.
 La validación de certificados TLS no se puede desactivar; la revocación se comprueba con fallo suave.
+
+Prototipo de GPU (`gpu`, sin usar aún por el navegador): dispositivo Direct3D 11, sombreadores compilados con
+`d3dcompiler_47.dll`, texturas y superficies de composición compartidas entre procesos y presentación por
+DirectComposition; diseño, tabla de compatibilidad con el sandbox y medidas en `docs/GPU.md`.
 
 No soportado o pendiente:
 - Gestos de touchpad de precisión (sin fases ni inercia) y arrastrar y soltar que no sea de archivos.
@@ -100,20 +104,20 @@ tranquilo Chrome bajó a 33 %; el ruido entre tandas es de varios puntos. Lo que
   del vídeo (FFmpeg en Chrome gasta unos 10 para todo su renderer) y el resto demultiplexar, el audio y copiar cada fotograma
   a la memoria compartida.
 
-Decodificar y componer por GPU (no hecho). Lo que haría falta:
-- Decodificar: un `ID3D11Device` con soporte de vídeo en el proceso de medios, entregado al decodificador de Media Foundation
+Decodificar y componer por GPU (no hecho; diseño, prototipo y medidas en `docs/GPU.md`: Direct3D solo funciona con
+win32k y `registryRead`, y con eso el resto del sandbox se conserva). Lo que haría falta:
+- Decodificar: un `ID3D11Device` con soporte de vídeo (en el proceso de GPU, según la propuesta), entregado al decodificador de Media Foundation
   con un `IMFDXGIDeviceManager` (`MFT_MESSAGE_SET_D3D_MANAGER`). Los fotogramas salen como texturas NV12 en la GPU; se
   comparten con el navegador por un handle NT (`IDXGIResource1::CreateSharedHandle`) que el navegador duplica, como hoy la
   memoria compartida. Si el dispositivo no se crea o el controlador está en una lista de bloqueo, se sigue por software.
 - Componer: la ventana dejaría GDI por DirectComposition: la página en una cadena de intercambio con alfa premultiplicado y
   cada vídeo en un visual por debajo, con una cadena de intercambio NV12 que DWM convierte y escala (o un plano de
-  superposición del hardware). El navegador no está aislado, así que esa parte no toca el sandbox; el renderer no cambia.
-- Sandbox del proceso de medios, que es lo delicado: abrir el adaptador carga el controlador del fabricante (DLL de modo
-  usuario) en el proceso. Habría que comprobar si pasa la política de «solo binarios de Microsoft» (los controladores llevan
-  firma WHQL, que no es la de los binarios de Windows; Chrome no aplica esa política a su proceso de GPU); varios
-  controladores generan código en tiempo de ejecución, incompatible con «sin código dinámico»; y dentro de un AppContainer
-  de privilegios reducidos D3D11 necesita capacidades adicionales. Lo probable es un tercer perfil, «medios con GPU», con
-  esas relajaciones, que el usuario pueda apagar, y lanzarlo solo si existe decodificación por hardware para el códec. El
+  superposición del hardware). Según la propuesta, dibuja el proceso de GPU y el navegador solo muestra su superficie, sin
+  cargar el controlador; el renderer no cambia.
+- Sandbox, medido con hijos reales en una NVIDIA RTX 2060 (`docs/GPU.md`): sin win32k no se crea ningún dispositivo, ni
+  WARP, y sin `registryRead` no se encuentra el controlador; con ambas cosas funcionan dispositivo, sombreadores, DXVA y
+  superficies compartidas conservando LPAC, token restringido, «solo binarios de Microsoft» y «sin código dinámico». La
+  propuesta es decodificar en un proceso de GPU con ese perfil, apagable por el usuario. AMD e Intel están sin medir. El
   hardware y el controlador pasan a procesar datos hostiles: Chrome lo asume con listas de controladores defectuosos.
 
 Media Source Extensions (`MediaSource`, `SourceBuffer`, `SourceBufferList`, `URL.createObjectURL(mediaSource)`): el renderer
@@ -228,7 +232,7 @@ No soportado o pendiente:
 Cifras medidas a 1920×1080 con texto denso (13 000 glifos): 1,9 ms por fotograma con 16 hilos y 5,7 ms con uno.
 
 No soportado o pendiente:
-- Sin aceleración por GPU: todo el rasterizado es por software.
+- Sin aceleración por GPU: todo el rasterizado es por software (la composición por GPU está diseñada en `docs/GPU.md`).
 - Bordes `dotted`, `dashed`, `groove` y `ridge` aproximados; las uniones de trazos pueden oscurecerse ligeramente.
 - Los glifos de color rotados o sesgados se dibujan como contorno en el color del texto.
 

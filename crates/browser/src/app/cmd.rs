@@ -17,6 +17,8 @@ pub enum SettingChange {
     Javascript(bool),
     /// Permite el video WebM/VP9, que se decodifica con un aislamiento menor.
     Webm(bool),
+    /// «Usar aceleracion por hardware cuando este disponible» (se aplica al reiniciar).
+    Gpu(bool),
 }
 
 /// Accion de un elemento de una pagina interna o de error.

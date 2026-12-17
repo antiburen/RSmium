@@ -2,12 +2,14 @@
 //! teclado del sistema ni quitar el foco) y las captura con `Window::capture`.
 //!
 //! Una orden por linea (`#` comenta). Coordenadas en DIP de la ventana:
-//! `esperar <ms>`, `esperar_carga`, `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
+//! `esperar <ms>`, `esperar_carga`, `esperar_gpu` (a que cada ventana presente por GPU o esta no
+//! este disponible), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
 //! `consola <archivo>` (mensajes de consola de la pagina activa),
-//! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `descartar <pestana>`, `cerrar_ventana`, `salir`.
+//! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `gpu <archivo>` (estado del proceso de GPU y como
+//! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
 
@@ -23,6 +25,10 @@ pub struct Runner {
     pc: usize,
     wait_until: Option<Instant>,
     wait_load: Option<Instant>,
+    wait_gpu: Option<Instant>,
+    /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
+    last_step: Option<Instant>,
+    max_gap: Duration,
     window: usize,
     base: PathBuf,
 }
@@ -32,7 +38,7 @@ impl Runner {
         let text = std::fs::read_to_string(path)?;
         let text = text.trim_start_matches('\u{FEFF}');
         let lines = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
-        Ok(Runner { lines, pc: 0, wait_until: None, wait_load: None, window: 0, base: path.parent().map(Path::to_path_buf).unwrap_or_default() })
+        Ok(Runner { lines, pc: 0, wait_until: None, wait_load: None, wait_gpu: None, last_step: None, max_gap: Duration::ZERO, window: 0, base: path.parent().map(Path::to_path_buf).unwrap_or_default() })
     }
 
     fn path(&self, p: &str) -> PathBuf {
@@ -43,6 +49,9 @@ impl Runner {
     /// Ejecuta ordenes hasta una espera. Devuelve `true` al terminar el guion.
     pub fn step(&mut self, app: &mut App, el: &EventLoop) -> bool {
         let now = Instant::now();
+        if let Some(t) = self.last_step.replace(now) {
+            self.max_gap = self.max_gap.max(now - t);
+        }
         if let Some(t) = self.wait_until {
             if now < t {
                 return false;
@@ -56,6 +65,14 @@ impl Runner {
             }
             self.wait_load = None;
             // Margen para el ultimo fotograma.
+            self.wait_until = Some(now + Duration::from_millis(300));
+            return false;
+        }
+        if let Some(limit) = self.wait_gpu {
+            if !gpu_settled(app) && now < limit {
+                return false;
+            }
+            self.wait_gpu = None;
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
@@ -74,6 +91,11 @@ impl Runner {
             match cmd {
                 "esperar" => {
                     self.wait_until = Some(now + Duration::from_millis(num(0) as u64));
+                    return false;
+                }
+                "esperar_gpu" => {
+                    self.wait_gpu = Some(now + Duration::from_secs(40));
+                    self.wait_until = Some(now + Duration::from_millis(150));
                     return false;
                 }
                 "esperar_carga" => {
@@ -174,6 +196,19 @@ impl Runner {
                     let t = app.s.first_paint.map_or(-1.0, |d| d.as_secs_f64() * 1000.0);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "primer fotograma: {t:.1} ms desde el inicio del proceso"));
                 }
+                "gpu" => {
+                    // Estado del proceso de GPU y como presenta cada ventana.
+                    let path = self.path(rest);
+                    let mut out = format!("estado {:?}\npid {:?}\nincognito {:?} {:?}\n", app.s.procs.gpu.status(), app.s.procs.gpu.pid(), app.s.procs.gpu_incognito.status(), app.s.procs.gpu_incognito.pid());
+                    out.push_str(&format!("bloqueo_max {}\n", self.max_gap.as_millis()));
+                    self.max_gap = Duration::ZERO;
+                    for (i, win) in app.windows.iter().enumerate() {
+                        let how = win.gpu.as_ref().map_or("gdi".to_string(), |g| format!("gpu {}", g.pid()));
+                        out.push_str(&format!("ventana {i} {} {how}\n", if win.incognito { "incognito" } else { "normal" }));
+                    }
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(out.as_bytes()));
+                }
+                "gpu_matar" => app.s.procs.gpu.crash_for_test(),
                 "titulo" => {
                     // Titulo de la pestana activa (las paginas de prueba dejan ahi su resultado).
                     let path = self.path(rest);
@@ -287,6 +322,16 @@ fn passwords(app: &mut App, el: &EventLoop, w: usize, sub: &str, arg: &str, path
     }
     app.windows[w].redraw();
     Ok(())
+}
+
+/// Cada ventana ya presenta por su proceso de GPU, o este no esta (apagado o no disponible).
+fn gpu_settled(app: &App) -> bool {
+    use crate::host::gpu::GpuStatus;
+    app.windows.iter().all(|w| match w.gpu_host(&app.s).status() {
+        GpuStatus::Running(_) => w.gpu.is_some(),
+        GpuStatus::Starting => false,
+        GpuStatus::Off | GpuStatus::Unavailable(_) => true,
+    })
 }
 
 fn log(base: &Path, msg: &str) {

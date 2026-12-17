@@ -23,6 +23,18 @@ const H: u32 = 180;
 const FPS: u32 = 30;
 const SECONDS: u32 = 3;
 
+/// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
+#[test]
+fn gpu_child_entry() {
+    if rsm_sys::sandbox::is_sandboxed_child() {
+        rsmium::gpu::child_entry();
+    }
+}
+
+fn gpu_on() -> rsmium::host::gpu::GpuConfig {
+    rsmium::host::gpu::GpuConfig { enabled: true, launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()), ..Default::default() }
+}
+
 #[test]
 fn engine_child_entry() {
     if sandbox::is_sandboxed_child() {
@@ -330,6 +342,7 @@ fn open_with(path: &str, extensions: bool) -> Run {
     let cfg = HostConfig {
         launch_args: args("engine_child_entry"),
         media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions },
+        gpu: gpu_on(),
         ..HostConfig::default()
     };
     let mut p = Processes::new(cfg, FONTS.get_or_init(|| Arc::new(FontShare::system())).clone(), Arc::new(|| {}));

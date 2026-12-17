@@ -122,7 +122,7 @@ impl ScriptPolicy {
 
     /// Es una preferencia de JavaScript: sobrevive a "restablecer permisos".
     pub fn is_preference(key: &str) -> bool {
-        key.starts_with(PREFIX) || key == WEBM_KEY
+        key.starts_with(PREFIX) || key == WEBM_KEY || key == GPU_OFF_KEY
     }
 
     /// Si los documentos de `url` pueden ejecutar scripts.
@@ -199,6 +199,21 @@ pub const WEBM_KEY: &str = "medios:webm";
 
 pub fn webm_allowed(permissions: &[(String, u32)]) -> bool {
     permissions.iter().any(|(k, v)| k == WEBM_KEY && *v == 1)
+}
+
+/// Clave del ajuste de aceleracion por hardware. Activado por defecto: la clave solo aparece
+/// (con valor 1) cuando el usuario lo apaga.
+pub const GPU_OFF_KEY: &str = "sistema:sin-gpu";
+
+pub fn gpu_enabled(permissions: &[(String, u32)]) -> bool {
+    !permissions.iter().any(|(k, v)| k == GPU_OFF_KEY && *v == 1)
+}
+
+pub fn set_gpu_enabled(permissions: &mut Vec<(String, u32)>, on: bool) {
+    permissions.retain(|(k, _)| k != GPU_OFF_KEY);
+    if !on {
+        permissions.push((GPU_OFF_KEY.into(), 1));
+    }
 }
 
 pub fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: bool) {

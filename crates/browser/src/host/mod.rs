@@ -11,6 +11,7 @@ pub mod broker;
 pub mod embed;
 pub mod fonts;
 mod frames;
+pub mod gpu;
 mod idb;
 pub mod media;
 mod mediastream;
@@ -68,6 +69,8 @@ pub struct HostConfig {
     pub media: media::MediaConfig,
     /// Admite el gestor de contrasenas en `http://` de loopback (solo pruebas).
     pub autofill_loopback_http: bool,
+    /// Proceso de GPU (apagado por defecto aqui; la aplicacion lo enciende segun el ajuste).
+    pub gpu: gpu::GpuConfig,
 }
 
 impl Default for HostConfig {
@@ -86,6 +89,7 @@ impl Default for HostConfig {
             log_console: false,
             media: media::MediaConfig::default(),
             autofill_loopback_http: false,
+            gpu: gpu::GpuConfig::default(),
         }
     }
 }
@@ -341,6 +345,10 @@ pub struct Processes {
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     deferred: Vec<PageEvent>,
     pub media: media::MediaHub,
+    /// Proceso de GPU (ver [`gpu`]).
+    pub gpu: gpu::GpuHost,
+    /// El de las ventanas de incognito.
+    pub gpu_incognito: gpu::GpuHost,
     /// IndexedDB de los dos perfiles.
     pub idb: crate::idb::IdbHub,
     /// WebSocket de las paginas (ver [`sockets`]).
@@ -373,10 +381,13 @@ fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
 impl Processes {
     pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
-        let inbox = Inbox::new(waker);
+        let inbox = Inbox::new(waker.clone());
         let events = inbox.clone();
         let media = media::MediaHub::new(cfg.media.clone(), Arc::new(move |e| events.push(HostMsg::Media(e))));
         media.probe();
+        let gpu = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), true);
+        // Incognito tiene su propio proceso de GPU: nunca ve pixeles del perfil normal ni al reves.
+        let gpu_incognito = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), false);
         Processes {
             cfg,
             hosts: HashMap::new(),
@@ -400,6 +411,8 @@ impl Processes {
             ports: ports::Ports::default(),
             deferred: Vec::new(),
             media,
+            gpu,
+            gpu_incognito,
             idb: crate::idb::IdbHub::new(),
             sockets: sockets::Sockets::default(),
         }

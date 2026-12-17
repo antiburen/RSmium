@@ -1,0 +1,240 @@
+//! Mensajes entre el navegador y el proceso de GPU (ver `docs/GPU.md`).
+//!
+//! El proceso de GPU tiene cargado el controlador del fabricante y procesa datos que vienen,
+//! en ultimo termino, de paginas web: lo que dice se valida como hostil. A su vez desconfia de
+//! lo que recibe: tamanos acotados, identificadores que reparte quien crea y nada de punteros.
+//!
+//! Punto de conexion de WebGL: [`ToGpu::GlCommands`] lleva un bloque de ordenes de dibujo ya
+//! validadas por el renderer para un contexto, en el formato que defina el modulo de WebGL
+//! (`rsm_protocol::gpu::gl`, por hacer); el proceso de GPU las vuelve a validar antes de
+//! ejecutarlas y contesta con [`FromGpu::GlReply`]. Los contextos los crea y destruye el
+//! navegador en nombre de cada renderer, que nunca nombra superficies ni videos ajenos.
+
+use crate::types::{MAX_VIDEO_SIDE, Rect};
+use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
+use crate::{wire_enum, wire_struct};
+
+/// Version de este protocolo.
+pub const GPU_PROTOCOL_VERSION: u16 = 1;
+/// Paquete de video comprimido mas grande que se admite (un fotograma clave de 4K de sobra).
+pub const MAX_GPU_PACKET: usize = 4 << 20;
+/// Bloque de ordenes de WebGL por mensaje.
+pub const MAX_GL_COMMANDS: usize = 4 << 20;
+/// Mensaje maximo en cualquiera de los dos sentidos.
+pub const MAX_GPU_MESSAGE: usize = MAX_GPU_PACKET + 4096;
+/// Zonas danadas por presentacion; con mas se presenta todo.
+pub const MAX_GPU_DAMAGE: usize = 64;
+/// Videos que se componen en una ventana a la vez.
+pub const MAX_GPU_VIDEOS: usize = 16;
+/// Configuracion de un decodificador (SPS y PPS de H.264).
+pub const MAX_VIDEO_CONFIG: usize = 64 << 10;
+/// Lado maximo de una superficie de ventana.
+pub const MAX_SURFACE_SIDE: u32 = 16_384;
+/// Texto libre (descripcion del adaptador, errores).
+pub const MAX_GPU_TEXT: usize = 256;
+
+wire_struct! {
+    /// Un fotograma de video que se compone debajo de la ventana. En pixeles de la superficie.
+    #[derive(Copy, Eq)]
+    pub struct VideoLayer {
+        pub stream: u32,
+        pub frame: u32,
+        /// Donde va el fotograma entero.
+        pub dest: Rect,
+        /// Parte de la superficie en la que puede verse.
+        pub area: Rect,
+    }
+}
+
+wire_enum! {
+    /// Del navegador al proceso de GPU.
+    pub enum ToGpu {
+        /// Latido: debe contestar con `Pong` con el mismo numero.
+        Ping = 1 { seq: u32 },
+        /// Superficie de composicion para una ventana; responde `SurfaceReady`.
+        CreateSurface = 2 { surface: u32, width: u32, height: u32 },
+        /// Memoria compartida (valida en el proceso de GPU, de solo lectura) con los pixeles BGRA
+        /// premultiplicados de la ventana, `width * 4` bytes por fila.
+        Pixels = 3 { surface: u32, handle: u64, len: u64, width: u32, height: u32 },
+        /// Sube las zonas danadas (vacio = todo), compone los videos debajo y presenta.
+        Present = 4 { surface: u32, seq: u32, width: u32, height: u32, damage: Vec<Rect>, videos: Vec<VideoLayer> },
+        DestroySurface = 5 { surface: u32 },
+        /// Decodificador H.264 por hardware. `config`: SPS y PPS con codigos de inicio.
+        VideoOpen = 6 { stream: u32, width: u32, height: u32, config: Bytes },
+        /// Muestra comprimida (Annex B). `generation` cambia con cada salto.
+        VideoPacket = 7 { stream: u32, generation: u32, time: i64, duration: i64, key: bool, data: Bytes },
+        /// Descarta lo pendiente (salto); lo siguiente es de `generation`.
+        VideoFlush = 8 { stream: u32, generation: u32 },
+        /// No habra mas entrada: que salgan los fotogramas retenidos.
+        VideoDrain = 9 { stream: u32, generation: u32 },
+        /// El reproductor ya no necesita este fotograma ni los anteriores no mostrados.
+        VideoRelease = 10 { stream: u32, frame: u32 },
+        VideoClose = 11 { stream: u32 },
+        /// Ordenes de WebGL de un contexto (formato del modulo de WebGL).
+        GlCommands = 12 { context: u32, data: Bytes },
+    }
+}
+
+wire_enum! {
+    /// Del proceso de GPU al navegador. Todo se valida como hostil.
+    pub enum FromGpu {
+        Hello = 1 { version: u16 },
+        /// Adaptador en uso. `error` no vacio: no hay dispositivo y el proceso va a terminar.
+        Info = 2 { description: String, vendor: u32, device: u32, driver: u64, software: bool, dxva_h264: bool, error: String },
+        Pong = 3 { seq: u32 },
+        /// `handle`: handle de superficie de composicion valido en el proceso de GPU.
+        SurfaceReady = 4 { surface: u32, handle: u64 },
+        Presented = 5 { surface: u32, seq: u32 },
+        VideoOpened = 6 { stream: u32, ok: bool, message: String },
+        /// Fotograma decodificado que se queda en la GPU con el numero `frame`.
+        VideoFrame = 7 { stream: u32, generation: u32, frame: u32, time: i64, duration: i64, width: u32, height: u32, matrix: u8, full_range: bool },
+        VideoError = 8 { stream: u32, message: String },
+        VideoDrained = 9 { stream: u32, generation: u32 },
+        /// Se perdio el dispositivo (reinicio del controlador): el proceso termina.
+        DeviceLost = 10 { reason: String },
+        GlReply = 11 { context: u32, data: Bytes },
+    }
+}
+
+fn check(ok: bool, what: &'static str) -> Result<(), DecodeError> {
+    if ok { Ok(()) } else { Err(DecodeError::BadValue(what)) }
+}
+
+fn side(v: u32) -> bool {
+    (1..=MAX_SURFACE_SIDE).contains(&v)
+}
+
+fn text(s: &str) -> bool {
+    s.len() <= MAX_GPU_TEXT
+}
+
+fn rect(r: &Rect) -> bool {
+    r.is_sane()
+}
+
+fn decode<T: Wire>(data: &[u8], validate: impl FnOnce(&T) -> Result<(), DecodeError>) -> Result<T, DecodeError> {
+    if data.len() > MAX_GPU_MESSAGE {
+        return Err(DecodeError::TooLong("mensaje"));
+    }
+    let mut r = Reader::new(data);
+    let v = r.u16()?;
+    if v != GPU_PROTOCOL_VERSION {
+        return Err(DecodeError::Version(v));
+    }
+    let m = T::get(&mut r)?;
+    r.finish()?;
+    validate(&m)?;
+    Ok(m)
+}
+
+fn encode<T: Wire>(m: &T) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.u16(GPU_PROTOCOL_VERSION);
+    m.put(&mut w);
+    w.buf
+}
+
+impl ToGpu {
+    pub fn encode(&self) -> Vec<u8> {
+        encode(self)
+    }
+
+    /// Decodifica y valida (el proceso de GPU tampoco se fia del navegador).
+    pub fn decode(data: &[u8]) -> Result<ToGpu, DecodeError> {
+        decode(data, ToGpu::validate)
+    }
+
+    pub fn validate(&self) -> Result<(), DecodeError> {
+        match self {
+            ToGpu::CreateSurface { width, height, .. } => check(side(*width) && side(*height), "superficie"),
+            ToGpu::Pixels { len, width, height, .. } => {
+                check(side(*width) && side(*height) && *len >= u64::from(*width) * u64::from(*height) * 4 && *len <= 1 << 30, "pixeles")
+            }
+            ToGpu::Present { width, height, damage, videos, .. } => check(
+                side(*width) && side(*height) && damage.len() <= MAX_GPU_DAMAGE && damage.iter().all(rect) && videos.len() <= MAX_GPU_VIDEOS && videos.iter().all(|v| rect(&v.dest) && rect(&v.area)),
+                "presentacion",
+            ),
+            ToGpu::VideoOpen { width, height, config, .. } => {
+                check((1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && config.0.len() <= MAX_VIDEO_CONFIG, "video")
+            }
+            ToGpu::VideoPacket { time, duration, data, .. } => check(*time >= 0 && *duration >= 0 && data.0.len() <= MAX_GPU_PACKET && !data.0.is_empty(), "paquete"),
+            ToGpu::GlCommands { data, .. } => check(data.0.len() <= MAX_GL_COMMANDS, "ordenes de WebGL"),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl FromGpu {
+    pub fn encode(&self) -> Vec<u8> {
+        encode(self)
+    }
+
+    /// Decodifica y valida un mensaje del proceso de GPU (hostil).
+    pub fn decode(data: &[u8]) -> Result<FromGpu, DecodeError> {
+        decode(data, FromGpu::validate)
+    }
+
+    pub fn validate(&self) -> Result<(), DecodeError> {
+        match self {
+            FromGpu::Info { description, error, .. } => check(text(description) && text(error), "informacion"),
+            FromGpu::VideoOpened { message, .. } | FromGpu::VideoError { message, .. } => check(text(message), "mensaje"),
+            FromGpu::DeviceLost { reason } => check(text(reason), "motivo"),
+            FromGpu::VideoFrame { time, duration, width, height, matrix, .. } => {
+                check(*time >= 0 && *duration >= 0 && (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && *matrix <= 2, "fotograma")
+            }
+            FromGpu::GlReply { data, .. } => check(data.0.len() <= MAX_GL_COMMANDS, "respuesta de WebGL"),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_hostile_values() {
+        let layer = VideoLayer { stream: 1, frame: 2, dest: Rect::new(0, 0, 10, 10), area: Rect::new(0, 0, 5, 5) };
+        let to = [
+            ToGpu::Ping { seq: 1 },
+            ToGpu::CreateSurface { surface: 1, width: 800, height: 600 },
+            ToGpu::Pixels { surface: 1, handle: 9, len: 800 * 600 * 4, width: 800, height: 600 },
+            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, damage: vec![Rect::new(1, 2, 3, 4)], videos: vec![layer] },
+            ToGpu::VideoOpen { stream: 4, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1, 0x67]) },
+            ToGpu::VideoPacket { stream: 4, generation: 0, time: 0, duration: 333_333, key: true, data: Bytes(vec![1]) },
+            ToGpu::VideoRelease { stream: 4, frame: 7 },
+            ToGpu::GlCommands { context: 1, data: Bytes(vec![]) },
+        ];
+        for m in to {
+            assert_eq!(ToGpu::decode(&m.encode()).unwrap(), m);
+        }
+        for bad in [
+            ToGpu::CreateSurface { surface: 1, width: 0, height: 10 },
+            ToGpu::Pixels { surface: 1, handle: 9, len: 10, width: 800, height: 600 },
+            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, damage: vec![Rect::new(0, 0, -1, 4)], videos: vec![] },
+            ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, damage: vec![], videos: vec![layer; MAX_GPU_VIDEOS + 1] },
+            ToGpu::VideoPacket { stream: 4, generation: 0, time: -1, duration: 0, key: true, data: Bytes(vec![1]) },
+            ToGpu::VideoOpen { stream: 4, width: 100_000, height: 1080, config: Bytes(vec![]) },
+        ] {
+            assert!(ToGpu::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+        let from = [
+            FromGpu::Hello { version: GPU_PROTOCOL_VERSION },
+            FromGpu::Info { description: "GPU".into(), vendor: 0x10DE, device: 1, driver: 2, software: false, dxva_h264: true, error: String::new() },
+            FromGpu::SurfaceReady { surface: 1, handle: 0x40 },
+            FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 1920, height: 1080, matrix: 1, full_range: false },
+        ];
+        for m in from {
+            assert_eq!(FromGpu::decode(&m.encode()).unwrap(), m);
+        }
+        for bad in [
+            FromGpu::Info { description: "x".repeat(MAX_GPU_TEXT + 1), vendor: 0, device: 0, driver: 0, software: false, dxva_h264: false, error: String::new() },
+            FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 0, height: 1080, matrix: 1, full_range: false },
+            FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 10, height: 10, matrix: 9, full_range: false },
+        ] {
+            assert!(FromGpu::decode(&bad.encode()).is_err(), "{bad:?}");
+        }
+        assert!(FromGpu::decode(&[0xFF, 0xFF, 1, 0]).is_err());
+        assert!(FromGpu::decode(&FromGpu::Pong { seq: 1 }.encode()[..4]).is_err());
+    }
+}
