@@ -60,9 +60,11 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         waker: init.waker.clone(),
     };
     let now = Instant::now();
+    let mut page = Page::new(options);
+    page.set_video_overlay(true);
     Box::new(Engine {
         waker: init.waker,
-        page: Page::new(options),
+        page,
         timing: None,
         environment: init.environment,
         context: None,

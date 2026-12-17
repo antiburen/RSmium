@@ -26,6 +26,12 @@ pub trait ByteSource: Send + Sync + 'static {
     }
     /// Lee en `pos`. `Ok(0)` es el final; un error aborta la reproduccion.
     fn read_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize>;
+    /// Como [`Self::read_at`] pero sin esperar: llena `buf` entero (o hasta el final) con lo que
+    /// ya se tiene, o devuelve `None`.
+    fn read_ready(&self, pos: u64, buf: &mut [u8]) -> Option<usize> {
+        let _ = (pos, buf);
+        None
+    }
     /// Si admite saltos (peticiones de rango).
     fn seekable(&self) -> bool {
         true
@@ -50,6 +56,8 @@ struct Shared {
     pos: Mutex<u64>,
     /// Resultado de cada lectura asincrona, por puntero de su `IMFAsyncResult`.
     results: Mutex<HashMap<usize, (HRESULT, u32)>>,
+    /// Lecturas asincronas en la cola del hilo lector.
+    queued: AtomicU32,
 }
 
 impl Shared {
@@ -268,6 +276,20 @@ unsafe extern "system" fn s_begin_read(this: *mut c_void, buf: *mut u8, len: u32
             ComPtr::from_raw(state)
         };
         let job = ReadJob { buf, len: len.min(MAX_READ), callback, state };
+        // Lo que ya esta en memoria se entrega aqui mismo: pasar por otro hilo cuesta dos
+        // cambios de contexto por lectura, y con la CPU ocupada cada uno es una espera.
+        if o.shared.queued.load(Ordering::Acquire) == 0 {
+            let slice = std::slice::from_raw_parts_mut(job.buf, job.len as usize);
+            let mut pos = lock(&o.shared.pos);
+            if let Some(n) = o.shared.source.read_ready(*pos, slice) {
+                let n = n.min(slice.len());
+                *pos += n as u64;
+                drop(pos);
+                complete(&o.shared, &job, com::S_OK, n as u32);
+                return com::S_OK;
+            }
+        }
+        o.shared.queued.fetch_add(1, Ordering::AcqRel);
         match lock(&o.jobs).as_ref() {
             Some(tx) if tx.send(job).is_ok() => com::S_OK,
             _ => com::E_ABORT,
@@ -334,35 +356,41 @@ unsafe extern "system" fn s_close(this: *mut c_void) -> HRESULT {
     com::S_OK
 }
 
-fn reader_thread(shared: Arc<Shared>, rx: mpsc::Receiver<ReadJob>) {
+/// Avisa a Media Foundation de que termino una lectura asincrona.
+fn complete(shared: &Shared, job: &ReadJob, hr: HRESULT, n: u32) {
     let Ok(api) = com::mf_startup() else { return };
+    let mut result = std::ptr::null_mut();
+    let state = job.state.as_ref().map_or(std::ptr::null_mut(), ComPtr::as_ptr);
+    // SAFETY: interfaces validas; `result` recibe una referencia propia.
+    let created = unsafe {
+        let h = (api.MFCreateAsyncResult)(std::ptr::null_mut(), job.callback.as_ptr(), state, &mut result);
+        ComPtr::from_out(h, result)
+    };
+    let Ok(result) = created else { return };
+    lock(&shared.results).insert(result.as_ptr() as usize, (hr, n));
+    // SAFETY: SetStatus es la posicion 5 de IMFAsyncResult; MFInvokeCallback encola el aviso.
+    unsafe {
+        com_call!(result.as_ptr(), 5, fn(HRESULT) -> HRESULT, hr);
+        if (api.MFInvokeCallback)(result.as_ptr()) < 0 {
+            lock(&shared.results).remove(&(result.as_ptr() as usize));
+        }
+    }
+}
+
+fn reader_thread(shared: Arc<Shared>, rx: mpsc::Receiver<ReadJob>) {
     while let Ok(job) = rx.recv() {
         // SAFETY: memoria del llamante de BeginRead, valida hasta su callback (ver ReadJob).
         let slice = unsafe { std::slice::from_raw_parts_mut(job.buf, job.len as usize) };
         let (hr, n) = shared.read(slice);
-        let mut result = std::ptr::null_mut();
-        let state = job.state.as_ref().map_or(std::ptr::null_mut(), ComPtr::as_ptr);
-        // SAFETY: interfaces validas; `result` recibe una referencia propia.
-        let created = unsafe {
-            let h = (api.MFCreateAsyncResult)(std::ptr::null_mut(), job.callback.as_ptr(), state, &mut result);
-            ComPtr::from_out(h, result)
-        };
-        let Ok(result) = created else { continue };
-        lock(&shared.results).insert(result.as_ptr() as usize, (hr, n));
-        // SAFETY: SetStatus es la posicion 5 de IMFAsyncResult; MFInvokeCallback encola el aviso.
-        unsafe {
-            com_call!(result.as_ptr(), 5, fn(HRESULT) -> HRESULT, hr);
-            if (api.MFInvokeCallback)(result.as_ptr()) < 0 {
-                lock(&shared.results).remove(&(result.as_ptr() as usize));
-            }
-        }
+        shared.queued.fetch_sub(1, Ordering::AcqRel);
+        complete(&shared, &job, hr, n);
     }
 }
 
 /// Crea el flujo de bytes COM sobre `source`.
 pub(crate) fn byte_stream(source: Arc<dyn ByteSource>) -> io::Result<ComPtr> {
     com::mf_startup()?;
-    let shared = Arc::new(Shared { source, pos: Mutex::new(0), results: Mutex::new(HashMap::new()) });
+    let shared = Arc::new(Shared { source, pos: Mutex::new(0), results: Mutex::new(HashMap::new()), queued: AtomicU32::new(0) });
     let (tx, rx) = mpsc::channel();
     let s2 = shared.clone();
     std::thread::Builder::new().name("rsm-medios-lectura".into()).stack_size(256 << 10).spawn(move || reader_thread(s2, rx))?;

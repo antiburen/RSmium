@@ -115,6 +115,23 @@ pub fn set_background(process: BorrowedHandle<'_>, background: bool) -> io::Resu
     })
 }
 
+/// Da a un proceso prioridad algo mayor que la normal: para el que decodifica en tiempo real,
+/// que gasta poco pero no puede esperar turno. No es la clase alta ni la de tiempo real, con
+/// las que un proceso descontrolado dejaria al equipo sin responder.
+pub fn set_realtime_media(process: BorrowedHandle<'_>) -> io::Result<()> {
+    const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x8000;
+    // SAFETY: `process` es un handle valido.
+    w32::check(unsafe { k32::SetPriorityClass(process.as_raw_handle(), ABOVE_NORMAL_PRIORITY_CLASS) })
+}
+
+/// Sube al maximo, dentro de su proceso, la prioridad del hilo actual: solo para hilos que
+/// trabajan un instante cada pocos milisegundos, como el que alimenta el audio.
+pub fn raise_current_thread() -> io::Result<()> {
+    const THREAD_PRIORITY_HIGHEST: i32 = 2;
+    // SAFETY: pseudo-handle del hilo actual, siempre valido.
+    w32::check(unsafe { k32::SetThreadPriority(k32::GetCurrentThread(), THREAD_PRIORITY_HIGHEST) })
+}
+
 /// Clase de prioridad actual (valor Win32, p. ej. 0x40 = idle, 0x20 = normal).
 pub fn priority_class(process: BorrowedHandle<'_>) -> io::Result<u32> {
     // SAFETY: `process` es un handle valido.

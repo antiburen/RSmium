@@ -437,6 +437,7 @@ impl Drop for Mixer {
 }
 
 fn run(weak: &std::sync::Weak<Inner>) {
+    let _ = rsm_sys::process::raise_current_thread();
     loop {
         let Some(inner) = weak.upgrade() else { return };
         let mut notices = Vec::new();

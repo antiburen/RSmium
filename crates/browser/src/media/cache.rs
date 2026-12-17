@@ -190,6 +190,28 @@ impl ByteSource for Cache {
         self.seekable
     }
 
+    fn read_ready(&self, pos: u64, buf: &mut [u8]) -> Option<usize> {
+        let mut st = self.lock();
+        if st.closed {
+            return None;
+        }
+        let want = st.length.map_or(buf.len() as u64, |l| l.saturating_sub(pos).min(buf.len() as u64)) as usize;
+        st.clock += 1;
+        let used = st.clock;
+        let mut n = 0;
+        while n < want {
+            let at = pos + n as u64;
+            let b = st.blocks.get_mut(&(at / BLOCK))?;
+            let have = b.data.get((at % BLOCK) as usize..).filter(|h| !h.is_empty())?;
+            b.used = used;
+            let k = have.len().min(want - n);
+            buf[n..n + k].copy_from_slice(&have[..k]);
+            n += k;
+        }
+        self.extend(&mut st, pos + n as u64);
+        Some(n)
+    }
+
     fn read_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);

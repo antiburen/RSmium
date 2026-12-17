@@ -65,6 +65,8 @@ struct View {
     wants_tick: bool,
     /// Fotograma de la pagina recibido y aun sin mostrar.
     unseen: bool,
+    /// Videos ya comunicados al navegador.
+    videos: Vec<rsm_engine::VideoLayer>,
     /// Posicion ya comunicada a la pagina.
     told: ((f32, f32), u32),
     /// Fotogramas desde el ultimo resumen: duraciones, e inicio del ultimo para medir huecos.
@@ -170,6 +172,7 @@ impl Compositor {
                     wants_tick: false,
                     unseen: false,
                     told: ((0.0, 0.0), 0),
+                    videos: Vec::new(),
                     times: Vec::new(),
                     gaps: Vec::new(),
                     last: None,
@@ -268,6 +271,16 @@ impl Compositor {
                     }
                 }
                 Painted::Done(m) => {
+                    // Antes del fotograma, donde quedan en el los videos.
+                    let videos = v.composer.videos();
+                    if videos != v.videos
+                        && let ToBrowser::FrameReady { surface, .. } = &m
+                    {
+                        let r = |r: IRect| Rect::new(r.x, r.y, r.w, r.h);
+                        let list = videos.iter().take(16).map(|l| rsm_protocol::VideoRect { player: l.player, dest: r(l.dest), area: r(l.area) }).collect();
+                        let _ = self.chan.send(&ToBrowser::VideoLayers { page, surface: *surface, videos: list }.encode());
+                        v.videos = videos;
+                    }
                     let _ = self.chan.send(&m.encode());
                     v.token = false;
                     ask = true;

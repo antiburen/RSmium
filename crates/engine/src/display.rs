@@ -148,6 +148,7 @@ pub(crate) struct Recorder {
     /// El primero es el del propio documento.
     spaces: Vec<Space>,
     space: u16,
+    videos: Vec<Hole>,
     moves: Vec<Move>,
     /// Algo depende del desplazamiento de una forma que no es una traslacion.
     pub rigid: bool,
@@ -160,6 +161,17 @@ pub(crate) struct Recorded {
     pub spaces: Vec<Space>,
     pub moves: Vec<Move>,
     pub rigid: bool,
+    pub videos: Vec<Hole>,
+}
+
+/// Hueco transparente por el que se ve un video, que el anfitrion compone por debajo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Hole {
+    pub player: u32,
+    /// Donde va el fotograma entero y la parte que puede verse, en el dispositivo al grabar.
+    pub dest: Rect,
+    pub area: IRect,
+    pub space: u16,
 }
 
 impl Recorder {
@@ -175,6 +187,7 @@ impl Recorder {
             port,
             spaces: vec![Space::Document],
             space: 0,
+            videos: Vec::new(),
             moves: Vec::new(),
             rigid: false,
         }
@@ -247,6 +260,32 @@ impl Recorder {
         let d = d.intersect(&if o > 0.0 { limit.inflate(o, o) } else { limit }).intersect(&self.view);
         let item = self.b.len() as u32;
         self.marks.push(Mark { hash: h.0, at, bounds: d.round_out().inflate(1), size: None, items: (item, item + 1), space: self.space, backdrop: false });
+        true
+    }
+
+    /// Abre en lo ya pintado un hueco transparente para el video de `player`: `dest` es donde
+    /// va el fotograma entero y `frame` (con sus `radii`) lo que lo recorta. Lo que se pinte
+    /// despues queda encima. `false` si aqui no se puede (dentro de una transformacion o de
+    /// una capa) y hay que dibujar el fotograma como una imagen.
+    pub fn hole(&mut self, player: u32, dest: Rect, frame: Rect, radii: Radii) -> bool {
+        if !self.plain() || !self.layers.is_empty() || self.videos.len() >= 16 {
+            return false;
+        }
+        let seen = dest.intersect(&frame);
+        let mut h = Hash::new(21);
+        h.u(player).size(&dest).f(dest.x - seen.x).f(dest.y - seen.y).radii(&radii);
+        if !self.mark(h, &seen) {
+            // Fuera de lo grabado: no hay nada que abrir, pero tampoco que dibujar.
+            return true;
+        }
+        let item = self.b.len() as u32;
+        // Una capa vacia que conserva del fondo solo lo que ella cubre: lo borra.
+        self.b.push_clip_rounded_rect(seen, radii).push_layer(1.0, BlendMode::DestinationIn, Vec::new()).pop_layer().pop_clip();
+        let limit = self.clips.last().map_or(self.view, |c| c.bounds);
+        if let Some(m) = self.marks.last_mut() {
+            m.items = (item, self.b.len() as u32);
+        }
+        self.videos.push(Hole { player, dest, area: seen.intersect(&limit).round_out(), space: self.space });
         true
     }
 
@@ -513,7 +552,7 @@ impl Recorder {
     pub fn finish(mut self) -> Recorded {
         self.pop_to(0);
         self.marks.shrink_to_fit();
-        Recorded { list: Arc::new(self.b.finish()), marks: self.marks, spaces: self.spaces, moves: self.moves, rigid: self.rigid }
+        Recorded { list: Arc::new(self.b.finish()), marks: self.marks, spaces: self.spaces, moves: self.moves, rigid: self.rigid, videos: self.videos }
     }
 }
 

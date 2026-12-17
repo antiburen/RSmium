@@ -67,10 +67,19 @@ impl BrowserWindow {
         let list = (!ui.is_empty()).then(|| self.record_ui(sh));
         let changed: Vec<SRect> = direct.iter().chain(&ui).copied().collect();
         let stride = self.w as usize * 4;
+        let page = self.tab().page;
+        let videos = page.map_or(&[][..], |p| sh.procs.videos(p));
         let _ = self.win.draw(self.w, self.h, &changed, |px| {
             if let Some(img) = &content {
                 for r in &direct {
-                    copy_rows(img, (cx, cy), px, stride, r);
+                    // Un video tapa toda la zona: se compone directamente, sin copiar antes.
+                    let covered = |v: &rsm_protocol::VideoRect| [v.area, v.dest].iter().all(|a| a.x + cx <= r.x && a.y + cy <= r.y && a.x + a.width + cx >= r.x + r.width && a.y + a.height + cy >= r.y + r.height);
+                    if !videos.iter().any(covered) {
+                        copy_rows(img, (cx, cy), px, stride, r);
+                    }
+                    if let Some(page) = page {
+                        sh.procs.composite_videos(page, (r.x - cx, r.y - cy, r.width, r.height), px, stride, (cx, cy));
+                    }
                 }
             }
             if let Some(list) = &list {
@@ -122,7 +131,9 @@ impl BrowserWindow {
                     && let Some(img) = sh.procs.content(page)
                 {
                     let r = Rect::new(c.x, c.y, img.width as f32 / self.scale, img.height as f32 / self.scale);
-                    p.b.draw_image(img, r, ImageQuality::Pixelated);
+                    // Con videos, la interfaz que flota encima necesita la pagina ya compuesta.
+                    let whole = (!sh.procs.videos(page).is_empty()).then(|| sh.procs.snapshot(page)).flatten().and_then(|d| rsm_gfx::Image::new(img.width, img.height, d));
+                    p.b.draw_image(whole.as_ref().unwrap_or(img), r, ImageQuality::Pixelated);
                 }
             }
             _ => {
