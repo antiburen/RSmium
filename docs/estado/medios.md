@@ -46,20 +46,25 @@ tranquilo Chrome bajó a 33 %; el ruido entre tandas es de varios puntos. Lo que
   del vídeo (FFmpeg en Chrome gasta unos 10 para todo su renderer) y el resto demultiplexar, el audio y copiar cada fotograma
   a la memoria compartida.
 
-Decodificar y componer por GPU (no hecho). Lo que haría falta:
-- Decodificar: un `ID3D11Device` con soporte de vídeo en el proceso de medios, entregado al decodificador de Media Foundation
+Con el proceso de GPU (activado por defecto), el H.264 se decodifica por DXVA en él y se compone debajo de la ventana
+sin pasar por la CPU: 14 % de un núcleo de mediana frente a 48 % por software y 16 % de Chrome con aceleración, en la
+misma sesión (`docs/GPU.md`, 2.7 y 4.4). Con el vídeo dentro de una transformación o capa, o en incógnito, sigue por
+software. Lo que sigue describe el camino por software y la propuesta original.
+
+Decodificar y componer por GPU (diseño, prototipo y medidas en `docs/GPU.md`: Direct3D solo funciona con
+win32k y `registryRead`, y con eso el resto del sandbox se conserva). Lo que haría falta:
+- Decodificar: un `ID3D11Device` con soporte de vídeo (en el proceso de GPU, según la propuesta), entregado al decodificador de Media Foundation
   con un `IMFDXGIDeviceManager` (`MFT_MESSAGE_SET_D3D_MANAGER`). Los fotogramas salen como texturas NV12 en la GPU; se
   comparten con el navegador por un handle NT (`IDXGIResource1::CreateSharedHandle`) que el navegador duplica, como hoy la
   memoria compartida. Si el dispositivo no se crea o el controlador está en una lista de bloqueo, se sigue por software.
 - Componer: la ventana dejaría GDI por DirectComposition: la página en una cadena de intercambio con alfa premultiplicado y
   cada vídeo en un visual por debajo, con una cadena de intercambio NV12 que DWM convierte y escala (o un plano de
-  superposición del hardware). El navegador no está aislado, así que esa parte no toca el sandbox; el renderer no cambia.
-- Sandbox del proceso de medios, que es lo delicado: abrir el adaptador carga el controlador del fabricante (DLL de modo
-  usuario) en el proceso. Habría que comprobar si pasa la política de «solo binarios de Microsoft» (los controladores llevan
-  firma WHQL, que no es la de los binarios de Windows; Chrome no aplica esa política a su proceso de GPU); varios
-  controladores generan código en tiempo de ejecución, incompatible con «sin código dinámico»; y dentro de un AppContainer
-  de privilegios reducidos D3D11 necesita capacidades adicionales. Lo probable es un tercer perfil, «medios con GPU», con
-  esas relajaciones, que el usuario pueda apagar, y lanzarlo solo si existe decodificación por hardware para el códec. El
+  superposición del hardware). Según la propuesta, dibuja el proceso de GPU y el navegador solo muestra su superficie, sin
+  cargar el controlador; el renderer no cambia.
+- Sandbox, medido con hijos reales en una NVIDIA RTX 2060 (`docs/GPU.md`): sin win32k no se crea ningún dispositivo, ni
+  WARP, y sin `registryRead` no se encuentra el controlador; con ambas cosas funcionan dispositivo, sombreadores, DXVA y
+  superficies compartidas conservando LPAC, token restringido, «solo binarios de Microsoft» y «sin código dinámico». La
+  propuesta es decodificar en un proceso de GPU con ese perfil, apagable por el usuario. AMD e Intel están sin medir. El
   hardware y el controlador pasan a procesar datos hostiles: Chrome lo asume con listas de controladores defectuosos.
 
 Media Source Extensions (`MediaSource`, `SourceBuffer`, `SourceBufferList`, `URL.createObjectURL(mediaSource)`): el renderer

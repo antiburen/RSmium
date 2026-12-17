@@ -21,4 +21,6 @@ No soportado o pendiente:
   anteriores; una hoja nueva o retirada cuyas reglas exigen todas algún nombre, solo a esos elementos. Recalculan todo:
   `:has()` anidados o seguidos de `+`/`~`, hojas con `@font-face`, `@keyframes`, capas, importaciones o anidamiento, y
   reglas cuyo sujeto no exige nombre (`*`, `:root`) cuando cambia algo de lo que dependen.
+- Insertar o quitar texto solo afecta a `:has()` si hay `:empty` dentro de él. Si a un elemento solo le cambia lo que
+  no se hereda, de sus hijos se recalculan los que lo piden con `inherit`.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.

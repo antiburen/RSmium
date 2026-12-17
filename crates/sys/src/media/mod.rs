@@ -6,7 +6,7 @@
 //! registro ni crea objetos por COM: carga cada DLL de System32 por su nombre.
 
 pub mod audio;
-mod com;
+pub(crate) mod com;
 mod mf;
 mod stream;
 mod writer;

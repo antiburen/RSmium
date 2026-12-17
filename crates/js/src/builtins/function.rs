@@ -108,6 +108,12 @@ pub(crate) fn fn_to_string(rt: &mut Runtime, a: Args) -> Res<Value> {
         Own::Data(v, _) if v.is_string() => rt.to_rust_string(v)?,
         _ => String::new(),
     };
+    // Un accesor cuyo nombre no es un identificador (`get $&`) se escribe sin el, para que el
+    // texto siga siendo `NativeFunction`.
+    let name = match name.split_once(' ') {
+        Some((p @ ("get" | "set"), b)) if !b.starts_with('[') && (b.starts_with(|c: char| c.is_ascii_digit()) || !b.chars().all(|c| c == '$' || c == '_' || c.is_alphanumeric())) => p.to_string(),
+        _ => name,
+    };
     Ok(rt.str(&format!("function {name}() {{ [native code] }}")))
 }
 fn fn_has_instance(rt: &mut Runtime, a: Args) -> Res<Value> {

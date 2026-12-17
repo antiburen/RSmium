@@ -702,6 +702,9 @@ impl w::Host for Bridge {
     fn request_animation_frame(&mut self) {
         self.q.borrow_mut().frame = true;
     }
+    fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&w::ScriptAnimation>) {
+        self.view((), |v, now| v.script_animation(doc, node, id, animation, now));
+    }
 
     fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>) {
         self.q.borrow_mut().focus = Some(node);

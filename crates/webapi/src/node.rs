@@ -663,7 +663,22 @@ pub(crate) fn parse_selectors(cx: &Cx, rt: &mut Runtime, text: &str) -> Res<rsm_
     if text.len() > crate::limits::MAX_SELECTOR_BYTES {
         return Err(dom_err(cx, rt, "SyntaxError", "Selector too long."));
     }
-    match rsm_css::parse_selector_list(text) {
+    let cached = cx.ex.selectors.borrow().get(text).cloned();
+    let parsed = match cached {
+        Some(p) => p,
+        None => {
+            let p = rsm_css::parse_selector_list(text);
+            if text.len() <= crate::limits::MAX_CACHED_SELECTOR_BYTES {
+                let mut c = cx.ex.selectors.borrow_mut();
+                if c.len() >= crate::limits::MAX_CACHED_SELECTORS {
+                    c.clear();
+                }
+                c.insert(text.into(), p.clone());
+            }
+            p
+        }
+    };
+    match parsed {
         Some(l) => Ok(l),
         None => Err(dom_err(cx, rt, "SyntaxError", &format!("'{}' is not a valid selector.", text.chars().take(200).collect::<String>()))),
     }

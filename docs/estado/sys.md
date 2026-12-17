@@ -1,10 +1,14 @@
 # sys
 
-**Resumen:** Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI.
+**Resumen:** Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI; prototipo de Direct3D 11, DirectComposition y DXVA.
 
 El sandbox se comprueba con un proceso hijo real: sin red (tampoco loopback), sin acceso a la carpeta
 del usuario, sin crear ni abrir procesos y sin portapapeles; solo IPC y memoria compartida.
 La validación de certificados TLS no se puede desactivar; la revocación se comprueba con fallo suave.
+
+Prototipo de GPU (`gpu`, sin usar aún por el navegador): dispositivo Direct3D 11, sombreadores compilados con
+`d3dcompiler_47.dll`, texturas y superficies de composición compartidas entre procesos y presentación por
+DirectComposition; diseño, tabla de compatibilidad con el sandbox y medidas en `docs/GPU.md`.
 
 No soportado o pendiente:
 - Gestos de touchpad de precisión (sin fases ni inercia) y arrastrar y soltar que no sea de archivos.

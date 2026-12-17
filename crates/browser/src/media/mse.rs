@@ -214,16 +214,19 @@ impl Store {
     }
 
     pub fn video_decoder(&self, id: u32) -> io::Result<VideoDecoder> {
-        let (w, h, header) = {
-            let g = lock(&self.st);
-            let t = g.tracks.iter().find(|t| t.cfg.id == id && t.cfg.video).ok_or_else(|| invalid("pista de video inexistente"))?;
-            let mut header = Vec::new();
-            if let Some((_, sets)) = &t.avc {
-                fmp4::avc_to_annexb(&[], 4, sets, &mut header).ok_or_else(|| invalid("avcC"))?;
-            }
-            (t.cfg.a, t.cfg.b, header)
-        };
+        let (w, h, header) = self.h264_config(id).ok_or_else(|| invalid("pista de video sin configuracion"))?;
         VideoDecoder::h264(w, h, &header)
+    }
+
+    /// Tamano y SPS/PPS con codigos de inicio de una pista H.264.
+    pub fn h264_config(&self, id: u32) -> Option<(u32, u32, Vec<u8>)> {
+        let g = lock(&self.st);
+        let t = g.tracks.iter().find(|t| t.cfg.id == id && t.cfg.video)?;
+        let mut header = Vec::new();
+        if let Some((_, sets)) = &t.avc {
+            fmp4::avc_to_annexb(&[], 4, sets, &mut header)?;
+        }
+        Some((t.cfg.a, t.cfg.b, header))
     }
 
     pub fn audio_decoder(&self, id: u32) -> io::Result<AudioDecoder> {

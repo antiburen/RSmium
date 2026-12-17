@@ -181,6 +181,10 @@ fn regexp() {
         ("/(?=(a+))a*b\\1/.exec('baaabac').join()", "aba,a"),
         ("/\\u017f/i.test('s') + '' + /\\u017f/iu.test('s') + /[^x]/i.test('X') + /É/i.test('é')", "falsetruefalsetrue"),
         ("/(?:a|ab)(?:c|bcd)(?:d*)/.exec('abcd')[0]", "abcd"),
+        // Propiedades heredadas de la ultima coincidencia (detectores de navegador las usan).
+        ("/chrome\\/([\\d.]+) (x)?/.test('mozilla chrome/140.0 safari'); [RegExp.$1, RegExp.$2, RegExp.lastMatch, RegExp['$`'], RegExp.rightContext, RegExp.lastParen, RegExp.input].join('|')", "140.0||chrome/140.0 |mozilla |safari||mozilla chrome/140.0 safari"),
+        ("'a-b'.replace(/(\\w)-(\\w)/, '$2'); RegExp.$1 + RegExp.$2 + RegExp.$9 + (/z/.test('y'), RegExp.$1)", "aba"),
+        ("RegExp.input = 'x'; RegExp.$_ + Object.getOwnPropertyNames(RegExp).includes('$1')", "xtrue"),
     ]);
 }
 

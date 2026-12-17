@@ -122,6 +122,9 @@ pub(crate) struct Scratch {
     /// Por propiedad, posicion mas uno de su ganadora en la lista de la pasada; 0 si no hay.
     slots: Vec<u32>,
     touched: Vec<LonghandId>,
+    /// La ultima cascada tomo del padre alguna propiedad que no se hereda (`inherit`
+    /// explicito): ese elemento depende de algo mas que de lo heredable del padre.
+    pub(crate) parent_dep: bool,
 }
 
 impl Default for Scratch {
@@ -130,6 +133,7 @@ impl Default for Scratch {
             floors: vec![None; LonghandId::COUNT],
             slots: vec![0; LonghandId::COUNT],
             touched: Vec::new(),
+            parent_dep: false,
         }
     }
 }
@@ -301,6 +305,8 @@ struct Computer<'a> {
     env: &'a CascadeEnv<'a>,
     parent: &'a ComputedStyle,
     style: ComputedStyle,
+    /// Se copio del padre una propiedad que no se hereda.
+    parent_dep: bool,
     /// Shorthands con `var()` ya expandidos para este elemento.
     expanded: FastMap<*const RawValue, Option<Rc<shorthand::Expanded>>>,
 }
@@ -358,6 +364,7 @@ impl Computer<'_> {
                     _ => id.is_inherited(),
                 };
                 if inherit {
+                    self.parent_dep |= !id.is_inherited();
                     self.style.copy_from(id, self.parent);
                 } else {
                     self.style.copy_from(id, self.env.initial);
@@ -595,7 +602,7 @@ pub(crate) fn cascade(
         let list = custom.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
         style.custom = compute_custom(list, &parent.custom, env.var_budget);
     }
-    let mut c = Computer { env, parent, style, expanded: FastMap::default() };
+    let mut c = Computer { env, parent, style, parent_dep: false, expanded: FastMap::default() };
 
     // Fase 1: propiedades de las que dependen las demas. Los `em` se refieren al padre.
     let parent_font = parent.font.clone();
@@ -652,5 +659,6 @@ pub(crate) fn cascade(
         winners.slots[id.index()] = 0;
     }
     c.adjust(input);
+    scratch.parent_dep = c.parent_dep;
     c.style
 }

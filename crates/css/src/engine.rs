@@ -46,6 +46,8 @@ struct ElementData {
     stamp: u32,
     /// En esa pasada se recalculo tambien todo su subarbol.
     forced: bool,
+    /// Tomo del padre algo que no se hereda: se recalcula aunque solo cambie eso del padre.
+    parent_dep: bool,
 }
 
 /// Colores con los que se pinta un elemento que esta dentro de un enlace visitado. No deben
@@ -66,6 +68,7 @@ struct CacheEntry {
     blocks: Vec<(Rc<DeclarationBlock>, bool)>,
     extra: u64,
     style: Rc<ComputedStyle>,
+    parent_dep: bool,
 }
 
 /// Estilos ya calculados, por el conjunto de declaraciones aplicadas y el estilo del padre.
@@ -423,6 +426,7 @@ impl<'a> Pass<'a> {
                 .all(|(b, a)| Rc::ptr_eq(&b.0, &a.block) && b.1 == a.important)
         {
             self.stats.shared += 1;
+            self.scratch.parent_dep = e.parent_dep;
             return e.style.clone();
         }
         let mut style = cascade(applied, input, &self.env, &mut self.scratch);
@@ -443,6 +447,7 @@ impl<'a> Pass<'a> {
                 blocks: applied.iter().map(|a| (a.block.clone(), a.important)).collect(),
                 extra,
                 style: style.clone(),
+                parent_dep: self.scratch.parent_dep,
             };
             self.cache.map.insert(key, entry);
         }
@@ -521,6 +526,7 @@ impl<'a> Pass<'a> {
             pseudo: false,
         };
         let style = self.style_from(&applied, &input, false);
+        let parent_dep = self.scratch.parent_dep;
         if is_root {
             self.root_font = Some(style.font.clone());
         }
@@ -578,8 +584,22 @@ impl<'a> Pass<'a> {
         } else {
             None
         };
-        ElementData { style, visited, pseudos, stamp: 0, forced: false }
+        ElementData { style, visited, pseudos, stamp: 0, forced: false, parent_dep }
     }
+}
+
+/// Lo que un hijo puede tomar de su padre sin pedirlo con `inherit`: las propiedades que se
+/// heredan y si el padre es flex o grid (sus hijos se convierten en bloques).
+fn same_heritable(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+    fn eq<T: PartialEq>(x: &Rc<T>, y: &Rc<T>) -> bool {
+        Rc::ptr_eq(x, y) || x == y
+    }
+    eq(&a.font, &b.font)
+        && eq(&a.text, &b.text)
+        && eq(&a.inherited, &b.inherited)
+        && eq(&a.custom, &b.custom)
+        && a.explicit_font_size == b.explicit_font_size
+        && a.layout.display.is_flex_or_grid() == b.layout.display.is_flex_or_grid()
 }
 
 impl StyleEngine {
@@ -1237,6 +1257,15 @@ impl StyleEngine {
                 new.forced = force;
                 let was_shown = old.is_some_and(|o| o.style.layout.display != Display::None);
                 let shown = new.style.layout.display != Display::None;
+                // Si de lo que pueden tomar los hijos no cambio nada, solo se recalculan los
+                // que dependen de algo mas (un `inherit` de una propiedad no heredada).
+                let heritable = old.is_some_and(|o| {
+                    same_heritable(&o.style, &new.style) && same(&o.visited, &new.visited)
+                });
+                let containers = old.is_some_and(|o| {
+                    o.style.layout.container_type != new.style.layout.container_type
+                        || o.style.layout.container_name != new.style.layout.container_name
+                });
                 data.insert(node, new);
                 note(&mut restyled, node);
                 if !shown {
@@ -1254,10 +1283,12 @@ impl StyleEngine {
                     stack.push(Work::Leave(node));
                     let first = stack.len();
                     // Un hijo sin estilo previo (por ejemplo, recien mostrado) arrastra su subarbol.
+                    let all = force || !was_shown || !heritable || containers;
                     stack.extend(
                         doc.flat_children(node)
                             .filter(|c| doc.element(*c).is_some())
-                            .map(|c| Work::Enter(c, force || !was_shown)),
+                            .filter(|c| all || data.get(c).is_none_or(|d| d.parent_dep))
+                            .map(|c| Work::Enter(c, force || !was_shown || containers)),
                     );
                     stack[first..].reverse();
                 }

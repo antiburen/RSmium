@@ -5,6 +5,9 @@ pub use crate::mutation::MAX_PENDING_RECORDS;
 
 /// Bytes maximos de un selector.
 pub const MAX_SELECTOR_BYTES: usize = 64 * 1024;
+/// Selectores analizados que se guardan para reutilizarlos, y longitud maxima de cada uno.
+pub const MAX_CACHED_SELECTORS: usize = 512;
+pub const MAX_CACHED_SELECTOR_BYTES: usize = 1024;
 /// Bytes maximos de marcado que acepta `innerHTML`, `DOMParser`... de una vez.
 pub const MAX_MARKUP_BYTES: usize = 32 << 20;
 /// Oyentes maximos por objetivo y tipo de evento.

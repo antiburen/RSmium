@@ -11,6 +11,7 @@ pub mod broker;
 pub mod embed;
 pub mod fonts;
 mod frames;
+pub mod gpu;
 mod idb;
 pub mod media;
 mod mediastream;
@@ -68,6 +69,8 @@ pub struct HostConfig {
     pub media: media::MediaConfig,
     /// Admite el gestor de contrasenas en `http://` de loopback (solo pruebas).
     pub autofill_loopback_http: bool,
+    /// Proceso de GPU (apagado por defecto aqui; la aplicacion lo enciende segun el ajuste).
+    pub gpu: gpu::GpuConfig,
 }
 
 impl Default for HostConfig {
@@ -86,6 +89,7 @@ impl Default for HostConfig {
             log_console: false,
             media: media::MediaConfig::default(),
             autofill_loopback_http: false,
+            gpu: gpu::GpuConfig::default(),
         }
     }
 }
@@ -341,6 +345,10 @@ pub struct Processes {
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     deferred: Vec<PageEvent>,
     pub media: media::MediaHub,
+    /// Proceso de GPU (ver [`gpu`]).
+    pub gpu: gpu::GpuHost,
+    /// El de las ventanas de incognito.
+    pub gpu_incognito: gpu::GpuHost,
     /// IndexedDB de los dos perfiles.
     pub idb: crate::idb::IdbHub,
     /// WebSocket de las paginas (ver [`sockets`]).
@@ -373,10 +381,14 @@ fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
 impl Processes {
     pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
-        let inbox = Inbox::new(waker);
+        let inbox = Inbox::new(waker.clone());
         let events = inbox.clone();
         let media = media::MediaHub::new(cfg.media.clone(), Arc::new(move |e| events.push(HostMsg::Media(e))));
         media.probe();
+        let gpu = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), true);
+        media.set_gpu(gpu.clone());
+        // Incognito tiene su propio proceso de GPU: nunca ve pixeles del perfil normal ni al reves.
+        let gpu_incognito = gpu::GpuHost::new(cfg.gpu.clone(), waker.clone(), false);
         Processes {
             cfg,
             hosts: HashMap::new(),
@@ -400,6 +412,8 @@ impl Processes {
             ports: ports::Ports::default(),
             deferred: Vec::new(),
             media,
+            gpu,
+            gpu_incognito,
             idb: crate::idb::IdbHub::new(),
             sockets: sockets::Sockets::default(),
         }
@@ -659,10 +673,18 @@ impl Processes {
 
     /// Compone los videos de la pagina en `out`: ver [`media::MediaHub::composite`].
     pub fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32)) {
+        self.composite_videos_except(page, zone, out, stride, origin, &[]);
+    }
+
+    /// Como [`Self::composite_videos`], sin los videos de `except` (los compone el proceso de GPU).
+    pub fn composite_videos_except(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32), except: &[rsm_protocol::PlayerId]) {
         let Some(p) = self.pages.get(&page).filter(|p| !p.videos.is_empty()) else { return };
         if let Some(c) = &p.content {
             let mut cover = p.cover.lock().unwrap_or_else(|e| e.into_inner());
-            self.media.composite(page, &p.videos, &c.data, c.width as usize, &mut cover, zone, out, stride, origin);
+            let layers: Vec<rsm_protocol::VideoRect> = p.videos.iter().filter(|v| !except.contains(&v.player)).copied().collect();
+            if !layers.is_empty() {
+                self.media.composite(page, &layers, &c.data, c.width as usize, &mut cover, zone, out, stride, origin);
+            }
         }
     }
 
@@ -1421,7 +1443,7 @@ impl Processes {
                 match req {
                     Ok(r) => {
                         let Some(h) = self.hosts.get(&host_id) else { return };
-                        self.media.open(host_id, page, player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime);
+                        self.media.open(host_id, page, player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, !p.net.incognito);
                     }
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
@@ -1432,7 +1454,7 @@ impl Processes {
             }
             B::MediaOpenMse { player, .. } => {
                 let Some(h) = self.hosts.get(&host_id) else { return };
-                self.media.open_mse(host_id, page, player, h.process.clone(), h.chan.clone());
+                self.media.open_mse(host_id, page, player, h.process.clone(), h.chan.clone(), !p.net.incognito);
             }
             B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
