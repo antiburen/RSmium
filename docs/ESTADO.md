@@ -314,6 +314,9 @@ compone sobre el lienzo; la página pinta la instantánea del lienzo sin copiarl
   1 813 de 3 851 subpruebas (47,1 %); las secciones de la API básica están entre el 82 y el 100 % (estado,
   transformaciones, composición, sombras, trazados, estilos, imágenes, píxeles); lo que baja la cifra son propuestas
   (`drawElementImage`, capas, HDR, gama amplia), el texto con fuentes web y `ImageBitmap` desde vídeo o con EXIF.
+- Extremo a extremo: una demo de Chart.js 4 (barras, rosco y líneas con relleno) se ve como en Chrome. En
+  stackoverflow.com la verificación de Cloudflare ya no falla con `undefined is not a constructor`: ahora pide
+  `contentWindow.eval` de un iframe (`Cannot read properties of null (reading "eval")`), que necesita iframes con documento.
 
 No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers y CSP propia del
@@ -350,7 +353,6 @@ diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 
 compila 68 módulos; The Guardian, 2,5 s), `load` entre 175 ms y 1,1 s (The Guardian, 4,3 s), 18 a 126 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
 con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. The Guardian monta ya sus
 componentes con módulos. GitHub muestra la lista de archivos y el README, y DuckDuckGo sus resultados (los dos exigen
-`Intl`). Stack Overflow no pasa de la verificación de Cloudflare, que necesita iframes.
 
 El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su
 código, y las consultas de geometría y estilo que hace un script ven sus propios cambios.
