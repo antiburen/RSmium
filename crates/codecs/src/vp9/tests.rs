@@ -242,3 +242,38 @@ fn compare_with_system_decoder() {
     }
     println!("{n} fotogramas iguales en luma");
 }
+
+#[test]
+#[ignore]
+fn bench_inter_kernel() {
+    use super::frame::Frame;
+    use super::recon::{Scratch, predict_inter_block};
+    let mut f = Frame::new(1920, 1088, 1, 1);
+    let mut rng = Rng(12345);
+    for v in f.planes[0].data.iter_mut() {
+        *v = rng.next() as u8;
+    }
+    let mut dst = vec![0u8; 1920 * 1088];
+    let mut sc = Scratch::new();
+    for &w in &[4usize, 8, 16, 32, 64] {
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let mut px = 0usize;
+            let mut by = 64;
+            while by + w + 64 < 1088 {
+                let mut bx = 64;
+                while bx + w + 64 < 1920 {
+                    let x = (bx as i32) * 16 + (rng.next() % 15) as i32 + 1;
+                    let y = (by as i32) * 16 + (rng.next() % 15) as i32 + 1;
+                    predict_inter_block(&f.planes[0], 1919, 1087, x, y, 16, 16, w, w, 0, &mut dst[by * 1920 + bx..], 1920, &mut sc);
+                    px += w * w;
+                    bx += w;
+                }
+                by += w;
+            }
+            best = best.min(t.elapsed().as_secs_f64() * 1e9 / px as f64);
+        }
+        println!("bloques de {w}: {best:.2} ns por muestra (2D)");
+    }
+}

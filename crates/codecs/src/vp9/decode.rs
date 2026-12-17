@@ -114,7 +114,8 @@ struct Tile<'a, 'b> {
     coef: [i32; 1024],
     token_cache: [u8; 1024],
     eob_total: u32,
-    pred: Vec<u16>,
+    scratch: recon::Scratch,
+    comp: Vec<u8>,
 }
 
 fn tile_offset(i: usize, mis: usize, log2: u32) -> usize {
@@ -199,7 +200,8 @@ pub(crate) fn decode_tiles(dec: &Decoder, h: &Header, data: &[u8], frame: &mut F
                 coef: [0; 1024],
                 token_cache: [0; 1024],
                 eob_total: 0,
-                pred: vec![0; 64 * 64],
+                scratch: recon::Scratch::new(),
+                comp: vec![0; 64 * 64],
             };
             let mut r = row_start;
             while r < row_end {
@@ -1177,10 +1179,7 @@ impl Tile<'_, '_> {
                             nonzero = eob > 0;
                             if eob > 0 {
                                 let n = (tx_sz + 2) as u32;
-                                let n0 = 1usize << n;
-                                let mut coef = [0i32; 1024];
-                                coef[..n0 * n0].copy_from_slice(&self.coef[..n0 * n0]);
-                                recon::reconstruct(&mut self.frame.planes[plane], start_x, start_y, &mut coef[..n0 * n0], n, tx_type, f.h.lossless);
+                                recon::reconstruct(&mut self.frame.planes[plane], start_x, start_y, &mut self.coef, n, tx_type, f.h.lossless, eob);
                             }
                         }
                     }
@@ -1214,24 +1213,11 @@ impl Tile<'_, '_> {
         }
     }
 
-    /// Lee los coeficientes de un bloque de transformada ya descuantizados en `self.coef`;
-    /// devuelve la posicion final (0 si no hay ninguno).
+    /// Lee los coeficientes de un bloque de transformada ya descuantizados en `self.coef` (que
+    /// esta a cero y deja a cero [`recon::reconstruct`]); devuelve cuantos se leyeron.
     fn tokens(&mut self, b: &Block, plane: usize, start_x: usize, start_y: usize, tx_sz: usize, tx_type: u8) -> usize {
-        let n = 4usize << tx_sz;
         let seg_eob = 16usize << (tx_sz << 1);
-        let scan: &[u16] = match (tx_sz, tx_type) {
-            (0, recon::ADST_DCT) => &t::ROW_SCAN_4X4,
-            (0, recon::DCT_ADST) => &t::COL_SCAN_4X4,
-            (0, _) => &t::DEFAULT_SCAN_4X4,
-            (1, recon::ADST_DCT) => &t::ROW_SCAN_8X8,
-            (1, recon::DCT_ADST) => &t::COL_SCAN_8X8,
-            (1, _) => &t::DEFAULT_SCAN_8X8,
-            (2, recon::ADST_DCT) => &t::ROW_SCAN_16X16,
-            (2, recon::DCT_ADST) => &t::COL_SCAN_16X16,
-            (2, _) => &t::DEFAULT_SCAN_16X16,
-            _ => &t::DEFAULT_SCAN_32X32,
-        };
-        self.coef[..n * n].fill(0);
+        let (scan, nb) = scan_tables(tx_sz, tx_type);
         // Contexto inicial.
         let (sx, sy) = if plane > 0 { (self.frame.ss_x, self.frame.ss_y) } else { (0, 0) };
         let max_x4 = (2 * self.f.mi_cols) >> sx;
@@ -1261,22 +1247,8 @@ impl Tile<'_, '_> {
             let band = usize::from(if tx_sz == 0 { t::COEFBAND_4X4[c] } else { t::COEFBAND_8X8PLUS[c] });
             if c > 0 {
                 // Vecinos ya decodificados.
-                let i = pos / n;
-                let j = pos % n;
-                let (a, bb) = if i > 0 && j > 0 {
-                    let a = (i - 1) * n + j;
-                    let a2 = i * n + j - 1;
-                    match tx_type {
-                        recon::DCT_ADST => (a, a),
-                        recon::ADST_DCT => (a2, a2),
-                        _ => (a, a2),
-                    }
-                } else if i > 0 {
-                    ((i - 1) * n + j, (i - 1) * n + j)
-                } else {
-                    (i * n + j - 1, i * n + j - 1)
-                };
-                ctx = (1 + usize::from(self.token_cache[a]) + usize::from(self.token_cache[bb])) >> 1;
+                let [a, bb] = nb[c];
+                ctx = (1 + usize::from(self.token_cache[usize::from(a) & 1023]) + usize::from(self.token_cache[usize::from(bb) & 1023])) >> 1;
             }
             let p = &probs[band][ctx];
             if check_eob {
@@ -1339,9 +1311,8 @@ impl Tile<'_, '_> {
         let f = self.f;
         let is_compound = b.ref_frame[1] > INTRA_FRAME;
         let (sx, sy) = if plane > 0 { (self.frame.ss_x, self.frame.ss_y) } else { (0, 0) };
-        let mut preds = [[0u16; 64 * 64]; 2];
         let nlist = 1 + usize::from(is_compound);
-        for (rl, pred) in preds.iter_mut().enumerate().take(nlist) {
+        for rl in 0..nlist {
             let bm = &b.block_mvs[rl];
             let mv: [i32; 2] = if plane == 0 || b.size >= BLOCK_8X8 || (sx == 0 && sy == 0) {
                 [i32::from(bm[block_idx][0]), i32::from(bm[block_idx][1])]
@@ -1368,38 +1339,55 @@ impl Tile<'_, '_> {
             // Escalado (8.5.2.3).
             let Some(rf) = f.refs[(b.ref_frame[rl] - 1).clamp(0, 2) as usize].as_ref() else { continue };
             let (rw, rh) = (rf.width as i64, rf.height as i64);
-            let (fw, fh) = (f.h.width as i64, f.h.height as i64);
-            let x_scale = (rw << 14) / fw;
-            let y_scale = (rh << 14) / fh;
-            let base_x = ((x as i64 * x_scale) >> 14) as i32;
-            let base_y = ((y as i64 * y_scale) >> 14) as i32;
-            let luma_x = if plane > 0 { (x << sx) as i64 } else { x as i64 };
-            let luma_y = if plane > 0 { (y << sy) as i64 } else { y as i64 };
-            let frac_x = (((16 * luma_x * x_scale) >> 14) & 15) as i32;
-            let frac_y = (((16 * luma_y * y_scale) >> 14) & 15) as i32;
-            let dx = ((i64::from(cmv_c) * x_scale) >> 14) as i32 + frac_x;
-            let dy = ((i64::from(cmv_r) * y_scale) >> 14) as i32 + frac_y;
-            let step_x = ((16 * x_scale) >> 14) as i32;
-            let step_y = ((16 * y_scale) >> 14) as i32;
-            let start_x = (base_x << 4) + dx;
-            let start_y = (base_y << 4) + dy;
+            let (start_x, start_y, step_x, step_y) = if rf.width == f.h.width && rf.height == f.h.height {
+                // Sin escalado la formula general se queda en la posicion mas el vector.
+                (((x as i32) << 4) + cmv_c, ((y as i32) << 4) + cmv_r, 16, 16)
+            } else {
+                let (fw, fh) = (f.h.width as i64, f.h.height as i64);
+                let x_scale = (rw << 14) / fw;
+                let y_scale = (rh << 14) / fh;
+                let base_x = ((x as i64 * x_scale) >> 14) as i32;
+                let base_y = ((y as i64 * y_scale) >> 14) as i32;
+                let luma_x = if plane > 0 { (x << sx) as i64 } else { x as i64 };
+                let luma_y = if plane > 0 { (y << sy) as i64 } else { y as i64 };
+                let frac_x = (((16 * luma_x * x_scale) >> 14) & 15) as i32;
+                let frac_y = (((16 * luma_y * y_scale) >> 14) & 15) as i32;
+                let dx = ((i64::from(cmv_c) * x_scale) >> 14) as i32 + frac_x;
+                let dy = ((i64::from(cmv_r) * y_scale) >> 14) as i32 + frac_y;
+                let step_x = ((16 * x_scale) >> 14) as i32;
+                let step_y = ((16 * y_scale) >> 14) as i32;
+                let start_x = (base_x << 4) + dx;
+                let start_y = (base_y << 4) + dy;
+                (start_x, start_y, step_x, step_y)
+            };
             let rp = &rf.planes[plane];
             let last_x = ((rw as i32 + sx as i32) >> sx) - 1;
             let last_y = ((rh as i32 + sy as i32) >> sy) - 1;
-            recon::predict_inter_block(rp, last_x, last_y, start_x, start_y, step_x, step_y, w, h, usize::from(b.interp_filter).min(3), &mut pred[..w * h]);
-        }
-        let p = &mut self.frame.planes[plane];
-        for r in 0..h {
-            let row = (y + r) * p.stride + x;
-            if row + w > p.data.len() {
-                break;
+            let filter = usize::from(b.interp_filter).min(3);
+            if rl == 0 {
+                // La primera prediccion va directa al fotograma; la segunda (compuesta) se promedia.
+                let p = &mut self.frame.planes[plane];
+                let stride = p.stride;
+                let Some(dst) = p.data.get_mut(y * stride + x..) else { return };
+                if (h - 1) * stride + w > dst.len() {
+                    return;
+                }
+                recon::predict_inter_block(rp, last_x, last_y, start_x, start_y, step_x, step_y, w, h, filter, dst, stride, &mut self.scratch);
+            } else {
+                recon::predict_inter_block(rp, last_x, last_y, start_x, start_y, step_x, step_y, w, h, filter, &mut self.comp, w, &mut self.scratch);
+                let p = &mut self.frame.planes[plane];
+                let stride = p.stride;
+                if (y + h - 1) * stride + x + w > p.data.len() {
+                    return;
+                }
+                for r in 0..h {
+                    let d = &mut p.data[(y + r) * stride + x..(y + r) * stride + x + w];
+                    for (px, &q) in d.iter_mut().zip(&self.comp[r * w..r * w + w]) {
+                        *px = ((u16::from(*px) + u16::from(q) + 1) >> 1) as u8;
+                    }
+                }
             }
-            for c in 0..w {
-                p.data[row + c] =
-                    if is_compound { ((u32::from(preds[0][r * w + c]) + u32::from(preds[1][r * w + c]) + 1) >> 1) as u8 } else { preds[0][r * w + c] as u8 };
-            }
         }
-        let _ = &self.pred;
     }
 }
 
@@ -1444,4 +1432,61 @@ fn read_coef(d: &mut BoolDecoder, token: usize) -> i32 {
         coef += bit << (num_extra - 1 - e);
     }
     coef
+}
+
+/// Barrido de un tamano y tipo de transformada y, para cada posicion del barrido, las dos
+/// posiciones vecinas ya decodificadas que dan el contexto del coeficiente (9.3.2, `more_coefs`
+/// y `token`): arriba y a la izquierda, o dos veces la misma segun el tipo. Se calculan una vez.
+fn scan_tables(tx_sz: usize, tx_type: u8) -> (&'static [u16], &'static [[u16; 2]]) {
+    static TABLES: std::sync::OnceLock<Vec<Vec<[u16; 2]>>> = std::sync::OnceLock::new();
+    let kind = match tx_type {
+        recon::ADST_DCT if tx_sz < 3 => 1,
+        recon::DCT_ADST if tx_sz < 3 => 2,
+        _ => 0,
+    };
+    let scan_of = |tx_sz: usize, kind: usize| -> &'static [u16] {
+        match (tx_sz, kind) {
+            (0, 1) => &t::ROW_SCAN_4X4,
+            (0, 2) => &t::COL_SCAN_4X4,
+            (0, _) => &t::DEFAULT_SCAN_4X4,
+            (1, 1) => &t::ROW_SCAN_8X8,
+            (1, 2) => &t::COL_SCAN_8X8,
+            (1, _) => &t::DEFAULT_SCAN_8X8,
+            (2, 1) => &t::ROW_SCAN_16X16,
+            (2, 2) => &t::COL_SCAN_16X16,
+            (2, _) => &t::DEFAULT_SCAN_16X16,
+            _ => &t::DEFAULT_SCAN_32X32,
+        }
+    };
+    let tables = TABLES.get_or_init(|| {
+        let mut out = Vec::new();
+        for tx_sz in 0..4 {
+            for kind in 0..3 {
+                let n = 4usize << tx_sz;
+                let nb = scan_of(tx_sz, kind)
+                    .iter()
+                    .map(|&pos| {
+                        let (i, j) = (usize::from(pos) / n, usize::from(pos) % n);
+                        let up = (i.max(1) - 1) * n + j;
+                        let left = i * n + j.max(1) - 1;
+                        let (a, b) = if i > 0 && j > 0 {
+                            match kind {
+                                2 => (up, up),
+                                1 => (left, left),
+                                _ => (up, left),
+                            }
+                        } else if i > 0 {
+                            (up, up)
+                        } else {
+                            (left, left)
+                        };
+                        [a as u16, b as u16]
+                    })
+                    .collect();
+                out.push(nb);
+            }
+        }
+        out
+    });
+    (scan_of(tx_sz, kind), &tables[tx_sz * 3 + kind])
 }

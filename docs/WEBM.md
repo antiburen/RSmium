@@ -269,7 +269,11 @@ Decisión tomada: decodificación por GPU (DXVA) cuando esté disponible y, si n
     `SUITE codec-vp9 vectores N`.
   - Entradas hostiles: 3000 paquetes aleatorios (la mitad con cabecera de fotograma clave válida) y tres vectores con
     bits cambiados en 20 rondas, sin pánicos.
-  - Rendimiento: aún es la versión directa de la especificación, 89 ms de CPU por fotograma 1080p (Chrome, 5 ms).
-    Siguiente paso: transformadas e interpolación rápidas con `rsm_sys::simd`, filtro de bucle por bordes, sin
-    reservas por bloque, y teselas y filtro en varios hilos.
+  - Rendimiento (en curso; 1080p del volcán, CPU por fotograma con el equipo cargado): de 89 ms en la versión directa
+    de la especificación a unos 12 ms. Transformadas 1D en línea recta (`vp9/txfm.rs`, generadas ejecutando
+    simbólicamente el proceso de la especificación) con atajo para el bloque de solo DC; filtros de interpolación por
+    bloque con `pmaddubsw` (SSSE3, por `rsm_sys::simd`; exactos: cada par de tomas cabe en 16 bits y la suma se lleva
+    con desplazamiento, lo comprueba una prueba sobre la tabla); filtro de bucle por tramos de 8 muestras con
+    decisiones precalculadas por bloque y el filtro en SIMD con trasposición para los bordes verticales. Chrome gasta
+    5 ms: queda el análisis de símbolos, más SIMD (AVX2, transformadas) y reutilizar los búferes de fotograma.
 - Pendiente: optimizar VP9, VP8, Vorbis, integración en el perfil estricto y ruta DXVA.
