@@ -1,0 +1,207 @@
+# Interfaz publica de rsm-html (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Decoder:: fn decode(&mut self, bytes: &[u8], last: bool, out: &mut String)
+Decoder:: fn encoding(&self) -> Encoding
+Decoder:: fn new(encoding: Encoding) -> Decoder
+Encoding:: fn for_label(label: &[u8]) -> Option<Encoding>
+Encoding:: fn name(self) -> &'static str
+Parser:: fn document(&self) -> &Document
+Parser:: fn document_mut(&mut self) -> &mut Document
+Parser:: fn encoding(&self) -> Option<Encoding>
+Parser:: fn feed(&mut self, bytes: &[u8])
+Parser:: fn feed_str(&mut self, s: &str)
+Parser:: fn finish(&mut self)
+Parser:: fn for_bytes(transport_charset: Option<&str>, opts: ParserOptions) -> Self
+Parser:: fn into_document(self) -> Document
+Parser:: fn is_done(&self) -> bool
+Parser:: fn new(opts: ParserOptions) -> Self
+Parser:: fn run(&mut self) -> ParseEvent
+Parser:: fn script_finished(&mut self)
+Parser:: fn take_notifications(&mut self) -> Vec<Notification>
+Parser:: fn with_encoding(encoding: Encoding, opts: ParserOptions) -> Self
+Parser:: fn write(&mut self, text: &str) -> bool
+Tag:: fn attr(&self, name: &str) -> Option<&str>
+Tokenizer:: fn new() -> Self
+Tokenizer:: fn set_last_start_tag(&mut self, name: Option<&str>)
+Tokenizer:: fn set_state(&mut self, s: State)
+Tokenizer:: fn state(&self) -> State
+encoding: Encoding::Ibm866
+encoding: Encoding::Iso8859_10
+encoding: Encoding::Iso8859_13
+encoding: Encoding::Iso8859_14
+encoding: Encoding::Iso8859_15
+encoding: Encoding::Iso8859_16
+encoding: Encoding::Iso8859_2
+encoding: Encoding::Iso8859_3
+encoding: Encoding::Iso8859_4
+encoding: Encoding::Iso8859_5
+encoding: Encoding::Iso8859_6
+encoding: Encoding::Iso8859_7
+encoding: Encoding::Iso8859_8
+encoding: Encoding::Iso8859_8I
+encoding: Encoding::Koi8R
+encoding: Encoding::Koi8U
+encoding: Encoding::Macintosh
+encoding: Encoding::Replacement
+encoding: Encoding::Utf16Be
+encoding: Encoding::Utf16Le
+encoding: Encoding::Utf8
+encoding: Encoding::Windows1250
+encoding: Encoding::Windows1251
+encoding: Encoding::Windows1252
+encoding: Encoding::Windows1253
+encoding: Encoding::Windows1254
+encoding: Encoding::Windows1255
+encoding: Encoding::Windows1256
+encoding: Encoding::Windows1257
+encoding: Encoding::Windows1258
+encoding: Encoding::Windows874
+encoding: Encoding::XMacCyrillic
+encoding: Encoding::XUserDefined
+encoding: enum Encoding
+encoding: fn prescan(bytes: &[u8]) -> Option<Encoding>
+encoding: fn sniff_bom(bytes: &[u8]) -> Option<(Encoding, usize)>
+encoding: struct Decoder
+fn parse_bytes(bytes: &[u8], transport_charset: Option<&str>, opts: ParserOptions) -> Document
+fn parse_document(html: &str, opts: ParserOptions) -> Document
+fn parse_fragment(doc: &mut Document, context: NodeId, html: &str, scripting: bool) -> NodeId
+impl Decoder
+impl Default for ParserOptions
+impl Default for Tokenizer
+impl Encoding
+impl Parser
+impl Tag
+impl Tokenizer
+mod encoding
+mod tokenizer
+parser: ParseEvent::Done
+parser: ParseEvent::EncodingChange(Encoding)
+parser: ParseEvent::InsertionPoint
+parser: ParseEvent::NeedInput
+parser: ParseEvent::Script(NodeId)
+parser: ParserOptions.fallback_encoding: Encoding
+parser: ParserOptions.iframe_srcdoc: bool
+parser: ParserOptions.notifications: bool
+parser: ParserOptions.scripting: bool
+parser: enum ParseEvent
+parser: struct Parser
+parser: struct ParserOptions
+serialize: fn serialize(doc: &Document, node: NodeId) -> String
+serialize: fn serialize_outer(doc: &Document, node: NodeId) -> String
+serialize: fn serialize_with(doc: &Document, node: NodeId, scripting: bool) -> String
+tokenizer: Attr.name: String
+tokenizer: Attr.value: String
+tokenizer: Doctype.force_quirks: bool
+tokenizer: Doctype.name: Option<String>
+tokenizer: Doctype.public_id: Option<String>
+tokenizer: Doctype.system_id: Option<String>
+tokenizer: State::AfterAttributeName
+tokenizer: State::AfterAttributeValueQuoted
+tokenizer: State::AfterDoctypeName
+tokenizer: State::AfterDoctypePublicIdentifier
+tokenizer: State::AfterDoctypePublicKeyword
+tokenizer: State::AfterDoctypeSystemIdentifier
+tokenizer: State::AfterDoctypeSystemKeyword
+tokenizer: State::AfterProcessingInstructionTarget
+tokenizer: State::AmbiguousAmpersand
+tokenizer: State::AttributeName
+tokenizer: State::AttributeValueDoubleQuoted
+tokenizer: State::AttributeValueSingleQuoted
+tokenizer: State::AttributeValueUnquoted
+tokenizer: State::BeforeAttributeName
+tokenizer: State::BeforeAttributeValue
+tokenizer: State::BeforeDoctypeName
+tokenizer: State::BeforeDoctypePublicIdentifier
+tokenizer: State::BeforeDoctypeSystemIdentifier
+tokenizer: State::BetweenDoctypePublicAndSystemIdentifiers
+tokenizer: State::BogusComment
+tokenizer: State::BogusDoctype
+tokenizer: State::CdataSection
+tokenizer: State::CdataSectionBracket
+tokenizer: State::CdataSectionEnd
+tokenizer: State::CharacterReference
+tokenizer: State::Comment
+tokenizer: State::CommentEnd
+tokenizer: State::CommentEndBang
+tokenizer: State::CommentEndDash
+tokenizer: State::CommentLessThan
+tokenizer: State::CommentLessThanBang
+tokenizer: State::CommentLessThanBangDash
+tokenizer: State::CommentLessThanBangDashDash
+tokenizer: State::CommentStart
+tokenizer: State::CommentStartDash
+tokenizer: State::Data
+tokenizer: State::DecimalCharacterReference
+tokenizer: State::Doctype
+tokenizer: State::DoctypeName
+tokenizer: State::DoctypePublicIdentifierDoubleQuoted
+tokenizer: State::DoctypePublicIdentifierSingleQuoted
+tokenizer: State::DoctypeSystemIdentifierDoubleQuoted
+tokenizer: State::DoctypeSystemIdentifierSingleQuoted
+tokenizer: State::EndTagOpen
+tokenizer: State::HexadecimalCharacterReference
+tokenizer: State::HexadecimalCharacterReferenceStart
+tokenizer: State::MarkupDeclarationOpen
+tokenizer: State::NamedCharacterReference
+tokenizer: State::NumericCharacterReference
+tokenizer: State::NumericCharacterReferenceEnd
+tokenizer: State::Plaintext
+tokenizer: State::ProcessingInstructionData
+tokenizer: State::ProcessingInstructionOpen
+tokenizer: State::ProcessingInstructionQuestionable
+tokenizer: State::ProcessingInstructionTarget
+tokenizer: State::Rawtext
+tokenizer: State::RawtextEndTagName
+tokenizer: State::RawtextEndTagOpen
+tokenizer: State::RawtextLessThan
+tokenizer: State::Rcdata
+tokenizer: State::RcdataEndTagName
+tokenizer: State::RcdataEndTagOpen
+tokenizer: State::RcdataLessThan
+tokenizer: State::ScriptData
+tokenizer: State::ScriptDataDoubleEscapeEnd
+tokenizer: State::ScriptDataDoubleEscapeStart
+tokenizer: State::ScriptDataDoubleEscaped
+tokenizer: State::ScriptDataDoubleEscapedDash
+tokenizer: State::ScriptDataDoubleEscapedDashDash
+tokenizer: State::ScriptDataDoubleEscapedLessThan
+tokenizer: State::ScriptDataEndTagName
+tokenizer: State::ScriptDataEndTagOpen
+tokenizer: State::ScriptDataEscapeStart
+tokenizer: State::ScriptDataEscapeStartDash
+tokenizer: State::ScriptDataEscaped
+tokenizer: State::ScriptDataEscapedDash
+tokenizer: State::ScriptDataEscapedDashDash
+tokenizer: State::ScriptDataEscapedEndTagName
+tokenizer: State::ScriptDataEscapedEndTagOpen
+tokenizer: State::ScriptDataEscapedLessThan
+tokenizer: State::ScriptDataLessThan
+tokenizer: State::SelfClosingStartTag
+tokenizer: State::TagName
+tokenizer: State::TagOpen
+tokenizer: Tag.attrs: Vec<Attr>
+tokenizer: Tag.name: String
+tokenizer: Tag.self_closing: bool
+tokenizer: Token::Chars(String)
+tokenizer: Token::Comment(String)
+tokenizer: Token::Doctype(Doctype)
+tokenizer: Token::EndTag(Tag)
+tokenizer: Token::Eof
+tokenizer: Token::Null
+tokenizer: Token::ProcessingInstruction { target: String, data: String }
+tokenizer: Token::StartTag(Tag)
+tokenizer: enum State
+tokenizer: enum Token
+tokenizer: fn tokenize(text: &str, state: State, last_start_tag: Option<&str>) -> Vec<Token>
+tokenizer: struct Attr
+tokenizer: struct Doctype
+tokenizer: struct Tag
+tokenizer: struct Tokenizer
+tree_builder: Notification::ElementClosed(NodeId)
+tree_builder: Notification::ElementInserted(NodeId)
+tree_builder: const MAX_ACTIVE_FORMATTING: usize
+tree_builder: const MAX_DEPTH: usize
+tree_builder: enum Notification
+use encoding::Encoding
+use parser::{ParseEvent, Parser, ParserOptions}
+use serialize::{serialize, serialize_outer, serialize_with}
+use tree_builder::{Notification, MAX_ACTIVE_FORMATTING, MAX_DEPTH}

@@ -1,0 +1,168 @@
+# Interfaz publica de rsm-url (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+AsciiSet:: const fn add(&self, b: u8) -> AsciiSet
+AsciiSet:: const fn contains(&self, b: u8) -> bool
+Host:: fn domain(&self) -> Option<&str>
+Host:: fn ip(&self) -> Option<IpAddr>
+Host:: fn parse(input: &str, is_opaque: bool) -> Result<Host, ParseError>
+Host:: fn serialize(&self) -> String
+Origin:: fn host(&self) -> Option<&Host>
+Origin:: fn is_opaque(&self) -> bool
+Origin:: fn is_potentially_trustworthy(&self) -> bool
+Origin:: fn new_opaque() -> Origin
+Origin:: fn port(&self) -> Option<u16>
+Origin:: fn registrable_domain(&self) -> Option<&str>
+Origin:: fn same_origin(&self, other: &Origin) -> bool
+Origin:: fn same_site(&self, other: &Origin) -> bool
+Origin:: fn same_site_schemeless(&self, other: &Origin) -> bool
+Origin:: fn scheme(&self) -> Option<&str>
+Origin:: fn serialize(&self) -> String
+Origin:: fn site(&self) -> Site
+ParseError::EmptyHost
+ParseError::HostMissing
+ParseError::InvalidDomain
+ParseError::InvalidIpv4Address
+ParseError::InvalidIpv6Address
+ParseError::InvalidPort
+ParseError::InvalidScheme
+ParseError::RelativeUrlWithoutBase
+ParseError::TooLong
+Site:: fn contains(&self, origin: &Origin) -> bool
+Site:: fn from_origin(o: &Origin) -> Site
+Site:: fn from_url(u: &Url) -> Site
+Site:: fn host(&self) -> Option<&Host>
+Site:: fn is_opaque(&self) -> bool
+Site:: fn scheme(&self) -> Option<&str>
+Site:: fn serialize(&self) -> String
+Url:: fn as_str(&self) -> &str
+Url:: fn fragment(&self) -> Option<&str>
+Url:: fn has_credentials(&self) -> bool
+Url:: fn has_opaque_path(&self) -> bool
+Url:: fn hash(&self) -> &str
+Url:: fn host(&self) -> Option<&Host>
+Url:: fn host_port(&self) -> String
+Url:: fn host_str(&self) -> Option<&str>
+Url:: fn hostname(&self) -> &str
+Url:: fn href(&self) -> &str
+Url:: fn into_string(self) -> String
+Url:: fn is_potentially_trustworthy(&self) -> bool
+Url:: fn is_special(&self) -> bool
+Url:: fn join(&self, input: &str) -> Result<Url, ParseError>
+Url:: fn origin(&self) -> Origin
+Url:: fn parse(input: &str) -> Result<Url, ParseError>
+Url:: fn parse_with_base(input: &str, base: Option<&Url>) -> Result<Url, ParseError>
+Url:: fn password(&self) -> &str
+Url:: fn path(&self) -> &str
+Url:: fn path_and_query(&self) -> &str
+Url:: fn path_segments(&self) -> Option<std::str::Split<'_, char>>
+Url:: fn pathname(&self) -> &str
+Url:: fn port(&self) -> Option<u16>
+Url:: fn port_or_default(&self) -> Option<u16>
+Url:: fn port_str(&self) -> String
+Url:: fn protocol(&self) -> &str
+Url:: fn query(&self) -> Option<&str>
+Url:: fn scheme(&self) -> &str
+Url:: fn search(&self) -> &str
+Url:: fn search_params(&self) -> UrlSearchParams
+Url:: fn set_fragment(&mut self, f: Option<&str>)
+Url:: fn set_hash(&mut self, v: &str)
+Url:: fn set_host(&mut self, v: &str)
+Url:: fn set_hostname(&mut self, v: &str)
+Url:: fn set_href(&mut self, v: &str) -> Result<(), ParseError>
+Url:: fn set_password(&mut self, v: &str)
+Url:: fn set_pathname(&mut self, v: &str)
+Url:: fn set_port(&mut self, p: Option<u16>) -> Result<(), ()>
+Url:: fn set_port_str(&mut self, v: &str)
+Url:: fn set_protocol(&mut self, v: &str)
+Url:: fn set_scheme(&mut self, s: &str) -> Result<(), ()>
+Url:: fn set_search(&mut self, v: &str)
+Url:: fn set_search_params(&mut self, params: &UrlSearchParams)
+Url:: fn set_username(&mut self, v: &str)
+Url:: fn strip_credentials(&mut self)
+Url:: fn username(&self) -> &str
+Url:: fn without_fragment(&self) -> Url
+UrlSearchParams:: fn append(&mut self, name: &str, value: &str)
+UrlSearchParams:: fn delete(&mut self, name: &str, value: Option<&str>)
+UrlSearchParams:: fn from_pairs<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> UrlSearchParams
+UrlSearchParams:: fn get(&self, name: &str) -> Option<&str>
+UrlSearchParams:: fn get_all(&self, name: &str) -> Vec<&str>
+UrlSearchParams:: fn has(&self, name: &str, value: Option<&str>) -> bool
+UrlSearchParams:: fn is_empty(&self) -> bool
+UrlSearchParams:: fn iter(&self) -> impl Iterator<Item = (&str, &str)>
+UrlSearchParams:: fn len(&self) -> usize
+UrlSearchParams:: fn new() -> UrlSearchParams
+UrlSearchParams:: fn parse(input: &str) -> UrlSearchParams
+UrlSearchParams:: fn serialize(&self) -> String
+UrlSearchParams:: fn set(&mut self, name: &str, value: &str)
+UrlSearchParams:: fn sort(&mut self)
+const MAX_INPUT_LEN: usize
+const MAX_SERIALIZED_LEN: usize
+enum ParseError
+host: Host::Domain(String)
+host: Host::Empty
+host: Host::Ipv4(Ipv4Addr)
+host: Host::Ipv6(Ipv6Addr)
+host: Host::Opaque(String)
+host: enum Host
+idna: const MAX_IDNA_DOMAIN_LEN: usize
+idna: fn domain_to_ascii(domain: &str, be_strict: bool) -> Result<String, ParseError>
+idna: fn domain_to_unicode(domain: &str) -> String
+idna::punycode: const MAX_LABEL_CODE_POINTS: usize
+idna::punycode: fn decode(input: &str) -> Option<Vec<char>>
+idna::punycode: fn encode(input: &[char]) -> Option<String>
+impl AsRef<str> for Url
+impl AsciiSet
+impl Eq for Url
+impl FromStr for Url
+impl Hash for Url
+impl Host
+impl Origin
+impl PartialEq for Url
+impl Site
+impl Url
+impl UrlSearchParams
+impl fmt::Debug for Url
+impl fmt::Display for Host
+impl fmt::Display for Origin
+impl fmt::Display for ParseError
+impl fmt::Display for Site
+impl fmt::Display for Url
+impl fmt::Display for UrlSearchParams
+impl std::error::Error for ParseError
+mod idna
+mod idna::punycode
+mod percent
+mod psl
+origin: Origin::Opaque(u64)
+origin: Origin::Tuple { scheme: String, host: Host, port: Option<u16> }
+origin: enum Origin
+origin: struct Site(SiteInner)
+parser: fn default_port(scheme: &str) -> Option<u16>
+parser: fn is_special_scheme(scheme: &str) -> bool
+percent: const C0_CONTROL: &AsciiSet
+percent: const COMPONENT: &AsciiSet
+percent: const FORM_URLENCODED: &AsciiSet
+percent: const FRAGMENT: &AsciiSet
+percent: const PATH: &AsciiSet
+percent: const QUERY: &AsciiSet
+percent: const SPECIAL_QUERY: &AsciiSet
+percent: const USERINFO: &AsciiSet
+percent: fn percent_decode(input: &[u8]) -> Vec<u8>
+percent: fn percent_decode_str(input: &str) -> String
+percent: fn percent_encode(input: &[u8], set: &AsciiSet) -> String
+percent: fn percent_encode_into(input: &[u8], set: &AsciiSet, out: &mut String)
+percent: fn utf8_percent_encode(input: &str, set: &AsciiSet) -> String
+percent: struct AsciiSet
+psl: fn is_public_suffix(domain: &str) -> bool
+psl: fn listed_public_suffix(domain: &str) -> Option<&str>
+psl: fn public_suffix(domain: &str) -> Option<&str>
+psl: fn registrable_domain(domain: &str) -> Option<&str>
+search_params: struct UrlSearchParams
+search_params::form_urlencoded: fn byte_serialize(input: &str, out: &mut String)
+search_params::form_urlencoded: fn parse(input: &[u8]) -> Vec<(String, String)>
+search_params::form_urlencoded: fn serialize<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> String
+url: struct Url
+use host::Host
+use origin::{Origin, Site}
+use parser::{default_port, is_special_scheme}
+use search_params::{UrlSearchParams, form_urlencoded}
+use url::Url

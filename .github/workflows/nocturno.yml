@@ -47,7 +47,9 @@ jobs:
           echo "RSM_WPT_DIR=$RUNNER_TEMP/suites/wpt" >> "$GITHUB_ENV"
       - name: Comprobaciones
         run: cargo x comprobar
-      # Completo y suites; con --exigir falla si alguna suite con minimos no se pudo ejecutar
-      # (html5lib no se descarga todavia: no tiene minimos).
+      # Completo, suites y presupuestos (pruebas/presupuestos.txt: compila el ejecutable de release con el
+      # mapa del enlazador y mide la RAM con el modo de prueba del navegador en pruebas/paginas/, servidas en
+      # 127.0.0.1). Con --exigir falla si alguna suite con minimos no se pudo ejecutar (html5lib no se
+      # descarga todavia: no tiene minimos).
       - name: Pruebas nocturnas
         run: cargo x probar nocturno --exigir

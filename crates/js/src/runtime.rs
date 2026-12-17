@@ -163,6 +163,7 @@ pub(crate) enum P {
     IntlSegmenter,
     IntlSegments,
     IntlSegmentIter,
+    FinRegistry,
     Count,
 }
 
@@ -788,6 +789,10 @@ impl Runtime {
         }
         self.heap.finish_gc();
         self.in_gc = false;
+        // Limpieza de los `FinalizationRegistry` con objetivos recogidos: en una tarea aparte.
+        for r in std::mem::take(&mut self.heap.fin_ready) {
+            crate::builtins::schedule_cleanup(self, r);
+        }
         // Finalizadores del anfitrion: se ejecutan fuera del barrido y no reciben el runtime.
         let fin = std::mem::take(&mut self.heap.finalize);
         for (class, data) in fin {

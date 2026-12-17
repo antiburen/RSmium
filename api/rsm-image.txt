@@ -1,0 +1,63 @@
+# Interfaz publica de rsm-image (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Animation:: fn height(&self) -> u32
+Animation:: fn loop_count(&self) -> u32
+Animation:: fn new(data: &'a [u8], limits: &Limits) -> Result<Animation<'a>, Error>
+Animation:: fn next_frame(&mut self) -> Result<Option<Frame<'_>>, Error>
+Animation:: fn rewind(&mut self)
+Animation:: fn width(&self) -> u32
+Error::Corrupt(&'static str)
+Error::TooLarge
+Error::Truncated
+Error::UnknownFormat
+Error::Unsupported(&'static str)
+Format::Bmp
+Format::Gif
+Format::Ico
+Format::Jpeg
+Format::Png
+Format::WebP
+Image:: fn apply_gamma(&mut self, display: f32)
+Info.animated: bool
+Info.format: Format
+Info.has_alpha: bool
+Info.height: u32
+Info.orientation: u8
+Info.width: u32
+Limits:: fn check(&self, w: u32, h: u32) -> Result<(), Error>
+anim: Frame.delay_ms: u32
+anim: Frame.height: u32
+anim: Frame.rgba: &'a [u8]
+anim: Frame.width: u32
+anim: struct Animation<'a>
+anim: struct Frame<'a>
+common: Image.complete: bool
+common: Image.gamma: Option<f32>
+common: Image.height: u32
+common: Image.rgba: Vec<u8>
+common: Image.width: u32
+common: Limits.max_bytes: u64
+common: Limits.max_dimension: u32
+common: Limits.max_pixels: u64
+common: struct Image
+common: struct Limits
+enum Error
+enum Format
+fn decode(data: &[u8], limits: &Limits) -> Result<Image, Error>
+fn decode_scaled(data: &[u8], limits: &Limits, denom: u8) -> Result<Image, Error>
+fn detect(data: &[u8]) -> Option<Format>
+fn read_info(data: &[u8]) -> Result<Info, Error>
+impl Default for Limits
+impl From<rsm_codec::Error> for Error
+impl Image
+impl Limits
+impl std::error::Error for Error
+impl std::fmt::Display for Error
+impl<'a> Animation<'a>
+png_enc: PixelFormat::Premultiplied
+png_enc: PixelFormat::Straight
+png_enc: enum PixelFormat
+png_enc: fn encode_png(width: u32, height: u32, rgba: &[u8], format: PixelFormat) -> Result<Vec<u8>, Error>
+struct Info
+use anim::{Animation, Frame}
+use common::{Image, Limits}
+use png_enc::{PixelFormat, encode_png}

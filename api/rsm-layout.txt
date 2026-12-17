@@ -1,0 +1,237 @@
+# Interfaz publica de rsm-layout (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Affine:: const IDENTITY: Self = Self
+Affine:: fn apply(&self, x: f32, y: f32) -> (f32, f32)
+Affine:: fn bounds(&self, r: Rect) -> Rect
+Affine:: fn inverse(&self) -> Option<Self>
+Affine:: fn then_outer(self, o: Self) -> Self
+Affine:: fn translate(x: f32, y: f32) -> Self
+Frag:: fn content_box(&self) -> Rect
+Frag:: fn padding_box(&self) -> Rect
+Layout:: fn anchor_of(&self, node: NodeId) -> Option<Anchor>
+Layout:: fn bounding_client_rect(&self, node: NodeId) -> Option<Rect>
+Layout:: fn caret_rect(&self, pos: TextPosition) -> Option<Rect>
+Layout:: fn children_changed(&mut self, doc: &Document, parent: NodeId)
+Layout:: fn client_rect(&self, node: NodeId) -> Rect
+Layout:: fn client_rects(&self, node: NodeId) -> Vec<Rect>
+Layout:: fn collapsed_borders(&self, i: &PaintItem) -> Vec<(Rect, &ComputedStyle, u8)>
+Layout:: fn column_rules(&self, i: &PaintItem) -> Vec<Rect>
+Layout:: fn glyph_run(&self, i: &PaintItem) -> Option<GlyphRun<'_>>
+Layout:: fn grid_tracks(&self, node: NodeId) -> Option<(&[f32], &[f32])>
+Layout:: fn hit_test(&self, x: f32, y: f32) -> Option<Hit>
+Layout:: fn invalidate_all(&mut self)
+Layout:: fn memory_usage(&self) -> MemoryUsage
+Layout:: fn new(shaper: Rc<TextShaper>, replaced: Rc<dyn ReplacedContent>) -> Self
+Layout:: fn node_changed(&mut self, doc: &Document, node: NodeId)
+Layout:: fn offset_parent(&self, doc: &Document, node: NodeId) -> Option<NodeId>
+Layout:: fn offset_rect(&self, doc: &Document, node: NodeId) -> Option<Rect>
+Layout:: fn paint(&self) -> &[PaintItem]
+Layout:: fn paint_source(&self, i: &PaintItem) -> Option<(NodeId, Part)>
+Layout:: fn paint_style(&self, i: &PaintItem) -> Option<&ComputedStyle>
+Layout:: fn position_at(&self, doc: &Document, x: f32, y: f32) -> Option<TextPosition>
+Layout:: fn range_rects(&self, node: NodeId, range: Range<usize>) -> Vec<Rect>
+Layout:: fn scroll_boxes(&self) -> Vec<NodeId>
+Layout:: fn scroll_metrics(&self, node: NodeId) -> ScrollMetrics
+Layout:: fn set_scroll(&mut self, node: NodeId, left: f32, top: f32) -> (f32, f32)
+Layout:: fn set_scrollbar_width(&mut self, width: f32)
+Layout:: fn set_viewport(&mut self, width: f32, height: f32)
+Layout:: fn set_viewport_scrollable(&mut self, scrollable: bool)
+Layout:: fn take_container_changes(&mut self) -> Vec<(NodeId, (f32, f32))>
+Layout:: fn update(&mut self, doc: &Document, styles: &StyleEngine, change: StyleChange) -> LayoutStats
+Layout:: fn viewport_overflow(&self) -> (rsm_css::values::Overflow, rsm_css::values::Overflow)
+Lines:: fn items_of(&self, l: &Line) -> &[LineItem]
+MemoryUsage.box_bytes: usize
+MemoryUsage.boxes: usize
+MemoryUsage.fragment_bytes: usize
+MemoryUsage.fragments: usize
+NaturalSize.aspect_ratio: Option<f32>
+NaturalSize.baseline: Option<f32>
+NaturalSize.height: Option<f32>
+NaturalSize.no_ratio: bool
+NaturalSize.width: Option<f32>
+NaturalSize:: fn control(width: f32, height: f32, baseline: Option<f32>) -> Self
+NaturalSize:: fn fixed(width: f32, height: f32) -> Self
+NaturalSize:: fn ratio(&self) -> Option<f32>
+Rect:: fn bottom(&self) -> f32
+Rect:: fn contains(&self, x: f32, y: f32) -> bool
+Rect:: fn intersect(self, o: Self) -> Self
+Rect:: fn new(x: f32, y: f32, w: f32, h: f32) -> Self
+Rect:: fn right(&self) -> f32
+Rect:: fn shift(self, dx: f32, dy: f32) -> Self
+Rect:: fn union(self, o: Self) -> Self
+ReplacedContent: fn image_size(&self, _url: &UrlRef) -> Option<NaturalSize>
+ReplacedContent: fn natural_size(&self, doc: &Document, node: NodeId, style: &ComputedStyle) -> Option<NaturalSize>
+Sides:: fn hor(&self) -> f32
+Sides:: fn ver(&self) -> f32
+StickyAxis:: fn at(&self, scroll: f32) -> f32
+StyleChange::None
+StyleChange::Unknown
+caret: TextPosition.node: NodeId
+caret: TextPosition.offset: usize
+caret: struct TextPosition
+engine: LayoutStats.boxes: usize
+engine: LayoutStats.laid_out: usize
+engine: LayoutStats.reused: usize
+engine: LayoutStats.shaped: usize
+engine: struct LayoutStats
+enum StyleChange
+fragment: CollapsedEdge.length: f32
+fragment: CollapsedEdge.side: u8
+fragment: CollapsedEdge.vertical: bool
+fragment: CollapsedEdge.width: f32
+fragment: CollapsedEdge.x: f32
+fragment: CollapsedEdge.y: f32
+fragment: Frag.border: Sides
+fragment: Frag.gutter: (f32, f32)
+fragment: Frag.h: f32
+fragment: Frag.kids: Box<[Link]>
+fragment: Frag.lines: Option<Box<Lines>>, pub(crate) extra: Option<Box<Extra>>, pub(crate) flags: u8,
+fragment: Frag.overflow: Rect
+fragment: Frag.padding: Sides
+fragment: Frag.w: f32
+fragment: ItemKind::Atomic { kid: u32 }
+fragment: ItemKind::Box { items: u32, open: bool, close: bool }
+fragment: ItemKind::Extra { hyphen: bool }
+fragment: ItemKind::Text { run: u32, start: u32, end: u32 }
+fragment: Line.baseline: f32
+fragment: Line.forced: bool
+fragment: Line.items: Range<u32>
+fragment: Line.justify: f32
+fragment: Line.rect: Rect
+fragment: Line.text: Range<u32>
+fragment: LineItem.ascent: f32
+fragment: LineItem.kind: ItemKind
+fragment: LineItem.rect: Rect
+fragment: Lines.items: Box<[LineItem]>
+fragment: Lines.lines: Box<[Line]>
+fragment: Link.frag: u32
+fragment: Link.x: f32
+fragment: Link.y: f32
+fragment: enum ItemKind
+fragment: struct CollapsedEdge
+fragment: struct Frag
+fragment: struct Line
+fragment: struct LineItem
+fragment: struct Lines
+fragment: struct Link
+geom: Affine.a: f32
+geom: Affine.b: f32
+geom: Affine.c: f32
+geom: Affine.d: f32
+geom: Affine.e: f32
+geom: Affine.f: f32
+geom: Rect.h: f32
+geom: Rect.w: f32
+geom: Rect.x: f32
+geom: Rect.y: f32
+geom: Sides.b: f32
+geom: Sides.l: f32
+geom: Sides.r: f32
+geom: Sides.t: f32
+geom: const MAX_LEN: f32
+geom: struct Affine
+geom: struct Rect
+geom: struct Sides
+impl Affine
+impl FontMetricsProvider for ShaperMetrics
+impl Frag
+impl From<rsm_css::RestyleStats> for StyleChange
+impl Layout
+impl Lines
+impl NaturalSize
+impl Rect
+impl Sides
+impl StickyAxis
+impl std::ops::Add for Sides
+limits: const LAYOUT_BUDGET: usize
+limits: const MAX_BOX_DEPTH: u32
+limits: const MAX_COLSPAN: usize
+limits: const MAX_COLUMNS: usize
+limits: const MAX_GENERATED: usize
+limits: const MAX_GRID_TRACKS: usize
+limits: const MAX_ROWSPAN: usize
+limits: const MAX_TABLE_COLUMNS: usize
+mod limits
+paint: Anchor::Complex
+paint: Anchor::Fixed
+paint: Anchor::Sticky(crate::query::Sticky)
+paint: GlyphPos.id: u16
+paint: GlyphPos.x: f32
+paint: GlyphPos.y: f32
+paint: GlyphRun.baseline: f32
+paint: GlyphRun.font: &'a crate::FontRef
+paint: GlyphRun.glyphs: Vec<GlyphPos>
+paint: PaintItem.kind: PaintKind
+paint: PaintItem.rect: Rect
+paint: PaintKind::Box { on_canvas: bool }
+paint: PaintKind::Canvas
+paint: PaintKind::CollapsedBorders
+paint: PaintKind::ColumnRules
+paint: PaintKind::Extra { hyphen: bool }
+paint: PaintKind::InlineBox { open: bool, close: bool }
+paint: PaintKind::Outline
+paint: PaintKind::PopAnchor
+paint: PaintKind::PopClip
+paint: PaintKind::PopLayer
+paint: PaintKind::PopTransform
+paint: PaintKind::PushAnchor(Anchor)
+paint: PaintKind::PushClip
+paint: PaintKind::PushLayer
+paint: PaintKind::PushTransform(Affine)
+paint: PaintKind::Replaced
+paint: PaintKind::Scrollbars
+paint: PaintKind::Symbol
+paint: PaintKind::Text
+paint: enum Anchor
+paint: enum PaintKind
+paint: fn masked(st: &ComputedStyle) -> bool
+paint: struct GlyphPos
+paint: struct GlyphRun<'a>
+paint: struct PaintItem
+query: Hit.element: NodeId
+query: Hit.node: NodeId
+query: Hit.part: Part
+query: Hit.scrollbar: bool
+query: Hit.x: f32
+query: Hit.y: f32
+query: ScrollMetrics.height: f32
+query: ScrollMetrics.left: f32
+query: ScrollMetrics.max_left: f32
+query: ScrollMetrics.max_top: f32
+query: ScrollMetrics.min_left: f32
+query: ScrollMetrics.top: f32
+query: ScrollMetrics.width: f32
+query: Sticky.x: StickyAxis
+query: Sticky.y: StickyAxis
+query: struct Hit
+query: struct ScrollMetrics
+query: struct Sticky
+query: struct StickyAxis
+struct Layout
+struct MemoryUsage
+struct NaturalSize
+text: FontRef.ascent: f32
+text: FontRef.descent: f32
+text: FontRef.face: Option<u32>
+text: FontRef.font: Font
+text: FontRef.line_gap: f32
+text: FontRef.size: f32
+text: FontRef.synthesis: Synthesis
+text: fn text_style(f: &CssFont, lang: Option<&str>) -> TextStyle
+text: struct FontRef
+text: struct ShaperMetrics(pub Rc<TextShaper>)
+trait ReplacedContent
+tree: Part::After
+tree: Part::Anonymous
+tree: Part::Before
+tree: Part::Element
+tree: Part::Marker
+tree: Part::Text
+tree: enum Part
+use caret::TextPosition
+use engine::LayoutStats
+use fragment::{CollapsedEdge, Frag, ItemKind, Line, LineItem, Lines, Link}
+use geom::{Affine, MAX_LEN, Rect, Sides}
+use paint::{Anchor, GlyphPos, GlyphRun, PaintItem, PaintKind, masked}
+use query::{Hit, ScrollMetrics, Sticky, StickyAxis}
+use text::{FontRef, ShaperMetrics, text_style}
+use tree::Part

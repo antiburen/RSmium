@@ -254,3 +254,24 @@ fn mirar_body_no_gasta_la_respuesta() {
     w.run_tasks(20);
     assert_eq!(js(&mut w, "log.sort().join('|')"), "clon:TypeError|dos:[{\"k\":7}]+[{\"k\":7}]|json:7|primero:91|todo:9:true|used:false:function:false");
 }
+
+#[test]
+fn mirar_body_no_consume_la_respuesta() {
+    // Apollo comprueba `response.body` antes de leer con `text()`: mirar el flujo no lo gasta.
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        fetch('api').then(r => { log.push('usado:' + r.bodyUsed + ':' + (typeof r.body.getReader)); return r.text().then(t => log.push('texto:' + t + ':' + r.bodyUsed)); }).catch(e => log.push('error:' + e.message));
+        fetch('otra').then(r => { const rd = r.body.getReader(); log.push('leido:' + r.bodyUsed); return r.text(); }).catch(e => log.push('bloqueado:' + e.name));
+        "#,
+    );
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    for (id, _) in &reqs {
+        respond(&mut w, *id, 200, "text/plain", b"hola mundo");
+    }
+    w.run_tasks(20);
+    js(&mut w, "1");
+    assert_eq!(js(&mut w, "log.sort().join('|')"), "bloqueado:TypeError|leido:false|texto:hola mundo:true|usado:false:function");
+}

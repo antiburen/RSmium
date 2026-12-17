@@ -8,6 +8,7 @@ pub(crate) use crate::value::*;
 
 mod array;
 mod collections;
+pub(crate) use collections::schedule_cleanup;
 pub(crate) mod date;
 mod error;
 mod function;

@@ -6,7 +6,7 @@
 use crate::archivos::{self, Entrada};
 use crate::grafo::{self, Grafo};
 use crate::toml::{self, Valor};
-use crate::{proceso, protocolo, rust};
+use crate::{api, capas, proceso, protocolo, rust};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
@@ -132,7 +132,7 @@ pub fn privacidad_linea(l: &str, vetadas: &[String]) -> Vec<String> {
 
 // ------------------------------------------------------------------ por archivo
 
-fn es_generado(texto: &str) -> bool {
+pub fn es_generado(texto: &str) -> bool {
     texto.lines().take(15).any(|l| {
         let l = l.to_lowercase();
         l.contains("no editar a mano") || l.contains("@generated") || l.contains("generado automaticamente")
@@ -336,6 +336,27 @@ pub fn ejecutar(raiz: &Path, op: &Opciones) -> bool {
             return false;
         }
     };
+    let t_api = Instant::now();
+    for (ruta, m) in api::comprobar(raiz, &g) {
+        problemas.push(error(&ruta, 0, "api", m));
+    }
+    eprintln!("comprobar: interfaces publicas en {:.2} s", t_api.elapsed().as_secs_f64());
+    // Capas y presupuestos de lineas.
+    match std::fs::read_to_string(raiz.join(capas::ARCHIVO)).map_err(|e| e.to_string()).and_then(|t| capas::leer(&t)) {
+        Ok(d) => {
+            let prob =
+                |(err, linea, m): capas::Problema, regla| if err { error(capas::ARCHIVO, linea, regla, m) } else { aviso(capas::ARCHIVO, linea, regla, m) };
+            problemas.extend(capas::comprobar_capas(&d, &g).into_iter().map(|p| prob(p, "capas")));
+            let (por_crate, por_modulo) = capas::medir(raiz, &g);
+            problemas.extend(capas::comprobar_lineas(&d, &por_crate, &por_modulo, &capas::hoy()).into_iter().map(|p| prob(p, "lineas")));
+            let medida = proceso::datos_locales(raiz).join("lineas.txt");
+            let anterior = capas::leer_medida(&std::fs::read_to_string(&medida).unwrap_or_default());
+            eprint!("{}", capas::ranking(&por_crate, &anterior, 8));
+            let _ = std::fs::create_dir_all(proceso::datos_locales(raiz));
+            let _ = std::fs::write(&medida, capas::escribir_medida(&por_crate));
+        }
+        Err(e) => problemas.push(error(capas::ARCHIVO, 0, "capas", e)),
+    }
     for c in g.crates.values() {
         if !raiz.join(&c.dir).join("README.md").is_file() {
             problemas.push(aviso(&format!("{}/README.md", c.dir), 0, "ficha", format!("{} no tiene ficha (README.md)", c.nombre)));

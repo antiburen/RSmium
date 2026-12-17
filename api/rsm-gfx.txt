@@ -1,0 +1,389 @@
+# Interfaz publica de rsm-gfx (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+BlendMode:: const ALL: [BlendMode; 20] = [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen, BlendMode::Overlay, BlendMode::Darken, BlendMode::Lighten, BlendMode::ColorDodge, BlendMode::ColorBurn, BlendMode::HardLight, BlendMode::SoftLight, BlendMode::Difference, BlendMode::Exclusion, BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity, BlendMode::PlusLighter, BlendMode::DestinationIn, BlendMode::SourceOut, BlendMode::Xor]
+Builder:: fn border(&mut self, rect: Rect, radii: Radii, sides: [BorderSide; 4]) -> &mut Self
+Builder:: fn border_uniform(&mut self, rect: Rect, radii: Radii, width: f32, color: Color, style: BorderStyle) -> &mut Self
+Builder:: fn box_shadow(&mut self, rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool) -> &mut Self
+Builder:: fn draw_image(&mut self, img: &Arc<Image>, dest: Rect, quality: ImageQuality) -> &mut Self
+Builder:: fn draw_image_part(&mut self, img: &Arc<Image>, src: Rect, dest: Rect, quality: ImageQuality) -> &mut Self
+Builder:: fn fill_path(&mut self, path: Path, rule: FillRule, paint: impl Into<Paint>) -> &mut Self
+Builder:: fn finish(mut self) -> DisplayList
+Builder:: fn font(&mut self, f: &Font) -> FontId
+Builder:: fn glyphs(&mut self, font: &Font, size: f32, color: Color, glyphs: Vec<GlyphInstance>) -> &mut Self
+Builder:: fn gradient_rect(&mut self, rect: Rect, g: Gradient) -> &mut Self
+Builder:: fn image(&mut self, img: &Arc<Image>) -> ImageId
+Builder:: fn is_empty(&self) -> bool
+Builder:: fn len(&self) -> usize
+Builder:: fn line(&mut self, a: Point, b: Point, width: f32, color: Color) -> &mut Self
+Builder:: fn new() -> Builder
+Builder:: fn pop_clip(&mut self) -> &mut Self
+Builder:: fn pop_layer(&mut self) -> &mut Self
+Builder:: fn pop_transform(&mut self) -> &mut Self
+Builder:: fn push(&mut self, item: Item) -> &mut Self
+Builder:: fn push_clip_path(&mut self, p: Path, rule: FillRule) -> &mut Self
+Builder:: fn push_clip_rect(&mut self, r: Rect) -> &mut Self
+Builder:: fn push_clip_rounded_rect(&mut self, r: Rect, radii: Radii) -> &mut Self
+Builder:: fn push_layer(&mut self, opacity: f32, blend: BlendMode, filters: Vec<Filter>) -> &mut Self
+Builder:: fn push_opacity(&mut self, opacity: f32) -> &mut Self
+Builder:: fn push_transform(&mut self, t: Transform) -> &mut Self
+Builder:: fn rect(&mut self, rect: Rect, paint: impl Into<Paint>) -> &mut Self
+Builder:: fn rounded_rect(&mut self, rect: Rect, radii: Radii, paint: impl Into<Paint>) -> &mut Self
+Builder:: fn shaped_run(&mut self, run: &rsm_text::ShapedRun, origin: Point, color: Color) -> &mut Self
+Builder:: fn stroke_path(&mut self, path: Path, stroke: Stroke, paint: impl Into<Paint>) -> &mut Self
+Builder:: fn with_background(mut self, c: Color) -> Builder
+Color:: const BLACK: Color = Color
+Color:: const TRANSPARENT: Color = Color
+Color:: const WHITE: Color = Color
+Color:: const fn rgb(r: u8, g: u8, b: u8) -> Color
+Color:: const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color
+Color:: fn premul(&self) -> u32
+Color:: fn with_alpha_f(&self, f: f32) -> Color
+ColorGlyphCache:: fn bytes(&self) -> usize
+ColorGlyphCache:: fn get(&self, font: &Font, gid: u16, size: f32, fg: Color) -> Option<Arc<ColorBitmap>>
+ColorGlyphCache:: fn new(budget: usize) -> ColorGlyphCache
+DisplayList:: fn bytes(&self) -> usize
+DisplayList:: fn new() -> DisplayList
+Gradient:: fn conic(center: Point, start_angle: f32, stops: Vec<(f32, Color)>) -> Gradient
+Gradient:: fn linear(start: Point, end: Point, stops: Vec<(f32, Color)>) -> Gradient
+Gradient:: fn radial(c: Point, rx: f32, ry: f32, stops: Vec<(f32, Color)>) -> Gradient
+Gradient:: fn repeating(mut self) -> Gradient
+IRect:: const fn new(x: i32, y: i32, w: i32, h: i32) -> IRect
+IRect:: fn bottom(&self) -> i32
+IRect:: fn contains(&self, o: &IRect) -> bool
+IRect:: fn from_ltrb(l: i32, t: i32, r: i32, b: i32) -> IRect
+IRect:: fn inflate(&self, d: i32) -> IRect
+IRect:: fn intersect(&self, o: &IRect) -> IRect
+IRect:: fn intersects(&self, o: &IRect) -> bool
+IRect:: fn is_empty(&self) -> bool
+IRect:: fn right(&self) -> i32
+IRect:: fn to_rect(&self) -> Rect
+IRect:: fn translate(&self, dx: i32, dy: i32) -> IRect
+IRect:: fn union(&self, o: &IRect) -> IRect
+Image:: fn bytes(&self) -> usize
+Image:: fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<Image>>
+Image:: fn from_shared(width: u32, height: u32, data: Arc<[u8]>) -> Option<Arc<Image>>
+Image:: fn new(width: u32, height: u32, data: Vec<u8>) -> Option<Arc<Image>>
+Image:: fn recycle(image: &mut Arc<Image>) -> Option<&mut [u8]>
+Item:: fn bounds(&self) -> Option<Rect>
+PGradient:: fn new(g: &Gradient, ctm: &Transform) -> Option<PGradient>
+PGradient:: fn shade(&self, x: i32, y: i32, out: &mut [u32])
+PImage:: fn shade(&self, x: i32, y: i32, out: &mut [u32])
+PPaint:: fn is_opaque_solid(&self) -> bool
+PPaint:: fn shade(&self, x: i32, y: i32, out: &mut [u32])
+Path:: fn add_rounded_rect(&mut self, r: Rect, radii: Radii, reverse: bool)
+Path:: fn arc(&mut self, c: Point, rx: f32, ry: f32, start: f32, sweep: f32, connect: bool)
+Path:: fn bounds(&self) -> Rect
+Path:: fn close(&mut self) -> &mut Self
+Path:: fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) -> &mut Self
+Path:: fn ellipse(c: Point, rx: f32, ry: f32) -> Path
+Path:: fn flatten(&self, t: &Transform, tolerance: f32) -> Vec<(Vec<(f32, f32)>, bool)>
+Path:: fn is_empty(&self) -> bool
+Path:: fn is_valid(&self) -> bool
+Path:: fn line_to(&mut self, x: f32, y: f32) -> &mut Self
+Path:: fn move_to(&mut self, x: f32, y: f32) -> &mut Self
+Path:: fn new() -> Path
+Path:: fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) -> &mut Self
+Path:: fn rect(r: Rect) -> Path
+Path:: fn rounded_rect(r: Rect, radii: Radii) -> Path
+Point:: const fn new(x: f32, y: f32) -> Point
+Radii:: fn adjusted(&self, d: [f32; 4]) -> Radii
+Radii:: fn is_zero(&self) -> bool
+Radii:: fn normalized(&self, r: &Rect) -> Radii
+Radii:: fn uniform(r: f32) -> Radii
+Rect:: const fn new(x: f32, y: f32, w: f32, h: f32) -> Rect
+Rect:: fn bottom(&self) -> f32
+Rect:: fn from_ltrb(l: f32, t: f32, r: f32, b: f32) -> Rect
+Rect:: fn inflate(&self, dx: f32, dy: f32) -> Rect
+Rect:: fn intersect(&self, o: &Rect) -> Rect
+Rect:: fn is_empty(&self) -> bool
+Rect:: fn is_finite(&self) -> bool
+Rect:: fn right(&self) -> f32
+Rect:: fn round_out(&self) -> IRect
+Rect:: fn translate(&self, dx: f32, dy: f32) -> Rect
+Rect:: fn union(&self, o: &Rect) -> Rect
+Renderer:: fn new(options: RenderOptions, glyph_budget: usize, color_glyph_budget: usize) -> Renderer
+Renderer:: fn render(&self, list: &DisplayList, target: &mut [u8], width: u32, height: u32, stride: usize, damage: &[IRect]) -> RenderStats
+Renderer:: fn render_part(&self, list: &DisplayList, part: Part<'_>, target: &mut [u8], width: u32, height: u32, stride: usize, damage: &[IRect]) -> RenderStats
+Transform:: const IDENTITY: Transform = Transform
+Transform:: const fn new(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> Transform
+Transform:: fn apply(&self, p: Point) -> Point
+Transform:: fn apply_xy(&self, x: f32, y: f32) -> (f32, f32)
+Transform:: fn invert(&self) -> Option<Transform>
+Transform:: fn is_axis_aligned(&self) -> bool
+Transform:: fn is_finite(&self) -> bool
+Transform:: fn is_identity(&self) -> bool
+Transform:: fn is_translate(&self) -> bool
+Transform:: fn map_rect(&self, r: &Rect) -> Rect
+Transform:: fn mean_scale(&self) -> f32
+Transform:: fn pre(&self, o: &Transform) -> Transform
+Transform:: fn rotate(rad: f32) -> Transform
+Transform:: fn scale(x: f32, y: f32) -> Transform
+Transform:: fn skew(ax: f32, ay: f32) -> Transform
+Transform:: fn then(&self, o: &Transform) -> Transform
+Transform:: fn translate(x: f32, y: f32) -> Transform
+Verb:: fn points(self) -> usize
+blend: fn apply_color_filter(buf: &mut [u8], f: &Filter)
+blend: fn blend_px(mode: BlendMode, s: [f32; 4], d: [f32; 4]) -> [f32; 4]
+blend: fn blend_row(dst: &mut [u8], src: &[u32], cov: Option<&[u8]>)
+blend: fn blend_solid(dst: &mut [u8], c: u32)
+blend: fn blend_solid_mask(dst: &mut [u8], c: u32, cov: &[u8])
+blend: fn blur(buf: &mut [u8], w: usize, h: usize, ch: usize, sigma: f32)
+blend: fn composite_row(dst: &mut [u8], src: &[u8], cov: Option<&[u8]>, opacity: u32, mode: BlendMode)
+blend: fn fill_row(dst: &mut [u8], c: u32)
+blend: fn mul_mask(a: &mut [u8], b: &[u8])
+codec: DecodeError::BadIndex
+codec: DecodeError::BadMagic
+codec: DecodeError::BadValue
+codec: DecodeError::BadVersion
+codec: DecodeError::MissingFont
+codec: DecodeError::TooLarge
+codec: DecodeError::Truncated
+codec: DecodeError::Unbalanced
+codec: const MAX_COORD: f32
+codec: const MAX_FILTERS: usize
+codec: const MAX_FONTS: usize
+codec: const MAX_IMAGES: usize
+codec: const MAX_ITEMS: usize
+codec: const MAX_STOPS: usize
+codec: enum DecodeError
+codec: fn decode(data: &[u8], fonts: &dyn Fn(u64) -> Option<Font>) -> Result<DisplayList, DecodeError>
+codec: fn encode(list: &DisplayList) -> Vec<u8>
+colrpaint: ColorBitmap.data: Vec<u8>
+colrpaint: ColorBitmap.height: u32
+colrpaint: ColorBitmap.left: i32
+colrpaint: ColorBitmap.top: i32
+colrpaint: ColorBitmap.width: u32
+colrpaint: fn render_color_glyph(font: &Font, gid: u16, size: f32, fg: Color) -> Option<ColorBitmap>
+colrpaint: struct ColorBitmap
+colrpaint: struct ColorGlyphCache
+const MAX_IMAGE_DIM: u32
+geom: Color.a: u8
+geom: Color.b: u8
+geom: Color.g: u8
+geom: Color.r: u8
+geom: IRect.h: i32
+geom: IRect.w: i32
+geom: IRect.x: i32
+geom: IRect.y: i32
+geom: Point.x: f32
+geom: Point.y: f32
+geom: Rect.h: f32
+geom: Rect.w: f32
+geom: Rect.x: f32
+geom: Rect.y: f32
+geom: Transform.a: f32
+geom: Transform.b: f32
+geom: Transform.c: f32
+geom: Transform.d: f32
+geom: Transform.e: f32
+geom: Transform.f: f32
+geom: struct Color
+geom: struct IRect
+geom: struct Point
+geom: struct Rect
+geom: struct Transform
+impl BlendMode
+impl Builder
+impl Color
+impl ColorGlyphCache
+impl Default for RenderOptions
+impl Default for Stroke
+impl Default for Transform
+impl DisplayList
+impl From<Color> for Paint
+impl Gradient
+impl IRect
+impl Image
+impl Item
+impl PGradient
+impl PImage
+impl PPaint
+impl Path
+impl Point
+impl Radii
+impl Rect
+impl Renderer
+impl Transform
+impl Verb
+list: BlendMode::Color
+list: BlendMode::ColorBurn
+list: BlendMode::ColorDodge
+list: BlendMode::Darken
+list: BlendMode::DestinationIn
+list: BlendMode::Difference
+list: BlendMode::Exclusion
+list: BlendMode::HardLight
+list: BlendMode::Hue
+list: BlendMode::Lighten
+list: BlendMode::Luminosity
+list: BlendMode::Multiply
+list: BlendMode::Normal
+list: BlendMode::Overlay
+list: BlendMode::PlusLighter
+list: BlendMode::Saturation
+list: BlendMode::Screen
+list: BlendMode::SoftLight
+list: BlendMode::SourceOut
+list: BlendMode::Xor
+list: BorderSide.color: Color
+list: BorderSide.style: BorderStyle
+list: BorderSide.width: f32
+list: BorderStyle::Dashed
+list: BorderStyle::Dotted
+list: BorderStyle::Double
+list: BorderStyle::Groove
+list: BorderStyle::Hidden
+list: BorderStyle::Inset
+list: BorderStyle::None
+list: BorderStyle::Outset
+list: BorderStyle::Ridge
+list: BorderStyle::Solid
+list: DisplayList.fonts: Vec<Font>
+list: DisplayList.images: Vec<Arc<Image>>, pub background: Color,
+list: DisplayList.items: Vec<Item>
+list: Filter::Blur(f32)
+list: Filter::Brightness(f32)
+list: Filter::Contrast(f32)
+list: Filter::DropShadow { offset: Point, blur: f32, color: Color }
+list: Filter::Grayscale(f32)
+list: Filter::HueRotate(f32)
+list: Filter::Invert(f32)
+list: Filter::Opacity(f32)
+list: Filter::Saturate(f32)
+list: Filter::Sepia(f32)
+list: GlyphInstance.id: u16
+list: GlyphInstance.x: f32
+list: GlyphInstance.y: f32
+list: Gradient.kind: GradientKind
+list: Gradient.spread: Spread
+list: Gradient.stops: Vec<(f32, Color)>
+list: Gradient.transform: Transform
+list: GradientKind::Conic { center: Point, start_angle: f32, end_angle: f32 }
+list: GradientKind::Linear { start: Point, end: Point }
+list: GradientKind::Radial { c0: Point, r0: f32, c1: Point, r1: f32 }
+list: Image.data: Arc<[u8]>
+list: Image.height: u32
+list: Image.width: u32
+list: ImageQuality::High
+list: ImageQuality::Low
+list: ImageQuality::Pixelated
+list: Item::Backdrop { rect: Rect, radii: Radii, filters: Vec<Filter> }
+list: Item::Border { rect: Rect, radii: Radii, sides: [BorderSide; 4] }
+list: Item::BoxShadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool }
+list: Item::FillPath { path: Arc<Path>, rule: FillRule, paint: Paint }
+list: Item::Glyphs { font: FontId, size: f32, color: Color, bold: bool, italic: bool, glyphs: Arc<[GlyphInstance]> }
+list: Item::Image { image: ImageId, dest: Rect, src: Rect, quality: ImageQuality }
+list: Item::PopClip
+list: Item::PopLayer
+list: Item::PopTransform
+list: Item::PushClipPath(Arc<Path>, FillRule)
+list: Item::PushClipRect(Rect)
+list: Item::PushClipRoundedRect(Rect, Radii)
+list: Item::PushLayer { opacity: f32, blend: BlendMode, filters: Vec<Filter> }
+list: Item::PushTransform(Transform)
+list: Item::Rect { rect: Rect, paint: Paint }
+list: Item::RoundedRect { rect: Rect, radii: Radii, paint: Paint }
+list: Item::StrokePath { path: Arc<Path>, stroke: Arc<Stroke>, paint: Paint }
+list: Paint::Gradient(Arc<Gradient>)
+list: Paint::Solid(Color)
+list: Spread::Pad
+list: Spread::Reflect
+list: Spread::Repeat
+list: enum BlendMode
+list: enum BorderStyle
+list: enum Filter
+list: enum GradientKind
+list: enum ImageQuality
+list: enum Item
+list: enum Paint
+list: enum Spread
+list: struct BorderSide
+list: struct Builder
+list: struct DisplayList
+list: struct FontId(pub u32)
+list: struct GlyphInstance
+list: struct Gradient
+list: struct Image
+list: struct ImageId(pub u32)
+mod blend
+mod codec
+mod colrpaint
+mod geom
+mod list
+mod paint
+mod path
+mod render
+paint: PGradient.inv: Transform
+paint: PGradient.kind: GradientKind
+paint: PGradient.lut: [u32; 256]
+paint: PGradient.spread: Spread
+paint: PGradient.translucent: bool
+paint: PImage.image: Arc<Image>
+paint: PImage.inv: Transform
+paint: PImage.opacity: u32
+paint: PImage.quality: ImageQuality
+paint: PImage.src: (f32, f32, f32, f32)
+paint: PPaint::Gradient(Arc<PGradient>)
+paint: PPaint::Image(Arc<PImage>)
+paint: PPaint::Solid(u32)
+paint: enum PPaint
+paint: fn gradient_lut(stops: &[(f32, Color)]) -> ([u32; 256], bool)
+paint: fn pack(c: [f32; 4]) -> u32
+paint: fn premul_f(c: Color) -> [f32; 4]
+paint: fn scale_px(p: u32, s: u32) -> u32
+paint: struct PGradient
+paint: struct PImage
+path: LineCap::Butt
+path: LineCap::Round
+path: LineCap::Square
+path: LineJoin::Bevel
+path: LineJoin::Miter
+path: LineJoin::Round
+path: Path.points: Vec<Point>
+path: Path.verbs: Vec<Verb>
+path: Stroke.cap: LineCap
+path: Stroke.dash_offset: f32
+path: Stroke.dashes: Vec<f32>
+path: Stroke.join: LineJoin
+path: Stroke.miter_limit: f32
+path: Stroke.width: f32
+path: Verb::Close
+path: Verb::Cubic
+path: Verb::Line
+path: Verb::Move
+path: Verb::Quad
+path: const MAX_DASHES: usize
+path: const MAX_FLAT_POINTS: usize
+path: enum LineCap
+path: enum LineJoin
+path: enum Verb
+path: fn dash(polys: &[(Vec<(f32, f32)>, bool)], pattern: &[f32], offset: f32) -> Vec<(Vec<(f32, f32)>, bool)>
+path: fn stroke_polygons(polys: &[(Vec<(f32, f32)>, bool)], s: &Stroke, tol: f32) -> Vec<Vec<(f32, f32)>>
+path: struct Path
+path: struct Radii(pub [(f32, f32); 4])
+path: struct Stroke
+render: Part.moves: &'a [(u32, Point)]
+render: Part.origin: Point
+render: Part.skip: &'a [(u32, u32)]
+render: RenderOptions.threads: usize
+render: RenderOptions.tile_height: u32
+render: RenderOptions.tile_width: u32
+render: RenderStats.ops: usize
+render: RenderStats.prepare_us: u64
+render: RenderStats.raster_us: u64
+render: RenderStats.tiles: usize
+render: Renderer.color_glyphs: ColorGlyphCache
+render: Renderer.glyphs: GlyphCache
+render: Renderer.options: RenderOptions
+render: const MAX_LINES: usize
+render: const MAX_SIGMA: f32
+render: const MAX_STACK: usize
+render: fn scroll(target: &mut [u8], width: u32, height: u32, stride: usize, area: IRect, dx: i32, dy: i32) -> Vec<IRect>
+render: struct Part<'a>
+render: struct RenderOptions
+render: struct RenderStats
+render: struct Renderer
+use geom::{Color, IRect, Point, Rect, Transform}
+use list::{BlendMode, BorderSide, BorderStyle, Builder, DisplayList, Filter, GlyphInstance, Gradient, Image, ImageQuality, Item, Paint}
+use path::{LineCap, LineJoin, Path, Radii, Stroke}
+use render::{Part, RenderOptions, RenderStats, Renderer, scroll}
+use rsm_text::raster::FillRule

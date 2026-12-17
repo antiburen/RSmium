@@ -356,6 +356,87 @@ fn weakref_deref(rt: &mut Runtime, a: Args) -> Res<Value> {
     }
 }
 
+// ---- FinalizationRegistry ----
+
+fn fin_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
+    if a.new_target.is_empty() {
+        return Err(rt.type_err("Constructor FinalizationRegistry requires 'new'"));
+    }
+    let cleanup = rt.arg(&a, 0);
+    if !rt.is_callable(cleanup) {
+        return Err(rt.type_err("FinalizationRegistry: cleanup must be callable"));
+    }
+    let proto = rt.proto_from_ctor(a.new_target, P::FinRegistry)?;
+    let data = crate::heap::FinData { cleanup, ..Default::default() };
+    Ok(Value::obj(rt.new_obj_proto(proto, Kind::Finalizer(Box::new(data)))))
+}
+fn fin_of<'a>(rt: &'a mut Runtime, this: Value, what: &str) -> Res<&'a mut crate::heap::FinData> {
+    let ok = this.as_obj().is_some_and(|o| matches!(rt.heap.obj(o).kind, Kind::Finalizer(_)));
+    if !ok {
+        return Err(rt.type_err(&format!("Method FinalizationRegistry.prototype.{what} called on incompatible receiver")));
+    }
+    match &mut rt.heap.obj_mut(this.as_obj().unwrap_or_default()).kind {
+        Kind::Finalizer(f) => Ok(f),
+        _ => Err(Value::UNDEFINED),
+    }
+}
+fn fin_register(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let (target, held, token) = (rt.arg(&a, 0), rt.arg(&a, 1), rt.arg(&a, 2));
+    fin_of(rt, a.this, "register")?;
+    if can_be_held(rt, target).is_none() {
+        return Err(rt.type_err("FinalizationRegistry.prototype.register: invalid target"));
+    }
+    if rt.same_value(target, held) {
+        return Err(rt.type_err("FinalizationRegistry.prototype.register: target and holdings must not be same"));
+    }
+    if !token.is_undefined() && can_be_held(rt, token).is_none() {
+        return Err(rt.type_err("FinalizationRegistry.prototype.register: invalid unregister token"));
+    }
+    rt.charge(48)?;
+    fin_of(rt, a.this, "register")?.cells.push((target, held, token));
+    Ok(Value::UNDEFINED)
+}
+fn fin_unregister(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let token = rt.arg(&a, 0);
+    fin_of(rt, a.this, "unregister")?;
+    if can_be_held(rt, token).is_none() {
+        return Err(rt.type_err("FinalizationRegistry.prototype.unregister: invalid unregister token"));
+    }
+    let f = fin_of(rt, a.this, "unregister")?;
+    let before = f.cells.len();
+    f.cells.retain(|c| c.2 != token);
+    Ok(Value::boolean(f.cells.len() != before))
+}
+/// Pone en cola la limpieza de un registro que tiene valores pendientes.
+pub(crate) fn schedule_cleanup(rt: &mut Runtime, registry: ObjId) {
+    let job = rt.native_data("", 0, fin_job, 0, Value::obj(registry));
+    rt.enqueue_microtask(Value::obj(job));
+}
+fn fin_job(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let (_, reg) = rt.fn_data(&a);
+    let Some(o) = reg.as_obj() else { return Ok(Value::UNDEFINED) };
+    let (cleanup, mut pending) = match &mut rt.heap.obj_mut(o).kind {
+        Kind::Finalizer(f) => (f.cleanup, std::mem::take(&mut f.pending)),
+        _ => return Ok(Value::UNDEFINED),
+    };
+    pending.reverse();
+    while let Some(held) = pending.pop() {
+        rt.keep(held);
+        if let Err(e) = rt.call(cleanup, Value::UNDEFINED, &[held]) {
+            // Lo que queda se limpia en otra vuelta; el error llega al anfitrion.
+            if !pending.is_empty() {
+                pending.reverse();
+                if let Kind::Finalizer(f) = &mut rt.heap.obj_mut(o).kind {
+                    f.pending.extend(pending);
+                }
+                schedule_cleanup(rt, o);
+            }
+            return Err(e);
+        }
+    }
+    Ok(Value::UNDEFINED)
+}
+
 pub(super) fn init(rt: &mut Runtime) {
     for (set, p, name, ip, iname) in [(0, P::Map, "Map", P::MapIter, "Map Iterator"), (1, P::Set, "Set", P::SetIter, "Set Iterator")] {
         let proto = rt.proto(p);
@@ -419,4 +500,9 @@ pub(super) fn init(rt: &mut Runtime) {
     rt.make_ctor("WeakRef", 1, weakref_ctor, proto);
     rt.method(proto, "deref", 0, weakref_deref);
     rt.tag(proto, "WeakRef");
+    let proto = rt.proto(P::FinRegistry);
+    rt.make_ctor("FinalizationRegistry", 1, fin_ctor, proto);
+    rt.method(proto, "register", 2, fin_register);
+    rt.method(proto, "unregister", 1, fin_unregister);
+    rt.tag(proto, "FinalizationRegistry");
 }
