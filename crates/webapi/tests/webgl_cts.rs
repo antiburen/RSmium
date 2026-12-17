@@ -15,7 +15,7 @@ use std::time::Duration;
 const ORIGIN: &str = "http://webgl-cts.test";
 
 /// Lista de pruebas de un `00_test_list.txt` (recursiva).
-fn list(root: &Path, dir: &str, out: &mut Vec<String>) {
+fn list(root: &Path, dir: &str, out: &mut Vec<String>, webgl2: bool) {
     let Ok(text) = std::fs::read_to_string(root.join(dir).join("00_test_list.txt")) else { return };
     for line in text.lines() {
         let l = line.trim();
@@ -29,7 +29,7 @@ fn list(root: &Path, dir: &str, out: &mut Vec<String>) {
             match w {
                 "--min-version" => {
                     let v = words.next().unwrap_or("");
-                    skip |= v.starts_with("2.");
+                    skip |= v.starts_with("2.") && !webgl2;
                 }
                 "--max-version" => {
                     words.next();
@@ -44,7 +44,7 @@ fn list(root: &Path, dir: &str, out: &mut Vec<String>) {
         }
         let rel = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
         if name.ends_with("00_test_list.txt") {
-            list(root, rel.trim_end_matches("/00_test_list.txt"), out);
+            list(root, rel.trim_end_matches("/00_test_list.txt"), out, webgl2);
         } else {
             out.push(rel);
         }
@@ -157,11 +157,11 @@ fn run_file(root: &Path, rel: &str) -> (u32, u32, bool, String) {
         Some(i) => format!("{}{hook}{}", &html[..i + 6], &html[i + 6..]),
         None => format!("{hook}{html}"),
     };
-    let shared = Rc::new(Shared { webgl: Cell::new(true), seed: Cell::new(7), ..Default::default() });
+    let shared = Rc::new(Shared { webgl: Cell::new(true), webgl2: Cell::new(true), seed: Cell::new(7), ..Default::default() });
     let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
     parser.feed_str(&html);
     parser.finish();
-    let opts = WindowOptions { url: format!("{ORIGIN}/{rel}"), task_time_limit: Duration::from_secs(20), canvas_noise: false, ..Default::default() };
+    let opts = WindowOptions { url: format!("{ORIGIN}/{rel}"), task_time_limit: Duration::from_secs(300), canvas_noise: false, ..Default::default() };
     let Ok(mut w) = Window::with_parser(Box::new(TestHost(shared.clone())), opts, parser) else { return (0, 0, false, "ventana".into()) };
     let mut served = 0;
     loop {
@@ -173,6 +173,12 @@ fn run_file(root: &Path, rel: &str) -> (u32, u32, bool, String) {
             rsm_html::ParseEvent::Script(n) => {
                 if w.parser_script(n) == ScriptOutcome::Blocking {
                     serve(&mut w, &shared, root, &mut served);
+                    // Los scripts grandes se compilan en otro hilo: se espera a que esten listos.
+                    let t0 = std::time::Instant::now();
+                    while w.has_blocking_script() && !w.blocking_script_ready() && t0.elapsed() < Duration::from_secs(30) {
+                        w.run_tasks(10);
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                     w.run_blocking_script();
                 }
                 if let Some(mut p) = w.parser() {
@@ -198,7 +204,9 @@ fn run_file(root: &Path, rel: &str) -> (u32, u32, bool, String) {
             w.fire_load();
             continue;
         }
-        if w.eval("window._didNotifyFinishedToHarness === true", "cts").unwrap_or_default() == "true" || started.elapsed() > Duration::from_secs(60) {
+        // Sin limite de reloj (las cifras no deben depender de la carga de la maquina): un archivo
+        // que no termina se corta por vueltas; el de reloj es solo de seguridad.
+        if w.eval("window._didNotifyFinishedToHarness === true", "cts").unwrap_or_default() == "true" || started.elapsed() > Duration::from_secs(900) {
             break;
         }
         match w.next_wakeup() {
@@ -218,12 +226,22 @@ fn run_file(root: &Path, rel: &str) -> (u32, u32, bool, String) {
 
 #[test]
 fn khronos_webgl1_conformance() {
+    suite("conformance", false);
+}
+
+/// La de WebGL 2 (`conformance2/`).
+#[test]
+fn khronos_webgl2_conformance() {
+    suite("conformance2", true);
+}
+
+fn suite(dir: &str, webgl2: bool) {
     let Ok(root) = std::env::var("WEBGL_CTS_DIR") else { return };
     let root = PathBuf::from(root);
     let filter = std::env::var("WEBGL_CTS_FILTER").unwrap_or_default();
     let verbose = std::env::var("WEBGL_CTS_VERBOSE").is_ok();
     let mut files = Vec::new();
-    list(&root, "conformance", &mut files);
+    list(&root, dir, &mut files, webgl2);
     files.retain(|f| f.contains(&filter));
     let mut by_dir: BTreeMap<String, (u32, u32, u32, u32, u32)> = BTreeMap::new();
     for f in &files {
@@ -255,6 +273,12 @@ fn khronos_webgl1_conformance() {
         done += dd;
     }
     let t = p + fl;
+    // Para `cargo x suites` (minimos en pruebas/minimos.txt). Con filtro las cifras no valen.
+    if filter.is_empty() {
+        let name = if webgl2 { "webgl2-khronos" } else { "webgl-khronos" };
+        println!("SUITE {name} comprobaciones {p}");
+        println!("SUITE {name} archivos {clean}");
+    }
     eprintln!(
         "TOTAL {p}/{t} comprobaciones ({:.1} %), archivos sin fallos {clean}/{n} ({:.1} %), terminados {done}",
         if t > 0 { p as f64 * 100.0 / t as f64 } else { 0.0 },

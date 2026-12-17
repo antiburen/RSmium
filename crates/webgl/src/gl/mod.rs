@@ -15,6 +15,7 @@ mod state2;
 pub use cmd::{Attrs, Cmd, Malformed, Reader, UKind, decode_all};
 pub use cmd2::Cmd2;
 pub use state::*;
+pub use state2::*;
 
 /// Error de GL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -92,6 +92,8 @@ pub struct Options {
     /// que se anade a la lista de bloqueo.
     pub gpu_test: Option<String>,
     pub gpu_block_vendor: Option<u32>,
+    /// `--webgl2`: activa WebGL 2, oculto por defecto mientras no este completo.
+    pub webgl2: bool,
 }
 
 /// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
@@ -118,6 +120,8 @@ pub fn parse_args(args: &[String]) -> Options {
             o.incognito = true;
         } else if a == "--sin-gpu" {
             o.no_gpu = true;
+        } else if a == "--webgl2" {
+            o.webgl2 = true;
         } else if a == "--consola" {
             o.log_console = true;
         } else if !a.starts_with("--") {
@@ -270,6 +274,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         // El formulario local de las pruebas va por http://127.0.0.1.
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
+        launch_env: if opts.webgl2 { vec![(crate::renderer::webgl::ENV_WEBGL2.into(), "1".into())] } else { Vec::new() },
         ..HostConfig::default()
     };
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());

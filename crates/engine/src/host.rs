@@ -578,6 +578,10 @@ pub trait ScriptServices {
     fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
         None
     }
+    /// WebGL 2 activado (oculto por defecto mientras no este completo).
+    fn webgl2_enabled(&mut self) -> bool {
+        false
+    }
 }
 
 /// Cambio de desplazamiento horario de la zona del usuario: desde `from_ms` (UTC, ms desde

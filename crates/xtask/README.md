@@ -21,7 +21,8 @@ Ninguna. `#![forbid(unsafe_code)]`.
   copias; `--ranuras N`, por omision 1). Tambien por entorno: `RSM_PRUEBAS_REPETIR`, `RSM_PRUEBAS_PROCESOS`,
   `RSM_PRUEBAS_RANURAS`.
 - `cargo x suites [--solo s] [--salida f] [--exigir]`: suites externas comparadas con
-  `pruebas/minimos.txt`. Carpetas: `RSM_TEST262_DIR`, `RSM_WPT_DIR`, `RSM_HTML5LIB_DIR`.
+  `pruebas/minimos.txt`. Carpetas: `RSM_TEST262_DIR`, `RSM_WPT_DIR`, `RSM_HTML5LIB_DIR`, `WEBGL_CTS_DIR`
+  (`sdk/tests` de la suite de Khronos de WebGL: `webgl-khronos` y `webgl2-khronos`).
 - `cargo x minimos comparar <resultados>`.
 - `cargo x vigilar-pruebas [diff]`: senala lo que debilita pruebas (NORMAS, regla 8). Sale con 1 si
   encuentra algo.

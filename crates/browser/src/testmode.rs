@@ -27,6 +27,8 @@ pub struct Runner {
     wait_until: Option<Instant>,
     wait_load: Option<Instant>,
     wait_gpu: Option<Instant>,
+    /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
+    wait_title: Option<(String, Instant)>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
     last_step: Option<Instant>,
     max_gap: Duration,
@@ -39,7 +41,7 @@ impl Runner {
         let text = std::fs::read_to_string(path)?;
         let text = text.trim_start_matches('\u{FEFF}');
         let lines = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
-        Ok(Runner { lines, pc: 0, wait_until: None, wait_load: None, wait_gpu: None, last_step: None, max_gap: Duration::ZERO, window: 0, base: path.parent().map(Path::to_path_buf).unwrap_or_default() })
+        Ok(Runner { lines, pc: 0, wait_until: None, wait_load: None, wait_gpu: None, wait_title: None, last_step: None, max_gap: Duration::ZERO, window: 0, base: path.parent().map(Path::to_path_buf).unwrap_or_default() })
     }
 
     fn path(&self, p: &str) -> PathBuf {
@@ -77,6 +79,17 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
+        if let Some((prefix, limit)) = &self.wait_title {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let done = app.windows.get(w).is_some_and(|x| x.tab().title().starts_with(prefix.as_str()));
+            if !done && now < *limit {
+                return false;
+            }
+            self.wait_title = None;
+            // Margen para que se pinte el fotograma que acompana al titulo.
+            self.wait_until = Some(now + Duration::from_millis(300));
+            return false;
+        }
         while self.pc < self.lines.len() {
             let line = self.lines[self.pc].clone();
             self.pc += 1;
@@ -104,6 +117,14 @@ impl Runner {
                 "esperar_carga" => {
                     self.wait_load = Some(now + Duration::from_secs(25));
                     self.wait_until = Some(now + Duration::from_millis(150));
+                    return false;
+                }
+                "esperar_titulo" => {
+                    // `esperar_titulo <prefijo> [segundos]`: hasta que el titulo empiece por el prefijo
+                    // (lo pone la pagina cuando termina), sin depender de la carga de la maquina.
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    self.wait_title = Some((args.first().copied().unwrap_or("").to_string(), now + Duration::from_secs(secs)));
+                    self.wait_until = Some(now + Duration::from_millis(50));
                     return false;
                 }
                 "ventana" => self.window = num(0) as usize,

@@ -16,7 +16,8 @@ fn format(s: Storage) -> PixelFormat {
     match s {
         Storage::Rgba32F => PixelFormat::Rgba32F,
         Storage::Rgba16F => PixelFormat::Rgba16F,
-        _ => PixelFormat::Rgba8,
+        Storage::Rgba8 | Storage::Depth16 | Storage::Depth24Stencil8 => PixelFormat::Rgba8,
+        s => PixelFormat::Raw(s.bytes() as u8),
     }
 }
 
@@ -93,6 +94,16 @@ impl Server {
                 }
                 match r {
                     Some(r) => Reply::Pixels { width: r.width, height: r.height, format: PixelFormat::Rgba8, data: r.data },
+                    None => Reply::NoPixels,
+                }
+            }
+            Request::ReadBuffer { serial, offset, len } => {
+                if len as usize > rsm_webgl::gl::remote::MAX_PIXELS {
+                    e.mark_lost("lectura de buffer demasiado grande");
+                    return Reply::Rejected;
+                }
+                match e.buffer_bytes(serial, offset, len) {
+                    Some(b) => Reply::Bytes(b),
                     None => Reply::NoPixels,
                 }
             }
