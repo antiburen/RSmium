@@ -366,6 +366,36 @@ fn modules_load_through_the_host() {
     assert_eq!(t.host.titles.last().map(String::as_str), Some("tarde"), "{:?} {:?}", t.errors(), t.urls());
 }
 
+/// Los scripts y modulos grandes se compilan en otro hilo: el orden, los errores y la carga son
+/// los mismos que con los pequenos.
+#[test]
+fn large_scripts_compiled_off_thread_keep_order() {
+    // Relleno con funciones que solo se llaman despues, para que haya compilacion aplazada.
+    let pad = |name: &str| (0..80).map(|i| format!("function {name}{i}(a) {{ /* {} */ return a + {i}; }}\n", "x".repeat(40))).collect::<String>();
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/b.js", "text/javascript", pad("b") + "console.log('bloqueante ' + document.getElementsByTagName('p').length + ' ' + b79(1))");
+    t.resource("https://example.test/dir/d.js", "text/javascript", pad("d") + "console.log('diferido ' + document.readyState)");
+    t.resource("https://example.test/dir/a.js", "text/javascript", pad("a") + "window.asincrono = a3(1)");
+    t.resource("https://example.test/dir/e.js", "text/javascript", pad("e") + "\nlet = ;");
+    t.resource("https://example.test/dir/m.js", "text/javascript", pad("m") + "import { v } from './n.js'; console.log('m ' + v + ' ' + m10(0));");
+    t.resource("https://example.test/dir/n.js", "text/javascript", pad("n") + "export const v = n5(1);");
+    t.resource("https://example.test/dir/tarde.js", "text/javascript", pad("t") + "export default 'tarde ' + t2(0);");
+    t.load(
+        "<!DOCTYPE html><script>document.addEventListener('DOMContentLoaded', () => console.log('DCL')); addEventListener('load', () => console.log('load'));</script>
+         <script defer src=d.js></script><script async src=a.js></script><script type=module src=m.js></script><p>uno</p><script src=b.js></script>
+         <script src=e.js onerror=\"console.log('no es error de red')\"></script><p>dos</p>",
+    );
+    t.tick(20);
+    assert_eq!(t.logs(), ["bloqueante 1 80", "diferido interactive", "m 6 10", "DCL", "load"]);
+    assert_eq!(t.js("String(window.asincrono)"), "4");
+    let errors = t.errors();
+    assert!(errors.len() == 1 && errors[0].contains("SyntaxError"), "{errors:?}");
+    t.js("import('./tarde.js').then(m => document.title = m.default)");
+    t.tick(20);
+    t.settle();
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("tarde 2"));
+}
+
 /// Las bibliotecas de CSS en JavaScript insertan un `<style>` vacio y le anaden reglas en el acto.
 #[test]
 fn style_sheets_exist_as_soon_as_they_are_inserted() {

@@ -535,6 +535,16 @@ fn random_mutations_match_a_full_restyle() {
     for seed in [1, 2, 3, 4] {
         random_round(css, 0x1234_5678_9abc_def1_u64.wrapping_mul(2 * seed + 1));
     }
+    // Solo dependencias del hermano contiguo: no se recorren los demas hermanos.
+    let near = ".a + .b { top: 1px } p:first-child { left: 1px } div:last-child span { right: 1px } :only-child.c { bottom: 1px }
+        .b + p .c { color: red } :is(.c) + div { order: 2 } .d { display: none }";
+    // Y mezclas en las que un paso no basta.
+    let far = ".a + .b + .c { top: 1px } :first-child + .b { left: 1px } :is(.a + .b) + p { right: 1px } div:last-child ~ .c { bottom: 1px }
+        :only-child + .a span { color: red } p:first-of-type { order: 2 }";
+    for seed in [5, 6, 7] {
+        random_round(near, 0x1234_5678_9abc_def1_u64.wrapping_mul(2 * seed + 1));
+        random_round(far, 0x2234_5678_9abc_def1_u64.wrapping_mul(2 * seed + 1));
+    }
 }
 
 #[test]
@@ -552,6 +562,8 @@ fn random_mutations_with_has_match_a_full_restyle() {
         ".a:has(> :not(.d):nth-of-type(2)) { top: 1px } .b:not(:has(.c)) span { left: 1px } :is(.c, .e):has(:hover) { right: 1px }",
         ".a { &:has(> .b) { top: 1px } } .b:has(> p:has(~ .c)) { left: 1px } :not(:has(.d)) > .c { right: 1px }",
         "div:has(.a:not(.b > *)) { top: 1px } div:has(:empty) { left: 1px } p:has(p:has(+ .e)) { right: 1px }",
+        // Anclas seguidas de un combinador de hermanos.
+        ".a:has(.b) + p { top: 1px } .c:has(> .d) ~ div span { left: 1px } :is(.e:has(.a) + .b) .c { right: 1px }",
     ];
     for (i, css) in sheets.iter().enumerate() {
         for seed in [1, 2] {
@@ -581,6 +593,83 @@ fn has_ignores_nodes_that_cannot_match() {
     e.restyle(&doc, &NoState);
     assert_eq!(value(&doc, &e, "p1", "left"), "1px");
     assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn targeted_sheets_and_changes_while_pending_match_a_full_restyle() {
+    // Hojas que se anaden y retiran entre cambios del documento: las que solo afectan a algunos
+    // elementos (por nombre, `:root`, hijos de un nombre, animaciones, fuentes) no recalculan
+    // todo, y lo que cambia mientras el indice esta por rehacer usa las dependencias anteriores.
+    let base = ".a { color: red } .b > .c { margin: 1em } .a .c { left: 1px } .c + .b { top: 1px } p:hover .b { right: 1px }";
+    let extras = [
+        ".b .a { bottom: 2px } #x { top: 3px }",
+        ":root { --v: 3px } .c { padding-left: var(--v) }",
+        ".a > * { order: 2 } .d * { z-index: 4 }",
+        "@keyframes k { from { top: 0 } } .e { animation-name: k }",
+        "@font-face { font-family: f; src: url(f.woff) } .b { font-family: f }",
+        "@media (min-width: 1px) { .c.a { opacity: 0.5 } }",
+    ];
+    let mut seed = 0x5151_7272_9393_a4a5_u64;
+    let mut rnd = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as usize % n
+    };
+    let mut doc = dom("<html><body id=body></body></html>");
+    let body = by_id(&doc, "body");
+    let mut e = engine_with(&doc, base);
+    let mut added: Vec<(usize, SheetId)> = Vec::new();
+    let mut st = States::default();
+    let mut partial = 0;
+    for round in 0..200 {
+        for _ in 0..1 + rnd(4) {
+            let all: Vec<NodeId> = doc.descendants(body).filter(|n| doc.element(*n).is_some()).collect();
+            let pick = if all.is_empty() { body } else { all[rnd(all.len())] };
+            match rnd(8) {
+                0 | 1 => {
+                    let n = doc.create_element(["p", "div", "span"][rnd(3)]);
+                    doc.set_attr(n, "class", ["a", "b", "c", "a c", "d", "e", ""][rnd(7)]);
+                    let reference = doc.children(pick).nth(rnd(3));
+                    doc.insert_before(pick, n, reference).unwrap();
+                    e.node_inserted(&doc, n);
+                }
+                2 | 3 => set_attr(&mut doc, &mut e, pick, "class", ["a", "b", "c", "b c", "d", "e", ""][rnd(7)]),
+                4 => {
+                    if st.0.remove(&pick).is_none() {
+                        st.0.insert(pick, StateFlags::HOVER);
+                    }
+                    e.state_changed(&doc, pick, StateFlags::HOVER);
+                }
+                5 if !added.is_empty() => {
+                    let (_, id) = added.remove(rnd(added.len()));
+                    e.remove_sheet(id);
+                }
+                _ => {
+                    let i = rnd(extras.len());
+                    added.push((i, e.add_sheet(sheet(extras[i]), Origin::Author)));
+                }
+            }
+        }
+        let n = e.restyle(&doc, &st).elements;
+        if round > 20 && n < doc.descendants(body).count() / 2 {
+            partial += 1;
+        }
+        let mut fresh = StyleEngine::new(Device::default());
+        fresh.add_sheet(sheet(base), Origin::Author);
+        for (i, _) in &added {
+            fresh.add_sheet(sheet(extras[*i]), Origin::Author);
+        }
+        fresh.restyle(&doc, &st);
+        for n in doc.descendants(doc.root()).filter(|n| doc.element(*n).is_some()) {
+            let (a, b) = (e.style(n), fresh.style(n));
+            assert_eq!(a.is_some(), b.is_some());
+            if let (Some(a), Some(b)) = (a, b) {
+                assert!(*a == *b, "ronda {round}: estilo distinto: {:?}", a.diff(&b));
+            }
+        }
+    }
+    assert!(partial > 50, "casi todo se recalculo entero ({partial})");
 }
 
 fn random_round(css: &str, mut seed: u64) {

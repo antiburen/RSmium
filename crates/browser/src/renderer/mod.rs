@@ -62,6 +62,10 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }
+    // Los scripts se compilan en otros hilos: que no le quiten tiempo al principal.
+    rsm_engine::set_compile_thread_init(Box::new(|| {
+        let _ = rsm_sys::process::lower_current_thread();
+    }));
     let replies = Arc::new(fonts::FontReplies::default());
     let (tx, rx) = mpsc::channel::<Wake>();
     // Aviso de los hilos del motor: como mucho uno en cola.
