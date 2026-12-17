@@ -1,0 +1,32 @@
+# Presupuestos de binario y de RAM: maximos que no se pueden pasar (`cargo x presupuestos`, en el nocturno).
+# Formato: `grupo clave valor`. `binario` en bytes (release; por crate segun el mapa del enlazador, aproximado
+# porque LTO mezcla crates). `ram` en KiB de memoria privada en pruebas/paginas/ (navegador y sus renderers).
+# Medidos el 2026-12-17: binario con un 10 % de margen, RAM con un 15 %. Subirlos se justifica como bajar
+# un minimo (NORMAS, regla 8); si sobra mas del 15 %, `presupuestos` sugiere bajarlos.
+
+binario rsmium.exe 16641997
+binario-crate rsm-codec 96466
+binario-crate rsm-css 997251
+binario-crate rsm-dom 89619
+binario-crate rsm-engine 1097334
+binario-crate rsm-gfx 164595
+binario-crate rsm-html 167897
+binario-crate rsm-idb 173606
+binario-crate rsm-image 193195
+binario-crate rsm-js 1970572
+binario-crate rsm-layout 486526
+binario-crate rsm-media 65912
+binario-crate rsm-net 451575
+binario-crate rsm-protocol 146379
+binario-crate rsm-sys 178658
+binario-crate rsm-text 374399
+binario-crate rsm-url 75874
+binario-crate rsm-webapi 3441422
+binario-crate rsm-webgl 402987
+binario-crate rsm-webgl-gpu 92928
+binario-crate rsmium 3663952
+
+ram navegador-dinamica 13660
+ram navegador-texto 10010
+ram renderers-dinamica 18253
+ram renderers-texto 11187

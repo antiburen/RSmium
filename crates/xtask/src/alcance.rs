@@ -76,6 +76,13 @@ pub fn vigilar(archivos: &[Archivo], op: &Opciones, leer: &dyn Fn(&str) -> Optio
                 out.push(h(0, "no-declarado", "tocado pero no esta en la lista de archivos de la entrega".into()));
             }
         }
+        if ruta.starts_with("api/") && ruta.ends_with(".txt") {
+            let n = a.lineas.iter().filter(|l| l.tipo != Tipo::Contexto).count();
+            out.push(h(0, "api", format!("cambia la interfaz publica ({n} lineas): contrato entre crates, lo revisa el coordinador")));
+        }
+        if ruta == crate::capas::ARCHIVO {
+            out.push(h(0, "arquitectura", "cambian las capas, dependencias permitidas o presupuestos de lineas: lo revisa el coordinador".into()));
+        }
         let quitadas = a.lineas.iter().filter(|l| l.tipo == Tipo::Quitada).count();
         let anadidas = a.lineas.iter().filter(|l| l.tipo == Tipo::Anadida).count();
         if a.borrado() {
@@ -235,6 +242,12 @@ mod pruebas {
         let normal = d("x.rs", "-a\n+b");
         let cien = "x\n".repeat(100);
         assert!(vigilar(&diff::leer(&normal), &op(&[]), &|_| Some(cien.clone()), &|_| None).is_empty());
+    }
+
+    #[test]
+    fn contratos_y_arquitectura() {
+        let x = format!("{}{}", d("api/rsm-js.txt", "-fn a()\n+fn b()"), d("pruebas/capas.txt", "-crate a 0\n+crate a 0 b"));
+        assert_eq!(codigos(&x, &op(&[])), ["api", "arquitectura"]);
     }
 
     #[test]

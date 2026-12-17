@@ -1,0 +1,916 @@
+# Interfaz publica de rsm-text (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+BidiInfo:: fn is_pure_ltr(&self) -> bool
+BidiInfo:: fn new(text: &str, base: Option<u8>) -> BidiInfo
+BidiInfo:: fn visual_runs(&self, text: &str, line: Range<usize>) -> Vec<(Range<usize>, u8)>
+BoundsPainter:: fn new(font: &'a Font) -> Self
+Buffer:: fn is_empty(&self) -> bool
+Buffer:: fn len(&self) -> usize
+Buffer:: fn new(info: Vec<GlyphInfo>, rtl: bool) -> Buffer
+Buffer:: fn tick(&mut self) -> bool
+DirSource:: fn new(dir: &Path) -> DirSource
+DirSource:: fn path(&self, file: u32) -> Option<&Path>
+DirSource:: fn system() -> DirSource
+FamilyName:: fn parse(s: &str) -> FamilyName
+FamilyName:: fn windows_families(&self) -> &'static [&'static str]
+Font:: fn advance(&self, gid: u16) -> f32
+Font:: fn axes(&self) -> &[Axis]
+Font:: fn axis_value(&self, tag: Tag) -> Option<f32>
+Font:: fn coords(&self) -> &[f32]
+Font:: fn data(&self) -> &FontBytes
+Font:: fn data_bytes(&self) -> usize
+Font:: fn for_each_char(&self, f: &mut dyn FnMut(u32, u16))
+Font:: fn from_bytes(bytes: Vec<u8>, index: u32) -> Result<Font, FontError>
+Font:: fn from_data(data: FontBytes, index: u32) -> Result<Font, FontError>
+Font:: fn glyph_bbox(&self, gid: u16) -> Option<BBox>
+Font:: fn glyph_index(&self, c: char) -> u16
+Font:: fn glyph_variant(&self, c: char, selector: char) -> Option<u16>
+Font:: fn has_char(&self, c: char) -> bool
+Font:: fn has_color_glyphs(&self) -> bool
+Font:: fn has_table(&self, tag: Tag) -> bool
+Font:: fn hmtx(&self, gid: u16) -> (u16, i16)
+Font:: fn is_cff(&self) -> bool
+Font:: fn is_color_glyph(&self, gid: u16) -> bool
+Font:: fn is_variable(&self) -> bool
+Font:: fn key(&self) -> u64
+Font:: fn metrics(&self) -> FontMetrics
+Font:: fn names(&self) -> name::Names
+Font:: fn num_glyphs(&self) -> u16
+Font:: fn outline(&self, gid: u16, sink: &mut dyn OutlineSink) -> bool
+Font:: fn paint_color_glyph(&self, gid: u16, palette: u16, fg: [f32; 4], painter: &mut dyn colr::ColorPainter) -> bool
+Font:: fn style(&self) -> FaceStyle
+Font:: fn table(&self, tag: Tag) -> Option<&[u8]>
+Font:: fn table_tags(&self) -> Vec<Tag>
+Font:: fn units_per_em(&self) -> u16
+Font:: fn vertical_advance(&self, gid: u16) -> Option<f32>
+Font:: fn with_key(mut self, key: u64) -> Font
+Font:: fn with_variations(&self, values: &[(Tag, f32)]) -> Font
+FontBytes:: fn new(bytes: impl AsRef<[u8]> + Send + Sync + 'static) -> FontBytes
+FontDb:: fn add_memory_font(&mut self, bytes: Vec<u8>, family: Option<&str>) -> Vec<u32>
+FontDb:: fn cached_bytes(&self) -> usize
+FontDb:: fn default_face(&self, q: &FontQuery) -> Option<u32>
+FontDb:: fn face(&self, id: u32) -> Option<&FaceInfo>
+FontDb:: fn faces(&self) -> &[FaceInfo]
+FontDb:: fn fallback(&self, c: char, q: &FontQuery, lang: Option<&str>) -> Option<u32>
+FontDb:: fn family_faces(&self, family: &str) -> &[u32]
+FontDb:: fn index(source: Arc<dyn FontSource>, budget_bytes: usize) -> FontDb
+FontDb:: fn instance(&self, face: u32, q: &FontQuery) -> Option<(Font, Synthesis)>
+FontDb:: fn load(&self, face: u32) -> Option<Font>
+FontDb:: fn match_families(&self, families: &[FamilyName], q: &FontQuery) -> Option<u32>
+FontDb:: fn match_family(&self, family: &str, q: &FontQuery) -> Option<u32>
+FontDb:: fn new(faces: Vec<FaceInfo>, source: Arc<dyn FontSource>, budget_bytes: usize) -> FontDb
+FontDb:: fn system(budget_bytes: usize) -> FontDb
+Gdef:: fn glyph_class(&self, g: u16) -> u8
+Gdef:: fn has_classes(&self) -> bool
+Gdef:: fn in_mark_set(&self, set: u16, g: u16) -> bool
+Gdef:: fn mark_attach_class(&self, g: u16) -> u8
+Gdef:: fn new(font: &'a Font) -> Self
+Gdef:: fn var_store(&self) -> Option<ItemVariationStore<'a>>
+GlyphCache:: fn bytes(&self) -> usize
+GlyphCache:: fn clear(&self)
+GlyphCache:: fn get(&self, font: &Font, gid: u16, size: f32, x: f32, synth: Synthesis, r: &mut Rasterizer) -> (Option<Arc<GlyphMask>>, f32)
+GlyphCache:: fn is_empty(&self) -> bool
+GlyphCache:: fn len(&self) -> usize
+GlyphCache:: fn new(budget_bytes: usize, options: GlyphRenderOptions) -> GlyphCache
+GlyphKey:: fn new(font: &Font, gid: u16, size: f32, x: f32, synth: Synthesis) -> (GlyphKey, f32)
+GlyphMask:: fn bytes(&self) -> usize
+GlyphRenderOptions:: fn lut(&self) -> [u8; 256]
+ItemVariationStore:: fn delta(&self, outer: u16, inner: u16, coords: &[f32]) -> Option<f32>
+ItemVariationStore:: fn new(d: &'a [u8], base: usize) -> Option<Self>
+ItemVariationStore:: fn region_count(&self, outer: u16) -> Option<u16>
+ItemVariationStore:: fn scalars(&self, outer: u16, coords: &[f32], out: &mut Vec<f32>) -> Option<()>
+LookupFlags:: const RIGHT_TO_LEFT: u16 = 1
+LookupFlags:: fn skip(&self, gdef: &Gdef, info: &GlyphInfo) -> bool
+OutlineRaster:: fn new(r: &'a mut Rasterizer, m: [f32; 6]) -> Self
+Rasterizer:: fn accumulate(&mut self, rule: FillRule, out: &mut [u8], out_stride: usize)
+Rasterizer:: fn accumulate_rows(&mut self, rule: FillRule, f: &mut dyn FnMut(usize, usize, &[u8]))
+Rasterizer:: fn bounds(&self) -> Option<(usize, usize, usize, usize)>
+Rasterizer:: fn cubic(&mut self, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32))
+Rasterizer:: fn height(&self) -> usize
+Rasterizer:: fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32)
+Rasterizer:: fn new(w: usize, h: usize) -> Rasterizer
+Rasterizer:: fn quad(&mut self, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32))
+Rasterizer:: fn reset(&mut self, w: usize, h: usize)
+Rasterizer:: fn width(&self) -> usize
+Reader:: fn at(d: &'a [u8], p: usize) -> Self
+Reader:: fn bytes(&mut self, n: usize) -> Option<&'a [u8]>
+Reader:: fn i16(&mut self) -> Option<i16>
+Reader:: fn i32(&mut self) -> Option<i32>
+Reader:: fn i8(&mut self) -> Option<i8>
+Reader:: fn new(d: &'a [u8]) -> Self
+Reader:: fn remaining(&self) -> usize
+Reader:: fn skip(&mut self, n: usize) -> Option<()>
+Reader:: fn tag(&mut self) -> Option<Tag>
+Reader:: fn u16(&mut self) -> Option<u16>
+Reader:: fn u24(&mut self) -> Option<u32>
+Reader:: fn u32(&mut self) -> Option<u32>
+Reader:: fn u8(&mut self) -> Option<u8>
+Script:: const ARABIC: Script = Script(SC_ARAB)
+Script:: const COMMON: Script = Script(SC_ZYYY)
+Script:: const CYRILLIC: Script = Script(SC_CYRL)
+Script:: const DEVANAGARI: Script = Script(SC_DEVA)
+Script:: const GREEK: Script = Script(SC_GREK)
+Script:: const HAN: Script = Script(SC_HANI)
+Script:: const HANGUL: Script = Script(SC_HANG)
+Script:: const HEBREW: Script = Script(SC_HEBR)
+Script:: const HIRAGANA: Script = Script(SC_HIRA)
+Script:: const INHERITED: Script = Script(SC_ZINH)
+Script:: const KATAKANA: Script = Script(SC_KANA)
+Script:: const LATIN: Script = Script(SC_LATN)
+Script:: const MONGOLIAN: Script = Script(SC_MONG)
+Script:: const NKO: Script = Script(SC_NKOO)
+Script:: const SYRIAC: Script = Script(SC_SYRC)
+Script:: const THAI: Script = Script(SC_THAI)
+Script:: const UNKNOWN: Script = Script(SC_ZZZZ)
+Script:: fn is_indic(self) -> bool
+Script:: fn is_neutral(self) -> bool
+Script:: fn is_rtl(self) -> bool
+Script:: fn iso(self) -> [u8; 4]
+Script:: fn ot_tags(self) -> Vec<crate::font::Tag>
+Script:: fn uses_joining(self) -> bool
+ShapedRun:: fn bytes(&self) -> usize
+ShapedRun:: fn is_rtl(&self) -> bool
+Tag:: const fn new(s: &[u8; 4]) -> Tag
+Tag:: fn as_u32(self) -> u32
+Tag:: fn from_u32(v: u32) -> Tag
+TextShaper:: fn cache_bytes(&self) -> usize
+TextShaper:: fn cache_stats(&self) -> (u64, u64)
+TextShaper:: fn measure(&self, text: &str, style: &TextStyle) -> f32
+TextShaper:: fn metrics(&self, style: &TextStyle) -> VMetrics
+TextShaper:: fn new(db: Arc<FontDb>, cache_budget_bytes: usize) -> TextShaper
+TextShaper:: fn primary_face(&self, style: &TextStyle) -> Option<u32>
+TextShaper:: fn shape_paragraph(&self, text: &str, style: &TextStyle, base_level: Option<u8>) -> (BidiInfo, Vec<ShapedRun>)
+TextShaper:: fn shape_range(&self, text: &str, range: Range<usize>, style: &TextStyle, level: u8) -> Vec<ShapedRun>
+VMetrics:: fn from_font(font: &Font, size: f32) -> VMetrics
+VMetrics:: fn normal_line_height(&self) -> f32
+db: FaceInfo.color: bool
+db: FaceInfo.families: Vec<String>
+db: FaceInfo.family: String
+db: FaceInfo.file: u32
+db: FaceInfo.full_name: String
+db: FaceInfo.index: u32
+db: FaceInfo.monospace: bool
+db: FaceInfo.postscript_name: String
+db: FaceInfo.stretch: (f32, f32)
+db: FaceInfo.style: FontStyle
+db: FaceInfo.unicode_ranges: [u32; 4]
+db: FaceInfo.variable: bool
+db: FaceInfo.weight: (f32, f32)
+db: FamilyName::Cursive
+db: FamilyName::Emoji
+db: FamilyName::Fantasy
+db: FamilyName::Math
+db: FamilyName::Monospace
+db: FamilyName::Named(String)
+db: FamilyName::SansSerif
+db: FamilyName::Serif
+db: FamilyName::SystemUi
+db: FamilyName::UiMonospace
+db: FamilyName::UiSansSerif
+db: FamilyName::UiSerif
+db: FontQuery.stretch: f32
+db: FontQuery.style: FontStyle
+db: FontQuery.weight: f32
+db: FontSource: fn file_count(&self) -> u32
+db: FontSource: fn file_name(&self, _file: u32) -> String
+db: FontSource: fn load(&self, file: u32) -> Option<FontBytes>
+db: FontSource: fn read(&self, file: u32, offset: u64, len: usize) -> Option<Vec<u8>>
+db: FontStyle::Italic
+db: FontStyle::Normal
+db: FontStyle::Oblique
+db: const MAX_FILES: usize
+db: const MAX_FONT_FILE: u64
+db: const MEMORY_FILE_BASE: u32
+db: enum FamilyName
+db: enum FontStyle
+db: fn decode_index(d: &[u8]) -> Option<Vec<FaceInfo>>
+db: fn encode_index(faces: &[FaceInfo]) -> Vec<u8>
+db: fn index_file(src: &dyn FontSource, file: u32) -> Vec<FaceInfo>
+db: fn is_emoji_presentation(c: u32) -> bool
+db: fn script_fallback_families(sc: Script, lang: Option<&str>) -> &'static [&'static str]
+db: struct DirSource
+db: struct FaceInfo
+db: struct FontDb
+db: struct FontQuery
+db: trait FontSource: Send + Sync
+font: Axis.default: f32
+font: Axis.hidden: bool
+font: Axis.max: f32
+font: Axis.min: f32
+font: Axis.tag: Tag
+font: BBox.x_max: f32
+font: BBox.x_min: f32
+font: BBox.y_max: f32
+font: BBox.y_min: f32
+font: BBoxSink.bbox: Option<BBox>
+font: BBoxSink.segments: usize
+font: FaceStyle.italic: bool
+font: FaceStyle.monospace: bool
+font: FaceStyle.oblique: bool
+font: FaceStyle.stretch: f32
+font: FaceStyle.weight: f32
+font: FontError::BadIndex
+font: FontError::Decompression
+font: FontError::Malformed
+font: FontError::MissingTable(Tag)
+font: FontError::TooLarge
+font: FontError::UnknownFormat
+font: FontMetrics.ascent: f32
+font: FontMetrics.cap_height: f32
+font: FontMetrics.descent: f32
+font: FontMetrics.line_gap: f32
+font: FontMetrics.strikeout_position: f32
+font: FontMetrics.strikeout_thickness: f32
+font: FontMetrics.underline_position: f32
+font: FontMetrics.underline_thickness: f32
+font: FontMetrics.units_per_em: u16
+font: FontMetrics.x_height: f32
+font: OutlineSink: fn close(&mut self)
+font: OutlineSink: fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32)
+font: OutlineSink: fn line_to(&mut self, x: f32, y: f32)
+font: OutlineSink: fn move_to(&mut self, x: f32, y: f32)
+font: OutlineSink: fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32)
+font: const MAX_COLLECTION_FACES: u32
+font: enum FontError
+font: fn face_count(data: &[u8]) -> u32
+font: fn fresh_key() -> u64
+font: struct Axis
+font: struct BBox
+font: struct BBoxSink
+font: struct FaceStyle
+font: struct Font
+font: struct FontBytes(Arc<dyn AsRef<[u8]> + Send + Sync>)
+font: struct FontMetrics
+font: trait OutlineSink
+font: use reader::Tag
+font::colr: BoundsPainter.bbox: Option<BBox>
+font::colr: Brush::Linear { p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), stops: Vec<ColorStop>, extend: Extend }
+font::colr: Brush::Radial { c0: (f32, f32), r0: f32, c1: (f32, f32), r1: f32, stops: Vec<ColorStop>, extend: Extend }
+font::colr: Brush::Solid(Rgba)
+font::colr: Brush::Sweep { center: (f32, f32), start: f32, end: f32, stops: Vec<ColorStop>, extend: Extend }
+font::colr: ColorPainter: fn paint(&mut self, brush: &Brush)
+font::colr: ColorPainter: fn pop_clip(&mut self)
+font::colr: ColorPainter: fn pop_layer(&mut self)
+font::colr: ColorPainter: fn pop_transform(&mut self)
+font::colr: ColorPainter: fn push_clip_box(&mut self, b: BBox)
+font::colr: ColorPainter: fn push_clip_glyph(&mut self, gid: u16)
+font::colr: ColorPainter: fn push_layer(&mut self, mode: CompositeMode)
+font::colr: ColorPainter: fn push_transform(&mut self, m: [f32; 6])
+font::colr: ColorStop.color: Rgba
+font::colr: ColorStop.offset: f32
+font::colr: CompositeMode::Clear
+font::colr: CompositeMode::Color
+font::colr: CompositeMode::ColorBurn
+font::colr: CompositeMode::ColorDodge
+font::colr: CompositeMode::Darken
+font::colr: CompositeMode::Dest
+font::colr: CompositeMode::DestAtop
+font::colr: CompositeMode::DestIn
+font::colr: CompositeMode::DestOut
+font::colr: CompositeMode::DestOver
+font::colr: CompositeMode::Difference
+font::colr: CompositeMode::Exclusion
+font::colr: CompositeMode::HardLight
+font::colr: CompositeMode::Hue
+font::colr: CompositeMode::Lighten
+font::colr: CompositeMode::Luminosity
+font::colr: CompositeMode::Multiply
+font::colr: CompositeMode::Overlay
+font::colr: CompositeMode::Plus
+font::colr: CompositeMode::Saturation
+font::colr: CompositeMode::Screen
+font::colr: CompositeMode::SoftLight
+font::colr: CompositeMode::Src
+font::colr: CompositeMode::SrcAtop
+font::colr: CompositeMode::SrcIn
+font::colr: CompositeMode::SrcOut
+font::colr: CompositeMode::SrcOver
+font::colr: CompositeMode::Xor
+font::colr: Extend::Pad
+font::colr: Extend::Reflect
+font::colr: Extend::Repeat
+font::colr: enum Brush
+font::colr: enum CompositeMode
+font::colr: enum Extend
+font::colr: fn clip_box(font: &Font, gid: u16) -> Option<BBox>
+font::colr: fn color_glyph_bounds(font: &Font, gid: u16) -> Option<BBox>
+font::colr: fn mul(a: [f32; 6], b: [f32; 6]) -> [f32; 6]
+font::colr: struct BoundsPainter<'a>
+font::colr: struct ColorStop
+font::colr: trait ColorPainter
+font::colr: type Rgba = [f32; 4]
+font::gpos: const ATTACH_CURSIVE: u8
+font::gpos: const ATTACH_MARK: u8
+font::gpos: fn apply_lookup(ctx: &Ctx, buf: &mut Buffer, lookup: u16, mask: u32)
+font::gpos: fn propagate_attachments(buf: &mut Buffer)
+font::gsub: fn apply_lookup(ctx: &Ctx, buf: &mut Buffer, lookup: u16, mask: u32, value: u32)
+font::kern: fn pair_kerning(t: &[u8], left: u16, right: u16) -> Option<i16>
+font::layout: Buffer.info: Vec<GlyphInfo>
+font::layout: Buffer.max_len: usize
+font::layout: Buffer.ops_left: usize
+font::layout: Buffer.pos: Vec<GlyphPos>
+font::layout: Buffer.rtl: bool
+font::layout: Ctx.coords: &'a [f32]
+font::layout: Ctx.d: &'a [u8]
+font::layout: Ctx.gdef: Gdef<'a>
+font::layout: Ctx.lookup_list: usize
+font::layout: FeatureRequest.mask: u32
+font::layout: FeatureRequest.stage: u16
+font::layout: FeatureRequest.tag: Tag
+font::layout: FeatureRequest.value: u32
+font::layout: Gdef.d: Option<&'a [u8]>
+font::layout: GlyphInfo.ccc: u8
+font::layout: GlyphInfo.class: u8
+font::layout: GlyphInfo.cluster: u32
+font::layout: GlyphInfo.codepoint: u32
+font::layout: GlyphInfo.gc: u8
+font::layout: GlyphInfo.glyph: u16
+font::layout: GlyphInfo.lig_comp: u8
+font::layout: GlyphInfo.lig_count: u8
+font::layout: GlyphInfo.lig_id: u8
+font::layout: GlyphInfo.mark_class: u8
+font::layout: GlyphInfo.mask: u32
+font::layout: GlyphInfo.substituted: bool
+font::layout: GlyphPos.attach_chain: i32
+font::layout: GlyphPos.attach_type: u8
+font::layout: GlyphPos.x_advance: f32
+font::layout: GlyphPos.x_offset: f32
+font::layout: GlyphPos.y_advance: f32
+font::layout: GlyphPos.y_offset: f32
+font::layout: LookupFlags.flags: u16
+font::layout: LookupFlags.mark_set: Option<u16>
+font::layout: PlannedLookup.index: u16
+font::layout: PlannedLookup.mask: u32
+font::layout: PlannedLookup.stage: u16
+font::layout: PlannedLookup.value: u32
+font::layout: Rule.backtrack: Vec<(SeqKind, usize)>
+font::layout: Rule.input: Vec<(SeqKind, usize)>
+font::layout: Rule.lookahead: Vec<(SeqKind, usize)>
+font::layout: Rule.record_count: usize
+font::layout: Rule.records: usize
+font::layout: SeqKind::Class(usize)
+font::layout: SeqKind::Coverage(usize)
+font::layout: SeqKind::Glyph
+font::layout: const CLASS_BASE: u8
+font::layout: const CLASS_COMPONENT: u8
+font::layout: const CLASS_LIG: u8
+font::layout: const CLASS_MARK: u8
+font::layout: const MAX_LEN_FACTOR: usize
+font::layout: const MAX_LEN_MIN: usize
+font::layout: const MAX_NESTING: u32
+font::layout: const MAX_OPS_FACTOR: usize
+font::layout: const MAX_OPS_MIN: usize
+font::layout: const MAX_SUBTABLES: usize
+font::layout: enum SeqKind
+font::layout: fn class_def(d: &[u8], off: usize, g: u16) -> u16
+font::layout: fn collect_lookups(d: &[u8], coords: &[f32], scripts: &[Tag], lang: Option<Tag>, feats: &[FeatureRequest]) -> Vec<PlannedLookup>
+font::layout: fn coverage(d: &[u8], off: usize, g: u16) -> Option<u16>
+font::layout: fn find_langsys(d: &[u8], scripts: &[Tag], lang: Option<Tag>) -> Option<usize>
+font::layout: fn for_each_context_rule(d: &[u8], sub: usize, chained: bool, buf: &Buffer, i: usize, f: &mut dyn FnMut(&Rule) -> bool) -> Option<bool>
+font::layout: fn match_rule(buf: &Buffer, ctx: &Ctx, flags: &LookupFlags, i: usize, r: &Rule) -> Option<Vec<usize>>
+font::layout: fn merge_clusters(buf: &mut Buffer, a: usize, b: usize)
+font::layout: fn next_unskipped(buf: &Buffer, ctx: &Ctx, flags: &LookupFlags, i: usize) -> Option<usize>
+font::layout: fn prev_unskipped(buf: &Buffer, ctx: &Ctx, flags: &LookupFlags, i: usize) -> Option<usize>
+font::layout: fn read_lookup(d: &[u8], list: usize, idx: u16) -> Option<(u16, LookupFlags, Vec<usize>)>
+font::layout: fn resolve_extension(d: &[u8], ty: u16, ext_ty: u16, subs: &mut [usize]) -> u16
+font::layout: fn seq_match(d: &[u8], kind: SeqKind, value_at: usize, g: u16) -> bool
+font::layout: struct Buffer
+font::layout: struct Ctx<'a>
+font::layout: struct FeatureRequest
+font::layout: struct Gdef<'a>
+font::layout: struct GlyphInfo
+font::layout: struct GlyphPos
+font::layout: struct LookupFlags
+font::layout: struct PlannedLookup
+font::layout: struct Rule
+font::name: Names.families: Vec<String>
+font::name: Names.family: String
+font::name: Names.full_name: String
+font::name: Names.postscript_name: String
+font::name: Names.subfamily: String
+font::name: fn parse(t: &[u8]) -> Names
+font::name: struct Names
+font::reader: Reader.d: &'a [u8]
+font::reader: Reader.p: usize
+font::reader: fn f2dot14_at(d: &[u8], o: usize) -> Option<f32>
+font::reader: fn fixed_at(d: &[u8], o: usize) -> Option<f32>
+font::reader: fn i16_at(d: &[u8], o: usize) -> Option<i16>
+font::reader: fn i32_at(d: &[u8], o: usize) -> Option<i32>
+font::reader: fn off16(d: &[u8], base: usize, at: usize) -> Option<usize>
+font::reader: fn off32(d: &[u8], base: usize, at: usize) -> Option<usize>
+font::reader: fn slice(d: &[u8], o: usize, len: usize) -> Option<&[u8]>
+font::reader: fn tag_at(d: &[u8], o: usize) -> Option<Tag>
+font::reader: fn tail(d: &[u8], o: usize) -> Option<&[u8]>
+font::reader: fn u16_at(d: &[u8], o: usize) -> Option<u16>
+font::reader: fn u24_at(d: &[u8], o: usize) -> Option<u32>
+font::reader: fn u32_at(d: &[u8], o: usize) -> Option<u32>
+font::reader: fn u8_at(d: &[u8], o: usize) -> Option<u8>
+font::reader: struct Reader<'a>
+font::reader: struct Tag(pub [u8; 4])
+font::var: const MAX_AXES: usize
+font::var: fn named_instances(t: &[u8]) -> Vec<(u16, Vec<f32>)>
+font::var: fn parse_axes(t: &[u8]) -> Vec<Axis>
+font::var: struct ItemVariationStore<'a>
+font::woff: const MAX_SFNT: usize
+font::woff: fn decode(data: &[u8]) -> Result<Vec<u8>, FontError>
+glyph: GlyphCache.options: GlyphRenderOptions
+glyph: GlyphKey.font: u64
+glyph: GlyphKey.gid: u16
+glyph: GlyphKey.size: u32
+glyph: GlyphKey.subpixel: u8
+glyph: GlyphKey.synth: Synthesis
+glyph: GlyphMask.data: Vec<u8>
+glyph: GlyphMask.height: u32
+glyph: GlyphMask.left: i32
+glyph: GlyphMask.top: i32
+glyph: GlyphMask.width: u32
+glyph: GlyphRenderOptions.contrast: f32
+glyph: GlyphRenderOptions.gamma: f32
+glyph: Synthesis.bold: bool
+glyph: Synthesis.italic: bool
+glyph: const MAX_GLYPH_PX: f32
+glyph: const SUBPIXEL_STEPS: u32
+glyph: fn rasterize_glyph(font: &Font, gid: u16, size: f32, subpixel: f32, synth: Synthesis, lut: &[u8; 256], r: &mut Rasterizer) -> Option<GlyphMask>
+glyph: struct GlyphCache
+glyph: struct GlyphKey
+glyph: struct GlyphMask
+glyph: struct GlyphRenderOptions
+glyph: struct Synthesis
+impl BBoxSink
+impl BidiInfo
+impl Buffer
+impl ColorPainter for BoundsPainter<'_>
+impl CompositeMode
+impl Default for FontQuery
+impl Default for GlyphRenderOptions
+impl Default for TextStyle
+impl DirSource
+impl Drop for OutlineRaster<'_>
+impl FamilyName
+impl Font
+impl FontBytes
+impl FontDb
+impl FontQuery
+impl FontSource for DirSource
+impl From<Vec<u8>> for FontBytes
+impl GlyphCache
+impl GlyphKey
+impl GlyphMask
+impl GlyphRenderOptions
+impl LookupFlags
+impl OutlineSink for BBoxSink
+impl OutlineSink for OutlineRaster<'_>
+impl Rasterizer
+impl Script
+impl ShapedRun
+impl Tag
+impl TextShaper
+impl VMetrics
+impl core::fmt::Debug for Font
+impl core::fmt::Debug for Tag
+impl core::fmt::Display for FontError
+impl std::ops::Deref for FontBytes
+impl<'a> BoundsPainter<'a>
+impl<'a> Gdef<'a>
+impl<'a> ItemVariationStore<'a>
+impl<'a> OutlineRaster<'a>
+impl<'a> Reader<'a>
+mod db
+mod font
+mod font::cff
+mod font::cmap
+mod font::colr
+mod font::glyf
+mod font::gpos
+mod font::gsub
+mod font::kern
+mod font::layout
+mod font::name
+mod font::reader
+mod font::var
+mod font::woff
+mod glyph
+mod raster
+mod shape
+mod shaper
+mod unicode
+mod unicode::bc
+mod unicode::bidi
+mod unicode::gc
+mod unicode::gcb
+mod unicode::jt
+mod unicode::lb
+mod unicode::linebreak
+mod unicode::segment
+mod unicode::wb
+raster: FillRule::EvenOdd
+raster: FillRule::NonZero
+raster: OutlineRaster.m: [f32; 6]
+raster: OutlineRaster.r: &'a mut Rasterizer
+raster: Rasterizer.tolerance: f32
+raster: const MAX_DIM: usize
+raster: enum FillRule
+raster: struct OutlineRaster<'a>
+raster: struct Rasterizer
+shape: ShapeParams.features: &'a [(Tag, u32)]
+shape: ShapeParams.lang: Option<Tag>
+shape: ShapeParams.rtl: bool
+shape: ShapeParams.script: Script
+shape: ShapeParams.size: f32
+shape: ShapedGlyph.cluster: u32
+shape: ShapedGlyph.id: u16
+shape: ShapedGlyph.x_advance: f32
+shape: ShapedGlyph.x_offset: f32
+shape: ShapedGlyph.y_advance: f32
+shape: ShapedGlyph.y_offset: f32
+shape: fn ot_language(bcp47: &str) -> Option<Tag>
+shape: fn shape(font: &Font, text: &str, base: u32, params: &ShapeParams) -> Vec<ShapedGlyph>
+shape: struct ShapeParams<'a>
+shape: struct ShapedGlyph
+shaper: ShapedRun.face: Option<u32>
+shaper: ShapedRun.font: Font
+shaper: ShapedRun.glyphs: Vec<ShapedGlyph>
+shaper: ShapedRun.level: u8
+shaper: ShapedRun.metrics: VMetrics
+shaper: ShapedRun.range: Range<usize>
+shaper: ShapedRun.script: Script
+shaper: ShapedRun.size: f32
+shaper: ShapedRun.synthesis: Synthesis
+shaper: ShapedRun.width: f32
+shaper: TextShaper.db: Arc<FontDb>
+shaper: TextStyle.families: Vec<FamilyName>
+shaper: TextStyle.features: Vec<(Tag, u32)>
+shaper: TextStyle.lang: Option<String>
+shaper: TextStyle.letter_spacing: f32
+shaper: TextStyle.query: FontQuery
+shaper: TextStyle.size: f32
+shaper: TextStyle.variations: Vec<(Tag, f32)>
+shaper: TextStyle.word_spacing: f32
+shaper: VMetrics.ascent: f32
+shaper: VMetrics.cap_height: f32
+shaper: VMetrics.descent: f32
+shaper: VMetrics.line_gap: f32
+shaper: VMetrics.strikeout_position: f32
+shaper: VMetrics.strikeout_thickness: f32
+shaper: VMetrics.underline_position: f32
+shaper: VMetrics.underline_thickness: f32
+shaper: VMetrics.x_height: f32
+shaper: const MAX_TEXT: usize
+shaper: fn script_runs(text: &str) -> Vec<(Range<usize>, Script)>
+shaper: struct ShapedRun
+shaper: struct TextShaper
+shaper: struct TextStyle
+shaper: struct VMetrics
+unicode: fn bidi_class(c: u32) -> u8
+unicode: fn bracket(c: u32) -> Option<(u32, bool)>
+unicode: fn combining_class(c: u32) -> u8
+unicode: fn general_category(c: u32) -> u8
+unicode: fn grapheme_break(c: u32) -> u8
+unicode: fn incb(c: u32) -> u8
+unicode: fn is_default_ignorable(c: u32) -> bool
+unicode: fn is_east_asian(c: u32) -> bool
+unicode: fn is_extended_pictographic(c: u32) -> bool
+unicode: fn is_mark(c: u32) -> bool
+unicode: fn joining_type(c: u32) -> u8
+unicode: fn line_break(c: u32) -> u8
+unicode: fn mirror(c: u32) -> Option<u32>
+unicode: fn script(c: u32) -> Script
+unicode: fn word_break(c: u32) -> u8
+unicode: struct Script(pub u8)
+unicode: use tables::*
+unicode::bc: const AL: u8
+unicode::bc: const AN: u8
+unicode::bc: const B: u8
+unicode::bc: const BN: u8
+unicode::bc: const CS: u8
+unicode::bc: const EN: u8
+unicode::bc: const ES: u8
+unicode::bc: const ET: u8
+unicode::bc: const FSI: u8
+unicode::bc: const L: u8
+unicode::bc: const LRE: u8
+unicode::bc: const LRI: u8
+unicode::bc: const LRO: u8
+unicode::bc: const NSM: u8
+unicode::bc: const ON: u8
+unicode::bc: const PDF: u8
+unicode::bc: const PDI: u8
+unicode::bc: const R: u8
+unicode::bc: const RLE: u8
+unicode::bc: const RLI: u8
+unicode::bc: const RLO: u8
+unicode::bc: const S: u8
+unicode::bc: const WS: u8
+unicode::bidi: BidiInfo.levels: Vec<u8>
+unicode::bidi: BidiInfo.paragraphs: Vec<(Range<usize>, u8)>
+unicode::bidi: const MAX_DEPTH: u8
+unicode::bidi: fn reorder_runs<T>(runs: &mut [(T, u8)])
+unicode::bidi: fn visual_order(levels: &[u8]) -> Vec<usize>
+unicode::bidi: struct BidiInfo
+unicode::gc: const CC: u8
+unicode::gc: const CF: u8
+unicode::gc: const CN: u8
+unicode::gc: const CO: u8
+unicode::gc: const CS: u8
+unicode::gc: const LL: u8
+unicode::gc: const LM: u8
+unicode::gc: const LO: u8
+unicode::gc: const LT: u8
+unicode::gc: const LU: u8
+unicode::gc: const MC: u8
+unicode::gc: const ME: u8
+unicode::gc: const MN: u8
+unicode::gc: const ND: u8
+unicode::gc: const NL: u8
+unicode::gc: const NO: u8
+unicode::gc: const PC: u8
+unicode::gc: const PD: u8
+unicode::gc: const PE: u8
+unicode::gc: const PF: u8
+unicode::gc: const PI: u8
+unicode::gc: const PO: u8
+unicode::gc: const PS: u8
+unicode::gc: const SC: u8
+unicode::gc: const SK: u8
+unicode::gc: const SM: u8
+unicode::gc: const SO: u8
+unicode::gc: const ZL: u8
+unicode::gc: const ZP: u8
+unicode::gc: const ZS: u8
+unicode::gcb: const CN: u8
+unicode::gcb: const CR: u8
+unicode::gcb: const EX: u8
+unicode::gcb: const L: u8
+unicode::gcb: const LF: u8
+unicode::gcb: const LV: u8
+unicode::gcb: const LVT: u8
+unicode::gcb: const PP: u8
+unicode::gcb: const RI: u8
+unicode::gcb: const SM: u8
+unicode::gcb: const T: u8
+unicode::gcb: const V: u8
+unicode::gcb: const XX: u8
+unicode::gcb: const ZWJ: u8
+unicode::jt: const C: u8
+unicode::jt: const D: u8
+unicode::jt: const L: u8
+unicode::jt: const R: u8
+unicode::jt: const T: u8
+unicode::jt: const U: u8
+unicode::lb: const AI: u8
+unicode::lb: const AK: u8
+unicode::lb: const AL: u8
+unicode::lb: const AP: u8
+unicode::lb: const AS: u8
+unicode::lb: const B2: u8
+unicode::lb: const BA: u8
+unicode::lb: const BB: u8
+unicode::lb: const BK: u8
+unicode::lb: const CB: u8
+unicode::lb: const CJ: u8
+unicode::lb: const CL: u8
+unicode::lb: const CM: u8
+unicode::lb: const CP: u8
+unicode::lb: const CR: u8
+unicode::lb: const EB: u8
+unicode::lb: const EM: u8
+unicode::lb: const EX: u8
+unicode::lb: const GL: u8
+unicode::lb: const H2: u8
+unicode::lb: const H3: u8
+unicode::lb: const HH: u8
+unicode::lb: const HL: u8
+unicode::lb: const HY: u8
+unicode::lb: const ID: u8
+unicode::lb: const IN: u8
+unicode::lb: const IS: u8
+unicode::lb: const JL: u8
+unicode::lb: const JT: u8
+unicode::lb: const JV: u8
+unicode::lb: const LF: u8
+unicode::lb: const NL: u8
+unicode::lb: const NS: u8
+unicode::lb: const NU: u8
+unicode::lb: const OP: u8
+unicode::lb: const PO: u8
+unicode::lb: const PR: u8
+unicode::lb: const QU: u8
+unicode::lb: const RI: u8
+unicode::lb: const SA: u8
+unicode::lb: const SG: u8
+unicode::lb: const SP: u8
+unicode::lb: const SY: u8
+unicode::lb: const VF: u8
+unicode::lb: const VI: u8
+unicode::lb: const WJ: u8
+unicode::lb: const XX: u8
+unicode::lb: const ZW: u8
+unicode::lb: const ZWJ: u8
+unicode::linebreak: Break.mandatory: bool
+unicode::linebreak: Break.pos: usize
+unicode::linebreak: fn line_breaks(text: &str) -> Vec<Break>
+unicode::linebreak: struct Break
+unicode::segment: fn grapheme_boundaries(text: &str) -> Vec<usize>
+unicode::segment: fn next_grapheme_boundary(text: &str, at: usize) -> usize
+unicode::segment: fn prev_grapheme_boundary(text: &str, at: usize) -> usize
+unicode::segment: fn word_boundaries(text: &str) -> Vec<usize>
+unicode::segment: fn words(text: &str) -> Vec<(std::ops::Range<usize>, bool)>
+unicode::tables: const SC_ADLM: u8
+unicode::tables: const SC_AGHB: u8
+unicode::tables: const SC_AHOM: u8
+unicode::tables: const SC_ARAB: u8
+unicode::tables: const SC_ARMI: u8
+unicode::tables: const SC_ARMN: u8
+unicode::tables: const SC_AVST: u8
+unicode::tables: const SC_BALI: u8
+unicode::tables: const SC_BAMU: u8
+unicode::tables: const SC_BASS: u8
+unicode::tables: const SC_BATK: u8
+unicode::tables: const SC_BENG: u8
+unicode::tables: const SC_BERF: u8
+unicode::tables: const SC_BHKS: u8
+unicode::tables: const SC_BOPO: u8
+unicode::tables: const SC_BRAH: u8
+unicode::tables: const SC_BRAI: u8
+unicode::tables: const SC_BUGI: u8
+unicode::tables: const SC_BUHD: u8
+unicode::tables: const SC_CAKM: u8
+unicode::tables: const SC_CANS: u8
+unicode::tables: const SC_CARI: u8
+unicode::tables: const SC_CHAM: u8
+unicode::tables: const SC_CHER: u8
+unicode::tables: const SC_CHRS: u8
+unicode::tables: const SC_COPT: u8
+unicode::tables: const SC_CPMN: u8
+unicode::tables: const SC_CPRT: u8
+unicode::tables: const SC_CYRL: u8
+unicode::tables: const SC_DEVA: u8
+unicode::tables: const SC_DIAK: u8
+unicode::tables: const SC_DOGR: u8
+unicode::tables: const SC_DSRT: u8
+unicode::tables: const SC_DUPL: u8
+unicode::tables: const SC_EGYP: u8
+unicode::tables: const SC_ELBA: u8
+unicode::tables: const SC_ELYM: u8
+unicode::tables: const SC_ETHI: u8
+unicode::tables: const SC_GARA: u8
+unicode::tables: const SC_GEOR: u8
+unicode::tables: const SC_GLAG: u8
+unicode::tables: const SC_GONG: u8
+unicode::tables: const SC_GONM: u8
+unicode::tables: const SC_GOTH: u8
+unicode::tables: const SC_GRAN: u8
+unicode::tables: const SC_GREK: u8
+unicode::tables: const SC_GUJR: u8
+unicode::tables: const SC_GUKH: u8
+unicode::tables: const SC_GURU: u8
+unicode::tables: const SC_HANG: u8
+unicode::tables: const SC_HANI: u8
+unicode::tables: const SC_HANO: u8
+unicode::tables: const SC_HATR: u8
+unicode::tables: const SC_HEBR: u8
+unicode::tables: const SC_HIRA: u8
+unicode::tables: const SC_HLUW: u8
+unicode::tables: const SC_HMNG: u8
+unicode::tables: const SC_HMNP: u8
+unicode::tables: const SC_HRKT: u8
+unicode::tables: const SC_HUNG: u8
+unicode::tables: const SC_ITAL: u8
+unicode::tables: const SC_JAVA: u8
+unicode::tables: const SC_KALI: u8
+unicode::tables: const SC_KANA: u8
+unicode::tables: const SC_KAWI: u8
+unicode::tables: const SC_KHAR: u8
+unicode::tables: const SC_KHMR: u8
+unicode::tables: const SC_KHOJ: u8
+unicode::tables: const SC_KITS: u8
+unicode::tables: const SC_KNDA: u8
+unicode::tables: const SC_KRAI: u8
+unicode::tables: const SC_KTHI: u8
+unicode::tables: const SC_LANA: u8
+unicode::tables: const SC_LAOO: u8
+unicode::tables: const SC_LATN: u8
+unicode::tables: const SC_LEPC: u8
+unicode::tables: const SC_LIMB: u8
+unicode::tables: const SC_LINA: u8
+unicode::tables: const SC_LINB: u8
+unicode::tables: const SC_LISU: u8
+unicode::tables: const SC_LYCI: u8
+unicode::tables: const SC_LYDI: u8
+unicode::tables: const SC_MAHJ: u8
+unicode::tables: const SC_MAKA: u8
+unicode::tables: const SC_MAND: u8
+unicode::tables: const SC_MANI: u8
+unicode::tables: const SC_MARC: u8
+unicode::tables: const SC_MEDF: u8
+unicode::tables: const SC_MEND: u8
+unicode::tables: const SC_MERC: u8
+unicode::tables: const SC_MERO: u8
+unicode::tables: const SC_MLYM: u8
+unicode::tables: const SC_MODI: u8
+unicode::tables: const SC_MONG: u8
+unicode::tables: const SC_MROO: u8
+unicode::tables: const SC_MTEI: u8
+unicode::tables: const SC_MULT: u8
+unicode::tables: const SC_MYMR: u8
+unicode::tables: const SC_NAGM: u8
+unicode::tables: const SC_NAND: u8
+unicode::tables: const SC_NARB: u8
+unicode::tables: const SC_NBAT: u8
+unicode::tables: const SC_NEWA: u8
+unicode::tables: const SC_NKOO: u8
+unicode::tables: const SC_NSHU: u8
+unicode::tables: const SC_OGAM: u8
+unicode::tables: const SC_OLCK: u8
+unicode::tables: const SC_ONAO: u8
+unicode::tables: const SC_ORKH: u8
+unicode::tables: const SC_ORYA: u8
+unicode::tables: const SC_OSGE: u8
+unicode::tables: const SC_OSMA: u8
+unicode::tables: const SC_OUGR: u8
+unicode::tables: const SC_PALM: u8
+unicode::tables: const SC_PAUC: u8
+unicode::tables: const SC_PERM: u8
+unicode::tables: const SC_PHAG: u8
+unicode::tables: const SC_PHLI: u8
+unicode::tables: const SC_PHLP: u8
+unicode::tables: const SC_PHNX: u8
+unicode::tables: const SC_PLRD: u8
+unicode::tables: const SC_PRTI: u8
+unicode::tables: const SC_RJNG: u8
+unicode::tables: const SC_ROHG: u8
+unicode::tables: const SC_RUNR: u8
+unicode::tables: const SC_SAMR: u8
+unicode::tables: const SC_SARB: u8
+unicode::tables: const SC_SAUR: u8
+unicode::tables: const SC_SGNW: u8
+unicode::tables: const SC_SHAW: u8
+unicode::tables: const SC_SHRD: u8
+unicode::tables: const SC_SIDD: u8
+unicode::tables: const SC_SIDT: u8
+unicode::tables: const SC_SIND: u8
+unicode::tables: const SC_SINH: u8
+unicode::tables: const SC_SOGD: u8
+unicode::tables: const SC_SOGO: u8
+unicode::tables: const SC_SORA: u8
+unicode::tables: const SC_SOYO: u8
+unicode::tables: const SC_SUND: u8
+unicode::tables: const SC_SUNU: u8
+unicode::tables: const SC_SYLO: u8
+unicode::tables: const SC_SYRC: u8
+unicode::tables: const SC_TAGB: u8
+unicode::tables: const SC_TAKR: u8
+unicode::tables: const SC_TALE: u8
+unicode::tables: const SC_TALU: u8
+unicode::tables: const SC_TAML: u8
+unicode::tables: const SC_TANG: u8
+unicode::tables: const SC_TAVT: u8
+unicode::tables: const SC_TAYO: u8
+unicode::tables: const SC_TELU: u8
+unicode::tables: const SC_TFNG: u8
+unicode::tables: const SC_TGLG: u8
+unicode::tables: const SC_THAA: u8
+unicode::tables: const SC_THAI: u8
+unicode::tables: const SC_TIBT: u8
+unicode::tables: const SC_TIRH: u8
+unicode::tables: const SC_TNSA: u8
+unicode::tables: const SC_TODR: u8
+unicode::tables: const SC_TOLS: u8
+unicode::tables: const SC_TOTO: u8
+unicode::tables: const SC_TUTG: u8
+unicode::tables: const SC_UGAR: u8
+unicode::tables: const SC_VAII: u8
+unicode::tables: const SC_VITH: u8
+unicode::tables: const SC_WARA: u8
+unicode::tables: const SC_WCHO: u8
+unicode::tables: const SC_XPEO: u8
+unicode::tables: const SC_XSUX: u8
+unicode::tables: const SC_YEZI: u8
+unicode::tables: const SC_YIII: u8
+unicode::tables: const SC_ZANB: u8
+unicode::tables: const SC_ZINH: u8
+unicode::tables: const SC_ZYYY: u8
+unicode::tables: const SC_ZZZZ: u8
+unicode::wb: const CR: u8
+unicode::wb: const DQ: u8
+unicode::wb: const EX: u8
+unicode::wb: const EXTEND: u8
+unicode::wb: const FO: u8
+unicode::wb: const HL: u8
+unicode::wb: const KA: u8
+unicode::wb: const LE: u8
+unicode::wb: const LF: u8
+unicode::wb: const MB: u8
+unicode::wb: const ML: u8
+unicode::wb: const MN: u8
+unicode::wb: const NL: u8
+unicode::wb: const NU: u8
+unicode::wb: const RI: u8
+unicode::wb: const SQ: u8
+unicode::wb: const WSEG: u8
+unicode::wb: const XX: u8
+unicode::wb: const ZWJ: u8
+use db::{FamilyName, FaceInfo, FontDb, FontQuery, FontSource, FontStyle}
+use font::{Font, FontBytes, FontError, Tag}
+use glyph::{GlyphCache, GlyphMask, GlyphRenderOptions, Synthesis}
+use shape::ShapedGlyph
+use shaper::{ShapedRun, TextShaper, TextStyle, VMetrics}
