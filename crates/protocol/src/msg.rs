@@ -117,6 +117,9 @@ wire_enum! {
         WsClosed = 104 { page: PageId, doc: DocumentId, socket: u32, code: u16, reason: String, clean: bool },
         /// Rellena el formulario del campo `field` de `doc` con lo que eligio el usuario.
         AutofillFill = 90 { page: PageId, doc: DocumentId, field: u32, values: Vec<(FieldRole, String)> },
+        /// Bloque 200-299: modo de prueba y diagnostico. Solo en el modo de prueba (`--prueba`):
+        /// evalua `code` en el documento activo y escribe el resultado o la excepcion en su consola.
+        TestEval = 200 { page: PageId, code: String },
     }
 }
 
@@ -327,6 +330,7 @@ impl ToRenderer {
             Input { event, .. } => check_input(event),
             Resize { width, height, scale, .. } => check_size(*width, *height, *scale),
             Find { text, .. } => max_len(text, limits::MAX_FIND_TEXT, "busqueda"),
+            TestEval { code, .. } => max_len(code, limits::MAX_TEST_CODE, "codigo de prueba"),
             Zoom { factor, .. } => check_zoom(*factor),
             Edit { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_CLIPBOARD_TEXT, "pegar")),
             DialogReply { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_DIALOG_TEXT, "respuesta")),

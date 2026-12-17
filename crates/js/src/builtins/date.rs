@@ -310,8 +310,10 @@ fn parse_legacy(s: &[u8], tz: f64) -> Option<f64> {
     if month.is_none() {
         month = Some(it.next()? - 1.0);
     }
+    // Sin dia ("12/2026", "2026/12", "Dec 2026") vale el primero del mes, como en los demas
+    // navegadores. Sin año escrito con cuatro cifras, el dia tiene que estar.
     if day.is_none() {
-        day = Some(it.next()?);
+        day = Some(if year.is_some() { it.next().unwrap_or(1.0) } else { it.next()? });
     }
     if year.is_none() {
         let y = it.next()?;
@@ -351,8 +353,16 @@ fn parse_date(rt: &mut Runtime, s: &Str) -> f64 {
     let d = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
     let iso_like = [0, 1, 2, 3, 5, 6, 8, 9].into_iter().all(d) && b.get(4) == Some(&b'-') && b.get(7) == Some(&b'-') && !d(10);
     let signed = matches!(b.first(), Some(b'+' | b'-'));
+    // "2026-12-17 10:00:00 GMT+0100": fecha ISO con hora y zona a la antigua. Se admite si el
+    // dia existe en ese mes.
+    let iso_date_legacy_time = iso_like && b.get(10) == Some(&b' ') && {
+        let n = |r: std::ops::Range<usize>| std::str::from_utf8(&b[r]).ok().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+        let (y, m, dd) = (n(0..4), n(5..7), n(8..10));
+        let (_, _, last) = civil_from_days(days_from_civil(y, m + 1.0, 1.0) - 1.0);
+        (1.0..=12.0).contains(&m) && dd >= 1.0 && dd <= last as f64
+    };
     let parse = |tz: f64| {
-        let legacy = || if iso_like || signed { None } else { parse_legacy(b, tz) };
+        let legacy = || if (iso_like && !iso_date_legacy_time) || signed { None } else { parse_legacy(b, tz) };
         parse_iso(b, tz).or_else(legacy).unwrap_or(f64::NAN)
     };
     // Si el resultado depende de la zona, el texto daba una hora local.

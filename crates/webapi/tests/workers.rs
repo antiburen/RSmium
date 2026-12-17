@@ -341,3 +341,40 @@ fn worker_inalcanzable_termina() {
     let r = wait_log(&mut w, &sh, &net, &mut served, 1);
     assert_eq!(r, "7");
 }
+
+/// `XMLHttpRequest` sincrono: en un worker bloquea su hilo (no la pagina) hasta la respuesta;
+/// un fallo de red y el `timeout` lanzan; en la ventana sigue sin admitirse.
+#[test]
+fn xhr_sincrono_solo_en_workers() {
+    let (mut w, sh) = window();
+    let mut net = Net::new();
+    let code = "const log = []; let n = 0; setTimeout(() => n++, 0);
+        const x = new XMLHttpRequest(); x.onreadystatechange = () => log.push('rs' + x.readyState); x.onloadstart = () => log.push('loadstart'); x.onload = () => log.push('load');
+        x.open('GET', 'texto.txt', false); x.send(); log.push(x.status + ':' + x.responseText + ':' + x.getResponseHeader('content-type') + ':' + n);
+        const y = new XMLHttpRequest(); y.open('GET', 'falta.txt', false); try { y.send(); log.push('no'); } catch (e) { log.push(e.name + ':' + y.readyState + ':' + y.status); }
+        const z = new XMLHttpRequest(); z.open('GET', 'lento', false); z.timeout = 50; try { z.send(); log.push('no'); } catch (e) { log.push(e.name); }
+        const d = new XMLHttpRequest(); d.open('GET', 'data:text/plain,abc', false); d.send(); log.push(d.responseText);
+        postMessage(log.join(','));";
+    net.insert("https://example.test/dir/s.js".into(), ("text/javascript", code.into()));
+    net.insert("https://example.test/dir/texto.txt".into(), ("text/plain", "hola".into()));
+    let mut served = 0;
+    js(&mut w, "window.log = []; new Worker('s.js').onmessage = e => log.push(e.data);");
+    let r = wait_log(&mut w, &sh, &net, &mut served, 1);
+    // Ni `loadstart` ni estados intermedios; el temporizador no corre mientras espera.
+    assert_eq!(r, "rs1,rs4,load,200:hola:text/plain:0,NetworkError:4:0,TimeoutError,abc");
+    check(&mut w, "const x = new XMLHttpRequest(); throws(() => x.open('GET', 'a', false), 'InvalidAccessError');");
+}
+
+/// Un worker puede reservar la memoria inicial de un programa de Emscripten sin WebAssembly
+/// (32 MiB en un `ArrayBuffer`, como el reproductor de Twitch), y no mucho mas que su limite.
+#[test]
+fn worker_reserva_la_memoria_de_emscripten() {
+    let (mut w, sh) = window();
+    let mut net = Net::new();
+    let code = "let r; try { const b = new ArrayBuffer(65536 * 512); new Uint8Array(b)[b.byteLength - 1] = 7; r = 'ok ' + b.byteLength; } catch (e) { r = e.name; }
+        let g; try { new ArrayBuffer(2 * 1024 * 1024 * 1024 - 1); g = 'no'; } catch (e) { g = e.name; } postMessage(r + ' ' + g);";
+    net.insert("https://example.test/dir/e.js".into(), ("text/javascript", code.into()));
+    let mut served = 0;
+    js(&mut w, "window.log = []; new Worker('e.js').onmessage = e => log.push(e.data);");
+    assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 1), "ok 33554432 RangeError");
+}

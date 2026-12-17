@@ -18,6 +18,7 @@ mod device;
 mod engine;
 mod hints;
 pub mod limits;
+pub mod svg;
 mod matching;
 mod media;
 mod named_colors;

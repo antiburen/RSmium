@@ -641,3 +641,25 @@ fn hostile_requests_are_mediated() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(page);
 }
+
+/// Orden `js` del modo de prueba: el renderer evalua en el documento activo y deja el resultado
+/// o la excepcion en su consola.
+#[test]
+fn test_mode_eval_writes_to_the_console() {
+    let (port, _log) = server();
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    pump_until(&mut p, Duration::from_secs(30), |e| matches!(e, PageEvent::LoadState { state: LoadState::Complete, .. }));
+    p.test_eval(page, "document.title + ' ' + (1 + 2)");
+    p.test_eval(page, "null.x");
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end && p.console(page).iter().filter(|l| l.contains("[js]")).count() < 2 {
+        pump_until(&mut p, Duration::from_millis(200), |_| false);
+    }
+    let joined = p.console(page).join("\n");
+    assert!(joined.contains("[js] Prueba local 3"), "{joined}");
+    assert!(joined.contains("[js] TypeError: Cannot read properties of null"), "{joined}");
+    p.close_page(page);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
