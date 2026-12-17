@@ -48,6 +48,8 @@ pub struct Output {
     pub warnings: Vec<String>,
     /// `#pragma STDGL invariant(all)`.
     pub invariant_all: bool,
+    /// Contexto WebGL 2 (tokens de hasta 1024 caracteres tambien en GLSL ES 1.00).
+    pub webgl2: bool,
 }
 
 const PUNCTS: [&str; 49] = [
@@ -88,8 +90,18 @@ fn clean(src: &str) -> Result<Vec<(String, u32)>, Error> {
         let c = b[i];
         if c == '/' && b.get(i + 1) == Some(&'/') {
             while i < b.len() && b[i] != '\n' && b[i] != '\r' {
-                // Una barra al final de un comentario de linea no lo continua en GLSL ES 3.00,
-                // y en 1.00 tampoco se admite: se ignora.
+                // Barra al final de la linea: el comentario sigue en la siguiente (como en C).
+                if b[i] == '\\' {
+                    let mut j = i + 1;
+                    if b.get(j) == Some(&'\r') {
+                        j += 1;
+                    }
+                    if b.get(j) == Some(&'\n') {
+                        i = j + 1;
+                        line += 1;
+                        continue;
+                    }
+                }
                 i += 1;
             }
             cur.push(' ');
@@ -304,7 +316,7 @@ pub fn run(src: &str, fragment: bool, webgl2: bool, supported: &[&str]) -> Resul
         }
         break;
     }
-    if pp.version == Version::Es100 {
+    if pp.version == Version::Es100 && !webgl2 {
         // WebGL 1: ningun token de mas de 256 caracteres.
         for l in &tokenized {
             if let Some(t) = l.tokens.iter().find(|t| t.text.len() > limits::MAX_IDENT_ES1) {
@@ -340,7 +352,7 @@ pub fn run(src: &str, fragment: bool, webgl2: bool, supported: &[&str]) -> Resul
     if !pp.conds.is_empty() {
         return Err(Error::msg("unexpected end of file found in conditional block"));
     }
-    Ok(Output { version: pp.version, tokens: pp.out, extensions: pp.extensions, warnings: pp.warnings, invariant_all: pp.invariant_all })
+    Ok(Output { version: pp.version, tokens: pp.out, extensions: pp.extensions, warnings: pp.warnings, invariant_all: pp.invariant_all, webgl2 })
 }
 
 fn number_token(text: &str, line: u32) -> Token {

@@ -210,8 +210,11 @@ impl P<'_> {
             if e.ty.is_sampler() || r.ty.is_sampler() {
                 return self.err_at(line, ",", "samplers cannot be operands of the comma operator");
             }
-            if !self.es3() && (self.sh.contains_array(e.ty) || self.sh.contains_array(r.ty)) && (e.ty.array > 0 || r.ty.array > 0) {
-                return self.err_at(line, ",", "arrays cannot be operands of the comma operator in GLSL ES 1.00");
+            if self.es3() && (e.ty.kind == Kind::Void || r.ty.kind == Kind::Void) {
+                return self.err_at(line, ",", "sequence operator is not allowed for void");
+            }
+            if self.sh.contains_array(e.ty) || self.sh.contains_array(r.ty) {
+                return self.err_at(line, ",", "sequence operator is not allowed for arrays or structures containing arrays");
             }
             let ty = r.ty;
             // En GLSL ES 1.00 la secuencia de constantes es constante (en 3.00 no).
@@ -282,7 +285,7 @@ impl P<'_> {
                 let var = &self.sh.vars[*v as usize];
                 let ro = match var.storage {
                     Storage::Const => Some("can't modify a const"),
-                    Storage::Uniform => Some("can't modify a uniform"),
+                    Storage::Uniform | Storage::Block(_) | Storage::BlockMember(..) => Some("can't modify a uniform"),
                     Storage::Attribute => Some("can't modify an attribute"),
                     Storage::Varying if self.stage == Stage::Fragment => Some("can't modify a varying"),
                     Storage::Builtin(b)
@@ -349,7 +352,7 @@ impl P<'_> {
         if self.sh.contains_sampler(a.ty) {
             return self.err_at(line, "?:", "ternary operator is not allowed for samplers");
         }
-        if a.ty.kind == Kind::Void && !self.es3() {
+        if a.ty.kind == Kind::Void {
             return self.err_at(line, "?:", "ternary operator is not allowed for void");
         }
         let ty = a.ty;
@@ -623,6 +626,12 @@ impl P<'_> {
             if !uniform_vs {
                 return self.err_at(line, "[", "Index expression must be constant");
             }
+        }
+        if let Ek::Var(v) = base.k
+            && matches!(self.sh.vars[v as usize].storage, Storage::Block(_))
+            && ix.c.is_none()
+        {
+            return self.err_at(line, "[", "array index for interface blocks must be a constant integral expression");
         }
         if self.es3() && rt.is_sampler() && ix.c.is_none() && !cie(&self.sh, &ix) {
             return self.err_at(line, "[", "array index for samplers must be constant integral expressions");

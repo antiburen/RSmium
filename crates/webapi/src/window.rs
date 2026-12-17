@@ -935,6 +935,7 @@ impl Window {
 /// Instala una ventana (clases, global y estado) en el realm activo de `rt`. `terminate` es el
 /// valor de terminacion del runtime si ya se conoce (lo calcula la primera ventana).
 pub(crate) fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, terminate: Option<Value>) -> Result<Rc<Cx>, String> {
+    let blank = terminate.is_some();
     let url = Url::parse(&o.url).or_else(|_| Url::parse("about:blank")).map_err(|e| e.to_string())?;
     let mut page = PageState::new(url);
     page.referrer = o.referrer.clone();
@@ -1031,7 +1032,11 @@ pub(crate) fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, 
     crate::shadow::install(&cx, rt);
     crate::shadow::install_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::extras::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
-    crate::modules::install(&cx, rt);
+    // Los ganchos de modulos son de todo el runtime: los documentos en blanco de los marcos, que
+    // comparten el de quien los contiene y no descargan nada, no los sustituyen.
+    if !blank {
+        crate::modules::install(&cx, rt);
+    }
     crate::worker::install(&cx, rt, worker).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::canvas::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     setup_global(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;

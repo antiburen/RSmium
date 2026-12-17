@@ -298,6 +298,7 @@ pub(crate) fn get_context(cx: &Cx, rt: &mut Runtime, n: NodeId, el: Value, exist
         antialias: dict_bool(cx, rt, opts, "antialias", true)?,
         premultiplied_alpha: dict_bool(cx, rt, opts, "premultipliedAlpha", true)?,
         preserve_drawing_buffer: dict_bool(cx, rt, opts, "preserveDrawingBuffer", false)?,
+        webgl2: false,
     };
     let fail_major = dict_bool(cx, rt, opts, "failIfMajorPerformanceCaveat", false)?;
     let _ = fail_major;

@@ -2,6 +2,7 @@
 
 use super::cmd::{Attrs, Cmd, UKind};
 use super::consts::*;
+use super::consts2::*;
 use super::formats::{self, Storage};
 use super::{Exts, GlError};
 use crate::caps;
@@ -17,10 +18,10 @@ pub const MAX_OBJECTS: usize = 1 << 16;
 /// Lado maximo del lienzo por defecto.
 pub const MAX_CANVAS_SIDE: u32 = 16384;
 
-type R<T> = Result<T, GlError>;
+pub(super) type R<T> = Result<T, GlError>;
 pub type Shared<T> = Rc<RefCell<T>>;
 
-fn shared<T>(v: T) -> Shared<T> {
+pub(super) fn shared<T>(v: T) -> Shared<T> {
     Rc::new(RefCell::new(v))
 }
 
@@ -58,15 +59,30 @@ pub struct BufferObj {
     /// Copia de los indices (solo buffers de indices), para validar rangos.
     pub shadow: Vec<u8>,
     /// Cache de maximos: (desplazamiento, cuenta, tipo) -> indice maximo.
-    max_cache: HashMap<(u32, u32, u32), u32>,
+    pub(super) max_cache: HashMap<(u32, u32, u32), u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Level {
     pub w: u32,
     pub h: u32,
+    /// Profundidad (texturas 3D) o capas (matrices de texturas); 1 en las demas.
+    pub d: u32,
     pub format: u32,
     pub ty: u32,
+    /// Formato interno (con tamano en WebGL 2; el formato en los de WebGL 1).
+    pub internal: u32,
+    pub storage: Storage,
+}
+
+impl Level {
+    /// Nivel de un formato sin tamano (WebGL 1).
+    pub fn v1(w: u32, h: u32, format: u32, ty: u32) -> Level {
+        Level { w, h, d: 1, format, ty, internal: format, storage: formats::storage_of(format, ty) }
+    }
+    pub fn bytes(&self) -> u64 {
+        self.storage.bytes() as u64 * self.w as u64 * self.h as u64 * self.d as u64
+    }
 }
 
 pub struct TextureObj {
@@ -79,6 +95,15 @@ pub struct TextureObj {
     pub mag_filter: u32,
     pub wrap_s: u32,
     pub wrap_t: u32,
+    pub wrap_r: u32,
+    pub min_lod: f32,
+    pub max_lod: f32,
+    pub base_level: u32,
+    pub max_level: u32,
+    pub compare_mode: u32,
+    pub compare_func: u32,
+    /// Niveles de `texStorage*` (textura inmutable).
+    pub immutable: Option<u32>,
     pub anisotropy: f32,
     pub bytes: u64,
     /// Cambia con cada modificacion de los datos o los parametros.
@@ -86,6 +111,28 @@ pub struct TextureObj {
 }
 
 impl TextureObj {
+    pub fn new(track: Track) -> TextureObj {
+        TextureObj {
+            track,
+            target: None,
+            levels: Vec::new(),
+            min_filter: NEAREST_MIPMAP_LINEAR,
+            mag_filter: LINEAR,
+            wrap_s: REPEAT,
+            wrap_t: REPEAT,
+            wrap_r: REPEAT,
+            min_lod: -1000.0,
+            max_lod: 1000.0,
+            base_level: 0,
+            max_level: 1000,
+            compare_mode: NONE,
+            compare_func: LEQUAL,
+            immutable: None,
+            anisotropy: 1.0,
+            bytes: 0,
+            version: 0,
+        }
+    }
     pub fn faces(&self) -> usize {
         if self.target == Some(TEXTURE_CUBE_MAP) { 6 } else { 1 }
     }
@@ -138,7 +185,7 @@ impl TextureObj {
         if linear && ((b.ty == FLOAT && !exts.texture_float_linear) || (b.ty == HALF_FLOAT_OES && !exts.texture_half_float_linear)) {
             return false;
         }
-        if formats::storage_of(b.format, b.ty) != Storage::Rgba8 && matches!(b.format, DEPTH_COMPONENT | DEPTH_STENCIL) && self.mipmapped_filter() {
+        if b.storage.is_depth() && self.mipmapped_filter() && self.compare_mode == NONE {
             return false;
         }
         true
@@ -152,11 +199,20 @@ pub struct RenderbufferObj {
     pub h: u32,
     pub version: u64,
     pub defined: bool,
+    pub storage: Storage,
+    /// Muestras (`renderbufferStorageMultisample`); 0 sin multimuestreo.
+    pub samples: u32,
 }
 
 #[derive(Clone)]
 pub enum Attachment {
-    Texture { tex: Shared<TextureObj>, target: u32, level: u32 },
+    /// `layer`: capa de una matriz de texturas o rodaja de una 3D (`framebufferTextureLayer`).
+    Texture {
+        tex: Shared<TextureObj>,
+        target: u32,
+        level: u32,
+        layer: u32,
+    },
     Renderbuffer(Shared<RenderbufferObj>),
 }
 
@@ -164,23 +220,18 @@ impl Attachment {
     /// Tamano y formato: (ancho, alto, almacenamiento, formato de GL).
     pub fn info(&self) -> Option<(u32, u32, Storage, u32)> {
         match self {
-            Attachment::Texture { tex, target, level } => {
+            Attachment::Texture { tex, target, level, .. } => {
                 let t = tex.borrow();
                 let face = face_index(*target);
                 let l = t.levels.get(*level as usize)?[face]?;
-                Some((l.w, l.h, formats::storage_of(l.format, l.ty), l.format))
+                Some((l.w, l.h, l.storage, l.format))
             }
             Attachment::Renderbuffer(rb) => {
                 let r = rb.borrow();
                 if !r.defined {
                     return None;
                 }
-                Some((
-                    r.w,
-                    r.h,
-                    formats::renderbuffer_storage(r.internal, &Exts { color_buffer_float: true, color_buffer_half_float: true, ..Exts::default() })?,
-                    r.internal,
-                ))
+                Some((r.w, r.h, r.storage, r.internal))
             }
         }
     }
@@ -201,6 +252,8 @@ pub struct FramebufferObj {
     pub track: Track,
     pub att: [Option<Attachment>; 11],
     pub draw_buffers: [u32; 8],
+    /// `readBuffer` (WebGL 2): `COLOR_ATTACHMENTi` o `NONE`.
+    pub read_buffer: u32,
 }
 
 pub struct ShaderObj {
@@ -222,6 +275,8 @@ pub struct LinkedProgram {
     /// Unidad de textura de cada elemento de cada hoja muestreador.
     pub samplers: Vec<Vec<u32>>,
     pub version: u64,
+    /// Punto de enlace de cada bloque de uniformes (`uniformBlockBinding`).
+    pub block_bindings: Vec<u32>,
 }
 
 pub struct ProgramObj {
@@ -245,11 +300,13 @@ pub struct AttribState {
     pub offset: u32,
     pub buffer: Option<Shared<BufferObj>>,
     pub divisor: u32,
+    /// `vertexAttribIPointer` (se lee como entero).
+    pub integer: bool,
 }
 
 impl Default for AttribState {
     fn default() -> AttribState {
-        AttribState { enabled: false, size: 4, ty: FLOAT, normalized: false, stride: 0, offset: 0, buffer: None, divisor: 0 }
+        AttribState { enabled: false, size: 4, ty: FLOAT, normalized: false, stride: 0, offset: 0, buffer: None, divisor: 0, integer: false }
     }
 }
 
@@ -296,6 +353,7 @@ pub struct Caps {
     pub sample_coverage: bool,
     pub scissor_test: bool,
     pub stencil_test: bool,
+    pub rasterizer_discard: bool,
 }
 
 /// Dibujo ya validado: lo que el ejecutor necesita saber del rango.
@@ -323,10 +381,12 @@ pub struct State {
     pub default_vao: Shared<VaoObj>,
     pub vao: Option<Shared<VaoObj>>,
     pub active_unit: u32,
-    /// Unidades: (2D, cubo).
-    pub units: Vec<[Option<Shared<TextureObj>>; 2]>,
+    /// Unidades: (2D, cubo, 3D, matriz 2D).
+    pub units: Vec<[Option<Shared<TextureObj>>; 4]>,
     pub renderbuffer: Option<Shared<RenderbufferObj>>,
     pub framebuffer: Option<Shared<FramebufferObj>>,
+    /// Framebuffer de lectura (WebGL 2; en WebGL 1 es siempre el de dibujo).
+    pub read_framebuffer: Option<Shared<FramebufferObj>>,
     pub program: Option<Shared<ProgramObj>>,
     pub generic: [[f32; 4]; caps::MAX_VERTEX_ATTRIBS as usize],
     pub caps: Caps,
@@ -358,6 +418,10 @@ pub struct State {
     pub unpack_colorspace: u32,
     /// Destino de dibujo del lienzo por defecto (`BACK` o `NONE`).
     pub default_draw_buffer: u32,
+    /// `readBuffer` del lienzo por defecto (`BACK` o `NONE`).
+    pub read_buffer: u32,
+    /// Lo propio de WebGL 2 (muestreadores, enlaces indexados, consultas...).
+    pub v2: super::state2::V2State,
     serial: u64,
     freed: Rc<RefCell<Vec<u64>>>,
     pub bytes: u64,
@@ -375,11 +439,21 @@ pub fn face_index(target: u32) -> usize {
     if (TEXTURE_CUBE_MAP_POSITIVE_X..=TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(&target) { (target - TEXTURE_CUBE_MAP_POSITIVE_X) as usize } else { 0 }
 }
 
-fn max_level(side: u32) -> u32 {
+/// Posicion en las unidades de las texturas que lee un muestreador.
+pub fn dim_slot(d: glsl::ir::Dim) -> usize {
+    match d {
+        glsl::ir::Dim::D2 => 0,
+        glsl::ir::Dim::Cube => 1,
+        glsl::ir::Dim::D3 => 2,
+        glsl::ir::Dim::D2Array => 3,
+    }
+}
+
+pub(super) fn max_level(side: u32) -> u32 {
     31 - side.max(1).leading_zeros()
 }
 
-fn check(c: bool, e: GlError) -> R<()> {
+pub(super) fn check(c: bool, e: GlError) -> R<()> {
     if c { Ok(()) } else { Err(e) }
 }
 
@@ -410,9 +484,10 @@ impl State {
             default_vao,
             vao: None,
             active_unit: 0,
-            units: (0..caps::MAX_COMBINED_TEXTURE_IMAGE_UNITS).map(|_| [None, None]).collect(),
+            units: (0..caps::MAX_COMBINED_TEXTURE_IMAGE_UNITS).map(|_| [None, None, None, None]).collect(),
             renderbuffer: None,
             framebuffer: None,
+            read_framebuffer: None,
             program: None,
             generic: [[0.0, 0.0, 0.0, 1.0]; caps::MAX_VERTEX_ATTRIBS as usize],
             caps: Caps { dither: true, ..Caps::default() },
@@ -442,13 +517,15 @@ impl State {
             unpack_premultiply: false,
             unpack_colorspace: BROWSER_DEFAULT_WEBGL,
             default_draw_buffer: BACK,
+            read_buffer: BACK,
+            v2: Default::default(),
             serial: 0,
             freed,
             bytes: 0,
         }
     }
 
-    fn track(&mut self) -> Track {
+    pub(super) fn track(&mut self) -> Track {
         self.serial += 1;
         Track { serial: self.serial, freed: self.freed.clone() }
     }
@@ -466,7 +543,7 @@ impl State {
         self.program.as_ref().and_then(|p| p.borrow().linked.clone())
     }
 
-    fn new_id<T>(map: &HashMap<u32, T>, id: u32) -> R<()> {
+    pub(super) fn new_id<T>(map: &HashMap<u32, T>, id: u32) -> R<()> {
         // Los identificadores los reparte el renderer, nunca se repiten y no son cero.
         if id == 0 || map.contains_key(&id) || map.len() >= MAX_OBJECTS {
             return Err(GlError::InvalidOperation);
@@ -474,7 +551,7 @@ impl State {
         Ok(())
     }
 
-    fn charge(&mut self, old: u64, new: u64) -> R<()> {
+    pub(super) fn charge(&mut self, old: u64, new: u64) -> R<()> {
         let total = self.bytes - old.min(self.bytes) + new;
         if total > MAX_CONTEXT_BYTES {
             return Err(GlError::OutOfMemory);
@@ -494,6 +571,22 @@ impl State {
     }
 
     /// Tamano del destino actual.
+    /// Estado del framebuffer de lectura.
+    pub fn read_fb_status(&self) -> u32 {
+        match &self.read_framebuffer {
+            None => FRAMEBUFFER_COMPLETE,
+            Some(fb) => framebuffer_status(&fb.borrow(), &self.exts),
+        }
+    }
+
+    /// Tamano del destino de lectura.
+    pub fn read_size(&self) -> (u32, u32) {
+        match &self.read_framebuffer {
+            None => (self.width, self.height),
+            Some(fb) => fb.borrow().att.iter().flatten().find_map(|a| a.info()).map_or((0, 0), |i| (i.0, i.1)),
+        }
+    }
+
     pub fn target_size(&self) -> (u32, u32) {
         match &self.framebuffer {
             None => (self.width, self.height),
@@ -503,11 +596,17 @@ impl State {
 
     /// Formato de lectura del destino actual: almacenamiento del color 0 y si tiene alfa.
     pub fn read_format(&self) -> Option<(Storage, bool)> {
-        match &self.framebuffer {
-            None => Some((Storage::Rgba8, self.attrs.alpha)),
+        match &self.read_framebuffer {
+            None => {
+                if self.read_buffer == NONE {
+                    return None;
+                }
+                Some((Storage::Rgba8, self.attrs.alpha))
+            }
             Some(fb) => {
                 let f = fb.borrow();
-                let (_, _, st, fmt) = f.att[0].as_ref()?.info()?;
+                let i = self.fb_read_index(&f)?;
+                let (_, _, st, fmt) = f.att[i].as_ref()?.info()?;
                 Some((st, !matches!(fmt, RGB | RGB565 | LUMINANCE)))
             }
         }
@@ -516,7 +615,10 @@ impl State {
     /// Valida `readPixels`: (formato, tipo) admitidos y destino completo.
     pub fn check_read_pixels(&self, w: i32, h: i32, format: u32, ty: u32) -> R<()> {
         check(w >= 0 && h >= 0, GlError::InvalidValue)?;
-        check(self.fb_status() == FRAMEBUFFER_COMPLETE, GlError::InvalidFramebufferOperation)?;
+        check(self.read_fb_status() == FRAMEBUFFER_COMPLETE, GlError::InvalidFramebufferOperation)?;
+        if self.exts.webgl2 {
+            return self.check_read_pixels_v2(format, ty);
+        }
         let Some((st, _)) = self.read_format() else { return Err(GlError::InvalidOperation) };
         let impl_ty = if matches!(st, Storage::Rgba32F | Storage::Rgba16F) { FLOAT } else { UNSIGNED_BYTE };
         if !matches!(format, RGBA | RGB | ALPHA)
@@ -541,6 +643,9 @@ impl State {
                 check(!self.initialized, GlError::InvalidOperation)?;
                 check(*width <= MAX_CANVAS_SIDE && *height <= MAX_CANVAS_SIDE, GlError::InvalidValue)?;
                 self.attrs = *attrs;
+                if attrs.webgl2 {
+                    self.exts = Exts::webgl2_core();
+                }
                 self.initialized = true;
                 self.width = *width;
                 self.height = *height;
@@ -578,11 +683,13 @@ impl State {
                         a.buffer = None;
                     }
                 }
+                self.unbind_buffer_v2(&b);
                 let size = b.borrow().size as u64;
                 if Rc::strong_count(&b) == 1 {
                     self.bytes -= size.min(self.bytes);
                 }
             }
+            BindBuffer(target, id) if self.exts.webgl2 => self.bind_buffer_v2(*target, *id)?,
             BindBuffer(target, id) => {
                 let kind = match *target {
                     ARRAY_BUFFER => BufKind::Array,
@@ -601,7 +708,11 @@ impl State {
                 }
             }
             BufferData { target, size, data, usage } => {
-                check(matches!(*usage, STREAM_DRAW | STATIC_DRAW | DYNAMIC_DRAW), GlError::InvalidEnum)?;
+                check(
+                    matches!(*usage, STREAM_DRAW | STATIC_DRAW | DYNAMIC_DRAW)
+                        || (self.exts.webgl2 && matches!(*usage, STREAM_READ | STREAM_COPY | STATIC_READ | STATIC_COPY | DYNAMIC_READ | DYNAMIC_COPY)),
+                    GlError::InvalidEnum,
+                )?;
                 let b = self.bound_buffer(*target)?;
                 if let Some(d) = data {
                     check(d.len() == *size as usize, GlError::InvalidValue)?;
@@ -613,7 +724,7 @@ impl State {
                 bb.size = *size;
                 bb.usage = *usage;
                 bb.max_cache.clear();
-                if bb.kind == Some(BufKind::Element) {
+                if bb.kind != Some(BufKind::Array) {
                     bb.shadow = match data {
                         Some(d) => d.clone(),
                         None => vec![0; *size as usize],
@@ -625,7 +736,7 @@ impl State {
                 let mut bb = b.borrow_mut();
                 let end = (*offset as u64) + data.len() as u64;
                 check(end <= bb.size as u64, GlError::InvalidValue)?;
-                if bb.kind == Some(BufKind::Element) {
+                if bb.kind != Some(BufKind::Array) && bb.shadow.len() >= end as usize {
                     bb.shadow[*offset as usize..end as usize].copy_from_slice(data);
                     bb.max_cache.clear();
                 }
@@ -633,21 +744,7 @@ impl State {
             CreateTexture(id) => {
                 State::new_id(&self.textures, *id)?;
                 let t = self.track();
-                self.textures.insert(
-                    *id,
-                    shared(TextureObj {
-                        track: t,
-                        target: None,
-                        levels: Vec::new(),
-                        min_filter: NEAREST_MIPMAP_LINEAR,
-                        mag_filter: LINEAR,
-                        wrap_s: REPEAT,
-                        wrap_t: REPEAT,
-                        anisotropy: 1.0,
-                        bytes: 0,
-                        version: 0,
-                    }),
-                );
+                self.textures.insert(*id, shared(TextureObj::new(t)));
             }
             DeleteTexture(id) => {
                 let t = self.textures.remove(id).ok_or(GlError::InvalidOperation)?;
@@ -675,11 +772,7 @@ impl State {
                 self.active_unit = unit - TEXTURE0;
             }
             BindTexture(target, id) => {
-                let slot = match *target {
-                    TEXTURE_2D => 0,
-                    TEXTURE_CUBE_MAP => 1,
-                    _ => return Err(GlError::InvalidEnum),
-                };
+                let slot = self.tex_slot(*target)?;
                 let t = if *id == 0 { None } else { Some(self.textures.get(id).cloned().ok_or(GlError::InvalidOperation)?) };
                 if let Some(t) = &t {
                     let mut tt = t.borrow_mut();
@@ -690,6 +783,10 @@ impl State {
                     }
                 }
                 self.units[self.active_unit as usize][slot] = t;
+            }
+            TexImage2D { target, level, internal, width, height, format, ty, data } if self.exts.webgl2 => {
+                check(*target == TEXTURE_2D || (TEXTURE_CUBE_MAP_POSITIVE_X..=TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(target), GlError::InvalidEnum)?;
+                self.tex_image_v2(*target, *level, *internal, *width, *height, 1, *format, *ty, data.as_ref().map(|d| d.len()))?;
             }
             TexImage2D { target, level, internal, width, height, format, ty, data } => {
                 let t = self.tex_for_image(*target)?;
@@ -704,15 +801,19 @@ impl State {
                     check(Some(d.len()) == formats::image_bytes(*format, *ty, w, h), GlError::InvalidValue)?;
                 }
                 let face = face_index(*target);
-                let new_bytes = formats::storage_of(*format, *ty).bytes() as u64 * w as u64 * h as u64;
+                let new_bytes = Level::v1(w, h, *format, *ty).bytes();
                 let mut tt = t.borrow_mut();
-                let old_bytes = tt.levels[lv as usize][face].map_or(0, |l| formats::storage_of(l.format, l.ty).bytes() as u64 * l.w as u64 * l.h as u64);
+                let old_bytes = tt.levels[lv as usize][face].map_or(0, |l| l.bytes());
                 drop(tt);
                 self.charge(old_bytes, new_bytes)?;
                 tt = t.borrow_mut();
                 tt.bytes = tt.bytes - old_bytes.min(tt.bytes) + new_bytes;
-                tt.levels[lv as usize][face] = Some(Level { w, h, format: *format, ty: *ty });
+                tt.levels[lv as usize][face] = Some(Level::v1(w, h, *format, *ty));
                 tt.version += 1;
+            }
+            TexSubImage2D { target, level, x, y, width, height, format, ty, data } if self.exts.webgl2 => {
+                check(*target == TEXTURE_2D || (TEXTURE_CUBE_MAP_POSITIVE_X..=TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(target), GlError::InvalidEnum)?;
+                self.tex_sub_image_v2(*target, *level, *x, *y, 0, *width, *height, 1, *format, *ty, data.len())?;
             }
             TexSubImage2D { target, level, x, y, width, height, format, ty, data } => {
                 let t = self.tex_for_image(*target)?;
@@ -735,11 +836,11 @@ impl State {
                 self.check_copy_source(*internal, &t, lv, *target)?;
                 let face = face_index(*target);
                 let new_bytes = 4 * w as u64 * h as u64;
-                let old = t.borrow().levels[lv as usize][face].map_or(0, |l| formats::storage_of(l.format, l.ty).bytes() as u64 * l.w as u64 * l.h as u64);
+                let old = t.borrow().levels[lv as usize][face].map_or(0, |l| l.bytes());
                 self.charge(old, new_bytes)?;
                 let mut tt = t.borrow_mut();
                 tt.bytes = tt.bytes - old.min(tt.bytes) + new_bytes;
-                tt.levels[lv as usize][face] = Some(Level { w, h, format: *internal, ty: UNSIGNED_BYTE });
+                tt.levels[lv as usize][face] = Some(Level::v1(w, h, *internal, UNSIGNED_BYTE));
                 tt.version += 1;
             }
             CopyTexSubImage2D { target, level, xoff, yoff, x: _, y: _, width, height } => {
@@ -768,10 +869,10 @@ impl State {
                 for (i, lvl) in tt.levels.iter_mut().enumerate().take(n as usize + 1).skip(1) {
                     let (w, h) = ((b.w >> i).max(1), (b.h >> i).max(1));
                     for slot in lvl.iter_mut().take(faces) {
-                        let old = slot.map_or(0, |l| formats::storage_of(l.format, l.ty).bytes() as u64 * l.w as u64 * l.h as u64);
-                        let new = formats::storage_of(b.format, b.ty).bytes() as u64 * w as u64 * h as u64;
+                        let old = slot.map_or(0, |l| l.bytes());
+                        let new = b.storage.bytes() as u64 * w as u64 * h as u64;
                         add += new.saturating_sub(old);
-                        *slot = Some(Level { w, h, format: b.format, ty: b.ty });
+                        *slot = Some(Level { w, h, ..b });
                     }
                 }
                 tt.bytes += add;
@@ -782,7 +883,10 @@ impl State {
             CreateRenderbuffer(id) => {
                 State::new_id(&self.renderbuffers, *id)?;
                 let t = self.track();
-                self.renderbuffers.insert(*id, shared(RenderbufferObj { track: t, internal: RGBA4, w: 0, h: 0, version: 0, defined: false }));
+                self.renderbuffers.insert(
+                    *id,
+                    shared(RenderbufferObj { track: t, internal: RGBA4, w: 0, h: 0, version: 0, defined: false, storage: Storage::Rgba8, samples: 0 }),
+                );
             }
             DeleteRenderbuffer(id) => {
                 let r = self.renderbuffers.remove(id).ok_or(GlError::InvalidOperation)?;
@@ -803,7 +907,7 @@ impl State {
             }
             RenderbufferStorage { target, internal, width, height } => {
                 check(*target == RENDERBUFFER, GlError::InvalidEnum)?;
-                let st = formats::renderbuffer_storage(*internal, &self.exts).ok_or(GlError::InvalidEnum)?;
+                let st = self.rb_storage(*internal)?;
                 check(
                     *width >= 0 && *height >= 0 && *width as u32 <= caps::MAX_RENDERBUFFER_SIZE && *height as u32 <= caps::MAX_RENDERBUFFER_SIZE,
                     GlError::InvalidValue,
@@ -812,11 +916,7 @@ impl State {
                 let new = st.bytes() as u64 * *width as u64 * *height as u64;
                 let old = {
                     let rr = r.borrow();
-                    if rr.defined {
-                        formats::renderbuffer_storage(rr.internal, &self.exts).map_or(0, |s| s.bytes() as u64 * rr.w as u64 * rr.h as u64)
-                    } else {
-                        0
-                    }
+                    if rr.defined { rr.storage.bytes() as u64 * rr.w as u64 * rr.h as u64 * rr.samples.max(1) as u64 } else { 0 }
                 };
                 self.charge(old, new)?;
                 let mut rr = r.borrow_mut();
@@ -824,6 +924,8 @@ impl State {
                 rr.w = *width as u32;
                 rr.h = *height as u32;
                 rr.defined = true;
+                rr.storage = st;
+                rr.samples = 0;
                 rr.version += 1;
             }
             CreateFramebuffer(id) => {
@@ -831,39 +933,54 @@ impl State {
                 let t = self.track();
                 let mut db = [NONE; 8];
                 db[0] = COLOR_ATTACHMENT0;
-                self.framebuffers.insert(*id, shared(FramebufferObj { track: t, att: Default::default(), draw_buffers: db }));
+                self.framebuffers.insert(*id, shared(FramebufferObj { track: t, att: Default::default(), draw_buffers: db, read_buffer: COLOR_ATTACHMENT0 }));
             }
             DeleteFramebuffer(id) => {
                 let f = self.framebuffers.remove(id).ok_or(GlError::InvalidOperation)?;
                 if self.framebuffer.as_ref().is_some_and(|x| Rc::ptr_eq(x, &f)) {
                     self.framebuffer = None;
                 }
+                if self.read_framebuffer.as_ref().is_some_and(|x| Rc::ptr_eq(x, &f)) {
+                    self.read_framebuffer = None;
+                }
             }
             BindFramebuffer(target, id) => {
-                check(*target == FRAMEBUFFER, GlError::InvalidEnum)?;
-                self.framebuffer = if *id == 0 { None } else { Some(self.framebuffers.get(id).cloned().ok_or(GlError::InvalidOperation)?) };
+                let (draw, read) = match *target {
+                    FRAMEBUFFER => (true, true),
+                    DRAW_FRAMEBUFFER if self.exts.webgl2 => (true, false),
+                    READ_FRAMEBUFFER if self.exts.webgl2 => (false, true),
+                    _ => return Err(GlError::InvalidEnum),
+                };
+                let f = if *id == 0 { None } else { Some(self.framebuffers.get(id).cloned().ok_or(GlError::InvalidOperation)?) };
+                if draw {
+                    self.framebuffer = f.clone();
+                }
+                if read {
+                    self.read_framebuffer = f;
+                }
             }
             FramebufferRenderbuffer { target, attachment, rbtarget, rb } => {
-                check(*target == FRAMEBUFFER, GlError::InvalidEnum)?;
+                let fb = self.fb_for(*target)?;
                 let slot = self.attachment_slot(*attachment)?;
                 check(*rbtarget == RENDERBUFFER, GlError::InvalidEnum)?;
-                let fb = self.framebuffer.clone().ok_or(GlError::InvalidOperation)?;
+                let fb = fb.ok_or(GlError::InvalidOperation)?;
                 let a = if *rb == 0 { None } else { Some(Attachment::Renderbuffer(self.renderbuffers.get(rb).cloned().ok_or(GlError::InvalidOperation)?)) };
                 set_attachment(&mut fb.borrow_mut(), slot, a);
             }
             FramebufferTexture2D { target, attachment, textarget, tex, level } => {
-                check(*target == FRAMEBUFFER, GlError::InvalidEnum)?;
+                let fb = self.fb_for(*target)?;
                 let slot = self.attachment_slot(*attachment)?;
                 check(*textarget == TEXTURE_2D || (TEXTURE_CUBE_MAP_POSITIVE_X..=TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(textarget), GlError::InvalidEnum)?;
-                let fb = self.framebuffer.clone().ok_or(GlError::InvalidOperation)?;
+                let fb = fb.ok_or(GlError::InvalidOperation)?;
                 let a = if *tex == 0 {
                     None
                 } else {
-                    check(*level == 0, GlError::InvalidValue)?;
+                    let maxl = if self.exts.webgl2 { max_level(caps::MAX_TEXTURE_SIZE) as i32 } else { 0 };
+                    check(*level >= 0 && *level <= maxl, GlError::InvalidValue)?;
                     let t = self.textures.get(tex).cloned().ok_or(GlError::InvalidOperation)?;
                     let want = if *textarget == TEXTURE_2D { TEXTURE_2D } else { TEXTURE_CUBE_MAP };
                     check(t.borrow().target == Some(want), GlError::InvalidOperation)?;
-                    Some(Attachment::Texture { tex: t, target: *textarget, level: 0 })
+                    Some(Attachment::Texture { tex: t, target: *textarget, level: *level as u32, layer: 0 })
                 };
                 set_attachment(&mut fb.borrow_mut(), slot, a);
             }
@@ -983,7 +1100,14 @@ impl State {
                     Ok(prog) => {
                         let samplers = prog.uniforms.iter().map(|u| if u.var.ty.is_sampler() { vec![0; u.var.size as usize] } else { Vec::new() }).collect();
                         let regs = vec![0u32; prog.regs as usize * 4];
-                        pp.linked = Some(Rc::new(RefCell::new(LinkedProgram { serial, prog: Rc::new(prog), regs, samplers, version: 0 })));
+                        pp.linked = Some(Rc::new(RefCell::new(LinkedProgram {
+                            serial,
+                            block_bindings: vec![0; prog.blocks.len()],
+                            prog: Rc::new(prog),
+                            regs,
+                            samplers,
+                            version: 0,
+                        })));
                         pp.link_status = true;
                         pp.log.clear();
                     }
@@ -1029,7 +1153,7 @@ impl State {
             VertexAttribPointer { index, size, ty, normalized, stride, offset } => {
                 check(*index < caps::MAX_VERTEX_ATTRIBS, GlError::InvalidValue)?;
                 check((1..=4).contains(size), GlError::InvalidValue)?;
-                check(matches!(*ty, BYTE | UNSIGNED_BYTE | SHORT | UNSIGNED_SHORT | FLOAT), GlError::InvalidEnum)?;
+                check(matches!(*ty, BYTE | UNSIGNED_BYTE | SHORT | UNSIGNED_SHORT | FLOAT) || (self.exts.webgl2 && *ty == HALF_FLOAT), GlError::InvalidEnum)?;
                 check((0..=255).contains(stride) && *offset >= 0, GlError::InvalidValue)?;
                 let tb = type_bytes(*ty) as i64;
                 check(*offset % tb == 0 && *stride as i64 % tb == 0, GlError::InvalidOperation)?;
@@ -1044,6 +1168,7 @@ impl State {
                 a.stride = *stride as u32;
                 a.offset = *offset as u32;
                 a.buffer = self.array_buffer.clone();
+                a.integer = false;
             }
             EnableVertexAttribArray(i) | DisableVertexAttribArray(i) => {
                 check(*i < caps::MAX_VERTEX_ATTRIBS, GlError::InvalidValue)?;
@@ -1052,6 +1177,7 @@ impl State {
             VertexAttrib(i, v) => {
                 check(*i < caps::MAX_VERTEX_ATTRIBS, GlError::InvalidValue)?;
                 self.generic[*i as usize] = *v;
+                self.v2.generic_kind[*i as usize] = Scalar::Float;
             }
             VertexAttribDivisor(i, d) => {
                 check(self.exts.instanced_arrays, GlError::InvalidOperation)?;
@@ -1071,6 +1197,7 @@ impl State {
                     SAMPLE_COVERAGE => &mut s.sample_coverage,
                     SCISSOR_TEST => &mut s.scissor_test,
                     STENCIL_TEST => &mut s.stencil_test,
+                    RASTERIZER_DISCARD if self.exts.webgl2 => &mut s.rasterizer_discard,
                     _ => return Err(GlError::InvalidEnum),
                 };
                 *f = on;
@@ -1171,7 +1298,7 @@ impl State {
                 check(matches!(*mode, DONT_CARE | FASTEST | NICEST), GlError::InvalidEnum)?;
                 match *target {
                     GENERATE_MIPMAP_HINT => self.hint_mipmap = *mode,
-                    FRAGMENT_SHADER_DERIVATIVE_HINT_OES if self.exts.standard_derivatives => self.hint_derivative = *mode,
+                    FRAGMENT_SHADER_DERIVATIVE_HINT_OES if self.exts.standard_derivatives || self.exts.webgl2 => self.hint_derivative = *mode,
                     _ => return Err(GlError::InvalidEnum),
                 }
             }
@@ -1189,6 +1316,13 @@ impl State {
                 UNPACK_COLORSPACE_CONVERSION_WEBGL => {
                     check(matches!(*v as u32, NONE | BROWSER_DEFAULT_WEBGL), GlError::InvalidValue)?;
                     self.unpack_colorspace = *v as u32;
+                }
+                PACK_ROW_LENGTH | PACK_SKIP_ROWS | PACK_SKIP_PIXELS | UNPACK_ROW_LENGTH | UNPACK_IMAGE_HEIGHT | UNPACK_SKIP_PIXELS | UNPACK_SKIP_ROWS
+                | UNPACK_SKIP_IMAGES
+                    if self.exts.webgl2 =>
+                {
+                    check(*v >= 0, GlError::InvalidValue)?;
+                    self.v2.pixel_store.insert(*p, *v);
                 }
                 _ => return Err(GlError::InvalidEnum),
             },
@@ -1230,6 +1364,7 @@ impl State {
                 self.check_attrib_ranges(max as u64, n)?;
                 return Ok(Some(DrawInfo { vertices: Some((0, max)), instances: n }));
             }
+            V2(c2) => return self.apply_v2(c2),
         }
         Ok(None)
     }
@@ -1244,6 +1379,9 @@ impl State {
     }
 
     fn bound_buffer(&self, target: u32) -> R<Shared<BufferObj>> {
+        if self.exts.webgl2 {
+            return self.bound_buffer_v2(target);
+        }
         match target {
             ARRAY_BUFFER => self.array_buffer.clone().ok_or(GlError::InvalidOperation),
             ELEMENT_ARRAY_BUFFER => self.current_vao().borrow().element.clone().ok_or(GlError::InvalidOperation),
@@ -1251,12 +1389,19 @@ impl State {
         }
     }
 
-    fn bound_tex(&self, target: u32) -> R<Shared<TextureObj>> {
-        let slot = match target {
-            TEXTURE_2D => 0,
-            TEXTURE_CUBE_MAP => 1,
-            _ => return Err(GlError::InvalidEnum),
-        };
+    /// Posicion de un destino de textura en las unidades.
+    pub fn tex_slot(&self, target: u32) -> R<usize> {
+        match target {
+            TEXTURE_2D => Ok(0),
+            TEXTURE_CUBE_MAP => Ok(1),
+            TEXTURE_3D if self.exts.webgl2 => Ok(2),
+            TEXTURE_2D_ARRAY if self.exts.webgl2 => Ok(3),
+            _ => Err(GlError::InvalidEnum),
+        }
+    }
+
+    pub(super) fn bound_tex(&self, target: u32) -> R<Shared<TextureObj>> {
+        let slot = self.tex_slot(target)?;
         self.units[self.active_unit as usize][slot].clone().ok_or(GlError::InvalidOperation)
     }
 
@@ -1281,12 +1426,12 @@ impl State {
     }
 
     fn check_copy_source(&self, internal: u32, tex: &Shared<TextureObj>, level: u32, target: u32) -> R<()> {
-        check(self.fb_status() == FRAMEBUFFER_COMPLETE, GlError::InvalidFramebufferOperation)?;
+        check(self.read_fb_status() == FRAMEBUFFER_COMPLETE, GlError::InvalidFramebufferOperation)?;
         let (st, alpha) = self.read_format().ok_or(GlError::InvalidOperation)?;
         check(st == Storage::Rgba8, GlError::InvalidOperation)?;
         check(alpha || !matches!(internal, ALPHA | LUMINANCE_ALPHA | RGBA), GlError::InvalidOperation)?;
-        if let Some(fb) = &self.framebuffer
-            && let Some(Attachment::Texture { tex: t, target: tt, level: l }) = &fb.borrow().att[0]
+        if let Some(fb) = &self.read_framebuffer
+            && let Some(Attachment::Texture { tex: t, target: tt, level: l, .. }) = &fb.borrow().att[0]
         {
             check(!(Rc::ptr_eq(t, tex) && *l == level && *tt == target), GlError::InvalidOperation)?;
         }
@@ -1297,6 +1442,9 @@ impl State {
         let t = self.bound_tex(target)?;
         let v = i.map(|x| x as u32).unwrap_or(f as u32);
         let mut tt = t.borrow_mut();
+        if let Some(r) = self.tex_parameter_v2(&mut tt, pname, f, i) {
+            return r;
+        }
         match pname {
             TEXTURE_MIN_FILTER => {
                 check(
@@ -1327,7 +1475,7 @@ impl State {
         Ok(())
     }
 
-    fn attachment_slot(&self, a: u32) -> R<usize> {
+    pub(super) fn attachment_slot(&self, a: u32) -> R<usize> {
         let maxc = if self.exts.draw_buffers { caps::MAX_COLOR_ATTACHMENTS } else { 1 };
         Ok(match a {
             DEPTH_ATTACHMENT => ATT_DEPTH,
@@ -1364,6 +1512,9 @@ impl State {
             (Kind::Vec(Scalar::Int, c), UKind::Int(k)) => c == k,
             (Kind::Vec(Scalar::Bool, c), UKind::Int(k) | UKind::Float(k)) => c == k,
             (Kind::Mat(c, r), UKind::Mat(k)) => c == k && r == k,
+            (Kind::Mat(c, r), UKind::MatCR(kc, kr)) => self.exts.webgl2 && c == kc && r == kr,
+            (Kind::Vec(Scalar::Uint, c), UKind::Uint(k)) => self.exts.webgl2 && c == k,
+            (Kind::Vec(Scalar::Bool, c), UKind::Uint(k)) => self.exts.webgl2 && c == k,
             _ => false,
         };
         check(ok, GlError::InvalidOperation)?;
@@ -1379,7 +1530,7 @@ impl State {
                     let v = data[e * n + c * rows + r];
                     let v = if t.scalar() == Some(Scalar::Bool) {
                         let b = match kind {
-                            UKind::Float(_) => f32::from_bits(v) != 0.0,
+                            UKind::Float(_) | UKind::Mat(_) | UKind::MatCR(..) => f32::from_bits(v) != 0.0,
                             _ => v != 0,
                         };
                         b as u32
@@ -1403,6 +1554,9 @@ impl State {
         let l = p.borrow().linked.clone().ok_or(GlError::InvalidOperation)?;
         check(self.fb_status() == FRAMEBUFFER_COMPLETE, GlError::InvalidFramebufferOperation)?;
         let lp = l.borrow();
+        if self.exts.webgl2 {
+            self.check_draw_v2(&lp)?;
+        }
         let prog = &lp.prog;
         // Atributos activos con array: buffer enlazado. Instancias: alguno con divisor 0.
         let vao = self.current_vao();
@@ -1423,22 +1577,22 @@ impl State {
                 }
             }
         }
-        if self.exts.instanced_arrays && any_active && !any_zero {
+        if self.exts.instanced_arrays && !self.exts.webgl2 && any_active && !any_zero {
             return Err(GlError::InvalidOperation);
         }
         // Muestreadores: tipos distintos en una misma unidad, y lazos con el destino.
-        let mut kinds: HashMap<u32, bool> = HashMap::new();
+        let mut kinds: HashMap<u32, usize> = HashMap::new();
         for (i, u) in prog.uniforms.iter().enumerate() {
             if let Kind::Sampler(s) = u.var.ty.kind {
                 if u.slot_vs.is_none() && u.slot_fs.is_none() {
                     continue;
                 }
-                let cube = s.dim == glsl::ir::Dim::Cube;
+                let slot = dim_slot(s.dim);
                 for unit in &lp.samplers[i] {
-                    if let Some(prev) = kinds.insert(*unit, cube) {
-                        check(prev == cube, GlError::InvalidOperation)?;
+                    if let Some(prev) = kinds.insert(*unit, slot) {
+                        check(prev == slot, GlError::InvalidOperation)?;
                     }
-                    if let (Some(fb), Some(t)) = (&self.framebuffer, &self.units[*unit as usize][cube as usize]) {
+                    if let (Some(fb), Some(t)) = (&self.framebuffer, &self.units[*unit as usize][slot]) {
                         let fb = fb.borrow();
                         let lazo = fb.att.iter().flatten().any(|a| matches!(a, Attachment::Texture { tex, .. } if Rc::ptr_eq(tex, t)));
                         check(!lazo, GlError::InvalidOperation)?;
@@ -1521,6 +1675,9 @@ fn max_index(b: &mut BufferObj, offset: u32, count: u32, ty: u32) -> u32 {
 
 /// Estado de completitud de un framebuffer (reglas de WebGL 1).
 pub fn framebuffer_status(fb: &FramebufferObj, exts: &Exts) -> u32 {
+    if exts.webgl2 {
+        return super::state2::framebuffer_status_v2(fb, exts);
+    }
     let mut size: Option<(u32, u32)> = None;
     let mut any = false;
     for (i, a) in fb.att.iter().enumerate() {

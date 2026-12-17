@@ -604,6 +604,7 @@ impl Process {
             | T::WsFailed { page, .. }
             | T::WsClosed { page, .. }
             | T::AutofillFill { page, .. }
+            | T::TestEval { page, .. }
             => *page,
         };
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
@@ -633,6 +634,7 @@ impl Process {
             T::StopFind { action, .. } => e.stop_find(h, action),
             T::Zoom { factor, .. } => e.set_zoom(h, factor),
             T::Stop { .. } => e.stop(h),
+            T::TestEval { code, .. } => e.test_eval(h, &code),
             T::Edit { command, command_id, text, .. } => e.edit(h, command, command_id, text.as_deref()),
             T::DialogReply { dialog, accepted, text, .. } => e.dialog_reply(h, dialog, accepted, text.as_deref()),
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),

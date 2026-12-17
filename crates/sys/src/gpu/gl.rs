@@ -1,9 +1,9 @@
-//! Lo que necesita WebGL de Direct3D 11 (buffers, texturas de varios formatos, vistas, estados,
-//! sombreadores de modelo 5 y dibujo), sobre el mismo dispositivo que la composicion
-//! ([`super::Device`]). El ejecutor de WebGL ya ha validado todo lo que pide: aqui se vuelven a
-//! comprobar tamanos y rangos antes de cada llamada, para que un error del ejecutor no llegue
-//! nunca al controlador como acceso fuera de limites. Los metodos COM se llaman por su posicion
-//! en la tabla virtual, como en `media::com`.
+//! Lo que necesita WebGL de Direct3D 11 (buffers, texturas de varios formatos, 2D, cubo, 3D y
+//! matrices de texturas, vistas, estados, sombreadores de modelo 5 y dibujo), sobre el mismo
+//! dispositivo que la composicion ([`super::Device`]). El ejecutor de WebGL ya ha validado todo
+//! lo que pide: aqui se vuelven a comprobar tamanos y rangos antes de cada llamada, para que un
+//! error del ejecutor no llegue nunca al controlador como acceso fuera de limites. Los metodos
+//! COM se llaman por su posicion en la tabla virtual, como en `media::com`.
 
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
@@ -87,12 +87,27 @@ fn clean_log(s: &str) -> String {
         .to_string()
 }
 
+fn blob(b: &ComPtr) -> &[u8] {
+    // SAFETY: ID3DBlob::GetBufferPointer y GetBufferSize son las posiciones 3 y 4; el blob vive
+    // mientras `b` y no cambia de tamano.
+    unsafe {
+        let p = com_call!(b.as_ptr(), 3, fn() -> *const u8,);
+        let n = com_call!(b.as_ptr(), 4, fn() -> usize,);
+        if p.is_null() { &[] } else { std::slice::from_raw_parts(p, n) }
+    }
+}
+
 /// Lado maximo de una textura (Direct3D 11, nivel 11_0).
 pub const MAX_SIDE: u32 = 16384;
+/// Profundidad maxima de una textura 3D y capas de una matriz de texturas.
+pub const MAX_DEPTH: u32 = 2048;
+pub const MAX_LAYERS: u32 = 2048;
 /// Bytes maximos de un buffer.
 pub const MAX_BUFFER: u32 = 1 << 30;
 /// Ranuras de textura por etapa y de vertices.
 pub const MAX_SLOTS: usize = 16;
+/// Ranuras de buffers de constantes por etapa (las de Direct3D 11).
+pub const MAX_CBUFFERS: usize = 14;
 
 const FL_11_0: u32 = 0xb000;
 const D3D11_USAGE_DEFAULT: u32 = 0;
@@ -122,6 +137,19 @@ struct TEXTURE2D_DESC {
     Format: u32,
     SampleCount: u32,
     SampleQuality: u32,
+    Usage: u32,
+    BindFlags: u32,
+    CPUAccessFlags: u32,
+    MiscFlags: u32,
+}
+
+#[repr(C)]
+struct TEXTURE3D_DESC {
+    Width: u32,
+    Height: u32,
+    Depth: u32,
+    MipLevels: u32,
+    Format: u32,
     Usage: u32,
     BindFlags: u32,
     CPUAccessFlags: u32,
@@ -280,41 +308,136 @@ fn invalid(what: &'static str) -> io::Error {
 }
 
 /// Formato de una textura o un renderbuffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     Rgba8,
+    Srgb8A8,
     Rgba16F,
     Rgba32F,
+    R8,
+    Rg8,
+    R8Snorm,
+    Rg8Snorm,
+    Rgba8Snorm,
+    R16F,
+    Rg16F,
+    R32F,
+    Rg32F,
+    R11G11B10F,
+    Rgb10A2,
+    Rgb10A2U,
+    Rgb9E5,
+    R8I,
+    R8U,
+    Rg8I,
+    Rg8U,
+    Rgba8I,
+    Rgba8U,
+    R16I,
+    R16U,
+    Rg16I,
+    Rg16U,
+    Rgba16I,
+    Rgba16U,
+    R32I,
+    R32U,
+    Rg32I,
+    Rg32U,
+    Rgba32I,
+    Rgba32U,
     /// Profundidad de 16 bits.
     D16,
     /// Profundidad de 24 bits y plantilla de 8.
     D24S8,
     D32F,
+    D32FS8,
 }
 
 impl Format {
-    pub fn bytes(self) -> u32 {
+    /// (recurso, vista de lectura, vista de destino, bytes por texel) en DXGI.
+    fn info(self) -> (u32, u32, u32, u32) {
+        use Format::*;
         match self {
-            Format::Rgba8 => 4,
-            Format::Rgba16F => 8,
-            Format::Rgba32F => 16,
-            Format::D16 => 2,
-            Format::D24S8 | Format::D32F => 4,
+            Rgba8 => (28, 28, 28, 4),
+            Srgb8A8 => (27, 29, 29, 4),
+            Rgba16F => (10, 10, 10, 8),
+            Rgba32F => (2, 2, 2, 16),
+            R8 => (61, 61, 61, 1),
+            Rg8 => (49, 49, 49, 2),
+            R8Snorm => (63, 63, 63, 1),
+            Rg8Snorm => (51, 51, 51, 2),
+            Rgba8Snorm => (31, 31, 31, 4),
+            R16F => (54, 54, 54, 2),
+            Rg16F => (34, 34, 34, 4),
+            R32F => (41, 41, 41, 4),
+            Rg32F => (16, 16, 16, 8),
+            R11G11B10F => (26, 26, 26, 4),
+            Rgb10A2 => (24, 24, 24, 4),
+            Rgb10A2U => (25, 25, 25, 4),
+            Rgb9E5 => (67, 67, 67, 4),
+            R8I => (64, 64, 64, 1),
+            R8U => (62, 62, 62, 1),
+            Rg8I => (52, 52, 52, 2),
+            Rg8U => (50, 50, 50, 2),
+            Rgba8I => (32, 32, 32, 4),
+            Rgba8U => (30, 30, 30, 4),
+            R16I => (59, 59, 59, 2),
+            R16U => (57, 57, 57, 2),
+            Rg16I => (38, 38, 38, 4),
+            Rg16U => (36, 36, 36, 4),
+            Rgba16I => (14, 14, 14, 8),
+            Rgba16U => (12, 12, 12, 8),
+            R32I => (43, 43, 43, 4),
+            R32U => (42, 42, 42, 4),
+            Rg32I => (18, 18, 18, 8),
+            Rg32U => (17, 17, 17, 8),
+            Rgba32I => (4, 4, 4, 16),
+            Rgba32U => (3, 3, 3, 16),
+            D16 => (53, 56, 55, 2),
+            D24S8 => (44, 46, 45, 4),
+            D32F => (39, 41, 40, 4),
+            D32FS8 => (19, 21, 20, 8),
         }
+    }
+    pub fn bytes(self) -> u32 {
+        self.info().3
     }
     pub fn is_depth(self) -> bool {
-        matches!(self, Format::D16 | Format::D24S8 | Format::D32F)
+        matches!(self, Format::D16 | Format::D24S8 | Format::D32F | Format::D32FS8)
     }
-    /// (recurso, vista de lectura, vista de destino) en DXGI.
+    /// Formato de enteros (no se filtra; se lee con `Load`).
+    pub fn is_integer(self) -> bool {
+        use Format::*;
+        matches!(
+            self,
+            Rgb10A2U
+                | R8I
+                | R8U
+                | Rg8I
+                | Rg8U
+                | Rgba8I
+                | Rgba8U
+                | R16I
+                | R16U
+                | Rg16I
+                | Rg16U
+                | Rgba16I
+                | Rgba16U
+                | R32I
+                | R32U
+                | Rg32I
+                | Rg32U
+                | Rgba32I
+                | Rgba32U
+        )
+    }
+    /// Se puede dibujar en el (los demas solo se muestrean).
+    pub fn renderable(self) -> bool {
+        !matches!(self, Format::Rgb9E5 | Format::R8Snorm | Format::Rg8Snorm | Format::Rgba8Snorm)
+    }
     fn dxgi(self) -> (u32, u32, u32) {
-        match self {
-            Format::Rgba8 => (28, 28, 28),
-            Format::Rgba16F => (10, 10, 10),
-            Format::Rgba32F => (2, 2, 2),
-            Format::D16 => (53, 56, 55),   // R16_TYPELESS, R16_UNORM, D16_UNORM
-            Format::D24S8 => (44, 46, 45), // R24G8_TYPELESS, R24_UNORM_X8_TYPELESS, D24_UNORM_S8_UINT
-            Format::D32F => (39, 41, 40),  // R32_TYPELESS, R32_FLOAT, D32_FLOAT
-        }
+        let (a, b, c, _) = self.info();
+        (a, b, c)
     }
 }
 
@@ -323,7 +446,7 @@ impl Format {
 pub enum VertexFormat {
     /// 1 a 4 reales de 32 bits.
     F32(u8),
-    /// 1 a 4 reales de 16 bits (1, 2 o 4).
+    /// 1, 2 o 4 reales de 16 bits.
     F16(u8),
     /// Bytes normalizados sin signo (1, 2 o 4).
     U8N(u8),
@@ -365,11 +488,11 @@ impl VertexFormat {
             I32(1) => 43,
             I32(2) => 18,
             I32(3) => 8,
-            I32(4) => 3,
+            I32(4) => 4,
             U32(1) => 42,
             U32(2) => 17,
             U32(3) => 7,
-            U32(4) => 4,
+            U32(4) => 3,
             I8(1) => 64,
             I8(2) => 52,
             I8(4) => 32,
@@ -415,15 +538,45 @@ pub struct TextureDesc {
     pub width: u32,
     pub height: u32,
     pub levels: u32,
-    /// Capas: 1, o 6 para un cubo.
+    /// Capas: 1, 6 para un cubo o las de una matriz de texturas.
     pub layers: u32,
     pub cube: bool,
+    /// Matriz de texturas 2D (`TEXTURE_2D_ARRAY`).
+    pub array: bool,
+    /// Profundidad de una textura 3D (1 en las demas; 3D siempre que `three_d`).
+    pub depth: u32,
+    pub three_d: bool,
     pub format: Format,
     /// Se puede dibujar en ella (destino de color o de profundidad).
     pub render: bool,
     /// Se puede muestrear.
     pub sampled: bool,
     pub samples: u32,
+}
+
+impl TextureDesc {
+    /// Textura 2D de un nivel (casos comunes).
+    pub fn plain(width: u32, height: u32, format: Format) -> TextureDesc {
+        TextureDesc {
+            width,
+            height,
+            levels: 1,
+            layers: 1,
+            cube: false,
+            array: false,
+            depth: 1,
+            three_d: false,
+            format,
+            render: true,
+            sampled: true,
+            samples: 1,
+        }
+    }
+    /// Lado de un nivel.
+    pub fn level_size(&self, level: u32) -> (u32, u32, u32) {
+        let d = if self.three_d { (self.depth >> level).max(1) } else { 1 };
+        ((self.width >> level).max(1), (self.height >> level).max(1), d)
+    }
 }
 
 pub struct Texture {
@@ -435,6 +588,9 @@ pub struct Texture {
 impl Texture {
     pub fn desc(&self) -> &TextureDesc {
         &self.desc
+    }
+    fn sub(&self, level: u32, layer: u32) -> u32 {
+        if self.desc.three_d { level } else { level + layer * self.desc.levels }
     }
 }
 
@@ -632,8 +788,8 @@ pub struct Draw<'a> {
     pub vs: &'a VertexShader,
     pub ps: &'a PixelShader,
     pub layout: Option<&'a InputLayout>,
-    /// b0 y b1 de las dos etapas.
-    pub cbuffers: [&'a Buffer; 2],
+    /// Buffers de constantes de las dos etapas (`b0` en adelante).
+    pub cbuffers: &'a [Option<&'a Buffer>],
     pub vs_textures: &'a [(Option<&'a Srv>, Option<&'a Sampler>)],
     pub ps_textures: &'a [(Option<&'a Srv>, Option<&'a Sampler>)],
     /// (buffer, paso, desplazamiento).
@@ -731,14 +887,58 @@ impl Device {
         Ok(())
     }
 
+    /// Copia `size` bytes de `src` (desde `offset`) al principio de `dst` (de constantes).
+    pub fn copy_buffer(&self, dst: &Buffer, src: &Buffer, offset: u32, size: u32) -> io::Result<()> {
+        let end = (offset as u64).checked_add(size as u64).ok_or(invalid("rango"))?;
+        if size == 0 || end > src.size as u64 || size > dst.size || std::ptr::eq(dst, src) || dst.b.as_ptr() == src.b.as_ptr() {
+            return Err(invalid("copia fuera de los buffers"));
+        }
+        let bx = BOX { left: offset, top: 0, front: 0, right: end as u32, bottom: 1, back: 1 };
+        // SAFETY: CopySubresourceRegion (46) de buffer a buffer: caja dentro del origen y destino
+        // con sitio para ella.
+        unsafe {
+            com_call!(
+                self.ctx.as_ptr(),
+                46,
+                fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const BOX),
+                dst.b.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                src.b.as_ptr(),
+                0,
+                &bx
+            )
+        };
+        Ok(())
+    }
+
     // ---- texturas ----
 
     pub fn texture(&self, d: TextureDesc) -> io::Result<Texture> {
         if d.width == 0 || d.height == 0 || d.width > MAX_SIDE || d.height > MAX_SIDE {
             return Err(invalid("tamano de textura invalido"));
         }
-        let max_levels = 32 - d.width.max(d.height).leading_zeros();
-        if d.levels == 0 || d.levels > max_levels || !(d.layers == 1 || (d.cube && d.layers == 6)) || !matches!(d.samples, 1 | 2 | 4 | 8) {
+        let max_levels = 32 - d.width.max(d.height).max(if d.three_d { d.depth } else { 1 }).leading_zeros();
+        let layers_ok = d.layers == 1 || (d.cube && d.layers == 6) || (d.array && d.layers <= MAX_LAYERS);
+        let three_ok = !d.three_d
+            || (d.depth >= 1
+                && d.depth <= MAX_DEPTH
+                && d.width <= MAX_DEPTH
+                && d.height <= MAX_DEPTH
+                && !d.cube
+                && !d.array
+                && d.layers == 1
+                && d.samples == 1);
+        if d.levels == 0
+            || d.levels > max_levels
+            || d.layers == 0
+            || !layers_ok
+            || !three_ok
+            || !matches!(d.samples, 1 | 2 | 4 | 8)
+            || (!d.three_d && d.depth != 1)
+        {
             return Err(invalid("textura invalida"));
         }
         if d.cube && d.width != d.height {
@@ -749,28 +949,51 @@ impl Device {
         if d.sampled {
             bind |= D3D11_BIND_SHADER_RESOURCE;
         }
-        if d.render || (d.levels > 1 && !d.format.is_depth()) {
+        let renderable = d.format.renderable();
+        if renderable && (d.render || (d.levels > 1 && !d.format.is_depth())) {
             bind |= if d.format.is_depth() { D3D11_BIND_DEPTH_STENCIL } else { D3D11_BIND_RENDER_TARGET };
         }
-        let mips = d.levels > 1 && !d.format.is_depth() && d.sampled && d.samples == 1;
+        let mips = renderable && d.levels > 1 && !d.format.is_depth() && !d.format.is_integer() && d.sampled && d.samples == 1;
         let mut misc = if d.cube { D3D11_RESOURCE_MISC_TEXTURECUBE } else { 0 };
         if mips {
             misc |= D3D11_RESOURCE_MISC_GENERATE_MIPS;
         }
-        let td = TEXTURE2D_DESC {
-            Width: d.width,
-            Height: d.height,
-            MipLevels: d.levels,
-            ArraySize: d.layers,
-            Format: res,
-            SampleCount: d.samples,
-            SampleQuality: 0,
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: bind,
-            CPUAccessFlags: 0,
-            MiscFlags: misc,
+        let t = if d.three_d {
+            let td = TEXTURE3D_DESC {
+                Width: d.width,
+                Height: d.height,
+                Depth: d.depth,
+                MipLevels: d.levels,
+                Format: res,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: bind,
+                CPUAccessFlags: 0,
+                MiscFlags: misc,
+            };
+            let mut t = null();
+            // SAFETY: CreateTexture3D es la posicion 6; sin datos iniciales.
+            unsafe {
+                ComPtr::from_out(
+                    com_call!(self.dev.as_ptr(), 6, fn(*const TEXTURE3D_DESC, *const c_void, *mut *mut c_void) -> HRESULT, &td, std::ptr::null(), &mut t),
+                    t,
+                )?
+            }
+        } else {
+            let td = TEXTURE2D_DESC {
+                Width: d.width,
+                Height: d.height,
+                MipLevels: d.levels,
+                ArraySize: d.layers,
+                Format: res,
+                SampleCount: d.samples,
+                SampleQuality: 0,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: bind,
+                CPUAccessFlags: 0,
+                MiscFlags: misc,
+            };
+            self.create_tex(&td)?
         };
-        let t = self.create_tex(&td)?;
         let tex = Texture { t, desc: d, mips };
         self.zero(&tex)?;
         Ok(tex)
@@ -790,46 +1013,44 @@ impl Device {
     /// Pone a cero todos los niveles y capas (nada de memoria de video ajena).
     fn zero(&self, t: &Texture) -> io::Result<()> {
         let d = t.desc;
-        if d.render && d.samples > 1 {
-            for layer in 0..d.layers {
-                if d.format.is_depth() {
-                    let v = self.dsv(t, 0, layer)?;
-                    self.clear_depth(&v, Some(1.0), Some(0));
-                } else {
-                    let v = self.rtv(t, 0, layer)?;
-                    self.clear(&v, [0.0; 4]);
-                }
-            }
-            return Ok(());
-        }
-        if d.format.is_depth() {
-            // Profundidad: se borra por su vista.
-            if d.render {
+        let rendered = d.format.renderable() && d.render;
+        if d.format.is_depth() || (rendered && d.samples > 1) {
+            if rendered {
                 for layer in 0..d.layers {
-                    let v = self.dsv(t, 0, layer)?;
-                    self.clear_depth(&v, Some(1.0), Some(0));
+                    if d.format.is_depth() {
+                        let v = self.dsv(t, 0, layer)?;
+                        self.clear_depth(&v, Some(1.0), Some(0));
+                    } else {
+                        let v = self.rtv(t, 0, layer)?;
+                        self.clear(&v, [0.0; 4]);
+                    }
                 }
             }
             return Ok(());
         }
-        for layer in 0..d.layers {
+        let slices = if d.three_d { 1 } else { d.layers };
+        for layer in 0..slices {
             for level in 0..d.levels {
-                let (w, h) = ((d.width >> level).max(1), (d.height >> level).max(1));
+                let (w, h, depth) = d.level_size(level);
                 let row = w as usize * d.format.bytes() as usize;
                 let zeros = vec![0u8; row * h as usize];
-                self.write_texture(t, level, layer, [0, 0, w, h], &zeros, row as u32)?;
+                for z in 0..depth {
+                    self.write_texture(t, level, if d.three_d { z } else { layer }, [0, 0, w, h], &zeros, row as u32)?;
+                }
             }
         }
         Ok(())
     }
 
-    /// Escribe un rectangulo `[x, y, w, h]` de un nivel y capa. `pitch`: bytes por fila.
+    /// Escribe un rectangulo `[x, y, w, h]` de un nivel y capa (o rodaja `z` de una textura
+    /// 3D). `pitch`: bytes por fila.
     pub fn write_texture(&self, t: &Texture, level: u32, layer: u32, rect: [u32; 4], data: &[u8], pitch: u32) -> io::Result<()> {
         let d = t.desc;
-        if level >= d.levels || layer >= d.layers || d.format.is_depth() || d.samples > 1 {
+        let (lw, lh, ld) = d.level_size(level);
+        let slices = if d.three_d { ld } else { d.layers };
+        if level >= d.levels || layer >= slices || d.format.is_depth() || d.samples > 1 {
             return Err(invalid("nivel o capa invalidos"));
         }
-        let (lw, lh) = ((d.width >> level).max(1), (d.height >> level).max(1));
         let [x, y, w, h] = rect;
         if w == 0 || h == 0 {
             return Ok(());
@@ -842,11 +1063,22 @@ impl Device {
         if (pitch as u64) < row || (data.len() as u64) < need {
             return Err(invalid("datos de textura cortos"));
         }
-        let bx = BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
-        let sub = level + layer * d.levels;
+        let (front, sub) = if d.three_d { (layer, level) } else { (0, t.sub(level, layer)) };
+        let bx = BOX { left: x, top: y, front, right: x + w, bottom: y + h, back: front + 1 };
+        let slice = pitch.saturating_mul(h);
         // SAFETY: UpdateSubresource (48) con una caja dentro del subrecurso y `need` bytes.
         unsafe {
-            com_call!(self.ctx.as_ptr(), 48, fn(*mut c_void, u32, *const BOX, *const c_void, u32, u32), t.t.as_ptr(), sub, &bx, data.as_ptr().cast(), pitch, 0)
+            com_call!(
+                self.ctx.as_ptr(),
+                48,
+                fn(*mut c_void, u32, *const BOX, *const c_void, u32, u32),
+                t.t.as_ptr(),
+                sub,
+                &bx,
+                data.as_ptr().cast(),
+                pitch,
+                slice
+            )
         };
         Ok(())
     }
@@ -876,18 +1108,21 @@ impl Device {
         rect: [u32; 4],
     ) -> io::Result<()> {
         let (sd, dd) = (src.desc, dst.desc);
-        if sd.format != dd.format || sd.samples != 1 || dd.samples != 1 {
-            return Err(invalid("formatos distintos"));
+        // Direct3D 11 solo copia entre recursos del mismo tipo (2D con 2D, 3D con 3D).
+        if sd.format != dd.format || sd.samples != 1 || dd.samples != 1 || sd.three_d != dd.three_d {
+            return Err(invalid("formatos o tipos distintos"));
         }
-        if src_level >= sd.levels || src_layer >= sd.layers || dst_level >= dd.levels || dst_layer >= dd.layers {
+        let (sw, sh, sdep) = sd.level_size(src_level);
+        let (dw, dh, ddep) = dd.level_size(dst_level);
+        let s_slices = if sd.three_d { sdep } else { sd.layers };
+        let d_slices = if dd.three_d { ddep } else { dd.layers };
+        if src_level >= sd.levels || src_layer >= s_slices || dst_level >= dd.levels || dst_layer >= d_slices {
             return Err(invalid("subrecurso invalido"));
         }
         let [x, y, w, h] = rect;
         if w == 0 || h == 0 {
             return Ok(());
         }
-        let (sw, sh) = ((sd.width >> src_level).max(1), (sd.height >> src_level).max(1));
-        let (dw, dh) = ((dd.width >> dst_level).max(1), (dd.height >> dst_level).max(1));
         if x.checked_add(w).is_none_or(|e| e > sw)
             || y.checked_add(h).is_none_or(|e| e > sh)
             || dx.checked_add(w).is_none_or(|e| e > dw)
@@ -895,7 +1130,9 @@ impl Device {
         {
             return Err(invalid("copia fuera de las texturas"));
         }
-        let bx = BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+        let sfront = if sd.three_d { src_layer } else { 0 };
+        let dz = if dd.three_d { dst_layer } else { 0 };
+        let bx = BOX { left: x, top: y, front: sfront, right: x + w, bottom: y + h, back: sfront + 1 };
         // SAFETY: CopySubresourceRegion es la posicion 46; cajas dentro de los dos subrecursos.
         unsafe {
             com_call!(
@@ -903,12 +1140,12 @@ impl Device {
                 46,
                 fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const BOX),
                 dst.t.as_ptr(),
-                dst_level + dst_layer * dd.levels,
+                dst.sub(dst_level, dst_layer),
                 dx,
                 dy,
-                0,
+                dz,
                 src.t.as_ptr(),
-                src_level + src_layer * sd.levels,
+                src.sub(src_level, src_layer),
                 &bx
             )
         };
@@ -918,7 +1155,8 @@ impl Device {
     /// Resuelve una textura multimuestra en otra de una muestra del mismo tamano y formato.
     pub fn resolve(&self, dst: &Texture, src: &Texture) -> io::Result<()> {
         let (sd, dd) = (src.desc, dst.desc);
-        if sd.format != dd.format || sd.width != dd.width || sd.height != dd.height || sd.samples == 1 || dd.samples != 1 || sd.format.is_depth() {
+        if sd.format != dd.format || sd.width != dd.width || sd.height != dd.height || sd.samples == 1 || dd.samples != 1 || sd.format.is_depth() || dd.three_d
+        {
             return Err(invalid("resolucion invalida"));
         }
         let (_, f, _) = sd.format.dxgi();
@@ -927,15 +1165,16 @@ impl Device {
         Ok(())
     }
 
-    /// Lee un rectangulo de un nivel y capa (filas seguidas, en el formato de la textura).
-    /// Espera a que la GPU termine.
+    /// Lee un rectangulo de un nivel y capa (o rodaja de una textura 3D): filas seguidas, en el
+    /// formato de la textura. Espera a que la GPU termine.
     pub fn read_texture(&self, t: &Texture, level: u32, layer: u32, rect: [u32; 4]) -> io::Result<Vec<u8>> {
         let d = t.desc;
-        if level >= d.levels || layer >= d.layers || d.format.is_depth() || d.samples > 1 {
+        let (lw, lh, ld) = d.level_size(level);
+        let slices = if d.three_d { ld } else { d.layers };
+        if level >= d.levels || layer >= slices || d.format.is_depth() || d.samples > 1 {
             return Err(invalid("lectura invalida"));
         }
         let [x, y, w, h] = rect;
-        let (lw, lh) = ((d.width >> level).max(1), (d.height >> level).max(1));
         if w == 0 || h == 0 || x.checked_add(w).is_none_or(|e| e > lw) || y.checked_add(h).is_none_or(|e| e > lh) {
             return Err(invalid("rectangulo fuera de la textura"));
         }
@@ -953,8 +1192,32 @@ impl Device {
             CPUAccessFlags: D3D11_CPU_ACCESS_READ,
             MiscFlags: 0,
         };
-        let staging = self.create_tex(&sd)?;
-        let bx = BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+        // El destino de la copia es del mismo tipo que el origen (Direct3D 11 no mezcla 2D y 3D).
+        let staging = if d.three_d {
+            let td = TEXTURE3D_DESC {
+                Width: w,
+                Height: h,
+                Depth: 1,
+                MipLevels: 1,
+                Format: res,
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ,
+                MiscFlags: 0,
+            };
+            let mut t = null();
+            // SAFETY: CreateTexture3D (6) de staging de una rodaja, sin datos iniciales.
+            unsafe {
+                ComPtr::from_out(
+                    com_call!(self.dev.as_ptr(), 6, fn(*const TEXTURE3D_DESC, *const c_void, *mut *mut c_void) -> HRESULT, &td, std::ptr::null(), &mut t),
+                    t,
+                )?
+            }
+        } else {
+            self.create_tex(&sd)?
+        };
+        let front = if d.three_d { layer } else { 0 };
+        let bx = BOX { left: x, top: y, front, right: x + w, bottom: y + h, back: front + 1 };
         // SAFETY: CopySubresourceRegion (46) del rectangulo, dentro del origen, al (0,0) del
         // destino, que tiene su tamano.
         unsafe {
@@ -968,7 +1231,7 @@ impl Device {
                 0,
                 0,
                 t.t.as_ptr(),
-                level + layer * d.levels,
+                t.sub(level, layer),
                 &bx
             )
         };
@@ -993,6 +1256,64 @@ impl Device {
         Ok(out)
     }
 
+    /// Lee `size` bytes de un buffer desde `offset`. Espera a que la GPU termine.
+    pub fn read_buffer(&self, b: &Buffer, offset: u32, size: u32) -> io::Result<Vec<u8>> {
+        let end = (offset as u64).checked_add(size as u64).ok_or(invalid("rango"))?;
+        if size == 0 || end > b.size as u64 {
+            return Err(invalid("lectura fuera del buffer"));
+        }
+        let d = BUFFER_DESC {
+            ByteWidth: size.div_ceil(4) * 4,
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ,
+            MiscFlags: 0,
+            StructureByteStride: 0,
+        };
+        let mut s = null();
+        // SAFETY: CreateBuffer (3) de staging sin datos iniciales.
+        let staging = unsafe {
+            ComPtr::from_out(
+                com_call!(self.dev.as_ptr(), 3, fn(*const BUFFER_DESC, *const c_void, *mut *mut c_void) -> HRESULT, &d, std::ptr::null(), &mut s),
+                s,
+            )?
+        };
+        let bx = BOX { left: offset, top: 0, front: 0, right: end as u32, bottom: 1, back: 1 };
+        // SAFETY: CopySubresourceRegion (46) de la caja, dentro del origen, al principio del destino.
+        unsafe {
+            com_call!(
+                self.ctx.as_ptr(),
+                46,
+                fn(*mut c_void, u32, u32, u32, u32, *mut c_void, u32, *const BOX),
+                staging.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                b.b.as_ptr(),
+                0,
+                &bx
+            )
+        };
+        let mut m = MAPPED { pData: null(), RowPitch: 0, DepthPitch: 0 };
+        // SAFETY: Map (14) de lectura de un buffer de staging.
+        hr_check(unsafe {
+            com_call!(self.ctx.as_ptr(), 14, fn(*mut c_void, u32, u32, u32, *mut MAPPED) -> HRESULT, staging.as_ptr(), 0, D3D11_MAP_READ, 0, &mut m)
+        })?;
+        let out = if m.pData.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: el buffer mapeado tiene al menos `size` bytes.
+            unsafe { std::slice::from_raw_parts(m.pData.cast::<u8>(), size as usize) }.to_vec()
+        };
+        // SAFETY: Unmap (15) del Map anterior.
+        unsafe { com_call!(self.ctx.as_ptr(), 15, fn(*mut c_void, u32), staging.as_ptr(), 0) };
+        if out.len() != size as usize {
+            return Err(io::Error::other("lectura incompleta"));
+        }
+        Ok(out)
+    }
+
     // ---- vistas ----
 
     pub fn srv(&self, t: &Texture) -> io::Result<Srv> {
@@ -1001,11 +1322,15 @@ impl Device {
             return Err(invalid("textura no muestreable"));
         }
         let (_, f, _) = d.format.dxgi();
-        // Dimensiones: TEXTURE2D = 4, TEXTURE2DMS = 6, TEXTURECUBE = 9.
+        // Dimensiones: TEXTURE2D 4, TEXTURE2DARRAY 5, TEXTURE2DMS 6, TEXTURE3D 8, TEXTURECUBE 9.
         let vd = if d.cube {
             VIEW_DESC { Format: f, ViewDimension: 9, u: [0, d.levels, 0, 0] }
+        } else if d.three_d {
+            VIEW_DESC { Format: f, ViewDimension: 8, u: [0, d.levels, 0, 0] }
         } else if d.samples > 1 {
             VIEW_DESC { Format: f, ViewDimension: 6, u: [0; 4] }
+        } else if d.array {
+            VIEW_DESC { Format: f, ViewDimension: 5, u: [0, d.levels, 0, d.layers] }
         } else {
             VIEW_DESC { Format: f, ViewDimension: 4, u: [0, d.levels, 0, 0] }
         };
@@ -1019,13 +1344,17 @@ impl Device {
 
     pub fn rtv(&self, t: &Texture, level: u32, layer: u32) -> io::Result<Rtv> {
         let d = t.desc;
-        if d.format.is_depth() || level >= d.levels || layer >= d.layers {
+        let (_, _, ld) = d.level_size(level);
+        let slices = if d.three_d { ld } else { d.layers };
+        if d.format.is_depth() || !d.format.renderable() || level >= d.levels || layer >= slices {
             return Err(invalid("vista de destino invalida"));
         }
         let (_, _, f) = d.format.dxgi();
-        // TEXTURE2D = 4, TEXTURE2DARRAY = 5, TEXTURE2DMS = 6.
+        // TEXTURE2D 4, TEXTURE2DARRAY 5, TEXTURE2DMS 6, TEXTURE3D 8.
         let vd = if d.samples > 1 {
             VIEW_DESC { Format: f, ViewDimension: 6, u: [0; 4] }
+        } else if d.three_d {
+            VIEW_DESC { Format: f, ViewDimension: 8, u: [level, layer, 1, 0] }
         } else if d.layers > 1 {
             VIEW_DESC { Format: f, ViewDimension: 5, u: [level, layer, 1, 0] }
         } else {
@@ -1041,7 +1370,7 @@ impl Device {
 
     pub fn dsv(&self, t: &Texture, level: u32, layer: u32) -> io::Result<Dsv> {
         let d = t.desc;
-        if !d.format.is_depth() || level >= d.levels || layer >= d.layers {
+        if !d.format.is_depth() || level >= d.levels || layer >= d.layers || d.three_d {
             return Err(invalid("vista de profundidad invalida"));
         }
         let (_, _, f) = d.format.dxgi();
@@ -1265,13 +1594,18 @@ impl Device {
 
     /// Fija todo el estado de `d`, dibuja y deja el contexto sin recursos ligados.
     pub fn draw(&self, d: &Draw<'_>) -> io::Result<()> {
-        if d.rtvs.len() > 8 || d.vs_textures.len() > MAX_SLOTS || d.ps_textures.len() > MAX_SLOTS || d.vertex_buffers.len() > MAX_SLOTS {
+        if d.rtvs.len() > 8
+            || d.vs_textures.len() > MAX_SLOTS
+            || d.ps_textures.len() > MAX_SLOTS
+            || d.vertex_buffers.len() > MAX_SLOTS
+            || d.cbuffers.len() > MAX_CBUFFERS
+        {
             return Err(invalid("demasiados recursos"));
         }
         if d.vertex_buffers.iter().flatten().any(|v| v.0.kind != BufferKind::Vertex || v.1 > 2048 || v.2 > v.0.size) {
             return Err(invalid("buffer de vertices invalido"));
         }
-        if d.cbuffers.iter().any(|b| b.kind != BufferKind::Constant) {
+        if d.cbuffers.iter().flatten().any(|b| b.kind != BufferKind::Constant) {
             return Err(invalid("buffer de constantes invalido"));
         }
         if let Some(ix) = &d.index {
@@ -1305,7 +1639,7 @@ impl Device {
             right: d.scissor[0].saturating_add(d.scissor[2].max(0)),
             bottom: d.scissor[1].saturating_add(d.scissor[3].max(0)),
         };
-        let cbs = [d.cbuffers[0].b.as_ptr(), d.cbuffers[1].b.as_ptr()];
+        let cbs: Vec<*mut c_void> = d.cbuffers.iter().map(|b| b.map_or(null(), |b| b.b.as_ptr())).collect();
         let srvs = |t: &[(Option<&Srv>, Option<&Sampler>)]| -> (Vec<*mut c_void>, Vec<*mut c_void>) {
             (t.iter().map(|x| x.0.map_or(null(), |s| s.0.as_ptr())).collect(), t.iter().map(|x| x.1.map_or(null(), |s| s.0.as_ptr())).collect())
         };
@@ -1339,8 +1673,10 @@ impl Device {
             com_call!(c, 11, fn(*mut c_void, *const *mut c_void, u32), d.vs.s.as_ptr(), std::ptr::null(), 0);
             com_call!(c, 9, fn(*mut c_void, *const *mut c_void, u32), d.ps.0.as_ptr(), std::ptr::null(), 0);
             com_call!(c, 17, fn(*mut c_void), d.layout.map_or(null(), |l| l.0.as_ptr()));
-            com_call!(c, 7, fn(u32, u32, *const *mut c_void), 0, 2, cbs.as_ptr());
-            com_call!(c, 16, fn(u32, u32, *const *mut c_void), 0, 2, cbs.as_ptr());
+            if !cbs.is_empty() {
+                com_call!(c, 7, fn(u32, u32, *const *mut c_void), 0, cbs.len() as u32, cbs.as_ptr());
+                com_call!(c, 16, fn(u32, u32, *const *mut c_void), 0, cbs.len() as u32, cbs.as_ptr());
+            }
             if !vs_srv.is_empty() {
                 com_call!(c, 25, fn(u32, u32, *const *mut c_void), 0, vs_srv.len() as u32, vs_srv.as_ptr());
                 com_call!(c, 26, fn(u32, u32, *const *mut c_void), 0, vs_smp.len() as u32, vs_smp.as_ptr());
@@ -1391,15 +1727,5 @@ fn alpha_factor(f: BlendFactor) -> BlendFactor {
         BlendFactor::DestColor => BlendFactor::DestAlpha,
         BlendFactor::InvDestColor => BlendFactor::InvDestAlpha,
         o => o,
-    }
-}
-
-fn blob(b: &ComPtr) -> &[u8] {
-    // SAFETY: ID3DBlob::GetBufferPointer y GetBufferSize son las posiciones 3 y 4; el blob vive
-    // mientras `b` y no cambia de tamano.
-    unsafe {
-        let p = com_call!(b.as_ptr(), 3, fn() -> *const u8,);
-        let n = com_call!(b.as_ptr(), 4, fn() -> usize,);
-        if p.is_null() { &[] } else { std::slice::from_raw_parts(p, n) }
     }
 }

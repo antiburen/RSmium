@@ -495,3 +495,27 @@ fn freeze_and_thaw_fire_page_transition_events() {
     assert!(t.urls().contains(&"https://example.test/dir/lenta"));
     assert!(!t.page.freeze(&mut t.host));
 }
+
+/// `StyleSheet.media` y `CSSMediaRule.media` son `MediaList` (las bibliotecas leen `mediaText`).
+#[test]
+fn media_lists_of_sheets_and_rules() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style media='screen, (min-width: 10px) and (max-width: 2000px)'>@media print, (hover: hover) { p { color: red } } div { top: 0 }</style><body>");
+    let r = t.js("const s = document.styleSheets[0], m = s.media, r = s.cssRules[0].media; [m instanceof MediaList, m.length, m.mediaText, m.item(1), m.item(5), r.mediaText, r.length, [...r].join('|'), String(r), s.media === m].join(';')");
+    assert_eq!(r, "true;2;screen, (min-width: 10px) and (max-width: 2000px);(min-width: 10px) and (max-width: 2000px);;print, (hover: hover);2;print|(hover: hover);print, (hover: hover);true");
+}
+
+/// `fill`, `stroke` y compania desde los scripts: se pintan y `getComputedStyle` los da como en
+/// los demas navegadores (las graficas de D3 y similares los ponen asi).
+#[test]
+fn svg_paint_properties_through_the_cssom() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><style>.b{fill:blue}</style><svg width=300 height=100><rect id=a width=80 height=80 /><rect id=b class=b x=100 width=80 height=80 /><rect id=c x=200 width=80 height=80 style='opacity:1' /></svg>");
+    t.js("const a = document.getElementById('a'), c = document.getElementById('c'); a.style.fill = 'red'; c.style.setProperty('stroke', 'lime'); c.style.strokeWidth = '4px'; c.setAttribute('style', c.getAttribute('style') + ';fill:#008000'); c.style.opacity = '0.5'; 0");
+    let r = t.js("const g = id => getComputedStyle(document.getElementById(id)); [g('a').fill, g('b').fill, g('c').fill, g('c').stroke, g('c').strokeWidth, g('a').stroke, a.style.fill, a.style.cssText, c.style.getPropertyValue('fill'), c.style.length].join(' | ')");
+    assert_eq!(r, "rgb(255, 0, 0) | rgb(0, 0, 255) | rgb(0, 128, 0) | rgb(0, 255, 0) | 4px | none | red | fill: red; | #008000 | 4");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!((pixel(&px, W, 40, 40), pixel(&px, W, 140, 40)), ((255, 0, 0), (0, 0, 255)), "el relleno puesto por script se pinta");
+    t.js("a.style.removeProperty('fill'); 0");
+    assert_eq!(t.js("getComputedStyle(a).fill + ' ' + a.style.cssText.length"), "rgb(0, 0, 0) 0");
+}
