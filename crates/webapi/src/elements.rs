@@ -1237,6 +1237,99 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
 }
 
 /// Registra `HTMLElement` y todas sus subclases. Devuelve etiqueta -> clase.
+/// Interfaces intermedias y de elementos de SVG, cada una tras su padre.
+const SVG_INTERFACES: &[(&str, &str)] = &[
+    ("SVGGeometryElement", "SVGGraphicsElement"),
+    ("SVGPathElement", "SVGGeometryElement"),
+    ("SVGRectElement", "SVGGeometryElement"),
+    ("SVGCircleElement", "SVGGeometryElement"),
+    ("SVGEllipseElement", "SVGGeometryElement"),
+    ("SVGLineElement", "SVGGeometryElement"),
+    ("SVGPolylineElement", "SVGGeometryElement"),
+    ("SVGPolygonElement", "SVGGeometryElement"),
+    ("SVGGElement", "SVGGraphicsElement"),
+    ("SVGDefsElement", "SVGGraphicsElement"),
+    ("SVGUseElement", "SVGGraphicsElement"),
+    ("SVGImageElement", "SVGGraphicsElement"),
+    ("SVGForeignObjectElement", "SVGGraphicsElement"),
+    ("SVGSwitchElement", "SVGGraphicsElement"),
+    ("SVGAElement", "SVGGraphicsElement"),
+    ("SVGSymbolElement", "SVGGraphicsElement"),
+    ("SVGTextContentElement", "SVGGraphicsElement"),
+    ("SVGTextPositioningElement", "SVGTextContentElement"),
+    ("SVGTextElement", "SVGTextPositioningElement"),
+    ("SVGTSpanElement", "SVGTextPositioningElement"),
+    ("SVGTextPathElement", "SVGTextContentElement"),
+    ("SVGClipPathElement", "SVGElement"),
+    ("SVGMaskElement", "SVGElement"),
+    ("SVGPatternElement", "SVGElement"),
+    ("SVGMarkerElement", "SVGElement"),
+    ("SVGGradientElement", "SVGElement"),
+    ("SVGLinearGradientElement", "SVGGradientElement"),
+    ("SVGRadialGradientElement", "SVGGradientElement"),
+    ("SVGStopElement", "SVGElement"),
+    ("SVGTitleElement", "SVGElement"),
+    ("SVGDescElement", "SVGElement"),
+    ("SVGMetadataElement", "SVGElement"),
+    ("SVGStyleElement", "SVGElement"),
+    ("SVGScriptElement", "SVGElement"),
+    ("SVGFilterElement", "SVGElement"),
+    ("SVGFEImageElement", "SVGElement"),
+    ("SVGViewElement", "SVGElement"),
+    ("SVGMPathElement", "SVGElement"),
+    ("SVGAnimationElement", "SVGElement"),
+    ("SVGAnimateElement", "SVGAnimationElement"),
+    ("SVGSetElement", "SVGAnimationElement"),
+    ("SVGAnimateMotionElement", "SVGAnimationElement"),
+    ("SVGAnimateTransformElement", "SVGAnimationElement"),
+];
+
+/// Interfaz de un elemento de SVG por su nombre.
+pub(crate) fn svg_interface(tag: &str) -> Option<&'static str> {
+    Some(match tag {
+        "svg" => "SVGSVGElement",
+        "path" => "SVGPathElement",
+        "rect" => "SVGRectElement",
+        "circle" => "SVGCircleElement",
+        "ellipse" => "SVGEllipseElement",
+        "line" => "SVGLineElement",
+        "polyline" => "SVGPolylineElement",
+        "polygon" => "SVGPolygonElement",
+        "g" => "SVGGElement",
+        "defs" => "SVGDefsElement",
+        "use" => "SVGUseElement",
+        "image" => "SVGImageElement",
+        "foreignObject" => "SVGForeignObjectElement",
+        "switch" => "SVGSwitchElement",
+        "a" => "SVGAElement",
+        "symbol" => "SVGSymbolElement",
+        "text" => "SVGTextElement",
+        "tspan" => "SVGTSpanElement",
+        "textPath" => "SVGTextPathElement",
+        "clipPath" => "SVGClipPathElement",
+        "mask" => "SVGMaskElement",
+        "pattern" => "SVGPatternElement",
+        "marker" => "SVGMarkerElement",
+        "linearGradient" => "SVGLinearGradientElement",
+        "radialGradient" => "SVGRadialGradientElement",
+        "stop" => "SVGStopElement",
+        "title" => "SVGTitleElement",
+        "desc" => "SVGDescElement",
+        "metadata" => "SVGMetadataElement",
+        "style" => "SVGStyleElement",
+        "script" => "SVGScriptElement",
+        "filter" => "SVGFilterElement",
+        "feImage" => "SVGFEImageElement",
+        "view" => "SVGViewElement",
+        "mpath" => "SVGMPathElement",
+        "animate" => "SVGAnimateElement",
+        "set" => "SVGSetElement",
+        "animateMotion" => "SVGAnimateMotionElement",
+        "animateTransform" => "SVGAnimateTransformElement",
+        _ => return None,
+    })
+}
+
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<HashMap<&'static str, ClassId>> {
     html_element_class(cx, reg).ctor(crate::custom::html_ctor).node(rt, reg);
     let mut tags = HashMap::new();
@@ -1295,6 +1388,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
     let svg_id = svg.node(rt, reg);
     let gfx = Cls::new(cx, "SVGGraphicsElement").parent(svg_id).node(rt, reg);
     Cls::new(cx, "SVGSVGElement").parent(gfx).node(rt, reg);
+    // Interfaces de cada elemento de SVG (las bibliotecas preguntan `instanceof SVGPathElement`).
+    // Sus miembros propios (`getTotalLength`, `x.baseVal`...) aun no estan: ver docs/estado/webapi.md.
+    for (name, parent) in SVG_INTERFACES {
+        let p = reg.get(parent);
+        Cls::new(cx, name).parent(p).node(rt, reg);
+    }
     let anim_class = |cx: &Cx, rt: &mut Runtime, call: &CallInfo| -> Res<NodeId> {
         let el = cx.slot_get(rt, call.this, "el")?;
         match cx.node_of(rt, el) {

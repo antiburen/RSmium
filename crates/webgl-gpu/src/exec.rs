@@ -99,6 +99,40 @@ fn d3d_format(s: Storage) -> Format {
         Storage::Rgba32F => Format::Rgba32F,
         Storage::Depth16 => Format::D16,
         Storage::Depth24Stencil8 => Format::D24S8,
+        Storage::Depth32F => Format::D32F,
+        Storage::Depth32FStencil8 => Format::D32FS8,
+        Storage::Srgb8A8 => Format::Srgb8A8,
+        Storage::R8 => Format::R8,
+        Storage::Rg8 => Format::Rg8,
+        Storage::R8Snorm => Format::R8Snorm,
+        Storage::Rg8Snorm => Format::Rg8Snorm,
+        Storage::Rgba8Snorm => Format::Rgba8Snorm,
+        Storage::R16F => Format::R16F,
+        Storage::Rg16F => Format::Rg16F,
+        Storage::R32F => Format::R32F,
+        Storage::Rg32F => Format::Rg32F,
+        Storage::R11G11B10F => Format::R11G11B10F,
+        Storage::Rgb10A2 => Format::Rgb10A2,
+        Storage::Rgb10A2U => Format::Rgb10A2U,
+        Storage::Rgb9E5 => Format::Rgb9E5,
+        Storage::R8I => Format::R8I,
+        Storage::R8U => Format::R8U,
+        Storage::Rg8I => Format::Rg8I,
+        Storage::Rg8U => Format::Rg8U,
+        Storage::Rgba8I => Format::Rgba8I,
+        Storage::Rgba8U => Format::Rgba8U,
+        Storage::R16I => Format::R16I,
+        Storage::R16U => Format::R16U,
+        Storage::Rg16I => Format::Rg16I,
+        Storage::Rg16U => Format::Rg16U,
+        Storage::Rgba16I => Format::Rgba16I,
+        Storage::Rgba16U => Format::Rgba16U,
+        Storage::R32I => Format::R32I,
+        Storage::R32U => Format::R32U,
+        Storage::Rg32I => Format::Rg32I,
+        Storage::Rg32U => Format::Rg32U,
+        Storage::Rgba32I => Format::Rgba32I,
+        Storage::Rgba32U => Format::Rgba32U,
     }
 }
 
@@ -224,8 +258,20 @@ impl Executor {
         let dr_cb = dev.buffer(16, BufferKind::Constant)?;
         let black = |dev: &Device, cube: bool| -> std::io::Result<GpuTex> {
             let layers = if cube { 6 } else { 1 };
-            let tex =
-                dev.texture(TextureDesc { width: 1, height: 1, levels: 1, layers, cube, format: Format::Rgba8, render: false, sampled: true, samples: 1 })?;
+            let tex = dev.texture(TextureDesc {
+                array: false,
+                depth: 1,
+                three_d: false,
+                width: 1,
+                height: 1,
+                levels: 1,
+                layers,
+                cube,
+                format: Format::Rgba8,
+                render: false,
+                sampled: true,
+                samples: 1,
+            })?;
             for l in 0..layers {
                 dev.write_texture(&tex, 0, l, [0, 0, 1, 1], &[0, 0, 0, 255], 4)?;
             }
@@ -395,7 +441,7 @@ impl Executor {
                 self.copy_from_read(serial, *level as u32, face(*target), *xoff, *yoff, *x, *y, *width, *height)?;
             }
             Cmd::GenerateMipmap(target) => {
-                let tex = self.st.units[self.st.active_unit as usize][(*target == TEXTURE_CUBE_MAP) as usize].clone();
+                let tex = self.st.tex_slot(*target).ok().and_then(|slot| self.st.units[self.st.active_unit as usize][slot].clone());
                 if let Some(t) = tex {
                     self.ensure_texture(&t)?;
                     let serial = t.borrow().track.serial;
@@ -412,9 +458,12 @@ impl Executor {
                 let r = rb.borrow();
                 let serial = r.track.serial;
                 self.texs.remove(&serial);
-                let st = formats::renderbuffer_storage(r.internal, &self.st.exts).unwrap_or(Storage::Rgba8);
+                let st = r.storage;
                 if r.w > 0 && r.h > 0 {
                     let tex = io(self.dev.texture(TextureDesc {
+                        array: false,
+                        depth: 1,
+                        three_d: false,
                         width: r.w,
                         height: r.h,
                         levels: 1,
@@ -482,7 +531,7 @@ impl Executor {
             self.texs.remove(&serial);
             return Ok(());
         }
-        let storage = formats::storage_of(b.format, b.ty);
+        let storage = b.storage;
         let cube = tt.faces() == 6;
         let levels = if b.w.is_power_of_two() && b.h.is_power_of_two() && !st_is_depth(storage) { 32 - b.w.max(b.h).leading_zeros() } else { 1 };
         if let Some(g) = self.texs.get(&serial)
@@ -498,6 +547,9 @@ impl Executor {
             return Ok(());
         }
         let tex = io(self.dev.texture(TextureDesc {
+            array: false,
+            depth: 1,
+            three_d: false,
             width: b.w,
             height: b.h,
             levels,
@@ -528,7 +580,7 @@ impl Executor {
 
     #[allow(clippy::too_many_arguments)]
     fn copy_from_read(&mut self, serial: u64, level: u32, face: u32, dx: i32, dy: i32, x: i32, y: i32, w: i32, h: i32) -> Result<(), Lost> {
-        let (sw, sh) = self.st.target_size();
+        let (sw, sh) = self.st.read_size();
         // Recorte del rectangulo de origen al destino de lectura.
         let x0 = x.max(0);
         let y0 = y.max(0);
@@ -566,10 +618,14 @@ impl Executor {
 
     /// Textura de lectura (color 0): serie (0 = lienzo por defecto), nivel y capa.
     fn read_source(&self) -> Option<(u64, u32, u32)> {
-        match &self.st.framebuffer {
+        match &self.st.read_framebuffer {
             None => Some((0, 0, 0)),
-            Some(fb) => match fb.borrow().att[0].as_ref()? {
-                Attachment::Texture { tex, target, level } => Some((tex.borrow().track.serial, *level, face(*target))),
+            Some(fb) => match fb.borrow().att[self.st.fb_read_index(&fb.borrow())?].as_ref()? {
+                Attachment::Texture { tex, target, level, layer } => Some((
+                    tex.borrow().track.serial,
+                    *level,
+                    if *target == TEXTURE_2D || (TEXTURE_CUBE_MAP_POSITIVE_X..=TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(target) { face(*target) } else { *layer },
+                )),
                 Attachment::Renderbuffer(r) => Some((r.borrow().track.serial, 0, 0)),
             },
         }
@@ -583,6 +639,9 @@ impl Executor {
             return Ok(());
         }
         let tex = io(self.dev.texture(TextureDesc {
+            array: false,
+            depth: 1,
+            three_d: false,
             width: w,
             height: h,
             levels: 1,
@@ -600,6 +659,9 @@ impl Executor {
         self.default_color = Some(GpuTex { tex, srv: None, w, h, levels: 1, storage: Storage::Rgba8, cube: false });
         if self.st.attrs.depth || self.st.attrs.stencil {
             self.default_depth = Some(io(self.dev.texture(TextureDesc {
+                array: false,
+                depth: 1,
+                three_d: false,
                 width: w,
                 height: h,
                 levels: 1,
@@ -675,7 +737,7 @@ impl Executor {
 
     fn view_rtv(&mut self, a: &Attachment) -> Result<Option<d3d::Rtv>, Lost> {
         let (serial, level, layer) = match a {
-            Attachment::Texture { tex, target, level } => {
+            Attachment::Texture { tex, target, level, .. } => {
                 self.ensure_texture(tex)?;
                 (tex.borrow().track.serial, *level, face(*target))
             }
@@ -788,7 +850,7 @@ impl Executor {
             vs: &cp.vs,
             ps: &cp.ps,
             layout: None,
-            cbuffers: [&cp.cb, &cp.cb],
+            cbuffers: &[Some(&cp.cb)],
             vs_textures: &[],
             ps_textures: &[],
             vertex_buffers: &[],
@@ -1159,16 +1221,12 @@ impl Executor {
         }
         let default_sampler_key = {
             let dummy = TextureObj {
-                track: rsm_webgl_dummy_track(),
-                target: None,
-                levels: Vec::new(),
                 min_filter: NEAREST,
                 mag_filter: NEAREST,
                 wrap_s: CLAMP_TO_EDGE,
                 wrap_t: CLAMP_TO_EDGE,
-                anisotropy: 1.0,
-                bytes: 0,
-                version: 0,
+                wrap_r: CLAMP_TO_EDGE,
+                ..TextureObj::new(rsm_webgl_dummy_track())
             };
             self.sampler_for(&dummy, 1)?
         };
@@ -1254,7 +1312,7 @@ impl Executor {
             vs: &gp.vs,
             ps: &gp.ps,
             layout: gp.layouts.get(&layout_key),
-            cbuffers: [&gp.cb, &self.dr_cb],
+            cbuffers: &[Some(&gp.cb), Some(&self.dr_cb)],
             vs_textures: &vs_tex,
             ps_textures: &ps_tex,
             vertex_buffers: &vbs,

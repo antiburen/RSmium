@@ -27,13 +27,13 @@ los que fallan por la red se pueden reintentar. Límites por página: 10 000 mó
 
 Workers dedicados (`new Worker(url, {type, name, credentials})`, clásicos y de módulo, desde URL del mismo origen,
 `blob:` y `data:`): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
-32 MiB de heap y 60 s por tarea. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
+64 MiB de heap y 60 s por tarea. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
 que la ventana), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
 `TextEncoder`... (las mismas clases de la ventana, sin las del documento). Toda su red pasa por el `Host` de la página.
 Mensajes con clonado estructurado entre hilos y transferencia de `ArrayBuffer` (sin copia) y `MessagePort` (también entre
 dos workers); errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
 una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
-Límites por página: 16 workers vivos y 512 MiB de heap entre todos (los que pasan del límite reciben `error`); colas de
+Límites por página: 16 workers vivos y 1 GiB de heap entre todos (los que pasan del límite reciben `error`); colas de
 mensajes de 64 MiB o 65 536 mensajes por sentido (el worker espera; la página descarta con aviso). Medido: 8 workers
 arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap. Un `Worker` que nadie escucha ni alcanza se termina
 al recogerlo el GC; los mensajes que esperaban en un puerto viajan con él al transferirlo. web-platform-tests de `workers`
@@ -114,7 +114,13 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
 - `SharedWorker`, service workers y la Cache API (`caches`, `Cache`: faltan de verdad). IndexedDB tiene su propia sección.
 - WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
-- Documento y globales de otras ventanas (ver Marcos, en rsmium); XHR síncrono; `document.write` fuera del análisis.
+- Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
+- Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
+  herencia, pero sin sus miembros propios (`getTotalLength`, `x.baseVal`, `getBBox` de cada tipo...).
+- `DataTransfer` solo para los objetos que crea un script (`new DataTransfer()`): no hay arrastrar y soltar ni portapapeles
+  que los llenen, y `setDragImage` no hace nada.
+- XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,
+  como mucho 60 s o su `timeout`, sin `loadstart` ni `progress`; un fallo de red lanza `NetworkError`.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.

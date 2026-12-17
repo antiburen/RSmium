@@ -369,7 +369,7 @@ fn parse_float(s: &str, es3: bool) -> Option<f32> {
 fn lex(out: &Output) -> Result<Vec<Tk>, Error> {
     let es3 = out.version == Version::Es300;
     let (kw, res) = if es3 { (KW3, RES3) } else { (KW1, RES1) };
-    let max_id = if es3 { limits::MAX_IDENT_ES3 } else { limits::MAX_IDENT_ES1 };
+    let max_id = if es3 || out.webgl2 { limits::MAX_IDENT_ES3 } else { limits::MAX_IDENT_ES1 };
     let mut v = Vec::with_capacity(out.tokens.len() + 1);
     for tok in &out.tokens {
         let s = &*tok.text;
@@ -426,9 +426,22 @@ pub(super) enum Sym {
 #[derive(Default)]
 pub(super) struct Scope {
     pub syms: HashMap<Rc<str>, Sym>,
-    /// Precision por defecto: float, int, sampler2D, samplerCube.
-    pub prec: [Option<Prec>; 4],
+    /// Precision por defecto de cada clase de tipo (ver `prec_key`).
+    pub prec: HashMap<u8, Prec>,
 }
+
+/// Clase de tipo para la precision por defecto: real, entero y cada muestreador.
+fn prec_key(t: Ty) -> Option<u8> {
+    Some(match t.kind {
+        Kind::Vec(Scalar::Float, _) | Kind::Mat(..) => 0,
+        Kind::Vec(Scalar::Int | Scalar::Uint, _) => 1,
+        Kind::Sampler(s) => 10 + (s.dim as u8) * 8 + (s.scalar as u8) * 2 + s.shadow as u8,
+        _ => return None,
+    })
+}
+
+const KEY_2D: u8 = 10;
+const KEY_CUBE: u8 = 10 + 2 * 8;
 
 pub(super) struct P<'a> {
     pub t: Vec<Tk>,
@@ -464,6 +477,7 @@ pub fn parse(out: Output, stage: Stage, opts: &Options) -> R<Shader> {
         version: ver,
         vars: Vec::new(),
         structs: Vec::new(),
+        blocks: Vec::new(),
         funcs: Vec::new(),
         top: Vec::new(),
         main: 0,
@@ -636,9 +650,9 @@ impl P<'_> {
     fn builtin_scope(&mut self) {
         let mut s = Scope::default();
         if self.stage == Stage::Vertex {
-            s.prec = [Some(Prec::High), Some(Prec::High), Some(Prec::Low), Some(Prec::Low)];
+            s.prec = HashMap::from([(0, Prec::High), (1, Prec::High), (KEY_2D, Prec::Low), (KEY_CUBE, Prec::Low)]);
         } else {
-            s.prec = [None, Some(Prec::Medium), Some(Prec::Low), Some(Prec::Low)];
+            s.prec = HashMap::from([(1, Prec::Medium), (KEY_2D, Prec::Low), (KEY_CUBE, Prec::Low)]);
         }
         self.scopes.push(s);
         let v4 = Ty::vec(Scalar::Float, 4);
@@ -708,15 +722,13 @@ impl P<'_> {
 
     /// Precision por defecto de un tipo en el ambito actual.
     fn default_prec(&self, t: Ty) -> Option<Option<Prec>> {
-        let slot = match t.kind {
-            Kind::Vec(Scalar::Float, _) | Kind::Mat(..) => 0,
-            Kind::Vec(Scalar::Int | Scalar::Uint, _) => 1,
-            Kind::Sampler(s) if s.dim == Dim::D2 && !s.shadow && s.scalar == Scalar::Float => 2,
-            Kind::Sampler(s) if s.dim == Dim::Cube && !s.shadow && s.scalar == Scalar::Float => 3,
-            Kind::Sampler(_) => return Some(Some(Prec::Low)),
-            _ => return None,
-        };
-        Some(self.scopes.iter().rev().find_map(|s| s.prec[slot]))
+        let key = prec_key(t)?;
+        let found = self.scopes.iter().rev().find_map(|s| s.prec.get(&key).copied());
+        // GLSL ES 1.00: los muestreadores que no son 2D ni cubo (de extensiones) son lowp.
+        if found.is_none() && key >= 10 && !self.es3() {
+            return Some(Some(Prec::Low));
+        }
+        Some(found)
     }
 
     /// Precision efectiva; error si un real del sombreador de fragmentos no la tiene.
@@ -944,6 +956,14 @@ impl P<'_> {
         }
         let line = self.line();
         let q = self.qualifiers()?;
+        if q.storage == Some("uniform") && matches!(self.peek(), T::Id(_)) && matches!(self.peek_at(1), T::P("{")) {
+            return self.uniform_block(q, line);
+        }
+        // `layout(std140) uniform;`: disposicion por defecto de los bloques (siempre std140).
+        if q.storage == Some("uniform") && self.is_p(";") && self.es3() {
+            self.bump();
+            return Ok(());
+        }
         if !self.at_type() {
             return self.err("syntax error: expected type");
         }
@@ -962,6 +982,103 @@ impl P<'_> {
         })
     }
 
+    /// `uniform Nombre { miembros } instancia[n];` (GLSL ES 3.00).
+    fn uniform_block(&mut self, q: Quals, line: u32) -> R<()> {
+        if !self.es3() {
+            return self.err_at(line, "uniform", "interface blocks are not supported in GLSL ES 1.00");
+        }
+        if self.scopes.len() > 2 {
+            return self.err_at(line, "uniform", "interface blocks must be declared at global scope");
+        }
+        if q.invariant || q.interp.is_some() || q.layout.is_some() {
+            return self.err_at(line, "uniform", "invalid qualifier on an interface block");
+        }
+        let name = self.ident()?;
+        self.check_reserved(&name, line)?;
+        if self.sh.blocks.iter().any(|b| b.name == name) {
+            return self.err_at(line, &name, "redefinition of interface block");
+        }
+        self.expect_p("{")?;
+        let mut fields: Vec<(Rc<str>, Ty, Prec)> = Vec::new();
+        let mut rows = Vec::new();
+        while !self.is_p("}") {
+            let ml = self.line();
+            let mq = self.qualifiers()?;
+            if mq.storage.is_some_and(|s| s != "uniform") || mq.invariant || mq.interp.is_some() || mq.layout.is_some() {
+                return self.err_at(ml, "", "invalid qualifier on an interface block member");
+            }
+            if self.is_kw("struct") {
+                return self.err_at(ml, "struct", "structure definitions cannot be nested inside a block");
+            }
+            let base = self.type_spec()?;
+            if base.kind == Kind::Void || self.sh.contains_sampler(base) {
+                return self.err_at(ml, "", "interface block members cannot be void or samplers");
+            }
+            loop {
+                let fl = self.line();
+                let fname = self.ident()?;
+                self.check_reserved(&fname, fl)?;
+                let mut ty = base;
+                if self.eat_p("[") {
+                    if base.array > 0 {
+                        return self.err("arrays of arrays are not allowed");
+                    }
+                    ty.array = self.array_size()?;
+                    self.expect_p("]")?;
+                }
+                if fields.iter().any(|f| f.0 == fname) {
+                    return self.err_at(fl, &fname, "duplicate field name in interface block");
+                }
+                if fields.len() >= limits::MAX_STRUCT_FIELDS {
+                    return self.err("too many interface block members");
+                }
+                let prec = self.resolve_prec(ty.elem(), mq.prec, fl)?;
+                fields.push((fname, ty, prec));
+                rows.push(mq.row_major.or(q.row_major).unwrap_or(false));
+                if !self.eat_p(",") {
+                    break;
+                }
+            }
+            self.expect_p(";")?;
+        }
+        self.bump();
+        if fields.is_empty() {
+            return self.err_at(line, &name, "interface block must have at least one member");
+        }
+        let mut instance = None;
+        let mut array = 0;
+        if let T::Id(n) = self.peek().clone() {
+            self.bump();
+            self.check_reserved(&n, line)?;
+            instance = Some(n);
+            if self.eat_p("[") {
+                array = self.array_size()?;
+                self.expect_p("]")?;
+            }
+        }
+        self.expect_p(";")?;
+        let sid = self.sh.structs.len() as u32;
+        let bid = self.sh.blocks.len() as u32;
+        self.sh.structs.push(StructDef { name: name.clone(), fields: fields.clone(), hlsl: format!("B{bid}_{name}") });
+        self.sh.blocks.push(Block { name: name.clone(), instance: instance.clone(), array, struct_id: sid, row_major: rows, line });
+        match instance {
+            Some(inst) => {
+                let mut v = P::var(&inst, Ty { kind: Kind::Struct(sid), array }, Storage::Block(bid), Prec::None, line);
+                v.used = false;
+                let id = self.new_var(v)?;
+                self.declare(inst, Sym::Var(id), line)?;
+            }
+            None => {
+                for (i, (fname, ty, prec)) in fields.into_iter().enumerate() {
+                    let v = P::var(&fname, ty, Storage::BlockMember(bid, i as u32), prec, line);
+                    let id = self.new_var(v)?;
+                    self.declare(fname, Sym::Var(id), line)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn precision_stmt(&mut self) -> R<()> {
         let line = self.line();
         self.bump();
@@ -970,16 +1087,17 @@ impl P<'_> {
             return self.err("syntax error: expected precision qualifier");
         }
         let ty = self.type_spec()?;
-        let slot = match ty.kind {
-            Kind::Vec(Scalar::Float, 1) if ty.array == 0 => 0,
-            Kind::Vec(Scalar::Int, 1) if ty.array == 0 => 1,
-            Kind::Sampler(s) if s.dim == Dim::D2 && !s.shadow && s.scalar == Scalar::Float => 2,
-            Kind::Sampler(s) if s.dim == Dim::Cube && !s.shadow && s.scalar == Scalar::Float => 3,
-            Kind::Sampler(_) if self.es3() => 2,
-            _ => return self.err_at(line, "precision", "illegal type argument for default precision qualifier"),
-        };
+        let ok = ty.array == 0
+            && (ty == Ty::FLOAT
+                || ty == Ty::INT
+                || (ty.is_sampler()
+                    && (self.es3() || matches!(ty.kind, Kind::Sampler(s) if !s.shadow && s.scalar == Scalar::Float && matches!(s.dim, Dim::D2 | Dim::Cube)))));
+        if !ok {
+            return self.err_at(line, "precision", "illegal type argument for default precision qualifier");
+        }
+        let slot = prec_key(ty).expect("tipo con precision");
         self.expect_p(";")?;
-        self.scopes.last_mut().expect("hay ambito").prec[slot] = Some(p);
+        self.scopes.last_mut().expect("hay ambito").prec.insert(slot, p);
         Ok(())
     }
 
@@ -1049,7 +1167,9 @@ impl P<'_> {
                                 T::Int(v, _) if v < 1024 => q.layout = Some(v),
                                 _ => return self.err_at(line, "location", "invalid location"),
                             }
-                        } else if !matches!(&*n, "std140" | "shared" | "packed" | "row_major" | "column_major") {
+                        } else if &*n == "row_major" || &*n == "column_major" {
+                            q.row_major = Some(&*n == "row_major");
+                        } else if !matches!(&*n, "std140" | "shared" | "packed") {
                             return self.err_at(line, &n, "invalid layout qualifier");
                         }
                         if !self.eat_p(",") {
@@ -1889,6 +2009,8 @@ pub(super) struct Quals {
     pub prec: Prec,
     pub interp: Option<Interp>,
     pub layout: Option<u32>,
+    /// `layout(row_major)` o `layout(column_major)`.
+    pub row_major: Option<bool>,
 }
 
 pub(super) fn type_keyword(k: &str) -> Option<Ty> {

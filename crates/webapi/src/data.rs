@@ -1222,6 +1222,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .named_getter(|cx, rt, d, name| {
             let Some(k) = storage_kind(cx, d) else { return Ok(None) };
+            // Sin [LegacyOverrideBuiltIns]: una clave no tapa lo que hay en el prototipo
+            // (`sessionStorage.getItem` sigue siendo el metodo aunque haya una clave "getItem").
+            let proto = rt.class_prototype(cx.c().get("Storage"));
+            if rt.has_property(proto, name).map_err(|e| cx.jerr(e))? {
+                return Ok(None);
+            }
             Ok(storage_get(cx, rt, k, name)?.map(|v| rt.string(&v)))
         })
         .named_setter(|cx, rt, d, name, v| {
@@ -1304,7 +1310,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .obj(rt, reg);
     Cls::new(cx, "ReadableStreamDefaultReader")
         .method("read", 0, |cx, rt, call| match reader_stream(cx, rt, call) {
-            Ok(s) => stream_read(cx, rt, s),
+            Ok(s) => {
+                // Leido una vez, el cuerpo de una respuesta ya no se puede leer de otra forma.
+                cx.slot_set(rt, s, "disturbed", Value::TRUE)?;
+                stream_read(cx, rt, s)
+            }
             Err(e) => resolved(cx, rt, Err(e)),
         })
         .method("releaseLock", 0, |cx, rt, call| {
@@ -1369,14 +1379,23 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
                d(p, Symbol.iterator, p.entries); d(p, 'forEach', function (cb, thisArg) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) apply(cb, thisArg, [a[i][1], a[i][0], this]); }); }\
              const RS = ReadableStream.prototype; d(RS, Symbol.asyncIterator, async function* () { const r = this.getReader(); try { for (;;) { const x = await r.read(); if (x.done) return; yield x.value; } } finally { r.releaseLock(); } });\
              return { u8: b => new U8(b), copyBytesPrefix: (dst, src) => { const s = new U8(src); apply(set, new U8(apply(buf, dst, []), apply(off, dst, []), apply(len, dst, [])), [s]); },\
-               shift: a => apply(shift, a, []), hasIterator: o => typeof o[Symbol.iterator] === 'function' }; })()",
+               shift: a => apply(shift, a, []), hasIterator: o => typeof o[Symbol.iterator] === 'function',\
+               drainBody: (() => { const gr = RS.getReader, rd = ReadableStreamDefaultReader.prototype.read, then = Promise.prototype.then;\
+                 return (s, how, ct) => { const r = apply(gr, s, []), parts = []; let n = 0;\
+                   const step = () => apply(then, apply(rd, r, []), [x => { if (x.done) { const u = new U8(n); let o = 0; for (const p of parts) { apply(set, u, [p, o]); o += p.length; }\
+                     const resp = new Response(u, { headers: ct ? { 'content-type': ct } : {} }); return [resp.text, resp.arrayBuffer, resp.json, resp.blob, resp.bytes, resp.formData][how].call(resp); }\
+                     const c = new U8(x.value); parts.push(c); n += c.length; return step(); }]);\
+                   return step(); }; })() }; })()",
             "rsm:data",
         )
         .map_err(|e| cx.jerr(e))?;
-    for name in ["u8", "copyBytesPrefix", "shift", "hasIterator"] {
+    for name in ["u8", "copyBytesPrefix", "shift", "hasIterator", "drainBody"] {
         let v = rt.get_property(f, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }
     rt.eval(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
+    if !crate::worker::is_worker(cx) {
+        rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
+    }
     Ok(())
 }

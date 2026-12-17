@@ -45,6 +45,8 @@ pub mod limits {
     pub const MAX_COOKIE_STRING: usize = 1 << 20;
     pub const MAX_STORAGE_ITEM: usize = 5 << 20;
     pub const MAX_FIND_TEXT: usize = 1024;
+    /// Codigo de una orden `js` del modo de prueba.
+    pub const MAX_TEST_CODE: usize = 64 << 10;
     pub const MAX_INPUT_TEXT: usize = 4096;
     pub const MAX_FONT_FILES: u32 = 8192;
     /// Cambios de hora de la zona del usuario que se envian al renderer.

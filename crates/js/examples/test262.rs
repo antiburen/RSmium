@@ -17,7 +17,7 @@ use std::time::Duration;
 
 /// Caracteristicas declaradas como no soportadas por el motor.
 const UNSUPPORTED: &[&str] = &[
-    "Atomics", "SharedArrayBuffer", "FinalizationRegistry", "Temporal", "ShadowRealm", "iterator-helpers", "set-methods", "resizable-arraybuffer",
+    "Atomics", "SharedArrayBuffer", "Temporal", "ShadowRealm", "iterator-helpers", "set-methods", "resizable-arraybuffer",
     "arraybuffer-transfer", "decorators", "explicit-resource-management", "Float16Array", "json-parse-with-source", "RegExp.escape", "regexp-modifiers",
     "regexp-duplicate-named-groups", "promise-try", "Array.fromAsync", "Math.sumPrecise", "uint8array-base64", "source-phase-imports", "import-defer",
     "Error.isError", "iterator-sequencing", "upsert", "tail-call-optimization",

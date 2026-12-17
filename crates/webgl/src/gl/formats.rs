@@ -12,16 +12,53 @@ pub enum Storage {
     Rgba32F,
     Depth16,
     Depth24Stencil8,
+    // Los de WebGL 2 (ver `formats2`).
+    Srgb8A8,
+    R8,
+    Rg8,
+    R8Snorm,
+    Rg8Snorm,
+    Rgba8Snorm,
+    R16F,
+    Rg16F,
+    R32F,
+    Rg32F,
+    R11G11B10F,
+    Rgb10A2,
+    Rgb10A2U,
+    Rgb9E5,
+    R8I,
+    R8U,
+    Rg8I,
+    Rg8U,
+    Rgba8I,
+    Rgba8U,
+    R16I,
+    R16U,
+    Rg16I,
+    Rg16U,
+    Rgba16I,
+    Rgba16U,
+    R32I,
+    R32U,
+    Rg32I,
+    Rg32U,
+    Rgba32I,
+    Rgba32U,
+    Depth32F,
+    Depth32FStencil8,
 }
 
 impl Storage {
     pub fn bytes(self) -> u32 {
+        use Storage::*;
         match self {
-            Storage::Rgba8 => 4,
-            Storage::Rgba16F => 8,
-            Storage::Rgba32F => 16,
-            Storage::Depth16 => 2,
-            Storage::Depth24Stencil8 => 4,
+            R8 | R8Snorm | R8I | R8U => 1,
+            Depth16 | Rg8 | Rg8Snorm | R16F | Rg8I | Rg8U | R16I | R16U => 2,
+            Rgba8 | Srgb8A8 | Rgba8Snorm | Depth24Stencil8 | Depth32F | Rg16F | R32F | R11G11B10F | Rgb10A2 | Rgb10A2U | Rgb9E5 | Rgba8I | Rgba8U | Rg16I
+            | Rg16U | R32I | R32U => 4,
+            Rgba16F | Rg32F | Rgba16I | Rgba16U | Rg32I | Rg32U | Depth32FStencil8 => 8,
+            Rgba32F | Rgba32I | Rgba32U => 16,
         }
     }
 }

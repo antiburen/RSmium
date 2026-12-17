@@ -134,6 +134,10 @@ fn almacenamiento_y_cookies() {
         eq(localStorage.key(0), 'a'); delete localStorage.a; eq(localStorage.getItem('a'), null); sessionStorage.x = 'y'; eq(sessionStorage.x, 'y');
         throws(() => localStorage.setItem('big', 'x'.repeat(10000)), 'QuotaExceededError');
         eq(Object.keys(localStorage).join(), 'b');
+        // Una clave con el nombre de un metodo no lo tapa (asi lo dejan algunos scripts de prensa).
+        sessionStorage.getItem = 'x'; sessionStorage.setItem('key', 'k'); eq(typeof sessionStorage.getItem, 'function');
+        eq(sessionStorage.getItem('getItem'), 'x'); eq(typeof sessionStorage.key, 'function'); eq(sessionStorage.getItem('key'), 'k');
+        sessionStorage.clear();
         document.cookie = 'k=v; Path=/'; document.cookie = 'z=1'; eq(document.cookie, 'k=v; z=1');
         document.cookie = 'mal=\u0001';
         "#,
@@ -206,4 +210,25 @@ fn clonar_una_respuesta_que_aun_llega() {
     w.run_tasks(10);
     js(&mut w, "1");
     assert_eq!(js(&mut w, "log.sort().join('|')"), "abortada:AbortError|copia:7|original:{\"k\":7}|otra:7");
+}
+
+#[test]
+fn mirar_body_no_consume_la_respuesta() {
+    // Apollo comprueba `response.body` antes de leer con `text()`: mirar el flujo no lo gasta.
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        fetch('api').then(r => { log.push('usado:' + r.bodyUsed + ':' + (typeof r.body.getReader)); return r.text().then(t => log.push('texto:' + t + ':' + r.bodyUsed)); }).catch(e => log.push('error:' + e.message));
+        fetch('otra').then(r => { const rd = r.body.getReader(); log.push('leido:' + r.bodyUsed); return r.text(); }).catch(e => log.push('bloqueado:' + e.name));
+        "#,
+    );
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    for (id, _) in &reqs {
+        respond(&mut w, *id, 200, "text/plain", b"hola mundo");
+    }
+    w.run_tasks(20);
+    js(&mut w, "1");
+    assert_eq!(js(&mut w, "log.sort().join('|')"), "bloqueado:TypeError|leido:false|texto:hola mundo:true|usado:false:function");
 }

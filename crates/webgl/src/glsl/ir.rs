@@ -134,6 +134,21 @@ impl Ty {
     }
 }
 
+/// Bloque de uniformes (GLSL ES 3.00). La disposicion es siempre `std140` (WebGL 2 trata
+/// `shared` y `packed` igual).
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub name: Rc<str>,
+    pub instance: Option<Rc<str>>,
+    /// Elementos de una matriz de bloques (0: no lo es).
+    pub array: u32,
+    /// Estructura con los miembros (tipo de la instancia).
+    pub struct_id: u32,
+    /// Miembros guardados por filas (`layout(row_major)`).
+    pub row_major: Vec<bool>,
+    pub line: u32,
+}
+
 /// Definicion de una estructura.
 #[derive(Clone, Debug)]
 pub struct StructDef {
@@ -185,6 +200,11 @@ pub enum Storage {
     ParamOut,
     ParamInOut,
     Builtin(Builtin),
+    /// Instancia de un bloque de uniformes (`uniform B { ... } b;`): su tipo es la estructura
+    /// del bloque.
+    Block(u32),
+    /// Miembro de un bloque sin nombre de instancia: (bloque, miembro).
+    BlockMember(u32, u32),
 }
 
 /// Interpolacion de un `varying` (GLSL ES 3.00).
@@ -430,6 +450,7 @@ pub struct Shader {
     pub version: Version,
     pub vars: Vec<Var>,
     pub structs: Vec<StructDef>,
+    pub blocks: Vec<Block>,
     pub funcs: Vec<Func>,
     pub top: Vec<Top>,
     pub main: FnId,
