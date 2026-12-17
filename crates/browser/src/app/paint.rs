@@ -32,6 +32,8 @@ fn copy_rows(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: us
 /// Lo mas que se sigue viendo el documento anterior mientras la pagina nueva no pinta (el
 /// mismo tope con que el renderer retiene el primer pintado).
 const HOLD: std::time::Duration = std::time::Duration::from_secs(5);
+/// Tras un fallo del proceso de GPU con una ventana, lo que tarda en volver a intentarse.
+const GPU_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl BrowserWindow {
     /// Pinta lo danado y lo presenta.
@@ -42,6 +44,7 @@ impl BrowserWindow {
         if !self.full_damage && self.damage.is_empty() && self.page_damage.is_empty() {
             return;
         }
+        self.sync_gpu(sh);
         self.third_party = super::pages::third_party_state(self, sh);
         self.compute_layout(sh.profile.settings.show_bookmarks_bar, sh.profile.settings.show_home_button, sh.has_downloads(self.incognito));
         let full = SRect::new(0, 0, self.w as i32, self.h as i32);
@@ -50,7 +53,11 @@ impl BrowserWindow {
             (View::Web, Some(page)) => sh.procs.content(page).filter(|i| (i.width, i.height) == (cw, ch)).cloned(),
             _ => None,
         };
-        let mut ui: Vec<SRect> = if self.full_damage || !self.win.has_surface(self.w, self.h) { vec![full] } else { self.damage.iter().filter_map(|r| r.intersect(&full)).collect() };
+        let has_surface = match &self.gpu {
+            Some(g) => g.has_surface(self.w, self.h),
+            None => self.win.has_surface(self.w, self.h),
+        };
+        let mut ui: Vec<SRect> = if self.full_damage || !has_surface { vec![full] } else { self.damage.iter().filter_map(|r| r.intersect(&full)).collect() };
         // Lo que solo cambio en la pagina se copia tal cual, salvo donde la interfaz tapa.
         let zones = std::mem::take(&mut self.page_damage);
         let mut direct: Vec<SRect> = Vec::new();
@@ -74,7 +81,8 @@ impl BrowserWindow {
         let stride = self.w as usize * 4;
         let page = self.tab().page;
         let videos = page.map_or(&[][..], |p| sh.procs.videos(p));
-        let _ = self.win.draw(self.w, self.h, &changed, |px| {
+        let (w, h) = (self.w, self.h);
+        let paint = |px: &mut [u8]| {
             if let Some(img) = &content {
                 for r in &direct {
                     // Un video tapa toda la zona: se compone directamente, sin copiar antes.
@@ -89,10 +97,69 @@ impl BrowserWindow {
             }
             if let Some(list) = &list {
                 let irects: Vec<rsm_gfx::IRect> = ui.iter().map(|r| rsm_gfx::IRect::new(r.x, r.y, r.width, r.height)).collect();
-                sh.raster.render(list, px, self.w, self.h, stride, &irects);
+                sh.raster.render(list, px, w, h, stride, &irects);
             }
-        });
+        };
+        match &mut self.gpu {
+            Some(g) => {
+                if g.draw(w, h, &changed, &[], paint).is_err() {
+                    // El proceso de GPU fallo o no llego a tiempo: de vuelta a GDI en el acto,
+                    // repintando todo, y otro intento dentro de un rato.
+                    self.gpu = None;
+                    self.gpu_retry = Some(Instant::now() + GPU_RETRY);
+                    self.full_damage = true;
+                    self.win.request_redraw();
+                }
+            }
+            None => {
+                let _ = self.win.draw(w, h, &changed, paint);
+            }
+        }
         self.last_paint = Some(Instant::now());
+    }
+
+    /// El proceso de GPU de esta ventana: incognito tiene el suyo.
+    pub fn gpu_host<'a>(&self, sh: &'a Shared) -> &'a crate::host::gpu::GpuHost {
+        if self.incognito { &sh.procs.gpu_incognito } else { &sh.procs.gpu }
+    }
+
+    /// Si hay algo pendiente con el proceso de GPU que requiera pasar por `paint`.
+    pub fn gpu_needs_paint(&self, sh: &Shared) -> bool {
+        self.gpu_pending.is_some()
+            || self.gpu.as_ref().is_some_and(|g| !g.alive())
+            || (self.gpu.is_none() && self.gpu_epoch != Some(self.gpu_host(sh).epoch()))
+            || self.gpu_retry.is_some_and(|t| Instant::now() >= t)
+    }
+
+    /// Pasa a presentar por el proceso de GPU cuando esta disponible, y vuelve a GDI si muere.
+    /// Nunca espera: la superficie se pide y se usa cuando llega.
+    fn sync_gpu(&mut self, sh: &Shared) {
+        use crate::host::gpu::{GpuPending, PendingState};
+        let host = self.gpu_host(sh);
+        if self.incognito {
+            host.ensure_started();
+        }
+        if self.gpu.as_ref().is_some_and(|g| !g.alive()) {
+            self.gpu = None;
+            self.full_damage = true;
+        }
+        if let Some(p) = self.gpu_pending.take() {
+            match p.poll(&self.win) {
+                PendingState::Ready(g) => {
+                    self.gpu = Some(g);
+                    self.full_damage = true;
+                }
+                PendingState::Waiting(p) => self.gpu_pending = Some(p),
+                PendingState::Failed => self.gpu_retry = Some(Instant::now() + GPU_RETRY),
+            }
+        }
+        let epoch = host.epoch();
+        let due = self.gpu_retry.is_none_or(|t| Instant::now() >= t);
+        if self.gpu.is_none() && self.gpu_pending.is_none() && due && (self.gpu_epoch != Some(epoch) || self.gpu_retry.is_some()) {
+            self.gpu_epoch = Some(epoch);
+            self.gpu_retry = None;
+            self.gpu_pending = GpuPending::request(host, &self.win);
+        }
     }
 
     /// Lista de dibujo de la ventana entera, con la pagina debajo de la interfaz.

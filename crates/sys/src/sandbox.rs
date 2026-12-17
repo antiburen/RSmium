@@ -40,6 +40,31 @@ const MITIGATIONS_2: u64 = (1 << 12) // MODULE_TAMPERING_PROTECTION_ALWAYS_ON
     | (1 << 16) // RESTRICT_INDIRECT_BRANCH_PREDICTION_ALWAYS_ON
     | (1 << 24); // SPECULATIVE_STORE_BYPASS_DISABLE_ALWAYS_ON
 
+/// Modo de error de todo proceso aislado: SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+/// SEM_NOOPENFILEERRORBOX. Sin el, cuando la politica de firmas bloquea una DLL que otro
+/// programa inyecta (p. ej. la captura de pantalla de un controlador), o el proceso falla,
+/// Windows muestra un dialogo modal en el escritorio del usuario y el hilo espera respuesta.
+pub const QUIET_ERROR_MODE: u32 = 0x0001 | 0x0002 | 0x8000;
+
+/// Pone el modo de error silencioso en este proceso (los hijos aislados lo llaman al arrancar;
+/// ademas lo heredan de [`launch`]).
+pub fn quiet_errors() {
+    k32::SetErrorMode(k32::GetErrorMode() | QUIET_ERROR_MODE);
+}
+
+/// Diagnostico para las pruebas de aislamiento: intenta cargar `name` desde System32 y la
+/// descarga en el acto. Con «solo binarios de Microsoft», una DLL de otro fabricante falla
+/// (0xC0000428 traducido a error de Win32) sin dialogo si el modo de error es el silencioso.
+pub fn try_load_system_dll(name: &str) -> io::Result<()> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "nombre de biblioteca invalido"));
+    }
+    let m = w32::load_system_library(name)?;
+    // SAFETY: modulo recien cargado por este codigo; nadie mas lo usa.
+    unsafe { k32::FreeLibrary(m) };
+    Ok(())
+}
+
 /// Perfil de aislamiento de un proceso de medios.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaProfile {
@@ -79,10 +104,42 @@ pub fn verify_current_media(profile: MediaProfile) -> io::Result<SandboxStatus> 
         && s.dynamic_code_prohibited
         && s.strict_handle_checks
         && s.extension_points_disabled
+        && s.quiet_errors
         && s.no_remote_images
         && s.child_processes_blocked
         && s.microsoft_signed_only;
     if ok { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso de medios no aislado: {s:?}"))) }
+}
+
+/// Configuracion del proceso de GPU: el perfil de medios estricto (sandbox del renderer mas
+/// `registryRead`) con las llamadas al sistema de win32k permitidas. Direct3D llega al nucleo
+/// grafico por ellas: sin win32k no se crea ningun dispositivo, ni WARP; sin `registryRead` no
+/// se encuentra el controlador. Todo lo demas se conserva: LPAC, token restringido, integridad
+/// baja, solo binarios de Microsoft, sin codigo dinamico, sin procesos hijos y el job sin
+/// portapapeles ni handles de ventanas ajenas (medido en `docs/GPU.md`).
+pub fn gpu_config() -> SandboxConfig {
+    let mut c = media_config(MediaProfile::Strict);
+    c.app_container = "RSmium.Gpu".into();
+    c.relax.win32k = true;
+    c
+}
+
+/// Como [`verify_current`], para el proceso de GPU: todo menos win32k desactivado.
+pub fn verify_current_gpu() -> io::Result<SandboxStatus> {
+    let s = current_status()?;
+    let ok = s.app_container
+        && s.restricted_token
+        && s.integrity_rid <= 0x1000
+        && s.in_job
+        && !s.win32k_disabled
+        && s.dynamic_code_prohibited
+        && s.strict_handle_checks
+        && s.extension_points_disabled
+        && s.quiet_errors
+        && s.no_remote_images
+        && s.child_processes_blocked
+        && s.microsoft_signed_only;
+    if ok { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso de GPU no aislado: {s:?}"))) }
 }
 
 /// Si este proceso puede leer el registro del usuario (`true`) o el de la maquina (`false`).
@@ -737,6 +794,10 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     si.lpAttributeList = attrs.ptr();
     // SAFETY: se rellena por CreateProcessAsUserW.
     let mut pi: k32::PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // El hijo hereda el modo de error del padre al crearse: se pone el silencioso solo durante
+    // la creacion (bajo SPAWN_LOCK), para que ningun fallo de carga anterior a su primera
+    // instruccion abra un dialogo.
+    let parent_mode = k32::SetErrorMode(k32::GetErrorMode() | QUIET_ERROR_MODE);
     // SAFETY: todos los punteros (lineas de comando, entorno, atributos y lo que estos
     // referencian) viven durante la llamada; el token es una restriccion del token propio.
     let ok = unsafe {
@@ -755,6 +816,7 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
         )
     };
     let create_err = io::Error::last_os_error();
+    k32::SetErrorMode(parent_mode);
     drop(attrs);
     drop(inheritable);
     drop(guard);
@@ -812,6 +874,7 @@ static CHANNEL_TAKEN: AtomicBool = AtomicBool::new(false);
 
 /// Toma el canal heredado del padre. Solo funciona una vez por proceso.
 pub fn child_channel(limits: Limits) -> io::Result<Channel> {
+    quiet_errors();
     let v = std::env::var(ENV_IPC).map_err(|_| io::Error::new(io::ErrorKind::NotFound, "sin canal heredado"))?;
     let value: usize = v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "valor de canal invalido"))?;
     if value == 0 || CHANNEL_TAKEN.swap(true, Ordering::AcqRel) {
@@ -848,6 +911,8 @@ pub struct SandboxStatus {
     pub force_relocate_images: bool,
     pub high_entropy_aslr: bool,
     pub font_loading_disabled: bool,
+    /// Modo de error sin dialogos ([`QUIET_ERROR_MODE`]).
+    pub quiet_errors: bool,
 }
 
 fn policy(p: i32) -> u32 {
@@ -887,6 +952,7 @@ pub fn current_status() -> io::Result<SandboxStatus> {
         force_relocate_images: aslr & 2 != 0,
         high_entropy_aslr: aslr & 4 != 0,
         font_loading_disabled: policy(k32::ProcessFontDisablePolicy) & 1 != 0,
+        quiet_errors: k32::GetErrorMode() & QUIET_ERROR_MODE == QUIET_ERROR_MODE,
     })
 }
 
@@ -902,6 +968,7 @@ pub fn verify_current() -> io::Result<SandboxStatus> {
         && s.dynamic_code_prohibited
         && s.strict_handle_checks
         && s.extension_points_disabled
+        && s.quiet_errors
         && s.no_remote_images
         && s.child_processes_blocked;
     if ok { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso no aislado: {s:?}"))) }

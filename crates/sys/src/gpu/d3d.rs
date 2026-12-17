@@ -36,7 +36,7 @@ const D3D11_CREATE_DEVICE_VIDEO_SUPPORT: u32 = 0x800;
 const D3D11_SDK_VERSION: u32 = 7;
 const FEATURE_LEVELS: [u32; 4] = [0xb100, 0xb000, 0xa100, 0xa000];
 pub(crate) const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87;
-const DXGI_FORMAT_NV12: u32 = 103;
+pub(super) const DXGI_FORMAT_NV12: u32 = 103;
 const D3D11_USAGE_DEFAULT: u32 = 0;
 const D3D11_USAGE_STAGING: u32 = 3;
 const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
@@ -53,18 +53,18 @@ const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct TEXTURE2D_DESC {
-    Width: u32,
-    Height: u32,
-    MipLevels: u32,
-    ArraySize: u32,
-    Format: u32,
-    SampleCount: u32,
-    SampleQuality: u32,
-    Usage: u32,
-    BindFlags: u32,
-    CPUAccessFlags: u32,
-    MiscFlags: u32,
+pub(super) struct TEXTURE2D_DESC {
+    pub(super) Width: u32,
+    pub(super) Height: u32,
+    pub(super) MipLevels: u32,
+    pub(super) ArraySize: u32,
+    pub(super) Format: u32,
+    pub(super) SampleCount: u32,
+    pub(super) SampleQuality: u32,
+    pub(super) Usage: u32,
+    pub(super) BindFlags: u32,
+    pub(super) CPUAccessFlags: u32,
+    pub(super) MiscFlags: u32,
 }
 
 #[repr(C)]
@@ -75,27 +75,27 @@ struct MAPPED_SUBRESOURCE {
 }
 
 #[repr(C)]
-struct VIEWPORT {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    min_depth: f32,
-    max_depth: f32,
+pub(super) struct VIEWPORT {
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
+    pub(super) min_depth: f32,
+    pub(super) max_depth: f32,
 }
 
 #[repr(C)]
-struct SAMPLER_DESC {
-    Filter: u32,
-    AddressU: u32,
-    AddressV: u32,
-    AddressW: u32,
-    MipLODBias: f32,
-    MaxAnisotropy: u32,
-    ComparisonFunc: u32,
-    BorderColor: [f32; 4],
-    MinLOD: f32,
-    MaxLOD: f32,
+pub(super) struct SAMPLER_DESC {
+    pub(super) Filter: u32,
+    pub(super) AddressU: u32,
+    pub(super) AddressV: u32,
+    pub(super) AddressW: u32,
+    pub(super) MipLODBias: f32,
+    pub(super) MaxAnisotropy: u32,
+    pub(super) ComparisonFunc: u32,
+    pub(super) BorderColor: [f32; 4],
+    pub(super) MinLOD: f32,
+    pub(super) MaxLOD: f32,
 }
 
 #[repr(C)]
@@ -113,7 +113,7 @@ struct ADAPTER_DESC1 {
     Flags: u32,
 }
 
-fn invalid(what: &'static str) -> io::Error {
+pub(super) fn invalid(what: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, what)
 }
 
@@ -135,13 +135,16 @@ pub struct AdapterInfo {
     pub device_id: u32,
     pub dedicated_video_memory: u64,
     pub software: bool,
+    /// Version del controlador de modo usuario (cuatro numeros de 16 bits, como
+    /// 32.0.16.2147), o 0 si el sistema no la da.
+    pub driver_version: u64,
 }
 
 /// Dispositivo Direct3D 11 con su contexto inmediato. El contexto no admite hilos a la vez:
 /// el tipo se puede mover de hilo pero no compartir.
 pub struct Device {
-    device: ComPtr,
-    context: ComPtr,
+    pub(super) device: ComPtr,
+    pub(super) context: ComPtr,
     level: u32,
     _not_sync: PhantomData<Cell<()>>,
 }
@@ -167,7 +170,7 @@ impl Texture {
     }
 }
 
-fn desc(tex: &ComPtr) -> TEXTURE2D_DESC {
+pub(super) fn desc(tex: &ComPtr) -> TEXTURE2D_DESC {
     let mut d = TEXTURE2D_DESC::default();
     // SAFETY: ID3D11Texture2D::GetDesc es la posicion 10 (DeviceChild 3-6, Resource 7-9).
     unsafe { com_call!(tex.as_ptr(), 10, fn(*mut TEXTURE2D_DESC), &mut d) };
@@ -317,7 +320,12 @@ impl Device {
         let mut d: ADAPTER_DESC1 = unsafe { std::mem::zeroed() };
         // SAFETY: IDXGIAdapter1::GetDesc1 es la posicion 10.
         hr_check(unsafe { com_call!(adapter.as_ptr(), 10, fn(*mut ADAPTER_DESC1) -> HRESULT, &mut d) })?;
+        let mut version = 0i64;
+        // SAFETY: IDXGIAdapter::CheckInterfaceSupport es la posicion 9; con IDXGIDevice devuelve
+        // la version del controlador de modo usuario.
+        let hr = unsafe { com_call!(adapter.as_ptr(), 9, fn(*const GUID, *mut i64) -> HRESULT, &IID_IDXGIDEVICE, &mut version) };
         Ok(AdapterInfo {
+            driver_version: if hr >= 0 { version as u64 } else { 0 },
             description: w32::from_wide(&d.Description),
             vendor_id: d.VendorId,
             device_id: d.DeviceId,
@@ -345,7 +353,7 @@ impl Device {
         })
     }
 
-    fn new_texture(&self, d: &TEXTURE2D_DESC) -> io::Result<Texture> {
+    pub(super) fn new_texture(&self, d: &TEXTURE2D_DESC) -> io::Result<Texture> {
         let mut t = std::ptr::null_mut();
         // SAFETY: CreateTexture2D es la posicion 5; sin datos iniciales; `t` recibe una referencia.
         let tex = unsafe { ComPtr::from_out(com_call!(self.device.as_ptr(), 5, fn(*const TEXTURE2D_DESC, *const c_void, *mut *mut c_void) -> HRESULT, d, std::ptr::null(), &mut t), t)? };
@@ -397,6 +405,40 @@ impl Device {
         // que ocupa `need` bytes de `pixels` con este paso.
         unsafe {
             com_call!(self.context.as_ptr(), 48, fn(*mut c_void, u32, *const c_void, *const c_void, u32, u32), tex.tex.as_ptr(), 0, std::ptr::null(), pixels.as_ptr().cast(), stride as u32, 0)
+        };
+        Ok(())
+    }
+
+    /// Sube a `tex` la zona `(x, y, w, h)` de una imagen BGRA que esta en memoria compartida a
+    /// partir de `offset`, con `stride` bytes por fila (la imagen entera es del tamano de la
+    /// textura). Otro proceso puede estar escribiendo: como mucho salen pixeles mezclados.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_rect_shared(&self, tex: &Texture, shm: &crate::ipc::SharedMemory, offset: usize, stride: usize, x: u32, y: u32, w: u32, h: u32) -> io::Result<()> {
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let (r, b) = (x.checked_add(w), y.checked_add(h));
+        if r.is_none_or(|r| r > tex.width) || b.is_none_or(|b| b > tex.height) || stride < tex.width as usize * 4 || u32::try_from(stride).is_err() {
+            return Err(invalid("zona fuera de la textura"));
+        }
+        let first = offset.checked_add(y as usize * stride + x as usize * 4).ok_or_else(|| invalid("desplazamiento"))?;
+        let span = (h as usize - 1) * stride + w as usize * 4;
+        shm.check_range(first, span)?;
+        #[repr(C)]
+        struct Box3 {
+            left: u32,
+            top: u32,
+            front: u32,
+            right: u32,
+            bottom: u32,
+            back: u32,
+        }
+        let bx = Box3 { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+        // SAFETY: UpdateSubresource (48) lee `h` filas de `w * 4` bytes con paso `stride` desde
+        // `first`, rango comprobado dentro de la vista mapeada, que vive mientras `shm`. La GPU
+        // solo copia bytes: que otro proceso los cambie a la vez no rompe nada en este.
+        unsafe {
+            com_call!(self.context.as_ptr(), 48, fn(*mut c_void, u32, *const Box3, *const c_void, u32, u32), tex.tex.as_ptr(), 0, &bx, shm.base_ptr().add(first).cast(), stride as u32, 0)
         };
         Ok(())
     }
@@ -489,7 +531,7 @@ impl Device {
         Ok((out, src.Width, src.Height))
     }
 
-    fn render_target(&self, tex: &Texture) -> io::Result<ComPtr> {
+    pub(super) fn render_target(&self, tex: &Texture) -> io::Result<ComPtr> {
         let mut v = std::ptr::null_mut();
         // SAFETY: CreateRenderTargetView es la posicion 9; descripcion nula = la del recurso.
         unsafe { ComPtr::from_out(com_call!(self.device.as_ptr(), 9, fn(*mut c_void, *const c_void, *mut *mut c_void) -> HRESULT, tex.tex.as_ptr(), std::ptr::null(), &mut v), v) }

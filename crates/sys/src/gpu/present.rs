@@ -174,6 +174,15 @@ impl SurfaceProducer {
     pub fn present(&self, vsync: bool) -> io::Result<()> {
         present(&self.swap, vsync)
     }
+
+    /// Cambia el tamano de los buffers; el handle y quien lo muestra siguen igual. No puede
+    /// quedar ninguna referencia a un buffer anterior.
+    pub fn resize(&self, width: u32, height: u32) -> io::Result<()> {
+        swap_desc(width, height)?;
+        // SAFETY: IDXGISwapChain::ResizeBuffers es la posicion 13; 0 buffers y formato
+        // desconocido conservan los actuales.
+        hr_check(unsafe { com_call!(self.swap.as_ptr(), 13, fn(u32, u32, u32, u32, u32) -> HRESULT, 0, width, height, 0, 0) })
+    }
 }
 
 /// Muestra en una ventana propia la superficie que otro proceso produce con

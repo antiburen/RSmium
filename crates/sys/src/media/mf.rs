@@ -291,6 +291,17 @@ impl Packet {
         Ok(Packet { stream, time, keyframe, sample })
     }
 
+    /// Copia de los bytes comprimidos (para decodificarlos en otro proceso).
+    pub fn to_vec(&self) -> io::Result<Vec<u8>> {
+        let b = sample_buffer(&self.sample)?;
+        with_buffer(&b, <[u8]>::to_vec)
+    }
+
+    /// Duracion en unidades de 100 ns (0 si no la tiene).
+    pub fn duration(&self) -> i64 {
+        sample_time(&self.sample).1.max(0)
+    }
+
     /// Bytes comprimidos de la muestra.
     pub fn size(&self) -> usize {
         let mut n = 0u32;
@@ -496,6 +507,16 @@ impl Demuxer {
         hr_check(unsafe { com_call!(self.reader.as_ptr(), 8, fn(*const GUID, *const PROPVARIANT) -> HRESULT, &com::GUID_NULL, &pv) })
     }
 
+    /// Lo que hace falta para abrir el flujo de video `index` en otro proceso con
+    /// [`VideoDecoder::h264`]: codec, tamano y SPS/PPS con codigos de inicio (las muestras que
+    /// entrega el demultiplexador del sistema ya los llevan).
+    pub fn video_config(&self, index: u32) -> io::Result<(Codec, u32, u32, Vec<u8>)> {
+        let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;
+        let t = self.native_type(index)?;
+        let seq = Attrs(&t).blob(&MF_MT_MPEG_SEQUENCE_HEADER, 64 << 10).unwrap_or_default();
+        Ok((info.codec, info.width, info.height, seq))
+    }
+
     /// Decodificador de video para el flujo `index`.
     pub fn video_decoder(&self, index: u32) -> io::Result<VideoDecoder> {
         let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;
@@ -525,14 +546,7 @@ impl Demuxer {
             return Err(invalid("tamano de video no admitido"));
         }
         let (dll, clsid) = info.codec.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "codec de video sin decodificador"))?;
-        let api = com::MfplatDxgi::get()?;
-        com::mf_startup()?;
-        let (mut token, mut m) = (0u32, std::ptr::null_mut());
-        // SAFETY: salidas escribibles; `m` recibe una referencia.
-        let manager = unsafe { ComPtr::from_out((api.MFCreateDXGIDeviceManager)(&mut token, &mut m), m)? };
-        // SAFETY: IMFDXGIDeviceManager::ResetDevice es la posicion 7; el dispositivo se creo con
-        // soporte de video y proteccion multihilo.
-        hr_check(unsafe { com_call!(manager.as_ptr(), 7, fn(*mut c_void, u32) -> HRESULT, device.raw().as_ptr(), token) })?;
+        let manager = dxgi_manager(device)?;
         let mft = Transform::create_full(dll, &clsid, &self.native_type(index)?, |_| {}, Some(&manager))?;
         let mut d = VideoDecoder { mft, gpu: Some(manager), format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
         d.negotiate()?;
@@ -796,6 +810,20 @@ impl VideoFrame {
         self.dxgi_buffer().is_some()
     }
 
+    /// Copia un fotograma que esta en la GPU a una textura propia del mismo dispositivo, sin
+    /// pasar por la CPU, y deja libre la superficie del decodificador al soltar el fotograma.
+    pub fn copy_to_gpu(&self, device: &crate::gpu::Device, dst: &crate::gpu::VideoTexture) -> io::Result<()> {
+        let buffer = self.dxgi_buffer().ok_or_else(|| invalid("el fotograma no esta en la GPU"))?;
+        let (mut t, mut sub) = (std::ptr::null_mut(), 0u32);
+        // SAFETY: IMFDXGIBuffer::GetResource (3) e IMFDXGIBuffer::GetSubresourceIndex (4).
+        let tex = unsafe {
+            let tex = ComPtr::from_out(com_call!(buffer.as_ptr(), 3, fn(*const GUID, *mut *mut c_void) -> HRESULT, &crate::gpu::IID_TEXTURE2D, &mut t), t)?;
+            hr_check(com_call!(buffer.as_ptr(), 4, fn(*mut u32) -> HRESULT, &mut sub))?;
+            tex
+        };
+        device.copy_nv12(dst, &tex, sub)
+    }
+
     /// Copia a memoria un fotograma que esta en la GPU (NV12, `width` bytes por fila, con el
     /// tamano de la textura). `device` es el del decodificador. Lento: para comprobar.
     pub fn read_back_gpu(&self, device: &crate::gpu::Device) -> io::Result<(Vec<u8>, u32, u32)> {
@@ -888,6 +916,19 @@ fn video_format(t: &ComPtr, layout: PixelLayout) -> io::Result<VideoFormat> {
     Ok(VideoFormat { coded_width: cw, coded_height: ch, stride, crop_x: x, crop_y: y, width: w, height: h, par, layout, matrix, full_range })
 }
 
+/// Gestor de dispositivos DXGI de Media Foundation sobre `device`.
+fn dxgi_manager(device: &crate::gpu::Device) -> io::Result<ComPtr> {
+    let api = com::MfplatDxgi::get()?;
+    com::mf_startup()?;
+    let (mut token, mut m) = (0u32, std::ptr::null_mut());
+    // SAFETY: salidas escribibles; `m` recibe una referencia.
+    let manager = unsafe { ComPtr::from_out((api.MFCreateDXGIDeviceManager)(&mut token, &mut m), m)? };
+    // SAFETY: IMFDXGIDeviceManager::ResetDevice es la posicion 7; el dispositivo se creo con
+    // soporte de video y proteccion multihilo.
+    hr_check(unsafe { com_call!(manager.as_ptr(), 7, fn(*mut c_void, u32) -> HRESULT, device.raw().as_ptr(), token) })?;
+    Ok(manager)
+}
+
 fn new_type(major: &GUID, sub: &GUID) -> io::Result<ComPtr> {
     let api = com::mf_startup()?;
     let mut t = std::ptr::null_mut();
@@ -903,6 +944,15 @@ impl VideoDecoder {
     /// Decodificador H.264 sin demultiplexador del sistema. `sequence_header`: SPS y PPS con
     /// codigos de inicio. Las muestras deben llevar codigos de inicio, no longitudes.
     pub fn h264(width: u32, height: u32, sequence_header: &[u8]) -> io::Result<VideoDecoder> {
+        Self::h264_on(width, height, sequence_header, None)
+    }
+
+    /// Como [`Self::h264`], decodificando en la GPU de `device` (DXVA).
+    pub fn h264_gpu(width: u32, height: u32, sequence_header: &[u8], device: &crate::gpu::Device) -> io::Result<VideoDecoder> {
+        Self::h264_on(width, height, sequence_header, Some(device))
+    }
+
+    fn h264_on(width: u32, height: u32, sequence_header: &[u8], device: Option<&crate::gpu::Device>) -> io::Result<VideoDecoder> {
         if width == 0 || height == 0 || width > MAX_VIDEO_SIDE || height > MAX_VIDEO_SIDE || u64::from(width) * u64::from(height) > MAX_VIDEO_PIXELS {
             return Err(invalid("tamano de video no admitido"));
         }
@@ -915,10 +965,19 @@ impl VideoDecoder {
         }
         let (dll, clsid) = Codec::H264.decoder().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "sin decodificador H.264"))?;
         let threads = video_threads(width, height);
-        let mft = Transform::create_with(dll, &clsid, &t, |a| {
-            let _ = a.set_u32(&CODECAPI_AV_DEC_NUM_WORKER_THREADS, threads);
-        })?;
-        let mut d = VideoDecoder { mft, gpu: None, format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
+        let manager = device.map(dxgi_manager).transpose()?;
+        let mft = Transform::create_full(
+            dll,
+            &clsid,
+            &t,
+            |a| {
+                if manager.is_none() {
+                    let _ = a.set_u32(&CODECAPI_AV_DEC_NUM_WORKER_THREADS, threads);
+                }
+            },
+            manager.as_ref(),
+        )?;
+        let mut d = VideoDecoder { mft, gpu: manager, format: None, pool: Arc::new(Mutex::new(Vec::new())), generation: 0 };
         d.negotiate()?;
         Ok(d)
     }

@@ -185,6 +185,14 @@ pub struct Layout {
 
 pub struct BrowserWindow {
     pub win: Window,
+    /// Presentacion por el proceso de GPU; sin ella, GDI.
+    pub gpu: Option<crate::host::gpu::GpuWindow>,
+    /// Ultima vez que se intento crear `gpu` (epoca del proceso de GPU).
+    pub gpu_epoch: Option<u32>,
+    /// Superficie pedida y aun sin respuesta (mientras, GDI).
+    pub gpu_pending: Option<crate::host::gpu::GpuPending>,
+    /// Tras un fallo de esta ventana, cuando volver a intentarlo.
+    pub gpu_retry: Option<Instant>,
     pub incognito: bool,
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -282,6 +290,10 @@ impl BrowserWindow {
             cursor: Cursor::Arrow,
             dark,
             last_paint: None,
+            gpu: None,
+            gpu_epoch: None,
+            gpu_pending: None,
+            gpu_retry: None,
             page_focus: None,
         }
     }

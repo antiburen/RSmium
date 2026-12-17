@@ -10,10 +10,12 @@
 //! `d3dcompiler_47.dll` no exigen win32k para lo que se usa aqui (lo comprueba la prueba de
 //! sandbox); `dcomp.dll` si, y solo la carga quien presenta.
 
+mod compose;
 mod d3d;
 mod present;
 
 pub use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle};
+pub use compose::{Compositor, Quad, Source, VideoTexture, yuv_matrix};
 pub use present::{Presenter, SurfaceProducer, SurfaceView, composition_device};
 pub(crate) use d3d::IID_ID3D11TEXTURE2D as IID_TEXTURE2D;
 

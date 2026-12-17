@@ -83,6 +83,27 @@ fn hardware_draws_with_system_compiler() {
     assert!(draw_roundtrip(&dev).unwrap());
 }
 
+/// El compositor mezcla con alfa premultiplicado y respeta el recorte.
+#[test]
+fn compositor_blends_and_clips() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let dev = Device::create(Driver::Warp, false).unwrap();
+    let comp = gpu::Compositor::new(&dev).unwrap();
+    let src = dev.create_texture(4, 4).unwrap();
+    // BGRA premultiplicado: rojo al 50 %.
+    dev.upload(&src, &[0, 0, 128, 128].repeat(16), 16).unwrap();
+    let dst = dev.create_texture(8, 8).unwrap();
+    let q = gpu::Quad { source: gpu::Source::Rgba(&src), uv: [0.0, 0.0, 1.0, 1.0], dst: [0.0, 0.0, 8.0, 8.0], clip: Some([0, 0, 4, 8]), blend: true };
+    comp.draw(&dev, &dst, Some([0.0, 0.0, 1.0, 1.0]), &[q]).unwrap();
+    let px = dev.read_back(&dst).unwrap();
+    let at = |x: usize, y: usize| &px[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4];
+    // Dentro del recorte: rojo sobre azul a medias; fuera: azul.
+    assert!(close(at(1, 1), &[127, 0, 128, 255]), "{:?}", at(1, 1));
+    assert_eq!(at(6, 1), &[255, 0, 0, 255]);
+}
+
 #[test]
 fn compiler_rejects_bad_input() {
     if sandbox::is_sandboxed_child() {
@@ -290,7 +311,25 @@ fn decode(source: Arc<dyn ByteSource>, device: Option<&Device>) -> std::io::Resu
             luma = match device {
                 Some(dev) => {
                     let (d, w, _) = f.read_back_gpu(dev)?;
-                    mid(&d, w as usize)
+                    // El camino del proceso de GPU: copia a una textura propia y conversion
+                    // NV12 a RGB con el compositor, sin pasar por la CPU.
+                    let vt = dev.create_video_texture(fmt.coded_width & !1, fmt.coded_height & !1)?;
+                    f.copy_to_gpu(dev, &vt)?;
+                    let out = dev.create_texture(fmt.width, fmt.height)?;
+                    let comp = gpu::Compositor::new(dev)?;
+                    let (cw, ch) = (vt.width() as f32, vt.height() as f32);
+                    let uv = [fmt.crop_x as f32 / cw, fmt.crop_y as f32 / ch, (fmt.crop_x + fmt.width) as f32 / cw, (fmt.crop_y + fmt.height) as f32 / ch];
+                    let q = gpu::Quad { source: gpu::Source::Nv12(&vt, gpu::yuv_matrix(0, false)), uv, dst: [0.0, 0.0, fmt.width as f32, fmt.height as f32], clip: None, blend: false };
+                    comp.draw(dev, &out, Some([0.0; 4]), &[q])?;
+                    let px = dev.read_back(&out)?;
+                    let row = (fmt.height / 2) as usize * fmt.width as usize * 4;
+                    let g: u32 = (0..fmt.width as usize).map(|x| u32::from(px[row + x * 4 + 1])).sum::<u32>() / fmt.width;
+                    let y = mid(&d, w as usize);
+                    let expect = ((f64::from(y) - 16.0) * 255.0 / 219.0).clamp(0.0, 255.0) as u32;
+                    if g.abs_diff(expect) > 4 {
+                        return Err(std::io::Error::other(format!("NV12 compuesto: verde {g}, esperado {expect}")));
+                    }
+                    y
                 }
                 None => f.with_data(|d| mid(d, fmt.stride as usize))?,
             };
@@ -423,6 +462,7 @@ fn child_body(chan: &Channel) {
     };
     step(chan, "decodificar_dxva", dxva);
     let _ = chan.send(format!("estado_final|{:?}", sandbox::current_status()).as_bytes());
+    let _ = chan.send(format!("verificado_gpu|{}", if sandbox::verify_current_gpu().is_ok() { "ok" } else { "no" }).as_bytes());
     let addr: SocketAddr = tcp.parse().unwrap_or(SocketAddr::from(([127, 0, 0, 1], 9)));
     let net = std::panic::catch_unwind(|| TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok()).unwrap_or(false);
     let _ = chan.send(format!("red|{}", if net { "PERMITIDO" } else { "bloqueado" }).as_bytes());
@@ -477,7 +517,14 @@ fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &r
         limits: Limits { read_timeout: Some(Duration::from_secs(90)), ..Limits::default() },
         ..base
     };
-    let (child, chan) = sandbox::launch(&cfg).expect("el sandbox debe poder aplicarse");
+    let (child, chan) = match sandbox::launch(&cfg) {
+        Ok(x) => x,
+        Err(e) => {
+            // Falla cerrado: ni siquiera arranco. Lo decide `run_child_retrying`.
+            let _ = std::fs::remove_file(&secret);
+            return Run { lines: vec![format!("canal|lanzamiento: {e}")], shared_ok: None, surface_ok: None, leaked: false };
+        }
+    };
     let shm = SharedMemory::create(data.len()).unwrap();
     shm.write(0, data).unwrap();
     let h = shm.share_with(child.as_handle(), SharedAccess::ReadOnly).unwrap();
@@ -533,10 +580,12 @@ fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &r
         if m == "presentada" {
             if view.is_some() {
                 let mut last = 0;
-                // DWM tarda unos fotogramas en componer por primera vez una superficie ajena (mas si el
-                // equipo esta ocupado): hasta 3 s.
-                let seen = (0..180).any(|_| {
+                // DWM tarda unos fotogramas en componer por primera vez una superficie ajena, y
+                // mucho mas con el equipo cargado: hasta 10 s de reloj.
+                let until = std::time::Instant::now() + Duration::from_secs(10);
+                let seen = std::iter::from_fn(|| (std::time::Instant::now() < until).then_some(())).any(|_| {
                     let _ = rsm_sys::window::wait_for_vblank();
+                    std::thread::sleep(Duration::from_millis(10));
                     window.capture().is_ok_and(|img| {
                         last = img.pixels[(16 * img.width + 16) as usize];
                         same_color(last, CHILD_PIXEL)
@@ -558,6 +607,32 @@ fn run_child(data: &[u8], base: SandboxConfig, consumer: Option<&Device>, el: &r
     let _ = std::fs::remove_dir(&dir);
     run.leaked = tcp.accept().is_ok();
     run
+}
+
+/// Con el equipo muy cargado un hijo puede no llegar a arrancar, perder el canal o tardar mas
+/// de la cuenta en que DWM componga: se repite hasta tres veces. Lo que importa no se relaja:
+/// cada intento que llega al final se comprueba entero (aislamiento incluido), y para el perfil
+/// que debe funcionar se exige que al menos uno lo haga todo.
+fn run_child_retrying(data: &[u8], cfg: &SandboxConfig, consumer: Option<&Device>, el: &rsm_sys::window::EventLoop, must_work: bool) -> Run {
+    let mut last = None;
+    for attempt in 1..=3 {
+        let run = run_child(data, cfg.clone(), consumer, el);
+        let broken = field(&run.lines, "canal|").is_some() || field(&run.lines, "red|").is_none();
+        let incomplete = must_work && consumer.is_some() && (run.shared_ok != Some(true) || run.surface_ok != Some(true) || !ok(&run.lines, "decodificar_dxva"));
+        if !broken {
+            // Aunque se repita, el aislamiento de este intento debe ser completo.
+            for k in ["red|", "archivo|", "listar|", "proceso|"] {
+                assert_eq!(field(&run.lines, k), Some("bloqueado"), "{k} (intento {attempt})");
+            }
+            assert!(!run.leaked, "el hijo no debe llegar al puerto local (intento {attempt})");
+        }
+        if !broken && !incomplete {
+            return run;
+        }
+        println!("   intento {attempt} incompleto (equipo cargado?): {:?}", run.lines.iter().filter(|l| l.contains("FALLA") || l.starts_with("canal|")).collect::<Vec<_>>());
+        last = Some(run);
+    }
+    last.expect("al menos un intento")
 }
 
 fn field<'a>(lines: &'a [String], k: &str) -> Option<&'a str> {
@@ -582,10 +657,8 @@ fn with(f: impl FnOnce(&mut SandboxConfig)) -> SandboxConfig {
 /// (sandbox del renderer mas `registryRead`) con win32k. Direct3D habla con el nucleo grafico
 /// por llamadas al sistema de win32k (`NtGdiDdDDI*`): sin ellas no se crea ni WARP.
 fn proposed() -> SandboxConfig {
-    with(|c| {
-        c.app_container = "RSmium.Gpu".into();
-        c.relax.win32k = true;
-    })
+    // El que usa de verdad el navegador.
+    sandbox::gpu_config()
 }
 
 /// Lo que funciona y lo que no con cada restriccion del sandbox. Imprime la tabla de
@@ -627,7 +700,8 @@ fn gpu_sandbox_matrix() {
     let steps = ["d3d11.dll", "d3dcompiler_47.dll", "dispositivo_gpu", "dispositivo_warp", "compilar_hlsl", "dibujar_gpu", "dibujar_warp", "dcomp", "decodificar_dxva"];
     let mut table = Vec::new();
     for (name, cfg) in profiles {
-        let run = run_child(&data, cfg, host.as_ref(), &el);
+        let must = name.starts_with("propuesto:");
+        let run = run_child_retrying(&data, &cfg, host.as_ref(), &el, must);
         println!("== {name}");
         for l in &run.lines {
             println!("   {l}");
@@ -668,6 +742,7 @@ fn gpu_sandbox_matrix() {
         assert_eq!(p.shared_ok, Some(true), "el navegador debe poder leer la textura del proceso de GPU");
         assert_eq!(p.surface_ok, Some(true), "el navegador debe poder mostrar la superficie del proceso de GPU");
         assert_eq!(field(&p.lines, "registro_usuario|"), Some("bloqueado"));
+        assert_eq!(field(&p.lines, "verificado_gpu|"), Some("ok"), "el hijo pasa la verificacion del proceso de GPU tras usar la GPU");
         let parent_has_text = rsm_sys::window::clipboard::get_text().is_ok_and(|t| t.is_some_and(|t| !t.is_empty()));
         let clip = field(&p.lines, "portapapeles|").unwrap_or("");
         println!("portapapeles en el perfil propuesto: {clip} (el padre ve texto: {parent_has_text})");

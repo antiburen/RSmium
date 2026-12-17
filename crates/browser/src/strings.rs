@@ -253,6 +253,22 @@ pub const SET_WEBM_TEXT: &str = "Windows solo carga estos códecs en un proceso 
 pub const SET_PRIVACY: &str = "Privacidad y seguridad";
 pub const SET_PRIVACY_TEXT: &str = "Siempre activos: HTTPS primero, cookies de terceros bloqueadas, almacenamiento separado por sitio, sin sugerencias remotas ni telemetría.";
 pub const SET_ABOUT: &str = "Acerca de RSmium";
+pub const SET_SYSTEM: &str = "Sistema";
+pub const SET_GPU: &str = "Usar aceleración por hardware cuando esté disponible";
+pub const SET_GPU_TEXT: &str = "La composición de las ventanas y el vídeo usan la tarjeta gráfica en un proceso aislado, sin red ni acceso a tus archivos. El cambio se aplica al reiniciar RSmium.";
+
+/// Estado de la aceleración por hardware para Configuración.
+pub fn gpu_status(status: &crate::host::gpu::GpuStatus, enabled: bool) -> String {
+    use crate::host::gpu::GpuStatus;
+    match status {
+        GpuStatus::Off if enabled => "Se activará al reiniciar.".into(),
+        GpuStatus::Off => "Desactivada: todo se dibuja y decodifica en el procesador.".into(),
+        GpuStatus::Starting => "Iniciando…".into(),
+        GpuStatus::Running(_) if !enabled => "Se desactivará al reiniciar.".into(),
+        GpuStatus::Running(a) => format!("En uso: {}{}", a.description, if a.dxva_h264 { ", con decodificación de vídeo H.264" } else { "" }),
+        GpuStatus::Unavailable(why) => format!("No disponible: {why}"),
+    }
+}
 
 pub fn about(version: &str) -> String {
     format!("RSmium {version}, navegador escrito desde cero en Rust. Motor de páginas provisional.")

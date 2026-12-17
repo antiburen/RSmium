@@ -20,6 +20,18 @@ use std::net::TcpListener;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
+#[test]
+fn gpu_child_entry() {
+    if rsm_sys::sandbox::is_sandboxed_child() {
+        rsmium::gpu::child_entry();
+    }
+}
+
+fn gpu_on() -> rsmium::host::gpu::GpuConfig {
+    rsmium::host::gpu::GpuConfig { enabled: true, launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()), ..Default::default() }
+}
+
 #[test]
 fn hostile_child_entry() {
     if sandbox::is_sandboxed_child() {
@@ -68,6 +80,7 @@ fn start(scenario: &str, loopback: bool) -> (Processes, u32, u64, Url) {
         ping_interval: Duration::from_millis(300),
         hang_timeout: Duration::from_secs(5),
         autofill_loopback_http: loopback,
+        gpu: gpu_on(),
         ..HostConfig::default()
     };
     let mut p = Processes::new(cfg, fonts(), Arc::new(|| {}));

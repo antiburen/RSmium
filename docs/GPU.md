@@ -1,8 +1,22 @@
 # Aceleración por GPU
 
-Estado: **fase 1 (diseño, prototipo y medidas)**. Nada de esto está conectado al navegador: la página y el vídeo se siguen
-presentando por GDI y decodificando por software. La fase 2 (el proceso de GPU de verdad) espera a que se decida el
-perfil de aislamiento de la sección 3.
+Estado: **fase 2 en curso** (perfil aprobado: el de 2.5, activado por defecto). Hecho y probado de extremo a extremo:
+proceso de GPU real (`rsmium::gpu`, lanzado por `host::gpu`) con latido, caída a software y lista de bloqueo; la ventana
+se presenta por DirectComposition desde él sin que el navegador cargue el controlador; incógnito tiene su propio
+proceso de GPU; ajuste en Configuración > Sistema y `--sin-gpu`. Pendiente: vídeo por DXVA conectado a los
+reproductores y sus medidas.
+
+Pruebas de fallo (`crates/browser/tests/gpu.rs`, la aplicación entera con sus procesos reales): proceso de GPU
+colgado, hostil (basura en el arranque), que se cae, que pierde el dispositivo, que contesta con superficies que no
+se pidieron o con un handle que no es una superficie, que intenta escribir en los píxeles de la ventana, sin GPU y con
+el controlador bloqueado. En todos los casos cada captura sale pintada, la interfaz no se bloquea más de un instante
+(se mide el mayor hueco entre pasos del guion: como mucho 0,9 s en la prueba más dura, el máximo admitido es 1,5 s) y,
+tras tres caídas, la GPU queda desactivada con la ventana por GDI. La interfaz nunca espera al proceso de GPU para crear
+una superficie, y como mucho 300 ms a que suba un fotograma: si no llega, la ventana vuelve a GDI en el acto.
+
+Todo proceso aislado arranca con el modo de error silencioso (`sandbox::QUIET_ERROR_MODE`): la captura de pantalla de
+NVIDIA (`nvspcap64.dll`) se inyecta en los procesos con Direct3D y la política de firmas la bloquea; sin ese modo,
+Windows mostraba un diálogo «Imagen incorrecta» (0xC0000428) en el escritorio y el proceso esperaba a que se cerrara.
 
 Prototipo: `rsm-sys::gpu` (Direct3D 11, DXGI y DirectComposition con FFI propia), `Demuxer::video_decoder_gpu` (DXVA),
 `sandbox::Relax` con tres relajaciones nuevas (`win32k`, `dynamic_code`, `non_microsoft_binaries`) y
@@ -289,6 +303,17 @@ ejecuta sobre Direct3D 11.
 | Pruebas y adaptación a la CTS | 4-6 k |
 | **WebGL 1** | **30-43 k** |
 | **WebGL 2 además** | **15-24 k** |
+
+### 5.4 Punto de conexión con el proceso de GPU
+
+El protocolo está en `rsm-protocol::gpu`. WebGL entra por `ToGpu::GlCommands { context, data }`: un bloque de órdenes
+de dibujo y sombreadores **ya validados por el renderer**, en el formato que defina el módulo de WebGL (previsto en
+`rsm_protocol::gpu::gl`). El proceso de GPU (`rsmium::gpu`, función `Gpu::handle`) debe volver a validarlo antes de
+ejecutarlo y responde con `FromGpu::GlReply { context, data }`; hoy responde siempre con `data` vacío, que significa
+«contexto no disponible». Los contextos los crea el navegador en nombre de cada renderer (el renderer nunca habla
+directamente con el proceso de GPU ni nombra superficies o vídeos ajenos), y el límite de cada bloque es
+`MAX_GL_COMMANDS` (4 MiB). Para componer el lienzo de WebGL en la página bastará una capa más en `ToGpu::Present`, como
+los vídeos.
 
 ## 6. Fase 2 (pendiente de aprobación)
 
