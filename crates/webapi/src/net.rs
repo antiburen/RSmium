@@ -259,6 +259,8 @@ pub(crate) struct Inflight {
     pub response: Option<Rooted>,
     pub xhr: Option<Rooted>,
     pub signal: Option<Rooted>,
+    /// Copias de `response` hechas con `clone()` mientras llegaba el cuerpo: reciben lo mismo.
+    pub clones: Vec<Rooted>,
 }
 
 #[derive(Default)]
@@ -722,7 +724,7 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     };
     let sr = rt.root(signal);
     let pr = rt.root(p);
-    cx.page.borrow_mut().net.inflight.insert(id, Inflight { promise: Some(pr), response: None, xhr: None, signal: Some(sr) });
+    cx.page.borrow_mut().net.inflight.insert(id, Inflight { promise: Some(pr), response: None, xhr: None, signal: Some(sr), clones: Vec::new() });
     let cx2 = cx.self_rc();
     let _ = cx2;
     crate::eventloop::add_algo(
@@ -751,7 +753,7 @@ fn abort_inflight(cx: &Cx, rt: &mut Runtime, id: RequestId) -> Res<()> {
         let p = p.get(rt);
         rt.reject_promise_with(p, reason).map_err(|e| cx.jerr(e))?;
     }
-    if let Some(r) = inf.response {
+    for r in inf.response.iter().chain(&inf.clones) {
         let r = r.get(rt);
         fail_body(cx, rt, r, reason)?;
     }
@@ -819,15 +821,25 @@ pub(crate) fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &Respo
 }
 
 pub(crate) fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()> {
-    let (resp, xhr) = {
+    let (resp, xhr, clones) = {
         let p = cx.page.borrow();
         let Some(inf) = p.net.inflight.get(&id) else { return Ok(()) };
-        (inf.response.as_ref().map(|r| r.get(rt)), inf.xhr.as_ref().map(|r| r.get(rt)))
+        (inf.response.as_ref().map(|r| r.get(rt)), inf.xhr.as_ref().map(|r| r.get(rt)), inf.clones.iter().map(|r| r.get(rt)).collect::<Vec<_>>())
     };
     if let Some(x) = xhr {
         return xhr_data(cx, rt, x, bytes);
     }
     let Some(resp) = resp else { return Ok(()) };
+    for r in std::iter::once(resp).chain(clones) {
+        if cx.page.borrow().net.inflight.contains_key(&id) {
+            data_for(cx, rt, id, r, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// Bytes del cuerpo para una de las respuestas de la peticion `id`.
+fn data_for(cx: &Cx, rt: &mut Runtime, id: RequestId, resp: Value, bytes: &[u8]) -> Res<()> {
     let s = cx.slot_get(rt, resp, "stream")?;
     if s.is_object() {
         let ch = data::uint8(cx, rt, bytes)?;
@@ -866,6 +878,15 @@ pub(crate) fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) ->
     }
     let Some(r) = inf.response else { return Ok(()) };
     let resp = r.get(rt);
+    let clones: Vec<Value> = inf.clones.iter().map(|c| c.get(rt)).collect();
+    for r in std::iter::once(resp).chain(clones) {
+        finish_one(cx, rt, r, ok)?;
+    }
+    Ok(())
+}
+
+/// Cierra el cuerpo de una respuesta y atiende a quien lo esperaba.
+fn finish_one(cx: &Cx, rt: &mut Runtime, resp: Value, ok: bool) -> Res<()> {
     if !ok {
         let e = network_error(cx, rt);
         return fail_body(cx, rt, resp, e);
@@ -1130,7 +1151,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     };
     with_xhr(cx, d, |r| r.request = Some(id));
     let me = rt.root(call.this);
-    cx.page.borrow_mut().net.inflight.insert(id, Inflight { promise: None, response: None, xhr: Some(me), signal: None });
+    cx.page.borrow_mut().net.inflight.insert(id, Inflight { promise: None, response: None, xhr: Some(me), signal: None, clones: Vec::new() });
     if timeout > 0 {
         let me = rt.root(call.this);
         let c2 = cx.self_rc();
@@ -1333,16 +1354,34 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if used || cx.slot_get(rt, call.this, "streamTaken")? == Value::TRUE {
                 return Err(cx.type_error(rt, "Failed to execute 'clone' on 'Response': Response body is already used"));
             }
-            if matches!(body, Body::Pending) {
-                return Err(cx.type_error(rt, "Failed to execute 'clone' on 'Response': cloning a response whose body is still streaming is not supported"));
-            }
-            let rd = with_resp(cx, d, |r| ResponseData { status: r.status, status_text: r.status_text.clone(), ty: r.ty.clone(), url: r.url.clone(), redirected: r.redirected, body: r.body.clone(), used: false, partial: Vec::new() });
+            // Con el cuerpo aun llegando, la copia se apunta a la misma peticion.
+            let request = if matches!(body, Body::Pending) {
+                let cands: Vec<(RequestId, Value)> = {
+                    let p = cx.page.borrow();
+                    p.net.inflight.iter().flat_map(|(id, inf)| inf.response.iter().chain(&inf.clones).map(|r| (*id, r.get(rt)))).collect()
+                };
+                let found = cands.into_iter().find(|(_, v)| rt.strict_equals(*v, call.this)).map(|(id, _)| id);
+                match found {
+                    Some(id) => Some(id),
+                    None => return Err(cx.type_error(rt, "Failed to execute 'clone' on 'Response': Response body is already used")),
+                }
+            } else {
+                None
+            };
+            let rd = with_resp(cx, d, |r| ResponseData { status: r.status, status_text: r.status_text.clone(), ty: r.ty.clone(), url: r.url.clone(), redirected: r.redirected, body: r.body.clone(), used: false, partial: r.partial.clone() });
             let h = cx.slot_get(rt, call.this, "headers")?;
             let hd = headers_of(cx, rt, h).and_then(|x| with_headers(cx, x, |y| y.clone())).unwrap_or(HeadersData { list: Vec::new(), guard: Guard::Immutable });
-            match rd {
-                Some(rd) => new_response(cx, rt, rd, hd, None),
-                None => Ok(Value::NULL),
+            let copy = match rd {
+                Some(rd) => new_response(cx, rt, rd, hd, None)?,
+                None => return Ok(Value::NULL),
+            };
+            if let Some(id) = request {
+                let root = rt.root(copy);
+                if let Some(inf) = cx.page.borrow_mut().net.inflight.get_mut(&id) {
+                    inf.clones.push(root);
+                }
             }
+            Ok(copy)
         })
         .static_method("error", 0, |cx, rt, _| new_response(cx, rt, ResponseData { status: 0, status_text: String::new(), ty: "error".into(), url: String::new(), redirected: false, body: Body::None, used: false, partial: Vec::new() }, HeadersData { list: Vec::new(), guard: Guard::Immutable }, None))
         .static_method("redirect", 1, |cx, rt, call| {

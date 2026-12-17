@@ -46,6 +46,7 @@
 //! profundidad maxima de insercion por script [`limits::MAX_DEPTH`].
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
+mod animation;
 mod attrs;
 mod bind;
 mod blank;

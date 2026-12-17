@@ -143,3 +143,40 @@ fn excepciones_y_errores() {
     js(&mut w, "1");
     assert!(errors(&sh).iter().any(|m| m.contains("Uncaught (in promise) RangeError: r1")), "{:?}", errors(&sh));
 }
+
+#[test]
+fn la_consola_lleva_la_traza() {
+    let (mut w, sh) = window();
+    js(&mut w, "function interna() { null.x; } function externa() { interna(); } setTimeout(externa, 0); Promise.resolve().then(function enPromesa() { undefined(); });");
+    sh.now.set(sh.now.get() + 1.0);
+    w.run_tasks(100);
+    let e = errors(&sh);
+    let sin = e.iter().find(|m| m.starts_with("Uncaught TypeError")).expect("error del temporizador");
+    assert!(sin.contains("\n    at interna (prueba.js:1:") && sin.contains("\n    at externa (prueba.js:1:"), "{sin}");
+    let prom = e.iter().find(|m| m.starts_with("Uncaught (in promise)")).expect("rechazo");
+    assert!(prom.contains("is not a function\n    at enPromesa (prueba.js:1:"), "{prom}");
+}
+
+#[test]
+fn el_presupuesto_agotado_dice_donde() {
+    let (mut w, sh) = window_with("<!DOCTYPE html><body></body>", WindowOptions { task_time_limit: std::time::Duration::from_millis(50), ..Default::default() });
+    assert!(w.eval("function gira() { for (;;) {} } gira()", "bucle.js").is_err());
+    let e = errors(&sh);
+    let m = e.iter().find(|m| m.contains("time budget")).expect("aviso");
+    assert!(m.contains("\n    at gira (bucle.js:1:"), "{m}");
+}
+
+#[test]
+fn selectores_repetidos() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<p class=a><b>x</b></p>';
+        const b = document.querySelector('b');
+        for (let i = 0; i < 3; i++) { eq(b.matches('.a > b'), true); eq(b.closest('.a').tagName, 'P'); eq(b.matches('i'), false); }
+        throws(() => b.matches('[['), 'SyntaxError'); throws(() => b.matches('[['), 'SyntaxError');
+        eq(document.querySelectorAll('.a > b').length, 1);
+        "#,
+    );
+}

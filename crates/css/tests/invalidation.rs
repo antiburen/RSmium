@@ -491,6 +491,56 @@ fn has_ignores_nodes_that_cannot_match() {
     assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
 
+#[test]
+fn non_inherited_changes_skip_children_that_do_not_ask_for_them() {
+    let css = ".on { top: 5px; width: 10px } .k { width: inherit } .flex { display: flex }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let (p3, s) = (by_id(&doc, "p3"), by_id(&doc, "s"));
+    let before = e.style(s).unwrap();
+    set_attr(&mut doc, &mut e, p3, "class", "item on");
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1, "el hijo no toma nada de lo que cambio");
+    assert!(Rc::ptr_eq(&before, &e.style(s).unwrap()));
+    // Con `inherit` de una propiedad que no se hereda, si.
+    set_attr(&mut doc, &mut e, s, "class", "k");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s", "width"), "10px");
+    set_attr(&mut doc, &mut e, p3, "class", "item");
+    assert_eq!(e.restyle(&doc, &NoState).elements, 2);
+    assert_eq!(value(&doc, &e, "s", "width"), "auto");
+    // Un padre flex convierte a sus hijos en bloques.
+    set_attr(&mut doc, &mut e, p3, "class", "item flex");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s", "display"), "block");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn text_only_reaches_has_through_empty() {
+    // Con `:empty` fuera de `:has()`, el texto no puede cambiar ningun `:has()`.
+    let css = "div:has(> p) { top: 1px } div:has(*) p { left: 1px } p:empty { right: 1px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let p1 = by_id(&doc, "p1");
+    let t = doc.create_text("mas");
+    doc.insert_before(p1, t, None).unwrap();
+    e.node_inserted(&doc, t);
+    assert!(e.restyle(&doc, &NoState).elements <= 1);
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Dentro de `:has()`, si.
+    let css = "div:has(p:empty) { top: 1px }";
+    let mut doc = dom("<html><body><div id=d><p id=p></p></div></body></html>");
+    let mut e = engine_with(&doc, css);
+    assert_eq!(value(&doc, &e, "d", "top"), "1px");
+    let p = by_id(&doc, "p");
+    let t = doc.create_text("x");
+    doc.insert_before(p, t, None).unwrap();
+    e.node_inserted(&doc, t);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "d", "top"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
 fn random_round(css: &str, mut seed: u64) {
     let mut rnd = move |n: usize| {
         seed ^= seed << 13;

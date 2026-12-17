@@ -119,6 +119,10 @@ for (const [n, C] of [['DOMMatrixReadOnly', DOMMatrixReadOnly], ['DOMMatrix', DO
   if (n !== 'WebKitCSSMatrix') Object.defineProperty(C.prototype, Symbol.toStringTag, { value: n, configurable: true });
   Object.defineProperty(globalThis, n, { value: C, writable: true, configurable: true });
 }
+// Fabricas de `<svg>`: SVGRect es DOMRect, SVGPoint es DOMPoint y SVGMatrix es DOMMatrix.
+const SP = globalThis.SVGSVGElement && globalThis.SVGSVGElement.prototype, R = globalThis.DOMRect;
+if (SP && R) for (const [k, f] of [['createSVGRect', () => new R()], ['createSVGPoint', () => new DOMPoint()], ['createSVGMatrix', () => new DOMMatrix()]])
+  Object.defineProperty(SP, k, { value: { [k]() { return f(); } }[k], writable: true, enumerable: true, configurable: true });
 })"#;
 
 /// Define las clases en el objeto global.

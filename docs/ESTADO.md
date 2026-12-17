@@ -174,7 +174,9 @@ No soportado o pendiente:
   árbol de sombra, anfitrión o asignado a un slot recalcula su subárbol; `:host-context()` no se invalida al cambiar
   los ancestros del anfitrión.
 - Los valores se releen normalizados (`red` como `rgb(255, 0, 0)`), no como se escribieron.
-- Con `:has()` en alguna hoja, insertar o quitar nodos recalcula todo el documento.
+- Con `:has()` en alguna hoja, insertar o quitar elementos que puedan cumplir su argumento recalcula todo el documento
+  (el texto, solo si hay `:empty` dentro de un `:has()`). Si a un elemento solo le cambia lo que no se hereda, de sus
+  hijos se recalculan los que lo piden con `inherit`.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.
 
 ## js
@@ -210,6 +212,8 @@ No soportado o pendiente:
   y funciones cuando `prototype` no es un objeto, y el realm de algunos errores de constructores derivados.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
 - RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
+  Sí están `RegExp.$1`…`$9`, `input`, `lastMatch`, `lastParen`, `leftContext` y `rightContext` (los usan detectores de
+  navegador como Detectizr), sin el matiz de realms y subclases de la propuesta: test262 sigue omitiendo `legacy-regexp`.
 - `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo.
 - El límite de memoria es una estimación del motor, no contrastada con la RAM real del proceso.
 
@@ -226,7 +230,8 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
 - Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
-- Un script colgado se corta a los 20 s; a los 8 s el navegador ya ofrece esperar o salir. Heap de 384 MB por página.
+- Un script colgado se corta a los 20 s, y la consola dice dónde estaba; a los 8 s el navegador ya ofrece esperar o salir.
+  Heap de 384 MB por página. Los errores sin capturar llegan a la consola con su traza, como en Chrome.
 
 No soportado o pendiente:
 - `document.referrer` sale de la navegación con su política (vacío al volver atrás o recargar); `history.length` es el
@@ -383,7 +388,11 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - `PerformanceObserver` solo conoce `mark`, `measure` y `navigation` (sin `paint` ni `resource`), y los tiempos de la
   navegación son los del cambio de `readyState`. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
-- Web Animations, API de pantalla completa y popover.
+- Web Animations: `Element.animate()`, `Animation` (reproducir, pausar, cancelar, terminar, invertir, velocidad, tiempos,
+  `finished`, eventos y retirada de las tapadas), `KeyframeEffect`, `document.timeline` y `getAnimations()`. Falta la
+  composición `add`/`accumulate`, `iterationStart` al pintar, otras líneas de tiempo y que `getAnimations()` incluya las de
+  CSS. El reloj lo lleva la página: `finish` llega con un temporizador y no con el fotograma.
+- API de pantalla completa y popover.
 - `WebSocket`, `EventSource`, `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
 - WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); XHR síncrono; `document.write` fuera del análisis.

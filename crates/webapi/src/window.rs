@@ -317,7 +317,9 @@ impl Window {
         }
         if self.cx.terminated.replace(false) && !crate::worker::closing(&self.cx) {
             self.rt.interrupt_handle().clear();
-            self.cx.console(crate::host::ConsoleLevel::Error, "A script exceeded its time budget and was stopped.");
+            let trace = self.rt.take_timeout_trace();
+            let msg = "A script exceeded its time budget and was stopped.";
+            self.cx.console(crate::host::ConsoleLevel::Error, &if trace.is_empty() { msg.to_string() } else { format!("{msg}\n{}", trace.trim_end()) });
         }
         self.after_task();
         out.borrow_mut().take()

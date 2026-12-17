@@ -75,6 +75,8 @@ pub(crate) struct Deps {
     has_any: bool,
     /// Hay `+` dentro de `:has()`: importa tambien a quien separa un nodo nuevo.
     has_adjacent: bool,
+    /// Hay `:empty` dentro de `:has()`: el texto tambien puede cambiar su resultado.
+    has_empty: bool,
     /// Algun compuesto de `:has()` solo pide estados, como `:has(:checked)`.
     has_stateful: bool,
     /// Nombres (etiqueta, id, clase o atributo) sin los que ningun otro compuesto de `:has()`
@@ -147,7 +149,7 @@ impl Deps {
     pub fn may_affect_has(&self, doc: &Document, node: NodeId, next: Option<NodeId>) -> bool {
         if !self.has || doc.get(node).is_some_and(|n| n.as_element().is_none() && n.first_child().is_none()) {
             // Texto y comentarios: solo importan a `:empty`.
-            return self.has && self.empty;
+            return self.has && self.has_empty;
         }
         if self.has_any || doc.get(node).is_none() {
             return true;
@@ -189,6 +191,7 @@ impl Deps {
     fn scan_has(&mut self, sel: &Selector) {
         for c in sel.compounds.iter() {
             self.has_adjacent |= c.combinator == Combinator::NextSibling;
+            self.has_empty |= c.parts.iter().any(contains_empty);
             if c.parts.iter().any(|p| matches!(p, Simple::HasAnchor)) {
                 continue;
             }
@@ -419,6 +422,17 @@ fn contains_has(s: &Simple) -> bool {
         Simple::Has(_) => true,
         Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => l.0.iter().any(|s| s.compounds.iter().any(|c| c.parts.iter().any(contains_has))),
         Simple::Nth(n) => n.of.as_ref().is_some_and(|l| l.0.iter().any(|s| s.compounds.iter().any(|c| c.parts.iter().any(contains_has)))),
+        _ => false,
+    }
+}
+
+fn contains_empty(s: &Simple) -> bool {
+    let list = |l: &SelectorList| l.0.iter().any(|s| s.compounds.iter().any(|c| c.parts.iter().any(contains_empty)));
+    match s {
+        Simple::Pseudo(PseudoClass::Empty) => true,
+        Simple::Has(rel) => rel.iter().any(|r| r.selector.compounds.iter().any(|c| c.parts.iter().any(contains_empty))),
+        Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::Parent(Some(l)) => list(l),
+        Simple::Nth(n) => n.of.as_ref().is_some_and(list),
         _ => false,
     }
 }

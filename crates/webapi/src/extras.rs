@@ -23,6 +23,9 @@ pub const MAX_PERF_OBSERVERS: usize = 1024;
 
 #[derive(Default)]
 pub(crate) struct Extras {
+    /// Selectores ya analizados por `matches`, `closest` y `querySelector*` (las bibliotecas
+    /// repiten los mismos miles de veces). Se vacia entera al llenarse.
+    pub selectors: RefCell<HashMap<Box<str>, Option<rsm_css::SelectorList>>>,
     /// Indice nombre -> elemento para el acceso por nombre, valido para una version del documento.
     named: RefCell<(u64, HashMap<Box<str>, NodeId>)>,
     /// Instantes (ms desde el origen) en que el documento paso a `interactive` y a `complete`.

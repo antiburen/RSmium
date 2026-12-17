@@ -110,7 +110,12 @@ fn control_de_flujo() {
         ("label: { break label; }", "undefined"),
         ("throw 5", "Uncaught 5"),
         ("null.x", "TypeError: Cannot read properties of null (reading \"x\")"),
-        ("(void 0)()", "TypeError: undefined is not a function"),
+        ("(void 0)()", "TypeError: (void 0) is not a function"),
+        // Lo llamado se nombra con su texto, como en los demas navegadores.
+        ("var o = { a: {} }; o.a.metodo(1)", "TypeError: o.a.metodo is not a function"),
+        ("var l = [1]; l[0]()", "TypeError: l[0] is not a function"),
+        ("var f = 3; f()", "TypeError: f is not a function"),
+        ("[1].map(3)", "TypeError: 3 is not a function"),
     ]);
 }
 

@@ -227,3 +227,20 @@ fn backdrop_filter_blurs_what_is_behind_and_follows_the_scroll() {
         compare(GLASS, &s, "con filtro de fondo");
     }
 }
+
+#[test]
+fn hidden_viewport_is_not_scrolled_by_the_user() {
+    // `overflow: hidden` en `body` pasa al viewport: ni la rueda ni las flechas lo mueven, pero
+    // los scripts si (como los avisos de cookies que bloquean la pagina).
+    let html = "<!DOCTYPE html><body style='margin:0;overflow:hidden'><div style='height:3000px'></div>";
+    let mut t = Test::scripted_composited();
+    t.load(html);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    assert!(!s.c.wheel(400, 300, (0.0, 50.0), false, Instant::now()), "le toca a la pagina");
+    t.input(rsm_engine::host::InputEvent::Wheel { x: 400, y: 300, dx: 0.0, dy: -3.0, precise: true, mods: Default::default() });
+    t.key(rsm_engine::host::Key::PageDown);
+    t.tick(400);
+    assert_eq!(t.js("scrollY"), "0");
+    assert_eq!(t.js("scrollTo(0, 300); scrollY"), "300");
+}
