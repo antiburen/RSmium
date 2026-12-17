@@ -299,3 +299,45 @@ fn mide_arranque() {
     wait_log(&mut w, &sh, &net, &mut served, 9);
     eprintln!("1000 idas y vueltas: {:?}", t.elapsed());
 }
+
+#[test]
+fn mensajes_previos_viajan_con_el_puerto() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const ch = new MessageChannel();
+        ch.port1.postMessage('antes 1'); ch.port1.postMessage({ n: 2 });
+        const a = new Worker('data:text/javascript,onmessage = e => { const p = e.ports[0]; const got = []; p.onmessage = m => { got.push(typeof m.data === "string" ? m.data : m.data.n); if (got.length === 2) postMessage(got.join()); }; }');
+        a.onmessage = e => log.push(e.data);
+        "#,
+    );
+    // Los mensajes ya estan en la cola del puerto (sin empezar) antes de transferirlo.
+    w.run_tasks(100);
+    js(&mut w, "a.postMessage(0, [ch.port2]);");
+    let r = wait_log(&mut w, &sh, &net, &mut served, 1);
+    assert_eq!(r, "antes 1,2");
+}
+
+#[test]
+fn worker_inalcanzable_termina() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    // Sin oyentes y sin referencias: el GC lo recoge y el hilo termina, aunque este en un bucle.
+    js(&mut w, "(() => { new Worker('data:text/javascript,for (;;) {}'); })(); window.vivo = new Worker('data:text/javascript,onmessage = () => postMessage(1)'); vivo.onmessage = () => {};");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 2);
+    pump(&mut w, &sh, &net, &mut served, |w| {
+        w.collect_garbage();
+        w.run_tasks(10);
+        w.worker_threads() == 1
+    });
+    // El que escucha sigue vivo aunque solo lo alcance su oyente.
+    js(&mut w, "window.log = []; (() => { const x = new Worker('data:text/javascript,postMessage(7)'); x.onmessage = e => log.push(e.data); })();");
+    w.collect_garbage();
+    let r = wait_log(&mut w, &sh, &net, &mut served, 1);
+    assert_eq!(r, "7");
+}

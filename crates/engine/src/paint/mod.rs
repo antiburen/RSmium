@@ -658,6 +658,14 @@ impl<'a> Painter<'a> {
         if e.is_html("video") && self.video(n, i, st) {
             return;
         }
+        if e.is_html("canvas") {
+            let img = shared.canvases.borrow().get(&n).cloned();
+            if let Some(img) = img {
+                let natural = rsm_layout::NaturalSize::fixed(img.width as f32, img.height as f32);
+                self.fitted(|_, _, _| Some(img.clone()), natural, i, st, Self::quality(st));
+            }
+            return;
+        }
         if e.is_html("audio") {
             return mediaui::paint(self, n, st, i.rect, false);
         }

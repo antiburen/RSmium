@@ -610,7 +610,7 @@ impl Doc {
         let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
         let window = script.as_ref().and_then(|o| {
             let content_type = if mime.is_empty() { "text/html" } else { &mime };
-            Script::new(o, parser(true), (&url, content_type, charset.as_deref().unwrap_or("UTF-8")), csp.clone(), (now, ahead), env.waker.clone()).ok()
+            Script::new(o, parser(true), (&url, content_type, charset.as_deref().unwrap_or("UTF-8")), csp.clone(), (now, ahead), env.waker.clone(), env.fonts.clone()).ok()
         });
         let dom = match window {
             Some(s) => Dom::scripted_with(s),

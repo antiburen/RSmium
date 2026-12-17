@@ -483,4 +483,7 @@ pub struct ScriptOptions {
     pub time_origin_ms: f64,
     /// Cambios de hora de la zona del usuario, por orden. Vacia: UTC.
     pub time_zone: Vec<TimeChange>,
+    /// Perturbar los pixeles que leen los scripts de los lienzos (defensa contra la huella
+    /// digital). Solo se desactiva para medir conformidad.
+    pub canvas_noise: bool,
 }

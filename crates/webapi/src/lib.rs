@@ -21,8 +21,8 @@
 //! Estas API faltan de verdad (`'x' in window` es falso): `WebSocket`,
 //! `EventSource`, `SharedWorker`, `indexedDB`, Cache API, service workers,
 //! `navigator.clipboard`, `FontFace`, geolocalizacion,
-//! dispositivos, notificaciones, WebRTC, WebGL y contextos de `canvas`
-//! (`getContext` devuelve null), Media Source Extensions, pistas de texto,
+//! dispositivos, notificaciones, WebRTC, WebGL (`getContext('webgl')` devuelve null;
+//! el contexto 2D esta en el modulo `canvas`), Media Source Extensions, pistas de texto,
 //! Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
 //! `CDATASection` creado por script y streams de bytes o de escritura.
 //!

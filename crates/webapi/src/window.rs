@@ -34,6 +34,8 @@ pub struct WindowOptions {
     pub cookies_allowed: bool,
     /// Milisegundos desde la epoca Unix al inicio de la navegacion.
     pub time_origin: f64,
+    /// Perturbar los pixeles que leen los scripts de los lienzos (contra la huella digital).
+    pub canvas_noise: bool,
 }
 impl Default for WindowOptions {
     fn default() -> Self {
@@ -48,6 +50,7 @@ impl Default for WindowOptions {
             csp: Vec::new(),
             cookies_allowed: true,
             time_origin: 0.0,
+            canvas_noise: true,
         }
     }
 }
@@ -272,6 +275,7 @@ impl Window {
         // El mismo idioma que anuncia `navigator.language`, no el del sistema.
         rt.set_default_locale(o.languages.first().map_or("en-US", |s| s.as_str()));
         let cx = Rc::new(Cx::new(doc, host, page));
+        cx.cv.no_noise.set(!o.canvas_noise);
         *cx.me.borrow_mut() = Rc::downgrade(&cx);
         let err = |e: rsm_js::JsError| e.to_string();
 
@@ -434,6 +438,7 @@ impl Window {
             let _ = self.rt.call_function(t, Value::UNDEFINED, &[]);
             self.cx.terminated.set(false);
         }
+        crate::worker::retain(&self.cx, &mut self.rt);
         self.cx.collect(&mut self.rt);
         crate::canvas::flush(&self.cx);
     }

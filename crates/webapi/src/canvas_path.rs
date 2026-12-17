@@ -275,7 +275,7 @@ impl Builder {
         let (t0x, t0y) = (x1 + d0x / l0 * dist, y1 + d0y / l0 * dist);
         let (t2x, t2y) = (x1 + d2x / l2 * dist, y1 + d2y / l2 * dist);
         // Centro: perpendicular a la primera tangente, hacia el lado de la segunda.
-        let (nx, ny) = if cross > 0.0 { (d0y / l0, -d0x / l0) } else { (-d0y / l0, d0x / l0) };
+        let (nx, ny) = if cross > 0.0 { (-d0y / l0, d0x / l0) } else { (d0y / l0, -d0x / l0) };
         let (cx, cy) = (t0x + nx * r, t0y + ny * r);
         let a0 = (t0y - cy).atan2(t0x - cx);
         let a1 = (t2y - cy).atan2(t2x - cx);

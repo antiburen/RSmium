@@ -75,7 +75,8 @@ pub(crate) enum Item {
 pub(crate) enum HostItem {
     Blob { bytes: Vec<u8>, ty: String, file: Option<(String, f64)> },
     /// `MessagePort` transferido: su identificador y el de su otro extremo.
-    Port { id: u64, peer: u64 },
+    /// `pending`: mensajes que ya habian llegado al puerto y aun no se entregaron.
+    Port { id: u64, peer: u64, pending: Vec<Vec<Item>> },
     ImageData { width: u32, height: u32, rgba: Vec<u8> },
     Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool },
     /// `OffscreenCanvas` transferido: su lienzo y, si dibuja un `<canvas>`, el enlace.
@@ -89,6 +90,7 @@ impl Item {
             Item::Bytes(b) => b.len(),
             Item::Host(HostItem::Blob { bytes, ty, file }) => bytes.len() + ty.len() + file.as_ref().map_or(0, |f| f.0.len()),
             Item::Host(HostItem::ImageData { rgba, .. }) => rgba.len(),
+            Item::Host(HostItem::Port { pending, .. }) => pending.iter().map(|m| message_size(m)).sum(),
             _ => 0,
         }
     }
@@ -394,14 +396,23 @@ fn transfer_port(cx: &Cx, rt: &mut Runtime, v: Value, d: u64) -> Res<HostItem> {
             pid
         }
     };
-    if let Some(ObjData::Port(p)) = cx.s.borrow_mut().objs.get_mut(d) {
-        p.closed = true;
-        p.queue.clear();
-        p.id = id;
+    let queued = match cx.s.borrow_mut().objs.get_mut(d) {
+        Some(ObjData::Port(p)) => {
+            p.closed = true;
+            p.id = id;
+            std::mem::take(&mut p.queue)
+        }
+        _ => Vec::new(),
+    };
+    // Lo que ya habia llegado viaja con el puerto.
+    let mut pending = Vec::with_capacity(queued.len());
+    for q in queued {
+        let v = q.get(rt);
+        pending.push(serialize(cx, rt, v, Value::UNDEFINED)?);
     }
     let r = cx.wk.ports.borrow_mut().remove(&id);
     drop(r);
-    Ok(HostItem::Port { id, peer })
+    Ok(HostItem::Port { id, peer, pending })
 }
 
 /// Reconstruye un mensaje en este runtime; devuelve tambien los puertos que llegaron.
@@ -421,9 +432,14 @@ pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> 
             Item::Host(HostItem::ImageData { width, height, rgba }) => crate::canvas::image_data_from(cx, rt, width, height, &rgba)?,
             Item::Host(HostItem::Bitmap { image, clean }) => crate::canvas::bitmap_from(cx, rt, image, clean)?,
             Item::Host(HostItem::Offscreen { backend, width, height, clean, placeholder }) => crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)?,
-            Item::Host(HostItem::Port { id, peer }) => {
+            Item::Host(HostItem::Port { id, peer, pending }) => {
+                let mut queue = Vec::with_capacity(pending.len());
+                for items in pending {
+                    let (v, _) = deserialize_ports(cx, rt, items)?;
+                    queue.push(rt.root(v));
+                }
                 let c = cx.c().get("MessagePort");
-                let pd = crate::eventloop::PortData { started: false, closed: false, queue: Vec::new(), remote: Some(peer), id };
+                let pd = crate::eventloop::PortData { started: false, closed: false, queue, remote: Some(peer), id };
                 let o = cx.new_obj(rt, c, ObjData::Port(Box::new(pd)))?;
                 let r = rt.root(o);
                 cx.wk.ports.borrow_mut().insert(id, r);
@@ -441,7 +457,7 @@ pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> 
 
 fn port_ids(items: &[Item]) -> impl Iterator<Item = (u64, u64)> + '_ {
     items.iter().filter_map(|i| match i {
-        Item::Host(HostItem::Port { id, peer }) => Some((*id, *peer)),
+        Item::Host(HostItem::Port { id, peer, .. }) => Some((*id, *peer)),
         _ => None,
     })
 }
@@ -636,8 +652,12 @@ struct Budget {
 struct Handle {
     down: Sender<Down>,
     shared: Arc<Shared>,
-    /// El objeto `Worker`, vivo mientras el worker pueda mandarle eventos.
+    /// El objeto `Worker`, enraizado solo mientras escucha eventos (si nadie escucha y el
+    /// script ya no lo alcanza, el GC lo recoge y el worker se termina).
     obj: Option<Rooted>,
+    /// El objeto sin enraizar y su dato, para comprobar que sigue siendo el mismo.
+    val: Value,
+    data: u64,
 }
 
 /// Lado de la ventana: los workers que creo.
@@ -760,6 +780,7 @@ struct Init {
     budget: Arc<Budget>,
     services: Arc<dyn ThreadServices>,
     canvas_budget: Arc<AtomicUsize>,
+    canvas_noise: bool,
 }
 
 fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -843,6 +864,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         budget: p.budget.clone(),
         services: p.services.clone(),
         canvas_budget: cx.cv.budget(),
+        canvas_noise: !cx.cv.no_noise.get(),
     };
     drop(page);
     let now = cx.host().now();
@@ -860,7 +882,8 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Ok(obj);
     }
     let root = rt.root(obj);
-    p.workers.insert(id, Handle { down: dtx, shared, obj: Some(root) });
+    let data = cx.obj_data(rt, obj).unwrap_or(0);
+    p.workers.insert(id, Handle { down: dtx, shared, obj: Some(root), val: obj, data });
     drop(slot);
     cx.slot_set(rt, obj, "wid", Value::number(id as f64))?;
     Ok(obj)
@@ -1123,10 +1146,43 @@ pub(crate) fn pump(cx: &Cx) -> bool {
 fn live_object(cx: &Cx, rt: &Runtime, id: u32) -> Option<Value> {
     let slot = cx.wk.parent.borrow();
     let h = slot.as_ref()?.workers.get(&id)?;
-    if h.shared.closing.load(Ordering::SeqCst) && h.obj.is_none() {
-        return None;
+    if let Some(r) = &h.obj {
+        return Some(r.get(rt));
     }
-    h.obj.as_ref().map(|r| r.get(rt))
+    // Sin raiz: vale si sigue siendo el mismo objeto.
+    (!h.shared.closing.load(Ordering::SeqCst) && rt.host_data(h.val).is_some_and(|x| x.1 == h.data)).then_some(h.val)
+}
+
+/// Tras cada tarea: un `Worker` con oyentes se mantiene vivo; sin ellos, solo mientras el
+/// script lo alcance.
+pub(crate) fn retain(cx: &Cx, rt: &mut Runtime) {
+    let mut slot = cx.wk.parent.borrow_mut();
+    let Some(p) = slot.as_mut() else { return };
+    let s = cx.s.borrow();
+    for h in p.workers.values_mut() {
+        if h.shared.closing.load(Ordering::SeqCst) {
+            continue;
+        }
+        let listening = s.listeners.get(&h.data).is_some_and(|l| !l.is_empty());
+        if listening && h.obj.is_none() {
+            if rt.host_data(h.val).is_some_and(|x| x.1 == h.data) {
+                h.obj = Some(rt.root(h.val));
+            }
+        } else if !listening && h.obj.is_some() {
+            h.obj = None;
+        }
+    }
+}
+
+/// El GC recogio un objeto: si era un `Worker`, su worker termina.
+pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
+    let ids: Vec<u32> = match cx.wk.parent.borrow().as_ref() {
+        Some(p) => p.workers.iter().filter(|(_, h)| h.obj.is_none() && data.contains(&h.data)).map(|(k, _)| *k).collect(),
+        None => return,
+    };
+    for id in ids {
+        terminate(cx, id);
+    }
 }
 
 /// Respuesta de red para una peticion de un worker: devuelve si lo era.
@@ -1239,6 +1295,7 @@ fn thread_main(init: Init) {
         csp: Vec::new(),
         cookies_allowed: false,
         time_origin: init.time_origin,
+        canvas_noise: init.canvas_noise,
     };
     let mut w = match crate::Window::new_worker(Box::new(host), options, child.clone(), init.csp) {
         Ok(w) => w,

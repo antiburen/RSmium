@@ -660,6 +660,7 @@ impl PageEngine for Engine {
                     s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
                     s.local = c.local.into_iter().collect();
                     c.enabled.then(|| e::ScriptOptions {
+                        canvas_noise: true,
                         services: self.services.clone(),
                         referrer: c.referrer,
                         languages: if self.environment.languages.is_empty() { vec!["en-US".into(), "en".into()] } else { self.environment.languages.clone() },

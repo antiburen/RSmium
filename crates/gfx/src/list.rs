@@ -26,6 +26,16 @@ impl Image {
         }
         Some(Arc::new(Image { width, height, data: data.into(), mips: OnceLock::new() }))
     }
+    /// Imagen sobre pixeles ya compartidos (sin copiarlos).
+    pub fn from_shared(width: u32, height: u32, data: Arc<[u8]>) -> Option<Arc<Image>> {
+        if width == 0 || height == 0 || width > crate::MAX_IMAGE_DIM || height > crate::MAX_IMAGE_DIM {
+            return None;
+        }
+        if (width as usize).checked_mul(height as usize)?.checked_mul(4)? != data.len() {
+            return None;
+        }
+        Some(Arc::new(Image { width, height, data, mips: OnceLock::new() }))
+    }
     /// Pixeles para reescribirlos (fotogramas de video), si nadie mas usa la imagen.
     pub fn recycle(image: &mut Arc<Image>) -> Option<&mut [u8]> {
         let i = Arc::get_mut(image)?;
