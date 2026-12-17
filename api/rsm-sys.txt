@@ -359,6 +359,7 @@ gpu::gl: Draw.dsv: Option<&'a Dsv>
 gpu::gl: Draw.index: Option<IndexBinding<'a>>, pub topology: Topology, pub call: Call,
 gpu::gl: Draw.layout: Option<&'a InputLayout>
 gpu::gl: Draw.ps: &'a PixelShader
+gpu::gl: Draw.ps_cbuffers: &'a [Option<&'a Buffer>]
 gpu::gl: Draw.ps_textures: &'a [(Option<&'a Srv>, Option<&'a Sampler>)]
 gpu::gl: Draw.raster: &'a RasterState
 gpu::gl: Draw.rtvs: &'a [Option<&'a Rtv>]

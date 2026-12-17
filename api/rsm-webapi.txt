@@ -326,6 +326,7 @@ host: Host: fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>>
 host: Host: fn title_changed(&mut self, title: &str)
 host: Host: fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>
 host: Host: fn viewport(&mut self) -> Viewport
+host: Host: fn webgl2_enabled(&mut self) -> bool
 host: Host: fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>>
 host: Host: fn webgl_supported(&mut self) -> bool
 host: Host: fn ws_abort(&mut self, id: WsId)
@@ -587,6 +588,7 @@ use window::{ControlState, Window, WindowOptions}
 use window_api::{HARDWARE_CONCURRENCY, USER_AGENT}
 use worker::PageBudget
 use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
+webgl: GlPixelFormat::Raw(u8)
 webgl: GlPixelFormat::Rgba16F
 webgl: GlPixelFormat::Rgba32F
 webgl: GlPixelFormat::Rgba8
@@ -595,6 +597,7 @@ webgl: GlPixels.format: GlPixelFormat
 webgl: GlPixels.height: u32
 webgl: GlPixels.width: u32
 webgl: WebGlBackend: fn frame(&mut self) -> Option<GlPixels>
+webgl: WebGlBackend: fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>>
 webgl: WebGlBackend: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>
 webgl: WebGlBackend: fn reset(&mut self) -> bool
 webgl: WebGlBackend: fn submit(&mut self, cmds: &[u8]) -> bool

@@ -18,9 +18,11 @@ Exts:: fn glsl_options(&self) -> crate::glsl::Options
 Exts:: fn offered(&self) -> &'static [&'static str]
 Exts:: fn webgl2_core() -> Exts
 GlError:: fn code(self) -> u32
+IndexedBinding:: fn available(&self) -> u64
 Level:: fn bytes(&self) -> u64
 Level:: fn v1(w: u32, h: u32, format: u32, ty: u32) -> Level
 PixelFormat:: fn bytes(self) -> u32
+Program:: fn active_uniform_vars(&self) -> Vec<ActiveVar>
 Program:: fn active_uniforms(&self) -> Vec<&Uniform>
 Program:: fn attrib_location(&self, name: &str) -> Option<u32>
 Program:: fn block_of(&self, stage: Stage, bid: u32, elem: u32) -> Option<(usize, &LinkedBlock)>
@@ -43,6 +45,7 @@ Shader:: fn type_name(&self, t: Ty) -> String
 Shader:: fn var(&self, id: VarId) -> &Var
 Shader:: fn vars_with(&self, s: Storage) -> impl Iterator<Item = (VarId, &Var)>
 State:: fn apply(&mut self, c: &Cmd) -> R<Option<DrawInfo>>
+State:: fn bound_buffer_v2(&self, target: u32) -> R<Shared<BufferObj>>
 State:: fn check_read_pixels(&self, w: i32, h: i32, format: u32, ty: u32) -> R<()>
 State:: fn current_linked(&self) -> Option<Rc<RefCell<LinkedProgram>>>
 State:: fn current_vao(&self) -> Shared<VaoObj>
@@ -53,9 +56,11 @@ State:: fn read_fb_status(&self) -> u32
 State:: fn read_format(&self) -> Option<(Storage, bool)>
 State:: fn read_pixels_format(&self) -> Option<(u32, u32)>
 State:: fn read_size(&self) -> (u32, u32)
+State:: fn renderbuffer_format(&self, internal: u32) -> R<Storage>
 State:: fn take_freed(&self) -> Vec<u64>
 State:: fn target_size(&self) -> (u32, u32)
 State:: fn tex_slot(&self, target: u32) -> R<usize>
+State:: fn texture_usable(&self, t: &TextureObj, unit: usize, s: crate::glsl::ir::SamplerTy) -> bool
 Storage:: fn bytes(self) -> u32
 Storage:: fn comps(self) -> u32
 Storage:: fn has_stencil(self) -> bool
@@ -148,6 +153,7 @@ gl: enum GlError
 gl: struct Exts
 gl: use cmd2::Cmd2
 gl: use cmd::{Attrs, Cmd, Malformed, Reader, UKind, decode_all}
+gl: use state2::*
 gl: use state::*
 gl::cmd2: Cmd2::TexImage3D { target: u32, level: i32, internal: u32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Option<Vec<u8>> }, TexSubImage3D { target: u32, level: i32, x: i32, y: i32, z: i32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Vec<u8> }, TexStorage { target: u32, levels: i32, internal: u32, width: i32, height: i32, depth: i32 }, CopyTexSubImage3D { target: u32, level: i32, xoff: i32, yoff: i32, zoff: i32, x: i32, y: i32, width: i32, height: i32 }, CreateSampler(u32), DeleteSampler(u32), BindSampler(u32, u32), SamplerParameterI { sampler: u32, pname: u32, value: i32 }, SamplerParameterF { sampler: u32, pname: u32, value: f32 }, BindBufferRange { target: u32, index: u32, buffer: u32, offset: i64, size: i64 }, UniformBlockBinding { program: u32, block: u32, binding: u32 }, CopyBufferSubData { read: u32, write: u32, read_offset: i64, write_offset: i64, size: i64 }, VertexAttribIPointer { index: u32, size: i32, ty: u32, stride: i32, offset: i64 }, VertexAttribI { index: u32, v: [u32; 4], signed: bool }, ClearBuffer { buffer: u32, drawbuffer: i32, kind: u8, v: [u32; 4] }, BlitFramebuffer { src: [i32; 4], dst: [i32; 4], mask: u32, filter: u32 }, RenderbufferStorageMultisample { target: u32, samples: i32, internal: u32, width: i32, height: i32 }, FramebufferTextureLayer { target: u32, attachment: u32, tex: u32, level: i32, layer: i32 }, ReadBuffer(u32), CreateQuery(u32), DeleteQuery(u32), BeginQuery(u32, u32), EndQuery(u32),
 gl::cmd2: enum Cmd2
@@ -280,9 +286,11 @@ gl::formats: fn storage_of(format: u32, ty: u32) -> Storage
 gl::formats: fn texel_bytes(format: u32, ty: u32) -> Option<u32>
 gl::formats: fn to_storage(format: u32, ty: u32, data: &[u8], w: u32, h: u32) -> Option<Vec<u8>>
 gl::formats: fn zeros(format: u32, ty: u32, w: u32, h: u32) -> Option<Vec<u8>>
+gl::remote: PixelFormat::Raw(u8)
 gl::remote: PixelFormat::Rgba16F
 gl::remote: PixelFormat::Rgba32F
 gl::remote: PixelFormat::Rgba8
+gl::remote: Reply::Bytes(Vec<u8>)
 gl::remote: Reply::Lost
 gl::remote: Reply::NoPixels
 gl::remote: Reply::Ok
@@ -290,6 +298,7 @@ gl::remote: Reply::Pixels { width: u32, height: u32, format: PixelFormat, data: 
 gl::remote: Reply::Rejected
 gl::remote: Request::Commands(Vec<u8>)
 gl::remote: Request::Frame { y: u32, h: u32, last: bool }
+gl::remote: Request::ReadBuffer { serial: u64, offset: u32, len: u32 }
 gl::remote: Request::ReadPixels { x: i32, y: i32, w: u32, h: u32 }
 gl::remote: Request::Reset
 gl::remote: const MAX_CHUNK: usize
@@ -302,6 +311,35 @@ gl::remote: enum Request
 gl::remote: fn command_messages(stream: &[u8]) -> Vec<Vec<u8>>
 gl::remote: fn rows_per_message(w: u32, format: PixelFormat) -> u32
 gl::remote: struct Assembler
+gl::state2: IndexedBinding.buffer: Shared<BufferObj>
+gl::state2: IndexedBinding.offset: u64
+gl::state2: IndexedBinding.size: Option<u64>
+gl::state2: QueryObj.active: bool
+gl::state2: QueryObj.any_drawn: bool
+gl::state2: QueryObj.target: Option<u32>
+gl::state2: QueryObj.track: Track
+gl::state2: SamplerObj.compare_func: u32
+gl::state2: SamplerObj.compare_mode: u32
+gl::state2: SamplerObj.mag_filter: u32
+gl::state2: SamplerObj.max_lod: f32
+gl::state2: SamplerObj.min_filter: u32
+gl::state2: SamplerObj.min_lod: f32
+gl::state2: SamplerObj.track: Track
+gl::state2: SamplerObj.version: u64
+gl::state2: SamplerObj.wrap_r: u32
+gl::state2: SamplerObj.wrap_s: u32
+gl::state2: SamplerObj.wrap_t: u32
+gl::state2: V2State.samplers: HashMap<u32, Shared<SamplerObj>>, pub unit_samplers: Vec<Option<Shared<SamplerObj>>>, pub bound: HashMap<u32, Shared<BufferObj>>, pub uniform_bindings: Vec<Option<IndexedBinding>>, pub tf_bindings: Vec<Option<IndexedBinding>>, pub pixel_store: HashMap<u32, i32>, pub generic_kind: [Scalar; caps::MAX_VERTEX_ATTRIBS as usize], pub queries: HashMap<u32, Shared<QueryObj>>, pub active_queries: HashMap<u32, Shared<QueryObj>>,
+gl::state2: const MAX_TRANSFORM_FEEDBACK_BINDINGS: u32
+gl::state2: const UNIFORM_BUFFER_OFFSET_ALIGNMENT: u32
+gl::state2: fn color_renderable(internal: u32, storage: Storage, exts: &Exts) -> bool
+gl::state2: fn framebuffer_status_v2(fb: &FramebufferObj, exts: &Exts) -> u32
+gl::state2: fn generic_buffer_target(t: u32) -> bool
+gl::state2: fn storage_class(st: Storage) -> Class
+gl::state2: struct IndexedBinding
+gl::state2: struct QueryObj
+gl::state2: struct SamplerObj
+gl::state2: struct V2State
 gl::state: Attachment::Renderbuffer(Shared<RenderbufferObj>)
 gl::state: Attachment::Texture { tex: Shared<TextureObj>, target: u32, level: u32, layer: u32 }
 gl::state: AttribState.buffer: Option<Shared<BufferObj>>, pub divisor: u32, pub integer: bool,
@@ -697,10 +735,12 @@ impl Cv
 impl Default for AttribState
 impl Default for State
 impl Default for StencilFace
+impl Default for V2State
 impl Drop for Track
 impl Error
 impl Exts
 impl GlError
+impl IndexedBinding
 impl Level
 impl PixelFormat
 impl Program

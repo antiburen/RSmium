@@ -354,6 +354,7 @@ host: ScriptServices: fn set_cookie(&mut self, line: &str)
 host: ScriptServices: fn storage(&mut self, session: bool, op: StorageOp<'_>) -> Result<StorageReply, StorageError>
 host: ScriptServices: fn storage_access(&mut self) -> bool
 host: ScriptServices: fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>>
+host: ScriptServices: fn webgl2_enabled(&mut self) -> bool
 host: ScriptServices: fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>
 host: ScriptServices: fn webgl_supported(&mut self) -> bool
 host: StopFind::Activate
