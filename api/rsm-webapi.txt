@@ -602,6 +602,7 @@ webgl: GlPixels.format: GlPixelFormat
 webgl: GlPixels.height: u32
 webgl: GlPixels.width: u32
 webgl: WebGlBackend: fn frame(&mut self) -> Option<GlPixels>
+webgl: WebGlBackend: fn peek_frame(&mut self) -> Option<GlPixels>
 webgl: WebGlBackend: fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>>
 webgl: WebGlBackend: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>
 webgl: WebGlBackend: fn reset(&mut self) -> bool

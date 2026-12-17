@@ -16,6 +16,7 @@ Server:: fn handle(&mut self, msg: &[u8]) -> Vec<u8>
 Server:: fn new(driver: Driver) -> Server
 Server:: fn rejected(&self) -> bool
 Server:: fn shared(dev: &rsm_sys::gpu::Device) -> Server
+Server:: fn warp() -> Server
 exec: ReadBack.data: Vec<u8>
 exec: ReadBack.height: u32
 exec: ReadBack.storage: Storage
