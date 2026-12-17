@@ -3,6 +3,9 @@
 //!
 //! Con la ventana llena la descarga se queda parada y la propia conexion frena al servidor.
 //! Si se corta, sigue por donde iba.
+//!
+//! Un reproductor de Media Source Extensions no descarga nada: [`run_mse`] le pasa lo que la
+//! pagina anade a sus `SourceBuffer`, ya demultiplexado por el renderer.
 
 use super::broker;
 use super::media::{Inner, Player, Process, Want, lock};
@@ -10,7 +13,7 @@ use crate::media::Shm;
 use rsm_media::mime::Container;
 use rsm_media::shared::{CONTROL_LEN, ring_len};
 use rsm_net::{Client, Event, Fetch, Request};
-use rsm_protocol::MediaEvent;
+use rsm_protocol::{MediaEvent, MseOp};
 use rsm_protocol::media::{MAX_MEDIA_CHUNK, ToMedia};
 use rsm_sys::ipc::{IpcError, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::MediaProfile;
@@ -171,14 +174,58 @@ pub(super) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request:
     *lock(&p.length) = total;
     d.rest = first;
 
-    let proc = open(inner, p, kind, total)?;
+    let proc = open(inner, p, Some(kind), total)?;
     let Some(proc) = proc else { return Ok(()) };
     pump(p, &proc, &mut d, total)
 }
 
-/// Crea la memoria compartida, el reloj y el reproductor en su proceso de medios.
-fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Container, total: Option<u64>) -> Result<Option<Arc<Process>>, Failure> {
-    let profile = if kind.needs_extensions() { MediaProfile::Extensions } else { MediaProfile::Strict };
+/// Reproductor de un `MediaSource`: espera a tener las pistas y pasa lo que llegue de la pagina.
+pub(super) fn run_mse(inner: &Arc<Inner>, p: &Arc<Player>, rx: &std::sync::mpsc::Receiver<MseOp>) -> Result<(), Failure> {
+    let mut early = Vec::new();
+    // Hasta las pistas no hay reproductor: lo que llegue antes se guarda (acotado por la cuota
+    // de la pagina, que ya lo comprobo).
+    let first = loop {
+        if p.closed() {
+            return Ok(());
+        }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(op @ MseOp::Tracks { .. }) => break op,
+            Ok(op) => {
+                if early.len() >= 1 << 16 {
+                    return Err((3, "demasiados datos antes de las pistas".into()));
+                }
+                early.push(op);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return Ok(()),
+        }
+    };
+    let Some(proc) = open(inner, p, None, None)? else { return Ok(()) };
+    for op in std::iter::once(first).chain(early) {
+        if !send(p, &proc, &ToMedia::Mse { player: p.key, op }) {
+            return Ok(());
+        }
+    }
+    loop {
+        if p.closed() {
+            return Ok(());
+        }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(op) => {
+                if !send(p, &proc, &ToMedia::Mse { player: p.key, op }) {
+                    return Ok(());
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return Ok(()),
+        }
+    }
+}
+
+/// Crea la memoria compartida, el reloj y el reproductor en su proceso de medios. Sin
+/// contenedor: Media Source Extensions.
+fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Option<Container>, total: Option<u64>) -> Result<Option<Arc<Process>>, Failure> {
+    let profile = if kind.is_some_and(|k| k.needs_extensions()) { MediaProfile::Extensions } else { MediaProfile::Strict };
     // Con WebM desactivado esto falla: el elemento recibe «fuente no admitida».
     let proc = inner.process((p.host, profile)).map_err(|e| (4, e))?;
     let err = |_| (3u8, "memoria compartida".to_string());
@@ -188,14 +235,17 @@ fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Container, total: Option<u64>
     let media = proc.process.as_handle();
     let hc = control.share_with(media, SharedAccess::ReadWrite).map_err(err)?;
     let ha = audio.share_with(media, SharedAccess::ReadWrite).map_err(err)?;
-    let message = ToMedia::Open {
-        player: p.key,
-        container: kind as u8,
-        length: total.and_then(|l| i64::try_from(l).ok()).unwrap_or(-1),
-        seekable: total.is_some(),
-        control: hc.0,
-        audio: ha.0,
-        audio_len: audio.len() as u64,
+    let message = match kind {
+        Some(kind) => ToMedia::Open {
+            player: p.key,
+            container: kind as u8,
+            length: total.and_then(|l| i64::try_from(l).ok()).unwrap_or(-1),
+            seekable: total.is_some(),
+            control: hc.0,
+            audio: ha.0,
+            audio_len: audio.len() as u64,
+        },
+        None => ToMedia::OpenMse { player: p.key, control: hc.0, audio: ha.0, audio_len: audio.len() as u64 },
     };
     let mixer = inner.mixer();
     if !mixer.add(p.key, Arc::new(Shm(control)), Shm(audio)) {

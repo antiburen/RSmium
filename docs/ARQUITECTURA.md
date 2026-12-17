@@ -10,6 +10,24 @@
 Las paginas se pintan en memoria compartida que el navegador compone. Un renderer caido deja
 la pestana en error sin afectar al resto.
 
+## Marcos
+El árbol de marcos de cada pestaña solo existe en el navegador (`host/frames.rs`). El documento de un marco es una página más del
+renderer de su sitio; la clave de proceso es sitio, perfil y, si el marco es de otro sitio, sitio de nivel superior. Los documentos
+sin red (`srcdoc`, `data:`) van con quien los escribió. Cada documento cargado tiene su propio runtime de JavaScript; el documento
+inicial en blanco de un marco es otro realm del runtime de quien lo contiene (`rsm-webapi/blank.rs`), y cada ventana solo
+reconoce como suyos los objetos de su realm.
+
+El navegador fija el origen de cada documento, su sitio de nivel superior y su aislamiento, y aplica la política de incrustación
+(`host/embed.rs`) antes de entregar nada. Un renderer nombra a otra ventana con una referencia relativa que el navegador
+resuelve; el origen de un mensaje lo pone él. Hablar en nombre de una página ajena expulsa al renderer.
+
+Los mensajes usan el formato de los workers (`webapi/worker.rs`), pasado a bytes por `webapi/message.rs`; el navegador comprueba su
+forma. Los puertos transferidos se identifican en cada documento con números que reparte el navegador (`host/ports.rs`): uno que
+nadie entregó a una página no existe para ella.
+
+Cada marco pinta en su superficie. El renderer que lo contiene dice dónde va, cómo se recorta y qué lo tapa; el navegador compone
+y reparte el ratón con esos mismos datos, de modo que recibe el clic lo que el usuario ve.
+
 ## Medios
 ```
 red (navegador) --bytes--> proceso de medios --NV12 en memoria compartida--> renderer --> compositor
@@ -31,6 +49,9 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 - El dispositivo de audio lo abre el navegador, que solo recibe muestras ya decodificadas. Si nada
   va a sonar no se abre: un sumidero nulo lleva el ritmo.
 - La maquina de estados de `HTMLMediaElement` (`rsm-media::element`) es pura: ni DOM ni procesos.
+- Media Source Extensions: el renderer demultiplexa el MP4 fragmentado que anade la pagina (`rsm-media::fmp4`), decide que
+  muestras quedan y calcula `buffered`; las muestras van, por el navegador, al proceso de medios, que las guarda y las
+  decodifica como las de un archivo. No hay red: la URL `blob:` solo enlaza el elemento con su `MediaSource`.
 
 ## Crates (cada uno solo depende de los anteriores que se indican)
 | Crate | Depende de | Funcion |
@@ -46,9 +67,9 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | text | codec | TrueType/CFF, shaping, rasterizado de glifos |
 | gfx | text | display list y rasterizador |
-| media | - | estado de `HTMLMediaElement`, formatos, YUV a BGRA, memoria compartida de medios |
+| media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |
 | layout | dom, css, text | arbol de cajas y fragmentos |
-| webapi | url, dom, html, css, js | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
+| webapi | url, dom, html, css, js, media | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
 | rsmium | todos | aplicacion, interfaz y orquestacion de procesos |

@@ -1,4 +1,8 @@
-//! `HTMLMediaElement`, `HTMLVideoElement`, `Audio()`, `TimeRanges` y `MediaError`.
+//! `HTMLMediaElement`, `HTMLVideoElement`, `Audio()`, `TimeRanges` y `MediaError`, y las
+//! pistas de texto (`textTracks`, `addTextTrack`, `HTMLTrackElement.track`).
+//!
+//! Las pistas de texto existen con su estado (tipo, etiqueta, idioma y modo) y sus eventos, pero
+//! no se descarga ni se pinta ningun subtitulo: sus listas de `cues` estan siempre vacias.
 //!
 //! El estado del elemento y la reproduccion son del integrador ([`Host::media_state`],
 //! [`Host::media_action`]): aqui solo se traduce entre el y los scripts. Los eventos y las
@@ -52,7 +56,11 @@ fn finite(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<f64> {
 fn ranges(kind: MediaRanges) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
-        let r = cx.with_host(|h, d| h.media_ranges(d, n, kind));
+        let mse = if kind == MediaRanges::Buffered { crate::mse::element_buffered(cx, rt, n) } else { None };
+        let r = match mse {
+            Some(r) => r,
+            None => cx.with_host(|h, d| h.media_ranges(d, n, kind)),
+        };
         let c = cx.c().get("TimeRanges");
         cx.new_obj(rt, c, ObjData::TimeRanges(r))
     }
@@ -148,6 +156,35 @@ pub(crate) fn element(c: Cls) -> Cls {
         let s = state(cx, rt, call)?;
         sv(rt, &s.current_src)
     })
+    .getter("textTracks", |cx, rt, call| {
+        let n = this_media(cx, rt, call)?;
+        text_tracks(cx, rt, n)
+    })
+    .method("addTextTrack", 1, |cx, rt, call| {
+        let n = this_media(cx, rt, call)?;
+        need(cx, rt, call, 1, "addTextTrack")?;
+        let kind = arg_str(cx, rt, call, 0)?;
+        if !KINDS.contains(&kind.as_str()) {
+            return Err(cx.type_error(rt, &format!("Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value '{kind}' is not a valid enum value of type TextTrackKind.")));
+        }
+        let label = opt_str(cx, rt, call.arg(1))?.unwrap_or_default();
+        let language = opt_str(cx, rt, call.arg(2))?.unwrap_or_default();
+        let list = text_tracks(cx, rt, n)?;
+        let c = cx.c().get("TextTrack");
+        let t = cx.new_obj(rt, c, ObjData::TextTrack(Box::new(TrackData { el: None, media: Some(n), kind, label, language, mode: Mode::Hidden })))?;
+        let (Some(ld), Some(td)) = (cx.obj_data(rt, list), cx.obj_data(rt, t)) else { return Ok(t) };
+        let count = match cx.s.borrow_mut().objs.get_mut(ld) {
+            Some(ObjData::TextTracks { added, .. }) if added.len() < MAX_ADDED_TRACKS => {
+                added.push(td);
+                added.len()
+            }
+            _ => return Err(dom_err(cx, rt, "QuotaExceededError", "Too many text tracks.")),
+        };
+        cx.slot_set(rt, list, &format!("t{td}"), t)?;
+        let _ = count;
+        queue_track_event(cx, rt, list, "addtrack", Some(t));
+        Ok(t)
+    })
     .getter("buffered", ranges(MediaRanges::Buffered))
     .getter("played", ranges(MediaRanges::Played))
     .getter("seekable", ranges(MediaRanges::Seekable))
@@ -157,6 +194,206 @@ pub(crate) fn element(c: Cls) -> Cls {
             cx.new_obj(rt, c, ObjData::MediaError(code, message))
         }
         None => Ok(Value::NULL),
+    })
+}
+
+/// Pistas anadidas por script a un elemento, como mucho.
+const MAX_ADDED_TRACKS: usize = 1024;
+
+/// Valores de `TextTrackKind`.
+const KINDS: [&str; 5] = ["subtitles", "captions", "descriptions", "chapters", "metadata"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Disabled,
+    Hidden,
+    Showing,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Disabled => "disabled",
+            Mode::Hidden => "hidden",
+            Mode::Showing => "showing",
+        }
+    }
+}
+
+/// Una `TextTrack`. Las de un `<track>` leen su tipo, etiqueta e idioma del elemento.
+pub(crate) struct TrackData {
+    el: Option<NodeId>,
+    /// Elemento de medios de una pista anadida por script.
+    media: Option<NodeId>,
+    kind: String,
+    label: String,
+    language: String,
+    mode: Mode,
+}
+
+/// `kind` de un `<track>`: subtitulos si falta y metadatos si no es valido.
+fn track_kind(doc: &rsm_dom::Document, el: NodeId) -> String {
+    match domcore::get_attr(doc, el, "kind").map(|k| k.to_ascii_lowercase()) {
+        None => "subtitles".into(),
+        Some(k) if KINDS.contains(&k.as_str()) => k,
+        Some(_) => "metadata".into(),
+    }
+}
+
+/// La `TextTrackList` de un elemento de medios: siempre la misma.
+fn text_tracks(cx: &Cx, rt: &mut Runtime, n: NodeId) -> HostResult {
+    let w = cx.wrap(rt, n)?;
+    let v = cx.slot_get(rt, w, "textTracks")?;
+    if v.is_object() {
+        return Ok(v);
+    }
+    let c = cx.c().get("TextTrackList");
+    let list = cx.new_obj(rt, c, ObjData::TextTracks { media: n, added: Vec::new() })?;
+    cx.slot_set(rt, list, "el", w)?;
+    cx.slot_set(rt, w, "textTracks", list)?;
+    Ok(list)
+}
+
+/// La pista de un `<track>`: siempre la misma. Con `default`, los subtitulos se muestran (no
+/// se pinta nada, pero el modo es el que pide la pagina) y el resto queda oculto.
+fn element_track(cx: &Cx, rt: &mut Runtime, el: NodeId) -> HostResult {
+    let w = cx.wrap(rt, el)?;
+    let v = cx.slot_get(rt, w, "track")?;
+    if v.is_object() {
+        return Ok(v);
+    }
+    let mode = {
+        let d = cx.doc();
+        match domcore::get_attr(&d, el, "default") {
+            Some(_) if matches!(track_kind(&d, el).as_str(), "subtitles" | "captions") => Mode::Showing,
+            Some(_) => Mode::Hidden,
+            None => Mode::Disabled,
+        }
+    };
+    let c = cx.c().get("TextTrack");
+    let t = cx.new_obj(rt, c, ObjData::TextTrack(Box::new(TrackData { el: Some(el), media: None, kind: String::new(), label: String::new(), language: String::new(), mode })))?;
+    cx.slot_set(rt, t, "el", w)?;
+    cx.slot_set(rt, w, "track", t)?;
+    Ok(t)
+}
+
+/// Pistas de una lista, en orden: las de los `<track>` hijos y despues las anadidas.
+fn list_items(cx: &Cx, rt: &mut Runtime, d: u64) -> Res<Vec<Value>> {
+    let Some((media, added)) = (match cx.s.borrow().objs.get(d) {
+        Some(ObjData::TextTracks { media, added }) => Some((*media, added.clone())),
+        _ => None,
+    }) else {
+        return Ok(Vec::new());
+    };
+    let els: Vec<NodeId> = {
+        let doc = cx.doc();
+        doc.children(media).filter(|c| doc.element(*c).is_some_and(|e| e.is_html("track"))).collect()
+    };
+    let mut out = Vec::with_capacity(els.len() + added.len());
+    for el in els {
+        out.push(element_track(cx, rt, el)?);
+    }
+    let w = cx.wrap(rt, media)?;
+    let list = cx.slot_get(rt, w, "textTracks")?;
+    for t in added {
+        let v = cx.slot_get(rt, list, &format!("t{t}"))?;
+        if v.is_object() {
+            out.push(v);
+        }
+    }
+    Ok(out)
+}
+
+/// Encola un evento de pista (`addtrack`, `change`) en una lista.
+fn queue_track_event(cx: &Cx, rt: &mut Runtime, list: Value, ty: &'static str, track: Option<Value>) {
+    let r = rt.root(list);
+    let t = track.map(|t| rt.root(t));
+    crate::eventloop::queue_task(
+        cx,
+        Box::new(move |cx, rt| {
+            let list = r.get(rt);
+            let target = crate::events::target_of(cx, rt, list)?;
+            let (ev, ed) = crate::events::new_event(cx, rt, "Event", ty, false, false)?;
+            crate::events::with_event(cx, ed, |e| e.trusted = true);
+            if let Some(t) = &t {
+                let t = t.get(rt);
+                define(cx, rt, ev, "track", t)?;
+            }
+            crate::events::dispatch(cx, rt, target, list, ev, ed)?;
+            Ok(())
+        }),
+    );
+}
+
+fn track_data<R>(cx: &Cx, rt: &mut Runtime, call: &CallInfo, f: impl FnOnce(&TrackData) -> R) -> Res<R> {
+    let d = cx.obj_data(rt, call.this);
+    match d.and_then(|d| match cx.s.borrow().objs.get(d) {
+        Some(ObjData::TextTrack(t)) => Some(f(t)),
+        _ => None,
+    }) {
+        Some(r) => Ok(r),
+        None => Err(cx.type_error(rt, "Illegal invocation")),
+    }
+}
+
+/// Un atributo de la pista: el del `<track>` o el guardado.
+fn track_text(what: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        let (el, own) = track_data(cx, rt, call, |t| {
+            (
+                t.el,
+                match what {
+                    "kind" => t.kind.clone(),
+                    "label" => t.label.clone(),
+                    "language" => t.language.clone(),
+                    _ => String::new(),
+                },
+            )
+        })?;
+        let v = match el {
+            Some(el) => {
+                let d = cx.doc();
+                match what {
+                    "kind" => track_kind(&d, el),
+                    "label" => domcore::get_attr(&d, el, "label").unwrap_or_default(),
+                    "language" => domcore::get_attr(&d, el, "srclang").unwrap_or_default(),
+                    "id" => domcore::get_attr(&d, el, "id").unwrap_or_default(),
+                    _ => String::new(),
+                }
+            }
+            None => own,
+        };
+        sv(rt, &v)
+    }
+}
+
+/// `cues` y `activeCues`: nulas con la pista desactivada; si no, una lista vacia (no se cargan
+/// subtitulos), siempre la misma.
+fn track_cues(slot: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+    move |cx, rt, call| {
+        if track_data(cx, rt, call, |t| t.mode)? == Mode::Disabled {
+            return Ok(Value::NULL);
+        }
+        let v = cx.slot_get(rt, call.this, slot)?;
+        if v.is_object() {
+            return Ok(v);
+        }
+        let c = cx.c().get("TextTrackCueList");
+        let l = cx.new_obj(rt, c, ObjData::Plain)?;
+        cx.slot_set(rt, call.this, slot, l)?;
+        Ok(l)
+    }
+}
+
+/// `HTMLTrackElement`: su pista y su estado de carga (nunca se carga).
+pub(crate) fn track_element(c: Cls) -> Cls {
+    c.getter("track", |cx, rt, call| {
+        let n = this_element(cx, rt, call)?;
+        element_track(cx, rt, n)
+    })
+    .getter("readyState", |cx, rt, call| {
+        this_element(cx, rt, call)?;
+        num(0.0)
     })
 }
 
@@ -184,6 +421,86 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             }
         }
     }
+    let tracks = Cls::new(cx, "TextTrackList")
+        .parent(reg.get("EventTarget"))
+        .getter("length", |cx, rt, call| {
+            let d = cx.obj_data(rt, call.this).unwrap_or(0);
+            num(list_items(cx, rt, d)?.len() as f64)
+        })
+        .method("getTrackById", 1, |cx, rt, call| {
+            need(cx, rt, call, 1, "getTrackById")?;
+            let id = arg_str(cx, rt, call, 0)?;
+            let d = cx.obj_data(rt, call.this).unwrap_or(0);
+            for t in list_items(cx, rt, d)? {
+                let tid = crate::bind::get(cx, rt, t, "id")?;
+                if to_str(cx, rt, tid)? == id {
+                    return Ok(t);
+                }
+            }
+            Ok(Value::NULL)
+        })
+        .indexed(
+            |cx, rt, d, i| Ok(list_items(cx, rt, d)?.get(i as usize).copied()),
+            |cx, rt, d| list_items(cx, rt, d).map_or(0, |l| l.len() as u32),
+        );
+    crate::events::handler_props(tracks, &["change", "addtrack", "removetrack"]).obj(rt, reg);
+    let track = Cls::new(cx, "TextTrack")
+        .parent(reg.get("EventTarget"))
+        .getter("kind", track_text("kind"))
+        .getter("label", track_text("label"))
+        .getter("language", track_text("language"))
+        .getter("id", track_text("id"))
+        .getter("inBandMetadataTrackDispatchType", |cx, rt, call| {
+            track_data(cx, rt, call, |_| ())?;
+            sv(rt, "")
+        })
+        .accessor(
+            "mode",
+            |cx, rt, call| {
+                let m = track_data(cx, rt, call, |t| t.mode)?;
+                sv(rt, m.name())
+            },
+            |cx, rt, call| {
+                let v = to_str(cx, rt, call.arg(0))?;
+                // Un valor que no es del enumerado se ignora, como manda WebIDL para atributos.
+                let Some(mode) = [Mode::Disabled, Mode::Hidden, Mode::Showing].into_iter().find(|m| m.name() == v) else { return UNDEF };
+                let d = cx.obj_data(rt, call.this).unwrap_or(0);
+                let changed = match cx.s.borrow_mut().objs.get_mut(d) {
+                    Some(ObjData::TextTrack(t)) if t.mode != mode => {
+                        t.mode = mode;
+                        Some((t.media, t.el))
+                    }
+                    Some(ObjData::TextTrack(_)) => None,
+                    _ => return Err(cx.type_error(rt, "Illegal invocation")),
+                };
+                // La lista que avisa: la del elemento de medios de la pista.
+                let media = changed.and_then(|(media, el)| {
+                    media.or_else(|| {
+                        let d = cx.doc();
+                        el.and_then(|e| d.get(e)?.parent()).filter(|p| d.element(*p).is_some_and(|x| x.is_html("audio") || x.is_html("video")))
+                    })
+                });
+                if let Some(media) = media {
+                    let w = cx.wrap(rt, media)?;
+                    let list = cx.slot_get(rt, w, "textTracks")?;
+                    if list.is_object() {
+                        queue_track_event(cx, rt, list, "change", None);
+                    }
+                }
+                UNDEF
+            },
+        )
+        .getter("cues", track_cues("cues"))
+        .getter("activeCues", track_cues("activeCues"));
+    crate::events::handler_props(track, &["cuechange"]).obj(rt, reg);
+    Cls::new(cx, "TextTrackCueList")
+        .getter("length", |_, _, _| num(0.0))
+        .method("getCueById", 1, |_, _, _| Ok(Value::NULL))
+        .indexed(|_, _, _, _| Ok(None), |_, _, _| 0)
+        .obj(rt, reg);
+    let te = reg.get("HTMLTrackElement");
+    constants(rt, te, &[("NONE", 0), ("LOADING", 1), ("LOADED", 2), ("ERROR", 3)])?;
+
     Cls::new(cx, "TimeRanges").getter("length", |cx, rt, call| num(list(cx, rt, call)?.len() as f64)).method("start", 1, bound(false)).method("end", 1, bound(true)).obj(rt, reg);
 
     fn error(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<(u8, String)> {

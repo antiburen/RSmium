@@ -32,6 +32,11 @@ impl CallInfo {
     }
 }
 
+/// Identificador de un realm de un [`Runtime`]: un objeto global con sus propios intrinsecos
+/// (`Object`, `Array`, `Error`...). Ver [`Runtime::create_realm`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct RealmId(pub(crate) u16);
+
 /// Identificador de una clase registrada por el anfitrion.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ClassId(pub(crate) u32);
@@ -159,6 +164,21 @@ pub(crate) struct HostClass {
     index_set: Option<IndexSet>,
     index_len: Option<IndexLen>,
     pub finalizer: Option<Box<dyn FnMut(u64)>>,
+    /// Realm donde se registro.
+    pub realm: u16,
+}
+
+impl HostClass {
+    /// El realm de la clase se retiro: solo queda el finalizador para sus objetos.
+    pub(crate) fn retire(&mut self) {
+        self.named_get = None;
+        self.named_set = None;
+        self.named_delete = None;
+        self.named_enum = None;
+        self.index_get = None;
+        self.index_set = None;
+        self.index_len = None;
+    }
 }
 
 /// Raiz persistente: mantiene vivo un valor frente al GC hasta que se suelta.
@@ -394,6 +414,60 @@ impl Runtime {
     /// Objeto global.
     pub fn global_object(&self) -> Value {
         Value::obj(self.global)
+    }
+
+    // ---- realms ----
+    /// Realm activo: el de [`Runtime::global_object`], donde se evalua lo que pida el anfitrion
+    /// y al que pertenecen los objetos que se creen. Al llamar a una funcion se activa el suyo.
+    pub fn current_realm(&self) -> RealmId {
+        RealmId(self.heap.realm)
+    }
+    /// Crea un realm nuevo, con intrinsecos y objeto global propios, sin activarlo. Comparte con
+    /// los demas el heap, los limites, la cola de microtareas, el registro de simbolos y las
+    /// clases del anfitrion ya registradas (que no se publican en su global). `None` si se
+    /// alcanzo [`crate::MAX_REALMS`].
+    pub fn create_realm(&mut self) -> Option<RealmId> {
+        self.new_realm().map(RealmId)
+    }
+    /// Activa `realm` y devuelve el que estaba activo, para volver a el despues. `None` (sin
+    /// cambiar nada) si `realm` no existe o se retiro.
+    pub fn enter_realm(&mut self, realm: RealmId) -> Option<RealmId> {
+        self.switch_realm(realm.0).ok().map(RealmId)
+    }
+    /// Retira `realm` (como el documento de un marco que se quita): su codigo sigue funcionando
+    /// mientras algo de fuera alcance alguno de sus objetos, y cuando nada lo alcanza el
+    /// recolector lo suelta entero. Las raices ([`Runtime::root`]) a objetos suyos y sus clases
+    /// del anfitrion no lo mantienen vivo: si se suelta, esos valores dejan de ser validos y
+    /// llamar a una funcion suya que siguiera a mano lanza TypeError. Devuelve si existia.
+    pub fn remove_realm(&mut self, realm: RealmId) -> bool {
+        if !self.realm_is_alive(realm) {
+            return false;
+        }
+        if !self.detached.contains(&realm.0) {
+            self.detached.push(realm.0);
+        }
+        true
+    }
+    /// El realm existe y no se ha pedido retirarlo.
+    pub fn realm_is_alive(&self, realm: RealmId) -> bool {
+        matches!(self.realms.get(realm.0 as usize), Some(crate::runtime::RealmSlot::Active | crate::runtime::RealmSlot::Parked(_))) && !self.detached.contains(&realm.0)
+    }
+    /// Realm del script que llamo a la funcion del anfitrion en curso (el del marco JS mas
+    /// interno); el activo si no hay JS en marcha. Es lo que la web llama realm "incumbent".
+    pub fn caller_realm(&self) -> RealmId {
+        RealmId(self.frames.last().map_or(self.heap.realm, |f| self.heap.obj(f.func).realm))
+    }
+    /// Realm en el que se creo un objeto. `None` si no es un objeto.
+    pub fn realm_of(&self, v: Value) -> Option<RealmId> {
+        Some(RealmId(self.heap.obj(v.as_obj()?).realm))
+    }
+    /// Objeto global de `realm`, este o no activo.
+    pub fn realm_global(&self, realm: RealmId) -> Option<Value> {
+        match self.realms.get(realm.0 as usize)? {
+            crate::runtime::RealmSlot::Active => Some(Value::obj(self.global)),
+            crate::runtime::RealmSlot::Parked(st) => Some(Value::obj(st.global)),
+            crate::runtime::RealmSlot::Gone => None,
+        }
     }
     /// Cadena JS a partir de UTF-8.
     pub fn string(&mut self, s: &str) -> Value {
@@ -729,6 +803,7 @@ impl Runtime {
             index_set: b.index_set,
             index_len: b.index_len,
             finalizer: b.finalizer,
+            realm: self.heap.realm,
         });
         ClassId(id)
     }

@@ -337,7 +337,7 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
     if count >= MAX_MODULES || depth > MAX_MODULE_DEPTH {
         return refuse(format!("Module '{}' was not loaded: the page has too many modules.", url.as_str()));
     }
-    let doc_url = crate::page::doc_url(cx);
+    let doc_url = crate::page::policy_url(cx);
     if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(url, &doc_url, &options.nonce, options.parser_inserted)) {
         return refuse(format!("Refused to load the script '{}' because it violates the Content Security Policy.", url.as_str()));
     }

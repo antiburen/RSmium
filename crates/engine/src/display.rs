@@ -93,6 +93,20 @@ impl Hash {
     }
 }
 
+/// Hueco de un marco (`<iframe>`) en la lista: donde va su contenido, que pinta otro
+/// documento. Lo que se grabe despues de `mark` queda por encima.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Slot {
+    pub key: u32,
+    /// Caja de contenido en el dispositivo, tal como se grabo.
+    pub rect: IRect,
+    /// Parte que dejan ver los recortes abiertos.
+    pub clip: IRect,
+    /// Primera marca posterior al hueco.
+    pub mark: u32,
+    pub space: u16,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Mark {
     pub hash: u64,
@@ -138,6 +152,7 @@ enum Open {
 pub(crate) struct Recorder {
     b: Builder,
     marks: Vec<Mark>,
+    slots: Vec<Slot>,
     transforms: Vec<Transform>,
     clips: Vec<Clip>,
     layers: Vec<Layer>,
@@ -158,6 +173,7 @@ pub(crate) struct Recorder {
 pub(crate) struct Recorded {
     pub list: Arc<DisplayList>,
     pub marks: Vec<Mark>,
+    pub slots: Vec<Slot>,
     pub spaces: Vec<Space>,
     pub moves: Vec<Move>,
     pub rigid: bool,
@@ -179,6 +195,7 @@ impl Recorder {
         Self {
             b: Builder::new().with_background(background),
             marks: Vec::new(),
+            slots: Vec::new(),
             transforms: vec![Transform::IDENTITY],
             clips: Vec::new(),
             layers: Vec::new(),
@@ -291,6 +308,18 @@ impl Recorder {
 
     pub fn rect(&mut self, r: Rect, p: impl Into<Paint>) {
         self.rounded_rect(r, Radii::default(), p);
+    }
+
+    /// Anota el hueco del marco `key`, que ocupa `r` en las coordenadas actuales.
+    pub fn frame_slot(&mut self, key: u32, r: &Rect) {
+        if !r.is_finite() || self.slots.len() >= crate::limits::MAX_FRAMES {
+            return;
+        }
+        let d = self.ctm().map_rect(r);
+        let limit = self.clips.last().map_or(self.view, |c| c.bounds);
+        let rect = IRect::new(d.x.round() as i32, d.y.round() as i32, d.w.round() as i32, d.h.round() as i32);
+        let clip = d.intersect(&limit).round_out().intersect(&rect);
+        self.slots.push(Slot { key, rect, clip, mark: self.marks.len() as u32, space: self.space });
     }
 
     pub fn rounded_rect(&mut self, r: Rect, radii: Radii, p: impl Into<Paint>) {
@@ -552,7 +581,7 @@ impl Recorder {
     pub fn finish(mut self) -> Recorded {
         self.pop_to(0);
         self.marks.shrink_to_fit();
-        Recorded { list: Arc::new(self.b.finish()), marks: self.marks, spaces: self.spaces, moves: self.moves, rigid: self.rigid, videos: self.videos }
+        Recorded { list: Arc::new(self.b.finish()), marks: self.marks, slots: self.slots, spaces: self.spaces, moves: self.moves, rigid: self.rigid, videos: self.videos }
     }
 }
 

@@ -42,6 +42,8 @@ pub enum PageAction {
     ChooseDownloadDir,
     FocusSearch,
     CopyText(String),
+    /// Gestor de contrasenas y direcciones.
+    Pw(super::autofill::PwAction),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +105,10 @@ pub enum Cmd {
     ToggleSiteScripts,
     OpenPopup,
     Paste,
+    /// Fila de la lista de autorrelleno.
+    Autofill(usize),
+    /// Boton de la burbuja de contrasenas (0 guardar, 1 nunca, 2 ahora no).
+    PasswordBubble(u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]

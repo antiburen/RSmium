@@ -1123,7 +1123,7 @@ fn measure_text(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 // ---- pixeles ----
 
 fn site_of(cx: &Cx) -> String {
-    let o = cx.page.borrow().url.origin();
+    let o = cx.page.borrow().origin();
     o.registrable_domain().map(str::to_string).unwrap_or_else(|| o.serialize())
 }
 

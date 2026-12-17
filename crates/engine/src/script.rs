@@ -35,6 +35,15 @@ const MAX_CONSOLE: usize = 256;
 /// Peticiones, navegaciones y demas avisos que se guardan entre dos vaciados.
 const MAX_QUEUED: usize = 4096;
 
+/// Mensaje que sale hacia otra ventana.
+pub(crate) enum Outgoing {
+    /// `postMessage`: destino, origen exigido, datos y puertos que lleva.
+    Window(w::WindowRef, String, Vec<u8>, Vec<(u64, u64)>),
+    /// Para un puerto que esta en otra ventana.
+    Port(u64, Vec<u8>, Vec<(u64, u64)>),
+    Close(u64),
+}
+
 /// Lo que los scripts pidieron y aun no se ha atendido.
 #[derive(Default)]
 pub(crate) struct Queue {
@@ -48,6 +57,12 @@ pub(crate) struct Queue {
     /// Cambios de URL dentro del documento: (URL, reemplaza).
     pub history: Vec<(String, bool)>,
     pub go: Vec<i32>,
+    /// Mensajes a otras ventanas y sus puertos, en orden.
+    pub messages: Vec<Outgoing>,
+    /// Bytes que suman.
+    queued: usize,
+    /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
+    pub window_navs: Vec<(w::WindowRef, String, bool, bool)>,
     pub title: Option<String>,
     pub frame: bool,
     /// Elementos insertados, o cuyo recurso cambio.
@@ -66,6 +81,8 @@ pub(crate) struct Queue {
     /// (elemento, alineacion vertical).
     pub reveal: Vec<(NodeId, crate::input::Align)>,
     pub scrolled: bool,
+    /// Formularios que los scripts enviaron.
+    pub submitted: Vec<NodeId>,
     next_fetch: u64,
 }
 
@@ -74,6 +91,14 @@ impl Queue {
     pub fn take(&mut self) -> Queue {
         let next_fetch = self.next_fetch;
         std::mem::replace(self, Queue { next_fetch, ..Queue::default() })
+    }
+
+    /// Guarda un mensaje saliente. Un script que escribe sin parar no acumula memoria aqui.
+    fn message(&mut self, bytes: usize, m: Outgoing) {
+        if self.messages.len() < MAX_QUEUED && self.queued + bytes <= 2 * crate::limits::MAX_MESSAGE {
+            self.queued += bytes;
+            self.messages.push(m);
+        }
     }
 }
 
@@ -101,10 +126,10 @@ pub(crate) struct Script {
 
 impl Script {
     /// Crea la ventana, que se queda con el parser. `doc` es (URL, tipo, codificacion) del
-    /// documento y `clock`, el origen de su reloj y el adelanto actual. Falla si el motor JS
-    /// no arranca.
-    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration), waker: host::Waker, fonts: std::sync::Arc<rsm_text::FontDb>) -> Result<Script, String> {
-        let ((url, content_type, charset), (start, ahead)) = (doc, clock);
+    /// documento; `clock`, el origen de su reloj y el adelanto actual, y `env`, con que despertar
+    /// al motor y sus fuentes. Falla si el motor JS no arranca.
+    pub fn new(o: &ScriptOptions, parser: Parser, doc: (&Url, &str, &str), csp: Vec<String>, clock: (Instant, Duration), frame: Option<&host::FrameOptions>, env: (host::Waker, std::sync::Arc<rsm_text::FontDb>)) -> Result<Script, String> {
+        let ((url, content_type, charset), (start, ahead), (waker, fonts)) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
         let clock = Rc::new(Clock { start, ahead: Cell::new(ahead) });
@@ -120,6 +145,11 @@ impl Script {
             csp,
             cookies_allowed: o.cookies_allowed,
             time_origin: o.time_origin_ms,
+            frame_depth: frame.map_or(0, |f| f.depth.max(1)),
+            frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
+            origin: frame.map(|f| f.origin.clone()),
+            base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
+            budget: o.budget.clone(),
             canvas_noise: o.canvas_noise,
         };
         let mut window = w::Window::with_parser(Box::new(bridge), options, parser)?;
@@ -545,6 +575,27 @@ impl w::Host for Bridge {
     fn reload(&mut self) {
         self.q.borrow_mut().reload = true;
     }
+    fn form_submitted(&mut self, form: NodeId) {
+        let mut q = self.q.borrow_mut();
+        if q.submitted.len() < 16 {
+            q.submitted.push(form);
+        }
+    }
+    fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        self.q.borrow_mut().message(data.len(), Outgoing::Window(target, target_origin.to_string(), data, ports));
+    }
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        self.q.borrow_mut().message(data.len(), Outgoing::Port(port, data, ports));
+    }
+    fn port_close(&mut self, port: u64) {
+        self.q.borrow_mut().message(0, Outgoing::Close(port));
+    }
+    fn navigate_window(&mut self, target: w::WindowRef, url: &str, replace: bool, user_gesture: bool) {
+        let mut q = self.q.borrow_mut();
+        if q.window_navs.len() < 16 {
+            q.window_navs.push((target, url.to_string(), replace, user_gesture));
+        }
+    }
     fn history_update(&mut self, url: &str, replace: bool) {
         let mut q = self.q.borrow_mut();
         // De una rafaga de cambios solo interesa el ultimo que no reemplaza y el estado final.
@@ -695,6 +746,13 @@ impl w::Host for Bridge {
     }
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         self.view("", |v, _| v.shared.media.borrow().formats().can_play_type(mime))
+    }
+    fn media_source(&mut self, doc: &Document, node: NodeId, request: w::MseRequest) {
+        self.view((), |v, _| {
+            let base = v.shared.base();
+            v.canvas.stale = true;
+            v.shared.media.borrow_mut().media_source(doc, node, &base, request);
+        })
     }
 
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {

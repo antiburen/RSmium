@@ -9,15 +9,18 @@
 
 mod path;
 mod props;
+pub(crate) mod sprites;
 
 pub(crate) use props::{own_custom, parse_color, preprocess};
+use props::parse_color_in;
 
 use crate::limits::{MAX_SVG_BYTES, MAX_SVG_ITEMS};
 use crate::util;
+use crate::view::Shared;
 use path::{Numbers, parse_path, parse_transform, transformed};
 use props::{PROPS, inline_value, length, opacity, reference_id};
 use rsm_css::values::{Display, TransformBox, Visibility};
-use rsm_css::{Device, NoState, Origin, ParseOptions, StyleEngine, StyleSheet};
+use rsm_css::{ComputedStyle, Device, ElementState, NoState, Origin, ParseOptions, StyleEngine, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::list::{GradientKind, Spread};
 use rsm_gfx::{BlendMode, Builder, Color, DisplayList, FillRule, Gradient, LineCap, LineJoin, Paint, Path, Point, Radii, Rect, Stroke, Transform};
@@ -28,6 +31,12 @@ use std::sync::Arc;
 
 /// Anidamiento maximo, contando las referencias de `use`.
 const MAX_DEPTH: usize = 48;
+/// Elementos sin caja a los que se calcula estilo para que un `use` los muestre.
+const MAX_HIDDEN: usize = 4096;
+
+/// Estilos de elementos sin caja (dentro de `<symbol>`, `<defs>` o un `<svg>` oculto) que un
+/// `<use>` muestra: los demas navegadores aplican las hojas a la copia.
+pub(crate) type Hidden = HashMap<NodeId, Rc<ComputedStyle>>;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(crate) struct SvgSize {
@@ -100,16 +109,16 @@ enum Ink {
     Ref(Rc<str>, Option<Color>),
 }
 
-fn parse_ink(s: &str, current: Color) -> Option<Ink> {
+fn parse_ink(s: &str, current: Color, dark: bool) -> Option<Ink> {
     let s = util::trim(s);
     if s == "none" || s == "transparent" {
         return Some(Ink::None);
     }
     if let Some(id) = reference_id(s) {
         let rest = s.split_once(')').map_or("", |p| p.1);
-        return Some(Ink::Ref(id, parse_color(rest, current)));
+        return Some(Ink::Ref(id, parse_color_in(rest, current, dark)));
     }
-    parse_color(s, current).map(Ink::Color)
+    parse_color_in(s, current, dark).map(Ink::Color)
 }
 
 /// Propiedades heredadas.
@@ -135,6 +144,8 @@ struct State {
     families: Rc<[FamilyName]>,
     /// 0 inicio, 1 centro, 2 final.
     anchor: u8,
+    /// Esquema de color oscuro, para `light-dark()`.
+    dark: bool,
 }
 
 impl State {
@@ -159,6 +170,7 @@ impl State {
             italic: false,
             families: Rc::new([FamilyName::Serif]),
             anchor: 0,
+            dark: false,
         }
     }
 }
@@ -166,28 +178,25 @@ impl State {
 struct Renderer<'a> {
     doc: &'a Document,
     styles: Option<&'a StyleEngine>,
+    hidden: Option<&'a Hidden>,
     shaper: &'a TextShaper,
     out: Builder,
     items: usize,
     ids: HashMap<&'a str, NodeId>,
     /// Tamano del viewport mas cercano, para los porcentajes.
     view: (f32, f32),
+    /// Pagina a la que pedir los archivos que se citen. `None` dentro de un archivo.
+    shared: Option<&'a Shared>,
 }
 
 /// Dibuja el elemento `<svg>` `node` en una caja de `w` x `h` px con el origen en (0, 0).
-pub(crate) fn render(doc: &Document, styles: Option<&StyleEngine>, shaper: &TextShaper, node: NodeId, w: f32, h: f32) -> DisplayList {
-    let mut ids = HashMap::new();
+pub(crate) fn render(doc: &Document, styles: Option<(&StyleEngine, &Hidden)>, shaper: &TextShaper, node: NodeId, w: f32, h: f32, shared: Option<&Shared>) -> DisplayList {
+    let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     // Las referencias pueden salir del propio SVG: los iconos se definen a menudo en otro.
     let refers = doc.descendants(node).any(|n| doc.element(n).is_some_and(|e| e.name == *"use" || e.attributes.iter().any(|a| a.value.contains("url("))));
-    if refers {
-        for n in doc.descendants(doc.root()) {
-            if let Some(id) = doc.element(n).filter(|e| e.namespace == Namespace::Svg).and_then(|e| e.id()) {
-                ids.entry(id).or_insert(n);
-            }
-        }
-    }
+    let ids = if refers { ids_of(doc) } else { HashMap::new() };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
-    let mut r = Renderer { doc, styles, shaper, out: Builder::new(), items: 0, ids, view: (w, h) };
+    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared };
     let st = r.state(node, &State::new(color));
     r.viewport(node, &st, w, h, 0);
     r.out.finish()
@@ -199,30 +208,91 @@ pub(crate) struct Standalone {
     pub list: DisplayList,
 }
 
-/// Analiza y convierte un archivo SVG.
-pub(crate) fn load(bytes: &[u8], shaper: &TextShaper) -> Option<Standalone> {
+/// Analiza un archivo SVG y localiza su raiz.
+fn document(bytes: &[u8]) -> Option<(Document, NodeId)> {
     let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_SVG_BYTES)]);
     let opts = rsm_html::ParserOptions { scripting: false, ..Default::default() };
     let doc = rsm_html::parse_document(&text, opts);
     let root = doc.descendants(doc.root()).find(|n| doc.element(*n).is_some_and(|e| e.namespace == Namespace::Svg && e.name == *"svg"))?;
-    let size = natural_size(&doc, root);
+    Some((doc, root))
+}
+
+/// Estilos de los `<style>` de un archivo SVG, si tiene, con los de lo que no tiene caja.
+fn stylesheet(doc: &Document, root: NodeId) -> Option<(StyleEngine, Hidden)> {
     let css: Vec<String> = doc
         .descendants(root)
         .filter(|n| doc.element(*n).is_some_and(|e| e.name == *"style"))
         .map(|n| doc.text_content(n))
         .filter(|s| !s.trim().is_empty())
         .collect();
-    let engine = (!css.is_empty()).then(|| {
+    (!css.is_empty()).then(|| {
         let mut e = StyleEngine::new(Device { scripting: false, ..Device::default() });
         for c in &css {
             e.add_sheet(Rc::new(StyleSheet::parse(&preprocess(c), ParseOptions::default())), Origin::Author);
         }
-        e.restyle(&doc, &NoState);
-        e
-    });
+        e.restyle(doc, &NoState);
+        let mut hidden = Hidden::new();
+        hidden_styles(doc, &mut e, &NoState, [root], &mut hidden);
+        (e, hidden)
+    })
+}
+
+/// Calcula en `out` el estilo de los elementos sin caja de los subarboles `roots`.
+pub(crate) fn hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, roots: impl IntoIterator<Item = NodeId>, out: &mut Hidden) {
+    for root in roots {
+        for n in doc.descendants(root) {
+            if out.len() >= MAX_HIDDEN {
+                return;
+            }
+            if doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg) && styles.style(n).is_none() && !out.contains_key(&n)
+                && let Some(st) = styles.computed_style(doc, state, n, None)
+            {
+                out.insert(n, st);
+            }
+        }
+    }
+}
+
+/// Lo que muestran los `<use>` del documento que apuntan a algo sin caja.
+pub(crate) fn page_hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, out: &mut Hidden) {
+    out.clear();
+    let uses: Vec<NodeId> = doc
+        .descendants(doc.root())
+        .filter(|n| doc.element(*n).is_some_and(|e| e.namespace == Namespace::Svg && e.name == *"use"))
+        .collect();
+    if uses.is_empty() {
+        return;
+    }
+    let ids = ids_of(doc);
+    let mut targets: Vec<NodeId> = uses
+        .iter()
+        .filter_map(|n| doc.element(*n)?.attributes.iter().find(|a| a.name == *"href").and_then(|a| ids.get(a.value.trim().strip_prefix('#')?)).copied())
+        .filter(|t| styles.style(*t).is_none())
+        .collect();
+    targets.sort_unstable();
+    targets.dedup();
+    hidden_styles(doc, styles, state, targets, out);
+}
+
+/// Analiza y convierte un archivo SVG.
+pub(crate) fn load(bytes: &[u8], shaper: &TextShaper) -> Option<Standalone> {
+    let (doc, root) = document(bytes)?;
+    let size = natural_size(&doc, root);
+    let engine = stylesheet(&doc, root);
     let (w, h) = size.concrete();
-    let list = render(&doc, engine.as_ref(), shaper, root, w, h);
+    let list = render(&doc, engine.as_ref().map(|e| (&e.0, &e.1)), shaper, root, w, h, None);
     Some(Standalone { size, list })
+}
+
+/// Elementos SVG por su `id`.
+fn ids_of(doc: &Document) -> HashMap<&str, NodeId> {
+    let mut ids = HashMap::new();
+    for n in doc.descendants(doc.root()) {
+        if let Some(id) = doc.element(n).filter(|e| e.namespace == Namespace::Svg).and_then(|e| e.id()) {
+            ids.entry(id).or_insert(n);
+        }
+    }
+    ids
 }
 
 impl<'a> Renderer<'a> {
@@ -237,9 +307,9 @@ impl<'a> Renderer<'a> {
         }
         if let Some(s) = self.styles
             && PROPS.contains(&name)
-            && let Some(st) = s.style(n)
+            && let Some(st) = s.style(n).or_else(|| self.hidden?.get(&n).cloned())
         {
-            let parent = self.doc.get(n).and_then(|x| x.parent()).and_then(|p| s.style(p));
+            let parent = self.doc.get(n).and_then(|x| x.parent()).and_then(|p| s.style(p).or_else(|| self.hidden?.get(&p).cloned()));
             if let Some(v) = own_custom(&st, parent.as_deref(), name) {
                 return Some(v.to_string());
             }
@@ -253,6 +323,7 @@ impl<'a> Renderer<'a> {
         let get = |name: &str| self.prop(n, name).filter(|v| v.trim() != "inherit");
         if let Some(st) = &computed {
             s.color = util::color(st.resolve_color(&st.text.color));
+            s.dark = st.inherited.color_scheme.use_dark(self.styles.is_some_and(|e| e.device().prefers_dark));
             s.visible = st.inherited.visibility == Visibility::Visible;
             s.font_size = st.font.font_size.0;
             let t = rsm_layout::text_style(&st.font, None);
@@ -260,10 +331,10 @@ impl<'a> Renderer<'a> {
             s.italic = t.query.style != rsm_text::FontStyle::Normal;
             s.families = t.families.into();
         }
-        if let Some(c) = get("color").and_then(|v| parse_color(&v, up.color)) {
+        if let Some(c) = get("color").and_then(|v| parse_color_in(&v, up.color, s.dark)) {
             s.color = c;
         }
-        let ink = |v: String| parse_ink(&v, s.color);
+        let ink = |v: String| parse_ink(&v, s.color, s.dark);
         if let Some(v) = get("fill").and_then(ink) {
             s.fill = v;
         }
@@ -383,11 +454,14 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn href(&self, n: NodeId) -> Option<NodeId> {
-        let e = self.doc.element(n)?;
+    fn href_text(&self, n: NodeId) -> Option<&'a str> {
+        let doc: &'a Document = self.doc;
         // `xlink:href` conserva el nombre local `href`.
-        let h = e.attributes.iter().find(|a| a.name == *"href").map(|a| &*a.value)?;
-        self.ids.get(h.trim().strip_prefix('#')?).copied()
+        doc.element(n)?.attributes.iter().find(|a| a.name == *"href").map(|a| a.value.trim())
+    }
+
+    fn href(&self, n: NodeId) -> Option<NodeId> {
+        self.ids.get(self.href_text(n)?.strip_prefix('#')?).copied()
     }
 
     fn element(&mut self, n: NodeId, up: &State, depth: usize) {
@@ -469,22 +543,50 @@ impl<'a> Renderer<'a> {
     }
 
     fn reference(&mut self, n: NodeId, st: &State, depth: usize) {
-        let Some(target) = self.href(n) else { return };
+        let dim = |s: &Self, a: &str, base: f32| s.prop(n, a).and_then(|v| length(&v, base, st.font_size));
+        let size = (dim(self, "width", self.view.0), dim(self, "height", self.view.1));
         let (x, y) = (self.len(n, "x", self.view.0, st.font_size), self.len(n, "y", self.view.1, st.font_size));
         self.out.push_transform(Transform::translate(x, y));
+        if let Some(target) = self.href(n) {
+            self.instance(target, st, size, depth);
+        } else if let Some((sprite, id)) = self.external(n) {
+            let mut r = Renderer {
+                doc: &sprite.doc,
+                styles: sprite.styles.as_ref().map(|s| &s.0),
+                hidden: sprite.styles.as_ref().map(|s| &s.1),
+                shaper: self.shaper,
+                out: std::mem::take(&mut self.out),
+                items: self.items,
+                ids: ids_of(&sprite.doc),
+                view: self.view,
+                shared: None,
+            };
+            if let Some(target) = r.ids.get(id).copied() {
+                r.instance(target, st, size, depth);
+            }
+            (self.out, self.items) = (r.out, r.items);
+        }
+        self.out.pop_transform();
+    }
+
+    /// Archivo ya cargado e identificador de un `href` a otro documento.
+    fn external(&self, n: NodeId) -> Option<(Rc<sprites::Sprite>, &'a str)> {
+        let (shared, href) = (self.shared?, self.href_text(n)?);
+        let (file, id) = href.split_once('#').filter(|(f, i)| !f.is_empty() && !i.is_empty())?;
+        let url = shared.base().join(file).ok()?;
+        Some((shared.sprites.borrow_mut().get(url.as_str())?, id))
+    }
+
+    fn instance(&mut self, target: NodeId, st: &State, size: (Option<f32>, Option<f32>), depth: usize) {
         let sized = self.doc.element(target).is_some_and(|e| e.name == *"symbol" || e.name == *"svg");
         if sized && depth < MAX_DEPTH {
             let s = self.state(target, st);
-            let dim = |a: &str, base: f32| {
-                let v = self.prop(n, a).or_else(|| self.prop(target, a));
-                v.and_then(|v| length(&v, base, st.font_size)).unwrap_or(base)
-            };
-            let (w, h) = (dim("width", self.view.0), dim("height", self.view.1));
+            let dim = |own: Option<f32>, a: &str, base: f32| own.or_else(|| self.prop(target, a).and_then(|v| length(&v, base, st.font_size))).unwrap_or(base);
+            let (w, h) = (dim(size.0, "width", self.view.0), dim(size.1, "height", self.view.1));
             self.viewport(target, &s, w, h, depth + 1);
         } else {
             self.element(target, st, depth + 1);
         }
-        self.out.pop_transform();
     }
 
     /// Contorno de una forma basica o un trazado, sin su transformacion.

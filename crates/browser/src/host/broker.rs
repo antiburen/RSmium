@@ -22,6 +22,27 @@ pub struct DocContext {
     pub address_space: rsm_net::AddressSpace,
 }
 
+impl DocContext {
+    /// URL con la que el documento usa la red, las cookies y las politicas: la suya o, si no
+    /// vino de la red (`about:srcdoc`), la del origen que heredo. `None` si su origen es opaco
+    /// (marco aislado, `data:`): no tiene cookies ni almacenamiento, aunque su URL sea la de un
+    /// sitio que si los tiene.
+    pub fn network_url(&self) -> Option<Url> {
+        if self.origin.is_opaque() {
+            return None;
+        }
+        if self.url.scheme() == "about" { Url::parse(&self.origin.serialize()).ok() } else { Some(self.url.clone()) }
+    }
+
+    /// El documento puede cambiar su propia URL por `url` sin volver a cargarse.
+    pub fn may_become(&self, url: &Url) -> bool {
+        match url.scheme() {
+            "http" | "https" => url.origin().same_origin(&self.url.origin()),
+            _ => url.without_fragment().as_str() == self.url.without_fragment().as_str(),
+        }
+    }
+}
+
 /// Motivo de rechazo de una peticion de subrecurso.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reject {
@@ -42,7 +63,7 @@ pub fn destination(d: p::Destination) -> Destination {
     }
 }
 
-fn referrer_policy(r: p::ReferrerPolicy) -> Option<ReferrerPolicy> {
+pub(super) fn referrer_policy(r: p::ReferrerPolicy) -> Option<ReferrerPolicy> {
     Some(match r {
         p::ReferrerPolicy::Default => return None,
         p::ReferrerPolicy::NoReferrer => ReferrerPolicy::NoReferrer,
@@ -289,6 +310,22 @@ mod tests {
         assert!(bad("rsm://ajustes").is_err());
         assert!(bad("relativa.png").is_err());
         assert!(bad("https://b.example/x.png").is_ok());
+    }
+
+    #[test]
+    fn opaque_documents_have_no_network_identity() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        let mut d = doc();
+        assert_eq!(d.network_url().unwrap().as_str(), "https://a.example/pagina");
+        assert!(d.may_become(&u("https://a.example/otra#x")) && !d.may_become(&u("https://b.example/pagina")));
+        // Marco aislado: misma URL, sin identidad; su `#ancla` sigue siendo suya.
+        d.origin = Origin::new_opaque();
+        assert!(d.network_url().is_none());
+        assert!(d.may_become(&u("https://a.example/pagina#x")) && !d.may_become(&u("https://b.example/")));
+        // `srcdoc`: hereda la identidad de quien lo escribio.
+        let d = DocContext { url: u("about:srcdoc"), ..doc() };
+        assert_eq!(d.network_url().unwrap().as_str(), "https://a.example/");
+        assert!(d.may_become(&u("about:srcdoc#x")) && !d.may_become(&u("about:blank")) && !d.may_become(&u("data:text/html,x")));
     }
 
     #[test]

@@ -17,6 +17,9 @@ pub fn fonts() -> Arc<FontDb> {
     DB.get_or_init(|| Arc::new(FontDb::system(128 << 20))).clone()
 }
 
+/// Puertos de un mensaje: (identificador, el de su otro extremo).
+pub type PortPairs = Vec<(u64, u64)>;
+
 #[derive(Default)]
 pub struct Fake {
     pub next: RequestId,
@@ -40,11 +43,24 @@ pub struct Fake {
     pub alerts: Vec<String>,
     pub history: Vec<i32>,
     pub reloads: u32,
+    /// Lo que el documento pide para sus marcos: (clave, peticion), claves retiradas,
+    /// mensajes a otras ventanas y navegaciones de otras ventanas.
+    pub frame_loads: Vec<(u32, FrameRequest)>,
+    pub frame_detached: Vec<u32>,
+    pub messages: Vec<(WindowRef, String, Vec<u8>, PortPairs)>,
+    /// Mensajes para puertos que estan en otra ventana, y puertos cerrados.
+    pub port_messages: Vec<(u64, Vec<u8>, PortPairs)>,
+    pub port_closed: Vec<u64>,
+    pub frame_rendered: Vec<(u32, bool)>,
+    pub frame_navigations: Vec<(Option<WindowRef>, String, NavigationRequest)>,
     /// Recursos por URL: (tipo, bytes).
     pub resources: HashMap<String, (String, Vec<u8>)>,
     /// Lo que no esta en `resources` se busca en disco: (origen, carpeta raiz).
     pub disk: Option<(String, std::path::PathBuf)>,
     served: usize,
+    /// Campos rellenables anunciados y formularios con contrasena enviados.
+    pub autofill: Vec<Option<rsm_engine::autofill::FocusedField>>,
+    pub submitted: Vec<rsm_engine::autofill::Submitted>,
 }
 
 impl Fake {
@@ -142,6 +158,33 @@ impl Host for Fake {
     }
     fn reload(&mut self) {
         self.reloads += 1;
+    }
+    fn frame_navigate(&mut self, key: u32, req: FrameRequest) {
+        self.frame_loads.push((key, req));
+    }
+    fn frame_detach(&mut self, key: u32) {
+        self.frame_detached.push(key);
+    }
+    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        self.messages.push((target, target_origin.into(), data, ports));
+    }
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        self.port_messages.push((port, data, ports));
+    }
+    fn port_close(&mut self, port: u64) {
+        self.port_closed.push(port);
+    }
+    fn frame_rendered(&mut self, key: u32, rendered: bool) {
+        self.frame_rendered.push((key, rendered));
+    }
+    fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest) {
+        self.frame_navigations.push((window, name.into(), req));
+    }
+    fn autofill_focus(&mut self, field: Option<rsm_engine::autofill::FocusedField>) {
+        self.autofill.push(field);
+    }
+    fn form_submitted(&mut self, form: rsm_engine::autofill::Submitted) {
+        self.submitted.push(form);
     }
 }
 
@@ -254,6 +297,7 @@ impl Test {
             heap_bytes: 64 << 20,
             task_time: Duration::from_secs(2),
             time_origin_ms: 1_700_000_000_000.0,
+            budget: Default::default(),
             canvas_noise: true,
             time_zone: vec![TimeChange { from_ms: 0, offset_min: 60 }, TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 }, TimeChange { from_ms: 1_729_990_800_000, offset_min: 60 }],
         });

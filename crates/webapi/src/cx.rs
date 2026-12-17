@@ -221,6 +221,10 @@ pub(crate) struct Cx {
     pub wk: crate::worker::Workers,
     pub cv: crate::canvas::CanvasState,
     pub me: RefCell<std::rc::Weak<Cx>>,
+    /// Realm de la ventana en su runtime: solo los objetos de este realm son suyos.
+    pub realm: Cell<Option<rsm_js::RealmId>>,
+    /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
+    pub blank: crate::blank::Blank,
 }
 
 impl Cx {
@@ -256,6 +260,8 @@ impl Cx {
             wk: Default::default(),
             cv: Default::default(),
             me: RefCell::new(std::rc::Weak::new()),
+            realm: Cell::new(None),
+            blank: Default::default(),
         }
     }
 
@@ -373,14 +379,23 @@ impl Cx {
         self.stamp(rt, v)?;
         Ok(v)
     }
+    /// Dato de un objeto del anfitrion creado en el realm de esta ventana. Los de otras ventanas
+    /// del mismo runtime tienen sus propias tablas: aqui no son nada.
+    pub fn own_data(&self, rt: &Runtime, v: Value) -> Option<(rsm_js::ClassId, u64)> {
+        let d = rt.host_data(v)?;
+        match self.realm.get() {
+            Some(r) if rt.realm_of(v) != Some(r) => None,
+            _ => Some(d),
+        }
+    }
     pub fn obj_data(&self, rt: &Runtime, v: Value) -> Option<u64> {
-        let (_, d) = rt.host_data(v)?;
+        let (_, d) = self.own_data(rt, v)?;
         (unpack(d).0 == TAG_OBJ).then_some(d)
     }
 
     // ---- nodos y envoltorios ----
     pub fn node_of(&self, rt: &Runtime, v: Value) -> Option<NodeId> {
-        let (_, data) = rt.host_data(v)?;
+        let (_, data) = self.own_data(rt, v)?;
         let (tag, _, idx) = unpack(data);
         if tag != TAG_NODE {
             return None;

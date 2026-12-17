@@ -17,6 +17,11 @@ pub const PROV_TRUNCATED: &str = "[Texto recortado: solo se muestra el primer Mi
 // Orquestacion
 pub const NAV_BLOCKED_SCHEME: &str = "Navegación bloqueada: esquema no permitido";
 pub const FETCH_REJECTED: &str = "Petición rechazada por el navegador";
+pub const FRAME_BLOCKED: &str = "Marco bloqueado";
+pub const FRAME_LIMIT: &str = "Marco descartado: la página tiene demasiados marcos o demasiado anidados";
+pub const FRAME_CRASHED: &str = "El proceso de un marco terminó de forma inesperada; el marco queda vacío";
+pub const FRAME_HUNG: &str = "marco que no responde";
+pub const NAV_BLOCKED_FRAME: &str = "Navegación bloqueada";
 
 // Pestanas y ventanas
 pub const NEW_TAB: &str = "Nueva pestaña";
@@ -347,6 +352,8 @@ pub fn internal_title(i: Internal) -> &'static str {
         Internal::Downloads => DOWNLOADS,
         Internal::Settings => SETTINGS,
         Internal::ClearData => CLEAR_DATA,
+        Internal::Passwords => PASSWORDS,
+        Internal::Addresses => ADDRESSES,
     }
 }
 
@@ -363,4 +370,57 @@ pub fn bytes(n: u64) -> String {
     } else {
         format!("{:.2} GB", f / K / K / K).replace('.', ",")
     }
+}
+
+// --- Gestor de contrasenas y autorrelleno ---
+pub const PASSWORDS: &str = "Gestor de contraseñas";
+pub const ADDRESSES: &str = "Direcciones y más";
+pub const AUTOFILL: &str = "Autocompletar y contraseñas";
+pub const PW_SAVE_TITLE: &str = "¿Guardar contraseña?";
+pub const PW_UPDATE_TITLE: &str = "¿Actualizar contraseña?";
+pub const PW_SAVE: &str = "Guardar";
+pub const PW_UPDATE: &str = "Actualizar";
+pub const PW_NEVER: &str = "Nunca";
+pub const PW_NOT_NOW: &str = "Ahora no";
+pub const PW_NO_USERNAME: &str = "(sin nombre de usuario)";
+pub const PW_SUGGEST: &str = "Sugerir contraseña segura";
+pub const PW_SUGGEST_DETAIL: &str = "Se guardará en el Gestor de contraseñas al enviar el formulario";
+pub const PW_MANAGE: &str = "Gestionar contraseñas…";
+pub const PW_MANAGE_ADDRESSES: &str = "Gestionar direcciones…";
+pub const PW_SEARCH: &str = "Buscar contraseñas";
+pub const PW_EMPTY: &str = "Las contraseñas que guardes aparecerán aquí.";
+pub const PW_NONE_FOUND: &str = "No se ha encontrado ninguna contraseña.";
+pub const PW_SHOW: &str = "Mostrar";
+pub const PW_HIDE: &str = "Ocultar";
+pub const PW_COPY: &str = "Copiar";
+pub const PW_EDIT: &str = "Editar";
+pub const PW_DELETE: &str = "Eliminar";
+pub const PW_USERNAME: &str = "Nombre de usuario";
+pub const PW_PASSWORD: &str = "Contraseña";
+pub const PW_EXPORT: &str = "Exportar contraseñas…";
+pub const PW_IMPORT: &str = "Importar contraseñas…";
+pub const PW_EXPORT_WARNING: &str = "Las contraseñas se guardarán en un archivo de texto SIN CIFRAR. Cualquier persona o programa que pueda leer ese archivo verá todas tus contraseñas. Bórralo en cuanto termines de usarlo.";
+pub const PW_EXPORT_CONFIRM: &str = "Exportar sin cifrar";
+pub const PW_IMPORT_WARNING: &str = "Importa solo archivos CSV en los que confíes. Después borra el archivo: no va cifrado.";
+pub const PW_NEVER_LIST: &str = "Sitios que nunca guardan contraseñas";
+pub const PW_OFFER_SAVE: &str = "Ofrecer guardar contraseñas";
+pub const PW_INCOGNITO: &str = "Ofrecer lo guardado en ventanas de incógnito";
+pub const PW_INCOGNITO_TEXT: &str = "En incógnito nunca se guarda nada; con esta opción se pueden rellenar las contraseñas y direcciones que ya tienes.";
+pub const PW_REAUTH_CAPTION: &str = "RSmium";
+pub const PW_REAUTH_MESSAGE: &str = "RSmium quiere mostrar o exportar tus contraseñas. Escribe la contraseña de Windows para permitirlo.";
+pub const PW_REAUTH_UNAVAILABLE: &str = "Windows no ofrece la comprobación de identidad: las contraseñas no se pueden mostrar, copiar ni exportar.";
+pub const PW_REAUTH_FAILED: &str = "No se ha podido comprobar tu identidad.";
+pub const PW_COPIED: &str = "Contraseña copiada. El portapapeles se vaciará en 30 segundos.";
+pub const PW_EDIT_DUPLICATE: &str = "Ya hay una contraseña guardada con ese nombre de usuario para este sitio.";
+pub const PW_SAVE_CHANGES: &str = "Guardar cambios";
+pub const PW_EXPORTED: &str = "Contraseñas exportadas.";
+pub const PW_FILE_ERROR: &str = "No se ha podido usar el archivo.";
+pub const ADDR_ENABLE: &str = "Guardar y rellenar direcciones";
+pub const ADDR_ENABLE_TEXT: &str = "Incluye nombre, dirección, correo y teléfono. Nunca se guardan tarjetas de pago.";
+pub const ADDR_ADD: &str = "Añadir dirección";
+pub const ADDR_EMPTY: &str = "No hay direcciones guardadas.";
+pub const ADDR_FIELDS: [&str; 9] = ["Nombre y apellidos", "Empresa", "Dirección", "Ciudad", "Provincia", "Código postal", "País", "Correo electrónico", "Teléfono"];
+
+pub fn pw_imported(added: usize, skipped: usize) -> String {
+    format!("Importadas {added} contraseñas; {skipped} filas no válidas.")
 }

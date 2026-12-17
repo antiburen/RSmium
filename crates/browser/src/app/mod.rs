@@ -1,6 +1,7 @@
 //! Aplicacion: ventanas, pestanas, navegacion, descargas, perfil y bucle de eventos.
 
 mod bfcache;
+pub mod autofill;
 pub mod cmd;
 pub mod nav;
 pub mod omnibox;
@@ -129,6 +130,8 @@ pub struct Shared {
     pub started: Instant,
     pub first_paint: Option<Duration>,
     pub waker: Waker,
+    /// Gestor de contrasenas y direcciones.
+    pub autofill: autofill::AutofillState,
 }
 
 impl Shared {
@@ -203,7 +206,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         let _ = proxy.wake();
     });
     let fonts = Arc::new(FontShare::system());
-    let profile = match opts.profile_dir.clone().or_else(profile::default_dir) {
+    let profile_dir = opts.profile_dir.clone().or_else(profile::default_dir);
+    let profile = match profile_dir.clone() {
         Some(d) => Profile::open(&d),
         None => Profile::memory(),
     };
@@ -212,6 +216,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         log_console: opts.log_console,
         // En modo de prueba nunca suena nada: el audio va a un sumidero que solo lo mide.
         media: crate::host::media::MediaConfig { null_audio: opts.test_script.is_some(), launch_args: None, extensions: crate::host::scripts::webm_allowed(&profile.settings.permissions) },
+        // El formulario local de las pruebas va por http://127.0.0.1.
+        autofill_loopback_http: opts.test_script.is_some(),
         ..HostConfig::default()
     };
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
@@ -239,6 +245,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         started,
         first_paint: None,
         waker,
+        autofill: autofill::AutofillState::open(profile_dir.as_deref(), test),
     };
     let mut app = App {
         windows: Vec::new(),
@@ -388,6 +395,7 @@ impl App {
 
     fn tick(&mut self, el: &EventLoop) {
         self.pump(el);
+        self.s.autofill.tick(self.s.clipboard);
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
         if loading && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
@@ -428,6 +436,7 @@ impl App {
 
     pub fn save(&mut self, force_session: bool) {
         self.s.profile.save();
+        self.s.autofill.save();
         if let Some(items) = self.s.normal.storage.take_dirty() {
             self.s.profile.save_storage(items);
         }
@@ -1089,7 +1098,7 @@ impl App {
         tb.page = Some(page);
         tb.audible = false;
         if tb.muted {
-            self.s.procs.media.set_page_muted(page, true);
+            self.s.procs.set_tab_muted(page, true);
         }
         tb.zoom = zoom;
         let (tr, replace) = tb.nav.as_ref().map_or((Transition::Link, false), |n| (n.transition, n.replace));
@@ -1225,8 +1234,10 @@ impl App {
             | PageEvent::Audible { page, .. }
             | PageEvent::Fullscreen { page, .. }
             | PageEvent::VideoFrame { page }
-            | PageEvent::Gone { page, .. }
-            | PageEvent::Frozen { page, .. } => *page,
+            | PageEvent::Frozen { page, .. }
+            | PageEvent::AutofillFocus { page, .. }
+            | PageEvent::FormSubmitted { page, .. }
+            | PageEvent::Gone { page, .. } => *page,
         };
         if let PageEvent::Frozen { ok, .. } = e {
             return self.on_frozen(page, ok);
@@ -1362,6 +1373,11 @@ impl App {
                 win.redraw();
             }
             PageEvent::LoadState { state, progress, .. } => {
+                // Documento nuevo: la lista de sugerencias del anterior ya no vale.
+                if state == rsm_protocol::LoadState::Started && self.s.autofill.suggest.as_ref().is_some_and(|x| x.tab == self.windows[w].tabs[t].id) {
+                    self.s.autofill.close_suggest();
+                    self.windows[w].redraw();
+                }
                 let tb = &mut self.windows[w].tabs[t];
                 tb.progress = progress;
                 let done = matches!(state, rsm_protocol::LoadState::Complete | rsm_protocol::LoadState::Failed);
@@ -1415,6 +1431,8 @@ impl App {
                 self.windows[w].tabs[t].hung = hung;
                 self.windows[w].redraw();
             }
+            PageEvent::AutofillFocus { frame, doc, field, origin, .. } => self.autofill_focus(w, t, frame, doc, field, origin),
+            PageEvent::FormSubmitted { origin, form, incognito, .. } => self.form_submitted(w, t, origin, form, incognito),
             PageEvent::Gone { reason, .. } => {
                 let tb = &mut self.windows[w].tabs[t];
                 tb.page = None;
@@ -1456,7 +1474,7 @@ impl App {
                 if let Some(tb) = self.windows[w].tabs.get_mut(i) {
                     tb.muted = !tb.muted;
                     if let Some(p) = tb.page {
-                        self.s.procs.media.set_page_muted(p, tb.muted);
+                        self.s.procs.set_tab_muted(p, tb.muted);
                     }
                     self.windows[w].damage_strip();
                 }
@@ -1770,6 +1788,8 @@ impl App {
                     self.reload(w, active, false);
                 }
             }
+            Cmd::Autofill(i) => self.autofill_pick(el, w, i),
+            Cmd::PasswordBubble(a) => self.password_bubble(w, a),
             Cmd::OpenPopup => {
                 if let Some(u) = self.windows[w].tab_mut().opener_popup_blocked.take() {
                     let t = self.new_tab(w, active + 1, true);
@@ -1900,6 +1920,7 @@ impl App {
                 self.windows[w].redraw();
             }
             PageAction::CopyText(t) => self.exec(el, w, Cmd::CopyText(t)),
+            PageAction::Pw(a) => self.password_action(w, a),
             PageAction::FocusOmnibox | PageAction::FocusSearch | PageAction::ToggleAdvanced | PageAction::ClearRange(_) | PageAction::ClearFlag(_) => {}
         }
     }

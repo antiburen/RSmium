@@ -358,6 +358,7 @@ impl Doc {
         if q.removed {
             self.sweep_pictures(self.now(), true);
             self.prune_sheets();
+            self.sweep_frames(host);
         }
         for (n, to) in q.reveal {
             if self.dom.doc().is_connected(n) {
@@ -400,13 +401,29 @@ impl Doc {
         for d in q.go {
             host.history_go(d);
         }
+        for m in q.messages {
+            match m {
+                script::Outgoing::Window(target, origin, data, ports) => host.post_message(target, &origin, data, ports),
+                script::Outgoing::Port(port, data, ports) => host.port_message(port, data, ports),
+                script::Outgoing::Close(port) => host.port_close(port),
+            }
+        }
+        for (target, url, replace, user_gesture) in q.window_navs {
+            let req = NavigationRequest { url, method: "GET", body: None, content_type: None, disposition: Disposition::CurrentTab, user_gesture, replace };
+            host.navigate_frame(Some(target), "", req);
+        }
         if q.reload {
             host.reload();
+        }
+        for form in q.submitted {
+            if self.dom.doc().get(form).is_some() {
+                self.report_submission(host, form);
+            }
         }
         for n in q.navigations {
             let method = if n.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };
             let target = trim(&n.target).to_ascii_lowercase();
-            let own = matches!(target.as_str(), "" | "_self" | "_top" | "_parent");
+            let own = target != "_blank";
             let mods = self.input.mods;
             let disposition = if n.user_gesture && mods.ctrl {
                 Disposition::BackgroundTab
@@ -422,7 +439,12 @@ impl Doc {
                 self.js(|w| w.before_unload());
             }
             let body = n.body.filter(|b| b.len() <= MAX_FORM_BODY);
-            host.navigate(NavigationRequest { url: n.url, method, body, content_type: n.content_type, disposition, user_gesture: n.user_gesture, replace: n.replace });
+            if method == "POST" && self.frame.as_ref().is_some_and(|f| f.forms_blocked) {
+                host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
+                continue;
+            }
+            let req = NavigationRequest { url: n.url, method, body, content_type: n.content_type, disposition, user_gesture: n.user_gesture, replace: n.replace };
+            self.go(host, Some(&target), req);
         }
         if q.scrolled {
             self.view.canvas.stale = true;
@@ -523,6 +545,8 @@ impl Queue {
             && !self.reload
             && self.history.is_empty()
             && self.go.is_empty()
+            && self.messages.is_empty()
+            && self.window_navs.is_empty()
             && self.title.is_none()
             && !self.frame
             && self.resources.is_empty()

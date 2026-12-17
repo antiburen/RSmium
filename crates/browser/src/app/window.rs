@@ -66,6 +66,10 @@ pub enum Hit {
     HangWait,
     BubbleClose,
     BubbleAction(usize),
+    /// Fila de la lista de autorrelleno.
+    Autofill(usize),
+    /// Boton de la burbuja de contrasenas.
+    PwBubble(u8),
     /// Fondo de una burbuja o menu (absorbe el clic).
     Overlay,
 }
@@ -129,6 +133,20 @@ pub struct PageUi {
     pub clear_range: u8,
     /// Bits: 1 historial, 2 cookies, 4 cache, 8 descargas.
     pub clear_flags: u8,
+    /// Campos del formulario en edicion de una pagina interna (contrasena o direccion).
+    pub form: Vec<TextEdit>,
+    pub form_field: usize,
+}
+
+impl PageUi {
+    /// Campo que recibe el teclado: el del formulario en edicion o la busqueda.
+    pub fn field(&mut self) -> &mut TextEdit {
+        let i = self.form_field;
+        match self.form.get_mut(i) {
+            Some(e) => e,
+            None => &mut self.search,
+        }
+    }
 }
 
 /// Disposicion calculada en DIP.
@@ -296,7 +314,15 @@ impl BrowserWindow {
 
     /// La pagina tiene un fotograma nuevo: basta con copiar esas zonas.
     pub fn damage_page(&mut self, zones: impl IntoIterator<Item = SRect>) {
-        self.page_damage.extend(zones);
+        // Un video avisa en cada fotograma de la misma zona: sin esto, si la ventana tarda en
+        // pintar, se compondria varias veces lo mismo.
+        let inside = |a: &SRect, b: &SRect| b.x <= a.x && b.y <= a.y && a.x + a.width <= b.x + b.width && a.y + a.height <= b.y + b.height;
+        for z in zones {
+            if !self.page_damage.iter().any(|r| inside(&z, r)) {
+                self.page_damage.retain(|r| !inside(r, &z));
+                self.page_damage.push(z);
+            }
+        }
         self.win.request_redraw();
     }
 
@@ -900,6 +926,8 @@ impl BrowserWindow {
             Hit::HangKill => out.push(Cmd::KillHung),
             Hit::HangWait => out.push(Cmd::WaitHung),
             Hit::BubbleClose => self.close_overlay(),
+            Hit::Autofill(i) => out.push(Cmd::Autofill(i)),
+            Hit::PwBubble(a) => out.push(Cmd::PasswordBubble(a)),
             Hit::BubbleAction(i) => {
                 let c = match (&self.overlay, i) {
                     (Some(Overlay::Downloads), _) => Some(Cmd::Show(Internal::Downloads)),
@@ -947,8 +975,11 @@ impl BrowserWindow {
                 self.redraw();
             }
             Focus::PageField => {
-                self.page_ui.search.insert(t);
-                self.tab_mut().scroll = 0.0;
+                let searching = self.page_ui.form.is_empty();
+                self.page_ui.field().insert(t);
+                if searching {
+                    self.tab_mut().scroll = 0.0;
+                }
                 self.redraw();
             }
             Focus::Content if self.page_input_allowed() => out.push(Cmd::PageInput(InputEvent::Text { text: t.to_string() })),
@@ -1152,7 +1183,7 @@ impl BrowserWindow {
                     self.redraw();
                     return;
                 }
-                let (used, _) = Self::edit_key(&mut self.page_ui.search, k, s.clipboard);
+                let (used, _) = Self::edit_key(self.page_ui.field(), k, s.clipboard);
                 if used {
                     self.redraw();
                     return;

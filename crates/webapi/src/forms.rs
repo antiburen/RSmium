@@ -1046,6 +1046,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
         }
         crate::host::NavigationRequest { url: url.as_str().to_string(), method: "GET".into(), body: None, content_type: None, target, user_gesture, replace: false }
     };
+    cx.host().form_submitted(form);
     cx.host().navigate(req);
     Ok(())
 }
@@ -2285,7 +2286,15 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
         }),
         "HTMLMeterElement" => meter_progress(c, true),
         "HTMLProgressElement" => meter_progress(c, false),
-        "HTMLIFrameElement" => c.getter("contentDocument", |_, _, _| Ok(Value::NULL)).getter("contentWindow", |_, _, _| Ok(Value::NULL)),
+        "HTMLIFrameElement" => c
+            .getter("contentDocument", |cx, rt, call| {
+                let n = this_element(cx, rt, call)?;
+                crate::blank::content_document(cx, rt, n)
+            })
+            .getter("contentWindow", |cx, rt, call| {
+            let n = this_element(cx, rt, call)?;
+            crate::frames::content_window(cx, rt, n)
+        }),
         _ => c,
     }
 }

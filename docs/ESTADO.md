@@ -15,7 +15,7 @@
 | js | ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión |
 | protocol | Mensajes binarios entre navegador y renderer, con validación completa al decodificar |
 | rsmium | Interfaz, perfil, descargas, incógnito y un renderer en sandbox por sitio |
-| media | Estado de `<audio>` y `<video>`, detección de formatos, conversión de color y memoria compartida de los reproductores |
+| media | Estado de `<audio>` y `<video>`, detección de formatos, MP4 fragmentado para MSE, conversión de color, composición bajo la página y memoria compartida de los reproductores |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
 | webapi | API web para scripts y módulos (grafos, mapas de importación, `import()`): DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
 | engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos y de módulo |
@@ -82,24 +82,78 @@ navegador, 51 % de mediana (decodificación 28 %, navegador 23 %, renderer 0 %) 
 vídeo: 20 % y 392 MB con aceleración; 41 % y 231 MB con todo por software. Sin ventana Chrome no presenta en pantalla, así
 que la comparación le favorece algo.
 
+Tras reducir la CPU (medianas de 3, en la misma sesión y con el equipo igual de cargado por otros procesos): RSmium 37 %
+(decodificación 27 %, navegador 10 %, renderer 0 %) y 139 MB; Chrome sin ventana y todo por software (`--disable-gpu`,
+`--disable-accelerated-video-decode`, `--disable-gpu-compositing`, perfil temporal, sin audio) 39 % y 293 MB. Con el equipo
+tranquilo Chrome bajó a 33 %; el ruido entre tandas es de varios puntos. Lo que cambió:
+- El decodificador H.264 usaba un hilo por procesador lógico (16): coordinarlos costaba casi tanto como decodificar. Ahora
+  2, 4 u 8 según el tamaño (los escalones de Chrome con FFmpeg): de 6,5 a 4,1 s de CPU por 900 fotogramas 1080p, y 60 MB
+  menos. `cargo run --release -p rsmium --example medir_decodificacion` lo mide aislado.
+- El navegador convierte cada fila directamente en la superficie de la ventana, sin filas intermedias, y solo mezcla la
+  página en los bloques de 64 píxeles donde pinta algo (una barra de desplazamiento tapaba el vídeo y obligaba a mezclar
+  filas enteras); dónde tapa se averigua una vez por fila y se olvida cuando la página la repinta.
+- Pedir un repintado invalidaba la ventana entera, así que cada fotograma copiaba primero la superficie completa anterior.
+- Un fotograma de vídeo que llegaba mientras la ventana tardaba en pintar volvía a componer la misma zona una vez por aviso.
+- Queda en el navegador la conversión de color (unos 3 M de ciclos por fotograma 1080p) y, sobre todo, escribir y copiar
+  8 MB por fotograma a la ventana por GDI. En el proceso de medios, unos 14 puntos son el decodificador de Windows al ritmo
+  del vídeo (FFmpeg en Chrome gasta unos 10 para todo su renderer) y el resto demultiplexar, el audio y copiar cada fotograma
+  a la memoria compartida.
+
+Decodificar y componer por GPU (no hecho). Lo que haría falta:
+- Decodificar: un `ID3D11Device` con soporte de vídeo en el proceso de medios, entregado al decodificador de Media Foundation
+  con un `IMFDXGIDeviceManager` (`MFT_MESSAGE_SET_D3D_MANAGER`). Los fotogramas salen como texturas NV12 en la GPU; se
+  comparten con el navegador por un handle NT (`IDXGIResource1::CreateSharedHandle`) que el navegador duplica, como hoy la
+  memoria compartida. Si el dispositivo no se crea o el controlador está en una lista de bloqueo, se sigue por software.
+- Componer: la ventana dejaría GDI por DirectComposition: la página en una cadena de intercambio con alfa premultiplicado y
+  cada vídeo en un visual por debajo, con una cadena de intercambio NV12 que DWM convierte y escala (o un plano de
+  superposición del hardware). El navegador no está aislado, así que esa parte no toca el sandbox; el renderer no cambia.
+- Sandbox del proceso de medios, que es lo delicado: abrir el adaptador carga el controlador del fabricante (DLL de modo
+  usuario) en el proceso. Habría que comprobar si pasa la política de «solo binarios de Microsoft» (los controladores llevan
+  firma WHQL, que no es la de los binarios de Windows; Chrome no aplica esa política a su proceso de GPU); varios
+  controladores generan código en tiempo de ejecución, incompatible con «sin código dinámico»; y dentro de un AppContainer
+  de privilegios reducidos D3D11 necesita capacidades adicionales. Lo probable es un tercer perfil, «medios con GPU», con
+  esas relajaciones, que el usuario pueda apagar, y lanzarlo solo si existe decodificación por hardware para el códec. El
+  hardware y el controlador pasan a procesar datos hostiles: Chrome lo asume con listas de controladores defectuosos.
+
+Media Source Extensions (`MediaSource`, `SourceBuffer`, `SourceBufferList`, `URL.createObjectURL(mediaSource)`): el renderer
+demultiplexa lo que se añade con un analizador propio de MP4 fragmentado (`rsm-media::fmp4`; el de Windows exige el archivo
+entero), decide qué muestras quedan (marcas de tiempo, `timestampOffset`, ventana de añadido, sustitución de lo que había en el
+tramo, `remove`, expulsión por cuota de 150 MB con vídeo y 12 MB solo audio, `QuotaExceededError`) y calcula `buffered`; al
+proceso de medios solo le pasa las muestras, que este guarda y entrega a los mismos decodificadores de Windows creados a partir
+de `avcC` y AudioSpecificConfig. `MediaSource.isTypeSupported` responde según eso: `true` para MP4 con H.264 y AAC si el sistema
+los decodifica, `false` para WebM, VP9, HEVC, AV1, Opus o E-AC-3 (así YouTube elige H.264 y AAC). Probado con dos pruebas
+extremo a extremo (vídeo y audio juntos y en dos `SourceBuffer`, a trozos que parten las cajas, salto, `remove`, volver a
+añadir, `endOfStream`, la imagen en pantalla y el audio en el sumidero) y en www.youtube.com: tras rechazar las cookies, «Big
+Buck Bunny 60fps 4K» se reproduce con imagen y sonido (al sumidero nulo) y avanza al ritmo del reloj; en la consola solo hay
+avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`). Limitaciones:
+- Solo MP4 fragmentado con H.264 (`avc1`/`avc3`) y AAC. Nada de WebM en MSE, ni contenido cifrado (EME), ni `ManagedMediaSource`
+  ni `MediaSource` en workers (`canConstructInDedicatedWorker` es `false`).
+- Los eventos de cada `appendBuffer` y `remove` salen en una sola tarea. El audio que cruza la ventana de añadido se descarta
+  entero, sin recortar. El modo `sequence` solo encadena grupos. Todas las pistas con datos cuentan como activas.
+- La expulsión por cuota solo quita lo que queda más de 10 s por detrás del instante actual. `setLiveSeekableRange` no cambia
+  `seekable`.
+- Cambiar de codec con un segmento de inicialización nuevo recrea el decodificador; `changeType` solo admite MP4. Añadir un
+  `SourceBuffer` después de que todos tengan pistas no se admite (`QuotaExceededError`).
+- Una URL `blob:` de un `Blob` (no de un `MediaSource`) como fuente de un medio no se reproduce.
+
 Pruebas con archivos truncados y mutados con semilla fija, y matando el decodificador a mitad: el elemento recibe `error` y la
 pestaña sigue. El vídeo de la portada de www.apple.com/es/ se reproduce en la propia página, y un vídeo VP9 de Wikimedia
 Commons se reproduce y admite saltos con el ajuste de WebM activado.
 
 No soportado o pendiente:
-- Media Source Extensions: sin ellas no funcionan YouTube ni los reproductores HLS/DASH en JavaScript. Haría falta
-  `MediaSource`/`SourceBuffer` (estados, cola de actualizaciones, `buffered` por pista), URL `blob:` para medios, un
-  demultiplexador propio de MP4 fragmentado (el de Windows exige el archivo entero) que entregue muestras a los mismos
-  decodificadores, y expulsión por cuota: unas 2 000 a 3 000 líneas.
 - DRM (EME): queda fuera.
-- Decodificación por hardware: exige abrir el dispositivo gráfico dentro del sandbox.
-- `requestFullscreen`, `requestVideoFrameCallback`, `textTracks`, subtítulos, `captureStream`, imagen en imagen y `setSinkId`.
+- Decodificación por hardware: exige abrir el dispositivo gráfico dentro del sandbox (ver arriba).
+- `textTracks`, `addTextTrack` y `HTMLTrackElement.track` existen con su tipo, etiqueta, idioma, modo y eventos (`change`,
+  `addtrack`), pero no se descarga ni se pinta ningún subtítulo: `cues` y `activeCues` están siempre vacías y no hay `VTTCue`
+  ni `addCue`.
+- `requestFullscreen`, `requestVideoFrameCallback`, subtítulos, `captureStream`, imagen en imagen y `setSinkId`.
 - Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
 - `playbackRate` cambia también el tono (`preservesPitch` no existe). Los giros de vídeo (`rotate` del MP4) se ignoran.
 - `buffered` es proporcional a los bytes, no al índice del archivo. La CSP `media-src` no se aplica.
 - La imagen la compone el navegador por debajo de la página, en un hueco transparente: no pasa por el renderer y sigue aunque un
-  script lo ocupe. Dentro de una transformación o de una capa (opacidad, filtros, mezclas) aún se dibuja como una imagen
-  desde el hilo de la página.
+  script lo ocupe (hay una prueba). Dentro de una transformación o de una capa (opacidad, filtros, mezclas) aún se dibuja como
+  una imagen desde el hilo de la página. El hueco solo se abre cuando ya hay un fotograma: hasta entonces un vídeo sin
+  `poster` no tapa lo que tiene debajo.
 - Un archivo puede atascar para siempre el analizador de Windows: a los 10 s sin avanzar (sin contar la red) el elemento recibe
   `error`, y ese hilo queda ocupado hasta que el proceso de medios termina.
 - Hasta que termina la comprobación de formatos (unas décimas al arrancar), `canPlayType` supone H.264, AAC, MP3 y WAV.
@@ -147,6 +201,7 @@ No soportado o pendiente:
 - Shaping de escrituras índicas, jemer y birmano; saltos de línea de tailandés, lao y jemer.
 - Hinting (el texto se dibuja en escala de grises sin hinting) y texto vertical.
 - Emoji en formatos `sbix`, `CBDT` y `SVG`; variaciones de COLRv1; `MVAR` y `avar` v2.
+- Con `font-optical-sizing: auto` el eje `opsz` sigue al tamaño de letra; ningún otro eje se ajusta solo.
 - Colecciones dentro de WOFF2. La reconstrucción de `glyf` en WOFF2 y CFF2 con `blend` no están probados con archivos reales.
 - Las fuentes del sistema se usan mapeadas desde su archivo (solo ocupa memoria lo que se consulta y lo comparten
   todos los procesos); las fuentes web siguen enteras en memoria, dentro de un presupuesto.
@@ -185,7 +240,7 @@ No soportado o pendiente:
 
 ## js
 
-Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 40 191 de 40 299 pruebas aplicables (99,73 %),
+Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 40 193 de 40 299 pruebas aplicables (99,74 %),
 incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior y módulos JSON.
 Contando como fallo las 8 698 omitidas por características no soportadas, 82,03 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
@@ -202,6 +257,10 @@ otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Co
   (de 312 a 331 KiB y de 0,54 a 0,60 ms).
 - Privacidad: el idioma es el de `navigator.language` y el nombre de la zona se deduce de la tabla de `Date`: se anuncia la
   primera de las que comparten reglas (`Europe/Madrid` para toda Europa central), o `Etc/Unknown` si no encaja ninguna.
+- Varios realms por runtime, cada uno con su global e intrínsecos; una función corre en el suyo. Las pruebas `cross-realm`
+  de test262 (que la cifra de arriba omite): 156 de 164 y las de `intl402`, 10 de 10. Hasta 4 096 realms en la vida de un
+  runtime. Uno retirado sigue funcionando mientras se alcance algo suyo desde fuera y el recolector lo suelta cuando no; lo que
+  el anfitrión guarda de él (raíces y clases) no lo mantiene vivo.
 
 No soportado o pendiente:
 - Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.
@@ -209,7 +268,8 @@ No soportado o pendiente:
   y variantes de colación; fuera de latín, griego y cirílico se ordena por punto de código. `Segmenter` no usa diccionarios
   (chino, japonés, tailandés). Zonas: la local, UTC, desplazamientos fijos y unas sesenta zonas IANA cuya regla actual se
   aplica a cualquier fecha; las demás dan RangeError. Sin las mayúsculas propias del turco, azerí y lituano.
-- `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y varios realms por runtime.
+- `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y `ShadowRealm`. Con varios realms: el prototipo de generadores
+  y funciones cuando `prototype` no es un objeto, y el realm de algunos errores de constructores derivados.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
 - RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
 - `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo.
@@ -234,6 +294,7 @@ Historial y cache de ida y vuelta:
 - Volver a otra entrada del mismo documento (fragmentos, `pushState`, el visor de imágenes de Wikipedia) no recarga:
   `popstate` con el estado de esa entrada (y `hashchange` si solo cambia el fragmento), y el desplazamiento con que se
   dejó.
+- Las páginas con marcos no entran en la cache de ida y vuelta (sus marcos viven en otros procesos).
 - Al salir de un documento, su página queda viva y congelada en el proceso de su sitio (sin tareas, temporizadores ni
   red) y volver atrás o adelante la muestra en un fotograma, con `pagehide`/`pageshow` y `persisted`. Presupuesto: las 2
   más recientes por pestaña, 6 en total, 10 minutos, y ninguna con menos de 1 GB libre o más del 80 % de memoria en uso
@@ -253,13 +314,102 @@ No soportado o pendiente:
 - Los enlaces visitados no se guardan entre sesiones.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
-- iframes en proceso aparte, `blob:` y esquemas externos como `mailto:`.
+- `blob:` y esquemas externos como `mailto:`.
 - Imprimir, guardar página, ver código fuente y herramientas de desarrollo.
 - Volver a una página enviada por POST la pide por GET.
 - Una tarea de script larga (compilar y ejecutar un script grande) no se interrumpe: la entrada espera a que acabe.
 - `localStorage` y los permisos se borran enteros, sin intervalo de tiempo.
 - Las descargas interrumpidas solo se reanudan en la misma sesión: al salir se borran sus temporales.
 - La interfaz solo está en español (el idioma de las peticiones sale de Windows).
+
+### Gestor de contraseñas y autorrelleno
+
+Las contraseñas viven solo en el proceso navegador; en disco van en `contrasenas.bin` del perfil, cifradas con DPAPI (la
+clave del usuario de Windows), igual que las direcciones (`direcciones.bin`). El renderer no puede pedirlas: solo anuncia el
+campo con el foco (y su papel) y lo que se envía en un formulario con contraseña. El navegador le pone el origen que él fijó
+al confirmar el documento, exige una entrada del usuario en los últimos 5 s para ofrecer nada, y solo admite documentos
+`https://` de nivel superior o marcos del mismo origen que la pestaña. Una contraseña sale hacia un renderer únicamente en la
+orden de relleno que sigue a un clic en la lista que dibuja el navegador, y se comprueba otra vez que el documento y el
+origen (esquema, host y puerto) son los mismos. Un mensaje con otro documento o página, o con valores fuera de límites
+(1 KiB por valor), expulsa al renderer; hay pruebas con un renderer hostil en `crates/browser/tests/autofill.rs`.
+
+- Detección en el motor (`rsm-engine::autofill`), como Chrome: `autocomplete` (`username`, `current-password`,
+  `new-password`, de direcciones) y, si falta, la posición y el número de campos de contraseña y el nombre, `id`,
+  `placeholder` y `aria-label`. Formularios de entrada, registro (contraseña nueva con confirmación) y cambio de contraseña;
+  envíos del usuario y de scripts (`submit()`, `requestSubmit()`).
+- Burbuja «¿Guardar contraseña?» (Guardar, Nunca, Ahora no) y «¿Actualizar contraseña?» cuando cambia la de un usuario
+  guardado o en un formulario de cambio. Sugerencias al enfocar un campo, por origen exacto; nada se rellena al cargar.
+- Generador (15 caracteres con CNG, sin caracteres ambiguos) en los campos `new-password`; rellena también la confirmación.
+- `rsm://contrasenas/`: lista, búsqueda, mostrar, copiar, editar, borrar, «nunca para este sitio», exportar e importar CSV
+  (formato de Chrome; https solamente; celdas con aspecto de fórmula escapadas). Mostrar, copiar, editar y exportar piden
+  antes la contraseña de Windows con `CredUIPromptForWindowsCredentialsW` limitado al usuario actual y la comprueban con
+  `LogonUserW`; vale 60 s. La exportación advierte de que el archivo no va cifrado. Lo copiado no entra en el historial
+  del portapapeles de Windows ni se sincroniza, y se borra a los 30 s si nadie cambió el portapapeles.
+- `rsm://ajustes/direcciones`: nombre, empresa, dirección, ciudad, provincia, código postal, país, correo y teléfono;
+  apagado por defecto. Nunca tarjetas de pago (`cc-*` y campos que lo parecen se ignoran). Se respeta `autocomplete=off`
+  en direcciones.
+- Incógnito: no guarda ni pregunta nada, ni anota usos; solo ofrece lo ya guardado si se activa
+  «Ofrecer lo guardado en ventanas de incógnito» (apagado por defecto).
+- Modo de prueba: admite `http://` de loopback para el formulario local de `examples/formulario_prueba.rs`, nunca
+  muestra el diálogo de Windows (`contrasenas reautenticar si|no` hace sus veces) y no toca el portapapeles.
+
+No soportado o pendiente:
+- Inicios de sesión sin envío de formulario (por `fetch` o XHR, comunes en aplicaciones de una página): no se detectan.
+- Cuentas que solo usan PIN o Windows Hello: `LogonUserW` no puede comprobarlas y no se muestran las contraseñas (Chrome
+  usa Windows Hello; aquí haría falta WinRT).
+- La lista de sugerencias no se maneja con el teclado ni se filtra con lo escrito; no hay relleno de un clic en el
+  icono de la llave ni aviso de contraseñas filtradas, repetidas o débiles.
+- Sin campos de usuario y contraseña en pasos separados (primero el usuario, luego la contraseña en otra página).
+- Sin edición de direcciones guardadas (solo añadir y borrar) ni varios países con formatos propios.
+- Borrar datos de navegación no ofrece borrar contraseñas (se hace en su página).
+
+### Marcos (`<iframe>`)
+
+Funcionan `src`, `srcdoc`, `data:`, `name` y `target`, marcos creados y quitados por script, `loading=lazy`, evento `load`,
+navegación dentro del marco, `postMessage` con clonado estructurado y puertos y buffers transferibles (hasta 4 MiB), vídeo y audio
+(los autoriza un gesto en el propio marco, suenan como la pestaña y se paran si la página oculta el marco), `sandbox`, `referrerpolicy`, `X-Frame-Options`,
+`frame-ancestors` y `frame-src`. Un marco de otro sitio va en otro proceso, distinto también del de las pestañas de ese sitio; los
+del mismo sitio de una página comparten uno. Si el proceso de un marco cae o se cuelga, el marco queda vacío y la pestaña sigue.
+Límites: 256 marcos por documento y por pestaña, 12 niveles y 24 procesos de marcos por pestaña.
+
+El documento inicial de un marco en blanco (sin `src` o con `about:blank`, sin `srcdoc`) existe en cuanto el elemento entra en el
+documento y es del mismo origen: `contentWindow` y `contentDocument` dan su ventana y su documento de verdad, con sus propios
+globales (`contentWindow.Array`, `eval`...), y desde dentro `parent`, `top` y `frameElement` dan los de quien lo contiene. Es otro
+realm del mismo runtime: se crea la primera vez que se pide (unos 0,9 MB de heap de JavaScript). Al quitar el marco o cargar en
+él otra cosa deja de estar en el marco, pero lo que se tomó de él sigue funcionando (hay scripts, como el desafío de Cloudflare,
+que sacan así funciones limpias), y se suelta entero cuando nada lo alcanza. Hasta 32 por documento.
+
+`frames[i]`, `frames[nombre]` y `window[nombre]` dan las ventanas de los marcos del documento (el nombre de un marco va antes que
+el `id` de un elemento), y en una ventana de otro origen dan sus marcos por posición o nombre: el navegador los resuelve contra
+el árbol al usarlos. Un hermano con nombre único es el mismo objeto como `parent.frames[nombre]` y como `e.source`, y
+`parent.frames[mi nombre]` es la propia ventana. De una ventana de otro origen solo se leen además `postMessage`, `location`,
+`parent`, `top`, `frames`, `closed`, `focus`, `blur`, `close`, `length`, `opener`, `window` y `self`, y solo se escribe
+`location`: lo demás lanza `SecurityError`. `scrolling="no"` quita las barras al documento del marco y el desplazamiento con la
+rueda (no el de los scripts), igual que `overflow: hidden` en la raíz, que ahora también impide el de la rueda.
+
+Medido en release con 5 cargas alternas: una página sin marcos carga en 26-39 ms (25-36 ms antes; una carga de las cinco tardó
+82 ms) y su renderer ocupa lo mismo (10,4-10,6 MB; antes 10,4-10,7 MB). Un marco de otro sitio sencillo añade de 2 a 7 MB de
+memoria privada.
+
+No soportado o pendiente:
+- Acceso síncrono a marcos del mismo origen que ya cargaron algo (`srcdoc`, `src` del mismo origen): se ven como de otro origen.
+- El documento inicial en blanco no se pinta (lo que se ve es un `about:blank` vacío aparte), no tiene layout (la geometría da
+  ceros), no descarga nada, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana no se puede insertar
+  en el documento de otra (lanza `TypeError`).
+- `length` de una ventana de otro origen es 0 y sus marcos no se enumeran. El mismo marco visto por posición (`frames[0]`) y
+  por nombre, o por su identificador como `e.source` si su nombre se repite, son objetos distintos.
+- `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.
+- Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
+- Historial: navegar un marco no añade entradas. `<frame>`, `<object>` y `<embed>` con documentos.
+- El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la
+  página pinta encima de un marco se respeta por rectángulos.
+- La rueda no pasa a la página al llegar al final de un marco; el tabulador no cruza de un marco a otro; la búsqueda no entra en
+  los marcos; sin pantalla completa.
+- `allow`, `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan.
+- Cookies de terceros: bloqueadas también en marcos. `rsm-net` admite una excepción por sitio, pero aún no hay dónde activarla en la
+  interfaz. Sin Storage Access API.
+- Descargas iniciadas en un marco. Un marco aislado solo abre pestañas con `allow-popups-to-escape-sandbox`.
+- Sin medir con web-platform-tests.
 
 ## layout
 
@@ -342,6 +492,10 @@ compone sobre el lienzo; la página pinta la instantánea del lienzo sin copiarl
   stackoverflow.com la verificación de Cloudflare ya no falla con `undefined is not a constructor`: ahora pide
   `contentWindow.eval` de un iframe (`Cannot read properties of null (reading "eval")`), que necesita iframes con documento.
 
+Flujos: `ReadableStream` (sin flujos de bytes ni lectores BYOB), `WritableStream`, `TransformStream`,
+`TextDecoderStream`, `TextEncoderStream`, `pipeTo` (con `signal` y `prevent*`), `pipeThrough` y `tee`. La
+contrapresión es mínima: cada escritura espera a la anterior, `ready` no espera y no se usan las estrategias de cola.
+
 No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers y CSP propia del
   worker (hereda la de la página).
@@ -362,7 +516,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Web Animations, API de pantalla completa y popover.
 - `WebSocket`, `EventSource`, `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
 - WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
-- Iframes sin documento propio; XHR síncrono; `document.write` fuera del análisis.
+- Documento y globales de otras ventanas (ver Marcos, en rsmium); XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.
@@ -370,13 +524,20 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 ## engine
 
 Comparado a la vista con Chrome 159 sin JavaScript: example.org, Hacker News, DuckDuckGo lite, rust-lang.org,
-Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde el logotipo en color y varios iconos.
+Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde varios iconos.
+
+SVG en la página: `<use>` toma símbolos del propio documento y de archivos de sprites del mismo origen (como mucho 16
+por página, con las reglas de su `<style>`); a lo que muestra un `<use>` sin tener caja (`<symbol>`, `<defs>`, un
+`<svg>` oculto) se le aplican las hojas, como a la copia en los demás navegadores (hasta 4 096 elementos). Los colores
+con `light-dark()` siguen el `color-scheme` del elemento.
 
 Con scripts (clásicos y módulos, en el orden del estándar: bloqueantes, `defer`, `async`, `document.write`), medido en release en
 diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 0,8 s, porque antes
 compila 68 módulos; The Guardian, 2,5 s), `load` entre 175 ms y 1,1 s (The Guardian, 4,3 s), 18 a 126 MB de memoria privada por página y de 2,5 a 16 ms por fotograma al desplazar. Funcionan el buscador
 con sugerencias y los menús de Wikipedia, Hacker News, rust-lang.org y el aviso de cookies de El País. The Guardian monta ya sus
 componentes con módulos. GitHub muestra la lista de archivos y el README, y DuckDuckGo sus resultados (los dos exigen
+`Intl`). Stack Overflow no pasa de la verificación de Cloudflare, que usa los globales
+de un marco en blanco (`contentWindow.eval`).
 
 El documento es siempre del motor; la ventana de scripts lo recibe prestado, junto con la vista, mientras corre su
 código, y las consultas de geometría y estilo que hace un script ven sus propios cambios.
@@ -390,7 +551,7 @@ No soportado o pendiente:
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
-- iframes, `<object>`, `<embed>`, `<meta name=viewport>` y hojas alternativas.
+- `<object>`, `<embed>`, `<meta name=viewport>` y hojas alternativas.
 - Desplazamiento: lo anima y lo pinta un hilo compositor del renderer con una lista grabada de varias pantallas (con
   presupuesto en bytes), al ritmo del refresco del monitor y sin esperar a scripts ni a layout. Solo el del documento:
   las cajas con barra propia y las páginas con fondos fijos o `sticky` dentro de transformaciones los mueve la página.

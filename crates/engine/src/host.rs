@@ -6,6 +6,7 @@
 //!
 //! Coordenadas: pixeles fisicos de la pagina, con la escala del dispositivo incluida.
 
+pub use rsm_webapi::MseRequest;
 use rsm_gfx::{DisplayList, IRect};
 use rsm_text::FontDb;
 use std::sync::Arc;
@@ -179,6 +180,40 @@ pub struct NavigationRequest {
     pub disposition: Disposition,
     pub user_gesture: bool,
     pub replace: bool,
+}
+
+pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, validate_message};
+
+/// Lo que un documento pide cargar en uno de sus marcos.
+#[derive(Debug, Clone)]
+pub struct FrameRequest {
+    /// `http`, `https`, `data`, `about:blank` o `about:srcdoc`.
+    pub url: String,
+    pub srcdoc: Option<String>,
+    pub name: String,
+    /// Valor del atributo `sandbox`, si lo lleva.
+    pub sandbox: Option<String>,
+    pub referrer_policy: Option<ReferrerPolicy>,
+    /// No anade una entrada al historial (la primera carga del marco).
+    pub replace: bool,
+    /// `scrolling="no"`: el documento del marco no muestra barras.
+    pub no_scrollbars: bool,
+}
+
+/// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
+#[derive(Debug, Clone, Default)]
+pub struct FrameOptions {
+    /// Profundidad en el arbol de marcos; 1 si la contiene la pagina de nivel superior.
+    pub depth: u8,
+    /// Origen serializado del documento (`null` si es opaco). Lo fija el anfitrion.
+    pub origin: String,
+    /// URL base de un documento `about:`; vacia en los demas.
+    pub base: String,
+    pub name: String,
+    /// El atributo `sandbox` del marco impide enviar formularios.
+    pub forms_blocked: bool,
+    /// `scrolling="no"` en el elemento del marco: sin barras en el viewport.
+    pub no_scrollbars: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -360,9 +395,51 @@ pub trait Host {
     }
     /// `location.reload()`.
     fn reload(&mut self) {}
+    /// Carga algo en el marco `key` del documento, creandolo si no existia. El anfitrion
+    /// avisa con [`crate::Page::frame_loaded`] al terminar.
+    fn frame_navigate(&mut self, key: u32, req: FrameRequest) {
+        let _ = (key, req);
+    }
+    /// El elemento del marco `key` salio del documento.
+    fn frame_detach(&mut self, key: u32) {
+        let _ = key;
+    }
+    /// `postMessage` a otra ventana. El origen del remitente lo pone el anfitrion.
+    /// `ports`: los puertos que lleva, que el anfitrion sustituye por los del destino.
+    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        let _ = (target, target_origin, data, ports);
+    }
+    /// Mensaje para un puerto que esta en otra ventana.
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        let _ = (port, data, ports);
+    }
+    /// Nadie queda en este documento al otro lado del puerto `port`.
+    fn port_close(&mut self, port: u64) {
+        let _ = port;
+    }
+    /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
+    fn frame_rendered(&mut self, key: u32, rendered: bool) {
+        let _ = (key, rendered);
+    }
+    /// Navegacion de otra ventana: `window`, o la que se llame `name` (`_parent`, `_top` o un
+    /// marco). Sin arbol de marcos, es una navegacion corriente.
+    fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest) {
+        let _ = name;
+        if window.is_none() {
+            self.navigate(req);
+        }
+    }
     /// Abre un reproductor para `url`; sus novedades llegan con [`crate::Page::media_event`].
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str) {
         let _ = (player, url, cors, mime);
+    }
+    /// Abre un reproductor alimentado por un `MediaSource` de la pagina (ver [`Self::media_source`]).
+    fn media_open_mse(&mut self, player: u32) {
+        let _ = player;
+    }
+    /// Datos del `MediaSource` de un reproductor abierto con [`Self::media_open_mse`].
+    fn media_source(&mut self, player: u32, request: MseRequest) {
+        let _ = (player, request);
     }
     fn media_command(&mut self, player: u32, command: rsm_media::element::Command) {
         let _ = (player, command);
@@ -373,6 +450,14 @@ pub trait Host {
     /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
     fn set_fullscreen(&mut self, on: bool) {
         let _ = on;
+    }
+    /// El foco paso a un campo que se puede autorrellenar (o salio de el, con `None`).
+    fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>) {
+        let _ = field;
+    }
+    /// Se va a enviar un formulario con contrasena.
+    fn form_submitted(&mut self, form: crate::autofill::Submitted) {
+        let _ = form;
     }
 }
 
@@ -483,6 +568,8 @@ pub struct ScriptOptions {
     pub time_origin_ms: f64,
     /// Cambios de hora de la zona del usuario, por orden. Vacia: UTC.
     pub time_zone: Vec<TimeChange>,
+    /// Presupuesto de workers y lienzos, comun a los documentos de una pagina y sus marcos.
+    pub budget: PageBudget,
     /// Perturbar los pixeles que leen los scripts de los lienzos (defensa contra la huella
     /// digital). Solo se desactiva para medir conformidad.
     pub canvas_noise: bool,

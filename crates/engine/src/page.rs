@@ -5,8 +5,7 @@
 //! este modulo solo lo lee; lo que los scripts provocan se atiende en `scripted.rs`.
 //!
 //! No soportado: `Content-Security-Policy` fuera de los scripts (no restringe imagenes ni
-//! estilos), marcos (`<iframe>`, `<frame>`), `<object>` y
-//! `<embed>`, `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
+//! estilos), `<frame>`, `<object>` y `<embed>` (los `<iframe>` estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
 //! alternativas y el icono implicito `/favicon.ico`, que la pagina no pide.
 
 use crate::compose::{Frame, ScrollOrder};
@@ -61,6 +60,8 @@ pub(crate) enum Fetch {
     Image(Rc<str>),
     Font(usize),
     Icon,
+    /// Archivo SVG citado por un `<use>`.
+    Sprite(Rc<str>),
 }
 
 /// Hoja en carga, con las que importa.
@@ -86,6 +87,10 @@ pub(crate) struct Doc {
     pub input: InputState,
     /// Con lo que se crean los scripts, por si hay que volver a empezar el documento.
     script_options: Option<ScriptOptions>,
+    /// Marcos (`<iframe>`) del documento.
+    pub(crate) frames: crate::frames::Frames,
+    /// La pagina es un marco: lo que decidio el anfitrion.
+    pub(crate) frame: Option<FrameOptions>,
     /// Cabeceras `Content-Security-Policy` de la respuesta.
     csp: Vec<String>,
     /// Elementos cuyo recurso termino: falta avisar a los scripts con `load` o `error`.
@@ -117,7 +122,7 @@ pub(crate) struct Doc {
     pub(crate) open_scripts: u32,
     pub(crate) base_set: bool,
     title: Option<String>,
-    policy: Option<ReferrerPolicy>,
+    pub(crate) policy: Option<ReferrerPolicy>,
     loading: HashMap<u32, Loading>,
     next_load: u32,
     sheets: usize,
@@ -183,6 +188,8 @@ pub struct Page {
     ahead: Duration,
     /// Enlaces que el anfitrion da por visitados para los documentos siguientes.
     visited: Rc<std::collections::HashSet<String>>,
+    /// La pagina es un marco dentro de otra.
+    frame: Option<FrameOptions>,
     pub(crate) doc: Option<Doc>,
     /// Cuando acabo el ultimo calculo de estilos y layout, y lo que costo.
     laid: Option<(Instant, Duration)>,
@@ -226,10 +233,67 @@ impl Page {
             waker: o.waker,
             scripting: false,
             composited: o.composited,
+            subframe: false,
+            no_scrollbars: false,
             formats: None,
             video_overlay: false,
         };
-        Page { env, ahead: Duration::ZERO, visited: Rc::default(), doc: None, laid: None }
+        Page { env, ahead: Duration::ZERO, visited: Rc::default(), frame: None, doc: None, laid: None }
+    }
+
+    /// La pagina es un marco dentro de otra: vale para los documentos que se carguen a partir
+    /// de ahora. Su lienzo no tiene fondo propio y sus scripts ven `parent` y `top`.
+    pub fn set_frame(&mut self, frame: FrameOptions) {
+        self.env.subframe = true;
+        self.env.no_scrollbars = frame.no_scrollbars;
+        self.frame = Some(frame);
+    }
+
+    /// El marco `key` del documento termino de cargar.
+    pub fn frame_loaded(&mut self, host: &mut dyn Host, key: u32) {
+        if let Some(d) = &mut self.doc {
+            d.frame_loaded(key);
+            d.report(host);
+        }
+        self.sync(host);
+    }
+
+    /// `postMessage` de otra ventana; `origin` es el del remitente segun el anfitrion.
+    /// `ports`: los puertos que trae, con los identificadores que valen en esta pagina.
+    pub fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {
+        if data.len() > MAX_MESSAGE {
+            return;
+        }
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.message_from(source, origin, data, ports));
+        }
+        self.sync(host);
+    }
+
+    /// Mensaje de otra ventana para un puerto de esta.
+    pub fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)]) {
+        if data.len() > MAX_MESSAGE {
+            return;
+        }
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.port_message(port, data, ports));
+        }
+        self.sync(host);
+    }
+
+    /// La pagina es un marco y quien la contiene dejo de mostrarlo: sus medios se paran, como
+    /// si los pausara el usuario. Que quede fuera de la vista al desplazar no cuenta.
+    pub fn set_rendered(&mut self, host: &mut dyn Host, rendered: bool) {
+        if !rendered && let Some(d) = &mut self.doc {
+            d.media_pause();
+        }
+        self.sync(host);
+    }
+
+    /// Marcos del documento tal como se grabaron la ultima vez, para anfitriones sin
+    /// compositor propio: (clave, caja de contenido en pixeles fisicos).
+    pub fn frame_boxes(&self) -> Vec<(u32, IRect)> {
+        self.doc.as_ref().and_then(|d| d.view.canvas.frame.as_ref()).map_or(Vec::new(), |f| f.slots.iter().map(|s| (s.key, s.rect)).collect())
     }
 
     /// Enlaces que se pintan como visitados en los documentos que se carguen a partir de
@@ -248,7 +312,7 @@ impl Page {
             old.unload(host);
         }
         host.set_cursor(Cursor::Arrow);
-        let mut d = Doc::new(self.env.clone(), head, script, None, self.ahead);
+        let mut d = Doc::new(self.env.clone(), head, script, None, self.ahead, self.frame.clone());
         d.visited = self.visited.clone();
         self.doc = Some(d);
         let d = self.doc.as_mut().expect("recien creado");
@@ -264,7 +328,7 @@ impl Page {
             let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
             d.cancel_all(host);
             d.media_close(host);
-            let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.ahead);
+            let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.ahead, self.frame.clone());
             n.visited = self.visited.clone();
             n.begin(host, &head);
             n.data(host, &raw);
@@ -649,6 +713,14 @@ impl Page {
         self.doc.as_ref().map_or((0.0, 0.0), |d| d.view.root_scroll(d.dom.doc()))
     }
 
+    /// Rellena el formulario del campo `field` (el ultimo anunciado con
+    /// [`host::Host::autofill_focus`]). Devuelve los campos rellenados.
+    pub fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize {
+        let n = self.doc.as_mut().map_or(0, |d| d.autofill(field, values));
+        self.sync(host);
+        n
+    }
+
     /// Valor actual de un control de formulario.
     pub fn control_value(&self, node: NodeId) -> Option<String> {
         let d = self.doc.as_ref()?;
@@ -671,7 +743,7 @@ impl Page {
 }
 
 impl Doc {
-    fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, ahead: Duration) -> Doc {
+    fn new(mut env: Env, head: &ResponseHead, script: Option<ScriptOptions>, forced: Option<Encoding>, ahead: Duration, frame: Option<FrameOptions>) -> Doc {
         let url = Url::parse(&head.url).or_else(|_| Url::parse("about:blank")).expect("about:blank es valida");
         let mime = head.mime();
         let kind = match &*mime {
@@ -679,8 +751,11 @@ impl Doc {
             m if m.starts_with("image/") => DocKind::Image,
             _ => DocKind::Text,
         };
-        // Solo los documentos HTML de la red ejecutan scripts.
-        let script = script.filter(|_| kind == DocKind::Html && matches!(url.scheme(), "http" | "https"));
+        // Solo los documentos HTML de la red ejecutan scripts; en un marco, tambien los que
+        // el anfitrion sirvio sin red (`about:srcdoc`, `data:`), que ya decidio si pueden.
+        let script = script.filter(|_| kind == DocKind::Html && (frame.is_some() || matches!(url.scheme(), "http" | "https")));
+        // Un documento `about:` resuelve sus URL contra el que lo contiene.
+        let about_base = frame.as_ref().filter(|_| url.scheme() == "about").and_then(|f| Url::parse(&f.base).ok());
         let charset = forced.map(|e| e.name().to_string()).or_else(|| head.charset());
         let parser = |scripting: bool| {
             let opts = ParserOptions { scripting, ..ParserOptions::default() };
@@ -694,7 +769,7 @@ impl Doc {
         let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
         let window = script.as_ref().and_then(|o| {
             let content_type = if mime.is_empty() { "text/html" } else { &mime };
-            Script::new(o, parser(true), (&url, content_type, charset.as_deref().unwrap_or("UTF-8")), csp.clone(), (now, ahead), env.waker.clone(), env.fonts.clone()).ok()
+            Script::new(o, parser(true), (&url, content_type, charset.as_deref().unwrap_or("UTF-8")), csp.clone(), (now, ahead), frame.as_ref(), (env.waker.clone(), env.fonts.clone())).ok()
         });
         let dom = match window {
             Some(s) => Dom::scripted_with(s),
@@ -704,6 +779,8 @@ impl Doc {
         Doc {
             ahead,
             script_options: script,
+            frames: Default::default(),
+            frame,
             csp,
             loads: Vec::new(),
             frame_at: None,
@@ -713,8 +790,8 @@ impl Doc {
             draining: false,
             visited: Rc::default(),
             dom,
-            view: Lent::new(View::new(env, &url)),
-            base: url.clone(),
+            view: Lent::new(View::new(env, about_base.as_ref().unwrap_or(&url))),
+            base: about_base.unwrap_or_else(|| url.clone()),
             url,
             default_target: None,
             input: InputState::default(),
@@ -1023,6 +1100,7 @@ impl Doc {
                     self.picture(host, n, false);
                 }
             }
+            "iframe" => self.frame_changed(host, n, scripted),
             "input" | "select" | "textarea" | "button" => {
                 // Un script pudo darle valor o marca antes de insertarlo: se conservan.
                 self.view.shared.forms.borrow_mut().refresh(doc, n);
@@ -1293,7 +1371,7 @@ impl Doc {
                 let (sid, head) = (*sid, crate::script::response_head(head));
                 self.js(move |w| w.fetch_response(sid, &head));
             }
-            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Image(_)) => {
+            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Image(_) | Fetch::Sprite(_)) => {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
             // De una fuente solo se recuerda la cabecera si la respuesta es un error.
@@ -1321,7 +1399,7 @@ impl Doc {
                 let (sid, data) = (*sid, data.to_vec());
                 self.js(move |w| w.fetch_data(sid, &data));
             }
-            Some(Fetch::Sheet(_) | Fetch::Icon) => {
+            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Sprite(_)) => {
                 if let Some((_, b)) = self.buffers.get_mut(&id)
                     && b.len() + data.len() <= MAX_SHEET
                 {
@@ -1405,6 +1483,12 @@ impl Doc {
                 // Si era la ultima opcion, el texto que la esperaba ya se puede mostrar.
                 self.view.canvas.stale = true;
             }
+            Fetch::Sprite(url) => {
+                if let Some((_, bytes)) = buffered.filter(|b| ok && b.0.ok()) {
+                    self.view.shared.sprites.borrow_mut().receive(&url, &bytes);
+                    self.view.canvas.forget_vectors();
+                }
+            }
             Fetch::Icon => {
                 if let Some((_, bytes)) = buffered.filter(|_| ok) {
                     self.favicon(host, &bytes);
@@ -1446,6 +1530,14 @@ impl Doc {
         for (key, cors) in std::mem::take(&mut self.view.want_images) {
             let req = self.request(&key, Destination::Image, cors.as_deref(), None);
             self.start(host, req, Fetch::Image(key));
+        }
+        let sprites = self.view.shared.sprites.borrow_mut().take_wanted();
+        for key in sprites {
+            // Como los demas navegadores: solo del propio origen.
+            if Url::parse(&key).is_ok_and(|u| u.origin().same_origin(&self.url.origin())) {
+                let req = FetchRequest { mode: RequestMode::SameOrigin, ..self.request(&key, Destination::Image, None, None) };
+                self.start(host, req, Fetch::Sprite(key));
+            }
         }
         for FontRequest { face, url } in std::mem::take(&mut self.view.want_fonts) {
             match self.view.shared.resolve(&url) {
@@ -1652,7 +1744,7 @@ impl Doc {
         // Un `fetch` de la pagina (una espera larga, por ejemplo) no retrasa `load`.
         let waiting = |f: &Fetch| !matches!(f, Fetch::Script(_, false, _));
         // Los `load` de imagenes y hojas que faltan por avisar van antes que el de la ventana.
-        self.fetches.values().any(waiting) || self.queue.iter().any(|q| waiting(&q.1)) || self.blocked || self.dom.pending_scripts() || !self.loads.is_empty() || self.view.shared.images.borrow().analyzing() || self.view.fonts.loading()
+        self.fetches.values().any(waiting) || self.queue.iter().any(|q| waiting(&q.1)) || self.blocked || self.dom.pending_scripts() || !self.loads.is_empty() || self.frames.loading() || self.view.shared.images.borrow().analyzing() || self.view.fonts.loading()
     }
 
     pub(crate) fn report(&mut self, host: &mut dyn Host) {
@@ -1725,8 +1817,13 @@ impl Doc {
             }
             self.view.flush(self.dom.doc(), now);
         }
+        if self.frames.has_lazy() {
+            self.start_lazy_frames(host);
+        }
+        self.report_rendered_frames(host);
         self.start_wanted(host);
         self.update_text_input(host);
+        self.update_autofill_focus(host);
     }
 
     fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant> {

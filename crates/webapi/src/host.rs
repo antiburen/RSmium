@@ -114,6 +114,45 @@ pub enum StorageError {
     Denied,
 }
 
+/// Pista de un `MediaSource`: `a` y `b` son ancho y alto (video) o frecuencia y canales.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MseTrackInfo {
+    pub id: u32,
+    pub video: bool,
+    pub a: u32,
+    pub b: u32,
+    pub config: Vec<u8>,
+}
+
+/// Muestra codificada de un `MediaSource`, en unidades de 100 ns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MseSample {
+    pub pts: i64,
+    pub dts: i64,
+    pub duration: i64,
+    pub size: u32,
+    pub key: bool,
+}
+
+/// Lo que un `MediaSource` adjunto le pasa al reproductor de su elemento.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MseRequest {
+    /// Pistas de todos sus `SourceBuffer`, cuando ya las tienen todos (o cambia un codec).
+    Tracks(Vec<MseTrackInfo>),
+    /// Muestras de una pista y sus bytes seguidos.
+    Samples { track: u32, samples: Vec<MseSample>, data: Vec<u8> },
+    /// Quita lo que se presenta en [start, end) (100 ns) y lo que depende de ello.
+    Remove { track: u32, start: i64, end: i64 },
+    /// `endOfStream()` sin error, o se reabrio.
+    Ended(bool),
+    /// `duration` en segundos (infinita si no se sabe).
+    Duration(f64),
+    /// Tramos que tiene, en segundos.
+    Buffered(Vec<(f64, f64)>),
+    /// `endOfStream("network")` (2) o `"decode"` (3), o un segmento que no se pudo usar.
+    Error(u8, String),
+}
+
 /// Estado de un elemento `<audio>` o `<video>`, tal como lo ven los scripts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaState {
@@ -254,6 +293,37 @@ pub struct ResponseHead {
     pub redirected: bool,
 }
 
+/// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador
+/// la resuelve contra el arbol que solo el conoce.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum WindowRef {
+    Top,
+    Parent,
+    /// Marco de este documento, por la clave de su elemento (ver [`crate::frame_key`]).
+    Child(u32),
+    /// Otro marco del arbol, por el identificador que le dio el navegador.
+    Frame(u32),
+    /// Marco de otra ventana por su nombre o su posicion (`w.frames[x]`). Existe o no segun el
+    /// arbol en el momento de usarla.
+    Named(NamedBase, FrameSel),
+}
+
+/// Ventana en la que se busca un [`WindowRef::Named`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NamedBase {
+    Top,
+    Parent,
+    Child(u32),
+    Frame(u32),
+}
+
+/// Como se elige el marco de un [`WindowRef::Named`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FrameSel {
+    Index(u32),
+    Name(std::rc::Rc<str>),
+}
+
 /// Navegacion pedida por la pagina (enlace, formulario, `location`, `window.open`).
 #[derive(Clone, Debug)]
 pub struct NavigationRequest {
@@ -382,6 +452,10 @@ pub trait Host {
         let _ = (doc, node, action);
         true
     }
+    /// Datos o cambios del `MediaSource` adjunto a `node`.
+    fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest) {
+        let _ = (doc, node, request);
+    }
     /// `canPlayType`: `""`, `"maybe"` o `"probably"`.
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         let _ = mime;
@@ -435,6 +509,30 @@ pub trait Host {
     // ---- navegacion e historial ----
     fn navigate(&mut self, request: NavigationRequest) {
         let _ = request;
+    }
+    /// Se va a enviar el formulario `form` (antes de su `navigate`): el integrador puede
+    /// ofrecer guardar la contrasena.
+    fn form_submitted(&mut self, form: NodeId) {
+        let _ = form;
+    }
+    /// `postMessage` a otra ventana, ya serializado. `target_origin` es `*` o un origen. El
+    /// origen del remitente lo pone el navegador.
+    ///
+    /// `ports` son los puertos que lleva: (identificador, el de su otro extremo).
+    fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        let _ = (target, target_origin, data, ports);
+    }
+    /// Mensaje para el puerto `port`, que esta en otra ventana.
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        let _ = (port, data, ports);
+    }
+    /// El puerto `port`, que esta en otra ventana, ya no tiene a nadie al otro lado.
+    fn port_close(&mut self, port: u64) {
+        let _ = port;
+    }
+    /// Navega otra ventana (`otra.location = url`).
+    fn navigate_window(&mut self, target: WindowRef, url: &str, replace: bool, user_gesture: bool) {
+        let _ = (target, url, replace, user_gesture);
     }
     fn reload(&mut self) {}
 

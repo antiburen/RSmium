@@ -302,7 +302,7 @@ impl Runtime {
     }
 
     fn note_index_proto(&mut self, o: ObjId) {
-        if o == self.proto(P::Array) || o == self.proto(P::Object) {
+        if self.is_index_guard(o) {
             self.index_protos = true;
             self.grow_proto = ProtoRef::NONE;
         }
@@ -1001,7 +1001,7 @@ impl Runtime {
         }
         self.heap.touch(o);
         // Los prototipos de los arrays dejan de ser los conocidos.
-        if o == self.proto(P::Array) {
+        if self.is_array_proto(o) {
             self.index_protos = true;
             self.grow_proto = ProtoRef::NONE;
         }

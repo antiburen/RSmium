@@ -34,7 +34,9 @@
 //! elementos que crea el parser se mejoran al empezar la siguiente tarea, no al
 //! crearse; no hay registros con ambito ni elementos asociados a formularios.
 //!
-//! Limitaciones: los iframes no tienen documento (`contentWindow` es null);
+//! Limitaciones: cada documento cargado en un marco tiene su propia ventana y las demas se
+//! ven como las de otro origen (ver `frames.rs`); solo el documento inicial en blanco de un
+//! marco se ve de verdad, con su DOM y sus globales (ver `blank.rs`);
 //! XHR sincrono lanza `InvalidAccessError`; `document.write` solo funciona
 //! durante el analisis; las URL `javascript:` no se navegan; `eval` no se
 //! restringe por CSP (si los temporizadores con cadena); `innerText` es una
@@ -46,6 +48,7 @@
 
 mod attrs;
 mod bind;
+mod blank;
 mod canvas;
 mod canvas_api;
 mod canvas_path;
@@ -67,15 +70,18 @@ mod exc;
 mod extras;
 mod focus;
 mod forms;
+mod frames;
 mod geometry;
 mod host;
 mod input;
 mod insertion;
 pub mod limits;
 mod markup;
+mod message;
 mod matrix;
 mod media;
 mod modules;
+mod mse;
 mod mutation;
 mod net;
 mod node;
@@ -96,6 +102,9 @@ pub use canvas_api::*;
 pub use canvas_path::MAX_PATH_POINTS;
 pub use csp::Policy as CspPolicy;
 pub use cx::DocSlot as Tree;
+pub use frames::frame_key;
+pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
+pub use worker::PageBudget;
 pub use host::*;
 pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use scripts::ScriptOutcome;

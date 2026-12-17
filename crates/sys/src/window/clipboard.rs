@@ -158,6 +158,34 @@ pub fn set_text(text: &str) -> io::Result<()> {
     c.set(CF_UNICODETEXT, &utf16_bytes(text))
 }
 
+fn registered_format(name: &str) -> io::Result<u32> {
+    let u = User32::get()?;
+    let n: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: cadena terminada en NUL.
+    let f = unsafe { (u.RegisterClipboardFormatW)(n.as_ptr()) };
+    if f == 0 { Err(io::Error::last_os_error()) } else { Ok(f) }
+}
+
+/// Texto secreto (una contrasena): se excluye del historial del portapapeles de Windows, de su
+/// sincronizacion en la nube y de los monitores que lo respetan. Devuelve el contador del
+/// portapapeles tras escribirlo.
+pub fn set_secret_text(text: &str) -> io::Result<u32> {
+    let c = Open::new(true)?;
+    c.empty()?;
+    c.set(CF_UNICODETEXT, &utf16_bytes(text))?;
+    let zero = 0u32.to_le_bytes();
+    for name in ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
+        c.set(registered_format(name)?, &zero)?;
+    }
+    drop(c);
+    sequence_number()
+}
+
+/// Vacia el portapapeles.
+pub fn clear() -> io::Result<()> {
+    Open::new(true)?.empty()
+}
+
 /// Fragmento HTML del portapapeles (entre StartFragment y EndFragment).
 pub fn get_html() -> io::Result<Option<String>> {
     let fmt = html_format()?;

@@ -5,6 +5,7 @@
 //! dibujar; el compositor ([`compositor`]) lo rasteriza, lo desplaza y lo lleva a la superficie
 //! compartida sin depender del principal.
 
+mod autofill;
 pub mod compositor;
 pub mod engine;
 pub mod fonts;
@@ -316,6 +317,12 @@ impl EngineHost for PageCtx {
     fn text_input_state(&mut self, editable: bool, caret: Rect) {
         self.out.push(ToBrowser::TextInputState { page: self.id, editable, caret });
     }
+    fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>) {
+        self.out.push(ToBrowser::AutofillFocus { page: self.id, doc: self.doc, field });
+    }
+    fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm) {
+        self.out.push(ToBrowser::FormSubmitted { page: self.id, doc: self.doc, form });
+    }
     fn invalidate(&mut self, _rect: Option<Rect>) {
         // Que zonas cambian lo averigua el compositor al comparar.
         self.dirty = true;
@@ -329,6 +336,43 @@ impl EngineHost for PageCtx {
     fn reload(&mut self) {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
+    fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars } = req;
+        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars });
+    }
+    fn frame_detach(&mut self, frame: u32) {
+        self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
+    }
+    fn frame_rendered(&mut self, frame: u32, rendered: bool) {
+        self.out.push(ToBrowser::FrameRendered { page: self.id, doc: self.doc, frame, rendered });
+    }
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        if data.len() <= limits::MAX_MESSAGE {
+            self.out.push(ToBrowser::PortMessage { page: self.id, doc: self.doc, port, data: Bytes(data), ports });
+        }
+    }
+    fn port_close(&mut self, port: u64) {
+        self.out.push(ToBrowser::PortClose { page: self.id, doc: self.doc, port });
+    }
+    fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        if data.len() <= limits::MAX_MESSAGE && !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
+            self.out.push(ToBrowser::PostMessage { page: self.id, doc: self.doc, target, target_origin: target_origin.into(), data: Bytes(data), ports });
+        }
+    }
+    fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest) {
+        self.out.push(ToBrowser::NavigateFrame {
+            page: self.id,
+            doc: self.doc,
+            window,
+            name: name.chars().filter(|c| !c.is_control()).take(256).collect(),
+            url: req.url,
+            method: req.method,
+            body: req.body.map(Bytes),
+            content_type: req.content_type,
+            user_gesture: req.user_gesture,
+            replace: req.replace,
+        });
+    }
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str) {
         let mime: String = mime.chars().filter(|c| !c.is_control()).take(64).collect();
         self.out.push(ToBrowser::MediaOpen { page: self.id, doc: self.doc, player, url: url.into(), cors, mime });
@@ -340,6 +384,14 @@ impl EngineHost for PageCtx {
     }
     fn media_close(&mut self, player: PlayerId) {
         self.out.push(ToBrowser::MediaClose { page: self.id, player });
+    }
+    fn media_open_mse(&mut self, player: PlayerId) {
+        self.out.push(ToBrowser::MediaOpenMse { page: self.id, doc: self.doc, player });
+    }
+    fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp) {
+        if op.is_valid() {
+            self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
+        }
     }
     fn set_fullscreen(&mut self, on: bool) {
         self.out.push(ToBrowser::Fullscreen { page: self.id, on });
@@ -512,7 +564,14 @@ impl Process {
             | T::ScriptContext { page, .. }
             | T::RestoreSameDocument { page, .. }
             | T::Freeze { page }
-            | T::Thaw { page } => *page,
+            | T::Thaw { page }
+            | T::FrameContext { page, .. }
+            | T::FrameLoaded { page, .. }
+            | T::FrameMessage { page, .. }
+            | T::PortMessage { page, .. }
+            | T::FrameRendered { page, .. }
+            | T::AutofillFill { page, .. }
+            => *page,
         };
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
         let (e, h) = (&mut p.engine, &mut p.ctx);
@@ -559,6 +618,14 @@ impl Process {
                 h.dirty = true;
                 p.next_tick = Some(Instant::now());
             }
+            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars, .. } => {
+                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars })
+            }
+            T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
+            T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
+            T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
+            T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
+            T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {
                 e.script_context(h, ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms });
             }

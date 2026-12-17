@@ -52,6 +52,10 @@ pub(crate) struct Env {
     pub scripting: bool,
     /// Un compositor del anfitrion desplaza el documento (ver [`crate::compose`]).
     pub composited: bool,
+    /// La pagina es un marco dentro de otra: su lienzo no tiene fondo propio.
+    pub subframe: bool,
+    /// Marco con `scrolling="no"`: el viewport no tiene barras.
+    pub no_scrollbars: bool,
     /// Formatos de medios que el sistema decodifica, si ya se sabe.
     pub formats: Option<rsm_media::mime::Formats>,
     /// El anfitrion compone los videos por debajo de la pagina ([`crate::compose::VideoLayer`]).
@@ -86,6 +90,8 @@ pub(crate) struct Shared {
     pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
     pub media: RefCell<crate::media::Medias>,
+    /// Archivos SVG de los que se toman iconos.
+    pub sprites: RefCell<crate::svg::sprites::Sprites>,
     /// Contenido actual de cada `<canvas>` con contexto.
     pub canvases: RefCell<HashMap<NodeId, Arc<rsm_gfx::Image>>>,
     pub shaper: RefCell<Rc<TextShaper>>,
@@ -286,6 +292,9 @@ pub(crate) struct View {
     check_fonts: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
     pub style_gen: u64,
+    /// Estilos de lo que muestran los `<use>` sin tener caja, con la pasada y la version del
+    /// documento con que se calcularon.
+    pub svg_hidden: ((u64, u64), crate::svg::Hidden),
     /// Desplazamientos que no son cero, para conservarlos al cambiar de fuentes.
     scrolled: HashMap<NodeId, (f32, f32)>,
     glides: Vec<Glide>,
@@ -323,6 +332,7 @@ impl View {
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
             media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
+            sprites: RefCell::default(),
             canvases: RefCell::default(),
             shaper: RefCell::new(shaper.clone()),
             base: RefCell::new(base.clone()),
@@ -350,6 +360,7 @@ impl View {
             laid_out: false,
             check_fonts: true,
             style_gen: 0,
+            svg_hidden: ((u64::MAX, 0), Default::default()),
             scrolled: HashMap::new(),
             glides: Vec::new(),
             hidden_since: (!env.visible).then(Instant::now),
@@ -367,6 +378,7 @@ impl View {
         self.layout.set_viewport(w, h);
         // Las barras no crecen con el zoom de la pagina.
         self.layout.set_scrollbar_width(15.0 / self.env.zoom.max(0.1));
+        self.layout.set_viewport_scrollable(!self.env.no_scrollbars);
         self.relayout = true;
     }
 
@@ -440,6 +452,8 @@ impl View {
             self.layout.children_changed(doc, p);
         }
         self.dirty = true;
+        // Un nodo de texto no cambia ningun estilo, pero si lo que hay que colocar.
+        self.relayout = true;
         self.check_fonts = true;
     }
 
@@ -447,6 +461,7 @@ impl View {
         self.styles.node_removed(doc, parent, node, prev, next);
         self.layout.children_changed(doc, parent);
         self.dirty = true;
+        self.relayout = true;
         let gone = |n: &NodeId| !doc.is_connected(*n);
         self.ui.hover.retain(|n| !gone(n));
         self.ui.active.retain(|n| !gone(n));
@@ -482,6 +497,7 @@ impl View {
             }
         }
         self.dirty = true;
+        self.relayout = true;
         self.check_fonts = true;
     }
 
@@ -620,6 +636,12 @@ impl View {
                 self.styles.restyle(doc, &st);
                 change = StyleChange::Unknown;
             }
+        }
+        let key = (self.styles.restyle_generation(), doc.version());
+        if key != self.svg_hidden.0 {
+            self.svg_hidden.0 = key;
+            let st = state(&self.ui, &self.shared, doc);
+            crate::svg::page_hidden_styles(doc, &mut self.styles, &st, &mut self.svg_hidden.1);
         }
         if change == StyleChange::None && !self.relayout && self.laid_out {
             return;

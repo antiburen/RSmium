@@ -68,6 +68,7 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         timing: None,
         environment: init.environment,
         context: None,
+        frame: None,
         services: Rc::new(RefCell::new(Services::default())),
         cookie_request: None,
         cookies_at: now,
@@ -84,12 +85,25 @@ struct Engine {
     environment: Arc<Environment>,
     /// Lo concedido al documento que esta por llegar.
     context: Option<ScriptContext>,
+    /// Si la pagina es un marco, lo que el navegador decidio del documento que esta por llegar.
+    frame: Option<super::engine::FrameContext>,
     services: Rc<RefCell<Services>>,
     /// Peticion de la copia de cookies en curso.
     cookie_request: Option<p::RequestId>,
     cookies_at: Instant,
     /// Cupo de mensajes de los scripts: ultima reposicion y cuantos quedan.
     quota: (Instant, f64),
+}
+
+/// Presupuesto de workers y lienzos de una pestana: el mismo para todos sus documentos que
+/// viven en este proceso.
+fn budget(tab: p::PageId) -> e::PageBudget {
+    thread_local!(static ALL: RefCell<HashMap<p::PageId, e::PageBudget>> = RefCell::default());
+    ALL.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|_, b| b.shared());
+        all.entry(tab).or_default().clone()
+    })
 }
 
 /// Mensaje pendiente de enviar al navegador.
@@ -315,17 +329,7 @@ impl e::Host for Bridge<'_> {
             e::Credentials::SameOrigin => p::Credentials::SameOrigin,
             e::Credentials::Include => p::Credentials::Include,
         };
-        req.referrer_policy = match r.referrer_policy {
-            None => p::ReferrerPolicy::Default,
-            Some(e::ReferrerPolicy::NoReferrer) => p::ReferrerPolicy::NoReferrer,
-            Some(e::ReferrerPolicy::NoReferrerWhenDowngrade) => p::ReferrerPolicy::NoReferrerWhenDowngrade,
-            Some(e::ReferrerPolicy::SameOrigin) => p::ReferrerPolicy::SameOrigin,
-            Some(e::ReferrerPolicy::Origin) => p::ReferrerPolicy::Origin,
-            Some(e::ReferrerPolicy::StrictOrigin) => p::ReferrerPolicy::StrictOrigin,
-            Some(e::ReferrerPolicy::OriginWhenCrossOrigin) => p::ReferrerPolicy::OriginWhenCrossOrigin,
-            Some(e::ReferrerPolicy::StrictOriginWhenCrossOrigin) => p::ReferrerPolicy::StrictOriginWhenCrossOrigin,
-            Some(e::ReferrerPolicy::UnsafeUrl) => p::ReferrerPolicy::UnsafeUrl,
-        };
+        req.referrer_policy = referrer(r.referrer_policy);
         self.0.fetch(req)
     }
     fn cancel_fetch(&mut self, id: e::RequestId) {
@@ -416,6 +420,14 @@ impl e::Host for Bridge<'_> {
     fn text_input_state(&mut self, editable: bool, caret: IRect) {
         self.0.text_input_state(editable, rect(caret));
     }
+    fn autofill_focus(&mut self, field: Option<rsm_engine::autofill::FocusedField>) {
+        self.0.autofill_focus(field.and_then(super::autofill::field_out));
+    }
+    fn form_submitted(&mut self, form: rsm_engine::autofill::Submitted) {
+        if let Some(f) = super::autofill::submitted_out(form) {
+            self.0.form_submitted(f);
+        }
+    }
     fn invalidate(&mut self, r: Option<IRect>) {
         self.0.invalidate(r.map(rect));
     }
@@ -466,6 +478,36 @@ impl e::Host for Bridge<'_> {
             C::Visible(visible) => p::MediaCommand::Visible { visible },
         });
     }
+    fn media_open_mse(&mut self, player: u32) {
+        self.0.media_open_mse(player);
+    }
+    fn media_source(&mut self, player: u32, r: e::MseRequest) {
+        use e::MseRequest as R;
+        match r {
+            R::Tracks(t) => {
+                let tracks = t
+                    .into_iter()
+                    .take(p::MAX_MSE_TRACKS)
+                    .filter(|t| t.config.len() <= p::MAX_MSE_CONFIG)
+                    .map(|t| p::MseTrack { id: t.id, video: t.video, a: t.a.min(1 << 20), b: t.b.min(1 << 20), config: p::Bytes(t.config) })
+                    .collect();
+                self.0.media_mse(player, p::MseOp::Tracks { tracks });
+            }
+            R::Samples { track, samples, data } => {
+                // Los bytes primero y en trozos; despues las muestras, que los consumen.
+                for c in data.chunks(p::MAX_MSE_DATA) {
+                    self.0.media_mse(player, p::MseOp::Data { track, data: p::Bytes(c.to_vec()) });
+                }
+                for c in samples.chunks(p::MAX_MSE_FRAMES) {
+                    let frames = c.iter().map(|s| p::MseFrame { pts: s.pts, dts: s.dts, duration: s.duration.max(0), size: s.size, key: s.key }).collect();
+                    self.0.media_mse(player, p::MseOp::Frames { track, frames });
+                }
+            }
+            R::Remove { track, start, end } => self.0.media_mse(player, p::MseOp::Remove { track, start, end: end.max(start) }),
+            R::Ended(ended) => self.0.media_mse(player, p::MseOp::End { ended }),
+            R::Duration(_) | R::Buffered(_) | R::Error(..) => {}
+        }
+    }
     fn media_close(&mut self, player: u32) {
         self.0.media_close(player);
     }
@@ -477,6 +519,75 @@ impl e::Host for Bridge<'_> {
     }
     fn reload(&mut self) {
         self.0.reload();
+    }
+    fn frame_navigate(&mut self, key: u32, r: e::FrameRequest) {
+        let sandbox = p::sandbox::parse(r.sandbox.as_deref());
+        let policy = referrer(r.referrer_policy);
+        self.0.frame_navigate(key, super::engine::FrameNavigation { url: r.url, srcdoc: r.srcdoc, name: r.name, sandbox, referrer_policy: policy, replace: r.replace, no_scrollbars: r.no_scrollbars });
+    }
+    fn frame_detach(&mut self, key: u32) {
+        self.0.frame_detach(key);
+    }
+    fn frame_rendered(&mut self, key: u32, rendered: bool) {
+        self.0.frame_rendered(key, rendered);
+    }
+    fn post_message(&mut self, target: e::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        self.0.post_message(window_ref(target), target_origin, data, ports);
+    }
+    fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
+        self.0.port_message(port, data, ports);
+    }
+    fn port_close(&mut self, port: u64) {
+        self.0.port_close(port);
+    }
+    fn navigate_frame(&mut self, window: Option<e::WindowRef>, name: &str, r: e::NavigationRequest) {
+        let req = NavigationRequest {
+            url: r.url,
+            method: r.method.to_string(),
+            body: r.body,
+            content_type: r.content_type,
+            disposition: p::Disposition::CurrentTab,
+            user_gesture: r.user_gesture,
+            replace: r.replace,
+        };
+        self.0.navigate_frame(window.map(window_ref), name, req);
+    }
+}
+
+fn window_ref(w: e::WindowRef) -> p::WindowRef {
+    match w {
+        e::WindowRef::Top => p::WindowRef::Top {},
+        e::WindowRef::Parent => p::WindowRef::Parent {},
+        e::WindowRef::Child(frame) => p::WindowRef::Child { frame },
+        e::WindowRef::Frame(id) => p::WindowRef::Frame { id },
+        e::WindowRef::Named(base, sel) => {
+            use p::window_base as b;
+            let (base, id) = match base {
+                e::NamedBase::Top => (b::TOP, 0),
+                e::NamedBase::Parent => (b::PARENT, 0),
+                e::NamedBase::Child(k) => (b::CHILD, k),
+                e::NamedBase::Frame(id) => (b::FRAME, id),
+            };
+            let (index, name) = match sel {
+                e::FrameSel::Index(i) => (i, String::new()),
+                e::FrameSel::Name(n) => (u32::MAX, n.to_string()),
+            };
+            p::WindowRef::Named { base, id, index, name }
+        }
+    }
+}
+
+fn referrer(r: Option<e::ReferrerPolicy>) -> p::ReferrerPolicy {
+    match r {
+        None => p::ReferrerPolicy::Default,
+        Some(e::ReferrerPolicy::NoReferrer) => p::ReferrerPolicy::NoReferrer,
+        Some(e::ReferrerPolicy::NoReferrerWhenDowngrade) => p::ReferrerPolicy::NoReferrerWhenDowngrade,
+        Some(e::ReferrerPolicy::SameOrigin) => p::ReferrerPolicy::SameOrigin,
+        Some(e::ReferrerPolicy::Origin) => p::ReferrerPolicy::Origin,
+        Some(e::ReferrerPolicy::StrictOrigin) => p::ReferrerPolicy::StrictOrigin,
+        Some(e::ReferrerPolicy::OriginWhenCrossOrigin) => p::ReferrerPolicy::OriginWhenCrossOrigin,
+        Some(e::ReferrerPolicy::StrictOriginWhenCrossOrigin) => p::ReferrerPolicy::StrictOriginWhenCrossOrigin,
+        Some(e::ReferrerPolicy::UnsafeUrl) => p::ReferrerPolicy::UnsafeUrl,
     }
 }
 
@@ -622,6 +733,10 @@ impl Engine {
 }
 
 impl PageEngine for Engine {
+    fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(p::autofill::FieldRole, String)]) {
+        self.page.autofill(&mut Bridge(host), field, &super::autofill::values_in(values));
+        self.after(host);
+    }
     fn media_event(&mut self, host: &mut dyn EngineHost, player: p::PlayerId, event: p::MediaEvent) {
         if let Some(u) = media_update(event) {
             self.page.media_event(&mut Bridge(host), player, u);
@@ -632,6 +747,34 @@ impl PageEngine for Engine {
     }
     fn script_context(&mut self, _host: &mut dyn EngineHost, ctx: ScriptContext) {
         self.context = Some(ctx);
+    }
+    fn frame_context(&mut self, _host: &mut dyn EngineHost, ctx: super::engine::FrameContext) {
+        self.frame = Some(ctx);
+    }
+    fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {
+        self.page.frame_loaded(&mut Bridge(host), frame);
+        self.after(host);
+    }
+    fn frame_message(&mut self, host: &mut dyn EngineHost, source: p::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {
+        let source = match source {
+            p::WindowRef::Top {} => e::WindowRef::Top,
+            p::WindowRef::Parent {} => e::WindowRef::Parent,
+            p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
+            p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
+            // Un hermano con nombre: el mismo objeto que `parent.frames[nombre]`.
+            p::WindowRef::Named { base, index: u32::MAX, name, .. } if base == p::window_base::PARENT => e::WindowRef::Named(e::NamedBase::Parent, e::FrameSel::Name(name.into())),
+            p::WindowRef::Named { .. } => return,
+        };
+        self.page.frame_message(&mut Bridge(host), source, origin, data, ports);
+        self.after(host);
+    }
+    fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {
+        self.page.port_message(&mut Bridge(host), port, data, ports);
+        self.after(host);
+    }
+    fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {
+        self.page.set_rendered(&mut Bridge(host), rendered);
+        self.after(host);
     }
     fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>) {
         if env.reduced_motion != self.environment.reduced_motion {
@@ -644,7 +787,16 @@ impl PageEngine for Engine {
         // Lo que quedara del documento anterior ya no se envia en nombre del nuevo.
         self.cookie_request = None;
         let ctx = self.context.take().filter(|c| c.doc == doc);
-        let origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
+        let mut origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
+        let mut cookies_blocked = false;
+        let mut tab = host.page();
+        if let Some(f) = self.frame.take().filter(|f| f.doc == doc) {
+            cookies_blocked = f.cookies_blocked;
+            tab = f.tab;
+            // El origen de un marco lo fija el navegador: puede ser opaco o el de quien lo contiene.
+            origin = Some(rsm_url::Url::parse(&f.origin).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
+            self.page.set_frame(e::FrameOptions { depth: f.depth, origin: f.origin, base: f.base, name: f.name, forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS), no_scrollbars: f.no_scrollbars });
+        }
         let script = {
             let mut s = self.services.borrow_mut();
             s.out.clear();
@@ -656,8 +808,9 @@ impl PageEngine for Engine {
                     self.page.set_visited_links(c.visited);
                     s.origin = origin.as_ref().map(|o| o.serialize()).unwrap_or_default();
                     s.storage_allowed = c.enabled && origin.as_ref().is_some_and(|o| !o.is_opaque());
-                    s.cookies_allowed = c.cookies_allowed;
-                    s.cookies = c.cookies;
+                    // Bloqueadas por ser de terceros: el script las ve vacias y no escribe.
+                    s.cookies_allowed = c.cookies_allowed && !cookies_blocked;
+                    s.cookies = if cookies_blocked { String::new() } else { c.cookies };
                     s.history_length = c.history_length;
                     s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
                     s.local = c.local.into_iter().collect();
@@ -667,6 +820,7 @@ impl PageEngine for Engine {
                         referrer: c.referrer,
                         languages: if self.environment.languages.is_empty() { vec!["en-US".into(), "en".into()] } else { self.environment.languages.clone() },
                         cookies_allowed: c.cookies_allowed,
+                        budget: budget(tab),
                         heap_bytes: JS_HEAP,
                         task_time: JS_TASK_TIME,
                         time_origin_ms: c.time_origin_ms as f64,

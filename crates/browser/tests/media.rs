@@ -49,15 +49,60 @@ fn mute_clip() -> &'static [u8] {
     V.get_or_init(|| make("mudo.mp4", false))
 }
 
+/// El mismo video en MP4 fragmentado, como el que reparte DASH.
+fn fragmented_clip() -> &'static [u8] {
+    static V: OnceLock<Vec<u8>> = OnceLock::new();
+    V.get_or_init(|| make_with("frag.mp4", true, true))
+}
+
+/// Video sin audio y audio sin video, fragmentados: dos `SourceBuffer`, como YouTube.
+fn fragmented_video() -> &'static [u8] {
+    static V: OnceLock<Vec<u8>> = OnceLock::new();
+    V.get_or_init(|| make_with("fragv.mp4", false, true))
+}
+
+fn fragmented_audio() -> &'static [u8] {
+    static V: OnceLock<Vec<u8>> = OnceLock::new();
+    V.get_or_init(|| make_audio("fraga.mp4"))
+}
+
+fn make_audio(name: &str) -> Vec<u8> {
+    let dir = std::env::temp_dir().join(format!("rsmium-medios-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    let mut w = MediaWriter::create_fragmented(&path).unwrap();
+    let a = w.add_aac(48_000, 2).unwrap();
+    let dur = TICKS_PER_SECOND / i64::from(FPS);
+    for f in 0..FPS * SECONDS {
+        let per = 48_000 / FPS;
+        let pcm: Vec<u8> = (f * per..(f + 1) * per)
+            .flat_map(|i| {
+                let b = (((f64::from(i) / 48_000.0 * 440.0 * std::f64::consts::TAU).sin() * 12_000.0) as i16).to_le_bytes();
+                [b[0], b[1], b[0], b[1]]
+            })
+            .collect();
+        w.write(a, &pcm, i64::from(f) * dur, dur).unwrap();
+    }
+    w.finish().unwrap();
+    let d = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+    d
+}
+
 fn luma(second: u32) -> u8 {
     [50, 120, 200][second.min(2) as usize]
 }
 
 fn make(name: &str, sound: bool) -> Vec<u8> {
+    make_with(name, sound, false)
+}
+
+fn make_with(name: &str, sound: bool, fragmented: bool) -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("rsmium-medios-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
-    let mut w = MediaWriter::create(&path).unwrap();
+    let mut w = if fragmented { MediaWriter::create_fragmented(&path).unwrap() } else { MediaWriter::create(&path).unwrap() };
     let v = w.add_h264(W, H, FPS, 300_000).unwrap();
     let a = sound.then(|| w.add_aac(48_000, 2).unwrap());
     let dur = TICKS_PER_SECOND / i64::from(FPS);
@@ -126,7 +171,7 @@ fn html(path: &str) -> Option<String> {
         "/politica" => page(
             "<video id=v src=/clip.mp4 width=320 height=180></video>",
             "await when('canplaythrough'); try { await v.play(); say('sono'); } catch (e) { say(e.name); } v.muted = true; await v.play(); say('en silencio si');
-             addEventListener('mousedown', async () => { v.pause(); v.muted = false; await v.play(); say('con gesto si'); }); say('LISTO');",
+             addEventListener('mousedown', async () => { v.pause(); v.muted = false; await v.play(); say('con gesto si'); }); v.addEventListener('pause', () => say('pausa')); say('LISTO');",
         ),
         "/fuentes" => page(
             "<video muted autoplay loop width=320 height=180><source src=/a.ogv type='video/ogg'><source src=/no-existe.mp4 type='video/mp4'><source src=/mudo.mp4 type='video/mp4; codecs=\"avc1.42E01E\"'></video>",
@@ -142,7 +187,57 @@ fn html(path: &str) -> Option<String> {
              v.addEventListener('error', () => say('FIN error ' + v.error.code)); v.play().catch(() => {});",
         ),
         "/sinrango" => page("<video muted src=/sinrango.mp4 width=320 height=180></video>", "await when('canplaythrough'); v.currentTime = 2.5; await when('seeked'); say('FIN ' + v.currentTime.toFixed(1));"),
+        "/ocupado" => page(
+            "<video muted autoplay loop src=/mudo.mp4 width=320 height=180></video>",
+            "await when('playing'); say('LISTO'); setTimeout(() => { const t = Date.now(); while (Date.now() - t < 3000); say('FIN'); }, 300);",
+        ),
+        "/mse" => page(
+            "<video muted width=320 height=180></video>",
+            "const types = ['video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/mp4; codecs=\"avc1.640028\"', 'audio/mp4; codecs=\"mp4a.40.2\"', 'video/webm; codecs=\"vp9\"', 'video/mp4; codecs=\"hev1.1.6.L93.B0\"', 'video/mp4; codecs=\"av01.0.05M.08\"', 'audio/mp4; codecs=\"ec-3\"'];
+             say('tipos ' + types.map(t => MediaSource.isTypeSupported(t)).join());
+             const ms = new MediaSource(); say('estado ' + ms.readyState + ' ' + isNaN(ms.duration));
+             v.src = URL.createObjectURL(ms);
+             await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             say('abierto ' + ms.readyState + ' ' + v.src.startsWith('blob:'));
+             const sb = ms.addSourceBuffer(types[0]);
+             say('listas ' + ms.sourceBuffers.length + ' ' + (ms.sourceBuffers[0] === sb) + ' ' + sb.mode + ' ' + sb.updating);
+             const data = new Uint8Array(await (await fetch('/frag.mp4')).arrayBuffer());
+             const ev = []; for (const n of ['updatestart', 'update', 'updateend', 'error']) sb.addEventListener(n, () => ev.push(n));
+             // En trozos que no respetan las cajas.
+             for (let i = 0; i < data.length; i += 70000) {
+               sb.appendBuffer(data.subarray(i, i + 70000));
+               if (!sb.updating) say('no actualiza');
+               await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+             }
+             say('eventos ' + ev.slice(0, 3).join() + ' ' + ev.includes('error'));
+             say('anadido ' + sb.buffered.length + ' ' + sb.buffered.start(0).toFixed(1) + ' ' + sb.buffered.end(0).toFixed(1) + ' ' + v.buffered.end(0).toFixed(1));
+             say('estado ' + v.readyState + ' ' + v.duration.toFixed(1));
+             ms.endOfStream(); say('terminado ' + ms.readyState + ' ' + v.duration.toFixed(1));
+             if (v.readyState < 1) await when('loadedmetadata');
+             say('metadatos ' + v.videoWidth + 'x' + v.videoHeight + ' ' + v.duration.toFixed(1));
+             await v.play(); const t0 = v.currentTime; while (v.currentTime < t0 + 0.5) await new Promise(r => setTimeout(r, 20));
+             say('avanza ' + (v.currentTime > t0));
+             v.pause(); v.currentTime = 2.5; await when('seeked'); say('salto ' + v.currentTime.toFixed(1));
+             v.play(); await when('ended'); say('FIN ' + v.ended + ' ' + v.currentTime.toFixed(1));",
+        ),
+        "/mse2" => page(
+            "<video muted width=320 height=180></video>",
+            "const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+             await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             const sv = ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"'), sa = ms.addSourceBuffer('audio/mp4; codecs=\"mp4a.40.2\"');
+             const add = async (sb, url) => { sb.appendBuffer(await (await fetch(url)).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); };
+             await add(sv, '/fragv.mp4'); say('solo video ' + v.readyState + ' ' + v.buffered.length);
+             await add(sa, '/fraga.mp4'); say('dos ' + ms.sourceBuffers.length + ' ' + v.buffered.length + ' ' + v.buffered.end(0).toFixed(1));
+             sv.remove(2, 3); await new Promise(r => sv.addEventListener('updateend', r, { once: true }));
+             say('quitado ' + sv.buffered.end(0).toFixed(1) + ' ' + v.buffered.end(0).toFixed(1));
+             await add(sv, '/fragv.mp4'); say('repuesto ' + sv.buffered.start(0).toFixed(1));
+             ms.endOfStream();
+             addEventListener('mousedown', async () => { v.muted = false; await v.play(); await when('ended'); say('FIN ' + v.currentTime.toFixed(1)); });
+             say('LISTO');",
+        ),
         "/controles" => page("<video controls muted src=/clip.mp4 width=320 height=180></video>", "await when('canplaythrough'); for (const n of ['play', 'pause', 'seeked']) v.addEventListener(n, () => say(n + ' ' + v.currentTime.toFixed(1))); say('LISTO');"),
+        "/marco" => Some("<!DOCTYPE html><body style='margin:0'><iframe id=f src=/politica style='border:0;width:320px;height:200px;display:block'></iframe><script>
+            const v = { play() {} }; addEventListener('keydown', () => { f.style.display = 'none'; });</script>".to_string()),
         _ if path.starts_with("/roto") => page(
             &format!("<video muted src='{}' width=320 height=180></video>", path.replace("/roto", "/malo")),
             "v.addEventListener('error', () => say('FIN error ' + v.error.code)); v.addEventListener('ended', () => say('FIN entero')); v.play().catch(() => {}); ",
@@ -182,6 +277,12 @@ fn server() -> Server {
                     ("text/html; charset=utf-8", h.into_bytes(), false)
                 } else if path == "/clip.mp4" {
                     ("video/mp4", clip().to_vec(), true)
+                } else if path == "/fragv.mp4" {
+                    ("video/mp4", fragmented_video().to_vec(), true)
+                } else if path == "/fraga.mp4" {
+                    ("audio/mp4", fragmented_audio().to_vec(), true)
+                } else if path == "/frag.mp4" {
+                    ("video/mp4", fragmented_clip().to_vec(), true)
                 } else if path == "/mudo.mp4" {
                     ("video/mp4", mute_clip().to_vec(), true)
                 } else if path == "/falso.webm" {
@@ -389,13 +490,49 @@ fn autoplay_policy_sound_meter_and_tab_mute() {
     assert!(m.mean_energy > 0.01, "{m:?}");
     assert_eq!(r.audible, [true]);
     // Pestana en silencio: el reloj sigue y no sale nada mas.
-    r.p.media.set_page_muted(r.page, true);
+    r.p.set_tab_muted(r.page, true);
     r.run_for(Duration::from_millis(100));
     let a = r.p.media.meters(r.page)[0];
     r.wait_for(|r| r.p.media.meters(r.page)[0].clock > a.clock + 0.2);
     let b = r.p.media.meters(r.page)[0];
     assert!(b.clock > a.clock + 0.2, "el reloj no avanza en silencio: {a:?} {b:?}");
     assert!((b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
+}
+
+/// Un video en un marco: el gesto que vale es el que recibe el marco, el sonido es de la
+/// pestana (que lo silencia) y si la pagina deja de mostrar el marco, se para.
+#[test]
+fn media_in_a_frame() {
+    let mut r = open("/marco");
+    let said = r.until("LISTO");
+    assert_eq!(said[..2], ["NotAllowedError".to_string(), "en silencio si".to_string()]);
+    // Un clic en la pagina que lo contiene no autoriza al marco.
+    r.click(500, 300);
+    r.run_for(Duration::from_millis(300));
+    assert!(r.audible.is_empty() && !r.said().iter().any(|l| l.contains("gesto")));
+    r.click(20, 190);
+    r.until("con gesto si");
+    r.run_for(Duration::from_millis(400));
+    assert_eq!(r.audible, [true], "suena la pestana");
+    let frame = r.p.frame_pages(r.page)[0].0;
+    r.p.set_tab_muted(r.page, true);
+    r.run_for(Duration::from_millis(100));
+    let a = r.p.media.meters(frame)[0];
+    r.run_for(Duration::from_millis(300));
+    let b = r.p.media.meters(frame)[0];
+    assert!(b.clock > a.clock && (b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
+    r.p.set_tab_muted(r.page, false);
+    let before = r.said().iter().filter(|l| *l == "pausa").count();
+    let key = InputEvent::Key { key: 0x41, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() };
+    r.click(500, 300);
+    r.p.input(r.page, key);
+    let end = Instant::now() + Duration::from_secs(10);
+    while r.said().iter().filter(|l| *l == "pausa").count() == before {
+        assert!(Instant::now() < end, "{:?}", r.said());
+        r.pump(Duration::from_millis(20));
+    }
+    r.run_for(Duration::from_millis(400));
+    assert_eq!(r.audible.last(), Some(&false), "{:?}", r.audible);
 }
 
 #[test]
@@ -462,6 +599,77 @@ fn native_controls_with_mouse_and_keyboard() {
         r.pump(Duration::from_millis(20));
     }
     assert_eq!(r.said().iter().filter(|l| l.starts_with("play")).count(), 2, "{:?}", r.said());
+}
+
+/// Media Source Extensions con MP4 fragmentado anadido a trozos: tipos admitidos, eventos,
+/// tramos, reproduccion, salto y fin. La imagen del tercer segundo llega a la pantalla.
+#[test]
+fn media_source_extensions() {
+    let mut r = open("/mse");
+    let said = r.until("terminado");
+    println!("{said:#?}");
+    assert_eq!(said[0], "tipos true,true,true,false,false,false,false");
+    assert_eq!(said[1], "estado closed true");
+    assert_eq!(said[2], "abierto open true");
+    assert_eq!(said[3], "listas 1 true segments false");
+    assert!(!said.iter().any(|l| l == "no actualiza"), "{said:?}");
+    assert!(said.iter().any(|l| l == "eventos updatestart,update,updateend false"), "{said:?}");
+    assert!(said.iter().any(|l| l == "estado 1 3.0" || l == "estado 2 3.0"), "{said:?}");
+    assert!(said.iter().any(|l| l == "terminado ended 3.0"), "{said:?}");
+    let added = said.iter().find(|l| l.starts_with("anadido")).unwrap();
+    assert!(added.starts_with("anadido 1 0.0 3.0") || added.starts_with("anadido 1 0.0 2.9"), "{added}");
+    let said = r.until("salto");
+    println!("{said:#?}");
+    assert!(said.iter().any(|l| l == "metadatos 320x180 3.0"), "{said:?}");
+    assert!(said.iter().any(|l| l == "avanza true"), "{said:?}");
+    assert_eq!(said.last().unwrap(), "salto 2.5");
+    r.wait_for(|r| near(r.light(160, 90), shown(luma(2))));
+    assert!(near(r.light(160, 90), shown(luma(2))), "luz {} esperada {}", r.light(160, 90), shown(luma(2)));
+    let said = r.until("FIN");
+    assert_eq!(said.last().unwrap(), "FIN true 3.0");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Dos `SourceBuffer` (video y audio por separado), quitar y volver a anadir.
+#[test]
+fn media_source_with_separate_audio_and_video() {
+    let mut r = open("/mse2");
+    r.until("LISTO");
+    r.click(500, 300);
+    let said = r.until("FIN");
+    println!("{said:#?}");
+    assert_eq!(said[0], "solo video 0 0", "sin las pistas de todos no hay metadatos ni tramos");
+    assert_eq!(said[1], "dos 2 1 3.0");
+    assert_eq!(said[2], "quitado 2.0 2.0");
+    assert_eq!(said[3], "repuesto 0.0");
+    assert_eq!(said[5], "FIN 3.0");
+    let m = r.p.media.meters(r.page)[0];
+    // Al sumidero nulo: el tono tiene energia media de 0,067 por muestra.
+    assert!(m.samples > 48_000 && m.mean_energy > 0.01, "el audio no sono: {m:?}");
+}
+
+/// La imagen la compone el navegador: un script que ocupa la pagina no la congela.
+#[test]
+fn a_busy_page_does_not_freeze_the_video() {
+    let mut r = open("/ocupado");
+    r.until("LISTO");
+    // El script empieza a ocupar la pagina 300 ms despues de avisar.
+    r.run_for(Duration::from_millis(500));
+    let mut seen = Vec::new();
+    let end = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < end && !r.said().iter().any(|l| l == "FIN") {
+        r.pump(Duration::from_millis(20));
+        let l = r.light(160, 90);
+        if let Some(level) = (0..3).find(|s| near(l, shown(luma(*s))))
+            && seen.last() != Some(&level)
+        {
+            seen.push(level);
+        }
+    }
+    assert!(!r.said().iter().any(|l| l == "FIN"), "el script acabo antes de tiempo: {:?}", r.said());
+    // En 2,5 s de un bucle de 3 s con un gris por segundo se ven al menos dos cambios.
+    assert!(seen.len() >= 3, "la imagen no avanzo mientras el script ocupaba la pagina: {seen:?}");
+    r.until("FIN");
 }
 
 /// Archivos truncados y mutados: el elemento ve un error (o lo reproduce), y ni el navegador

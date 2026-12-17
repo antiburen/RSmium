@@ -158,6 +158,7 @@ impl BrowserWindow {
         }
         self.paint_status(p, t, c);
         self.paint_modal(p, t, c);
+        super::autofill::paint(self, p, sh, t, c);
         if self.omni.focused && self.omni.popup {
             self.paint_popup(p, sh, t, &l);
         }

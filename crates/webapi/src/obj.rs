@@ -38,6 +38,8 @@ pub(crate) enum ObjData {
     Reader(Box<crate::data::ReaderData>),
     TextCodec(Box<crate::data::CodecData>),
     Storage(crate::host::StorageKind),
+    /// Ventana de otro marco.
+    Remote(crate::host::WindowRef),
     Mql(Box<crate::window_api::MqlData>),
     Validity(NodeId),
     Rects(Vec<crate::host::Rect>),
@@ -52,6 +54,13 @@ pub(crate) enum ObjData {
     TimeRanges(Vec<(f64, f64)>),
     /// Codigo y mensaje de `MediaError`.
     MediaError(u8, String),
+    /// `TextTrackList` de un elemento de medios y las pistas que se le anadieron por script.
+    TextTracks { media: NodeId, added: Vec<u64> },
+    TextTrack(Box<crate::media::TrackData>),
+    MediaSource(Box<crate::mse::MsData>),
+    SourceBuffer(Box<crate::mse::SbData>),
+    /// `sourceBuffers` o `activeSourceBuffers` (indices como propiedades propias).
+    SbList { source: u64 },
 }
 
 #[derive(Clone)]

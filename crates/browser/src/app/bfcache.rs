@@ -40,7 +40,7 @@ impl App {
         let tab = &mut self.windows[w].tabs[t];
         let (Some(page), Some(i)) = (tab.page, tab.index) else { return false };
         let Some(doc) = self.s.procs.page_doc(page) else { return false };
-        if !matches!(tab.view, View::Web) || !tab.cacheable || tab.entries.get(i).and_then(|e| e.doc) != Some((page, doc)) {
+        if !matches!(tab.view, View::Web) || !tab.cacheable || tab.entries.get(i).and_then(|e| e.doc) != Some((page, doc)) || self.s.procs.has_frames(page) {
             return false;
         }
         self.s.procs.freeze(page);
