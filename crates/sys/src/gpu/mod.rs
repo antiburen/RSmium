@@ -12,6 +12,7 @@
 
 mod compose;
 mod d3d;
+pub mod gl;
 mod present;
 mod vdec;
 

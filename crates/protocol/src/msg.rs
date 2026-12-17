@@ -7,6 +7,19 @@ use crate::wire_enum;
 use crate::{PROTOCOL_VERSION, limits};
 
 wire_enum! {
+    // Etiquetas reservadas por area, iguales en los dos sentidos: un mensaje nuevo toma la
+    // siguiente libre del rango de su area. Un area nueva reserva aqui el siguiente bloque libre
+    // de 100 a partir de 200 (`cargo x comprobar` falla si dos rangos se solapan, si una etiqueta
+    // se repite o si queda fuera de los rangos). No se renumera: cambiar una etiqueta obliga a
+    // subir `PROTOCOL_VERSION`. Si un area se llena, se le anade otro rango (`120..=129: marcos`).
+    // rango 1..=47: nucleo (paginas, documentos, red, entrada, dialogos, medios)
+    // rango 48..=59: cache de ida y vuelta
+    // rango 60..=89: marcos y mensajes entre ventanas
+    // rango 90..=99: autorrelleno y formularios
+    // rango 100..=109: WebSocket
+    // rango 110..=119: IndexedDB
+    // rango 200..=299: modo de prueba y diagnostico
+    // rango 300..=399: WebGL
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -89,6 +102,9 @@ wire_enum! {
         FrameRendered = 64 { page: PageId, rendered: bool },
         /// Trozo de la corriente de respuestas de IndexedDB para el documento (`ctx` 0) o uno
         /// de sus workers.
+        /// Respuesta del contexto WebGL `ctx` (formato de `rsm_webgl::gl::remote`); `ctx` 0 dice si
+        /// hay WebGL (un byte, 1 o 0).
+        Gl = 300 { ctx: u32, data: Bytes },
         Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
         /// llevan el documento para que el renderer ignore lo que llegue tras una navegacion.
@@ -101,10 +117,22 @@ wire_enum! {
         WsClosed = 104 { page: PageId, doc: DocumentId, socket: u32, code: u16, reason: String, clean: bool },
         /// Rellena el formulario del campo `field` de `doc` con lo que eligio el usuario.
         AutofillFill = 90 { page: PageId, doc: DocumentId, field: u32, values: Vec<(FieldRole, String)> },
+        /// Bloque 200-299: modo de prueba y diagnostico. Solo en el modo de prueba (`--prueba`):
+        /// evalua `code` en el documento activo y escribe el resultado o la excepcion en su consola.
+        TestEval = 200 { page: PageId, code: String },
     }
 }
 
 wire_enum! {
+    // Los mismos rangos que `ToRenderer` (ver alli como se reservan).
+    // rango 1..=47: nucleo (paginas, documentos, red, entrada, dialogos, medios)
+    // rango 48..=59: cache de ida y vuelta
+    // rango 60..=89: marcos y mensajes entre ventanas
+    // rango 90..=99: autorrelleno y formularios
+    // rango 100..=109: WebSocket
+    // rango 110..=119: IndexedDB
+    // rango 200..=299: modo de prueba y diagnostico
+    // rango 300..=399: WebGL
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
@@ -181,6 +209,9 @@ wire_enum! {
         VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> },
         /// Trozo de la corriente de peticiones de IndexedDB del documento (`ctx` 0) o de uno de
         /// sus workers. El navegador la reensambla y valida cada elemento.
+        /// Mensaje para el contexto WebGL `ctx` del documento (numero que elige el renderer); `ctx` 0
+        /// sin datos pregunta si hay WebGL. Espera siempre un `Gl` de vuelta.
+        Gl = 300 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
         /// conexion la hace el navegador, que comprueba origen, contenido mixto y red local.
@@ -299,6 +330,7 @@ impl ToRenderer {
             Input { event, .. } => check_input(event),
             Resize { width, height, scale, .. } => check_size(*width, *height, *scale),
             Find { text, .. } => max_len(text, limits::MAX_FIND_TEXT, "busqueda"),
+            TestEval { code, .. } => max_len(code, limits::MAX_TEST_CODE, "codigo de prueba"),
             Zoom { factor, .. } => check_zoom(*factor),
             Edit { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_CLIPBOARD_TEXT, "pegar")),
             DialogReply { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_DIALOG_TEXT, "respuesta")),
@@ -329,6 +361,7 @@ impl ToRenderer {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            Gl { data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE, "webgl"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             WsOpened { protocol, extensions, .. } => {
                 max_len(protocol, 1024, "subprotocolo")?;
@@ -450,6 +483,7 @@ impl ToBrowser {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            Gl { ctx, data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE && (*ctx != 0 || data.0.is_empty()), "webgl"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             NavigateFrame { name, url, method, body, content_type, window, .. } => {
                 check(window.as_ref().is_none_or(WindowRef::is_valid), "ventana")?;

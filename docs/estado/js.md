@@ -1,0 +1,49 @@
+# js
+
+**Resumen:** ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión.
+
+Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 40 193 de 40 299 pruebas aplicables (99,74 %),
+incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior y módulos JSON.
+Contando como fallo las 8 698 omitidas por características no soportadas, 82,03 %. Sin compilación JIT, por seguridad:
+el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
+
+Compilación fuera del hilo que ejecuta (`Prepared`): el análisis y la compilación no dependen del heap, así que un
+script o módulo se prepara en otro hilo y el runtime solo lo carga y lo ejecuta, con el mismo resultado y los mismos
+errores. El motor lo usa con los scripts y módulos externos de 4 KiB o más: hasta que se compilan no están listos y la
+página sigue con lo suyo. Hay como mucho 3 hilos de compilación por proceso, con la pila amplia del análisis, prioridad
+por debajo de la normal y dos colas: lo que espera para ejecutarse va antes. La API permite además compilar allí por
+adelantado las funciones aplazadas (`Prepared::lazy_work`), cediendo a lo urgente; el motor no lo usa, porque dejaba
+7-10 MB más por página aun soltando lo no usado al acabar la carga. No hay caché de código: el bytecode no se guarda
+entre cargas.
+
+`Intl` (ECMA-402): 1 007 de 1 075 pruebas aplicables de `intl402` (93,67 %); contando como fallo las 2 346 omitidas (casi
+todas de `Temporal`), 29,44 %. Contrastado además con Chrome 159 en 1 539 expresiones propias: 1 520 coinciden y las
+otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Collator`, `NumberFormat`, `DateTimeFormat`,
+`PluralRules`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Segmenter` y los métodos `toLocale*` y `localeCompare`.
+- Idiomas: es (es-419, es-MX), en (en-GB), fr, de, it, pt (pt-PT), ca, gl y eu. Una variante regional sin datos usa la más
+  cercana; un idioma sin datos, el del navegador o `en-US`, y `supportedLocalesOf` no lo anuncia. Gallego y euskera no
+  están contrastados: Chrome no trae sus datos.
+- Datos: CLDR 48.1 y Unicode 17 en 535 832 bytes dentro del ejecutable, generados por `crates/js/tools/gen_intl.py`. Se
+  leen sin copiarlos y solo si la página los usa. Los objetos de `Intl` añaden 19 KiB de heap y unos 0,05 ms a cada runtime
+  (de 312 a 331 KiB y de 0,54 a 0,60 ms).
+- Privacidad: el idioma es el de `navigator.language` y el nombre de la zona se deduce de la tabla de `Date`: se anuncia la
+  primera de las que comparten reglas (`Europe/Madrid` para toda Europa central), o `Etc/Unknown` si no encaja ninguna.
+- Varios realms por runtime, cada uno con su global e intrínsecos; una función corre en el suyo. Las pruebas `cross-realm`
+  de test262 (que la cifra de arriba omite): 156 de 164 y las de `intl402`, 10 de 10. Hasta 4 096 realms en la vida de un
+  runtime. Uno retirado sigue funcionando mientras se alcance algo suyo desde fuera y el recolector lo suelta cuando no; lo que
+  el anfitrión guarda de él (raíces y clases) no lo mantiene vivo.
+
+No soportado o pendiente:
+- Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.
+- `Intl`: `DurationFormat`, `getWeekInfo` y similares de `Locale`, calendarios distintos del gregoriano, dígitos no latinos
+  y variantes de colación; fuera de latín, griego y cirílico se ordena por punto de código. `Segmenter` no usa diccionarios
+  (chino, japonés, tailandés). Zonas: la local, UTC, desplazamientos fijos y unas sesenta zonas IANA cuya regla actual se
+  aplica a cualquier fecha; las demás dan RangeError. Sin las mayúsculas propias del turco, azerí y lituano.
+- `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y `ShadowRealm`. Con varios realms: el prototipo de generadores
+  y funciones cuando `prototype` no es un objeto, y el realm de algunos errores de constructores derivados.
+- Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
+- RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
+  Sí están `RegExp.$1`…`$9`, `input`, `lastMatch`, `lastParen`, `leftContext` y `rightContext` (los usan detectores de
+  navegador como Detectizr), sin el matiz de realms y subclases de la propuesta: test262 sigue omitiendo `legacy-regexp`.
+- `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo.
+- El límite de memoria es una estimación del motor, no contrastada con la RAM real del proceso.

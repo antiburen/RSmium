@@ -366,6 +366,36 @@ fn modules_load_through_the_host() {
     assert_eq!(t.host.titles.last().map(String::as_str), Some("tarde"), "{:?} {:?}", t.errors(), t.urls());
 }
 
+/// Los scripts y modulos grandes se compilan en otro hilo: el orden, los errores y la carga son
+/// los mismos que con los pequenos.
+#[test]
+fn large_scripts_compiled_off_thread_keep_order() {
+    // Relleno con funciones que solo se llaman despues, para que haya compilacion aplazada.
+    let pad = |name: &str| (0..80).map(|i| format!("function {name}{i}(a) {{ /* {} */ return a + {i}; }}\n", "x".repeat(40))).collect::<String>();
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/b.js", "text/javascript", pad("b") + "console.log('bloqueante ' + document.getElementsByTagName('p').length + ' ' + b79(1))");
+    t.resource("https://example.test/dir/d.js", "text/javascript", pad("d") + "console.log('diferido ' + document.readyState)");
+    t.resource("https://example.test/dir/a.js", "text/javascript", pad("a") + "window.asincrono = a3(1)");
+    t.resource("https://example.test/dir/e.js", "text/javascript", pad("e") + "\nlet = ;");
+    t.resource("https://example.test/dir/m.js", "text/javascript", pad("m") + "import { v } from './n.js'; console.log('m ' + v + ' ' + m10(0));");
+    t.resource("https://example.test/dir/n.js", "text/javascript", pad("n") + "export const v = n5(1);");
+    t.resource("https://example.test/dir/tarde.js", "text/javascript", pad("t") + "export default 'tarde ' + t2(0);");
+    t.load(
+        "<!DOCTYPE html><script>document.addEventListener('DOMContentLoaded', () => console.log('DCL')); addEventListener('load', () => console.log('load'));</script>
+         <script defer src=d.js></script><script async src=a.js></script><script type=module src=m.js></script><p>uno</p><script src=b.js></script>
+         <script src=e.js onerror=\"console.log('no es error de red')\"></script><p>dos</p>",
+    );
+    t.tick(20);
+    assert_eq!(t.logs(), ["bloqueante 1 80", "diferido interactive", "m 6 10", "DCL", "load"]);
+    assert_eq!(t.js("String(window.asincrono)"), "4");
+    let errors = t.errors();
+    assert!(errors.len() == 1 && errors[0].contains("SyntaxError"), "{errors:?}");
+    t.js("import('./tarde.js').then(m => document.title = m.default)");
+    t.tick(20);
+    t.settle();
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("tarde 2"));
+}
+
 /// Las bibliotecas de CSS en JavaScript insertan un `<style>` vacio y le anaden reglas en el acto.
 #[test]
 fn style_sheets_exist_as_soon_as_they_are_inserted() {
@@ -464,4 +494,28 @@ fn freeze_and_thaw_fire_page_transition_events() {
     t.tick(10);
     assert!(t.urls().contains(&"https://example.test/dir/lenta"));
     assert!(!t.page.freeze(&mut t.host));
+}
+
+/// `StyleSheet.media` y `CSSMediaRule.media` son `MediaList` (las bibliotecas leen `mediaText`).
+#[test]
+fn media_lists_of_sheets_and_rules() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style media='screen, (min-width: 10px) and (max-width: 2000px)'>@media print, (hover: hover) { p { color: red } } div { top: 0 }</style><body>");
+    let r = t.js("const s = document.styleSheets[0], m = s.media, r = s.cssRules[0].media; [m instanceof MediaList, m.length, m.mediaText, m.item(1), m.item(5), r.mediaText, r.length, [...r].join('|'), String(r), s.media === m].join(';')");
+    assert_eq!(r, "true;2;screen, (min-width: 10px) and (max-width: 2000px);(min-width: 10px) and (max-width: 2000px);;print, (hover: hover);2;print|(hover: hover);print, (hover: hover);true");
+}
+
+/// `fill`, `stroke` y compania desde los scripts: se pintan y `getComputedStyle` los da como en
+/// los demas navegadores (las graficas de D3 y similares los ponen asi).
+#[test]
+fn svg_paint_properties_through_the_cssom() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><style>.b{fill:blue}</style><svg width=300 height=100><rect id=a width=80 height=80 /><rect id=b class=b x=100 width=80 height=80 /><rect id=c x=200 width=80 height=80 style='opacity:1' /></svg>");
+    t.js("const a = document.getElementById('a'), c = document.getElementById('c'); a.style.fill = 'red'; c.style.setProperty('stroke', 'lime'); c.style.strokeWidth = '4px'; c.setAttribute('style', c.getAttribute('style') + ';fill:#008000'); c.style.opacity = '0.5'; 0");
+    let r = t.js("const g = id => getComputedStyle(document.getElementById(id)); [g('a').fill, g('b').fill, g('c').fill, g('c').stroke, g('c').strokeWidth, g('a').stroke, a.style.fill, a.style.cssText, c.style.getPropertyValue('fill'), c.style.length].join(' | ')");
+    assert_eq!(r, "rgb(255, 0, 0) | rgb(0, 0, 255) | rgb(0, 128, 0) | rgb(0, 255, 0) | 4px | none | red | fill: red; | #008000 | 4");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!((pixel(&px, W, 40, 40), pixel(&px, W, 140, 40)), ((255, 0, 0), (0, 0, 255)), "el relleno puesto por script se pinta");
+    t.js("a.style.removeProperty('fill'); 0");
+    assert_eq!(t.js("getComputedStyle(a).fill + ' ' + a.style.cssText.length"), "rgb(0, 0, 0) 0");
 }

@@ -3,8 +3,8 @@
 //! decide la pagina. El motor no resuelve especificadores ni carga nada: lo hace el anfitrion.
 
 use crate::api::JsError;
-use crate::bytecode::EntryOut;
-use crate::eval::{MAX_SOURCE, front_end};
+use crate::bytecode::{EntryOut, Unit};
+use crate::eval::{MAX_SOURCE, PreMap, front_end};
 use crate::heap::*;
 use crate::lexer::SynErr;
 use crate::parser::Goal;
@@ -13,6 +13,7 @@ use crate::strings::Str;
 use crate::value::*;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Identificador de un modulo dentro de su [`Runtime`]. Los modulos viven tanto como el runtime.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -202,7 +203,8 @@ const INTERRUPTED: &str = "Module evaluation was interrupted";
 
 impl Runtime {
     // ---- creacion ----
-    fn create_module(&mut self, text: &[u16], name: &str) -> Res<ModuleId> {
+    /// Crea un modulo; con `prepared`, lo que dio su analisis en otro hilo.
+    pub(crate) fn create_module_from(&mut self, text: &[u16], name: &str, prepared: Option<(Result<Unit, SynErr>, Arc<PreMap>)>) -> Res<ModuleId> {
         if text.len() > MAX_SOURCE {
             return Err(self.range_err("Source text is too large"));
         }
@@ -210,8 +212,14 @@ impl Runtime {
         let index = self.modules.list.len() as u32;
         let mut source = Source::new(name, text);
         source.module = Some(index);
+        let (unit, pre) = match prepared {
+            Some((unit, pre)) => (Some(unit), Some(pre)),
+            None => (None, None),
+        };
+        source.pre = pre;
         let source = Rc::new(source);
-        let mut unit = match front_end(text, &Goal::Module, true, self.limits.parse_depth, None, 0) {
+        let unit = unit.unwrap_or_else(|| front_end(text, &Goal::Module, true, self.limits.parse_depth, None, 0));
+        let mut unit = match unit {
             Ok(u) => u,
             Err(e) => return Err(self.syntax_err(&e, &source)),
         };
@@ -789,7 +797,7 @@ impl Runtime {
     pub fn compile_module(&mut self, source: &str, name: &str) -> Result<ModuleId, JsError> {
         self.enter();
         let text: Vec<u16> = source.encode_utf16().collect();
-        let r = self.create_module(&text, name);
+        let r = self.create_module_from(&text, name, None);
         self.leave(r)
     }
     /// Crea un modulo JSON, cuya unica exportacion es `default`.

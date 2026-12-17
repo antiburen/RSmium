@@ -1,0 +1,22 @@
+# Nivel de humo (`cargo x probar humo`): tras compilar el workspace con sus pruebas, se ejecuta
+# cada linea como `cargo test --locked -q <argumentos>`. Pocas pruebas de extremo a extremo que
+# cubren el camino principal; todo debe tardar menos de un minuto en caliente. Quitar una linea es
+# debilitar las pruebas (NORMAS, regla 8): `cargo x vigilar-pruebas` lo senala.
+
+# Protocolo: codificar y decodificar cada mensaje, y rechazar los mal formados.
+-p rsm-protocol --lib
+# Red: HTTP/1.1, HTTP/2 y cookies contra servidores locales en 127.0.0.1.
+-p rsm-net --test local
+# HTML a DOM y vuelta.
+-p rsm-html --test api
+# JavaScript: el lenguaje en el interprete.
+-p rsm-js --test lang
+# API web sobre el DOM real.
+-p rsm-webapi --test dom
+# Motor: cargar una pagina, estilo, layout, pintura y scripts.
+-p rsm-engine --test lifecycle
+-p rsm-engine --test scripts
+# Navegador: renderers en sandbox de verdad, IPC y caida de un renderer.
+-p rsmium --test processes
+# Las propias herramientas.
+-p rsm-xtask

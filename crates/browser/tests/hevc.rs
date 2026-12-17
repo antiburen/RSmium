@@ -96,7 +96,8 @@ fn decode(dev: &Device, config: &[u8], packets: &[(Vec<u8>, i64)], check: bool) 
                     let target = dev.create_texture(crop.2, crop.3).map_err(|e| e.to_string())?;
                     let (cw, ch) = (tex.width() as f32, tex.height() as f32);
                     let uv = [crop.0 as f32 / cw, crop.1 as f32 / ch, (crop.0 + crop.2) as f32 / cw, (crop.1 + crop.3) as f32 / ch];
-                    let q = Quad { source: Source::Nv12(&tex, yuv_matrix(0, false)), uv, dst: [0.0, 0.0, crop.2 as f32, crop.3 as f32], clip: None, blend: false };
+                    let q =
+                        Quad { source: Source::Nv12(&tex, yuv_matrix(0, false)), uv, dst: [0.0, 0.0, crop.2 as f32, crop.3 as f32], clip: None, blend: false };
                     comp.draw(dev, &target, Some([0.0; 4]), &[q]).map_err(|e| e.to_string())?;
                     let px = dev.read_back(&target).map_err(|e| e.to_string())?;
                     let at = ((crop.3 / 2) * crop.2 + crop.2 / 2) as usize * 4;

@@ -1,0 +1,33 @@
+# css
+
+**Resumen:** Parser, selectores nivel 4, cascada con capas, valores computados, invalidación, CSSOM básico y hoja UA.
+
+Cifras con 50 000 elementos y 5 000 reglas: primer cálculo 400 ms, cambio de clase en un elemento menos de 0,1 ms,
+777 bytes de estilo por elemento. `:visited` solo afecta a colores de pintura y nunca es visible para los scripts.
+
+No soportado o pendiente:
+- `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
+- `mask-mode` (las máscaras solo usan el canal alfa), propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
+- Las propiedades de pintado de SVG (`fill`, `stroke`, `stroke-width`, opacidades...) no están en la cascada: se guardan
+  como propiedades personalizadas internas que heredan (`rsm_css::svg`). Las hojas, el atributo `style` y el CSSOM de los
+  scripts (`style.fill`, `setProperty`, `getComputedStyle`) las ven con su nombre; `stop-color` y `stop-opacity` heredan
+  aunque no deberían.
+- Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
+- Estilos encapsulados: hojas por árbol de sombra (`<style>` y `adoptedStyleSheets`), `:host`, `:host()`,
+  `:host-context()`, `::slotted()`, `::part()` y orden de los contextos de encapsulado; la herencia sigue el árbol
+  aplanado. Sin `exportparts`. Las dependencias de las hojas de sombra no se registran: un cambio en un elemento de un
+  árbol de sombra, anfitrión o asignado a un slot recalcula su subárbol; `:host-context()` no se invalida al cambiar
+  los ancestros del anfitrión.
+- Los valores se releen normalizados (`red` como `rgb(255, 0, 0)`), no como se escribieron.
+- Invalidación acotada: un cambio de clase, id o atributo recalcula solo los elementos que pueden ser sujeto de los
+  selectores afectados (`.abierto .menu` en `<html>` recalcula los `.menu`); un estado (`:hover`...) pedido junto a un
+  nombre solo afecta a quien lo tiene; dentro de `:has()`, solo a las posibles anclas entre los ancestros y sus hermanos
+  anteriores (y, si van seguidos de `+`/`~`, a sus hermanos posteriores); una hoja nueva o retirada cuyas reglas exigen
+  todas algún nombre, son `:root` o cualquier hijo o descendiente de un nombre (`.menu > *`), solo a esos elementos (las
+  `@font-face` no recalculan nada y las `@keyframes`, la raíz); insertar o quitar un nodo cuando solo hay dependencias del
+  hermano contiguo (`+`, `:first-child`, `:last-child`, `:only-child`), a ese hermano y, de su subárbol, a los que
+  pueden ser sujeto. Recalculan todo: hojas con capas, importaciones, anidamiento o `:has()`, y reglas cuyo sujeto no
+  exige nombre (`*`) cuando cambia algo de lo que dependen.
+- Insertar o quitar texto solo afecta a `:has()` si hay `:empty` dentro de él. Si a un elemento solo le cambia lo que
+  no se hereda, de sus hijos se recalculan los que lo piden con `inherit`.
+- En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.

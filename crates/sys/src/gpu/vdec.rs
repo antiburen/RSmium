@@ -7,9 +7,9 @@
 
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
+use super::MAX_TEXTURE_SIDE;
 use super::compose::{DXGI_FORMAT_P010, VideoTexture};
 use super::d3d::{DXGI_FORMAT_NV12, Device, TEXTURE2D_DESC, invalid};
-use super::MAX_TEXTURE_SIDE;
 use crate::media::com::{ComPtr, GUID, com_call, guid, hr_check, hr_error};
 use crate::w32::HRESULT;
 use std::ffi::c_void;
@@ -152,7 +152,9 @@ impl HwDecoder {
         for i in 0..count.min(64) {
             let mut c = DECODER_CONFIG::default();
             // SAFETY: GetVideoDecoderConfig (15) escribe una configuracion.
-            if unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, &desc, i, &mut c) } >= 0 && c.ConfigBitstreamRaw == 1 {
+            if unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, &desc, i, &mut c) } >= 0
+                && c.ConfigBitstreamRaw == 1
+            {
                 chosen = Some(c);
                 break;
             }
@@ -160,7 +162,9 @@ impl HwDecoder {
         let config = chosen.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "el controlador no acepta cortes cortos"))?;
         let mut d = std::ptr::null_mut();
         // SAFETY: CreateVideoDecoder (3); `d` recibe una referencia.
-        let decoder = unsafe { ComPtr::from_out(com_call!(vd.as_ptr(), 3, fn(*const DECODER_DESC, *const DECODER_CONFIG, *mut *mut c_void) -> HRESULT, &desc, &config, &mut d), d)? };
+        let decoder = unsafe {
+            ComPtr::from_out(com_call!(vd.as_ptr(), 3, fn(*const DECODER_DESC, *const DECODER_CONFIG, *mut *mut c_void) -> HRESULT, &desc, &config, &mut d), d)?
+        };
         let (aw, ah) = (width.next_multiple_of(16), height.next_multiple_of(16));
         let td = TEXTURE2D_DESC {
             Width: aw,
@@ -181,7 +185,12 @@ impl HwDecoder {
             let vdesc = OUTPUT_VIEW_DESC { DecodeProfile: profile, ViewDimension: 1, ArraySlice: i };
             let mut v = std::ptr::null_mut();
             // SAFETY: CreateVideoDecoderOutputView (7) sobre la porcion `i` de la matriz.
-            views.push(unsafe { ComPtr::from_out(com_call!(vd.as_ptr(), 7, fn(*mut c_void, *const OUTPUT_VIEW_DESC, *mut *mut c_void) -> HRESULT, tex.as_ptr(), &vdesc, &mut v), v)? });
+            views.push(unsafe {
+                ComPtr::from_out(
+                    com_call!(vd.as_ptr(), 7, fn(*mut c_void, *const OUTPUT_VIEW_DESC, *mut *mut c_void) -> HRESULT, tex.as_ptr(), &vdesc, &mut v),
+                    v,
+                )?
+            });
         }
         Ok(HwDecoder { video_context, decoder, surfaces: tex, views, ten_bit: format == DXGI_FORMAT_P010 })
     }

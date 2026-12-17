@@ -9,6 +9,7 @@
 //! - [`mime`]: contenedores, codecs, deteccion por contenido y `canPlayType`.
 //! - [`fmp4`]: MP4 fragmentado para Media Source Extensions.
 //! - [`hevc`]: analisis de HEVC y estado del decodificador para decodificar por hardware (DXVA).
+//! - [`webm`]: demultiplexor WebM propio, para los decodificadores propios.
 //! - [`yuv`]: conversion de 4:2:0 a BGRA.
 //! - [`scale`]: coloca un fotograma en su rectangulo de destino, fila a fila.
 //! - [`shared`]: formato de la memoria compartida (reloj, fotogramas y audio).
@@ -22,6 +23,7 @@ pub mod mime;
 pub mod ranges;
 pub mod scale;
 pub mod shared;
+pub mod webm;
 pub mod yuv;
 
 /// Unidades de tiempo de los medios por segundo (100 ns).

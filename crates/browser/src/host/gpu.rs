@@ -105,6 +105,10 @@ pub fn driver_text(v: u64) -> String {
     format!("{}.{}.{}.{}", v >> 48, (v >> 32) & 0xFFFF, (v >> 16) & 0xFFFF, v & 0xFFFF)
 }
 
+/// A quien van las respuestas de los contextos WebGL: (contexto, respuesta). Si el proceso de
+/// GPU muere, cada contexto abierto recibe una respuesta de contexto perdido.
+pub type GlSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>;
+
 /// Video de un reproductor que el proceso de GPU decodifica (ver [`GpuHost::set_video_sink`]).
 pub type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>;
 
@@ -120,6 +124,8 @@ pub(crate) struct Proc {
     cv: Condvar,
     /// Flujos de video abiertos y a quien van sus mensajes.
     videos: Mutex<HashMap<u32, VideoSink>>,
+    /// Contextos WebGL abiertos y a quien van sus respuestas.
+    gl: Mutex<HashMap<u32, GlSink>>,
 }
 
 impl Proc {
@@ -246,6 +252,33 @@ impl GpuHost {
         if let Some(p) = self.process() {
             self.inner.gone(&p, "terminado a proposito");
         }
+    }
+
+    /// Hay WebGL: el ajuste esta activado y la GPU no se ha dado por imposible (puede estar
+    /// arrancando; si no llega a arrancar, los contextos se pierden).
+    pub fn webgl_available(&self) -> bool {
+        self.enabled() && !matches!(self.status(), GpuStatus::Off | GpuStatus::Unavailable(_))
+    }
+
+    /// El proceso esta en marcha (no arrancando ni muerto).
+    pub fn running(&self) -> bool {
+        self.process().is_some()
+    }
+
+    /// Envia un mensaje al contexto WebGL `context`; la respuesta llega a `sink`. Falso si no
+    /// hay proceso de GPU (el contexto se da por perdido).
+    pub fn gl_send(&self, context: u32, data: Vec<u8>, sink: GlSink) -> bool {
+        let Some(p) = self.process() else { return false };
+        lock(&p.gl).insert(context, sink);
+        p.send(&ToGpu::GlCommands { context, data: Bytes(data) })
+    }
+
+    /// Cierra un contexto WebGL (la pagina se fue).
+    pub fn gl_close(&self, context: u32) {
+        if let Some(p) = self.process()
+            && lock(&p.gl).remove(&context).is_some() {
+                p.send(&ToGpu::GlCommands { context, data: Bytes(Vec::new()) });
+            }
     }
 
     /// Abre un decodificador de video en el proceso de GPU. Sus mensajes van a `sink`.
@@ -389,6 +422,7 @@ impl Inner {
             presented: Mutex::new(HashMap::new()),
             cv: Condvar::new(),
             videos: Mutex::new(HashMap::new()),
+            gl: Mutex::new(HashMap::new()),
         });
         *lock(&slot) = Some(Arc::downgrade(&p));
         self.heartbeat(&p);
@@ -443,8 +477,14 @@ impl Inner {
                     sink(m);
                 }
             }
-            // WebGL aun no tiene contextos: nada que entregar.
-            FromGpu::GlReply { .. } => {}
+            FromGpu::GlReply { context, data } => {
+                let sink = lock(&p.gl).get(&context).cloned();
+                match sink {
+                    Some(s) => s(context, data.0),
+                    // Un contexto que el navegador nunca abrio: el proceso de GPU miente.
+                    None => self.gone(p, "respuesta de WebGL de un contexto desconocido"),
+                }
+            }
             FromGpu::Hello { .. } | FromGpu::Info { .. } => self.gone(p, "saludo repetido"),
         }
     }
@@ -460,6 +500,11 @@ impl Inner {
         let sinks: Vec<VideoSink> = lock(&p.videos).drain().map(|(_, s)| s).collect();
         for s in sinks {
             s(FromGpu::VideoError { stream: 0, message: "proceso de GPU terminado".into() });
+        }
+        let gl: Vec<(u32, GlSink)> = lock(&p.gl).drain().collect();
+        let lost = rsm_webgl::gl::remote::Reply::Lost.encode();
+        for (c, s) in gl {
+            s(c, lost.clone());
         }
         {
             let mut g = lock(&self.state);

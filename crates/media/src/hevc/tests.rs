@@ -177,7 +177,16 @@ fn decodes_in_order_and_outputs_by_poc() {
     let first = au(&[sps(2, 4), pps(), slice(19, 2, 0, &[], &[])]);
     out.extend(d.feed(&first, 0, 1).unwrap());
     assert!(matches!(out[0], Event::Configure { width: 64, height: 64, ten_bit: false, surfaces: 8 }));
-    let gop: [(u32, &[i32], &[i32]); 8] = [(4, &[-4], &[]), (2, &[-2], &[2]), (1, &[-1], &[1, 3]), (3, &[-1, -3], &[1]), (8, &[-4], &[]), (6, &[-2], &[2]), (5, &[-1], &[1, 3]), (7, &[-1, -3], &[1])];
+    let gop: [(u32, &[i32], &[i32]); 8] = [
+        (4, &[-4], &[]),
+        (2, &[-2], &[2]),
+        (1, &[-1], &[1, 3]),
+        (3, &[-1, -3], &[1]),
+        (8, &[-4], &[]),
+        (6, &[-2], &[2]),
+        (5, &[-1], &[1, 3]),
+        (7, &[-1, -3], &[1]),
+    ];
     for (lsb, neg, pos) in gop {
         let t = if neg.len() == 1 && pos.is_empty() { 1 } else { 0 };
         out.extend(d.feed(&slice(1, t, lsb, neg, pos), i64::from(lsb), 1).unwrap());

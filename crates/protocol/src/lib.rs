@@ -45,6 +45,8 @@ pub mod limits {
     pub const MAX_COOKIE_STRING: usize = 1 << 20;
     pub const MAX_STORAGE_ITEM: usize = 5 << 20;
     pub const MAX_FIND_TEXT: usize = 1024;
+    /// Codigo de una orden `js` del modo de prueba.
+    pub const MAX_TEST_CODE: usize = 64 << 10;
     pub const MAX_INPUT_TEXT: usize = 4096;
     pub const MAX_FONT_FILES: u32 = 8192;
     /// Cambios de hora de la zona del usuario que se envian al renderer.
@@ -66,6 +68,8 @@ pub mod limits {
     pub const MAX_MESSAGE: usize = 4 << 20;
     /// Puertos que puede llevar.
     pub const MAX_MESSAGE_PORTS: usize = 64;
+    /// Mensaje de WebGL entre renderer, navegador y proceso de GPU (ver `rsm_webgl::gl::remote`).
+    pub const MAX_GL_MESSAGE: usize = 4 << 20;
     /// Trozo de la corriente de IndexedDB (ver `rsm_idb::tlv`) en un mensaje.
     pub const MAX_IDB_CHUNK: usize = 4 << 20;
     /// Bytes de un mensaje de WebSocket (texto o binario) entre el navegador y el renderer.

@@ -939,6 +939,8 @@ pub(crate) struct XhrData {
     pub request: Option<RequestId>,
     pub error: bool,
     pub mime_override: Option<String>,
+    /// `open(..., false)`: solo en workers, que esperan bloqueando su propio hilo.
+    pub sync: bool,
 }
 
 fn xhr_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
@@ -1039,6 +1041,69 @@ fn xhr_done(cx: &Cx, rt: &mut Runtime, x: Value, ok: bool) -> Res<()> {
     xhr_progress(cx, rt, x, "loadend", len, len)
 }
 
+/// Espera maxima de un XHR sincrono sin `timeout` propio.
+const MAX_SYNC_XHR_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `send()` sincrono en un worker: bloquea su hilo hasta el final. Sin eventos intermedios (ni
+/// `loadstart` ni `progress`); un fallo de red o el limite de espera lanzan, como en el estandar.
+#[allow(clippy::too_many_arguments)]
+fn xhr_send_sync(cx: &Cx, rt: &mut Runtime, x: Value, d: u64, url: String, method: String, headers: Vec<(String, String)>, body: Option<Rc<[u8]>>, creds: bool, timeout: u32) -> HostResult {
+    let fail = |cx: &Cx, rt: &mut Runtime, name: &str, msg: &str| {
+        with_xhr(cx, d, |r| {
+            r.state = 4;
+            r.send_flag = false;
+            r.status = 0;
+            r.status_text.clear();
+            r.body.clear();
+            r.response_headers.clear();
+        });
+        Err(dom_err(cx, rt, name, msg))
+    };
+    let u = Url::parse(&url).ok();
+    let (head, bytes, ok) = if let Some(u) = u.as_ref().filter(|u| matches!(u.scheme(), "data" | "blob")) {
+        match local_response(cx, rt, u)? {
+            Some((bytes, mime)) => (Some(ResponseHead { url: url.clone(), status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), mime)], response_type: "basic".into(), redirected: false }), bytes.to_vec(), true),
+            None => (None, Vec::new(), false),
+        }
+    } else if u.as_ref().is_some_and(|u| matches!(u.scheme(), "http" | "https")) {
+        let req = FetchRequest {
+            url: url.clone(),
+            method,
+            headers,
+            body,
+            mode: "cors".into(),
+            credentials: if creds { "include".into() } else { "same-origin".into() },
+            cache: "default".into(),
+            redirect: "follow".into(),
+            referrer_policy: String::new(),
+            integrity: String::new(),
+            keepalive: false,
+            destination: Destination::Empty,
+        };
+        let limit = if timeout > 0 { std::time::Duration::from_millis(u64::from(timeout)).min(MAX_SYNC_XHR_WAIT) } else { MAX_SYNC_XHR_WAIT };
+        let Some(r) = crate::worker::fetch_blocking(cx, req, limit, MAX_BLOB_BYTES) else { return fail(cx, rt, "NetworkError", "Failed to execute 'send' on 'XMLHttpRequest'.") };
+        if r.timed_out {
+            return fail(cx, rt, "TimeoutError", "Failed to execute 'send' on 'XMLHttpRequest': the request timed out.");
+        }
+        (r.head, r.body, r.ok)
+    } else {
+        (None, Vec::new(), false)
+    };
+    let usable = ok && head.as_ref().is_some_and(|h| h.response_type != "error" && h.response_type != "opaque");
+    let Some(head) = head.filter(|_| usable) else {
+        return fail(cx, rt, "NetworkError", &format!("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '{url}'."));
+    };
+    with_xhr(cx, d, |r| {
+        r.status = head.status;
+        r.status_text = head.status_text.clone();
+        r.response_url = head.url.clone();
+        r.response_headers = head.headers.iter().filter(|h| !h.0.eq_ignore_ascii_case("set-cookie") && !h.0.eq_ignore_ascii_case("set-cookie2")).map(|(k, v)| (k.to_ascii_lowercase(), v.clone())).collect();
+        r.body = bytes;
+    });
+    xhr_done(cx, rt, x, true)?;
+    UNDEF
+}
+
 fn xhr_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this_xhr(cx, rt, call)?;
     need(cx, rt, call, 2, "open")?;
@@ -1049,7 +1114,9 @@ fn xhr_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     let s = arg_str(cx, rt, call, 1)?;
     let Some(u) = crate::page::resolve(cx, &s) else { return Err(dom_err(cx, rt, "SyntaxError", &format!("Invalid URL '{s}'"))) };
-    if call.args.len() > 2 && !to_bool(rt, call.arg(2)) {
+    let sync = call.args.len() > 2 && !to_bool(rt, call.arg(2));
+    // En la ventana bloquearia la pagina entera: solo los workers lo admiten.
+    if sync && !crate::worker::is_worker(cx) {
         return Err(dom_err(cx, rt, "InvalidAccessError", "Synchronous XMLHttpRequest is not supported."));
     }
     let old = with_xhr(cx, d, |r| {
@@ -1064,6 +1131,7 @@ fn xhr_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         r.body.clear();
         r.response_headers.clear();
         r.error = false;
+        r.sync = sync;
         old
     })
     .flatten();
@@ -1093,11 +1161,14 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         });
         body = Some(Rc::<[u8]>::from(b));
     }
-    let (url, headers, creds, timeout) = with_xhr(cx, d, |r| {
+    let (url, headers, creds, timeout, sync) = with_xhr(cx, d, |r| {
         r.send_flag = true;
-        (r.url.clone(), r.headers.list.clone(), r.with_credentials, r.timeout)
+        (r.url.clone(), r.headers.list.clone(), r.with_credentials, r.timeout, r.sync)
     })
     .unwrap_or_default();
+    if sync {
+        return xhr_send_sync(cx, rt, call.this, d, url, method, headers, body, creds, timeout);
+    }
     xhr_progress(cx, rt, call.this, "loadstart", 0, 0)?;
     let u = Url::parse(&url).ok();
     if let Some(u) = u.as_ref().filter(|u| matches!(u.scheme(), "data" | "blob")) {
@@ -1437,6 +1508,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     request: None,
                     error: false,
                     mime_override: None,
+                    sync: false,
                 })),
             )?;
             let uc = cx.c().get("XMLHttpRequestUpload");

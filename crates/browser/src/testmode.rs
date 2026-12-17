@@ -8,7 +8,8 @@
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
-//! `consola <archivo>` (mensajes de consola de la pagina activa),
+//! `consola <archivo>` (mensajes de consola de la pagina activa), `js <expresion>` (la evalua en el
+//! documento activo y escribe en su consola `[js] resultado` o la excepcion),
 //! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `gpu <archivo>` (estado del proceso de GPU y como
 //! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
@@ -231,6 +232,12 @@ impl Runner {
                     let path = self.path(rest);
                     let report = media_report(app, w);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(report.as_bytes()));
+                }
+                // Evalua en el documento activo; el resultado o la excepcion van a su consola.
+                "js" => {
+                    if let Some(p) = app.windows[w].tab().page {
+                        app.s.procs.test_eval(p, rest);
+                    }
                 }
                 "consola" => {
                     let path = self.path(rest);

@@ -32,10 +32,20 @@ pub const MAX_SURFACES: u8 = 20;
 pub enum Event {
     /// (Re)crear el decodificador: tamano codificado, 10 bits y numero de superficies. Las
     /// superficies anteriores dejan de valer.
-    Configure { width: u32, height: u32, ten_bit: bool, surfaces: u8 },
+    Configure {
+        width: u32,
+        height: u32,
+        ten_bit: bool,
+        surfaces: u8,
+    },
     Decode(Job),
     /// Entregar la superficie `slot` (ya decodificada) con su tiempo; zona visible incluida.
-    Output { slot: u8, time: i64, duration: i64, crop: (u32, u32, u32, u32) },
+    Output {
+        slot: u8,
+        time: i64,
+        duration: i64,
+        crop: (u32, u32, u32, u32),
+    },
 }
 
 /// Una imagen para el hardware.
@@ -108,7 +118,18 @@ struct Building<'a> {
 
 impl Decoder {
     pub fn new() -> Self {
-        Decoder { sps: vec![None; 16], pps: vec![None; 64], config: None, crop: (0, 0, 0, 0), dpb: Vec::new(), first: true, need_irap: true, skip_rasl: false, prev_tid0_poc: 0, feedback: 0 }
+        Decoder {
+            sps: vec![None; 16],
+            pps: vec![None; 64],
+            config: None,
+            crop: (0, 0, 0, 0),
+            dpb: Vec::new(),
+            first: true,
+            need_irap: true,
+            skip_rasl: false,
+            prev_tid0_poc: 0,
+            feedback: 0,
+        }
     }
 
     /// Superficies que hace falta reservar ahora (0 si aun no se sabe).
@@ -165,7 +186,10 @@ impl Decoder {
             if u32::from(pps.num_tile_columns_minus1) >= cols || u32::from(pps.num_tile_rows_minus1) >= rows {
                 return None;
             }
-            if !pps.uniform_spacing && (pps.column_width_minus1.iter().map(|w| u32::from(*w) + 1).sum::<u32>() >= cols || pps.row_height_minus1.iter().map(|h| u32::from(*h) + 1).sum::<u32>() >= rows) {
+            if !pps.uniform_spacing
+                && (pps.column_width_minus1.iter().map(|w| u32::from(*w) + 1).sum::<u32>() >= cols
+                    || pps.row_height_minus1.iter().map(|h| u32::from(*h) + 1).sum::<u32>() >= rows)
+            {
                 return None;
             }
         }
@@ -297,7 +321,11 @@ impl Decoder {
             }
             for (lsb_lt, used, msb_cycle) in &b.first.lt {
                 let (value, full) = match msb_cycle {
-                    Some(c) => ((i64::from(poc) - c * i64::from(max_lsb) - i64::from(poc.rem_euclid(max_lsb)) + i64::from(*lsb_lt)).clamp(i32::MIN.into(), i32::MAX.into()) as i32, true),
+                    Some(c) => (
+                        (i64::from(poc) - c * i64::from(max_lsb) - i64::from(poc.rem_euclid(max_lsb)) + i64::from(*lsb_lt))
+                            .clamp(i32::MIN.into(), i32::MAX.into()) as i32,
+                        true,
+                    ),
                     None => (*lsb_lt, false),
                 };
                 if *used { lt_curr.push((value, full)) } else { lt_foll.push((value, full)) }
@@ -332,7 +360,8 @@ impl Decoder {
         }
         let Some(slot) = (0..surfaces).find(|s| !self.dpb.iter().any(|p| p.slot == *s)) else { return Ok(()) };
         // Lista de referencias para DXVA: todas las que siguen siendo referencia.
-        let refs: Vec<dxva::RefEntry> = self.dpb.iter().filter(|p| p.is_ref).take(15).map(|p| dxva::RefEntry { slot: p.slot, long_term: p.long_term, poc: p.poc }).collect();
+        let refs: Vec<dxva::RefEntry> =
+            self.dpb.iter().filter(|p| p.is_ref).take(15).map(|p| dxva::RefEntry { slot: p.slot, long_term: p.long_term, poc: p.poc }).collect();
         let index = |want: &dyn Fn(&dxva::RefEntry) -> bool| refs.iter().position(want).map(|i| i as u8);
         let st_idx = |pocs: &[i32]| -> Vec<u8> { pocs.iter().filter_map(|x| index(&|r: &dxva::RefEntry| !r.long_term && r.poc == *x)).take(8).collect() };
         let before_idx = st_idx(&before);
