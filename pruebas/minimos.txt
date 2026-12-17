@@ -13,3 +13,5 @@ wpt-webapi IndexedDB 1328
 wpt-webapi dom 5599
 wpt-webapi domparsing 243
 wpt-webapi html/dom 59447
+codec-opus vectores 24
+codec-vp9 vectores 303

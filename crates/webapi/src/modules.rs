@@ -364,14 +364,32 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
     entry
 }
 
+/// Termina un modulo compilado en otro hilo: sigue como al acabar su descarga.
+pub(crate) fn compiled(cx: &Cx, rt: &mut Runtime, entry: usize, url: &str, prepared: rsm_js::Prepared) -> Res<()> {
+    let base = Url::parse(url).unwrap_or_else(|_| crate::page::base_url(cx));
+    let load = compile_with(cx, rt, entry, Err(prepared), base);
+    settle(cx, rt, entry, load)?;
+    finish_imports(cx, rt)?;
+    crate::scripts::run_ready(cx, rt)
+}
+
 /// Compila el fuente de una entrada y pide lo que importa.
 fn compile(cx: &Cx, rt: &mut Runtime, entry: usize, source: &str, base: Url) -> Load {
+    compile_with(cx, rt, entry, Ok(source), base)
+}
+
+/// Como [`compile`]; en `Err`, lo que ya se compilo en otro hilo.
+fn compile_with(cx: &Cx, rt: &mut Runtime, entry: usize, source: Result<&str, rsm_js::Prepared>, base: Url) -> Load {
     let (json, options, depth) = {
         let p = cx.page.borrow();
         let e = &p.scripts.modules.entries[entry];
         (e.json, e.options.clone(), e.depth)
     };
-    let r = if json { rt.compile_json_module(source, base.as_str()) } else { rt.compile_module(source, base.as_str()) };
+    let r = match source {
+        Ok(s) if json => rt.compile_json_module(s, base.as_str()),
+        Ok(s) => rt.compile_module(s, base.as_str()),
+        Err(p) => rt.compile_prepared_module(p),
+    };
     let fail = |rt: &mut Runtime, v: Value| Load::Failed(Fail::Error(Rc::new(rt.root(v))));
     let m = match r {
         Ok(m) => m,
@@ -734,6 +752,20 @@ pub(crate) fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> 
             // Se olvida la entrada: otra importacion podra reintentarlo.
             cx.page.borrow_mut().scripts.modules.map.retain(|_, e| *e != t.entry);
             Load::Failed(Fail::Fetch(msg))
+        }
+        None if !json && t.bytes.len() >= crate::scripts::OFF_THREAD_BYTES && let Some(ctx) = crate::scripts::off_thread(cx) => {
+            // Se compila en otro hilo; el grafo sigue en `compiled`.
+            let (entry, url, bytes, limits) = (t.entry, base.as_str().to_string(), t.bytes, rt.limits().clone());
+            let compile = move || {
+                let text: Vec<u16> = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).encode_utf16().collect();
+                drop(bytes);
+                let p = rsm_js::Prepared::module(text, &url, &limits);
+                crate::scripts::Done::Module(entry, url, p)
+            };
+            if crate::scripts::spawn_compile(cx, ctx, compile) {
+                return Ok(true);
+            }
+            Load::Failed(Fail::Fetch(String::new()))
         }
         None => {
             let text = String::from_utf8_lossy(t.bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&t.bytes)).into_owned();

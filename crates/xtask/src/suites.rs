@@ -59,10 +59,31 @@ pub const SUITES: &[Suite] = &[
         carpetas_wpt: false,
         leer: leer_html5lib,
     },
+    Suite {
+        nombre: "codec-opus",
+        variable: "RSM_OPUS_VECTORES",
+        descripcion: "vectores oficiales de Opus (RFC 8251): `vectores` conformes; la cifra la dan lineas `SUITE`",
+        argumentos: &["test", "--locked", "-q", "--release", "-p", "rsm-codecs", "official_vectors", "--", "--nocapture"],
+        carpetas_wpt: false,
+        leer: leer_solo_genericas,
+    },
+    Suite {
+        nombre: "codec-vp9",
+        variable: "RSM_VP9_VECTORES",
+        descripcion: "vectores oficiales de VP9 perfil 0: `vectores` conformes bit a bit; la cifra la dan lineas `SUITE`",
+        argumentos: &["test", "--locked", "-q", "--release", "-p", "rsm-codecs", "official_vectors", "--", "--nocapture"],
+        carpetas_wpt: false,
+        leer: leer_solo_genericas,
+    },
 ];
 
 fn cifra(s: &str) -> Option<u64> {
     s.split('/').next()?.trim().parse().ok()
+}
+
+/// Suites cuyas cifras salen solo de lineas `SUITE` (se recogen aparte).
+fn leer_solo_genericas(_: &str, _: &[String]) -> Vec<(String, u64)> {
+    Vec::new()
 }
 
 fn leer_test262(salida: &str, _: &[String]) -> Vec<(String, u64)> {

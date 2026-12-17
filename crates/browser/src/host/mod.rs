@@ -21,6 +21,7 @@ pub mod scripts;
 pub mod storage_access;
 mod sockets;
 mod vsync;
+mod webgl;
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
@@ -243,6 +244,8 @@ enum HostMsg {
     /// Novedad de la descarga del documento de un marco.
     Frame { frame: rsm_protocol::FrameId, nav: u64, ev: frames::FrameEv },
     Media(media::HubEvent),
+    /// Respuesta de un contexto WebGL del proceso de GPU.
+    Gl { gid: u32, data: Vec<u8> },
 }
 
 #[derive(Default)]
@@ -353,6 +356,8 @@ pub struct Processes {
     pub idb: crate::idb::IdbHub,
     /// WebSocket de las paginas (ver [`sockets`]).
     sockets: sockets::Sockets,
+    /// Contextos WebGL de las paginas (ver [`webgl`]).
+    gl: webgl::GlRoutes,
 }
 
 /// Mensajes maximos procesados por llamada a `poll`.
@@ -416,6 +421,7 @@ impl Processes {
             gpu_incognito,
             idb: crate::idb::IdbHub::new(),
             sockets: sockets::Sockets::default(),
+            gl: webgl::GlRoutes::default(),
         }
     }
 
@@ -948,6 +954,7 @@ impl Processes {
         if self.idb.has_out() {
             self.deliver_idb();
         }
+        self.retry_gl(out);
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
         for m in msgs {
             match m {
@@ -960,6 +967,7 @@ impl Processes {
                         Err(e) => self.on_channel_error(host, e, out),
                     }
                 }
+                HostMsg::Gl { gid, data } => self.on_gl_reply(gid, data, out),
                 HostMsg::Media(media::HubEvent::Audible { page, audible }) => {
                     if self.pages.contains_key(&page) {
                         self.page_audible(page, audible, out);
@@ -1144,6 +1152,7 @@ impl Processes {
             | B::PortMessage { page, doc, .. }
             | B::PortClose { page, doc, .. }
             | B::Idb { page, doc, .. }
+            | B::Gl { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
             | B::WsOpen { page, doc, .. }
             | B::WsSend { page, doc, .. }
@@ -1205,6 +1214,7 @@ impl Processes {
             B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports),
             B::PortClose { port, .. } => return self.ports.close(page, port),
             B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
+            B::Gl { ctx, data, .. } => return self.on_gl(host_id, page, ctx, data.0, out),
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             // Los marcos aun no tienen pantalla completa: su video ocupa el marco.
             B::Fullscreen { .. } if framed => return,
@@ -1509,7 +1519,7 @@ impl Processes {
             B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
-            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } => {}
+            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Gl { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }

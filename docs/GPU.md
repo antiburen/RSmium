@@ -357,16 +357,34 @@ ejecuta sobre Direct3D 11.
 | **WebGL 1** | **30-43 k** |
 | **WebGL 2 además** | **15-24 k** |
 
-### 5.4 Punto de conexión con el proceso de GPU
+### 5.4 Conexión con el proceso de GPU (hecha)
 
-El protocolo está en `rsm-protocol::gpu`. WebGL entra por `ToGpu::GlCommands { context, data }`: un bloque de órdenes
-de dibujo y sombreadores **ya validados por el renderer**, en el formato que defina el módulo de WebGL (previsto en
-`rsm_protocol::gpu::gl`). El proceso de GPU (`rsmium::gpu`, función `Gpu::handle`) debe volver a validarlo antes de
-ejecutarlo y responde con `FromGpu::GlReply { context, data }`; hoy responde siempre con `data` vacío, que significa
-«contexto no disponible». Los contextos los crea el navegador en nombre de cada renderer (el renderer nunca habla
-directamente con el proceso de GPU ni nombra superficies o vídeos ajenos), y el límite de cada bloque es
-`MAX_GL_COMMANDS` (4 MiB). Para componer el lienzo de WebGL en la página bastará una capa más en `ToGpu::Present`, como
-los vídeos.
+```
+renderer --ToBrowser::Gl {page, doc, ctx} (300)--> navegador (host/webgl.rs) --ToGpu::GlCommands {context}-->
+proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y el mismo hilo que la composición
+<--FromGpu::GlReply {context}-- navegador --ToRenderer::Gl {ctx} (300)--> hilo lector del renderer --> la llamada que espera
+```
+
+- Contenido de los mensajes: `rsm_webgl::gl::remote` (peticiones: trozo de órdenes, lectura de píxeles por franjas,
+  franja del fotograma, reinicio; respuestas: `Ok`, `Lost`, píxeles, `NoPixels`, `Rejected`). Cada mensaje cabe en
+  `MAX_GL_COMMANDS`; el flujo de órdenes se trocea por cualquier byte y el proceso de GPU lo reensambla con límite.
+- El navegador reparte los números de contexto del proceso de GPU (la página nunca los ve), limita 16 contextos por
+  página (el proceso de GPU, 256 en total) y no mira dentro de los mensajes. `ToBrowser::Gl` con `ctx` 0 y sin datos
+  pregunta si hay WebGL: con la GPU desactivada, sin dispositivo o tras tres caídas, la respuesta es no y las
+  interfaces de WebGL no existen en la página.
+- Nunca hay espera sin fin: sin proceso de GPU (o si muere con contextos abiertos) el navegador contesta `Lost` y la
+  página recibe `webglcontextlost`; mientras el proceso arranca (incógnito, relanzamiento) los mensajes esperan como
+  mucho 15 s; el renderer espera cada respuesta como mucho 20 s.
+- `Rejected` (órdenes mal formadas o que no pasan la validación del estado de GL): el renderer miente y el navegador lo
+  expulsa. Una respuesta de un contexto que no se abrió hace que el navegador dé por roto el proceso de GPU.
+- Incógnito usa su propio proceso de GPU. Un contexto del proceso anterior a una caída no se reutiliza: la página lo
+  pierde y, si cancela el evento, lo restaura en el nuevo.
+- Memoria: 1 GiB de buffers, texturas y renderbuffers por contexto (`MAX_CONTEXT_BYTES`), 16 contextos por página y el
+  límite de memoria del proceso de GPU.
+- El lienzo WebGL se compone leyendo su imagen en cada fotograma (por franjas) y pintándola como la de un lienzo 2D;
+  falta la capa de composición en `ToGpu::Present`, que evitaría esa lectura.
+- Pruebas de extremo a extremo: `cargo test -p rsmium --test webgl` (GPU normal e incógnito con captura, GPU
+  desactivada, proceso de GPU que cae al recibir órdenes de WebGL, y una página real de three.js comparada con Chrome).
 
 ## 6. Fase 2 (pendiente de aprobación)
 

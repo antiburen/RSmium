@@ -25,6 +25,11 @@ Ninguna. `#![forbid(unsafe_code)]`.
 - `cargo x minimos comparar <resultados>`.
 - `cargo x vigilar-pruebas [diff]`: senala lo que debilita pruebas (NORMAS, regla 8). Sale con 1 si
   encuentra algo.
+- `cargo x vigilar-alcance [diff] [--declarados lista] [--maximo N]`: senala lo que se sale del alcance
+  (NORMAS, regla 10): cambios de formato en archivos de `pruebas/formato-pendiente.txt` (solo formato,
+  bloques que solo cambian espacios, o el archivo entero ya formateado aunque haya cambios reales),
+  archivos tocados fuera de la lista declarada, borrados, vaciados, reducidos a menos de la mitad o
+  reescritos casi enteros, y mas de N archivos (60). Sale con 1 si encuentra algo.
 - `cargo x formato-pendiente`: quita de la lista lo que ya tiene formato.
 
 ## Invariantes
@@ -36,5 +41,5 @@ Ninguna. `#![forbid(unsafe_code)]`.
 `cargo test -p rsm-xtask` (diffs fabricados, positivos y negativos, y el propio repositorio). Humo: `-p rsm-xtask`.
 
 ## Archivos clave
-`src/comprobar.rs`, `src/vigilar.rs`, `src/probar.rs`, `src/ejecucion.rs` (inestables y ranuras), `src/grafo.rs`, `src/suites.rs`,
+`src/comprobar.rs`, `src/vigilar.rs`, `src/alcance.rs`, `src/probar.rs`, `src/ejecucion.rs` (inestables y ranuras), `src/grafo.rs`, `src/suites.rs`,
 `src/minimos.rs`, `src/protocolo.rs`, `src/archivos.rs`, `src/diff.rs`, `src/toml.rs`.

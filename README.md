@@ -28,6 +28,6 @@ Copyright (C) 2026 antiburen
 
 RSmium es software libre bajo la [GNU General Public License, versión 3](LICENSE) (`GPL-3.0-only`).
 Se distribuye sin ninguna garantía. Los datos de terceros que se incluyan conservan su propia licencia,
-indicada junto a ellos.
+indicada junto a ellos. La lista está en [docs/NORMAS.md](docs/NORMAS.md).
 
 Por ahora no se aceptan contribuciones de código externas.

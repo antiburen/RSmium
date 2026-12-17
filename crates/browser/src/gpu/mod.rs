@@ -29,10 +29,13 @@ pub const ENV: &str = "RSM_GPU";
 /// cerrada): `colgado`, `hostil` (basura tras el saludo), `caida`, `sin-gpu`, `perdida` (pierde
 /// el dispositivo en la primera presentacion), `escritor` (intenta escribir en los pixeles de las
 /// ventanas; si pudiera, terminaria con 77), `ajeno` (contesta con superficies que no se pidieron)
-/// y `handle` (entrega un handle que no es una superficie).
+/// `handle` (entrega un handle que no es una superficie) y `caida-gl` (termina al recibir ordenes
+/// de WebGL, como si el controlador fallara en mitad de un dibujo).
 pub const ENV_TEST: &str = "RSM_GPU_PRUEBA";
 /// Superficies (ventanas) por proceso.
 const MAX_SURFACES: usize = 64;
+/// Contextos WebGL por proceso (el navegador limita ademas los de cada pagina).
+pub const MAX_GL_CONTEXTS: usize = 256;
 
 pub fn channel_limits() -> Limits {
     Limits { max_message: MAX_GPU_MESSAGE, max_queued_bytes: 64 << 20, write_timeout: Some(Duration::from_secs(10)), read_timeout: None }
@@ -100,9 +103,10 @@ fn child_main(test: Option<String>) -> ! {
         Some("escritor") => Mode::Writer,
         Some("ajeno") => Mode::Foreign,
         Some("handle") => Mode::BadHandle,
+        Some("caida-gl") => Mode::GlCrash,
         _ => Mode::Normal,
     };
-    let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), mode };
+    let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), gl: HashMap::new(), mode };
     loop {
         let Ok(bytes) = chan.recv() else { std::process::exit(0) };
         // El navegador no deberia mandar nada invalido; si lo hace, se ignora.
@@ -142,6 +146,7 @@ enum Mode {
     Writer,
     Foreign,
     BadHandle,
+    GlCrash,
 }
 
 struct Gpu {
@@ -149,6 +154,9 @@ struct Gpu {
     compositor: Compositor,
     surfaces: HashMap<u32, Surface>,
     videos: Videos,
+    /// Contextos WebGL, por el numero que les da el navegador. Usan el mismo dispositivo y el
+    /// mismo hilo que la composicion.
+    gl: HashMap<u32, rsm_webgl_gpu::Server>,
     mode: Mode,
 }
 
@@ -208,9 +216,25 @@ impl Gpu {
                 self.surfaces.remove(&surface);
                 vec![]
             }
-            ToGpu::GlCommands { context, .. } => {
-                // WebGL aun no esta: una respuesta vacia significa contexto no disponible.
-                vec![FromGpu::GlReply { context, data: rsm_protocol::Bytes(Vec::new()) }]
+            ToGpu::GlCommands { context, data } => {
+                if self.mode == Mode::GlCrash {
+                    std::process::exit(9);
+                }
+                // Sin datos: el navegador cierra el contexto (no hay respuesta).
+                if data.0.is_empty() {
+                    self.gl.remove(&context);
+                    return vec![];
+                }
+                if !self.gl.contains_key(&context) {
+                    if self.gl.len() >= MAX_GL_CONTEXTS {
+                        let lost = rsm_webgl::gl::remote::Reply::Lost.encode();
+                        return vec![FromGpu::GlReply { context, data: rsm_protocol::Bytes(lost) }];
+                    }
+                    self.gl.insert(context, rsm_webgl_gpu::Server::shared(&self.device));
+                }
+                let server = self.gl.get_mut(&context).expect("creado");
+                let reply = server.handle(&data.0);
+                vec![FromGpu::GlReply { context, data: rsm_protocol::Bytes(reply) }]
             }
             m => self.videos.handle(&self.device, m),
         }

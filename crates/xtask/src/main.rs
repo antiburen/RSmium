@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod alcance;
 mod archivos;
 mod comprobar;
 mod diff;
@@ -54,6 +55,11 @@ cargo x <orden>
       Lee un diff unificado (de la entrada estandar si no se da archivo) y senala lo que puede
       debilitar las pruebas. Sale con 1 si encuentra algo.
 
+  vigilar-alcance [archivo-diff] [--declarados <lista>] [--maximo N]
+      Senala lo que se sale del alcance (NORMAS, regla 10): formato en archivos de
+      pruebas/formato-pendiente.txt, archivos no declarados, borrados, vaciados, reducidos o
+      reescritos, y mas de N archivos (60). Sale con 1 si encuentra algo.
+
   formato-pendiente [--crear]
       Quita de pruebas/formato-pendiente.txt los archivos que ya tienen formato.
 ";
@@ -93,6 +99,7 @@ fn main() -> ExitCode {
         Some("suites") => probar::suites(&raiz, valor("--solo").as_deref(), valor("--salida").as_deref(), tiene("--exigir")),
         Some("minimos") if args.get(1).map(String::as_str) == Some("comparar") => comparar_minimos(&raiz, args.get(2)),
         Some("vigilar-pruebas") => vigilar_pruebas(&raiz, args.get(1)),
+        Some("vigilar-alcance") => vigilar_alcance(&raiz, &args[1..]),
         Some("formato-pendiente") => comprobar::formato_pendiente(&raiz, tiene("--crear")),
         Some("ayuda" | "--help" | "-h") => {
             print!("{AYUDA}");
@@ -143,4 +150,80 @@ fn comparar_minimos(raiz: &std::path::Path, archivo: Option<&String>) -> bool {
             false
         }
     }
+}
+
+fn vigilar_alcance(raiz: &std::path::Path, args: &[String]) -> bool {
+    let mut archivo = None;
+    let mut declarados = None;
+    let mut maximo = alcance::MAXIMO_ARCHIVOS;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--declarados" => {
+                let Some(f) = args.get(i + 1) else {
+                    eprintln!("--declarados necesita un archivo");
+                    return false;
+                };
+                match std::fs::read_to_string(f) {
+                    Ok(t) => declarados = Some(t.lines().map(alcance::normalizar).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()),
+                    Err(e) => {
+                        eprintln!("{f}: {e}");
+                        return false;
+                    }
+                }
+                i += 1;
+            }
+            "--maximo" => {
+                match args.get(i + 1).and_then(|n| n.parse().ok()) {
+                    Some(n) => maximo = n,
+                    None => {
+                        eprintln!("--maximo necesita un numero");
+                        return false;
+                    }
+                }
+                i += 1;
+            }
+            a => archivo = Some(a.to_string()),
+        }
+        i += 1;
+    }
+    let texto = match leer_entrada(archivo.as_ref()) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return false;
+        }
+    };
+    let archivos = diff::leer(&texto);
+    // La lista de pendientes de antes del cambio: la actual mas lo que el diff le quita.
+    let mut pendientes = comprobar::leer_lista(&std::fs::read_to_string(raiz.join(comprobar::FORMATO_PENDIENTE)).unwrap_or_default());
+    for a in archivos.iter().filter(|a| a.ruta() == comprobar::FORMATO_PENDIENTE) {
+        pendientes.extend(
+            a.lineas.iter().filter(|l| l.tipo == diff::Tipo::Quitada).map(|l| l.texto.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#')),
+        );
+    }
+    let op = alcance::Opciones { declarados, maximo, pendientes };
+    let leer = |r: &str| std::fs::read_to_string(raiz.join(r)).ok();
+    let formateado = |r: &str| -> Option<bool> {
+        let t = std::fs::read_to_string(raiz.join(r)).ok()?;
+        Some(rustfmt_de_texto(raiz, &t)? == t)
+    };
+    let h = alcance::vigilar(&archivos, &op, &leer, &formateado);
+    print!("{}", alcance::informe(&h));
+    h.is_empty()
+}
+
+/// Formatea un texto con rustfmt por la entrada estandar (sin seguir sus `mod`).
+fn rustfmt_de_texto(raiz: &std::path::Path, t: &str) -> Option<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = proceso::programa("rustfmt");
+    c.current_dir(raiz).args(["--edition", "2024", "--emit", "stdout"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut hijo = c.spawn().ok()?;
+    let mut entrada = hijo.stdin.take()?;
+    let texto = t.to_string();
+    let escritor = std::thread::spawn(move || entrada.write_all(texto.as_bytes()));
+    let salida = hijo.wait_with_output().ok()?;
+    let _ = escritor.join();
+    salida.status.success().then(|| String::from_utf8_lossy(&salida.stdout).replace("\r\n", "\n"))
 }

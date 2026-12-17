@@ -1,0 +1,1412 @@
+//! El ejecutor: estado de GL propio, recursos de Direct3D por objeto y traduccion de cada
+//! orden.
+
+use rsm_sys::gpu::gl as d3d;
+use rsm_sys::gpu::gl::{
+    Address, BlendDesc, BlendFactor, BlendOp, BufferKind, Call, Compare, Cull, DepthDesc, Device, Driver, Format, RasterDesc, SamplerDesc, StencilFace,
+    StencilOp, TextureDesc, Topology, VertexFormat,
+};
+use rsm_webgl::gl::consts::*;
+use rsm_webgl::gl::formats::{self, Storage};
+use rsm_webgl::gl::{Attachment, Cmd, DrawInfo, LinkedProgram, Reader, State, TextureObj};
+use rsm_webgl::glsl::{hlsl, ir::Kind};
+use std::collections::HashMap;
+
+/// El contexto se perdio: orden hostil o dispositivo perdido. No se ejecuta nada mas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lost(pub String);
+
+/// Pixeles leidos: filas seguidas, abajo primero (orden de GL).
+#[derive(Clone, Debug)]
+pub struct ReadBack {
+    pub width: u32,
+    pub height: u32,
+    pub storage: Storage,
+    pub data: Vec<u8>,
+}
+
+/// Textura de una ranura: (serie, clave del muestreador, cubo).
+type TexKey = Option<(u64, Option<SamplerKey>, bool)>;
+type SamplerKey = (u32, u32, u32, u32, u32, u32);
+
+struct GpuBuf {
+    data: Vec<u8>,
+    vb: Option<d3d::Buffer>,
+    ib: Option<d3d::Buffer>,
+    vb_dirty: bool,
+    ib_dirty: bool,
+}
+
+struct GpuTex {
+    tex: d3d::Texture,
+    srv: Option<d3d::Srv>,
+    w: u32,
+    h: u32,
+    levels: u32,
+    storage: Storage,
+    cube: bool,
+}
+
+struct GpuProg {
+    vs: d3d::VertexShader,
+    ps: d3d::PixelShader,
+    cb: d3d::Buffer,
+    cb_version: Option<u64>,
+    layouts: HashMap<Vec<(u32, VertexFormat, u32)>, d3d::InputLayout>,
+}
+
+struct ClearProg {
+    vs: d3d::VertexShader,
+    ps: d3d::PixelShader,
+    cb: d3d::Buffer,
+}
+
+pub struct Executor {
+    dev: Device,
+    /// La perdida fue por ordenes invalidas (renderer hostil), no por el dispositivo.
+    rejected: bool,
+    st: State,
+    lost: Option<Lost>,
+    bufs: HashMap<u64, GpuBuf>,
+    texs: HashMap<u64, GpuTex>,
+    progs: HashMap<u64, Option<GpuProg>>,
+    default_color: Option<GpuTex>,
+    default_depth: Option<d3d::Texture>,
+    dr_cb: d3d::Buffer,
+    black_2d: GpuTex,
+    black_cube: GpuTex,
+    blends: HashMap<Vec<BlendDesc>, d3d::BlendState>,
+    depths: HashMap<DepthDesc, d3d::DepthState>,
+    rasters: HashMap<(Cull, bool, i32, u32, bool), d3d::RasterState>,
+    samplers: HashMap<(u32, u32, u32, u32, u32, u32), d3d::Sampler>,
+    clear: Option<ClearProg>,
+    /// Errores del traductor o del compilador de HLSL (diagnostico).
+    pub errors: Vec<String>,
+}
+
+fn lost<T>(m: impl Into<String>) -> Result<T, Lost> {
+    Err(Lost(m.into()))
+}
+
+fn io<T>(r: std::io::Result<T>) -> Result<T, Lost> {
+    r.map_err(|e| Lost(format!("Direct3D: {e}")))
+}
+
+fn d3d_format(s: Storage) -> Format {
+    match s {
+        Storage::Rgba8 => Format::Rgba8,
+        Storage::Rgba16F => Format::Rgba16F,
+        Storage::Rgba32F => Format::Rgba32F,
+        Storage::Depth16 => Format::D16,
+        Storage::Depth24Stencil8 => Format::D24S8,
+        Storage::Depth32F => Format::D32F,
+        Storage::Depth32FStencil8 => Format::D32FS8,
+        Storage::Srgb8A8 => Format::Srgb8A8,
+        Storage::R8 => Format::R8,
+        Storage::Rg8 => Format::Rg8,
+        Storage::R8Snorm => Format::R8Snorm,
+        Storage::Rg8Snorm => Format::Rg8Snorm,
+        Storage::Rgba8Snorm => Format::Rgba8Snorm,
+        Storage::R16F => Format::R16F,
+        Storage::Rg16F => Format::Rg16F,
+        Storage::R32F => Format::R32F,
+        Storage::Rg32F => Format::Rg32F,
+        Storage::R11G11B10F => Format::R11G11B10F,
+        Storage::Rgb10A2 => Format::Rgb10A2,
+        Storage::Rgb10A2U => Format::Rgb10A2U,
+        Storage::Rgb9E5 => Format::Rgb9E5,
+        Storage::R8I => Format::R8I,
+        Storage::R8U => Format::R8U,
+        Storage::Rg8I => Format::Rg8I,
+        Storage::Rg8U => Format::Rg8U,
+        Storage::Rgba8I => Format::Rgba8I,
+        Storage::Rgba8U => Format::Rgba8U,
+        Storage::R16I => Format::R16I,
+        Storage::R16U => Format::R16U,
+        Storage::Rg16I => Format::Rg16I,
+        Storage::Rg16U => Format::Rg16U,
+        Storage::Rgba16I => Format::Rgba16I,
+        Storage::Rgba16U => Format::Rgba16U,
+        Storage::R32I => Format::R32I,
+        Storage::R32U => Format::R32U,
+        Storage::Rg32I => Format::Rg32I,
+        Storage::Rg32U => Format::Rg32U,
+        Storage::Rgba32I => Format::Rgba32I,
+        Storage::Rgba32U => Format::Rgba32U,
+    }
+}
+
+fn compare(f: u32) -> Compare {
+    match f {
+        NEVER => Compare::Never,
+        LESS => Compare::Less,
+        EQUAL => Compare::Equal,
+        LEQUAL => Compare::LessEqual,
+        GREATER => Compare::Greater,
+        NOTEQUAL => Compare::NotEqual,
+        GEQUAL => Compare::GreaterEqual,
+        _ => Compare::Always,
+    }
+}
+
+fn stencil_op(o: u32) -> StencilOp {
+    match o {
+        ZERO => StencilOp::Zero,
+        REPLACE => StencilOp::Replace,
+        INCR => StencilOp::IncrSat,
+        DECR => StencilOp::DecrSat,
+        INVERT => StencilOp::Invert,
+        INCR_WRAP => StencilOp::Incr,
+        DECR_WRAP => StencilOp::Decr,
+        _ => StencilOp::Keep,
+    }
+}
+
+fn blend_factor(f: u32) -> BlendFactor {
+    match f {
+        ZERO => BlendFactor::Zero,
+        SRC_COLOR => BlendFactor::SrcColor,
+        ONE_MINUS_SRC_COLOR => BlendFactor::InvSrcColor,
+        DST_COLOR => BlendFactor::DestColor,
+        ONE_MINUS_DST_COLOR => BlendFactor::InvDestColor,
+        SRC_ALPHA => BlendFactor::SrcAlpha,
+        ONE_MINUS_SRC_ALPHA => BlendFactor::InvSrcAlpha,
+        DST_ALPHA => BlendFactor::DestAlpha,
+        ONE_MINUS_DST_ALPHA => BlendFactor::InvDestAlpha,
+        CONSTANT_COLOR | CONSTANT_ALPHA => BlendFactor::Constant,
+        ONE_MINUS_CONSTANT_COLOR | ONE_MINUS_CONSTANT_ALPHA => BlendFactor::InvConstant,
+        SRC_ALPHA_SATURATE => BlendFactor::SrcAlphaSat,
+        _ => BlendFactor::One,
+    }
+}
+
+fn blend_op(e: u32) -> BlendOp {
+    match e {
+        FUNC_SUBTRACT => BlendOp::Subtract,
+        FUNC_REVERSE_SUBTRACT => BlendOp::RevSubtract,
+        MIN_EXT => BlendOp::Min,
+        MAX_EXT => BlendOp::Max,
+        _ => BlendOp::Add,
+    }
+}
+
+/// Formato directo de Direct3D para un atributo, o `None` si hay que convertirlo a reales.
+fn vertex_format(ty: u32, size: u8, normalized: bool) -> Option<VertexFormat> {
+    let f = match (ty, normalized) {
+        (FLOAT, _) => VertexFormat::F32(size),
+        (UNSIGNED_BYTE, true) => VertexFormat::U8N(size),
+        (BYTE, true) => VertexFormat::I8N(size),
+        (UNSIGNED_SHORT, true) => VertexFormat::U16N(size),
+        (SHORT, true) => VertexFormat::I16N(size),
+        _ => return None,
+    };
+    f.supported().then_some(f)
+}
+
+/// Lee una componente de un atributo como real (con normalizacion de GL).
+fn component(data: &[u8], at: usize, ty: u32, normalized: bool) -> f32 {
+    let g = |n: usize| data.get(at..at + n);
+    match ty {
+        FLOAT => g(4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        UNSIGNED_BYTE => g(1).map_or(0.0, |b| if normalized { b[0] as f32 / 255.0 } else { b[0] as f32 }),
+        BYTE => g(1).map_or(0.0, |b| {
+            let v = b[0] as i8 as f32;
+            if normalized { (v / 127.0).max(-1.0) } else { v }
+        }),
+        UNSIGNED_SHORT => g(2).map_or(0.0, |b| {
+            let v = u16::from_le_bytes([b[0], b[1]]) as f32;
+            if normalized { v / 65535.0 } else { v }
+        }),
+        SHORT => g(2).map_or(0.0, |b| {
+            let v = i16::from_le_bytes([b[0], b[1]]) as f32;
+            if normalized { (v / 32767.0).max(-1.0) } else { v }
+        }),
+        _ => 0.0,
+    }
+}
+
+const CLEAR_HLSL: &str = r"
+cbuffer C : register(b0) { float4 color; float4 depth; };
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 p = float2((id << 1) & 2, id & 2);
+    return float4(p * float2(2, -2) + float2(-1, 1), depth.x, 1);
+}
+struct O { float4 c0 : SV_Target0; float4 c1 : SV_Target1; float4 c2 : SV_Target2; float4 c3 : SV_Target3;
+           float4 c4 : SV_Target4; float4 c5 : SV_Target5; float4 c6 : SV_Target6; float4 c7 : SV_Target7; };
+O ps() { O o; o.c0 = color; o.c1 = color; o.c2 = color; o.c3 = color; o.c4 = color; o.c5 = color; o.c6 = color; o.c7 = color; return o; }
+";
+
+/// Destino de dibujo resuelto.
+struct Target {
+    rtvs: Vec<Option<d3d::Rtv>>,
+    dsv: Option<d3d::Dsv>,
+    w: u32,
+    h: u32,
+    has_depth: bool,
+    has_stencil: bool,
+    /// El lienzo por defecto sin alfa: el alfa no se escribe.
+    no_alpha: bool,
+}
+
+impl Executor {
+    pub fn new(driver: Driver) -> std::io::Result<Executor> {
+        Executor::with_device(Device::new(driver)?)
+    }
+
+    /// Sobre un dispositivo ya creado (el de la composicion del proceso de GPU).
+    pub fn with_device(dev: Device) -> std::io::Result<Executor> {
+        let dr_cb = dev.buffer(16, BufferKind::Constant)?;
+        let black = |dev: &Device, cube: bool| -> std::io::Result<GpuTex> {
+            let layers = if cube { 6 } else { 1 };
+            let tex = dev.texture(TextureDesc {
+                array: false,
+                depth: 1,
+                three_d: false,
+                width: 1,
+                height: 1,
+                levels: 1,
+                layers,
+                cube,
+                format: Format::Rgba8,
+                render: false,
+                sampled: true,
+                samples: 1,
+            })?;
+            for l in 0..layers {
+                dev.write_texture(&tex, 0, l, [0, 0, 1, 1], &[0, 0, 0, 255], 4)?;
+            }
+            let srv = dev.srv(&tex)?;
+            Ok(GpuTex { tex, srv: Some(srv), w: 1, h: 1, levels: 1, storage: Storage::Rgba8, cube })
+        };
+        let black_2d = black(&dev, false)?;
+        let black_cube = black(&dev, true)?;
+        Ok(Executor {
+            dev,
+            rejected: false,
+            st: State::new(),
+            lost: None,
+            bufs: HashMap::new(),
+            texs: HashMap::new(),
+            progs: HashMap::new(),
+            default_color: None,
+            default_depth: None,
+            dr_cb,
+            black_2d,
+            black_cube,
+            blends: HashMap::new(),
+            depths: HashMap::new(),
+            rasters: HashMap::new(),
+            samplers: HashMap::new(),
+            clear: None,
+            errors: Vec::new(),
+        })
+    }
+
+    pub fn state(&self) -> &State {
+        &self.st
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.lost.is_some()
+    }
+
+    /// Ejecuta un bloque de ordenes codificadas.
+    pub fn submit(&mut self, bytes: &[u8]) -> Result<(), Lost> {
+        if let Some(l) = &self.lost {
+            return Err(l.clone());
+        }
+        let mut r = Reader::new(bytes);
+        while !r.done() {
+            let res = match r.next_cmd() {
+                Ok(c) => self.one(&c),
+                Err(_) => {
+                    self.rejected = true;
+                    lost("orden mal formada")
+                }
+            };
+            if let Err(e) = res {
+                self.lost = Some(e.clone());
+                return Err(e);
+            }
+        }
+        self.check_device()
+    }
+
+    /// Ejecuta ordenes ya decodificadas (por ejemplo, reensambladas de varios mensajes).
+    pub fn run_cmds(&mut self, cmds: &[Cmd]) -> Result<(), Lost> {
+        if let Some(l) = &self.lost {
+            return Err(l.clone());
+        }
+        for c in cmds {
+            if let Err(e) = self.one(c) {
+                self.lost = Some(e.clone());
+                return Err(e);
+            }
+        }
+        self.check_device()
+    }
+
+    /// Marca el contexto perdido por ordenes invalidas (por ejemplo, flujo mal formado).
+    pub fn mark_lost(&mut self, why: &str) {
+        self.rejected = true;
+        self.lost.get_or_insert_with(|| Lost(why.into()));
+    }
+
+    /// La perdida fue por ordenes invalidas del renderer.
+    pub fn rejected(&self) -> bool {
+        self.rejected
+    }
+
+    fn check_device(&mut self) -> Result<(), Lost> {
+        if self.dev.lost() {
+            let e = Lost("dispositivo perdido".into());
+            self.lost = Some(e.clone());
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn one(&mut self, c: &Cmd) -> Result<(), Lost> {
+        let info = match self.st.apply(c) {
+            Ok(i) => i,
+            Err(e) => {
+                self.rejected = true;
+                return lost(format!("orden invalida del renderer ({e:?}): {}", short(c)));
+            }
+        };
+        for s in self.st.take_freed() {
+            self.bufs.remove(&s);
+            self.texs.remove(&s);
+            self.progs.remove(&s);
+        }
+        self.run(c, info)
+    }
+
+    fn run(&mut self, c: &Cmd, info: Option<DrawInfo>) -> Result<(), Lost> {
+        match c {
+            Cmd::Init { .. } | Cmd::Resize { .. } => self.resize_default()?,
+            Cmd::BufferData { target, data, size, .. } => {
+                let b = self.bound_buffer(*target);
+                let Some((serial, _)) = b else { return Ok(()) };
+                let g = self.bufs.entry(serial).or_insert_with(|| GpuBuf { data: Vec::new(), vb: None, ib: None, vb_dirty: true, ib_dirty: true });
+                g.data = data.clone().unwrap_or_else(|| vec![0; *size as usize]);
+                g.vb = None;
+                g.ib = None;
+                g.vb_dirty = true;
+                g.ib_dirty = true;
+            }
+            Cmd::BufferSubData { target, offset, data } => {
+                let Some((serial, _)) = self.bound_buffer(*target) else { return Ok(()) };
+                if let Some(g) = self.bufs.get_mut(&serial) {
+                    let end = *offset as usize + data.len();
+                    if end <= g.data.len() {
+                        g.data[*offset as usize..end].copy_from_slice(data);
+                        g.vb_dirty = true;
+                        g.ib_dirty = true;
+                    }
+                }
+            }
+            Cmd::TexImage2D { target, level, width, height, format, ty, data, .. } => {
+                let tex = self.image_tex(*target);
+                self.ensure_texture(&tex)?;
+                let serial = tex.borrow().track.serial;
+                let bytes = match data {
+                    Some(d) => formats::to_storage(*format, *ty, d, *width as u32, *height as u32),
+                    None => formats::zeros(*format, *ty, *width as u32, *height as u32),
+                };
+                if let Some(b) = bytes {
+                    self.write_level(serial, *level as u32, face(*target), [0, 0, *width as u32, *height as u32], &b)?;
+                }
+            }
+            Cmd::TexSubImage2D { target, level, x, y, width, height, format, ty, data } => {
+                let tex = self.image_tex(*target);
+                self.ensure_texture(&tex)?;
+                let serial = tex.borrow().track.serial;
+                if let Some(b) = formats::to_storage(*format, *ty, data, *width as u32, *height as u32) {
+                    self.write_level(serial, *level as u32, face(*target), [*x as u32, *y as u32, *width as u32, *height as u32], &b)?;
+                }
+            }
+            Cmd::CopyTexImage2D { target, level, x, y, width, height, .. } => {
+                let tex = self.image_tex(*target);
+                self.ensure_texture(&tex)?;
+                let serial = tex.borrow().track.serial;
+                let z = vec![0u8; *width as usize * *height as usize * 4];
+                self.write_level(serial, *level as u32, face(*target), [0, 0, *width as u32, *height as u32], &z)?;
+                self.copy_from_read(serial, *level as u32, face(*target), 0, 0, *x, *y, *width, *height)?;
+            }
+            Cmd::CopyTexSubImage2D { target, level, xoff, yoff, x, y, width, height } => {
+                let tex = self.image_tex(*target);
+                self.ensure_texture(&tex)?;
+                let serial = tex.borrow().track.serial;
+                self.copy_from_read(serial, *level as u32, face(*target), *xoff, *yoff, *x, *y, *width, *height)?;
+            }
+            Cmd::GenerateMipmap(target) => {
+                let tex = self.st.tex_slot(*target).ok().and_then(|slot| self.st.units[self.st.active_unit as usize][slot].clone());
+                if let Some(t) = tex {
+                    self.ensure_texture(&t)?;
+                    let serial = t.borrow().track.serial;
+                    if let Some(g) = self.texs.get(&serial)
+                        && g.levels > 1
+                        && let Some(srv) = &g.srv
+                    {
+                        io(self.dev.generate_mips(&g.tex, srv))?;
+                    }
+                }
+            }
+            Cmd::RenderbufferStorage { .. } => {
+                let Some(rb) = self.st.renderbuffer.clone() else { return Ok(()) };
+                let r = rb.borrow();
+                let serial = r.track.serial;
+                self.texs.remove(&serial);
+                let st = r.storage;
+                if r.w > 0 && r.h > 0 {
+                    let tex = io(self.dev.texture(TextureDesc {
+                        array: false,
+                        depth: 1,
+                        three_d: false,
+                        width: r.w,
+                        height: r.h,
+                        levels: 1,
+                        layers: 1,
+                        cube: false,
+                        format: d3d_format(st),
+                        render: true,
+                        sampled: !st_is_depth(st),
+                        samples: 1,
+                    }))?;
+                    let srv = if st_is_depth(st) { None } else { Some(io(self.dev.srv(&tex))?) };
+                    self.texs.insert(serial, GpuTex { tex, srv, w: r.w, h: r.h, levels: 1, storage: st, cube: false });
+                }
+            }
+            Cmd::FramebufferTexture2D { .. } => {
+                if let Some(fb) = self.st.framebuffer.clone() {
+                    let texs: Vec<_> = fb
+                        .borrow()
+                        .att
+                        .iter()
+                        .flatten()
+                        .filter_map(|a| if let Attachment::Texture { tex, .. } = a { Some(tex.clone()) } else { None })
+                        .collect();
+                    for t in texs {
+                        self.ensure_texture(&t)?;
+                    }
+                }
+            }
+            Cmd::Clear(mask) => self.clear(*mask)?,
+            Cmd::DrawArrays { mode, first, count, .. } => {
+                if let Some(i) = info {
+                    self.draw(*mode, i, None, *first as u32, *count as u32)?;
+                }
+            }
+            Cmd::DrawElements { mode, count, ty, offset, .. } => {
+                if let Some(i) = info {
+                    self.draw(*mode, i, Some((*ty, *offset as u32)), 0, *count as u32)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn bound_buffer(&self, target: u32) -> Option<(u64, u32)> {
+        let b = match target {
+            ARRAY_BUFFER => self.st.array_buffer.clone(),
+            _ => self.st.current_vao().borrow().element.clone(),
+        }?;
+        let bb = b.borrow();
+        Some((bb.track.serial, bb.size))
+    }
+
+    fn image_tex(&self, target: u32) -> rsm_webgl::gl::Shared<TextureObj> {
+        let slot = (target != TEXTURE_2D) as usize;
+        self.st.units[self.st.active_unit as usize][slot].clone().expect("validado: hay textura enlazada")
+    }
+
+    /// Crea (o recrea) la textura de Direct3D segun su nivel base.
+    fn ensure_texture(&mut self, t: &rsm_webgl::gl::Shared<TextureObj>) -> Result<(), Lost> {
+        let tt = t.borrow();
+        let serial = tt.track.serial;
+        let Some(b) = tt.base() else { return Ok(()) };
+        if b.w == 0 || b.h == 0 {
+            self.texs.remove(&serial);
+            return Ok(());
+        }
+        let storage = b.storage;
+        let cube = tt.faces() == 6;
+        let levels = if b.w.is_power_of_two() && b.h.is_power_of_two() && !st_is_depth(storage) { 32 - b.w.max(b.h).leading_zeros() } else { 1 };
+        if let Some(g) = self.texs.get(&serial)
+            && g.w == b.w
+            && g.h == b.h
+            && g.storage == storage
+            && g.cube == cube
+            && g.levels == levels
+        {
+            return Ok(());
+        }
+        if cube && b.w != b.h {
+            return Ok(());
+        }
+        let tex = io(self.dev.texture(TextureDesc {
+            array: false,
+            depth: 1,
+            three_d: false,
+            width: b.w,
+            height: b.h,
+            levels,
+            layers: if cube { 6 } else { 1 },
+            cube,
+            format: d3d_format(storage),
+            render: true,
+            sampled: true,
+            samples: 1,
+        }))?;
+        let srv = Some(io(self.dev.srv(&tex))?);
+        self.texs.insert(serial, GpuTex { tex, srv, w: b.w, h: b.h, levels, storage, cube });
+        Ok(())
+    }
+
+    fn write_level(&mut self, serial: u64, level: u32, face: u32, rect: [u32; 4], data: &[u8]) -> Result<(), Lost> {
+        let Some(g) = self.texs.get(&serial) else { return Ok(()) };
+        if level >= g.levels || st_is_depth(g.storage) {
+            return Ok(());
+        }
+        let (lw, lh) = ((g.w >> level).max(1), (g.h >> level).max(1));
+        if rect[0] + rect[2] > lw || rect[1] + rect[3] > lh || rect[2] == 0 || rect[3] == 0 {
+            return Ok(());
+        }
+        let pitch = rect[2] * g.storage.bytes();
+        io(self.dev.write_texture(&g.tex, level, if g.cube { face } else { 0 }, rect, data, pitch))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn copy_from_read(&mut self, serial: u64, level: u32, face: u32, dx: i32, dy: i32, x: i32, y: i32, w: i32, h: i32) -> Result<(), Lost> {
+        let (sw, sh) = self.st.read_size();
+        // Recorte del rectangulo de origen al destino de lectura.
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x as i64 + w as i64).min(sw as i64) as i32;
+        let y1 = (y as i64 + h as i64).min(sh as i64) as i32;
+        if x1 <= x0 || y1 <= y0 {
+            return Ok(());
+        }
+        let Some((src_serial, src_level, src_layer)) = self.read_source() else { return Ok(()) };
+        let (dst, src) = (self.texs.get(&serial), self.texture_by_serial(src_serial));
+        let (Some(dst), Some(src)) = (dst, src) else { return Ok(()) };
+        if level >= dst.levels || dst.storage != Storage::Rgba8 || src.desc().format != Format::Rgba8 {
+            return Ok(());
+        }
+        let _ = io(self.dev.copy_region(
+            &dst.tex,
+            level,
+            if dst.cube { face } else { 0 },
+            (dx + x0 - x) as u32,
+            (dy + y0 - y) as u32,
+            src,
+            src_level,
+            src_layer,
+            [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32],
+        ));
+        Ok(())
+    }
+
+    fn texture_by_serial(&self, s: u64) -> Option<&d3d::Texture> {
+        if s == 0 {
+            return self.default_color.as_ref().map(|t| &t.tex);
+        }
+        self.texs.get(&s).map(|t| &t.tex)
+    }
+
+    /// Textura de lectura (color 0): serie (0 = lienzo por defecto), nivel y capa.
+    fn read_source(&self) -> Option<(u64, u32, u32)> {
+        match &self.st.read_framebuffer {
+            None => Some((0, 0, 0)),
+            Some(fb) => match fb.borrow().att[self.st.fb_read_index(&fb.borrow())?].as_ref()? {
+                Attachment::Texture { tex, target, level, layer } => Some((
+                    tex.borrow().track.serial,
+                    *level,
+                    if *target == TEXTURE_2D || (TEXTURE_CUBE_MAP_POSITIVE_X..=TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(target) { face(*target) } else { *layer },
+                )),
+                Attachment::Renderbuffer(r) => Some((r.borrow().track.serial, 0, 0)),
+            },
+        }
+    }
+
+    fn resize_default(&mut self) -> Result<(), Lost> {
+        let (w, h) = (self.st.width, self.st.height);
+        self.default_color = None;
+        self.default_depth = None;
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let tex = io(self.dev.texture(TextureDesc {
+            array: false,
+            depth: 1,
+            three_d: false,
+            width: w,
+            height: h,
+            levels: 1,
+            layers: 1,
+            cube: false,
+            format: Format::Rgba8,
+            render: true,
+            sampled: true,
+            samples: 1,
+        }))?;
+        if !self.st.attrs.alpha {
+            let rtv = io(self.dev.rtv(&tex, 0, 0))?;
+            self.dev.clear(&rtv, [0.0, 0.0, 0.0, 1.0]);
+        }
+        self.default_color = Some(GpuTex { tex, srv: None, w, h, levels: 1, storage: Storage::Rgba8, cube: false });
+        if self.st.attrs.depth || self.st.attrs.stencil {
+            self.default_depth = Some(io(self.dev.texture(TextureDesc {
+                array: false,
+                depth: 1,
+                three_d: false,
+                width: w,
+                height: h,
+                levels: 1,
+                layers: 1,
+                cube: false,
+                format: Format::D24S8,
+                render: true,
+                sampled: false,
+                samples: 1,
+            }))?);
+        }
+        Ok(())
+    }
+
+    fn target(&mut self) -> Result<Option<Target>, Lost> {
+        match self.st.framebuffer.clone() {
+            None => {
+                let Some(c) = &self.default_color else { return Ok(None) };
+                let rtv = if self.st.default_draw_buffer == NONE { None } else { Some(io(self.dev.rtv(&c.tex, 0, 0))?) };
+                let dsv = match &self.default_depth {
+                    Some(d) => Some(io(self.dev.dsv(d, 0, 0))?),
+                    None => None,
+                };
+                Ok(Some(Target {
+                    rtvs: vec![rtv],
+                    dsv,
+                    w: c.w,
+                    h: c.h,
+                    has_depth: self.st.attrs.depth,
+                    has_stencil: self.st.attrs.stencil,
+                    no_alpha: !self.st.attrs.alpha,
+                }))
+            }
+            Some(fb) => {
+                let f = fb.borrow();
+                let (w, h) = self.st.target_size();
+                if w == 0 || h == 0 {
+                    return Ok(None);
+                }
+                let mut rtvs = Vec::new();
+                let ncolor = if self.st.exts.draw_buffers { 8 } else { 1 };
+                for i in 0..ncolor {
+                    let att = if f.draw_buffers[i] == NONE { None } else { f.att[i].as_ref() };
+                    let v = match att {
+                        Some(a) => self.view_rtv(a)?,
+                        None => None,
+                    };
+                    rtvs.push(v);
+                }
+                while rtvs.len() > 1 && rtvs.last().is_some_and(|r| r.is_none()) {
+                    rtvs.pop();
+                }
+                let ds = f.att[rsm_webgl::gl::ATT_DEPTH_STENCIL]
+                    .as_ref()
+                    .or(f.att[rsm_webgl::gl::ATT_DEPTH].as_ref())
+                    .or(f.att[rsm_webgl::gl::ATT_STENCIL].as_ref());
+                let mut dsv = None;
+                let (mut has_depth, mut has_stencil) = (false, false);
+                if let Some(a) = ds {
+                    let serial = a.serial();
+                    if let Some(g) = self.texs.get(&serial)
+                        && st_is_depth(g.storage)
+                    {
+                        dsv = Some(io(self.dev.dsv(&g.tex, 0, 0))?);
+                        has_depth = f.att[rsm_webgl::gl::ATT_STENCIL].is_none();
+                        has_stencil = f.att[rsm_webgl::gl::ATT_DEPTH].is_none() && g.storage == Storage::Depth24Stencil8;
+                    }
+                }
+                Ok(Some(Target { rtvs, dsv, w, h, has_depth, has_stencil, no_alpha: false }))
+            }
+        }
+    }
+
+    fn view_rtv(&mut self, a: &Attachment) -> Result<Option<d3d::Rtv>, Lost> {
+        let (serial, level, layer) = match a {
+            Attachment::Texture { tex, target, level, .. } => {
+                self.ensure_texture(tex)?;
+                (tex.borrow().track.serial, *level, face(*target))
+            }
+            Attachment::Renderbuffer(r) => (r.borrow().track.serial, 0, 0),
+        };
+        let Some(g) = self.texs.get(&serial) else { return Ok(None) };
+        if st_is_depth(g.storage) || level >= g.levels {
+            return Ok(None);
+        }
+        Ok(Some(io(self.dev.rtv(&g.tex, level, if g.cube { layer } else { 0 }))?))
+    }
+
+    fn blend_state(&mut self, descs: Vec<BlendDesc>) -> Result<&d3d::BlendState, Lost> {
+        if !self.blends.contains_key(&descs) {
+            if self.blends.len() > 4096 {
+                self.blends.clear();
+            }
+            let s = io(self.dev.blend_state(&descs))?;
+            self.blends.insert(descs.clone(), s);
+        }
+        Ok(&self.blends[&descs])
+    }
+
+    fn clear(&mut self, mask: u32) -> Result<(), Lost> {
+        let Some(t) = self.target()? else { return Ok(()) };
+        let st = &self.st;
+        let (scissor_test, scissor, depth_mask, swm, clear_stencil, clear_depth) =
+            (st.caps.scissor_test, st.scissor, st.depth_mask, st.stencil[0].write_mask, st.clear_stencil, st.clear_depth);
+        let color = mask & COLOR_BUFFER_BIT != 0;
+        let depth = mask & DEPTH_BUFFER_BIT != 0 && t.has_depth;
+        let stencil = mask & STENCIL_BUFFER_BIT != 0 && t.has_stencil;
+        let full = !st.caps.scissor_test
+            || (st.scissor[0] <= 0
+                && st.scissor[1] <= 0
+                && st.scissor[0] as i64 + st.scissor[2] as i64 >= t.w as i64
+                && st.scissor[1] as i64 + st.scissor[3] as i64 >= t.h as i64);
+        let cm = st.color_mask;
+        let mut cc = st.clear_color;
+        if t.no_alpha {
+            cc[3] = 1.0;
+        }
+        let color_full = cm[0] && cm[1] && cm[2] && (cm[3] || t.no_alpha);
+        let stencil_full = st.stencil[0].write_mask & 0xff == 0xff;
+        if full && (!color || color_full) && (!depth || st.depth_mask) && (!stencil || stencil_full) {
+            if color {
+                for r in t.rtvs.iter().flatten() {
+                    self.dev.clear(r, cc);
+                }
+            }
+            if let Some(d) = &t.dsv {
+                self.dev.clear_depth(d, (depth && st.depth_mask).then_some(st.clear_depth), stencil.then_some(st.clear_stencil as u8));
+            }
+            return Ok(());
+        }
+        // Con tijera o mascaras: un triangulo que cubre el destino.
+        if self.clear.is_none() {
+            let vs = d3d::compile(CLEAR_HLSL, "vs", d3d::Stage::Vertex).map_err(Lost)?;
+            let ps = d3d::compile(CLEAR_HLSL, "ps", d3d::Stage::Pixel).map_err(Lost)?;
+            let cb = io(self.dev.buffer(32, BufferKind::Constant))?;
+            self.clear = Some(ClearProg { vs: io(self.dev.vertex_shader(&vs))?, ps: io(self.dev.pixel_shader(&ps))?, cb });
+        }
+        let mut cbd = Vec::with_capacity(32);
+        for v in cc.iter().chain(&[clear_depth, 0.0, 0.0, 0.0]) {
+            cbd.extend_from_slice(&v.to_le_bytes());
+        }
+        let mask_bits = if color { (cm[0] as u8) | (cm[1] as u8) << 1 | (cm[2] as u8) << 2 | ((cm[3] && !t.no_alpha) as u8) << 3 } else { 0 };
+        let bd = BlendDesc {
+            enable: false,
+            src: BlendFactor::One,
+            dst: BlendFactor::Zero,
+            op: BlendOp::Add,
+            src_a: BlendFactor::One,
+            dst_a: BlendFactor::Zero,
+            op_a: BlendOp::Add,
+            mask: mask_bits,
+        };
+        let n = t.rtvs.len().max(1);
+        self.blend_state(vec![bd; n])?;
+        let keep = StencilFace {
+            fail: StencilOp::Keep,
+            depth_fail: StencilOp::Keep,
+            pass: if stencil { StencilOp::Replace } else { StencilOp::Keep },
+            func: Compare::Always,
+        };
+        let dd = DepthDesc {
+            depth_test: depth,
+            depth_write: depth && depth_mask,
+            depth_func: Compare::Always,
+            stencil,
+            read_mask: 0xff,
+            write_mask: swm as u8,
+            front: keep,
+            back: keep,
+        };
+        let ds = self.depth_state(dd)?;
+        let rs = self.raster_state(Cull::None, false, 0, 0.0, scissor_test)?;
+        let cp = self.clear.as_ref().expect("creado");
+        io(self.dev.write_buffer(&cp.cb, 0, &cbd))?;
+        let rtv_refs: Vec<Option<&d3d::Rtv>> = t.rtvs.iter().map(|r| if color { r.as_ref() } else { None }).collect();
+        let draw = d3d::Draw {
+            rtvs: &rtv_refs,
+            dsv: t.dsv.as_ref(),
+            viewport: [0.0, 0.0, t.w as f32, t.h as f32, 0.0, 1.0],
+            scissor,
+            blend: &self.blends[&vec![bd; n]],
+            blend_factor: [0.0; 4],
+            depth: &self.depths[&ds],
+            stencil_ref: clear_stencil as u32,
+            raster: &self.rasters[&rs],
+            vs: &cp.vs,
+            ps: &cp.ps,
+            layout: None,
+            cbuffers: &[Some(&cp.cb)],
+            vs_textures: &[],
+            ps_textures: &[],
+            vertex_buffers: &[],
+            index: None,
+            topology: Topology::Triangles,
+            call: Call::Draw { count: 3, first: 0, instances: 1 },
+        };
+        io(self.dev.draw(&draw))
+    }
+
+    fn depth_state(&mut self, d: DepthDesc) -> Result<DepthDesc, Lost> {
+        if !self.depths.contains_key(&d) {
+            if self.depths.len() > 4096 {
+                self.depths.clear();
+            }
+            let s = io(self.dev.depth_state(&d))?;
+            self.depths.insert(d, s);
+        }
+        Ok(d)
+    }
+
+    fn raster_state(&mut self, cull: Cull, front_ccw: bool, bias: i32, slope: f32, scissor: bool) -> Result<(Cull, bool, i32, u32, bool), Lost> {
+        let key = (cull, front_ccw, bias, slope.to_bits(), scissor);
+        if !self.rasters.contains_key(&key) {
+            if self.rasters.len() > 4096 {
+                self.rasters.clear();
+            }
+            let s = io(self.dev.raster_state(&RasterDesc { cull, front_ccw, depth_bias: bias, slope_bias: slope, scissor, multisample: false }))?;
+            self.rasters.insert(key, s);
+        }
+        Ok(key)
+    }
+
+    fn sampler_for(&mut self, t: &TextureObj, levels: u32) -> Result<(u32, u32, u32, u32, u32, u32), Lost> {
+        let key = (t.min_filter, t.mag_filter, t.wrap_s, t.wrap_t, t.anisotropy.to_bits(), levels);
+        if !self.samplers.contains_key(&key) {
+            let (min_linear, mip) = match t.min_filter {
+                NEAREST => (false, None),
+                LINEAR => (true, None),
+                NEAREST_MIPMAP_NEAREST => (false, Some(false)),
+                LINEAR_MIPMAP_NEAREST => (true, Some(false)),
+                NEAREST_MIPMAP_LINEAR => (false, Some(true)),
+                _ => (true, Some(true)),
+            };
+            let addr = |w: u32| match w {
+                REPEAT => Address::Wrap,
+                MIRRORED_REPEAT => Address::Mirror,
+                _ => Address::Clamp,
+            };
+            let d = SamplerDesc {
+                min_linear,
+                mag_linear: t.mag_filter == LINEAR,
+                mip_linear: mip,
+                address: [addr(t.wrap_s), addr(t.wrap_t), Address::Clamp],
+                anisotropy: t.anisotropy as u32,
+                min_lod: 0.0,
+                max_lod: levels.saturating_sub(1) as f32,
+                compare: None,
+            };
+            let s = io(self.dev.sampler(&d))?;
+            if self.samplers.len() > 4096 {
+                self.samplers.clear();
+            }
+            self.samplers.insert(key, s);
+        }
+        Ok(key)
+    }
+
+    fn program(&mut self, lp: &LinkedProgram) -> Result<bool, Lost> {
+        if let Some(p) = self.progs.get(&lp.serial) {
+            return Ok(p.is_some());
+        }
+        let built = (|| -> Result<GpuProg, String> {
+            let out = hlsl::emit(&lp.prog)?;
+            let vs = d3d::compile(&out.vs, hlsl::VS_ENTRY, d3d::Stage::Vertex)?;
+            let ps = d3d::compile(&out.ps, hlsl::PS_ENTRY, d3d::Stage::Pixel)?;
+            let vs = self.dev.vertex_shader(&vs).map_err(|e| e.to_string())?;
+            let ps = self.dev.pixel_shader(&ps).map_err(|e| e.to_string())?;
+            let cb = self.dev.buffer(lp.prog.regs.max(1) * 16, BufferKind::Constant).map_err(|e| e.to_string())?;
+            Ok(GpuProg { vs, ps, cb, cb_version: None, layouts: HashMap::new() })
+        })();
+        let ok = match built {
+            Ok(p) => Some(p),
+            Err(e) => {
+                if self.errors.len() < 64 {
+                    self.errors.push(e);
+                }
+                None
+            }
+        };
+        let r = ok.is_some();
+        self.progs.insert(lp.serial, ok);
+        Ok(r)
+    }
+
+    fn gpu_buffer(&mut self, serial: u64, index: bool) -> Result<Option<&d3d::Buffer>, Lost> {
+        let Some(g) = self.bufs.get_mut(&serial) else { return Ok(None) };
+        if g.data.is_empty() {
+            return Ok(None);
+        }
+        let (slot, dirty, kind) = if index { (&mut g.ib, &mut g.ib_dirty, BufferKind::Index) } else { (&mut g.vb, &mut g.vb_dirty, BufferKind::Vertex) };
+        if slot.is_none() {
+            *slot = Some(io(self.dev.buffer(g.data.len() as u32, kind))?);
+            *dirty = true;
+        }
+        if *dirty {
+            let b = slot.as_ref().expect("creado");
+            let mut padded = g.data.clone();
+            padded.resize(b.size() as usize, 0);
+            io(self.dev.write_buffer(b, 0, &padded))?;
+            *dirty = false;
+        }
+        Ok(slot.as_ref())
+    }
+
+    fn draw(&mut self, mode: u32, info: DrawInfo, elements: Option<(u32, u32)>, first: u32, count: u32) -> Result<(), Lost> {
+        let Some((lo, hi)) = info.vertices else { return Ok(()) };
+        let _ = lo;
+        let Some(l) = self.st.current_linked() else { return Ok(()) };
+        let lp = l.borrow();
+        if !self.program(&lp)? {
+            return Ok(());
+        }
+        let Some(t) = self.target()? else { return Ok(()) };
+        let st = &self.st;
+        // Cara a eliminar.
+        let tri = matches!(mode, TRIANGLES | TRIANGLE_STRIP | TRIANGLE_FAN);
+        let cull = if st.caps.cull_face {
+            match st.cull_face {
+                FRONT => Cull::Front,
+                BACK => Cull::Back,
+                _ if tri => return Ok(()),
+                _ => Cull::None,
+            }
+        } else {
+            Cull::None
+        };
+        // Atributos.
+        let prog = lp.prog.clone();
+        let vao = st.current_vao();
+        let v = vao.borrow();
+        let mut elems: Vec<(u32, VertexFormat, u32)> = Vec::new();
+        enum Src {
+            Buf(u64, u32, u32),
+            Temp(Vec<u8>, u32),
+            Generic(u32),
+        }
+        let mut sources: Vec<(u32, Src)> = Vec::new();
+        for a in &prog.attribs {
+            let span = match a.var.ty.kind {
+                Kind::Mat(c, _) => c as u32,
+                _ => 1,
+            };
+            for loc in a.location..a.location + span {
+                let at = &v.attribs[loc as usize];
+                if !at.enabled {
+                    elems.push((loc, VertexFormat::F32(4), 0));
+                    sources.push((loc, Src::Generic(loc)));
+                    continue;
+                }
+                let Some(b) = &at.buffer else { return Ok(()) };
+                let serial = b.borrow().track.serial;
+                match vertex_format(at.ty, at.size, at.normalized) {
+                    Some(f) => {
+                        elems.push((loc, f, at.divisor));
+                        sources.push((loc, Src::Buf(serial, at.eff_stride(), at.offset)));
+                    }
+                    None => {
+                        // Conversion a reales del rango que se lee.
+                        let n = (info.instances.max(1) - 1).checked_div(at.divisor).map_or(hi + 1, |k| k + 1);
+                        let data = self.bufs.get(&serial).map(|g| g.data.as_slice()).unwrap_or(&[]);
+                        let tb = rsm_webgl::gl::type_bytes(at.ty) as usize;
+                        let mut out = Vec::with_capacity(n as usize * at.size as usize * 4);
+                        for i in 0..n as usize {
+                            let base = at.offset as usize + i * at.eff_stride() as usize;
+                            for c in 0..at.size as usize {
+                                out.extend_from_slice(&component(data, base + c * tb, at.ty, at.normalized).to_le_bytes());
+                            }
+                        }
+                        elems.push((loc, VertexFormat::F32(at.size), at.divisor));
+                        sources.push((loc, Src::Temp(out, at.size as u32 * 4)));
+                    }
+                }
+            }
+        }
+        let generic_bytes: Vec<u8> = st.generic.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+        drop(v);
+        // Indices y topologia.
+        let mut topology = match mode {
+            POINTS => Topology::Points,
+            LINES => Topology::Lines,
+            LINE_STRIP | LINE_LOOP => Topology::LineStrip,
+            TRIANGLE_STRIP => Topology::TriangleStrip,
+            _ => Topology::Triangles,
+        };
+        let mut temp_index: Option<(Vec<u8>, bool)> = None;
+        let mut index_src: Option<(u64, bool, u32)> = None;
+        let mut call = Call::Draw { count, first, instances: info.instances };
+        let source_indices = |me: &Self| -> Vec<u32> {
+            match elements {
+                None => (first..first + count).collect(),
+                Some((ty, off)) => {
+                    let eb = me.st.current_vao().borrow().element.clone();
+                    let Some(eb) = eb else { return Vec::new() };
+                    let serial = eb.borrow().track.serial;
+                    let data = me.bufs.get(&serial).map(|g| g.data.as_slice()).unwrap_or(&[]);
+                    let tb = rsm_webgl::gl::type_bytes(ty) as usize;
+                    (0..count as usize)
+                        .map(|i| {
+                            let p = off as usize + i * tb;
+                            match tb {
+                                1 => data.get(p).copied().unwrap_or(0) as u32,
+                                2 => data.get(p..p + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as u32),
+                                _ => data.get(p..p + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                            }
+                        })
+                        .collect()
+                }
+            }
+        };
+        if mode == TRIANGLE_FAN || mode == LINE_LOOP {
+            let src = source_indices(self);
+            let mut list: Vec<u32> = Vec::new();
+            if mode == TRIANGLE_FAN {
+                for i in 1..src.len().saturating_sub(1) {
+                    list.extend_from_slice(&[src[0], src[i], src[i + 1]]);
+                }
+                topology = Topology::Triangles;
+            } else {
+                list.extend_from_slice(&src);
+                if let Some(f) = src.first()
+                    && src.len() > 1
+                {
+                    list.push(*f);
+                }
+            }
+            if list.is_empty() {
+                return Ok(());
+            }
+            call = Call::Indexed { count: list.len() as u32, first: 0, instances: info.instances };
+            temp_index = Some((list.iter().flat_map(|x| x.to_le_bytes()).collect(), true));
+        } else if let Some((ty, off)) = elements {
+            if ty == UNSIGNED_BYTE {
+                let src = source_indices(self);
+                temp_index = Some((src.iter().flat_map(|x| (*x as u16).to_le_bytes()).collect(), false));
+                call = Call::Indexed { count, first: 0, instances: info.instances };
+            } else {
+                let eb = self.st.current_vao().borrow().element.clone();
+                let Some(eb) = eb else { return Ok(()) };
+                let serial = eb.borrow().track.serial;
+                index_src = Some((serial, ty == UNSIGNED_INT, off));
+                call = Call::Indexed { count, first: 0, instances: info.instances };
+            }
+        }
+        // Buffers de Direct3D (creados antes de tomar referencias).
+        let mut temps: Vec<d3d::Buffer> = Vec::new();
+        let generic_buf = io(self.dev.buffer(generic_bytes.len() as u32, BufferKind::Vertex))?;
+        io(self.dev.write_buffer(&generic_buf, 0, &generic_bytes))?;
+        for (_, s) in &sources {
+            match s {
+                Src::Buf(serial, ..) => {
+                    self.gpu_buffer(*serial, false)?;
+                }
+                Src::Temp(d, _) => {
+                    let b = io(self.dev.buffer(d.len().max(4) as u32, BufferKind::Vertex))?;
+                    let mut pd = d.clone();
+                    pd.resize(b.size() as usize, 0);
+                    io(self.dev.write_buffer(&b, 0, &pd))?;
+                    temps.push(b);
+                }
+                Src::Generic(_) => {}
+            }
+        }
+        let temp_ib = match &temp_index {
+            Some((d, _)) => {
+                let b = io(self.dev.buffer(d.len().max(4) as u32, BufferKind::Index))?;
+                let mut pd = d.clone();
+                pd.resize(b.size() as usize, 0);
+                io(self.dev.write_buffer(&b, 0, &pd))?;
+                Some(b)
+            }
+            None => None,
+        };
+        if let Some((serial, ..)) = index_src {
+            self.gpu_buffer(serial, true)?;
+        }
+        // Estados.
+        let st = &self.st;
+        let n_rt = t.rtvs.len().max(1);
+        let mut mask = (st.color_mask[0] as u8) | (st.color_mask[1] as u8) << 1 | (st.color_mask[2] as u8) << 2 | (st.color_mask[3] as u8) << 3;
+        if t.no_alpha {
+            mask &= 0x7;
+        }
+        let bd = BlendDesc {
+            enable: st.caps.blend,
+            src: blend_factor(st.blend_func[0]),
+            dst: blend_factor(st.blend_func[1]),
+            op: blend_op(st.blend_eq[0]),
+            src_a: blend_factor(st.blend_func[2]),
+            dst_a: blend_factor(st.blend_func[3]),
+            op_a: blend_op(st.blend_eq[1]),
+            mask,
+        };
+        let const_alpha = st.blend_func.iter().any(|f| matches!(*f, CONSTANT_ALPHA | ONE_MINUS_CONSTANT_ALPHA));
+        let bc = st.blend_color;
+        let blend_factor_v = if const_alpha { [bc[3]; 4] } else { bc };
+        let face_desc = |f: &rsm_webgl::gl::StencilFace| StencilFace {
+            fail: stencil_op(f.fail),
+            depth_fail: stencil_op(f.zfail),
+            pass: stencil_op(f.zpass),
+            func: compare(f.func),
+        };
+        let stencil_on = st.caps.stencil_test && t.has_stencil;
+        // El frente de GL (con la y invertida) se ve al reves en Direct3D.
+        let front_ccw = st.front_face == CW;
+        let (front, back) = (face_desc(&st.stencil[0]), face_desc(&st.stencil[1]));
+        let dd = DepthDesc {
+            depth_test: st.caps.depth_test && t.has_depth,
+            depth_write: st.depth_mask,
+            depth_func: compare(st.depth_func),
+            stencil: stencil_on,
+            read_mask: st.stencil[0].value_mask as u8,
+            write_mask: st.stencil[0].write_mask as u8,
+            front,
+            back,
+        };
+        let stencil_ref = st.stencil[0].reference.clamp(0, 255) as u32;
+        let (bias, slope) = if st.caps.polygon_offset_fill { (st.polygon_offset[1] as i32, st.polygon_offset[0]) } else { (0, 0.0) };
+        let scissor_on = st.caps.scissor_test;
+        let scissor = st.scissor;
+        let vp = st.viewport;
+        let viewport = [vp[0] as f32, vp[1] as f32, vp[2] as f32, vp[3] as f32, st.depth_range[0], st.depth_range[1]];
+        let dr = [st.depth_range[0], st.depth_range[1], st.depth_range[1] - st.depth_range[0], 0.0];
+        let dr_bytes: Vec<u8> = dr.iter().flat_map(|f| f.to_le_bytes()).collect();
+        io(self.dev.write_buffer(&self.dr_cb, 0, &dr_bytes))?;
+        let dkey = self.depth_state(dd)?;
+        let rkey = self.raster_state(cull, front_ccw, bias, slope, scissor_on)?;
+        self.blend_state(vec![bd; n_rt])?;
+        // Texturas.
+        let mut tex_keys: [Vec<TexKey>; 2] = [Vec::new(), Vec::new()];
+        for (leaf, u) in prog.uniforms.iter().enumerate() {
+            let Kind::Sampler(s) = u.var.ty.kind else { continue };
+            let cube = s.dim == rsm_webgl::glsl::ir::Dim::Cube;
+            for (stage, slot) in [(0, u.slot_vs), (1, u.slot_fs)] {
+                let Some(slot) = slot else { continue };
+                for e in 0..u.var.size {
+                    let unit = lp.samplers[leaf][e as usize] as usize;
+                    let tex = self.st.units.get(unit).and_then(|x| x[cube as usize].clone());
+                    let entry = match tex {
+                        Some(t) if t.borrow().sampling_complete(&self.st.exts) => {
+                            self.ensure_texture(&t)?;
+                            let tt = t.borrow();
+                            let serial = tt.track.serial;
+                            let levels = self.texs.get(&serial).map_or(1, |g| g.levels.min(tt.complete_levels().max(1)));
+                            let skey = self.sampler_for(&tt, levels)?;
+                            Some((serial, Some(skey), cube))
+                        }
+                        _ => Some((0, None, cube)),
+                    };
+                    let i = (slot + e) as usize;
+                    let v = &mut tex_keys[stage];
+                    if v.len() <= i {
+                        v.resize(i + 1, None);
+                    }
+                    v[i] = entry;
+                }
+            }
+        }
+        let default_sampler_key = {
+            let dummy = TextureObj {
+                min_filter: NEAREST,
+                mag_filter: NEAREST,
+                wrap_s: CLAMP_TO_EDGE,
+                wrap_t: CLAMP_TO_EDGE,
+                wrap_r: CLAMP_TO_EDGE,
+                ..TextureObj::new(rsm_webgl_dummy_track())
+            };
+            self.sampler_for(&dummy, 1)?
+        };
+        // Uniformes.
+        {
+            let gp = self.progs.get_mut(&lp.serial).and_then(|p| p.as_mut()).expect("programa creado");
+            if gp.cb_version != Some(lp.version) {
+                let mut bytes: Vec<u8> = lp.regs.iter().flat_map(|w| w.to_le_bytes()).collect();
+                bytes.resize(gp.cb.size() as usize, 0);
+                io(self.dev.write_buffer(&gp.cb, 0, &bytes))?;
+                gp.cb_version = Some(lp.version);
+            }
+        }
+        // Disposicion de entrada.
+        let layout_key = elems.clone();
+        {
+            let gp = self.progs.get_mut(&lp.serial).and_then(|p| p.as_mut()).expect("programa creado");
+            if !elems.is_empty() && !gp.layouts.contains_key(&layout_key) {
+                let ie: Vec<d3d::InputElement> =
+                    elems.iter().map(|(loc, f, div)| d3d::InputElement { location: *loc, format: *f, slot: *loc, offset: 0, divisor: *div }).collect();
+                let l = io(self.dev.input_layout(&gp.vs, &ie))?;
+                gp.layouts.insert(layout_key.clone(), l);
+            }
+        }
+        // Referencias para la llamada.
+        let gp = self.progs.get(&lp.serial).and_then(|p| p.as_ref()).expect("programa creado");
+        let mut vbs: Vec<Option<(&d3d::Buffer, u32, u32)>> = vec![None; 16];
+        let mut ti = 0;
+        for (loc, s) in &sources {
+            let b = match s {
+                Src::Buf(serial, stride, off) => self.bufs.get(serial).and_then(|g| g.vb.as_ref()).map(|b| (b, *stride, *off)),
+                Src::Temp(_, stride) => {
+                    let b = &temps[ti];
+                    ti += 1;
+                    Some((b, *stride, 0))
+                }
+                Src::Generic(l) => Some((&generic_buf, 0, l * 16)),
+            };
+            match b {
+                Some(b) => vbs[*loc as usize] = Some(b),
+                None => return Ok(()),
+            }
+        }
+        while vbs.last().is_some_and(|x| x.is_none()) && vbs.len() > 1 {
+            vbs.pop();
+        }
+        let index = match (&temp_ib, &temp_index, index_src) {
+            (Some(b), Some((_, wide)), _) => Some(d3d::IndexBinding { buffer: b, wide: *wide, offset: 0 }),
+            (_, _, Some((serial, wide, off))) => match self.bufs.get(&serial).and_then(|g| g.ib.as_ref()) {
+                Some(b) => Some(d3d::IndexBinding { buffer: b, wide, offset: off }),
+                None => return Ok(()),
+            },
+            _ => None,
+        };
+        let tex_refs = |keys: &Vec<TexKey>| -> Vec<(Option<&d3d::Srv>, Option<&d3d::Sampler>)> {
+            keys.iter()
+                .map(|k| match k {
+                    Some((serial, Some(sk), _)) if *serial != 0 => {
+                        let srv = self.texs.get(serial).and_then(|g| g.srv.as_ref());
+                        (srv, self.samplers.get(sk))
+                    }
+                    Some((_, _, cube)) => {
+                        let b = if *cube { &self.black_cube } else { &self.black_2d };
+                        (b.srv.as_ref(), self.samplers.get(&default_sampler_key))
+                    }
+                    None => (None, None),
+                })
+                .collect()
+        };
+        let vs_tex = tex_refs(&tex_keys[0]);
+        let ps_tex = tex_refs(&tex_keys[1]);
+        let rtv_refs: Vec<Option<&d3d::Rtv>> = t.rtvs.iter().map(|r| r.as_ref()).collect();
+        let draw = d3d::Draw {
+            rtvs: &rtv_refs,
+            dsv: t.dsv.as_ref(),
+            viewport,
+            scissor: if scissor_on { scissor } else { [0, 0, t.w as i32, t.h as i32] },
+            blend: &self.blends[&vec![bd; n_rt]],
+            blend_factor: blend_factor_v,
+            depth: &self.depths[&dkey],
+            stencil_ref,
+            raster: &self.rasters[&rkey],
+            vs: &gp.vs,
+            ps: &gp.ps,
+            layout: gp.layouts.get(&layout_key),
+            cbuffers: &[Some(&gp.cb), Some(&self.dr_cb)],
+            vs_textures: &vs_tex,
+            ps_textures: &ps_tex,
+            vertex_buffers: &vbs,
+            index,
+            topology,
+            call,
+        };
+        io(self.dev.draw(&draw))
+    }
+
+    /// `readPixels`: rectangulo del destino de lectura en su almacenamiento (lo de fuera, cero).
+    pub fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<ReadBack> {
+        if self.lost.is_some() || w == 0 || h == 0 {
+            return None;
+        }
+        let (serial, level, layer) = self.read_source()?;
+        let (tex, storage) = if serial == 0 {
+            (&self.default_color.as_ref()?.tex, Storage::Rgba8)
+        } else {
+            let g = self.texs.get(&serial)?;
+            (&g.tex, g.storage)
+        };
+        let bpp = storage.bytes() as usize;
+        let mut out = vec![0u8; (w as usize).checked_mul(h as usize)?.checked_mul(bpp)?];
+        let (tw, th) = ((tex.desc().width >> level).max(1) as i64, (tex.desc().height >> level).max(1) as i64);
+        let x0 = (x as i64).max(0);
+        let y0 = (y as i64).max(0);
+        let x1 = (x as i64 + w as i64).min(tw);
+        let y1 = (y as i64 + h as i64).min(th);
+        if x1 > x0 && y1 > y0 {
+            let rect = [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32];
+            let data = self.dev.read_texture(tex, level, layer, rect).ok()?;
+            let row = rect[2] as usize * bpp;
+            for r in 0..rect[3] as usize {
+                let dst_row = (y0 - y as i64) as usize + r;
+                let dst = dst_row * w as usize * bpp + (x0 - x as i64) as usize * bpp;
+                out[dst..dst + row].copy_from_slice(&data[r * row..(r + 1) * row]);
+            }
+        }
+        Some(ReadBack { width: w, height: h, storage, data: out })
+    }
+
+    /// Contenido del lienzo por defecto (RGBA8, abajo primero). Sin `preserveDrawingBuffer` se
+    /// borra despues, como al presentar.
+    pub fn frame(&mut self) -> Option<ReadBack> {
+        let r = self.frame_rows(0, self.st.height);
+        self.end_frame();
+        r
+    }
+
+    /// Filas `[y, y + h)` del lienzo por defecto (recortadas a su alto).
+    pub fn frame_rows(&mut self, y: u32, h: u32) -> Option<ReadBack> {
+        if self.lost.is_some() {
+            return None;
+        }
+        let (w, th) = (self.st.width, self.st.height);
+        let h = h.min(th.saturating_sub(y));
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let c = self.default_color.as_ref()?;
+        let data = self.dev.read_texture(&c.tex, 0, 0, [0, y, w, h]).ok()?;
+        Some(ReadBack { width: w, height: h, storage: Storage::Rgba8, data })
+    }
+
+    /// Fin de la presentacion: sin `preserveDrawingBuffer`, el lienzo se borra.
+    pub fn end_frame(&mut self) {
+        let Some(c) = self.default_color.as_ref() else { return };
+        if !self.st.attrs.preserve_drawing_buffer {
+            if let Ok(rtv) = self.dev.rtv(&c.tex, 0, 0) {
+                self.dev.clear(&rtv, [0.0, 0.0, 0.0, if self.st.attrs.alpha { 0.0 } else { 1.0 }]);
+            }
+            if let Some(d) = &self.default_depth
+                && let Ok(v) = self.dev.dsv(d, 0, 0)
+            {
+                self.dev.clear_depth(&v, Some(1.0), Some(0));
+            }
+        }
+    }
+}
+
+fn rsm_webgl_dummy_track() -> rsm_webgl::gl::Track {
+    rsm_webgl::gl::Track::detached()
+}
+
+fn st_is_depth(s: Storage) -> bool {
+    matches!(s, Storage::Depth16 | Storage::Depth24Stencil8)
+}
+
+fn face(target: u32) -> u32 {
+    rsm_webgl::gl::face_index(target) as u32
+}
+
+fn short(c: &Cmd) -> String {
+    let s = format!("{c:?}");
+    s.chars().take(120).collect()
+}
