@@ -40,6 +40,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::StopFind { page: 1, action: StopFindAction::Clear },
         ToRenderer::Zoom { page: 1, factor: 1.25 },
         ToRenderer::Stop { page: 1 },
+        ToRenderer::TestEval { page: 1, code: "document.title".into() },
         ToRenderer::Edit { page: 1, command: EditCommand::Paste, command_id: 7, text: Some("x".into()) },
         ToRenderer::FontData { file: 2, shared: Some((0x44, 1234)) },
         ToRenderer::DialogReply { page: 1, dialog: 1, accepted: true, text: None },

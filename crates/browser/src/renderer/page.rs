@@ -1001,6 +1001,16 @@ impl PageEngine for Engine {
     fn stop(&mut self, host: &mut dyn EngineHost) {
         self.page.stop(&mut Bridge(host));
     }
+    fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {
+        use rsm_engine::host::Host as _;
+        let (level, text) = match self.page.eval(&mut Bridge(host), code) {
+            Some(Ok(v)) => (e::ConsoleLevel::Log, format!("[js] {v}")),
+            Some(Err(x)) => (e::ConsoleLevel::Error, format!("[js] {x}")),
+            None => (e::ConsoleLevel::Warn, "[js] el documento no ejecuta scripts".to_string()),
+        };
+        Bridge(host).console(level, &text, "", 0);
+        self.after(host);
+    }
     fn freeze(&mut self, host: &mut dyn EngineHost) -> bool {
         let ok = self.page.freeze(&mut Bridge(host));
         self.flush(host);

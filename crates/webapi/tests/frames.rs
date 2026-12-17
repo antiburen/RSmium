@@ -3,6 +3,7 @@
 
 mod common;
 use common::*;
+use rsm_webapi::{FetchRequest, RequestId, ResponseHead};
 
 #[test]
 fn blank_frames_are_reachable_synchronously() {
@@ -205,4 +206,21 @@ fn frames_by_index_and_name() {
         throws(() => hijo.document, 'SecurityError');
         "#,
     );
+}
+
+#[test]
+fn un_marco_en_blanco_no_roba_las_importaciones_de_la_pagina() {
+    // El documento en blanco comparte runtime con la pagina: crearlo no debe cambiar quien
+    // atiende `import()` (antes los modulos fallaban con "Failed to fetch module").
+    let (mut w, sh) = window();
+    js(&mut w, "const f = document.createElement('iframe'); document.body.append(f); f.contentWindow.document; import('./m.js').then(m => { window.v = m.v; }, e => { window.v = 'error ' + e.message; }); 1");
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    let (id, r) = reqs.iter().find(|r| r.1.url.ends_with("/m.js")).cloned().expect("la peticion del modulo llega al Host de la pagina");
+    let head = ResponseHead { url: r.url, status: 200, status_text: "OK".into(), headers: vec![("content-type".into(), "text/javascript".into())], response_type: "basic".into(), redirected: false };
+    w.fetch_response(id, &head);
+    w.fetch_data(id, b"export const v = 7;");
+    w.fetch_finished(id, true);
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "String(window.v)"), "7");
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
 }

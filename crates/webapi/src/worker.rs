@@ -852,6 +852,11 @@ fn child(cx: &Cx) -> Option<Rc<Child>> {
     cx.wk.child.borrow().clone()
 }
 
+/// Este contexto es un worker.
+pub(crate) fn is_worker(cx: &Cx) -> bool {
+    cx.wk.child.borrow().is_some()
+}
+
 /// Servicios del integrador si este contexto es un worker.
 pub(crate) fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>> {
     child(cx).map(|c| c.services.clone())
@@ -1742,6 +1747,58 @@ fn fetch_sync(child: &Child, url: &str, destination: Destination, mode: &str, cr
             Down::Terminate => {
                 child.shared.closing.store(true, Ordering::SeqCst);
                 return Err(None);
+            }
+            other => child.deferred.borrow_mut().push_back(other),
+        }
+    }
+}
+
+/// Respuesta de una peticion que el worker espero bloqueado (XHR sincrono).
+pub(crate) struct BlockingResponse {
+    pub head: Option<ResponseHead>,
+    pub body: Vec<u8>,
+    pub ok: bool,
+    pub timed_out: bool,
+}
+
+/// Peticion que bloquea el hilo del worker hasta que termina, como pide `XMLHttpRequest` sincrono.
+/// Solo espera en el canal propio del worker (la ventana sigue a lo suyo) y como mucho `limit`;
+/// lo demas que llegue mientras tanto queda para el bucle de eventos. `None` fuera de un worker.
+pub(crate) fn fetch_blocking(cx: &Cx, request: crate::host::FetchRequest, limit: Duration, max_bytes: usize) -> Option<BlockingResponse> {
+    let child = child(cx)?;
+    let id = child.next_id();
+    child.send(Up::Fetch(id, request.into()));
+    let end = std::time::Instant::now() + limit;
+    let mut out = BlockingResponse { head: None, body: Vec::new(), ok: false, timed_out: false };
+    loop {
+        let now = std::time::Instant::now();
+        if child.closing() || now >= end {
+            out.timed_out = now >= end;
+            child.send(Up::Abort(id));
+            return Some(out);
+        }
+        let m = match child.down.recv_timeout((end - now).min(Duration::from_millis(200))) {
+            Ok(m) => m,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Some(out),
+        };
+        match m {
+            Down::Head(i, h) if i == id => out.head = Some(h),
+            Down::Data(i, d) if i == id => {
+                if out.body.len() + d.len() > max_bytes {
+                    child.send(Up::Abort(id));
+                    out.body.clear();
+                    return Some(out);
+                }
+                out.body.extend_from_slice(&d);
+            }
+            Down::Done(i, ok) if i == id => {
+                out.ok = ok && out.head.is_some();
+                return Some(out);
+            }
+            Down::Terminate => {
+                child.shared.closing.store(true, Ordering::SeqCst);
+                return Some(out);
             }
             other => child.deferred.borrow_mut().push_back(other),
         }
