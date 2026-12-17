@@ -1238,6 +1238,9 @@ impl Runtime {
                             }
                         }
                         sync!();
+                        if f.as_obj().is_none_or(|o| self.heap.obj(o).flags & oflags::CALLABLE == 0) {
+                            tri!(Err(self.call_site_not_fn(f)));
+                        }
                         let list = self.stack[args..args + argc as usize].to_vec();
                         reg!(d) = tri!(self.call(f, reg!(b + 1), &list));
                     }

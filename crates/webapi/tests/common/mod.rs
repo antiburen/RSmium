@@ -33,6 +33,8 @@ pub struct Shared {
     pub next_id: Cell<u64>,
     pub seed: Cell<u64>,
     pub threads: Arc<TestThreads>,
+    /// Ultimo estado de cada animacion de `Element.animate()` que se paso al `Host`.
+    pub animations: RefCell<BTreeMap<u64, Option<ScriptAnimation>>>,
     /// Corrientes de IndexedDB enviadas: (contexto, bytes).
     pub idb: RefCell<Vec<(u32, Vec<u8>)>>,
 }
@@ -63,6 +65,9 @@ impl Host for TestHost {
     }
     fn alert(&mut self, message: &str) {
         self.0.alerts.borrow_mut().push(message.to_string());
+    }
+    fn script_animation(&mut self, _doc: &Document, _node: NodeId, id: u64, animation: Option<&ScriptAnimation>) {
+        self.0.animations.borrow_mut().insert(id, animation.cloned());
     }
     fn confirm(&mut self, _message: &str) -> bool {
         true

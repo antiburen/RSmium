@@ -874,6 +874,12 @@ impl View {
         for n in self.shared.forms.borrow().scrollable() {
             add(n, (false, true));
         }
+        // El documento con `overflow: hidden` no lo desplaza la rueda: decide la pagina.
+        let (ox, oy) = self.layout.viewport_overflow();
+        let fixed = |o: rsm_css::values::Overflow| matches!(o, rsm_css::values::Overflow::Hidden | rsm_css::values::Overflow::Clip);
+        if fixed(ox) || fixed(oy) {
+            out.push(OwnWheel { rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32), space: Space::Fixed, axes: (fixed(ox), fixed(oy)) });
+        }
         if self.popup.is_some() {
             out.push(OwnWheel { rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32), space: Space::Fixed, axes: (true, true) });
         }
@@ -941,6 +947,16 @@ impl View {
             }
         }
         moved
+    }
+
+    /// Animacion de `Element.animate()`: se muestrea desde el siguiente fotograma.
+    pub fn script_animation(&mut self, doc: &Document, n: NodeId, id: u64, spec: Option<&rsm_webapi::ScriptAnimation>, now: Instant) {
+        if spec.is_some() {
+            self.flush(doc, now);
+        }
+        let st = state(&self.ui, &self.shared, doc);
+        self.anims.set_scripted(doc, &mut self.styles, &st, (n, id), spec, now);
+        self.animate = true;
     }
 
     /// Hay que seguir pidiendo fotogramas.

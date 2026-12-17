@@ -1170,7 +1170,7 @@ pub(crate) fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()> {
         return Err(v);
     }
     REPORTED.with(|x| x.set(x.get() + 1));
-    let (mut message, source, line, col) = describe(cx, rt, v);
+    let (mut message, source, line, col, stack) = describe_full(cx, rt, v);
     if !message.starts_with("Uncaught") {
         message = format!("Uncaught {message}");
     }
@@ -1199,22 +1199,31 @@ pub(crate) fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()> {
         }
     }
     if !handled && !crate::worker::forward_error(cx, &message, &source, line, col) {
-        cx.host().console(crate::host::ConsoleLevel::Error, &message, &source, line);
+        cx.host().console(crate::host::ConsoleLevel::Error, &console_text(&message, &stack), &source, line);
     }
     Ok(())
 }
 
 /// Mensaje, fuente, linea y columna de un valor lanzado.
 pub(crate) fn describe(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32) {
+    let (m, s, l, c, _) = describe_full(cx, rt, v);
+    (m, s, l, c)
+}
+/// Como [`describe`], con la traza (`    at ...`) si el valor la tiene.
+pub(crate) fn describe_full(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32, String) {
     if cx.obj_data(rt, v).is_some() {
         // Objetos del anfitrion (DOMException): nombre y mensaje por sus getters.
         let n = rt.get_property(v, "name").ok().and_then(|x| rt.value_to_string(x).ok()).unwrap_or_default();
         let m = rt.get_property(v, "message").ok().and_then(|x| rt.value_to_string(x).ok()).unwrap_or_default();
-        return (if m.is_empty() { n } else { format!("{n}: {m}") }, String::new(), 0, 0);
+        return (if m.is_empty() { n } else { format!("{n}: {m}") }, String::new(), 0, 0, String::new());
     }
     let e = rt.to_js_error(v);
     let msg = if e.name.is_empty() { e.message.clone() } else { format!("{}: {}", e.name, e.message) };
-    (msg, e.source, e.line, e.column)
+    (msg, e.source, e.line, e.column, e.stack)
+}
+/// Texto de consola de un error: el mensaje y, debajo, su traza, como en los demas navegadores.
+fn console_text(message: &str, stack: &str) -> String {
+    if stack.is_empty() { message.to_string() } else { format!("{message}\n{stack}") }
 }
 
 // ---- createEvent ----
@@ -1516,8 +1525,8 @@ pub(crate) fn unhandled_rejection(cx: &Cx, rt: &mut Runtime, promise: Value) -> 
     cx.slot_set(rt, ev, "reason", reason)?;
     let g = rt.global_object();
     if dispatch(cx, rt, Tgt::Window, g, ev, d)? {
-        let (msg, src, line, _) = describe(cx, rt, reason);
-        cx.host().console(crate::host::ConsoleLevel::Error, &format!("Uncaught (in promise) {msg}"), &src, line);
+        let (msg, src, line, _, stack) = describe_full(cx, rt, reason);
+        cx.host().console(crate::host::ConsoleLevel::Error, &console_text(&format!("Uncaught (in promise) {msg}"), &stack), &src, line);
     }
     Ok(())
 }
