@@ -67,6 +67,7 @@ Device:: fn create(driver: Driver, video: bool) -> io::Result<Device>
 Device:: fn create_shared_texture(&self, width: u32, height: u32) -> io::Result<SharedTexture>
 Device:: fn create_texture(&self, width: u32, height: u32) -> io::Result<Texture>
 Device:: fn create_video_texture(&self, width: u32, height: u32) -> io::Result<VideoTexture>
+Device:: fn create_video_texture_as(&self, width: u32, height: u32, ten_bit: bool) -> io::Result<VideoTexture>
 Device:: fn depth_state(&self, d: &DepthDesc) -> io::Result<DepthState>
 Device:: fn draw(&self, d: &Draw<'_>) -> io::Result<()>
 Device:: fn draw(&self, program: &Program, src: &Texture, dst: &Texture) -> io::Result<()>
@@ -90,6 +91,7 @@ Device:: fn rtv(&self, t: &Texture, level: u32, layer: u32) -> io::Result<Rtv>
 Device:: fn sampler(&self, d: &SamplerDesc) -> io::Result<Sampler>
 Device:: fn share(d: &super::Device) -> io::Result<Device>
 Device:: fn srv(&self, t: &Texture) -> io::Result<Srv>
+Device:: fn supports_hw_codec(&self, codec: HwCodec) -> bool
 Device:: fn texture(&self, d: TextureDesc) -> io::Result<Texture>
 Device:: fn upload(&self, tex: &Texture, pixels: &[u8], stride: usize) -> io::Result<()>
 Device:: fn upload_rect_shared(&self, tex: &Texture, shm: &crate::ipc::SharedMemory, offset: usize, stride: usize, x: u32, y: u32, w: u32, h: u32) -> io::Result<()>
@@ -115,6 +117,10 @@ Hasher:: fn algorithm(&self) -> HashAlg
 Hasher:: fn finish(self) -> Result<Vec<u8>, CryptoError>
 Hasher:: fn new(alg: HashAlg) -> Result<Hasher, CryptoError>
 Hasher:: fn update(&mut self, data: &[u8])
+HwDecoder:: fn copy_to(&self, dev: &Device, slot: u32, dst: &VideoTexture) -> io::Result<()>
+HwDecoder:: fn decode(&self, slot: u32, buffers: &[(u32, &[u8])]) -> io::Result<()>
+HwDecoder:: fn new(dev: &Device, codec: HwCodec, width: u32, height: u32, surfaces: u32) -> io::Result<HwDecoder>
+HwDecoder:: fn ten_bit(&self) -> bool
 LowMemoryMonitor:: fn is_low(&self) -> io::Result<bool>
 LowMemoryMonitor:: fn new() -> io::Result<LowMemoryMonitor>
 LowMemoryMonitor:: fn wait(&self, timeout: Option<Duration>) -> io::Result<bool>
@@ -198,6 +204,7 @@ VideoFrame:: fn on_gpu(&self) -> bool
 VideoFrame:: fn read_back_gpu(&self, device: &crate::gpu::Device) -> io::Result<(Vec<u8>, u32, u32)>
 VideoFrame:: fn with_data<R>(&self, f: impl FnOnce(&[u8]) -> R) -> io::Result<R>
 VideoTexture:: fn height(&self) -> u32
+VideoTexture:: fn ten_bit(&self) -> bool
 VideoTexture:: fn width(&self) -> u32
 Window:: fn cancel_ime(&self)
 Window:: fn capture(&self) -> io::Result<Image>
@@ -256,6 +263,7 @@ gpu: fn library_steps() -> Vec<(&'static str, String)>
 gpu: use compose::{Compositor, Quad, Source, VideoTexture, yuv_matrix}
 gpu: use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle}
 gpu: use present::{Presenter, SurfaceProducer, SurfaceView, composition_device}
+gpu: use vdec::{HwCodec, HwDecoder, buffer as hw_buffer}
 gpu::compose: Quad.blend: bool
 gpu::compose: Quad.clip: Option<[i32; 4]>
 gpu::compose: Quad.dst: [f32; 4]
@@ -511,6 +519,14 @@ gpu::present: fn composition_device(device: &Device) -> io::Result<()>
 gpu::present: struct Presenter
 gpu::present: struct SurfaceProducer
 gpu::present: struct SurfaceView
+gpu::vdec: HwCodec::HevcMain
+gpu::vdec: HwCodec::HevcMain10
+gpu::vdec: enum HwCodec
+gpu::vdec: struct HwDecoder
+gpu::vdec::buffer: const BITSTREAM: u32
+gpu::vdec::buffer: const INVERSE_QUANTIZATION_MATRIX: u32
+gpu::vdec::buffer: const PICTURE_PARAMETERS: u32
+gpu::vdec::buffer: const SLICE_CONTROL: u32
 impl AsHandle for Process
 impl AsHandle for SandboxedProcess
 impl AsRef<[u8]> for FrozenMemory
@@ -543,6 +559,8 @@ impl From<io::Error> for TlsError
 impl FrozenMemory
 impl HashAlg
 impl Hasher
+impl HwCodec
+impl HwDecoder
 impl LowMemoryMonitor
 impl MediaWriter
 impl Packet

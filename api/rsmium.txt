@@ -77,7 +77,9 @@ Fonts:: fn style(size: f32, bold: bool) -> TextStyle
 GlLink:: fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
 GlLink:: fn supported(&self, page: PageId, doc: DocumentId) -> bool
 GpuHost:: fn crash_for_test(&self)
+GpuHost:: fn crash_log(&self) -> Vec<String>
 GpuHost:: fn dxva_h264(&self) -> bool
+GpuHost:: fn dxva_hevc(&self) -> bool
 GpuHost:: fn enabled(&self) -> bool
 GpuHost:: fn ensure_started(&self)
 GpuHost:: fn epoch(&self) -> u32
@@ -89,6 +91,7 @@ GpuHost:: fn pid(&self) -> Option<u32>
 GpuHost:: fn running(&self) -> bool
 GpuHost:: fn set_enabled(&self, on: bool)
 GpuHost:: fn status(&self) -> GpuStatus
+GpuHost:: fn take_max_wait(&self) -> Duration
 GpuHost:: fn video(&self, m: ToGpu) -> bool
 GpuHost:: fn webgl_available(&self) -> bool
 GpuPending:: fn poll(self, win: &Window) -> PendingState
@@ -140,6 +143,7 @@ MediaHub:: fn extension_processes(&self) -> usize
 MediaHub:: fn extensions(&self) -> bool
 MediaHub:: fn forget_page(&self, page: PageId)
 MediaHub:: fn formats(&self) -> Option<Formats>
+MediaHub:: fn formats_for(&self, incognito: bool) -> Option<Formats>
 MediaHub:: fn gpu_layer(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn gpu_players(&self) -> usize
 MediaHub:: fn housekeeping(&self, now: Instant)
@@ -152,6 +156,7 @@ MediaHub:: fn open_mse(&self, host: u32, page: PageId, id: PlayerId, renderer: A
 MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
 MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)
+MediaHub:: fn refresh_formats(&self)
 MediaHub:: fn set_extensions(&self, on: bool)
 MediaHub:: fn set_gpu(&self, gpu: GpuHost)
 MediaHub:: fn set_gpu_compositing(&self, on: bool)
@@ -297,6 +302,7 @@ Shared:: fn lost(&self)
 Shared:: fn opened(&self, ok: bool)
 Shared:: fn ready(&self)
 Shared:: fn take_ready(&self) -> bool
+Shared:: fn wait_ready(&self, timeout: Duration) -> bool
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
 Tab:: fn can_back(&self) -> bool
@@ -331,6 +337,7 @@ TextEdit:: fn set(&mut self, text: &str)
 TextEdit:: fn undo(&mut self)
 app: App.exiting: bool
 app: App.s: Shared
+app: App.slowest: [Duration; 4]
 app: App.test: Option<crate::testmode::Runner>
 app: App.windows: Vec<BrowserWindow>
 app: ChildLaunch.gpu: Vec<std::ffi::OsString>
@@ -358,7 +365,7 @@ app: Options.urls: Vec<String>
 app: Options.window_size: Option<(u32, u32)>
 app: Shared.custom_profile: bool
 app: Shared.fonts: Arc<FontShare>
-app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub clipboard: bool, pub test: bool, pub window_size: Option<(u32, u32)>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState,
+app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_hevc: bool, pub clipboard: bool, pub test: bool, pub window_size: Option<(u32, u32)>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState,
 app: Shared.incog: Option<NetContext>
 app: Shared.normal: NetContext
 app: Shared.procs: Processes
@@ -935,6 +942,7 @@ host::gpu: AdapterInfo.description: String
 host::gpu: AdapterInfo.device: u32
 host::gpu: AdapterInfo.driver: u64
 host::gpu: AdapterInfo.dxva_h264: bool
+host::gpu: AdapterInfo.dxva_hevc: bool
 host::gpu: AdapterInfo.vendor: u32
 host::gpu: GpuConfig.enabled: bool
 host::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
@@ -950,6 +958,7 @@ host::gpu: const BLOCKLIST: &[(u32, Option<u32>, Option<u64>)]
 host::gpu: const CRASH_WINDOW: Duration
 host::gpu: const HANG_TIMEOUT: Duration
 host::gpu: const MAX_CRASHES: usize
+host::gpu: const PRESENT_TIMEOUT: Duration
 host::gpu: enum GpuStatus
 host::gpu: enum PendingState
 host::gpu: fn driver_text(v: u64) -> String

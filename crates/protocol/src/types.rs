@@ -410,6 +410,9 @@ wire_enum! {
         Volume = 5 { volume: f32, muted: bool },
         /// Si el video se ve: sin verse no se decodifica imagen.
         Visible = 6 { visible: bool },
+        /// Atributo `loop`: al llegar al final, el navegador vuelve al principio por su cuenta
+        /// (sin esperar a la pagina, que puede estar ocupada) y lo avisa con `Looped`.
+        Loop = 7 { on: bool },
     }
 }
 
@@ -431,6 +434,8 @@ wire_enum! {
         Ended = 7 {},
         /// `code` como `MediaError.code` (2 red, 3 decodificacion, 4 fuente no admitida).
         Error = 8 { code: u8, message: String },
+        /// Llego al final con `loop` y ya vuelve a empezar desde 0.
+        Looped = 9 {},
     }
 }
 

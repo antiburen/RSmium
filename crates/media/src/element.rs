@@ -84,6 +84,8 @@ pub enum Command {
     Volume(f64, bool),
     /// Si la imagen se ve.
     Visible(bool),
+    /// Atributo `loop` (el reproductor vuelve solo al principio y avisa con [`Update::Looped`]).
+    Loop(bool),
 }
 
 /// Novedad del reproductor.
@@ -97,6 +99,8 @@ pub enum Update {
     Buffered { ranges: Vec<(i64, i64)>, done: bool },
     Seeked { seq: u32, ticks: i64 },
     Ended,
+    /// El reproductor llego al final con `loop` y ya volvio al principio por su cuenta.
+    Looped,
     /// Codigo de `MediaError` (2 red, 3 decodificacion, 4 fuente no admitida).
     Error { code: u8, message: String },
 }
@@ -659,6 +663,7 @@ impl Element {
                 }
             }
             Update::Ended => self.finish(m, clock),
+            Update::Looped => self.looped(),
             Update::Error { code, message } => self.failed(code, message, m),
         }
     }
@@ -694,6 +699,22 @@ impl Element {
                 self.playing();
             }
         }
+        self.sync();
+    }
+
+    /// Vuelta al principio con `loop` hecha por el reproductor (como un salto a 0 que ya acabo).
+    fn looped(&mut self) {
+        if self.ended || self.seeking || self.paused {
+            return;
+        }
+        let end = if self.duration.is_finite() { self.duration } else { self.position };
+        if end > self.segment {
+            self.played.add(self.segment, end);
+        }
+        (self.position, self.segment) = (0.0, 0.0);
+        self.fire("seeking");
+        self.fire("timeupdate");
+        self.fire("seeked");
         self.sync();
     }
 
@@ -909,7 +930,15 @@ mod tests {
         e.take();
         e.update(Update::Ended, &m, true, Some(10 * TICKS));
         assert_eq!(log(&mut e), ["seeking"]);
-        assert!(!e.paused && !e.ended);
+        assert!(!e.paused && !e.ended);        // La vuelta que hace el reproductor por su cuenta (con la pagina ocupada).
+        let mut e = loaded(&m);
+        e.play(&m, None, true, Some(0));
+        e.take();
+        e.update(Update::Looped, &m, true, Some(0));
+        assert_eq!(log(&mut e), ["seeking", "timeupdate", "seeked"]);
+        assert!(!e.paused && !e.ended && !e.seeking);
+        assert_eq!(e.current_time(Some(TICKS)), 1.0);
+        assert_eq!(e.played(None).iter().collect::<Vec<_>>(), [(0.0, 10.0)]);
     }
 
     #[test]

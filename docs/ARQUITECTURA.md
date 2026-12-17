@@ -6,6 +6,10 @@
   todo lo pide por IPC y el navegador valida cada mensaje como hostil.
 - **Medios** (uno por renderer y perfil de aislamiento, solo mientras hay `<audio>` o `<video>`):
   ejecuta los decodificadores de Media Foundation. Recibe bytes y devuelve fotogramas y muestras.
+- **GPU** (uno por perfil; el de incognito solo al abrir una ventana de incognito; si el usuario no lo
+  apaga): tiene el controlador de la tarjeta grafica, compone las ventanas (DirectComposition) y decodifica
+  video por DXVA (H.264 y HEVC). Sandbox del renderer mas win32k y `registryRead`. Si falla, todo sigue por
+  software; tres caidas lo desactivan hasta reiniciar (`docs/GPU.md`).
 
 Las paginas se pintan en memoria compartida que el navegador compone. Un renderer caido deja
 la pestana en error sin afectar al resto.
