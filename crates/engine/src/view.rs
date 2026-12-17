@@ -84,6 +84,8 @@ pub(crate) struct Shared {
     pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
     pub media: RefCell<crate::media::Medias>,
+    /// Archivos SVG de los que se toman iconos.
+    pub sprites: RefCell<crate::svg::sprites::Sprites>,
     pub shaper: RefCell<Rc<TextShaper>>,
     base: RefCell<Url>,
     urls: RefCell<HashMap<UrlRef, Option<Rc<str>>>>,
@@ -319,6 +321,7 @@ impl View {
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
             media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
+            sprites: RefCell::default(),
             shaper: RefCell::new(shaper.clone()),
             base: RefCell::new(base.clone()),
             urls: RefCell::default(),
