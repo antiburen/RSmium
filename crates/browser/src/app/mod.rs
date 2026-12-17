@@ -212,6 +212,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         None => Profile::memory(),
     };
     let normal = net_context(&profile, false);
+    crate::host::storage_access::load(&profile.settings.permissions, normal.client.cookies());
     let cfg = HostConfig {
         log_console: opts.log_console,
         // En modo de prueba nunca suena nada: el audio va a un sumidero que solo lo mide.
@@ -1225,6 +1226,7 @@ impl App {
             | PageEvent::LoadState { page, .. }
             | PageEvent::FindResult { page, .. }
             | PageEvent::Permission { page, .. }
+            | PageEvent::StorageAccess { page, .. }
             | PageEvent::Clipboard { page, .. }
             | PageEvent::SameDocument { page, .. }
             | PageEvent::TextInput { page, .. }
@@ -1401,6 +1403,16 @@ impl App {
                         self.windows[w].tabs[t].permission = Some(tab::PermissionPrompt { page, request, kind, origin });
                         self.windows[w].redraw();
                     }
+                }
+            }
+            PageEvent::StorageAccess { frame, request, origin, .. } => {
+                // Una pregunta a la vez por pestana: la que llega con otra abierta se deniega.
+                let tb = &mut self.windows[w].tabs[t];
+                if tb.permission.is_some() || tb.dialog.is_some() {
+                    self.s.procs.storage_access_reply(frame, request, None);
+                } else {
+                    tb.permission = Some(tab::PermissionPrompt { page: frame, request, kind: rsm_protocol::PermissionKind::StorageAccess, origin });
+                    self.windows[w].redraw();
                 }
             }
             PageEvent::Clipboard { text, .. } => {
@@ -1727,6 +1739,16 @@ impl App {
                 self.windows[w].focus = Focus::Content;
                 self.windows[w].redraw();
             }
+            Cmd::PermissionReply(g) if self.windows[w].tab().permission.as_ref().is_some_and(|p| p.kind == rsm_protocol::PermissionKind::StorageAccess) => {
+                if let Some(pp) = self.windows[w].tab_mut().permission.take()
+                    && let Some((embedded, top)) = self.s.procs.storage_access_reply(pp.page, pp.request, Some(g))
+                    && !incog
+                {
+                    crate::host::storage_access::remember_access(&mut self.s.profile.settings.permissions, &embedded, &top, Some(g));
+                    self.s.profile.dirty_settings = true;
+                }
+                self.windows[w].redraw();
+            }
             Cmd::PermissionReply(g) => {
                 if let Some(pp) = self.windows[w].tab_mut().permission.take() {
                     self.s.procs.permission_reply(pp.page, pp.request, g);
@@ -1785,6 +1807,21 @@ impl App {
                     self.s.procs.scripts.set_site(&mut self.s.profile.settings.permissions, &host, allow);
                     self.s.profile.dirty_settings = true;
                     // El cambio vale para el documento siguiente: se recarga este.
+                    self.reload(w, active, false);
+                }
+            }
+            Cmd::ToggleThirdPartyCookies => {
+                let active = self.windows[w].active;
+                if let Some(u) = self.windows[w].tab().url().filter(|u| matches!(u.scheme(), "http" | "https")) {
+                    let site = rsm_url::Site::from_url(u);
+                    let jar = self.s.ctx(incog).client.cookies();
+                    let allow = !jar.third_party_allowed(&site);
+                    jar.allow_third_party(&site, allow);
+                    if !incog {
+                        crate::host::storage_access::remember_exception(&mut self.s.profile.settings.permissions, &site, allow);
+                        self.s.profile.dirty_settings = true;
+                    }
+                    // Los marcos y recursos ya cargados lo hicieron sin ella: se recarga.
                     self.reload(w, active, false);
                 }
             }
@@ -1920,6 +1957,20 @@ impl App {
                 self.windows[w].redraw();
             }
             PageAction::CopyText(t) => self.exec(el, w, Cmd::CopyText(t)),
+            PageAction::RemoveCookieSetting(key) => {
+                use crate::host::storage_access as sa;
+                let jar = self.s.normal.client.cookies();
+                if let Some(site) = key.strip_prefix(sa::EXCEPTION_PREFIX).and_then(sa::parse_site) {
+                    jar.allow_third_party(&site, false);
+                } else if let Some((e, t)) = key.strip_prefix(sa::ACCESS_PREFIX).and_then(|k| k.split_once(' ')).and_then(|(e, t)| Some((sa::parse_site(e)?, sa::parse_site(t)?))) {
+                    jar.set_storage_access(&e, &t, None);
+                }
+                self.s.profile.settings.permissions.retain(|(k, _)| *k != key);
+                self.s.profile.dirty_settings = true;
+                for win in &mut self.windows {
+                    win.redraw();
+                }
+            }
             PageAction::Pw(a) => self.password_action(w, a),
             PageAction::FocusOmnibox | PageAction::FocusSearch | PageAction::ToggleAdvanced | PageAction::ClearRange(_) | PageAction::ClearFlag(_) => {}
         }
@@ -1947,14 +1998,23 @@ impl App {
         if flags & 2 != 0 {
             // Cookies y HSTS por la fecha en que se crearon o se vieron.
             ctx.client.cookies().clear_matching(&filter);
+            ctx.client.cookies().clear_blocked_log();
             ctx.client.hsts().clear_matching(&filter);
-            // `localStorage` y los permisos no guardan fechas: se borran enteros.
+            // `localStorage` no guarda fechas: se borra entero.
             ctx.storage.clear();
+            if !incognito {
+                self.s.procs.scripts.clear_visited();
+            }
+        }
+        if flags & 16 != 0 {
+            // Ajustes de sitios: permisos, excepciones de cookies de terceros y decisiones de
+            // acceso al almacenamiento. No guardan fechas: se borran enteros.
+            ctx.client.cookies().clear_third_party_exceptions();
+            ctx.client.cookies().clear_storage_access();
             if !incognito {
                 // La preferencia de JavaScript es un ajuste, no un dato de navegacion.
                 self.s.profile.settings.permissions.retain(|(k, _)| crate::host::scripts::ScriptPolicy::is_preference(k));
                 self.s.profile.dirty_settings = true;
-                self.s.procs.scripts.clear_visited();
             }
         }
         if flags & 4 != 0 {

@@ -38,6 +38,8 @@ pub(crate) struct PageState {
     pub media_sources: std::collections::HashMap<String, rsm_js::Rooted>,
     /// Lugar de la ventana en el arbol de marcos y las otras ventanas que conoce.
     pub frame: crate::frames::FrameState,
+    /// Promesas de `document.requestStorageAccess()` que esperan al navegador, y el ultimo numero.
+    pub storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>),
 }
 
 impl PageState {
@@ -72,6 +74,7 @@ impl PageState {
             blob_urls: Default::default(),
             media_sources: Default::default(),
             frame: Default::default(),
+            storage_access: Default::default(),
         }
     }
 

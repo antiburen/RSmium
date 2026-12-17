@@ -800,6 +800,12 @@ impl Window {
         self.run(move |cx, rt| crate::mse::detach(cx, rt, node));
     }
 
+    /// El navegador respondio a `document.requestStorageAccess()` (la peticion `id` que paso
+    /// por [`crate::Host::request_storage_access`]).
+    pub fn storage_access_reply(&mut self, id: u32, granted: bool) {
+        self.run(move |cx, _| crate::document::storage_access_reply(cx, id, granted));
+    }
+
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
         self.run(move |cx, rt| {
             let _ = crate::media::notice(cx, rt, node, notice);

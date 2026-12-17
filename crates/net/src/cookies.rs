@@ -1,8 +1,14 @@
 //! Cookies segun RFC 6265bis: analisis de `Set-Cookie`, almacen con limites, SameSite,
 //! prefijos `__Secure-`/`__Host-`, rechazo de sufijos publicos y bloqueo de terceros.
+//!
+//! Las cookies de terceros se bloquean salvo tres casos: las particionadas (CHIPS, atributo
+//! `Partitioned`), que se guardan con el sitio de nivel superior como clave y solo se ven en
+//! el; los sitios de nivel superior a los que el usuario dio una excepcion, y los documentos
+//! que obtuvieron acceso con la Storage Access API (`CookieContext::storage_access`).
 
 use crate::time;
 use rsm_url::{Host, Site, Url};
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 /// Bytes maximos de nombre + valor.
@@ -19,6 +25,13 @@ pub const MAX_AGE_SECS: i64 = 400 * 24 * 3600;
 pub const MAX_SET_COOKIE_PER_RESPONSE: usize = 128;
 /// Bytes maximos de una linea `Set-Cookie`.
 const MAX_SET_COOKIE_LINE: usize = 8192;
+/// Bytes (nombre + valor) de las cookies particionadas de un sitio en una particion (como Chrome).
+pub const MAX_PARTITION_BYTES: usize = 10 * 1024;
+/// Excepciones de sitio y decisiones de acceso al almacenamiento que se recuerdan.
+pub const MAX_EXCEPTIONS: usize = 10_000;
+/// Sitios de nivel superior y sitios de terceros por cada uno que se anotan como bloqueados.
+const MAX_BLOCKED_TOPS: usize = 512;
+const MAX_BLOCKED_PER_TOP: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SameSite {
@@ -44,6 +57,8 @@ pub struct Cookie {
     pub same_site: SameSite,
     pub creation: i64,
     pub last_access: i64,
+    /// Clave de particion (CHIPS): sitio de nivel superior serializado. `None` sin particion.
+    pub partition: Option<String>,
     /// Orden de creacion para desempatar.
     seq: u64,
 }
@@ -67,6 +82,9 @@ pub struct CookieContext<'a> {
     pub same_site: SameSiteContext,
     /// `true` para HTTP; `false` para `document.cookie` (no ve ni crea HttpOnly).
     pub http_api: bool,
+    /// El documento obtuvo acceso a las cookies sin particionar de este sitio (Storage Access
+    /// API). Lo decide el navegador, nunca el renderer.
+    pub storage_access: bool,
 }
 
 fn is_secure_url(url: &Url) -> bool {
@@ -124,6 +142,7 @@ struct Parsed {
     secure: bool,
     http_only: bool,
     same_site: Option<SameSite>,
+    partitioned: bool,
 }
 
 fn trim_wsp(s: &str) -> &str {
@@ -182,6 +201,7 @@ fn parse_set_cookie(line: &str, now: i64) -> Option<Parsed> {
             }
             "secure" => p.secure = true,
             "httponly" => p.http_only = true,
+            "partitioned" => p.partitioned = true,
             "samesite" => {
                 p.same_site = Some(match v.to_ascii_lowercase().as_str() {
                     "strict" => SameSite::Strict,
@@ -210,7 +230,21 @@ pub struct CookieJar {
     /// Bloqueo de cookies de terceros (activo por defecto).
     block_third_party: bool,
     /// Sitios de nivel superior en los que el usuario permite las cookies de terceros.
-    third_party_allowed: Mutex<std::collections::HashSet<String>>,
+    third_party_allowed: Mutex<HashSet<String>>,
+    /// Decision del usuario sobre la Storage Access API por (sitio incrustado, sitio de nivel
+    /// superior), serializados.
+    storage_access: Mutex<HashMap<(String, String), bool>>,
+    /// Sitios de terceros cuyas cookies se bloquearon, por sitio de nivel superior (en memoria).
+    blocked_log: Mutex<HashMap<String, Vec<String>>>,
+}
+
+fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Host de un sitio serializado (`https://ejemplo.com` -> `ejemplo.com`).
+fn site_host(site: &str) -> &str {
+    site.split_once("://").map_or(site, |(_, h)| h)
 }
 
 pub(crate) fn registrable_or_host(host: &str) -> String {
@@ -222,15 +256,19 @@ pub(crate) fn registrable_or_host(host: &str) -> String {
 
 impl CookieJar {
     pub fn new(block_third_party: bool) -> CookieJar {
-        CookieJar { inner: Mutex::new(Store::default()), block_third_party, third_party_allowed: Mutex::default() }
+        CookieJar { block_third_party, ..CookieJar::default() }
     }
 
     /// Excepcion del usuario: en las paginas de `top_level_site` los marcos y recursos de
     /// otros sitios usan sus cookies (las `SameSite=None`), o dejan de usarlas.
     pub fn allow_third_party(&self, top_level_site: &Site, allow: bool) {
-        let mut set = self.third_party_allowed.lock().unwrap_or_else(|p| p.into_inner());
+        if top_level_site.is_opaque() {
+            return;
+        }
+        let mut set = guard(&self.third_party_allowed);
         let key = top_level_site.serialize();
-        if allow && set.len() < 10_000 {
+        if allow && set.len() < MAX_EXCEPTIONS {
+            guard(&self.blocked_log).remove(&key);
             set.insert(key);
         } else {
             set.remove(&key);
@@ -239,7 +277,78 @@ impl CookieJar {
 
     /// Las paginas de ese sitio tienen la excepcion.
     pub fn third_party_allowed(&self, top_level_site: &Site) -> bool {
-        self.third_party_allowed.lock().unwrap_or_else(|p| p.into_inner()).contains(&top_level_site.serialize())
+        guard(&self.third_party_allowed).contains(&top_level_site.serialize())
+    }
+
+    /// Sitios de nivel superior con excepcion, serializados y ordenados.
+    pub fn third_party_exceptions(&self) -> Vec<String> {
+        let mut v: Vec<String> = guard(&self.third_party_allowed).iter().cloned().collect();
+        v.sort();
+        v
+    }
+
+    /// Quita todas las excepciones.
+    pub fn clear_third_party_exceptions(&self) {
+        guard(&self.third_party_allowed).clear();
+    }
+
+    /// Lo que decidio el usuario sobre el acceso de `embedded` a sus cookies dentro de `top`
+    /// (Storage Access API). `None` si nunca se le pregunto.
+    pub fn storage_access(&self, embedded: &Site, top: &Site) -> Option<bool> {
+        guard(&self.storage_access).get(&(embedded.serialize(), top.serialize())).copied()
+    }
+
+    /// Recuerda (o con `None` olvida) la decision del usuario para el par.
+    pub fn set_storage_access(&self, embedded: &Site, top: &Site, decision: Option<bool>) {
+        if embedded.is_opaque() || top.is_opaque() {
+            return;
+        }
+        let mut map = guard(&self.storage_access);
+        let key = (embedded.serialize(), top.serialize());
+        match decision {
+            Some(g) if map.len() < MAX_EXCEPTIONS || map.contains_key(&key) => {
+                map.insert(key, g);
+            }
+            Some(_) => {}
+            None => {
+                map.remove(&key);
+            }
+        }
+    }
+
+    /// Decisiones recordadas: (sitio incrustado, sitio de nivel superior, concedido), ordenadas.
+    pub fn storage_access_decisions(&self) -> Vec<(String, String, bool)> {
+        let mut v: Vec<(String, String, bool)> = guard(&self.storage_access).iter().map(|((e, t), g)| (e.clone(), t.clone(), *g)).collect();
+        v.sort();
+        v
+    }
+
+    /// Olvida todas las decisiones de acceso al almacenamiento.
+    pub fn clear_storage_access(&self) {
+        guard(&self.storage_access).clear();
+    }
+
+    /// Sitios de terceros a los que se bloquearon cookies en paginas de `top_level_site`
+    /// (los que intentaron leerlas o escribirlas, no los que no tenian ninguna).
+    pub fn blocked_third_parties(&self, top_level_site: &Site) -> Vec<String> {
+        guard(&self.blocked_log).get(&top_level_site.serialize()).cloned().unwrap_or_default()
+    }
+
+    /// Olvida los bloqueos anotados.
+    pub fn clear_blocked_log(&self) {
+        guard(&self.blocked_log).clear();
+    }
+
+    fn note_blocked(&self, ctx: &CookieContext<'_>) {
+        let (top, site) = (ctx.top_level_site.serialize(), Site::from_url(ctx.url).serialize());
+        let mut log = guard(&self.blocked_log);
+        if !log.contains_key(&top) && log.len() >= MAX_BLOCKED_TOPS {
+            return;
+        }
+        let list = log.entry(top).or_default();
+        if !list.contains(&site) && list.len() < MAX_BLOCKED_PER_TOP {
+            list.push(site);
+        }
     }
 
     /// La peticion es de terceros y sus cookies se bloquean.
@@ -254,41 +363,58 @@ impl CookieJar {
         }
     }
 
-    /// `true` si la peticion es de terceros y se bloquea.
+    /// `true` si la peticion es de terceros y sus cookies sin particionar se bloquean.
     fn blocked(&self, ctx: &CookieContext<'_>) -> bool {
-        self.block_third_party && Site::from_url(ctx.url) != *ctx.top_level_site && !self.third_party_allowed(ctx.top_level_site)
+        self.block_third_party
+            && !ctx.storage_access
+            && Site::from_url(ctx.url) != *ctx.top_level_site
+            && !self.third_party_allowed(ctx.top_level_site)
     }
 
     /// Guarda las cookies de una respuesta. Devuelve cuantas se aceptaron.
     pub fn store_response<'h>(&self, ctx: &CookieContext<'_>, set_cookies: impl Iterator<Item = &'h str>) -> usize {
-        if self.blocked(ctx) {
-            return 0;
-        }
+        let blocked = self.blocked(ctx);
         let now = time::now();
-        let mut accepted = 0;
+        let (mut accepted, mut refused) = (0, false);
         for line in set_cookies.take(MAX_SET_COOKIE_PER_RESPONSE) {
-            if self.set_one(ctx, line, now) {
+            if self.set_one(ctx, line, now, blocked, &mut refused) {
                 accepted += 1;
             }
+        }
+        if refused {
+            self.note_blocked(ctx);
         }
         accepted
     }
 
-    /// `document.cookie = ...` (sin HttpOnly).
-    pub fn set_from_script(&self, url: &Url, top_level_site: &Site, line: &str) -> bool {
-        let ctx = CookieContext { url, top_level_site, same_site: SameSiteContext::SameSite, http_api: false };
-        if self.blocked(&ctx) {
-            return false;
+    /// `document.cookie = ...` (sin HttpOnly), con el contexto del documento que escribe.
+    pub fn set_from_script(&self, ctx: &CookieContext<'_>, line: &str) -> bool {
+        let ctx = CookieContext { http_api: false, ..ctx.clone() };
+        let mut refused = false;
+        let ok = self.set_one(&ctx, line, time::now(), self.blocked(&ctx), &mut refused);
+        if refused {
+            self.note_blocked(&ctx);
         }
-        self.set_one(&ctx, line, time::now())
+        ok
     }
 
-    fn set_one(&self, ctx: &CookieContext<'_>, line: &str, now: i64) -> bool {
+    /// Guarda una cookie. Con `blocked` solo se aceptan las particionadas; si se rechaza otra
+    /// por eso, se anota en `refused`.
+    fn set_one(&self, ctx: &CookieContext<'_>, line: &str, now: i64, blocked: bool, refused: &mut bool) -> bool {
         let url = ctx.url;
         if !matches!(url.scheme(), "http" | "https") {
             return false;
         }
         let Some(p) = parse_set_cookie(line, now) else { return false };
+        if blocked && !p.partitioned {
+            *refused = true;
+            return false;
+        }
+        // CHIPS: solo seguras y con un sitio de nivel superior que sirva de clave.
+        if p.partitioned && (!p.secure || ctx.top_level_site.is_opaque()) {
+            return false;
+        }
+        let partition = p.partitioned.then(|| ctx.top_level_site.serialize());
         let Some(host) = canonical_host(url) else { return false };
         let secure_origin = is_secure_url(url);
 
@@ -367,6 +493,7 @@ impl CookieJar {
         if !p.secure {
             let clash = st.cookies.iter().any(|c| {
                 c.secure
+                    && c.partition == partition
                     && c.name == p.name
                     && (domain_match(&domain, &c.domain) || domain_match(&c.domain, &domain))
                     && path_match(&path, &c.path)
@@ -376,8 +503,10 @@ impl CookieJar {
             }
         }
         let mut creation = now;
-        if let Some(i) =
-            st.cookies.iter().position(|c| c.name == p.name && c.domain == domain && c.host_only == host_only && c.path == path)
+        if let Some(i) = st
+            .cookies
+            .iter()
+            .position(|c| c.name == p.name && c.domain == domain && c.host_only == host_only && c.path == path && c.partition == partition)
         {
             if st.cookies[i].http_only && !ctx.http_api {
                 return false;
@@ -405,22 +534,37 @@ impl CookieJar {
             same_site,
             creation,
             last_access: now,
+            partition: partition.clone(),
             seq,
         });
         st.dirty = true;
-        Self::enforce_limits(&mut st, &domain, now);
+        Self::enforce_limits(&mut st, &domain, partition.as_deref(), now);
         true
     }
 
-    fn enforce_limits(st: &mut Store, domain: &str, now: i64) {
+    /// Limites por sitio (dentro de cada particion) y en total.
+    fn enforce_limits(st: &mut Store, domain: &str, partition: Option<&str>, now: i64) {
         st.cookies.retain(|c| c.expires.is_none_or(|e| e > now));
         let site = registrable_or_host(domain);
-        let mut same: Vec<usize> =
-            (0..st.cookies.len()).filter(|&i| registrable_or_host(&st.cookies[i].domain) == site).collect();
-        if same.len() > MAX_PER_SITE {
-            // Primero las no seguras, luego las menos usadas.
-            same.sort_by_key(|&i| (st.cookies[i].secure, st.cookies[i].last_access, st.cookies[i].seq));
-            let mut drop: Vec<usize> = same[..same.len() - MAX_PER_SITE].to_vec();
+        let mut same: Vec<usize> = (0..st.cookies.len())
+            .filter(|&i| st.cookies[i].partition.as_deref() == partition && registrable_or_host(&st.cookies[i].domain) == site)
+            .collect();
+        // Primero las no seguras, luego las menos usadas.
+        same.sort_by_key(|&i| (st.cookies[i].secure, st.cookies[i].last_access, st.cookies[i].seq));
+        let mut n = same.len().saturating_sub(MAX_PER_SITE);
+        if partition.is_some() {
+            // Las particionadas tienen ademas un tope de bytes por sitio y particion.
+            let mut bytes: usize = same.iter().map(|&i| st.cookies[i].name.len() + st.cookies[i].value.len()).sum();
+            for &i in &same[..n] {
+                bytes -= st.cookies[i].name.len() + st.cookies[i].value.len();
+            }
+            while bytes > MAX_PARTITION_BYTES && n < same.len() {
+                bytes -= st.cookies[same[n]].name.len() + st.cookies[same[n]].value.len();
+                n += 1;
+            }
+        }
+        if n > 0 {
+            let mut drop: Vec<usize> = same[..n].to_vec();
             drop.sort_unstable_by(|a, b| b.cmp(a));
             for i in drop {
                 st.cookies.remove(i);
@@ -452,10 +596,14 @@ impl CookieJar {
     }
 
     /// Cookies que se enviarian (seccion 5.8.3), ordenadas por ruta mas larga y antiguedad.
+    /// Las particionadas solo salen en su particion; las demas, si no se bloquean.
     pub fn matching(&self, ctx: &CookieContext<'_>) -> Vec<Cookie> {
-        if self.blocked(ctx) || !matches!(ctx.url.scheme(), "http" | "https") {
+        if !matches!(ctx.url.scheme(), "http" | "https") {
             return Vec::new();
         }
+        let blocked = self.blocked(ctx);
+        let partition = ctx.top_level_site.serialize();
+        let mut refused = false;
         let Some(host) = canonical_host(ctx.url) else { return Vec::new() };
         let secure = is_secure_url(ctx.url);
         let path = ctx.url.path().to_string();
@@ -480,8 +628,20 @@ impl CookieJar {
             if !ss_ok {
                 continue;
             }
+            match &c.partition {
+                Some(p) if *p != partition || ctx.top_level_site.is_opaque() => continue,
+                None if blocked => {
+                    refused = true;
+                    continue;
+                }
+                _ => {}
+            }
             c.last_access = now;
             out.push(c.clone());
+        }
+        drop(st);
+        if refused {
+            self.note_blocked(ctx);
         }
         out.sort_by(|a, b| b.path.len().cmp(&a.path.len()).then(a.creation.cmp(&b.creation)).then(a.seq.cmp(&b.seq)));
         out
@@ -499,19 +659,21 @@ impl CookieJar {
         st.dirty = true;
     }
 
-    /// Borra las cookies cuyo dominio pertenece al sitio registrable de `host`.
+    /// Borra las cookies cuyo dominio pertenece al sitio registrable de `host`, y las que
+    /// otros sitios guardaron particionadas en el.
     pub fn clear_site(&self, host: &str) {
-        let site = registrable_or_host(host);
-        let mut st = self.lock();
-        st.cookies.retain(|c| registrable_or_host(&c.domain) != site);
-        st.dirty = true;
+        self.clear_matching(&crate::ClearFilter::site(host));
     }
 
-    /// Borra las cookies creadas en el intervalo del filtro y de su sitio. Devuelve cuantas.
+    /// Borra las cookies creadas en el intervalo del filtro y de su sitio (el suyo o el de su
+    /// particion). Devuelve cuantas.
     pub fn clear_matching(&self, filter: &crate::ClearFilter) -> usize {
         let mut st = self.lock();
         let before = st.cookies.len();
-        st.cookies.retain(|c| !(filter.time_matches(c.creation) && filter.site_matches(&c.domain)));
+        st.cookies.retain(|c| {
+            let site = filter.site_matches(&c.domain) || c.partition.as_deref().is_some_and(|p| filter.site_matches(site_host(p)));
+            !(filter.time_matches(c.creation) && site)
+        });
         let removed = before - st.cookies.len();
         if removed > 0 {
             st.dirty = true;
@@ -544,7 +706,7 @@ impl CookieJar {
                 SameSite::Default => "d",
             };
             out.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 crate::store::escape(&c.name),
                 crate::store::escape(&c.value),
                 c.domain,
@@ -555,7 +717,8 @@ impl CookieJar {
                 c.http_only as u8,
                 ss,
                 c.creation,
-                c.last_access
+                c.last_access,
+                c.partition.as_deref().map(crate::store::escape).unwrap_or_default()
             ));
         }
         Some(out.into_bytes())
@@ -572,9 +735,11 @@ impl CookieJar {
         let mut st = self.lock();
         for line in text.lines().take(MAX_TOTAL) {
             let f: Vec<&str> = line.split('\t').collect();
-            if f.len() != 11 {
+            // La columna 12, la particion, falta en lo guardado por versiones anteriores.
+            if f.len() != 11 && f.len() != 12 {
                 continue;
             }
+            let partition = f.get(11).map(|p| crate::store::unescape(p)).filter(|p| !p.is_empty() && p.len() <= MAX_ATTRIBUTE_VALUE);
             let num = |s: &str| s.parse::<i64>().ok();
             let (Some(exp), Some(creation), Some(last)) = (num(f[5]), num(f[9]), num(f[10])) else { continue };
             if exp <= now {
@@ -605,6 +770,7 @@ impl CookieJar {
                 same_site,
                 creation,
                 last_access: last,
+                partition,
                 seq,
             });
         }
@@ -621,7 +787,7 @@ mod tests {
     }
 
     fn ctx<'a>(url: &'a Url, top: &'a Site) -> CookieContext<'a> {
-        CookieContext { url, top_level_site: top, same_site: SameSiteContext::SameSite, http_api: true }
+        CookieContext { url, top_level_site: top, same_site: SameSiteContext::SameSite, http_api: true, storage_access: false }
     }
 
     fn set(jar: &CookieJar, url: &str, line: &str) -> bool {
@@ -708,9 +874,9 @@ mod tests {
         assert!(set(&jar, "https://example.com/", "h=1; HttpOnly"));
         let url = u("https://example.com/");
         let top = Site::from_url(&url);
-        assert!(!jar.set_from_script(&url, &top, "h=2"));
-        assert!(!jar.set_from_script(&url, &top, "j=2; HttpOnly"));
-        assert!(jar.set_from_script(&url, &top, "j=2"));
+        assert!(!jar.set_from_script(&ctx(&url, &top), "h=2"));
+        assert!(!jar.set_from_script(&ctx(&url, &top), "j=2; HttpOnly"));
+        assert!(jar.set_from_script(&ctx(&url, &top), "j=2"));
         let script = CookieContext { http_api: false, ..ctx(&url, &top) };
         assert_eq!(jar.cookie_header(&script).as_deref(), Some("j=2"));
     }
@@ -753,6 +919,99 @@ mod tests {
         assert_eq!(jar.cookie_header(&CookieContext { same_site: SameSiteContext::CrossSite, ..ctx(&url, &other) }), None);
         jar.allow_third_party(&top, false);
         assert_eq!(jar.cookie_header(&c), None);
+    }
+
+    fn cross<'a>(url: &'a Url, top: &'a Site) -> CookieContext<'a> {
+        CookieContext { same_site: SameSiteContext::CrossSite, ..ctx(url, top) }
+    }
+
+    #[test]
+    fn partitioned_cookies_live_in_their_top_level_site() {
+        let jar = CookieJar::new(true);
+        let url = u("https://widget.com/w");
+        let (news, shop) = (Site::from_url(&u("https://news.com/")), Site::from_url(&u("https://shop.com/")));
+        // De tercero: la particionada entra aunque se bloqueen las demas; sin Secure, no.
+        let lines = ["p=1; Secure; SameSite=None; Partitioned; Path=/; Max-Age=999", "u=1; Secure; SameSite=None", "q=1; SameSite=None; Partitioned"];
+        assert_eq!(jar.store_response(&cross(&url, &news), lines.into_iter()), 1);
+        assert_eq!(jar.all()[0].partition.as_deref(), Some("https://news.com"));
+        assert_eq!(jar.cookie_header(&cross(&url, &news)).as_deref(), Some("p=1"));
+        // En otro sitio de nivel superior no existe, ni como primera parte.
+        assert_eq!(jar.cookie_header(&cross(&url, &shop)), None);
+        assert_eq!(get(&jar, "https://widget.com/"), None);
+        // La misma cookie en otra particion es otra cookie.
+        assert_eq!(jar.store_response(&cross(&url, &shop), std::iter::once("p=2; Secure; SameSite=None; Partitioned; Path=/; Max-Age=999")), 1);
+        assert_eq!(jar.cookie_header(&cross(&url, &news)).as_deref(), Some("p=1"));
+        assert_eq!(jar.cookie_header(&cross(&url, &shop)).as_deref(), Some("p=2"));
+        // `document.cookie` de un marco bloqueado: solo particionadas.
+        assert!(!jar.set_from_script(&cross(&url, &news), "s=1; Secure; SameSite=None"));
+        assert!(jar.set_from_script(&cross(&url, &news), "s=2; Secure; SameSite=None; Partitioned; Max-Age=999"));
+        assert_eq!(jar.cookie_header(&cross(&url, &news)).as_deref(), Some("p=1; s=2"));
+        // Persisten con su particion; lo guardado sin la columna nueva se sigue leyendo.
+        let snap = jar.take_dirty_snapshot().unwrap();
+        let j2 = CookieJar::new(true);
+        j2.load_snapshot(&snap);
+        j2.load_snapshot(b"old\t1\twidget.com\t1\t/\t9999999999\t1\t0\tn\t1\t1\n");
+        assert_eq!(j2.len(), 4);
+        assert_eq!(j2.cookie_header(&cross(&url, &shop)).as_deref(), Some("p=2"));
+        // Borrar los datos de news.com se lleva lo particionado alli.
+        j2.clear_site("news.com");
+        assert_eq!(j2.cookie_header(&cross(&url, &news)), None);
+        assert_eq!(j2.len(), 2);
+    }
+
+    #[test]
+    fn partition_byte_limit() {
+        let jar = CookieJar::new(true);
+        let url = u("https://widget.com/");
+        let top = Site::from_url(&u("https://news.com/"));
+        let big = "v".repeat(3000);
+        for i in 0..5 {
+            assert!(jar.set_from_script(&cross(&url, &top), &format!("c{i}={big}; Secure; SameSite=None; Partitioned")));
+        }
+        let total: usize = jar.all().iter().map(|c| c.name.len() + c.value.len()).sum();
+        assert!(total <= MAX_PARTITION_BYTES && jar.len() == 3, "{total} {}", jar.len());
+        // Las mas recientes quedan.
+        assert!(jar.all().iter().any(|c| c.name == "c4"));
+    }
+
+    #[test]
+    fn storage_access_and_blocked_log() {
+        let jar = CookieJar::new(true);
+        assert!(set(&jar, "https://login.com/", "sid=1; Secure; SameSite=None"));
+        assert!(set(&jar, "https://login.com/", "lax=1"));
+        let url = u("https://login.com/me");
+        let top = Site::from_url(&u("https://blog.com/"));
+        let embedded = Site::from_url(&url);
+        assert_eq!(jar.cookie_header(&cross(&url, &top)), None);
+        // El intento queda anotado para el indicador, una sola vez por sitio.
+        assert_eq!(jar.cookie_header(&cross(&url, &top)), None);
+        assert_eq!(jar.blocked_third_parties(&top), vec!["https://login.com".to_string()]);
+        // Un tercero sin cookies no se anota.
+        let other = u("https://cdn.net/x.js");
+        assert_eq!(jar.cookie_header(&cross(&other, &top)), None);
+        assert_eq!(jar.blocked_third_parties(&top).len(), 1);
+        // Con acceso concedido al documento: solo las de uso entre sitios.
+        let granted = CookieContext { storage_access: true, ..cross(&url, &top) };
+        assert_eq!(jar.cookie_header(&granted).as_deref(), Some("sid=1"));
+        assert!(jar.set_from_script(&granted, "n=1; Secure; SameSite=None"));
+        assert!(!jar.set_from_script(&granted, "l=1"));
+        // Las decisiones se recuerdan por par, se listan y se olvidan.
+        assert_eq!(jar.storage_access(&embedded, &top), None);
+        jar.set_storage_access(&embedded, &top, Some(true));
+        jar.set_storage_access(&Site::from_url(&other), &top, Some(false));
+        assert_eq!(jar.storage_access(&embedded, &top), Some(true));
+        assert_eq!(jar.storage_access(&top, &embedded), None);
+        assert_eq!(jar.storage_access_decisions().len(), 2);
+        jar.set_storage_access(&embedded, &top, None);
+        assert_eq!(jar.storage_access(&embedded, &top), None);
+        jar.clear_storage_access();
+        assert!(jar.storage_access_decisions().is_empty());
+        // La excepcion del sitio borra su anotacion y se lista.
+        jar.allow_third_party(&top, true);
+        assert!(jar.blocked_third_parties(&top).is_empty());
+        assert_eq!(jar.third_party_exceptions(), vec!["https://blog.com".to_string()]);
+        jar.clear_third_party_exceptions();
+        assert!(!jar.third_party_allowed(&top));
     }
 
     #[test]

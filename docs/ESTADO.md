@@ -188,7 +188,9 @@ No soportado o pendiente:
 - Prioridades: se envía la cabecera `priority` (RFC 9218) como Chrome (documento, hojas y fuentes antes que scripts, y
   estos antes que imágenes), pero el cliente no reordena sus propias peticiones ni las conexiones HTTP/1.1.
 - Cuerpos de subida en streaming y progreso de subida.
-- Cookies `Partitioned`, lista de precarga HSTS, ORB/CORB y Client Hints.
+- Lista de precarga HSTS, ORB/CORB y Client Hints.
+- Cookies particionadas (CHIPS): la clave es solo el sitio de nivel superior, sin el bit de antecesor de otro sitio que
+  añadió Chrome. Tope de 180 cookies y 10 KiB por sitio en cada partición.
 - Proxy del sistema: solo proxy HTTP explícito, y con proxy no se aplica la protección de red local.
 - HTTPS primero se aplica también a las direcciones IP que no son de loopback.
 - Las entradas HSTS guardadas por versiones anteriores no tienen fecha: solo se borran al borrar desde siempre.
@@ -289,6 +291,22 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
 - Un script colgado se corta a los 20 s; a los 8 s el navegador ya ofrece esperar o salir. Heap de 384 MB por página.
+
+Cookies de terceros (bloqueadas por defecto), como en Chrome:
+- Las particionadas (`Partitioned`, que exigen `Secure`) se aceptan de terceros y solo se ven bajo el mismo sitio de
+  nivel superior, por red y en `document.cookie` de los marcos.
+- Excepción por sitio de nivel superior desde la información del sitio o el indicador del omnibox (el ojo, que aparece
+  cuando a una página se le bloqueó alguna cookie de terceros que se intentó usar): recarga la pestaña y vale para las
+  peticiones, `document.cookie` de los marcos y su `localStorage`, que pasa a ser el de su propio sitio. Se guarda en
+  el perfil; la de incógnito acaba con la sesión. Lista y borrado en Configuración.
+- Storage Access API en marcos: `document.hasStorageAccess()` y `requestStorageAccess()`. Lo decide el navegador:
+  pregunta al usuario la primera vez por par (sitio incrustado, sitio de nivel superior), solo con un clic o tecla
+  reciente en el propio marco; recuerda la respuesta (también la negativa), que se lista y se quita en Configuración.
+  Con permiso recordado se concede sin gesto. Da acceso a las cookies sin particionar de uso entre sitios del documento,
+  en `document.cookie` y en sus peticiones a su propio sitio; no a su `localStorage` (como `requestStorageAccess()` sin
+  argumentos en Chrome).
+- Borrar datos de navegación tiene una casilla aparte, «Permisos y excepciones de sitios», que borra los permisos, las
+  excepciones de cookies y las decisiones de acceso al almacenamiento; «Cookies» ya no borra los permisos.
 
 Historial y cache de ida y vuelta:
 - Volver a otra entrada del mismo documento (fragmentos, `pushState`, el visor de imágenes de Wikipedia) no recarga:
@@ -405,9 +423,10 @@ No soportado o pendiente:
   página pinta encima de un marco se respeta por rectángulos.
 - La rueda no pasa a la página al llegar al final de un marco; el tabulador no cruza de un marco a otro; la búsqueda no entra en
   los marcos; sin pantalla completa.
-- `allow`, `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan.
-- Cookies de terceros: bloqueadas también en marcos. `rsm-net` admite una excepción por sitio, pero aún no hay dónde activarla en la
-  interfaz. Sin Storage Access API.
+- `allow`, `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan, salvo el acceso al almacenamiento.
+- Storage Access API: sin `requestStorageAccessFor`, sin `requestStorageAccess({...})` para otros almacenamientos ni la
+  cabecera `Sec-Fetch-Storage-Access`; el acceso no pasa a la siguiente carga del marco (se vuelve a pedir, sin
+  preguntar). El marco aislado necesita `allow-storage-access-by-user-activation`.
 - Descargas iniciadas en un marco. Un marco aislado solo abre pestañas con `allow-popups-to-escape-sandbox`.
 - Sin medir con web-platform-tests.
 

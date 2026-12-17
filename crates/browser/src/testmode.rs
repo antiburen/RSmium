@@ -133,6 +133,9 @@ impl Runner {
                         "barra_marcadores" => Some(Cmd::ToggleBookmarksBar),
                         "volver" => Some(Cmd::Back),
                         "recargar" => Some(Cmd::Reload),
+                        "permitir" => Some(Cmd::PermissionReply(true)),
+                        "bloquear" => Some(Cmd::PermissionReply(false)),
+                        "cookies_terceros" => Some(Cmd::ToggleThirdPartyCookies),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
                         _ => None,
                     };

@@ -16,12 +16,12 @@ mod mediastream;
 pub mod mixer;
 mod ports;
 pub mod scripts;
+pub mod storage_access;
 mod vsync;
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
 use broker::DocContext;
-use rsm_net::cookies::{CookieContext, SameSiteContext};
 use rsm_net::{Canceller, Client};
 use rsm_protocol::{
     ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION,
@@ -192,6 +192,10 @@ pub enum PageEvent {
     LoadState { page: PageId, state: LoadState, progress: f32 },
     FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool },
     Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin },
+    /// El documento de `origin` en el marco `frame` pide acceso a sus cookies de terceros
+    /// (`requestStorageAccess`) y hay que preguntar al usuario: se responde con
+    /// [`Processes::storage_access_reply`].
+    StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin },
     Clipboard { page: PageId, text: String },
     SameDocument { page: PageId, url: Url, replace: bool },
     TextInput { page: PageId, editable: bool, caret: Rect },
@@ -286,6 +290,10 @@ struct PageState {
     last_input: Option<Instant>,
     pending_edit: Option<(u32, Instant)>,
     dialog_open: bool,
+    /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
+    storage_access: Option<DocumentId>,
+    /// Pregunta al usuario pendiente de `requestStorageAccess`: (peticion, documento).
+    saa_prompt: Option<(RequestId, DocumentId)>,
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     tree: frames::Node,
@@ -496,6 +504,8 @@ impl Processes {
                 last_input: None,
                 pending_edit: None,
                 dialog_open: false,
+                storage_access: None,
+                saa_prompt: None,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
             },
@@ -1119,12 +1129,12 @@ impl Processes {
         let framed = p.tree.link.is_some();
         let top = self.top_of(page);
         let cross = framed && self.cross_site(page);
-        let same_site = if cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite };
         let frame_flags = if framed { self.frame_sandbox(page) } else { 0 };
         if framed {
             match &m {
                 B::TitleChanged { .. } | B::FaviconChanged { .. } | B::FindResult { .. } => return,
                 B::LoadStateChanged { state, .. } => return self.frame_load_state(page, *state),
+                B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => return self.on_storage_access_request(page, *request, top, out),
                 B::PermissionRequest { request, .. } => {
                     let _ = self.send(host_id, ToRenderer::PermissionReply { page, request: *request, granted: false });
                     return;
@@ -1290,20 +1300,19 @@ impl Processes {
                     .as_ref()
                     .and_then(|c| {
                         let url = c.network_url()?;
-                        let ctx = CookieContext { url: &url, top_level_site: &c.top_site, same_site, http_api: false };
-                        p.net.client.cookies().cookie_header(&ctx)
+                        p.net.client.cookies().cookie_header(&storage_access::script_cookies(p, c, &url, cross))
                     })
                     .unwrap_or_default();
                 let _ = self.send(host_id, ToRenderer::CookieReply { page, request, cookies });
             }
             B::SetCookie { line, .. } => {
                 if let Some((c, url)) = p.ctx.as_ref().and_then(|c| Some((c, c.network_url()?))) {
-                    p.net.client.cookies().set_from_script(&url, &c.top_site, &line);
+                    p.net.client.cookies().set_from_script(&storage_access::script_cookies(p, c, &url, cross), &line);
                 }
             }
             B::Storage { request, op, .. } => {
                 let result = match &p.ctx {
-                    Some(c) if !c.origin.is_opaque() => p.net.storage.apply(&c.top_site.serialize(), &c.origin.serialize(), &op),
+                    Some(c) if !c.origin.is_opaque() => p.net.storage.apply(&storage_access::storage_partition(c, &p.net), &c.origin.serialize(), &op),
                     _ => rsm_protocol::StorageResult::Failed {},
                 };
                 let _ = self.send(host_id, ToRenderer::StorageReply { page, request, result });
@@ -1322,6 +1331,10 @@ impl Processes {
                 }
                 push_console(p, text);
             }
+            // El documento de nivel superior ya tiene acceso a lo suyo.
+            B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => {
+                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: true });
+            }
             B::PermissionRequest { request, kind, .. } => {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
@@ -1336,7 +1349,7 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
                 }
-                let req = match broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy) {
+                let mut req = match broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy) {
                     Ok(r) => r,
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
@@ -1344,6 +1357,10 @@ impl Processes {
                         return;
                     }
                 };
+                // Con acceso concedido, sus peticiones a su propio sitio llevan sus cookies.
+                if storage_access::has_access(p) {
+                    req.storage_access = Some(Site::from_origin(&ctx.origin));
+                }
                 let fetch = p.net.client.fetch(req);
                 p.fetches.insert(request, fetch.canceller());
                 let Some(h) = self.hosts.get_mut(&host_id) else { return };

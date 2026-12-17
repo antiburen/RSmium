@@ -72,7 +72,9 @@ wire_enum! {
         /// navegador decidio de el. `origin` es su origen serializado (`null` si es opaco) y
         /// `base`, la URL base de un documento `about:` (vacia en los demas). Con
         /// `cookies_blocked` sus cookies son de terceros y estan bloqueadas: `document.cookie`
-        /// se lee vacio y no escribe nada. `tab` agrupa los documentos de una pestana que
+        /// solo ve y escribe las particionadas (`Partitioned`) hasta que el documento obtenga
+        /// acceso con `requestStorageAccess` (un `PermissionRequest` de `StorageAccess`, que
+        /// decide el navegador). `tab` agrupa los documentos de una pestana que
         /// comparten proceso, para sus limites.
         /// `no_scrollbars`: el elemento del marco lleva `scrolling="no"`.
         FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, no_scrollbars: bool },

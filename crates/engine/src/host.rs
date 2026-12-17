@@ -529,6 +529,16 @@ pub trait ScriptServices {
     fn set_cookie(&mut self, line: &str) {
         let _ = line;
     }
+    /// `document.hasStorageAccess()` en un marco.
+    fn storage_access(&mut self) -> bool {
+        true
+    }
+    /// `document.requestStorageAccess()` en un marco: `Some` si ya se sabe; si no, la
+    /// respuesta llega con `Page::storage_access_reply(id, ..)`.
+    fn request_storage_access(&mut self, id: u32) -> Option<bool> {
+        let _ = id;
+        Some(self.storage_access())
+    }
     /// `session` elige `sessionStorage`.
     fn storage(&mut self, session: bool, op: StorageOp<'_>) -> Result<StorageReply, StorageError> {
         let _ = (session, op);

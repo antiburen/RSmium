@@ -72,6 +72,8 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         services: Rc::new(RefCell::new(Services::default())),
         cookie_request: None,
         cookies_at: now,
+        access_requests: Vec::new(),
+        access_after_cookies: Vec::new(),
         quota: (now, OUT_BURST),
     })
 }
@@ -91,6 +93,10 @@ struct Engine {
     /// Peticion de la copia de cookies en curso.
     cookie_request: Option<p::RequestId>,
     cookies_at: Instant,
+    /// `requestStorageAccess` pedidos al navegador: (peticion, numero de la pagina).
+    access_requests: Vec<(p::RequestId, u32)>,
+    /// Concedidos que se resuelven cuando llegue la copia de cookies con el acceso.
+    access_after_cookies: Vec<u32>,
     /// Cupo de mensajes de los scripts: ultima reposicion y cuantos quedan.
     quota: (Instant, f64),
 }
@@ -110,12 +116,18 @@ fn budget(tab: p::PageId) -> e::PageBudget {
 enum Out {
     SetCookie(String),
     Storage(p::StorageOp),
+    /// `document.requestStorageAccess()` con este numero de la pagina.
+    StorageAccess(u32),
 }
 
 /// Servicios sincronos de los scripts de una pagina.
 #[derive(Default)]
 struct Services {
     cookies_allowed: bool,
+    /// Marco de otro sitio con las cookies de terceros bloqueadas: solo tiene las particionadas
+    /// hasta que el navegador le conceda acceso (`access`).
+    third_party: bool,
+    access: bool,
     cookies: String,
     /// La copia de cookies puede estar atrasada.
     stale: bool,
@@ -141,6 +153,11 @@ impl Services {
 /// Aplica a la copia local lo que `document.cookie = line` haria en el navegador, para que
 /// el script lea su propia escritura. Las reglas de verdad (dominio, `Secure`, terceros) las
 /// aplica el navegador; su respuesta sustituye a esta copia.
+/// La linea `Set-Cookie` lleva el atributo `Partitioned`.
+fn is_partitioned(line: &str) -> bool {
+    line.split(';').skip(1).any(|a| a.split('=').next().unwrap_or("").trim().eq_ignore_ascii_case("partitioned"))
+}
+
 fn apply_cookie(jar: &str, line: &str) -> String {
     let mut parts = line.split(';');
     let pair = parts.next().unwrap_or("").trim();
@@ -219,9 +236,23 @@ impl e::ScriptServices for Services {
         if !self.cookies_allowed || line.len() > p::limits::MAX_COOKIE_LINE || line.chars().any(char::is_control) {
             return;
         }
-        self.cookies = apply_cookie(&self.cookies, line);
+        // Sin acceso, el navegador solo guarda las particionadas; las demas se le mandan
+        // igual (sabe asi que se intento) pero la copia no cambia.
+        if !self.third_party || self.access || is_partitioned(line) {
+            self.cookies = apply_cookie(&self.cookies, line);
+        }
         self.stale = true;
         self.push(Out::SetCookie(line.to_string()));
+    }
+    fn storage_access(&mut self) -> bool {
+        self.cookies_allowed && (!self.third_party || self.access)
+    }
+    fn request_storage_access(&mut self, id: u32) -> Option<bool> {
+        if !self.cookies_allowed || !self.third_party || self.access {
+            return Some(self.storage_access());
+        }
+        self.push(Out::StorageAccess(id));
+        None
     }
     fn storage(&mut self, session: bool, op: e::StorageOp<'_>) -> Result<e::StorageReply, e::StorageError> {
         if !self.storage_allowed {
@@ -701,6 +732,10 @@ impl Engine {
                 Out::Storage(op) => {
                     host.storage(op);
                 }
+                Out::StorageAccess(id) => {
+                    let request = host.request_permission(p::PermissionKind::StorageAccess);
+                    self.access_requests.push((request, id));
+                }
             }
         }
         self.quota = (now, left);
@@ -786,6 +821,8 @@ impl PageEngine for Engine {
         self.timing = Some((Instant::now(), false));
         // Lo que quedara del documento anterior ya no se envia en nombre del nuevo.
         self.cookie_request = None;
+        self.access_requests.clear();
+        self.access_after_cookies.clear();
         let ctx = self.context.take().filter(|c| c.doc == doc);
         let mut origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
         let mut cookies_blocked = false;
@@ -802,15 +839,16 @@ impl PageEngine for Engine {
             s.out.clear();
             s.local.clear();
             (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);
+            (s.third_party, s.access) = (cookies_blocked, false);
             s.cookies.clear();
             match ctx {
                 Some(c) => {
                     self.page.set_visited_links(c.visited);
                     s.origin = origin.as_ref().map(|o| o.serialize()).unwrap_or_default();
                     s.storage_allowed = c.enabled && origin.as_ref().is_some_and(|o| !o.is_opaque());
-                    // Bloqueadas por ser de terceros: el script las ve vacias y no escribe.
-                    s.cookies_allowed = c.cookies_allowed && !cookies_blocked;
-                    s.cookies = if cookies_blocked { String::new() } else { c.cookies };
+                    // Bloqueadas por ser de terceros: el navegador solo manda las particionadas.
+                    s.cookies_allowed = c.cookies_allowed;
+                    s.cookies = c.cookies;
                     s.history_length = c.history_length;
                     s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
                     s.local = c.local.into_iter().collect();
@@ -865,6 +903,32 @@ impl PageEngine for Engine {
             if !s.stale {
                 s.cookies = cookies.to_string();
             }
+            let ready = !s.stale;
+            drop(s);
+            if ready {
+                for id in std::mem::take(&mut self.access_after_cookies) {
+                    self.page.storage_access_reply(&mut Bridge(host), id, true);
+                }
+            }
+        }
+        self.after(host);
+    }
+    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: bool) {
+        let Some(i) = self.access_requests.iter().position(|r| r.0 == id) else { return };
+        let (_, sid) = self.access_requests.remove(i);
+        if !granted {
+            self.page.storage_access_reply(&mut Bridge(host), sid, false);
+            return self.after(host);
+        }
+        // Concedido: la promesa se cumple cuando la copia de cookies ya lo refleje.
+        self.services.borrow_mut().access = true;
+        self.access_after_cookies.push(sid);
+        if self.cookie_request.is_none() {
+            self.services.borrow_mut().stale = false;
+            self.cookie_request = Some(host.get_cookies());
+        } else {
+            self.services.borrow_mut().stale = true;
+            self.cookies_at = Instant::now();
         }
         self.after(host);
     }
@@ -983,6 +1047,8 @@ mod tests {
         assert_eq!(apply_cookie("a=1", "h=1; HttpOnly"), "a=1");
         assert_eq!(apply_cookie("a=1", ""), "a=1");
         assert_eq!(apply_cookie("a=1", "suelta"), "a=1; suelta");
+        assert!(is_partitioned("c=1; Secure; partitioned") && is_partitioned("c=1;Partitioned=x"));
+        assert!(!is_partitioned("Partitioned=1; Secure") && !is_partitioned("c=Partitioned"));
     }
 
     #[test]

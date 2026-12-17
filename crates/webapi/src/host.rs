@@ -575,6 +575,16 @@ pub trait Host {
     fn cookie_get(&mut self) -> String {
         String::new()
     }
+    /// `document.hasStorageAccess()` en un marco: puede usar sus cookies sin particionar.
+    fn has_storage_access(&mut self) -> bool {
+        true
+    }
+    /// `document.requestStorageAccess()` en un marco. `Some` si la respuesta ya se sabe; si
+    /// no, llega despues con `Window::storage_access_reply(id, ..)`.
+    fn request_storage_access(&mut self, id: u32) -> Option<bool> {
+        let _ = id;
+        Some(self.has_storage_access())
+    }
     fn cookie_set(&mut self, cookie: &str) {
         let _ = cookie;
     }

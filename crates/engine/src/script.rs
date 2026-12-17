@@ -644,6 +644,12 @@ impl w::Host for Bridge {
     fn cookie_set(&mut self, cookie: &str) {
         self.services((), |s| s.set_cookie(cookie));
     }
+    fn has_storage_access(&mut self) -> bool {
+        self.services(false, |s| s.storage_access())
+    }
+    fn request_storage_access(&mut self, id: u32) -> Option<bool> {
+        self.services(Some(false), |s| s.request_storage_access(id))
+    }
 
     fn title_changed(&mut self, title: &str) {
         self.q.borrow_mut().title = Some(title.to_string());
