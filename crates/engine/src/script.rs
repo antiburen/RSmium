@@ -61,6 +61,8 @@ pub(crate) struct Queue {
     pub go: Vec<i32>,
     /// Mensajes a otras ventanas y sus puertos, en orden.
     pub messages: Vec<Outgoing>,
+    /// IndexedDB: (contexto, bytes). No se descartan: sin ellos las transacciones no acaban.
+    pub idb: Vec<(u32, Vec<u8>)>,
     /// Bytes que suman.
     queued: usize,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
@@ -629,6 +631,9 @@ impl w::Host for Bridge {
     }
     fn port_close(&mut self, port: u64) {
         self.q.borrow_mut().message(0, Outgoing::Close(port));
+    }
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.q.borrow_mut().idb.push((ctx, data));
     }
     fn navigate_window(&mut self, target: w::WindowRef, url: &str, replace: bool, user_gesture: bool) {
         let mut q = self.q.borrow_mut();

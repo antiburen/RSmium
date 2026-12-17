@@ -18,6 +18,7 @@
 | media | Estado de `<audio>` y `<video>`, detección de formatos, MP4 fragmentado para MSE, conversión de color, composición bajo la página y memoria compartida de los reproductores |
 | layout | Bloque, inline, flotados, posicionamiento, flexbox, tablas, grid y multicolumna básica; incremental, con hit testing y orden de pintado |
 | webapi | API web para scripts y módulos (grafos, mapas de importación, `import()`): DOM, Shadow DOM, custom elements, eventos, bucle de eventos, CSSOM, fetch, XHR, formularios y almacenamiento |
+| idb | IndexedDB del navegador: claves y rangos del estándar, mensajes validados, transacciones con su planificación, cursores, registro en disco cifrado con compactación y cuotas |
 | engine | Motor de páginas: carga progresiva, pintado, imágenes, fuentes web, SVG básico, interacción, formularios, animaciones CSS y scripts clásicos y de módulo |
 
 ## html
@@ -354,7 +355,8 @@ No soportado o pendiente:
 - Imprimir, guardar página, ver código fuente y herramientas de desarrollo.
 - Volver a una página enviada por POST la pide por GET.
 - Una tarea de script larga (compilar y ejecutar un script grande) no se interrumpe: la entrada espera a que acabe.
-- `localStorage` y los permisos se borran enteros, sin intervalo de tiempo.
+- `localStorage` y los permisos se borran enteros, sin intervalo de tiempo. IndexedDB se borra por el último cambio de cada
+  origen (entero el origen si cambió dentro del intervalo).
 - Las descargas interrumpidas solo se reanudan en la misma sesión: al salir se borran sus temporales.
 - La interfaz solo está en español (el idioma de las peticiones sale de Windows).
 
@@ -447,6 +449,38 @@ No soportado o pendiente:
   preguntar). El marco aislado necesita `allow-storage-access-by-user-activation`.
 - Descargas iniciadas en un marco. Un marco aislado solo abre pestañas con `allow-popups-to-escape-sandbox`.
 - Sin medir con web-platform-tests.
+
+### IndexedDB
+
+`indexedDB.open/deleteDatabase/databases/cmp`, versiones con `upgradeneeded`, `blocked` y `versionchange` entre pestañas,
+almacenes con clave en línea o generada, índices (únicos, `multiEntry`, rutas de array), transacciones `readonly`, `readwrite`
+y `versionchange` con su ciclo de vida, `commit()` y aborto (con vuelta atrás del esquema), `IDBRequest`, cursores con
+`continue`, `continuePrimaryKey`, `advance`, `update` y `delete`, `IDBKeyRange`, `getAll`, `getAllKeys`, `getAllRecords` y las
+opciones `IDBGetAllOptions`, `count` y la comparación de claves del estándar. Los valores son el clonado estructurado (con
+`Blob`, `File`, `ArrayBuffer`, vistas, `Date`, `Map`, `Set`...). Funciona en ventanas y en workers dedicados.
+
+Los datos están en el proceso navegador, particionados por sitio de nivel superior y origen: un registro de escrituras por
+origen, cifrado con DPAPI como el resto del perfil, que se compacta reescribiéndolo entero (temporal, a disco y renombrado) cuando
+crece más del doble que los datos. Durabilidad relajada como en Chrome: lo confirmado va a disco en como mucho un segundo. En
+incógnito nada toca el disco. Se borra desde «Borrar datos de navegación» (cookies y datos de sitios, por intervalo) y desde el
+panel del sitio. Cuotas: 512 MB por origen y 4 GB en total; valores de hasta 128 MB y claves de hasta 1 MB. Todo lo que llega
+del renderer se valida como hostil (identificadores, ámbitos, modos, tamaños); un error de forma expulsa al renderer.
+
+Conformidad con web-platform-tests (`IndexedDB`, en el arnés de `rsm-webapi`): 1328/1397 subpruebas (95,1 %). Casi todo lo
+que falla depende de lo que el arnés no tiene (marcos de otro origen, `RemoteContextHelper`, workers dentro del arnés,
+`SharedArrayBuffer`, `Float16Array`, Storage Buckets) o de clonar `DOMMatrix`, `DOMPoint` e `ImageData`.
+
+Medido en release con 100 000 registros pequeños en una transacción: 1,8 s para encolar los `put` y 2,4 s hasta `complete`;
+`getAll` de todos 1,6 s; recorrerlos con un cursor 0,8 s (con lectura anticipada); 1 000 `get` sueltos de uno en uno 0,1 s. Con
+esos datos cargados el navegador ocupa 40 MB de memoria privada (17 MB son los datos) y el archivo 18 MB.
+
+No soportado o pendiente:
+- Los datos de un origen se cargan enteros en memoria del navegador mientras alguna página los usa (se sueltan al cerrarse).
+- No hay punto de control de microtareas tras cada oyente, sino tras cada evento: una promesa resuelta en un oyente se ve
+  después de todos los oyentes de ese evento (la transacción sigue activa).
+- Un `Proxy` de un array se acepta como clave; `SharedArrayBuffer` y `Float16Array` no existen.
+- El documento inicial en blanco de un marco lanza `SecurityError` al usar IndexedDB.
+- Sin eventos de cuota del sistema ni `navigator.storage`; sin Storage Buckets.
 
 ## layout
 
@@ -571,7 +605,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   se aplica a `WebSocket` (ni `fetch`, ni XHR, ni `EventSource` la comprueban en el renderer). `EventSource`: sin
   reintento tras un 5xx (como la especificación: cualquier respuesta que no sea 200 `text/event-stream` cierra),
   `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
-- `SharedWorker`, service workers, `indexedDB` y caches (faltan de verdad).
+- `SharedWorker`, service workers y la Cache API (`caches`, `Cache`: faltan de verdad). IndexedDB tiene su propia sección.
 - WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); XHR síncrono; `document.write` fuera del análisis.
 - `CSS.supports` solo entiende declaraciones con `not`, `and` y `or` (no `selector()`).

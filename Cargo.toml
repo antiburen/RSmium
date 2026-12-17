@@ -26,6 +26,7 @@ rsm-engine = { path = "crates/engine" }
 rsm-protocol = { path = "crates/protocol" }
 rsm-webapi = { path = "crates/webapi" }
 rsm-media = { path = "crates/media" }
+rsm-idb = { path = "crates/idb" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

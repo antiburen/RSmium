@@ -273,6 +273,9 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         ..HostConfig::default()
     };
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
+    if let Some(d) = &profile.dir {
+        procs.idb.open_profile(&d.join("IndexedDB"), true);
+    }
     procs.scripts.load(&profile.settings.permissions, &rsm_sys::system::preferred_languages().unwrap_or_default());
     let test = opts.test_script.is_some();
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 4 << 20, 1 << 20);
@@ -499,6 +502,7 @@ impl App {
 
     pub fn save(&mut self, force_session: bool) {
         self.s.profile.save();
+        self.s.procs.idb.flush();
         self.s.autofill.save();
         if let Some(items) = self.s.normal.storage.take_dirty() {
             self.s.profile.save_storage(items);
@@ -1850,6 +1854,7 @@ impl App {
                     ctx.client.cookies().clear_matching(&site);
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
+                    self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
                     self.s.profile.dirty_settings = true;
                 }
@@ -2066,8 +2071,10 @@ impl App {
             ctx.client.cookies().clear_matching(&filter);
             ctx.client.cookies().clear_blocked_log();
             ctx.client.hsts().clear_matching(&filter);
-            // `localStorage` no guarda fechas: se borra entero.
+            // `localStorage` no guarda fechas: se borra entero. IndexedDB, por el ultimo cambio de
+            // cada origen.
             ctx.storage.clear();
+            self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
             if !incognito {
                 self.s.procs.scripts.clear_visited();
             }

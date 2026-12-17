@@ -270,6 +270,14 @@ impl Page {
         self.sync(host);
     }
 
+    /// Respuestas de IndexedDB del navegador para el documento (`ctx` 0) o uno de sus workers.
+    pub fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8]) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.idb_message(ctx, data));
+        }
+        self.sync(host);
+    }
+
     /// Respuesta del anfitrion a `document.requestStorageAccess()` (la peticion `id` de
     /// [`ScriptServices::request_storage_access`](crate::host::ScriptServices::request_storage_access)).
     pub fn storage_access_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool) {

@@ -74,6 +74,7 @@ impl EventData {
 /// Clases de evento: (nombre, padre, miembros del diccionario de inicializacion).
 pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("CustomEvent", "Event", &[("detail", F::J)]),
+    ("IDBVersionChangeEvent", "Event", &[("oldVersion", F::N), ("newVersion", F::J)]),
     ("UIEvent", "Event", &[("view", F::J), ("detail", F::N), ("which", F::N)]),
     (
         "MouseEvent",
@@ -602,6 +603,85 @@ fn node_value_if_needed(cx: &Cx, rt: &mut Runtime, n: NodeId, ty: &str) -> Res<V
 
 thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Excepciones informadas en este hilo (para saber si un oyente lanzo).
+    static REPORTED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Cuantas excepciones se han informado hasta ahora en este hilo.
+pub(crate) fn reported() -> u64 {
+    REPORTED.with(|x| x.get())
+}
+
+/// Algun objeto de `path` escucha eventos `ty` (si nadie escucha, despachar no se ve).
+pub(crate) fn anyone_listens(cx: &Cx, rt: &mut Runtime, path: &[Value], ty: &str) -> bool {
+    for v in path {
+        let Some(k) = listener_key(cx, rt, *v) else { return true };
+        if cx.s.borrow().listeners.get(&k).is_some_and(|l| l.iter().any(|x| *x.ty == *ty)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Despacha un evento por una ruta dada (objetivo y sus padres, como la de IndexedDB:
+/// peticion, transaccion y base de datos). Devuelve falso si se cancelo.
+pub(crate) fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u64) -> Res<bool> {
+    let depth = DEPTH.with(|x| x.get());
+    if depth >= crate::limits::MAX_DISPATCH_DEPTH || path.is_empty() {
+        return Err(cx.range_error(rt, "Maximum event dispatch depth exceeded"));
+    }
+    DEPTH.with(|x| x.set(depth + 1));
+    let r = (|| -> Res<bool> {
+        let ty = with_event(cx, d, |e| {
+            e.dispatching = true;
+            e.ty.clone()
+        })
+        .unwrap_or_else(|| "".into());
+        cx.slot_set(rt, ev, "target", path[0])?;
+        let mut tg = Vec::with_capacity(path.len());
+        for v in path {
+            tg.push((target_of(cx, rt, *v)?, *v));
+        }
+        let pv = array(rt, path);
+        cx.slot_set(rt, ev, "path", pv)?;
+        let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
+        let stopped = || with_event(cx, d, |e| e.stop).unwrap_or(true);
+        for i in (1..tg.len()).rev() {
+            if stopped() {
+                break;
+            }
+            invoke_listeners(cx, rt, tg[i].0, tg[i].1, ev, d, &ty, CAPTURING)?;
+        }
+        if !stopped() {
+            invoke_listeners(cx, rt, tg[0].0, tg[0].1, ev, d, &ty, AT_TARGET)?;
+        }
+        if bubbles {
+            for &(t, v) in tg.iter().skip(1) {
+                if stopped() {
+                    break;
+                }
+                invoke_listeners(cx, rt, t, v, ev, d, &ty, BUBBLING)?;
+            }
+        }
+        cx.slot_set(rt, ev, "currentTarget", Value::NULL)?;
+        let canceled = with_event(cx, d, |e| {
+            e.dispatching = false;
+            e.phase = NONE;
+            e.stop = false;
+            e.stop_immediate = false;
+            e.canceled
+        })
+        .unwrap_or(false);
+        Ok(!canceled)
+    })();
+    DEPTH.with(|x| x.set(depth));
+    if r.is_err() {
+        with_event(cx, d, |e| {
+            e.dispatching = false;
+            e.phase = NONE;
+        });
+    }
+    r
 }
 
 /// Despacha un evento. Devuelve falso si se cancelo la accion por defecto.
@@ -1089,6 +1169,7 @@ pub(crate) fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()> {
     if cx.is_term(v) {
         return Err(v);
     }
+    REPORTED.with(|x| x.set(x.get() + 1));
     let (mut message, source, line, col) = describe(cx, rt, v);
     if !message.starts_with("Uncaught") {
         message = format!("Uncaught {message}");

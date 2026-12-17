@@ -8,7 +8,7 @@
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
 //! `consola <archivo>` (mensajes de consola de la pagina activa),
-//! `memoria <archivo>`, `informe <archivo>`, `gpu <archivo>` (estado del proceso de GPU y como
+//! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `gpu <archivo>` (estado del proceso de GPU y como
 //! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
@@ -209,6 +209,12 @@ impl Runner {
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(out.as_bytes()));
                 }
                 "gpu_matar" => app.s.procs.gpu.crash_for_test(),
+                "titulo" => {
+                    // Titulo de la pestana activa (las paginas de prueba dejan ahi su resultado).
+                    let path = self.path(rest);
+                    let t = app.windows[w].tab().title().to_string();
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{t}"));
+                }
                 "autorrelleno" => app.exec(el, w, Cmd::Autofill(num(0) as usize)),
                 "contrasenas" => {
                     let (sub, arg) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -354,6 +360,7 @@ pub fn memory_report(app: &App, label: &str) -> String {
             p.working_set as f64 / 1048576.0
         ));
     }
+    s.push_str(&format!("  indexeddb cargado={:.1} MB\n", app.s.procs.idb.memory() as f64 / 1048576.0));
     s.push_str(&format!("  total privada={:.1} MB\n", total as f64 / 1048576.0));
     s
 }

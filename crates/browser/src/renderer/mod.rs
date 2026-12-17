@@ -369,6 +369,11 @@ impl EngineHost for PageCtx {
     fn port_close(&mut self, port: u64) {
         self.out.push(ToBrowser::PortClose { page: self.id, doc: self.doc, port });
     }
+    fn idb(&mut self, ctx: u32, data: Vec<u8>) {
+        for c in data.chunks(limits::MAX_IDB_CHUNK) {
+            self.out.push(ToBrowser::Idb { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
+        }
+    }
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         if data.len() <= limits::MAX_MESSAGE && !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
             self.out.push(ToBrowser::PostMessage { page: self.id, doc: self.doc, target, target_origin: target_origin.into(), data: Bytes(data), ports });
@@ -584,6 +589,7 @@ impl Process {
             | T::FrameLoaded { page, .. }
             | T::FrameMessage { page, .. }
             | T::PortMessage { page, .. }
+            | T::Idb { page, .. }
             | T::FrameRendered { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
@@ -652,6 +658,7 @@ impl Process {
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
+            T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {

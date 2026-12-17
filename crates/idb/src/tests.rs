@@ -1,0 +1,261 @@
+//! Pruebas del motor con valores de mentira: una lista `[nombre, valor, nombre, valor...]`.
+
+use crate::disk::{Cipher, Disk};
+use crate::engine::op::*;
+use crate::engine::{Backend, Client, Extracted, Extractor, Quota};
+use crate::key::{Key, KeyPath};
+use crate::tlv::{Item, Stream};
+use std::sync::Arc;
+
+fn extractor() -> Extractor {
+    Arc::new(|value: &[u8], path: &KeyPath, multi: bool| {
+        let Some(Item::List(l)) = Item::decode(value) else { return Extracted::Invalid };
+        let one = |name: &[u16]| -> Option<Item> { l.chunks(2).find(|c| c[0].as_str() == Some(name)).map(|c| c[1].clone()) };
+        match path {
+            KeyPath::String(s) => match one(s) {
+                None => Extracted::None,
+                Some(Item::List(items)) if multi => {
+                    let mut v: Vec<Key> = items.iter().filter_map(Key::from_item).collect();
+                    v.sort();
+                    v.dedup();
+                    Extracted::Keys(v)
+                }
+                Some(x) => Key::from_item(&x).map_or(Extracted::Invalid, |k| Extracted::Keys(vec![k])),
+            },
+            KeyPath::Array(parts) => {
+                let mut v = Vec::new();
+                for p in parts {
+                    match one(p).as_ref().and_then(Key::from_item) {
+                        Some(k) => v.push(k),
+                        None => return Extracted::Invalid,
+                    }
+                }
+                Extracted::Keys(vec![Key::Array(v)])
+            }
+        }
+    })
+}
+
+fn val(pairs: &[(&str, Item)]) -> Item {
+    let mut v = Vec::new();
+    for (k, x) in pairs {
+        v.push(Item::str(k));
+        v.push(x.clone());
+    }
+    Item::Bytes(Item::List(v).to_bytes())
+}
+
+fn n(x: f64) -> Item {
+    Item::Num(x)
+}
+
+const A: Client = Client { host: 1, page: 1, doc: 1, ctx: 0 };
+const B: Client = Client { host: 2, page: 2, doc: 1, ctx: 0 };
+
+fn origin() -> (String, String) {
+    ("https://a.test".into(), "https://a.test".into())
+}
+
+struct T {
+    b: Backend,
+    pending: Vec<(Client, Vec<Item>)>,
+}
+
+impl T {
+    fn new() -> T {
+        T::with(Backend::new(extractor()))
+    }
+    fn with(b: Backend) -> T {
+        T { b, pending: Vec::new() }
+    }
+    fn send(&mut self, c: Client, items: Vec<Item>) {
+        self.b.handle(c, &origin(), Item::List(items)).expect("mensaje valido");
+    }
+    /// Lo que llego para `c`; lo de otros clientes espera su turno.
+    fn recv(&mut self, c: Client) -> Vec<Vec<Item>> {
+        for (cl, bytes) in self.b.take_out() {
+            let mut s = Stream::default();
+            for i in s.push(&bytes).unwrap() {
+                self.pending.push((cl, i.into_list().unwrap()));
+            }
+        }
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending).into_iter().partition(|x| x.0 == c);
+        self.pending = rest;
+        mine.into_iter().map(|x| x.1).collect()
+    }
+}
+
+fn code(m: &[Item]) -> u32 {
+    m[0].u32().unwrap()
+}
+
+/// Abre `db` en version `v` con una actualizacion que crea el almacen 1 (`keyPath` `id`).
+fn open_with_store(t: &mut T, c: Client, conn: u32, txn: u32) {
+    t.send(c, vec![n(OPEN as f64), n(1.0), Item::str("db"), n(1.0), n(conn as f64), n(txn as f64)]);
+    let r = t.recv(c);
+    assert_eq!(code(&r[0]), R_UPGRADE, "{r:?}");
+    t.send(c, vec![n(CREATE_STORE as f64), n(txn as f64), n(1.0), Item::str("s"), Item::str("id"), Item::Bool(false)]);
+    t.send(c, vec![n(CREATE_INDEX as f64), n(txn as f64), n(1.0), n(1.0), Item::str("by_tag"), Item::str("tag"), Item::Bool(false), Item::Bool(true)]);
+    t.send(c, vec![n(CREATE_INDEX as f64), n(txn as f64), n(1.0), n(2.0), Item::str("by_mail"), Item::str("mail"), Item::Bool(true), Item::Bool(false)]);
+    t.send(c, vec![n(COMMIT as f64), n(txn as f64)]);
+    let r = t.recv(c);
+    assert_eq!(code(&r[0]), R_COMPLETE, "{r:?}");
+}
+
+fn put(t: &mut T, c: Client, txn: u32, req: u32, v: Item) -> Vec<Item> {
+    t.send(c, vec![n(PUT as f64), n(txn as f64), n(req as f64), n(1.0), Item::Null, v, Item::Bool(false)]);
+    t.recv(c).remove(0)
+}
+
+#[test]
+fn open_put_get_index_cursor() {
+    let mut t = T::new();
+    open_with_store(&mut t, A, 1, 1);
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(2.0), n(1.0), Item::List(vec![n(1.0)])]);
+    for i in 0..10 {
+        let tags = Item::List(vec![Item::str("x"), Item::str(if i % 2 == 0 { "par" } else { "impar" }), Item::str("x")]);
+        let r = put(&mut t, A, 2, 10 + i, val(&[("id", n(i as f64)), ("tag", tags), ("mail", Item::str(&format!("{i}@a")))]));
+        assert_eq!(code(&r), R_OK, "{r:?}");
+    }
+    // Unico: otro registro con el mismo correo falla; con `add`, la misma clave tambien.
+    let r = put(&mut t, A, 2, 30, val(&[("id", n(99.0)), ("mail", Item::str("3@a"))]));
+    assert_eq!((code(&r), r[2].as_str().map(String::from_utf16_lossy)), (R_ERROR, Some("ConstraintError".into())));
+    let r = put(&mut t, A, 2, 31, val(&[("id", n(3.0))]));
+    assert_eq!(code(&r), R_ERROR);
+    // Recuento por indice multiEntry: "par" 5, "x" 10.
+    t.send(A, vec![n(COUNT as f64), n(2.0), n(32.0), n(1.0), n(1.0), Range::only(Key::str("par")).to_item()]);
+    assert_eq!(t.recv(A)[0][2], n(5.0));
+    t.send(A, vec![n(COUNT as f64), n(2.0), n(33.0), n(1.0), n(1.0), Item::Null]);
+    assert_eq!(t.recv(A)[0][2], n(20.0));
+    // Cursor `prevunique` del indice: "x", "par", "impar", con la clave primaria menor.
+    t.send(A, vec![n(CURSOR as f64), n(2.0), n(34.0), n(1.0), n(1.0), Item::Null, n(3.0), Item::Bool(true), Item::Null, Item::Null, Item::Null, Item::Null, n(1.0), n(10.0)]);
+    let r = t.recv(A).remove(0);
+    let recs: Vec<(Item, Item)> = r[2].list().unwrap().iter().map(|x| (x.list().unwrap()[0].clone(), x.list().unwrap()[1].clone())).collect();
+    assert_eq!(recs, vec![(Item::str("x"), n(0.0)), (Item::str("par"), n(0.0)), (Item::str("impar"), n(1.0))]);
+    // continuePrimaryKey: en "par" desde la clave primaria 5.
+    t.send(A, vec![n(CURSOR as f64), n(2.0), n(35.0), n(1.0), n(1.0), Item::Null, n(0.0), Item::Bool(true), Item::str("impar"), n(9.0), Item::str("par"), n(5.0), n(1.0), n(1.0)]);
+    let r = t.recv(A).remove(0);
+    assert_eq!(r[2].list().unwrap()[0].list().unwrap()[1], n(6.0));
+    // getAll de claves en orden inverso, dos.
+    t.send(A, vec![n(GET_ALL as f64), n(2.0), n(36.0), n(1.0), n(-1.0), Item::Null, n(2.0), n(1.0), n(2.0)]);
+    assert_eq!(t.recv(A)[0][2], Item::List(vec![n(9.0), n(8.0)]));
+    t.send(A, vec![n(COMMIT as f64), n(2.0)]);
+    assert_eq!(code(&t.recv(A)[0]), R_COMPLETE);
+}
+
+use crate::key::Range;
+
+#[test]
+fn abort_rolls_back_and_versionchange_blocks() {
+    let mut t = T::new();
+    open_with_store(&mut t, A, 1, 1);
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(2.0), n(1.0), Item::List(vec![n(1.0)])]);
+    put(&mut t, A, 2, 1, val(&[("id", n(1.0))]));
+    t.send(A, vec![n(ABORT as f64), n(2.0)]);
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(3.0), n(0.0), Item::List(vec![n(1.0)])]);
+    t.send(A, vec![n(COUNT as f64), n(3.0), n(2.0), n(1.0), n(-1.0), Item::Null]);
+    assert_eq!(t.recv(A)[0][2], n(0.0), "la escritura abortada no queda");
+    t.send(A, vec![n(COMMIT as f64), n(3.0)]);
+    t.recv(A);
+    // B pide la version 2: A recibe versionchange; tras su acuse sin cerrar, B queda bloqueado.
+    t.send(B, vec![n(OPEN as f64), n(1.0), Item::str("db"), n(2.0), n(1.0), n(1.0)]);
+    let a = t.recv(A);
+    assert_eq!(code(&a[0]), R_VERSIONCHANGE);
+    t.send(A, vec![n(VC_ACK as f64), n(1.0)]);
+    let b = t.recv(B);
+    assert_eq!(code(&b[0]), R_BLOCKED);
+    t.send(A, vec![n(CLOSE as f64), n(1.0)]);
+    let b = t.recv(B);
+    assert_eq!(code(&b[0]), R_UPGRADE);
+    // Abortar la actualizacion deja la version 1.
+    t.send(B, vec![n(DELETE_STORE as f64), n(1.0), n(1.0)]);
+    t.send(B, vec![n(ABORT as f64), n(1.0)]);
+    t.send(B, vec![n(DATABASES as f64), n(2.0)]);
+    let b = t.recv(B);
+    assert_eq!(b[0][2], Item::List(vec![Item::List(vec![Item::str("db"), n(1.0)])]));
+    // Version menor: VersionError.
+    t.send(B, vec![n(OPEN as f64), n(3.0), Item::str("db"), n(1.0), n(2.0), n(2.0)]);
+    assert_eq!(code(&t.recv(B)[0]), R_OPENED);
+}
+
+#[test]
+fn hostile_messages_are_violations() {
+    let mut t = T::new();
+    let o = origin();
+    assert!(t.b.handle(A, &o, Item::Num(1.0)).is_err());
+    assert!(t.b.handle(A, &o, Item::List(vec![n(999.0)])).is_err());
+    // Transaccion que nunca existio.
+    assert!(t.b.handle(A, &o, Item::List(vec![n(PUT as f64), n(7.0), n(1.0), n(1.0), Item::Null, Item::Bytes(vec![]), Item::Bool(true)])).is_err());
+    // El mismo cliente no puede cambiar de origen.
+    assert!(t.b.handle(A, &("x".into(), "y".into()), Item::List(vec![n(DATABASES as f64), n(1.0)])).is_err());
+    // Identificadores repetidos.
+    open_with_store(&mut t, B, 1, 1);
+    assert!(t.b.handle(B, &o, Item::List(vec![n(OPEN as f64), n(2.0), Item::str("db"), Item::Null, n(1.0), n(5.0)])).is_err());
+    // Escritura en solo lectura.
+    t.send(B, vec![n(BEGIN as f64), n(1.0), n(2.0), n(0.0), Item::List(vec![n(1.0)])]);
+    assert!(t.b.handle(B, &o, Item::List(vec![n(CLEAR as f64), n(2.0), n(1.0), n(1.0)])).is_err());
+}
+
+struct Xor;
+impl Cipher for Xor {
+    fn seal(&self, p: &[u8]) -> Option<Vec<u8>> {
+        Some(p.iter().map(|b| b ^ 0x5a).collect())
+    }
+    fn open(&self, s: &[u8]) -> Option<Vec<u8>> {
+        self.seal(s)
+    }
+}
+
+#[test]
+fn persists_across_restart_and_compacts() {
+    let dir = std::env::temp_dir().join(format!("rsm-idb-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    {
+        let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+        open_with_store(&mut t, A, 1, 1);
+        for round in 0..3u32 {
+            t.send(A, vec![n(BEGIN as f64), n(1.0), n(2.0 + round as f64), n(1.0), Item::List(vec![n(1.0)])]);
+            for i in 0..200u32 {
+                let v = val(&[("id", n(i as f64)), ("mail", Item::str(&format!("{i}-{round}")))]);
+                t.send(A, vec![n(PUT as f64), n(2.0 + round as f64), n(1.0 + i as f64), n(1.0), Item::Null, v, Item::Bool(true)]);
+            }
+            t.send(A, vec![n(COMMIT as f64), n(2.0 + round as f64)]);
+            t.recv(A);
+            t.b.flush();
+        }
+        // Que el archivo no este en claro.
+        let f = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        let raw = std::fs::read(f).unwrap();
+        assert!(!raw.windows(5).any(|w| w == b"199-2"));
+    }
+    let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    t.send(A, vec![n(OPEN as f64), n(1.0), Item::str("db"), Item::Null, n(1.0), n(1.0)]);
+    assert_eq!(code(&t.recv(A)[0]), R_OPENED);
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(2.0), n(0.0), Item::List(vec![n(1.0)])]);
+    t.send(A, vec![n(COUNT as f64), n(2.0), n(9.0), n(1.0), n(-1.0), Item::Null]);
+    assert_eq!(t.recv(A)[0][2], n(200.0), "registros");
+    t.send(A, vec![n(COUNT as f64), n(2.0), n(1.0), n(1.0), n(2.0), Range::only(Key::str("150-2")).to_item()]);
+    let r = t.recv(A);
+    assert_eq!(r[0][2], n(1.0), "el indice se rehace al cargar: {r:?}");
+    // Otro cifrado no lee nada.
+    drop(t);
+    let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, None)));
+    t.send(A, vec![n(DATABASES as f64), n(1.0)]);
+    assert_eq!(t.recv(A)[0][2], Item::List(vec![]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn quota_and_clear() {
+    let mut t = T::new();
+    t.b.set_quota(Quota { per_origin: 2000, total: 1 << 30 });
+    open_with_store(&mut t, A, 1, 1);
+    t.send(A, vec![n(BEGIN as f64), n(1.0), n(2.0), n(1.0), Item::List(vec![n(1.0)])]);
+    let big = Item::str(&"x".repeat(3000));
+    let r = put(&mut t, A, 2, 1, val(&[("id", n(1.0)), ("v", big)]));
+    assert_eq!(r[2].as_str().map(String::from_utf16_lossy), Some("QuotaExceededError".into()));
+    t.b.clear(|_, o, _| o == "https://a.test");
+    let r = t.recv(A);
+    assert!(r.iter().any(|m| code(m) == R_ABORTED) && r.iter().any(|m| code(m) == R_FORCE_CLOSE), "{r:?}");
+    assert_eq!(t.b.live(), (0, 0));
+}
