@@ -366,6 +366,33 @@ impl<M: SharedBytes> FrameReader<M> {
         (serial != 0 && serial & 1 == 0).then(|| (self.mem.load_u32(base + 16), self.mem.load_u32(base + 20) != 0))
     }
 
+    /// Empieza a leer el fotograma publicado por filas sueltas. Al acabar, [`Self::intact`]
+    /// dice si lo leido es de un solo fotograma.
+    pub fn begin(&self) -> Option<(usize, FrameInfo)> {
+        let slot = self.mem.load_u32(F_FRONT) as usize;
+        let base = (slot < FRAME_SLOTS).then(|| self.layout.slot(slot))?;
+        let serial = self.mem.load_u32(base);
+        (serial != 0 && serial & 1 == 0).then(|| {
+            let info = FrameInfo { time: self.mem.load_u64(base + 8) as i64, matrix: self.mem.load_u32(base + 16), full_range: self.mem.load_u32(base + 20) != 0, serial };
+            (slot, info)
+        })
+    }
+
+    /// Fila `r` de luminancia del hueco `slot` y su fila de crominancia.
+    pub fn row(&mut self, slot: usize, r: usize) -> Option<(&[u8], &[u8])> {
+        let (l, w) = (self.layout, self.layout.width as usize);
+        if slot >= FRAME_SLOTS || r >= l.height as usize {
+            return None;
+        }
+        let ok = self.mem.read(l.luma(slot, r), &mut self.y[..w]) && self.mem.read(l.chroma(slot, r / 2), &mut self.uv);
+        ok.then_some((&self.y[..w], &self.uv[..]))
+    }
+
+    /// El hueco `slot` sigue teniendo el fotograma `serial`.
+    pub fn intact(&self, slot: usize, serial: u32) -> bool {
+        slot < FRAME_SLOTS && self.mem.load_u32(self.layout.slot(slot)) == serial
+    }
+
     /// Lee el fotograma publicado: `row` recibe cada fila de luminancia con su fila de
     /// crominancia. `None` si no hay fotograma estable (se estaba escribiendo).
     pub fn read(&mut self, mut row: impl FnMut(usize, &[u8], &[u8])) -> Option<FrameInfo> {

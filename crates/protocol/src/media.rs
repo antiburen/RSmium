@@ -9,7 +9,7 @@ use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
 
 /// Version de este protocolo.
-pub const MEDIA_PROTOCOL_VERSION: u16 = 1;
+pub const MEDIA_PROTOCOL_VERSION: u16 = 2;
 /// Trozo maximo de datos del medio por mensaje.
 pub const MAX_MEDIA_CHUNK: usize = 256 << 10;
 /// Mensaje maximo en cualquiera de los dos sentidos.
@@ -59,6 +59,8 @@ wire_enum! {
         Seeked = 8 { player: PlayerId, seq: u32, ticks: i64 },
         Ended = 9 { player: PlayerId },
         Error = 10 { player: PlayerId, code: u8, message: String },
+        /// Hay un fotograma nuevo publicado en la memoria compartida.
+        Frame = 11 { player: PlayerId },
     }
 }
 
@@ -174,6 +176,7 @@ mod tests {
             FromMedia::Seeked { player: 1, seq: 1, ticks: 0 },
             FromMedia::Ended { player: 1 },
             FromMedia::Error { player: 1, code: 3, message: "x".into() },
+            FromMedia::Frame { player: 1 },
         ];
         for m in from {
             assert_eq!(FromMedia::decode(&m.encode()).unwrap(), m);

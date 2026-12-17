@@ -77,7 +77,8 @@ Relajaciones respecto al renderer, todas en `sandbox::media_config`:
   al apagarlo, los procesos que hubiera mueren en el acto.
 
 Cifras en release, vídeo H.264 de 1080p a 30 fps y 8 Mb/s en bucle y en silencio, en % de un núcleo: 65-84 % en total
-(decodificación 26-41 %, renderer 30-32 %, navegador 9-11 %) y 220-225 MB de memoria privada. Chrome sin ventana, con el mismo
+(decodificación 26-41 %, renderer 30-32 %, navegador 9-11 %) y 220-225 MB de memoria privada; tras componer el vídeo en el
+navegador, 51 % de mediana (decodificación 28 %, navegador 23 %, renderer 0 %) y 203 MB. Chrome sin ventana, con el mismo
 vídeo: 20 % y 392 MB con aceleración; 41 % y 231 MB con todo por software. Sin ventana Chrome no presenta en pantalla, así
 que la comparación le favorece algo.
 
@@ -96,8 +97,11 @@ No soportado o pendiente:
 - Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
 - `playbackRate` cambia también el tono (`preservesPitch` no existe). Los giros de vídeo (`rotate` del MP4) se ignoran.
 - `buffered` es proporcional a los bytes, no al índice del archivo. La CSP `media-src` no se aplica.
-- Un vídeo sigue avanzando mientras el compositor desplaza la página, pero cada fotograma lo convierte y lo graba el hilo de
-  la página: un script que lo ocupe congela la imagen, no el sonido. Llevarlo al hilo del compositor está pendiente.
+- La imagen la compone el navegador por debajo de la página, en un hueco transparente: no pasa por el renderer y sigue aunque un
+  script lo ocupe. Dentro de una transformación o de una capa (opacidad, filtros, mezclas) aún se dibuja como una imagen
+  desde el hilo de la página.
+- Un archivo puede atascar para siempre el analizador de Windows: a los 10 s sin avanzar (sin contar la red) el elemento recibe
+  `error`, y ese hilo queda ocupado hasta que el proceso de medios termina.
 - Hasta que termina la comprobación de formatos (unas décimas al arrancar), `canPlayType` supone H.264, AAC, MP3 y WAV.
 - La latencia de salida (unos 120 ms en cola) no se descuenta más allá de lo que informa WASAPI, y la sincronía no se ha medido
   con un dispositivo real: las pruebas usan un sumidero nulo.

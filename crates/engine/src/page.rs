@@ -194,6 +194,7 @@ impl Page {
             scripting: false,
             composited: o.composited,
             formats: None,
+            video_overlay: false,
         };
         Page { env, ahead: Duration::ZERO, visited: Rc::default(), doc: None, laid: None }
     }
@@ -318,6 +319,17 @@ impl Page {
         if visible {
             host.invalidate(None);
             host.request_frame();
+        }
+    }
+
+    /// El anfitrion compone los videos por su cuenta, por debajo de la pagina: la lista deja un
+    /// hueco transparente y el [`crate::compose::Composer`] dice donde queda cada uno. Sin
+    /// esto, cada fotograma se dibuja como una imagen mas.
+    pub fn set_video_overlay(&mut self, on: bool) {
+        self.env.video_overlay = on;
+        if let Some(d) = &mut self.doc {
+            d.view.env.video_overlay = on;
+            d.view.canvas.stale = true;
         }
     }
 

@@ -13,7 +13,7 @@ pub mod cache;
 mod player;
 
 use cache::Cache;
-use player::{Cmd, Opened};
+use player::{Cmd, Opened, Pulse};
 use rsm_media::mime;
 use rsm_media::shared::{CONTROL_LEN, Control, SharedBytes};
 use rsm_protocol::media::{FromMedia, MAX_MEDIA_MESSAGE, MEDIA_PROTOCOL_VERSION, ToMedia};
@@ -21,7 +21,7 @@ use rsm_sys::ipc::{Channel, Limits, SharedAccess, SharedHandle, SharedMemory};
 use rsm_sys::media as sys;
 use rsm_sys::sandbox::{self, MediaProfile};
 use std::collections::HashMap;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::Duration;
 
 /// Argumento con el que el navegador lanza este proceso para cada perfil.
@@ -31,6 +31,9 @@ pub const ARG_EXTENSIONS: &str = "--medios-extensiones";
 pub const ENV_PROFILE: &str = "RSM_MEDIOS";
 /// Reproductores simultaneos por proceso.
 pub const MAX_PLAYERS: usize = 64;
+
+/// Segundos que un paso de decodificacion puede durar, sin contar la espera de la red.
+const STUCK_SECONDS: u32 = 10;
 
 /// Memoria compartida entre procesos con la interfaz de `rsm-media`.
 pub struct Shm(pub SharedMemory);
@@ -142,7 +145,42 @@ impl Drop for Handle {
     }
 }
 
+/// Un reproductor bajo vigilancia: ultimo paso visto y segundos que lleva en el.
+struct Watched {
+    player: u32,
+    pulse: Weak<Pulse>,
+    control: Arc<Control<Arc<Shm>>>,
+    step: Option<u32>,
+    seconds: u32,
+}
+
+/// Avisa de los reproductores atascados en el codigo del sistema. Su hilo se queda ahi hasta
+/// que el navegador, al no tener este proceso nada mas que hacer, lo termina.
+fn watch(chan: &Channel, list: &Mutex<Vec<Watched>>) {
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let mut g = list.lock().unwrap_or_else(|p| p.into_inner());
+        g.retain_mut(|w| {
+            let Some(pulse) = w.pulse.upgrade() else { return false };
+            let now = pulse.current();
+            if now.is_none() || now != w.step || w.control.blocked() {
+                (w.step, w.seconds) = (now, 0);
+                return true;
+            }
+            w.seconds += 1;
+            if w.seconds < STUCK_SECONDS {
+                return true;
+            }
+            let _ = chan.send(&FromMedia::Error { player: w.player, code: if now == Some(1) { 4 } else { 3 }, message: "el decodificador no responde".into() }.encode());
+            false
+        });
+    }
+}
+
 fn run(chan: &Arc<Channel>) {
+    let watched: Arc<Mutex<Vec<Watched>>> = Arc::default();
+    let (c2, w2) = (chan.clone(), watched.clone());
+    let _ = std::thread::Builder::new().name("rsm-medios-vigia".into()).stack_size(64 << 10).spawn(move || watch(&c2, &w2));
     let mut players: HashMap<u32, Handle> = HashMap::new();
     while let Ok(bytes) = chan.recv() {
         // El navegador nunca envia mensajes invalidos: si llega uno, el canal no es fiable.
@@ -162,7 +200,10 @@ fn run(chan: &Arc<Channel>) {
                 let control = Arc::new(Control(Arc::new(control)));
                 let cache = Arc::new(Cache::new(player, u64::try_from(length).ok(), seekable, chan.clone(), control.clone()));
                 let (tx, rx) = mpsc::channel();
-                let o = Opened { player, container: container(kind), cache: cache.clone(), control, audio, chan: chan.clone(), rx };
+                let pulse = Arc::new(Pulse::default());
+                let entry = Watched { player, pulse: Arc::downgrade(&pulse), control: control.clone(), step: None, seconds: 0 };
+                watched.lock().unwrap_or_else(|p| p.into_inner()).push(entry);
+                let o = Opened { player, container: container(kind), cache: cache.clone(), control, audio, chan: chan.clone(), rx, pulse };
                 let spawned = std::thread::Builder::new().name("rsm-medios".into()).spawn(move || player::run(o));
                 if spawned.is_err() {
                     let _ = chan.send(&FromMedia::Error { player, code: 3, message: "sin hilo".into() }.encode());

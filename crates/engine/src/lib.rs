@@ -43,5 +43,6 @@ mod svg;
 mod util;
 mod view;
 
+pub use compose::VideoLayer;
 pub use media::MediaUpdate;
 pub use page::{Commit, Page};

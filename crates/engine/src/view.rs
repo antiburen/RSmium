@@ -54,6 +54,8 @@ pub(crate) struct Env {
     pub composited: bool,
     /// Formatos de medios que el sistema decodifica, si ya se sabe.
     pub formats: Option<rsm_media::mime::Formats>,
+    /// El anfitrion compone los videos por debajo de la pagina ([`crate::compose::VideoLayer`]).
+    pub video_overlay: bool,
 }
 
 impl Env {
