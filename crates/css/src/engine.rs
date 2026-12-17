@@ -128,6 +128,8 @@ struct Dirty {
     /// Anclas de `:has()` de cuyo subarbol hay que marcar, al calcular, a los posibles sujetos:
     /// se recorre una vez por pasada aunque cambien muchas cosas debajo.
     has_anchors: FastMap<NodeId, ()>,
+    /// Hermanos afectados de cuyo subarbol hay que marcar, al calcular, a los posibles sujetos.
+    sibling_scans: FastMap<NodeId, ()>,
 }
 
 /// Hijos hasta los que un cambio entre hermanos los recorre en el acto en vez de agruparlo.
@@ -877,6 +879,7 @@ impl StyleEngine {
         self.dirty.nodes.clear();
         self.dirty.parents.clear();
         self.dirty.has_anchors.clear();
+        self.dirty.sibling_scans.clear();
     }
 
     pub fn invalidate_subtree(&mut self, node: NodeId) {
@@ -953,11 +956,48 @@ impl StyleEngine {
         } else if deps.sibling_any || doc.has_shadow_trees() {
             self.mark(s, true);
         } else {
-            // Del subarbol del hermano, solo los que pueden ser sujeto de esas reglas.
+            // Del subarbol del hermano, solo los que pueden ser sujeto de esas reglas: se buscan
+            // una vez al calcular, aunque cambien muchos hermanos.
             self.mark(s, false);
-            for d in doc.descendants(s) {
-                if doc.element(d).is_some_and(|e| has_name(&deps.sibling_targets, e)) {
+            if !self.dirty.all {
+                self.dirty.sibling_scans.insert(s, ());
+            }
+        }
+    }
+
+    /// Marca, del subarbol de los hermanos pendientes (sin repetir los que estan dentro de otro),
+    /// a los posibles sujetos de las dependencias de hermanos que bajan.
+    fn mark_sibling_subjects(&mut self, doc: &Document, stylist: &Stylist) {
+        let set = std::mem::take(&mut self.dirty.sibling_scans);
+        let deps = &stylist.deps;
+        for s in set.keys() {
+            if !doc.is_connected(*s) || doc.ancestors(*s).any(|x| set.contains_key(&x)) {
+                continue;
+            }
+            // El propio hermano tambien puede ser `.t` en `.t > *`.
+            for d in std::iter::once(*s).chain(doc.descendants(*s)) {
+                let Some(e) = doc.element(d) else { continue };
+                if !deps.sibling_deep.is_empty() && has_name(&deps.sibling_deep, e) {
+                    self.mark(d, true);
+                } else if has_name(&deps.sibling_targets, e) {
                     self.mark(d, false);
+                } else if !deps.sibling_next.is_empty() || !deps.sibling_after.is_empty() {
+                    // `.t + *`: el que sigue a un `.t`; `.t ~ *`: los que lo siguen.
+                    let mut prev = doc.get(d).and_then(|n| n.prev_sibling());
+                    let mut adjacent = true;
+                    while let Some(p) = prev {
+                        if let Some(x) = doc.element(p) {
+                            if adjacent && has_name(&deps.sibling_next, x) || has_name(&deps.sibling_after, x) {
+                                self.mark(d, false);
+                                break;
+                            }
+                            adjacent = false;
+                            if deps.sibling_after.is_empty() {
+                                break;
+                            }
+                        }
+                        prev = doc.get(p).and_then(|n| n.prev_sibling());
+                    }
                 }
             }
         }
@@ -1077,7 +1117,7 @@ impl StyleEngine {
                         self.mark(s, anchor_subtree);
                         anchors.push(s);
                         if later {
-                            seen += self.mark_later_siblings(doc, s);
+                            seen += self.mark_later_siblings(doc, s, targets.is_some());
                         }
                     }
                     before = doc.get(s).and_then(|n| n.prev_sibling());
@@ -1092,7 +1132,7 @@ impl StyleEngine {
                 self.mark(a, anchor_subtree);
                 anchors.push(a);
                 if later {
-                    seen += self.mark_later_siblings(doc, a);
+                    seen += self.mark_later_siblings(doc, a, targets.is_some());
                 }
             }
             if seen > MAX_HAS_INVALIDATION {
@@ -1128,14 +1168,18 @@ impl StyleEngine {
         }
     }
 
-    /// Marca, con su subarbol, los elementos que siguen a `n` entre sus hermanos. Devuelve cuantos
-    /// nodos miro.
-    fn mark_later_siblings(&mut self, doc: &Document, n: NodeId) -> usize {
+    /// Marca los elementos que siguen a `n` entre sus hermanos con su subarbol o, con `targeted`,
+    /// con los posibles sujetos de su subarbol (en la siguiente pasada). Devuelve cuantos nodos miro.
+    fn mark_later_siblings(&mut self, doc: &Document, n: NodeId, targeted: bool) -> usize {
         let (mut next, mut seen) = (doc.get(n).and_then(|x| x.next_sibling()), 0);
         while let Some(s) = next {
             seen += 1;
             if doc.element(s).is_some() {
-                self.mark(s, true);
+                // Con sujetos con nombre, de su subarbol solo los que pueden serlo, al calcular.
+                self.mark(s, !targeted);
+                if targeted && !self.dirty.all {
+                    self.dirty.has_anchors.insert(s, ());
+                }
             }
             next = doc.get(s).and_then(|x| x.next_sibling());
         }
@@ -1251,6 +1295,11 @@ impl StyleEngine {
 
     /// Tamano de la caja de contenido de un contenedor de consultas, que conoce el layout.
     /// `None` cuando deja de conocerse.
+    /// Alguna hoja tiene consultas de contenedor: los estilos dependen del layout.
+    pub fn uses_container_queries(&self) -> bool {
+        self.stylist.as_ref().is_some_and(|s| s.containers.len() > 1)
+    }
+
     pub fn set_container_size(&mut self, node: NodeId, size: Option<(f32, f32)>) {
         let changed = match size {
             Some(s) => self.containers.insert(node, s) != Some(s),
@@ -1314,9 +1363,10 @@ impl StyleEngine {
                 }
             }
         }
-        if !self.dirty.has_anchors.is_empty() {
+        if !self.dirty.has_anchors.is_empty() || !self.dirty.sibling_scans.is_empty() {
             let s = self.deps_stylist().unwrap_or_else(|| stylist.clone());
             self.mark_has_subjects(doc, &s);
+            self.mark_sibling_subjects(doc, &s);
         }
         if !self.dirty.all && self.dirty.nodes.is_empty() {
             return RestyleStats::default();

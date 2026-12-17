@@ -153,6 +153,7 @@ StyleEngine:: fn sheet_mut(&mut self, id: SheetId) -> Option<&mut StyleSheet>
 StyleEngine:: fn state_changed(&mut self, doc: &Document, node: NodeId, changed: StateFlags)
 StyleEngine:: fn style(&self, node: NodeId) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn text_changed(&mut self, doc: &Document, parent: NodeId)
+StyleEngine:: fn uses_container_queries(&self) -> bool
 StyleEngine:: fn visited_colors(&self, node: NodeId) -> Option<VisitedColors>
 StyleRule:: fn block_mut(&mut self) -> &mut DeclarationBlock
 StyleRule:: fn set_selector_text(&mut self, text: &str) -> bool
