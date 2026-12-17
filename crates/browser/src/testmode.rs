@@ -6,7 +6,7 @@
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
-//! `memoria <archivo>`, `informe <archivo>`, `descartar <pestana>`, `cerrar_ventana`, `salir`.
+//! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `descartar <pestana>`, `cerrar_ventana`, `salir`.
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -163,6 +163,12 @@ impl Runner {
                     let t = app.s.first_paint.map_or(-1.0, |d| d.as_secs_f64() * 1000.0);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "primer fotograma: {t:.1} ms desde el inicio del proceso"));
                 }
+                "titulo" => {
+                    // Titulo de la pestana activa (las paginas de prueba dejan ahi su resultado).
+                    let path = self.path(rest);
+                    let t = app.windows[w].tab().title().to_string();
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{t}"));
+                }
                 "salir" => return true,
                 other => log(&self.base, &format!("orden desconocida: {other}")),
             }
@@ -222,6 +228,7 @@ pub fn memory_report(app: &App, label: &str) -> String {
             p.working_set as f64 / 1048576.0
         ));
     }
+    s.push_str(&format!("  indexeddb cargado={:.1} MB\n", app.s.procs.idb.memory() as f64 / 1048576.0));
     s.push_str(&format!("  total privada={:.1} MB\n", total as f64 / 1048576.0));
     s
 }

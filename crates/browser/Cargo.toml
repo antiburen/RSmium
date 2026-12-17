@@ -17,6 +17,8 @@ rsm-gfx.workspace = true
 rsm-protocol.workspace = true
 rsm-engine.workspace = true
 rsm-media.workspace = true
+rsm-webapi.workspace = true
+rsm-idb.workspace = true
 
 [lints]
 workspace = true

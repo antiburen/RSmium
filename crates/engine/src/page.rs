@@ -244,6 +244,14 @@ impl Page {
         self.sync(host);
     }
 
+    /// Respuestas de IndexedDB del navegador para el documento (`ctx` 0) o uno de sus workers.
+    pub fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8]) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.idb_message(ctx, data));
+        }
+        self.sync(host);
+    }
+
     /// Mensaje de otra ventana para un puerto de esta.
     pub fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)]) {
         if data.len() > MAX_MESSAGE {

@@ -64,6 +64,8 @@ pub mod limits {
     pub const MAX_MESSAGE: usize = 4 << 20;
     /// Puertos que puede llevar.
     pub const MAX_MESSAGE_PORTS: usize = 64;
+    /// Trozo de la corriente de IndexedDB (ver `rsm_idb::tlv`) en un mensaje.
+    pub const MAX_IDB_CHUNK: usize = 4 << 20;
 
     pub const MIN_SCALE: f32 = 0.5;
     pub const MAX_SCALE: f32 = 8.0;

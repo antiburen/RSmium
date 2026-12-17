@@ -504,6 +504,13 @@ pub trait Host {
         let _ = kind;
         Err(StorageError::Denied)
     }
+    /// Mensajes de IndexedDB para el proceso navegador (corriente de `rsm_idb::tlv`). `ctx` es
+    /// 0 para la ventana y el numero del worker para los suyos. Las respuestas llegan con
+    /// [`crate::Window::idb_message`]. Sin integrador que las atienda, las peticiones no
+    /// terminan nunca.
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// `document.cookie` (solo cookies no `HttpOnly`, decididas por el navegador).
     fn cookie_get(&mut self) -> String {
         String::new()

@@ -150,6 +150,10 @@ pub trait EngineHost {
     /// Mensaje para un puerto que esta en otra ventana.
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>);
     fn port_close(&mut self, port: u64);
+    /// Corriente de IndexedDB del documento (`ctx` 0) o de uno de sus workers.
+    fn idb(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// El elemento del marco tiene caja, o dejo de tenerla.
     fn frame_rendered(&mut self, frame: u32, rendered: bool);
     /// Navegacion de otra ventana, por referencia o por nombre.
@@ -221,6 +225,8 @@ pub trait PageEngine {
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {}
     /// Mensaje de otra ventana para un puerto de esta.
     fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {}
+    /// Respuestas de IndexedDB para el documento (`ctx` 0) o uno de sus workers.
+    fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.

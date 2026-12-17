@@ -28,6 +28,14 @@ nadie entregó a una página no existe para ella.
 Cada marco pinta en su superficie. El renderer que lo contiene dice dónde va, cómo se recorta y qué lo tapa; el navegador compone
 y reparte el ratón con esos mismos datos, de modo que recibe el clic lo que el usuario ve.
 
+## IndexedDB
+Los datos viven en el navegador (`rsm-idb`), con un motor por perfil: el normal escribe un registro por particion y origen,
+cifrado con DPAPI como el resto del perfil; el de incognito solo esta en memoria. El renderer tiene la API (`rsm-webapi/idb.js`,
+sobre primitivas de `idb.rs`) y habla con el motor por una corriente asincrona de listas (`rsm_idb::tlv`) en mensajes `Idb`;
+los workers suben la suya por la ventana que los creo. La particion y el origen los pone el navegador; los identificadores de
+conexiones, transacciones y peticiones los elige el renderer y el motor los comprueba. Las claves de los indices y las generadas
+se evaluan sobre el clon guardado con funciones de `rsm-webapi` que el navegador le pasa al motor.
+
 ## Medios
 ```
 red (navegador) --bytes--> proceso de medios --NV12 en memoria compartida--> renderer --> compositor
@@ -62,11 +70,12 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 | css | dom | parser, selectores, cascada, valores computados |
 | js | - | parser, bytecode, VM y GC, sin conocer el DOM |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
+| idb | codec | IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador |
 | text | codec | TrueType/CFF, shaping, rasterizado de glifos |
 | gfx | text | display list y rasterizador |
 | media | - | estado de `HTMLMediaElement`, formatos, YUV a BGRA, memoria compartida de medios |
 | layout | dom, css, text | arbol de cajas y fragmentos |
-| webapi | url, dom, html, css, js | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
+| webapi | url, dom, html, css, js, idb | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
 | rsmium | todos | aplicacion, interfaz y orquestacion de procesos |

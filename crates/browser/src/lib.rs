@@ -9,6 +9,7 @@
 pub mod app;
 pub mod downloads;
 pub mod host;
+pub mod idb;
 pub mod inbox;
 pub mod locale;
 pub mod media;

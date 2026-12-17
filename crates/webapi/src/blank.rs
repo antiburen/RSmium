@@ -41,6 +41,11 @@ pub(crate) struct Blank {
     up: RefCell<Option<(Weak<Cx>, NodeId)>>,
 }
 
+/// Esta ventana es el documento inicial en blanco de un marco.
+pub(crate) fn is_blank_frame(cx: &Cx) -> bool {
+    cx.blank.up.borrow().is_some()
+}
+
 /// Ejecuta `f` con `realm` activo. Si el realm ya no existe, en el activo.
 pub(crate) fn in_realm<R>(rt: &mut Runtime, realm: RealmId, f: impl FnOnce(&mut Runtime) -> R) -> R {
     let prev = rt.enter_realm(realm);

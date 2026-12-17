@@ -309,6 +309,7 @@ impl Window {
                     let _ = crate::events::report_exception(&cx2, rt, v);
                 }
             }
+            crate::idb::after_task(&cx2, rt);
         }));
         let t = self.cx.hp().trampoline.get(&self.rt);
         let r = self.rt.call_function(t, Value::UNDEFINED, &[]);
@@ -728,6 +729,15 @@ impl Window {
             let _ = crate::frames::receive(cx, rt, source, &origin, items);
         });
     }
+    /// Respuestas de IndexedDB del navegador (ver [`Host::idb_send`]): `ctx` 0 es esta ventana;
+    /// otro, el worker con ese numero.
+    pub fn idb_message(&mut self, ctx: u32, data: &[u8]) {
+        if ctx == 0 {
+            crate::idb::receive(&self.cx, data);
+        } else {
+            crate::worker::idb_to_worker(&self.cx, ctx, data);
+        }
+    }
     /// Mensaje de otra ventana para un puerto que esta aqui (ver [`Host::port_message`]).
     pub fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)]) {
         crate::worker::port_from_window(&self.cx, port, data, ports);
@@ -942,6 +952,7 @@ pub(crate) fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, 
     crate::worker::install(&cx, rt, worker).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::canvas::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     setup_global(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    crate::idb::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     cx.realm.set(Some(rt.current_realm()));
     Ok(cx)
 }

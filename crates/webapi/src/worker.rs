@@ -687,6 +687,8 @@ enum Up {
     Error(String, String, u32, u32),
     /// No se pudo obtener o ejecutar el script principal.
     LoadError(String),
+    /// Mensajes de IndexedDB para el navegador.
+    Idb(Vec<u8>),
     Exited,
 }
 
@@ -697,6 +699,8 @@ enum Down {
     Head(u64, ResponseHead),
     Data(u64, Vec<u8>),
     Done(u64, bool),
+    /// Respuestas de IndexedDB.
+    Idb(Vec<u8>),
     Terminate,
 }
 
@@ -769,6 +773,8 @@ struct Parent {
     routes: HashMap<RequestId, (u32, u64)>,
     /// Puerto -> donde esta ahora (0 es la ventana).
     owners: HashMap<u64, u32>,
+    /// Workers que hablaron con IndexedDB (al terminar, el navegador cierra lo suyo).
+    idb_users: HashSet<u32>,
 }
 impl Drop for Parent {
     fn drop(&mut self) {
@@ -927,7 +933,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let mut slot = cx.wk.parent.borrow_mut();
     let p = slot.get_or_insert_with(|| {
         let (tx, rx) = mpsc::channel();
-        Parent { tx, rx, budget: cx.wk.budget.borrow().workers.clone(), pending: Arc::default(), services: services.clone(), workers: HashMap::new(), next: 0, routes: HashMap::new(), owners: HashMap::new() }
+        Parent { tx, rx, budget: cx.wk.budget.borrow().workers.clone(), pending: Arc::default(), services: services.clone(), workers: HashMap::new(), next: 0, routes: HashMap::new(), owners: HashMap::new(), idb_users: HashSet::new() }
     });
     // Limites de la pagina.
     let used = p.budget.heap.load(Ordering::SeqCst);
@@ -1154,6 +1160,18 @@ pub(crate) fn pump(cx: &Cx) -> bool {
                 }
             }
             Up::Console(level, msg, src, line) => cx.host().console(level, &msg, &src, line),
+            Up::Idb(data) => {
+                let alive = match cx.wk.parent.borrow_mut().as_mut() {
+                    Some(p) if p.workers.get(&id).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst)) => {
+                        p.idb_users.insert(id);
+                        true
+                    }
+                    _ => false,
+                };
+                if alive {
+                    cx.host().idb_send(id, data);
+                }
+            }
             Up::Port(target, items, size) => {
                 if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
                     h.shared.up_bytes.fetch_sub(size, Ordering::SeqCst);
@@ -1221,6 +1239,7 @@ pub(crate) fn pump(cx: &Cx) -> bool {
                 );
             }
             Up::Exited => {
+                let mut gone = None;
                 let aborts = {
                     let mut slot = cx.wk.parent.borrow_mut();
                     let Some(p) = slot.as_mut() else { continue };
@@ -1229,8 +1248,16 @@ pub(crate) fn pump(cx: &Cx) -> bool {
                         p.routes.remove(a);
                     }
                     p.owners.retain(|_, o| *o != id);
+                    if p.idb_users.remove(&id) {
+                        let mut b = Vec::new();
+                        rsm_idb::tlv::frame(&rsm_idb::Item::List(vec![rsm_idb::Item::Num(f64::from(rsm_idb::engine::op::GONE))]), &mut b);
+                        gone = Some(b);
+                    }
                     aborts
                 };
+                if let Some(b) = gone.take() {
+                    cx.host().idb_send(id, b);
+                }
                 for a in aborts {
                     cx.host().abort_fetch(a);
                 }
@@ -1291,6 +1318,13 @@ pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
     }
 }
 
+/// Respuestas de IndexedDB para el worker `id`.
+pub(crate) fn idb_to_worker(cx: &Cx, id: u32, data: &[u8]) {
+    if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
+        let _ = h.down.send(Down::Idb(data.to_vec()));
+    }
+}
+
 /// Respuesta de red para una peticion de un worker: devuelve si lo era.
 pub(crate) fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool {
     route(cx, id, false, |wid| Down::Head(wid, head.clone()))
@@ -1340,6 +1374,11 @@ impl Host for WorkerHost {
     }
     fn abort_fetch(&mut self, id: RequestId) {
         self.child.send(Up::Abort(id));
+    }
+    fn idb_send(&mut self, _ctx: u32, data: Vec<u8>) {
+        if !self.child.closing() {
+            self.child.send(Up::Idb(data));
+        }
     }
     fn random_bytes(&mut self, out: &mut [u8]) {
         self.child.services.random_bytes(out);
@@ -1508,6 +1547,7 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>) {
                 Down::Head(id, head) => w.fetch_response(id, &head),
                 Down::Data(id, data) => w.fetch_data(id, &data),
                 Down::Done(id, ok) => w.fetch_finished(id, ok),
+                Down::Idb(data) => w.idb_message(0, &data),
             }
         }
         if child.closing() {
@@ -1811,11 +1851,13 @@ pub(crate) fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc
     call(cx, rt, f, Value::UNDEFINED, &[g, proto])?;
     let now = global_names(rt).map_err(|e| cx.jerr(e))?;
     for name in now {
-        if before.contains(&name) || WORKER_GLOBALS.contains(&name.as_str()) {
+        if before.contains(&name) || WORKER_GLOBALS.contains(&name.as_str()) || crate::idb::is_global(&name) {
             continue;
         }
         rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;
     }
+    // IndexedDB se instala en el prototipo del global, que acaba de cambiar.
+    crate::idb::install(&cx.self_rc(), rt)?;
     cx.cv.set_budget(link.canvas_budget.clone());
     *cx.wk.child.borrow_mut() = Some(link);
     Ok(())

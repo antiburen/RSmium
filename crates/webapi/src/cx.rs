@@ -225,6 +225,7 @@ pub(crate) struct Cx {
     pub realm: Cell<Option<rsm_js::RealmId>>,
     /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
     pub blank: crate::blank::Blank,
+    pub idb: crate::idb::IdbState,
 }
 
 impl Cx {
@@ -262,6 +263,7 @@ impl Cx {
             me: RefCell::new(std::rc::Weak::new()),
             realm: Cell::new(None),
             blank: Default::default(),
+            idb: Default::default(),
         }
     }
 

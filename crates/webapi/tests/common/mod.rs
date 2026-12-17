@@ -31,6 +31,8 @@ pub struct Shared {
     pub next_id: Cell<u64>,
     pub seed: Cell<u64>,
     pub threads: Arc<TestThreads>,
+    /// Corrientes de IndexedDB enviadas: (contexto, bytes).
+    pub idb: RefCell<Vec<(u32, Vec<u8>)>>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -162,6 +164,9 @@ impl Host for TestHost {
     }
     fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>> {
         Some(self.0.threads.clone())
+    }
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.0.idb.borrow_mut().push((ctx, data));
     }
 }
 

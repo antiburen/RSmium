@@ -19,12 +19,14 @@
 //! # No soportado
 //!
 //! Estas API faltan de verdad (`'x' in window` es falso): `WebSocket`,
-//! `EventSource`, `SharedWorker`, `indexedDB`, Cache API, service workers,
+//! `EventSource`, `SharedWorker`, Cache API, service workers,
 //! `navigator.clipboard`, `FontFace`, geolocalizacion,
 //! dispositivos, notificaciones, WebRTC, WebGL (`getContext('webgl')` devuelve null;
 //! el contexto 2D esta en el modulo `canvas`), Media Source Extensions, pistas de texto,
 //! Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
 //! `CDATASection` creado por script y streams de bytes o de escritura.
+//!
+//! IndexedDB: ver el modulo `idb` (API en JavaScript, datos en el proceso navegador).
 //!
 //! Workers dedicados: ver el modulo `worker` (un `Runtime` por hilo, red a traves de la
 //! pagina, mensajes serializados entre hilos).
@@ -73,6 +75,7 @@ mod forms;
 mod frames;
 mod geometry;
 mod host;
+mod idb;
 mod input;
 mod insertion;
 pub mod limits;
@@ -105,6 +108,7 @@ pub use frames::frame_key;
 pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
 pub use worker::PageBudget;
 pub use host::*;
+pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector};
 pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use scripts::ScriptOutcome;
 pub use window::{ControlState, Window, WindowOptions};

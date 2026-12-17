@@ -68,6 +68,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::FrameMessage { page: 1, doc: 2, source: WindowRef::Child { frame: 3 }, origin: "null".into(), data: Bytes(vec![1, 2]), ports: vec![(1, 2)] },
         ToRenderer::PortMessage { page: 1, doc: 2, port: 1 << 63, data: Bytes(vec![0]), ports: vec![] },
         ToRenderer::FrameRendered { page: 1, rendered: false },
+        ToRenderer::Idb { page: 1, doc: 2, ctx: 3, data: Bytes(vec![1, 0, 0, 0, 1]) },
     ]
 }
 
@@ -150,6 +151,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::PortMessage { page: 1, doc: 2, port: 3, data: Bytes(vec![0]), ports: vec![(5, 6)] },
         ToBrowser::PortClose { page: 1, doc: 2, port: 3 },
         ToBrowser::FrameRendered { page: 1, doc: 2, frame: 3, rendered: true },
+        ToBrowser::Idb { page: 1, doc: 2, ctx: 0, data: Bytes(vec![9; 8]) },
         ToBrowser::NavigateFrame {
             page: 1, doc: 2, window: Some(WindowRef::Frame { id: 8 }), name: String::new(), url: "https://a.example/".into(), method: "GET".into(),
             body: None, content_type: None, user_gesture: true, replace: false,
@@ -354,4 +356,12 @@ fn frame_messages_are_bounded() {
     assert_eq!(sandbox::inherit(outer, inner), outer);
     assert_eq!(sandbox::inherit(outer, 0), outer);
     assert_eq!(sandbox::inherit(0, inner), inner);
+}
+
+#[test]
+fn idb_chunks_are_bounded() {
+    let big = ToBrowser::Idb { page: 1, doc: 1, ctx: 0, data: Bytes(vec![0; limits::MAX_IDB_CHUNK + 1]) };
+    assert!(ToBrowser::decode(&big.encode()).is_err());
+    let empty = ToBrowser::Idb { page: 1, doc: 1, ctx: 0, data: Bytes(vec![]) };
+    assert!(ToBrowser::decode(&empty.encode()).is_err());
 }

@@ -10,6 +10,7 @@ pub mod broker;
 pub mod embed;
 pub mod fonts;
 mod frames;
+mod idb;
 pub mod media;
 mod mediastream;
 pub mod mixer;
@@ -317,6 +318,8 @@ pub struct Processes {
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     deferred: Vec<PageEvent>,
     pub media: media::MediaHub,
+    /// IndexedDB de los dos perfiles.
+    pub idb: crate::idb::IdbHub,
 }
 
 /// Mensajes maximos procesados por llamada a `poll`.
@@ -372,6 +375,7 @@ impl Processes {
             ports: ports::Ports::default(),
             deferred: Vec::new(),
             media,
+            idb: crate::idb::IdbHub::new(),
         }
     }
 
@@ -544,6 +548,7 @@ impl Processes {
 
     fn kill_host(&mut self, id: u32, reason: GoneReason, out: &mut Vec<PageEvent>) {
         let Some(h) = self.hosts.remove(&id) else { return };
+        self.idb.gone(|c| c.host == id);
         if self.by_key.get(&h.key) == Some(&id) {
             self.by_key.remove(&h.key);
         }
@@ -671,6 +676,7 @@ impl Processes {
         // Los marcos del documento anterior se van con el.
         self.drop_frames(page);
         self.ports.forget(page);
+        self.idb.gone(|c| c.page == page);
         self.set_csp(page, head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect());
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
@@ -849,6 +855,10 @@ impl Processes {
     /// Procesa mensajes pendientes y la vigilancia periodica.
     pub fn poll(&mut self, out: &mut Vec<PageEvent>) {
         out.append(&mut self.deferred);
+        self.idb.tick();
+        if self.idb.has_out() {
+            self.deliver_idb();
+        }
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
         for m in msgs {
             match m {
@@ -1040,6 +1050,7 @@ impl Processes {
             | B::PostMessage { page, doc, .. }
             | B::PortMessage { page, doc, .. }
             | B::PortClose { page, doc, .. }
+            | B::Idb { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
             | B::NavigateFrame { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. } => (*page, Some(*doc)),
@@ -1094,6 +1105,7 @@ impl Processes {
             B::PostMessage { target, target_origin, data, ports, .. } => return self.on_post_message(page, &target, &target_origin, data, &ports),
             B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports),
             B::PortClose { port, .. } => return self.ports.close(page, port),
+            B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             // Los marcos aun no tienen pantalla completa: su video ocupa el marco.
             B::Fullscreen { .. } if framed => return,
@@ -1370,7 +1382,7 @@ impl Processes {
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
-            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } => {}
+            B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } => {}
         }
     }
 }

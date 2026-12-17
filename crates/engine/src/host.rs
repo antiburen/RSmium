@@ -412,6 +412,11 @@ pub trait Host {
     fn port_close(&mut self, port: u64) {
         let _ = port;
     }
+    /// Mensajes de IndexedDB del documento (`ctx` 0) o de un worker suyo para el navegador;
+    /// las respuestas llegan con [`crate::Page::idb_message`].
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         let _ = (key, rendered);

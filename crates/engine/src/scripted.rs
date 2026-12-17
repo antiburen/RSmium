@@ -406,6 +406,9 @@ impl Doc {
                 script::Outgoing::Close(port) => host.port_close(port),
             }
         }
+        for (ctx, data) in q.idb {
+            host.idb_send(ctx, data);
+        }
         for (target, url, replace, user_gesture) in q.window_navs {
             let req = NavigationRequest { url, method: "GET", body: None, content_type: None, disposition: Disposition::CurrentTab, user_gesture, replace };
             host.navigate_frame(Some(target), "", req);
@@ -539,6 +542,7 @@ impl Queue {
             && self.history.is_empty()
             && self.go.is_empty()
             && self.messages.is_empty()
+            && self.idb.is_empty()
             && self.window_navs.is_empty()
             && self.title.is_none()
             && !self.frame

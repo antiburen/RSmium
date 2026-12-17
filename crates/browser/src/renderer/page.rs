@@ -502,6 +502,9 @@ impl e::Host for Bridge<'_> {
     fn port_close(&mut self, port: u64) {
         self.0.port_close(port);
     }
+    fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.0.idb(ctx, data);
+    }
     fn navigate_frame(&mut self, window: Option<e::WindowRef>, name: &str, r: e::NavigationRequest) {
         let req = NavigationRequest {
             url: r.url,
@@ -711,6 +714,10 @@ impl PageEngine for Engine {
     }
     fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {
         self.page.port_message(&mut Bridge(host), port, data, ports);
+        self.after(host);
+    }
+    fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
+        self.page.idb_message(&mut Bridge(host), ctx, data);
         self.after(host);
     }
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {

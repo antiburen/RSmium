@@ -77,6 +77,9 @@ wire_enum! {
         PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
         FrameRendered = 64 { page: PageId, rendered: bool },
+        /// Trozo de la corriente de respuestas de IndexedDB para el documento (`ctx` 0) o uno
+        /// de sus workers.
+        Idb = 90 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
     }
 }
 
@@ -155,6 +158,9 @@ wire_enum! {
         FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
         /// Videos de la superficie `surface` a partir de su proximo `FrameReady`.
         VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> },
+        /// Trozo de la corriente de peticiones de IndexedDB del documento (`ctx` 0) o de uno de
+        /// sus workers. El navegador la reensambla y valida cada elemento.
+        Idb = 90 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
     }
 }
 
@@ -283,6 +289,7 @@ impl ToRenderer {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             FontData { file, shared } => {
                 check(*file < limits::MAX_FONT_FILES, "archivo de fuente")?;
                 check(shared.is_none_or(|(_, len)| len > 0 && len <= limits::MAX_FONT_BYTES), "fuente compartida")
@@ -394,6 +401,7 @@ impl ToBrowser {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             NavigateFrame { name, url, method, body, content_type, .. } => {
                 check_url(url)?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;

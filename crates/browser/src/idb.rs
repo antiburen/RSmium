@@ -1,0 +1,138 @@
+//! IndexedDB del navegador: un motor `rsm_idb` por perfil (el normal, en disco y cifrado con
+//! DPAPI como el resto del perfil; el de incognito, solo en memoria) y la corriente de cada
+//! documento o worker de los renderers.
+//!
+//! El renderer elige identificadores de conexiones, transacciones y peticiones, pero no su
+//! particion ni su origen: los pone el navegador a partir de lo que sabe del documento. Lo que
+//! el motor da por violacion del protocolo expulsa al renderer.
+
+use rsm_idb::disk::{Cipher, Disk};
+use rsm_idb::tlv::Stream;
+use rsm_idb::{Backend, Client, OriginKey};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Entropia de DPAPI de los archivos de IndexedDB.
+const E_IDB: &[u8] = b"rsmium-indexeddb-v1";
+/// Cada cuanto se escribe en disco lo confirmado (durabilidad relajada, como Chrome).
+const FLUSH_EVERY: Duration = Duration::from_secs(1);
+/// Bytes de un elemento a medias por cliente (un valor grande que llega troceado).
+const MAX_PARTIAL: usize = rsm_idb::tlv::MAX_FRAME + 8;
+
+/// Servidor de un origen o sitio serializado (`https://a.example:8080` -> `a.example`).
+pub fn host_of(origin: &str) -> &str {
+    let rest = origin.split_once("://").map_or(origin, |x| x.1);
+    let rest = rest.split('/').next().unwrap_or("");
+    if let Some(r) = rest.strip_prefix('[') {
+        return r.split(']').next().unwrap_or("");
+    }
+    rest.rsplit_once(':').map_or(rest, |x| x.0)
+}
+
+struct Dpapi;
+impl Cipher for Dpapi {
+    fn seal(&self, plain: &[u8]) -> Option<Vec<u8>> {
+        rsm_sys::crypto::protect(plain, E_IDB).ok()
+    }
+    fn open(&self, sealed: &[u8]) -> Option<Vec<u8>> {
+        rsm_sys::crypto::unprotect(sealed, E_IDB).ok()
+    }
+}
+
+fn backend() -> Backend {
+    let mut b = Backend::new(rsm_webapi::idb_extractor());
+    b.set_injector(rsm_webapi::idb_injector());
+    b
+}
+
+pub struct IdbHub {
+    normal: Backend,
+    incognito: Backend,
+    streams: HashMap<(bool, Client), Stream>,
+    last_flush: Instant,
+}
+
+impl Default for IdbHub {
+    fn default() -> Self {
+        IdbHub::new()
+    }
+}
+
+impl IdbHub {
+    /// Los dos perfiles en memoria (hasta que se abra el del disco).
+    pub fn new() -> IdbHub {
+        IdbHub { normal: backend(), incognito: backend(), streams: HashMap::new(), last_flush: Instant::now() }
+    }
+
+    /// El perfil normal pasa a guardar en `dir` (cifrado si `encrypt`).
+    pub fn open_profile(&mut self, dir: &Path, encrypt: bool) {
+        let cipher: Option<Arc<dyn Cipher>> = if encrypt { Some(Arc::new(Dpapi)) } else { None };
+        let mut b = Backend::with_disk(rsm_webapi::idb_extractor(), Disk::open(dir, cipher));
+        b.set_injector(rsm_webapi::idb_injector());
+        self.normal = b;
+    }
+
+    fn of(&mut self, incognito: bool) -> &mut Backend {
+        if incognito { &mut self.incognito } else { &mut self.normal }
+    }
+
+    /// Trozo de la corriente de un cliente. `Err`: violacion del protocolo.
+    pub fn receive(&mut self, incognito: bool, client: Client, origin: &OriginKey, data: &[u8]) -> Result<(), String> {
+        let st = self.streams.entry((incognito, client)).or_default();
+        if st.pending() + data.len() > MAX_PARTIAL {
+            return Err("IndexedDB: elemento demasiado grande".into());
+        }
+        let frames = st.push(data).map_err(|_| "IndexedDB: corriente mal formada".to_string())?;
+        let b = self.of(incognito);
+        for f in frames {
+            b.handle(client, origin, f).map_err(|e| format!("IndexedDB: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Respuestas y avisos pendientes de los dos perfiles.
+    pub fn take_out(&mut self) -> Vec<(Client, Vec<u8>)> {
+        let mut v = self.normal.take_out();
+        v.extend(self.incognito.take_out());
+        v
+    }
+
+    pub fn has_out(&self) -> bool {
+        self.normal.has_out() || self.incognito.has_out()
+    }
+
+    /// Los clientes que cumplen `pred` ya no existen (documento descargado, pagina cerrada,
+    /// renderer caido): se cierran sus conexiones y se abortan sus transacciones.
+    pub fn gone(&mut self, pred: impl Fn(&Client) -> bool) {
+        self.streams.retain(|(_, c), _| !pred(c));
+        self.normal.clients_gone(&pred);
+        self.incognito.clients_gone(&pred);
+    }
+
+    /// Borra los datos de los origenes de un perfil que cumplen `pred` (particion, origen,
+    /// ultimo cambio en segundos desde 1970).
+    pub fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool) {
+        let b = self.of(incognito);
+        b.clear(pred);
+        b.flush();
+    }
+
+    /// Lo confirmado va a disco como mucho cada [`FLUSH_EVERY`].
+    pub fn tick(&mut self) {
+        if self.normal.dirty() && self.last_flush.elapsed() >= FLUSH_EVERY {
+            self.flush();
+        }
+    }
+
+    pub fn flush(&mut self) {
+        self.last_flush = Instant::now();
+        self.normal.flush();
+    }
+
+    /// Bytes que ocupan los datos de IndexedDB cargados en memoria.
+    pub fn memory(&self) -> u64 {
+        self.normal.memory() + self.incognito.memory()
+    }
+}
