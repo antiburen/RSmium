@@ -4,7 +4,7 @@
 //!
 //! En video se decodifican todos los fotogramas de la pista sin mostrarlos.
 //!
-//! Uso: `cargo run --release -p rsm-codecs --example medir_codecs -- <archivo.webm> audio|video [veces]`.
+//! Uso: `cargo run --release -p rsm-codecs --example medir_codecs -- <archivo.webm> audio|video [veces] [fotogramas]`.
 
 use rsm_codecs::opus::{Head, MultiDecoder};
 use rsm_codecs::vp9;
@@ -22,7 +22,8 @@ fn main() -> Result<(), String> {
     let probe = Demuxer::open(&data).map_err(|e| e.message())?;
     let track = probe.tracks.iter().find(|t| t.kind == kind).cloned().ok_or("no hay esa pista")?;
     if track.codec == Codec::Vp9 {
-        return video(&data, track.number, times);
+        let max: u64 = args.get(3).and_then(|t| t.parse().ok()).unwrap_or(u64::MAX);
+        return video(&data, track.number, times, max);
     }
     if track.codec != Codec::Opus {
         return Err(format!("por ahora solo Opus y VP9 (la pista es {:?})", track.codec));
@@ -58,7 +59,7 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 
-fn video(data: &[u8], track: u64, times: u32) -> Result<(), String> {
+fn video(data: &[u8], track: u64, times: u32, max: u64) -> Result<(), String> {
     // El demultiplexor lee de un `Source` con tamano conocido.
     let data = &data.to_vec();
     let (mut frames, mut size) = (0u64, (0, 0));
@@ -67,12 +68,17 @@ fn video(data: &[u8], track: u64, times: u32) -> Result<(), String> {
     for _ in 0..times {
         let mut demux = Demuxer::open(data).map_err(|e| e.message())?;
         let mut dec = vp9::Decoder::new();
+        let mut n = 0;
         while let Some(f) = demux.next(data).map_err(|e| e.message())? {
+            if n >= max {
+                break;
+            }
             if f.track != track {
                 continue;
             }
             if let Some(fr) = dec.decode(&f.data).map_err(|e| format!("{e:?}"))? {
                 frames += 1;
+                n += 1;
                 size = (fr.width, fr.height);
             }
         }
