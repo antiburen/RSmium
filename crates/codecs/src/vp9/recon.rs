@@ -1,8 +1,8 @@
 //! Prediccion intra (8.5.1), prediccion inter (8.5.2) y transformadas inversas (8.7) de VP9.
 
 use super::frame::Plane;
-use super::kernels::{PAIR_TAPS, conv_h_block, conv_h_block16, conv_v_block, conv_v_block16};
 use super::tables as t;
+use crate::dsp::kernels::{PAIR_TAPS, add_const, add_residual8, conv_h_block, conv_h_block16, conv_v_block, conv_v_block16};
 use rsm_sys::simd::{Avx2, Ssse3};
 
 pub const DC_PRED: u8 = 0;
@@ -293,6 +293,11 @@ pub fn predict_inter_block(
         }
         (&scratch.edge[..], sw, 0)
     };
+    if let Some(a) = scratch.avx2
+        && mc_avx2(a, src, sstride, origin, dst, dst_stride, w, h, &PAIR_TAPS[filter][fx], &PAIR_TAPS[filter][fy], fx != 0, fy != 0)
+    {
+        return;
+    }
     let simd = scratch.simd;
     let avx2 = scratch.avx2.filter(|_| w >= 16);
     let conv_h = |s: &[u8], ss: usize, d: &mut [u8], ds: usize, rows: usize, k: &[[i8; 16]; 4]| -> usize {
@@ -336,6 +341,44 @@ pub fn predict_inter_block(
                 conv_v_scalar(mid, w, dst, dst_stride, w, h, &taps(filter, fy));
             }
         }
+    }
+}
+
+/// Filtro (o copia, sin fase) de un bloque con los nucleos de `mc.rs`; `origin` es la esquina
+/// de la ventana de 8 tomas en los dos ejes. `false` si no hay nucleo para ese tamano o no cabe.
+#[allow(clippy::too_many_arguments)]
+fn mc_avx2(
+    a: Avx2,
+    src: &[u8],
+    ss: usize,
+    origin: usize,
+    dst: &mut [u8],
+    ds: usize,
+    w: usize,
+    h: usize,
+    tx: &[[i8; 16]; 4],
+    ty: &[[i8; 16]; 4],
+    hor: bool,
+    ver: bool,
+) -> bool {
+    use crate::dsp::mc::{H, V, mc_w8, mc_w16, mc_w32};
+    // Sin filtro en un eje la ventana empieza 3 muestras mas alla en ese eje.
+    let at = origin + if hor { 0 } else { 3 } + if ver { 0 } else { 3 * ss };
+    let Some(s) = src.get(at..) else { return false };
+    match (w, hor, ver) {
+        (4 | 8, false, false) => mc_w8::<0>(a, s, ss, dst, ds, w, h, tx, ty),
+        (16, false, false) => mc_w16::<0>(a, s, ss, dst, ds, h, tx, ty),
+        (32 | 64, false, false) => mc_w32::<0>(a, s, ss, dst, ds, w, h, tx, ty),
+        (4 | 8, true, false) => mc_w8::<H>(a, s, ss, dst, ds, w, h, tx, ty),
+        (4 | 8, false, true) => mc_w8::<V>(a, s, ss, dst, ds, w, h, tx, ty),
+        (4 | 8, _, _) => mc_w8::<{ H | V }>(a, s, ss, dst, ds, w, h, tx, ty),
+        (16, true, false) => mc_w16::<H>(a, s, ss, dst, ds, h, tx, ty),
+        (16, false, true) => mc_w16::<V>(a, s, ss, dst, ds, h, tx, ty),
+        (16, _, _) => mc_w16::<{ H | V }>(a, s, ss, dst, ds, h, tx, ty),
+        (32 | 64, true, false) => mc_w32::<H>(a, s, ss, dst, ds, w, h, tx, ty),
+        (32 | 64, false, true) => mc_w32::<V>(a, s, ss, dst, ds, w, h, tx, ty),
+        (32 | 64, _, _) => mc_w32::<{ H | V }>(a, s, ss, dst, ds, w, h, tx, ty),
+        _ => false,
     }
 }
 
@@ -488,7 +531,7 @@ fn iadst4(t: &mut [i32; 4]) {
 #[allow(clippy::too_many_arguments)]
 pub fn reconstruct(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1024], n: u32, tx_type: u8, lossless: bool, eob: usize, avx2: Option<Avx2>) {
     match n {
-        2 => recon_n::<4>(p, x, y, coef, tx_type, lossless, eob, None),
+        2 => recon_n::<4>(p, x, y, coef, tx_type, lossless, eob, avx2),
         3 => recon_n::<8>(p, x, y, coef, tx_type, lossless, eob, avx2),
         4 => recon_n::<16>(p, x, y, coef, tx_type, lossless, eob, avx2),
         _ => recon_n::<32>(p, x, y, coef, tx_type, lossless, eob, avx2),
@@ -530,6 +573,11 @@ fn recon_n<const N: usize>(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1
         let a = r(i64::from(coef[0]) * 11585);
         let v = round2(r(i64::from(a) * 11585), shift);
         coef[0] = 0;
+        if let Some(a) = avx2
+            && add_const(a, dst, stride, N, v)
+        {
+            return;
+        }
         for i in 0..N {
             for px in &mut dst[i * stride..i * stride + N] {
                 *px = clip1(i32::from(*px) + v);
@@ -539,7 +587,9 @@ fn recon_n<const N: usize>(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1
     }
     let row_dct = tx_type == DCT_DCT || tx_type == ADST_DCT;
     let col_dct = tx_type == DCT_DCT || tx_type == DCT_ADST;
-    if let Some(a) = avx2 {
+    if let Some(a) = avx2
+        && N >= 8
+    {
         return recon_x8::<N>(a, dst, stride, coef, row_dct, col_dct, shift);
     }
     let mut m = [[0i32; N]; N];
@@ -567,7 +617,7 @@ fn recon_n<const N: usize>(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1
 
 /// 1D de `N` puntos sobre ocho columnas con AVX2 (`m[k]` son los ocho valores de la posicion `k`).
 fn tx_x8<const N: usize>(a: Avx2, m: &mut [[i32; 8]; N], dct: bool) {
-    use super::txfm_x8::*;
+    use crate::dsp::txfm_x8::*;
     let s: &mut [[i32; 8]] = m;
     match (s.len(), dct) {
         (8, true) => s.try_into().map_or((), |m| idct8_x8(a, m)),
@@ -607,6 +657,9 @@ fn recon_x8<const N: usize>(a: Avx2, dst: &mut [u8], stride: usize, coef: &mut [
             }
         }
         tx_x8(a, &mut u, col_dct);
+        if add_residual8(a, &mut dst[8 * h..], stride, &u, shift) {
+            continue;
+        }
         for (k, row) in u.iter().enumerate() {
             let d = &mut dst[k * stride + 8 * h..k * stride + 8 * h + 8];
             for l in 0..8 {

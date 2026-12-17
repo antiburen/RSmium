@@ -1,5 +1,5 @@
 //! Nucleos SIMD de VP9 sobre `rsm_sys::simd` (sin `unsafe`). Cada uno da exactamente el mismo
-//! resultado que su version escalar de `recon.rs`.
+//! resultado que su version escalar de `vp9/recon.rs` y `vp9/lf.rs`.
 //!
 //! Filtro de 8 tomas con `pmaddubsw`: las tomas de las fases distintas de cero caben en `i8`
 //! (de -24 a 127) y cada par de tomas por muestras de 8 bits cabe en 16 bits con signo (como
@@ -10,12 +10,12 @@
 // Los nucleos reciben bloque, pasos y parametros sueltos, como las funciones escalares.
 #![allow(clippy::too_many_arguments)]
 
-use super::tables::SUBPEL_FILTERS;
+use crate::vp9::tables::SUBPEL_FILTERS;
 use rsm_sys::simd::{self, chunk, chunk_mut};
 use std::arch::x86_64::*;
 
 /// Mascaras de `pshufb` que forman los pares `(s[c + k], s[c + k + 1])` para `c` de 0 a 7.
-const PAIRS: [[u8; 16]; 4] = {
+pub(crate) const PAIRS: [[u8; 16]; 4] = {
     let mut m = [[0u8; 16]; 4];
     let mut p = 0;
     while p < 4 {
@@ -400,6 +400,61 @@ rsm_sys::simd_fn! {
     }
 }
 
+rsm_sys::simd_fn! {
+    /// Suma `v` a un bloque de `n` x `n` (4 a 32) y satura a 0..=255: la transformada de un solo
+    /// coeficiente DC. Comprueba el tamano antes de escribir nada.
+    pub fn add_const(Avx2; dst: &mut [u8], stride: usize, n: usize, v: i32) -> bool {
+        if !matches!(n, 4 | 8 | 16 | 32) || (n - 1) * stride + n > dst.len() {
+            return false;
+        }
+        // Mas alla de 255 el resultado ya no cambia: cabe en 16 bits sin desbordar.
+        let k = _mm_set1_epi16(v.clamp(-256, 256) as i16);
+        let zero = _mm_setzero_si128();
+        for r in 0..n {
+            let o = r * stride;
+            if n >= 16 {
+                for c in (0..n).step_by(16) {
+                    let Some(d) = chunk_mut::<u8, 16>(dst, o + c) else { return false };
+                    let x = simd::load128(d);
+                    let lo = _mm_add_epi16(_mm_unpacklo_epi8(x, zero), k);
+                    let hi = _mm_add_epi16(_mm_unpackhi_epi8(x, zero), k);
+                    simd::store128(d, _mm_packus_epi16(lo, hi));
+                }
+            } else if n == 8 {
+                let Some(d) = chunk_mut::<u8, 8>(dst, o) else { return false };
+                let x = _mm_add_epi16(_mm_unpacklo_epi8(simd::load64(d), zero), k);
+                simd::store64(d, _mm_packus_epi16(x, x));
+            } else {
+                let Some(d) = chunk_mut::<u8, 4>(dst, o) else { return false };
+                let x = _mm_add_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(i32::from_le_bytes(*d)), zero), k);
+                *d = _mm_cvtsi128_si32(_mm_packus_epi16(x, x)).to_le_bytes();
+            }
+        }
+        true
+    }
+}
+
+rsm_sys::simd_fn! {
+    /// Suma a 8 columnas de `rows.len()` filas el residuo `Round2(rows[k], shift)` (`shift` de 1
+    /// a 31) y satura a 0..=255. Comprueba el tamano antes de escribir nada.
+    pub fn add_residual8(Avx2; dst: &mut [u8], stride: usize, rows: &[[i32; 8]], shift: u32) -> bool {
+        if rows.is_empty() || !(1..32).contains(&shift) || (rows.len() - 1) * stride + 8 > dst.len() {
+            return false;
+        }
+        let rnd = _mm256_set1_epi32(1 << (shift - 1));
+        let cnt = _mm_cvtsi32_si128(shift as i32);
+        let zero = _mm_setzero_si128();
+        for (k, row) in rows.iter().enumerate() {
+            let Some(d) = chunk_mut::<u8, 8>(dst, k * stride) else { return false };
+            let r = _mm256_sra_epi32(_mm256_add_epi32(simd::load256(row), rnd), cnt);
+            let r16 = _mm_packs_epi32(_mm256_castsi256_si128(r), _mm256_extracti128_si256(r, 1));
+            let s = _mm_adds_epi16(_mm_unpacklo_epi8(simd::load64(d), zero), r16);
+            simd::store64(d, _mm_packus_epi16(s, s));
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,6 +525,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn add_kernels_same_as_scalar() {
+        let Some(a) = rsm_sys::simd::Avx2::detect() else { return };
+        let base: Vec<u8> = (0..40 * 33).map(|i| (i * 29 + i / 40 * 3) as u8).collect();
+        for n in [4usize, 8, 16, 32] {
+            for v in [-300, -256, -255, -17, -1, 0, 1, 5, 200, 255, 256, 1000, i32::MIN, i32::MAX] {
+                let mut want = base.clone();
+                for r in 0..n {
+                    for c in 0..n {
+                        let x = &mut want[r * 40 + c];
+                        *x = (i64::from(*x) + i64::from(v)).clamp(0, 255) as u8;
+                    }
+                }
+                let mut got = base.clone();
+                assert!(add_const(a, &mut got, 40, n, v));
+                assert_eq!(got, want, "n {n} v {v}");
+            }
+        }
+        let mut seed = 77u32;
+        let rows: Vec<[i32; 8]> = (0..32)
+            .map(|_| {
+                std::array::from_fn(|_| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                    (seed >> 8) as i32 % 40000 - 20000
+                })
+            })
+            .collect();
+        for shift in [4u32, 5, 6] {
+            let mut want = base.clone();
+            for (k, row) in rows.iter().enumerate() {
+                for l in 0..8 {
+                    let x = &mut want[k * 40 + 8 + l];
+                    *x = (i32::from(*x) + ((row[l] + (1 << (shift - 1))) >> shift)).clamp(0, 255) as u8;
+                }
+            }
+            let mut got = base.clone();
+            assert!(add_residual8(a, &mut got[8..], 40, &rows, shift));
+            assert_eq!(got, want, "desplazamiento {shift}");
+        }
+        let mut short = vec![0u8; 50];
+        assert!(!add_const(a, &mut short, 40, 8, 3) && !add_residual8(a, &mut short, 40, &rows[..3], 4));
+        assert!(short.iter().all(|&v| v == 0));
     }
 
     #[test]

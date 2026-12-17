@@ -24,4 +24,5 @@ para `pruebas/minimos.txt`. Rendimiento: `cargo run --release -p rsm-codecs --ex
 
 ## Archivos clave
 `src/opus/mod.rs`, `src/opus/silk.rs`, `src/opus/celt.rs`, `src/vp9/mod.rs`, `src/vp9/decode.rs`, `src/vp9/recon.rs`,
-`src/vp9/lf.rs`, `src/vp9/tests.rs`.
+`src/vp9/lf.rs`, `src/vp9/tests.rs`. Nucleos SIMD (prediccion inter, filtro de bucle, transformadas), cada uno probado
+contra su version escalar: `src/dsp/` (`mc.rs`, `lf16.rs`, `kernels.rs`, `txfm_x8.rs`).

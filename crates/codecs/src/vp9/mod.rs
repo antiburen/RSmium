@@ -10,13 +10,11 @@
 mod bits;
 mod decode;
 mod frame;
-mod kernels;
-mod lf;
+pub(crate) mod lf;
 mod probs;
 mod recon;
-mod tables;
+pub(crate) mod tables;
 mod txfm;
-mod txfm_x8;
 
 use bits::{BitReader, BoolDecoder};
 pub use frame::{Frame, Plane};
@@ -124,13 +122,6 @@ pub(crate) struct RefSlot {
     pub frame: Arc<Frame>,
 }
 
-/// Informacion de modo de cada bloque de 8x8 que sobrevive al fotograma (vectores previos).
-#[derive(Clone, Copy, Default)]
-pub(crate) struct PrevMv {
-    pub ref_frame: [i8; 2],
-    pub mv: [[i16; 2]; 2],
-}
-
 pub struct Decoder {
     probs: Probs,
     saved: [Probs; 4],
@@ -143,7 +134,10 @@ pub struct Decoder {
     first_size: bool,
     /// Mapa de segmentos y vectores del fotograma anterior.
     prev_segment_ids: Vec<u8>,
-    prev_mvs: Vec<PrevMv>,
+    /// Informacion de modo del fotograma anterior (sus vectores) y la del que se decodifica:
+    /// se intercambian al acabar cada fotograma, sin reservar ni copiar.
+    prev_mi: Vec<decode::MiInfo>,
+    mi: Vec<decode::MiInfo>,
     /// Fotogramas que ya no usa nadie, para no reservar (ni poner a cero) uno nuevo cada vez.
     pool: Vec<Frame>,
     pub(crate) threads: usize,
@@ -179,7 +173,8 @@ impl Decoder {
             last_frame_type: KEY_FRAME,
             first_size: true,
             prev_segment_ids: Vec::new(),
-            prev_mvs: Vec::new(),
+            prev_mi: Vec::new(),
+            mi: Vec::new(),
             pool: Vec::new(),
             threads: 1,
         }
@@ -236,9 +231,12 @@ impl Decoder {
         };
         frame.color_space = h.color_space;
         frame.color_range = h.color_range;
-        let mi = decode::decode_tiles(self, &h, tiles, &mut frame, &mut counts)?;
-        if h.lf_level != 0 {
-            lf::loop_filter(&h, &self.persist, &mi, &mut frame, self.threads);
+        let mut mi = std::mem::take(&mut self.mi);
+        let mut lf = (h.lf_level != 0).then(|| lf::LoopFilter::new(&h, &self.persist));
+        let decoded = decode::decode_tiles(self, &h, tiles, &mut frame, &mut counts, &mut mi, lf.as_mut());
+        if let Err(e) = decoded {
+            self.mi = mi;
+            return Err(e);
         }
         // refresh_probs (6.1.2): la adaptacion parte de las probabilidades guardadas, no de las
         // actualizadas hacia delante en la cabecera comprimida.
@@ -262,7 +260,7 @@ impl Decoder {
         if h.seg_enabled && h.seg_update_map {
             self.prev_segment_ids = mi.iter().map(|m| m.seg_id).collect();
         }
-        self.prev_mvs = mi.iter().map(|m| PrevMv { ref_frame: m.ref_frame, mv: [m.mv[0][3], m.mv[1][3]] }).collect();
+        self.mi = std::mem::replace(&mut self.prev_mi, mi);
         self.last_show_frame = h.show_frame;
         self.last_frame_type = h.frame_type;
         let frame = Arc::new(frame);
@@ -379,7 +377,7 @@ impl Decoder {
         let size_changed = self.first_size || h.width != self.last_width || h.height != self.last_height;
         if size_changed {
             self.prev_segment_ids.clear();
-            self.prev_mvs.clear();
+            self.prev_mi.clear();
         }
         self.first_size = false;
         self.last_width = h.width;
