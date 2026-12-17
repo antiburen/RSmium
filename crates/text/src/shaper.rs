@@ -290,6 +290,8 @@ impl TextShaper {
             return out;
         }
         let chain = self.chain(style);
+        // Caras ya abiertas para elegir la de cada grafema: abrirlas cuesta mas que mirar su `cmap`.
+        let mut loaded: Vec<(u32, Option<Font>)> = Vec::new();
         let rtl = level % 2 == 1;
         for (sr, script) in script_runs(seg) {
             let abs = range.start + sr.start..range.start + sr.end;
@@ -299,7 +301,7 @@ impl TextShaper {
             let mut items: Vec<(Range<usize>, Option<u32>)> = Vec::new();
             for w in gb.windows(2) {
                 let g = &sub[w[0]..w[1]];
-                let face = self.pick_face(g, &chain, style);
+                let face = self.pick_face(g, &chain, style, &mut loaded);
                 let r = abs.start + w[0]..abs.start + w[1];
                 match items.last_mut() {
                     Some(last) if last.1 == face && last.0.end == r.start => last.0.end = r.end,
@@ -328,15 +330,20 @@ impl TextShaper {
         out
     }
 
-    fn pick_face(&self, g: &str, chain: &[u32], style: &TextStyle) -> Option<u32> {
-        let relevant: Vec<char> = g.chars().filter(|&c| !unicode::is_default_ignorable(c as u32) && !matches!(c as u32, 0xFE0E | 0xFE0F) && !c.is_control()).collect();
-        let first = *relevant.first().unwrap_or(&' ');
-        let wants_emoji = g.contains('\u{FE0F}') || (is_emoji_presentation(first as u32) && !g.contains('\u{FE0E}'));
-        let covers = |id: u32| -> bool {
-            match self.db.load(id) {
-                Some(f) => relevant.iter().all(|&c| f.has_char(c)),
-                None => false,
-            }
+    /// Primera cara que cubre el grafema `g`. `loaded` guarda las caras ya abiertas.
+    fn pick_face(&self, g: &str, chain: &[u32], style: &TextStyle, loaded: &mut Vec<(u32, Option<Font>)>) -> Option<u32> {
+        let relevant = || g.chars().filter(|&c| !unicode::is_default_ignorable(c as u32) && !matches!(c as u32, 0xFE0E | 0xFE0F) && !c.is_control());
+        let first = relevant().next();
+        let wants_emoji = g.contains('\u{FE0F}') || (is_emoji_presentation(first.unwrap_or(' ') as u32) && !g.contains('\u{FE0E}'));
+        let mut covers = |id: u32| -> bool {
+            let at = match loaded.iter().position(|l| l.0 == id) {
+                Some(i) => i,
+                None => {
+                    loaded.push((id, self.db.load(id)));
+                    loaded.len() - 1
+                }
+            };
+            loaded[at].1.as_ref().is_some_and(|f| relevant().all(|c| f.has_char(c)))
         };
         if wants_emoji
             && let Some(id) = self.db.match_family("Segoe UI Emoji", &style.query)
@@ -349,9 +356,7 @@ impl TextShaper {
                 return Some(id);
             }
         }
-        if relevant.is_empty() {
-            return chain.first().copied();
-        }
+        let Some(first) = first else { return chain.first().copied() };
         let lang = style.lang.as_deref();
         if let Some(id) = self.db.fallback(first, &style.query, lang)
             && covers(id)
@@ -381,11 +386,12 @@ impl TextShaper {
         }
         let mut out: Vec<ShapedGlyph> = Vec::with_capacity(s.len());
         let params = ShapeParams { size: style.size, rtl, script, lang, features: &style.features };
-        let mut pieces: Vec<Vec<ShapedGlyph>> = Vec::with_capacity(words.len());
-        for w in &words {
+        // De derecha a izquierda, las palabras van en orden inverso.
+        for i in 0..words.len() {
+            let w = &words[if rtl { words.len() - 1 - i } else { i }];
             let wt = &s[w.clone()];
             let base = (r.start + w.start) as u32;
-            let glyphs: Vec<ShapedGlyph> = if wt.len() <= MAX_CACHED_WORD {
+            if wt.len() <= MAX_CACHED_WORD {
                 let key = WordKey { text: wt.to_string(), font: font.key(), size: style.size.to_bits(), rtl, script: script.0, lang, features: fh };
                 let hit = {
                     let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -410,19 +416,9 @@ impl TextShaper {
                         g
                     }
                 };
-                g.iter().map(|x| ShapedGlyph { cluster: x.cluster + base, ..*x }).collect()
+                out.extend(g.iter().map(|x| ShapedGlyph { cluster: x.cluster + base, ..*x }));
             } else {
-                shape::shape(font, wt, base, &params)
-            };
-            pieces.push(glyphs);
-        }
-        if rtl {
-            for p in pieces.iter().rev() {
-                out.extend_from_slice(p);
-            }
-        } else {
-            for p in &pieces {
-                out.extend_from_slice(p);
+                out.extend(shape::shape(font, wt, base, &params));
             }
         }
         apply_spacing(&mut out, text, style);

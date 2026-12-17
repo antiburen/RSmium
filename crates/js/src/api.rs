@@ -402,6 +402,10 @@ impl Runtime {
         let r = self.eval_script(source, name);
         self.leave(r)
     }
+    /// Limites con que se creo el runtime.
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
     /// Comprueba la sintaxis sin ejecutar. Con `module`, como modulo ES.
     pub fn check_syntax_of(&mut self, source: &str, name: &str, module: bool) -> Result<(), JsError> {
         self.enter();
@@ -1084,6 +1088,7 @@ impl Runtime {
             self.tmp.clear();
         }
         self.drain_roots();
+        self.drop_precompiled();
         self.gc();
         self.heap.trim();
     }

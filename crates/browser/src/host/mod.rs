@@ -871,6 +871,13 @@ impl Processes {
         self.send_page(page, ToRenderer::Stop { page });
     }
 
+    /// Orden `js` del modo de prueba: el renderer evalua `code` en el documento activo.
+    pub fn test_eval(&mut self, page: PageId, code: &str) {
+        if code.len() <= rsm_protocol::limits::MAX_TEST_CODE {
+            self.send_page(page, ToRenderer::TestEval { page, code: code.to_string() });
+        }
+    }
+
     /// Ejecuta una orden de edicion; `text` es el portapapeles al pegar.
     pub fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>) {
         // Las ordenes de edicion van al marco que tiene el teclado.

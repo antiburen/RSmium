@@ -119,11 +119,18 @@ struct Dirty {
     parents: FastMap<NodeId, bool>,
 }
 
+/// Hijos hasta los que un cambio entre hermanos los recorre en el acto en vez de agruparlo.
+const FEW_CHILDREN: usize = 16;
+
 pub struct StyleEngine {
     device: Device,
     sheets: Vec<(SheetId, Rc<StyleSheet>, Origin)>,
     next_sheet: u32,
     stylist: Option<Rc<Stylist>>,
+    /// El indice anterior mientras falta rehacerlo por hojas cuyas reglas exigen nombres: sus
+    /// dependencias siguen sirviendo para lo que cambie en el documento, porque al rehacerlo se
+    /// marcan todos los elementos con esos nombres.
+    stale: Option<Rc<Stylist>>,
     stylist_quirks: bool,
     data: FastMap<NodeId, ElementData>,
     dirty: Dirty,
@@ -146,7 +153,7 @@ pub struct StyleEngine {
     scoped: crate::shadow::Scoped,
     /// Hojas anadidas o retiradas desde la ultima pasada que solo pueden afectar a los
     /// elementos con alguno de estos nombres (ver [`sheet_subject_keys`]).
-    sheet_keys: Option<FastMap<u32, ()>>,
+    sheet_keys: Option<crate::stylist::SheetKeys>,
 }
 
 /// Numeracion de las pasadas, comun a todos los motores para que no se confundan.
@@ -611,6 +618,7 @@ impl StyleEngine {
             sheets: Vec::new(),
             next_sheet: 0,
             stylist: None,
+            stale: None,
             stylist_quirks: false,
             data: FastMap::default(),
             dirty: Dirty { all: true, ..Dirty::default() },
@@ -721,8 +729,10 @@ impl StyleEngine {
         let targeted = !self.dirty.all && (self.stylist.is_some() || self.sheet_keys.is_some());
         match sheet_subject_keys(sheet).filter(|_| targeted) {
             Some(keys) => {
-                self.stylist = None;
-                self.sheet_keys.get_or_insert_with(FastMap::default).extend(keys);
+                if let Some(s) = self.stylist.take() {
+                    self.stale = Some(s);
+                }
+                self.sheet_keys.get_or_insert_with(Default::default).extend(keys);
             }
             None => self.sheets_changed(),
         }
@@ -740,6 +750,7 @@ impl StyleEngine {
 
     fn sheets_changed(&mut self) {
         self.stylist = None;
+        self.stale = None;
         self.sheet_keys = None;
         self.invalidate_all();
     }
@@ -760,13 +771,15 @@ impl StyleEngine {
         if self.stylist.is_none() || self.stylist_quirks != quirks {
             let same_quirks = self.stylist_quirks == quirks;
             self.stylist = Some(Rc::new(self.build_stylist(quirks)));
+            self.stale = None;
             self.stylist_quirks = quirks;
             match self.sheet_keys.take() {
                 // Solo cambiaron hojas cuyas reglas exigen nombres: se recalculan esos.
                 Some(keys) if same_quirks && !self.dirty.all && !doc.has_shadow_trees() => {
+                    let root = doc.document_element();
                     for n in doc.descendants(doc.root()) {
-                        if doc.element(n).is_some_and(|e| has_name(&keys, e)) {
-                            self.mark(n, false);
+                        if let Some(subtree) = doc.element(n).and_then(|e| keys.affects(e, Some(n) == root)) {
+                            self.mark(n, subtree);
                         }
                     }
                 }
@@ -777,6 +790,11 @@ impl StyleEngine {
     }
 
     // --- Invalidacion ---
+
+    /// Indice con las dependencias de las reglas: el actual o, si falta rehacerlo, el anterior.
+    fn deps_stylist(&self) -> Option<Rc<Stylist>> {
+        self.stylist.clone().or_else(|| self.stale.clone())
+    }
 
     pub fn invalidate_all(&mut self) {
         self.dirty.all = true;
@@ -794,7 +812,8 @@ impl StyleEngine {
         }
     }
 
-    /// `true` si toca recorrer ahora los hermanos bajo `parent`; si no, queda apuntado.
+    /// `true` si toca recorrer ahora los hermanos bajo `parent`; si no, queda apuntado. Con muchos
+    /// cambios bajo un mismo padre, recorrer sus hijos en cada uno saldria cuadratico.
     fn should_walk_siblings(&mut self, parent: NodeId) -> bool {
         if self.dirty.all {
             return false;
@@ -822,14 +841,19 @@ impl StyleEngine {
         {
             self.dirty.parents.insert(parent, true);
         }
+        // Con solo `+` (y similares de un paso) basta con el elemento siguiente.
+        let far = self.deps_stylist().is_none_or(|s| s.deps.forward_far);
         if flags & DEP_SIBLINGS != 0
             && let Some(parent) = doc.get(node).and_then(|n| n.parent())
-            && self.should_walk_siblings(parent)
+            && (!far || doc.children(parent).nth(FEW_CHILDREN).is_none() || self.should_walk_siblings(parent))
         {
             let mut next = doc.get(node).and_then(|n| n.next_sibling());
             while let Some(s) = next {
                 if doc.element(s).is_some() {
                     self.mark(s, true);
+                    if !far {
+                        break;
+                    }
                 }
                 next = doc.get(s).and_then(|n| n.next_sibling());
             }
@@ -847,7 +871,7 @@ impl StyleEngine {
         name: &str,
         old: Option<&str>,
     ) {
-        let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
+        let Some(stylist) = self.deps_stylist() else { return self.invalidate_all() };
         let deps = &stylist.deps;
         let new = doc.attr(node, name);
         // El propio elemento siempre: el atributo puede ser de presentacion o `style`.
@@ -903,7 +927,7 @@ impl StyleEngine {
 
     /// Avisa de que cambiaron los indicadores de estado de un elemento.
     pub fn state_changed(&mut self, doc: &Document, node: NodeId, changed: StateFlags) {
-        let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
+        let Some(stylist) = self.deps_stylist() else { return self.invalidate_all() };
         let mut flags = doc.element(node).map_or_else(|| stylist.deps.state(changed), |e| stylist.deps.state_of(e, changed));
         if flags != 0 || !self.scoped.sheets.is_empty() {
             flags |= self.shadow_flags(doc, node);
@@ -926,9 +950,9 @@ impl StyleEngine {
     /// hermanos anteriores de cada uno: se marcan los que podrian ser el ancla, en vez de todo
     /// el documento.
     fn invalidate_has(&mut self, doc: &Document, parent: Option<NodeId>, prev: Option<NodeId>) {
-        let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
+        let Some(stylist) = self.deps_stylist() else { return self.invalidate_all() };
         let deps = &stylist.deps;
-        let Some((siblings, subtree)) = deps.has_reach() else { return self.invalidate_all() };
+        let (siblings, subtree, later) = deps.has_reach();
         let (mut cur, mut before, mut seen) = (parent, prev, 0usize);
         loop {
             if siblings {
@@ -936,6 +960,9 @@ impl StyleEngine {
                     seen += 1;
                     if doc.element(s).is_some_and(|e| deps.may_anchor(e)) {
                         self.mark(s, subtree);
+                        if later {
+                            seen += self.mark_later_siblings(doc, s);
+                        }
                     }
                     before = doc.get(s).and_then(|n| n.prev_sibling());
                     if seen > MAX_HAS_INVALIDATION {
@@ -947,6 +974,9 @@ impl StyleEngine {
             seen += 1;
             if doc.element(a).is_some_and(|e| deps.may_anchor(e)) {
                 self.mark(a, subtree);
+                if later {
+                    seen += self.mark_later_siblings(doc, a);
+                }
             }
             if seen > MAX_HAS_INVALIDATION {
                 return self.invalidate_all();
@@ -954,6 +984,20 @@ impl StyleEngine {
             before = doc.get(a).and_then(|n| n.prev_sibling());
             cur = doc.get(a).and_then(|n| n.parent());
         }
+    }
+
+    /// Marca, con su subarbol, los elementos que siguen a `n` entre sus hermanos. Devuelve cuantos
+    /// nodos miro.
+    fn mark_later_siblings(&mut self, doc: &Document, n: NodeId) -> usize {
+        let (mut next, mut seen) = (doc.get(n).and_then(|x| x.next_sibling()), 0);
+        while let Some(s) = next {
+            seen += 1;
+            if doc.element(s).is_some() {
+                self.mark(s, true);
+            }
+            next = doc.get(s).and_then(|x| x.next_sibling());
+        }
+        seen
     }
 
     /// Marca los hermanos a los que puede afectar que cambie lo que hay entre `prev` y
@@ -966,7 +1010,7 @@ impl StyleEngine {
         prev: Option<NodeId>,
         next: Option<NodeId>,
     ) {
-        let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
+        let Some(stylist) = self.deps_stylist() else { return self.invalidate_all() };
         let deps = &stylist.deps;
         if deps.has && deps.may_affect_has(doc, node, next) {
             self.invalidate_has(doc, parent, prev);
@@ -976,16 +1020,38 @@ impl StyleEngine {
         {
             self.mark(p, false);
         }
-        if !(deps.forward || deps.backward) || !parent.is_some_and(|p| self.should_walk_siblings(p))
-        {
+        if !(deps.forward || deps.backward) {
+            return;
+        }
+        // Las dependencias lejanas se agrupan por padre; las del hermano contiguo no lo necesitan.
+        // Bajo un padre con pocos hijos (como `<html>`) recorrerlos cada vez es barato, y agruparlos
+        // recalcularia el subarbol de todos.
+        let far = deps.forward && deps.forward_far || deps.backward && deps.backward_far;
+        let few = parent.is_some_and(|p| doc.children(p).nth(FEW_CHILDREN).is_none());
+        if far && !few && !parent.is_some_and(|p| self.should_walk_siblings(p)) {
             return;
         }
         let subtree = deps.sibling_subtree;
-        let mut walk = |start: Option<NodeId>, forward: bool| {
+        // Del subarbol del hermano, solo los que pueden ser sujeto de esas reglas.
+        let targets = (subtree && !deps.sibling_any).then_some(&deps.sibling_targets);
+        let mut walk = |start: Option<NodeId>, forward: bool, far: bool| {
             let mut cur = start;
             while let Some(n) = cur {
                 if doc.element(n).is_some() {
-                    self.mark(n, subtree);
+                    match targets {
+                        Some(t) => {
+                            self.mark(n, false);
+                            for d in doc.descendants(n) {
+                                if doc.element(d).is_some_and(|e| has_name(t, e)) {
+                                    self.mark(d, false);
+                                }
+                            }
+                        }
+                        None => self.mark(n, subtree),
+                    }
+                    if !far {
+                        return;
+                    }
                 }
                 cur = doc
                     .get(n)
@@ -993,10 +1059,10 @@ impl StyleEngine {
             }
         };
         if deps.forward {
-            walk(next, true);
+            walk(next, true, deps.forward_far);
         }
         if deps.backward {
-            walk(prev, false);
+            walk(prev, false, deps.backward_far);
         }
     }
 
@@ -1044,7 +1110,7 @@ impl StyleEngine {
 
     /// Avisa de que cambio el texto contenido directamente en `parent` (afecta a `:empty`).
     pub fn text_changed(&mut self, doc: &Document, parent: NodeId) {
-        let Some(stylist) = self.stylist.clone() else { return self.invalidate_all() };
+        let Some(stylist) = self.deps_stylist() else { return self.invalidate_all() };
         if stylist.deps.has && stylist.deps.empty {
             let n = doc.get(parent);
             self.invalidate_has(doc, n.and_then(|n| n.parent()), n.and_then(|n| n.prev_sibling()));

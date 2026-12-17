@@ -489,6 +489,8 @@ impl Window {
             crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d)?;
             Ok::<(), Value>(())
         });
+        // Las funciones compiladas por adelantado que la carga no uso ya no compensan su memoria.
+        self.rt.drop_precompiled();
     }
     /// Scripts (bloqueantes, diferidos, asincronos o en orden) aun sin ejecutar.
     pub fn pending_scripts(&self) -> usize {
@@ -572,7 +574,7 @@ impl Window {
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
     pub fn next_wakeup(&self) -> Option<f64> {
-        if crate::worker::has_pending(&self.cx) || crate::canvas::has_fresh_frames(&self.cx) {
+        if crate::worker::has_pending(&self.cx) || crate::canvas::has_fresh_frames(&self.cx) || crate::scripts::has_compiled(&self.cx) {
             return Some(0.0);
         }
         // Tambien lo de los documentos en blanco de sus marcos.
@@ -583,7 +585,7 @@ impl Window {
     /// tiempo y su punto de control de microtareas). Devuelve cuantas corrio.
     pub fn run_tasks(&mut self, max: usize) -> usize {
         // Lo que mandaron los workers (red, mensajes, errores) entra como tareas.
-        let pumped = crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx);
+        let pumped = crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx);
         crate::canvas::poll_placeholders(&self.cx);
         let mut n = 0;
         while n < max {
@@ -933,6 +935,7 @@ impl Window {
 /// Instala una ventana (clases, global y estado) en el realm activo de `rt`. `terminate` es el
 /// valor de terminacion del runtime si ya se conoce (lo calcula la primera ventana).
 pub(crate) fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, terminate: Option<Value>) -> Result<Rc<Cx>, String> {
+    let blank = terminate.is_some();
     let url = Url::parse(&o.url).or_else(|_| Url::parse("about:blank")).map_err(|e| e.to_string())?;
     let mut page = PageState::new(url);
     page.referrer = o.referrer.clone();
@@ -1029,7 +1032,11 @@ pub(crate) fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, 
     crate::shadow::install(&cx, rt);
     crate::shadow::install_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::extras::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
-    crate::modules::install(&cx, rt);
+    // Los ganchos de modulos son de todo el runtime: los documentos en blanco de los marcos, que
+    // comparten el de quien los contiene y no descargan nada, no los sustituyen.
+    if !blank {
+        crate::modules::install(&cx, rt);
+    }
     crate::worker::install(&cx, rt, worker).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::canvas::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     setup_global(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;

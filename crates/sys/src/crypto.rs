@@ -59,6 +59,8 @@ pub enum HashAlg {
     Sha256,
     Sha384,
     Sha512,
+    /// Solo para comprobar sumas publicadas (vectores de conformidad); no es seguro.
+    Md5,
 }
 
 impl HashAlg {
@@ -69,6 +71,7 @@ impl HashAlg {
             HashAlg::Sha256 => 32,
             HashAlg::Sha384 => 48,
             HashAlg::Sha512 => 64,
+            HashAlg::Md5 => 16,
         }
     }
 
@@ -78,6 +81,7 @@ impl HashAlg {
             HashAlg::Sha256 => "SHA256",
             HashAlg::Sha384 => "SHA384",
             HashAlg::Sha512 => "SHA512",
+            HashAlg::Md5 => "MD5",
         }
     }
 
@@ -87,13 +91,15 @@ impl HashAlg {
             HashAlg::Sha256 => 1,
             HashAlg::Sha384 => 2,
             HashAlg::Sha512 => 3,
+            HashAlg::Md5 => 4,
         }
     }
 }
 
 /// Manejadores de proveedor abiertos una sola vez por proceso (CNG permite usarlos
 /// desde varios hilos para crear objetos de resumen). Se guardan como direccion.
-static PROVIDERS: [OnceLock<Result<usize, CryptoError>>; 4] = [
+static PROVIDERS: [OnceLock<Result<usize, CryptoError>>; 5] = [
+    OnceLock::new(),
     OnceLock::new(),
     OnceLock::new(),
     OnceLock::new(),
