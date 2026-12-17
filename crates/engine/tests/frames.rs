@@ -235,8 +235,8 @@ fn a_page_that_is_a_frame() {
     t.page.set_frame(FrameOptions { depth: 2, origin: "https://padre.test".into(), base: "https://padre.test/dir/pagina".into(), name: "caja".into(), forms_blocked: true });
     t.load_as("about:srcdoc", "text/html", b"<!DOCTYPE html><a id=a href='rel'>x</a><form id=fo method=post action='/envio'><button id=bo>enviar</button></form><a id=arriba target=_top href='/fuera'>salir</a><script>parent.postMessage('hola', '*'); top.postMessage('arriba', 'https://cima.test');</script>");
     assert_eq!(
-        t.js("[origin, name, parent !== window, top !== window, parent !== top, parent.parent === top, top.top === top, frameElement, document.getElementById('a').href, typeof parent.document, parent.closed].join(' ')"),
-        "https://padre.test caja true true true true true  https://padre.test/dir/rel undefined false"
+        t.js("[origin, name, parent !== window, top !== window, parent !== top, parent.parent === top, top.top === top, frameElement, document.getElementById('a').href, (() => { try { return typeof parent.document } catch (e) { return e.name } })(), parent.closed].join(' ')"),
+        "https://padre.test caja true true true true true  https://padre.test/dir/rel SecurityError false"
     );
     let m = &t.host.messages;
     assert_eq!((m[0].0, m[0].1.as_str(), m[1].0, m[1].1.as_str()), (WindowRef::Parent, "*", WindowRef::Top, "https://cima.test"));

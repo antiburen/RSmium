@@ -969,7 +969,7 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("top", |cx, rt, _| crate::frames::top(cx, rt))
         .getter("parent", |cx, rt, _| crate::frames::parent(cx, rt))
         .getter("opener", |_, _, _| Ok(Value::NULL))
-        .getter("frameElement", |_, _, _| Ok(Value::NULL))
+        .getter("frameElement", |cx, rt, _| crate::blank::frame_element(cx, rt))
         .getter("length", |cx, _, _| num(f64::from(crate::frames::frame_count(cx))))
         .getter("closed", |_, _, _| boolean(false))
         .accessor(

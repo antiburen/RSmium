@@ -100,6 +100,26 @@
 //! memoria (los accesos van por indice y estan comprobados), pero puede
 //! referirse a otro objeto.
 //!
+//! # Realms
+//!
+//! Un runtime puede tener varios realms: cada uno con su objeto global y sus intrinsecos, y
+//! todos con el mismo heap, limites, microtareas y registro de simbolos. Un objeto recuerda el
+//! realm en que se creo, y al llamar a una funcion se activa el suyo. El anfitrion crea uno con
+//! [`Runtime::create_realm`], entra con [`Runtime::enter_realm`] y lo suelta con
+//! [`Runtime::remove_realm`]. Los objetos se pasan de uno a otro sin copia ni envoltorio.
+//!
+//! ```
+//! let mut rt = rsm_js::Runtime::new(Default::default());
+//! let otro = rt.create_realm().unwrap();
+//! let g = rt.realm_global(otro).unwrap();
+//! rt.set_property(rt.global_object(), "otro", g).unwrap();
+//! let prev = rt.enter_realm(otro).unwrap();
+//! rt.eval("var x = 1; function crea() { return [] }", "otro.js").unwrap();
+//! rt.enter_realm(prev);
+//! let v = rt.eval("otro.x + ':' + (otro.crea() instanceof Array) + ':' + Array.isArray(otro.crea())", "uno.js").unwrap();
+//! assert_eq!(rt.value_to_string(v).unwrap(), "1:false:true");
+//! ```
+//!
 //! # `Intl`
 //!
 //! Los datos salen de CLDR y van en el ejecutable (`data/intl.bin`, con su licencia al lado;
@@ -126,7 +146,7 @@
 //!   Zonas horarias: la local, UTC, los desplazamientos fijos y unas sesenta zonas IANA de
 //!   regla conocida, que se aplica tambien a sus fechas antiguas; las demas dan RangeError.
 //!   `toLocaleUpperCase` no aplica las reglas del turco, el azeri ni el lituano.
-//! - Varios realms por runtime, `SharedArrayBuffer`, `Atomics` y `FinalizationRegistry`.
+//! - `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y `ShadowRealm`.
 //! - Lo posterior a ES2023, salvo `groupBy`, `Promise.withResolvers` y
 //!   `isWellFormed`: faltan el global `Iterator` y sus ayudantes, las operaciones
 //!   de conjuntos de `Set`, los ArrayBuffer redimensionables y `Temporal`.
@@ -187,7 +207,7 @@ mod value;
 #[cfg(test)]
 mod parser_tests;
 
-pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostResult, InterruptHandle, JsError, Rooted, ValueType};
+pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType};
 pub use modules::{DynamicImport, ModuleId, ModuleRequest};
-pub use runtime::{Limits, Runtime};
+pub use runtime::{Limits, MAX_REALMS, Runtime};
 pub use value::Value;

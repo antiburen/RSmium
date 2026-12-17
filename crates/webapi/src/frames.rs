@@ -1,18 +1,19 @@
 //! Ventanas de otros marcos: `parent`, `top`, `contentWindow` y `postMessage` entre ellas.
 //!
-//! Cada documento tiene su propio `Runtime`, tambien cuando dos marcos son del mismo origen
-//! y comparten proceso. Por eso otra ventana se ve siempre como la veria un documento de otro
+//! Cada documento cargado tiene su propio `Runtime`, tambien cuando dos marcos son del mismo
+//! origen y comparten proceso. Por eso otra ventana se ve como la veria un documento de otro
 //! origen: un objeto con `postMessage`, `location` (solo para navegarla), `parent`, `top`,
-//! `frames`, `closed`, `focus`, `blur` y `close`. No hay acceso sincrono al documento ni a
-//! los globales de otra ventana (`contentDocument` es `null`).
+//! `frames`, `closed`, `focus`, `blur` y `close`; leer o escribir cualquier otra cosa lanza
+//! `SecurityError`. La excepcion es el documento inicial en blanco de un marco, que vive en el
+//! runtime de quien lo contiene (ver `blank.rs`).
 //!
 //! El mensaje viaja serializado con el formato de los workers (ver `message.rs`) por el
 //! integrador, y es el navegador quien pone el origen del remitente y decide a quien llega:
 //! este crate no puede elegir ninguna de las dos cosas. Los puertos transferidos siguen
 //! hablando entre ventanas por el mismo camino.
 //!
-//! No soportado: `frames[i]` y
-//! `length` de ventanas ajenas, `frameElement` (siempre `null`) y `window.open` con `opener`.
+//! No soportado: `frames[i]` y `length` de ventanas ajenas, `frameElement` fuera de los
+//! documentos en blanco y `window.open` con `opener`.
 
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
@@ -35,6 +36,9 @@ pub(crate) struct FrameState {
     /// Objetos ya creados para otras ventanas: siempre el mismo para la misma ventana.
     pub remotes: Vec<(WindowRef, rsm_js::Rooted)>,
 }
+
+/// Lo que se puede tocar de una ventana de otro origen.
+const CROSS_ORIGIN: &[&str] = &["window", "self", "location", "close", "closed", "focus", "blur", "frames", "length", "top", "opener", "parent", "postMessage"];
 
 /// `location` de otra ventana: solo se puede navegar.
 const LOCATION: &str = r#"(function (nav) {
@@ -87,9 +91,15 @@ fn this_ref(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<WindowRef> {
 
 /// `window.parent` y `window.top`.
 pub(crate) fn parent(cx: &Cx, rt: &mut Runtime) -> HostResult {
+    if let Some(p) = crate::blank::parent(cx, rt) {
+        return Ok(p);
+    }
     remote(cx, rt, WindowRef::Parent)
 }
 pub(crate) fn top(cx: &Cx, rt: &mut Runtime) -> HostResult {
+    if let Some(t) = crate::blank::top(cx, rt) {
+        return t;
+    }
     remote(cx, rt, WindowRef::Top)
 }
 
@@ -107,6 +117,10 @@ fn is_frame_element(cx: &Cx, n: NodeId) -> bool {
 pub(crate) fn content_window(cx: &Cx, rt: &mut Runtime, n: NodeId) -> HostResult {
     if !is_frame_element(cx, n) {
         return Ok(Value::NULL);
+    }
+    // Mientras muestra su documento inicial, la ventana de verdad.
+    if let Some(c) = crate::blank::child(cx, rt, n)? {
+        return Ok(rt.realm_global(c.realm).unwrap_or(Value::NULL));
     }
     remote(cx, rt, WindowRef::Child(frame_key(n)))
 }
@@ -152,6 +166,19 @@ fn navigate(cx: &Cx, target: WindowRef, url: &str, replace: bool) {
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let me = |_: &Cx, _: &mut Runtime, call: &CallInfo| -> HostResult { Ok(call.this) };
     Cls::new(cx, "RsmWindowProxy")
+        // Lo demas de una ventana de otro origen no se puede leer ni escribir.
+        .named_getter(|cx, rt, _, name| {
+            if CROSS_ORIGIN.contains(&name) || name == "then" {
+                return Ok(None);
+            }
+            Err(dom_err(cx, rt, "SecurityError", &format!("Blocked a frame from accessing a cross-origin frame (property '{}').", name.chars().take(64).collect::<String>())))
+        })
+        .named_setter(|cx, rt, _, name, _| {
+            if name == "location" {
+                return Ok(false);
+            }
+            Err(dom_err(cx, rt, "SecurityError", "Blocked a frame from accessing a cross-origin frame."))
+        })
         .method("postMessage", 1, post)
         .getter("window", me)
         .getter("self", me)

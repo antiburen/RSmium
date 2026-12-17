@@ -198,7 +198,7 @@ fn cross_site_frame_is_isolated_composited_and_can_talk() {
         addEventListener('message', e => {
           if (e.data === 'verde') { document.body.style.background = 'green'; parent.postMessage('verde', '*'); return; }
           let dom = 'sin';
-          try { dom = typeof parent.document; } catch (x) { dom = 'error'; }
+          try { dom = typeof parent.document; } catch (x) { dom = x.name; }
           parent.postMessage({ eco: e.data, de: e.origin, padreEsTop: parent === top, fuente: e.source === parent, dom, yo: self !== top, nombre: name }, '*');
         });
         </script>",
@@ -239,7 +239,7 @@ fn cross_site_frame_is_isolated_composited_and_can_talk() {
     assert!(t.contains("\"eco\":{\"hola\":[1,\"dos\",{\"fecha\":\"1970-01-01T00:00:00.005Z\",\"mapa\":{}}]}"), "{t}");
     assert!(t.contains("\"padreEsTop\":true") && t.contains("\"fuente\":true") && t.contains("\"yo\":true") && t.contains("\"nombre\":\"caja\""), "{t}");
     // Otra ventana no deja ver su documento.
-    assert!(t.contains("\"dom\":\"undefined\"") && t.ends_with(" true cargas=1 n=1 doc=null"), "{t}");
+    assert!(t.contains("\"dom\":\"SecurityError\"") && t.ends_with(" true cargas=1 n=1 doc=null"), "{t}");
 
     // Dos sitios, dos procesos; el arbol solo lo conoce el navegador.
     let frames = p.frame_pages(page);

@@ -34,8 +34,9 @@
 //! elementos que crea el parser se mejoran al empezar la siguiente tarea, no al
 //! crearse; no hay registros con ambito ni elementos asociados a formularios.
 //!
-//! Limitaciones: cada marco tiene su propia ventana y las demas se ven como las de otro
-//! origen (`postMessage`, `parent`, `top`; `contentDocument` es null, ver `frames.rs`);
+//! Limitaciones: cada documento cargado en un marco tiene su propia ventana y las demas se
+//! ven como las de otro origen (ver `frames.rs`); solo el documento inicial en blanco de un
+//! marco se ve de verdad, con su DOM y sus globales (ver `blank.rs`);
 //! XHR sincrono lanza `InvalidAccessError`; `document.write` solo funciona
 //! durante el analisis; las URL `javascript:` no se navegan; `eval` no se
 //! restringe por CSP (si los temporizadores con cadena); `innerText` es una
@@ -47,6 +48,7 @@
 
 mod attrs;
 mod bind;
+mod blank;
 mod canvas;
 mod canvas_api;
 mod canvas_path;

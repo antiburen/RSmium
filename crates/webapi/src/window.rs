@@ -272,20 +272,7 @@ impl Window {
     }
 
     fn build(host: Box<dyn Host>, o: WindowOptions, doc: DocSlot, worker: Option<Rc<crate::worker::Child>>) -> Result<Window, String> {
-        let url = Url::parse(&o.url).or_else(|_| Url::parse("about:blank")).map_err(|e| e.to_string())?;
-        let mut page = PageState::new(url);
-        page.referrer = o.referrer.clone();
-        page.content_type = o.content_type.clone();
-        page.charset = o.charset.clone();
-        page.languages = o.languages.clone();
-        page.time_origin = o.time_origin;
-        page.cookies_allowed = o.cookies_allowed;
-        page.frame.depth = o.frame_depth;
-        page.window_name = o.frame_name.clone();
-        page.frame.base = o.base_url.as_deref().and_then(|b| Url::parse(b).ok());
-        page.frame.origin = o.origin.as_deref().map(|s| Url::parse(s).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
-        page.scripts.policies = o.csp.iter().map(|h| crate::csp::Policy::parse(h)).collect();
-        let mut rt = Runtime::new(o.limits);
+        let mut rt = Runtime::new(o.limits.clone());
         rt.set_time_budget(Some(o.task_time_limit));
         // Nombres del lenguaje en el global, para quitar despues lo que no existe en un worker.
         let before = match worker {
@@ -294,122 +281,13 @@ impl Window {
         };
         // El mismo idioma que anuncia `navigator.language`, no el del sistema.
         rt.set_default_locale(o.languages.first().map_or("en-US", |s| s.as_str()));
-        let cx = Rc::new(Cx::new(doc, host, page));
-        cx.cv.no_noise.set(!o.canvas_noise);
-        *cx.me.borrow_mut() = Rc::downgrade(&cx);
-        cx.cv.set_budget(o.budget.canvas.clone());
-        *cx.wk.budget.borrow_mut() = o.budget.clone();
-        let err = |e: rsm_js::JsError| e.to_string();
-
-        // Valor de terminacion (no capturable por el script).
-        let term = Rc::new(std::cell::Cell::new(Value::UNDEFINED));
-        let t2 = term.clone();
-        let ih = rt.interrupt_handle();
-        let probe = rt.new_function("", 1, move |rt, call| {
-            ih.interrupt();
-            let r = rt.call_raw(call.arg(0), Value::UNDEFINED, &[]);
-            ih.clear();
-            if let Err(v) = r {
-                t2.set(v);
-            }
-            Ok(Value::UNDEFINED)
-        });
-        let probe = rt.root(probe);
-        let looper = rt.eval("(function () { for (;;) {} })", "rsm:probe").map_err(err)?;
-        let p = probe.get(&rt);
-        rt.call_function(p, Value::UNDEFINED, &[looper]).map_err(err)?;
-        let terminate = term.get();
-
-        let helpers = rt.eval(HELPERS, "rsm:helpers").map_err(err)?;
-        let helpers = rt.root(helpers);
-        let get = |rt: &mut Runtime, name: &str| -> Result<Value, String> {
-            let h = helpers.get(rt);
-            rt.get_property(h, name).map_err(err)
-        };
-        let stamp = get(&mut rt, "stamp")?;
-        let stamp = rt.root(stamp);
-        let slots = get(&mut rt, "slots")?;
-        let slots = rt.root(slots);
-        let nobj = get(&mut rt, "nobj")?;
-        let nobj = rt.root(nobj);
-        let c2 = cx.clone();
-        let tramp = rt.new_function("", 0, move |rt, _| {
-            let job = c2.job.borrow_mut().take();
-            if let Some(j) = job {
-                j(rt);
-            }
-            Ok(Value::UNDEFINED)
-        });
-        let tramp = rt.root(tramp);
-        cx.h.set(Helpers {
-            stamp,
-            slots,
-            nobj,
-            terminate,
-            trampoline: tramp,
-            misc: RefCell::new(Default::default()),
-        })
-        .map_err(|_| "helpers".to_string())?;
-        for name in HELPER_NAMES {
-            let v = get(&mut rt, name)?;
-            cx.set_misc(&mut rt, name, v);
-        }
-        let classes = crate::classes::register_all(&cx, &mut rt).map_err(|v| format!("registro de clases: {}", rt.to_js_error(v)))?;
-        cx.classes.set(classes).map_err(|_| "classes".to_string())?;
-        // Guardian del documento principal (siempre vivo).
-        let keeper = rt.new_host_object(cx.c().keeper, pack(TAG_KEEPER, 0, 0));
-        let s = cx.stamp(&mut rt, keeper).map_err(|v| rt.to_js_error(v).to_string())?;
-        let _ = s;
-        cx.set_misc(&mut rt, "docKeeper", keeper);
-        crate::mutation::install(&cx, &mut rt);
-        crate::eventloop::install(&cx, &mut rt);
-        crate::collections::install(&mut rt).map_err(err)?;
-        crate::attrs::install(&mut rt).map_err(err)?;
-        crate::cssom::install(&mut rt).map_err(err)?;
-        crate::data::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
-        crate::net::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
-        crate::custom::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
-        crate::shadow::install(&cx, &mut rt);
-        crate::shadow::install_members(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
-        crate::extras::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
-        crate::modules::install(&cx, &mut rt);
-        crate::worker::install(&cx, &mut rt, worker.is_some()).map_err(|v| rt.to_js_error(v).to_string())?;
-        crate::canvas::install(&cx, &mut rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        let cx = install(&mut rt, host, &o, doc, worker.is_some(), None)?;
         let mut w = Window { rt, cx };
-        w.setup_global().map_err(|v| w.rt.to_js_error(v).to_string())?;
         if let Some(link) = worker {
             crate::worker::setup_scope(&w.cx, &mut w.rt, &before, link).map_err(|v| w.rt.to_js_error(v).to_string())?;
         }
         crate::canvas::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         Ok(w)
-    }
-
-    fn setup_global(&mut self) -> Res<()> {
-        let rt = &mut self.rt;
-        let cx = &self.cx;
-        let g = rt.global_object();
-        let wp = rt.class_prototype(cx.c().get("Window"));
-        let f = cx.misc(rt, "setProto");
-        rt.call_raw(f, Value::UNDEFINED, &[g, wp])?;
-        cx.stamp(rt, g)?;
-        // Ganchos del clonado estructurado.
-        let c1 = cx.clone();
-        let dce = rt.new_function("", 1, move |rt, call| {
-            let m = rt.value_to_string(call.arg(0)).unwrap_or_default();
-            Ok(crate::exc::dom_err(&c1, rt, "DataCloneError", &m))
-        });
-        let c2 = cx.clone();
-        let is_host = rt.new_function("", 1, move |rt, call| Ok(Value::boolean(c2.obj_data(rt, call.arg(0)).is_some() || c2.node_of(rt, call.arg(0)).is_some())));
-        let det = rt.new_function("", 1, move |rt, call| {
-            rt.detach_array_buffer(call.arg(0));
-            Ok(Value::UNDEFINED)
-        });
-        let hooks = cx.misc(rt, "setCloneHooks");
-        rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det])?;
-        // Constructores con nombre propio.
-        crate::forms::install_named_constructors(cx, rt)?;
-        crate::matrix::install(cx, rt)?;
-        Ok(())
     }
 
     /// Ejecuta `f` como una entrada al motor (una tarea): los valores creados
@@ -461,7 +339,11 @@ impl Window {
             self.cx.terminated.set(false);
         }
         crate::worker::retain(&self.cx, &mut self.rt);
+        crate::blank::prune(&self.cx, &mut self.rt);
         self.cx.collect(&mut self.rt);
+        for c in crate::blank::descendants(&self.cx) {
+            c.cx.collect(&mut self.rt);
+        }
         crate::canvas::flush(&self.cx);
     }
 
@@ -679,7 +561,9 @@ impl Window {
         if crate::worker::has_pending(&self.cx) || crate::canvas::has_fresh_frames(&self.cx) {
             return Some(0.0);
         }
-        crate::eventloop::next_wakeup(&self.cx)
+        // Tambien lo de los documentos en blanco de sus marcos.
+        let kids = crate::blank::descendants(&self.cx).into_iter().filter_map(|c| crate::eventloop::next_wakeup(&c.cx));
+        crate::eventloop::next_wakeup(&self.cx).into_iter().chain(kids).reduce(f64::min)
     }
     /// Ejecuta como mucho `max` tareas listas (cada una con su presupuesto de
     /// tiempo y su punto de control de microtareas). Devuelve cuantas corrio.
@@ -695,6 +579,19 @@ impl Window {
                 let _ = task(cx, rt);
             });
             n += 1;
+        }
+        for c in crate::blank::descendants(&self.cx) {
+            while n < max {
+                let now = self.cx.now();
+                let Some(task) = crate::eventloop::take_task(&c.cx, now) else { break };
+                let (ccx, realm) = (c.cx.clone(), c.realm);
+                self.run(move |_, rt| {
+                    crate::blank::in_realm(rt, realm, |rt| {
+                        let _ = task(&ccx, rt);
+                    });
+                });
+                n += 1;
+            }
         }
         if n == 0 && pumped { 1 } else { n }
     }
@@ -940,4 +837,137 @@ impl Window {
     pub fn js_heap_bytes(&self) -> usize {
         self.rt.memory_usage()
     }
+}
+
+/// Instala una ventana (clases, global y estado) en el realm activo de `rt`. `terminate` es el
+/// valor de terminacion del runtime si ya se conoce (lo calcula la primera ventana).
+pub(crate) fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, terminate: Option<Value>) -> Result<Rc<Cx>, String> {
+    let url = Url::parse(&o.url).or_else(|_| Url::parse("about:blank")).map_err(|e| e.to_string())?;
+    let mut page = PageState::new(url);
+    page.referrer = o.referrer.clone();
+    page.content_type = o.content_type.clone();
+    page.charset = o.charset.clone();
+    page.languages = o.languages.clone();
+    page.time_origin = o.time_origin;
+    page.cookies_allowed = o.cookies_allowed;
+    page.frame.depth = o.frame_depth;
+    page.window_name = o.frame_name.clone();
+    page.frame.base = o.base_url.as_deref().and_then(|b| Url::parse(b).ok());
+    page.frame.origin = o.origin.as_deref().map(|s| Url::parse(s).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
+    page.scripts.policies = o.csp.iter().map(|h| crate::csp::Policy::parse(h)).collect();
+    let cx = Rc::new(Cx::new(doc, host, page));
+    cx.cv.no_noise.set(!o.canvas_noise);
+    *cx.me.borrow_mut() = Rc::downgrade(&cx);
+    cx.cv.set_budget(o.budget.canvas.clone());
+    *cx.wk.budget.borrow_mut() = o.budget.clone();
+    let err = |e: rsm_js::JsError| e.to_string();
+
+    // Valor de terminacion (no capturable por el script). Es del runtime: una ventana en otro
+    // realm del mismo runtime reutiliza el de la primera.
+    let terminate = match terminate {
+        Some(t) => t,
+        None => {
+            let term = Rc::new(std::cell::Cell::new(Value::UNDEFINED));
+            let t2 = term.clone();
+            let ih = rt.interrupt_handle();
+            let probe = rt.new_function("", 1, move |rt, call| {
+                ih.interrupt();
+                let r = rt.call_raw(call.arg(0), Value::UNDEFINED, &[]);
+                ih.clear();
+                if let Err(v) = r {
+                    t2.set(v);
+                }
+                Ok(Value::UNDEFINED)
+            });
+            let probe = rt.root(probe);
+            let looper = rt.eval("(function () { for (;;) {} })", "rsm:probe").map_err(err)?;
+            let p = probe.get(rt);
+            rt.call_function(p, Value::UNDEFINED, &[looper]).map_err(err)?;
+            term.get()
+        }
+    };
+    let helpers = rt.eval(HELPERS, "rsm:helpers").map_err(err)?;
+    let helpers = rt.root(helpers);
+    let get = |rt: &mut Runtime, name: &str| -> Result<Value, String> {
+        let h = helpers.get(rt);
+        rt.get_property(h, name).map_err(err)
+    };
+    let stamp = get(rt, "stamp")?;
+    let stamp = rt.root(stamp);
+    let slots = get(rt, "slots")?;
+    let slots = rt.root(slots);
+    let nobj = get(rt, "nobj")?;
+    let nobj = rt.root(nobj);
+    let c2 = cx.clone();
+    let tramp = rt.new_function("", 0, move |rt, _| {
+        let job = c2.job.borrow_mut().take();
+        if let Some(j) = job {
+            j(rt);
+        }
+        Ok(Value::UNDEFINED)
+    });
+    let tramp = rt.root(tramp);
+    cx.h.set(Helpers {
+        stamp,
+        slots,
+        nobj,
+        terminate,
+        trampoline: tramp,
+        misc: RefCell::new(Default::default()),
+    })
+    .map_err(|_| "helpers".to_string())?;
+    for name in HELPER_NAMES {
+        let v = get(rt, name)?;
+        cx.set_misc(rt, name, v);
+    }
+    let classes = crate::classes::register_all(&cx, rt).map_err(|v| format!("registro de clases: {}", rt.to_js_error(v)))?;
+    cx.classes.set(classes).map_err(|_| "classes".to_string())?;
+    // Guardian del documento principal (siempre vivo).
+    let keeper = rt.new_host_object(cx.c().keeper, pack(TAG_KEEPER, 0, 0));
+    let s = cx.stamp(rt, keeper).map_err(|v| rt.to_js_error(v).to_string())?;
+    let _ = s;
+    cx.set_misc(rt, "docKeeper", keeper);
+    crate::mutation::install(&cx, rt);
+    crate::eventloop::install(&cx, rt);
+    crate::collections::install(rt).map_err(err)?;
+    crate::attrs::install(rt).map_err(err)?;
+    crate::cssom::install(rt).map_err(err)?;
+    crate::data::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    crate::net::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    crate::custom::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    crate::shadow::install(&cx, rt);
+    crate::shadow::install_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    crate::extras::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    crate::modules::install(&cx, rt);
+    crate::worker::install(&cx, rt, worker).map_err(|v| rt.to_js_error(v).to_string())?;
+    crate::canvas::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    setup_global(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    cx.realm.set(Some(rt.current_realm()));
+    Ok(cx)
+}
+
+fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
+    let g = rt.global_object();
+    let wp = rt.class_prototype(cx.c().get("Window"));
+    let f = cx.misc(rt, "setProto");
+    rt.call_raw(f, Value::UNDEFINED, &[g, wp])?;
+    cx.stamp(rt, g)?;
+    // Ganchos del clonado estructurado.
+    let c1 = cx.clone();
+    let dce = rt.new_function("", 1, move |rt, call| {
+        let m = rt.value_to_string(call.arg(0)).unwrap_or_default();
+        Ok(crate::exc::dom_err(&c1, rt, "DataCloneError", &m))
+    });
+    let c2 = cx.clone();
+    let is_host = rt.new_function("", 1, move |rt, call| Ok(Value::boolean(c2.obj_data(rt, call.arg(0)).is_some() || c2.node_of(rt, call.arg(0)).is_some())));
+    let det = rt.new_function("", 1, move |rt, call| {
+        rt.detach_array_buffer(call.arg(0));
+        Ok(Value::UNDEFINED)
+    });
+    let hooks = cx.misc(rt, "setCloneHooks");
+    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det])?;
+    // Constructores con nombre propio.
+    crate::forms::install_named_constructors(cx, rt)?;
+    crate::matrix::install(cx, rt)?;
+    Ok(())
 }

@@ -459,14 +459,19 @@ fn window_post_message(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
     }
     let items = crate::worker::serialize(cx, rt, call.arg(0), transfer)?;
     let origin_s = origin.serialize();
+    // Quien escribe puede ser otra ventana del mismo runtime (un documento en blanco de un marco,
+    // o quien lo contiene): esa es la fuente. Todas son del mismo origen.
+    let caller = rt.caller_realm();
+    let source = if Some(caller) == cx.realm.get() { None } else { rt.realm_global(caller).map(|g| rt.root(g)) };
     let cell = std::cell::RefCell::new(Some(items));
     queue_task(
         cx,
         Box::new(move |cx, rt| {
             let items = cell.borrow_mut().take().unwrap_or_default();
             let g = rt.global_object();
+            let src = source.as_ref().map_or(g, |s| s.get(rt));
             let (d, ports) = crate::worker::deserialize_ports(cx, rt, items)?;
-            deliver_message_ports(cx, rt, g, d, &origin_s, g, &ports)
+            deliver_message_ports(cx, rt, g, d, &origin_s, src, &ports)
         }),
     );
     UNDEF

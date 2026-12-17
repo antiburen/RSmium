@@ -13,7 +13,9 @@ la pestana en error sin afectar al resto.
 ## Marcos
 El árbol de marcos de cada pestaña solo existe en el navegador (`host/frames.rs`). El documento de un marco es una página más del
 renderer de su sitio; la clave de proceso es sitio, perfil y, si el marco es de otro sitio, sitio de nivel superior. Los documentos
-sin red (`srcdoc`, `data:`) van con quien los escribió. Cada documento tiene su propio runtime de JavaScript.
+sin red (`srcdoc`, `data:`) van con quien los escribió. Cada documento cargado tiene su propio runtime de JavaScript; el documento
+inicial en blanco de un marco es otro realm del runtime de quien lo contiene (`rsm-webapi/blank.rs`), y cada ventana solo
+reconoce como suyos los objetos de su realm.
 
 El navegador fija el origen de cada documento, su sitio de nivel superior y su aislamiento, y aplica la política de incrustación
 (`host/embed.rs`) antes de entregar nada. Un renderer nombra a otra ventana con una referencia relativa que el navegador
