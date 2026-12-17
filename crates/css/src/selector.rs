@@ -461,11 +461,11 @@ impl Selector {
     }
 
     /// Claves bajo las que indexar la regla. Varias cuando el sujeto es `:is()` o `&`.
-    /// Claves por las que indexar la regla. Entre claves de la misma clase gana la que `uses`
-    /// diga que es mas rara: `.comun.rara` va con `rara`, no con todas las de `comun`.
-    pub(crate) fn buckets(&self, out: &mut Vec<Bucket>, uses: &dyn Fn(&Bucket) -> u32) {
+    /// Entre claves del mismo rango gana la que `key_rules` diga que esta en menos reglas:
+    /// `.comun.rara` va con `rara`, no con todas las de `comun`.
+    pub(crate) fn buckets(&self, out: &mut Vec<Bucket>, key_rules: &dyn Fn(&Bucket) -> u32) {
         let start = out.len();
-        if !compound_buckets(&self.compounds[0], out, 0, uses) {
+        if !compound_buckets(&self.compounds[0], out, 0, key_rules) {
             out.truncate(start);
             out.push(Bucket::Universal);
         }
@@ -514,19 +514,48 @@ fn simple_bucket(p: &Simple) -> Option<Bucket> {
     })
 }
 
-fn compound_buckets(c: &Compound, out: &mut Vec<Bucket>, depth: u8, uses: &dyn Fn(&Bucket) -> u32) -> bool {
+/// Con mas reglas que estas, una clase se ve como la de un componente entero.
+const SHARED_CLASS_RULES: u32 = 32;
+
+fn compound_buckets(c: &Compound, out: &mut Vec<Bucket>, depth: u8, key_rules: &dyn Fn(&Bucket) -> u32) -> bool {
+    // Entre claves del mismo rango se indexa por la que menos reglas comparten. Las hojas con
+    // estilos encapsulados por clases (Polymer/Shady CSS: `.titulo.ytd-video-renderer`) ponen la
+    // clase del componente en todas sus reglas, y todos sus elementos la llevan; el CSS atomico
+    // (`.dir.atm_x`) repite `.dir` en miles. Indexar por esas haria que cada elemento probara
+    // todas. Lo mismo con `ytd-button-renderer.ytd-item-section-renderer`: un elemento
+    // personalizado lo llevan muchos menos elementos que la clase del componente.
     let mut best: Option<Bucket> = None;
-    for b in c.parts.iter().filter_map(simple_bucket) {
+    let mut best_rules = u32::MAX;
+    let mut custom: Option<(Bucket, u32)> = None;
+    for p in c.parts.iter() {
+        let Some(b) = simple_bucket(p) else { continue };
         let rank = |b: &Bucket| match b {
             Bucket::Id(_) => 4,
             Bucket::Class(_) => 3,
             Bucket::Tag(_) => 2,
             _ => 1,
         };
-        let better = best.as_ref().is_none_or(|x| rank(&b) > rank(x) || (rank(&b) == rank(x) && uses(&b) < uses(x)));
+        let rules = key_rules(&b);
+        if let (Bucket::Tag(_), Simple::Type { name_lower, .. }) = (&b, p)
+            && name_lower.as_str().contains('-')
+        {
+            custom = Some((b, rules));
+        }
+        let better = match &best {
+            None => true,
+            Some(x) if rank(&b) != rank(x) => rank(&b) > rank(x),
+            Some(_) => rules < best_rules,
+        };
         if better {
             best = Some(b);
+            best_rules = rules;
         }
+    }
+    if let (Some(Bucket::Class(_)), Some((tag, tag_rules))) = (&best, custom)
+        && best_rules > SHARED_CLASS_RULES
+        && tag_rules < best_rules
+    {
+        best = Some(tag);
     }
     if let Some(b) = best {
         out.push(b);
@@ -542,7 +571,7 @@ fn compound_buckets(c: &Compound, out: &mut Vec<Bucket>, depth: u8, uses: &dyn F
             continue;
         }
         let start = out.len();
-        if l.0.iter().all(|s| compound_buckets(&s.compounds[0], out, depth + 1, uses)) {
+        if l.0.iter().all(|s| compound_buckets(&s.compounds[0], out, depth + 1, key_rules)) {
             return true;
         }
         out.truncate(start);

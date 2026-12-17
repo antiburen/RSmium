@@ -201,7 +201,7 @@ fn import_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Err(dom_err(cx, rt, "NotSupportedError", "The node provided is a document, which may not be imported."));
     }
     let deep = to_bool(rt, call.arg(1));
-    let c = domcore::clone_node(cx, rt, n, deep)?;
+    let c = domcore::clone_node_for(cx, rt, n, deep, true)?;
     if doc != cx.doc().root() {
         cx.s.borrow_mut().owner_doc.insert(c, doc);
     } else {
@@ -231,7 +231,7 @@ fn get_element_by_id(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let id = arg_str(cx, rt, call, 0)?;
     let r = {
         let d = cx.doc();
-        if id.is_empty() { None } else { d.descendants(doc).find(|&n| d.element(n).and_then(|e| e.attr("id")) == Some(id.as_str())) }
+        if id.is_empty() { None } else if d.get(doc).is_some_and(|x| x.parent().is_none()) { d.element_by_id_in(doc, &id) } else { d.descendants(doc).find(|&n| d.element(n).and_then(|e| e.attr("id")) == Some(id.as_str())) }
     };
     cx.wrap_opt(rt, r)
 }

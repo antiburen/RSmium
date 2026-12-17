@@ -302,3 +302,20 @@ fn stacking_contexts_isolate_blended_children() {
     assert_eq!(layers, 1, "el contexto con un hijo mezclado abre un grupo");
     assert_eq!(plain, 1, "el propio hijo mezclado; el contexto sin mezclas no");
 }
+
+/// En un contenedor flex o grid, un tramo de texto que solo tiene espacios en blanco no se pinta
+/// aunque `white-space: pre` los conserve. Las plantillas de YouTube dejan saltos de linea dentro
+/// de elementos `inline-flex` con `white-space: pre`: antes cada salto era una linea mas y la fila
+/// de visualizaciones de un video media 100 px en vez de una linea.
+#[test]
+fn white_space_only_runs_are_not_flex_or_grid_items() {
+    let p = page(
+        "<div id=f style=\"display:inline-flex;white-space:pre;line-height:20px\">\n    <span style=\"display:flex\"></span>\n    \n  </div>\
+         <div id=g style=\"display:grid;white-space:pre-wrap;line-height:20px\">\n\n  </div>\
+         <div id=b style=\"white-space:pre;line-height:20px\">\n\n</div>",
+    );
+    assert_eq!(p.rect("f").h, 0.0);
+    assert_eq!(p.rect("g").h, 0.0);
+    // Fuera de flex y grid se siguen conservando.
+    assert_eq!(p.rect("b").h, 40.0);
+}

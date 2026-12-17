@@ -46,6 +46,7 @@ Runtime:: fn define_property(&mut self, obj: Value, name: &str, value: Value, en
 Runtime:: fn delete_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
 Runtime:: fn detach_array_buffer(&mut self, v: Value) -> Option<Vec<u8>>
 Runtime:: fn drop_precompiled(&mut self)
+Runtime:: fn drop_private_holding(&mut self, obj: Value, held: Value) -> usize
 Runtime:: fn enqueue_microtask(&mut self, f: Value)
 Runtime:: fn enter_realm(&mut self, realm: RealmId) -> Option<RealmId>
 Runtime:: fn eval(&mut self, source: &str, name: &str) -> Result<Value, JsError>

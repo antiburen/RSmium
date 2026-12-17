@@ -414,7 +414,7 @@ pub(crate) fn adopted(cx: &Cx, rt: &mut Runtime, node: NodeId, old_doc: NodeId, 
 }
 
 /// Tras clonar: los clones con definicion se mejoran (de forma asincrona).
-pub(crate) fn after_clone(cx: &Cx, rt: &mut Runtime, pairs: &[(NodeId, NodeId)]) {
+pub(crate) fn after_clone(cx: &Cx, rt: &mut Runtime, pairs: &[(NodeId, NodeId)], upgrade: bool) {
     if !cx.ce.on.get() {
         return;
     }
@@ -423,7 +423,7 @@ pub(crate) fn after_clone(cx: &Cx, rt: &mut Runtime, pairs: &[(NodeId, NodeId)])
         if let Some(is) = is {
             cx.ce.st.borrow_mut().is_value.insert(to, is);
         }
-        if cx.doc().element(to).is_some() && crate::node::owner_document(cx, to) == cx.doc().root() {
+        if upgrade && cx.doc().element(to).is_some() && crate::node::owner_document(cx, to) == cx.doc().root() {
             try_upgrade(cx, rt, to);
         }
     }

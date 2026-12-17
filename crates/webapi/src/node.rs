@@ -1129,7 +1129,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let id = arg_str(cx, rt, call, 0)?;
             let r = {
                 let d = cx.doc();
-                if id.is_empty() { None } else { d.descendants(n).find(|&x| d.element(x).and_then(|e| e.attr("id")) == Some(&id)) }
+                if id.is_empty() { None } else if d.get(n).is_some_and(|x| x.parent().is_none()) { d.element_by_id_in(n, &id) } else { d.descendants(n).find(|&x| d.element(x).and_then(|e| e.attr("id")) == Some(&id)) }
             };
             cx.wrap_opt(rt, r)
         });
