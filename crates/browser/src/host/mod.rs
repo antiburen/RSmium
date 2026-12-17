@@ -6,6 +6,7 @@
 //! navegador al confirmar la navegacion) y que peticiones tiene abiertas. Un mensaje
 //! malformado o imposible expulsa al renderer.
 
+mod autofill;
 pub mod broker;
 pub mod embed;
 pub mod fonts;
@@ -16,12 +17,13 @@ mod mediastream;
 pub mod mixer;
 mod ports;
 pub mod scripts;
+pub mod storage_access;
+mod sockets;
 mod vsync;
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
 use broker::DocContext;
-use rsm_net::cookies::{CookieContext, SameSiteContext};
 use rsm_net::{Canceller, Client};
 use rsm_protocol::{
     ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION,
@@ -33,7 +35,7 @@ use rsm_url::{Origin, Site, Url};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -64,6 +66,8 @@ pub struct HostConfig {
     pub log_console: bool,
     /// Procesos de medios y salida de audio.
     pub media: media::MediaConfig,
+    /// Admite el gestor de contrasenas en `http://` de loopback (solo pruebas).
+    pub autofill_loopback_http: bool,
 }
 
 impl Default for HostConfig {
@@ -81,6 +85,7 @@ impl Default for HostConfig {
             max_font_requests: 512,
             log_console: false,
             media: media::MediaConfig::default(),
+            autofill_loopback_http: false,
         }
     }
 }
@@ -189,6 +194,10 @@ pub enum PageEvent {
     LoadState { page: PageId, state: LoadState, progress: f32 },
     FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool },
     Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin },
+    /// El documento de `origin` en el marco `frame` pide acceso a sus cookies de terceros
+    /// (`requestStorageAccess`) y hay que preguntar al usuario: se responde con
+    /// [`Processes::storage_access_reply`].
+    StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin },
     Clipboard { page: PageId, text: String },
     SameDocument { page: PageId, url: Url, replace: bool },
     TextInput { page: PageId, editable: bool, caret: Rect },
@@ -198,12 +207,20 @@ pub enum PageEvent {
     /// `location.reload()` de la pagina.
     Reload { page: PageId },
     Gone { page: PageId, reason: GoneReason },
+    /// Respuesta a [`Processes::freeze`].
+    Frozen { page: PageId, ok: bool },
     /// La pagina empezo o dejo de emitir sonido.
     Audible { page: PageId, audible: bool },
     /// Hay un fotograma de video nuevo que componer en la pagina.
     VideoFrame { page: PageId },
     /// Un video de la pagina pide ocupar toda la pantalla, o deja de hacerlo.
     Fullscreen { page: PageId, on: bool },
+    /// El foco del teclado paso a un campo rellenable del documento `doc` de `frame` (la propia
+    /// pestana o uno de sus marcos), o salio de el. `origin` lo fijo el navegador; la caja ya
+    /// esta en coordenadas de la pestana.
+    AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin },
+    /// Se envio un formulario con contrasena en un documento que admite el autorrelleno.
+    FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool },
 }
 
 /// Memoria de un proceso renderer.
@@ -266,6 +283,8 @@ struct PageState {
     visible: bool,
     surface: Option<Surface>,
     content: Option<Arc<rsm_gfx::Image>>,
+    /// Donde `content` tapa los videos; se olvida lo que la pagina repinta.
+    cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
     videos: Vec<rsm_protocol::VideoRect>,
     next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
@@ -273,6 +292,10 @@ struct PageState {
     last_input: Option<Instant>,
     pending_edit: Option<(u32, Instant)>,
     dialog_open: bool,
+    /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
+    storage_access: Option<DocumentId>,
+    /// Pregunta al usuario pendiente de `requestStorageAccess`: (peticion, documento).
+    saa_prompt: Option<(RequestId, DocumentId)>,
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     tree: frames::Node,
@@ -320,6 +343,8 @@ pub struct Processes {
     pub media: media::MediaHub,
     /// IndexedDB de los dos perfiles.
     pub idb: crate::idb::IdbHub,
+    /// WebSocket de las paginas (ver [`sockets`]).
+    sockets: sockets::Sockets,
 }
 
 /// Mensajes maximos procesados por llamada a `poll`.
@@ -376,6 +401,7 @@ impl Processes {
             deferred: Vec::new(),
             media,
             idb: crate::idb::IdbHub::new(),
+            sockets: sockets::Sockets::default(),
         }
     }
 
@@ -479,12 +505,15 @@ impl Processes {
                 visible: o.visible,
                 surface: None,
                 content: None,
+                cover: Mutex::default(),
                 videos: Vec::new(),
                 next_videos: None,
                 fetches: HashMap::new(),
                 last_input: None,
                 pending_edit: None,
                 dialog_open: false,
+                storage_access: None,
+                saa_prompt: None,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
             },
@@ -509,6 +538,7 @@ impl Processes {
         for c in p.fetches.values() {
             c.cancel();
         }
+        self.sockets.close_page(page);
         self.media.forget_page(page);
         let _ = self.send(p.host, ToRenderer::ClosePage { page });
         let empty = if let Some(h) = self.hosts.get_mut(&p.host) {
@@ -563,6 +593,7 @@ impl Processes {
             // Si era un marco, la pestana que lo contiene sigue con el marco vacio.
             let frame = self.page_lost(page, out);
             self.media.forget_page(page);
+            self.sockets.close_page(page);
             if let Some(p) = self.pages.remove(&page) {
                 for c in p.fetches.values() {
                     c.cancel();
@@ -609,6 +640,7 @@ impl Processes {
             }
         }
         p.content = rsm_gfx::Image::new(p.width, p.height, data);
+        p.cover.get_mut().unwrap_or_else(|e| e.into_inner()).reset();
         p.surface = Some(Surface { id, shm, layout });
         let m = ToRenderer::Surface { page, surface: id, handle: handle.0, width: p.width, height: p.height };
         let _ = h.chan.send(m.encode());
@@ -629,7 +661,8 @@ impl Processes {
     pub fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32)) {
         let Some(p) = self.pages.get(&page).filter(|p| !p.videos.is_empty()) else { return };
         if let Some(c) = &p.content {
-            self.media.composite(page, &p.videos, &c.data, c.width as usize, zone, out, stride, origin);
+            let mut cover = p.cover.lock().unwrap_or_else(|e| e.into_inner());
+            self.media.composite(page, &p.videos, &c.data, c.width as usize, &mut cover, zone, out, stride, origin);
         }
     }
 
@@ -684,6 +717,7 @@ impl Processes {
         }
         p.fetches.clear();
         self.media.close_page(page);
+        self.sockets.close_page(page);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;
@@ -701,6 +735,32 @@ impl Processes {
 
     pub fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool {
         data.chunks(limits::MAX_DATA_CHUNK).all(|c| self.send_page(page, ToRenderer::DocumentData { page, doc, data: rsm_protocol::Bytes(c.to_vec()) }))
+    }
+
+    /// Documento actual de una pagina.
+    pub fn page_doc(&self, page: PageId) -> Option<DocumentId> {
+        self.pages.get(&page).map(|p| p.doc)
+    }
+
+    /// Cache de ida y vuelta: oculta la pagina y le pide que se congele (responde con
+    /// [`PageEvent::Frozen`]).
+    pub fn freeze(&mut self, page: PageId) {
+        self.set_visible(page, false);
+        self.send_page(page, ToRenderer::Freeze { page });
+    }
+
+    /// Saca una pagina de la cache de ida y vuelta; el llamante la hace visible antes.
+    pub fn thaw(&mut self, page: PageId) {
+        self.send_page(page, ToRenderer::Thaw { page });
+    }
+
+    /// Vuelve a la entrada `index` del historial del documento `doc`, que sigue en la pagina.
+    pub fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool {
+        let Some(p) = self.pages.get_mut(&page).filter(|p| p.doc == doc) else { return false };
+        if let Some(c) = p.ctx.as_mut() {
+            c.url = url.clone();
+        }
+        self.send_page(page, ToRenderer::RestoreSameDocument { page, doc, url: url.as_str().into(), index })
     }
 
     pub fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>) {
@@ -1026,6 +1086,7 @@ impl Processes {
             | B::ClipboardWrite { page, .. }
             | B::MediaCommand { page, .. }
             | B::MediaClose { page, .. }
+            | B::MediaMse { page, .. }
             | B::Fullscreen { page, .. }
             | B::VideoLayers { page, .. }
             | B::TextInputState { page, .. } => (*page, None),
@@ -1043,8 +1104,11 @@ impl Processes {
             | B::PermissionRequest { page, doc, .. }
             | B::Fetch { page, doc, .. }
             | B::MediaOpen { page, doc, .. }
+            | B::MediaOpenMse { page, doc, .. }
             | B::HistoryGo { page, doc, .. }
             | B::Reload { page, doc, .. }
+            | B::SameDocumentNavigation { page, doc, .. }
+            | B::Frozen { page, doc, .. }
             | B::FrameNavigate { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
@@ -1052,8 +1116,14 @@ impl Processes {
             | B::PortClose { page, doc, .. }
             | B::Idb { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
+            | B::WsOpen { page, doc, .. }
+            | B::WsSend { page, doc, .. }
+            | B::WsClose { page, doc, .. }
+            | B::WsAbort { page, doc, .. }
             | B::NavigateFrame { page, doc, .. }
-            | B::SameDocumentNavigation { page, doc, .. } => (*page, Some(*doc)),
+            | B::AutofillFocus { page, doc, .. }
+            | B::FormSubmitted { page, doc, .. }
+            => (*page, Some(*doc)),
             B::FramePlacements { page, .. } => (*page, None),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => return,
         };
@@ -1081,12 +1151,12 @@ impl Processes {
         let framed = p.tree.link.is_some();
         let top = self.top_of(page);
         let cross = framed && self.cross_site(page);
-        let same_site = if cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite };
         let frame_flags = if framed { self.frame_sandbox(page) } else { 0 };
         if framed {
             match &m {
                 B::TitleChanged { .. } | B::FaviconChanged { .. } | B::FindResult { .. } => return,
                 B::LoadStateChanged { state, .. } => return self.frame_load_state(page, *state),
+                B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => return self.on_storage_access_request(page, *request, top, out),
                 B::PermissionRequest { request, .. } => {
                     let _ = self.send(host_id, ToRenderer::PermissionReply { page, request: *request, granted: false });
                     return;
@@ -1096,7 +1166,7 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, .. } => return self.on_frame_navigate(page, frame, &url, srcdoc, name, sandbox, referrer_policy),
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, no_scrollbars, .. } => return self.on_frame_navigate(page, frame, &url, srcdoc, (name, no_scrollbars), sandbox, referrer_policy),
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
             B::PostMessage { data, ports, .. } | B::PortMessage { data, ports, .. } if !rsm_engine::host::validate_message(&data.0, ports.len()) => {
@@ -1112,6 +1182,8 @@ impl Processes {
             B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, .. } => {
                 return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, user_gesture, replace, out);
             }
+            B::AutofillFocus { doc, field, .. } => return self.on_autofill_focus(page, doc, field, out),
+            B::FormSubmitted { form, .. } => return self.on_form_submitted(page, form, out),
             _ => {}
         }
         let p = self.pages.get_mut(&page).expect("pagina existe");
@@ -1128,7 +1200,9 @@ impl Processes {
                 let stride = s.layout.stride();
                 if let Some(content) = p.content.as_mut().filter(|c| c.width == w && c.height == h) {
                     let dst = image_bytes_mut(content);
+                    let cover = p.cover.get_mut().unwrap_or_else(|e| e.into_inner());
                     for r in &rects {
+                        cover.forget(r.y.max(0) as usize, (r.y + r.height).max(0) as usize);
                         for y in r.y..r.y + r.height {
                             let off = y as usize * stride + r.x as usize * 4;
                             let len = r.width as usize * 4;
@@ -1249,20 +1323,19 @@ impl Processes {
                     .as_ref()
                     .and_then(|c| {
                         let url = c.network_url()?;
-                        let ctx = CookieContext { url: &url, top_level_site: &c.top_site, same_site, http_api: false };
-                        p.net.client.cookies().cookie_header(&ctx)
+                        p.net.client.cookies().cookie_header(&storage_access::script_cookies(p, c, &url, cross))
                     })
                     .unwrap_or_default();
                 let _ = self.send(host_id, ToRenderer::CookieReply { page, request, cookies });
             }
             B::SetCookie { line, .. } => {
                 if let Some((c, url)) = p.ctx.as_ref().and_then(|c| Some((c, c.network_url()?))) {
-                    p.net.client.cookies().set_from_script(&url, &c.top_site, &line);
+                    p.net.client.cookies().set_from_script(&storage_access::script_cookies(p, c, &url, cross), &line);
                 }
             }
             B::Storage { request, op, .. } => {
                 let result = match &p.ctx {
-                    Some(c) if !c.origin.is_opaque() => p.net.storage.apply(&c.top_site.serialize(), &c.origin.serialize(), &op),
+                    Some(c) if !c.origin.is_opaque() => p.net.storage.apply(&storage_access::storage_partition(c, &p.net), &c.origin.serialize(), &op),
                     _ => rsm_protocol::StorageResult::Failed {},
                 };
                 let _ = self.send(host_id, ToRenderer::StorageReply { page, request, result });
@@ -1281,6 +1354,10 @@ impl Processes {
                 }
                 push_console(p, text);
             }
+            // El documento de nivel superior ya tiene acceso a lo suyo.
+            B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => {
+                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: true });
+            }
             B::PermissionRequest { request, kind, .. } => {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
@@ -1295,7 +1372,7 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
                 }
-                let req = match broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy) {
+                let mut req = match broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy) {
                     Ok(r) => r,
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
@@ -1303,6 +1380,10 @@ impl Processes {
                         return;
                     }
                 };
+                // Con acceso concedido, sus peticiones a su propio sitio llevan sus cookies.
+                if storage_access::has_access(p) {
+                    req.storage_access = Some(Site::from_origin(&ctx.origin));
+                }
                 let fetch = p.net.client.fetch(req);
                 p.fetches.insert(request, fetch.canceller());
                 let Some(h) = self.hosts.get_mut(&host_id) else { return };
@@ -1317,6 +1398,17 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::Failed));
                 }
             }
+            B::WsOpen { doc, socket, url, protocols, .. } => {
+                let Some(ctx) = &p.ctx else { return };
+                let Some(h) = self.hosts.get(&host_id) else { return };
+                let verdict = self.sockets.open(h.chan.clone(), &p.net.client, ctx, page, doc, socket, &url, protocols);
+                if verdict == sockets::Verdict::Duplicate {
+                    self.violation(host_id, format!("WebSocket {socket} repetido"), out);
+                }
+            }
+            B::WsSend { doc, socket, binary, data, .. } => self.sockets.send(page, doc, socket, binary, data.0),
+            B::WsClose { doc, socket, code, reason, .. } => self.sockets.close(page, doc, socket, code, &reason),
+            B::WsAbort { doc, socket, .. } => self.sockets.abort(page, doc, socket),
             B::MediaOpen { player, url, cors, mime, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 use rsm_protocol::{CacheMode, Credentials, Destination, MediaCors, RedirectMode, ReferrerPolicy, RequestMode};
@@ -1338,6 +1430,11 @@ impl Processes {
                     }
                 }
             }
+            B::MediaOpenMse { player, .. } => {
+                let Some(h) = self.hosts.get(&host_id) else { return };
+                self.media.open_mse(host_id, page, player, h.process.clone(), h.chan.clone());
+            }
+            B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
             B::MediaClose { player, .. } => self.media.close(page, player),
             // Entrar exige un gesto reciente del usuario en esa pagina; salir, no.
@@ -1380,9 +1477,11 @@ impl Processes {
                 }
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
+            B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } => {}
+            B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }
 }

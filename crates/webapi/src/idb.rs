@@ -72,6 +72,8 @@ pub(crate) struct IdbState {
     /// Hay transacciones que desactivar al final de la tarea.
     cleanup: Cell<bool>,
     installed: Cell<bool>,
+    /// Tiene conexiones abiertas o peticiones en curso (al final de la ultima tarea).
+    pub busy: Cell<bool>,
     /// La corriente de entrada se rompio: el navegador no habla bien; se deja de escuchar.
     broken: Cell<bool>,
 }
@@ -174,7 +176,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
     }
     let api = call(cx, rt, init, Value::UNDEFINED, &[n])?;
-    for (k, name) in [("receive", "idbReceive"), ("step", "idbStep"), ("cleanup", "idbCleanup")] {
+    for (k, name) in [("receive", "idbReceive"), ("step", "idbStep"), ("cleanup", "idbCleanup"), ("busy", "idbBusy")] {
         let v = get(cx, rt, api, k)?;
         cx.set_misc(rt, name, v);
     }
@@ -373,6 +375,11 @@ pub(crate) fn after_task(cx: &Cx, rt: &mut Runtime) {
         if !f.is_undefined() {
             let _ = cx.invoke(rt, f, Value::UNDEFINED, &[]);
         }
+    }
+    if cx.idb.installed.get() {
+        let f = cx.misc(rt, "idbBusy");
+        let b = !f.is_undefined() && rt.call_function(f, Value::UNDEFINED, &[]).is_ok_and(|v| v == Value::TRUE);
+        cx.idb.busy.set(b);
     }
     flush(cx);
     schedule(cx);

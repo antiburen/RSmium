@@ -1,5 +1,6 @@
 ﻿//! Tipos comunes de los mensajes.
 
+use crate::wire::Bytes;
 use crate::{wire_enum, wire_struct, wire_unit_enum};
 
 /// Identificador de pagina (una pestana dentro de un renderer), asignado por el navegador.
@@ -164,7 +165,7 @@ wire_unit_enum! {
 wire_unit_enum! {
     pub enum PermissionKind {
         Geolocation = 0, Notifications = 1, Camera = 2, Microphone = 3, ClipboardRead = 4, Midi = 5,
-        PersistentStorage = 6,
+        PersistentStorage = 6, StorageAccess = 7,
     }
 }
 
@@ -245,6 +246,30 @@ wire_enum! {
         Child = 3 { frame: u32 },
         /// Cualquier otro marco del arbol, por su identificador estable.
         Frame = 4 { id: FrameId },
+        /// Marco de otra ventana por su nombre o su posicion (`w.frames[x]`): `base` es esa
+        /// ventana ([`window_base`]), con `id` si es un hijo o un marco; `index` es la posicion,
+        /// o `u32::MAX` si cuenta `name`.
+        Named = 5 { base: u8, id: u32, index: u32, name: String },
+    }
+}
+
+/// Ventana sobre la que se busca un marco de [`WindowRef::Named`].
+pub mod window_base {
+    pub const TOP: u8 = 1;
+    pub const PARENT: u8 = 2;
+    pub const CHILD: u8 = 3;
+    pub const FRAME: u8 = 4;
+}
+
+impl WindowRef {
+    /// La referencia tiene sentido (los nombres, acotados).
+    pub fn is_valid(&self) -> bool {
+        match self {
+            WindowRef::Named { base, index, name, .. } => {
+                (window_base::TOP..=window_base::FRAME).contains(base) && name.len() <= crate::limits::MAX_FRAME_NAME && (*index == u32::MAX) != name.is_empty()
+            }
+            _ => true,
+        }
     }
 }
 
@@ -419,6 +444,61 @@ wire_struct! {
         pub dest: Rect,
         /// Parte de la superficie en la que puede verse.
         pub area: Rect,
+    }
+}
+
+/// Pistas de un `MediaSource`, como mucho.
+pub const MAX_MSE_TRACKS: usize = 8;
+/// Muestras por mensaje `MseOp::Frames`.
+pub const MAX_MSE_FRAMES: usize = 4096;
+/// Bytes por mensaje `MseOp::Data`.
+pub const MAX_MSE_DATA: usize = 256 << 10;
+/// Configuracion de codec de una pista (`avcC`, AudioSpecificConfig).
+pub const MAX_MSE_CONFIG: usize = 16 << 10;
+/// Muestra mas grande que se acepta.
+pub const MAX_MSE_FRAME: u32 = 16 << 20;
+
+wire_struct! {
+    /// Pista de Media Source Extensions: `a` y `b` son ancho y alto (video) o frecuencia y
+    /// canales (audio); `config` el `avcC` o el AudioSpecificConfig.
+    pub struct MseTrack { pub id: u32, pub video: bool, pub a: u32, pub b: u32, pub config: Bytes }
+}
+
+wire_struct! {
+    /// Muestra codificada: tiempos en 100 ns; sus `size` bytes son los siguientes de su pista.
+    pub struct MseFrame { pub pts: i64, pub dts: i64, pub duration: i64, pub size: u32, pub key: bool }
+}
+
+wire_enum! {
+    /// Lo que un `MediaSource` de la pagina le da a su reproductor.
+    pub enum MseOp {
+        /// Pistas de todos los `SourceBuffer` (la primera vez, o cuando cambia un codec).
+        Tracks = 1 { tracks: Vec<MseTrack> },
+        /// Bytes de muestras de una pista, en orden.
+        Data = 2 { track: u32, data: Bytes },
+        /// Muestras de una pista, que consumen los bytes ya enviados.
+        Frames = 3 { track: u32, frames: Vec<MseFrame> },
+        /// Quita las muestras que se presentan en [start, end) y las que dependen de ellas.
+        Remove = 4 { track: u32, start: i64, end: i64 },
+        /// `endOfStream()` (o se volvio a abrir anadiendo datos).
+        End = 5 { ended: bool },
+    }
+}
+
+impl MseOp {
+    pub fn is_valid(&self) -> bool {
+        let time = |t: i64| (-MAX_MEDIA_TICKS..=MAX_MEDIA_TICKS).contains(&t);
+        match self {
+            MseOp::Tracks { tracks } => {
+                tracks.len() <= MAX_MSE_TRACKS
+                    && tracks.iter().all(|t| t.config.0.len() <= MAX_MSE_CONFIG && t.a <= 1 << 20 && t.b <= 1 << 20)
+                    && tracks.iter().enumerate().all(|(i, t)| tracks[..i].iter().all(|o| o.id != t.id))
+            }
+            MseOp::Data { data, .. } => data.0.len() <= MAX_MSE_DATA,
+            MseOp::Frames { frames, .. } => frames.len() <= MAX_MSE_FRAMES && frames.iter().all(|f| time(f.pts) && time(f.dts) && (0..=MAX_MEDIA_TICKS).contains(&f.duration) && f.size <= MAX_MSE_FRAME),
+            MseOp::Remove { start, end, .. } => time(*start) && time(*end) && start <= end,
+            MseOp::End { .. } => true,
+        }
     }
 }
 

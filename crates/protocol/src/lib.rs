@@ -7,6 +7,7 @@
 //! El renderer es hostil: que un mensaje se decodifique no lo hace legitimo; el navegador
 //! comprueba ademas que la pagina, el documento y la peticion le pertenecen.
 
+pub mod autofill;
 pub mod media;
 pub mod msg;
 pub mod types;
@@ -17,7 +18,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 13;
 
 /// Limites semanticos de los mensajes.
 pub mod limits {
@@ -66,6 +67,12 @@ pub mod limits {
     pub const MAX_MESSAGE_PORTS: usize = 64;
     /// Trozo de la corriente de IndexedDB (ver `rsm_idb::tlv`) en un mensaje.
     pub const MAX_IDB_CHUNK: usize = 4 << 20;
+    /// Bytes de un mensaje de WebSocket (texto o binario) entre el navegador y el renderer.
+    pub const MAX_WS_MESSAGE: usize = 4 << 20;
+    /// Bytes del motivo de un cierre de WebSocket: lo que cabe en una trama de control.
+    pub const MAX_WS_REASON: usize = 123;
+    /// Subprotocolos que puede pedir una conexion.
+    pub const MAX_WS_PROTOCOLS: usize = 32;
 
     pub const MIN_SCALE: f32 = 0.5;
     pub const MAX_SCALE: f32 = 8.0;

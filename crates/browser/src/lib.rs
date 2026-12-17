@@ -12,6 +12,7 @@ pub mod host;
 pub mod idb;
 pub mod inbox;
 pub mod locale;
+pub mod passwords;
 pub mod media;
 pub mod profile;
 pub mod renderer;

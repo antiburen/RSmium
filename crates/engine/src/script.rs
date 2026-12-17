@@ -52,6 +52,8 @@ pub(crate) struct Queue {
     pub alerts: Vec<String>,
     pub fetches: Vec<(u64, w::FetchRequest)>,
     pub aborts: Vec<u64>,
+    /// Ordenes de WebSocket, en orden.
+    pub ws: Vec<WsOp>,
     pub navigations: Vec<w::NavigationRequest>,
     pub reload: bool,
     /// Cambios de URL dentro del documento: (URL, reemplaza).
@@ -83,14 +85,25 @@ pub(crate) struct Queue {
     /// (elemento, alineacion vertical).
     pub reveal: Vec<(NodeId, crate::input::Align)>,
     pub scrolled: bool,
+    /// Formularios que los scripts enviaron.
+    pub submitted: Vec<NodeId>,
     next_fetch: u64,
+    next_ws: u64,
+}
+
+/// Orden de un script sobre una conexion WebSocket.
+pub(crate) enum WsOp {
+    Open(u64, w::WsOpen),
+    Send(u64, w::WsData),
+    Close(u64, Option<u16>, String),
+    Abort(u64),
 }
 
 impl Queue {
     /// Saca lo pendiente. El contador de peticiones sigue: sus identificadores no se repiten.
     pub fn take(&mut self) -> Queue {
-        let next_fetch = self.next_fetch;
-        std::mem::replace(self, Queue { next_fetch, ..Queue::default() })
+        let (next_fetch, next_ws) = (self.next_fetch, self.next_ws);
+        std::mem::replace(self, Queue { next_fetch, next_ws, ..Queue::default() })
     }
 
     /// Guarda un mensaje saliente. Un script que escribe sin parar no acumula memoria aqui.
@@ -566,6 +579,35 @@ impl w::Host for Bridge {
         }
     }
 
+    fn ws_open(&mut self, request: w::WsOpen) -> Option<w::WsId> {
+        let mut q = self.q.borrow_mut();
+        if q.ws.len() >= MAX_QUEUED {
+            return None;
+        }
+        // Numeros de 32 bits: son los del protocolo.
+        q.next_ws = (q.next_ws + 1) & 0xFFFF_FFFF;
+        let id = q.next_ws.max(1);
+        q.ws.push(WsOp::Open(id, request));
+        Some(id)
+    }
+    fn ws_send(&mut self, id: w::WsId, data: w::WsData) {
+        let mut q = self.q.borrow_mut();
+        let bytes = match &data {
+            w::WsData::Text(s) => s.len(),
+            w::WsData::Binary(b) => b.len(),
+        };
+        if q.ws.len() < MAX_QUEUED && q.queued + bytes <= 2 * crate::limits::MAX_MESSAGE.max(8 << 20) {
+            q.queued += bytes;
+            q.ws.push(WsOp::Send(id, data));
+        }
+    }
+    fn ws_close(&mut self, id: w::WsId, code: Option<u16>, reason: &str) {
+        self.q.borrow_mut().ws.push(WsOp::Close(id, code, reason.to_string()));
+    }
+    fn ws_abort(&mut self, id: w::WsId) {
+        self.q.borrow_mut().ws.push(WsOp::Abort(id));
+    }
+
     fn navigate(&mut self, request: w::NavigationRequest) {
         let mut q = self.q.borrow_mut();
         if q.navigations.len() < 16 {
@@ -574,6 +616,12 @@ impl w::Host for Bridge {
     }
     fn reload(&mut self) {
         self.q.borrow_mut().reload = true;
+    }
+    fn form_submitted(&mut self, form: NodeId) {
+        let mut q = self.q.borrow_mut();
+        if q.submitted.len() < 16 {
+            q.submitted.push(form);
+        }
     }
     fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         self.q.borrow_mut().message(data.len(), Outgoing::Window(target, target_origin.to_string(), data, ports));
@@ -640,6 +688,12 @@ impl w::Host for Bridge {
     }
     fn cookie_set(&mut self, cookie: &str) {
         self.services((), |s| s.set_cookie(cookie));
+    }
+    fn has_storage_access(&mut self) -> bool {
+        self.services(false, |s| s.storage_access())
+    }
+    fn request_storage_access(&mut self, id: u32) -> Option<bool> {
+        self.services(Some(false), |s| s.request_storage_access(id))
     }
 
     fn title_changed(&mut self, title: &str) {
@@ -743,6 +797,13 @@ impl w::Host for Bridge {
     }
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         self.view("", |v, _| v.shared.media.borrow().formats().can_play_type(mime))
+    }
+    fn media_source(&mut self, doc: &Document, node: NodeId, request: w::MseRequest) {
+        self.view((), |v, _| {
+            let base = v.shared.base();
+            v.canvas.stale = true;
+            v.shared.media.borrow_mut().media_source(doc, node, &base, request);
+        })
     }
 
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {

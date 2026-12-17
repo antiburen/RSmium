@@ -1046,6 +1046,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
         }
         crate::host::NavigationRequest { url: url.as_str().to_string(), method: "GET".into(), body: None, content_type: None, target, user_gesture, replace: false }
     };
+    cx.host().form_submitted(form);
     cx.host().navigate(req);
     Ok(())
 }

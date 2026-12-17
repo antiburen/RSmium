@@ -118,6 +118,38 @@ pub fn cookies_in_use(n: usize) -> String {
     }
 }
 
+// Cookies de terceros
+pub const THIRD_PARTY_COOKIES: &str = "Cookies de terceros";
+pub const TP_BLOCKED_TITLE: &str = "Cookies de terceros bloqueadas";
+pub const TP_ALLOWED_TITLE: &str = "Cookies de terceros permitidas";
+pub const TP_BLOCKED_TEXT: &str = "Este sitio no puede usar cookies ni datos de otros sitios. Si algo no funciona, como iniciar sesión con otro servicio, puedes permitirlas solo aquí.";
+pub const TP_ALLOWED_TEXT: &str = "Los sitios incrustados en este pueden usar sus cookies y datos. Si lo quitas, volverán a bloquearse.";
+pub const TP_ALLOW_BUTTON: &str = "Permitir cookies de terceros";
+pub const TP_BLOCK_BUTTON: &str = "Volver a bloquearlas";
+pub const SET_THIRD_PARTY_TEXT: &str = "Bloqueadas en todos los sitios salvo en los de esta lista. Las cookies particionadas se permiten, separadas por sitio.";
+pub const SET_THIRD_PARTY_NONE: &str = "No hay excepciones ni accesos recordados.";
+
+/// Lista corta de sitios: los primeros y cuantos mas hay.
+pub fn tp_sites(hosts: &[String]) -> String {
+    let shown: Vec<&str> = hosts.iter().take(3).map(String::as_str).collect();
+    match hosts.len().saturating_sub(3) {
+        0 => format!("Bloqueadas: {}", shown.join(", ")),
+        n => format!("Bloqueadas: {} y {n} más", shown.join(", ")),
+    }
+}
+
+pub fn tp_exception(host: &str) -> String {
+    format!("Permitidas en {host}")
+}
+
+pub fn tp_access(embedded: &str, top: &str, granted: bool) -> String {
+    format!("{embedded} dentro de {top}: acceso {}", if granted { ALLOWED } else { BLOCKED })
+}
+
+pub fn storage_access_prompt(top: &str) -> String {
+    format!("Usar sus cookies e información mientras navegas por {top}")
+}
+
 // Marcadores
 pub const BOOKMARK_ADDED: &str = "Marcador añadido";
 pub const BOOKMARK_REMOVED: &str = "Marcador eliminado";
@@ -151,6 +183,7 @@ pub fn permission_name(k: PermissionKind) -> &'static str {
         PermissionKind::ClipboardRead => "Ver el texto y las imágenes copiados en el portapapeles",
         PermissionKind::Midi => "Usar tus dispositivos MIDI",
         PermissionKind::PersistentStorage => "Almacenar datos de forma persistente",
+        PermissionKind::StorageAccess => "Usar cookies e información del sitio",
     }
 }
 
@@ -163,6 +196,7 @@ pub fn permission_short(k: u32) -> String {
         4 => "Portapapeles",
         5 => "MIDI",
         6 => "Almacenamiento",
+        7 => "Cookies de terceros",
         _ => "Permiso",
     }
     .into()
@@ -231,6 +265,7 @@ pub const CLEAR_HISTORY: &str = "Historial de navegación";
 pub const CLEAR_COOKIES: &str = "Cookies y otros datos de sitios";
 pub const CLEAR_CACHE: &str = "Archivos e imágenes almacenados en caché";
 pub const CLEAR_DOWNLOADS: &str = "Historial de descargas";
+pub const CLEAR_SITE_SETTINGS: &str = "Permisos y excepciones de sitios";
 pub const CLEAR_BUTTON: &str = "Borrar datos";
 
 // Errores
@@ -352,6 +387,8 @@ pub fn internal_title(i: Internal) -> &'static str {
         Internal::Downloads => DOWNLOADS,
         Internal::Settings => SETTINGS,
         Internal::ClearData => CLEAR_DATA,
+        Internal::Passwords => PASSWORDS,
+        Internal::Addresses => ADDRESSES,
     }
 }
 
@@ -368,4 +405,57 @@ pub fn bytes(n: u64) -> String {
     } else {
         format!("{:.2} GB", f / K / K / K).replace('.', ",")
     }
+}
+
+// --- Gestor de contrasenas y autorrelleno ---
+pub const PASSWORDS: &str = "Gestor de contraseñas";
+pub const ADDRESSES: &str = "Direcciones y más";
+pub const AUTOFILL: &str = "Autocompletar y contraseñas";
+pub const PW_SAVE_TITLE: &str = "¿Guardar contraseña?";
+pub const PW_UPDATE_TITLE: &str = "¿Actualizar contraseña?";
+pub const PW_SAVE: &str = "Guardar";
+pub const PW_UPDATE: &str = "Actualizar";
+pub const PW_NEVER: &str = "Nunca";
+pub const PW_NOT_NOW: &str = "Ahora no";
+pub const PW_NO_USERNAME: &str = "(sin nombre de usuario)";
+pub const PW_SUGGEST: &str = "Sugerir contraseña segura";
+pub const PW_SUGGEST_DETAIL: &str = "Se guardará en el Gestor de contraseñas al enviar el formulario";
+pub const PW_MANAGE: &str = "Gestionar contraseñas…";
+pub const PW_MANAGE_ADDRESSES: &str = "Gestionar direcciones…";
+pub const PW_SEARCH: &str = "Buscar contraseñas";
+pub const PW_EMPTY: &str = "Las contraseñas que guardes aparecerán aquí.";
+pub const PW_NONE_FOUND: &str = "No se ha encontrado ninguna contraseña.";
+pub const PW_SHOW: &str = "Mostrar";
+pub const PW_HIDE: &str = "Ocultar";
+pub const PW_COPY: &str = "Copiar";
+pub const PW_EDIT: &str = "Editar";
+pub const PW_DELETE: &str = "Eliminar";
+pub const PW_USERNAME: &str = "Nombre de usuario";
+pub const PW_PASSWORD: &str = "Contraseña";
+pub const PW_EXPORT: &str = "Exportar contraseñas…";
+pub const PW_IMPORT: &str = "Importar contraseñas…";
+pub const PW_EXPORT_WARNING: &str = "Las contraseñas se guardarán en un archivo de texto SIN CIFRAR. Cualquier persona o programa que pueda leer ese archivo verá todas tus contraseñas. Bórralo en cuanto termines de usarlo.";
+pub const PW_EXPORT_CONFIRM: &str = "Exportar sin cifrar";
+pub const PW_IMPORT_WARNING: &str = "Importa solo archivos CSV en los que confíes. Después borra el archivo: no va cifrado.";
+pub const PW_NEVER_LIST: &str = "Sitios que nunca guardan contraseñas";
+pub const PW_OFFER_SAVE: &str = "Ofrecer guardar contraseñas";
+pub const PW_INCOGNITO: &str = "Ofrecer lo guardado en ventanas de incógnito";
+pub const PW_INCOGNITO_TEXT: &str = "En incógnito nunca se guarda nada; con esta opción se pueden rellenar las contraseñas y direcciones que ya tienes.";
+pub const PW_REAUTH_CAPTION: &str = "RSmium";
+pub const PW_REAUTH_MESSAGE: &str = "RSmium quiere mostrar o exportar tus contraseñas. Escribe la contraseña de Windows para permitirlo.";
+pub const PW_REAUTH_UNAVAILABLE: &str = "Windows no ofrece la comprobación de identidad: las contraseñas no se pueden mostrar, copiar ni exportar.";
+pub const PW_REAUTH_FAILED: &str = "No se ha podido comprobar tu identidad.";
+pub const PW_COPIED: &str = "Contraseña copiada. El portapapeles se vaciará en 30 segundos.";
+pub const PW_EDIT_DUPLICATE: &str = "Ya hay una contraseña guardada con ese nombre de usuario para este sitio.";
+pub const PW_SAVE_CHANGES: &str = "Guardar cambios";
+pub const PW_EXPORTED: &str = "Contraseñas exportadas.";
+pub const PW_FILE_ERROR: &str = "No se ha podido usar el archivo.";
+pub const ADDR_ENABLE: &str = "Guardar y rellenar direcciones";
+pub const ADDR_ENABLE_TEXT: &str = "Incluye nombre, dirección, correo y teléfono. Nunca se guardan tarjetas de pago.";
+pub const ADDR_ADD: &str = "Añadir dirección";
+pub const ADDR_EMPTY: &str = "No hay direcciones guardadas.";
+pub const ADDR_FIELDS: [&str; 9] = ["Nombre y apellidos", "Empresa", "Dirección", "Ciudad", "Provincia", "Código postal", "País", "Correo electrónico", "Teléfono"];
+
+pub fn pw_imported(added: usize, skipped: usize) -> String {
+    format!("Importadas {added} contraseñas; {skipped} filas no válidas.")
 }

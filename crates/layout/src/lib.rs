@@ -206,6 +206,22 @@ impl Layout {
         }
     }
 
+    /// `overflow` del viewport (x, y), el de la raiz o el `<body>` tras el ultimo layout.
+    pub fn viewport_overflow(&self) -> (rsm_css::values::Overflow, rsm_css::values::Overflow) {
+        self.tree.viewport_overflow
+    }
+
+    /// Sin barras ni desplazamiento del usuario en el viewport, como con `overflow: hidden`
+    /// (el `scrolling="no"` del `<iframe>` que contiene el documento).
+    pub fn set_viewport_scrollable(&mut self, scrollable: bool) {
+        if self.tree.viewport_hidden == scrollable {
+            self.tree.viewport_hidden = !scrollable;
+            self.tree.mark_all();
+            self.tree.clear_caches();
+            self.stale = true;
+        }
+    }
+
     // --- Avisos ---
 
     /// Cambio el texto de un nodo, un atributo que afecta a su caja (`start`, `value`, `span`,

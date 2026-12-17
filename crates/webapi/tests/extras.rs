@@ -141,6 +141,41 @@ fn sin_integrador_los_medios_estan_vacios() {
     );
 }
 
+/// Pistas de texto: existen con su estado y sus eventos, aunque no se carguen subtitulos.
+#[test]
+fn pistas_de_texto() {
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><body><video id=v preload=none><track id=es kind=captions srclang=es label='Español' default><track kind=raro></video><audio id=a></audio></body>",
+        WindowOptions { url: "https://example.test/".into(), ..Default::default() },
+    );
+    check(
+        &mut w,
+        r#"
+        const v = document.getElementById('v'), a = document.getElementById('a');
+        const l = v.textTracks;
+        eq(l, v.textTracks, 'siempre la misma lista'); assert(l instanceof TextTrackList); assert(l instanceof EventTarget);
+        eq(l.length, 2); eq(a.textTracks.length, 0); eq(l[2], undefined);
+        const t = l[0];
+        eq(t, document.getElementById('es').track); eq(t, l.getTrackById('es')); eq(l.getTrackById('no'), null);
+        eq([t.kind, t.label, t.language, t.id, t.mode].join(), 'captions,Español,es,es,showing');
+        eq([l[1].kind, l[1].mode, l[1].cues].join(), 'metadata,disabled,');
+        eq(t.cues.length, 0); eq(t.cues, t.cues); eq(t.cues.getCueById('x'), null);
+        eq(document.getElementById('es').readyState, HTMLTrackElement.NONE);
+        window.log = [];
+        l.addEventListener('change', () => log.push('change'));
+        l.onaddtrack = e => log.push('addtrack ' + e.track.label);
+        t.mode = 'mal'; eq(t.mode, 'showing', 'un valor fuera del enumerado se ignora');
+        t.mode = 'hidden'; eq(t.mode, 'hidden');
+        const n = v.addTextTrack('subtitles', 'Nueva', 'fr');
+        eq([n.kind, n.label, n.language, n.id, n.mode].join(), 'subtitles,Nueva,fr,,hidden');
+        eq(l.length, 3); eq(l[2], n);
+        throws(() => v.addTextTrack('otro'), 'TypeError');
+        "#,
+    );
+    w.run_tasks(100);
+    check(&mut w, "eq(log.join('|'), 'change|addtrack Nueva');");
+}
+
 #[test]
 fn tiempos_antiguos_y_medidas() {
     let (mut w, _) = window_with("<!DOCTYPE html><body></body>", WindowOptions { url: "https://example.test/".into(), ..Default::default() });

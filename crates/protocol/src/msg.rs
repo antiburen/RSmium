@@ -1,5 +1,6 @@
 //! Mensajes en ambos sentidos, con codificacion versionada y validacion semantica.
 
+use crate::autofill::{AutofillField, FieldRole, SubmittedForm};
 use crate::types::*;
 use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
@@ -39,8 +40,9 @@ wire_enum! {
         PermissionReply = 22 { page: PageId, request: RequestId, granted: bool },
         CookieReply = 23 { page: PageId, request: RequestId, cookies: String },
         StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult },
-        /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`).
-        RestoreSameDocument = 25 { page: PageId, doc: DocumentId, url: String },
+        /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`). `index`:
+        /// posicion de la entrada entre las del documento, empezando por la que lo cargo.
+        RestoreSameDocument = 25 { page: PageId, doc: DocumentId, url: String, index: u32 },
         SetColorScheme = 26 { scheme: ColorScheme },
         Ping = 27 { seq: u32 },
         Shutdown = 28 {},
@@ -61,13 +63,21 @@ wire_enum! {
         MediaEvent = 32 { page: PageId, player: PlayerId, event: MediaEvent },
         /// Formatos de medios que el sistema decodifica de verdad (ver `rsm_media::mime`).
         MediaFormats = 33 { formats: Vec<String> },
+        /// Cache de ida y vuelta: la pagina deja de ejecutar tareas, temporizadores y red hasta
+        /// `Thaw`, si su documento lo admite (responde con `Frozen`).
+        Freeze = 48 { page: PageId },
+        /// La pagina congelada vuelve a mostrarse (`pageshow` con `persisted`).
+        Thaw = 49 { page: PageId },
         /// Precede al `LoadDocument` de `doc` cuando la pagina es un marco: lo que el
         /// navegador decidio de el. `origin` es su origen serializado (`null` si es opaco) y
         /// `base`, la URL base de un documento `about:` (vacia en los demas). Con
         /// `cookies_blocked` sus cookies son de terceros y estan bloqueadas: `document.cookie`
-        /// se lee vacio y no escribe nada. `tab` agrupa los documentos de una pestana que
+        /// solo ve y escribe las particionadas (`Partitioned`) hasta que el documento obtenga
+        /// acceso con `requestStorageAccess` (un `PermissionRequest` de `StorageAccess`, que
+        /// decide el navegador). `tab` agrupa los documentos de una pestana que
         /// comparten proceso, para sus limites.
-        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool },
+        /// `no_scrollbars`: el elemento del marco lleva `scrolling="no"`.
+        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, no_scrollbars: bool },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -79,7 +89,18 @@ wire_enum! {
         FrameRendered = 64 { page: PageId, rendered: bool },
         /// Trozo de la corriente de respuestas de IndexedDB para el documento (`ctx` 0) o uno
         /// de sus workers.
-        Idb = 90 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
+        /// llevan el documento para que el renderer ignore lo que llegue tras una navegacion.
+        WsOpened = 100 { page: PageId, doc: DocumentId, socket: u32, protocol: String, extensions: String },
+        WsMessage = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes },
+        /// Salieron `bytes` de los mensajes enviados (para `bufferedAmount`).
+        WsSent = 102 { page: PageId, doc: DocumentId, socket: u32, bytes: u32 },
+        /// La conexion fallo; va seguido de `WsClosed`.
+        WsFailed = 103 { page: PageId, doc: DocumentId, socket: u32 },
+        WsClosed = 104 { page: PageId, doc: DocumentId, socket: u32, code: u16, reason: String, clean: bool },
+        /// Rellena el formulario del campo `field` de `doc` con lo que eligio el usuario.
+        AutofillFill = 90 { page: PageId, doc: DocumentId, field: u32, values: Vec<(FieldRole, String)> },
     }
 }
 
@@ -134,7 +155,7 @@ wire_enum! {
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
-            sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool,
+            sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, no_scrollbars: bool,
         },
         /// El elemento del marco salio del documento.
         FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 },
@@ -160,7 +181,25 @@ wire_enum! {
         VideoLayers = 31 { page: PageId, surface: u32, videos: Vec<VideoRect> },
         /// Trozo de la corriente de peticiones de IndexedDB del documento (`ctx` 0) o de uno de
         /// sus workers. El navegador la reensambla y valida cada elemento.
-        Idb = 90 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        Idb = 110 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
+        /// conexion la hace el navegador, que comprueba origen, contenido mixto y red local.
+        WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> },
+        WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes },
+        /// Empieza el cierre ordenado. `code`: `None`, 1000 o 3000..=4999.
+        WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String },
+        /// Corta la conexion sin cerrar el protocolo (la pagina se va o la dio por fallida).
+        WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 },
+        /// Respuesta a `Freeze`: `ok` si el documento quedo congelado; si no, sigue como estaba.
+        Frozen = 48 { page: PageId, doc: DocumentId, ok: bool },
+        /// El foco paso a un campo rellenable (o salio, con `None`).
+        AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> },
+        /// Se va a enviar un formulario con contrasena.
+        FormSubmitted = 91 { page: PageId, doc: DocumentId, form: SubmittedForm },
+        /// Abre un reproductor alimentado por un `MediaSource` de la pagina (sin red).
+        MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: PlayerId },
+        /// Datos y cambios del `MediaSource` de un reproductor abierto con `MediaOpenMse`.
+        MediaMse = 33 { page: PageId, player: PlayerId, op: MseOp },
     }
 }
 
@@ -284,12 +323,20 @@ impl ToRenderer {
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
                 check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL, "marco")
             }
-            FrameMessage { origin, data, ports, .. } => {
+            FrameMessage { origin, data, ports, source, .. } => {
+                check(source.is_valid(), "ventana")?;
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
+            WsOpened { protocol, extensions, .. } => {
+                max_len(protocol, 1024, "subprotocolo")?;
+                max_len(extensions, 1024, "extensiones")
+            }
+            WsMessage { data, .. } => check(data.0.len() <= limits::MAX_WS_MESSAGE, "mensaje de WebSocket"),
+            WsClosed { reason, .. } => max_len(reason, limits::MAX_WS_REASON, "motivo de cierre"),
+            AutofillFill { values, .. } => check(crate::autofill::valid_fill(values), "autorrelleno"),
             FontData { file, shared } => {
                 check(*file < limits::MAX_FONT_FILES, "archivo de fuente")?;
                 check(shared.is_none_or(|(_, len)| len > 0 && len <= limits::MAX_FONT_BYTES), "fuente compartida")
@@ -385,6 +432,7 @@ impl ToBrowser {
                 no_controls(mime, "tipo de medio")
             }
             MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
+            MediaMse { op, .. } => check(op.is_valid(), "MediaSource"),
             FrameNavigate { url, srcdoc, name, sandbox, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;
@@ -395,14 +443,16 @@ impl ToBrowser {
                 check(frames.len() <= limits::MAX_FRAMES_PER_DOCUMENT, "demasiados marcos")?;
                 check(frames.iter().all(|f| f.rect.is_sane() && f.clip.is_sane() && f.covers.len() <= limits::MAX_FRAME_COVERS && f.covers.iter().all(Rect::is_sane)), "marco")
             }
-            PostMessage { target_origin, data, ports, .. } => {
+            PostMessage { target_origin, data, ports, target, .. } => {
+                check(target.is_valid(), "ventana")?;
                 max_len(target_origin, limits::MAX_ORIGIN, "origen de destino")?;
                 check(!target_origin.is_empty(), "origen de destino")?;
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
-            NavigateFrame { name, url, method, body, content_type, .. } => {
+            NavigateFrame { name, url, method, body, content_type, window, .. } => {
+                check(window.as_ref().is_none_or(WindowRef::is_valid), "ventana")?;
                 check_url(url)?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
                 no_controls(name, "nombre de marco")?;
@@ -413,11 +463,22 @@ impl ToBrowser {
                     no_controls(c, "tipo")
                 })
             }
+            WsOpen { url, protocols, .. } => {
+                check_url(url)?;
+                check(protocols.len() <= limits::MAX_WS_PROTOCOLS && protocols.iter().all(|p| !p.is_empty() && p.len() <= 256 && p.bytes().all(|b| b.is_ascii_graphic())), "subprotocolos")
+            }
+            WsSend { data, .. } => check(data.0.len() <= limits::MAX_WS_MESSAGE, "mensaje de WebSocket"),
+            WsClose { code, reason, .. } => {
+                check(code.is_none_or(|c| c == 1000 || (3000..=4999).contains(&c)), "codigo de cierre")?;
+                max_len(reason, limits::MAX_WS_REASON, "motivo de cierre")
+            }
             VideoLayers { videos, .. } => check(videos.len() <= 16 && videos.iter().all(|v| v.dest.is_sane() && v.area.is_sane() && v.dest.width > 0 && v.dest.height > 0), "videos"),
             ClipboardWrite { text, .. } => max_len(text, limits::MAX_CLIPBOARD_TEXT, "portapapeles"),
             SameDocumentNavigation { url, .. } => check_url(url),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),
+            AutofillFocus { field, .. } => check(field.as_ref().is_none_or(|f| f.rect.is_sane()), "campo de autorrelleno"),
+            FormSubmitted { form, .. } => check(form.is_valid(), "formulario enviado"),
             _ => Ok(()),
         }
     }

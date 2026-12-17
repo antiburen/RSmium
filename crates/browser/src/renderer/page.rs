@@ -72,6 +72,8 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         services: Rc::new(RefCell::new(Services::default())),
         cookie_request: None,
         cookies_at: now,
+        access_requests: Vec::new(),
+        access_after_cookies: Vec::new(),
         quota: (now, OUT_BURST),
     })
 }
@@ -91,6 +93,10 @@ struct Engine {
     /// Peticion de la copia de cookies en curso.
     cookie_request: Option<p::RequestId>,
     cookies_at: Instant,
+    /// `requestStorageAccess` pedidos al navegador: (peticion, numero de la pagina).
+    access_requests: Vec<(p::RequestId, u32)>,
+    /// Concedidos que se resuelven cuando llegue la copia de cookies con el acceso.
+    access_after_cookies: Vec<u32>,
     /// Cupo de mensajes de los scripts: ultima reposicion y cuantos quedan.
     quota: (Instant, f64),
 }
@@ -110,12 +116,18 @@ fn budget(tab: p::PageId) -> e::PageBudget {
 enum Out {
     SetCookie(String),
     Storage(p::StorageOp),
+    /// `document.requestStorageAccess()` con este numero de la pagina.
+    StorageAccess(u32),
 }
 
 /// Servicios sincronos de los scripts de una pagina.
 #[derive(Default)]
 struct Services {
     cookies_allowed: bool,
+    /// Marco de otro sitio con las cookies de terceros bloqueadas: solo tiene las particionadas
+    /// hasta que el navegador le conceda acceso (`access`).
+    third_party: bool,
+    access: bool,
     cookies: String,
     /// La copia de cookies puede estar atrasada.
     stale: bool,
@@ -141,6 +153,11 @@ impl Services {
 /// Aplica a la copia local lo que `document.cookie = line` haria en el navegador, para que
 /// el script lea su propia escritura. Las reglas de verdad (dominio, `Secure`, terceros) las
 /// aplica el navegador; su respuesta sustituye a esta copia.
+/// La linea `Set-Cookie` lleva el atributo `Partitioned`.
+fn is_partitioned(line: &str) -> bool {
+    line.split(';').skip(1).any(|a| a.split('=').next().unwrap_or("").trim().eq_ignore_ascii_case("partitioned"))
+}
+
 fn apply_cookie(jar: &str, line: &str) -> String {
     let mut parts = line.split(';');
     let pair = parts.next().unwrap_or("").trim();
@@ -219,9 +236,23 @@ impl e::ScriptServices for Services {
         if !self.cookies_allowed || line.len() > p::limits::MAX_COOKIE_LINE || line.chars().any(char::is_control) {
             return;
         }
-        self.cookies = apply_cookie(&self.cookies, line);
+        // Sin acceso, el navegador solo guarda las particionadas; las demas se le mandan
+        // igual (sabe asi que se intento) pero la copia no cambia.
+        if !self.third_party || self.access || is_partitioned(line) {
+            self.cookies = apply_cookie(&self.cookies, line);
+        }
         self.stale = true;
         self.push(Out::SetCookie(line.to_string()));
+    }
+    fn storage_access(&mut self) -> bool {
+        self.cookies_allowed && (!self.third_party || self.access)
+    }
+    fn request_storage_access(&mut self, id: u32) -> Option<bool> {
+        if !self.cookies_allowed || !self.third_party || self.access {
+            return Some(self.storage_access());
+        }
+        self.push(Out::StorageAccess(id));
+        None
     }
     fn storage(&mut self, session: bool, op: e::StorageOp<'_>) -> Result<e::StorageReply, e::StorageError> {
         if !self.storage_allowed {
@@ -420,6 +451,14 @@ impl e::Host for Bridge<'_> {
     fn text_input_state(&mut self, editable: bool, caret: IRect) {
         self.0.text_input_state(editable, rect(caret));
     }
+    fn autofill_focus(&mut self, field: Option<rsm_engine::autofill::FocusedField>) {
+        self.0.autofill_focus(field.and_then(super::autofill::field_out));
+    }
+    fn form_submitted(&mut self, form: rsm_engine::autofill::Submitted) {
+        if let Some(f) = super::autofill::submitted_out(form) {
+            self.0.form_submitted(f);
+        }
+    }
     fn invalidate(&mut self, r: Option<IRect>) {
         self.0.invalidate(r.map(rect));
     }
@@ -451,6 +490,18 @@ impl e::Host for Bridge<'_> {
         let cut: String = message.chars().take(4096).collect();
         self.0.dialog(p::DialogKind::Alert, &cut, "");
     }
+    fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
+        self.0.ws_open(socket, url, protocols.to_vec());
+    }
+    fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
+        self.0.ws_send(socket, binary, data);
+    }
+    fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str) {
+        self.0.ws_close(socket, code, reason);
+    }
+    fn ws_abort(&mut self, socket: u32) {
+        self.0.ws_abort(socket);
+    }
     fn media_open(&mut self, player: u32, url: &str, cors: e::MediaCors, mime: &str) {
         let cors = match cors {
             e::MediaCors::None => p::MediaCors::None,
@@ -470,6 +521,36 @@ impl e::Host for Bridge<'_> {
             C::Visible(visible) => p::MediaCommand::Visible { visible },
         });
     }
+    fn media_open_mse(&mut self, player: u32) {
+        self.0.media_open_mse(player);
+    }
+    fn media_source(&mut self, player: u32, r: e::MseRequest) {
+        use e::MseRequest as R;
+        match r {
+            R::Tracks(t) => {
+                let tracks = t
+                    .into_iter()
+                    .take(p::MAX_MSE_TRACKS)
+                    .filter(|t| t.config.len() <= p::MAX_MSE_CONFIG)
+                    .map(|t| p::MseTrack { id: t.id, video: t.video, a: t.a.min(1 << 20), b: t.b.min(1 << 20), config: p::Bytes(t.config) })
+                    .collect();
+                self.0.media_mse(player, p::MseOp::Tracks { tracks });
+            }
+            R::Samples { track, samples, data } => {
+                // Los bytes primero y en trozos; despues las muestras, que los consumen.
+                for c in data.chunks(p::MAX_MSE_DATA) {
+                    self.0.media_mse(player, p::MseOp::Data { track, data: p::Bytes(c.to_vec()) });
+                }
+                for c in samples.chunks(p::MAX_MSE_FRAMES) {
+                    let frames = c.iter().map(|s| p::MseFrame { pts: s.pts, dts: s.dts, duration: s.duration.max(0), size: s.size, key: s.key }).collect();
+                    self.0.media_mse(player, p::MseOp::Frames { track, frames });
+                }
+            }
+            R::Remove { track, start, end } => self.0.media_mse(player, p::MseOp::Remove { track, start, end: end.max(start) }),
+            R::Ended(ended) => self.0.media_mse(player, p::MseOp::End { ended }),
+            R::Duration(_) | R::Buffered(_) | R::Error(..) => {}
+        }
+    }
     fn media_close(&mut self, player: u32) {
         self.0.media_close(player);
     }
@@ -485,7 +566,7 @@ impl e::Host for Bridge<'_> {
     fn frame_navigate(&mut self, key: u32, r: e::FrameRequest) {
         let sandbox = p::sandbox::parse(r.sandbox.as_deref());
         let policy = referrer(r.referrer_policy);
-        self.0.frame_navigate(key, super::engine::FrameNavigation { url: r.url, srcdoc: r.srcdoc, name: r.name, sandbox, referrer_policy: policy, replace: r.replace });
+        self.0.frame_navigate(key, super::engine::FrameNavigation { url: r.url, srcdoc: r.srcdoc, name: r.name, sandbox, referrer_policy: policy, replace: r.replace, no_scrollbars: r.no_scrollbars });
     }
     fn frame_detach(&mut self, key: u32) {
         self.0.frame_detach(key);
@@ -525,6 +606,20 @@ fn window_ref(w: e::WindowRef) -> p::WindowRef {
         e::WindowRef::Parent => p::WindowRef::Parent {},
         e::WindowRef::Child(frame) => p::WindowRef::Child { frame },
         e::WindowRef::Frame(id) => p::WindowRef::Frame { id },
+        e::WindowRef::Named(base, sel) => {
+            use p::window_base as b;
+            let (base, id) = match base {
+                e::NamedBase::Top => (b::TOP, 0),
+                e::NamedBase::Parent => (b::PARENT, 0),
+                e::NamedBase::Child(k) => (b::CHILD, k),
+                e::NamedBase::Frame(id) => (b::FRAME, id),
+            };
+            let (index, name) = match sel {
+                e::FrameSel::Index(i) => (i, String::new()),
+                e::FrameSel::Name(n) => (u32::MAX, n.to_string()),
+            };
+            p::WindowRef::Named { base, id, index, name }
+        }
     }
 }
 
@@ -652,6 +747,10 @@ impl Engine {
                 Out::Storage(op) => {
                     host.storage(op);
                 }
+                Out::StorageAccess(id) => {
+                    let request = host.request_permission(p::PermissionKind::StorageAccess);
+                    self.access_requests.push((request, id));
+                }
             }
         }
         self.quota = (now, left);
@@ -684,6 +783,10 @@ impl Engine {
 }
 
 impl PageEngine for Engine {
+    fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(p::autofill::FieldRole, String)]) {
+        self.page.autofill(&mut Bridge(host), field, &super::autofill::values_in(values));
+        self.after(host);
+    }
     fn media_event(&mut self, host: &mut dyn EngineHost, player: p::PlayerId, event: p::MediaEvent) {
         if let Some(u) = media_update(event) {
             self.page.media_event(&mut Bridge(host), player, u);
@@ -708,6 +811,9 @@ impl PageEngine for Engine {
             p::WindowRef::Parent {} => e::WindowRef::Parent,
             p::WindowRef::Child { frame } => e::WindowRef::Child(frame),
             p::WindowRef::Frame { id } => e::WindowRef::Frame(id),
+            // Un hermano con nombre: el mismo objeto que `parent.frames[nombre]`.
+            p::WindowRef::Named { base, index: u32::MAX, name, .. } if base == p::window_base::PARENT => e::WindowRef::Named(e::NamedBase::Parent, e::FrameSel::Name(name.into())),
+            p::WindowRef::Named { .. } => return,
         };
         self.page.frame_message(&mut Bridge(host), source, origin, data, ports);
         self.after(host);
@@ -734,6 +840,8 @@ impl PageEngine for Engine {
         self.timing = Some((Instant::now(), false));
         // Lo que quedara del documento anterior ya no se envia en nombre del nuevo.
         self.cookie_request = None;
+        self.access_requests.clear();
+        self.access_after_cookies.clear();
         let ctx = self.context.take().filter(|c| c.doc == doc);
         let mut origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
         let mut cookies_blocked = false;
@@ -743,22 +851,23 @@ impl PageEngine for Engine {
             tab = f.tab;
             // El origen de un marco lo fija el navegador: puede ser opaco o el de quien lo contiene.
             origin = Some(rsm_url::Url::parse(&f.origin).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
-            self.page.set_frame(e::FrameOptions { depth: f.depth, origin: f.origin, base: f.base, name: f.name, forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS) });
+            self.page.set_frame(e::FrameOptions { depth: f.depth, origin: f.origin, base: f.base, name: f.name, forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS), no_scrollbars: f.no_scrollbars });
         }
         let script = {
             let mut s = self.services.borrow_mut();
             s.out.clear();
             s.local.clear();
             (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);
+            (s.third_party, s.access) = (cookies_blocked, false);
             s.cookies.clear();
             match ctx {
                 Some(c) => {
                     self.page.set_visited_links(c.visited);
                     s.origin = origin.as_ref().map(|o| o.serialize()).unwrap_or_default();
                     s.storage_allowed = c.enabled && origin.as_ref().is_some_and(|o| !o.is_opaque());
-                    // Bloqueadas por ser de terceros: el script las ve vacias y no escribe.
-                    s.cookies_allowed = c.cookies_allowed && !cookies_blocked;
-                    s.cookies = if cookies_blocked { String::new() } else { c.cookies };
+                    // Bloqueadas por ser de terceros: el navegador solo manda las particionadas.
+                    s.cookies_allowed = c.cookies_allowed;
+                    s.cookies = c.cookies;
                     s.history_length = c.history_length;
                     s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
                     s.local = c.local.into_iter().collect();
@@ -799,6 +908,10 @@ impl PageEngine for Engine {
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: p::RequestId, data: &[u8]) {
         self.page.fetch_data(&mut Bridge(host), id, data);
     }
+    fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: e::WsNotice) {
+        self.page.ws_notice(&mut Bridge(host), socket, notice);
+        self.after(host);
+    }
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: p::RequestId, error: Option<p::NetErrorCode>) {
         // La respuesta pudo fijar cookies.
         self.services.borrow_mut().stale = true;
@@ -813,6 +926,32 @@ impl PageEngine for Engine {
             if !s.stale {
                 s.cookies = cookies.to_string();
             }
+            let ready = !s.stale;
+            drop(s);
+            if ready {
+                for id in std::mem::take(&mut self.access_after_cookies) {
+                    self.page.storage_access_reply(&mut Bridge(host), id, true);
+                }
+            }
+        }
+        self.after(host);
+    }
+    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: bool) {
+        let Some(i) = self.access_requests.iter().position(|r| r.0 == id) else { return };
+        let (_, sid) = self.access_requests.remove(i);
+        if !granted {
+            self.page.storage_access_reply(&mut Bridge(host), sid, false);
+            return self.after(host);
+        }
+        // Concedido: la promesa se cumple cuando la copia de cookies ya lo refleje.
+        self.services.borrow_mut().access = true;
+        self.access_after_cookies.push(sid);
+        if self.cookie_request.is_none() {
+            self.services.borrow_mut().stale = false;
+            self.cookie_request = Some(host.get_cookies());
+        } else {
+            self.services.borrow_mut().stale = true;
+            self.cookies_at = Instant::now();
         }
         self.after(host);
     }
@@ -862,8 +1001,17 @@ impl PageEngine for Engine {
     fn stop(&mut self, host: &mut dyn EngineHost) {
         self.page.stop(&mut Bridge(host));
     }
-    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str) {
-        self.page.restore_same_document(&mut Bridge(host), url);
+    fn freeze(&mut self, host: &mut dyn EngineHost) -> bool {
+        let ok = self.page.freeze(&mut Bridge(host));
+        self.flush(host);
+        ok
+    }
+    fn thaw(&mut self, host: &mut dyn EngineHost) {
+        self.page.thaw(&mut Bridge(host));
+        self.after(host);
+    }
+    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {
+        self.page.restore_same_document(&mut Bridge(host), url, index);
     }
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         let next = self.page.tick(&mut Bridge(host), now);
@@ -922,6 +1070,8 @@ mod tests {
         assert_eq!(apply_cookie("a=1", "h=1; HttpOnly"), "a=1");
         assert_eq!(apply_cookie("a=1", ""), "a=1");
         assert_eq!(apply_cookie("a=1", "suelta"), "a=1; suelta");
+        assert!(is_partitioned("c=1; Secure; partitioned") && is_partitioned("c=1;Partitioned=x"));
+        assert!(!is_partitioned("Partitioned=1; Secure") && !is_partitioned("c=Partitioned"));
     }
 
     #[test]

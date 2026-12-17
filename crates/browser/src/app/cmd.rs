@@ -42,6 +42,11 @@ pub enum PageAction {
     ChooseDownloadDir,
     FocusSearch,
     CopyText(String),
+    /// Gestor de contrasenas y direcciones.
+    Pw(super::autofill::PwAction),
+    /// Quita una excepcion de cookies de terceros o una decision de acceso al almacenamiento
+    /// (su clave entre los permisos del perfil).
+    RemoveCookieSetting(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,8 +106,14 @@ pub enum Cmd {
     ResetPermissions,
     /// Permite o bloquea JavaScript en el sitio de la pestana activa.
     ToggleSiteScripts,
+    /// Da o quita al sitio de la pestana activa la excepcion de cookies de terceros.
+    ToggleThirdPartyCookies,
     OpenPopup,
     Paste,
+    /// Fila de la lista de autorrelleno.
+    Autofill(usize),
+    /// Boton de la burbuja de contrasenas (0 guardar, 1 nunca, 2 ahora no).
+    PasswordBubble(u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]

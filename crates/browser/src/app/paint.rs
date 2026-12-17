@@ -29,6 +29,10 @@ fn copy_rows(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: us
     }
 }
 
+/// Lo mas que se sigue viendo el documento anterior mientras la pagina nueva no pinta (el
+/// mismo tope con que el renderer retiene el primer pintado).
+const HOLD: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl BrowserWindow {
     /// Pinta lo danado y lo presenta.
     pub fn paint(&mut self, sh: &Shared) {
@@ -38,6 +42,7 @@ impl BrowserWindow {
         if !self.full_damage && self.damage.is_empty() && self.page_damage.is_empty() {
             return;
         }
+        self.third_party = super::pages::third_party_state(self, sh);
         self.compute_layout(sh.profile.settings.show_bookmarks_bar, sh.profile.settings.show_home_button, sh.has_downloads(self.incognito));
         let full = SRect::new(0, 0, self.w as i32, self.h as i32);
         let (cx, cy, cw, ch) = self.layout.content_px;
@@ -127,8 +132,9 @@ impl BrowserWindow {
         match &tab.view {
             View::Web => {
                 p.rect(c, t.content);
+                let held = tab.held.as_ref().filter(|h| h.1.elapsed() < HOLD).map(|h| &h.0);
                 if let Some(page) = tab.page
-                    && let Some(img) = sh.procs.content(page)
+                    && let Some(img) = sh.procs.content(page).or(held)
                 {
                     let r = Rect::new(c.x, c.y, img.width as f32 / self.scale, img.height as f32 / self.scale);
                     // Con videos, la interfaz que flota encima necesita la pagina ya compuesta.
@@ -153,6 +159,7 @@ impl BrowserWindow {
         }
         self.paint_status(p, t, c);
         self.paint_modal(p, t, c);
+        super::autofill::paint(self, p, sh, t, c);
         if self.omni.focused && self.omni.popup {
             self.paint_popup(p, sh, t, &l);
         }
@@ -420,6 +427,13 @@ impl BrowserWindow {
             p.icon(Icon::NewWindow, pr.inflate(-5.0, -5.0), t.danger);
             p.hit(pr, Hit::Popup);
         }
+        if let Some(r) = l.third_party {
+            if self.hover == Some(Hit::ThirdParty) || matches!(self.overlay, Some(Overlay::ThirdParty)) {
+                p.rrect(r, 14.0, t.button_hover);
+            }
+            p.icon(if self.third_party == Some(true) { Icon::Eye } else { Icon::EyeOff }, r.inflate(-5.0, -5.0), t.icon);
+            p.hit(r, Hit::ThirdParty);
+        }
         let starred = tab.url().is_some_and(|u| sh.profile.is_bookmarked(u.as_str()));
         if tab.url().is_some() && tab.is_internal() != Some(Internal::NewTab) {
             if self.hover == Some(Hit::Star) {
@@ -582,7 +596,15 @@ impl BrowserWindow {
             p.hit(r, Hit::Overlay);
             p.text_in(&s::wants(&pp.origin.serialize()), Rect::new(r.x + 20.0, r.y + 14.0, r.w - 40.0, 22.0), 13.0, t.text, true, Align::Left);
             p.icon(Icon::Info, Rect::new(r.x + 20.0, r.y + 48.0, 18.0, 18.0), t.icon);
-            p.text_in(s::permission_name(pp.kind), Rect::new(r.x + 46.0, r.y + 46.0, r.w - 66.0, 22.0), 13.0, t.text, false, Align::Left);
+            // Acceso al almacenamiento: lo pide un marco y vale solo dentro de este sitio.
+            let what = match (pp.kind, tab.url().and_then(|u| u.host_str())) {
+                (rsm_protocol::PermissionKind::StorageAccess, Some(top)) => s::storage_access_prompt(top),
+                (k, _) => s::permission_name(k).to_string(),
+            };
+            let lines = crate::ui::wrap(p.fonts, &what, 13.0, r.w - 66.0);
+            for (i, line) in lines.iter().take(2).enumerate() {
+                p.text_in(line, Rect::new(r.x + 46.0, r.y + 46.0 + i as f32 * 20.0, r.w - 66.0, 22.0), 13.0, t.text, false, Align::Left);
+            }
             self.button(p, t, Rect::new(r.right() - 20.0 - 96.0, r.bottom() - 48.0, 96.0, 34.0), s::ALLOW, Hit::PermAllow, false);
             self.button(p, t, Rect::new(r.right() - 20.0 - 200.0, r.bottom() - 48.0, 96.0, 34.0), s::BLOCK, Hit::PermBlock, false);
         }
@@ -626,6 +648,7 @@ impl BrowserWindow {
         match ov {
             Overlay::Menu(m) => self.paint_menu(p, sh, t, m, l),
             Overlay::SiteInfo => super::pages::paint_site_info(p, self, sh, t, l),
+            Overlay::ThirdParty => super::pages::paint_third_party(p, self, sh, t, l),
             Overlay::Downloads => super::pages::paint_downloads_bubble(p, self, sh, t, l),
             Overlay::BookmarkAdded(added) => {
                 let r = Rect::new(l.star.right() - 320.0, l.star.bottom() + 10.0, 320.0, 124.0);

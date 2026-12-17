@@ -57,6 +57,26 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 - El dispositivo de audio lo abre el navegador, que solo recibe muestras ya decodificadas. Si nada
   va a sonar no se abre: un sumidero nulo lleva el ritmo.
 - La maquina de estados de `HTMLMediaElement` (`rsm-media::element`) es pura: ni DOM ni procesos.
+- Media Source Extensions: el renderer demultiplexa el MP4 fragmentado que anade la pagina (`rsm-media::fmp4`), decide que
+  muestras quedan y calcula `buffered`; las muestras van, por el navegador, al proceso de medios, que las guarda y las
+  decodifica como las de un archivo. No hay red: la URL `blob:` solo enlaza el elemento con su `MediaSource`.
+
+## WebSocket y EventSource
+```
+pagina (JS) --Host::ws_*--> motor --ToBrowser::Ws*--> navegador (host/sockets.rs) --rsm_net::WebSocket--> servidor
+                 <--WsNotice-- <--ToRenderer::Ws*--  (un hilo por conexion)
+worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
+```
+- Las conexiones las abre solo el navegador. El renderer elige un numero de conexion por documento y pide abrir, enviar,
+  cerrar y cortar; el navegador comprueba que la pagina y el documento son suyos, vuelve a validar la URL (esquema,
+  contenido mixto, puertos vetados, red local sobre la IP resuelta, cookies con su politica de terceros) y aplica los
+  limites (conexiones por pagina y por origen, ritmo de envio, colas acotadas en bytes y mensajes de hasta 4 MiB por la
+  IPC). Cada mensaje de vuelta lleva el documento: lo de uno anterior se descarta. Al navegar, cerrar la pestana o morir
+  el renderer se cortan sus conexiones.
+- `rsm_net::ws` es el cliente (RFC 6455 sobre HTTP/1.1); `wsframe` son las tramas y los mensajes, puros y probados con
+  entradas hostiles. Un worker pide sus conexiones a la pagina que lo creo, como hace con `fetch`.
+- `EventSource` no tiene ruta propia: va en JavaScript (`webapi/eventsource.js`) sobre `fetch` con cuerpo en streaming,
+  en ventanas y workers.
 
 ## Crates (cada uno solo depende de los anteriores que se indican)
 | Crate | Depende de | Funcion |
@@ -73,9 +93,9 @@ navegador: reloj maestro (bloque de control que leen los otros dos)
 | idb | codec | IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador |
 | text | codec | TrueType/CFF, shaping, rasterizado de glifos |
 | gfx | text | display list y rasterizador |
-| media | - | estado de `HTMLMediaElement`, formatos, YUV a BGRA, memoria compartida de medios |
+| media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |
 | layout | dom, css, text | arbol de cajas y fragmentos |
-| webapi | url, dom, html, css, js, idb | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
+| webapi | url, dom, html, css, js, media, idb | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
 | rsmium | todos | aplicacion, interfaz y orquestacion de procesos |

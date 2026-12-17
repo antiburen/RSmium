@@ -98,6 +98,7 @@ impl Doc {
             sandbox: e.attr("sandbox").map(|s| s.chars().take(1024).collect()),
             referrer_policy: e.attr("referrerpolicy").and_then(ReferrerPolicy::parse).or(self.policy),
             replace: !scripted || !self.frames.live.contains_key(&n),
+            no_scrollbars: e.attr("scrolling").is_some_and(|s| trim(s).eq_ignore_ascii_case("no")),
         };
         let rendered = self.frames.live.get(&n).is_none_or(|l| l.rendered);
         self.frames.live.insert(n, Live { wanted, loading: true, rendered });

@@ -6,7 +6,10 @@
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
+//! `consola <archivo>` (mensajes de consola de la pagina activa),
 //! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `descartar <pestana>`, `cerrar_ventana`, `salir`.
+//! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
+//! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -130,6 +133,9 @@ impl Runner {
                         "barra_marcadores" => Some(Cmd::ToggleBookmarksBar),
                         "volver" => Some(Cmd::Back),
                         "recargar" => Some(Cmd::Reload),
+                        "permitir" => Some(Cmd::PermissionReply(true)),
+                        "bloquear" => Some(Cmd::PermissionReply(false)),
+                        "cookies_terceros" => Some(Cmd::ToggleThirdPartyCookies),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
                         _ => None,
                     };
@@ -158,6 +164,11 @@ impl Runner {
                     let report = media_report(app, w);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(report.as_bytes()));
                 }
+                "consola" => {
+                    let path = self.path(rest);
+                    let lines = app.windows[w].tab().page.map(|p| app.s.procs.console(p)).unwrap_or_default();
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| lines.iter().try_for_each(|l| writeln!(f, "{l}")));
+                }
                 "informe" => {
                     let path = self.path(rest);
                     let t = app.s.first_paint.map_or(-1.0, |d| d.as_secs_f64() * 1000.0);
@@ -168,6 +179,14 @@ impl Runner {
                     let path = self.path(rest);
                     let t = app.windows[w].tab().title().to_string();
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{t}"));
+                }
+                "autorrelleno" => app.exec(el, w, Cmd::Autofill(num(0) as usize)),
+                "contrasenas" => {
+                    let (sub, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let path = self.path(arg.trim());
+                    if let Err(e) = passwords(app, el, w, sub, arg.trim(), &path) {
+                        log(&self.base, &format!("contrasenas {sub}: {e}"));
+                    }
                 }
                 "salir" => return true,
                 other => log(&self.base, &format!("orden desconocida: {other}")),
@@ -200,6 +219,74 @@ fn simulate(app: &mut App, w: usize, what: &str) {
         win.tab_mut().hung = true;
     }
     win.redraw();
+}
+
+/// Ordenes del gestor de contrasenas: `reautenticar si|no`, `burbuja guardar|nunca|ahora_no`,
+/// `exportar <archivo>`, `importar <archivo>`, `preferencia <direcciones|incognito|guardar> si|no`,
+/// `direccion <nombre>|<calle>|<ciudad>|<cp>`, `abrir`, `direcciones` e `informe <archivo>`.
+fn passwords(app: &mut App, el: &EventLoop, w: usize, sub: &str, arg: &str, path: &Path) -> Result<(), String> {
+    use crate::passwords::store::{PREF_ADDRESSES, PREF_INCOGNITO, PREF_OFFER_SAVE};
+    let a = &mut app.s.autofill;
+    match sub {
+        "reautenticar" => a.test_reauth = Some(arg == "si"),
+        "burbuja" => {
+            let k = match arg {
+                "guardar" | "actualizar" => 0,
+                "nunca" => 1,
+                _ => 2,
+            };
+            app.exec(el, w, Cmd::PasswordBubble(k));
+        }
+        "exportar" => {
+            if !app.export_passwords(w, path) {
+                return Err("exportacion rechazada".into());
+            }
+        }
+        "importar" => {
+            if !app.import_passwords(path) {
+                return Err("importacion fallida".into());
+            }
+        }
+        "preferencia" => {
+            let (name, on) = arg.split_once(' ').unwrap_or((arg, "si"));
+            let bit = match name {
+                "direcciones" => PREF_ADDRESSES,
+                "incognito" => PREF_INCOGNITO,
+                _ => PREF_OFFER_SAVE,
+            };
+            a.store.set_pref(bit, on == "si");
+        }
+        "direccion" => {
+            let p: Vec<&str> = arg.split('|').collect();
+            let get = |i: usize| p.get(i).map(|s| s.trim().to_string()).unwrap_or_default();
+            a.addresses.add(crate::passwords::addresses::Address { name: get(0), street: get(1), city: get(2), postal_code: get(3), ..Default::default() });
+        }
+        "abrir" => app.exec(el, w, Cmd::Show(crate::app::tab::Internal::Passwords)),
+        "direcciones" => app.exec(el, w, Cmd::Show(crate::app::tab::Internal::Addresses)),
+        "informe" => {
+            let mut out = String::new();
+            for c in a.store.all() {
+                out.push_str(&format!("credencial {} {} longitud={}\n", c.origin, c.username, c.password.chars().count()));
+            }
+            for o in a.store.never_list() {
+                out.push_str(&format!("nunca {o}\n"));
+            }
+            let tab = app.windows[w].tab().id;
+            if let Some(sg) = a.suggest.as_ref().filter(|x| x.tab == tab) {
+                out.push_str(&format!("sugerencias {:?} {}\n", sg.field.role, sg.items.len()));
+            }
+            if let Some(b) = a.bubbles.get(&tab) {
+                out.push_str(&format!("burbuja {}\n", if matches!(b, crate::passwords::Offer::Update { .. }) { "actualizar" } else { "guardar" }));
+            }
+            for l in a.log.drain(..) {
+                out.push_str(&format!("evento {l}\n"));
+            }
+            std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(out.as_bytes())).map_err(|e| e.to_string())?;
+        }
+        other => return Err(format!("desconocida: {other}")),
+    }
+    app.windows[w].redraw();
+    Ok(())
 }
 
 fn log(base: &Path, msg: &str) {

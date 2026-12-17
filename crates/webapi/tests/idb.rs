@@ -352,3 +352,17 @@ fn bench_100k() {
     ).replace("N_SER(vals[i])", "structuredClone(vals[i])"));
     eprintln!("{log}\n{errs:?}");
 }
+
+#[test]
+fn open_connections_block_back_forward_cache() {
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    let mut br = Browser::new();
+    assert!(!w.blocks_back_forward_cache());
+    js(&mut w, "self.done = false; const r = indexedDB.open('bf'); r.onsuccess = () => { self.db = r.result; self.done = true; };");
+    pump(&mut w, &sh, &mut br, finished);
+    assert!(w.blocks_back_forward_cache(), "conexion abierta");
+    js(&mut w, "db.close(); self.done = true;");
+    pump(&mut w, &sh, &mut br, finished);
+    w.run_tasks(10);
+    assert!(!w.blocks_back_forward_cache(), "sin conexiones");
+}

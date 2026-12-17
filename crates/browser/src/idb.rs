@@ -50,7 +50,9 @@ fn backend() -> Backend {
 pub struct IdbHub {
     normal: Backend,
     incognito: Backend,
-    streams: HashMap<(bool, Client), Stream>,
+    /// Corriente de cada cliente y la particion y el origen que se le fijaron al empezar (si el
+    /// usuario cambia una excepcion, el documento sigue con los suyos hasta que se va).
+    streams: HashMap<(bool, Client), (Stream, OriginKey)>,
     last_flush: Instant,
 }
 
@@ -80,14 +82,15 @@ impl IdbHub {
 
     /// Trozo de la corriente de un cliente. `Err`: violacion del protocolo.
     pub fn receive(&mut self, incognito: bool, client: Client, origin: &OriginKey, data: &[u8]) -> Result<(), String> {
-        let st = self.streams.entry((incognito, client)).or_default();
+        let (st, fixed) = self.streams.entry((incognito, client)).or_insert_with(|| (Stream::default(), origin.clone()));
         if st.pending() + data.len() > MAX_PARTIAL {
             return Err("IndexedDB: elemento demasiado grande".into());
         }
         let frames = st.push(data).map_err(|_| "IndexedDB: corriente mal formada".to_string())?;
+        let origin = fixed.clone();
         let b = self.of(incognito);
         for f in frames {
-            b.handle(client, origin, f).map_err(|e| format!("IndexedDB: {e}"))?;
+            b.handle(client, &origin, f).map_err(|e| format!("IndexedDB: {e}"))?;
         }
         Ok(())
     }

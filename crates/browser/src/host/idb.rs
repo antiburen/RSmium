@@ -1,8 +1,14 @@
 //! IndexedDB de las paginas: la corriente de cada documento va al motor de su perfil con la
 //! particion y el origen que fijo el navegador, y las respuestas vuelven troceadas.
 
-use super::{PageEvent, Processes};
+use super::{DocContext, NetContext, PageEvent, Processes};
 use rsm_protocol::{DocumentId, PageId, ToRenderer, limits};
+
+/// Particion y origen de IndexedDB de un documento: la misma particion que `localStorage`
+/// (la de su sitio de nivel superior, o la suya si hay excepcion de cookies de terceros).
+fn origin_key(c: &DocContext, net: &NetContext) -> rsm_idb::OriginKey {
+    (super::storage_access::storage_partition(c, net), c.origin.serialize())
+}
 
 impl Processes {
     pub(super) fn on_idb(&mut self, host: u32, page: PageId, doc: DocumentId, ctx: u32, data: &[u8], out: &mut Vec<PageEvent>) {
@@ -11,7 +17,7 @@ impl Processes {
         if c.origin.is_opaque() {
             return self.violation(host, "IndexedDB desde un origen opaco".into(), out);
         }
-        let origin = (c.top_site.serialize(), c.origin.serialize());
+        let origin = origin_key(c, &p.net);
         let incognito = p.net.incognito;
         let client = rsm_idb::Client { host, page, doc, ctx };
         if let Err(e) = self.idb.receive(incognito, client, &origin, data) {
@@ -34,5 +40,30 @@ impl Processes {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsm_url::{Site, Url};
+    use std::sync::Arc;
+
+    #[test]
+    fn partition_follows_local_storage() {
+        let client = rsm_net::Client::new(rsm_net::Config { incognito: true, ..rsm_net::Config::default() }).unwrap();
+        let net = NetContext { client, storage: Arc::new(crate::storage::LocalStorage::new()), incognito: true };
+        let url = Url::parse("https://widget.example/marco").unwrap();
+        let top = Site::from_url(&Url::parse("https://blog.example/").unwrap());
+        let c = DocContext { origin: url.origin(), top_site: top.clone(), url, address_space: rsm_net::AddressSpace::Public };
+        // Marco de otro sitio: particionado por el sitio de nivel superior.
+        assert_eq!(origin_key(&c, &net), ("https://blog.example".to_string(), "https://widget.example".to_string()));
+        // Con excepcion de cookies de terceros para la pagina, usa la suya, como `localStorage`.
+        net.client.cookies().allow_third_party(&top, true);
+        assert_eq!(origin_key(&c, &net), ("https://widget.example".to_string(), "https://widget.example".to_string()));
+        assert_eq!(origin_key(&c, &net).0, super::super::storage_access::storage_partition(&c, &net));
+        // Un documento de nivel superior no cambia.
+        let own = DocContext { top_site: Site::from_origin(&c.origin), ..c };
+        assert_eq!(origin_key(&own, &net).0, "https://widget.example");
     }
 }

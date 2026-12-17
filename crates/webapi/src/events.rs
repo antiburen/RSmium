@@ -135,6 +135,7 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("InputEvent", "UIEvent", &[("data", F::Sn), ("isComposing", F::B), ("inputType", F::S), ("dataTransfer", F::J)]),
     ("CompositionEvent", "UIEvent", &[("data", F::S)]),
     ("ErrorEvent", "Event", &[("message", F::S), ("filename", F::S), ("lineno", F::N), ("colno", F::N), ("error", F::Ju)]),
+    ("CloseEvent", "Event", &[("wasClean", F::B), ("code", F::N), ("reason", F::S)]),
     ("PromiseRejectionEvent", "Event", &[("promise", F::J), ("reason", F::Ju)]),
     ("MessageEvent", "Event", &[("data", F::J), ("origin", F::S), ("lastEventId", F::S), ("source", F::J), ("ports", F::J)]),
     ("ProgressEvent", "Event", &[("lengthComputable", F::B), ("loaded", F::N), ("total", F::N)]),

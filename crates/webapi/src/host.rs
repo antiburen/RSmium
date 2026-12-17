@@ -114,6 +114,45 @@ pub enum StorageError {
     Denied,
 }
 
+/// Pista de un `MediaSource`: `a` y `b` son ancho y alto (video) o frecuencia y canales.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MseTrackInfo {
+    pub id: u32,
+    pub video: bool,
+    pub a: u32,
+    pub b: u32,
+    pub config: Vec<u8>,
+}
+
+/// Muestra codificada de un `MediaSource`, en unidades de 100 ns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MseSample {
+    pub pts: i64,
+    pub dts: i64,
+    pub duration: i64,
+    pub size: u32,
+    pub key: bool,
+}
+
+/// Lo que un `MediaSource` adjunto le pasa al reproductor de su elemento.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MseRequest {
+    /// Pistas de todos sus `SourceBuffer`, cuando ya las tienen todos (o cambia un codec).
+    Tracks(Vec<MseTrackInfo>),
+    /// Muestras de una pista y sus bytes seguidos.
+    Samples { track: u32, samples: Vec<MseSample>, data: Vec<u8> },
+    /// Quita lo que se presenta en [start, end) (100 ns) y lo que depende de ello.
+    Remove { track: u32, start: i64, end: i64 },
+    /// `endOfStream()` sin error, o se reabrio.
+    Ended(bool),
+    /// `duration` en segundos (infinita si no se sabe).
+    Duration(f64),
+    /// Tramos que tiene, en segundos.
+    Buffered(Vec<(f64, f64)>),
+    /// `endOfStream("network")` (2) o `"decode"` (3), o un segmento que no se pudo usar.
+    Error(u8, String),
+}
+
 /// Estado de un elemento `<audio>` o `<video>`, tal como lo ven los scripts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaState {
@@ -206,6 +245,36 @@ pub enum DigestAlgorithm {
 /// Identificador de una peticion de red hecha a traves del `Host`.
 pub type RequestId = u64;
 
+/// Identificador de una conexion WebSocket abierta a traves del `Host`.
+pub type WsId = u64;
+
+/// Conexion WebSocket que la pagina quiere abrir (`ws:` o `wss:`, sin fragmento).
+#[derive(Clone, Debug)]
+pub struct WsOpen {
+    pub url: String,
+    pub protocols: Vec<String>,
+}
+
+/// Mensaje que la pagina envia por una conexion.
+#[derive(Clone, Debug)]
+pub enum WsData {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+/// Lo que el integrador cuenta de una conexion (ver [`crate::Window::ws_notice`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum WsNotice {
+    Opened { protocol: String, extensions: String },
+    Text(String),
+    Binary(Vec<u8>),
+    /// Salieron `n` bytes de los mensajes enviados (para `bufferedAmount`).
+    Sent(usize),
+    /// Fallo: va seguido de `Closed`.
+    Error,
+    Closed { code: u16, reason: String, clean: bool },
+}
+
 /// Destino de una peticion (Fetch `destination`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
@@ -256,7 +325,7 @@ pub struct ResponseHead {
 
 /// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador
 /// la resuelve contra el arbol que solo el conoce.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WindowRef {
     Top,
     Parent,
@@ -264,6 +333,25 @@ pub enum WindowRef {
     Child(u32),
     /// Otro marco del arbol, por el identificador que le dio el navegador.
     Frame(u32),
+    /// Marco de otra ventana por su nombre o su posicion (`w.frames[x]`). Existe o no segun el
+    /// arbol en el momento de usarla.
+    Named(NamedBase, FrameSel),
+}
+
+/// Ventana en la que se busca un [`WindowRef::Named`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NamedBase {
+    Top,
+    Parent,
+    Child(u32),
+    Frame(u32),
+}
+
+/// Como se elige el marco de un [`WindowRef::Named`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FrameSel {
+    Index(u32),
+    Name(std::rc::Rc<str>),
 }
 
 /// Navegacion pedida por la pagina (enlace, formulario, `location`, `window.open`).
@@ -394,6 +482,10 @@ pub trait Host {
         let _ = (doc, node, action);
         true
     }
+    /// Datos o cambios del `MediaSource` adjunto a `node`.
+    fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest) {
+        let _ = (doc, node, request);
+    }
     /// `canPlayType`: `""`, `"maybe"` o `"probably"`.
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         let _ = mime;
@@ -443,10 +535,32 @@ pub trait Host {
     fn abort_fetch(&mut self, id: RequestId) {
         let _ = id;
     }
+    /// Abre una conexion WebSocket. Sus novedades llegan con [`crate::Window::ws_notice`].
+    /// `None` si no hay red: la pagina ve el fallo de la conexion.
+    fn ws_open(&mut self, request: WsOpen) -> Option<WsId> {
+        let _ = request;
+        None
+    }
+    fn ws_send(&mut self, id: WsId, data: WsData) {
+        let _ = (id, data);
+    }
+    /// Empieza el cierre ordenado.
+    fn ws_close(&mut self, id: WsId, code: Option<u16>, reason: &str) {
+        let _ = (id, code, reason);
+    }
+    /// Corta la conexion sin cerrar el protocolo (y deja de contar nada de ella).
+    fn ws_abort(&mut self, id: WsId) {
+        let _ = id;
+    }
 
     // ---- navegacion e historial ----
     fn navigate(&mut self, request: NavigationRequest) {
         let _ = request;
+    }
+    /// Se va a enviar el formulario `form` (antes de su `navigate`): el integrador puede
+    /// ofrecer guardar la contrasena.
+    fn form_submitted(&mut self, form: NodeId) {
+        let _ = form;
     }
     /// `postMessage` a otra ventana, ya serializado. `target_origin` es `*` o un origen. El
     /// origen del remitente lo pone el navegador.
@@ -514,6 +628,16 @@ pub trait Host {
     /// `document.cookie` (solo cookies no `HttpOnly`, decididas por el navegador).
     fn cookie_get(&mut self) -> String {
         String::new()
+    }
+    /// `document.hasStorageAccess()` en un marco: puede usar sus cookies sin particionar.
+    fn has_storage_access(&mut self) -> bool {
+        true
+    }
+    /// `document.requestStorageAccess()` en un marco. `Some` si la respuesta ya se sabe; si
+    /// no, llega despues con `Window::storage_access_reply(id, ..)`.
+    fn request_storage_access(&mut self, id: u32) -> Option<bool> {
+        let _ = id;
+        Some(self.has_storage_access())
     }
     fn cookie_set(&mut self, cookie: &str) {
         let _ = cookie;

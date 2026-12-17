@@ -369,7 +369,7 @@
       later(() => { r.done = true; r.result = undefined; r.error = ex('AbortError', 'The transaction was aborted, so the request cannot be fulfilled.'); N.dispatch(r.pub, 'error', 'Event', true, true, dbPath(T)); });
     }
     later(() => {
-      if (T.upgrade) { T.conn.upgradeTxn = null; T.conn.closePending = true; }
+      if (T.upgrade) { T.conn.upgradeTxn = null; T.conn.closePending = true; mdel(conns, T.conn.id); }
       N.dispatch(T.pub, 'abort', 'Event', true, false, [T.conn.pub]);
       if (T.upgrade && T.openReq) {
         const r = T.openReq;
@@ -417,6 +417,7 @@
       const C = own(this, 'db');
       if (C.closePending) return;
       C.closePending = true;
+      mdel(conns, C.id);
       N.send([CLOSE, C.id]);
     }
     createObjectStore(name, options) {
@@ -1065,5 +1066,8 @@
   finish(IDBRecord, 'IDBRecord');
   finish(IDBFactory, 'IDBFactory');
   dp(g, 'indexedDB', { get() { return factory; }, enumerable: true, configurable: true });
-  return { receive, step, cleanup };
+  // Conexiones abiertas o peticiones en curso: la pagina no se puede congelar.
+  const mSize = gopd(MapC.prototype, 'size').get, sz = m => apply(mSize, m, []);
+  const busy = () => sz(conns) > 0 || sz(reqs) > 0 || sz(txns) > 0 || qHead < Q.length;
+  return { receive, step, cleanup, busy };
 })

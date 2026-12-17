@@ -58,6 +58,9 @@ pub struct Fake {
     /// Lo que no esta en `resources` se busca en disco: (origen, carpeta raiz).
     pub disk: Option<(String, std::path::PathBuf)>,
     served: usize,
+    /// Campos rellenables anunciados y formularios con contrasena enviados.
+    pub autofill: Vec<Option<rsm_engine::autofill::FocusedField>>,
+    pub submitted: Vec<rsm_engine::autofill::Submitted>,
 }
 
 impl Fake {
@@ -176,6 +179,12 @@ impl Host for Fake {
     }
     fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest) {
         self.frame_navigations.push((window, name.into(), req));
+    }
+    fn autofill_focus(&mut self, field: Option<rsm_engine::autofill::FocusedField>) {
+        self.autofill.push(field);
+    }
+    fn form_submitted(&mut self, form: rsm_engine::autofill::Submitted) {
+        self.submitted.push(form);
     }
 }
 

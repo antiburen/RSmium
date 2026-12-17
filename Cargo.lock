@@ -116,6 +116,7 @@ dependencies = [
  "rsm-html",
  "rsm-idb",
  "rsm-js",
+ "rsm-media",
  "rsm-url",
 ]
 

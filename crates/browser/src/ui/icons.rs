@@ -44,6 +44,10 @@ pub enum Icon {
     Pin,
     Sound,
     SoundOff,
+    /// Cookies de terceros permitidas en el sitio.
+    Eye,
+    /// Cookies de terceros bloqueadas en el sitio.
+    EyeOff,
 }
 
 fn stroke(w: f32) -> Stroke {
@@ -259,6 +263,18 @@ pub fn draw(b: &mut Builder, icon: Icon, r: Rect, col: Color) {
             } else {
                 st(b, poly(&[(12.5, 7.5), (17.5, 12.5)], false));
                 st(b, poly(&[(17.5, 7.5), (12.5, 12.5)], false));
+            }
+        }
+        Icon::Eye | Icon::EyeOff => {
+            let mut lid = Path::new();
+            lid.move_to(2.5, 10.0);
+            lid.quad_to(10.0, 2.0, 17.5, 10.0);
+            lid.quad_to(10.0, 18.0, 2.5, 10.0);
+            lid.close();
+            st(b, lid);
+            b.fill_path(circle(10.0, 10.0, 2.6), FillRule::NonZero, col);
+            if icon == Icon::EyeOff {
+                st(b, poly(&[(4.0, 16.0), (16.0, 4.0)], false));
             }
         }
         Icon::Pin => {

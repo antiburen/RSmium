@@ -10,6 +10,9 @@ use std::ffi::c_void;
 use std::io;
 use std::path::Path;
 
+const MF_TRANSCODE_CONTAINERTYPE: GUID = com::guid(0x150ff23f, 0x4abc, 0x478b, [0xac, 0x4f, 0xe1, 0x91, 0x6f, 0xba, 0x1c, 0xca]);
+const CONTAINER_FMPEG4: GUID = com::guid(0x9ba876f1, 0x419f, 0x4b77, [0xa1, 0xe0, 0x35, 0x95, 0x9d, 0x9d, 0x40, 0x04]);
+
 /// Escritor de un archivo; el contenedor sale de la extension (`.mp4`, `.m4a`, `.mp3`).
 pub struct MediaWriter {
     writer: ComPtr,
@@ -23,36 +26,31 @@ fn media_type() -> io::Result<ComPtr> {
     unsafe { ComPtr::from_out((api.MFCreateMediaType)(&mut t), t) }
 }
 
-fn data_sample(data: &[u8], time: i64, duration: i64) -> io::Result<ComPtr> {
-    let api = com::mf_startup()?;
-    let len = u32::try_from(data.len()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let (mut s, mut b) = (std::ptr::null_mut(), std::ptr::null_mut());
-    // SAFETY: creacion documentada; Lock/Unlock (3 y 4) delimitan la copia a un buffer de `len`
-    // bytes; SetCurrentLength es la 6; AddBuffer, SetSampleTime y SetSampleDuration son 42, 36 y 38.
-    unsafe {
-        let sample = ComPtr::from_out((api.MFCreateSample)(&mut s), s)?;
-        let buffer = ComPtr::from_out((api.MFCreateMemoryBuffer)(len.max(1), &mut b), b)?;
-        let mut p: *mut u8 = std::ptr::null_mut();
-        hr_check(com_call!(buffer.as_ptr(), 3, fn(*mut *mut u8, *mut u32, *mut u32) -> HRESULT, &mut p, std::ptr::null_mut(), std::ptr::null_mut()))?;
-        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-        com_call!(buffer.as_ptr(), 4, fn() -> HRESULT,);
-        hr_check(com_call!(buffer.as_ptr(), 6, fn(u32) -> HRESULT, len))?;
-        hr_check(com_call!(sample.as_ptr(), 42, fn(*mut c_void) -> HRESULT, buffer.as_ptr()))?;
-        hr_check(com_call!(sample.as_ptr(), 36, fn(i64) -> HRESULT, time))?;
-        hr_check(com_call!(sample.as_ptr(), 38, fn(i64) -> HRESULT, duration))?;
-        Ok(sample)
-    }
-}
-
 impl MediaWriter {
     pub fn create(path: &Path) -> io::Result<MediaWriter> {
+        Self::open(path, false)
+    }
+
+    /// MP4 fragmentado (`moov` sin muestras y despues `moof` + `mdat`), como los de DASH.
+    pub fn create_fragmented(path: &Path) -> io::Result<MediaWriter> {
+        Self::open(path, true)
+    }
+
+    fn open(path: &Path, fragmented: bool) -> io::Result<MediaWriter> {
         com::mf_startup()?;
         let api = com::Mfreadwrite::get()?;
         let url = w32::wide(path)?;
+        let attrs = if fragmented {
+            let t = media_type()?;
+            Attrs(&t).set_guid(&MF_TRANSCODE_CONTAINERTYPE, &CONTAINER_FMPEG4)?;
+            Some(t)
+        } else {
+            None
+        };
         let mut w = std::ptr::null_mut();
-        // SAFETY: ruta UTF-16 terminada en NUL; sin flujo ni atributos; `w` recibe una referencia.
+        // SAFETY: ruta UTF-16 terminada en NUL; sin flujo; atributos validos o nulos; `w` recibe una referencia.
         let writer = unsafe {
-            let hr = (api.MFCreateSinkWriterFromURL)(url.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), &mut w);
+            let hr = (api.MFCreateSinkWriterFromURL)(url.as_ptr(), std::ptr::null_mut(), attrs.as_ref().map_or(std::ptr::null_mut(), ComPtr::as_ptr), &mut w);
             ComPtr::from_out(hr, w)?
         };
         Ok(MediaWriter { writer, started: false })
