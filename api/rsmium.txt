@@ -100,6 +100,7 @@ GpuWindow:: fn alive(&self) -> bool
 GpuWindow:: fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()>
 GpuWindow:: fn has_surface(&self, width: u32, height: u32) -> bool
 GpuWindow:: fn pid(&self) -> u32
+GpuWindow:: fn wants_redraw(&self) -> bool
 History:: fn add_visit(&mut self, url: &str, title: &str, typed: bool)
 History:: fn clear_since(&mut self, since: i64)
 History:: fn entries(&self) -> &[HistoryEntry]
@@ -977,6 +978,7 @@ host::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: boo
 host::media: MediaConfig.null_audio: bool
 host::media: const MAX_PLAYERS_PER_PAGE: usize
 host::media: enum HubEvent
+host::media: fn gpu_exits() -> Vec<&'static str>
 host::media: fn gpu_stats() -> [u32; 4]
 host::media: struct MediaConfig
 host::media: struct MediaHub

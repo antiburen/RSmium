@@ -285,7 +285,10 @@ salir
 /// Video H.264 de 4 s, 640x360, que cambia de brillo cada segundo (sin audio).
 fn clip() -> Vec<u8> {
     use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
-    let dir = std::env::temp_dir().join(format!("rsmium-gpu-video-{}", std::process::id()));
+    // Cada llamada en su carpeta: varias pruebas lo generan a la vez.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-video-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("clip.mp4");
     let mut w = MediaWriter::create(&path).unwrap();
@@ -376,6 +379,8 @@ gpu gpu.txt
 capturar a.png
 esperar 1000
 gpu gpu.txt
+esperar 4500
+gpu gpu.txt
 gpu_matar
 esperar_video_gpu 0 120
 gpu gpu.txt
@@ -407,15 +412,18 @@ salir
     assert_not_hung(&o);
     let r = o.reports();
     println!("{r:#?}");
-    assert_eq!(r.len(), 4);
+    assert_eq!(r.len(), 5);
     let (c0, c1) = (counters(&r[0]), counters(&r[1]));
     assert!(r[0].contains("videos_gpu 1"), "el video debe decodificarse en el proceso de GPU: {}", r[0]);
     assert!(c1[1] > c0[1] && c1[2] > c0[2], "debe seguir decodificando y mostrando en la GPU: {c0:?} -> {c1:?}");
     // Tras la caida, por software en el acto (videos_gpu 0) y la ventana pintada; luego vuelve a
     // la GPU, y sigue mostrando fotogramas alli.
-    assert!(r[2].contains("videos_gpu 0"), "tras la caida, por software: {}", r[2]);
-    assert!(r[3].contains("videos_gpu 1"), "relanzado, el video vuelve a la GPU: {}", r[3]);
-    assert!(counters(&r[3])[2] > counters(&r[2])[2], "de vuelta en la GPU, muestra fotogramas: {} -> {}", r[2], r[3]);
+    // Pasado el final del video (4 s, en bucle) sigue en la GPU: volver al principio no es un
+    // cambio de formato.
+    assert!(r[2].contains("videos_gpu 1") && counters(&r[2])[2] > c1[2], "tras dar la vuelta, sigue en la GPU: {}", r[2]);
+    assert!(r[3].contains("videos_gpu 0"), "tras la caida, por software: {}", r[3]);
+    assert!(r[4].contains("videos_gpu 1"), "relanzado, el video vuelve a la GPU: {}", r[4]);
+    assert!(counters(&r[4])[2] > counters(&r[3])[2], "de vuelta en la GPU, muestra fotogramas: {} -> {}", r[3], r[4]);
     for n in ["a.png", "b.png", "c.png"] {
         assert!(o.painted(n), "{n} sin pintar");
     }
@@ -488,4 +496,126 @@ fn hevc_plays_only_on_gpu() {
     let (o, console) = run(true, "hevc-sin-gpu");
     assert_eq!(o.code, 0);
     assert!(console.contains("hevc ") && !console.contains("hevc probably") && !console.contains("hevc maybe"), "sin GPU no se anuncia: {console}");
+}
+
+/// Servidor para [`video_box_never_shows_other_content`]: `/rojo` es una pagina magenta (un
+/// color que ni el video ni la interfaz tienen); `/` y `/otra` tienen el video, que se sirve
+/// con 1,5 s de retraso para que la caja exista un rato sin fotogramas.
+fn leak_server(data: Vec<u8>) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let data = std::sync::Arc::new(data);
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let data = data.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let range = req.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string)).and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                let page = |body: &str| format!("<!doctype html><body style='margin:0;background:#fff'>{body}</body>").into_bytes();
+                let (ct, body): (&str, Vec<u8>) = match path.as_str() {
+                    "/v.mp4" => {
+                        std::thread::sleep(Duration::from_millis(1500));
+                        ("video/mp4", data.to_vec())
+                    }
+                    "/rojo" => ("text/html; charset=utf-8", page("<div style='width:100vw;height:100vh;background:#ff00ff'></div>")),
+                    _ => ("text/html; charset=utf-8", page("<video src='/v.mp4' autoplay muted loop width=640 height=360 style='margin:20px'></video><p>texto</p>")),
+                };
+                let head = match range.filter(|r| ct == "video/mp4" && *r < body.len()) {
+                    Some(r) => format!("HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Range: bytes {r}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len() - 1, body.len(), body.len() - r),
+                    None => format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()),
+                };
+                let from = range.filter(|_| ct == "video/mp4").unwrap_or(0).min(body.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(&body[from..]));
+            });
+        }
+    });
+    port
+}
+
+/// Pixeles magenta de una captura.
+fn magenta(o: &Outcome, name: &str) -> usize {
+    let Ok(data) = std::fs::read(o.dir.join(name)) else { return usize::MAX };
+    let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
+    let Ok(img) = rsm_image::decode(&data, &limits) else { return usize::MAX };
+    img.rgba.as_chunks::<4>().0.iter().filter(|p| p[0] > 200 && p[1] < 60 && p[2] > 200).count()
+}
+
+/// La caja de un video compuesto por la GPU nunca deja ver otra cosa que su video o la pagina:
+/// ni lo que la ventana pinto antes (otra pagina, otra pestana), ni memoria sin iniciar. Se pinta
+/// primero una pagina magenta (por GDI, antes de que arranque la GPU, y luego por la GPU), se va
+/// a una pagina con un video que tarda en llegar y se captura la ventana compuesta (lo que ve el
+/// usuario) mientras carga, mientras se reproduce, al cambiar de pestana y al volver.
+#[test]
+fn video_box_never_shows_other_content() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = leak_server(clip());
+    // Tras cada navegacion se espera a que cargue: antes se ve, con razon, la pagina anterior.
+    let mut script = format!("capturar rojo0.png\nesperar_gpu\nesperar 500\ncapturar rojo1.png\nnavegar http://127.0.0.1:{port}/\nesperar_carga\n");
+    for i in 0..12 {
+        script.push_str(&format!("esperar 250\ncapturar carga{i}.png\n"));
+    }
+    script.push_str("esperar_video_gpu 1\nesperar 1000\ngpu gpu.txt\ncapturar video.png\n");
+    script.push_str("tecla ctrl+t\nesperar 800\ncapturar nueva.png\ntecla ctrl+shift+tab\n");
+    for i in 0..6 {
+        script.push_str(&format!("esperar 150\ncapturar vuelta{i}.png\n"));
+    }
+    script.push_str(&format!("navegar http://127.0.0.1:{port}/rojo\nesperar_carga\nesperar 1000\nnavegar http://127.0.0.1:{port}/otra\nesperar_carga\n"));
+    for i in 0..10 {
+        script.push_str(&format!("esperar 250\ncapturar otra{i}.png\n"));
+    }
+    script.push_str("gpu gpu.txt\nsalir\n");
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-fuga", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(dir.join("guion.txt"), &script).unwrap();
+    let opts = Options {
+        profile_dir: Some(dir.join("perfil")),
+        custom_profile: true,
+        test_script: Some(dir.join("guion.txt")),
+        window_size: Some((900, 600)),
+        child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+        urls: vec![format!("http://127.0.0.1:{port}/rojo")],
+        ..Options::default()
+    };
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let t = Instant::now();
+    let code = rsmium::app::run(opts, Instant::now());
+    let o = Outcome { dir, code, elapsed: t.elapsed() };
+    drop(_g);
+    assert_not_hung(&o);
+    let r = o.reports();
+    println!("{r:#?}");
+    assert!(r[0].contains("videos_gpu 1"), "el video debe componerse en la GPU: {}", r[0]);
+    assert!(magenta(&o, "rojo1.png") > 10_000, "la pagina magenta se ve: {}", magenta(&o, "rojo1.png"));
+    let mut bad = Vec::new();
+    for n in (0..12).map(|i| format!("carga{i}.png")).chain(["video.png".into(), "nueva.png".into()]).chain((0..6).map(|i| format!("vuelta{i}.png"))).chain((0..10).map(|i| format!("otra{i}.png"))) {
+        let m = magenta(&o, &n);
+        if m > 50 {
+            bad.push((n, m));
+        }
+    }
+    assert!(bad.is_empty(), "contenido de otra pagina en la ventana: {bad:?} (capturas en {})", o.dir.display());
+    // Y la caja muestra el video (grises del clip), no un agujero negro.
+    let gray = |name: &str| {
+        let data = std::fs::read(o.dir.join(name)).unwrap_or_default();
+        let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
+        rsm_image::decode(&data, &limits).map_or(0, |img| img.rgba.as_chunks::<4>().0.iter().filter(|p| (40..220).contains(&p[1]) && p[0].abs_diff(p[1]) < 12 && p[2].abs_diff(p[1]) < 12).count())
+    };
+    assert!(gray("video.png") > 100_000, "el video se ve en su caja: {} pixeles grises", gray("video.png"));
 }

@@ -172,7 +172,7 @@ impl BrowserWindow {
     /// Si hay algo pendiente con el proceso de GPU que requiera pasar por `paint`.
     pub fn gpu_needs_paint(&self, sh: &Shared) -> bool {
         self.gpu_pending.is_some()
-            || self.gpu.as_ref().is_some_and(|g| !g.alive())
+            || self.gpu.as_ref().is_some_and(|g| !g.alive() || g.wants_redraw())
             || (self.gpu.is_none() && self.gpu_epoch != Some(self.gpu_host(sh).epoch()))
             || self.gpu_retry.is_some_and(|t| Instant::now() >= t)
     }

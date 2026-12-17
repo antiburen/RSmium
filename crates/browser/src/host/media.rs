@@ -47,6 +47,22 @@ pub fn gpu_stats() -> [u32; 4] {
     [0, 1, 2, 3].map(|i| GPU_STATS[i].load(Ordering::Relaxed))
 }
 
+/// Por que dejaron la GPU los ultimos videos (diagnostico para las pruebas).
+static GPU_EXITS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+fn left_gpu(why: &'static str) {
+    let mut g = lock(&GPU_EXITS);
+    if g.len() >= 16 {
+        g.remove(0);
+    }
+    g.push(why);
+}
+
+/// Motivos de las ultimas salidas de la GPU.
+pub fn gpu_exits() -> Vec<&'static str> {
+    lock(&GPU_EXITS).clone()
+}
+
 fn count(i: usize) {
     GPU_STATS[i].fetch_add(1, Ordering::Relaxed);
 }
@@ -134,6 +150,8 @@ pub(super) struct Player {
     gpu_active: AtomicBool,
     /// Y no tiene otra via (HEVC): no se pasa a software al dejar de componerse por GPU.
     gpu_only: AtomicBool,
+    /// Desde cuando esta en la GPU sin componerse alli.
+    gpu_unwanted: Mutex<Option<Instant>>,
     /// Ultimo cambio pedido entre GPU y software (para no alternar sin parar).
     gpu_switched: Mutex<Option<Instant>>,
 }
@@ -474,6 +492,9 @@ impl Inner {
             F::GpuDrain { generation, .. } => self.to_gpu(&p, ToGpu::VideoDrain { stream: key, generation }),
             F::GpuRelease { frame, .. } => self.to_gpu(&p, ToGpu::VideoRelease { stream: key, frame }),
             F::GpuClose { .. } => {
+                if p.gpu_active.load(Ordering::Acquire) {
+                    left_gpu("el proceso de medios lo cerro");
+                }
                 *lock(&p.gpu_frame) = None;
                 p.gpu_active.store(false, Ordering::Release);
                 self.to_gpu(&p, ToGpu::VideoClose { stream: key });
@@ -527,6 +548,7 @@ impl Inner {
                 FromGpu::VideoDrained { generation, .. } => ToMedia::GpuDrained { player, generation },
                 _ => {
                     count(3);
+                    left_gpu("error o caida en el proceso de GPU");
                     // Error del decodificador o proceso de GPU perdido: el reproductor sigue por
                     // software y este video deja de componerse desde la GPU.
                     *lock(&p.gpu_frame) = None;
@@ -546,6 +568,7 @@ impl Inner {
     fn to_gpu(&self, p: &Arc<Player>, m: ToGpu) {
         let sent = p.gpu_ok && self.gpu().is_some_and(|g| g.video(m));
         if !sent {
+            left_gpu("no se pudo enviar al proceso de GPU");
             *lock(&p.gpu_frame) = None;
             p.gpu_active.store(false, Ordering::Release);
             if let Some(proc) = &*lock(&p.process) {
@@ -616,6 +639,7 @@ impl MediaHub {
         }
         for p in players.into_iter().filter(|p| !p.gpu_only.load(Ordering::Acquire)) {
             if lock(&p.gpu_frame).take().is_some() || p.gpu_active.swap(false, Ordering::AcqRel) {
+                left_gpu("la ventana dejo de componer por GPU");
                 if let Some(g) = self.inner.gpu() {
                     g.video(ToGpu::VideoClose { stream: p.key });
                 }
@@ -638,7 +662,17 @@ impl MediaHub {
             let want = composited(p.page, p.id);
             let active = p.gpu_active.load(Ordering::Acquire);
             if want == active {
+                *lock(&p.gpu_unwanted) = None;
                 continue;
+            }
+            // Dejar la GPU solo si dura: un instante sin componerse (un repintado, la ventana
+            // esperando una superficie) no pasa el video a software, que se ve como un parpadeo.
+            if active {
+                let mut since = lock(&p.gpu_unwanted);
+                if since.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(1) {
+                    continue;
+                }
+                *since = None;
             }
             let mut last = lock(&p.gpu_switched);
             if last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
@@ -652,6 +686,7 @@ impl MediaHub {
                     let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
                 }
             } else {
+                left_gpu("no se ve en una ventana por GPU");
                 *lock(&p.gpu_frame) = None;
                 p.gpu_active.store(false, Ordering::Release);
                 if let Some(g) = self.inner.gpu() {
@@ -787,6 +822,7 @@ impl MediaHub {
             gpu_frame: Mutex::new(None),
             gpu_active: AtomicBool::new(false),
             gpu_only: AtomicBool::new(false),
+            gpu_unwanted: Mutex::new(None),
             gpu_switched: Mutex::new(Some(Instant::now())),
         });
         {
@@ -839,6 +875,7 @@ impl MediaHub {
             gpu_frame: Mutex::new(None),
             gpu_active: AtomicBool::new(false),
             gpu_only: AtomicBool::new(false),
+            gpu_unwanted: Mutex::new(None),
             gpu_switched: Mutex::new(Some(Instant::now())),
         });
         {

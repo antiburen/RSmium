@@ -243,14 +243,16 @@ impl Gpu {
 
     fn present(&mut self, surface: u32, width: u32, height: u32, full: bool, damage: &[Rect], videos: &[VideoLayer]) -> std::io::Result<()> {
         let Some(s) = self.surfaces.get_mut(&surface) else { return Ok(()) };
+        // Sin los pixeles de este tamano no se toca nada: redimensionar antes dejaria en pantalla
+        // memoria sin iniciar.
+        let Some((shm, pw, ph)) = &s.pixels else { return Ok(()) };
+        if (*pw, *ph) != (width, height) {
+            return Ok(());
+        }
         if (s.width, s.height) != (width, height) {
             s.producer.resize(width, height)?;
             s.content = self.device.create_texture(width, height)?;
             (s.width, s.height, s.stale) = (width, height, true);
-        }
-        let Some((shm, pw, ph)) = &s.pixels else { return Ok(()) };
-        if (*pw, *ph) != (width, height) {
-            return Ok(());
         }
         let full = s.stale || full || damage.len() > MAX_GPU_DAMAGE;
         let rects: Vec<Rect> = if full { vec![Rect::new(0, 0, width as i32, height as i32)] } else { damage.iter().filter_map(|r| r.clip(width, height)).collect() };

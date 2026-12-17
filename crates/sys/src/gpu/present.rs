@@ -26,7 +26,10 @@ const IID_IDCOMPOSITIONDEVICE: GUID = guid(0xc37ea93a, 0xe7aa, 0x450d, [0xb1, 0x
 const DXGI_USAGE_RENDER_TARGET_OUTPUT: u32 = 0x20;
 const DXGI_SCALING_STRETCH: u32 = 0;
 const DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL: u32 = 3;
-const DXGI_ALPHA_MODE_PREMULTIPLIED: u32 = 1;
+/// El contenido de la ventana es opaco: lo que el compositor deje transparente (la caja de un
+/// video sin fotograma) se ve negro, nunca lo que hay detras del visual (lo que la ventana
+/// pinto por GDI antes: otra pagina, otra pestana).
+const DXGI_ALPHA_MODE_IGNORE: u32 = 3;
 
 #[repr(C)]
 struct SWAP_CHAIN_DESC1 {
@@ -80,7 +83,7 @@ fn swap_desc(width: u32, height: u32) -> io::Result<SWAP_CHAIN_DESC1> {
         BufferCount: 2,
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-        AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
         Flags: 0,
     })
 }
