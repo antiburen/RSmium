@@ -18,7 +18,7 @@ codec-vp9 vectores 303
 
 # Suites de Khronos de WebGL por la API, en WARP (crates/webapi/tests/webgl_cts.rs): comprobaciones
 # superadas y archivos sin fallos.
-webgl-khronos comprobaciones 38487
-webgl-khronos archivos 551
-webgl2-khronos comprobaciones 36019
-webgl2-khronos archivos 655
+webgl-khronos comprobaciones 43865
+webgl-khronos archivos 560
+webgl2-khronos comprobaciones 49073
+webgl2-khronos archivos 687

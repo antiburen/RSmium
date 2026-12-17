@@ -257,8 +257,7 @@ impl State {
     }
 
     pub(super) fn check_read_pixels_v2(&self, format: u32, ty: u32) -> R<()> {
-        let known_format =
-            matches!(format, RGBA | RGB | ALPHA | RED | RG | RGBA_INTEGER | RGB_INTEGER | RED_INTEGER | RG_INTEGER | LUMINANCE | LUMINANCE_ALPHA);
+        let known_format = matches!(format, RGBA | RGB | ALPHA | RED | RG | RGBA_INTEGER | RGB_INTEGER | RED_INTEGER | RG_INTEGER);
         check(known_format && formats2::known_type(ty) && ty != UNSIGNED_INT_24_8 && ty != FLOAT_32_UNSIGNED_INT_24_8_REV, GlError::InvalidEnum)?;
         let canon = self.read_pixels_format().ok_or(GlError::InvalidOperation)?;
         let st = self.read_format().map(|x| x.0);
@@ -480,6 +479,31 @@ impl State {
     /// Comprobaciones de dibujo de WebGL 2: bloques de uniformes con buffer y atributos del tipo
     /// que pide el sombreador.
     pub(super) fn check_draw_v2(&self, lp: &LinkedProgram) -> R<()> {
+        // Muestreadores contra el tipo de la textura enlazada (WebGL 2: si no casan, error).
+        for (leaf, u) in lp.prog.uniforms.iter().enumerate() {
+            let Kind::Sampler(s) = u.var.ty.kind else { continue };
+            if u.slot_vs.is_none() && u.slot_fs.is_none() {
+                continue;
+            }
+            let slot = dim_slot(s.dim);
+            for unit in lp.samplers.get(leaf).into_iter().flatten() {
+                let Some(t) = self.units.get(*unit as usize).and_then(|x| x[slot].clone()) else { continue };
+                let t = t.borrow();
+                let Some(b) = t.levels.get(t.base_level as usize).and_then(|l| l[0]) else { continue };
+                let cmode = match self.v2.unit_samplers.get(*unit as usize).cloned().flatten() {
+                    Some(so) => so.borrow().compare_mode,
+                    None => t.compare_mode,
+                };
+                let class = storage_class(b.storage);
+                let ok = match (s.scalar, s.shadow) {
+                    (Scalar::Int, _) => class == Class::Int,
+                    (Scalar::Uint, _) => class == Class::Uint,
+                    (_, true) => class == Class::Depth && cmode == COMPARE_REF_TO_TEXTURE,
+                    (_, false) => !matches!(class, Class::Int | Class::Uint) && !(class == Class::Depth && cmode == COMPARE_REF_TO_TEXTURE),
+                };
+                check(ok, GlError::InvalidOperation)?;
+            }
+        }
         for (k, b) in lp.prog.blocks.iter().enumerate() {
             let binding = *lp.block_bindings.get(k).unwrap_or(&0) as usize;
             let ib = self.v2.uniform_bindings.get(binding).and_then(|x| x.as_ref()).ok_or(GlError::InvalidOperation)?;

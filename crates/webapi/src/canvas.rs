@@ -622,6 +622,10 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
             if w == 0 || h == 0 {
                 return Err(dom_err(cx, rt, "InvalidStateError", &format!("Failed to execute '{what}': The image argument is a canvas element with a width or height of 0.")));
             }
+            // Lienzo WebGL: su dibujo (el lienzo WebGL nunca queda contaminado).
+            if let Some(b) = crate::webgl::canvas_snapshot(cx, rt, v)? {
+                return Ok(Source::Image(b, true));
+            }
             let s = cx.cv.elements.borrow().get(&n).cloned();
             return Ok(match s.map(|s| (s.borrow().snapshot(), s.borrow().origin_clean)) {
                 Some((Some(b), clean)) => Source::Image(b, clean),

@@ -35,9 +35,11 @@ use std::rc::Rc;
 mod exts;
 mod methods;
 mod params;
+mod upload;
 mod v2;
 
 use params::get_parameter;
+use upload::*;
 
 /// Bytes de ordenes pendientes a partir de los que se envian sin esperar al final de la tarea.
 const FLUSH_BYTES: usize = 8 << 20;
@@ -75,6 +77,11 @@ pub trait WebGlBackend {
     fn reset(&mut self) -> bool;
     /// Bytes de un buffer por su serie (`getBufferSubData`), tras ejecutar lo enviado.
     fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>> {
+        None
+    }
+    /// Imagen actual del lienzo por defecto sin presentarla (no se borra): para usar el lienzo
+    /// como fuente de una imagen en la misma tarea en que se dibujo.
+    fn peek_frame(&mut self) -> Option<GlPixels> {
         None
     }
 }
@@ -136,6 +143,12 @@ impl WebGlBackend for RemoteGl {
         Some(out)
     }
     fn frame(&mut self) -> Option<GlPixels> {
+        let out = self.peek_frame();
+        // Cierra la presentacion (borra si no se preserva).
+        let _ = self.ask(&remote::Request::Frame { y: u32::MAX, h: 0, last: true });
+        out
+    }
+    fn peek_frame(&mut self) -> Option<GlPixels> {
         let mut out: Option<GlPixels> = None;
         let mut y = 0u32;
         loop {
@@ -158,8 +171,6 @@ impl WebGlBackend for RemoteGl {
                 _ => return None,
             }
         }
-        // Cierra la presentacion (borra si no se preserva).
-        let _ = self.ask(&remote::Request::Frame { y: u32::MAX, h: 0, last: true });
         out
     }
     fn reset(&mut self) -> bool {
@@ -256,6 +267,8 @@ pub(crate) struct GlCtx {
     height: u32,
     /// Lo de WebGL 2 que solo vive en el renderer (sincronizacion, consultas, retroalimentacion).
     x2: v2::Extra,
+    /// Ultima imagen presentada (lo que se ve del lienzo).
+    shown: Option<crate::Bitmap>,
 }
 
 fn ctx_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
@@ -373,6 +386,7 @@ pub(crate) fn get_context(cx: &Cx, rt: &mut Runtime, n: NodeId, el: Value, exist
         width: w,
         height: h,
         x2: v2::Extra::default(),
+        shown: None,
     };
     if g.call(Cmd::Init { attrs, width: w, height: h }).is_err() {
         return Ok(Value::NULL);
@@ -387,6 +401,25 @@ pub(crate) fn get_context(cx: &Cx, rt: &mut Runtime, n: NodeId, el: Value, exist
     cx.slot_set(rt, el, "ctx", o)?;
     cx.slot_set(rt, el, "mode", Value::number(my_mode))?;
     Ok(o)
+}
+
+/// Imagen de un `<canvas>` con contexto WebGL como fuente (`drawImage`, `texImage2D`...): el
+/// dibujo de esta tarea si lo hay (sin presentarlo) y si no lo que se ve. `None`: no es WebGL.
+pub(crate) fn canvas_snapshot(cx: &Cx, rt: &mut Runtime, el: Value) -> Res<Option<crate::Bitmap>> {
+    let ctx = cx.slot_get(rt, el, "ctx")?;
+    let Some(d) = ctx_of(cx, rt, ctx) else { return Ok(None) };
+    Ok(with(cx, d, |g| {
+        if g.lost {
+            return None;
+        }
+        if g.dirty {
+            g.send();
+            let p = g.backend.as_mut().and_then(|b| b.peek_frame())?;
+            return to_bitmap(&p, g.attrs);
+        }
+        g.shown.clone()
+    })
+    .flatten())
 }
 
 /// Contexto de `this`, con el tamano del lienzo al dia.
@@ -441,6 +474,7 @@ pub(crate) fn flush(cx: &Cx, rt: &mut Runtime) {
         let Some((Some(n), frame, newly_lost)) = out else { continue };
         if let Some((p, attrs)) = frame {
             let bmp = to_bitmap(&p, attrs);
+            with(cx, d, |g| g.shown = bmp.clone());
             cx.with_host(|h, doc| h.canvas_frame(doc, n, bmp));
         }
         if newly_lost {
@@ -969,226 +1003,6 @@ fn vertex_attrib(cx: &Cx, rt: &mut Runtime, call: &CallInfo, n: usize, vector: b
 }
 
 // ---- texturas ----
-
-/// Reempaqueta filas con alineacion de `UNPACK_ALIGNMENT` a filas seguidas, volteando si hace
-/// falta. `None` si los datos no alcanzan.
-fn unpack_rows(src: &[u8], row: usize, h: usize, align: usize, flip: bool) -> Option<Vec<u8>> {
-    if h == 0 || row == 0 {
-        return Some(Vec::new());
-    }
-    let stride = row.div_ceil(align) * align;
-    let need = stride.checked_mul(h - 1)?.checked_add(row)?;
-    if src.len() < need {
-        return None;
-    }
-    let mut out = Vec::with_capacity(row * h);
-    for y in 0..h {
-        let sy = if flip { h - 1 - y } else { y };
-        out.extend_from_slice(&src[sy * stride..sy * stride + row]);
-    }
-    Some(out)
-}
-
-/// RGBA8 sin premultiplicar (filas de arriba abajo) al formato y tipo pedidos, filas de abajo
-/// arriba salvo con `UNPACK_FLIP_Y_WEBGL`... Las imagenes del DOM tienen la fila 0 arriba: GL
-/// la toma como la fila 0 de la textura (t = 0), igual que los navegadores.
-fn convert_rgba(rgba: &[u8], w: usize, h: usize, format: u32, ty: u32, flip: bool, premultiply: bool) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    for y in 0..h {
-        let sy = if flip { h - 1 - y } else { y };
-        for p in rgba.get(sy * w * 4..(sy + 1) * w * 4)?.as_chunks::<4>().0 {
-            let a = p[3];
-            let pm = |c: u8| if premultiply { ((c as u32 * a as u32 + 127) / 255) as u8 } else { c };
-            let (r, g, b) = (pm(p[0]), pm(p[1]), pm(p[2]));
-            let lum = r;
-            match (format, ty) {
-                (RGBA, UNSIGNED_BYTE) => out.extend_from_slice(&[r, g, b, a]),
-                (RGB, UNSIGNED_BYTE) => out.extend_from_slice(&[r, g, b]),
-                (LUMINANCE_ALPHA, UNSIGNED_BYTE) => out.extend_from_slice(&[lum, a]),
-                (LUMINANCE, UNSIGNED_BYTE) => out.push(lum),
-                (ALPHA, UNSIGNED_BYTE) => out.push(a),
-                (RGB, UNSIGNED_SHORT_5_6_5) => out.extend_from_slice(&((((r as u16) >> 3) << 11 | ((g as u16) >> 2) << 5 | (b as u16) >> 3).to_le_bytes())),
-                (RGBA, UNSIGNED_SHORT_4_4_4_4) => {
-                    out.extend_from_slice(&((((r as u16) >> 4) << 12 | ((g as u16) >> 4) << 8 | ((b as u16) >> 4) << 4 | (a as u16) >> 4).to_le_bytes()))
-                }
-                (RGBA, UNSIGNED_SHORT_5_5_5_1) => {
-                    out.extend_from_slice(&((((r as u16) >> 3) << 11 | ((g as u16) >> 3) << 6 | ((b as u16) >> 3) << 1 | (a as u16) >> 7).to_le_bytes()))
-                }
-                (_, FLOAT) => {
-                    let c = [r, g, b, a].map(|v| v as f32 / 255.0);
-                    let pick: &[f32] = match format {
-                        RGBA => &c,
-                        RGB => &c[..3],
-                        LUMINANCE_ALPHA => &[c[0], c[3]],
-                        LUMINANCE => &c[..1],
-                        _ => &c[3..],
-                    };
-                    for v in pick {
-                        out.extend_from_slice(&v.to_le_bytes());
-                    }
-                }
-                (_, HALF_FLOAT_OES) => {
-                    let c = [r, g, b, a].map(|v| half(v as f32 / 255.0));
-                    let pick: &[u16] = match format {
-                        RGBA => &c,
-                        RGB => &c[..3],
-                        LUMINANCE_ALPHA => &[c[0], c[3]],
-                        LUMINANCE => &c[..1],
-                        _ => &c[3..],
-                    };
-                    for v in pick {
-                        out.extend_from_slice(&v.to_le_bytes());
-                    }
-                }
-                _ => return None,
-            }
-        }
-    }
-    Some(out)
-}
-
-/// Real de 32 bits a 16 (para valores de 0 a 1).
-fn half(v: f32) -> u16 {
-    if v <= 0.0 {
-        return 0;
-    }
-    let bits = v.to_bits();
-    let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-    let man = (bits >> 13) & 0x3ff;
-    if exp <= 0 {
-        return 0;
-    }
-    ((exp as u32) << 10 | man) as u16
-}
-
-/// Tipo de vista que exige cada `type` de una subida.
-fn view_matches(view: &str, ty: u32) -> bool {
-    match ty {
-        UNSIGNED_BYTE => matches!(view, "Uint8Array" | "Uint8ClampedArray"),
-        UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 | HALF_FLOAT_OES | UNSIGNED_SHORT => view == "Uint16Array",
-        FLOAT => view == "Float32Array",
-        UNSIGNED_INT | UNSIGNED_INT_24_8_WEBGL => view == "Uint32Array",
-        _ => false,
-    }
-}
-
-/// `texImage2D` y `texSubImage2D` en sus dos formas.
-fn tex_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo, sub: bool) -> HostResult {
-    let what = if sub { "texSubImage2D" } else { "texImage2D" };
-    let d = this(cx, rt, call)?;
-    let argc = call.args.len();
-    let (full, base) = if sub { (argc >= 9, 4) } else { (argc >= 9, 3) };
-    if argc < 6 {
-        return Err(cx.type_error(rt, &format!("Failed to execute '{what}' on 'WebGLRenderingContext': 6 arguments required, but only {argc} present.")));
-    }
-    let target = a_u32(cx, rt, call, 0)?;
-    let level = a_i32(cx, rt, call, 1)?;
-    let (x, y, internal) = if sub { (a_i32(cx, rt, call, 2)?, a_i32(cx, rt, call, 3)?, 0) } else { (0, 0, a_u32(cx, rt, call, 2)?) };
-    let (flip, premul, align) = with(cx, d, |g| (g.st.unpack_flip_y, g.st.unpack_premultiply, g.st.unpack_alignment)).unwrap_or((false, false, 4));
-    let err = |cx: &Cx, e: GlError| {
-        with(cx, d, |g| {
-            if !g.lost {
-                g.set_error(e)
-            }
-        });
-        UNDEF
-    };
-    let (w, h, format, ty, data): (i32, i32, u32, u32, Option<Vec<u8>>);
-    if full {
-        w = a_i32(cx, rt, call, base)?;
-        h = a_i32(cx, rt, call, base + 1)?;
-        let o = if sub { base + 2 } else { base + 3 };
-        if !sub && a_i32(cx, rt, call, base + 2)? != 0 {
-            return err(cx, GlError::InvalidValue);
-        }
-        format = a_u32(cx, rt, call, o)?;
-        ty = a_u32(cx, rt, call, o + 1)?;
-        let pv = call.arg(o + 2);
-        data = if pv.is_nullish() {
-            if sub {
-                return Err(cx.type_error(rt, &format!("Failed to execute '{what}' on 'WebGLRenderingContext': parameter 9 is not of type 'ArrayBufferView'.")));
-            }
-            None
-        } else {
-            let Some((view, bytes)) = view_bytes(rt, pv) else {
-                return Err(cx.type_error(rt, &format!("Failed to execute '{what}' on 'WebGLRenderingContext': parameter is not of type 'ArrayBufferView'.")));
-            };
-            if view == "ArrayBuffer" {
-                return Err(cx.type_error(rt, &format!("Failed to execute '{what}' on 'WebGLRenderingContext': parameter is not of type 'ArrayBufferView'.")));
-            }
-            let Some(tb) = gl::formats::texel_bytes(format, ty) else { return err(cx, GlError::InvalidEnum) };
-            if !view_matches(view, ty) {
-                return err(cx, GlError::InvalidOperation);
-            }
-            if w < 0 || h < 0 {
-                return err(cx, GlError::InvalidValue);
-            }
-            let row = tb as usize * w as usize;
-            match unpack_rows(&bytes, row, h as usize, align as usize, flip) {
-                Some(mut v) => {
-                    if premul && ty == UNSIGNED_BYTE && matches!(format, RGBA | LUMINANCE_ALPHA) {
-                        let c = if format == RGBA { 4 } else { 2 };
-                        for p in v.chunks_exact_mut(c) {
-                            let a = p[c - 1] as u32;
-                            for x in &mut p[..c - 1] {
-                                *x = ((*x as u32 * a + 127) / 255) as u8;
-                            }
-                        }
-                    }
-                    Some(v)
-                }
-                None => return err(cx, GlError::InvalidOperation),
-            }
-        };
-    } else {
-        let o = if sub { 4 } else { 3 };
-        format = a_u32(cx, rt, call, o)?;
-        ty = a_u32(cx, rt, call, o + 1)?;
-        let src = call.arg(o + 2);
-        let px: Option<(u32, u32, Vec<u8>)> = if let Some(id) = crate::canvas::image_data_of(cx, rt, src)? {
-            Some(id)
-        } else {
-            match crate::canvas::source_bitmap(cx, rt, src, what)? {
-                Some((b, clean)) => {
-                    if !clean {
-                        return Err(dom_err(
-                            cx,
-                            rt,
-                            "SecurityError",
-                            &format!(
-                                "Failed to execute '{what}' on 'WebGLRenderingContext': The image element contains cross-origin data, and may not be loaded."
-                            ),
-                        ));
-                    }
-                    let rgba = b.read_rgba(0, 0, b.width, b.height);
-                    Some((b.width, b.height, rgba))
-                }
-                None => None,
-            }
-        };
-        let Some((sw, sh, rgba)) = px else { return UNDEF };
-        if gl::formats::texel_bytes(format, ty).is_none() {
-            return err(cx, GlError::InvalidEnum);
-        }
-        w = sw as i32;
-        h = sh as i32;
-        match convert_rgba(&rgba, sw as usize, sh as usize, format, ty, flip, premul) {
-            Some(v) => data = Some(v),
-            None => return err(cx, GlError::InvalidOperation),
-        }
-    }
-    let cmd = if sub {
-        Cmd::TexSubImage2D { target, level, x, y, width: w, height: h, format, ty, data: data.unwrap_or_default() }
-    } else {
-        Cmd::TexImage2D { target, level, internal, width: w, height: h, format, ty, data }
-    };
-    with(cx, d, |g| {
-        if !g.lost {
-            let _ = g.call(cmd);
-        }
-    });
-    UNDEF
-}
 
 // ---- lectura de pixeles ----
 

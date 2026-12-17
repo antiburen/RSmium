@@ -220,3 +220,49 @@ fn hidden_unless_enabled() {
         "const c = document.createElement('canvas'); eq(c.getContext('webgl2'), null); eq('WebGL2RenderingContext' in window, false); assert(c.getContext('webgl') instanceof WebGLRenderingContext);",
     );
 }
+
+/// Regresion: buffers de pixeles en lectura y subida, lo de fuera del destino sin tocar,
+/// combinaciones de `PACK_*` imposibles y muestreadores de un tipo distinto de la textura.
+#[test]
+fn pixel_buffers_bounds_and_sampler_types() {
+    let (mut w, _) = gl2_window();
+    let script = format!(
+        "{PROGRAM}{}",
+        r#"
+        gl.clearColor(1, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+        // Lectura a un buffer de pixeles, con un pixel fuera del lienzo que no se toca.
+        const pb = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pb);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, new Uint8Array([9,9,9,9, 9,9,9,9]), gl.STATIC_READ);
+        gl.readPixels(15, 0, 2, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+        eq(gl.getError(), gl.NO_ERROR);
+        const out = new Uint8Array(8); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out);
+        eq(Array.from(out).join(), '255,0,0,255,9,9,9,9');
+        gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+        eq(gl.getError(), gl.INVALID_OPERATION, 'buffer pequeno');
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        // PACK_ROW_LENGTH menor que el ancho mas lo saltado.
+        gl.pixelStorei(gl.PACK_ROW_LENGTH, 1); gl.pixelStorei(gl.PACK_SKIP_PIXELS, 1);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(64));
+        eq(gl.getError(), gl.INVALID_OPERATION, 'combinacion imposible');
+        gl.pixelStorei(gl.PACK_ROW_LENGTH, 0); gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0);
+        // Subida desde un buffer de pixeles y muestreo.
+        const ub = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, ub);
+        gl.bufferData(gl.PIXEL_UNPACK_BUFFER, new Uint8Array([0, 0, 0, 0, 0, 255, 0, 255]), gl.STATIC_DRAW);
+        const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, 4);
+        eq(gl.getError(), gl.NO_ERROR);
+        gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        prog('#version 300 es\nlayout(location = 0) in vec2 p;\nvoid main() { gl_Position = vec4(p, 0.0, 1.0); }',
+             '#version 300 es\nprecision highp float;\nuniform sampler2D s;\nout vec4 o;\nvoid main() { o = texture(s, vec2(0.5)); }');
+        quad();
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        eq(px(8, 8), '0,255,0,255');
+        // Una textura entera en un muestreador de reales: error al dibujar.
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8UI, 1, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, null);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        eq(gl.getError(), gl.INVALID_OPERATION, 'tipo de textura');
+        "#
+    );
+    check(&mut w, &script);
+}

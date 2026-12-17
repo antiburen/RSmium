@@ -29,15 +29,14 @@ y de comparación, bloques de uniformes, `copyBufferSubData` y `getBufferSubData
 `readPixels` de formatos enteros y reales con `PACK_*`, consultas y sincronización. **Oculto por defecto** hasta que
 pase el 90 % de su suite y se vea como en Chrome: `getContext('webgl2')` da null salvo con `--webgl2` (o el ajuste de
 las pruebas). Con él, three.js (r149) usa WebGL 2 y su escena contra Chrome queda con las 64 medias a 1 nivel. Suite de Khronos de WebGL 2 por la API (WARP):
-54,7 % de las comprobaciones (36 019 de 65 879) y 655 de 1 175 archivos sin fallos; lo que más falta está en
-`textures` (38 %: subidas desde lienzos WebGL y formatos con fuentes del DOM), `uniforms`, `transform_feedback` y
-`reading`. La de WebGL 1 da 86,8 % de 44 349 comprobaciones y 551 de 734 archivos sin fallos, lo mismo que la
-versión publicada (el 95,1 % anterior contaba menos archivos terminados; lo que falla de más es
-`textures/webgl_canvas` y `tex-image-and-sub-image-2d-with-array-buffer-view`). Mínimos de las dos en
+74,8 % de las comprobaciones (49 073 de 65 602) y 687 de 1 175 archivos sin fallos; lo que más falta está en
+`textures` (sobre todo archivos que no terminan, ver abajo) y `transform_feedback` (no soportado). La de WebGL 1 da 98,9 % de 44 349 comprobaciones y 560 de 734 archivos sin fallos (lienzos WebGL como fuente de
+imágenes y premultiplicación de los tipos empaquetados arreglados). En las dos, cerca de 340 archivos de texturas no
+terminan porque el arnés de `rsm-webapi` no tiene lienzo 2D ni decodificador de imágenes. Mínimos de las dos en
 `pruebas/minimos.txt` (`cargo x suites`, carpeta en `WEBGL_CTS_DIR`).
 
 Sin soporte en WebGL 2: retroalimentación de transformaciones (`beginTransformFeedback` da `INVALID_OPERATION`),
-buffers de píxeles (`PIXEL_PACK`/`UNPACK_BUFFER`), texturas comprimidas, subir datos a texturas de profundidad e
+texturas comprimidas, subir datos a texturas de profundidad e
 imágenes del DOM a texturas 3D, `blitFramebuffer` de profundidad y plantilla y con filtro lineal al escalar; las
 consultas de oclusión dicen si hubo algún dibujo (no cuentan muestras).
 

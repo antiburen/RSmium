@@ -341,8 +341,37 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
         return err(cx, d, GlError::InvalidValue);
     }
     let data: Option<Vec<u8>> = if src.as_number().is_some() && !short {
-        // Desde un buffer de pixeles: no soportado (sin buffer enlazado es un error de todos modos).
-        return err(cx, d, GlError::InvalidOperation);
+        // Desde el buffer de pixeles enlazado, a partir del desplazamiento.
+        if !pbo {
+            return err(cx, d, GlError::InvalidOperation);
+        }
+        let off = a_i64(cx, rt, call, src_i)?;
+        if off < 0 {
+            return err(cx, d, GlError::InvalidValue);
+        }
+        if u.flip || u.premul {
+            return err(cx, d, GlError::InvalidOperation);
+        }
+        if !formats2::known_format(format) || !formats2::known_type(ty) {
+            return err(cx, d, GlError::InvalidEnum);
+        }
+        let Some(tb) = formats2::texel_bytes(format, ty) else { return err(cx, d, GlError::InvalidOperation) };
+        let bytes = with(cx, d, |g| {
+            let (serial, size) = g.st.v2.bound.get(&PIXEL_UNPACK_BUFFER).map(|b| (b.borrow().track.serial, b.borrow().size as u64))?;
+            if off as u64 > size || !g.send() {
+                return None;
+            }
+            if off as u64 == size {
+                return Some(Vec::new());
+            }
+            g.backend.as_mut().and_then(|be| be.read_buffer(serial, off as u32, (size - off as u64) as u32))
+        })
+        .flatten();
+        let Some(bytes) = bytes else { return err(cx, d, GlError::InvalidOperation) };
+        match unpack_box(&bytes, tb as usize, w as usize, h as usize, depth as usize, &Unpack { flip: false, premul: false, ..u }) {
+            Some(v) => Some(v),
+            None => return err(cx, d, GlError::InvalidOperation),
+        }
     } else if src.is_nullish() {
         if sub || short {
             return Err(cx.type_error(rt, &format!("Failed to execute '{what}' on 'WebGL2RenderingContext': parameter is not of type 'ArrayBufferView'.")));
@@ -364,6 +393,10 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
         if three && (u.flip || u.premul) {
             return err(cx, d, GlError::InvalidOperation);
         }
+        // Combinaciones de desempaquetado imposibles.
+        if (u.row_length > 0 && u.row_length < w as usize + u.skip_pixels) || (three && u.image_height > 0 && u.image_height < h as usize + u.skip_rows) {
+            return err(cx, d, GlError::InvalidOperation);
+        }
         let bytes = rt.buffer_bytes(src).map(<[u8]>::to_vec).unwrap_or_default();
         let off = if call.args.len() > src_i + 1 { to_u32(cx, rt, call.arg(src_i + 1))? as usize * elem_bytes(view) } else { 0 };
         if off > bytes.len() {
@@ -372,6 +405,9 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
         let Some(tb) = formats2::texel_bytes(format, ty) else { return err(cx, d, GlError::InvalidOperation) };
         match unpack_box(&bytes[off..], tb as usize, w as usize, h as usize, depth as usize, &u) {
             Some(mut v) => {
+                if u.premul {
+                    premultiply_packed(&mut v, ty);
+                }
                 if u.premul && ty == UNSIGNED_BYTE && matches!(format, RGBA | LUMINANCE_ALPHA) {
                     let c = if format == RGBA { 4 } else { 2 };
                     for p in v.chunks_exact_mut(c) {
@@ -534,17 +570,33 @@ fn read_pixels2(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let ty = a_u32(cx, rt, call, 5)?;
     let dst = call.arg(6);
     let pbo = with(cx, d, |g| g.st.v2.bound.contains_key(&PIXEL_PACK_BUFFER)).unwrap_or(false);
-    if dst.as_number().is_some() {
-        // A un buffer de pixeles: no soportado.
-        return err(cx, d, GlError::InvalidOperation);
-    }
-    let Some(view) = rt.typed_array_type(dst) else {
-        return Err(cx.type_error(rt, "Failed to execute 'readPixels' on 'WebGL2RenderingContext': parameter 7 is not of type 'ArrayBufferView'."));
+    // A un buffer de pixeles (`PIXEL_PACK_BUFFER`) con un desplazamiento, o a una vista.
+    let pbo_off = if dst.as_number().is_some() { Some(a_i64(cx, rt, call, 6)?) } else { None };
+    let view = match pbo_off {
+        Some(off) => {
+            if !pbo {
+                return err(cx, d, GlError::InvalidOperation);
+            }
+            if off < 0 {
+                return err(cx, d, GlError::InvalidValue);
+            }
+            ""
+        }
+        None => {
+            let Some(view) = rt.typed_array_type(dst) else {
+                return Err(cx.type_error(rt, "Failed to execute 'readPixels' on 'WebGL2RenderingContext': parameter 7 is not of type 'ArrayBufferView'."));
+            };
+            if pbo {
+                return err(cx, d, GlError::InvalidOperation);
+            }
+            view
+        }
     };
-    if pbo {
-        return err(cx, d, GlError::InvalidOperation);
-    }
-    let dst_off = if call.args.len() > 7 { to_u32(cx, rt, call.arg(7))? as usize * elem_bytes(view) } else { 0 };
+    let dst_off = match pbo_off {
+        Some(o) => o as usize,
+        None if call.args.len() > 7 => to_u32(cx, rt, call.arg(7))? as usize * elem_bytes(view),
+        None => 0,
+    };
     let res = with(cx, d, |g| {
         if g.lost {
             return None;
@@ -553,36 +605,60 @@ fn read_pixels2(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             g.set_error(e);
             return None;
         }
-        if !view_matches2(view, ty) {
+        if !view.is_empty() && !view_matches2(view, ty) {
             g.set_error(GlError::InvalidOperation);
             return None;
         }
         let tb = formats2::texel_bytes(format, ty)? as usize;
         let p = |k: u32| g.st.v2.pixel_store.get(&k).copied().unwrap_or(0).max(0) as usize;
         let (row_len, skip_rows, skip_px) = (p(PACK_ROW_LENGTH), p(PACK_SKIP_ROWS), p(PACK_SKIP_PIXELS));
+        if row_len > 0 && row_len < w as usize + skip_px {
+            g.set_error(GlError::InvalidOperation);
+            return None;
+        }
         let row = w as usize * tb;
         let row_px = if row_len > 0 { row_len } else { w as usize };
         let align = g.st.pack_alignment as usize;
         let stride = (row_px * tb).div_ceil(align) * align;
         let start = skip_rows * stride + skip_px * tb;
         let need = if h == 0 || w == 0 { 0 } else { start + stride * (h as usize - 1) + row };
+        let pack = g.st.v2.bound.get(&PIXEL_PACK_BUFFER).filter(|_| pbo_off.is_some()).map(|b| (b.borrow().track.serial, b.borrow().size as u64));
+        let pack_serial = match pack {
+            Some((_, size)) if dst_off as u64 + need as u64 > size => {
+                g.set_error(GlError::InvalidOperation);
+                return None;
+            }
+            Some((serial, _)) => Some(serial),
+            None => None,
+        };
         if !g.send() {
             return None;
         }
         let st = g.st.read_format().map(|r| r.0)?;
         let no_alpha = g.st.read_framebuffer.is_none() && !g.attrs.alpha;
         let px = if w == 0 || h == 0 { None } else { g.backend.as_mut().and_then(|b| b.read_pixels(x, y, w as u32, h as u32)) };
-        Some((px, st, row, stride, start, need, no_alpha))
+        let (rw, rh) = g.st.read_size();
+        // Columnas y filas dentro del destino de lectura: lo de fuera no se escribe.
+        let cols = ((x.max(0) as i64 - x as i64) as usize, ((x as i64 + w as i64).min(rw as i64) - x as i64).max(0) as usize);
+        let rows_in = ((y.max(0) as i64 - y as i64) as usize, ((y as i64 + h as i64).min(rh as i64) - y as i64).max(0) as usize);
+        Some((px, st, row, stride, start, need, no_alpha, pack_serial, cols, rows_in, tb))
     })
     .flatten();
-    let Some((px, st, row, stride, start, need, no_alpha)) = res else { return UNDEF };
+    let Some((px, st, row, stride, start, need, no_alpha, pack_serial, cols, rows_in, tb)) = res else { return UNDEF };
+    let copy_row = |dst: &mut [u8], src: &[u8]| {
+        if cols.1 > cols.0 {
+            dst[cols.0 * tb..cols.1 * tb].copy_from_slice(&src[cols.0 * tb..cols.1 * tb]);
+        }
+    };
     if with(cx, d, |g| g.lost).unwrap_or(false) {
         lose(cx, rt, d, false);
         return UNDEF;
     }
-    let len = rt.buffer_bytes(dst).map_or(0, |b| b.len());
-    if dst_off > len || len - dst_off < need {
-        return err(cx, d, GlError::InvalidOperation);
+    if pack_serial.is_none() {
+        let len = rt.buffer_bytes(dst).map_or(0, |b| b.len());
+        if dst_off > len || len - dst_off < need {
+            return err(cx, d, GlError::InvalidOperation);
+        }
     }
     let Some(px) = px else { return UNDEF };
     let Some(mut rows) = storage_to_read(st, &px.data, format, ty) else { return UNDEF };
@@ -599,10 +675,25 @@ fn read_pixels2(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if rows.len() < row * h as usize {
         return UNDEF;
     }
+    if let Some(serial) = pack_serial {
+        // Al buffer: se conserva lo que hay entre filas y se escribe con `bufferSubData`.
+        if need == 0 {
+            return UNDEF;
+        }
+        let Some(mut bytes) = with(cx, d, |g| g.backend.as_mut().and_then(|b| b.read_buffer(serial, dst_off as u32, need as u32))).flatten() else {
+            return UNDEF;
+        };
+        for r in rows_in.0..rows_in.1 {
+            let at = start + r * stride;
+            copy_row(&mut bytes[at..at + row], &rows[r * row..(r + 1) * row]);
+        }
+        run(cx, d, Cmd::BufferSubData { target: PIXEL_PACK_BUFFER, offset: dst_off as u32, data: bytes });
+        return UNDEF;
+    }
     if let Some(out) = rt.buffer_bytes_mut(dst) {
-        for r in 0..h as usize {
+        for r in rows_in.0..rows_in.1 {
             let at = dst_off + start + r * stride;
-            out[at..at + row].copy_from_slice(&rows[r * row..(r + 1) * row]);
+            copy_row(&mut out[at..at + row], &rows[r * row..(r + 1) * row]);
         }
     }
     UNDEF
