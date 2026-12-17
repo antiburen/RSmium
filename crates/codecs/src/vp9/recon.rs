@@ -371,6 +371,10 @@ pub struct Scratch {
 }
 
 impl Scratch {
+    pub fn avx2(&self) -> Option<Avx2> {
+        self.avx2
+    }
+
     pub fn new() -> Scratch {
         Scratch { edge: vec![0; 71 * 71], mid: vec![0; 64 * 71], simd: Ssse3::detect(), avx2: Avx2::detect() }
     }
@@ -482,16 +486,17 @@ fn iadst4(t: &mut [i32; 4]) {
 /// `(x, y)`. Deja `coef` a cero. `eob` es el numero de coeficientes leidos en orden de barrido:
 /// con uno solo y DCT en los dos sentidos el resultado es constante.
 #[allow(clippy::too_many_arguments)]
-pub fn reconstruct(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1024], n: u32, tx_type: u8, lossless: bool, eob: usize) {
+pub fn reconstruct(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1024], n: u32, tx_type: u8, lossless: bool, eob: usize, avx2: Option<Avx2>) {
     match n {
-        2 => recon_n::<4>(p, x, y, coef, tx_type, lossless, eob),
-        3 => recon_n::<8>(p, x, y, coef, tx_type, lossless, eob),
-        4 => recon_n::<16>(p, x, y, coef, tx_type, lossless, eob),
-        _ => recon_n::<32>(p, x, y, coef, tx_type, lossless, eob),
+        2 => recon_n::<4>(p, x, y, coef, tx_type, lossless, eob, None),
+        3 => recon_n::<8>(p, x, y, coef, tx_type, lossless, eob, avx2),
+        4 => recon_n::<16>(p, x, y, coef, tx_type, lossless, eob, avx2),
+        _ => recon_n::<32>(p, x, y, coef, tx_type, lossless, eob, avx2),
     }
 }
 
-fn recon_n<const N: usize>(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1024], tx_type: u8, lossless: bool, eob: usize) {
+#[allow(clippy::too_many_arguments)]
+fn recon_n<const N: usize>(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1024], tx_type: u8, lossless: bool, eob: usize, avx2: Option<Avx2>) {
     let shift = match N {
         4 => 4,
         8 => 5,
@@ -534,6 +539,9 @@ fn recon_n<const N: usize>(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1
     }
     let row_dct = tx_type == DCT_DCT || tx_type == ADST_DCT;
     let col_dct = tx_type == DCT_DCT || tx_type == DCT_ADST;
+    if let Some(a) = avx2 {
+        return recon_x8::<N>(a, dst, stride, coef, row_dct, col_dct, shift);
+    }
     let mut m = [[0i32; N]; N];
     for (i, row) in m.iter_mut().enumerate() {
         let src = &mut coef[i * N..i * N + N];
@@ -553,6 +561,57 @@ fn recon_n<const N: usize>(p: &mut Plane, x: usize, y: usize, coef: &mut [i32; 1
         for i in 0..N {
             let o = i * stride + j;
             dst[o] = clip1(i32::from(dst[o]) + round2(col[i], shift));
+        }
+    }
+}
+
+/// 1D de `N` puntos sobre ocho columnas con AVX2 (`m[k]` son los ocho valores de la posicion `k`).
+fn tx_x8<const N: usize>(a: Avx2, m: &mut [[i32; 8]; N], dct: bool) {
+    use super::txfm_x8::*;
+    let s: &mut [[i32; 8]] = m;
+    match (s.len(), dct) {
+        (8, true) => s.try_into().map_or((), |m| idct8_x8(a, m)),
+        (8, false) => s.try_into().map_or((), |m| iadst8_x8(a, m)),
+        (16, true) => s.try_into().map_or((), |m| idct16_x8(a, m)),
+        (16, false) => s.try_into().map_or((), |m| iadst16_x8(a, m)),
+        _ => s.try_into().map_or((), |m| idct32_x8(a, m)),
+    }
+}
+
+/// [`recon_n`] con AVX2 para 8x8 o mas: filas de ocho en ocho y columnas de ocho en ocho, con
+/// los grupos de filas a cero saltados (su transformada es cero).
+fn recon_x8<const N: usize>(a: Avx2, dst: &mut [u8], stride: usize, coef: &mut [i32; 1024], row_dct: bool, col_dct: bool, shift: u32) {
+    // `t[g][k][l]`: valor `k` de la fila `8g + l` tras la transformada de filas.
+    let mut t = [[[0i32; 8]; N]; 4];
+    let groups = N / 8;
+    for g in 0..groups.min(4) {
+        let rows = &mut coef[g * 8 * N..(g + 1) * 8 * N];
+        if rows.iter().all(|&v| v == 0) {
+            continue;
+        }
+        let tg = &mut t[g];
+        for l in 0..8 {
+            for k in 0..N {
+                tg[k][l] = rows[l * N + k];
+            }
+        }
+        rows.fill(0);
+        tx_x8(a, tg, row_dct);
+    }
+    for h in 0..groups {
+        // `u[k][l]`: fila `k`, columna `8h + l`.
+        let mut u = [[0i32; 8]; N];
+        for k in 0..N {
+            for l in 0..8 {
+                u[k][l] = t[k / 8][8 * h + l][k % 8];
+            }
+        }
+        tx_x8(a, &mut u, col_dct);
+        for (k, row) in u.iter().enumerate() {
+            let d = &mut dst[k * stride + 8 * h..k * stride + 8 * h + 8];
+            for l in 0..8 {
+                d[l] = clip1(i32::from(d[l]) + round2(row[l], shift));
+            }
         }
     }
 }

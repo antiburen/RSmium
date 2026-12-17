@@ -78,6 +78,17 @@ impl<'a> BoolDecoder<'a> {
     #[inline]
     fn fill(&mut self) {
         let mut shift = WINDOW - 8 - (self.count + 8);
+        // Caso normal: los bytes que caben, de una sola lectura de 8.
+        if shift >= 0
+            && let Some(b) = self.data.get(self.pos..).and_then(|d| d.first_chunk::<8>())
+        {
+            let n = (shift >> 3) + 1;
+            let be = u64::from_be_bytes(*b);
+            self.value |= (be >> (64 - 8 * n)) << (shift - 8 * (n - 1));
+            self.count += 8 * n;
+            self.pos += n as usize;
+            return;
+        }
         while shift >= 0 {
             let byte = if self.pos < self.data.len() {
                 let b = self.data[self.pos];

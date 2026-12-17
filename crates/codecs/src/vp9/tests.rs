@@ -277,3 +277,40 @@ fn bench_inter_kernel() {
         println!("bloques de {w}: {best:.2} ns por muestra (2D)");
     }
 }
+
+/// Las transformadas AVX2 dan lo mismo que las escalares con valores de 16 bits (el limite de
+/// 8.7.2 para entradas conformes).
+#[test]
+fn simd_transforms_match_scalar() {
+    use super::{txfm, txfm_x8};
+    let Some(a) = rsm_sys::simd::Avx2::detect() else { return };
+    let mut rng = Rng(0xDEAD_BEEF);
+    let mut val = || ((rng.next() % 4096) as i32 - 2048) * if rng.next().is_multiple_of(8) { 8 } else { 1 };
+    macro_rules! check {
+        ($n:literal, $scalar:path, $simd:path) => {
+            for _ in 0..200 {
+                let mut m = [[0i32; 8]; $n];
+                for row in m.iter_mut() {
+                    for v in row.iter_mut() {
+                        *v = val();
+                    }
+                }
+                let mut expect = m;
+                for l in 0..8 {
+                    let mut col: [i32; $n] = std::array::from_fn(|k| m[k][l]);
+                    $scalar(&mut col);
+                    for k in 0..$n {
+                        expect[k][l] = col[k];
+                    }
+                }
+                $simd(a, &mut m);
+                assert_eq!(m, expect, stringify!($simd));
+            }
+        };
+    }
+    check!(8, txfm::idct8, txfm_x8::idct8_x8);
+    check!(16, txfm::idct16, txfm_x8::idct16_x8);
+    check!(32, txfm::idct32, txfm_x8::idct32_x8);
+    check!(8, txfm::iadst8, txfm_x8::iadst8_x8);
+    check!(16, txfm::iadst16, txfm_x8::iadst16_x8);
+}

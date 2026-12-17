@@ -16,6 +16,7 @@ mod probs;
 mod recon;
 mod tables;
 mod txfm;
+mod txfm_x8;
 
 use bits::{BitReader, BoolDecoder};
 pub use frame::{Frame, Plane};

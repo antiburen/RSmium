@@ -1179,7 +1179,17 @@ impl Tile<'_, '_> {
                             nonzero = eob > 0;
                             if eob > 0 {
                                 let n = (tx_sz + 2) as u32;
-                                recon::reconstruct(&mut self.frame.planes[plane], start_x, start_y, &mut self.coef, n, tx_type, f.h.lossless, eob);
+                                recon::reconstruct(
+                                    &mut self.frame.planes[plane],
+                                    start_x,
+                                    start_y,
+                                    &mut self.coef,
+                                    n,
+                                    tx_type,
+                                    f.h.lossless,
+                                    eob,
+                                    self.scratch.avx2(),
+                                );
                             }
                         }
                     }
