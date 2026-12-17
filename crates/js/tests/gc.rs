@@ -190,3 +190,24 @@ fn fuente_por_bloques() {
         assert_eq!(rt.value_to_string(v).unwrap(), format!("{}|{}|xñandú €", 9000 + 38, 9000 + 8), "{pad}");
     }
 }
+
+#[test]
+fn finalization_registry_limpia_tras_recoger() {
+    // Lo usan aplicaciones de Angular (la portada de Ryanair no arrancaba sin el).
+    let mut rt = runtime();
+    rt.eval(
+        "var log = [], viva = {}; var fr = new FinalizationRegistry(v => log.push(v));
+         (function () { fr.register({}, 'uno'); fr.register({}, 'dos', viva); fr.register(viva, 'viva', viva); const t = {}; fr.register({}, 'tres', t); fr.unregister(t); })();",
+        "t.js",
+    )
+    .unwrap();
+    rt.collect_garbage();
+    rt.run_microtasks().unwrap();
+    assert_eq!(ev_in(&mut rt, "log.sort().join()"), "dos,uno");
+    // El testigo sigue vivo: se puede retirar lo que queda; el objetivo vivo nunca se limpia.
+    assert_eq!(ev_in(&mut rt, "fr.unregister(viva) + ',' + fr.unregister(viva)"), "true,false");
+    rt.collect_garbage();
+    rt.run_microtasks().unwrap();
+    assert_eq!(ev_in(&mut rt, "log.length"), "2");
+    assert_eq!(ev_in(&mut rt, "try { fr.register(viva, viva) } catch (e) { e.name }"), "TypeError");
+}

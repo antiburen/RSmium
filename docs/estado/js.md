@@ -2,9 +2,9 @@
 
 **Resumen:** ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión.
 
-Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 40 193 de 40 299 pruebas aplicables (99,74 %),
+Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 40 241 de 40 347 pruebas aplicables (99,74 %),
 incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior y módulos JSON.
-Contando como fallo las 8 698 omitidas por características no soportadas, 82,03 %. Sin compilación JIT, por seguridad:
+Contando como fallo las 8 650 omitidas por características no soportadas, 82,13 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
 
 `Intl` (ECMA-402): 1 007 de 1 075 pruebas aplicables de `intl402` (93,67 %); contando como fallo las 2 346 omitidas (casi
@@ -30,7 +30,7 @@ No soportado o pendiente:
   y variantes de colación; fuera de latín, griego y cirílico se ordena por punto de código. `Segmenter` no usa diccionarios
   (chino, japonés, tailandés). Zonas: la local, UTC, desplazamientos fijos y unas sesenta zonas IANA cuya regla actual se
   aplica a cualquier fecha; las demás dan RangeError. Sin las mayúsculas propias del turco, azerí y lituano.
-- `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y `ShadowRealm`. Con varios realms: el prototipo de generadores
+- `SharedArrayBuffer`, `Atomics` y `ShadowRealm`. `FinalizationRegistry` limpia en una microtarea tras la recolección. Con varios realms: el prototipo de generadores
   y funciones cuando `prototype` no es un objeto, y el realm de algunos errores de constructores derivados.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
 - RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
