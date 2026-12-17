@@ -331,6 +331,19 @@ fn body_value(cx: &Cx, rt: &mut Runtime, this: Value, bytes: &[u8], how: u8) -> 
 fn consume(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
     let Some(d) = cx.obj_data(rt, call.this).filter(|&d| body_of(cx, d).is_some()) else { return Err(cx.type_error(rt, "Illegal invocation")) };
     let (body, used) = body_of(cx, d).unwrap_or((Body::None, false));
+    if !used && cx.slot_get(rt, call.this, "streamTaken")? == Value::TRUE {
+        // Alguien miro `body` sin leerlo (Apollo lo hace): se lee de ese flujo.
+        let s = cx.slot_get(rt, call.this, "stream")?;
+        let free = s.is_object() && cx.slot_get(rt, s, "disturbed")? != Value::TRUE && !cx.slot_get(rt, s, "reader")?.is_object();
+        if free {
+            mark_used(cx, d);
+            let h = cx.slot_get(rt, call.this, "headers")?;
+            let ct = headers_of(cx, rt, h).and_then(|x| with_headers(cx, x, |y| y.get("content-type"))).flatten().unwrap_or_default();
+            let ct = rt.string(&ct);
+            let f = cx.misc(rt, "drainBody");
+            return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s, Value::number(f64::from(how)), ct]);
+        }
+    }
     if used || cx.slot_get(rt, call.this, "streamTaken")? == Value::TRUE {
         let e = cx.type_error(rt, "Failed to execute: body stream already read");
         return data::resolved(cx, rt, Err(e));
@@ -368,8 +381,9 @@ fn body_mixin(c: Cls) -> Cls {
         .method("formData", 0, |cx, rt, call| consume(cx, rt, call, 5))
         .getter("bodyUsed", |cx, rt, call| {
             let d = cx.obj_data(rt, call.this).and_then(|d| body_of(cx, d));
-            let taken = cx.slot_get(rt, call.this, "streamTaken")? == Value::TRUE;
-            boolean(d.is_some_and(|x| x.1) || taken)
+            let s = cx.slot_get(rt, call.this, "stream")?;
+            let disturbed = s.is_object() && cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+            boolean(d.is_some_and(|x| x.1) || disturbed)
         })
         .getter("body", |cx, rt, call| {
             let Some(d) = cx.obj_data(rt, call.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };

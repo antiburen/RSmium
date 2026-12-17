@@ -1,0 +1,168 @@
+# Interfaz publica de rsm-dom (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Atom:: const OVERFLOW: Self = Self(u32::MAX, PhantomData)
+Atom:: fn as_str(self) -> Rc<str>
+Atom:: fn new(name: &str) -> Self
+Attribute.name: Atom
+Attribute.namespace: Option<Atom>
+Attribute.prefix: Option<Atom>
+Attribute.value: Box<str>
+Attribute:: fn new(name: impl Into<Atom>, value: &str) -> Self
+Document:: fn adopted_sheets(&self, root: NodeId) -> &[std::rc::Rc<dyn std::any::Any>]
+Document:: fn adopted_version(&self) -> u64
+Document:: fn ancestors(&self, id: NodeId) -> Ancestors<'_>
+Document:: fn append(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError>
+Document:: fn assign_slottables(&mut self, host: NodeId)
+Document:: fn assigned_nodes(&self, slot: NodeId) -> &[NodeId]
+Document:: fn assigned_slot(&self, n: NodeId) -> Option<NodeId>
+Document:: fn attach_shadow(&mut self, host: NodeId, info: ShadowRoot) -> Option<NodeId>
+Document:: fn attr(&self, id: NodeId, name: &str) -> Option<&str>
+Document:: fn children(&self, id: NodeId) -> Children<'_>
+Document:: fn containing_shadow_root(&self, n: NodeId) -> Option<NodeId>
+Document:: fn create(&mut self, data: NodeData) -> NodeId
+Document:: fn create_element(&mut self, name: &str) -> NodeId
+Document:: fn create_text(&mut self, text: impl Into<String>) -> NodeId
+Document:: fn custom_state(&self, id: NodeId) -> CustomState
+Document:: fn data_mut(&mut self, id: NodeId) -> Option<&mut NodeData>
+Document:: fn descendants(&self, id: NodeId) -> Descendants<'_>
+Document:: fn detach(&mut self, id: NodeId)
+Document:: fn document_element(&self) -> Option<NodeId>
+Document:: fn element(&self, id: NodeId) -> Option<&Element>
+Document:: fn element_by_id(&self, id: &str) -> Option<NodeId>
+Document:: fn element_mut(&mut self, id: NodeId) -> Option<&mut Element>
+Document:: fn flat_children(&self, n: NodeId) -> FlatChildren<'_>
+Document:: fn flat_descendants(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_
+Document:: fn flat_first_child(&self, n: NodeId) -> Option<NodeId>
+Document:: fn flat_next_sibling(&self, n: NodeId) -> Option<NodeId>
+Document:: fn flat_parent(&self, n: NodeId) -> Option<NodeId>
+Document:: fn free_subtree(&mut self, id: NodeId)
+Document:: fn get(&self, id: NodeId) -> Option<&Node>
+Document:: fn has_shadow_trees(&self) -> bool
+Document:: fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<(), DomError>
+Document:: fn is_connected(&self, id: NodeId) -> bool
+Document:: fn is_defined(&self, id: NodeId) -> bool
+Document:: fn is_empty(&self) -> bool
+Document:: fn is_shadow_root(&self, n: NodeId) -> bool
+Document:: fn len(&self) -> usize
+Document:: fn manual_assignment(&self, slot: NodeId) -> &[NodeId]
+Document:: fn new() -> Self
+Document:: fn node_at(&self, index: usize) -> Option<NodeId>
+Document:: fn parser_form_owner(&self, control: NodeId) -> Option<NodeId>
+Document:: fn remove_attr(&mut self, id: NodeId, name: &str)
+Document:: fn root(&self) -> NodeId
+Document:: fn root_of(&self, n: NodeId) -> NodeId
+Document:: fn set_adopted_sheets(&mut self, root: NodeId, sheets: Vec<std::rc::Rc<dyn std::any::Any>>)
+Document:: fn set_attr(&mut self, id: NodeId, name: &str, value: &str)
+Document:: fn set_custom_state(&mut self, id: NodeId, state: CustomState)
+Document:: fn set_manual_assignment(&mut self, slot: NodeId, nodes: Vec<NodeId>)
+Document:: fn set_parser_form_owner(&mut self, control: NodeId, form: Option<NodeId>)
+Document:: fn shadow_host(&self, root: NodeId) -> Option<NodeId>
+Document:: fn shadow_including_inclusive_descendants(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_
+Document:: fn shadow_including_parent(&self, n: NodeId) -> Option<NodeId>
+Document:: fn shadow_including_root(&self, n: NodeId) -> NodeId
+Document:: fn shadow_info(&self, root: NodeId) -> Option<&ShadowRoot>
+Document:: fn shadow_info_mut(&mut self, root: NodeId) -> Option<&mut ShadowRoot>
+Document:: fn shadow_root(&self, host: NodeId) -> Option<NodeId>
+Document:: fn shadow_roots(&self) -> impl Iterator<Item = NodeId> + '_
+Document:: fn slot_attribute_changed(&mut self, el: NodeId)
+Document:: fn slot_count(&self) -> usize
+Document:: fn take_flat_changes(&self) -> Vec<NodeId>
+Document:: fn take_slot_changes(&mut self) -> Vec<NodeId>
+Document:: fn text_content(&self, id: NodeId) -> String
+Document:: fn version(&self) -> u64
+DomError::HierarchyRequest
+DomError::NotFound
+DomError::StaleNode
+Element.attributes: Vec<Attribute>
+Element.name: Atom
+Element.namespace: Namespace
+Element.template_contents: Option<NodeId>
+Element:: fn attr(&self, name: &str) -> Option<&str>
+Element:: fn classes(&self) -> impl Iterator<Item = &str>
+Element:: fn id(&self) -> Option<&str>
+Element:: fn is_html(&self, name: &str) -> bool
+Element:: fn new(namespace: Namespace, name: impl Into<Atom>) -> Self
+Namespace::Html
+Namespace::MathMl
+Namespace::Svg
+Node.data: NodeData
+Node:: fn as_element(&self) -> Option<&Element>
+Node:: fn as_text(&self) -> Option<&str>
+Node:: fn first_child(&self) -> Option<NodeId>
+Node:: fn last_child(&self) -> Option<NodeId>
+Node:: fn next_sibling(&self) -> Option<NodeId>
+Node:: fn parent(&self) -> Option<NodeId>
+Node:: fn prev_sibling(&self) -> Option<NodeId>
+NodeData::Comment(String)
+NodeData::Doctype { name: Box<str>, public_id: Box<str>, system_id: Box<str> }
+NodeData::Document
+NodeData::DocumentFragment
+NodeData::Element(Element)
+NodeData::ProcessingInstruction { target: Box<str>, data: Box<str> }
+NodeData::Text(String)
+NodeId:: fn index(self) -> usize
+QuirksMode::LimitedQuirks
+QuirksMode::NoQuirks
+QuirksMode::Quirks
+ShadowRoot:: fn new(host: NodeId, mode: ShadowMode) -> ShadowRoot
+ShadowRoot:: fn slots(&self) -> &[NodeId]
+atom: const MAX_ATOMS: usize
+atom: const MAX_ATOM_BYTES: usize
+atom: struct Atom(u32, PhantomData<Rc<()>>)
+const XLINK_NAMESPACE: &str
+const XMLNS_NAMESPACE: &str
+const XML_NAMESPACE: &str
+custom: CustomState::Custom
+custom: CustomState::Failed
+custom: CustomState::Precustomized
+custom: CustomState::Uncustomized
+custom: CustomState::Undefined
+custom: enum CustomState
+custom: fn is_valid_custom_element_name(name: &str) -> bool
+enum DomError
+enum Namespace
+enum NodeData
+enum QuirksMode
+impl Atom
+impl Attribute
+impl Default for Document
+impl Document
+impl Element
+impl From<&str> for Atom
+impl Iterator for Ancestors<'_>
+impl Iterator for Children<'_>
+impl Iterator for Descendants<'_>
+impl Iterator for FlatChildren<'_>
+impl Node
+impl NodeId
+impl PartialEq<&str> for Atom
+impl PartialEq<str> for Atom
+impl ShadowRoot
+impl fmt::Debug for Atom
+impl fmt::Display for Atom
+shadow: FlatChildren::Dom(Children<'a>)
+shadow: FlatChildren::Slot(std::slice::Iter<'a, NodeId>)
+shadow: ShadowMode::Closed
+shadow: ShadowMode::Open
+shadow: ShadowRoot.clonable: bool
+shadow: ShadowRoot.declarative: bool
+shadow: ShadowRoot.delegates_focus: bool
+shadow: ShadowRoot.host: NodeId
+shadow: ShadowRoot.manual: bool
+shadow: ShadowRoot.mode: ShadowMode
+shadow: ShadowRoot.serializable: bool
+shadow: enum FlatChildren<'a>
+shadow: enum ShadowMode
+shadow: fn can_host_shadow(namespace: Namespace, name: &str) -> bool
+shadow: struct ShadowRoot
+struct Attribute
+struct Document
+struct Element
+struct Node
+struct NodeId
+tree: struct Ancestors<'a>
+tree: struct Children<'a>
+tree: struct Descendants<'a>
+use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS}
+use custom::{CustomState, is_valid_custom_element_name}
+use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow}
+use tree::{Ancestors, Children, Descendants}

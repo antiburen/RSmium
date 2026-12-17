@@ -35,6 +35,10 @@ pub struct Opciones {
     pub procesos: Option<usize>,
     /// Ranuras de la maquina para esos paquetes, compartidas entre todas las copias del proyecto.
     pub ranuras: usize,
+    /// Binarios de pruebas a la vez en el corredor propio (`--paralelo N`, `RSM_PRUEBAS_PARALELO`).
+    pub paralelo: usize,
+    /// Usar `cargo test` en vez del corredor propio (`--cargo`).
+    pub cargo: bool,
 }
 
 impl Opciones {
@@ -54,7 +58,9 @@ impl Opciones {
         let repetir = valor("--repetir", "RSM_PRUEBAS_REPETIR")?.unwrap_or(1).max(1) as u32;
         let procesos = valor("--procesos", "RSM_PRUEBAS_PROCESOS")?.map(|n| n.max(1));
         let ranuras = valor("--ranuras", "RSM_PRUEBAS_RANURAS")?.unwrap_or(1).max(1);
-        Ok(Opciones { repetir, procesos, ranuras })
+        let paralelo = valor("--paralelo", "RSM_PRUEBAS_PARALELO")?.unwrap_or_else(crate::corredor::trabajadores_por_omision).max(1);
+        let cargo = args.iter().any(|a| a == "--cargo");
+        Ok(Opciones { repetir, procesos, ranuras, paralelo, cargo })
     }
 }
 

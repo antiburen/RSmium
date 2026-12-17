@@ -1,0 +1,1759 @@
+# Interfaz publica de rsmium (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Address:: fn fields(&self) -> [&String; 9]
+Address:: fn fields_mut(&mut self) -> [&mut String; 9]
+Address:: fn is_empty(&self) -> bool
+Address:: fn summary(&self) -> String
+Address:: fn values(&self) -> Vec<(FieldRole, String)>
+AddressBook:: fn add(&mut self, a: Address) -> bool
+AddressBook:: fn open(dir: Option<&Path>) -> AddressBook
+AddressBook:: fn remove(&mut self, i: usize)
+AddressBook:: fn save(&mut self)
+App:: fn activate_tab(&mut self, w: usize, i: usize)
+App:: fn clear_data(&mut self, incognito: bool, range: u8, flags: u8)
+App:: fn close_tab(&mut self, w: usize, i: usize)
+App:: fn discard(&mut self, w: usize, t: usize)
+App:: fn exec(&mut self, el: &EventLoop, w: usize, c: Cmd)
+App:: fn export_passwords(&mut self, w: usize, path: &std::path::Path) -> bool
+App:: fn go(&mut self, w: usize, t: usize, text: &str)
+App:: fn import_passwords(&mut self, path: &std::path::Path) -> bool
+App:: fn navigate(&mut self, w: usize, t: usize, url: Url, tr: Transition, req: Option<Request>)
+App:: fn new_tab(&mut self, w: usize, at: usize, select: bool) -> usize
+App:: fn open_window(&mut self, el: &EventLoop, incognito: bool, urls: Vec<String>) -> Option<usize>
+App:: fn reload(&mut self, w: usize, t: usize, hard: bool)
+App:: fn save(&mut self, force_session: bool)
+App:: fn window_event(&mut self, el: &EventLoop, w: usize, ev: WindowEvent)
+AutofillState:: fn close_suggest(&mut self)
+AutofillState:: fn open(dir: Option<&std::path::Path>, test: bool) -> AutofillState
+AutofillState:: fn save(&mut self)
+AutofillState:: fn tick(&mut self, clipboard: bool)
+BrowserWindow:: fn activate(&mut self, s: &Shared, h: Hit, new_tab: bool, out: &mut Vec<Cmd>)
+BrowserWindow:: fn blur_omnibox(&mut self)
+BrowserWindow:: fn caret_from_x(&self, s: &Shared, x: f32, omni: bool) -> usize
+BrowserWindow:: fn close_find(&mut self)
+BrowserWindow:: fn close_overlay(&mut self)
+BrowserWindow:: fn compute_layout(&mut self, bookmarks_bar: bool, home_button: bool, has_downloads: bool)
+BrowserWindow:: fn damage(&mut self, r: Rect)
+BrowserWindow:: fn damage_page(&mut self, zones: impl IntoIterator<Item = SRect>)
+BrowserWindow:: fn damage_px(&mut self, r: SRect)
+BrowserWindow:: fn damage_strip(&mut self)
+BrowserWindow:: fn focus_omnibox(&mut self, text: Option<String>)
+BrowserWindow:: fn gpu_host<'a>(&self, sh: &'a Shared) -> &'a crate::host::gpu::GpuHost
+BrowserWindow:: fn gpu_needs_paint(&self, sh: &Shared) -> bool
+BrowserWindow:: fn hit_at(&self, x: f32, y: f32) -> Option<Hit>
+BrowserWindow:: fn new(win: Window, incognito: bool, scale: f32, dark: bool) -> BrowserWindow
+BrowserWindow:: fn on_event(&mut self, s: &Shared, ev: &WindowEvent, out: &mut Vec<Cmd>)
+BrowserWindow:: fn open_app_menu(&mut self, s: &Shared)
+BrowserWindow:: fn open_find(&mut self)
+BrowserWindow:: fn paint(&mut self, sh: &Shared)
+BrowserWindow:: fn redraw(&mut self)
+BrowserWindow:: fn tab(&self) -> &Tab
+BrowserWindow:: fn tab_mut(&mut self) -> &mut Tab
+BrowserWindow:: fn theme(&self) -> &'static Theme
+BrowserWindow:: fn toolbar_visible(&self, h: Hit) -> bool
+Cache:: fn close(&self)
+Cache:: fn closed(&self) -> bool
+Cache:: fn end(&self, number: u32, offset: u64, error: bool)
+Cache:: fn failed(&self) -> bool
+Cache:: fn length(&self) -> Option<u64>
+Cache:: fn new(player: u32, length: Option<u64>, seekable: bool, chan: Arc<Channel>, control: Arc<Control<Arc<Shm>>>) -> Cache
+Cache:: fn push(&self, number: u32, offset: u64, mut data: &[u8])
+Cache:: fn ranges(&self) -> Vec<(u64, u64)>
+Cache:: fn set_playing(&self)
+DocContext:: fn may_become(&self, url: &Url) -> bool
+DocContext:: fn network_url(&self) -> Option<Url>
+Download:: fn resumable(&self) -> bool
+FetchRequest:: fn get(url: &str, destination: Destination) -> FetchRequest
+FontReplies:: fn deliver(&self, file: u32, shared: Option<(u64, u64)>)
+FontServer:: fn new(source: Arc<DirSource>, files: u32) -> FontServer
+FontServer:: fn request(&self, file: u32, process: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>)
+FontShare:: fn system() -> FontShare
+Fonts:: fn carets(&self, s: &str, size: f32) -> Vec<(usize, f32)>
+Fonts:: fn ellipsize(&self, s: &str, size: f32, bold: bool, w: f32) -> String
+Fonts:: fn measure(&self, s: &str, size: f32, bold: bool) -> f32
+Fonts:: fn metrics(&self, size: f32) -> (f32, f32)
+Fonts:: fn new(db: Arc<FontDb>) -> Fonts
+Fonts:: fn runs(&self, s: &str, size: f32, bold: bool) -> Vec<ShapedRun>
+Fonts:: fn style(size: f32, bold: bool) -> TextStyle
+GlLink:: fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
+GlLink:: fn supported(&self, page: PageId, doc: DocumentId) -> bool
+GpuHost:: fn crash_for_test(&self)
+GpuHost:: fn dxva_h264(&self) -> bool
+GpuHost:: fn enabled(&self) -> bool
+GpuHost:: fn ensure_started(&self)
+GpuHost:: fn epoch(&self) -> u32
+GpuHost:: fn gl_close(&self, context: u32)
+GpuHost:: fn gl_send(&self, context: u32, data: Vec<u8>, sink: GlSink) -> bool
+GpuHost:: fn new(cfg: GpuConfig, waker: Waker, start: bool) -> GpuHost
+GpuHost:: fn open_video(&self, stream: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool
+GpuHost:: fn pid(&self) -> Option<u32>
+GpuHost:: fn running(&self) -> bool
+GpuHost:: fn set_enabled(&self, on: bool)
+GpuHost:: fn status(&self) -> GpuStatus
+GpuHost:: fn video(&self, m: ToGpu) -> bool
+GpuHost:: fn webgl_available(&self) -> bool
+GpuPending:: fn poll(self, win: &Window) -> PendingState
+GpuPending:: fn request(host: &GpuHost, win: &Window) -> Option<GpuPending>
+GpuWindow:: fn alive(&self) -> bool
+GpuWindow:: fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()>
+GpuWindow:: fn has_surface(&self, width: u32, height: u32) -> bool
+GpuWindow:: fn pid(&self) -> u32
+History:: fn add_visit(&mut self, url: &str, title: &str, typed: bool)
+History:: fn clear_since(&mut self, since: i64)
+History:: fn entries(&self) -> &[HistoryEntry]
+History:: fn from_entries(mut entries: Vec<HistoryEntry>) -> History
+History:: fn remove(&mut self, url: &str)
+History:: fn set_title(&mut self, url: &str, title: &str)
+History:: fn top_sites(&self, n: usize) -> Vec<&HistoryEntry>
+IdbHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool)
+IdbHub:: fn flush(&mut self)
+IdbHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
+IdbHub:: fn has_out(&self) -> bool
+IdbHub:: fn memory(&self) -> u64
+IdbHub:: fn new() -> IdbHub
+IdbHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
+IdbHub:: fn receive(&mut self, incognito: bool, client: Client, origin: &OriginKey, data: &[u8]) -> Result<(), String>
+IdbHub:: fn take_out(&mut self) -> Vec<(Client, Vec<u8>)>
+IdbHub:: fn tick(&mut self)
+Inbox:: fn drain(&self, max: usize) -> Vec<T>
+Inbox:: fn is_empty(&self) -> bool
+Inbox:: fn len(&self) -> usize
+Inbox:: fn new(waker: Waker) -> Arc<Inbox<T>>
+Inbox:: fn push(&self, m: T)
+Inbox:: fn wait(&self, timeout: Duration)
+Inbox:: fn wake(&self)
+Internal:: fn from_url(u: &Url) -> Option<Internal>
+Internal:: fn url(self) -> &'static str
+IpcFontSource:: fn new(count: u32, chan: Arc<Channel>, replies: Arc<FontReplies>) -> IpcFontSource
+LocalStorage:: fn apply(&self, partition: &str, origin: &str, op: &StorageOp) -> StorageResult
+LocalStorage:: fn bytes(&self) -> usize
+LocalStorage:: fn clear(&self)
+LocalStorage:: fn clear_host(&self, host: &str)
+LocalStorage:: fn load(&self, items: Vec<(String, String, String, String)>)
+LocalStorage:: fn new() -> LocalStorage
+LocalStorage:: fn take_dirty(&self) -> Option<Vec<(String, String, String, String)>>
+MediaHub:: fn close(&self, page: PageId, id: PlayerId)
+MediaHub:: fn close_host(&self, host: u32)
+MediaHub:: fn close_page(&self, page: PageId)
+MediaHub:: fn command(&self, page: PageId, id: PlayerId, c: MediaCommand)
+MediaHub:: fn composite(&self, page: PageId, layers: &[VideoRect], over: &[u8], width: usize, cover: &mut Cover, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
+MediaHub:: fn extension_processes(&self) -> usize
+MediaHub:: fn extensions(&self) -> bool
+MediaHub:: fn forget_page(&self, page: PageId)
+MediaHub:: fn formats(&self) -> Option<Formats>
+MediaHub:: fn gpu_layer(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
+MediaHub:: fn gpu_players(&self) -> usize
+MediaHub:: fn housekeeping(&self, now: Instant)
+MediaHub:: fn kill_processes(&self)
+MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
+MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
+MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
+MediaHub:: fn open(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, gpu_ok: bool)
+MediaHub:: fn open_mse(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool)
+MediaHub:: fn probe(&self)
+MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
+MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)
+MediaHub:: fn set_extensions(&self, on: bool)
+MediaHub:: fn set_gpu(&self, gpu: GpuHost)
+MediaHub:: fn set_gpu_compositing(&self, on: bool)
+MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
+MediaHub:: fn set_page_visible(&self, page: PageId, visible: bool)
+MenuItem:: fn checked(mut self, c: bool) -> MenuItem
+MenuItem:: fn disabled(mut self, off: bool) -> MenuItem
+MenuItem:: fn icon(mut self, i: Icon) -> MenuItem
+MenuItem:: fn new(label: &str, accel: &str, cmd: Cmd) -> MenuItem
+MenuItem:: fn sep() -> MenuItem
+Mixer:: fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool
+Mixer:: fn meter(&self, player: u32) -> Option<Meter>
+Mixer:: fn new(null_audio: bool, listener: Listener) -> Mixer
+Mixer:: fn play(&self, player: u32, on: bool)
+Mixer:: fn remove(&self, player: u32)
+Mixer:: fn seek(&self, player: u32, ticks: i64)
+Mixer:: fn seeked(&self, player: u32)
+Mixer:: fn set_hidden(&self, player: u32, hidden: bool)
+Mixer:: fn set_rate(&self, player: u32, rate: f32)
+Mixer:: fn set_tab_muted(&self, player: u32, muted: bool)
+Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
+Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
+Offer:: fn origin(&self) -> &str
+Offer:: fn username(&self) -> &str
+PageUi:: fn field(&mut self) -> &mut TextEdit
+Painter:: fn baseline(&self, r: Rect, size: f32) -> f32
+Painter:: fn circle(&mut self, cx: f32, cy: f32, radius: f32, c: Color)
+Painter:: fn hit(&mut self, r: Rect, h: H)
+Painter:: fn icon(&mut self, i: Icon, r: Rect, c: Color)
+Painter:: fn new(fonts: &'a Fonts, background: Color) -> Painter<'a, H>
+Painter:: fn paragraph(&mut self, s: &str, x: f32, y: f32, w: f32, size: f32, c: Color, line_h: f32) -> f32
+Painter:: fn rect(&mut self, r: Rect, c: Color)
+Painter:: fn rrect(&mut self, r: Rect, radius: f32, c: Color)
+Painter:: fn shadow(&mut self, r: Rect, radius: f32, blur: f32, c: Color)
+Painter:: fn stroke_rrect(&mut self, r: Rect, radius: f32, width: f32, c: Color)
+Painter:: fn text(&mut self, s: &str, x: f32, baseline: f32, size: f32, c: Color, bold: bool) -> f32
+Painter:: fn text_in(&mut self, s: &str, r: Rect, size: f32, c: Color, bold: bool, align: Align) -> f32
+PasswordStore:: fn accept(&mut self, offer: &Offer)
+PasswordStore:: fn all(&self) -> &[Credential]
+PasswordStore:: fn clear(&mut self)
+PasswordStore:: fn edit(&mut self, i: usize, username: &str, password: &str) -> bool
+PasswordStore:: fn for_origin(&self, origin: &Origin) -> Vec<usize>
+PasswordStore:: fn get(&self, i: usize) -> Option<&Credential>
+PasswordStore:: fn is_empty(&self) -> bool
+PasswordStore:: fn is_never(&self, origin: &str) -> bool
+PasswordStore:: fn len(&self) -> usize
+PasswordStore:: fn memory() -> PasswordStore
+PasswordStore:: fn never_list(&self) -> &[String]
+PasswordStore:: fn offer(&self, origin: &Origin, form: &SubmittedForm) -> Option<Offer>
+PasswordStore:: fn open(dir: Option<&Path>) -> PasswordStore
+PasswordStore:: fn pref(&self, bit: u32) -> bool
+PasswordStore:: fn remove(&mut self, i: usize) -> Option<Credential>
+PasswordStore:: fn save(&mut self)
+PasswordStore:: fn search(&self, query: &str) -> Vec<usize>
+PasswordStore:: fn set_never(&mut self, origin: &str, never: bool)
+PasswordStore:: fn set_pref(&mut self, bit: u32, on: bool)
+PasswordStore:: fn upsert(&mut self, origin: &Origin, username: &str, password: &str) -> bool
+PasswordStore:: fn used(&mut self, i: usize)
+Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u32, origin: &Origin, values: Vec<(FieldRole, String)>) -> bool
+Processes:: fn close_page(&mut self, page: PageId)
+Processes:: fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
+Processes:: fn composite_videos_except(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32), except: &[rsm_protocol::PlayerId])
+Processes:: fn config(&self) -> &HostConfig
+Processes:: fn console(&self, page: PageId) -> Vec<String>
+Processes:: fn content(&self, page: PageId) -> Option<&Arc<rsm_gfx::Image>>
+Processes:: fn create_page(&mut self, o: PageOptions) -> Result<PageId, String>
+Processes:: fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>)
+Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool
+Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>)
+Processes:: fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>)
+Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
+Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>
+Processes:: fn freeze(&mut self, page: PageId)
+Processes:: fn has_frames(&self, top: PageId) -> bool
+Processes:: fn has_page(&self, page: PageId) -> bool
+Processes:: fn input(&mut self, page: PageId, event: InputEvent)
+Processes:: fn kill_page_renderer(&mut self, page: PageId, reason: GoneReason, out: &mut Vec<PageEvent>)
+Processes:: fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId>
+Processes:: fn memory_report(&self) -> Vec<ProcessInfo>
+Processes:: fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes
+Processes:: fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32))
+Processes:: fn page_doc(&self, page: PageId) -> Option<DocumentId>
+Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
+Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
+Processes:: fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool)
+Processes:: fn poll(&mut self, out: &mut Vec<PageEvent>)
+Processes:: fn process_count(&self) -> usize
+Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32)
+Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool
+Processes:: fn set_color_scheme(&mut self, dark: bool)
+Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
+Processes:: fn set_visible(&mut self, page: PageId, visible: bool)
+Processes:: fn set_zoom(&mut self, page: PageId, factor: f32)
+Processes:: fn shutdown(&mut self)
+Processes:: fn snapshot(&self, page: PageId) -> Option<Vec<u8>>
+Processes:: fn stop(&mut self, page: PageId)
+Processes:: fn stop_find(&mut self, page: PageId, action: StopFindAction)
+Processes:: fn storage_access_reply(&mut self, page: PageId, request: RequestId, decision: Option<bool>) -> Option<(Site, Site)>
+Processes:: fn test_eval(&mut self, page: PageId, code: &str)
+Processes:: fn thaw(&mut self, page: PageId)
+Processes:: fn top_of(&self, page: PageId) -> PageId
+Processes:: fn videos(&self, page: PageId) -> &[rsm_protocol::VideoRect]
+Processes:: fn wait(&self, timeout: Duration)
+Profile:: fn download_dir(&self, custom_profile: bool) -> PathBuf
+Profile:: fn is_bookmarked(&self, url: &str) -> bool
+Profile:: fn load_storage(&self) -> Vec<(String, String, String, String)>
+Profile:: fn memory() -> Profile
+Profile:: fn net_dir(&self) -> Option<PathBuf>
+Profile:: fn open(dir: &Path) -> Profile
+Profile:: fn save(&mut self)
+Profile:: fn save_session(&mut self, windows: Vec<SessionWindow>)
+Profile:: fn save_storage(&self, items: Vec<(String, String, String, String)>)
+Profile:: fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool
+Runner:: fn load(path: &Path) -> std::io::Result<Runner>
+Runner:: fn step(&mut self, app: &mut App, el: &EventLoop) -> bool
+ScriptPolicy:: fn allows(&self, url: &Url) -> bool
+ScriptPolicy:: fn clear_visited(&mut self)
+ScriptPolicy:: fn context(&self, page: PageId, doc: DocumentId, ctx: &DocContext, net: &NetContext, referrer: String, history_length: u32) -> ToRenderer
+ScriptPolicy:: fn environment(&self) -> ToRenderer
+ScriptPolicy:: fn is_preference(key: &str) -> bool
+ScriptPolicy:: fn load(&mut self, permissions: &[(String, u32)], languages: &[String])
+ScriptPolicy:: fn set_enabled(&mut self, permissions: &mut Vec<(String, u32)>, enabled: bool)
+ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host: &str, allow: bool)
+ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
+SecretCopy:: fn copy(&mut self, cb: &mut dyn Clipboard, text: &str, now: Instant) -> bool
+SecretCopy:: fn deadline(&self) -> Option<Instant>
+SecretCopy:: fn tick(&mut self, cb: &mut dyn Clipboard, now: Instant) -> bool
+Settings:: fn engine(&self) -> (String, String)
+Settings:: fn permission(&self, origin: &str, kind: u32) -> Option<bool>
+Settings:: fn search_url(&self, query: &str) -> String
+Settings:: fn set_permission(&mut self, origin: &str, kind: u32, granted: Option<bool>)
+Settings:: fn set_zoom(&mut self, host: &str, z: f32)
+Settings:: fn zoom_for(&self, host: &str) -> f32
+Shared:: fn can_reopen(&self, incognito: bool) -> bool
+Shared:: fn ctx(&self, incognito: bool) -> &NetContext
+Shared:: fn dark(&self) -> bool
+Shared:: fn download_progress(&self, incognito: bool) -> Option<f32>
+Shared:: fn drained(&self, generation: u32)
+Shared:: fn frame(&self, f: GpuFrame)
+Shared:: fn has_downloads(&self, incognito: bool) -> bool
+Shared:: fn lost(&self)
+Shared:: fn opened(&self, ok: bool)
+Shared:: fn ready(&self)
+Shared:: fn take_ready(&self) -> bool
+SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
+SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
+Tab:: fn can_back(&self) -> bool
+Tab:: fn can_forward(&self) -> bool
+Tab:: fn commit_entry(&mut self, e: Entry, transition: Transition, replace: bool)
+Tab:: fn display_url(&self) -> Option<&Url>
+Tab:: fn entry(&self) -> Option<&Entry>
+Tab:: fn entry_mut(&mut self) -> Option<&mut Entry>
+Tab:: fn favicon(&self) -> Option<&Arc<rsm_gfx::Image>>
+Tab:: fn is_internal(&self) -> Option<Internal>
+Tab:: fn length_after(&self, transition: Transition, replace: bool) -> u32
+Tab:: fn new(id: u64) -> Tab
+Tab:: fn same_document_index(&self, j: usize) -> Option<(PageId, DocumentId, u32)>
+Tab:: fn title(&self) -> String
+Tab:: fn url(&self) -> Option<&Url>
+TextEdit:: fn backspace(&mut self, word: bool)
+TextEdit:: fn click(&mut self, byte: usize, shift: bool)
+TextEdit:: fn delete(&mut self, word: bool)
+TextEdit:: fn display(&self) -> (String, usize)
+TextEdit:: fn end(&mut self, shift: bool)
+TextEdit:: fn has_selection(&self) -> bool
+TextEdit:: fn home(&mut self, shift: bool)
+TextEdit:: fn insert(&mut self, s: &str)
+TextEdit:: fn left(&mut self, shift: bool, word: bool)
+TextEdit:: fn new(text: &str) -> TextEdit
+TextEdit:: fn right(&mut self, shift: bool, word: bool)
+TextEdit:: fn select_all(&mut self)
+TextEdit:: fn select_word(&mut self, byte: usize)
+TextEdit:: fn selected(&self) -> &str
+TextEdit:: fn selection(&self) -> (usize, usize)
+TextEdit:: fn set(&mut self, text: &str)
+TextEdit:: fn undo(&mut self)
+app: App.exiting: bool
+app: App.s: Shared
+app: App.test: Option<crate::testmode::Runner>
+app: App.windows: Vec<BrowserWindow>
+app: ChildLaunch.gpu: Vec<std::ffi::OsString>
+app: ChildLaunch.media: Vec<std::ffi::OsString>
+app: ChildLaunch.renderer: Vec<std::ffi::OsString>
+app: ClosedTab.incognito: bool
+app: ClosedTab.url: String
+app: Download.cancel: Option<Canceller>
+app: Download.id: u64
+app: Download.incognito: bool
+app: Download.partial: Option<u64>
+app: Download.rec: DownloadRecord
+app: Download.validator: Option<String>
+app: Options.child_launch: Option<ChildLaunch>
+app: Options.custom_profile: bool
+app: Options.gpu_block_vendor: Option<u32>
+app: Options.gpu_test: Option<String>
+app: Options.incognito: bool
+app: Options.log_console: bool
+app: Options.no_gpu: bool
+app: Options.profile_dir: Option<PathBuf>
+app: Options.scale: Option<f32>
+app: Options.test_script: Option<PathBuf>
+app: Options.urls: Vec<String>
+app: Options.window_size: Option<(u32, u32)>
+app: Shared.custom_profile: bool
+app: Shared.fonts: Arc<FontShare>
+app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub clipboard: bool, pub test: bool, pub window_size: Option<(u32, u32)>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState,
+app: Shared.incog: Option<NetContext>
+app: Shared.normal: NetContext
+app: Shared.procs: Processes
+app: Shared.profile: Profile
+app: Shared.raster: rsm_gfx::Renderer
+app: Shared.ui: Fonts
+app: const ZOOM_LEVELS: [f32; 17]
+app: fn frame_options(t: &crate::ui::theme::Theme) -> FrameOptions
+app: fn parse_args(args: &[String]) -> Options
+app: fn run(opts: Options, started: Instant) -> i32
+app: struct App
+app: struct ChildLaunch
+app: struct ClosedTab
+app: struct Download
+app: struct Options
+app: struct Shared
+app: use pages::{civil as pages_civil, local_civil}
+app::autofill: AutofillState.addresses: AddressBook
+app::autofill: AutofillState.bubbles: HashMap<u64, Offer>
+app::autofill: AutofillState.editing: Option<EditTarget>
+app::autofill: AutofillState.export_warning: bool
+app::autofill: AutofillState.log: Vec<String>
+app::autofill: AutofillState.message: Option<String>
+app::autofill: AutofillState.revealed: Vec<usize>
+app::autofill: AutofillState.store: PasswordStore
+app::autofill: AutofillState.suggest: Option<Suggest>
+app::autofill: AutofillState.test: bool
+app::autofill: AutofillState.test_reauth: Option<bool>
+app::autofill: EditTarget::Address
+app::autofill: EditTarget::Credential(usize)
+app::autofill: Item::Address(usize)
+app::autofill: Item::Credential(usize)
+app::autofill: Item::Generate
+app::autofill: Item::Manage
+app::autofill: PwAction::AddAddress
+app::autofill: PwAction::CancelEdit
+app::autofill: PwAction::Copy(usize)
+app::autofill: PwAction::Delete(usize)
+app::autofill: PwAction::Edit(usize)
+app::autofill: PwAction::EditField(usize)
+app::autofill: PwAction::Export
+app::autofill: PwAction::ExportAsk
+app::autofill: PwAction::Import
+app::autofill: PwAction::Pref(u32)
+app::autofill: PwAction::RemoveAddress(usize)
+app::autofill: PwAction::RemoveNever(String)
+app::autofill: PwAction::Reveal(usize)
+app::autofill: PwAction::SaveEdit
+app::autofill: Suggest.doc: DocumentId
+app::autofill: Suggest.field: AutofillField
+app::autofill: Suggest.frame: PageId
+app::autofill: Suggest.items: Vec<Item>
+app::autofill: Suggest.origin: Origin
+app::autofill: Suggest.tab: u64
+app::autofill: enum EditTarget
+app::autofill: enum Item
+app::autofill: enum PwAction
+app::autofill: fn paint(w: &BrowserWindow, p: &mut Painter<Hit>, sh: &Shared, t: &Theme, c: Rect)
+app::autofill: struct AutofillState
+app::autofill: struct Suggest
+app::cmd: Cmd::Autofill(usize)
+app::cmd: Cmd::Back
+app::cmd: Cmd::ClearSiteData
+app::cmd: Cmd::CloseOthers(usize)
+app::cmd: Cmd::CloseRight(usize)
+app::cmd: Cmd::CloseTab(Option<usize>)
+app::cmd: Cmd::CloseWindow
+app::cmd: Cmd::CopyText(String)
+app::cmd: Cmd::DialogReply { accepted: bool, text: Option<String> }
+app::cmd: Cmd::DuplicateTab(usize)
+app::cmd: Cmd::Edit(EditCommand)
+app::cmd: Cmd::Exit
+app::cmd: Cmd::Find { text: String, forward: bool, next: bool }
+app::cmd: Cmd::Forward
+app::cmd: Cmd::Fullscreen
+app::cmd: Cmd::Go(String, bool)
+app::cmd: Cmd::HardReload
+app::cmd: Cmd::Home
+app::cmd: Cmd::KillHung
+app::cmd: Cmd::LastTab
+app::cmd: Cmd::MoveActive(i32)
+app::cmd: Cmd::MoveTab(usize, usize)
+app::cmd: Cmd::MuteTab(usize)
+app::cmd: Cmd::NewIncognito
+app::cmd: Cmd::NewTab
+app::cmd: Cmd::NewTabRight(usize)
+app::cmd: Cmd::NewWindow
+app::cmd: Cmd::NextTab
+app::cmd: Cmd::OpenInNewTab(String, bool)
+app::cmd: Cmd::OpenInNewWindow(String, bool)
+app::cmd: Cmd::OpenPopup
+app::cmd: Cmd::OpenUrl(String)
+app::cmd: Cmd::Page(PageAction)
+app::cmd: Cmd::PageInput(InputEvent)
+app::cmd: Cmd::PasswordBubble(u8)
+app::cmd: Cmd::Paste
+app::cmd: Cmd::PermissionReply(bool)
+app::cmd: Cmd::PinTab(usize)
+app::cmd: Cmd::PrevTab
+app::cmd: Cmd::Reload
+app::cmd: Cmd::ReloadTab(usize)
+app::cmd: Cmd::RemoveHistory(String)
+app::cmd: Cmd::ReopenClosed
+app::cmd: Cmd::ResetPermissions
+app::cmd: Cmd::Search(String)
+app::cmd: Cmd::SelectTab(usize)
+app::cmd: Cmd::Show(Internal)
+app::cmd: Cmd::Stop
+app::cmd: Cmd::StopFind
+app::cmd: Cmd::ToggleBookmark
+app::cmd: Cmd::ToggleBookmarksBar
+app::cmd: Cmd::ToggleSiteScripts
+app::cmd: Cmd::ToggleThirdPartyCookies
+app::cmd: Cmd::WaitHung
+app::cmd: Cmd::ZoomIn
+app::cmd: Cmd::ZoomOut
+app::cmd: Cmd::ZoomReset
+app::cmd: MenuItem.accel: String
+app::cmd: MenuItem.checked: bool
+app::cmd: MenuItem.cmd: Option<Cmd>
+app::cmd: MenuItem.enabled: bool
+app::cmd: MenuItem.icon: Option<Icon>
+app::cmd: MenuItem.label: String
+app::cmd: MenuItem.separator: bool
+app::cmd: MenuItem.zoom_row: bool
+app::cmd: PageAction::Back
+app::cmd: PageAction::CancelDownload(u64)
+app::cmd: PageAction::ChooseDownloadDir
+app::cmd: PageAction::ClearDownloads
+app::cmd: PageAction::ClearFlag(u8)
+app::cmd: PageAction::ClearRange(u8)
+app::cmd: PageAction::ContinueHttp
+app::cmd: PageAction::CopyText(String)
+app::cmd: PageAction::DoClear
+app::cmd: PageAction::FocusOmnibox
+app::cmd: PageAction::FocusSearch
+app::cmd: PageAction::Open(String)
+app::cmd: PageAction::OpenNewTab(String)
+app::cmd: PageAction::Pw(super::autofill::PwAction)
+app::cmd: PageAction::Reload
+app::cmd: PageAction::RemoveBookmark(String)
+app::cmd: PageAction::RemoveCookieSetting(String)
+app::cmd: PageAction::RemoveHistory(String)
+app::cmd: PageAction::ResumeDownload(u64)
+app::cmd: PageAction::Setting(SettingChange)
+app::cmd: PageAction::ToggleAdvanced
+app::cmd: SettingChange::AskDownload(bool)
+app::cmd: SettingChange::BookmarksBar(bool)
+app::cmd: SettingChange::Engine(u8)
+app::cmd: SettingChange::Gpu(bool)
+app::cmd: SettingChange::HomeButton(bool)
+app::cmd: SettingChange::Javascript(bool)
+app::cmd: SettingChange::Startup(u8)
+app::cmd: SettingChange::Theme(u8)
+app::cmd: SettingChange::Webm(bool)
+app::cmd: enum Cmd
+app::cmd: enum PageAction
+app::cmd: enum SettingChange
+app::cmd: fn accelerator(k: &KeyEvent, content: bool) -> Option<Cmd>
+app::cmd: fn app_menu(incognito: bool, bookmarks_bar: bool) -> Vec<MenuItem>
+app::cmd: fn page_menu(info: &rsm_protocol::ContextMenuInfo, can_back: bool, can_fwd: bool, engine: &str, incognito: bool) -> Vec<MenuItem>
+app::cmd: fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reopen: bool) -> Vec<MenuItem>
+app::cmd: struct MenuItem
+app::nav: AppMsg::DlDone { id: u64, result: Result<PathBuf, String>, partial: Option<u64> }
+app::nav: AppMsg::DlProgress { id: u64, received: u64, total: Option<u64> }
+app::nav: AppMsg::NavData { tab: u64, nav: u64, data: Vec<u8> }
+app::nav: AppMsg::NavDone { tab: u64, nav: u64 }
+app::nav: AppMsg::NavError { tab: u64, nav: u64, error: NetError }
+app::nav: AppMsg::NavHead { tab: u64, nav: u64, head: Box<ResponseHead> }
+app::nav: Decision::Cancel
+app::nav: Decision::Download { id: u64, path: PathBuf }
+app::nav: Decision::Render
+app::nav: ErrorKind::Cert { kind: CertErrorKind, cert: Option<Box<CertificateInfo>>, hsts: bool }, HttpWarning, Crashed(crate::host::GoneReason), Unsupported(String),
+app::nav: ErrorKind::Net { code: &'static str, message: String }
+app::nav: Input::Search(String)
+app::nav: Input::Url(Url)
+app::nav: const MAX_DOCUMENT: u64
+app::nav: enum AppMsg
+app::nav: enum Decision
+app::nav: enum ErrorKind
+app::nav: enum Input
+app::nav: fn classify(text: &str) -> Option<Input>
+app::nav: fn error_kind(e: &NetError, url: &Url, hsts: bool) -> ErrorKind
+app::nav: fn spawn(fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, in_flight: InFlight, tab: u64, nav: u64) -> mpsc::Sender<Decision>
+app::nav: fn spawn_resume(fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, id: u64, path: PathBuf, offset: u64)
+app::nav: type InFlight = Arc<AtomicUsize>
+app::omnibox: Omnibox.edit: TextEdit
+app::omnibox: Omnibox.focused: bool
+app::omnibox: Omnibox.popup: bool
+app::omnibox: Omnibox.selected: usize
+app::omnibox: Omnibox.suggestions: Vec<Suggestion>
+app::omnibox: Omnibox.typed: String
+app::omnibox: SugKind::Bookmark
+app::omnibox: SugKind::History
+app::omnibox: SugKind::Search
+app::omnibox: SugKind::Url
+app::omnibox: Suggestion.detail: String
+app::omnibox: Suggestion.fill: String
+app::omnibox: Suggestion.kind: SugKind
+app::omnibox: Suggestion.text: String
+app::omnibox: Suggestion.url: String
+app::omnibox: enum SugKind
+app::omnibox: fn display_url(u: &Url) -> String
+app::omnibox: fn inline_completion(typed: &str, sug: &Suggestion) -> Option<String>
+app::omnibox: fn suggest(text: &str, profile: &Profile, incognito: bool) -> Vec<Suggestion>
+app::omnibox: struct Omnibox
+app::omnibox: struct Suggestion
+app::pages: fn civil(ts: i64) -> (i64, u32, u32, u32, u32)
+app::pages: fn local_civil(ts: i64) -> (i64, u32, u32, u32, u32)
+app::tab: Cached.at: Instant
+app::tab: Cached.confirmed: bool
+app::tab: Cached.doc: DocumentId
+app::tab: Cached.entry: usize
+app::tab: Cached.page: PageId
+app::tab: Cached.security: Security
+app::tab: Cached.zoom: f32
+app::tab: Entry.favicon: Option<Arc<rsm_gfx::Image>>, pub post: bool, pub doc: Option<(PageId, DocumentId)>,
+app::tab: Entry.title: String
+app::tab: Entry.url: Url
+app::tab: Internal::Addresses
+app::tab: Internal::Bookmarks
+app::tab: Internal::ClearData
+app::tab: Internal::Downloads
+app::tab: Internal::History
+app::tab: Internal::NewTab
+app::tab: Internal::Passwords
+app::tab: Internal::Settings
+app::tab: NavInFlight.cancel: Option<Canceller>
+app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>, pub doc: Option<(PageId, DocumentId)>, pub replace: bool, pub started: Instant, pub referrer: Option<(Url, Option<rsm_net::ReferrerPolicy>)>,
+app::tab: NavInFlight.id: u64
+app::tab: NavInFlight.transition: Transition
+app::tab: NavInFlight.url: Url
+app::tab: PageDialog.edit: crate::ui::edit::TextEdit
+app::tab: PageDialog.id: u32
+app::tab: PageDialog.kind: DialogKind
+app::tab: PageDialog.message: String
+app::tab: PageDialog.origin: String
+app::tab: PageDialog.page: PageId
+app::tab: PermissionPrompt.kind: PermissionKind
+app::tab: PermissionPrompt.origin: Origin
+app::tab: PermissionPrompt.page: PageId
+app::tab: PermissionPrompt.request: RequestId
+app::tab: Security::Dangerous
+app::tab: Security::File
+app::tab: Security::Insecure
+app::tab: Security::Internal
+app::tab: Security::None
+app::tab: Security::Secure(Box<ConnectionInfo>)
+app::tab: Tab.audible: bool
+app::tab: Tab.bfcache: Vec<Cached>
+app::tab: Tab.cacheable: bool
+app::tab: Tab.cursor: Cursor
+app::tab: Tab.dialog: Option<PageDialog>
+app::tab: Tab.entries: Vec<Entry>
+app::tab: Tab.find_id: u32
+app::tab: Tab.find_result: (u32, u32)
+app::tab: Tab.held: Option<(Arc<rsm_gfx::Image>, Instant)>
+app::tab: Tab.hover_url: Option<String>
+app::tab: Tab.hung: bool
+app::tab: Tab.id: u64
+app::tab: Tab.index: Option<usize>
+app::tab: Tab.last_active: Instant
+app::tab: Tab.load_start: Instant
+app::tab: Tab.loading: bool
+app::tab: Tab.muted: bool
+app::tab: Tab.nav: Option<NavInFlight>
+app::tab: Tab.opener_popup_blocked: Option<Url>
+app::tab: Tab.page: Option<PageId>
+app::tab: Tab.permission: Option<PermissionPrompt>
+app::tab: Tab.pinned: bool
+app::tab: Tab.progress: f32
+app::tab: Tab.scroll: f32
+app::tab: Tab.security: Security
+app::tab: Tab.view: View
+app::tab: Tab.zoom: f32
+app::tab: Transition::BackForward(usize)
+app::tab: Transition::Generated
+app::tab: Transition::Link
+app::tab: Transition::Reload
+app::tab: Transition::Typed
+app::tab: View::Blank
+app::tab: View::Error(ErrorKind)
+app::tab: View::Internal(Internal)
+app::tab: View::Unloaded
+app::tab: View::Web
+app::tab: enum Internal
+app::tab: enum Security
+app::tab: enum Transition
+app::tab: enum View
+app::tab: struct Cached
+app::tab: struct Entry
+app::tab: struct NavInFlight
+app::tab: struct PageDialog
+app::tab: struct PermissionPrompt
+app::tab: struct Tab
+app::window: BrowserWindow.active: usize
+app::window: BrowserWindow.caption_hover: Option<HitArea>
+app::window: BrowserWindow.content_buttons: u8
+app::window: BrowserWindow.cursor: Cursor
+app::window: BrowserWindow.damage: Vec<SRect>
+app::window: BrowserWindow.dark: bool
+app::window: BrowserWindow.drag: Option<TabDrag>
+app::window: BrowserWindow.find: FindBar
+app::window: BrowserWindow.focus: Focus
+app::window: BrowserWindow.focused: bool
+app::window: BrowserWindow.frozen_tab_w: Option<f32>
+app::window: BrowserWindow.full_damage: bool
+app::window: BrowserWindow.gpu: Option<crate::host::gpu::GpuWindow>
+app::window: BrowserWindow.gpu_epoch: Option<u32>
+app::window: BrowserWindow.gpu_pending: Option<crate::host::gpu::GpuPending>
+app::window: BrowserWindow.gpu_retry: Option<Instant>
+app::window: BrowserWindow.gpu_video_dirty: bool
+app::window: BrowserWindow.h: u32
+app::window: BrowserWindow.hits: Vec<(Rect, Hit)>
+app::window: BrowserWindow.hover: Option<Hit>
+app::window: BrowserWindow.incognito: bool
+app::window: BrowserWindow.last_paint: Option<Instant>
+app::window: BrowserWindow.layout: Layout
+app::window: BrowserWindow.maximized: bool
+app::window: BrowserWindow.mouse: (f32, f32)
+app::window: BrowserWindow.omni: Omnibox
+app::window: BrowserWindow.overlay: Option<Overlay>
+app::window: BrowserWindow.overlays: Vec<SRect>
+app::window: BrowserWindow.page_actions: Vec<PageAction>
+app::window: BrowserWindow.page_damage: Vec<SRect>
+app::window: BrowserWindow.page_focus: Option<usize>
+app::window: BrowserWindow.page_ui: PageUi
+app::window: BrowserWindow.pressed: Option<Hit>
+app::window: BrowserWindow.scale: f32
+app::window: BrowserWindow.tabs: Vec<Tab>
+app::window: BrowserWindow.third_party: Option<bool>
+app::window: BrowserWindow.w: u32
+app::window: BrowserWindow.win: Window
+app::window: FindBar.edit: TextEdit
+app::window: FindBar.open: bool
+app::window: Focus::Content
+app::window: Focus::Dialog
+app::window: Focus::Find
+app::window: Focus::Omnibox
+app::window: Focus::PageField
+app::window: Focus::Toolbar(usize)
+app::window: Hit::AppMenu
+app::window: Hit::Autofill(usize)
+app::window: Hit::Back
+app::window: Hit::Bookmark(usize)
+app::window: Hit::BubbleAction(usize)
+app::window: Hit::BubbleClose
+app::window: Hit::Content
+app::window: Hit::DialogCancel
+app::window: Hit::DialogField
+app::window: Hit::DialogOk
+app::window: Hit::Downloads
+app::window: Hit::FindClose
+app::window: Hit::FindField
+app::window: Hit::FindNext
+app::window: Hit::FindPrev
+app::window: Hit::Forward
+app::window: Hit::HangKill
+app::window: Hit::HangWait
+app::window: Hit::Home
+app::window: Hit::MenuItem(usize)
+app::window: Hit::NewTab
+app::window: Hit::Omnibox
+app::window: Hit::Overlay
+app::window: Hit::Page(usize)
+app::window: Hit::PageField
+app::window: Hit::PermAllow
+app::window: Hit::PermBlock
+app::window: Hit::Popup
+app::window: Hit::PwBubble(u8)
+app::window: Hit::Reload
+app::window: Hit::SiteInfo
+app::window: Hit::Star
+app::window: Hit::Suggestion(usize)
+app::window: Hit::Tab(usize)
+app::window: Hit::TabClose(usize)
+app::window: Hit::TabSound(usize)
+app::window: Hit::ThirdParty
+app::window: Hit::Zoom
+app::window: Hit::ZoomFull
+app::window: Hit::ZoomIn
+app::window: Hit::ZoomOut
+app::window: Layout.back: Rect
+app::window: Layout.bookmarks: Option<Rect>
+app::window: Layout.caption: [Rect; 3]
+app::window: Layout.content: Rect
+app::window: Layout.content_px: (i32, i32, u32, u32)
+app::window: Layout.downloads: Option<Rect>
+app::window: Layout.find: Option<Rect>
+app::window: Layout.forward: Rect
+app::window: Layout.fullscreen: bool
+app::window: Layout.h: f32
+app::window: Layout.home: Option<Rect>
+app::window: Layout.menu: Rect
+app::window: Layout.new_tab: Rect
+app::window: Layout.omnibox: Rect
+app::window: Layout.popup: Option<Rect>
+app::window: Layout.reload: Rect
+app::window: Layout.site: Rect
+app::window: Layout.star: Rect
+app::window: Layout.strip: Rect
+app::window: Layout.tabs: Vec<Rect>
+app::window: Layout.third_party: Option<Rect>
+app::window: Layout.toolbar: Rect
+app::window: Layout.w: f32
+app::window: Layout.zoom: Option<Rect>
+app::window: Menu.items: Vec<MenuItem>
+app::window: Menu.kind: MenuKind
+app::window: Menu.selected: Option<usize>
+app::window: Menu.x: f32
+app::window: Menu.y: f32
+app::window: MenuKind::App
+app::window: MenuKind::Page
+app::window: MenuKind::Tab
+app::window: Overlay::BookmarkAdded(bool)
+app::window: Overlay::Downloads
+app::window: Overlay::Menu(Menu)
+app::window: Overlay::SiteInfo
+app::window: Overlay::ThirdParty
+app::window: PageUi.advanced: bool
+app::window: PageUi.clear_flags: u8
+app::window: PageUi.clear_range: u8
+app::window: PageUi.form: Vec<TextEdit>
+app::window: PageUi.form_field: usize
+app::window: PageUi.search: TextEdit
+app::window: TabDrag.grab_dx: f32
+app::window: TabDrag.index: usize
+app::window: TabDrag.moved: bool
+app::window: TabDrag.start_x: f32
+app::window: TabDrag.x: f32
+app::window: const BOOKMARKS_H: f32
+app::window: const BTN: f32
+app::window: const CAPTION_H: f32
+app::window: const CAPTION_W: f32
+app::window: const INCOGNITO_W: f32
+app::window: const NEWTAB_W: f32
+app::window: const PINNED_W: f32
+app::window: const STRIP_H: f32
+app::window: const TAB_MAX_W: f32
+app::window: const TAB_MIN_W: f32
+app::window: const TAB_START: f32
+app::window: const TAB_TOP: f32
+app::window: const TOOLBAR_H: f32
+app::window: const TOOLBAR_ORDER: [Hit; 8]
+app::window: enum Focus
+app::window: enum Hit
+app::window: enum MenuKind
+app::window: enum Overlay
+app::window: fn px_rect(r: Rect, s: f32) -> SRect
+app::window: fn sys_cursor(c: rsm_protocol::Cursor) -> Cursor
+app::window: struct BrowserWindow
+app::window: struct FindBar
+app::window: struct Layout
+app::window: struct Menu
+app::window: struct PageUi
+app::window: struct TabDrag
+downloads: const PARTIAL_EXT: &str
+downloads: fn disposition_filename(v: &str) -> Option<String>
+downloads: fn is_attachment(v: &str) -> bool
+downloads: fn mark_of_the_web(p: &Path) -> std::io::Result<()>
+downloads: fn partial(p: &Path) -> PathBuf
+downloads: fn sanitize(name: &str) -> String
+downloads: fn suggested_name(content_disposition: Option<&str>, url: &rsm_url::Url, mime: &str) -> String
+downloads: fn unique_path(dir: &Path, name: &str) -> PathBuf
+fn main_entry()
+gpu: const ARG: &str
+gpu: const ENV: &str
+gpu: const ENV_TEST: &str
+gpu: const MAX_GL_CONTEXTS: usize
+gpu: fn channel_limits() -> Limits
+gpu: fn child_entry()
+host: GoneReason::Crashed(Option<u32>)
+host: GoneReason::Killed(String)
+host: GoneReason::LaunchFailed(String)
+host: GoneReason::OutOfMemory
+host: GoneReason::UserKilled
+host: HostConfig.autofill_loopback_http: bool
+host: HostConfig.gpu: gpu::GpuConfig
+host: HostConfig.hang_timeout: Duration
+host: HostConfig.launch_args: Vec<OsString>
+host: HostConfig.launch_env: Vec<(OsString, OsString)>
+host: HostConfig.log_console: bool
+host: HostConfig.max_font_requests: u32
+host: HostConfig.max_pending: usize
+host: HostConfig.media: media::MediaConfig
+host: HostConfig.memory_limit: usize
+host: HostConfig.message_burst: u32
+host: HostConfig.message_rate: u32
+host: HostConfig.ping_interval: Duration
+host: HostConfig.soft_memory_limit: u64
+host: NetContext.client: Client
+host: NetContext.incognito: bool
+host: NetContext.storage: Arc<LocalStorage>
+host: PageEvent::Audible { page: PageId, audible: bool }
+host: PageEvent::AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }
+host: PageEvent::Clipboard { page: PageId, text: String }
+host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
+host: PageEvent::Cursor { page: PageId, cursor: Cursor }
+host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String }
+host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
+host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
+host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
+host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
+host: PageEvent::Frozen { page: PageId, ok: bool }
+host: PageEvent::Fullscreen { page: PageId, on: bool }
+host: PageEvent::Gone { page: PageId, reason: GoneReason }
+host: PageEvent::HistoryGo { page: PageId, delta: i32 }
+host: PageEvent::HoverLink { page: PageId, url: Option<Url> }
+host: PageEvent::LoadState { page: PageId, state: LoadState, progress: f32 }
+host: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
+host: PageEvent::Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }
+host: PageEvent::PopupBlocked { page: PageId, url: Url }
+host: PageEvent::Reload { page: PageId }
+host: PageEvent::SameDocument { page: PageId, url: Url, replace: bool }
+host: PageEvent::StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }
+host: PageEvent::TextInput { page: PageId, editable: bool, caret: Rect }
+host: PageEvent::Title { page: PageId, title: String }
+host: PageEvent::Unresponsive { page: PageId, hung: bool }
+host: PageEvent::VideoFrame { page: PageId }
+host: PageNavigation.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool,
+host: PageNavigation.initiator: Origin
+host: PageNavigation.method: String
+host: PageNavigation.referrer: Url
+host: PageNavigation.url: Url
+host: PageOptions.height: u32
+host: PageOptions.key: SiteKey
+host: PageOptions.net: NetContext
+host: PageOptions.scale: f32
+host: PageOptions.visible: bool
+host: PageOptions.width: u32
+host: PageOptions.zoom: f32
+host: ProcessInfo.pages: usize
+host: ProcessInfo.pid: u32
+host: ProcessInfo.private_bytes: u64
+host: ProcessInfo.site: String
+host: ProcessInfo.working_set: u64
+host: SiteKey.incognito: bool
+host: SiteKey.site: String
+host: SiteKey.within: Option<String>
+host: enum GoneReason
+host: enum PageEvent
+host: struct HostConfig
+host: struct NetContext
+host: struct PageNavigation
+host: struct PageOptions
+host: struct ProcessInfo
+host: struct Processes
+host: struct SiteKey
+host::broker: DocContext.address_space: rsm_net::AddressSpace
+host::broker: DocContext.origin: Origin
+host::broker: DocContext.top_site: Site
+host::broker: DocContext.url: Url
+host::broker: Reject::Policy(&'static str)
+host::broker: const MAX_FETCHES_PER_PAGE: usize
+host::broker: enum Reject
+host::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
+host::broker: fn destination(d: p::Destination) -> Destination
+host::broker: fn error_code(e: &NetError) -> p::NetErrorCode
+host::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool)
+host::broker: fn mime_essence(content_type: &str) -> String
+host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId)
+host::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
+host::broker: struct DocContext
+host::embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
+host::embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
+host::fonts: FontShare.db: Arc<FontDb>
+host::fonts: FontShare.index: Arc<Vec<u8>>, pub files: u32,
+host::fonts: FontShare.source: Arc<DirSource>
+host::fonts: const MAX_SERVED_PER_RENDERER: u64
+host::fonts: const UI_FONT_BUDGET: usize
+host::fonts: struct FontServer
+host::fonts: struct FontShare
+host::gpu: AdapterInfo.description: String
+host::gpu: AdapterInfo.device: u32
+host::gpu: AdapterInfo.driver: u64
+host::gpu: AdapterInfo.dxva_h264: bool
+host::gpu: AdapterInfo.vendor: u32
+host::gpu: GpuConfig.enabled: bool
+host::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
+host::gpu: GpuStatus::Idle
+host::gpu: GpuStatus::Off
+host::gpu: GpuStatus::Running(AdapterInfo)
+host::gpu: GpuStatus::Starting
+host::gpu: GpuStatus::Unavailable(String)
+host::gpu: PendingState::Failed
+host::gpu: PendingState::Ready(GpuWindow)
+host::gpu: PendingState::Waiting(GpuPending)
+host::gpu: const BLOCKLIST: &[(u32, Option<u32>, Option<u64>)]
+host::gpu: const CRASH_WINDOW: Duration
+host::gpu: const HANG_TIMEOUT: Duration
+host::gpu: const MAX_CRASHES: usize
+host::gpu: enum GpuStatus
+host::gpu: enum PendingState
+host::gpu: fn driver_text(v: u64) -> String
+host::gpu: struct AdapterInfo
+host::gpu: struct GpuConfig
+host::gpu: struct GpuHost
+host::gpu: struct GpuPending
+host::gpu: struct GpuWindow
+host::gpu: type GlSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>
+host::gpu: type VideoSink = Arc<dyn Fn(FromGpu) + Send + Sync>
+host::media: HubEvent::Audible { page: PageId, audible: bool }
+host::media: HubEvent::Formats(Formats)
+host::media: HubEvent::Frame { page: PageId }
+host::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: bool,
+host::media: MediaConfig.null_audio: bool
+host::media: const MAX_PLAYERS_PER_PAGE: usize
+host::media: enum HubEvent
+host::media: fn gpu_stats() -> [u32; 4]
+host::media: struct MediaConfig
+host::media: struct MediaHub
+host::media: type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>
+host::mixer: Meter.clock: f64
+host::mixer: Meter.device_energy: f64
+host::mixer: Meter.device_open: bool
+host::mixer: Meter.mean_energy: f64
+host::mixer: Meter.samples: u64
+host::mixer: Notice::Audible { player: u32, audible: bool }
+host::mixer: Notice::Data { player: u32, enough: bool }
+host::mixer: enum Notice
+host::mixer: struct Meter
+host::mixer: struct Mixer
+host::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
+host::scripts: ScriptPolicy.enabled: bool
+host::scripts: ScriptPolicy.languages: Vec<String>
+host::scripts: ScriptPolicy.reduced_motion: bool
+host::scripts: ScriptPolicy.sites: HashMap<String, bool>
+host::scripts: const GPU_OFF_KEY: &str
+host::scripts: const KIND: u32
+host::scripts: const WEBM_KEY: &str
+host::scripts: const ZONE_YEARS: i64
+host::scripts: fn gpu_enabled(permissions: &[(String, u32)]) -> bool
+host::scripts: fn set_gpu_enabled(permissions: &mut Vec<(String, u32)>, on: bool)
+host::scripts: fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: bool)
+host::scripts: fn webm_allowed(permissions: &[(String, u32)]) -> bool
+host::scripts: fn zone_table(from: i64, to: i64, offset: &dyn Fn(i64) -> i32) -> Vec<(i64, i32)>
+host::scripts: struct ScriptPolicy
+host::storage_access: const ACCESS_KIND: u32
+host::storage_access: const ACCESS_PREFIX: &str
+host::storage_access: const EXCEPTION_KIND: u32
+host::storage_access: const EXCEPTION_PREFIX: &str
+host::storage_access: fn is_cookie_setting(key: &str) -> bool
+host::storage_access: fn load(permissions: &[(String, u32)], jar: &CookieJar)
+host::storage_access: fn parse_site(s: &str) -> Option<Site>
+host::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, embedded: &Site, top: &Site, decision: Option<bool>)
+host::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
+idb: fn host_of(origin: &str) -> &str
+idb: struct IdbHub
+impl Address
+impl AddressBook
+impl App
+impl AutofillState
+impl BrowserWindow
+impl ByteSource for Cache
+impl Cache
+impl Clipboard for System
+impl Compositor
+impl Default for HostConfig
+impl Default for IdbHub
+impl Default for PasswordStore
+impl Default for ScriptPolicy
+impl Default for Settings
+impl DocContext
+impl Download
+impl Download<'_>
+impl Drop for GpuPending
+impl Drop for GpuWindow
+impl Drop for MediaHub
+impl Drop for Mixer
+impl Drop for Processes
+impl FetchRequest
+impl FontReplies
+impl FontServer
+impl FontShare
+impl FontSource for IpcFontSource
+impl Fonts
+impl GlLink
+impl GpuHost
+impl GpuPending
+impl GpuWindow
+impl History
+impl IdbHub
+impl Internal
+impl IpcFontSource
+impl LocalStorage
+impl MediaHub
+impl MenuItem
+impl Mixer
+impl Offer
+impl PageUi
+impl PasswordStore
+impl Processes
+impl Profile
+impl Runner
+impl ScriptPolicy
+impl SecretCopy
+impl Settings
+impl Shared
+impl SharedBytes for Shm
+impl SiteKey
+impl Tab
+impl TextEdit
+impl View
+impl<'a, H: Copy> Painter<'a, H>
+impl<T> Inbox<T>
+inbox: struct Inbox<T>
+inbox: type Waker = Arc<dyn Fn() + Send + Sync>
+locale: fn accept_language(preferred: &[String]) -> String
+media: const ARG_EXTENSIONS: &str
+media: const ARG_STRICT: &str
+media: const ENV_PROFILE: &str
+media: const MAX_PLAYERS: usize
+media: fn channel_limits() -> Limits
+media: fn child_entry()
+media: struct Shm(pub SharedMemory)
+media::cache: const BUDGET: u64
+media::cache: struct Cache
+mod app
+mod app::autofill
+mod app::cmd
+mod app::nav
+mod app::omnibox
+mod app::tab
+mod app::window
+mod downloads
+mod gpu
+mod host
+mod host::broker
+mod host::embed
+mod host::fonts
+mod host::gpu
+mod host::media
+mod host::mixer
+mod host::scripts
+mod host::storage_access
+mod idb
+mod inbox
+mod locale
+mod media
+mod media::cache
+mod passwords
+mod passwords::addresses
+mod passwords::clipboard
+mod passwords::csv
+mod passwords::generator
+mod passwords::store
+mod profile
+mod renderer
+mod renderer::compositor
+mod renderer::engine
+mod renderer::fonts
+mod renderer::page
+mod renderer::provisional
+mod renderer::webgl
+mod storage
+mod strings
+mod testmode
+mod ui
+mod ui::edit
+mod ui::icons
+mod ui::theme
+passwords: use store::{Credential, Offer, PasswordStore}
+passwords::addresses: Address.city: String
+passwords::addresses: Address.country: String
+passwords::addresses: Address.email: String
+passwords::addresses: Address.name: String
+passwords::addresses: Address.organization: String
+passwords::addresses: Address.postal_code: String
+passwords::addresses: Address.region: String
+passwords::addresses: Address.street: String
+passwords::addresses: Address.tel: String
+passwords::addresses: AddressBook.dirty: bool
+passwords::addresses: AddressBook.list: Vec<Address>
+passwords::addresses: const MAX_ADDRESSES: usize
+passwords::addresses: struct Address
+passwords::addresses: struct AddressBook
+passwords::clipboard: Clipboard: fn clear(&mut self)
+passwords::clipboard: Clipboard: fn sequence(&mut self) -> Option<u32>
+passwords::clipboard: Clipboard: fn set_secret(&mut self, text: &str) -> Option<u32>
+passwords::clipboard: const CLEAR_AFTER: Duration
+passwords::clipboard: struct SecretCopy
+passwords::clipboard: struct System
+passwords::clipboard: trait Clipboard
+passwords::csv: Imported.added: usize
+passwords::csv: Imported.skipped: usize
+passwords::csv: const MAX_IMPORT_BYTES: usize
+passwords::csv: const MAX_ROWS: usize
+passwords::csv: fn export(creds: &[Credential]) -> String
+passwords::csv: fn import(store: &mut PasswordStore, data: &[u8]) -> Option<Imported>
+passwords::csv: fn parse(text: &str) -> Option<Vec<Vec<String>>>
+passwords::csv: struct Imported
+passwords::generator: const DEFAULT_LEN: usize
+passwords::generator: fn generate() -> Option<String>
+passwords::generator: fn generate_with(len: usize, mut rng: impl FnMut(&mut [u8]) -> bool) -> Option<String>
+passwords::store: Credential.created: i64
+passwords::store: Credential.last_used: i64
+passwords::store: Credential.origin: String
+passwords::store: Credential.password: String
+passwords::store: Credential.times_used: u32
+passwords::store: Credential.username: String
+passwords::store: Offer::Save { origin: String, username: String, password: String }
+passwords::store: Offer::Update { origin: String, username: String, password: String }
+passwords::store: PasswordStore.dirty: bool
+passwords::store: PasswordStore.prefs: u32
+passwords::store: const DEFAULT_PREFS: u32
+passwords::store: const MAX_CREDENTIALS: usize
+passwords::store: const MAX_NEVER: usize
+passwords::store: const PREF_ADDRESSES: u32
+passwords::store: const PREF_INCOGNITO: u32
+passwords::store: const PREF_OFFER_SAVE: u32
+passwords::store: enum Offer
+passwords::store: fn display_origin(origin: &str) -> String
+passwords::store: struct Credential
+passwords::store: struct PasswordStore
+profile: Bookmark.added: i64
+profile: Bookmark.title: String
+profile: Bookmark.url: String
+profile: DownloadRecord.id: u64
+profile: DownloadRecord.name: String
+profile: DownloadRecord.path: String
+profile: DownloadRecord.received: u64
+profile: DownloadRecord.started: i64
+profile: DownloadRecord.state: u8
+profile: DownloadRecord.total: u64
+profile: DownloadRecord.url: String
+profile: HistoryEntry.last_visit: i64
+profile: HistoryEntry.title: String
+profile: HistoryEntry.typed: u32
+profile: HistoryEntry.url: String
+profile: HistoryEntry.visits: u32
+profile: Profile.bookmarks: Vec<Bookmark>
+profile: Profile.dir: Option<PathBuf>
+profile: Profile.dirty_bookmarks: bool
+profile: Profile.dirty_downloads: bool
+profile: Profile.dirty_history: bool
+profile: Profile.dirty_settings: bool
+profile: Profile.downloads: Vec<DownloadRecord>
+profile: Profile.history: History
+profile: Profile.session: Vec<SessionWindow>
+profile: Profile.settings: Settings
+profile: SessionTab.pinned: bool
+profile: SessionTab.title: String
+profile: SessionTab.url: String
+profile: SessionWindow.active: u32
+profile: SessionWindow.bounds: (i32, i32)
+profile: SessionWindow.maximized: bool
+profile: SessionWindow.size: (i32, i32)
+profile: SessionWindow.tabs: Vec<SessionTab>
+profile: Settings.ask_download_location: bool
+profile: Settings.custom_search: String
+profile: Settings.download_dir: String
+profile: Settings.permissions: Vec<(String, u32)>
+profile: Settings.search_engine: u8
+profile: Settings.show_bookmarks_bar: bool
+profile: Settings.show_home_button: bool
+profile: Settings.startup: u8
+profile: Settings.theme: u8
+profile: Settings.zoom_levels: Vec<(String, f32)>
+profile: const DL_CANCELLED: u8
+profile: const DL_COMPLETE: u8
+profile: const DL_FAILED: u8
+profile: const DL_IN_PROGRESS: u8
+profile: const E_STORAGE: &[u8]
+profile: const F_STORAGE: &str
+profile: const HISTORY_MAX_AGE: i64
+profile: const MAX_BOOKMARKS: usize
+profile: const MAX_DOWNLOAD_RECORDS: usize
+profile: const MAX_HISTORY: usize
+profile: const SEARCH_ENGINES: &[(&str, &str)]
+profile: const STARTUP_CONTINUE: u8
+profile: const STARTUP_NEW_TAB: u8
+profile: const THEME_DARK: u8
+profile: const THEME_LIGHT: u8
+profile: const THEME_SYSTEM: u8
+profile: fn default_dir() -> Option<PathBuf>
+profile: fn load_file(path: &Path, entropy: Option<&[u8]>) -> Option<Vec<u8>>
+profile: fn now() -> i64
+profile: fn save_file(path: &Path, entropy: Option<&[u8]>, payload: &[u8]) -> std::io::Result<()>
+profile: struct Bookmark
+profile: struct DownloadRecord
+profile: struct History
+profile: struct HistoryEntry
+profile: struct Profile
+profile: struct SessionTab
+profile: struct SessionWindow
+profile: struct Settings
+renderer: Wake::Engine
+renderer: Wake::Message(ToRenderer)
+renderer: Wake::Scrolled(PageId)
+renderer: Wake::Shown(PageId)
+renderer: Wake::Tick(PageId)
+renderer: Wake::Wheel(PageId, InputEvent)
+renderer: const ENGINE: EngineFactory
+renderer: enum Wake
+renderer: fn channel_limits() -> Limits
+renderer: fn child_main(factory: EngineFactory) -> !
+renderer::compositor: Msg::Browser(ToRenderer)
+renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }, WantTick(PageId),
+renderer::compositor: enum Msg
+renderer::compositor: fn route(m: &ToRenderer) -> Option<bool>
+renderer::compositor: fn spawn(chan: Arc<Channel>, main: Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
+renderer::compositor: struct Compositor
+renderer::compositor: type Positions = Arc<Mutex<HashMap<PageId, ((f32, f32), u32)>>>
+renderer::engine: EngineHost: fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>)
+renderer::engine: EngineHost: fn cancel_fetch(&mut self, id: RequestId)
+renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, text: &str)
+renderer::engine: EngineHost: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
+renderer::engine: EngineHost: fn context_menu(&mut self, info: ContextMenuInfo)
+renderer::engine: EngineHost: fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32
+renderer::engine: EngineHost: fn document(&self) -> DocumentId
+renderer::engine: EngineHost: fn fetch(&mut self, req: FetchRequest) -> RequestId
+renderer::engine: EngineHost: fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool)
+renderer::engine: EngineHost: fn fonts(&self) -> &Arc<FontDb>
+renderer::engine: EngineHost: fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm)
+renderer::engine: EngineHost: fn frame_detach(&mut self, frame: u32)
+renderer::engine: EngineHost: fn frame_navigate(&mut self, frame: u32, req: FrameNavigation)
+renderer::engine: EngineHost: fn frame_rendered(&mut self, frame: u32, rendered: bool)
+renderer::engine: EngineHost: fn get_cookies(&mut self) -> RequestId
+renderer::engine: EngineHost: fn history_go(&mut self, delta: i32)
+renderer::engine: EngineHost: fn idb(&mut self, ctx: u32, data: Vec<u8>)
+renderer::engine: EngineHost: fn invalidate(&mut self, rect: Option<Rect>)
+renderer::engine: EngineHost: fn load_state(&mut self, state: LoadState, progress: f32)
+renderer::engine: EngineHost: fn media_close(&mut self, player: PlayerId)
+renderer::engine: EngineHost: fn media_command(&mut self, player: PlayerId, command: MediaCommand)
+renderer::engine: EngineHost: fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp)
+renderer::engine: EngineHost: fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str)
+renderer::engine: EngineHost: fn media_open_mse(&mut self, player: PlayerId)
+renderer::engine: EngineHost: fn navigate(&mut self, req: NavigationRequest)
+renderer::engine: EngineHost: fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest)
+renderer::engine: EngineHost: fn page(&self) -> PageId
+renderer::engine: EngineHost: fn port_close(&mut self, port: u64)
+renderer::engine: EngineHost: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
+renderer::engine: EngineHost: fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
+renderer::engine: EngineHost: fn reload(&mut self)
+renderer::engine: EngineHost: fn request_animation_frame(&mut self)
+renderer::engine: EngineHost: fn request_permission(&mut self, kind: PermissionKind) -> RequestId
+renderer::engine: EngineHost: fn same_document_navigation(&mut self, url: &str, replace: bool)
+renderer::engine: EngineHost: fn set_cookie(&mut self, line: &str)
+renderer::engine: EngineHost: fn set_cursor(&mut self, cursor: Cursor)
+renderer::engine: EngineHost: fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>)
+renderer::engine: EngineHost: fn set_fullscreen(&mut self, on: bool)
+renderer::engine: EngineHost: fn set_hover_link(&mut self, url: Option<&str>)
+renderer::engine: EngineHost: fn set_title(&mut self, title: &str)
+renderer::engine: EngineHost: fn storage(&mut self, op: StorageOp) -> RequestId
+renderer::engine: EngineHost: fn text_input_state(&mut self, editable: bool, caret: Rect)
+renderer::engine: EngineHost: fn ws_abort(&mut self, socket: u32)
+renderer::engine: EngineHost: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
+renderer::engine: EngineHost: fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>)
+renderer::engine: EngineHost: fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>)
+renderer::engine: EngineInit.environment: Arc<Environment>
+renderer::engine: EngineInit.fonts: Arc<FontDb>
+renderer::engine: EngineInit.height: u32
+renderer::engine: EngineInit.page: PageId
+renderer::engine: EngineInit.scale: f32
+renderer::engine: EngineInit.scheme: ColorScheme
+renderer::engine: EngineInit.visible: bool
+renderer::engine: EngineInit.waker: Arc<dyn Fn() + Send + Sync>
+renderer::engine: EngineInit.width: u32
+renderer::engine: EngineInit.zoom: f32
+renderer::engine: Environment.languages: Vec<String>
+renderer::engine: Environment.reduced_motion: bool
+renderer::engine: Environment.time_zone: Vec<(i64, i32)>
+renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy,
+renderer::engine: FetchRequest.headers: Vec<(String, String)>
+renderer::engine: FetchRequest.method: String
+renderer::engine: FetchRequest.url: String
+renderer::engine: FrameContext.base: String
+renderer::engine: FrameContext.cookies_blocked: bool
+renderer::engine: FrameContext.depth: u8
+renderer::engine: FrameContext.doc: DocumentId
+renderer::engine: FrameContext.name: String
+renderer::engine: FrameContext.no_scrollbars: bool
+renderer::engine: FrameContext.origin: String
+renderer::engine: FrameContext.sandbox: u32
+renderer::engine: FrameContext.tab: PageId
+renderer::engine: FrameNavigation.name: String
+renderer::engine: FrameNavigation.no_scrollbars: bool
+renderer::engine: FrameNavigation.referrer_policy: ReferrerPolicy
+renderer::engine: FrameNavigation.replace: bool
+renderer::engine: FrameNavigation.sandbox: u32
+renderer::engine: FrameNavigation.srcdoc: Option<String>
+renderer::engine: FrameNavigation.url: String
+renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool,
+renderer::engine: NavigationRequest.method: String
+renderer::engine: NavigationRequest.url: String
+renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
+renderer::engine: PageEngine: fn commit(&mut self, host: &mut dyn EngineHost) -> Option<Commit>
+renderer::engine: PageEngine: fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str)
+renderer::engine: PageEngine: fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>)
+renderer::engine: PageEngine: fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8])
+renderer::engine: PageEngine: fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>)
+renderer::engine: PageEngine: fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>)
+renderer::engine: PageEngine: fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8])
+renderer::engine: PageEngine: fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>)
+renderer::engine: PageEngine: fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead)
+renderer::engine: PageEngine: fn find(&mut self, host: &mut dyn EngineHost, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
+renderer::engine: PageEngine: fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext)
+renderer::engine: PageEngine: fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32)
+renderer::engine: PageEngine: fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
+renderer::engine: PageEngine: fn freeze(&mut self, host: &mut dyn EngineHost) -> bool
+renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
+renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
+renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)
+renderer::engine: PageEngine: fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent)
+renderer::engine: PageEngine: fn memory_bytes(&self) -> usize
+renderer::engine: PageEngine: fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool)
+renderer::engine: PageEngine: fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)])
+renderer::engine: PageEngine: fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32)
+renderer::engine: PageEngine: fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32)
+renderer::engine: PageEngine: fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext)
+renderer::engine: PageEngine: fn scrolled(&mut self, host: &mut dyn EngineHost, to: (f32, f32), serial: u32)
+renderer::engine: PageEngine: fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: ColorScheme)
+renderer::engine: PageEngine: fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>)
+renderer::engine: PageEngine: fn set_media_formats(&mut self, formats: &[String])
+renderer::engine: PageEngine: fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool)
+renderer::engine: PageEngine: fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool)
+renderer::engine: PageEngine: fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32)
+renderer::engine: PageEngine: fn stop(&mut self, host: &mut dyn EngineHost)
+renderer::engine: PageEngine: fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction)
+renderer::engine: PageEngine: fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult)
+renderer::engine: PageEngine: fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str)
+renderer::engine: PageEngine: fn thaw(&mut self, host: &mut dyn EngineHost)
+renderer::engine: PageEngine: fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant>
+renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
+renderer::engine: PageEngine: fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice)
+renderer::engine: ScriptContext.cookies: String
+renderer::engine: ScriptContext.cookies_allowed: bool
+renderer::engine: ScriptContext.doc: DocumentId
+renderer::engine: ScriptContext.enabled: bool
+renderer::engine: ScriptContext.history_length: u32
+renderer::engine: ScriptContext.local: Vec<(String, String)>
+renderer::engine: ScriptContext.referrer: String
+renderer::engine: ScriptContext.time_origin_ms: i64
+renderer::engine: ScriptContext.visited: Vec<String>
+renderer::engine: struct EngineInit
+renderer::engine: struct Environment
+renderer::engine: struct FetchRequest
+renderer::engine: struct FrameContext
+renderer::engine: struct FrameNavigation
+renderer::engine: struct NavigationRequest
+renderer::engine: struct ScriptContext
+renderer::engine: trait EngineHost
+renderer::engine: trait PageEngine
+renderer::engine: type EngineFactory = fn(EngineInit) -> Box<dyn PageEngine>
+renderer::fonts: struct FontReplies
+renderer::fonts: struct IpcFontSource
+renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
+renderer::provisional: fn create(init: EngineInit) -> Box<dyn PageEngine>
+renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)
+renderer::webgl: fn install(chan: Arc<Channel>)
+renderer::webgl: fn link() -> Option<Arc<GlLink>>
+renderer::webgl: struct GlLink
+storage: const MAX_AREAS: usize
+storage: const QUOTA: usize
+storage: struct LocalStorage
+strings: const ADDRESSES: &str
+strings: const ADDR_ADD: &str
+strings: const ADDR_EMPTY: &str
+strings: const ADDR_ENABLE: &str
+strings: const ADDR_ENABLE_TEXT: &str
+strings: const ADDR_FIELDS: [&str; 9]
+strings: const ADVANCED: &str
+strings: const ALLOW: &str
+strings: const ALLOWED: &str
+strings: const ALLOW_HERE: &str
+strings: const APP_NAME: &str
+strings: const AUTOFILL: &str
+strings: const BACK: &str
+strings: const BACK_TO_SAFETY: &str
+strings: const BLOCK: &str
+strings: const BLOCKED: &str
+strings: const BLOCK_HERE: &str
+strings: const BOOKMARKS: &str
+strings: const BOOKMARKS_EMPTY: &str
+strings: const BOOKMARKS_EMPTY_BAR: &str
+strings: const BOOKMARK_ADDED: &str
+strings: const BOOKMARK_MANAGER: &str
+strings: const BOOKMARK_REMOVED: &str
+strings: const BOOKMARK_THIS: &str
+strings: const CANCEL: &str
+strings: const CERTIFICATE: &str
+strings: const CERT_TITLE: &str
+strings: const CHANGE: &str
+strings: const CHOOSE_DOWNLOAD_DIR: &str
+strings: const CLEAR_ALL: &str
+strings: const CLEAR_BUTTON: &str
+strings: const CLEAR_CACHE: &str
+strings: const CLEAR_COOKIES: &str
+strings: const CLEAR_DATA: &str
+strings: const CLEAR_DATA_LINK: &str
+strings: const CLEAR_DOWNLOADS: &str
+strings: const CLEAR_HISTORY: &str
+strings: const CLEAR_RANGE: &str
+strings: const CLEAR_RANGES: [&str; 5]
+strings: const CLEAR_SITE_DATA: &str
+strings: const CLEAR_SITE_SETTINGS: &str
+strings: const CLOSE: &str
+strings: const CLOSE_OTHERS: &str
+strings: const CLOSE_RIGHT: &str
+strings: const CONN_DANGEROUS: &str
+strings: const CONN_DANGEROUS_TEXT: &str
+strings: const CONN_FILE: &str
+strings: const CONN_INSECURE: &str
+strings: const CONN_INSECURE_TEXT: &str
+strings: const CONN_INTERNAL: &str
+strings: const CONN_SECURE: &str
+strings: const CONN_SECURE_TEXT: &str
+strings: const CONTINUE_HTTP: &str
+strings: const COPY: &str
+strings: const COPY_IMAGE_URL: &str
+strings: const COPY_LINK: &str
+strings: const COPY_PATH: &str
+strings: const CRASH_TITLE: &str
+strings: const CUT: &str
+strings: const DL_CANCELLED: &str
+strings: const DL_COMPLETE: &str
+strings: const DL_FAILED: &str
+strings: const DL_INTERRUPTED: &str
+strings: const DONE: &str
+strings: const DOWNLOADS: &str
+strings: const DOWNLOADS_EMPTY: &str
+strings: const DUPLICATE: &str
+strings: const ERR_FILE: &str
+strings: const ERR_INVALID_URL: &str
+strings: const ERR_TITLE: &str
+strings: const EXIT: &str
+strings: const FETCH_REJECTED: &str
+strings: const FIND: &str
+strings: const FORWARD: &str
+strings: const FRAME_BLOCKED: &str
+strings: const FRAME_CRASHED: &str
+strings: const FRAME_HUNG: &str
+strings: const FRAME_LIMIT: &str
+strings: const GO_BACK: &str
+strings: const HANG_KILL: &str
+strings: const HANG_TEXT: &str
+strings: const HANG_TITLE: &str
+strings: const HANG_WAIT: &str
+strings: const HIDE_DETAILS: &str
+strings: const HISTORY: &str
+strings: const HISTORY_EMPTY: &str
+strings: const HISTORY_INCOGNITO: &str
+strings: const HTTP_TITLE: &str
+strings: const INCOGNITO: &str
+strings: const INCOGNITO_TEXT: &str
+strings: const INCOGNITO_TITLE: &str
+strings: const JAVASCRIPT: &str
+strings: const MUTE_TAB: &str
+strings: const NAV_BLOCKED_FRAME: &str
+strings: const NAV_BLOCKED_SCHEME: &str
+strings: const NEW_INCOGNITO: &str
+strings: const NEW_TAB: &str
+strings: const NEW_WINDOW: &str
+strings: const NOT_SECURE: &str
+strings: const OK: &str
+strings: const OPEN_IMAGE_TAB: &str
+strings: const OPEN_LINK_INCOGNITO: &str
+strings: const OPEN_LINK_TAB: &str
+strings: const OPEN_LINK_WINDOW: &str
+strings: const PASSWORDS: &str
+strings: const PASTE: &str
+strings: const PIN: &str
+strings: const PROTOCOL: &str
+strings: const PROV_BANNER: &str
+strings: const PROV_INCOMPLETE: &str
+strings: const PROV_STATUS: &str
+strings: const PROV_TRUNCATED: &str
+strings: const PROV_TYPE: &str
+strings: const PW_COPIED: &str
+strings: const PW_COPY: &str
+strings: const PW_DELETE: &str
+strings: const PW_EDIT: &str
+strings: const PW_EDIT_DUPLICATE: &str
+strings: const PW_EMPTY: &str
+strings: const PW_EXPORT: &str
+strings: const PW_EXPORTED: &str
+strings: const PW_EXPORT_CONFIRM: &str
+strings: const PW_EXPORT_WARNING: &str
+strings: const PW_FILE_ERROR: &str
+strings: const PW_HIDE: &str
+strings: const PW_IMPORT: &str
+strings: const PW_IMPORT_WARNING: &str
+strings: const PW_INCOGNITO: &str
+strings: const PW_INCOGNITO_TEXT: &str
+strings: const PW_MANAGE: &str
+strings: const PW_MANAGE_ADDRESSES: &str
+strings: const PW_NEVER: &str
+strings: const PW_NEVER_LIST: &str
+strings: const PW_NONE_FOUND: &str
+strings: const PW_NOT_NOW: &str
+strings: const PW_NO_USERNAME: &str
+strings: const PW_OFFER_SAVE: &str
+strings: const PW_PASSWORD: &str
+strings: const PW_REAUTH_CAPTION: &str
+strings: const PW_REAUTH_FAILED: &str
+strings: const PW_REAUTH_MESSAGE: &str
+strings: const PW_REAUTH_UNAVAILABLE: &str
+strings: const PW_SAVE: &str
+strings: const PW_SAVE_CHANGES: &str
+strings: const PW_SAVE_TITLE: &str
+strings: const PW_SEARCH: &str
+strings: const PW_SHOW: &str
+strings: const PW_SUGGEST: &str
+strings: const PW_SUGGEST_DETAIL: &str
+strings: const PW_UPDATE: &str
+strings: const PW_UPDATE_TITLE: &str
+strings: const PW_USERNAME: &str
+strings: const RECENT_DOWNLOADS: &str
+strings: const REDO: &str
+strings: const RELOAD: &str
+strings: const REMOVE: &str
+strings: const REOPEN_CLOSED: &str
+strings: const RESET: &str
+strings: const RESET_PERMISSIONS: &str
+strings: const RESUME: &str
+strings: const SAVE_AS: &str
+strings: const SEARCH_HISTORY: &str
+strings: const SELECT_ALL: &str
+strings: const SETTINGS: &str
+strings: const SET_ABOUT: &str
+strings: const SET_APPEARANCE: &str
+strings: const SET_ASK_DOWNLOAD: &str
+strings: const SET_BOOKMARKS: &str
+strings: const SET_DOWNLOAD_DIR: &str
+strings: const SET_GPU: &str
+strings: const SET_GPU_TEXT: &str
+strings: const SET_HOME_BUTTON: &str
+strings: const SET_JAVASCRIPT: &str
+strings: const SET_PRIVACY: &str
+strings: const SET_PRIVACY_TEXT: &str
+strings: const SET_SEARCH: &str
+strings: const SET_SEARCH_HINT: &str
+strings: const SET_STARTUP: &str
+strings: const SET_SYSTEM: &str
+strings: const SET_THEME: &str
+strings: const SET_THIRD_PARTY_NONE: &str
+strings: const SET_THIRD_PARTY_TEXT: &str
+strings: const SET_WEBM: &str
+strings: const SET_WEBM_TEXT: &str
+strings: const SHOW_ALL_DOWNLOADS: &str
+strings: const SHOW_BOOKMARKS_BAR: &str
+strings: const STARTUP_CONTINUE: &str
+strings: const STARTUP_NEW_TAB: &str
+strings: const TAB_NEW_RIGHT: &str
+strings: const THEME_DARK: &str
+strings: const THEME_LIGHT: &str
+strings: const THEME_SYSTEM: &str
+strings: const THIRD_PARTY_COOKIES: &str
+strings: const TODAY: &str
+strings: const TP_ALLOWED_TEXT: &str
+strings: const TP_ALLOWED_TITLE: &str
+strings: const TP_ALLOW_BUTTON: &str
+strings: const TP_BLOCKED_TEXT: &str
+strings: const TP_BLOCKED_TITLE: &str
+strings: const TP_BLOCK_BUTTON: &str
+strings: const UNDO: &str
+strings: const UNLOADED_TITLE: &str
+strings: const UNMUTE_TAB: &str
+strings: const UNPIN: &str
+strings: const UNSUPPORTED_TITLE: &str
+strings: const YESTERDAY: &str
+strings: const ZOOM: &str
+strings: fn about(version: &str) -> String
+strings: fn bytes(n: u64) -> String
+strings: fn cert_code(k: CertErrorKind) -> &'static str
+strings: fn cert_hsts(host: &str) -> String
+strings: fn cert_lines(c: &CertificateInfo) -> Vec<String>
+strings: fn cert_no_bypass(host: &str) -> String
+strings: fn cert_text(host: &str) -> String
+strings: fn cookies_in_use(n: usize) -> String
+strings: fn crash_text(r: &GoneReason) -> String
+strings: fn dl_progress(received: u64, total: u64) -> String
+strings: fn err_blocked(why: &str) -> String
+strings: fn err_closed(host: &str) -> String
+strings: fn err_connect(host: &str) -> String
+strings: fn err_dns(host: &str) -> String
+strings: fn err_invalid(host: &str) -> String
+strings: fn err_redirects(host: &str) -> String
+strings: fn err_refused(host: &str) -> String
+strings: fn err_timeout(host: &str) -> String
+strings: fn err_tls(host: &str, code: u32) -> String
+strings: fn gpu_status(status: &crate::host::gpu::GpuStatus, enabled: bool) -> String
+strings: fn http_text(host: &str) -> String
+strings: fn internal_title(i: Internal) -> &'static str
+strings: fn omnibox_placeholder(engine: &str) -> String
+strings: fn page_says(origin: &str) -> String
+strings: fn permission_name(k: PermissionKind) -> &'static str
+strings: fn permission_short(k: u32) -> String
+strings: fn pw_imported(added: usize, skipped: usize) -> String
+strings: fn search_for(text: &str, engine: &str) -> String
+strings: fn search_with(engine: &str) -> String
+strings: fn storage_access_prompt(top: &str) -> String
+strings: fn tls_version(v: &str) -> String
+strings: fn tp_access(embedded: &str, top: &str, granted: bool) -> String
+strings: fn tp_exception(host: &str) -> String
+strings: fn tp_sites(hosts: &[String]) -> String
+strings: fn unsupported_text(scheme: &str) -> String
+strings: fn waiting_for(host: &str) -> String
+strings: fn wants(origin: &str) -> String
+testmode: fn memory_report(app: &App, label: &str) -> String
+testmode: struct Runner
+ui: Align::Center
+ui: Align::Left
+ui: Align::Right
+ui: Fonts.shaper: TextShaper
+ui: Painter.b: Builder
+ui: Painter.fonts: &'a Fonts
+ui: Painter.hits: Vec<(Rect, H)>
+ui: enum Align
+ui: fn contains(r: &Rect, x: f32, y: f32) -> bool
+ui: fn rr(r: f32) -> Radii
+ui: fn wrap(fonts: &Fonts, s: &str, size: f32, w: f32) -> Vec<String>
+ui: struct Fonts
+ui: struct Painter<'a, H: Copy>
+ui: use icons::Icon
+ui::edit: TextEdit.anchor: usize
+ui::edit: TextEdit.cursor: usize
+ui::edit: TextEdit.preedit: Option<(String, Option<usize>)>
+ui::edit: TextEdit.scroll: f32
+ui::edit: TextEdit.text: String
+ui::edit: const MAX_TEXT: usize
+ui::edit: struct TextEdit
+ui::icons: Icon::Back
+ui::icons: Icon::Bookmark
+ui::icons: Icon::Check
+ui::icons: Icon::ChevronDown
+ui::icons: Icon::ChevronRight
+ui::icons: Icon::ChevronUp
+ui::icons: Icon::Close
+ui::icons: Icon::Document
+ui::icons: Icon::Download
+ui::icons: Icon::Eye
+ui::icons: Icon::EyeOff
+ui::icons: Icon::Folder
+ui::icons: Icon::Forward
+ui::icons: Icon::Fullscreen
+ui::icons: Icon::Globe
+ui::icons: Icon::History
+ui::icons: Icon::Home
+ui::icons: Icon::Incognito
+ui::icons: Icon::Info
+ui::icons: Icon::Lock
+ui::icons: Icon::Maximize
+ui::icons: Icon::Menu
+ui::icons: Icon::Minimize
+ui::icons: Icon::NewWindow
+ui::icons: Icon::Pin
+ui::icons: Icon::Plus
+ui::icons: Icon::Reload
+ui::icons: Icon::Restore
+ui::icons: Icon::SadPage
+ui::icons: Icon::Search
+ui::icons: Icon::Settings
+ui::icons: Icon::Sound
+ui::icons: Icon::SoundOff
+ui::icons: Icon::Star
+ui::icons: Icon::StarFilled
+ui::icons: Icon::Trash
+ui::icons: Icon::Tune
+ui::icons: Icon::Warning
+ui::icons: Icon::WinClose
+ui::icons: Icon::ZoomIn
+ui::icons: Icon::ZoomOut
+ui::icons: enum Icon
+ui::icons: fn draw(b: &mut Builder, icon: Icon, r: Rect, col: Color)
+ui::theme: Theme.accent: Color
+ui::theme: Theme.button_hover: Color
+ui::theme: Theme.button_pressed: Color
+ui::theme: Theme.card: Color
+ui::theme: Theme.content: Color
+ui::theme: Theme.danger: Color
+ui::theme: Theme.dark: bool
+ui::theme: Theme.focus_ring: Color
+ui::theme: Theme.frame: Color
+ui::theme: Theme.frame_inactive: Color
+ui::theme: Theme.icon: Color
+ui::theme: Theme.icon_disabled: Color
+ui::theme: Theme.link: Color
+ui::theme: Theme.menu: Color
+ui::theme: Theme.menu_hover: Color
+ui::theme: Theme.omnibox: Color
+ui::theme: Theme.omnibox_hover: Color
+ui::theme: Theme.on_accent: Color
+ui::theme: Theme.row_selected: Color
+ui::theme: Theme.selection: Color
+ui::theme: Theme.separator: Color
+ui::theme: Theme.shadow: Color
+ui::theme: Theme.status: Color
+ui::theme: Theme.tab_hover: Color
+ui::theme: Theme.tab_text: Color
+ui::theme: Theme.tab_text_inactive: Color
+ui::theme: Theme.text: Color
+ui::theme: Theme.text_dim: Color
+ui::theme: Theme.toolbar: Color
+ui::theme: Theme.warning: Color
+ui::theme: const DARK: Theme
+ui::theme: const INCOGNITO: Theme
+ui::theme: const LIGHT: Theme
+ui::theme: struct Theme

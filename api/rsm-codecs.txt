@@ -1,0 +1,82 @@
+# Interfaz publica de rsm-codecs (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Decoder:: fn decode(&mut self, data: &[u8]) -> Result<Option<Arc<Frame>>, Error>
+Decoder:: fn new() -> Decoder
+Decoder:: fn set_threads(&mut self, n: usize)
+Frame:: fn new(width: usize, height: usize, ss_x: usize, ss_y: usize) -> Frame
+Frame:: fn rows(&self, plane: usize) -> impl Iterator<Item = &[u8]>
+Head:: fn parse(d: &[u8]) -> Option<Head>
+MultiDecoder:: fn channels(&self) -> usize
+MultiDecoder:: fn decode(&mut self, packet: &[u8], pcm: &mut [f32]) -> Result<usize, Error>
+MultiDecoder:: fn head(&self) -> &Head
+MultiDecoder:: fn new(head: Head) -> MultiDecoder
+MultiDecoder:: fn reset(&mut self)
+OpusDecoder:: fn channels(&self) -> usize
+OpusDecoder:: fn decode(&mut self, packet: &[u8], pcm: &mut [f32]) -> Result<usize, Error>
+OpusDecoder:: fn decode_lost(&mut self, samples: usize, pcm: &mut [f32]) -> Result<usize, Error>
+OpusDecoder:: fn final_range(&self) -> u32
+OpusDecoder:: fn new(channels: usize) -> OpusDecoder
+OpusDecoder:: fn packet_samples(packet: &[u8]) -> Result<usize, Error>
+OpusDecoder:: fn reset(&mut self)
+RangeDecoder:: fn bit_logp(&mut self, logp: u32) -> bool
+RangeDecoder:: fn bits(&mut self, bits: u32) -> u32
+RangeDecoder:: fn decode(&mut self, ft: u32) -> u32
+RangeDecoder:: fn decode_bin(&mut self, bits: u32) -> u32
+RangeDecoder:: fn icdf(&mut self, icdf: &[u8], ftb: u32) -> usize
+RangeDecoder:: fn new(buf: &'a [u8]) -> RangeDecoder<'a>
+RangeDecoder:: fn range(&self) -> u32
+RangeDecoder:: fn shrink(&mut self, len: usize)
+RangeDecoder:: fn skip_to_end(&mut self, total: i32)
+RangeDecoder:: fn storage(&self) -> usize
+RangeDecoder:: fn tell(&self) -> i32
+RangeDecoder:: fn tell_frac(&self) -> u32
+RangeDecoder:: fn uint(&mut self, ft: u32) -> u32
+RangeDecoder:: fn update(&mut self, fl: u32, fh: u32, ft: u32)
+impl Decoder
+impl Default for Decoder
+impl Frame
+impl Head
+impl MultiDecoder
+impl OpusDecoder
+impl<'a> RangeDecoder<'a>
+mod opus
+mod opus::range
+mod vp9
+opus: Error::BufferTooSmall
+opus: Error::InvalidPacket
+opus: Head.channels: usize
+opus: Head.coupled: usize
+opus: Head.family: u8
+opus: Head.mapping: Vec<u8>
+opus: Head.output_gain_q8: i16
+opus: Head.pre_skip: usize
+opus: Head.streams: usize
+opus: const MAX_CHANNELS: usize
+opus: const MAX_PACKET_SAMPLES: usize
+opus: enum Error
+opus: struct Head
+opus: struct MultiDecoder
+opus: struct OpusDecoder
+opus::range: RangeDecoder.error: bool
+opus::range: const BITRES: u32
+opus::range: fn ilog(v: u32) -> i32
+opus::range: struct RangeDecoder<'a>
+vp9: Error::Invalid(&'static str)
+vp9: Error::Unsupported(&'static str)
+vp9: const MAX_DIMENSION: usize
+vp9: const MAX_PIXELS: usize
+vp9: enum Error
+vp9: struct Decoder
+vp9: use frame::{Frame, Plane}
+vp9::frame: Frame.color_range: u8
+vp9::frame: Frame.color_space: u8
+vp9::frame: Frame.height: usize
+vp9::frame: Frame.planes: [Plane; 3]
+vp9::frame: Frame.ss_x: usize
+vp9::frame: Frame.ss_y: usize
+vp9::frame: Frame.width: usize
+vp9::frame: Plane.data: Vec<u8>
+vp9::frame: Plane.height: usize
+vp9::frame: Plane.stride: usize
+vp9::frame: Plane.width: usize
+vp9::frame: struct Frame
+vp9::frame: struct Plane

@@ -134,7 +134,9 @@ Para que eso no colapse:
 
 1. **Leer la ficha del crate** (`crates/<crate>/README.md`): proposito, dependencias permitidas, interfaz,
    invariantes de seguridad, como probarlo y archivos clave. Solo se tocan los crates de la tarea.
-   Una dependencia nueva entre crates se refleja en la tabla de arriba y en las fichas.
+   Una dependencia nueva entre crates se declara en `pruebas/capas.txt` (capa y dependencias permitidas;
+   `comprobar` falla si un `Cargo.toml` usa una no permitida o de una capa igual o superior) y en las fichas.
+   La tabla de arriba es orientativa; la fuente de verdad es `pruebas/capas.txt`.
 2. **Cada agente usa su propio `CARGO_TARGET_DIR`.** Las herramientas no usan git: lo que necesita un
    diff lo recibe por la entrada estandar.
 3. **Mientras se trabaja:** `cargo x probar afectado <rutas>` (o con el diff por la entrada estandar)
@@ -159,6 +161,35 @@ Para que eso no colapse:
    un archivo comun. Un area nueva es un archivo nuevo enlazado desde `docs/ESTADO.md`.
 8. **Archivos grandes:** `comprobar` avisa por encima de 2.000 lineas; se parte antes de seguir creciendo.
    La division de los crates grandes esta propuesta en `docs/DIVISION-DE-CRATES.md`.
+   Contra los crates cajon de sastre, `pruebas/capas.txt` fija presupuestos de lineas por crate (25.000) y
+   por modulo de primer nivel (6.000): aviso desde el 90 %, error al pasarse salvo excepcion con fecha de
+   caducidad. `comprobar` muestra los crates mas grandes y cuanto han crecido desde la medida anterior.
+9. **Contratos entre crates:** la interfaz publica de cada crate esta en `api/<crate>.txt` (`cargo x api` la
+   regenera). `comprobar` falla si cambia sin actualizar el archivo, y `vigilar-alcance` senala todo cambio
+   de `api/` y de `pruebas/capas.txt` para que lo revise el coordinador. Cambiar una interfaz es cambiar un
+   contrato: se declara en la entrega.
+10. **Presupuestos de binario y RAM** (`pruebas/presupuestos.txt`, maximos como los minimos): el tamano del
+   ejecutable de release y lo que aporta cada crate (mapa del enlazador) y la memoria privada del navegador y
+   de sus renderers en `pruebas/paginas/` (servidas en 127.0.0.1). `cargo x presupuestos` los mide; el
+   nocturno falla si algo se pasa y sugiere bajarlos si sobra mucho. Subir un presupuesto se justifica como
+   bajar un minimo (`vigilar-pruebas` lo senala).
 
-Niveles de prueba: `humo` (compilar todo y `pruebas/humo.txt`), `afectado`, `completo` (`cargo test
---workspace`, en cada push y PR) y `nocturno` (completo y suites externas con sus minimos, programado en CI).
+## Pruebas a escala
+- **Niveles:** `humo` (compilar todo y `pruebas/humo.txt`), `afectado` (crates tocados y sus dependientes),
+  `completo` (todo el workspace) y `nocturno` (completo, suites externas con sus minimos y presupuestos).
+- **Corredor propio:** `probar afectado|completo` compila con cargo y ejecuta los binarios de pruebas en
+  paralelo (`--paralelo N`, por omision un cuarto de los nucleos, hasta 4). Orden: lo que fallo hace poco,
+  los crates tocados y el resto de mas largo a mas corto segun el historial, para que el reparto acabe
+  antes. Las pruebas que lanzan procesos (renderers, GPU, medios) van despues, una a una y con nada mas
+  corriendo, porque son las mas sensibles a la carga. Lo que falla se repite a solas (`FALLA SIEMPRE` o
+  `INESTABLE`; las dos son fallos). Las pruebas de documentacion las ejecuta cargo.
+  `--cargo` vuelve a `cargo test` tal cual.
+- **Historial:** cada binario deja una linea JSON (duracion, pruebas, resultado, fallos) en
+  `<CARGO_TARGET_DIR>/rsm-xtask/historial.jsonl`, fuera del repositorio. `cargo x historial` muestra los
+  mas lentos con su tendencia y los que han fallado o han sido inestables en sus diez ultimas ejecuciones.
+- **CI:** en cada PR, `comprobar`, `humo` y `afectado` sobre el diff con la base; en cada envio a `main`,
+  `completo`; cada noche, `nocturno`. `afectado` es exacto respecto al grafo de crates (un cambio fuera de
+  los crates, en manifiestos o configuracion, prueba todo), asi que lo que se fusiona ha pasado todas las
+  pruebas que podia cambiar. Para que dos PR fusionados a la vez no rompan `main` sin que nadie lo vea, la
+  rama debe estar al dia con `main` antes de fusionar (proteccion de rama de GitHub, que se activa a mano), y
+  el `completo` de cada envio a `main` y el nocturno lo vuelven a comprobar todo.

@@ -6,12 +6,18 @@
 #![forbid(unsafe_code)]
 
 mod alcance;
+mod api;
 mod archivos;
+mod capas;
 mod comprobar;
+mod corredor;
 mod diff;
 mod ejecucion;
 mod grafo;
+mod historial;
+mod json;
 mod minimos;
+mod presupuestos;
 mod probar;
 mod proceso;
 mod protocolo;
@@ -37,6 +43,8 @@ cargo x <orden>
   probar nocturno [--exigir]  Completo y suites externas comparadas con pruebas/minimos.txt.
 
   Opciones de probar:
+    --paralelo N   Binarios de pruebas a la vez en el corredor propio (RSM_PRUEBAS_PARALELO).
+    --cargo        Usa `cargo test` en vez del corredor propio.
     --repetir N    Ejecuta cada orden N veces (RSM_PRUEBAS_REPETIR).
     --procesos N   Las pruebas de los paquetes que lanzan procesos (detectados en sus tests/) van
                    aparte, con N hilos y tras tomar una ranura de la maquina (RSM_PRUEBAS_PROCESOS).
@@ -59,6 +67,16 @@ cargo x <orden>
       Senala lo que se sale del alcance (NORMAS, regla 10): formato en archivos de
       pruebas/formato-pendiente.txt, archivos no declarados, borrados, vaciados, reducidos o
       reescritos, y mas de N archivos (60). Sale con 1 si encuentra algo.
+
+  historial
+      Tendencias del historial de pruebas: mas lentos, fallos e inestables recientes.
+
+  presupuestos [--solo binario|ram] [--salida <archivo>]
+      Tamano del ejecutable de release y por crate, y RAM en pruebas/paginas/, contra
+      pruebas/presupuestos.txt. Falla si algo se pasa.
+
+  api
+      Reescribe api/<crate>.txt con la interfaz publica de cada crate (comprobar falla si no coincide).
 
   formato-pendiente [--crear]
       Quita de pruebas/formato-pendiente.txt los archivos que ya tienen formato.
@@ -83,7 +101,7 @@ fn main() -> ExitCode {
                 Some("humo") => probar::humo(&raiz, &op),
                 Some("afectado") => probar::afectado(&raiz, &args[2..], &op),
                 Some("completo") => probar::completo(&raiz, &op),
-                Some("nocturno") => probar::nocturno(&raiz, tiene("--exigir"), &op),
+                Some("nocturno") => probar::nocturno(&raiz, tiene("--exigir"), !tiene("--sin-presupuestos"), &op),
                 _ => {
                     eprint!("{AYUDA}");
                     return ExitCode::FAILURE;
@@ -100,6 +118,12 @@ fn main() -> ExitCode {
         Some("minimos") if args.get(1).map(String::as_str) == Some("comparar") => comparar_minimos(&raiz, args.get(2)),
         Some("vigilar-pruebas") => vigilar_pruebas(&raiz, args.get(1)),
         Some("vigilar-alcance") => vigilar_alcance(&raiz, &args[1..]),
+        Some("api") => api::escribir(&raiz),
+        Some("presupuestos") => presupuestos::ejecutar(&raiz, valor("--solo").as_deref(), valor("--salida").as_deref()),
+        Some("historial") => {
+            print!("{}", historial::informe(&historial::leer(&raiz)));
+            true
+        }
         Some("formato-pendiente") => comprobar::formato_pendiente(&raiz, tiene("--crear")),
         Some("ayuda" | "--help" | "-h") => {
             print!("{AYUDA}");

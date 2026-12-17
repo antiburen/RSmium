@@ -75,11 +75,7 @@ pub(crate) fn class_for_node(cx: &Cx, d: &Document, n: NodeId) -> ClassId {
                         c.get("HTMLUnknownElement")
                     }
                 }
-                Namespace::Svg => match &*name {
-                    "svg" => c.get("SVGSVGElement"),
-                    "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "image" | "use" | "foreignObject" | "a" => c.get("SVGGraphicsElement"),
-                    _ => c.get("SVGElement"),
-                },
+                Namespace::Svg => crate::elements::svg_interface(&name).map_or_else(|| c.get("SVGElement"), |i| c.get(i)),
                 Namespace::MathMl => c.get("MathMLElement"),
             }
         }

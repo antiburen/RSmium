@@ -211,3 +211,24 @@ fn clonar_una_respuesta_que_aun_llega() {
     js(&mut w, "1");
     assert_eq!(js(&mut w, "log.sort().join('|')"), "abortada:AbortError|copia:7|original:{\"k\":7}|otra:7");
 }
+
+#[test]
+fn mirar_body_no_consume_la_respuesta() {
+    // Apollo comprueba `response.body` antes de leer con `text()`: mirar el flujo no lo gasta.
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        fetch('api').then(r => { log.push('usado:' + r.bodyUsed + ':' + (typeof r.body.getReader)); return r.text().then(t => log.push('texto:' + t + ':' + r.bodyUsed)); }).catch(e => log.push('error:' + e.message));
+        fetch('otra').then(r => { const rd = r.body.getReader(); log.push('leido:' + r.bodyUsed); return r.text(); }).catch(e => log.push('bloqueado:' + e.name));
+        "#,
+    );
+    let reqs: Vec<(RequestId, FetchRequest)> = sh.fetches.borrow().clone();
+    for (id, _) in &reqs {
+        respond(&mut w, *id, 200, "text/plain", b"hola mundo");
+    }
+    w.run_tasks(20);
+    js(&mut w, "1");
+    assert_eq!(js(&mut w, "log.sort().join('|')"), "bloqueado:TypeError|leido:false|texto:hola mundo:true|usado:false:function");
+}

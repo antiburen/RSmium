@@ -217,3 +217,32 @@ fn gc_de_componentes() {
     let after = w.node_count();
     assert!(after < base + 100, "nodos retenidos: {base} -> {after}");
 }
+
+#[test]
+fn propiedades_asignadas_antes_de_la_mejora() {
+    // Patron de Lit y Stencil: una propiedad puesta antes de definir el elemento queda como
+    // propia y se recupera al conectarse; el orden de las reacciones es el del estandar.
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<x-cal month-date="2026-12"></x-cal>';
+        const el = document.querySelector('x-cal');
+        el.fecha = 'previa';
+        const log = [];
+        customElements.define('x-cal', class extends HTMLElement {
+            static get observedAttributes() { return ['month-date']; }
+            constructor() { super(); log.push('ctor:' + this.hasOwnProperty('fecha')); }
+            get fecha() { return this._f; }
+            set fecha(v) { log.push('set:' + v); this._f = v; }
+            attributeChangedCallback(n, o, v) { log.push('attr:' + n + '=' + v + ':' + o); }
+            connectedCallback() {
+                if (this.hasOwnProperty('fecha')) { const v = this.fecha; delete this.fecha; this.fecha = v; }
+                log.push('conn:' + this.fecha);
+            }
+        });
+        eq(log.join(','), 'ctor:true,attr:month-date=2026-12:null,set:previa,conn:previa');
+        eq(el instanceof customElements.get('x-cal'), true);
+        "#,
+    );
+}

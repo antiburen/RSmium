@@ -245,7 +245,7 @@ fn cabecera_de_stack() {
 
 #[test]
 fn globales_ausentes() {
-    check(&[("typeof SharedArrayBuffer + typeof Atomics + typeof FinalizationRegistry + typeof Intl.DurationFormat", "undefinedundefinedundefinedundefined")]);
+    check(&[("typeof SharedArrayBuffer + typeof Atomics + typeof FinalizationRegistry + typeof Intl.DurationFormat", "undefinedundefinedfunctionundefined")]);
 }
 
 /// Orden de microtareas y semantica de promesas.

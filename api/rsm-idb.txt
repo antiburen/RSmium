@@ -1,0 +1,163 @@
+# Interfaz publica de rsm-idb (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Backend:: fn clear(&mut self, pred: impl Fn(&str, &str, i64) -> bool)
+Backend:: fn clients_gone(&mut self, pred: impl Fn(&Client) -> bool)
+Backend:: fn dirty(&self) -> bool
+Backend:: fn flush(&mut self)
+Backend:: fn handle(&mut self, client: Client, origin: &OriginKey, msg: Item) -> Result<(), Violation>
+Backend:: fn has_out(&self) -> bool
+Backend:: fn live(&self) -> (usize, usize)
+Backend:: fn memory(&self) -> u64
+Backend:: fn new(extract: Extractor) -> Backend
+Backend:: fn set_injector(&mut self, f: Injector)
+Backend:: fn set_quota(&mut self, q: Quota)
+Backend:: fn take_out(&mut self) -> Vec<(Client, Vec<u8>)>
+Backend:: fn usage(&mut self, ok: &OriginKey) -> u64
+Backend:: fn with_disk(extract: Extractor, disk: Disk) -> Backend
+Disk:: fn known(&self) -> Vec<(OriginKey, u64)>
+Disk:: fn listing(&self) -> Vec<(OriginKey, i64)>
+Disk:: fn load(&mut self, ok: &OriginKey) -> Option<Vec<Item>>
+Disk:: fn modified(&self, ok: &OriginKey) -> i64
+Disk:: fn open(dir: &Path, cipher: Option<Arc<dyn Cipher>>) -> Disk
+Disk:: fn remove(&mut self, ok: &OriginKey)
+Item:: fn as_str(&self) -> Option<&[u16]>
+Item:: fn bool(&self) -> Option<bool>
+Item:: fn decode(data: &[u8]) -> Option<Item>
+Item:: fn encode(&self, out: &mut Vec<u8>)
+Item:: fn into_list(self) -> Option<Vec<Item>>
+Item:: fn is_nullish(&self) -> bool
+Item:: fn list(&self) -> Option<&[Item]>
+Item:: fn num(&self) -> Option<f64>
+Item:: fn size(&self) -> usize
+Item:: fn str(s: &str) -> Item
+Item:: fn to_bytes(&self) -> Vec<u8>
+Item:: fn u32(&self) -> Option<u32>
+Item:: fn uint(&self) -> Option<u64>
+Key:: fn from_item(it: &Item) -> Option<Key>
+Key:: fn size(&self) -> usize
+Key:: fn str(s: &str) -> Key
+Key:: fn to_item(&self) -> Item
+KeyPath:: fn from_item(it: &Item) -> Option<Option<KeyPath>>
+KeyPath:: fn parts(s: &[u16]) -> Vec<&[u16]>
+KeyPath:: fn to_item(&self) -> Item
+Range:: fn bounds(&self) -> (std::ops::Bound<&Key>, std::ops::Bound<&Key>)
+Range:: fn contains(&self, k: &Key) -> bool
+Range:: fn from_item(it: &Item) -> Option<Range>
+Range:: fn is_empty(&self) -> bool
+Range:: fn only(k: Key) -> Range
+Range:: fn to_item(&self) -> Item
+Stream:: fn pending(&self) -> usize
+Stream:: fn push(&mut self, data: &[u8]) -> Result<Vec<Item>, BadStream>
+disk: Cipher: fn open(&self, sealed: &[u8]) -> Option<Vec<u8>>
+disk: Cipher: fn seal(&self, plain: &[u8]) -> Option<Vec<u8>>
+disk: struct Disk
+disk: trait Cipher: Send + Sync
+engine: Client.ctx: u32
+engine: Client.doc: u64
+engine: Client.host: u32
+engine: Client.page: u32
+engine: Extracted::Invalid
+engine: Extracted::Keys(Vec<Key>)
+engine: Extracted::None
+engine: Quota.per_origin: u64
+engine: Quota.total: u64
+engine: const MAX_CONNECTIONS_PER_CLIENT: usize
+engine: const MAX_DATABASES_PER_ORIGIN: usize
+engine: const MAX_INDEXES: usize
+engine: const MAX_LIVE_TXNS_PER_CLIENT: usize
+engine: const MAX_PREFETCH: u32
+engine: const MAX_QUEUED_BYTES: usize
+engine: const MAX_REPLY: usize
+engine: const MAX_STORES: usize
+engine: const MAX_VALUE: usize
+engine: enum Extracted
+engine: struct Backend
+engine: struct Client
+engine: struct Quota
+engine: type Extractor = Arc<dyn Fn(&[u8], &KeyPath, bool) -> Extracted + Send + Sync>
+engine: type Injector = Arc<dyn Fn(&[u8], &[u16], &Key) -> Option<Vec<u8>> + Send + Sync>
+engine: type OriginKey = (String, String)
+engine: type Violation = &'static str
+engine::op: const ABORT: u32
+engine::op: const BEGIN: u32
+engine::op: const CLEAR: u32
+engine::op: const CLOSE: u32
+engine::op: const COMMIT: u32
+engine::op: const COUNT: u32
+engine::op: const CREATE_INDEX: u32
+engine::op: const CREATE_STORE: u32
+engine::op: const CURSOR: u32
+engine::op: const DATABASES: u32
+engine::op: const DELETE: u32
+engine::op: const DELETE_DB: u32
+engine::op: const DELETE_INDEX: u32
+engine::op: const DELETE_STORE: u32
+engine::op: const GET: u32
+engine::op: const GET_ALL: u32
+engine::op: const GONE: u32
+engine::op: const OPEN: u32
+engine::op: const PUT: u32
+engine::op: const RENAME_INDEX: u32
+engine::op: const RENAME_STORE: u32
+engine::op: const R_ABORTED: u32
+engine::op: const R_BLOCKED: u32
+engine::op: const R_COMPLETE: u32
+engine::op: const R_ERROR: u32
+engine::op: const R_FORCE_CLOSE: u32
+engine::op: const R_OK: u32
+engine::op: const R_OPENED: u32
+engine::op: const R_UPGRADE: u32
+engine::op: const R_VERSIONCHANGE: u32
+engine::op: const VC_ACK: u32
+impl Backend
+impl Default for Quota
+impl Disk
+impl Eq for Key
+impl Item
+impl Key
+impl KeyPath
+impl Ord for Key
+impl PartialEq for Key
+impl PartialOrd for Key
+impl Range
+impl Stream
+key: Key::Array(Vec<Key>)
+key: Key::Binary(Vec<u8>)
+key: Key::Date(f64)
+key: Key::Number(f64)
+key: Key::String(Vec<u16>)
+key: KeyPath::Array(Vec<Vec<u16>>),
+key: KeyPath::String(Vec<u16>)
+key: Range.lower: Option<Key>
+key: Range.lower_open: bool
+key: Range.upper: Option<Key>
+key: Range.upper_open: bool
+key: const MAX_KEY_BYTES: usize
+key: const MAX_NAME: usize
+key: const MAX_PATH_PARTS: usize
+key: enum Key
+key: enum KeyPath
+key: fn valid_path(s: &[u16]) -> bool
+key: struct Range
+mod disk
+mod engine
+mod engine::op
+mod key
+mod tlv
+tlv: Item::Bool(bool)
+tlv: Item::Bytes(Vec<u8>)
+tlv: Item::Date(f64)
+tlv: Item::List(Vec<Item>)
+tlv: Item::Null
+tlv: Item::Num(f64)
+tlv: Item::Str(Vec<u16>)
+tlv: Item::Undef
+tlv: const MAX_DEPTH: u32
+tlv: const MAX_FRAME: usize
+tlv: enum Item
+tlv: fn chunks(data: &[u8], max: usize) -> impl Iterator<Item = &[u8]>
+tlv: fn frame(item: &Item, out: &mut Vec<u8>)
+tlv: struct BadStream
+tlv: struct Stream
+use engine::{Backend, Client, Extracted, Extractor, Injector, OriginKey, Quota}
+use key::{Key, KeyPath, Range}
+use tlv::Item

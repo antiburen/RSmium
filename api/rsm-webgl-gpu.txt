@@ -1,0 +1,29 @@
+# Interfaz publica de rsm-webgl-gpu (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Executor:: fn end_frame(&mut self)
+Executor:: fn frame(&mut self) -> Option<ReadBack>
+Executor:: fn frame_rows(&mut self, y: u32, h: u32) -> Option<ReadBack>
+Executor:: fn is_lost(&self) -> bool
+Executor:: fn mark_lost(&mut self, why: &str)
+Executor:: fn new(driver: Driver) -> std::io::Result<Executor>
+Executor:: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<ReadBack>
+Executor:: fn rejected(&self) -> bool
+Executor:: fn run_cmds(&mut self, cmds: &[Cmd]) -> Result<(), Lost>
+Executor:: fn state(&self) -> &State
+Executor:: fn submit(&mut self, bytes: &[u8]) -> Result<(), Lost>
+Executor:: fn with_device(dev: Device) -> std::io::Result<Executor>
+Server:: fn handle(&mut self, msg: &[u8]) -> Vec<u8>
+Server:: fn new(driver: Driver) -> Server
+Server:: fn rejected(&self) -> bool
+Server:: fn shared(dev: &rsm_sys::gpu::Device) -> Server
+exec: ReadBack.data: Vec<u8>
+exec: ReadBack.height: u32
+exec: ReadBack.storage: Storage
+exec: ReadBack.width: u32
+exec: struct Executor
+exec: struct Lost(pub String)
+exec: struct ReadBack
+impl Executor
+impl Server
+server: struct Server
+use exec::{Executor, Lost, ReadBack}
+use server::Server
