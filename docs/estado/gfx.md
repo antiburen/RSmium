@@ -4,6 +4,12 @@
 
 Cifras medidas a 1920×1080 con texto denso (13 000 glifos): 1,9 ms por fotograma con 16 hilos y 5,7 ms con uno.
 
+Desenfoques (`blur()`, `backdrop-filter`, sombras): tres cajas por eje, la vertical fila a fila. Con `sigma` desde 6 se
+desenfoca a resolución reducida (a la mitad, a un cuarto desde 12 y a un octavo desde 24) y se amplía con interpolación
+bilineal, como Skia: frente al desenfoque a resolución completa, de 0,2 a 1,9 niveles de 255 de media y 7 como mucho
+en una escena de bordes duros y ruido; el de `blur(20px)` sobre 1920x400 baja de 44-93 ms a 6-10 ms. En la barra de
+apple.com, el fotograma del compositor al abrir los desplegables bajó de 18 ms de mediana (p95 26-31) a 6,5-7.
+
 No soportado o pendiente:
 - Sin aceleración por GPU: todo el rasterizado es por software (la composición por GPU está diseñada en `docs/GPU.md`).
 - Bordes `dotted`, `dashed`, `groove` y `ridge` aproximados; las uniones de trazos pueden oscurecerse ligeramente.

@@ -90,9 +90,29 @@ impl CustomMap {
         self.parent.is_none() && self.own.is_empty()
     }
 
-    /// Variables ([`var_hash`], ordenadas) con distinto valor en los dos mapas.
+    /// Variables ([`var_hash`], ordenadas) con distinto valor en los dos mapas. Solo pueden
+    /// diferir las que aparecen en los tramos de cada cadena de herencia que no comparten (lo
+    /// comun, como el mapa de la raiz con cientos de variables, da lo mismo a los dos).
     pub(crate) fn changed_vars(&self, o: &CustomMap) -> Vec<u32> {
-        let mut out: Vec<u32> = self.names().into_iter().chain(o.names()).filter(|n| self.get(n) != o.get(n)).map(|n| var_hash(&n)).collect();
+        let chain = |m: &CustomMap| {
+            let mut v: Vec<*const CustomMap> = Vec::new();
+            let mut c = Some(m);
+            while let Some(x) = c {
+                v.push(x);
+                c = x.parent.as_deref();
+            }
+            v
+        };
+        let (mine, theirs) = (chain(self), chain(o));
+        let mut names: Vec<&Rc<str>> = Vec::new();
+        for (m, other) in [(self, &theirs), (o, &mine)] {
+            let mut c = Some(m);
+            while let Some(x) = c.filter(|x| !other.iter().any(|p| std::ptr::eq(*p, *x))) {
+                names.extend(x.own.keys());
+                c = x.parent.as_deref();
+            }
+        }
+        let mut out: Vec<u32> = names.into_iter().filter(|n| self.get(n) != o.get(n)).map(|n| var_hash(n)).collect();
         out.sort_unstable();
         out.dedup();
         out
@@ -301,4 +321,46 @@ fn push(out: &mut String, s: &str, boundary: bool) {
         out.push_str("/**/");
     }
     out.push_str(s);
+}
+
+#[cfg(test)]
+mod changed_tests {
+    use super::*;
+
+    fn map(parent: Option<&Rc<CustomMap>>, own: &[(&str, Option<&str>)]) -> Rc<CustomMap> {
+        let own: HashMap<Rc<str>, Option<Rc<str>>> = own.iter().map(|(k, v)| (Rc::from(*k), v.map(Rc::from))).collect();
+        Rc::new(match parent {
+            Some(p) => CustomMap::child(p, own),
+            None => CustomMap { parent: None, own, depth: 0 },
+        })
+    }
+
+    /// Lo que deberia dar: todas las variables de los dos mapas, una a una.
+    fn naive(a: &CustomMap, b: &CustomMap) -> Vec<u32> {
+        let mut v: Vec<u32> = a.names().into_iter().chain(b.names()).filter(|n| a.get(n) != b.get(n)).map(|n| var_hash(&n)).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// Con la raiz compartida solo se miran los tramos propios, y el resultado es el mismo que
+    /// comparando todo (tambien con variables invalidadas, tapadas o sin nada en comun).
+    #[test]
+    fn changed_vars_only_walks_what_differs() {
+        let many: Vec<(String, String)> = (0..300).map(|i| (format!("--v{i}"), format!("{i}px"))).collect();
+        let root_own: Vec<(&str, Option<&str>)> = many.iter().map(|(k, v)| (k.as_str(), Some(v.as_str()))).collect();
+        let root = map(None, &root_own);
+        let a1 = map(Some(&root), &[("--x", Some("1")), ("--v3", Some("tapada"))]);
+        let a2 = map(Some(&root), &[("--x", Some("2")), ("--v7", None)]);
+        let b1 = map(Some(&a1), &[("--y", Some("a"))]);
+        let b2 = map(Some(&a2), &[("--y", Some("a"))]);
+        let other_root = map(None, &root_own[..10]);
+        let c = map(Some(&other_root), &[("--x", Some("1"))]);
+        for (x, y) in [(&b1, &b2), (&a1, &a2), (&b1, &a1), (&root, &b2), (&c, &b1), (&root, &root)] {
+            assert_eq!(x.changed_vars(y), naive(x, y));
+        }
+        let mut want = vec![var_hash("--x"), var_hash("--v3"), var_hash("--v7")];
+        want.sort_unstable();
+        assert_eq!(b1.changed_vars(&b2), want);
+    }
 }
