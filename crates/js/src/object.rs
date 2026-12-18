@@ -999,7 +999,7 @@ impl Runtime {
                 return Ok(false);
             }
         }
-        self.heap.touch(o);
+        self.heap.touch_all(o);
         // Los prototipos de los arrays dejan de ser los conocidos.
         if self.is_array_proto(o) {
             self.index_protos = true;
