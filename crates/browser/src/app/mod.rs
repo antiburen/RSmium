@@ -126,6 +126,9 @@ pub fn parse_args(args: &[String]) -> Options {
             o.webgl2 = true;
         } else if a == "--consola" {
             o.log_console = true;
+        } else if a == "--perfil-js" {
+            // Diagnostico: perfil por funcion de JS en los renderers (`__rsmPerfilJs()`).
+            o.renderer_env.push(("RSM_JS_PERFIL".into(), "1".into()));
         } else if !a.starts_with("--") {
             o.urls.push(a.clone());
         }

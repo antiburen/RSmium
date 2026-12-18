@@ -253,3 +253,47 @@ fn runtimes_en_paralelo() {
         assert_eq!(h.join().unwrap(), (i * 10_000).to_string());
     }
 }
+
+/// Perfil por funcion: el tiempo va a las funciones que corren, con su lugar en el fuente.
+#[test]
+fn perfil_por_funcion() {
+    let mut rt = runtime();
+    assert_eq!(rt.js_profile_report(10), "");
+    rt.set_js_profiling(true);
+    rt.eval(
+        "function caliente(n) { let s = 0; for (let i = 0; i < n; i++) s += i % 7; return s }\nfunction fuera() { return caliente(3e6) }\nfuera()",
+        "perfil.js",
+    )
+    .unwrap();
+    let r = rt.js_profile_report(10);
+    let linea = r.lines().find(|l| l.contains("\tcaliente\t")).unwrap_or_else(|| panic!("{r}"));
+    assert!(linea.ends_with("perfil.js:1:1"), "{linea}");
+    assert!(r.lines().any(|l| l.contains("\tfuera\tperfil.js:2:1")), "{r}");
+    // El informe vacia lo acumulado.
+    assert!(!rt.js_profile_report(10).contains("caliente"));
+}
+
+/// Almacen oculto del anfitrion: no se ve desde JS, no atraviesa un Proxy y no se pone dos veces.
+#[test]
+fn almacen_oculto() {
+    let mut rt = runtime();
+    let k = rt.new_host_slot_key();
+    let k = rt.root(k);
+    let o = rt.eval("var o = {}; var p = new Proxy(o, {}); o", "a.js").unwrap();
+    let store = rt.object();
+    assert!(rt.set_host_slot(o, k.get(&rt), store));
+    assert!(!rt.set_host_slot(o, k.get(&rt), Value::NULL));
+    assert_eq!(rt.host_slot(o, k.get(&rt)), store);
+    let p = rt.eval("p", "a.js").unwrap();
+    assert!(rt.host_slot(p, k.get(&rt)).is_undefined());
+    assert!(rt.host_slot(Value::from(1), k.get(&rt)).is_undefined());
+    let other = rt.new_host_slot_key();
+    assert!(rt.host_slot(o, other).is_undefined());
+    assert_eq!(
+        ev_in(
+            &mut rt,
+            "[Object.getOwnPropertySymbols(o).length, Reflect.ownKeys(o).length, JSON.stringify(o), Object.keys(Object.assign({}, o)).length].join()"
+        ),
+        "0,0,{},0"
+    );
+}

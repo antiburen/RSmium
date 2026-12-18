@@ -196,7 +196,6 @@ pub(crate) struct State {
 
 /// Funciones JS internas y valores fijos.
 pub(crate) struct Helpers {
-    pub stamp: Rooted,
     pub slots: Rooted,
     pub nobj: Rooted,
     pub terminate: Value,
@@ -324,16 +323,14 @@ impl Cx {
     // ---- ranuras privadas ----
     /// Marca un objeto con su almacen privado y lo devuelve.
     pub fn stamp(&self, rt: &mut Runtime, o: Value) -> Res<Value> {
-        let f = self.hp().stamp.get(rt);
-        rt.call_raw(f, Value::UNDEFINED, &[o])
+        let (s, k) = (self.nobj(rt)?, self.hp().slots.get(rt));
+        if rt.set_host_slot(o, k, s) { Ok(s) } else { Err(self.type_error(rt, "Cannot initialize private member twice on the same object")) }
     }
     /// Almacen privado de un objeto (`undefined` si no tiene).
     pub fn slots(&self, rt: &mut Runtime, o: Value) -> Res<Value> {
-        if !o.is_object() {
-            return Ok(Value::UNDEFINED);
-        }
-        let f = self.hp().slots.get(rt);
-        rt.call_raw(f, Value::UNDEFINED, &[o])
+        // Lectura directa del nombre privado de esta ventana: sin entrar en la maquina.
+        let k = self.hp().slots.get(rt);
+        Ok(rt.host_slot(o, k))
     }
     /// Almacen privado, creandolo si falta.
     pub fn slots_or_stamp(&self, rt: &mut Runtime, o: Value) -> Res<Value> {
