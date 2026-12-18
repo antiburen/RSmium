@@ -1810,7 +1810,7 @@ impl Runtime {
             match kind {
                 G::Let | G::Const => {
                     // Una declaracion nueva oculta la propiedad homonima del objeto global.
-                    self.heap.ic_epoch = self.heap.ic_epoch.wrapping_add(1);
+                    self.heap.bump(key);
                     self.lex.insert(id, self.lex_vals.len() as u32);
                     self.lex_vals.push((Value::EMPTY, kind == G::Const));
                 }
@@ -1826,7 +1826,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn super_base(&mut self, home: Value) -> Res<Option<ObjId>> {
+    pub(crate) fn super_base(&mut self, home: Value) -> Res<Option<ObjId>> {
         let Some(h) = home.as_obj() else { return Err(self.err(ErrKind::Syntax, "'super' keyword unexpected here")) };
         let p = self.get_proto(h)?;
         Ok(p.as_obj())
@@ -1919,7 +1919,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn def_prop(&mut self, o: Value, key: Value, v: Value, fl: u32) -> Res<()> {
+    pub(crate) fn def_prop(&mut self, o: Value, key: Value, v: Value, fl: u32) -> Res<()> {
         let Some(ob) = o.as_obj() else { return Ok(()) };
         let k = self.to_key(key)?;
         if fl & DP_NAME != 0 {
@@ -2106,7 +2106,7 @@ impl Runtime {
         Ok(Value::obj(c))
     }
 
-    fn with_has(&mut self, o: ObjId, key: PropKey) -> Res<bool> {
+    pub(crate) fn with_has(&mut self, o: ObjId, key: PropKey) -> Res<bool> {
         if !self.has(o, key)? {
             return Ok(false);
         }
@@ -2254,7 +2254,7 @@ impl Runtime {
         }
         None
     }
-    fn for_in_prep(&mut self, v: Value) -> Res<Value> {
+    pub(crate) fn for_in_prep(&mut self, v: Value) -> Res<Value> {
         let mut keys: Vec<PropKey> = Vec::new();
         let mut obj = Value::UNDEFINED;
         let mut shape = None;

@@ -163,6 +163,8 @@ pub(crate) struct DictTable {
     pub order: Vec<Option<PropKey>>,
     pub free_slots: Vec<u32>,
     pub nslots: u32,
+    /// Alguna entrada de cache nombra esta forma: un cambio de estructura le da otra.
+    pub observed: bool,
 }
 
 #[derive(Default)]
@@ -221,10 +223,43 @@ pub(crate) struct Ic {
     /// Prototipo del receptor.
     pub proto: ProtoRef,
     pub holder: ObjId,
+    /// Version del grupo de claves (`Heap::epochs`) al crear la entrada.
+    pub epoch: u32,
+    pub kind: IcKind,
+    /// Grupo de la clave en `Heap::epochs`.
+    pub bucket: u16,
+}
+const NO_IC: Ic = Ic { shape: ShapeId(u32::MAX), slot: 0, proto: ProtoRef::NONE, holder: ObjId(0), epoch: 0, kind: IcKind::Empty, bucket: 0 };
+
+/// Entrada del cache comun de lecturas (`Heap::mega`): como una [`Ic`], pero de cualquier
+/// funcion y con su clave, para los accesos con mas formas de las que caben en las suyas.
+#[derive(Clone, Copy)]
+pub(crate) struct Mega {
+    pub shape: ShapeId,
+    pub key: PropKey,
+    pub proto: ProtoRef,
+    pub holder: ObjId,
+    pub slot: u32,
     pub epoch: u32,
     pub kind: IcKind,
 }
-const NO_IC: Ic = Ic { shape: ShapeId(u32::MAX), slot: 0, proto: ProtoRef::NONE, holder: ObjId(0), epoch: 0, kind: IcKind::Empty };
+const NO_MEGA: Mega =
+    Mega { shape: ShapeId(u32::MAX), key: PropKey::Index(0), proto: ProtoRef::NONE, holder: ObjId(0), slot: 0, epoch: 0, kind: IcKind::Empty };
+/// Entradas del cache comun (32 bytes cada una).
+const MEGA_SIZE: usize = 1 << 12;
+
+/// Grupos de claves con version propia: cambiar un objeto vigilado solo invalida las
+/// entradas de cache de su misma clave (y de las que comparten grupo).
+pub(crate) const EPOCH_BUCKETS: usize = 1024;
+#[inline(always)]
+pub(crate) fn key_bucket(key: PropKey) -> u16 {
+    let h = match key {
+        PropKey::Str(s) => s.0,
+        PropKey::Sym(s) => s.0.wrapping_mul(37) ^ 0x15A,
+        PropKey::Index(i) => i,
+    };
+    (h as usize & (EPOCH_BUCKETS - 1)) as u16
+}
 
 pub(crate) struct IcPair(pub Cell<Ic>, pub Cell<Ic>);
 impl Default for IcPair {
@@ -810,6 +845,8 @@ pub(crate) struct Heap {
     pub codes: Arena<Option<Rc<Code>>>,
     intern: SeedMap<StrKey, StrId>,
     cache: Vec<(ShapeId, PropKey, u32, u8)>,
+    /// Cache comun de lecturas por forma y clave; vacio hasta el primer uso.
+    mega: Vec<Mega>,
     /// Bytes estimados en uso.
     pub bytes: usize,
     pub threshold: usize,
@@ -824,8 +861,8 @@ pub(crate) struct Heap {
     /// Registros de finalizacion con valores pendientes tras la ultima recoleccion.
     pub(crate) fin_ready: Vec<ObjId>,
     epoch: u32,
-    /// Version de los objetos vigilados por los caches de propiedades.
-    pub ic_epoch: u32,
+    /// Version de los objetos vigilados por los caches de propiedades, por grupo de claves.
+    pub epochs: Box<[u32; EPOCH_BUCKETS]>,
     /// Vectores vacios de capacidad `POOLED` procedentes de objetos liberados.
     pool: Vec<Vec<Value>>,
     /// Cadenas de un caracter Latin1 ya creadas (u32::MAX si no).
@@ -1134,6 +1171,7 @@ impl Heap {
             codes: Arena::new(),
             intern: SeedMap::default(),
             cache: vec![NO_CACHE; CACHE_SIZE],
+            mega: Vec::new(),
             bytes: 0,
             threshold: (limit / 8).clamp(64 << 10, 4 << 20),
             limit,
@@ -1145,7 +1183,7 @@ impl Heap {
             weak: Vec::new(),
             fin_ready: Vec::new(),
             epoch: 0,
-            ic_epoch: 0,
+            epochs: Box::new([0; EPOCH_BUCKETS]),
             pool: Vec::new(),
             chars: vec![StrId(u32::MAX); 256],
             pinned: 0,
@@ -1511,12 +1549,106 @@ impl Heap {
     pub fn is_dict(&self, s: ShapeId) -> bool {
         self.shapes.items[s.0 as usize].dict.is_some()
     }
-    /// Invalida los caches si alguno depende de `o`.
+    /// Conjunto de la forma, el prototipo y la clave: objetos sin propiedades propias de
+    /// clases distintas comparten forma y solo los distingue el prototipo.
+    #[inline(always)]
+    fn mega_slot(shape: ShapeId, proto: ProtoRef, key: PropKey) -> usize {
+        let kh = match key {
+            PropKey::Str(s) => s.0,
+            PropKey::Sym(s) => s.0.wrapping_mul(31) ^ 0x5555,
+            PropKey::Index(i) => i ^ 0xAAAA,
+        };
+        let ph = proto.as_obj().map_or(0, |o| o.0).wrapping_mul(0xC2B2_AE35);
+        // Dos entradas por conjunto, contiguas.
+        (shape.0.wrapping_mul(0x9E37_79B1) ^ kh.wrapping_mul(0x85EB_CA6B) ^ ph) as usize >> 9 & (MEGA_SIZE - 2)
+    }
+    /// Lectura de `key` en el objeto `o` por el cache comun, con la entrada usada: EMPTY si no
+    /// hay entrada valida.
     #[inline]
-    pub fn touch(&mut self, o: ObjId) {
-        if self.objs.items[o.0 as usize].flags & oflags::WATCHED != 0 {
-            self.ic_epoch = self.ic_epoch.wrapping_add(1);
+    pub fn mega_get(&self, o: ObjId, key: PropKey) -> (Value, Mega) {
+        let x = &self.objs.items[o.0 as usize];
+        let i = Self::mega_slot(x.shape, x.proto, key);
+        let Some(&(mut e)) = self.mega.get(i) else { return (Value::EMPTY, NO_MEGA) };
+        let hit = |e: &Mega| e.shape == x.shape && e.key == key && e.proto == x.proto && e.kind.reads();
+        if !hit(&e) {
+            e = self.mega[i + 1];
+            if !hit(&e) {
+                return (Value::EMPTY, e);
+            }
         }
+        let v = match e.kind {
+            IcKind::Own | IcKind::OwnRw => x.slots[e.slot as usize],
+            IcKind::Proto if e.epoch == self.epoch_of(key) => self.objs.items[e.holder.0 as usize].slots[e.slot as usize],
+            IcKind::Absent if e.epoch == self.epoch_of(key) => Value::UNDEFINED,
+            _ => Value::EMPTY,
+        };
+        (v, e)
+    }
+    /// Entrada de escritura (`OwnRw` o `Add`) del cache comun para `key` en `o`.
+    #[inline]
+    pub fn mega_w_get(&self, o: ObjId, key: PropKey) -> Option<Mega> {
+        let x = &self.objs.items[o.0 as usize];
+        let i = Self::mega_slot(x.shape, x.proto, key) ^ 2;
+        let hit = |e: &Mega| e.shape == x.shape && e.key == key && e.proto == x.proto && e.kind.writes();
+        let e = *self.mega.get(i)?;
+        if hit(&e) {
+            return Some(e);
+        }
+        let e = self.mega[i + 1];
+        hit(&e).then_some(e)
+    }
+    /// Las escrituras van en otro conjunto que las lecturas de la misma clave.
+    pub fn mega_w_put(&mut self, e: Mega) {
+        self.mega_insert(Self::mega_slot(e.shape, e.proto, e.key) ^ 2, e);
+    }
+    pub fn mega_put(&mut self, e: Mega) {
+        self.mega_insert(Self::mega_slot(e.shape, e.proto, e.key), e);
+    }
+    fn mega_insert(&mut self, i: usize, e: Mega) {
+        if self.mega.is_empty() {
+            self.mega = vec![NO_MEGA; MEGA_SIZE];
+            self.charge(MEGA_SIZE * size_of::<Mega>());
+        }
+        // La entrada nueva va delante; la anterior pasa a la segunda si era de otra clave.
+        let old = self.mega[i];
+        if old.shape != e.shape || old.key != e.key || old.proto != e.proto {
+            self.mega[i + 1] = old;
+        }
+        self.mega[i] = e;
+    }
+
+    /// Invalida los caches de la clave `key` si alguno depende de `o`.
+    #[inline]
+    pub fn touch(&mut self, o: ObjId, key: PropKey) {
+        if self.objs.items[o.0 as usize].flags & oflags::WATCHED != 0 {
+            self.bump(key);
+        }
+    }
+    /// Invalida los caches de cualquier clave si alguno depende de `o` (cambio de prototipo).
+    pub fn touch_all(&mut self, o: ObjId) {
+        if self.objs.items[o.0 as usize].flags & oflags::WATCHED != 0 {
+            self.bump_all();
+        }
+    }
+    #[inline]
+    pub fn bump(&mut self, key: PropKey) {
+        let e = &mut self.epochs[key_bucket(key) as usize];
+        *e = e.wrapping_add(1);
+    }
+    pub fn bump_all(&mut self) {
+        for e in self.epochs.iter_mut() {
+            *e = e.wrapping_add(1);
+        }
+    }
+    /// Version vigente de la clave.
+    #[inline(always)]
+    pub fn epoch_of(&self, key: PropKey) -> u32 {
+        self.epochs[key_bucket(key) as usize]
+    }
+    /// La entrada sigue vigente para su grupo de claves.
+    #[inline(always)]
+    pub fn ic_valid(&self, ic: &Ic) -> bool {
+        self.epochs.get(ic.bucket as usize) == Some(&ic.epoch)
     }
     /// Busca una propiedad propia: (ranura, atributos).
     #[inline]
@@ -1589,6 +1721,29 @@ impl Heap {
         let id = self.shapes.alloc(Shape { count, dict: Some(Box::new(d)), ..Shape::default() });
         self.objs.items[o.0 as usize].shape = ShapeId(id);
     }
+    /// Antes de cambiar la estructura de un diccionario que nombra alguna entrada de cache, le
+    /// da una forma nueva: asi esas entradas dejan de coincidir, como con las formas compartidas.
+    /// La vieja queda sin objetos y se libera en la siguiente recoleccion.
+    fn renew_dict(&mut self, o: ObjId) {
+        let old = self.objs.items[o.0 as usize].shape;
+        if !self.shapes.items[old.0 as usize].dict.as_ref().is_some_and(|d| d.observed) {
+            return;
+        }
+        let mut sh = std::mem::take(&mut self.shapes.items[old.0 as usize]);
+        if let Some(d) = &mut sh.dict {
+            d.observed = false;
+        }
+        let id = self.shapes.alloc(sh);
+        self.charge(96);
+        self.objs.items[o.0 as usize].shape = ShapeId(id);
+    }
+    /// Una entrada de cache va a nombrar la forma `s`.
+    #[inline]
+    pub fn observe(&mut self, s: ShapeId) {
+        if let Some(d) = &mut self.shapes.items[s.0 as usize].dict {
+            d.observed = true;
+        }
+    }
     fn shape_keys(&self, shape: ShapeId) -> Vec<(PropKey, u8)> {
         let sh = &self.shapes.items[shape.0 as usize];
         if let Some(d) = &sh.dict {
@@ -1646,7 +1801,7 @@ impl Heap {
     }
     /// Anade una propiedad que no existe.
     pub fn add_prop(&mut self, o: ObjId, key: PropKey, attrs: u8, v: Value) {
-        self.touch(o);
+        self.touch(o, key);
         let shape = self.objs.items[o.0 as usize].shape;
         let sh = &self.shapes.items[shape.0 as usize];
         let shared = sh.dict.is_none()
@@ -1687,6 +1842,7 @@ impl Heap {
             return;
         }
         self.to_dict(o);
+        self.renew_dict(o);
         let ob = &mut self.objs.items[o.0 as usize];
         let sh = &mut self.shapes.items[ob.shape.0 as usize];
         sh.count += 1;
@@ -1707,8 +1863,9 @@ impl Heap {
         self.charge(64);
     }
     pub fn remove_prop(&mut self, o: ObjId, key: PropKey) {
-        self.touch(o);
+        self.touch(o, key);
         self.to_dict(o);
+        self.renew_dict(o);
         let ob = &mut self.objs.items[o.0 as usize];
         let sh = &mut self.shapes.items[ob.shape.0 as usize];
         let Some(d) = &mut sh.dict else { return };
@@ -1728,8 +1885,9 @@ impl Heap {
         }
     }
     pub fn set_attrs(&mut self, o: ObjId, key: PropKey, attrs: u8) {
-        self.touch(o);
+        self.touch(o, key);
         self.to_dict(o);
+        self.renew_dict(o);
         let shape = self.objs.items[o.0 as usize].shape;
         if let Some(d) = &mut self.shapes.items[shape.0 as usize].dict
             && let Some(e) = d.map.get_mut(&key)
@@ -2063,16 +2221,20 @@ impl Heap {
         }
         self.shapes.sweep(|_| {});
         // Los identificadores de formas y objetos liberados se reutilizan: se retiran las
-        // entradas que los nombran. Las que dependen de la version caducan todas.
-        self.ic_epoch = self.ic_epoch.wrapping_add(1);
+        // entradas que nombran alguno. Las demas siguen valiendo: nada vivo ha cambiado.
+        let (shapes, objs) = (&self.shapes, &self.objs);
+        let shape_ok = |s: ShapeId| s == STRING_SHAPE || s == GLOBAL_SHAPE || shapes.is_live(s.0);
+        let proto_ok = |p: ProtoRef| p.as_obj().is_none_or(|o| objs.is_live(o.0));
         for c in self.codes.items.iter().flatten() {
             for p in c.ics.get().into_iter().flatten() {
                 for cell in [&p.0, &p.1] {
                     let ic = cell.get();
                     let keep = match ic.kind {
-                        IcKind::Own | IcKind::OwnRw => ic.shape == LEX_SHAPE || self.shapes.is_live(ic.shape.0),
-                        IcKind::Def => self.shapes.is_live(ic.shape.0) && self.shapes.is_live(ic.slot),
-                        _ => false,
+                        IcKind::Own | IcKind::OwnRw => ic.shape == LEX_SHAPE || shapes.is_live(ic.shape.0),
+                        IcKind::Def => shapes.is_live(ic.shape.0) && shapes.is_live(ic.slot),
+                        IcKind::Proto | IcKind::Absent => shape_ok(ic.shape) && objs.is_live(ic.holder.0) && proto_ok(ic.proto),
+                        IcKind::Add => shapes.is_live(ic.shape.0) && shapes.is_live(ic.slot) && proto_ok(ic.proto),
+                        IcKind::Empty => false,
                     };
                     if !keep {
                         cell.set(NO_IC);
@@ -2095,7 +2257,23 @@ impl Heap {
             sh.trans = trans;
             sh.trans_map = tm;
         }
-        self.cache.fill(NO_CACHE);
+        let shapes = &self.shapes;
+        for c in self.cache.iter_mut() {
+            if c.0 != ShapeId(u32::MAX) && !shapes.is_live(c.0.0) {
+                *c = NO_CACHE;
+            }
+        }
+        let objs = &self.objs;
+        for e in self.mega.iter_mut() {
+            let ok = e.kind != IcKind::Empty
+                && shapes.is_live(e.shape.0)
+                && (e.kind != IcKind::Add || shapes.is_live(e.slot))
+                && objs.is_live(e.holder.0)
+                && e.proto.as_obj().is_none_or(|o| objs.is_live(o.0));
+            if !ok {
+                *e = NO_MEGA;
+            }
+        }
         self.bytes = bytes;
         let room = self.limit.saturating_sub(bytes);
         self.threshold = bytes + (bytes / 2).clamp(256 << 10, 64 << 20).min(room / 2).max(self.base_limit / 64);
