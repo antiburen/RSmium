@@ -1,0 +1,193 @@
+//! Perfil por funcion de JS (diagnostico, apagado por omision): en cada comprobacion de
+//! interrupcion (cada `TICKS` saltos hacia atras o llamadas) se reparte el tiempo transcurrido
+//! entre la funcion en ejecucion (propio) y las de la pila (inclusivo). El recolector va aparte.
+//! Se activa con `RSM_JS_PERFIL` en el entorno o con [`Runtime::set_js_profiling`]; apagado
+//! solo cuesta mirar un `Option` en esa comprobacion, en las entradas y en el recolector.
+
+use crate::runtime::Runtime;
+use crate::value::ObjId;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Instant;
+
+/// Funciones distintas como mucho: lo demas va a una entrada comun.
+const MAX_FUNCS: usize = 1 << 16;
+/// Marcos de la pila que cuentan para el tiempo inclusivo.
+const MAX_STACK: usize = 256;
+
+struct Func {
+    name: String,
+    place: String,
+    own: u64,
+    incl: u64,
+    samples: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Profiler {
+    last: Option<Instant>,
+    index: HashMap<usize, u32>,
+    funcs: Vec<Func>,
+    gc_ns: u64,
+    gc_count: u64,
+    /// Funciones del anfitrion en curso (las mas internas al final).
+    host: Vec<ObjId>,
+    /// Cierre de Rust de cada funcion del anfitrion creada con el perfil activo.
+    pub(crate) host_origin: HashMap<u32, &'static str>,
+}
+
+impl Runtime {
+    /// Activa o desactiva el perfil por funcion de JS (y borra lo acumulado al activarlo).
+    pub fn set_js_profiling(&mut self, on: bool) {
+        self.prof = on.then(Box::default);
+    }
+
+    /// Informe del perfil (las `top` funciones con mas tiempo propio) y vacia lo acumulado.
+    pub fn js_profile_report(&mut self, top: usize) -> String {
+        let Some(p) = self.prof.as_mut() else { return String::new() };
+        let mut v: Vec<&Func> = p.funcs.iter().collect();
+        let total: u64 = v.iter().map(|f| f.own).sum();
+        v.sort_by_key(|f| std::cmp::Reverse(f.own));
+        let ms = |n: u64| n as f64 / 1e6;
+        let mut out = format!(
+            "perfil JS: {:.1} ms en JS, {:.1} ms en {} recolecciones\npropio_ms\tincl_ms\tmuestras\tfuncion\tlugar\n",
+            ms(total),
+            ms(p.gc_ns),
+            p.gc_count
+        );
+        for f in v.into_iter().take(top) {
+            out.push_str(&format!("{:.2}\t{:.2}\t{}\t{}\t{}\n", ms(f.own), ms(f.incl), f.samples, f.name, f.place));
+        }
+        let origin = std::mem::take(&mut p.host_origin);
+        **p = Profiler { host_origin: origin, ..Profiler::default() };
+        out
+    }
+
+    /// Entrada desde el anfitrion: el tiempo de fuera no es de ninguna funcion.
+    #[inline]
+    pub(crate) fn prof_enter(&mut self) {
+        if let Some(p) = self.prof.as_mut() {
+            p.last = Some(Instant::now());
+        }
+    }
+
+    /// Reparte el tiempo desde la ultima muestra entre las funciones de la pila.
+    #[cold]
+    pub(crate) fn prof_sample(&mut self) {
+        let Some(mut p) = self.prof.take() else { return };
+        let now = Instant::now();
+        let dt = p.last.map_or(0, |l| now.duration_since(l).as_nanos() as u64);
+        p.last = Some(now);
+        if dt > 0 {
+            let mut seen: Vec<u32> = Vec::new();
+            for (depth, f) in self.frames.iter().rev().take(MAX_STACK).enumerate() {
+                let Some(d) = self.heap.func(f.func) else { continue };
+                let code = &d.code;
+                let key = Rc::as_ptr(code) as usize;
+                let i = match p.index.get(&key) {
+                    Some(&i) => i,
+                    None => {
+                        let i = if p.funcs.len() < MAX_FUNCS { p.funcs.len() as u32 } else { MAX_FUNCS as u32 - 1 };
+                        if (i as usize) == p.funcs.len() {
+                            let src = &code.consts.source;
+                            let (l, c) = src.line_col(code.src.0);
+                            let name = match self.heap.str_flat(code.name) {
+                                Some(s) if s.len() > 0 => s.to_string(),
+                                _ => "<anonima>".into(),
+                            };
+                            let name = if i as usize == MAX_FUNCS - 1 { "(otras)".into() } else { name };
+                            p.funcs.push(Func { name, place: format!("{}:{l}:{c}", src.name), own: 0, incl: 0, samples: 0 });
+                        }
+                        p.index.insert(key, i);
+                        i
+                    }
+                };
+                let e = &mut p.funcs[i as usize];
+                if depth == 0 {
+                    e.own += dt;
+                    e.samples += 1;
+                }
+                if !seen.contains(&i) {
+                    seen.push(i);
+                    e.incl += dt;
+                }
+            }
+        }
+        self.prof = Some(p);
+    }
+
+    /// Entrada en una funcion del anfitrion (el DOM): hasta aqui, de la funcion JS en curso.
+    #[cold]
+    pub(crate) fn prof_host_enter(&mut self, callee: ObjId) {
+        self.prof_sample();
+        if let Some(p) = self.prof.as_mut() {
+            p.host.push(callee);
+        }
+    }
+    /// Salida de la funcion del anfitrion: su tiempo (sin el JS que llamo) va a su entrada.
+    #[cold]
+    pub(crate) fn prof_host_exit(&mut self) {
+        self.prof_host_charge();
+        if let Some(p) = self.prof.as_mut() {
+            p.host.pop();
+        }
+    }
+    /// El tiempo desde la ultima marca es de la funcion del anfitrion en curso, si la hay
+    /// (al volver a JS desde ella y al salir).
+    #[cold]
+    pub(crate) fn prof_host_charge(&mut self) {
+        if self.prof.as_ref().is_some_and(|p| p.host.is_empty()) {
+            // Sin funcion del anfitrion en curso, el tiempo es de JS.
+            return self.prof_sample();
+        }
+        let Some(mut p) = self.prof.take() else { return };
+        let now = Instant::now();
+        if let (Some(&f), Some(l)) = (p.host.last(), p.last) {
+            let dt = now.duration_since(l).as_nanos() as u64;
+            let key = f.0 as usize | 1 << 62;
+            let i = match p.index.get(&key) {
+                Some(&i) => i,
+                None if p.funcs.len() < MAX_FUNCS - 1 => {
+                    let name = self
+                        .heap
+                        .lookup(self.heap.obj(f).shape, crate::runtime::atom::NAME)
+                        .and_then(|(s, _)| self.heap.obj(f).slots.get(s as usize).copied())
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| self.heap.str_flat(s))
+                        .map_or_else(|| "?".into(), |s| s.to_string());
+                    // Sin nombre: se identifica por su cierre de Rust o por la funcion JS que la llamo.
+                    let place = match self.frames.last().and_then(|f| self.heap.func(f.func)) {
+                        _ if name.is_empty() && p.host_origin.contains_key(&f.0) => format!("(anfitrion, {})", p.host_origin[&f.0]),
+                        Some(d) if name.is_empty() => {
+                            let (l, c) = d.code.consts.source.line_col(d.code.src.0);
+                            format!("(anfitrion, desde {}:{l}:{c})", d.code.consts.source.name)
+                        }
+                        _ => "(anfitrion)".into(),
+                    };
+                    p.funcs.push(Func { name, place, own: 0, incl: 0, samples: 0 });
+                    p.index.insert(key, p.funcs.len() as u32 - 1);
+                    p.funcs.len() as u32 - 1
+                }
+                None => MAX_FUNCS as u32 - 1,
+            };
+            if let Some(e) = p.funcs.get_mut(i as usize) {
+                e.own += dt;
+                e.incl += dt;
+                e.samples += 1;
+            }
+        }
+        p.last = Some(now);
+        self.prof = Some(p);
+    }
+
+    /// Recoleccion: lo anterior va a la funcion en curso y la propia recoleccion, aparte.
+    #[cold]
+    pub(crate) fn prof_gc(&mut self, start: Instant) {
+        if let Some(p) = self.prof.as_mut() {
+            let now = Instant::now();
+            p.gc_ns += now.duration_since(start).as_nanos() as u64;
+            p.gc_count += 1;
+            p.last = Some(now);
+        }
+    }
+}

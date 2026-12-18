@@ -335,7 +335,17 @@ impl Drop for Runtime {
 impl Runtime {
     /// Crea un runtime con los limites indicados.
     pub fn new(limits: Limits) -> Runtime {
-        Runtime::new_bare(limits)
+        let mut rt = Runtime::new_bare(limits);
+        // Diagnostico: con `RSM_JS_PERFIL` en el entorno, perfil por funcion y `__rsmPerfilJs()` en
+        // el global para leerlo (y vaciarlo).
+        if std::env::var_os("RSM_JS_PERFIL").is_some() {
+            rt.set_js_profiling(true);
+            rt.register_function("__rsmPerfilJs", 0, |rt, _| {
+                let r = rt.js_profile_report(200);
+                rt.string(&r).map_err(Value::from)
+            });
+        }
+        rt
     }
 
     // ---- entrada y salida de la maquina ----
@@ -344,6 +354,7 @@ impl Runtime {
             // Los valores entregados antes siguen validos hasta una llamada que ejecute codigo
             // (`leave` suelta los anteriores si la hubo).
             self.entry = (self.runs, self.tmp.len());
+            self.prof_enter();
             self.ticks = TICKS;
             self.stop = None;
             self.deadline = self.budget.map(|d| Instant::now() + d);
@@ -614,6 +625,31 @@ impl Runtime {
         self.api_room(s.len() * 2 + 64)?;
         let v = self.new_string(crate::strings::Str::from_u16(s));
         Ok(self.api_alloc(v))
+    }
+    /// Clave nueva de un almacen oculto del anfitrion en los objetos: un nombre privado, como el
+    /// de un campo `#x`, invisible para el script y que no se puede falsificar. Hay que
+    /// enraizarla mientras se use.
+    pub fn new_host_slot_key(&mut self) -> Value {
+        self.new_symbol(None, true)
+    }
+    /// Valor del almacen oculto `key` de `o` (`undefined` si no lo tiene), sin ejecutar codigo.
+    pub fn host_slot(&mut self, o: Value, key: Value) -> Value {
+        let (Some(ob), V::Sym(k)) = (o.as_obj(), key.v()) else { return Value::UNDEFINED };
+        match self.heap.lookup(self.heap.obj(ob).shape, PropKey::Sym(k)) {
+            Some((slot, _)) => self.heap.obj(ob).slots.get(slot as usize).copied().unwrap_or(Value::UNDEFINED),
+            None => Value::UNDEFINED,
+        }
+    }
+    /// Pone el almacen oculto `key` de `o` si aun no lo tenia, como al iniciar un campo privado;
+    /// false si ya lo tenia o `o` no es un objeto.
+    pub fn set_host_slot(&mut self, o: Value, key: Value, v: Value) -> bool {
+        let (Some(ob), V::Sym(k)) = (o.as_obj(), key.v()) else { return false };
+        let k = PropKey::Sym(k);
+        if self.heap.lookup(self.heap.obj(ob).shape, k).is_some() {
+            return false;
+        }
+        self.heap.add_prop(ob, k, A_W, v);
+        true
     }
     /// Objeto vacio `{}`.
     pub fn object(&mut self) -> Value {
@@ -917,7 +953,12 @@ impl Runtime {
     /// Crea una funcion JS implementada por el anfitrion. El cierre puede
     /// capturar el estado que necesite.
     pub fn new_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value {
-        Value::obj(self.host_fn_object(name, arity, Rc::new(f), false))
+        let origin = std::any::type_name_of_val(&f);
+        let o = self.host_fn_object(name, arity, Rc::new(f), false);
+        if let Some(p) = self.prof.as_mut() {
+            p.host_origin.insert(o.0, origin);
+        }
+        Value::obj(o)
     }
     /// Crea la funcion y la publica como propiedad del objeto global.
     pub fn register_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value {
@@ -935,8 +976,14 @@ impl Runtime {
             new_target: if new_target.is_empty() { None } else { Some(new_target) },
             callee: Value::obj(callee),
         };
-        let r = f(self, &info)?;
-        Ok(self.keep(r))
+        if self.prof.is_some() {
+            self.prof_host_enter(callee);
+        }
+        let r = f(self, &info);
+        if self.prof.is_some() {
+            self.prof_host_exit();
+        }
+        Ok(self.keep(r?))
     }
 
     /// Registra una clase y publica su constructor en el objeto global.
@@ -1342,7 +1389,10 @@ impl Runtime {
         self.drop_precompiled();
         self.heap.want_full = true;
         self.gc();
-        self.heap.trim();
+        // Devolver memoria cuesta y el JS en curso la volveria a pedir: solo en reposo.
+        if self.frames.is_empty() && self.native_depth == 0 {
+            self.heap.trim();
+        }
     }
     /// Numero de recolecciones realizadas.
     pub fn gc_count(&self) -> u64 {

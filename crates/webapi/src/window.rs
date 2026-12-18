@@ -986,9 +986,7 @@ pub(crate) fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, 
         let h = helpers.get(rt);
         rt.get_property(h, name).map_err(err)
     };
-    let stamp = get(rt, "stamp")?;
-    let stamp = rt.root(stamp);
-    let slots = get(rt, "slots")?;
+    let slots = rt.new_host_slot_key();
     let slots = rt.root(slots);
     let nobj = get(rt, "nobj")?;
     let nobj = rt.root(nobj);
@@ -1002,7 +1000,6 @@ pub(crate) fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, 
     });
     let tramp = rt.root(tramp);
     cx.h.set(Helpers {
-        stamp,
         slots,
         nobj,
         terminate,

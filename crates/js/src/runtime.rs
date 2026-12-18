@@ -294,6 +294,8 @@ pub struct Runtime {
     /// Objetivos de `WeakRef` creados o leidos en el trabajo en curso (KeepDuringJob): raices
     /// hasta que acaba el trabajo.
     pub(crate) kept: Vec<Value>,
+    /// Perfil por funcion de JS, si esta activado.
+    pub(crate) prof: Option<Box<crate::perfil::Profiler>>,
     /// Los mismos, para no repetirlos.
     pub(crate) kept_set: IdSet<u64>,
     /// Bytes por debajo de los que `enter` no repite la recoleccion por falta de memoria: la
@@ -403,6 +405,7 @@ impl Runtime {
             frames: Vec::new(),
             tmp: Vec::new(),
             kept: Vec::new(),
+            prof: None,
             kept_set: IdSet::default(),
             pressure_floor: 0,
             runs: 0,
@@ -861,6 +864,10 @@ impl Runtime {
         if self.in_gc {
             return;
         }
+        let prof_start = self.prof.is_some().then(|| {
+            self.prof_sample();
+            std::time::Instant::now()
+        });
         self.in_gc = true;
         // Menor si no toca la completa: la completa cuando el heap supera su umbral, cuando
         // se pide y, en estres, una de cada tres.
@@ -883,6 +890,9 @@ impl Runtime {
             self.heap.finish_minor();
             self.in_gc = false;
             self.after_gc(false);
+            if let Some(t) = prof_start {
+                self.prof_gc(t);
+            }
             return;
         }
         if !self.detached.is_empty() {
@@ -891,6 +901,9 @@ impl Runtime {
         self.heap.finish_gc();
         self.in_gc = false;
         self.after_gc(true);
+        if let Some(t) = prof_start {
+            self.prof_gc(t);
+        }
     }
 
     /// Lo que se hace fuera del barrido: limpiezas pendientes y finalizadores.
@@ -1193,6 +1206,9 @@ impl Runtime {
     #[cold]
     pub(crate) fn check_interrupt(&mut self) -> Res<()> {
         self.ticks = TICKS;
+        if self.prof.is_some() {
+            self.prof_sample();
+        }
         if self.interrupt.load(Ordering::Relaxed) {
             self.stop = Some(Stop::Interrupted);
             return Err(Value::TERMINATE);

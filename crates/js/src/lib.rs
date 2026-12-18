@@ -200,6 +200,7 @@ mod numconv;
 mod object;
 mod ops;
 mod parser;
+mod perfil;
 mod regexp;
 mod runtime;
 mod strings;

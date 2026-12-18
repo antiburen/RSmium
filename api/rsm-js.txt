@@ -62,8 +62,10 @@ Runtime:: fn has_pending_microtasks(&self) -> bool
 Runtime:: fn has_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
 Runtime:: fn host_class_slots(&self) -> usize
 Runtime:: fn host_data(&self, v: Value) -> Option<(ClassId, u64)>
+Runtime:: fn host_slot(&mut self, o: Value, key: Value) -> Value
 Runtime:: fn interrupt_handle(&self) -> InterruptHandle
 Runtime:: fn is_array_value(&self, v: Value) -> bool
+Runtime:: fn js_profile_report(&mut self, top: usize) -> String
 Runtime:: fn limits(&self) -> &Limits
 Runtime:: fn link_module(&mut self, module: ModuleId) -> Result<(), JsError>
 Runtime:: fn memory_usage(&self) -> usize
@@ -74,6 +76,7 @@ Runtime:: fn new_error(&mut self, kind: ErrorType, message: &str) -> Value
 Runtime:: fn new_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value
 Runtime:: fn new_host_object(&mut self, class: ClassId, data: u64) -> Value
 Runtime:: fn new_host_object_for(&mut self, info: &CallInfo, class: ClassId, data: u64) -> HostResult
+Runtime:: fn new_host_slot_key(&mut self) -> Value
 Runtime:: fn object(&mut self) -> Value
 Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Result<Value, Value>) + 'static)
 Runtime:: fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, JsError>
@@ -94,8 +97,10 @@ Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, Dynamic
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
 Runtime:: fn set_gc_stress(&mut self, on: bool)
 Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
+Runtime:: fn set_host_slot(&mut self, o: Value, key: Value, v: Value) -> bool
 Runtime:: fn set_import_meta_hook(&mut self, f: impl Fn(&mut Runtime, ModuleId, Value) + 'static)
 Runtime:: fn set_index(&mut self, obj: Value, index: u32, value: Value) -> Result<(), JsError>
+Runtime:: fn set_js_profiling(&mut self, on: bool)
 Runtime:: fn set_module_dependency(&mut self, module: ModuleId, index: usize, dependency: ModuleId)
 Runtime:: fn set_property(&mut self, obj: Value, name: &str, value: Value) -> Result<(), JsError>
 Runtime:: fn set_time_budget(&mut self, budget: Option<Duration>)
