@@ -1,6 +1,8 @@
 //! Anfitrion de mentira: guarda lo que pide la pagina y sirve los recursos de un mapa.
 #![allow(dead_code)]
 
+pub mod player;
+
 use rsm_dom::NodeId;
 use rsm_engine::Page;
 use rsm_engine::host::*;
@@ -64,6 +66,9 @@ pub struct Fake {
     /// Campos rellenables anunciados y formularios con contrasena enviados.
     pub autofill: Vec<Option<rsm_engine::autofill::FocusedField>>,
     pub submitted: Vec<rsm_engine::autofill::Submitted>,
+    /// Reproductores de los medios de la pagina ([`player`]) y lo que les pidio.
+    pub media_calls: Vec<player::Call>,
+    pub players: player::Players,
 }
 
 impl Fake {
@@ -94,6 +99,21 @@ impl Fake {
 }
 
 impl Host for Fake {
+    fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
+        self.media_calls.push(player::Call::Open { player, url: url.into(), cors });
+    }
+    fn media_open_mse(&mut self, player: u32) {
+        self.media_calls.push(player::Call::OpenMse { player });
+    }
+    fn media_source(&mut self, player: u32, request: MseRequest) {
+        self.media_calls.push(player::Call::Source { player, request });
+    }
+    fn media_command(&mut self, player: u32, command: rsm_media::element::Command) {
+        self.media_calls.push(player::Call::Command { player, command });
+    }
+    fn media_close(&mut self, player: u32) {
+        self.media_calls.push(player::Call::Close { player });
+    }
     fn fetch(&mut self, req: FetchRequest) -> RequestId {
         self.next += 1;
         self.requests.push((self.next, req));
@@ -420,6 +440,24 @@ impl Test {
                 }
                 None => self.page.fetch_end(&mut self.host, id, false),
             }
+        }
+        n + self.pump_media()
+    }
+
+    /// Lo que pidieron los medios de la pagina y el paso de sus relojes ([`player`]).
+    fn pump_media(&mut self) -> usize {
+        let calls = std::mem::take(&mut self.host.media_calls);
+        let mut players = std::mem::take(&mut self.host.players);
+        let host = &self.host;
+        let mut fetch = |url: &str, cors: MediaCors| {
+            let body = host.resources.get(url).cloned().or_else(|| host.disk_resource(url))?.1;
+            Some((body, cors == MediaCors::None && origin_of(url) != origin_of(&host.doc_url)))
+        };
+        let updates = players.pump(calls, self.now, &mut fetch);
+        self.host.players = players;
+        let n = updates.len();
+        for (p, u) in updates {
+            self.page.media_event(&mut self.host, p, u);
         }
         n
     }

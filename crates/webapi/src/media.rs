@@ -56,7 +56,7 @@ fn finite(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<f64> {
 fn ranges(kind: MediaRanges) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
-        let mse = if kind == MediaRanges::Buffered { crate::mse::element_buffered(cx, rt, n) } else { None };
+        let mse = crate::mse::element_ranges(cx, rt, n, kind);
         let r = match mse {
             Some(r) => r,
             None => cx.with_host(|h, d| h.media_ranges(d, n, kind)),

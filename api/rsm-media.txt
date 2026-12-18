@@ -181,7 +181,7 @@ element: Refusal::NotSupported
 element: Source.mime: String
 element: Source.url: Option<String>
 element: Update::Buffered { ranges: Vec<(i64, i64)>, done: bool }
-element: Update::Duration(i64)
+element: Update::Duration(f64)
 element: Update::Ended
 element: Update::Error { code: u8, message: String }
 element: Update::Looped

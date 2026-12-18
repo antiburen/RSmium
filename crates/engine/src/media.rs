@@ -84,6 +84,8 @@ pub(crate) struct Media {
     /// El reproductor es de un `MediaSource` de la pagina; su duracion la lleva este.
     mse: bool,
     mse_duration: i64,
+    /// La misma, exacta en segundos (la de la pagina).
+    mse_seconds: f64,
     /// Ya se dieron los metadatos de sus pistas (los del reproductor llegan despues y sobran).
     mse_meta: bool,
     /// El navegador dijo que la respuesta del reproductor actual no es opaca: sus fotogramas
@@ -234,6 +236,7 @@ impl Medias {
             overlay: false,
             mse: false,
             mse_duration: -1,
+            mse_seconds: f64::INFINITY,
             mse_meta: false,
             clean: None,
             gpu: false,
@@ -288,7 +291,7 @@ impl Medias {
                     (m.control, m.frames, m.seen, m.picture) = (None, None, None, None);
                     (m.started, m.watched) = (false, true);
                     m.pool.clear();
-                    (m.mse, m.mse_duration, m.mse_meta) = (false, -1, false);
+                    (m.mse, m.mse_duration, m.mse_seconds, m.mse_meta) = (false, -1, f64::INFINITY, false);
                     self.orders.push(Order::Open { player: self.next, node: n, url, cors, mime });
                 }
                 Out::Close => {
@@ -321,8 +324,8 @@ impl Medias {
         match r {
             w::MseRequest::Duration(d) => {
                 let t = if d.is_finite() { rsm_media::to_ticks(d) } else { -1 };
-                m.mse_duration = t;
-                self.with(doc, n, base, |e, mk, activated, clock| e.update(Update::Duration(t), mk, activated, clock));
+                (m.mse_duration, m.mse_seconds) = (t, d);
+                self.with(doc, n, base, |e, mk, activated, clock| e.update(Update::Duration(d), mk, activated, clock));
             }
             w::MseRequest::Buffered(ranges) => {
                 let ranges = ranges.iter().map(|r| (rsm_media::to_ticks(r.0), rsm_media::to_ticks(r.1))).collect();
@@ -337,12 +340,16 @@ impl Medias {
                 let first = !std::mem::replace(&mut m.mse_meta, true);
                 let video = tracks.iter().find(|t| t.video).map(|t| (t.a, t.b));
                 let has_audio = tracks.iter().any(|t| !t.video);
-                let duration = m.mse_duration;
+                let (duration, exact) = (m.mse_duration, m.mse_seconds);
                 self.orders.push(Order::Mse(player, w::MseRequest::Tracks(tracks)));
                 if first {
                     let (width, height) = video.unwrap_or((0, 0));
                     let u = Update::Metadata { duration, width, height, has_audio, has_video: video.is_some(), seekable: true };
-                    self.with(doc, n, base, |e, mk, activated, clock| e.update(u, mk, activated, clock));
+                    self.with(doc, n, base, |e, mk, activated, clock| {
+                        e.update(u, mk, activated, clock);
+                        // La duracion exacta de la pagina, sin el redondeo de los metadatos.
+                        e.update(Update::Duration(exact), mk, activated, clock);
+                    });
                 }
             }
             other => self.orders.push(Order::Mse(player, other)),
