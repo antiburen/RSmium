@@ -9,7 +9,7 @@
 
 use crate::media::Shm;
 use rsm_media::audio::{Resampler, apply_gain, energy};
-use rsm_media::shared::{Control, MEDIA_AUDIO_DONE, MEDIA_FINISHED, RingReader};
+use rsm_media::shared::{Control, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVING, RingReader};
 use rsm_media::{TICKS, to_ticks};
 use rsm_sys::media::audio::{AudioOutput, device_lost};
 use std::collections::HashMap;
@@ -193,10 +193,15 @@ impl Voice {
         let flags = self.control.media_flags();
         let finished = flags & MEDIA_FINISHED != 0;
         let was = self.starved;
-        if self.has_audio {
+        // El proceso de medios no tiene imagen para este instante (falta video por anadir).
+        let no_video = flags & MEDIA_STARVING != 0 && !finished;
+        if self.has_audio && no_video {
+            // Con el sonido parado: el reloj espera a la imagen.
+            self.starved = true;
+        } else if self.has_audio {
             self.audio(null_audio, now, dt, finished || flags & MEDIA_AUDIO_DONE != 0, fresh);
         } else {
-            self.starved = self.control.blocked() && !finished;
+            self.starved = (self.control.blocked() || no_video) && !finished;
             if !self.starved {
                 self.clock += dt * self.rate;
             }
@@ -482,7 +487,7 @@ fn run(weak: &std::sync::Weak<Inner>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsm_media::shared::{CONTROL_LEN, ring_len};
+    use rsm_media::shared::{CONTROL_LEN, RingWriter, ring_len};
     use rsm_sys::ipc::SharedMemory;
 
     /// Un video sin audio sigue al reloj de pared aunque el hilo del reloj se retrase: con pasos
@@ -500,6 +505,53 @@ mod tests {
         // Una parada enorme (suspension) no salta todo el tramo.
         v.tick(true, t0 + Duration::from_secs(3600));
         assert!(v.clock < 7.0 + MAX_STEP + 1e-6, "reloj {}", v.clock);
+    }
+
+    /// Otra vista de la misma memoria compartida (lo que escribe el proceso de medios).
+    fn twin(m: &SharedMemory) -> Shm {
+        let h = m.share_with(rsm_sys::process::current_process(), rsm_sys::ipc::SharedAccess::ReadWrite).unwrap();
+        Shm(SharedMemory::open_received(h, m.len(), rsm_sys::ipc::SharedAccess::ReadWrite).unwrap())
+    }
+
+    /// Sin imagen para el instante actual (Media Source Extensions con el video por detras del
+    /// audio), el reloj espera aunque quede sonido; con o sin pista de audio. Al llegar la
+    /// imagen, sigue.
+    #[test]
+    fn the_clock_waits_for_missing_video_even_with_audio() {
+        for audio in [false, true] {
+            let t0 = Instant::now();
+            let control = SharedMemory::create(CONTROL_LEN).unwrap();
+            let ring = SharedMemory::create(ring_len(48_000 * 4)).unwrap();
+            let (media, writer) = (Control(twin(&control)), twin(&ring));
+            let mut v = Voice::new(Arc::new(Shm(control)), Shm(ring), t0).unwrap();
+            (v.has_video, v.has_audio, v.playing) = (true, audio, true);
+            if audio {
+                let mut w = RingWriter::new(writer).unwrap();
+                w.begin(48_000, 0);
+                assert!(w.write(&vec![0.0; 48_000 * 2 * 3]) > 48_000 * 2);
+            }
+            let mut at = t0;
+            let mut step = |v: &mut Voice, ms: u64| {
+                at += Duration::from_millis(ms);
+                v.tick(true, at);
+            };
+            for _ in 0..50 {
+                step(&mut v, 20);
+            }
+            let before = v.clock;
+            assert!(before > 0.5, "audio {audio}: con imagen avanza: {before}");
+            media.set_media_flags(MEDIA_STARVING);
+            for _ in 0..50 {
+                step(&mut v, 20);
+            }
+            assert!(v.starved && v.clock - before < 0.2, "audio {audio}: sin imagen espera: {before} -> {}", v.clock);
+            let waiting = v.clock;
+            media.set_media_flags(0);
+            for _ in 0..50 {
+                step(&mut v, 20);
+            }
+            assert!(!v.starved && v.clock > waiting + 0.5, "audio {audio}: con imagen sigue: {waiting} -> {}", v.clock);
+        }
     }
 }
 

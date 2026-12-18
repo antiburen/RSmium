@@ -81,6 +81,8 @@ Buck Bunny 60fps 4K» se reproduce con imagen y sonido (al sumidero nulo) y avan
 avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`). Limitaciones:
 - Solo MP4 fragmentado con H.264 (`avc1`/`avc3`) y AAC. Nada de WebM en MSE, ni contenido cifrado (EME), ni `ManagedMediaSource`
   ni `MediaSource` en workers (`canConstructInDedicatedWorker` es `false`).
+- Si el audio añadido va por delante del vídeo, el reloj se para al acabarse la imagen (`waiting`), como en Chrome, y
+  sigue cuando llega el resto.
 - Los eventos de cada `appendBuffer` y `remove` salen en una sola tarea. El audio que cruza la ventana de añadido se descarta
   entero, sin recortar. El modo `sequence` solo encadena grupos. Todas las pistas con datos cuentan como activas.
 - La expulsión por cuota solo quita lo que queda más de 10 s por detrás del instante actual. `setLiveSeekableRange` no cambia

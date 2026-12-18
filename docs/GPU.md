@@ -218,7 +218,8 @@ proceso de medios (demultiplexa, audio, decide cuándo toca cada fotograma)
 - Solo se decodifica en la GPU mientras alguna ventana normal se presenta por ella (si no, nadie podría componer esos
   fotogramas). Al aparecer, los vídeos en curso pasan a la GPU en su siguiente fotograma clave (`ToMedia::GpuReady`);
   al desaparecer, o si el proceso de GPU falla, se cuelga o deja de entregar fotogramas 3 s, el reproductor sigue por
-  software desde el siguiente fotograma clave (`ToMedia::GpuLost`).
+  software desde el siguiente fotograma clave (`ToMedia::GpuLost`) o, si no queda ninguno por delante (vídeos con un
+  solo fotograma clave), desde el anterior al instante actual, decodificando sin mostrar hasta allí.
 - Incógnito no decodifica en la GPU: tiene su propio proceso de GPU, que solo presenta.
 - Con el vídeo dentro de una transformación o una capa (opacidad, filtros), en una pestaña de fondo o fuera de la
   vista, el renderer lo dibuja desde la memoria compartida de fotogramas o nadie lo ve: el navegador lo pasa a software
