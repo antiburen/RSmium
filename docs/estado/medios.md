@@ -49,7 +49,7 @@ tranquilo Chrome bajó a 33 %; el ruido entre tandas es de varios puntos. Lo que
 
 Con el proceso de GPU (activado por defecto), el H.264 se decodifica por DXVA en él y se compone debajo de la ventana
 sin pasar por la CPU: 14 % de un núcleo de mediana frente a 48 % por software y 16 % de Chrome con aceleración, en la
-misma sesión (`docs/GPU.md`, 2.7 y 4.4). Con el vídeo dentro de una transformación o capa, o en incógnito, sigue por
+misma sesión (`docs/GPU.md`, 2.7 y 4.4). Con el vídeo dentro de un giro, un sesgo o una capa, o en incógnito, sigue por
 software. Lo que sigue describe el camino por software y la propuesta original.
 
 Decodificar y componer por GPU (diseño, prototipo y medidas en `docs/GPU.md`: Direct3D solo funciona con
@@ -104,8 +104,14 @@ No soportado o pendiente:
 - `playbackRate` cambia también el tono (`preservesPitch` no existe). Los giros de vídeo (`rotate` del MP4) se ignoran.
 - `buffered` es proporcional a los bytes, no al índice del archivo. La CSP `media-src` no se aplica.
 - La imagen la compone el navegador por debajo de la página, en un hueco transparente: no pasa por el renderer y sigue aunque un
-  script lo ocupe (hay una prueba). Dentro de una transformación o de una capa (opacidad, filtros, mezclas) aún se dibuja como
-  una imagen desde el hilo de la página. El hueco solo se abre cuando ya hay un fotograma: hasta entonces un vídeo sin
+  script lo ocupe (hay una prueba). Dentro de una traslación o una escala sigue componiéndose así (el vídeo de la portada de
+  apple.com usa `translate(-50%)`); una máscara sin transparencia (`mask-image: radial-gradient(white, black)`, el truco de
+  Safari) es solo un recorte y `isolation: isolate` sin mezclas dentro no abre capa. Dentro de un giro o de una capa
+  (opacidad, filtros, mezclas) aún se dibuja como una imagen desde el hilo de la página: si empezó en la GPU, pasa a software
+  al segundo y, con pocos fotogramas clave, no muestra nada hasta el siguiente (en un vídeo de un solo fotograma clave salta
+  al final).
+- `preload="none"`: la espera empieza al acabar el script que puso la fuente (el «estado estable» de la selección de
+  recurso), así que `src` y `load()` seguidos no lanzan `abort`. El hueco solo se abre cuando ya hay un fotograma: hasta entonces un vídeo sin
   `poster` no tapa lo que tiene debajo.
 - Un archivo puede atascar para siempre el analizador de Windows: a los 10 s sin avanzar (sin contar la red) el elemento recibe
   `error`, y ese hilo queda ocupado hasta que el proceso de medios termina.

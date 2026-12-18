@@ -47,6 +47,7 @@ Demuxer:: fn open(src: &dyn Source) -> Res<Demuxer>
 Demuxer:: fn seek(&mut self, src: &dyn Source, time_ns: i64) -> Res<()>
 Demuxer:: fn track(&self, number: u64) -> Option<&Track>
 Element:: fn advancing(&self) -> bool
+Element:: fn awaits_stable(&self) -> bool
 Element:: fn current_time(&self, clock: Option<i64>) -> f64
 Element:: fn has_output(&self) -> bool
 Element:: fn load(&mut self, m: &Markup, clock: Option<i64>)
@@ -63,6 +64,7 @@ Element:: fn set_volume(&mut self, volume: f64, muted: bool, activated: bool, cl
 Element:: fn silent(&self) -> bool
 Element:: fn source_changed(&mut self, m: &Markup, clock: Option<i64>)
 Element:: fn sources_changed(&mut self, m: &Markup)
+Element:: fn stable(&mut self, m: &Markup)
 Element:: fn suspended(&self) -> bool
 Element:: fn take(&mut self) -> Vec<Out>
 Element:: fn tick(&mut self, now: Instant) -> Option<Instant>

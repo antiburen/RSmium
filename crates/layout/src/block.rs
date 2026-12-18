@@ -8,7 +8,7 @@ use crate::fragment::*;
 use crate::geom::{Rect, Sides, snap};
 use crate::lines::{LineArea, LineOut};
 use crate::positioned::relative_offset;
-use crate::tree::{Kind, NONE, flag::*};
+use crate::tree::{Kind, NONE, Part, flag::*};
 use rsm_css::ComputedStyle;
 use rsm_css::values::*;
 use std::cell::Cell;
@@ -488,9 +488,19 @@ impl Engine<'_> {
             let top = f.y + if f.at_top { 0.0 } else { f.strut.sum() };
             if x.is(OOF) {
                 let r = rtl(st);
+                // Una caja que era en linea iria en una linea vacia: su posicion estatica es
+                // donde `text-align` empezaria esa linea (el centro con `center`), como en Chrome.
+                let inline = x.part == Part::Element && x.style.original_display.is_inline_level();
+                let start = if inline {
+                    self.empty_line_start(b, a.x, a.w, r)
+                } else if r {
+                    a.x + a.w
+                } else {
+                    a.x
+                };
                 f.out.oofs.push(Oof {
                     bx: c,
-                    x: if r { a.x + a.w } else { a.x },
+                    x: start,
                     y: top,
                     ax: if r { Edge::End } else { Edge::Start },
                     ay: Edge::Start,
@@ -884,6 +894,30 @@ impl Engine<'_> {
             return self.multicol_min_max(&st, (min, max));
         }
         (min, max.max(min))
+    }
+
+    /// Donde empieza una linea vacia del bloque `b` de ancho `w` desde `x`: la unica linea es la
+    /// ultima, asi que manda `text-align-last` si lo hay.
+    fn empty_line_start(&self, b: u32, x: f32, w: f32, rtl: bool) -> f32 {
+        let st = &self.t.b(b).style;
+        let align = match st.text.text_align_last {
+            TextAlignLast::Auto => self.text_align(b),
+            TextAlignLast::Start => TextAlign::Start,
+            TextAlignLast::End => TextAlign::End,
+            TextAlignLast::Left => TextAlign::Left,
+            TextAlignLast::Right => TextAlign::Right,
+            TextAlignLast::Center => TextAlign::Center,
+            TextAlignLast::Justify => TextAlign::Justify,
+        };
+        match align {
+            TextAlign::Center | TextAlign::WebkitCenter => x + w / 2.0,
+            TextAlign::Right | TextAlign::WebkitRight => x + w,
+            TextAlign::Left | TextAlign::WebkitLeft => x,
+            TextAlign::End if !rtl => x + w,
+            TextAlign::End => x,
+            _ if rtl => x + w,
+            _ => x,
+        }
     }
 }
 

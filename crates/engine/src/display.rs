@@ -282,10 +282,12 @@ impl Recorder {
 
     /// Abre en lo ya pintado un hueco transparente para el video de `player`: `dest` es donde
     /// va el fotograma entero y `frame` (con sus `radii`) lo que lo recorta. Lo que se pinte
-    /// despues queda encima. `false` si aqui no se puede (dentro de una transformacion o de
+    /// despues queda encima. Dentro de una traslacion o una escala positiva el hueco sigue siendo
+    /// un rectangulo del dispositivo. `false` si aqui no se puede (dentro de un giro, un sesgo o
     /// una capa) y hay que dibujar el fotograma como una imagen.
     pub fn hole(&mut self, player: u32, dest: Rect, frame: Rect, radii: Radii) -> bool {
-        if !self.plain() || !self.layers.is_empty() || self.videos.len() >= 16 {
+        let t = self.ctm();
+        if !t.is_axis_aligned() || !self.layers.is_empty() || self.videos.len() >= 16 {
             return false;
         }
         let seen = dest.intersect(&frame);
@@ -302,7 +304,7 @@ impl Recorder {
         if let Some(m) = self.marks.last_mut() {
             m.items = (item, self.b.len() as u32);
         }
-        self.videos.push(Hole { player, dest, area: seen.intersect(&limit).round_out(), space: self.space });
+        self.videos.push(Hole { player, dest: t.map_rect(&dest), area: t.map_rect(&seen).intersect(&limit).round_out(), space: self.space });
         true
     }
 
@@ -716,6 +718,27 @@ mod tests {
     }
 
     const RED: Color = Color::rgb(255, 0, 0);
+
+    /// Dentro de una traslacion o una escala el hueco del video sigue siendo un rectangulo del
+    /// dispositivo (`translate(-50%)` del video de la portada de apple.com); con un giro, no.
+    #[test]
+    fn video_hole_inside_axis_aligned_transforms() {
+        let view = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let mut r = Recorder::new(view, view, Color::WHITE);
+        r.push_transform(Transform::translate(-30.0, 10.0));
+        r.push_transform(Transform::scale(2.0, 2.0));
+        let dest = Rect::new(20.0, 0.0, 40.0, 20.0);
+        assert!(r.hole(7, dest, dest, Radii::default()));
+        r.pop();
+        r.pop();
+        r.push_transform(Transform::rotate(0.3));
+        assert!(!r.hole(8, dest, dest, Radii::default()));
+        r.pop();
+        let v = r.finish().videos;
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].dest, Rect::new(10.0, 10.0, 80.0, 40.0));
+        assert_eq!(v[0].area, IRect::new(10, 10, 80, 40));
+    }
 
     #[test]
     fn unchanged_is_clean() {

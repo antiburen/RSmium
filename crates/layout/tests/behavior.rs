@@ -210,6 +210,24 @@ fn static_position_uses_the_specified_display() {
     assert!(b.x == 0.0 && b.y >= 15.0, "{b:?}");
 }
 
+/// Una caja en linea posicionada sola en su bloque queda donde empezaria su linea vacia segun
+/// `text-align`, como en Chrome: el video de la portada de apple.com (`position:absolute` sin
+/// `left`, `translate(-50%)`) se centra asi; sin esto quedaba media pantalla a la izquierda.
+#[test]
+fn inline_static_position_in_an_empty_line_follows_text_align() {
+    let p = page(
+        "<div style=\"width:400px;text-align:center;position:relative;height:20px\"><video id=a style=\"position:absolute;width:100px;height:10px\"></video></div>\
+         <div style=\"width:400px;text-align:right;position:relative;height:20px\"><img id=b style=\"position:absolute;width:30px;height:10px\"></div>\
+         <div style=\"width:400px;text-align:center;text-align-last:left;position:relative;height:20px\"><span id=c style=\"position:absolute\"></span></div>\
+         <div style=\"width:400px;text-align:center;position:relative;height:20px\"><div id=d style=\"position:absolute;width:10px;height:10px\"></div></div>",
+    );
+    assert_eq!(p.rect("a").x, 200.0);
+    assert_eq!(p.rect("b").x, 400.0);
+    assert_eq!(p.rect("c").x, 0.0);
+    // Una caja de bloque empieza siempre al principio.
+    assert_eq!(p.rect("d").x, 0.0);
+}
+
 /// Si el layout no vio una pasada de estilos, revisa todos los elementos.
 #[test]
 fn skipped_style_passes_are_still_applied() {
