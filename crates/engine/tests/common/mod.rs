@@ -19,6 +19,15 @@ pub fn fonts() -> Arc<FontDb> {
     DB.get_or_init(|| Arc::new(FontDb::system(128 << 20))).clone()
 }
 
+/// Orden de WebSocket de la pagina.
+#[derive(Debug, Clone)]
+pub enum WsCall {
+    Open { socket: u32, url: String, protocols: Vec<String> },
+    Send { socket: u32, binary: bool, data: Vec<u8> },
+    Close { socket: u32, code: Option<u16>, reason: String },
+    Abort { socket: u32 },
+}
+
 /// Puertos de un mensaje: (identificador, el de su otro extremo).
 pub type PortPairs = Vec<(u64, u64)>;
 
@@ -59,6 +68,8 @@ pub struct Fake {
     pub resources: HashMap<String, (String, Vec<u8>)>,
     /// Lo que no esta en `resources` se busca en disco: (origen, carpeta raiz).
     pub disk: Option<(String, std::path::PathBuf)>,
+    /// Ordenes de WebSocket de la pagina, por orden; las contesta quien use el anfitrion.
+    pub sockets: Vec<WsCall>,
     served: usize,
     /// URL del documento: las respuestas sin CORS de otro origen llegan opacas, como en el
     /// navegador.
@@ -121,6 +132,18 @@ impl Host for Fake {
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.cancelled.push(id);
+    }
+    fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
+        self.sockets.push(WsCall::Open { socket, url: url.into(), protocols: protocols.to_vec() });
+    }
+    fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
+        self.sockets.push(WsCall::Send { socket, binary, data });
+    }
+    fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str) {
+        self.sockets.push(WsCall::Close { socket, code, reason: reason.into() });
+    }
+    fn ws_abort(&mut self, socket: u32) {
+        self.sockets.push(WsCall::Abort { socket });
     }
     fn set_title(&mut self, title: &str) {
         self.titles.push(title.into());

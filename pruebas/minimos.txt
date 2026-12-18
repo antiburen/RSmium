@@ -15,30 +15,30 @@ wpt-webapi domparsing 243
 wpt-webapi html/dom 59447
 
 # web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): subpruebas superadas por carpeta en los
-# archivos que terminan (los que se cuelgan no cuentan: lo que suman antes depende de la maquina). Medido dos veces
-# con 12 y 24 hilos; se fija el menor.
+# archivos que terminan (los que se cuelgan no cuentan: lo que suman antes depende de la maquina), con el servidor
+# de WPT del arnes (crates/engine/tests/wptserve). Medido dos veces con 24 hilos; se fija el menor.
 wpt-engine media-source 54
 wpt-engine html/semantics/embedded-content/media-elements 270
-wpt-engine fetch 2745
+wpt-engine fetch 3007
 wpt-engine streams 417
-wpt-engine xhr 370
-wpt-engine url 9779
-wpt-engine encoding 18082
-wpt-engine css/cssom 2313
+wpt-engine xhr 847
+wpt-engine url 9806
+wpt-engine encoding 22665
+wpt-engine css/cssom 2309
 wpt-engine css/cssom-view 963
-wpt-engine pointerevents 298
-wpt-engine uievents 79
+wpt-engine pointerevents 301
+wpt-engine uievents 80
 wpt-engine custom-elements 3061
 wpt-engine shadow-dom 690
-wpt-engine web-animations 2040
+wpt-engine web-animations 2055
 wpt-engine intersection-observer 149
 wpt-engine resize-observer 36
-wpt-engine html/webappapis 1281
-wpt-engine websockets 218
-wpt-engine workers 642
+wpt-engine html/webappapis 1283
+wpt-engine websockets 1384
+wpt-engine workers 650
 wpt-engine webstorage 1179
 wpt-engine FileAPI 798
-wpt-engine infrastructure 23
+wpt-engine infrastructure 63
 codec-opus vectores 24
 
 # Suite oficial de WebAssembly (`cargo run --release -p rsm-wasm --example wast -- <repo>`, RSM_WASM_SPEC_DIR):

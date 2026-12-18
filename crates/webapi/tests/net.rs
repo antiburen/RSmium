@@ -112,6 +112,8 @@ fn datos() {
         const dst = new Uint8Array(3); const r = te.encodeInto('añb', dst); eq(r.read, 2); eq(r.written, 3);
         throws(() => new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xff])), 'TypeError');
         eq(new TextDecoder('windows-1252').decode(new Uint8Array([0x80])), '€'); eq(new TextDecoder('latin1').encoding, 'windows-1252');
+        eq(new TextDecoder(' \t\n\f\rutf8 ').encoding, 'utf-8');
+        for (const bad of ['\vutf-8', 'utf-8\v', '\u00a0utf-8', 'utf-8\u3000', '\u0085utf-8']) throws(() => new TextDecoder(bad), 'RangeError');
         const td = new TextDecoder(); eq(td.decode(new Uint8Array([0xe2, 0x82]), { stream: true }) + td.decode(new Uint8Array([0xac])), '€');
         const ou = URL.createObjectURL(b); assert(ou.startsWith('blob:https://example.test/'));
         const fr = new FileReader(); fr.onload = () => window.fr = fr.result; fr.readAsDataURL(new Blob(['hi'], { type: 'text/plain' }));
