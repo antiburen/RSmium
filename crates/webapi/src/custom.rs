@@ -77,6 +77,75 @@ pub(crate) struct CeState {
     pub watermark: usize,
     /// Elementos con `ElementInternals`.
     pub internals: HashSet<NodeId>,
+    /// Elementos HTML con nombre de elemento personalizado y sin definir, por nombre, con la
+    /// version del documento en que se reunieron: varias definiciones seguidas sin cambios en el
+    /// documento (cientos al arrancar YouTube) los buscan una sola vez.
+    pub undefined: Option<(u64, HashMap<String, Vec<NodeId>>)>,
+}
+
+thread_local! {
+    /// Veces que [`define`] reunio los candidatos a mejora (para las pruebas).
+    static CANDIDATE_SCANS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Veces que `customElements.define` ha tenido que buscar candidatos a mejora en el documento
+/// en este hilo.
+pub fn candidate_scans() -> u64 {
+    CANDIDATE_SCANS.with(Cell::get)
+}
+
+/// Elementos conectados (arboles de sombra incluidos) que se llaman `local`, en orden de arbol.
+fn upgrade_candidates(cx: &Cx, local: &str) -> Vec<NodeId> {
+    let version = cx.doc().version();
+    let fresh = cx.ce.st.borrow().undefined.as_ref().is_some_and(|u| u.0 == version);
+    if !fresh {
+        CANDIDATE_SCANS.with(|c| c.set(c.get() + 1));
+        let map = {
+            let d = cx.doc();
+            let mut map: HashMap<String, Vec<NodeId>> = HashMap::new();
+            // Recorrer la arena es mas barato que el arbol; el orden se pone despues.
+            for n in (0..d.slot_count()).filter_map(|i| d.node_at(i)) {
+                if let Some(e) = d.element(n).filter(|e| e.namespace == Namespace::Html && e.name.as_str().contains('-'))
+                    && d.custom_state(n) == CustomState::Undefined
+                {
+                    map.entry(e.name.to_string()).or_default().push(n);
+                }
+            }
+            map
+        };
+        cx.ce.st.borrow_mut().undefined = Some((version, map));
+    }
+    let found = cx.ce.st.borrow().undefined.as_ref().and_then(|u| u.1.get(local).cloned()).unwrap_or_default();
+    let d = cx.doc();
+    let mut v: Vec<(Vec<i64>, NodeId)> = found.into_iter().filter(|&n| d.is_connected(n)).map(|n| (tree_position(&d, n), n)).collect();
+    v.sort();
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// Posicion en orden de arbol incluyendo sombras: indices desde la raiz (la raiz de sombra va
+/// antes que los hijos de su anfitrion).
+fn tree_position(d: &rsm_dom::Document, n: NodeId) -> Vec<i64> {
+    let mut path = Vec::new();
+    let mut x = n;
+    for _ in 0..4096 {
+        if let Some(host) = d.shadow_host(x) {
+            path.push(-1);
+            x = host;
+            continue;
+        }
+        let Some(node) = d.get(x) else { break };
+        let Some(parent) = node.parent() else { break };
+        let mut i = 0i64;
+        let mut s = node.prev_sibling();
+        while let Some(p) = s {
+            i += 1;
+            s = d.get(p).and_then(|q| q.prev_sibling());
+        }
+        path.push(i);
+        x = parent;
+    }
+    path.reverse();
+    path
 }
 
 impl CeState {
@@ -661,7 +730,9 @@ fn registry_define(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     }
     cx.ce.on.set(true);
     // Candidatos a mejora: el documento entero, arboles de sombra incluidos.
-    let candidates: Vec<NodeId> = {
+    let candidates: Vec<NodeId> = if local == name {
+        upgrade_candidates(cx, &local)
+    } else {
         let d = cx.doc();
         let root = d.root();
         d.shadow_including_inclusive_descendants(root)

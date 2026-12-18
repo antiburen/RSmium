@@ -112,6 +112,7 @@ pub use webgl::{GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};
 pub use canvas_path::MAX_PATH_POINTS;
 pub use csp::Policy as CspPolicy;
 pub use cx::DocSlot as Tree;
+pub use custom::candidate_scans;
 pub use frames::frame_key;
 pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
 pub use worker::PageBudget;
