@@ -203,6 +203,9 @@ fn html(path: &str) -> Option<String> {
             "<video muted autoplay loop src=/mudo.mp4 width=320 height=180></video>",
             "await when('playing'); say('LISTO'); document.addEventListener('click', () => setTimeout(() => { say('OCUPADA'); const t = Date.now(); while (Date.now() - t < 8000); say('FIN'); }, 0), { once: true });",
         ),
+        // La posicion de partida se toma antes de `play()`: con el equipo cargado la pagina puede
+        // ir segundos por detras del reloj del reproductor, y tomada despues el video podia estar
+        // ya al final, sin 0,5 s por delante (fallaba asi en la CI).
         "/mse" => page(
             "<video muted width=320 height=180></video>",
             "const types = ['video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/mp4; codecs=\"avc1.640028\"', 'audio/mp4; codecs=\"mp4a.40.2\"', 'video/webm; codecs=\"vp9\"', 'video/mp4; codecs=\"hev1.1.6.L93.B0\"', 'video/mp4; codecs=\"av01.0.05M.08\"', 'audio/mp4; codecs=\"ec-3\"'];
@@ -227,7 +230,7 @@ fn html(path: &str) -> Option<String> {
              ms.endOfStream(); say('terminado ' + ms.readyState + ' ' + v.duration.toFixed(1));
              if (v.readyState < 1) await when('loadedmetadata');
              say('metadatos ' + v.videoWidth + 'x' + v.videoHeight + ' ' + v.duration.toFixed(1));
-             await v.play(); const t0 = v.currentTime; while (v.currentTime < t0 + 0.5) await new Promise(r => setTimeout(r, 20));
+             const t0 = v.currentTime; await v.play(); while (v.currentTime < t0 + 0.5) await new Promise(r => setTimeout(r, 20));
              say('avanza ' + (v.currentTime > t0));
              v.pause(); v.currentTime = 2.5; await when('seeked'); say('salto ' + v.currentTime.toFixed(1));
              v.play(); await when('ended'); say('FIN ' + v.ended + ' ' + v.currentTime.toFixed(1));",
@@ -450,6 +453,28 @@ fn shown(y: u8) -> i32 {
 
 fn near(a: u8, b: i32) -> bool {
     (i32::from(a) - b).abs() <= 8
+}
+
+/// CPU acumulada del equipo, de este proceso, de este hilo y de los procesos de la pagina: con
+/// dos tomas se ve quien tuvo los procesadores cuando una prueba depende de los turnos que da el
+/// sistema.
+fn cpu_times(r: &Run) -> Vec<(String, Duration)> {
+    use rsm_sys::process::{self as sp, ProcessAccess};
+    let child = |pid: u32| sp::Process::open(pid, ProcessAccess::QueryLimited).and_then(|p| sp::cpu_time(std::os::windows::io::AsHandle::as_handle(&p)));
+    let mut v = vec![("equipo".to_string(), sp::system_busy_time()), ("prueba".into(), sp::current_cpu_time()), ("este hilo".into(), sp::current_thread_cpu_time())];
+    if let Some(pid) = r.p.page_pid(r.page) {
+        v.push((format!("renderer {pid}"), child(pid)));
+    }
+    for (pid, _, _) in r.p.media.processes() {
+        v.push((format!("medios {pid}"), child(pid)));
+    }
+    v.into_iter().filter_map(|(k, t)| t.ok().map(|t| (k, t))).collect()
+}
+
+/// Lo gastado entre dos tomas de [`cpu_times`], en nucleos ocupados durante `wall`.
+fn cpu_report(before: &[(String, Duration)], after: &[(String, Duration)], wall: Duration) -> String {
+    let used = |(k, t): &(String, Duration)| before.iter().find(|(b, _)| b == k).map(|(_, b)| format!("{k} {:.2}", t.saturating_sub(*b).as_secs_f64() / wall.as_secs_f64().max(1e-3)));
+    after.iter().filter_map(used).collect::<Vec<_>>().join(", ")
 }
 
 /// Quita de una lista de eventos las paradas por falta de datos, que en una maquina lenta son
@@ -682,37 +707,54 @@ fn a_busy_page_does_not_freeze_the_video() {
     let visible = |r: &Run| (0..3).any(|s| near(r.light(160, 90), shown(luma(s))));
     r.wait_for(visible);
     assert!(visible(&r), "el video no llego a verse antes de ocupar la pagina: luz {}", r.light(160, 90));
-    // Ocupa la pagina: el clic arranca un bucle de 8 s en la siguiente tarea (lo que diga la
-    // pagina mientras tanto no sale hasta que acaba, asi que no se espera a «OCUPADA»). Se mira
-    // 2,5 s: los 8 s dejan margen de sobra a una maquina lenta, donde este hilo puede tardar en
-    // volver a tener turno tras el clic (en la CI, con 3 s, el script llego a acabar antes).
-    // El bucle empieza con el reloj en 2 s o mas: asi cruza siempre el final del video (que
-    // vuelve al principio por `loop` sin esperar a la pagina), venga cuando venga.
+    // El bucle empieza con el reloj en 2 s o mas: asi cruza el final del video (que vuelve al
+    // principio por `loop` sin esperar a la pagina) aunque empiece tarde.
     let page = r.page;
     let late = |r: &Run| r.p.media.meters(page).first().is_some_and(|m| m.clock >= 2.0);
     r.wait_for(late);
     assert!(late(&r), "el reloj del video no llego a 2 s");
-    r.click(160, 90);
+    // Ocupa la pagina: el clic arranca un bucle de 8 s en la siguiente tarea, y lo que diga la
+    // pagina mientras tanto no sale hasta que acaba. No se sabe cuando empieza, pero si sus cotas:
+    // no antes del clic, ni mas tarde que 8 s antes de que llegue «FIN»; y no acaba antes de 8 s
+    // tras el clic. Lo que se ve entre esas cotas se vio con la pagina ocupada, tenga este hilo
+    // los turnos que tenga: en la CI llego a mirar solo 2 veces en los 2,5 s que se miraba antes.
+    // Margen de 0,5 s por si se ajusta la hora del sistema, que es la que mide `Date.now`.
+    let sure = Duration::from_millis(7500);
+    let cpu = cpu_times(&r);
     let clicked = Instant::now();
-    r.run_for(Duration::from_millis(200));
-    let mut seen = Vec::new();
-    let mut looks = 0;
-    let end = Instant::now() + Duration::from_millis(2500);
-    while Instant::now() < end && !r.said().iter().any(|l| l == "FIN") {
-        looks += 1;
+    r.click(160, 90);
+    // Cada mirada: antes y despues de leer la imagen, y su luz.
+    let mut looks: Vec<(Instant, Instant, u8)> = Vec::new();
+    let give_up = clicked + Duration::from_secs(60);
+    let fin = loop {
         r.pump(Duration::from_millis(20));
+        if r.said().iter().any(|l| l == "FIN") {
+            break Instant::now();
+        }
+        assert!(Instant::now() < give_up, "el script no acabo en 60 s: {:?}", r.said());
+        let before = Instant::now();
         let l = r.light(160, 90);
-        if let Some(level) = (0..3).find(|s| near(l, shown(luma(*s))))
+        looks.push((before, Instant::now(), l));
+    };
+    let report = format!(
+        "{} miradas, FIN a los {:?} del clic; CPU en nucleos: {}",
+        looks.len(),
+        fin - clicked,
+        cpu_report(&cpu, &cpu_times(&r), fin - clicked)
+    );
+    assert!(fin - clicked >= sure, "el script acabo antes de tiempo: {report}");
+    let (from, to) = (clicked.max(fin - sure), clicked + sure);
+    let mut seen = Vec::new();
+    for (_, _, l) in looks.iter().filter(|(before, after, _)| *before >= from && *after <= to) {
+        if let Some(level) = (0..3).find(|s| near(*l, shown(luma(*s))))
             && seen.last() != Some(&level)
         {
             seen.push(level);
         }
     }
-    assert!(!r.said().iter().any(|l| l == "FIN"), "el script acabo antes de tiempo ({:?} desde el clic, {looks} miradas): {:?}", clicked.elapsed(), r.said());
-    // En 2,5 s de un video de 3 s en bucle con un gris por segundo, empezando en el ultimo, se
-    // ven al menos dos cambios.
-    assert!(seen.len() >= 3, "la imagen no avanzo mientras el script ocupaba la pagina: {seen:?} ({looks} miradas)");
-    r.until("FIN");
+    // En lo que se sabe ocupado (7 s si el bucle empieza enseguida), un video de 3 s en bucle con
+    // un gris por segundo cambia de gris al menos dos veces.
+    assert!(seen.len() >= 3, "la imagen no avanzo mientras el script ocupaba la pagina: {seen:?} en {:?}; {report}", to - from);
 }
 
 /// Archivos truncados y mutados: el elemento ve un error (o lo reproduce), y ni el navegador
