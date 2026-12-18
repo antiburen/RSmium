@@ -347,11 +347,17 @@ fn weakref_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         return Err(rt.type_err("WeakRef: target must be an object or a non-registered symbol"));
     }
     let proto = rt.proto_from_ctor(a.new_target, P::WeakRef)?;
+    rt.kept.push(t);
     Ok(Value::obj(rt.new_obj_proto(proto, Kind::WeakRef(t))))
 }
 fn weakref_deref(rt: &mut Runtime, a: Args) -> Res<Value> {
     match a.this.as_obj().map(|o| &rt.heap.obj(o).kind) {
-        Some(&Kind::WeakRef(t)) => Ok(rt.keep(t)),
+        Some(&Kind::WeakRef(t)) => {
+            if !t.is_undefined() {
+                rt.kept.push(t);
+            }
+            Ok(rt.keep(t))
+        }
         _ => Err(rt.type_err("Method WeakRef.prototype.deref called on incompatible receiver")),
     }
 }

@@ -6,6 +6,11 @@ use rsm_js::{Limits, Runtime, Value};
 pub fn runtime() -> Runtime {
     let mut rt = Runtime::new(Limits::default());
     rt.set_time_budget(Some(std::time::Duration::from_secs(20)));
+    // `RSM_JS_ESTRES=1`: todas las pruebas con el recolector en estres (y su verificacion).
+    if std::env::var_os("RSM_JS_ESTRES").is_some() {
+        rt.set_time_budget(Some(std::time::Duration::from_secs(120)));
+        rt.set_gc_stress(true);
+    }
     rt
 }
 

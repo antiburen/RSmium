@@ -423,6 +423,7 @@ impl Runtime {
     // ---- bucle principal ----
     /// Ejecuta hasta que la pila de marcos vuelve a tener `stop` elementos.
     pub(crate) fn run(&mut self, stop: usize) -> Res<Value> {
+        self.runs += 1;
         let tmp_base = self.tmp.len();
         'frames: loop {
             match self.run_fast(stop, tmp_base) {

@@ -291,6 +291,13 @@ pub struct Runtime {
     pub(crate) frames: Vec<Frame>,
     /// Raices temporales: valores en uso por codigo nativo.
     pub(crate) tmp: Vec<Value>,
+    /// Objetivos de `WeakRef` creados o leidos en el trabajo en curso (KeepDuringJob): raices
+    /// hasta que acaba el trabajo.
+    pub(crate) kept: Vec<Value>,
+    /// Veces que se ha entrado en la maquina: dice si una llamada del anfitrion ejecuto codigo.
+    pub(crate) runs: u64,
+    /// `runs` y longitud de `tmp` al entrar desde el anfitrion.
+    pub(crate) entry: (u64, usize),
     pub(crate) roots: Vec<(Value, u32)>,
     pub(crate) free_roots: Rc<std::cell::RefCell<Vec<u32>>>,
     pub(crate) protos: [ObjId; P::Count as usize],
@@ -390,6 +397,9 @@ impl Runtime {
             stack: Vec::new(),
             frames: Vec::new(),
             tmp: Vec::new(),
+            kept: Vec::new(),
+            runs: 0,
+            entry: (0, 0),
             roots: Vec::new(),
             free_roots: Rc::default(),
             protos: [dummy; P::Count as usize],
@@ -641,6 +651,14 @@ impl Runtime {
     /// raices del anfitrion y sus clases no cuentan, porque el anfitrion suele guardar ahi
     /// funciones que a su vez guardan su estado. Los que nadie alcanza se sueltan aqui.
     fn trace_detached(&mut self) {
+        let (want, reached) = self.reach_detached();
+        let n = self.realms.len();
+        self.retire_unreached(n, &want, &reached);
+    }
+
+    /// Marca los realms retirados alcanzables (y lo suyo) sin cambiar su estado: (retirados
+    /// que cuentan, alcanzados).
+    fn reach_detached(&mut self) -> (Vec<bool>, Vec<bool>) {
         let n = self.realms.len();
         let cur = self.heap.realm;
         let mut want = vec![false; n];
@@ -675,6 +693,11 @@ impl Runtime {
                 break;
             }
         }
+        (want, reached)
+    }
+
+    /// Los realms retirados que no se alcanzaron se sueltan.
+    fn retire_unreached(&mut self, n: usize, want: &[bool], reached: &[bool]) {
         for r in 0..n {
             if want[r] && !reached[r] {
                 self.realms[r] = RealmSlot::Gone;
@@ -733,6 +756,9 @@ impl Runtime {
         for i in 0..self.tmp.len() {
             self.heap.mark(self.tmp[i]);
         }
+        for i in 0..self.kept.len() {
+            self.heap.mark(self.kept[i]);
+        }
         for f in &self.frames {
             self.heap.mark(Value::obj(f.func));
             self.heap.mark(f.this);
@@ -769,8 +795,9 @@ impl Runtime {
         for &(v, _) in &self.lex_vals {
             self.heap.mark(v);
         }
+        // Una menor no decide que realms retirados siguen alcanzables: los conserva todos.
         for r in 0..self.realms.len() as u16 {
-            if !self.detached.contains(&r) {
+            if !precise || !self.detached.contains(&r) {
                 self.mark_realm(r);
             }
         }
@@ -822,8 +849,13 @@ impl Runtime {
         if !full {
             self.heap.trace_minor();
             if self.heap.verify {
+                // Con las raices exactas de una completa: un fallo de raices de la menor
+                // tambien aparece.
                 self.heap.verify_begin();
-                self.mark_roots(false);
+                self.mark_roots(true);
+                if !self.detached.is_empty() {
+                    self.reach_detached();
+                }
                 self.heap.verify_end();
             }
             self.heap.finish_minor();

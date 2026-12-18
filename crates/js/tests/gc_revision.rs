@@ -1,0 +1,224 @@
+//! Regresiones del recolector generacional halladas en revision: realms retirados, KeepDuringJob,
+//! barreras de escritura de los builtins y locales de funciones nativas, todo en estres.
+
+mod common;
+use common::{ev_in, runtime};
+use rsm_js::{RealmId, Runtime};
+
+fn in_realm(rt: &mut Runtime, r: RealmId, src: &str) -> String {
+    let prev = rt.enter_realm(r).unwrap();
+    let out = ev_in(rt, src);
+    rt.enter_realm(prev).unwrap();
+    out
+}
+
+/// Realm retirado cuyo estado (global, intrinsecos) es nuevo: la primera menor no lo marca.
+#[test]
+fn realm_retirado_joven_en_menor() {
+    for warm in 0..3 {
+        let mut rt = runtime();
+        for _ in 0..warm {
+            rt.collect_garbage();
+        }
+        let before = rt.gc_count();
+        let other = rt.create_realm().unwrap();
+        let g = rt.realm_global(other).unwrap();
+        let mg = rt.global_object();
+        rt.set_property(mg, "otro", g).unwrap();
+        in_realm(&mut rt, other, "var datos = { n: 7 }; function f() { return datos.n + [].length + typeof Array }");
+        ev_in(&mut rt, "var f = otro.f; otro = undefined");
+        // Con todo el conjunto en estres (`RSM_JS_ESTRES`) ya hay recolecciones antes.
+        if std::env::var_os("RSM_JS_ESTRES").is_none() {
+            assert_eq!(rt.gc_count(), before, "hubo recolecciones antes de tiempo");
+        }
+        rt.remove_realm(other);
+        rt.set_gc_stress(true);
+        let r = ev_in(&mut rt, "var junk = []; for (var i = 0; i < 3000; i++) junk.push({ n: 1000 + i, datos: { n: -1 } }); f()");
+        assert_eq!(r, "7function", "warm={warm}");
+    }
+}
+
+/// Lo mismo sin estres: menores naturales por volumen de lo nuevo.
+#[test]
+fn realm_retirado_joven_sin_estres() {
+    let mut rt = runtime();
+    rt.collect_garbage();
+    let other = rt.create_realm().unwrap();
+    let g = rt.realm_global(other).unwrap();
+    let mg = rt.global_object();
+    rt.set_property(mg, "otro", g).unwrap();
+    in_realm(&mut rt, other, "var datos = { n: 7 }; function f() { return datos.n + [].length + typeof Array }");
+    ev_in(&mut rt, "var f = otro.f; otro = undefined");
+    rt.remove_realm(other);
+    let r = ev_in(
+        &mut rt,
+        "var t = 0; for (var i = 0; i < 200000; i++) { var o = { i, a: [i] }; t += o.a[0] } var junk = []; for (var i = 0; i < 3000; i++) junk.push({ n: 1000 + i }); f()",
+    );
+    assert_eq!(r, "7function");
+}
+
+fn stress(src: &str) -> String {
+    let mut rt = runtime();
+    rt.set_gc_stress(true);
+    let r = ev_in(&mut rt, src);
+    assert!(rt.gc_count() > 2);
+    r
+}
+
+/// Vias de escritura de valores nuevos en objetos viejos (la verificacion del estres para la
+/// prueba si la menor fuese a liberar algo vivo).
+#[test]
+fn barreras_por_builtins() {
+    let pre = "var V = { o: {}, a: [1, 2, 3], m: new Map(), s: new Set(), w: new WeakMap(), ws: new WeakSet(), p: Promise.resolve(1), pp: new Promise(() => {}), fr: new FinalizationRegistry(() => {}), px: Proxy.revocable({}, {}), args: (function (a, b) { return arguments })(1, 2), re: /x/g, d: new Date(0), sym: Symbol('s') }; for (var i = 0; i < 30; i++) ({ basura: [i] });\n";
+    let cases: &[(&str, &str)] = &[
+        (
+            "for (var i = 0; i < 20; i++) Object.defineProperty(V.o, 'g' + i, { get: (function (x) { return () => x })({ i }), configurable: true }); V.o.g19.i",
+            "19",
+        ),
+        ("for (var i = 0; i < 20; i++) Object.setPrototypeOf(V.o, { i }); Object.getPrototypeOf(V.o).i", "19"),
+        ("for (var i = 0; i < 20; i++) Reflect.set(V.o, 'r', { i }); V.o.r.i", "19"),
+        ("for (var i = 0; i < 20; i++) V.a.splice(1, 1, { i }); V.a[1].i", "19"),
+        ("for (var i = 0; i < 20; i++) V.a.unshift({ i }); V.a[0].i", "19"),
+        ("for (var i = 0; i < 20; i++) V.a.fill({ i }, 0, 2); V.a[1].i", "19"),
+        ("V.a.push({ z: 1 }); for (var i = 0; i < 20; i++) { V.a.push({ i }); V.a.reverse(); } V.a.length", "24"),
+        ("for (var i = 0; i < 20; i++) { V.a.push({ i }); V.a.sort((x, y) => (y && y.i || 0) - (x && x.i || 0)) } V.a[0].i", "19"),
+        ("for (var i = 0; i < 20; i++) V.a.copyWithin(0, V.a.push({ i }) - 1); V.a[0].i", "19"),
+        ("Object.assign(V.o, { x: { i: 1 } }); for (var i = 0; i < 20; i++) Object.assign(V.o, { ['k' + i]: { i } }); V.o.k19.i", "19"),
+        ("for (var i = 0; i < 20; i++) V.args[0] = { i }; V.args[0].i", "19"),
+        ("for (var i = 0; i < 20; i++) V.args[5 + i] = { i }; V.args[24].i", "19"),
+        ("for (var i = 0; i < 20; i++) V.ws.add({ i }); 1", "1"),
+        ("var keep = []; for (var i = 0; i < 20; i++) { var k = { i }; keep.push(k); V.ws.add(k) } keep.every(k => V.ws.has(k))", "true"),
+        ("var out = []; for (var i = 0; i < 20; i++) V.p.then((x => () => out.push(x))({ i })); out.length", "0"),
+        (
+            "var out = []; for (var i = 0; i < 20; i++) V.pp.then((x => () => out.push(x))({ i })); for (var j = 0; j < 30; j++) ({ g: j }); typeof V.pp",
+            "object",
+        ),
+        (
+            "for (var i = 0; i < 20; i++) V.fr.register({ t: i }, { held: i }, { tok: i }); var keep = []; for (var i = 0; i < 20; i++) { var t = {}; keep.push(t); V.fr.register(t, { held: i }, t) } V.fr.unregister(keep[3])",
+            "true",
+        ),
+        ("for (var i = 0; i < 20; i++) V.re.lastIndex = { valueOf() { return 0 }, i }; V.re.lastIndex.i", "19"),
+        ("for (var i = 0; i < 20; i++) V.d['x' + i] = [i]; V.d.x19[0]", "19"),
+        ("for (var i = 0; i < 20; i++) V.px.proxy['q' + i] = { i }; V.px.proxy.q19.i", "19"),
+        ("var b = V.m; for (var i = 0; i < 40; i++) { b.set({ i }, { j: i }); if (i % 3 == 0) b.delete([...b.keys()][0]) } [...b.values()].pop().j", "39"),
+        ("var it = V.m.entries(); V.m.set('a', 1); for (var i = 0; i < 40; i++) { V.m.set('k' + i, { i }); V.m.delete('k' + (i - 1)) } [...it].length", "2"),
+        ("async function* ag() { while (true) yield (yield) } var g = ag(); var ps = []; for (var i = 0; i < 20; i++) ps.push(g.next({ i })); ps.length", "20"),
+        ("var C = class { static s = null }; for (var i = 0; i < 20; i++) C.s = { i }; C.s.i", "19"),
+        ("var f = function () { return this }; for (var i = 0; i < 20; i++) V.b = f.bind({ i }); V.b().i", "19"),
+        ("for (var i = 0; i < 20; i++) V.e = new Error('m' + i, { cause: { i } }); V.e.cause.i", "19"),
+        ("for (var i = 0; i < 20; i++) V.o.str = 'abc'.repeat(30) + i; V.o.str.length", "92"),
+        ("for (var i = 0; i < 20; i++) V.o[Symbol('s' + i)] = { i }; Object.getOwnPropertySymbols(V.o).length", "20"),
+        ("var big; for (var i = 0; i < 20; i++) V.o.big = 2n ** BigInt(100 + i); String(V.o.big).length", "36"),
+        (
+            "var t = []; for (var i = 0; i < 20; i++) t.push(JSON.parse('{\"a\":{\"b\":' + i + '}}', function (k, v) { if (k === 'a') V.o.rev = v; return v })); V.o.rev.b",
+            "19",
+        ),
+        ("var r; for (var i = 0; i < 20; i++) r = 'x1y2z3'.replace(/\\d/g, m => (V.o['m' + m] = { m }).m); V.o.m3.m", "3"),
+        ("var ta = new Uint8Array(4); for (var i = 0; i < 20; i++) V.o.ta = new Uint8Array(ta.buffer, 1); V.o.ta.length", "3"),
+        (
+            "V.gen = (function* () { var x = { a: 0 }; while (true) { var y = yield x; x = { a: y } } })(); V.gen.next(); for (var i = 0; i < 20; i++) V.gen.next(i); V.gen.next(99).value.a",
+            "99",
+        ),
+        ("var res = ''; (async () => { for (var i = 0; i < 10; i++) { V.o.aw = await { i }; } res = V.o.aw.i })(); res", ""),
+    ];
+    for (src, want) in cases {
+        assert_eq!(stress(&format!("{pre}{src}")), *want, "{src}");
+    }
+}
+
+/// WeakRef sobre un objeto nuevo sin mas referencias: dentro del mismo trabajo debe seguir vivo
+/// (KeepDuringJob).
+#[test]
+fn weakref_mismo_trabajo() {
+    assert_eq!(stress("var r = new WeakRef({ a: 1 }); for (var i = 0; i < 100; i++) ({ i }); typeof r.deref()"), "object");
+}
+
+/// Microtareas que se ejecutan mientras la cola y las promesas se recogen en menores.
+#[test]
+fn microtareas_en_estres() {
+    let mut rt = runtime();
+    rt.set_gc_stress(true);
+    ev_in(
+        &mut rt,
+        "var log = []; var old = Promise.resolve(0); for (var i = 0; i < 30; i++) ({ i }); for (var i = 0; i < 20; i++) old.then((o => () => log.push(o.i))({ i })); async function a(n) { var o = { n }; await null; await null; return o } for (var i = 0; i < 10; i++) a(i).then(o => log.push(o.n))",
+    );
+    rt.run_microtasks().unwrap();
+    let r = ev_in(&mut rt, "log.join()");
+    assert_eq!(r, "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,0,1,2,3,4,5,6,7,8,9");
+}
+
+/// Sin estres: una menor natural dentro del mismo trabajo vacia el WeakRef.
+#[test]
+fn weakref_mismo_trabajo_sin_estres() {
+    let mut rt = runtime();
+    let r =
+        ev_in(&mut rt, "var r = new WeakRef({ a: 1 }); var t = 0; for (var i = 0; i < 100000; i++) { var o = { i, a: [i] }; t += o.a[0] } typeof r.deref()");
+    assert_eq!(r, "object");
+}
+
+/// Valores que solo guarda una variable Rust de una funcion nativa mientras se ejecuta JS.
+#[test]
+fn locales_de_nativas() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "var a = []; for (var i = 0; i < 30; i++) a.push({ i }); var n = 0; a.sort((x, y) => { if (n++ === 0) a.length = 0; for (var j = 0; j < 5; j++) ({ j }); return y.i - x.i }); a.map(o => o.i).slice(0, 3).join()",
+            "29,28,27",
+        ),
+        (
+            "var m = new Map(); for (var i = 0; i < 20; i++) m.set(i, { i }); var s = 0; m.forEach((v, k) => { m.delete(k + 1); for (var j = 0; j < 5; j++) ({ j }); s += v.i }); s",
+            "90",
+        ),
+        (
+            "var o = {}; for (var i = 0; i < 20; i++) o['k' + i] = { i }; JSON.stringify(o, function (k, v) { if (k === 'k0') { for (var x in o) delete o[x]; for (var j = 0; j < 50; j++) ({ j }) } return v }).length",
+            "14",
+        ),
+        (
+            "var arr = []; for (var i = 0; i < 20; i++) arr.push({ i }); var r = Array.from(arr, (x, i) => { if (i === 0) arr.length = 0; for (var j = 0; j < 5; j++) ({ j }); return x }); r.length",
+            "1",
+        ),
+        (
+            "var src = { get a() { delete this.b; for (var j = 0; j < 50; j++) ({ j }); return 1 }, b: { v: 2 } }; var c = Object.assign({}, src); typeof c.b",
+            "undefined",
+        ),
+        (
+            "function f() { return [...arguments].map(o => o.i).join() } var args = []; for (var i = 0; i < 10; i++) args.push({ i }); var r = f.apply(null, args); r",
+            "0,1,2,3,4,5,6,7,8,9",
+        ),
+        (
+            "var it = { [Symbol.iterator]() { var i = 0; return { next() { for (var j = 0; j < 10; j++) ({ j }); return i < 10 ? { value: { i: i++ }, done: false } : { done: true } } } } }; Array.from(it).map(o => o.i).join('')",
+            "0123456789",
+        ),
+        (
+            "var log = []; Promise.all([1, 2, 3].map(i => ({ then(r) { for (var j = 0; j < 20; j++) ({ j }); r({ i }) } }))).then(v => log.push(v.map(o => o.i).join())); 'ok'",
+            "ok",
+        ),
+        (
+            "var a = []; for (var i = 0; i < 20; i++) a.push({ i }); var r = a.reduce((acc, x, idx) => { if (idx === 1) a.length = 2; for (var j = 0; j < 5; j++) ({ j }); acc.push(x); return acc }, []); r.map(o => o.i).join()",
+            "0,1",
+        ),
+        (
+            "var a = []; for (var i = 0; i < 40; i++) a.push({ i, s: 'v' + i }); var r = a.filter((x, idx) => { if (idx === 0) a.splice(0, 40); for (var j = 0; j < 5; j++) ({ j }); return true }); r.length",
+            "1",
+        ),
+        ("var s = 'abc'.repeat(10); var out = s.replace(/b/g, () => { for (var j = 0; j < 20; j++) ({ j, s: 'q' + j }); return {} + '' }); out.length", "170"),
+        (
+            "var p = new Proxy({}, { ownKeys() { var r = []; for (var i = 0; i < 20; i++) r.push('k' + i); return r }, getOwnPropertyDescriptor(t, k) { for (var j = 0; j < 5; j++) ({ j }); return { value: { k }, enumerable: true, configurable: true } }, get(t, k) { return { k } } }); Object.entries(p).map(e => e[1].k).join('').length",
+            "50",
+        ),
+        (
+            "var o = {}; for (var i = 0; i < 30; i++) o['x' + i] = { i }; var ks = []; for (var k in o) { if (k === 'x0') for (var q in o) delete o[q]; for (var j = 0; j < 5; j++) ({ j }); ks.push(k) } ks.length",
+            "1",
+        ),
+        (
+            "var t = []; for (var i = 0; i < 10; i++) t.push(Symbol('d' + i)); var o = {}; t.forEach(s => o[s] = 1); t = null; for (var j = 0; j < 100; j++) ({ j }); Object.getOwnPropertySymbols(o).map(s => s.description).join('')",
+            "d0d1d2d3d4d5d6d7d8d9",
+        ),
+    ];
+    for (src, want) in cases {
+        let mut rt = runtime();
+        rt.set_gc_stress(true);
+        let r = ev_in(&mut rt, src);
+        rt.run_microtasks().unwrap();
+        assert_eq!(r, *want, "{src}");
+    }
+}

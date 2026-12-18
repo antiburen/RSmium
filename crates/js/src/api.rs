@@ -327,7 +327,9 @@ impl Runtime {
     // ---- entrada y salida de la maquina ----
     pub(crate) fn enter(&mut self) {
         if self.frames.is_empty() && self.native_depth == 0 {
-            self.tmp.clear();
+            // Los valores entregados antes siguen validos hasta una llamada que ejecute codigo
+            // (`leave` suelta los anteriores si la hubo).
+            self.entry = (self.runs, self.tmp.len());
             self.ticks = TICKS;
             self.stop = None;
             self.deadline = self.budget.map(|d| Instant::now() + d);
@@ -337,6 +339,7 @@ impl Runtime {
             let base = self.heap.base_limit;
             self.heap.limit = base;
             if self.heap.bytes > base - base / 8 {
+                self.heap.want_full = true;
                 self.gc();
                 self.heap.limit = (self.heap.bytes + base / 8).clamp(base, base + base / 2);
             }
@@ -358,9 +361,17 @@ impl Runtime {
             Ok(v) => Ok(v),
             Err(e) => Err(self.to_js_error(e)),
         };
-        if top && self.heap.gc_pending {
-            // Los valores entregados al anfitrion siguen protegidos como temporales.
-            self.gc();
+        // Solo si la llamada ejecuto codigo: las demas no invalidan lo entregado antes.
+        if top && self.runs != self.entry.0 {
+            let keep = self.entry.1.min(self.tmp.len());
+            self.tmp.drain(..keep);
+            if self.jobs.is_empty() {
+                self.kept.clear();
+            }
+            if self.heap.gc_pending {
+                // Los valores entregados al anfitrion siguen protegidos como temporales.
+                self.gc();
+            }
         }
         out
     }
