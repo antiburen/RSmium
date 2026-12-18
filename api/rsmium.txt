@@ -991,6 +991,7 @@ host::mixer: Meter.device_energy: f64
 host::mixer: Meter.device_open: bool
 host::mixer: Meter.mean_energy: f64
 host::mixer: Meter.samples: u64
+host::mixer: Meter.stats: [u32; rsm_media::shared::STATS]
 host::mixer: Notice::Audible { player: u32, audible: bool }
 host::mixer: Notice::Data { player: u32, enough: bool }
 host::mixer: enum Notice

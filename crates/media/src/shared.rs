@@ -153,6 +153,11 @@ const C_FRAME_SEQ: usize = 32;
 const C_MEDIA_FLAGS: usize = 40;
 const C_BLOCKED: usize = 44;
 const C_LEVEL: usize = 48;
+const C_STATS: usize = 56;
+
+/// Contadores del bucle del reproductor (diagnostico de CPU): vueltas, vueltas sin esperar,
+/// lecturas de muestras y fotogramas de video decodificados.
+pub const STATS: usize = 4;
 
 /// El reloj avanza (reproduciendo y con datos).
 pub const CLOCK_RUNNING: u32 = 1;
@@ -231,6 +236,18 @@ impl<M: SharedBytes> Control<M> {
 
     pub fn set_level(&self, v: f32) {
         self.0.store_u32(C_LEVEL, v.to_bits());
+    }
+
+    /// Suma uno al contador `which` (`< STATS`). Lo escribe solo el proceso de medios.
+    pub fn count(&self, which: usize) {
+        if which < STATS {
+            let at = C_STATS + which * 4;
+            self.0.store_u32(at, self.0.load_u32(at).wrapping_add(1));
+        }
+    }
+
+    pub fn stats(&self) -> [u32; STATS] {
+        std::array::from_fn(|i| self.0.load_u32(C_STATS + i * 4))
     }
 }
 

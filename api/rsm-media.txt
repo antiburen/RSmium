@@ -22,6 +22,7 @@ Control:: fn blocked(&self) -> bool
 Control:: fn bump_frame_seq(&self)
 Control:: fn clock(&self) -> i64
 Control:: fn clock_serial(&self) -> u32
+Control:: fn count(&self, which: usize)
 Control:: fn frame_seq(&self) -> u32
 Control:: fn level(&self) -> f32
 Control:: fn media_flags(&self) -> u32
@@ -30,6 +31,7 @@ Control:: fn set_blocked(&self, on: bool)
 Control:: fn set_clock(&self, ticks: i64, running: bool)
 Control:: fn set_level(&self, v: f32)
 Control:: fn set_media_flags(&self, flags: u32)
+Control:: fn stats(&self) -> [u32; STATS]
 Control:: fn valid(&self) -> bool
 Converter:: fn half_row(&self, y0: &[u8], y1: &[u8], uv: &[u8], out: &mut [u8])
 Converter:: fn new(matrix: Matrix, full_range: bool) -> Converter
@@ -481,6 +483,7 @@ shared: const MAX_FRAME_SIDE: u32
 shared: const MEDIA_AUDIO_DONE: u32
 shared: const MEDIA_FINISHED: u32
 shared: const MEDIA_STARVING: u32
+shared: const STATS: usize
 shared: fn ring_len(frames: usize) -> usize
 shared: struct Control<M>(pub M)
 shared: struct FrameInfo

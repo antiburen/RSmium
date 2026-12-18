@@ -26,6 +26,9 @@ use std::time::{Duration, Instant};
 
 /// Fotogramas decodificados por delante del reloj.
 const VIDEO_AHEAD: usize = 4;
+/// Espera cuando un decodificador no admite mas entrada y aun no tiene salida: sus hilos estan
+/// trabajando, y volver a preguntar sin parar les quita la CPU que necesitan.
+const DECODER_WAIT: Duration = Duration::from_millis(2);
 /// Bytes comprimidos aparcados (flujos mal entrelazados, video oculto).
 const MAX_PARKED: usize = 48 << 20;
 /// Retraso a partir del cual se salta al siguiente fotograma clave.
@@ -287,6 +290,8 @@ struct Player {
     state: u8,
     ended: bool,
     last_ranges: Option<(Instant, Vec<(u64, u64)>)>,
+    /// En la ultima vuelta un decodificador rechazo entrada sin tener salida.
+    decoder_full: bool,
 }
 
 struct Shared {
@@ -355,7 +360,7 @@ impl Player {
         let _ = chan.send(&meta.encode());
         let open_streams = usize::from(video.is_some()) + usize::from(audio.is_some());
         let o = Shared { gpu, player, cache, control, chan, rx, pulse };
-        Ok(Player { o, demux, video, audio, open_streams, visible: true, from: 0, preview: true, seeking: None, state: 1, ended: false, last_ranges: None })
+        Ok(Player { o, demux, video, audio, open_streams, visible: true, from: 0, preview: true, seeking: None, state: 1, ended: false, last_ranges: None, decoder_full: false })
     }
 
     fn send(&self, m: FromMedia) {
@@ -376,7 +381,17 @@ impl Player {
             let busy = self.advance()?;
             self.report();
             self.o.pulse.leave();
-            let wait = if busy { Duration::ZERO } else { self.idle_time() };
+            // Un decodificador lleno sin salida cuenta como trabajo pendiente, pero no se le
+            // pregunta en bucle: con el equipo saturado ese giro llego a gastar un nucleo entero.
+            let wait = match (busy, std::mem::take(&mut self.decoder_full)) {
+                (true, _) => Duration::ZERO,
+                (false, true) => self.idle_time().min(DECODER_WAIT),
+                (false, false) => self.idle_time(),
+            };
+            self.o.control.count(0);
+            if wait.is_zero() {
+                self.o.control.count(1);
+            }
             match self.o.rx.recv_timeout(wait) {
                 Ok(c) => {
                     self.command(c)?;
@@ -593,10 +608,11 @@ impl Player {
                     if let Some(p) = a.parked.front() {
                         if a.dec.push(p).map_err(decode_error)? {
                             a.parked_bytes -= a.parked.pop_front().map_or(0, |p| p.size());
+                            return Ok(true);
                         }
-                        return Ok(true);
-                    }
-                    if a.finished {
+                        // Lleno y sin salida: el video aun puede avanzar, pero no se lee mas.
+                        self.decoder_full = true;
+                    } else if a.finished {
                         if !std::mem::replace(&mut a.draining, true) {
                             a.dec.drain();
                             return Ok(true);
@@ -640,6 +656,7 @@ impl Player {
             };
             match pulled {
                 Some(f) => {
+                    self.o.control.count(3);
                     // Anterior al punto de salto: solo servia de referencia.
                     if f.time + f.duration.max(1) > self.from {
                         v.ready.push_back(f);
@@ -669,8 +686,10 @@ impl Player {
                             if let Some(n) = &mut v.switch {
                                 *n = n.saturating_sub(1);
                             }
+                            return Ok(true);
                         }
-                        return Ok(true);
+                        self.decoder_full = true;
+                        return Ok(false);
                     } else if v.finished {
                         if !std::mem::replace(&mut v.draining, true) {
                             v.dec.drain();
@@ -682,7 +701,7 @@ impl Player {
                 }
             }
         }
-        if (want_audio || want_video) && self.open_streams > 0 {
+        if (want_audio || want_video) && self.open_streams > 0 && !self.decoder_full {
             return self.read_packet(want_audio, want_video);
         }
         Ok(false)
@@ -692,6 +711,7 @@ impl Player {
     /// Source Extensions, a que la pagina anada datos del flujo que hace falta). `false` si no
     /// habia nada que leer (un cambio de configuracion pendiente sin audio que pedir).
     fn read_packet(&mut self, want_audio: bool, want_video: bool) -> Result<bool, Failure> {
+        self.o.control.count(2);
         let next = match &self.demux {
             Source::File(d) => d.read().map_err(decode_error)?,
             Source::Mse(store) => {

@@ -918,7 +918,9 @@ const v = document.querySelector('video'), sleep = ms => new Promise(r => setTim
     const at = v.currentTime; await sleep(1000); const later = v.currentTime;
     await add(sv, '/alta.mp4', 2); ms.endOfStream();
     for (const end = performance.now() + 30000; !v.ended && performance.now() < end; ) await sleep(20);
-    document.title = 'mse: espera ' + waited + ' ' + (at <= 2.1) + ' ' + (later <= 2.1) + ' fin ' + v.ended;
+    const b = v.buffered, ranges = [...Array(b.length).keys()].map(i => b.start(i).toFixed(2) + '-' + b.end(i).toFixed(2)).join(' ');
+    // Lo de detras de «fin» explica un fallo: tiempos, estado y lo almacenado.
+    document.title = 'mse: espera ' + waited + ' ' + (at <= 2.1) + ' ' + (later <= 2.1) + ' fin ' + v.ended + ' | ' + [at, later, v.currentTime].map(t => t.toFixed(2)) + ' rs ' + v.readyState + ' [' + ranges + '] ' + (v.error ? 'error ' + v.error.code : '');
   } catch (e) { document.title = 'mse: excepcion ' + e; }
 })();
 </script></body>";
