@@ -263,35 +263,198 @@ fn boxes(sigma: f32) -> [usize; 3] {
     r
 }
 
-/// Desenfoque por cajas de un canal con `ch` canales intercalados.
-#[allow(clippy::too_many_arguments)]
-fn box_pass(src: &[u8], dst: &mut [u8], len: usize, step: usize, ch: usize, r: usize, lines: usize, line_step: usize) {
-    let win = (2 * r + 1) as u32;
-    let mut acc = vec![0u32; ch];
-    for l in 0..lines {
-        let base = l * line_step;
-        acc.iter_mut().for_each(|a| *a = 0);
-        // Ventana inicial [-r, r] con ceros fuera.
-        for i in 0..=r.min(len.saturating_sub(1)) {
+/// Divisor exacto `(n + win / 2) / win` por multiplicacion: `n` no pasa de `255 * win`.
+#[derive(Clone, Copy)]
+struct Div {
+    half: u32,
+    magic: u64,
+}
+
+impl Div {
+    fn new(win: u32) -> Div {
+        // Con `n < 2^17` y `win < 2^10`, el redondeo hacia arriba de `2^32 / win` no llega a
+        // mover el cociente: el resultado es el de la division entera.
+        Div { half: win / 2, magic: (1u64 << 32).div_ceil(u64::from(win)) }
+    }
+
+    #[inline(always)]
+    fn apply(self, n: u32) -> u8 {
+        ((u64::from(n + self.half) * self.magic) >> 32) as u8
+    }
+}
+
+/// Pasada horizontal de una caja de radio `r` sobre cada fila (`ch` canales intercalados, fuera
+/// de la imagen cuenta como cero).
+fn box_rows(src: &[u8], dst: &mut [u8], w: usize, h: usize, ch: usize, r: usize) {
+    let div = Div::new((2 * r + 1) as u32);
+    let stride = w * ch;
+    for (s, d) in src.chunks_exact(stride).zip(dst.chunks_exact_mut(stride)).take(h) {
+        if ch == 4 {
+            box_line4(s.as_chunks::<4>().0, d.as_chunks_mut::<4>().0, r, div);
+        } else {
             for c in 0..ch {
-                acc[c] += src[base + i * step + c] as u32;
+                box_line(s, d, ch, c, r, div);
             }
         }
-        for i in 0..len {
+    }
+}
+
+/// Una fila de pixeles de cuatro canales.
+fn box_line4(s: &[[u8; 4]], d: &mut [[u8; 4]], r: usize, div: Div) {
+    let add = |acc: &mut [u32; 4], p: &[u8; 4]| (0..4).for_each(|k| acc[k] += u32::from(p[k]));
+    let mut acc = [0u32; 4];
+    for p in s.iter().take(r + 1) {
+        add(&mut acc, p);
+    }
+    for (i, o) in d.iter_mut().enumerate() {
+        *o = acc.map(|a| div.apply(a));
+        if let Some(p) = s.get(i + r + 1) {
+            add(&mut acc, p);
+        }
+        if i >= r {
+            let p = &s[i - r];
+            (0..4).for_each(|k| acc[k] -= u32::from(p[k]));
+        }
+    }
+}
+
+/// El canal `c` de una fila con `ch` canales.
+fn box_line(s: &[u8], d: &mut [u8], ch: usize, c: usize, r: usize, div: Div) {
+    let len = s.len() / ch;
+    let at = |i: usize| u32::from(s[i * ch + c]);
+    let mut acc = (0..=r.min(len.saturating_sub(1))).map(at).sum::<u32>();
+    for i in 0..len {
+        d[i * ch + c] = div.apply(acc);
+        if i + r + 1 < len {
+            acc += at(i + r + 1);
+        }
+        if i >= r {
+            acc -= at(i - r);
+        }
+    }
+}
+
+/// Pasada vertical: se recorre fila a fila con un acumulador por columna, que lee la memoria en
+/// orden en vez de saltar una fila entera por pixel.
+fn box_cols(src: &[u8], dst: &mut [u8], w: usize, h: usize, ch: usize, r: usize, acc: &mut Vec<u32>) {
+    let div = Div::new((2 * r + 1) as u32);
+    let stride = w * ch;
+    let row = |y: usize| &src[y * stride..(y + 1) * stride];
+    acc.clear();
+    acc.resize(stride, 0);
+    for y in 0..=r.min(h.saturating_sub(1)) {
+        acc.iter_mut().zip(row(y)).for_each(|(a, v)| *a += u32::from(*v));
+    }
+    for (y, out) in dst.chunks_exact_mut(stride).take(h).enumerate() {
+        out.iter_mut().zip(acc.iter()).for_each(|(o, a)| *o = div.apply(*a));
+        if y + r + 1 < h {
+            acc.iter_mut().zip(row(y + r + 1)).for_each(|(a, v)| *a += u32::from(*v));
+        }
+        if y >= r {
+            acc.iter_mut().zip(row(y - r)).for_each(|(a, v)| *a -= u32::from(*v));
+        }
+    }
+}
+
+/// Las tres cajas en los dos ejes. Cada pasada solo conserva lo que cae dentro de la imagen. Con
+/// `margin`, la imagen es la de dentro de un marco de una muestra, que se vacia entre pasadas y
+/// al final guarda lo que se sale por el borde (para ampliar sin repetir el borde); sus valores
+/// son la parte de la ultima columna y la ultima fila que cae dentro (en 256avos): entre pasadas
+/// esas muestras se escalan, como si la imagen acabara en mitad del bloque.
+fn blur_passes(buf: &mut [u8], w: usize, h: usize, ch: usize, sigma: f32, margin: Option<(u32, u32)>) {
+    let mut tmp = vec![0u8; w * h * ch];
+    let mut acc = Vec::new();
+    let radii: Vec<usize> = boxes(sigma).into_iter().filter(|r| *r > 0).collect();
+    let clear_cols = |b: &mut [u8]| {
+        for row in b.chunks_exact_mut(w * ch) {
+            row[..ch].fill(0);
+            row[(w - 1) * ch..].fill(0);
+        }
+    };
+    let clear_rows = |b: &mut [u8]| {
+        b[..w * ch].fill(0);
+        b[(h - 1) * w * ch..].fill(0);
+    };
+    let scale = |v: &mut u8, f: u32| *v = ((u32::from(*v) * f + 128) >> 8) as u8;
+    for (i, r) in radii.iter().enumerate() {
+        let inner = margin.filter(|_| i + 1 < radii.len());
+        box_rows(buf, &mut tmp, w, h, ch, *r);
+        if let Some((fx, _)) = inner {
+            clear_cols(&mut tmp);
+            for row in tmp.chunks_exact_mut(w * ch) {
+                row[(w - 2) * ch..(w - 1) * ch].iter_mut().for_each(|v| scale(v, fx));
+            }
+        }
+        box_cols(&tmp, buf, w, h, ch, *r, &mut acc);
+        if let Some((_, fy)) = inner {
+            clear_rows(buf);
+            buf[(h - 2) * w * ch..(h - 1) * w * ch].iter_mut().for_each(|v| scale(v, fy));
+        }
+    }
+}
+
+/// Factor de reduccion para un desenfoque de `sigma`: con desenfoques grandes no se pierde nada
+/// visible desenfocando a menor resolucion y ampliando despues (como hace Skia), y el coste baja
+/// con el cuadrado del factor. Se deja al menos `sigma` 3 a la resolucion reducida.
+fn reduction(sigma: f32) -> usize {
+    match sigma {
+        s if s >= 24.0 => 8,
+        s if s >= 12.0 => 4,
+        s if s >= 6.0 => 2,
+        _ => 1,
+    }
+}
+
+/// Media de cada bloque de `k`x`k` (lo que cae fuera de la imagen cuenta como cero, igual que en
+/// las cajas), con un bloque vacio alrededor: al desenfocar tambien se llena y ampliar los bordes
+/// no tiene que repetir la ultima muestra.
+fn shrink(buf: &[u8], w: usize, h: usize, ch: usize, k: usize) -> (Vec<u8>, usize, usize) {
+    let (sw, sh) = (w.div_ceil(k) + 2, h.div_ceil(k) + 2);
+    let mut sum = vec![0u32; sw * ch];
+    let mut out = vec![0u8; sw * sh * ch];
+    let div = Div::new((k * k) as u32);
+    for (sy, o) in out.chunks_exact_mut(sw * ch).enumerate().skip(1).take(sh - 2) {
+        sum.iter_mut().for_each(|v| *v = 0);
+        for y in (sy - 1) * k..(sy * k).min(h) {
+            let row = &buf[y * w * ch..(y + 1) * w * ch];
+            for (x, px) in row.chunks_exact(ch).enumerate() {
+                let at = (x / k + 1) * ch;
+                sum[at..at + ch].iter_mut().zip(px).for_each(|(a, v)| *a += u32::from(*v));
+            }
+        }
+        o.iter_mut().zip(&sum).for_each(|(o, v)| *o = div.apply(*v));
+    }
+    (out, sw, sh)
+}
+
+/// Posiciones de muestreo bilineal para ampliar por `k` una fila con un bloque de margen: indice
+/// de la primera muestra y peso de la segunda (0..=256), con los centros de los pixeles alineados.
+fn taps(len: usize, k: usize) -> Vec<(usize, u32)> {
+    (0..len)
+        .map(|x| {
+            let f = (x as f32 + 0.5) / k as f32 + 0.5;
+            let i = f as usize;
+            (i, ((f - i as f32) * 256.0 + 0.5) as u32)
+        })
+        .collect()
+}
+
+/// Amplia `small` (`sw`x`sh`) a `w`x`h` con interpolacion bilineal.
+fn grow(small: &[u8], (sw, sh): (usize, usize), buf: &mut [u8], (w, h): (usize, usize), ch: usize, k: usize) {
+    let (tx, ty) = (taps(w, k), taps(h, k));
+    let next = |i: usize, n: usize| (i + 1).min(n - 1);
+    let mut line = vec![0u32; sw * ch];
+    for (y, out) in buf.chunks_exact_mut(w * ch).take(h).enumerate() {
+        let (i, t) = ty[y];
+        let (a, b) = (&small[i * sw * ch..(i + 1) * sw * ch], &small[next(i, sh) * sw * ch..(next(i, sh) + 1) * sw * ch]);
+        // Fila intermedia en 8 bits de fraccion.
+        line.iter_mut().zip(a.iter().zip(b)).for_each(|(l, (a, b))| *l = u32::from(*a) * (256 - t) + u32::from(*b) * t);
+        for (x, px) in out.chunks_exact_mut(ch).enumerate() {
+            let (j, u) = tx[x];
+            let (p, q) = (j * ch, next(j, sw) * ch);
             for c in 0..ch {
-                dst[base + i * step + c] = ((acc[c] + win / 2) / win) as u8;
-            }
-            let add = i + r + 1;
-            if add < len {
-                for c in 0..ch {
-                    acc[c] += src[base + add * step + c] as u32;
-                }
-            }
-            if i >= r {
-                let rem = i - r;
-                for c in 0..ch {
-                    acc[c] -= src[base + rem * step + c] as u32;
-                }
+                let v = line[p + c] * (256 - u) + line[q + c] * u;
+                px[c] = ((v + (1 << 15)) >> 16) as u8;
             }
         }
     }
@@ -299,17 +462,19 @@ fn box_pass(src: &[u8], dst: &mut [u8], len: usize, step: usize, ch: usize, r: u
 
 /// Desenfoque gaussiano aproximado sobre un buffer de `w`x`h` con `ch` canales (1 o 4).
 pub fn blur(buf: &mut [u8], w: usize, h: usize, ch: usize, sigma: f32) {
-    if sigma.is_nan() || sigma <= 0.0 || w == 0 || h == 0 || buf.len() < w * h * ch {
+    if sigma.is_nan() || sigma <= 0.0 || w == 0 || h == 0 || ch == 0 || buf.len() < w * h * ch {
         return;
     }
-    let mut tmp = vec![0u8; w * h * ch];
-    for r in boxes(sigma.min(256.0)) {
-        if r == 0 {
-            continue;
-        }
-        box_pass(buf, &mut tmp, w, ch, ch, r, h, w * ch);
-        box_pass(&tmp, buf, h, w * ch, ch, r, w, ch);
+    let sigma = sigma.min(256.0);
+    let k = reduction(sigma);
+    if k == 1 || w < 2 * k || h < 2 * k {
+        return blur_passes(buf, w, h, ch, sigma, None);
     }
+    let (mut small, sw, sh) = shrink(buf, w, h, ch, k);
+    // Parte de la ultima columna (fila) de bloques que cae dentro de la imagen.
+    let part = |n: usize| ((n - (n.div_ceil(k) - 1) * k) * 256 / k) as u32;
+    blur_passes(&mut small, sw, sh, ch, sigma / k as f32, Some((part(w), part(h))));
+    grow(&small, (sw, sh), buf, (w, h), ch, k);
 }
 
 /// Matriz de color 4x5 sobre RGBA sin premultiplicar.
@@ -398,5 +563,110 @@ pub fn apply_color_filter(buf: &mut [u8], f: &Filter) {
         p[1] = (ng * na * 255.0 + 0.5) as u8;
         p[2] = (nr * na * 255.0 + 0.5) as u8;
         p[3] = (na * 255.0 + 0.5) as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// El desenfoque anterior, a resolucion completa y canal a canal: la referencia.
+    fn reference(buf: &mut [u8], w: usize, h: usize, ch: usize, sigma: f32) {
+        #[allow(clippy::too_many_arguments)]
+        fn pass(src: &[u8], dst: &mut [u8], len: usize, step: usize, ch: usize, r: usize, lines: usize, line_step: usize) {
+            let win = (2 * r + 1) as u32;
+            let mut acc = vec![0u32; ch];
+            for l in 0..lines {
+                let base = l * line_step;
+                acc.iter_mut().for_each(|a| *a = 0);
+                for i in 0..=r.min(len.saturating_sub(1)) {
+                    for c in 0..ch {
+                        acc[c] += src[base + i * step + c] as u32;
+                    }
+                }
+                for i in 0..len {
+                    for c in 0..ch {
+                        dst[base + i * step + c] = ((acc[c] + win / 2) / win) as u8;
+                    }
+                    if i + r + 1 < len {
+                        for c in 0..ch {
+                            acc[c] += src[base + (i + r + 1) * step + c] as u32;
+                        }
+                    }
+                    if i >= r {
+                        for c in 0..ch {
+                            acc[c] -= src[base + (i - r) * step + c] as u32;
+                        }
+                    }
+                }
+            }
+        }
+        let mut tmp = vec![0u8; w * h * ch];
+        for r in boxes(sigma.min(256.0)) {
+            if r == 0 {
+                continue;
+            }
+            pass(buf, &mut tmp, w, ch, ch, r, h, w * ch);
+            pass(&tmp, buf, h, w * ch, ch, r, w, ch);
+        }
+    }
+
+    /// Escena premultiplicada con bordes duros, degradados, texto fino y transparencia.
+    fn scene(w: usize, h: usize, ch: usize) -> Vec<u8> {
+        let mut v = vec![0u8; w * h * ch];
+        let mut seed = 0x9e37_79b9u32;
+        for y in 0..h {
+            for x in 0..w {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let a: u32 = if (x / 37 + y / 23) % 3 == 0 { 0 } else if x % 7 == 0 { 128 } else { 255 };
+                let px = [(x * 255 / w) as u32, (y * 255 / h) as u32, if (x / 9 + y / 9) % 2 == 0 { 230 } else { 20 }, a];
+                for c in 0..ch {
+                    let v0 = if ch == 1 || c == 3 { a } else { px[c] * a / 255 };
+                    let noise = (seed >> (c * 8)) & 7;
+                    v[(y * w + x) * ch + c] = (v0.saturating_sub(noise)).min(if ch == 4 && c < 3 { a } else { 255 }) as u8;
+                }
+            }
+        }
+        v
+    }
+
+    fn compare(w: usize, h: usize, ch: usize, sigma: f32) -> (f64, u8) {
+        let src = scene(w, h, ch);
+        let (mut a, mut b) = (src.clone(), src);
+        reference(&mut a, w, h, ch, sigma);
+        blur(&mut b, w, h, ch, sigma);
+        let max = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+        let mean = a.iter().zip(&b).map(|(x, y)| f64::from(x.abs_diff(*y))).sum::<f64>() / a.len() as f64;
+        (mean, max)
+    }
+
+    /// Por debajo del umbral de reduccion el resultado es identico al de antes.
+    #[test]
+    fn small_blurs_are_unchanged() {
+        for ch in [1, 4] {
+            for sigma in [0.5, 1.0, 2.5, 4.0, 5.9] {
+                for (w, h) in [(1, 1), (3, 50), (97, 61)] {
+                    assert_eq!(compare(w, h, ch, sigma), (0.0, 0), "ch {ch} sigma {sigma} {w}x{h}");
+                }
+            }
+        }
+    }
+
+    /// Con `sigma` grande se desenfoca a menor resolucion: la diferencia con el desenfoque a
+    /// resolucion completa es de menos de dos niveles de 255 de media y de ocho como mucho (en
+    /// esta escena con bordes duros y ruido, medido: media de 0,2 a 1,9 y maximo de 1 a 7).
+    #[test]
+    fn large_blurs_stay_close_to_full_resolution() {
+        for ch in [1, 4] {
+            for sigma in [6.0, 10.0, 20.0, 40.0, 100.0] {
+                for (w, h) in [(13, 300), (320, 200), (401, 129)] {
+                    let (mean, max) = compare(w, h, ch, sigma);
+                    println!("ch {ch} sigma {sigma} {w}x{h}: media {mean:.3}, maximo {max}");
+                    assert!(mean < 2.0 && max <= 8, "ch {ch} sigma {sigma} {w}x{h}: media {mean:.3}, maximo {max}");
+                }
+            }
+        }
     }
 }
