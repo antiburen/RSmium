@@ -879,3 +879,240 @@ fn mse_quality_switch_decodes_each_part_with_its_own_parameters() {
     }
     assert!(failed.is_empty(), "cada calidad con sus parametros: {failed:#?}");
 }
+
+/// Audio AAC fragmentado de `seconds` s, en silencio (nada que oir aunque se abriera un dispositivo).
+fn silent_aac(seconds: u32) -> Vec<u8> {
+    use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-aac-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.mp4");
+    let mut w = MediaWriter::create_fragmented(&path).unwrap();
+    let a = w.add_aac(48_000, 2).unwrap();
+    let chunk = vec![0u8; 4800 * 4];
+    let dur = TICKS_PER_SECOND / 10;
+    for i in 0..seconds * 10 {
+        w.write(a, &chunk, i64::from(i) * dur, dur).unwrap();
+    }
+    w.finish().unwrap();
+    let data = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    data
+}
+
+/// Pagina con audio de 4 s y solo los 2 primeros segundos de video: el reloj tiene que pararse
+/// al acabarse la imagen (`waiting`) y seguir cuando llega el resto.
+const SHORT_VIDEO_PAGE: &str = "<!doctype html><body style='margin:0'><video muted width=640 height=360></video><script>
+const v = document.querySelector('video'), sleep = ms => new Promise(r => setTimeout(r, ms));
+(async () => {
+  try {
+    const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+    await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+    const sv = ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"'), sa = ms.addSourceBuffer('audio/mp4; codecs=\"mp4a.40.2\"');
+    const add = async (sb, u, off) => { sb.timestampOffset = off; sb.appendBuffer(await (await fetch(u)).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); };
+    await add(sv, '/baja.mp4', 0); await add(sa, '/audio.mp4', 0);
+    let waited = false; v.addEventListener('waiting', () => { if (v.currentTime > 1) waited = true; });
+    await v.play();
+    for (const end = performance.now() + 30000; !waited && performance.now() < end; ) await sleep(20);
+    const at = v.currentTime; await sleep(1000); const later = v.currentTime;
+    await add(sv, '/alta.mp4', 2); ms.endOfStream();
+    for (const end = performance.now() + 30000; !v.ended && performance.now() < end; ) await sleep(20);
+    document.title = 'mse: espera ' + waited + ' ' + (at <= 2.1) + ' ' + (later <= 2.1) + ' fin ' + v.ended;
+  } catch (e) { document.title = 'mse: excepcion ' + e; }
+})();
+</script></body>";
+
+/// Media Source Extensions con el audio por delante del video: como Chrome, el reloj se para
+/// al final de la imagen que hay (y la pagina recibe `waiting`) en vez de seguir solo con el
+/// sonido mas alla de `buffered`; al anadir el resto, sigue hasta el final.
+#[test]
+fn mse_clock_waits_for_video_when_audio_runs_ahead() {
+    use std::io::{Read, Write};
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let files = std::sync::Arc::new((quality(320, 180, true), quality(640, 360, false), silent_aac(4)));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let files = files.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let (ct, body): (&str, &[u8]) = match req.split_whitespace().nth(1).unwrap_or("/") {
+                    "/baja.mp4" => ("video/mp4", &files.0),
+                    "/alta.mp4" => ("video/mp4", &files.1),
+                    "/audio.mp4" => ("audio/mp4", &files.2),
+                    _ => ("text/html; charset=utf-8", SHORT_VIDEO_PAGE.as_bytes()),
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body));
+            });
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-mse-espera", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::remove_file(dir.join("titulos.txt"));
+    std::fs::write(dir.join("guion.txt"), format!("navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120\ntitulo titulos.txt\nsalir\n")).unwrap();
+    let opts = Options {
+        profile_dir: Some(dir.join("perfil")),
+        custom_profile: true,
+        test_script: Some(dir.join("guion.txt")),
+        window_size: Some((900, 600)),
+        child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+        urls: vec!["rsm://ajustes/".into()],
+        ..Options::default()
+    };
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let t = Instant::now();
+    let code = rsmium::app::run(opts, Instant::now());
+    let o = Outcome { dir, code, elapsed: t.elapsed() };
+    drop(_g);
+    let title = std::fs::read_to_string(o.dir.join("titulos.txt")).unwrap_or_default();
+    assert_eq!(o.code, 0);
+    assert!(title.starts_with("mse: espera true true true fin true"), "el reloj espera a la imagen: {title}");
+}
+
+/// MP4 de 1,9 s a 10 fps con un solo fotograma clave (el codificador pone uno cada 2 s), como las
+/// animaciones de Apple (que se ven a un cuarto de velocidad): cada 0,4 s, un gris, con franjas de 40 pixeles que se invierten en cada
+/// fotograma (sin su referencia, un fotograma P no sale bien).
+fn one_keyframe_clip() -> Vec<u8> {
+    use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-clave-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v.mp4");
+    let mut w = MediaWriter::create(&path).unwrap();
+    let v = w.add_h264(640, 360, 10, 1_000_000).unwrap();
+    let dur = TICKS_PER_SECOND / 10;
+    for f in 0..19u32 {
+        let base = 40 + (f / 4) * 20;
+        let mut frame: Vec<u8> = (0..640 * 360).map(|i| (base + if ((i % 640) / 40 + f as usize).is_multiple_of(2) { 0 } else { 60 }) as u8).collect();
+        frame.resize(640 * 360 * 3 / 2, 128);
+        w.write(v, &frame, i64::from(f) * dur, dur).unwrap();
+    }
+    w.finish().unwrap();
+    let data = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    data
+}
+
+/// A un cuarto de velocidad, mira el video cada 50 ms desde que se gira: gris del tramo en curso
+/// (o del de al lado), hasta el ultimo tramo y sin saltos del reloj. La pagina no sabe cuando lo gira la prueba: lo ve en
+/// el estilo.
+const ROTATE_SCRIPT: &str = "
+const v = document.querySelector('video'); v.playbackRate = 0.25; const c = document.createElement('canvas'); c.width = 64; c.height = 36;
+const g = c.getContext('2d', { willReadFrequently: true });
+let good = 0, bad = 0, jumps = 0, last = -1, reached = 0;
+const timer = setInterval(() => {
+  if (!v.style.transform) return;
+  const t = v.currentTime; if (last >= 0 && t - last > 0.3) jumps++; last = t;
+  // Dos franjas vecinas (4 pixeles cada una en el lienzo): una con el gris del segundo y otra 60 mas.
+  g.drawImage(v, 0, 0, 64, 36); const d = g.getImageData(0, 18, 64, 1).data; const a = d[2 * 4 + 1], b = d[6 * 4 + 1];
+  const lv = y => ((y - 16) * 298 + 128) >> 8, near = (x, y) => Math.abs(x - lv(y)) <= 14;
+  const s = Math.min(4, Math.floor(t / 0.4)); let ok = false;
+  for (const k of [s - 1, s, s + 1]) { const base = 40 + k * 20; if (k >= 0 && k <= 4 && ((near(a, base) && near(b, base + 60)) || (near(b, base) && near(a, base + 60)))) ok = true; }
+  if (ok) { good++; reached = Math.max(reached, t); } else bad++;
+}, 50);
+v.addEventListener('ended', () => { clearInterval(timer); document.title = 'gpu: bien ' + (good >= 10) + ' hasta el final ' + (reached >= 1.5) + ' saltos ' + jumps + ' girado ' + !!v.style.transform + ' (' + good + '/' + bad + ')'; });
+";
+
+/// Un video que empieza en la GPU y deja de componerse alli (dentro de un giro) pasa a software.
+/// Si no le queda ningun fotograma clave por delante (uno solo al principio), vuelve al anterior
+/// y decodifica sin mostrar hasta el instante actual: la imagen sigue y el reloj no salta.
+#[test]
+fn gpu_to_software_without_a_keyframe_ahead_keeps_playing() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let clip = one_keyframe_clip();
+    // Que de verdad tenga un solo fotograma clave: la tabla `stss` con una entrada.
+    let stss = clip.windows(4).position(|w| w == b"stss").expect("sin tabla de fotogramas clave");
+    let keys = u32::from_be_bytes(clip[stss + 8..stss + 12].try_into().unwrap());
+    let first: Vec<u32> = (0..keys.min(8) as usize).map(|i| u32::from_be_bytes(clip[stss + 12 + i * 4..stss + 16 + i * 4].try_into().unwrap())).collect();
+    assert_eq!(keys, 1, "el clip debe tener un solo fotograma clave: {first:?}");
+    let port = video_server_with(clip, ROTATE_SCRIPT);
+    let script = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs document.querySelector('video').loop = false, document.querySelector('video').style.transform = 'rotate(1deg)'\nesperar_video_gpu 0 60\ngpu gpu.txt\nesperar_titulo gpu: 60\ntitulo titulos.txt\nsalir\n"
+    );
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-clave", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::remove_file(dir.join("titulos.txt"));
+    std::fs::write(dir.join("guion.txt"), script).unwrap();
+    let opts = Options {
+        profile_dir: Some(dir.join("perfil")),
+        custom_profile: true,
+        test_script: Some(dir.join("guion.txt")),
+        window_size: Some((900, 600)),
+        child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+        urls: vec!["rsm://ajustes/".into()],
+        ..Options::default()
+    };
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let t = Instant::now();
+    let code = rsmium::app::run(opts, Instant::now());
+    let o = Outcome { dir, code, elapsed: t.elapsed() };
+    drop(_g);
+    let title = std::fs::read_to_string(o.dir.join("titulos.txt")).unwrap_or_default();
+    println!("{title} {:?}", o.reports());
+    assert_eq!(o.code, 0);
+    assert!(o.reports().first().is_some_and(|r| r.contains("videos_gpu 0")), "girado, por software: {:?}", o.reports());
+    assert!(title.starts_with("gpu: bien true hasta el final true saltos 0 girado true"), "la imagen sigue tras pasar a software: {title}");
+}
+
+
+/// Un video que deja de componerse en la GPU (aqui, girado; con el equipo cargado basta un rato
+/// sin presentar) pasa a software, y al volver a componerse vuelve a la GPU en su siguiente
+/// fotograma clave.
+#[test]
+fn video_returns_to_the_gpu_after_falling_to_software() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_server(clip());
+    let v = "document.querySelector('video').style.transform";
+    let script = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {v} = 'rotate(1deg)'\nesperar_video_gpu 0 60\ngpu gpu.txt\njs {v} = ''\nesperar_video_gpu 1 60\ngpu gpu.txt\nsalir\n"
+    );
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-vuelta", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::remove_file(dir.join("gpu.txt"));
+    std::fs::write(dir.join("guion.txt"), script).unwrap();
+    let opts = Options {
+        profile_dir: Some(dir.join("perfil")),
+        custom_profile: true,
+        test_script: Some(dir.join("guion.txt")),
+        window_size: Some((900, 600)),
+        child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+        urls: vec!["rsm://ajustes/".into()],
+        ..Options::default()
+    };
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let t = Instant::now();
+    let code = rsmium::app::run(opts, Instant::now());
+    let o = Outcome { dir, code, elapsed: t.elapsed() };
+    drop(_g);
+    assert_eq!(o.code, 0);
+    let r = o.reports();
+    println!("{r:?}");
+    assert_eq!(r.len(), 2);
+    assert!(r[0].contains("videos_gpu 0"), "girado, por software: {}", r[0]);
+    assert!(r[1].contains("videos_gpu 1"), "de nuevo sin girar, vuelve a la GPU: {}", r[1]);
+}

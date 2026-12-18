@@ -742,10 +742,21 @@ fn origin_rules(tag: &str, mode: Option<&str>) {
         let found = got.iter().find(|g| g.0 == k).map(|g| g.1.as_str());
         assert_eq!(found, Some(v), "{tag}: {k} en {t}");
     }
-    // Sin el modo de prueba, los videos se decodificaban en la GPU (si no, no probaria ese camino).
+    // Sin el modo de prueba, los videos se decodificaron en la GPU (si no, no probaria ese camino).
+    // Cuenta lo decodificado alli, no si siguen alli al final: con el equipo cargado un video puede
+    // dejar de componerse un momento y pasar a software (y volver en su siguiente fotograma clave).
     let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
-    let on_gpu = !gpu.contains("videos_gpu 0");
-    assert_eq!(on_gpu, mode.is_none(), "{tag}: {gpu}");
+    let frames = gpu
+        .lines()
+        .find_map(|l| l.strip_prefix("video_gpu_paquetes_fotogramas_mostrados_perdidas "))
+        .and_then(|l| l.trim_matches(|c| c == '[' || c == ']').split(", ").nth(1)?.parse::<u32>().ok())
+        .unwrap_or(0);
+    // (Los contadores son del proceso de pruebas entero: sin GPU se mira que ningun video este alli.)
+    if mode.is_none() {
+        assert!(frames > 0, "{tag}: {gpu}");
+    } else {
+        assert!(gpu.contains("videos_gpu 0"), "{tag}: {gpu}");
+    }
 }
 
 /// Un video de otro origen decodificado en la GPU se dibuja en un lienzo 2D (como por software y
