@@ -187,3 +187,93 @@ fn header_checks() {
     section(&mut m, 1, &[0]);
     assert!(decode(&m).is_err());
 }
+
+/// Anfitrion que devuelve ceros del tipo de cada funcion y corta la ejecucion tras unas pocas consultas.
+struct Cutoff(u32, Vec<Vec<rsm_wasm::types::ValType>>);
+
+fn zero(t: &rsm_wasm::types::ValType) -> rsm_wasm::Val {
+    use rsm_wasm::Val;
+    use rsm_wasm::types::ValType;
+    match t {
+        ValType::I32 => Val::I32(0),
+        ValType::I64 => Val::I64(0),
+        ValType::F32 => Val::F32(0),
+        ValType::F64 => Val::F64(0),
+        ValType::V128 => Val::V128(0),
+        ValType::Ref(_) => Val::FuncRef(None),
+    }
+}
+
+impl rsm_wasm::Host for Cutoff {
+    fn call(&mut self, _store: &mut rsm_wasm::Store, id: u32, _args: &[rsm_wasm::Val]) -> Result<Vec<rsm_wasm::Val>, rsm_wasm::Trap> {
+        Ok(self.1.get(id as usize).map(|r| r.iter().map(zero).collect()).unwrap_or_default())
+    }
+    fn check_interrupt(&mut self) -> Result<(), rsm_wasm::Trap> {
+        self.0 += 1;
+        if self.0 > 4 { Err(rsm_wasm::Trap::new(rsm_wasm::TrapKind::Interrupted)) } else { Ok(()) }
+    }
+}
+
+#[test]
+fn mutated_modules_execute_without_panic() {
+    use rsm_wasm::types::{FuncType, ValType};
+    use rsm_wasm::{Extern, Store, Val};
+    let base = sample();
+    let mut rng = Rng(0x51ed_270b_1d2c_4e39);
+    let mut ran = 0;
+    for _ in 0..iters(5_000) {
+        let mut m = base.clone();
+        for _ in 0..rng.below(3) {
+            let i = 8 + rng.below(m.len() - 8);
+            m[i] = rng.next() as u8;
+        }
+        let Ok(cm) = rsm_wasm::compile(&m) else { continue };
+        let mut store = Store::new();
+        let mut host = Cutoff(0, Vec::new());
+        let mut imports = Vec::new();
+        for imp in &cm.module.imports {
+            match &imp.desc {
+                rsm_wasm::module::ImportDesc::Func(t) => {
+                    let ft: FuncType = cm.module.types[*t as usize].func().cloned().unwrap_or_default();
+                    // Referencias a tipos del modulo no se pueden expresar en una funcion suelta: se omite.
+                    if ft.params.iter().chain(&ft.results).any(|v| matches!(v, ValType::Ref(_))) {
+                        imports.push(Extern::Global(u32::MAX));
+                        continue;
+                    }
+                    host.1.push(ft.results.clone());
+                    imports.push(Extern::Func(store.alloc_host_func(&ft, host.1.len() as u32 - 1)));
+                }
+                _ => imports.push(Extern::Global(u32::MAX)),
+            }
+        }
+        let inst = match store.instantiate(&cm, &imports, &mut host) {
+            Ok(i) => i,
+            Err(e) => {
+                if m == base {
+                    panic!("{e:?}");
+                }
+                continue;
+            }
+        };
+        for (_, e) in store.exports(inst).to_vec() {
+            if let Extern::Func(f) = e {
+                let ft = store.func_type(f).cloned().unwrap_or_default();
+                let args: Vec<Val> = ft
+                    .params
+                    .iter()
+                    .map(|t| match t {
+                        ValType::I64 => Val::I64(rng.next() as i64),
+                        ValType::F32 => Val::F32(rng.next() as u32),
+                        ValType::F64 => Val::F64(rng.next()),
+                        ValType::V128 => Val::V128(rng.next() as u128),
+                        ValType::Ref(_) => Val::FuncRef(None),
+                        _ => Val::I32(rng.next() as i32),
+                    })
+                    .collect();
+                let _ = store.call(f, &args, &mut host);
+                ran += 1;
+            }
+        }
+    }
+    assert!(ran > 0);
+}

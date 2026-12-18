@@ -11,18 +11,24 @@
 
 #![forbid(unsafe_code)]
 
+mod compile;
 mod decode;
+mod exec;
+mod ins;
 pub mod limits;
 pub mod module;
 mod numsig;
 mod ops;
 mod reader;
+mod simd;
+mod store;
 pub mod types;
 mod validate;
 
 pub use module::Module;
 use std::borrow::Cow;
 use std::fmt;
+pub use store::{CompiledModule, Extern, Host, InstantiateError, MAX_ACTIVATIONS, MAX_FRAMES, MAX_STACK_SLOTS, Store, Trap, TrapKind, Val, compile};
 
 /// Clase de error de compilacion: mal codificado (el binario no se puede leer) o invalido (se lee pero
 /// no valida). En JS los dos son `WebAssembly.CompileError`.
@@ -64,7 +70,9 @@ pub fn decode(bytes: &[u8]) -> Result<Module, Error> {
     decode::decode(bytes)
 }
 
-/// Solo valida (lo que hace `WebAssembly.validate`).
+/// Lo que hace `WebAssembly.validate`: valido y ademas ejecutable aqui. Un modulo que usa lo que el
+/// interprete aun no ejecuta (GC) no compila, asi que tampoco se da por valido: `validate` y la
+/// compilacion siempre coinciden.
 pub fn validate(bytes: &[u8]) -> Result<(), Error> {
-    decode::decode(bytes).map(|_| ())
+    compile(bytes).map(|_| ())
 }

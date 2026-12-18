@@ -111,7 +111,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | html | dom, encoding | tokenizador y construccion del arbol |
 | css | dom | parser, selectores, cascada, valores computados |
 | js | - | parser, bytecode, VM y GC, sin conocer el DOM |
-| wasm | - | WebAssembly: decodificador, validador e interprete (sin JIT) |
+| wasm | - | WebAssembly: decodificador, validador e interprete (sin JIT), almacen e instanciacion |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador |
 | crypto | sys | WebCrypto: algoritmos, formatos de claves (DER, JWK) y operaciones sobre las primitivas de CNG |

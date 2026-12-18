@@ -1,0 +1,281 @@
+//! Ejecucion: trampas, presupuesto de pasos, reentrada del anfitrion, excepciones entre anfitrion y
+//! WebAssembly, crecimiento de memoria y limites de pila. Los modulos se escriben en WAT con el lector
+//! de la suite (`examples/wast`).
+
+#![allow(dead_code)]
+
+#[path = "../examples/wast/instr.rs"]
+mod instr;
+#[path = "../examples/wast/names.rs"]
+mod names;
+#[path = "../examples/wast/nums.rs"]
+mod nums;
+#[path = "../examples/wast/sexp.rs"]
+mod sexp;
+#[path = "../examples/wast/wat.rs"]
+mod wat;
+
+use rsm_wasm::types::{FuncType, ValType};
+use rsm_wasm::{Extern, Host, Store, Trap, TrapKind, Val};
+
+fn wasm(text: &str) -> Vec<u8> {
+    let v = sexp::parse(text.as_bytes()).expect("texto");
+    let l = v[0].list().expect("modulo");
+    wat::Module::build(&l[1..]).expect("wat")
+}
+
+/// Anfitrion de prueba: cuenta consultas de interrupcion y puede reentrar.
+#[derive(Default)]
+struct TestHost {
+    checks: u32,
+    limit: Option<u32>,
+    reenter: Option<u32>,
+    throw: Option<u32>,
+    grow: Option<u32>,
+}
+
+impl Host for TestHost {
+    fn call(&mut self, store: &mut Store, id: u32, args: &[Val]) -> Result<Vec<Val>, Trap> {
+        match id {
+            // Reentrada: llama a la funcion `reenter` con el argumento menos uno.
+            1 => {
+                let Val::I32(n) = args[0] else { return Ok(vec![Val::I32(-1)]) };
+                let f = self.reenter.expect("funcion");
+                let r = store.call(f, &[Val::I32(n - 1)], self)?;
+                Ok(r)
+            }
+            // Lanza una excepcion de WebAssembly con la etiqueta `throw`.
+            2 => {
+                let e = store.alloc_exception(self.throw.expect("etiqueta"), &[Val::I32(42)]);
+                Err(Trap::new(TrapKind::Exception(e)))
+            }
+            // Hace crecer la memoria `grow` una pagina.
+            3 => {
+                store.memory_grow(self.grow.expect("memoria"), 1);
+                Ok(vec![])
+            }
+            _ => Ok(vec![]),
+        }
+    }
+
+    fn check_interrupt(&mut self) -> Result<(), Trap> {
+        self.checks += 1;
+        match self.limit {
+            Some(l) if self.checks >= l => Err(Trap::new(TrapKind::Interrupted)),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn instance(store: &mut Store, host: &mut TestHost, text: &str, imports: &[Extern]) -> u32 {
+    let cm = rsm_wasm::compile(&wasm(text)).expect("compila");
+    store.instantiate(&cm, imports, host).expect("instancia")
+}
+
+fn func(store: &Store, inst: u32, name: &str) -> u32 {
+    match store.export(inst, name) {
+        Some(Extern::Func(f)) => f,
+        _ => panic!("sin {name}"),
+    }
+}
+
+#[test]
+fn arithmetic_and_traps() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (memory 1)
+            (func (export "div") (param i32 i32) (result i32) (i32.div_s (local.get 0) (local.get 1)))
+            (func (export "load") (param i32) (result i32) (i32.load (local.get 0)))
+            (func (export "unreachable") unreachable)
+            (func $fac (export "fac") (param i64) (result i64)
+              (if (result i64) (i64.eqz (local.get 0))
+                (then (i64.const 1))
+                (else (i64.mul (local.get 0) (call $fac (i64.sub (local.get 0) (i64.const 1))))))))"#,
+        &[],
+    );
+    let div = func(&s, i, "div");
+    assert_eq!(s.call(div, &[Val::I32(7), Val::I32(2)], &mut h), Ok(vec![Val::I32(3)]));
+    assert_eq!(s.call(div, &[Val::I32(1), Val::I32(0)], &mut h).unwrap_err().kind, TrapKind::DivByZero);
+    assert_eq!(s.call(div, &[Val::I32(i32::MIN), Val::I32(-1)], &mut h).unwrap_err().kind, TrapKind::IntOverflow);
+    let load = func(&s, i, "load");
+    assert_eq!(s.call(load, &[Val::I32(65533)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(s.call(load, &[Val::I32(-1)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(s.call(load, &[Val::I32(65532)], &mut h), Ok(vec![Val::I32(0)]));
+    let u = func(&s, i, "unreachable");
+    assert_eq!(s.call(u, &[], &mut h).unwrap_err().kind, TrapKind::Unreachable);
+    let fac = func(&s, i, "fac");
+    assert_eq!(s.call(fac, &[Val::I64(20)], &mut h), Ok(vec![Val::I64(2432902008176640000)]));
+}
+
+#[test]
+fn infinite_loop_is_interrupted_and_store_stays_usable() {
+    let mut s = Store::new();
+    let mut h = TestHost { limit: Some(3), ..TestHost::default() };
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (func (export "spin") (loop $l (br $l)))
+            (func (export "rec") (call 1))
+            (func (export "one") (result i32) (i32.const 1)))"#,
+        &[],
+    );
+    let spin = func(&s, i, "spin");
+    assert_eq!(s.call(spin, &[], &mut h).unwrap_err().kind, TrapKind::Interrupted);
+    // Recursion infinita: se interrumpe o se agota la pila, nunca desborda la de Rust.
+    h.checks = 0;
+    h.limit = None;
+    let rec = func(&s, i, "rec");
+    assert_eq!(s.call(rec, &[], &mut h).unwrap_err().kind, TrapKind::StackExhausted);
+    let one = func(&s, i, "one");
+    assert_eq!(s.call(one, &[], &mut h), Ok(vec![Val::I32(1)]));
+}
+
+#[test]
+fn host_reentry_is_bounded() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let ft = FuncType { params: vec![ValType::I32], results: vec![ValType::I32] };
+    let reenter = s.alloc_host_func(&ft, 1);
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (import "h" "reenter" (func $r (param i32) (result i32)))
+            (func (export "f") (param i32) (result i32)
+              (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 7)) (else (call $r (local.get 0))))))"#,
+        &[Extern::Func(reenter)],
+    );
+    let f = func(&s, i, "f");
+    h.reenter = Some(f);
+    assert_eq!(s.call(f, &[Val::I32(10)], &mut h), Ok(vec![Val::I32(7)]));
+    // Mas reentradas que el limite: trampa, no desbordamiento.
+    let deep = rsm_wasm::MAX_ACTIVATIONS as i32 + 10;
+    assert_eq!(s.call(f, &[Val::I32(deep)], &mut h).unwrap_err().kind, TrapKind::StackExhausted);
+    assert_eq!(s.call(f, &[Val::I32(3)], &mut h), Ok(vec![Val::I32(7)]));
+}
+
+#[test]
+fn host_exception_is_caught_by_wasm() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let tag = s.alloc_tag(&FuncType { params: vec![ValType::I32], results: vec![] });
+    let thrower = s.alloc_host_func(&FuncType::default(), 2);
+    h.throw = Some(tag);
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (import "h" "tag" (tag $t (param i32)))
+            (import "h" "throw" (func $throw))
+            (func (export "catch") (result i32)
+              (block $h (result i32)
+                (try_table (catch $t $h) (call $throw))
+                (i32.const -1)))
+            (func (export "uncaught") (call $throw)))"#,
+        &[Extern::Tag(tag), Extern::Func(thrower)],
+    );
+    let c = func(&s, i, "catch");
+    assert_eq!(s.call(c, &[], &mut h), Ok(vec![Val::I32(42)]));
+    let u = func(&s, i, "uncaught");
+    match s.call(u, &[], &mut h).unwrap_err().kind {
+        TrapKind::Exception(e) => assert_eq!(s.exception(e), Some((tag, vec![Val::I32(42)]))),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn memory_grown_by_host_is_seen_after_the_call() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let grow = s.alloc_host_func(&FuncType::default(), 3);
+    let mem = s.alloc_memory(1, Some(4), false, false).expect("memoria");
+    h.grow = Some(mem);
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (import "h" "grow" (func $grow))
+            (import "h" "mem" (memory 1))
+            (func (export "g") (result i32)
+              (call $grow)
+              (i32.store (i32.const 70000) (i32.const 5))
+              (i32.add (memory.size) (i32.load (i32.const 70000)))))"#,
+        &[Extern::Func(grow), Extern::Memory(mem)],
+    );
+    let g = func(&s, i, "g");
+    assert_eq!(s.call(g, &[], &mut h), Ok(vec![Val::I32(2 + 5)]));
+    assert_eq!(s.memory(mem).map(|m| m.len()), Some(2 * 65536));
+}
+
+#[test]
+fn locals_and_tail_calls() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (func $count (export "count") (param i64 i64) (result i64)
+              (if (result i64) (i64.eqz (local.get 0))
+                (then (local.get 1))
+                (else (return_call $count (i64.sub (local.get 0) (i64.const 1)) (i64.add (local.get 1) (i64.const 2))))))
+            (func (export "swap") (param i32 i32) (result i32 i32) (local.get 1) (local.get 0)))"#,
+        &[],
+    );
+    let c = func(&s, i, "count");
+    // Un millon de llamadas de cola: sin crecer la pila.
+    assert_eq!(s.call(c, &[Val::I64(1_000_000), Val::I64(0)], &mut h), Ok(vec![Val::I64(2_000_000)]));
+    let sw = func(&s, i, "swap");
+    assert_eq!(s.call(sw, &[Val::I32(1), Val::I32(2)], &mut h), Ok(vec![Val::I32(2), Val::I32(1)]));
+}
+
+#[test]
+fn validate_agrees_with_compile_for_gc() {
+    // Instruccion de GC en un cuerpo y expresion constante de GC: el modulo es valido segun la
+    // especificacion, pero aun no se ejecuta, asi que ni compila ni se da por valido.
+    for text in [
+        r#"(module (type $s (struct (field i32))) (func (result i32) (struct.get $s 0 (struct.new $s (i32.const 1)))))"#,
+        r#"(module (global anyref (ref.i31 (i32.const 1))))"#,
+    ] {
+        let b = wasm(text);
+        assert!(rsm_wasm::decode(&b).is_ok());
+        assert!(rsm_wasm::compile(&b).is_err());
+        assert!(rsm_wasm::validate(&b).is_err());
+    }
+    // Tipos de GC sin instrucciones de GC: compila y valida.
+    let b = wasm(r#"(module (type $s (struct (field i32))) (func (param (ref null $s))))"#);
+    assert!(rsm_wasm::compile(&b).is_ok());
+    assert!(rsm_wasm::validate(&b).is_ok());
+}
+
+#[test]
+fn fused_loads_match_unfused_semantics() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (memory 1)
+            (data (i32.const 0) "\01\02\03\04\05\06\07\08\09\0a\0b\0c")
+            (func (export "idx") (param i32 i32) (result i32) (i32.load offset=1 (i32.add (local.get 0) (i32.shl (local.get 1) (i32.const 2)))))
+            (func (export "byte") (param i32 i32) (result i32) (i32.load8_u (i32.add (local.get 0) (local.get 1))))
+            (func (export "shladd") (param i32 i32) (result i32) (i32.add (i32.shl (local.get 1) (i32.const 3)) (local.get 0))))"#,
+        &[],
+    );
+    let idx = func(&s, i, "idx");
+    assert_eq!(s.call(idx, &[Val::I32(0), Val::I32(1)], &mut h), Ok(vec![Val::I32(0x0908_0706)]));
+    // La suma da la vuelta en 32 bits antes de sumar el desplazamiento: fuera de limites.
+    assert_eq!(s.call(idx, &[Val::I32(-4), Val::I32(0)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(s.call(idx, &[Val::I32(65532), Val::I32(0)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    let byte = func(&s, i, "byte");
+    assert_eq!(s.call(byte, &[Val::I32(-1), Val::I32(4)], &mut h), Ok(vec![Val::I32(4)]));
+    assert_eq!(s.call(byte, &[Val::I32(65535), Val::I32(1)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    let shladd = func(&s, i, "shladd");
+    assert_eq!(s.call(shladd, &[Val::I32(1), Val::I32(i32::MIN)], &mut h), Ok(vec![Val::I32(1)]));
+}
