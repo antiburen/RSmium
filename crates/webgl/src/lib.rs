@@ -8,3 +8,5 @@ pub mod caps;
 pub mod gl;
 pub mod gl2;
 pub mod glsl;
+pub mod pixels;
+pub mod query;

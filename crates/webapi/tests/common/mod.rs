@@ -37,6 +37,8 @@ pub struct Shared {
     pub webgl: Cell<bool>,
     /// WebGL 2 activado.
     pub webgl2: Cell<bool>,
+    /// El "proceso de GPU" deja de contestar: los contextos se pierden en su siguiente mensaje.
+    pub gl_dead: Cell<bool>,
     /// Ultimo estado de cada animacion de `Element.animate()` que se paso al `Host`.
     pub animations: RefCell<BTreeMap<u64, Option<ScriptAnimation>>>,
     /// Corrientes de IndexedDB enviadas: (contexto, bytes).
@@ -102,7 +104,8 @@ impl Host for TestHost {
         }
         // Por mensajes, como con el proceso de GPU, con su servidor en el propio proceso.
         let mut server = rsm_webgl_gpu::Server::new(rsm_sys::gpu::gl::Driver::Warp);
-        Some(Box::new(RemoteGl::new(Box::new(move |m| Some(server.handle(m))))))
+        let s = self.0.clone();
+        Some(Box::new(RemoteGl::new(Box::new(move |m| (!s.gl_dead.get()).then(|| server.handle(m))))))
     }
     fn now(&mut self) -> f64 {
         self.0.now.get()

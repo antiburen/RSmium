@@ -187,6 +187,22 @@ pub(crate) fn has_fresh_frames(cx: &Cx) -> bool {
     cx.cv.placeholders.borrow().iter().any(|p| p.1.fresh.load(Ordering::SeqCst))
 }
 
+/// El `OffscreenCanvas` `v` dibuja un `<canvas>` (`transferControlToOffscreen`).
+pub(crate) fn has_placeholder(cx: &Cx, rt: &mut Runtime, v: Value) -> bool {
+    offscreen_of(cx, rt, v).is_ok_and(|s| s.borrow().placeholder.is_some())
+}
+/// Lleva un fotograma de WebGL del `OffscreenCanvas` `v` a su `<canvas>`. Verdadero si lo tiene.
+pub(crate) fn to_placeholder(cx: &Cx, rt: &mut Runtime, v: Value, frame: Option<Bitmap>) -> bool {
+    let Ok(s) = offscreen_of(cx, rt, v) else { return false };
+    let Some(p) = s.borrow().placeholder.clone() else { return false };
+    *p.frame.lock().unwrap_or_else(|e| e.into_inner()) = frame;
+    p.fresh.store(true, Ordering::SeqCst);
+    if let Some(t) = crate::worker::thread_services(cx) {
+        t.wake();
+    }
+    true
+}
+
 /// Tamano de un `<canvas>` segun sus atributos.
 fn element_size(cx: &Cx, n: NodeId) -> (u32, u32) {
     let d = cx.doc();

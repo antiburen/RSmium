@@ -9,7 +9,7 @@
 use super::{HostMsg, PageEvent, Processes};
 use rsm_protocol::{PageId, ToRenderer};
 use rsm_webgl::gl::remote::{Reply, Request, VIDEO_PIXELS_CTX};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,6 +41,11 @@ pub(super) struct GlRoutes {
     /// Mensajes que esperan a que arranque su proceso de GPU: (renderer, pagina, contexto,
     /// datos, desde).
     waiting: Vec<(u32, PageId, u32, Vec<u8>, Instant)>,
+    /// Contextos que se perdieron (el proceso de GPU murio o los dio por perdidos). El renderer
+    /// puede no saberlo aun (no tenia nada en vuelo): hasta que pida uno nuevo (`Reset`), sus
+    /// ordenes se contestan con contexto perdido. Si llegaran al proceso de GPU como las de un
+    /// contexto nuevo, las rechazaria como hostiles y el renderer seria expulsado.
+    lost: HashSet<(u32, PageId, u32)>,
 }
 
 impl GlRoutes {
@@ -75,6 +80,14 @@ impl Processes {
             return;
         }
         self.sweep_gl();
+        let key = (host, page, ctx);
+        if self.gl.lost.contains(&key) {
+            if !matches!(Request::decode(&data), Ok(Request::Reset)) {
+                self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+                return;
+            }
+            self.gl.lost.remove(&key);
+        }
         // Proceso de GPU arrancando (incognito, o relanzandose): el mensaje espera.
         if gpu.webgl_available() && !gpu.running() {
             if self.gl.waiting.len() >= MAX_WAITING {
@@ -111,13 +124,19 @@ impl Processes {
             }
         }
         let epoch = gpu.epoch();
-        let key = (host, page, ctx);
-        // Un contexto de un proceso de GPU anterior ya se perdio: empieza de nuevo (Reset).
+        // Un contexto de un proceso de GPU anterior ya se perdio: empieza de nuevo (Reset). Si el
+        // renderer aun no lo sabe (no tenia nada en vuelo al caer el proceso), sus ordenes siguientes
+        // no son las de un contexto nuevo: se le dice que lo perdio, en vez de mandarlas al proceso
+        // nuevo, que las rechazaria como hostiles y expulsaria al renderer.
         if let Some(gid) = self.gl.by_client.get(&key).copied()
             && self.gl.by_gid.get(&gid).is_some_and(|c| c.epoch != epoch)
         {
             self.gl.by_client.remove(&key);
             self.gl.by_gid.remove(&gid);
+            if !matches!(Request::decode(&data), Ok(Request::Reset)) {
+                self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+                return;
+            }
         }
         let gid = match self.gl.by_client.get(&key) {
             Some(g) => *g,
@@ -161,8 +180,12 @@ impl Processes {
                 return self.violation(host, "WebGL: ordenes invalidas".into(), out);
             }
             Ok(Reply::Lost) => {
-                // El contexto ya no existe en el proceso de GPU: la siguiente orden abre otro.
+                // El contexto ya no existe en el proceso de GPU: hasta que el renderer pida otro, lo
+                // que envie se contesta con contexto perdido.
                 self.close_gl(gid);
+                if ctx != VIDEO_PIXELS_CTX && alive {
+                    self.gl.lost.insert((host, page, ctx));
+                }
             }
             Ok(_) => {}
             // El proceso de GPU contesto basura: el contexto se da por perdido.
@@ -212,6 +235,8 @@ impl Processes {
         for g in dead {
             self.close_gl(g);
         }
+        let pages = &self.pages;
+        self.gl.lost.retain(|(host, page, _)| pages.get(page).is_some_and(|p| p.host == *host));
     }
 }
 

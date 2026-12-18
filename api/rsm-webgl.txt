@@ -47,18 +47,26 @@ Shader:: fn var(&self, id: VarId) -> &Var
 Shader:: fn vars_with(&self, s: Storage) -> impl Iterator<Item = (VarId, &Var)>
 State:: fn apply(&mut self, c: &Cmd) -> R<Option<DrawInfo>>
 State:: fn attachment_parameter(&self, target: u32, att: u32, pname: u32) -> R<AttParam>
+State:: fn attachment_parameter_v1(&self, target: u32, att: u32, p: u32) -> Result<Param, GlError>
 State:: fn bound_buffer_v2(&self, target: u32) -> R<Shared<BufferObj>>
 State:: fn check_read_pixels(&self, w: i32, h: i32, format: u32, ty: u32) -> R<()>
 State:: fn current_linked(&self) -> Option<Rc<RefCell<LinkedProgram>>>
 State:: fn current_vao(&self) -> Shared<VaoObj>
 State:: fn fb_read_index(&self, f: &FramebufferObj) -> Option<usize>
 State:: fn fb_status(&self) -> u32
+State:: fn get_tex_parameter(&self, target: u32, p: u32) -> Result<Param, GlError>
+State:: fn internalformat_parameter(&self, target: u32, internal: u32, pname: u32) -> Result<Param, GlError>
 State:: fn new() -> State
+State:: fn parameter(&self, p: u32) -> Result<Param, GlError>
+State:: fn program_parameter(&self, id: u32, pname: u32) -> Result<Param, GlError>
 State:: fn read_fb_status(&self) -> u32
 State:: fn read_format(&self) -> Option<(Storage, bool)>
 State:: fn read_pixels_format(&self) -> Option<(u32, u32)>
 State:: fn read_size(&self) -> (u32, u32)
 State:: fn renderbuffer_format(&self, internal: u32) -> R<Storage>
+State:: fn renderbuffer_parameter(&self, target: u32, p: u32) -> Result<Param, GlError>
+State:: fn sampler_parameter(&self, id: u32, pname: u32) -> Result<Param, GlError>
+State:: fn shader_parameter(&self, id: u32, pname: u32) -> Result<Param, GlError>
 State:: fn take_freed(&self) -> Vec<u64>
 State:: fn target_size(&self) -> (u32, u32)
 State:: fn tex_slot(&self, target: u32) -> R<usize>
@@ -66,6 +74,8 @@ State:: fn texture_usable(&self, t: &TextureObj, unit: usize, s: crate::glsl::ir
 State:: fn tf_conflict(&self, b: &Shared<BufferObj>) -> bool
 State:: fn tf_held_serials(&self) -> Vec<u64>
 State:: fn tf_writing(&self, b: &Shared<BufferObj>) -> bool
+State:: fn uniform_block_parameter(&self, id: u32, i: u32, pname: u32) -> Result<Param, GlError>
+State:: fn vertex_attrib(&self, i: u32, p: u32) -> Result<Param, GlError>
 Storage:: fn bytes(self) -> u32
 Storage:: fn comps(self) -> u32
 Storage:: fn has_stencil(self) -> bool
@@ -825,3 +835,51 @@ mod glsl::hlsl
 mod glsl::ir
 mod glsl::limits
 mod glsl::link
+mod pixels
+mod query
+pixels: Unpack.align: usize
+pixels: Unpack.flip: bool
+pixels: Unpack.image_height: usize
+pixels: Unpack.premul: bool
+pixels: Unpack.row_length: usize
+pixels: Unpack.skip_images: usize
+pixels: Unpack.skip_pixels: usize
+pixels: Unpack.skip_rows: usize
+pixels: fn bad_name(s: &str) -> bool
+pixels: fn block_index(prog: &crate::glsl::link::Program, name: &str) -> u32
+pixels: fn convert_rgba(rgba: &[u8], w: usize, h: usize, format: u32, ty: u32, flip: bool, premultiply: bool) -> Option<Vec<u8>>
+pixels: fn convert_rgba2(rgba: &[u8], w: usize, h: usize, format: u32, ty: u32, flip: bool, premul: bool) -> Option<Vec<u8>>
+pixels: fn elem_bytes(view: &str) -> usize
+pixels: fn f16_to_f32(h: u16) -> f32
+pixels: fn gl_type(t: Ty) -> u32
+pixels: fn half(v: f32) -> u16
+pixels: fn premultiply_packed(v: &mut [u8], ty: u32)
+pixels: fn storage_to_read(st: Storage, data: &[u8], format: u32, ty: u32) -> Option<Vec<u8>>
+pixels: fn transpose(kind: UKind, list: Vec<u32>) -> Vec<u32>
+pixels: fn unpack_box(src: &[u8], tb: usize, w: usize, h: usize, d: usize, u: &Unpack) -> Option<Vec<u8>>
+pixels: fn unpack_fits(u: &Unpack, w: i32, h: i32, three: bool) -> bool
+pixels: fn unpack_rows(src: &[u8], row: usize, h: usize, align: usize, flip: bool) -> Option<Vec<u8>>
+pixels: fn view_matches(view: &str, ty: u32) -> bool
+pixels: fn view_matches2(view: &str, ty: u32) -> bool
+pixels: struct Unpack
+query: ObjKind::Buffer
+query: ObjKind::Framebuffer
+query: ObjKind::Program
+query: ObjKind::Query
+query: ObjKind::Renderbuffer
+query: ObjKind::Sampler
+query: ObjKind::Texture
+query: ObjKind::TransformFeedback
+query: ObjKind::VertexArray
+query: Param::Bool(bool)
+query: Param::Bools(Vec<bool>)
+query: Param::F32(Vec<f32>)
+query: Param::I32(Vec<i32>)
+query: Param::Id(ObjKind, u32)
+query: Param::Null
+query: Param::Num(f64)
+query: Param::Obj(ObjKind, Option<u64>)
+query: Param::Str(String)
+query: Param::U32(Vec<u32>)
+query: enum ObjKind
+query: enum Param

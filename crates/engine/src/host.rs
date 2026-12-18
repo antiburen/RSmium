@@ -535,6 +535,15 @@ pub trait ThreadCrypto: Send + Sync {
     fn digest(&self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>;
 }
 
+/// WebGL para los workers (`OffscreenCanvas`): se usa desde sus hilos.
+pub trait ThreadWebGl: Send + Sync {
+    /// Hay WebGL ahora (como [`ScriptServices::webgl_supported`]).
+    fn supported(&self) -> bool;
+    /// Contexto nuevo en el proceso de GPU.
+    fn backend(&self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>;
+    fn webgl2_enabled(&self) -> bool;
+}
+
 /// Servicios que los scripts necesitan con respuesta inmediata. El motor los llama mientras
 /// corre un script, asi que no pueden esperar al proceso navegador: quien los implementa
 /// responde con lo que ya tiene (una cache que el navegador valida y corrige despues).
@@ -568,6 +577,10 @@ pub trait ScriptServices {
     }
     /// Criptografia para los workers. Sin ella la pagina no puede crear workers.
     fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>> {
+        None
+    }
+    /// WebGL para los workers. Sin el, sus interfaces no existen en ellos.
+    fn thread_webgl(&mut self) -> Option<Arc<dyn ThreadWebGl>> {
         None
     }
     /// Hay WebGL (proceso de GPU). Sin el, sus interfaces no existen.

@@ -92,8 +92,8 @@ pub struct Options {
     /// que se anade a la lista de bloqueo.
     pub gpu_test: Option<String>,
     pub gpu_block_vendor: Option<u32>,
-    /// `--webgl2`: activa WebGL 2, oculto por defecto mientras no este completo.
-    pub webgl2: bool,
+    /// `--sin-webgl2`: desactiva WebGL 2 (`getContext('webgl2')` da null).
+    pub no_webgl2: bool,
     /// Pruebas: variables de entorno de mas para los renderers.
     pub renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     /// Pruebas (con la caracteristica `pruebas`): los primeros lanzamientos de renderers que
@@ -125,8 +125,8 @@ pub fn parse_args(args: &[String]) -> Options {
             o.incognito = true;
         } else if a == "--sin-gpu" {
             o.no_gpu = true;
-        } else if a == "--webgl2" {
-            o.webgl2 = true;
+        } else if a == "--sin-webgl2" {
+            o.no_webgl2 = true;
         } else if a == "--consola" {
             o.log_console = true;
         } else if a == "--perfil-js" {
@@ -291,8 +291,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         launch_failures: opts.renderer_launch_failures,
         launch_env: {
             let mut env = opts.renderer_env.clone();
-            if opts.webgl2 {
-                env.push((crate::renderer::webgl::ENV_WEBGL2.into(), "1".into()));
+            if opts.no_webgl2 {
+                env.push((crate::renderer::webgl::ENV_NO_WEBGL2.into(), "1".into()));
             }
             env
         },

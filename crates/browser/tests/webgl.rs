@@ -42,26 +42,36 @@ fn hardware() -> bool {
 }
 
 /// Pagina que dibuja un triangulo rojo que cubre el lienzo, lee el centro y deja en el titulo
-/// `webgl:rojo`, `webgl:perdido`, `webgl:sin-interfaz`, `webgl:sin-contexto` o lo leido.
+/// `webgl:rojo`, `webgl:perdido`, `webgl:sin-interfaz`, `webgl:sin-contexto` o lo leido. Con `#v2`
+/// solo dice si hay WebGL 2: `webgl:v2-<typeof WebGL2RenderingContext>-<hay contexto>`. Con
+/// `#recuperar`, tras perder el contexto lo recupera y deja `webgl:recuperado-rojo`.
 const PAGE: &str = r#"<!doctype html><body style="margin:0;background:#fff"><canvas id=c width=200 height=200></canvas><script>
 const out = s => { document.title = 'webgl:' + s; };
 const c = document.getElementById('c');
-c.addEventListener('webglcontextlost', e => out('perdido'));
-if (typeof WebGLRenderingContext === 'undefined') { out('sin-interfaz'); } else {
-  const gl = c.getContext('webgl');
+// Con `#recuperar` la pagina pide recuperar el contexto perdido y, al volver, dibuja de nuevo.
+const recover = location.hash === '#recuperar';
+c.addEventListener('webglcontextlost', e => { if (recover) e.preventDefault(); out('perdido'); });
+c.addEventListener('webglcontextrestored', () => out('recuperado-' + draw()));
+let gl = null;
+function draw() {
+  const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
+  const p = gl.createProgram();
+  gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }'));
+  gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float; void main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }'));
+  gl.linkProgram(p); gl.useProgram(p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.clearColor(0, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const px = new Uint8Array(4); gl.readPixels(100, 100, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  return gl.isContextLost() ? 'perdido' : px[0] >= 254 && px[1] <= 1 && px[2] <= 1 ? 'rojo' : 'leido-' + Array.from(px).join('-');
+}
+if (location.hash === '#v2') { out('v2-' + typeof WebGL2RenderingContext + '-' + !!document.createElement('canvas').getContext('webgl2')); }
+else if (typeof WebGLRenderingContext === 'undefined') { out('sin-interfaz'); } else {
+  gl = c.getContext('webgl');
   if (!gl) { out('sin-contexto'); } else {
-    const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
-    const p = gl.createProgram();
-    gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }'));
-    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float; void main(){ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }'));
-    gl.linkProgram(p); gl.useProgram(p);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.clearColor(0, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
-    const px = new Uint8Array(4); gl.readPixels(100, 100, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const res = draw();
     // El titulo, tras dos fotogramas: para entonces el lienzo ya esta compuesto en la ventana.
-    const res = gl.isContextLost() ? 'perdido' : px[0] >= 254 && px[1] <= 1 && px[2] <= 1 ? 'rojo' : 'leido-' + Array.from(px).join('-');
     requestAnimationFrame(() => requestAnimationFrame(() => { if (!document.title.startsWith('webgl:')) out(res); }));
   }
 }
@@ -136,7 +146,7 @@ fn run_env(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool, render
         child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
         gpu_test: gpu_test.map(Into::into),
         no_gpu,
-        webgl2: tag == "three" && std::env::var_os("WEBGL_THREE_WEBGL2").is_some(),
+        no_webgl2: tag == "sin-webgl2" || (tag == "three" && std::env::var_os("WEBGL_THREE_WEBGL1").is_some()),
         incognito: tag.contains("incognito"),
         renderer_env,
         // `fallo-lanzamiento-<n>`: los primeros n lanzamientos de renderer fallan.
@@ -151,11 +161,12 @@ fn run_env(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool, render
 }
 
 fn script(port: u16, incognito: bool) -> String {
-    // Se espera al titulo que pone la pagina (no un tiempo fijo, que depende de la carga).
-    let mut s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\ncapturar normal.png\n");
+    // Se espera al titulo que pone la pagina (no un tiempo fijo, que depende de la carga; el
+    // plazo solo es un tope contra cuelgues de la prueba).
+    let mut s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 180\ntitulo titulos.txt\ncapturar normal.png\n");
     if incognito {
         s += &format!(
-            "tecla ctrl+shift+n\nesperar 1000\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\ncapturar incognito.png\n"
+            "tecla ctrl+shift+n\nesperar 1000\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 180\ntitulo titulos.txt\ncapturar incognito.png\n"
         );
     }
     s += "salir\n";
@@ -201,6 +212,26 @@ fn without_gpu_webgl_does_not_exist() {
     assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()]);
 }
 
+/// WebGL 2 esta activo por defecto; `--sin-webgl2` lo quita (contexto e interfaces).
+#[test]
+fn webgl2_is_on_by_default_and_can_be_disabled() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/#v2\nesperar_carga\nesperar_titulo webgl: 180\ntitulo titulos.txt\nsalir\n");
+    let o = run("webgl2", &s, None, false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec!["webgl:v2-function-true".to_string()]);
+    let o = run("sin-webgl2", &s, None, false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec!["webgl:v2-undefined-false".to_string()]);
+}
+
 #[test]
 fn gpu_crash_in_the_middle_of_a_draw_loses_the_context() {
     if sandbox::is_sandboxed_child() {
@@ -211,13 +242,27 @@ fn gpu_crash_in_the_middle_of_a_draw_loses_the_context() {
         return;
     }
     let port = server();
-    let s = script(port, false);
+    let s = script(port, false).replace("salir\n", "gpu gpu.txt\nsalir\n");
     let o = run("caida", &s, Some("caida-gl"), false);
     assert_eq!(o.code, 0);
     let t = o.titles();
     println!("{t:?} en {:?}", o.elapsed);
     assert_eq!(t, vec!["webgl:perdido".to_string()], "contexto perdido, no colgado");
-    assert!(o.elapsed < Duration::from_secs(60), "nada se cuelga: {:?}", o.elapsed);
+    // Regla 9: sin plazo de reloj (con el equipo saturado arrancar ya lleva decenas de segundos).
+    // Que no se colgo lo dice el titulo; que el navegador vio caer el proceso, su registro.
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert!(gpu.lines().any(|l| l.starts_with("caidas [\"")), "{gpu}");
+    // Y se recupera: el proceso de GPU cae con un contexto abierto (en modo normal) y, cuando el
+    // relanzado ya esta en marcha, la pagina vuelve a dibujar: pierde el contexto, pide recuperarlo
+    // y dibuja otra vez en rojo. Todo por eventos, sin plazos de reloj.
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/#recuperar\nesperar_carga\nesperar_titulo webgl:rojo 180\ngpu_matar\nesperar_gpu\njs draw()\nesperar_titulo webgl:recuperado 180\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n"
+    );
+    let o = run("caida-recuperar", &s, None, false);
+    assert_eq!(o.code, 0);
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert_eq!(o.titles(), vec!["webgl:recuperado-rojo".to_string()], "{gpu}");
+    assert!(gpu.lines().any(|l| l.starts_with("caidas [\"")), "{gpu}");
 }
 
 /// Escena de three.js (lo carga la pagina desde `/three.min.js`): luces, materiales estandar,
@@ -311,9 +356,10 @@ fn three_js_scene_matches_reference() {
     assert_eq!(o.code, 0);
     let t = o.titles().first().cloned().unwrap_or_default();
     let Some(ours) = t.strip_prefix("three:") else { panic!("{t}") };
-    // Con `WEBGL_THREE_WEBGL2` el navegador lleva `--webgl2` y three.js tiene que usar WebGL 2.
+    // WebGL 2 esta activo por defecto y three.js tiene que usarlo; con `WEBGL_THREE_WEBGL1` el
+    // navegador lleva `--sin-webgl2` y three.js vuelve a WebGL 1.
     let (ours, version) = ours.split_once('|').unwrap_or((ours, ""));
-    let want = if std::env::var_os("WEBGL_THREE_WEBGL2").is_some() { "2" } else { "1" };
+    let want = if std::env::var_os("WEBGL_THREE_WEBGL1").is_some() { "1" } else { "2" };
     assert_eq!(version, want, "version de WebGL que usa three.js");
     let Ok(reference) = std::env::var("WEBGL_THREE_REF") else { return };
     let r = std::fs::read_to_string(reference).unwrap();

@@ -237,6 +237,7 @@ struct Threads {
     crypto: std::sync::Arc<dyn host::ThreadCrypto>,
     waker: host::Waker,
     kit: Option<std::sync::Arc<crate::canvas2d::CanvasKit>>,
+    gl: Option<std::sync::Arc<dyn host::ThreadWebGl>>,
 }
 
 impl w::ThreadServices for Threads {
@@ -260,6 +261,15 @@ impl w::ThreadServices for Threads {
     }
     fn decode_image(&self, bytes: &[u8]) -> Option<w::Bitmap> {
         crate::canvas2d::decode(bytes)
+    }
+    fn webgl_supported(&self) -> bool {
+        self.gl.as_ref().is_some_and(|g| g.supported())
+    }
+    fn webgl_backend(&self) -> Option<Box<dyn w::WebGlBackend>> {
+        self.gl.as_ref()?.backend()
+    }
+    fn webgl2_enabled(&self) -> bool {
+        self.gl.as_ref().is_some_and(|g| g.webgl2_enabled())
     }
 }
 
@@ -828,7 +838,8 @@ impl w::Host for Bridge {
         if self.threads.is_none() {
             let crypto = self.services(None, |s| s.thread_crypto())?;
             let kit = self.kit();
-            self.threads = Some(std::sync::Arc::new(Threads { crypto, waker: self.waker.clone(), kit }));
+            let gl = self.services(None, |s| s.thread_webgl());
+            self.threads = Some(std::sync::Arc::new(Threads { crypto, waker: self.waker.clone(), kit, gl }));
         }
         self.threads.clone()
     }
