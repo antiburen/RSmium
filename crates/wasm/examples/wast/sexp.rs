@@ -68,7 +68,7 @@ pub fn parse(src: &[u8]) -> Result<Vec<Sexp>, String> {
             }
             b' ' | b'\t' | b'\r' => i += 1,
             b';' if src.get(i + 1) == Some(&b';') => {
-                while i < n && src[i] != b'\n' {
+                while i < n && src[i] != b'\n' && src[i] != b'\r' {
                     i += 1;
                 }
             }

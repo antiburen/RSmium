@@ -16,9 +16,9 @@ wpt-webapi html/dom 59447
 codec-opus vectores 24
 
 # Suite oficial de WebAssembly (`cargo run --release -p rsm-wasm --example wast -- <repo>`, RSM_WASM_SPEC_DIR):
-# asertos superados de `test/core` y `test/legacy` (por ahora solo decodificacion y validacion).
-wasm-spec core 5744
-wasm-spec legacy 86
+# asertos superados de `test/core` y `test/legacy` (decodificacion, validacion y ejecucion; GC aun no).
+wasm-spec core 63520
+wasm-spec legacy 164
 codec-vp9 vectores 303
 
 # Suites de Khronos de WebGL a traves del motor, en WARP (crates/engine/tests/webgl_cts.rs):

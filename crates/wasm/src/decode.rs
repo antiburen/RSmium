@@ -937,7 +937,7 @@ impl Decoder {
     }
 }
 
-fn abstract_code(h: HeapType) -> u32 {
+pub(crate) fn abstract_code(h: HeapType) -> u32 {
     match h {
         HeapType::Func => 0,
         HeapType::Extern => 1,

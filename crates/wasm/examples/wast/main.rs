@@ -8,9 +8,11 @@
 mod instr;
 mod names;
 mod nums;
+mod script;
 mod sexp;
 mod wat;
 
+use rsm_wasm::{InstantiateError, TrapKind};
 use sexp::Sexp;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +33,7 @@ impl std::ops::AddAssign for Counts {
 
 enum ModSrc {
     Bytes(Vec<u8>),
+    QuoteBytes(Vec<u8>),
     Quote,
     Error(String),
 }
@@ -56,7 +59,22 @@ fn module_bytes(s: &Sexp) -> ModSrc {
             }
             ModSrc::Bytes(b)
         }
-        Some("quote") => ModSrc::Quote,
+        Some("quote") => {
+            // Texto del modulo en cadenas: solo se usa en `module quote` validos (no en assert_malformed).
+            let mut text = b"(module ".to_vec();
+            for x in &l[i + 1..] {
+                text.extend_from_slice(x.string().unwrap_or_default());
+                text.push(b' ');
+            }
+            text.push(b')');
+            match sexp::parse(&text) {
+                Ok(v) if v.len() == 1 => match wat::Module::build(&v[0].list().unwrap_or(&[])[1..]) {
+                    Ok(b) => ModSrc::QuoteBytes(b),
+                    Err(_) => ModSrc::Quote,
+                },
+                _ => ModSrc::Quote,
+            }
+        }
         _ => match wat::Module::build(&l[i..]) {
             Ok(b) => ModSrc::Bytes(b),
             Err(e) => ModSrc::Error(e),
@@ -99,18 +117,60 @@ impl Runner {
                 return c;
             }
         };
+        let mut st = script::State::new();
         for cmd in &cmds {
             let line = cmd.line();
             let Some(l) = cmd.list() else { continue };
-            match cmd.head().unwrap_or("") {
+            let head = cmd.head().unwrap_or("");
+            match head {
                 "module" => {
                     if l.get(1).and_then(|x| x.atom()) == Some("instance") {
-                        c.skip += 1;
+                        let inst = l.get(2).and_then(|x| x.atom()).map(|s| s.to_string());
+                        let def = l.get(3).and_then(|x| x.atom()).unwrap_or("");
+                        let Some(cm) = st.defs.get(def).cloned() else {
+                            self.report(false, line, "definicion desconocida", &mut c);
+                            continue;
+                        };
+                        match st.instantiate(&cm) {
+                            Ok(i) => {
+                                st.current = Some(i);
+                                if let Some(n) = inst {
+                                    st.named.insert(n, i);
+                                }
+                                c.pass += 1;
+                            }
+                            Err(e) => self.report(false, line, &format!("instanciacion: {e:?}"), &mut c),
+                        }
                         continue;
                     }
-                    match module_bytes(cmd) {
-                        ModSrc::Bytes(b) => match rsm_wasm::decode(&b) {
-                            Ok(_) => c.pass += 1,
+                    let definition = l.get(1).and_then(|x| x.atom()) == Some("definition");
+                    let id_pos = if definition { 2 } else { 1 };
+                    let id = l.get(id_pos).filter(|x| x.is_id()).and_then(|x| x.atom()).map(|s| s.to_string());
+                    let src = match module_bytes(cmd) {
+                        ModSrc::QuoteBytes(b) => ModSrc::Bytes(b),
+                        x => x,
+                    };
+                    match src {
+                        ModSrc::Bytes(b) => match rsm_wasm::compile(&b) {
+                            Ok(cm) => {
+                                if definition {
+                                    if let Some(id) = id {
+                                        st.defs.insert(id, cm);
+                                    }
+                                    c.pass += 1;
+                                    continue;
+                                }
+                                match st.instantiate(&cm) {
+                                    Ok(i) => {
+                                        st.current = Some(i);
+                                        if let Some(id) = id {
+                                            st.named.insert(id, i);
+                                        }
+                                        c.pass += 1;
+                                    }
+                                    Err(e) => self.report(false, line, &format!("instanciacion: {e:?}"), &mut c),
+                                }
+                            }
                             Err(e) => {
                                 if let Some(d) = std::env::var_os("RSM_WAST_VOLCAR") {
                                     let _ = std::fs::write(PathBuf::from(d).join(format!("{}-{line}.wasm", self.file.replace('/', "_"))), &b);
@@ -118,12 +178,79 @@ impl Runner {
                                 self.report(false, line, &format!("modulo valido rechazado: {e}"), &mut c)
                             }
                         },
-                        ModSrc::Quote => c.skip += 1,
+                        ModSrc::Quote | ModSrc::QuoteBytes(_) => c.skip += 1,
                         ModSrc::Error(e) => self.report(false, line, &format!("WAT: {e}"), &mut c),
                     }
                 }
+                "register" => {
+                    let name = l.get(1).and_then(|x| x.string()).map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
+                    let inst = match l.get(2).and_then(|x| x.atom()) {
+                        Some(n) => st.named.get(n).copied(),
+                        None => st.current,
+                    };
+                    if let Some(i) = inst {
+                        st.registered.insert(name, i);
+                    }
+                }
+                "invoke" | "get" => match st.action(cmd) {
+                    Ok(Ok(_)) => c.pass += 1,
+                    Ok(Err(t)) => self.report(false, line, &format!("trampa inesperada: {t}"), &mut c),
+                    Err(e) => self.report(false, line, &e, &mut c),
+                },
+                "assert_return" => {
+                    let Some(act) = l.get(1) else { continue };
+                    let expects: Result<Vec<script::Expect>, String> = l[2..].iter().map(script::parse_expect).collect();
+                    match (st.action(act), expects) {
+                        (Ok(Ok(vals)), Ok(ex)) => {
+                            let ok = vals.len() == ex.len() && vals.iter().zip(&ex).all(|(v, e)| script::matches(v, e));
+                            self.report(ok, line, &format!("assert_return: {vals:?} frente a {ex:?}"), &mut c);
+                        }
+                        (Ok(Err(t)), _) => self.report(false, line, &format!("assert_return: trampa {t}"), &mut c),
+                        (Err(e), _) | (_, Err(e)) => self.report(false, line, &format!("assert_return: {e}"), &mut c),
+                    }
+                }
+                "assert_trap" | "assert_exhaustion" | "assert_exception" => {
+                    let Some(act) = l.get(1) else { continue };
+                    let msg = l.get(2).and_then(|x| x.string()).map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
+                    if act.is_list("module") {
+                        // Trampa al instanciar.
+                        match module_bytes(act) {
+                            ModSrc::Bytes(b) => match rsm_wasm::compile(&b).map_err(|e| e.to_string()).map(|cm| st.instantiate(&cm)) {
+                                Ok(Err(InstantiateError::Trap(t))) => {
+                                    self.report(script::trap_matches(&t, &msg), line, &format!("trampa {t} frente a {msg}"), &mut c)
+                                }
+                                other => self.report(false, line, &format!("{head}: {other:?}"), &mut c),
+                            },
+                            _ => c.skip += 1,
+                        }
+                        continue;
+                    }
+                    match st.action(act) {
+                        Ok(Err(t)) => {
+                            let ok = match head {
+                                "assert_exception" => matches!(t.kind, TrapKind::Exception(_)),
+                                "assert_exhaustion" => t.kind == TrapKind::StackExhausted,
+                                _ => script::trap_matches(&t, &msg),
+                            };
+                            self.report(ok, line, &format!("{head}: {t} frente a {msg}"), &mut c);
+                        }
+                        Ok(Ok(v)) => self.report(false, line, &format!("{head}: sin trampa ({v:?})"), &mut c),
+                        Err(e) => self.report(false, line, &format!("{head}: {e}"), &mut c),
+                    }
+                }
+                "assert_unlinkable" | "assert_uninstantiable" => match l.get(1).map(module_bytes) {
+                    Some(ModSrc::Bytes(b)) => match rsm_wasm::compile(&b) {
+                        Ok(cm) => match st.instantiate(&cm) {
+                            Err(InstantiateError::Link(_)) if head == "assert_unlinkable" => c.pass += 1,
+                            Err(InstantiateError::Trap(_)) if head == "assert_uninstantiable" => c.pass += 1,
+                            other => self.report(false, line, &format!("{head}: {other:?}"), &mut c),
+                        },
+                        Err(e) => self.report(false, line, &format!("{head}: no compila: {e}"), &mut c),
+                    },
+                    _ => c.skip += 1,
+                },
                 "assert_invalid" | "assert_malformed" => {
-                    let kind = cmd.head().unwrap_or("");
+                    let kind = head;
                     match l.get(1).map(module_bytes) {
                         Some(ModSrc::Bytes(b)) => match rsm_wasm::decode(&b) {
                             Ok(_) => self.report(
@@ -137,7 +264,7 @@ impl Runner {
                             ),
                             Err(_) => c.pass += 1,
                         },
-                        Some(ModSrc::Quote) => c.skip += 1,
+                        Some(ModSrc::Quote | ModSrc::QuoteBytes(_)) => c.skip += 1,
                         // Un texto mal formado que el lector rechaza cuenta como superado solo en assert_malformed.
                         Some(ModSrc::Error(e)) => {
                             if kind == "assert_malformed" {
