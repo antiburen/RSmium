@@ -176,7 +176,7 @@ fn html(path: &str) -> Option<String> {
              log.length = 0; const p = v.play(); say('promesa ' + (p instanceof Promise)); await p; say('tras play ' + log.join());
              const t0 = v.currentTime; while (v.currentTime < t0 + 0.4) await new Promise(r => setTimeout(r, 20)); say('avanza ' + (v.currentTime < 2.5) + ' ' + v.currentTime);
              v.pause(); await when('pause'); const t = v.currentTime; await new Promise(r => setTimeout(r, 300)); say('parado ' + (v.currentTime === t));
-             log.length = 0; v.currentTime = 2.5; say('salto ' + v.seeking + ' ' + v.currentTime); await when('seeked'); say('tras salto ' + log.join() + ' ' + v.currentTime.toFixed(1));
+             log.length = 0; const rs = v.readyState; v.currentTime = 2.5; say('salto ' + v.seeking + ' ' + v.currentTime); await when('seeked'); say('tras salto ' + log.join() + ' ' + v.currentTime.toFixed(1) + ' ' + rs);
              v.playbackRate = 2; log.length = 0; v.play(); await when('ended'); say('fin ' + v.ended + ' ' + v.paused + ' ' + v.currentTime.toFixed(1) + ' ' + log.join());
              say('FIN');",
         ),
@@ -201,7 +201,7 @@ fn html(path: &str) -> Option<String> {
         "/sinrango" => page("<video muted src=/sinrango.mp4 width=320 height=180></video>", "await when('canplaythrough'); v.currentTime = 2.5; await when('seeked'); say('FIN ' + v.currentTime.toFixed(1));"),
         "/ocupado" => page(
             "<video muted autoplay loop src=/mudo.mp4 width=320 height=180></video>",
-            "await when('playing'); say('LISTO'); document.addEventListener('click', () => setTimeout(() => { say('OCUPADA'); const t = Date.now(); while (Date.now() - t < 8000); say('FIN'); }, 0), { once: true });",
+            "await when('playing'); say('LISTO'); document.addEventListener('click', () => setTimeout(() => { const t = Date.now(); while (Date.now() - t < 8000); say('OCUPADA ' + t + ' ' + Date.now()); say('FIN'); }, 0), { once: true });",
         ),
         // La posicion de partida se toma antes de `play()`: con el equipo cargado la pagina puede
         // ir segundos por detras del reloj del reproductor, y tomada despues el video podia estar
@@ -471,6 +471,11 @@ fn cpu_times(r: &Run) -> Vec<(String, Duration)> {
     v.into_iter().filter_map(|(k, t)| t.ok().map(|t| (k, t))).collect()
 }
 
+/// CPU gastada entre dos tomas de [`cpu_times`] por las entradas que empiezan por `prefix`.
+fn cpu_used(before: &[(String, Duration)], after: &[(String, Duration)], prefix: &str) -> Duration {
+    after.iter().filter(|(k, _)| k.starts_with(prefix)).filter_map(|(k, t)| before.iter().find(|(b, _)| b == k).map(|(_, b)| t.saturating_sub(*b))).sum()
+}
+
 /// Lo gastado entre dos tomas de [`cpu_times`], en nucleos ocupados durante `wall`.
 fn cpu_report(before: &[(String, Duration)], after: &[(String, Duration)], wall: Duration) -> String {
     let used = |(k, t): &(String, Duration)| before.iter().find(|(b, _)| b == k).map(|(_, b)| format!("{k} {:.2}", t.saturating_sub(*b).as_secs_f64() / wall.as_secs_f64().max(1e-3)));
@@ -508,7 +513,17 @@ fn events_seek_and_pixels() {
     assert!(said[4].starts_with("avanza true"), "{}", said[4]);
     assert_eq!(said[5], "parado true");
     assert_eq!(said[6], "salto true 2.5");
-    assert_eq!(said[7], "tras salto seeking,seeked 2.5");
+    // Si al parar se habia quedado sin datos (readyState 2, con el equipo cargado), al llenarse en
+    // el punto nuevo vuelve a HAVE_ENOUGH_DATA antes de `seeked`, y la especificacion manda avisar
+    // de esa subida (`canplay`, `canplaythrough`). Con datos (4), no cambia nada.
+    let jump = said[7].strip_prefix("tras salto ").unwrap_or_else(|| panic!("{}", said[7]));
+    let before: u8 = jump.rsplit(' ').next().and_then(|r| r.parse().ok()).unwrap_or_else(|| panic!("{jump}"));
+    let rise = match before {
+        0..=2 => "canplay,canplaythrough,",
+        3 => "canplaythrough,",
+        _ => "",
+    };
+    assert_eq!(jump, format!("seeking,{rise}seeked 2.5 {before}"));
     // El fotograma del tercer segundo, en pantalla.
     r.wait_for(|r| near(r.light(160, 90), shown(luma(2))));
     assert!(near(r.light(160, 90), shown(luma(2))), "luz {} esperada {}", r.light(160, 90), shown(luma(2)));
@@ -714,36 +729,34 @@ fn a_busy_page_does_not_freeze_the_video() {
     r.wait_for(late);
     assert!(late(&r), "el reloj del video no llego a 2 s");
     // Ocupa la pagina: el clic arranca un bucle de 8 s en la siguiente tarea, y lo que diga la
-    // pagina mientras tanto no sale hasta que acaba. No se sabe cuando empieza, pero si sus cotas:
-    // no antes del clic, ni mas tarde que 8 s antes de que llegue «FIN»; y no acaba antes de 8 s
-    // tras el clic. Lo que se ve entre esas cotas se vio con la pagina ocupada, tenga este hilo
-    // los turnos que tenga: en la CI llego a mirar solo 2 veces en los 2,5 s que se miraba antes.
-    // Margen de 0,5 s por si se ajusta la hora del sistema, que es la que mide `Date.now`.
-    let sure = Duration::from_millis(7500);
+    // pagina mientras tanto no sale hasta que acaba. Al acabar dice cuando empezo y cuando acabo
+    // (`Date.now`, la hora del sistema), y solo cuentan las miradas de dentro: asi da igual cuantos
+    // turnos tenga este hilo o cuanto tarde el renderer en empezar (en la CI llego a 5,5 s con el
+    // equipo saturado, y con cotas calculadas desde el clic apenas quedaba 1,5 s para mirar).
     let cpu = cpu_times(&r);
     let clicked = Instant::now();
     r.click(160, 90);
-    // Cada mirada: antes y despues de leer la imagen, y su luz.
-    let mut looks: Vec<(Instant, Instant, u8)> = Vec::new();
+    let epoch_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    // Cada mirada: hora antes y despues de leer la imagen, y su luz.
+    let mut looks: Vec<(u64, u64, u8)> = Vec::new();
     let give_up = clicked + Duration::from_secs(60);
-    let fin = loop {
-        r.pump(Duration::from_millis(20));
-        if r.said().iter().any(|l| l == "FIN") {
-            break Instant::now();
-        }
+    while !r.said().iter().any(|l| l == "FIN") {
         assert!(Instant::now() < give_up, "el script no acabo en 60 s: {:?}", r.said());
-        let before = Instant::now();
+        let before = epoch_ms();
         let l = r.light(160, 90);
-        looks.push((before, Instant::now(), l));
-    };
-    let report = format!(
-        "{} miradas, FIN a los {:?} del clic; CPU en nucleos: {}",
-        looks.len(),
-        fin - clicked,
-        cpu_report(&cpu, &cpu_times(&r), fin - clicked)
-    );
-    assert!(fin - clicked >= sure, "el script acabo antes de tiempo: {report}");
-    let (from, to) = (clicked.max(fin - sure), clicked + sure);
+        looks.push((before, epoch_ms(), l));
+        r.pump(Duration::from_millis(20));
+    }
+    let wall = clicked.elapsed();
+    let busy = r.said().iter().find_map(|l| l.strip_prefix("OCUPADA ").map(str::to_string)).unwrap_or_default();
+    let (from, to) = busy.split_once(' ').and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))).unwrap_or_else(|| panic!("{:?}", r.said()));
+    let after = cpu_times(&r);
+    let report = format!("{} miradas, ocupada {} ms desde {} ms tras el clic; CPU en nucleos: {}", looks.len(), to - from, from.saturating_sub(looks.first().map_or(from, |l| l.0)), cpu_report(&cpu, &after, wall));
+    // Un video de 320x180 se decodifica con una fraccion pequena de un nucleo (aqui, 0,05): mas es
+    // girar en vacio. En la CI, con el equipo saturado, el proceso de medios llego a 1,34 nucleos
+    // preguntando sin parar a un decodificador lleno. Se mide tiempo de CPU, no de reloj.
+    let media = cpu_used(&cpu, &after, "medios");
+    assert!(media.as_secs_f64() <= 0.5 * wall.as_secs_f64(), "el proceso de medios gasto {media:?} de CPU en {wall:?}: {report}");
     let mut seen = Vec::new();
     for (_, _, l) in looks.iter().filter(|(before, after, _)| *before >= from && *after <= to) {
         if let Some(level) = (0..3).find(|s| near(*l, shown(luma(*s))))
@@ -752,9 +765,9 @@ fn a_busy_page_does_not_freeze_the_video() {
             seen.push(level);
         }
     }
-    // En lo que se sabe ocupado (7 s si el bucle empieza enseguida), un video de 3 s en bucle con
-    // un gris por segundo cambia de gris al menos dos veces.
-    assert!(seen.len() >= 3, "la imagen no avanzo mientras el script ocupaba la pagina: {seen:?} en {:?}; {report}", to - from);
+    // En 8 s de pagina ocupada, un video de 3 s en bucle con un gris por segundo cambia de gris al
+    // menos dos veces.
+    assert!(seen.len() >= 3, "la imagen no avanzo mientras el script ocupaba la pagina: {seen:?}; {report}");
 }
 
 /// Archivos truncados y mutados: el elemento ve un error (o lo reproduce), y ni el navegador
