@@ -62,6 +62,11 @@ No soportado o pendiente:
   es.wikipedia.org/wiki/España 284 / 1559 (Chrome 159 sin ventana: 318 / 351), github.com/rust-lang/rust 647 / 1022
   (605 / 392), www.apple.com/es/ 172 / 656 (219 / 537), duckduckgo.com/?q=rust 183 / 1586 (479 / 646). En Chrome la
   segunda cifra es `load`; aquí, además, que no quede trabajo en otros hilos.
+- Tras cada pasada de estilos, la búsqueda de imágenes de los estilos y la de transiciones y animaciones solo miran
+  los elementos restilados (el documento entero tras una pasada completa o con más de 20 000), y las referencias de los
+  `<svg>` (`<use>`, `url(#...)`) se buscan en el índice de ids en vez de recorrer el documento en cada pintado. En los
+  primeros 30 s de un vídeo de YouTube el trabajo del hilo de la página fuera de JavaScript bajó en torno a un tercio
+  (perfil de muestreo); Chrome, en la misma carga: 2,4 s de scripts, 0,21 s de estilos y 0,18 s de layout.
 - Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
   basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
 - `getComputedStyle` recalcula los estilos pendientes sin forzar el layout, salvo para valores que dependen de él

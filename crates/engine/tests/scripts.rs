@@ -276,6 +276,28 @@ fn transition_declared_with_the_change() {
     assert_eq!(t.js("fin"), "height");
 }
 
+/// Cambiar la clase de un elemento en un documento grande solo revisa ese elemento al buscar
+/// imagenes de los estilos y transiciones: antes se recorria el documento entero tras cada pasada
+/// de estilos (en YouTube, casi en cada vuelta de la pagina).
+#[test]
+fn a_small_restyle_does_not_rescan_the_document() {
+    let mut t = Test::scripted();
+    let many: String = (0..2000).map(|i| format!("<div class=c{}>{i}</div>", i % 7)).collect();
+    t.load(&format!("<!DOCTYPE html><style>.on{{background-image:linear-gradient(red,blue);transition:opacity 1s}} div{{height:2px}}</style><body><p id=a>x</p>{many}"));
+    t.paint();
+    let (images, anims) = t.page.style_scans();
+    assert!(images > 2000 && anims > 2000, "la primera vez, todo: {images} {anims}");
+    t.js("a.className = 'on'");
+    t.paint();
+    let (images, anims) = t.page.style_scans();
+    assert!(images <= 10 && anims <= 10, "solo lo restilado: {images} imagenes, {anims} animaciones");
+    // Y lo que cambio sigue viendose: la transicion de `a` empieza.
+    t.js("a.style.opacity = '0.5'");
+    t.tick(100);
+    let o: f32 = t.style("a", "opacity").parse().unwrap_or(0.0);
+    assert!(o > 0.5 && o < 1.0, "a mitad de la transicion: {o}");
+}
+
 /// apple.com lee `getComputedStyle(...).getPropertyValue(...)` tras cambiar estilos en cada
 /// fotograma: leer un valor computado recalcula los estilos pero no fuerza el layout.
 #[test]

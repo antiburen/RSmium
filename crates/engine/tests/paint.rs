@@ -283,3 +283,19 @@ fn masks_keep_only_what_their_images_cover() {
     assert!(on(10, 90) && !on(2, 90));
     assert!(on(10, 110));
 }
+
+/// Las referencias de un `<svg>` (`<use>`, `url(#...)`) se buscan en el indice de ids del
+/// documento, no recorriendolo entero en cada pintado; un elemento HTML anterior con el mismo id
+/// no tapa al SVG.
+#[test]
+fn svg_references_use_the_id_index() {
+    let (_, p) = shot(
+        "<div id=icono style='height:20px'></div>
+         <svg width=0 height=0 style='position:absolute'><defs><symbol id=icono viewBox='0 0 10 10'><rect width=10 height=10 fill=red /></symbol>
+         <linearGradient id=azul><stop offset=0 stop-color=blue /><stop offset=1 stop-color=blue /></linearGradient></defs></svg>
+         <svg width=40 height=40 style='display:block'><use href='#icono' /></svg>
+         <svg width=40 height=40 style='display:block'><rect width=40 height=40 fill='url(#azul)' /></svg>",
+    );
+    px!(p, 20, 40, RED);
+    px!(p, 20, 80, BLUE);
+}

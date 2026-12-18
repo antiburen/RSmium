@@ -192,7 +192,7 @@ struct Renderer<'a> {
     shaper: &'a TextShaper,
     out: Builder,
     items: usize,
-    ids: HashMap<&'a str, NodeId>,
+    ids: Ids<'a>,
     /// Tamano del viewport mas cercano, para los porcentajes.
     view: (f32, f32),
     /// Pagina a la que pedir los archivos que se citen. `None` dentro de un archivo.
@@ -204,7 +204,7 @@ pub(crate) fn render(doc: &Document, styles: Option<(&StyleEngine, &Hidden)>, sh
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     // Las referencias pueden salir del propio SVG: los iconos se definen a menudo en otro.
     let refers = doc.descendants(node).any(|n| doc.element(n).is_some_and(|e| e.name == *"use" || e.attributes.iter().any(|a| a.value.contains("url("))));
-    let ids = if refers { ids_of(doc) } else { HashMap::new() };
+    let ids = if refers { Ids::Doc(doc) } else { Ids::None };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared };
     let st = r.state(node, &State::new(color));
@@ -301,15 +301,26 @@ pub(crate) fn load(bytes: &[u8], shaper: &TextShaper) -> Option<Standalone> {
     Some(Standalone { size, list })
 }
 
-/// Elementos SVG por su `id`.
-fn ids_of(doc: &Document) -> HashMap<&str, NodeId> {
-    let mut ids = HashMap::new();
-    for n in doc.descendants(doc.root()) {
-        if let Some(id) = doc.element(n).filter(|e| e.namespace == Namespace::Svg).and_then(|e| e.id()) {
-            ids.entry(id).or_insert(n);
+/// Elementos SVG del documento por su `id`: el primero en orden de documento.
+pub(crate) enum Ids<'a> {
+    None,
+    /// Se buscan en el indice de ids del documento cuando hacen falta. Antes se recorria el
+    /// documento entero por cada `<svg>` que se pintaba con referencias: en YouTube, decenas de
+    /// iconos con `<use>` en un documento de miles de nodos, en cada fotograma.
+    Doc(&'a Document),
+}
+
+impl Ids<'_> {
+    pub(crate) fn get(&self, id: &str) -> Option<NodeId> {
+        let Ids::Doc(doc) = self else { return None };
+        let svg = |n: NodeId| doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg);
+        match doc.element_by_id(id) {
+            Some(n) if svg(n) => Some(n),
+            // Un elemento HTML con el mismo id va antes: el SVG, si lo hay, esta mas adelante.
+            Some(_) => doc.descendants(doc.root()).find(|n| svg(*n) && doc.element(*n).and_then(|e| e.id()) == Some(id)),
+            None => None,
         }
     }
-    ids
 }
 
 impl<'a> Renderer<'a> {
@@ -485,7 +496,7 @@ impl<'a> Renderer<'a> {
     }
 
     fn href(&self, n: NodeId) -> Option<NodeId> {
-        self.ids.get(self.href_text(n)?.strip_prefix('#')?).copied()
+        self.ids.get(self.href_text(n)?.strip_prefix('#')?)
     }
 
     fn element(&mut self, n: NodeId, up: &State, depth: usize) {
@@ -586,11 +597,11 @@ impl<'a> Renderer<'a> {
                 shaper: self.shaper,
                 out: std::mem::take(&mut self.out),
                 items: self.items,
-                ids: ids_of(&sprite.doc),
+                ids: Ids::Doc(&sprite.doc),
                 view: self.view,
                 shared: None,
             };
-            if let Some(target) = r.ids.get(id).copied() {
+            if let Some(target) = r.ids.get(id) {
                 r.instance(target, st, size, depth);
             }
             (self.out, self.items) = (r.out, r.items);
@@ -696,8 +707,8 @@ impl<'a> Renderer<'a> {
         match i {
             Ink::None => None,
             Ink::Color(c) => solid(*c),
-            Ink::Ref(id, other) => match self.ids.get(&**id) {
-                Some(&n) => self.gradient(n, alpha, bounds),
+            Ink::Ref(id, other) => match self.ids.get(id) {
+                Some(n) => self.gradient(n, alpha, bounds),
                 None => other.and_then(solid),
             },
         }
@@ -785,7 +796,7 @@ impl<'a> Renderer<'a> {
 
     /// Recorte `url(#id)`, como un solo trazado.
     fn clip(&self, v: &str, target: NodeId, st: &State, depth: usize) -> Option<(Path, FillRule)> {
-        let c = *self.ids.get(&*reference_id(v)?)?;
+        let c = self.ids.get(&reference_id(v)?)?;
         self.doc.element(c).filter(|e| e.name == *"clipPath")?;
         let mut t = self.own_transform(c);
         if self.doc.attr(c, "clipPathUnits") == Some("objectBoundingBox") {

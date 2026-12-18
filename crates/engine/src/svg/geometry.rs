@@ -14,7 +14,6 @@ use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::path::Verb;
 use rsm_gfx::{Builder, Color, Path, Point, Rect, Transform};
 use rsm_text::TextShaper;
-use std::collections::HashMap;
 
 /// Tramos en que se parte cada curva para medirla.
 const STEPS_QUAD: usize = 16;
@@ -50,7 +49,7 @@ pub(crate) fn geometry(
     chain.reverse();
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     let color = styles.and_then(|s| s.style(chain[0])).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: HashMap::new(), view: viewport, shared: None };
+    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: super::Ids::None, view: viewport, shared: None };
     let mut st = State::new(color);
     for &a in &chain {
         st = r.state(a, &st);

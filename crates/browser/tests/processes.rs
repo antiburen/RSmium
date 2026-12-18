@@ -214,10 +214,14 @@ fn end_to_end_local_server() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Con la pagina ocupada la rueda desplaza animando: mas fotogramas que el salto de un solo paso
+/// de `prefers-reduced-motion` (1 o 2). Se cuentan los que llegan mientras el script sigue
+/// ocupado, no los de una ventana de tiempo: cuantos caben en la animacion depende de la carga
+/// de la maquina (con la CPU saturada salian de 6 a 8, tambien con el binario de hace dias).
 #[test]
 fn scrolling_does_not_wait_for_a_busy_script() {
     let frames = wheel_frames_while_busy(false);
-    assert!(frames >= 8, "{frames} fotogramas");
+    assert!(frames >= 3, "{frames} fotogramas");
 }
 
 #[test]
@@ -226,7 +230,8 @@ fn reduced_motion_scrolls_in_one_step() {
     assert!((1..=2).contains(&frames), "{frames} fotogramas");
 }
 
-/// Fotogramas que produce una muesca de rueda mientras un script bloquea la pagina.
+/// Fotogramas que produce una muesca de rueda mientras un script bloquea la pagina: los que
+/// llegan antes de que el script termine.
 fn wheel_frames_while_busy(reduced_motion: bool) -> u32 {
     use rsm_protocol::{InputEvent, Modifiers, MouseButton};
     let (port, _log) = server();
@@ -248,16 +253,13 @@ fn wheel_frames_while_busy(reduced_motion: bool) -> u32 {
     let before = p.content(page).expect("contenido").data.to_vec();
     // Con la pagina ocupada, la rueda mueve el documento, y con muchos pasos.
     p.input(page, InputEvent::Wheel { x: 100, y: 100, dx: 0.0, dy: -3.0, precise: false, mods: Modifiers::default() });
-    let mut frames = 0;
-    let evs = pump_until(&mut p, Duration::from_millis(900), |e| {
-        frames += u32::from(matches!(e, PageEvent::Frame { .. }));
-        false
-    });
-    assert!(!evs.iter().any(title("libre")), "el script ya habia terminado");
+    // El plazo solo protege de un cuelgue: se espera al aviso del script.
+    let evs = pump_until(&mut p, Duration::from_secs(30), title("libre"));
+    let end = evs.iter().position(title("libre"));
+    assert!(end.is_some(), "{evs:?}");
+    let frames = evs[..end.unwrap_or(0)].iter().filter(|e| matches!(e, PageEvent::Frame { .. })).count() as u32;
+    assert!(frames > 0, "ningun fotograma mientras el script estaba ocupado");
     assert_ne!(before[..], p.content(page).expect("contenido").data[..]);
-    // Al terminar, la pagina sabe donde quedo.
-    let evs = pump_until(&mut p, Duration::from_secs(10), title("libre"));
-    assert!(evs.iter().any(title("libre")), "{evs:?}");
     p.close_page(page);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     frames

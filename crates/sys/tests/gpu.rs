@@ -178,11 +178,16 @@ fn presents_texture_in_own_window() {
     .unwrap();
     el.kill_timer(timer);
     assert_eq!(frames, 10);
-    // La captura de DWM incluye lo que compone DirectComposition: el centro del patron escalado.
-    let img = win.capture().unwrap();
-    let c = img.pixels[(img.height / 2 * img.width + img.width / 2) as usize];
-    println!("captura {}x{}, centro 0x{c:08x}", img.width, img.height);
-    assert!(c & 0xFF > 0xC0 && (c >> 8) & 0xFF > 0x80, "no se ve la textura: 0x{c:08x}");
+    // Lo presentado, leido de la cadena de intercambio: no depende de que la ventana se vea (una
+    // captura de DWM no la ve si otra ventana la tapa). El centro del patron escalado.
+    let shown = presenter.presented().unwrap();
+    let (sw, sh) = (shown.width(), shown.height());
+    let px = dev.read_back(&shown).unwrap();
+    let o = ((sh / 2 * sw + sw / 2) * 4) as usize;
+    let c = u32::from_le_bytes([px[o], px[o + 1], px[o + 2], px[o + 3]]);
+    println!("presentado {sw}x{sh}, centro 0x{c:08x}");
+    assert!(c & 0xFF > 0xC0 && (c >> 8) & 0xFF > 0x80, "no se presento la textura: 0x{c:08x}");
+    drop(shown);
     assert!(dev.removed_reason().is_none());
     drop(presenter);
     drop(win);
