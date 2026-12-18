@@ -84,6 +84,14 @@ pub const SUITES: &[Suite] = &[
         leer: leer_solo_genericas,
     },
     Suite {
+        nombre: "wasm-spec",
+        variable: "RSM_WASM_SPEC_DIR",
+        descripcion: "suite oficial de WebAssembly (`test/core` y `test/legacy` de WebAssembly/spec): asertos superados; la cifra la dan lineas `SUITE`",
+        argumentos: &["run", "--locked", "-q", "--release", "-p", "rsm-wasm", "--example", "wast", "--", "{dir}"],
+        carpetas_wpt: false,
+        leer: leer_solo_genericas,
+    },
+    Suite {
         nombre: "codec-vp9",
         variable: "RSM_VP9_VECTORES",
         descripcion: "vectores oficiales de VP9 perfil 0: `vectores` conformes bit a bit; la cifra la dan lineas `SUITE`",

@@ -34,7 +34,8 @@ Ninguna. `#![forbid(unsafe_code)]`.
 - `cargo x historial`: tendencias del historial de pruebas (`<CARGO_TARGET_DIR>/rsm-xtask/historial.jsonl`,
   JSON por lineas propio, fuera del repositorio): los mas lentos y los que fallan o son inestables.
 - `cargo x suites [--solo s] [--salida f] [--exigir]`: suites externas comparadas con `pruebas/minimos.txt`.
-  Carpetas: `RSM_TEST262_DIR`, `RSM_WPT_DIR`, `RSM_HTML5LIB_DIR`, `WEBGL_CTS_DIR` (`sdk/tests` de Khronos). `cargo x minimos comparar <resultados>`.
+  Carpetas: `RSM_TEST262_DIR`, `RSM_WPT_DIR`, `RSM_HTML5LIB_DIR`, `WEBGL_CTS_DIR` (`sdk/tests` de Khronos),
+  `RSM_WASM_SPEC_DIR` (raiz de `WebAssembly/spec`). `cargo x minimos comparar <resultados>`.
 - `cargo x presupuestos [--solo binario|ram] [--salida f]`: compila `rsmium` en release con el mapa del
   enlazador (`/MAP`, solo se reenlaza el ejecutable) y mide su tamano y lo que aporta cada crate; abre el
   navegador en modo de prueba en cada pagina de `pruebas/paginas/` (servidas en 127.0.0.1) y mide la memoria
