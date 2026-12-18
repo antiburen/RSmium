@@ -23,25 +23,7 @@ pub enum Host {
 }
 
 pub(crate) fn is_forbidden_host_code_point(c: char) -> bool {
-    matches!(
-        c,
-        '\0' | '\t'
-            | '\n'
-            | '\r'
-            | ' '
-            | '#'
-            | '/'
-            | ':'
-            | '<'
-            | '>'
-            | '?'
-            | '@'
-            | '['
-            | '\\'
-            | ']'
-            | '^'
-            | '|'
-    )
+    matches!(c, '\0' | '\t' | '\n' | '\r' | ' ' | '#' | '/' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '^' | '|')
 }
 
 fn is_forbidden_domain_code_point(c: char) -> bool {
@@ -52,9 +34,7 @@ impl Host {
     /// Analizador de hosts. `is_opaque` es "url no es especial".
     pub fn parse(input: &str, is_opaque: bool) -> Result<Host, ParseError> {
         if let Some(rest) = input.strip_prefix('[') {
-            let inner = rest
-                .strip_suffix(']')
-                .ok_or(ParseError::InvalidIpv6Address)?;
+            let inner = rest.strip_suffix(']').ok_or(ParseError::InvalidIpv6Address)?;
             return parse_ipv6(inner).map(Host::Ipv6);
         }
         if is_opaque {
@@ -119,9 +99,7 @@ fn parse_opaque(input: &str) -> Result<Host, ParseError> {
     if input.is_empty() {
         return Ok(Host::Empty);
     }
-    Ok(Host::Opaque(percent::utf8_percent_encode(
-        input, C0_CONTROL,
-    )))
+    Ok(Host::Opaque(percent::utf8_percent_encode(input, C0_CONTROL)))
 }
 
 fn ends_in_a_number(input: &str) -> bool {
@@ -139,10 +117,7 @@ fn ends_in_a_number(input: &str) -> bool {
         return true;
     }
     let b = last.as_bytes();
-    b.len() >= 2
-        && b[0] == b'0'
-        && (b[1] == b'x' || b[1] == b'X')
-        && b[2..].iter().all(u8::is_ascii_hexdigit)
+    b.len() >= 2 && b[0] == b'0' && (b[1] == b'x' || b[1] == b'X') && b[2..].iter().all(u8::is_ascii_hexdigit)
 }
 
 /// Numero IPv4; valores enormes se saturan (y luego fallan por rango).
@@ -165,9 +140,7 @@ fn parse_ipv4_number(mut input: &str) -> Option<u64> {
     let mut v: u64 = 0;
     for c in input.chars() {
         let d = c.to_digit(radix)?;
-        v = v
-            .saturating_mul(u64::from(radix))
-            .saturating_add(u64::from(d));
+        v = v.saturating_mul(u64::from(radix)).saturating_add(u64::from(d));
     }
     Some(v)
 }
@@ -356,9 +329,7 @@ mod tests {
     use super::*;
 
     fn h(s: &str) -> String {
-        Host::parse(s, false)
-            .map(|h| h.to_string())
-            .unwrap_or_else(|_| "ERR".into())
+        Host::parse(s, false).map(|h| h.to_string()).unwrap_or_else(|_| "ERR".into())
     }
 
     #[test]

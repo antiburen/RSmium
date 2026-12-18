@@ -243,3 +243,33 @@ fn pseudo_random_never_panics() {
         }
     }
 }
+
+#[test]
+fn query_in_document_encoding() {
+    // Un codificador de prueba: 'é' -> 0xE9 (como windows-1252) y error en lo demas no ASCII.
+    let enc = |s: &str, sink: &mut dyn FnMut(&[u8], Option<u32>)| {
+        let mut out = Vec::new();
+        for c in s.chars() {
+            match c {
+                'é' => out.push(0xE9),
+                c if c.is_ascii() => out.push(c as u8),
+                c => sink(&std::mem::take(&mut out), Some(u32::from(c))),
+            }
+        }
+        sink(&out, None);
+    };
+    let base = Url::parse("http://example.com/").unwrap();
+    let u = Url::parse_with_base_encoded("/p?q=é€ x#é", Some(&base), &enc).unwrap();
+    assert_eq!(u.as_str(), "http://example.com/p?q=%E9%26%238364%3B%20x#%C3%A9");
+    // El camino y el fragmento siguen en UTF-8; las URL no especiales y ws: tambien en la consulta.
+    let u = Url::parse_with_base_encoded("/é?é", Some(&base), &enc).unwrap();
+    assert_eq!(u.as_str(), "http://example.com/%C3%A9?%E9");
+    assert_eq!(Url::parse_with_base_encoded("foo:x?é", None, &enc).unwrap().as_str(), "foo:x?%C3%A9");
+    assert_eq!(Url::parse_with_base_encoded("ws://h/?é", None, &enc).unwrap().as_str(), "ws://h/?%C3%A9");
+    assert_eq!(Url::parse_with_base_encoded("wss://h/?é", None, &enc).unwrap().as_str(), "wss://h/?%C3%A9");
+    // Formularios.
+    let s = rsm_url::form_urlencoded::serialize_encoded([("a b", "é€"), ("x", "")], &enc);
+    assert_eq!(s, "a+b=%E9%26%238364%3B&x=");
+    let s = rsm_url::form_urlencoded::serialize_encoded([("&#1; +", "")], &enc);
+    assert_eq!(s, "%26%231%3B+%2B=");
+}

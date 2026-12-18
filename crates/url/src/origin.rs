@@ -83,18 +83,7 @@ impl Origin {
     pub fn same_site(&self, other: &Origin) -> bool {
         match (self, other) {
             (Origin::Opaque(a), Origin::Opaque(b)) => a == b,
-            (
-                Origin::Tuple {
-                    scheme: sa,
-                    host: ha,
-                    ..
-                },
-                Origin::Tuple {
-                    scheme: sb,
-                    host: hb,
-                    ..
-                },
-            ) => sa == sb && hosts_same_site(ha, hb),
+            (Origin::Tuple { scheme: sa, host: ha, .. }, Origin::Tuple { scheme: sb, host: hb, .. }) => sa == sb && hosts_same_site(ha, hb),
             _ => false,
         }
     }
@@ -103,9 +92,7 @@ impl Origin {
     pub fn same_site_schemeless(&self, other: &Origin) -> bool {
         match (self, other) {
             (Origin::Opaque(a), Origin::Opaque(b)) => a == b,
-            (Origin::Tuple { host: ha, .. }, Origin::Tuple { host: hb, .. }) => {
-                hosts_same_site(ha, hb)
-            }
+            (Origin::Tuple { host: ha, .. }, Origin::Tuple { host: hb, .. }) => hosts_same_site(ha, hb),
             _ => false,
         }
     }
@@ -119,9 +106,7 @@ impl Origin {
     pub fn is_potentially_trustworthy(&self) -> bool {
         match self {
             Origin::Opaque(_) => false,
-            Origin::Tuple { scheme, host, .. } => {
-                matches!(scheme.as_str(), "https" | "wss" | "file") || is_loopback_host(host)
-            }
+            Origin::Tuple { scheme, host, .. } => matches!(scheme.as_str(), "https" | "wss" | "file") || is_loopback_host(host),
         }
     }
 
@@ -181,10 +166,7 @@ impl Site {
                     Some(rd) => Host::Domain(rd.to_string()),
                     None => host.clone(),
                 };
-                Site(SiteInner::Tuple {
-                    scheme: scheme.clone(),
-                    host,
-                })
+                Site(SiteInner::Tuple { scheme: scheme.clone(), host })
             }
         }
     }
@@ -237,20 +219,11 @@ mod tests {
 
     #[test]
     fn serialization() {
-        assert_eq!(
-            o("https://example.com:443/a").serialize(),
-            "https://example.com"
-        );
-        assert_eq!(
-            o("http://example.com:8080/a").serialize(),
-            "http://example.com:8080"
-        );
+        assert_eq!(o("https://example.com:443/a").serialize(), "https://example.com");
+        assert_eq!(o("http://example.com:8080/a").serialize(), "http://example.com:8080");
         assert_eq!(o("http://[::1]/").serialize(), "http://[::1]");
         assert_eq!(o("data:text/plain,a").serialize(), "null");
-        assert_eq!(
-            o("blob:https://a.example/uuid").serialize(),
-            "https://a.example"
-        );
+        assert_eq!(o("blob:https://a.example/uuid").serialize(), "https://a.example");
         let a = Origin::new_opaque();
         assert_ne!(a, Origin::new_opaque());
         assert!(a.same_origin(&a.clone()));
@@ -271,23 +244,11 @@ mod tests {
 
     #[test]
     fn sites() {
-        assert_eq!(
-            o("https://www.example.co.uk/x").site().serialize(),
-            "https://example.co.uk"
-        );
-        assert_eq!(
-            o("http://localhost:3000").site().serialize(),
-            "http://localhost"
-        );
-        assert_eq!(
-            o("https://192.168.0.1").site().serialize(),
-            "https://192.168.0.1"
-        );
+        assert_eq!(o("https://www.example.co.uk/x").site().serialize(), "https://example.co.uk");
+        assert_eq!(o("http://localhost:3000").site().serialize(), "http://localhost");
+        assert_eq!(o("https://192.168.0.1").site().serialize(), "https://192.168.0.1");
         assert!(o("data:,x").site().is_opaque());
-        assert_eq!(
-            Site::from_url(&Url::parse("https://a.b.example.org/").unwrap()).to_string(),
-            "https://example.org"
-        );
+        assert_eq!(Site::from_url(&Url::parse("https://a.b.example.org/").unwrap()).to_string(), "https://example.org");
     }
 
     #[test]
@@ -299,15 +260,7 @@ mod tests {
         assert!(o("http://[::1]").is_potentially_trustworthy());
         assert!(!o("http://a.com").is_potentially_trustworthy());
         assert!(!o("data:,a").is_potentially_trustworthy());
-        assert!(
-            Url::parse("about:blank")
-                .unwrap()
-                .is_potentially_trustworthy()
-        );
-        assert!(
-            Url::parse("file:///c:/x")
-                .unwrap()
-                .is_potentially_trustworthy()
-        );
+        assert!(Url::parse("about:blank").unwrap().is_potentially_trustworthy());
+        assert!(Url::parse("file:///c:/x").unwrap().is_potentially_trustworthy());
     }
 }

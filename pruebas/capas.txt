@@ -9,6 +9,7 @@
 crate rsm-sys        0
 crate rsm-codec      0
 crate rsm-url        0
+crate rsm-encoding   0
 crate rsm-dom        0
 crate rsm-js         0
 crate rsm-media      0
@@ -19,7 +20,7 @@ crate rsm-xtask      0
 
 # Capa 1: red, analizadores y decodificadores.
 crate rsm-net        1  rsm-sys rsm-codec rsm-url
-crate rsm-html       1  rsm-dom
+crate rsm-html       1  rsm-dom rsm-encoding
 crate rsm-css        1  rsm-dom
 crate rsm-image      1  rsm-codec
 crate rsm-idb        1  rsm-codec

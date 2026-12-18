@@ -6,7 +6,7 @@ anota sus cambios en el archivo de su area; un area nueva es un archivo nuevo en
 - Aplicacion e interfaz: [rsmium](estado/rsmium.md), [contrasenas y autorrelleno](estado/contrasenas.md),
   [marcos](estado/marcos.md), [IndexedDB](estado/indexeddb.md), [WebGL](estado/webgl.md), [medios](estado/medios.md)
 - Motor: [engine](estado/engine.md), [webapi](estado/webapi.md), [js](estado/js.md), [layout](estado/layout.md),
-  [css](estado/css.md), [html](estado/html.md), [dom](estado/dom.md)
+  [css](estado/css.md), [html](estado/html.md), [encoding](estado/encoding.md), [dom](estado/dom.md)
 - Graficos y texto: [gfx](estado/gfx.md), [text](estado/text.md), [image](estado/image.md)
 - Red y sistema: [net](estado/net.md), [url](estado/url.md), [codec](estado/codec.md), [sys](estado/sys.md),
   [protocol](estado/protocol.md)

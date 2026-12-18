@@ -43,11 +43,7 @@ fn digit_value(b: u8) -> Option<u32> {
 
 fn digit_char(d: u32) -> char {
     // d < 36 por construccion.
-    if d < 26 {
-        char::from(b'a' + d as u8)
-    } else {
-        char::from(b'0' + (d - 26) as u8)
-    }
+    if d < 26 { char::from(b'a' + d as u8) } else { char::from(b'0' + (d - 26) as u8) }
 }
 
 /// Decodifica una etiqueta Punycode (sin el prefijo `xn--`).
@@ -170,15 +166,9 @@ mod tests {
     fn rfc_samples() {
         assert_eq!(enc("b\u{fc}cher"), "bcher-kva");
         assert_eq!(enc("m\u{fc}nchen"), "mnchen-3ya");
-        assert_eq!(
-            enc("\u{4ed6}\u{4eec}\u{4e3a}\u{4ec0}\u{4e48}\u{4e0d}\u{8bf4}\u{4e2d}\u{6587}"),
-            "ihqwcrb4cv8a8dqg056pqjye"
-        );
+        assert_eq!(enc("\u{4ed6}\u{4eec}\u{4e3a}\u{4ec0}\u{4e48}\u{4e0d}\u{8bf4}\u{4e2d}\u{6587}"), "ihqwcrb4cv8a8dqg056pqjye");
         assert_eq!(dec("bcher-kva").as_deref(), Some("b\u{fc}cher"));
-        assert_eq!(
-            dec("ihqwcrb4cv8a8dqg056pqjye").as_deref(),
-            Some("\u{4ed6}\u{4eec}\u{4e3a}\u{4ec0}\u{4e48}\u{4e0d}\u{8bf4}\u{4e2d}\u{6587}")
-        );
+        assert_eq!(dec("ihqwcrb4cv8a8dqg056pqjye").as_deref(), Some("\u{4ed6}\u{4eec}\u{4e3a}\u{4ec0}\u{4e48}\u{4e0d}\u{8bf4}\u{4e2d}\u{6587}"));
         assert_eq!(enc("abc"), "abc-");
         assert_eq!(dec("abc-").as_deref(), Some("abc"));
         assert_eq!(dec("").as_deref(), Some(""));

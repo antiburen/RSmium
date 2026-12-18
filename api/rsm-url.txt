@@ -50,6 +50,7 @@ Url:: fn join(&self, input: &str) -> Result<Url, ParseError>
 Url:: fn origin(&self) -> Origin
 Url:: fn parse(input: &str) -> Result<Url, ParseError>
 Url:: fn parse_with_base(input: &str, base: Option<&Url>) -> Result<Url, ParseError>
+Url:: fn parse_with_base_encoded(input: &str, base: Option<&Url>, encode: crate::QueryEncoder<'_>) -> Result<Url, ParseError>
 Url:: fn password(&self) -> &str
 Url:: fn path(&self) -> &str
 Url:: fn path_and_query(&self) -> &str
@@ -160,6 +161,8 @@ search_params: struct UrlSearchParams
 search_params::form_urlencoded: fn byte_serialize(input: &str, out: &mut String)
 search_params::form_urlencoded: fn parse(input: &[u8]) -> Vec<(String, String)>
 search_params::form_urlencoded: fn serialize<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> String
+search_params::form_urlencoded: fn serialize_encoded<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>, encode: crate::QueryEncoder<'_>) -> String
+type QueryEncoder<'a> = &'a dyn Fn(&str, &mut dyn FnMut(&[u8], Option<u32>))
 url: struct Url
 use host::Host
 use origin::{Origin, Site}

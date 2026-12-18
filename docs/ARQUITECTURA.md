@@ -105,9 +105,10 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | sys | - | Win32: ventanas, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 y DirectComposition (`docs/GPU.md`); SIMD seguro (`simd`) |
 | codec | - | inflate, gzip, zlib, brotli, checksums, base64 |
 | url | - | URL Standard, origenes, sitio registrable |
+| encoding | - | Encoding Standard: codificaciones, BOM, prescan y deteccion |
 | net | sys, codec, url | HTTP/1.1 y HTTP/2, cookies, cache, HSTS |
 | dom | - | arbol en arena |
-| html | dom | tokenizador y construccion del arbol |
+| html | dom, encoding | tokenizador y construccion del arbol |
 | css | dom | parser, selectores, cascada, valores computados |
 | js | - | parser, bytecode, VM y GC, sin conocer el DOM |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |

@@ -23,6 +23,30 @@ pub use parser::{default_port, is_special_scheme};
 pub use search_params::{UrlSearchParams, form_urlencoded};
 pub use url::Url;
 
+/// Codifica texto en la codificacion de un documento, para la consulta de una URL o un formulario
+/// ("encode or fail" del Encoding Standard). Llama a la funcion que recibe con cada tramo de bytes
+/// y, si un caracter no se puede codificar, con su punto de codigo (que la URL escribe como
+/// `%26%23NNNN%3B`). Lo da quien conoce las codificaciones (`rsm-encoding`).
+pub type QueryEncoder<'a> = &'a dyn Fn(&str, &mut dyn FnMut(&[u8], Option<u32>));
+
+/// "Percent-encode after encoding": `input` codificado con `encode` y con `%` segun `set`.
+pub(crate) fn percent_encode_after_encoding(input: &str, encode: QueryEncoder<'_>, set: &percent::AsciiSet, space_as_plus: bool, out: &mut String) {
+    encode(input, &mut |bytes, error| {
+        for chunk in bytes.split_inclusive(|&b| space_as_plus && b == b' ') {
+            match chunk.split_last() {
+                Some((b' ', rest)) if space_as_plus => {
+                    percent::percent_encode_into(rest, set, out);
+                    out.push('+');
+                }
+                _ => percent::percent_encode_into(chunk, set, out),
+            }
+        }
+        if let Some(cp) = error {
+            out.push_str(&format!("%26%23{cp}%3B"));
+        }
+    });
+}
+
 /// Longitud maxima, en bytes, de una cadena que se analiza como URL (como Chromium: 2 MiB).
 pub const MAX_INPUT_LEN: usize = 2 * 1024 * 1024;
 

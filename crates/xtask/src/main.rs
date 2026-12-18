@@ -9,6 +9,7 @@ mod alcance;
 mod api;
 mod archivos;
 mod capas;
+mod codificaciones;
 mod comprobar;
 mod corredor;
 mod diff;
@@ -80,6 +81,11 @@ cargo x <orden>
 
   formato-pendiente [--crear]
       Quita de pruebas/formato-pendiente.txt los archivos que ya tienen formato.
+
+  codificaciones <carpeta> [--comprobar]
+      Genera los datos de rsm-encoding (crates/encoding/src/tables.rs y data/indices.bin) a partir de
+      encodings.json e index-*.txt del Encoding Standard descargados en <carpeta>. Con --comprobar
+      no escribe: falla si los del repositorio no coinciden.
 ";
 
 fn main() -> ExitCode {
@@ -124,6 +130,7 @@ fn main() -> ExitCode {
             print!("{}", historial::informe(&historial::leer(&raiz)));
             true
         }
+        Some("codificaciones") => codificaciones::ejecutar(&raiz, args.get(1), tiene("--comprobar")),
         Some("formato-pendiente") => comprobar::formato_pendiente(&raiz, tiene("--crear")),
         Some("ayuda" | "--help" | "-h") => {
             print!("{AYUDA}");

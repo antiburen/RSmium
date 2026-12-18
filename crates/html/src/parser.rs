@@ -2,13 +2,18 @@
 
 use rsm_dom::{Document, NodeId};
 
-use crate::encoding::{prescan, sniff_bom, Decoder, Encoding};
+use crate::encoding::{detect, prescan, sniff_bom, Decoder, Detection, Encoding};
 use crate::input::Input;
 use crate::tokenizer::{Run, Tokenizer};
 use crate::tree_builder::{Notification, TreeBuilder};
 
 /// Bytes que se esperan antes de decidir la codificacion sin informacion externa.
 const SNIFF_BYTES: usize = 1024;
+/// Con deteccion por el contenido y sin BOM, cabecera ni `<meta>`, se espera a tener al menos
+/// estos bytes no ASCII...
+const DETECT_HIGH_BYTES: usize = 64;
+/// ...o, como mucho, estos bytes.
+const DETECT_MAX_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ParserOptions {
@@ -18,8 +23,11 @@ pub struct ParserOptions {
     pub iframe_srcdoc: bool,
     /// Generar avisos de elementos insertados y cerrados.
     pub notifications: bool,
-    /// Codificacion si no hay BOM, cabecera ni `<meta>`.
+    /// Codificacion si no hay BOM, cabecera ni `<meta>` (ni deteccion que acierte).
     pub fallback_encoding: Encoding,
+    /// Deteccion por el contenido antes de caer en `fallback_encoding` (como Chrome). Sin ella,
+    /// se usa directamente.
+    pub detection: Option<Detection>,
 }
 
 impl Default for ParserOptions {
@@ -29,6 +37,7 @@ impl Default for ParserOptions {
             iframe_srcdoc: false,
             notifications: true,
             fallback_encoding: Encoding::Windows1252,
+            detection: None,
         }
     }
 }
@@ -66,6 +75,7 @@ pub struct Parser {
     input: Input,
     bytes: Bytes,
     fallback: Encoding,
+    detection: Option<Detection>,
     done: bool,
 }
 
@@ -82,6 +92,7 @@ impl Parser {
             input: Input::new(),
             bytes: Bytes::Text,
             fallback: opts.fallback_encoding,
+            detection: opts.detection,
             done: false,
         }
     }
@@ -146,7 +157,7 @@ impl Parser {
             Bytes::Sniffing { buf, transport } => {
                 buf.extend_from_slice(bytes);
                 let ready = buf.len() >= SNIFF_BYTES || (transport.is_some() && buf.len() >= 3);
-                if ready {
+                if ready && !self.wait_for_detection() {
                     self.decide(false);
                 }
             }
@@ -175,6 +186,16 @@ impl Parser {
         self.input.finish();
     }
 
+    /// Sin BOM, cabecera ni `<meta>`, la deteccion quiere ver mas texto no ASCII.
+    fn wait_for_detection(&self) -> bool {
+        let Bytes::Sniffing { buf, transport: None } = &self.bytes else { return false };
+        if self.detection.is_none() || buf.len() >= DETECT_MAX_BYTES || sniff_bom(buf).is_some() {
+            return false;
+        }
+        let high = buf.iter().filter(|&&b| b >= 0x80).count();
+        high < DETECT_HIGH_BYTES && prescan(&buf[..buf.len().min(SNIFF_BYTES)]).is_none()
+    }
+
     fn decide(&mut self, last: bool) {
         let Bytes::Sniffing { buf, transport } = &mut self.bytes else { return };
         let buf = std::mem::take(buf);
@@ -183,6 +204,8 @@ impl Parser {
         } else if let Some(e) = *transport {
             (e, 0, true)
         } else if let Some(e) = prescan(&buf[..buf.len().min(SNIFF_BYTES)]) {
+            (e, 0, false)
+        } else if let Some(e) = self.detection.and_then(|d| detect(&buf, last, d)) {
             (e, 0, false)
         } else {
             (self.fallback, 0, false)

@@ -126,10 +126,7 @@ fn is_normalized_windows_drive_letter(s: &str) -> bool {
 }
 
 fn starts_with_windows_drive_letter(s: &[char]) -> bool {
-    s.len() >= 2
-        && s[0].is_ascii_alphabetic()
-        && (s[1] == ':' || s[1] == '|')
-        && (s.len() == 2 || matches!(s[2], '/' | '\\' | '?' | '#'))
+    s.len() >= 2 && s[0].is_ascii_alphabetic() && (s[1] == ':' || s[1] == '|') && (s.len() == 2 || matches!(s[2], '/' | '\\' | '?' | '#'))
 }
 
 fn is_single_dot(s: &str) -> bool {
@@ -137,10 +134,7 @@ fn is_single_dot(s: &str) -> bool {
 }
 
 fn is_double_dot(s: &str) -> bool {
-    matches!(
-        s.to_ascii_lowercase().as_str(),
-        ".." | ".%2e" | "%2e." | "%2e%2e"
-    )
+    matches!(s.to_ascii_lowercase().as_str(), ".." | ".%2e" | "%2e." | "%2e%2e")
 }
 
 fn push_encoded(out: &mut String, c: char, set: &AsciiSet) {
@@ -151,21 +145,22 @@ fn push_encoded(out: &mut String, c: char, set: &AsciiSet) {
 /// Analizador basico. Sin `state_override` el registro debe venir vacio.
 /// Devuelve `Err` en los casos que el estandar llama "failure"; con `state_override`
 /// los cambios hechos antes del fallo se conservan, como exige el estandar.
-pub(crate) fn basic_parse(
+pub(crate) fn basic_parse(raw: &str, base: Option<&Record>, url: &mut Record, state_override: Option<State>) -> Result<(), ParseError> {
+    basic_parse_encoded(raw, base, url, state_override, None)
+}
+
+/// Como [`basic_parse`], con la codificacion del documento para la consulta: `encode` pasa el
+/// texto a bytes (con `&#NNNN;` para lo que no se puede codificar). Solo se usa en URL especiales
+/// que no son `ws:` ni `wss:`; las demas van siempre en UTF-8.
+pub(crate) fn basic_parse_encoded(
     raw: &str,
     base: Option<&Record>,
     url: &mut Record,
     state_override: Option<State>,
+    encode: Option<crate::QueryEncoder<'_>>,
 ) -> Result<(), ParseError> {
-    let trimmed = if state_override.is_none() {
-        raw.trim_matches(|c: char| c <= ' ')
-    } else {
-        raw
-    };
-    let input: Vec<char> = trimmed
-        .chars()
-        .filter(|&c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect();
+    let trimmed = if state_override.is_none() { raw.trim_matches(|c: char| c <= ' ') } else { raw };
+    let input: Vec<char> = trimmed.chars().filter(|&c| !matches!(c, '\t' | '\n' | '\r')).collect();
     let len = input.len() as isize;
     let mut state = state_override.unwrap_or(State::SchemeStart);
     let mut buffer = String::new();
@@ -176,14 +171,9 @@ pub(crate) fn basic_parse(
     let ov = state_override.is_some();
 
     loop {
-        let c: Option<char> = if pointer >= 0 && pointer < len {
-            Some(input[pointer as usize])
-        } else {
-            None
-        };
+        let c: Option<char> = if pointer >= 0 && pointer < len { Some(input[pointer as usize]) } else { None };
         let inp: &[char] = &input;
-        let remaining =
-            move |n: usize| -> Option<char> { inp.get((pointer + 1) as usize + n).copied() };
+        let remaining = move |n: usize| -> Option<char> { inp.get((pointer + 1) as usize + n).copied() };
         let rest = move || -> &[char] {
             let p = (pointer.max(0) as usize).min(inp.len());
             &inp[p..]
@@ -201,9 +191,7 @@ pub(crate) fn basic_parse(
                 }
             }
             State::Scheme => {
-                if let Some(ch) =
-                    c.filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
-                {
+                if let Some(ch) = c.filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')) {
                     buffer.push(ch.to_ascii_lowercase());
                 } else if c == Some(':') {
                     if ov {
@@ -358,9 +346,7 @@ pub(crate) fn basic_parse(
                         }
                     }
                     buffer.clear();
-                } else if matches!(c, None | Some('/' | '?' | '#'))
-                    || (url.is_special() && c == Some('\\'))
-                {
+                } else if matches!(c, None | Some('/' | '?' | '#')) || (url.is_special() && c == Some('\\')) {
                     if at_sign_seen && buffer.is_empty() {
                         return Err(ParseError::HostMissing);
                     }
@@ -386,14 +372,9 @@ pub(crate) fn basic_parse(
                     url.host = Some(host);
                     buffer.clear();
                     state = State::Port;
-                } else if matches!(c, None | Some('/' | '?' | '#'))
-                    || (url.is_special() && c == Some('\\'))
-                {
+                } else if matches!(c, None | Some('/' | '?' | '#')) || (url.is_special() && c == Some('\\')) {
                     pointer -= 1;
-                    if buffer.is_empty()
-                        && (url.is_special()
-                            || (ov && (url.includes_credentials() || url.port.is_some())))
-                    {
+                    if buffer.is_empty() && (url.is_special() || (ov && (url.includes_credentials() || url.port.is_some()))) {
                         return Err(ParseError::HostMissing);
                     }
                     let host = Host::parse(&buffer, !url.is_special())?;
@@ -416,10 +397,7 @@ pub(crate) fn basic_parse(
             State::Port => {
                 if let Some(ch) = c.filter(char::is_ascii_digit) {
                     buffer.push(ch);
-                } else if matches!(c, None | Some('/' | '?' | '#'))
-                    || (url.is_special() && c == Some('\\'))
-                    || ov
-                {
+                } else if matches!(c, None | Some('/' | '?' | '#')) || (url.is_special() && c == Some('\\')) || ov {
                     if !buffer.is_empty() {
                         let mut port: u32 = 0;
                         for d in buffer.bytes() {
@@ -429,11 +407,7 @@ pub(crate) fn basic_parse(
                             }
                         }
                         let port = port as u16;
-                        url.port = if default_port(&url.scheme) == Some(port) {
-                            None
-                        } else {
-                            Some(port)
-                        };
+                        url.port = if default_port(&url.scheme) == Some(port) { None } else { Some(port) };
                         buffer.clear();
                     }
                     if ov {
@@ -553,10 +527,7 @@ pub(crate) fn basic_parse(
                     } else if is_single_dot(&buffer) && !slash {
                         url.push_segment(String::new());
                     } else if !is_single_dot(&buffer) {
-                        if url.scheme == "file"
-                            && matches!(&url.path, Path::List(l) if l.is_empty())
-                            && is_windows_drive_letter(&buffer)
-                        {
+                        if url.scheme == "file" && matches!(&url.path, Path::List(l) if l.is_empty()) && is_windows_drive_letter(&buffer) {
                             buffer.replace_range(1..2, ":");
                         }
                         let seg = std::mem::take(&mut buffer);
@@ -598,13 +569,13 @@ pub(crate) fn basic_parse(
             }
             State::Query => {
                 if (!ov && c == Some('#')) || c.is_none() {
-                    let set = if url.is_special() {
-                        SPECIAL_QUERY
-                    } else {
-                        QUERY
-                    };
+                    let set = if url.is_special() { SPECIAL_QUERY } else { QUERY };
+                    let legacy = encode.filter(|_| url.is_special() && !matches!(url.scheme.as_str(), "ws" | "wss"));
                     let q = url.query.get_or_insert_with(String::new);
-                    percent::percent_encode_into(buffer.as_bytes(), set, q);
+                    match legacy {
+                        Some(f) => crate::percent_encode_after_encoding(&buffer, f, set, false, q),
+                        None => percent::percent_encode_into(buffer.as_bytes(), set, q),
+                    }
                     buffer.clear();
                     if c == Some('#') {
                         url.fragment = Some(String::new());
