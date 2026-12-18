@@ -212,15 +212,27 @@ pub fn probar(raiz: &Path, nombre: &str, seleccion: &[String], tocados: &BTreeSe
                 let mut siempre = false;
                 for n in &nombres {
                     let extra: Vec<String> = n.iter().flat_map(|n| ["--exact".to_string(), n.clone()]).collect();
-                    let pasa =
-                        (0..ejecucion::REPETICIONES_AISLADAS).filter(|_| ejecutar_binario(&t, &extra, if t.procesos { Some(1) } else { None }).ok).count();
                     let que = n.as_deref().unwrap_or("(el binario entero)");
+                    // La salida de cada intento fallido se guarda: sin ella, de una inestable solo
+                    // quedaria el nombre.
+                    let mut intentos = vec![("con las demas".to_string(), r.salida.clone())];
+                    let mut pasa = 0;
+                    for i in 1..=ejecucion::REPETICIONES_AISLADAS {
+                        let a = ejecutar_binario(&t, &extra, if t.procesos { Some(1) } else { None });
+                        if a.ok {
+                            pasa += 1;
+                        } else {
+                            intentos.push((format!("a solas, intento {i}"), a.salida));
+                        }
+                    }
+                    let salida = historial::guardar_fallo(raiz, &format!("{} {que}", t.clave()), &intentos)
+                        .map_or_else(String::new, |p| format!(" Salida: {}", p.display()));
                     if pasa == 0 {
                         siempre = true;
-                        eprintln!("FALLA SIEMPRE  {} {que}", t.clave());
+                        eprintln!("FALLA SIEMPRE  {} {que}.{salida}", t.clave());
                     } else {
                         eprintln!(
-                            "INESTABLE      {} {que} (a solas paso {pasa} de {}). Sigue siendo un fallo (NORMAS, regla 9)",
+                            "INESTABLE      {} {que} (a solas paso {pasa} de {}). Sigue siendo un fallo (NORMAS, regla 9).{salida}",
                             t.clave(),
                             ejecucion::REPETICIONES_AISLADAS
                         );

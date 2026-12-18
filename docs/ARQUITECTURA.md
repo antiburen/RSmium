@@ -187,6 +187,8 @@ Para que eso no colapse:
 - **Historial:** cada binario deja una linea JSON (duracion, pruebas, resultado, fallos) en
   `<CARGO_TARGET_DIR>/rsm-xtask/historial.jsonl`, fuera del repositorio. `cargo x historial` muestra los
   mas lentos con su tendencia y los que han fallado o han sido inestables en sus diez ultimas ejecuciones.
+  La salida de los intentos fallidos de cada `FALLA SIEMPRE` o `INESTABLE` queda en `rsm-xtask/fallos/`
+  (los 100 archivos mas recientes) y el aviso dice su ruta.
 - **CI:** en cada PR, `comprobar`, `humo` y `afectado` sobre el diff con la base; en cada envio a `main`,
   `completo`; cada noche, `nocturno`. `afectado` es exacto respecto al grafo de crates (un cambio fuera de
   los crates, en manifiestos o configuracion, prueba todo), asi que lo que se fusiona ha pasado todas las

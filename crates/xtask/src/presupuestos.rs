@@ -164,8 +164,16 @@ pub fn servir(carpeta: PathBuf) -> Option<u16> {
 
 fn atender(mut s: std::net::TcpStream, carpeta: &Path) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+    // La peticion puede llegar en varios trozos (con el equipo cargado, `write!` del cliente sale
+    // en varias escrituras): se lee hasta el final de las cabeceras, con tope de 8 KiB.
     let mut buf = vec![0u8; 8192];
-    let n = s.read(&mut buf).unwrap_or(0);
+    let mut n = 0;
+    while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+        match s.read(&mut buf[n..]) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => n += k,
+        }
+    }
     let pet = String::from_utf8_lossy(&buf[..n]);
     let ruta = pet.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/").trim_start_matches('/');
     // Solo nombres simples de la carpeta: nada de `..` ni subcarpetas.
@@ -385,6 +393,16 @@ mod pruebas {
         assert!(r.starts_with("HTTP/1.1 200 OK") && r.contains("text/html") && r.ends_with("<p>hola</p>"), "{r}");
         assert!(pedir("/../Cargo.toml").starts_with("HTTP/1.1 404"));
         assert!(pedir("/sub/a.html").starts_with("HTTP/1.1 404"));
+        // Una peticion que llega a trozos tambien se entiende (antes se leia solo el primero, y en
+        // `probar completo`, con la maquina cargada, salia 404 a veces).
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", puerto)).unwrap();
+        s.write_all(b"GET /a.h").unwrap();
+        s.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        s.write_all(b"tml HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut r = String::new();
+        let _ = s.read_to_string(&mut r);
+        assert!(r.starts_with("HTTP/1.1 200 OK") && r.ends_with("<p>hola</p>"), "{r}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -18,7 +18,11 @@ que pide al anfitrion: recursos, reloj, dialogos), `compose`, `autofill`, `limit
 
 ## Como probarlo
 `cargo test -p rsm-engine` (pruebas de extremo a extremo con un `Host` falso en `tests/common`).
-WPT con lienzos y workers: `cargo x suites --solo wpt-engine`. Humo: `--test lifecycle` y `--test scripts`.
+WPT a traves del motor (carpetas con minimos en `pruebas/minimos.txt`): `cargo x suites --solo wpt-engine`; a mano,
+`RSM_WPT_DIR`, `RSM_WPT_DIRS` (carpetas separadas por comas), `RSM_WPT_HILOS` y `RSM_WPT_VERBOSE` con `--test wpt`.
+Solo cuentan para los minimos las subpruebas de los archivos que terminan: uno que se cuelga se da por perdido tras
+300 vueltas y 10 s reales sin subpruebas nuevas, y lo que llegue a sumar antes depende de la maquina.
+Humo: `--test lifecycle` y `--test scripts`.
 
 ## Archivos clave
 `src/page.rs`, `src/view.rs`, `src/paint/`, `src/script.rs`, `src/scripted.rs`, `src/input.rs`,

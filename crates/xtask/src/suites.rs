@@ -46,7 +46,7 @@ pub const SUITES: &[Suite] = &[
     Suite {
         nombre: "wpt-engine",
         variable: "RSM_WPT_DIR",
-        descripcion: "web-platform-tests a traves del motor (lienzos, workers), por carpeta",
+        descripcion: "web-platform-tests a traves del motor (lienzos, imagenes, medios, workers), por carpeta: subpruebas superadas en los archivos que terminan",
         argumentos: &["test", "--locked", "-q", "-p", "rsm-engine", "--test", "wpt", "--", "--nocapture"],
         carpetas_wpt: true,
         leer: leer_wpt,

@@ -3,4 +3,4 @@
 # descargan. Los minimos de pruebas/minimos.txt se midieron con estas versiones: al cambiar un
 # commit se vuelven a medir y se ajustan en la misma entrega (subir es libre; bajar se justifica).
 test262 https://github.com/tc39/test262.git 9fcb6e52f507da31e29603bf2cd38982899b0c38 harness test
-wpt https://github.com/web-platform-tests/wpt.git 1a3b3de7fdb0d7c753ad310643a64c1adddd6853 resources common IndexedDB dom domparsing html/dom
+wpt https://github.com/web-platform-tests/wpt.git 1a3b3de7fdb0d7c753ad310643a64c1adddd6853 resources common interfaces media images fonts css/support html/resources IndexedDB dom domparsing html/dom media-source html/semantics/embedded-content/media-elements fetch streams xhr url encoding css/cssom css/cssom-view pointerevents uievents custom-elements shadow-dom web-animations intersection-observer resize-observer html/webappapis websockets workers webstorage FileAPI infrastructure
