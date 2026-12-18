@@ -184,6 +184,9 @@ pub(crate) struct HostClass {
 
 /// Bits del indice de una clase en su identificador; el resto es la generacion del hueco.
 pub(crate) const CLASS_INDEX_BITS: u32 = 22;
+/// Valores entregados al anfitrion sin ejecutar codigo a partir de los que, si el heap pide
+/// recolectar, se sueltan los de llamadas anteriores.
+const TMP_SOFT: usize = 1 << 14;
 const CLASS_INDEX_MASK: u32 = (1 << CLASS_INDEX_BITS) - 1;
 /// Generaciones por hueco. La ultima no se usa: `u32::MAX` marca las funciones del anfitrion
 /// en la lista de finalizacion.
@@ -338,10 +341,17 @@ impl Runtime {
             // margen para que el anfitrion (o la pagina) pueda soltar datos.
             let base = self.heap.base_limit;
             self.heap.limit = base;
+            // No se repite mientras lo retenido no crezca: si la anterior no libero nada, otra
+            // tampoco (y cada entrada pagaria una completa).
             if self.heap.bytes > base - base / 8 {
-                self.heap.want_full = true;
-                self.gc();
+                if self.heap.bytes >= self.pressure_floor {
+                    self.heap.want_full = true;
+                    self.gc();
+                    self.pressure_floor = self.heap.bytes + base / 16;
+                }
                 self.heap.limit = (self.heap.bytes + base / 8).clamp(base, base + base / 2);
+            } else {
+                self.pressure_floor = 0;
             }
         }
     }
@@ -361,12 +371,15 @@ impl Runtime {
             Ok(v) => Ok(v),
             Err(e) => Err(self.to_js_error(e)),
         };
-        // Solo si la llamada ejecuto codigo: las demas no invalidan lo entregado antes.
-        if top && self.runs != self.entry.0 {
+        // Solo si la llamada ejecuto codigo: las demas no invalidan lo entregado antes. Un
+        // anfitrion que encadena muchas llamadas sin codigo cuando el heap ya pide recolectar
+        // tambien suelta lo anterior (ver "Validez de los valores" en lib.rs).
+        let ran = self.runs != self.entry.0;
+        if top && (ran || self.tmp.len() > TMP_SOFT && self.heap.bytes > self.heap.threshold) {
             let keep = self.entry.1.min(self.tmp.len());
             self.tmp.drain(..keep);
-            if self.jobs.is_empty() {
-                self.kept.clear();
+            if ran && self.jobs.is_empty() {
+                self.clear_kept();
             }
             if self.heap.gc_pending {
                 // Los valores entregados al anfitrion siguen protegidos como temporales.

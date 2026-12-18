@@ -2566,7 +2566,8 @@ impl Heap {
             bytes += 24 + self.strs.items.get(i as usize).map_or(0, |s| s.ext_bytes());
         }
         for c in &self.chars {
-            if let Some(s) = self.strs.items.get(c.0 as usize) {
+            // Las fijas ya se contaron.
+            if let Some(s) = self.strs.items.get(c.0 as usize).filter(|_| c.0 >= self.pinned) {
                 bytes += 24 + s.ext_bytes();
             }
         }
@@ -2682,10 +2683,10 @@ impl Heap {
         self.threshold = bytes + (bytes / 2).clamp(256 << 10, 64 << 20).min(room / 2).max(self.base_limit / 64);
         self.gc_pending = self.stress;
         self.after_gc = bytes;
-        // Mientras el heap crece (la ultima menor no libero y esta completa tampoco libero una
-        // cuarta parte) las menores esperan a la siguiente completa.
-        self.growing &= bytes > before - before / 4;
-        self.minor_at = if self.growing { usize::MAX } else { bytes.saturating_add(self.young_budget()) };
+        // Las menores vuelven tras cada completa. Si el heap esta creciendo (la ultima menor no
+        // libero y esta completa tampoco libero una cuarta parte), con mas espacio para lo nuevo.
+        let growing = std::mem::take(&mut self.growing) && bytes > before - before / 4;
+        self.minor_at = bytes.saturating_add(self.young_budget() * if growing { 4 } else { 1 });
         self.young_shapes.clear();
         self.young_codes.clear();
         self.young_syms.clear();

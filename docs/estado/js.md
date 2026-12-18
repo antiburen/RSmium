@@ -20,7 +20,9 @@ Recolector generacional sin mover objetos: las recolecciones menores (cada 1-4 M
 solo recorren lo creado desde la anterior, lo viejo modificado (barrera de escritura en objetos y celdas) y las raices; la
 completa llega cuando el heap supera su umbral. En el modo de estres cada menor se comprueba con un marcado completo. Caches
 de propiedades: dos entradas por clave en cada funcion y una cache comun de 4 096 entradas (128 KiB por runtime, al primer
-uso) para los sitios con mas formas; se invalidan por clave y sobreviven a la recoleccion.
+uso) para los sitios con mas formas; se invalidan por clave y sobreviven a la recoleccion. Los objetivos de `WeakRef` creados o leidos
+se conservan hasta el final del punto de microtareas (KeepDuringJob, como en la especificacion): un bucle de microtareas que
+nunca vacia la cola los retiene todos hasta agotar el limite de memoria.
 
 `Intl` (ECMA-402): 1 007 de 1 075 pruebas aplicables de `intl402` (93,67 %); contando como fallo las 2 346 omitidas (casi
 todas de `Temporal`), 29,44 %. Contrastado además con Chrome 159 en 1 539 expresiones propias: 1 520 coinciden y las

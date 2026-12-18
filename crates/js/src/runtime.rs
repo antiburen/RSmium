@@ -294,6 +294,11 @@ pub struct Runtime {
     /// Objetivos de `WeakRef` creados o leidos en el trabajo en curso (KeepDuringJob): raices
     /// hasta que acaba el trabajo.
     pub(crate) kept: Vec<Value>,
+    /// Los mismos, para no repetirlos.
+    pub(crate) kept_set: IdSet<u64>,
+    /// Bytes por debajo de los que `enter` no repite la recoleccion por falta de memoria: la
+    /// anterior no libero bastante.
+    pub(crate) pressure_floor: usize,
     /// Veces que se ha entrado en la maquina: dice si una llamada del anfitrion ejecuto codigo.
     pub(crate) runs: u64,
     /// `runs` y longitud de `tmp` al entrar desde el anfitrion.
@@ -398,6 +403,8 @@ impl Runtime {
             frames: Vec::new(),
             tmp: Vec::new(),
             kept: Vec::new(),
+            kept_set: IdSet::default(),
+            pressure_floor: 0,
             runs: 0,
             entry: (0, 0),
             roots: Vec::new(),
@@ -726,6 +733,19 @@ impl Runtime {
     /// El realm se retiro (o se solto): lo que el anfitrion guarda de el no lo sostiene.
     fn host_root_skipped(&self, r: Option<u16>) -> bool {
         r.is_some_and(|r| self.detached.contains(&r) || matches!(self.realms.get(r as usize), Some(RealmSlot::Gone)))
+    }
+
+    /// KeepDuringJob: el objetivo de un `WeakRef` sigue vivo hasta que acaba el trabajo.
+    pub(crate) fn keep_during_job(&mut self, v: Value) {
+        if v.is_heap() && self.kept_set.insert(v.bits()) {
+            self.kept.push(v);
+            self.heap.charge(24);
+        }
+    }
+    /// Fin del trabajo: los objetivos de `WeakRef` dejan de estar retenidos.
+    pub(crate) fn clear_kept(&mut self) {
+        self.kept.clear();
+        self.kept_set.clear();
     }
 
     // ---- raices y recoleccion ----

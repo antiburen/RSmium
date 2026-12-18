@@ -95,8 +95,10 @@
 //!
 //! [`Value`] es un identificador de 8 bytes que no mantiene vivo lo que
 //! referencia. Un valor devuelto por el runtime es valido hasta la siguiente
-//! llamada al runtime que ejecute codigo; para conservarlo mas tiempo hay que
-//! enraizarlo con [`Runtime::root`]. Usar un valor caducado no compromete la
+//! llamada al runtime que ejecute codigo (o, si el anfitrion encadena miles de
+//! llamadas sin ejecutar codigo cuando el heap ya necesita recolectar, hasta la
+//! siguiente de ellas); para conservarlo mas tiempo hay que enraizarlo con
+//! [`Runtime::root`]. Usar un valor caducado no compromete la
 //! memoria (los accesos van por indice y estan comprobados), pero puede
 //! referirse a otro objeto.
 //!

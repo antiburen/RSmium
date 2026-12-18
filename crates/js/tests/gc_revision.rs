@@ -222,3 +222,47 @@ fn locales_de_nativas() {
         assert_eq!(r, *want, "{src}");
     }
 }
+
+/// Un anfitrion que solo hace llamadas sin codigo no retiene todo lo que crea ni se queda
+/// recolectando sin fin.
+#[test]
+fn api_sin_codigo_no_retiene() {
+    let mut rt = runtime();
+    let base = rt.memory_usage();
+    for i in 0..400_000 {
+        let items: Vec<rsm_js::Value> = (0..64).map(|j| rsm_js::Value::from((i + j) as f64)).collect();
+        let a = rt.array(&items);
+        let o = rt.object();
+        rt.set_property(o, "a", a).unwrap();
+    }
+    assert!(rt.memory_usage() < base + (64 << 20), "retiene {} bytes", rt.memory_usage() - base);
+    // Lo devuelto por la ultima llamada sigue valido.
+    let o = rt.object();
+    let a = rt.array(&[rsm_js::Value::from(5.0)]);
+    rt.set_property(o, "a", a).unwrap();
+    let back = rt.get_property(o, "a").unwrap();
+    assert_eq!(rt.get_index(back, 0).unwrap().as_number(), Some(5.0));
+}
+
+/// `deref` repetido sobre el mismo objetivo no hace crecer la lista de KeepDuringJob.
+#[test]
+fn deref_repetido() {
+    let mut rt = runtime();
+    let before = rt.memory_usage();
+    let r = ev_in(&mut rt, "var r = new WeakRef({}); for (var i = 0; i < 1e6; i++) r.deref(); 'ok'");
+    assert_eq!(r, "ok");
+    assert!(rt.memory_usage() < before + (1 << 20), "crece: {} -> {}", before, rt.memory_usage());
+}
+
+/// Bucle de microtareas que nunca vacia la cola, con WeakRef nuevos: se conservan (como pide el
+/// estandar) pero el bucle acaba por tiempo o por falta de memoria (que corta la cadena) sin
+/// colgarse ni pasarse del limite.
+#[test]
+fn kept_en_bucle_de_microtareas() {
+    let mut rt = runtime();
+    rt.set_time_budget(Some(std::time::Duration::from_secs(8)));
+    ev_in(&mut rt, "var n = 0; function f() { new WeakRef({ big: new Array(1000).fill(n) }); n++; Promise.resolve().then(f) } f()");
+    let _ = rt.run_microtasks();
+    assert!(!rt.has_pending_microtasks());
+    assert!(rt.memory_usage() <= rsm_js::Limits::default().heap_bytes * 2);
+}
