@@ -94,8 +94,9 @@ pub enum Update {
     /// `duration` < 0: desconocida. Tiempos en unidades de 100 ns.
     Metadata { duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool, seekable: bool },
     Ready(u8),
-    /// Solo cambia la duracion (`MediaSource.duration`); < 0: infinita.
-    Duration(i64),
+    /// Solo cambia la duracion (`MediaSource.duration`), en segundos y exacta (la pagina ve el
+    /// mismo `double`); infinita o NaN: desconocida.
+    Duration(f64),
     Buffered { ranges: Vec<(i64, i64)>, done: bool },
     Seeked { seq: u32, ticks: i64 },
     Ended,
@@ -661,10 +662,14 @@ impl Element {
             }
             Update::Ready(state) => self.ready_state(state.min(4), m, activated, clock),
             Update::Duration(duration) => {
-                let d = if duration < 0 { f64::INFINITY } else { to_seconds(duration) };
+                let d = if duration.is_finite() && duration >= 0.0 { duration } else { f64::INFINITY };
                 if self.ready > 0 && d != self.duration {
+                    // Lo que solo corrige el redondeo a 100 ns de los metadatos no es un cambio.
+                    let rounding = (d - self.duration).abs() < 1e-6;
                     self.duration = d;
-                    self.fire("durationchange");
+                    if !rounding {
+                        self.fire("durationchange");
+                    }
                 }
             }
             Update::Buffered { ranges, done } => {
@@ -777,8 +782,11 @@ impl Element {
                 _ => return self.unsupported(&message),
             }
         }
-        self.close();
+        // El medio estaba en marcha: «media data is corrupted». Se deja de reproducir pero el
+        // elemento conserva su recurso (un `MediaSource` sigue adjunto, en `ended`), como en
+        // Chrome; el reproductor se cierra al cargar otra cosa.
         self.error = Some((code, message));
+        self.sync();
         self.network = Network::Idle;
         self.fire("error");
         self.reject(Refusal::Abort);

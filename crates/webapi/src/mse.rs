@@ -56,6 +56,7 @@ pub(crate) struct MsData {
     /// Las pistas ya se enviaron al reproductor.
     sent_tracks: bool,
     next_track: u32,
+    live: Option<(f64, f64)>,
 }
 
 /// Tiempo, duracion y tamano de una muestra guardada, en segundos.
@@ -98,6 +99,9 @@ pub(crate) struct SbData {
     bytes: usize,
     /// Datos de `appendBuffer` aun sin procesar.
     queued: Vec<u8>,
+    removing: bool,
+    /// Ya tuvo segmento de inicializacion: esta en `activeSourceBuffers`.
+    active: bool,
 }
 
 fn ms_data<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut MsData) -> R) -> Option<R> {
@@ -157,6 +161,35 @@ pub(crate) fn supported(cx: &Cx, mime: &str) -> bool {
 
 fn tracks_of(cx: &Cx, d: u64) -> Vec<u64> {
     ms_data(cx, d, |m| m.buffers.clone()).unwrap_or_default()
+}
+
+/// Los de `activeSourceBuffers`: los que ya tienen pistas, en el orden de `sourceBuffers`.
+fn active_of(cx: &Cx, d: u64) -> Vec<u64> {
+    tracks_of(cx, d).into_iter().filter(|b| sb_data(cx, *b, |x| x.active).unwrap_or(false)).collect()
+}
+
+/// Encola `name` en la lista `slot` (`list` o `active`) de un `MediaSource`.
+fn fire_list(cx: &Cx, rt: &mut Runtime, ms: Value, slot: &str, name: &'static [&'static str]) -> Res<()> {
+    let l = cx.slot_get(rt, ms, slot)?;
+    if l.is_object() {
+        queue_fire(cx, rt, l, name);
+    }
+    Ok(())
+}
+
+/// Error si el `MediaSource` no esta abierto (`what`: la operacion, para el mensaje).
+fn need_open(cx: &Cx, rt: &mut Runtime, d: u64, what: &str) -> Res<()> {
+    if ms_data(cx, d, |m| m.state).unwrap_or(State::Closed) == State::Open {
+        return Ok(());
+    }
+    Err(dom_err(cx, rt, "InvalidStateError", &format!("Failed to execute '{what}' on 'MediaSource': The MediaSource's readyState is not 'open'.")))
+}
+
+/// Un cambio en un `MediaSource` terminado lo vuelve a abrir.
+fn reopen_of(cx: &Cx, rt: &mut Runtime, sb: Value, d: u64) -> Res<()> {
+    let ms = ms_value_of(cx, rt, sb)?;
+    reopen(cx, rt, ms, d);
+    Ok(())
 }
 
 /// Tramos de una pista: muestras seguidas (con una tolerancia de media muestra) se unen.
@@ -277,7 +310,7 @@ fn maybe_send_tracks(cx: &Cx, d: u64, changed: bool) {
 }
 
 /// Primer segmento de inicializacion de un `SourceBuffer`, o uno nuevo.
-fn take_init(cx: &Cx, d: u64, b: u64, init: Init) -> Result<(), &'static str> {
+fn take_init(cx: &Cx, d: u64, b: u64, init: Init) -> Result<bool, &'static str> {
     let mut next = ms_data(cx, d, |m| m.next_track).unwrap_or(1);
     let r = sb_data(cx, b, |x| {
         let mut changed = false;
@@ -301,12 +334,14 @@ fn take_init(cx: &Cx, d: u64, b: u64, init: Init) -> Result<(), &'static str> {
             }
         }
         x.init = Some(init.clone());
-        Ok(changed)
+        // Todas sus pistas cuentan como activas (seleccionadas o habilitadas).
+        let became = !std::mem::replace(&mut x.active, true);
+        Ok((changed, became))
     });
-    let changed = match r {
+    let (changed, became) = match r {
         Some(Ok(c)) => c,
         Some(Err(e)) => return Err(e),
-        None => return Ok(()),
+        None => return Ok(false),
     };
     ms_data(cx, d, |m| {
         m.next_track = next;
@@ -315,7 +350,7 @@ fn take_init(cx: &Cx, d: u64, b: u64, init: Init) -> Result<(), &'static str> {
         }
     });
     maybe_send_tracks(cx, d, changed);
-    Ok(())
+    Ok(became)
 }
 
 fn info_of(id: u32, c: &Codec) -> MseTrackInfo {
@@ -486,12 +521,19 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
         };
         match item {
             Ok(None) => break,
-            Ok(Some(Item::Init(i))) => {
-                if let Err(e) = take_init(cx, d, b, i) {
+            Ok(Some(Item::Init(i))) => match take_init(cx, d, b, i) {
+                Ok(false) => {}
+                // Pasa a `activeSourceBuffers`.
+                Ok(true) => {
+                    let ms = ms_value_of(cx, rt, sb)?;
+                    refresh_lists(cx, rt, ms, d, tracks_of(cx, d).len())?;
+                    fire_list(cx, rt, ms, "active", &["addsourcebuffer"])?;
+                }
+                Err(e) => {
                     failure = Some(e);
                     break;
                 }
-            }
+            },
             Ok(Some(Item::Media { frames, data })) => match take_media(cx, d, b, frames, &data) {
                 Ok(h) => highest = highest.max(h),
                 Err(e) => {
@@ -573,8 +615,8 @@ fn reopen(cx: &Cx, rt: &mut Runtime, ms: Value, d: u64) {
 
 /// Vuelve a poner los indices de las dos listas de un `MediaSource` (`old`: cuantos habia).
 fn refresh_lists(cx: &Cx, rt: &mut Runtime, ms: Value, d: u64, old: usize) -> Res<()> {
-    let buffers = tracks_of(cx, d);
     for slot in ["list", "active"] {
+        let buffers = if slot == "active" { active_of(cx, d) } else { tracks_of(cx, d) };
         let l = cx.slot_get(rt, ms, slot)?;
         if !l.is_object() {
             continue;
@@ -635,23 +677,49 @@ pub(crate) fn detach(cx: &Cx, rt: &mut Runtime, node: NodeId) {
     let _ = cx.slot_set(rt, w, "mediaSource", Value::UNDEFINED);
     let Some(d) = cx.obj_data(rt, ms) else { return };
     let buffers = ms_data(cx, d, |m| {
-        (m.state, m.media, m.duration, m.sent_tracks) = (State::Closed, None, f64::NAN, false);
+        (m.state, m.media, m.duration, m.sent_tracks, m.live) = (State::Closed, None, f64::NAN, false, None);
         std::mem::take(&mut m.buffers)
     })
     .unwrap_or_default();
+    let mut any_active = false;
     for b in &buffers {
-        sb_data(cx, *b, |x| x.removed = true);
+        any_active |= sb_data(cx, *b, |x| {
+            x.removed = true;
+            std::mem::replace(&mut x.active, false)
+        })
+        .unwrap_or(false);
     }
     let _ = refresh_lists(cx, rt, ms, d, buffers.len());
+    // Un solo `removesourcebuffer` por lista que se vacia, antes de `sourceclose`.
+    for (slot, fire) in [("active", any_active), ("list", !buffers.is_empty())] {
+        if fire {
+            let _ = fire_list(cx, rt, ms, slot, &["removesourcebuffer"]);
+        }
+    }
     queue_fire(cx, rt, ms, &["sourceclose"]);
 }
 
-/// `buffered` de un elemento con `MediaSource`, si lo tiene.
-pub(crate) fn element_buffered(cx: &Cx, rt: &mut Runtime, node: NodeId) -> Option<Vec<(f64, f64)>> {
+/// `buffered` o `seekable` de un elemento con `MediaSource`, si lo tiene. `seekable`: hasta la
+/// duracion o, en directo, lo almacenado y el tramo vivo.
+pub(crate) fn element_ranges(cx: &Cx, rt: &mut Runtime, node: NodeId, kind: crate::host::MediaRanges) -> Option<Vec<(f64, f64)>> {
     let w = cx.wrap(rt, node).ok()?;
     let ms = cx.slot_get(rt, w, "mediaSource").ok().filter(|v| v.is_object())?;
     let d = cx.obj_data(rt, ms)?;
-    Some(ms_ranges(cx, d))
+    match kind {
+        crate::host::MediaRanges::Buffered => return Some(ms_ranges(cx, d)),
+        crate::host::MediaRanges::Played => return None,
+        crate::host::MediaRanges::Seekable => {}
+    }
+    let (duration, live) = ms_data(cx, d, |m| (m.duration, m.live))?;
+    let buffered = if duration.is_infinite() { ms_ranges(cx, d) } else { Vec::new() };
+    Some(match (live, buffered.first(), buffered.last()) {
+        _ if duration.is_nan() => Vec::new(),
+        _ if duration.is_finite() => vec![(0.0, duration)],
+        (Some((s, e)), Some(first), Some(last)) => vec![(s.min(first.0), e.max(last.1))],
+        (Some(l), _, _) => vec![l],
+        (None, Some(_), Some(last)) => vec![(0.0, last.1)],
+        _ => Vec::new(),
+    })
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
@@ -659,13 +727,14 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .parent(reg.get("EventTarget"))
         .ctor(|cx, rt, call| {
             let c = cx.c().get("MediaSource");
-            let v = cx.new_obj_for(rt, call, c, ObjData::MediaSource(Box::new(MsData { state: State::Closed, duration: f64::NAN, media: None, buffers: Vec::new(), sent_tracks: false, next_track: 1 })))?;
+            let v = cx.new_obj_for(rt, call, c, ObjData::MediaSource(Box::new(MsData { state: State::Closed, duration: f64::NAN, media: None, buffers: Vec::new(), sent_tracks: false, next_track: 1, live: None })))?;
             // Las dos listas, siempre las mismas.
             let lc = cx.c().get("SourceBufferList");
             for slot in ["list", "active"] {
                 let d = cx.obj_data(rt, v).unwrap_or(0);
                 let l = cx.new_obj(rt, lc, ObjData::SbList { source: d })?;
                 cx.slot_set(rt, l, "ms", v)?;
+                cx.slot_set(rt, l, "isActive", Value::from(slot == "active"))?;
                 cx.slot_set(rt, v, slot, l)?;
             }
             Ok(v)
@@ -727,10 +796,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if !supported(cx, &t) {
                 return Err(dom_err(cx, rt, "NotSupportedError", &format!("Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('{t}') is unsupported.")));
             }
-            let (state, count, sent) = ms_data(cx, d, |m| (m.state, m.buffers.len(), m.sent_tracks)).unwrap_or((State::Closed, 0, false));
-            if state != State::Open {
-                return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'addSourceBuffer' on 'MediaSource': The MediaSource's readyState is not 'open'."));
-            }
+            need_open(cx, rt, d, "addSourceBuffer")?;
+            let (count, sent) = ms_data(cx, d, |m| (m.buffers.len(), m.sent_tracks)).unwrap_or((0, false));
             if count >= MAX_BUFFERS || sent {
                 return Err(dom_err(cx, rt, "QuotaExceededError", "Failed to execute 'addSourceBuffer' on 'MediaSource': This MediaSource has reached the limit of SourceBuffer objects it can handle. No additional SourceBuffer objects may be added."));
             }
@@ -750,6 +817,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 group_end: None,
                 bytes: 0,
                 queued: Vec::new(),
+                active: false,
+                removing: false,
             };
             let sb = cx.new_obj(rt, c, ObjData::SourceBuffer(Box::new(data)))?;
             let b = cx.obj_data(rt, sb).unwrap_or(0);
@@ -757,20 +826,20 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             cx.slot_set(rt, call.this, &format!("sb{b}"), sb)?;
             ms_data(cx, d, |m| m.buffers.push(b));
             refresh_lists(cx, rt, call.this, d, count)?;
-            for slot in ["list", "active"] {
-                let l = cx.slot_get(rt, call.this, slot)?;
-                if l.is_object() {
-                    queue_fire(cx, rt, l, &["addsourcebuffer"]);
-                }
-            }
+            // A `activeSourceBuffers` llega con su primer segmento de inicializacion.
+            fire_list(cx, rt, call.this, "list", &["addsourcebuffer"])?;
             Ok(sb)
         })
         .method("removeSourceBuffer", 1, |cx, rt, call| {
             let d = this_ms(cx, rt, call)?;
+            if cx.obj_data(rt, call.arg(0)).is_none_or(|x| sb_data(cx, x, |_| ()).is_none()) {
+                return Err(cx.type_error(rt, "Failed to execute 'removeSourceBuffer' on 'MediaSource': parameter 1 is not of type 'SourceBuffer'."));
+            }
             let Some(b) = cx.obj_data(rt, call.arg(0)).filter(|b| tracks_of(cx, d).contains(b)) else {
                 return Err(dom_err(cx, rt, "NotFoundError", "Failed to execute 'removeSourceBuffer' on 'MediaSource': The SourceBuffer provided is not contained in this MediaSource."));
             };
             let sb = call.arg(0);
+            let was_active = sb_data(cx, b, |x| x.active).unwrap_or(false);
             let was = sb_data(cx, b, |x| {
                 x.removed = true;
                 x.generation += 1;
@@ -784,22 +853,18 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             ms_data(cx, d, |m| m.buffers.retain(|x| *x != b));
             refresh_lists(cx, rt, call.this, d, old)?;
             let _ = cx.slot_set(rt, call.this, &format!("sb{b}"), Value::UNDEFINED);
-            for slot in ["list", "active"] {
-                let l = cx.slot_get(rt, call.this, slot)?;
-                if l.is_object() {
-                    queue_fire(cx, rt, l, &["removesourcebuffer"]);
-                }
+            // Primero sale de `activeSourceBuffers` (si estaba) y despues de `sourceBuffers`.
+            if was_active {
+                fire_list(cx, rt, call.this, "active", &["removesourcebuffer"])?;
             }
+            fire_list(cx, rt, call.this, "list", &["removesourcebuffer"])?;
             report_buffered(cx, d);
             UNDEF
         })
         .method("endOfStream", 0, |cx, rt, call| {
             let d = this_ms(cx, rt, call)?;
             let error = opt_str(cx, rt, call.arg(0))?;
-            let state = ms_data(cx, d, |m| m.state).unwrap_or(State::Closed);
-            if state != State::Open {
-                return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'endOfStream' on 'MediaSource': The MediaSource's readyState is not 'open'."));
-            }
+            need_open(cx, rt, d, "endOfStream")?;
             if tracks_of(cx, d).iter().any(|b| sb_data(cx, *b, |x| x.updating).unwrap_or(false)) {
                 return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'endOfStream' on 'MediaSource': The 'updating' attribute is true on one or more of this MediaSource's SourceBuffers."));
             }
@@ -814,13 +879,18 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("setLiveSeekableRange", 2, |cx, rt, call| {
             let d = this_ms(cx, rt, call)?;
-            if ms_data(cx, d, |m| m.state).unwrap_or(State::Closed) != State::Open {
-                return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'setLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'."));
+            let (start, end) = (to_num(cx, rt, call.arg(0))?, to_num(cx, rt, call.arg(1))?);
+            need_open(cx, rt, d, "setLiveSeekableRange")?;
+            if !(start >= 0.0 && start <= end) {
+                return Err(cx.type_error(rt, "Failed to execute 'setLiveSeekableRange' on 'MediaSource': The start provided is negative or greater than the end provided."));
             }
+            ms_data(cx, d, |m| m.live = Some((start, end)));
             UNDEF
         })
         .method("clearLiveSeekableRange", 0, |cx, rt, call| {
-            this_ms(cx, rt, call)?;
+            let d = this_ms(cx, rt, call)?;
+            need_open(cx, rt, d, "clearLiveSeekableRange")?;
+            ms_data(cx, d, |m| m.live = None);
             UNDEF
         });
     let ms_id = crate::events::handler_props(ms, &["sourceopen", "sourceended", "sourceclose"]).obj(rt, reg);
@@ -832,7 +902,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             Some(Some(s)) => s,
             _ => return Err(cx.type_error(rt, "Illegal invocation")),
         };
-        num(tracks_of(cx, source).len() as f64)
+        let active = cx.slot_get(rt, call.this, "isActive")? == Value::TRUE;
+        num(if active { active_of(cx, source).len() } else { tracks_of(cx, source).len() } as f64)
     });
     crate::events::handler_props(list, &["addsourcebuffer", "removesourcebuffer"]).obj(rt, reg);
 
@@ -852,7 +923,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     "sequence" => true,
                     _ => return UNDEF,
                 };
-                check_open(cx, rt, b, "mode")?;
+                let (d, _) = check_open(cx, rt, b, "mode")?;
+                reopen_of(cx, rt, call.this, d)?;
                 sb_data(cx, b, |x| {
                     x.sequence = sequence;
                     x.group_end = None;
@@ -887,7 +959,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 if !v.is_finite() {
                     return Err(cx.type_error(rt, "Failed to set the 'timestampOffset' property on 'SourceBuffer': The provided double value is non-finite."));
                 }
-                check_open(cx, rt, b, "timestampOffset")?;
+                let (d, _) = check_open(cx, rt, b, "timestampOffset")?;
+                reopen_of(cx, rt, call.this, d)?;
                 sb_data(cx, b, |x| {
                     x.timestamp_offset = v;
                     if x.sequence {
@@ -968,6 +1041,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if removed || ms_data(cx, d, |m| m.state).unwrap_or(State::Closed) != State::Open {
                 return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'abort' on 'SourceBuffer': The SourceBuffer is not in an open MediaSource."));
             }
+            if sb_data(cx, b, |x| x.removing).unwrap_or(false) {
+                return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'abort' on 'SourceBuffer': Aborting asynchronous remove() operation is disallowed."));
+            }
             let was = sb_data(cx, b, |x| {
                 x.generation += 1;
                 x.parser.reset();
@@ -993,9 +1069,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if duration.is_nan() || !(start >= 0.0 && start <= duration) || end.is_nan() || end <= start {
                 return Err(cx.type_error(rt, "Failed to execute 'remove' on 'SourceBuffer': The start or end provided is outside the valid range."));
             }
-            let ms = ms_value_of(cx, rt, call.this)?;
-            reopen(cx, rt, ms, d);
-            sb_data(cx, b, |x| x.updating = true);
+            reopen_of(cx, rt, call.this, d)?;
+            sb_data(cx, b, |x| (x.updating, x.removing) = (true, true));
             let r: Rooted = rt.root(call.this);
             crate::eventloop::queue_task(
                 cx,
@@ -1014,7 +1089,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                             x.bytes -= freed.min(x.bytes);
                             out.push(MseRequest::Remove { track: t.id, start: ticks(start), end: if end.is_finite() { ticks(end) } else { rsm_media::to_ticks(1e9) } });
                         }
-                        x.updating = false;
+                        (x.updating, x.removing) = (false, false);
                     });
                     for o in out {
                         send(cx, media, o);
@@ -1034,10 +1109,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if t.trim().is_empty() {
                 return Err(cx.type_error(rt, "Failed to execute 'changeType' on 'SourceBuffer': The type provided is empty."));
             }
-            check_open(cx, rt, b, "changeType")?;
+            let (d, _) = check_open(cx, rt, b, "changeType")?;
             if !supported(cx, &t) {
                 return Err(dom_err(cx, rt, "NotSupportedError", &format!("Failed to execute 'changeType' on 'SourceBuffer': Changing to the type provided ('{t}') is not supported.")));
             }
+            reopen_of(cx, rt, call.this, d)?;
             sb_data(cx, b, |x| x.parser.reset());
             UNDEF
         });

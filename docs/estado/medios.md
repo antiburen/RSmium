@@ -93,6 +93,18 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
   `SourceBuffer` después de que todos tengan pistas no se admite (`QuotaExceededError`).
 - Una URL `blob:` de un `Blob` (no de un `MediaSource`) como fuente de un medio no se reproduce.
 
+Qué cubre WPT y qué cubren las pruebas de proceso real:
+- WPT (`media-source` y `html/semantics/embedded-content/media-elements`) corre en el arnés del motor
+  (`crates/engine/tests/wpt.rs`), sin procesos. Su anfitrión de pruebas trae un reproductor
+  (`crates/engine/tests/common/player.rs`) que no inventa nada del medio: duración, dimensiones y pistas salen de los
+  demultiplexores de `rsm-media` (`fmp4` para MP4, `webm` para WebM) sobre los bytes reales, y con Media Source
+  Extensions, de las muestras y lo quitado que la página manda al reproductor. Lo simulado es solo decodificar (todo
+  está decodificado al instante) y el reloj, que avanza con el reloj simulado de la prueba. Mide el modelo de la página
+  (estados, eventos, `buffered`, `seekable`, duración, MSE), no la reproducción. Sin demultiplexor propio de MP3 ni
+  Ogg, esos archivos dan «fuente no admitida» allí.
+- La reproducción de verdad (proceso de medios, decodificadores de Windows y DXVA, reloj del navegador, composición)
+  la prueban `crates/browser/tests/media.rs`, `gpu.rs` y `hevc.rs`, con sus procesos: son la referencia del reproductor.
+
 Pruebas con archivos truncados y mutados con semilla fija, y matando el decodificador a mitad: el elemento recibe `error` y la
 pestaña sigue. El vídeo de la portada de www.apple.com/es/ se reproduce en la propia página, y un vídeo VP9 de Wikimedia
 Commons se reproduce y admite saltos con el ajuste de WebM activado.
