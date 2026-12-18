@@ -153,6 +153,7 @@ function clone(v, transfer) {
         return out;
       }
       default:
+        if (cloneHost) { const h = cloneHost(x); if (h !== undefined) { out = h; break; } }
         if (k in typedTags) {
           const b = go(apply(taBuf, x, []), depth + 1);
           out = new ctors[apply(taTag, x, [])](b, apply(taOff, x, []), apply(taLength, x, []));
@@ -169,7 +170,7 @@ function clone(v, transfer) {
 }
 const typedTags = create(null);
 for (const n in ctors) typedTags['[object ' + n + ']'] = true;
-let isHost = () => false, detach = null;
+let isHost = () => false, detach = null, cloneHost = null;
 function inspect(v, depth) {
   depth = depth || 0;
   const t = typeof v;
@@ -227,7 +228,7 @@ return {
   copyBytes: (dst, src) => { apply(taSet, new U8(apply(taBuf, dst, []), apply(taOff, dst, []), apply(taLen, dst, [])), [new U8(src)]); },
   inspect: v => inspect(v, 0),
   clone,
-  setCloneHooks: (err, host, det) => { cloneError = err; isHost = host; detach = det; },
+  setCloneHooks: (err, host, det, copy) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; },
   bufferLen: b => apply(abLen, b, []),
 };
 })()"#;
@@ -288,6 +289,7 @@ impl Window {
         }
         crate::canvas::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         crate::webgl::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
+        crate::subtle::hide_if_insecure(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         Ok(w)
     }
 
@@ -1078,8 +1080,14 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         rt.detach_array_buffer(call.arg(0));
         Ok(Value::UNDEFINED)
     });
+    // Objetos del anfitrion que se pueden clonar dentro del mismo realm (`CryptoKey`).
+    let c3 = cx.clone();
+    let copy = rt.new_function("", 1, move |rt, call| match crate::subtle::key_of(&c3, rt, call.arg(0)) {
+        Some(k) => crate::subtle::wrap_key_object(&c3, rt, k),
+        None => Ok(Value::UNDEFINED),
+    });
     let hooks = cx.misc(rt, "setCloneHooks");
-    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det])?;
+    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det, copy])?;
     // Constructores con nombre propio.
     crate::forms::install_named_constructors(cx, rt)?;
     crate::matrix::install(cx, rt)?;

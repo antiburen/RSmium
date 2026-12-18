@@ -1,0 +1,13 @@
+[package]
+name = "rsm-crypto"
+description = "WebCrypto: algoritmos, formatos de claves (DER, JWK) y operaciones sobre las primitivas de CNG"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-sys.workspace = true
+
+[lints]
+workspace = true

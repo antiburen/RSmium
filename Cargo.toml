@@ -29,6 +29,7 @@ rsm-media = { path = "crates/media" }
 rsm-webgl = { path = "crates/webgl" }
 rsm-webgl-gpu = { path = "crates/webgl-gpu" }
 rsm-idb = { path = "crates/idb" }
+rsm-crypto = { path = "crates/crypto" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

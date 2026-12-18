@@ -112,12 +112,13 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | js | - | parser, bytecode, VM y GC, sin conocer el DOM |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador |
+| crypto | sys | WebCrypto: algoritmos, formatos de claves (DER, JWK) y operaciones sobre las primitivas de CNG |
 | text | codec | TrueType/CFF, shaping, rasterizado de glifos |
 | gfx | text | display list y rasterizador |
 | media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |
 | layout | dom, css, text | arbol de cajas y fragmentos |
 | codecs | (sys en pruebas) | decodificadores propios de WebM (Opus y VP9; VP8 y Vorbis en curso), solo para el proceso de medios |
-| webapi | url, dom, html, css, js, media, idb | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
+| webapi | url, dom, html, css, js, media, idb, crypto | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
 | webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |

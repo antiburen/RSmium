@@ -15,6 +15,7 @@ rsm-js.workspace = true
 rsm-idb.workspace = true
 rsm-media.workspace = true
 rsm-webgl.workspace = true
+rsm-crypto.workspace = true
 
 [dev-dependencies]
 rsm-webgl-gpu.workspace = true

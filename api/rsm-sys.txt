@@ -1,4 +1,7 @@
 # Interfaz publica de rsm-sys (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+AesEcb:: fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>, CryptoError>
+AesEcb:: fn encrypt(&self, data: &[u8]) -> Result<Vec<u8>, CryptoError>
+AesEcb:: fn new(key: &[u8]) -> Result<AesEcb, CryptoError>
 AsyncChannel:: fn close(&self)
 AsyncChannel:: fn is_alive(&self) -> bool
 AsyncChannel:: fn queued_bytes(&self) -> usize
@@ -44,6 +47,7 @@ Compositor:: fn draw_video(&self, dev: &Device, target: &super::gl::Rtv, width: 
 Compositor:: fn new(dev: &Device) -> io::Result<Compositor>
 Container:: const ALL: [Container; 6] = [Container::Mp4, Container::Mp3, Container::Adts, Container::Wav, Container::WebM, Container::Flac]
 Container:: fn available(self) -> bool
+Curve:: const fn size(self) -> usize
 Demuxer:: fn audio_decoder(&self, index: u32) -> io::Result<AudioDecoder>
 Demuxer:: fn duration(&self) -> Option<i64>
 Demuxer:: fn open(source: Arc<dyn ByteSource>, container: Container, timeout: Duration) -> io::Result<Demuxer>
@@ -259,6 +263,53 @@ crypto: fn sha256(data: &[u8]) -> Result<[u8; 32], CryptoError>
 crypto: fn unprotect(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto: struct CryptoError(pub u32)
 crypto: struct Hasher
+crypto::keys: Curve::P256
+crypto::keys: Curve::P384
+crypto::keys: Curve::P521
+crypto::keys: EcPrivate.d: Vec<u8>
+crypto::keys: EcPrivate.x: Vec<u8>
+crypto::keys: EcPrivate.y: Vec<u8>
+crypto::keys: RsaPrivate.d: Vec<u8>
+crypto::keys: RsaPrivate.dp: Vec<u8>
+crypto::keys: RsaPrivate.dq: Vec<u8>
+crypto::keys: RsaPrivate.e: Vec<u8>
+crypto::keys: RsaPrivate.n: Vec<u8>
+crypto::keys: RsaPrivate.p: Vec<u8>
+crypto::keys: RsaPrivate.q: Vec<u8>
+crypto::keys: RsaPrivate.qi: Vec<u8>
+crypto::keys: RsaPublic.e: Vec<u8>
+crypto::keys: RsaPublic.n: Vec<u8>
+crypto::keys: RsaSignPad::Pkcs1
+crypto::keys: RsaSignPad::Pss { salt: u32 }
+crypto::keys: enum Curve
+crypto::keys: enum RsaSignPad
+crypto::keys: fn aes_cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn aes_cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn aes_gcm_decrypt(key: &[u8], iv: &[u8], aad: &[u8], data: &[u8], tag: &[u8; 16]) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn aes_gcm_encrypt(key: &[u8], iv: &[u8], aad: &[u8], data: &[u8]) -> Result<(Vec<u8>, [u8; 16]), CryptoError>
+crypto::keys: fn ec_generate(curve: Curve) -> Result<EcPrivate, CryptoError>
+crypto::keys: fn ec_public_from_private(curve: Curve, d: &[u8]) -> Result<EcPrivate, CryptoError>
+crypto::keys: fn ec_public_valid(curve: Curve, x: &[u8], y: &[u8]) -> bool
+crypto::keys: fn ecdh(curve: Curve, key: &EcPrivate, px: &[u8], py: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn ecdsa_sign(curve: Curve, key: &EcPrivate, digest: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn ecdsa_verify(curve: Curve, x: &[u8], y: &[u8], digest: &[u8], sig: &[u8]) -> Result<bool, CryptoError>
+crypto::keys: fn hmac(alg: HashAlg, key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn pbkdf2(alg: HashAlg, password: &[u8], salt: &[u8], iterations: u64, out: &mut [u8]) -> Result<(), CryptoError>
+crypto::keys: fn rsa_generate(bits: u32) -> Result<RsaPrivate, CryptoError>
+crypto::keys: fn rsa_oaep_decrypt(key: &RsaPrivate, hash: HashAlg, label: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn rsa_oaep_encrypt(key: &RsaPublic, hash: HashAlg, label: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn rsa_private_valid(key: &RsaPrivate) -> bool
+crypto::keys: fn rsa_public_valid(key: &RsaPublic) -> bool
+crypto::keys: fn rsa_sign(key: &RsaPrivate, hash: HashAlg, digest: &[u8], pad: RsaSignPad) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn rsa_verify(key: &RsaPublic, hash: HashAlg, digest: &[u8], sig: &[u8], pad: RsaSignPad) -> Result<bool, CryptoError>
+crypto::keys: fn wipe(buf: &mut [u8])
+crypto::keys: fn x25519(private: &[u8; 32], peer: &[u8; 32]) -> Result<[u8; 32], CryptoError>
+crypto::keys: fn x25519_generate() -> Result<([u8; 32], [u8; 32]), CryptoError>
+crypto::keys: fn x25519_public(private: &[u8; 32]) -> Result<[u8; 32], CryptoError>
+crypto::keys: struct AesEcb(Key)
+crypto::keys: struct EcPrivate
+crypto::keys: struct RsaPrivate
+crypto::keys: struct RsaPublic
 gpu: const MAX_SHADER_SOURCE: usize
 gpu: const MAX_TEXTURE_SIDE: u32
 gpu: fn library_steps() -> Vec<(&'static str, String)>
@@ -538,6 +589,7 @@ gpu::vdec::buffer: const BITSTREAM: u32
 gpu::vdec::buffer: const INVERSE_QUANTIZATION_MATRIX: u32
 gpu::vdec::buffer: const PICTURE_PARAMETERS: u32
 gpu::vdec::buffer: const SLICE_CONTROL: u32
+impl AesEcb
 impl AsHandle for Process
 impl AsHandle for SandboxedProcess
 impl AsRef<[u8]> for FrozenMemory
@@ -550,6 +602,7 @@ impl CivilTime
 impl Codec
 impl Compositor
 impl Container
+impl Curve
 impl Default for Limits
 impl Default for SandboxConfig
 impl Default for WindowAttributes
@@ -557,8 +610,10 @@ impl Demuxer
 impl Device
 impl Drop for AsyncChannel
 impl Drop for Demuxer
+impl Drop for EcPrivate
 impl Drop for EventLoop
 impl Drop for Hasher
+impl Drop for RsaPrivate
 impl Drop for SandboxedProcess
 impl Drop for SharedMemory
 impl Drop for VideoFrame
@@ -728,6 +783,7 @@ media::stream: ByteSource: fn seekable(&self) -> bool
 media::stream: trait ByteSource: Send + Sync + 'static
 media::writer: struct MediaWriter
 mod crypto
+mod crypto::keys
 mod gpu
 mod gpu::gl
 mod ipc

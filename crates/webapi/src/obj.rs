@@ -72,6 +72,8 @@ pub(crate) enum ObjData {
     GlPrec([i32; 3]),
     /// Objeto de una extension: contexto.
     GlExt(u64),
+    /// `CryptoKey`: su material se borra al soltarse la ultima referencia.
+    CryptoKey(std::sync::Arc<rsm_crypto::Key>),
 }
 
 #[derive(Clone)]

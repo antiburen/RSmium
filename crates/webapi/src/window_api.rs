@@ -8,7 +8,7 @@ use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::events::{self, Tgt};
 use crate::exc::dom_err;
-use crate::host::{ConsoleLevel, DigestAlgorithm, NavigationRequest};
+use crate::host::{ConsoleLevel, NavigationRequest};
 use crate::limits::TIMER_RESOLUTION_MS;
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Runtime, Value, ValueType};
@@ -309,32 +309,6 @@ fn random_uuid(cx: &Cx, rt: &mut Runtime, _call: &CallInfo) -> HostResult {
     let s = format!("{}-{}-{}-{}-{}", h[0..4].concat(), h[4..6].concat(), h[6..8].concat(), h[8..10].concat(), h[10..16].concat());
     sv(rt, &s)
 }
-fn digest(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
-    let p = rt.create_promise();
-    let alg = if call.arg(0).is_object() { dict_str(cx, rt, call.arg(0), "name")? } else { Some(arg_str(cx, rt, call, 0)?) };
-    let alg = match alg.unwrap_or_default().to_ascii_uppercase().as_str() {
-        "SHA-1" => Some(DigestAlgorithm::Sha1),
-        "SHA-256" => Some(DigestAlgorithm::Sha256),
-        "SHA-384" => Some(DigestAlgorithm::Sha384),
-        "SHA-512" => Some(DigestAlgorithm::Sha512),
-        _ => None,
-    };
-    let data = rt.buffer_bytes(call.arg(1)).map(|b| b.to_vec());
-    let result = match (alg, data) {
-        (None, _) => Err(dom_err(cx, rt, "NotSupportedError", "Algorithm: Unrecognized name")),
-        (_, None) => Err(cx.type_error(rt, "Failed to execute 'digest' on 'SubtleCrypto': parameter 2 is not of type 'ArrayBuffer or ArrayBufferView'.")),
-        (Some(a), Some(d)) => match cx.host().digest(a, &d) {
-            Some(h) => rt.array_buffer(&h).map_err(|e| cx.jerr(e)),
-            None => Err(dom_err(cx, rt, "OperationError", "The digest could not be computed.")),
-        },
-    };
-    match result {
-        Ok(v) => rt.fulfill_promise(p, v).map_err(|e| cx.jerr(e))?,
-        Err(e) => rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?,
-    }
-    Ok(p)
-}
-
 // ---- matchMedia ----
 
 pub(crate) struct MqlData {
@@ -899,8 +873,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("clear", 0, |_, _, _| UNDEF);
     con.obj(rt, reg);
-    let subtle = Cls::new(cx, "SubtleCrypto").method("digest", 2, digest).obj(rt, reg);
-    let _ = subtle;
+    crate::subtle::register(cx, rt, reg)?;
     Cls::new(cx, "Crypto")
         .method("getRandomValues", 1, get_random_values)
         .method("randomUUID", 0, random_uuid)

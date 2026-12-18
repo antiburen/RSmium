@@ -33,6 +33,8 @@ const PORT: u8 = 9;
 const IMAGE_DATA: u8 = 10;
 const BITMAP: u8 = 11;
 const PORT_QUEUE: u8 = 12;
+/// `CryptoKey` (formato de `rsm_crypto::Key::serialize`, con su material).
+const CRYPTO_KEY: u8 = 13;
 
 /// Niveles de mensajes pendientes dentro de puertos que viajan en otros mensajes.
 const MAX_NESTING: u32 = 8;
@@ -120,6 +122,13 @@ fn put_items(items: &[Item], out: &mut Vec<u8>, ports: &mut Vec<(u64, u64)>, max
                 out.extend_from_slice(&b.height.to_le_bytes());
                 put_bytes(out, &b.data)?;
             }
+            Item::Host(HostItem::CryptoKey(k)) => {
+                let mut b = k.serialize().ok_or("The CryptoKey could not be cloned.")?;
+                out.push(CRYPTO_KEY);
+                let r = put_bytes(out, &b);
+                rsm_crypto::wipe(&mut b);
+                r?;
+            }
             Item::Host(HostItem::Bitmap { image: None, .. } | HostItem::Offscreen { .. }) => {
                 return Err("An OffscreenCanvas cannot be sent to another window.");
             }
@@ -168,6 +177,7 @@ enum Raw<'a> {
     /// Puerto con `n` mensajes pendientes, que siguen en `rest`, cada uno con su longitud.
     PortQueue(usize, u32),
     Pixels { bitmap: Option<bool>, width: u32, height: u32, data: &'a [u8] },
+    Key(&'a [u8]),
 }
 
 fn next<'a>(r: &mut Reader<'a>) -> Option<Raw<'a>> {
@@ -186,6 +196,7 @@ fn next<'a>(r: &mut Reader<'a>) -> Option<Raw<'a>> {
             Raw::Blob { ty, file, bytes: r.bytes()? }
         }
         PORT => Raw::Port(r.u32()? as usize),
+        CRYPTO_KEY => Raw::Key(r.bytes()?),
         PORT_QUEUE => {
             let i = r.u32()? as usize;
             let n = r.u32()?;
@@ -245,15 +256,18 @@ fn read(data: &[u8], depth: u32, seen: &mut usize, total: usize, map: Option<&[(
                 }
                 map.map(|m| Item::Host(HostItem::Port { id: m[i].0, peer: m[i].1, pending }))
             }
-            _ => map.map(|m| build(it, m)),
+            _ => match map {
+                Some(m) => Some(build(it, m)?),
+                None => None,
+            },
         };
         out.extend(item);
     }
     Some(out)
 }
 
-fn build(r: Raw<'_>, ports: &[(u64, u64)]) -> Item {
-    match r {
+fn build(r: Raw<'_>, ports: &[(u64, u64)]) -> Option<Item> {
+    Some(match r {
         Raw::Plain(NULL) => Item::Null,
         Raw::Plain(TRUE) => Item::Bool(true),
         Raw::Plain(FALSE) => Item::Bool(false),
@@ -265,7 +279,9 @@ fn build(r: Raw<'_>, ports: &[(u64, u64)]) -> Item {
         Raw::Port(i) | Raw::PortQueue(i, _) => Item::Host(HostItem::Port { id: ports[i].0, peer: ports[i].1, pending: Vec::new() }),
         Raw::Pixels { bitmap: None, width, height, data } => Item::Host(HostItem::ImageData { width, height, rgba: data.to_vec() }),
         Raw::Pixels { bitmap: Some(clean), width, height, data } => Item::Host(HostItem::Bitmap { image: Bitmap::new(width, height, Arc::from(data)), clean }),
-    }
+        // La clave se valida entera, como en una importacion.
+        Raw::Key(b) => Item::Host(HostItem::CryptoKey(Arc::new(rsm_crypto::Key::deserialize(b)?))),
+    })
 }
 
 /// El mensaje esta bien formado y lleva exactamente `ports` puertos. Es lo que comprueba el
