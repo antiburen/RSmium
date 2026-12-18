@@ -539,3 +539,22 @@ fn colecciones_de_otra_ventana_dan_sus_propios_nodos() {
     }
     check(&mut w, "eq(host.children[2].id, 'cambiado')");
 }
+
+#[test]
+fn nodo_de_un_marco_quitado_sigue_funcionando() {
+    // Un nodo creado en un marco en blanco y movido a la pagina conserva el prototipo del marco;
+    // al quitar el marco sus metodos siguen sirviendo sobre el nodo, que ya es de la pagina.
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.append(f);
+        const p = f.contentWindow.document.createElement('p'); p.textContent = 'hola';
+        document.body.appendChild(p);
+        f.remove();
+        eq(document.body.lastChild, p);
+        eq(p.nodeName, 'P'); eq(p.textContent, 'hola'); eq(document.body.lastChild.nodeName, 'P');
+        p.setAttribute('id', 'q'); eq(document.getElementById('q'), p);
+        "#,
+    );
+}

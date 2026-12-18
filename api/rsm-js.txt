@@ -16,6 +16,7 @@ ClassBuilder:: fn named_setter(mut self, f: impl Fn(&mut Runtime, u64, &str, Val
 ClassBuilder:: fn new(name: &str) -> ClassBuilder
 ClassBuilder:: fn parent(mut self, parent: ClassId) -> Self
 ClassBuilder:: fn static_method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
+HostArgs:: const INLINE: usize = 4
 InterruptHandle:: fn clear(&self)
 InterruptHandle:: fn interrupt(&self)
 LazyWork:: fn run(mut self)
@@ -134,7 +135,7 @@ Value:: fn is_string(self) -> bool
 Value:: fn is_symbol(self) -> bool
 Value:: fn is_undefined(self) -> bool
 Value:: fn number(n: f64) -> Value
-api: CallInfo.args: Vec<Value>
+api: CallInfo.args: HostArgs
 api: CallInfo.callee: Value
 api: CallInfo.new_target: Option<Value>
 api: CallInfo.this: Value
@@ -169,6 +170,7 @@ api: enum ValueType
 api: struct CallInfo
 api: struct ClassBuilder
 api: struct ClassId(pub(crate) u32)
+api: struct HostArgs
 api: struct InterruptHandle(Arc<AtomicBool>)
 api: struct JsError
 api: struct RealmId(pub(crate) u16, pub(crate) u16)
@@ -190,6 +192,7 @@ impl From<bool> for Value
 impl From<f64> for Value
 impl From<i32> for Value
 impl From<u32> for Value
+impl HostArgs
 impl InterruptHandle
 impl LazyWork
 impl Prepared
@@ -199,6 +202,7 @@ impl Value
 impl fmt::Debug for Value
 impl std::error::Error for JsError
 impl std::fmt::Display for JsError
+impl std::ops::Deref for HostArgs
 modules: DynamicImport.module: Option<ModuleId>
 modules: DynamicImport.module_type: Option<String>
 modules: DynamicImport.promise: Value
@@ -219,7 +223,7 @@ runtime: Limits.stack_values: usize
 runtime: const MAX_REALMS: usize
 runtime: struct Limits
 runtime: struct Runtime
-use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType}
+use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType}
 use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile}
 use modules::{DynamicImport, ModuleId, ModuleRequest}
 use runtime::{Limits, MAX_REALMS, Runtime}

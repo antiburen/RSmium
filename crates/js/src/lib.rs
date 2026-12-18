@@ -212,7 +212,7 @@ mod value;
 mod parser_tests;
 
 pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile};
-pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType};
+pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType};
 pub use modules::{DynamicImport, ModuleId, ModuleRequest};
 pub use runtime::{Limits, MAX_REALMS, Runtime};
 pub use value::Value;
