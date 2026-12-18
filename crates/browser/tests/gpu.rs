@@ -1073,3 +1073,46 @@ fn gpu_to_software_without_a_keyframe_ahead_keeps_playing() {
     assert!(title.starts_with("gpu: bien true hasta el final true saltos 0 girado true"), "la imagen sigue tras pasar a software: {title}");
 }
 
+
+/// Un video que deja de componerse en la GPU (aqui, girado; con el equipo cargado basta un rato
+/// sin presentar) pasa a software, y al volver a componerse vuelve a la GPU en su siguiente
+/// fotograma clave.
+#[test]
+fn video_returns_to_the_gpu_after_falling_to_software() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_server(clip());
+    let v = "document.querySelector('video').style.transform";
+    let script = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_video_gpu 1\njs {v} = 'rotate(1deg)'\nesperar_video_gpu 0 60\ngpu gpu.txt\njs {v} = ''\nesperar_video_gpu 1 60\ngpu gpu.txt\nsalir\n"
+    );
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-vuelta", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::remove_file(dir.join("gpu.txt"));
+    std::fs::write(dir.join("guion.txt"), script).unwrap();
+    let opts = Options {
+        profile_dir: Some(dir.join("perfil")),
+        custom_profile: true,
+        test_script: Some(dir.join("guion.txt")),
+        window_size: Some((900, 600)),
+        child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+        urls: vec!["rsm://ajustes/".into()],
+        ..Options::default()
+    };
+    let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    let t = Instant::now();
+    let code = rsmium::app::run(opts, Instant::now());
+    let o = Outcome { dir, code, elapsed: t.elapsed() };
+    drop(_g);
+    assert_eq!(o.code, 0);
+    let r = o.reports();
+    println!("{r:?}");
+    assert_eq!(r.len(), 2);
+    assert!(r[0].contains("videos_gpu 0"), "girado, por software: {}", r[0]);
+    assert!(r[1].contains("videos_gpu 1"), "de nuevo sin girar, vuelve a la GPU: {}", r[1]);
+}

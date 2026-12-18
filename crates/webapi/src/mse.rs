@@ -143,7 +143,8 @@ pub(crate) fn supported(cx: &Cx, mime: &str) -> bool {
         .collect();
     let ours = |c: &str| {
         let video = c.starts_with("avc1.") || c.starts_with("avc3.") || c == "avc1" || c == "avc3";
-        let audio = matches!(c, "mp4a.40.2" | "mp4a.40.5" | "mp4a.40.29" | "mp4a.40" | "mp4a.67" | "mp4a");
+        // `mp4a` y `mp4a.40` sueltos no dicen que perfil de AAC es: no son un codec valido.
+        let audio = matches!(c, "mp4a.40.2" | "mp4a.40.5" | "mp4a.40.29" | "mp4a.67");
         (video && essence == "video/mp4") || audio
     };
     if !codecs.iter().all(|c| ours(c)) {

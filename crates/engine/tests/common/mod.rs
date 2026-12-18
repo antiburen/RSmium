@@ -205,7 +205,7 @@ pub struct Services {
 pub struct TestCrypto;
 impl rsm_engine::host::ThreadCrypto for TestCrypto {
     fn random_bytes(&self, out: &mut [u8]) {
-        out.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(17).wrapping_add(3));
+        test_random(out, 17, 3);
     }
     fn digest(&self, _alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
         Some(vec![data.len() as u8; 4])
@@ -230,7 +230,7 @@ impl ScriptServices for Services {
         Some(std::sync::Arc::new(TestCrypto))
     }
     fn random_bytes(&mut self, out: &mut [u8]) {
-        out.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(31).wrapping_add(7));
+        test_random(out, 31, 7);
     }
     fn digest(&mut self, _alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>> {
         Some(vec![data.len() as u8; 4])
@@ -565,4 +565,20 @@ pub fn pixel(px: &[u8], w: u32, x: u32, y: u32) -> (u8, u8, u8) {
 pub fn png(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
     let px: Vec<u8> = std::iter::repeat_n(rgba, (w * h) as usize).flatten().collect();
     rsm_image::encode_png(w, h, &px, rsm_image::PixelFormat::Straight).unwrap()
+}
+
+/// Bytes "aleatorios" de las pruebas: los de siempre (`i * mul + add`) mezclados con un contador
+/// de llamadas por hilo, asi que nunca se repiten (dos `URL.createObjectURL` dan URLs distintas,
+/// como con un generador de verdad) y son los mismos en cada ejecucion. La primera llamada de
+/// cada hilo da lo de antes.
+fn test_random(out: &mut [u8], mul: u8, add: u8) {
+    thread_local!(static CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let n = CALLS.with(|c| {
+        let n = c.get();
+        c.set(n.wrapping_add(1));
+        n
+    });
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(mul).wrapping_add(add) ^ (n >> (8 * (i % 8))) as u8;
+    }
 }
