@@ -367,6 +367,7 @@ render: Part.skip: &'a [(u32, u32)]
 render: RenderOptions.threads: usize
 render: RenderOptions.tile_height: u32
 render: RenderOptions.tile_width: u32
+render: RenderStats.filtered_px: u64
 render: RenderStats.ops: usize
 render: RenderStats.prepare_us: u64
 render: RenderStats.raster_us: u64

@@ -54,6 +54,9 @@ pub struct Part<'a> {
 pub struct RenderStats {
     pub ops: usize,
     pub tiles: usize,
+    /// Pixeles que se volvieron a pintar aparte para desenfocar lo de debajo (`backdrop-filter`)
+    /// o una capa con filtro, margenes incluidos.
+    pub filtered_px: u64,
     pub prepare_us: u64,
     pub raster_us: u64,
 }
@@ -675,9 +678,21 @@ impl Renderer {
                 }
             }
         }
-        let th = self.options.tile_height.clamp(8, 1024) as i32;
-        let tw = self.options.tile_width.clamp(16, 4096) as i32;
+        let mut th = self.options.tile_height.clamp(8, 1024) as i32;
+        let mut tw = self.options.tile_width.clamp(16, 4096) as i32;
+        // Una capa con filtro se pinta y filtra en cada baldosa con un margen de unas tres `sigma`
+        // por lado: con baldosas de 256x32 y `blur(20px)` eso es siete veces su area. Con esos
+        // filtros, baldosas del ancho entero y altas en proporcion al margen.
+        let reach = ops.iter().map(|o| if let Op::PushLayer { outset, .. } = o { *outset } else { 0 }).max().unwrap_or(0);
+        if reach > 0 {
+            th = th.max((reach * 4).clamp(8, MAX_FILTER_TILE));
+            tw = tw.max(w);
+        }
         let bg = list.background.premul();
+        let filtered = std::sync::atomic::AtomicU64::new(0);
+        // Lo de debajo de cada `backdrop-filter` se pinta y filtra una sola vez para toda la zona
+        // dañada (antes, una por baldosa con su margen) y las baldosas lo toman de aqui.
+        let backdrops = self.backdrops(&ops, &dmg, full, bg, &filtered);
         // Por debajo de cierta superficie cuesta mas arrancar un hilo que pintar.
         let pixels: i64 = dmg.iter().map(|d| i64::from(d.w) * i64::from(d.h)).sum();
         let threads = self.options.threads.clamp(1, 64).min((pixels / MIN_PIXELS_PER_THREAD) as usize + 1);
@@ -690,7 +705,7 @@ impl Renderer {
         let tiles_done = std::sync::atomic::AtomicUsize::new(0);
         let queue = Mutex::new(bands);
         let work = || {
-            let mut sc = Scratch { bounds: full, ..Scratch::default() };
+            let mut sc = Scratch { bounds: full, backdrops: backdrops.clone(), ..Scratch::default() };
             loop {
                 let job = queue.lock().ok().and_then(|mut q| q.pop());
                 let Some((bi, slice)) = job else { break };
@@ -706,6 +721,7 @@ impl Renderer {
                         let tile = IRect::from_ltrb(x, area.y, (x + tw).min(area.right()), area.bottom());
                         render_tile(&ops, slice, (stride, 0, y0), tile, bg, &mut sc, 0);
                         tiles_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        filtered.fetch_add(std::mem::take(&mut sc.filtered), std::sync::atomic::Ordering::Relaxed);
                         x += tw;
                     }
                 }
@@ -721,8 +737,84 @@ impl Renderer {
             });
         }
         stats.tiles = tiles_done.into_inner();
+        stats.filtered_px = filtered.into_inner();
         stats.raster_us = t1.elapsed().as_micros() as u64;
         stats
+    }
+
+    /// Pinta y filtra lo que queda debajo de cada `backdrop-filter` (fuera de capas) en la zona
+    /// dañada, en orden: los posteriores toman de aqui los anteriores.
+    fn backdrops(&self, ops: &[Op], dmg: &[IRect], full: IRect, bg: u32, filtered: &std::sync::atomic::AtomicU64) -> Vec<Arc<Cached>> {
+        let mut out: Vec<Arc<Cached>> = Vec::new();
+        let Some(first) = dmg.first() else { return out };
+        // Los que estan fuera de capas, y que parte de cada uno hace falta: la de la zona dañada y,
+        // de abajo arriba, la que cae bajo el margen de los que vienen despues.
+        let mut layers = 0usize;
+        let mut found: Vec<usize> = Vec::new();
+        for (index, op) in ops.iter().enumerate() {
+            match op {
+                Op::PushLayer { .. } => layers += 1,
+                Op::PopLayer => layers = layers.saturating_sub(1),
+                Op::Backdrop { .. } if layers == 0 => found.push(index),
+                _ => {}
+            }
+        }
+        let mut want = dmg.iter().fold(*first, |a, d| a.union(d));
+        let mut areas: Vec<(usize, IRect)> = Vec::new();
+        for &index in found.iter().rev() {
+            let Op::Backdrop { bbox, outset, .. } = &ops[index] else { continue };
+            let area = bbox.intersect(&want).intersect(&full);
+            if area.is_empty() || areas.len() >= MAX_CACHED_BACKDROPS {
+                continue;
+            }
+            want = want.union(&area.inflate(*outset).intersect(&full));
+            areas.push((index, area));
+        }
+        areas.reverse();
+        for (index, area) in areas {
+            match &ops[index] {
+                Op::Backdrop { filters, outset, .. } => {
+                    let region = area.inflate(*outset).intersect(&full);
+                    let (w, h) = (region.w.max(0) as usize, region.h.max(0) as usize);
+                    if area.is_empty() || w * h > 1 << 24 {
+                        continue;
+                    }
+                    let mut under = vec![0u8; w * h * 4];
+                    filtered.fetch_add((w * h) as u64, std::sync::atomic::Ordering::Relaxed);
+                    let rows = 32usize;
+                    let threads = self.options.threads.clamp(1, 64).min(w * h / MIN_PIXELS_PER_THREAD as usize + 1);
+                    let queue = Mutex::new(under.chunks_mut(w * 4 * rows).enumerate().collect::<Vec<_>>());
+                    let work = || {
+                        let mut sc = Scratch { bounds: full, backdrops: out.clone(), ..Scratch::default() };
+                        while let Some((i, slice)) = queue.lock().ok().and_then(|mut q| q.pop()) {
+                            let y0 = region.y + (i * rows) as i32;
+                            let tile = IRect::new(region.x, y0, region.w, (rows as i32).min(region.bottom() - y0));
+                            render_tile(&ops[..index], slice, (w * 4, region.x, y0), tile, bg, &mut sc, 1);
+                            filtered.fetch_add(std::mem::take(&mut sc.filtered), std::sync::atomic::Ordering::Relaxed);
+                        }
+                    };
+                    if threads == 1 {
+                        work();
+                    } else {
+                        std::thread::scope(|s| {
+                            for _ in 0..threads {
+                                s.spawn(work);
+                            }
+                        });
+                    }
+                    for f in filters {
+                        match *f {
+                            Filter::Blur(s) => blend::blur(&mut under, w, h, 4, s),
+                            Filter::DropShadow { .. } => {}
+                            ref cf => blend::apply_color_filter(&mut under, cf),
+                        }
+                    }
+                    out.push(Arc::new(Cached { index, region, buf: under }));
+                }
+                _ => continue,
+            }
+        }
+        out
     }
 }
 
@@ -750,6 +842,18 @@ struct Scratch {
     m2: Vec<u8>,
     /// Superficie entera: fuera de ella no hay nada que filtrar.
     bounds: IRect,
+    /// Pixeles repintados aparte para filtrarlos (ver [`RenderStats::filtered_px`]).
+    filtered: u64,
+    /// Lo de debajo de los `backdrop-filter`, ya filtrado (ver `Renderer::backdrops`).
+    backdrops: Vec<Arc<Cached>>,
+}
+
+/// Lo que queda debajo del `backdrop-filter` numero `index` de las operaciones, filtrado, en
+/// `region`.
+struct Cached {
+    index: usize,
+    region: IRect,
+    buf: Vec<u8>,
 }
 
 struct Clip {
@@ -867,6 +971,10 @@ fn emit(surf: &mut Surf, clip: &Clip, area: IRect, mask: Option<(&[u8], IRect)>,
 
 /// Fondos con filtro anidados que se resuelven; los demas se dejan sin filtrar.
 const MAX_BACKDROP_DEPTH: u8 = 2;
+/// Alto maximo de las baldosas cuando hay filtros (ver `render_part`).
+const MAX_FILTER_TILE: i32 = 256;
+/// `backdrop-filter` que se preparan por fotograma; los demas, baldosa a baldosa.
+const MAX_CACHED_BACKDROPS: usize = 16;
 
 /// Pinta `tile` en `base`, cuyo primer pixel es `origin` (bytes por fila, x, y).
 fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRect, bg: u32, sc: &mut Scratch, depth: u8) {
@@ -985,21 +1093,35 @@ fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRe
                 if area.is_empty() || !layers.is_empty() || depth >= MAX_BACKDROP_DEPTH {
                     continue;
                 }
-                // Lo anterior se vuelve a pintar aparte, con margen para el desenfoque.
-                let region = area.inflate(*outset).intersect(&sc.bounds);
-                let (w, h) = (region.w as usize, region.h as usize);
-                if w * h > 1 << 24 {
-                    continue;
-                }
-                let mut under = vec![0u8; w * h * 4];
-                render_tile(&ops[..index], &mut under, (w * 4, region.x, region.y), region, bg, &mut Scratch { bounds: sc.bounds, ..Scratch::default() }, depth + 1);
-                for f in filters {
-                    match *f {
-                        Filter::Blur(s) => blend::blur(&mut under, w, h, 4, s),
-                        Filter::DropShadow { .. } => {}
-                        ref cf => blend::apply_color_filter(&mut under, cf),
+                // Lo anterior, ya filtrado para toda la zona; si no esta, se vuelve a pintar aparte,
+                // con margen para el desenfoque.
+                let needed = area.inflate(*outset).intersect(&sc.bounds);
+                let cached = sc.backdrops.iter().find(|c| c.index == index && c.region.contains(&needed)).cloned();
+                let own;
+                let (under, region): (&[u8], IRect) = match &cached {
+                    Some(c) => (&c.buf, c.region),
+                    None => {
+                        let region = needed;
+                        let (w, h) = (region.w as usize, region.h as usize);
+                        if w * h > 1 << 24 {
+                            continue;
+                        }
+                        let mut buf = vec![0u8; w * h * 4];
+                        sc.filtered += (w * h) as u64;
+                        let mut inner = Scratch { bounds: sc.bounds, backdrops: sc.backdrops.clone(), ..Scratch::default() };
+                        render_tile(&ops[..index], &mut buf, (w * 4, region.x, region.y), region, bg, &mut inner, depth + 1);
+                        sc.filtered += inner.filtered;
+                        for f in filters {
+                            match *f {
+                                Filter::Blur(s) => blend::blur(&mut buf, w, h, 4, s),
+                                Filter::DropShadow { .. } => {}
+                                ref cf => blend::apply_color_filter(&mut buf, cf),
+                            }
+                        }
+                        own = buf;
+                        (&own, region)
                     }
-                }
+                };
                 let mut m = std::mem::take(&mut sc.m1);
                 raster_geo(geo, area, &mut sc.r, &mut m);
                 let mut s = surf!();
@@ -1089,6 +1211,9 @@ fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRe
                     continue;
                 }
                 let buf = vec![0u8; (region.w * region.h * 4) as usize];
+                if !filters.is_empty() {
+                    sc.filtered += (region.w * region.h) as u64;
+                }
                 let clip_base = clips.len();
                 clips.push(Clip { scissor: region, mask: None, mregion: region });
                 layers.push(Layer { buf, region, opacity: *opacity, blend: *bm, filters: filters.clone(), clip_base });

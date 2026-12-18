@@ -378,3 +378,28 @@ fn empty_destination_in_layer_punches_a_hole() {
     let over = at(&px, 44, 12);
     assert!(over[0] >= 127 && over[0] <= 129 && over[2] == 0 && over[3] >= 127 && over[3] <= 129, "{over:?}");
 }
+
+/// Un `backdrop-filter: blur(20px)` que cubre la ventana (la cortina de los menus de apple.com)
+/// repintaba y desenfocaba lo de debajo una vez por baldosa, con margen: con baldosas de 256x32,
+/// seis veces la ventana. Ahora se prepara una vez por fotograma para toda la zona (como mucho la
+/// ventana y su margen); el resultado es el mismo con uno o varios hilos.
+#[test]
+fn window_wide_backdrop_blur_repaints_little_extra() {
+    let (w, h) = (1200u32, 800u32);
+    let mut b = white();
+    for i in 0..40 {
+        b.rect(Rect::new((i * 29 % 1100) as f32, (i * 53 % 700) as f32, 80.0, 60.0), Color::rgb(200, (i * 6) as u8, 40));
+    }
+    b.push(Item::Backdrop { rect: Rect::new(0.0, 0.0, w as f32, h as f32), radii: Radii::default(), filters: vec![Filter::Blur(20.0)] });
+    let list = b.finish();
+    let draw = |threads: usize| {
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let r = Renderer::new(RenderOptions { threads, ..RenderOptions::default() }, 1 << 20, 1 << 20);
+        let stats = r.render(&list, &mut px, w, h, w as usize * 4, &[]);
+        (px, stats)
+    };
+    let (one, stats) = draw(1);
+    let area = u64::from(w * h);
+    assert!(stats.filtered_px > 0 && stats.filtered_px <= area * 5 / 4, "repintado para el filtro: {} px para {area}", stats.filtered_px);
+    assert!(one == draw(4).0, "mismo resultado con varios hilos");
+}
