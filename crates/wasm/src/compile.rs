@@ -656,10 +656,33 @@ impl<'a> Tr<'a> {
 
     // ---------- instrucciones ----------
 
+    /// Si la entrada la acaba de calcular la ultima instruccion (y nada mas la lee), esa instruccion.
+    fn last_producer(&self, e: &Entry) -> Option<Ins> {
+        match (e.src, self.patch) {
+            (Src::Temp, Some((at, slot))) if slot == e.slot && at + 1 == self.code.ins.len() => Some(self.code.ins[at]),
+            _ => None,
+        }
+    }
+
     fn binop(&mut self, code: u16) {
         let b = self.pop();
         let a = self.pop();
         let d = a.slot;
+        // `x + (y << k)`: indexado de arrays en una instruccion.
+        if code == 0x6a {
+            for (sh_e, other) in [(b, a), (a, b)] {
+                if let Some(Ins::I32ShlI(i)) = self.last_producer(&sh_e)
+                    && i.imm < 32
+                {
+                    self.code.ins.pop();
+                    self.patch = None;
+                    let so = self.src(other);
+                    self.emit_val(Ins::I32ShlAdd { d, a: i.a, b: so, sh: i.imm as u8 }, d);
+                    self.push_temp(false);
+                    return;
+                }
+            }
+        }
         let sa = self.src(a);
         if let Src::Const(v) = b.src
             && let Some(i) = ins::binary_imm(code, d, sa, v)
@@ -710,7 +733,20 @@ impl<'a> Tr<'a> {
             let addr = self.pop();
             let sa = self.src(addr);
             let d = addr.slot;
-            if fast {
+            // Direccion calculada por la instruccion anterior (`base + indice`): carga fundida.
+            let fused = match (code, self.code.ins.last()) {
+                (0x28 | 0x2d, Some(&Ins::I32Add(b))) if fast && sa == addr.slot && b.d == sa => Some((b.a, b.b, 0u8)),
+                (0x28 | 0x2d, Some(&Ins::I32ShlAdd { d: fd, a: fa, b: fb, sh })) if fast && sa == addr.slot && fd == sa => Some((fa, fb, sh)),
+                _ => None,
+            };
+            let fused = fused.filter(|_| self.patch.is_some_and(|(at, s)| s == sa && at + 1 == self.code.ins.len()));
+            if let Some((x, y, sh)) = fused {
+                self.code.ins.pop();
+                self.patch = None;
+                let la = ins::LA { v: d as u16, a: x as u16, b: y as u16, sh, off: a.offset as u32 };
+                let i = if code == 0x28 { Ins::I32LoadAdd(la) } else { Ins::I32Load8UAdd(la) };
+                self.emit_val(i, d);
+            } else if fast {
                 let i = ins::mem_fast(code, M { v: d, a: sa, off: a.offset as u32 }).expect("carga");
                 self.emit_val(i, d);
             } else {
@@ -1096,11 +1132,7 @@ impl<'a> Tr<'a> {
                 if e.src == Src::Local(i) {
                     // local.get x; local.set x: nada que hacer.
                 } else if let (Src::Temp, Some((at, slot))) = (e.src, self.patch) {
-                    if slot == e.slot && at + 1 == self.code.ins.len() {
-                        if let Some(d) = self.code.ins[at].dst_mut() {
-                            *d = ls;
-                        }
-                    } else {
+                    if !(slot == e.slot && at + 1 == self.code.ins.len() && self.code.ins[at].retarget(ls)) {
                         self.emit(if e.wide { Ins::Copy2 { d: ls, s: e.slot } } else { Ins::Copy { d: ls, s: e.slot } });
                     }
                 } else {

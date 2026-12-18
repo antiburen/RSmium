@@ -10,7 +10,8 @@
   la pila de operandos (1 000 000) propias.
 - Interprete sin JIT (`compile.rs`, `exec.rs`): traduccion en una pasada a codigo de registros (operandos
   por ranura del marco, `local.get` y constantes sin copias, destino redirigido al `local.set` siguiente,
-  variantes con inmediato, comparacion y salto fundidos, saltos ya resueltos). Llamadas sin recursion de
+  variantes con inmediato, comparacion y salto fundidos, `x + (y << k)` y suma + carga (`i32.load`,
+  `i32.load8_u`) fundidos, saltos ya resueltos). Llamadas sin recursion de
   Rust; memoria lineal con comprobacion de limites en cada acceso; trampas exactas; NaN segun la
   especificacion; excepciones entre WebAssembly y el anfitrion; relaxed SIMD con la semantica determinista
   de la version no relajada.
@@ -20,13 +21,18 @@
   anfitrion-WebAssembly; marcos de hasta 65 535 ranuras (una funcion mayor no compila).
 - Suite oficial (`WebAssembly/spec`, commit de `pruebas/suites.txt`) con lector propio de `.wast`/WAT:
   `test/core` 63 520 de 64 161 asertos (todo salvo GC) y `test/legacy` 164 de 164.
-- Rendimiento (inflate de 1 MiB x20 compilado de Rust, `examples/bench.rs`): unas 20-35 veces mas lento que
-  Chrome con su compilador; la traduccion de un modulo de 247 KB tarda unos 4 ms.
+- Rendimiento (minimo de 5 ejecuciones; `--features perfil` cuenta las instrucciones internas ejecutadas):
+  - inflate de 1 MiB x20 compilado de Rust (`examples/bench.rs`): 492 M instrucciones (751 M antes de las
+    fusiones), 1,66 s frente a 133 ms en Chrome (unas 12 veces);
+  - decodificador Draco 1.5.7 de Emscripten (`bunny.drc`): 40,4 M instrucciones por decodificacion (47,1 M
+    antes), unos 75 ms frente a 10 ms en Chrome (unas 7,5 veces); compilar el modulo de 286 KB, 10 ms
+    (Chrome, 4-5 ms).
 
 ## Pendiente
 - API JS de WebAssembly (fase 3, crate `rsm-wasm-js`) y CSP `wasm-unsafe-eval`.
-- Ejecucion de GC (`struct`, `array`, `i31`, conversiones `any`/`extern`, casts de la jerarquia `any`): el
-  modulo valida pero no compila ("GC instructions are not supported yet").
+- Ejecucion de GC (`struct`, `array`, `i31`, conversiones `any`/`extern`, casts de la jerarquia `any`): un
+  modulo que las use (en cuerpos o en expresiones constantes) no compila ("GC instructions are not supported
+  yet") y `validate` tampoco lo da por valido, para que coincidan. Chrome tiene GC: es lo siguiente.
 - Hilos (`shared` y atomicos, prefijo 0xfe): se rechazan los atomicos como opcode ilegal.
 - Los `exnref` y las excepciones creadas viven hasta que se libera el almacen (sin recoleccion propia).
 - `module quote` con texto mal formado (pruebas del formato de texto) no se cuenta: no es parte del navegador.

@@ -36,6 +36,16 @@ pub(crate) struct M {
     pub off: u32,
 }
 
+/// Carga i32 de la memoria 0 con direccion `b + (a << sh)` mas desplazamiento (suma y carga fundidas).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LA {
+    pub v: u16,
+    pub a: u16,
+    pub b: u16,
+    pub sh: u8,
+    pub off: u32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Ins {
     // ---------- control ----------
@@ -143,6 +153,15 @@ pub(crate) enum Ins {
     },
     // ---------- memoria 0 (32 bits) ----------
     I32Load(M),
+    I32LoadAdd(LA),
+    I32Load8UAdd(LA),
+    /// `d = b + (a << sh)` (indexado de arrays fundido).
+    I32ShlAdd {
+        d: u32,
+        a: u32,
+        b: u32,
+        sh: u8,
+    },
     I64Load(M),
     F32Load(M),
     F64Load(M),
@@ -459,11 +478,36 @@ pub(crate) enum Cold {
 }
 
 impl Ins {
+    /// Cambia la ranura de destino; `false` si esta instruccion no lo admite.
+    pub(crate) fn retarget(&mut self, d: u32) -> bool {
+        if let Ins::I32LoadAdd(x) | Ins::I32Load8UAdd(x) = self {
+            return match u16::try_from(d) {
+                Ok(v) => {
+                    x.v = v;
+                    true
+                }
+                Err(_) => false,
+            };
+        }
+        match self.dst_mut() {
+            Some(x) => {
+                *x = d;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Ranura de destino que se puede redirigir (para fundir el `local.set` siguiente).
     pub(crate) fn dst_mut(&mut self) -> Option<&mut u32> {
         use Ins::*;
         match self {
             Copy { d, .. } | Const { d, .. } | GlobalGet { d, .. } | RefFunc { d, .. } => Some(d),
+            I32LoadAdd(x) | I32Load8UAdd(x) => {
+                let _ = x;
+                None
+            }
+            I32ShlAdd { d, .. } => Some(d),
             I32Load(m) | I64Load(m) | F32Load(m) | F64Load(m) | I32Load8S(m) | I32Load8U(m) | I32Load16S(m) | I32Load16U(m) | I64Load8S(m) | I64Load8U(m)
             | I64Load16S(m) | I64Load16U(m) | I64Load32S(m) | I64Load32U(m) => Some(&mut m.v),
             I32Eqz(u) | I64Eqz(u) | I32Clz(u) | I32Ctz(u) | I32Popcnt(u) | I64Clz(u) | I64Ctz(u) | I64Popcnt(u) | F32Abs(u) | F32Neg(u) | F32Ceil(u)

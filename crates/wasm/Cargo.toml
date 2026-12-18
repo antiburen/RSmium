@@ -8,5 +8,9 @@ license.workspace = true
 
 [dependencies]
 
+[features]
+# Cuenta las instrucciones internas ejecutadas por clase (`Store::profile`); solo para medir.
+perfil = []
+
 [lints]
 workspace = true

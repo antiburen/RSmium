@@ -29,7 +29,8 @@ Ninguna (solo `std`). `#![forbid(unsafe_code)]`.
 ## Como probarlo
 `cargo test -p rsm-wasm` (`tests/hostile.rs` con mutaciones que tambien se ejecutan, `RSM_FUZZ_ITERS` sube
 las iteraciones; `tests/exec.rs`: trampas, interrupcion, reentrada, excepciones del anfitrion). Medida:
-`cargo run --release -p rsm-wasm --example bench -- <modulo.wasm> <export> [args]`. Suite
+`cargo run --release -p rsm-wasm --example bench -- <modulo.wasm> <export> [args]`; con `--features perfil`
+cuenta las instrucciones internas ejecutadas y los pares mas frecuentes (`Store::profile`, solo para medir). Suite
 oficial: `cargo run --release -p rsm-wasm --example wast -- <raiz de WebAssembly/spec>` (o
 `cargo x suites --solo wasm-spec` con `RSM_WASM_SPEC_DIR`); minimos en `pruebas/minimos.txt`. El lector de
 `.wast` y WAT es propio (`examples/wast/`). No esta en el humo.

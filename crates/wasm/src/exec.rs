@@ -437,6 +437,14 @@ impl Store {
             loop {
                 let Some(&ins) = code_ins.get(pc) else { trap!(Unreachable) };
                 pc += 1;
+                #[cfg(feature = "perfil")]
+                {
+                    self.prof.entry(std::mem::discriminant(&ins)).or_insert((0, ins)).0 += 1;
+                    if let Some(p) = self.prof_prev {
+                        self.prof_pairs.entry((std::mem::discriminant(&p), std::mem::discriminant(&ins))).or_insert((0, p, ins)).0 += 1;
+                    }
+                    self.prof_prev = Some(ins);
+                }
                 match ins {
                     Ins::Unreachable => trap!(Unreachable),
                     Ins::Fuel(cost) => {
@@ -587,6 +595,24 @@ impl Store {
                         self.globals[gi].hi = r[ix(s + 1)];
                     }
                     Ins::I32Load(m) => r[ix(m.v)] = u32::from_le_bytes(load!(r, mem, m, 4)) as u64,
+                    Ins::I32LoadAdd(x) => {
+                        let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
+                        let ea = base as usize + x.off as usize;
+                        match mem.get(ea..ea + 4) {
+                            Some(b) => r[ix(x.v as u32)] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64,
+                            None => trap!(MemoryOutOfBounds),
+                        }
+                    }
+                    Ins::I32Load8UAdd(x) => {
+                        let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
+                        match mem.get(base as usize + x.off as usize) {
+                            Some(b) => r[ix(x.v as u32)] = *b as u64,
+                            None => trap!(MemoryOutOfBounds),
+                        }
+                    }
+                    Ins::I32ShlAdd { d, a, b, sh } => {
+                        r[ix(d)] = (r[ix(b)] as u32).wrapping_add((r[ix(a)] as u32).wrapping_shl(sh as u32)) as u64;
+                    }
                     Ins::I64Load(m) => r[ix(m.v)] = u64::from_le_bytes(load!(r, mem, m, 8)),
                     Ins::F32Load(m) => r[ix(m.v)] = u32::from_le_bytes(load!(r, mem, m, 4)) as u64,
                     Ins::F64Load(m) => r[ix(m.v)] = u64::from_le_bytes(load!(r, mem, m, 8)),

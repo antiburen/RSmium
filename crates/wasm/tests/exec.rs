@@ -233,3 +233,49 @@ fn locals_and_tail_calls() {
     let sw = func(&s, i, "swap");
     assert_eq!(s.call(sw, &[Val::I32(1), Val::I32(2)], &mut h), Ok(vec![Val::I32(2), Val::I32(1)]));
 }
+
+#[test]
+fn validate_agrees_with_compile_for_gc() {
+    // Instruccion de GC en un cuerpo y expresion constante de GC: el modulo es valido segun la
+    // especificacion, pero aun no se ejecuta, asi que ni compila ni se da por valido.
+    for text in [
+        r#"(module (type $s (struct (field i32))) (func (result i32) (struct.get $s 0 (struct.new $s (i32.const 1)))))"#,
+        r#"(module (global anyref (ref.i31 (i32.const 1))))"#,
+    ] {
+        let b = wasm(text);
+        assert!(rsm_wasm::decode(&b).is_ok());
+        assert!(rsm_wasm::compile(&b).is_err());
+        assert!(rsm_wasm::validate(&b).is_err());
+    }
+    // Tipos de GC sin instrucciones de GC: compila y valida.
+    let b = wasm(r#"(module (type $s (struct (field i32))) (func (param (ref null $s))))"#);
+    assert!(rsm_wasm::compile(&b).is_ok());
+    assert!(rsm_wasm::validate(&b).is_ok());
+}
+
+#[test]
+fn fused_loads_match_unfused_semantics() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let i = instance(
+        &mut s,
+        &mut h,
+        r#"(module
+            (memory 1)
+            (data (i32.const 0) "\01\02\03\04\05\06\07\08\09\0a\0b\0c")
+            (func (export "idx") (param i32 i32) (result i32) (i32.load offset=1 (i32.add (local.get 0) (i32.shl (local.get 1) (i32.const 2)))))
+            (func (export "byte") (param i32 i32) (result i32) (i32.load8_u (i32.add (local.get 0) (local.get 1))))
+            (func (export "shladd") (param i32 i32) (result i32) (i32.add (i32.shl (local.get 1) (i32.const 3)) (local.get 0))))"#,
+        &[],
+    );
+    let idx = func(&s, i, "idx");
+    assert_eq!(s.call(idx, &[Val::I32(0), Val::I32(1)], &mut h), Ok(vec![Val::I32(0x0908_0706)]));
+    // La suma da la vuelta en 32 bits antes de sumar el desplazamiento: fuera de limites.
+    assert_eq!(s.call(idx, &[Val::I32(-4), Val::I32(0)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(s.call(idx, &[Val::I32(65532), Val::I32(0)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    let byte = func(&s, i, "byte");
+    assert_eq!(s.call(byte, &[Val::I32(-1), Val::I32(4)], &mut h), Ok(vec![Val::I32(4)]));
+    assert_eq!(s.call(byte, &[Val::I32(65535), Val::I32(1)], &mut h).unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    let shladd = func(&s, i, "shladd");
+    assert_eq!(s.call(shladd, &[Val::I32(1), Val::I32(i32::MIN)], &mut h), Ok(vec![Val::I32(1)]));
+}

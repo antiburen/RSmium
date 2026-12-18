@@ -25,6 +25,15 @@ fn main() {
     let t0 = Instant::now();
     let cm = rsm_wasm::compile(&bytes).expect("modulo no valido");
     let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if export == "--listar" {
+        for imp in &cm.module.imports {
+            println!("importa {}.{} {:?}", imp.module, imp.name, imp.desc);
+        }
+        for e in &cm.module.exports {
+            println!("exporta {} {:?} {}", e.name, e.kind, e.index);
+        }
+        return;
+    }
     let mut store = Store::new();
     let mut imports = Vec::new();
     for imp in &cm.module.imports {
@@ -63,4 +72,17 @@ fn main() {
     let r = store.call(f, &vals, &mut Nulo);
     let run_ms = t1.elapsed().as_secs_f64() * 1000.0;
     println!("compilacion {compile_ms:.1} ms, ejecucion {run_ms:.1} ms, resultado {r:?}");
+    // Con `--features perfil`: instrucciones internas ejecutadas por clase.
+    #[cfg(feature = "perfil")]
+    {
+        let p = store.profile();
+        let total: u64 = p.iter().map(|x| x.0).sum();
+        println!("instrucciones ejecutadas {total}");
+        for (n, i) in p.iter().take(15) {
+            println!("{n:>12} {:5.1}% {i}", *n as f64 * 100.0 / total as f64);
+        }
+        for (n, i) in store.profile_pairs().iter().take(10) {
+            println!("{n:>12} {:5.1}% {i}", *n as f64 * 100.0 / total as f64);
+        }
+    }
 }

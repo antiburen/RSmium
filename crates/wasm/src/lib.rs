@@ -70,7 +70,9 @@ pub fn decode(bytes: &[u8]) -> Result<Module, Error> {
     decode::decode(bytes)
 }
 
-/// Solo valida (lo que hace `WebAssembly.validate`).
+/// Lo que hace `WebAssembly.validate`: valido y ademas ejecutable aqui. Un modulo que usa lo que el
+/// interprete aun no ejecuta (GC) no compila, asi que tampoco se da por valido: `validate` y la
+/// compilacion siempre coinciden.
 pub fn validate(bytes: &[u8]) -> Result<(), Error> {
-    decode::decode(bytes).map(|_| ())
+    compile(bytes).map(|_| ())
 }

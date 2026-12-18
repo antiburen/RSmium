@@ -20,12 +20,44 @@ pub struct CompiledModule {
 /// Decodifica, valida y traduce un modulo.
 pub fn compile(bytes: &[u8]) -> Result<Arc<CompiledModule>, Error> {
     let module = decode(bytes)?;
+    reject_gc_const_exprs(&module)?;
     let mut code = Vec::with_capacity(module.code.len());
     for (i, body) in module.code.iter().enumerate() {
         let f = module.num_imported_funcs + i as u32;
         code.push(compile_func(&module, f, body)?);
     }
     Ok(Arc::new(CompiledModule { module, code }))
+}
+
+/// Las expresiones constantes de GC (`struct.new`, `array.new*`, `ref.i31`, conversiones `any`/`extern`)
+/// aun no se ejecutan: el modulo no compila, igual que con esas instrucciones en un cuerpo.
+fn reject_gc_const_exprs(m: &Module) -> Result<(), Error> {
+    use crate::module::ConstExpr;
+    let gc = |e: &ConstExpr| {
+        e.ops.iter().any(|o| {
+            matches!(
+                o,
+                ConstOp::StructNew(_)
+                    | ConstOp::StructNewDefault(_)
+                    | ConstOp::ArrayNew(_)
+                    | ConstOp::ArrayNewDefault(_)
+                    | ConstOp::ArrayNewFixed(..)
+                    | ConstOp::RefI31
+                    | ConstOp::AnyConvertExtern
+                    | ConstOp::ExternConvertAny
+            )
+        })
+    };
+    let any = m.globals.iter().any(|g| gc(&g.init))
+        || m.tables.iter().any(|t| t.init.as_ref().is_some_and(gc))
+        || m.elems
+            .iter()
+            .any(|e| matches!(&e.mode, ElemMode::Active { offset, .. } if gc(offset)) || matches!(&e.items, ElemItems::Exprs(x) if x.iter().any(gc)))
+        || m.datas.iter().any(|d| matches!(&d.mode, DataMode::Active { offset, .. } if gc(offset)));
+    if any {
+        return Err(Error::invalid(0, "GC instructions are not supported yet"));
+    }
+    Ok(())
 }
 
 /// Valor de WebAssembly. Las referencias llevan el indice en el almacen (o el asa del anfitrion).
@@ -224,6 +256,10 @@ pub const MAX_STACK_SLOTS: usize = 8 << 20;
 /// cuerpo y cada llamada lo que mide la funcion): unos milisegundos de ejecucion.
 pub const FUEL_CHECK: i64 = 1 << 22;
 
+/// Clase de instruccion interna (para el perfil).
+#[cfg(feature = "perfil")]
+type InsKind = std::mem::Discriminant<crate::ins::Ins>;
+
 /// Almacen: todo lo que existe en tiempo de ejecucion.
 #[derive(Default, Debug)]
 pub struct Store {
@@ -241,6 +277,14 @@ pub struct Store {
     pub(crate) frames: Vec<Frame>,
     pub(crate) fuel: i64,
     pub(crate) activations: u32,
+    /// Instrucciones ejecutadas por clase (con una de muestra).
+    #[cfg(feature = "perfil")]
+    pub(crate) prof: HashMap<InsKind, (u64, crate::ins::Ins)>,
+    /// Pares de instrucciones consecutivas (para elegir fusiones).
+    #[cfg(feature = "perfil")]
+    pub(crate) prof_pairs: HashMap<(InsKind, InsKind), (u64, crate::ins::Ins, crate::ins::Ins)>,
+    #[cfg(feature = "perfil")]
+    pub(crate) prof_prev: Option<crate::ins::Ins>,
 }
 
 fn wide(t: ValType) -> bool {
@@ -483,6 +527,22 @@ impl Store {
     }
 
     // ---------- consultas ----------
+
+    /// Instrucciones internas ejecutadas por clase, de mas a menos (feature `perfil`).
+    #[cfg(feature = "perfil")]
+    pub fn profile(&self) -> Vec<(u64, String)> {
+        let mut v: Vec<(u64, String)> = self.prof.values().map(|(n, i)| (*n, format!("{i:?}"))).collect();
+        v.sort_by_key(|x| std::cmp::Reverse(x.0));
+        v
+    }
+
+    /// Pares de instrucciones consecutivas mas frecuentes (feature `perfil`).
+    #[cfg(feature = "perfil")]
+    pub fn profile_pairs(&self) -> Vec<(u64, String)> {
+        let mut v: Vec<(u64, String)> = self.prof_pairs.values().map(|(n, a, b)| (*n, format!("{a:?} -> {b:?}"))).collect();
+        v.sort_by_key(|x| std::cmp::Reverse(x.0));
+        v
+    }
 
     pub fn func_type(&self, f: u32) -> Option<&FuncType> {
         Some(self.registry.func(self.funcs.get(f as usize)?.ty()))
