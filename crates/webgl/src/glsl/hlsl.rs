@@ -905,6 +905,7 @@ impl<'a> Em<'a> {
             let name = format!("_tsize_{key}");
             let k2 = name.clone();
             let (decl, ret) = match st.dim {
+                Dim::Cube if st.scalar != Scalar::Float => ("uint w, h, d, n; t.GetDimensions(uint(lod), w, h, d, n);", "int2(w, h)"),
                 Dim::D2 | Dim::Cube => ("uint w, h, n; t.GetDimensions(uint(lod), w, h, n);", "int2(w, h)"),
                 Dim::D3 => ("uint w, h, d, n; t.GetDimensions(uint(lod), w, h, d, n);", "int3(w, h, d)"),
                 Dim::D2Array => ("uint w, h, d, n; t.GetDimensions(uint(lod), w, h, d, n);", "int3(w, h, d)"),
@@ -958,19 +959,33 @@ impl<'a> Em<'a> {
             let cty = if dims == 2 && st.dim != Dim::Cube { "float2" } else { "float3" };
             let body = match st.dim {
                 Dim::D2 => {
-                    "uint w, h, n; t.GetDimensions(uint(lod), w, h, n); int2 p = clamp(int2(floor(c * float2(w, h))), int2(0, 0), int2(w, h) - 1); return t.Load(int3(p, lod));"
+                    "uint w, h, n; t.GetDimensions(uint(L), w, h, n); int2 p = clamp(int2(floor(c * float2(w, h))), int2(0, 0), int2(w, h) - 1); return t.Load(int3(p, L));"
                 }
                 Dim::D3 => {
-                    "uint w, h, d, n; t.GetDimensions(uint(lod), w, h, d, n); int3 p = clamp(int3(floor(c * float3(w, h, d))), int3(0, 0, 0), int3(w, h, d) - 1); return t.Load(int4(p, lod));"
+                    "uint w, h, d, n; t.GetDimensions(uint(L), w, h, d, n); int3 p = clamp(int3(floor(c * float3(w, h, d))), int3(0, 0, 0), int3(w, h, d) - 1); return t.Load(int4(p, L));"
                 }
                 Dim::D2Array => {
-                    "uint w, h, d, n; t.GetDimensions(uint(lod), w, h, d, n); int2 p = clamp(int2(floor(c.xy * float2(w, h))), int2(0, 0), int2(w, h) - 1); return t.Load(int4(p, clamp(int(c.z), 0, int(d) - 1), lod));"
+                    "uint w, h, d, n; t.GetDimensions(uint(L), w, h, d, n); int2 p = clamp(int2(floor(c.xy * float2(w, h))), int2(0, 0), int2(w, h) - 1); return t.Load(int4(p, clamp(int(c.z), 0, int(d) - 1), L));"
                 }
-                Dim::Cube => return Err("integer cube textures are not supported".into()),
+                // Cubo entero (visto como matriz de 6 caras): cara y coordenadas segun el eje mayor,
+                // como en la tabla de GL ES 3.0 (8.13).
+                Dim::Cube => {
+                    "float3 a = abs(c); int f; float2 uv; float m; \
+                     if (a.x >= a.y && a.x >= a.z) { m = a.x; f = c.x >= 0.0 ? 0 : 1; uv = c.x >= 0.0 ? float2(-c.z, -c.y) : float2(c.z, -c.y); } \
+                     else if (a.y >= a.z) { m = a.y; f = c.y >= 0.0 ? 2 : 3; uv = c.y >= 0.0 ? float2(c.x, c.z) : float2(c.x, -c.z); } \
+                     else { m = a.z; f = c.z >= 0.0 ? 4 : 5; uv = c.z >= 0.0 ? float2(c.x, -c.y) : float2(-c.x, -c.y); } \
+                     uv = uv / (2.0 * max(m, 1e-20)) + 0.5; \
+                     uint w, h, d, n; t.GetDimensions(uint(L), w, h, d, n); int2 p = clamp(int2(floor(uv * float2(w, h))), int2(0, 0), int2(w, h) - 1); return t.Load(int4(p, f, L));"
+                }
             };
             let ret = if st.scalar == Scalar::Int { "int4" } else { "uint4" };
-            self.helper(&name, |_| Ok(format!("{ret} {k2}({tt} t, {cty} c, int lod)\n{{\n    {body}\n}}\n")))?;
-            return Ok(format!("{name}({t}, {loc}, int({lv}))"));
+            // Nivel como en GL con vecino mas cercano (8.14.3): 0 hasta 0.5 y despues el redondeo,
+            // sin pasar del ultimo nivel de la vista.
+            let levels =
+                if st.dim == Dim::D2 { "uint a0, b0, nl; t.GetDimensions(0, a0, b0, nl);" } else { "uint a0, b0, c0, nl; t.GetDimensions(0, a0, b0, c0, nl);" };
+            let pick = format!("{levels} int L = lod <= 0.5 ? 0 : int(ceil(lod + 0.5)) - 1; L = clamp(L, 0, int(nl) - 1);");
+            self.helper(&name, |_| Ok(format!("{ret} {k2}({tt} t, {cty} c, float lod)\n{{\n    {pick}\n    {body}\n}}\n")))?;
+            return Ok(format!("{name}({t}, {loc}, float({lv}))"));
         }
         Ok(match (reference, lodv, gradv) {
             (Some(r), l, g) => {
@@ -1634,6 +1649,8 @@ fn res_types(st: SamplerTy) -> (String, &'static str) {
     let t = match st.dim {
         Dim::D2 => "Texture2D",
         Dim::D3 => "Texture3D",
+        // Los cubos enteros se leen como matriz de caras (ver `srv` en rsm-sys).
+        Dim::Cube if st.scalar != Scalar::Float => "Texture2DArray",
         Dim::Cube => "TextureCube",
         Dim::D2Array => "Texture2DArray",
     };

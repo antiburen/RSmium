@@ -157,7 +157,13 @@ impl ReplacedContent for Shared {
             let s = svg::natural_size(doc, n);
             return Some(NaturalSize { width: s.width, height: s.height, aspect_ratio: s.ratio, ..NaturalSize::default() });
         }
-        let dim = |a: &str, d: f32| e.attr(a).and_then(|v| trim(v).parse::<u32>().ok()).map_or(d, |v| v.min(32_767) as f32);
+        // Reglas de HTML para enteros no negativos: los digitos del principio (`64px` es 64).
+        let dim = |a: &str, d: f32| {
+            e.attr(a)
+                .map(|v| v.trim_start_matches(['\t', '\n', '\u{c}', '\r', ' ']).trim_start_matches('+'))
+                .and_then(|v| v[..v.bytes().take_while(u8::is_ascii_digit).count()].parse::<u64>().ok())
+                .map_or(d, |v| v.min(32_767) as f32)
+        };
         match &*e.name.as_str() {
             "canvas" => Some(NaturalSize::fixed(dim("width", 300.0), dim("height", 150.0))),
             "iframe" => Some(NaturalSize::control(300.0, 150.0, None)),

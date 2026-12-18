@@ -166,3 +166,80 @@ fn transform_feedback_captures() {
     t.settle();
     assert_eq!(t.js("gl.getQueryParameter(q, gl.QUERY_RESULT)"), "3");
 }
+
+/// Regresion: `blitFramebuffer` con rectangulos en los extremos de `i32` no tira el ejecutor
+/// (antes reservaba memoria sin limite y entraba en panico); los anchos que no caben en 32 bits
+/// son `INVALID_VALUE`, y lo que cae fuera del origen no se toca.
+#[test]
+fn blit_extremes_and_clipping() {
+    let mut t = gl2();
+    let r = t.js(r#"
+        const mk = (rgba) => {
+          const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(64).map((_, i) => rgba[i % 4]));
+          const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+          return fb;
+        };
+        const src = mk([255, 0, 0, 255]), dst = mk([0, 0, 255, 255]);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, src); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dst);
+        const max = 0x7fffffff, out = [];
+        gl.blitFramebuffer(0, 0, max, max, 0, 0, 4, 4, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.blitFramebuffer(0, 0, 4, 4, 0, 0, max, max, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        out.push(gl.getError());
+        gl.blitFramebuffer(-1, -1, max, max, 0, 0, 4, 4, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        out.push(gl.getError() === gl.INVALID_VALUE);
+        // Origen desplazado fuera por la izquierda: la columna 0 del destino se queda azul.
+        const d2 = mk([0, 0, 255, 255]);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, src); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, d2);
+        gl.blitFramebuffer(-1, 0, 3, 4, 0, 0, 4, 4, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, d2);
+        const b = new Uint8Array(16); gl.readPixels(0, 0, 4, 1, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        out.push([b[0], b[2], b[4], b[6]].join(','));
+        out.push(gl.getError());
+        out.join(' ')
+        "#);
+    assert_eq!(r, "0 true 0,255,255,0 0");
+}
+
+/// Regresion: `copyTexSubImage3D` a texturas de luminancia y alfa aplica su formato base, y un
+/// cubo entero se muestrea (como matriz de caras).
+#[test]
+fn copy_to_luminance_and_integer_cube() {
+    let mut t = gl2();
+    let r = t.js(r#"
+        const src = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, src);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 20, 30, 40]));
+        const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, src, 0);
+        const lum = gl.createTexture(); gl.bindTexture(gl.TEXTURE_3D, lum);
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texImage3D(gl.TEXTURE_3D, 0, gl.LUMINANCE_ALPHA, 1, 1, 1, 0, gl.LUMINANCE_ALPHA, gl.UNSIGNED_BYTE, null);
+        gl.copyTexSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, 0, 0, 1, 1);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        prog('#version 300 es\nlayout(location = 0) in vec2 p;\nvoid main() { gl_Position = vec4(p, 0.0, 1.0); }',
+             '#version 300 es\nprecision highp float;\nuniform highp sampler3D s;\nout vec4 o;\nvoid main() { o = texture(s, vec3(0.5)); }');
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        const a = px(8, 8);
+        const cube = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_CUBE_MAP, cube);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        for (let f = 0; f < 6; f++) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, gl.RGBA8UI, 1, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array([f * 10, 0, 0, 0]));
+        prog('#version 300 es\nlayout(location = 0) in vec2 p;\nvoid main() { gl_Position = vec4(p, 0.0, 1.0); }',
+             '#version 300 es\nprecision highp float;\nuniform highp usamplerCube s;\nout vec4 o;\nvoid main() { o = vec4(float(texture(s, vec3(0.0, 0.0, -1.0)).r) / 255.0, 0.0, 0.0, 1.0); }');
+        gl.uniform1i(gl.getUniformLocation(gl.getParameter(gl.CURRENT_PROGRAM), 's'), 1);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        a + ' ' + px(8, 8) + ' ' + gl.getError()
+        "#);
+    // Luminancia y alfa: (L, L, L, A) del rojo y el alfa copiados; cara -Z del cubo: 50.
+    assert_eq!(r, "10,10,10,40 50,0,0,255 0");
+}
+
+/// Regresion: el tamano de un lienzo sigue las reglas de HTML para enteros (`64px` es 64).
+#[test]
+fn canvas_size_attribute_with_units() {
+    let mut t = Test::scripted();
+    t.services.borrow_mut().webgl = true;
+    t.load("<!DOCTYPE html><canvas id=c width='64px' height=' 32 px'></canvas>");
+    let r = t.js("const g = c.getContext('webgl2'); [c.width, c.height, g.drawingBufferWidth, g.drawingBufferHeight].join()");
+    assert_eq!(r, "64,32,64,32");
+}

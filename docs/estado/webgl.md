@@ -29,8 +29,9 @@ y de comparación, bloques de uniformes, `copyBufferSubData` y `getBufferSubData
 `readPixels` de formatos enteros y reales con `PACK_*`, consultas y sincronización. **Oculto por defecto** hasta que
 pase el 90 % de su suite y se vea como en Chrome: `getContext('webgl2')` da null salvo con `--webgl2` (o el ajuste de
 las pruebas). Con él, three.js (r149) usa WebGL 2 y su escena contra Chrome queda con las 64 medias a 1 nivel. Suites de Khronos por el motor (`crates/engine/tests/webgl_cts.rs`: lienzo 2D, imágenes, vídeo e `ImageBitmap` de
-verdad, ejecutor WARP): WebGL 1, 97,4 % de 73 798 comprobaciones y 622 de 734 archivos sin fallos; WebGL 2, 86,6 % de
-272 207 comprobaciones y 736 de 1 175 archivos sin fallos (`transform_feedback` al 100 %). Por el arnés de `rsm-webapi` (sin lienzo 2D ni imágenes,
+verdad, ejecutor WARP): WebGL 1, 97,4 % de 73 798 comprobaciones y 628 de 734 archivos sin fallos; WebGL 2, 97,8 % de
+271 431 comprobaciones y 828 de 1 175 archivos sin fallos (`transform_feedback` al 100 %). three.js contra Chrome, en
+WebGL 1 y 2: ninguna de las 64 celdas difiere en más de 6 (máxima 1). Por el arnés de `rsm-webapi` (sin lienzo 2D ni imágenes,
 así que no ejecuta esas pruebas) daban 98,9 % y 74,8 %. Lo que más resta ahora en WebGL 2: subidas desde `ImageBitmap`
 y vídeo (unas 500 pruebas de `textures`), WebGL en `OffscreenCanvas` (las 68 de `webgl_canvas` se cortaban al crearlo; ya existe). Mínimos de las dos en
 `pruebas/minimos.txt` (`cargo x suites`, carpeta en `WEBGL_CTS_DIR`).

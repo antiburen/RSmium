@@ -835,6 +835,27 @@ impl State {
                 tt.version += 1;
             }
             CompressedTexImage2D { .. } => return Err(GlError::InvalidEnum),
+            CopyTexImage2D { target, level, internal, x: _, y: _, width, height } if self.exts.webgl2 => {
+                let t = self.tex_for_image(*target)?;
+                let (w, h, lv) = self.check_image_dims(*target, *level, *width, *height)?;
+                let base_fmt = matches!(*internal, ALPHA | LUMINANCE | LUMINANCE_ALPHA | RGB | RGBA);
+                let new_level = if base_fmt {
+                    Level::v1(w, h, *internal, UNSIGNED_BYTE)
+                } else {
+                    let s = super::formats2::sized(*internal).filter(|s| s.class != super::formats2::Class::Depth).ok_or(GlError::InvalidEnum)?;
+                    Level { w, h, d: 1, format: s.format, ty: s.types[0], internal: *internal, storage: s.storage }
+                };
+                check(t.borrow().immutable.is_none(), GlError::InvalidOperation)?;
+                self.check_copy_v2(*internal, new_level.storage, base_fmt, &t, lv, *target)?;
+                let face = face_index(*target);
+                let new_bytes = new_level.bytes();
+                let old = t.borrow().levels[lv as usize][face].map_or(0, |l| l.bytes());
+                self.charge(old, new_bytes)?;
+                let mut tt = t.borrow_mut();
+                tt.bytes = tt.bytes - old.min(tt.bytes) + new_bytes;
+                tt.levels[lv as usize][face] = Some(new_level);
+                tt.version += 1;
+            }
             CopyTexImage2D { target, level, internal, x: _, y: _, width, height } => {
                 let t = self.tex_for_image(*target)?;
                 let (w, h, lv) = self.check_image_dims(*target, *level, *width, *height)?;
@@ -849,6 +870,15 @@ impl State {
                 tt.bytes = tt.bytes - old.min(tt.bytes) + new_bytes;
                 tt.levels[lv as usize][face] = Some(Level::v1(w, h, *internal, UNSIGNED_BYTE));
                 tt.version += 1;
+            }
+            CopyTexSubImage2D { target, level, xoff, yoff, x: _, y: _, width, height } if self.exts.webgl2 => {
+                let t = self.tex_for_image(*target)?;
+                check(*level >= 0 && *xoff >= 0 && *yoff >= 0 && *width >= 0 && *height >= 0, GlError::InvalidValue)?;
+                let l = t.borrow().levels.get(*level as usize).and_then(|l| l[face_index(*target)]).ok_or(GlError::InvalidOperation)?;
+                check(*xoff as u64 + *width as u64 <= l.w as u64 && *yoff as u64 + *height as u64 <= l.h as u64, GlError::InvalidValue)?;
+                let base_fmt = matches!(l.internal, ALPHA | LUMINANCE | LUMINANCE_ALPHA | RGB | RGBA);
+                self.check_copy_v2(l.internal, l.storage, base_fmt, &t, *level as u32, *target)?;
+                t.borrow_mut().version += 1;
             }
             CopyTexSubImage2D { target, level, xoff, yoff, x: _, y: _, width, height } => {
                 let t = self.tex_for_image(*target)?;
@@ -865,7 +895,17 @@ impl State {
                 let t = self.bound_tex(*target)?;
                 let mut tt = t.borrow_mut();
                 let b = tt.base().ok_or(GlError::InvalidOperation)?;
-                check(b.w.is_power_of_two() && b.h.is_power_of_two(), GlError::InvalidOperation)?;
+                if self.exts.webgl2 {
+                    // WebGL 2: cualquier tamano, pero formato que se pueda dibujar y filtrar.
+                    let s = super::formats2::sized(b.internal);
+                    let ok = match s {
+                        Some(s) => s.filter && super::state2::color_renderable(b.internal, b.storage, &self.exts),
+                        None => !matches!(b.format, DEPTH_COMPONENT | DEPTH_STENCIL),
+                    };
+                    check(ok, GlError::InvalidOperation)?;
+                } else {
+                    check(b.w.is_power_of_two() && b.h.is_power_of_two(), GlError::InvalidOperation)?;
+                }
                 check(!matches!(b.format, DEPTH_COMPONENT | DEPTH_STENCIL), GlError::InvalidOperation)?;
                 let faces = tt.faces();
                 if faces == 6 {
@@ -1579,6 +1619,8 @@ impl State {
         // Atributos activos con array: buffer enlazado. Instancias: alguno con divisor 0.
         let vao = self.current_vao();
         let v = vao.borrow();
+        // WebGL: todo atributo activado como matriz necesita buffer, lo use o no el programa.
+        check(v.attribs.iter().all(|a| !a.enabled || a.buffer.is_some()), GlError::InvalidOperation)?;
         let mut any_zero = false;
         let mut any_active = false;
         for a in &prog.attribs {
@@ -1612,7 +1654,7 @@ impl State {
                     }
                     if let (Some(fb), Some(t)) = (&self.framebuffer, &self.units[*unit as usize][slot]) {
                         let fb = fb.borrow();
-                        let lazo = fb.att.iter().flatten().any(|a| matches!(a, Attachment::Texture { tex, .. } if Rc::ptr_eq(tex, t)));
+                        let lazo = fb.att.iter().flatten().any(|a| matches!(a, Attachment::Texture { tex, level, .. } if Rc::ptr_eq(tex, t) && self.samples_level(&t.borrow(), *unit as usize, s, *level)));
                         check(!lazo, GlError::InvalidOperation)?;
                     }
                 }

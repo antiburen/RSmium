@@ -214,12 +214,47 @@ fn unpack_box(src: &[u8], tb: usize, w: usize, h: usize, d: usize, u: &Unpack) -
     Some(out)
 }
 
+/// WebGL 2 (5.35): la fila (o la imagen en 3D) que se lee cabe en `UNPACK_ROW_LENGTH` (o
+/// `UNPACK_IMAGE_HEIGHT`), que valen el ancho (o el alto) si son 0.
+fn unpack_fits(u: &Unpack, w: i32, h: i32, three: bool) -> bool {
+    let (w, h) = (w.max(0) as usize, h.max(0) as usize);
+    let row = if u.row_length > 0 { u.row_length } else { w };
+    let rows = if u.image_height > 0 { u.image_height } else { h };
+    u.skip_pixels + w <= row && (!three || u.skip_rows + h <= rows)
+}
+
 /// RGBA8 de una imagen del DOM al formato y tipo pedidos (WebGL 2).
 fn convert_rgba2(rgba: &[u8], w: usize, h: usize, format: u32, ty: u32, flip: bool, premul: bool) -> Option<Vec<u8>> {
     if matches!(ty, UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1)
         || matches!(format, LUMINANCE | LUMINANCE_ALPHA | ALPHA) && ty == UNSIGNED_BYTE
     {
         return convert_rgba(rgba, w, h, format, ty, flip, premul);
+    }
+    // Empaquetados de 32 bits: se pasa por reales (o enteros de 10 y 2 bits) y se empaqueta.
+    if matches!(ty, UNSIGNED_INT_2_10_10_10_REV | UNSIGNED_INT_10F_11F_11F_REV | UNSIGNED_INT_5_9_9_9_REV) {
+        let mut out = Vec::with_capacity(w * h * 4);
+        let mut floats = Vec::with_capacity(w * h * 12);
+        for y in 0..h {
+            let sy = if flip { h - 1 - y } else { y };
+            for p in rgba.get(sy * w * 4..(sy + 1) * w * 4)?.as_chunks::<4>().0 {
+                let a = p[3] as u32;
+                let pm = |c: u8| if premul { (c as u32 * a + 127) / 255 } else { c as u32 };
+                let (r, g, b) = (pm(p[0]), pm(p[1]), pm(p[2]));
+                if ty == UNSIGNED_INT_2_10_10_10_REV {
+                    let q = |v: u32, max: u32| (v * max + 127) / 255;
+                    out.extend_from_slice(&(q(r, 1023) | (q(g, 1023) << 10) | (q(b, 1023) << 20) | (q(a, 3) << 30)).to_le_bytes());
+                } else {
+                    for c in [r, g, b] {
+                        floats.extend_from_slice(&(c as f32 / 255.0).to_le_bytes());
+                    }
+                }
+            }
+        }
+        if ty == UNSIGNED_INT_2_10_10_10_REV {
+            return Some(out);
+        }
+        let st = if ty == UNSIGNED_INT_10F_11F_11F_REV { Storage::R11G11B10F } else { Storage::Rgb9E5 };
+        return formats2::convert(st, RGB, FLOAT, &floats, w * h);
     }
     let pick: &[usize] = match format {
         RED | RED_INTEGER | LUMINANCE => &[0],
@@ -330,7 +365,7 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
         if off < 0 {
             return err(cx, d, GlError::InvalidValue);
         }
-        if u.flip || u.premul {
+        if u.flip || u.premul || !unpack_fits(&u, w, h, three) {
             return err(cx, d, GlError::InvalidOperation);
         }
         if !formats2::known_format(format) || !formats2::known_type(ty) {
@@ -374,8 +409,7 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
         if three && (u.flip || u.premul) {
             return err(cx, d, GlError::InvalidOperation);
         }
-        // Combinaciones de desempaquetado imposibles.
-        if (u.row_length > 0 && u.row_length < w as usize + u.skip_pixels) || (three && u.image_height > 0 && u.image_height < h as usize + u.skip_rows) {
+        if !unpack_fits(&u, w, h, three) {
             return err(cx, d, GlError::InvalidOperation);
         }
         let bytes = rt.buffer_bytes(src).map(<[u8]>::to_vec).unwrap_or_default();
@@ -1740,6 +1774,12 @@ fn tex_storage(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool) -> HostR
         height: a_i32(cx, rt, call, 4)?,
         depth: if three { a_i32(cx, rt, call, 5)? } else { 1 },
     };
+    // Cada forma tiene sus destinos: los de la otra son un enum invalido.
+    let Cmd2::TexStorage { target, .. } = c else { return UNDEF };
+    let ok = if three { matches!(target, TEXTURE_3D | TEXTURE_2D_ARRAY) } else { matches!(target, TEXTURE_2D | TEXTURE_CUBE_MAP) };
+    if !ok {
+        return err(cx, d, GlError::InvalidEnum);
+    }
     run(cx, d, Cmd::V2(c));
     UNDEF
 }

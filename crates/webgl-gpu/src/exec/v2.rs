@@ -3,7 +3,7 @@
 //! multimuestreo. Las ordenes ya estan validadas por el estado compartido.
 
 use super::{Executor, GpuTex, Lost, d3d_format, face, io, is_cube_face};
-use rsm_sys::gpu::gl::{TextureDesc, VertexFormat};
+use rsm_sys::gpu::gl::{Format, TextureDesc, VertexFormat};
 use rsm_webgl::gl::consts::*;
 use rsm_webgl::gl::consts2::*;
 use rsm_webgl::gl::formats2;
@@ -47,22 +47,38 @@ pub(super) fn widen_ints(data: &[u8], offset: usize, stride: usize, ty: u32, siz
     out
 }
 
-/// Escala de vecino mas cercano de una imagen (`blitFramebuffer` con tamanos distintos o volteo).
-#[allow(clippy::too_many_arguments)]
-fn scale_nearest(src: &[u8], sw: usize, sh: usize, bpp: usize, dw: usize, dh: usize, flip_x: bool, flip_y: bool) -> Vec<u8> {
-    let mut out = vec![0u8; dw * dh * bpp];
-    for y in 0..dh {
-        let sy = ((y * 2 + 1) * sh / (dh * 2)).min(sh - 1);
-        let sy = if flip_y { sh - 1 - sy } else { sy };
-        for x in 0..dw {
-            let sx = ((x * 2 + 1) * sw / (dw * 2)).min(sw - 1);
-            let sx = if flip_x { sw - 1 - sx } else { sx };
-            let s = (sy * sw + sx) * bpp;
-            let d = (y * dw + x) * bpp;
-            out[d..d + bpp].copy_from_slice(&src[s..s + bpp]);
-        }
-    }
-    out
+/// Para cada columna (o fila) de destino en `[lo, hi)`, la de origen que le toca con vecino mas
+/// cercano (centro del pixel), o `None` si cae fuera de `[0, limit)`: GL deja ese pixel como
+/// estaba. En `f64`: los rectangulos pueden llegar a los extremos de `i32` sin desbordar.
+fn blit_map(s0: i64, s1: i64, d0: i64, d1: i64, lo: i64, hi: i64, limit: i64) -> Vec<Option<(u32, f64)>> {
+    let scale = (s1 - s0) as f64 / (d1 - d0) as f64;
+    (lo..hi)
+        .map(|x| {
+            let f = s0 as f64 + ((x as f64 + 0.5) - d0 as f64) * scale;
+            let v = f.floor();
+            (v >= 0.0 && v < limit as f64).then_some((v as u32, f))
+        })
+        .collect()
+}
+
+/// Componente sRGB de 8 bits a lineal, y al reves.
+fn srgb_to_linear(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// Dos texeles vecinos y el peso del segundo para filtrar en lineal en `f` (centros en .5).
+fn lerp_taps(f: f64, limit: u32) -> (usize, usize, f32) {
+    let t = f - 0.5;
+    let base = t.floor();
+    let w = (t - base) as f32;
+    let max = limit as i64 - 1;
+    let a = (base as i64).clamp(0, max) as usize;
+    let b = (base as i64 + 1).clamp(0, max) as usize;
+    (a, b, w)
 }
 
 impl Executor {
@@ -209,7 +225,7 @@ impl Executor {
 
     /// `blitFramebuffer` de color: resolucion de multimuestreo, copia directa o escalado de vecino
     /// mas cercano por la CPU. La profundidad y la plantilla no se copian.
-    fn blit(&mut self, src: [i32; 4], dst: [i32; 4], mask: u32) -> Result<(), Lost> {
+    fn blit(&mut self, src: [i32; 4], dst: [i32; 4], mask: u32, filter: u32) -> Result<(), Lost> {
         if mask & COLOR_BUFFER_BIT == 0 {
             return Ok(());
         }
@@ -232,24 +248,24 @@ impl Executor {
                 }
             }
         }
-        let (sx0, sy0, sx1, sy1) = (src[0], src[1], src[2], src[3]);
-        let (dx0, dy0, dx1, dy1) = (dst[0], dst[1], dst[2], dst[3]);
-        let flip_x = (sx1 < sx0) != (dx1 < dx0);
-        let flip_y = (sy1 < sy0) != (dy1 < dy0);
-        let (sx, sw) = (sx0.min(sx1), (sx1 - sx0).unsigned_abs());
-        let (sy, sh) = (sy0.min(sy1), (sy1 - sy0).unsigned_abs());
-        let (dx, dw) = (dx0.min(dx1), (dx1 - dx0).unsigned_abs());
-        let (dy, dh) = (dy0.min(dy1), (dy1 - dy0).unsigned_abs());
-        if sw == 0 || sh == 0 || dw == 0 || dh == 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 {
+        let [sx0, sy0, sx1, sy1] = src.map(i64::from);
+        let [dx0, dy0, dx1, dy1] = dst.map(i64::from);
+        if sx0 == sx1 || sy0 == sy1 || dx0 == dx1 || dy0 == dy1 {
             return Ok(());
         }
         for (d_serial, d_level, d_layer) in dsts {
             let (Some(s), Some(d)) = (self.gpu_tex(s_serial), self.gpu_tex(d_serial)) else { continue };
             let (sd, dd) = (*s.tex.desc(), *d.tex.desc());
-            if sd.format != dd.format {
+            // RGBA de 8 bits con o sin sRGB se convierten entre si; los demas, mismo formato.
+            let unorm8 = |f: Format| matches!(f, Format::Rgba8 | Format::Srgb8A8);
+            let conv8 = unorm8(sd.format) && unorm8(dd.format);
+            if sd.format != dd.format && !conv8 {
                 continue;
             }
-            let same = !flip_x && !flip_y && sw == dw && sh == dh;
+            let (s_w, s_h, _) = sd.level_size(s_level);
+            let (d_w, d_h, _) = dd.level_size(d_level);
+            let inside = |a: i64, b: i64, lim: u32| a.min(b) >= 0 && a.max(b) <= lim as i64;
+            let same = sx1 - sx0 == dx1 - dx0 && sy1 - sy0 == dy1 - dy0 && sx1 > sx0 && sy1 > sy0;
             if sd.samples > 1 {
                 // Resolucion entera (WebGL 2 exige los mismos rectangulos y tamanos).
                 if same && sd.width == dd.width && sd.height == dd.height && dd.samples == 1 {
@@ -257,14 +273,66 @@ impl Executor {
                 }
                 continue;
             }
-            if same {
-                let _ = self.dev.copy_region(&d.tex, d_level, d_layer, dx as u32, dy as u32, &s.tex, s_level, s_layer, [sx as u32, sy as u32, sw, sh]);
+            if same && sd.format == dd.format && inside(sx0, sx1, s_w) && inside(sy0, sy1, s_h) && inside(dx0, dx1, d_w) && inside(dy0, dy1, d_h) {
+                let rect = [sx0 as u32, sy0 as u32, (sx1 - sx0) as u32, (sy1 - sy0) as u32];
+                let _ = self.dev.copy_region(&d.tex, d_level, d_layer, dx0 as u32, dy0 as u32, &s.tex, s_level, s_layer, rect);
                 continue;
             }
-            let Ok(pixels) = self.dev.read_texture(&s.tex, s_level, s_layer, [sx as u32, sy as u32, sw, sh]) else { continue };
+            // Por la CPU: los pixeles de destino dentro de la imagen; los que caen fuera del
+            // origen no se tocan.
+            let (x_lo, x_hi) = (dx0.min(dx1).max(0), dx0.max(dx1).min(d_w as i64));
+            let (y_lo, y_hi) = (dy0.min(dy1).max(0), dy0.max(dy1).min(d_h as i64));
+            if x_lo >= x_hi || y_lo >= y_hi {
+                continue;
+            }
+            let xs = blit_map(sx0, sx1, dx0, dx1, x_lo, x_hi, s_w as i64);
+            let ys = blit_map(sy0, sy1, dy0, dy1, y_lo, y_hi, s_h as i64);
+            if xs.iter().all(Option::is_none) || ys.iter().all(Option::is_none) {
+                continue;
+            }
+            let (Ok(src_px), Ok(mut dst_px)) = (
+                self.dev.read_texture(&s.tex, s_level, s_layer, [0, 0, s_w, s_h]),
+                self.dev.read_texture(&d.tex, d_level, d_layer, [x_lo as u32, y_lo as u32, (x_hi - x_lo) as u32, (y_hi - y_lo) as u32]),
+            ) else {
+                continue;
+            };
             let bpp = sd.format.bytes() as usize;
-            let out = scale_nearest(&pixels, sw as usize, sh as usize, bpp, dw as usize, dh as usize, flip_x, flip_y);
-            let _ = self.dev.write_texture(&d.tex, d_level, d_layer, [dx as u32, dy as u32, dw, dh], &out, dw * bpp as u32);
+            let dw = (x_hi - x_lo) as usize;
+            let linear = conv8 && filter == LINEAR;
+            let (s_srgb, d_srgb) = (sd.format == Format::Srgb8A8, dd.format == Format::Srgb8A8);
+            let sw = s_w as usize;
+            // Texel de origen en lineal (RGBA en 0..1).
+            let texel = |x: usize, y: usize| -> [f32; 4] {
+                let i = (y * sw + x) * 4;
+                let c = |k: usize| if s_srgb && k < 3 { srgb_to_linear(src_px[i + k]) } else { src_px[i + k] as f32 / 255.0 };
+                [c(0), c(1), c(2), c(3)]
+            };
+            for (j, sy) in ys.iter().enumerate() {
+                let Some((sy, fy)) = sy else { continue };
+                for (i, sx) in xs.iter().enumerate() {
+                    let Some((sx, fx)) = sx else { continue };
+                    let di = (j * dw + i) * bpp;
+                    if !conv8 {
+                        let si = (*sy as usize * sw + *sx as usize) * bpp;
+                        dst_px[di..di + bpp].copy_from_slice(&src_px[si..si + bpp]);
+                        continue;
+                    }
+                    let c = if linear {
+                        let (x0, x1, wx) = lerp_taps(*fx, s_w);
+                        let (y0, y1, wy) = lerp_taps(*fy, s_h);
+                        let (a, b, cc, dd2) = (texel(x0, y0), texel(x1, y0), texel(x0, y1), texel(x1, y1));
+                        std::array::from_fn(|k| (a[k] * (1.0 - wx) + b[k] * wx) * (1.0 - wy) + (cc[k] * (1.0 - wx) + dd2[k] * wx) * wy)
+                    } else {
+                        texel(*sx as usize, *sy as usize)
+                    };
+                    for k in 0..4 {
+                        let v = if d_srgb && k < 3 { linear_to_srgb(c[k]) } else { c[k] };
+                        dst_px[di + k] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                }
+            }
+            let rect = [x_lo as u32, y_lo as u32, dw as u32, (y_hi - y_lo) as u32];
+            let _ = self.dev.write_texture(&d.tex, d_level, d_layer, rect, &dst_px, dw as u32 * bpp as u32);
         }
         Ok(())
     }
@@ -302,7 +370,7 @@ impl Executor {
                 }
             }
             Cmd2::ClearBuffer { buffer, drawbuffer, kind, v } => self.clear_buffer(*buffer, *drawbuffer, *kind, *v)?,
-            Cmd2::BlitFramebuffer { src, dst, mask, .. } => self.blit(*src, *dst, *mask)?,
+            Cmd2::BlitFramebuffer { src, dst, mask, filter } => self.blit(*src, *dst, *mask, *filter)?,
             Cmd2::RenderbufferStorageMultisample { samples, .. } => {
                 let n = self.st.renderbuffer.as_ref().map_or(0, |r| r.borrow().samples);
                 let _ = samples;
