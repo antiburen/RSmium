@@ -1,5 +1,5 @@
 //! Primitivas con clave de CNG para WebCrypto: AES (ECB, CBC, GCM), HMAC, PBKDF2, ECDSA y ECDH
-//! (P-256, P-384, P-521 y X25519) y RSA (PKCS #1 v1.5, PSS y OAEP).
+//! (P-256, P-384 y P-521) y RSA (PKCS #1 v1.5, PSS y OAEP).
 //!
 //! Las claves entran y salen como bytes (big-endian, como en las estructuras de CNG): cada operacion
 //! importa la clave a un objeto de CNG, lo usa y lo destruye. Los bloques que llevan material privado
@@ -57,7 +57,6 @@ enum Prov {
     Hmac(HashAlg),
     Ecdsa(Curve),
     Ecdh(Curve),
-    X25519,
     Rsa,
 }
 
@@ -82,7 +81,6 @@ fn provider(p: Prov) -> Result<ffi::BcryptHandle, CryptoError> {
         Prov::Ecdh(Curve::P256) => ("ECDH_P256", 0, None),
         Prov::Ecdh(Curve::P384) => ("ECDH_P384", 0, None),
         Prov::Ecdh(Curve::P521) => ("ECDH_P521", 0, None),
-        Prov::X25519 => ("ECDH", 0, Some(("ECCCurveName", "curve25519"))),
         Prov::Rsa => ("RSA", 0, None),
     };
     let wname = wide(name);
@@ -97,7 +95,14 @@ fn provider(p: Prov) -> Result<ffi::BcryptHandle, CryptoError> {
         let wvalue = wide(value);
         // SAFETY: `h` es un proveedor recien abierto que nadie mas usa; el valor es una cadena
         // UTF-16 terminada en cero de `wvalue.len() * 2` bytes.
-        status(unsafe { ffi::BCryptSetProperty(h, wprop.as_ptr(), wvalue.as_ptr() as *const u8, (wvalue.len() * 2) as u32, 0) })?;
+        let st = unsafe { ffi::BCryptSetProperty(h, wprop.as_ptr(), wvalue.as_ptr() as *const u8, (wvalue.len() * 2) as u32, 0) };
+        if let Err(e) = status(st) {
+            // SAFETY: `h` se abrio arriba, no se ha compartido y se cierra una sola vez.
+            unsafe {
+                ffi::BCryptCloseAlgorithmProvider(h, 0);
+            }
+            return Err(e);
+        }
     }
     map.insert(p, h as usize);
     Ok(h)
@@ -276,16 +281,18 @@ pub fn aes_gcm_decrypt(key: &[u8], iv: &[u8], aad: &[u8], data: &[u8], tag: &[u8
 /// HMAC de `data` con `key`.
 pub fn hmac(alg: HashAlg, key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let prov = provider(Prov::Hmac(alg))?;
+    // Longitudes antes de crear el objeto: un error despues no debe dejarlo vivo.
+    let (klen, dlen) = (len32(key)?, len32(data)?);
     let mut h: ffi::BcryptHandle = ptr::null_mut();
     // SAFETY: `prov` es un proveedor HMAC abierto; CNG reserva el objeto y copia la clave.
-    status(unsafe { ffi::BCryptCreateHash(prov, &mut h, ptr::null_mut(), 0, key.as_ptr(), len32(key)?, 0) })?;
+    status(unsafe { ffi::BCryptCreateHash(prov, &mut h, ptr::null_mut(), 0, key.as_ptr(), klen, 0) })?;
     if h.is_null() {
         return Err(INVALID);
     }
     let mut out = vec![0u8; alg.output_len()];
     // SAFETY: `h` es un objeto de resumen vivo; entrada y salida son slices validos.
     let r = unsafe {
-        let st = ffi::BCryptHashData(h, data.as_ptr(), len32(data)?, 0);
+        let st = ffi::BCryptHashData(h, data.as_ptr(), dlen, 0);
         let st = if st < 0 { st } else { ffi::BCryptFinishHash(h, out.as_mut_ptr(), out.len() as u32, 0) };
         ffi::BCryptDestroyHash(h);
         st
@@ -518,58 +525,6 @@ pub fn ecdh(curve: Curve, key: &EcPrivate, px: &[u8], py: &[u8]) -> Result<Vec<u
     agree(&k, &p)
 }
 
-// ---- X25519 ----
-
-const ECC_GENERIC_PUBLIC: u32 = 0x504B_4345;
-const ECC_GENERIC_PRIVATE: u32 = 0x564B_4345;
-
-fn arr32(b: &[u8]) -> Result<[u8; 32], CryptoError> {
-    b.try_into().map_err(|_| INVALID)
-}
-
-/// Clave privada X25519 (32 bytes, como en RFC 7748) y su publica. CNG usa el mismo orden de bytes
-/// que el RFC (little-endian).
-pub fn x25519_generate() -> Result<([u8; 32], [u8; 32]), CryptoError> {
-    let k = generate_pair(Prov::X25519, 255)?;
-    let b = export(&k, "ECCPRIVATEBLOB")?;
-    let e = parse_ecc_private(&b.0, 32)?;
-    Ok((arr32(&e.d)?, arr32(&e.x)?))
-}
-
-fn x25519_private_key(private: &[u8; 32]) -> Result<Key, CryptoError> {
-    // CNG solo acepta el escalar ya recortado (RFC 7748, decodeScalar25519), que da el mismo
-    // resultado: X25519 lo recorta siempre.
-    let mut d = Secret(private.to_vec());
-    d.0[0] &= 248;
-    d.0[31] &= 127;
-    d.0[31] |= 64;
-    let zero = [0u8; 32];
-    let blob = ecc_blob(ECC_GENERIC_PRIVATE, 32, &[&zero, &zero, &d.0])?;
-    import_pair(Prov::X25519, "ECCPRIVATEBLOB", &blob.0)
-}
-
-/// Clave publica de una privada X25519.
-pub fn x25519_public(private: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
-    let k = x25519_private_key(private)?;
-    let b = export(&k, "ECCPUBLICBLOB")?;
-    arr32(b.0.get(8..40).ok_or(INVALID)?)
-}
-
-/// X25519 (RFC 7748): secreto compartido de 32 bytes. Un resultado nulo (punto de orden pequeno)
-/// lo rechaza quien llama.
-pub fn x25519(private: &[u8; 32], peer: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
-    let k = x25519_private_key(private)?;
-    let zero = [0u8; 32];
-    // El bit alto de la coordenada se ignora (RFC 7748, 5).
-    let mut p = *peer;
-    p[31] &= 127;
-    let blob = ecc_blob(ECC_GENERIC_PUBLIC, 32, &[&p, &zero])?;
-    let pk = import_pair(Prov::X25519, "ECCPUBLICBLOB", &blob.0)?;
-    // TRUNCATE da el secreto invertido, tambien en esta curva.
-    let s = agree(&k, &pk)?;
-    arr32(&s)
-}
-
 // ---- RSA ----
 
 /// Clave publica RSA: modulo y exponente, big-endian sin ceros a la izquierda.
@@ -690,6 +645,13 @@ pub fn rsa_generate(bits: u32) -> Result<RsaPrivate, CryptoError> {
 /// Comprueba que CNG acepta la clave privada (formas y longitudes coherentes).
 pub fn rsa_private_valid(key: &RsaPrivate) -> bool {
     rsa_private_key(key).is_ok()
+}
+
+/// La clave tal como la guarda CNG tras importarla (sus parametros CRT pueden ser los recalculados).
+pub fn rsa_private_roundtrip(key: &RsaPrivate) -> Result<RsaPrivate, CryptoError> {
+    let k = rsa_private_key(key)?;
+    let b = export(&k, "RSAFULLPRIVATEBLOB")?;
+    parse_rsa_full(&b.0)
 }
 
 /// Comprueba que CNG acepta la clave publica.

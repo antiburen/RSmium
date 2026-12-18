@@ -81,6 +81,10 @@ fn check_public(n: &[u8], e: &[u8]) -> Result<RsaPublic, Error> {
     if n.is_empty() || e.is_empty() || n.len() > MAX_MODULUS || e.len() > MAX_EXPONENT {
         return Err(Error::Data("Invalid RSA key"));
     }
+    // El exponente publico es impar y mayor que 1; el modulo, impar.
+    if e == [1] || e[e.len() - 1] & 1 == 0 || n[n.len() - 1] & 1 == 0 {
+        return Err(Error::Data("Invalid RSA key"));
+    }
     let k = RsaPublic { n: n.to_vec(), e: e.to_vec() };
     if !sys::rsa_public_valid(&k) {
         return Err(Error::Data("Invalid RSA key"));
@@ -88,10 +92,87 @@ fn check_public(n: &[u8], e: &[u8]) -> Result<RsaPublic, Error> {
     Ok(k)
 }
 
+/// Limbs little-endian de un entero big-endian.
+fn limbs(b: &[u8], n: usize) -> Vec<u64> {
+    let mut l = vec![0u64; n];
+    for (i, x) in b.iter().rev().enumerate() {
+        if i / 8 < n {
+            l[i / 8] |= (*x as u64) << (8 * (i % 8));
+        }
+    }
+    l
+}
+
+/// `x mod m` bit a bit, restando siempre y eligiendo con mascara: el tiempo no depende de `x` (que es
+/// `d`, secreto) mas que por su longitud.
+fn ct_mod(x: &[u8], m: &[u8]) -> Vec<u64> {
+    let n = m.len().div_ceil(8) + 1;
+    let ml = limbs(m, n);
+    let mut r = vec![0u64; n];
+    let mut t = vec![0u64; n];
+    for bit in (0..x.len() * 8).rev() {
+        let b = ((x[x.len() - 1 - bit / 8] >> (bit % 8)) & 1) as u64;
+        let mut carry = b;
+        for w in r.iter_mut() {
+            let next = *w >> 63;
+            *w = (*w << 1) | carry;
+            carry = next;
+        }
+        let mut borrow = 0u64;
+        for i in 0..n {
+            let (s1, b1) = r[i].overflowing_sub(ml[i]);
+            let (s2, b2) = s1.overflowing_sub(borrow);
+            t[i] = s2;
+            borrow = (b1 | b2) as u64;
+        }
+        let mask = std::hint::black_box(borrow.wrapping_sub(1));
+        for i in 0..n {
+            r[i] = (r[i] & !mask) | (t[i] & mask);
+        }
+    }
+    crate::wipe_u64(&mut t);
+    r
+}
+
+/// `d mod (f - 1) == df` (f es un primo impar), en tiempo constante.
+fn crt_matches(d: &[u8], f: &[u8], df: &[u8]) -> bool {
+    let f = strip(f);
+    let Some((&last, head)) = f.split_last() else { return false };
+    if last & 1 == 0 {
+        return false;
+    }
+    let mut fm1 = head.to_vec();
+    fm1.push(last - 1);
+    let mut r = ct_mod(d, &fm1);
+    let mut want = limbs(strip(df), r.len());
+    let mut diff = 0u64;
+    for (a, b) in r.iter().zip(&want) {
+        diff |= a ^ b;
+    }
+    let ok = strip(df).len() <= r.len() * 8;
+    crate::wipe_u64(&mut r);
+    crate::wipe_u64(&mut want);
+    ok && std::hint::black_box(diff) == 0
+}
+
+/// Ademas de que CNG la acepte, la privada debe ser coherente con su publica (d y los parametros
+/// CRT): una firma de prueba con la privada se verifica con la publica.
 fn check_private(k: RsaPrivate) -> Result<RsaPrivate, Error> {
-    check_public(&k.n, &k.e)?;
+    let public = check_public(&k.n, &k.e)?;
     if !sys::rsa_private_valid(&k) {
         return Err(Error::Data("Invalid RSA key"));
+    }
+    let digest = [0x5Au8; 32];
+    let hash = rsm_sys::crypto::HashAlg::Sha256;
+    let ok = sys::rsa_sign(&k, hash, &digest, RsaSignPad::Pkcs1)
+        .ok()
+        .is_some_and(|s| sys::rsa_verify(&public, hash, &digest, &s, RsaSignPad::Pkcs1).unwrap_or(false));
+    // CNG firma con los parametros CRT y no usa `d`: se comprueba aparte (d = dp mod p-1, dq mod q-1).
+    // Y lo que CNG guarda (puede recalcular `qi`) debe ser lo importado.
+    let same = sys::rsa_private_roundtrip(&k)
+        .is_ok_and(|c| [(&c.dp, &k.dp), (&c.dq, &k.dq), (&c.qi, &k.qi), (&c.p, &k.p), (&c.q, &k.q)].iter().all(|(a, b)| crate::ct_eq(strip(a), strip(b))));
+    if !ok || !same || !crt_matches(&k.d, &k.p, &k.dp) || !crt_matches(&k.d, &k.q, &k.dq) {
+        return Err(Error::Data("The RSA private key is inconsistent"));
     }
     Ok(k)
 }
@@ -298,5 +379,31 @@ mod tests {
         assert!(decrypt(&p, &private, &c).is_err());
         c.truncate(c.len() - 2);
         assert!(decrypt(&p, &private, &c).is_err());
+    }
+
+    #[test]
+    fn rechaza_exponentes_y_privadas_incoherentes() {
+        let good = sys::rsa_generate(1024).unwrap();
+        assert!(check_public(&good.n, &good.e).is_ok());
+        assert!(check_public(&good.n, &[1]).is_err());
+        assert!(check_public(&good.n, &[1, 0, 0]).is_err());
+        let copy = |f: &dyn Fn(&mut RsaPrivate)| {
+            let mut k = RsaPrivate {
+                n: good.n.clone(),
+                e: good.e.clone(),
+                d: good.d.clone(),
+                p: good.p.clone(),
+                q: good.q.clone(),
+                dp: good.dp.clone(),
+                dq: good.dq.clone(),
+                qi: good.qi.clone(),
+            };
+            f(&mut k);
+            k
+        };
+        assert!(check_private(copy(&|_| {})).is_ok());
+        assert!(check_private(copy(&|k| k.d[10] ^= 1)).is_err());
+        assert!(check_private(copy(&|k| k.dp[5] ^= 1)).is_err());
+        assert!(check_private(copy(&|k| k.qi[5] ^= 1)).is_err());
     }
 }

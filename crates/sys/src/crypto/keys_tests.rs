@@ -99,19 +99,6 @@ fn ecdsa_y_ecdh() {
 }
 
 #[test]
-fn x25519_rfc7748() {
-    let a: [u8; 32] = hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a").try_into().unwrap();
-    let apub = hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
-    let b: [u8; 32] = hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb").try_into().unwrap();
-    let bpub: [u8; 32] = hex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f").try_into().unwrap();
-    assert_eq!(x25519_public(&a).unwrap().to_vec(), apub);
-    assert_eq!(x25519(&a, &bpub).unwrap().to_vec(), hex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"));
-    let _ = b;
-    let (p, q) = x25519_generate().unwrap();
-    assert_eq!(x25519_public(&p).unwrap(), q);
-}
-
-#[test]
 fn rsa_firma_y_oaep() {
     let k = rsa_generate(2048).unwrap();
     assert_eq!(k.e, vec![1, 0, 1]);

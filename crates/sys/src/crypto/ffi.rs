@@ -95,6 +95,7 @@ unsafe extern "system" {
         dw_flags: u32,
     ) -> NtStatus;
     pub fn BCryptDestroyHash(h_hash: BcryptHandle) -> NtStatus;
+    pub fn BCryptCloseAlgorithmProvider(h_algorithm: BcryptHandle, dw_flags: u32) -> NtStatus;
     pub fn BCryptSetProperty(
         h_object: BcryptHandle,
         psz_property: *const u16,

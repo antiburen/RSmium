@@ -1,4 +1,4 @@
-//! Ed25519 (RFC 8032, propio: CNG no lo tiene) y X25519 (RFC 7748, CNG): claves de 32 bytes.
+//! Ed25519 (RFC 8032) y X25519 (RFC 7748), los dos en `ed25519.rs`: claves de 32 bytes.
 
 use crate::alg::{Alg, Normalized};
 use crate::der;
@@ -9,7 +9,6 @@ use crate::key::{Key, KeyAlgorithm, KeyType, Material, Usage, Usages};
 use crate::ops::{Format, Generated, KeyData};
 use crate::pkix::{self, BAD_DER, bad_usages, jwk_bytes, jwk_checks, key_ops};
 use crate::{Error, Secret, op_err};
-use rsm_sys::crypto::keys as sys;
 
 fn private_usages(alg: Alg) -> Usages {
     if alg == Alg::Ed25519 { Usages::of(&[Usage::Sign]) } else { Usages::of(&[Usage::DeriveKey, Usage::DeriveBits]) }
@@ -29,7 +28,7 @@ fn arr(b: &[u8]) -> Result<[u8; 32], Error> {
 
 /// Clave publica de una privada.
 fn public_of(alg: Alg, secret: &[u8; 32]) -> Result<[u8; 32], Error> {
-    if alg == Alg::Ed25519 { ed25519::public_key(secret) } else { sys::x25519_public(secret).map_err(op_err) }
+    if alg == Alg::Ed25519 { ed25519::public_key(secret) } else { Ok(ed25519::x25519_public(secret)) }
 }
 
 pub fn generate(n: &Normalized, extractable: bool, usages: Usages) -> Result<Generated, Error> {
@@ -43,7 +42,10 @@ pub fn generate(n: &Normalized, extractable: bool, usages: Usages) -> Result<Gen
         let p = ed25519::public_key(&seed)?;
         (seed, p)
     } else {
-        sys::x25519_generate().map_err(op_err)?
+        let mut k = [0u8; 32];
+        rsm_sys::crypto::random_bytes(&mut k).map_err(op_err)?;
+        let p = ed25519::x25519_public(&k);
+        (k, p)
     };
     let alg = KeyAlgorithm::Plain(n.alg);
     let pk = Key::new(alg.clone(), KeyType::Public, true, usages.intersect(pu), Material::OkpPublic(public));
@@ -168,7 +170,7 @@ pub fn derive(n: &Normalized, key: &Key, length: Option<u32>) -> Result<Vec<u8>,
     let (Material::OkpPrivate { secret, .. }, Material::OkpPublic(p)) = (&key.material, &peer.material) else {
         return Err(op_err(()));
     };
-    let mut s = sys::x25519(secret, p).map_err(op_err)?;
+    let mut s = ed25519::x25519(secret, p);
     // Punto de orden pequeno: secreto nulo (RFC 7748, 6.1).
     if s.iter().fold(0u8, |a, b| a | b) == 0 {
         return Err(Error::Operation("The derived secret is zero"));

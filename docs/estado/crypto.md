@@ -11,15 +11,18 @@ Operaciones: `encrypt`, `decrypt`, `sign`, `verify`, `digest`, `generateKey`, `d
 clonar (`structuredClone`, `postMessage` a workers y a otras ventanas, IndexedDB): lleva su material, como en Chrome. Fuera de
 un contexto seguro no existen `crypto.subtle`, `SubtleCrypto` ni `CryptoKey`.
 
-Todo es de CNG salvo la composicion de modos (CTR y AES-KW sobre AES-ECB, HKDF sobre HMAC, etiquetas cortas de GCM) y
-Ed25519, que CNG no tiene y esta en Rust en tiempo constante (verificacion estricta, como Chrome).
+Todo es de CNG salvo la composicion de modos (CTR y AES-KW sobre AES-ECB, HKDF sobre HMAC, etiquetas cortas de GCM),
+Ed25519 (CNG no lo tiene) y X25519 (el de CNG rechaza claves publicas que RFC 7748 admite), en Rust y en tiempo constante
+(verificacion estricta de Ed25519, como Chrome). Los puntos comprimidos de ECDSA y ECDH se importan (se descomprimen en Rust y
+los valida CNG).
+
+Vectores de Wycheproof por la misma interfaz (`cargo x suites`, `crypto-vectores`): 6970 casos, todos conformes.
 
 Conformidad con web-platform-tests (`WebCryptoAPI`, por el motor; minimo en `pruebas/minimos.txt`): ver la cifra alli. Lo que
 falla depende sobre todo del arnes y del motor de JavaScript: `ArrayBuffer.prototype.transfer` no existe aun, el arnes no
 aplica las variantes `?1-1000` (`pbkdf2`, `hkdf`) y los workers del arnes agotan su plazo en los archivos largos.
 
 ## No soportado
-- Puntos de curva comprimidos al importar (spki y raw de ECDSA y ECDH): `DataError`.
 - `generateKey` de RSA con exponente distinto de 65537 (CNG no genera otros) y modulos que no son multiplo de 64 bits entre
   512 y 16384: `OperationError`. Importar claves con otros exponentes si funciona.
 - Las operaciones son sincronas: se resuelven en la misma tarea y una generacion RSA grande bloquea la pagina mientras dura.

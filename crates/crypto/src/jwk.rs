@@ -238,6 +238,10 @@ impl Json<'_> {
     }
     fn hex4(&mut self) -> Option<u32> {
         let h = self.s.get(self.i..self.i + 4)?;
+        // Solo cuatro digitos hexadecimales (`from_str_radix` aceptaria un signo).
+        if !h.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
         self.i += 4;
         u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()
     }
@@ -388,9 +392,8 @@ pub fn b64_encode(data: &[u8]) -> String {
     o
 }
 
-/// base64url sin relleno (se tolera el relleno `=` final). `None` si no es valido.
+/// base64url sin relleno (RFC 7515, 2): solo la forma canonica. `None` si no es valido.
 pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
-    let s = s.trim_end_matches('=');
     if s.len() % 4 == 1 {
         return None;
     }
@@ -442,7 +445,9 @@ mod tests {
         assert!(b64_decode("a").is_none());
         assert!(b64_decode("ab+/").is_none());
         assert!(b64_decode("AB").is_none()); // bits sobrantes no nulos
-        assert_eq!(b64_decode("AA==").unwrap(), [0]);
+        // Relleno: no es la forma canonica.
+        assert!(b64_decode("AA==").is_none());
+        assert!(b64_decode("AA====").is_none());
     }
 
     #[test]
@@ -474,6 +479,8 @@ mod tests {
         let deep = format!("{{\"z\":{}{}}}", "[".repeat(10), "]".repeat(10));
         assert!(Jwk::from_json(deep.as_bytes()).is_some());
         assert_eq!(Jwk::from_json(br#"{"kty":"\u00e9\ud83d\ude00"}"#).unwrap().kty.as_deref(), Some("\u{e9}\u{1F600}"));
+        // Escape con signo: no son cuatro digitos.
+        assert!(Jwk::from_json(br#"{"kty":"\u+06B"}"#).is_none());
         // Bytes al azar.
         let mut x: u32 = 7;
         let alphabet = b"{}[]\",:0123456789.eE-+truefalsnl \\u\"kty";

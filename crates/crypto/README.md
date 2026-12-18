@@ -16,7 +16,8 @@ exactos. `rsm-webapi` solo convierte los valores de JavaScript y crea las promes
 
 ## Invariantes de seguridad
 - `#![forbid(unsafe_code)]`. Las primitivas son de CNG; aqui solo hay composicion de modos (AES-CTR y AES-KW sobre AES-ECB,
-  HKDF sobre HMAC, etiquetas cortas de GCM sobre GCM completo) y Ed25519, que CNG no tiene: en tiempo constante para todo
+  HKDF sobre HMAC, etiquetas cortas de GCM sobre GCM completo), Ed25519 (CNG no lo tiene) y X25519 (el de CNG rechaza claves
+  validas de RFC 7748): en tiempo constante para todo
   lo secreto (seleccion por mascaras, sin ramas ni indices dependientes de secretos; lo comprueba `seleccion_sin_ramas`).
 - DER, JWK, JSON y los bytes serializados son hostiles: sin panicos, sin recursion sin tope (JSON a 16 niveles), tamanos
   acotados (`der::MAX_DER`, `jwk::MAX_JSON`).
@@ -32,4 +33,4 @@ exactos. `rsm-webapi` solo convierte los valores de JavaScript y crea las promes
 
 ## Archivos clave
 `src/ops.rs` (pasos comunes), `src/alg.rs` (registro), `src/aes.rs`, `src/hmac.rs`, `src/ec.rs`, `src/rsa.rs`, `src/okp.rs`,
-`src/ed25519.rs`, `src/der.rs`, `src/pkix.rs`, `src/jwk.rs`, `src/store.rs`.
+`src/ed25519.rs` (Ed25519 y X25519), `src/ecpoint.rs` (puntos comprimidos), `src/der.rs`, `src/pkix.rs`, `src/jwk.rs`, `src/store.rs`.

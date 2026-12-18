@@ -12,6 +12,7 @@ mod aes;
 pub mod alg;
 pub mod der;
 mod ec;
+mod ecpoint;
 mod ed25519;
 mod hmac;
 pub mod jwk;
@@ -110,6 +111,14 @@ impl Hash {
 /// Sobrescribe un buffer con ceros sin que el compilador lo elimine.
 pub fn wipe(buf: &mut [u8]) {
     rsm_sys::crypto::keys::wipe(buf);
+}
+
+/// Sobrescribe palabras secretas con ceros.
+pub(crate) fn wipe_u64(buf: &mut [u64]) {
+    for w in buf.iter_mut() {
+        *w = 0;
+    }
+    std::hint::black_box(buf);
 }
 
 /// Bytes secretos que se borran al soltarse.

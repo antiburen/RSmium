@@ -1,4 +1,5 @@
-//! Ed25519 (RFC 8032) en Rust seguro: CNG no tiene EdDSA. SHA-512 si es de CNG.
+//! Ed25519 (RFC 8032) y X25519 (RFC 7748) en Rust seguro: CNG no tiene EdDSA y su X25519 rechaza
+//! claves publicas que el RFC admite. SHA-512 si es de CNG.
 //!
 //! Tiempo constante en todo lo que toca secretos (la semilla, el escalar `a`, el prefijo y el nonce
 //! `r`): la aritmetica del campo no tiene ramas ni indices que dependan de los valores, la
@@ -281,6 +282,59 @@ impl Point {
         let p8 = self.double().double().double();
         p8.x.equals(&Fe::ZERO) && p8.y.equals(&p8.z)
     }
+}
+
+// ---- X25519 (RFC 7748, 5) ----
+
+/// Intercambia `a` y `b` si `flag` es 1, sin ramas.
+fn cswap(a: &mut Fe, b: &mut Fe, flag: u64) {
+    let (x, y) = (Fe::select(a, b, flag), Fe::select(b, a, flag));
+    *a = x;
+    *b = y;
+}
+
+/// X25519: escalera de Montgomery de 255 pasos con intercambio condicional por mascara. Admite
+/// cualquier coordenada `u` (el bit alto se ignora y los valores no canonicos se reducen).
+pub fn x25519(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
+    let mut k = *scalar;
+    k[0] &= 248;
+    k[31] &= 127;
+    k[31] |= 64;
+    let x1 = Fe::from_bytes(u);
+    let (mut x2, mut z2, mut x3, mut z3) = (Fe::ONE, Fe::ZERO, x1, Fe::ONE);
+    let a24 = Fe::small(121665);
+    let mut swap = 0u64;
+    for t in (0..255).rev() {
+        let kt = ((k[t / 8] >> (t % 8)) & 1) as u64;
+        swap ^= kt;
+        cswap(&mut x2, &mut x3, swap);
+        cswap(&mut z2, &mut z3, swap);
+        swap = kt;
+        let a = x2.add(&z2);
+        let aa = a.square();
+        let b = x2.sub(&z2);
+        let bb = b.square();
+        let e = aa.sub(&bb);
+        let c = x3.add(&z3);
+        let d = x3.sub(&z3);
+        let da = d.mul(&a);
+        let cb = c.mul(&b);
+        x3 = da.add(&cb).square();
+        z3 = x1.mul(&da.sub(&cb).square());
+        x2 = aa.mul(&bb);
+        z2 = e.mul(&aa.add(&a24.mul(&e)));
+    }
+    cswap(&mut x2, &mut x3, swap);
+    cswap(&mut z2, &mut z3, swap);
+    wipe(&mut k);
+    x2.mul(&z2.invert()).to_bytes()
+}
+
+/// Clave publica X25519 (el punto base es `u = 9`).
+pub fn x25519_public(scalar: &[u8; 32]) -> [u8; 32] {
+    let mut nine = [0u8; 32];
+    nine[0] = 9;
+    x25519(scalar, &nine)
 }
 
 // ---- escalares modulo L = 2^252 + 27742317777372353535851937790883648493 ----

@@ -1,4 +1,5 @@
-//! ECDSA y ECDH sobre P-256, P-384 y P-521 (CNG). Puntos sin comprimir (los comprimidos aun no).
+//! ECDSA y ECDH sobre P-256, P-384 y P-521 (CNG). Se importan puntos comprimidos y sin comprimir; se
+//! exportan sin comprimir.
 
 use crate::alg::{Alg, Normalized};
 use crate::der::{self, Reader};
@@ -46,13 +47,17 @@ pub fn generate(n: &Normalized, extractable: bool, usages: Usages) -> Result<Gen
     Ok(Generated::Pair { public: Box::new(public), private: Box::new(private) })
 }
 
-/// Punto sin comprimir `04 || x || y`.
+/// Punto `04 || x || y` o comprimido `02|03 || x`.
 fn parse_point(curve: Curve, p: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Error> {
     let s = curve.size();
-    if p.len() != 1 + 2 * s || p[0] != 4 {
-        return Err(Error::Data("Invalid EC point"));
-    }
-    let (x, y) = (p[1..1 + s].to_vec(), p[1 + s..].to_vec());
+    let (x, y) = match p.first() {
+        Some(4) if p.len() == 1 + 2 * s => (p[1..1 + s].to_vec(), p[1 + s..].to_vec()),
+        Some(&c @ (2 | 3)) if p.len() == 1 + s => {
+            let y = crate::ecpoint::decompress(curve, c, &p[1..]).ok_or(Error::Data("Invalid EC point"))?;
+            (p[1..].to_vec(), y)
+        }
+        _ => return Err(Error::Data("Invalid EC point")),
+    };
     if !sys::ec_public_valid(curve, &x, &y) {
         return Err(Error::Data("Invalid EC point"));
     }
