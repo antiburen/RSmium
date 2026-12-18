@@ -80,6 +80,45 @@ pub fn anadir(raiz: &Path, regs: &[Registro]) {
     }
 }
 
+/// Lineas que se guardan de cada intento fallido (las ultimas: alli estan el panico y el resumen).
+pub const LINEAS_FALLO: usize = 200;
+/// Archivos de fallos que se conservan; al pasarse se borran los mas antiguos.
+pub const ARCHIVOS_FALLO: usize = 100;
+
+/// Carpeta, junto al historial, con la salida de los intentos que fallaron.
+pub fn carpeta_fallos(raiz: &Path) -> PathBuf {
+    crate::proceso::datos_locales(raiz).join("fallos")
+}
+
+/// Guarda la salida de los intentos fallidos de `clave` (`(etiqueta, salida)`; de cada una, las
+/// ultimas [`LINEAS_FALLO`] lineas) en un archivo nuevo de [`carpeta_fallos`] y devuelve su ruta.
+pub fn guardar_fallo(raiz: &Path, clave: &str, intentos: &[(String, String)]) -> Option<PathBuf> {
+    guardar_fallo_en(&carpeta_fallos(raiz), ahora(), clave, intentos, ARCHIVOS_FALLO)
+}
+
+fn guardar_fallo_en(dir: &Path, t: u64, clave: &str, intentos: &[(String, String)], maximo: usize) -> Option<PathBuf> {
+    std::fs::create_dir_all(dir).ok()?;
+    let nombre: String = clave.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(80).collect();
+    // Marca de tiempo con ancho fijo: el orden alfabetico es el cronologico (para la rotacion).
+    let p = (0..1000).map(|i| dir.join(format!("{t:012}-{i:03}-{nombre}.txt"))).find(|p| !p.exists())?;
+    let mut texto = format!("{clave}\n");
+    for (etiqueta, salida) in intentos {
+        let lineas: Vec<&str> = salida.lines().collect();
+        let desde = lineas.len().saturating_sub(LINEAS_FALLO);
+        texto.push_str(&format!("\n===== {etiqueta} (ultimas {} de {} lineas)\n", lineas.len() - desde, lineas.len()));
+        texto.push_str(&lineas[desde..].join("\n"));
+        texto.push('\n');
+    }
+    std::fs::write(&p, texto).ok()?;
+    let mut todos: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "txt")).collect();
+    todos.sort();
+    let sobran = todos.len().saturating_sub(maximo);
+    for viejo in &todos[..sobran] {
+        let _ = std::fs::remove_file(viejo);
+    }
+    Some(p)
+}
+
 /// Lo que se sabe de un objetivo por su historial.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Resumen {
@@ -165,6 +204,31 @@ mod pruebas {
 
     fn r(t: u64, clave: &str, seg: f64, res: &str, fallos: &[&str]) -> Registro {
         Registro { t, clave: clave.into(), segundos: seg, pruebas: 3, resultado: res.into(), fallos: fallos.iter().map(|s| s.to_string()).collect() }
+    }
+
+    #[test]
+    fn fallos_guardados_recortados_y_rotados() {
+        let dir = std::env::temp_dir().join(format!("rsm-fallos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let larga: String = (0..300).map(|i| format!("linea {i}\n")).collect();
+        let intentos = vec![("en paralelo".to_string(), larga), ("a solas 1".to_string(), "panicked at x.rs:1:1\n".to_string())];
+        let p = guardar_fallo_en(&dir, 7, "rsmium --test media a::b", &intentos, 3).unwrap();
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(p.file_name().unwrap().to_string_lossy().contains("rsmium_--test_media_a__b"), "{p:?}");
+        assert!(t.starts_with("rsmium --test media a::b\n") && t.contains("===== en paralelo (ultimas 200 de 300 lineas)"), "{t}");
+        assert!(!t.contains("linea 99\n") && t.contains("linea 100\n") && t.contains("linea 299\n"), "{t}");
+        assert!(t.contains("===== a solas 1 (ultimas 1 de 1 lineas)\npanicked at x.rs:1:1"), "{t}");
+        // Dos en el mismo segundo no se pisan, y solo quedan los `maximo` mas nuevos.
+        let q = guardar_fallo_en(&dir, 7, "rsmium --test media a::b", &intentos, 3).unwrap();
+        assert_ne!(p, q);
+        for t in 8..11 {
+            guardar_fallo_en(&dir, t, "otro", &intentos, 3).unwrap();
+        }
+        let mut quedan: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        quedan.sort();
+        assert_eq!(quedan.len(), 3, "{quedan:?}");
+        assert!(quedan.iter().all(|n| !n.starts_with("000000000007")), "{quedan:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

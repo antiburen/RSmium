@@ -9,12 +9,18 @@ mod common;
 use common::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ORIGIN: &str = "http://web-platform.test";
+/// Vueltas minimas antes de dar una prueba por colgada (con su tiempo simulado, unos 20 s).
+const MIN_TURNS: usize = 300;
+/// Tiempo real sin que acabe ninguna subprueba tras el que se da por colgada.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 const REPORT: &str = r#"
-setup({ output: false, explicit_timeout: false, timeout_multiplier: 1 });
+setup({ output: false, explicit_timeout: true });
+window.__wptDone = 0;
+add_result_callback(function () { window.__wptDone++; });
 add_completion_callback(function (tests, status) {
   window.__wpt = tests.map(function (t) { return [t.name, t.status, t.message || ''] });
   window.__wptStatus = status.status;
@@ -106,16 +112,33 @@ fn run_one(root: &Path, url_path: &str, html: &str, extra: &[(String, String)]) 
     }
     t.load_as(&format!("{ORIGIN}{url_path}"), "text/html; charset=utf-8", html.as_bytes());
     let done = |t: &mut Test| t.page.eval(&mut t.host, "typeof __wptStatus === 'number'").and_then(|r| r.ok()).as_deref() == Some("true");
-    for i in 0..600 {
-        if done(&mut t) {
+    let finished = |t: &mut Test| t.page.eval(&mut t.host, "self.__wptDone || 0").and_then(|r| r.ok()).unwrap_or_default();
+    // El plazo de la prueba no lo pone su reloj: el de la pagina corre mas que el real (cada vuelta
+    // suma tiempo), y con el equipo cargado los workers no llegaban y el resultado dependia de la
+    // carga (NORMAS, regla 9). Se da por colgada tras `MIN_TURNS` vueltas y `PATIENCE` sin que acabe
+    // ninguna subprueba; entonces se le dice al arnes que se acabo el tiempo, como hace el de WPT.
+    let (mut last, mut since) = (String::new(), Instant::now());
+    let mut i = 0usize;
+    let mut stop_at = None;
+    while !done(&mut t) {
+        if stop_at.is_some_and(|s| i >= s) {
             break;
         }
         t.serve();
         t.tick(if i < 100 { 10 } else { 100 });
-        if i % 10 == 0 {
+        if i.is_multiple_of(10) {
             t.paint();
+            let now = finished(&mut t);
+            if now != last {
+                (last, since) = (now, Instant::now());
+            }
+        }
+        if stop_at.is_none() && i >= MIN_TURNS && since.elapsed() >= PATIENCE {
+            let _ = t.page.eval(&mut t.host, "typeof timeout === 'function' && timeout()");
+            stop_at = Some(i + 50);
         }
         std::thread::sleep(Duration::from_millis(1));
+        i += 1;
     }
     let q = "typeof __wpt === 'undefined' ? '' : __wpt.filter(t => t[1] === 0).length + '|' + __wpt.length + '|' + __wptStatus + '|' + __wpt.filter(t => t[1] !== 0).slice(0, 3).map(t => t[0].slice(0, 60) + ' => ' + String(t[2]).slice(0, 160)).join(' ;; ')";
     let r = t.page.eval(&mut t.host, q).and_then(|r| r.ok()).unwrap_or_default();
@@ -130,41 +153,94 @@ fn run_one(root: &Path, url_path: &str, html: &str, extra: &[(String, String)]) 
     (passed, total, format!("{status} {rest}"))
 }
 
+#[derive(Default)]
+struct Tally {
+    passed: usize,
+    total: usize,
+    late_passed: usize,
+    late_total: usize,
+    files: usize,
+    complete: usize,
+}
+
+impl Tally {
+    fn add(&mut self, o: &Tally) {
+        self.passed += o.passed;
+        self.total += o.total;
+        self.late_passed += o.late_passed;
+        self.late_total += o.late_total;
+        self.files += o.files;
+        self.complete += o.complete;
+    }
+}
+
 #[test]
 fn web_platform_tests() {
     let Ok(root) = std::env::var("RSM_WPT_DIR") else { return };
     let root = PathBuf::from(root);
     let dirs = std::env::var("RSM_WPT_DIRS").unwrap_or_else(|_| "html/canvas/element,workers".into());
     let verbose = std::env::var("RSM_WPT_VERBOSE").is_ok();
-    let mut by_dir: BTreeMap<String, (usize, usize, usize, usize)> = BTreeMap::new();
+    let mut jobs = std::collections::VecDeque::new();
     for d in dirs.split(',') {
         let mut files = Vec::new();
         collect(&root.join(d.trim()), &mut files);
         for f in files {
-            for (url, html, extra) in variants(&root, &f) {
-                let key = url.rsplit_once('/').map_or("", |x| x.0).trim_start_matches('/').to_string();
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_one(&root, &url, &html, &extra)));
-                let (p, t, st) = r.unwrap_or((0, 0, "panico".into()));
-                if verbose {
-                    eprintln!("{url}: {p}/{t} [{st}]");
-                }
-                let e = by_dir.entry(key).or_default();
-                e.0 += p;
-                e.1 += t;
-                e.2 += 1;
-                if t > 0 && st.starts_with("0 ") {
-                    e.3 += 1;
-                }
-            }
+            jobs.extend(variants(&root, &f));
         }
     }
-    let (mut p, mut t, mut files, mut ok) = (0, 0, 0, 0);
-    for (d, (dp, dt, df, dok)) in &by_dir {
-        eprintln!("{d:50} {dp:6}/{dt:6} ({:5.1} %), arnes completo {dok}/{df}", if *dt > 0 { *dp as f64 * 100.0 / *dt as f64 } else { 0.0 });
-        p += dp;
-        t += dt;
-        files += df;
-        ok += dok;
+    // Cada archivo es una pagina independiente: se reparten entre hilos (`RSM_WPT_HILOS`) para que
+    // las carpetas grandes quepan en el nocturno. Casi todo el tiempo se va esperando a las que se
+    // cuelgan (media-source: 81 s de reloj y 27 s de CPU con 12 hilos), asi que por omision hay 4
+    // hilos por procesador, hasta 32.
+    let threads = std::env::var("RSM_WPT_HILOS").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |n| n.get() * 4)).clamp(1, 32);
+    let jobs = std::sync::Mutex::new(jobs);
+    // Por carpeta: subpruebas superadas y totales de los archivos que terminaron, lo mismo de los que
+    // no (se acabo el tiempo o no hubo resultados), archivos y archivos con el arnes completo. Lo que
+    // cuenta para los minimos es lo de los archivos terminados: cuanto avanza uno colgado antes de
+    // darlo por perdido depende de la velocidad de la maquina.
+    let by_dir: std::sync::Mutex<BTreeMap<String, Tally>> = std::sync::Mutex::default();
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| {
+                loop {
+                    let Some((url, html, extra)) = jobs.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { return };
+                    let key = url.rsplit_once('/').map_or("", |x| x.0).trim_start_matches('/').to_string();
+                    let started = Instant::now();
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_one(&root, &url, &html, &extra)));
+                    let (p, t, st) = r.unwrap_or((0, 0, "panico".into()));
+                    if verbose {
+                        eprintln!("{url}: {p}/{t} {:.1} s [{st}]", started.elapsed().as_secs_f64());
+                    }
+                    // Estados de testharness: 0 bien, 1 error, 2 tiempo agotado, 3 precondicion.
+                    let finished = t > 0 && matches!(st.split(' ').next(), Some("0" | "1" | "3"));
+                    let mut g = by_dir.lock().unwrap_or_else(|e| e.into_inner());
+                    let e = g.entry(key).or_default();
+                    if finished {
+                        (e.passed, e.total) = (e.passed + p, e.total + t);
+                    } else {
+                        (e.late_passed, e.late_total) = (e.late_passed + p, e.late_total + t);
+                    }
+                    e.files += 1;
+                    e.complete += usize::from(t > 0 && st.starts_with("0 "));
+                }
+            });
+        }
+    });
+    let by_dir = by_dir.into_inner().unwrap_or_else(|e| e.into_inner());
+    let pct = |p: usize, t: usize| if t > 0 { p as f64 * 100.0 / t as f64 } else { 0.0 };
+    let mut all = Tally::default();
+    for (d, e) in &by_dir {
+        eprintln!("{d:50} {:6}/{:6} ({:5.1} %), sin terminar {}/{}, arnes completo {}/{}", e.passed, e.total, pct(e.passed, e.total), e.late_passed, e.late_total, e.complete, e.files);
+        all.add(e);
     }
-    eprintln!("TOTAL {p}/{t} subpruebas ({:.1} %), {ok}/{files} archivos con arnes completo", if t > 0 { p as f64 * 100.0 / t as f64 } else { 0.0 });
+    eprintln!(
+        "TOTAL {}/{} subpruebas en archivos terminados ({:.1} %), {}/{} en los que no terminaron, {}/{} archivos con arnes completo",
+        all.passed,
+        all.total,
+        pct(all.passed, all.total),
+        all.late_passed,
+        all.late_total,
+        all.complete,
+        all.files
+    );
 }

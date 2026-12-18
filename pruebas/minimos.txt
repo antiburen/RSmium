@@ -13,6 +13,32 @@ wpt-webapi IndexedDB 1328
 wpt-webapi dom 5599
 wpt-webapi domparsing 243
 wpt-webapi html/dom 59447
+
+# web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): subpruebas superadas por carpeta en los
+# archivos que terminan (los que se cuelgan no cuentan: lo que suman antes depende de la maquina). Medido dos veces
+# con 12 y 24 hilos; se fija el menor.
+wpt-engine media-source 54
+wpt-engine html/semantics/embedded-content/media-elements 270
+wpt-engine fetch 2745
+wpt-engine streams 417
+wpt-engine xhr 370
+wpt-engine url 9779
+wpt-engine encoding 18082
+wpt-engine css/cssom 2313
+wpt-engine css/cssom-view 963
+wpt-engine pointerevents 298
+wpt-engine uievents 79
+wpt-engine custom-elements 3061
+wpt-engine shadow-dom 690
+wpt-engine web-animations 2040
+wpt-engine intersection-observer 149
+wpt-engine resize-observer 36
+wpt-engine html/webappapis 1281
+wpt-engine websockets 218
+wpt-engine workers 642
+wpt-engine webstorage 1179
+wpt-engine FileAPI 798
+wpt-engine infrastructure 23
 codec-opus vectores 24
 
 # Suite oficial de WebAssembly (`cargo run --release -p rsm-wasm --example wast -- <repo>`, RSM_WASM_SPEC_DIR):

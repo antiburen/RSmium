@@ -32,7 +32,9 @@ Ninguna. `#![forbid(unsafe_code)]`.
     omision). Por entorno: `RSM_PRUEBAS_REPETIR`, `RSM_PRUEBAS_PROCESOS`, `RSM_PRUEBAS_RANURAS`.
   - `nocturno [--exigir] [--sin-presupuestos]`: completo, suites y presupuestos.
 - `cargo x historial`: tendencias del historial de pruebas (`<CARGO_TARGET_DIR>/rsm-xtask/historial.jsonl`,
-  JSON por lineas propio, fuera del repositorio): los mas lentos y los que fallan o son inestables.
+  JSON por lineas propio, fuera del repositorio): los mas lentos y los que fallan o son inestables. La salida de
+  cada `FALLA SIEMPRE` o `INESTABLE` (ultimas 200 lineas de cada intento fallido) queda en `rsm-xtask/fallos/`,
+  con los 100 archivos mas recientes; la linea del aviso dice cual.
 - `cargo x suites [--solo s] [--salida f] [--exigir]`: suites externas comparadas con `pruebas/minimos.txt`.
   Carpetas: `RSM_TEST262_DIR`, `RSM_WPT_DIR`, `RSM_HTML5LIB_DIR`, `WEBGL_CTS_DIR` (`sdk/tests` de Khronos),
   `RSM_WASM_SPEC_DIR` (raiz de `WebAssembly/spec`). `cargo x minimos comparar <resultados>`.

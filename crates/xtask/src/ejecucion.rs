@@ -277,6 +277,8 @@ fn tomar_ranura_en(dir: &Path, ranuras: usize) -> Option<Ranura> {
 pub fn probar(raiz: &Path, nombre: &str, args: &[String], hilos: Option<usize>, ranura: bool, op: &Opciones) -> Veredicto {
     let _r = if ranura { tomar_ranura(op.ranuras) } else { None };
     let mut cuenta: BTreeMap<Fallo, u32> = BTreeMap::new();
+    // Salida de las ejecuciones que fallaron, para guardarla con cada prueba que falle.
+    let mut fallidas: Vec<(String, String)> = Vec::new();
     let mut sin_detalle = 0u32;
     let t = Instant::now();
     for i in 1..=op.repetir {
@@ -292,6 +294,9 @@ pub fn probar(raiz: &Path, nombre: &str, args: &[String], hilos: Option<usize>, 
         eprintln!("==> {etiqueta}");
         let (ok, salida) = ejecutar_capturando(c);
         let fallos = analizar_salida(&salida);
+        if !ok {
+            fallidas.push((format!("ejecucion {i} de {}", op.repetir), salida.clone()));
+        }
         if !ok && fallos.is_empty() {
             sin_detalle += 1;
         }
@@ -307,23 +312,28 @@ pub fn probar(raiz: &Path, nombre: &str, args: &[String], hilos: Option<usize>, 
     let mut informe = Vec::new();
     for (f, veces) in &cuenta {
         let mut pasa = 0;
-        for _ in 0..REPETICIONES_AISLADAS {
+        let mut intentos = fallidas.clone();
+        for i in 1..=REPETICIONES_AISLADAS {
             let mut c = cargo_test(raiz);
             c.args(f.argumentos());
             eprintln!("==> a solas: {}", f.describir());
-            if ejecutar_capturando(c).0 {
+            let (ok, salida) = ejecutar_capturando(c);
+            if ok {
                 pasa += 1;
+            } else {
+                intentos.push((format!("a solas, intento {i}"), salida));
             }
         }
+        let guardada = crate::historial::guardar_fallo(raiz, &f.describir(), &intentos).map_or_else(String::new, |p| format!(" Salida: {}", p.display()));
         let siempre = *veces == op.repetir && pasa == 0;
         let v = if siempre { Veredicto::Falla } else { Veredicto::Inestable };
         veredicto = veredicto.max(v);
         informe.push(if siempre {
-            format!("FALLA SIEMPRE  {}  (en {veces} de {} ejecuciones y en las {REPETICIONES_AISLADAS} a solas)", f.describir(), op.repetir)
+            format!("FALLA SIEMPRE  {}  (en {veces} de {} ejecuciones y en las {REPETICIONES_AISLADAS} a solas).{guardada}", f.describir(), op.repetir)
         } else {
             format!(
                 "INESTABLE      {}  (fallo en {veces} de {} ejecuciones; a solas paso {pasa} de {REPETICIONES_AISLADAS}). Sigue siendo un fallo: \
-                 suele ser un plazo de reloj de pared o una dependencia del orden (NORMAS, regla 9)",
+                 suele ser un plazo de reloj de pared o una dependencia del orden (NORMAS, regla 9).{guardada}",
                 f.describir(),
                 op.repetir
             )
