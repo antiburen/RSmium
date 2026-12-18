@@ -10,7 +10,7 @@
 //! propio `<use>`, como en el estandar. Las mascaras no se tienen en cuenta.
 
 use super::geometry::flatten;
-use super::{Hidden, Ink, MAX_DEPTH, Renderer, State, fit, ids_of, view_box};
+use super::{Hidden, Ids, Ink, MAX_DEPTH, Renderer, State, fit, view_box};
 use crate::limits::MAX_SVG_ITEMS;
 use crate::util;
 use crate::view::{Shared, View};
@@ -20,7 +20,6 @@ use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::{Builder, Color, FillRule, Path, Point, Rect};
 use rsm_layout::{Hit, Part};
 use rsm_text::TextShaper;
-use std::collections::HashMap;
 
 /// Afina lo que encontro el layout: si el punto cae en un `<svg>` en linea, el elemento de SVG
 /// que hay debajo (o el propio `<svg>` si no hay ninguno).
@@ -60,7 +59,7 @@ pub(crate) fn hit_test(
 ) -> Option<NodeId> {
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     let refers = doc.descendants(node).any(|n| doc.element(n).is_some_and(|e| e.name == *"use" || e.attributes.iter().any(|a| a.value.contains("url("))));
-    let ids = if refers { ids_of(doc) } else { HashMap::new() };
+    let ids = if refers { Ids::Doc(doc) } else { Ids::None };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared };
     let st = r.state(node, &State::new(color));
@@ -159,11 +158,11 @@ impl Renderer<'_> {
             shaper: self.shaper,
             out: Builder::new(),
             items: self.items,
-            ids: ids_of(&sprite.doc),
+            ids: Ids::Doc(&sprite.doc),
             view: self.view,
             shared: None,
         };
-        let found = r.ids.get(id).copied().and_then(|target| r.hit_instance(target, st, size, p, depth));
+        let found = r.ids.get(id).and_then(|target| r.hit_instance(target, st, size, p, depth));
         self.items = r.items;
         found.is_some()
     }
