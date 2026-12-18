@@ -7,10 +7,12 @@
 //! No soportado: filtros, mascaras, patrones, marcadores, `<image>`, `<foreignObject>`,
 //! `textPath` y animaciones.
 
+mod geometry;
 mod path;
 mod props;
 pub(crate) mod sprites;
 
+pub(crate) use geometry::geometry;
 pub(crate) use props::{own_custom, parse_color, preprocess};
 use props::parse_color_in;
 
@@ -256,14 +258,21 @@ pub(crate) fn hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dy
 /// Lo que muestran los `<use>` del documento que apuntan a algo sin caja.
 pub(crate) fn page_hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, out: &mut Hidden) {
     out.clear();
-    let uses: Vec<NodeId> = doc
-        .descendants(doc.root())
-        .filter(|n| doc.element(*n).is_some_and(|e| e.namespace == Namespace::Svg && e.name == *"use"))
-        .collect();
+    // Una sola pasada por el documento: se repite tras cada cambio del DOM con estilos al dia.
+    let mut uses: Vec<NodeId> = Vec::new();
+    let mut ids: HashMap<&str, NodeId> = HashMap::new();
+    for n in doc.descendants(doc.root()) {
+        let Some(e) = doc.element(n).filter(|e| e.namespace == Namespace::Svg) else { continue };
+        if e.name == *"use" {
+            uses.push(n);
+        }
+        if let Some(id) = e.id() {
+            ids.entry(id).or_insert(n);
+        }
+    }
     if uses.is_empty() {
         return;
     }
-    let ids = ids_of(doc);
     let mut targets: Vec<NodeId> = uses
         .iter()
         .filter_map(|n| doc.element(*n)?.attributes.iter().find(|a| a.name == *"href").and_then(|a| ids.get(a.value.trim().strip_prefix('#')?)).copied())

@@ -4,8 +4,8 @@ Decodificadores propios de WebM: Opus (con multiflujo) y VP9 perfil 0 de 8 bits;
 Los usara solo el proceso de medios; el renderer no los enlaza. Estudio y plan en `docs/WEBM.md`.
 
 ## Dependencias permitidas
-Ninguna en tiempo de ejecucion. En pruebas y ejemplos, `rsm-media` (demultiplexor WebM) y `rsm-sys` (MD5 por CNG,
-CPU del proceso). La aceleracion SIMD, cuando llegue, solo por `rsm_sys::simd`.
+`rsm-sys`, solo por la capa SIMD segura (`rsm_sys::simd`). En pruebas y ejemplos, ademas `rsm-media` (demultiplexor
+WebM) y de `rsm-sys` el MD5 por CNG y la CPU del proceso.
 
 ## Interfaz publica
 `opus` (`OpusDecoder`, `MultiDecoder`, `Head`, `parse_packet_ext`), `vp9` (`Decoder`, `Frame`, `Plane`).
@@ -24,4 +24,5 @@ para `pruebas/minimos.txt`. Rendimiento: `cargo run --release -p rsm-codecs --ex
 
 ## Archivos clave
 `src/opus/mod.rs`, `src/opus/silk.rs`, `src/opus/celt.rs`, `src/vp9/mod.rs`, `src/vp9/decode.rs`, `src/vp9/recon.rs`,
-`src/vp9/lf.rs`, `src/vp9/tests.rs`.
+`src/vp9/lf.rs`, `src/vp9/tests.rs`. Nucleos SIMD (prediccion inter, filtro de bucle, transformadas), cada uno probado
+contra su version escalar: `src/dsp/` (`mc.rs`, `lf16.rs`, `kernels.rs`, `txfm_x8.rs`).

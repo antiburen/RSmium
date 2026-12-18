@@ -59,6 +59,11 @@ fn set_active(cx: &Cx, rt: &mut Runtime, v: Value, d: u64, active: bool) -> Res<
 
 fn observe(cx: &Cx, rt: &mut Runtime, call: &CallInfo, intersection: bool) -> HostResult {
     let d = this_obs(cx, rt, call, intersection)?;
+    // Un elemento del documento en blanco de un marco no tiene caja (esos documentos no tienen
+    // layout): su tamano sigue en 0x0, que es el de partida, asi que nunca hay nada que avisar.
+    if !intersection && crate::transplant::is_foreign_element(cx, rt, call.arg(0)) {
+        return UNDEF;
+    }
     let Some(n) = cx.node_of(rt, call.arg(0)).filter(|&n| cx.doc().element(n).is_some()) else {
         return Err(cx.type_error(rt, "Failed to execute 'observe': parameter 1 is not of type 'Element'."));
     };
@@ -91,6 +96,9 @@ fn observe(cx: &Cx, rt: &mut Runtime, call: &CallInfo, intersection: bool) -> Ho
 }
 fn unobserve(cx: &Cx, rt: &mut Runtime, call: &CallInfo, intersection: bool) -> HostResult {
     let d = this_obs(cx, rt, call, intersection)?;
+    if !intersection && crate::transplant::is_foreign_element(cx, rt, call.arg(0)) {
+        return UNDEF;
+    }
     let Some(n) = cx.node_of(rt, call.arg(0)) else {
         return Err(cx.type_error(rt, "Failed to execute 'unobserve': parameter 1 is not of type 'Element'."));
     };

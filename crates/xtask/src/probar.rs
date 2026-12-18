@@ -92,8 +92,15 @@ pub fn leer_humo(texto: &str) -> Vec<Vec<String>> {
 
 /// Prueba los paquetes dados (`None`: todo el workspace). Con `--procesos N`, los paquetes cuyas pruebas
 /// lanzan procesos van aparte, con `N` hilos y tras tomar una ranura de la maquina.
-fn probar_paquetes(raiz: &Path, nombre: &str, paquetes: Option<&BTreeSet<String>>, op: &Opciones) -> Veredicto {
+fn probar_paquetes(raiz: &Path, nombre: &str, paquetes: Option<&BTreeSet<String>>, tocados: &BTreeSet<String>, op: &Opciones) -> Veredicto {
     let p = |v: &BTreeSet<String>| v.iter().flat_map(|n| ["-p".to_string(), n.clone()]).collect::<Vec<_>>();
+    if !op.cargo {
+        let sel = match paquetes {
+            None => vec!["--workspace".to_string()],
+            Some(v) => p(v),
+        };
+        return crate::corredor::probar(raiz, nombre, &sel, tocados, op, op.paralelo);
+    }
     let Some(hilos) = op.procesos else {
         let args = match paquetes {
             None => vec!["--workspace".to_string()],
@@ -167,7 +174,7 @@ pub fn afectado(raiz: &Path, args: &[String], op: &Opciones) -> Veredicto {
     let mut libres = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        if matches!(args[i].as_str(), "--repetir" | "--procesos" | "--ranuras") {
+        if matches!(args[i].as_str(), "--repetir" | "--procesos" | "--ranuras" | "--paralelo") {
             i += 2;
             continue;
         }
@@ -196,12 +203,21 @@ pub fn afectado(raiz: &Path, args: &[String], op: &Opciones) -> Veredicto {
             println!("{}", c.iter().cloned().collect::<Vec<_>>().join(" "));
             Veredicto::Bien
         }
-        Some(c) => probar_paquetes(raiz, &format!("pruebas de {} crate(s) afectados", c.len()), Some(&c), op),
+        Some(c) => {
+            let tocados: BTreeSet<String> = rutas
+                .iter()
+                .filter_map(|r| match alcance(&g, r) {
+                    Alcance::Crate(n) => Some(n),
+                    _ => None,
+                })
+                .collect();
+            probar_paquetes(raiz, &format!("pruebas de {} crate(s) afectados", c.len()), Some(&c), &tocados, op)
+        }
     }
 }
 
 pub fn completo(raiz: &Path, op: &Opciones) -> Veredicto {
-    probar_paquetes(raiz, "pruebas de todo el workspace", None, op)
+    probar_paquetes(raiz, "pruebas de todo el workspace", None, &BTreeSet::new(), op)
 }
 
 /// Ejecuta las suites externas disponibles y compara con los minimos.
@@ -233,10 +249,11 @@ pub fn suites(raiz: &Path, solo: Option<&str>, salida: Option<&str>, exigir: boo
     ok
 }
 
-pub fn nocturno(raiz: &Path, exigir: bool, op: &Opciones) -> Veredicto {
+pub fn nocturno(raiz: &Path, exigir: bool, con_presupuestos: bool, op: &Opciones) -> Veredicto {
     let a = completo(raiz, op);
     let b = if suites(raiz, None, None, exigir) { Veredicto::Bien } else { Veredicto::Falla };
-    a.max(b)
+    let c = if !con_presupuestos || crate::presupuestos::ejecutar(raiz, None, None) { Veredicto::Bien } else { Veredicto::Falla };
+    a.max(b).max(c)
 }
 
 #[cfg(test)]
@@ -245,7 +262,12 @@ mod pruebas {
 
     fn grafo() -> Grafo {
         let mut g = Grafo::default();
-        let c = |n: &str, d: &str, deps: &[&str]| crate::grafo::Crate { nombre: n.into(), dir: d.into(), deps: deps.iter().map(|s| s.to_string()).collect() };
+        let c = |n: &str, d: &str, deps: &[&str]| crate::grafo::Crate {
+            nombre: n.into(),
+            dir: d.into(),
+            deps: deps.iter().map(|s| s.to_string()).collect(),
+            normales: Default::default(),
+        };
         for x in [c("rsm-a", "crates/a", &[]), c("rsm-b", "crates/b", &["rsm-a"]), c("rsm-c", "crates/c", &["rsm-b"]), c("rsm-d", "crates/d", &[])] {
             g.crates.insert(x.nombre.clone(), x);
         }

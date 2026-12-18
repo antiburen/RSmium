@@ -19,4 +19,4 @@ Ninguna.
 `cargo test -p rsm-dom`. Lo cubren en el humo `rsm-html --test api` y `rsm-webapi --test dom`.
 
 ## Archivos clave
-`src/lib.rs` (tipos y operaciones), `src/tree.rs`, `src/shadow.rs`, `src/atom.rs`.
+`src/lib.rs` (tipos y operaciones), `src/tree.rs`, `src/shadow.rs`, `src/atom.rs`, `src/ids.rs` (indice de `id`).

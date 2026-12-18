@@ -182,3 +182,72 @@ fn compilacion_aplazada() {
     let src = format!("{pad}function con_eval(a) {{ var local = a + 1; var otra = 'relleno relleno relleno relleno relleno relleno relleno relleno relleno relleno relleno'; return (function () {{ return eval('local + otra.length') }})() }}\nfunction con_with(o) {{ var fuera = 2; var cadena_de_relleno = 'relleno relleno relleno relleno relleno relleno relleno relleno relleno'; with (o) {{ return (function () {{ return dentro + fuera }})() }} }}\n[con_eval(1), con_with({{ dentro: 5 }})].join()");
     assert_eq!(ev_in(&mut rt, &src), "89,7");
 }
+
+#[test]
+fn diccionarios() {
+    // Objeto con mas de 96 propiedades (diccionario): lectura y escritura por cache tras
+    // borrar una clave y reutilizar su hueco con otra.
+    let grande = "var g = {}; for (var i = 0; i < 120; i++) g['p' + i] = i;";
+    check(&[
+        (&format!("{grande} var f = o => o.p5 + ',' + o.p7; var a = calentar(f, g); delete g.p5; g.nueva = 'n'; var b = f(g); g.p5 = 'x'; [a, b, f(g), g.nueva].join('|')"), "5,7|undefined,7|x,7|n"),
+        (&format!("{grande} var w = (o, v) => {{ o.p3 = v }}; calentar(w, g, 1); delete g.p3; g.otra = 2; w(g, 3); [g.p3, g.otra, Object.keys(g).slice(-2).join()].join('|')"), "3|2|otra,p3"),
+        (&format!("{grande} var w = (o, v) => {{ 'use strict'; o.p9 = v }}; calentar(w, g, 1); Object.defineProperty(g, 'p9', {{ writable: false }}); var e = ''; try {{ w(g, 2) }} catch (x) {{ e = x.name }} [g.p9, e].join()"), "1,TypeError"),
+        // Metodo del prototipo leido a traves de un diccionario que luego lo tapa.
+        (&format!("{grande} Object.setPrototypeOf(g, {{ m() {{ return 'proto' }} }}); var f = o => o.m(); var a = calentar(f, g); g.m = () => 'propio'; var b = f(g); delete g.m; [a, b, f(g)].join()"), "proto,propio,proto"),
+        // Ausencia en un diccionario que despues gana la clave.
+        (&format!("{grande} var f = o => o.zz; var a = calentar(f, g); g.zz = 1; [a, f(g)].join()"), ",1"),
+        // Accesor definido sobre un diccionario ya cacheado.
+        (&format!("{grande} var f = o => o.p1; var a = calentar(f, g); Object.defineProperty(g, 'p1', {{ get() {{ return 'get' }} }}); [a, f(g)].join()"), "1,get"),
+        // Dos diccionarios en el mismo sitio.
+        (&format!("{grande} var h = {{}}; for (var i = 0; i < 120; i++) h['p' + i] = -i; var f = o => o.p2; var a = calentar(f, g), b = calentar(f, h); delete h.p2; h.p2 = 'h'; [a, b, f(g), f(h)].join()"), "2,-2,2,h"),
+    ]);
+}
+
+#[test]
+fn sitios_con_muchas_formas() {
+    check(&[
+        // Mas formas que entradas propias: el cache comun no confunde formas ni prototipos.
+        ("var ps = [], os = []; for (var i = 0; i < 12; i++) { var p = { v: 'p' + i }; ps.push(p); var o = Object.create(p); o['k' + i] = i; os.push(o) } var f = o => o.v; for (var r = 0; r < 50; r++) os.forEach(f); var a = os.map(f).join(''); ps[3].v = 'X'; delete ps[5].v; os[7].v = 'propio'; [a, os.map(f).join('')].join('|')", "p0p1p2p3p4p5p6p7p8p9p10p11|p0p1p2Xp4p6propiop8p9p10p11"),
+        // Getters del prototipo en un sitio megamorfico.
+        ("class A { get v() { return this.n * 2 } } var os = []; for (var i = 0; i < 10; i++) { var o = new A; o['x' + i] = 0; o.n = i; os.push(o) } var f = o => o.v; for (var r = 0; r < 50; r++) os.forEach(f); var a = os.map(f).join(); Object.defineProperty(A.prototype, 'v', { get() { return -this.n } }); [a, os.map(f).join()].join('|')", "0,2,4,6,8,10,12,14,16,18|0,-1,-2,-3,-4,-5,-6,-7,-8,-9"),
+        // Escritura que tapa una propiedad heredada de datos, en un sitio con muchas formas;
+        // despues la heredada pasa a ser de solo lectura o un accesor.
+        ("class B { } B.prototype.v = 0; var cs = []; for (var i = 0; i < 10; i++) { var C = class extends B {}; C.prototype['m' + i] = i; cs.push(C) } var w = o => { o.v = 7; return o }; var os = []; for (var r = 0; r < 30; r++) cs.forEach(C => os.push(w(new C))); var a = os.every(o => o.hasOwnProperty('v') && o.v === 7); Object.defineProperty(B.prototype, 'v', { writable: false }); var o1 = w(new cs[3]), v1 = o1.v; var log = []; Object.defineProperty(B.prototype, 'v', { set(x) { log.push(x) }, configurable: true }); var o2 = w(new cs[4]); [a, o1.hasOwnProperty('v'), v1, o2.hasOwnProperty('v'), log.join()].join()", "true,false,0,false,7"),
+        // Escrituras de propiedades propias con muchas formas y paso a diccionario.
+        ("var os = []; for (var i = 0; i < 12; i++) { var o = { v: 0 }; o['k' + i] = i; os.push(o) } var w = (o, x) => { o.v = x }; for (var r = 0; r < 30; r++) os.forEach(o => w(o, r)); delete os[2].v; Object.defineProperty(os[3], 'v', { writable: false }); os.forEach(o => w(o, 'z')); os.map(o => o.v).join()", "z,z,z,29,z,z,z,z,z,z,z,z"),
+        // Claves distintas que comparten grupo de version: cambiar una no altera la otra.
+        ("var p = {}, o = Object.create(p); for (var i = 0; i < 3000; i++) p['c' + i] = i; var f = o => o.c10 + o.c1034 + o.c2058; var a = calentar(f, o); p.c1034 = 0; var b = f(o); delete p.c10; [a, b, f(o)].join()", "3102,2068,NaN"),
+    ]);
+}
+
+#[test]
+fn operadores_en_el_camino_rapido() {
+    check(&[
+        // instanceof: Symbol.hasInstance propio, heredado y en Function.prototype.
+        ("class A {} class B extends A {} var b = new B, f = (x, C) => x instanceof C; var r = [calentar(f, b, A), calentar(f, {}, A), calentar(f, 1, A)]; Object.defineProperty(B, Symbol.hasInstance, { value: () => 'si' }); r.push(f({}, B)); class C extends B {} r.push(f(null, C)); r.join()", "true,false,false,true,true"),
+        ("function F() {} var o = new F, f = x => x instanceof F; var a = calentar(f, o); F.prototype = {}; var b = f(o); Object.setPrototypeOf(o, F.prototype); [a, b, f(o)].join()", "true,false,true"),
+        ("function F() {} var B = F.bind(null), f = x => x instanceof B; [calentar(f, new F), f({})].join()", "true,false"),
+        ("function F() {} var p = new Proxy(new F, {}), f = x => x instanceof F; [calentar(f, p), f(new Proxy({}, { getPrototypeOf: () => F.prototype }))].join()", "true,true"),
+        ("var f = x => x instanceof 1; var e; try { calentar(f, {}) } catch (x) { e = x.name } e", "TypeError"),
+        ("var F = () => 1, f = x => x instanceof F; var e; try { calentar(f, {}) } catch (x) { e = x.name } e", "TypeError"),
+        // in con claves de cadena, numero y simbolo.
+        ("var s = Symbol(), o = { a: 1, [s]: 2, 3: 0 }, f = (k, o) => k in o; [calentar(f, 'a', o), f('b', o), f(3, o), f(s, o), f('toString', o)].join()", "true,false,true,true,true"),
+        ("var f = (k, o) => k in o; var e; try { calentar(f, 'a', 1) } catch (x) { e = x.name } e", "TypeError"),
+        // #x in o.
+        ("class A { #x = 1; static tiene(o) { return #x in o } } var f = o => A.tiene(o); [calentar(f, new A), f({}), f(new Proxy(new A, {}))].join()", "true,false,false"),
+        ("class A { #x; static tiene(o) { return #x in o } } var e; try { calentar(A.tiene, 1) } catch (x) { e = x.name } e", "TypeError"),
+        // with: variables del objeto, de fuera y Symbol.unscopables.
+        ("var o = { a: 1 }, b = 2; function f(o) { with (o) { return a + b } } var r = [calentar(f, o)]; o.b = 10; r.push(f(o)); o[Symbol.unscopables] = { b: true }; r.push(f(o)); r.join()", "3,11,3"),
+        ("var b = 'fuera'; function f(o) { with (o) { return b } } [calentar(f, {}), f({ b: 'dentro' }), f(Object.create({ b: 'proto' }))].join()", "fuera,dentro,proto"),
+        // Accesores nativos leidos por cache: receptor valido y no valido.
+        ("var m = new Map([[1, 2]]), f = o => o.size; [calentar(f, m), (m.set(3, 4), f(m))].join()", "1,2"),
+        ("var f = o => o.size; var a = calentar(f, new Set([1])); var e; try { f(Object.create(Set.prototype)) } catch (x) { e = x.name } [a, e].join()", "1,TypeError"),
+        ("var f = o => o.__proto__ === Array.prototype; [calentar(f, []), f({}), f(Object.create(null))].join()", "true,false,false"),
+        ("var f = o => o.byteLength; var a = calentar(f, new Uint8Array(3)); [a, f(new Float64Array(2)), f(new Uint8Array(new ArrayBuffer(8), 2))].join()", "3,16,6"),
+        // typeof de globales que aparecen y desaparecen.
+        ("var f = () => typeof gx; var a = calentar(f); globalThis.gx = 1; var b = f(); delete globalThis.gx; [a, b, f()].join()", "undefined,number,undefined"),
+        // Iteracion y desestructuracion de arrays.
+        ("var f = a => { var [x, y = 9, ...z] = a; return [x, y, z.length].join('') }; [calentar(f, [1, 2, 3, 4]), f([5]), f(new Set([7, 8]))].join()", "122,590,780"),
+        ("var it = { [Symbol.iterator]() { var n = 0; return { next: () => ({ done: n > 2, value: n++ }), return() { cerrado++; return {} } } } }, cerrado = 0; var f = () => { var [a] = it; return a }; [calentar(f), cerrado].join()", "0,200"),
+    ]);
+}

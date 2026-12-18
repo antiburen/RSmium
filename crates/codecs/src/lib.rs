@@ -6,5 +6,6 @@
 //! `rsm_sys::simd`.
 #![forbid(unsafe_code)]
 
+mod dsp;
 pub mod opus;
 pub mod vp9;

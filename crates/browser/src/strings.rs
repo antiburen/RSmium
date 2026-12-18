@@ -266,7 +266,16 @@ pub fn gpu_status(status: &crate::host::gpu::GpuStatus, enabled: bool) -> String
         GpuStatus::Starting => "Iniciando…".into(),
         GpuStatus::Idle => "Se iniciará cuando haga falta.".into(),
         GpuStatus::Running(_) if !enabled => "Se desactivará al reiniciar.".into(),
-        GpuStatus::Running(a) => format!("En uso: {}{}", a.description, if a.dxva_h264 { ", con decodificación de vídeo H.264" } else { "" }),
+        GpuStatus::Running(a) => format!(
+            "En uso: {}{}",
+            a.description,
+            match (a.dxva_h264, a.dxva_hevc) {
+                (true, true) => ", con decodificación de vídeo H.264 y HEVC",
+                (true, false) => ", con decodificación de vídeo H.264",
+                (false, true) => ", con decodificación de vídeo HEVC",
+                (false, false) => "",
+            }
+        ),
         GpuStatus::Unavailable(why) => format!("No disponible: {why}"),
     }
 }

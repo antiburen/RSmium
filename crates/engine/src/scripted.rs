@@ -17,8 +17,7 @@
 //!   posicion del documento.
 //!
 //! No soportado: los scripts no esperan a las hojas de estilo pendientes; `scroll` solo se
-//! avisa para el documento, no para cajas con desplazamiento propio; los eventos de fin de
-//! transicion no llevan `propertyName`; el aviso de validacion nativo no se muestra cuando el
+//! avisa para el documento, no para cajas con desplazamiento propio; el aviso de validacion nativo no se muestra cuando el
 //! envio lo inicia un clic (si el evento `invalid`).
 
 use crate::hooks::DomEvent;
@@ -57,10 +56,22 @@ impl Doc {
             // Controles cuyo valor o marca cambiaron los scripts, leidos con el arbol aun prestado.
             let mut seen = HashSet::new();
             let changed = std::mem::take(&mut s.q.borrow_mut().controls);
-            let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter(|n| seen.insert(*n)).filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
-            (r, states)
+            let changed: Vec<NodeId> = changed.into_iter().filter(|n| seen.insert(*n)).collect();
+            // Dialogos modales y popovers: el estado que cuenta lo lleva la ventana.
+            let layer = rsm_css::StateFlags::MODAL.0 | rsm_css::StateFlags::POPOVER_OPEN.0;
+            let modal: Vec<(NodeId, rsm_css::StateFlags)> = changed
+                .iter()
+                .filter(|&&n| s.window.document().element(n).is_some_and(|e| e.is_html("dialog") || e.attr("popover").is_some()))
+                .map(|&n| (n, rsm_css::StateFlags(s.window.element_state(n).0 & layer)))
+                .collect();
+            let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
+            (r, (states, modal))
         })?;
+        let (controls, modal) = controls;
         let doc = self.dom.doc();
+        for (n, flags) in modal {
+            self.view.layer_changed(doc, n, flags);
+        }
         for (n, st) in controls {
             let changed = self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected);
             for c in changed {
@@ -220,7 +231,7 @@ impl Doc {
         }
         for e in std::mem::take(&mut self.view.anims.events) {
             if self.dom.doc().is_connected(e.node) {
-                self.dispatch(e.node, DomEvent::Simple(e.kind));
+                self.dispatch(e.node, DomEvent::Anim { kind: e.kind, name: e.name, elapsed: e.elapsed });
             }
         }
         self.drain(host);

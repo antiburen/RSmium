@@ -13,6 +13,8 @@ globales (`contentWindow.Array`, `eval`...), y desde dentro `parent`, `top` y `f
 realm del mismo runtime: se crea la primera vez que se pide (unos 0,9 MB de heap de JavaScript). Al quitar el marco o cargar en
 él otra cosa deja de estar en el marco, pero lo que se tomó de él sigue funcionando (hay scripts, como el desafío de Cloudflare,
 que sacan así funciones limpias), y se suelta entero cuando nada lo alcanza. Hasta 32 por documento.
+Sus métodos y accesores actúan sobre la ventana dueña de su `this`, como en Chrome: YouTube enlaza el `pushState` de un marco en
+blanco al `history` de la página para navegar.
 
 `frames[i]`, `frames[nombre]` y `window[nombre]` dan las ventanas de los marcos del documento (el nombre de un marco va antes que
 el `id` de un elemento), y en una ventana de otro origen dan sus marcos por posición o nombre: el navegador los resuelve contra
@@ -29,8 +31,17 @@ memoria privada.
 No soportado o pendiente:
 - Acceso síncrono a marcos del mismo origen que ya cargaron algo (`srcdoc`, `src` del mismo origen): se ven como de otro origen.
 - El documento inicial en blanco no se pinta (lo que se ve es un `about:blank` vacío aparte), no tiene layout (la geometría da
-  ceros), no descarga nada, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana no se puede insertar
-  en el documento de otra (lanza `TypeError`).
+  ceros), no descarga nada, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana pasa al documento de
+  otra al insertarlo (`appendChild`, `append`, `adoptNode`...), conservando su objeto, salvo si él o sus descendientes tienen
+  oyentes de eventos, raíz de sombra o estado propio fuera del árbol (elementos personalizados, controles de formulario,
+  scripts de cualquier espacio de nombres salvo MathML, plantillas y su contenido, marcos, lienzos, vídeo y audio), o si
+  en su ventana quedan objetos vivos que los citen (rangos, iteradores, observadores, colecciones, `classList`, `style`,
+  `dataset`...): entonces lanza `NotSupportedError`. Las comprobaciones de la inserción se hacen antes de sacarlo de su
+  documento. Las ventanas cerradas no reciben ni entregan nodos, y los métodos de una ventana ya no atienden objetos de
+  una cerrada (ni al revés). `importNode` de un nodo de otra
+  ventana tampoco está. Sacar un marco del documento, aunque se vuelva a insertar enseguida, le da una ventana nueva.
+  Un `ResizeObserver` de una ventana acepta elementos del documento en blanco de un marco pero no los vigila (sin layout no
+  cambian de tamaño); si el elemento vuelve después a un documento con layout, no avisa. `IntersectionObserver` no los acepta.
   Los métodos y atributos de la plataforma sí aceptan como `this` objetos de su interfaz de la otra ventana (los atiende la
   ventana dueña del objeto), como en el estándar; sus argumentos tienen que ser de esa misma ventana.
 - `length` de una ventana de otro origen es 0 y sus marcos no se enumeran. El mismo marco visto por posición (`frames[0]`) y

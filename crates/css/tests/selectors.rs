@@ -446,3 +446,20 @@ fn pseudo_elements_get_their_own_style() {
     assert_eq!(q.property_value("content"), "open-quote");
     assert_eq!(value(&doc, &e, "p", "top"), "auto");
 }
+
+#[test]
+fn has_results_are_reused_within_a_pass() {
+    // `A:has(...) ~ B` vuelve a mirar el `:has()` de cada hermano anterior para cada B: sin
+    // guardar los resultados, la pasada agota su presupuesto de pasos y los ultimos B dejan de
+    // coincidir (lo que colgaba Airbnb con `:is(:has(...)) ~ :is(...)`).
+    let leaf = "<i></i>".repeat(400);
+    let mut html = String::from("<html><body><div id=s0 class=s><b class=x><i></i></b></div>");
+    for k in 1..300 {
+        html.push_str(&format!("<div id=s{k} class=s><b>{leaf}</b></div>"));
+    }
+    html.push_str("</body></html>");
+    let doc = dom(&html);
+    let found = all(&doc, ".s:has(.x > *) ~ .s");
+    assert_eq!(found.len(), 299);
+    assert_eq!(found.last().map(String::as_str), Some("s299"));
+}

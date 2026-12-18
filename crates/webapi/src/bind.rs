@@ -125,7 +125,8 @@ impl Cls {
         let fin = self.cx.fin.clone();
         let name = self.name.clone();
         let c = self.finalizer(crate::cx::wrap_finalizer(fin));
-        reg.add(rt, &name, c.b)
+        // Sus objetos son nodos: pueden pasar a otra ventana (ver `transplant.rs`).
+        reg.add(rt, &name, c.b.movable())
     }
     /// Registra la clase sin finalizador propio.
     pub fn plain(self, rt: &mut Runtime, reg: &mut Reg) -> ClassId {

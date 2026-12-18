@@ -1,0 +1,449 @@
+# Interfaz publica de rsm-net (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Body:: fn is_empty(&self) -> bool
+Body:: fn len(&self) -> usize
+CacheControl:: fn parse(h: &Headers) -> CacheControl
+CachedResponse:: fn conditional_headers(&self) -> Vec<(&'static str, String)>
+CachedResponse:: fn current_age(&self, now: i64) -> i64
+CachedResponse:: fn freshness_lifetime(&self) -> i64
+CachedResponse:: fn has_validator(&self) -> bool
+CachedResponse:: fn is_fresh(&self, now: i64, req_cc: &CacheControl) -> bool
+CachedResponse:: fn updated_with(&self, fresh: &Headers, request_time: i64, response_time: i64) -> CachedResponse
+Canceller:: fn cancel(&self)
+ClearFilter:: fn all() -> ClearFilter
+ClearFilter:: fn is_everything(&self) -> bool
+ClearFilter:: fn since(since: i64) -> ClearFilter
+ClearFilter:: fn site(host: &str) -> ClearFilter
+ClearFilter:: fn site_matches(&self, host: &str) -> bool
+ClearFilter:: fn time_matches(&self, t: i64) -> bool
+ClearFilter:: fn with_site(mut self, host: &str) -> ClearFilter
+Client:: fn allow_http(&self, host: &str)
+Client:: fn allow_local_network(&self, initiator: &rsm_url::Origin)
+Client:: fn cache(&self) -> &HttpCache
+Client:: fn close_idle_connections(&self)
+Client:: fn config(&self) -> &Config
+Client:: fn cookies(&self) -> &CookieJar
+Client:: fn fetch(&self, request: Request) -> Fetch
+Client:: fn flush(&self) -> Result<(), NetError>
+Client:: fn hsts(&self) -> &HstsStore
+Client:: fn new(config: Config) -> Result<Client, NetError>
+Client:: fn revoke_http(&self, host: &str)
+Client:: fn websocket(&self, req: WsRequest) -> WebSocket
+ContentRange:: fn parse(v: &str) -> Option<ContentRange>
+CookieJar:: fn all(&self) -> Vec<Cookie>
+CookieJar:: fn allow_third_party(&self, top_level_site: &Site, allow: bool)
+CookieJar:: fn blocked_third_parties(&self, top_level_site: &Site) -> Vec<String>
+CookieJar:: fn blocks(&self, ctx: &CookieContext<'_>) -> bool
+CookieJar:: fn clear(&self)
+CookieJar:: fn clear_blocked_log(&self)
+CookieJar:: fn clear_matching(&self, filter: &crate::ClearFilter) -> usize
+CookieJar:: fn clear_site(&self, host: &str)
+CookieJar:: fn clear_storage_access(&self)
+CookieJar:: fn clear_third_party_exceptions(&self)
+CookieJar:: fn cookie_header(&self, ctx: &CookieContext<'_>) -> Option<String>
+CookieJar:: fn is_empty(&self) -> bool
+CookieJar:: fn len(&self) -> usize
+CookieJar:: fn matching(&self, ctx: &CookieContext<'_>) -> Vec<Cookie>
+CookieJar:: fn new(block_third_party: bool) -> CookieJar
+CookieJar:: fn set_from_script(&self, ctx: &CookieContext<'_>, line: &str) -> bool
+CookieJar:: fn set_storage_access(&self, embedded: &Site, top: &Site, decision: Option<bool>)
+CookieJar:: fn storage_access(&self, embedded: &Site, top: &Site) -> Option<bool>
+CookieJar:: fn storage_access_decisions(&self) -> Vec<(String, String, bool)>
+CookieJar:: fn store_response<'h>(&self, ctx: &CookieContext<'_>, set_cookies: impl Iterator<Item = &'h str>) -> usize
+CookieJar:: fn third_party_allowed(&self, top_level_site: &Site) -> bool
+CookieJar:: fn third_party_exceptions(&self) -> Vec<String>
+Destination:: fn as_str(self) -> &'static str
+Destination:: fn is_navigation(self) -> bool
+Destination:: fn priority(self) -> &'static str
+Fetch:: fn cancel(&self)
+Fetch:: fn canceller(&self) -> Canceller
+Fetch:: fn collect(mut self) -> Result<(ResponseHead, Vec<u8>, Headers), NetError>
+Fetch:: fn recv(&mut self) -> Option<Event>
+Fetch:: fn recv_timeout(&mut self, d: Duration) -> Result<Option<Event>, ()>
+Fetch:: fn try_recv(&mut self) -> Option<Event>
+Headers:: fn append(&mut self, name: &str, value: &str) -> bool
+Headers:: fn byte_size(&self) -> usize
+Headers:: fn contains(&self, name: &str) -> bool
+Headers:: fn get(&self, name: &str) -> Option<&str>
+Headers:: fn get_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a
+Headers:: fn get_combined(&self, name: &str) -> Option<String>
+Headers:: fn get_list(&self, name: &str) -> Vec<String>
+Headers:: fn is_empty(&self) -> bool
+Headers:: fn iter(&self) -> impl Iterator<Item = (&str, &str)>
+Headers:: fn len(&self) -> usize
+Headers:: fn new() -> Headers
+Headers:: fn remove(&mut self, name: &str)
+Headers:: fn set(&mut self, name: &str, value: &str) -> bool
+HstsStore:: fn clear(&self)
+HstsStore:: fn clear_matching(&self, filter: &crate::ClearFilter) -> usize
+HstsStore:: fn is_known(&self, host: &str) -> bool
+HstsStore:: fn new() -> HstsStore
+HstsStore:: fn observe(&self, host: &str, header: &str)
+HstsStore:: fn remove(&self, host: &str)
+HttpCache:: fn clear(&self)
+HttpCache:: fn clear_matching(&self, filter: &crate::ClearFilter) -> usize
+HttpCache:: fn lookup(&self, key: &str) -> Option<Arc<CachedResponse>>
+HttpCache:: fn new(mem_budget: usize, disk_budget: u64, dir: Option<PathBuf>) -> HttpCache
+HttpCache:: fn remove(&self, key: &str)
+HttpCache:: fn store(&self, key: &str, resp: CachedResponse)
+HttpCache:: fn usage(&self) -> (usize, u64)
+Method:: fn as_str(&self) -> &str
+Method:: fn is_safe(&self) -> bool
+Method:: fn parse(s: &str) -> Option<Method>
+NetError:: fn is_certificate_error(&self) -> bool
+ReferrerPolicy:: fn from_header(v: &str) -> Option<ReferrerPolicy>
+ReferrerPolicy:: fn parse(s: &str) -> Option<ReferrerPolicy>
+Request:: fn cors(method: Method, url: Url, document: &Url, top_level_site: Site) -> Request
+Request:: fn get(url: Url) -> Request
+Request:: fn navigate(url: Url) -> Request
+Request:: fn subresource(url: Url, document: &Url, destination: Destination, top_level_site: Site) -> Request
+Request:: fn with_range(mut self, start: u64, end: Option<u64>, validator: Option<&str>) -> Request
+ResponseHead:: fn content_range(&self) -> Option<ContentRange>
+WebSocket:: fn abort(&self)
+WebSocket:: fn close(&self, code: Option<u16>, reason: &str)
+WebSocket:: fn controller(&self) -> WsController
+WebSocket:: fn is_finished(&self) -> bool
+WebSocket:: fn recv_timeout(&mut self, d: Duration) -> Result<Option<WsEvent>, ()>
+WebSocket:: fn send_binary(&self, data: Vec<u8>) -> Result<(), SendError>
+WebSocket:: fn send_text(&self, text: String) -> Result<(), SendError>
+WebSocket:: fn try_recv(&mut self) -> Option<WsEvent>
+WsController:: fn abort(&self)
+WsController:: fn close(&self, code: Option<u16>, reason: &str)
+WsController:: fn fail(&self)
+WsController:: fn send_binary(&self, data: Vec<u8>) -> Result<(), SendError>
+WsController:: fn send_text(&self, text: String) -> Result<(), SendError>
+WsRequest:: fn new(url: Url) -> WsRequest
+cache: CacheControl.immutable: bool
+cache: CacheControl.max_age: Option<i64>
+cache: CacheControl.max_stale: Option<i64>
+cache: CacheControl.min_fresh: Option<i64>
+cache: CacheControl.must_revalidate: bool
+cache: CacheControl.no_cache: bool
+cache: CacheControl.no_store: bool
+cache: CacheControl.only_if_cached: bool
+cache: CacheControl.private: bool
+cache: CacheControl.public: bool
+cache: CachedResponse.body: Arc<Vec<u8>>, pub request_time: i64, pub response_time: i64, pub vary: Vec<(String, Option<String>)>,
+cache: CachedResponse.headers: Headers
+cache: CachedResponse.reason: String
+cache: CachedResponse.status: u16
+cache: CachedResponse.url: String
+cache: fn cache_key(partition: &str, url: &str) -> String
+cache: fn invalidation_targets(resp: &Headers) -> Vec<String>
+cache: fn is_storable(status: u16, req_headers: &Headers, resp_headers: &Headers, had_authorization: bool) -> bool
+cache: fn vary_matches(stored: &CachedResponse, req_headers: &Headers) -> bool
+cache: fn vary_values(resp_headers: &Headers, req_headers: &Headers) -> Option<Vec<(String, Option<String>)>>
+cache: struct CacheControl
+cache: struct CachedResponse
+cache: struct HttpCache
+clear: ClearFilter.since: i64
+clear: ClearFilter.site: Option<String>
+clear: ClearFilter.until: i64
+clear: struct ClearFilter
+client: Config.accept_language: String
+client: Config.block_third_party_cookies: bool
+client: Config.connect_timeout: Duration
+client: Config.disk_cache_bytes: u64
+client: Config.dns_timeout: Duration
+client: Config.https_upgrade_timeout: Duration
+client: Config.idle_timeout: Duration
+client: Config.incognito: bool
+client: Config.max_body_bytes: u64
+client: Config.max_connections_per_host: usize
+client: Config.max_idle_connections: usize
+client: Config.max_queued: usize
+client: Config.max_workers: usize
+client: Config.memory_cache_bytes: usize
+client: Config.profile_dir: Option<PathBuf>
+client: Config.proxy: Option<Proxy>
+client: Config.read_timeout: Duration
+client: Config.response_timeout: Duration
+client: Config.total_timeout: Duration
+client: Config.user_agent: String
+client: Proxy.host: String
+client: Proxy.port: u16
+client: struct Client
+client: struct Config
+client: struct Proxy
+connect: fn address_space(ip: IpAddr) -> AddressSpace
+cookies: Cookie.creation: i64
+cookies: Cookie.domain: String
+cookies: Cookie.expires: Option<i64>
+cookies: Cookie.host_only: bool
+cookies: Cookie.http_only: bool
+cookies: Cookie.last_access: i64
+cookies: Cookie.name: String
+cookies: Cookie.partition: Option<String>
+cookies: Cookie.path: String
+cookies: Cookie.same_site: SameSite
+cookies: Cookie.secure: bool
+cookies: Cookie.value: String
+cookies: CookieContext.http_api: bool
+cookies: CookieContext.same_site: SameSiteContext
+cookies: CookieContext.storage_access: bool
+cookies: CookieContext.top_level_site: &'a Site
+cookies: CookieContext.url: &'a Url
+cookies: SameSite::Default
+cookies: SameSite::Lax
+cookies: SameSite::None
+cookies: SameSite::Strict
+cookies: SameSiteContext::CrossSite
+cookies: SameSiteContext::LaxNavigation
+cookies: SameSiteContext::SameSite
+cookies: const MAX_AGE_SECS: i64
+cookies: const MAX_ATTRIBUTE_VALUE: usize
+cookies: const MAX_EXCEPTIONS: usize
+cookies: const MAX_NAME_VALUE: usize
+cookies: const MAX_PARTITION_BYTES: usize
+cookies: const MAX_PER_SITE: usize
+cookies: const MAX_SET_COOKIE_PER_RESPONSE: usize
+cookies: const MAX_TOTAL: usize
+cookies: enum SameSite
+cookies: enum SameSiteContext
+cookies: fn domain_match(host: &str, domain: &str) -> bool
+cookies: fn path_match(req_path: &str, cookie_path: &str) -> bool
+cookies: struct Cookie
+cookies: struct CookieContext<'a>
+cookies: struct CookieJar
+error: BlockReason::BadPort
+error: BlockReason::Corp
+error: BlockReason::Cors(String)
+error: BlockReason::FileNotAllowed
+error: BlockReason::LocalNetwork
+error: BlockReason::MixedContent
+error: BlockReason::Nosniff
+error: BlockReason::Scheme
+error: BlockReason::UrlCredentials
+error: CertErrorKind::Expired
+error: CertErrorKind::Invalid(u32)
+error: CertErrorKind::NameMismatch
+error: CertErrorKind::Revoked
+error: CertErrorKind::UntrustedRoot
+error: NetError::Certificate { kind: CertErrorKind, cert: Option<Box<CertificateInfo>> }, Tls(u32), HttpsUpgradeFailed(Box<NetError>), Protocol(String), TooLarge(&'static str), Decode(String), TooManyRedirects, RedirectNotAllowed, Blocked(BlockReason), NotInCache, Io(std::io::ErrorKind), Cancelled, ConnectionClosed, Config(String),
+error: NetError::Connect(std::io::ErrorKind)
+error: NetError::Dns(String)
+error: NetError::InvalidUrl
+error: NetError::Timeout(TimeoutPhase)
+error: NetError::UnsupportedScheme(String)
+error: TimeoutPhase::Body
+error: TimeoutPhase::Connect
+error: TimeoutPhase::Dns
+error: TimeoutPhase::Response
+error: TimeoutPhase::Tls
+error: TimeoutPhase::Total
+error: enum BlockReason
+error: enum CertErrorKind
+error: enum NetError
+error: enum TimeoutPhase
+headers: fn is_forbidden_request_header(name: &str) -> bool
+headers: fn is_token(name: &str) -> bool
+headers: fn is_valid_value(value: &str) -> bool
+headers: fn isomorphic_decode(bytes: &[u8]) -> String
+headers: fn isomorphic_encode(s: &str) -> Vec<u8>
+headers: fn split_list(v: &str) -> Vec<&str>
+headers: struct Headers
+hsts: const MAX_ENTRIES: usize
+hsts: fn parse_header(v: &str) -> Option<(i64, bool)>
+hsts: struct HstsStore
+impl Body
+impl CacheControl
+impl CachedResponse
+impl Canceller
+impl ClearFilter
+impl Client
+impl ContentRange
+impl CookieJar
+impl Default for ClearFilter
+impl Default for Config
+impl Destination
+impl Drop for Fetch
+impl Drop for WebSocket
+impl Fetch
+impl From<&str> for Body
+impl From<Vec<u8>> for Body
+impl Headers
+impl HstsStore
+impl HttpCache
+impl Iterator for Fetch
+impl Method
+impl NetError
+impl ReferrerPolicy
+impl Request
+impl ResponseHead
+impl WebSocket
+impl WsController
+impl WsRequest
+impl fmt::Display for NetError
+impl std::error::Error for NetError
+mod cache
+mod cookies
+mod headers
+mod hsts
+mod time
+mod ws
+policy: const CHROME_MAJOR: u32
+policy: fn compute_referrer(referrer: Option<&Url>, target: &Url, policy: Option<ReferrerPolicy>) -> Option<String>
+policy: fn default_user_agent() -> String
+request: AddressSpace::Local
+request: AddressSpace::Private
+request: AddressSpace::Public
+request: Body::Bytes(Arc<[u8]>)
+request: Body::Empty
+request: CacheMode::Default
+request: CacheMode::ForceCache
+request: CacheMode::NoCache
+request: CacheMode::NoStore
+request: CacheMode::OnlyIfCached
+request: CacheMode::Reload
+request: CredentialsMode::Include
+request: CredentialsMode::Omit
+request: CredentialsMode::SameOrigin
+request: Destination::Document
+request: Destination::Empty
+request: Destination::Font
+request: Destination::Iframe
+request: Destination::Image
+request: Destination::Manifest
+request: Destination::Media
+request: Destination::Script
+request: Destination::Style
+request: Destination::Worker
+request: Method::Delete
+request: Method::Get
+request: Method::Head
+request: Method::Options
+request: Method::Other(String)
+request: Method::Patch
+request: Method::Post
+request: Method::Put
+request: Mode::Cors
+request: Mode::Navigate
+request: Mode::NoCors
+request: Mode::SameOrigin
+request: RedirectMode::Error
+request: RedirectMode::Follow
+request: RedirectMode::Manual
+request: ReferrerPolicy::NoReferrer
+request: ReferrerPolicy::NoReferrerWhenDowngrade
+request: ReferrerPolicy::Origin
+request: ReferrerPolicy::OriginWhenCrossOrigin
+request: ReferrerPolicy::SameOrigin
+request: ReferrerPolicy::StrictOrigin
+request: ReferrerPolicy::StrictOriginWhenCrossOrigin
+request: ReferrerPolicy::UnsafeUrl
+request: Request.allow_http_fallback: bool
+request: Request.allow_local_network: bool
+request: Request.body: Body
+request: Request.cache: CacheMode
+request: Request.credentials: CredentialsMode
+request: Request.destination: Destination
+request: Request.headers: Headers
+request: Request.initiator: Option<Origin>
+request: Request.initiator_address_space: AddressSpace
+request: Request.method: Method
+request: Request.mode: Mode
+request: Request.redirect: RedirectMode
+request: Request.referrer: Option<Url>
+request: Request.referrer_policy: Option<ReferrerPolicy>
+request: Request.storage_access: Option<Site>
+request: Request.timeout: Option<Duration>
+request: Request.top_level_site: Option<Site>
+request: Request.url: Url
+request: Request.user_activated: bool
+request: enum AddressSpace
+request: enum Body
+request: enum CacheMode
+request: enum CredentialsMode
+request: enum Destination
+request: enum Method
+request: enum Mode
+request: enum RedirectMode
+request: enum ReferrerPolicy
+request: struct Request
+response: ContentRange.end: u64
+response: ContentRange.start: u64
+response: ContentRange.total: Option<u64>
+response: Event::Data(Vec<u8>)
+response: Event::Done { trailers: Headers }
+response: Event::Error(NetError)
+response: Event::Head(Box<ResponseHead>)
+response: Event::Progress { received: u64, total: Option<u64> }
+response: HttpVersion::Http11
+response: HttpVersion::Http2
+response: HttpVersion::None
+response: ResponseHead.address_space: AddressSpace
+response: ResponseHead.content_length: Option<u64>
+response: ResponseHead.from_cache: bool
+response: ResponseHead.headers: Headers
+response: ResponseHead.referrer_policy: Option<crate::request::ReferrerPolicy>
+response: ResponseHead.remote_addr: Option<SocketAddr>
+response: ResponseHead.response_type: ResponseType
+response: ResponseHead.security: SecurityInfo
+response: ResponseHead.status: u16
+response: ResponseHead.status_text: String
+response: ResponseHead.url: Url
+response: ResponseHead.url_list: Vec<Url>
+response: ResponseHead.version: HttpVersion
+response: ResponseType::Basic
+response: ResponseType::Cors
+response: ResponseType::Opaque
+response: ResponseType::OpaqueRedirect
+response: SecurityInfo.hsts_upgraded: bool
+response: SecurityInfo.http_fallback: bool
+response: SecurityInfo.https_first_upgraded: bool
+response: SecurityInfo.tls: Option<ConnectionInfo>
+response: enum Event
+response: enum HttpVersion
+response: enum ResponseType
+response: struct Canceller(Arc<AtomicBool>)
+response: struct ContentRange
+response: struct Fetch
+response: struct ResponseHead
+response: struct SecurityInfo
+schemes: DataUrl.body: Vec<u8>
+schemes: DataUrl.mime: String
+schemes: fn parse_data_url(url: &Url) -> Option<DataUrl>
+schemes: struct DataUrl
+time: fn format_http_date(t: i64) -> String
+time: fn now() -> i64
+time: fn parse_cookie_date(s: &str) -> Option<i64>
+time: fn parse_http_date(s: &str) -> Option<i64>
+use clear::ClearFilter
+use client::{Client, Config, Proxy}
+use connect::address_space
+use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
+use headers::Headers
+use policy::{CHROME_MAJOR, compute_referrer, default_user_agent}
+use request::{ AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request }
+use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo}
+use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion}
+use schemes::{DataUrl, parse_data_url}
+use ws::{MAX_MESSAGE as WS_MAX_MESSAGE, MAX_QUEUED_OUT as WS_MAX_QUEUED_OUT, SendError as WsSendError, WebSocket, WsController, WsEvent, WsRequest, valid_close_code as ws_valid_close_code}
+ws: SendError::Closed
+ws: SendError::Full
+ws: SendError::TooBig
+ws: WsEvent::Binary(Vec<u8>)
+ws: WsEvent::Closed { code: u16, reason: String, clean: bool }
+ws: WsEvent::Error(NetError)
+ws: WsEvent::Open { protocol: String, extensions: String }
+ws: WsEvent::Sent(usize)
+ws: WsEvent::Text(String)
+ws: WsRequest.allow_local_network: bool
+ws: WsRequest.credentials: bool
+ws: WsRequest.deflate: bool
+ws: WsRequest.initiator: Option<Origin>
+ws: WsRequest.initiator_address_space: AddressSpace
+ws: WsRequest.max_message: usize
+ws: WsRequest.protocols: Vec<String>
+ws: WsRequest.top_level_site: Option<Site>
+ws: WsRequest.url: Url
+ws: const MAX_QUEUED_IN: usize
+ws: const MAX_QUEUED_OUT: usize
+ws: const MAX_SOCKETS: usize
+ws: enum SendError
+ws: enum WsEvent
+ws: struct WebSocket
+ws: struct WsController
+ws: struct WsRequest
+ws: use crate::wsframe::{MAX_MESSAGE, valid_close_code}
+wsframe: const MAX_MESSAGE: usize
+wsframe: fn valid_close_code(code: u16) -> bool

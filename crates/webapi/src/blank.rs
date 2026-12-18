@@ -13,8 +13,8 @@
 //!
 //! No soportado: este documento no se pinta (el que se ve es el `about:blank` que carga el
 //! integrador, siempre vacio), no tiene layout (la geometria da ceros), no descarga nada ni crea
-//! workers, y `requestAnimationFrame` no avanza. Los nodos de una ventana no se pueden
-//! insertar en el documento de otra.
+//! workers, y `requestAnimationFrame` no avanza. Los nodos que pasan de una ventana a otra:
+//! ver `transplant.rs`.
 
 use crate::cx::{Cx, DocSlot, Res};
 use crate::host::{ConsoleLevel, Host, StorageError, StorageKind};
@@ -149,6 +149,21 @@ fn drop_child(rt: &mut Runtime, c: Child) {
     rt.remove_realm(c.realm);
 }
 
+/// Retira las ventanas de los marcos de esta ventana que han salido del documento.
+pub(crate) fn close_disconnected(cx: &Cx, rt: &mut Runtime) {
+    let gone: Vec<NodeId> = {
+        let kids = cx.blank.kids.borrow();
+        if kids.is_empty() {
+            return;
+        }
+        let d = cx.doc();
+        kids.keys().copied().filter(|&n| !d.is_connected(n)).collect()
+    };
+    for n in gone {
+        close(cx, rt, n);
+    }
+}
+
 /// Retira las ventanas de marcos que ya no muestran su documento inicial.
 pub(crate) fn prune(cx: &Cx, rt: &mut Runtime) {
     let keys: Vec<NodeId> = cx.blank.kids.borrow().keys().copied().collect();
@@ -186,7 +201,8 @@ pub(crate) fn descendants(cx: &Cx) -> Vec<Child> {
 pub(crate) fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)> {
     let mine = cx.realm.get()?;
     let r = rt.realm_of(this)?;
-    if r == mine {
+    // Una ventana cerrada ya no alcanza a las demas, ni las demas a ella.
+    if r == mine || !rt.realm_is_alive(mine) || !rt.realm_is_alive(r) {
         return None;
     }
     let mut root = cx.self_rc();

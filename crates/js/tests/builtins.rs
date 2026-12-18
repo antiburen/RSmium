@@ -245,7 +245,7 @@ fn cabecera_de_stack() {
 
 #[test]
 fn globales_ausentes() {
-    check(&[("typeof SharedArrayBuffer + typeof Atomics + typeof FinalizationRegistry + typeof Intl.DurationFormat", "undefinedundefinedundefinedundefined")]);
+    check(&[("typeof SharedArrayBuffer + typeof Atomics + typeof FinalizationRegistry + typeof Intl.DurationFormat", "undefinedundefinedfunctionundefined")]);
 }
 
 /// Orden de microtareas y semantica de promesas.
@@ -306,4 +306,14 @@ fn numeros_ida_y_vuelta() {
         let r = rt.call_function(f.get(&rt), rsm_js::Value::UNDEFINED, &[x.into()]).unwrap();
         assert_eq!(r, rsm_js::Value::TRUE, "{x:e}");
     }
+}
+
+/// Propiedades binarias de Unicode de PropList y derivadas (TikTok usa `\p{Diacritic}`).
+#[test]
+fn propiedades_binarias_de_unicode() {
+    check(&[
+        ("'e\u{301}'.normalize('NFD').replace(/\\p{Diacritic}/gu, '') + /\\p{Dia}/u.test('^')", "etrue"),
+        ("[/\\p{Dash}/u.test('-'), /\\p{Ideographic}/u.test('\u{4e00}'), /\\p{Ideo}/u.test('a'), /\\p{Bidi_M}/u.test('('), /\\p{QMark}/u.test('\"'), /\\p{Pat_WS}/u.test('\\n'), /\\p{STerm}/u.test('.'), /\\p{NChar}/u.test('\\uFFFF'), /\\p{CWKCF}/u.test('A')].join()", "true,true,false,true,true,true,true,true,true"),
+        ("/\\P{Unified_Ideograph}/u.test('\u{4e00}')", "false"),
+    ]);
 }

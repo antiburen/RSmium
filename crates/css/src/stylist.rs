@@ -95,6 +95,10 @@ pub(crate) struct Deps {
     has_empty: bool,
     /// Algun compuesto de `:has()` solo pide estados, como `:has(:checked)`.
     has_stateful: bool,
+    /// Para cada nombre que pide un compuesto del argumento de un `:has()`, los demas nombres que
+    /// exige ese compuesto (`.precio[style]`: para `style`, `.precio`); `None` si alguno no
+    /// exige otro. Cambiar ese nombre en un elemento sin ninguno de ellos no mueve el `:has()`.
+    has_gate: FastMap<u32, Option<FastMap<u32, ()>>>,
     /// Nombres (etiqueta, id, clase o atributo) sin los que ningun otro compuesto de `:has()`
     /// puede cumplirse.
     has_keys: FastMap<u32, ()>,
@@ -106,6 +110,13 @@ pub(crate) struct Deps {
     has_siblings: bool,
     /// Algun `:has()` no esta en el sujeto: su resultado afecta tambien a los descendientes.
     has_subtree: bool,
+    /// Nombres que exigen los sujetos de esos selectores (`.abierto:has(.x) .menu`: `.menu`), y
+    /// si alguno no exige ninguno: a quien del subarbol del ancla puede afectar.
+    has_subtree_keys: FastMap<u32, ()>,
+    /// Si el sujeto no exige nombres (`.a:has(.x) .b > *`), los del compuesto de su izquierda
+    /// (`.b`), cuyo subarbol entero puede cambiar.
+    has_subtree_deep: FastMap<u32, ()>,
+    has_subtree_any: bool,
     /// Algun `:has()` va seguido de un combinador de hermanos (`.a:has(.x) + .b`): su resultado
     /// afecta tambien a los hermanos posteriores del ancla y a sus descendientes. Los `:has()`
     /// anidados no piden nada mas: sus anclas tambien estan entre los ancestros del cambio y sus
@@ -118,6 +129,18 @@ pub(crate) struct Deps {
     subtree_sets: FastMap<u32, Option<FastMap<u32, ()>>>,
     /// Nombres que exige el sujeto del selector que se esta registrando (`None`: ninguno).
     cur_subject: Option<Vec<u32>>,
+    /// Si el sujeto de esa regla no exige nombres, los del compuesto de su izquierda y el
+    /// combinador que los separa.
+    cur_left: Option<(Vec<u32>, Combinator)>,
+    /// Dentro del argumento de un `:has()`: sus dependencias de hermanos las atiende la
+    /// invalidacion de `:has()` (sus anclas), no el recorrido de hermanos.
+    in_has: u32,
+    /// Para esos sujetos sin nombre de dependencias de hermanos que bajan: los nombres de los
+    /// elementos cuyo subarbol (`.t > *`), cuyo hermano siguiente (`.t + *`) o cuyos hermanos
+    /// posteriores (`.t ~ *`) pueden ser sujeto.
+    pub sibling_deep: FastMap<u32, ()>,
+    pub sibling_next: FastMap<u32, ()>,
+    pub sibling_after: FastMap<u32, ()>,
 }
 
 /// Elementos de un subarbol que se revisan antes de darlo por relevante para `:has()`.
@@ -127,6 +150,9 @@ const MAX_HAS_SCAN: usize = 64;
 fn is_metadata(name: &str) -> bool {
     matches!(name, "script" | "style" | "link" | "meta" | "title" | "noscript" | "base")
 }
+
+/// Conjunto de nombres ya resumidos (`class_key`, `id_key`...).
+pub type NameSet = FastMap<u32, ()>;
 
 pub(crate) fn class_key(s: &str) -> u32 {
     name_hash(s)
@@ -199,6 +225,12 @@ impl Deps {
         (self.has_siblings, self.has_subtree, self.has_later)
     }
 
+    /// Descendientes del ancla de un `:has()` a los que puede afectar su resultado, por los
+    /// nombres que deben tener: `None` si pueden ser todos.
+    pub fn has_subtree_targets(&self) -> Option<(&NameSet, &NameSet)> {
+        (!self.has_subtree_any).then_some((&self.has_subtree_keys, &self.has_subtree_deep))
+    }
+
     /// Insertar o quitar `node`, que iba delante de `next`, puede cambiar el resultado de algun
     /// `:has()`. Ante la duda, si.
     pub fn may_affect_has(&self, doc: &Document, node: NodeId, next: Option<NodeId>) -> bool {
@@ -230,6 +262,20 @@ impl Deps {
         self.has_stateful && !is_metadata(&e.name.as_str()) || has_name(&self.has_keys, e)
     }
 
+    /// Cambiar en `e` los nombres `keys` (atributo, clases o id que cambian) puede cambiar el
+    /// resultado de algun `:has()`: `e` puede cumplir algun compuesto de su argumento, antes o
+    /// despues del cambio.
+    pub fn attr_may_affect_has(&self, e: &Element, keys: &[u32]) -> bool {
+        keys.iter().any(|k| {
+            self.names.get(k).is_some_and(|s| s & DEP_HAS != 0)
+                && match self.has_gate.get(k) {
+                    Some(Some(others)) => has_name(others, e) || keys.iter().any(|x| others.contains_key(x)),
+                    // Sin conjunto (o pedido por un estado, como `checked`): puede ser cualquiera.
+                    _ => true,
+                }
+        })
+    }
+
     /// Anota de que nombres depende el argumento de un `:has()`.
     fn scan_has(&mut self, sel: &Selector) {
         for c in sel.compounds.iter() {
@@ -240,6 +286,21 @@ impl Deps {
             }
             self.has_any |= c.parts.iter().any(is_positional);
             self.scan_compound(&c.parts);
+            self.gate_compound(&c.parts);
+        }
+    }
+
+    fn gate_compound(&mut self, parts: &[Simple]) {
+        let own: Vec<u32> = parts.iter().filter_map(name_key).collect();
+        let mut all = Vec::new();
+        referenced_names(parts, &mut all, 0);
+        for k in all {
+            let others: Vec<u32> = own.iter().copied().filter(|o| *o != k).collect();
+            let e = self.has_gate.entry(k).or_insert_with(|| Some(FastMap::default()));
+            match e {
+                Some(m) if !others.is_empty() => m.extend(others.into_iter().map(|o| (o, ()))),
+                _ => *e = None,
+            }
         }
     }
     fn scan_compound(&mut self, parts: &[Simple]) {
@@ -281,11 +342,19 @@ impl Deps {
 
     /// Una dependencia de hermanos que, con `subtree`, alcanza a sus descendientes.
     fn sibling_reach(&mut self, subtree: bool) {
-        if subtree {
+        if subtree && self.in_has == 0 {
             self.sibling_subtree = true;
-            match &self.cur_subject {
-                Some(keys) => self.sibling_targets.extend(keys.iter().map(|k| (*k, ()))),
-                None => self.sibling_any = true,
+            match (&self.cur_subject, &self.cur_left) {
+                (Some(keys), _) => self.sibling_targets.extend(keys.iter().map(|k| (*k, ()))),
+                (None, Some((keys, c))) => {
+                    let set = match c {
+                        Combinator::NextSibling => &mut self.sibling_next,
+                        Combinator::LaterSibling => &mut self.sibling_after,
+                        _ => &mut self.sibling_deep,
+                    };
+                    set.extend(keys.iter().map(|k| (*k, ())));
+                }
+                (None, None) => self.sibling_any = true,
             }
         }
     }
@@ -294,8 +363,13 @@ impl Deps {
     pub fn rule_selector(&mut self, sel: &Selector) {
         let mut keys = Vec::new();
         self.cur_subject = sel.compounds.first().is_some_and(|c| subject_keys(&c.parts, &mut keys, 0)).then_some(keys);
+        let mut left = Vec::new();
+        self.cur_left = (self.cur_subject.is_none() && sel.compounds.len() > 1 && subject_keys(&sel.compounds[1].parts, &mut left, 0))
+            .then(|| (left, sel.compounds[0].combinator))
+            .filter(|(_, c)| matches!(c, Combinator::Descendant | Combinator::Child | Combinator::NextSibling | Combinator::LaterSibling));
         self.selector(sel, DEP_SELF);
         self.cur_subject = None;
+        self.cur_left = None;
     }
 
     /// Elementos de su subarbol a los que puede afectar el cambio de los nombres `keys` en un
@@ -371,7 +445,21 @@ impl Deps {
                     self.has_subject_any = true;
                 }
                 self.has_subject_keys.extend(keys.into_iter().map(|k| (k, ())));
-                self.has_subtree |= i != 0 || outer != DEP_SELF;
+                if i != 0 || outer != DEP_SELF {
+                    self.has_subtree = true;
+                    let mut left = Vec::new();
+                    match &self.cur_subject {
+                        Some(keys) => self.has_subtree_keys.extend(keys.iter().map(|k| (*k, ()))),
+                        None if outer == DEP_SELF
+                            && i >= 1
+                            && matches!(sel.compounds[0].combinator, Combinator::Descendant | Combinator::Child)
+                            && subject_keys(&sel.compounds[1].parts, &mut left, 0) =>
+                        {
+                            self.has_subtree_deep.extend(left.into_iter().map(|k| (k, ())));
+                        }
+                        None => self.has_subtree_any = true,
+                    }
+                }
                 self.has_later |= i > 0 && matches!(sel.compounds[i - 1].combinator, Combinator::NextSibling | Combinator::LaterSibling);
             }
             for p in c.parts.iter() {
@@ -395,29 +483,31 @@ impl Deps {
             }
             // Estos miran a otros elementos: su nombre no se hereda.
             Simple::Host(Some(l)) => {
-                let (k, subject) = (self.cur_key.take(), self.cur_subject.take());
+                let (k, subject, left) = (self.cur_key.take(), self.cur_subject.take(), self.cur_left.take());
                 self.list(l, scope | DEP_SUBTREE);
-                (self.cur_key, self.cur_subject) = (k, subject);
+                (self.cur_key, self.cur_subject, self.cur_left) = (k, subject, left);
             }
             Simple::HostContext(l) => {
-                let (k, subject) = (self.cur_key.take(), self.cur_subject.take());
+                let (k, subject, left) = (self.cur_key.take(), self.cur_subject.take(), self.cur_left.take());
                 self.list(l, DEP_SUBTREE);
-                (self.cur_key, self.cur_subject) = (k, subject);
+                (self.cur_key, self.cur_subject, self.cur_left) = (k, subject, left);
             }
             Simple::Part(_) => self.add_attrs(&["part"], scope),
             Simple::Host(None) => {}
             Simple::Has(rel) => {
                 self.has = true;
                 let k = self.cur_key.take();
-                let subject = self.cur_subject.take();
+                let (subject, left) = (self.cur_subject.take(), self.cur_left.take());
                 let sib = |c: &Combinator| matches!(c, Combinator::NextSibling | Combinator::LaterSibling);
                 self.has_siblings |= rel.iter().any(|r| sib(&r.combinator) || r.selector.compounds.iter().any(|c| sib(&c.combinator)));
+                self.in_has += 1;
                 for r in rel.iter() {
                     self.selector(&r.selector, DEP_HAS);
                     self.scan_has(&r.selector);
                 }
+                self.in_has -= 1;
                 self.cur_key = k;
-                self.cur_subject = subject;
+                (self.cur_subject, self.cur_left) = (subject, left);
             }
             Simple::Nth(n) => {
                 self.sibling_reach(scope != DEP_SELF);
@@ -593,6 +683,27 @@ fn name_key(s: &Simple) -> Option<u32> {
         Simple::Class(c) => Some(class_key(c)),
         Simple::Attr(a) => Some(attr_key(&a.name_lower.as_str())),
         _ => None,
+    }
+}
+
+/// Nombres que pide un compuesto, tambien dentro de `:is()`, `:where()`, `:not()` y `of S`.
+fn referenced_names(parts: &[Simple], out: &mut Vec<u32>, depth: u32) {
+    for p in parts {
+        if let Some(k) = name_key(p) {
+            out.push(k);
+        }
+        let list = match p {
+            Simple::Is(l) | Simple::Where(l) | Simple::Not(l) => Some(l),
+            Simple::Nth(n) => n.of.as_ref(),
+            _ => None,
+        };
+        if let Some(l) = list.filter(|_| depth < 8) {
+            for s in l.0.iter() {
+                for c in s.compounds.iter() {
+                    referenced_names(&c.parts, out, depth + 1);
+                }
+            }
+        }
     }
 }
 
@@ -792,6 +903,11 @@ pub(crate) struct Stylist {
     by_tag: FastMap<u32, Vec<u32>>,
     by_attr: FastMap<u32, Vec<u32>>,
     universal: Vec<u32>,
+    /// Reglas que estan en mas de un indice (las de `:is()` con varias claves): las unicas que
+    /// pueden salir repetidas entre los candidatos.
+    multi: Vec<bool>,
+    /// Cuantas reglas llevan cada clave en el sujeto (ver `Stylist::index_from`).
+    key_rules: FastMap<Bucket, u32>,
     /// Cadenas de condiciones de contenedor; la 0 esta vacia.
     pub containers: Vec<Vec<Rc<ContainerCondition>>>,
     pub keyframes: HashMap<Rc<str>, Rc<KeyframesRule>>,
@@ -833,7 +949,54 @@ impl Stylist {
                 st.rules[rule].layer = layer.map_or(UNLAYERED, |l| ranks[l]);
             }
         }
-        for (i, rule) in st.rules.iter().enumerate() {
+        st.index_from(0);
+        st
+    }
+
+    /// Anade al final las reglas de una hoja de autor, como si fuera la ultima al construir la
+    /// tabla (las paginas van anadiendo `<style>`: rehacer la tabla entera costaba un 5 % del
+    /// tiempo de YouTube). `false`, sin tocar nada, si la hoja usa capas, que cambian el orden de
+    /// las de antes: entonces hay que rehacerla.
+    pub fn append(&mut self, sheet: &StyleSheet, device: &Device) -> bool {
+        if uses_layers(&sheet.rules, 0) {
+            return false;
+        }
+        let start = self.rules.len();
+        let mut walk = Walk { device, origin: Origin::Author, layers: Layers::default(), rule_layers: Vec::new() };
+        let active = !sheet.disabled && sheet.media.matches(device);
+        self.media_results.push(active);
+        if active {
+            self.walk(&sheet.rules, &mut walk, None, None, 0, 0);
+        }
+        for (rule, _) in walk.rule_layers {
+            self.rules[rule].layer = UNLAYERED;
+        }
+        self.index_from(start);
+        true
+    }
+
+    /// Mete en los indices las reglas desde `start`.
+    fn index_from(&mut self, start: usize) {
+        let st = self;
+        // Cuantas reglas llevan cada clave en el sujeto (clase, id, etiqueta o atributo), para
+        // indexar cada una por la mas rara: `.comun.rara` va con `rara`, no con todas las de
+        // `comun`. Las hojas que se anaden despues suman sus cuentas a las de antes.
+        let mut seen = Vec::new();
+        for rule in &st.rules[start..] {
+            seen.clear();
+            rule.selector().subject_keys(&mut seen);
+            for (i, b) in seen.iter().enumerate() {
+                if !seen[..i].contains(b) {
+                    *st.key_rules.entry(*b).or_default() += 1;
+                }
+            }
+        }
+        let key_rules = std::mem::take(&mut st.key_rules);
+        let weight = |b: &Bucket| key_rules.get(b).copied().unwrap_or(0);
+        if !st.multi.is_empty() {
+            st.multi.resize(st.rules.len(), false);
+        }
+        for (i, rule) in st.rules.iter().enumerate().skip(start) {
             let subject = &rule.selector().compounds[0];
             let special = if rule.selector().compounds.len() > 1 && subject.combinator == Combinator::Slot {
                 Some(&mut st.slotted_rules)
@@ -849,7 +1012,13 @@ impl Stylist {
                 continue;
             }
             let mut buckets = Vec::new();
-            rule.selector().buckets(&mut buckets);
+            rule.selector().buckets(&mut buckets, &weight);
+            if buckets.len() > 1 {
+                if st.multi.is_empty() {
+                    st.multi = vec![false; st.rules.len()];
+                }
+                st.multi[i] = true;
+            }
             for b in buckets {
                 let list = match b {
                     Bucket::Id(h) => st.by_id.entry(h).or_default(),
@@ -863,7 +1032,7 @@ impl Stylist {
                 }
             }
         }
-        st
+        st.key_rules = key_rules;
     }
 
     fn add(
@@ -979,7 +1148,9 @@ impl Stylist {
         }
     }
 
-    /// Indices, ordenados y sin repetir, de las reglas que podrian aplicarse al elemento.
+    /// Indices, sin repetir, de las reglas que podrian aplicarse al elemento. No van ordenados: la
+    /// cascada ordena despues lo que coincide, y ordenar aqui (cientos de indices por elemento)
+    /// se llevaba buena parte del recalculo de estilo.
     pub fn candidates(&self, e: &Element, names: Names, out: &mut Vec<u32>) {
         out.clear();
         let mut add = |list: Option<&Vec<u32>>| {
@@ -1004,7 +1175,29 @@ impl Stylist {
                 add(self.by_attr.get(&name_hash(&a.name.as_str())));
             }
         }
-        out.sort_unstable();
-        out.dedup();
+        if !self.multi.is_empty() {
+            let mut seen: Vec<u32> = Vec::new();
+            out.retain(|r| {
+                if !self.multi.get(*r as usize).copied().unwrap_or(false) {
+                    return true;
+                }
+                if seen.contains(r) {
+                    return false;
+                }
+                seen.push(*r);
+                true
+            });
+        }
     }
+}
+
+/// La hoja usa capas (`@layer` o `@import ... layer`), tambien en sus `@import`.
+fn uses_layers(rules: &[CssRule], depth: usize) -> bool {
+    rules.iter().any(|r| match r {
+        CssRule::Layer { .. } | CssRule::LayerStatement(_) => true,
+        CssRule::Import(i) => i.layer.is_some() || (depth < MAX_IMPORT_DEPTH && i.sheet.as_ref().is_some_and(|s| uses_layers(&s.rules, depth + 1))),
+        CssRule::Style(s) => uses_layers(&s.rules, depth),
+        CssRule::Media { rules, .. } | CssRule::Supports { rules, .. } | CssRule::Container { rules, .. } => uses_layers(rules, depth),
+        _ => false,
+    })
 }

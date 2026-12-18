@@ -6,10 +6,12 @@
 
 mod atom;
 mod custom;
+mod ids;
 mod shadow;
 mod tree;
 
 pub use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS};
+pub use ids::MAX_INDEXED_IDS;
 pub use custom::{CustomState, is_valid_custom_element_name};
 pub use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow};
 pub use tree::{Ancestors, Children, Descendants};
@@ -194,6 +196,10 @@ pub struct Document {
     manual: HashMap<NodeId, Vec<NodeId>>,
     slot_changes: Vec<NodeId>,
     pub quirks_mode: QuirksMode,
+    /// Se ha creado alguna vez un `<base>` HTML: si no, la URL base no depende del arbol.
+    base_seen: bool,
+    /// Elementos por `id` (ver `ids.rs`).
+    ids: std::cell::RefCell<ids::IdIndex>,
 }
 
 impl Default for Document {
@@ -222,6 +228,8 @@ impl Document {
             manual: HashMap::new(),
             slot_changes: Vec::new(),
             quirks_mode: QuirksMode::default(),
+            base_seen: false,
+            ids: Default::default(),
         };
         doc.create(NodeData::Document);
         doc
@@ -246,19 +254,36 @@ impl Document {
         self.len() == 0
     }
 
+    /// Puede haber un `<base>` HTML en el documento (se creo alguno). Si es `false`, buscarlo
+    /// por el arbol no hace falta: la URL base es la del documento.
+    pub fn may_have_base(&self) -> bool {
+        self.base_seen
+    }
+
     /// Crea un nodo separado del arbol.
     pub fn create(&mut self, data: NodeData) -> NodeId {
+        if let NodeData::Element(e) = &data
+            && e.is_html("base")
+        {
+            self.base_seen = true;
+        }
+        let has_id = matches!(&data, NodeData::Element(e) if e.id().is_some());
         let node =
             Node { data, parent: None, prev: None, next: None, first_child: None, last_child: None };
         self.version += 1;
-        if let Some(index) = self.free.pop() {
+        let id = if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             slot.node = Some(node);
-            return NodeId { index, generation: slot.generation };
+            NodeId { index, generation: slot.generation }
+        } else {
+            let index = u32::try_from(self.slots.len()).expect("mas de 2^32 nodos");
+            self.slots.push(Slot { generation: 0, node: Some(node) });
+            NodeId { index, generation: 0 }
+        };
+        if has_id {
+            self.id_touch(id, None);
         }
-        let index = u32::try_from(self.slots.len()).expect("mas de 2^32 nodos");
-        self.slots.push(Slot { generation: 0, node: Some(node) });
-        NodeId { index, generation: 0 }
+        id
     }
 
     pub fn create_element(&mut self, name: &str) -> NodeId {
@@ -277,6 +302,10 @@ impl Document {
     /// Acceso mutable a los datos del nodo. Cuenta como mutacion.
     pub fn data_mut(&mut self, id: NodeId) -> Option<&mut NodeData> {
         self.version += 1;
+        if let Some(e) = self.element(id) {
+            // Puede cambiar su `id` (o dejar de ser un elemento).
+            self.id_touch(id, e.id());
+        }
         self.node_mut(id).map(|n| &mut n.data)
     }
 
@@ -335,7 +364,7 @@ impl Document {
 
     /// Primer elemento conectado con ese id, en orden de documento.
     pub fn element_by_id(&self, id: &str) -> Option<NodeId> {
-        self.descendants(self.root).find(|&n| self.element(n).and_then(Element::id) == Some(id))
+        self.element_by_id_in(self.root, id)
     }
 
     /// Concatena el texto de todos los descendientes.

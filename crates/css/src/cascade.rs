@@ -125,6 +125,21 @@ pub(crate) struct Scratch {
     /// La ultima cascada tomo del padre alguna propiedad que no se hereda (`inherit`
     /// explicito): ese elemento depende de algo mas que de lo heredable del padre.
     pub(crate) parent_dep: bool,
+    /// Variables heredadas de las que depende la ultima cascada, resumidas con
+    pub(crate) var_refs: crate::custom::VarRefs,
+    /// Las variables propias de la ultima cascada, si declaro alguna.
+    pub(crate) own_vars: Option<OwnVars>,
+    /// Propiedades heredadas independientes ([`INDEPENDENT`]) que la ultima cascada declaro.
+    pub(crate) declared_indep: u8,
+}
+
+/// Propiedades heredadas que nada mas usa al calcular (como las "independent inherited
+/// properties" de Blink): si en el padre solo cambian ellas, un hijo que no las declara las
+/// copia sin pasar por la cascada.
+pub(crate) const INDEPENDENT: [LonghandId; 2] = [LonghandId::visibility, LonghandId::pointer_events];
+
+pub(crate) fn independent_bit(id: LonghandId) -> u8 {
+    INDEPENDENT.iter().position(|x| *x == id).map_or(0, |i| 1 << i)
 }
 
 impl Default for Scratch {
@@ -134,6 +149,9 @@ impl Default for Scratch {
             slots: vec![0; LonghandId::COUNT],
             touched: Vec::new(),
             parent_dep: false,
+            var_refs: crate::custom::VarRefs::None,
+            own_vars: None,
+            declared_indep: 0,
         }
     }
 }
@@ -221,12 +239,27 @@ fn font_size_kind(text: &str) -> SizeKind {
     SizeKind::Absolute
 }
 
+/// Variables propias de un elemento ya calculadas, antes de unirlas a las heredadas.
+pub(crate) type OwnVars = Rc<HashMap<Rc<str>, Option<Rc<str>>>>;
+
+/// Mapa de un elemento con sus variables propias sobre las de su padre.
+pub(crate) fn custom_over(parent: &Rc<CustomMap>, own: &OwnVars) -> Rc<CustomMap> {
+    if own.is_empty() {
+        return parent.clone();
+    }
+    // Sin cambios respecto al padre, se comparte su mapa.
+    if own.iter().all(|(k, v)| parent.get(k) == v.as_ref()) {
+        return parent.clone();
+    }
+    Rc::new(CustomMap::child(parent, (**own).clone()))
+}
+
 /// Calcula las propiedades personalizadas del elemento, con deteccion de ciclos.
 fn compute_custom(
     winners: Vec<(&Rc<str>, &Value)>,
     parent: &Rc<CustomMap>,
     budget: &Cell<usize>,
-) -> Rc<CustomMap> {
+) -> (Rc<CustomMap>, OwnVars) {
     let mut own: HashMap<Rc<str>, Option<Rc<str>>> = HashMap::new();
     let mut pending: Vec<(&Rc<str>, &RawValue)> = Vec::new();
     for (name, value) in winners {
@@ -291,14 +324,8 @@ fn compute_custom(
             }
         }
     }
-    if own.is_empty() {
-        return parent.clone();
-    }
-    // Sin cambios respecto al padre, se comparte su mapa.
-    if own.iter().all(|(k, v)| parent.get(k) == v.as_ref()) {
-        return parent.clone();
-    }
-    Rc::new(CustomMap::child(parent, own))
+    let own = Rc::new(own);
+    (custom_over(parent, &own), own)
 }
 
 struct Computer<'a> {
@@ -448,10 +475,16 @@ impl Computer<'_> {
             let l = &s.layout;
             let is_root = input.parent.is_none();
             let parent_display = self.parent.layout.display;
+            // `-webkit-box` vertical con `line-clamp` es un bloque con lineas recortadas (Chrome lo
+            // da como `flow-root`): sus hijos en linea siguen en linea. YouTube lo usa para cortar
+            // titulos de varias partes (`10.641.963` y ` comentarios` en una linea).
+            let clamped_parent = matches!(parent_display, Display::WebkitBox | Display::WebkitInlineBox)
+                && self.parent.misc.box_orient == crate::values::BoxOrient::Vertical
+                && self.parent.misc.line_clamp != crate::values::AutoInteger::Auto;
             let blockify = out_of_flow
                 || l.float != Float::None
                 || is_root
-                || (input.parent.is_some() && parent_display.is_flex_or_grid());
+                || (input.parent.is_some() && parent_display.is_flex_or_grid() && !clamped_parent);
             let mut display = if blockify { l.display.blockified() } else { l.display };
             if is_root && display == Display::Contents {
                 display = Display::Block;
@@ -530,6 +563,7 @@ pub(crate) fn cascade(
     let mut custom: HashMap<&Rc<str>, Option<&Value>> = HashMap::new();
     let mut custom_floors: HashMap<&Rc<str>, Floor> = HashMap::new();
     let mut rank = 0;
+    let (mut var_list, mut var_all) = (Vec::new(), false);
     scratch.touched.clear();
     for a in applied {
         for d in a.block.declarations().iter().rev().filter(|d| d.important == a.important) {
@@ -562,6 +596,12 @@ pub(crate) fn cascade(
                         rank,
                         important: a.important,
                     };
+                    if let Value::Raw(r) = &d.value
+                        && r.has_vars
+                    {
+                        var_all |= r.deps.is_empty();
+                        var_list.extend(r.deps.iter().map(|n| crate::custom::var_hash(n)));
+                    }
                     winners.set(*l, w);
                 }
                 DeclId::Custom(name) => {
@@ -597,10 +637,27 @@ pub(crate) fn cascade(
         }
     }
 
+    // Las variables propias dependen de las heredadas que usan; con `revert` o palabras clave
+    // (`inherit`...), de todas.
+    var_all |= !custom_floors.is_empty();
+    for v in custom.values().flatten() {
+        match v {
+            Value::Raw(r) => {
+                var_all |= r.has_vars && r.deps.is_empty();
+                var_list.extend(r.deps.iter().map(|n| crate::custom::var_hash(n)));
+            }
+            _ => var_all = true,
+        }
+    }
+    let var_refs = if var_all { crate::custom::VarRefs::All } else { crate::custom::VarRefs::from_hashes(var_list) };
+    scratch.declared_indep = scratch.touched.iter().fold(0, |m, id| m | independent_bit(*id));
     let mut style = ComputedStyle::inheriting(parent, env.initial);
+    scratch.own_vars = None;
     if !custom.is_empty() {
         let list = custom.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
-        style.custom = compute_custom(list, &parent.custom, env.var_budget);
+        let (map, own) = compute_custom(list, &parent.custom, env.var_budget);
+        style.custom = map;
+        scratch.own_vars = Some(own);
     }
     let mut c = Computer { env, parent, style, parent_dep: false, expanded: FastMap::default() };
 
@@ -660,5 +717,6 @@ pub(crate) fn cascade(
     }
     c.adjust(input);
     scratch.parent_dep = c.parent_dep;
+    scratch.var_refs = var_refs;
     c.style
 }

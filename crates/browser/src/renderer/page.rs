@@ -533,6 +533,7 @@ impl e::Host for Bridge<'_> {
             C::Rate(r) => p::MediaCommand::Rate { rate: r as f32 },
             C::Volume(v, muted) => p::MediaCommand::Volume { volume: v as f32, muted },
             C::Visible(visible) => p::MediaCommand::Visible { visible },
+            C::Loop(on) => p::MediaCommand::Loop { on },
         });
     }
     fn media_open_mse(&mut self, player: u32) {
@@ -734,6 +735,7 @@ fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
         E::Buffered { ranges, done } => U::State(S::Buffered { ranges, done }),
         E::Seeked { seq, ticks } => U::State(S::Seeked { seq, ticks }),
         E::Ended {} => U::State(S::Ended),
+        E::Looped {} => U::State(S::Looped),
         E::Error { code, message } => U::State(S::Error { code, message }),
         E::Origin { opaque } => U::Origin { opaque },
         E::Decoder { gpu } => U::Decoder { gpu },

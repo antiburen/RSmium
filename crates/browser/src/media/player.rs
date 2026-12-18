@@ -9,6 +9,7 @@ use super::Shm;
 use super::cache::Cache;
 use super::mse::Store;
 use super::remote::{self, GpuFrame, Remote};
+use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC};
 use rsm_media::audio::to_stereo;
 use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, RingWriter};
 use rsm_protocol::media::FromMedia;
@@ -120,14 +121,16 @@ impl Source {
             Source::Mse(s) => s.video_decoder(i),
         }
     }
-    /// Tamano y SPS/PPS de un flujo H.264 (para decodificarlo en el proceso de GPU).
-    fn h264_config(&self, i: u32) -> Option<(u32, u32, Vec<u8>)> {
+    /// Codec (`VIDEO_CODEC_*`), tamano y conjuntos de parametros de un flujo que se puede
+    /// decodificar en el proceso de GPU.
+    fn gpu_config(&self, i: u32) -> Option<(u8, u32, u32, Vec<u8>)> {
         match self {
             Source::File(d) => match d.video_config(i).ok()? {
-                (rsm_sys::media::Codec::H264, w, h, seq) => Some((w, h, seq)),
+                (rsm_sys::media::Codec::H264, w, h, seq) => Some((VIDEO_CODEC_H264, w, h, seq)),
+                (rsm_sys::media::Codec::Hevc, w, h, seq) => Some((VIDEO_CODEC_HEVC, w, h, seq)),
                 _ => None,
             },
-            Source::Mse(s) => s.h264_config(i),
+            Source::Mse(s) => s.h264_config(i).map(|(w, h, c)| (VIDEO_CODEC_H264, w, h, c)),
         }
     }
     fn audio_decoder(&self, i: u32) -> io::Result<AudioDecoder> {
@@ -309,7 +312,7 @@ impl Player {
         // Primer flujo de cada clase que se pueda decodificar.
         for (index, kind) in demux.streams() {
             match kind {
-                StreamKind::Video if video.is_none() => match open_video(&demux, index, player, &chan, gpu.as_ref().filter(|g| g.take_ready())) {
+                StreamKind::Video if video.is_none() => match open_video(&demux, index, player, &chan, gpu.as_ref(), gpu.as_ref().is_some_and(|g| g.take_ready()), &control) {
                     Ok(dec) => {
                         video = Some(Video { stream: index, dec, parked: VecDeque::new(), parked_bytes: 0, ready: VecDeque::new(), writer: None, asked: None, finished: false, draining: false, drained: false, end: 0 })
                     }
@@ -467,6 +470,8 @@ impl Player {
             self.preview = false;
             if let (Some(id), VDec::Gpu(r)) = (f.gpu_id(), &v.dec) {
                 r.show(id);
+                // Que la pagina sepa que ya hay imagen y abra el hueco donde la GPU la pone.
+                self.o.control.bump_frame_seq();
             }
             return;
         }
@@ -575,7 +580,7 @@ impl Player {
             if !v.dec.is_gpu()
                 && v.parked.front().is_some_and(|p| p.keyframe)
                 && let Some(g) = self.o.gpu.as_ref().filter(|g| g.take_ready())
-                && let Ok(VDec::Gpu(r)) = open_video(&self.demux, v.stream, self.o.player, &self.o.chan, Some(g))
+                && let Ok(VDec::Gpu(r)) = open_video(&self.demux, v.stream, self.o.player, &self.o.chan, Some(g), true, &self.o.control)
             {
                 v.dec = VDec::Gpu(r);
             }
@@ -748,13 +753,37 @@ fn align(a: &mut Audio, start: usize, time: i64, rate: u32, from: i64) {
 
 /// Decodificador del flujo `index`: en el proceso de GPU si el navegador lo permite y es H.264,
 /// y si no (o si falla al abrirlo) por software.
-fn open_video(demux: &Source, index: u32, player: u32, chan: &Arc<Channel>, gpu: Option<&Arc<remote::Shared>>) -> io::Result<VDec> {
-    if let (Some(shared), Some((w, h, config))) = (gpu, demux.h264_config(index))
-        && let Ok(r) = Remote::open(player, chan.clone(), shared.clone(), rsm_protocol::gpu::VIDEO_CODEC_H264, w, h, config)
-    {
-        return Ok(VDec::Gpu(r));
+/// Lo que puede esperar un video HEVC a que el proceso de GPU este listo. En frio (primera
+/// ejecucion de un binario, comprobacion de firmas de lo que el controlador inyecta) se han
+/// visto mas de 10 s.
+const HEVC_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Decodificador del flujo `index`. H.264: en el proceso de GPU si el navegador lo permite
+/// (`ready`) y si no por software. HEVC: solo en el proceso de GPU (nunca por software); si aun
+/// no esta listo, se espera un poco a que lo este.
+fn open_video(demux: &Source, index: u32, player: u32, chan: &Arc<Channel>, gpu: Option<&Arc<remote::Shared>>, ready: bool, control: &Control<Arc<Shm>>) -> io::Result<VDec> {
+    match (gpu, demux.gpu_config(index)) {
+        (shared, Some((VIDEO_CODEC_HEVC, w, h, config))) => {
+            let unsupported = || io::Error::new(io::ErrorKind::Unsupported, "HEVC solo se decodifica por hardware");
+            let shared = shared.ok_or_else(unsupported)?;
+            if !ready {
+                // Esperar al proceso de GPU no es un decodificador atascado: como la red, no cuenta
+                // para el vigilante.
+                control.set_blocked(true);
+                let ok = shared.wait_ready(HEVC_READY_TIMEOUT);
+                control.set_blocked(false);
+                if !ok {
+                    return Err(unsupported());
+                }
+            }
+            Remote::open(player, chan.clone(), shared.clone(), VIDEO_CODEC_HEVC, w, h, config).map(VDec::Gpu)
+        }
+        (Some(shared), Some((codec, w, h, config))) if ready => match Remote::open(player, chan.clone(), shared.clone(), codec, w, h, config) {
+            Ok(r) => Ok(VDec::Gpu(r)),
+            Err(_) => demux.video_decoder(index).map(VDec::Local),
+        },
+        _ => demux.video_decoder(index).map(VDec::Local),
     }
-    demux.video_decoder(index).map(VDec::Local)
 }
 
 /// El proceso de GPU fallo: se sigue por software desde el siguiente fotograma clave que haya.

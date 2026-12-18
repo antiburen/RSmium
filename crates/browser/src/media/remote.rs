@@ -78,6 +78,22 @@ impl Shared {
     }
     pub fn ready(&self) {
         lock(&self.st).ready = true;
+        self.cv.notify_all();
+    }
+
+    /// Espera el aviso de [`Self::ready`] como mucho `timeout` (y lo consume).
+    pub fn wait_ready(&self, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        let mut g = lock(&self.st);
+        while !g.ready {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            g = self.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        g.ready = false;
+        true
     }
 
     /// Si llego el aviso de [`Self::ready`] (y lo consume).

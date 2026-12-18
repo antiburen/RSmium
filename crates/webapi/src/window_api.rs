@@ -463,6 +463,11 @@ fn timing_value(cx: &Cx, name: &str) -> Option<f64> {
     })
 }
 
+/// Instantes de la peticion que, sin dato de la red, coinciden con el principio de la navegacion.
+fn at_start(name: &str) -> bool {
+    matches!(name, "navigationStart" | "fetchStart" | "domainLookupStart" | "domainLookupEnd" | "connectStart" | "connectEnd" | "requestStart" | "responseStart" | "responseEnd" | "domLoading")
+}
+
 /// `performance.timing` y `performance.navigation`, en desuso pero aun muy consultados.
 fn legacy_timing(cx: &Cx, rt: &mut Runtime) -> HostResult {
     let o = rt.object();
@@ -470,8 +475,7 @@ fn legacy_timing(cx: &Cx, rt: &mut Runtime) -> HostResult {
     for k in TIMING {
         let v = timing_value(cx, k).unwrap_or(0.0);
         // Sin dato, los de la peticion coinciden con el principio y los demas son 0.
-        let start = matches!(*k, "navigationStart" | "fetchStart" | "domainLookupStart" | "domainLookupEnd" | "connectStart" | "connectEnd" | "requestStart" | "responseStart" | "responseEnd" | "domLoading");
-        let v = if v > 0.0 { origin + v.floor() } else if start { origin } else { 0.0 };
+        let v = if v > 0.0 { origin + v.floor() } else if at_start(k) { origin } else { 0.0 };
         define(cx, rt, o, k, Value::number(v))?;
     }
     Ok(o)
@@ -662,7 +666,24 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("availTop", |_, _, _| num(0.0))
         .getter("colorDepth", |_, _, _| num(24.0))
         .getter("pixelDepth", |_, _, _| num(24.0))
+        .getter("orientation", win_obj("ScreenOrientation", "screenOrientation"))
         .obj(rt, reg);
+    // Orientacion de una pantalla de escritorio: la del viewport redondeado, sin giro ni bloqueo.
+    let orientation = Cls::new(cx, "ScreenOrientation")
+        .parent(reg.get("EventTarget"))
+        .getter("type", |cx, rt, _| {
+            let (w, h) = screen_size(cx);
+            sv(rt, if w >= h { "landscape-primary" } else { "portrait-primary" })
+        })
+        .getter("angle", |_, _, _| num(0.0))
+        .method("lock", 1, |cx, rt, _| {
+            let p = rt.create_promise();
+            let e = dom_err(cx, rt, "NotSupportedError", "screen.orientation.lock() is not available on this device.");
+            rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
+            Ok(p)
+        })
+        .method("unlock", 0, |_, _, _| UNDEF);
+    events::handler_props(orientation, &["change"]).obj(rt, reg);
     let mql = Cls::new(cx, "MediaQueryList")
         .parent(reg.get("EventTarget"))
         .getter("media", |cx, rt, call| {
@@ -753,7 +774,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 // Los instantes de `performance.timing` valen como marcas, salvo los que no
                 // han llegado.
                 if let Some(t) = timing_value(cx, &s) {
-                    if t == 0.0 && s != "navigationStart" {
+                    if t == 0.0 && !at_start(&s) {
                         return Err(dom_err(cx, rt, "InvalidAccessError", &format!("'{s}' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.")));
                     }
                     return Ok(Some(t));

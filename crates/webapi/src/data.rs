@@ -204,6 +204,7 @@ pub(crate) fn stream_error(cx: &Cx, rt: &mut Runtime, s: Value, e: Value) -> Res
     Ok(())
 }
 fn stream_read(cx: &Cx, rt: &mut Runtime, s: Value) -> HostResult {
+    cx.slot_set(rt, s, "disturbed", Value::TRUE)?;
     let p = rt.create_promise();
     match stream_state(cx, rt, s)?.as_str() {
         "closed" => {
@@ -254,6 +255,7 @@ fn pull(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()> {
     Ok(())
 }
 fn stream_cancel(cx: &Cx, rt: &mut Runtime, s: Value, reason: Value) -> HostResult {
+    cx.slot_set(rt, s, "disturbed", Value::TRUE)?;
     let state = stream_state(cx, rt, s)?;
     if state == "errored" {
         let e = cx.slot_get(rt, s, "error")?;
@@ -1383,6 +1385,13 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         let v = rt.get_property(f, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }
-    rt.eval(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
+    let h = rt.eval(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
+    for name in ["tee", "consumeStream"] {
+        let v = rt.get_property(h, name).map_err(|e| cx.jerr(e))?;
+        cx.set_misc(rt, name, v);
+    }
+    if !crate::worker::is_worker(cx) {
+        rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
+    }
     Ok(())
 }

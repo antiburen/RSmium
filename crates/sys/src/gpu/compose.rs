@@ -109,6 +109,8 @@ pub struct VideoTexture {
     pub(crate) tex: ComPtr,
     width: u32,
     height: u32,
+    /// P010 (10 bits en los bits altos de 16) en lugar de NV12.
+    ten_bit: bool,
 }
 
 impl VideoTexture {
@@ -118,11 +120,23 @@ impl VideoTexture {
     pub fn height(&self) -> u32 {
         self.height
     }
+    pub fn ten_bit(&self) -> bool {
+        self.ten_bit
+    }
 }
+
+pub(super) const DXGI_FORMAT_P010: u32 = 104;
+const DXGI_FORMAT_R16_UNORM: u32 = 56;
+const DXGI_FORMAT_R16G16_UNORM: u32 = 35;
 
 impl Device {
     /// Textura NV12 que se puede muestrear (lados pares).
     pub fn create_video_texture(&self, width: u32, height: u32) -> io::Result<VideoTexture> {
+        self.create_video_texture_as(width, height, false)
+    }
+
+    /// Como [`Self::create_video_texture`], en P010 si `ten_bit`.
+    pub fn create_video_texture_as(&self, width: u32, height: u32, ten_bit: bool) -> io::Result<VideoTexture> {
         if width == 0 || height == 0 || width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err(invalid("tamano de video invalido"));
         }
@@ -131,7 +145,7 @@ impl Device {
             Height: height,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_NV12,
+            Format: if ten_bit { DXGI_FORMAT_P010 } else { DXGI_FORMAT_NV12 },
             SampleCount: 1,
             SampleQuality: 0,
             Usage: 0,
@@ -140,14 +154,15 @@ impl Device {
             MiscFlags: 0,
         };
         let t = self.new_texture(&d)?;
-        Ok(VideoTexture { tex: t.tex, width, height })
+        Ok(VideoTexture { tex: t.tex, width, height, ten_bit })
     }
 
     /// Copia el subrecurso `sub` de una textura NV12 de este dispositivo (la matriz de
     /// superficies de un decodificador) en `dst`. Todo en la GPU.
     pub(crate) fn copy_nv12(&self, dst: &VideoTexture, src: &ComPtr, sub: u32) -> io::Result<()> {
         let d = desc(src);
-        if d.Format != DXGI_FORMAT_NV12 || d.Width < dst.width || d.Height < dst.height || sub >= d.ArraySize.max(1) * d.MipLevels.max(1) {
+        let want = if dst.ten_bit { DXGI_FORMAT_P010 } else { DXGI_FORMAT_NV12 };
+        if d.Format != want || d.Width < dst.width || d.Height < dst.height || sub >= d.ArraySize.max(1) * d.MipLevels.max(1) {
             return Err(invalid("fotograma NV12 no admitido"));
         }
         #[repr(C)]
@@ -326,7 +341,10 @@ impl Compositor {
                 Source::Rgba(t) => (vec![dev.view(&t.tex, super::d3d::DXGI_FORMAT_B8G8R8A8_UNORM)?], self.rgba.as_ptr()),
                 Source::Nv12(t, m) => {
                     k.m = *m;
-                    (vec![dev.view(&t.tex, DXGI_FORMAT_R8_UNORM)?, dev.view(&t.tex, DXGI_FORMAT_R8G8_UNORM)?], self.nv12.as_ptr())
+                    // P010 lleva los 10 bits en la parte alta de 16: como UNORM da el mismo valor
+                    // normalizado que NV12, y el mismo sombreador sirve.
+                    let (y, uv) = if t.ten_bit { (DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM) } else { (DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM) };
+                    (vec![dev.view(&t.tex, y)?, dev.view(&t.tex, uv)?], self.nv12.as_ptr())
                 }
             };
             let ptrs: Vec<*mut c_void> = views.iter().map(ComPtr::as_ptr).collect();

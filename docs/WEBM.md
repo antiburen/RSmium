@@ -269,7 +269,32 @@ Decisión tomada: decodificación por GPU (DXVA) cuando esté disponible y, si n
     `SUITE codec-vp9 vectores N`.
   - Entradas hostiles: 3000 paquetes aleatorios (la mitad con cabecera de fotograma clave válida) y tres vectores con
     bits cambiados en 20 rondas, sin pánicos.
-  - Rendimiento: aún es la versión directa de la especificación, 89 ms de CPU por fotograma 1080p (Chrome, 5 ms).
-    Siguiente paso: transformadas e interpolación rápidas con `rsm_sys::simd`, filtro de bucle por bordes, sin
-    reservas por bloque, y teselas y filtro en varios hilos.
+  - Rendimiento (en curso; 1080p del volcán, CPU por fotograma, mínimo de varias pasadas intercaladas fijadas a un
+    núcleo P con el equipo cargado por otros agentes): de 89 ms en la versión directa de la especificación a unos
+    7,5 ms con el trabajo anterior y a unos 6,7 ms ahora (7,76 → 6,72 en la misma tanda; las medianas, 9,4 → 7,2).
+    Chrome gasta 5 ms. Lo que hay:
+    - Transformadas 1D en línea recta (`vp9/txfm.rs`) y su versión AVX2 de ocho columnas (`dsp/txfm_x8.rs`),
+      generadas ejecutando simbólicamente el proceso de la especificación (en 32 bits es idéntico porque 8.7.2 limita
+      los valores a 16 bits; lo prueba una comparación con la escalar). El caso de solo DC y la suma del residuo al
+      destino van en SIMD (`dsp/kernels.rs`).
+    - Predicción inter (`dsp/mc.rs`): una llamada AVX2 por bloque y referencia para el filtro horizontal, el vertical,
+      los dos o la copia, sin memoria intermedia. Los bloques de 4, 8 y 16 de ancho llevan dos filas por registro
+      (`[R(j) | R(j+1)]`): al entrelazarlo con el siguiente salen a la vez los pares de dos filas de salida, y cada par
+      sirve a cuatro. Los de 32 y 64 van por tiras de 32 columnas con un anillo de pares. Es exacta: `pmaddubsw` por
+      pares de tomas con la suma desplazada, comprobado sobre la tabla. Aislado, de 3 a 3,5 veces más rápido que antes
+      (4x4: de 5,4 a 1,6 ns por muestra; 64x64: de 0,50 a 0,18). La predicción compuesta promedia con `pavgb`.
+    - Filtro de bucle: en cuanto se decodifica una fila de superbloques se filtra la anterior, con las muestras aún en
+      caché (la intra de la fila siguiente necesita la última fila sin filtrar, por eso va una por detrás). Lo que se
+      filtra sale de una tabla por bloque de 8x8 del plano: una consulta decide el borde del bloque y el interior de
+      4 muestras. El núcleo (`dsp/lf16.rs`) hace dos tramos de 8 por llamada en carriles de 8 bits, cada tramo con sus
+      umbrales y su tamaño. Es exacto: las decisiones y el filtro estrecho caben en aritmética saturada de 8 bits, y
+      la cabecera del archivo explica por qué. Los bordes verticales de una tira de 16 filas se trasponen una sola vez
+      cuando hay muchos.
+    - Análisis: tablas de vecinos de coeficientes, probabilidades de Pareto completas precalculadas, decodificador
+      booleano que lee de 8 en 8 bytes. Se reutilizan los fotogramas y la información de modo (la del fotograma
+      anterior se intercambia, no se copia).
+    - Perfil del estado actual (muestreo con nombres y líneas): análisis de símbolos ~25 % (coeficientes ~11 %,
+      vectores candidatos ~6 %), filtro de bucle ~25 % (núcleos ~15 %, decisiones ~7 %), predicción inter ~25 %
+      (filtros ~18 %), reconstrucción ~6 %, resto (reservas, copia de bordes) ~5 %. La diferencia con Chrome
+      (~1,7 ms) se reparte entre análisis y filtro; la interpolación ya no es lo que más pesa.
 - Pendiente: optimizar VP9, VP8, Vorbis, integración en el perfil estricto y ruta DXVA.

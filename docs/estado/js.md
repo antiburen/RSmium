@@ -2,9 +2,9 @@
 
 **Resumen:** ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión.
 
-Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 40 193 de 40 299 pruebas aplicables (99,74 %),
+Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 40 261 de 40 347 pruebas aplicables (99,79 %),
 incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior y módulos JSON.
-Contando como fallo las 8 698 omitidas por características no soportadas, 82,03 %. Sin compilación JIT, por seguridad:
+Contando como fallo las 8 650 omitidas por características no soportadas, 82,17 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
 
 Compilación fuera del hilo que ejecuta (`Prepared`): el análisis y la compilación no dependen del heap, así que un
@@ -29,8 +29,9 @@ otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Co
 - Privacidad: el idioma es el de `navigator.language` y el nombre de la zona se deduce de la tabla de `Date`: se anuncia la
   primera de las que comparten reglas (`Europe/Madrid` para toda Europa central), o `Etc/Unknown` si no encaja ninguna.
 - Varios realms por runtime, cada uno con su global e intrínsecos; una función corre en el suyo. Las pruebas `cross-realm`
-  de test262 (que la cifra de arriba omite): 156 de 164 y las de `intl402`, 10 de 10. Hasta 4 096 realms en la vida de un
-  runtime. Uno retirado sigue funcionando mientras se alcance algo suyo desde fuera y el recolector lo suelta cuando no; lo que
+  de test262 (que la cifra de arriba omite): 156 de 164 y las de `intl402`, 10 de 10. Hasta 4 096 realms a la vez: los huecos de
+  los que se sueltan (y los de sus clases del anfitrión) se reutilizan, con una generación que invalida los identificadores
+  viejos. Uno retirado sigue funcionando mientras se alcance algo suyo desde fuera y el recolector lo suelta cuando no; lo que
   el anfitrión guarda de él (raíces y clases) no lo mantiene vivo.
 
 No soportado o pendiente:
@@ -39,10 +40,10 @@ No soportado o pendiente:
   y variantes de colación; fuera de latín, griego y cirílico se ordena por punto de código. `Segmenter` no usa diccionarios
   (chino, japonés, tailandés). Zonas: la local, UTC, desplazamientos fijos y unas sesenta zonas IANA cuya regla actual se
   aplica a cualquier fecha; las demás dan RangeError. Sin las mayúsculas propias del turco, azerí y lituano.
-- `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y `ShadowRealm`. Con varios realms: el prototipo de generadores
+- `SharedArrayBuffer`, `Atomics` y `ShadowRealm`. `FinalizationRegistry` limpia en una microtarea tras la recolección. Con varios realms: el prototipo de generadores
   y funciones cuando `prototype` no es un objeto, y el realm de algunos errores de constructores derivados.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
-- RegExp: cadenas multicarácter en clases `v` y algunas propiedades Unicode.
+- RegExp: cadenas multicarácter en clases `v` y propiedades de secuencias (`RGI_Emoji`...).
   Sí están `RegExp.$1`…`$9`, `input`, `lastMatch`, `lastParen`, `leftContext` y `rightContext` (los usan detectores de
   navegador como Detectizr), sin el matiz de realms y subclases de la propuesta: test262 sigue omitiendo `legacy-regexp`.
 - `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo.

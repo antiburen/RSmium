@@ -147,13 +147,12 @@
 //!   Zonas horarias: la local, UTC, los desplazamientos fijos y unas sesenta zonas IANA de
 //!   regla conocida, que se aplica tambien a sus fechas antiguas; las demas dan RangeError.
 //!   `toLocaleUpperCase` no aplica las reglas del turco, el azeri ni el lituano.
-//! - `SharedArrayBuffer`, `Atomics`, `FinalizationRegistry` y `ShadowRealm`.
+//! - `SharedArrayBuffer`, `Atomics` y `ShadowRealm`.
 //! - Lo posterior a ES2023, salvo `groupBy`, `Promise.withResolvers` y
 //!   `isWellFormed`: faltan el global `Iterator` y sus ayudantes, las operaciones
 //!   de conjuntos de `Set`, los ArrayBuffer redimensionables y `Temporal`.
 //! - RegExp: cadenas de varios caracteres en clases `v` y propiedades de
-//!   secuencias (`RGI_Emoji`...), y algunas propiedades binarias (`Dash`,
-//!   `Diacritic`, `Ideographic`...). Dan SyntaxError. Un patron que agota el
+//!   secuencias (`RGI_Emoji`...). Dan SyntaxError. Un patron que agota el
 //!   presupuesto de pasos lanza Error.
 //! - `Date` no consulta al sistema: usa la tabla de cambios de hora que le den
 //!   ([`Runtime::set_timezone`]) o un desplazamiento fijo ([`Runtime::set_timezone_offset`]).

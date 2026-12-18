@@ -10,8 +10,9 @@
 //! `keys`, compartidas por todos los accesos de la funcion a esa clave. Las
 //! propiedades propias solo dependen de la forma del objeto. Todo lo que depende
 //! de otros objetos (prototipos, ausencias, transiciones, globales) exige ademas
-//! que no haya cambiado `Heap::ic_epoch`, que avanza al alterar cualquier objeto
-//! marcado con `oflags::WATCHED` y en cada recoleccion.
+//! que no haya cambiado la version de su grupo de claves (`Heap::epochs`), que avanza
+//! al anadir, quitar o redefinir esa clave en un objeto marcado con `oflags::WATCHED`.
+//! Todas avanzan al cambiar el prototipo de un objeto vigilado y en cada recoleccion.
 
 use crate::bytecode::{Op, flags};
 use crate::heap::*;
@@ -34,9 +35,16 @@ fn canon(n: f64) -> f64 {
 }
 
 /// Prototipos que se vigilan como mucho para crear una entrada de cache.
-const MAX_CHAIN: usize = 12;
+const MAX_CHAIN: usize = 32;
 /// Fallos de cache tras los que una funcion merece sus propias entradas.
 const WARM: u32 = 12;
+
+/// Lectura de una propiedad fuera del camino rapido.
+enum Field {
+    Value(Value),
+    /// Accesor escrito en JS: se apila su marco.
+    Call(ObjId),
+}
 
 /// Resultado de buscar una propiedad de datos por la cadena de prototipos.
 enum Found {
@@ -104,8 +112,12 @@ impl Runtime {
         let ob = self.heap.obj(o);
         let (shape, proto) = (ob.shape, ob.proto);
         // Los arrays comparten forma con los objetos, pero su longitud es propia.
-        let cacheable = !self.heap.is_dict(shape) && (key != atom::LENGTH || n == 1 && hit.is_some());
-        if cacheable && let Some(ics) = self.warm_ics(code) {
+        let cacheable = key != atom::LENGTH || n == 1 && hit.is_some();
+        // Un diccionario tiene forma propia, que cambia con su estructura si algun cache la nombra.
+        if cacheable {
+            self.heap.observe(shape);
+        }
+        if cacheable {
             let (kind, slot) = match hit {
                 Some((s, a)) if n == 1 => (if a & (A_W | A_ACC) == A_W { IcKind::OwnRw } else { IcKind::Own }, s),
                 Some((s, _)) => (IcKind::Proto, s),
@@ -116,7 +128,11 @@ impl Runtime {
                     self.heap.obj_mut(c).flags |= oflags::WATCHED;
                 }
             }
-            ics[k].put(Ic { shape, slot, proto, holder: cur, epoch: self.heap.ic_epoch, kind });
+            let epoch = self.heap.epoch_of(key);
+            self.heap.mega_put(Mega { shape, key, proto, holder: cur, slot, epoch, kind });
+            if let Some(ics) = self.warm_ics(code) {
+                ics[k].put(Ic { shape, slot, proto, holder: cur, epoch, kind, bucket: key_bucket(key) });
+            }
         }
         match hit {
             None => Found::Value(Value::UNDEFINED),
@@ -126,6 +142,55 @@ impl Runtime {
                 if v.as_cell().is_some() || v.is_empty() { Found::Other } else { Found::Value(v) }
             }
         }
+    }
+
+    /// Lectura por el cache comun tras fallar las entradas de la funcion, que se rellenan con
+    /// lo encontrado. Puede devolver la celda de un accesor; EMPTY si no hay entrada.
+    #[inline(never)]
+    fn probe(&mut self, o: ObjId, k: usize, code: &Code) -> Value {
+        let key = code.keys[k];
+        let (r, e) = self.heap.mega_get(o, key);
+        if r.is_empty() {
+            return r;
+        }
+        if let Some(ics) = self.warm_ics(code) {
+            ics[k].put(Ic { shape: e.shape, slot: e.slot, proto: e.proto, holder: e.holder, epoch: e.epoch, kind: e.kind, bucket: key_bucket(key) });
+        }
+        r
+    }
+
+    /// Lectura de una propiedad cuando las entradas de la funcion no dan el valor: `r` es lo
+    /// que dieron (EMPTY o la celda de un accesor).
+    #[inline(never)]
+    fn field_slow(&mut self, v: Value, k: usize, mut r: Value, top: usize, tmp_base: usize, code: &Code) -> Res<Field> {
+        if r.is_empty()
+            && let Some(o) = v.as_obj()
+        {
+            r = self.probe(o, k, code);
+            if !r.is_internal() {
+                return Ok(Field::Value(r));
+            }
+        }
+        if let Some(c) = r.as_cell()
+            && let Some(g) = self.heap.cell(c).as_obj()
+        {
+            let x = self.heap.obj(g);
+            let here = x.realm == self.heap.realm;
+            match x.kind {
+                Kind::Func(_) => return Ok(Field::Call(g)),
+                // Los de la biblioteca y los del anfitrion (el DOM) se llaman sin buscar otra vez
+                // la propiedad.
+                Kind::Native(nf, _) | Kind::NativeData(nf, _) if here => {
+                    let a = Args { this: v, base: top as u32, argc: 0, new_target: Value::EMPTY, callee: g };
+                    let r = nf(self, a)?;
+                    self.tmp.truncate(tmp_base);
+                    return Ok(Field::Value(r));
+                }
+                Kind::HostFn(i) if here => return self.call_host(i, g, v, top, 0, Value::EMPTY).map(Field::Value),
+                _ => {}
+            }
+        }
+        self.get_key(v, k, code).map(Field::Value)
     }
 
     /// Lectura general de una propiedad tras fallar el cache.
@@ -146,7 +211,8 @@ impl Runtime {
                     && let Some((slot, _)) = self.heap.lookup(self.heap.obj(p).shape, code.keys[k])
                 {
                     self.heap.obj_mut(p).flags |= oflags::WATCHED;
-                    ics[k].put(Ic { shape: STRING_SHAPE, slot, proto: ProtoRef::NONE, holder: p, epoch: self.heap.ic_epoch, kind: IcKind::Proto });
+                    let key = code.keys[k];
+                    ics[k].put(Ic { shape: STRING_SHAPE, slot, proto: ProtoRef::NONE, holder: p, epoch: self.heap.epoch_of(key), kind: IcKind::Proto, bucket: key_bucket(key) });
                 }
                 return Ok(r);
             }
@@ -158,6 +224,32 @@ impl Runtime {
     #[inline(never)]
     fn set_key(&mut self, b: Value, k: usize, v: Value, code: &Code) -> Res<()> {
         let key = code.keys[k];
+        // Cache comun de escrituras: sitios con mas formas de las que caben en los suyos.
+        if let Some(o) = b.as_obj()
+            && let Some(e) = self.heap.mega_w_get(o, key)
+        {
+            let epoch = self.heap.epoch_of(key);
+            let x = self.heap.obj_mut(o);
+            let done = match e.kind {
+                IcKind::OwnRw => {
+                    x.slots[e.slot as usize] = v;
+                    true
+                }
+                IcKind::Add if e.epoch == epoch && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE => {
+                    x.shape = ShapeId(e.slot);
+                    x.slots.push(v);
+                    self.heap.charge(8);
+                    true
+                }
+                _ => false,
+            };
+            if done {
+                if let Some(ics) = self.warm_ics(code) {
+                    ics[k].put(Ic { shape: e.shape, slot: e.slot, proto: e.proto, holder: o, epoch: e.epoch, kind: e.kind, bucket: key_bucket(key) });
+                }
+                return Ok(());
+            }
+        }
         if let Some(o) = b.as_obj()
             && !matches!(key, PropKey::Index(_))
             && !self.exotic_for(o, key)
@@ -167,24 +259,28 @@ impl Runtime {
             match self.heap.lookup(shape, key) {
                 Some((slot, a)) if a & (A_ACC | A_W) == A_W => {
                     self.heap.obj_mut(o).slots[slot as usize] = v;
-                    if !self.heap.is_dict(shape)
-                        && let Some(ics) = self.warm_ics(code)
-                    {
-                        ics[k].put(Ic { shape, slot, proto: ProtoRef::NONE, holder: o, epoch: 0, kind: IcKind::OwnRw });
+                    self.heap.observe(shape);
+                    self.heap.mega_w_put(Mega { shape, key, proto, holder: o, slot, epoch: 0, kind: IcKind::OwnRw });
+                    if let Some(ics) = self.warm_ics(code) {
+                        ics[k].put(Ic { shape, slot, proto: ProtoRef::NONE, holder: o, epoch: 0, kind: IcKind::OwnRw, bucket: 0 });
                     }
                     return Ok(());
                 }
                 None if fl & oflags::EXTENSIBLE != 0 => {
-                    // Propiedad nueva: nadie en la cadena puede interceptar la escritura.
+                    // Propiedad nueva: nadie en la cadena puede interceptar la escritura. Una
+                    // propiedad heredada de datos y escribible tampoco: la propia la tapa.
                     let mut chain = [o; MAX_CHAIN];
                     let (mut n, mut cur) = (0, proto);
                     let free = loop {
                         let Some(p) = cur.as_obj() else { break true };
-                        if n == MAX_CHAIN || self.exotic_for(p, key) || self.heap.lookup(self.heap.obj(p).shape, key).is_some() {
+                        if n == MAX_CHAIN || self.exotic_for(p, key) {
                             break false;
                         }
                         chain[n] = p;
                         n += 1;
+                        if let Some((_, a)) = self.heap.lookup(self.heap.obj(p).shape, key) {
+                            break a & (A_ACC | A_W) == A_W;
+                        }
                         cur = self.heap.obj(p).proto;
                     };
                     if free {
@@ -193,13 +289,15 @@ impl Runtime {
                             return Err(self.oom());
                         }
                         let next = self.heap.obj(o).shape;
-                        if !self.heap.is_dict(next)
-                            && let Some(ics) = self.warm_ics(code)
-                        {
+                        if !self.heap.is_dict(next) {
                             for &c in &chain[..n] {
                                 self.heap.obj_mut(c).flags |= oflags::WATCHED;
                             }
-                            ics[k].put(Ic { shape, slot: next.0, proto, holder: o, epoch: self.heap.ic_epoch, kind: IcKind::Add });
+                            let epoch = self.heap.epoch_of(key);
+                            self.heap.mega_w_put(Mega { shape, key, proto, holder: o, slot: next.0, epoch, kind: IcKind::Add });
+                            if let Some(ics) = self.warm_ics(code) {
+                                ics[k].put(Ic { shape, slot: next.0, proto, holder: o, epoch, kind: IcKind::Add, bucket: key_bucket(key) });
+                            }
                         }
                         return Ok(());
                     }
@@ -224,7 +322,7 @@ impl Runtime {
             && !self.heap.is_dict(next)
             && let Some(ics) = self.warm_ics(code)
         {
-            ics[k].put(Ic { shape, slot: next.0, proto: ProtoRef::NONE, holder: o, epoch: 0, kind: IcKind::Def });
+            ics[k].put(Ic { shape, slot: next.0, proto: ProtoRef::NONE, holder: o, epoch: 0, kind: IcKind::Def, bucket: 0 });
         }
         Ok(())
     }
@@ -236,14 +334,15 @@ impl Runtime {
         let g = self.global;
         if let Some(&slot) = self.lex.get(&id) {
             if let Some(ics) = self.warm_ics(code) {
-                ics[k].put(Ic { shape: LEX_SHAPE, slot, proto: ProtoRef::NONE, holder: g, epoch: 0, kind: IcKind::Own });
+                ics[k].put(Ic { shape: LEX_SHAPE, slot, proto: ProtoRef::NONE, holder: g, epoch: 0, kind: IcKind::Own, bucket: 0 });
             }
         } else if !matches!(self.heap.obj(g).kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_))
             && let Some((slot, _)) = self.heap.lookup(self.heap.obj(g).shape, PropKey::Str(id))
             && let Some(ics) = self.warm_ics(code)
         {
             self.heap.obj_mut(g).flags |= oflags::WATCHED;
-            ics[k].put(Ic { shape: GLOBAL_SHAPE, slot, proto: ProtoRef::NONE, holder: g, epoch: self.heap.ic_epoch, kind: IcKind::Proto });
+            let key = PropKey::Str(id);
+            ics[k].put(Ic { shape: GLOBAL_SHAPE, slot, proto: ProtoRef::NONE, holder: g, epoch: self.heap.epoch_of(key), kind: IcKind::Proto, bucket: key_bucket(key) });
         }
         Ok(v)
     }
@@ -256,7 +355,7 @@ impl Runtime {
             && let Some(ics) = self.warm_ics(code)
         {
             let g = self.global;
-            ics[k].put(Ic { shape: LEX_SHAPE, slot, proto: ProtoRef::NONE, holder: g, epoch: 0, kind: IcKind::Own });
+            ics[k].put(Ic { shape: LEX_SHAPE, slot, proto: ProtoRef::NONE, holder: g, epoch: 0, kind: IcKind::Own, bucket: 0 });
         }
         Ok(())
     }
@@ -529,10 +628,10 @@ impl Runtime {
                             } else {
                                 match ic.kind {
                                     IcKind::Own | IcKind::OwnRw => x.slots[ic.slot as usize],
-                                    IcKind::Proto if ic.epoch == self.heap.ic_epoch && x.proto == ic.proto => {
+                                    IcKind::Proto if self.heap.ic_valid(&ic) && x.proto == ic.proto => {
                                         self.heap.obj(ic.holder).slots[ic.slot as usize]
                                     }
-                                    IcKind::Absent if ic.epoch == self.heap.ic_epoch && x.proto == ic.proto => Value::UNDEFINED,
+                                    IcKind::Absent if self.heap.ic_valid(&ic) && x.proto == ic.proto => Value::UNDEFINED,
                                     _ => Value::EMPTY,
                                 }
                             }
@@ -551,23 +650,21 @@ impl Runtime {
                         && let Some(ics) = code.ics.get()
                     {
                         let ic = ics[$k as usize].0.get();
-                        if ic.shape == STRING_SHAPE && ic.epoch == self.heap.ic_epoch {
+                        if ic.shape == STRING_SHAPE && self.heap.ic_valid(&ic) {
                             r = self.heap.obj(ic.holder).slots[ic.slot as usize];
                         }
                     }
                     if r.is_internal() {
-                        // Un accesor escrito en JS no necesita reentrar en la maquina.
-                        if let Some(c) = r.as_cell()
-                            && let Some(g) = self.heap.cell(c).as_obj()
-                            && matches!(self.heap.obj(g).kind, Kind::Func(_))
-                        {
-                            sync!();
-                            let top = base + code.nregs as usize;
-                            tri!(self.push_frame(g, v, top, 0, Value::EMPTY, (base + $d as usize) as u32, 0));
-                            enter!();
-                            continue;
+                        let top = base + code.nregs as usize;
+                        match call_rt!(self.field_slow(v, $k as usize, r, top, tmp_base, code)) {
+                            Field::Value(x) => r = x,
+                            // Un accesor escrito en JS no necesita reentrar en la maquina.
+                            Field::Call(g) => {
+                                tri!(self.push_frame(g, v, top, 0, Value::EMPTY, (base + $d as usize) as u32, 0));
+                                enter!();
+                                continue;
+                            }
                         }
-                        r = call_rt!(self.get_key(v, $k as usize, code));
                     }
                     reg!($d) = r;
                 }};
@@ -641,7 +738,7 @@ impl Runtime {
                         if ic.holder != self.global {
                         } else if ic.shape == LEX_SHAPE {
                             r = self.lex_vals[ic.slot as usize].0;
-                        } else if ic.shape == GLOBAL_SHAPE && ic.epoch == self.heap.ic_epoch {
+                        } else if ic.shape == GLOBAL_SHAPE && self.heap.ic_valid(&ic) {
                             r = self.heap.obj(ic.holder).slots[ic.slot as usize];
                         }
                     }
@@ -873,8 +970,8 @@ impl Runtime {
                     if let Some(ob) = b.as_obj()
                         && let Some(ics) = code.ics.get()
                     {
-                        let epoch = self.heap.ic_epoch;
-                        let x = self.heap.obj_mut(ob);
+                        let epochs = &self.heap.epochs;
+                        let x = &mut self.heap.objs.items[ob.0 as usize];
                         let p = &ics[k as usize];
                         let mut ic = p.0.get();
                         if ic.shape != x.shape || !ic.kind.writes() {
@@ -886,7 +983,7 @@ impl Runtime {
                                     x.slots[ic.slot as usize] = v;
                                     continue;
                                 }
-                                IcKind::Add if ic.epoch == epoch && x.proto == ic.proto && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE => {
+                                IcKind::Add if ic.epoch == epochs[ic.bucket as usize] && x.proto == ic.proto && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE => {
                                     x.shape = ShapeId(ic.slot);
                                     x.slots.push(v);
                                     self.heap.charge(8);
@@ -1105,11 +1202,190 @@ impl Runtime {
                     let st = reg!(s);
                     reg!(d) = call_rt!(self.for_in_next(st));
                 }
+                Op::ForInPrep(d, s) => {
+                    let v = reg!(s);
+                    reg!(d) = call_rt!(self.for_in_prep(v));
+                }
+                Op::JKindNe(r, k) => jump_if!(reg!(r) != Value::int(k as i32)),
+                Op::NewTarget(d) => {
+                    let nt = self.frames[fi].new_target;
+                    reg!(d) = if nt.is_empty() { Value::UNDEFINED } else { nt };
+                }
+                Op::Home(d) => {
+                    reg!(d) = match &self.heap.obj(self.frames[fi].func).kind {
+                        Kind::Func(f) => f.home.get(),
+                        _ => Value::UNDEFINED,
+                    };
+                }
+                Op::SetHome(f, h) => {
+                    let home = reg!(h);
+                    if let Some(fo) = reg!(f).as_obj()
+                        && let Some(fd) = self.heap.func(fo)
+                    {
+                        fd.home.set(home);
+                    }
+                }
+                Op::SuperBase(p) => {
+                    let h = reg!(p);
+                    reg!(p) = call_rt!(self.super_base(h)).map_or(Value::NULL, Value::obj);
+                }
+                Op::SuperCtor(d, f) => {
+                    let Some(fo) = reg!(f).as_obj() else { slow!() };
+                    reg!(d) = call_rt!(self.get_proto(fo));
+                }
+                Op::CheckCoercible(r) => {
+                    if reg!(r).is_nullish() {
+                        slow!();
+                    }
+                }
+                Op::RetCtor(r) => {
+                    // Solo el caso sin efecto: el constructor derivado sigue y devuelve `this`.
+                    if !reg!(r).is_undefined() {
+                        slow!();
+                    }
+                }
+                Op::SetProto(o, s) => {
+                    let v = reg!(s);
+                    if let Some(ob) = reg!(o).as_obj()
+                        && (v.is_object() || v.is_null())
+                    {
+                        call_rt!(self.set_proto(ob, v));
+                    }
+                }
+                Op::DefProp(o, k, s) => {
+                    let Op::Target(fl) = ops[pc] else { slow!() };
+                    pc += 1;
+                    let (ob, kv, v) = (reg!(o), reg!(k), reg!(s));
+                    call_rt!(self.def_prop(ob, kv, v, fl));
+                }
+                Op::ArrSpread(a, s) => {
+                    let (Some(arr), v) = (reg!(a).as_obj(), reg!(s)) else { slow!() };
+                    call_rt!(self.spread_into(arr, v));
+                }
+                Op::CopyProps(o, s) => {
+                    let (Some(dst), v) = (reg!(o).as_obj(), reg!(s)) else { slow!() };
+                    call_rt!(self.copy_props(dst, v, &[]));
+                }
+                Op::GetIter(d, s) => {
+                    let v = reg!(s);
+                    let (it, next) = call_rt!(self.get_iterator(v));
+                    reg!(d) = it;
+                    reg!(d + 1) = next;
+                }
+                Op::IterStep(d, it) => {
+                    let iter = reg!(it);
+                    if iter.is_undefined() {
+                        reg!(d) = Value::UNDEFINED;
+                        continue;
+                    }
+                    let next = reg!(it + 1);
+                    sync!();
+                    let r = self.iter_step(iter, next);
+                    reload!();
+                    match r {
+                        Ok(Some(v)) => reg!(d) = v,
+                        Ok(None) => {
+                            reg!(it) = Value::UNDEFINED;
+                            reg!(d) = Value::UNDEFINED;
+                        }
+                        Err(e) => {
+                            reg!(it) = Value::UNDEFINED;
+                            break 'run Exit::Throw(e);
+                        }
+                    }
+                }
+                Op::IterClose(it) | Op::IterCloseThrow(it) => {
+                    if !reg!(it).is_undefined() {
+                        slow!();
+                    }
+                }
+                Op::In(d, a, b) => {
+                    let (kv, Some(o)) = (reg!(a), reg!(b).as_obj()) else { slow!() };
+                    let key = call_rt!(self.to_key(kv));
+                    reg!(d) = Value::boolean(call_rt!(self.has(o, key)));
+                }
+                Op::HasPriv(d, o, k) => {
+                    let (Some(ob), V::Sym(s)) = (reg!(o).as_obj(), reg!(k).v()) else { slow!() };
+                    if matches!(self.heap.obj(ob).kind, Kind::Namespace(_)) {
+                        slow!();
+                    }
+                    let shape = self.heap.obj(ob).shape;
+                    let r = self.heap.lookup(shape, PropKey::Sym(s)).is_some();
+                    reload!();
+                    reg!(d) = Value::boolean(r);
+                }
+                Op::InstanceOf(d, a, b) => {
+                    let (v, t) = (reg!(a), reg!(b));
+                    let fast = self.instance_of_fast(v, t);
+                    reload!();
+                    let r = match fast {
+                        Some(r) => r,
+                        None => call_rt!(self.instance_of(v, t)),
+                    };
+                    reg!(d) = Value::boolean(r);
+                }
+                Op::WithHas(d, o, k) => {
+                    let Some(ob) = reg!(o).as_obj() else { slow!() };
+                    let key = code.keys[k as usize];
+                    let r = call_rt!(self.with_has(ob, key));
+                    reg!(d) = Value::boolean(r);
+                }
+                Op::TypeofGlobal(d, k) => {
+                    reg!(d) = call_rt!(self.global_key(k as usize, code, true));
+                }
                 _ => slow!(),
             }
         };
         self.frames[fi].pc = pc as u32;
         exit
+    }
+
+    /// `instanceof` sin `Symbol.hasInstance` propio en la cadena del constructor ni objetos
+    /// exoticos: None si hace falta el camino general.
+    fn instance_of_fast(&mut self, v: Value, target: Value) -> Option<bool> {
+        let t = target.as_obj()?;
+        let fp = self.proto(P::Function);
+        // El metodo de Function.prototype no es configurable ni modificable: basta con que
+        // nadie antes en la cadena del constructor lo tape.
+        let mut cur = t;
+        let mut n = 0;
+        while cur != fp {
+            let ob = self.heap.obj(cur);
+            if n == MAX_CHAIN || !matches!(ob.kind, Kind::Func(_) | Kind::Native(..) | Kind::NativeData(..) | Kind::HostFn(_) | Kind::Plain) {
+                return None;
+            }
+            let shape = ob.shape;
+            let proto = ob.proto.as_obj()?;
+            if self.heap.lookup(shape, sym::HAS_INSTANCE).is_some() {
+                return None;
+            }
+            cur = proto;
+            n += 1;
+        }
+        let ob = self.heap.obj(t);
+        if ob.flags & oflags::CALLABLE == 0 || !matches!(ob.kind, Kind::Func(_) | Kind::Native(..) | Kind::NativeData(..) | Kind::HostFn(_)) {
+            return None;
+        }
+        let shape = ob.shape;
+        let Some(mut o) = v.as_obj() else { return Some(false) };
+        let (slot, a) = self.heap.lookup(shape, atom::PROTOTYPE)?;
+        if a & A_ACC != 0 {
+            return None;
+        }
+        let p = self.heap.obj(t).slots[slot as usize];
+        let po = p.as_obj()?;
+        for _ in 0..1024 {
+            let x = self.heap.obj(o);
+            if matches!(x.kind, Kind::Proxy(..)) {
+                return None;
+            }
+            match x.proto.as_obj() {
+                None => return Some(false),
+                Some(q) if q == po => return Some(true),
+                Some(q) => o = q,
+            }
+        }
+        None
     }
 
     /// Deja la pila con la ventana exacta del marco superior.

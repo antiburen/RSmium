@@ -1,0 +1,1030 @@
+# Interfaz publica de rsm-sys (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+AsyncChannel:: fn close(&self)
+AsyncChannel:: fn is_alive(&self) -> bool
+AsyncChannel:: fn queued_bytes(&self) -> usize
+AsyncChannel:: fn send(&self, msg: Vec<u8>) -> Result<(), IpcError>
+AudioDecoder:: fn aac(rate: u32, channels: u32, config: &[u8]) -> io::Result<AudioDecoder>
+AudioDecoder:: fn channels(&self) -> u32
+AudioDecoder:: fn drain(&mut self)
+AudioDecoder:: fn flush(&mut self)
+AudioDecoder:: fn pull(&mut self, out: &mut Vec<f32>) -> io::Result<Option<AudioChunk>>
+AudioDecoder:: fn push(&mut self, p: &Packet) -> io::Result<bool>
+AudioDecoder:: fn sample_rate(&self) -> u32
+AudioOutput:: fn buffer_frames(&self) -> u32
+AudioOutput:: fn channels(&self) -> u32
+AudioOutput:: fn open(rate: u32, channels: u32, buffer_ms: u32, session: Option<[u8; 16]>) -> io::Result<AudioOutput>
+AudioOutput:: fn played_frames(&self) -> io::Result<u64>
+AudioOutput:: fn queued_frames(&self) -> io::Result<u32>
+AudioOutput:: fn reset(&self) -> io::Result<()>
+AudioOutput:: fn sample_rate(&self) -> u32
+AudioOutput:: fn session_muted(&self) -> io::Result<bool>
+AudioOutput:: fn session_volume(&self) -> io::Result<f32>
+AudioOutput:: fn set_session_mute(&self, mute: bool) -> io::Result<()>
+AudioOutput:: fn set_session_volume(&self, v: f32) -> io::Result<()>
+AudioOutput:: fn start(&self) -> io::Result<()>
+AudioOutput:: fn stop(&self) -> io::Result<()>
+AudioOutput:: fn write(&self, samples: &[f32]) -> io::Result<usize>
+Buffer:: fn size(&self) -> u32
+Channel:: fn close(&self)
+Channel:: fn is_broken(&self) -> bool
+Channel:: fn limits(&self) -> Limits
+Channel:: fn pair() -> io::Result<(Channel, Channel)>
+Channel:: fn pair_with(limits: Limits) -> io::Result<(Channel, Channel)>
+Channel:: fn recv(&self) -> Result<Vec<u8>, IpcError>
+Channel:: fn send(&self, msg: &[u8]) -> Result<(), IpcError>
+Channel:: fn spawn<F>(self, mut on_message: F) -> io::Result<AsyncChannel> where F: FnMut(Result<Vec<u8>, IpcError>) + Send + 'static,
+CivilTime:: fn from_ms(ms: i64) -> CivilTime
+CivilTime:: fn to_ms(&self) -> i64
+Codec:: const DECODED: [Codec; 10] = [Codec::H264, Codec::Hevc, Codec::Vp8, Codec::Vp9, Codec::Av1, Codec::Aac, Codec::Mp3, Codec::Opus, Codec::Vorbis, Codec::Flac]
+Codec:: fn available(self) -> bool
+Codec:: fn is_video(self) -> bool
+Codec:: fn probe(self) -> io::Result<()>
+Compositor:: fn draw(&self, dev: &Device, target: &Texture, clear: Option<[f32; 4]>, quads: &[Quad<'_>]) -> io::Result<()>
+Compositor:: fn draw_video(&self, dev: &Device, target: &super::gl::Rtv, width: u32, height: u32, tex: &VideoTexture, uv: [f32; 4], m: [[f32; 4]; 3], flip: bool) -> io::Result<()>
+Compositor:: fn new(dev: &Device) -> io::Result<Compositor>
+Container:: const ALL: [Container; 6] = [Container::Mp4, Container::Mp3, Container::Adts, Container::Wav, Container::WebM, Container::Flac]
+Container:: fn available(self) -> bool
+Demuxer:: fn audio_decoder(&self, index: u32) -> io::Result<AudioDecoder>
+Demuxer:: fn duration(&self) -> Option<i64>
+Demuxer:: fn open(source: Arc<dyn ByteSource>, container: Container, timeout: Duration) -> io::Result<Demuxer>
+Demuxer:: fn read(&self) -> io::Result<Demuxed>
+Demuxer:: fn seek(&self, ticks: i64) -> io::Result<()>
+Demuxer:: fn select(&self, index: u32, on: bool) -> io::Result<()>
+Demuxer:: fn streams(&self) -> &[StreamInfo]
+Demuxer:: fn video_config(&self, index: u32) -> io::Result<(Codec, u32, u32, Vec<u8>)>
+Demuxer:: fn video_decoder(&self, index: u32) -> io::Result<VideoDecoder>
+Demuxer:: fn video_decoder_gpu(&self, index: u32, device: &crate::gpu::Device) -> io::Result<VideoDecoder>
+Demuxer:: fn video_decoder_with(&self, index: u32, threads: u32) -> io::Result<VideoDecoder>
+Device:: fn adapter(&self) -> io::Result<AdapterInfo>
+Device:: fn blend_state(&self, rts: &[BlendDesc]) -> io::Result<BlendState>
+Device:: fn buffer(&self, size: u32, kind: BufferKind) -> io::Result<Buffer>
+Device:: fn clear(&self, tex: &Texture, rgba: [f32; 4]) -> io::Result<()>
+Device:: fn clear(&self, v: &Rtv, rgba: [f32; 4])
+Device:: fn clear_depth(&self, v: &Dsv, depth: Option<f32>, stencil: Option<u8>)
+Device:: fn copy(&self, dst: &Texture, src: &Texture) -> io::Result<()>
+Device:: fn copy_buffer(&self, dst: &Buffer, src: &Buffer, offset: u32, size: u32) -> io::Result<()>
+Device:: fn copy_region(&self, dst: &Texture, dst_level: u32, dst_layer: u32, dx: u32, dy: u32, src: &Texture, src_level: u32, src_layer: u32, rect: [u32; 4]) -> io::Result<()>
+Device:: fn create(driver: Driver, video: bool) -> io::Result<Device>
+Device:: fn create_shared_texture(&self, width: u32, height: u32) -> io::Result<SharedTexture>
+Device:: fn create_texture(&self, width: u32, height: u32) -> io::Result<Texture>
+Device:: fn create_video_texture(&self, width: u32, height: u32) -> io::Result<VideoTexture>
+Device:: fn create_video_texture_as(&self, width: u32, height: u32, ten_bit: bool) -> io::Result<VideoTexture>
+Device:: fn depth_state(&self, d: &DepthDesc) -> io::Result<DepthState>
+Device:: fn draw(&self, d: &Draw<'_>) -> io::Result<()>
+Device:: fn draw(&self, program: &Program, src: &Texture, dst: &Texture) -> io::Result<()>
+Device:: fn dsv(&self, t: &Texture, level: u32, layer: u32) -> io::Result<Dsv>
+Device:: fn feature_level(&self) -> u32
+Device:: fn flush(&self)
+Device:: fn generate_mips(&self, t: &Texture, srv: &Srv) -> io::Result<()>
+Device:: fn input_layout(&self, vs: &VertexShader, elems: &[InputElement]) -> io::Result<InputLayout>
+Device:: fn lost(&self) -> bool
+Device:: fn new(driver: Driver) -> io::Result<Device>
+Device:: fn open_shared(&self, handle: BorrowedHandle<'_>) -> io::Result<Texture>
+Device:: fn pixel_shader(&self, code: &[u8]) -> io::Result<PixelShader>
+Device:: fn program(&self, vertex: &[u8], pixel: &[u8]) -> io::Result<Program>
+Device:: fn raster_state(&self, r: &RasterDesc) -> io::Result<RasterState>
+Device:: fn read_back(&self, tex: &Texture) -> io::Result<Vec<u8>>
+Device:: fn read_buffer(&self, b: &Buffer, offset: u32, size: u32) -> io::Result<Vec<u8>>
+Device:: fn read_texture(&self, t: &Texture, level: u32, layer: u32, rect: [u32; 4]) -> io::Result<Vec<u8>>
+Device:: fn removed_reason(&self) -> Option<io::Error>
+Device:: fn resolve(&self, dst: &Texture, src: &Texture) -> io::Result<()>
+Device:: fn rtv(&self, t: &Texture, level: u32, layer: u32) -> io::Result<Rtv>
+Device:: fn sampler(&self, d: &SamplerDesc) -> io::Result<Sampler>
+Device:: fn share(d: &super::Device) -> io::Result<Device>
+Device:: fn srv(&self, t: &Texture) -> io::Result<Srv>
+Device:: fn supports_hw_codec(&self, codec: HwCodec) -> bool
+Device:: fn texture(&self, d: TextureDesc) -> io::Result<Texture>
+Device:: fn upload(&self, tex: &Texture, pixels: &[u8], stride: usize) -> io::Result<()>
+Device:: fn upload_rect_shared(&self, tex: &Texture, shm: &crate::ipc::SharedMemory, offset: usize, stride: usize, x: u32, y: u32, w: u32, h: u32) -> io::Result<()>
+Device:: fn vertex_shader(&self, code: &[u8]) -> io::Result<VertexShader>
+Device:: fn write_buffer(&self, b: &Buffer, offset: u32, data: &[u8]) -> io::Result<()>
+Device:: fn write_texture(&self, t: &Texture, level: u32, layer: u32, rect: [u32; 4], data: &[u8], pitch: u32) -> io::Result<()>
+EventLoop:: fn exit(&self)
+EventLoop:: fn kill_timer(&self, id: TimerId)
+EventLoop:: fn new() -> io::Result<EventLoop>
+EventLoop:: fn proxy(&self) -> EventLoopProxy
+EventLoop:: fn pump(&self)
+EventLoop:: fn run<F: FnMut(Event)>(&self, mut handler: F) -> io::Result<()>
+EventLoop:: fn set_timer(&self, interval: Duration) -> io::Result<TimerId>
+EventLoop:: fn wait_for_vblank(&self) -> io::Result<()>
+EventLoopProxy:: fn wake(&self) -> io::Result<()>
+Format:: fn bytes(self) -> u32
+Format:: fn is_depth(self) -> bool
+Format:: fn is_integer(self) -> bool
+Format:: fn renderable(self) -> bool
+FrozenMemory:: fn new(m: SharedMemory) -> io::Result<FrozenMemory>
+HashAlg:: const fn output_len(self) -> usize
+Hasher:: fn algorithm(&self) -> HashAlg
+Hasher:: fn finish(self) -> Result<Vec<u8>, CryptoError>
+Hasher:: fn new(alg: HashAlg) -> Result<Hasher, CryptoError>
+Hasher:: fn update(&mut self, data: &[u8])
+HwDecoder:: fn copy_to(&self, dev: &Device, slot: u32, dst: &VideoTexture) -> io::Result<()>
+HwDecoder:: fn decode(&self, slot: u32, buffers: &[(u32, &[u8])]) -> io::Result<()>
+HwDecoder:: fn new(dev: &Device, codec: HwCodec, width: u32, height: u32, surfaces: u32) -> io::Result<HwDecoder>
+HwDecoder:: fn ten_bit(&self) -> bool
+LowMemoryMonitor:: fn is_low(&self) -> io::Result<bool>
+LowMemoryMonitor:: fn new() -> io::Result<LowMemoryMonitor>
+LowMemoryMonitor:: fn wait(&self, timeout: Option<Duration>) -> io::Result<bool>
+MediaWriter:: fn add_aac(&mut self, rate: u32, channels: u32) -> io::Result<u32>
+MediaWriter:: fn add_h264(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
+MediaWriter:: fn add_hevc(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
+MediaWriter:: fn add_mp3(&mut self, rate: u32, channels: u32) -> io::Result<u32>
+MediaWriter:: fn create(path: &Path) -> io::Result<MediaWriter>
+MediaWriter:: fn create_fragmented(path: &Path) -> io::Result<MediaWriter>
+MediaWriter:: fn create_with_hardware(path: &Path) -> io::Result<MediaWriter>
+MediaWriter:: fn finish(mut self) -> io::Result<()>
+MediaWriter:: fn write(&mut self, stream: u32, data: &[u8], time: i64, duration: i64) -> io::Result<()>
+Packet:: fn duration(&self) -> i64
+Packet:: fn new(stream: u32, data: &[u8], time: i64, duration: i64, keyframe: bool) -> io::Result<Packet>
+Packet:: fn size(&self) -> usize
+Packet:: fn to_vec(&self) -> io::Result<Vec<u8>>
+Presenter:: fn back_buffer(&self) -> io::Result<Texture>
+Presenter:: fn new(device: &Device, window: &Window, width: u32, height: u32) -> io::Result<Presenter>
+Presenter:: fn present(&self, vsync: bool) -> io::Result<()>
+Presenter:: fn size(&self) -> (u32, u32)
+Process:: fn memory_usage(&self) -> io::Result<MemoryUsage>
+Process:: fn open(pid: u32, access: ProcessAccess) -> io::Result<Process>
+Process:: fn pid(&self) -> u32
+Process:: fn set_background(&self, background: bool) -> io::Result<()>
+Program:: fn blit(device: &Device) -> io::Result<Program>
+Rect:: const fn new(x: i32, y: i32, width: i32, height: i32) -> Rect
+Rect:: fn contains(&self, x: i32, y: i32) -> bool
+Rect:: fn intersect(&self, o: &Rect) -> Option<Rect>
+SandboxedProcess:: fn kill(&self) -> io::Result<()>
+SandboxedProcess:: fn memory_usage(&self) -> io::Result<crate::process::MemoryUsage>
+SandboxedProcess:: fn pid(&self) -> u32
+SandboxedProcess:: fn set_background(&self, background: bool) -> io::Result<()>
+SandboxedProcess:: fn set_realtime_media(&self) -> io::Result<()>
+SandboxedProcess:: fn wait(&self, timeout: Option<Duration>) -> io::Result<Option<u32>>
+SharedMemory:: fn access(&self) -> SharedAccess
+SharedMemory:: fn atomic_u32(&self, offset: usize) -> io::Result<&AtomicU32>
+SharedMemory:: fn atomic_u64(&self, offset: usize) -> io::Result<&AtomicU64>
+SharedMemory:: fn create(len: usize) -> io::Result<SharedMemory>
+SharedMemory:: fn from_file(file: &std::fs::File) -> io::Result<SharedMemory>
+SharedMemory:: fn is_empty(&self) -> bool
+SharedMemory:: fn len(&self) -> usize
+SharedMemory:: fn load_u32(&self, offset: usize) -> io::Result<u32>
+SharedMemory:: fn load_u64(&self, offset: usize) -> io::Result<u64>
+SharedMemory:: fn open_received(value: SharedHandle, len: usize, access: SharedAccess) -> io::Result<SharedMemory>
+SharedMemory:: fn read(&self, offset: usize, dst: &mut [u8]) -> io::Result<()>
+SharedMemory:: fn share_with(&self, process: BorrowedHandle<'_>, access: SharedAccess) -> io::Result<SharedHandle>
+SharedMemory:: fn write(&self, offset: usize, src: &[u8]) -> io::Result<()>
+SingleInstance:: fn acquire(app_id: &str) -> io::Result<Option<SingleInstance>>
+SurfaceProducer:: fn back_buffer(&self) -> io::Result<Texture>
+SurfaceProducer:: fn handle(&self) -> BorrowedHandle<'_>
+SurfaceProducer:: fn new(device: &Device, width: u32, height: u32) -> io::Result<SurfaceProducer>
+SurfaceProducer:: fn present(&self, vsync: bool) -> io::Result<()>
+SurfaceProducer:: fn resize(&self, width: u32, height: u32) -> io::Result<()>
+SurfaceView:: fn new(window: &Window, surface: BorrowedHandle<'_>) -> io::Result<SurfaceView>
+Texture:: fn desc(&self) -> &TextureDesc
+Texture:: fn height(&self) -> u32
+Texture:: fn width(&self) -> u32
+TextureDesc:: fn level_size(&self, level: u32) -> (u32, u32, u32)
+TextureDesc:: fn plain(width: u32, height: u32, format: Format) -> TextureDesc
+TimeOffsets:: fn is_dst(&self) -> bool
+TimeOffsets:: fn standard_minutes(&self) -> i32
+TlsError:: fn certificate(&self) -> Option<&CertificateInfo>
+TlsError:: fn is_certificate_error(&self) -> bool
+TlsStream:: fn connect(stream: S, server_name: &str, alpn: &[&[u8]]) -> Result<TlsStream<S>, TlsError>
+TlsStream:: fn get_mut(&mut self) -> &mut S
+TlsStream:: fn get_ref(&self) -> &S
+TlsStream:: fn info(&self) -> &ConnectionInfo
+TlsStream:: fn shutdown(&mut self) -> io::Result<()>
+VertexFormat:: fn supported(self) -> bool
+VideoDecoder:: fn drain(&mut self)
+VideoDecoder:: fn flush(&mut self)
+VideoDecoder:: fn format(&self) -> Option<VideoFormat>
+VideoDecoder:: fn h264(width: u32, height: u32, sequence_header: &[u8]) -> io::Result<VideoDecoder>
+VideoDecoder:: fn h264_gpu(width: u32, height: u32, sequence_header: &[u8], device: &crate::gpu::Device) -> io::Result<VideoDecoder>
+VideoDecoder:: fn is_hardware(&self) -> bool
+VideoDecoder:: fn pull(&mut self) -> io::Result<Option<VideoFrame>>
+VideoDecoder:: fn push(&mut self, p: &Packet) -> io::Result<bool>
+VideoFormat:: fn min_len(&self) -> usize
+VideoFrame:: fn copy_to_gpu(&self, device: &crate::gpu::Device, dst: &crate::gpu::VideoTexture) -> io::Result<()>
+VideoFrame:: fn on_gpu(&self) -> bool
+VideoFrame:: fn read_back_gpu(&self, device: &crate::gpu::Device) -> io::Result<(Vec<u8>, u32, u32)>
+VideoFrame:: fn with_data<R>(&self, f: impl FnOnce(&[u8]) -> R) -> io::Result<R>
+VideoTexture:: fn height(&self) -> u32
+VideoTexture:: fn ten_bit(&self) -> bool
+VideoTexture:: fn width(&self) -> u32
+Window:: fn cancel_ime(&self)
+Window:: fn capture(&self) -> io::Result<Image>
+Window:: fn client_to_screen(&self, x: i32, y: i32) -> (i32, i32)
+Window:: fn dpi(&self) -> u32
+Window:: fn draw(&self, width: u32, height: u32, changed: &[Rect], paint: impl FnOnce(&mut [u8])) -> io::Result<()>
+Window:: fn has_surface(&self, width: u32, height: u32) -> bool
+Window:: fn hide(&self)
+Window:: fn id(&self) -> WindowId
+Window:: fn inner_size(&self) -> (u32, u32)
+Window:: fn is_dark(&self) -> bool
+Window:: fn is_fullscreen(&self) -> bool
+Window:: fn is_maximized(&self) -> bool
+Window:: fn is_minimized(&self) -> bool
+Window:: fn is_visible(&self) -> bool
+Window:: fn maximize(&self)
+Window:: fn minimize(&self)
+Window:: fn monitor_work_area(&self) -> Rect
+Window:: fn new(el: &EventLoop, attrs: &WindowAttributes) -> io::Result<Window>
+Window:: fn new_popup(el: &EventLoop, owner: &Window, rect: Rect, background: u32) -> io::Result<Window>
+Window:: fn outer_rect(&self) -> Rect
+Window:: fn present(&self, frame: &Frame<'_>, damage: &[Rect]) -> io::Result<()>
+Window:: fn refresh_rate(&self) -> Option<u32>
+Window:: fn request_redraw(&self)
+Window:: fn restore(&self)
+Window:: fn scale_factor(&self) -> f32
+Window:: fn set_cursor(&self, c: Cursor)
+Window:: fn set_frame_options(&self, f: FrameOptions)
+Window:: fn set_fullscreen(&self, on: bool)
+Window:: fn set_hit_test(&self, mut cfg: HitTestConfig)
+Window:: fn set_ime_allowed(&self, allowed: bool)
+Window:: fn set_ime_cursor_area(&self, area: Rect)
+Window:: fn set_min_size(&self, w: u32, h: u32)
+Window:: fn set_outer_rect(&self, r: Rect)
+Window:: fn set_title(&self, title: &str)
+Window:: fn show(&self, activate: bool)
+Window:: fn simulate_mouse_move(&self, x: i32, y: i32)
+Window:: fn state(&self) -> SizeState
+crypto: HashAlg::Md5
+crypto: HashAlg::Sha1
+crypto: HashAlg::Sha256
+crypto: HashAlg::Sha384
+crypto: HashAlg::Sha512
+crypto: enum HashAlg
+crypto: fn hash(alg: HashAlg, data: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto: fn protect(plain: &[u8], entropy: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto: fn random_bytes(buf: &mut [u8]) -> Result<(), CryptoError>
+crypto: fn random_u64() -> Result<u64, CryptoError>
+crypto: fn sha256(data: &[u8]) -> Result<[u8; 32], CryptoError>
+crypto: fn unprotect(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto: struct CryptoError(pub u32)
+crypto: struct Hasher
+gpu: const MAX_SHADER_SOURCE: usize
+gpu: const MAX_TEXTURE_SIDE: u32
+gpu: fn library_steps() -> Vec<(&'static str, String)>
+gpu: use compose::{Compositor, Quad, Source, VideoTexture, yuv_matrix}
+gpu: use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle}
+gpu: use present::{Presenter, SurfaceProducer, SurfaceView, composition_device}
+gpu: use vdec::{HwCodec, HwDecoder, buffer as hw_buffer}
+gpu::compose: Quad.blend: bool
+gpu::compose: Quad.clip: Option<[i32; 4]>
+gpu::compose: Quad.dst: [f32; 4]
+gpu::compose: Quad.source: Source<'a>
+gpu::compose: Quad.uv: [f32; 4]
+gpu::compose: Source::Nv12(&'a VideoTexture, [[f32; 4]; 3])
+gpu::compose: Source::Rgba(&'a Texture)
+gpu::compose: enum Source<'a>
+gpu::compose: fn yuv_matrix(matrix: u8, full_range: bool) -> [[f32; 4]; 3]
+gpu::compose: struct Compositor
+gpu::compose: struct Quad<'a>
+gpu::compose: struct VideoTexture
+gpu::d3d: AdapterInfo.dedicated_video_memory: u64
+gpu::d3d: AdapterInfo.description: String
+gpu::d3d: AdapterInfo.device_id: u32
+gpu::d3d: AdapterInfo.driver_version: u64
+gpu::d3d: AdapterInfo.software: bool
+gpu::d3d: AdapterInfo.vendor_id: u32
+gpu::d3d: Driver::Hardware
+gpu::d3d: Driver::Warp
+gpu::d3d: ShaderStage::Pixel
+gpu::d3d: ShaderStage::Vertex
+gpu::d3d: SharedTexture.handle: OwnedHandle
+gpu::d3d: SharedTexture.texture: Texture
+gpu::d3d: const BLIT_HLSL: &str
+gpu::d3d: enum Driver
+gpu::d3d: enum ShaderStage
+gpu::d3d: fn compile(source: &str, entry: &str, stage: ShaderStage) -> Result<Vec<u8>, String>
+gpu::d3d: fn receive_shared_handle(process: BorrowedHandle<'_>, value: u64) -> io::Result<OwnedHandle>
+gpu::d3d: struct AdapterInfo
+gpu::d3d: struct Device
+gpu::d3d: struct Program
+gpu::d3d: struct SharedTexture
+gpu::d3d: struct Texture
+gpu::gl: Address::Clamp
+gpu::gl: Address::Mirror
+gpu::gl: Address::Wrap
+gpu::gl: BlendDesc.dst: BlendFactor
+gpu::gl: BlendDesc.dst_a: BlendFactor
+gpu::gl: BlendDesc.enable: bool
+gpu::gl: BlendDesc.mask: u8
+gpu::gl: BlendDesc.op: BlendOp
+gpu::gl: BlendDesc.op_a: BlendOp
+gpu::gl: BlendDesc.src: BlendFactor
+gpu::gl: BlendDesc.src_a: BlendFactor
+gpu::gl: BlendFactor::Constant = 14
+gpu::gl: BlendFactor::DestAlpha = 7
+gpu::gl: BlendFactor::DestColor = 9
+gpu::gl: BlendFactor::InvConstant = 15
+gpu::gl: BlendFactor::InvDestAlpha = 8
+gpu::gl: BlendFactor::InvDestColor = 10
+gpu::gl: BlendFactor::InvSrcAlpha = 6
+gpu::gl: BlendFactor::InvSrcColor = 4
+gpu::gl: BlendFactor::One = 2
+gpu::gl: BlendFactor::SrcAlpha = 5
+gpu::gl: BlendFactor::SrcAlphaSat = 11
+gpu::gl: BlendFactor::SrcColor = 3
+gpu::gl: BlendFactor::Zero = 1
+gpu::gl: BlendOp::Add = 1
+gpu::gl: BlendOp::Max = 5
+gpu::gl: BlendOp::Min = 4
+gpu::gl: BlendOp::RevSubtract = 3
+gpu::gl: BlendOp::Subtract = 2
+gpu::gl: BufferKind::Constant
+gpu::gl: BufferKind::Index
+gpu::gl: BufferKind::Vertex
+gpu::gl: Call::Draw { count: u32, first: u32, instances: u32 }
+gpu::gl: Call::Indexed { count: u32, first: u32, instances: u32 }
+gpu::gl: Compare::Always = 8
+gpu::gl: Compare::Equal = 3
+gpu::gl: Compare::Greater = 5
+gpu::gl: Compare::GreaterEqual = 7
+gpu::gl: Compare::Less = 2
+gpu::gl: Compare::LessEqual = 4
+gpu::gl: Compare::Never = 1
+gpu::gl: Compare::NotEqual = 6
+gpu::gl: Cull::Back
+gpu::gl: Cull::Front
+gpu::gl: Cull::None
+gpu::gl: DepthDesc.back: StencilFace
+gpu::gl: DepthDesc.depth_func: Compare
+gpu::gl: DepthDesc.depth_test: bool
+gpu::gl: DepthDesc.depth_write: bool
+gpu::gl: DepthDesc.front: StencilFace
+gpu::gl: DepthDesc.read_mask: u8
+gpu::gl: DepthDesc.stencil: bool
+gpu::gl: DepthDesc.write_mask: u8
+gpu::gl: Draw.blend: &'a BlendState
+gpu::gl: Draw.blend_factor: [f32; 4]
+gpu::gl: Draw.cbuffers: &'a [Option<&'a Buffer>]
+gpu::gl: Draw.depth: &'a DepthState
+gpu::gl: Draw.dsv: Option<&'a Dsv>
+gpu::gl: Draw.index: Option<IndexBinding<'a>>, pub topology: Topology, pub call: Call,
+gpu::gl: Draw.layout: Option<&'a InputLayout>
+gpu::gl: Draw.ps: &'a PixelShader
+gpu::gl: Draw.ps_cbuffers: &'a [Option<&'a Buffer>]
+gpu::gl: Draw.ps_textures: &'a [(Option<&'a Srv>, Option<&'a Sampler>)]
+gpu::gl: Draw.raster: &'a RasterState
+gpu::gl: Draw.rtvs: &'a [Option<&'a Rtv>]
+gpu::gl: Draw.scissor: [i32; 4]
+gpu::gl: Draw.stencil_ref: u32
+gpu::gl: Draw.vertex_buffers: &'a [Option<(&'a Buffer, u32, u32)>]
+gpu::gl: Draw.viewport: [f32; 6]
+gpu::gl: Draw.vs: &'a VertexShader
+gpu::gl: Draw.vs_textures: &'a [(Option<&'a Srv>, Option<&'a Sampler>)]
+gpu::gl: Format::D16
+gpu::gl: Format::D24S8
+gpu::gl: Format::D32F
+gpu::gl: Format::D32FS8
+gpu::gl: Format::R11G11B10F
+gpu::gl: Format::R16F
+gpu::gl: Format::R16I
+gpu::gl: Format::R16U
+gpu::gl: Format::R32F
+gpu::gl: Format::R32I
+gpu::gl: Format::R32U
+gpu::gl: Format::R8
+gpu::gl: Format::R8I
+gpu::gl: Format::R8Snorm
+gpu::gl: Format::R8U
+gpu::gl: Format::Rg16F
+gpu::gl: Format::Rg16I
+gpu::gl: Format::Rg16U
+gpu::gl: Format::Rg32F
+gpu::gl: Format::Rg32I
+gpu::gl: Format::Rg32U
+gpu::gl: Format::Rg8
+gpu::gl: Format::Rg8I
+gpu::gl: Format::Rg8Snorm
+gpu::gl: Format::Rg8U
+gpu::gl: Format::Rgb10A2
+gpu::gl: Format::Rgb10A2U
+gpu::gl: Format::Rgb9E5
+gpu::gl: Format::Rgba16F
+gpu::gl: Format::Rgba16I
+gpu::gl: Format::Rgba16U
+gpu::gl: Format::Rgba32F
+gpu::gl: Format::Rgba32I
+gpu::gl: Format::Rgba32U
+gpu::gl: Format::Rgba8
+gpu::gl: Format::Rgba8I
+gpu::gl: Format::Rgba8Snorm
+gpu::gl: Format::Rgba8U
+gpu::gl: Format::Srgb8A8
+gpu::gl: IndexBinding.buffer: &'a Buffer
+gpu::gl: IndexBinding.offset: u32
+gpu::gl: IndexBinding.wide: bool
+gpu::gl: InputElement.divisor: u32
+gpu::gl: InputElement.format: VertexFormat
+gpu::gl: InputElement.location: u32
+gpu::gl: InputElement.offset: u32
+gpu::gl: InputElement.slot: u32
+gpu::gl: RasterDesc.cull: Cull
+gpu::gl: RasterDesc.depth_bias: i32
+gpu::gl: RasterDesc.front_ccw: bool
+gpu::gl: RasterDesc.multisample: bool
+gpu::gl: RasterDesc.scissor: bool
+gpu::gl: RasterDesc.slope_bias: f32
+gpu::gl: SamplerDesc.address: [Address; 3]
+gpu::gl: SamplerDesc.anisotropy: u32
+gpu::gl: SamplerDesc.compare: Option<Compare>
+gpu::gl: SamplerDesc.mag_linear: bool
+gpu::gl: SamplerDesc.max_lod: f32
+gpu::gl: SamplerDesc.min_linear: bool
+gpu::gl: SamplerDesc.min_lod: f32
+gpu::gl: SamplerDesc.mip_linear: Option<bool>
+gpu::gl: Stage::Pixel
+gpu::gl: Stage::Vertex
+gpu::gl: StencilFace.depth_fail: StencilOp
+gpu::gl: StencilFace.fail: StencilOp
+gpu::gl: StencilFace.func: Compare
+gpu::gl: StencilFace.pass: StencilOp
+gpu::gl: StencilOp::Decr = 8
+gpu::gl: StencilOp::DecrSat = 5
+gpu::gl: StencilOp::Incr = 7
+gpu::gl: StencilOp::IncrSat = 4
+gpu::gl: StencilOp::Invert = 6
+gpu::gl: StencilOp::Keep = 1
+gpu::gl: StencilOp::Replace = 3
+gpu::gl: StencilOp::Zero = 2
+gpu::gl: TextureDesc.array: bool
+gpu::gl: TextureDesc.cube: bool
+gpu::gl: TextureDesc.depth: u32
+gpu::gl: TextureDesc.format: Format
+gpu::gl: TextureDesc.height: u32
+gpu::gl: TextureDesc.layers: u32
+gpu::gl: TextureDesc.levels: u32
+gpu::gl: TextureDesc.render: bool
+gpu::gl: TextureDesc.sampled: bool
+gpu::gl: TextureDesc.samples: u32
+gpu::gl: TextureDesc.three_d: bool
+gpu::gl: TextureDesc.width: u32
+gpu::gl: Topology::LineStrip
+gpu::gl: Topology::Lines
+gpu::gl: Topology::Points
+gpu::gl: Topology::TriangleStrip
+gpu::gl: Topology::Triangles
+gpu::gl: VertexFormat::F16(u8)
+gpu::gl: VertexFormat::F32(u8)
+gpu::gl: VertexFormat::I16(u8)
+gpu::gl: VertexFormat::I16N(u8)
+gpu::gl: VertexFormat::I32(u8)
+gpu::gl: VertexFormat::I8(u8)
+gpu::gl: VertexFormat::I8N(u8)
+gpu::gl: VertexFormat::U16(u8)
+gpu::gl: VertexFormat::U16N(u8)
+gpu::gl: VertexFormat::U32(u8)
+gpu::gl: VertexFormat::U8(u8)
+gpu::gl: VertexFormat::U8N(u8)
+gpu::gl: const MAX_BUFFER: u32
+gpu::gl: const MAX_CBUFFERS: usize
+gpu::gl: const MAX_DEPTH: u32
+gpu::gl: const MAX_HLSL: usize
+gpu::gl: const MAX_LAYERS: u32
+gpu::gl: const MAX_SIDE: u32
+gpu::gl: const MAX_SLOTS: usize
+gpu::gl: enum Address
+gpu::gl: enum BlendFactor
+gpu::gl: enum BlendOp
+gpu::gl: enum BufferKind
+gpu::gl: enum Call
+gpu::gl: enum Compare
+gpu::gl: enum Cull
+gpu::gl: enum Format
+gpu::gl: enum Stage
+gpu::gl: enum StencilOp
+gpu::gl: enum Topology
+gpu::gl: enum VertexFormat
+gpu::gl: fn compile(source: &str, entry: &str, stage: Stage) -> Result<Vec<u8>, String>
+gpu::gl: struct BlendDesc
+gpu::gl: struct BlendState(ComPtr)
+gpu::gl: struct Buffer
+gpu::gl: struct DepthDesc
+gpu::gl: struct DepthState(ComPtr)
+gpu::gl: struct Device
+gpu::gl: struct Draw<'a>
+gpu::gl: struct Dsv(ComPtr)
+gpu::gl: struct IndexBinding<'a>
+gpu::gl: struct InputElement
+gpu::gl: struct InputLayout(ComPtr)
+gpu::gl: struct PixelShader(ComPtr)
+gpu::gl: struct RasterDesc
+gpu::gl: struct RasterState(ComPtr)
+gpu::gl: struct Rtv(pub(crate) ComPtr)
+gpu::gl: struct Sampler(ComPtr)
+gpu::gl: struct SamplerDesc
+gpu::gl: struct Srv(ComPtr)
+gpu::gl: struct StencilFace
+gpu::gl: struct Texture
+gpu::gl: struct TextureDesc
+gpu::gl: struct VertexShader
+gpu::gl: use super::Driver
+gpu::present: fn composition_device(device: &Device) -> io::Result<()>
+gpu::present: struct Presenter
+gpu::present: struct SurfaceProducer
+gpu::present: struct SurfaceView
+gpu::vdec: HwCodec::HevcMain
+gpu::vdec: HwCodec::HevcMain10
+gpu::vdec: enum HwCodec
+gpu::vdec: struct HwDecoder
+gpu::vdec::buffer: const BITSTREAM: u32
+gpu::vdec::buffer: const INVERSE_QUANTIZATION_MATRIX: u32
+gpu::vdec::buffer: const PICTURE_PARAMETERS: u32
+gpu::vdec::buffer: const SLICE_CONTROL: u32
+impl AsHandle for Process
+impl AsHandle for SandboxedProcess
+impl AsRef<[u8]> for FrozenMemory
+impl AsyncChannel
+impl AudioDecoder
+impl AudioOutput
+impl Buffer
+impl Channel
+impl CivilTime
+impl Codec
+impl Compositor
+impl Container
+impl Default for Limits
+impl Default for SandboxConfig
+impl Default for WindowAttributes
+impl Demuxer
+impl Device
+impl Drop for AsyncChannel
+impl Drop for Demuxer
+impl Drop for EventLoop
+impl Drop for Hasher
+impl Drop for SandboxedProcess
+impl Drop for SharedMemory
+impl Drop for VideoFrame
+impl Drop for Window
+impl EventLoop
+impl EventLoopProxy
+impl Format
+impl From<io::Error> for TlsError
+impl FrozenMemory
+impl HashAlg
+impl Hasher
+impl HwCodec
+impl HwDecoder
+impl LowMemoryMonitor
+impl MediaWriter
+impl Packet
+impl Presenter
+impl Process
+impl Program
+impl Rect
+impl Relax
+impl SandboxedProcess
+impl SharedMemory
+impl SingleInstance
+impl SurfaceProducer
+impl SurfaceView
+impl Texture
+impl TextureDesc
+impl TimeOffsets
+impl TlsError
+impl VertexFormat
+impl VideoDecoder
+impl VideoFormat
+impl VideoFrame
+impl VideoTexture
+impl Window
+impl fmt::Debug for Channel
+impl fmt::Display for CryptoError
+impl fmt::Display for IpcError
+impl fmt::Display for TlsError
+impl fmt::Display for TlsVersion
+impl std::error::Error for CryptoError
+impl std::error::Error for IpcError
+impl std::error::Error for TlsError
+impl std::fmt::Debug for SharedMemory
+impl std::fmt::Debug for Window
+impl<S: Read + Write> Read for TlsStream<S>
+impl<S: Read + Write> TlsStream<S>
+impl<S: Read + Write> Write for TlsStream<S>
+impl<S> fmt::Debug for TlsStream<S>
+ipc: use channel::{AsyncChannel, Channel, IpcError, Limits}
+ipc: use shm::{FrozenMemory, SharedAccess, SharedHandle, SharedMemory}
+ipc::channel: IpcError::Broken
+ipc::channel: IpcError::Closed
+ipc::channel: IpcError::Disconnected
+ipc::channel: IpcError::Io(io::Error)
+ipc::channel: IpcError::QueueFull
+ipc::channel: IpcError::TimedOut
+ipc::channel: IpcError::TooLarge { len: usize, max: usize }
+ipc::channel: IpcError::Truncated
+ipc::channel: Limits.max_message: usize
+ipc::channel: Limits.max_queued_bytes: usize
+ipc::channel: Limits.read_timeout: Option<Duration>
+ipc::channel: Limits.write_timeout: Option<Duration>
+ipc::channel: enum IpcError
+ipc::channel: struct AsyncChannel
+ipc::channel: struct Channel
+ipc::channel: struct Limits
+ipc::shm: SharedAccess::ReadOnly
+ipc::shm: SharedAccess::ReadWrite
+ipc::shm: enum SharedAccess
+ipc::shm: struct FrozenMemory(SharedMemory)
+ipc::shm: struct SharedHandle(pub u64)
+ipc::shm: struct SharedMemory
+macro __simd_feature!
+macro __simd_fn_body!
+macro simd_fn!
+media: use com::{error_code, startup_steps}
+media: use mf::{ AudioChunk, AudioDecoder, Codec, ColorMatrix, Container, Demuxed, Demuxer, MAX_AUDIO_CHANNELS, MAX_VIDEO_PIXELS, MAX_VIDEO_SIDE, Packet, PixelLayout, StreamInfo, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFormat, VideoFrame }
+media: use stream::ByteSource
+media: use writer::MediaWriter
+media::audio: fn device_lost(e: &io::Error) -> bool
+media::audio: struct AudioOutput
+media::com: fn error_code(e: &io::Error) -> u32
+media::com: fn startup_steps() -> Vec<(&'static str, String)>
+media::mf: AudioChunk.frames: usize
+media::mf: AudioChunk.time: i64
+media::mf: Codec::Aac
+media::mf: Codec::Av1
+media::mf: Codec::Flac
+media::mf: Codec::H264
+media::mf: Codec::Hevc
+media::mf: Codec::Mp3
+media::mf: Codec::Opus
+media::mf: Codec::Pcm
+media::mf: Codec::PcmFloat
+media::mf: Codec::Unknown
+media::mf: Codec::Vorbis
+media::mf: Codec::Vp8
+media::mf: Codec::Vp9
+media::mf: ColorMatrix::Bt2020
+media::mf: ColorMatrix::Bt601
+media::mf: ColorMatrix::Bt709
+media::mf: Container::Adts
+media::mf: Container::Flac
+media::mf: Container::Mp3
+media::mf: Container::Mp4
+media::mf: Container::Wav
+media::mf: Container::WebM
+media::mf: Demuxed::FormatChanged(u32)
+media::mf: Demuxed::Gap
+media::mf: Demuxed::Packet(Packet)
+media::mf: Demuxed::StreamEnd(u32)
+media::mf: Packet.keyframe: bool
+media::mf: Packet.stream: u32
+media::mf: Packet.time: i64
+media::mf: PixelLayout::I420
+media::mf: PixelLayout::Nv12
+media::mf: PixelLayout::Yv12
+media::mf: StreamInfo.channels: u32
+media::mf: StreamInfo.codec: Codec
+media::mf: StreamInfo.height: u32
+media::mf: StreamInfo.index: u32
+media::mf: StreamInfo.kind: StreamKind
+media::mf: StreamInfo.sample_rate: u32
+media::mf: StreamInfo.width: u32
+media::mf: StreamKind::Audio
+media::mf: StreamKind::Other
+media::mf: StreamKind::Video
+media::mf: VideoFormat.coded_height: u32
+media::mf: VideoFormat.coded_width: u32
+media::mf: VideoFormat.crop_x: u32
+media::mf: VideoFormat.crop_y: u32
+media::mf: VideoFormat.full_range: bool
+media::mf: VideoFormat.height: u32
+media::mf: VideoFormat.layout: PixelLayout
+media::mf: VideoFormat.matrix: ColorMatrix
+media::mf: VideoFormat.par: (u32, u32)
+media::mf: VideoFormat.stride: u32
+media::mf: VideoFormat.width: u32
+media::mf: VideoFrame.duration: i64
+media::mf: VideoFrame.format: VideoFormat
+media::mf: VideoFrame.time: i64
+media::mf: const MAX_AUDIO_CHANNELS: u32
+media::mf: const MAX_VIDEO_PIXELS: u64
+media::mf: const MAX_VIDEO_SIDE: u32
+media::mf: const TICKS_PER_SECOND: i64
+media::mf: enum Codec
+media::mf: enum ColorMatrix
+media::mf: enum Container
+media::mf: enum Demuxed
+media::mf: enum PixelLayout
+media::mf: enum StreamKind
+media::mf: struct AudioChunk
+media::mf: struct AudioDecoder
+media::mf: struct Demuxer
+media::mf: struct Packet
+media::mf: struct StreamInfo
+media::mf: struct VideoDecoder
+media::mf: struct VideoFormat
+media::mf: struct VideoFrame
+media::stream: ByteSource: fn is_empty(&self) -> bool
+media::stream: ByteSource: fn len(&self) -> Option<u64>
+media::stream: ByteSource: fn read_at(&self, pos: u64, buf: &mut [u8]) -> io::Result<usize>
+media::stream: ByteSource: fn read_ready(&self, pos: u64, buf: &mut [u8]) -> Option<usize>
+media::stream: ByteSource: fn seekable(&self) -> bool
+media::stream: trait ByteSource: Send + Sync + 'static
+media::writer: struct MediaWriter
+mod crypto
+mod gpu
+mod gpu::gl
+mod ipc
+mod media
+mod media::audio
+mod process
+mod sandbox
+mod simd
+mod system
+mod time
+mod tls
+mod window
+mod window::clipboard
+mod window::dialog
+process: MemoryUsage.peak_working_set: u64
+process: MemoryUsage.private_bytes: u64
+process: MemoryUsage.working_set: u64
+process: ProcessAccess::Manage
+process: ProcessAccess::QueryAndRead
+process: ProcessAccess::QueryLimited
+process: enum ProcessAccess
+process: fn cpu_cycles(process: BorrowedHandle<'_>) -> io::Result<u64>
+process: fn cpu_time(process: BorrowedHandle<'_>) -> io::Result<std::time::Duration>
+process: fn current_cpu_time() -> io::Result<std::time::Duration>
+process: fn current_memory_usage() -> io::Result<MemoryUsage>
+process: fn current_pid() -> u32
+process: fn current_process() -> BorrowedHandle<'static>
+process: fn current_thread_cpu_time() -> io::Result<std::time::Duration>
+process: fn cycles_per_second() -> io::Result<f64>
+process: fn lower_current_thread() -> io::Result<()>
+process: fn memory_usage(process: BorrowedHandle<'_>) -> io::Result<MemoryUsage>
+process: fn priority_class(process: BorrowedHandle<'_>) -> io::Result<u32>
+process: fn raise_current_thread() -> io::Result<()>
+process: fn set_background(process: BorrowedHandle<'_>, background: bool) -> io::Result<()>
+process: fn set_realtime_media(process: BorrowedHandle<'_>) -> io::Result<()>
+process: fn system_busy_time() -> io::Result<std::time::Duration>
+process: struct MemoryUsage
+process: struct Process
+sandbox: MediaProfile::Extensions
+sandbox: MediaProfile::Strict
+sandbox: Relax.capabilities: Vec<String>
+sandbox: Relax.dynamic_code: bool
+sandbox: Relax.non_microsoft_binaries: bool
+sandbox: Relax.unrestricted_token: bool
+sandbox: Relax.win32k: bool
+sandbox: SandboxConfig.app_container: String
+sandbox: SandboxConfig.args: Vec<OsString>
+sandbox: SandboxConfig.env: Vec<(OsString, OsString)>
+sandbox: SandboxConfig.less_privileged: bool
+sandbox: SandboxConfig.limits: Limits
+sandbox: SandboxConfig.memory_limit: usize
+sandbox: SandboxConfig.relax: Relax
+sandbox: SandboxStatus.app_container: bool
+sandbox: SandboxStatus.cfg: bool
+sandbox: SandboxStatus.child_processes_blocked: bool
+sandbox: SandboxStatus.dynamic_code_prohibited: bool
+sandbox: SandboxStatus.extension_points_disabled: bool
+sandbox: SandboxStatus.font_loading_disabled: bool
+sandbox: SandboxStatus.force_relocate_images: bool
+sandbox: SandboxStatus.high_entropy_aslr: bool
+sandbox: SandboxStatus.in_job: bool
+sandbox: SandboxStatus.integrity_rid: u32
+sandbox: SandboxStatus.microsoft_signed_only: bool
+sandbox: SandboxStatus.no_low_label_images: bool
+sandbox: SandboxStatus.no_remote_images: bool
+sandbox: SandboxStatus.prefer_system32: bool
+sandbox: SandboxStatus.quiet_errors: bool
+sandbox: SandboxStatus.restricted_token: bool
+sandbox: SandboxStatus.strict_handle_checks: bool
+sandbox: SandboxStatus.win32k_disabled: bool
+sandbox: const QUIET_ERROR_MODE: u32
+sandbox: enum MediaProfile
+sandbox: fn can_read_registry(user_hive: bool) -> bool
+sandbox: fn child_channel(limits: Limits) -> io::Result<Channel>
+sandbox: fn current_status() -> io::Result<SandboxStatus>
+sandbox: fn gpu_config() -> SandboxConfig
+sandbox: fn is_sandboxed_child() -> bool
+sandbox: fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)>
+sandbox: fn media_config(profile: MediaProfile) -> SandboxConfig
+sandbox: fn quiet_errors()
+sandbox: fn try_load_system_dll(name: &str) -> io::Result<()>
+sandbox: fn verify_current() -> io::Result<SandboxStatus>
+sandbox: fn verify_current_gpu() -> io::Result<SandboxStatus>
+sandbox: fn verify_current_media(profile: MediaProfile) -> io::Result<SandboxStatus>
+sandbox: struct Relax
+sandbox: struct SandboxConfig
+sandbox: struct SandboxStatus
+sandbox: struct SandboxedProcess
+simd: fn chunk<T, const N: usize>(s: &[T], at: usize) -> Option<&[T; N]>
+simd: fn chunk_mut<T, const N: usize>(s: &mut [T], at: usize) -> Option<&mut [T; N]>
+simd: fn load128<T: Bits128>(a: &T) -> __m128i
+simd: fn load256<T: Bits256>(a: &T) -> __m256i
+simd: fn load64<T: Bits64>(a: &T) -> __m128i
+simd: fn load_f32x4(a: &[f32; 4]) -> __m128
+simd: fn load_f32x8(a: &[f32; 8]) -> __m256
+simd: fn store128<T: Bits128>(a: &mut T, v: __m128i)
+simd: fn store256<T: Bits256>(a: &mut T, v: __m256i)
+simd: fn store64<T: Bits64>(a: &mut T, v: __m128i)
+simd: fn store_f32x4(a: &mut [f32; 4], v: __m128)
+simd: fn store_f32x8(a: &mut [f32; 8], v: __m256)
+simd: trait Bits128: private::Sealed + Copy
+simd: trait Bits256: private::Sealed + Copy
+simd: trait Bits64: private::Sealed + Copy
+system: ExternalUrlError::ControlCharacter
+system: ExternalUrlError::Empty
+system: ExternalUrlError::ForbiddenScheme
+system: ExternalUrlError::NoScheme
+system: ExternalUrlError::TooLong
+system: MemoryStatus.available_physical: u64
+system: MemoryStatus.load_percent: u32
+system: MemoryStatus.total_physical: u64
+system: const MAX_EXTERNAL_URL: usize
+system: enum ExternalUrlError
+system: fn local_data_dir() -> io::Result<PathBuf>
+system: fn memory_status() -> io::Result<MemoryStatus>
+system: fn open_external(url: &str) -> io::Result<()>
+system: fn preferred_languages() -> io::Result<Vec<String>>
+system: fn prefers_dark_theme() -> bool
+system: fn system_directory() -> io::Result<PathBuf>
+system: fn validate_external_url(url: &str) -> Result<String, ExternalUrlError>
+system: fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()>
+system: struct LowMemoryMonitor
+system: struct MemoryStatus
+system: struct SingleInstance
+time: CivilTime.day: u8
+time: CivilTime.hour: u8
+time: CivilTime.millisecond: u16
+time: CivilTime.minute: u8
+time: CivilTime.month: u8
+time: CivilTime.second: u8
+time: CivilTime.weekday: u8
+time: CivilTime.year: i64
+time: LocalTime.offsets: TimeOffsets
+time: LocalTime.time: CivilTime
+time: TimeOffsets.dst_minutes: i32
+time: TimeOffsets.total_minutes: i32
+time: fn offsets_at(unix_ms: i64) -> io::Result<TimeOffsets>
+time: fn offsets_at_local(local_ms: i64) -> io::Result<TimeOffsets>
+time: fn utc_to_local(unix_ms: i64) -> io::Result<LocalTime>
+time: struct CivilTime
+time: struct LocalTime
+time: struct TimeOffsets
+tls: CertificateInfo.der: Vec<u8>
+tls: CertificateInfo.dns_names: Vec<String>
+tls: CertificateInfo.issuer: String
+tls: CertificateInfo.not_after: i64
+tls: CertificateInfo.not_before: i64
+tls: CertificateInfo.serial_hex: String
+tls: CertificateInfo.sha256: [u8; 32]
+tls: CertificateInfo.subject: String
+tls: ConnectionInfo.alpn: Option<Vec<u8>>, pub chain: Vec<CertificateInfo>, pub revocation_checked: bool,
+tls: ConnectionInfo.cipher_suite: String
+tls: ConnectionInfo.version: TlsVersion
+tls: TlsError::Expired(Option<Box<CertificateInfo>>), NameMismatch(Option<Box<CertificateInfo>>), UntrustedRoot(Option<Box<CertificateInfo>>), Revoked(Option<Box<CertificateInfo>>), InvalidCertificate { code: u32, cert: Option<Box<CertificateInfo>> }, Handshake(u32), Io(io::Error), Protocol(&'static str),
+tls: TlsVersion::Other(u32)
+tls: TlsVersion::Tls12
+tls: TlsVersion::Tls13
+tls: enum TlsError
+tls: enum TlsVersion
+tls: struct CertificateInfo
+tls: struct ConnectionInfo
+tls: struct TlsStream<S>
+unsafe impl Send for Hasher
+unsafe impl Send for SharedMemory
+unsafe impl Sync for SharedMemory
+window: fn prefers_reduced_motion() -> bool
+window: fn visible_window_titles(patterns: &[&str]) -> io::Result<Vec<String>>
+window: fn wait_for_vblank() -> io::Result<()>
+window: fn wheel_scroll_lines() -> u32
+window: struct EventLoop
+window: struct EventLoopProxy
+window: struct Window
+window: use types::*
+window::clipboard: const MAX_CLIPBOARD_BYTES: usize
+window::clipboard: const MAX_IMAGE_SIDE: u32
+window::clipboard: fn build_cf_html(fragment: &str) -> Vec<u8>
+window::clipboard: fn clear() -> io::Result<()>
+window::clipboard: fn dib_to_image(d: &[u8]) -> Option<Image>
+window::clipboard: fn get_html() -> io::Result<Option<String>>
+window::clipboard: fn get_image() -> io::Result<Option<Image>>
+window::clipboard: fn get_text() -> io::Result<Option<String>>
+window::clipboard: fn image_to_dibv5(img: &Image) -> Option<Vec<u8>>
+window::clipboard: fn parse_cf_html(data: &[u8]) -> Option<String>
+window::clipboard: fn sequence_number() -> io::Result<u32>
+window::clipboard: fn set_html(fragment: &str, alt_text: Option<&str>) -> io::Result<()>
+window::clipboard: fn set_image(img: &Image) -> io::Result<()>
+window::clipboard: fn set_secret_text(text: &str) -> io::Result<u32>
+window::clipboard: fn set_text(text: &str) -> io::Result<()>
+window::dialog: FileFilter.name: String
+window::dialog: FileFilter.patterns: String
+window::dialog: fn open_files(owner: Option<&Window>, title: &str, filters: &[FileFilter], multiple: bool) -> io::Result<Vec<PathBuf>>
+window::dialog: fn pick_folder(owner: Option<&Window>, title: &str, initial: Option<&Path>) -> io::Result<Option<PathBuf>>
+window::dialog: fn save_file(owner: Option<&Window>, title: &str, filters: &[FileFilter], suggested_name: &str) -> io::Result<Option<PathBuf>>
+window::dialog: fn save_file_in(owner: Option<&Window>, title: &str, filters: &[FileFilter], suggested_name: &str, folder: Option<&Path>) -> io::Result<Option<PathBuf>>
+window::dialog: struct FileFilter
+window::types: Backdrop::Acrylic
+window::types: Backdrop::Mica
+window::types: Backdrop::MicaAlt
+window::types: Backdrop::None
+window::types: Cursor::Arrow
+window::types: Cursor::Crosshair
+window::types: Cursor::Hand
+window::types: Cursor::Help
+window::types: Cursor::Hidden
+window::types: Cursor::Move
+window::types: Cursor::NotAllowed
+window::types: Cursor::Progress
+window::types: Cursor::ResizeEW
+window::types: Cursor::ResizeNESW
+window::types: Cursor::ResizeNS
+window::types: Cursor::ResizeNWSE
+window::types: Cursor::Text
+window::types: Cursor::Wait
+window::types: Event::Timer(TimerId)
+window::types: Event::Wake
+window::types: Event::Window { id: WindowId, event: WindowEvent }
+window::types: Frame.height: u32
+window::types: Frame.pixels: &'a [u32]
+window::types: Frame.stride: usize
+window::types: Frame.width: u32
+window::types: FrameOptions.backdrop: Backdrop
+window::types: FrameOptions.border_color: Option<u32>
+window::types: FrameOptions.caption_color: Option<u32>
+window::types: FrameOptions.dark: Option<bool>
+window::types: HitArea::Border
+window::types: HitArea::Caption
+window::types: HitArea::Client
+window::types: HitArea::Close
+window::types: HitArea::Maximize
+window::types: HitArea::Minimize
+window::types: HitTestConfig.caption_height: i32
+window::types: HitTestConfig.regions: Vec<(Rect, HitArea)>
+window::types: Image.height: u32
+window::types: Image.pixels: Vec<u32>
+window::types: Image.width: u32
+window::types: KeyEvent.extended: bool
+window::types: KeyEvent.key: u16
+window::types: KeyEvent.mods: Modifiers
+window::types: KeyEvent.pressed: bool
+window::types: KeyEvent.repeat: bool
+window::types: KeyEvent.scancode: u16
+window::types: Modifiers.alt: bool
+window::types: Modifiers.ctrl: bool
+window::types: Modifiers.shift: bool
+window::types: Modifiers.win: bool
+window::types: MouseButton::Back
+window::types: MouseButton::Forward
+window::types: MouseButton::Left
+window::types: MouseButton::Middle
+window::types: MouseButton::Right
+window::types: Rect.height: i32
+window::types: Rect.width: i32
+window::types: Rect.x: i32
+window::types: Rect.y: i32
+window::types: SizeState::Fullscreen
+window::types: SizeState::Maximized
+window::types: SizeState::Minimized
+window::types: SizeState::Normal
+window::types: WindowAttributes.accept_files: bool
+window::types: WindowAttributes.activate: bool
+window::types: WindowAttributes.background: u32
+window::types: WindowAttributes.frame: FrameOptions
+window::types: WindowAttributes.min_size: (u32, u32)
+window::types: WindowAttributes.position: Option<(i32, i32)>
+window::types: WindowAttributes.size: (u32, u32)
+window::types: WindowAttributes.title: String
+window::types: WindowAttributes.visible: bool
+window::types: WindowEvent::Activated(bool)
+window::types: WindowEvent::CloseRequested
+window::types: WindowEvent::DroppedFiles { paths: Vec<PathBuf>, x: i32, y: i32 }
+window::types: WindowEvent::Focused(bool)
+window::types: WindowEvent::ImeCommit(String)
+window::types: WindowEvent::ImeEnd
+window::types: WindowEvent::ImePreedit { text: String, cursor: Option<usize> }
+window::types: WindowEvent::ImeStart
+window::types: WindowEvent::Key(KeyEvent)
+window::types: WindowEvent::MouseDown { button: MouseButton, x: i32, y: i32, area: HitArea, clicks: u32, mods: Modifiers }
+window::types: WindowEvent::MouseLeave
+window::types: WindowEvent::MouseMove { x: i32, y: i32, area: HitArea, mods: Modifiers }
+window::types: WindowEvent::MouseUp { button: MouseButton, x: i32, y: i32, area: HitArea, mods: Modifiers }
+window::types: WindowEvent::MoveSizeEnded
+window::types: WindowEvent::MoveSizeStarted
+window::types: WindowEvent::Moved { x: i32, y: i32 }
+window::types: WindowEvent::RedrawRequested
+window::types: WindowEvent::Resized { width: u32, height: u32, state: SizeState }
+window::types: WindowEvent::ScaleChanged { dpi: u32 }
+window::types: WindowEvent::Text(String)
+window::types: WindowEvent::ThemeChanged { dark: bool }
+window::types: WindowEvent::Wheel { x: i32, y: i32, delta_x: f32, delta_y: f32, precise: bool, mods: Modifiers }
+window::types: const MAX_HIT_REGIONS: usize
+window::types: const MAX_SURFACE_SIDE: u32
+window::types: const MIN_TIMER: Duration
+window::types: enum Backdrop
+window::types: enum Cursor
+window::types: enum Event
+window::types: enum HitArea
+window::types: enum MouseButton
+window::types: enum SizeState
+window::types: enum WindowEvent
+window::types: struct Frame<'a>
+window::types: struct FrameOptions
+window::types: struct HitTestConfig
+window::types: struct Image
+window::types: struct KeyEvent
+window::types: struct Modifiers
+window::types: struct Rect
+window::types: struct TimerId(pub(crate) usize)
+window::types: struct WindowAttributes
+window::types: struct WindowId(pub(crate) usize)

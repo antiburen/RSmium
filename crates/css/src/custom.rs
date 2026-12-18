@@ -89,6 +89,58 @@ impl CustomMap {
     fn is_empty(&self) -> bool {
         self.parent.is_none() && self.own.is_empty()
     }
+
+    /// Variables ([`var_hash`], ordenadas) con distinto valor en los dos mapas.
+    pub(crate) fn changed_vars(&self, o: &CustomMap) -> Vec<u32> {
+        let mut out: Vec<u32> = self.names().into_iter().chain(o.names()).filter(|n| self.get(n) != o.get(n)).map(|n| var_hash(&n)).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// Resumen de 32 bits del nombre de una variable.
+pub(crate) fn var_hash(name: &str) -> u32 {
+    name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
+/// Variables heredadas de las que depende un estilo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum VarRefs {
+    #[default]
+    None,
+    /// Declara propiedades personalizadas, o usa `env()`: depende de todas.
+    All,
+    /// Estas ([`var_hash`], ordenadas).
+    Some(Rc<[u32]>),
+}
+
+impl VarRefs {
+    pub(crate) fn from_hashes(mut v: Vec<u32>) -> Self {
+        if v.is_empty() {
+            return VarRefs::None;
+        }
+        v.sort_unstable();
+        v.dedup();
+        VarRefs::Some(v.into())
+    }
+
+    pub(crate) fn union(&self, o: &VarRefs) -> VarRefs {
+        match (self, o) {
+            (VarRefs::All, _) | (_, VarRefs::All) => VarRefs::All,
+            (VarRefs::None, x) | (x, VarRefs::None) => x.clone(),
+            (VarRefs::Some(a), VarRefs::Some(b)) => VarRefs::from_hashes(a.iter().chain(b.iter()).copied().collect()),
+        }
+    }
+
+    /// Usa alguna de `changed` (ordenadas).
+    pub(crate) fn intersects(&self, changed: &[u32]) -> bool {
+        match self {
+            VarRefs::None => false,
+            VarRefs::All => !changed.is_empty(),
+            VarRefs::Some(a) => a.iter().any(|h| changed.binary_search(h).is_ok()),
+        }
+    }
 }
 
 /// Valores de `env()`. No se exponen datos del dispositivo: las zonas seguras son nulas.

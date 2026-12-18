@@ -149,6 +149,8 @@ pub struct Shared {
     pub closed: Vec<ClosedTab>,
     pub next_id: u64,
     pub scale_override: Option<f32>,
+    /// Lo ultimo que se anuncio de HEVC por hardware.
+    pub gpu_hevc: bool,
     pub clipboard: bool,
     pub test: bool,
     pub window_size: Option<(u32, u32)>,
@@ -230,6 +232,10 @@ fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig 
     let mut c = crate::host::gpu::GpuConfig { enabled: !opts.no_gpu && crate::host::scripts::gpu_enabled(&profile.settings.permissions), ..Default::default() };
     if opts.test_script.is_some() {
         if let Some(v) = opts.gpu_test.clone().or_else(|| std::env::var(crate::gpu::ENV_TEST).ok()) {
+            // Los arranques lentos de prueba duran segundos: el plazo sin avanzar, tambien.
+            if v == "lento" || v == "dormido" {
+                c.start_stall = Some(Duration::from_secs(2));
+            }
             c.launch_env.push((crate::gpu::ENV_TEST.into(), v.into()));
         }
         let env_block = std::env::var("RSM_GPU_BLOQUEO").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok());
@@ -307,6 +313,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
+        gpu_hevc: false,
         clipboard: !test,
         test,
         window_size: opts.window_size,
@@ -373,6 +380,11 @@ impl App {
         match ev {
             Event::Window { id, event } => {
                 let Some(w) = self.windows.iter().position(|x| x.win.id() == id) else { return };
+                // En modo de prueba solo cuenta el raton del guion: el del usuario puede estar
+                // encima de la ventana y moveria el puntero de la pagina a destiempo.
+                if self.test.as_ref().is_some_and(|t| !t.mouse_allowed(&event)) {
+                    return;
+                }
                 self.window_event(el, w, event);
             }
             Event::Wake => self.pump(el),
@@ -473,6 +485,12 @@ impl App {
         // El video solo se decodifica en la GPU mientras una ventana normal la usa para presentar.
         let composing = self.windows.iter().any(|w| !w.incognito && w.gpu.is_some());
         self.s.procs.media.set_gpu_compositing(composing);
+        // Si cambia lo que decodifica el proceso de GPU, los renderers lo saben (canPlayType).
+        let hevc = self.s.procs.gpu.dxva_hevc();
+        if self.s.gpu_hevc != hevc {
+            self.s.gpu_hevc = hevc;
+            self.s.procs.media.refresh_formats();
+        }
         // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU.
         let shown: Vec<(rsm_protocol::PageId, rsm_protocol::PlayerId)> = self
             .windows

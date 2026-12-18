@@ -1,0 +1,52 @@
+# Capas de la arquitectura y presupuestos de lineas. Lo comprueba `cargo x comprobar`.
+#
+# `crate <nombre> <capa> <dependencias permitidas...>`: una dependencia normal solo puede ir a un crate
+# de una capa inferior que este en su lista; `dev:x` permite `x` solo en pruebas. Anadir una
+# dependencia es cambiar este archivo, y lo revisa el coordinador (vigilar-alcance lo senala).
+# Cargo ya impide los ciclos entre crates; esto impide que la arquitectura se erosione.
+
+# Capa 0: sin dependencias del workspace.
+crate rsm-sys        0
+crate rsm-codec      0
+crate rsm-url        0
+crate rsm-dom        0
+crate rsm-js         0
+crate rsm-media      0
+crate rsm-protocol   0
+crate rsm-webgl      0  dev:rsm-sys
+crate rsm-codecs     1  rsm-sys dev:rsm-media
+crate rsm-xtask      0
+
+# Capa 1: red, analizadores y decodificadores.
+crate rsm-net        1  rsm-sys rsm-codec rsm-url
+crate rsm-html       1  rsm-dom
+crate rsm-css        1  rsm-dom
+crate rsm-image      1  rsm-codec
+crate rsm-idb        1  rsm-codec
+crate rsm-text       1  rsm-codec
+crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
+
+# Capa 2: pintura, layout y API web.
+crate rsm-gfx        2  rsm-text
+crate rsm-layout     2  rsm-dom rsm-css rsm-text
+crate rsm-webapi     2  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys
+
+# Capa 3: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
+crate rsm-engine     3  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
+
+# Capa 4: la aplicacion.
+crate rsmium         4  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb dev:rsmium
+
+# Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.
+# Un modulo es el de primer nivel con sus submodulos (`rsm-js/builtins`).
+lineas-crate   25000
+lineas-modulo   6000
+
+# Excepciones: `excepcion <crate[/modulo]> <limite> <caduca AAAA-MM-DD> <motivo>`. Al caducar, error.
+excepcion rsm-webapi           45000  2027-06-30  division propuesta en docs/DIVISION-DE-CRATES.md
+excepcion rsm-js               40000  2027-06-30  division propuesta en docs/DIVISION-DE-CRATES.md
+excepcion rsm-js/builtins       9500  2027-06-30  partir por familias de builtins al dividir rsm-js
+excepcion rsmium/host           8500  2027-06-30  rsm-host en docs/DIVISION-DE-CRATES.md
+excepcion rsmium/app            8500  2027-06-30  interfaz y orquestacion; partir con rsmium
+excepcion rsm-webgl/glsl        8000  2027-06-30  compilador GLSL propio; candidato a crate aparte
+excepcion rsmium               27000  2027-03-31  partir mediaproc, renderer y host (docs/DIVISION-DE-CRATES.md) antes de esa fecha

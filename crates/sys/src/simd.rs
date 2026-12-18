@@ -16,6 +16,12 @@
 //!
 //! Dentro de una funcion declarada con [`simd_fn!`] las intrinsecas de valor de
 //! `std::arch::x86_64` (sumas, multiplicaciones, barajados...) ya son seguras.
+//!
+//! **Rendimiento:** en el cuerpo, mejor bucles con indices (`for i in a..b`) y `macro_rules!`
+//! locales que cierres y adaptadores de iteradores (`iter().enumerate().take()`, `step_by`,
+//! `array::map`...). Esas funciones genericas se compilan sin la caracteristica y a menudo no se
+//! integran en la funcion acelerada: cada vector pasa entonces por memoria y el nucleo se llena
+//! de llamadas y de accesos a la pila (en el filtro de bucle de VP9 costaba mas del doble).
 
 // Clippy toma las funciones seguras con `#[target_feature]` por `unsafe fn`: no lo son; solo
 // exigen que quien llama tenga la caracteristica, y eso lo comprueba el compilador.
@@ -94,7 +100,7 @@ macro_rules! __simd_feature {
 /// Declara una funcion acelerada con SIMD y su envoltorio seguro.
 ///
 /// ```
-/// #![deny(unsafe_code)]
+/// #![forbid(unsafe_code)]
 /// use rsm_sys::simd::{self, Avx2};
 /// use std::arch::x86_64::*;
 ///
@@ -120,7 +126,7 @@ macro_rules! __simd_feature {
 /// Un `unsafe` escrito en el cuerpo se rechaza igual que en cualquier otro sitio:
 ///
 /// ```compile_fail
-/// #![deny(unsafe_code)]
+/// #![forbid(unsafe_code)]
 /// use rsm_sys::simd::Ssse3;
 /// use std::arch::x86_64::*;
 ///
@@ -169,7 +175,8 @@ macro_rules! __simd_fn_body {
             // primer argumento solo lo construye `detect()` tras comprobarla (su campo es
             // privado de `rsm_sys::simd`). Los argumentos son variables ya evaluadas: dentro de
             // este bloque no hay codigo del usuario.
-            #[allow(unsafe_code)]
+            // Sin `#[allow(unsafe_code)]`: el lint no se aplica a lo que expande una macro de otro
+            // crate, y un `allow` chocaria con `#![forbid(unsafe_code)]` en quien la usa.
             unsafe { inner $(::<$($g),+>)? ($($arg),*) }
         }
     };

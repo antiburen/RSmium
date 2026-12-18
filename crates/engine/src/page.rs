@@ -695,6 +695,11 @@ impl Page {
 
     // --- Consultas, para pruebas y diagnostico ---
 
+    /// Pasadas de layout del documento actual.
+    pub fn layout_passes(&self) -> u64 {
+        self.doc.as_ref().map_or(0, |d| d.view.layout_passes)
+    }
+
     /// No queda trabajo en otros hilos cuyo resultado cambie lo pintado.
     pub fn idle(&self) -> bool {
         self.doc.as_ref().is_none_or(|d| d.parsed && !d.busy() && !d.view.shared.images.borrow().decoding())
@@ -891,7 +896,12 @@ impl Doc {
             DocKind::Image => {
                 let mut key = self.url.clone();
                 key.set_fragment(None);
-                self.view.shared.images.borrow_mut().add(&Rc::from(key.as_str()), false);
+                let k: Rc<str> = Rc::from(key.as_str());
+                let mut images = self.view.shared.images.borrow_mut();
+                images.add(&k, false);
+                // Es la respuesta del propio documento: de su origen.
+                images.set_opaque(&k, false);
+                drop(images);
                 let mut html = String::from("<!DOCTYPE html><html style=\"height:100%\"><head><title>");
                 escape(&name, &mut html);
                 html.push_str("</title></head><body style=\"margin:0;height:100%;background:#0e0e0e;display:flex;align-items:center;justify-content:center\"><img style=\"max-width:100%;max-height:100%;background:#fff\" src=\"");

@@ -633,6 +633,24 @@ if (location.pathname === '/marco') {
 }
 </script>"#;
 
+/// Dibuja un video de otro origen (en la GPU) en un lienzo de 300x300 que se ve en la pagina y
+/// comprueba que queda contaminado; el video, pequeno y aparte.
+const PAINT_PAGE: &str = r#"<!doctype html><body style="margin:0;background:#fff"><canvas id=c width=300 height=300 style="display:block"></canvas><video id=v muted loop autoplay width=32 height=32 style="position:absolute;left:400px;top:0"></video><script>
+const v = document.getElementById('v');
+v.src = 'http://127.0.0.1:' + location.hash.slice(1) + '/v.mp4';
+const x = document.getElementById('c').getContext('2d');
+let n = 0;
+const step = () => {
+  if (v.readyState >= 2 && v.currentTime > 0.3) {
+    x.drawImage(v, 0, 0, 300, 300);
+    let r; try { x.getImageData(0, 0, 1, 1); r = 'lee'; } catch (e) { r = e.name; }
+    if (++n === 30) document.title = 'pinta:' + r;
+  }
+  requestAnimationFrame(step);
+};
+requestAnimationFrame(step);
+</script>"#;
+
 /// GIF de 1x1.
 const GIF: &[u8] = &[
     0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 0xff, 0, 0, 0, 0, 0, 0x21, 0xf9, 4, 0, 0, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44,
@@ -667,6 +685,7 @@ fn origin_servers(video: Vec<u8>) -> (u16, u16) {
                     let (ct, body): (&str, &[u8]) = match path.as_str() {
                         "/v.mp4" => ("video/mp4", &video[..]),
                         "/i.gif" => ("image/gif", GIF),
+                        "/pinta" => ("text/html; charset=utf-8", PAINT_PAGE.as_bytes()),
                         p if p.starts_with("/redir.") => {
                             let h = format!(
                                 "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{b}/{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -725,6 +744,31 @@ fn origin_rules(tag: &str, mode: Option<&str>) {
     let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
     let on_gpu = !gpu.contains("videos_gpu 0");
     assert_eq!(on_gpu, mode.is_none(), "{tag}: {gpu}");
+}
+
+/// Un video de otro origen decodificado en la GPU se dibuja en un lienzo 2D (como por software y
+/// en Chrome) y lo deja contaminado.
+#[test]
+fn cross_origin_gpu_video_draws_and_taints() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let (a, b) = origin_servers(quadrants_clip("pinta"));
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{a}/pinta#{b}\nesperar_carga\nesperar_titulo pinta: 60\ntitulo titulos.txt\ngpu gpu.txt\ncapturar pinta.png\nsalir\n"
+    );
+    let o = run("pinta", &s, None, false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles().first().map(String::as_str), Some("pinta:SecurityError"));
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert!(gpu.contains("videos_gpu 1"), "{gpu}");
+    // El cuadrante rojo del lienzo (150x150) se ve; el video (32x32) aporta como mucho 16x16.
+    let red = o.red_pixels("pinta.png");
+    assert!(red > 100 * 100, "rojos: {red}");
 }
 
 #[test]

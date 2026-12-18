@@ -47,6 +47,20 @@ fn antihuellas() {
     );
 }
 
+/// apple.com/iphone se quedaba en blanco: sus scripts escuchan `screen.orientation`.
+#[test]
+fn orientacion_de_pantalla() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const o = screen.orientation; eq(o, screen.orientation); eq(o instanceof ScreenOrientation, true); eq(o instanceof EventTarget, true);
+        eq(o.type, screen.width >= screen.height ? 'landscape-primary' : 'portrait-primary'); eq(o.angle, 0);
+        o.addEventListener('change', () => {}); eq(o.onchange, null); eq(typeof o.unlock(), 'undefined'); eq(o.lock('portrait') instanceof Promise, true);
+        "#,
+    );
+}
+
 #[test]
 fn utilidades_globales() {
     let (mut w, sh) = window();

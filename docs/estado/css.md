@@ -4,6 +4,19 @@
 
 Cifras con 50 000 elementos y 5 000 reglas: primer cálculo 400 ms, cambio de clase en un elemento menos de 0,1 ms,
 777 bytes de estilo por elemento. `:visited` solo afecta a colores de pintura y nunca es visible para los scripts.
+Las reglas se indexan por la clave más selectiva de su sujeto: entre varias clases, la que menos reglas comparten, y
+un elemento personalizado antes que una clase de más de 32 reglas. Así las hojas encapsuladas por clases (Polymer con
+Shady CSS, como YouTube: `.titulo.style-scope.ytd-video-renderer`) no hacen que cada elemento pruebe todas las reglas de
+su componente: con 20 componentes de 40 reglas, de 368 429 selectores probados a 9 029. Los candidatos ya no se ordenan.
+Una hoja de autor que se añade al final (sin capas) amplía la tabla de reglas en vez de rehacerla.
+
+Recálculo en paralelo (estudiado y descartado por ahora): el estilo va en el hilo principal, como en Blink. Repartir el
+emparejado de selectores entre hilos exigiría una tabla de átomos compartida (hoy es `thread_local` en `rsm-dom`), un
+`Document` sin `RefCell`, `Arc` en la tabla de reglas, los selectores y los bloques de declaraciones, y una foto `Sync` de
+los estados; la cascada, además, `ComputedStyle` en `Arc` en css, layout y engine. En YouTube el estilo es un 28 % de la
+tarea larga tras abrir un vídeo (el emparejado, un 60 % de eso): el techo sería un 12-20 % de esa tarea, con el riesgo
+de ralentizar el caso de un solo hilo. Lo que ya podía ir fuera del hilo principal (forma del texto, imágenes, pintado)
+no llega al 1 % de su tiempo.
 
 No soportado o pendiente:
 - `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
@@ -28,6 +41,16 @@ No soportado o pendiente:
   hermano contiguo (`+`, `:first-child`, `:last-child`, `:only-child`), a ese hermano y, de su subárbol, a los que
   pueden ser sujeto. Recalculan todo: hojas con capas, importaciones, anidamiento o `:has()`, y reglas cuyo sujeto no
   exige nombre (`*`) cuando cambia algo de lo que dependen.
+- Si a un elemento solo le cambian variables (`--x`) o `visibility`/`pointer-events`, sus descendientes que no usan
+  esas variables (con `var()`, por nombre) ni declaran esas propiedades las copian sin pasar por la cascada; los que
+  declaran variables propias rehacen solo su mapa, y los que piden con `inherit` algo que no se hereda tambien las
+  copian si al padre no le cambio nada mas. Las dependencias de hermanos dentro de un `:has()` las atienden sus anclas. Un `:has()` fuera
+  del sujeto (`body:has(.x) .item`) y los cambios entre hermanos que bajan (`.a ~ .b .c`) recalculan del subárbol
+  solo a los posibles sujetos; con un sujeto sin nombre tras un `:has()` (`.b > *`), el subárbol del compuesto de su
+  izquierda. Cambiar un atributo, clase o id de un elemento que no puede cumplir el compuesto del
+  `:has()` que lo pide (`:has(.precio[style])` y el `style` de otro elemento) no busca anclas. Si el sujeto no tiene nombre tras una dependencia de
+  hermanos (`.card:first-child .t + *`), se recalculan los que siguen a un `.t` (o el subárbol de los `.t` con `>` o
+  descendiente); los sujetos de esos subárboles se buscan una vez por pasada.
 - Insertar o quitar texto solo afecta a `:has()` si hay `:empty` dentro de él. Si a un elemento solo le cambia lo que
   no se hereda, de sus hijos se recalculan los que lo piden con `inherit`.
 - En árboles de profundidad extrema, los selectores con búsquedas largas dejan de coincidir al agotar su presupuesto.

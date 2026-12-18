@@ -217,3 +217,64 @@ fn gc_de_componentes() {
     let after = w.node_count();
     assert!(after < base + 100, "nodos retenidos: {base} -> {after}");
 }
+
+#[test]
+fn propiedades_asignadas_antes_de_la_mejora() {
+    // Patron de Lit y Stencil: una propiedad puesta antes de definir el elemento queda como
+    // propia y se recupera al conectarse; el orden de las reacciones es el del estandar.
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<x-cal month-date="2026-12"></x-cal>';
+        const el = document.querySelector('x-cal');
+        el.fecha = 'previa';
+        const log = [];
+        customElements.define('x-cal', class extends HTMLElement {
+            static get observedAttributes() { return ['month-date']; }
+            constructor() { super(); log.push('ctor:' + this.hasOwnProperty('fecha')); }
+            get fecha() { return this._f; }
+            set fecha(v) { log.push('set:' + v); this._f = v; }
+            attributeChangedCallback(n, o, v) { log.push('attr:' + n + '=' + v + ':' + o); }
+            connectedCallback() {
+                if (this.hasOwnProperty('fecha')) { const v = this.fecha; delete this.fecha; this.fecha = v; }
+                log.push('conn:' + this.fecha);
+            }
+        });
+        eq(log.join(','), 'ctor:true,attr:month-date=2026-12:null,set:previa,conn:previa');
+        eq(el instanceof customElements.get('x-cal'), true);
+        "#,
+    );
+}
+
+/// El clon de algo del contenido de un `<template>` es del documento inerte de la plantilla: sus
+/// elementos personalizados no se construyen hasta entrar en el documento. `importNode` al
+/// documento si los mejora al momento. Es el orden de Chrome; antes se construian ya al clonar
+/// (Polymer recibia `attributeChangedCallback` con los enlaces `[[...]]` sin resolver).
+#[test]
+fn clones_of_template_contents_are_not_upgraded_until_connected() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        window.log = [];
+        customElements.define('x-plantilla', class extends HTMLElement {
+          static get observedAttributes() { return ['data']; }
+          constructor() { super(); log.push('ctor'); }
+          attributeChangedCallback(n, o, v) { log.push('attr ' + v); }
+          connectedCallback() { log.push('conn'); }
+        });
+        const t = document.createElement('template');
+        t.innerHTML = '<x-plantilla data="[[data]]"></x-plantilla>';
+        log.push('innerHTML');
+        const c = t.content.cloneNode(true);
+        log.push('clon');
+        const i = document.importNode(t.content, true);
+        log.push('import');
+        document.body.appendChild(i);
+        log.push('append');
+        document.body.appendChild(c);
+        eq(log.join(' | '), 'innerHTML | clon | ctor | attr [[data]] | import | conn | append | ctor | attr [[data]] | conn');
+        "#,
+    );
+}

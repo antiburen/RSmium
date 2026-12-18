@@ -121,9 +121,14 @@ y ritmo acotado (las órdenes de un cliente se procesan en orden y con cola de t
 
 - **No arranca, o el dispositivo no se crea** (sin GPU, controlador en la lista de bloqueo, adaptador de software):
   todo sigue como hoy (GDI y decodificación por software). WARP **no** se usa como alternativa: gasta más CPU que GDI.
-- **Se cuelga**: el navegador le manda un latido con cada fotograma; sin respuesta en 2 s lo mata y vuelve a GDI con la
-  última imagen que tiene en memoria compartida (la página nunca deja de pintarse en CPU, así que no hay nada que
-  recuperar). Los reproductores DXVA pasan a software desde el último fotograma clave.
+- **Arranca despacio**: mientras el proceso siga vivo y gastando CPU no cuenta como caída (con el equipo saturado o el
+  antivirus revisando el binario puede tardar decenas de segundos). Si en 15 s no avanza nada (ni mensajes ni tiempo de
+  CPU), o pasa de 180 s en total, sí cuenta. Mientras tanto, GDI.
+- **Se cuelga**: el navegador le manda un latido cada segundo; sin respuesta en 10 s (como el vigilante de Chrome: con
+  el equipo saturado un proceso sano puede tardar segundos en tener turno, y cada falsa caída acerca la GPU a quedar
+  desactivada) lo mata y relanza. La interfaz no espera ese plazo: cada fotograma espera como mucho 300 ms a que se
+  suba, y si no, la ventana vuelve a GDI en el acto con la imagen que tiene en memoria compartida (la página nunca deja
+  de pintarse en CPU, así que no hay nada que recuperar). Los reproductores DXVA pasan a software desde el último fotograma clave.
 - **Se cae o pierde el dispositivo** (`removed_reason`, reinicio del controlador): se relanza. Tres caídas en 5 min
   desactivan la GPU hasta reiniciar el navegador, como Chrome.
 - **Lista de bloqueo** de controladores, propia y mínima (fabricante, dispositivo, versión), que se consulta antes de
@@ -228,6 +233,35 @@ proceso de medios (demultiplexa, audio, decide cuándo toca cada fotograma)
   (`MediaEvent::Decoder`); con vídeo por software no hay ida y vuelta. Las lecturas van solo por su contexto
   (`VIDEO_PIXELS_CTX`) y hay como mucho una en vuelo por página; lo que espera a que arranque el proceso de GPU se
   guarda sin resolver y se resuelve al reintentar.
+
+### 2.8 HEVC por hardware (hecho)
+
+Como Chrome en Windows: HEVC solo se reproduce si la GPU lo decodifica. No hay decodificador de Media Foundation de por
+medio (el de HEVC es una extensión de pago); el proceso de GPU habla directamente con `ID3D11VideoDecoder`:
+
+- `rsm-media::hevc` (Rust seguro, sin nada del sistema): unidades NAL, VPS/SPS/PPS, cabeceras de corte, POC,
+  conjuntos de referencias de corto y largo plazo, DPB, salida en orden de presentación, superficies, imágenes RASL
+  tras un salto y las estructuras de DXVA (`DXVA_PicParams_HEVC`, matrices de cuantización y cortes cortos) escritas
+  byte a byte. Todo acotado; probado con un flujo sintético con imágenes B y con 3000 rondas de entradas mutadas y
+  2000 de basura, sin pánicos.
+- `rsm-sys::gpu::HwDecoder`: crea el decodificador (perfiles HEVC Main y Main 10, NV12 o P010; Main 10 sin probar
+  con un vídeo real: el codificador de la GPU que se usa en las pruebas solo genera 8 bits), sus superficies y
+  le pasa esos bytes; `Device::supports_hw_codec` dice si el adaptador lo hace.
+- El proceso de GPU lo usa con `VIDEO_CODEC_HEVC` por el mismo punto de entrada que H.264
+  (`gpu::video::open_decoder`). El proceso de medios demultiplexa el MP4 con Windows (que entrega HEVC con códigos de
+  inicio aunque no haya decodificador instalado) y nunca lo decodifica: si no hay GPU, el elemento da «fuente no
+  admitida». Un vídeo HEVC sigue en la GPU aunque la ventana pase a GDI un momento; si el proceso de GPU cae, da error
+  (no hay a dónde caer).
+- Pruebas: `crates/browser/tests/hevc.rs` (40 fotogramas generados por el codificador HEVC de la GPU con un gris
+  distinto cada uno: se decodifican todos, en orden y con su gris; y 12 rondas de muestras mutadas sin que el
+  controlador caiga) y `hevc_plays_only_on_gpu` en `crates/browser/tests/gpu.rs` (de extremo a extremo, y
+  `canPlayType` dice la verdad con y sin GPU).
+- Medida (1080p30 a 8,6 Mb/s, mismo método que 4.4): RSmium 16,5 / 15,4 / 18,2 / 14,6 % de un núcleo (mediana 16,0;
+  la mayor parte es el proceso de medios: demultiplexar, audio y pasar las muestras) frente a Chrome con aceleración
+  sin ventana 17,2 / 13,6 / 18,7 (mediana 17,2). Sin herramientas para verlo, no consta que Chrome sin ventana
+  decodificara de verdad el HEVC; su consumo es el mismo que con H.264.
+- Pendiente: HEVC en Media Source Extensions, extensiones de rango (4:2:2, 4:4:4, 12 bits) y la matriz de color de la
+  VUI (se supone BT.709 en alta definición y BT.601 si no).
 
 **Punto de entrada para otro códec (VP9 del módulo de WebM)**, sin tocar el resto:
 

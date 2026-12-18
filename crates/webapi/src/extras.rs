@@ -26,9 +26,8 @@ pub(crate) struct Extras {
     /// Selectores ya analizados por `matches`, `closest` y `querySelector*` (las bibliotecas
     /// repiten los mismos miles de veces). Se vacia entera al llenarse.
     pub selectors: RefCell<HashMap<Box<str>, Option<rsm_css::SelectorList>>>,
-    /// Indice nombre -> elemento para el acceso por nombre, valido para una version del documento;
-    /// aparte, los marcos por su nombre, que van antes.
-    named: RefCell<(u64, HashMap<Box<str>, NodeId>, HashMap<Box<str>, NodeId>)>,
+    /// Acceso por nombre en la ventana, valido para una version del documento.
+    named: RefCell<Named>,
     /// Instantes (ms desde el origen) en que el documento paso a `interactive` y a `complete`.
     pub interactive: Cell<f64>,
     pub complete: Cell<f64>,
@@ -36,6 +35,42 @@ pub(crate) struct Extras {
 }
 
 // ---- elementos con nombre en la ventana ----
+
+/// Pocas busquedas sueltas por version antes de indexar el documento entero.
+const NAMED_SINGLE: usize = 8;
+
+#[derive(Default)]
+pub(crate) struct Named {
+    version: u64,
+    /// Ya se indexo todo el documento en esta version.
+    full: bool,
+    /// Indice nombre -> elemento; aparte, los marcos por su nombre, que van antes.
+    ids: HashMap<Box<str>, NodeId>,
+    frames: HashMap<Box<str>, NodeId>,
+    /// Respuestas sueltas de esta version, antes de indexar. Las paginas que cambian el DOM sin
+    /// parar y preguntan por unos pocos globales que no existen (YouTube) no recorren el documento
+    /// entero creando el indice tras cada cambio.
+    single: HashMap<Box<str>, Option<(NodeId, bool)>>,
+}
+
+/// Lo que da el acceso por nombre buscando solo `name`: el primer marco con ese nombre o, si no
+/// hay, el primer elemento con ese `id` (o ese `name`, si es de los que lo admiten).
+fn named_scan(d: &rsm_dom::Document, name: &str) -> Option<(NodeId, bool)> {
+    let mut first = None;
+    for n in d.descendants(d.root()) {
+        let Some(e) = d.element(n) else { continue };
+        if e.is_html("iframe") && e.attr("name") == Some(name) {
+            return Some((n, true));
+        }
+        if first.is_none() {
+            let named = e.namespace == Namespace::Html && matches!(&*e.name.as_str(), "embed" | "form" | "img" | "object");
+            if e.id() == Some(name) || named && e.attr("name") == Some(name) {
+                first = Some(n);
+            }
+        }
+    }
+    first.map(|n| (n, false))
+}
 
 /// Elemento con ese nombre en la ventana; `true` si es un marco (cuenta su ventana, no el elemento).
 fn named_element(cx: &Cx, name: &str) -> Option<(NodeId, bool)> {
@@ -45,39 +80,52 @@ fn named_element(cx: &Cx, name: &str) -> Option<(NodeId, bool)> {
     let d = cx.doc.try_borrow().ok()?;
     let d = d.get();
     let mut cache = cx.ex.named.try_borrow_mut().ok()?;
-    if cache.0 != d.version() || cache.1.is_empty() && cache.0 == 0 {
-        cache.1.clear();
-        cache.2.clear();
-        cache.0 = d.version();
+    if cache.version != d.version() || cache.version == 0 {
+        cache.version = d.version();
+        cache.full = false;
+        cache.ids.clear();
+        cache.frames.clear();
+        cache.single.clear();
+    }
+    if !cache.full {
+        if let Some(r) = cache.single.get(name) {
+            return *r;
+        }
+        if cache.single.len() < NAMED_SINGLE {
+            let r = named_scan(d, name);
+            cache.single.insert(name.into(), r);
+            return r;
+        }
+        cache.full = true;
         for n in d.descendants(d.root()) {
             let Some(e) = d.element(n) else { continue };
             if e.is_html("iframe")
                 && let Some(nm) = e.attr("name").filter(|v| !v.is_empty())
-                && !cache.2.contains_key(nm)
-                && cache.2.len() < crate::limits::MAX_FRAMES
+                && !cache.frames.contains_key(nm)
+                && cache.frames.len() < crate::limits::MAX_FRAMES
             {
-                cache.2.insert(nm.into(), n);
+                cache.frames.insert(nm.into(), n);
             }
             if let Some(id) = e.id()
-                && !cache.1.contains_key(id)
-                && cache.1.len() < 1 << 20
+                && !cache.ids.contains_key(id)
+                && cache.ids.len() < 1 << 20
             {
-                cache.1.insert(id.into(), n);
+                cache.ids.insert(id.into(), n);
             }
             let named = e.namespace == Namespace::Html && matches!(&*e.name.as_str(), "embed" | "form" | "img" | "object");
             if named
                 && let Some(nm) = e.attr("name").filter(|v| !v.is_empty())
-                && !cache.1.contains_key(nm)
-                && cache.1.len() < 1 << 20
+                && !cache.ids.contains_key(nm)
+                && cache.ids.len() < 1 << 20
             {
-                cache.1.insert(nm.into(), n);
+                cache.ids.insert(nm.into(), n);
             }
         }
     }
-    if let Some(&n) = cache.2.get(name) {
+    if let Some(&n) = cache.frames.get(name) {
         return Some((n, true));
     }
-    cache.1.get(name).map(|&n| (n, false))
+    cache.ids.get(name).map(|&n| (n, false))
 }
 
 // ---- rendimiento ----
@@ -245,6 +293,12 @@ fn observe(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
 }
 
 // ---- entrada de navegacion ----
+
+/// Miembros de `PerformanceResourceTiming` que no se miden.
+const RESOURCE_ZERO: &[&str] = &[
+    "workerStart", "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd",
+    "secureConnectionStart", "requestStart", "firstInterimResponseStart", "responseStart", "transferSize", "encodedBodySize", "decodedBodySize",
+];
 
 pub(crate) fn nav_entry(cx: &Cx, rt: &mut Runtime) -> HostResult {
     let g = rt.global_object();
@@ -444,8 +498,30 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("getEntriesByType", 1, |cx, rt, c| list_filter(cx, rt, c, false, true))
         .method("getEntriesByName", 1, |cx, rt, c| list_filter(cx, rt, c, true, false))
         .obj(rt, reg);
-    Cls::new(cx, "PerformanceNavigationTiming")
+    // Los tiempos de red de la peticion no se miden: valen 0, el inicio de la navegacion.
+    let mut res = Cls::new(cx, "PerformanceResourceTiming")
         .parent(reg.get("PerformanceEntry"))
+        .getter("initiatorType", |cx, rt, c| {
+            let nav = cx.slot_get(rt, c.this, "entryType")?;
+            let nav = rt.value_to_string(nav).unwrap_or_default() == "navigation";
+            sv(rt, if nav { "navigation" } else { "other" })
+        })
+        .getter("nextHopProtocol", |_, rt, _| sv(rt, ""))
+        .getter("renderBlockingStatus", |_, rt, _| sv(rt, "non-blocking"))
+        .getter("deliveryType", |_, rt, _| sv(rt, ""))
+        .getter("responseStatus", |_, _, _| num(200.0))
+        .getter("responseEnd", timing(|cx| cx.ex.interactive.get()))
+        .getter("serverTiming", |cx, rt, _| {
+            let a = rt.array(&[]);
+            let fr = cx.misc(rt, "freeze");
+            call(cx, rt, fr, Value::UNDEFINED, &[a])
+        });
+    for name in RESOURCE_ZERO {
+        res = res.getter(name, |_, _, _| num(0.0));
+    }
+    let res = res.obj(rt, reg);
+    Cls::new(cx, "PerformanceNavigationTiming")
+        .parent(res)
         .getter("type", |_, rt, _| sv(rt, "navigate"))
         .getter("redirectCount", |_, _, _| num(0.0))
         .getter("duration", timing(|cx| cx.ex.complete.get()))

@@ -86,6 +86,8 @@ pub(crate) mod flag {
     pub const MULTICOL: u32 = 1 << 20;
     pub const FIELDSET: u32 = 1 << 21;
     pub const LEGEND: u32 = 1 << 22;
+    /// Texto solo de espacios en blanco, aunque `white-space` los conserve.
+    pub const BLANK: u32 = 1 << 23;
 }
 use flag::*;
 
@@ -232,7 +234,9 @@ pub(crate) struct Tree {
     /// Contenedores de consultas, para informar de sus tamanos.
     pub containers: HashSet<u32>,
     pub lang: Option<String>,
-    /// `::before` y `::after` de los elementos `display: contents`, que no tienen caja propia.
+    /// `::before` y `::after` mostrados de cada elemento en la ultima construccion (tambien los de
+    /// `display: contents`, sin caja propia, y los que no llegan a dejar caja), para saber si
+    /// cambian.
     loose: HashMap<NodeId, [Option<Rc<ComputedStyle>>; 2]>,
     all_dirty: bool,
     any_dirty: bool,
@@ -407,14 +411,22 @@ impl Tree {
     }
 
     fn pseudo_changed(&self, node: NodeId, bx: u32, styles: &StyleEngine, own: bool) -> bool {
+        // Sin caja (oculto con `display: none`), sus pseudoelementos no se muestran: da igual
+        // como sean. Si el elemento se muestra, cambia su propio estilo y se rehace igualmente.
+        if bx == NONE && !self.loose.contains_key(&node) && styles.style(node).is_none_or(|s| s.layout.display == Display::None) {
+            return false;
+        }
         let old = |part: Part| {
-            if bx == NONE {
-                let i = match part {
-                    Part::Before => 0,
-                    Part::After => 1,
-                    _ => return None,
-                };
+            let i = match part {
+                Part::Before => Some(0),
+                Part::After => Some(1),
+                _ => None,
+            };
+            if let Some(i) = i {
                 return self.loose.get(&node).and_then(|l| l[i].as_ref());
+            }
+            if bx == NONE {
+                return None;
             }
             let raw = &self.b(bx).raw;
             raw.iter()
@@ -439,9 +451,14 @@ impl Tree {
             ]
             .into_iter()
             .any(
-                |(part, p)| match (old(part), styles.pseudo_style(node, p)) {
+                // Uno con `display: none` no tiene caja: no cuenta.
+                |(part, p)| match (old(part), shown_pseudo(styles, node, p)) {
                     (None, None) => false,
-                    (Some(a), Some(b)) => !Rc::ptr_eq(a, &b) && **a != *b,
+                    // Las variables ya estan sustituidas en los valores: si solo cambia su mapa, la
+                    // caja del pseudoelemento no cambia.
+                    (Some(a), Some(b)) => {
+                        !Rc::ptr_eq(a, &b) && **a != *b && (a.original_display != b.original_display || !a.diff(&b).is_empty())
+                    }
                     _ => true,
                 },
             )
@@ -699,13 +716,14 @@ impl Tree {
                         EMPTY
                     } else {
                         0
-                    };
+                    }
+                    | if only_white_space(text) { BLANK } else { 0 };
             }
             old
         } else {
             let blank = all_collapsible(text, &style);
             let mut x = self.new_box(Some(node), Part::Text, Kind::Text, style);
-            x.flags = INLINE_LEVEL | if blank { EMPTY } else { 0 };
+            x.flags = INLINE_LEVEL | if blank { EMPTY } else { 0 } | if only_white_space(text) { BLANK } else { 0 };
             let b = self.alloc(x);
             self.slot_entry(node).bx = b;
             b
@@ -735,7 +753,8 @@ impl Tree {
             && matches!((&s.style, &style), (Some(a), Some(b)) if Rc::ptr_eq(a, b));
         (s.dirty, s.kid_dirty) = (false, false);
         s.style = style.clone();
-        if !self.loose.is_empty() {
+        // Una caja que se reutiliza conserva sus pseudoelementos (y lo apuntado de ellos).
+        if !clean && !self.loose.is_empty() {
             self.loose.remove(&node);
         }
         let s = self.slot_entry(node);
@@ -862,12 +881,17 @@ impl Tree {
             });
             pre.extend(m);
         }
-        if let Some(p) = shown_pseudo(styles, node, PseudoElement::Before) {
+        let shown = [PseudoElement::Before, PseudoElement::After].map(|p| shown_pseudo(styles, node, p));
+        if shown.iter().any(Option::is_some) {
+            self.loose.insert(node, shown.clone());
+        }
+        let [before, after] = shown;
+        if let Some(p) = before {
             let p = prior(self, Part::Before)
                 .unwrap_or_else(|| self.pseudo_box(src, node, Part::Before, p));
             pre.push(p);
         }
-        if let Some(p) = shown_pseudo(styles, node, PseudoElement::After) {
+        if let Some(p) = after {
             f.after = Some((node, p));
         }
         if let Some(label) = button_label(e) {
@@ -1116,6 +1140,7 @@ impl Tree {
             ) || x.is(CELL | CAPTION))
     }
 
+    /// Texto solo de espacios que se colapsan.
     fn blank_text(&self, c: u32) -> bool {
         let x = self.b(c);
         x.kind == Kind::Text && x.is(EMPTY)
@@ -1206,7 +1231,10 @@ impl Tree {
                 run.push(c);
                 continue;
             }
-            if run.iter().any(|&r| !self.blank_text(r)) {
+            // Como en CSS, un tramo de texto de un contenedor flex o grid que solo tiene espacios en
+            // blanco no se pinta aunque `white-space` los conserve (las plantillas de YouTube dejan
+            // saltos de linea en elementos con `white-space: pre`, que si no ocupan varias lineas).
+            if run.iter().any(|&r| !self.blank_text(r) && !(self.b(r).kind == Kind::Text && self.b(r).is(BLANK))) {
                 let mut pieces = Vec::new();
                 self.collect(b, &run, &mut pieces);
                 let seq = pieces

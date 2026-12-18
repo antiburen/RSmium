@@ -77,3 +77,33 @@ fn offscreen_canvas_webgl() {
         "#);
     assert_eq!(r, "true 0,0,255,255 0,0,255,255 true 2");
 }
+
+/// Las imagenes que crea el propio documento (`data:` y `blob:`) no ensucian: se leen en 2D y se
+/// suben a WebGL.
+#[test]
+fn data_and_blob_images_are_clean() {
+    let mut t = gl2();
+    t.js(r#"
+        const src = document.createElement('canvas'); src.width = src.height = 2;
+        const sx = src.getContext('2d'); sx.fillStyle = '#00ff00'; sx.fillRect(0, 0, 2, 2);
+        window.di = new Image(); di.src = src.toDataURL(); document.body.appendChild(di);
+        src.toBlob(b => { window.bi = new Image(); bi.src = URL.createObjectURL(b); document.body.appendChild(bi); });
+        'ok'
+        "#);
+    t.settle();
+    let r = t.js(r#"
+        prog('#version 300 es\nlayout(location = 0) in vec2 p;\nout vec2 uv;\nvoid main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }',
+             '#version 300 es\nprecision highp float;\nin vec2 uv;\nuniform sampler2D s;\nout vec4 o;\nvoid main() { o = texture(s, uv); }');
+        const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        const check = (img) => {
+          const c = document.createElement('canvas'); c.width = c.height = 2;
+          const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+          let r; try { r = x.getImageData(0, 0, 1, 1).data[1]; } catch (e) { r = e.name; }
+          let u; try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); gl.drawArrays(gl.TRIANGLES, 0, 6); u = px(8, 8); } catch (e) { u = e.name; }
+          return img.complete + ' ' + img.naturalWidth + ' ' + r + ' ' + u;
+        };
+        check(di) + ' | ' + check(bi)
+        "#);
+    assert_eq!(r, "true 2 255 0,255,0,255 | true 2 255 0,255,0,255");
+}

@@ -77,6 +77,8 @@ pub(crate) struct Media {
     /// Ultimo movimiento del raton sobre los controles.
     pub touched: Option<Instant>,
     looping: bool,
+    /// Ultimo `loop` comunicado, y a que reproductor.
+    loop_sent: Option<(u32, bool)>,
     /// El anfitrion compone la imagen: la pagina no convierte ni repinta cada fotograma.
     overlay: bool,
     /// El reproductor es de un `MediaSource` de la pagina; su duracion la lleva este.
@@ -160,11 +162,15 @@ impl Medias {
         self.map.get(&n).map(|m| (m.el.width, m.el.height)).filter(|s| s.0 > 0 && s.1 > 0)
     }
 
-    /// Reproductor de `n` si ya ha publicado algun fotograma: se puede componer fuera. Antes no
-    /// se abre hueco, que el anfitrion llenaria de negro: un video sin `poster` que aun no tiene
-    /// imagen (o que fallo antes de tenerla) no tapa lo que hay debajo, como en Chrome.
+    /// Reproductor de `n` si ya ha mostrado algun fotograma (en el anillo o, si se decodifica en
+    /// la GPU, solo contado): se puede componer fuera. Antes no se abre hueco, que el anfitrion
+    /// llenaria de negro: un video sin `poster` que aun no tiene imagen (o que fallo antes de
+    /// tenerla) no tapa lo que hay debajo, como en Chrome.
     pub fn overlay_player(&self, n: NodeId) -> Option<u32> {
-        self.map.get(&n).filter(|m| m.frames.as_ref().is_some_and(|f| f.peek().is_some())).and_then(|m| m.player)
+        self.map
+            .get(&n)
+            .filter(|m| m.frames.as_ref().is_some_and(|f| f.peek().is_some()) || m.control.as_ref().is_some_and(|c| c.frame_seq() != 0))
+            .and_then(|m| m.player)
     }
 
     pub fn set_overlay(&mut self, n: NodeId, on: bool) {
@@ -224,6 +230,7 @@ impl Medias {
             watched: true,
             touched: None,
             looping: false,
+            loop_sent: None,
             overlay: false,
             mse: false,
             mse_duration: -1,
@@ -567,6 +574,15 @@ impl Doc {
                         g.orders.push(Order::Command(p, Command::Visible(watched)));
                     }
                 }
+            }
+            let Some(m) = g.map.get_mut(&n) else { continue };
+            // `loop` lo aplica el reproductor: asi un script ocupado no detiene el bucle.
+            let looping = doc.element(n).is_some_and(|e| e.attr("loop").is_some());
+            if let Some(p) = m.player
+                && m.loop_sent != Some((p, looping))
+            {
+                m.loop_sent = Some((p, looping));
+                g.orders.push(Order::Command(p, Command::Loop(looping)));
             }
             let Some(m) = g.map.get_mut(&n) else { continue };
             if let Some(t) = m.el.tick(now) {

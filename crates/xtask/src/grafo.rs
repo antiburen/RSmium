@@ -11,6 +11,8 @@ pub struct Crate {
     pub dir: String,
     /// Paquetes del workspace de los que depende (normales, de desarrollo y de compilacion).
     pub deps: BTreeSet<String>,
+    /// Solo las de `dependencies` y `build-dependencies` (sin las de pruebas).
+    pub normales: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -123,6 +125,7 @@ impl Grafo {
         let mut g = Grafo::default();
         for (dir, nombre, e) in manifiestos {
             let mut deps = BTreeSet::new();
+            let mut normales = BTreeSet::new();
             for d in dependencias(&e) {
                 let destino = if d.campo("workspace") == Some(&Valor::Bool(true)) {
                     alias_ws.get(&d.alias).cloned()
@@ -131,9 +134,12 @@ impl Grafo {
                 };
                 if let Some(n) = destino.and_then(|p| por_dir.get(&p)) {
                     deps.insert(n.clone());
+                    if d.tabla.last().is_none_or(|t| t != "dev-dependencies" && t != "dev_dependencies") {
+                        normales.insert(n.clone());
+                    }
                 }
             }
-            g.crates.insert(nombre.clone(), Crate { nombre, dir, deps });
+            g.crates.insert(nombre.clone(), Crate { nombre, dir, deps, normales });
         }
         Ok(g)
     }
@@ -240,6 +246,8 @@ mod pruebas {
         assert_eq!(g.crates.keys().cloned().collect::<Vec<_>>(), ["herr", "rsm-a", "rsm-b", "rsm-c", "rsm-d"]);
         assert_eq!(g.crates["rsm-b"].deps.iter().cloned().collect::<Vec<_>>(), ["rsm-a"]);
         assert_eq!(g.crates["rsm-c"].deps.iter().cloned().collect::<Vec<_>>(), ["rsm-b"]);
+        assert!(g.crates["rsm-c"].normales.is_empty(), "rsm-b solo es de pruebas");
+        assert_eq!(g.crates["rsm-b"].normales.iter().cloned().collect::<Vec<_>>(), ["rsm-a"]);
         assert_eq!(g.crates["rsm-d"].deps.iter().cloned().collect::<Vec<_>>(), ["rsm-a"]);
         assert_eq!(g.crates["herr"].deps.iter().cloned().collect::<Vec<_>>(), ["rsm-c"]);
         assert_eq!(g.crate_de("crates/b/src/lib.rs").map(|c| c.nombre.as_str()), Some("rsm-b"));

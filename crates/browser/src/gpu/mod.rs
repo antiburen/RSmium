@@ -29,8 +29,9 @@ pub const ENV: &str = "RSM_GPU";
 /// cerrada): `colgado`, `hostil` (basura tras el saludo), `caida`, `sin-gpu`, `perdida` (pierde
 /// el dispositivo en la primera presentacion), `escritor` (intenta escribir en los pixeles de las
 /// ventanas; si pudiera, terminaria con 77), `ajeno` (contesta con superficies que no se pidieron)
-/// `handle` (entrega un handle que no es una superficie) y `caida-gl` (termina al recibir ordenes
-/// de WebGL, como si el controlador fallara en mitad de un dibujo).
+/// `handle` (entrega un handle que no es una superficie), `caida-gl` (termina al recibir ordenes
+/// de WebGL, como si el controlador fallara en mitad de un dibujo), `lento` (trabaja 6 s antes de
+/// saludar) y `dormido` (duerme 6 s antes de saludar).
 pub const ENV_TEST: &str = "RSM_GPU_PRUEBA";
 /// Superficies (ventanas) por proceso.
 const MAX_SURFACES: usize = 64;
@@ -63,6 +64,19 @@ fn child_main(test: Option<String>) -> ! {
         Err(_) => std::process::exit(3),
     };
     let send = |m: FromGpu| chan.send(&m.encode()).is_ok();
+    // Pruebas de arranque lento: `lento` trabaja 6 s antes de saludar (avanza, como con el
+    // equipo saturado) y `dormido` duerme 6 s (no avanza, como uno colgado).
+    match std::env::var(ENV_TEST).ok().as_deref() {
+        Some("lento") => {
+            let t = std::time::Instant::now();
+            let mut x = 0u64;
+            while t.elapsed() < Duration::from_secs(6) {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+        }
+        Some("dormido") => std::thread::sleep(Duration::from_secs(6)),
+        _ => {}
+    }
     if !send(FromGpu::Hello { version: GPU_PROTOCOL_VERSION }) {
         std::process::exit(4);
     }
@@ -71,7 +85,7 @@ fn child_main(test: Option<String>) -> ! {
         let _ = chan.send(&[0xFF, 0xFF, 0xFF]);
         let _ = chan.send(&FromGpu::SurfaceReady { surface: 999, handle: 4 }.encode());
     }
-    let info = |error: String| FromGpu::Info { description: String::new(), vendor: 0, device: 0, driver: 0, software: false, dxva_h264: false, error };
+    let info = |error: String| FromGpu::Info { description: String::new(), vendor: 0, device: 0, driver: 0, software: false, dxva_h264: false, dxva_hevc: false, error };
     let device = match (test, Device::create(Driver::Hardware, true)) {
         (Some("sin-gpu"), _) => Err("sin GPU (prueba)".to_string()),
         (_, Ok(d)) => Ok(d),
@@ -87,14 +101,16 @@ fn child_main(test: Option<String>) -> ! {
     let adapter = device.adapter().ok();
     let compositor = Compositor::new(&device);
     // Pruebas: `sin-dxva` hace como si la GPU no decodificara video (se decodifica en el proceso de medios).
-    let dxva_h264 = test != Some("sin-dxva") && rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device).is_ok();
+    let sin_dxva = test == Some("sin-dxva");
+    let dxva_h264 = !sin_dxva && rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device).is_ok();
+    let dxva_hevc = !sin_dxva && device.supports_hw_codec(rsm_sys::gpu::HwCodec::HevcMain);
     let error = match (&adapter, &compositor) {
         (None, _) => "adaptador desconocido".to_string(),
         (_, Err(e)) => format!("compositor: {e}"),
         _ => String::new(),
     };
     let a = adapter.unwrap_or(rsm_sys::gpu::AdapterInfo { description: String::new(), vendor_id: 0, device_id: 0, dedicated_video_memory: 0, software: true, driver_version: 0 });
-    send(FromGpu::Info { description: clip(&a.description), vendor: a.vendor_id, device: a.device_id, driver: a.driver_version, software: a.software, dxva_h264, error: error.clone() });
+    send(FromGpu::Info { description: clip(&a.description), vendor: a.vendor_id, device: a.device_id, driver: a.driver_version, software: a.software, dxva_h264, dxva_hevc, error: error.clone() });
     let Ok(compositor) = compositor.map_err(|_| ()).and_then(|c| if error.is_empty() { Ok(c) } else { Err(()) }) else { std::process::exit(0) };
     match test {
         Some("colgado") => loop {
@@ -270,6 +286,11 @@ impl Gpu {
         use rsm_webgl::gl::remote::{MAX_VIDEO_PIXELS, Reply, Request};
         let Ok(Request::VideoPixelsAt { stream, frame }) = Request::decode(data) else { return Reply::NoPixels.encode() };
         let Some((tex, uv, m)) = self.videos.frame_for_read(stream, frame) else { return Reply::NoPixels.encode() };
+        // El compositor salta los cuadros con coordenadas no finitas: la textura reutilizada
+        // conservaria la lectura anterior (quiza de otra pagina).
+        if !uv.iter().all(|v| v.is_finite()) {
+            return Reply::NoPixels.encode();
+        }
         let w = ((uv[2] - uv[0]) * tex.width() as f32).round().max(1.0);
         let h = ((uv[3] - uv[1]) * tex.height() as f32).round().max(1.0);
         let k = (MAX_VIDEO_PIXELS as f32 / (w * h)).sqrt().min(1.0);
@@ -284,7 +305,8 @@ impl Gpu {
         let Some((_, _, target)) = &self.pixel_target else { return Reply::NoPixels.encode() };
         let read = || -> std::io::Result<Vec<u8>> {
             let q = Quad { source: Source::Nv12(tex, m), uv, dst: [0.0, 0.0, w as f32, h as f32], clip: None, blend: false };
-            self.compositor.draw(&self.device, target, None, &[q])?;
+            // Se borra antes: nada de una lectura anterior puede quedar en la respuesta.
+            self.compositor.draw(&self.device, target, Some([0.0, 0.0, 0.0, 1.0]), &[q])?;
             self.device.read_back(target)
         };
         match read() {
@@ -301,14 +323,16 @@ impl Gpu {
 
     fn present(&mut self, surface: u32, width: u32, height: u32, full: bool, damage: &[Rect], videos: &[VideoLayer]) -> std::io::Result<()> {
         let Some(s) = self.surfaces.get_mut(&surface) else { return Ok(()) };
+        // Sin los pixeles de este tamano no se toca nada: redimensionar antes dejaria en pantalla
+        // memoria sin iniciar.
+        let Some((shm, pw, ph)) = &s.pixels else { return Ok(()) };
+        if (*pw, *ph) != (width, height) {
+            return Ok(());
+        }
         if (s.width, s.height) != (width, height) {
             s.producer.resize(width, height)?;
             s.content = self.device.create_texture(width, height)?;
             (s.width, s.height, s.stale) = (width, height, true);
-        }
-        let Some((shm, pw, ph)) = &s.pixels else { return Ok(()) };
-        if (*pw, *ph) != (width, height) {
-            return Ok(());
         }
         let full = s.stale || full || damage.len() > MAX_GPU_DAMAGE;
         let rects: Vec<Rect> = if full { vec![Rect::new(0, 0, width as i32, height as i32)] } else { damage.iter().filter_map(|r| r.clip(width, height)).collect() };

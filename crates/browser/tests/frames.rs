@@ -1025,16 +1025,21 @@ addEventListener('mousedown', async () => {
 });
 </script>",
     );
-    let top = format!("<!DOCTYPE html><title>a</title><body style='margin:0'><iframe src='{}' style='position:absolute;left:0;top:0;width:300px;height:200px;border:0'></iframe><script>addEventListener('message', e => document.title = e.data);</script>", b.url("/login"));
+    let top = format!("<!DOCTYPE html><title>a</title><body style='margin:0'><iframe src='{}' style='position:absolute;left:0;top:0;width:300px;height:200px;border:0'></iframe><script>addEventListener('message', e => {{ console.log('marco: ' + e.data); document.title = e.data; }});</script>", b.url("/login"));
     a.page("/", &top);
     let net = net();
     log_in(&net, &b);
     let mut p = processes("engine_child_entry", vec![]);
     let mut seen = Seen::default();
     let saw = |what: &'static str| move |_: &Processes, s: &Seen| s.titles.iter().any(|t| t.starts_with(what));
+    // Lo que cuenta el marco a cada carga, en orden, por la consola de esa pagina. El titulo no sirve:
+    // varios cambios en la misma tarea llegan al navegador como uno solo (el ultimo, como en
+    // Chrome), y `seen` junta los de todas las paginas, tambien los que llegan tarde de la anterior.
+    let said = |p: &Processes, page: u32| p.console(page).iter().filter_map(|l| l.split_once("marco: ").map(|x| x.1.to_string())).collect::<Vec<_>>();
+    let wrote = |page: u32| move |p: &Processes, _: &Seen| p.console(page).iter().any(|l| l.contains("marco: escrito"));
     let page = load(&mut p, &net, &a.url("/"));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), saw("escrito")), "{:?} {:#?}", seen.titles, p.console(page));
-    let t = seen.titles.join("\n");
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), wrote(page)), "{:?} {:#?}", seen.titles, p.console(page));
+    let t = said(&p, page).join("\n");
     assert!(t.contains("inicio cookie=hdr=1 acceso=false ls=null"), "{t}");
     assert!(t.contains("sin gesto: NotAllowedError"), "{t}");
     assert!(t.contains("escrito cookie=hdr=1; chip=1"), "{t}");
@@ -1053,16 +1058,16 @@ addEventListener('mousedown', async () => {
     // Otra carga de la pagina: la decision se recuerda y no hace falta gesto.
     seen.titles.clear();
     let again = load(&mut p, &net, &a.url("/"));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), saw("escrito")), "{:?} {:#?}", seen.titles, p.console(again));
-    assert!(seen.titles.iter().any(|t| t == "sin gesto: concedido"), "{:?}", seen.titles);
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), wrote(again)), "{:?} {:#?}", seen.titles, p.console(again));
+    assert!(said(&p, again).iter().any(|t| t == "sin gesto: concedido"), "{:?}", said(&p, again));
     assert_eq!(seen.events.iter().filter(|e| matches!(e, PageEvent::StorageAccess { .. })).count(), 1);
     // Con la excepcion del usuario para 127.0.0.1: cookies y `localStorage` propio desde el principio.
     net.storage.apply(&site(&b.base).serialize(), &b.base, &rsm_protocol::StorageOp::Set { key: "k".into(), value: "v".into() });
     net.client.cookies().allow_third_party(&site(&a.base), true);
     seen.titles.clear();
     let third = load(&mut p, &net, &a.url("/"));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), saw("escrito")), "{:?} {:#?}", seen.titles, p.console(third));
-    let first = seen.titles.iter().find(|t| t.starts_with("inicio")).cloned().unwrap_or_default();
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), wrote(third)), "{:?} {:#?}", seen.titles, p.console(third));
+    let first = said(&p, third).into_iter().find(|t| t.starts_with("inicio")).unwrap_or_default();
     assert!(first.contains("sid=1") && first.ends_with("acceso=true ls=v"), "{first}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

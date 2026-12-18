@@ -34,10 +34,22 @@ jobs:
           rustup component add clippy rustfmt
           rustc -vV
       # Formato, clippy -D warnings, unsafe solo en crates/sys, dependencias solo por ruta (también en
-      # Cargo.lock), datos privados, etiquetas del protocolo, licencias y fichas de crates.
+      # Cargo.lock), capas y presupuestos de lineas, interfaces publicas (api/), datos privados, etiquetas
+      # del protocolo, licencias y fichas de crates.
       - name: Comprobaciones
         run: cargo x comprobar
-      - name: Pruebas
+      # En un PR: humo y los crates afectados por el diff con la base (exacto respecto al grafo de crates; un
+      # cambio fuera de los crates prueba todo). En cada envio a main: todo. Cada noche: el nocturno.
+      - name: Pruebas del PR (humo y afectado)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch -q --depth 1 origin "$BASE"
+          cargo x probar humo
+          git diff --name-only "$BASE" HEAD | cargo x probar afectado
+      - name: Pruebas completas
+        if: github.event_name != 'pull_request'
         run: cargo x probar completo
       # Informativo: lo que el cambio pueda debilitar en las pruebas (NORMAS, regla 8) o lo que se salga de
       # su alcance (regla 10: formato en archivos pendientes, borrados, vaciados, cambios masivos) debe estar

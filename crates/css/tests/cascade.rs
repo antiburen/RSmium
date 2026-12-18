@@ -804,3 +804,36 @@ fn original_display_survives_blockification() {
     assert_eq!(s("d").original_display, Display::Inline);
     assert_eq!((s("f").layout.display, s("f").original_display), (Display::Block, Display::Inline));
 }
+
+#[test]
+fn rules_are_indexed_by_their_rarest_class() {
+    // CSS atomico: miles de reglas `.dir.atm_N` comparten `.dir`. Indexadas por `.dir`, cada
+    // elemento con esa clase compararia todas; por la clase rara, solo la suya.
+    let mut css = String::new();
+    for i in 0..2000 {
+        css.push_str(&format!(".dir.atm_{i} {{ order: {i} }}\n"));
+    }
+    let doc = dom("<html><body><div id=a class='dir atm_7'></div><div id=b class='dir atm_1999'></div></body></html>");
+    let mut engine = StyleEngine::new(Device::default());
+    engine.add_sheet(sheet(&css), Origin::Author);
+    let stats = engine.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &engine, "a", "order"), "7");
+    assert_eq!(value(&doc, &engine, "b", "order"), "1999");
+    assert!(stats.selectors_tested < 100, "selectores comparados: {}", stats.selectors_tested);
+}
+
+/// Los hijos de un `-webkit-box` vertical con `line-clamp` no se convierten en bloques (Chrome lo
+/// trata como `flow-root`); los de un `-webkit-box` sin recorte, si (como los de un flex).
+#[test]
+fn clamped_webkit_box_keeps_inline_children() {
+    let (doc, e) = styled(
+        "<html><body><div style='display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1'><span id=a>1</span><span id=b> comentarios</span></div>\
+         <div style='display:-webkit-box;-webkit-box-orient:vertical'><span id=c></span></div>\
+         <div style='display:-webkit-box;-webkit-line-clamp:2'><span id=d></span></div></body></html>",
+        "",
+    );
+    let d = |id: &str| e.style(by_id(&doc, id)).unwrap().layout.display;
+    assert_eq!((d("a"), d("b")), (Display::Inline, Display::Inline));
+    assert_eq!(d("c"), Display::Block);
+    assert_eq!(d("d"), Display::Block);
+}

@@ -330,7 +330,8 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
 }
 
 /// "replace" (replaceChild).
-pub(crate) fn replace(cx: &Cx, rt: &mut Runtime, child: NodeId, node: NodeId, parent: NodeId) -> Res<()> {
+/// Comprobaciones de "replace".
+pub(crate) fn check_replace(cx: &Cx, rt: &mut Runtime, child: NodeId, node: NodeId, parent: NodeId) -> Res<()> {
     let err = {
         let d = cx.doc();
         if parent_of_checked(&d, child) != Some(parent) {
@@ -340,9 +341,14 @@ pub(crate) fn replace(cx: &Cx, rt: &mut Runtime, child: NodeId, node: NodeId, pa
             check_pre_insert_in(&d, node, parent, Some(child), Some(child))
         }
     };
-    if let Some((name, msg)) = err {
-        return Err(dom_err(cx, rt, name, msg));
+    match err {
+        Some((name, msg)) => Err(dom_err(cx, rt, name, msg)),
+        None => Ok(()),
     }
+}
+
+pub(crate) fn replace(cx: &Cx, rt: &mut Runtime, child: NodeId, node: NodeId, parent: NodeId) -> Res<()> {
+    check_replace(cx, rt, child, node, parent)?;
     let mut reference = cx.doc().get(child).and_then(|x| x.next_sibling());
     if reference == Some(node) {
         reference = cx.doc().get(node).and_then(|x| x.next_sibling());
@@ -530,6 +536,22 @@ pub(crate) fn child_text(doc: &Document, n: NodeId) -> String {
 /// "clone a node". `into_doc` es el documento propietario del clon (solo
 /// cambia algo para los nodos documento).
 pub(crate) fn clone_node(cx: &Cx, rt: &mut Runtime, node: NodeId, deep: bool) -> Res<NodeId> {
+    // El clon de algo del contenido de un `<template>` es del documento inerte de la plantilla,
+    // que no tiene definiciones de elementos personalizados: no se mejora hasta conectarlo.
+    let inert = {
+        let d = cx.doc();
+        let mut top = node;
+        while let Some(p) = d.get(top).and_then(|x| x.parent()) {
+            top = p;
+        }
+        cx.s.borrow().template_of.contains_key(&top)
+    };
+    clone_node_for(cx, rt, node, deep, !inert)
+}
+
+/// Como [`clone_node`], para el documento de la ventana (`importNode`): sus elementos
+/// personalizados se mejoran al momento si `upgrade`.
+pub(crate) fn clone_node_for(cx: &Cx, rt: &mut Runtime, node: NodeId, deep: bool, upgrade: bool) -> Res<NodeId> {
     let count = if deep { cx.doc().descendants(node).count() + 1 } else { 1 };
     check_capacity(cx, rt, count)?;
     let (copy, pairs) = {
@@ -567,7 +589,7 @@ pub(crate) fn clone_node(cx: &Cx, rt: &mut Runtime, node: NodeId, deep: bool) ->
     }
     // El nodo nuevo es una raiz separada sin envoltorios: se libera si nadie lo usa.
     cx.s.borrow_mut().pending_free.push(copy);
-    crate::custom::after_clone(cx, rt, &pairs);
+    crate::custom::after_clone(cx, rt, &pairs, upgrade);
     Ok(copy)
 }
 

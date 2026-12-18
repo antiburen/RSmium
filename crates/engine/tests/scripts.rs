@@ -217,6 +217,86 @@ fn class_triggered_transitions_fire_events() {
     assert_eq!(t.js("String(fin)"), "1");
 }
 
+/// Menus como el de apple.com: esperan `transitionend` de una propiedad concreta y `animationend`
+/// de una animacion por su nombre, y se cancelan al cambiar de opinion.
+///
+/// El reloj de la prueba suma el tiempo real entre fotogramas (NORMAS, regla 9): lo que no debe
+/// acabar dura 200 s y lo que se comprueba no depende de cuanto mas pase.
+#[test]
+fn animation_events_carry_names_and_cancel() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>@keyframes entra{from{opacity:0}to{opacity:1}} @keyframes gira{to{opacity:.5}}
+         #d{width:100px;height:0;transition:height 200s linear,width 100ms linear} #d.a{height:20000px;width:200px}
+         #e.a{animation:entra 100ms linear infinite} #e.b{animation:gira 1s linear}</style><body style='margin:0'><div id=d></div><div id=e>x</div>
+         <script>var log = []; for (const k of ['transitionrun','transitionstart','transitionend','transitioncancel','animationstart','animationiteration','animationend','animationcancel'])
+         document.body.addEventListener(k, ev => log.push(ev.type + ':' + (ev.propertyName || ev.animationName) + ':' + ev.elapsedTime + ':' + ev.target.id + ':' + ev.constructor.name));</script>",
+    );
+    t.paint();
+    t.js("d.className = 'a'; e.className = 'a'");
+    // Los avisos de un fotograma salen en el siguiente.
+    t.tick(20).tick(130).tick(1);
+    // Fin del ancho y una vuelta de la animacion; el alto sigue a medias.
+    let s = t.js("log.join(' ')");
+    for want in ["transitionrun:height:0:d:TransitionEvent", "transitionstart:width:0:d", "transitionend:width:0.1:d", "animationstart:entra:0:e:AnimationEvent", "animationiteration:entra:"] {
+        assert!(s.contains(want), "{want} en {s}");
+    }
+    assert!(!s.contains("transitionend:height"), "{s}");
+    // Se cambia de opinion: la animacion se cancela y el alto vuelve desde donde estaba, no desde
+    // el final (20000 px).
+    let h = t.rect("d")[3];
+    assert!(h > 0.0 && h < 10000.0, "{h}");
+    t.js("log = []; d.className = ''; e.className = 'b'");
+    t.tick(1).tick(1);
+    let back = t.rect("d")[3];
+    assert!(back < 10000.0, "vuelve desde {h}, no desde el final: {back}");
+    let s = t.js("log.join(' ')");
+    for want in ["transitioncancel:height", "transitionrun:height", "animationcancel:entra", "animationstart:gira"] {
+        assert!(s.contains(want), "{want} en {s}");
+    }
+    // Volver al principio tarda lo que llevaba recorrido (una fraccion de segundo), no los 200 s.
+    t.tick(5000).tick(20);
+    assert_eq!(t.rect("d")[3], 0.0);
+    assert!(t.js("log.join(' ')").contains("transitionend:height"));
+}
+
+/// La transicion puede declararse en la misma clase que cambia el valor (el desplegable de
+/// apple.com espera su `transitionend` de `height` para darse por abierto).
+#[test]
+fn transition_declared_with_the_change() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>#d{height:0;overflow:hidden} #d.a{height:20000px;transition:height 200s linear}</style><body style='margin:0'><div id=d></div><script>var fin = ''; d.addEventListener('transitionend', e => fin += e.propertyName);</script>");
+    t.paint();
+    t.js("d.className = 'a'");
+    t.tick(100);
+    let h = t.rect("d")[3];
+    assert!(h > 0.0 && h < 20000.0, "a medio camino: {h}");
+    t.tick(200_000).tick(20);
+    assert_eq!(t.rect("d")[3], 20000.0);
+    assert_eq!(t.js("fin"), "height");
+}
+
+/// apple.com lee `getComputedStyle(...).getPropertyValue(...)` tras cambiar estilos en cada
+/// fotograma: leer un valor computado recalcula los estilos pero no fuerza el layout.
+#[test]
+fn computed_style_reads_do_not_force_layout() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>.on{color:red} p{width:10px}</style><body><p id=a>x</p><p id=b>y</p>");
+    t.paint();
+    // Veinte veces escribir y leer valores que no dependen del layout: correctos y, como mucho, el
+    // layout del final.
+    let before = t.page.layout_passes();
+    let v = t.js("var out = ''; for (var i = 0; i < 20; i++) { a.className = i % 2 ? 'on' : ''; b.style.width = (20 + i) + 'px'; b.style.setProperty('--x', String(i)); out = getComputedStyle(a).getPropertyValue('color') + '|' + getComputedStyle(b).getPropertyValue('--x') + '|' + getComputedStyle(b).getPropertyValue('display'); } out");
+    assert_eq!(v, "rgb(255, 0, 0)|19|block");
+    assert!(t.page.layout_passes() <= before + 1, "{} pasadas", t.page.layout_passes() - before);
+    // Una medida que si depende del layout lo sigue pidiendo cada vez.
+    let before = t.page.layout_passes();
+    assert_eq!(t.js("var w = 0; for (var i = 0; i < 20; i++) { b.style.width = (30 + i) + 'px'; w = b.offsetWidth; } w"), "49");
+    assert!(t.page.layout_passes() >= before + 20);
+    t.paint();
+    assert_eq!(t.rect("b")[2], 49.0);
+}
+
 #[test]
 fn storage_cookies_history_and_dialogs() {
     let mut t = Test::scripted();
@@ -518,4 +598,64 @@ fn svg_paint_properties_through_the_cssom() {
     assert_eq!((pixel(&px, W, 40, 40), pixel(&px, W, 140, 40)), ((255, 0, 0), (0, 0, 255)), "el relleno puesto por script se pinta");
     t.js("a.style.removeProperty('fill'); 0");
     assert_eq!(t.js("getComputedStyle(a).fill + ' ' + a.style.cssText.length"), "rgb(0, 0, 0) 0");
+}
+
+#[test]
+fn svg_geometry_for_scripts() {
+    // Graficas y animaciones miden con `getBBox` y recorren trazados con `getPointAtLength`.
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><svg id=s width=200 height=100 viewBox='0 0 400 200'><g id=g transform='translate(10,20)'><rect id=r x=10 y=5 width=50% height=30 /><circle id=c cx=100 cy=100 r=10 transform='scale(2)'/></g><path id=p d='M0 0 L30 40 L30 0'/><path id=q d='M0 0 Q 50 100 100 0'/><g id=e></g></svg>");
+    let r = t.js("const b = id => { const r = document.getElementById(id).getBBox(); return [r.x, r.y, r.width, r.height].map(v => Math.round(v * 100) / 100).join(','); }; [b('r'), b('c'), b('g'), b('q'), b('e')].join(' | ')");
+    assert_eq!(r, "10,5,200,30 | 90,90,20,20 | 10,5,210,215 | 0,0,100,50 | 0,0,0,0");
+    let r = t.js("const p = document.getElementById('p'), q = document.getElementById('q'); const pt = p.getPointAtLength(60), end = p.getPointAtLength(1e9); [p.getTotalLength(), pt.x, pt.y, end.x + ':' + end.y, typeof pt.matrixTransform, Math.abs(q.getTotalLength() - 147.89) < 0.3].join(' ')");
+    assert_eq!(r, "90 30 30 30:0 function true");
+    let r = t.js("const vb = document.getElementById('s').viewBox; [vb.baseVal.width, vb.animVal.height, vb === s.viewBox, vb.baseVal === vb.baseVal].join(' ')");
+    assert_eq!(r, "400 200 true true");
+    t.js("s.viewBox.baseVal.x = 5; 0");
+    assert_eq!(t.js("s.getAttribute('viewBox') + ' ' + document.getElementById('r').getBBox().width"), "5 0 400 200 200");
+    assert_eq!(t.js("try { s.viewBox.animVal.x = 1; 'no' } catch (e) { e.name }"), "NoModificationAllowedError");
+}
+
+#[test]
+fn modal_dialogs_paint_in_the_top_layer() {
+    // Como el aviso de donaciones de Wikipedia: un dialogo modal con `position: absolute`
+    // dentro de un contexto de apilamiento, seguido de contenido posicionado. En la capa
+    // superior se coloca contra el bloque contenedor inicial y tapa todo lo demas.
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><div style='position:relative;z-index:0'>\
+         <div style='margin-left:300px'><dialog id=d style='position:absolute;left:0;right:0;top:20px;width:200px;height:100px;margin:0 auto;padding:0;border:0;background:#f00'>hola</dialog></div>\
+         <div style='position:relative;z-index:5;height:300px;background:#0f0'></div></div>",
+    );
+    t.js("document.getElementById('d').show(); 0");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 60), (0, 255, 0), "sin modal no esta en la capa superior");
+    t.js("const d = document.getElementById('d'); d.close(); d.showModal(); 0");
+    let px = raster(&t.paint(), W, H);
+    // Centrado en la ventana (bloque contenedor inicial), no en su contenedor desplazado.
+    assert_eq!(pixel(&px, W, 400, 60), (255, 0, 0), "el modal tapa el contenido con z-index");
+    assert_eq!(pixel(&px, W, 310, 60), (255, 0, 0));
+    assert_eq!(t.js("getComputedStyle(d).position"), "absolute");
+    t.js("d.close(); 0");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 60), (0, 255, 0));
+}
+
+#[test]
+fn open_popovers_show_in_the_top_layer() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><div style='position:relative;z-index:0'>\
+         <div id=p popover style='width:200px;height:100px;padding:0;border:0;background:#f00'>hola</div>\
+         <div style='position:relative;z-index:5;height:600px;background:#0f0'></div></div>",
+    );
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0), "cerrado no se ve");
+    t.js("document.getElementById('p').showPopover(); 0");
+    let px = raster(&t.paint(), W, H);
+    // `inset: 0; margin: auto` en la ventana: centrado.
+    assert_eq!(pixel(&px, W, 400, 300), (255, 0, 0), "abierto, encima de todo");
+    t.js("document.getElementById('p').hidePopover(); 0");
+    let px = raster(&t.paint(), W, H);
+    assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0));
 }

@@ -82,10 +82,12 @@ fn animated_images_only_run_while_visible() {
     t.resource("https://example.test/dir/a.gif", "image/gif", gif);
     t.load("<!DOCTYPE html><img id=g src=a.gif width=20 height=20><div style='height:3000px'></div>");
     assert_eq!(&t.rect("g")[2..], [20.0, 20.0]);
+    // Cada fotograma de la animacion se decodifica en otro hilo: se espera a que termine
+    // (`settle`), no a que pase un tiempo (NORMAS, regla 9).
     let mut seen = 0;
     for _ in 0..40 {
-        std::thread::sleep(std::time::Duration::from_millis(10));
         t.tick(120);
+        t.settle();
         seen += images(&t.paint());
     }
     assert!(seen > 0, "la animacion llega a pintarse");
@@ -219,4 +221,32 @@ fn use_applies_page_rules_to_hidden_symbols() {
     t.load("<!DOCTYPE html><style>body{margin:0}svg{display:block}.b{fill:rgb(0,0,255)}</style><svg style='display:none'><symbol id=a viewBox='0 0 10 10'><rect class=b width=10 height=10 /></symbol></svg><svg width=20 height=20><use href='#a'/></svg>");
     let px = raster(&t.paint(), 100, 60);
     assert_eq!(pixel(&px, 100, 10, 10), (0, 0, 255));
+}
+
+/// Solo el texto que se pinta pide fuentes, como en Chrome: el de `<script>` (YouTube lleva ahi
+/// megas de JSON) y el que esta en `display: none` no descargan su subconjunto. Antes se recorria
+/// todo ese texto en cada consulta de layout de un script.
+#[test]
+fn unrendered_text_does_not_request_web_fonts() {
+    let mut t = Test::new();
+    t.load(
+        "<!DOCTYPE html><style>@font-face{font-family:F;src:url(cir.woff2);unicode-range:U+0400-04FF} @font-face{font-family:F;src:url(lat.woff2);unicode-range:U+0000-00FF}
+         body{font-family:F,Arial} .h{display:none}</style><p>hola</p><div class=h><span>привет</span></div><script type=text/plain>привет</script>",
+    );
+    assert_eq!(t.urls(), ["https://example.test/dir/lat.woff2"]);
+}
+
+/// Las consultas de layout de un script no buscan fuentes, pero el texto que anadieron las pide
+/// en la siguiente vuelta de la pagina aunque nada mas cambie.
+#[test]
+fn text_added_by_script_requests_fonts_after_a_layout_query() {
+    let mut t = Test::scripted();
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html"), t.script.clone());
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><style>@font-face{font-family:F;src:url(cir.woff2);unicode-range:U+0400-04FF} body{font-family:F,Arial}</style><p id=p>hola</p>");
+    t.page.document_end(&mut t.host, false);
+    t.tick(0).paint();
+    assert!(t.urls().is_empty());
+    t.js("const p = document.getElementById('p'); p.textContent = 'привет'; p.offsetWidth");
+    t.tick(0).paint();
+    assert_eq!(t.urls(), ["https://example.test/dir/cir.woff2"]);
 }

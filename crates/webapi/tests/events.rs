@@ -180,3 +180,52 @@ fn selectores_repetidos() {
         "#,
     );
 }
+
+#[test]
+fn popovers_segun_el_estandar() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<button id=b popovertarget=p>abrir</button><div id=p popover><span id=dentro>x</span><div id=q popover>q</div></div><div id=m popover=manual>m</div><p id=fuera>f</p>';
+        const p = document.getElementById('p'), q = document.getElementById('q'), m = document.getElementById('m'), b = document.getElementById('b');
+        Object.assign(window, { p, q, m });
+        eq(p.popover + ' ' + m.popover + ' ' + document.getElementById('fuera').popover, 'auto manual null');
+        eq(b.popoverTargetElement, p);
+        window.log = [];
+        for (const e of [p, q, m]) {
+            e.addEventListener('beforetoggle', ev => log.push(e.id + ':b:' + ev.oldState + '>' + ev.newState));
+            e.addEventListener('toggle', ev => log.push(e.id + ':t:' + ev.newState));
+        }
+        eq(p.matches(':popover-open'), false);
+        b.click();
+        eq(p.matches(':popover-open'), true);
+        q.showPopover();
+        // Uno `auto` dentro de otro no lo cierra; uno manual no cierra ninguno.
+        m.showPopover();
+        eq([p, q, m].map(e => e.matches(':popover-open')).join(), 'true,true,true');
+        eq(q.togglePopover(), false);
+        eq(q.togglePopover(true), true);
+        throws(() => document.getElementById('fuera').showPopover(), 'NotSupportedError');
+        // Cancelar `beforetoggle` impide abrirlo.
+        const c = document.createElement('div'); c.popover = 'auto'; document.body.appendChild(c);
+        c.addEventListener('beforetoggle', e => e.preventDefault());
+        c.showPopover(); eq(c.matches(':popover-open'), false);
+        "#,
+    );
+    w.run_tasks(5);
+    check(&mut w, "eq(log.filter(x => x.includes(':t:')).join(), 'p:t:open,m:t:open,q:t:open'); log.length = 0;");
+    // Un clic fuera cierra los `auto` (no los manuales); Escape cierra el de encima.
+    let fuera = w.document().element_by_id("fuera").unwrap();
+    let down = |n| (Some(n), TrustedEvent::Pointer { kind: "pointerdown".into(), data: MouseData::default(), pointer_id: 1, pointer_type: "mouse".into(), width: 1.0, height: 1.0, pressure: 0.5, is_primary: true });
+    let dentro = w.document().element_by_id("dentro").unwrap();
+    let (t, e) = down(dentro);
+    w.dispatch_event(t, e);
+    check(&mut w, "eq([p, q, m].map(e => e.matches(':popover-open')).join(), 'true,false,true')");
+    let esc = TrustedEvent::Keyboard { kind: "keydown".into(), key: "Escape".into(), code: "Escape".into(), location: 0, repeat: false, is_composing: false, modifiers: Modifiers::default(), key_code: 27, char_code: 0 };
+    w.dispatch_event(None, esc);
+    check(&mut w, "eq(p.matches(':popover-open') + ' ' + m.matches(':popover-open'), 'false true'); p.showPopover();");
+    let (t, e) = down(fuera);
+    w.dispatch_event(t, e);
+    check(&mut w, "eq(p.matches(':popover-open') + ' ' + m.matches(':popover-open'), 'false true'); m.remove(); eq(m.matches(':popover-open'), false);");
+}
