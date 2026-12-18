@@ -1230,6 +1230,7 @@ impl Runtime {
         }
         self.drain_roots();
         self.drop_precompiled();
+        self.heap.want_full = true;
         self.gc();
         self.heap.trim();
     }
@@ -1240,6 +1241,8 @@ impl Runtime {
     /// Modo de estres: recolecta en cada punto seguro (para pruebas).
     pub fn set_gc_stress(&mut self, on: bool) {
         self.heap.stress = on;
+        // En estres cada menor se comprueba con un marcado completo.
+        self.heap.verify = on;
         self.heap.gc_pending = on;
     }
 }

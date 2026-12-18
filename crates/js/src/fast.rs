@@ -970,6 +970,9 @@ impl Runtime {
                     if let Some(ob) = b.as_obj()
                         && let Some(ics) = code.ics.get()
                     {
+                        if v.is_heap() {
+                            self.heap.dirty(ob);
+                        }
                         let epochs = &self.heap.epochs;
                         let x = &mut self.heap.objs.items[ob.0 as usize];
                         let p = &ics[k as usize];
@@ -1223,6 +1226,7 @@ impl Runtime {
                         && let Some(fd) = self.heap.func(fo)
                     {
                         fd.home.set(home);
+                        self.heap.remember(home);
                     }
                 }
                 Op::SuperBase(p) => {

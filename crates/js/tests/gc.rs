@@ -211,3 +211,55 @@ fn finalization_registry_limpia_tras_recoger() {
     assert_eq!(ev_in(&mut rt, "log.length"), "2");
     assert_eq!(ev_in(&mut rt, "try { fr.register(viva, viva) } catch (e) { e.name }"), "TypeError");
 }
+
+/// Recolector generacional: objetos viejos que pasan a guardar valores nuevos por cada via de
+/// escritura. En estres cada menor se comprueba con un marcado completo (un fallo de la
+/// barrera de escritura hace que la verificacion pare la prueba).
+#[test]
+fn generaciones_y_barreras() {
+    // `viejo` sobrevive a varias recolecciones antes de recibir valores nuevos.
+    let pre = "var viejo = { a: null, arr: [], m: new Map(), s: new Set(), w: new WeakMap() }; for (var i = 0; i < 30; i++) ({ basura: [i] });\n";
+    let cases = [
+        // Propiedades: existente, nueva (transicion) y en diccionario.
+        ("for (var i = 0; i < 30; i++) viejo.a = { i }; viejo.a.i", "29"),
+        ("for (var i = 0; i < 30; i++) viejo['n' + i] = { i }; viejo.n7.i + viejo.n29.i", "36"),
+        ("for (var i = 0; i < 120; i++) viejo['d' + i] = 0; delete viejo.d0; for (var i = 0; i < 20; i++) viejo['e' + i] = [i]; viejo.e19[0]", "19"),
+        // Elementos: push, escritura y relleno.
+        ("for (var i = 0; i < 40; i++) viejo.arr.push({ i }); viejo.arr[3] = { i: 'x' }; viejo.arr.map(o => o.i).join('').length", "70"),
+        ("var a = new Array(10); for (var i = 0; i < 10; i++) { ({ g: i }); a[i] = 'v' + i } a.join('')", "v0v1v2v3v4v5v6v7v8v9"),
+        // Celdas de clausuras.
+        ("var get = (() => { var c = null; return { set: v => { c = v }, get: () => c } })(); for (var i = 0; i < 30; i++) get.set({ i }); get.get().i", "29"),
+        // Colecciones.
+        ("for (var i = 0; i < 30; i++) { viejo.m.set('k' + i, { i }); viejo.s.add({ i }) } var t = 0; viejo.m.forEach(v => t += v.i); viejo.s.forEach(v => t += v.i); t", "870"),
+        // Efemerones: clave vieja con valor nuevo; clave nueva viva.
+        ("var k = viejo.arr; for (var i = 0; i < 30; i++) viejo.w.set(k, { i }); var ks = []; for (var i = 0; i < 10; i++) { var o = {}; ks.push(o); viejo.w.set(o, [i]) } viejo.w.get(k).i + ks.map(o => viejo.w.get(o)[0]).join('')", "290123456789"),
+        // Generadores suspendidos que guardan registros nuevos.
+        ("function* g() { var x; while (true) x = yield x } var it = g(); it.next(); var r; for (var i = 0; i < 30; i++) r = it.next({ i }).value; r.i", "29"),
+        // Metodos, campos y metodos privados de clases (sin objeto intermedio).
+        ("var C; for (var i = 0; i < 5; i++) { C = class { #m() { return 'p' + i } f = [i]; m() { return super.toString !== undefined } q() { return this.#m() } } } var c = new C; [c.f[0], c.m(), c.q()].join()", "5,true,p5"),
+        // Objetos de plantillas cacheados en el codigo.
+        ("var t = s => s; var a = []; for (var i = 0; i < 20; i++) { ({ g: i }); a.push(t`x${i}y`) } a[0] === a[19] && a[0].raw.join('-')", "x-y"),
+        // Cadenas nuevas guardadas en objetos viejos (y ropes).
+        ("for (var i = 0; i < 30; i++) viejo.str = viejo.str ? viejo.str + i : 's'; viejo.str.length", "50"),
+        // WeakRef y FinalizationRegistry con objetivos nuevos.
+        ("var keep = []; var refs = []; for (var i = 0; i < 20; i++) { var o = { i }; keep.push(o); refs.push(new WeakRef(o)) } refs.every((r, i) => r.deref() && r.deref().i === i)", "true"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(stress(&format!("{pre}{src}")), want, "{src}");
+    }
+}
+
+/// Fuera del estres: las menores liberan lo nuevo y el heap no crece con basura de vida corta.
+#[test]
+fn menores_liberan_lo_nuevo() {
+    let mut rt = runtime();
+    ev_in(&mut rt, "var vivo = []; for (var i = 0; i < 2000; i++) vivo.push({ i, s: 'v' + i })");
+    rt.collect_garbage();
+    let base = rt.memory_usage();
+    let gcs = rt.gc_count();
+    let r = ev_in(&mut rt, "var t = 0; for (var i = 0; i < 300000; i++) { var o = { i, a: [i, i + 1], s: 'x' + i }; t += o.a[1] - o.i } t + vivo.length + vivo[1999].i");
+    assert_eq!(r, "303999");
+    assert!(rt.gc_count() > gcs + 2, "no hubo recolecciones: {}", rt.gc_count() - gcs);
+    assert!(rt.memory_usage() < base + (16 << 20), "el heap crecio: {} -> {}", base, rt.memory_usage());
+    assert_eq!(ev_in(&mut rt, "vivo.map(o => o.i).reduce((a, b) => a + b) + vivo[5].s"), "1999000v5");
+}

@@ -721,12 +721,9 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn gc(&mut self) {
-        if self.in_gc {
-            return;
-        }
-        self.in_gc = true;
-        self.heap.begin_gc();
+    /// Marca las raices. Sin `precise` (recolecciones menores) cuentan tambien las de los
+    /// realms retirados: se conserva de mas, nunca de menos.
+    fn mark_roots(&mut self, precise: bool) {
         for i in 0..sym::NAMES.len() {
             self.heap.mark(Value::sym(SymId(i as u32)));
         }
@@ -746,7 +743,7 @@ impl Runtime {
         }
         // Las raices de un realm retirado solo cuentan si el realm sigue alcanzable (ver
         // `trace_detached`).
-        let special = !self.detached.is_empty() || self.realms.iter().any(|r| matches!(r, RealmSlot::Gone));
+        let special = precise && (!self.detached.is_empty() || self.realms.iter().any(|r| matches!(r, RealmSlot::Gone)));
         for &(v, n) in &self.roots {
             if n > 0 && !(special && self.host_root_skipped(self.value_realm(v))) {
                 self.heap.mark(v);
@@ -809,11 +806,41 @@ impl Runtime {
         for &s in &self.small_ints {
             self.heap.mark(Value::str(s));
         }
+    }
+
+    pub(crate) fn gc(&mut self) {
+        if self.in_gc {
+            return;
+        }
+        self.in_gc = true;
+        // Menor si no toca la completa: la completa cuando el heap supera su umbral, cuando
+        // se pide y, en estres, una de cada tres.
+        let full = self.heap.want_full || self.heap.bytes > self.heap.threshold || self.heap.stress && self.heap.gc_count.is_multiple_of(3);
+        self.heap.want_full = false;
+        self.heap.begin_gc(!full);
+        self.mark_roots(full);
+        if !full {
+            self.heap.trace_minor();
+            if self.heap.verify {
+                self.heap.verify_begin();
+                self.mark_roots(false);
+                self.heap.verify_end();
+            }
+            self.heap.finish_minor();
+            self.in_gc = false;
+            self.after_gc(false);
+            return;
+        }
         if !self.detached.is_empty() {
             self.trace_detached();
         }
         self.heap.finish_gc();
         self.in_gc = false;
+        self.after_gc(true);
+    }
+
+    /// Lo que se hace fuera del barrido: limpiezas pendientes y finalizadores.
+    fn after_gc(&mut self, full: bool) {
         // Limpieza de los `FinalizationRegistry` con objetivos recogidos: en una tarea aparte.
         for r in std::mem::take(&mut self.heap.fin_ready) {
             crate::builtins::schedule_cleanup(self, r);
@@ -834,7 +861,10 @@ impl Runtime {
             }
         }
         // Las clases de los realms soltados en esta recoleccion ya no tienen objetos: sus
-        // huecos quedan libres.
+        // huecos quedan libres. Solo lo sabe una completa.
+        if !full {
+            return;
+        }
         for i in std::mem::take(&mut self.dying_classes) {
             if let Some(c) = self.classes.get_mut(i as usize) {
                 c.finalizer = None;
