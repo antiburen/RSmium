@@ -1,0 +1,169 @@
+# Interfaz publica de rsm-selectors (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+MatchContext:: fn matches(&self, sel: &Selector, node: NodeId) -> bool
+MatchContext:: fn matches_list(&self, list: &SelectorList, node: NodeId) -> bool
+MatchContext:: fn new(doc: &'a Document, state: &'a dyn ElementState) -> Self
+MatchContext:: fn set_shadow_scope(&self, root: Option<NodeId>)
+Names:: fn attr(e: &Element, name: Atom) -> Option<&str>
+Names:: fn classes_of(self, e: &Element) -> impl Iterator<Item = &str>
+Names:: fn get() -> Self
+Names:: fn id_of(self, e: &Element) -> Option<&str>
+Names:: fn is_link(self, e: &Element) -> bool
+PseudoElement:: const ALL: [PseudoElement; 9] = [Self::Before, Self::After, Self::Marker, Self::Placeholder, Self::Selection, Self::FirstLine, Self::FirstLetter, Self::Backdrop, Self::FileSelectorButton]
+PseudoElement:: fn from_name(name: &str) -> Option<Self>
+PseudoElement:: fn name(self) -> &'static str
+Selector:: fn ancestor_hashes(&self) -> [u32; 4]
+Selector:: fn buckets(&self, out: &mut Vec<Bucket>, key_rules: &dyn Fn(&Bucket) -> u32)
+Selector:: fn specificity_parts(&self) -> (u32, u32, u32)
+Selector:: fn subject_keys(&self, out: &mut Vec<Bucket>)
+Selector:: fn to_css(&self) -> String
+Selector:: fn write(&self, out: &mut String)
+SelectorList:: fn to_css(&self) -> String
+SelectorList:: fn write(&self, out: &mut String)
+SelectorParser:: fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self
+SelectorParser:: fn parse_list(&mut self, p: &mut Parser) -> Option<SelectorList>
+StateFlags:: const ACTIVE: Self = Self(1 <<1)
+StateFlags:: const AUTOFILL: Self = Self(1 <<18)
+StateFlags:: const CHECKED: Self = Self(1 <<7)
+StateFlags:: const CHECKED_DIRTY: Self = Self(1 <<8)
+StateFlags:: const FOCUS: Self = Self(1 <<2)
+StateFlags:: const FOCUS_VISIBLE: Self = Self(1 <<3)
+StateFlags:: const FOCUS_WITHIN: Self = Self(1 <<4)
+StateFlags:: const FULLSCREEN: Self = Self(1 <<15)
+StateFlags:: const HAS_VALUE: Self = Self(1 <<10)
+StateFlags:: const HOVER: Self = Self(1)
+StateFlags:: const INDETERMINATE: Self = Self(1 <<9)
+StateFlags:: const INVALID: Self = Self(1 <<12)
+StateFlags:: const MODAL: Self = Self(1 <<16)
+StateFlags:: const NONE: Self = Self(0)
+StateFlags:: const OUT_OF_RANGE: Self = Self(1 <<13)
+StateFlags:: const PLAYING: Self = Self(1 <<19)
+StateFlags:: const POPOVER_OPEN: Self = Self(1 <<17)
+StateFlags:: const TARGET: Self = Self(1 <<5)
+StateFlags:: const UNDEFINED: Self = Self(1 <<20)
+StateFlags:: const USER_INTERACTED: Self = Self(1 <<14)
+StateFlags:: const VALUE_DIRTY: Self = Self(1 <<11)
+StateFlags:: const VISITED: Self = Self(1 <<6)
+StateFlags:: fn contains(self, other: Self) -> bool
+impl ElementState for NoState
+impl Names
+impl PseudoElement
+impl Selector
+impl SelectorList
+impl Simple
+impl StateFlags
+impl std::ops::BitOr for StateFlags
+impl<'a> MatchContext<'a>
+impl<'a> SelectorParser<'a>
+matching: ElementState: fn state(&self, node: NodeId) -> StateFlags
+matching: MatchContext.doc: &'a Document
+matching: MatchContext.quirks: bool
+matching: MatchContext.scope: Option<NodeId>
+matching: MatchContext.state: &'a dyn ElementState
+matching: MatchContext.visited: VisitedMode
+matching: Names.a: Atom
+matching: Names.area: Atom
+matching: Names.class: Atom
+matching: Names.href: Atom
+matching: Names.id: Atom
+matching: Names.style: Atom
+matching: Names.td: Atom
+matching: Names.th: Atom
+matching: VisitedMode::Hidden
+matching: VisitedMode::Revealed
+matching: enum VisitedMode
+matching: fn closest(doc: &Document, state: &dyn ElementState, node: NodeId, list: &SelectorList) -> Option<NodeId>
+matching: fn matches(doc: &Document, state: &dyn ElementState, node: NodeId, list: &SelectorList) -> bool
+matching: fn query_selector(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Option<NodeId>
+matching: fn query_selector_all(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Vec<NodeId>
+matching: struct MatchContext<'a>
+matching: struct Names
+matching: struct NoState
+matching: struct StateFlags(pub u32)
+matching: trait ElementState
+mod matching
+mod selector
+selector: AttrOp::DashMatch
+selector: AttrOp::Equals
+selector: AttrOp::Exists
+selector: AttrOp::Includes
+selector: AttrOp::Prefix
+selector: AttrOp::Substring
+selector: AttrOp::Suffix
+selector: AttrSelector.ignore_case: Option<bool>
+selector: AttrSelector.name: Atom
+selector: AttrSelector.name_lower: Atom
+selector: AttrSelector.op: AttrOp
+selector: AttrSelector.value: Box<str>
+selector: Bucket::Attr(u32)
+selector: Bucket::Class(u32)
+selector: Bucket::Id(u32)
+selector: Bucket::Tag(u32)
+selector: Bucket::Universal
+selector: Combinator::Child
+selector: Combinator::Descendant
+selector: Combinator::LaterSibling
+selector: Combinator::NextSibling
+selector: Combinator::Part
+selector: Combinator::Slot
+selector: Compound.combinator: Combinator
+selector: Compound.parts: Box<[Simple]>
+selector: Nth.a: i32
+selector: Nth.b: i32
+selector: Nth.kind: NthKind
+selector: Nth.of: Option<SelectorList>
+selector: NthKind::Child
+selector: NthKind::LastChild
+selector: NthKind::LastOfType
+selector: NthKind::OfType
+selector: PseudoElement::After
+selector: PseudoElement::Backdrop
+selector: PseudoElement::Before
+selector: PseudoElement::FileSelectorButton
+selector: PseudoElement::FirstLetter
+selector: PseudoElement::FirstLine
+selector: PseudoElement::Marker
+selector: PseudoElement::Placeholder
+selector: PseudoElement::Selection
+selector: PseudoElement::Unknown
+selector: RelativeSelector.combinator: Combinator
+selector: RelativeSelector.selector: Selector
+selector: Selector.compounds: Box<[Compound]>
+selector: Selector.pseudo_element: Option<PseudoElement>
+selector: Selector.specificity: u32
+selector: SelectorParser.namespaces: &'a [(Box<str>, Option<Namespace>)]
+selector: SelectorParser.nested: bool
+selector: SelectorParser.parent: Option<&'a SelectorList>
+selector: Simple::Attr(Box<AttrSelector>)
+selector: Simple::Class(Box<str>)
+selector: Simple::DefaultNamespace(Namespace)
+selector: Simple::Dir(bool)
+selector: Simple::Has(Box<[RelativeSelector]>)
+selector: Simple::HasAnchor
+selector: Simple::Host(Option<SelectorList>)
+selector: Simple::HostContext(SelectorList)
+selector: Simple::Id(Box<str>)
+selector: Simple::Is(SelectorList)
+selector: Simple::Lang(Box<[Box<str>]>)
+selector: Simple::Namespace(Option<Namespace>)
+selector: Simple::Not(SelectorList)
+selector: Simple::Nth(Box<Nth>)
+selector: Simple::Parent(Option<SelectorList>)
+selector: Simple::Part(Box<[Box<str>]>)
+selector: Simple::Pseudo(PseudoClass)
+selector: Simple::Type { name: Atom, name_lower: Atom }
+selector: Simple::Universal
+selector: Simple::Where(SelectorList)
+selector: enum AttrOp
+selector: enum Bucket
+selector: enum Combinator
+selector: enum NthKind
+selector: enum PseudoElement
+selector: enum Simple
+selector: fn parse_selector_list(text: &str) -> Option<SelectorList>
+selector: struct AttrSelector
+selector: struct Compound
+selector: struct Nth
+selector: struct RelativeSelector
+selector: struct Selector
+selector: struct SelectorList(pub Rc<[Selector]>)
+selector: struct SelectorParser<'a>

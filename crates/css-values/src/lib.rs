@@ -1,0 +1,30 @@
+//! Valores de CSS: numeros y `calc()`, colores, valores de cada propiedad, tabla de propiedades,
+//! abreviaturas, declaraciones, propiedades personalizadas y consultas de medios.
+//!
+//! Interno de rsm-css: los integradores usan la fachada `rsm-css`, que reexporta lo publico.
+
+// Modulos de rsm-css-syntax con sus rutas de siempre (`crate::parser`...).
+use rsm_css_syntax::{limits, parser, token, util};
+
+#[doc(hidden)]
+pub mod calc;
+#[doc(hidden)]
+pub mod color;
+#[doc(hidden)]
+pub mod computed;
+#[doc(hidden)]
+pub mod context;
+#[doc(hidden)]
+pub mod custom;
+#[doc(hidden)]
+pub mod declaration;
+#[doc(hidden)]
+pub mod device;
+#[doc(hidden)]
+pub mod media;
+mod named_colors;
+#[doc(hidden)]
+pub mod properties;
+#[doc(hidden)]
+pub mod shorthand;
+pub mod values;

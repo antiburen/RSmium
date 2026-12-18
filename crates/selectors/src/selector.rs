@@ -463,7 +463,8 @@ impl Selector {
     /// Claves bajo las que indexar la regla. Varias cuando el sujeto es `:is()` o `&`.
     /// Entre claves del mismo rango gana la que `key_rules` diga que esta en menos reglas:
     /// `.comun.rara` va con `rara`, no con todas las de `comun`.
-    pub(crate) fn buckets(&self, out: &mut Vec<Bucket>, key_rules: &dyn Fn(&Bucket) -> u32) {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn buckets(&self, out: &mut Vec<Bucket>, key_rules: &dyn Fn(&Bucket) -> u32) {
         let start = out.len();
         if !compound_buckets(&self.compounds[0], out, 0, key_rules) {
             out.truncate(start);
@@ -472,12 +473,14 @@ impl Selector {
     }
 
     /// Claves posibles del compuesto sujeto (para contar cuanto se repite cada una).
-    pub(crate) fn subject_keys(&self, out: &mut Vec<Bucket>) {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn subject_keys(&self, out: &mut Vec<Bucket>) {
         out.extend(self.compounds[0].parts.iter().filter_map(simple_bucket));
     }
 
     /// Hasta cuatro hashes de nombres que algun ancestro del sujeto debe tener.
-    pub(crate) fn ancestor_hashes(&self) -> [u32; 4] {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn ancestor_hashes(&self) -> [u32; 4] {
         let mut hashes = [0; 4];
         let mut n = 0;
         for i in 1..self.compounds.len() {

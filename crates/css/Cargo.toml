@@ -7,6 +7,9 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+rsm-css-syntax.workspace = true
+rsm-selectors.workspace = true
+rsm-css-values.workspace = true
 rsm-dom.workspace = true
 
 [lints]

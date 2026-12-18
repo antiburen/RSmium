@@ -8,30 +8,23 @@
 //! 4. Tras cada cambio del DOM, el aviso correspondiente (`attribute_changed`,
 //!    `state_changed`, `node_inserted`, `node_removed`...) y de nuevo `restyle`.
 
-mod calc;
+// Modulos de los crates de debajo con sus rutas de siempre (`crate::calc`...): la fachada
+// reexporta su interfaz publica tal como era antes de la division.
+use rsm_css_syntax::{parser, token, util};
+use rsm_css_values::{
+    calc, color, context, custom, declaration, device, media, properties, shorthand,
+};
+use rsm_selectors::{matching, selector};
+
 mod cascade;
-mod color;
-mod context;
-mod custom;
-mod declaration;
-mod device;
 mod engine;
 mod hints;
-pub mod limits;
+pub use rsm_css_syntax::limits;
 pub mod svg;
-mod matching;
-mod media;
-mod named_colors;
-mod parser;
-mod properties;
-mod selector;
 mod shadow;
-mod shorthand;
 mod stylesheet;
 mod stylist;
-mod token;
-mod util;
-pub mod values;
+pub use rsm_css_values::values;
 
 pub use calc::{CalcNode, LengthPercentage, MathFn};
 pub use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod};

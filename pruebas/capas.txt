@@ -18,27 +18,32 @@ crate rsm-webgl      0  dev:rsm-sys
 crate rsm-wasm       0
 crate rsm-codecs     1  rsm-sys dev:rsm-media
 crate rsm-xtask      0
+crate rsm-css-syntax 0
 
 # Capa 1: red, analizadores y decodificadores.
 crate rsm-net        1  rsm-sys rsm-codec rsm-url
 crate rsm-html       1  rsm-dom rsm-encoding
-crate rsm-css        1  rsm-dom
+crate rsm-selectors  1  rsm-css-syntax rsm-dom
+crate rsm-css-values 1  rsm-css-syntax
 crate rsm-image      1  rsm-codec
 crate rsm-idb        1  rsm-codec
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys
 
-# Capa 2: pintura, layout y API web.
+# Capa 2: cascada y pintura.
+crate rsm-css        2  rsm-css-syntax rsm-selectors rsm-css-values rsm-dom
 crate rsm-gfx        2  rsm-text
-crate rsm-layout     2  rsm-dom rsm-css rsm-text
-crate rsm-webapi     2  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl rsm-crypto dev:rsm-webgl-gpu dev:rsm-sys
 
-# Capa 3: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
-crate rsm-engine     3  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
+# Capa 3: layout y API web.
+crate rsm-layout     3  rsm-dom rsm-css rsm-text
+crate rsm-webapi     3  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl rsm-crypto dev:rsm-webgl-gpu dev:rsm-sys
 
-# Capa 4: la aplicacion.
-crate rsmium         4  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb dev:rsmium
+# Capa 4: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
+crate rsm-engine     4  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
+
+# Capa 5: la aplicacion.
+crate rsmium         5  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb dev:rsmium
 
 # Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.
 # Un modulo es el de primer nivel con sus submodulos (`rsm-js/builtins`).

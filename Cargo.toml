@@ -17,6 +17,9 @@ rsm-encoding = { path = "crates/encoding" }
 rsm-net = { path = "crates/net" }
 rsm-dom = { path = "crates/dom" }
 rsm-html = { path = "crates/html" }
+rsm-css-syntax = { path = "crates/css-syntax" }
+rsm-selectors = { path = "crates/selectors" }
+rsm-css-values = { path = "crates/css-values" }
 rsm-css = { path = "crates/css" }
 rsm-js = { path = "crates/js" }
 rsm-image = { path = "crates/image" }

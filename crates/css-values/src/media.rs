@@ -20,7 +20,8 @@ pub enum Condition<F> {
 impl<F> Condition<F> {
     /// Lee una condicion completa. `leaf` interpreta el contenido de un parentesis que no
     /// sea otra condicion; `function` las funciones (`selector()`, `style()`...).
-    pub(crate) fn parse(
+    #[doc(hidden)] // interno de rsm-css
+    pub fn parse(
         p: &mut Parser,
         leaf: &mut dyn FnMut(&mut Parser) -> Option<F>,
         function: &mut dyn FnMut(&str, &mut Parser) -> Option<F>,
@@ -74,7 +75,8 @@ impl<F> Condition<F> {
         })
     }
 
-    pub(crate) fn eval(&self, feature: &dyn Fn(&F) -> Option<bool>) -> Option<bool> {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn eval(&self, feature: &dyn Fn(&F) -> Option<bool>) -> Option<bool> {
         match self {
             Self::Feature(f) => feature(f),
             Self::Not(c) => c.eval(feature).map(|v| !v),
@@ -401,7 +403,8 @@ pub struct ContainerCondition {
 }
 
 impl ContainerCondition {
-    pub(crate) fn parse(p: &mut Parser) -> Option<Self> {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn parse(p: &mut Parser) -> Option<Self> {
         let text = p.rest().into();
         let name = p.attempt(|p| {
             let n = p.ident()?;
@@ -416,7 +419,8 @@ impl ContainerCondition {
     }
 
     /// Evalua contra un contenedor de tamano conocido en los ejes indicados.
-    pub(crate) fn matches(&self, width: Option<f32>, height: Option<f32>, vertical: bool) -> bool {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn matches(&self, width: Option<f32>, height: Option<f32>, vertical: bool) -> bool {
         let (inline, block) = if vertical { (height, width) } else { (width, height) };
         let num = |v: Option<f32>| v.map(FeatureValue::Number);
         self.condition
