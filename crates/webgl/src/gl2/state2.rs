@@ -4,14 +4,14 @@
 //! multimuestreo, `readBuffer` y consultas. La misma validacion en los dos extremos, como en
 //! WebGL 1.
 
-use super::cmd2::Cmd2;
-use super::consts::*;
-use super::consts2::*;
-use super::formats::{self, Storage};
-use super::formats2::{self, Class, Render};
-use super::state::*;
-use super::{Exts, GlError};
 use crate::caps;
+use crate::gl::cmd2::Cmd2;
+use crate::gl::consts::*;
+use crate::gl::consts2::*;
+use crate::gl::formats::{self, Storage};
+use crate::gl::formats2::{self, Class, Render};
+use crate::gl::state::*;
+use crate::gl::{Exts, GlError};
 use crate::glsl::ir::{Kind, Scalar};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -293,7 +293,7 @@ pub fn framebuffer_status_v2(fb: &FramebufferObj, exts: &Exts) -> u32 {
 
 impl State {
     /// Almacenamiento de un formato de `renderbufferStorage`.
-    pub(super) fn rb_storage(&self, internal: u32) -> R<Storage> {
+    pub(crate) fn rb_storage(&self, internal: u32) -> R<Storage> {
         if !self.exts.webgl2 {
             return formats::renderbuffer_storage(internal, &self.exts).ok_or(GlError::InvalidEnum);
         }
@@ -314,7 +314,7 @@ impl State {
     }
 
     /// Framebuffer de un destino (`FRAMEBUFFER`, y en WebGL 2 `DRAW_`/`READ_FRAMEBUFFER`).
-    pub(super) fn fb_for(&self, target: u32) -> R<Option<Shared<FramebufferObj>>> {
+    pub(crate) fn fb_for(&self, target: u32) -> R<Option<Shared<FramebufferObj>>> {
         match target {
             FRAMEBUFFER => Ok(self.framebuffer.clone()),
             DRAW_FRAMEBUFFER if self.exts.webgl2 => Ok(self.framebuffer.clone()),
@@ -340,7 +340,7 @@ impl State {
         })
     }
 
-    pub(super) fn check_read_pixels_v2(&self, format: u32, ty: u32) -> R<()> {
+    pub(crate) fn check_read_pixels_v2(&self, format: u32, ty: u32) -> R<()> {
         let known_format = matches!(format, RGBA | RGB | ALPHA | RED | RG | RGBA_INTEGER | RGB_INTEGER | RED_INTEGER | RG_INTEGER);
         check(known_format && formats2::known_type(ty) && ty != UNSIGNED_INT_24_8 && ty != FLOAT_32_UNSIGNED_INT_24_8_REV, GlError::InvalidEnum)?;
         let canon = self.read_pixels_format().ok_or(GlError::InvalidOperation)?;
@@ -361,7 +361,7 @@ impl State {
 
     /// `bindBuffer` de WebGL 2: un buffer de indices no puede ir a otros destinos ni al reves
     /// (los de copia admiten los dos).
-    pub(super) fn bind_buffer_v2(&mut self, target: u32, id: u32) -> R<()> {
+    pub(crate) fn bind_buffer_v2(&mut self, target: u32, id: u32) -> R<()> {
         let kind = match target {
             ARRAY_BUFFER => Some(BufKind::Array),
             ELEMENT_ARRAY_BUFFER => Some(BufKind::Element),
@@ -392,7 +392,7 @@ impl State {
     }
 
     /// Quita un buffer borrado de los enlaces de WebGL 2.
-    pub(super) fn unbind_buffer_v2(&mut self, b: &Shared<BufferObj>) {
+    pub(crate) fn unbind_buffer_v2(&mut self, b: &Shared<BufferObj>) {
         self.v2.bound.retain(|_, x| !Rc::ptr_eq(x, b));
         let tf = self.v2.tf.clone();
         let mut tf = tf.borrow_mut();
@@ -445,7 +445,7 @@ impl State {
 
     /// `texImage2D`/`texImage3D` de WebGL 2. `data`: longitud de los datos, si hay.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn tex_image_v2(&mut self, target: u32, level: i32, internal: u32, w: i32, h: i32, d: i32, format: u32, ty: u32, data: Option<usize>) -> R<()> {
+    pub(crate) fn tex_image_v2(&mut self, target: u32, level: i32, internal: u32, w: i32, h: i32, d: i32, format: u32, ty: u32, data: Option<usize>) -> R<()> {
         let t = self.tex_for_target(target)?;
         let (w, h, d, lv) = self.check_dims_v2(target, level, w, h, d)?;
         let s = formats2::check_v2(internal, format, ty)?;
@@ -461,7 +461,7 @@ impl State {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn tex_sub_image_v2(
+    pub(crate) fn tex_sub_image_v2(
         &mut self,
         target: u32,
         level: i32,
@@ -526,7 +526,7 @@ impl State {
     }
 
     /// Parametros de textura que anade WebGL 2. `None` si no es uno de ellos.
-    pub(super) fn tex_parameter_v2(&self, tt: &mut TextureObj, pname: u32, f: f32, i: Option<i32>) -> Option<R<()>> {
+    pub(crate) fn tex_parameter_v2(&self, tt: &mut TextureObj, pname: u32, f: f32, i: Option<i32>) -> Option<R<()>> {
         if !self.exts.webgl2 {
             return None;
         }
@@ -564,7 +564,7 @@ impl State {
 
     /// Comprobaciones de dibujo de WebGL 2: bloques de uniformes con buffer y atributos del tipo
     /// que pide el sombreador.
-    pub(super) fn check_draw_v2(&self, lp: &LinkedProgram) -> R<()> {
+    pub(crate) fn check_draw_v2(&self, lp: &LinkedProgram) -> R<()> {
         // Muestreadores contra el tipo de la textura enlazada (WebGL 2: si no casan, error).
         for (leaf, u) in lp.prog.uniforms.iter().enumerate() {
             let Kind::Sampler(s) = u.var.ty.kind else { continue };
@@ -625,7 +625,7 @@ impl State {
     }
 
     /// Ordenes de WebGL 2.
-    pub(super) fn apply_v2(&mut self, c: &Cmd2) -> R<Option<DrawInfo>> {
+    pub(crate) fn apply_v2(&mut self, c: &Cmd2) -> R<Option<DrawInfo>> {
         use Cmd2::*;
         check(self.exts.webgl2, GlError::InvalidOperation)?;
         match c {
@@ -1268,7 +1268,7 @@ impl State {
 
     /// Algun objeto de retroalimentacion activo (aunque no este enlazado o este en pausa) tiene
     /// el buffer: no se puede cambiar su almacenamiento.
-    pub(super) fn tf_active_holds(&self, b: &Shared<BufferObj>) -> bool {
+    pub(crate) fn tf_active_holds(&self, b: &Shared<BufferObj>) -> bool {
         self.v2.tfs.values().chain([&self.v2.default_tf]).any(|t| {
             let t = t.borrow();
             t.active && t.holds(b)
@@ -1285,7 +1285,7 @@ impl State {
     }
 
     /// Algun objeto de retroalimentacion activo usa este programa.
-    pub(super) fn tf_uses_program(&self, p: &Shared<ProgramObj>) -> bool {
+    pub(crate) fn tf_uses_program(&self, p: &Shared<ProgramObj>) -> bool {
         self.v2.tfs.values().chain([&self.v2.default_tf]).any(|t| {
             let t = t.borrow();
             t.active && t.program.as_ref().is_some_and(|x| Rc::ptr_eq(x, p))
@@ -1294,7 +1294,7 @@ impl State {
 
     /// Comprobaciones de un dibujo con la retroalimentacion: buffers que no se pueden usar a la
     /// vez y, si captura, primitiva, sitio en los buffers y lo que escribira. Sin cambiar nada.
-    pub(super) fn check_draw_tf(&self, mode: u32, count: i32, instances: u32, indexed: bool) -> R<Option<(TfDraw, u64)>> {
+    pub(crate) fn check_draw_tf(&self, mode: u32, count: i32, instances: u32, indexed: bool) -> R<Option<(TfDraw, u64)>> {
         let tf = self.v2.tf.borrow();
         if tf.bindings.iter().all(Option::is_none) {
             return Ok(None);
@@ -1356,7 +1356,7 @@ impl State {
     }
 
     /// Cuenta lo que escribio un dibujo con captura.
-    pub(super) fn commit_draw_tf(&mut self, d: &TfDraw, prims: u64) {
+    pub(crate) fn commit_draw_tf(&mut self, d: &TfDraw, prims: u64) {
         let tl = self.v2.tf.borrow().linked.clone();
         let Some(tl) = tl else { return };
         let tp = tl.borrow();
@@ -1374,7 +1374,7 @@ impl State {
     /// `copyTex[Sub]Image*` de WebGL 2 (ES 3.0 3.8.5): el formato de destino tiene que ser
     /// compatible con el de lectura (enteros con enteros del mismo signo, reales con reales, sRGB
     /// con sRGB, sin componentes que el origen no tenga) y no puede leerse la misma imagen.
-    pub(super) fn check_copy_v2(&self, internal: u32, dst: Storage, unsized_dst: bool, tex: &Shared<TextureObj>, level: u32, target: u32) -> R<()> {
+    pub(crate) fn check_copy_v2(&self, internal: u32, dst: Storage, unsized_dst: bool, tex: &Shared<TextureObj>, level: u32, target: u32) -> R<()> {
         check(self.read_fb_status() == FRAMEBUFFER_COMPLETE, GlError::InvalidFramebufferOperation)?;
         let (src, alpha) = self.read_format().ok_or(GlError::InvalidOperation)?;
         let src_internal = match &self.read_framebuffer {
@@ -1429,7 +1429,7 @@ impl State {
     /// Un dibujo que muestrea `t` por la unidad `unit` lee el nivel `level` (lazo con el destino).
     /// En WebGL 1 cualquier nivel cuenta; en WebGL 2, solo los de `[level_base, q]` (o la base sin
     /// mipmaps) de una textura completa (ES 3.0, 3.8.10 y 4.4.3).
-    pub(super) fn samples_level(&self, t: &TextureObj, unit: usize, s: crate::glsl::ir::SamplerTy, level: u32) -> bool {
+    pub(crate) fn samples_level(&self, t: &TextureObj, unit: usize, s: crate::glsl::ir::SamplerTy, level: u32) -> bool {
         if !self.exts.webgl2 {
             return true;
         }

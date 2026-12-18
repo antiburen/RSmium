@@ -72,7 +72,13 @@ pub struct HostConfig {
     pub autofill_loopback_http: bool,
     /// Proceso de GPU (apagado por defecto aqui; la aplicacion lo enciende segun el ajuste).
     pub gpu: gpu::GpuConfig,
+    /// Pruebas (caracteristica `pruebas`): cuantos lanzamientos de renderer fallan a proposito,
+    /// con un error que el aislamiento no reconoce como pasajero.
+    pub launch_failures: u32,
 }
+
+/// Intentos de lanzar un renderer (esperas de 100, 200 y 400 ms entre ellos).
+const LAUNCH_ATTEMPTS: u32 = 4;
 
 impl Default for HostConfig {
     fn default() -> Self {
@@ -91,6 +97,7 @@ impl Default for HostConfig {
             media: media::MediaConfig::default(),
             autofill_loopback_http: false,
             gpu: gpu::GpuConfig::default(),
+            launch_failures: 0,
         }
     }
 }
@@ -437,7 +444,24 @@ impl Processes {
         self.pages.get(&page).is_some_and(|p| self.send(p.host, m))
     }
 
+    /// Lanza el renderer de un sitio. Con el equipo saturado el aislamiento falla a veces con
+    /// errores que no conoce como pasajeros: se reintenta unas veces con esperas crecientes antes
+    /// de dar la pagina por perdida (la pestana muestra entonces la pagina de error).
     fn launch(&mut self, key: &SiteKey) -> Result<u32, String> {
+        let mut last = String::new();
+        for attempt in 0..LAUNCH_ATTEMPTS {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(100 << (attempt - 1)));
+            }
+            match self.launch_once(key) {
+                Ok(id) => return Ok(id),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    fn launch_once(&mut self, key: &SiteKey) -> Result<u32, String> {
         let cfg = SandboxConfig {
             args: self.cfg.launch_args.clone(),
             env: self.cfg.launch_env.clone(),
@@ -445,6 +469,11 @@ impl Processes {
             limits: channel_limits(),
             ..SandboxConfig::default()
         };
+        #[cfg(feature = "pruebas")]
+        if self.cfg.launch_failures > 0 {
+            self.cfg.launch_failures -= 1;
+            return Err("fallo de lanzamiento de prueba (os error 1450)".into());
+        }
         let (process, chan) = sandbox::launch(&cfg).map_err(|e| e.to_string())?;
         let id = self.next_host;
         self.next_host += 1;

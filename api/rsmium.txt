@@ -363,6 +363,7 @@ app: Options.log_console: bool
 app: Options.no_gpu: bool
 app: Options.profile_dir: Option<PathBuf>
 app: Options.renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>
+app: Options.renderer_launch_failures: u32
 app: Options.scale: Option<f32>
 app: Options.test_script: Option<PathBuf>
 app: Options.urls: Vec<String>
@@ -853,6 +854,7 @@ host: HostConfig.gpu: gpu::GpuConfig
 host: HostConfig.hang_timeout: Duration
 host: HostConfig.launch_args: Vec<OsString>
 host: HostConfig.launch_env: Vec<(OsString, OsString)>
+host: HostConfig.launch_failures: u32
 host: HostConfig.log_console: bool
 host: HostConfig.max_font_requests: u32
 host: HostConfig.max_pending: usize

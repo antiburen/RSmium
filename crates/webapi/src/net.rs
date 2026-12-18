@@ -1403,6 +1403,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .ctor(|cx, rt, call| {
             let (status, st, mut h) = response_init(cx, rt, call.arg(1))?;
             let mut body = Body::None;
+            // Cuerpo que es un `ReadableStream`: se lee entero al consumirlo (como el de una
+            // respuesta cuya `body` ya se tomo).
+            let tag = cx.misc(rt, "tagOf");
+            let t = crate::bind::call(cx, rt, tag, Value::UNDEFINED, &[call.arg(0)])?;
+            if to_str(cx, rt, t)? == "[object ReadableStream]" {
+                let r = new_response(cx, rt, ResponseData { status, status_text: st, ty: "default".into(), url: String::new(), redirected: false, body: Body::Bytes(Rc::from([])), used: false, partial: Vec::new() }, h, Some(call))?;
+                cx.slot_set(rt, r, "stream", call.arg(0))?;
+                return Ok(r);
+            }
             if !call.arg(0).is_nullish() {
                 if matches!(status, 101 | 103 | 204 | 205 | 304) {
                     return Err(cx.type_error(rt, "Failed to construct 'Response': Response with null body status cannot have body"));

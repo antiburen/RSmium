@@ -3,19 +3,18 @@
 //! aplica cada orden recibida y, si alguna falla, trata al renderer como hostil.
 
 pub mod cmd;
-pub mod cmd2;
 pub mod consts;
-pub mod consts2;
 pub mod formats;
-pub mod formats2;
 pub mod remote;
-mod state;
-mod state2;
+pub(crate) mod state;
 
+// Lo de WebGL 2 vive en su propio modulo; se ve tambien desde aqui con las mismas rutas.
+pub use crate::gl2::{cmd2, consts2, formats2};
+
+pub use crate::gl2::state2::*;
 pub use cmd::{Attrs, Cmd, Malformed, Reader, UKind, decode_all};
 pub use cmd2::Cmd2;
 pub use state::*;
-pub use state2::*;
 
 /// Error de GL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

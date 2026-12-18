@@ -18,10 +18,10 @@ pub const MAX_OBJECTS: usize = 1 << 16;
 /// Lado maximo del lienzo por defecto.
 pub const MAX_CANVAS_SIDE: u32 = 16384;
 
-pub(super) type R<T> = Result<T, GlError>;
+pub(crate) type R<T> = Result<T, GlError>;
 pub type Shared<T> = Rc<RefCell<T>>;
 
-pub(super) fn shared<T>(v: T) -> Shared<T> {
+pub(crate) fn shared<T>(v: T) -> Shared<T> {
     Rc::new(RefCell::new(v))
 }
 
@@ -59,7 +59,7 @@ pub struct BufferObj {
     /// Copia de los indices (solo buffers de indices), para validar rangos.
     pub shadow: Vec<u8>,
     /// Cache de maximos: (desplazamiento, cuenta, tipo) -> indice maximo.
-    pub(super) max_cache: HashMap<(u32, u32, u32), u32>,
+    pub(crate) max_cache: HashMap<(u32, u32, u32), u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,7 +366,7 @@ pub struct DrawInfo {
     pub vertices: Option<(u32, u32)>,
     pub instances: u32,
     /// Captura de la retroalimentacion de transformaciones (WebGL 2).
-    pub tf: Option<super::state2::TfDraw>,
+    pub tf: Option<crate::gl2::state2::TfDraw>,
 }
 
 pub struct State {
@@ -426,7 +426,7 @@ pub struct State {
     /// `readBuffer` del lienzo por defecto (`BACK` o `NONE`).
     pub read_buffer: u32,
     /// Lo propio de WebGL 2 (muestreadores, enlaces indexados, consultas...).
-    pub v2: super::state2::V2State,
+    pub v2: crate::gl2::state2::V2State,
     serial: u64,
     freed: Rc<RefCell<Vec<u64>>>,
     pub bytes: u64,
@@ -454,11 +454,11 @@ pub fn dim_slot(d: glsl::ir::Dim) -> usize {
     }
 }
 
-pub(super) fn max_level(side: u32) -> u32 {
+pub(crate) fn max_level(side: u32) -> u32 {
     31 - side.max(1).leading_zeros()
 }
 
-pub(super) fn check(c: bool, e: GlError) -> R<()> {
+pub(crate) fn check(c: bool, e: GlError) -> R<()> {
     if c { Ok(()) } else { Err(e) }
 }
 
@@ -530,7 +530,7 @@ impl State {
         }
     }
 
-    pub(super) fn track(&mut self) -> Track {
+    pub(crate) fn track(&mut self) -> Track {
         self.serial += 1;
         Track { serial: self.serial, freed: self.freed.clone() }
     }
@@ -548,7 +548,7 @@ impl State {
         self.program.as_ref().and_then(|p| p.borrow().linked.clone())
     }
 
-    pub(super) fn new_id<T>(map: &HashMap<u32, T>, id: u32) -> R<()> {
+    pub(crate) fn new_id<T>(map: &HashMap<u32, T>, id: u32) -> R<()> {
         // Los identificadores los reparte el renderer, nunca se repiten y no son cero.
         if id == 0 || map.contains_key(&id) || map.len() >= MAX_OBJECTS {
             return Err(GlError::InvalidOperation);
@@ -556,7 +556,7 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn charge(&mut self, old: u64, new: u64) -> R<()> {
+    pub(crate) fn charge(&mut self, old: u64, new: u64) -> R<()> {
         let total = self.bytes - old.min(self.bytes) + new;
         if total > MAX_CONTEXT_BYTES {
             return Err(GlError::OutOfMemory);
@@ -899,7 +899,7 @@ impl State {
                     // WebGL 2: cualquier tamano, pero formato que se pueda dibujar y filtrar.
                     let s = super::formats2::sized(b.internal);
                     let ok = match s {
-                        Some(s) => s.filter && super::state2::color_renderable(b.internal, b.storage, &self.exts),
+                        Some(s) => s.filter && crate::gl2::state2::color_renderable(b.internal, b.storage, &self.exts),
                         None => !matches!(b.format, DEPTH_COMPONENT | DEPTH_STENCIL),
                     };
                     check(ok, GlError::InvalidOperation)?;
@@ -1458,7 +1458,7 @@ impl State {
         }
     }
 
-    pub(super) fn bound_tex(&self, target: u32) -> R<Shared<TextureObj>> {
+    pub(crate) fn bound_tex(&self, target: u32) -> R<Shared<TextureObj>> {
         let slot = self.tex_slot(target)?;
         self.units[self.active_unit as usize][slot].clone().ok_or(GlError::InvalidOperation)
     }
@@ -1533,7 +1533,7 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn attachment_slot(&self, a: u32) -> R<usize> {
+    pub(crate) fn attachment_slot(&self, a: u32) -> R<usize> {
         let maxc = if self.exts.draw_buffers { caps::MAX_COLOR_ATTACHMENTS } else { 1 };
         Ok(match a {
             DEPTH_ATTACHMENT => ATT_DEPTH,
@@ -1736,7 +1736,7 @@ fn max_index(b: &mut BufferObj, offset: u32, count: u32, ty: u32) -> u32 {
 /// Estado de completitud de un framebuffer (reglas de WebGL 1).
 pub fn framebuffer_status(fb: &FramebufferObj, exts: &Exts) -> u32 {
     if exts.webgl2 {
-        return super::state2::framebuffer_status_v2(fb, exts);
+        return crate::gl2::state2::framebuffer_status_v2(fb, exts);
     }
     let mut size: Option<(u32, u32)> = None;
     let mut any = false;
