@@ -633,17 +633,15 @@ pub(crate) fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Valu
     }
     DEPTH.with(|x| x.set(depth + 1));
     let r = (|| -> Res<bool> {
-        let ty = with_event(cx, d, |e| {
-            e.dispatching = true;
-            e.ty.clone()
-        })
-        .unwrap_or_else(|| "".into());
+        let ty = with_event(cx, d, |e| e.ty.clone()).unwrap_or_else(|| "".into());
         cx.slot_set(rt, ev, "target", path[0])?;
         let mut tg = Vec::with_capacity(path.len());
         for v in path {
             tg.push((target_of(cx, rt, *v)?, *v));
         }
         let pv = array(rt, path)?;
+        // En despacho solo con el camino creado: un fallo antes no deja el evento a medias.
+        with_event(cx, d, |e| e.dispatching = true);
         cx.slot_set(rt, ev, "path", pv)?;
         let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
         let stopped = || with_event(cx, d, |e| e.stop).unwrap_or(true);
@@ -705,11 +703,7 @@ pub(crate) fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value
 }
 
 fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool> {
-    let ty = with_event(cx, d, |e| {
-        e.dispatching = true;
-        e.ty.clone()
-    })
-    .unwrap_or_else(|| "".into());
+    let ty = with_event(cx, d, |e| e.ty.clone()).unwrap_or_else(|| "".into());
     // El `load` de la ventana lleva el documento como objetivo.
     let keep = target == Tgt::Window && &*ty == "load" && cx.slot_get(rt, ev, "target")?.is_object();
     if !keep {
@@ -723,6 +717,7 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
     let path = event_path(cx, rt, target, target_val, &ty, composed)?;
     let vals: Vec<Value> = path.iter().map(|p| p.1).filter(|v| !v.is_undefined()).collect();
     let pv = array(rt, &vals)?;
+    with_event(cx, d, |e| e.dispatching = true);
     cx.slot_set(rt, ev, "path", pv)?;
     let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
     // Objetivo que ve cada punto del camino (redirigido fuera de los arboles de sombra).

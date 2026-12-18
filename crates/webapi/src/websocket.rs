@@ -240,7 +240,7 @@ pub(crate) fn on_notice(cx: &Cx, rt: &mut Runtime, id: WsId, n: WsNotice) -> Res
             if ready != 1 {
                 return Ok(());
             }
-            let v = rt.string(&s)?;
+            let Ok(v) = rt.string(&s) else { return fire_plain(cx, rt, root, "error") };
             fire_message(cx, rt, root, "message", v, &origin, "")
         }
         WsNotice::Binary(b) => {

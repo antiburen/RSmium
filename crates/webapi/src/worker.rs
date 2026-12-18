@@ -424,11 +424,12 @@ fn transfer_port(cx: &Cx, rt: &mut Runtime, v: Value, d: u64) -> Res<HostItem> {
 
 /// Reconstruye un mensaje en este runtime; devuelve tambien los puertos que llegaron.
 pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Value, Vec<Value>)> {
-    let mut ports = Vec::new();
+    let (mut ports, mut err) = (Vec::new(), None);
     let arr = rt.array(&[])?;
     let keep = rt.root(arr);
+    // Un fallo (sin memoria) no corta el bucle: los puertos transferidos se adoptan igual.
     for (i, it) in items.into_iter().enumerate() {
-        let v = match it {
+        let v = (|| -> Res<Value> { Ok(match it {
             Item::Undef => Value::UNDEFINED,
             Item::Null => Value::NULL,
             Item::Bool(b) => Value::boolean(b),
@@ -453,9 +454,10 @@ pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> 
                 ports.push(o);
                 o
             }
-        };
+        }) })().unwrap_or_else(|e| *err.get_or_insert(e));
         rt.define_property(arr, &i.to_string(), v, true).map_err(|e| cx.jerr(e))?;
     }
+    if let Some(e) = err { return Err(e); }
     let f = cx.misc(rt, "wDeser");
     let r = call(cx, rt, f, Value::UNDEFINED, &[arr]);
     drop(keep);

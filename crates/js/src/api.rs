@@ -398,7 +398,7 @@ impl Runtime {
             }
         } else if top {
             let from = self.entry.1;
-            self.relieve(from);
+            self.relieve(from, 0);
         }
         out
     }
@@ -406,13 +406,13 @@ impl Runtime {
     /// Sin ejecutar codigo, lo entregado antes sigue valido (ver "Validez de los valores" en
     /// lib.rs): solo se suelta lo anterior a `from` cuando hay demasiados temporales. Pasado el
     /// limite se recolecta sin soltar nada, y no se repite hasta que lo retenido crezca.
-    fn relieve(&mut self, from: usize) {
+    fn relieve(&mut self, from: usize, need: usize) {
         let many = self.tmp.len() > TMP_HARD || self.tmp.len() > TMP_SOFT && self.heap.bytes > self.heap.threshold;
         if many {
             let n = from.min(self.tmp.len());
             self.tmp.drain(..n);
         }
-        let over = self.heap.bytes > self.heap.limit && self.heap.bytes >= self.pressure_floor;
+        let over = self.heap.bytes.saturating_add(need) > self.heap.limit && self.heap.bytes >= self.pressure_floor;
         if many || over {
             self.heap.want_full |= over;
             self.gc();
@@ -427,7 +427,7 @@ impl Runtime {
     fn api_alloc(&mut self, v: Value) -> Value {
         if self.frames.is_empty() && self.native_depth == 0 && (self.heap.bytes > self.heap.limit || self.tmp.len() > TMP_SOFT) {
             let from = self.tmp.len().saturating_sub(1);
-            self.relieve(from);
+            self.relieve(from, 0);
         }
         v
     }
@@ -441,7 +441,7 @@ impl Runtime {
         }
         if self.frames.is_empty() && self.native_depth == 0 {
             let from = self.tmp.len();
-            self.relieve(from);
+            self.relieve(from, n);
             if self.heap.bytes.saturating_add(n) <= self.heap.limit {
                 return Ok(());
             }
