@@ -351,7 +351,7 @@ impl<'a> Painter<'a> {
             }
             if opens {
                 if self.open(i) {
-                    let own = i.kind == PaintKind::PushLayer && v.layout.paint_style(i).is_some_and(rsm_layout::masked);
+                    let own = i.kind == PaintKind::PushLayer && v.layout.paint_style(i).is_some_and(|st| rsm_layout::masked(st) && !mask_is_clip(st));
                     masks.push(own.then_some(i));
                 } else {
                     skipped = 1;
@@ -434,6 +434,12 @@ impl<'a> Painter<'a> {
             }
             filters
         };
+        if mask_is_clip(st) {
+            // Sin capa: un video dentro puede seguir componiendose debajo de la pagina.
+            let q = self.snap(r);
+            self.rec.push_clip(q, outer_radii(st, r, self.s));
+            return true;
+        }
         let filters = convert(&e.filter);
         let behind = convert(&e.backdrop_filter);
         if !behind.is_empty() {
@@ -925,6 +931,20 @@ pub(crate) fn content_box(st: &ComputedStyle, r: rsm_layout::Rect) -> rsm_layout
 /// Caja de relleno dentro de la caja de borde `r`.
 pub(crate) fn padding_box(st: &ComputedStyle, r: rsm_layout::Rect) -> rsm_layout::Rect {
     boxes::reference_box(st, r, BgBox::PaddingBox)
+}
+
+/// El elemento solo es un grupo por una mascara que no oculta nada de su caja de borde
+/// ([`boxes::opaque_mask`]): se pinta como un recorte, sin capa.
+fn mask_is_clip(st: &ComputedStyle) -> bool {
+    let e = &st.effects;
+    e.opacity.0 >= 1.0
+        && e.filter.is_empty()
+        && e.backdrop_filter.is_empty()
+        && e.mix_blend_mode == rsm_css::values::BlendMode::Normal
+        && e.isolation != Isolation::Isolate
+        && e.clip_path == ClipPath::None
+        && rsm_layout::masked(st)
+        && boxes::opaque_mask(st)
 }
 
 pub(crate) fn whole(b: &Bitmap) -> Rect {

@@ -207,6 +207,55 @@ fn mask_icons_are_used_instead_of_their_fallback() {
     assert_eq!(pixel(&p, 40, 10, 10), (255, 255, 255));
 }
 
+/// Una mascara opaca en toda su caja (el truco de Safari para forzar una capa, como el video de
+/// la portada de apple.com) es solo un recorte: sin capa, un video dentro puede componerse debajo
+/// de la pagina. Lo que sobresale de la caja sigue recortado, con sus esquinas.
+#[test]
+fn an_opaque_mask_is_a_clip_without_a_layer() {
+    let mut t = Test::new();
+    let page = |mask: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:black}} div{{position:absolute;left:10px;top:10px;width:20px;height:20px;border-radius:10px;background:white;mask-image:{mask}}}
+             b{{position:absolute;left:15px;top:0;width:20px;height:20px;background:white}}</style><div><b></b></div>"
+        )
+    };
+    t.load(&page("radial-gradient(white,black)"));
+    let list = t.paint();
+    assert!(!list.items.iter().any(|i| matches!(i, rsm_gfx::Item::PushLayer { .. })), "sin capa: {:?}", list.items);
+    let p = raster(&list, 60, 40);
+    let on = |x, y| pixel(&p, 60, x, y).0 > 200;
+    assert!(on(20, 20) && on(26, 20), "dentro de la caja se ve");
+    assert!(!on(35, 15) && !on(11, 11), "fuera de la caja y en la esquina, recortado");
+    // Con transparencia sigue siendo una mascara de verdad.
+    t.load(&page("linear-gradient(to right,transparent 50%,#000 50%)"));
+    let list = t.paint();
+    assert!(list.items.iter().any(|i| matches!(i, rsm_gfx::Item::PushLayer { .. })));
+    let p = raster(&list, 60, 40);
+    assert!(pixel(&p, 60, 14, 20).0 < 50 && pixel(&p, 60, 26, 20).0 > 200);
+}
+
+/// `isolation: isolate` sin mezclas dentro no abre capa (las tarjetas con video de apple.com);
+/// con un hijo que se mezcla, si, y la mezcla se queda dentro del grupo.
+#[test]
+fn isolation_only_groups_when_something_blends_inside() {
+    let mut t = Test::new();
+    let page = |blend: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:red}} div{{isolation:isolate;width:20px;height:20px;background:white}}
+             b{{display:block;position:relative;width:20px;height:20px;background:white;mix-blend-mode:{blend}}}</style><div><b></b></div>"
+        )
+    };
+    let layers = |l: &rsm_gfx::DisplayList| l.items.iter().filter(|i| matches!(i, rsm_gfx::Item::PushLayer { .. })).count();
+    t.load(&page("normal"));
+    assert_eq!(layers(&t.paint()), 0);
+    t.load(&page("difference"));
+    let list = t.paint();
+    assert_eq!(layers(&list), 2, "el grupo aislado y el hijo que se mezcla");
+    // Blanco menos blanco dentro del grupo: negro, sin tocar el rojo de detras.
+    let p = raster(&list, 40, 40);
+    assert_eq!(pixel(&p, 40, 10, 10), (0, 0, 0));
+}
+
 #[test]
 fn masks_keep_only_what_their_images_cover() {
     let mut t = Test::new();

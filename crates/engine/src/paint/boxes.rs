@@ -43,6 +43,34 @@ pub(crate) fn reference_box(st: &ComputedStyle, r: LRect, b: BgBox) -> LRect {
     }
 }
 
+/// La mascara no oculta nada de su zona de recorte, la caja de borde: todas sus imagenes son
+/// degradados sin transparencia que se repiten en los dos ejes y se suman o se intersecan. Equivale
+/// a recortar por esa caja (con sus esquinas), sin capa. Es un truco habitual para forzar una capa
+/// en Safari (`mask-image: radial-gradient(white, black)`, como el video de la portada de Apple).
+pub(crate) fn opaque_mask(st: &ComputedStyle) -> bool {
+    let m = &st.mask;
+    let n = m.mask_image.len();
+    if n == 0 || n > MAX_LAYERS {
+        return false;
+    }
+    let opaque = |c: &rsm_css::Color| util::color(st.resolve_color(c)).a == 255;
+    let covers = |r: Repeat| matches!(r, Repeat::Repeat | Repeat::Round);
+    (0..n).all(|k| {
+        let solid = match m.mask_image.get(k) {
+            Some(Image::Gradient(g)) => g.stops.iter().all(|s| match s {
+                GradientStop::Color(c, _) => opaque(c),
+                GradientStop::Hint(_) => true,
+            }),
+            _ => false,
+        };
+        let repeat = m.mask_repeat.cycle(k).is_some_and(|r| covers(r.x) && covers(r.y));
+        let size = m.mask_size.cycle(k).is_some_and(|s| matches!(s, BgSize::Cover | BgSize::Contain) || *s == BgSize::AUTO);
+        let clip = m.mask_clip.cycle(k).is_some_and(|c| *c == BgBox::BorderBox);
+        let op = m.mask_composite.cycle(k).is_some_and(|c| matches!(c, MaskComposite::Add | MaskComposite::Intersect));
+        solid && repeat && size && clip && op
+    })
+}
+
 /// Radios de la caja de borde `r`, en pixeles fisicos.
 pub(crate) fn outer_radii(st: &ComputedStyle, r: LRect, s: f32) -> Radii {
     let q = &st.surround;

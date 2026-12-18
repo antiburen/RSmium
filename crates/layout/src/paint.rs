@@ -177,12 +177,17 @@ pub fn masked(st: &ComputedStyle) -> bool {
 }
 
 fn layered(st: &ComputedStyle) -> bool {
+    st.effects.isolation == Isolation::Isolate || effects(st)
+}
+
+/// Lo que obliga a pintar el elemento en un grupo aparte, sin contar `isolation`: aislar solo
+/// cambia algo si dentro hay mezclas.
+fn effects(st: &ComputedStyle) -> bool {
     let e = &st.effects;
     e.opacity.0 < 1.0
         || !e.filter.is_empty()
         || !e.backdrop_filter.is_empty()
         || e.mix_blend_mode != BlendMode::Normal
-        || e.isolation == Isolation::Isolate
         || e.clip_path != ClipPath::None
         || masked(st)
 }
@@ -566,9 +571,11 @@ impl<'a> Painter<'a> {
             Vec::new()
         };
         // Todo contexto de apilamiento es un grupo aislado: lo que se mezcla dentro
-        // (`mix-blend-mode`) lo hace con el, no con lo que hay detras.
+        // (`mix-blend-mode`) lo hace con el, no con lo que hay detras. Sin mezclas dentro,
+        // `isolation: isolate` no necesita grupo (asi un video dentro sigue componiendose
+        // debajo de la pagina, como en las tarjetas de apple.com).
         let blends = |e: &Entry| self.l.tree.b(self.frag(e.placed).bx).style.effects.mix_blend_mode != BlendMode::Normal;
-        let group = !viewport && real && (layered(&st) || list.iter().any(blends));
+        let group = !viewport && real && (effects(&st) || list.iter().any(blends));
         if group {
             let r = self.border_box(i);
             self.push(PaintKind::PushLayer, r, bx, i);

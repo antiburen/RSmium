@@ -160,6 +160,10 @@ pub struct Element {
     explicit: bool,
     /// Con `preload="none"`, la URL que espera a `play()`.
     deferred: Option<(String, String)>,
+    /// Con `preload="none"`, la espera empieza en la parte asincrona de la seleccion de recurso
+    /// (tras "esperar un estado estable", al acabar el script): hasta [`Element::stable`] la red
+    /// sigue en `NETWORK_NO_SOURCE` y un `load()` en la misma tarea no lanza `abort`.
+    idle_soon: bool,
     can_autoplay: bool,
     /// Empezo solo, en silencio y sin gesto: al activar el sonido se para.
     by_itself: bool,
@@ -205,6 +209,7 @@ impl Default for Element {
             open: false,
             explicit: false,
             deferred: None,
+            idle_soon: false,
             can_autoplay: true,
             by_itself: false,
             suspended: false,
@@ -380,15 +385,37 @@ impl Element {
     fn fetch(&mut self, m: &Markup, url: String, mime: String) {
         self.current_src = url.clone();
         if m.preload_none && !m.autoplay && !self.explicit && self.paused {
-            self.network = Network::Idle;
+            self.network = Network::NoSource;
             self.deferred = Some((url, mime));
-            self.fire("suspend");
+            self.idle_soon = true;
             return;
         }
         self.begin(url, mime);
     }
 
+    /// Fin de la tarea del script: lo que la seleccion de recurso hace tras "esperar un estado
+    /// estable". Con `preload="none"`, la red queda en espera y se avisa con `suspend`; si
+    /// entretanto el script cambio `preload`, se empieza a cargar.
+    pub fn awaits_stable(&self) -> bool {
+        self.idle_soon
+    }
+
+    pub fn stable(&mut self, m: &Markup) {
+        if !std::mem::take(&mut self.idle_soon) {
+            return;
+        }
+        let Some((url, mime)) = self.deferred.take() else { return };
+        if m.preload_none && !m.autoplay && !self.explicit && self.paused {
+            self.network = Network::Idle;
+            self.deferred = Some((url, mime));
+            self.fire("suspend");
+        } else {
+            self.begin(url, mime);
+        }
+    }
+
     fn begin(&mut self, url: String, mime: String) {
+        self.idle_soon = false;
         self.network = Network::Loading;
         self.open = true;
         self.out.push(Out::Open { url, mime });
@@ -992,6 +1019,9 @@ mod tests {
         m.preload_none = true;
         let mut e = Element::default();
         e.source_changed(&m, None);
+        // La espera empieza al acabar el script (estado estable).
+        assert_eq!(e.network, Network::NoSource);
+        e.stable(&m);
         assert_eq!(commands(&mut e), []);
         assert_eq!(e.network, Network::Idle);
         e.play(&m, None, true, None);
@@ -999,6 +1029,28 @@ mod tests {
         let mut e = Element::default();
         e.load(&m, None);
         assert!(commands(&mut e).iter().any(|o| matches!(o, Out::Open { .. })), "load() carga de todas formas");
+    }
+
+    /// `src` y `load()` seguidos en el mismo script (el cargador de videos de apple.com, que toma
+    /// `abort` por un fallo y deja la imagen fija): la seleccion de recurso de `src` aun no ha
+    /// llegado a la espera de `preload="none"`, asi que no hay `abort`, solo `emptied`, como en
+    /// Chrome. Y si el script cambia `preload` antes de acabar, se carga.
+    #[test]
+    fn src_then_load_in_one_task_does_not_abort() {
+        let mut m = src("a");
+        m.preload_none = true;
+        let mut e = Element::default();
+        e.source_changed(&m, None);
+        e.load(&m, None);
+        e.stable(&m);
+        assert_eq!(log(&mut e), ["loadstart", "emptied", "loadstart"]);
+        assert_eq!(e.network, Network::Loading);
+        let mut e = Element::default();
+        e.source_changed(&m, None);
+        m.preload_none = false;
+        e.stable(&m);
+        assert!(commands(&mut e).iter().any(|o| matches!(o, Out::Open { .. })));
+        assert_eq!(e.network, Network::Loading);
     }
 
     #[test]

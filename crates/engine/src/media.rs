@@ -630,6 +630,16 @@ impl Doc {
 
     /// Entrega las ordenes al anfitrion y los avisos a los scripts. `true` si hubo avisos.
     pub(crate) fn media_flush(&mut self, host: &mut dyn Host) -> bool {
+        // Los scripts de esta vuelta ya acabaron: es el "estado estable" de la seleccion de recurso.
+        let waiting: Vec<NodeId> = self.view.shared.media.borrow().map.iter().filter(|(_, m)| m.el.awaits_stable()).map(|(n, _)| *n).collect();
+        if !waiting.is_empty() {
+            let base = self.view.shared.base();
+            let doc = self.dom.doc();
+            let mut g = self.view.shared.media.borrow_mut();
+            for n in waiting {
+                g.with(doc, n, &base, |e, m, _, _| e.stable(m));
+            }
+        }
         let (orders, notices, resized) = {
             let mut g = self.view.shared.media.borrow_mut();
             (std::mem::take(&mut g.orders), std::mem::take(&mut g.notices), std::mem::take(&mut g.resized))
