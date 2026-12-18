@@ -123,7 +123,7 @@ fn bounds(pts: impl Iterator<Item = Point>, start: Option<Rect>) -> Option<Rect>
 }
 
 /// Subtrazados como poligonales (el cierre vuelve al primer punto).
-fn flatten(p: &Path) -> Vec<Vec<Point>> {
+pub(super) fn flatten(p: &Path) -> Vec<Vec<Point>> {
     let mut out: Vec<Vec<Point>> = Vec::new();
     let mut i = 0;
     let last = |out: &Vec<Vec<Point>>| out.last().and_then(|l| l.last().copied()).unwrap_or(Point::new(0.0, 0.0));

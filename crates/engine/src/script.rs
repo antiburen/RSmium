@@ -442,7 +442,7 @@ impl w::Host for Bridge {
         }
     }
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
-        self.fresh(doc, None, |v| v.layout.hit_test(x as f32, y as f32).map(|h| h.element))
+        self.fresh(doc, None, |v| v.hit_test(doc, x as f32, y as f32).map(|h| h.element))
     }
     fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<w::SvgGeometry> {
         self.fresh(doc, None, |v| {

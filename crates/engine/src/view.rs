@@ -837,6 +837,11 @@ impl View {
         n.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))).filter(|n| doc.element(*n).is_some()).collect()
     }
 
+    /// Lo que hay bajo un punto del viewport, entrando en los `<svg>` en linea hasta sus formas.
+    pub(crate) fn hit_test(&self, doc: &Document, x: f32, y: f32) -> Option<rsm_layout::Hit> {
+        self.layout.hit_test(x, y).map(|h| svg::hit::refine(self, doc, h))
+    }
+
     pub fn set_hover(&mut self, doc: &Document, n: Option<NodeId>) {
         let mut new = Self::chain(doc, n);
         // Una etiqueta transmite el estado a su control.

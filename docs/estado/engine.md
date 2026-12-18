@@ -8,7 +8,10 @@ Wikipedia y un blog sencillo se ven prácticamente iguales; MDN pierde varios ic
 SVG en la página: `<use>` toma símbolos del propio documento y de archivos de sprites del mismo origen (como mucho 16
 por página, con las reglas de su `<style>`); a lo que muestra un `<use>` sin tener caja (`<symbol>`, `<defs>`, un
 `<svg>` oculto) se le aplican las hojas, como a la copia en los demás navegadores (hasta 4 096 elementos). Los colores
-con `light-dark()` siguen el `color-scheme` del elemento.
+con `light-dark()` siguen el `color-scheme` del elemento. El ratón, `:hover`, el cursor y `elementFromPoint` llegan a
+las formas de un `<svg>` en línea con su `pointer-events` (un relleno `transparent` cuenta, `none` no); el trazo se
+mide sin juntas ni extremos, el texto por la caja de cada tramo (el destino es el `<text>`, no su `tspan`) y las
+máscaras no recortan la puntería.
 
 Con scripts (clásicos y módulos, en el orden del estándar: bloqueantes, `defer`, `async`, `document.write`), medido en release en
 diez sitios reales: primer pintado entre 85 y 285 ms desde la cabecera (GitHub, 0,8 s, porque antes

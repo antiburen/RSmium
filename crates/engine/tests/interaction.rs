@@ -286,3 +286,35 @@ fn zoom_and_resize_relayout() {
     assert_eq!(t.rect("d")[2], 100.0);
     assert_eq!(t.host.damage.last(), Some(&None));
 }
+
+/// Los clics, el cursor y `elementFromPoint` llegan a las formas de un `<svg>` en linea, no al
+/// `<svg>` entero: un circulo con relleno `transparent` dentro de un grupo transformado recibe
+/// `pointerup` (un tablero de juego que escucha en cada ficha), `fill: none` y
+/// `pointer-events: none` dejan pasar el puntero, el trazo cuenta y lo que muestra un `<use>`
+/// va al propio `<use>`.
+#[test]
+fn pointer_reaches_inline_svg_shapes() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0} svg{display:block;width:200px;height:200px;padding:10px;border:5px solid black}
+         .hit{fill:transparent} .pieza{cursor:pointer} .tapa{pointer-events:none}</style>
+         <svg id=s viewBox='0 0 20 20'><defs><circle id=forma r='1'/></defs>
+         <rect id=fondo x='10' y='0' width='10' height='10' fill='#eee'/>
+         <g id=capa><g id=pieza class=pieza transform='translate(5 5) scale(2)'>
+           <circle id=cara r='0.5' fill='red'/><circle id=zona class=hit r='1'/></g></g>
+         <circle id=tapa class=tapa cx='15' cy='5' r='2' fill='blue'/>
+         <circle id=hueco cx='15' cy='15' r='2' fill='none' stroke='green' stroke-width='1'/>
+         <use id=uso href='#forma' x='5' y='15'/></svg>
+         <script>window.vistos = []; document.getElementById('pieza').addEventListener('pointerup', e => vistos.push(e.target.id + ':' + e.pointerType));
+         window.en = (x, y) => { const e = document.elementFromPoint(x, y); return e.id || e.nodeName; };</script>",
+    );
+    // Caja de contenido en (15, 15); 10 px por unidad. El centro de la ficha cae en (65, 65)
+    // y su zona transparente, pintada encima de la cara, llega a 20 px de el. Fuera de toda
+    // forma (o en el borde y el relleno de la caja) el destino es el propio `<svg>`.
+    assert_eq!(t.js("[en(65, 65), en(82, 65), en(90, 65), en(5, 5), en(12, 65)].join()"), "zona,zona,s,s,s");
+    // `pointer-events: none` deja ver el fondo; dentro del aro sin relleno no hay nada, en el trazo si.
+    assert_eq!(t.js("[en(165, 65), en(165, 165), en(165, 182), en(65, 165)].join()"), "fondo,s,hueco,uso");
+    t.click(82, 65);
+    assert_eq!(t.js("vistos.join()"), "zona:mouse");
+    assert_eq!(t.host.cursors.last(), Some(&Cursor::Hand));
+}

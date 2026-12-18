@@ -8,6 +8,7 @@
 //! `textPath` y animaciones.
 
 mod geometry;
+pub(crate) mod hit;
 mod path;
 mod props;
 pub(crate) mod sprites;
@@ -21,7 +22,7 @@ use crate::util;
 use crate::view::Shared;
 use path::{Numbers, parse_path, parse_transform, transformed};
 use props::{PROPS, inline_value, length, opacity, reference_id};
-use rsm_css::values::{Display, TransformBox, Visibility};
+use rsm_css::values::{Display, PointerEvents, TransformBox, Visibility};
 use rsm_css::{ComputedStyle, Device, ElementState, NoState, Origin, ParseOptions, StyleEngine, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::list::{GradientKind, Spread};
@@ -113,8 +114,12 @@ enum Ink {
 
 fn parse_ink(s: &str, current: Color, dark: bool) -> Option<Ink> {
     let s = util::trim(s);
-    if s == "none" || s == "transparent" {
+    if s == "none" {
         return Some(Ink::None);
+    }
+    // No pinta nada, pero cuenta como pintura para la punteria (`pointer-events`).
+    if s == "transparent" {
+        return Some(Ink::Color(Color::TRANSPARENT));
     }
     if let Some(id) = reference_id(s) {
         let rest = s.split_once(')').map_or("", |p| p.1);
@@ -148,6 +153,8 @@ struct State {
     anchor: u8,
     /// Esquema de color oscuro, para `light-dark()`.
     dark: bool,
+    /// `pointer-events`, para la punteria.
+    pointer: PointerEvents,
 }
 
 impl State {
@@ -173,6 +180,7 @@ impl State {
             families: Rc::new([FamilyName::Serif]),
             anchor: 0,
             dark: false,
+            pointer: PointerEvents::Auto,
         }
     }
 }
@@ -334,6 +342,7 @@ impl<'a> Renderer<'a> {
             s.color = util::color(st.resolve_color(&st.text.color));
             s.dark = st.inherited.color_scheme.use_dark(self.styles.is_some_and(|e| e.device().prefers_dark));
             s.visible = st.inherited.visibility == Visibility::Visible;
+            s.pointer = st.inherited.pointer_events;
             s.font_size = st.font.font_size.0;
             let t = rsm_layout::text_style(&st.font, None);
             s.weight = t.query.weight;
@@ -391,6 +400,12 @@ impl<'a> Renderer<'a> {
         }
         if let Some(v) = get("visibility") {
             s.visible = v.trim() == "visible";
+        }
+        // El atributo de presentacion cuenta si las hojas no dicen otra cosa.
+        if computed.as_ref().is_none_or(|c| c.inherited.pointer_events == PointerEvents::Auto)
+            && let Some(v) = get("pointer-events").and_then(|v| PointerEvents::from_keyword(&v.trim().to_ascii_lowercase()))
+        {
+            s.pointer = v;
         }
         if let Some(v) = get("font-size").and_then(|v| length(&v, up.font_size, up.font_size)) {
             s.font_size = v.max(0.0);
@@ -494,19 +509,7 @@ impl<'a> Renderer<'a> {
             return;
         }
         let st = self.state(n, up);
-        let mut t = self.own_transform(n);
-        if let Some(s) = computed.as_ref().filter(|s| !s.effects.transform.is_none()) {
-            let m = s.effects.transform.to_matrix(self.view.0, self.view.1);
-            let o = &s.effects.transform_origin;
-            let (x, y) = if s.effects.transform_box == TransformBox::FillBox {
-                let b = self.shape(n, &st).map(|p| p.bounds()).unwrap_or_default();
-                (b.x + o.x.resolve(b.w), b.y + o.y.resolve(b.h))
-            } else {
-                (o.x.as_px().unwrap_or(0.0), o.y.as_px().unwrap_or(0.0))
-            };
-            let m = Transform::new(m[0], m[1], m[4], m[5], m[12], m[13]);
-            t = Transform::translate(x, y).pre(&m).pre(&Transform::translate(-x, -y));
-        }
+        let t = self.transform(n, computed.as_deref(), &st);
         let moved = !t.is_identity();
         if moved {
             self.out.push_transform(t);
@@ -549,6 +552,23 @@ impl<'a> Renderer<'a> {
         if moved {
             self.out.pop_transform();
         }
+    }
+
+    /// Transformacion propia: la de las hojas (con su origen) o, si no hay, el atributo.
+    fn transform(&self, n: NodeId, computed: Option<&ComputedStyle>, st: &State) -> Transform {
+        let Some(s) = computed.filter(|s| !s.effects.transform.is_none()) else {
+            return self.own_transform(n);
+        };
+        let m = s.effects.transform.to_matrix(self.view.0, self.view.1);
+        let o = &s.effects.transform_origin;
+        let (x, y) = if s.effects.transform_box == TransformBox::FillBox {
+            let b = self.shape(n, st).map(|p| p.bounds()).unwrap_or_default();
+            (b.x + o.x.resolve(b.w), b.y + o.y.resolve(b.h))
+        } else {
+            (o.x.as_px().unwrap_or(0.0), o.y.as_px().unwrap_or(0.0))
+        };
+        let m = Transform::new(m[0], m[1], m[4], m[5], m[12], m[13]);
+        Transform::translate(x, y).pre(&m).pre(&Transform::translate(-x, -y))
     }
 
     fn reference(&mut self, n: NodeId, st: &State, depth: usize) {
@@ -799,13 +819,24 @@ impl<'a> Renderer<'a> {
 
     /// Texto en una linea; cada `tspan` puede fijar su posicion.
     fn text(&mut self, n: NodeId, st: &State) {
-        struct Chunk {
-            x: f32,
-            y: f32,
-            anchor: u8,
-            width: f32,
-            runs: Vec<(rsm_text::ShapedRun, f32, State)>,
+        for c in self.text_chunks(n, st) {
+            let shift = c.shift();
+            for (r, at, s) in &c.runs {
+                let b = c.rect(s);
+                let color = match self.ink(&s.fill, s.fill_opacity, b) {
+                    Some(Paint::Solid(c)) => c,
+                    Some(Paint::Gradient(g)) => g.stops.first().map_or(Color::BLACK, |s| s.1),
+                    None => continue,
+                };
+                if s.visible {
+                    self.out.shaped_run(r, Point::new(c.x - shift + at, c.y), color);
+                }
+            }
         }
+    }
+
+    /// Tramos del texto ya colocados.
+    fn text_chunks(&self, n: NodeId, st: &State) -> Vec<Chunk> {
         let first = |r: &Self, n: NodeId, a: &str, base: f32, em: f32| {
             let v = r.doc.attr(n, a)?;
             length(v.split(|c: char| c == ',' || c.is_ascii_whitespace()).find(|s| !s.is_empty())?, base, em)
@@ -863,19 +894,27 @@ impl<'a> Renderer<'a> {
             stack.extend(self.doc.children(c).map(|k| (k, s.clone())));
             stack[from..].reverse();
         }
-        for c in chunks {
-            let shift = c.width * f32::from(c.anchor) / 2.0;
-            for (r, at, s) in &c.runs {
-                let b = Rect::new(c.x - shift, c.y - s.font_size, c.width, s.font_size * 1.2);
-                let color = match self.ink(&s.fill, s.fill_opacity, b) {
-                    Some(Paint::Solid(c)) => c,
-                    Some(Paint::Gradient(g)) => g.stops.first().map_or(Color::BLACK, |s| s.1),
-                    None => continue,
-                };
-                if s.visible {
-                    self.out.shaped_run(r, Point::new(c.x - shift + at, c.y), color);
-                }
-            }
-        }
+        chunks
+    }
+}
+
+/// Tramo de texto que empieza en una posicion propia.
+struct Chunk {
+    x: f32,
+    y: f32,
+    anchor: u8,
+    width: f32,
+    runs: Vec<(rsm_text::ShapedRun, f32, State)>,
+}
+
+impl Chunk {
+    /// Desplazamiento por `text-anchor`.
+    fn shift(&self) -> f32 {
+        self.width * f32::from(self.anchor) / 2.0
+    }
+
+    /// Caja aproximada del tramo con el estilo `s`.
+    fn rect(&self, s: &State) -> Rect {
+        Rect::new(self.x - self.shift(), self.y - s.font_size, self.width, s.font_size * 1.2)
     }
 }

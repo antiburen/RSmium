@@ -273,12 +273,12 @@ impl Doc {
 
     fn hover(&mut self, host: &mut dyn Host, x: f32, y: f32) {
         self.flush();
-        let mut hit = self.view.layout.hit_test(x, y);
+        let mut hit = self.view.hit_test(self.dom.doc(), x, y);
         if self.dom.scripted() && self.view.popup.is_none() {
             self.hover_events(hit.map(|h| h.element), x, y);
             // Los oyentes pudieron cambiar lo que hay bajo el raton.
             self.flush();
-            hit = self.view.layout.hit_test(x, y);
+            hit = self.view.hit_test(self.dom.doc(), x, y);
         }
         self.media_hover(hit.map(|h| h.element));
         let doc = self.dom.doc();
@@ -429,7 +429,7 @@ impl Doc {
             self.input.pressed = None;
             return;
         }
-        let hit = self.view.layout.hit_test(x, y);
+        let hit = self.view.hit_test(self.dom.doc(), x, y);
         self.input.media = self.media_at(hit.filter(|h| !h.scrollbar).map(|h| h.element), x, y);
         if let Some((n, part @ (Part::Track | Part::Volume))) = self.input.media {
             self.input.drag = Drag::Media(n, part);
@@ -639,7 +639,7 @@ impl Doc {
 
     fn release(&mut self, host: &mut dyn Host, button: MouseButton, x: f32, y: f32, mods: Modifiers) {
         let doc = self.dom.doc();
-        let hit = self.view.layout.hit_test(x, y).filter(|h| !h.scrollbar).map(|h| h.element);
+        let hit = self.view.hit_test(self.dom.doc(), x, y).filter(|h| !h.scrollbar).map(|h| h.element);
         match button {
             MouseButton::Left => {
                 self.view.set_active(doc, None);
@@ -905,7 +905,7 @@ impl Doc {
         if self.dom.script().is_some_and(|s| s.window.listens_to(&["wheel", "mousewheel"])) {
             let (x, y) = self.css(*x, *y);
             self.flush();
-            let hit = self.view.layout.hit_test(x, y).map(|h| h.element);
+            let hit = self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element);
             self.wheel_event(x, y, -dx * WHEEL_STEP, -dy * WHEEL_STEP, hit);
         }
     }
@@ -926,7 +926,7 @@ impl Doc {
             self.view.canvas.stale = true;
             return;
         }
-        let hit = self.view.layout.hit_test(x, y).map(|h| h.element);
+        let hit = self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element);
         if !self.wheel_event(x, y, dx, dy, hit) {
             return;
         }
@@ -957,7 +957,7 @@ impl Doc {
     }
 
     fn context_menu(&mut self, host: &mut dyn Host, x: f32, y: f32) {
-        let Some(h) = self.view.layout.hit_test(x, y) else { return };
+        let Some(h) = self.view.hit_test(self.dom.doc(), x, y) else { return };
         if !self.dispatch(h.element, DomEvent::Mouse { kind: "contextmenu", x, y, button: 2, clicks: 1 }) {
             return;
         }
