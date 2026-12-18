@@ -42,8 +42,8 @@ wpt-engine infrastructure 63
 codec-opus vectores 24
 
 # Suite oficial de WebAssembly (`cargo run --release -p rsm-wasm --example wast -- <repo>`, RSM_WASM_SPEC_DIR):
-# asertos superados de `test/core` y `test/legacy` (decodificacion, validacion y ejecucion; GC aun no).
-wasm-spec core 63520
+# asertos superados de `test/core` y `test/legacy` (decodificacion, validacion y ejecucion, GC incluido).
+wasm-spec core 64161
 wasm-spec legacy 164
 # web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): WebCryptoAPI. Medido 32269 (ventana 17048, workers
 # 15221); el minimo deja margen porque los workers del arnes agotan su plazo segun la carga de la maquina.

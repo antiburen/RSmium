@@ -236,21 +236,26 @@ fn locals_and_tail_calls() {
 
 #[test]
 fn validate_agrees_with_compile_for_gc() {
-    // Instruccion de GC en un cuerpo y expresion constante de GC: el modulo es valido segun la
-    // especificacion, pero aun no se ejecuta, asi que ni compila ni se da por valido.
+    // GC en cuerpos y en expresiones constantes: valida, compila y se ejecuta.
     for text in [
-        r#"(module (type $s (struct (field i32))) (func (result i32) (struct.get $s 0 (struct.new $s (i32.const 1)))))"#,
-        r#"(module (global anyref (ref.i31 (i32.const 1))))"#,
+        r#"(module (type $s (struct (field i32))) (func (export "f") (result i32) (struct.get $s 0 (struct.new $s (i32.const 1)))))"#,
+        r#"(module (global anyref (ref.i31 (i32.const 1))) (func (export "f") (result i32) (i32.const 1)))"#,
     ] {
         let b = wasm(text);
         assert!(rsm_wasm::decode(&b).is_ok());
-        assert!(rsm_wasm::compile(&b).is_err());
-        assert!(rsm_wasm::validate(&b).is_err());
+        assert!(rsm_wasm::compile(&b).is_ok());
+        assert!(rsm_wasm::validate(&b).is_ok());
+        let mut s = Store::new();
+        let mut h = TestHost::default();
+        let cm = rsm_wasm::compile(&b).expect("compila");
+        let i = s.instantiate(&cm, &[], &mut h).expect("instancia");
+        let f = func(&s, i, "f");
+        assert_eq!(s.call(f, &[], &mut h), Ok(vec![Val::I32(1)]));
     }
-    // Tipos de GC sin instrucciones de GC: compila y valida.
-    let b = wasm(r#"(module (type $s (struct (field i32))) (func (param (ref null $s))))"#);
-    assert!(rsm_wasm::compile(&b).is_ok());
-    assert!(rsm_wasm::validate(&b).is_ok());
+    // Un modulo invalido: ni valida ni compila.
+    let b = wasm(r#"(module (type $s (struct (field i32))) (func (result i64) (struct.get $s 0 (struct.new $s (i32.const 1)))))"#);
+    assert!(rsm_wasm::validate(&b).is_err());
+    assert!(rsm_wasm::compile(&b).is_err());
 }
 
 #[test]

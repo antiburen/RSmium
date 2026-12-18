@@ -20,6 +20,8 @@ Ninguna (solo `std`). `#![forbid(unsafe_code)]`.
 - Todo modulo es hostil: sin panicos, sin recursion (pilas explicitas de operandos y de control), limites
   de tamano como los de los navegadores (`limits.rs`). Ninguna reserva depende de una cuenta declarada sin
   comprobar antes que caben esos bytes.
+- GC: el monton tiene tope (`MAX_GC_HEAP_BYTES`) y se comprueba antes de reservar; el recolector no recursa.
+  Lo que el anfitrion guarde de `Val::AnyRef` debe protegerlo con `Store::gc_root`.
 - Excepciones heredadas y `exnref` no se mezclan en un modulo (como exige la propuesta).
 - Ejecucion: cada acceso a memoria y tabla se comprueba; llamadas sin recursion de Rust (marcos en el
   almacen), con limites de marcos, de pila de valores y de reentradas del anfitrion; presupuesto de pasos
@@ -38,5 +40,5 @@ oficial: `cargo run --release -p rsm-wasm --example wast -- <raiz de WebAssembly
 ## Archivos clave
 `src/decode.rs` (secciones, tipos y expresiones constantes), `src/validate.rs` (cuerpos de funcion),
 `src/ops.rs` (instrucciones), `src/compile.rs` (traductor), `src/ins.rs` (codigo interno), `src/exec.rs`
-(interprete), `src/simd.rs`, `src/store.rs` (almacen, enlace e instanciacion), `src/types.rs`,
+(interprete), `src/simd.rs`, `src/gc.rs` (montón y recolector de GC), `src/store.rs` (almacen, enlace e instanciacion), `src/types.rs`,
 `src/limits.rs`. Ejecutor de la suite: `examples/wast/`.

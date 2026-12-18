@@ -8,6 +8,7 @@
 //! estan siempre en sus ranuras canonicas.
 
 use crate::Error;
+use crate::gc::GcOp;
 use crate::ins::{self, CmpOp, Cold, Ins, M};
 use crate::module::{FuncBody, Module};
 use crate::numsig::{SIMD, num_sig};
@@ -768,9 +769,42 @@ impl<'a> Tr<'a> {
         }
     }
 
-    /// Si el tipo de monton es de la jerarquia de GC (`any`), que aun no se ejecuta.
-    fn any_hierarchy(&self, h: crate::types::HeapType) -> bool {
-        crate::types::hierarchy(&self.m.types, h) == crate::types::Hierarchy::Any
+    /// Operacion de GC: (op, operandos, resultado (ancho), x, y).
+    fn gc_shape(&self, op: &Op) -> Option<(GcOp, usize, Option<bool>, u32, u32)> {
+        use crate::types::{CompositeType, StorageType};
+        let field_wide = |s: StorageType| s == StorageType::Val(ValType::V128);
+        let struct_fields = |t: u32| match self.m.types.get(t as usize).map(|t| &t.composite) {
+            Some(CompositeType::Struct(f)) => f.clone(),
+            _ => Vec::new(),
+        };
+        let array_wide = |t: u32| match self.m.types.get(t as usize).map(|t| &t.composite) {
+            Some(CompositeType::Array(f)) => field_wide(f.storage),
+            _ => false,
+        };
+        Some(match *op {
+            Op::StructNew(t) => (GcOp::StructNew, struct_fields(t).len(), Some(false), t, 0),
+            Op::StructNewDefault(t) => (GcOp::StructNewDefault, 0, Some(false), t, 0),
+            Op::StructGet { ty, field, ext } => {
+                let w = struct_fields(ty).get(field as usize).is_some_and(|f| field_wide(f.storage));
+                (GcOp::StructGet(ext), 1, Some(w), ty, field)
+            }
+            Op::StructSet { ty, field } => (GcOp::StructSet, 2, None, ty, field),
+            Op::ArrayNew(t) => (GcOp::ArrayNew, 2, Some(false), t, 0),
+            Op::ArrayNewDefault(t) => (GcOp::ArrayNewDefault, 1, Some(false), t, 0),
+            Op::ArrayNewFixed(t, n) => (GcOp::ArrayNewFixed, n as usize, Some(false), t, n),
+            Op::ArrayNewData(t, d) => (GcOp::ArrayNewData, 2, Some(false), t, d),
+            Op::ArrayNewElem(t, e) => (GcOp::ArrayNewElem, 2, Some(false), t, e),
+            Op::ArrayGet(t, ext) => (GcOp::ArrayGet(ext), 2, Some(array_wide(t)), t, 0),
+            Op::ArraySet(t) => (GcOp::ArraySet, 3, None, t, 0),
+            Op::ArrayLen => (GcOp::ArrayLen, 1, Some(false), 0, 0),
+            Op::ArrayFill(t) => (GcOp::ArrayFill, 4, None, t, 0),
+            Op::ArrayCopy { dst, src } => (GcOp::ArrayCopy, 5, None, dst, src),
+            Op::ArrayInitData(t, d) => (GcOp::ArrayInitData, 4, None, t, d),
+            Op::ArrayInitElem(t, e) => (GcOp::ArrayInitElem, 4, None, t, e),
+            Op::RefI31 => (GcOp::RefI31, 1, Some(false), 0, 0),
+            Op::I31Get(ext) => (GcOp::I31Get(ext), 1, Some(false), 0, 0),
+            _ => return None,
+        })
     }
 
     fn side(&mut self, s: Side) -> u32 {
@@ -1279,9 +1313,6 @@ impl<'a> Tr<'a> {
                 self.simd(13, k);
             }
             Op::RefTest(rt) | Op::RefCast(rt) => {
-                if self.any_hierarchy(rt.heap) {
-                    return Err(unsupported(at));
-                }
                 let len = self.stack.len();
                 self.materialize(len - 1);
                 let a = self.stack[len - 1].slot;
@@ -1295,9 +1326,6 @@ impl<'a> Tr<'a> {
                 }
             }
             Op::BrOnCast { label, to, .. } | Op::BrOnCastFail { label, to, .. } => {
-                if self.any_hierarchy(to.heap) {
-                    return Err(unsupported(at));
-                }
                 let len = self.stack.len();
                 self.materialize(len - 1);
                 let a = self.stack[len - 1].slot;
@@ -1310,7 +1338,16 @@ impl<'a> Tr<'a> {
                 self.pop();
                 self.br_if(*label, Cond::Reg(c));
             }
-            _ => return Err(unsupported(at)),
+            // La codificacion es la misma en las dos jerarquias: solo cambia el tipo.
+            Op::AnyConvertExtern | Op::ExternConvertAny => {}
+            _ => {
+                let Some((g, n_in, out, x, y)) = self.gc_shape(op) else { return Err(unsupported(at)) };
+                let base = if n_in > 0 { self.pop_materialized(n_in) } else { self.top_slot() };
+                self.emit(Ins::Gc { op: g, base, x, y });
+                if let Some(w) = out {
+                    self.push_temp(w);
+                }
+            }
         }
         Ok(false)
     }

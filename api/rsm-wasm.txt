@@ -25,6 +25,10 @@ Store:: fn exception(&self, e: u32) -> Option<(u32, Vec<Val>)>
 Store:: fn export(&self, inst: u32, name: &str) -> Option<Extern>
 Store:: fn exports(&self, inst: u32) -> &[(String, Extern)]
 Store:: fn func_type(&self, f: u32) -> Option<&FuncType>
+Store:: fn gc_collect_now(&mut self)
+Store:: fn gc_root(&mut self, v: u64)
+Store:: fn gc_stats(&self) -> (usize, usize)
+Store:: fn gc_unroot(&mut self, v: u64)
 Store:: fn global_get(&self, g: u32) -> Option<Val>
 Store:: fn global_set(&mut self, g: u32, v: Val) -> bool
 Store:: fn global_type(&self, g: u32) -> Option<GlobalType>
@@ -35,6 +39,7 @@ Store:: fn memory_mut(&mut self, m: u32) -> Option<&mut [u8]>
 Store:: fn new() -> Store
 Store:: fn profile(&self) -> Vec<(u64, String)>
 Store:: fn profile_pairs(&self) -> Vec<(u64, String)>
+Store:: fn ref_kind(&self, v: u64) -> RefKind
 Store:: fn table_get(&self, t: u32, i: u64) -> Option<Val>
 Store:: fn table_grow(&mut self, t: u32, delta: u64, init: Val) -> Option<u64>
 Store:: fn table_set(&mut self, t: u32, i: u64, v: Val) -> bool
@@ -49,6 +54,13 @@ ValType:: fn is_ref(self) -> bool
 enum ErrorKind
 fn decode(bytes: &[u8]) -> Result<Module, Error>
 fn validate(bytes: &[u8]) -> Result<(), Error>
+gc: RefKind::Array
+gc: RefKind::Host(u32)
+gc: RefKind::I31(i32)
+gc: RefKind::Null
+gc: RefKind::Struct
+gc: const MAX_GC_HEAP_BYTES: usize
+gc: enum RefKind
 impl ElemSegment
 impl Error
 impl ImportDesc
@@ -198,6 +210,7 @@ store: InstantiateError::Link(String)
 store: InstantiateError::Resource(String)
 store: InstantiateError::Trap(Trap)
 store: Trap.kind: TrapKind
+store: TrapKind::ArrayOutOfBounds
 store: TrapKind::CastFailure
 store: TrapKind::DivByZero
 store: TrapKind::Exception(u32)
@@ -207,14 +220,19 @@ store: TrapKind::IntOverflow
 store: TrapKind::Interrupted
 store: TrapKind::InvalidConversion
 store: TrapKind::MemoryOutOfBounds
+store: TrapKind::NullArray
 store: TrapKind::NullFunction
+store: TrapKind::NullI31
 store: TrapKind::NullReference
+store: TrapKind::NullStruct
+store: TrapKind::OutOfMemory
 store: TrapKind::StackExhausted
 store: TrapKind::TableOutOfBounds
 store: TrapKind::UndefinedElement
 store: TrapKind::UninitializedElement
 store: TrapKind::Unreachable
 store: TrapKind::Unsupported(&'static str)
+store: Val::AnyRef(u64)
 store: Val::ExnRef(Option<u32>)
 store: Val::ExternRef(Option<u32>)
 store: Val::F32(u32)
@@ -315,5 +333,6 @@ types: struct SubType
 types: struct TableType
 types: struct TagType
 types: trait TypeContext
+use gc::{MAX_GC_HEAP_BYTES, RefKind}
 use module::Module
 use store::{CompiledModule, Extern, Host, InstantiateError, MAX_ACTIVATIONS, MAX_FRAMES, MAX_STACK_SLOTS, Store, Trap, TrapKind, Val, compile}
