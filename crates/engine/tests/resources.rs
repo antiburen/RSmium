@@ -82,10 +82,12 @@ fn animated_images_only_run_while_visible() {
     t.resource("https://example.test/dir/a.gif", "image/gif", gif);
     t.load("<!DOCTYPE html><img id=g src=a.gif width=20 height=20><div style='height:3000px'></div>");
     assert_eq!(&t.rect("g")[2..], [20.0, 20.0]);
+    // Cada fotograma de la animacion se decodifica en otro hilo: se espera a que termine
+    // (`settle`), no a que pase un tiempo (NORMAS, regla 9).
     let mut seen = 0;
     for _ in 0..40 {
-        std::thread::sleep(std::time::Duration::from_millis(10));
         t.tick(120);
+        t.settle();
         seen += images(&t.paint());
     }
     assert!(seen > 0, "la animacion llega a pintarse");

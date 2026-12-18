@@ -42,7 +42,9 @@ No soportado o pendiente:
   pueden ser sujeto. Recalculan todo: hojas con capas, importaciones, anidamiento o `:has()`, y reglas cuyo sujeto no
   exige nombre (`*`) cuando cambia algo de lo que dependen.
 - Si a un elemento solo le cambian variables (`--x`) o `visibility`/`pointer-events`, sus descendientes que no usan
-  esas variables (con `var()`) ni declaran esas propiedades las copian sin pasar por la cascada. Un `:has()` fuera
+  esas variables (con `var()`, por nombre) ni declaran esas propiedades las copian sin pasar por la cascada; los que
+  declaran variables propias rehacen solo su mapa, y los que piden con `inherit` algo que no se hereda tambien las
+  copian si al padre no le cambio nada mas. Las dependencias de hermanos dentro de un `:has()` las atienden sus anclas. Un `:has()` fuera
   del sujeto (`body:has(.x) .item`) y los cambios entre hermanos que bajan (`.a ~ .b .c`) recalculan del subárbol
   solo a los posibles sujetos; con un sujeto sin nombre tras un `:has()` (`.b > *`), el subárbol del compuesto de su
   izquierda. Cambiar un atributo, clase o id de un elemento que no puede cumplir el compuesto del
