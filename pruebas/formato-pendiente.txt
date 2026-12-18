@@ -152,6 +152,9 @@ crates/image/src/vp8.rs
 crates/image/src/vp8_tables.rs
 crates/js-base/src/unicode.rs
 crates/js-base/src/unicode_data.rs
+crates/js-compiler/src/compile_expr.rs
+crates/js-compiler/src/compile_stmt.rs
+crates/js-compiler/src/compiler.rs
 crates/js-syntax/src/ast.rs
 crates/js-syntax/src/lexer.rs
 crates/js-syntax/src/parser.rs
@@ -171,9 +174,6 @@ crates/js/src/builtins/proxy.rs
 crates/js/src/builtins/regexp.rs
 crates/js/src/builtins/string.rs
 crates/js/src/builtins/typed.rs
-crates/js/src/compile_expr.rs
-crates/js/src/compile_stmt.rs
-crates/js/src/compiler.rs
 crates/js/src/eval.rs
 crates/js/src/fast.rs
 crates/js/src/interp.rs

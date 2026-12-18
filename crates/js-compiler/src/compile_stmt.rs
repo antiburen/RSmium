@@ -43,7 +43,8 @@ impl Compiler<'_> {
         }
     }
 
-    pub(crate) fn stmt(&mut self, n: N) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn stmt(&mut self, n: N) -> CResult<()> {
         self.enter()?;
         let r = self.stmt_outer(n);
         self.leave();

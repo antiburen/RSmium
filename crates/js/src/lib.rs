@@ -184,14 +184,12 @@
 // Modulos de rsm-js-base con sus rutas de siempre (`crate::value`...).
 use rsm_js_base::{bigint, numconv, strings, unicode, value};
 // Modulos de rsm-js-syntax, igual.
-use rsm_js_syntax::{ast, lexer, parser, regexp};
+use rsm_js_syntax::{lexer, parser, regexp};
+// Modulos de rsm-js-compiler, igual.
+use rsm_js_compiler::{bytecode, compiler};
 
 mod api;
 mod builtins;
-mod bytecode;
-mod compile_expr;
-mod compile_stmt;
-mod compiler;
 mod eval;
 mod fast;
 mod heap;

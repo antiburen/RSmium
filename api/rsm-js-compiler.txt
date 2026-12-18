@@ -1,0 +1,393 @@
+# Interfaz publica de rsm-js-compiler (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Compiler:: fn at(&mut self, n: N)
+Compiler:: fn bind(&mut self, target: N, value: R, decl: Option<VarKind>) -> CResult<()>
+Compiler:: fn class(&mut self, c: &Class, dst: R, name: Option<Name>) -> CResult<()>
+Compiler:: fn closure(&mut self, id: FuncId, dst: R, name: Option<Name>) -> CResult<()>
+Compiler:: fn cond_jump(&mut self, n: N, when: bool) -> CResult<Vec<usize>>
+Compiler:: fn cstr(&mut self, name: Name) -> u32
+Compiler:: fn default_ctor(&mut self, derived: bool, name: Name, range: (u32, u32)) -> u32
+Compiler:: fn emit(&mut self, op: Op) -> usize
+Compiler:: fn emit_t(&mut self, op: Op) -> usize
+Compiler:: fn enter(&mut self) -> CResult<()>
+Compiler:: fn enter_scope(&mut self, id: ScopeId) -> CResult<()>
+Compiler:: fn eval_site(&mut self) -> CResult<u32>
+Compiler:: fn exit_scope(&mut self)
+Compiler:: fn expr(&mut self, n: N, dst: R) -> CResult<()>
+Compiler:: fn expr_void(&mut self, n: N) -> CResult<()>
+Compiler:: fn f(&mut self) -> &mut FnState
+Compiler:: fn function(&mut self, id: FuncId, name: Option<Name>) -> CResult<u32>
+Compiler:: fn get_field(&mut self, dst: R, o: R, name: Name) -> CResult<()>
+Compiler:: fn get_ref(&mut self, res: &Res, name: Name, dst: R, type_of: bool) -> CResult<()>
+Compiler:: fn here(&mut self) -> u32
+Compiler:: fn init_scope_vars(&mut self) -> CResult<()>
+Compiler:: fn init_var(&mut self, name: Name, src: R) -> CResult<()>
+Compiler:: fn iter_close(&mut self, it: R, is_async: bool) -> CResult<()>
+Compiler:: fn jump(&mut self) -> usize
+Compiler:: fn key(&mut self, name: Name) -> CResult<R>
+Compiler:: fn key_num(&mut self, v: f64) -> CResult<R>
+Compiler:: fn leave(&mut self)
+Compiler:: fn load_num(&mut self, dst: R, v: f64)
+Compiler:: fn load_str(&mut self, dst: R, name: Name)
+Compiler:: fn mark(&mut self) -> R
+Compiler:: fn move_to(&mut self, dst: R, r: R)
+Compiler:: fn named(&mut self, n: N, dst: R, name: Option<Name>) -> CResult<()>
+Compiler:: fn operand(&mut self, n: N) -> CResult<(R, bool)>
+Compiler:: fn operand_before(&mut self, n: N, rhs: N) -> CResult<R>
+Compiler:: fn patch(&mut self, at: usize)
+Compiler:: fn patch_all(&mut self, v: Vec<usize>)
+Compiler:: fn patch_to(&mut self, at: usize, target: u32)
+Compiler:: fn pin(&mut self, res: Res, name: Name) -> CResult<Res>
+Compiler:: fn plain(&self, n: N, budget: &mut u32, funcs: bool) -> bool
+Compiler:: fn release(&mut self, m: R)
+Compiler:: fn resolve(&mut self, name: Name) -> CResult<Res>
+Compiler:: fn resolve_from(&mut self, name: Name, upto: usize) -> CResult<Res>
+Compiler:: fn safe_direct(&self, n: N) -> bool
+Compiler:: fn set_ref(&mut self, res: &Res, name: Name, src: R) -> CResult<()>
+Compiler:: fn stmt(&mut self, n: N) -> CResult<()>
+Compiler:: fn tmp(&mut self) -> CResult<R>
+Compiler:: fn tmps(&mut self, n: usize) -> CResult<R>
+Compiler:: fn unwind(&mut self, exit: Exit) -> CResult<()>
+Compiler:: fn work_reg(&mut self, dst: R) -> CResult<R>
+FnOut:: fn compact(&mut self)
+bytecode: Const::BigInt(Arc<[u16]>)
+bytecode: Const::Num(f64)
+bytecode: Const::Str(Arc<[u16]>)
+bytecode: EntryOut.name: Option<u32>
+bytecode: EntryOut.pos: u32
+bytecode: EntryOut.request: u32
+bytecode: EntryOut.target: u32
+bytecode: EnvKind::EvalVars
+bytecode: EnvKind::Var(DeclKind)
+bytecode: EnvKind::With
+bytecode: EnvVar.chk: bool
+bytecode: EnvVar.conflict: bool
+bytecode: EnvVar.kind: EnvKind
+bytecode: EnvVar.name: Arc<[u16]>
+bytecode: EnvVar.near: bool
+bytecode: EvalEnv.ctx: EvalCtx
+bytecode: EvalEnv.strict: bool
+bytecode: EvalEnv.vars: Vec<EnvVar>
+bytecode: EvalSite.cells: Vec<UpDesc>
+bytecode: EvalSite.env: Arc<EvalEnv>
+bytecode: FnOut.args_reg: R
+bytecode: FnOut.children: Vec<u32>
+bytecode: FnOut.evals: Vec<EvalSite>
+bytecode: FnOut.flags: u16
+bytecode: FnOut.handlers: Vec<Handler>
+bytecode: FnOut.keys: Vec<u32>
+bytecode: FnOut.length: u16
+bytecode: FnOut.name: u32
+bytecode: FnOut.nparams: u16
+bytecode: FnOut.nregs: u16
+bytecode: FnOut.ops: Vec<Op>
+bytecode: FnOut.pos: Vec<u8>
+bytecode: FnOut.rest_reg: R
+bytecode: FnOut.src: (u32, u32)
+bytecode: FnOut.templates: Vec<Vec<(Option<u32>, u32)>>, pub lazy: Option<Box<LazyOut>>,
+bytecode: FnOut.upvals: Vec<UpDesc>
+bytecode: GlobalKind::Const
+bytecode: GlobalKind::Func
+bytecode: GlobalKind::Let
+bytecode: GlobalKind::Var
+bytecode: Handler.end: u32
+bytecode: Handler.reg: R
+bytecode: Handler.start: u32
+bytecode: Handler.target: u32
+bytecode: LazyOut.goal: crate::parser::LazyGoal
+bytecode: LazyOut.pos: u32
+bytecode: LazyOut.vars: Box<[(u32, DeclKind, bool)]>
+bytecode: ModuleOut.cells: Vec<bool>
+bytecode: ModuleOut.has_init: bool
+bytecode: ModuleOut.has_tla: bool
+bytecode: ModuleOut.imports: Vec<EntryOut>
+bytecode: ModuleOut.indirect: Vec<EntryOut>
+bytecode: ModuleOut.locals: Vec<(u32, u32)>
+bytecode: ModuleOut.requests: Vec<(u32, Option<u32>, u32)>
+bytecode: ModuleOut.stars: Vec<u32>
+bytecode: Op::Add(R, R, R)
+bytecode: Op::AddI(R, R, i16)
+bytecode: Op::AndI(R, R, i16)
+bytecode: Op::ArrHole(R)
+bytecode: Op::ArrPush(R, R)
+bytecode: Op::ArrSpread(R, R)
+bytecode: Op::Await(R, R)
+bytecode: Op::BitAnd(R, R, R)
+bytecode: Op::BitNot(R, R)
+bytecode: Op::BitOr(R, R, R)
+bytecode: Op::BitXor(R, R, R)
+bytecode: Op::Call(R, R, R)
+bytecode: Op::CallArr(R, R)
+bytecode: Op::CallEval(R, R, R)
+bytecode: Op::CallU(R, R, R)
+bytecode: Op::Callee(R)
+bytecode: Op::CheckCoercible(R)
+bytecode: Op::CheckInit(R, R)
+bytecode: Op::CheckObj(R)
+bytecode: Op::Closure(R, u32)
+bytecode: Op::CoerceThis(R)
+bytecode: Op::Concat(R, R, R)
+bytecode: Op::CopyCell(R)
+bytecode: Op::CopyProps(R, R)
+bytecode: Op::Dec(R, R)
+bytecode: Op::DeclareGlobals
+bytecode: Op::DefField(R, R, R)
+bytecode: Op::DefGlobalFunc(R, u32)
+bytecode: Op::DefProp(R, R, R)
+bytecode: Op::DelGlobal(R, u32)
+bytecode: Op::DelegateCall(R)
+bytecode: Op::DelegateCheck(R)
+bytecode: Op::DelegateYield(R)
+bytecode: Op::Delete(R, R, R)
+bytecode: Op::Div(R, R, R)
+bytecode: Op::DynImport(R, R, R)
+bytecode: Op::Eq(R, R, R)
+bytecode: Op::Exp(R, R, R)
+bytecode: Op::ForInNext(R, R)
+bytecode: Op::ForInPrep(R, R)
+bytecode: Op::Ge(R, R, R)
+bytecode: Op::GenStart
+bytecode: Op::GetAsyncIter(R, R)
+bytecode: Op::GetCell(R, R)
+bytecode: Op::GetCellChk(R, R, R)
+bytecode: Op::GetElem(R, R, R)
+bytecode: Op::GetField(R, R, R)
+bytecode: Op::GetGlobal(R, R)
+bytecode: Op::GetIter(R, R)
+bytecode: Op::GetLength(R, R, R)
+bytecode: Op::GetMethod(R, R, R)
+bytecode: Op::GetPriv(R, R, R)
+bytecode: Op::GetSuper(R, R, R)
+bytecode: Op::GetUp(R, R)
+bytecode: Op::GetUpChk(R, R, R)
+bytecode: Op::GlobalThis(R)
+bytecode: Op::Gt(R, R, R)
+bytecode: Op::HasPriv(R, R, R)
+bytecode: Op::Home(R)
+bytecode: Op::ImportMeta(R)
+bytecode: Op::In(R, R, R)
+bytecode: Op::Inc(R, R)
+bytecode: Op::InitFields(R, R)
+bytecode: Op::InitGlobal(R, u32)
+bytecode: Op::InstanceOf(R, R, R)
+bytecode: Op::IterCall(R, R)
+bytecode: Op::IterClose(R)
+bytecode: Op::IterCloseCall(R, R)
+bytecode: Op::IterCloseThrow(R)
+bytecode: Op::IterNext(R, R)
+bytecode: Op::IterRest(R, R)
+bytecode: Op::IterStep(R, R)
+bytecode: Op::IterUnwrap(R, R)
+bytecode: Op::JEmpty(R, u32)
+bytecode: Op::JEq(R, R)
+bytecode: Op::JFalse(R, u32)
+bytecode: Op::JGe(R, R)
+bytecode: Op::JGeI(R, i16)
+bytecode: Op::JGt(R, R)
+bytecode: Op::JGtI(R, i16)
+bytecode: Op::JKindNe(R, R)
+bytecode: Op::JLe(R, R)
+bytecode: Op::JLeI(R, i16)
+bytecode: Op::JLt(R, R)
+bytecode: Op::JLtI(R, i16)
+bytecode: Op::JNGe(R, R)
+bytecode: Op::JNGeI(R, i16)
+bytecode: Op::JNGt(R, R)
+bytecode: Op::JNGtI(R, i16)
+bytecode: Op::JNLe(R, R)
+bytecode: Op::JNLeI(R, i16)
+bytecode: Op::JNLt(R, R)
+bytecode: Op::JNLtI(R, i16)
+bytecode: Op::JNe(R, R)
+bytecode: Op::JNotNullish(R, u32)
+bytecode: Op::JNotUndef(R, u32)
+bytecode: Op::JNullish(R, u32)
+bytecode: Op::JSEq(R, R)
+bytecode: Op::JSEqI(R, i16)
+bytecode: Op::JSNe(R, R)
+bytecode: Op::JSNeI(R, i16)
+bytecode: Op::JTrue(R, u32)
+bytecode: Op::Jump(u32)
+bytecode: Op::Le(R, R, R)
+bytecode: Op::LoadBool(R, bool)
+bytecode: Op::LoadConst(R, u32)
+bytecode: Op::LoadEmpty(R)
+bytecode: Op::LoadInt(R, i32)
+bytecode: Op::LoadNull(R)
+bytecode: Op::LoadUndef(R)
+bytecode: Op::Loop(u32)
+bytecode: Op::Lt(R, R, R)
+bytecode: Op::MapArgs(R)
+bytecode: Op::Mod(R, R, R)
+bytecode: Op::ModI(R, R, i16)
+bytecode: Op::Move(R, R)
+bytecode: Op::Mul(R, R, R)
+bytecode: Op::MulI(R, R, i16)
+bytecode: Op::Ne(R, R, R)
+bytecode: Op::Neg(R, R)
+bytecode: Op::New(R, R, R)
+bytecode: Op::NewArgs(R, R)
+bytecode: Op::NewArr(R, u32)
+bytecode: Op::NewCell(R)
+bytecode: Op::NewClass(R, R, R)
+bytecode: Op::NewObj(R, u16)
+bytecode: Op::NewPrivName(R, u32)
+bytecode: Op::NewTarget(R)
+bytecode: Op::Nop
+bytecode: Op::Not(R, R)
+bytecode: Op::ObjRest(R, R, R)
+bytecode: Op::OrI(R, R, i16)
+bytecode: Op::Plus(R, R)
+bytecode: Op::PrivMethod(R, R, R)
+bytecode: Op::RegExp(R, u32)
+bytecode: Op::Ret(R)
+bytecode: Op::RetCtor(R)
+bytecode: Op::RetUndef
+bytecode: Op::SEq(R, R, R)
+bytecode: Op::SNe(R, R, R)
+bytecode: Op::SetCell(R, R)
+bytecode: Op::SetElem(R, R, R)
+bytecode: Op::SetField(R, R, R)
+bytecode: Op::SetFields(R, R)
+bytecode: Op::SetGlobal(R, R)
+bytecode: Op::SetHome(R, R)
+bytecode: Op::SetPriv(R, R, R)
+bytecode: Op::SetProto(R, R)
+bytecode: Op::SetSuper(R, R, R)
+bytecode: Op::SetUp(R, R)
+bytecode: Op::Shl(R, R, R)
+bytecode: Op::ShlI(R, R, i16)
+bytecode: Op::Shr(R, R, R)
+bytecode: Op::ShrI(R, R, i16)
+bytecode: Op::Sub(R, R, R)
+bytecode: Op::SubI(R, R, i16)
+bytecode: Op::SuperArr(R, R)
+bytecode: Op::SuperBase(R)
+bytecode: Op::SuperCall(R, R, R)
+bytecode: Op::SuperCtor(R, R)
+bytecode: Op::Target(u32)
+bytecode: Op::Template(R, u32)
+bytecode: Op::Throw(R)
+bytecode: Op::ThrowConst
+bytecode: Op::ThrowErr(u32)
+bytecode: Op::ThrowUninit(R)
+bytecode: Op::ToKey(R, R)
+bytecode: Op::ToKeyOf(R, R, R)
+bytecode: Op::ToNumeric(R, R)
+bytecode: Op::ToObject(R, R)
+bytecode: Op::ToStr(R, R)
+bytecode: Op::TypeOf(R, R)
+bytecode: Op::TypeofGlobal(R, R)
+bytecode: Op::UShr(R, R, R)
+bytecode: Op::UShrI(R, R, i16)
+bytecode: Op::WithGet(R, R, R)
+bytecode: Op::WithHas(R, R, R)
+bytecode: Op::WithSet(R, R, R)
+bytecode: Op::Yield(R, R)
+bytecode: Unit.consts: Vec<Const>
+bytecode: Unit.funcs: Vec<FnOut>
+bytecode: Unit.globals: Vec<(u32, GlobalKind)>
+bytecode: Unit.module: Option<Box<ModuleOut>>,
+bytecode: UpDesc.from_reg: bool
+bytecode: UpDesc.idx: u16
+bytecode: const DP_ENUM: u32
+bytecode: const DP_GET: u32
+bytecode: const DP_NAME: u32
+bytecode: const DP_PRIV: u32
+bytecode: const DP_RO: u32
+bytecode: const DP_SET: u32
+bytecode: const ERRORS: &[(bool, &str)]
+bytecode: const EVAL_SPREAD: u16
+bytecode: enum Const
+bytecode: enum EnvKind
+bytecode: enum GlobalKind
+bytecode: enum Op
+bytecode: fn find_pos(table: &[u8], pc: u32) -> u32
+bytecode: fn push_varint(out: &mut Vec<u8>, mut n: u32)
+bytecode: fn read_varint(b: &[u8], i: &mut usize) -> u32
+bytecode: struct EntryOut
+bytecode: struct EnvVar
+bytecode: struct EvalEnv
+bytecode: struct EvalSite
+bytecode: struct FnOut
+bytecode: struct Handler
+bytecode: struct LazyOut
+bytecode: struct ModuleOut
+bytecode: struct Unit
+bytecode: struct UpDesc
+bytecode: type R = u16
+bytecode::flags: const ARROW: u16
+bytecode::flags: const ASYNC: u16
+bytecode::flags: const CLASS: u16
+bytecode::flags: const DERIVED: u16
+bytecode::flags: const GEN: u16
+bytecode::flags: const HAS_ARGS: u16
+bytecode::flags: const HAS_REST: u16
+bytecode::flags: const LAZY: u16
+bytecode::flags: const NON_SIMPLE: u16
+bytecode::flags: const NO_CTOR: u16
+bytecode::flags: const STRICT: u16
+compiler: CScope.f: usize
+compiler: CScope.id: ScopeId
+compiler: CScope.kind: ScopeKind
+compiler: CScope.sloppy_eval: bool
+compiler: CScope.vars: IdMap<Name, Var>
+compiler: Compiler.annexb: &'a IdSet<N>
+compiler: Compiler.ast: &'a Ast
+compiler: Compiler.fns: Vec<FnState>
+compiler: Compiler.names: &'a Names
+compiler: Compiler.scopes: Vec<CScope>
+compiler: Compiler.unit: Unit
+compiler: Ctx::Finally { kind: R, val: R, entries: Vec<usize>, exits: Vec<Exit> }
+compiler: Ctx::Loop { labels: Vec<Name>, breaks: Vec<usize>, conts: Vec<usize>, kind: u8, iter: Option<(R, bool)> }
+compiler: Exit::Break(usize)
+compiler: Exit::Continue(usize)
+compiler: Exit::Return(R)
+compiler: FnState.completion: Option<R>
+compiler: FnState.ctor_ret: Option<(R, Vec<usize>)>
+compiler: FnState.ctxs: Vec<Ctx>
+compiler: FnState.cur_pos: u32
+compiler: FnState.func: FuncId
+compiler: FnState.in_params: bool
+compiler: FnState.is_async: bool
+compiler: FnState.is_gen: bool
+compiler: FnState.kind: FuncKind
+compiler: FnState.labels: Vec<Name>
+compiler: FnState.loop_labels: Vec<Name>
+compiler: FnState.opt_exits: Vec<Vec<usize>>, checked: Vec<(R, usize)>, nops: bool,
+compiler: FnState.out: FnOut
+compiler: FnState.strict: bool
+compiler: FnState.top: R
+compiler: Loc::Cell(R)
+compiler: Loc::Global
+compiler: Loc::Reg(R)
+compiler: Loc::Up(u16)
+compiler: Ref::Cell(R)
+compiler: Ref::Found(R, R, Box<Res>)
+compiler: Ref::Global
+compiler: Ref::Reg(R)
+compiler: Ref::Up(u16)
+compiler: Ref::With(Box<Ref>, Box<Res>)
+compiler: Res.chk: bool
+compiler: Res.kind: DeclKind
+compiler: Res.r: Ref
+compiler: Var.init: bool
+compiler: Var.kind: DeclKind
+compiler: Var.loc: Loc
+compiler: const TOO_DEEP: &str
+compiler: enum Ctx
+compiler: enum Exit
+compiler: enum Loc
+compiler: enum Ref
+compiler: fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, base: u32, max_depth: u32) -> CResult<Unit>
+compiler: struct CScope
+compiler: struct Compiler<'a>
+compiler: struct FnState
+compiler: struct Res
+compiler: struct Var
+compiler: type CResult<T> = PResult<T>
+impl Compiler<'_>
+impl FnOut
+impl<'a> Compiler<'a>
+mod bytecode
+mod bytecode::flags
+mod compiler

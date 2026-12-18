@@ -32,20 +32,23 @@ crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys
 crate rsm-js-syntax  1  rsm-js-base
 
-# Capa 2: cascada, pintura y maquina virtual de JS.
+# Capa 2: cascada, pintura y compilador de JS.
 crate rsm-css        2  rsm-css-syntax rsm-selectors rsm-css-values rsm-dom
 crate rsm-gfx        2  rsm-text
-crate rsm-js         2  rsm-js-base rsm-js-syntax
+crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 
-# Capa 3: layout y API web.
+# Capa 3: layout y maquina virtual de JS.
 crate rsm-layout     3  rsm-dom rsm-css rsm-text
-crate rsm-webapi     3  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl rsm-crypto dev:rsm-webgl-gpu dev:rsm-sys
+crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler
 
-# Capa 4: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
-crate rsm-engine     4  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
+# Capa 4: API web.
+crate rsm-webapi     4  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl rsm-crypto dev:rsm-webgl-gpu dev:rsm-sys
 
-# Capa 5: la aplicacion.
-crate rsmium         5  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb dev:rsmium
+# Capa 5: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
+crate rsm-engine     5  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
+
+# Capa 6: la aplicacion.
+crate rsmium         6  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb dev:rsmium
 
 # Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.
 # Un modulo es el de primer nivel con sus submodulos (`rsm-js/builtins`).

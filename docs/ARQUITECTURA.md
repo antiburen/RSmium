@@ -115,7 +115,8 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | css | css-syntax, selectors, css-values, dom | fachada: hojas, cascada, estilos computados, invalidacion; reexporta la interfaz de los tres anteriores |
 | js-base | - | base del motor JS: valor de 8 bytes, cadenas, conversion numero-texto, BigInt, tablas de Unicode |
 | js-syntax | js-base | frente del motor JS: lexer, AST, parser con errores tempranos, expresiones regulares |
-| js | js-base, js-syntax | compilador a bytecode, VM, GC, builtins, `Intl` y modulos, sin conocer el DOM; reexporta `Value` de js-base |
+| js-compiler | js-base, js-syntax | compilador del motor JS: AST a bytecode, ambitos y capturas |
+| js | js-base, js-syntax, js-compiler | VM, GC, builtins, `Intl` y modulos, sin conocer el DOM; reexporta `Value` de js-base |
 | wasm | - | WebAssembly: decodificador, validador e interprete (sin JIT), almacen e instanciacion |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador |

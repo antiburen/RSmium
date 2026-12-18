@@ -23,6 +23,7 @@ rsm-css-values = { path = "crates/css-values" }
 rsm-css = { path = "crates/css" }
 rsm-js-base = { path = "crates/js-base" }
 rsm-js-syntax = { path = "crates/js-syntax" }
+rsm-js-compiler = { path = "crates/js-compiler" }
 rsm-js = { path = "crates/js" }
 rsm-image = { path = "crates/image" }
 rsm-text = { path = "crates/text" }

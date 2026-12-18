@@ -5,13 +5,15 @@ use crate::ast::DeclKind;
 use crate::parser::EvalCtx;
 use std::sync::Arc;
 
-pub(crate) type R = u16;
+#[doc(hidden)] // interno de rsm-js
+pub type R = u16;
 
 /// Los destinos de salto son indices absolutos. Un salto condicional hacia atras cierra
 /// un bucle y, como `Loop`, comprueba la interrupcion y el recolector. Las instrucciones marcadas con
 /// `+T` llevan a continuacion un `Target`.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Op {
+#[doc(hidden)] // interno de rsm-js
+pub enum Op {
     Target(u32),
     /// Solo durante la compilacion: `FnOut::compact` la elimina.
     Nop,
@@ -255,27 +257,36 @@ pub(crate) enum Op {
 }
 
 /// Marca de CallEval cuando los argumentos van en un array.
-pub(crate) const EVAL_SPREAD: u16 = u16::MAX;
+#[doc(hidden)] // interno de rsm-js
+pub const EVAL_SPREAD: u16 = u16::MAX;
 
 // Banderas de DefProp y PrivMethod.
-pub(crate) const DP_ENUM: u32 = 1;
-pub(crate) const DP_GET: u32 = 2;
-pub(crate) const DP_SET: u32 = 4;
+#[doc(hidden)] // interno de rsm-js
+pub const DP_ENUM: u32 = 1;
+#[doc(hidden)] // interno de rsm-js
+pub const DP_GET: u32 = 2;
+#[doc(hidden)] // interno de rsm-js
+pub const DP_SET: u32 = 4;
 /// Nombra la funcion con la clave.
-pub(crate) const DP_NAME: u32 = 8;
+#[doc(hidden)] // interno de rsm-js
+pub const DP_NAME: u32 = 8;
 /// No escribible (metodos privados).
-pub(crate) const DP_RO: u32 = 16;
+#[doc(hidden)] // interno de rsm-js
+pub const DP_RO: u32 = 16;
 /// Campo privado: error si ya existe.
-pub(crate) const DP_PRIV: u32 = 32;
+#[doc(hidden)] // interno de rsm-js
+pub const DP_PRIV: u32 = 32;
 
-pub(crate) const ERRORS: &[(bool, &str)] = &[
+#[doc(hidden)] // interno de rsm-js
+pub const ERRORS: &[(bool, &str)] = &[
     (true, "Super constructor may only be called once"),
     (true, "Unsupported reference to 'super'"),
     (false, "The iterator does not provide a 'throw' method"),
     (true, "Invalid left-hand side in assignment"),
 ];
 
-pub(crate) mod flags {
+#[doc(hidden)] // interno de rsm-js
+pub mod flags {
     pub const STRICT: u16 = 1;
     pub const ARROW: u16 = 2;
     /// Sin [[Construct]].
@@ -293,7 +304,8 @@ pub(crate) mod flags {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Handler {
+#[doc(hidden)] // interno de rsm-js
+pub struct Handler {
     pub start: u32,
     pub end: u32,
     pub target: u32,
@@ -301,14 +313,16 @@ pub(crate) struct Handler {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct UpDesc {
+#[doc(hidden)] // interno de rsm-js
+pub struct UpDesc {
     /// Desde un registro del padre (que contiene una celda) o desde sus capturas.
     pub from_reg: bool,
     pub idx: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum EnvKind {
+#[doc(hidden)] // interno de rsm-js
+pub enum EnvKind {
     Var(DeclKind),
     With,
     EvalVars,
@@ -316,7 +330,8 @@ pub(crate) enum EnvKind {
 
 /// Variable visible desde un `eval` directo.
 #[derive(Clone, Debug)]
-pub(crate) struct EnvVar {
+#[doc(hidden)] // interno de rsm-js
+pub struct EnvVar {
     pub name: Arc<[u16]>,
     pub kind: EnvKind,
     /// Dentro de la funcion que contiene el `eval`.
@@ -328,20 +343,23 @@ pub(crate) struct EnvVar {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct EvalEnv {
+#[doc(hidden)] // interno de rsm-js
+pub struct EvalEnv {
     pub vars: Vec<EnvVar>,
     pub ctx: EvalCtx,
     pub strict: bool,
 }
 
 #[derive(Debug)]
-pub(crate) struct EvalSite {
+#[doc(hidden)] // interno de rsm-js
+pub struct EvalSite {
     pub env: Arc<EvalEnv>,
     pub cells: Vec<UpDesc>,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Const {
+#[doc(hidden)] // interno de rsm-js
+pub enum Const {
     Str(Arc<[u16]>),
     Num(f64),
     /// Digitos hexadecimales.
@@ -349,7 +367,8 @@ pub(crate) enum Const {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct FnOut {
+#[doc(hidden)] // interno de rsm-js
+pub struct FnOut {
     pub ops: Vec<Op>,
     pub keys: Vec<u32>,
     pub handlers: Vec<Handler>,
@@ -375,7 +394,8 @@ pub(crate) struct FnOut {
 
 /// Lo que hace falta para compilar mas tarde una funcion aplazada.
 #[derive(Debug)]
-pub(crate) struct LazyOut {
+#[doc(hidden)] // interno de rsm-js
+pub struct LazyOut {
     /// Variables externas en el orden de `upvals`: constante con el nombre, tipo y si hay
     /// que comprobar que esten inicializadas. Las demas son globales.
     pub vars: Box<[(u32, DeclKind, bool)]>,
@@ -423,7 +443,8 @@ impl FnOut {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum GlobalKind {
+#[doc(hidden)] // interno de rsm-js
+pub enum GlobalKind {
     Var,
     Func,
     Let,
@@ -431,7 +452,8 @@ pub(crate) enum GlobalKind {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Unit {
+#[doc(hidden)] // interno de rsm-js
+pub struct Unit {
     pub consts: Vec<Const>,
     pub funcs: Vec<FnOut>,
     pub globals: Vec<(u32, GlobalKind)>,
@@ -440,7 +462,8 @@ pub(crate) struct Unit {
 
 /// Nombre tomado de otro modulo; `name` ausente es el espacio de nombres.
 #[derive(Debug)]
-pub(crate) struct EntryOut {
+#[doc(hidden)] // interno de rsm-js
+pub struct EntryOut {
     pub request: u32,
     pub name: Option<u32>,
     /// Celda que recibe la importacion o constante con el nombre exportado.
@@ -451,7 +474,8 @@ pub(crate) struct EntryOut {
 /// Tablas de enlazado de un modulo. Los textos son indices de constantes. La funcion
 /// raiz recibe como capturas las celdas, en el orden de `cells`.
 #[derive(Debug, Default)]
-pub(crate) struct ModuleOut {
+#[doc(hidden)] // interno de rsm-js
+pub struct ModuleOut {
     /// Si la variable nace en zona muerta.
     pub cells: Vec<bool>,
     pub requests: Vec<(u32, Option<u32>, u32)>,
@@ -465,14 +489,16 @@ pub(crate) struct ModuleOut {
     pub has_init: bool,
 }
 
-pub(crate) fn push_varint(out: &mut Vec<u8>, mut n: u32) {
+#[doc(hidden)] // interno de rsm-js
+pub fn push_varint(out: &mut Vec<u8>, mut n: u32) {
     while n >= 128 {
         out.push(n as u8 | 128);
         n >>= 7;
     }
     out.push(n as u8);
 }
-pub(crate) fn read_varint(b: &[u8], i: &mut usize) -> u32 {
+#[doc(hidden)] // interno de rsm-js
+pub fn read_varint(b: &[u8], i: &mut usize) -> u32 {
     let (mut n, mut s) = (0u32, 0);
     while let Some(&c) = b.get(*i) {
         *i += 1;
@@ -485,7 +511,8 @@ pub(crate) fn read_varint(b: &[u8], i: &mut usize) -> u32 {
     n
 }
 /// Posicion en el fuente de la instruccion `pc`.
-pub(crate) fn find_pos(table: &[u8], pc: u32) -> u32 {
+#[doc(hidden)] // interno de rsm-js
+pub fn find_pos(table: &[u8], pc: u32) -> u32 {
     let (mut i, mut p, mut src, mut best) = (0, 0u32, 0i64, 0);
     while i < table.len() {
         p += read_varint(table, &mut i);

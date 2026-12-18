@@ -8,10 +8,12 @@ use crate::parser::{EvalCtx, Goal, LazyGoal, Parsed};
 use crate::value::{IdMap, IdSet};
 use std::sync::Arc;
 
-pub(crate) type CResult<T> = PResult<T>;
+#[doc(hidden)] // interno de rsm-js
+pub type CResult<T> = PResult<T>;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Loc {
+#[doc(hidden)] // interno de rsm-js
+pub enum Loc {
     Reg(R),
     Cell(R),
     /// Celda recibida como captura de la funcion raiz (modulos).
@@ -20,14 +22,16 @@ pub(crate) enum Loc {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Var {
+#[doc(hidden)] // interno de rsm-js
+pub struct Var {
     pub loc: Loc,
     pub kind: DeclKind,
     /// La inicializacion ya se emitio en linea recta.
     pub init: bool,
 }
 
-pub(crate) struct CScope {
+#[doc(hidden)] // interno de rsm-js
+pub struct CScope {
     pub id: ScopeId,
     pub f: usize,
     pub kind: ScopeKind,
@@ -39,7 +43,8 @@ pub(crate) struct CScope {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Ref {
+#[doc(hidden)] // interno de rsm-js
+pub enum Ref {
     Reg(R),
     Cell(R),
     Up(u16),
@@ -50,26 +55,30 @@ pub(crate) enum Ref {
     Found(R, R, Box<Res>),
 }
 #[derive(Clone, Debug)]
-pub(crate) struct Res {
+#[doc(hidden)] // interno de rsm-js
+pub struct Res {
     pub r: Ref,
     pub kind: DeclKind,
     pub chk: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Exit {
+#[doc(hidden)] // interno de rsm-js
+pub enum Exit {
     Break(usize),
     Continue(usize),
     Return(R),
 }
 
-pub(crate) enum Ctx {
+#[doc(hidden)] // interno de rsm-js
+pub enum Ctx {
     /// `kind`: 0 bloque etiquetado, 1 bucle, 2 switch.
     Loop { labels: Vec<Name>, breaks: Vec<usize>, conts: Vec<usize>, kind: u8, iter: Option<(R, bool)> },
     Finally { kind: R, val: R, entries: Vec<usize>, exits: Vec<Exit> },
 }
 
-pub(crate) struct FnState {
+#[doc(hidden)] // interno de rsm-js
+pub struct FnState {
     pub out: FnOut,
     pub top: R,
     pub ctxs: Vec<Ctx>,
@@ -97,10 +106,12 @@ pub(crate) struct FnState {
     nops: bool,
 }
 
-pub(crate) struct Compiler<'a> {
+#[doc(hidden)] // interno de rsm-js
+pub struct Compiler<'a> {
     pub ast: &'a Ast,
     pub names: &'a Names,
-    pub(crate) annexb: &'a IdSet<N>,
+    #[doc(hidden)] // interno de rsm-js
+    pub annexb: &'a IdSet<N>,
     pub unit: Unit,
     pub fns: Vec<FnState>,
     pub scopes: Vec<CScope>,
@@ -120,9 +131,11 @@ pub(crate) struct Compiler<'a> {
 const TOO_BIG: &str = "Function is too large to compile";
 
 /// Mensaje del error de profundidad del compilador (distinto del de anidamiento sintactico).
-pub(crate) const TOO_DEEP: &str = "Expression is too deeply nested to compile";
+#[doc(hidden)] // interno de rsm-js
+pub const TOO_DEEP: &str = "Expression is too deeply nested to compile";
 
-pub(crate) fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, base: u32, max_depth: u32) -> CResult<Unit> {
+#[doc(hidden)] // interno de rsm-js
+pub fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, base: u32, max_depth: u32) -> CResult<Unit> {
     let mut c = Compiler {
         ast: &p.ast,
         names: &p.names,
@@ -154,22 +167,26 @@ pub(crate) fn compile(p: &Parsed, goal: &Goal, env: Option<Arc<EvalEnv>>, base: 
 impl<'a> Compiler<'a> {
     // ---- infraestructura ----
     /// Cuenta un nivel de recursion del compilador.
-    pub(crate) fn enter(&mut self) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn enter(&mut self) -> CResult<()> {
         self.depth += 1;
         if self.depth > self.max_depth {
             return Err(SynErr { msg: TOO_DEEP.into(), pos: self.f().cur_pos, too_deep: true });
         }
         Ok(())
     }
-    pub(crate) fn leave(&mut self) {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn leave(&mut self) {
         self.depth -= 1;
     }
     #[inline]
-    pub(crate) fn f(&mut self) -> &mut FnState {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn f(&mut self) -> &mut FnState {
         let i = self.fns.len() - 1;
         &mut self.fns[i]
     }
-    pub(crate) fn emit(&mut self, op: Op) -> usize {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn emit(&mut self, op: Op) -> usize {
         let f = self.f();
         if f.cur_pos as i64 != f.last_pos.1 {
             let at = f.out.ops.len() as u32;
@@ -181,17 +198,21 @@ impl<'a> Compiler<'a> {
         f.out.ops.push(op);
         f.out.ops.len() - 1
     }
-    pub(crate) fn at(&mut self, n: N) {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn at(&mut self, n: N) {
         let p = self.ast.pos(n);
         self.f().cur_pos = p;
     }
-    pub(crate) fn here(&mut self) -> u32 {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn here(&mut self) -> u32 {
         self.f().out.ops.len() as u32
     }
-    pub(crate) fn tmp(&mut self) -> CResult<R> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn tmp(&mut self) -> CResult<R> {
         self.tmps(1)
     }
-    pub(crate) fn tmps(&mut self, n: usize) -> CResult<R> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn tmps(&mut self, n: usize) -> CResult<R> {
         let f = self.f();
         let base = f.top;
         if base as usize + n >= 0xFFF0 {
@@ -201,22 +222,27 @@ impl<'a> Compiler<'a> {
         f.out.nregs = f.out.nregs.max(f.top);
         Ok(base)
     }
-    pub(crate) fn mark(&mut self) -> R {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn mark(&mut self) -> R {
         self.f().top
     }
-    pub(crate) fn release(&mut self, m: R) {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn release(&mut self, m: R) {
         self.f().top = m;
     }
     /// Emite un salto pendiente de destino.
-    pub(crate) fn jump(&mut self) -> usize {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn jump(&mut self) -> usize {
         self.emit(Op::Jump(0))
     }
     /// Operacion seguida de `Target` pendiente.
-    pub(crate) fn emit_t(&mut self, op: Op) -> usize {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn emit_t(&mut self, op: Op) -> usize {
         self.emit(op);
         self.emit(Op::Target(0))
     }
-    pub(crate) fn patch_to(&mut self, at: usize, target: u32) {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn patch_to(&mut self, at: usize, target: u32) {
         let op = &mut self.f().out.ops[at];
         match op {
             Op::Jump(t) | Op::Loop(t) | Op::Target(t) => *t = target,
@@ -226,17 +252,20 @@ impl<'a> Compiler<'a> {
             _ => {}
         }
     }
-    pub(crate) fn patch(&mut self, at: usize) {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn patch(&mut self, at: usize) {
         let h = self.here();
         self.patch_to(at, h);
     }
-    pub(crate) fn patch_all(&mut self, v: Vec<usize>) {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn patch_all(&mut self, v: Vec<usize>) {
         for j in v {
             self.patch(j);
         }
     }
 
-    pub(crate) fn cstr(&mut self, name: Name) -> u32 {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn cstr(&mut self, name: Name) -> u32 {
         if let Some(&i) = self.strs.get(&name) {
             return i;
         }
@@ -250,7 +279,8 @@ impl<'a> Compiler<'a> {
         self.unit.consts.len() as u32 - 1
     }
     /// Indice de clave de propiedad dentro de la funcion actual.
-    pub(crate) fn key(&mut self, name: Name) -> CResult<R> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn key(&mut self, name: Name) -> CResult<R> {
         let c = self.cstr(name);
         self.key_const(c)
     }
@@ -268,24 +298,28 @@ impl<'a> Compiler<'a> {
         Ok(k)
     }
     /// Lectura de la propiedad `name`.
-    pub(crate) fn get_field(&mut self, dst: R, o: R, name: Name) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn get_field(&mut self, dst: R, o: R, name: Name) -> CResult<()> {
         let k = self.key(name)?;
         let length = self.names.list[name as usize].iter().copied().eq("length".encode_utf16());
         self.emit(if length { Op::GetLength(dst, o, k) } else { Op::GetField(dst, o, k) });
         Ok(())
     }
     /// Clave para un numero literal usado como nombre de propiedad.
-    pub(crate) fn key_num(&mut self, v: f64) -> CResult<R> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn key_num(&mut self, v: f64) -> CResult<R> {
         let s: Arc<[u16]> = crate::numconv::num_to_string(v).encode_utf16().collect::<Vec<u16>>().into();
         self.unit.consts.push(Const::Str(s));
         let c = self.unit.consts.len() as u32 - 1;
         self.key_const(c)
     }
-    pub(crate) fn load_str(&mut self, dst: R, name: Name) {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn load_str(&mut self, dst: R, name: Name) {
         let c = self.cstr(name);
         self.emit(Op::LoadConst(dst, c));
     }
-    pub(crate) fn load_num(&mut self, dst: R, v: f64) {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn load_num(&mut self, dst: R, v: f64) {
         if v.trunc() == v && v.abs() < 1e9 && !(v == 0.0 && v.is_sign_negative()) {
             self.emit(Op::LoadInt(dst, v as i32));
         } else {
@@ -303,7 +337,8 @@ impl<'a> Compiler<'a> {
         self.fns.len() - 1
     }
     /// Abre un ambito: asigna registros a sus declaraciones y emite su inicializacion.
-    pub(crate) fn enter_scope(&mut self, id: ScopeId) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn enter_scope(&mut self, id: ScopeId) -> CResult<()> {
         let sc = &self.ast.scopes[id as usize];
         let top = self.mark();
         let f = self.cur_fn();
@@ -327,7 +362,8 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
     /// Emite la inicializacion de las variables del ambito actual (se repite en cada iteracion).
-    pub(crate) fn init_scope_vars(&mut self) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn init_scope_vars(&mut self) -> CResult<()> {
         let si = self.scopes.len() - 1;
         let id = self.scopes[si].id;
         let sc = &self.ast.scopes[id as usize];
@@ -411,7 +447,8 @@ impl<'a> Compiler<'a> {
         }
         Ok(())
     }
-    pub(crate) fn exit_scope(&mut self) {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn exit_scope(&mut self) {
         if let Some(s) = self.scopes.pop() {
             self.drop_empties(&s);
             self.release(s.top);
@@ -486,11 +523,13 @@ impl<'a> Compiler<'a> {
         })
     }
 
-    pub(crate) fn resolve(&mut self, name: Name) -> CResult<Res> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn resolve(&mut self, name: Name) -> CResult<Res> {
         self.resolve_from(name, self.scopes.len())
     }
     /// Resuelve `name` a partir de los `upto` ambitos mas externos.
-    pub(crate) fn resolve_from(&mut self, name: Name, upto: usize) -> CResult<Res> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn resolve_from(&mut self, name: Name, upto: usize) -> CResult<Res> {
         let cur = self.cur_fn();
         let mut withs: Vec<Ref> = Vec::new();
         let mut found: Option<Res> = None;
@@ -564,7 +603,8 @@ impl<'a> Compiler<'a> {
         };
     }
 
-    pub(crate) fn get_ref(&mut self, res: &Res, name: Name, dst: R, type_of: bool) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn get_ref(&mut self, res: &Res, name: Name, dst: R, type_of: bool) -> CResult<()> {
         match &res.r {
             &Ref::Reg(r) => {
                 if res.chk {
@@ -633,7 +673,8 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    pub(crate) fn set_ref(&mut self, res: &Res, name: Name, src: R) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn set_ref(&mut self, res: &Res, name: Name, src: R) -> CResult<()> {
         let strict = self.f().strict;
         if matches!(res.kind, DeclKind::Const | DeclKind::Import | DeclKind::FuncName) && !matches!(res.r, Ref::Global | Ref::With(..) | Ref::Found(..)) {
             if res.chk {
@@ -706,7 +747,8 @@ impl<'a> Compiler<'a> {
 
     /// Fija ahora en que objeto dinamico esta la variable: una asignacion resuelve
     /// su referencia antes de evaluar el valor. Los registros usados quedan reservados.
-    pub(crate) fn pin(&mut self, res: Res, name: Name) -> CResult<Res> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn pin(&mut self, res: Res, name: Name) -> CResult<Res> {
         let Ref::With(o, inner) = res.r else { return Ok(res) };
         let t = self.tmps(2)?;
         self.load_ref_obj(&o, t);
@@ -719,7 +761,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Inicializa una declaracion lexica (sin comprobaciones).
-    pub(crate) fn init_var(&mut self, name: Name, src: R) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn init_var(&mut self, name: Name, src: R) -> CResult<()> {
         let res = self.resolve(name)?;
         match res.r {
             Ref::Reg(r) => {
@@ -974,7 +1017,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Compila la funcion `id` y emite la creacion del closure en `dst`.
-    pub(crate) fn closure(&mut self, id: FuncId, dst: R, name: Option<Name>) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn closure(&mut self, id: FuncId, dst: R, name: Option<Name>) -> CResult<()> {
         let idx = self.function(id, name)?;
         let f = self.f();
         f.out.children.push(idx);
@@ -983,7 +1027,8 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    pub(crate) fn function(&mut self, id: FuncId, name: Option<Name>) -> CResult<u32> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn function(&mut self, id: FuncId, name: Option<Name>) -> CResult<u32> {
         let f = &self.ast.funcs[id as usize];
         let mut st = self.new_fn(id);
         let mut fl = if f.strict { flags::STRICT } else { 0 };
@@ -1269,7 +1314,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Constructor por defecto de una clase.
-    pub(crate) fn default_ctor(&mut self, derived: bool, name: Name, range: (u32, u32)) -> u32 {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn default_ctor(&mut self, derived: bool, name: Name, range: (u32, u32)) -> u32 {
         let mut out = FnOut { src: (range.0 + self.base, range.1 + self.base), name: self.cstr(name), ..FnOut::default() };
         out.flags = flags::STRICT | flags::CLASS;
         if derived {
@@ -1294,7 +1340,8 @@ impl<'a> Compiler<'a> {
     }
 
     // ---- saltos no locales ----
-    pub(crate) fn iter_close(&mut self, it: R, is_async: bool) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn iter_close(&mut self, it: R, is_async: bool) -> CResult<()> {
         if is_async {
             let t = self.tmp()?;
             self.emit(Op::IterCloseCall(t, it));
@@ -1310,7 +1357,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Emite la salida `exit` atravesando iteradores abiertos y bloques `finally`.
-    pub(crate) fn unwind(&mut self, exit: Exit) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn unwind(&mut self, exit: Exit) -> CResult<()> {
         let target = match exit {
             Exit::Break(i) | Exit::Continue(i) => Some(i),
             Exit::Return(_) => None,
@@ -1373,7 +1421,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Entorno visible desde un `eval` directo en este punto.
-    pub(crate) fn eval_site(&mut self) -> CResult<u32> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn eval_site(&mut self) -> CResult<u32> {
         let cur = self.cur_fn();
         let mut vars = Vec::new();
         let mut cells = Vec::new();
@@ -1440,7 +1489,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Valor con nombre inferido para funciones y clases anonimas.
-    pub(crate) fn named(&mut self, n: N, dst: R, name: Option<Name>) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn named(&mut self, n: N, dst: R, name: Option<Name>) -> CResult<()> {
         if let Some(name) = name {
             match self.ast.get(n) {
                 &Node::Func(f) if self.ast.funcs[f as usize].name.is_none() => return self.closure(f, dst, Some(name)),
@@ -1452,7 +1502,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Indica si `n` puede compilarse directamente sobre el registro de una variable.
-    pub(crate) fn safe_direct(&self, n: N) -> bool {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn safe_direct(&self, n: N) -> bool {
         matches!(
             self.ast.get(n),
             Node::Num(_)
@@ -1474,7 +1525,8 @@ impl<'a> Compiler<'a> {
     /// Indica si `n` no contiene asignaciones a variables locales (las capturadas viven en
     /// celdas, asi que una llamada no las altera). Sin `funcs`, tampoco funciones, para que
     /// la expresion se pueda compilar dos veces. `budget` acota los nodos visitados.
-    pub(crate) fn plain(&self, n: N, budget: &mut u32, funcs: bool) -> bool {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn plain(&self, n: N, budget: &mut u32, funcs: bool) -> bool {
         if *budget == 0 {
             return false;
         }
@@ -1494,17 +1546,20 @@ impl<'a> Compiler<'a> {
     }
     /// Registro de trabajo para un valor que acabara en `dst`: el propio `dst`, salvo que
     /// sea el del valor de terminacion, que solo debe cambiar cuando la expresion acaba.
-    pub(crate) fn work_reg(&mut self, dst: R) -> CResult<R> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn work_reg(&mut self, dst: R) -> CResult<R> {
         if self.f().completion == Some(dst) { self.tmp() } else { Ok(dst) }
     }
-    pub(crate) fn move_to(&mut self, dst: R, r: R) {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn move_to(&mut self, dst: R, r: R) {
         if dst != r {
             self.emit(Op::Move(dst, r));
         }
     }
 
     /// Operando: devuelve un registro con el valor; si es el de una variable, `true`.
-    pub(crate) fn operand(&mut self, n: N) -> CResult<(R, bool)> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn operand(&mut self, n: N) -> CResult<(R, bool)> {
         if let &Node::Ident(name) = self.ast.get(n)
             && name >= RESERVED
         {
@@ -1520,7 +1575,8 @@ impl<'a> Compiler<'a> {
         Ok((t, false))
     }
     /// Operando izquierdo que debe sobrevivir a la evaluacion de `rhs`.
-    pub(crate) fn operand_before(&mut self, n: N, rhs: N) -> CResult<R> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn operand_before(&mut self, n: N, rhs: N) -> CResult<R> {
         let (r, is_var) = self.operand(n)?;
         if is_var && !self.plain(rhs, &mut 32, true) {
             let t = self.tmp()?;

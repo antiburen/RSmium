@@ -83,7 +83,8 @@ impl Compiler<'_> {
     }
 
     /// Salta (destinos devueltos) si `n` es falso (`when` = false) o verdadero.
-    pub(crate) fn cond_jump(&mut self, n: N, when: bool) -> CResult<Vec<usize>> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn cond_jump(&mut self, n: N, when: bool) -> CResult<Vec<usize>> {
         let m = self.mark();
         let out = match *self.ast.get(n) {
             Node::Unary(UnOp::Not, x) => self.cond_jump(x, !when)?,
@@ -177,7 +178,8 @@ impl Compiler<'_> {
     }
 
     /// Evalua `n` solo por sus efectos.
-    pub(crate) fn expr_void(&mut self, n: N) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn expr_void(&mut self, n: N) -> CResult<()> {
         self.enter()?;
         let m = self.mark();
         self.at(n);
@@ -487,7 +489,8 @@ impl Compiler<'_> {
         }
     }
 
-    pub(crate) fn expr(&mut self, n: N, dst: R) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn expr(&mut self, n: N, dst: R) -> CResult<()> {
         self.enter()?;
         let r = self.expr_inner(n, dst);
         self.leave();
@@ -1362,7 +1365,8 @@ impl Compiler<'_> {
 
     /// Liga `value` al destino `target` (identificador, miembro o patron).
     /// `decl`: tipo de declaracion, o None si es una asignacion.
-    pub(crate) fn bind(&mut self, target: N, value: R, decl: Option<VarKind>) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn bind(&mut self, target: N, value: R, decl: Option<VarKind>) -> CResult<()> {
         let m = self.mark();
         self.at(target);
         match self.ast.get(target) {
@@ -1477,7 +1481,8 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    pub(crate) fn class(&mut self, c: &Class, dst: R, name: Option<Name>) -> CResult<()> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn class(&mut self, c: &Class, dst: R, name: Option<Name>) -> CResult<()> {
         let m = self.mark();
         self.enter_scope(c.scope)?;
         let pair = self.tmps(2)?;

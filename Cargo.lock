@@ -102,12 +102,21 @@ name = "rsm-js"
 version = "0.1.0"
 dependencies = [
  "rsm-js-base",
+ "rsm-js-compiler",
  "rsm-js-syntax",
 ]
 
 [[package]]
 name = "rsm-js-base"
 version = "0.1.0"
+
+[[package]]
+name = "rsm-js-compiler"
+version = "0.1.0"
+dependencies = [
+ "rsm-js-base",
+ "rsm-js-syntax",
+]
 
 [[package]]
 name = "rsm-js-syntax"
