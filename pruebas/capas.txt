@@ -30,11 +30,12 @@ crate rsm-idb        1  rsm-codec
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys
-crate rsm-js         1  rsm-js-base
+crate rsm-js-syntax  1  rsm-js-base
 
-# Capa 2: cascada y pintura.
+# Capa 2: cascada, pintura y maquina virtual de JS.
 crate rsm-css        2  rsm-css-syntax rsm-selectors rsm-css-values rsm-dom
 crate rsm-gfx        2  rsm-text
+crate rsm-js         2  rsm-js-base rsm-js-syntax
 
 # Capa 3: layout y API web.
 crate rsm-layout     3  rsm-dom rsm-css rsm-text

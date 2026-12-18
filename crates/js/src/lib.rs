@@ -183,9 +183,10 @@
 
 // Modulos de rsm-js-base con sus rutas de siempre (`crate::value`...).
 use rsm_js_base::{bigint, numconv, strings, unicode, value};
+// Modulos de rsm-js-syntax, igual.
+use rsm_js_syntax::{ast, lexer, parser, regexp};
 
 mod api;
-mod ast;
 mod builtins;
 mod bytecode;
 mod compile_expr;
@@ -196,17 +197,11 @@ mod fast;
 mod heap;
 mod intl;
 mod interp;
-mod lexer;
 mod modules;
 mod object;
 mod ops;
-mod parser;
 mod perfil;
-mod regexp;
 mod runtime;
-
-#[cfg(test)]
-mod parser_tests;
 
 pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile};
 pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType};

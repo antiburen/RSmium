@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 rsm-js-base.workspace = true
+rsm-js-syntax.workspace = true
 
 [lints]
 workspace = true

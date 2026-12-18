@@ -9,7 +9,8 @@ use crate::value::IdSet;
 
 /// Contexto sintactico heredado por un `eval` directo.
 #[derive(Clone, Default, Debug)]
-pub(crate) struct EvalCtx {
+#[doc(hidden)] // interno de rsm-js
+pub struct EvalCtx {
     pub super_prop: bool,
     pub super_call: bool,
     pub new_target: bool,
@@ -19,7 +20,8 @@ pub(crate) struct EvalCtx {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Goal {
+#[doc(hidden)] // interno de rsm-js
+pub enum Goal {
     Script,
     Module,
     /// Ambito de variables propio si es estricto.
@@ -31,7 +33,8 @@ pub(crate) enum Goal {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct LazyGoal {
+#[doc(hidden)] // interno de rsm-js
+pub struct LazyGoal {
     pub kind: FuncKind,
     pub is_async: bool,
     pub is_gen: bool,
@@ -76,7 +79,8 @@ struct Extra {
     annexb: Vec<(Name, N)>,
 }
 
-pub(crate) struct Parser<'a> {
+#[doc(hidden)] // interno de rsm-js
+pub struct Parser<'a> {
     lx: Lexer<'a>,
     tok: Token,
     prev_end: u32,
@@ -118,7 +122,8 @@ pub(crate) struct Parser<'a> {
     abort: &'a std::cell::Cell<bool>,
 }
 
-pub(crate) struct Parsed {
+#[doc(hidden)] // interno de rsm-js
+pub struct Parsed {
     pub ast: Ast,
     pub names: Names,
     pub annexb: IdSet<N>,
@@ -146,7 +151,8 @@ fn prec(op: BinOp) -> u8 {
     }
 }
 
-pub(crate) fn parse(src: &[u16], goal: &Goal, strict: bool, max_depth: u32) -> PResult<Parsed> {
+#[doc(hidden)] // interno de rsm-js
+pub fn parse(src: &[u16], goal: &Goal, strict: bool, max_depth: u32) -> PResult<Parsed> {
     let lazy = match goal {
         Goal::Script | Goal::Module => src.len() >= LAZY_SOURCE,
         Goal::Lazy(g) => g.level < MAX_LAZY_LEVEL,

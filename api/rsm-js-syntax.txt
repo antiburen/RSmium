@@ -1,0 +1,374 @@
+# Interfaz publica de rsm-js-syntax (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Ast:: fn get(&self, n: N) -> &Node
+Ast:: fn is_paren(&self, n: N) -> bool
+Ast:: fn pos(&self, n: N) -> u32
+Ast:: fn set_paren(&mut self, n: N)
+DeclKind:: fn lexical(self) -> bool
+DeclKind:: fn tdz(self) -> bool
+Lexer:: fn new(src: &'a [u16], module: bool) -> Lexer<'a>
+Lexer:: fn next(&mut self) -> PResult<Token>
+Lexer:: fn regex(&mut self, start: u32) -> PResult<(Name, Name, u32)>
+Lexer:: fn template(&mut self, mut tok: Token) -> PResult<Token>
+Names:: fn intern(&mut self, s: &[u16]) -> Name
+Names:: fn intern_str(&mut self, s: &str) -> Name
+Names:: fn new() -> Names
+Names:: fn text(&self, n: Name) -> String
+Regex:: fn bytes(&self) -> usize
+Regex:: fn exec(&self, s: View<'_>, start: usize, sticky: bool, sc: &mut Scratch) -> Result<bool, Limit>
+Scope:: fn add(&mut self, name: Name, kind: DeclKind) -> usize
+Scope:: fn find(&self, n: Name) -> Option<usize>
+Scope:: fn new(kind: ScopeKind, strict: bool) -> Scope
+ast: Ast.exports: Vec<(Name, Option<Name>)>
+ast: Ast.funcs: Vec<Func>
+ast: Ast.module: ModuleAst
+ast: Ast.nodes: Vec<Node>
+ast: Ast.pos: Vec<u32>
+ast: Ast.scopes: Vec<Scope>
+ast: Case.body: Box<[N]>
+ast: Case.test: N
+ast: Class.ctor: FuncId
+ast: Class.end: u32
+ast: Class.heritage: N
+ast: Class.inst_init: FuncId
+ast: Class.members: Box<[Member]>
+ast: Class.name: Option<Name>
+ast: Class.scope: ScopeId
+ast: Class.start: u32
+ast: Class.static_init: FuncId
+ast: Decl.captured: bool
+ast: Decl.is_static: bool
+ast: Decl.kind: DeclKind
+ast: Decl.name: Name
+ast: DeclKind::BlockFunc
+ast: DeclKind::Catch
+ast: DeclKind::Class
+ast: DeclKind::Const
+ast: DeclKind::FuncName
+ast: DeclKind::Implicit
+ast: DeclKind::Import
+ast: DeclKind::Let
+ast: DeclKind::Param
+ast: DeclKind::PrivAccessor
+ast: DeclKind::PrivField
+ast: DeclKind::PrivGet
+ast: DeclKind::PrivMethod
+ast: DeclKind::PrivSet
+ast: DeclKind::Var
+ast: Func.body: Box<[N]>
+ast: Func.body_scope: ScopeId
+ast: Func.end: u32
+ast: Func.expr_body: bool
+ast: Func.is_async: bool
+ast: Func.is_decl: bool
+ast: Func.is_gen: bool
+ast: Func.kind: FuncKind
+ast: Func.lazy: Option<Box<LazyFunc>>,
+ast: Func.length: u32
+ast: Func.name: Option<Name>
+ast: Func.params: Box<[N]>
+ast: Func.scope: ScopeId
+ast: Func.simple: bool
+ast: Func.start: u32
+ast: Func.strict: bool
+ast: FuncKind::Accessor
+ast: FuncKind::Arrow
+ast: FuncKind::BaseCtor
+ast: FuncKind::ClassInit
+ast: FuncKind::DerivedCtor
+ast: FuncKind::Method
+ast: FuncKind::Normal
+ast: Key::Computed(N)
+ast: Key::Name(Name)
+ast: Key::Num(f64)
+ast: Key::Private(Name)
+ast: LazyFunc.free: Vec<Name>
+ast: LazyFunc.pos: u32
+ast: Member.func: FuncId
+ast: Member.is_static: bool
+ast: Member.key: Key
+ast: Member.key_var: Name
+ast: Member.kind: MemberKind
+ast: MemberKind::Field
+ast: MemberKind::Get
+ast: MemberKind::Method
+ast: MemberKind::Set
+ast: ModuleAst.has_tla: bool
+ast: ModuleAst.imports: Vec<ModuleEntry>
+ast: ModuleAst.indirect: Vec<ModuleEntry>
+ast: ModuleAst.requests: Vec<(Name, Option<Name>, u32)>
+ast: ModuleAst.stars: Vec<u32>
+ast: ModuleEntry.local: Name
+ast: ModuleEntry.name: Option<Name>
+ast: ModuleEntry.pos: u32
+ast: ModuleEntry.request: u32
+ast: Node::ArrPat(Box<[N]>)
+ast: Node::Array(Box<[N]>)
+ast: Node::Assign(N, N)
+ast: Node::Await(N)
+ast: Node::BigInt(Name)
+ast: Node::Binary(BinOp, N, N)
+ast: Node::Block(ScopeId, Box<[N]>)
+ast: Node::Break(Option<Name>)
+ast: Node::Call(N, Box<[N]>, bool)
+ast: Node::Class(Box<Class>)
+ast: Node::Cond(N, N, N)
+ast: Node::Continue(Option<Name>)
+ast: Node::CoverInit(Name, N)
+ast: Node::Default(N, N)
+ast: Node::DoWhile(N, N)
+ast: Node::Empty
+ast: Node::ExportDefault(N)
+ast: Node::Expr(N)
+ast: Node::False
+ast: Node::Field(Key, N)
+ast: Node::For(ScopeId, Box<[N; 4]>)
+ast: Node::ForIn(ScopeId, N, N, N)
+ast: Node::ForOf(ScopeId, N, N, N, bool)
+ast: Node::Func(FuncId)
+ast: Node::FuncDecl(FuncId)
+ast: Node::Hole
+ast: Node::Ident(Name)
+ast: Node::If(N, N, N)
+ast: Node::ImportCall(N, N)
+ast: Node::ImportMeta
+ast: Node::Index(N, N, bool)
+ast: Node::Labeled(Name, N)
+ast: Node::Logical(BinOp, N, N)
+ast: Node::Member(N, Name, bool)
+ast: Node::New(N, Box<[N]>)
+ast: Node::NewTarget
+ast: Node::Nil
+ast: Node::Null
+ast: Node::Num(f64)
+ast: Node::ObjPat(Box<[(Key, N)]>, N)
+ast: Node::Object(Box<[Prop]>)
+ast: Node::OpAssign(BinOp, N, N)
+ast: Node::OptChain(N)
+ast: Node::PrivIn(Name, N)
+ast: Node::PrivMember(N, Name, bool)
+ast: Node::Regex(Name, Name)
+ast: Node::Rest(N)
+ast: Node::Return(N)
+ast: Node::Seq(Box<[N]>)
+ast: Node::Spread(N)
+ast: Node::StaticBlock(FuncId)
+ast: Node::Str(Name)
+ast: Node::SuperCall(Box<[N]>)
+ast: Node::SuperIndex(N)
+ast: Node::SuperMember(Name)
+ast: Node::Switch(N, Box<[Case]>, ScopeId)
+ast: Node::Tagged(N, Box<[(Name, Name)]>, Box<[N]>)
+ast: Node::Template(Box<[Name]>, Box<[N]>)
+ast: Node::This
+ast: Node::Throw(N)
+ast: Node::True
+ast: Node::Try(Box<(N, N, N, N, ScopeId)>)
+ast: Node::Unary(UnOp, N)
+ast: Node::Update(bool, bool, N)
+ast: Node::Var(VarKind, Box<[(N, N)]>)
+ast: Node::While(N, N)
+ast: Node::With(ScopeId, N, N)
+ast: Node::Yield(N)
+ast: Node::YieldStar(N)
+ast: Prop.key: Key
+ast: Prop.kind: PropKind
+ast: Prop.value: N
+ast: PropKind::Get
+ast: PropKind::Init
+ast: PropKind::Method
+ast: PropKind::Set
+ast: PropKind::Shorthand
+ast: PropKind::Spread
+ast: Scope.decls: Vec<Decl>
+ast: Scope.funcs: Vec<N>
+ast: Scope.has_eval: bool
+ast: Scope.kind: ScopeKind
+ast: Scope.sloppy_eval: bool
+ast: Scope.strict: bool
+ast: ScopeKind::Arrow
+ast: ScopeKind::Block
+ast: ScopeKind::Body
+ast: ScopeKind::Catch
+ast: ScopeKind::Class
+ast: ScopeKind::Eval
+ast: ScopeKind::Function
+ast: ScopeKind::Module
+ast: ScopeKind::Script
+ast: ScopeKind::Switch
+ast: ScopeKind::With
+ast: UnOp::BitNot
+ast: UnOp::Delete
+ast: UnOp::Neg
+ast: UnOp::Not
+ast: UnOp::Plus
+ast: UnOp::TypeOf
+ast: UnOp::Void
+ast: VarKind::Const
+ast: VarKind::Let
+ast: VarKind::Var
+ast: const NIL: N
+ast: const NO_FUNC: FuncId
+ast: enum DeclKind
+ast: enum FuncKind
+ast: enum Key
+ast: enum MemberKind
+ast: enum Node
+ast: enum PropKind
+ast: enum ScopeKind
+ast: enum UnOp
+ast: enum VarKind
+ast: struct Ast
+ast: struct Case
+ast: struct Class
+ast: struct Decl
+ast: struct Func
+ast: struct LazyFunc
+ast: struct Member
+ast: struct ModuleAst
+ast: struct ModuleEntry
+ast: struct Prop
+ast: struct Scope
+ast: type FuncId = u32
+ast: type N = u32
+ast: type ScopeId = u32
+impl Ast
+impl DeclKind
+impl Names
+impl Parser<'_>
+impl Regex
+impl Scope
+impl<'a> Lexer<'a>
+lexer: BinOp::Add
+lexer: BinOp::And
+lexer: BinOp::BitAnd
+lexer: BinOp::BitOr
+lexer: BinOp::BitXor
+lexer: BinOp::Div
+lexer: BinOp::Eq
+lexer: BinOp::Exp
+lexer: BinOp::Ge
+lexer: BinOp::Gt
+lexer: BinOp::In
+lexer: BinOp::InstanceOf
+lexer: BinOp::Le
+lexer: BinOp::Lt
+lexer: BinOp::Mod
+lexer: BinOp::Mul
+lexer: BinOp::Ne
+lexer: BinOp::Nullish
+lexer: BinOp::Or
+lexer: BinOp::SEq
+lexer: BinOp::SNe
+lexer: BinOp::Shl
+lexer: BinOp::Shr
+lexer: BinOp::Sub
+lexer: BinOp::UShr
+lexer: Lexer.module: bool
+lexer: Lexer.names: Names
+lexer: Lexer.pos: usize
+lexer: Lexer.src: &'a [u16]
+lexer: Names.list: Vec<Arc<[u16]>>, map: HashMap<Arc<[u16]>, Name>,
+lexer: SynErr.msg: String
+lexer: SynErr.pos: u32
+lexer: SynErr.too_deep: bool
+lexer: T::Arrow
+lexer: T::Assign
+lexer: T::BigInt
+lexer: T::Colon
+lexer: T::Comma
+lexer: T::Dec
+lexer: T::Dot
+lexer: T::Ellipsis
+lexer: T::Eof
+lexer: T::Inc
+lexer: T::LBrace
+lexer: T::LBracket
+lexer: T::LParen
+lexer: T::Name
+lexer: T::Not
+lexer: T::Num
+lexer: T::Op(BinOp)
+lexer: T::OpAssign(BinOp)
+lexer: T::PrivName
+lexer: T::Question
+lexer: T::QuestionDot
+lexer: T::RBrace
+lexer: T::RBracket
+lexer: T::RParen
+lexer: T::Semi
+lexer: T::Str
+lexer: T::Template
+lexer: T::Tilde
+lexer: Token.end: u32
+lexer: Token.esc: bool
+lexer: Token.legacy: bool
+lexer: Token.name: Name
+lexer: Token.nl: bool
+lexer: Token.num: f64
+lexer: Token.raw: Name
+lexer: Token.start: u32
+lexer: Token.t: T
+lexer: const NO_COOKED: Name
+lexer: const RESERVED: Name
+lexer: const STRICT_RESERVED: Name
+lexer: enum BinOp
+lexer: enum T
+lexer: fn err<X>(pos: u32, msg: impl Into<String>) -> PResult<X>
+lexer: fn is_id_continue(c: u32) -> bool
+lexer: fn is_id_start(c: u32) -> bool
+lexer: struct Lexer<'a>
+lexer: struct Names
+lexer: struct SynErr
+lexer: struct Token
+lexer: type Name = u32
+lexer: type PResult<T> = Result<T, SynErr>
+mod ast
+mod lexer
+mod parser
+mod regexp
+parser: EvalCtx.new_target: bool
+parser: EvalCtx.no_arguments: bool
+parser: EvalCtx.private: Vec<Vec<u16>>,
+parser: EvalCtx.super_call: bool
+parser: EvalCtx.super_prop: bool
+parser: Goal::Eval(EvalCtx)
+parser: Goal::Function(u32)
+parser: Goal::Lazy(LazyGoal)
+parser: Goal::Module
+parser: Goal::Script
+parser: LazyGoal.is_async: bool
+parser: LazyGoal.is_gen: bool
+parser: LazyGoal.kind: FuncKind
+parser: LazyGoal.level: u8
+parser: LazyGoal.module: bool
+parser: Parsed.annexb: IdSet<N>
+parser: Parsed.ast: Ast
+parser: Parsed.names: Names
+parser: Parsed.root: FuncId
+parser: Parser.annexb: IdSet<N>
+parser: enum Goal
+parser: fn parse(src: &[u16], goal: &Goal, strict: bool, max_depth: u32) -> PResult<Parsed>
+parser: struct EvalCtx
+parser: struct LazyGoal
+parser: struct Parsed
+parser: struct Parser<'a>
+regexp: Flags.dot_all: bool
+regexp: Flags.global: bool
+regexp: Flags.icase: bool
+regexp: Flags.indices: bool
+regexp: Flags.multiline: bool
+regexp: Flags.sets: bool
+regexp: Flags.sticky: bool
+regexp: Flags.unicode: bool
+regexp: Regex.flags: Flags
+regexp: Regex.names: Vec<(Vec<u16>, u32)>
+regexp: Regex.ncaps: u32
+regexp: Scratch.caps: Vec<usize>
+regexp: const NONE: usize
+regexp: const STEP_LIMIT: u64
+regexp: fn compile(pattern: &[u16], flags: &[u16]) -> Result<Regex, String>
+regexp: fn parse_flags(flags: &[u16]) -> Option<Flags>
+regexp: struct Flags
+regexp: struct Limit
+regexp: struct Regex
+regexp: struct Scratch

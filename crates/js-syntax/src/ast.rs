@@ -4,15 +4,21 @@
 use crate::lexer::{BinOp, Name};
 use crate::value::IdMap;
 
-pub(crate) type N = u32;
+#[doc(hidden)] // interno de rsm-js
+pub type N = u32;
 /// Nodo ausente.
-pub(crate) const NIL: N = 0;
-pub(crate) type ScopeId = u32;
-pub(crate) type FuncId = u32;
-pub(crate) const NO_FUNC: FuncId = u32::MAX;
+#[doc(hidden)] // interno de rsm-js
+pub const NIL: N = 0;
+#[doc(hidden)] // interno de rsm-js
+pub type ScopeId = u32;
+#[doc(hidden)] // interno de rsm-js
+pub type FuncId = u32;
+#[doc(hidden)] // interno de rsm-js
+pub const NO_FUNC: FuncId = u32::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum UnOp {
+#[doc(hidden)] // interno de rsm-js
+pub enum UnOp {
     Neg,
     Plus,
     Not,
@@ -23,14 +29,16 @@ pub(crate) enum UnOp {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum VarKind {
+#[doc(hidden)] // interno de rsm-js
+pub enum VarKind {
     Var,
     Let,
     Const,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Key {
+#[doc(hidden)] // interno de rsm-js
+pub enum Key {
     Name(Name),
     Num(f64),
     Computed(N),
@@ -38,7 +46,8 @@ pub(crate) enum Key {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum PropKind {
+#[doc(hidden)] // interno de rsm-js
+pub enum PropKind {
     Init,
     Shorthand,
     Method,
@@ -48,14 +57,16 @@ pub(crate) enum PropKind {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Prop {
+#[doc(hidden)] // interno de rsm-js
+pub struct Prop {
     pub kind: PropKind,
     pub key: Key,
     pub value: N,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum MemberKind {
+#[doc(hidden)] // interno de rsm-js
+pub enum MemberKind {
     Method,
     Get,
     Set,
@@ -63,7 +74,8 @@ pub(crate) enum MemberKind {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Member {
+#[doc(hidden)] // interno de rsm-js
+pub struct Member {
     pub kind: MemberKind,
     pub is_static: bool,
     pub key: Key,
@@ -74,7 +86,8 @@ pub(crate) struct Member {
 }
 
 #[derive(Debug)]
-pub(crate) struct Class {
+#[doc(hidden)] // interno de rsm-js
+pub struct Class {
     pub name: Option<Name>,
     pub heritage: N,
     pub ctor: FuncId,
@@ -88,14 +101,16 @@ pub(crate) struct Class {
 }
 
 #[derive(Debug)]
-pub(crate) struct Case {
+#[doc(hidden)] // interno de rsm-js
+pub struct Case {
     /// NIL en `default`.
     pub test: N,
     pub body: Box<[N]>,
 }
 
 #[derive(Debug)]
-pub(crate) enum Node {
+#[doc(hidden)] // interno de rsm-js
+pub enum Node {
     Nil,
     Num(f64),
     Str(Name),
@@ -180,7 +195,8 @@ pub(crate) enum Node {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum FuncKind {
+#[doc(hidden)] // interno de rsm-js
+pub enum FuncKind {
     Normal,
     Arrow,
     Method,
@@ -192,7 +208,8 @@ pub(crate) enum FuncKind {
 }
 
 #[derive(Debug)]
-pub(crate) struct Func {
+#[doc(hidden)] // interno de rsm-js
+pub struct Func {
     pub name: Option<Name>,
     pub kind: FuncKind,
     pub is_async: bool,
@@ -215,7 +232,8 @@ pub(crate) struct Func {
 }
 
 #[derive(Debug)]
-pub(crate) struct LazyFunc {
+#[doc(hidden)] // interno de rsm-js
+pub struct LazyFunc {
     /// Nombres libres.
     pub free: Vec<Name>,
     /// Donde empieza la lectura: el parentesis de los parametros o, en las flechas, la funcion.
@@ -223,7 +241,8 @@ pub(crate) struct LazyFunc {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum ScopeKind {
+#[doc(hidden)] // interno de rsm-js
+pub enum ScopeKind {
     Function,
     Arrow,
     /// Cuerpo separado de los parametros.
@@ -239,7 +258,8 @@ pub(crate) enum ScopeKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum DeclKind {
+#[doc(hidden)] // interno de rsm-js
+pub enum DeclKind {
     Var,
     Param,
     Let,
@@ -270,7 +290,8 @@ impl DeclKind {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Decl {
+#[doc(hidden)] // interno de rsm-js
+pub struct Decl {
     pub name: Name,
     pub kind: DeclKind,
     pub captured: bool,
@@ -278,7 +299,8 @@ pub(crate) struct Decl {
 }
 
 #[derive(Debug)]
-pub(crate) struct Scope {
+#[doc(hidden)] // interno de rsm-js
+pub struct Scope {
     pub kind: ScopeKind,
     pub decls: Vec<Decl>,
     index: IdMap<Name, u32>,
@@ -324,7 +346,8 @@ impl Scope {
     }
 }
 
-pub(crate) struct Ast {
+#[doc(hidden)] // interno de rsm-js
+pub struct Ast {
     pub nodes: Vec<Node>,
     /// Posicion en el fuente; el bit alto indica que iba entre parentesis.
     pub pos: Vec<u32>,
@@ -337,7 +360,8 @@ pub(crate) struct Ast {
 
 /// Nombre importado de otro modulo; sin `name`, su espacio de nombres.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ModuleEntry {
+#[doc(hidden)] // interno de rsm-js
+pub struct ModuleEntry {
     pub request: u32,
     pub name: Option<Name>,
     /// Nombre local o, en las reexportaciones, el exportado.
@@ -347,7 +371,8 @@ pub(crate) struct ModuleEntry {
 
 /// Declaraciones `import` y `export` de un modulo.
 #[derive(Default, Debug)]
-pub(crate) struct ModuleAst {
+#[doc(hidden)] // interno de rsm-js
+pub struct ModuleAst {
     /// Especificador, atributo `type` y posicion; sin repeticiones.
     pub requests: Vec<(Name, Option<Name>, u32)>,
     pub imports: Vec<ModuleEntry>,

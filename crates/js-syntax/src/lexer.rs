@@ -6,7 +6,8 @@ use crate::strings::{View, is_newline, is_space};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub(crate) type Name = u32;
+#[doc(hidden)] // interno de rsm-js
+pub type Name = u32;
 
 macro_rules! names {
     ($($id:ident = $s:expr),* $(,)?) => {
@@ -14,7 +15,7 @@ macro_rules! names {
         #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)]
         #[repr(u32)]
         enum Idx { $($id),* }
-        $(#[allow(dead_code)] pub(crate) const $id: Name = Idx::$id as u32;)*
+        $(#[allow(dead_code)] pub const $id: Name = Idx::$id as u32;)*
         const PREDEF: &[&str] = &[$($s),*];
     };
 }
@@ -40,10 +41,13 @@ names! {
     K_NEWTARGET = "%newtarget", K_HOME = "%home", K_FUNC = "%func",
     K_STARDEFAULT = "*default*", K_EVALVARS = "%evalvars", K_WITHOBJ = "%with", K_IMPORTMETA = "%meta",
 }
-pub(crate) const RESERVED: Name = K_YIELD;
-pub(crate) const STRICT_RESERVED: Name = K_AWAIT;
+#[doc(hidden)] // interno de rsm-js
+pub const RESERVED: Name = K_YIELD;
+#[doc(hidden)] // interno de rsm-js
+pub const STRICT_RESERVED: Name = K_AWAIT;
 
-pub(crate) struct Names {
+#[doc(hidden)] // interno de rsm-js
+pub struct Names {
     pub list: Vec<Arc<[u16]>>,
     map: HashMap<Arc<[u16]>, Name>,
 }
@@ -76,7 +80,8 @@ impl Names {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum BinOp {
+#[doc(hidden)] // interno de rsm-js
+pub enum BinOp {
     Add,
     Sub,
     Mul,
@@ -105,7 +110,8 @@ pub(crate) enum BinOp {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum T {
+#[doc(hidden)] // interno de rsm-js
+pub enum T {
     Eof,
     Name,
     PrivName,
@@ -137,7 +143,8 @@ pub(crate) enum T {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Token {
+#[doc(hidden)] // interno de rsm-js
+pub struct Token {
     pub t: T,
     pub start: u32,
     pub end: u32,
@@ -153,23 +160,28 @@ pub(crate) struct Token {
     pub raw: Name,
     pub num: f64,
 }
-pub(crate) const NO_COOKED: Name = u32::MAX;
+#[doc(hidden)] // interno de rsm-js
+pub const NO_COOKED: Name = u32::MAX;
 
 #[derive(Clone, Debug)]
-pub(crate) struct SynErr {
+#[doc(hidden)] // interno de rsm-js
+pub struct SynErr {
     pub msg: String,
     pub pos: u32,
     pub too_deep: bool,
 }
-pub(crate) type PResult<T> = Result<T, SynErr>;
+#[doc(hidden)] // interno de rsm-js
+pub type PResult<T> = Result<T, SynErr>;
 
-pub(crate) fn err<X>(pos: u32, msg: impl Into<String>) -> PResult<X> {
+#[doc(hidden)] // interno de rsm-js
+pub fn err<X>(pos: u32, msg: impl Into<String>) -> PResult<X> {
     Err(SynErr { msg: msg.into(), pos, too_deep: false })
 }
 
 const BAD: &str = "Invalid or unexpected token";
 
-pub(crate) struct Lexer<'a> {
+#[doc(hidden)] // interno de rsm-js
+pub struct Lexer<'a> {
     pub src: &'a [u16],
     pub pos: usize,
     pub names: Names,
@@ -178,14 +190,16 @@ pub(crate) struct Lexer<'a> {
     line_start: bool,
 }
 
-pub(crate) fn is_id_start(c: u32) -> bool {
+#[doc(hidden)] // interno de rsm-js
+pub fn is_id_start(c: u32) -> bool {
     match c {
         0x24 | 0x5F | 0x61..=0x7A | 0x41..=0x5A => true,
         0..=0x7F => false,
         _ => crate::unicode::is_id_start(c),
     }
 }
-pub(crate) fn is_id_continue(c: u32) -> bool {
+#[doc(hidden)] // interno de rsm-js
+pub fn is_id_continue(c: u32) -> bool {
     match c {
         0x24 | 0x5F | 0x61..=0x7A | 0x41..=0x5A | 0x30..=0x39 => true,
         0..=0x7F => false,

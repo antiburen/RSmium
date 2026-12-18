@@ -4,7 +4,8 @@
 use crate::strings::View;
 
 /// Pasos maximos por busqueda: corta los patrones catastroficos.
-pub(crate) const STEP_LIMIT: u64 = 12_000_000;
+#[doc(hidden)] // interno de rsm-js
+pub const STEP_LIMIT: u64 = 12_000_000;
 /// Entradas maximas en la pila de retroceso.
 const STACK_LIMIT: usize = 2_000_000;
 /// Anidamiento maximo de grupos y clases.
@@ -66,7 +67,8 @@ enum I {
 }
 
 #[derive(Clone, Copy, Default, Debug)]
-pub(crate) struct Flags {
+#[doc(hidden)] // interno de rsm-js
+pub struct Flags {
     pub indices: bool,
     pub global: bool,
     pub icase: bool,
@@ -78,7 +80,8 @@ pub(crate) struct Flags {
 }
 
 #[derive(Debug)]
-pub(crate) struct Regex {
+#[doc(hidden)] // interno de rsm-js
+pub struct Regex {
     prog: Vec<I>,
     sets: Vec<Set>,
     pub ncaps: u32,
@@ -159,14 +162,16 @@ fn in_set(s: &Set, c: u32, fl: Flags) -> bool {
 
 /// Memoria de trabajo que se conserva entre busquedas.
 #[derive(Default)]
-pub(crate) struct Scratch {
+#[doc(hidden)] // interno de rsm-js
+pub struct Scratch {
     /// Capturas de la ultima coincidencia: pares inicio/fin (`NONE` si no participan).
     pub caps: Vec<usize>,
     regs: Vec<usize>,
     stack: Vec<Bt>,
 }
 
-pub(crate) struct Limit;
+#[doc(hidden)] // interno de rsm-js
+pub struct Limit;
 
 struct P<'a> {
     s: &'a [u16],
@@ -1039,7 +1044,8 @@ impl C<'_> {
     }
 }
 
-pub(crate) fn parse_flags(flags: &[u16]) -> Option<Flags> {
+#[doc(hidden)] // interno de rsm-js
+pub fn parse_flags(flags: &[u16]) -> Option<Flags> {
     let mut f = Flags::default();
     for &c in flags {
         let slot = match c as u8 as char {
@@ -1065,7 +1071,8 @@ pub(crate) fn parse_flags(flags: &[u16]) -> Option<Flags> {
     Some(f)
 }
 
-pub(crate) fn compile(pattern: &[u16], flags: &[u16]) -> Result<Regex, String> {
+#[doc(hidden)] // interno de rsm-js
+pub fn compile(pattern: &[u16], flags: &[u16]) -> Result<Regex, String> {
     let Some(mut fl) = parse_flags(flags) else { return e("Invalid flags") };
     if pattern.len() > MAX_PATTERN {
         return e("Regular expression too large");
@@ -1133,7 +1140,8 @@ enum Bt {
     Run(u32, usize, usize),
 }
 
-pub(crate) const NONE: usize = usize::MAX;
+#[doc(hidden)] // interno de rsm-js
+pub const NONE: usize = usize::MAX;
 
 struct M<'a> {
     re: &'a Regex,
