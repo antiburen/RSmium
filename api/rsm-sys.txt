@@ -142,6 +142,7 @@ Packet:: fn to_vec(&self) -> io::Result<Vec<u8>>
 Presenter:: fn back_buffer(&self) -> io::Result<Texture>
 Presenter:: fn new(device: &Device, window: &Window, width: u32, height: u32) -> io::Result<Presenter>
 Presenter:: fn present(&self, vsync: bool) -> io::Result<()>
+Presenter:: fn presented(&self) -> io::Result<Texture>
 Presenter:: fn size(&self) -> (u32, u32)
 Process:: fn memory_usage(&self) -> io::Result<MemoryUsage>
 Process:: fn open(pid: u32, access: ProcessAccess) -> io::Result<Process>

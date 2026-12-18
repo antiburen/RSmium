@@ -80,7 +80,7 @@ fn swap_desc(width: u32, height: u32) -> io::Result<SWAP_CHAIN_DESC1> {
         SampleCount: 1,
         SampleQuality: 0,
         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-        BufferCount: 2,
+        BufferCount: SWAP_BUFFERS,
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
         AlphaMode: DXGI_ALPHA_MODE_IGNORE,
@@ -99,10 +99,20 @@ fn factory(device: &Device) -> io::Result<ComPtr> {
     }
 }
 
+/// Buffers de cada cadena de intercambio.
+const SWAP_BUFFERS: u32 = 2;
+
 fn back_buffer(swap: &ComPtr) -> io::Result<Texture> {
+    buffer(swap, 0)
+}
+
+/// Buffer `index` de la cadena: el 0 es donde se dibuja; en modelo flip secuencial, el ultimo es
+/// el ultimo presentado, que solo se puede leer.
+fn buffer(swap: &ComPtr, index: u32) -> io::Result<Texture> {
     let mut b = std::ptr::null_mut();
-    // SAFETY: IDXGISwapChain::GetBuffer es la posicion 9; `b` recibe una referencia.
-    let tex = unsafe { ComPtr::from_out(com_call!(swap.as_ptr(), 9, fn(u32, *const GUID, *mut *mut c_void) -> HRESULT, 0, &IID_ID3D11TEXTURE2D, &mut b), b)? };
+    // SAFETY: IDXGISwapChain::GetBuffer es la posicion 9; `index` menor que el numero de buffers
+    // (si no, devuelve error); `b` recibe una referencia.
+    let tex = unsafe { ComPtr::from_out(com_call!(swap.as_ptr(), 9, fn(u32, *const GUID, *mut *mut c_void) -> HRESULT, index, &IID_ID3D11TEXTURE2D, &mut b), b)? };
     Texture::from_raw(tex)
 }
 
@@ -237,5 +247,11 @@ impl Presenter {
     /// llegue antes sustituye a este).
     pub fn present(&self, vsync: bool) -> io::Result<()> {
         present(&self.swap, vsync)
+    }
+
+    /// Lo ultimo presentado (de solo lectura): para comprobarlo sin depender de que la ventana
+    /// se vea en pantalla.
+    pub fn presented(&self) -> io::Result<Texture> {
+        buffer(&self.swap, SWAP_BUFFERS - 1)
     }
 }
