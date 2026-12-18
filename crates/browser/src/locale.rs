@@ -59,6 +59,13 @@ pub fn accept_language(preferred: &[String]) -> String {
     }
 }
 
+/// `navigator.languages` (y el idioma de `Intl`): las mismas etiquetas que `Accept-Language`, en
+/// el mismo orden y sin pesos, como hace Chrome, que saca las dos de la misma lista. Asi la pagina
+/// no ve mas idiomas que el servidor ni otros distintos.
+pub fn navigator_languages(preferred: &[String]) -> Vec<String> {
+    accept_language(preferred).split(',').filter_map(|t| t.split(';').next()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect()
+}
+
 /// Idioma (en minusculas) y region (en mayusculas, si la hay) de una etiqueta BCP 47.
 fn split_tag(tag: &str) -> Option<(String, Option<String>)> {
     let mut parts = tag.trim().split(['-', '_']);
@@ -101,5 +108,22 @@ mod tests {
         assert_eq!(al(&["", "x", "123"]), FALLBACK);
         assert_eq!(al(&["", "it-IT"]), "it-IT,it;q=0.9");
         assert_eq!(al(&[]), FALLBACK);
+    }
+
+    /// Antes la pagina veia toda la lista de Windows (`["es-ES","en-US"]`) y el servidor solo
+    /// `es-ES,es;q=0.9`: dos idiomas distintos segun a quien se preguntara.
+    #[test]
+    fn navigator_languages_match_the_header() {
+        let nl = |tags: &[&str]| navigator_languages(&tags.iter().map(|t| t.to_string()).collect::<Vec<_>>());
+        assert_eq!(nl(&["es-ES", "en-US"]), ["es-ES", "es"]);
+        assert_eq!(nl(&["es-MX", "en-US"]), ["es"]);
+        assert_eq!(nl(&["zh-Hans-CN"]), ["zh-CN", "zh"]);
+        assert_eq!(nl(&[]), ["en-US", "en"]);
+        for tags in [&["de-DE", "fr-FR"][..], &["pt-BR"], &["x"]] {
+            let v: Vec<String> = tags.iter().map(|t| t.to_string()).collect();
+            let header = accept_language(&v);
+            let langs = navigator_languages(&v);
+            assert_eq!(header.split(',').map(|t| t.split(';').next().unwrap()).collect::<Vec<_>>(), langs);
+        }
     }
 }

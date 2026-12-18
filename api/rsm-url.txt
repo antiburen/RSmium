@@ -132,6 +132,7 @@ mod idna
 mod idna::punycode
 mod percent
 mod psl
+mod ua
 origin: Origin::Opaque(u64)
 origin: Origin::Tuple { scheme: String, host: Host, port: Option<u16> }
 origin: enum Origin
@@ -160,6 +161,8 @@ search_params: struct UrlSearchParams
 search_params::form_urlencoded: fn byte_serialize(input: &str, out: &mut String)
 search_params::form_urlencoded: fn parse(input: &[u8]) -> Vec<(String, String)>
 search_params::form_urlencoded: fn serialize<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> String
+ua: const CHROME_MAJOR: u32
+ua: const USER_AGENT: &str
 url: struct Url
 use host::Host
 use origin::{Origin, Site}

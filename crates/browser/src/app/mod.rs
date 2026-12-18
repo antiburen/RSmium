@@ -96,6 +96,14 @@ pub struct Options {
     pub webgl2: bool,
     /// Pruebas: variables de entorno de mas para los renderers.
     pub renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    /// `--ua=chrome|propio|minimo` (oculta, para medir): agente de usuario de la red y de las
+    /// paginas. Sin ella, el de siempre.
+    pub user_agent: Option<crate::identity::UaVariant>,
+    /// `--window-chrome=si|no` (oculta, para medir): `window.chrome` vacio o ausente.
+    pub window_chrome: Option<bool>,
+    /// `--client-hints=rsmium|rsmium-chromium` (oculta, para medir): `Sec-CH-UA*` y
+    /// `navigator.userAgentData` con esas marcas.
+    pub client_hints: Option<crate::identity::ClientHints>,
 }
 
 /// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
@@ -122,6 +130,16 @@ pub fn parse_args(args: &[String]) -> Options {
             o.incognito = true;
         } else if a == "--sin-gpu" {
             o.no_gpu = true;
+        } else if let Some(v) = a.strip_prefix("--ua=") {
+            o.user_agent = crate::identity::UaVariant::parse(v);
+        } else if let Some(v) = a.strip_prefix("--client-hints=") {
+            o.client_hints = crate::identity::ClientHints::parse(v);
+        } else if let Some(v) = a.strip_prefix("--window-chrome=") {
+            o.window_chrome = match v {
+                "si" => Some(true),
+                "no" => Some(false),
+                _ => None,
+            };
         } else if a == "--webgl2" {
             o.webgl2 = true;
         } else if a == "--consola" {
@@ -154,6 +172,10 @@ pub struct Shared {
     pub clipboard: bool,
     pub test: bool,
     pub window_size: Option<(u32, u32)>,
+    /// Agente de usuario de la red si se pidio uno con `--ua` (si no, el de `rsm_net`).
+    pub user_agent: Option<String>,
+    /// `Sec-CH-UA` si se pidieron Client Hints con `--client-hints`.
+    pub client_hints: Option<String>,
     pub started: Instant,
     pub first_paint: Option<Duration>,
     pub waker: Waker,
@@ -209,12 +231,14 @@ pub struct App {
     pub exiting: bool,
 }
 
-fn net_context(profile: &Profile, incognito: bool) -> NetContext {
+fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, client_hints: Option<&str>) -> NetContext {
     let languages = rsm_sys::system::preferred_languages().unwrap_or_default();
     let cfg = Config {
         incognito,
         profile_dir: if incognito { None } else { profile.net_dir() },
         accept_language: crate::locale::accept_language(&languages),
+        user_agent: user_agent.map_or_else(rsm_net::default_user_agent, str::to_string),
+        client_hints: client_hints.map(str::to_string),
         ..Config::default()
     };
     let client = Client::new(cfg.clone()).unwrap_or_else(|_| Client::new(Config { profile_dir: None, incognito: true, ..cfg }).expect("cliente en memoria"));
@@ -268,7 +292,9 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         Some(d) => Profile::open(&d),
         None => Profile::memory(),
     };
-    let normal = net_context(&profile, false);
+    let user_agent = opts.user_agent.map(crate::identity::UaVariant::user_agent);
+    let client_hints = opts.client_hints.map(crate::identity::ClientHints::header);
+    let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_deref());
     crate::host::storage_access::load(&profile.settings.permissions, normal.client.cookies());
     let cfg = HostConfig {
         log_console: opts.log_console,
@@ -287,6 +313,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
             if opts.webgl2 {
                 env.push((crate::renderer::webgl::ENV_WEBGL2.into(), "1".into()));
             }
+            env.extend(crate::identity::renderer_env(opts.user_agent, opts.window_chrome, opts.client_hints));
             env
         },
         ..HostConfig::default()
@@ -295,7 +322,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     if let Some(d) = &profile.dir {
         procs.idb.open_profile(&d.join("IndexedDB"), true);
     }
-    procs.scripts.load(&profile.settings.permissions, &rsm_sys::system::preferred_languages().unwrap_or_default());
+    let languages = crate::locale::navigator_languages(&rsm_sys::system::preferred_languages().unwrap_or_default());
+    procs.scripts.load(&profile.settings.permissions, &languages);
     let test = opts.test_script.is_some();
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 4 << 20, 1 << 20);
     let s = Shared {
@@ -317,6 +345,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         clipboard: !test,
         test,
         window_size: opts.window_size,
+        user_agent,
+        client_hints,
         started,
         first_paint: None,
         waker,
@@ -598,7 +628,7 @@ impl App {
 
     fn create_window(&mut self, el: &EventLoop, incognito: bool) -> Option<usize> {
         if incognito && self.s.incog.is_none() {
-            self.s.incog = Some(net_context(&self.s.profile, true));
+            self.s.incog = Some(net_context(&self.s.profile, true, self.s.user_agent.as_deref(), self.s.client_hints.as_deref()));
         }
         let dark = self.s.dark();
         let (dw, dh) = self.s.window_size.unwrap_or((1200, 800));

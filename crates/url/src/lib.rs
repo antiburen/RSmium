@@ -5,6 +5,7 @@
 //! - [`Host`]: dominios (IDNA UTS #46), IPv4, IPv6, opacos y vacios.
 //! - [`Origin`] y [`Site`]: origenes (tambien opacos), same-site con eTLD+1 ([`psl`]).
 //! - [`UrlSearchParams`] y [`form_urlencoded`].
+//! - [`ua`]: agente de usuario que anuncian la red y `navigator` (una sola fuente).
 
 use std::fmt;
 
@@ -15,6 +16,7 @@ mod parser;
 pub mod percent;
 pub mod psl;
 mod search_params;
+pub mod ua;
 mod url;
 
 pub use host::Host;

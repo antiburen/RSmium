@@ -442,6 +442,11 @@ impl Fetcher {
         h.append("host", &url.host_port());
         let ua = self.author_headers.get("user-agent").map(str::to_string).unwrap_or_else(|| cfg.user_agent.clone());
         h.append("user-agent", &ua);
+        if let Some(brands) = cfg.client_hints.as_deref().filter(|_| policy::is_trustworthy(url)) {
+            h.append("sec-ch-ua", brands);
+            h.append("sec-ch-ua-mobile", "?0");
+            h.append("sec-ch-ua-platform", "\"Windows\"");
+        }
         if !self.author_headers.contains("accept") {
             h.append("accept", policy::default_accept(self.req.destination));
         }

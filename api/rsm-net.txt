@@ -141,6 +141,7 @@ clear: ClearFilter.until: i64
 clear: struct ClearFilter
 client: Config.accept_language: String
 client: Config.block_third_party_cookies: bool
+client: Config.client_hints: Option<String>
 client: Config.connect_timeout: Duration
 client: Config.disk_cache_bytes: u64
 client: Config.dns_timeout: Duration
@@ -280,7 +281,6 @@ mod headers
 mod hsts
 mod time
 mod ws
-policy: const CHROME_MAJOR: u32
 policy: fn compute_referrer(referrer: Option<&Url>, target: &Url, policy: Option<ReferrerPolicy>) -> Option<String>
 policy: fn default_user_agent() -> String
 request: AddressSpace::Local

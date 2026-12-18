@@ -59,6 +59,10 @@ Cache:: fn new(player: u32, length: Option<u64>, seekable: bool, chan: Arc<Chann
 Cache:: fn push(&self, number: u32, offset: u64, mut data: &[u8])
 Cache:: fn ranges(&self) -> Vec<(u64, u64)>
 Cache:: fn set_playing(&self)
+ClientHints:: fn brands(self) -> Vec<(String, String, String)>
+ClientHints:: fn header(self) -> String
+ClientHints:: fn parse(s: &str) -> Option<ClientHints>
+ClientHints:: fn prelude(self) -> String
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
 Download:: fn resumable(&self) -> bool
@@ -339,6 +343,8 @@ TextEdit:: fn selected(&self) -> &str
 TextEdit:: fn selection(&self) -> (usize, usize)
 TextEdit:: fn set(&mut self, text: &str)
 TextEdit:: fn undo(&mut self)
+UaVariant:: fn parse(s: &str) -> Option<UaVariant>
+UaVariant:: fn user_agent(self) -> String
 app: App.exiting: bool
 app: App.s: Shared
 app: App.test: Option<crate::testmode::Runner>
@@ -355,6 +361,7 @@ app: Download.partial: Option<u64>
 app: Download.rec: DownloadRecord
 app: Download.validator: Option<String>
 app: Options.child_launch: Option<ChildLaunch>
+app: Options.client_hints: Option<crate::identity::ClientHints>
 app: Options.custom_profile: bool
 app: Options.gpu_block_vendor: Option<u32>
 app: Options.gpu_test: Option<String>
@@ -366,11 +373,13 @@ app: Options.renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>
 app: Options.scale: Option<f32>
 app: Options.test_script: Option<PathBuf>
 app: Options.urls: Vec<String>
+app: Options.user_agent: Option<crate::identity::UaVariant>
 app: Options.webgl2: bool
+app: Options.window_chrome: Option<bool>
 app: Options.window_size: Option<(u32, u32)>
 app: Shared.custom_profile: bool
 app: Shared.fonts: Arc<FontShare>
-app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_hevc: bool, pub clipboard: bool, pub test: bool, pub window_size: Option<(u32, u32)>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState,
+app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_hevc: bool, pub clipboard: bool, pub test: bool, pub window_size: Option<(u32, u32)>, pub user_agent: Option<String>, pub client_hints: Option<String>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState,
 app: Shared.incog: Option<NetContext>
 app: Shared.normal: NetContext
 app: Shared.procs: Processes
@@ -1022,6 +1031,19 @@ host::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, e
 host::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
+identity: ClientHints::Own
+identity: ClientHints::WithChromium
+identity: UaVariant::Chrome
+identity: UaVariant::Hybrid
+identity: UaVariant::Minimal
+identity: UaVariant::Own
+identity: const ENV_CLIENT_HINTS: &str
+identity: const ENV_USER_AGENT: &str
+identity: const ENV_WINDOW_CHROME: &str
+identity: enum ClientHints
+identity: enum UaVariant
+identity: fn apply_in_renderer()
+identity: fn renderer_env(ua: Option<UaVariant>, window_chrome: Option<bool>, hints: Option<ClientHints>) -> Vec<(OsString, OsString)>
 impl Address
 impl AddressBook
 impl App
@@ -1029,6 +1051,7 @@ impl AutofillState
 impl BrowserWindow
 impl ByteSource for Cache
 impl Cache
+impl ClientHints
 impl Clipboard for System
 impl Compositor
 impl Default for HostConfig
@@ -1076,12 +1099,14 @@ impl SharedBytes for Shm
 impl SiteKey
 impl Tab
 impl TextEdit
+impl UaVariant
 impl View
 impl<'a, H: Copy> Painter<'a, H>
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
 locale: fn accept_language(preferred: &[String]) -> String
+locale: fn navigator_languages(preferred: &[String]) -> Vec<String>
 media: const ARG_EXTENSIONS: &str
 media: const ARG_STRICT: &str
 media: const ENV_PROFILE: &str
@@ -1110,6 +1135,7 @@ mod host::mixer
 mod host::scripts
 mod host::storage_access
 mod idb
+mod identity
 mod inbox
 mod locale
 mod media

@@ -61,6 +61,7 @@ pub fn child_main(factory: EngineFactory) -> ! {
 }
 
 fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
+    crate::identity::apply_in_renderer();
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }

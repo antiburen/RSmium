@@ -15,10 +15,57 @@ use rsm_js::{CallInfo, HostResult, Runtime, Value, ValueType};
 use rsm_url::Url;
 use std::rc::Rc;
 
-/// Agente de usuario generico: no identifica al usuario ni a la maquina.
-pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+/// Agente de usuario generico: no identifica al usuario ni a la maquina. Es el mismo que manda la
+/// red en `User-Agent` (una sola fuente: [`rsm_url::ua`]).
+pub const USER_AGENT: &str = rsm_url::ua::USER_AGENT;
 /// Nucleos que se declaran, sea cual sea la maquina.
 pub const HARDWARE_CONCURRENCY: u32 = 4;
+/// Si `window.chrome` existe (un objeto vacio) cuando el proceso no dice otra cosa.
+pub const WINDOW_CHROME_DEFAULT: bool = true;
+
+/// Identidad que anuncia este proceso: la fija una vez al arrancar quien lo lanza (el
+/// navegador, con lo mismo que manda en la cabecera `User-Agent`), y vale para la ventana y
+/// para sus workers.
+static UA_OVERRIDE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// 0: lo que diga [`WINDOW_CHROME_DEFAULT`]; 1: no; 2: si.
+static WINDOW_CHROME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Longitud maxima del agente de usuario que se acepta.
+const MAX_USER_AGENT: usize = 256;
+
+/// Fija el agente de usuario de `navigator` y si existe `window.chrome` en este proceso. El
+/// agente solo se fija una vez y solo si es ASCII imprimible y corto; si no, sigue el generico.
+pub fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>) {
+    if let Some(ua) = user_agent.filter(|u| !u.is_empty() && u.len() <= MAX_USER_AGENT && u.bytes().all(|b| (0x20..0x7f).contains(&b))) {
+        let _ = UA_OVERRIDE.set(ua.to_string());
+    }
+    if let Some(on) = window_chrome {
+        WINDOW_CHROME.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// JavaScript del integrador que se ejecuta en cada realm seguro (ventanas, marcos y workers) tras
+/// registrar las clases; lo fija una vez el proceso al arrancar (p. ej. `navigator.userAgentData`).
+static REALM_PRELUDE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+pub fn set_realm_prelude(source: String) {
+    let _ = REALM_PRELUDE.set(source);
+}
+pub(crate) fn run_realm_prelude(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let src = REALM_PRELUDE.get().filter(|_| crate::page::secure_context(cx));
+    src.map_or(Ok(()), |s| rt.eval(s, "rsm:preludio").map(drop).map_err(|e| cx.jerr(e)))
+}
+
+/// Agente de usuario que ven las paginas de este proceso.
+pub fn user_agent() -> &'static str {
+    UA_OVERRIDE.get().map_or(USER_AGENT, String::as_str)
+}
+
+fn window_chrome() -> bool {
+    match WINDOW_CHROME.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => WINDOW_CHROME_DEFAULT,
+    }
+}
 
 /// Reduce la resolucion de un instante (ms).
 pub(crate) fn coarse(ms: f64) -> f64 {
@@ -550,8 +597,11 @@ pub(crate) fn rounded_dpr(v: f64) -> f64 {
 /// Lo que `Navigator` y `WorkerNavigator` tienen en comun: los mismos valores genericos.
 pub(crate) fn navigator_common(c: Cls) -> Cls {
     c
-        .getter("userAgent", |_, rt, _| sv(rt, USER_AGENT))
-        .getter("appVersion", |_, rt, _| sv(rt, &USER_AGENT["Mozilla/".len()..]))
+        .getter("userAgent", |_, rt, _| sv(rt, user_agent()))
+        .getter("appVersion", |_, rt, _| {
+            let ua = user_agent();
+            sv(rt, ua.strip_prefix("Mozilla/").unwrap_or(ua))
+        })
         .getter("appName", |_, rt, _| sv(rt, "Netscape"))
         .getter("appCodeName", |_, rt, _| sv(rt, "Mozilla"))
         .getter("product", |_, rt, _| sv(rt, "Gecko"))
@@ -1098,6 +1148,13 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let w = events::handler_props(w, events::GLOBAL_HANDLERS);
     let w = events::handler_props(w, events::WINDOW_HANDLERS);
     w.plain(rt, reg);
+    // `window.chrome` como en Chrome fuera de las extensiones, pero vacio: ni `runtime`, ni
+    // `loadTimes`, ni `csi`, ni `app`. Algunas paginas lo miran para creerse el agente de usuario.
+    if window_chrome() {
+        let g = rt.global_object();
+        let o = rt.object();
+        rt.define_property(g, "chrome", o, true).map_err(|e| cx.jerr(e))?;
+    }
     let _ = ValueType::Undefined;
     Ok(())
 }
