@@ -243,3 +243,59 @@ fn canvas_size_attribute_with_units() {
     let r = t.js("const g = c.getContext('webgl2'); [c.width, c.height, g.drawingBufferWidth, g.drawingBufferHeight].join()");
     assert_eq!(r, "64,32,64,32");
 }
+
+/// WebGL en un worker: el `OffscreenCanvas` transferido dibuja el `<canvas>` de la pagina y uno
+/// propio da `ImageBitmap`. Sin WebGL en el integrador, sus interfaces no existen en el worker.
+#[test]
+fn webgl_in_worker_and_placeholder() {
+    use std::time::{Duration, Instant};
+    let mut t = Test::scripted();
+    if let Some(s) = t.script.as_mut() {
+        s.canvas_noise = false;
+    }
+    t.services.borrow_mut().webgl = true;
+    t.load(
+        "<!DOCTYPE html><style>body { margin: 0 }</style><canvas id=c width=40 height=40></canvas><script>
+         const src = `onmessage = e => { const g = e.data.canvas.getContext('webgl2');
+           g.clearColor(0, 1, 0, 1); g.clear(g.COLOR_BUFFER_BIT);
+           const b = new Uint8Array(4); g.readPixels(1, 1, 1, 1, g.RGBA, g.UNSIGNED_BYTE, b);
+           const p = new OffscreenCanvas(4, 4); const q = p.getContext('webgl'); q.clearColor(0, 0, 1, 1); q.clear(q.COLOR_BUFFER_BIT);
+           setTimeout(() => postMessage({ px: Array.from(b).join(), ok: (g instanceof WebGL2RenderingContext) + ' ' + typeof WebGLTexture, bm: p.transferToImageBitmap() }), 0); };`;
+         const w = new Worker(URL.createObjectURL(new Blob([src])));
+         const off = c.transferControlToOffscreen();
+         w.postMessage({ canvas: off }, [off]);
+         w.onmessage = e => { const d = document.createElement('canvas'); d.width = 4; d.height = 4; const z = d.getContext('2d'); z.drawImage(e.data.bm, 0, 0);
+           const p = z.getImageData(2, 2, 1, 1).data; document.title = e.data.px + ' ' + e.data.ok + ' ' + Array.from(p).join(); };
+         </script>",
+    );
+    let want = "0,255,0,255 true function 0,0,255,255";
+    let end = Instant::now() + Duration::from_secs(30);
+    while t.host.titles.last().map(String::as_str) != Some(want) {
+        assert!(Instant::now() < end, "{:?} {:?}", t.host.titles, t.host.console);
+        t.tick(0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // El fotograma del worker llega al <canvas> de la pagina.
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        t.tick(0);
+        let r = raster(&t.paint(), 100, 100);
+        if pixel(&r, 100, 20, 20) == (0, 255, 0) {
+            break;
+        }
+        assert!(Instant::now() < end, "{:?}", pixel(&r, 100, 20, 20));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>
+        const w = new Worker(URL.createObjectURL(new Blob([`postMessage(typeof WebGLRenderingContext + ' ' + new OffscreenCanvas(1, 1).getContext('webgl'))`])));
+        w.onmessage = e => { document.title = e.data; };
+        </script>");
+    let end = Instant::now() + Duration::from_secs(30);
+    while t.host.titles.last().map(String::as_str) != Some("undefined null") {
+        assert!(Instant::now() < end, "{:?} {:?}", t.host.titles, t.host.console);
+        t.tick(0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}

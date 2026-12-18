@@ -361,13 +361,13 @@ app: Options.gpu_test: Option<String>
 app: Options.incognito: bool
 app: Options.log_console: bool
 app: Options.no_gpu: bool
+app: Options.no_webgl2: bool
 app: Options.profile_dir: Option<PathBuf>
 app: Options.renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>
 app: Options.renderer_launch_failures: u32
 app: Options.scale: Option<f32>
 app: Options.test_script: Option<PathBuf>
 app: Options.urls: Vec<String>
-app: Options.webgl2: bool
 app: Options.window_size: Option<(u32, u32)>
 app: Shared.custom_profile: bool
 app: Shared.fonts: Arc<FontShare>
@@ -1424,8 +1424,8 @@ renderer::fonts: struct FontReplies
 renderer::fonts: struct IpcFontSource
 renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer::provisional: fn create(init: EngineInit) -> Box<dyn PageEngine>
+renderer::webgl: const ENV_NO_WEBGL2: &str
 renderer::webgl: const ENV_PROBE: &str
-renderer::webgl: const ENV_WEBGL2: &str
 renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)
 renderer::webgl: fn install(chan: Arc<Channel>)
 renderer::webgl: fn link() -> Option<Arc<GlLink>>

@@ -170,6 +170,25 @@ fn lose_and_restore_context() {
     check(&mut w, "eq(events.join(), 'lost,restored'); eq(gl.isContextLost(), false); assert(gl.createBuffer());");
 }
 
+/// Regresion: si una orden descubre la perdida a mitad de una tarea (aqui `readPixels`, que
+/// devolvia sin anunciarla), el final de la tarea dispara `webglcontextlost` igualmente, y la
+/// pagina que lo cancela recupera el contexto.
+#[test]
+fn loss_found_mid_task_is_announced() {
+    let (mut w, s) = gl_window();
+    check(
+        &mut w,
+        "window.events = []; c.addEventListener('webglcontextlost', e => { events.push('lost'); e.preventDefault(); }); c.addEventListener('webglcontextrestored', () => events.push('restored'));",
+    );
+    s.gl_dead.set(true);
+    check(&mut w, "gl.clear(gl.COLOR_BUFFER_BIT); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); eq(gl.isContextLost(), true);");
+    // El "proceso de GPU" vuelve antes de que la pagina pida recuperar el contexto.
+    s.gl_dead.set(false);
+    w.run_tasks(100);
+    w.run_tasks(100);
+    check(&mut w, "eq(events.join(), 'lost,restored'); eq(gl.isContextLost(), false); assert(gl.createBuffer());");
+}
+
 #[test]
 fn hostile_arguments_do_not_panic() {
     let (mut w, _) = gl_window();

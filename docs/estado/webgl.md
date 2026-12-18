@@ -26,9 +26,9 @@ Direct3D (`rsm-webgl-gpu`, `exec/v2.rs`): GLSL ES 3.00 a HLSL, formatos internos
 texturas 3D y matrices, `texStorage*`, desempaquetado con `UNPACK_ROW_LENGTH`/`IMAGE_HEIGHT`/`SKIP_*`, muestreadores
 y de comparación, bloques de uniformes, `copyBufferSubData` y `getBufferSubData`, atributos enteros, instancias,
 `drawBuffers`, `clearBuffer*`, `blitFramebuffer`, multimuestreo en renderbuffers, framebuffers de lectura y dibujo,
-`readPixels` de formatos enteros y reales con `PACK_*`, consultas y sincronización. **Oculto por defecto** hasta que
-pase el 90 % de su suite y se vea como en Chrome: `getContext('webgl2')` da null salvo con `--webgl2` (o el ajuste de
-las pruebas). Con él, three.js (r149) usa WebGL 2 y su escena contra Chrome queda con las 64 medias a 1 nivel. Suites de Khronos por el motor (`crates/engine/tests/webgl_cts.rs`: lienzo 2D, imágenes, vídeo e `ImageBitmap` de
+`readPixels` de formatos enteros y reales con `PACK_*`, consultas y sincronización. **Activo por defecto**; con
+`--sin-webgl2`, `getContext('webgl2')` da null y no existen sus interfaces. three.js (r149) usa WebGL 2 y su escena
+contra Chrome queda con las 64 medias a 1 nivel. Suites de Khronos por el motor (`crates/engine/tests/webgl_cts.rs`: lienzo 2D, imágenes, vídeo e `ImageBitmap` de
 verdad, ejecutor WARP): WebGL 1, 97,4 % de 73 798 comprobaciones y 628 de 734 archivos sin fallos; WebGL 2, 97,8 % de
 271 431 comprobaciones y 828 de 1 175 archivos sin fallos (`transform_feedback` al 100 %). three.js contra Chrome, en
 WebGL 1 y 2: ninguna de las 64 celdas difiere en más de 6 (máxima 1). Por el arnés de `rsm-webapi` (sin lienzo 2D ni imágenes,
@@ -39,8 +39,9 @@ y vídeo (unas 500 pruebas de `textures`), WebGL en `OffscreenCanvas` (las 68 de
 Fuentes de imagen: los `ImageBitmap` llevan su propia orientación y premultiplicación (los ajustes de
 desempaquetado no se les aplican) y, con `premultiplyAlpha: "none"`, sus píxeles sin premultiplicar; `UNPACK_FLIP_Y`
 voltea la imagen entera antes de tomar el rectángulo de `UNPACK_SKIP_*`, y las imágenes del DOM valen para
-`texImage3D`. WebGL en `OffscreenCanvas` del hilo principal (como fuente de imágenes y con `transferToImageBitmap`;
-sin eventos de pérdida ni todavía en workers). Vídeo como fuente (`crates/browser/tests/webgl.rs`, con un vídeo H.264 real): si lo decodifica la GPU,
+`texImage3D`. WebGL en `OffscreenCanvas`, en el hilo principal y en los workers (como fuente de imágenes, con
+`transferToImageBitmap` y, si viene de `transferControlToOffscreen`, dibujando su `<canvas>` al acabar cada tarea;
+sin eventos de pérdida). Vídeo como fuente (`crates/browser/tests/webgl.rs`, con un vídeo H.264 real): si lo decodifica la GPU,
 `texImage2D(video)` copia el fotograma de GPU a GPU dentro del proceso de GPU (NV12 a RGBA con el sombreador de la
 composición, en el nivel de la textura) y los lectores en CPU (`drawImage(video)`, `createImageBitmap`, captura) reciben
 una lectura acotada del fotograma (BGRA, como mucho 1280x720) leída en el proceso de GPU; si no, salen de los
@@ -66,7 +67,7 @@ imágenes del DOM a texturas 3D, `blitFramebuffer` de profundidad y plantilla y 
 consultas de oclusión dicen si hubo algún dibujo (no cuentan muestras).
 
 No soportado:
-`OffscreenCanvas` con WebGL, texturas comprimidas, multimuestreo del lienzo por defecto (`antialias` se informa falso), `gl_PointSize` (los
+eventos de pérdida de contexto en `OffscreenCanvas`, texturas comprimidas, multimuestreo del lienzo por defecto (`antialias` se informa falso), `gl_PointSize` (los
 puntos miden un píxel y `gl_PointCoord` vale 0,5), muestrear texturas de profundidad en WebGL 1, `copyTexImage2D` a formatos de
 luminancia o alfa (copia RGBA tal cual), conversión de espacio de color al subir imágenes, y los objetos de GL viven
 hasta su `delete*` o hasta que desaparece el contexto (no los libera el recolector). El lienzo WebGL se compone leyendo

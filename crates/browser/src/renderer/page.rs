@@ -210,6 +210,24 @@ impl e::ThreadCrypto for SysCrypto {
     }
 }
 
+/// WebGL para los workers del documento `gl`: el enlace con el proceso de GPU sirve a
+/// cualquier hilo.
+struct ThreadGl {
+    gl: (p::PageId, p::DocumentId),
+}
+
+impl e::ThreadWebGl for ThreadGl {
+    fn supported(&self) -> bool {
+        super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
+    }
+    fn backend(&self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
+        Some(super::webgl::link()?.backend(self.gl.0, self.gl.1))
+    }
+    fn webgl2_enabled(&self) -> bool {
+        std::env::var_os(super::webgl::ENV_NO_WEBGL2).is_none()
+    }
+}
+
 impl e::ScriptServices for Services {
     fn webgl_supported(&mut self) -> bool {
         super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
@@ -221,10 +239,13 @@ impl e::ScriptServices for Services {
         super::webgl::link()?.video_pixels(self.gl.0, self.gl.1, player)
     }
     fn webgl2_enabled(&mut self) -> bool {
-        std::env::var_os(super::webgl::ENV_WEBGL2).is_some()
+        std::env::var_os(super::webgl::ENV_NO_WEBGL2).is_none()
     }
     fn thread_crypto(&mut self) -> Option<std::sync::Arc<dyn e::ThreadCrypto>> {
         Some(std::sync::Arc::new(SysCrypto))
+    }
+    fn thread_webgl(&mut self) -> Option<std::sync::Arc<dyn e::ThreadWebGl>> {
+        Some(std::sync::Arc::new(ThreadGl { gl: self.gl }))
     }
     fn random_bytes(&mut self, out: &mut [u8]) {
         if rsm_sys::crypto::random_bytes(out).is_err() {

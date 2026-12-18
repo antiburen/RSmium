@@ -28,7 +28,8 @@ use rsm_webgl::caps;
 use rsm_webgl::gl::consts::*;
 use rsm_webgl::gl::consts2::*;
 use rsm_webgl::gl::{self as gl, Attrs, Cmd, GlError, State, UKind, remote};
-use rsm_webgl::glsl::ir::{Kind, Scalar, Ty};
+use rsm_webgl::glsl::ir::{Kind, Scalar};
+pub(crate) use rsm_webgl::pixels::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -263,6 +264,9 @@ pub(crate) struct GlCtx {
     lost_by_ext: bool,
     /// La pagina cancelo `webglcontextlost`: se restaura.
     restorable: bool,
+    /// Ya se anuncio la perdida (`webglcontextlost`). Una orden puede descubrirla a mitad de una
+    /// tarea sin anunciarla; el final de la tarea lo hace.
+    told: bool,
     canvas: Option<NodeId>,
     attrs: Attrs,
     next_id: u32,
@@ -390,6 +394,7 @@ pub(crate) fn get_context(cx: &Cx, rt: &mut Runtime, n: Option<NodeId>, el: Valu
         lost: false,
         lost_by_ext: false,
         restorable: false,
+        told: false,
         canvas: n,
         attrs,
         next_id: 0,
@@ -514,13 +519,17 @@ pub(crate) fn flush(cx: &Cx, rt: &mut Runtime) {
         c.retain(|(k, d)| *k != key || matches!(cx.s.borrow().objs.get(*d), Some(ObjData::WebGl(_))));
         c.iter().filter(|(k, _)| *k == key).map(|(_, d)| *d).collect()
     });
+    let mut placed = false;
     for d in ids {
+        // Un `OffscreenCanvas` solo presenta si esta enlazado a un `<canvas>`; si no, lo dibujado
+        // sigue en el lienzo para `transferToImageBitmap`.
+        let off = with(cx, d, |g| g.offscreen.as_ref().map(|r| r.get(rt))).flatten();
+        let shows = off.is_none_or(|o| crate::canvas::has_placeholder(cx, rt, o));
         let out = with(cx, d, |g| {
             g.x2.tasks += 1;
-            let was_lost = g.lost;
             g.send();
-            let newly_lost = !was_lost && g.lost;
-            let frame = if g.dirty && !g.lost {
+            let newly_lost = g.lost && !g.told;
+            let frame = if g.dirty && !g.lost && shows {
                 g.dirty = !g.attrs.preserve_drawing_buffer;
                 g.dirty = false;
                 g.backend.as_mut().and_then(|b| b.frame()).map(|p| (p, g.attrs))
@@ -529,15 +538,22 @@ pub(crate) fn flush(cx: &Cx, rt: &mut Runtime) {
             };
             (g.canvas, frame, newly_lost)
         });
-        let Some((Some(n), frame, newly_lost)) = out else { continue };
+        let Some((canvas, frame, newly_lost)) = out else { continue };
         if let Some((p, attrs)) = frame {
             let bmp = to_bitmap(&p, attrs);
             with(cx, d, |g| g.shown = bmp.clone());
-            cx.with_host(|h, doc| h.canvas_frame(doc, n, bmp));
+            match (canvas, off) {
+                (Some(n), _) => cx.with_host(|h, doc| h.canvas_frame(doc, n, bmp)),
+                (None, Some(o)) => placed |= crate::canvas::to_placeholder(cx, rt, o, bmp),
+                _ => {}
+            }
         }
         if newly_lost {
             lose(cx, rt, d, false);
         }
+    }
+    if placed {
+        crate::canvas::poll_placeholders(cx);
     }
 }
 
@@ -566,6 +582,10 @@ fn to_bitmap(p: &GlPixels, a: Attrs) -> Option<crate::Bitmap> {
 /// Pierde el contexto y avisa (en una tarea).
 fn lose(cx: &Cx, _rt: &mut Runtime, d: u64, by_ext: bool) {
     let canvas = with(cx, d, |g| {
+        if g.told {
+            return None;
+        }
+        g.told = true;
         g.lost = true;
         g.lost_by_ext = by_ext;
         g.pending.clear();
@@ -608,6 +628,7 @@ fn restore(cx: &Cx, d: u64) {
                 g.st = State::new();
                 g.pending.clear();
                 g.lost = false;
+                g.told = false;
                 g.lost_by_ext = false;
                 g.restorable = false;
                 g.error = NO_ERROR;
@@ -727,11 +748,6 @@ fn number_list(cx: &Cx, rt: &mut Runtime, v: Value, float: bool, what: &str) -> 
     Err(cx.type_error(rt, &format!("Failed to execute '{what}' on 'WebGLRenderingContext': The provided value cannot be converted to a sequence.")))
 }
 
-/// Nombre con caracteres fuera del juego de GLSL (WebGL: `INVALID_VALUE`).
-fn bad_name(s: &str) -> bool {
-    !s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.[] +-/*%<>^|&~=!:;,?#()".contains(&b) || b == b' ' || (9..=13).contains(&b))
-}
-
 // ---- valores de vuelta ----
 
 enum Out {
@@ -774,30 +790,6 @@ fn out(cx: &Cx, rt: &mut Runtime, d: u64, o: Out) -> HostResult {
 
 fn call_fn(cx: &Cx, rt: &mut Runtime, f: Value, args: &[Value]) -> HostResult {
     rt.call_function(f, Value::UNDEFINED, args).map_err(|e| cx.jerr(e))
-}
-
-/// Tipo de GL de un tipo de GLSL.
-fn gl_type(t: Ty) -> u32 {
-    match t.kind {
-        Kind::Vec(Scalar::Float, 1) => FLOAT,
-        Kind::Vec(Scalar::Float, 2) => FLOAT_VEC2,
-        Kind::Vec(Scalar::Float, 3) => FLOAT_VEC3,
-        Kind::Vec(Scalar::Float, _) => FLOAT_VEC4,
-        Kind::Vec(Scalar::Int, 1) => INT,
-        Kind::Vec(Scalar::Int, 2) => INT_VEC2,
-        Kind::Vec(Scalar::Int, 3) => INT_VEC3,
-        Kind::Vec(Scalar::Int, _) => INT_VEC4,
-        Kind::Vec(Scalar::Bool, 1) => BOOL,
-        Kind::Vec(Scalar::Bool, 2) => BOOL_VEC2,
-        Kind::Vec(Scalar::Bool, 3) => BOOL_VEC3,
-        Kind::Vec(Scalar::Bool, _) => BOOL_VEC4,
-        Kind::Mat(2, _) => FLOAT_MAT2,
-        Kind::Mat(3, _) => FLOAT_MAT3,
-        Kind::Mat(..) => FLOAT_MAT4,
-        Kind::Sampler(s) if s.dim == rsm_webgl::glsl::ir::Dim::Cube => SAMPLER_CUBE,
-        Kind::Sampler(_) => SAMPLER_2D,
-        _ => 0,
-    }
 }
 
 // ---- creacion y borrado de objetos ----
@@ -1001,7 +993,7 @@ fn uniform(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: UKind, vector: bool
         }
         let list = number_list(cx, rt, call.arg(2), true, what)?;
         let Some(list) = v2::src_range(cx, rt, call, 3, list, d) else { return UNDEF };
-        if transpose { v2::transpose(kind, list) } else { list }
+        if transpose { rsm_webgl::pixels::transpose(kind, list) } else { list }
     } else if vector {
         let list = number_list(cx, rt, call.arg(1), matches!(kind, UKind::Float(_)), what)?;
         if webgl2 {
@@ -1163,30 +1155,6 @@ fn read_pixels(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     UNDEF
 }
 
-fn f16_to_f32(h: u16) -> f32 {
-    let s = (h >> 15) as u32;
-    let e = ((h >> 10) & 0x1f) as u32;
-    let m = (h & 0x3ff) as u32;
-    let bits = if e == 0 {
-        if m == 0 {
-            s << 31
-        } else {
-            let mut e = 127 - 15 + 1;
-            let mut m = m;
-            while m & 0x400 == 0 {
-                m <<= 1;
-                e -= 1;
-            }
-            (s << 31) | ((e as u32) << 23) | ((m & 0x3ff) << 13)
-        }
-    } else if e == 31 {
-        (s << 31) | 0x7f80_0000 | (m << 13)
-    } else {
-        (s << 31) | ((e + 127 - 15) << 23) | (m << 13)
-    };
-    f32::from_bits(bits)
-}
-
 // ---- consultas ----
 
 fn program_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -1194,37 +1162,11 @@ fn program_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need_n(cx, rt, call, 2, "getProgramParameter")?;
     let a = obj_arg(cx, rt, call.arg(0), d, GlKind::Program, "getProgramParameter")?;
     let pname = a_u32(cx, rt, call, 1)?;
-    let o = with(cx, d, |g| {
-        if g.lost {
-            return Out::Null;
-        }
-        let ObjArg::Ok(id) = a else {
-            g.set_error(if matches!(a, ObjArg::Null) { GlError::InvalidValue } else { GlError::InvalidOperation });
-            return Out::Null;
-        };
-        let Some(p) = g.st.programs.get(&id) else { return Out::Null };
-        let p = p.borrow();
-        match pname {
-            DELETE_STATUS => Out::Bool(p.deleted),
-            LINK_STATUS | VALIDATE_STATUS => Out::Bool(p.link_status),
-            ATTACHED_SHADERS => Out::Num((p.vs.is_some() as u32 + p.fs.is_some() as u32) as f64),
-            ACTIVE_ATTRIBUTES => Out::Num(p.linked.as_ref().map_or(0, |l| l.borrow().prog.attribs.len()) as f64),
-            ACTIVE_UNIFORMS => Out::Num(p.linked.as_ref().map_or(0, |l| l.borrow().prog.active_uniform_vars().len()) as f64),
-            ACTIVE_UNIFORM_BLOCKS if g.st.exts.webgl2 => Out::Num(p.linked.as_ref().map_or(0, |l| l.borrow().prog.blocks.len()) as f64),
-            // Lo del ultimo enlace correcto.
-            TRANSFORM_FEEDBACK_BUFFER_MODE if g.st.exts.webgl2 => {
-                Out::Num(if p.linked.as_ref().is_some_and(|l| l.borrow().prog.tf_separate) { SEPARATE_ATTRIBS } else { INTERLEAVED_ATTRIBS } as f64)
-            }
-            TRANSFORM_FEEDBACK_VARYINGS if g.st.exts.webgl2 => Out::Num(p.linked.as_ref().map_or(0, |l| l.borrow().prog.tf.len()) as f64),
-            _ => {
-                drop(p);
-                g.set_error(GlError::InvalidEnum);
-                Out::Null
-            }
-        }
+    query(cx, rt, d, |s| match a {
+        ObjArg::Ok(id) => s.program_parameter(id, pname),
+        ObjArg::Null => Err(GlError::InvalidValue),
+        _ => Err(GlError::InvalidOperation),
     })
-    .unwrap_or(Out::Null);
-    out(cx, rt, d, o)
 }
 
 fn shader_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -1232,29 +1174,11 @@ fn shader_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need_n(cx, rt, call, 2, "getShaderParameter")?;
     let a = obj_arg(cx, rt, call.arg(0), d, GlKind::Shader, "getShaderParameter")?;
     let pname = a_u32(cx, rt, call, 1)?;
-    let o = with(cx, d, |g| {
-        if g.lost {
-            return Out::Null;
-        }
-        let ObjArg::Ok(id) = a else {
-            g.set_error(if matches!(a, ObjArg::Null) { GlError::InvalidValue } else { GlError::InvalidOperation });
-            return Out::Null;
-        };
-        let Some(s) = g.st.shaders.get(&id) else { return Out::Null };
-        let s = s.borrow();
-        match pname {
-            SHADER_TYPE => Out::Num(s.ty as f64),
-            DELETE_STATUS => Out::Bool(s.deleted),
-            COMPILE_STATUS => Out::Bool(s.compile_status),
-            _ => {
-                drop(s);
-                g.set_error(GlError::InvalidEnum);
-                Out::Null
-            }
-        }
+    query(cx, rt, d, |s| match a {
+        ObjArg::Ok(id) => s.shader_parameter(id, pname),
+        ObjArg::Null => Err(GlError::InvalidValue),
+        _ => Err(GlError::InvalidOperation),
     })
-    .unwrap_or(Out::Null);
-    out(cx, rt, d, o)
 }
 
 /// Texto de un programa o sombreador (registro, fuente).
@@ -1416,100 +1340,15 @@ fn get_uniform(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn get_vertex_attrib(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this(cx, rt, call)?;
     need_n(cx, rt, call, 2, "getVertexAttrib")?;
-    let i = a_u32(cx, rt, call, 0)?;
-    let p = a_u32(cx, rt, call, 1)?;
-    let o = with(cx, d, |g| {
-        if g.lost {
-            return Out::Null;
-        }
-        if i >= caps::MAX_VERTEX_ATTRIBS {
-            g.set_error(GlError::InvalidValue);
-            return Out::Null;
-        }
-        let vao = g.st.current_vao();
-        let v = vao.borrow();
-        let a = &v.attribs[i as usize];
-        match p {
-            // En WebGL 2 los valores de `vertexAttribI4*` se devuelven con su tipo (bits tal cual).
-            CURRENT_VERTEX_ATTRIB => {
-                let v = g.st.generic[i as usize];
-                match g.st.v2.generic_kind[i as usize] {
-                    rsm_webgl::glsl::ir::Scalar::Int if g.st.exts.webgl2 => Out::I32(v.iter().map(|f| f.to_bits() as i32).collect()),
-                    rsm_webgl::glsl::ir::Scalar::Uint if g.st.exts.webgl2 => Out::U32(v.iter().map(|f| f.to_bits()).collect()),
-                    _ => Out::F32(v.to_vec()),
-                }
-            }
-            VERTEX_ATTRIB_ARRAY_ENABLED => Out::Bool(a.enabled),
-            VERTEX_ATTRIB_ARRAY_SIZE => Out::Num(a.size as f64),
-            VERTEX_ATTRIB_ARRAY_STRIDE => Out::Num(a.stride as f64),
-            VERTEX_ATTRIB_ARRAY_TYPE => Out::Num(a.ty as f64),
-            VERTEX_ATTRIB_ARRAY_NORMALIZED => Out::Bool(a.normalized),
-            VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE if g.st.exts.instanced_arrays => Out::Num(a.divisor as f64),
-            VERTEX_ATTRIB_ARRAY_BUFFER_BINDING => {
-                let serial = a.buffer.as_ref().map(|b| b.borrow().track.serial);
-                drop(v);
-                match serial.and_then(|s| g.st.buffers.iter().find(|(_, b)| b.borrow().track.serial == s).map(|x| *x.0)) {
-                    Some(id) => Out::Obj(GlKind::Buffer, id),
-                    None => Out::Null,
-                }
-            }
-            _ => {
-                drop(v);
-                g.set_error(GlError::InvalidEnum);
-                Out::Null
-            }
-        }
-    })
-    .unwrap_or(Out::Null);
-    out(cx, rt, d, o)
+    let (i, p) = (a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?);
+    query(cx, rt, d, |s| s.vertex_attrib(i, p))
 }
 
 fn tex_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this(cx, rt, call)?;
     need_n(cx, rt, call, 2, "getTexParameter")?;
-    let target = a_u32(cx, rt, call, 0)?;
-    let p = a_u32(cx, rt, call, 1)?;
-    let o = with(cx, d, |g| {
-        if g.lost {
-            return Out::Null;
-        }
-        let slot = match g.st.tex_slot(target) {
-            Ok(s) => s,
-            Err(e) => {
-                g.set_error(e);
-                return Out::Null;
-            }
-        };
-        let Some(t) = g.st.units[g.st.active_unit as usize][slot].clone() else {
-            g.set_error(GlError::InvalidOperation);
-            return Out::Null;
-        };
-        let t = t.borrow();
-        let v2 = g.st.exts.webgl2;
-        match p {
-            TEXTURE_WRAP_R if v2 => Out::Num(t.wrap_r as f64),
-            TEXTURE_MIN_LOD if v2 => Out::Num(t.min_lod as f64),
-            TEXTURE_MAX_LOD if v2 => Out::Num(t.max_lod as f64),
-            TEXTURE_BASE_LEVEL if v2 => Out::Num(t.base_level as f64),
-            TEXTURE_MAX_LEVEL if v2 => Out::Num(t.max_level as f64),
-            TEXTURE_COMPARE_MODE if v2 => Out::Num(t.compare_mode as f64),
-            TEXTURE_COMPARE_FUNC if v2 => Out::Num(t.compare_func as f64),
-            TEXTURE_IMMUTABLE_FORMAT if v2 => Out::Bool(t.immutable.is_some()),
-            TEXTURE_IMMUTABLE_LEVELS if v2 => Out::Num(t.immutable.unwrap_or(0) as f64),
-            TEXTURE_MIN_FILTER => Out::Num(t.min_filter as f64),
-            TEXTURE_MAG_FILTER => Out::Num(t.mag_filter as f64),
-            TEXTURE_WRAP_S => Out::Num(t.wrap_s as f64),
-            TEXTURE_WRAP_T => Out::Num(t.wrap_t as f64),
-            TEXTURE_MAX_ANISOTROPY_EXT if g.st.exts.anisotropic => Out::Num(t.anisotropy as f64),
-            _ => {
-                drop(t);
-                g.set_error(GlError::InvalidEnum);
-                Out::Null
-            }
-        }
-    })
-    .unwrap_or(Out::Null);
-    out(cx, rt, d, o)
+    let (target, p) = (a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?);
+    query(cx, rt, d, |s| s.get_tex_parameter(target, p))
 }
 
 fn buffer_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -1552,126 +1391,38 @@ fn buffer_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn renderbuffer_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this(cx, rt, call)?;
     need_n(cx, rt, call, 2, "getRenderbufferParameter")?;
-    let target = a_u32(cx, rt, call, 0)?;
-    let p = a_u32(cx, rt, call, 1)?;
-    let o = with(cx, d, |g| {
-        if g.lost {
-            return Out::Null;
-        }
-        if target != RENDERBUFFER {
-            g.set_error(GlError::InvalidEnum);
-            return Out::Null;
-        }
-        let Some(r) = g.st.renderbuffer.clone() else {
-            g.set_error(GlError::InvalidOperation);
-            return Out::Null;
-        };
-        let r = r.borrow();
-        let f = r.internal;
-        let bits = |c: usize| -> f64 {
-            let t: [u8; 6] = match f {
-                RGBA4 => [4, 4, 4, 4, 0, 0],
-                RGB565 => [5, 6, 5, 0, 0, 0],
-                RGB5_A1 => [5, 5, 5, 1, 0, 0],
-                DEPTH_COMPONENT16 => [0, 0, 0, 0, 16, 0],
-                STENCIL_INDEX8 => [0, 0, 0, 0, 0, 8],
-                DEPTH_STENCIL => [0, 0, 0, 0, 24, 8],
-                _ => [0; 6],
-            };
-            if r.defined { t[c] as f64 } else { 0.0 }
-        };
-        match p {
-            RENDERBUFFER_WIDTH => Out::Num(r.w as f64),
-            RENDERBUFFER_HEIGHT => Out::Num(r.h as f64),
-            RENDERBUFFER_INTERNAL_FORMAT => Out::Num(f as f64),
-            RENDERBUFFER_RED_SIZE => Out::Num(bits(0)),
-            RENDERBUFFER_GREEN_SIZE => Out::Num(bits(1)),
-            RENDERBUFFER_BLUE_SIZE => Out::Num(bits(2)),
-            RENDERBUFFER_ALPHA_SIZE => Out::Num(bits(3)),
-            RENDERBUFFER_DEPTH_SIZE => Out::Num(bits(4)),
-            RENDERBUFFER_STENCIL_SIZE => Out::Num(bits(5)),
-            _ => {
-                drop(r);
-                g.set_error(GlError::InvalidEnum);
-                Out::Null
-            }
-        }
-    })
-    .unwrap_or(Out::Null);
-    out(cx, rt, d, o)
+    let (target, p) = (a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?);
+    query(cx, rt, d, |s| s.renderbuffer_parameter(target, p))
 }
 
 fn attachment_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this(cx, rt, call)?;
     need_n(cx, rt, call, 3, "getFramebufferAttachmentParameter")?;
-    let target = a_u32(cx, rt, call, 0)?;
-    let att = a_u32(cx, rt, call, 1)?;
-    let p = a_u32(cx, rt, call, 2)?;
+    let (target, att, p) = (a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?);
+    query(cx, rt, d, |s| {
+        if !s.exts.webgl2 {
+            return s.attachment_parameter_v1(target, att, p);
+        }
+        // Lo de WebGL 2 da sus propios valores; se traducen al de las demas consultas.
+        Ok(match s.attachment_parameter(target, att, p)? {
+            gl::AttParam::Num(v) => rsm_webgl::query::Param::Num(v),
+            gl::AttParam::Null => rsm_webgl::query::Param::Null,
+            gl::AttParam::Texture(x) => rsm_webgl::query::Param::Obj(rsm_webgl::query::ObjKind::Texture, Some(x)),
+            gl::AttParam::Renderbuffer(x) => rsm_webgl::query::Param::Obj(rsm_webgl::query::ObjKind::Renderbuffer, Some(x)),
+        })
+    })
+}
+
+/// Consulta al estado: con el contexto perdido, nada; un error se anota y da `null`.
+fn query(cx: &Cx, rt: &mut Runtime, d: u64, f: impl FnOnce(&State) -> Result<rsm_webgl::query::Param, GlError>) -> HostResult {
     let o = with(cx, d, |g| {
         if g.lost {
             return Out::Null;
         }
-        if g.st.exts.webgl2 {
-            let r = g.st.attachment_parameter(target, att, p);
-            let by = |kind: GlKind, s: u64| {
-                let id = match kind {
-                    GlKind::Texture => g.st.textures.iter().find(|(_, t)| t.borrow().track.serial == s).map(|x| *x.0),
-                    _ => g.st.renderbuffers.iter().find(|(_, t)| t.borrow().track.serial == s).map(|x| *x.0),
-                };
-                id.map_or(Out::Null, |i| Out::Obj(kind, i))
-            };
-            return match r {
-                Ok(gl::AttParam::Num(v)) => Out::Num(v),
-                Ok(gl::AttParam::Null) => Out::Null,
-                Ok(gl::AttParam::Texture(s)) => by(GlKind::Texture, s),
-                Ok(gl::AttParam::Renderbuffer(s)) => by(GlKind::Renderbuffer, s),
-                Err(e) => {
-                    g.set_error(e);
-                    Out::Null
-                }
-            };
-        }
-        if target != FRAMEBUFFER {
-            g.set_error(GlError::InvalidEnum);
-            return Out::Null;
-        }
-        let Some(fb) = g.st.framebuffer.clone() else {
-            g.set_error(GlError::InvalidOperation);
-            return Out::Null;
-        };
-        let slot = match att {
-            DEPTH_ATTACHMENT => gl::ATT_DEPTH,
-            STENCIL_ATTACHMENT => gl::ATT_STENCIL,
-            DEPTH_STENCIL_ATTACHMENT => gl::ATT_DEPTH_STENCIL,
-            x if x >= COLOR_ATTACHMENT0 && x < COLOR_ATTACHMENT0 + if g.st.exts.draw_buffers { 8 } else { 1 } => (x - COLOR_ATTACHMENT0) as usize,
-            _ => {
-                g.set_error(GlError::InvalidEnum);
-                return Out::Null;
-            }
-        };
-        let f = fb.borrow();
-        let a = f.att[slot].clone();
-        drop(f);
-        match (p, &a) {
-            (FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, None) => Out::Num(NONE as f64),
-            (FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, Some(gl::Attachment::Texture { .. })) => Out::Num(TEXTURE as f64),
-            (FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, Some(gl::Attachment::Renderbuffer(_))) => Out::Num(RENDERBUFFER as f64),
-            (FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, Some(a)) => {
-                let serial = a.serial();
-                let (kind, id) = match a {
-                    gl::Attachment::Texture { .. } => (GlKind::Texture, g.st.textures.iter().find(|(_, t)| t.borrow().track.serial == serial).map(|x| *x.0)),
-                    gl::Attachment::Renderbuffer(_) => {
-                        (GlKind::Renderbuffer, g.st.renderbuffers.iter().find(|(_, t)| t.borrow().track.serial == serial).map(|x| *x.0))
-                    }
-                };
-                id.map_or(Out::Null, |i| Out::Obj(kind, i))
-            }
-            (FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL, Some(gl::Attachment::Texture { level, .. })) => Out::Num(*level as f64),
-            (FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE, Some(gl::Attachment::Texture { target, .. })) => {
-                Out::Num(if *target == TEXTURE_2D { 0.0 } else { *target as f64 })
-            }
-            _ => {
-                g.set_error(if a.is_none() { GlError::InvalidOperation } else { GlError::InvalidEnum });
+        match f(&g.st) {
+            Ok(x) => params::param_out(g, x),
+            Err(e) => {
+                g.set_error(e);
                 Out::Null
             }
         }
@@ -1800,30 +1551,36 @@ pub(crate) fn hide_if_unsupported(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         }
         return Ok(());
     }
-    for n in [
-        "WebGLRenderingContext",
-        "WebGLObject",
-        "WebGLBuffer",
-        "WebGLTexture",
-        "WebGLRenderbuffer",
-        "WebGLFramebuffer",
-        "WebGLShader",
-        "WebGLProgram",
-        "WebGLUniformLocation",
-        "WebGLActiveInfo",
-        "WebGLShaderPrecisionFormat",
-        "WebGLContextEvent",
-        "WebGLVertexArrayObjectOES",
-        "WebGL2RenderingContext",
-        "WebGLQuery",
-        "WebGLSampler",
-        "WebGLSync",
-        "WebGLTransformFeedback",
-        "WebGLVertexArrayObject",
-    ] {
+    for n in GLOBALS {
         rt.delete_property(g, n).map_err(|e| cx.jerr(e))?;
     }
     Ok(())
+}
+
+/// Interfaces de WebGL en el global (tambien en los workers, para `OffscreenCanvas`).
+const GLOBALS: &[&str] = &[
+    "WebGLRenderingContext",
+    "WebGLObject",
+    "WebGLBuffer",
+    "WebGLTexture",
+    "WebGLRenderbuffer",
+    "WebGLFramebuffer",
+    "WebGLShader",
+    "WebGLProgram",
+    "WebGLUniformLocation",
+    "WebGLActiveInfo",
+    "WebGLShaderPrecisionFormat",
+    "WebGLContextEvent",
+    "WebGLVertexArrayObjectOES",
+    "WebGL2RenderingContext",
+    "WebGLQuery",
+    "WebGLSampler",
+    "WebGLSync",
+    "WebGLTransformFeedback",
+    "WebGLVertexArrayObject",
+];
+pub(crate) fn is_global(name: &str) -> bool {
+    GLOBALS.contains(&name)
 }
 
 fn info_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<(String, i32, u32)> {

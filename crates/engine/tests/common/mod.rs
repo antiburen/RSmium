@@ -203,6 +203,21 @@ pub struct Services {
 
 /// Criptografia de mentira para los workers de las pruebas.
 pub struct TestCrypto;
+
+/// WebGL de los workers en las pruebas: cada contexto con su propio ejecutor WARP.
+pub struct TestGl;
+impl rsm_engine::host::ThreadWebGl for TestGl {
+    fn supported(&self) -> bool {
+        true
+    }
+    fn backend(&self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
+        let mut server = rsm_webgl_gpu::Server::warp();
+        Some(Box::new(rsm_webapi::RemoteGl::new(Box::new(move |m| Some(server.handle(m))))))
+    }
+    fn webgl2_enabled(&self) -> bool {
+        true
+    }
+}
 impl rsm_engine::host::ThreadCrypto for TestCrypto {
     fn random_bytes(&self, out: &mut [u8]) {
         out.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(17).wrapping_add(3));
@@ -228,6 +243,9 @@ impl ScriptServices for Services {
     }
     fn thread_crypto(&mut self) -> Option<std::sync::Arc<dyn rsm_engine::host::ThreadCrypto>> {
         Some(std::sync::Arc::new(TestCrypto))
+    }
+    fn thread_webgl(&mut self) -> Option<std::sync::Arc<dyn rsm_engine::host::ThreadWebGl>> {
+        self.webgl.then(|| std::sync::Arc::new(TestGl) as std::sync::Arc<dyn rsm_engine::host::ThreadWebGl>)
     }
     fn random_bytes(&mut self, out: &mut [u8]) {
         out.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(31).wrapping_add(7));

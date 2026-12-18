@@ -1488,6 +1488,15 @@ impl Host for WorkerHost {
     fn digest(&mut self, algorithm: crate::host::DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
         self.child.services.digest(algorithm, data)
     }
+    fn webgl_supported(&mut self) -> bool {
+        self.child.services.webgl_supported()
+    }
+    fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>> {
+        self.child.services.webgl_backend()
+    }
+    fn webgl2_enabled(&mut self) -> bool {
+        self.child.services.webgl2_enabled()
+    }
 }
 
 /// Libera el presupuesto y avisa a la ventana al salir el hilo, pase lo que pase.
@@ -2006,7 +2015,7 @@ pub(crate) fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc
     call(cx, rt, f, Value::UNDEFINED, &[g, proto])?;
     let now = global_names(rt).map_err(|e| cx.jerr(e))?;
     for name in now {
-        if before.contains(&name) || WORKER_GLOBALS.contains(&name.as_str()) || crate::idb::is_global(&name) {
+        if before.contains(&name) || WORKER_GLOBALS.contains(&name.as_str()) || crate::idb::is_global(&name) || crate::webgl::is_global(&name) {
             continue;
         }
         rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;

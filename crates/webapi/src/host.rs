@@ -821,4 +821,15 @@ pub trait ThreadServices: Send + Sync {
         let _ = bytes;
         None
     }
+    /// Hay WebGL para los workers (como [`Host::webgl_supported`]).
+    fn webgl_supported(&self) -> bool {
+        false
+    }
+    /// Contexto WebGL nuevo para un `OffscreenCanvas` del worker.
+    fn webgl_backend(&self) -> Option<Box<dyn crate::WebGlBackend>> {
+        None
+    }
+    fn webgl2_enabled(&self) -> bool {
+        false
+    }
 }

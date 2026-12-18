@@ -9,7 +9,6 @@
 //! tarea siguiente, como en Chrome.
 
 use super::*;
-use rsm_webgl::gl::formats::Storage;
 use rsm_webgl::gl::{Cmd2, formats2};
 
 /// Lo de WebGL 2 que solo vive en el renderer.
@@ -83,25 +82,6 @@ pub(super) fn view_range(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, v
     Ok(Some(bytes[off..end].to_vec()))
 }
 
-/// Matrices dadas por filas (`transpose = true`) a columnas.
-pub(super) fn transpose(kind: UKind, list: Vec<u32>) -> Vec<u32> {
-    let (c, r) = match kind {
-        UKind::Mat(n) => (n as usize, n as usize),
-        UKind::MatCR(c, r) => (c as usize, r as usize),
-        _ => return list,
-    };
-    let n = c * r;
-    let mut out = list.clone();
-    for (m, chunk) in list.chunks_exact(n).enumerate() {
-        for col in 0..c {
-            for row in 0..r {
-                out[m * n + col * r + row] = chunk[row * c + col];
-            }
-        }
-    }
-    out
-}
-
 /// Constantes de 32 bits en el constructor y el prototipo.
 fn constants32(rt: &mut Runtime, class: rsm_js::ClassId, list: &[(&str, u32)]) -> Res<()> {
     let (ctor, proto) = (rt.class_constructor(class), rt.class_prototype(class));
@@ -139,41 +119,6 @@ fn live_id(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, d: u64, kind: G
 
 // ---- subida de texturas ----
 
-/// Vista que exige cada tipo de datos en WebGL 2.
-fn view_matches2(view: &str, ty: u32) -> bool {
-    match ty {
-        UNSIGNED_BYTE => matches!(view, "Uint8Array" | "Uint8ClampedArray"),
-        BYTE => view == "Int8Array",
-        SHORT => view == "Int16Array",
-        INT => view == "Int32Array",
-        UNSIGNED_SHORT | UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 | HALF_FLOAT => view == "Uint16Array",
-        UNSIGNED_INT | UNSIGNED_INT_2_10_10_10_REV | UNSIGNED_INT_10F_11F_11F_REV | UNSIGNED_INT_5_9_9_9_REV | UNSIGNED_INT_24_8 => view == "Uint32Array",
-        FLOAT => view == "Float32Array",
-        _ => false,
-    }
-}
-
-fn elem_bytes(view: &str) -> usize {
-    match view {
-        "Int16Array" | "Uint16Array" => 2,
-        "Int32Array" | "Uint32Array" | "Float32Array" => 4,
-        "Float64Array" | "BigInt64Array" | "BigUint64Array" => 8,
-        _ => 1,
-    }
-}
-
-/// Parametros de desempaquetado (`UNPACK_*`) de WebGL 2.
-struct Unpack {
-    align: usize,
-    row_length: usize,
-    image_height: usize,
-    skip_pixels: usize,
-    skip_rows: usize,
-    skip_images: usize,
-    flip: bool,
-    premul: bool,
-}
-
 fn unpack_params(g: &GlCtx) -> Unpack {
     let p = |k: u32| g.st.v2.pixel_store.get(&k).copied().unwrap_or(0).max(0) as usize;
     Unpack {
@@ -186,106 +131,6 @@ fn unpack_params(g: &GlCtx) -> Unpack {
         flip: g.st.unpack_flip_y,
         premul: g.st.unpack_premultiply,
     }
-}
-
-/// Copia `w x h x d` texels de `src` con los parametros de desempaquetado, sin relleno.
-fn unpack_box(src: &[u8], tb: usize, w: usize, h: usize, d: usize, u: &Unpack) -> Option<Vec<u8>> {
-    if w == 0 || h == 0 || d == 0 {
-        return Some(Vec::new());
-    }
-    let row_px = if u.row_length > 0 { u.row_length } else { w };
-    let img_rows = if u.image_height > 0 { u.image_height } else { h };
-    let row_bytes = row_px.checked_mul(tb)?;
-    let stride = row_bytes.div_ceil(u.align) * u.align;
-    let image = stride.checked_mul(img_rows)?;
-    let start = u.skip_images.checked_mul(image)?.checked_add(u.skip_rows.checked_mul(stride)?)?.checked_add(u.skip_pixels.checked_mul(tb)?)?;
-    let last = start.checked_add((d - 1).checked_mul(image)?)?.checked_add((h - 1).checked_mul(stride)?)?.checked_add(w * tb)?;
-    if last > src.len() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(w * h * d * tb);
-    for z in 0..d {
-        for y in 0..h {
-            let sy = if u.flip { h - 1 - y } else { y };
-            let at = start + z * image + sy * stride;
-            out.extend_from_slice(&src[at..at + w * tb]);
-        }
-    }
-    Some(out)
-}
-
-/// WebGL 2 (5.35): la fila (o la imagen en 3D) que se lee cabe en `UNPACK_ROW_LENGTH` (o
-/// `UNPACK_IMAGE_HEIGHT`), que valen el ancho (o el alto) si son 0.
-fn unpack_fits(u: &Unpack, w: i32, h: i32, three: bool) -> bool {
-    let (w, h) = (w.max(0) as usize, h.max(0) as usize);
-    let row = if u.row_length > 0 { u.row_length } else { w };
-    let rows = if u.image_height > 0 { u.image_height } else { h };
-    u.skip_pixels + w <= row && (!three || u.skip_rows + h <= rows)
-}
-
-/// RGBA8 de una imagen del DOM al formato y tipo pedidos (WebGL 2).
-fn convert_rgba2(rgba: &[u8], w: usize, h: usize, format: u32, ty: u32, flip: bool, premul: bool) -> Option<Vec<u8>> {
-    if matches!(ty, UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1)
-        || matches!(format, LUMINANCE | LUMINANCE_ALPHA | ALPHA) && ty == UNSIGNED_BYTE
-    {
-        return convert_rgba(rgba, w, h, format, ty, flip, premul);
-    }
-    // Empaquetados de 32 bits: se pasa por reales (o enteros de 10 y 2 bits) y se empaqueta.
-    if matches!(ty, UNSIGNED_INT_2_10_10_10_REV | UNSIGNED_INT_10F_11F_11F_REV | UNSIGNED_INT_5_9_9_9_REV) {
-        let mut out = Vec::with_capacity(w * h * 4);
-        let mut floats = Vec::with_capacity(w * h * 12);
-        for y in 0..h {
-            let sy = if flip { h - 1 - y } else { y };
-            for p in rgba.get(sy * w * 4..(sy + 1) * w * 4)?.as_chunks::<4>().0 {
-                let a = p[3] as u32;
-                let pm = |c: u8| if premul { (c as u32 * a + 127) / 255 } else { c as u32 };
-                let (r, g, b) = (pm(p[0]), pm(p[1]), pm(p[2]));
-                if ty == UNSIGNED_INT_2_10_10_10_REV {
-                    let q = |v: u32, max: u32| (v * max + 127) / 255;
-                    out.extend_from_slice(&(q(r, 1023) | (q(g, 1023) << 10) | (q(b, 1023) << 20) | (q(a, 3) << 30)).to_le_bytes());
-                } else {
-                    for c in [r, g, b] {
-                        floats.extend_from_slice(&(c as f32 / 255.0).to_le_bytes());
-                    }
-                }
-            }
-        }
-        if ty == UNSIGNED_INT_2_10_10_10_REV {
-            return Some(out);
-        }
-        let st = if ty == UNSIGNED_INT_10F_11F_11F_REV { Storage::R11G11B10F } else { Storage::Rgb9E5 };
-        return formats2::convert(st, RGB, FLOAT, &floats, w * h);
-    }
-    let pick: &[usize] = match format {
-        RED | RED_INTEGER | LUMINANCE => &[0],
-        RG | RG_INTEGER => &[0, 1],
-        RGB | RGB_INTEGER => &[0, 1, 2],
-        RGBA | RGBA_INTEGER => &[0, 1, 2, 3],
-        LUMINANCE_ALPHA => &[0, 3],
-        ALPHA => &[3],
-        _ => return None,
-    };
-    let mut out = Vec::new();
-    for y in 0..h {
-        let sy = if flip { h - 1 - y } else { y };
-        for p in rgba.get(sy * w * 4..(sy + 1) * w * 4)?.as_chunks::<4>().0 {
-            let a = p[3];
-            let pm = |c: u8| if premul { ((c as u32 * a as u32 + 127) / 255) as u8 } else { c };
-            let c = [pm(p[0]), pm(p[1]), pm(p[2]), a];
-            for &k in pick {
-                let v = c[k];
-                match ty {
-                    UNSIGNED_BYTE | BYTE => out.push(v),
-                    HALF_FLOAT => out.extend_from_slice(&formats2::f32_to_f16(v as f32 / 255.0).to_le_bytes()),
-                    FLOAT => out.extend_from_slice(&(v as f32 / 255.0).to_le_bytes()),
-                    UNSIGNED_SHORT | SHORT => out.extend_from_slice(&(v as u16).to_le_bytes()),
-                    UNSIGNED_INT | INT => out.extend_from_slice(&(v as u32).to_le_bytes()),
-                    _ => return None,
-                }
-            }
-        }
-    }
-    Some(out)
 }
 
 /// `texImage2D`, `texSubImage2D`, `texImage3D` y `texSubImage3D` de WebGL 2, en todas sus formas.
@@ -517,80 +362,6 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
 
 // ---- lectura de pixeles ----
 
-/// Pixeles del almacenamiento `st` (filas seguidas) al formato canonico de `readPixels`.
-fn storage_to_read(st: Storage, data: &[u8], format: u32, ty: u32) -> Option<Vec<u8>> {
-    let bpp = st.bytes() as usize;
-    let n = data.len() / bpp;
-    let mut out = Vec::new();
-    let comps = st.comps() as usize;
-    for i in 0..n {
-        let p = &data[i * bpp..(i + 1) * bpp];
-        match (format, ty) {
-            (RGBA, UNSIGNED_BYTE) => match st {
-                Storage::Rgba8 | Storage::Srgb8A8 => out.extend_from_slice(p),
-                Storage::R8 => out.extend_from_slice(&[p[0], 0, 0, 255]),
-                Storage::Rg8 => out.extend_from_slice(&[p[0], p[1], 0, 255]),
-                Storage::Rgb10A2 => {
-                    let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
-                    let c = |s: u32| (((v >> s) & 0x3ff) * 255 / 1023) as u8;
-                    out.extend_from_slice(&[c(0), c(10), c(20), ((v >> 30) * 85) as u8]);
-                }
-                _ => return None,
-            },
-            (RGBA, UNSIGNED_INT_2_10_10_10_REV) => out.extend_from_slice(p),
-            (RGBA_INTEGER, INT | UNSIGNED_INT) => {
-                let size = bpp / comps;
-                let signed = st.is_signed_integer();
-                let mut v = [0u32, 0, 0, 1];
-                if st == Storage::Rgb10A2U {
-                    let x = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
-                    v = [x & 0x3ff, (x >> 10) & 0x3ff, (x >> 20) & 0x3ff, x >> 30];
-                } else {
-                    for (k, c) in v.iter_mut().enumerate().take(comps) {
-                        let b = &p[k * size..(k + 1) * size];
-                        *c = match (size, signed) {
-                            (1, true) => b[0] as i8 as i32 as u32,
-                            (1, false) => b[0] as u32,
-                            (2, true) => i16::from_le_bytes([b[0], b[1]]) as i32 as u32,
-                            (2, false) => u16::from_le_bytes([b[0], b[1]]) as u32,
-                            _ => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                        };
-                    }
-                }
-                for c in v {
-                    out.extend_from_slice(&c.to_le_bytes());
-                }
-            }
-            (RGBA, FLOAT) => {
-                let mut v = [0.0f32, 0.0, 0.0, 1.0];
-                match st {
-                    Storage::R16F | Storage::Rg16F | Storage::Rgba16F => {
-                        for (k, c) in v.iter_mut().enumerate().take(comps) {
-                            *c = formats2::f16_to_f32(u16::from_le_bytes([p[k * 2], p[k * 2 + 1]]));
-                        }
-                    }
-                    Storage::R32F | Storage::Rg32F | Storage::Rgba32F => {
-                        for (k, c) in v.iter_mut().enumerate().take(comps) {
-                            *c = f32::from_le_bytes([p[k * 4], p[k * 4 + 1], p[k * 4 + 2], p[k * 4 + 3]]);
-                        }
-                    }
-                    Storage::R11G11B10F => {
-                        let x = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
-                        let h = |bits: u32, mant: u32| formats2::f16_to_f32((bits << (10 - mant)) as u16);
-                        v = [h(x & 0x7ff, 6), h((x >> 11) & 0x7ff, 6), h((x >> 22) & 0x3ff, 5), 1.0];
-                    }
-                    _ => return None,
-                }
-                for c in v {
-                    out.extend_from_slice(&c.to_le_bytes());
-                }
-            }
-            _ => return None,
-        }
-    }
-    Some(out)
-}
-
 fn read_pixels2(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this(cx, rt, call)?;
     v2need(cx, rt, call, 7, "readPixels")?;
@@ -733,7 +504,7 @@ fn read_pixels2(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 // ---- getParameter ----
 
-fn obj_by_serial(g: &GlCtx, kind: GlKind, serial: Option<u64>) -> Out {
+pub(super) fn obj_by_serial(g: &GlCtx, kind: GlKind, serial: Option<u64>) -> Out {
     let Some(serial) = serial else { return Out::Null };
     let id = match kind {
         GlKind::Buffer => g.st.buffers.iter().find(|(_, b)| b.borrow().track.serial == serial).map(|x| *x.0).or_else(|| g.x2.zombies.get(&serial).copied()),
@@ -742,98 +513,11 @@ fn obj_by_serial(g: &GlCtx, kind: GlKind, serial: Option<u64>) -> Out {
         GlKind::Sampler => g.st.v2.samplers.iter().find(|(_, b)| b.borrow().track.serial == serial).map(|x| *x.0),
         GlKind::Query => g.st.v2.queries.iter().find(|(_, b)| b.borrow().track.serial == serial).map(|x| *x.0),
         GlKind::VertexArray => g.st.vaos.iter().find(|(_, b)| b.borrow().track.as_ref().is_some_and(|t| t.serial == serial)).map(|x| *x.0),
+        GlKind::Renderbuffer => g.st.renderbuffers.iter().find(|(_, b)| b.borrow().track.serial == serial).map(|x| *x.0),
+        GlKind::Program => g.st.programs.iter().find(|(_, b)| b.borrow().track.serial == serial).map(|x| *x.0),
         _ => None,
     };
     id.map_or(Out::Null, |i| Out::Obj(kind, i))
-}
-
-/// `getParameter` de lo que cambia o anade WebGL 2. `None`: lo resuelve el de WebGL 1.
-pub(super) fn parameter2(g: &mut GlCtx, p: u32) -> Option<Out> {
-    let s = &g.st;
-    let ps = |k: u32| Out::Num(s.v2.pixel_store.get(&k).copied().unwrap_or(0) as f64);
-    let buf = |t: u32| obj_by_serial(g, GlKind::Buffer, s.v2.bound.get(&t).map(|b| b.borrow().track.serial));
-    Some(match p {
-        VERSION => Out::Str("WebGL 2.0 (OpenGL ES 3.0 Chromium)".into()),
-        SHADING_LANGUAGE_VERSION => Out::Str("WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)".into()),
-        MAX_3D_TEXTURE_SIZE => Out::Num(caps::MAX_3D_TEXTURE_SIZE as f64),
-        MAX_ARRAY_TEXTURE_LAYERS => Out::Num(caps::MAX_ARRAY_TEXTURE_LAYERS as f64),
-        MAX_COLOR_ATTACHMENTS => Out::Num(caps::MAX_COLOR_ATTACHMENTS as f64),
-        MAX_DRAW_BUFFERS => Out::Num(caps::MAX_DRAW_BUFFERS as f64),
-        MAX_COMBINED_UNIFORM_BLOCKS => Out::Num(24.0),
-        MAX_VERTEX_UNIFORM_BLOCKS | MAX_FRAGMENT_UNIFORM_BLOCKS => Out::Num(12.0),
-        MAX_UNIFORM_BUFFER_BINDINGS => Out::Num(caps::MAX_UNIFORM_BUFFER_BINDINGS as f64),
-        MAX_UNIFORM_BLOCK_SIZE => Out::Num(caps::MAX_UNIFORM_BLOCK_SIZE as f64),
-        UNIFORM_BUFFER_OFFSET_ALIGNMENT => Out::Num(gl::UNIFORM_BUFFER_OFFSET_ALIGNMENT as f64),
-        MAX_VERTEX_UNIFORM_COMPONENTS => Out::Num((caps::MAX_VERTEX_UNIFORM_VECTORS * 4) as f64),
-        MAX_FRAGMENT_UNIFORM_COMPONENTS => Out::Num((caps::MAX_FRAGMENT_UNIFORM_VECTORS * 4) as f64),
-        MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS => Out::Num((caps::MAX_VERTEX_UNIFORM_VECTORS * 4 + 12 * 16384) as f64),
-        MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS => Out::Num((caps::MAX_FRAGMENT_UNIFORM_VECTORS * 4 + 12 * 16384) as f64),
-        MAX_VARYING_COMPONENTS => Out::Num((caps::MAX_VARYING_VECTORS * 4) as f64),
-        MAX_VERTEX_OUTPUT_COMPONENTS => Out::Num(caps::MAX_VERTEX_OUTPUT_COMPONENTS as f64),
-        MAX_FRAGMENT_INPUT_COMPONENTS => Out::Num(caps::MAX_FRAGMENT_INPUT_COMPONENTS as f64),
-        MIN_PROGRAM_TEXEL_OFFSET => Out::Num(caps::MIN_PROGRAM_TEXEL_OFFSET as f64),
-        MAX_PROGRAM_TEXEL_OFFSET => Out::Num(caps::MAX_PROGRAM_TEXEL_OFFSET as f64),
-        MAX_SAMPLES => Out::Num(caps::MAX_SAMPLES as f64),
-        MAX_ELEMENT_INDEX => Out::Num(4294967295.0),
-        MAX_ELEMENTS_INDICES | MAX_ELEMENTS_VERTICES => Out::Num(2147483647.0),
-        MAX_SERVER_WAIT_TIMEOUT => Out::Num(0.0),
-        MAX_CLIENT_WAIT_TIMEOUT_WEBGL => Out::Num(0.0),
-        MAX_TEXTURE_LOD_BIAS => Out::Num(2.0),
-        MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS => Out::Num(64.0),
-        MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS => Out::Num(4.0),
-        MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS => Out::Num(4.0),
-        PACK_ROW_LENGTH | PACK_SKIP_PIXELS | PACK_SKIP_ROWS | UNPACK_ROW_LENGTH | UNPACK_IMAGE_HEIGHT | UNPACK_SKIP_PIXELS | UNPACK_SKIP_ROWS
-        | UNPACK_SKIP_IMAGES => ps(p),
-        RASTERIZER_DISCARD => Out::Bool(s.caps.rasterizer_discard),
-        FRAGMENT_SHADER_DERIVATIVE_HINT => Out::Num(s.hint_derivative as f64),
-        COPY_READ_BUFFER_BINDING => buf(COPY_READ_BUFFER),
-        COPY_WRITE_BUFFER_BINDING => buf(COPY_WRITE_BUFFER),
-        PIXEL_PACK_BUFFER_BINDING => buf(PIXEL_PACK_BUFFER),
-        PIXEL_UNPACK_BUFFER_BINDING => buf(PIXEL_UNPACK_BUFFER),
-        UNIFORM_BUFFER_BINDING => buf(UNIFORM_BUFFER),
-        TRANSFORM_FEEDBACK_BUFFER_BINDING => buf(TRANSFORM_FEEDBACK_BUFFER),
-        TRANSFORM_FEEDBACK_BINDING => match s.v2.tfs.iter().find(|(_, t)| Rc::ptr_eq(t, &s.v2.tf)) {
-            Some((id, _)) => Out::Obj(GlKind::TransformFeedback, *id),
-            None => Out::Null,
-        },
-        TRANSFORM_FEEDBACK_ACTIVE => Out::Bool(s.v2.tf.borrow().active),
-        TRANSFORM_FEEDBACK_PAUSED => Out::Bool(s.v2.tf.borrow().paused),
-        VERTEX_ARRAY_BINDING => obj_by_serial(g, GlKind::VertexArray, s.vao.as_ref().and_then(|v| v.borrow().track.as_ref().map(|t| t.serial))),
-        DRAW_FRAMEBUFFER_BINDING => obj_by_serial(g, GlKind::Framebuffer, s.framebuffer.as_ref().map(|f| f.borrow().track.serial)),
-        READ_FRAMEBUFFER_BINDING => obj_by_serial(g, GlKind::Framebuffer, s.read_framebuffer.as_ref().map(|f| f.borrow().track.serial)),
-        READ_BUFFER => Out::Num(match &s.read_framebuffer {
-            None => s.read_buffer,
-            Some(f) => f.borrow().read_buffer,
-        } as f64),
-        SAMPLER_BINDING => {
-            obj_by_serial(g, GlKind::Sampler, s.v2.unit_samplers.get(s.active_unit as usize).cloned().flatten().map(|x| x.borrow().track.serial))
-        }
-        TEXTURE_BINDING_3D => obj_by_serial(g, GlKind::Texture, s.units[s.active_unit as usize][2].as_ref().map(|t| t.borrow().track.serial)),
-        TEXTURE_BINDING_2D_ARRAY => obj_by_serial(g, GlKind::Texture, s.units[s.active_unit as usize][3].as_ref().map(|t| t.borrow().track.serial)),
-        x if (DRAW_BUFFER0..DRAW_BUFFER0 + 8).contains(&x) => {
-            let i = (x - DRAW_BUFFER0) as usize;
-            Out::Num(match &s.framebuffer {
-                None if i == 0 => s.default_draw_buffer,
-                None => NONE,
-                Some(f) => f.borrow().draw_buffers[i],
-            } as f64)
-        }
-        IMPLEMENTATION_COLOR_READ_FORMAT => match s.read_pixels_format() {
-            Some((f, _)) => Out::Num(f as f64),
-            None => {
-                g.set_error(GlError::InvalidOperation);
-                Out::Null
-            }
-        },
-        IMPLEMENTATION_COLOR_READ_TYPE => match s.read_pixels_format() {
-            Some((_, t)) => Out::Num(t as f64),
-            None => {
-                g.set_error(GlError::InvalidOperation);
-                Out::Null
-            }
-        },
-        _ => return None,
-    })
 }
 
 // ---- bloques de uniformes ----
@@ -854,11 +538,6 @@ fn program_arg(cx: &Cx, rt: &mut Runtime, call: &CallInfo, d: u64, what: &str) -
             None
         }
     })
-}
-
-/// Nombre de un bloque sin el indice de elemento (`B[1]` es el elemento 1 del bloque `B`).
-fn block_index(prog: &rsm_webgl::glsl::link::Program, name: &str) -> u32 {
-    prog.blocks.iter().position(|b| b.name == name || (b.name.ends_with("[0]") && b.name[..b.name.len() - 3] == *name)).map_or(INVALID_INDEX, |i| i as u32)
 }
 
 // ---- registro ----
@@ -982,28 +661,7 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             v2need(cx, rt, call, 2, "getSamplerParameter")?;
             let Some(id) = live_id(cx, rt, call, 0, d, GlKind::Sampler, "getSamplerParameter")? else { return Ok(Value::NULL) };
             let pname = a_u32(cx, rt, call, 1)?;
-            let o = with(cx, d, |g| {
-                let Some(s) = g.st.v2.samplers.get(&id).cloned() else { return Out::Null };
-                let s = s.borrow();
-                match pname {
-                    TEXTURE_MIN_FILTER => Out::Num(s.min_filter as f64),
-                    TEXTURE_MAG_FILTER => Out::Num(s.mag_filter as f64),
-                    TEXTURE_WRAP_S => Out::Num(s.wrap_s as f64),
-                    TEXTURE_WRAP_T => Out::Num(s.wrap_t as f64),
-                    TEXTURE_WRAP_R => Out::Num(s.wrap_r as f64),
-                    TEXTURE_MIN_LOD => Out::Num(s.min_lod as f64),
-                    TEXTURE_MAX_LOD => Out::Num(s.max_lod as f64),
-                    TEXTURE_COMPARE_MODE => Out::Num(s.compare_mode as f64),
-                    TEXTURE_COMPARE_FUNC => Out::Num(s.compare_func as f64),
-                    _ => {
-                        drop(s);
-                        g.set_error(GlError::InvalidEnum);
-                        Out::Null
-                    }
-                }
-            })
-            .unwrap_or(Out::Null);
-            out(cx, rt, d, o)
+            query(cx, rt, d, |s| s.sampler_parameter(id, pname))
         })
         // Sincronizacion.
         .method("fenceSync", 2, |cx, rt, call| {
@@ -1376,25 +1034,7 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let d = this(cx, rt, call)?;
             v2need(cx, rt, call, 3, "getInternalformatParameter")?;
             let (target, internal, pname) = (a_u32(cx, rt, call, 0)?, a_u32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?);
-            let o = with(cx, d, |g| {
-                if g.lost {
-                    return Out::Null;
-                }
-                if target != RENDERBUFFER || pname != SAMPLES {
-                    g.set_error(GlError::InvalidEnum);
-                    return Out::Null;
-                }
-                match g.st.renderbuffer_format(internal) {
-                    Ok(st) if st.is_integer() => Out::I32(Vec::new()),
-                    Ok(_) => Out::I32(vec![4, 2]),
-                    Err(_) => {
-                        g.set_error(GlError::InvalidEnum);
-                        Out::Null
-                    }
-                }
-            })
-            .unwrap_or(Out::Null);
-            out(cx, rt, d, o)
+            query(cx, rt, d, |s| s.internalformat_parameter(target, internal, pname))
         })
         // Texturas.
         .method("texStorage2D", 5, |cx, rt, call| tex_storage(cx, rt, call, false))
@@ -1496,34 +1136,7 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             v2need(cx, rt, call, 3, "getActiveUniformBlockParameter")?;
             let Some(p) = program_arg(cx, rt, call, d, "getActiveUniformBlockParameter")? else { return Ok(Value::NULL) };
             let (i, pname) = (a_u32(cx, rt, call, 1)?, a_u32(cx, rt, call, 2)?);
-            let o = with(cx, d, |g| {
-                let Some(l) = linked(g, p) else {
-                    g.set_error(GlError::InvalidOperation);
-                    return Out::Null;
-                };
-                let lp = l.borrow();
-                let Some(b) = lp.prog.blocks.get(i as usize) else {
-                    g.set_error(GlError::InvalidValue);
-                    return Out::Null;
-                };
-                let all = lp.prog.active_uniform_vars();
-                let idx: Vec<u32> = b.members.iter().filter_map(|m| all.iter().position(|v| v.name == m.var.name).map(|x| x as u32)).collect();
-                match pname {
-                    UNIFORM_BLOCK_BINDING => Out::Num(*lp.block_bindings.get(i as usize).unwrap_or(&0) as f64),
-                    UNIFORM_BLOCK_DATA_SIZE => Out::Num(b.data_size as f64),
-                    UNIFORM_BLOCK_ACTIVE_UNIFORMS => Out::Num(idx.len() as f64),
-                    UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES => Out::U32(idx),
-                    UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER => Out::Bool(b.vs.is_some()),
-                    UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER => Out::Bool(b.fs.is_some()),
-                    _ => {
-                        drop(lp);
-                        g.set_error(GlError::InvalidEnum);
-                        Out::Null
-                    }
-                }
-            })
-            .unwrap_or(Out::Null);
-            out(cx, rt, d, o)
+            query(cx, rt, d, |s| s.uniform_block_parameter(p, i, pname))
         })
         .method("uniformBlockBinding", 3, |cx, rt, call| {
             let d = this(cx, rt, call)?;
