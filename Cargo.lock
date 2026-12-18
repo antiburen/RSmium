@@ -18,7 +18,21 @@ dependencies = [
 name = "rsm-css"
 version = "0.1.0"
 dependencies = [
+ "rsm-css-syntax",
+ "rsm-css-values",
  "rsm-dom",
+ "rsm-selectors",
+]
+
+[[package]]
+name = "rsm-css-syntax"
+version = "0.1.0"
+
+[[package]]
+name = "rsm-css-values"
+version = "0.1.0"
+dependencies = [
+ "rsm-css-syntax",
 ]
 
 [[package]]
@@ -100,6 +114,14 @@ dependencies = [
 [[package]]
 name = "rsm-protocol"
 version = "0.1.0"
+
+[[package]]
+name = "rsm-selectors"
+version = "0.1.0"
+dependencies = [
+ "rsm-css-syntax",
+ "rsm-dom",
+]
 
 [[package]]
 name = "rsm-sys"

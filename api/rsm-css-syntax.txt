@@ -1,0 +1,108 @@
+# Interfaz publica de rsm-css-syntax (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Parser:: fn any_function(&mut self) -> Option<(&'t str, Parser<'t>)>
+Parser:: fn at_end(&mut self) -> bool
+Parser:: fn attempt<T>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T>
+Parser:: fn colon(&mut self) -> bool
+Parser:: fn comma(&mut self) -> bool
+Parser:: fn comma_list<T>(&mut self, mut f: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>>
+Parser:: fn delim(&mut self, c: char) -> bool
+Parser:: fn depth(&self) -> u8
+Parser:: fn end_offset(&self) -> usize
+Parser:: fn exhaust(&mut self)
+Parser:: fn finish(&mut self) -> Option<()>
+Parser:: fn function(&mut self, name: &str) -> Option<Parser<'t>>
+Parser:: fn ident(&mut self) -> Option<&'t str>
+Parser:: fn keyword(&mut self, kw: &str) -> bool
+Parser:: fn last_start(&self) -> usize
+Parser:: fn nested(&mut self) -> Parser<'t>
+Parser:: fn new(src: &'t str, toks: &'t [Tok<'t>]) -> Self
+Parser:: fn next(&mut self) -> Option<&'t Token<'t>>
+Parser:: fn next_raw(&mut self) -> Option<&'t Token<'t>>
+Parser:: fn offset(&mut self) -> usize
+Parser:: fn parens(&mut self) -> Option<Parser<'t>>
+Parser:: fn peek(&mut self) -> Option<&'t Token<'t>>
+Parser:: fn peek_ident(&mut self) -> Option<&'t str>
+Parser:: fn peek_raw(&self) -> Option<&'t Token<'t>>
+Parser:: fn pos(&self) -> usize
+Parser:: fn rest(&self) -> &'t str
+Parser:: fn rest_range(&self) -> (usize, usize)
+Parser:: fn skip_component(&mut self) -> Option<&'t Token<'t>>
+Parser:: fn skip_component_ws(&mut self) -> bool
+Parser:: fn skip_ws(&mut self)
+Parser:: fn source(&self) -> &'t str
+Parser:: fn string(&mut self) -> Option<&'t str>
+Parser:: fn tokens(&self) -> &'t [Tok<'t>]
+Parser:: fn truncate(&mut self, end: usize)
+Parser:: fn until(&mut self, stop: impl Fn(&Token) -> bool) -> Parser<'t>
+Token:: fn is_open(&self) -> bool
+impl FastHasher
+impl Hasher for FastHasher
+impl Token<'_>
+impl<'t> Parser<'t>
+limits: const MAX_CACHE_ENTRIES: usize
+limits: const MAX_CALC_NODES: usize
+limits: const MAX_CUSTOM_CHAIN: u16
+limits: const MAX_GRID_LINE: i32
+limits: const MAX_HAS_INVALIDATION: usize
+limits: const MAX_HAS_STEPS: u64
+limits: const MAX_IMPORT_DEPTH: usize
+limits: const MAX_INCREMENTAL_STEPS: usize
+limits: const MAX_INLINE_CACHE_BYTES: usize
+limits: const MAX_MATCH_STEPS: u32
+limits: const MAX_NAMESPACES: usize
+limits: const MAX_PASS_VAR_BYTES: usize
+limits: const MAX_RESTYLED_LIST: usize
+limits: const MAX_RULE_DEPTH: usize
+limits: const MAX_SELECTOR_DEPTH: u16
+limits: const MAX_SELECTOR_PARTS: usize
+limits: const MAX_SHEET_BYTES: usize
+limits: const MAX_VALUE_DEPTH: u8
+limits: const MAX_VAR_BYTES: usize
+limits: const VAR_FREE_BYTES: usize
+mod limits
+mod parser
+mod token
+mod util
+parser: struct Parser<'t>
+token: Tok.close: u32
+token: Tok.end: u32
+token: Tok.start: u32
+token: Tok.token: Token<'a>
+token: Token::AtKeyword(Cow<'a, str>)
+token: Token::BadString
+token: Token::BadUrl
+token: Token::Cdc
+token: Token::Cdo
+token: Token::Colon
+token: Token::Comma
+token: Token::CurlyClose
+token: Token::CurlyOpen
+token: Token::Delim(char)
+token: Token::Dimension { value: f32, unit: Cow<'a, str> }
+token: Token::Function(Cow<'a, str>)
+token: Token::Hash { value: Cow<'a, str>, id: bool }
+token: Token::Ident(Cow<'a, str>)
+token: Token::Number { value: f32, int: bool, signed: bool }
+token: Token::ParenClose
+token: Token::ParenOpen
+token: Token::Percentage(f32)
+token: Token::Semicolon
+token: Token::SquareClose
+token: Token::SquareOpen
+token: Token::Str(Cow<'a, str>)
+token: Token::Url(Cow<'a, str>)
+token: Token::Whitespace
+token: enum Token<'a>
+token: fn close_open_constructs(text: &str) -> Cow<'_, str>
+token: fn is_ident_byte(b: u8) -> bool
+token: fn preprocess(src: &str) -> Cow<'_, str>
+token: fn tokenize(src: &str) -> Vec<Tok<'_>>
+token: struct Tok<'a>
+util: fn lower(s: &str) -> std::borrow::Cow<'_, str>
+util: fn name_hash(s: &str) -> u32
+util: fn write_ident(s: &str, out: &mut String)
+util: fn write_number(v: f32, out: &mut String)
+util: fn write_string(s: &str, out: &mut String)
+util: fn write_unit(v: f32, unit: &str, out: &mut String)
+util: struct FastHasher(u64)
+util: type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>

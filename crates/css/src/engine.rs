@@ -2,15 +2,14 @@
 //! lo afectado por cada cambio. Todos los recorridos del arbol usan pilas explicitas.
 
 use crate::cascade::{Applied, CascadeEnv, ElementInput, Scratch, cascade};
-use crate::color::{AbsColor, Color};
-use crate::declaration::{DeclarationBlock, ParseOptions, PropertyId};
+use crate::color::AbsColor;
+use crate::declaration::{DeclarationBlock, ParseOptions};
 use crate::device::Device;
 use crate::hints::presentational_hints;
 use crate::limits::*;
 use crate::matching::{ElementState, MatchContext, Names, StateFlags, VisitedMode};
-use crate::properties::{ComputedStyle, Font, LonghandId, PropertyValue};
+use crate::properties::{ComputedStyle, Font, PropertyValue};
 use crate::selector::PseudoElement;
-use crate::shorthand;
 use crate::stylesheet::{FontFaceRule, KeyframesRule, StyleSheet};
 use crate::stylist::*;
 use crate::util::{FastHasher, FastMap};
@@ -1901,71 +1900,6 @@ impl StyleEngine {
             d.pseudos.iter().for_each(|p| add(&p.1));
         }
         (self.data.len(), bytes)
-    }
-}
-
-impl ComputedStyle {
-    /// Llama a `f` con cada imagen referenciada por URL.
-    pub fn image_urls(&self, f: &mut dyn FnMut(&UrlRef)) {
-        let mut image = |i: &Image| {
-            if let Image::Url(u) = i {
-                f(u);
-            }
-        };
-        self.background.background_image.iter().for_each(&mut image);
-        self.mask.mask_image.iter().for_each(&mut image);
-        image(&self.inherited.list_style_image);
-        image(&self.surround.border_image_source);
-        if let Content::Items(items) = &self.misc.content {
-            for item in items.iter() {
-                if let ContentItem::Image(i) = item {
-                    image(i);
-                }
-            }
-        }
-        for (u, _) in self.inherited.cursor.images.iter() {
-            f(u);
-        }
-    }
-
-    /// Valor computado serializado de una propiedad, shorthand o propiedad personalizada.
-    /// Cadena vacia si el nombre no se reconoce.
-    pub fn property_value(&self, name: &str) -> String {
-        self.serialize(name, &|v| v)
-    }
-
-    /// Como [`Self::property_value`], con `currentcolor` sustituido en las propiedades de
-    /// color, que es lo que devuelve `getComputedStyle`. Los tamanos y margenes usados los
-    /// conoce el layout, no este crate.
-    pub fn resolved_value(&self, name: &str) -> String {
-        use PropertyValue as V;
-        self.serialize(name, &|v| {
-            let c = |c: &Color| Color::Abs(self.resolve_color(c));
-            match &v {
-                V::background_color(x) => V::background_color(c(x)),
-                V::border_top_color(x) => V::border_top_color(c(x)),
-                V::border_right_color(x) => V::border_right_color(c(x)),
-                V::border_bottom_color(x) => V::border_bottom_color(c(x)),
-                V::border_left_color(x) => V::border_left_color(c(x)),
-                V::outline_color(x) => V::outline_color(c(x)),
-                V::column_rule_color(x) => V::column_rule_color(c(x)),
-                V::text_decoration_color(x) => V::text_decoration_color(c(x)),
-                V::webkit_text_fill_color(x) => V::webkit_text_fill_color(c(x)),
-                _ => v,
-            }
-        })
-    }
-
-    fn serialize(&self, name: &str, map: &dyn Fn(PropertyValue) -> PropertyValue) -> String {
-        let base = |l: LonghandId| Some(map(self.get(l)).retarget(l.logical().map_or(l, |x| x.0)));
-        match PropertyId::parse(name) {
-            Some(PropertyId::Longhand(l)) => map(self.get(l)).to_css(),
-            Some(PropertyId::Shorthand(s)) => shorthand::serialize(s, &base).unwrap_or_default(),
-            Some(PropertyId::Custom(n)) => {
-                self.custom.get(&n).map(|v| v.to_string()).unwrap_or_default()
-            }
-            None => String::new(),
-        }
     }
 }
 

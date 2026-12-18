@@ -15,7 +15,8 @@ use PropertyValue as V;
 
 /// Resultado de expandir un shorthand. El valor de una propiedad logica lleva la variante de
 /// su fisica de referencia.
-pub(crate) type Expanded = Vec<(LonghandId, PropertyValue)>;
+#[doc(hidden)] // interno de rsm-css
+pub type Expanded = Vec<(LonghandId, PropertyValue)>;
 
 macro_rules! shorthands {
     ($( $id:ident $name:literal [$($l:ident)*]; )*) => {
@@ -635,7 +636,8 @@ fn pair(ids: &[LonghandId], p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
 }
 
 /// Expande un shorthand (salvo `all`). Deja el cursor al final si tiene exito.
-pub(crate) fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
+#[doc(hidden)] // interno de rsm-css
+pub fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded> {
     use ShorthandId as S;
     // Las tolerancias del modo quirks solo valen en estos shorthands.
     if cx.quirks && !matches!(sh, S::Margin | S::Padding | S::BorderWidth | S::BorderColor) {

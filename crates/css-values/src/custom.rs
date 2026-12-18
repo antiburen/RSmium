@@ -65,7 +65,8 @@ impl CustomMap {
     }
 
     /// Mapa hijo con las entradas indicadas. Las cadenas largas de herencia se aplanan.
-    pub(crate) fn child(parent: &Rc<CustomMap>, own: HashMap<Rc<str>, Option<Rc<str>>>) -> Self {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn child(parent: &Rc<CustomMap>, own: HashMap<Rc<str>, Option<Rc<str>>>) -> Self {
         if parent.depth < MAX_CUSTOM_CHAIN {
             let parent = (!parent.is_empty()).then(|| parent.clone());
             let depth = parent.as_ref().map_or(0, |p| p.depth + 1);
@@ -91,7 +92,8 @@ impl CustomMap {
     }
 
     /// Variables ([`var_hash`], ordenadas) con distinto valor en los dos mapas.
-    pub(crate) fn changed_vars(&self, o: &CustomMap) -> Vec<u32> {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn changed_vars(&self, o: &CustomMap) -> Vec<u32> {
         let mut out: Vec<u32> = self.names().into_iter().chain(o.names()).filter(|n| self.get(n) != o.get(n)).map(|n| var_hash(&n)).collect();
         out.sort_unstable();
         out.dedup();
@@ -100,13 +102,15 @@ impl CustomMap {
 }
 
 /// Resumen de 32 bits del nombre de una variable.
-pub(crate) fn var_hash(name: &str) -> u32 {
+#[doc(hidden)] // interno de rsm-css
+pub fn var_hash(name: &str) -> u32 {
     name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
 /// Variables heredadas de las que depende un estilo.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) enum VarRefs {
+#[doc(hidden)] // interno de rsm-css
+pub enum VarRefs {
     #[default]
     None,
     /// Declara propiedades personalizadas, o usa `env()`: depende de todas.
@@ -116,7 +120,8 @@ pub(crate) enum VarRefs {
 }
 
 impl VarRefs {
-    pub(crate) fn from_hashes(mut v: Vec<u32>) -> Self {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn from_hashes(mut v: Vec<u32>) -> Self {
         if v.is_empty() {
             return VarRefs::None;
         }
@@ -125,7 +130,8 @@ impl VarRefs {
         VarRefs::Some(v.into())
     }
 
-    pub(crate) fn union(&self, o: &VarRefs) -> VarRefs {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn union(&self, o: &VarRefs) -> VarRefs {
         match (self, o) {
             (VarRefs::All, _) | (_, VarRefs::All) => VarRefs::All,
             (VarRefs::None, x) | (x, VarRefs::None) => x.clone(),
@@ -134,7 +140,8 @@ impl VarRefs {
     }
 
     /// Usa alguna de `changed` (ordenadas).
-    pub(crate) fn intersects(&self, changed: &[u32]) -> bool {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn intersects(&self, changed: &[u32]) -> bool {
         match self {
             VarRefs::None => false,
             VarRefs::All => !changed.is_empty(),
@@ -189,7 +196,8 @@ pub(crate) fn references(toks: &[Tok]) -> (bool, Vec<Box<str>>) {
 }
 
 /// Estado de una pasada de sustituciones: de donde salen los valores y cuanto puede crecer.
-pub(crate) struct Substitution<'a> {
+#[doc(hidden)] // interno de rsm-css
+pub struct Substitution<'a> {
     pub lookup: &'a dyn Fn(&str) -> Option<Rc<str>>,
     /// Bytes que aun pueden generar las expansiones grandes de esta pasada.
     pub budget: &'a Cell<usize>,

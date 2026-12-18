@@ -254,7 +254,8 @@ fn tokens_are_sane(p: &Parser) -> bool {
 }
 
 /// Interpreta una declaracion y anade sus longhands a `out`. `false` si no es valida.
-pub(crate) fn parse_declaration(
+#[doc(hidden)] // interno de rsm-css
+pub fn parse_declaration(
     name: &str,
     value: &Parser,
     opts: &ParseOptions,
@@ -364,12 +365,13 @@ impl DeclarationBlock {
         let toks = tokenize(&src);
         let mut p = Parser::new(&src, &toks);
         let mut decls = Vec::new();
-        crate::stylesheet::parse_declarations_only(&mut p, opts, &mut decls);
+        parse_declarations_only(&mut p, opts, &mut decls);
         Self::from_declarations(decls)
     }
 
     /// Elimina repeticiones: gana la ultima, salvo que una anterior sea `!important` y ella no.
-    pub(crate) fn from_declarations(decls: Vec<Declaration>) -> Self {
+    #[doc(hidden)] // interno de rsm-css
+    pub fn from_declarations(decls: Vec<Declaration>) -> Self {
         let mut index: HashMap<DeclId, usize> = HashMap::with_capacity(decls.len());
         let mut slots: Vec<Option<Declaration>> = Vec::with_capacity(decls.len());
         for d in decls {
@@ -599,4 +601,34 @@ impl DeclarationBlock {
         }
         out
     }
+}
+
+/// Lee solo declaraciones, saltando cualquier otra cosa hasta el siguiente `;`.
+// Interno de rsm-css: lo usa el analizador de hojas.
+#[doc(hidden)]
+pub fn parse_declarations_only(
+    p: &mut Parser,
+    opts: &ParseOptions,
+    out: &mut Vec<Declaration>,
+) {
+    for (name, value) in descriptors(p) {
+        parse_declaration(name, &value, opts, out);
+    }
+}
+
+/// Pares `nombre: valor` de un bloque, sin interpretar el valor.
+// Interno de rsm-css: lo usa el analizador de hojas.
+#[doc(hidden)]
+pub fn descriptors<'t>(p: &mut Parser<'t>) -> Vec<(&'t str, Parser<'t>)> {
+    let mut out = Vec::new();
+    while !p.at_end() {
+        let mut item = p.until(|t| *t == Token::Semicolon);
+        p.next();
+        if let Some(name) = item.ident()
+            && item.colon()
+        {
+            out.push((name, item));
+        }
+    }
+    out
 }

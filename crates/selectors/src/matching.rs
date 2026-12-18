@@ -70,7 +70,8 @@ impl ElementState for NoState {
 /// Nombres que se consultan en cada elemento, ya internados: comparar un atributo con ellos
 /// es comparar dos enteros, sin pasar por la tabla de nombres.
 #[derive(Clone, Copy)]
-pub(crate) struct Names {
+#[doc(hidden)] // interno de rsm-css
+pub struct Names {
     pub class: Atom,
     pub id: Atom,
     pub style: Atom,

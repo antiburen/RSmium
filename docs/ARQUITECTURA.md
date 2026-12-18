@@ -108,7 +108,10 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | net | sys, codec, url | HTTP/1.1 y HTTP/2, cookies, cache, HSTS |
 | dom | - | arbol en arena |
 | html | dom | tokenizador y construccion del arbol |
-| css | dom | parser, selectores, cascada, valores computados |
+| css-syntax | - | tokenizador y cursor de CSS, utilidades de serializacion, limites frente a hojas hostiles |
+| selectors | css-syntax, dom | selectores de nivel 4: analisis, especificidad y coincidencia con el DOM |
+| css-values | css-syntax | valores, `calc()`, colores, tabla de propiedades, abreviaturas, declaraciones, `@media` |
+| css | css-syntax, selectors, css-values, dom | fachada: hojas, cascada, estilos computados, invalidacion; reexporta la interfaz de los tres anteriores |
 | js | - | parser, bytecode, VM y GC, sin conocer el DOM |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador |

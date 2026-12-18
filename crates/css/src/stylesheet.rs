@@ -1,7 +1,10 @@
 //! Hojas de estilo: reglas, analisis con recuperacion de errores y anidamiento, y CSSOM.
 
 use crate::context::Ctx;
-use crate::declaration::{Declaration, DeclarationBlock, ParseOptions, parse_declaration};
+use crate::declaration::{
+    Declaration, DeclarationBlock, ParseOptions, descriptors, parse_declaration,
+    parse_declarations_only,
+};
 use crate::limits::*;
 use crate::media::{Condition, ContainerCondition, MediaList};
 use crate::parser::Parser;
@@ -498,32 +501,6 @@ impl SheetParser<'_> {
         }
         frames
     }
-}
-
-/// Lee solo declaraciones, saltando cualquier otra cosa hasta el siguiente `;`.
-pub(crate) fn parse_declarations_only(
-    p: &mut Parser,
-    opts: &ParseOptions,
-    out: &mut Vec<Declaration>,
-) {
-    for (name, value) in descriptors(p) {
-        parse_declaration(name, &value, opts, out);
-    }
-}
-
-/// Pares `nombre: valor` de un bloque, sin interpretar el valor.
-fn descriptors<'t>(p: &mut Parser<'t>) -> Vec<(&'t str, Parser<'t>)> {
-    let mut out = Vec::new();
-    while !p.at_end() {
-        let mut item = p.until(|t| *t == Token::Semicolon);
-        p.next();
-        if let Some(name) = item.ident()
-            && item.colon()
-        {
-            out.push((name, item));
-        }
-    }
-    out
 }
 
 fn unicode_range(text: &str) -> Option<Vec<(u32, u32)>> {
