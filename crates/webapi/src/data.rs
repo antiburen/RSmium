@@ -1129,7 +1129,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     Cls::new(cx, "TextDecoder")
         .ctor(|cx, rt, call| {
             let label = opt_str(cx, rt, call.arg(0))?.unwrap_or_else(|| "utf-8".into());
-            let Some(enc) = rsm_html::encoding::Encoding::for_label(label.trim().as_bytes()) else {
+            // `for_label` ya quita los blancos ASCII del principio y del final, como manda Encoding;
+            // `str::trim` quitaria tambien otros (U+000B, U+00A0...) y aceptaria etiquetas invalidas.
+            let Some(enc) = rsm_html::encoding::Encoding::for_label(label.as_bytes()) else {
                 return Err(cx.range_error(rt, &format!("Failed to construct 'TextDecoder': The encoding label provided ('{label}') is invalid.")));
             };
             if enc.name().eq_ignore_ascii_case("replacement") {

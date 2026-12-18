@@ -21,7 +21,8 @@ que pide al anfitrion: recursos, reloj, dialogos), `compose`, `autofill`, `limit
 WPT a traves del motor (carpetas con minimos en `pruebas/minimos.txt`): `cargo x suites --solo wpt-engine`; a mano,
 `RSM_WPT_DIR`, `RSM_WPT_DIRS` (carpetas separadas por comas), `RSM_WPT_HILOS` y `RSM_WPT_VERBOSE` con `--test wpt`.
 Solo cuentan para los minimos las subpruebas de los archivos que terminan: uno que se cuelga se da por perdido tras
-300 vueltas y 10 s reales sin subpruebas nuevas, y lo que llegue a sumar antes depende de la maquina.
+300 vueltas y 10 s reales sin subpruebas nuevas, y lo que llegue a sumar antes depende de la maquina. El servidor de
+WPT (archivos, `.headers`, `.sub.`, manejadores `.py` reescritos, WebSocket) va en `tests/wptserve`, sin red.
 Humo: `--test lifecycle` y `--test scripts`.
 
 ## Archivos clave

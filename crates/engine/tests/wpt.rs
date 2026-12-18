@@ -6,6 +6,7 @@
 //! worker dedicado, como el servidor de WPT.
 
 mod common;
+mod wptserve;
 use common::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -54,30 +55,62 @@ fn meta(src: &str, key: &str) -> Vec<String> {
     src.lines().filter_map(|l| l.trim().strip_prefix(&k).map(|v| v.trim().to_string())).collect()
 }
 
-/// Variantes de un archivo: (ruta URL de la pagina, HTML, recursos sinteticos).
-/// (ruta URL de la pagina, HTML, recursos sinteticos (ruta, cuerpo)).
-type Variant = (String, String, Vec<(String, String)>);
+/// Variante de un archivo: ruta URL de la pagina (con su `?variante`), HTML generado (`None`: la
+/// pagina es el propio archivo, servida como la serviria wptserve) y recursos sinteticos (ruta,
+/// cuerpo).
+type Variant = (String, Option<String>, Vec<(String, String)>);
+
+/// `<meta name="variant" content="?x">` de una pagina.
+fn html_variants(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = src;
+    while let Some(i) = rest.find("<meta") {
+        let tag = &rest[i..rest[i..].find('>').map_or(rest.len(), |j| i + j)];
+        let attr = |name: &str| -> Option<String> {
+            let at = tag.find(&format!("{name}="))? + name.len() + 1;
+            let v = &tag[at..];
+            let q = v.chars().next()?;
+            if q == '"' || q == '\'' { v[1..].split(q).next().map(str::to_string) } else { v.split(|c: char| c.is_whitespace() || c == '>').next().map(str::to_string) }
+        };
+        if attr("name").as_deref() == Some("variant")
+            && let Some(v) = attr("content")
+        {
+            out.push(v);
+        }
+        rest = &rest[i + 5..];
+    }
+    out
+}
+
+/// La URL de cada variante (sin variantes, la propia).
+fn with_variants(url: String, list: Vec<String>) -> Vec<String> {
+    if list.is_empty() { vec![url] } else { list.into_iter().map(|v| format!("{url}{v}")).collect() }
+}
 
 fn variants(root: &Path, path: &Path) -> Vec<Variant> {
     let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-    let src = std::fs::read_to_string(path).unwrap_or_default();
+    let src = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
     let file = rel.rsplit('/').next().unwrap_or("").to_string();
     let dir = rel.rsplit_once('/').map_or("", |x| x.0).to_string();
     let head = "<!DOCTYPE html><meta charset=utf-8><script src=\"/resources/testharness.js\"></script><script src=\"/resources/testharnessreport.js\"></script>";
     if !rel.ends_with(".js") {
-        return vec![(format!("/{rel}"), src, Vec::new())];
+        return with_variants(format!("/{rel}"), html_variants(&src)).into_iter().map(|u| (u, None, Vec::new())).collect();
     }
+    let list = meta(&src, "variant");
+    let each = |url: String, html: String, extra: Vec<(String, String)>| -> Vec<Variant> {
+        with_variants(url, list.clone()).into_iter().map(|u| (u, Some(html.clone()), extra.clone())).collect()
+    };
     let scripts = meta(&src, "script");
     let page_scripts: String = scripts.iter().map(|s| format!("<script src=\"{s}\"></script>")).collect();
     let mut out = Vec::new();
     if let Some(stem) = file.strip_suffix(".worker.js") {
-        let html = format!("{head}<div id=log></div><script>fetch_tests_from_worker(new Worker('{file}'));</script>");
-        out.push((format!("/{dir}/{stem}.worker.html"), html, Vec::new()));
+        let html = format!("{head}<div id=log></div><script>fetch_tests_from_worker(new Worker('{file}' + location.search));</script>");
+        out.extend(each(format!("/{dir}/{stem}.worker.html"), html, Vec::new()));
         return out;
     }
     if let Some(stem) = file.strip_suffix(".window.js") {
         let html = format!("{head}{page_scripts}<div id=log></div><script src=\"{file}\"></script>");
-        out.push((format!("/{dir}/{stem}.window.html"), html, Vec::new()));
+        out.extend(each(format!("/{dir}/{stem}.window.html"), html, Vec::new()));
         return out;
     }
     let stem = file.trim_end_matches(".any.js");
@@ -85,19 +118,70 @@ fn variants(root: &Path, path: &Path) -> Vec<Variant> {
     let globals: Vec<&str> = if globals.is_empty() { vec!["window", "dedicatedworker"] } else { globals.split(',').map(str::trim).collect() };
     if globals.iter().any(|g| *g == "window" || *g == "default") {
         let html = format!("{head}{page_scripts}<div id=log></div><script src=\"{file}\"></script>");
-        out.push((format!("/{dir}/{stem}.any.html"), html, Vec::new()));
+        out.extend(each(format!("/{dir}/{stem}.any.html"), html, Vec::new()));
     }
     if globals.iter().any(|g| matches!(*g, "dedicatedworker" | "worker" | "default")) {
         let imports: String = scripts.iter().map(|s| format!("importScripts({s:?});\n")).collect();
         let worker = format!("importScripts('/resources/testharness.js');\n{imports}importScripts('{file}');\ndone();\n");
-        let html = format!("{head}<div id=log></div><script>fetch_tests_from_worker(new Worker('{stem}.any.worker.js'));</script>");
-        out.push((format!("/{dir}/{stem}.any.worker.html"), html, vec![(format!("/{dir}/{stem}.any.worker.js"), worker)]));
+        let html = format!("{head}<div id=log></div><script>fetch_tests_from_worker(new Worker('{stem}.any.worker.js' + location.search));</script>");
+        out.extend(each(format!("/{dir}/{stem}.any.worker.html"), html, vec![(format!("/{dir}/{stem}.any.worker.js"), worker)]));
     }
     out
 }
 
-fn run_one(root: &Path, url_path: &str, html: &str, extra: &[(String, String)]) -> (usize, usize, String) {
+/// Contesta lo que la pagina pidio desde la ultima vez: las peticiones (con `server`, o con los
+/// recursos sinteticos del anfitrion) y las ordenes de WebSocket. Devuelve cuantas atendio.
+fn serve(t: &mut Test, server: &wptserve::Server, served: &mut (usize, usize)) -> usize {
+    let mut n = 0;
+    while served.0 < t.host.requests.len() {
+        let (id, req) = t.host.requests[served.0].clone();
+        served.0 += 1;
+        n += 1;
+        if t.host.cancelled.contains(&id) {
+            continue;
+        }
+        let local = t.host.resources.get(req.url.split(['?', '#']).next().unwrap_or("")).cloned();
+        let outcome = match local {
+            Some((ct, body)) => wptserve::Outcome::Response(head(&req.url, &ct), body),
+            None => server.fetch(&t.host.doc_url, &req),
+        };
+        match outcome {
+            wptserve::Outcome::Response(h, body) => {
+                t.page.fetch_response(&mut t.host, id, &h);
+                for c in body.chunks(64 << 10) {
+                    t.page.fetch_data(&mut t.host, id, c);
+                }
+                t.page.fetch_end(&mut t.host, id, true);
+            }
+            wptserve::Outcome::NetworkError => t.page.fetch_end(&mut t.host, id, false),
+        }
+    }
+    while served.1 < t.host.sockets.len() {
+        let call = t.host.sockets[served.1].clone();
+        served.1 += 1;
+        n += 1;
+        let (socket, notices) = match call {
+            WsCall::Open { socket, url, protocols } => (socket, server.ws_open(socket, &url, &protocols)),
+            WsCall::Send { socket, binary, data } => (socket, server.ws_send(socket, binary, data)),
+            WsCall::Close { socket, code, reason } => (socket, server.ws_close(socket, code, &reason)),
+            WsCall::Abort { socket } => {
+                server.ws_abort(socket);
+                continue;
+            }
+        };
+        for notice in notices {
+            t.page.ws_notice(&mut t.host, socket, notice);
+        }
+    }
+    n
+}
+
+fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, String)]) -> (usize, usize, String) {
     let mut t = Test::scripted();
+    // Las pruebas `.https.` se cargan en un origen seguro, como en wptserve.
+    let origin = if url_path.contains(".https.") { ORIGIN.replace("http:", "https:") } else { ORIGIN.to_string() };
+    let server = wptserve::Server::new(root);
+    let mut served = (0, 0);
     // Se mide la conformidad sin la perturbacion de lecturas (que cambia algun bit menos
     // significativo, y las pruebas comparan pixeles exactos).
     if std::env::var("RSM_WPT_NOISE").is_err()
@@ -105,12 +189,29 @@ fn run_one(root: &Path, url_path: &str, html: &str, extra: &[(String, String)]) 
     {
         s.canvas_noise = false;
     }
-    t.host.disk = Some((ORIGIN.into(), root.to_path_buf()));
-    t.resource(&format!("{ORIGIN}/resources/testharnessreport.js"), "text/javascript", REPORT);
+    t.resource(&format!("{origin}/resources/testharnessreport.js"), "text/javascript", REPORT);
     for (p, body) in extra {
-        t.resource(&format!("{ORIGIN}{p}"), "text/javascript", body.as_bytes());
+        t.resource(&format!("{origin}{p}"), "text/javascript", body.as_bytes());
     }
-    t.load_as(&format!("{ORIGIN}{url_path}"), "text/html; charset=utf-8", html.as_bytes());
+    let url = format!("{origin}{url_path}");
+    let (mut h, body) = match html {
+        Some(page) => (head(&url, "text/html; charset=utf-8"), page.as_bytes().to_vec()),
+        None => {
+            // La pagina misma, con su tipo, su `.headers` y su `.sub.`, como la serviria wptserve.
+            let Ok(u) = rsm_url::Url::parse(&url) else { return (0, 0, "url invalida".into()) };
+            let r = server.respond(&wptserve::Request::get_url(&u));
+            let mut h = head(&url, r.header("Content-Type").unwrap_or("text/html"));
+            h.headers = r.headers.clone();
+            (h, r.body)
+        }
+    };
+    // Como `Test::load_as`, sin servir nada: lo que pida la pagina lo sirve `serve`.
+    h.status = 200;
+    t.host.doc_url = url.clone();
+    let script = t.script.clone();
+    t.page.load_document(&mut t.host, &h, script);
+    t.page.document_data(&mut t.host, &body);
+    t.page.document_end(&mut t.host, false);
     let done = |t: &mut Test| t.page.eval(&mut t.host, "typeof __wptStatus === 'number'").and_then(|r| r.ok()).as_deref() == Some("true");
     let finished = |t: &mut Test| t.page.eval(&mut t.host, "self.__wptDone || 0").and_then(|r| r.ok()).unwrap_or_default();
     // El plazo de la prueba no lo pone su reloj: el de la pagina corre mas que el real (cada vuelta
@@ -124,7 +225,7 @@ fn run_one(root: &Path, url_path: &str, html: &str, extra: &[(String, String)]) 
         if stop_at.is_some_and(|s| i >= s) {
             break;
         }
-        t.serve();
+        serve(&mut t, &server, &mut served);
         t.tick(if i < 100 { 10 } else { 100 });
         if i.is_multiple_of(10) {
             t.paint();
@@ -204,9 +305,9 @@ fn web_platform_tests() {
             sc.spawn(|| {
                 loop {
                     let Some((url, html, extra)) = jobs.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { return };
-                    let key = url.rsplit_once('/').map_or("", |x| x.0).trim_start_matches('/').to_string();
+                    let key = url.split('?').next().unwrap_or("").rsplit_once('/').map_or("", |x| x.0).trim_start_matches('/').to_string();
                     let started = Instant::now();
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_one(&root, &url, &html, &extra)));
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_one(&root, &url, html.as_deref(), &extra)));
                     let (p, t, st) = r.unwrap_or((0, 0, "panico".into()));
                     if verbose {
                         eprintln!("{url}: {p}/{t} {:.1} s [{st}]", started.elapsed().as_secs_f64());
