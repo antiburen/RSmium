@@ -720,3 +720,162 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
     }
     assert!(bad.is_empty(), "la capa semitransparente no oscurece el fotograma de ahora: {bad:?} (capturas en {})", o.dir.display());
 }
+
+// ---------------------------------------------------------------------------------------
+// Media Source Extensions: cambio de calidad a mitad (como YouTube)
+// ---------------------------------------------------------------------------------------
+
+/// Grises de cada calidad: la baja en franjas verticales, la alta en franjas horizontales. Un
+/// fotograma decodificado con los SPS/PPS de la otra calidad no cuadra con ninguna.
+const LOW_BANDS: [u8; 4] = [40, 90, 140, 190];
+const HIGH_BANDS: [u8; 4] = [60, 110, 160, 210];
+
+/// MP4 fragmentado de 2 s (30 fps, sin audio) con su patron de franjas.
+fn quality(width: u32, height: u32, vertical: bool) -> Vec<u8> {
+    use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rsmium-gpu-calidad-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v.mp4");
+    let mut w = MediaWriter::create_fragmented(&path).unwrap();
+    let v = w.add_h264(width, height, 30, 1_000_000).unwrap();
+    let (wu, hu) = (width as usize, height as usize);
+    let mut frame = vec![128u8; wu * hu * 3 / 2];
+    for (i, p) in frame[..wu * hu].iter_mut().enumerate() {
+        *p = if vertical { LOW_BANDS[(i % wu) * 4 / wu] } else { HIGH_BANDS[(i / wu) * 4 / hu] };
+    }
+    let dur = TICKS_PER_SECOND / 30;
+    for f in 0..60u32 {
+        w.write(v, &frame, i64::from(f) * dur, dur).unwrap();
+    }
+    w.finish().unwrap();
+    let data = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    data
+}
+
+/// Pagina que anade la calidad baja (0-2 s) y, por delante, la alta (2-4 s) con otro segmento de
+/// inicializacion, y mira cada fotograma que se ve (al empezar, reproduciendo y tras saltar).
+const QUALITY_PAGE: &str = "<!doctype html><body style='margin:0'><video muted width=640 height=360></video><script>
+const LA = [40, 90, 140, 190], LB = [60, 110, 160, 210], XS = [4, 12, 20, 28], YS = [2, 7, 11, 16];
+const lv = y => ((y - 16) * 298 + 128) >> 8;
+const v = document.querySelector('video'), c = document.createElement('canvas'); c.width = 32; c.height = 18;
+const g = c.getContext('2d', { willReadFrequently: true });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const when = n => new Promise(r => v.addEventListener(n, r, { once: true }));
+function kind() {
+  g.drawImage(v, 0, 0, 32, 18); const d = g.getImageData(0, 0, 32, 18).data; let a = true, b = true; const px = [];
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+    const y = d[(YS[j] * 32 + XS[i]) * 4 + 1]; px.push(y);
+    if (Math.abs(y - lv(LA[i])) > 14) a = false;
+    if (Math.abs(y - lv(LB[j])) > 14) b = false;
+  }
+  // Sin pixeles: el fotograma aun no se puede leer (en la GPU tarda un poco mas que en verse).
+  return a ? 'a' : b ? 'b' : px.every(y => y == 0) ? 'n' : 'x' + px.join('.');
+}
+(async () => {
+  const bad = [], seen = new Set();
+  const look = () => { if (v.readyState < 2) return; const k = kind(); if (k == 'n') return; seen.add(k[0]); if (k[0] == 'x' && bad.length < 6) bad.push(v.currentTime.toFixed(2) + ':' + k); };
+  try {
+    const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+    await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+    const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"');
+    const add = async (u, off) => { sb.timestampOffset = off; sb.appendBuffer(await (await fetch(u)).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); };
+    await add('/baja.mp4', 0); await add('/alta.mp4', 2); ms.endOfStream();
+    let first = 'n';
+    for (const end = performance.now() + 20000; first == 'n' && performance.now() < end; await sleep(20)) if (v.readyState >= 2) first = kind();
+    look();
+    const iv = setInterval(look, 30); await v.play(); await when('ended'); clearInterval(iv);
+    const at = async (t, want) => {
+      v.currentTime = t; await when('seeked'); const end = performance.now() + 20000; let k;
+      do { await sleep(40); k = kind(); if (k[0] == 'x' && bad.length < 6) bad.push('salto ' + t + ':' + k); } while (k != want && performance.now() < end);
+      return k;
+    };
+    const s3 = await at(3, 'b'), s1 = await at(1, 'a'), s35 = await at(3.5, 'b');
+    document.title = 'mse: inicio ' + first + ' vistos ' + [...seen].sort().join('') + ' saltos ' + s3 + s1 + s35 + ' malos ' + bad.join(',') + ' fin';
+  } catch (e) { document.title = 'mse: excepcion ' + e; }
+})();
+</script></body>";
+
+/// Servidor de [`mse_quality_switch_decodes_each_part_with_its_own_parameters`].
+fn quality_server(low: Vec<u8>, high: Vec<u8>) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let files = std::sync::Arc::new((low, high));
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let files = files.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let (ct, body): (&str, &[u8]) = match req.split_whitespace().nth(1).unwrap_or("/") {
+                    "/baja.mp4" => ("video/mp4", &files.0),
+                    "/alta.mp4" => ("video/mp4", &files.1),
+                    _ => ("text/html; charset=utf-8", QUALITY_PAGE.as_bytes()),
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body));
+            });
+        }
+    });
+    port
+}
+
+/// YouTube empieza en una calidad y, mientras reproduce, anade por delante otra con su propio
+/// segmento de inicializacion (otro tamano y otros SPS/PPS). Cada fotograma se decodifica con
+/// los parametros de su calidad: nada de imagen rota ni al empezar, ni al pasar de una a otra, ni
+/// tras saltar adelante y atras por las dos. Con el proceso de GPU (DXVA) y sin el.
+#[test]
+fn mse_quality_switch_decodes_each_part_with_its_own_parameters() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = quality_server(quality(320, 180, true), quality(640, 360, false));
+    let mut failed = Vec::new();
+    for no_gpu in [false, true] {
+        let tag = if no_gpu { "calidad-sin-gpu" } else { "calidad" };
+        let wait_gpu = if no_gpu { "" } else { "esperar_gpu\n" };
+        let script = format!("{wait_gpu}navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n");
+        let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::remove_file(dir.join("titulos.txt"));
+        std::fs::write(dir.join("guion.txt"), script).unwrap();
+        let opts = Options {
+            profile_dir: Some(dir.join("perfil")),
+            custom_profile: true,
+            test_script: Some(dir.join("guion.txt")),
+            window_size: Some((900, 600)),
+            no_gpu,
+            child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+            urls: vec!["rsm://ajustes/".into()],
+            ..Options::default()
+        };
+        let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+        let t = Instant::now();
+        let code = rsmium::app::run(opts, Instant::now());
+        let o = Outcome { dir, code, elapsed: t.elapsed() };
+        drop(_g);
+        let title = std::fs::read_to_string(o.dir.join("titulos.txt")).unwrap_or_default();
+        println!("{tag}: {title} {:?}", o.reports());
+        // El titulo junta los espacios: sin fotogramas malos, «malos fin».
+        if o.code != 0 || !title.starts_with("mse: inicio a vistos ab saltos bab malos fin") {
+            failed.push(format!("{tag} ({}): {title}", o.code));
+        }
+        // Con GPU de hardware, las dos calidades pasan por el proceso de GPU.
+        let r = o.reports();
+        if !no_gpu && hardware().is_some() && !r.first().is_some_and(|r| r.contains("videos_gpu 1") && counters(r)[1] > 100) {
+            failed.push(format!("{tag}: no se decodifico en la GPU: {r:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "cada calidad con sus parametros: {failed:#?}");
+}

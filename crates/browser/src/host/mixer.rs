@@ -26,6 +26,10 @@ const RESUME_SECONDS: f64 = 0.2;
 const QUIET: Duration = Duration::from_secs(2);
 /// Espera antes de volver a intentar abrir un dispositivo que fallo.
 const RETRY: Duration = Duration::from_secs(5);
+/// Lo que avanza el reloj de pared en un paso como mucho. Un hilo que se retrasa (equipo
+/// cargado) no frena el video: el reloj recupera todo el tiempo real. Solo una parada mucho
+/// mayor (el equipo suspendido) no se cuenta entera, para no saltar de golpe todo ese tramo.
+const MAX_STEP: f64 = 5.0;
 
 /// Lo que el reloj cuenta hacia fuera.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,6 +85,40 @@ struct Voice {
 }
 
 impl Voice {
+    fn new(control: Arc<Shm>, ring: Shm, now: Instant) -> Option<Voice> {
+        let ring = RingReader::new(ring)?;
+        Some(Voice {
+            control: Control(control),
+            ring,
+            has_audio: false,
+            has_video: false,
+            hidden: false,
+            begun: false,
+            playing: false,
+            seeking: false,
+            starved: false,
+            rate: 1.0,
+            volume: 1.0,
+            muted: false,
+            tab_muted: false,
+            clock: 0.0,
+            fed: 0.0,
+            sample_rate: 48_000,
+            sink: Sink::Closed,
+            started: false,
+            gain: 0.0,
+            resampler: Resampler::default(),
+            input: Vec::new(),
+            last: now,
+            heard: None,
+            audible: false,
+            retry: None,
+            device_energy: 0.0,
+            total_energy: 0.0,
+            total_samples: 0,
+        })
+    }
+
     fn gain(&self) -> f32 {
         // El volumen de la pagina es lineal, como en los demas navegadores.
         if self.muted || self.tab_muted { 0.0 } else { self.volume }
@@ -135,7 +173,7 @@ impl Voice {
 
     /// Avanza hasta `now`. Devuelve si cambio el estado de datos.
     fn tick(&mut self, null_audio: bool, now: Instant) -> Option<bool> {
-        let dt = now.saturating_duration_since(self.last).as_secs_f64().min(0.25);
+        let dt = now.saturating_duration_since(self.last).as_secs_f64().min(MAX_STEP);
         self.last = now;
         // Tambien en pausa: un tramo nuevo libera en el anillo lo que ya no va a sonar, y sin
         // eso el proceso de medios no tiene donde escribir lo que sigue al salto.
@@ -301,38 +339,7 @@ impl Mixer {
 
     /// Anade un reproductor. El hilo se arranca con el primero.
     pub fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool {
-        let Some(ring) = RingReader::new(ring) else { return false };
-        let now = Instant::now();
-        let v = Voice {
-            control: Control(control),
-            ring,
-            has_audio: false,
-            has_video: false,
-            hidden: false,
-            begun: false,
-            playing: false,
-            seeking: false,
-            starved: false,
-            rate: 1.0,
-            volume: 1.0,
-            muted: false,
-            tab_muted: false,
-            clock: 0.0,
-            fed: 0.0,
-            sample_rate: 48_000,
-            sink: Sink::Closed,
-            started: false,
-            gain: 0.0,
-            resampler: Resampler::default(),
-            input: Vec::new(),
-            last: now,
-            heard: None,
-            audible: false,
-            retry: None,
-            device_energy: 0.0,
-            total_energy: 0.0,
-            total_samples: 0,
-        };
+        let Some(v) = Voice::new(control, ring, Instant::now()) else { return false };
         let mut g = self.inner.lock();
         let first = g.is_empty();
         g.insert(player, v);
@@ -343,6 +350,7 @@ impl Mixer {
         }
         true
     }
+
 
     fn with(&self, player: u32, f: impl FnOnce(&mut Voice)) {
         if let Some(v) = self.inner.lock().get_mut(&player) {
@@ -470,3 +478,28 @@ fn run(weak: &std::sync::Weak<Inner>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsm_media::shared::{CONTROL_LEN, ring_len};
+    use rsm_sys::ipc::SharedMemory;
+
+    /// Un video sin audio sigue al reloj de pared aunque el hilo del reloj se retrase: con pasos
+    /// de 700 ms (equipo cargado) avanza lo mismo que con pasos de 10 ms.
+    #[test]
+    fn a_late_clock_thread_does_not_slow_down_a_silent_video() {
+        let t0 = Instant::now();
+        let shm = |len| Shm(SharedMemory::create(len).unwrap());
+        let mut v = Voice::new(Arc::new(shm(CONTROL_LEN)), shm(ring_len(4800)), t0).unwrap();
+        (v.has_video, v.playing) = (true, true);
+        for i in 1..=10u32 {
+            v.tick(true, t0 + Duration::from_millis(700) * i);
+        }
+        assert!((v.clock - 7.0).abs() < 1e-6, "reloj {} tras 7 s de pared", v.clock);
+        // Una parada enorme (suspension) no salta todo el tramo.
+        v.tick(true, t0 + Duration::from_secs(3600));
+        assert!(v.clock < 7.0 + MAX_STEP + 1e-6, "reloj {}", v.clock);
+    }
+}
+
