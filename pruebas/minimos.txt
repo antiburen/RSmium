@@ -20,5 +20,5 @@ codec-vp9 vectores 303
 # comprobaciones superadas y archivos sin fallos.
 webgl-khronos comprobaciones 71883
 webgl-khronos archivos 622
-webgl2-khronos comprobaciones 235384
-webgl2-khronos archivos 726
+webgl2-khronos comprobaciones 235644
+webgl2-khronos archivos 736

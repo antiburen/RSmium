@@ -23,29 +23,15 @@ pub(crate) struct Extra {
     pub query_results: HashMap<u32, (u64, u32)>,
     /// Hubo un dibujo desde el ultimo `beginQuery`.
     pub drew: bool,
-    pub tf: HashSet<u32>,
-    pub tf_bound: u32,
-    /// Programa -> (varyings, modo) de `transformFeedbackVaryings`.
-    pub tf_varyings: HashMap<u32, (Vec<String>, u32)>,
+    /// Buffers borrados que sigue teniendo un objeto de retroalimentacion: serie -> id.
+    pub zombies: HashMap<u64, u32>,
 }
 
 impl Extra {
     pub fn forget(&mut self, kind: GlKind, id: u32) {
-        match kind {
-            GlKind::Sync => {
-                self.syncs.remove(&id);
-            }
-            GlKind::TransformFeedback => {
-                self.tf.remove(&id);
-                if self.tf_bound == id {
-                    self.tf_bound = 0;
-                }
-            }
-            _ => {}
+        if kind == GlKind::Sync {
+            self.syncs.remove(&id);
         }
-    }
-    pub fn tf_mode(&self, program: u32) -> u32 {
-        self.tf_varyings.get(&program).map_or(INTERLEAVED_ATTRIBS, |x| x.1)
     }
 }
 
@@ -127,18 +113,13 @@ fn constants32(rt: &mut Runtime, class: rsm_js::ClassId, list: &[(&str, u32)]) -
     Ok(())
 }
 
-/// Objeto de una clase de WebGL 2 que solo existe en el renderer (sincronizacion, retroalimentacion).
+/// Sincronizacion: solo existe en el renderer.
 fn create_local(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: GlKind) -> HostResult {
     let d = this(cx, rt, call)?;
     let id = with(cx, d, |g| if g.lost { None } else { g.alloc() }).flatten();
     let Some(id) = id else { return Ok(Value::NULL) };
-    with(cx, d, |g| match kind {
-        GlKind::Sync => {
-            g.x2.syncs.insert(id, g.x2.tasks);
-        }
-        _ => {
-            g.x2.tf.insert(id);
-        }
+    with(cx, d, |g| {
+        g.x2.syncs.insert(id, g.x2.tasks);
     });
     new_wrapper(cx, rt, d, kind, id)
 }
@@ -342,7 +323,7 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
     }
     let data: Option<Vec<u8>> = if src.as_number().is_some() && !short {
         // Desde el buffer de pixeles enlazado, a partir del desplazamiento.
-        if !pbo {
+        if !pbo || tf_conflict(cx, d, PIXEL_UNPACK_BUFFER) {
             return err(cx, d, GlError::InvalidOperation);
         }
         let off = a_i64(cx, rt, call, src_i)?;
@@ -591,7 +572,7 @@ fn read_pixels2(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let pbo_off = if dst.as_number().is_some() { Some(a_i64(cx, rt, call, 6)?) } else { None };
     let view = match pbo_off {
         Some(off) => {
-            if !pbo {
+            if !pbo || tf_conflict(cx, d, PIXEL_PACK_BUFFER) {
                 return err(cx, d, GlError::InvalidOperation);
             }
             if off < 0 {
@@ -721,7 +702,7 @@ fn read_pixels2(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn obj_by_serial(g: &GlCtx, kind: GlKind, serial: Option<u64>) -> Out {
     let Some(serial) = serial else { return Out::Null };
     let id = match kind {
-        GlKind::Buffer => g.st.buffers.iter().find(|(_, b)| b.borrow().track.serial == serial).map(|x| *x.0),
+        GlKind::Buffer => g.st.buffers.iter().find(|(_, b)| b.borrow().track.serial == serial).map(|x| *x.0).or_else(|| g.x2.zombies.get(&serial).copied()),
         GlKind::Texture => g.st.textures.iter().find(|(_, b)| b.borrow().track.serial == serial).map(|x| *x.0),
         GlKind::Framebuffer => g.st.framebuffers.iter().find(|(_, b)| b.borrow().track.serial == serial).map(|x| *x.0),
         GlKind::Sampler => g.st.v2.samplers.iter().find(|(_, b)| b.borrow().track.serial == serial).map(|x| *x.0),
@@ -777,14 +758,12 @@ pub(super) fn parameter2(g: &mut GlCtx, p: u32) -> Option<Out> {
         PIXEL_UNPACK_BUFFER_BINDING => buf(PIXEL_UNPACK_BUFFER),
         UNIFORM_BUFFER_BINDING => buf(UNIFORM_BUFFER),
         TRANSFORM_FEEDBACK_BUFFER_BINDING => buf(TRANSFORM_FEEDBACK_BUFFER),
-        TRANSFORM_FEEDBACK_BINDING => {
-            if g.x2.tf_bound == 0 {
-                Out::Null
-            } else {
-                Out::Obj(GlKind::TransformFeedback, g.x2.tf_bound)
-            }
-        }
-        TRANSFORM_FEEDBACK_ACTIVE | TRANSFORM_FEEDBACK_PAUSED => Out::Bool(false),
+        TRANSFORM_FEEDBACK_BINDING => match s.v2.tfs.iter().find(|(_, t)| Rc::ptr_eq(t, &s.v2.tf)) {
+            Some((id, _)) => Out::Obj(GlKind::TransformFeedback, *id),
+            None => Out::Null,
+        },
+        TRANSFORM_FEEDBACK_ACTIVE => Out::Bool(s.v2.tf.borrow().active),
+        TRANSFORM_FEEDBACK_PAUSED => Out::Bool(s.v2.tf.borrow().paused),
         VERTEX_ARRAY_BINDING => obj_by_serial(g, GlKind::VertexArray, s.vao.as_ref().and_then(|v| v.borrow().track.as_ref().map(|t| t.serial))),
         DRAW_FRAMEBUFFER_BINDING => obj_by_serial(g, GlKind::Framebuffer, s.framebuffer.as_ref().map(|f| f.borrow().track.serial)),
         READ_FRAMEBUFFER_BINDING => obj_by_serial(g, GlKind::Framebuffer, s.read_framebuffer.as_ref().map(|f| f.borrow().track.serial)),
@@ -884,13 +863,14 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let target = a_u32(cx, rt, call, 0)?;
             with(cx, d, |g| {
                 let slot = if target == TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN { target } else { ANY_SAMPLES_PASSED };
-                let q = g.st.v2.active_queries.get(&slot).map(|q| q.borrow().track.serial);
-                let id = q.and_then(|s| g.st.v2.queries.iter().find(|(_, x)| x.borrow().track.serial == s).map(|x| *x.0));
+                let q = g.st.v2.active_queries.get(&slot).map(|q| (q.borrow().track.serial, q.borrow().prims));
+                let id = q.and_then(|(s, _)| g.st.v2.queries.iter().find(|(_, x)| x.borrow().track.serial == s).map(|x| *x.0));
                 if !g.lost
                     && g.call(Cmd::V2(Cmd2::EndQuery(target))).is_ok()
                     && let Some(id) = id
                 {
-                    let v = if target == TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN { 0 } else { g.x2.drew as u32 };
+                    let prims = q.map_or(0, |x| x.1.min(u32::MAX as u64) as u32);
+                    let v = if target == TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN { prims } else { g.x2.drew as u32 };
                     g.x2.query_results.insert(id, (g.x2.tasks, v));
                 }
             });
@@ -1070,8 +1050,8 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             .unwrap_or(Out::Null);
             out(cx, rt, d, o)
         })
-        // Retroalimentacion de transformaciones: los objetos existen pero no se puede activar.
-        .method("createTransformFeedback", 0, |cx, rt, call| create_local(cx, rt, call, GlKind::TransformFeedback))
+        // Retroalimentacion de transformaciones.
+        .method("createTransformFeedback", 0, |cx, rt, call| create(cx, rt, call, GlKind::TransformFeedback))
         .method("deleteTransformFeedback", 1, |cx, rt, call| delete(cx, rt, call, GlKind::TransformFeedback, "deleteTransformFeedback"))
         .method("isTransformFeedback", 1, |cx, rt, call| is_obj(cx, rt, call, GlKind::TransformFeedback, "isTransformFeedback"))
         .method("bindTransformFeedback", 2, |cx, rt, call| {
@@ -1083,11 +1063,8 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 return err(cx, d, GlError::InvalidEnum);
             }
             with(cx, d, |g| {
-                if !g.lost {
-                    g.x2.tf_bound = id;
-                    if id != 0 {
-                        g.ever_bound.insert((GlKind::TransformFeedback, id));
-                    }
+                if !g.lost && g.call(Cmd::V2(Cmd2::BindTransformFeedback(id))).is_ok() && id != 0 {
+                    g.ever_bound.insert((GlKind::TransformFeedback, id));
                 }
             });
             UNDEF
@@ -1096,22 +1073,23 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let d = this(cx, rt, call)?;
             v2need(cx, rt, call, 1, "beginTransformFeedback")?;
             let mode = a_u32(cx, rt, call, 0)?;
-            if !matches!(mode, POINTS | LINES | TRIANGLES) {
-                return err(cx, d, GlError::InvalidEnum);
-            }
-            err(cx, d, GlError::InvalidOperation)
+            run(cx, d, Cmd::V2(Cmd2::BeginTransformFeedback(mode)));
+            UNDEF
         })
         .method("endTransformFeedback", 0, |cx, rt, call| {
             let d = this(cx, rt, call)?;
-            err(cx, d, GlError::InvalidOperation)
+            run(cx, d, Cmd::V2(Cmd2::EndTransformFeedback));
+            UNDEF
         })
         .method("pauseTransformFeedback", 0, |cx, rt, call| {
             let d = this(cx, rt, call)?;
-            err(cx, d, GlError::InvalidOperation)
+            run(cx, d, Cmd::V2(Cmd2::PauseTransformFeedback));
+            UNDEF
         })
         .method("resumeTransformFeedback", 0, |cx, rt, call| {
             let d = this(cx, rt, call)?;
-            err(cx, d, GlError::InvalidOperation)
+            run(cx, d, Cmd::V2(Cmd2::ResumeTransformFeedback));
+            UNDEF
         })
         .method("transformFeedbackVaryings", 3, |cx, rt, call| {
             let d = this(cx, rt, call)?;
@@ -1119,7 +1097,7 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let Some(p) = program_arg(cx, rt, call, d, "transformFeedbackVaryings")? else { return UNDEF };
             let list = call.arg(1);
             let lv = get(cx, rt, list, "length")?;
-            let n = to_u32(cx, rt, lv)?.min(64);
+            let n = to_u32(cx, rt, lv)?.min(rsm_webgl::gl::cmd2::MAX_TF_NAMES as u32);
             let mut names = Vec::new();
             for i in 0..n {
                 let v = get(cx, rt, list, &i.to_string())?;
@@ -1132,15 +1110,29 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if mode == SEPARATE_ATTRIBS && names.len() > 4 {
                 return err(cx, d, GlError::InvalidValue);
             }
-            with(cx, d, |g| g.x2.tf_varyings.insert(p, (names, mode)));
+            run(cx, d, Cmd::V2(Cmd2::TransformFeedbackVaryings { program: p, names, separate: mode == SEPARATE_ATTRIBS }));
             UNDEF
         })
         .method("getTransformFeedbackVarying", 2, |cx, rt, call| {
             let d = this(cx, rt, call)?;
             v2need(cx, rt, call, 2, "getTransformFeedbackVarying")?;
-            program_arg(cx, rt, call, d, "getTransformFeedbackVarying")?;
-            err(cx, d, GlError::InvalidValue)?;
-            Ok(Value::NULL)
+            let Some(p) = program_arg(cx, rt, call, d, "getTransformFeedbackVarying")? else { return Ok(Value::NULL) };
+            let index = a_u32(cx, rt, call, 1)?;
+            let r = with(cx, d, |g| {
+                if g.lost {
+                    return None;
+                }
+                let l = g.st.programs.get(&p).and_then(|x| x.borrow().linked.clone());
+                let v = l.and_then(|l| l.borrow().prog.tf.get(index as usize).map(|t| (t.name.clone(), t.size as i32, super::gl_type(t.ty))));
+                if v.is_none() {
+                    g.set_error(GlError::InvalidValue);
+                }
+                v
+            })
+            .flatten();
+            let Some(info) = r else { return Ok(Value::NULL) };
+            let c = cx.c().get("WebGLActiveInfo");
+            cx.new_obj(rt, c, ObjData::GlInfo(Box::new(info)))
         })
         // Objetos de matrices de vertices.
         .method("createVertexArray", 0, |cx, rt, call| create(cx, rt, call, GlKind::VertexArray))
@@ -1183,8 +1175,10 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     return Out::Null;
                 }
                 let list = match target {
-                    UNIFORM_BUFFER_BINDING | UNIFORM_BUFFER_START | UNIFORM_BUFFER_SIZE => &g.st.v2.uniform_bindings,
-                    TRANSFORM_FEEDBACK_BUFFER_BINDING | TRANSFORM_FEEDBACK_BUFFER_START | TRANSFORM_FEEDBACK_BUFFER_SIZE => &g.st.v2.tf_bindings,
+                    UNIFORM_BUFFER_BINDING | UNIFORM_BUFFER_START | UNIFORM_BUFFER_SIZE => g.st.v2.uniform_bindings.clone(),
+                    TRANSFORM_FEEDBACK_BUFFER_BINDING | TRANSFORM_FEEDBACK_BUFFER_START | TRANSFORM_FEEDBACK_BUFFER_SIZE => {
+                        g.st.v2.tf.borrow().bindings.clone()
+                    }
                     _ => {
                         g.set_error(GlError::InvalidEnum);
                         return Out::Null;
@@ -1750,6 +1744,11 @@ fn tex_storage(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool) -> HostR
     UNDEF
 }
 
+/// El buffer del destino generico `target` esta tambien en la retroalimentacion enlazada.
+fn tf_conflict(cx: &Cx, d: u64, target: u32) -> bool {
+    with(cx, d, |g| g.st.v2.bound.get(&target).is_some_and(|b| g.st.tf_conflict(b))).unwrap_or(false)
+}
+
 fn get_buffer_sub_data(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this(cx, rt, call)?;
     v2need(cx, rt, call, 3, "getBufferSubData")?;
@@ -1779,6 +1778,11 @@ fn get_buffer_sub_data(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
                 return None;
             }
         };
+        // Buffer tambien en la retroalimentacion enlazada, o en el que se esta capturando.
+        if g.st.tf_conflict(&b) || g.st.tf_writing(&b) {
+            g.set_error(GlError::InvalidOperation);
+            return None;
+        }
         let (serial, size) = (b.borrow().track.serial, b.borrow().size as u64);
         if src_off as u64 + bytes as u64 > size {
             g.set_error(GlError::InvalidValue);

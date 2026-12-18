@@ -247,6 +247,14 @@ fn every_v2_command_round_trips() {
         Cmd2::DeleteQuery(1),
         Cmd2::BeginQuery(ANY_SAMPLES_PASSED, 1),
         Cmd2::EndQuery(ANY_SAMPLES_PASSED),
+        Cmd2::CreateTransformFeedback(4),
+        Cmd2::DeleteTransformFeedback(4),
+        Cmd2::BindTransformFeedback(0),
+        Cmd2::TransformFeedbackVaryings { program: 2, names: vec!["a".into(), "gl_Position".into()], separate: true },
+        Cmd2::BeginTransformFeedback(POINTS),
+        Cmd2::EndTransformFeedback,
+        Cmd2::PauseTransformFeedback,
+        Cmd2::ResumeTransformFeedback,
     ];
     let mut bytes = Vec::new();
     for c in &all {
@@ -257,4 +265,124 @@ fn every_v2_command_round_trips() {
     // Una orden de WebGL 2 desconocida o cortada es un flujo mal formado.
     assert!(decode_all(&[77, 200]).is_err());
     assert!(decode_all(&[77, 0, 1, 2]).is_err());
+    // `transformFeedbackVaryings` con demasiados nombres: mal formada.
+    let mut many = vec![77, 26];
+    many.extend_from_slice(&1u32.to_le_bytes());
+    many.extend_from_slice(&66u32.to_le_bytes());
+    assert!(decode_all(&many).is_err());
+}
+
+/// Programa con `out vec4 v` (y `n` sin usar) que captura `names`.
+fn tf_program(s: &mut State, id: u32, names: &[&str], separate: bool) {
+    let vs = "#version 300 es\nlayout(location = 0) in vec4 a;\nout vec4 v;\nout vec2 n;\nvoid main() { v = a; n = a.xy; gl_Position = a; }";
+    let fs = "#version 300 es\nprecision mediump float;\nin vec4 v;\nout vec4 o;\nvoid main() { o = v; }";
+    ok(s, Cmd::CreateShader(id + 1, VERTEX_SHADER));
+    ok(s, Cmd::ShaderSource(id + 1, vs.into()));
+    ok(s, Cmd::CompileShader(id + 1));
+    ok(s, Cmd::CreateShader(id + 2, FRAGMENT_SHADER));
+    ok(s, Cmd::ShaderSource(id + 2, fs.into()));
+    ok(s, Cmd::CompileShader(id + 2));
+    ok(s, Cmd::CreateProgram(id));
+    ok(s, Cmd::AttachShader(id, id + 1));
+    ok(s, Cmd::AttachShader(id, id + 2));
+    let names = names.iter().map(|n| n.to_string()).collect();
+    ok(s, Cmd::V2(Cmd2::TransformFeedbackVaryings { program: id, names, separate }));
+    ok(s, Cmd::LinkProgram(id));
+}
+
+fn linked(s: &State, id: u32) -> bool {
+    s.programs[&id].borrow().link_status
+}
+
+#[test]
+fn transform_feedback_link_rules() {
+    let mut s = v2();
+    tf_program(&mut s, 10, &["v", "n", "gl_Position"], false);
+    assert!(linked(&s, 10));
+    let l = s.programs[&10].borrow().linked.clone().unwrap();
+    assert_eq!(l.borrow().prog.tf.iter().map(|t| t.components).collect::<Vec<_>>(), vec![4, 2, 4]);
+    // Inexistente, repetido, subindice de algo que no es matriz, y una mat4 en separado.
+    for (id, names) in [(20, vec!["nada"]), (30, vec!["v", "v"]), (40, vec!["v[0]"]), (50, vec!["gl_Bogus"])] {
+        tf_program(&mut s, id, &names, false);
+        assert!(!linked(&s, id), "{names:?}");
+    }
+    // Mas de 4 salidas en separado: INVALID_VALUE sin cambiar nada.
+    ok(&mut s, Cmd::CreateProgram(60));
+    let five = (0..5).map(|i| format!("x{i}")).collect();
+    assert_eq!(err(&mut s, Cmd::V2(Cmd2::TransformFeedbackVaryings { program: 60, names: five, separate: true })), GlError::InvalidValue);
+}
+
+#[test]
+fn transform_feedback_begin_draw_and_end() {
+    let mut s = v2();
+    tf_program(&mut s, 10, &["v"], false);
+    ok(&mut s, Cmd::UseProgram(10));
+    ok(&mut s, Cmd::CreateBuffer(1));
+    ok(&mut s, Cmd::BindBuffer(ARRAY_BUFFER, 1));
+    ok(&mut s, Cmd::BufferData { target: ARRAY_BUFFER, size: 64, data: None, usage: STATIC_DRAW });
+    ok(&mut s, Cmd::EnableVertexAttribArray(0));
+    ok(&mut s, Cmd::VertexAttribPointer { index: 0, size: 4, ty: FLOAT, normalized: false, stride: 0, offset: 0 });
+    ok(&mut s, Cmd::BindBuffer(ARRAY_BUFFER, 0));
+    // Sin buffer en el enlace 0 no empieza; con un modo raro, INVALID_ENUM.
+    assert_eq!(err(&mut s, Cmd::V2(Cmd2::BeginTransformFeedback(POINTS))), GlError::InvalidOperation);
+    assert_eq!(err(&mut s, Cmd::V2(Cmd2::BeginTransformFeedback(TRIANGLE_STRIP))), GlError::InvalidEnum);
+    ok(&mut s, Cmd::CreateBuffer(2));
+    ok(&mut s, Cmd::V2(Cmd2::BindBufferRange { target: TRANSFORM_FEEDBACK_BUFFER, index: 0, buffer: 2, offset: 0, size: -1 }));
+    ok(&mut s, Cmd::BufferData { target: TRANSFORM_FEEDBACK_BUFFER, size: 48, data: None, usage: STATIC_READ });
+    // El mismo buffer en dos enlaces: no empieza.
+    ok(&mut s, Cmd::V2(Cmd2::BindBufferRange { target: TRANSFORM_FEEDBACK_BUFFER, index: 1, buffer: 2, offset: 0, size: -1 }));
+    assert_eq!(err(&mut s, Cmd::V2(Cmd2::BeginTransformFeedback(POINTS))), GlError::InvalidOperation);
+    ok(&mut s, Cmd::V2(Cmd2::BindBufferRange { target: TRANSFORM_FEEDBACK_BUFFER, index: 1, buffer: 0, offset: 0, size: -1 }));
+    ok(&mut s, Cmd::BindBuffer(TRANSFORM_FEEDBACK_BUFFER, 0));
+    ok(&mut s, Cmd::V2(Cmd2::BeginTransformFeedback(POINTS)));
+    // Mientras captura: otro modo, indices, otro programa o cambiar enlaces, no.
+    assert_eq!(err(&mut s, Cmd::DrawArrays { mode: LINES, first: 0, count: 2, instances: 1 }), GlError::InvalidOperation);
+    assert_eq!(err(&mut s, Cmd::UseProgram(0)), GlError::InvalidOperation);
+    assert_eq!(err(&mut s, Cmd::LinkProgram(10)), GlError::InvalidOperation);
+    assert_eq!(
+        err(&mut s, Cmd::V2(Cmd2::BindBufferRange { target: TRANSFORM_FEEDBACK_BUFFER, index: 0, buffer: 2, offset: 0, size: -1 })),
+        GlError::InvalidOperation
+    );
+    // 48 bytes = 3 vertices de 16: el primero cabe, el siguiente que se pasa no.
+    let d = s.apply(&Cmd::DrawArrays { mode: POINTS, first: 0, count: 2, instances: 1 }).unwrap().unwrap();
+    assert_eq!(d.tf.map(|t| (t.vertices, t.offsets[0])), Some((2, 0)));
+    assert_eq!(err(&mut s, Cmd::DrawArrays { mode: POINTS, first: 0, count: 2, instances: 1 }), GlError::InvalidOperation);
+    let d = s.apply(&Cmd::DrawArrays { mode: POINTS, first: 0, count: 1, instances: 1 }).unwrap().unwrap();
+    assert_eq!(d.tf.map(|t| (t.vertices, t.offsets[0])), Some((1, 32)));
+    // En pausa se puede cambiar de programa, pero no reanudar con otro.
+    ok(&mut s, Cmd::V2(Cmd2::PauseTransformFeedback));
+    ok(&mut s, Cmd::UseProgram(0));
+    assert_eq!(err(&mut s, Cmd::V2(Cmd2::ResumeTransformFeedback)), GlError::InvalidOperation);
+    ok(&mut s, Cmd::UseProgram(10));
+    ok(&mut s, Cmd::V2(Cmd2::ResumeTransformFeedback));
+    ok(&mut s, Cmd::V2(Cmd2::EndTransformFeedback));
+    assert_eq!(err(&mut s, Cmd::V2(Cmd2::EndTransformFeedback)), GlError::InvalidOperation);
+    ok(&mut s, Cmd::LinkProgram(10));
+}
+
+#[test]
+fn transform_feedback_objects_and_shared_buffers() {
+    let mut s = v2();
+    ok(&mut s, Cmd::CreateBuffer(2));
+    ok(&mut s, Cmd::BindBuffer(TRANSFORM_FEEDBACK_BUFFER, 2));
+    ok(&mut s, Cmd::BufferData { target: TRANSFORM_FEEDBACK_BUFFER, size: 16, data: None, usage: STATIC_DRAW });
+    ok(&mut s, Cmd::V2(Cmd2::CreateTransformFeedback(5)));
+    ok(&mut s, Cmd::V2(Cmd2::BindTransformFeedback(5)));
+    ok(&mut s, Cmd::V2(Cmd2::BindBufferRange { target: TRANSFORM_FEEDBACK_BUFFER, index: 0, buffer: 2, offset: 0, size: -1 }));
+    // Tambien en otro enlace (copia): no se puede escribir por ninguno de los dos.
+    ok(&mut s, Cmd::BindBuffer(COPY_WRITE_BUFFER, 2));
+    assert_eq!(err(&mut s, Cmd::BufferData { target: COPY_WRITE_BUFFER, size: 16, data: None, usage: STATIC_DRAW }), GlError::InvalidOperation);
+    assert_eq!(err(&mut s, Cmd::BufferSubData { target: TRANSFORM_FEEDBACK_BUFFER, offset: 0, data: vec![1] }), GlError::InvalidOperation);
+    // Con el objeto de por defecto enlazado, si.
+    ok(&mut s, Cmd::V2(Cmd2::BindTransformFeedback(0)));
+    ok(&mut s, Cmd::BufferSubData { target: COPY_WRITE_BUFFER, offset: 0, data: vec![1] });
+    // Los enlaces son del objeto: el de por defecto no tiene ninguno.
+    assert!(s.v2.tf.borrow().bindings.iter().all(Option::is_none));
+    // Borrar el buffer no lo quita del objeto no enlazado.
+    ok(&mut s, Cmd::DeleteBuffer(2));
+    ok(&mut s, Cmd::V2(Cmd2::BindTransformFeedback(5)));
+    assert!(s.v2.tf.borrow().bindings[0].is_some());
+    ok(&mut s, Cmd::V2(Cmd2::DeleteTransformFeedback(5)));
+    assert!(s.v2.tf.borrow().bindings[0].is_none(), "se vuelve al de por defecto");
+    assert_eq!(err(&mut s, Cmd::V2(Cmd2::BindTransformFeedback(5))), GlError::InvalidOperation);
 }

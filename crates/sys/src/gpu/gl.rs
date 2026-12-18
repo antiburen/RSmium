@@ -117,6 +117,9 @@ const D3D11_BIND_INDEX_BUFFER: u32 = 0x2;
 const D3D11_BIND_CONSTANT_BUFFER: u32 = 0x4;
 const D3D11_BIND_SHADER_RESOURCE: u32 = 0x8;
 const D3D11_BIND_RENDER_TARGET: u32 = 0x20;
+const D3D11_BIND_STREAM_OUTPUT: u32 = 0x10;
+/// `RasterizedStream` sin rasterizar nada (`D3D11_SO_NO_RASTERIZED_STREAM`).
+const SO_NO_RASTERIZED_STREAM: u32 = 0xffff_ffff;
 const D3D11_BIND_DEPTH_STENCIL: u32 = 0x40;
 const D3D11_CPU_ACCESS_READ: u32 = 0x20000;
 const D3D11_RESOURCE_MISC_GENERATE_MIPS: u32 = 0x1;
@@ -519,6 +522,8 @@ pub enum BufferKind {
     Vertex,
     Index,
     Constant,
+    /// Destino de la salida de flujo (retroalimentacion de transformaciones).
+    StreamOut,
 }
 
 pub struct Buffer {
@@ -606,6 +611,27 @@ pub struct VertexShader {
     code: Vec<u8>,
 }
 pub struct PixelShader(ComPtr);
+/// Sombreador de geometria nulo que saca a buffers lo que sale del de vertices.
+pub struct StreamOutShader(ComPtr);
+
+/// Trozo capturado: `TEXCOORD<index>`, primera componente, cuantas y buffer de destino.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoEntry {
+    pub index: u32,
+    pub start: u8,
+    pub count: u8,
+    pub slot: u8,
+}
+
+#[repr(C)]
+struct SO_DECLARATION_ENTRY {
+    Stream: u32,
+    SemanticName: *const u8,
+    SemanticIndex: u32,
+    StartComponent: u8,
+    ComponentCount: u8,
+    OutputSlot: u8,
+}
 pub struct InputLayout(ComPtr);
 pub struct BlendState(ComPtr);
 pub struct DepthState(ComPtr);
@@ -795,6 +821,8 @@ pub struct Draw<'a> {
     pub ps_textures: &'a [(Option<&'a Srv>, Option<&'a Sampler>)],
     /// (buffer, paso, desplazamiento).
     pub vertex_buffers: &'a [Option<(&'a Buffer, u32, u32)>],
+    /// Salida de flujo: sombreador y buffers (desde el byte 0).
+    pub stream_out: Option<(&'a StreamOutShader, &'a [&'a Buffer])>,
     pub index: Option<IndexBinding<'a>>,
     pub topology: Topology,
     pub call: Call,
@@ -846,6 +874,7 @@ impl Device {
             BufferKind::Vertex => D3D11_BIND_VERTEX_BUFFER,
             BufferKind::Index => D3D11_BIND_INDEX_BUFFER,
             BufferKind::Constant => D3D11_BIND_CONSTANT_BUFFER,
+            BufferKind::StreamOut => D3D11_BIND_STREAM_OUTPUT,
         };
         let d = BUFFER_DESC { ByteWidth: size, Usage: D3D11_USAGE_DEFAULT, BindFlags: bind, CPUAccessFlags: 0, MiscFlags: 0, StructureByteStride: 0 };
         let zeros = vec![0u8; size as usize];
@@ -1428,6 +1457,60 @@ impl Device {
         Ok(VertexShader { s, code: code.to_vec() })
     }
 
+    /// Salida de flujo de lo que saca `vs` (sus `TEXCOORD`). `strides`: paso de cada buffer.
+    /// Sin `rasterize`, no se dibuja nada (`RASTERIZER_DISCARD`).
+    pub fn stream_output(&self, vs: &VertexShader, entries: &[SoEntry], strides: &[u32], rasterize: bool) -> io::Result<StreamOutShader> {
+        let ok_entry = |e: &SoEntry| e.index < 32 && (1..=4).contains(&e.count) && e.start as u32 + e.count as u32 <= 4 && (e.slot as usize) < strides.len();
+        if entries.is_empty() || entries.len() > 128 || strides.is_empty() || strides.len() > 4 || !entries.iter().all(ok_entry) {
+            return Err(invalid("salida de flujo invalida"));
+        }
+        // Cada buffer recibe exactamente lo que dice su paso.
+        for (i, s) in strides.iter().enumerate() {
+            let used: u32 = entries.iter().filter(|e| e.slot as usize == i).map(|e| e.count as u32 * 4).sum();
+            if *s == 0 || *s > 2048 || used != *s {
+                return Err(invalid("paso de salida de flujo invalido"));
+            }
+        }
+        let name = b"TEXCOORD\0";
+        let decl: Vec<SO_DECLARATION_ENTRY> = entries
+            .iter()
+            .map(|e| SO_DECLARATION_ENTRY {
+                Stream: 0,
+                SemanticName: name.as_ptr(),
+                SemanticIndex: e.index,
+                StartComponent: e.start,
+                ComponentCount: e.count,
+                OutputSlot: e.slot,
+            })
+            .collect();
+        let raster = if rasterize { 0 } else { SO_NO_RASTERIZED_STREAM };
+        let mut s = null();
+        // SAFETY: CreateGeometryShaderWithStreamOutput es la posicion 14 de ID3D11Device. Recibe el
+        // codigo de un sombreador de vertices ya creado (Direct3D lo admite y valida la
+        // declaracion contra su firma de salida); la declaracion, el nombre y los pasos viven
+        // durante la llamada y sus longitudes son las de los vectores.
+        let s = unsafe {
+            ComPtr::from_out(
+                com_call!(
+                    self.dev.as_ptr(),
+                    14,
+                    fn(*const c_void, usize, *const SO_DECLARATION_ENTRY, u32, *const u32, u32, u32, *mut c_void, *mut *mut c_void) -> HRESULT,
+                    vs.code.as_ptr().cast(),
+                    vs.code.len(),
+                    decl.as_ptr(),
+                    decl.len() as u32,
+                    strides.as_ptr(),
+                    strides.len() as u32,
+                    raster,
+                    null(),
+                    &mut s
+                ),
+                s,
+            )?
+        };
+        Ok(StreamOutShader(s))
+    }
+
     pub fn pixel_shader(&self, code: &[u8]) -> io::Result<PixelShader> {
         let mut s = null();
         // SAFETY: CreatePixelShader (15) valida el codigo que recibe con su longitud.
@@ -1610,6 +1693,13 @@ impl Device {
         if d.cbuffers.iter().chain(d.ps_cbuffers.iter()).flatten().any(|b| b.kind != BufferKind::Constant) {
             return Err(invalid("buffer de constantes invalido"));
         }
+        if let Some((_, so)) = d.stream_out
+            && (so.is_empty() || so.len() > 4 || so.iter().any(|b| b.kind != BufferKind::StreamOut))
+        {
+            return Err(invalid("buffer de salida de flujo invalido"));
+        }
+        let so_bufs: Vec<*mut c_void> = d.stream_out.map_or(Vec::new(), |(_, so)| so.iter().map(|b| b.b.as_ptr()).collect());
+        let so_offsets = [0u32; 4];
         if let Some(ix) = &d.index {
             if ix.buffer.kind != BufferKind::Index || ix.offset > ix.buffer.size {
                 return Err(invalid("buffer de indices invalido"));
@@ -1706,6 +1796,11 @@ impl Device {
                 com_call!(c, 19, fn(*mut c_void, u32, u32), ix.buffer.b.as_ptr(), if ix.wide { DXGI_FORMAT_R32_UINT } else { DXGI_FORMAT_R16_UINT }, ix.offset);
             }
             com_call!(c, 24, fn(u32), topo);
+            // GSSetShader 23 y SOSetTargets 37 (desde el byte 0; Direct3D no escribe fuera).
+            if let Some((gs, _)) = d.stream_out {
+                com_call!(c, 23, fn(*mut c_void, *const *mut c_void, u32), gs.0.as_ptr(), std::ptr::null(), 0);
+                com_call!(c, 37, fn(u32, *const *mut c_void, *const u32), so_bufs.len() as u32, so_bufs.as_ptr(), so_offsets.as_ptr());
+            }
             match d.call {
                 Call::Draw { count, first, instances } if instances <= 1 => com_call!(c, 13, fn(u32, u32), count, first),
                 Call::Draw { count, first, instances } => com_call!(c, 21, fn(u32, u32, u32, u32), count, instances, first, 0),

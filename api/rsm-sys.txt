@@ -92,6 +92,7 @@ Device:: fn rtv(&self, t: &Texture, level: u32, layer: u32) -> io::Result<Rtv>
 Device:: fn sampler(&self, d: &SamplerDesc) -> io::Result<Sampler>
 Device:: fn share(d: &super::Device) -> io::Result<Device>
 Device:: fn srv(&self, t: &Texture) -> io::Result<Srv>
+Device:: fn stream_output(&self, vs: &VertexShader, entries: &[SoEntry], strides: &[u32], rasterize: bool) -> io::Result<StreamOutShader>
 Device:: fn supports_hw_codec(&self, codec: HwCodec) -> bool
 Device:: fn texture(&self, d: TextureDesc) -> io::Result<Texture>
 Device:: fn upload(&self, tex: &Texture, pixels: &[u8], stride: usize) -> io::Result<()>
@@ -330,6 +331,7 @@ gpu::gl: BlendOp::RevSubtract = 3
 gpu::gl: BlendOp::Subtract = 2
 gpu::gl: BufferKind::Constant
 gpu::gl: BufferKind::Index
+gpu::gl: BufferKind::StreamOut
 gpu::gl: BufferKind::Vertex
 gpu::gl: Call::Draw { count: u32, first: u32, instances: u32 }
 gpu::gl: Call::Indexed { count: u32, first: u32, instances: u32 }
@@ -366,6 +368,7 @@ gpu::gl: Draw.raster: &'a RasterState
 gpu::gl: Draw.rtvs: &'a [Option<&'a Rtv>]
 gpu::gl: Draw.scissor: [i32; 4]
 gpu::gl: Draw.stencil_ref: u32
+gpu::gl: Draw.stream_out: Option<(&'a StreamOutShader, &'a [&'a Buffer])>
 gpu::gl: Draw.vertex_buffers: &'a [Option<(&'a Buffer, u32, u32)>]
 gpu::gl: Draw.viewport: [f32; 6]
 gpu::gl: Draw.vs: &'a VertexShader
@@ -431,6 +434,10 @@ gpu::gl: SamplerDesc.max_lod: f32
 gpu::gl: SamplerDesc.min_linear: bool
 gpu::gl: SamplerDesc.min_lod: f32
 gpu::gl: SamplerDesc.mip_linear: Option<bool>
+gpu::gl: SoEntry.count: u8
+gpu::gl: SoEntry.index: u32
+gpu::gl: SoEntry.slot: u8
+gpu::gl: SoEntry.start: u8
 gpu::gl: Stage::Pixel
 gpu::gl: Stage::Vertex
 gpu::gl: StencilFace.depth_fail: StencilOp
@@ -511,8 +518,10 @@ gpu::gl: struct RasterState(ComPtr)
 gpu::gl: struct Rtv(pub(crate) ComPtr)
 gpu::gl: struct Sampler(ComPtr)
 gpu::gl: struct SamplerDesc
+gpu::gl: struct SoEntry
 gpu::gl: struct Srv(ComPtr)
 gpu::gl: struct StencilFace
+gpu::gl: struct StreamOutShader(ComPtr)
 gpu::gl: struct Texture
 gpu::gl: struct TextureDesc
 gpu::gl: struct VertexShader

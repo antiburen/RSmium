@@ -129,7 +129,23 @@ pub enum Cmd2 {
     DeleteQuery(u32),
     BeginQuery(u32, u32),
     EndQuery(u32),
+    CreateTransformFeedback(u32),
+    DeleteTransformFeedback(u32),
+    BindTransformFeedback(u32),
+    /// Salidas que capturara el programa en su proximo enlace.
+    TransformFeedbackVaryings {
+        program: u32,
+        names: Vec<String>,
+        separate: bool,
+    },
+    BeginTransformFeedback(u32),
+    EndTransformFeedback,
+    PauseTransformFeedback,
+    ResumeTransformFeedback,
 }
+
+/// Nombres de `transformFeedbackVaryings` que viajan (con mas, el enlace falla igual).
+pub const MAX_TF_NAMES: usize = 65;
 
 fn rd(r: &mut Reader, k: usize) -> Result<Vec<u32>, Malformed> {
     (0..k).map(|_| r.u32()).collect()
@@ -203,6 +219,20 @@ impl Cmd2 {
             DeleteQuery(a) => u(w, 20, &[*a]),
             BeginQuery(a, b) => u(w, 21, &[*a, *b]),
             EndQuery(a) => u(w, 22, &[*a]),
+            CreateTransformFeedback(a) => u(w, 23, &[*a]),
+            DeleteTransformFeedback(a) => u(w, 24, &[*a]),
+            BindTransformFeedback(a) => u(w, 25, &[*a]),
+            TransformFeedbackVaryings { program, names, separate } => {
+                u(w, 26, &[*program, names.len() as u32]);
+                for n in names {
+                    w.str(n);
+                }
+                w.b(*separate);
+            }
+            BeginTransformFeedback(a) => u(w, 27, &[*a]),
+            EndTransformFeedback => w.u8(28),
+            PauseTransformFeedback => w.u8(29),
+            ResumeTransformFeedback => w.u8(30),
         }
     }
 
@@ -321,6 +351,21 @@ impl Cmd2 {
                 BeginQuery(a[0], a[1])
             }
             22 => EndQuery(rd(r, 1)?[0]),
+            23 => CreateTransformFeedback(rd(r, 1)?[0]),
+            24 => DeleteTransformFeedback(rd(r, 1)?[0]),
+            25 => BindTransformFeedback(rd(r, 1)?[0]),
+            26 => {
+                let a = rd(r, 2)?;
+                if a[1] as usize > MAX_TF_NAMES {
+                    return Err(Malformed);
+                }
+                let names = (0..a[1]).map(|_| r.str()).collect::<Result<Vec<_>, _>>()?;
+                TransformFeedbackVaryings { program: a[0], names, separate: r.b()? }
+            }
+            27 => BeginTransformFeedback(rd(r, 1)?[0]),
+            28 => EndTransformFeedback,
+            29 => PauseTransformFeedback,
+            30 => ResumeTransformFeedback,
             _ => return Err(Malformed),
         })
     }

@@ -107,3 +107,62 @@ fn data_and_blob_images_are_clean() {
         "#);
     assert_eq!(r, "true 2 255 0,255,0,255 | true 2 255 0,255,0,255");
 }
+
+/// Retroalimentacion de transformaciones: captura entrelazada y separada, sin rasterizar,
+/// consulta de primitivas escritas, buffer demasiado pequeno y salidas que solo existen en el
+/// sombreador de vertices (y `gl_Position`).
+#[test]
+fn transform_feedback_captures() {
+    let mut t = gl2();
+    let r = t.js(r#"
+        const vs = '#version 300 es\nlayout(location = 0) in vec4 a;\nout vec4 sum;\nflat out ivec2 n;\nout float only;\nvoid main() { sum = a + vec4(1.0); n = ivec2(gl_VertexID, -gl_VertexID); only = a.x * 2.0; gl_Position = vec4(a.xy, 0.0, 1.0); }';
+        const fs = '#version 300 es\nprecision highp float;\nin vec4 sum;\nout vec4 o;\nvoid main() { o = sum; }';
+        const sh = (k, s) => { const x = gl.createShader(k); gl.shaderSource(x, s); gl.compileShader(x); return x; };
+        const mk = (names, mode) => {
+          const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+          gl.transformFeedbackVaryings(p, names, mode); gl.linkProgram(p); return p;
+        };
+        const inb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, inb);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([1,2,3,4, 5,6,7,8, 9,10,11,12]), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+        const read = (b, n, T) => { const a = new (T || Float32Array)(n); gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, b); gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, a); return Array.from(a).join(','); };
+        const out = [];
+        // Entrelazada: sum (4), n (2 enteros), only (1) = 28 bytes por vertice.
+        const p1 = mk(['sum', 'n', 'only'], gl.INTERLEAVED_ATTRIBS);
+        out.push(gl.getProgramParameter(p1, gl.LINK_STATUS) + ' ' + gl.getProgramParameter(p1, gl.TRANSFORM_FEEDBACK_VARYINGS));
+        const v = gl.getTransformFeedbackVarying(p1, 1); out.push(v.name + ' ' + (v.type === gl.INT_VEC2) + ' ' + v.size);
+        gl.useProgram(p1);
+        const ob = gl.createBuffer(); gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, ob); gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 28 * 3, gl.STATIC_READ);
+        const tf = gl.createTransformFeedback(); gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, tf);
+        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, ob);
+        const q = gl.createQuery();
+        gl.enable(gl.RASTERIZER_DISCARD);
+        gl.beginQuery(gl.TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, q);
+        gl.beginTransformFeedback(gl.POINTS); gl.drawArrays(gl.POINTS, 0, 3);
+        out.push('activo ' + gl.getParameter(gl.TRANSFORM_FEEDBACK_ACTIVE));
+        gl.drawArrays(gl.POINTS, 0, 1); out.push('lleno ' + gl.getError());
+        gl.endTransformFeedback(); gl.endQuery(gl.TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN);
+        gl.disable(gl.RASTERIZER_DISCARD);
+        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+        const f = new Float32Array(21); gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, ob); gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, f);
+        const i = new Int32Array(f.buffer);
+        out.push([f[0], f[3], i[4], i[5], f[6], f[7], i[11], i[12], f[13], f[20]].join(','));
+        // Separada: gl_Position y sum en dos buffers.
+        const p2 = mk(['gl_Position', 'sum'], gl.SEPARATE_ATTRIBS);
+        gl.useProgram(p2);
+        const b0 = gl.createBuffer(), b1 = gl.createBuffer();
+        for (const b of [b0, b1]) { gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, b); gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 48, gl.STATIC_READ); }
+        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, b0); gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, b1);
+        gl.beginTransformFeedback(gl.TRIANGLES); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.endTransformFeedback();
+        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null); gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, null);
+        out.push(read(b0, 12)); out.push(read(b1, 4));
+        out.push('err ' + gl.getError());
+        window.q = q;
+        out.join(' | ')
+        "#);
+    assert_eq!(r, "true 3 | n true 1 | activo true | lleno 1282 | 2,5,0,0,2,6,1,-1,10,18 | 1,2,0,1,5,6,0,1,9,10,0,1 | 2,3,4,5 | err 0");
+    t.settle();
+    t.tick(50);
+    t.settle();
+    assert_eq!(t.js("gl.getQueryParameter(q, gl.QUERY_RESULT)"), "3");
+}

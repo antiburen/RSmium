@@ -13,13 +13,57 @@ use super::state::*;
 use super::{Exts, GlError};
 use crate::caps;
 use crate::glsl::ir::{Kind, Scalar};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Alineacion de los desplazamientos de `bindBufferRange(UNIFORM_BUFFER)`.
 pub const UNIFORM_BUFFER_OFFSET_ALIGNMENT: u32 = 256;
-/// Enlaces de `TRANSFORM_FEEDBACK_BUFFER` (sin retroalimentacion de transformaciones: solo se guardan).
+/// Enlaces de `TRANSFORM_FEEDBACK_BUFFER` (uno por salida en `SEPARATE_ATTRIBS`).
 pub const MAX_TRANSFORM_FEEDBACK_BINDINGS: u32 = 4;
+
+/// Objeto de retroalimentacion de transformaciones: sus enlaces indexados y si captura.
+pub struct TfObj {
+    pub bindings: Vec<Option<IndexedBinding>>,
+    pub active: bool,
+    pub paused: bool,
+    /// Primitiva de `beginTransformFeedback`.
+    pub mode: u32,
+    /// Programa con que empezo y su ejecutable (no se puede reenlazar mientras tanto).
+    pub program: Option<Shared<ProgramObj>>,
+    pub linked: Option<Rc<RefCell<LinkedProgram>>>,
+    /// Bytes ya escritos en cada enlace desde `beginTransformFeedback`.
+    pub written: [u64; 4],
+}
+
+impl TfObj {
+    fn new() -> TfObj {
+        TfObj {
+            bindings: (0..MAX_TRANSFORM_FEEDBACK_BINDINGS).map(|_| None).collect(),
+            active: false,
+            paused: false,
+            mode: 0,
+            program: None,
+            linked: None,
+            written: [0; 4],
+        }
+    }
+    /// Captura ahora (activo y sin pausa).
+    pub fn capturing(&self) -> bool {
+        self.active && !self.paused
+    }
+    fn holds(&self, b: &Shared<BufferObj>) -> bool {
+        self.bindings.iter().flatten().any(|x| Rc::ptr_eq(&x.buffer, b))
+    }
+}
+
+/// Lo que escribe un dibujo con captura: vertices en total y, por enlace, donde empieza.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TfDraw {
+    pub vertices: u64,
+    pub slots: u8,
+    pub offsets: [u64; 4],
+}
 
 pub struct SamplerObj {
     pub track: Track,
@@ -42,6 +86,8 @@ pub struct QueryObj {
     pub active: bool,
     /// Se dibujo algo mientras estaba activa (lo que responde una consulta de oclusion).
     pub any_drawn: bool,
+    /// Primitivas capturadas mientras estaba activa (`TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN`).
+    pub prims: u64,
 }
 
 #[derive(Clone)]
@@ -67,7 +113,10 @@ pub struct V2State {
     /// Buffers de los destinos genericos (`COPY_READ_BUFFER`, `UNIFORM_BUFFER`, `PIXEL_*`...).
     pub bound: HashMap<u32, Shared<BufferObj>>,
     pub uniform_bindings: Vec<Option<IndexedBinding>>,
-    pub tf_bindings: Vec<Option<IndexedBinding>>,
+    /// Objetos de retroalimentacion, el de por defecto y el enlazado.
+    pub tfs: HashMap<u32, Shared<TfObj>>,
+    pub default_tf: Shared<TfObj>,
+    pub tf: Shared<TfObj>,
     pub pixel_store: HashMap<u32, i32>,
     /// Tipo de los valores genericos de cada atributo (`vertexAttrib*`, `vertexAttribI4*`).
     pub generic_kind: [Scalar; caps::MAX_VERTEX_ATTRIBS as usize],
@@ -78,12 +127,15 @@ pub struct V2State {
 
 impl Default for V2State {
     fn default() -> V2State {
+        let default_tf = shared(TfObj::new());
         V2State {
             samplers: HashMap::new(),
             unit_samplers: (0..caps::MAX_COMBINED_TEXTURE_IMAGE_UNITS).map(|_| None).collect(),
             bound: HashMap::new(),
             uniform_bindings: (0..caps::MAX_UNIFORM_BUFFER_BINDINGS).map(|_| None).collect(),
-            tf_bindings: (0..MAX_TRANSFORM_FEEDBACK_BINDINGS).map(|_| None).collect(),
+            tfs: HashMap::new(),
+            default_tf: default_tf.clone(),
+            tf: default_tf,
             pixel_store: HashMap::new(),
             generic_kind: [Scalar::Float; caps::MAX_VERTEX_ATTRIBS as usize],
             queries: HashMap::new(),
@@ -310,7 +362,9 @@ impl State {
     /// Quita un buffer borrado de los enlaces de WebGL 2.
     pub(super) fn unbind_buffer_v2(&mut self, b: &Shared<BufferObj>) {
         self.v2.bound.retain(|_, x| !Rc::ptr_eq(x, b));
-        for s in self.v2.uniform_bindings.iter_mut().chain(self.v2.tf_bindings.iter_mut()) {
+        let tf = self.v2.tf.clone();
+        let mut tf = tf.borrow_mut();
+        for s in self.v2.uniform_bindings.iter_mut().chain(tf.bindings.iter_mut()) {
             if s.as_ref().is_some_and(|x| Rc::ptr_eq(&x.buffer, b)) {
                 *s = None;
             }
@@ -656,6 +710,8 @@ impl State {
                     _ => return Err(GlError::InvalidEnum),
                 };
                 check(*index < max, GlError::InvalidValue)?;
+                // Los enlaces de un objeto activo (aunque este en pausa) no cambian.
+                check(*target != TRANSFORM_FEEDBACK_BUFFER || !self.v2.tf.borrow().active, GlError::InvalidOperation)?;
                 let range = *size >= 0;
                 if range && *buffer != 0 {
                     check(*offset >= 0 && *size > 0, GlError::InvalidValue)?;
@@ -676,7 +732,7 @@ impl State {
                 if *target == UNIFORM_BUFFER {
                     self.v2.uniform_bindings[*index as usize] = entry;
                 } else {
-                    self.v2.tf_bindings[*index as usize] = entry;
+                    self.v2.tf.borrow_mut().bindings[*index as usize] = entry;
                 }
             }
             UniformBlockBinding { program, block, binding } => {
@@ -697,6 +753,7 @@ impl State {
                 if Rc::ptr_eq(&r, &w) {
                     check(ro + n <= wo || wo + n <= ro, GlError::InvalidValue)?;
                 }
+                check(!self.tf_conflict(&r) && !self.tf_conflict(&w), GlError::InvalidOperation)?;
                 let (rk, wk) = (r.borrow().kind, w.borrow().kind);
                 check((rk == Some(BufKind::Element)) == (wk == Some(BufKind::Element)), GlError::InvalidOperation)?;
                 if n > 0 && wk != Some(BufKind::Array) {
@@ -850,7 +907,7 @@ impl State {
             CreateQuery(id) => {
                 State::new_id(&self.v2.queries, *id)?;
                 let track = self.track();
-                self.v2.queries.insert(*id, shared(QueryObj { track, target: None, active: false, any_drawn: false }));
+                self.v2.queries.insert(*id, shared(QueryObj { track, target: None, active: false, any_drawn: false, prims: 0 }));
             }
             DeleteQuery(id) => {
                 let q = self.v2.queries.remove(id).ok_or(GlError::InvalidOperation)?;
@@ -866,6 +923,7 @@ impl State {
                     qq.target = Some(*target);
                     qq.active = true;
                     qq.any_drawn = false;
+                    qq.prims = 0;
                 }
                 self.v2.active_queries.insert(slot, q);
             }
@@ -874,6 +932,79 @@ impl State {
                 let q = self.v2.active_queries.remove(&slot).ok_or(GlError::InvalidOperation)?;
                 check(q.borrow().target == Some(*target), GlError::InvalidOperation)?;
                 q.borrow_mut().active = false;
+            }
+            CreateTransformFeedback(id) => {
+                State::new_id(&self.v2.tfs, *id)?;
+                self.v2.tfs.insert(*id, shared(TfObj::new()));
+            }
+            DeleteTransformFeedback(id) => {
+                let t = self.v2.tfs.get(id).cloned().ok_or(GlError::InvalidOperation)?;
+                check(!t.borrow().active, GlError::InvalidOperation)?;
+                self.v2.tfs.remove(id);
+                if Rc::ptr_eq(&t, &self.v2.tf) {
+                    self.v2.tf = self.v2.default_tf.clone();
+                }
+            }
+            BindTransformFeedback(id) => {
+                check(!self.v2.tf.borrow().capturing(), GlError::InvalidOperation)?;
+                let t = if *id == 0 { self.v2.default_tf.clone() } else { self.v2.tfs.get(id).cloned().ok_or(GlError::InvalidOperation)? };
+                self.v2.tf = t;
+            }
+            TransformFeedbackVaryings { program, names, separate } => {
+                let p = self.programs.get(program).cloned().ok_or(GlError::InvalidOperation)?;
+                check(!*separate || names.len() as u32 <= MAX_TRANSFORM_FEEDBACK_BINDINGS, GlError::InvalidValue)?;
+                let mut pp = p.borrow_mut();
+                pp.tf_names = names.clone();
+                pp.tf_separate = *separate;
+            }
+            BeginTransformFeedback(mode) => {
+                check(matches!(*mode, POINTS | LINES | TRIANGLES), GlError::InvalidEnum)?;
+                let tf = self.v2.tf.clone();
+                check(!tf.borrow().active, GlError::InvalidOperation)?;
+                let p = self.program.clone().ok_or(GlError::InvalidOperation)?;
+                let l = p.borrow().linked.clone().ok_or(GlError::InvalidOperation)?;
+                let (n, separate) = {
+                    let lp = l.borrow();
+                    (lp.prog.tf.len(), lp.prog.tf_separate)
+                };
+                check(n > 0, GlError::InvalidOperation)?;
+                let slots = if separate { n } else { 1 };
+                let mut t = tf.borrow_mut();
+                check(t.bindings.iter().take(slots).all(Option::is_some), GlError::InvalidOperation)?;
+                // Un mismo buffer en dos enlaces (aunque no se usen): no se puede.
+                let bound: Vec<&IndexedBinding> = t.bindings.iter().flatten().collect();
+                for (i, a) in bound.iter().enumerate() {
+                    check(!bound[i + 1..].iter().any(|b| Rc::ptr_eq(&a.buffer, &b.buffer)), GlError::InvalidOperation)?;
+                }
+                t.active = true;
+                t.paused = false;
+                t.mode = *mode;
+                t.program = Some(p);
+                t.linked = Some(l);
+                t.written = [0; 4];
+            }
+            EndTransformFeedback => {
+                let mut t = self.v2.tf.borrow_mut();
+                check(t.active, GlError::InvalidOperation)?;
+                t.active = false;
+                t.paused = false;
+                t.program = None;
+                t.linked = None;
+            }
+            PauseTransformFeedback => {
+                let mut t = self.v2.tf.borrow_mut();
+                check(t.capturing(), GlError::InvalidOperation)?;
+                t.paused = true;
+            }
+            ResumeTransformFeedback => {
+                let mut t = self.v2.tf.borrow_mut();
+                check(t.active && t.paused, GlError::InvalidOperation)?;
+                let same = match (&self.program, &t.program) {
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    _ => false,
+                };
+                check(same, GlError::InvalidOperation)?;
+                t.paused = false;
             }
         }
         Ok(None)
@@ -892,6 +1023,135 @@ fn set_attachment_v2(fb: &mut FramebufferObj, slot: usize, a: Option<Attachment>
 }
 
 impl State {
+    /// El buffer esta en un enlace no de retroalimentacion (los genericos salvo el de
+    /// `TRANSFORM_FEEDBACK_BUFFER`, la matriz de vertices actual y los bloques de uniformes).
+    fn non_tf_bound(&self, b: &Shared<BufferObj>) -> bool {
+        let is = |x: &Option<Shared<BufferObj>>| x.as_ref().is_some_and(|x| Rc::ptr_eq(x, b));
+        if is(&self.array_buffer) || self.v2.bound.iter().any(|(t, x)| *t != TRANSFORM_FEEDBACK_BUFFER && Rc::ptr_eq(x, b)) {
+            return true;
+        }
+        let vao = self.current_vao();
+        let v = vao.borrow();
+        is(&v.element) || v.attribs.iter().any(|a| is(&a.buffer)) || self.v2.uniform_bindings.iter().flatten().any(|x| Rc::ptr_eq(&x.buffer, b))
+    }
+
+    /// WebGL 2: un buffer de la retroalimentacion enlazada que tambien esta en otro enlace no se
+    /// puede escribir ni leer por ese otro.
+    pub fn tf_conflict(&self, b: &Shared<BufferObj>) -> bool {
+        self.v2.tf.borrow().holds(b) && self.non_tf_bound(b)
+    }
+
+    /// Se esta capturando en este buffer (`getBufferSubData` no puede leerlo).
+    pub fn tf_writing(&self, b: &Shared<BufferObj>) -> bool {
+        let t = self.v2.tf.borrow();
+        t.active && t.holds(b)
+    }
+
+    /// Algun objeto de retroalimentacion activo (aunque no este enlazado o este en pausa) tiene
+    /// el buffer: no se puede cambiar su almacenamiento.
+    pub(super) fn tf_active_holds(&self, b: &Shared<BufferObj>) -> bool {
+        self.v2.tfs.values().chain([&self.v2.default_tf]).any(|t| {
+            let t = t.borrow();
+            t.active && t.holds(b)
+        })
+    }
+
+    /// Series de los buffers que tiene algun objeto de retroalimentacion.
+    pub fn tf_held_serials(&self) -> Vec<u64> {
+        let mut v = Vec::new();
+        for t in self.v2.tfs.values().chain([&self.v2.default_tf]) {
+            v.extend(t.borrow().bindings.iter().flatten().map(|b| b.buffer.borrow().track.serial));
+        }
+        v
+    }
+
+    /// Algun objeto de retroalimentacion activo usa este programa.
+    pub(super) fn tf_uses_program(&self, p: &Shared<ProgramObj>) -> bool {
+        self.v2.tfs.values().chain([&self.v2.default_tf]).any(|t| {
+            let t = t.borrow();
+            t.active && t.program.as_ref().is_some_and(|x| Rc::ptr_eq(x, p))
+        })
+    }
+
+    /// Comprobaciones de un dibujo con la retroalimentacion: buffers que no se pueden usar a la
+    /// vez y, si captura, primitiva, sitio en los buffers y lo que escribira. Sin cambiar nada.
+    pub(super) fn check_draw_tf(&self, mode: u32, count: i32, instances: u32, indexed: bool) -> R<Option<(TfDraw, u64)>> {
+        let tf = self.v2.tf.borrow();
+        if tf.bindings.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let l = self.current_linked().ok_or(GlError::InvalidOperation)?;
+        let lp = l.borrow();
+        // Atributos activos y bloques de uniformes que lee el dibujo.
+        let vao = self.current_vao();
+        let v = vao.borrow();
+        for a in &lp.prog.attribs {
+            let span = match a.var.ty.kind {
+                Kind::Mat(c, _) => c as u32,
+                _ => 1,
+            };
+            for loc in a.location..a.location + span {
+                let at = &v.attribs[loc as usize];
+                if at.enabled && at.buffer.as_ref().is_some_and(|b| tf.holds(b)) {
+                    return Err(GlError::InvalidOperation);
+                }
+            }
+        }
+        drop(v);
+        for k in 0..lp.prog.blocks.len() {
+            let binding = *lp.block_bindings.get(k).unwrap_or(&0) as usize;
+            if let Some(Some(ib)) = self.v2.uniform_bindings.get(binding)
+                && tf.holds(&ib.buffer)
+            {
+                return Err(GlError::InvalidOperation);
+            }
+        }
+        if !tf.capturing() {
+            return Ok(None);
+        }
+        check(!indexed && mode == tf.mode, GlError::InvalidOperation)?;
+        check(!tf.bindings.iter().flatten().any(|b| self.non_tf_bound(&b.buffer)), GlError::InvalidOperation)?;
+        let Some(tl) = &tf.linked else { return Err(GlError::InvalidOperation) };
+        let tp = tl.borrow();
+        let per = match mode {
+            POINTS => 1,
+            LINES => 2,
+            _ => 3,
+        };
+        let prims = (count.max(0) as u64 / per) * instances as u64;
+        let vertices = prims * per;
+        let strides: Vec<u64> = if tp.prog.tf_separate {
+            tp.prog.tf.iter().map(|t| t.components as u64 * 4).collect()
+        } else {
+            vec![tp.prog.tf.iter().map(|t| t.components as u64 * 4).sum()]
+        };
+        let mut offsets = [0u64; 4];
+        for (i, stride) in strides.iter().enumerate() {
+            let b = tf.bindings[i].as_ref().ok_or(GlError::InvalidOperation)?;
+            let need = vertices.checked_mul(*stride).ok_or(GlError::InvalidOperation)?;
+            let room = b.available().saturating_sub(tf.written[i]);
+            check(need <= room, GlError::InvalidOperation)?;
+            offsets[i] = b.offset + tf.written[i];
+        }
+        Ok(Some((TfDraw { vertices, slots: strides.len() as u8, offsets }, prims)))
+    }
+
+    /// Cuenta lo que escribio un dibujo con captura.
+    pub(super) fn commit_draw_tf(&mut self, d: &TfDraw, prims: u64) {
+        let tl = self.v2.tf.borrow().linked.clone();
+        let Some(tl) = tl else { return };
+        let tp = tl.borrow();
+        let mut tf = self.v2.tf.borrow_mut();
+        for i in 0..d.slots as usize {
+            let stride = if tp.prog.tf_separate { tp.prog.tf[i].components as u64 * 4 } else { tp.prog.tf.iter().map(|t| t.components as u64 * 4).sum() };
+            tf.written[i] += d.vertices * stride;
+        }
+        if let Some(q) = self.v2.active_queries.get(&TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN) {
+            let mut q = q.borrow_mut();
+            q.prims = q.prims.saturating_add(prims);
+        }
+    }
+
     /// La unidad `unit` puede muestrear `t` con el muestreador `s` del sombreador (WebGL 2): textura
     /// completa con los filtros efectivos (los del objeto muestreador si hay) y del tipo que espera.
     pub fn texture_usable(&self, t: &TextureObj, unit: usize, s: crate::glsl::ir::SamplerTy) -> bool {

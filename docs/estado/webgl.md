@@ -29,10 +29,10 @@ y de comparación, bloques de uniformes, `copyBufferSubData` y `getBufferSubData
 `readPixels` de formatos enteros y reales con `PACK_*`, consultas y sincronización. **Oculto por defecto** hasta que
 pase el 90 % de su suite y se vea como en Chrome: `getContext('webgl2')` da null salvo con `--webgl2` (o el ajuste de
 las pruebas). Con él, three.js (r149) usa WebGL 2 y su escena contra Chrome queda con las 64 medias a 1 nivel. Suites de Khronos por el motor (`crates/engine/tests/webgl_cts.rs`: lienzo 2D, imágenes, vídeo e `ImageBitmap` de
-verdad, ejecutor WARP): WebGL 1, 97,4 % de 73 798 comprobaciones y 622 de 734 archivos sin fallos; WebGL 2, 86,5 % de
-272 228 comprobaciones y 726 de 1 175 archivos sin fallos. Por el arnés de `rsm-webapi` (sin lienzo 2D ni imágenes,
+verdad, ejecutor WARP): WebGL 1, 97,4 % de 73 798 comprobaciones y 622 de 734 archivos sin fallos; WebGL 2, 86,6 % de
+272 207 comprobaciones y 736 de 1 175 archivos sin fallos (`transform_feedback` al 100 %). Por el arnés de `rsm-webapi` (sin lienzo 2D ni imágenes,
 así que no ejecuta esas pruebas) daban 98,9 % y 74,8 %. Lo que más resta ahora en WebGL 2: subidas desde `ImageBitmap`
-y vídeo (unas 500 pruebas de `textures`), WebGL en `OffscreenCanvas` (las 68 de `webgl_canvas` se cortaban al crearlo; ya existe) y la retroalimentación de transformaciones. Mínimos de las dos en
+y vídeo (unas 500 pruebas de `textures`), WebGL en `OffscreenCanvas` (las 68 de `webgl_canvas` se cortaban al crearlo; ya existe). Mínimos de las dos en
 `pruebas/minimos.txt` (`cargo x suites`, carpeta en `WEBGL_CTS_DIR`).
 
 Fuentes de imagen: los `ImageBitmap` llevan su propia orientación y premultiplicación (los ajustes de
@@ -52,8 +52,15 @@ navegador dice a la página si la primera respuesta quedó opaca (`MediaEvent::O
 CORS, comparando con el origen real del documento, opaco en marcos con `sandbox`) y corta la descarga si un rango
 posterior cambia; hasta saberlo, el vídeo cuenta como de otro origen.
 
-Sin soporte en WebGL 2: retroalimentación de transformaciones (`beginTransformFeedback` da `INVALID_OPERATION`),
-texturas comprimidas, subir datos a texturas de profundidad e
+Retroalimentación de transformaciones (WebGL 2): objetos con sus enlaces indexados en la máquina de estados
+compartida, `transformFeedbackVaryings` resuelto al enlazar (variables de salida, elementos `v[i]`, `gl_Position` y
+`gl_PointSize`; entrelazada hasta 64 componentes o separada hasta 4 buffers de 4), las reglas de WebGL 2 sobre
+buffers enlazados a la vez a la captura y a otro destino, sitio en los buffers comprobado antes de dibujar y la
+consulta `TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN`. En el proceso de GPU, salida de flujo de Direct3D 11 (sombreador
+de geometría nulo creado con el código del de vértices; con `RASTERIZER_DISCARD` sin rasterizar): lo capturado se
+lee y vuelve a la copia del buffer. Las salidas que no usa el sombreador de fragmentos van en filas extra.
+
+Sin soporte en WebGL 2: texturas comprimidas, subir datos a texturas de profundidad e
 imágenes del DOM a texturas 3D, `blitFramebuffer` de profundidad y plantilla y con filtro lineal al escalar; las
 consultas de oclusión dicen si hubo algún dibujo (no cuentan muestras).
 

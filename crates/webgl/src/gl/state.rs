@@ -288,6 +288,9 @@ pub struct ProgramObj {
     pub log: String,
     pub linked: Option<Rc<RefCell<LinkedProgram>>>,
     pub deleted: bool,
+    /// `transformFeedbackVaryings`: lo que capturara desde el proximo enlace.
+    pub tf_names: Vec<String>,
+    pub tf_separate: bool,
 }
 
 #[derive(Clone)]
@@ -362,6 +365,8 @@ pub struct DrawInfo {
     /// Primer y ultimo vertice que se leen (inclusive); `None` si no se dibuja nada.
     pub vertices: Option<(u32, u32)>,
     pub instances: u32,
+    /// Captura de la retroalimentacion de transformaciones (WebGL 2).
+    pub tf: Option<super::state2::TfDraw>,
 }
 
 pub struct State {
@@ -714,6 +719,7 @@ impl State {
                     GlError::InvalidEnum,
                 )?;
                 let b = self.bound_buffer(*target)?;
+                check(!self.exts.webgl2 || (!self.tf_conflict(&b) && !self.tf_active_holds(&b)), GlError::InvalidOperation)?;
                 if let Some(d) = data {
                     check(d.len() == *size as usize, GlError::InvalidValue)?;
                 }
@@ -733,6 +739,7 @@ impl State {
             }
             BufferSubData { target, offset, data } => {
                 let b = self.bound_buffer(*target)?;
+                check(!self.exts.webgl2 || !self.tf_conflict(&b), GlError::InvalidOperation)?;
                 let mut bb = b.borrow_mut();
                 let end = (*offset as u64) + data.len() as u64;
                 check(end <= bb.size as u64, GlError::InvalidValue)?;
@@ -1051,6 +1058,8 @@ impl State {
                         log: String::new(),
                         linked: None,
                         deleted: false,
+                        tf_names: Vec::new(),
+                        tf_separate: false,
                     }),
                 );
             }
@@ -1088,12 +1097,13 @@ impl State {
             }
             LinkProgram(p) => {
                 let p = self.programs.get(p).cloned().ok_or(GlError::InvalidOperation)?;
+                check(!self.exts.webgl2 || !self.tf_uses_program(&p), GlError::InvalidOperation)?;
                 self.serial += 1;
                 let serial = self.serial;
                 let mut pp = p.borrow_mut();
                 let shaders = (pp.vs.as_ref().and_then(|s| s.borrow().compiled.clone()), pp.fs.as_ref().and_then(|s| s.borrow().compiled.clone()));
                 let res = match shaders {
-                    (Some(v), Some(f)) => glsl::link::link(v, f, &pp.bindings).map_err(|e| e.0),
+                    (Some(v), Some(f)) => glsl::link::link_tf(v, f, &pp.bindings, &pp.tf_names, pp.tf_separate).map_err(|e| e.0),
                     _ => Err("program does not have both a compiled vertex and fragment shader".to_string()),
                 };
                 match res {
@@ -1123,6 +1133,7 @@ impl State {
                 }
             }
             UseProgram(id) => {
+                check(!self.v2.tf.borrow().capturing(), GlError::InvalidOperation)?;
                 if *id == 0 {
                     self.program = None;
                 } else {
@@ -1338,7 +1349,11 @@ impl State {
                 if let Some(r) = range {
                     self.check_attrib_ranges(r.1 as u64, n)?;
                 }
-                return Ok(Some(DrawInfo { vertices: range, instances: n }));
+                let tf = if self.exts.webgl2 { self.check_draw_tf(*mode, *count, n, false)? } else { None };
+                if let Some((d, prims)) = &tf {
+                    self.commit_draw_tf(d, *prims);
+                }
+                return Ok(Some(DrawInfo { vertices: range, instances: n, tf: tf.map(|x| x.0).filter(|d| d.vertices > 0) }));
             }
             DrawElements { mode, count, ty, offset, instances } => {
                 check_mode(*mode)?;
@@ -1351,18 +1366,21 @@ impl State {
                 };
                 check((*offset as u64).is_multiple_of(tb), GlError::InvalidOperation)?;
                 let n = self.check_draw(*instances, *count)?;
+                if self.exts.webgl2 {
+                    self.check_draw_tf(*mode, *count, n, true)?;
+                }
                 let eb = self.current_vao().borrow().element.clone().ok_or(GlError::InvalidOperation)?;
                 if *count == 0 || n == 0 {
-                    return Ok(Some(DrawInfo { vertices: None, instances: n }));
+                    return Ok(Some(DrawInfo { vertices: None, instances: n, tf: None }));
                 }
                 let end = (*offset as u64).checked_add(*count as u64 * tb).ok_or(GlError::InvalidOperation)?;
                 check(end <= eb.borrow().size as u64, GlError::InvalidOperation)?;
                 if n == 0 {
-                    return Ok(Some(DrawInfo { vertices: None, instances: n }));
+                    return Ok(Some(DrawInfo { vertices: None, instances: n, tf: None }));
                 }
                 let max = max_index(&mut eb.borrow_mut(), *offset as u32, *count as u32, *ty);
                 self.check_attrib_ranges(max as u64, n)?;
-                return Ok(Some(DrawInfo { vertices: Some((0, max)), instances: n }));
+                return Ok(Some(DrawInfo { vertices: Some((0, max)), instances: n, tf: None }));
             }
             V2(c2) => return self.apply_v2(c2),
         }

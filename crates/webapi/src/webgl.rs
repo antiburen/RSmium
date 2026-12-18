@@ -815,7 +815,8 @@ fn create(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: GlKind) -> HostResul
         GlKind::VertexArray => Cmd::CreateVertexArray(id),
         GlKind::Query => Cmd::V2(gl::Cmd2::CreateQuery(id)),
         GlKind::Sampler => Cmd::V2(gl::Cmd2::CreateSampler(id)),
-        GlKind::Shader | GlKind::Sync | GlKind::TransformFeedback => unreachable!(),
+        GlKind::TransformFeedback => Cmd::V2(gl::Cmd2::CreateTransformFeedback(id)),
+        GlKind::Shader | GlKind::Sync => unreachable!(),
     };
     if with(cx, d, |g| g.call(cmd).is_ok()) != Some(true) {
         return Ok(Value::NULL);
@@ -859,7 +860,8 @@ fn delete(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: GlKind, what: &str) 
         GlKind::VertexArray => Cmd::DeleteVertexArray(id),
         GlKind::Query => Cmd::V2(gl::Cmd2::DeleteQuery(id)),
         GlKind::Sampler => Cmd::V2(gl::Cmd2::DeleteSampler(id)),
-        GlKind::Sync | GlKind::TransformFeedback => {
+        GlKind::TransformFeedback => Cmd::V2(gl::Cmd2::DeleteTransformFeedback(id)),
+        GlKind::Sync => {
             // Solo existen en el renderer.
             let ok = with(cx, d, |g| {
                 g.x2.forget(kind, id);
@@ -875,9 +877,25 @@ fn delete(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: GlKind, what: &str) 
         }
     };
     let ok = with(cx, d, |g| {
+        let serial = if kind == GlKind::Buffer { g.st.buffers.get(&id).map(|b| b.borrow().track.serial) } else { None };
         let ok = g.call(cmd).is_ok();
         if ok {
-            g.objs.remove(&(kind, id));
+            // Un buffer borrado que sigue en un objeto de retroalimentacion conserva su envoltorio:
+            // `getIndexedParameter` lo devuelve. Se suelta cuando ya nadie lo tiene.
+            let held = if g.st.exts.webgl2 { g.st.tf_held_serials() } else { Vec::new() };
+            match serial {
+                Some(s) if held.contains(&s) => {
+                    g.x2.zombies.insert(s, id);
+                }
+                _ => {
+                    g.objs.remove(&(kind, id));
+                }
+            }
+            let gone: Vec<(u64, u32)> = g.x2.zombies.iter().filter(|(s, _)| !held.contains(s)).map(|(s, i)| (*s, *i)).collect();
+            for (s, i) in gone {
+                g.x2.zombies.remove(&s);
+                g.objs.remove(&(GlKind::Buffer, i));
+            }
         }
         ok
     });
@@ -1193,8 +1211,11 @@ fn program_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             ACTIVE_ATTRIBUTES => Out::Num(p.linked.as_ref().map_or(0, |l| l.borrow().prog.attribs.len()) as f64),
             ACTIVE_UNIFORMS => Out::Num(p.linked.as_ref().map_or(0, |l| l.borrow().prog.active_uniform_vars().len()) as f64),
             ACTIVE_UNIFORM_BLOCKS if g.st.exts.webgl2 => Out::Num(p.linked.as_ref().map_or(0, |l| l.borrow().prog.blocks.len()) as f64),
-            TRANSFORM_FEEDBACK_BUFFER_MODE if g.st.exts.webgl2 => Out::Num(g.x2.tf_mode(id) as f64),
-            TRANSFORM_FEEDBACK_VARYINGS if g.st.exts.webgl2 => Out::Num(0.0),
+            // Lo del ultimo enlace correcto.
+            TRANSFORM_FEEDBACK_BUFFER_MODE if g.st.exts.webgl2 => {
+                Out::Num(if p.linked.as_ref().is_some_and(|l| l.borrow().prog.tf_separate) { SEPARATE_ATTRIBS } else { INTERLEAVED_ATTRIBS } as f64)
+            }
+            TRANSFORM_FEEDBACK_VARYINGS if g.st.exts.webgl2 => Out::Num(p.linked.as_ref().map_or(0, |l| l.borrow().prog.tf.len()) as f64),
             _ => {
                 drop(p);
                 g.set_error(GlError::InvalidEnum);
