@@ -120,6 +120,8 @@ pub struct Remote {
     draining: bool,
     /// Ultima vez que volvio un fotograma (o que se abrio).
     progress: Instant,
+    /// Ya se aviso del cierre ([`Self::close`]).
+    closed: bool,
     pub width: u32,
     pub height: u32,
 }
@@ -147,7 +149,7 @@ impl Remote {
             g = shared.cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
         }
         drop(g);
-        Ok(Remote { player, chan, shared, generation: 0, in_flight: 0, draining: false, progress: Instant::now(), width, height })
+        Ok(Remote { player, chan, shared, generation: 0, in_flight: 0, draining: false, progress: Instant::now(), closed: false, width, height })
     }
 
     fn send(&self, m: FromMedia) -> io::Result<()> {
@@ -239,8 +241,18 @@ impl Remote {
     }
 }
 
+impl Remote {
+    /// Cierra el flujo del proceso de GPU ya, antes de abrir otro para el mismo reproductor (el
+    /// cierre al soltarlo llegaria despues y cerraria el nuevo).
+    pub fn close(&mut self) {
+        if !std::mem::replace(&mut self.closed, true) {
+            let _ = self.send(FromMedia::GpuClose { player: self.player });
+        }
+    }
+}
+
 impl Drop for Remote {
     fn drop(&mut self) {
-        let _ = self.send(FromMedia::GpuClose { player: self.player });
+        self.close();
     }
 }

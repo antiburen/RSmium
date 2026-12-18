@@ -249,6 +249,10 @@ struct Video {
     drained: bool,
     /// Fin del ultimo fotograma publicado.
     end: i64,
+    /// Cambio de configuracion pendiente (otra calidad en Media Source Extensions): cuantas
+    /// muestras aparcadas son aun de la anterior. Mientras, no se leen mas; cuando entran todas
+    /// se vacia el decodificador y se abre otro con la configuracion nueva.
+    switch: Option<usize>,
 }
 
 struct Audio {
@@ -314,7 +318,7 @@ impl Player {
             match kind {
                 StreamKind::Video if video.is_none() => match open_video(&demux, index, player, &chan, gpu.as_ref(), gpu.as_ref().is_some_and(|g| g.take_ready()), &control) {
                     Ok(dec) => {
-                        video = Some(Video { stream: index, dec, parked: VecDeque::new(), parked_bytes: 0, ready: VecDeque::new(), writer: None, asked: None, finished: false, draining: false, drained: false, end: 0 })
+                        video = Some(Video { stream: index, dec, parked: VecDeque::new(), parked_bytes: 0, ready: VecDeque::new(), writer: None, asked: None, finished: false, draining: false, drained: false, end: 0, switch: None })
                     }
                     Err(e) => failed = Some(e),
                 },
@@ -417,6 +421,10 @@ impl Player {
                     v.parked.clear();
                     v.ready.clear();
                     (v.parked_bytes, v.finished, v.draining, v.drained, v.end) = (0, false, false, false, ticks);
+                    if v.switch.is_some() {
+                        // No queda nada de la configuracion anterior que decodificar.
+                        reopen(v, &self.demux, &self.o)?;
+                    }
                     self.open_streams += 1;
                 }
                 if let Some(a) = &mut self.audio {
@@ -519,6 +527,11 @@ impl Player {
                 // Sin verse solo se guarda lo que hara falta para volver: desde el ultimo
                 // fotograma clave que ya paso.
                 let clock = self.o.control.clock();
+                if let Some(n) = v.switch {
+                    // Nadie lo ve: lo que queda de la configuracion anterior se tira y se cambia ya.
+                    v.parked_bytes -= v.parked.drain(..n.min(v.parked.len())).map(|p| p.size()).sum::<usize>();
+                    reopen(v, &self.demux, &self.o)?;
+                }
                 let keep = v.parked.iter().rposition(|p| p.keyframe && p.time <= clock).unwrap_or(0);
                 if keep > 0 {
                     v.parked_bytes -= v.parked.drain(..keep).map(|p| p.size()).sum::<usize>();
@@ -574,10 +587,14 @@ impl Player {
                 && let Some(k) = v.parked.iter().rposition(|p| p.keyframe && p.time <= clock).filter(|k| *k > 0)
             {
                 v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
+                if let Some(n) = &mut v.switch {
+                    *n = n.saturating_sub(k);
+                }
                 v.dec.flush();
             }
             // Paso a la GPU en un fotograma clave, si el navegador aviso de que ya se puede.
             if !v.dec.is_gpu()
+                && v.switch.is_none()
                 && v.parked.front().is_some_and(|p| p.keyframe)
                 && let Some(g) = self.o.gpu.as_ref().filter(|g| g.take_ready())
                 && let Ok(VDec::Gpu(r)) = open_video(&self.demux, v.stream, self.o.player, &self.o.chan, Some(g), true, &self.o.control)
@@ -597,17 +614,31 @@ impl Player {
                     return Ok(true);
                 }
                 None => {
-                    if let Some(p) = v.parked.front() {
+                    if v.switch == Some(0) {
+                        // Ya entro todo lo de la configuracion anterior: primero sale lo que el
+                        // decodificador retiene y luego se cambia. Los fotogramas de la GPU viven en
+                        // su flujo: se cambia cuando ya se han mostrado (mientras, el audio sigue).
+                        if !std::mem::replace(&mut v.draining, true) {
+                            v.dec.drain();
+                            return Ok(true);
+                        }
+                        if !v.dec.is_gpu() || v.ready.is_empty() {
+                            reopen(v, &self.demux, &self.o)?;
+                            return Ok(true);
+                        }
+                    } else if let Some(p) = v.parked.front() {
                         let pushed = match v.dec.push(p) {
                             Err(e) if v.dec.is_gpu() => return fallback(v, &self.demux, e),
                             r => r.map_err(decode_error)?,
                         };
                         if pushed {
                             v.parked_bytes -= v.parked.pop_front().map_or(0, |p| p.size());
+                            if let Some(n) = &mut v.switch {
+                                *n = n.saturating_sub(1);
+                            }
                         }
                         return Ok(true);
-                    }
-                    if v.finished {
+                    } else if v.finished {
                         if !std::mem::replace(&mut v.draining, true) {
                             v.dec.drain();
                             return Ok(true);
@@ -619,19 +650,23 @@ impl Player {
             }
         }
         if (want_audio || want_video) && self.open_streams > 0 {
-            return self.read_packet(want_audio, want_video).map(|_| true);
+            return self.read_packet(want_audio, want_video);
         }
         Ok(false)
     }
 
     /// Lee una muestra comprimida y la aparca en su flujo. Puede esperar a la red (o, con Media
-    /// Source Extensions, a que la pagina anada datos del flujo que hace falta).
-    fn read_packet(&mut self, want_audio: bool, want_video: bool) -> Result<(), Failure> {
+    /// Source Extensions, a que la pagina anada datos del flujo que hace falta). `false` si no
+    /// habia nada que leer (un cambio de configuracion pendiente sin audio que pedir).
+    fn read_packet(&mut self, want_audio: bool, want_video: bool) -> Result<bool, Failure> {
         let next = match &self.demux {
             Source::File(d) => d.read().map_err(decode_error)?,
             Source::Mse(store) => {
                 let audio = self.audio.as_ref().filter(|a| want_audio && !a.finished).map(|a| a.stream);
-                let video = self.video.as_ref().filter(|v| want_video && !v.finished).map(|v| v.stream);
+                let video = self.video.as_ref().filter(|v| want_video && !v.finished && v.switch.is_none()).map(|v| v.stream);
+                if audio.is_none() && video.is_none() {
+                    return Ok(false);
+                }
                 let mut got = Demuxed::Gap;
                 for s in [audio, video].into_iter().flatten() {
                     got = store.read(s, &self.o.control).map_err(decode_error)?;
@@ -647,7 +682,7 @@ impl Player {
                 let (q, bytes) = match (&mut self.video, &mut self.audio) {
                     (Some(v), _) if v.stream == p.stream => (&mut v.parked, &mut v.parked_bytes),
                     (_, Some(a)) if a.stream == p.stream => (&mut a.parked, &mut a.parked_bytes),
-                    _ => return Ok(()),
+                    _ => return Ok(true),
                 };
                 *bytes += p.size();
                 q.push_back(p);
@@ -666,8 +701,12 @@ impl Player {
             }
             Demuxed::FormatChanged(i) => {
                 if let Some(v) = self.video.as_mut().filter(|v| v.stream == i) {
-                    // Un cambio de formato a mitad sigue siempre por software.
-                    v.dec = VDec::Local(self.demux.video_decoder(i).map_err(decode_error)?);
+                    // Lo aparcado aun es de la configuracion anterior: se cambia tras decodificarlo.
+                    match &self.demux {
+                        Source::Mse(_) => v.switch = Some(v.parked.len()),
+                        // El demultiplexador del sistema avisa cuando ya toca: por software.
+                        Source::File(_) => v.dec = VDec::Local(self.demux.video_decoder(i).map_err(decode_error)?),
+                    }
                 }
                 if let Some(a) = self.audio.as_mut().filter(|a| a.stream == i) {
                     a.dec = self.demux.audio_decoder(i).map_err(decode_error)?;
@@ -675,7 +714,7 @@ impl Player {
             }
             Demuxed::Gap => {}
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Cuenta al navegador lo que cambio.
@@ -790,12 +829,34 @@ fn open_video(demux: &Source, index: u32, player: u32, chan: &Arc<Channel>, gpu:
 /// Los fotogramas que estaban en la GPU se pierden.
 fn fallback(v: &mut Video, demux: &Source, why: io::Error) -> Result<bool, Failure> {
     let _ = why;
+    if let Some(n) = v.switch.take() {
+        // El decodificador nuevo es ya de la configuracion siguiente: lo anterior no le sirve.
+        v.parked_bytes -= v.parked.drain(..n.min(v.parked.len())).map(|p| p.size()).sum::<usize>();
+        v.draining = false;
+    }
     v.dec = VDec::Local(demux.video_decoder(v.stream).map_err(decode_error)?);
     v.ready.clear();
     if let Some(k) = v.parked.iter().position(|p| p.keyframe) {
         v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
     }
     Ok(true)
+}
+
+/// Cambio de configuracion: un decodificador nuevo con la de las muestras que siguen, en la GPU si
+/// el anterior estaba alli (se cierra antes su flujo, que es el mismo) y si no por software.
+fn reopen(v: &mut Video, demux: &Source, o: &Shared) -> Result<(), Failure> {
+    (v.switch, v.draining) = (None, false);
+    if let VDec::Gpu(r) = &mut v.dec {
+        r.close();
+        // Sus fotogramas se iban con su flujo.
+        v.ready.clear();
+        if let Ok(d) = open_video(demux, v.stream, o.player, &o.chan, o.gpu.as_ref(), true, &o.control) {
+            v.dec = d;
+            return Ok(());
+        }
+    }
+    v.dec = VDec::Local(demux.video_decoder(v.stream).map_err(decode_error)?);
+    Ok(())
 }
 
 /// Tamano natural: la zona visible con la relacion de aspecto del pixel aplicada.

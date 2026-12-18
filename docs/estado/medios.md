@@ -85,7 +85,9 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
   entero, sin recortar. El modo `sequence` solo encadena grupos. Todas las pistas con datos cuentan como activas.
 - La expulsión por cuota solo quita lo que queda más de 10 s por detrás del instante actual. `setLiveSeekableRange` no cambia
   `seekable`.
-- Cambiar de codec con un segmento de inicialización nuevo recrea el decodificador; `changeType` solo admite MP4. Añadir un
+- Un segmento de inicialización nuevo (cambio de calidad o de codec) no afecta a lo ya añadido: cada muestra guarda su
+  configuración y el decodificador se vacía y se recrea (en la GPU si estaba allí) justo antes de la primera muestra de la
+  nueva, también tras un salto. Hay como mucho 32 configuraciones vivas por pista. `changeType` solo admite MP4. Añadir un
   `SourceBuffer` después de que todos tengan pistas no se admite (`QuotaExceededError`).
 - Una URL `blob:` de un `Blob` (no de un `MediaSource`) como fuente de un medio no se reproduce.
 

@@ -22,17 +22,37 @@ const MAX_FRAMES: usize = 1 << 20;
 const SNAP: i64 = 5_000_000;
 /// Espera por datos antes de devolver el control al reproductor.
 const WAIT: Duration = Duration::from_millis(50);
+/// Configuraciones guardadas por pista: la actual, la del decodificador y las que aun usa alguna
+/// muestra (una por cada cambio de calidad que siga en el bufer).
+const MAX_CONFIGS: usize = 32;
 
 struct Stored {
     pts: i64,
     dts: i64,
     duration: i64,
     key: bool,
+    /// Configuracion con la que se anadio (segmento de inicializacion vigente entonces).
+    config: u32,
     data: Box<[u8]>,
 }
 
-struct Track {
+/// Lo que dice un segmento de inicializacion de una pista.
+struct Config {
+    serial: u32,
     cfg: MseTrack,
+    /// Longitud de las NAL y SPS/PPS (H.264).
+    avc: Option<(usize, Vec<Vec<u8>>)>,
+}
+
+struct Track {
+    id: u32,
+    video: bool,
+    /// Configuraciones que aun hacen falta, de la mas antigua a la mas nueva.
+    configs: Vec<Config>,
+    /// La de las muestras que se anaden ahora.
+    current: u32,
+    /// La del decodificador del reproductor: la de las ultimas muestras entregadas.
+    given: u32,
     /// En orden de decodificacion.
     frames: Vec<Stored>,
     /// Siguiente muestra que se entrega.
@@ -45,15 +65,27 @@ struct Track {
     /// entregadas desde el salto.
     skip: Option<(i64, u32)>,
     end_sent: bool,
-    /// Longitud de las NAL y SPS/PPS (H.264).
-    avc: Option<(usize, Vec<Vec<u8>>)>,
+}
+
+impl Track {
+    fn config(&self, serial: u32) -> Option<&Config> {
+        self.configs.iter().find(|c| c.serial == serial)
+    }
+
+    /// Configuracion del decodificador.
+    fn given(&self) -> Option<&Config> {
+        self.config(self.given)
+    }
+
+    /// Longitud de las NAL de una muestra H.264.
+    fn nal_length(&self, f: &Stored) -> Option<usize> {
+        self.config(f.config)?.avc.as_ref().map(|a| a.0)
+    }
 }
 
 #[derive(Default)]
 struct State {
     tracks: Vec<Track>,
-    /// Pistas cuyo codec cambio: hay que recrear su decodificador.
-    changed: Vec<u32>,
     ended: bool,
     closed: bool,
     bytes: usize,
@@ -103,32 +135,52 @@ impl Store {
                     } else {
                         None
                     };
-                    match st.tracks.iter_mut().find(|x| x.cfg.id == t.id) {
-                        Some(x) if x.cfg.video != t.video => return Err("una pista cambio de clase"),
+                    match st.tracks.iter_mut().find(|x| x.id == t.id) {
+                        Some(x) if x.video != t.video => return Err("una pista cambio de clase"),
                         Some(x) => {
-                            if x.cfg != t {
-                                st.changed.push(t.id);
-                                (x.cfg, x.avc) = (t, avc);
+                            if x.config(x.current).is_none_or(|c| c.cfg != t) {
+                                // Las muestras ya anadidas conservan la suya: el decodificador cambia
+                                // justo antes de la primera muestra con esta.
+                                let serial = x.current.wrapping_add(1);
+                                x.configs.push(Config { serial, cfg: t, avc });
+                                x.current = serial;
+                                prune_configs(x);
+                                if x.configs.len() > MAX_CONFIGS {
+                                    return Err("demasiadas configuraciones");
+                                }
                             }
                         }
                         None => {
                             if st.tracks.len() >= rsm_protocol::MAX_MSE_TRACKS {
                                 return Err("demasiadas pistas");
                             }
-                            st.tracks.push(Track { cfg: t, frames: Vec::new(), next: 0, pending: Vec::new(), seek: None, skip: None, end_sent: false, avc })
+                            let (id, video) = (t.id, t.video);
+                            st.tracks.push(Track {
+                                id,
+                                video,
+                                configs: vec![Config { serial: 0, cfg: t, avc }],
+                                current: 0,
+                                given: 0,
+                                frames: Vec::new(),
+                                next: 0,
+                                pending: Vec::new(),
+                                seek: None,
+                                skip: None,
+                                end_sent: false,
+                            })
                         }
                     }
                 }
             }
             MseOp::Data { track, data } => {
-                let t = st.tracks.iter_mut().find(|x| x.cfg.id == track).ok_or("pista desconocida")?;
+                let t = st.tracks.iter_mut().find(|x| x.id == track).ok_or("pista desconocida")?;
                 if t.pending.len() + data.0.len() > MAX_PENDING {
                     return Err("demasiados datos sin muestra");
                 }
                 t.pending.extend_from_slice(&data.0);
             }
             MseOp::Frames { track, frames } => {
-                let t = st.tracks.iter_mut().find(|x| x.cfg.id == track).ok_or("pista desconocida")?;
+                let t = st.tracks.iter_mut().find(|x| x.id == track).ok_or("pista desconocida")?;
                 let mut added = 0usize;
                 for MseFrame { pts, dts, duration, size, key } in frames {
                     let size = size as usize;
@@ -144,7 +196,7 @@ impl Store {
                     if at < t.next && t.seek.is_none() {
                         t.next += 1;
                     }
-                    t.frames.insert(at, Stored { pts, dts, duration, key: key || !t.cfg.video, data });
+                    t.frames.insert(at, Stored { pts, dts, duration, key: key || !t.video, config: t.current, data });
                     t.end_sent = false;
                 }
                 st.bytes += added;
@@ -153,7 +205,7 @@ impl Store {
                 }
             }
             MseOp::Remove { track, start, end } => {
-                let t = st.tracks.iter_mut().find(|x| x.cfg.id == track).ok_or("pista desconocida")?;
+                let t = st.tracks.iter_mut().find(|x| x.id == track).ok_or("pista desconocida")?;
                 let mut gone = vec![false; t.frames.len()];
                 let mut last = None;
                 for (i, f) in t.frames.iter().enumerate() {
@@ -183,6 +235,7 @@ impl Store {
                     keep
                 });
                 t.next -= before;
+                prune_configs(t);
                 st.bytes -= freed.min(st.bytes);
             }
             MseOp::End { ended } => {
@@ -214,7 +267,7 @@ impl Store {
 
     /// Flujos: numero y clase.
     pub fn streams(&self) -> Vec<(u32, StreamKind)> {
-        lock(&self.st).tracks.iter().map(|t| (t.cfg.id, if t.cfg.video { StreamKind::Video } else { StreamKind::Audio })).collect()
+        lock(&self.st).tracks.iter().map(|t| (t.id, if t.video { StreamKind::Video } else { StreamKind::Audio })).collect()
     }
 
     pub fn video_decoder(&self, id: u32) -> io::Result<VideoDecoder> {
@@ -222,23 +275,24 @@ impl Store {
         VideoDecoder::h264(w, h, &header)
     }
 
-    /// Tamano y SPS/PPS con codigos de inicio de una pista H.264.
+    /// Tamano y SPS/PPS con codigos de inicio de una pista H.264: los de las muestras que se
+    /// entregan ahora (tras cada [`Demuxed::FormatChanged`], los de las siguientes).
     pub fn h264_config(&self, id: u32) -> Option<(u32, u32, Vec<u8>)> {
         let g = lock(&self.st);
-        let t = g.tracks.iter().find(|t| t.cfg.id == id && t.cfg.video)?;
+        let c = g.tracks.iter().find(|t| t.id == id && t.video)?.given()?;
         let mut header = Vec::new();
-        if let Some((_, sets)) = &t.avc {
+        if let Some((_, sets)) = &c.avc {
             fmp4::avc_to_annexb(&[], 4, sets, &mut header)?;
         }
-        Some((t.cfg.a, t.cfg.b, header))
+        Some((c.cfg.a, c.cfg.b, header))
     }
 
     pub fn audio_decoder(&self, id: u32) -> io::Result<AudioDecoder> {
         let (rate, channels, config) = {
             let g = lock(&self.st);
-            let t = g.tracks.iter().find(|t| t.cfg.id == id && !t.cfg.video).ok_or_else(|| invalid("pista de audio inexistente"))?;
-            let (rate, channels) = aac_format(&t.cfg.config.0).unwrap_or((t.cfg.a, t.cfg.b));
-            (rate, channels, t.cfg.config.0.clone())
+            let c = g.tracks.iter().find(|t| t.id == id && !t.video).and_then(Track::given).ok_or_else(|| invalid("pista de audio inexistente"))?;
+            let (rate, channels) = aac_format(&c.cfg.config.0).unwrap_or((c.cfg.a, c.cfg.b));
+            (rate, channels, c.cfg.config.0.clone())
         };
         AudioDecoder::aac(rate, channels, &config)
     }
@@ -251,7 +305,6 @@ impl Store {
             t.skip = None;
             t.end_sent = false;
         }
-        g.changed.clear();
     }
 
     /// Siguiente muestra del flujo `id`, esperando un poco si aun no hay.
@@ -262,43 +315,11 @@ impl Store {
             if g.closed {
                 return Ok(Demuxed::Gap);
             }
-            if let Some(i) = g.changed.iter().position(|c| *c == id) {
-                g.changed.remove(i);
-                return Ok(Demuxed::FormatChanged(id));
-            }
             let ended = g.ended;
-            let t = g.tracks.iter_mut().find(|t| t.cfg.id == id).ok_or_else(|| invalid("pista inexistente"))?;
-            if let Some(at) = t.seek
-                && let Some(i) = resolve(t, at, ended)
-            {
-                t.next = i;
-                t.seek = None;
-                t.skip = t.avc.is_some().then_some((at, 0));
-            }
-            if t.seek.is_none() {
-                skip_disposable(t);
-                if let Some(f) = t.frames.get(t.next) {
-                    t.next += 1;
-                    if let Some((_, n)) = &mut t.skip {
-                        *n += 1;
-                    }
-                    control.set_blocked(false);
-                    let packet = match &t.avc {
-                        Some((length, sets)) => {
-                            let mut out = Vec::with_capacity(f.data.len() + 64);
-                            let prefix: &[Vec<u8>] = if f.key { sets } else { &[] };
-                            fmp4::avc_to_annexb(&f.data, *length, prefix, &mut out).ok_or_else(|| invalid("NAL de H.264 mal formada"))?;
-                            Packet::new(id, &out, f.pts, f.duration, f.key)?
-                        }
-                        None => Packet::new(id, &f.data, f.pts, f.duration, true)?,
-                    };
-                    return Ok(Demuxed::Packet(packet));
-                }
-                if ended && !t.end_sent {
-                    t.end_sent = true;
-                    control.set_blocked(false);
-                    return Ok(Demuxed::StreamEnd(id));
-                }
+            let t = g.tracks.iter_mut().find(|t| t.id == id).ok_or_else(|| invalid("pista inexistente"))?;
+            if let Some(next) = next(t, ended)? {
+                control.set_blocked(false);
+                return Ok(next);
             }
             if waited {
                 // Sin datos: el reloj espera (con audio, ya lo hace el anillo vacio).
@@ -311,22 +332,68 @@ impl Store {
     }
 }
 
+/// Lo siguiente de una pista, si ya lo hay: una muestra, el fin o un cambio de configuracion.
+fn next(t: &mut Track, ended: bool) -> io::Result<Option<Demuxed>> {
+    let id = t.id;
+    if let Some(at) = t.seek
+        && let Some(i) = resolve(t, at, ended)
+    {
+        t.next = i;
+        t.seek = None;
+        t.skip = t.video.then_some((at, 0));
+    }
+    if t.seek.is_some() {
+        return Ok(None);
+    }
+    skip_disposable(t);
+    if let Some(f) = t.frames.get(t.next) {
+        // Otra calidad (u otro codec): el reproductor vacia el decodificador que tiene y crea
+        // otro con la configuracion de esta muestra antes de pedirla de nuevo.
+        if f.config != t.given {
+            t.given = f.config;
+            return Ok(Some(Demuxed::FormatChanged(id)));
+        }
+        t.next += 1;
+        if let Some((_, n)) = &mut t.skip {
+            *n += 1;
+        }
+        let packet = match t.config(f.config).and_then(|c| c.avc.as_ref()) {
+            Some((length, sets)) => {
+                let mut out = Vec::with_capacity(f.data.len() + 64);
+                let prefix: &[Vec<u8>] = if f.key { sets } else { &[] };
+                fmp4::avc_to_annexb(&f.data, *length, prefix, &mut out).ok_or_else(|| invalid("NAL de H.264 mal formada"))?;
+                Packet::new(id, &out, f.pts, f.duration, f.key)?
+            }
+            None => Packet::new(id, &f.data, f.pts, f.duration, true)?,
+        };
+        return Ok(Some(Demuxed::Packet(packet)));
+    }
+    if ended && !t.end_sent {
+        t.end_sent = true;
+        return Ok(Some(Demuxed::StreamEnd(id)));
+    }
+    Ok(None)
+}
+
+/// Olvida las configuraciones que ya no usa nadie: ni las muestras guardadas, ni las que se
+/// anaden ahora, ni el decodificador.
+fn prune_configs(t: &mut Track) {
+    let Track { configs, frames, current, given, .. } = t;
+    configs.retain(|c| c.serial == *current || c.serial == *given || frames.iter().any(|f| f.config == c.serial));
+}
+
 /// Tras un salto, pasa de largo las muestras que no hace falta decodificar: H.264 que nadie usa
 /// de referencia y que acaban antes del punto pedido. Nunca la primera tras el salto (el
 /// decodificador necesita algo que sacar) ni nada que no se pueda analizar.
 fn skip_disposable(t: &mut Track) {
     let Some((at, given)) = t.skip else { return };
-    let Some((length, _)) = &t.avc else {
-        t.skip = None;
-        return;
-    };
     while let Some(f) = t.frames.get(t.next) {
         // En orden de decodificacion: desde aqui todo se muestra en el punto pedido o despues.
         if f.dts > at {
             t.skip = None;
             return;
         }
-        if given == 0 || f.key || f.pts + f.duration.max(1) > at || !disposable_h264(&f.data, *length) {
+        if given == 0 || f.key || f.pts + f.duration.max(1) > at || !t.nal_length(f).is_some_and(|l| disposable_h264(&f.data, l)) {
             return;
         }
         t.next += 1;
@@ -394,8 +461,21 @@ mod tests {
     /// Lo que entrega `Store::read` tras resolver un salto a `at` desde la primera muestra.
     fn deliver(frames: &[(i64, i64, u8, u8)], at: Option<i64>) -> Vec<i64> {
         let cfg = MseTrack { id: 1, video: true, a: 16, b: 16, config: rsm_protocol::Bytes(Vec::new()) };
-        let frames = frames.iter().map(|&(pts, dts, r, k)| Stored { pts, dts, duration: 1, key: k == 5, data: slice(r, k) }).collect();
-        let mut t = Track { cfg, frames, next: 0, pending: Vec::new(), seek: None, skip: at.map(|a| (a, 0)), end_sent: false, avc: Some((4, Vec::new())) };
+        let frames = frames.iter().map(|&(pts, dts, r, k)| Stored { pts, dts, duration: 1, key: k == 5, config: 0, data: slice(r, k) }).collect();
+        let configs = vec![Config { serial: 0, cfg, avc: Some((4, Vec::new())) }];
+        let mut t = Track {
+            id: 1,
+            video: true,
+            configs,
+            current: 0,
+            given: 0,
+            frames,
+            next: 0,
+            pending: Vec::new(),
+            seek: None,
+            skip: at.map(|a| (a, 0)),
+            end_sent: false,
+        };
         let mut out = Vec::new();
         loop {
             skip_disposable(&mut t);
@@ -421,5 +501,90 @@ mod tests {
         assert!(disposable_h264(&[0, 2, 0x01, 0x88], 2), "prefijo de 2 bytes");
         let two = [slice(0, 1).to_vec(), slice(2, 1).to_vec()].concat();
         assert!(!disposable_h264(&two, 4), "dos cortes, uno de referencia");
+    }
+
+    /// avcC con un SPS y un PPS que llevan `tag` (para reconocerlos en lo que se entrega).
+    fn quality(tag: u8, width: u32) -> MseTrack {
+        let avcc = vec![1, 0x42, 0, 0x1e, 0xff, 0xe1, 0, 2, 0x67, tag, 1, 0, 2, 0x68, tag];
+        MseTrack { id: 1, video: true, a: width, b: width / 2, config: rsm_protocol::Bytes(avcc) }
+    }
+
+    /// Anade muestras de un corte (IDR en `key`) en orden.
+    fn append(store: &Store, pts: std::ops::Range<i64>, key: i64) {
+        let mut data = Vec::new();
+        let mut frames = Vec::new();
+        for p in pts {
+            let nal = if p == key { [0, 0, 0, 2, 0x65, 0x88] } else { [0, 0, 0, 2, 0x41, 0x9a] };
+            data.extend_from_slice(&nal);
+            frames.push(MseFrame { pts: p, dts: p, duration: 1, size: 6, key: p == key });
+        }
+        store.apply(MseOp::Data { track: 1, data: rsm_protocol::Bytes(data) }).unwrap();
+        store.apply(MseOp::Frames { track: 1, frames }).unwrap();
+    }
+
+    /// Lo que se entrega hasta agotar lo guardado: `pts` (con `k` y la marca del SPS si es un
+    /// fotograma clave) o `cambio <ancho>` con el ancho de la configuracion nueva.
+    fn delivered(store: &Store) -> Vec<String> {
+        let mut g = lock(&store.st);
+        let t = g.tracks.iter_mut().find(|t| t.id == 1).unwrap();
+        let mut out = Vec::new();
+        while let Some(d) = next(t, false).unwrap() {
+            out.push(match d {
+                Demuxed::FormatChanged(_) => format!("cambio {}", t.given().unwrap().cfg.a),
+                Demuxed::Packet(p) => {
+                    let data = p.to_vec().unwrap();
+                    if p.keyframe { format!("{}k{}", p.time, data[5]) } else { p.time.to_string() }
+                }
+                _ => "?".into(),
+            });
+        }
+        out
+    }
+
+    /// YouTube anade por delante otra calidad con su segmento de inicializacion: lo ya anadido
+    /// sigue con su SPS/PPS y el decodificador cambia justo antes de la primera muestra nueva,
+    /// tambien al saltar de una calidad a otra.
+    #[test]
+    fn each_sample_keeps_the_configuration_it_was_added_with() {
+        let store = Store::default();
+        store.apply(MseOp::Tracks { tracks: vec![quality(1, 320)] }).unwrap();
+        append(&store, 0..4, 0);
+        store.apply(MseOp::Tracks { tracks: vec![quality(2, 640)] }).unwrap();
+        append(&store, 4..8, 4);
+        assert_eq!(store.h264_config(1).unwrap().0, 320, "el decodificador abierto sigue con la primera");
+        assert_eq!(delivered(&store), ["0k1", "1", "2", "3", "cambio 640", "4k2", "5", "6", "7"]);
+        assert_eq!(store.h264_config(1).unwrap().0, 640);
+        store.seek(1);
+        assert_eq!(delivered(&store), ["cambio 320", "0k1", "1", "2", "3", "cambio 640", "4k2", "5", "6", "7"], "salto atras, a la otra calidad");
+        store.seek(5);
+        assert_eq!(delivered(&store), ["4k2", "5", "6", "7"], "salto en la misma calidad: sin cambio");
+        // Sin muestras de la primera calidad, su configuracion se olvida.
+        store.apply(MseOp::Remove { track: 1, start: 0, end: 4 }).unwrap();
+        assert_eq!(lock(&store.st).tracks[0].configs.len(), 1);
+        // La misma configuracion otra vez no es un cambio.
+        store.apply(MseOp::Tracks { tracks: vec![quality(2, 640)] }).unwrap();
+        append(&store, 8..10, 8);
+        assert_eq!(delivered(&store), ["8k2", "9"]);
+    }
+
+    /// Las configuraciones guardadas estan acotadas: las que nadie usa se olvidan y una pagina
+    /// que deja muestras de demasiadas calidades a la vez se queda en error.
+    #[test]
+    fn stored_configurations_are_bounded() {
+        let store = Store::default();
+        store.apply(MseOp::Tracks { tracks: vec![quality(0, 320)] }).unwrap();
+        for i in 0..200u32 {
+            store.apply(MseOp::Tracks { tracks: vec![quality((i % 2) as u8 + 1, 320 + i)] }).unwrap();
+        }
+        assert!(lock(&store.st).tracks[0].configs.len() <= 2, "sin muestras, solo la actual y la del decodificador");
+        let mut failed = false;
+        for i in 0..MAX_CONFIGS as i64 + 4 {
+            if store.apply(MseOp::Tracks { tracks: vec![quality(3, 1000 + i as u32)] }).is_err() {
+                failed = true;
+                break;
+            }
+            append(&store, i * 2..i * 2 + 2, i * 2);
+        }
+        assert!(failed && lock(&store.st).tracks[0].configs.len() <= MAX_CONFIGS + 1);
     }
 }
