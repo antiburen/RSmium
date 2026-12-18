@@ -195,6 +195,45 @@ fn encoding_detection() {
 }
 
 #[test]
+fn legacy_cjk_documents() {
+    use rsm_html::encoding::{encode, Detection};
+    let text = "日本語のページです。文字コードの判定をためします。ひらがなとカタカナと漢字。";
+    let sjis = encode(Encoding::ShiftJis, text).into_owned();
+    let mut page = b"<!doctype html><title>t</title><p>".to_vec();
+    page.extend_from_slice(&sjis);
+    // Con <meta> o cabecera.
+    let mut with_meta = b"<meta charset=shift_jis>".to_vec();
+    with_meta.extend_from_slice(&page);
+    let doc = parse_bytes(&with_meta, None, opts());
+    assert_eq!(doc.text_content(body(&doc)), text);
+    let doc = parse_bytes(&page, Some("x-sjis"), opts());
+    assert_eq!(doc.text_content(body(&doc)), text);
+    // Sin nada: la deteccion, si esta activa, troceado de cualquier forma.
+    let detect = ParserOptions { detection: Some(Detection::default()), ..opts() };
+    for size in [1, 7, 100, 100_000] {
+        let mut p = Parser::for_bytes(None, detect);
+        for c in page.chunks(size) {
+            p.feed(c);
+        }
+        p.finish();
+        run_to_end(&mut p);
+        assert_eq!(p.encoding(), Some(Encoding::ShiftJis), "trozos de {size}");
+        let doc = p.document();
+        assert_eq!(doc.text_content(body(doc)), text);
+    }
+    // Sin deteccion: la codificacion por defecto.
+    let mut p = Parser::for_bytes(None, opts());
+    p.feed(&page);
+    p.finish();
+    run_to_end(&mut p);
+    assert_eq!(p.encoding(), Some(Encoding::Windows1252));
+    // Una pagina ASCII larga sin declarar no espera mas de lo que debe.
+    let mut p = Parser::for_bytes(None, detect);
+    p.feed(&b"<p>hola</p>".repeat(2000));
+    assert!(p.encoding().is_some());
+}
+
+#[test]
 fn late_meta_switches_on_the_fly_or_asks_for_restart() {
     let pad = format!("<!--{}-->", "x".repeat(2000));
     // Prefijo ASCII: cambio al vuelo, igual con cualquier troceado.

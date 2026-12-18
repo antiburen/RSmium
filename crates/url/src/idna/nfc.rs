@@ -47,16 +47,10 @@ fn compose_pair(a: u32, b: u32) -> Option<u32> {
     if (L_BASE..L_BASE + L_COUNT).contains(&a) && (V_BASE..V_BASE + V_COUNT).contains(&b) {
         return Some(S_BASE + ((a - L_BASE) * V_COUNT + (b - V_BASE)) * T_COUNT);
     }
-    if (S_BASE..S_BASE + S_COUNT).contains(&a)
-        && (a - S_BASE).is_multiple_of(T_COUNT)
-        && (T_BASE + 1..T_BASE + T_COUNT).contains(&b)
-    {
+    if (S_BASE..S_BASE + S_COUNT).contains(&a) && (a - S_BASE).is_multiple_of(T_COUNT) && (T_BASE + 1..T_BASE + T_COUNT).contains(&b) {
         return Some(a + (b - T_BASE));
     }
-    COMPOSE
-        .binary_search_by(|e| (e.0, e.1).cmp(&(a, b)))
-        .ok()
-        .map(|i| COMPOSE[i].2)
+    COMPOSE.binary_search_by(|e| (e.0, e.1).cmp(&(a, b))).ok().map(|i| COMPOSE[i].2)
 }
 
 /// Devuelve la forma NFC de `input`.

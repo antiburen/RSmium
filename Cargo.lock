@@ -26,6 +26,10 @@ name = "rsm-dom"
 version = "0.1.0"
 
 [[package]]
+name = "rsm-encoding"
+version = "0.1.0"
+
+[[package]]
 name = "rsm-engine"
 version = "0.1.0"
 dependencies = [
@@ -55,6 +59,7 @@ name = "rsm-html"
 version = "0.1.0"
 dependencies = [
  "rsm-dom",
+ "rsm-encoding",
 ]
 
 [[package]]

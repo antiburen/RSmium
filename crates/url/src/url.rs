@@ -51,6 +51,18 @@ impl Url {
         Url::from_record(&rec)
     }
 
+    /// Analiza `input` relativa a `base` con la codificacion de un documento ("encoding-parse a
+    /// URL"): la consulta de las URL especiales (salvo `ws:` y `wss:`) se codifica con `encode`.
+    pub fn parse_with_base_encoded(input: &str, base: Option<&Url>, encode: crate::QueryEncoder<'_>) -> Result<Url, ParseError> {
+        if input.len() > MAX_INPUT_LEN {
+            return Err(ParseError::TooLong);
+        }
+        let base_rec = base.map(Url::to_record);
+        let mut rec = Record::default();
+        parser::basic_parse_encoded(input, base_rec.as_ref(), &mut rec, None, Some(encode))?;
+        Url::from_record(&rec)
+    }
+
     /// Resuelve `input` relativa a esta URL.
     pub fn join(&self, input: &str) -> Result<Url, ParseError> {
         Url::parse_with_base(input, Some(self))
@@ -127,19 +139,7 @@ impl Url {
         if s.len() > MAX_SERIALIZED_LEN {
             return Err(ParseError::TooLong);
         }
-        Ok(Url {
-            serialization: s,
-            scheme_end,
-            username,
-            password,
-            host_span,
-            host: r.host.clone(),
-            port: r.port,
-            path,
-            query,
-            fragment,
-            opaque_path,
-        })
+        Ok(Url { serialization: s, scheme_end, username, password, host_span, host: r.host.clone(), port: r.port, path, query, fragment, opaque_path })
     }
 
     pub(crate) fn to_record(&self) -> Record {
@@ -147,11 +147,7 @@ impl Url {
             Path::Opaque(self.path().to_string())
         } else {
             let p = self.path();
-            if p.is_empty() {
-                Path::List(Vec::new())
-            } else {
-                Path::List(p[1..].split('/').map(str::to_string).collect())
-            }
+            if p.is_empty() { Path::List(Vec::new()) } else { Path::List(p[1..].split('/').map(str::to_string).collect()) }
         };
         Record {
             scheme: self.scheme().to_string(),
@@ -287,11 +283,7 @@ impl Url {
                 _ => Origin::new_opaque(),
             },
             "ftp" | "http" | "https" | "ws" | "wss" => match &self.host {
-                Some(h) => Origin::Tuple {
-                    scheme: self.scheme().to_string(),
-                    host: h.clone(),
-                    port: self.port,
-                },
+                Some(h) => Origin::Tuple { scheme: self.scheme().to_string(), host: h.clone(), port: self.port },
                 None => Origin::new_opaque(),
             },
             _ => Origin::new_opaque(),
@@ -343,11 +335,7 @@ impl Url {
     #[allow(clippy::result_unit_err)]
     pub fn set_scheme(&mut self, s: &str) -> Result<(), ()> {
         self.set_protocol(s);
-        if self.scheme().eq_ignore_ascii_case(s.trim_end_matches(':')) {
-            Ok(())
-        } else {
-            Err(())
-        }
+        if self.scheme().eq_ignore_ascii_case(s.trim_end_matches(':')) { Ok(()) } else { Err(()) }
     }
 
     /// Cambia el puerto; `None` lo elimina. Falla si la URL no admite puerto.

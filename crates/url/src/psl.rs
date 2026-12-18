@@ -38,10 +38,7 @@ fn contains(prefix: &str, key: &str) -> bool {
         while start > lo && data[start - 1] != b'\n' {
             start -= 1;
         }
-        let end = data[start..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(data.len(), |p| start + p);
+        let end = data[start..].iter().position(|&b| b == b'\n').map_or(data.len(), |p| start + p);
         match cmp_line(&data[start..end], prefix, key) {
             Ordering::Equal => return true,
             Ordering::Less => lo = end + 1,
@@ -145,18 +142,10 @@ mod tests {
         let lines: Vec<&str> = body.lines().collect();
         assert!(lines.len() > 5000);
         assert!(lines.windows(2).all(|w| w[0].as_bytes() < w[1].as_bytes()));
-        let max = lines
-            .iter()
-            .map(|l| l.trim_start_matches('!').split('.').count())
-            .max()
-            .unwrap();
+        let max = lines.iter().map(|l| l.trim_start_matches('!').split('.').count()).max().unwrap();
         assert!(max <= MAX_RULE_LABELS);
         assert!(DATA.contains("MAX_LABELS 7"));
-        assert!(
-            DATA.starts_with(
-                "// This Source Code Form is subject to the terms of the Mozilla Public"
-            )
-        );
+        assert!(DATA.starts_with("// This Source Code Form is subject to the terms of the Mozilla Public"));
     }
 
     #[test]
@@ -164,10 +153,7 @@ mod tests {
         assert_eq!(public_suffix("example.com"), Some("com"));
         assert_eq!(registrable_domain("www.example.com"), Some("example.com"));
         assert_eq!(registrable_domain("example.co.uk"), Some("example.co.uk"));
-        assert_eq!(
-            registrable_domain("a.b.example.co.uk"),
-            Some("example.co.uk")
-        );
+        assert_eq!(registrable_domain("a.b.example.co.uk"), Some("example.co.uk"));
         assert_eq!(registrable_domain("co.uk"), None);
         assert!(is_public_suffix("co.uk"));
         assert!(is_public_suffix("com"));

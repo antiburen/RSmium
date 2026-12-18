@@ -13,6 +13,7 @@ license = "GPL-3.0-only"
 rsm-sys = { path = "crates/sys" }
 rsm-codec = { path = "crates/codec" }
 rsm-url = { path = "crates/url" }
+rsm-encoding = { path = "crates/encoding" }
 rsm-net = { path = "crates/net" }
 rsm-dom = { path = "crates/dom" }
 rsm-html = { path = "crates/html" }

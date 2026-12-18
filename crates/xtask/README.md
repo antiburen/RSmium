@@ -49,6 +49,9 @@ Ninguna. `#![forbid(unsafe_code)]`.
   formato en archivos de `formato-pendiente.txt`, archivos no declarados, borrados, vaciados, reducidos o
   reescritos, mas de N archivos (60), y cambios de `api/` y de `pruebas/capas.txt` para revisar.
 - `cargo x formato-pendiente`: quita de la lista lo que ya tiene formato.
+- `cargo x codificaciones <carpeta> [--comprobar]`: genera los datos de `rsm-encoding` (`src/tables.rs` y
+  `data/indices.bin`) a partir de `encodings.json` e `index-*.txt` del Encoding Standard descargados en la
+  carpeta; con `--comprobar` no escribe y falla si los del repositorio no coinciden.
 
 ## Invariantes
 - No usa git: lo que necesita un diff lo recibe por entrada estandar o archivo. Red solo en 127.0.0.1.

@@ -7,7 +7,6 @@
 //!
 //! El resultado no depende de como lleguen troceados los datos.
 
-pub mod encoding;
 mod entities;
 mod input;
 mod parser;
@@ -18,7 +17,9 @@ mod tree_builder;
 
 use rsm_dom::{Document, NodeId};
 
-pub use encoding::Encoding;
+/// Codificaciones (Encoding Standard): el crate `rsm-encoding`, aqui por compatibilidad.
+pub use rsm_encoding as encoding;
+pub use rsm_encoding::Encoding;
 pub use parser::{ParseEvent, Parser, ParserOptions};
 pub use serialize::{serialize, serialize_outer, serialize_with};
 pub use tree_builder::{Notification, MAX_ACTIVE_FORMATTING, MAX_DEPTH};

@@ -1,0 +1,31 @@
+Datos de terceros de rsm-encoding (NORMAS, regla 1: datos, nunca codigo)
+=========================================================================
+
+indices.bin y ../src/tables.rs contienen los indices y las etiquetas del Encoding Standard de
+WHATWG, convertidos por `cargo x codificaciones <carpeta>` (crates/xtask/src/codificaciones.rs) a
+partir de los archivos publicados en https://encoding.spec.whatwg.org/ :
+
+  encodings.json
+  index-jis0208.txt, index-jis0212.txt, index-gb18030.txt, index-gb18030-ranges.txt,
+  index-big5.txt, index-euc-kr.txt, index-iso-2022-jp-katakana.txt
+  index-<codificacion de un byte>.txt (IBM866, ISO-8859-x, KOI8-x, macintosh, windows-x,
+  x-mac-cyrillic)
+
+El identificador y la fecha de cada indice usado estan en la cabecera de ../src/tables.rs.
+Modificaciones: solo de formato (tablas Rust y un archivo binario compacto con series
+consecutivas y tramos de literales); los valores son los mismos, y
+`cargo x codificaciones <carpeta> --comprobar` verifica que coinciden con los descargados.
+
+Licencia del Encoding Standard (repositorio https://github.com/whatwg/encoding, archivo LICENSE):
+
+  Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+  This work is licensed under a Creative Commons Attribution 4.0 International License. To the
+  extent portions of it are incorporated into source code, such portions in the source code are
+  licensed under the BSD 3-Clause License instead.
+
+Texto de la licencia Creative Commons Attribution 4.0 International:
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+Aviso de exencion de garantias (seccion 5 de esa licencia): el material se ofrece tal cual, sin
+garantias de ningun tipo.

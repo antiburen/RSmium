@@ -131,8 +131,6 @@ crates/gfx/src/paint.rs
 crates/gfx/src/path.rs
 crates/gfx/src/render.rs
 crates/gfx/tests/pixels.rs
-crates/html/src/encoding.rs
-crates/html/src/encoding/tables.rs
 crates/html/src/entities_data.rs
 crates/html/src/input.rs
 crates/html/src/lib.rs

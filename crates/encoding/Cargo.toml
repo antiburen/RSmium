@@ -1,0 +1,12 @@
+[package]
+name = "rsm-encoding"
+description = "Encoding Standard (WHATWG): etiquetas, decodificadores, codificadores y deteccion"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

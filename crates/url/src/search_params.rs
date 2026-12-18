@@ -9,10 +9,7 @@ pub mod form_urlencoded {
     use super::*;
 
     fn decode(bytes: &[u8]) -> String {
-        let replaced: Vec<u8> = bytes
-            .iter()
-            .map(|&b| if b == b'+' { b' ' } else { b })
-            .collect();
+        let replaced: Vec<u8> = bytes.iter().map(|&b| if b == b'+' { b' ' } else { b }).collect();
         String::from_utf8_lossy(&percent::percent_decode(&replaced)).into_owned()
     }
 
@@ -40,6 +37,21 @@ pub mod form_urlencoded {
             }
             percent::percent_encode_into(chunk.1.as_bytes(), FORM_URLENCODED, out);
         }
+    }
+
+    /// Serializa una lista de pares con la codificacion de un formulario (el espacio sale como `+`
+    /// y lo que no se puede codificar como `%26%23NNNN%3B`).
+    pub fn serialize_encoded<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>, encode: crate::QueryEncoder<'_>) -> String {
+        let mut out = String::new();
+        for (i, (name, value)) in pairs.into_iter().enumerate() {
+            if i > 0 {
+                out.push('&');
+            }
+            crate::percent_encode_after_encoding(name, encode, FORM_URLENCODED, true, &mut out);
+            out.push('=');
+            crate::percent_encode_after_encoding(value, encode, FORM_URLENCODED, true, &mut out);
+        }
+        out
     }
 
     /// Serializa una lista de pares.
@@ -71,19 +83,12 @@ impl UrlSearchParams {
     /// Construye a partir de una cadena; se ignora un `?` inicial.
     pub fn parse(input: &str) -> UrlSearchParams {
         let input = input.strip_prefix('?').unwrap_or(input);
-        UrlSearchParams {
-            list: form_urlencoded::parse(input.as_bytes()),
-        }
+        UrlSearchParams { list: form_urlencoded::parse(input.as_bytes()) }
     }
 
     /// Construye a partir de pares.
     pub fn from_pairs<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> UrlSearchParams {
-        UrlSearchParams {
-            list: pairs
-                .into_iter()
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-                .collect(),
-        }
+        UrlSearchParams { list: pairs.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
     }
 
     pub fn len(&self) -> usize {
@@ -100,29 +105,19 @@ impl UrlSearchParams {
 
     /// Elimina los pares con `name` (y con `value`, si se da).
     pub fn delete(&mut self, name: &str, value: Option<&str>) {
-        self.list
-            .retain(|(n, v)| !(n == name && value.is_none_or(|x| x == v)));
+        self.list.retain(|(n, v)| !(n == name && value.is_none_or(|x| x == v)));
     }
 
     pub fn get(&self, name: &str) -> Option<&str> {
-        self.list
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
+        self.list.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
     }
 
     pub fn get_all(&self, name: &str) -> Vec<&str> {
-        self.list
-            .iter()
-            .filter(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
-            .collect()
+        self.list.iter().filter(|(n, _)| n == name).map(|(_, v)| v.as_str()).collect()
     }
 
     pub fn has(&self, name: &str, value: Option<&str>) -> bool {
-        self.list
-            .iter()
-            .any(|(n, v)| n == name && value.is_none_or(|x| x == v))
+        self.list.iter().any(|(n, v)| n == name && value.is_none_or(|x| x == v))
     }
 
     /// Sustituye el primer par con `name` y elimina los demas; si no hay, lo anade.
@@ -146,8 +141,7 @@ impl UrlSearchParams {
 
     /// Ordenacion estable por unidades de codigo UTF-16 del nombre.
     pub fn sort(&mut self) {
-        self.list
-            .sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+        self.list.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -178,10 +172,7 @@ mod tests {
         assert_eq!(p.get("c"), Some(""));
         assert_eq!(p.get(""), Some("e"));
         assert_eq!(p.serialize(), "a=1&b=x+y&c=&a=A%25zz&=e");
-        assert_eq!(
-            form_urlencoded::serialize([("a b", "~*!\u{e9}")]),
-            "a+b=%7E*%21%C3%A9"
-        );
+        assert_eq!(form_urlencoded::serialize([("a b", "~*!\u{e9}")]), "a+b=%7E*%21%C3%A9");
     }
 
     #[test]

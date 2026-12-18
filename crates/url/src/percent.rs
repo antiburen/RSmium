@@ -48,14 +48,7 @@ pub const SPECIAL_QUERY: &AsciiSet = &QUERY.add(b'\'');
 /// Conjunto de ruta.
 pub const PATH: &AsciiSet = &QUERY.add(b'?').add(b'^').add(b'`').add(b'{').add(b'}');
 /// Conjunto de usuario y contrasena.
-pub const USERINFO: &AsciiSet = &PATH
-    .add(b'/')
-    .add(b':')
-    .add(b';')
-    .add(b'=')
-    .add(b'@')
-    .add_range(b'[', b'^')
-    .add(b'|');
+pub const USERINFO: &AsciiSet = &PATH.add(b'/').add(b':').add(b';').add(b'=').add(b'@').add_range(b'[', b'^').add(b'|');
 /// Conjunto de componente (encodeURIComponent).
 pub const COMPONENT: &AsciiSet = &USERINFO.add_range(b'$', b'&').add(b'+').add(b',');
 /// Conjunto application/x-www-form-urlencoded.

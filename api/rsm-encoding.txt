@@ -1,0 +1,88 @@
+# Interfaz publica de rsm-encoding (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Decoder:: fn decode(&mut self, bytes: &[u8], last: bool, out: &mut String)
+Decoder:: fn encoding(&self) -> Encoding
+Decoder:: fn new(encoding: Encoding) -> Decoder
+Decoder:: fn reset(&mut self)
+Decoder:: fn try_decode(&mut self, bytes: &[u8], last: bool, out: &mut String) -> Result<(), DecodeError>
+Decoder:: fn with_options(encoding: Encoding, fatal: bool, bom: Bom) -> Decoder
+Detection:: fn for_url(scheme: &str, host: &str) -> Detection
+Encoder:: fn encode(&mut self, input: &str, last: bool, out: &mut Vec<u8>) -> Result<(), EncodeError>
+Encoder:: fn encode_html(&mut self, input: &str, last: bool, out: &mut Vec<u8>)
+Encoder:: fn encode_parts(&mut self, input: &str, last: bool, sink: &mut dyn FnMut(&[u8], Option<u32>))
+Encoder:: fn encoding(&self) -> Encoding
+Encoder:: fn new(encoding: Encoding) -> Encoder
+Encoding:: fn all() -> &'static [Encoding]
+Encoding:: fn for_label(label: &[u8]) -> Option<Encoding>
+Encoding:: fn is_ascii_compatible(self) -> bool
+Encoding:: fn name(self) -> &'static str
+Encoding:: fn output_encoding(self) -> Encoding
+Encoding::Big5
+Encoding::EucJp
+Encoding::EucKr
+Encoding::Gb18030
+Encoding::Gbk
+Encoding::Ibm866
+Encoding::Iso2022Jp
+Encoding::Iso8859_10
+Encoding::Iso8859_13
+Encoding::Iso8859_14
+Encoding::Iso8859_15
+Encoding::Iso8859_16
+Encoding::Iso8859_2
+Encoding::Iso8859_3
+Encoding::Iso8859_4
+Encoding::Iso8859_5
+Encoding::Iso8859_6
+Encoding::Iso8859_7
+Encoding::Iso8859_8
+Encoding::Iso8859_8I
+Encoding::Koi8R
+Encoding::Koi8U
+Encoding::Macintosh
+Encoding::Replacement
+Encoding::ShiftJis
+Encoding::Utf16Be
+Encoding::Utf16Le
+Encoding::Utf8
+Encoding::Windows1250
+Encoding::Windows1251
+Encoding::Windows1252
+Encoding::Windows1253
+Encoding::Windows1254
+Encoding::Windows1255
+Encoding::Windows1256
+Encoding::Windows1257
+Encoding::Windows1258
+Encoding::Windows874
+Encoding::XMacCyrillic
+Encoding::XUserDefined
+decode: Bom::Keep
+decode: Bom::Sniff
+decode: Bom::Strip
+decode: enum Bom
+decode: fn decode_bytes(bytes: &[u8], fallback: Encoding) -> (String, Encoding)
+decode: fn decode_without_bom(bytes: &[u8], encoding: Encoding) -> String
+decode: struct DecodeError
+decode: struct Decoder
+detect: Detection.allow_utf8: bool
+detect: Detection.tld_hint: Option<Encoding>
+detect: fn detect(bytes: &[u8], complete: bool, opts: Detection) -> Option<Encoding>
+detect: struct Detection
+encode: EncodeError.code_point: u32
+encode: fn encode(encoding: Encoding, input: &str) -> Cow<'_, [u8]>
+encode: fn encode_or_fail(encoding: Encoding, input: &str, sink: &mut dyn FnMut(&[u8], Option<u32>))
+encode: struct EncodeError
+encode: struct Encoder
+enum Encoding
+fn sniff_bom(bytes: &[u8]) -> Option<(Encoding, usize)>
+impl Decoder
+impl Detection
+impl Encoder
+impl Encoding
+index: fn reverse_bytes() -> usize
+prescan: fn prescan(bytes: &[u8]) -> Option<Encoding>
+use decode::{Bom, DecodeError, Decoder, decode_bytes, decode_without_bom}
+use detect::{Detection, detect}
+use encode::{EncodeError, Encoder, encode, encode_or_fail}
+use index::reverse_bytes as encoder_table_bytes
+use prescan::prescan

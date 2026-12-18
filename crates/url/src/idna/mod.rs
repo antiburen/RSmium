@@ -38,16 +38,9 @@ fn lookup(c: char) -> Status {
         4 => {
             // Delta con signo de 29 bits respecto a cp.
             let raw = data & 0x1FFF_FFFF;
-            let delta = if raw & 0x1000_0000 != 0 {
-                raw as i64 - (1 << 29)
-            } else {
-                raw as i64
-            };
+            let delta = if raw & 0x1000_0000 != 0 { raw as i64 - (1 << 29) } else { raw as i64 };
             let _ = start;
-            match u32::try_from(cp as i64 + delta)
-                .ok()
-                .and_then(char::from_u32)
-            {
+            match u32::try_from(cp as i64 + delta).ok().and_then(char::from_u32) {
                 Some(m) => Status::Mapped(MappedTo::Char(m)),
                 None => Status::Disallowed,
             }
@@ -115,11 +108,7 @@ struct Flags {
 }
 
 fn starts_with_xn(label: &[char]) -> bool {
-    label.len() >= 4
-        && label[0].eq_ignore_ascii_case(&'x')
-        && label[1].eq_ignore_ascii_case(&'n')
-        && label[2] == '-'
-        && label[3] == '-'
+    label.len() >= 4 && label[0].eq_ignore_ascii_case(&'x') && label[1].eq_ignore_ascii_case(&'n') && label[2] == '-' && label[3] == '-'
 }
 
 fn check_joiners(label: &[char]) -> bool {
@@ -166,11 +155,7 @@ fn check_bidi_label(label: &[char]) -> bool {
     };
     let first = bidi_class(first);
     // Ultimo caracter que no sea NSM.
-    let last = label
-        .iter()
-        .rev()
-        .map(|&c| bidi_class(c))
-        .find(|&b| b != B_NSM);
+    let last = label.iter().rev().map(|&c| bidi_class(c)).find(|&b| b != B_NSM);
     if first == B_R || first == B_AL {
         let mut has_en = false;
         let mut has_an = false;
@@ -223,8 +208,7 @@ fn validate(label: &[char], flags: Flags) -> bool {
         if !is_valid_status(c) {
             return false;
         }
-        if flags.std3 && c.is_ascii() && !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        {
+        if flags.std3 && c.is_ascii() && !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
             return false;
         }
     }
@@ -245,10 +229,7 @@ fn process(domain: &str, flags: Flags) -> (Vec<Vec<char>>, bool) {
         }
     }
     let normalized = nfc::nfc(&mapped);
-    let mut labels: Vec<Vec<char>> = normalized
-        .split(|&c| c == '.')
-        .map(<[char]>::to_vec)
-        .collect();
+    let mut labels: Vec<Vec<char>> = normalized.split(|&c| c == '.').map(<[char]>::to_vec).collect();
     for label in &mut labels {
         if starts_with_xn(label) {
             if label.iter().any(|c| !c.is_ascii()) {
@@ -272,10 +253,7 @@ fn process(domain: &str, flags: Flags) -> (Vec<Vec<char>>, bool) {
             error = true;
         }
     }
-    let is_bidi_domain = labels
-        .iter()
-        .flatten()
-        .any(|&c| matches!(bidi_class(c), B_R | B_AL | B_AN));
+    let is_bidi_domain = labels.iter().flatten().any(|&c| matches!(bidi_class(c), B_R | B_AL | B_AN));
     if is_bidi_domain && !labels.iter().all(|l| check_bidi_label(l)) {
         error = true;
     }
@@ -283,9 +261,7 @@ fn process(domain: &str, flags: Flags) -> (Vec<Vec<char>>, bool) {
 }
 
 fn has_xn_label(domain: &str) -> bool {
-    domain
-        .split('.')
-        .any(|l| l.len() >= 4 && l[..4].eq_ignore_ascii_case("xn--"))
+    domain.split('.').any(|l| l.len() >= 4 && l[..4].eq_ignore_ascii_case("xn--"))
 }
 
 /// "domain to ASCII" del URL Standard.
@@ -300,10 +276,7 @@ pub fn domain_to_ascii(domain: &str, be_strict: bool) -> Result<String, ParseErr
     if domain.len() > MAX_IDNA_DOMAIN_LEN {
         return Err(ParseError::InvalidDomain);
     }
-    let flags = Flags {
-        check_hyphens: be_strict,
-        std3: be_strict,
-    };
+    let flags = Flags { check_hyphens: be_strict, std3: be_strict };
     let (labels, error) = process(domain, flags);
     if error {
         return Err(ParseError::InvalidDomain);
@@ -322,10 +295,7 @@ pub fn domain_to_ascii(domain: &str, be_strict: bool) -> Result<String, ParseErr
     }
     if be_strict {
         let trimmed = out.strip_suffix('.').unwrap_or(&out);
-        if trimmed.is_empty()
-            || trimmed.len() > 253
-            || trimmed.split('.').any(|l| l.is_empty() || l.len() > 63)
-        {
+        if trimmed.is_empty() || trimmed.len() > 253 || trimmed.split('.').any(|l| l.is_empty() || l.len() > 63) {
             return Err(ParseError::InvalidDomain);
         }
     }
@@ -343,13 +313,7 @@ pub fn domain_to_unicode(domain: &str) -> String {
     if domain.is_ascii() && !has_xn_label(domain) {
         return domain.to_ascii_lowercase();
     }
-    let (labels, _) = process(
-        domain,
-        Flags {
-            check_hyphens: false,
-            std3: false,
-        },
-    );
+    let (labels, _) = process(domain, Flags { check_hyphens: false, std3: false });
     let mut out = String::with_capacity(domain.len());
     for (i, label) in labels.iter().enumerate() {
         if i > 0 {
@@ -366,18 +330,9 @@ mod tests {
 
     #[test]
     fn to_ascii() {
-        assert_eq!(
-            domain_to_ascii("EXAMPLE.com", false).unwrap(),
-            "example.com"
-        );
-        assert_eq!(
-            domain_to_ascii("fa\u{df}.de", false).unwrap(),
-            "xn--fa-hia.de"
-        );
-        assert_eq!(
-            domain_to_ascii("B\u{fc}cher.de", false).unwrap(),
-            "xn--bcher-kva.de"
-        );
+        assert_eq!(domain_to_ascii("EXAMPLE.com", false).unwrap(), "example.com");
+        assert_eq!(domain_to_ascii("fa\u{df}.de", false).unwrap(), "xn--fa-hia.de");
+        assert_eq!(domain_to_ascii("B\u{fc}cher.de", false).unwrap(), "xn--bcher-kva.de");
         assert_eq!(domain_to_ascii("\u{ff21}.com", false).unwrap(), "a.com");
         assert_eq!(domain_to_ascii("a\u{ad}b", false).unwrap(), "ab");
         assert_eq!(domain_to_ascii("XN--a", false).unwrap(), "xn--a");
@@ -390,10 +345,7 @@ mod tests {
         assert!(domain_to_ascii("a\u{200d}b", false).is_err());
         // Bidi: etiqueta RTL que acaba en L.
         assert!(domain_to_ascii("\u{5d0}a", false).is_err());
-        assert_eq!(
-            domain_to_ascii("\u{5d0}\u{5d1}", false).unwrap(),
-            "xn--4dbc"
-        );
+        assert_eq!(domain_to_ascii("\u{5d0}\u{5d1}", false).unwrap(), "xn--4dbc");
     }
 
     #[test]
