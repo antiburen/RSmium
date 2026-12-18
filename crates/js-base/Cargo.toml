@@ -1,0 +1,10 @@
+[package]
+name = "rsm-js-base"
+description = "Base del motor JavaScript: valores, cadenas, numeros, BigInt y Unicode"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

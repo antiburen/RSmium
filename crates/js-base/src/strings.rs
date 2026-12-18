@@ -7,7 +7,8 @@ use std::rc::Rc;
 const INLINE: usize = 22;
 
 #[derive(Clone)]
-pub(crate) enum Str {
+#[doc(hidden)] // interno de rsm-js
+pub enum Str {
     Inline(u8, [u8; INLINE]),
     L1(Rc<[u8]>),
     U16(Rc<[u16]>),
@@ -16,7 +17,8 @@ pub(crate) enum Str {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum View<'a> {
+#[doc(hidden)] // interno de rsm-js
+pub enum View<'a> {
     L1(&'a [u8]),
     U16(&'a [u16]),
 }
@@ -279,7 +281,8 @@ fn find_in<T: Copy + PartialEq + Into<u32>>(h: &[T], p: &[T], from: usize) -> Op
 }
 
 /// Constructor incremental de cadenas.
-pub(crate) enum StrBuf {
+#[doc(hidden)] // interno de rsm-js
+pub enum StrBuf {
     L1(Vec<u8>),
     U16(Vec<u16>),
 }
@@ -356,13 +359,16 @@ impl StrBuf {
 }
 
 /// Espacio en blanco o fin de linea segun ECMAScript.
-pub(crate) fn is_space(c: u16) -> bool {
+#[doc(hidden)] // interno de rsm-js
+pub fn is_space(c: u16) -> bool {
     matches!(c, 9..=13 | 32 | 0xA0 | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF)
 }
-pub(crate) fn is_newline(c: u16) -> bool {
+#[doc(hidden)] // interno de rsm-js
+pub fn is_newline(c: u16) -> bool {
     matches!(c, 10 | 13 | 0x2028 | 0x2029)
 }
-pub(crate) fn trim(s: &Str, start: bool, end: bool) -> Str {
+#[doc(hidden)] // interno de rsm-js
+pub fn trim(s: &Str, start: bool, end: bool) -> Str {
     let v = s.view();
     let (mut a, mut b) = (0, v.len());
     while start && a < b && v.at(a).is_some_and(is_space) {
@@ -372,4 +378,10 @@ pub(crate) fn trim(s: &Str, start: bool, end: bool) -> Str {
         b -= 1;
     }
     s.sub(a, b)
+}
+
+impl Default for Str {
+    fn default() -> Str {
+        Str::EMPTY
+    }
 }

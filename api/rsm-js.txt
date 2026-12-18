@@ -119,22 +119,6 @@ Runtime:: fn typed_array_type(&self, v: Value) -> Option<&'static str>
 Runtime:: fn value_to_number(&mut self, v: Value) -> Result<f64, JsError>
 Runtime:: fn value_to_string(&mut self, v: Value) -> Result<String, JsError>
 Runtime:: fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError>
-Value:: const FALSE: Value = Value(SPECIAL | 2)
-Value:: const NULL: Value = Value(SPECIAL | 1)
-Value:: const TRUE: Value = Value(SPECIAL | 3)
-Value:: const UNDEFINED: Value = Value(SPECIAL)
-Value:: fn as_bool(self) -> Option<bool>
-Value:: fn as_number(self) -> Option<f64>
-Value:: fn boolean(b: bool) -> Value
-Value:: fn is_bigint(self) -> bool
-Value:: fn is_null(self) -> bool
-Value:: fn is_nullish(self) -> bool
-Value:: fn is_number(self) -> bool
-Value:: fn is_object(self) -> bool
-Value:: fn is_string(self) -> bool
-Value:: fn is_symbol(self) -> bool
-Value:: fn is_undefined(self) -> bool
-Value:: fn number(n: f64) -> Value
 api: CallInfo.args: HostArgs
 api: CallInfo.callee: Value
 api: CallInfo.new_target: Option<Value>
@@ -184,22 +168,14 @@ eval: struct Prepared
 impl CallInfo
 impl ClassBuilder
 impl Default for Limits
-impl Default for Value
 impl Drop for Rooted
 impl Drop for Runtime
-impl From<JsError> for Value
-impl From<bool> for Value
-impl From<f64> for Value
-impl From<i32> for Value
-impl From<u32> for Value
 impl HostArgs
 impl InterruptHandle
 impl LazyWork
 impl Prepared
 impl Rooted
 impl Runtime
-impl Value
-impl fmt::Debug for Value
 impl std::error::Error for JsError
 impl std::fmt::Display for JsError
 impl std::ops::Deref for HostArgs
@@ -228,4 +204,3 @@ use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_c
 use modules::{DynamicImport, ModuleId, ModuleRequest}
 use runtime::{Limits, MAX_REALMS, Runtime}
 use value::Value
-value: struct Value(u64)

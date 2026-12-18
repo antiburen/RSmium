@@ -150,6 +150,8 @@ crates/image/src/jpeg.rs
 crates/image/src/png.rs
 crates/image/src/vp8.rs
 crates/image/src/vp8_tables.rs
+crates/js-base/src/unicode.rs
+crates/js-base/src/unicode_data.rs
 crates/js/examples/bench.rs
 crates/js/examples/test262.rs
 crates/js/src/api.rs
@@ -185,8 +187,6 @@ crates/js/src/parser.rs
 crates/js/src/parser_tests.rs
 crates/js/src/regexp.rs
 crates/js/src/runtime.rs
-crates/js/src/unicode.rs
-crates/js/src/unicode_data.rs
 crates/js/tests/builtins.rs
 crates/js/tests/caches.rs
 crates/js/tests/gc.rs

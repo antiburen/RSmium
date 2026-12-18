@@ -2,10 +2,11 @@
 
 Motor JavaScript: lexer, parser, compilador a bytecode, maquina virtual, recolector de basura, builtins,
 RegExp, `Intl` y modulos ES. No conoce el DOM: el integrador expone sus objetos con funciones y clases
-del anfitrion.
+del anfitrion. La base (valor, cadenas, numeros, BigInt, Unicode) esta en `rsm-js-base`; este crate
+reexporta `Value`.
 
 ## Dependencias permitidas
-Ninguna (solo `std`).
+`rsm-js-base`.
 
 ## Interfaz publica
 - `Runtime` con `Limits`: `eval`, modulos (`compile_module`, `link_module`, `evaluate_module`), realms,
@@ -25,4 +26,4 @@ con `RSM_TEST262_DIR` (minimos en `pruebas/minimos.txt`). Humo: `-p rsm-js --tes
 ## Archivos clave
 `src/parser.rs`, `src/compiler.rs`, `src/compile_expr.rs`, `src/compile_stmt.rs`, `src/interp.rs`,
 `src/heap.rs`, `src/runtime.rs`, `src/api.rs`, `src/builtins/`, `src/intl/`, `src/regexp.rs`,
-`src/modules.rs`. Generado: `src/unicode_data.rs`. Ejecutor de test262: `examples/test262.rs`.
+`src/modules.rs`. Ejecutor de test262: `examples/test262.rs`.

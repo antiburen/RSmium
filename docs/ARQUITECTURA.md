@@ -113,7 +113,8 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | selectors | css-syntax, dom | selectores de nivel 4: analisis, especificidad y coincidencia con el DOM |
 | css-values | css-syntax | valores, `calc()`, colores, tabla de propiedades, abreviaturas, declaraciones, `@media` |
 | css | css-syntax, selectors, css-values, dom | fachada: hojas, cascada, estilos computados, invalidacion; reexporta la interfaz de los tres anteriores |
-| js | - | parser, bytecode, VM y GC, sin conocer el DOM |
+| js-base | - | base del motor JS: valor de 8 bytes, cadenas, conversion numero-texto, BigInt, tablas de Unicode |
+| js | js-base | parser, bytecode, VM y GC, sin conocer el DOM; reexporta `Value` de js-base |
 | wasm | - | WebAssembly: decodificador, validador e interprete (sin JIT), almacen e instanciacion |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador |

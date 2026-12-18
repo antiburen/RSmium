@@ -3,10 +3,12 @@
 use std::cmp::Ordering;
 
 /// Limite de tamano: acota el coste de las operaciones cuadraticas.
-pub(crate) const MAX_LIMBS: usize = 1 << 15;
+#[doc(hidden)] // interno de rsm-js
+pub const MAX_LIMBS: usize = 1 << 15;
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub(crate) struct Big {
+#[doc(hidden)] // interno de rsm-js
+pub struct Big {
     pub neg: bool,
     pub mag: Vec<u32>,
 }

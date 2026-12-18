@@ -11,7 +11,7 @@ crate rsm-codec      0
 crate rsm-url        0
 crate rsm-encoding   0
 crate rsm-dom        0
-crate rsm-js         0
+crate rsm-js-base    0
 crate rsm-media      0
 crate rsm-protocol   0
 crate rsm-webgl      0  dev:rsm-sys
@@ -30,6 +30,7 @@ crate rsm-idb        1  rsm-codec
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys
+crate rsm-js         1  rsm-js-base
 
 # Capa 2: cascada y pintura.
 crate rsm-css        2  rsm-css-syntax rsm-selectors rsm-css-values rsm-dom

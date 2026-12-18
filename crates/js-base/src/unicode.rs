@@ -2,7 +2,8 @@
 
 use crate::unicode_data::*;
 
-pub(crate) const CATS: [(&str, &str); 30] = [
+#[doc(hidden)] // interno de rsm-js
+pub const CATS: [(&str, &str); 30] = [
     ("Lu", "Uppercase_Letter"),
     ("Ll", "Lowercase_Letter"),
     ("Lt", "Titlecase_Letter"),
@@ -52,14 +53,17 @@ fn category(c: u32) -> u32 {
     lookup(CATEGORIES, 5, c)
 }
 /// Letra (categoria L*).
-pub(crate) fn is_letter(c: u32) -> bool {
+#[doc(hidden)] // interno de rsm-js
+pub fn is_letter(c: u32) -> bool {
     matches!(category(c), 0..=4)
 }
 /// L* y Nl, mas Other_ID_Start.
-pub(crate) fn is_id_start(c: u32) -> bool {
+#[doc(hidden)] // interno de rsm-js
+pub fn is_id_start(c: u32) -> bool {
     matches!(category(c), 0..=4 | 9) && c != 0x2E2F || matches!(c, 0x2118 | 0x212E | 0x309B | 0x309C | 0x1885 | 0x1886)
 }
-pub(crate) fn is_id_continue(c: u32) -> bool {
+#[doc(hidden)] // interno de rsm-js
+pub fn is_id_continue(c: u32) -> bool {
     is_id_start(c) || matches!(category(c), 5 | 6 | 8 | 11) || matches!(c, 0xB7 | 0x387 | 0x1369..=0x1371 | 0x19DA | 0x30FB | 0xFF65)
 }
 
@@ -124,7 +128,8 @@ const ALIASES: [(&str, &str); 44] = [
 ];
 
 /// Rangos de una propiedad de `\p{...}`; None si no se admite.
-pub(crate) fn property(name: &str, value: Option<&str>) -> Option<Vec<(u32, u32)>> {
+#[doc(hidden)] // interno de rsm-js
+pub fn property(name: &str, value: Option<&str>) -> Option<Vec<(u32, u32)>> {
     let gc = |v: &str| -> Option<Vec<(u32, u32)>> {
         if let Some(i) = CATS.iter().position(|c| c.0 == v || c.1 == v) {
             return Some(ranges(CATEGORIES, 5, |k| k == i as u32));
@@ -267,7 +272,8 @@ fn compose_pair(a: u32, b: u32, map: &std::collections::HashMap<(u32, u32), u32>
 }
 
 /// Normaliza una secuencia de puntos de codigo.
-pub(crate) fn normalize(cps: impl Iterator<Item = u32>, compose: bool, compat: bool) -> Vec<u32> {
+#[doc(hidden)] // interno de rsm-js
+pub fn normalize(cps: impl Iterator<Item = u32>, compose: bool, compat: bool) -> Vec<u32> {
     let mut v = Vec::new();
     for c in cps {
         push_decomp(c, compat, &mut v);

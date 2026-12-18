@@ -186,17 +186,6 @@ pub(crate) struct Symbol {
 #[derive(Default, Clone, Copy)]
 pub(crate) struct CellData(pub Value, pub Value);
 
-impl Default for Value {
-    fn default() -> Value {
-        Value::UNDEFINED
-    }
-}
-impl Default for Str {
-    fn default() -> Str {
-        Str::EMPTY
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct DictTable {
     pub map: SeedMap<PropKey, (u32, u8, u32)>,

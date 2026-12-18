@@ -18,7 +18,8 @@ fn zeros(out: &mut String, n: i32) {
     out.extend(std::iter::repeat_n('0', n.max(0) as usize));
 }
 
-pub(crate) fn num_to_string(x: f64) -> String {
+#[doc(hidden)] // interno de rsm-js
+pub fn num_to_string(x: f64) -> String {
     if x.is_nan() {
         return "NaN".into();
     }
@@ -93,7 +94,8 @@ fn inc_decimal(s: &str) -> String {
     format!("1{}", String::from_utf8(b).unwrap_or_default())
 }
 
-pub(crate) fn to_fixed(x: f64, f: usize) -> String {
+#[doc(hidden)] // interno de rsm-js
+pub fn to_fixed(x: f64, f: usize) -> String {
     if x.abs() >= 1e21 || !x.is_finite() {
         return num_to_string(x);
     }
@@ -114,7 +116,8 @@ fn sci_digits(x: f64, p: usize) -> (String, i32) {
     (d, n - 1)
 }
 
-pub(crate) fn to_exponential(x: f64, f: Option<usize>) -> String {
+#[doc(hidden)] // interno de rsm-js
+pub fn to_exponential(x: f64, f: Option<usize>) -> String {
     let mut out = String::new();
     if x < 0.0 {
         out.push('-');
@@ -132,7 +135,8 @@ pub(crate) fn to_exponential(x: f64, f: Option<usize>) -> String {
     out
 }
 
-pub(crate) fn to_precision(x: f64, p: usize) -> String {
+#[doc(hidden)] // interno de rsm-js
+pub fn to_precision(x: f64, p: usize) -> String {
     let mut out = String::new();
     if x < 0.0 {
         out.push('-');
@@ -155,11 +159,13 @@ pub(crate) fn to_precision(x: f64, p: usize) -> String {
     out
 }
 
-pub(crate) fn digit_char(d: u32) -> char {
+#[doc(hidden)] // interno de rsm-js
+pub fn digit_char(d: u32) -> char {
     char::from_digit(d, 36).unwrap_or('0')
 }
 
-pub(crate) fn to_radix(x: f64, radix: u32) -> String {
+#[doc(hidden)] // interno de rsm-js
+pub fn to_radix(x: f64, radix: u32) -> String {
     if radix == 10 || !x.is_finite() || x == 0.0 {
         return num_to_string(x);
     }
@@ -225,7 +231,8 @@ pub(crate) fn to_radix(x: f64, radix: u32) -> String {
 }
 
 /// Entero en base `radix`, con redondeo correcto en base 10 y potencias de dos.
-pub(crate) fn parse_radix(digits: &[u8], radix: u32) -> f64 {
+#[doc(hidden)] // interno de rsm-js
+pub fn parse_radix(digits: &[u8], radix: u32) -> f64 {
     let val = |c: u8| (c as char).to_digit(36).unwrap_or(0);
     if radix == 10 {
         return std::str::from_utf8(digits).ok().and_then(|s| s.parse().ok()).unwrap_or(f64::NAN);
@@ -256,7 +263,8 @@ pub(crate) fn parse_radix(digits: &[u8], radix: u32) -> f64 {
 }
 
 /// StringToNumber.
-pub(crate) fn str_to_num(s: &Str) -> f64 {
+#[doc(hidden)] // interno de rsm-js
+pub fn str_to_num(s: &Str) -> f64 {
     let t = trim(s, true, true);
     let View::L1(b) = t.view() else { return f64::NAN };
     if b.is_empty() {
@@ -283,7 +291,8 @@ pub(crate) fn str_to_num(s: &Str) -> f64 {
     parse_decimal(b)
 }
 
-pub(crate) fn parse_decimal(b: &[u8]) -> f64 {
+#[doc(hidden)] // interno de rsm-js
+pub fn parse_decimal(b: &[u8]) -> f64 {
     match b {
         b"Infinity" | b"+Infinity" => f64::INFINITY,
         b"-Infinity" => f64::NEG_INFINITY,
@@ -292,7 +301,8 @@ pub(crate) fn parse_decimal(b: &[u8]) -> f64 {
 }
 
 /// Longitud del prefijo que forma un StrDecimalLiteral valido (0 si no hay).
-pub(crate) fn decimal_prefix(b: &[u8]) -> usize {
+#[doc(hidden)] // interno de rsm-js
+pub fn decimal_prefix(b: &[u8]) -> usize {
     let mut i = 0;
     if matches!(b.first(), Some(b'+' | b'-')) {
         i = 1;
@@ -331,7 +341,8 @@ pub(crate) fn decimal_prefix(b: &[u8]) -> usize {
 }
 
 #[inline]
-pub(crate) fn to_int32(n: f64) -> i32 {
+#[doc(hidden)] // interno de rsm-js
+pub fn to_int32(n: f64) -> i32 {
     let i = n as i32;
     if i as f64 == n {
         return i;
@@ -340,7 +351,8 @@ pub(crate) fn to_int32(n: f64) -> i32 {
 }
 
 /// Modulo 2^64 de un f64 (NaN e infinitos dan 0).
-pub(crate) fn to_uint64(n: f64) -> u64 {
+#[doc(hidden)] // interno de rsm-js
+pub fn to_uint64(n: f64) -> u64 {
     if !n.is_finite() {
         return 0;
     }

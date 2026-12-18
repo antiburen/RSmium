@@ -1,0 +1,178 @@
+# Interfaz publica de rsm-js-base (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Big:: fn add(&self, o: &Big) -> Big
+Big:: fn as_int_n(&self, n: usize) -> Big
+Big:: fn as_uint_n(&self, n: usize) -> Big
+Big:: fn bitop(&self, o: &Big, f: impl Fn(u32, u32) -> u32) -> Big
+Big:: fn bits(&self) -> usize
+Big:: fn cmp(&self, o: &Big) -> Ordering
+Big:: fn cmp_f64(&self, n: f64) -> Ordering
+Big:: fn div_rem(&self, o: &Big) -> (Big, Big)
+Big:: fn from_f64(n: f64) -> Big
+Big:: fn from_i64(n: i64) -> Big
+Big:: fn from_u64(n: u64) -> Big
+Big:: fn is_zero(&self) -> bool
+Big:: fn mul(&self, o: &Big) -> Big
+Big:: fn neg(&self) -> Big
+Big:: fn new(neg: bool, mut mag: Vec<u32>) -> Big
+Big:: fn parse(digits: &[u8], radix: u32) -> Option<Big>
+Big:: fn pow(&self, mut e: u64) -> Option<Big>
+Big:: fn shl(&self, n: usize) -> Big
+Big:: fn shr(&self, n: usize) -> Big
+Big:: fn sub(&self, o: &Big) -> Big
+Big:: fn to_f64(&self) -> f64
+Big:: fn to_string_radix(&self, radix: u32) -> String
+Big:: fn wrap64(&self) -> u64
+Str:: const EMPTY: Str = Str::Inline(0, [0; INLINE])
+Str:: fn at(&self, i: usize) -> Option<u16>
+Str:: fn eq_ascii(&self, s: &str) -> bool
+Str:: fn ext_bytes(&self) -> usize
+Str:: fn from_int(n: i64) -> Str
+Str:: fn from_l1(b: &[u8]) -> Str
+Str:: fn from_u16(u: &[u16]) -> Str
+Str:: fn from_utf8(s: &str) -> Str
+Str:: fn join_inline(a: &Str, b: &Str) -> Option<Str>
+Str:: fn len(&self) -> usize
+Str:: fn sub(&self, a: usize, b: usize) -> Str
+Str:: fn to_units(&self) -> Vec<u16>
+Str:: fn view(&self) -> View<'_>
+StrBuf:: fn finish(self) -> Str
+StrBuf:: fn len(&self) -> usize
+StrBuf:: fn new() -> StrBuf
+StrBuf:: fn push(&mut self, u: u16)
+StrBuf:: fn push_ascii(&mut self, s: &str)
+StrBuf:: fn push_buf(&mut self, b: &StrBuf)
+StrBuf:: fn push_char(&mut self, c: u32)
+StrBuf:: fn push_str(&mut self, s: &Str)
+StrBuf:: fn push_view(&mut self, s: View<'_>)
+StrBuf:: fn with_capacity(n: usize) -> StrBuf
+Value:: const EMPTY: Value = Value(SPECIAL | 4)
+Value:: const FALSE: Value = Value(SPECIAL | 2)
+Value:: const NULL: Value = Value(SPECIAL | 1)
+Value:: const TERMINATE: Value = Value(SPECIAL | 5)
+Value:: const TRUE: Value = Value(SPECIAL | 3)
+Value:: const UNDEFINED: Value = Value(SPECIAL)
+Value:: fn as_bool(self) -> Option<bool>
+Value:: fn as_cell(self) -> Option<CellId>
+Value:: fn as_index(self) -> Option<u32>
+Value:: fn as_number(self) -> Option<f64>
+Value:: fn as_obj(self) -> Option<ObjId>
+Value:: fn as_str(self) -> Option<StrId>
+Value:: fn big(s: BigId) -> Value
+Value:: fn bits(self) -> u64
+Value:: fn boolean(b: bool) -> Value
+Value:: fn cell(s: CellId) -> Value
+Value:: fn int(n: i32) -> Value
+Value:: fn is_bigint(self) -> bool
+Value:: fn is_empty(self) -> bool
+Value:: fn is_heap(self) -> bool
+Value:: fn is_internal(self) -> bool
+Value:: fn is_null(self) -> bool
+Value:: fn is_nullish(self) -> bool
+Value:: fn is_number(self) -> bool
+Value:: fn is_object(self) -> bool
+Value:: fn is_string(self) -> bool
+Value:: fn is_symbol(self) -> bool
+Value:: fn is_undefined(self) -> bool
+Value:: fn num(n: f64) -> Value
+Value:: fn number(n: f64) -> Value
+Value:: fn obj(s: ObjId) -> Value
+Value:: fn str(s: StrId) -> Value
+Value:: fn sym(s: SymId) -> Value
+Value:: fn v(self) -> V
+View:: fn at(self, i: usize) -> Option<u16>
+View:: fn cmp(self, o: View<'_>) -> std::cmp::Ordering
+View:: fn code_point(self, i: usize) -> Option<(u32, usize)>
+View:: fn find(self, pat: View<'_>, from: usize) -> Option<usize>
+View:: fn iter(self) -> impl Iterator<Item = u16> + 'a
+View:: fn len(self) -> usize
+View:: fn matches_at(self, pat: View<'_>, i: usize) -> bool
+View:: fn rfind(self, pat: View<'_>, from: usize) -> Option<usize>
+View:: fn slice(self, a: usize, b: usize) -> View<'a>
+View:: fn to_units(self) -> Vec<u16>
+View:: fn to_utf8(self) -> String
+bigint: Big.mag: Vec<u32>
+bigint: Big.neg: bool
+bigint: const MAX_LIMBS: usize
+bigint: struct Big
+impl Big
+impl Default for SeedBuild
+impl Default for Str
+impl Default for Value
+impl From<bool> for Value
+impl From<f64> for Value
+impl From<i32> for Value
+impl From<u32> for Value
+impl PartialEq for Str
+impl PartialEq for View<'_>
+impl SeedHasher
+impl Str
+impl StrBuf
+impl Value
+impl fmt::Debug for Value
+impl std::fmt::Display for Str
+impl std::hash::BuildHasher for SeedBuild
+impl std::hash::Hasher for IdHasher
+impl std::hash::Hasher for SeedHasher
+impl<'a> View<'a>
+macro ids!
+mod bigint
+mod numconv
+mod strings
+mod unicode
+mod value
+numconv: fn decimal_prefix(b: &[u8]) -> usize
+numconv: fn digit_char(d: u32) -> char
+numconv: fn num_to_string(x: f64) -> String
+numconv: fn parse_decimal(b: &[u8]) -> f64
+numconv: fn parse_radix(digits: &[u8], radix: u32) -> f64
+numconv: fn str_to_num(s: &Str) -> f64
+numconv: fn to_exponential(x: f64, f: Option<usize>) -> String
+numconv: fn to_fixed(x: f64, f: usize) -> String
+numconv: fn to_int32(n: f64) -> i32
+numconv: fn to_precision(x: f64, p: usize) -> String
+numconv: fn to_radix(x: f64, radix: u32) -> String
+numconv: fn to_uint64(n: f64) -> u64
+strings: Str::Inline(u8, [u8; INLINE])
+strings: Str::L1(Rc<[u8]>)
+strings: Str::Rope(StrId, StrId, u32, bool)
+strings: Str::U16(Rc<[u16]>)
+strings: StrBuf::L1(Vec<u8>)
+strings: StrBuf::U16(Vec<u16>)
+strings: View::L1(&'a [u8])
+strings: View::U16(&'a [u16])
+strings: enum Str
+strings: enum StrBuf
+strings: enum View<'a>
+strings: fn is_newline(c: u16) -> bool
+strings: fn is_space(c: u16) -> bool
+strings: fn trim(s: &Str, start: bool, end: bool) -> Str
+unicode: const CATS: [(&str, &str); 30]
+unicode: fn is_id_continue(c: u32) -> bool
+unicode: fn is_id_start(c: u32) -> bool
+unicode: fn is_letter(c: u32) -> bool
+unicode: fn normalize(cps: impl Iterator<Item = u32>, compose: bool, compat: bool) -> Vec<u32>
+unicode: fn property(name: &str, value: Option<&str>) -> Option<Vec<(u32, u32)>>
+value: PropKey::Index(u32)
+value: PropKey::Str(StrId)
+value: PropKey::Sym(SymId)
+value: V::Big(BigId)
+value: V::Bool(bool)
+value: V::Cell(CellId)
+value: V::Empty
+value: V::Null
+value: V::Num(f64)
+value: V::Obj(ObjId)
+value: V::Str(StrId)
+value: V::Sym(SymId)
+value: V::Undef
+value: enum PropKey
+value: enum V
+value: struct IdHasher(u64)
+value: struct SeedBuild(u64, u64)
+value: struct SeedHasher(u64, u64)
+value: struct Value(u64)
+value: type IdBuild = std::hash::BuildHasherDefault<IdHasher>
+value: type IdMap<K, T> = std::collections::HashMap<K, T, IdBuild>
+value: type IdSet<K> = std::collections::HashSet<K, IdBuild>
+value: type SeedMap<K, T> = std::collections::HashMap<K, T, SeedBuild>
+value: use ids

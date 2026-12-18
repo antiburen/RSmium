@@ -181,9 +181,11 @@
 // mutan el runtime; `Box<Vec>` y `Box<HashMap>` mantienen pequeno el tipo de objeto.
 #![allow(clippy::wrong_self_convention, clippy::box_collection)]
 
+// Modulos de rsm-js-base con sus rutas de siempre (`crate::value`...).
+use rsm_js_base::{bigint, numconv, strings, unicode, value};
+
 mod api;
 mod ast;
-mod bigint;
 mod builtins;
 mod bytecode;
 mod compile_expr;
@@ -196,17 +198,12 @@ mod intl;
 mod interp;
 mod lexer;
 mod modules;
-mod numconv;
 mod object;
 mod ops;
 mod parser;
 mod perfil;
 mod regexp;
 mod runtime;
-mod strings;
-mod unicode;
-mod unicode_data;
-mod value;
 
 #[cfg(test)]
 mod parser_tests;

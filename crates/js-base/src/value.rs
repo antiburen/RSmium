@@ -2,14 +2,17 @@
 
 use std::fmt;
 
+// Interno de rsm-js: lo usa tambien el heap (`CodeId`).
+#[doc(hidden)]
+#[macro_export]
 macro_rules! ids {
     ($($(#[$m:meta])* $n:ident),* $(,)?) => {$(
         $(#[$m])*
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Default)]
-        pub(crate) struct $n(pub u32);
+        pub struct $n(pub u32);
     )*};
 }
-pub(crate) use ids;
+pub use ids;
 ids!(StrId, SymId, BigId, ObjId, CellId, ShapeId);
 
 const SPECIAL: u64 = 0xFFF9 << 48;
@@ -26,7 +29,8 @@ pub struct Value(u64);
 
 /// Vista desempaquetada para `match`.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum V {
+#[doc(hidden)] // interno de rsm-js
+pub enum V {
     Undef,
     Null,
     Bool(bool),
@@ -45,9 +49,11 @@ impl Value {
     pub const NULL: Value = Value(SPECIAL | 1);
     pub const FALSE: Value = Value(SPECIAL | 2);
     pub const TRUE: Value = Value(SPECIAL | 3);
-    pub(crate) const EMPTY: Value = Value(SPECIAL | 4);
+    #[doc(hidden)] // interno de rsm-js
+    pub const EMPTY: Value = Value(SPECIAL | 4);
     /// Excepcion no capturable: interrupcion del anfitrion.
-    pub(crate) const TERMINATE: Value = Value(SPECIAL | 5);
+    #[doc(hidden)] // interno de rsm-js
+    pub const TERMINATE: Value = Value(SPECIAL | 5);
 
     #[inline(always)]
     pub fn number(n: f64) -> Value {
@@ -56,7 +62,8 @@ impl Value {
     /// Resultado de una operacion aritmetica sobre valores del motor. Los NaN que generan
     /// las operaciones basicas no llevan datos, asi que no se confunden con las etiquetas.
     #[inline(always)]
-    pub(crate) fn num(n: f64) -> Value {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn num(n: f64) -> Value {
         let b = n.to_bits();
         debug_assert!(b < SPECIAL);
         Value(b)
@@ -66,35 +73,43 @@ impl Value {
         if b { Value::TRUE } else { Value::FALSE }
     }
     #[inline(always)]
-    pub(crate) fn int(n: i32) -> Value {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn int(n: i32) -> Value {
         Value((n as f64).to_bits())
     }
     #[inline(always)]
-    pub(crate) fn str(s: StrId) -> Value {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn str(s: StrId) -> Value {
         Value(T_STR << 48 | s.0 as u64)
     }
     #[inline(always)]
-    pub(crate) fn sym(s: SymId) -> Value {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn sym(s: SymId) -> Value {
         Value(T_SYM << 48 | s.0 as u64)
     }
     #[inline(always)]
-    pub(crate) fn big(s: BigId) -> Value {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn big(s: BigId) -> Value {
         Value(T_BIG << 48 | s.0 as u64)
     }
     #[inline(always)]
-    pub(crate) fn obj(s: ObjId) -> Value {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn obj(s: ObjId) -> Value {
         Value(T_OBJ << 48 | s.0 as u64)
     }
     #[inline(always)]
-    pub(crate) fn cell(s: CellId) -> Value {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn cell(s: CellId) -> Value {
         Value(T_CELL << 48 | s.0 as u64)
     }
     #[inline(always)]
-    pub(crate) fn bits(self) -> u64 {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn bits(self) -> u64 {
         self.0
     }
     #[inline(always)]
-    pub(crate) fn v(self) -> V {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn v(self) -> V {
         if self.0 < SPECIAL {
             return V::Num(f64::from_bits(self.0));
         }
@@ -123,20 +138,24 @@ impl Value {
         if self.0 < SPECIAL { Some(f64::from_bits(self.0)) } else { None }
     }
     #[inline(always)]
-    pub(crate) fn as_obj(self) -> Option<ObjId> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn as_obj(self) -> Option<ObjId> {
         if self.0 >> 48 == T_OBJ { Some(ObjId(self.0 as u32)) } else { None }
     }
     #[inline(always)]
-    pub(crate) fn as_str(self) -> Option<StrId> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn as_str(self) -> Option<StrId> {
         if self.0 >> 48 == T_STR { Some(StrId(self.0 as u32)) } else { None }
     }
     #[inline(always)]
-    pub(crate) fn as_cell(self) -> Option<CellId> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn as_cell(self) -> Option<CellId> {
         if self.0 >> 48 == T_CELL { Some(CellId(self.0 as u32)) } else { None }
     }
     /// Indice de array si el valor es un entero en `0..2^32-1`.
     #[inline(always)]
-    pub(crate) fn as_index(self) -> Option<u32> {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn as_index(self) -> Option<u32> {
         let n = self.as_number()?;
         let i = n as u32;
         if i as f64 == n && i != u32::MAX { Some(i) } else { None }
@@ -154,12 +173,14 @@ impl Value {
         self.0 & !1 == SPECIAL
     }
     #[inline(always)]
-    pub(crate) fn is_empty(self) -> bool {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn is_empty(self) -> bool {
         self == Value::EMPTY
     }
     /// Marca que no es un valor JS: celda (accesores en las ranuras) o EMPTY.
     #[inline(always)]
-    pub(crate) fn is_internal(self) -> bool {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn is_internal(self) -> bool {
         self.0 >> 48 == T_CELL || self.0 == SPECIAL | 4
     }
     #[inline(always)]
@@ -185,7 +206,8 @@ impl Value {
     }
     /// Verdadero si apunta a algo gestionado por el GC.
     #[inline(always)]
-    pub(crate) fn is_heap(self) -> bool {
+    #[doc(hidden)] // interno de rsm-js
+    pub fn is_heap(self) -> bool {
         self.0 >= T_STR << 48
     }
 }
@@ -220,7 +242,8 @@ impl From<bool> for Value {
 /// Clave de propiedad. `Str` siempre es una cadena internada que no es un
 /// indice canonico; esos van en `Index` (0..=2^32-2).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum PropKey {
+#[doc(hidden)] // interno de rsm-js
+pub enum PropKey {
     Str(StrId),
     Sym(SymId),
     Index(u32),
@@ -228,7 +251,8 @@ pub(crate) enum PropKey {
 
 /// Hasher para identificadores internos (no controlados por el contenido).
 #[derive(Default, Clone, Copy)]
-pub(crate) struct IdHasher(u64);
+#[doc(hidden)] // interno de rsm-js
+pub struct IdHasher(u64);
 impl std::hash::Hasher for IdHasher {
     fn finish(&self) -> u64 {
         self.0 ^ (self.0 >> 32)
@@ -254,7 +278,8 @@ impl std::hash::Hasher for IdHasher {
 /// Hasher rapido para claves elegidas por el script: parte de una semilla aleatoria
 /// del proceso para que no se puedan preparar colisiones.
 #[derive(Clone, Copy)]
-pub(crate) struct SeedHasher(u64, u64);
+#[doc(hidden)] // interno de rsm-js
+pub struct SeedHasher(u64, u64);
 impl SeedHasher {
     #[inline]
     fn mix(&mut self, n: u64) {
@@ -302,7 +327,8 @@ impl std::hash::Hasher for SeedHasher {
     }
 }
 #[derive(Clone, Copy)]
-pub(crate) struct SeedBuild(u64, u64);
+#[doc(hidden)] // interno de rsm-js
+pub struct SeedBuild(u64, u64);
 impl Default for SeedBuild {
     fn default() -> SeedBuild {
         static SEED: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
@@ -321,8 +347,18 @@ impl std::hash::BuildHasher for SeedBuild {
         SeedHasher(self.0, self.1)
     }
 }
-pub(crate) type SeedMap<K, T> = std::collections::HashMap<K, T, SeedBuild>;
+#[doc(hidden)] // interno de rsm-js
+pub type SeedMap<K, T> = std::collections::HashMap<K, T, SeedBuild>;
 
-pub(crate) type IdBuild = std::hash::BuildHasherDefault<IdHasher>;
-pub(crate) type IdMap<K, T> = std::collections::HashMap<K, T, IdBuild>;
-pub(crate) type IdSet<K> = std::collections::HashSet<K, IdBuild>;
+#[doc(hidden)] // interno de rsm-js
+pub type IdBuild = std::hash::BuildHasherDefault<IdHasher>;
+#[doc(hidden)] // interno de rsm-js
+pub type IdMap<K, T> = std::collections::HashMap<K, T, IdBuild>;
+#[doc(hidden)] // interno de rsm-js
+pub type IdSet<K> = std::collections::HashSet<K, IdBuild>;
+
+impl Default for Value {
+    fn default() -> Value {
+        Value::UNDEFINED
+    }
+}
