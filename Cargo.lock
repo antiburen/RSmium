@@ -117,6 +117,10 @@ name = "rsm-url"
 version = "0.1.0"
 
 [[package]]
+name = "rsm-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "rsm-webapi"
 version = "0.1.0"
 dependencies = [

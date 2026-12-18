@@ -1,0 +1,240 @@
+# Interfaz publica de rsm-wasm (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+ElemSegment:: fn is_empty(&self) -> bool
+ElemSegment:: fn len(&self) -> usize
+Error.kind: ErrorKind
+Error.message: Cow<'static, str>
+Error.offset: usize
+ErrorKind::Invalid
+ErrorKind::Malformed
+ImportDesc:: fn kind(&self) -> ExternKind
+Module:: fn custom_bytes(&self, c: &CustomSection) -> &[u8]
+Module:: fn data_bytes(&self, d: &DataSegment) -> &[u8]
+Module:: fn func_type(&self, f: u32) -> Option<&crate::types::FuncType>
+RefType:: const EXNREF: RefType = RefType
+RefType:: const EXTERNREF: RefType = RefType
+RefType:: const FUNCREF: RefType = RefType
+StorageType:: fn unpacked(self) -> ValType
+SubType:: fn func(&self) -> Option<&FuncType>
+ValType:: const EXTERNREF: ValType = ValType::Ref(RefType::EXTERNREF)
+ValType:: const FUNCREF: ValType = ValType::Ref(RefType::FUNCREF)
+ValType:: fn defaultable(self) -> bool
+ValType:: fn is_num(self) -> bool
+ValType:: fn is_ref(self) -> bool
+enum ErrorKind
+fn decode(bytes: &[u8]) -> Result<Module, Error>
+fn validate(bytes: &[u8]) -> Result<(), Error>
+impl ElemSegment
+impl Error
+impl ImportDesc
+impl Module
+impl RefType
+impl StorageType
+impl SubType
+impl ValType
+impl fmt::Display for Error
+impl std::error::Error for Error
+limits: const MAX_ARRAY_NEW_FIXED: u32
+limits: const MAX_BLOCK_DEPTH: usize
+limits: const MAX_BR_TABLE_TARGETS: u32
+limits: const MAX_DATA_SEGMENTS: u32
+limits: const MAX_ELEMS_PER_SEGMENT: u32
+limits: const MAX_ELEM_SEGMENTS: u32
+limits: const MAX_EXPORTS: u32
+limits: const MAX_FUNCTIONS: u32
+limits: const MAX_FUNCTION_BYTES: u32
+limits: const MAX_GLOBALS: u32
+limits: const MAX_IMPORTS: u32
+limits: const MAX_LOCALS: u32
+limits: const MAX_MEMORIES: u32
+limits: const MAX_MEMORY32_PAGES: u64
+limits: const MAX_MEMORY64_PAGES: u64
+limits: const MAX_MODULE_BYTES: usize
+limits: const MAX_OPERAND_STACK: usize
+limits: const MAX_PARAMS: u32
+limits: const MAX_RESULTS: u32
+limits: const MAX_STRUCT_FIELDS: u32
+limits: const MAX_SUBTYPE_DEPTH: u32
+limits: const MAX_TABLES: u32
+limits: const MAX_TABLE_SIZE: u64
+limits: const MAX_TAGS: u32
+limits: const MAX_TYPES: u32
+limits: const PAGE_SIZE: u64
+mod limits
+mod module
+mod types
+module: ConstExpr.ops: Vec<ConstOp>
+module: ConstOp::AnyConvertExtern
+module: ConstOp::ArrayNew(u32)
+module: ConstOp::ArrayNewDefault(u32)
+module: ConstOp::ArrayNewFixed(u32, u32)
+module: ConstOp::ExternConvertAny
+module: ConstOp::F32(u32)
+module: ConstOp::F64(u64)
+module: ConstOp::GlobalGet(u32)
+module: ConstOp::I32(i32)
+module: ConstOp::I32Add
+module: ConstOp::I32Mul
+module: ConstOp::I32Sub
+module: ConstOp::I64(i64)
+module: ConstOp::I64Add
+module: ConstOp::I64Mul
+module: ConstOp::I64Sub
+module: ConstOp::RefFunc(u32)
+module: ConstOp::RefI31
+module: ConstOp::RefNull(HeapType)
+module: ConstOp::StructNew(u32)
+module: ConstOp::StructNewDefault(u32)
+module: ConstOp::V128([u8; 16])
+module: CustomSection.name: String
+module: CustomSection.range: Range<usize>
+module: DataMode::Active { mem: u32, offset: ConstExpr }
+module: DataMode::Passive
+module: DataSegment.mode: DataMode
+module: DataSegment.range: Range<usize>
+module: ElemItems::Exprs(Vec<ConstExpr>)
+module: ElemItems::Funcs(Vec<u32>)
+module: ElemMode::Active { table: u32, offset: ConstExpr }
+module: ElemMode::Declarative
+module: ElemMode::Passive
+module: ElemSegment.items: ElemItems
+module: ElemSegment.mode: ElemMode
+module: ElemSegment.ty: RefType
+module: Export.index: u32
+module: Export.kind: ExternKind
+module: Export.name: String
+module: ExternKind::Func
+module: ExternKind::Global
+module: ExternKind::Memory
+module: ExternKind::Table
+module: ExternKind::Tag
+module: FuncBody.code: Range<usize>
+module: FuncBody.locals: Vec<(u32, ValType)>
+module: Global.init: ConstExpr
+module: Global.ty: GlobalType
+module: Import.desc: ImportDesc
+module: Import.module: String
+module: Import.name: String
+module: ImportDesc::Func(u32)
+module: ImportDesc::Global(GlobalType)
+module: ImportDesc::Memory(MemoryType)
+module: ImportDesc::Table(TableType)
+module: ImportDesc::Tag(TagType)
+module: Module.bytes: Vec<u8>
+module: Module.code: Vec<FuncBody>
+module: Module.customs: Vec<CustomSection>
+module: Module.data_count: Option<u32>
+module: Module.datas: Vec<DataSegment>
+module: Module.elems: Vec<ElemSegment>
+module: Module.exports: Vec<Export>
+module: Module.funcs: Vec<u32>
+module: Module.globals: Vec<Global>
+module: Module.imports: Vec<Import>
+module: Module.memories: Vec<MemoryType>
+module: Module.num_imported_funcs: u32
+module: Module.num_imported_globals: u32
+module: Module.num_imported_memories: u32
+module: Module.num_imported_tables: u32
+module: Module.num_imported_tags: u32
+module: Module.start: Option<u32>
+module: Module.tables: Vec<Table>
+module: Module.tags: Vec<TagType>
+module: Module.types: Vec<SubType>
+module: Table.init: Option<ConstExpr>
+module: Table.ty: TableType
+module: enum ConstOp
+module: enum DataMode
+module: enum ElemItems
+module: enum ElemMode
+module: enum ExternKind
+module: enum ImportDesc
+module: struct ConstExpr
+module: struct CustomSection
+module: struct DataSegment
+module: struct ElemSegment
+module: struct Export
+module: struct FuncBody
+module: struct Global
+module: struct Import
+module: struct Module
+module: struct Table
+struct Error
+types: CompositeType::Array(FieldType)
+types: CompositeType::Func(FuncType)
+types: CompositeType::Struct(Vec<FieldType>)
+types: FieldType.mutable: bool
+types: FieldType.storage: StorageType
+types: FuncType.params: Vec<ValType>
+types: FuncType.results: Vec<ValType>
+types: GlobalType.mutable: bool
+types: GlobalType.val: ValType
+types: HeapType::Any
+types: HeapType::Array
+types: HeapType::Concrete(u32)
+types: HeapType::Eq
+types: HeapType::Exn
+types: HeapType::Extern
+types: HeapType::Func
+types: HeapType::I31
+types: HeapType::NoExn
+types: HeapType::NoExtern
+types: HeapType::NoFunc
+types: HeapType::None
+types: HeapType::Struct
+types: Hierarchy::Any
+types: Hierarchy::Exn
+types: Hierarchy::Extern
+types: Hierarchy::Func
+types: Limits.max: Option<u64>
+types: Limits.min: u64
+types: MemoryType.limits: Limits
+types: MemoryType.memory64: bool
+types: MemoryType.shared: bool
+types: RefType.heap: HeapType
+types: RefType.nullable: bool
+types: StorageType::I16
+types: StorageType::I8
+types: StorageType::Val(ValType)
+types: SubType.canon: u32
+types: SubType.composite: CompositeType
+types: SubType.depth: u32
+types: SubType.is_final: bool
+types: SubType.rec_start: u32
+types: SubType.supertype: Option<u32>
+types: TableType.elem: RefType
+types: TableType.limits: Limits
+types: TableType.table64: bool
+types: TagType.type_index: u32
+types: TypeContext: fn sub_type(&self, idx: u32) -> Option<&SubType>
+types: ValType::F32
+types: ValType::F64
+types: ValType::I32
+types: ValType::I64
+types: ValType::Ref(RefType)
+types: ValType::V128
+types: enum CompositeType
+types: enum HeapType
+types: enum Hierarchy
+types: enum StorageType
+types: enum ValType
+types: fn bottom_of<C: TypeContext + ?Sized>(ctx: &C, h: HeapType) -> HeapType
+types: fn composite_subtype<C: TypeContext + ?Sized>(ctx: &C, a: &CompositeType, b: &CompositeType) -> bool
+types: fn concrete_subtype<C: TypeContext + ?Sized>(ctx: &C, x: u32, y: u32) -> bool
+types: fn field_subtype<C: TypeContext + ?Sized>(ctx: &C, a: FieldType, b: FieldType) -> bool
+types: fn heap_subtype<C: TypeContext + ?Sized>(ctx: &C, a: HeapType, b: HeapType) -> bool
+types: fn hierarchy<C: TypeContext + ?Sized>(ctx: &C, h: HeapType) -> Hierarchy
+types: fn limits_match(a: Limits, b: Limits) -> bool
+types: fn ref_subtype<C: TypeContext + ?Sized>(ctx: &C, a: RefType, b: RefType) -> bool
+types: fn storage_subtype<C: TypeContext + ?Sized>(ctx: &C, a: StorageType, b: StorageType) -> bool
+types: fn top_of<C: TypeContext + ?Sized>(ctx: &C, h: HeapType) -> HeapType
+types: fn val_subtype<C: TypeContext + ?Sized>(ctx: &C, a: ValType, b: ValType) -> bool
+types: struct FieldType
+types: struct FuncType
+types: struct GlobalType
+types: struct Limits
+types: struct MemoryType
+types: struct RefType
+types: struct SubType
+types: struct TableType
+types: struct TagType
+types: trait TypeContext
+use module::Module

@@ -1,0 +1,70 @@
+//! WebAssembly propio: decodificador del formato binario, validador e interprete (sin JIT).
+//!
+//! Cubre WebAssembly 2.0 (MVP, multi-value, bulk memory, reference types, sign-ext, non-trapping
+//! float-to-int, SIMD de 128 bits, mutable globals) y lo que Chrome tiene estable encima: excepciones
+//! (`try_table`/`exnref` y la version heredada `try`/`catch`/`delegate`), llamadas de cola,
+//! extended-const, multi-memory, memory64, relaxed SIMD, referencias tipadas y los tipos de GC.
+//!
+//! Todo modulo es hostil: el decodificador no hace panico, no recursa y aplica los limites de la API
+//! JS de WebAssembly (`limits`). Ninguna reserva depende de una cuenta declarada en la entrada sin
+//! haber comprobado antes que caben esos bytes.
+
+#![forbid(unsafe_code)]
+
+mod decode;
+pub mod limits;
+pub mod module;
+mod numsig;
+mod ops;
+mod reader;
+pub mod types;
+mod validate;
+
+pub use module::Module;
+use std::borrow::Cow;
+use std::fmt;
+
+/// Clase de error de compilacion: mal codificado (el binario no se puede leer) o invalido (se lee pero
+/// no valida). En JS los dos son `WebAssembly.CompileError`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ErrorKind {
+    Malformed,
+    Invalid,
+}
+
+/// Error al decodificar o validar un modulo.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Error {
+    pub kind: ErrorKind,
+    /// Desplazamiento en bytes dentro del modulo.
+    pub offset: usize,
+    pub message: Cow<'static, str>,
+}
+
+impl Error {
+    pub(crate) fn malformed(offset: usize, msg: &'static str) -> Error {
+        Error { kind: ErrorKind::Malformed, offset, message: Cow::Borrowed(msg) }
+    }
+
+    pub(crate) fn invalid(offset: usize, msg: &'static str) -> Error {
+        Error { kind: ErrorKind::Invalid, offset, message: Cow::Borrowed(msg) }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} @+{}", self.message, self.offset)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Decodifica y valida un modulo.
+pub fn decode(bytes: &[u8]) -> Result<Module, Error> {
+    decode::decode(bytes)
+}
+
+/// Solo valida (lo que hace `WebAssembly.validate`).
+pub fn validate(bytes: &[u8]) -> Result<(), Error> {
+    decode::decode(bytes).map(|_| ())
+}

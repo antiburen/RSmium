@@ -1,0 +1,12 @@
+[package]
+name = "rsm-wasm"
+description = "WebAssembly: decodificador, validador e interprete, sin JIT"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

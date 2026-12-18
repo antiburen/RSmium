@@ -2,7 +2,7 @@
 # Formato: `suite clave valor`. `cargo x suites` las mide y avisa cuando conviene subirlas;
 # bajarlas es debilitar las pruebas (NORMAS, regla 8) y `cargo x vigilar-pruebas` lo senala.
 # Versiones de las suites: pruebas/suites.txt. Carpetas: RSM_TEST262_DIR, RSM_WPT_DIR,
-# RSM_HTML5LIB_DIR, WEBGL_CTS_DIR (ver crates/xtask/README.md).
+# RSM_HTML5LIB_DIR, WEBGL_CTS_DIR, RSM_WASM_SPEC_DIR (ver crates/xtask/README.md).
 
 # test262 (`cargo run -p rsm-js --example test262`): `language`, `built-ins` y `annexB` aplicables; `intl402` aparte.
 test262 aplicables 40261
@@ -14,6 +14,11 @@ wpt-webapi dom 5599
 wpt-webapi domparsing 243
 wpt-webapi html/dom 59447
 codec-opus vectores 24
+
+# Suite oficial de WebAssembly (`cargo run --release -p rsm-wasm --example wast -- <repo>`, RSM_WASM_SPEC_DIR):
+# asertos superados de `test/core` y `test/legacy` (por ahora solo decodificacion y validacion).
+wasm-spec core 5744
+wasm-spec legacy 86
 codec-vp9 vectores 303
 
 # Suites de Khronos de WebGL a traves del motor, en WARP (crates/engine/tests/webgl_cts.rs):
