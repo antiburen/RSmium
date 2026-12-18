@@ -92,6 +92,14 @@ pub const SUITES: &[Suite] = &[
         leer: leer_solo_genericas,
     },
     Suite {
+        nombre: "crypto-vectores",
+        variable: "RSM_WYCHEPROOF_DIR",
+        descripcion: "vectores de Wycheproof por la interfaz de WebCrypto de rsm-crypto: casos conformes por familia; la cifra la dan lineas `SUITE`",
+        argumentos: &["test", "--locked", "-q", "-p", "rsm-crypto", "--test", "wycheproof", "--", "--nocapture"],
+        carpetas_wpt: false,
+        leer: leer_solo_genericas,
+    },
+    Suite {
         nombre: "codec-vp9",
         variable: "RSM_VP9_VECTORES",
         descripcion: "vectores oficiales de VP9 perfil 0: `vectores` conformes bit a bit; la cifra la dan lineas `SUITE`",

@@ -4,6 +4,7 @@
 //! No hay criptografia propia: todo va a `bcrypt.dll` y `crypt32.dll`.
 
 mod ffi;
+pub mod keys;
 
 use std::ffi::c_void;
 use std::fmt;

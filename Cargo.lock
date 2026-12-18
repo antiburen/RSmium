@@ -15,6 +15,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-crypto"
+version = "0.1.0"
+dependencies = [
+ "rsm-sys",
+]
+
+[[package]]
 name = "rsm-css"
 version = "0.1.0"
 dependencies = [
@@ -129,6 +136,7 @@ version = "0.1.0"
 name = "rsm-webapi"
 version = "0.1.0"
 dependencies = [
+ "rsm-crypto",
  "rsm-css",
  "rsm-dom",
  "rsm-html",

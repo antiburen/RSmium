@@ -97,6 +97,7 @@ mod range;
 mod scripts;
 mod shadow;
 mod state;
+mod subtle;
 mod popover;
 mod svgdom;
 mod transplant;

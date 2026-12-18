@@ -45,6 +45,24 @@ codec-opus vectores 24
 # asertos superados de `test/core` y `test/legacy` (por ahora solo decodificacion y validacion).
 wasm-spec core 5744
 wasm-spec legacy 86
+# web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): WebCryptoAPI. Medido 32269 (ventana 17048, workers
+# 15221); el minimo deja margen porque los workers del arnes agotan su plazo segun la carga de la maquina.
+wpt-engine WebCryptoAPI 27000
+
+# Wycheproof por la interfaz de WebCrypto de rsm-crypto (crates/crypto/tests/wycheproof.rs): casos conformes por familia.
+crypto-vectores aes-cbc 216
+crypto-vectores aes-gcm 316
+crypto-vectores aes-kw 165
+crypto-vectores ecdh 1802
+crypto-vectores ecdsa 1460
+crypto-vectores ed25519 210
+crypto-vectores hkdf 339
+crypto-vectores hmac 348
+crypto-vectores pbkdf2 240
+crypto-vectores rsa-oaep 140
+crypto-vectores rsa-pkcs1 776
+crypto-vectores rsa-pss 440
+crypto-vectores x25519 518
 codec-vp9 vectores 303
 
 # Suites de Khronos de WebGL a traves del motor, en WARP (crates/engine/tests/webgl_cts.rs):

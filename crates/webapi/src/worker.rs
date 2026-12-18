@@ -82,6 +82,7 @@ pub(crate) enum HostItem {
     Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool },
     /// `OffscreenCanvas` transferido: su lienzo y, si dibuja un `<canvas>`, el enlace.
     Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> },
+    CryptoKey(Arc<rsm_crypto::Key>),
 }
 
 impl Item {
@@ -256,7 +257,7 @@ fn kind_of(cx: &Cx, rt: &Runtime, v: Value) -> i32 {
         return if rt.host_data(v).is_some() { -1 } else { 0 };
     };
     match cx.s.borrow().objs.get(d) {
-        Some(ObjData::Blob(_) | ObjData::ImageData(..)) => 1,
+        Some(ObjData::Blob(_) | ObjData::ImageData(..) | ObjData::CryptoKey(_)) => 1,
         Some(ObjData::Port(_)) => 2,
         Some(ObjData::Bitmap(_)) => 4,
         Some(ObjData::Offscreen(_)) => 5,
@@ -352,6 +353,9 @@ fn host_item(cx: &Cx, rt: &mut Runtime, v: Value, transferred: bool) -> Res<Host
     if let Some(d) = port_data(cx, rt, v) {
         return transfer_port(cx, rt, v, d);
     }
+    if let Some(k) = crate::subtle::key_of(cx, rt, v) {
+        return Ok(HostItem::CryptoKey(k));
+    }
     Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned."))
 }
 
@@ -439,6 +443,7 @@ pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> 
             Item::Host(HostItem::Blob { bytes, ty, file }) => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file })?,
             Item::Host(HostItem::ImageData { width, height, rgba }) => crate::canvas::image_data_from(cx, rt, width, height, &rgba)?,
             Item::Host(HostItem::Bitmap { image, clean }) => crate::canvas::bitmap_from(cx, rt, image, clean)?,
+            Item::Host(HostItem::CryptoKey(k)) => crate::subtle::wrap_key_object(cx, rt, k)?,
             Item::Host(HostItem::Offscreen { backend, width, height, clean, placeholder }) => crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)?,
             Item::Host(HostItem::Port { id, peer, pending }) => {
                 let mut queue = Vec::with_capacity(pending.len());
@@ -1910,7 +1915,7 @@ const WORKER_GLOBALS: &[&str] = &[
     "MessageChannel", "MessagePort", "Blob", "File", "FileReader", "URL", "URLSearchParams", "FormData", "TextEncoder", "TextDecoder", "ReadableStream",
     "ReadableStreamDefaultReader", "ReadableStreamDefaultController", "Headers", "Request", "Response", "XMLHttpRequest", "XMLHttpRequestEventTarget",
     "XMLHttpRequestUpload", "fetch", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "queueMicrotask", "structuredClone", "Performance",
-    "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "Crypto", "SubtleCrypto", "DOMRect",
+    "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "Crypto", "SubtleCrypto", "CryptoKey", "DOMRect",
     "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMMatrix", "DOMMatrixReadOnly", "DOMQuad", "WorkerGlobalScope", "DedicatedWorkerGlobalScope", "WorkerNavigator",
     "WorkerLocation", "ImageData", "ImageBitmap", "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "Path2D", "CanvasGradient", "CanvasPattern", "TextMetrics",
     "createImageBitmap", "WebSocket", "CloseEvent", "EventSource",

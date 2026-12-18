@@ -1,0 +1,221 @@
+# Interfaz publica de rsm-crypto (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Alg:: const fn name(self) -> &'static str
+Alg:: fn from_name(name: &str) -> Option<Alg>
+Alg:: fn hash(self) -> Option<Hash>
+Error:: fn dom_name(&self) -> Option<&'static str>
+Error:: fn message(&self) -> &'static str
+Error::Data(&'static str)
+Error::InvalidAccess(&'static str)
+Error::NotSupported(&'static str)
+Error::Operation(&'static str)
+Error::Syntax(&'static str)
+Error::Type(&'static str)
+Format:: fn from_name(s: &str) -> Option<Format>
+Hash:: fn name(self) -> &'static str
+Hash::Sha1
+Hash::Sha256
+Hash::Sha384
+Hash::Sha512
+Jwk:: fn entries(&self) -> Vec<(&'static str, JwkValue<'_>)>
+Jwk:: fn field_mut(&mut self, name: &str) -> Option<&mut Option<String>>
+Jwk:: fn from_json(data: &[u8]) -> Option<Jwk>
+Jwk:: fn to_json(&self) -> Vec<u8>
+Key:: fn algorithm(&self) -> &KeyAlgorithm
+Key:: fn deserialize(b: &[u8]) -> Option<Key>
+Key:: fn extractable(&self) -> bool
+Key:: fn key_type(&self) -> KeyType
+Key:: fn serialize(&self) -> Option<Vec<u8>>
+Key:: fn usages(&self) -> Usages
+KeyAlgorithm:: fn alg(&self) -> Alg
+KeyAlgorithm:: fn describe(&self) -> Vec<(&'static str, AlgValue)>
+KeyType:: fn name(self) -> &'static str
+Normalized:: fn new(alg: Alg) -> Normalized
+Reader:: fn bits(&mut self) -> Option<&'a [u8]>
+Reader:: fn expect(&mut self, tag: u8) -> Option<&'a [u8]>
+Reader:: fn is_empty(&self) -> bool
+Reader:: fn new(data: &'a [u8]) -> Reader<'a>
+Reader:: fn optional(&mut self, tag: u8) -> Option<Option<&'a [u8]>>
+Reader:: fn peek(&self) -> Option<u8>
+Reader:: fn read(&mut self) -> Option<(u8, &'a [u8])>
+Reader:: fn small(&mut self) -> Option<u32>
+Reader:: fn uint(&mut self) -> Option<&'a [u8]>
+Usage:: fn from_name(s: &str) -> Option<Usage>
+Usage:: fn name(self) -> &'static str
+Usages:: const fn empty() -> Usages
+Usages:: const fn of(list: &[Usage]) -> Usages
+Usages:: const fn union(self, other: Usages) -> Usages
+Usages:: fn bits(self) -> u16
+Usages:: fn contains(self, u: Usage) -> bool
+Usages:: fn from_bits(b: u16) -> Option<Usages>
+Usages:: fn from_list(list: &[Usage]) -> Usages
+Usages:: fn intersect(self, other: Usages) -> Usages
+Usages:: fn is_empty(self) -> bool
+Usages:: fn list(self) -> Vec<Usage>
+Usages:: fn names(self) -> Vec<&'static str>
+Usages:: fn within(self, allowed: Usages) -> bool
+alg: Alg::AesCbc
+alg: Alg::AesCtr
+alg: Alg::AesGcm
+alg: Alg::AesKw
+alg: Alg::Ecdh
+alg: Alg::Ecdsa
+alg: Alg::Ed25519
+alg: Alg::Hkdf
+alg: Alg::Hmac
+alg: Alg::Pbkdf2
+alg: Alg::RsaOaep
+alg: Alg::RsaPss
+alg: Alg::RsassaPkcs1
+alg: Alg::Sha1
+alg: Alg::Sha256
+alg: Alg::Sha384
+alg: Alg::Sha512
+alg: Alg::X25519
+alg: Member.name: &'static str
+alg: Member.required: bool
+alg: Member.ty: Ty
+alg: Normalized.alg: Alg
+alg: Normalized.members: Vec<(&'static str, Value)>
+alg: Op::Decrypt
+alg: Op::DeriveBits
+alg: Op::Digest
+alg: Op::Encrypt
+alg: Op::GenerateKey
+alg: Op::GetKeyLength
+alg: Op::ImportKey
+alg: Op::Sign
+alg: Op::UnwrapKey
+alg: Op::Verify
+alg: Op::WrapKey
+alg: Ty::BigInt
+alg: Ty::Buffer
+alg: Ty::Hash
+alg: Ty::Key
+alg: Ty::Octet
+alg: Ty::Str
+alg: Ty::ULong
+alg: Ty::UShort
+alg: Value::Bytes(Vec<u8>)
+alg: Value::Hash(Hash)
+alg: Value::Key(Arc<crate::Key>)
+alg: Value::Num(u32)
+alg: Value::Str(String)
+alg: enum Alg
+alg: enum Op
+alg: enum Ty
+alg: enum Value
+alg: fn dictionary(op: Op, name: &str) -> Result<(Alg, &'static [Member]), Error>
+alg: struct Member
+alg: struct Normalized
+der: const BIT_STRING: u8
+der: const CTX0: u8
+der: const CTX1: u8
+der: const INTEGER: u8
+der: const MAX_DER: usize
+der: const NULL: u8
+der: const OCTET_STRING: u8
+der: const OID: u8
+der: const SEQUENCE: u8
+der: fn bits(data: &[u8], out: &mut Vec<u8>)
+der: fn single(data: &[u8], tag: u8) -> Option<&[u8]>
+der: fn tlv(tag: u8, body: &[u8], out: &mut Vec<u8>)
+der: fn uint(mag: &[u8], out: &mut Vec<u8>)
+der: fn wrap(tag: u8, body: &[u8]) -> Vec<u8>
+der: struct Reader<'a>
+enum Error
+enum Hash
+fn wipe(buf: &mut [u8])
+impl Alg
+impl Drop for Jwk
+impl Drop for KeyData
+impl Drop for Normalized
+impl Error
+impl Format
+impl Hash
+impl Jwk
+impl Key
+impl KeyAlgorithm
+impl KeyType
+impl Normalized
+impl Usage
+impl Usages
+impl std::fmt::Debug for Key
+impl<'a> Reader<'a>
+jwk: Jwk.alg: Option<String>
+jwk: Jwk.crv: Option<String>
+jwk: Jwk.d: Option<String>
+jwk: Jwk.dp: Option<String>
+jwk: Jwk.dq: Option<String>
+jwk: Jwk.e: Option<String>
+jwk: Jwk.ext: Option<bool>
+jwk: Jwk.k: Option<String>
+jwk: Jwk.key_ops: Option<Vec<String>>, pub kty: Option<String>, pub n: Option<String>, pub oth: bool, pub p: Option<String>, pub q: Option<String>, pub qi: Option<String>, pub use_: Option<String>, pub x: Option<String>, pub y: Option<String>,
+jwk: JwkValue::Bool(bool)
+jwk: JwkValue::List(&'a [String])
+jwk: JwkValue::Str(&'a str)
+jwk: const MAX_JSON: usize
+jwk: const STRING_MEMBERS: [&str; 15]
+jwk: enum JwkValue<'a>
+jwk: fn b64_decode(s: &str) -> Option<Vec<u8>>
+jwk: fn b64_encode(data: &[u8]) -> String
+jwk: struct Jwk
+key: AlgValue::Bytes(Vec<u8>)
+key: AlgValue::Hash(&'static str)
+key: AlgValue::Num(u32)
+key: AlgValue::Str(&'static str)
+key: KeyAlgorithm::Aes(Alg, u16)
+key: KeyAlgorithm::Ec { alg: Alg, curve: Curve }
+key: KeyAlgorithm::Hmac { hash: Hash, length: u32 }
+key: KeyAlgorithm::Plain(Alg)
+key: KeyAlgorithm::Rsa { alg: Alg, modulus_length: u32, public_exponent: Vec<u8>, hash: Hash }
+key: KeyType::Private
+key: KeyType::Public
+key: KeyType::Secret
+key: Usage::DecapsulateBits
+key: Usage::DecapsulateKey
+key: Usage::Decrypt
+key: Usage::DeriveBits
+key: Usage::DeriveKey
+key: Usage::EncapsulateBits
+key: Usage::EncapsulateKey
+key: Usage::Encrypt
+key: Usage::Sign
+key: Usage::UnwrapKey
+key: Usage::Verify
+key: Usage::WrapKey
+key: enum AlgValue
+key: enum KeyAlgorithm
+key: enum KeyType
+key: enum Usage
+key: struct Key
+key: struct Usages(u16)
+mod alg
+mod der
+mod jwk
+ops: Format::Jwk
+ops: Format::Pkcs8
+ops: Format::Raw
+ops: Format::Spki
+ops: Generated::Key(Box<Key>)
+ops: Generated::Pair { public: Box<Key>, private: Box<Key> }
+ops: KeyData::Bytes(Vec<u8>)
+ops: KeyData::Jwk(Box<Jwk>)
+ops: enum Format
+ops: enum Generated
+ops: enum KeyData
+ops: fn decrypt(n: &Normalized, key: &Key, data: &[u8]) -> Result<Vec<u8>, Error>
+ops: fn derive_bits(n: &Normalized, key: &Key, length: Option<u32>) -> Result<Vec<u8>, Error>
+ops: fn derive_key(n: &Normalized, base: &Key, import: &Normalized, length: &Normalized, extractable: bool, usages: Usages) -> Result<Key, Error>
+ops: fn digest(n: &Normalized, data: &[u8]) -> Result<Vec<u8>, Error>
+ops: fn encrypt(n: &Normalized, key: &Key, data: &[u8]) -> Result<Vec<u8>, Error>
+ops: fn export_key(format: Format, key: &Key) -> Result<KeyData, Error>
+ops: fn generate_key(n: &Normalized, extractable: bool, usages: Usages) -> Result<Generated, Error>
+ops: fn import_key(format: Format, data: &KeyData, n: &Normalized, extractable: bool, usages: Usages) -> Result<Key, Error>
+ops: fn sign(n: &Normalized, key: &Key, data: &[u8]) -> Result<Vec<u8>, Error>
+ops: fn unwrap_key(format: Format, wrapped: &[u8], unwrapping: &Key, n: &Normalized, import: &Normalized, extractable: bool, usages: Usages) -> Result<Key, Error>
+ops: fn verify(n: &Normalized, key: &Key, signature: &[u8], data: &[u8]) -> Result<bool, Error>
+ops: fn wrap_key(format: Format, key: &Key, wrapping: &Key, n: &Normalized) -> Result<Vec<u8>, Error>
+use alg::{Alg, Member, Normalized, Op, Ty, Value, dictionary}
+use jwk::Jwk
+use key::{AlgValue, Key, KeyAlgorithm, KeyType, Usage, Usages}
+use ops::{ Format, Generated, KeyData, decrypt, derive_bits, derive_key, digest, encrypt, export_key, generate_key, import_key, sign, unwrap_key, verify, wrap_key }

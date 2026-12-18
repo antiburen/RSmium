@@ -730,3 +730,66 @@ fn test_mode_eval_writes_to_the_console() {
     p.close_page(page);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
+
+/// WebCrypto en el renderer real (AppContainer): todas las primitivas de CNG que usa `crypto.subtle`
+/// funcionan dentro del sandbox.
+#[test]
+fn webcrypto_works_inside_the_sandboxed_renderer() {
+    let (port, _log) = server();
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    pump_until(&mut p, Duration::from_secs(30), |e| matches!(e, PageEvent::LoadState { state: LoadState::Complete, .. }));
+    let script = r#"(async () => {
+  const s = crypto.subtle, enc = new TextEncoder().encode('hola'), out = [];
+  out.push(new Uint8Array(await s.digest('SHA-256', enc))[0]);
+  const hk = await s.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+  out.push(await s.verify('HMAC', hk, await s.sign('HMAC', hk, enc), enc));
+  const ak = await s.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await s.encrypt({ name: 'AES-GCM', iv, tagLength: 96 }, ak, enc);
+  out.push(new TextDecoder().decode(await s.decrypt({ name: 'AES-GCM', iv, tagLength: 96 }, ak, ct)));
+  const ck = await s.generateKey({ name: 'AES-CBC', length: 128 }, false, ['encrypt', 'decrypt']);
+  const civ = new Uint8Array(16);
+  out.push(new TextDecoder().decode(await s.decrypt({ name: 'AES-CBC', iv: civ }, ck, await s.encrypt({ name: 'AES-CBC', iv: civ }, ck, enc))));
+  const pk = await s.importKey('raw', enc, 'PBKDF2', false, ['deriveBits']);
+  out.push((await s.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc, iterations: 10 }, pk, 128)).byteLength);
+  const hkdf = await s.importKey('raw', enc, 'HKDF', false, ['deriveBits']);
+  out.push((await s.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: enc, info: enc }, hkdf, 64)).byteLength);
+  const ec = await s.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, true, ['sign', 'verify']);
+  out.push(await s.verify({ name: 'ECDSA', hash: 'SHA-384' }, ec.publicKey, await s.sign({ name: 'ECDSA', hash: 'SHA-384' }, ec.privateKey, enc), enc));
+  const a = await s.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const b = await s.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const x1 = new Uint8Array(await s.deriveBits({ name: 'ECDH', public: b.publicKey }, a.privateKey, 256));
+  const x2 = new Uint8Array(await s.deriveBits({ name: 'ECDH', public: a.publicKey }, b.privateKey, 256));
+  out.push(x1.join() === x2.join());
+  const xa = await s.generateKey('X25519', false, ['deriveBits']), xb = await s.generateKey('X25519', false, ['deriveBits']);
+  const y1 = new Uint8Array(await s.deriveBits({ name: 'X25519', public: xb.publicKey }, xa.privateKey));
+  const y2 = new Uint8Array(await s.deriveBits({ name: 'X25519', public: xa.publicKey }, xb.privateKey));
+  out.push(y1.join() === y2.join());
+  const ed = await s.generateKey('Ed25519', false, ['sign', 'verify']);
+  out.push(await s.verify('Ed25519', ed.publicKey, await s.sign('Ed25519', ed.privateKey, enc), enc));
+  const rsa = await s.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
+  out.push(new TextDecoder().decode(await s.decrypt('RSA-OAEP', rsa.privateKey, await s.encrypt('RSA-OAEP', rsa.publicKey, enc))));
+  const pss = await s.generateKey({ name: 'RSA-PSS', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, false, ['sign', 'verify']);
+  out.push(await s.verify({ name: 'RSA-PSS', saltLength: 32 }, pss.publicKey, await s.sign({ name: 'RSA-PSS', saltLength: 32 }, pss.privateKey, enc), enc));
+  out.push((await s.exportKey('pkcs8', rsa.privateKey)).byteLength > 1000);
+  document.title = 'webcrypto ' + out.join(' ');
+})().catch(e => { document.title = 'webcrypto error ' + e.name + ': ' + e.message; })"#;
+    p.test_eval(page, script);
+    let expected = "webcrypto 178 true hola hola 16 8 true true true true hola true true";
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut seen = String::new();
+    while Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(200), |_| false);
+        p.test_eval(page, "document.title");
+        let console = p.console(page).join("\n");
+        if let Some(l) = console.lines().rev().find(|l| l.contains("[js] webcrypto")) {
+            seen = l.to_string();
+            break;
+        }
+    }
+    assert!(seen.ends_with(expected), "{seen}");
+    p.close_page(page);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}

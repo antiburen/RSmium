@@ -27,11 +27,12 @@ crate rsm-image      1  rsm-codec
 crate rsm-idb        1  rsm-codec
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
+crate rsm-crypto     1  rsm-sys
 
 # Capa 2: pintura, layout y API web.
 crate rsm-gfx        2  rsm-text
 crate rsm-layout     2  rsm-dom rsm-css rsm-text
-crate rsm-webapi     2  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys
+crate rsm-webapi     2  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl rsm-crypto dev:rsm-webgl-gpu dev:rsm-sys
 
 # Capa 3: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
 crate rsm-engine     3  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu

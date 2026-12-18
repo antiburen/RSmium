@@ -16,6 +16,7 @@ const ORIGIN: &str = "http://web-platform.test";
 const MIN_TURNS: usize = 300;
 /// Tiempo real sin que acabe ninguna subprueba tras el que se da por colgada.
 const PATIENCE: Duration = Duration::from_secs(10);
+const HTTPS_ORIGIN: &str = "https://web-platform.test";
 
 const REPORT: &str = r#"
 setup({ output: false, explicit_timeout: true });
@@ -105,12 +106,14 @@ fn run_one(root: &Path, url_path: &str, html: &str, extra: &[(String, String)]) 
     {
         s.canvas_noise = false;
     }
-    t.host.disk = Some((ORIGIN.into(), root.to_path_buf()));
-    t.resource(&format!("{ORIGIN}/resources/testharnessreport.js"), "text/javascript", REPORT);
+    // Los archivos `.https.` piden un contexto seguro (WPT los sirve por HTTPS).
+    let origin = if url_path.contains(".https.") { HTTPS_ORIGIN } else { ORIGIN };
+    t.host.disk = Some((origin.into(), root.to_path_buf()));
+    t.resource(&format!("{origin}/resources/testharnessreport.js"), "text/javascript", REPORT);
     for (p, body) in extra {
-        t.resource(&format!("{ORIGIN}{p}"), "text/javascript", body.as_bytes());
+        t.resource(&format!("{origin}{p}"), "text/javascript", body.as_bytes());
     }
-    t.load_as(&format!("{ORIGIN}{url_path}"), "text/html; charset=utf-8", html.as_bytes());
+    t.load_as(&format!("{origin}{url_path}"), "text/html; charset=utf-8", html.as_bytes());
     let done = |t: &mut Test| t.page.eval(&mut t.host, "typeof __wptStatus === 'number'").and_then(|r| r.ok()).as_deref() == Some("true");
     let finished = |t: &mut Test| t.page.eval(&mut t.host, "self.__wptDone || 0").and_then(|r| r.ok()).unwrap_or_default();
     // El plazo de la prueba no lo pone su reloj: el de la pagina corre mas que el real (cada vuelta
