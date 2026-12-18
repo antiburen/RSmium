@@ -257,8 +257,10 @@ fn menores_liberan_lo_nuevo() {
     rt.collect_garbage();
     let base = rt.memory_usage();
     let gcs = rt.gc_count();
-    let r = ev_in(&mut rt, "var t = 0; for (var i = 0; i < 300000; i++) { var o = { i, a: [i, i + 1], s: 'x' + i }; t += o.a[1] - o.i } t + vivo.length + vivo[1999].i");
-    assert_eq!(r, "303999");
+    // En estres global (`RSM_JS_ESTRES`), menos vueltas: siguen siendo varias recolecciones.
+    let n = if std::env::var_os("RSM_JS_ESTRES").is_some() { 20_000 } else { 300_000 };
+    let r = ev_in(&mut rt, &format!("var t = 0; for (var i = 0; i < {n}; i++) {{ var o = {{ i, a: [i, i + 1], s: 'x' + i }}; t += o.a[1] - o.i }} t + vivo.length + vivo[1999].i"));
+    assert_eq!(r, (n + 3999).to_string());
     assert!(rt.gc_count() > gcs + 2, "no hubo recolecciones: {}", rt.gc_count() - gcs);
     assert!(rt.memory_usage() < base + (16 << 20), "el heap crecio: {} -> {}", base, rt.memory_usage());
     assert_eq!(ev_in(&mut rt, "vivo.map(o => o.i).reduce((a, b) => a + b) + vivo[5].s"), "1999000v5");

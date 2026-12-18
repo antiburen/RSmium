@@ -249,7 +249,9 @@ fn api_sin_codigo_no_retiene() {
 fn deref_repetido() {
     let mut rt = runtime();
     let before = rt.memory_usage();
-    let r = ev_in(&mut rt, "var r = new WeakRef({}); for (var i = 0; i < 1e6; i++) r.deref(); 'ok'");
+    // En estres global, menos vueltas: lo que se comprueba es que no crezca.
+    let n = if std::env::var_os("RSM_JS_ESTRES").is_some() { "2e4" } else { "1e6" };
+    let r = ev_in(&mut rt, &format!("var r = new WeakRef({{}}); for (var i = 0; i < {n}; i++) r.deref(); 'ok'"));
     assert_eq!(r, "ok");
     assert!(rt.memory_usage() < before + (1 << 20), "crece: {} -> {}", before, rt.memory_usage());
 }
@@ -265,4 +267,42 @@ fn kept_en_bucle_de_microtareas() {
     let _ = rt.run_microtasks();
     assert!(!rt.has_pending_microtasks());
     assert!(rt.memory_usage() <= rsm_js::Limits::default().heap_bytes * 2);
+}
+
+/// Pocos valores grandes creados por la API sin ejecutar codigo: al pasar del limite se sueltan
+/// los temporales anteriores y se recolecta.
+#[test]
+fn api_cadenas_grandes_sin_codigo() {
+    let mut rt = rsm_js::Runtime::new(rsm_js::Limits { heap_bytes: 32 << 20, ..rsm_js::Limits::default() });
+    let o = rt.object();
+    let o = rt.root(o);
+    let big = "x".repeat(1 << 20);
+    for _ in 0..200 {
+        let s = rt.string(&big);
+        let ov = o.get(&rt);
+        rt.set_property(ov, "s", s).unwrap();
+    }
+    assert!(rt.memory_usage() < 64 << 20, "{}", rt.memory_usage());
+    let ov = o.get(&rt);
+    let s = rt.get_property(ov, "s").unwrap();
+    assert_eq!(rt.value_to_utf16(s).unwrap().len(), 1 << 20);
+}
+
+/// Muchas llamadas sin codigo ni reservas: la lista de temporales tiene tope y lo devuelto por
+/// la ultima llamada sigue valido.
+#[test]
+fn api_tmp_sin_reservar() {
+    let mut rt = runtime();
+    let o = rt.object();
+    let o = rt.root(o);
+    let v = rt.object();
+    let v = rt.root(v);
+    let n = if std::env::var_os("RSM_JS_ESTRES").is_some() { 50_000 } else { 3_000_000 };
+    for _ in 0..n {
+        let (ov, vv) = (o.get(&rt), v.get(&rt));
+        rt.set_property(ov, "a", vv).unwrap();
+    }
+    let ov = o.get(&rt);
+    let a = rt.get_property(ov, "a").unwrap();
+    assert_eq!(a, v.get(&rt));
 }

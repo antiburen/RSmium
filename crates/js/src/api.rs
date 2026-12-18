@@ -187,6 +187,8 @@ pub(crate) const CLASS_INDEX_BITS: u32 = 22;
 /// Valores entregados al anfitrion sin ejecutar codigo a partir de los que, si el heap pide
 /// recolectar, se sueltan los de llamadas anteriores.
 const TMP_SOFT: usize = 1 << 14;
+/// Valores entregados sin ejecutar codigo a partir de los que se sueltan los anteriores siempre.
+const TMP_HARD: usize = 1 << 20;
 const CLASS_INDEX_MASK: u32 = (1 << CLASS_INDEX_BITS) - 1;
 /// Generaciones por hueco. La ultima no se usa: `u32::MAX` marca las funciones del anfitrion
 /// en la lista de finalizacion.
@@ -375,18 +377,34 @@ impl Runtime {
         // anfitrion que encadena muchas llamadas sin codigo cuando el heap ya pide recolectar
         // tambien suelta lo anterior (ver "Validez de los valores" en lib.rs).
         let ran = self.runs != self.entry.0;
-        if top && (ran || self.tmp.len() > TMP_SOFT && self.heap.bytes > self.heap.threshold) {
+        // Sin codigo, se sueltan si hay demasiados, si el heap paso del limite o si ya pide
+        // recolectar y son muchos.
+        let over = self.tmp.len() > TMP_HARD || self.heap.bytes > self.heap.limit || self.tmp.len() > TMP_SOFT && self.heap.bytes > self.heap.threshold;
+        if top && (ran || over) {
             let keep = self.entry.1.min(self.tmp.len());
             self.tmp.drain(..keep);
             if ran && self.jobs.is_empty() {
                 self.clear_kept();
             }
-            if self.heap.gc_pending {
+            if self.heap.gc_pending || over {
                 // Los valores entregados al anfitrion siguen protegidos como temporales.
+                self.heap.want_full |= self.heap.bytes > self.heap.limit;
                 self.gc();
             }
         }
         out
+    }
+
+    /// Reserva de la API fuera de `enter` (cadenas, objetos y arrays nuevos): si el heap pasa
+    /// del limite se sueltan los temporales anteriores y se recolecta, como en `leave`.
+    fn api_alloc(&mut self, v: Value) -> Value {
+        if self.frames.is_empty() && self.native_depth == 0 && self.heap.bytes > self.heap.limit {
+            self.tmp.clear();
+            self.tmp.push(v);
+            self.heap.want_full = true;
+            self.gc();
+        }
+        v
     }
 
     /// Convierte un valor lanzado en un error para el anfitrion.
@@ -542,19 +560,23 @@ impl Runtime {
     }
     /// Cadena JS a partir de UTF-8.
     pub fn string(&mut self, s: &str) -> Value {
-        self.str(s)
+        let v = self.str(s);
+        self.api_alloc(v)
     }
     /// Cadena JS a partir de unidades UTF-16 (admite surrogates sueltos).
     pub fn string_utf16(&mut self, s: &[u16]) -> Value {
-        self.new_string(crate::strings::Str::from_u16(s))
+        let v = self.new_string(crate::strings::Str::from_u16(s));
+        self.api_alloc(v)
     }
     /// Objeto vacio `{}`.
     pub fn object(&mut self) -> Value {
-        Value::obj(self.new_object())
+        let v = Value::obj(self.new_object());
+        self.api_alloc(v)
     }
     /// Array con los elementos dados.
     pub fn array(&mut self, items: &[Value]) -> Value {
-        Value::obj(self.new_array(items.to_vec()))
+        let v = Value::obj(self.new_array(items.to_vec()));
+        self.api_alloc(v)
     }
     /// Error integrado listo para devolverse como `Err` desde una funcion del anfitrion.
     pub fn new_error(&mut self, kind: ErrorType, message: &str) -> Value {

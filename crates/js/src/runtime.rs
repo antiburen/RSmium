@@ -751,7 +751,9 @@ impl Runtime {
     // ---- raices y recoleccion ----
     #[inline]
     pub(crate) fn keep(&mut self, v: Value) -> Value {
-        if v.is_heap() {
+        // El ultimo ya protegido no se repite: llamadas repetidas con el mismo valor no hacen
+        // crecer la lista.
+        if v.is_heap() && self.tmp.last() != Some(&v) {
             self.tmp.push(v);
         }
         v
