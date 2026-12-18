@@ -97,6 +97,10 @@ pub(crate) struct Animations {
     before: HashMap<NodeId, Rc<ComputedStyle>>,
     /// Elementos a los que se impusieron valores en la ultima pasada.
     applied: HashSet<NodeId>,
+    /// Elementos con transiciones o animaciones declaradas en su estilo.
+    animated: HashSet<NodeId>,
+    /// Elementos que miro la ultima deteccion (para las pruebas).
+    pub checked: usize,
     pub events: Vec<Event>,
     /// Animaciones de scripts, en orden de creacion.
     scripted: Vec<Scripted>,
@@ -117,34 +121,56 @@ impl Animations {
     }
 
     /// Los estilos son los verdaderos, recien calculados: inicia y retira lo que proceda.
+    #[cfg(test)]
     pub fn detect(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, now: Instant) {
+        self.detect_in(doc, styles, state, now, None);
+    }
+
+    /// Como [`Self::detect`], mirando solo `changed` (los elementos que pudo cambiar la pasada de
+    /// estilos) si se sabe cuales: los demas conservan su estilo, su estado anterior y sus
+    /// animaciones. En YouTube recorrer el documento entero tras cada pasada se notaba.
+    pub fn detect_in(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, now: Instant, changed: Option<Vec<NodeId>>) {
         let initial = ComputedStyle::initial();
-        let mut before = HashMap::new();
-        let mut animated: HashSet<NodeId> = HashSet::new();
-        for n in doc.descendants(doc.root()) {
+        let (nodes, mut old) = match changed {
+            Some(mut v) => {
+                v.sort_unstable();
+                v.dedup();
+                (v, None)
+            }
+            None => {
+                self.animated.clear();
+                (doc.descendants(doc.root()).collect::<Vec<_>>(), Some(std::mem::take(&mut self.before)))
+            }
+        };
+        self.checked = nodes.len();
+        for n in nodes {
+            let prev = match &mut old {
+                Some(m) => m.remove(&n),
+                None => self.before.remove(&n),
+            };
+            self.animated.remove(&n);
             let Some(st) = styles.style(n) else { continue };
             // El estilo anterior se guarda de todos: una transicion puede declararse en el
             // mismo cambio que la provoca (`.abierto{height:300px;transition:height .3s}`).
-            before.insert(n, st.clone());
+            self.before.insert(n, st.clone());
             if Rc::ptr_eq(&st.animation, &initial.animation) {
                 continue;
             }
             let a = &st.animation;
             if a.transition_duration.iter().zip(0..).any(|(d, i)| d.0 + a.transition_delay.cycle(i).map_or(0.0, |t| t.0) > 0.0) {
-                if let Some(old) = self.before.get(&n)
-                    && !Rc::ptr_eq(old, &st)
+                if let Some(old) = prev
+                    && !Rc::ptr_eq(&old, &st)
                 {
-                    self.transition(n, old.clone(), &st, now);
+                    self.transition(n, old, &st, now);
                 }
-                animated.insert(n);
+                self.animated.insert(n);
             }
             if a.animation_name.iter().any(|x| *x != AnimationName::None) {
                 self.animate(doc, styles, state, n, &st, now);
-                animated.insert(n);
+                self.animated.insert(n);
             }
         }
-        self.before = before;
-        let events = &mut self.events;
+        let (events, animated) = (&mut self.events, &self.animated);
         self.targets.retain(|n, t| {
             if !animated.contains(n) {
                 for (id, x) in &t.transitions {

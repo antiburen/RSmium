@@ -700,6 +700,12 @@ impl Page {
         self.doc.as_ref().map_or(0, |d| d.view.layout_passes)
     }
 
+    /// Elementos que miraron, tras la ultima pasada de estilos que los busco, la busqueda de
+    /// imagenes de los estilos y la de transiciones y animaciones.
+    pub fn style_scans(&self) -> (usize, usize) {
+        self.doc.as_ref().map_or((0, 0), |d| (d.view.images_checked, d.view.anims.checked))
+    }
+
     /// No queda trabajo en otros hilos cuyo resultado cambie lo pintado.
     pub fn idle(&self) -> bool {
         self.doc.as_ref().is_none_or(|d| d.parsed && !d.busy() && !d.view.shared.images.borrow().decoding())

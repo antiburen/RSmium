@@ -35,6 +35,8 @@ const SHAPE_CACHE: usize = 2 << 20;
 const PAGE_FONT_BUDGET: usize = 48 << 20;
 /// Distancia al viewport a la que se cargan las imagenes diferidas.
 const LAZY_MARGIN: f32 = 1250.0;
+/// Elementos restilados que se apuntan para buscar imagenes; con mas se recorre el documento.
+const MAX_IMAGE_SCAN: usize = 20_000;
 
 /// Entorno de la pagina.
 #[derive(Clone)]
@@ -305,6 +307,11 @@ pub(crate) struct View {
     script_flush: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
     pub style_gen: u64,
+    /// Elementos restilados desde que se buscaron las imagenes de los estilos; `None`: hay que
+    /// mirarlos todos (al empezar, tras una pasada completa o si son demasiados).
+    images_due: Option<Vec<NodeId>>,
+    /// Elementos cuyas imagenes de estilo se revisaron en la ultima busqueda (para las pruebas).
+    pub images_checked: usize,
     /// Estilos de lo que muestran los `<use>` sin tener caja, con la pasada y la version del
     /// documento con que se calcularon.
     pub svg_hidden: ((u64, u64), crate::svg::Hidden),
@@ -376,6 +383,8 @@ impl View {
             check_fonts: true,
             script_flush: false,
             style_gen: 0,
+            images_due: None,
+            images_checked: 0,
             svg_hidden: ((u64::MAX, 0), Default::default()),
             scrolled: HashMap::new(),
             glides: Vec::new(),
@@ -665,20 +674,27 @@ impl View {
             self.animate = false;
             self.anims.release(&mut self.styles);
             let st = state(&self.ui, &self.shared, doc);
+            let before = self.styles.restyle_generation();
             let s = self.styles.restyle(doc, &st);
+            note_restyled(&self.styles, before, &mut self.images_due);
             if s.elements > 0 {
                 change = StyleChange::Unknown;
-                self.anims.detect(doc, &mut self.styles, &st, now);
+                let changed = self.styles.restyled_since(before).map(<[NodeId]>::to_vec);
+                self.anims.detect_in(doc, &mut self.styles, &st, now, changed);
             }
             if self.anims.apply(&mut self.styles, now) {
+                let before = self.styles.restyle_generation();
                 self.styles.restyle(doc, &st);
+                note_restyled(&self.styles, before, &mut self.images_due);
                 change = StyleChange::Unknown;
             }
         } else if self.animate {
             self.animate = false;
             if self.anims.apply(&mut self.styles, now) {
                 let st = state(&self.ui, &self.shared, doc);
+                let before = self.styles.restyle_generation();
                 self.styles.restyle(doc, &st);
+                note_restyled(&self.styles, before, &mut self.images_due);
                 change = StyleChange::Unknown;
             }
         }
@@ -765,7 +781,9 @@ impl View {
                 self.styles.set_container_size(n, Some(s));
             }
             let st = state(&self.ui, &self.shared, doc);
+            let before = self.styles.restyle_generation();
             let s = self.styles.restyle(doc, &st);
+            note_restyled(&self.styles, before, &mut self.images_due);
             if s.elements == 0 {
                 return;
             }
@@ -790,12 +808,24 @@ impl View {
         images.hold(key);
     }
 
-    /// Imagenes de los estilos de los elementos que generan caja.
+    /// Imagenes de los estilos de los elementos que generan caja. Solo se miran los restilados
+    /// desde la ultima vez, si se sabe cuales: en YouTube el estilo cambia en casi cada vuelta y
+    /// recorrer el documento entero cada vez se notaba.
     pub fn request_style_images(&mut self, doc: &Document) {
         use rsm_css::PseudoElement as P;
         let mut seen: HashSet<*const ComputedStyle> = HashSet::new();
         let mut urls: Vec<UrlRef> = Vec::new();
-        for n in doc.descendants(doc.root()) {
+        let nodes: Box<dyn Iterator<Item = NodeId>> = match self.images_due.replace(Vec::new()) {
+            Some(mut v) => {
+                v.sort_unstable();
+                v.dedup();
+                Box::new(v.into_iter())
+            }
+            None => Box::new(doc.descendants(doc.root())),
+        };
+        self.images_checked = 0;
+        for n in nodes {
+            self.images_checked += 1;
             let Some(st) = self.styles.style(n) else { continue };
             if st.layout.display == rsm_css::values::Display::None {
                 continue;
@@ -814,6 +844,21 @@ impl View {
         }
     }
 
+}
+
+/// Anota en `due` los elementos que restilo la ultima pasada (desde `before`), o lo deja en
+/// `None` si no se sabe cuales o son demasiados.
+fn note_restyled(styles: &StyleEngine, before: u64, due: &mut Option<Vec<NodeId>>) {
+    if styles.restyle_generation() == before {
+        return;
+    }
+    match (due.as_mut(), styles.restyled_since(before)) {
+        (Some(v), Some(list)) if v.len() + list.len() <= MAX_IMAGE_SCAN => v.extend_from_slice(list),
+        _ => *due = None,
+    }
+}
+
+impl View {
     /// El elemento esta cerca de lo visible.
     pub fn near_viewport(&self, n: NodeId) -> bool {
         let (w, h) = self.env.css_size();
