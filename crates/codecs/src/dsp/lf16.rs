@@ -305,6 +305,83 @@ rsm_sys::simd_fn! {
     }
 }
 
+/// Bordes verticales de una tira de 16 filas: `(columna, tramos)` en orden de izquierda a derecha,
+/// con la columna relativa a la primera de la tira y multiplo de 4.
+pub type StripEdge = (usize, [Half; 2]);
+
+/// Columnas maximas de una tira (las de un superbloque de luma).
+pub const STRIP_MAX: usize = 64;
+
+rsm_sys::simd_fn! {
+    /// Todos los bordes verticales de una tira de 16 filas y `width` columnas (16 a
+    /// [`STRIP_MAX`], multiplo de 16) que empieza en `data[q0]`: se traspone una vez la tira con 8
+    /// columnas de margen a cada lado, se filtran los bordes en orden sobre las columnas
+    /// traspuestas y se deshace la trasposicion. Mismo resultado que [`lf_cols16`] borde a borde;
+    /// compensa cuando hay muchos bordes. `false` (sin tocar nada) si no cabe.
+    pub fn lf_cols_strip(Avx2; data: &mut [u8], q0: usize, stride: usize, width: usize, edges: &[StripEdge]) -> bool {
+        // Las 8 columnas de margen no pueden salirse de la fila: serian muestras de la fila de al
+        // lado, que la tira tiene tambien en otro carril, y una copia pisaria a la otra.
+        let x = q0 % stride.max(1);
+        if x < 8 || x + width + 8 > stride {
+            return false;
+        }
+        if q0 < 8 || width == 0 || width > STRIP_MAX || !width.is_multiple_of(16) || q0 - 8 + 15 * stride + width + 16 > data.len() {
+            return false;
+        }
+        for &(c, _) in edges {
+            if c >= width || !c.is_multiple_of(4) {
+                return false;
+            }
+        }
+        let z = _mm_setzero_si128();
+        let blocks = width / 16 + 1;
+        // `cols[8 + c]`: la columna `c` de la tira en los 16 carriles (uno por fila).
+        let mut cols = [z; STRIP_MAX + 16];
+        for b in 0..blocks {
+            let mut rows = [z; 16];
+            for r in 0..16 {
+                let Some(s) = chunk::<u8, 16>(data, q0 - 8 + 16 * b + r * stride) else { return false };
+                rows[r] = simd::load128(s);
+            }
+            let t = transpose16!(rows);
+            cols[16 * b..16 * b + 16].copy_from_slice(&t);
+        }
+        let mut changed = false;
+        for &(c, halves) in edges {
+            let at = c + 8;
+            if wide(&halves) {
+                let mut x = [z; 16];
+                x.copy_from_slice(&cols[at - 8..at + 8]);
+                if let Some(o) = core16!(x, true, &halves) {
+                    cols[at - 7..at + 7].copy_from_slice(&o[1..15]);
+                    changed = true;
+                }
+            } else {
+                let mut x = [z; 16];
+                x[4..12].copy_from_slice(&cols[at - 4..at + 4]);
+                if let Some(o) = core16!(x, false, &halves) {
+                    cols[at - 3..at + 3].copy_from_slice(&o[5..11]);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return true;
+        }
+        for b in 0..blocks {
+            let mut t = [z; 16];
+            t.copy_from_slice(&cols[16 * b..16 * b + 16]);
+            let rows = transpose16!(t);
+            for r in 0..16 {
+                if let Some(d) = chunk_mut::<u8, 16>(data, q0 - 8 + 16 * b + r * stride) {
+                    simd::store128(d, rows[r]);
+                }
+            }
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +463,34 @@ mod tests {
         }
     }
 
+    /// La tira entera da lo mismo que sus bordes uno a uno con [`lf_cols16`].
+    #[test]
+    fn strip_same_as_edges() {
+        let Some(a) = Avx2::detect() else { return };
+        let mut rng = Rng(0x7777_1234);
+        let stride = 96;
+        for case in 0..3000 {
+            let base = (rng.next() % 256) as i32;
+            let spread = [1u32, 2, 3, 8, 255][case % 5];
+            let img: Vec<u8> = (0..stride * 18).map(|_| (base + (rng.next() % (spread + 1)) as i32 - (spread / 2) as i32).clamp(0, 255) as u8).collect();
+            let width = [16, 32, 48, 64][case % 4];
+            let mut edges = Vec::new();
+            for c in (0..width).step_by(4) {
+                if rng.next().is_multiple_of(3) {
+                    edges.push((c, [half(&mut rng).0, half(&mut rng).0]));
+                }
+            }
+            let q0 = stride + 12;
+            let mut want = img.clone();
+            for &(c, h) in &edges {
+                assert!(lf_cols16(a, &mut want, q0 + c, stride, &h));
+            }
+            let mut got = img.clone();
+            assert!(lf_cols_strip(a, &mut got, q0, stride, width, &edges));
+            assert_eq!(got, want, "caso {case}");
+        }
+    }
+
     #[test]
     fn short_slices_refused() {
         let Some(a) = Avx2::detect() else { return };
@@ -394,6 +499,11 @@ mod tests {
         assert!(!lf_rows16(a, &mut d, 40 * 6, 40, &[h, h]));
         assert!(!lf_cols16(a, &mut d, 40 * 6 + 5, 40, &[h, h]));
         assert!(!lf_rows16(a, &mut d, 40 * 19, 40, &[h, h]));
+        assert!(!lf_cols_strip(a, &mut d, 40 * 6 + 5, 40, 32, &[(0, [h, h])]));
+        assert!(!lf_cols_strip(a, &mut d, 9, 40, 16, &[(18, [h, h])]));
+        // Margen que se sale de la fila (se solaparia con la siguiente).
+        assert!(!lf_cols_strip(a, &mut d, 40 + 20, 40, 16, &[(0, [h, h])]));
+        assert!(!lf_cols_strip(a, &mut d, 40 + 4, 40, 16, &[(0, [h, h])]));
         assert!(d.iter().all(|&v| v == 100));
     }
 }

@@ -29,11 +29,16 @@ pub const ENV: &str = "RSM_GPU";
 /// cerrada): `colgado`, `hostil` (basura tras el saludo), `caida`, `sin-gpu`, `perdida` (pierde
 /// el dispositivo en la primera presentacion), `escritor` (intenta escribir en los pixeles de las
 /// ventanas; si pudiera, terminaria con 77), `ajeno` (contesta con superficies que no se pidieron)
-/// `handle` (entrega un handle que no es una superficie) y `caida-gl` (termina al recibir ordenes
-/// de WebGL, como si el controlador fallara en mitad de un dibujo).
+/// `handle` (entrega un handle que no es una superficie), `caida-gl` (termina al recibir ordenes
+/// de WebGL, como si el controlador fallara en mitad de un dibujo), `lento` (trabaja 6 s antes de
+/// saludar) y `dormido` (duerme 6 s antes de saludar).
 pub const ENV_TEST: &str = "RSM_GPU_PRUEBA";
 /// Superficies (ventanas) por proceso.
 const MAX_SURFACES: usize = 64;
+/// Codigos de `rsm_webgl::gl::remote::Request` que atiende el proceso de GPU fuera de los contextos.
+const GL_VIDEO_TEXTURE_AT: u8 = 7;
+const GL_VIDEO_PIXELS_AT: u8 = 8;
+
 /// Contextos WebGL por proceso (el navegador limita ademas los de cada pagina).
 pub const MAX_GL_CONTEXTS: usize = 256;
 
@@ -59,6 +64,19 @@ fn child_main(test: Option<String>) -> ! {
         Err(_) => std::process::exit(3),
     };
     let send = |m: FromGpu| chan.send(&m.encode()).is_ok();
+    // Pruebas de arranque lento: `lento` trabaja 6 s antes de saludar (avanza, como con el
+    // equipo saturado) y `dormido` duerme 6 s (no avanza, como uno colgado).
+    match std::env::var(ENV_TEST).ok().as_deref() {
+        Some("lento") => {
+            let t = std::time::Instant::now();
+            let mut x = 0u64;
+            while t.elapsed() < Duration::from_secs(6) {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+        }
+        Some("dormido") => std::thread::sleep(Duration::from_secs(6)),
+        _ => {}
+    }
     if !send(FromGpu::Hello { version: GPU_PROTOCOL_VERSION }) {
         std::process::exit(4);
     }
@@ -82,8 +100,10 @@ fn child_main(test: Option<String>) -> ! {
     };
     let adapter = device.adapter().ok();
     let compositor = Compositor::new(&device);
-    let dxva_h264 = rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device).is_ok();
-    let dxva_hevc = device.supports_hw_codec(rsm_sys::gpu::HwCodec::HevcMain);
+    // Pruebas: `sin-dxva` hace como si la GPU no decodificara video (se decodifica en el proceso de medios).
+    let sin_dxva = test == Some("sin-dxva");
+    let dxva_h264 = !sin_dxva && rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device).is_ok();
+    let dxva_hevc = !sin_dxva && device.supports_hw_codec(rsm_sys::gpu::HwCodec::HevcMain);
     let error = match (&adapter, &compositor) {
         (None, _) => "adaptador desconocido".to_string(),
         (_, Err(e)) => format!("compositor: {e}"),
@@ -107,7 +127,7 @@ fn child_main(test: Option<String>) -> ! {
         Some("caida-gl") => Mode::GlCrash,
         _ => Mode::Normal,
     };
-    let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), gl: HashMap::new(), mode };
+    let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), gl: HashMap::new(), mode, pixel_target: None };
     loop {
         let Ok(bytes) = chan.recv() else { std::process::exit(0) };
         // El navegador no deberia mandar nada invalido; si lo hace, se ignora.
@@ -159,6 +179,9 @@ struct Gpu {
     /// mismo hilo que la composicion.
     gl: HashMap<u32, rsm_webgl_gpu::Server>,
     mode: Mode,
+    /// Destino de la ultima lectura de un fotograma de video (se reutiliza si el tamano no
+    /// cambia: cada lectura no crea una textura nueva).
+    pixel_target: Option<(u32, u32, Texture)>,
 }
 
 impl Gpu {
@@ -226,6 +249,13 @@ impl Gpu {
                     self.gl.remove(&context);
                     return vec![];
                 }
+                // Lectura de un fotograma de video (la pide el navegador, nunca el renderer): no
+                // es de ningun contexto.
+                let tag = data.0.first().copied();
+                if tag == Some(GL_VIDEO_PIXELS_AT) {
+                    let reply = self.video_pixels(&data.0);
+                    return vec![FromGpu::GlReply { context, data: rsm_protocol::Bytes(reply) }];
+                }
                 if !self.gl.contains_key(&context) {
                     if self.gl.len() >= MAX_GL_CONTEXTS {
                         let lost = rsm_webgl::gl::remote::Reply::Lost.encode();
@@ -234,10 +264,60 @@ impl Gpu {
                     self.gl.insert(context, rsm_webgl_gpu::Server::shared(&self.device));
                 }
                 let server = self.gl.get_mut(&context).expect("creado");
-                let reply = server.handle(&data.0);
+                let reply = if tag == Some(GL_VIDEO_TEXTURE_AT) {
+                    // `texImage2D(video)`: el fotograma se dibuja en la textura sin salir de la GPU.
+                    let (videos, compositor, device) = (&self.videos, &self.compositor, &self.device);
+                    server.handle_with_video(&data.0, &mut |stream, frame, rtv, w, h, flip| match videos.frame_for_read(stream, frame) {
+                        Some((tex, uv, m)) => compositor.draw_video(device, rtv, w, h, tex, uv, m, flip).is_ok(),
+                        None => false,
+                    })
+                } else {
+                    server.handle(&data.0)
+                };
                 vec![FromGpu::GlReply { context, data: rsm_protocol::Bytes(reply) }]
             }
             m => self.videos.handle(&self.device, m),
+        }
+    }
+
+    /// Fotograma `frame` del flujo `stream` en BGRA (reducido a [`rsm_webgl::gl::remote::MAX_VIDEO_PIXELS`]):
+    /// respuesta `Bytes` con ancho y alto delante, o `NoPixels`.
+    fn video_pixels(&mut self, data: &[u8]) -> Vec<u8> {
+        use rsm_webgl::gl::remote::{MAX_VIDEO_PIXELS, Reply, Request};
+        let Ok(Request::VideoPixelsAt { stream, frame }) = Request::decode(data) else { return Reply::NoPixels.encode() };
+        let Some((tex, uv, m)) = self.videos.frame_for_read(stream, frame) else { return Reply::NoPixels.encode() };
+        // El compositor salta los cuadros con coordenadas no finitas: la textura reutilizada
+        // conservaria la lectura anterior (quiza de otra pagina).
+        if !uv.iter().all(|v| v.is_finite()) {
+            return Reply::NoPixels.encode();
+        }
+        let w = ((uv[2] - uv[0]) * tex.width() as f32).round().max(1.0);
+        let h = ((uv[3] - uv[1]) * tex.height() as f32).round().max(1.0);
+        let k = (MAX_VIDEO_PIXELS as f32 / (w * h)).sqrt().min(1.0);
+        let (w, h) = (((w * k) as u32).max(1), ((h * k) as u32).max(1));
+        if self.pixel_target.as_ref().is_none_or(|t| (t.0, t.1) != (w, h)) {
+            self.pixel_target = None;
+            match self.device.create_texture(w, h) {
+                Ok(t) => self.pixel_target = Some((w, h, t)),
+                Err(_) => return Reply::NoPixels.encode(),
+            }
+        }
+        let Some((_, _, target)) = &self.pixel_target else { return Reply::NoPixels.encode() };
+        let read = || -> std::io::Result<Vec<u8>> {
+            let q = Quad { source: Source::Nv12(tex, m), uv, dst: [0.0, 0.0, w as f32, h as f32], clip: None, blend: false };
+            // Se borra antes: nada de una lectura anterior puede quedar en la respuesta.
+            self.compositor.draw(&self.device, target, Some([0.0, 0.0, 0.0, 1.0]), &[q])?;
+            self.device.read_back(target)
+        };
+        match read() {
+            Ok(px) if px.len() == w as usize * h as usize * 4 => {
+                let mut out = Vec::with_capacity(8 + px.len());
+                out.extend_from_slice(&w.to_le_bytes());
+                out.extend_from_slice(&h.to_le_bytes());
+                out.extend_from_slice(&px);
+                Reply::Bytes(out).encode()
+            }
+            _ => Reply::NoPixels.encode(),
         }
     }
 

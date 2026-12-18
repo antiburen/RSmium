@@ -63,6 +63,9 @@ struct Entry {
     player: Option<Player>,
     seen: u64,
     held: bool,
+    /// La respuesta fue opaca (otro origen sin CORS) o aun no se sabe: sus pixeles ensucian
+    /// un lienzo.
+    opaque: bool,
 }
 
 pub(crate) struct Images {
@@ -163,6 +166,7 @@ impl Images {
                 player: None,
                 seen: 0,
                 held: false,
+                opaque: true,
             },
         );
         true
@@ -175,6 +179,18 @@ impl Images {
     /// Estado y tamano natural en px de imagen.
     pub fn info(&self, url: &str) -> Option<(Status, Option<SvgSize>)> {
         self.entries.get(url).map(|e| (e.status, e.size))
+    }
+
+    /// Tipo de la respuesta que trae la imagen.
+    pub fn set_opaque(&mut self, url: &str, opaque: bool) {
+        if let Some(e) = self.entries.get_mut(url).filter(|e| e.status == Status::Loading) {
+            e.opaque = opaque;
+        }
+    }
+
+    /// Sus pixeles se pueden leer desde la pagina (respuesta del propio origen o con CORS).
+    pub fn origin_clean(&self, url: &str) -> bool {
+        self.entries.get(url).is_some_and(|e| !e.opaque)
     }
 
     /// Anade datos. Devuelve `true` si con ellos se conoce por fin el tamano.
@@ -239,9 +255,10 @@ impl Images {
         });
     }
 
-    /// Hay pixeles encargados a otro hilo que aun no han llegado.
+    /// Hay pixeles encargados a otro hilo que aun no han llegado (tambien el primer fotograma de
+    /// una animacion que ya se reproduce).
     pub fn decoding(&self) -> bool {
-        self.entries.values().any(|e| e.pending.is_some())
+        self.entries.values().any(|e| e.pending.is_some() || e.player.as_ref().is_some_and(|p| !p.over) && e.bitmap.is_none())
     }
 
     /// Alguna imagen espera a que otro hilo termine de analizarla.

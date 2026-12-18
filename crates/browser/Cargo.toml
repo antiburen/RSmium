@@ -22,5 +22,14 @@ rsm-media.workspace = true
 rsm-webapi.workspace = true
 rsm-idb.workspace = true
 
+[features]
+# Solo para las pruebas de integracion (las activan con la dependencia de desarrollo de abajo):
+# compila ganchos de prueba, como la sonda de aislamiento de los videos, que el binario normal
+# no lleva.
+pruebas = []
+
+[dev-dependencies]
+rsmium = { path = ".", features = ["pruebas"] }
+
 [lints]
 workspace = true

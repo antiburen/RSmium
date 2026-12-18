@@ -325,20 +325,23 @@ fn los_huecos_que_agotan_generaciones_se_retiran() {
 }
 
 #[test]
-fn al_cambiar_de_clase_se_sueltan_los_campos_privados() {
-    // Son el almacen privado del anfitrion de la ventana de antes: retendrian su realm.
+fn al_cambiar_de_clase_solo_se_suelta_el_campo_privado_indicado() {
+    // El anfitrion suelta su almacen privado (retendria el realm de la ventana de antes); los
+    // campos privados que puso la pagina se quedan.
     let (mut rt, main, other) = two();
     let a = rt.register_class(ClassBuilder::new("NodoA").movable());
     let v = rt.new_host_object(a, 1);
     let g = rt.global_object();
     rt.set_property(g, "v", v).unwrap();
     assert_eq!(
-        ev_in(&mut rt, "class B { constructor(o) { return o } } class S extends B { #p = 1; static has(o) { return #p in o } } new S(v); v.visible = 2; globalThis.S = S; S.has(v)"),
+        ev_in(&mut rt, "class B { constructor(o) { return o } } globalThis.almacen = {}; class S extends B { #p = almacen; static has(o) { return #p in o } } class P extends B { #secreto = 1; static has(o) { return #secreto in o } } new S(v); new P(v); v.visible = 2; globalThis.S = S; globalThis.P = P; S.has(v) && P.has(v)"),
         "true"
     );
+    let almacen = rt.get_property(g, "almacen").unwrap();
+    assert_eq!(rt.drop_private_holding(v, almacen), 1);
     rt.enter_realm(other).unwrap();
     let b = rt.register_class(ClassBuilder::new("NodoB").movable());
     rt.enter_realm(main).unwrap();
     assert!(rt.rehome_host_object(v, b, 2, other));
-    assert_eq!(ev_in(&mut rt, "S.has(v) + ' ' + v.visible"), "false 2");
+    assert_eq!(ev_in(&mut rt, "S.has(v) + ' ' + P.has(v) + ' ' + v.visible"), "false true 2");
 }

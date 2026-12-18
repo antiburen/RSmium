@@ -146,8 +146,18 @@ pub struct MatchContext<'a> {
     has_anchor: Cell<Option<NodeId>>,
     /// Posiciones entre hermanos: (indice, indice desde el final, y lo mismo por tipo).
     nth: RefCell<FastMap<NodeId, [u32; 4]>>,
+    /// Resultados de `:has()` por selector relativo, ancla y arbol (`:scope` y sombra), validos
+    /// mientras viva el contexto (el arbol no cambia mientras se compara). Sin ellos, `A ~ B`
+    /// con un `:has()` en `B` recorre el subarbol de cada hermano una y otra vez.
+    has_cache: RefCell<FastMap<HasKey, bool>>,
     names: Names,
 }
+
+/// Selector relativo (direccion), ancla, `:scope` y raiz de sombra.
+type HasKey = (usize, NodeId, Option<NodeId>, Option<NodeId>);
+
+/// Resultados de `:has()` que guarda un contexto.
+const MAX_HAS_CACHE: usize = 1 << 16;
 
 impl<'a> MatchContext<'a> {
     pub fn new(doc: &'a Document, state: &'a dyn ElementState) -> Self {
@@ -162,6 +172,7 @@ impl<'a> MatchContext<'a> {
             slow_budget: Cell::new(MAX_HAS_STEPS),
             has_anchor: Cell::new(None),
             nth: RefCell::default(),
+            has_cache: RefCell::default(),
             names: Names::get(),
         }
     }
@@ -537,6 +548,10 @@ impl<'a> MatchContext<'a> {
 
     /// `:has()`: busca entre los candidatos alguno que cumpla el selector relativo.
     fn has(&self, rel: &RelativeSelector, anchor: NodeId, depth: u16) -> bool {
+        let key = (std::ptr::from_ref(rel) as usize, anchor, self.scope, self.shadow.get());
+        if let Some(&r) = self.has_cache.borrow().get(&key) {
+            return r;
+        }
         let saved = self.has_anchor.replace(Some(anchor));
         // Agotado el presupuesto hay que dejar de recorrer candidatos, no solo de compararlos.
         let exhausted = Cell::new(false);
@@ -567,6 +582,11 @@ impl<'a> MatchContext<'a> {
             }
         } && !exhausted.get();
         self.has_anchor.set(saved);
+        // Lo que se corto por el presupuesto no se guarda.
+        let mut cache = self.has_cache.borrow_mut();
+        if !exhausted.get() && cache.len() < MAX_HAS_CACHE {
+            cache.insert(key, found);
+        }
         found
     }
 

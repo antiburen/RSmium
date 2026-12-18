@@ -287,6 +287,50 @@ fn small_change_is_cheap() {
     assert_eq!(p.update(), rsm_layout::LayoutStats::default());
 }
 
+/// apple.com cambia variables en `<html>` en cada fotograma: los `::before` de muchos elementos
+/// heredan otro mapa de variables, pero sus valores no cambian y no hay que recolocar nada.
+#[test]
+fn variable_only_changes_in_pseudos_do_not_relayout() {
+    let mut body = String::from("<style>:root { --a: 1px } :root.x { --a: 2px } p::before { content: '>'; color: blue }</style>");
+    for i in 0..200 {
+        body.push_str(&format!("<p id=p{i}>Parrafo {i}</p>"));
+    }
+    let mut p = page(&body);
+    let before = p.dump();
+    let root = p.doc.document_element().unwrap();
+    p.doc.set_attr(root, "class", "x");
+    p.styles.attribute_changed(&p.doc, root, "class", None);
+    let s = p.update();
+    // Solo la cadena de la raiz (su estilo pasa al lienzo); ninguno de los 200 parrafos.
+    assert!(s.laid_out <= 4, "{s:?}");
+    assert_eq!(p.dump(), before);
+}
+
+/// Los `::before` sin caja (`display: none`, contenido vacio dentro de un flex) tampoco cuentan
+/// como cambiados en cada recalculo; los que cambian de verdad, si.
+#[test]
+fn pseudos_without_boxes_do_not_relayout() {
+    let mut body = String::from("<style>:root { --a: 1px } :root.x { --a: 2px } p::before { content: 'x'; display: none } div { display: flex } div::after { content: '' } .on::before { display: inline } .h { display: none } .h::before { content: 'y' }</style>");
+    for i in 0..100 {
+        body.push_str(&format!("<p id=p{i}>Parrafo {i}</p><div>d</div><span class=h>oculto</span>"));
+    }
+    let mut p = page(&body);
+    let before = p.dump();
+    let root = p.doc.document_element().unwrap();
+    p.doc.set_attr(root, "class", "x");
+    p.styles.attribute_changed(&p.doc, root, "class", None);
+    let s = p.update();
+    assert!(s.laid_out <= 4, "{s:?}");
+    assert_eq!(p.dump(), before);
+    // Mostrar un `::before` si recoloca su parrafo.
+    let n = p.id("p3");
+    p.doc.set_attr(n, "class", "on");
+    p.styles.attribute_changed(&p.doc, n, "class", None);
+    let s = p.update();
+    assert!(s.laid_out > 0, "{s:?}");
+    assert_ne!(p.dump(), before);
+}
+
 /// Semillas que en su dia dieron un resultado distinto al completo.
 #[test]
 fn past_failures() {

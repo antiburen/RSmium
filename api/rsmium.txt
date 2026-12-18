@@ -75,7 +75,9 @@ Fonts:: fn new(db: Arc<FontDb>) -> Fonts
 Fonts:: fn runs(&self, s: &str, size: f32, bold: bool) -> Vec<ShapedRun>
 Fonts:: fn style(size: f32, bold: bool) -> TextStyle
 GlLink:: fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
+GlLink:: fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_found: bool)
 GlLink:: fn supported(&self, page: PageId, doc: DocumentId) -> bool
+GlLink:: fn video_pixels(&self, page: PageId, doc: DocumentId, player: u32) -> Option<(u32, u32, Vec<u8>)>
 GpuHost:: fn crash_for_test(&self)
 GpuHost:: fn crash_log(&self) -> Vec<String>
 GpuHost:: fn dxva_h264(&self) -> bool
@@ -145,6 +147,7 @@ MediaHub:: fn extensions(&self) -> bool
 MediaHub:: fn forget_page(&self, page: PageId)
 MediaHub:: fn formats(&self) -> Option<Formats>
 MediaHub:: fn formats_for(&self, incognito: bool) -> Option<Formats>
+MediaHub:: fn gpu_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn gpu_layer(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn gpu_players(&self) -> usize
 MediaHub:: fn housekeeping(&self, now: Instant)
@@ -338,7 +341,6 @@ TextEdit:: fn set(&mut self, text: &str)
 TextEdit:: fn undo(&mut self)
 app: App.exiting: bool
 app: App.s: Shared
-app: App.slowest: [Duration; 4]
 app: App.test: Option<crate::testmode::Runner>
 app: App.windows: Vec<BrowserWindow>
 app: ChildLaunch.gpu: Vec<std::ffi::OsString>
@@ -360,6 +362,7 @@ app: Options.incognito: bool
 app: Options.log_console: bool
 app: Options.no_gpu: bool
 app: Options.profile_dir: Option<PathBuf>
+app: Options.renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>
 app: Options.scale: Option<f32>
 app: Options.test_script: Option<PathBuf>
 app: Options.urls: Vec<String>
@@ -679,6 +682,7 @@ app::window: BrowserWindow.gpu: Option<crate::host::gpu::GpuWindow>
 app::window: BrowserWindow.gpu_epoch: Option<u32>
 app::window: BrowserWindow.gpu_pending: Option<crate::host::gpu::GpuPending>
 app::window: BrowserWindow.gpu_retry: Option<Instant>
+app::window: BrowserWindow.gpu_video_boxes: Vec<(rsm_protocol::PlayerId, SRect)>
 app::window: BrowserWindow.gpu_video_dirty: bool
 app::window: BrowserWindow.h: u32
 app::window: BrowserWindow.hits: Vec<(Rect, Hit)>
@@ -947,7 +951,7 @@ host::gpu: AdapterInfo.dxva_h264: bool
 host::gpu: AdapterInfo.dxva_hevc: bool
 host::gpu: AdapterInfo.vendor: u32
 host::gpu: GpuConfig.enabled: bool
-host::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
+host::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
 host::gpu: GpuStatus::Idle
 host::gpu: GpuStatus::Off
 host::gpu: GpuStatus::Running(AdapterInfo)
@@ -978,7 +982,6 @@ host::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: boo
 host::media: MediaConfig.null_audio: bool
 host::media: const MAX_PLAYERS_PER_PAGE: usize
 host::media: enum HubEvent
-host::media: fn gpu_exits() -> Vec<&'static str>
 host::media: fn gpu_stats() -> [u32; 4]
 host::media: struct MediaConfig
 host::media: struct MediaHub
@@ -1419,6 +1422,7 @@ renderer::fonts: struct FontReplies
 renderer::fonts: struct IpcFontSource
 renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer::provisional: fn create(init: EngineInit) -> Box<dyn PageEngine>
+renderer::webgl: const ENV_PROBE: &str
 renderer::webgl: const ENV_WEBGL2: &str
 renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)
 renderer::webgl: fn install(chan: Arc<Channel>)

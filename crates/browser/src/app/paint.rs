@@ -29,19 +29,21 @@ fn copy_rows(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: us
     }
 }
 
-/// Deja transparentes los pixeles de `r` en los que la pagina es transparente (el hueco de un
-/// video) y que ninguna capa de la interfaz tapa.
+/// En `r` (la caja de un video que compone la GPU), donde ninguna capa de la interfaz tapa, deja
+/// los pixeles no opacos de la pagina tal cual: transparentes en el hueco del video y
+/// semitransparentes donde la pagina pinta encima (los controles de un reproductor).
 fn punch(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: usize, r: &SRect, overlays: &[SRect]) {
     for y in r.y..r.y + r.height {
         for x in r.x..r.x + r.width {
             if overlays.iter().any(|o| o.x <= x && x < o.x + o.width && o.y <= y && y < o.y + o.height) {
                 continue;
             }
+            // Tal cual (premultiplicado): la GPU lo mezcla encima del video, no aqui.
             let from = ((y - origin.1) as usize * img.width as usize + (x - origin.0) as usize) * 4;
-            if img.data.get(from + 3) == Some(&0)
+            if let Some(src) = img.data.get(from..from + 4).filter(|p| p[3] < 255)
                 && let Some(d) = px.get_mut(y as usize * stride + x as usize * 4..y as usize * stride + x as usize * 4 + 4)
             {
-                d.copy_from_slice(&[0, 0, 0, 0]);
+                d.copy_from_slice(src);
             }
         }
     }
@@ -95,9 +97,6 @@ impl BrowserWindow {
             ui = vec![full];
             direct.clear();
         }
-        let list = (!ui.is_empty()).then(|| self.record_ui(sh));
-        let changed: Vec<SRect> = direct.iter().chain(&ui).copied().collect();
-        let stride = self.w as usize * 4;
         let page = self.tab().page;
         let videos = page.map_or(&[][..], |p| sh.procs.videos(p));
         let (w, h) = (self.w, self.h);
@@ -115,6 +114,20 @@ impl BrowserWindow {
                 .collect(),
             _ => Vec::new(),
         };
+        // Si cambia que videos compone la GPU, o donde, su caja se repinta entera.
+        let boxes: Vec<(rsm_protocol::PlayerId, SRect)> = gpu_layers.iter().map(|(p, l)| (*p, SRect::new(l.area.x, l.area.y, l.area.width, l.area.height))).collect();
+        if boxes != self.gpu_video_boxes {
+            for (_, r) in boxes.iter().chain(&self.gpu_video_boxes) {
+                if content.is_some() && let Some(r) = r.intersect(&port) {
+                    direct.push(r);
+                    ui.extend(self.overlays.iter().filter_map(|o| o.intersect(&r)));
+                }
+            }
+            self.gpu_video_boxes = boxes;
+        }
+        let list = (!ui.is_empty()).then(|| self.record_ui(sh));
+        let changed: Vec<SRect> = direct.iter().chain(&ui).copied().collect();
+        let stride = self.w as usize * 4;
         let on_gpu: Vec<rsm_protocol::PlayerId> = gpu_layers.iter().map(|l| l.0).collect();
         let overlays = self.overlays.clone();
         let paint = |px: &mut [u8]| {

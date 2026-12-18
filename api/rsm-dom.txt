@@ -28,6 +28,7 @@ Document:: fn detach(&mut self, id: NodeId)
 Document:: fn document_element(&self) -> Option<NodeId>
 Document:: fn element(&self, id: NodeId) -> Option<&Element>
 Document:: fn element_by_id(&self, id: &str) -> Option<NodeId>
+Document:: fn element_by_id_in(&self, scope: NodeId, id: &str) -> Option<NodeId>
 Document:: fn element_mut(&mut self, id: NodeId) -> Option<&mut Element>
 Document:: fn flat_children(&self, n: NodeId) -> FlatChildren<'_>
 Document:: fn flat_descendants(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_
@@ -123,6 +124,7 @@ enum DomError
 enum Namespace
 enum NodeData
 enum QuirksMode
+ids: const MAX_INDEXED_IDS: usize
 impl Atom
 impl Attribute
 impl Default for Document
@@ -165,5 +167,6 @@ tree: struct Children<'a>
 tree: struct Descendants<'a>
 use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS}
 use custom::{CustomState, is_valid_custom_element_name}
+use ids::MAX_INDEXED_IDS
 use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow}
 use tree::{Ancestors, Children, Descendants}

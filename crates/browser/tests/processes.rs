@@ -336,6 +336,45 @@ fn hostile_main() -> ! {
         "pagina_ajena" => {
             send(&fetch(page + 1000, doc, 1, "https://example.org/", vec![]));
         }
+        // Peticiones de video ya resueltas (flujo y fotograma del proceso de GPU): solo las crea el
+        // navegador; un renderer que las manda miente.
+        "video_resuelto" => {
+            let r = rsm_webgl::gl::remote::Request::VideoTextureAt { stream: 1, frame: 1, target: 0x0DE1, level: 0, flip: false };
+            send(&ToBrowser::Gl { page, doc, ctx: 1, data: rsm_protocol::Bytes(r.encode()) });
+        }
+        "video_pixeles_resuelto" => {
+            let r = rsm_webgl::gl::remote::Request::VideoPixelsAt { stream: 1, frame: 1 };
+            send(&ToBrowser::Gl { page, doc, ctx: u32::MAX, data: rsm_protocol::Bytes(r.encode()) });
+        }
+        // Lectura de video por un contexto de WebGL, y una orden de WebGL por el de las lecturas.
+        "video_fuera_de_contexto" => {
+            let r = rsm_webgl::gl::remote::Request::VideoPixels { player: 1 };
+            send(&ToBrowser::Gl { page, doc, ctx: 1, data: rsm_protocol::Bytes(r.encode()) });
+        }
+        "orden_en_contexto_de_video" => {
+            let r = rsm_webgl::gl::remote::Request::VideoTexture { player: 1, target: 0x0DE1, level: 0, flip: false };
+            let ctx = rsm_webgl::gl::remote::VIDEO_PIXELS_CTX;
+            send(&ToBrowser::Gl { page, doc, ctx, data: rsm_protocol::Bytes(r.encode()) });
+        }
+        // Renderer honrado: pide video justo cuando el proceso de GPU (el de incognito) arranca.
+        // El navegador las guarda hasta que arranca y las resuelve entonces: no lo expulsa.
+        "video_con_gpu_arrancando" => {
+            use rsm_webgl::gl::remote::{Request, VIDEO_PIXELS_CTX};
+            send(&ToBrowser::Gl { page, doc, ctx: 0, data: rsm_protocol::Bytes(Vec::new()) });
+            let tex = Request::VideoTexture { player: 1, target: 0x0DE1, level: 0, flip: false };
+            send(&ToBrowser::Gl { page, doc, ctx: 1, data: rsm_protocol::Bytes(tex.encode()) });
+            send(&ToBrowser::Gl { page, doc, ctx: VIDEO_PIXELS_CTX, data: rsm_protocol::Bytes(Request::VideoPixels { player: 1 }.encode()) });
+            let mut got = Vec::new();
+            while got.len() < 3 {
+                let Ok(b) = chan.recv() else { break };
+                if let Ok(ToRenderer::Gl { ctx, data }) = ToRenderer::decode(&b) {
+                    got.push(format!("{ctx}:{}", data.0.len()));
+                }
+            }
+            got.sort();
+            send(&report(format!("respuestas {}", got.join(" "))));
+            send(&report("terminado".into()));
+        }
         "doc_futuro" => {
             send(&fetch(page, doc + 5, 1, "https://example.org/", vec![]));
         }
@@ -469,6 +508,32 @@ fn hostile_invalid_messages_are_killed() {
     assert!(v[0].contains("ajena"), "{v:?}");
     let v = expect_killed("doc_futuro");
     assert!(v[0].contains("documento"), "{v:?}");
+    let v = expect_killed("video_resuelto");
+    assert!(v[0].contains("video ya resuelta"), "{v:?}");
+    let v = expect_killed("video_pixeles_resuelto");
+    assert!(v[0].contains("video ya resuelta"), "{v:?}");
+    let v = expect_killed("video_fuera_de_contexto");
+    assert!(v[0].contains("fuera de su contexto"), "{v:?}");
+    let v = expect_killed("orden_en_contexto_de_video");
+    assert!(v[0].contains("fuera de su contexto"), "{v:?}");
+}
+
+/// Un renderer honrado que pide fotogramas de video mientras el proceso de GPU arranca (o se
+/// relanza) recibe respuesta y no se le expulsa: lo que espera se guarda sin resolver.
+#[test]
+fn video_requests_wait_for_the_gpu_without_killing_the_renderer() {
+    let (mut p, page, _) = hostile("video_con_gpu_arrancando", vec![]);
+    let end = Instant::now() + Duration::from_secs(40);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("terminado")) {
+        pump_until(&mut p, Duration::from_millis(300), |_| false);
+    }
+    let joined = p.console(page).join("\n");
+    println!("{joined}");
+    assert!(joined.contains("terminado"), "{joined}");
+    // Las tres contestan: disponibilidad, textura (sin video: NoPixels) y lectura (NoPixels).
+    assert!(joined.contains("respuestas 0:1 1:1 4294967295:1"), "{joined}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
 }
 
 #[test]

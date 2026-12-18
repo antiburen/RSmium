@@ -28,16 +28,39 @@ y de comparación, bloques de uniformes, `copyBufferSubData` y `getBufferSubData
 `drawBuffers`, `clearBuffer*`, `blitFramebuffer`, multimuestreo en renderbuffers, framebuffers de lectura y dibujo,
 `readPixels` de formatos enteros y reales con `PACK_*`, consultas y sincronización. **Oculto por defecto** hasta que
 pase el 90 % de su suite y se vea como en Chrome: `getContext('webgl2')` da null salvo con `--webgl2` (o el ajuste de
-las pruebas). Con él, three.js (r149) usa WebGL 2 y su escena contra Chrome queda con las 64 medias a 1 nivel. Suite de Khronos de WebGL 2 por la API (WARP):
-54,7 % de las comprobaciones (36 019 de 65 879) y 655 de 1 175 archivos sin fallos; lo que más falta está en
-`textures` (38 %: subidas desde lienzos WebGL y formatos con fuentes del DOM), `uniforms`, `transform_feedback` y
-`reading`. La de WebGL 1 da 86,8 % de 44 349 comprobaciones y 551 de 734 archivos sin fallos, lo mismo que la
-versión publicada (el 95,1 % anterior contaba menos archivos terminados; lo que falla de más es
-`textures/webgl_canvas` y `tex-image-and-sub-image-2d-with-array-buffer-view`). Mínimos de las dos en
+las pruebas). Con él, three.js (r149) usa WebGL 2 y su escena contra Chrome queda con las 64 medias a 1 nivel. Suites de Khronos por el motor (`crates/engine/tests/webgl_cts.rs`: lienzo 2D, imágenes, vídeo e `ImageBitmap` de
+verdad, ejecutor WARP): WebGL 1, 97,4 % de 73 798 comprobaciones y 622 de 734 archivos sin fallos; WebGL 2, 86,6 % de
+272 207 comprobaciones y 736 de 1 175 archivos sin fallos (`transform_feedback` al 100 %). Por el arnés de `rsm-webapi` (sin lienzo 2D ni imágenes,
+así que no ejecuta esas pruebas) daban 98,9 % y 74,8 %. Lo que más resta ahora en WebGL 2: subidas desde `ImageBitmap`
+y vídeo (unas 500 pruebas de `textures`), WebGL en `OffscreenCanvas` (las 68 de `webgl_canvas` se cortaban al crearlo; ya existe). Mínimos de las dos en
 `pruebas/minimos.txt` (`cargo x suites`, carpeta en `WEBGL_CTS_DIR`).
 
-Sin soporte en WebGL 2: retroalimentación de transformaciones (`beginTransformFeedback` da `INVALID_OPERATION`),
-buffers de píxeles (`PIXEL_PACK`/`UNPACK_BUFFER`), texturas comprimidas, subir datos a texturas de profundidad e
+Fuentes de imagen: los `ImageBitmap` llevan su propia orientación y premultiplicación (los ajustes de
+desempaquetado no se les aplican) y, con `premultiplyAlpha: "none"`, sus píxeles sin premultiplicar; `UNPACK_FLIP_Y`
+voltea la imagen entera antes de tomar el rectángulo de `UNPACK_SKIP_*`, y las imágenes del DOM valen para
+`texImage3D`. WebGL en `OffscreenCanvas` del hilo principal (como fuente de imágenes y con `transferToImageBitmap`;
+sin eventos de pérdida ni todavía en workers). Vídeo como fuente (`crates/browser/tests/webgl.rs`, con un vídeo H.264 real): si lo decodifica la GPU,
+`texImage2D(video)` copia el fotograma de GPU a GPU dentro del proceso de GPU (NV12 a RGBA con el sombreador de la
+composición, en el nivel de la textura) y los lectores en CPU (`drawImage(video)`, `createImageBitmap`, captura) reciben
+una lectura acotada del fotograma (BGRA, como mucho 1280x720) leída en el proceso de GPU; si no, salen de los
+fotogramas del proceso de medios. El renderer nombra solo sus reproductores (`Request::VideoTexture`/`VideoPixels`);
+el navegador los resuelve a flujo y fotograma solo dentro de la página (`MediaHub::gpu_frame`), y las variantes
+resueltas que mande un renderer lo expulsan. Incógnito no decodifica en la GPU: lee por el proceso de medios.
+Reglas de origen (vídeo o imagen de otro origen sin CORS: `SecurityError` en WebGL, lienzo 2D contaminado): las decide
+la descarga, no el atributo `crossorigin` al dibujar. Las imágenes guardan si su respuesta fue opaca; de los vídeos, el
+navegador dice a la página si la primera respuesta quedó opaca (`MediaEvent::Origin`: algún salto a otro origen sin
+CORS, comparando con el origen real del documento, opaco en marcos con `sandbox`) y corta la descarga si un rango
+posterior cambia; hasta saberlo, el vídeo cuenta como de otro origen.
+
+Retroalimentación de transformaciones (WebGL 2): objetos con sus enlaces indexados en la máquina de estados
+compartida, `transformFeedbackVaryings` resuelto al enlazar (variables de salida, elementos `v[i]`, `gl_Position` y
+`gl_PointSize`; entrelazada hasta 64 componentes o separada hasta 4 buffers de 4), las reglas de WebGL 2 sobre
+buffers enlazados a la vez a la captura y a otro destino, sitio en los buffers comprobado antes de dibujar y la
+consulta `TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN`. En el proceso de GPU, salida de flujo de Direct3D 11 (sombreador
+de geometría nulo creado con el código del de vértices; con `RASTERIZER_DISCARD` sin rasterizar): lo capturado se
+lee y vuelve a la copia del buffer. Las salidas que no usa el sombreador de fragmentos van en filas extra.
+
+Sin soporte en WebGL 2: texturas comprimidas, subir datos a texturas de profundidad e
 imágenes del DOM a texturas 3D, `blitFramebuffer` de profundidad y plantilla y con filtro lineal al escalar; las
 consultas de oclusión dicen si hubo algún dibujo (no cuentan muestras).
 

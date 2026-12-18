@@ -34,10 +34,12 @@ use std::time::{Duration, Instant};
 /// [`PRESENT_TIMEOUT`] por fotograma.
 pub const HANG_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
-/// Lo que puede tardar en saludar y describir su adaptador, en total. Es generoso: la primera vez
-/// que se ejecuta un binario nuevo el antivirus del sistema puede retener el arranque varios
-/// segundos, y mientras tanto las ventanas se pintan por GDI.
-const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// Arranque: mientras avance (mensajes o tiempo de CPU) no es una caida, aunque tarde (equipo
+/// saturado, antivirus). Sin avanzar en [`START_STALL`], o pasado [`START_LIMIT`], si lo es.
+const START_STALL: Duration = Duration::from_secs(15);
+const START_LIMIT: Duration = Duration::from_secs(180);
+/// Tiempo de CPU que cuenta como avance.
+const START_PROGRESS: Duration = Duration::from_millis(20);
 /// Lo que se espera a una superficie antes de dejar de esperarla (sin bloquear la interfaz).
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 /// Lo que la interfaz espera a que se suba un fotograma. Pasado este tiempo la ventana vuelve a
@@ -69,6 +71,8 @@ pub struct GpuConfig {
     /// Argumentos y entorno que sustituyen a los normales (pruebas con su propio binario).
     pub launch_args: Option<Vec<OsString>>,
     pub launch_env: Vec<(OsString, OsString)>,
+    /// Pruebas: cuanto puede pasar el arranque sin avanzar (por omision [`START_STALL`]).
+    pub start_stall: Option<Duration>,
     /// Entradas de lista de bloqueo anadidas (pruebas).
     pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
 }
@@ -389,9 +393,33 @@ impl Inner {
                 }
             })
             .map_err(|e| (e.to_string(), true))?;
-        let deadline = Instant::now() + START_TIMEOUT;
-        let hello = rx.recv_timeout(START_TIMEOUT);
-        let info = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        let stall = cfg.start_stall.unwrap_or(START_STALL);
+        let (start, mut last) = (Instant::now(), Instant::now());
+        let mut cpu = rsm_sys::process::cpu_time(process.as_handle()).unwrap_or_default();
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(m) => {
+                    got.push(m);
+                    last = Instant::now();
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if process.wait(Some(Duration::ZERO)).ok().flatten().is_some() {
+                        break;
+                    }
+                    let now = rsm_sys::process::cpu_time(process.as_handle()).unwrap_or_default();
+                    if now >= cpu + START_PROGRESS {
+                        (cpu, last) = (now, Instant::now());
+                    }
+                    if last.elapsed() >= stall || start.elapsed() >= START_LIMIT {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut got = got.into_iter();
+        let (hello, info) = (got.next().ok_or(()), got.next().ok_or(()));
         let (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error) = match (hello, info) {
             (Ok(FromGpu::Hello { version }), Ok(FromGpu::Info { description, vendor, device, driver, software, dxva_h264, dxva_hevc, error })) if version == GPU_PROTOCOL_VERSION => {
                 (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error)
@@ -668,12 +696,9 @@ impl GpuWindow {
         self.behind && self.waiting.is_none_or(|(seq, at)| self.confirmed(seq) || at.elapsed() >= STALL_LIMIT)
     }
 
-    /// Como [`Window::draw`], y ademas compone `videos` (fotogramas en la GPU) debajo.
-    ///
-    /// Cada fotograma espera como mucho [`PRESENT_TIMEOUT`] a que el proceso de GPU lo suba. Si
-    /// no llega a tiempo (equipo cargado) la ventana sigue en la GPU: los cambios se guardan y se
-    /// suben en cuanto confirme, sin volver a GDI ni pasar los videos a software (lo que se ve
-    /// como un parpadeo). Solo si no confirma en [`STALL_LIMIT`] se da por perdido.
+    /// Como [`Window::draw`], y compone `videos` debajo. Si una presentacion no se confirma en
+    /// [`PRESENT_TIMEOUT`], sigue en la GPU y sube los cambios al confirmar (sin parpadeo); sin
+    /// confirmar en [`STALL_LIMIT`], fuera.
     pub fn draw(&mut self, width: u32, height: u32, changed: &[SRect], videos: &[VideoLayer], paint: impl FnOnce(&mut [u8])) -> std::io::Result<()> {
         if !self.alive() {
             return Err(std::io::Error::other("proceso de GPU terminado"));

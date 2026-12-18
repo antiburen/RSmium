@@ -1,4 +1,4 @@
-use rsm_dom::{Atom, Document, DomError, Element, MAX_ATOMS, Namespace, NodeData, NodeId};
+use rsm_dom::{Atom, Document, DomError, Element, MAX_ATOMS, Namespace, NodeData, NodeId, ShadowMode, ShadowRoot};
 
 fn tree() -> (Document, NodeId, [NodeId; 3]) {
     let mut d = Document::new();
@@ -154,4 +154,63 @@ fn may_have_base_only_after_creating_one() {
     d.append(html, b).unwrap();
     d.detach(b);
     assert!(d.may_have_base(), "sigue siendo posible: no se cuentan los que salen");
+}
+
+/// `element_by_id` con el indice: primero en orden de arbol con ids repetidos, al dia con cada
+/// cambio de atributo, de arbol o de nodos liberados, y sin ver lo que no esta en el documento
+/// (separado, en una sombra o en el contenido de una plantilla).
+#[test]
+fn element_by_id_follows_every_change() {
+    let mut d = Document::new();
+    let html = d.create_element("html");
+    d.append(d.root(), html).unwrap();
+    let mk = |d: &mut Document, parent: NodeId, id: &str| {
+        let e = d.create_element("p");
+        d.set_attr(e, "id", id);
+        d.append(parent, e).unwrap();
+        e
+    };
+    let a = mk(&mut d, html, "x");
+    let wrap = d.create_element("div");
+    d.append(html, wrap).unwrap();
+    let b = mk(&mut d, wrap, "x");
+    assert_eq!(d.element_by_id("x"), Some(a));
+    // Un elemento que llega por delante gana; uno que se va deja al siguiente.
+    let c = d.create_element("p");
+    d.set_attr(c, "id", "x");
+    d.insert_before(html, c, Some(a)).unwrap();
+    assert_eq!(d.element_by_id("x"), Some(c));
+    d.detach(c);
+    assert_eq!(d.element_by_id("x"), Some(a));
+    d.set_attr(a, "id", "y");
+    assert_eq!(d.element_by_id("x"), Some(b));
+    assert_eq!(d.element_by_id("y"), Some(a));
+    d.remove_attr(b, "id");
+    assert_eq!(d.element_by_id("x"), None);
+    d.set_attr(b, "id", "");
+    assert_eq!(d.element_by_id(""), None);
+    // Cambios por `element_mut` directo tambien cuentan.
+    d.element_mut(b).unwrap().attributes.push(rsm_dom::Attribute::new("id", "z"));
+    assert_eq!(d.element_by_id("z"), None, "el id vacio va primero y es el que vale");
+    d.element_mut(b).unwrap().attributes.retain(|a| a.name != *"id");
+    d.element_mut(b).unwrap().attributes.push(rsm_dom::Attribute::new("id", "z"));
+    assert_eq!(d.element_by_id("z"), Some(b));
+    // Liberado, deja de estar aunque su hueco se reutilice con otro id.
+    d.free_subtree(wrap);
+    assert_eq!(d.element_by_id("z"), None);
+    let e = d.create(NodeData::Element({
+        let mut e = Element::new(Namespace::Html, "p");
+        e.attributes.push(rsm_dom::Attribute::new("id", "z"));
+        e
+    }));
+    assert_eq!(d.element_by_id("z"), None, "separado");
+    d.append(html, e).unwrap();
+    assert_eq!(d.element_by_id("z"), Some(e));
+    // Dentro de una sombra solo se ve desde su raiz.
+    let host = d.create_element("div");
+    d.append(html, host).unwrap();
+    let sr = d.attach_shadow(host, ShadowRoot::new(host, ShadowMode::Open)).unwrap();
+    let s = mk(&mut d, sr, "s");
+    assert_eq!(d.element_by_id("s"), None);
+    assert_eq!(d.element_by_id_in(sr, "s"), Some(s));
 }

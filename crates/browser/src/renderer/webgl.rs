@@ -57,6 +57,16 @@ pub fn deliver(ctx: u32, data: Vec<u8>) {
     }
 }
 
+/// Solo pruebas (lo pone el navegador con `Options::renderer_env`): un documento cuya URL acaba
+/// en `/sonda-video` intenta leer videos nombrando reproductores que no son suyos, como haria
+/// un renderer comprometido, y deja el resultado en su titulo. Solo con la caracteristica
+/// `pruebas`, que activan las pruebas de integracion.
+#[cfg(feature = "pruebas")]
+pub const ENV_PROBE: &str = "RSM_PRUEBA_SONDA_VIDEO";
+
+/// Contexto reservado para las lecturas de fotogramas de video (no es de WebGL).
+const VIDEO_CTX: u32 = rsm_webgl::gl::remote::VIDEO_PIXELS_CTX;
+
 pub fn link() -> Option<Arc<GlLink>> {
     LINK.get().cloned()
 }
@@ -91,6 +101,55 @@ impl GlLink {
         let ok = self.ask(page, doc, 0, Vec::new()).is_some_and(|r| r == [1]);
         *lock(&self.probe) = Some((Instant::now(), ok));
         ok
+    }
+
+    /// Fotograma actual del video `player` de la pagina si se decodifica en la GPU: lo
+    /// resuelve el navegador (solo videos de esta pagina) y lo lee el proceso de GPU.
+    pub fn video_pixels(&self, page: PageId, doc: DocumentId, player: u32) -> Option<(u32, u32, Vec<u8>)> {
+        use rsm_webgl::gl::remote::{Reply, Request};
+        let r = self.ask(page, doc, VIDEO_CTX, Request::VideoPixels { player }.encode())?;
+        let Ok(Reply::Bytes(b)) = Reply::decode(&r) else { return None };
+        let w = u32::from_le_bytes(b.get(0..4)?.try_into().ok()?);
+        let h = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?);
+        let px = b.get(8..)?;
+        (w > 0 && h > 0 && px.len() as u64 == w as u64 * h as u64 * 4).then(|| (w, h, px.to_vec()))
+    }
+
+    /// Prueba de aislamiento (ver `ENV_PROBE`): pide fotogramas de muchos reproductores por
+    /// los dos caminos y cuenta los que dieron pixeles y los que no contestaron a tiempo.
+    /// Con `until_found` (el control, en una pagina con su propio video) repite unos segundos hasta
+    /// leer algo: el video puede tardar en pasar a la GPU.
+    #[cfg(feature = "pruebas")]
+    pub fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_found: bool) {
+        let players: Vec<u32> = (0..=64).chain([u32::MAX, 0x7fff_ffff, 12_345, 987_654_321, 1 << 20]).collect();
+        let (mut got, mut silent) = (0, 0);
+        for round in 0..20 {
+            if round > 0 {
+                if !until_found || got > 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                silent = 0;
+            }
+            self.probe_round(page, doc, &players, &mut got, &mut silent);
+        }
+        let title = format!("sonda:{got} {silent} {}", players.len() * 2);
+        let _ = self.chan.send(&ToBrowser::TitleChanged { page, doc, title }.encode());
+    }
+
+    #[cfg(feature = "pruebas")]
+    fn probe_round(&self, page: PageId, doc: DocumentId, players: &[u32], got: &mut u32, silent: &mut u32) {
+        use rsm_webgl::gl::remote::{Reply, Request};
+        for &player in players {
+            let tex = Request::VideoTexture { player, target: 0x0DE1, level: 0, flip: false }.encode();
+            for (ctx, data) in [(1, tex), (VIDEO_CTX, Request::VideoPixels { player }.encode())] {
+                match self.ask(page, doc, ctx, data).map(|r| Reply::decode(&r)) {
+                    None => *silent += 1,
+                    Some(Ok(Reply::NoPixels | Reply::Lost)) => {}
+                    Some(_) => *got += 1,
+                }
+            }
+        }
     }
 
     /// Contexto nuevo para un documento.

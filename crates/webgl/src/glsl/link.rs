@@ -11,6 +11,55 @@ use super::ir::*;
 use crate::caps;
 use std::rc::Rc;
 
+/// Trozo de una salida capturada: fila del sombreador de vertices, primera columna y columnas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TfEntry {
+    pub row: u32,
+    pub col: u8,
+    pub count: u8,
+}
+
+/// Varying capturado por la retroalimentacion de transformaciones.
+#[derive(Clone, Debug)]
+pub struct TfVarying {
+    /// Nombre tal como se pidio (`v`, `v[1]`, `gl_Position`).
+    pub name: String,
+    /// Tipo de un elemento.
+    pub ty: Ty,
+    /// Elementos capturados.
+    pub size: u32,
+    /// Componentes en total (cada uno ocupa 4 bytes).
+    pub components: u32,
+    pub entries: Vec<TfEntry>,
+}
+
+/// Origen de una fila extra de salida que solo existe para capturar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TfSrc {
+    Position,
+    PointSize,
+    /// Variable de salida, elemento (si es matriz de elementos) y columna (si es matriz).
+    Var {
+        var: VarId,
+        elem: Option<u32>,
+        col: Option<u32>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TfRow {
+    pub src: TfSrc,
+    pub scalar: Scalar,
+    pub cols: u8,
+}
+
+/// Componentes que admite la captura entrelazada y por buffer en la separada.
+pub const MAX_TF_INTERLEAVED_COMPONENTS: u32 = 64;
+pub const MAX_TF_SEPARATE_COMPONENTS: u32 = 4;
+pub const MAX_TF_SEPARATE_ATTRIBS: u32 = 4;
+/// Registros de salida del sombreador de vertices en Direct3D 11 (con la posicion).
+const MAX_VS_OUTPUT_ROWS: u32 = 32;
+
 /// Variable activa tal como la ve la pagina (`getActiveAttrib`, `getActiveUniform`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveVar {
@@ -274,6 +323,13 @@ pub struct Program {
     pub color_outputs: u32,
     /// Bloques de uniformes (WebGL 2).
     pub blocks: Vec<LinkedBlock>,
+    /// Salidas capturadas por la retroalimentacion de transformaciones (WebGL 2).
+    pub tf: Vec<TfVarying>,
+    /// Un buffer por salida capturada (`SEPARATE_ATTRIBS`).
+    pub tf_separate: bool,
+    /// Filas de salida extra, a partir de `varying_rows`, para lo capturado que no va al
+    /// sombreador de fragmentos.
+    pub tf_rows: Vec<TfRow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -439,6 +495,11 @@ pub fn pack_varyings(items: &[(u8, u32)], max_rows: u32) -> Option<Vec<(u32, u8)
 
 /// Enlaza. `bindings`: posiciones de `bindAttribLocation`.
 pub fn link(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)]) -> Result<Program, LinkError> {
+    link_tf(vs, fs, bindings, &[], false)
+}
+
+/// Enlaza con las salidas que captura la retroalimentacion de transformaciones.
+pub fn link_tf(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)], tf_names: &[String], tf_separate: bool) -> Result<Program, LinkError> {
     if vs.stage != Stage::Vertex || fs.stage != Stage::Fragment {
         return err("program needs a vertex and a fragment shader");
     }
@@ -503,6 +564,7 @@ pub fn link(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)]) -> Resul
     if varying_rows > caps::MAX_VARYING_VECTORS + 1 {
         return err("Could not pack varying: too many varyings");
     }
+    let (tf, tf_rows) = link_feedback(&vs, &varyings, varying_rows, tf_names, tf_separate)?;
     // ---- uniformes ----
     let mut leaves = Leaves { sh: &vs, out: Vec::new(), reg: 0 };
     let mut roots = Vec::new();
@@ -624,7 +686,122 @@ pub fn link(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)]) -> Resul
     };
     let _ = names;
     let blocks = link_blocks(&vs, &fs)?;
-    Ok(Program { blocks, vs, fs, attribs, uniforms, roots, regs, varyings, varying_rows, vs_textures: slots[0], fs_textures: slots[1], color_outputs })
+    Ok(Program {
+        blocks,
+        vs,
+        fs,
+        attribs,
+        uniforms,
+        roots,
+        regs,
+        varyings,
+        varying_rows,
+        vs_textures: slots[0],
+        fs_textures: slots[1],
+        color_outputs,
+        tf,
+        tf_separate,
+        tf_rows,
+    })
+}
+
+/// Separa `nombre[i]`.
+fn split_subscript(name: &str) -> Option<(&str, Option<u32>)> {
+    match name.strip_suffix(']') {
+        None => Some((name, None)),
+        Some(head) => {
+            let (base, idx) = head.split_once('[')?;
+            if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) || (idx.len() > 1 && idx.starts_with('0')) {
+                return None;
+            }
+            Some((base, Some(idx.parse().ok()?)))
+        }
+    }
+}
+
+/// Resuelve las salidas capturadas: donde esta cada componente en la salida del sombreador de
+/// vertices (filas de los varyings o filas extra).
+fn link_feedback(vs: &Shader, varyings: &[Varying], varying_rows: u32, names: &[String], separate: bool) -> Result<(Vec<TfVarying>, Vec<TfRow>), LinkError> {
+    let mut out: Vec<TfVarying> = Vec::new();
+    let mut rows: Vec<TfRow> = Vec::new();
+    // (variable, elemento) ya capturados, para los repetidos.
+    let mut seen: Vec<(String, Option<u32>)> = Vec::new();
+    let mut total = 0u32;
+    let add_row = |rows: &mut Vec<TfRow>, src: TfSrc, scalar: Scalar, cols: u8| -> u32 {
+        rows.push(TfRow { src, scalar, cols });
+        varying_rows + rows.len() as u32 - 1
+    };
+    for name in names {
+        let Some((base, sub)) = split_subscript(name) else {
+            return err(format!("Transform feedback varying '{name}' is not a vertex shader output"));
+        };
+        if seen.iter().any(|(b, s)| b == base && (s.is_none() || sub.is_none() || *s == sub)) {
+            return err(format!("Transform feedback varying '{name}' specified more than once"));
+        }
+        seen.push((base.to_string(), sub));
+        let builtin = match base {
+            "gl_Position" => Some((TfSrc::Position, 4u8)),
+            "gl_PointSize" => Some((TfSrc::PointSize, 1u8)),
+            _ => None,
+        };
+        let tv = if let Some((src, cols)) = builtin {
+            if sub.is_some() {
+                return err(format!("Transform feedback varying '{name}' is not an array"));
+            }
+            let row = add_row(&mut rows, src, Scalar::Float, cols);
+            let ty = Ty { kind: Kind::Vec(Scalar::Float, cols), array: 0 };
+            TfVarying { name: name.clone(), ty, size: 1, components: cols as u32, entries: vec![TfEntry { row, col: 0, count: cols }] }
+        } else {
+            let found = vs.vars_with(Storage::Varying).find(|(_, v)| &*v.name == base);
+            let Some((vid, v)) = found else {
+                return err(format!("Transform feedback varying '{name}' is not a vertex shader output"));
+            };
+            if v.ty.is_struct() {
+                return err(format!("Transform feedback varying '{name}' is a structure"));
+            }
+            let (elems, size): (Vec<Option<u32>>, u32) = match sub {
+                Some(i) if v.ty.array == 0 || i >= v.ty.array => {
+                    return err(format!("Transform feedback varying '{name}' is out of range"));
+                }
+                Some(i) => (vec![Some(i)], 1),
+                None if v.ty.array > 0 => ((0..v.ty.array).map(Some).collect(), v.ty.array),
+                None => (vec![None], 1),
+            };
+            let (cols, mrows) = pack_shape(v.ty);
+            let scalar = v.ty.scalar().unwrap_or(Scalar::Float);
+            let packed = varyings.iter().find(|x| x.vs_var == vid);
+            let mut entries = Vec::new();
+            for e in &elems {
+                for j in 0..mrows {
+                    let row = match packed {
+                        Some(p) => p.row + e.unwrap_or(0) * p.rows + j,
+                        None => {
+                            let col = if v.ty.elem().is_matrix() { Some(j) } else { None };
+                            add_row(&mut rows, TfSrc::Var { var: vid, elem: *e, col }, scalar, cols)
+                        }
+                    };
+                    let col = packed.map_or(0, |p| p.col);
+                    entries.push(TfEntry { row, col, count: cols });
+                }
+            }
+            TfVarying { name: name.clone(), ty: v.ty.elem(), size, components: cols as u32 * mrows * size, entries }
+        };
+        if separate && tv.components > MAX_TF_SEPARATE_COMPONENTS {
+            return err(format!("Transform feedback varying '{name}' has too many components for SEPARATE_ATTRIBS"));
+        }
+        total += tv.components;
+        out.push(tv);
+    }
+    if separate && out.len() as u32 > MAX_TF_SEPARATE_ATTRIBS {
+        return err("Too many transform feedback varyings for SEPARATE_ATTRIBS");
+    }
+    if !separate && total > MAX_TF_INTERLEAVED_COMPONENTS {
+        return err("Too many components for interleaved transform feedback");
+    }
+    if varying_rows + rows.len() as u32 + 1 > MAX_VS_OUTPUT_ROWS {
+        return err("Could not pack varying: too many varyings with transform feedback");
+    }
+    Ok((out, rows))
 }
 
 impl Program {

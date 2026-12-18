@@ -220,6 +220,15 @@ impl Videos {
         Some((&f.tex, f.uv, f.matrix))
     }
 
+    /// Fotograma para leerlo (WebGL, lienzo 2D): `frame` si sigue aqui; si no, el mas cercano
+    /// anterior o, si no lo hay, el primero que queda (el navegador conoce el ultimo que pidio
+    /// mostrar, y puede no haber llegado aun o haberse soltado ya).
+    pub fn frame_for_read(&self, stream: u32, frame: u32) -> Option<Shown<'_>> {
+        let s = self.streams.get(&stream)?;
+        let f = s.frames.iter().find(|f| f.id == frame).or_else(|| s.frames.iter().filter(|f| f.id < frame).max_by_key(|f| f.id)).or_else(|| s.frames.front())?;
+        Some((&f.tex, f.uv, f.matrix))
+    }
+
     /// Se mostro `frame`: lo anterior ya no hace falta.
     pub fn shown(&mut self, stream: u32, frame: u32) {
         let Some(s) = self.streams.get_mut(&stream) else { return };

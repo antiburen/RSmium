@@ -121,6 +121,9 @@ y ritmo acotado (las órdenes de un cliente se procesan en orden y con cola de t
 
 - **No arranca, o el dispositivo no se crea** (sin GPU, controlador en la lista de bloqueo, adaptador de software):
   todo sigue como hoy (GDI y decodificación por software). WARP **no** se usa como alternativa: gasta más CPU que GDI.
+- **Arranca despacio**: mientras el proceso siga vivo y gastando CPU no cuenta como caída (con el equipo saturado o el
+  antivirus revisando el binario puede tardar decenas de segundos). Si en 15 s no avanza nada (ni mensajes ni tiempo de
+  CPU), o pasa de 180 s en total, sí cuenta. Mientras tanto, GDI.
 - **Se cuelga**: el navegador le manda un latido cada segundo; sin respuesta en 10 s (como el vigilante de Chrome: con
   el equipo saturado un proceso sano puede tardar segundos en tener turno, y cada falsa caída acerca la GPU a quedar
   desactivada) lo mata y relanza. La interfaz no espera ese plazo: cada fotograma espera como mucho 300 ms a que se
@@ -220,6 +223,16 @@ proceso de medios (demultiplexa, audio, decide cuándo toca cada fotograma)
 - Con el vídeo dentro de una transformación o una capa (opacidad, filtros), en una pestaña de fondo o fuera de la
   vista, el renderer lo dibuja desde la memoria compartida de fotogramas o nadie lo ve: el navegador lo pasa a software
   (`MediaHub::reconcile`, con 2 s de margen entre cambios) y lo devuelve a la GPU cuando vuelve a componerlo él.
+
+- **Lectura de fotogramas.** WebGL (`texImage2D(video)`) y los lectores en CPU (`drawImage`, `createImageBitmap`)
+  piden el fotograma con `rsm_webgl::gl::remote::Request::VideoTexture`/`VideoPixels` por el canal de WebGL; el
+  navegador comprueba que el reproductor es de la página y pasa `VideoTextureAt`/`VideoPixelsAt` (flujo y fotograma)
+  al proceso de GPU, que dibuja el fotograma en la textura de WebGL (`Compositor::draw_video`, solo en vistas del
+  mismo dispositivo) o lo lee acotado (`Videos::frame_for_read`: el pedido o el más cercano que quede, en una
+  textura de destino que se reutiliza). La página solo pregunta si el navegador le dijo que ese vídeo está en la GPU
+  (`MediaEvent::Decoder`); con vídeo por software no hay ida y vuelta. Las lecturas van solo por su contexto
+  (`VIDEO_PIXELS_CTX`) y hay como mucho una en vuelo por página; lo que espera a que arranque el proceso de GPU se
+  guarda sin resolver y se resuelve al reintentar.
 
 ### 2.8 HEVC por hardware (hecho)
 

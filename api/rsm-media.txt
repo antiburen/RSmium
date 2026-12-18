@@ -19,6 +19,7 @@ Container:: fn name(self) -> &'static str
 Container:: fn needs_extensions(self) -> bool
 Container:: fn sniff(head: &[u8]) -> Option<Container>
 Control:: fn blocked(&self) -> bool
+Control:: fn bump_frame_seq(&self)
 Control:: fn clock(&self) -> i64
 Control:: fn clock_serial(&self) -> u32
 Control:: fn frame_seq(&self) -> u32

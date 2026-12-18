@@ -270,9 +270,40 @@ impl Compositor {
     /// en 0..1) si se da.
     pub fn draw(&self, dev: &Device, target: &Texture, clear: Option<[f32; 4]>, quads: &[Quad<'_>]) -> io::Result<()> {
         let rtv = dev.render_target(target)?;
-        let c = dev.context.as_ptr();
-        let (tw, th) = (target.width() as f32, target.height() as f32);
+        self.draw_on(dev, &rtv, target.width(), target.height(), clear, quads)
+    }
+
+    /// Dibuja un fotograma de video (NV12) en una vista de destino de WebGL de `width`x`height`
+    /// (cualquier formato de color: el sombreador da RGB y alfa 1), todo en la GPU. `flip`
+    /// voltea en vertical. Para `texImage2D(video)` sin pasar por la CPU.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_video(&self, dev: &Device, target: &super::gl::Rtv, width: u32, height: u32, tex: &VideoTexture, uv: [f32; 4], m: [[f32; 4]; 3], flip: bool) -> io::Result<()> {
+        if width == 0 || height == 0 || width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE {
+            return Err(invalid("destino de video invalido"));
+        }
+        // La vista tiene que ser del mismo dispositivo que la composicion (WebGL lo comparte con
+        // `gl::Device::share`; uno propio no sirve).
+        let mut owner = std::ptr::null_mut();
+        // SAFETY: GetDevice es la posicion 3 de ID3D11DeviceChild (una vista lo es); deja una
+        // referencia que `from_raw` suelta al salir.
+        let owner = unsafe {
+            com_call!(target.0.as_ptr(), 3, fn(*mut *mut c_void), &mut owner);
+            ComPtr::from_raw(owner)
+        };
+        if owner.as_ref().map(ComPtr::as_ptr) != Some(dev.device.as_ptr()) {
+            return Err(invalid("vista de otro dispositivo"));
+        }
+        let uv = if flip { [uv[0], uv[3], uv[2], uv[1]] } else { uv };
+        let q = Quad { source: Source::Nv12(tex, m), uv, dst: [0.0, 0.0, width as f32, height as f32], clip: None, blend: false };
+        self.draw_on(dev, &target.0, width, height, None, &[q])
+    }
+
+    /// `rtv`: vista de destino de `dev` (la crea `draw` o la comprueba `draw_video`), viva
+    /// mientras dura la llamada.
+    fn draw_on(&self, dev: &Device, rtv: &ComPtr, width: u32, height: u32, clear: Option<[f32; 4]>, quads: &[Quad<'_>]) -> io::Result<()> {
         let rtv_p = rtv.as_ptr();
+        let c = dev.context.as_ptr();
+        let (tw, th) = (width as f32, height as f32);
         if let Some(rgba) = clear {
             // SAFETY: ClearRenderTargetView es la posicion 50.
             unsafe { com_call!(c, 50, fn(*mut c_void, *const f32), rtv_p, rgba.as_ptr()) };
@@ -280,7 +311,8 @@ impl Compositor {
         let vp = VIEWPORT { x: 0.0, y: 0.0, w: tw, h: th, min_depth: 0.0, max_depth: 1.0 };
         let (smp, cb) = (self.sampler.as_ptr(), self.constants.as_ptr());
         let factor = [0.0f32; 4];
-        // SAFETY: estado comun: OMSetRenderTargets 33, RSSetViewports 44, RSSetState 43,
+        // SAFETY: estado comun: OMSetRenderTargets 33 (con `rtv`, vista viva del mismo dispositivo
+        // que el contexto: la referencia la mantiene durante toda la funcion), RSSetViewports 44, RSSetState 43,
         // IASetInputLayout 17, IASetPrimitiveTopology 24 (tira de triangulos), VSSetShader 11,
         // PSSetSamplers 10, VSSetConstantBuffers 7 y PSSetConstantBuffers 16.
         unsafe {
@@ -300,8 +332,8 @@ impl Compositor {
             }
             let [x, y, w, h] = q.dst;
             let mut k = Constants { dst: [x / tw * 2.0 - 1.0, 1.0 - y / th * 2.0, (x + w) / tw * 2.0 - 1.0, 1.0 - (y + h) / th * 2.0], uv: q.uv, m: [[0.0; 4]; 3] };
-            let clip = q.clip.unwrap_or([0, 0, target.width() as i32, target.height() as i32]);
-            let sc = RECT { left: clip[0].max(0), top: clip[1].max(0), right: clip[0].saturating_add(clip[2]).min(target.width() as i32), bottom: clip[1].saturating_add(clip[3]).min(target.height() as i32) };
+            let clip = q.clip.unwrap_or([0, 0, width as i32, height as i32]);
+            let sc = RECT { left: clip[0].max(0), top: clip[1].max(0), right: clip[0].saturating_add(clip[2]).min(width as i32), bottom: clip[1].saturating_add(clip[3]).min(height as i32) };
             if sc.right <= sc.left || sc.bottom <= sc.top {
                 continue;
             }

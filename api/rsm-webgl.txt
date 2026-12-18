@@ -37,6 +37,7 @@ Reply:: fn decode(b: &[u8]) -> Result<Reply, Malformed>
 Reply:: fn encode(&self) -> Vec<u8>
 Request:: fn decode(b: &[u8]) -> Result<Request, Malformed>
 Request:: fn encode(&self) -> Vec<u8>
+Request:: fn from_renderer(&self) -> bool
 Shader:: fn contains_array(&self, t: Ty) -> bool
 Shader:: fn contains_sampler(&self, t: Ty) -> bool
 Shader:: fn scalar_count(&self, t: Ty) -> u64
@@ -61,6 +62,9 @@ State:: fn take_freed(&self) -> Vec<u64>
 State:: fn target_size(&self) -> (u32, u32)
 State:: fn tex_slot(&self, target: u32) -> R<usize>
 State:: fn texture_usable(&self, t: &TextureObj, unit: usize, s: crate::glsl::ir::SamplerTy) -> bool
+State:: fn tf_conflict(&self, b: &Shared<BufferObj>) -> bool
+State:: fn tf_held_serials(&self) -> Vec<u64>
+State:: fn tf_writing(&self, b: &Shared<BufferObj>) -> bool
 Storage:: fn bytes(self) -> u32
 Storage:: fn comps(self) -> u32
 Storage:: fn has_stencil(self) -> bool
@@ -72,6 +76,7 @@ TextureObj:: fn complete_levels(&self) -> u32
 TextureObj:: fn faces(&self) -> usize
 TextureObj:: fn new(track: Track) -> TextureObj
 TextureObj:: fn sampling_complete(&self, exts: &Exts) -> bool
+TfObj:: fn capturing(&self) -> bool
 Track:: fn detached() -> Track
 Ty:: const BOOL: Ty = Ty::vec(Scalar::Bool, 1)
 Ty:: const FLOAT: Ty = Ty::vec(Scalar::Float, 1)
@@ -155,7 +160,8 @@ gl: use cmd2::Cmd2
 gl: use cmd::{Attrs, Cmd, Malformed, Reader, UKind, decode_all}
 gl: use state2::*
 gl: use state::*
-gl::cmd2: Cmd2::TexImage3D { target: u32, level: i32, internal: u32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Option<Vec<u8>> }, TexSubImage3D { target: u32, level: i32, x: i32, y: i32, z: i32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Vec<u8> }, TexStorage { target: u32, levels: i32, internal: u32, width: i32, height: i32, depth: i32 }, CopyTexSubImage3D { target: u32, level: i32, xoff: i32, yoff: i32, zoff: i32, x: i32, y: i32, width: i32, height: i32 }, CreateSampler(u32), DeleteSampler(u32), BindSampler(u32, u32), SamplerParameterI { sampler: u32, pname: u32, value: i32 }, SamplerParameterF { sampler: u32, pname: u32, value: f32 }, BindBufferRange { target: u32, index: u32, buffer: u32, offset: i64, size: i64 }, UniformBlockBinding { program: u32, block: u32, binding: u32 }, CopyBufferSubData { read: u32, write: u32, read_offset: i64, write_offset: i64, size: i64 }, VertexAttribIPointer { index: u32, size: i32, ty: u32, stride: i32, offset: i64 }, VertexAttribI { index: u32, v: [u32; 4], signed: bool }, ClearBuffer { buffer: u32, drawbuffer: i32, kind: u8, v: [u32; 4] }, BlitFramebuffer { src: [i32; 4], dst: [i32; 4], mask: u32, filter: u32 }, RenderbufferStorageMultisample { target: u32, samples: i32, internal: u32, width: i32, height: i32 }, FramebufferTextureLayer { target: u32, attachment: u32, tex: u32, level: i32, layer: i32 }, ReadBuffer(u32), CreateQuery(u32), DeleteQuery(u32), BeginQuery(u32, u32), EndQuery(u32),
+gl::cmd2: Cmd2::TexImage3D { target: u32, level: i32, internal: u32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Option<Vec<u8>> }, TexSubImage3D { target: u32, level: i32, x: i32, y: i32, z: i32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Vec<u8> }, TexStorage { target: u32, levels: i32, internal: u32, width: i32, height: i32, depth: i32 }, CopyTexSubImage3D { target: u32, level: i32, xoff: i32, yoff: i32, zoff: i32, x: i32, y: i32, width: i32, height: i32 }, CreateSampler(u32), DeleteSampler(u32), BindSampler(u32, u32), SamplerParameterI { sampler: u32, pname: u32, value: i32 }, SamplerParameterF { sampler: u32, pname: u32, value: f32 }, BindBufferRange { target: u32, index: u32, buffer: u32, offset: i64, size: i64 }, UniformBlockBinding { program: u32, block: u32, binding: u32 }, CopyBufferSubData { read: u32, write: u32, read_offset: i64, write_offset: i64, size: i64 }, VertexAttribIPointer { index: u32, size: i32, ty: u32, stride: i32, offset: i64 }, VertexAttribI { index: u32, v: [u32; 4], signed: bool }, ClearBuffer { buffer: u32, drawbuffer: i32, kind: u8, v: [u32; 4] }, BlitFramebuffer { src: [i32; 4], dst: [i32; 4], mask: u32, filter: u32 }, RenderbufferStorageMultisample { target: u32, samples: i32, internal: u32, width: i32, height: i32 }, FramebufferTextureLayer { target: u32, attachment: u32, tex: u32, level: i32, layer: i32 }, ReadBuffer(u32), CreateQuery(u32), DeleteQuery(u32), BeginQuery(u32, u32), EndQuery(u32), CreateTransformFeedback(u32), DeleteTransformFeedback(u32), BindTransformFeedback(u32), TransformFeedbackVaryings { program: u32, names: Vec<String>, separate: bool }, BeginTransformFeedback(u32), EndTransformFeedback, PauseTransformFeedback, ResumeTransformFeedback,
+gl::cmd2: const MAX_TF_NAMES: usize
 gl::cmd2: enum Cmd2
 gl::cmd: Attrs.alpha: bool
 gl::cmd: Attrs.antialias: bool
@@ -301,10 +307,16 @@ gl::remote: Request::Frame { y: u32, h: u32, last: bool }
 gl::remote: Request::ReadBuffer { serial: u64, offset: u32, len: u32 }
 gl::remote: Request::ReadPixels { x: i32, y: i32, w: u32, h: u32 }
 gl::remote: Request::Reset
+gl::remote: Request::VideoPixels { player: u32 }
+gl::remote: Request::VideoPixelsAt { stream: u32, frame: u32 }
+gl::remote: Request::VideoTexture { player: u32, target: u32, level: u32, flip: bool }
+gl::remote: Request::VideoTextureAt { stream: u32, frame: u32, target: u32, level: u32, flip: bool }
 gl::remote: const MAX_CHUNK: usize
 gl::remote: const MAX_MESSAGE: usize
 gl::remote: const MAX_PENDING: usize
 gl::remote: const MAX_PIXELS: usize
+gl::remote: const MAX_VIDEO_PIXELS: u32
+gl::remote: const VIDEO_PIXELS_CTX: u32
 gl::remote: enum PixelFormat
 gl::remote: enum Reply
 gl::remote: enum Request
@@ -316,6 +328,7 @@ gl::state2: IndexedBinding.offset: u64
 gl::state2: IndexedBinding.size: Option<u64>
 gl::state2: QueryObj.active: bool
 gl::state2: QueryObj.any_drawn: bool
+gl::state2: QueryObj.prims: u64
 gl::state2: QueryObj.target: Option<u32>
 gl::state2: QueryObj.track: Track
 gl::state2: SamplerObj.compare_func: u32
@@ -329,7 +342,11 @@ gl::state2: SamplerObj.version: u64
 gl::state2: SamplerObj.wrap_r: u32
 gl::state2: SamplerObj.wrap_s: u32
 gl::state2: SamplerObj.wrap_t: u32
-gl::state2: V2State.samplers: HashMap<u32, Shared<SamplerObj>>, pub unit_samplers: Vec<Option<Shared<SamplerObj>>>, pub bound: HashMap<u32, Shared<BufferObj>>, pub uniform_bindings: Vec<Option<IndexedBinding>>, pub tf_bindings: Vec<Option<IndexedBinding>>, pub pixel_store: HashMap<u32, i32>, pub generic_kind: [Scalar; caps::MAX_VERTEX_ATTRIBS as usize], pub queries: HashMap<u32, Shared<QueryObj>>, pub active_queries: HashMap<u32, Shared<QueryObj>>,
+gl::state2: TfDraw.offsets: [u64; 4]
+gl::state2: TfDraw.slots: u8
+gl::state2: TfDraw.vertices: u64
+gl::state2: TfObj.bindings: Vec<Option<IndexedBinding>>, pub active: bool, pub paused: bool, pub mode: u32, pub program: Option<Shared<ProgramObj>>, pub linked: Option<Rc<RefCell<LinkedProgram>>>, pub written: [u64; 4],
+gl::state2: V2State.samplers: HashMap<u32, Shared<SamplerObj>>, pub unit_samplers: Vec<Option<Shared<SamplerObj>>>, pub bound: HashMap<u32, Shared<BufferObj>>, pub uniform_bindings: Vec<Option<IndexedBinding>>, pub tfs: HashMap<u32, Shared<TfObj>>, pub default_tf: Shared<TfObj>, pub tf: Shared<TfObj>, pub pixel_store: HashMap<u32, i32>, pub generic_kind: [Scalar; caps::MAX_VERTEX_ATTRIBS as usize], pub queries: HashMap<u32, Shared<QueryObj>>, pub active_queries: HashMap<u32, Shared<QueryObj>>,
 gl::state2: const MAX_TRANSFORM_FEEDBACK_BINDINGS: u32
 gl::state2: const UNIFORM_BUFFER_OFFSET_ALIGNMENT: u32
 gl::state2: fn color_renderable(internal: u32, storage: Storage, exts: &Exts) -> bool
@@ -339,6 +356,8 @@ gl::state2: fn storage_class(st: Storage) -> Class
 gl::state2: struct IndexedBinding
 gl::state2: struct QueryObj
 gl::state2: struct SamplerObj
+gl::state2: struct TfDraw
+gl::state2: struct TfObj
 gl::state2: struct V2State
 gl::state: Attachment::Renderbuffer(Shared<RenderbufferObj>)
 gl::state: Attachment::Texture { tex: Shared<TextureObj>, target: u32, level: u32, layer: u32 }
@@ -367,6 +386,7 @@ gl::state: Caps.sample_coverage: bool
 gl::state: Caps.scissor_test: bool
 gl::state: Caps.stencil_test: bool
 gl::state: DrawInfo.instances: u32
+gl::state: DrawInfo.tf: Option<super::state2::TfDraw>
 gl::state: DrawInfo.vertices: Option<(u32, u32)>
 gl::state: FramebufferObj.att: [Option<Attachment>; 11]
 gl::state: FramebufferObj.draw_buffers: [u32; 8]
@@ -384,7 +404,7 @@ gl::state: LinkedProgram.regs: Vec<u32>
 gl::state: LinkedProgram.samplers: Vec<Vec<u32>>, pub version: u64, pub block_bindings: Vec<u32>,
 gl::state: LinkedProgram.serial: u64
 gl::state: ProgramObj.track: Track
-gl::state: ProgramObj.vs: Option<Shared<ShaderObj>>, pub fs: Option<Shared<ShaderObj>>, pub bindings: Vec<(String, u32)>, pub link_status: bool, pub log: String, pub linked: Option<Rc<RefCell<LinkedProgram>>>, pub deleted: bool,
+gl::state: ProgramObj.vs: Option<Shared<ShaderObj>>, pub fs: Option<Shared<ShaderObj>>, pub bindings: Vec<(String, u32)>, pub link_status: bool, pub log: String, pub linked: Option<Rc<RefCell<LinkedProgram>>>, pub deleted: bool, pub tf_names: Vec<String>, pub tf_separate: bool,
 gl::state: RenderbufferObj.defined: bool
 gl::state: RenderbufferObj.h: u32
 gl::state: RenderbufferObj.internal: u32
@@ -681,11 +701,28 @@ glsl::link: Program.fs: Rc<Shader>
 glsl::link: Program.fs_textures: u32
 glsl::link: Program.regs: u32
 glsl::link: Program.roots: Vec<UniformRoot>
+glsl::link: Program.tf: Vec<TfVarying>
+glsl::link: Program.tf_rows: Vec<TfRow>
+glsl::link: Program.tf_separate: bool
 glsl::link: Program.uniforms: Vec<Uniform>
 glsl::link: Program.varying_rows: u32
 glsl::link: Program.varyings: Vec<Varying>
 glsl::link: Program.vs: Rc<Shader>
 glsl::link: Program.vs_textures: u32
+glsl::link: TfEntry.col: u8
+glsl::link: TfEntry.count: u8
+glsl::link: TfEntry.row: u32
+glsl::link: TfRow.cols: u8
+glsl::link: TfRow.scalar: Scalar
+glsl::link: TfRow.src: TfSrc
+glsl::link: TfSrc::PointSize
+glsl::link: TfSrc::Position
+glsl::link: TfSrc::Var { var: VarId, elem: Option<u32>, col: Option<u32> }
+glsl::link: TfVarying.components: u32
+glsl::link: TfVarying.entries: Vec<TfEntry>
+glsl::link: TfVarying.name: String
+glsl::link: TfVarying.size: u32
+glsl::link: TfVarying.ty: Ty
 glsl::link: Uniform.base: String
 glsl::link: Uniform.is_array: bool
 glsl::link: Uniform.reg: u32
@@ -709,8 +746,13 @@ glsl::link: Varying.ty: Ty
 glsl::link: Varying.vs_var: VarId
 glsl::link: const MAX_BLOCKS_PER_STAGE: u32
 glsl::link: const MAX_BLOCK_BYTES: u32
+glsl::link: const MAX_TF_INTERLEAVED_COMPONENTS: u32
+glsl::link: const MAX_TF_SEPARATE_ATTRIBS: u32
+glsl::link: const MAX_TF_SEPARATE_COMPONENTS: u32
+glsl::link: enum TfSrc
 glsl::link: fn leaves_of(sh: &Shader, t: Ty) -> u32
 glsl::link: fn link(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)]) -> Result<Program, LinkError>
+glsl::link: fn link_tf(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)], tf_names: &[String], tf_separate: bool) -> Result<Program, LinkError>
 glsl::link: fn pack_varyings(items: &[(u8, u32)], max_rows: u32) -> Option<Vec<(u32, u8)>>
 glsl::link: fn reachable(sh: &Shader) -> Vec<bool>
 glsl::link: fn regs_of(sh: &Shader, t: Ty) -> u32
@@ -723,6 +765,9 @@ glsl::link: struct BlockUniform
 glsl::link: struct LinkError(pub String)
 glsl::link: struct LinkedBlock
 glsl::link: struct Program
+glsl::link: struct TfEntry
+glsl::link: struct TfRow
+glsl::link: struct TfVarying
 glsl::link: struct Uniform
 glsl::link: struct UniformRoot
 glsl::link: struct Varying
@@ -750,6 +795,7 @@ impl Shader
 impl State
 impl Storage
 impl TextureObj
+impl TfObj
 impl Track
 impl Ty
 impl UKind

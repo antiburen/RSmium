@@ -36,6 +36,7 @@ Page:: fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
 Page:: fn idle(&self) -> bool
 Page:: fn image_count(&self) -> usize
 Page:: fn input(&mut self, host: &mut dyn Host, event: &InputEvent)
+Page:: fn layout_passes(&self) -> u64
 Page:: fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>)
 Page:: fn media_event(&mut self, host: &mut dyn Host, player: u32, update: crate::media::MediaUpdate)
 Page:: fn memory_bytes(&self) -> usize
@@ -354,6 +355,7 @@ host: ScriptServices: fn set_cookie(&mut self, line: &str)
 host: ScriptServices: fn storage(&mut self, session: bool, op: StorageOp<'_>) -> Result<StorageReply, StorageError>
 host: ScriptServices: fn storage_access(&mut self) -> bool
 host: ScriptServices: fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>>
+host: ScriptServices: fn video_frame(&mut self, player: u32) -> Option<(u32, u32, Vec<u8>)>
 host: ScriptServices: fn webgl2_enabled(&mut self) -> bool
 host: ScriptServices: fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>
 host: ScriptServices: fn webgl_supported(&mut self) -> bool
@@ -459,7 +461,9 @@ limits: const MAX_URL: usize
 limits: const MAX_VISITED: usize
 limits: const MAX_WEB_FONTS: usize
 media: MediaUpdate::Control(Box<dyn SharedBytes>)
+media: MediaUpdate::Decoder { gpu: bool }
 media: MediaUpdate::Frames { memory: Box<dyn SharedBytes>, width: u32, height: u32 }
+media: MediaUpdate::Origin { opaque: bool }
 media: MediaUpdate::State(Update)
 media: enum MediaUpdate
 mod autofill

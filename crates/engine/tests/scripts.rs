@@ -276,6 +276,27 @@ fn transition_declared_with_the_change() {
     assert_eq!(t.js("fin"), "height");
 }
 
+/// apple.com lee `getComputedStyle(...).getPropertyValue(...)` tras cambiar estilos en cada
+/// fotograma: leer un valor computado recalcula los estilos pero no fuerza el layout.
+#[test]
+fn computed_style_reads_do_not_force_layout() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>.on{color:red} p{width:10px}</style><body><p id=a>x</p><p id=b>y</p>");
+    t.paint();
+    // Veinte veces escribir y leer valores que no dependen del layout: correctos y, como mucho, el
+    // layout del final.
+    let before = t.page.layout_passes();
+    let v = t.js("var out = ''; for (var i = 0; i < 20; i++) { a.className = i % 2 ? 'on' : ''; b.style.width = (20 + i) + 'px'; b.style.setProperty('--x', String(i)); out = getComputedStyle(a).getPropertyValue('color') + '|' + getComputedStyle(b).getPropertyValue('--x') + '|' + getComputedStyle(b).getPropertyValue('display'); } out");
+    assert_eq!(v, "rgb(255, 0, 0)|19|block");
+    assert!(t.page.layout_passes() <= before + 1, "{} pasadas", t.page.layout_passes() - before);
+    // Una medida que si depende del layout lo sigue pidiendo cada vez.
+    let before = t.page.layout_passes();
+    assert_eq!(t.js("var w = 0; for (var i = 0; i < 20; i++) { b.style.width = (30 + i) + 'px'; w = b.offsetWidth; } w"), "49");
+    assert!(t.page.layout_passes() >= before + 20);
+    t.paint();
+    assert_eq!(t.rect("b")[2], 49.0);
+}
+
 #[test]
 fn storage_cookies_history_and_dialogs() {
     let mut t = Test::scripted();

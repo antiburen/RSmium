@@ -15,6 +15,11 @@ fn gl_window() -> (rsm_webapi::Window, std::rc::Rc<Shared>) {
 }
 
 const PROGRAM: &str = r#"
+// `readPixels` lleva la perturbacion contra huellas (clave aleatoria por sesion): +-1 por canal.
+function nearpx(got, want, m) {
+  const g = String(got).split(',').map(Number), w = String(want).split(',').map(Number);
+  if (g.length !== w.length || g.some((x, i) => Math.abs(x - w[i]) > 1)) throw new Error('nearpx: ' + (m || '') + ' got ' + got + ' want ' + want);
+}
 function prog(vs, fs) {
   const v = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(v, vs); gl.compileShader(v);
   assert(gl.getShaderParameter(v, gl.COMPILE_STATUS), gl.getShaderInfoLog(v));
@@ -184,5 +189,67 @@ fn hostile_arguments_do_not_panic() {
         assert(calls > 1000);
         gl.getError();
         "#,
+    );
+}
+
+const TEXTURED: &str = r#"
+function texturedQuad() {
+  prog('attribute vec2 p; varying vec2 t; void main(){ t = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }',
+       'precision mediump float; varying vec2 t; uniform sampler2D s; void main(){ gl_FragColor = texture2D(s, t); }');
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+"#;
+
+/// Regresion: `UNPACK_PREMULTIPLY_ALPHA_WEBGL` tambien premultiplica los tipos empaquetados.
+#[test]
+fn premultiplies_packed_uploads() {
+    let (mut w, _) = gl_window();
+    let script = format!(
+        "{PROGRAM}{TEXTURED}{}",
+        r#"
+        texturedQuad();
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        // 4444: rojo 15, alfa 5 -> rojo 5 (85 de 255).
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_SHORT_4_4_4_4, new Uint16Array([0xF005]));
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        nearpx(px(8, 8), '85,0,0,85');
+        // 5551 con alfa 0: todo a cero.
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_SHORT_5_5_5_1, new Uint16Array([0xF800]));
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        nearpx(px(8, 8), '0,0,0,0');
+        "#
+    );
+    check(&mut w, &script);
+}
+
+/// Regresion: un lienzo WebGL como fuente de `texImage2D` da su dibujo, tambien en una tarea
+/// posterior a presentarlo (cuando su buffer de dibujo ya se borro).
+#[test]
+fn webgl_canvas_is_an_image_source() {
+    let (mut w, _) = gl_window();
+    js(
+        &mut w,
+        "var c2 = document.createElement('canvas'); c2.width = 2; c2.height = 2; document.body.appendChild(c2); var g2 = c2.getContext('webgl'); g2.clearColor(0, 1, 0, 1); g2.clear(g2.COLOR_BUFFER_BIT);",
+    );
+    let script = format!(
+        "{PROGRAM}{TEXTURED}{}",
+        r#"
+        texturedQuad();
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c2);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        nearpx(px(8, 8), '0,255,0,255', 'en la misma tarea');
+        "#
+    );
+    check(&mut w, &script);
+    w.run_tasks(10);
+    check(
+        &mut w,
+        "gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c2); gl.drawArrays(gl.TRIANGLES, 0, 6); const b = new Uint8Array(4); gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); const v = Array.from(b); assert(v[0] <= 1 && v[1] >= 254 && v[2] <= 1 && v[3] >= 254, 'tras presentarlo ' + v);",
     );
 }

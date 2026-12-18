@@ -14,7 +14,7 @@
 //! - Toda variable local empieza a cero; ninguna lectura ve memoria anterior.
 
 use super::ir::*;
-use super::link::{Program, leaves_of, regs_of};
+use super::link::{Program, TfSrc, leaves_of, regs_of};
 use std::fmt::Write as _;
 
 pub const VS_ENTRY: &str = "vs_main";
@@ -1436,6 +1436,16 @@ impl<'a> Em<'a> {
             };
             let _ = writeln!(s, "    {q}{t} _r{r} : TEXCOORD{r};");
         }
+        // Filas que solo existen para la retroalimentacion de transformaciones.
+        for (i, row) in self.p.tf_rows.iter().enumerate() {
+            let r = self.p.varying_rows + i as u32;
+            let t = match row.scalar {
+                Scalar::Int => "int4",
+                Scalar::Uint => "uint4",
+                _ => "float4",
+            };
+            let _ = writeln!(s, "    nointerpolation {t} _r{r} : TEXCOORD{r};");
+        }
         s.push_str("};\n\n");
         s
     }
@@ -1504,6 +1514,26 @@ impl<'a> Em<'a> {
                     let dst: String = (v.col..v.col + cols).map(|c| COMP[c as usize]).collect();
                     let _ = writeln!(s, "    _o._r{row}.{dst} = {e};");
                 }
+            }
+            for (i, row) in self.p.tf_rows.iter().enumerate() {
+                let r = self.p.varying_rows + i as u32;
+                let e = match row.src {
+                    TfSrc::Position => "_glPosition".to_string(),
+                    TfSrc::PointSize if sh.vars.iter().any(|v| v.storage == Storage::Builtin(Builtin::PointSize)) => "_glPointSize".to_string(),
+                    TfSrc::PointSize => "1.0".to_string(),
+                    TfSrc::Var { var, elem, col } => {
+                        let mut e = self.vname(var);
+                        if let Some(k) = elem {
+                            let _ = write!(e, "[{k}]");
+                        }
+                        if let Some(j) = col {
+                            let _ = write!(e, "[{j}]");
+                        }
+                        e
+                    }
+                };
+                let dst: String = (0..row.cols).map(|c| COMP[c as usize]).collect();
+                let _ = writeln!(s, "    _o._r{r}.{dst} = {e};");
             }
             s.push_str("    return _o;\n}\n");
             // gl_VertexID y gl_InstanceID solo existen en 3.00: en 1.00 se declaran sin uso.

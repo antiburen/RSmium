@@ -32,10 +32,10 @@ crate rsm-layout     2  rsm-dom rsm-css rsm-text
 crate rsm-webapi     2  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys
 
 # Capa 3: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
-crate rsm-engine     3  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media
+crate rsm-engine     3  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
 
 # Capa 4: la aplicacion.
-crate rsmium         4  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb
+crate rsmium         4  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb dev:rsmium
 
 # Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.
 # Un modulo es el de primer nivel con sus submodulos (`rsm-js/builtins`).

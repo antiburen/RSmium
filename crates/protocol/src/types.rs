@@ -436,6 +436,12 @@ wire_enum! {
         Error = 8 { code: u8, message: String },
         /// Llego al final con `loop` y ya vuelve a empezar desde 0.
         Looped = 9 {},
+        /// Como quedo la descarga: opaca si algun salto fue a otro origen sin CORS (o el
+        /// documento tiene origen opaco). Llega antes que los fotogramas; sin ella, la pagina
+        /// trata el video como de otro origen.
+        Origin = 10 { opaque: bool },
+        /// El video pasa a decodificarse en el proceso de GPU (`gpu`) o vuelve a software.
+        Decoder = 11 { gpu: bool },
     }
 }
 

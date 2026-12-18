@@ -513,6 +513,8 @@ impl Cx {
             for key in rt.own_property_names(ws).map_err(|e| self.jerr(e))? {
                 rt.delete_property(ws, &key).map_err(|e| self.jerr(e))?;
             }
+            // Y el campo privado que lo guarda, que retendria el realm de esta ventana.
+            rt.drop_private_holding(v, ws);
         }
         let mut s = self.s.borrow_mut();
         s.wraps[n.index()] = Wrap { node: None, val: Value::UNDEFINED, data: 0 };

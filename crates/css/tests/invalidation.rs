@@ -139,6 +139,73 @@ fn variable_change_skips_elements_without_var() {
     assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
 
+/// Con cientos de variables (como apple.com), cambiar una solo recalcula a quien usa esa: la
+/// dependencia se guarda por nombre, sin resumenes que colisionen.
+#[test]
+fn variable_change_reaches_only_users_of_that_variable() {
+    let mut css = String::from(":root {");
+    for i in 0..200 {
+        css.push_str(&format!(" --v{i}: {i}px;"));
+    }
+    css.push_str(" } [data-open] { --v0: 99px }");
+    let mut html = String::from("<html><body id=body>");
+    for i in 0..200 {
+        css.push_str(&format!(" .u{i} {{ left: var(--v{i}) }}"));
+        html.push_str(&format!("<p id=p{i} class=u{i}>x</p>"));
+    }
+    html.push_str("</body></html>");
+    let mut doc = dom(&html);
+    let mut e = engine_with(&doc, &css);
+    let root = doc.document_element().unwrap();
+    set_attr(&mut doc, &mut e, root, "data-open", "");
+    // `<html>` y `p0`, el unico que usa `--v0`.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 2);
+    assert_eq!(value(&doc, &e, "p0", "left"), "99px");
+    assert_eq!(value(&doc, &e, "p7", "left"), "7px");
+    assert_matches_full_restyle(&doc, &e, &css, &NoState);
+}
+
+/// Un hijo que pide con `inherit` algo que no se hereda tambien toma sin cascada un cambio de
+/// variables del padre, si al padre no le cambio nada mas.
+#[test]
+fn explicit_inherit_children_take_variable_changes() {
+    let css = ":root { --a: 1px } [data-open] { --a: 5px } #box { width: 10px } #box.w { width: var(--a) } .item { width: inherit }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let root = doc.document_element().unwrap();
+    set_attr(&mut doc, &mut e, root, "data-open", "");
+    // Solo `<html>`: nadie usa `--a` y el ancho de `#box` no cambia.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1);
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Con el ancho de `#box` hecho de `--a`, sus hijos con `inherit` si se recalculan.
+    let bx = by_id(&doc, "box");
+    set_attr(&mut doc, &mut e, bx, "class", "box w");
+    e.restyle(&doc, &NoState);
+    doc.remove_attr(root, "data-open");
+    e.attribute_changed(&doc, root, "data-open", Some(""));
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "p1", "width"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// Un elemento que declara sus propias variables tambien toma las nuevas de su padre sin pasar por
+/// la cascada, si no usa las que cambian.
+#[test]
+fn elements_with_own_variables_take_new_inherited_ones() {
+    let css = ":root { --a: 1px; --b: 2px } [data-open] { --a: 5px } #box { --c: var(--b) } #other { --a: 9px } #s { left: var(--a) } .item { top: var(--c) } i { left: var(--a) }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let root = doc.document_element().unwrap();
+    set_attr(&mut doc, &mut e, root, "data-open", "");
+    // `<html>` y `#s` (usa `--a`); `#box` declara `--c` con `--b`, que no cambio; `#other` tapa `--a`.
+    assert_eq!(e.restyle(&doc, &NoState).elements, 2);
+    assert_eq!(value(&doc, &e, "s", "left"), "5px");
+    assert_eq!(value(&doc, &e, "p1", "top"), "2px");
+    assert_eq!(value(&doc, &e, "i", "left"), "9px");
+    assert_eq!(e.style(by_id(&doc, "p1")).unwrap().custom.get("--a").map(|v| v.to_string()), Some("5px".to_string()));
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
 /// El menu de apple.com muestra su desplegable con `visibility`: los descendientes que no la
 /// declaran la copian del padre sin pasar por la cascada.
 #[test]
@@ -641,6 +708,11 @@ fn random_mutations_with_has_match_a_full_restyle() {
         "div:has(.a:not(.b > *)) { top: 1px } div:has(:empty) { left: 1px } p:has(p:has(+ .e)) { right: 1px }",
         // Anclas seguidas de un combinador de hermanos.
         ".a:has(.b) + p { top: 1px } .c:has(> .d) ~ div span { left: 1px } :is(.e:has(.a) + .b) .c { right: 1px }",
+        // Variables propias y heredadas, y propiedades independientes.
+        ".a { --x: 1px; visibility: hidden } .b { --y: var(--x) } .c { left: var(--y) } .d { top: var(--x); visibility: visible } [title] { --x: 3px } .e { pointer-events: none }",
+        ".a { --x: 1px } [title] { --x: 4px } .b { width: var(--x); visibility: hidden } .c { width: inherit } .d { height: inherit } .e { --y: 2px }",
+        // Dependencias de hermanos que bajan hasta un sujeto sin nombre (como apple.com).
+        ".a:first-child .b + * { top: 1px } .c ~ div .d ~ * { left: 1px } p:last-child .e > * { right: 1px } .b:nth-child(2) .c * { bottom: 1px }",
         // Atributos dentro de `:has()` con un nombre (como apple.com) y sin el.
         ".d:has(.a[style=\"top: 1px\"]) { top: 1px } div:has(> [style]) p { left: 1px } :not(.b:has(.c[title])) { right: 1px }",
     ];
@@ -674,6 +746,89 @@ fn style_changes_reach_has_only_from_elements_that_can_match() {
     e.attribute_changed(&doc, p3, "style", Some("display: none;"));
     e.restyle(&doc, &NoState);
     assert_eq!(value(&doc, &e, "box", "left"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// Un `:has()` seguido de un combinador de hermanos (`.a:has(.x) + div .t`) recalcula, de los
+/// hermanos posteriores del ancla, a los posibles sujetos, no sus subarboles enteros.
+#[test]
+fn has_before_a_sibling_combinator_restyles_only_its_subjects() {
+    let css = ".box:has(.x) + div .t { left: 1px } i { top: 1px }";
+    let mut html = String::from("<html><body id=body><div id=box class=box><p id=p1>a</p></div><div id=other><span id=t class=t>t</span>");
+    for _ in 0..50 {
+        html.push_str("<i>x</i>");
+    }
+    html.push_str("</div></body></html>");
+    let mut doc = dom(&html);
+    let mut e = engine_with(&doc, css);
+    let p1 = by_id(&doc, "p1");
+    set_attr(&mut doc, &mut e, p1, "class", "x");
+    // `#box`, `p1`, `#other` y `.t`; no los cincuenta `i`.
+    let n = e.restyle(&doc, &NoState).elements;
+    assert!(n < 10, "recalculados {n}");
+    assert_eq!(value(&doc, &e, "t", "left"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    set_attr(&mut doc, &mut e, p1, "class", "");
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "t", "left"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// `.icon-card:first-child .headline + *` (apple.com): el sujeto no tiene nombre; un cambio entre
+/// hermanos recalcula de sus subarboles los que siguen a un `.headline`, no todo.
+#[test]
+fn sibling_changes_with_a_nameless_subject_stay_narrow() {
+    let css = ".card:first-child .head + * { left: 1px } .card .box > * { top: 1px }";
+    let mut html = String::from("<html><body id=body><div id=list>");
+    for i in 0..2 {
+        html.push_str(&format!("<div class=card id=c{i}><h2 class=head>t</h2><p id=p{i}>x</p>"));
+        for _ in 0..40 {
+            html.push_str("<i>y</i>");
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("</div></body></html>");
+    let mut doc = dom(&html);
+    let mut e = engine_with(&doc, css);
+    assert_eq!(value(&doc, &e, "p0", "left"), "1px");
+    // Un elemento nuevo delante: `#c0` deja de ser el primero.
+    let list = by_id(&doc, "list");
+    let first = doc.children(list).next();
+    let n = doc.create_element("div");
+    doc.insert_before(list, n, first).unwrap();
+    e.node_inserted(&doc, n);
+    let count = e.restyle(&doc, &NoState).elements;
+    assert!(count < 20, "recalculados {count}");
+    assert_eq!(value(&doc, &e, "p0", "left"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// apple.com: `.b:not(:has(> .v:only-child))`. La dependencia de hermanos de dentro del `:has()` la
+/// atienden sus anclas; no obliga a recalcular el subarbol de cada hermano que cambia.
+#[test]
+fn sibling_dependencies_inside_has_do_not_drag_subtrees() {
+    let css = ".t:not(:has(> .v:only-child)) { left: 1px } i { top: 1px }";
+    let mut html = String::from("<html><body id=body><div id=t class=t><p id=v class=v>v</p></div><div id=list><div id=first>a</div><div id=big>");
+    for _ in 0..60 {
+        html.push_str("<i>x</i>");
+    }
+    html.push_str("</div></div></body></html>");
+    let mut doc = dom(&html);
+    let mut e = engine_with(&doc, css);
+    assert_eq!(value(&doc, &e, "t", "left"), "auto");
+    // Quitar un hermano de `#big`: no hace falta su subarbol.
+    let first = by_id(&doc, "first");
+    remove(&mut doc, &mut e, first, false);
+    let n = e.restyle(&doc, &NoState).elements;
+    assert!(n < 20, "recalculados {n}");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Un hermano junto a `.v` si cambia el `:has()`.
+    let t = by_id(&doc, "t");
+    let x = doc.create_element("span");
+    doc.insert_before(t, x, None).unwrap();
+    e.node_inserted(&doc, x);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "t", "left"), "1px");
     assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
 
@@ -961,4 +1116,95 @@ fn restyled_list_names_only_what_was_recalculated() {
     e.invalidate_all();
     e.restyle(&doc, &NoState);
     assert_eq!(e.restyled_since(fourth), None);
+}
+
+/// Hojas encapsuladas por clases, como las de Polymer con Shady CSS: cada regla de un componente
+/// lleva la clase del componente (`.titulo.comp-3`) y todos sus elementos tambien. Las reglas se
+/// indexan por la clase menos repetida, asi que cada elemento solo prueba las suyas y no todas las
+/// de su componente; con un elemento personalizado (`x-item.comp`), por el elemento. Se cuenta
+/// el trabajo, no el tiempo.
+#[test]
+fn shady_scoped_rules_are_indexed_by_their_rarest_class() {
+    let (mut css, mut plain) = (String::new(), String::new());
+    let mut html = String::new();
+    for c in 0..20 {
+        for k in 0..30 {
+            css.push_str(&format!(".style-scope.comp-{c}.p{c}-{k} {{ margin-left: {k}px }}\n"));
+            plain.push_str(&format!(".p{c}-{k} {{ margin-left: {k}px }}\n"));
+            html.push_str(&format!("<b class=\"style-scope comp-{c} p{c}-{k}\" id=\"e{c}-{k}\"></b>"));
+        }
+        for k in 0..10 {
+            css.push_str(&format!("x-item-{k}.style-scope.comp-{c} {{ margin-right: {k}px }}\n"));
+            plain.push_str(&format!("x-item-{k} {{ margin-right: {k}px }}\n"));
+            html.push_str(&format!("<x-item-{k} class=\"style-scope comp-{c}\" id=\"t{c}-{k}\"></x-item-{k}>"));
+        }
+    }
+    let doc = dom(&format!("<html><body>{html}</body></html>"));
+    let mut e = StyleEngine::new(Device::default());
+    e.add_sheet(sheet(&css), Origin::Author);
+    let s = e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "e7-12", "margin-left"), "12px");
+    assert_eq!(value(&doc, &e, "t7-4", "margin-right"), "4px");
+    // Prueba los mismos selectores que con una sola clase por regla; antes, cada elemento probaba
+    // las 30 de su componente.
+    let mut ideal = StyleEngine::new(Device::default());
+    ideal.add_sheet(sheet(&plain), Origin::Author);
+    let i = ideal.restyle(&doc, &NoState);
+    assert!(s.elements >= 600, "{s:?}");
+    assert_eq!(s.selectors_tested, i.selectors_tested, "{s:?} {i:?}");
+}
+
+/// Las hojas que se anaden al final amplian la tabla de reglas en vez de rehacerla; los estilos
+/// salen identicos a los de construirla de una vez con todas las hojas, tambien con `:is()` en
+/// varios indices, `@media`, `@keyframes`, `@font-face`, `!important`, una hoja con capas (que
+/// obliga a rehacerla) y otra insertada en medio.
+#[test]
+fn appended_sheets_match_a_full_rebuild() {
+    let markup = "<html><body><div id=a class='x style-scope comp'><p id=b class='y style-scope comp'>t</p></div>\
+                  <span id=c class='z'></span><b id=d class='w'></b></body></html>";
+    let sheets = [
+        ".x { color: red } .y { margin-left: 3px } @media (min-width: 1px) { .z { margin-top: 4px } }",
+        ":is(.y, .z) { padding-left: 2px } .style-scope.comp.x { color: blue } @keyframes k { to { opacity: 0 } }",
+        "@font-face { font-family: F; src: url(f.woff2) } .w { margin-right: 5px !important } .w { margin-right: 9px }",
+        ".comp .y, b { padding-top: 7px } @media (max-width: 1px) { .x { color: green } } p.y { color: purple }",
+        "@layer base { .z { margin-bottom: 1px } } .z { margin-bottom: 2px }",
+        "#c { margin-left: 8px } :is(#d, .x) { padding-right: 6px }",
+    ];
+    let doc = dom(markup);
+    let mut e = StyleEngine::new(Device::default());
+    e.restyle(&doc, &NoState);
+    let mut ids = Vec::new();
+    let mut used = Vec::new();
+    for (i, css) in sheets.iter().enumerate() {
+        ids.push(e.add_sheet(sheet(css), Origin::Author));
+        used.push(*css);
+        e.restyle(&doc, &NoState);
+        let mut fresh = StyleEngine::new(Device::default());
+        for c in &used {
+            fresh.add_sheet(sheet(c), Origin::Author);
+        }
+        fresh.restyle(&doc, &NoState);
+        for id in ["a", "b", "c", "d"] {
+            let n = by_id(&doc, id);
+            let (x, y) = (e.style(n).unwrap(), fresh.style(n).unwrap());
+            assert!(*x == *y, "hoja {i}, #{id}: {:?}", x.diff(&y));
+        }
+    }
+    // Todas menos la de capas ampliaron la tabla.
+    assert_eq!(e.stylist_appends(), 5);
+    // Una hoja en medio y otra retirada siguen dando lo mismo que construir de cero.
+    e.insert_sheet_before(sheet(".x { color: orange }"), Origin::Author, ids[1]);
+    e.remove_sheet(ids[3]);
+    e.add_sheet(sheet(".y { color: teal }"), Origin::Author);
+    e.restyle(&doc, &NoState);
+    let mut fresh = StyleEngine::new(Device::default());
+    for c in [sheets[0], ".x { color: orange }", sheets[1], sheets[2], sheets[4], sheets[5], ".y { color: teal }"] {
+        fresh.add_sheet(sheet(c), Origin::Author);
+    }
+    fresh.restyle(&doc, &NoState);
+    for id in ["a", "b", "c", "d"] {
+        let n = by_id(&doc, id);
+        assert!(*e.style(n).unwrap() == *fresh.style(n).unwrap(), "#{id}");
+    }
+    assert_eq!(e.stylist_appends(), 5, "tras insertar y retirar se rehace");
 }

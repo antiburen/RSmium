@@ -578,6 +578,12 @@ pub trait ScriptServices {
     fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
         None
     }
+    /// Fotograma actual del video `player` de la pagina en BGRA si se decodifica en la GPU (el
+    /// renderer no tiene sus pixeles): (ancho, alto, pixeles). `None` si no.
+    fn video_frame(&mut self, player: u32) -> Option<(u32, u32, Vec<u8>)> {
+        let _ = player;
+        None
+    }
     /// WebGL 2 activado (oculto por defecto mientras no este completo).
     fn webgl2_enabled(&mut self) -> bool {
         false

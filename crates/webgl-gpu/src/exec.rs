@@ -8,7 +8,7 @@ use rsm_sys::gpu::gl::{
 };
 use rsm_webgl::gl::consts::*;
 use rsm_webgl::gl::formats::{self, Storage};
-use rsm_webgl::gl::{Attachment, Cmd, DrawInfo, LinkedProgram, Reader, State, TextureObj};
+use rsm_webgl::gl::{Attachment, Cmd, DrawInfo, LinkedProgram, Reader, State, TextureObj, TfDraw};
 use rsm_webgl::glsl::{hlsl, ir::Kind};
 use std::collections::HashMap;
 
@@ -59,6 +59,8 @@ struct GpuProg {
     cb: d3d::Buffer,
     cb_version: Option<u64>,
     layouts: HashMap<Vec<(u32, VertexFormat, u32)>, d3d::InputLayout>,
+    /// Salida de flujo para la retroalimentacion, con y sin rasterizar.
+    stream_out: HashMap<bool, d3d::StreamOutShader>,
 }
 
 struct ClearProg {
@@ -905,6 +907,7 @@ impl Executor {
             vs_textures: &[],
             ps_textures: &[],
             vertex_buffers: &[],
+            stream_out: None,
             index: None,
             topology: Topology::Triangles,
             call: Call::Draw { count: 3, first: 0, instances: 1 },
@@ -994,7 +997,7 @@ impl Executor {
             let vs = self.dev.vertex_shader(&vs).map_err(|e| e.to_string())?;
             let ps = self.dev.pixel_shader(&ps).map_err(|e| e.to_string())?;
             let cb = self.dev.buffer(lp.prog.regs.max(1) * 16, BufferKind::Constant).map_err(|e| e.to_string())?;
-            Ok(GpuProg { vs, ps, cb, cb_version: None, layouts: HashMap::new() })
+            Ok(GpuProg { vs, ps, cb, cb_version: None, layouts: HashMap::new(), stream_out: HashMap::new() })
         })();
         let ok = match built {
             Ok(p) => Some(p),
@@ -1033,7 +1036,9 @@ impl Executor {
     fn draw(&mut self, mode: u32, info: DrawInfo, elements: Option<(u32, u32)>, first: u32, count: u32) -> Result<(), Lost> {
         let Some((lo, hi)) = info.vertices else { return Ok(()) };
         let _ = lo;
-        if self.st.caps.rasterizer_discard {
+        // Sin rasterizar: solo hay algo que hacer si se captura.
+        let mut raster = !self.st.caps.rasterizer_discard;
+        if !raster && info.tf.is_none() {
             return Ok(());
         }
         let Some(l) = self.st.current_linked() else { return Ok(()) };
@@ -1050,7 +1055,12 @@ impl Executor {
             match st.cull_face {
                 FRONT => Cull::Front,
                 BACK => Cull::Back,
-                _ if tri => return Ok(()),
+                // Las dos caras: no se ve nada, pero la captura ocurre antes.
+                _ if tri && info.tf.is_none() => return Ok(()),
+                _ if tri => {
+                    raster = false;
+                    Cull::None
+                }
                 _ => Cull::None,
             }
         } else {
@@ -1342,6 +1352,20 @@ impl Executor {
                 gp.layouts.insert(layout_key.clone(), l);
             }
         }
+        // Retroalimentacion: buffers temporales de salida de flujo, uno por enlace.
+        let so = match &info.tf {
+            Some(tf) => self.stream_out_buffers(&prog, tf)?,
+            None => Vec::new(),
+        };
+        if info.tf.is_some() && so.is_empty() {
+            return Ok(());
+        }
+        if info.tf.is_some() && !self.progs.get(&lp.serial).and_then(|p| p.as_ref()).is_some_and(|p| p.stream_out.contains_key(&raster)) {
+            let gp = self.progs.get(&lp.serial).and_then(|p| p.as_ref()).expect("programa creado");
+            let (entries, strides) = so_layout(&prog);
+            let s = io(self.dev.stream_output(&gp.vs, &entries, &strides, raster))?;
+            self.progs.get_mut(&lp.serial).and_then(|p| p.as_mut()).expect("programa creado").stream_out.insert(raster, s);
+        }
         // Referencias para la llamada.
         let gp = self.progs.get(&lp.serial).and_then(|p| p.as_ref()).expect("programa creado");
         let mut vbs: Vec<Option<(&d3d::Buffer, u32, u32)>> = vec![None; 16];
@@ -1399,6 +1423,9 @@ impl Executor {
             }
             v[i] = self.ubos.get(&(*stage, *slot));
         }
+        let gp = self.progs.get(&lp.serial).and_then(|p| p.as_ref()).expect("programa creado");
+        let so_refs: Vec<&d3d::Buffer> = so.iter().map(|x| &x.0).collect();
+        let stream_out = gp.stream_out.get(&raster).filter(|_| !so_refs.is_empty()).map(|s| (s, so_refs.as_slice()));
         let draw = d3d::Draw {
             rtvs: &rtv_refs,
             dsv: t.dsv.as_ref(),
@@ -1417,11 +1444,77 @@ impl Executor {
             vs_textures: &vs_tex,
             ps_textures: &ps_tex,
             vertex_buffers: &vbs,
+            stream_out,
             index,
             topology,
             call,
         };
-        io(self.dev.draw(&draw))
+        io(self.dev.draw(&draw))?;
+        drop(so_refs);
+        // Lo capturado vuelve a la copia de los buffers (y de ahi a sus buffers de Direct3D).
+        for (b, serial, offset) in &so {
+            let bytes = io(self.dev.read_buffer(b, 0, b.size()))?;
+            if let Some(g) = self.bufs.get_mut(serial) {
+                let start = *offset as usize;
+                let n = bytes.len().min(g.data.len().saturating_sub(start));
+                g.data[start..start + n].copy_from_slice(&bytes[..n]);
+                (g.vb_dirty, g.ib_dirty) = (true, true);
+            }
+        }
+        Ok(())
+    }
+
+    /// Buffers de salida de flujo de un dibujo con captura: (buffer, serie del buffer de GL,
+    /// desplazamiento en el). Vacio si no hay nada que escribir.
+    fn stream_out_buffers(&mut self, prog: &rsm_webgl::glsl::link::Program, tf: &TfDraw) -> Result<Vec<(d3d::Buffer, u64, u64)>, Lost> {
+        let (_, strides) = so_layout(prog);
+        let bindings = self.st.v2.tf.borrow().bindings.clone();
+        let mut out = Vec::new();
+        for (i, stride) in strides.iter().enumerate().take(tf.slots as usize) {
+            let Some(b) = bindings.get(i).cloned().flatten() else { return Ok(Vec::new()) };
+            let serial = b.buffer.borrow().track.serial;
+            let bytes = tf.vertices.saturating_mul(*stride as u64);
+            if bytes == 0 || bytes > u32::MAX as u64 {
+                return Ok(Vec::new());
+            }
+            // Que exista la copia del buffer (los creados sin datos la tienen vacia).
+            if let Some(g) = self.bufs.get_mut(&serial)
+                && g.data.len() < b.buffer.borrow().size as usize
+            {
+                g.data.resize(b.buffer.borrow().size as usize, 0);
+            }
+            let buf = io(self.dev.buffer(bytes as u32, BufferKind::StreamOut))?;
+            out.push((buf, serial, tf.offsets[i]));
+        }
+        Ok(out)
+    }
+
+    /// Vista de destino del nivel `level` de la textura enlazada a `target` (2D o cara de cubo)
+    /// y su tamano, para copiar alli un fotograma de video. `None` si no hay textura o su
+    /// formato no es de color de 8 bits.
+    pub fn video_target(&mut self, target: u32, level: u32) -> Result<Option<(d3d::Rtv, u32, u32)>, Lost> {
+        if self.lost.is_some() {
+            return lost("contexto perdido");
+        }
+        let slot = match target {
+            TEXTURE_2D => 0,
+            t if is_cube_face(t) => 1,
+            _ => return Ok(None),
+        };
+        let Some(tex) = self.st.units[self.st.active_unit as usize][slot].clone() else { return Ok(None) };
+        let face = if slot == 1 { face(target) } else { 0 };
+        let Some(l) = tex.borrow().levels.get(level as usize).and_then(|x| x[face as usize]) else { return Ok(None) };
+        if !matches!(l.storage, Storage::Rgba8 | Storage::Srgb8A8) || l.w == 0 || l.h == 0 {
+            return Ok(None);
+        }
+        self.ensure_texture(&tex)?;
+        let serial = tex.borrow().track.serial;
+        let Some(g) = self.texs.get(&serial) else { return Ok(None) };
+        if level >= g.levels {
+            return Ok(None);
+        }
+        let rtv = io(self.dev.rtv(&g.tex, level, if g.cube { face } else { 0 }))?;
+        Ok(Some((rtv, l.w, l.h)))
     }
 
     /// Bytes de un buffer (`getBufferSubData`) tras ejecutar todo lo recibido.
@@ -1524,4 +1617,21 @@ fn face(target: u32) -> u32 {
 fn short(c: &Cmd) -> String {
     let s = format!("{c:?}");
     s.chars().take(120).collect()
+}
+
+/// Declaracion de la salida de flujo de un programa: trozos capturados y paso de cada buffer.
+fn so_layout(prog: &rsm_webgl::glsl::link::Program) -> (Vec<d3d::SoEntry>, Vec<u32>) {
+    let mut entries = Vec::new();
+    let mut strides = Vec::new();
+    for (k, v) in prog.tf.iter().enumerate() {
+        let slot = if prog.tf_separate { k } else { 0 };
+        if strides.len() <= slot {
+            strides.push(0);
+        }
+        for e in &v.entries {
+            entries.push(d3d::SoEntry { index: e.row, start: e.col, count: e.count, slot: slot as u8 });
+            strides[slot] += e.count as u32 * 4;
+        }
+    }
+    (entries, strides)
 }

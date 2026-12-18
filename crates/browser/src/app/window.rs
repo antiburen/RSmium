@@ -195,6 +195,8 @@ pub struct BrowserWindow {
     pub gpu_retry: Option<Instant>,
     /// Solo cambio un fotograma de video que compone el proceso de GPU: se presenta sin pintar.
     pub gpu_video_dirty: bool,
+    /// Videos que compuso la GPU en el ultimo pintado y donde (para repintar su caja entera si cambia).
+    pub gpu_video_boxes: Vec<(rsm_protocol::PlayerId, SRect)>,
     pub incognito: bool,
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -297,6 +299,7 @@ impl BrowserWindow {
             gpu_pending: None,
             gpu_retry: None,
             gpu_video_dirty: false,
+            gpu_video_boxes: Vec::new(),
             page_focus: None,
         }
     }

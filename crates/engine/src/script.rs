@@ -512,17 +512,21 @@ impl w::Host for Bridge {
     }
 
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {
-        self.fresh(doc, None, |v| match pseudo {
-            None => v.styles.style(node),
-            Some(p) => {
-                let p = match p.trim_start_matches(':') {
-                    "before" => PseudoElement::Before,
-                    "after" => PseudoElement::After,
-                    "marker" => PseudoElement::Marker,
-                    "placeholder" => PseudoElement::Placeholder,
-                    _ => return None,
-                };
-                v.styles.pseudo_style(node, p)
+        // Los valores computados no dependen del layout: no hace falta esperarlo.
+        self.view(None, |v, now| {
+            v.flush_style(doc, now);
+            match pseudo {
+                None => v.styles.style(node),
+                Some(p) => {
+                    let p = match p.trim_start_matches(':') {
+                        "before" => PseudoElement::Before,
+                        "after" => PseudoElement::After,
+                        "marker" => PseudoElement::Marker,
+                        "placeholder" => PseudoElement::Placeholder,
+                        _ => return None,
+                    };
+                    v.styles.pseudo_style(node, p)
+                }
             }
         })
     }
@@ -769,22 +773,45 @@ impl w::Host for Bridge {
     fn webgl2_enabled(&mut self) -> bool {
         self.services(false, |s| s.webgl2_enabled())
     }
+    fn video_player(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32, u32)> {
+        self.view(None, |v, _| {
+            if !doc.element(node).is_some_and(|e| e.is_html("video")) {
+                return None;
+            }
+            let m = v.shared.media.borrow();
+            let st = m.state(node)?;
+            if !m.origin_clean(node) {
+                return None;
+            }
+            Some((m.gpu_player(node)?, st.width, st.height))
+        })
+    }
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<w::ImageSource> {
+        // Video decodificado en la GPU: su fotograma lo lee el navegador del proceso de GPU. Con
+        // video por software no se pregunta (ida y vuelta sincrona para nada).
+        // Los de otro origen tambien se dibujan (como por software y en Chrome): lo que los protege
+        // es que el lienzo queda contaminado.
+        let player = self.view(None, |v, _| if doc.element(node).is_some_and(|e| e.is_html("video")) { v.shared.media.borrow().gpu_player(node) } else { None });
+        let gpu = player.and_then(|p| self.services(None, |s| s.video_frame(p)));
         self.view(None, |v, _| {
             let e = doc.element(node)?;
-            // Con `crossorigin` el motor pide la imagen con CORS: si llego, paso la comprobacion.
-            let cors = e.attr("crossorigin").is_some();
+            // Limpia o no segun la respuesta que trajo los pixeles (modo con que se pidio,
+            // redirecciones y origen real del documento), no segun el `crossorigin` de ahora.
             if e.is_html("video") {
-                let url = v.shared.media.borrow().state(node).map(|s| s.current_src)?;
+                let clean = v.shared.media.borrow().origin_clean(node);
+                if let Some((w, h, px)) = gpu {
+                    return Some(w::ImageSource { bitmap: w::Bitmap::new(w, h, px.into())?, clean });
+                }
                 let img = v.shared.media.borrow_mut().picture(node, f32::MAX)?;
-                return Some(w::ImageSource { bitmap: w::Bitmap::new(img.width, img.height, img.data.clone())?, url, cors });
+                return Some(w::ImageSource { bitmap: w::Bitmap::new(img.width, img.height, img.data.clone())?, clean });
             }
             let (img, status, _) = v.shared.node_image(node)?;
             if status != crate::images::Status::Ready {
                 return None;
             }
+            let clean = v.shared.images.borrow().origin_clean(&img.key);
             let b = v.shared.images.borrow_mut().natural_bitmap(&img.key)?;
-            Some(w::ImageSource { bitmap: w::Bitmap::new(b.width, b.height, b.data.clone())?, url: img.key.to_string(), cors })
+            Some(w::ImageSource { bitmap: w::Bitmap::new(b.width, b.height, b.data.clone())?, clean })
         })
     }
     fn canvas_frame(&mut self, _doc: &Document, node: NodeId, frame: Option<w::Bitmap>) {

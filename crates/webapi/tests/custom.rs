@@ -246,3 +246,35 @@ fn propiedades_asignadas_antes_de_la_mejora() {
         "#,
     );
 }
+
+/// El clon de algo del contenido de un `<template>` es del documento inerte de la plantilla: sus
+/// elementos personalizados no se construyen hasta entrar en el documento. `importNode` al
+/// documento si los mejora al momento. Es el orden de Chrome; antes se construian ya al clonar
+/// (Polymer recibia `attributeChangedCallback` con los enlaces `[[...]]` sin resolver).
+#[test]
+fn clones_of_template_contents_are_not_upgraded_until_connected() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        window.log = [];
+        customElements.define('x-plantilla', class extends HTMLElement {
+          static get observedAttributes() { return ['data']; }
+          constructor() { super(); log.push('ctor'); }
+          attributeChangedCallback(n, o, v) { log.push('attr ' + v); }
+          connectedCallback() { log.push('conn'); }
+        });
+        const t = document.createElement('template');
+        t.innerHTML = '<x-plantilla data="[[data]]"></x-plantilla>';
+        log.push('innerHTML');
+        const c = t.content.cloneNode(true);
+        log.push('clon');
+        const i = document.importNode(t.content, true);
+        log.push('import');
+        document.body.appendChild(i);
+        log.push('append');
+        document.body.appendChild(c);
+        eq(log.join(' | '), 'innerHTML | clon | ctor | attr [[data]] | import | conn | append | ctor | attr [[data]] | conn');
+        "#,
+    );
+}

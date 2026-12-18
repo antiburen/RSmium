@@ -42,6 +42,12 @@ pub enum MediaUpdate {
     Control(Box<dyn SharedBytes>),
     /// Memoria de fotogramas para video de ese tamano, de solo lectura.
     Frames { memory: Box<dyn SharedBytes>, width: u32, height: u32 },
+    /// Como quedo la respuesta: opaca si algun salto fue a otro origen sin CORS. Hasta que
+    /// llega, los fotogramas se tratan como de otro origen.
+    Origin { opaque: bool },
+    /// El video se decodifica en el proceso de GPU: su fotograma no esta en la memoria
+    /// compartida y hay que pedirlo al anfitrion.
+    Decoder { gpu: bool },
     State(Update),
 }
 
@@ -80,6 +86,11 @@ pub(crate) struct Media {
     mse_duration: i64,
     /// Ya se dieron los metadatos de sus pistas (los del reproductor llegan despues y sobran).
     mse_meta: bool,
+    /// El navegador dijo que la respuesta del reproductor actual no es opaca: sus fotogramas
+    /// no ensucian un lienzo. Se decide con la descarga, no con el `crossorigin` de ahora.
+    clean: Option<bool>,
+    /// Decodificado en el proceso de GPU (aviso del navegador).
+    gpu: bool,
 }
 
 impl Media {
@@ -151,11 +162,15 @@ impl Medias {
         self.map.get(&n).map(|m| (m.el.width, m.el.height)).filter(|s| s.0 > 0 && s.1 > 0)
     }
 
-    /// Reproductor de `n` si ya ha publicado algun fotograma: se puede componer fuera. Antes no
-    /// se abre hueco, que el anfitrion llenaria de negro: un video sin `poster` que aun no tiene
-    /// imagen (o que fallo antes de tenerla) no tapa lo que hay debajo, como en Chrome.
+    /// Reproductor de `n` si ya ha mostrado algun fotograma (en el anillo o, si se decodifica en
+    /// la GPU, solo contado): se puede componer fuera. Antes no se abre hueco, que el anfitrion
+    /// llenaria de negro: un video sin `poster` que aun no tiene imagen (o que fallo antes de
+    /// tenerla) no tapa lo que hay debajo, como en Chrome.
     pub fn overlay_player(&self, n: NodeId) -> Option<u32> {
-        self.map.get(&n).filter(|m| m.frames.as_ref().is_some_and(|f| f.peek().is_some())).and_then(|m| m.player)
+        self.map
+            .get(&n)
+            .filter(|m| m.frames.as_ref().is_some_and(|f| f.peek().is_some()) || m.control.as_ref().is_some_and(|c| c.frame_seq() != 0))
+            .and_then(|m| m.player)
     }
 
     pub fn set_overlay(&mut self, n: NodeId, on: bool) {
@@ -220,6 +235,8 @@ impl Medias {
             mse: false,
             mse_duration: -1,
             mse_meta: false,
+            clean: None,
+            gpu: false,
         });
         Some(m)
     }
@@ -266,6 +283,8 @@ impl Medias {
                         Some(_) => MediaCors::Anonymous,
                     };
                     m.player = Some(self.next);
+                    m.clean = None;
+                    m.gpu = false;
                     (m.control, m.frames, m.seen, m.picture) = (None, None, None, None);
                     (m.started, m.watched) = (false, true);
                     m.pool.clear();
@@ -390,6 +409,17 @@ impl Medias {
         }
     }
 
+    /// Los fotogramas del reproductor actual se pueden leer desde la pagina: el navegador
+    /// informo de que su respuesta no quedo opaca.
+    pub fn origin_clean(&self, n: NodeId) -> bool {
+        self.map.get(&n).is_some_and(|m| m.player.is_some() && m.clean == Some(true))
+    }
+
+    /// Reproductor cuyo fotograma esta en el proceso de GPU (no en la memoria compartida).
+    pub fn gpu_player(&self, n: NodeId) -> Option<u32> {
+        self.map.get(&n).filter(|m| m.gpu).and_then(|m| m.player)
+    }
+
     /// Imagen actual del video para un hueco de ese ancho en pixeles.
     pub fn picture(&mut self, n: NodeId, width: f32) -> Option<Arc<Image>> {
         let m = self.map.get_mut(&n)?;
@@ -467,6 +497,17 @@ impl Doc {
                 if let Some(m) = g.map.get_mut(&n) {
                     m.frames = FrameLayout::new(width, height).and_then(|l| FrameReader::new(memory, l));
                     m.seen = None;
+                }
+            }
+            MediaUpdate::Origin { opaque } => {
+                if let Some(m) = g.map.get_mut(&n) {
+                    // Una vez opaca no vuelve a estar limpia con el mismo reproductor.
+                    m.clean = Some(!opaque && m.clean.is_none_or(|c| c));
+                }
+            }
+            MediaUpdate::Decoder { gpu } => {
+                if let Some(m) = g.map.get_mut(&n) {
+                    m.gpu = gpu;
                 }
             }
             MediaUpdate::State(mut s) => {

@@ -11,11 +11,14 @@ Executor:: fn rejected(&self) -> bool
 Executor:: fn run_cmds(&mut self, cmds: &[Cmd]) -> Result<(), Lost>
 Executor:: fn state(&self) -> &State
 Executor:: fn submit(&mut self, bytes: &[u8]) -> Result<(), Lost>
+Executor:: fn video_target(&mut self, target: u32, level: u32) -> Result<Option<(d3d::Rtv, u32, u32)>, Lost>
 Executor:: fn with_device(dev: Device) -> std::io::Result<Executor>
 Server:: fn handle(&mut self, msg: &[u8]) -> Vec<u8>
+Server:: fn handle_with_video(&mut self, msg: &[u8], draw: &mut VideoDraw<'_>) -> Vec<u8>
 Server:: fn new(driver: Driver) -> Server
 Server:: fn rejected(&self) -> bool
 Server:: fn shared(dev: &rsm_sys::gpu::Device) -> Server
+Server:: fn warp() -> Server
 exec: ReadBack.data: Vec<u8>
 exec: ReadBack.height: u32
 exec: ReadBack.storage: Storage
@@ -26,5 +29,6 @@ exec: struct ReadBack
 impl Executor
 impl Server
 server: struct Server
+server: type VideoDraw<'a> = dyn FnMut(u32, u32, &rsm_sys::gpu::gl::Rtv, u32, u32, bool) -> bool + 'a
 use exec::{Executor, Lost, ReadBack}
-use server::Server
+use server::{Server, VideoDraw}

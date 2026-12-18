@@ -120,6 +120,10 @@ impl Drop for Outcome {
 }
 
 fn run(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool) -> Outcome {
+    run_env(tag, script, gpu_test, no_gpu, Vec::new())
+}
+
+fn run_env(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool, renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Outcome {
     let dir = std::env::temp_dir().join(format!("rsmium-webgl-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
@@ -132,6 +136,9 @@ fn run(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool) -> Outcome
         child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
         gpu_test: gpu_test.map(Into::into),
         no_gpu,
+        webgl2: tag == "three" && std::env::var_os("WEBGL_THREE_WEBGL2").is_some(),
+        incognito: tag.contains("incognito"),
+        renderer_env,
         urls: vec!["rsm://ajustes/".into()],
         ..Options::default()
     };
@@ -245,7 +252,7 @@ try {
     for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) { const i = ((cy * 32 + y) * 256 + cx * 32 + x) * 4; sum[0] += px[i]; sum[1] += px[i + 1]; sum[2] += px[i + 2]; }
     for (const v of sum) { const a = Math.round(v / 1024); s += (a < 16 ? '0' : '') + a.toString(16); }
   }
-  document.title = 'three:' + s;
+  document.title = 'three:' + s + (r.capabilities.isWebGL2 ? '|2' : '|1');
 } catch (e) { document.title = 'three-error:' + e.message; }
 </script></body>"#;
 
@@ -297,11 +304,15 @@ fn three_js_scene_matches_reference() {
         return;
     }
     let port = three_server(std::fs::read(lib).unwrap());
-    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar 2500\ntitulo titulos.txt\ncapturar three.png\nsalir\n");
+    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo three 60\ntitulo titulos.txt\ncapturar three.png\nsalir\n");
     let o = run("three", &s, None, false);
     assert_eq!(o.code, 0);
     let t = o.titles().first().cloned().unwrap_or_default();
     let Some(ours) = t.strip_prefix("three:") else { panic!("{t}") };
+    // Con `WEBGL_THREE_WEBGL2` el navegador lleva `--webgl2` y three.js tiene que usar WebGL 2.
+    let (ours, version) = ours.split_once('|').unwrap_or((ours, ""));
+    let want = if std::env::var_os("WEBGL_THREE_WEBGL2").is_some() { "2" } else { "1" };
+    assert_eq!(version, want, "version de WebGL que usa three.js");
     let Ok(reference) = std::env::var("WEBGL_THREE_REF") else { return };
     let r = std::fs::read_to_string(reference).unwrap();
     let theirs: String = r.split("three:").nth(1).unwrap_or("").chars().take_while(char::is_ascii_hexdigit).collect();
@@ -316,4 +327,496 @@ fn three_js_scene_matches_reference() {
     }
     println!("three.js: {far} de {cells} celdas con mas de 6 de diferencia, maxima {max}");
     assert!(far * 20 <= cells, "demasiadas celdas distintas: {far} de {cells}");
+}
+
+/// Video H.264 de 64x64 con cuatro colores: rojo arriba a la izquierda, verde arriba a la
+/// derecha, azul abajo a la izquierda y blanco abajo a la derecha (NV12, BT.601 limitado).
+fn quadrants_clip(tag: &str) -> Vec<u8> {
+    use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
+    let dir = std::env::temp_dir().join(format!("rsmium-webgl-video-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clip.mp4");
+    let (w, h) = (64usize, 64usize);
+    let mut wr = MediaWriter::create(&path).unwrap();
+    let v = wr.add_h264(w as u32, h as u32, 30, 1_000_000).unwrap();
+    let dur = TICKS_PER_SECOND / 30;
+    // (Y, U, V) de cada cuadrante.
+    let colors = [[81u8, 90, 240], [145, 54, 34], [41, 240, 110], [235, 128, 128]];
+    let q = |x: usize, y: usize| (y >= h / 2) as usize * 2 + (x >= w / 2) as usize;
+    let mut frame = vec![0u8; w * h * 3 / 2];
+    for y in 0..h {
+        for x in 0..w {
+            frame[y * w + x] = colors[q(x, y)][0];
+        }
+    }
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            let c = colors[q(x * 2, y * 2)];
+            frame[w * h + y * w + x * 2] = c[1];
+            frame[w * h + y * w + x * 2 + 1] = c[2];
+        }
+    }
+    for f in 0..90u32 {
+        wr.write(v, &frame, i64::from(f) * dur, dur).unwrap();
+    }
+    wr.finish().unwrap();
+    let data = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    data
+}
+
+/// Pagina que sube el video a una textura WebGL cuando ya reproduce, la dibuja en un lienzo
+/// de 64x64 y deja en el titulo los cuatro cuadrantes leidos con `readPixels`.
+const VIDEO_PAGE: &str = r#"<!doctype html><body style="margin:0"><video id=v src="/v.mp4" autoplay muted loop width=64 height=64></video><canvas id=c width=64 height=64></canvas><script>
+const v = document.getElementById('v');
+// `#bucle`: `drawImage` en cada cuadro mientras el proceso de GPU muere y se relanza.
+if (location.hash === '#bucle') {
+  const ctx = document.getElementById('c').getContext('2d');
+  let n = 0, drawn = 0;
+  const loop = () => {
+    if (v.readyState >= 2 && v.currentTime > 0.3) {
+      ctx.drawImage(v, 0, 0, 64, 64);
+      if (++drawn === 1) document.title = 'video:dibuja';
+    }
+    if (drawn >= 300) document.title = 'bucle-fin:' + drawn;
+    else if (++n < 20000) requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+  throw 'fin';
+}
+// `#2d`: por el lienzo 2D (`drawImage` y `getImageData`) en vez de WebGL.
+if (location.hash === '#2d') {
+  const ctx = document.getElementById('c').getContext('2d');
+  let n = 0;
+  const step2d = () => {
+    if (v.readyState >= 2 && v.currentTime > 0.3) {
+      ctx.drawImage(v, 0, 0, 64, 64);
+      const at = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data.slice(0, 3)).join(',');
+      document.title = 'video:' + [at(16, 16), at(48, 16), at(16, 48), at(48, 48)].join('|') + '|0';
+    } else if (++n < 3000) requestAnimationFrame(step2d);
+    else document.title = 'video:sin-fotogramas';
+  };
+  requestAnimationFrame(step2d);
+  throw 'fin';
+}
+const gl = document.getElementById('c').getContext('webgl');
+const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); return x; };
+const p = gl.createProgram();
+gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a; varying vec2 t; void main(){ t = a * 0.5 + 0.5; gl_Position = vec4(a, 0.0, 1.0); }'));
+gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float; varying vec2 t; uniform sampler2D s; void main(){ gl_FragColor = texture2D(s, t); }'));
+gl.linkProgram(p); gl.useProgram(p);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+const px = (x, y) => { const b = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); return Array.from(b.slice(0, 3)).join(','); };
+let tries = 0;
+function step() {
+  if (v.readyState >= 2 && v.currentTime > 0.3 && location.hash === '#entre') {
+    // Una copia de video entre dos dibujos (el estado de Direct3D se comparte con la composicion):
+    // cada mitad del lienzo es el video entero; se leen los cuatro cuadrantes desde los extremos.
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    gl.viewport(0, 0, 32, 64); gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.viewport(32, 0, 32, 64); gl.drawArrays(gl.TRIANGLES, 0, 6);
+    document.title = 'video:' + [px(4, 16), px(60, 16), px(4, 48), px(60, 48)].join('|') + '|' + gl.getError();
+  } else if (v.readyState >= 2 && v.currentTime > 0.3) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    // Sin UNPACK_FLIP_Y la fila 0 del video (arriba) es t = 0 (abajo del lienzo).
+    document.title = 'video:' + [px(16, 16), px(48, 16), px(16, 48), px(48, 48)].join('|') + '|' + gl.getError();
+  } else if (++tries < 3000) {
+    requestAnimationFrame(step);
+  } else {
+    document.title = 'video:sin-fotogramas';
+  }
+}
+requestAnimationFrame(step);
+</script>"#;
+
+fn video_page_server(data: Vec<u8>) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let data = std::sync::Arc::new(data);
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let data = data.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let range = req
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string))
+                    .and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                let (ct, body): (&str, &[u8]) = if path == "/v.mp4" {
+                    ("video/mp4", &data[..])
+                } else if path.starts_with("/propio") {
+                    // Control: una pagina con su propio video que tambien sondea.
+                    ("text/html; charset=utf-8", VIDEO_PAGE.as_bytes())
+                } else if path.starts_with("/sonda") {
+                    ("text/html; charset=utf-8", b"<!doctype html><p>sonda".as_slice())
+                } else {
+                    ("text/html; charset=utf-8", VIDEO_PAGE.as_bytes())
+                };
+                let head = match range {
+                    Some(start) if ct == "video/mp4" && start < body.len() => {
+                        let part = &body[start..];
+                        let h = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            part.len(),
+                            body.len() - 1,
+                            body.len()
+                        );
+                        let _ = s.write_all(h.as_bytes()).and_then(|_| s.write_all(part));
+                        return;
+                    }
+                    _ => {
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", body.len())
+                    }
+                };
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body));
+            });
+        }
+    });
+    port
+}
+
+/// Un video real subido como textura (`texImage2D(video)`) da su fotograma: `mode` es el modo
+/// de prueba del proceso de GPU (`sin-dxva`: lo decodifica el proceso de medios).
+fn video_upload(tag: &str, mode: Option<&str>, hash: &str) {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_page_server(quadrants_clip(tag));
+    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/{hash}\nesperar_carga\nesperar_titulo video: 60\ntitulo titulos.txt\nsalir\n");
+    let expected = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+    let o = run(tag, &s, mode, false);
+    assert_eq!(o.code, 0);
+    let t = o.titles().first().cloned().unwrap_or_default();
+    println!("{tag}: {t}");
+    let parts: Vec<&str> = t.strip_prefix("video:").unwrap_or("").split('|').collect();
+    assert_eq!(parts.len(), 5, "{tag}: {t}");
+    assert_eq!(parts[4], "0", "{tag}: sin errores de GL");
+    // Fila 0 del video abajo: abajo-izquierda del lienzo es el rojo, abajo-derecha el verde.
+    for (i, want) in expected.iter().enumerate() {
+        let got: Vec<i32> = parts[i].split(',').filter_map(|x| x.parse().ok()).collect();
+        assert!(got.len() == 3 && got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 40), "{tag}: cuadrante {i}: {got:?} en vez de {want:?}");
+    }
+}
+
+#[test]
+fn video_from_the_media_process_uploads_as_a_texture() {
+    video_upload("video-medios", Some("sin-dxva"), "");
+}
+
+/// Video decodificado en el proceso de GPU: la textura se llena de GPU a GPU.
+#[test]
+fn video_decoded_on_the_gpu_uploads_as_a_texture() {
+    video_upload("video-gpu", None, "");
+}
+
+/// `drawImage(video)` sin parar mientras el proceso de GPU muere y se relanza: las lecturas que
+/// esperan al proceso nuevo se resuelven entonces y el renderer (honrado) no se expulsa.
+#[test]
+fn video_reads_survive_a_gpu_relaunch() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_page_server(quadrants_clip("video-relanzar"));
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/#bucle\nesperar_carga\nesperar_titulo video: 60\ngpu gpu.txt\ngpu_matar\nesperar_titulo bucle-fin 60\ntitulo titulos.txt\nsalir\n"
+    );
+    let o = run("video-relanzar", &s, None, false);
+    assert_eq!(o.code, 0);
+    let t = o.titles();
+    assert_eq!(t.first().map(String::as_str), Some("bucle-fin:300"), "{t:?}");
+    // Antes de matarlo, el video estaba en la GPU (si no, no habria lecturas que esperar).
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert!(gpu.contains("videos_gpu 1"), "{gpu}");
+}
+
+/// Copia de video en la GPU entre dos dibujos: el estado de Direct3D que comparte con la
+/// composicion queda como estaba y el segundo dibujo sale bien.
+#[test]
+fn video_copy_between_two_draws_keeps_the_gl_state() {
+    video_upload("video-gpu-entre", None, "#entre");
+}
+
+/// `drawImage(video)` en un lienzo 2D con el video en la GPU: el navegador lee el fotograma del
+/// proceso de GPU para el renderer.
+#[test]
+fn video_decoded_on_the_gpu_draws_on_a_2d_canvas() {
+    video_upload("video-gpu-2d", None, "#2d");
+}
+
+/// En incognito el video no se decodifica en la GPU (su proceso de GPU solo presenta): los dos
+/// caminos dan el fotograma por el proceso de medios.
+#[test]
+fn video_in_incognito_uploads_and_draws() {
+    video_upload("video-incognito", None, "");
+    video_upload("video-incognito-2d", None, "#2d");
+}
+
+/// Pagina de las pruebas de origen. Cada caso dibuja un video o una imagen en un lienzo 2D y lo
+/// lee, y lo sube a una textura WebGL; deja `caso=lectura,subida` (`lee`/`sube` o el error).
+const ORIGIN_PAGE: &str = r#"<!doctype html><body><script>
+const B = location.hash.slice(1);
+const check = (el) => {
+  const c = document.createElement('canvas'); c.width = c.height = 8;
+  const x = c.getContext('2d'); x.drawImage(el, 0, 0, 8, 8);
+  let r; try { x.getImageData(0, 0, 1, 1); r = 'lee'; } catch (e) { r = e.name; }
+  const g = document.createElement('canvas').getContext('webgl');
+  let u = 'sin-gl';
+  if (g) { g.bindTexture(g.TEXTURE_2D, g.createTexture()); try { g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, el); u = 'sube'; } catch (e) { u = e.name; } }
+  return r + ',' + u;
+};
+const video = (src) => { const v = document.createElement('video'); v.muted = true; v.loop = true; v.autoplay = true; v.width = v.height = 32; v.src = src; document.body.appendChild(v); return v; };
+const image = (src) => { const i = document.createElement('img'); i.src = src; document.body.appendChild(i); return i; };
+const vready = v => v.readyState >= 2 && v.currentTime > 0.3;
+const iready = i => i.complete && i.naturalWidth > 0;
+if (location.pathname === '/marco') {
+  // Marco con `sandbox`: su origen es opaco aunque la URL sea la del servidor.
+  const v = video('/v.mp4'), i = image('/i.gif');
+  let n = 0;
+  const step = () => {
+    if (vready(v) && iready(i)) parent.postMessage('marco-video=' + check(v) + '|marco-img=' + check(i), '*');
+    else if (++n < 3000) requestAnimationFrame(step);
+    else parent.postMessage('marco=sin-datos', '*');
+  };
+  requestAnimationFrame(step);
+} else {
+  const own = video('/v.mp4');
+  const changed = video('http://127.0.0.1:' + B + '/v.mp4');
+  const redir = video('/redir.mp4');
+  const ownImg = image('/i.gif');
+  const changedImg = image('http://127.0.0.1:' + B + '/i.gif');
+  const redirImg = image('/redir.gif');
+  let frame = null;
+  addEventListener('message', e => { frame = e.data; });
+  const f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.src = '/marco'; document.body.appendChild(f);
+  let n = 0;
+  const step = () => {
+    const ok = [own, changed, redir].every(vready) && [ownImg, changedImg, redirImg].every(iready) && frame;
+    if (ok) {
+      // Despues de cargar sin CORS se pide CORS: no cambia lo que ya se descargo.
+      changed.crossOrigin = 'anonymous';
+      changedImg.crossOrigin = 'anonymous';
+      const r = ['propio=' + check(own), 'cambiado=' + check(changed), 'redir=' + check(redir),
+                 'img-propia=' + check(ownImg), 'img-cambiada=' + check(changedImg), 'img-redir=' + check(redirImg), frame];
+      document.title = 'origen:' + r.join('|');
+    } else if (++n < 3000) requestAnimationFrame(step);
+    else document.title = 'origen:sin-datos ' + [own, changed, redir].map(v => v.readyState) + ' ' + !!frame;
+  };
+  requestAnimationFrame(step);
+}
+</script>"#;
+
+/// Dibuja un video de otro origen (en la GPU) en un lienzo de 300x300 que se ve en la pagina y
+/// comprueba que queda contaminado; el video, pequeno y aparte.
+const PAINT_PAGE: &str = r#"<!doctype html><body style="margin:0;background:#fff"><canvas id=c width=300 height=300 style="display:block"></canvas><video id=v muted loop autoplay width=32 height=32 style="position:absolute;left:400px;top:0"></video><script>
+const v = document.getElementById('v');
+v.src = 'http://127.0.0.1:' + location.hash.slice(1) + '/v.mp4';
+const x = document.getElementById('c').getContext('2d');
+let n = 0;
+const step = () => {
+  if (v.readyState >= 2 && v.currentTime > 0.3) {
+    x.drawImage(v, 0, 0, 300, 300);
+    let r; try { x.getImageData(0, 0, 1, 1); r = 'lee'; } catch (e) { r = e.name; }
+    if (++n === 30) document.title = 'pinta:' + r;
+  }
+  requestAnimationFrame(step);
+};
+requestAnimationFrame(step);
+</script>"#;
+
+/// GIF de 1x1.
+const GIF: &[u8] = &[
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 0xff, 0, 0, 0, 0, 0, 0x21, 0xf9, 4, 0, 0, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44,
+    1, 0, 0x3b,
+];
+
+/// Dos servidores (dos origenes): el de la pagina (A) y otro (B) con el mismo video y la misma
+/// imagen, sin cabeceras CORS. A redirige `/redir.*` a B.
+fn origin_servers(video: Vec<u8>) -> (u16, u16) {
+    use std::io::{Read, Write};
+    let la = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let lb = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (a, b) = (la.local_addr().unwrap().port(), lb.local_addr().unwrap().port());
+    let video = std::sync::Arc::new(video);
+    for l in [la, lb] {
+        let video = video.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let video = video.clone();
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match s.read(&mut chunk) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf).to_string();
+                    let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let (ct, body): (&str, &[u8]) = match path.as_str() {
+                        "/v.mp4" => ("video/mp4", &video[..]),
+                        "/i.gif" => ("image/gif", GIF),
+                        "/pinta" => ("text/html; charset=utf-8", PAINT_PAGE.as_bytes()),
+                        p if p.starts_with("/redir.") => {
+                            let h = format!(
+                                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{b}/{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                if p.ends_with("mp4") { "v.mp4" } else { "i.gif" }
+                            );
+                            let _ = s.write_all(h.as_bytes());
+                            return;
+                        }
+                        _ => ("text/html; charset=utf-8", ORIGIN_PAGE.as_bytes()),
+                    };
+                    let h = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(h.as_bytes()).and_then(|_| s.write_all(body));
+                });
+            }
+        });
+    }
+    (a, b)
+}
+
+/// Reglas de origen de los lienzos con videos e imagenes (decodificados en la GPU o en el proceso
+/// de medios): se decide con la descarga, no con el atributo `crossorigin` de ahora; una
+/// redireccion a otro origen sin CORS ensucia; en un marco con `sandbox` (origen opaco) nada
+/// es del propio origen.
+fn origin_rules(tag: &str, mode: Option<&str>) {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let (a, b) = origin_servers(quadrants_clip(tag));
+    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{a}/#{b}\nesperar_carga\nesperar_titulo origen: 60\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n");
+    let o = run(tag, &s, mode, false);
+    assert_eq!(o.code, 0);
+    let t = o.titles().first().cloned().unwrap_or_default();
+    println!("{tag}: {t}");
+    let tainted = "SecurityError,SecurityError";
+    let want = [
+        ("propio", "lee,sube"),
+        ("cambiado", tainted),
+        ("redir", tainted),
+        ("img-propia", "lee,sube"),
+        ("img-cambiada", tainted),
+        ("img-redir", tainted),
+        ("marco-video", tainted),
+        ("marco-img", tainted),
+    ];
+    let got: Vec<(String, String)> =
+        t.strip_prefix("origen:").unwrap_or("").split('|').filter_map(|x| x.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    for (k, v) in want {
+        let found = got.iter().find(|g| g.0 == k).map(|g| g.1.as_str());
+        assert_eq!(found, Some(v), "{tag}: {k} en {t}");
+    }
+    // Sin el modo de prueba, los videos se decodificaban en la GPU (si no, no probaria ese camino).
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    let on_gpu = !gpu.contains("videos_gpu 0");
+    assert_eq!(on_gpu, mode.is_none(), "{tag}: {gpu}");
+}
+
+/// Un video de otro origen decodificado en la GPU se dibuja en un lienzo 2D (como por software y
+/// en Chrome) y lo deja contaminado.
+#[test]
+fn cross_origin_gpu_video_draws_and_taints() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let (a, b) = origin_servers(quadrants_clip("pinta"));
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{a}/pinta#{b}\nesperar_carga\nesperar_titulo pinta: 60\ntitulo titulos.txt\ngpu gpu.txt\ncapturar pinta.png\nsalir\n"
+    );
+    let o = run("pinta", &s, None, false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles().first().map(String::as_str), Some("pinta:SecurityError"));
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert!(gpu.contains("videos_gpu 1"), "{gpu}");
+    // El cuadrante rojo del lienzo (150x150) se ve; el video (32x32) aporta como mucho 16x16.
+    let red = o.red_pixels("pinta.png");
+    assert!(red > 100 * 100, "rojos: {red}");
+}
+
+#[test]
+fn canvas_origin_rules_with_gpu_video() {
+    origin_rules("origen-gpu", None);
+}
+
+#[test]
+fn canvas_origin_rules_with_software_video() {
+    origin_rules("origen-medios", Some("sin-dxva"));
+}
+
+/// Aislamiento de los videos de la GPU: mientras una pagina reproduce un video que se decodifica
+/// en la GPU, otras paginas (de otro origen y del mismo origen en otra ventana) cuyo renderer
+/// pide fotogramas nombrando reproductores que no son suyos (los vecinos y numeros al azar), por
+/// `VideoTexture` y por `VideoPixels`, no obtienen nada y siempre reciben respuesta.
+#[test]
+fn other_pages_cannot_read_a_gpu_video() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let victim = video_page_server(quadrants_clip("victima"));
+    let other = video_page_server(Vec::new());
+    // La victima es tambien el control: su pagina sondea con la misma sonda y lee su propio video
+    // (asi la sonda detectaria una fuga); despues, las otras paginas no leen nada.
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{victim}/propio/sonda-video\nesperar_carga\nesperar_titulo sonda: 90\ntitulo titulos.txt\ngpu gpu.txt\n\
+         tecla ctrl+n\nesperar 1000\nventana 1\nnavegar http://127.0.0.1:{other}/sonda-video\nesperar_carga\nesperar_titulo sonda: 90\ntitulo titulos.txt\n\
+         ventana 0\ngpu gpu.txt\ntecla ctrl+n\nesperar 1000\nventana 2\nnavegar http://127.0.0.1:{victim}/sonda-video\nesperar_carga\nesperar_titulo sonda: 90\ntitulo titulos.txt\n\
+         ventana 0\ngpu gpu.txt\nsalir\n"
+    );
+    let env = vec![("RSM_PRUEBA_SONDA_VIDEO".into(), "1".into())];
+    let o = run_env("video-sonda", &s, None, false, env);
+    assert_eq!(o.code, 0);
+    let t = o.titles();
+    println!("{t:?}");
+    assert_eq!(t.len(), 3, "{t:?}");
+    let own: u32 = t[0].strip_prefix("sonda:").and_then(|x| x.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+    assert!(own >= 1 && t[0].ends_with(" 0 140"), "control (su propio video): {}", t[0]);
+    // 70 reproductores (del 0 al 64, que incluyen el de la victima, y cinco al azar) por 2 caminos:
+    // ninguno da pixeles y todos contestan.
+    assert_eq!(t[1], "sonda:0 0 140", "otro origen");
+    assert_eq!(t[2], "sonda:0 0 140", "mismo origen, otra ventana");
+    // El video de la victima seguia en la GPU mientras tanto (si no, la sonda no probaria nada).
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert!(gpu.contains("videos_gpu 1"), "{gpu}");
 }

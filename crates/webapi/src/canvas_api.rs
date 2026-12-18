@@ -57,10 +57,10 @@ impl Bitmap {
 #[derive(Clone, Debug)]
 pub struct ImageSource {
     pub bitmap: Bitmap,
-    /// URL de la que salio la imagen (tras redirecciones, si se conocen).
-    pub url: String,
-    /// Se pidio y se obtuvo con CORS (`crossorigin`).
-    pub cors: bool,
+    /// La pagina puede leer sus pixeles: la respuesta no fue opaca (propio origen tras todas
+    /// las redirecciones, `data:` o CORS superado). Lo decide quien la descargo, con el modo
+    /// con que se pidio, no con el atributo `crossorigin` de ahora.
+    pub clean: bool,
 }
 
 /// Orden de un trazado.

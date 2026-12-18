@@ -78,7 +78,10 @@ fn millones_de_nodos_hasta_el_limite() {
 
 #[test]
 fn gc_bajo_estres() {
-    let (mut w, _) = window();
+    // Con una recoleccion en cada punto seguro el script tarda segundos, y mas con la maquina
+    // cargada: el limite de tiempo por tarea no es lo que se prueba aqui (NORMAS, regla 9).
+    let opts = WindowOptions { url: "https://example.test/dir/page.html".into(), task_time_limit: Duration::from_secs(600), ..Default::default() };
+    let (mut w, _) = window_with("<!DOCTYPE html><html><head><title>prueba</title></head><body></body></html>", opts);
     w.runtime().set_gc_stress(true);
     check(
         &mut w,

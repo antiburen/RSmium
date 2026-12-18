@@ -83,6 +83,21 @@ impl Download<'_> {
         if !(200..300).contains(&head.status) {
             return Err((code, format!("estado {}", head.status)));
         }
+        // Opaca: algun salto fue a otro origen sin CORS (comparado con el origen real del
+        // documento, opaco incluido). La primera respuesta lo fija y se dice a la pagina antes
+        // que ningun fotograma; si un rango posterior cambia, se corta: mezclaria pixeles.
+        let opaque = matches!(head.response_type, rsm_net::ResponseType::Opaque | rsm_net::ResponseType::OpaqueRedirect);
+        {
+            let mut known = lock(&p.opaque);
+            match *known {
+                None => {
+                    *known = Some(opaque);
+                    p.tell(MediaEvent::Origin { opaque });
+                }
+                Some(o) if o != opaque => return Err((2, "la respuesta cambio de origen".into())),
+                Some(_) => {}
+            }
+        }
         // Los documentos opacos que nunca se entregan a una pagina tampoco se decodifican.
         if broker::filter_head(&head).1 {
             return Err((4, "respuesta bloqueada".into()));

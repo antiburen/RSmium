@@ -96,6 +96,23 @@ fn el_lienzo_se_pinta_en_la_pagina() {
     let _ = Color::BLACK;
 }
 
+/// La limpieza de una imagen la decide su descarga (modo con que se pidio y respuesta), no el
+/// atributo `crossorigin` que tenga al dibujarla.
+#[test]
+fn crossorigin_despues_de_cargar_no_limpia() {
+    let mut t = Test::scripted();
+    t.resource("https://otro.test/azul.png", "image/png", png(4, 4, [0, 0, 255, 255]));
+    t.resource("https://otro.test/cors.png", "image/png", png(4, 4, [0, 255, 0, 255]));
+    t.load("<!DOCTYPE html><img id=b src='https://otro.test/azul.png'><img id=k crossorigin src='https://otro.test/cors.png'><canvas id=c width=8 height=8></canvas><canvas id=d width=8 height=8></canvas>");
+    t.js("b.crossOrigin = 'anonymous';");
+    t.settle();
+    t.js("window.x = c.getContext('2d'); x.drawImage(b, 0, 0);");
+    assert_eq!(t.js("try { x.getImageData(0, 0, 1, 1); 'leido' } catch (e) { e.name }"), "SecurityError");
+    // Pedida con CORS desde el principio (y aceptada): se puede leer.
+    t.js("window.y = d.getContext('2d'); y.drawImage(k, 0, 0);");
+    assert_eq!(t.js("try { y.getImageData(0, 0, 1, 1).data[1] } catch (e) { e.name }"), "255");
+}
+
 #[test]
 fn imagenes_y_contaminacion() {
     let mut t = Test::scripted();

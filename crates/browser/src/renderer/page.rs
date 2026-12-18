@@ -217,6 +217,9 @@ impl e::ScriptServices for Services {
     fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
         Some(super::webgl::link()?.backend(self.gl.0, self.gl.1))
     }
+    fn video_frame(&mut self, player: u32) -> Option<(u32, u32, Vec<u8>)> {
+        super::webgl::link()?.video_pixels(self.gl.0, self.gl.1, player)
+    }
     fn webgl2_enabled(&mut self) -> bool {
         std::env::var_os(super::webgl::ENV_WEBGL2).is_some()
     }
@@ -734,6 +737,8 @@ fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
         E::Ended {} => U::State(S::Ended),
         E::Looped {} => U::State(S::Looped),
         E::Error { code, message } => U::State(S::Error { code, message }),
+        E::Origin { opaque } => U::Origin { opaque },
+        E::Decoder { gpu } => U::Decoder { gpu },
     })
 }
 
@@ -869,6 +874,21 @@ impl PageEngine for Engine {
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
+            // Solo pruebas: sonda de aislamiento de los videos (ver `webgl::ENV_PROBE`). No se
+            // compila en el binario normal.
+            #[cfg(feature = "pruebas")]
+            if response.url.ends_with("/sonda-video")
+                && std::env::var_os(super::webgl::ENV_PROBE).is_some()
+                && let Some(link) = super::webgl::link()
+            {
+                let page = host.page();
+                let control = response.url.contains("/propio/");
+                std::thread::spawn(move || {
+                    // Despues de que el documento ponga su propio titulo.
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    link.probe_foreign_videos(page, doc, control);
+                });
+            }
             s.out.clear();
             s.local.clear();
             (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);

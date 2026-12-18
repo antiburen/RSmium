@@ -162,8 +162,7 @@ canvas_api: GradientShape::Radial { x0: f32, y0: f32, r0: f32, x1: f32, y1: f32,
 canvas_api: GradientSpec.shape: GradientShape
 canvas_api: GradientSpec.stops: Vec<(f32, [u8; 4])>
 canvas_api: ImageSource.bitmap: Bitmap
-canvas_api: ImageSource.cors: bool
-canvas_api: ImageSource.url: String
+canvas_api: ImageSource.clean: bool
 canvas_api: PathVerb::Close
 canvas_api: PathVerb::Cubic
 canvas_api: PathVerb::Line
@@ -326,6 +325,7 @@ host: Host: fn text_changed(&mut self, doc: &Document, parent: NodeId)
 host: Host: fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>>
 host: Host: fn title_changed(&mut self, title: &str)
 host: Host: fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>
+host: Host: fn video_player(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32, u32)>
 host: Host: fn viewport(&mut self) -> Viewport
 host: Host: fn webgl2_enabled(&mut self) -> bool
 host: Host: fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>>
@@ -602,10 +602,12 @@ webgl: GlPixels.format: GlPixelFormat
 webgl: GlPixels.height: u32
 webgl: GlPixels.width: u32
 webgl: WebGlBackend: fn frame(&mut self) -> Option<GlPixels>
+webgl: WebGlBackend: fn peek_frame(&mut self) -> Option<GlPixels>
 webgl: WebGlBackend: fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>>
 webgl: WebGlBackend: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>
 webgl: WebGlBackend: fn reset(&mut self) -> bool
 webgl: WebGlBackend: fn submit(&mut self, cmds: &[u8]) -> bool
+webgl: WebGlBackend: fn video_copy(&mut self, _player: u32, _target: u32, _level: u32, _flip: bool) -> bool
 webgl: enum GlPixelFormat
 webgl: struct GlPixels
 webgl: struct RemoteGl
