@@ -934,8 +934,10 @@ impl Runtime {
         if self.heap.charge(n) { Ok(()) } else { Err(self.oom()) }
     }
     pub(crate) fn oom(&mut self) -> Value {
-        // Se deja margen para poder construir el propio error.
-        self.heap.bytes = self.heap.bytes.min(self.heap.limit);
+        // Se deja margen para poder construir el propio error subiendo el limite hasta lo usado
+        // (como mucho un 50 % sobre el configurado; `enter` lo repone), sin falsear la cuenta.
+        let cap = self.heap.base_limit + self.heap.base_limit / 2;
+        self.heap.limit = self.heap.limit.max(self.heap.bytes.min(cap));
         self.heap.gc_pending = true;
         self.err(ErrKind::Range, "Out of memory")
     }

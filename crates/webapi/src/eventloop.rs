@@ -470,7 +470,7 @@ fn window_post_message(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
             let items = cell.borrow_mut().take().unwrap_or_default();
             let g = rt.global_object();
             let src = source.as_ref().map_or(g, |s| s.get(rt));
-            let (d, ports) = crate::worker::deserialize_ports(cx, rt, items)?;
+            let (d, ports) = match crate::worker::deserialize_ports(cx, rt, items) { Ok(x) => x, Err(e) if cx.is_term(e) => return Err(e), Err(_) => return crate::events::fire(cx, rt, crate::events::Tgt::Window, "messageerror", false, false, true).map(|_| ()) };
             deliver_message_ports(cx, rt, g, d, &origin_s, src, &ports)
         }),
     );

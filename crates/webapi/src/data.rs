@@ -664,7 +664,8 @@ fn read_as(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
                 return Ok(());
             }
             reader_event(cx, rt, v, "loadstart", &b, 0)?;
-            let result = match how {
+            // Sin memoria para el resultado: estado final con el error, `error` y `loadend`.
+            let result: Res<Value> = (|| -> Res<Value> { Ok(match how {
                 0 => {
                     let label = enc.as_deref().unwrap_or("utf-8");
                     let e = rsm_html::encoding::Encoding::for_label(label.trim().as_bytes()).unwrap_or(rsm_html::encoding::Encoding::Utf8);
@@ -681,15 +682,16 @@ fn read_as(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
                     let u: Vec<u16> = b.bytes.iter().map(|&x| x as u16).collect();
                     rt.string_utf16(&u)?
                 }
-            };
+            }) })();
+            let (ev, slot, val) = match result { Ok(r) => ("load", "result", r), Err(e) if cx.is_term(e) => return Err(e), Err(e) => ("error", "error", e) };
             if let Some(d) = cx.obj_data(rt, v)
                 && let Some(ObjData::Reader(r)) = cx.s.borrow_mut().objs.get_mut(d)
             {
                 r.state = 2;
             }
-            cx.slot_set(rt, v, "result", result)?;
-            reader_event(cx, rt, v, "progress", &b, b.bytes.len())?;
-            reader_event(cx, rt, v, "load", &b, b.bytes.len())?;
+            cx.slot_set(rt, v, slot, val)?;
+            if ev == "load" { reader_event(cx, rt, v, "progress", &b, b.bytes.len())?; }
+            reader_event(cx, rt, v, ev, &b, b.bytes.len())?;
             reader_event(cx, rt, v, "loadend", &b, b.bytes.len())?;
             Ok(())
         }),

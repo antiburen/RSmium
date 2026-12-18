@@ -265,3 +265,16 @@ fn menores_liberan_lo_nuevo() {
     assert!(rt.memory_usage() < base + (16 << 20), "el heap crecio: {} -> {}", base, rt.memory_usage());
     assert_eq!(ev_in(&mut rt, "vivo.map(o => o.i).reduce((a, b) => a + b) + vivo[5].s"), "1999000v5");
 }
+
+/// Un error de memoria no rebaja la cuenta del heap por debajo de lo que de verdad se usa.
+#[test]
+fn sin_memoria_conserva_la_cuenta() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 8 << 20, ..Limits::default() });
+    let e = rt.eval("var a = []; for (;;) a.push({ x: [1, 2, 3] })", "m.js").unwrap_err();
+    assert_eq!(e.name, "RangeError");
+    let used = rt.memory_usage();
+    rt.collect_garbage();
+    // `a` sigue vivo: tras recolectar, la cuenta exacta no baja de la que habia al fallar.
+    assert!(rt.memory_usage() + (1 << 20) >= used, "{} -> {}", used, rt.memory_usage());
+    assert!(used > 8 << 20, "la cuenta quedo recortada al limite: {used}");
+}

@@ -301,9 +301,9 @@ pub(crate) fn run_intersection(cx: &Cx, rt: &mut Runtime) -> Res<()> {
             let q = cx.slot_get(rt, ov, "q")?;
             let mut all = if q.is_object() { list_from(cx, rt, q, 1 << 20)? } else { Vec::new() };
             all.extend(entries);
+            let a = array(rt, &all)?;
             let empty = array(rt, &[])?;
             cx.slot_set(rt, ov, "q", empty)?;
-            let a = array(rt, &all)?;
             let cb = cx.slot_get(rt, ov, "cb")?;
             cx.invoke(rt, cb, ov, &[a, ov])?;
         }

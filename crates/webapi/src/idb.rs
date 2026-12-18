@@ -348,7 +348,8 @@ fn drain_inner(cx: &Cx, rt: &mut Runtime) -> Res<()> {
             continue;
         }
         let Some(it) = cx.idb.inbox.borrow_mut().pop_front() else { break };
-        let v = from_item(cx, rt, &it)?;
+        // Sin memoria para la respuesta: su peticion recibe un error (R_ERROR) y no se queda sin resolver.
+        let v = match from_item(cx, rt, &it) { Err(e) if !cx.is_term(e) => from_item(cx, rt, &Item::List(vec![Item::Num(105.0), match &it { Item::List(l) => l.get(1).cloned().unwrap_or(Item::Null), _ => Item::Null }, Item::str("UnknownError"), Item::str("Out of memory")]))?, r => r? };
         if let Err(e) = call(cx, rt, recv, Value::UNDEFINED, &[v]) {
             if cx.is_term(e) {
                 return Err(e);

@@ -65,7 +65,11 @@ fn finished(w: &mut Window) -> bool {
 }
 
 fn run(src: &str) -> (String, Vec<String>) {
-    let (mut w, sh) = window_with("<!DOCTYPE html><body>", WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() });
+    run_with(src, WindowOptions { url: format!("{ORIGIN}/a.html"), ..Default::default() })
+}
+
+fn run_with(src: &str, opts: WindowOptions) -> (String, Vec<String>) {
+    let (mut w, sh) = window_with("<!DOCTYPE html><body>", opts);
     let mut br = Browser::new();
     js(&mut w, &format!("self.log = []; self.done = false; {ASSERT}\n(async () => {{ try {{ {src} }} catch (e) {{ log.push('EXC ' + e.name + ': ' + e.message); }} self.done = true; }})();"));
     pump(&mut w, &sh, &mut br, finished);
@@ -365,4 +369,28 @@ fn open_connections_block_back_forward_cache() {
     pump(&mut w, &sh, &mut br, finished);
     w.run_tasks(10);
     assert!(!w.blocks_back_forward_cache(), "sin conexiones");
+}
+
+/// Una respuesta que no cabe en el heap al reconstruirla: la peticion se rechaza con
+/// `UnknownError` en vez de quedarse pendiente.
+#[test]
+fn lectura_sin_memoria_rechaza_la_peticion() {
+    let opts = WindowOptions { url: format!("{ORIGIN}/a.html"), limits: rsm_js::Limits { heap_bytes: 32 << 20, ..Default::default() }, ..Default::default() };
+    let (log, _) = run_with(
+        &format!(
+            "{P}
+        const req = indexedDB.open('m');
+        req.onupgradeneeded = () => req.result.createObjectStore('s');
+        const db = await p(req);
+        self.big = 'x'.repeat(6 << 20);
+        const t = db.transaction('s', 'readwrite');
+        t.objectStore('s').put(big, 1);
+        await done(t);
+        // Lo vivo (la cadena y el valor guardado en forma serializada) mas la cadena leida
+        // (12 MiB en UTF-16) no caben en 32 MiB.
+        try {{ const v = await p(db.transaction('s').objectStore('s').get(1)); log.push('leida ' + v.length); }} catch (e) {{ log.push('rechazada ' + e.name); }}"
+        ),
+        opts,
+    );
+    assert_eq!(log, "rechazada UnknownError");
 }
