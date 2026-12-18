@@ -6,14 +6,13 @@ use crate::headers::Headers;
 use crate::request::{CredentialsMode, Destination, Method, Mode, ReferrerPolicy};
 use rsm_url::{Origin, Site, Url};
 
-/// Version mayor de Chrome que se anuncia. El resto de la cadena es fijo (UA reducido).
-pub const CHROME_MAJOR: u32 = 143;
+/// Version mayor de Chrome que se anuncia (la misma que ve `navigator`: [`rsm_url::ua`]).
+pub use rsm_url::ua::CHROME_MAJOR;
 
-/// User-Agent reducido de Chrome: sin version real del sistema ni datos de la maquina.
+/// User-Agent reducido de Chrome: sin version real del sistema ni datos de la maquina. Es el
+/// mismo que da `navigator.userAgent` ([`rsm_url::ua::USER_AGENT`]).
 pub fn default_user_agent() -> String {
-    format!(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_MAJOR}.0.0.0 Safari/537.36"
-    )
+    rsm_url::ua::USER_AGENT.to_string()
 }
 
 /// Longitud maxima del Referer completo; por encima se envia solo el origen (como Chromium).

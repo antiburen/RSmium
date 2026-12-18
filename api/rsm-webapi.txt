@@ -593,7 +593,7 @@ use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use scripts::ScriptOutcome
 use webgl::{GlPixelFormat, GlPixels, RemoteGl, WebGlBackend}
 use window::{ControlState, Window, WindowOptions}
-use window_api::{HARDWARE_CONCURRENCY, USER_AGENT}
+use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent}
 use worker::PageBudget
 use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
 webgl: GlPixelFormat::Raw(u8)
@@ -639,6 +639,10 @@ window: struct Window
 window: struct WindowOptions
 window_api: const HARDWARE_CONCURRENCY: u32
 window_api: const USER_AGENT: &str
+window_api: const WINDOW_CHROME_DEFAULT: bool
+window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>)
+window_api: fn set_realm_prelude(source: String)
+window_api: fn user_agent() -> &'static str
 worker: const MAX_WORKERS: usize
 worker: const WORKERS_TOTAL_HEAP_BYTES: usize
 worker: const WORKER_HEAP_BYTES: usize

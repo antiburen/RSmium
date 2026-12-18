@@ -45,6 +45,9 @@ fn antihuellas() {
         eq('CanvasRenderingContext2D' in window, false); eq('WebGLRenderingContext' in window, false); eq('Notification' in window, false);
         "#,
     );
+    // Sin que el proceso diga otra cosa: el agente generico y `window.chrome` segun su valor por defecto.
+    assert_eq!(js(&mut w, "navigator.userAgent"), USER_AGENT);
+    assert_eq!(js(&mut w, "'chrome' in window"), WINDOW_CHROME_DEFAULT.to_string());
 }
 
 /// apple.com/iphone se quedaba en blanco: sus scripts escuchan `screen.orientation`.

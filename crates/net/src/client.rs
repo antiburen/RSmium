@@ -37,6 +37,9 @@ pub struct Proxy {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub user_agent: String,
+    /// Valor de `Sec-CH-UA` (marcas). Con `Some`, las peticiones a URL confiables llevan las
+    /// Client Hints de baja entropia (`Sec-CH-UA`, `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`).
+    pub client_hints: Option<String>,
     pub accept_language: String,
     /// Sin escrituras en disco: cookies, HSTS y cache solo en memoria.
     pub incognito: bool,
@@ -73,6 +76,7 @@ impl Default for Config {
     fn default() -> Config {
         Config {
             user_agent: crate::policy::default_user_agent(),
+            client_hints: None,
             accept_language: "en-US,en;q=0.9".into(),
             incognito: false,
             profile_dir: None,

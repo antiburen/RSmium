@@ -10,6 +10,7 @@ Ninguna.
 - `Url`: analisis con todos los estados, setters de la interfaz URL, resolucion relativa, serializacion.
 - `Host`, `Origin`, `Site`, `psl`.
 - `UrlSearchParams`, `form_urlencoded`, `percent`.
+- `ua`: agente de usuario y version de Chrome que anuncian la red y `navigator` (una sola fuente).
 
 ## Invariantes de seguridad
 - La entrada es hostil: sin recursion ni reservas dictadas por la entrada.

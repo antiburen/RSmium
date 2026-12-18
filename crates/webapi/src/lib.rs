@@ -120,5 +120,5 @@ pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as id
 pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use scripts::ScriptOutcome;
 pub use window::{ControlState, Window, WindowOptions};
-pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT};
+pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent};
 pub use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES};
