@@ -102,6 +102,50 @@ fn io<T>(r: std::io::Result<T>) -> Result<T, Lost> {
     r.map_err(|e| Lost(format!("Direct3D: {e}")))
 }
 
+/// Texeles normalizados o reales de una lectura a RGBA en `f32`. `None`: formato sin conversion
+/// (enteros, profundidad).
+fn texels_to_rgba(f: Format, px: &[u8]) -> Option<Vec<[f32; 4]>> {
+    let n8 = |b: u8| b as f32 / 255.0;
+    let h = |i: usize| rsm_webgl::gl::formats2::f16_to_f32(u16::from_le_bytes([px[i], px[i + 1]]));
+    let f4 = |i: usize| f32::from_le_bytes([px[i], px[i + 1], px[i + 2], px[i + 3]]);
+    Some(match f {
+        Format::Rgba8 | Format::Srgb8A8 => px.as_chunks::<4>().0.iter().map(|c| [n8(c[0]), n8(c[1]), n8(c[2]), n8(c[3])]).collect(),
+        Format::Rgba16F => (0..px.len() / 8).map(|i| [h(i * 8), h(i * 8 + 2), h(i * 8 + 4), h(i * 8 + 6)]).collect(),
+        Format::Rgba32F => (0..px.len() / 16).map(|i| [f4(i * 16), f4(i * 16 + 4), f4(i * 16 + 8), f4(i * 16 + 12)]).collect(),
+        _ => return None,
+    })
+}
+
+/// Lo que ve el sombreador de un formato base a partir del color copiado.
+fn base_swizzle(base: u32, c: [f32; 4]) -> [f32; 4] {
+    match base {
+        LUMINANCE => [c[0], c[0], c[0], 1.0],
+        ALPHA => [0.0, 0.0, 0.0, c[3]],
+        LUMINANCE_ALPHA => [c[0], c[0], c[0], c[3]],
+        RGB => [c[0], c[1], c[2], 1.0],
+        rsm_webgl::gl::consts2::RED => [c[0], 0.0, 0.0, 1.0],
+        rsm_webgl::gl::consts2::RG => [c[0], c[1], 0.0, 1.0],
+        _ => c,
+    }
+}
+
+/// RGBA en `f32` al almacenamiento de una textura (8 bits normalizados o reales).
+fn rgba_to_storage(st: Storage, c: &[[f32; 4]]) -> Option<Vec<u8>> {
+    use rsm_webgl::gl::formats2::convert;
+    let u8s: Vec<u8> = c.iter().flat_map(|p| p.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)).collect();
+    if st == Storage::Rgba8 {
+        return Some(u8s);
+    }
+    let floats: Vec<u8> = c.iter().flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).collect();
+    let rgb: Vec<u8> = c.iter().flat_map(|p| p[..3].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).collect();
+    match st {
+        Storage::R8 | Storage::Rg8 | Storage::Srgb8A8 => convert(st, RGBA, UNSIGNED_BYTE, &u8s, c.len()),
+        Storage::R11G11B10F | Storage::Rgb9E5 => convert(st, RGB, FLOAT, &rgb, c.len()),
+        s if s.is_integer() || s.is_depth() => None,
+        _ => convert(st, RGBA, FLOAT, &floats, c.len()),
+    }
+}
+
 fn d3d_format(s: Storage) -> Format {
     match s {
         Storage::Rgba8 => Format::Rgba8,
@@ -636,22 +680,33 @@ impl Executor {
             return Ok(());
         }
         let Some((src_serial, src_level, src_layer)) = self.read_source() else { return Ok(()) };
+        // Formato base del nivel de destino (luminancia, alfa, RGB... se guardan ensanchados).
+        let base = self
+            .st
+            .textures
+            .values()
+            .find(|t| t.borrow().track.serial == serial)
+            .and_then(|t| t.borrow().levels.get(level as usize).and_then(|l| l[if face < 6 { face as usize } else { 0 }].or(l[0])).map(|l| l.format));
         let (dst, src) = (self.texs.get(&serial), self.texture_by_serial(src_serial));
         let (Some(dst), Some(src)) = (dst, src) else { return Ok(()) };
-        if level >= dst.levels || dst.storage != Storage::Rgba8 || src.desc().format != Format::Rgba8 {
+        if level >= dst.levels {
             return Ok(());
         }
-        let _ = io(self.dev.copy_region(
-            &dst.tex,
-            level,
-            if dst.cube || dst.layered { face } else { 0 },
-            (dx + x0 - x) as u32,
-            (dy + y0 - y) as u32,
-            src,
-            src_level,
-            src_layer,
-            [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32],
-        ));
+        let layer = if dst.cube || dst.layered { face } else { 0 };
+        let (dx, dy) = ((dx + x0 - x) as u32, (dy + y0 - y) as u32);
+        let rect = [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32];
+        let direct = dst.storage == Storage::Rgba8 && src.desc().format == Format::Rgba8 && matches!(base, Some(RGBA) | None);
+        if !direct {
+            // Por la CPU: se lee, se pasa a RGBA, se aplica el formato base y se guarda.
+            let Ok(px) = self.dev.read_texture(src, src_level, src_layer, rect) else { return Ok(()) };
+            let Some(rgba) = texels_to_rgba(src.desc().format, &px) else { return Ok(()) };
+            let rgba: Vec<[f32; 4]> = rgba.into_iter().map(|c| base_swizzle(base.unwrap_or(RGBA), c)).collect();
+            let Some(bytes) = rgba_to_storage(dst.storage, &rgba) else { return Ok(()) };
+            let pitch = rect[2] * dst.storage.bytes();
+            let _ = self.dev.write_texture(&dst.tex, level, layer, [dx, dy, rect[2], rect[3]], &bytes, pitch);
+            return Ok(());
+        }
+        let _ = io(self.dev.copy_region(&dst.tex, level, layer, dx, dy, src, src_level, src_layer, rect));
         Ok(())
     }
 

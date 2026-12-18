@@ -189,10 +189,19 @@ fn without_gpu_webgl_does_not_exist() {
         return;
     }
     let port = server();
-    let s = format!("navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\nsalir\n");
+    // Si falla, la consola dice en que estaba la pagina.
+    let s = format!(
+        "gpu t.txt\nnavegar http://127.0.0.1:{port}/\ngpu t.txt\nesperar_carga\ngpu t.txt\nesperar_titulo webgl: 60\ngpu t.txt\ntitulo titulos.txt\njs document.readyState + ' ' + document.title + ' ' + typeof WebGLRenderingContext\nesperar 500\nconsola consola.txt\nmemoria memoria.txt\ncapturar fallo.png\nsalir\n"
+    );
     let o = run("sin-gpu", &s, None, true);
+    let tiempos: Vec<String> =
+        std::fs::read_to_string(o.dir.join("t.txt")).unwrap_or_default().lines().filter(|l| l.starts_with("tiempo_ms")).map(str::to_string).collect();
     assert_eq!(o.code, 0);
-    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()]);
+    // Diagnostico de la inestabilidad (titulo por defecto tras 60 s): momentos de cada paso,
+    // estado de la pagina, renderers vivos y captura (queda en la carpeta si falla).
+    let consola = std::fs::read_to_string(o.dir.join("consola.txt")).unwrap_or_default();
+    let memoria = std::fs::read_to_string(o.dir.join("memoria.txt")).unwrap_or_default();
+    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()], "tiempos {tiempos:?}\nconsola: {consola}\nmemoria: {memoria}");
     // Proceso de GPU sin dispositivo (o en la lista de bloqueo): tampoco.
     let o = run("sin-dispositivo", &format!("esperar_gpu\n{s}"), Some("sin-gpu"), false);
     assert_eq!(o.code, 0);

@@ -201,6 +201,38 @@ fn same_image(a: &Attachment, b: &Attachment) -> bool {
 }
 
 /// Completitud de un framebuffer con las reglas de WebGL 2.
+/// ES 3.0 4.4.4: el nivel adjunto de una textura no inmutable tiene que estar en
+/// `[level_base, q]` y, si no es la base, la textura tiene que ser completa en mipmaps.
+fn level_attachable(t: &TextureObj, level: u32, face: usize) -> bool {
+    if t.immutable.is_some() {
+        return true;
+    }
+    let base = t.base_level;
+    let Some(b) = t.levels.get(base as usize).and_then(|l| l[face]) else { return level == base };
+    let three = t.target == Some(TEXTURE_3D);
+    let side = b.w.max(b.h).max(if three { b.d } else { 1 }).max(1);
+    let q = (31 - side.leading_zeros() + base).min(t.max_level);
+    if level < base || level > q {
+        return false;
+    }
+    if level == base {
+        return true;
+    }
+    let (mut w, mut h, mut d) = (b.w, b.h, b.d);
+    for lv in base..=q {
+        let ok = t.levels.get(lv as usize).and_then(|l| l[face]).is_some_and(|x| x.w == w && x.h == h && x.d == d && x.internal == b.internal);
+        if !ok {
+            return false;
+        }
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        if three {
+            d = (d / 2).max(1);
+        }
+    }
+    true
+}
+
 pub fn framebuffer_status_v2(fb: &FramebufferObj, exts: &Exts) -> u32 {
     let mut size: Option<(u32, u32)> = None;
     let mut samples: Option<u32> = None;
@@ -215,7 +247,7 @@ pub fn framebuffer_status_v2(fb: &FramebufferObj, exts: &Exts) -> u32 {
             let t = tex.borrow();
             let face = face_index(*target);
             let d = t.levels.get(*level as usize).and_then(|l| l[face]).map_or(0, |l| l.d);
-            if *layer >= d {
+            if *layer >= d || !level_attachable(&t, *level, face) {
                 return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
             }
         }
@@ -821,11 +853,15 @@ impl State {
                     check(*kind == 0, GlError::InvalidOperation)?;
                 }
             }
-            BlitFramebuffer { src: _, dst: _, mask, filter } => {
+            BlitFramebuffer { src, dst, mask, filter } => {
                 check(mask & !(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT | STENCIL_BUFFER_BIT) == 0, GlError::InvalidValue)?;
                 check(matches!(*filter, NEAREST | LINEAR), GlError::InvalidEnum)?;
+                // Anchos y altos que no caben en 32 bits con signo.
+                let fits = |a: i32, b: i32| (b as i64 - a as i64).abs() <= i32::MAX as i64;
+                check(fits(src[0], src[2]) && fits(src[1], src[3]) && fits(dst[0], dst[2]) && fits(dst[1], dst[3]), GlError::InvalidValue)?;
                 check(*filter == NEAREST || mask & (DEPTH_BUFFER_BIT | STENCIL_BUFFER_BIT) == 0, GlError::InvalidOperation)?;
                 check(self.fb_status() == FRAMEBUFFER_COMPLETE && self.read_fb_status() == FRAMEBUFFER_COMPLETE, GlError::InvalidFramebufferOperation)?;
+                self.check_blit_images(*src, *dst, *mask)?;
                 if mask & COLOR_BUFFER_BIT != 0
                     && let Some((rs, _)) = self.read_format()
                 {
@@ -1011,6 +1047,116 @@ impl State {
     }
 }
 
+/// Respuesta de `getFramebufferAttachmentParameter` (WebGL 2): numero, nada u objeto (por serie).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AttParam {
+    Num(f64),
+    Null,
+    Texture(u64),
+    Renderbuffer(u64),
+}
+
+impl State {
+    /// `getFramebufferAttachmentParameter` de WebGL 2 (ES 3.0 6.1.13), con el lienzo
+    /// (`BACK`, `DEPTH`, `STENCIL`) y `DEPTH_STENCIL_ATTACHMENT`.
+    pub fn attachment_parameter(&self, target: u32, att: u32, pname: u32) -> R<AttParam> {
+        let fb = match target {
+            FRAMEBUFFER | DRAW_FRAMEBUFFER => self.framebuffer.clone(),
+            READ_FRAMEBUFFER => self.read_framebuffer.clone(),
+            _ => return Err(GlError::InvalidEnum),
+        };
+        let Some(fb) = fb else {
+            // El lienzo: solo sus nombres.
+            let bits: [u32; 6] = match att {
+                BACK => [8, 8, 8, if self.attrs.alpha { 8 } else { 0 }, 0, 0],
+                DEPTH if self.attrs.depth => [0, 0, 0, 0, 24, 0],
+                STENCIL if self.attrs.stencil => [0, 0, 0, 0, 0, 8],
+                DEPTH | STENCIL => {
+                    return if pname == FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE { Ok(AttParam::Num(NONE as f64)) } else { Err(GlError::InvalidOperation) };
+                }
+                _ => return Err(GlError::InvalidEnum),
+            };
+            return Ok(AttParam::Num(match pname {
+                FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE => FRAMEBUFFER_DEFAULT as f64,
+                FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING => LINEAR as f64,
+                FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE if att == BACK => UNSIGNED_NORMALIZED as f64,
+                FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE if att == DEPTH => UNSIGNED_NORMALIZED as f64,
+                p if (FRAMEBUFFER_ATTACHMENT_RED_SIZE..=FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE).contains(&p) => {
+                    bits[(p - FRAMEBUFFER_ATTACHMENT_RED_SIZE) as usize] as f64
+                }
+                _ => return Err(GlError::InvalidEnum),
+            }));
+        };
+        let f = fb.borrow();
+        let same = |a: &Attachment, b: &Attachment| {
+            a.serial() == b.serial()
+                && matches!((a, b), (Attachment::Renderbuffer(_), Attachment::Renderbuffer(_)) | (Attachment::Texture { .. }, Attachment::Texture { .. }))
+        };
+        let a = match att {
+            DEPTH_ATTACHMENT => f.att[ATT_DEPTH_STENCIL].clone().or_else(|| f.att[ATT_DEPTH].clone()),
+            STENCIL_ATTACHMENT => f.att[ATT_DEPTH_STENCIL].clone().or_else(|| f.att[ATT_STENCIL].clone()),
+            DEPTH_STENCIL_ATTACHMENT => match (&f.att[ATT_DEPTH_STENCIL], &f.att[ATT_DEPTH], &f.att[ATT_STENCIL]) {
+                (Some(a), _, _) => Some(a.clone()),
+                (None, Some(d), Some(s)) if same(d, s) => Some(d.clone()),
+                (None, None, None) => None,
+                _ => return Err(GlError::InvalidOperation),
+            },
+            x if (COLOR_ATTACHMENT0..COLOR_ATTACHMENT0 + caps::MAX_COLOR_ATTACHMENTS).contains(&x) => f.att[(x - COLOR_ATTACHMENT0) as usize].clone(),
+            _ => return Err(GlError::InvalidEnum),
+        };
+        let Some(a) = a else {
+            return match pname {
+                FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE => Ok(AttParam::Num(NONE as f64)),
+                FRAMEBUFFER_ATTACHMENT_OBJECT_NAME => Ok(AttParam::Null),
+                _ => Err(GlError::InvalidOperation),
+            };
+        };
+        let (_, _, st, internal) = a.info().unwrap_or((0, 0, Storage::Rgba8, RGBA8));
+        let tex = match &a {
+            Attachment::Texture { level, target, layer, .. } => Some((*level, *target, *layer)),
+            Attachment::Renderbuffer(_) => None,
+        };
+        let sized = formats2::sized(internal).or_else(|| formats2::sized(if internal == RGB { RGB8 } else { RGBA8 }));
+        let bits = sized.map_or([8, 8, 8, 8, 0, 0], |s| s.bits);
+        Ok(match pname {
+            FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE => AttParam::Num(if matches!(a, Attachment::Texture { .. }) { TEXTURE } else { RENDERBUFFER } as f64),
+            FRAMEBUFFER_ATTACHMENT_OBJECT_NAME => match a {
+                Attachment::Texture { .. } => AttParam::Texture(a.serial()),
+                Attachment::Renderbuffer(_) => AttParam::Renderbuffer(a.serial()),
+            },
+            FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL | FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE | FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER if tex.is_some() => {
+                let (level, target, layer) = tex.unwrap_or_default();
+                let cube = (TEXTURE_CUBE_MAP_POSITIVE_X..=TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(&target);
+                AttParam::Num(match pname {
+                    FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL => level,
+                    FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER => layer,
+                    _ => target * cube as u32,
+                } as f64)
+            }
+            FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING => AttParam::Num(if st == Storage::Srgb8A8 { SRGB } else { LINEAR } as f64),
+            FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE => {
+                check(att != DEPTH_STENCIL_ATTACHMENT, GlError::InvalidOperation)?;
+                let ty = match storage_class(st) {
+                    Class::Int => INT,
+                    Class::Uint => UNSIGNED_INT,
+                    Class::Float => FLOAT,
+                    Class::Depth if matches!(st, Storage::Depth32F | Storage::Depth32FStencil8) && att != STENCIL_ATTACHMENT => FLOAT,
+                    Class::Depth if att == STENCIL_ATTACHMENT => UNSIGNED_INT,
+                    _ if matches!(st, Storage::R8Snorm | Storage::Rg8Snorm | Storage::Rgba8Snorm) => SIGNED_NORMALIZED,
+                    _ => UNSIGNED_NORMALIZED,
+                };
+                AttParam::Num(ty as f64)
+            }
+            p if (FRAMEBUFFER_ATTACHMENT_RED_SIZE..=FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE).contains(&p) => {
+                // De un adjunto de profundidad y plantilla, cada uno da lo suyo.
+                let i = (p - FRAMEBUFFER_ATTACHMENT_RED_SIZE) as usize;
+                AttParam::Num(if matches!((att, i), (DEPTH_ATTACHMENT, 5) | (STENCIL_ATTACHMENT, 4)) { 0.0 } else { bits[i] as f64 })
+            }
+            _ => return Err(GlError::InvalidEnum),
+        })
+    }
+}
+
 /// Fija un adjunto. En WebGL 2 `DEPTH_STENCIL_ATTACHMENT` es la profundidad y la plantilla a la vez.
 fn set_attachment_v2(fb: &mut FramebufferObj, slot: usize, a: Option<Attachment>) {
     if slot == ATT_DEPTH_STENCIL {
@@ -1023,6 +1169,79 @@ fn set_attachment_v2(fb: &mut FramebufferObj, slot: usize, a: Option<Attachment>
 }
 
 impl State {
+    /// `blitFramebuffer`: origen y destino no pueden ser la misma imagen, y con multimuestreo los
+    /// rectangulos y los formatos tienen que coincidir (el destino no puede tenerlo).
+    fn check_blit_images(&self, src: [i32; 4], dst: [i32; 4], mask: u32) -> R<()> {
+        let same = |a: &Attachment, b: &Attachment| match (a, b) {
+            (Attachment::Texture { tex: t1, target: g1, level: l1, layer: y1 }, Attachment::Texture { tex: t2, target: g2, level: l2, layer: y2 }) => {
+                Rc::ptr_eq(t1, t2) && g1 == g2 && l1 == l2 && y1 == y2
+            }
+            (Attachment::Renderbuffer(a), Attachment::Renderbuffer(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        };
+        let depth = |f: &FramebufferObj| f.att[ATT_DEPTH_STENCIL].clone().or_else(|| f.att[ATT_DEPTH].clone());
+        let stencil = |f: &FramebufferObj| f.att[ATT_DEPTH_STENCIL].clone().or_else(|| f.att[ATT_STENCIL].clone());
+        // Imagen de color de lectura y de cada destino de dibujo (`None`: el lienzo).
+        let (read_att, read_samples) = match &self.read_framebuffer {
+            None => (None, 0),
+            Some(r) => {
+                let r = r.borrow();
+                let a = self.fb_read_index(&r).and_then(|i| r.att.get(i).cloned().flatten());
+                let s = a.as_ref().map_or(0, attachment_samples);
+                (a, s)
+            }
+        };
+        match (&self.read_framebuffer, &self.framebuffer) {
+            (None, None) => return Err(GlError::InvalidOperation),
+            (Some(r), Some(d)) => {
+                let (r, d) = (r.borrow(), d.borrow());
+                if mask & COLOR_BUFFER_BIT != 0
+                    && let Some(ra) = &read_att
+                {
+                    for db in d.draw_buffers.iter().filter(|x| **x != NONE) {
+                        if let Some(da) = &d.att[(*db - COLOR_ATTACHMENT0) as usize] {
+                            check(!same(ra, da), GlError::InvalidOperation)?;
+                        }
+                    }
+                }
+                if mask & DEPTH_BUFFER_BIT != 0
+                    && let (Some(a), Some(b)) = (depth(&r), depth(&d))
+                {
+                    check(!same(&a, &b), GlError::InvalidOperation)?;
+                }
+                if mask & STENCIL_BUFFER_BIT != 0
+                    && let (Some(a), Some(b)) = (stencil(&r), stencil(&d))
+                {
+                    check(!same(&a, &b), GlError::InvalidOperation)?;
+                }
+            }
+            _ => {}
+        }
+        // Destino con multimuestreo: no (el lienzo no lo tiene: `antialias` no se admite).
+        if let Some(d) = &self.framebuffer {
+            check(d.borrow().att.iter().flatten().all(|a| attachment_samples(a) == 0), GlError::InvalidOperation)?;
+        }
+        if read_samples > 0 {
+            check(src == dst, GlError::InvalidOperation)?;
+            if mask & COLOR_BUFFER_BIT != 0 {
+                let ri = read_att.as_ref().and_then(|a| a.info()).map(|i| i.3);
+                let draw_formats: Vec<u32> = match &self.framebuffer {
+                    None => vec![if self.attrs.alpha { RGBA8 } else { RGB8 }],
+                    Some(d) => {
+                        let d = d.borrow();
+                        d.draw_buffers
+                            .iter()
+                            .filter(|x| **x != NONE)
+                            .filter_map(|x| d.att[(*x - COLOR_ATTACHMENT0) as usize].as_ref().and_then(|a| a.info()).map(|i| i.3))
+                            .collect()
+                    }
+                };
+                check(draw_formats.iter().all(|f| Some(*f) == ri), GlError::InvalidOperation)?;
+            }
+        }
+        Ok(())
+    }
+
     /// El buffer esta en un enlace no de retroalimentacion (los genericos salvo el de
     /// `TRANSFORM_FEEDBACK_BUFFER`, la matriz de vertices actual y los bloques de uniformes).
     fn non_tf_bound(&self, b: &Shared<BufferObj>) -> bool {
@@ -1152,6 +1371,89 @@ impl State {
         }
     }
 
+    /// `copyTex[Sub]Image*` de WebGL 2 (ES 3.0 3.8.5): el formato de destino tiene que ser
+    /// compatible con el de lectura (enteros con enteros del mismo signo, reales con reales, sRGB
+    /// con sRGB, sin componentes que el origen no tenga) y no puede leerse la misma imagen.
+    pub(super) fn check_copy_v2(&self, internal: u32, dst: Storage, unsized_dst: bool, tex: &Shared<TextureObj>, level: u32, target: u32) -> R<()> {
+        check(self.read_fb_status() == FRAMEBUFFER_COMPLETE, GlError::InvalidFramebufferOperation)?;
+        let (src, alpha) = self.read_format().ok_or(GlError::InvalidOperation)?;
+        let src_internal = match &self.read_framebuffer {
+            None => {
+                if alpha {
+                    RGBA8
+                } else {
+                    RGB8
+                }
+            }
+            Some(fb) => {
+                let f = fb.borrow();
+                let i = self.fb_read_index(&f).ok_or(GlError::InvalidOperation)?;
+                f.att[i].as_ref().and_then(|a| a.info()).map(|x| x.3).ok_or(GlError::InvalidOperation)?
+            }
+        };
+        let (sc, dc) = (storage_class(src), storage_class(dst));
+        check(sc != Class::Depth && dc != Class::Depth, GlError::InvalidOperation)?;
+        let ints = |c: Class| matches!(c, Class::Int | Class::Uint);
+        check(ints(sc) == ints(dc) && (!ints(sc) || sc == dc), GlError::InvalidOperation)?;
+        check((sc == Class::Float) == (dc == Class::Float), GlError::InvalidOperation)?;
+        check((src == Storage::Srgb8A8) == (dst == Storage::Srgb8A8), GlError::InvalidOperation)?;
+        // Los formatos sin tamano necesitan un origen de 8 bits normalizado.
+        check(!unsized_dst || src == Storage::Rgba8, GlError::InvalidOperation)?;
+        let base = |f: u32| formats2::sized(f).map_or(f, |s| s.format);
+        let comps = |b: u32| -> (u32, bool) {
+            match b {
+                RED | RED_INTEGER | LUMINANCE => (1, false),
+                RG | RG_INTEGER => (2, false),
+                RGB | RGB_INTEGER => (3, false),
+                ALPHA => (0, true),
+                LUMINANCE_ALPHA => (1, true),
+                _ => (4, true),
+            }
+        };
+        let (s_n, s_a) = comps(base(src_internal));
+        let (d_n, d_a) = comps(base(internal));
+        check(d_n.min(3) <= s_n.min(3) && (!d_a || (s_a && alpha)), GlError::InvalidOperation)?;
+        // Con tamano: cada componente del destino con los mismos bits que en el origen.
+        if !unsized_dst && let (Some(d), Some(s)) = (formats2::sized(internal), formats2::sized(src_internal)) {
+            check((0..4).all(|k| d.bits[k] == 0 || d.bits[k] == s.bits[k]), GlError::InvalidOperation)?;
+        }
+        if let Some(fb) = &self.read_framebuffer {
+            let f = fb.borrow();
+            if let Some(Attachment::Texture { tex: t, target: tt, level: l, .. }) = self.fb_read_index(&f).and_then(|i| f.att[i].as_ref()) {
+                check(!(Rc::ptr_eq(t, tex) && *l == level && *tt == target), GlError::InvalidOperation)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Un dibujo que muestrea `t` por la unidad `unit` lee el nivel `level` (lazo con el destino).
+    /// En WebGL 1 cualquier nivel cuenta; en WebGL 2, solo los de `[level_base, q]` (o la base sin
+    /// mipmaps) de una textura completa (ES 3.0, 3.8.10 y 4.4.3).
+    pub(super) fn samples_level(&self, t: &TextureObj, unit: usize, s: crate::glsl::ir::SamplerTy, level: u32) -> bool {
+        if !self.exts.webgl2 {
+            return true;
+        }
+        if !self.texture_usable(t, unit, s) {
+            return false;
+        }
+        let min_f = match self.v2.unit_samplers.get(unit).cloned().flatten() {
+            Some(x) => x.borrow().min_filter,
+            None => t.min_filter,
+        };
+        let (base, max) = match t.immutable {
+            Some(n) => {
+                let b = t.base_level.min(n.saturating_sub(1));
+                (b, t.max_level.max(b).min(n.saturating_sub(1)))
+            }
+            None => (t.base_level, t.max_level),
+        };
+        let Some(b) = t.levels.get(base as usize).and_then(|l| l[0]) else { return false };
+        let side = b.w.max(b.h).max(if t.target == Some(TEXTURE_3D) { b.d } else { 1 }).max(1);
+        let q = (31 - side.leading_zeros() + base).min(max);
+        let mips = !matches!(min_f, NEAREST | LINEAR);
+        level >= base && level <= if mips { q } else { base }
+    }
+
     /// La unidad `unit` puede muestrear `t` con el muestreador `s` del sombreador (WebGL 2): textura
     /// completa con los filtros efectivos (los del objeto muestreador si hay) y del tipo que espera.
     pub fn texture_usable(&self, t: &TextureObj, unit: usize, s: crate::glsl::ir::SamplerTy) -> bool {
@@ -1163,13 +1465,18 @@ impl State {
             }
             None => (t.min_filter, t.mag_filter, t.compare_mode),
         };
-        let Some(b) = t.levels.get(t.base_level as usize).and_then(|l| l[0]) else { return false };
+        // Con almacenamiento inmutable la base se ajusta a sus niveles; si no, base > max es incompleta.
+        let base_level = match t.immutable {
+            Some(n) => t.base_level.min(n.saturating_sub(1)),
+            None if t.base_level > t.max_level => return false,
+            None => t.base_level,
+        };
+        let Some(b) = t.levels.get(base_level as usize).and_then(|l| l[0]) else { return false };
         if b.w == 0 || b.h == 0 || b.d == 0 {
             return false;
         }
         let faces = t.faces();
-        if faces == 6
-            && !(b.w == b.h && (0..6).all(|f| t.levels[t.base_level as usize][f].is_some_and(|x| x.w == b.w && x.h == b.h && x.internal == b.internal)))
+        if faces == 6 && !(b.w == b.h && (0..6).all(|f| t.levels[base_level as usize][f].is_some_and(|x| x.w == b.w && x.h == b.h && x.internal == b.internal)))
         {
             return false;
         }
@@ -1177,7 +1484,7 @@ impl State {
         if mip && t.immutable.is_none() {
             let three = t.target == Some(TEXTURE_3D);
             let top = t.max_level.min(t.levels.len().saturating_sub(1) as u32);
-            let mut lv = t.base_level;
+            let mut lv = base_level;
             let (mut w, mut h, mut d) = (b.w, b.h, b.d);
             loop {
                 let ok = (0..faces)

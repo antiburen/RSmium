@@ -1353,7 +1353,10 @@ impl Device {
         }
         let (_, f, _) = d.format.dxgi();
         // Dimensiones: TEXTURE2D 4, TEXTURE2DARRAY 5, TEXTURE2DMS 6, TEXTURE3D 8, TEXTURECUBE 9.
-        let vd = if d.cube {
+        // Un cubo entero no se puede muestrear: se ve como matriz de 6 caras y se lee con `Load`.
+        let vd = if d.cube && d.format.is_integer() {
+            VIEW_DESC { Format: f, ViewDimension: 5, u: [0, d.levels, 0, 6] }
+        } else if d.cube {
             VIEW_DESC { Format: f, ViewDimension: 9, u: [0, d.levels, 0, 0] }
         } else if d.three_d {
             VIEW_DESC { Format: f, ViewDimension: 8, u: [0, d.levels, 0, 0] }

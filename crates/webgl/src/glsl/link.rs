@@ -645,6 +645,18 @@ pub fn link_tf(vs: Rc<Shader>, fs: Rc<Shader>, bindings: &[(String, u32)], tf_na
         Kind::Mat(c, _) => c as u32,
         _ => 1,
     };
+    // GLSL ES 3.00 (12.46): tampoco pueden compartir posicion los declarados que no se usan.
+    if vs.version == Version::Es300 {
+        let mut all = [false; caps::MAX_VERTEX_ATTRIBS as usize];
+        for (_, v) in vs.vars_with(Storage::Attribute) {
+            let Some(loc) = v.location.or_else(|| bindings.iter().find(|b| *b.0 == *v.name).map(|b| b.1)) else { continue };
+            for l in loc..(loc + span(v.ty)).min(caps::MAX_VERTEX_ATTRIBS) {
+                if std::mem::replace(&mut all[l as usize], true) {
+                    return err(format!("Attribute '{}' aliases another attribute", v.name));
+                }
+            }
+        }
+    }
     let mut pending = Vec::new();
     for (id, v) in &active {
         let fixed = v.location.or_else(|| bindings.iter().find(|b| *b.0 == *v.name).map(|b| b.1));

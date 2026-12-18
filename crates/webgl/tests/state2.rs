@@ -386,3 +386,62 @@ fn transform_feedback_objects_and_shared_buffers() {
     assert!(s.v2.tf.borrow().bindings[0].is_none(), "se vuelve al de por defecto");
     assert_eq!(err(&mut s, Cmd::V2(Cmd2::BindTransformFeedback(5))), GlError::InvalidOperation);
 }
+
+/// Framebuffer con una textura RGBA8 de 4x4 en el color 0.
+fn fb_with_texture(s: &mut State, fb: u32, tex: u32, internal: u32) {
+    ok(s, Cmd::CreateTexture(tex));
+    ok(s, Cmd::BindTexture(TEXTURE_2D, tex));
+    let (format, ty) = if internal == RGBA8UI { (RGBA_INTEGER, UNSIGNED_BYTE) } else { (RGBA, UNSIGNED_BYTE) };
+    ok(s, Cmd::TexImage2D { target: TEXTURE_2D, level: 0, internal, width: 4, height: 4, format, ty, data: None });
+    ok(s, Cmd::CreateFramebuffer(fb));
+    ok(s, Cmd::BindFramebuffer(FRAMEBUFFER, fb));
+    ok(s, Cmd::FramebufferTexture2D { target: FRAMEBUFFER, attachment: COLOR_ATTACHMENT0, textarget: TEXTURE_2D, tex, level: 0 });
+}
+
+#[test]
+fn copy_tex_image_formats_and_blit_rules() {
+    let mut s = v2();
+    fb_with_texture(&mut s, 1, 1, RGBA8);
+    ok(&mut s, Cmd::CreateTexture(2));
+    ok(&mut s, Cmd::BindTexture(TEXTURE_2D, 2));
+    let copy = |internal| Cmd::CopyTexImage2D { target: TEXTURE_2D, level: 0, internal, x: 0, y: 0, width: 3, height: 3 };
+    // Con tamano y sin potencia de dos; R8 toma el rojo de RGBA8.
+    ok(&mut s, copy(R8));
+    ok(&mut s, copy(LUMINANCE));
+    // Componentes de otro tamano, enteros desde normalizados o sRGB desde lineal: no.
+    assert_eq!(err(&mut s, copy(RGB565)), GlError::InvalidOperation);
+    assert_eq!(err(&mut s, copy(RGBA8UI)), GlError::InvalidOperation);
+    assert_eq!(err(&mut s, copy(SRGB8_ALPHA8)), GlError::InvalidOperation);
+    // Origen y destino de un blit en la misma imagen (o los dos en el lienzo): no.
+    let blit = Cmd2::BlitFramebuffer { src: [0, 0, 2, 2], dst: [2, 2, 4, 4], mask: COLOR_BUFFER_BIT, filter: NEAREST };
+    assert_eq!(err(&mut s, Cmd::V2(blit.clone())), GlError::InvalidOperation);
+    ok(&mut s, Cmd::BindFramebuffer(FRAMEBUFFER, 0));
+    assert_eq!(err(&mut s, Cmd::V2(blit.clone())), GlError::InvalidOperation);
+    // Anchos que no caben en 32 bits.
+    let huge = Cmd2::BlitFramebuffer { src: [-1, 0, i32::MAX, 2], dst: [0, 0, 2, 2], mask: COLOR_BUFFER_BIT, filter: NEAREST };
+    assert_eq!(err(&mut s, Cmd::V2(huge)), GlError::InvalidValue);
+}
+
+#[test]
+fn attachment_parameters_v2() {
+    use rsm_webgl::gl::AttParam;
+    let mut s = v2();
+    // Lienzo: `BACK` si, `COLOR_ATTACHMENT0` no.
+    assert_eq!(s.attachment_parameter(FRAMEBUFFER, BACK, FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE), Ok(AttParam::Num(FRAMEBUFFER_DEFAULT as f64)));
+    assert_eq!(s.attachment_parameter(FRAMEBUFFER, COLOR_ATTACHMENT0, FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE), Err(GlError::InvalidEnum));
+    fb_with_texture(&mut s, 1, 1, RGBA8);
+    assert!(matches!(s.attachment_parameter(FRAMEBUFFER, COLOR_ATTACHMENT0, FRAMEBUFFER_ATTACHMENT_OBJECT_NAME), Ok(AttParam::Texture(_))));
+    assert_eq!(s.attachment_parameter(FRAMEBUFFER, COLOR_ATTACHMENT0, FRAMEBUFFER_ATTACHMENT_RED_SIZE), Ok(AttParam::Num(8.0)));
+    assert_eq!(s.attachment_parameter(FRAMEBUFFER, COLOR_ATTACHMENT0, FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE), Ok(AttParam::Num(UNSIGNED_NORMALIZED as f64)));
+    // Sin adjunto: tipo NONE, nombre nulo, lo demas INVALID_OPERATION.
+    assert_eq!(s.attachment_parameter(FRAMEBUFFER, COLOR_ATTACHMENT1, FRAMEBUFFER_ATTACHMENT_OBJECT_NAME), Ok(AttParam::Null));
+    assert_eq!(s.attachment_parameter(FRAMEBUFFER, COLOR_ATTACHMENT1, FRAMEBUFFER_ATTACHMENT_RED_SIZE), Err(GlError::InvalidOperation));
+    // Profundidad y plantilla en un mismo renderbuffer, adjuntos por separado: tambien cuenta.
+    ok(&mut s, Cmd::CreateRenderbuffer(5));
+    ok(&mut s, Cmd::BindRenderbuffer(RENDERBUFFER, 5));
+    ok(&mut s, Cmd::RenderbufferStorage { target: RENDERBUFFER, internal: DEPTH24_STENCIL8, width: 4, height: 4 });
+    ok(&mut s, Cmd::FramebufferRenderbuffer { target: FRAMEBUFFER, attachment: DEPTH_ATTACHMENT, rbtarget: RENDERBUFFER, rb: 5 });
+    ok(&mut s, Cmd::FramebufferRenderbuffer { target: FRAMEBUFFER, attachment: STENCIL_ATTACHMENT, rbtarget: RENDERBUFFER, rb: 5 });
+    assert!(matches!(s.attachment_parameter(FRAMEBUFFER, DEPTH_STENCIL_ATTACHMENT, FRAMEBUFFER_ATTACHMENT_OBJECT_NAME), Ok(AttParam::Renderbuffer(_))));
+    assert_eq!(s.attachment_parameter(FRAMEBUFFER, DEPTH_STENCIL_ATTACHMENT, FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE), Err(GlError::InvalidOperation));
+}

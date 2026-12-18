@@ -190,7 +190,8 @@ pub(crate) fn has_fresh_frames(cx: &Cx) -> bool {
 /// Tamano de un `<canvas>` segun sus atributos.
 fn element_size(cx: &Cx, n: NodeId) -> (u32, u32) {
     let d = cx.doc();
-    let dim = |a: &str, def: u32| d.attr(n, a).and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v >= 0).map_or(def, |v| v.min(u32::MAX as i64) as u32);
+    // Reglas de HTML para enteros no negativos: `64px` es 64.
+    let dim = |a: &str, def: u32| d.attr(n, a).and_then(crate::elements::parse_int).filter(|v| *v >= 0).map_or(def, |v| v.min(u32::MAX as i64) as u32);
     (dim("width", 300), dim("height", 150))
 }
 

@@ -1430,7 +1430,15 @@ fn get_vertex_attrib(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let v = vao.borrow();
         let a = &v.attribs[i as usize];
         match p {
-            CURRENT_VERTEX_ATTRIB => Out::F32(g.st.generic[i as usize].to_vec()),
+            // En WebGL 2 los valores de `vertexAttribI4*` se devuelven con su tipo (bits tal cual).
+            CURRENT_VERTEX_ATTRIB => {
+                let v = g.st.generic[i as usize];
+                match g.st.v2.generic_kind[i as usize] {
+                    rsm_webgl::glsl::ir::Scalar::Int if g.st.exts.webgl2 => Out::I32(v.iter().map(|f| f.to_bits() as i32).collect()),
+                    rsm_webgl::glsl::ir::Scalar::Uint if g.st.exts.webgl2 => Out::U32(v.iter().map(|f| f.to_bits()).collect()),
+                    _ => Out::F32(v.to_vec()),
+                }
+            }
             VERTEX_ATTRIB_ARRAY_ENABLED => Out::Bool(a.enabled),
             VERTEX_ATTRIB_ARRAY_SIZE => Out::Num(a.size as f64),
             VERTEX_ATTRIB_ARRAY_STRIDE => Out::Num(a.stride as f64),
@@ -1602,6 +1610,26 @@ fn attachment_param(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let o = with(cx, d, |g| {
         if g.lost {
             return Out::Null;
+        }
+        if g.st.exts.webgl2 {
+            let r = g.st.attachment_parameter(target, att, p);
+            let by = |kind: GlKind, s: u64| {
+                let id = match kind {
+                    GlKind::Texture => g.st.textures.iter().find(|(_, t)| t.borrow().track.serial == s).map(|x| *x.0),
+                    _ => g.st.renderbuffers.iter().find(|(_, t)| t.borrow().track.serial == s).map(|x| *x.0),
+                };
+                id.map_or(Out::Null, |i| Out::Obj(kind, i))
+            };
+            return match r {
+                Ok(gl::AttParam::Num(v)) => Out::Num(v),
+                Ok(gl::AttParam::Null) => Out::Null,
+                Ok(gl::AttParam::Texture(s)) => by(GlKind::Texture, s),
+                Ok(gl::AttParam::Renderbuffer(s)) => by(GlKind::Renderbuffer, s),
+                Err(e) => {
+                    g.set_error(e);
+                    Out::Null
+                }
+            };
         }
         if target != FRAMEBUFFER {
             g.set_error(GlError::InvalidEnum);

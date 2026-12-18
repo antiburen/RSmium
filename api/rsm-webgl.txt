@@ -46,6 +46,7 @@ Shader:: fn type_name(&self, t: Ty) -> String
 Shader:: fn var(&self, id: VarId) -> &Var
 Shader:: fn vars_with(&self, s: Storage) -> impl Iterator<Item = (VarId, &Var)>
 State:: fn apply(&mut self, c: &Cmd) -> R<Option<DrawInfo>>
+State:: fn attachment_parameter(&self, target: u32, att: u32, pname: u32) -> R<AttParam>
 State:: fn bound_buffer_v2(&self, target: u32) -> R<Shared<BufferObj>>
 State:: fn check_read_pixels(&self, w: i32, h: i32, format: u32, ty: u32) -> R<()>
 State:: fn current_linked(&self) -> Option<Rc<RefCell<LinkedProgram>>>
@@ -323,6 +324,10 @@ gl::remote: enum Request
 gl::remote: fn command_messages(stream: &[u8]) -> Vec<Vec<u8>>
 gl::remote: fn rows_per_message(w: u32, format: PixelFormat) -> u32
 gl::remote: struct Assembler
+gl::state2: AttParam::Null
+gl::state2: AttParam::Num(f64)
+gl::state2: AttParam::Renderbuffer(u64)
+gl::state2: AttParam::Texture(u64)
 gl::state2: IndexedBinding.buffer: Shared<BufferObj>
 gl::state2: IndexedBinding.offset: u64
 gl::state2: IndexedBinding.size: Option<u64>
@@ -349,6 +354,7 @@ gl::state2: TfObj.bindings: Vec<Option<IndexedBinding>>, pub active: bool, pub p
 gl::state2: V2State.samplers: HashMap<u32, Shared<SamplerObj>>, pub unit_samplers: Vec<Option<Shared<SamplerObj>>>, pub bound: HashMap<u32, Shared<BufferObj>>, pub uniform_bindings: Vec<Option<IndexedBinding>>, pub tfs: HashMap<u32, Shared<TfObj>>, pub default_tf: Shared<TfObj>, pub tf: Shared<TfObj>, pub pixel_store: HashMap<u32, i32>, pub generic_kind: [Scalar; caps::MAX_VERTEX_ATTRIBS as usize], pub queries: HashMap<u32, Shared<QueryObj>>, pub active_queries: HashMap<u32, Shared<QueryObj>>,
 gl::state2: const MAX_TRANSFORM_FEEDBACK_BINDINGS: u32
 gl::state2: const UNIFORM_BUFFER_OFFSET_ALIGNMENT: u32
+gl::state2: enum AttParam
 gl::state2: fn color_renderable(internal: u32, storage: Storage, exts: &Exts) -> bool
 gl::state2: fn framebuffer_status_v2(fb: &FramebufferObj, exts: &Exts) -> u32
 gl::state2: fn generic_buffer_target(t: u32) -> bool
