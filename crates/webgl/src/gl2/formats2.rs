@@ -2,10 +2,10 @@
 //! sus combinaciones de formato y tipo, en que se guardan en la GPU y la conversion de los datos
 //! de la pagina a ese almacenamiento.
 
-use super::GlError;
-use super::consts::*;
-use super::consts2::*;
-use super::formats::{self, Storage};
+use crate::gl::GlError;
+use crate::gl::consts::*;
+use crate::gl::consts2::*;
+use crate::gl::formats::{self, Storage};
 
 /// Tipo de los valores de un formato.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

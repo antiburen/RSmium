@@ -275,3 +275,29 @@ fn mirar_body_no_consume_la_respuesta() {
     js(&mut w, "1");
     assert_eq!(js(&mut w, "log.sort().join('|')"), "bloqueado:TypeError|leido:false|texto:hola mundo:true|usado:false:function");
 }
+
+/// Regresion: `new Response(readableStream)` (lo que hace el cargador de archivos de three.js
+/// para medir el progreso) lee el flujo; antes el cuerpo era el texto "[object ReadableStream]".
+#[test]
+fn response_from_readable_stream() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        r#"
+        window.out = [];
+        fetch('modelo.glb').then(r => {
+          const reader = r.body.getReader();
+          const s = new ReadableStream({ start(c) { (function pump() { reader.read().then(({ done, value }) => { if (done) { c.close(); return; } c.enqueue(value); pump(); }); })(); } });
+          return new Response(s);
+        }).then(r => r.arrayBuffer()).then(b => { const u = new Uint8Array(b); out.push(u.length + ':' + u[0] + ',' + u[255]); });
+        const u = new Uint8Array([1, 2, 3]);
+        new Response(new ReadableStream({ start(c) { c.enqueue(u); c.close(); } })).text().then(t => out.push('texto:' + t.length));
+        "#,
+    );
+    let id = sh.fetches.borrow()[0].0;
+    let bytes: Vec<u8> = (0..=255u8).collect();
+    respond(&mut w, id, 200, "model/gltf-binary", &bytes);
+    w.run_tasks(20);
+    js(&mut w, "1");
+    assert_eq!(js(&mut w, "out.sort().join('|')"), "256:0,255|texto:3");
+}

@@ -128,6 +128,82 @@ caps: const MAX_VERTEX_UNIFORM_VECTORS: u32
 caps: const MAX_VIEWPORT_DIMS: [u32; 2]
 caps: const MIN_PROGRAM_TEXEL_OFFSET: i32
 caps: const SUBPIXEL_BITS: u32
+gl2::cmd2: Cmd2::TexImage3D { target: u32, level: i32, internal: u32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Option<Vec<u8>> }, TexSubImage3D { target: u32, level: i32, x: i32, y: i32, z: i32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Vec<u8> }, TexStorage { target: u32, levels: i32, internal: u32, width: i32, height: i32, depth: i32 }, CopyTexSubImage3D { target: u32, level: i32, xoff: i32, yoff: i32, zoff: i32, x: i32, y: i32, width: i32, height: i32 }, CreateSampler(u32), DeleteSampler(u32), BindSampler(u32, u32), SamplerParameterI { sampler: u32, pname: u32, value: i32 }, SamplerParameterF { sampler: u32, pname: u32, value: f32 }, BindBufferRange { target: u32, index: u32, buffer: u32, offset: i64, size: i64 }, UniformBlockBinding { program: u32, block: u32, binding: u32 }, CopyBufferSubData { read: u32, write: u32, read_offset: i64, write_offset: i64, size: i64 }, VertexAttribIPointer { index: u32, size: i32, ty: u32, stride: i32, offset: i64 }, VertexAttribI { index: u32, v: [u32; 4], signed: bool }, ClearBuffer { buffer: u32, drawbuffer: i32, kind: u8, v: [u32; 4] }, BlitFramebuffer { src: [i32; 4], dst: [i32; 4], mask: u32, filter: u32 }, RenderbufferStorageMultisample { target: u32, samples: i32, internal: u32, width: i32, height: i32 }, FramebufferTextureLayer { target: u32, attachment: u32, tex: u32, level: i32, layer: i32 }, ReadBuffer(u32), CreateQuery(u32), DeleteQuery(u32), BeginQuery(u32, u32), EndQuery(u32), CreateTransformFeedback(u32), DeleteTransformFeedback(u32), BindTransformFeedback(u32), TransformFeedbackVaryings { program: u32, names: Vec<String>, separate: bool }, BeginTransformFeedback(u32), EndTransformFeedback, PauseTransformFeedback, ResumeTransformFeedback,
+gl2::cmd2: const MAX_TF_NAMES: usize
+gl2::cmd2: enum Cmd2
+gl2::consts2: const TIMEOUT_IGNORED_JS: f64
+gl2::formats2: Class::Depth
+gl2::formats2: Class::Float
+gl2::formats2: Class::Int
+gl2::formats2: Class::Norm
+gl2::formats2: Class::Uint
+gl2::formats2: Render::Float
+gl2::formats2: Render::No
+gl2::formats2: Render::Yes
+gl2::formats2: Sized.bits: [u8; 6]
+gl2::formats2: Sized.class: Class
+gl2::formats2: Sized.filter: bool
+gl2::formats2: Sized.format: u32
+gl2::formats2: Sized.internal: u32
+gl2::formats2: Sized.render: Render
+gl2::formats2: Sized.storage: Storage
+gl2::formats2: Sized.types: &'static [u32]
+gl2::formats2: const SIZED: &[Sized]
+gl2::formats2: enum Class
+gl2::formats2: enum Render
+gl2::formats2: fn check_v2(internal: u32, format: u32, ty: u32) -> Result<Sized, GlError>
+gl2::formats2: fn components(format: u32) -> Option<u32>
+gl2::formats2: fn convert(st: Storage, format: u32, ty: u32, data: &[u8], n: usize) -> Option<Vec<u8>>
+gl2::formats2: fn f16_to_f32(h: u16) -> f32
+gl2::formats2: fn f32_to_f16(v: f32) -> u16
+gl2::formats2: fn image_bytes(format: u32, ty: u32, n: u64) -> Option<usize>
+gl2::formats2: fn known_format(f: u32) -> bool
+gl2::formats2: fn known_type(t: u32) -> bool
+gl2::formats2: fn sized(internal: u32) -> Option<&'static Sized>
+gl2::formats2: fn texel_bytes(format: u32, ty: u32) -> Option<u32>
+gl2::formats2: fn unsized_info(format: u32, ty: u32) -> Option<Sized>
+gl2::formats2: struct Sized
+gl2::state2: AttParam::Null
+gl2::state2: AttParam::Num(f64)
+gl2::state2: AttParam::Renderbuffer(u64)
+gl2::state2: AttParam::Texture(u64)
+gl2::state2: IndexedBinding.buffer: Shared<BufferObj>
+gl2::state2: IndexedBinding.offset: u64
+gl2::state2: IndexedBinding.size: Option<u64>
+gl2::state2: QueryObj.active: bool
+gl2::state2: QueryObj.any_drawn: bool
+gl2::state2: QueryObj.prims: u64
+gl2::state2: QueryObj.target: Option<u32>
+gl2::state2: QueryObj.track: Track
+gl2::state2: SamplerObj.compare_func: u32
+gl2::state2: SamplerObj.compare_mode: u32
+gl2::state2: SamplerObj.mag_filter: u32
+gl2::state2: SamplerObj.max_lod: f32
+gl2::state2: SamplerObj.min_filter: u32
+gl2::state2: SamplerObj.min_lod: f32
+gl2::state2: SamplerObj.track: Track
+gl2::state2: SamplerObj.version: u64
+gl2::state2: SamplerObj.wrap_r: u32
+gl2::state2: SamplerObj.wrap_s: u32
+gl2::state2: SamplerObj.wrap_t: u32
+gl2::state2: TfDraw.offsets: [u64; 4]
+gl2::state2: TfDraw.slots: u8
+gl2::state2: TfDraw.vertices: u64
+gl2::state2: TfObj.bindings: Vec<Option<IndexedBinding>>, pub active: bool, pub paused: bool, pub mode: u32, pub program: Option<Shared<ProgramObj>>, pub linked: Option<Rc<RefCell<LinkedProgram>>>, pub written: [u64; 4],
+gl2::state2: V2State.samplers: HashMap<u32, Shared<SamplerObj>>, pub unit_samplers: Vec<Option<Shared<SamplerObj>>>, pub bound: HashMap<u32, Shared<BufferObj>>, pub uniform_bindings: Vec<Option<IndexedBinding>>, pub tfs: HashMap<u32, Shared<TfObj>>, pub default_tf: Shared<TfObj>, pub tf: Shared<TfObj>, pub pixel_store: HashMap<u32, i32>, pub generic_kind: [Scalar; caps::MAX_VERTEX_ATTRIBS as usize], pub queries: HashMap<u32, Shared<QueryObj>>, pub active_queries: HashMap<u32, Shared<QueryObj>>,
+gl2::state2: const MAX_TRANSFORM_FEEDBACK_BINDINGS: u32
+gl2::state2: const UNIFORM_BUFFER_OFFSET_ALIGNMENT: u32
+gl2::state2: enum AttParam
+gl2::state2: fn color_renderable(internal: u32, storage: Storage, exts: &Exts) -> bool
+gl2::state2: fn framebuffer_status_v2(fb: &FramebufferObj, exts: &Exts) -> u32
+gl2::state2: fn generic_buffer_target(t: u32) -> bool
+gl2::state2: fn storage_class(st: Storage) -> Class
+gl2::state2: struct IndexedBinding
+gl2::state2: struct QueryObj
+gl2::state2: struct SamplerObj
+gl2::state2: struct TfDraw
+gl2::state2: struct TfObj
+gl2::state2: struct V2State
 gl: Exts.anisotropic: bool
 gl: Exts.blend_minmax: bool
 gl: Exts.color_buffer_float2: bool
@@ -159,11 +235,9 @@ gl: enum GlError
 gl: struct Exts
 gl: use cmd2::Cmd2
 gl: use cmd::{Attrs, Cmd, Malformed, Reader, UKind, decode_all}
-gl: use state2::*
+gl: use crate::gl2::state2::*
+gl: use crate::gl2::{cmd2, consts2, formats2}
 gl: use state::*
-gl::cmd2: Cmd2::TexImage3D { target: u32, level: i32, internal: u32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Option<Vec<u8>> }, TexSubImage3D { target: u32, level: i32, x: i32, y: i32, z: i32, width: i32, height: i32, depth: i32, format: u32, ty: u32, data: Vec<u8> }, TexStorage { target: u32, levels: i32, internal: u32, width: i32, height: i32, depth: i32 }, CopyTexSubImage3D { target: u32, level: i32, xoff: i32, yoff: i32, zoff: i32, x: i32, y: i32, width: i32, height: i32 }, CreateSampler(u32), DeleteSampler(u32), BindSampler(u32, u32), SamplerParameterI { sampler: u32, pname: u32, value: i32 }, SamplerParameterF { sampler: u32, pname: u32, value: f32 }, BindBufferRange { target: u32, index: u32, buffer: u32, offset: i64, size: i64 }, UniformBlockBinding { program: u32, block: u32, binding: u32 }, CopyBufferSubData { read: u32, write: u32, read_offset: i64, write_offset: i64, size: i64 }, VertexAttribIPointer { index: u32, size: i32, ty: u32, stride: i32, offset: i64 }, VertexAttribI { index: u32, v: [u32; 4], signed: bool }, ClearBuffer { buffer: u32, drawbuffer: i32, kind: u8, v: [u32; 4] }, BlitFramebuffer { src: [i32; 4], dst: [i32; 4], mask: u32, filter: u32 }, RenderbufferStorageMultisample { target: u32, samples: i32, internal: u32, width: i32, height: i32 }, FramebufferTextureLayer { target: u32, attachment: u32, tex: u32, level: i32, layer: i32 }, ReadBuffer(u32), CreateQuery(u32), DeleteQuery(u32), BeginQuery(u32, u32), EndQuery(u32), CreateTransformFeedback(u32), DeleteTransformFeedback(u32), BindTransformFeedback(u32), TransformFeedbackVaryings { program: u32, names: Vec<String>, separate: bool }, BeginTransformFeedback(u32), EndTransformFeedback, PauseTransformFeedback, ResumeTransformFeedback,
-gl::cmd2: const MAX_TF_NAMES: usize
-gl::cmd2: enum Cmd2
 gl::cmd: Attrs.alpha: bool
 gl::cmd: Attrs.antialias: bool
 gl::cmd: Attrs.depth: bool
@@ -192,7 +266,6 @@ gl::cmd: fn decode_all(b: &[u8]) -> Result<Vec<Cmd>, Malformed>
 gl::cmd: struct Attrs
 gl::cmd: struct Malformed
 gl::cmd: struct Reader<'a>
-gl::consts2: const TIMEOUT_IGNORED_JS: f64
 gl::consts: const COMPRESSED_RGBA_S3TC_DXT1_EXT: u32
 gl::consts: const COMPRESSED_RGBA_S3TC_DXT3_EXT: u32
 gl::consts: const COMPRESSED_RGBA_S3TC_DXT5_EXT: u32
@@ -214,37 +287,6 @@ gl::consts: const UNSIGNED_INT_24_8_WEBGL: u32
 gl::consts: const UNSIGNED_NORMALIZED_EXT: u32
 gl::consts: const VERTEX_ARRAY_BINDING_OES: u32
 gl::consts: const VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE: u32
-gl::formats2: Class::Depth
-gl::formats2: Class::Float
-gl::formats2: Class::Int
-gl::formats2: Class::Norm
-gl::formats2: Class::Uint
-gl::formats2: Render::Float
-gl::formats2: Render::No
-gl::formats2: Render::Yes
-gl::formats2: Sized.bits: [u8; 6]
-gl::formats2: Sized.class: Class
-gl::formats2: Sized.filter: bool
-gl::formats2: Sized.format: u32
-gl::formats2: Sized.internal: u32
-gl::formats2: Sized.render: Render
-gl::formats2: Sized.storage: Storage
-gl::formats2: Sized.types: &'static [u32]
-gl::formats2: const SIZED: &[Sized]
-gl::formats2: enum Class
-gl::formats2: enum Render
-gl::formats2: fn check_v2(internal: u32, format: u32, ty: u32) -> Result<Sized, GlError>
-gl::formats2: fn components(format: u32) -> Option<u32>
-gl::formats2: fn convert(st: Storage, format: u32, ty: u32, data: &[u8], n: usize) -> Option<Vec<u8>>
-gl::formats2: fn f16_to_f32(h: u16) -> f32
-gl::formats2: fn f32_to_f16(v: f32) -> u16
-gl::formats2: fn image_bytes(format: u32, ty: u32, n: u64) -> Option<usize>
-gl::formats2: fn known_format(f: u32) -> bool
-gl::formats2: fn known_type(t: u32) -> bool
-gl::formats2: fn sized(internal: u32) -> Option<&'static Sized>
-gl::formats2: fn texel_bytes(format: u32, ty: u32) -> Option<u32>
-gl::formats2: fn unsized_info(format: u32, ty: u32) -> Option<Sized>
-gl::formats2: struct Sized
 gl::formats: Storage::Depth16
 gl::formats: Storage::Depth24Stencil8
 gl::formats: Storage::Depth32F
@@ -324,47 +366,6 @@ gl::remote: enum Request
 gl::remote: fn command_messages(stream: &[u8]) -> Vec<Vec<u8>>
 gl::remote: fn rows_per_message(w: u32, format: PixelFormat) -> u32
 gl::remote: struct Assembler
-gl::state2: AttParam::Null
-gl::state2: AttParam::Num(f64)
-gl::state2: AttParam::Renderbuffer(u64)
-gl::state2: AttParam::Texture(u64)
-gl::state2: IndexedBinding.buffer: Shared<BufferObj>
-gl::state2: IndexedBinding.offset: u64
-gl::state2: IndexedBinding.size: Option<u64>
-gl::state2: QueryObj.active: bool
-gl::state2: QueryObj.any_drawn: bool
-gl::state2: QueryObj.prims: u64
-gl::state2: QueryObj.target: Option<u32>
-gl::state2: QueryObj.track: Track
-gl::state2: SamplerObj.compare_func: u32
-gl::state2: SamplerObj.compare_mode: u32
-gl::state2: SamplerObj.mag_filter: u32
-gl::state2: SamplerObj.max_lod: f32
-gl::state2: SamplerObj.min_filter: u32
-gl::state2: SamplerObj.min_lod: f32
-gl::state2: SamplerObj.track: Track
-gl::state2: SamplerObj.version: u64
-gl::state2: SamplerObj.wrap_r: u32
-gl::state2: SamplerObj.wrap_s: u32
-gl::state2: SamplerObj.wrap_t: u32
-gl::state2: TfDraw.offsets: [u64; 4]
-gl::state2: TfDraw.slots: u8
-gl::state2: TfDraw.vertices: u64
-gl::state2: TfObj.bindings: Vec<Option<IndexedBinding>>, pub active: bool, pub paused: bool, pub mode: u32, pub program: Option<Shared<ProgramObj>>, pub linked: Option<Rc<RefCell<LinkedProgram>>>, pub written: [u64; 4],
-gl::state2: V2State.samplers: HashMap<u32, Shared<SamplerObj>>, pub unit_samplers: Vec<Option<Shared<SamplerObj>>>, pub bound: HashMap<u32, Shared<BufferObj>>, pub uniform_bindings: Vec<Option<IndexedBinding>>, pub tfs: HashMap<u32, Shared<TfObj>>, pub default_tf: Shared<TfObj>, pub tf: Shared<TfObj>, pub pixel_store: HashMap<u32, i32>, pub generic_kind: [Scalar; caps::MAX_VERTEX_ATTRIBS as usize], pub queries: HashMap<u32, Shared<QueryObj>>, pub active_queries: HashMap<u32, Shared<QueryObj>>,
-gl::state2: const MAX_TRANSFORM_FEEDBACK_BINDINGS: u32
-gl::state2: const UNIFORM_BUFFER_OFFSET_ALIGNMENT: u32
-gl::state2: enum AttParam
-gl::state2: fn color_renderable(internal: u32, storage: Storage, exts: &Exts) -> bool
-gl::state2: fn framebuffer_status_v2(fb: &FramebufferObj, exts: &Exts) -> u32
-gl::state2: fn generic_buffer_target(t: u32) -> bool
-gl::state2: fn storage_class(st: Storage) -> Class
-gl::state2: struct IndexedBinding
-gl::state2: struct QueryObj
-gl::state2: struct SamplerObj
-gl::state2: struct TfDraw
-gl::state2: struct TfObj
-gl::state2: struct V2State
 gl::state: Attachment::Renderbuffer(Shared<RenderbufferObj>)
 gl::state: Attachment::Texture { tex: Shared<TextureObj>, target: u32, level: u32, layer: u32 }
 gl::state: AttribState.buffer: Option<Shared<BufferObj>>, pub divisor: u32, pub integer: bool,
@@ -392,7 +393,7 @@ gl::state: Caps.sample_coverage: bool
 gl::state: Caps.scissor_test: bool
 gl::state: Caps.stencil_test: bool
 gl::state: DrawInfo.instances: u32
-gl::state: DrawInfo.tf: Option<super::state2::TfDraw>
+gl::state: DrawInfo.tf: Option<crate::gl2::state2::TfDraw>
 gl::state: DrawInfo.vertices: Option<(u32, u32)>
 gl::state: FramebufferObj.att: [Option<Attachment>; 11]
 gl::state: FramebufferObj.draw_buffers: [u32; 8]
@@ -424,7 +425,7 @@ gl::state: ShaderObj.source: String
 gl::state: ShaderObj.track: Track
 gl::state: ShaderObj.ty: u32
 gl::state: State.attrs: Attrs
-gl::state: State.buffers: HashMap<u32, Shared<BufferObj>>, pub textures: HashMap<u32, Shared<TextureObj>>, pub renderbuffers: HashMap<u32, Shared<RenderbufferObj>>, pub framebuffers: HashMap<u32, Shared<FramebufferObj>>, pub shaders: HashMap<u32, Shared<ShaderObj>>, pub programs: HashMap<u32, Shared<ProgramObj>>, pub vaos: HashMap<u32, Shared<VaoObj>>, pub array_buffer: Option<Shared<BufferObj>>, pub default_vao: Shared<VaoObj>, pub vao: Option<Shared<VaoObj>>, pub active_unit: u32, pub units: Vec<[Option<Shared<TextureObj>>; 4]>, pub renderbuffer: Option<Shared<RenderbufferObj>>, pub framebuffer: Option<Shared<FramebufferObj>>, pub read_framebuffer: Option<Shared<FramebufferObj>>, pub program: Option<Shared<ProgramObj>>, pub generic: [[f32; 4]; caps::MAX_VERTEX_ATTRIBS as usize], pub caps: Caps, pub blend_color: [f32; 4], pub blend_eq: [u32; 2], pub blend_func: [u32; 4], pub color_mask: [bool; 4], pub clear_color: [f32; 4], pub clear_depth: f32, pub clear_stencil: i32, pub cull_face: u32, pub front_face: u32, pub depth_func: u32, pub depth_mask: bool, pub depth_range: [f32; 2], pub stencil: [StencilFace; 2], pub line_width: f32, pub polygon_offset: [f32; 2], pub sample_coverage: (f32, bool), pub scissor: [i32; 4], pub viewport: [i32; 4], pub hint_mipmap: u32, pub hint_derivative: u32, pub pack_alignment: i32, pub unpack_alignment: i32, pub unpack_flip_y: bool, pub unpack_premultiply: bool, pub unpack_colorspace: u32, pub default_draw_buffer: u32, pub read_buffer: u32, pub v2: super::state2::V2State, serial: u64, freed: Rc<RefCell<Vec<u64>>>, pub bytes: u64,
+gl::state: State.buffers: HashMap<u32, Shared<BufferObj>>, pub textures: HashMap<u32, Shared<TextureObj>>, pub renderbuffers: HashMap<u32, Shared<RenderbufferObj>>, pub framebuffers: HashMap<u32, Shared<FramebufferObj>>, pub shaders: HashMap<u32, Shared<ShaderObj>>, pub programs: HashMap<u32, Shared<ProgramObj>>, pub vaos: HashMap<u32, Shared<VaoObj>>, pub array_buffer: Option<Shared<BufferObj>>, pub default_vao: Shared<VaoObj>, pub vao: Option<Shared<VaoObj>>, pub active_unit: u32, pub units: Vec<[Option<Shared<TextureObj>>; 4]>, pub renderbuffer: Option<Shared<RenderbufferObj>>, pub framebuffer: Option<Shared<FramebufferObj>>, pub read_framebuffer: Option<Shared<FramebufferObj>>, pub program: Option<Shared<ProgramObj>>, pub generic: [[f32; 4]; caps::MAX_VERTEX_ATTRIBS as usize], pub caps: Caps, pub blend_color: [f32; 4], pub blend_eq: [u32; 2], pub blend_func: [u32; 4], pub color_mask: [bool; 4], pub clear_color: [f32; 4], pub clear_depth: f32, pub clear_stencil: i32, pub cull_face: u32, pub front_face: u32, pub depth_func: u32, pub depth_mask: bool, pub depth_range: [f32; 2], pub stencil: [StencilFace; 2], pub line_width: f32, pub polygon_offset: [f32; 2], pub sample_coverage: (f32, bool), pub scissor: [i32; 4], pub viewport: [i32; 4], pub hint_mipmap: u32, pub hint_derivative: u32, pub pack_alignment: i32, pub unpack_alignment: i32, pub unpack_flip_y: bool, pub unpack_premultiply: bool, pub unpack_colorspace: u32, pub default_draw_buffer: u32, pub read_buffer: u32, pub v2: crate::gl2::state2::V2State, serial: u64, freed: Rc<RefCell<Vec<u64>>>, pub bytes: u64,
 gl::state: State.exts: Exts
 gl::state: State.height: u32
 gl::state: State.initialized: bool
@@ -811,12 +812,13 @@ impl std::fmt::Display for LinkError
 impl<'a> Reader<'a>
 mod caps
 mod gl
+mod gl2
+mod gl2::cmd2
+mod gl2::consts2
+mod gl2::formats2
 mod gl::cmd
-mod gl::cmd2
 mod gl::consts
-mod gl::consts2
 mod gl::formats
-mod gl::formats2
 mod gl::remote
 mod glsl
 mod glsl::hlsl

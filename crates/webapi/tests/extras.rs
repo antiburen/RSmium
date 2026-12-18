@@ -240,3 +240,10 @@ fn la_entrada_de_navegacion_tiene_los_tiempos_de_recurso() {
         "#,
     );
 }
+
+/// `document.queryCommandSupported` existe y no admite ninguna orden (sin `execCommand`).
+#[test]
+fn query_command_supported() {
+    let (mut w, _) = window();
+    assert_eq!(js(&mut w, "[typeof document.queryCommandSupported, document.queryCommandSupported('copy')].join()"), "function,false");
+}

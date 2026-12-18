@@ -1,7 +1,7 @@
-//! Ordenes propias de WebGL 2. Van dentro de [`super::Cmd::V2`] (codigo 77 y un segundo byte
+//! Ordenes propias de WebGL 2. Van dentro de [`crate::gl::Cmd::V2`] (codigo 77 y un segundo byte
 //! con la orden), con el mismo formato y las mismas comprobaciones de forma que las de WebGL 1.
 
-use super::cmd::{MAX_PAYLOAD, Malformed, Reader, W};
+use crate::gl::cmd::{MAX_PAYLOAD, Malformed, Reader, W};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd2 {
@@ -152,7 +152,7 @@ fn rd(r: &mut Reader, k: usize) -> Result<Vec<u32>, Malformed> {
 }
 
 impl Cmd2 {
-    pub(super) fn encode(&self, w: &mut W) {
+    pub(crate) fn encode(&self, w: &mut W) {
         use Cmd2::*;
         let u = |w: &mut W, op: u8, v: &[u32]| {
             w.u8(op);
@@ -236,7 +236,7 @@ impl Cmd2 {
         }
     }
 
-    pub(super) fn decode(r: &mut Reader) -> Result<Cmd2, Malformed> {
+    pub(crate) fn decode(r: &mut Reader) -> Result<Cmd2, Malformed> {
         use Cmd2::*;
         let op = r.u8()?;
         Ok(match op {

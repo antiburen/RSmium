@@ -139,6 +139,8 @@ fn run_env(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool, render
         webgl2: tag == "three" && std::env::var_os("WEBGL_THREE_WEBGL2").is_some(),
         incognito: tag.contains("incognito"),
         renderer_env,
+        // `fallo-lanzamiento-<n>`: los primeros n lanzamientos de renderer fallan.
+        renderer_launch_failures: tag.strip_prefix("fallo-lanzamiento-").and_then(|n| n.parse().ok()).unwrap_or(0),
         urls: vec!["rsm://ajustes/".into()],
         ..Options::default()
     };
@@ -189,19 +191,10 @@ fn without_gpu_webgl_does_not_exist() {
         return;
     }
     let port = server();
-    // Si falla, la consola dice en que estaba la pagina.
-    let s = format!(
-        "gpu t.txt\nnavegar http://127.0.0.1:{port}/\ngpu t.txt\nesperar_carga\ngpu t.txt\nesperar_titulo webgl: 60\ngpu t.txt\ntitulo titulos.txt\njs document.readyState + ' ' + document.title + ' ' + typeof WebGLRenderingContext\nesperar 500\nconsola consola.txt\nmemoria memoria.txt\ncapturar fallo.png\nsalir\n"
-    );
+    let s = format!("navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\nsalir\n");
     let o = run("sin-gpu", &s, None, true);
-    let tiempos: Vec<String> =
-        std::fs::read_to_string(o.dir.join("t.txt")).unwrap_or_default().lines().filter(|l| l.starts_with("tiempo_ms")).map(str::to_string).collect();
     assert_eq!(o.code, 0);
-    // Diagnostico de la inestabilidad (titulo por defecto tras 60 s): momentos de cada paso,
-    // estado de la pagina, renderers vivos y captura (queda en la carpeta si falla).
-    let consola = std::fs::read_to_string(o.dir.join("consola.txt")).unwrap_or_default();
-    let memoria = std::fs::read_to_string(o.dir.join("memoria.txt")).unwrap_or_default();
-    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()], "tiempos {tiempos:?}\nconsola: {consola}\nmemoria: {memoria}");
+    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()]);
     // Proceso de GPU sin dispositivo (o en la lista de bloqueo): tampoco.
     let o = run("sin-dispositivo", &format!("esperar_gpu\n{s}"), Some("sin-gpu"), false);
     assert_eq!(o.code, 0);
@@ -828,4 +821,27 @@ fn other_pages_cannot_read_a_gpu_video() {
     // El video de la victima seguia en la GPU mientras tanto (si no, la sonda no probaria nada).
     let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
     assert!(gpu.contains("videos_gpu 1"), "{gpu}");
+}
+
+/// Regresion (la inestabilidad de `without_gpu_webgl_does_not_exist` bajo carga): si lanzar el
+/// renderer falla con un error que el aislamiento no reconoce como pasajero, se reintenta; y si
+/// falla siempre, la pestana muestra la pagina de error con titulo y recargar la recupera.
+#[test]
+fn renderer_launch_failures_are_retried_and_recoverable() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server();
+    let s = format!("navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\nsalir\n");
+    // Dos fallos: los reintentos los cubren.
+    let o = run("fallo-lanzamiento-2", &s, None, true);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()]);
+    // Todos los intentos fallan: pagina de error con su titulo; al recargar, ya arranca.
+    let s = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo ¡Vaya 60\ntitulo titulos.txt\ntecla f5\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\nsalir\n"
+    );
+    let o = run("fallo-lanzamiento-4", &s, None, true);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec![rsmium::strings::CRASH_TITLE.to_string(), "webgl:sin-interfaz".to_string()]);
 }

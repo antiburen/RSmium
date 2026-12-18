@@ -96,6 +96,9 @@ pub struct Options {
     pub webgl2: bool,
     /// Pruebas: variables de entorno de mas para los renderers.
     pub renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    /// Pruebas (con la caracteristica `pruebas`): los primeros lanzamientos de renderers que
+    /// fallan con un error que el aislamiento no reconoce como pasajero.
+    pub renderer_launch_failures: u32,
 }
 
 /// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
@@ -282,6 +285,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         // El formulario local de las pruebas va por http://127.0.0.1.
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
+        launch_failures: opts.renderer_launch_failures,
         launch_env: {
             let mut env = opts.renderer_env.clone();
             if opts.webgl2 {
@@ -947,7 +951,10 @@ impl App {
             self.s.procs.close_page(p);
         }
         let dangerous = matches!(kind, ErrorKind::Cert { .. });
-        tab.commit_entry(Entry { url, title: String::new(), favicon: None, post: false, doc: None }, tr, false);
+        // Un renderer que se cayo o no pudo arrancar deja su propio titulo en la pestana (las
+        // demas paginas de error muestran el sitio, como en Chrome).
+        let title = if matches!(kind, ErrorKind::Crashed(_)) { crate::strings::CRASH_TITLE.to_string() } else { String::new() };
+        tab.commit_entry(Entry { url, title, favicon: None, post: false, doc: None }, tr, false);
         tab.view = View::Error(kind);
         tab.security = if dangerous { Security::Dangerous } else { Security::None };
         tab.loading = false;
