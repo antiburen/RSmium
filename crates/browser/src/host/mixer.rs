@@ -323,6 +323,8 @@ pub struct Meter {
     pub device_energy: f64,
     pub samples: u64,
     pub device_open: bool,
+    /// Contadores del bucle del reproductor ([`rsm_media::shared::Control::stats`]).
+    pub stats: [u32; rsm_media::shared::STATS],
 }
 
 pub struct Mixer {
@@ -438,6 +440,7 @@ impl Mixer {
             device_energy: v.device_energy,
             samples: v.total_samples,
             device_open: matches!(v.sink, Sink::Device(_)),
+            stats: v.control.stats(),
         })
     }
 }

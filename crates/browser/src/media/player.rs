@@ -388,6 +388,10 @@ impl Player {
                 (false, true) => self.idle_time().min(DECODER_WAIT),
                 (false, false) => self.idle_time(),
             };
+            self.o.control.count(0);
+            if wait.is_zero() {
+                self.o.control.count(1);
+            }
             match self.o.rx.recv_timeout(wait) {
                 Ok(c) => {
                     self.command(c)?;
@@ -652,6 +656,7 @@ impl Player {
             };
             match pulled {
                 Some(f) => {
+                    self.o.control.count(3);
                     // Anterior al punto de salto: solo servia de referencia.
                     if f.time + f.duration.max(1) > self.from {
                         v.ready.push_back(f);
@@ -706,6 +711,7 @@ impl Player {
     /// Source Extensions, a que la pagina anada datos del flujo que hace falta). `false` si no
     /// habia nada que leer (un cambio de configuracion pendiente sin audio que pedir).
     fn read_packet(&mut self, want_audio: bool, want_video: bool) -> Result<bool, Failure> {
+        self.o.control.count(2);
         let next = match &self.demux {
             Source::File(d) => d.read().map_err(decode_error)?,
             Source::Mse(store) => {
