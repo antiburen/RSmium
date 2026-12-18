@@ -319,14 +319,14 @@ fn sheet_field(cx: &Cx, rt: &Runtime, v: Value, f: impl FnOnce(&SheetData) -> Op
 pub(crate) fn style_sheets(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = crate::node::this_node(cx, rt, call)?;
     if doc != cx.doc().root() {
-        return Ok(array(rt, &[]));
+        return array(rt, &[]);
     }
     let infos = cx.with_host(|h, d| h.style_sheets(d));
     let mut items = Vec::new();
     for i in &infos {
         items.push(sheet_object(cx, rt, i)?);
     }
-    let a = array(rt, &items);
+    let a = array(rt, &items)?;
     let c = cx.c().get("StyleSheetList");
     let l = cx.new_obj(rt, c, ObjData::Plain)?;
     expose_items(cx, rt, l, &items)?;
@@ -374,7 +374,7 @@ fn rule_object(cx: &Cx, rt: &mut Runtime, sheet_v: Value, sheet: u64, path: Vec<
     Ok(v)
 }
 fn rules_list(cx: &Cx, rt: &mut Runtime, sheet_v: Value, sheet: u64, prefix: &[usize]) -> HostResult {
-    let Some(s) = crate::shadow::style_sheet(cx, sheet) else { return Ok(array(rt, &[])) };
+    let Some(s) = crate::shadow::style_sheet(cx, sheet) else { return array(rt, &[]) };
     let rules: &[CssRule] = if prefix.is_empty() { &s.rules } else { rule_at(&s.rules, prefix).map_or(&[], |r| r.child_rules()) };
     let mut items = Vec::new();
     for (i, r) in rules.iter().enumerate() {
@@ -382,7 +382,7 @@ fn rules_list(cx: &Cx, rt: &mut Runtime, sheet_v: Value, sheet: u64, prefix: &[u
         p.push(i);
         items.push(rule_object(cx, rt, sheet_v, sheet, p, r)?);
     }
-    let a = array(rt, &items);
+    let a = array(rt, &items)?;
     let c = cx.c().get("CSSRuleList");
     let l = cx.new_obj(rt, c, ObjData::Plain)?;
     expose_items(cx, rt, l, &items)?;
@@ -603,7 +603,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     Some(ObjData::Style(s)) => (**s).clone(),
                     _ => return Ok(None),
                 };
-                Ok(decl_item(cx, &s, i as usize).map(|v| rt.string(&v)))
+                Ok(decl_item(cx, &s, i as usize).map(|v| rt.string(&v)).transpose()?)
             },
             |cx, _, d| {
                 let s = match cx.s.borrow().objs.get(d) {
@@ -623,7 +623,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 _ => return Ok(None),
             };
             let v = get_value(cx, &s, &kebab);
-            Ok(Some(rt.string(&v)))
+            Ok(Some(rt.string(&v)?))
         })
         .named_setter(|cx, rt, d, name, v| {
             let kebab = camel_to_kebab(name);

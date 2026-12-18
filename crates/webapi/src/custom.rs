@@ -227,7 +227,7 @@ fn run_callback(cx: &Cx, rt: &mut Runtime, el: NodeId, cb: usize, args: Vec<Arg>
     let mut vals = Vec::with_capacity(args.len());
     for a in args {
         vals.push(match a {
-            Arg::Str(s) => rt.string(&s),
+            Arg::Str(s) => rt.string(&s)?,
             Arg::Null => Value::NULL,
             Arg::Node(n) => cx.wrap(rt, n)?,
         });

@@ -40,11 +40,15 @@ pub(crate) struct Arena<T> {
     free: Vec<u32>,
     live: Vec<u64>,
     marks: Vec<u64>,
+    /// Sobrevivio a una recoleccion: las menores no lo recorren ni lo liberan.
+    old: Vec<u64>,
+    /// Modificado desde la ultima recoleccion (barrera de escritura de objetos y celdas).
+    dirty: Vec<u64>,
 }
 
 impl<T: Default> Arena<T> {
     fn new() -> Arena<T> {
-        Arena { items: Vec::new(), free: Vec::new(), live: Vec::new(), marks: Vec::new() }
+        Arena { items: Vec::new(), free: Vec::new(), live: Vec::new(), marks: Vec::new(), old: Vec::new(), dirty: Vec::new() }
     }
     fn alloc(&mut self, v: T) -> u32 {
         let i = match self.free.pop() {
@@ -63,6 +67,8 @@ impl<T: Default> Arena<T> {
                 if self.items.len() > self.live.len() * 64 {
                     self.live.push(0);
                     self.marks.push(0);
+                    self.old.push(0);
+                    self.dirty.push(0);
                 }
                 self.items.len() as u32 - 1
             }
@@ -73,34 +79,66 @@ impl<T: Default> Arena<T> {
     fn mark(&mut self, i: u32) -> bool {
         set_mark(&mut self.marks, i)
     }
-    /// Recorre los elementos vivos.
-    fn each(&self, mut f: impl FnMut(u32, &T)) {
-        for (w, &bits) in self.live.iter().enumerate() {
-            let mut bits = bits;
-            while bits != 0 {
-                let i = w * 64 + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                f(i as u32, &self.items[i]);
-            }
-        }
-    }
     fn is_marked(&self, i: u32) -> bool {
         self.marks.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
     }
     pub fn is_live(&self, i: u32) -> bool {
         self.live.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
     }
-    /// Libera lo no marcado y borra las marcas. `f` ve cada elemento liberado.
-    fn sweep(&mut self, mut f: impl FnMut(&mut T)) {
+    #[inline(always)]
+    fn is_old(&self, i: u32) -> bool {
+        self.old.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
+    }
+    /// Barrera de escritura: el elemento `i` puede guardar ahora referencias a otros nuevos.
+    #[inline(always)]
+    fn set_dirty(&mut self, i: u32) {
+        if let Some(w) = self.dirty.get_mut(i as usize / 64) {
+            *w |= 1 << (i % 64);
+        }
+    }
+    /// Elementos viejos modificados desde la ultima recoleccion.
+    fn each_dirty_old(&self, mut f: impl FnMut(u32)) {
+        for (w, &d) in self.dirty.iter().enumerate() {
+            let mut bits = d & self.old[w] & self.live[w];
+            while bits != 0 {
+                f((w * 64) as u32 + bits.trailing_zeros());
+                bits &= bits - 1;
+            }
+        }
+    }
+    /// Recoleccion menor: libera lo nuevo no marcado y lo nuevo que sobrevive pasa a viejo.
+    /// `f` ve cada elemento liberado con su indice.
+    fn sweep_young(&mut self, mut f: impl FnMut(u32, &mut T)) {
         for w in 0..self.live.len() {
-            let mut dead = self.live[w] & !self.marks[w];
-            self.live[w] &= self.marks[w];
+            let mut dead = self.live[w] & !self.old[w] & !self.marks[w];
+            self.live[w] &= !dead;
+            self.old[w] |= self.marks[w] & self.live[w];
             self.marks[w] = 0;
+            self.dirty[w] = 0;
             while dead != 0 {
                 let i = (w * 64) as u32 + dead.trailing_zeros();
                 dead &= dead - 1;
                 let x = &mut self.items[i as usize];
-                f(x);
+                f(i, x);
+                *x = T::default();
+                self.free.push(i);
+            }
+        }
+    }
+    /// Libera lo no marcado y borra las marcas. `f` ve cada elemento liberado. Todo lo que
+    /// queda pasa a viejo.
+    fn sweep(&mut self, mut f: impl FnMut(u32, &mut T)) {
+        for w in 0..self.live.len() {
+            let mut dead = self.live[w] & !self.marks[w];
+            self.live[w] &= self.marks[w];
+            self.marks[w] = 0;
+            self.old[w] = self.live[w];
+            self.dirty[w] = 0;
+            while dead != 0 {
+                let i = (w * 64) as u32 + dead.trailing_zeros();
+                dead &= dead - 1;
+                let x = &mut self.items[i as usize];
+                f(i, x);
                 *x = T::default();
                 self.free.push(i);
             }
@@ -113,6 +151,8 @@ impl<T: Default> Arena<T> {
         self.items.truncate(used);
         self.live.truncate(used.div_ceil(64));
         self.marks.truncate(used.div_ceil(64));
+        self.old.truncate(used.div_ceil(64));
+        self.dirty.truncate(used.div_ceil(64));
         if self.items.capacity() > used + used / 4 {
             self.items.shrink_to(used + used / 8);
         }
@@ -873,6 +913,35 @@ pub(crate) struct Heap {
     pub finalize: Vec<(u32, u64)>,
     /// Realm activo: el de los objetos que se crean.
     pub realm: u16,
+    // ---- generaciones ----
+    /// La recoleccion en curso es menor: solo libera lo creado desde la anterior.
+    minor: bool,
+    /// Bytes a partir de los que toca una recoleccion menor.
+    pub minor_at: usize,
+    /// Bytes al terminar la ultima recoleccion: lo que pase de ahi es nuevo.
+    after_gc: usize,
+    /// La ultima menor casi no libero: el heap esta creciendo.
+    growing: bool,
+    /// La siguiente recoleccion sera completa aunque no toque.
+    pub want_full: bool,
+    /// Tras cada menor, marcado completo para comprobar que no se libero nada vivo (estres).
+    pub verify: bool,
+    /// Formas, codigos y simbolos creados (o cambiados) desde la ultima recoleccion: las
+    /// menores no los liberan, pero si recorren lo que nombran.
+    young_shapes: Vec<u32>,
+    young_codes: Vec<u32>,
+    young_syms: Vec<u32>,
+    /// Valores guardados en estructuras sin barrera (cierres y caches de codigo).
+    remembered: Vec<Value>,
+    /// Colecciones debiles vivas: sus entradas se revisan en cada recoleccion.
+    weak_all: Vec<ObjId>,
+    /// Marcas de la menor guardadas durante la verificacion.
+    saved_marks: Option<Box<[Vec<u64>; 3]>>,
+    saved_weak: Vec<ObjId>,
+    /// Bytes de lo marcado en la completa en curso.
+    marked_bytes: usize,
+    /// Realms con objetos marcados en la completa en curso.
+    seen_realms: Vec<u64>,
 }
 
 struct StrKey(Str);
@@ -912,6 +981,14 @@ struct Marks<'a> {
     sym_items: &'a [Symbol],
     shape_items: &'a [Shape],
     gray: &'a mut Vec<Gray>,
+    minor: bool,
+    old_objs: &'a [u64],
+    old_strs: &'a [u64],
+    old_cells: &'a [u64],
+    /// Bytes de lo marcado en una completa: la cuenta del heap sin recorrerlo otra vez.
+    bytes: &'a mut usize,
+    /// Realms con algun objeto marcado (bit por realm).
+    realms: &'a mut [u64],
 }
 /// Marca `i`; true si no lo estaba.
 #[inline(always)]
@@ -922,7 +999,60 @@ fn set_mark(marks: &mut [u64], i: u32) -> bool {
     *w |= b;
     new
 }
+#[inline(always)]
+fn bit(words: &[u64], i: u32) -> bool {
+    words.get(i as usize / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
+}
 impl Marks<'_> {
+    // En una recoleccion menor lo viejo cuenta como marcado y no se recorre; los simbolos,
+    // BigInt, codigos y formas no se liberan y los nuevos se recorren aparte.
+    #[inline(always)]
+    fn mark_obj(&mut self, i: u32) -> bool {
+        !(self.minor && bit(self.old_objs, i)) && set_mark(self.objs, i)
+    }
+    #[inline(always)]
+    fn mark_str(&mut self, i: u32) -> bool {
+        if self.minor {
+            return !bit(self.old_strs, i) && set_mark(self.strs, i);
+        }
+        let new = set_mark(self.strs, i);
+        if new && let Some(s) = self.str_items.get(i as usize) {
+            *self.bytes += 24 + s.ext_bytes();
+        }
+        new
+    }
+    #[inline(always)]
+    fn mark_cell(&mut self, i: u32) -> bool {
+        !(self.minor && bit(self.old_cells, i)) && set_mark(self.cells, i)
+    }
+    #[inline(always)]
+    fn mark_sym(&mut self, i: u32) -> bool {
+        !self.minor && set_mark(self.syms, i)
+    }
+    #[inline(always)]
+    fn mark_big(&mut self, i: u32) -> bool {
+        !self.minor && set_mark(self.bigs, i)
+    }
+    #[inline(always)]
+    fn mark_code(&mut self, i: u32) -> bool {
+        !self.minor && set_mark(self.codes, i)
+    }
+    #[inline(always)]
+    fn mark_shape_bit(&mut self, i: u32) -> bool {
+        !self.minor && set_mark(self.shapes, i)
+    }
+    /// Claves de una forma nueva (o de un diccionario, que cambia en su sitio) en una menor.
+    fn shape_keys_minor(&mut self, s: ShapeId) {
+        let sh = &self.shape_items[s.0 as usize];
+        if let Some(d) = &sh.dict {
+            for &k in d.order.iter().flatten() {
+                self.key(k);
+            }
+        }
+        if let Some(k) = sh.key {
+            self.key(k);
+        }
+    }
     #[inline]
     fn value(&mut self, v: Value) {
         if !v.is_heap() {
@@ -930,32 +1060,32 @@ impl Marks<'_> {
         }
         match v.v() {
             V::Obj(o) => {
-                if set_mark(self.objs, o.0) {
+                if self.mark_obj(o.0) {
                     self.gray.push(Gray::Obj(o));
                 }
             }
             V::Str(s) => {
-                if set_mark(self.strs, s.0) && matches!(self.str_items[s.0 as usize], Str::Rope(..)) {
+                if self.mark_str(s.0) && matches!(self.str_items[s.0 as usize], Str::Rope(..)) {
                     self.gray.push(Gray::Str(s));
                 }
             }
             V::Cell(c) => {
-                if set_mark(self.cells, c.0) {
+                if self.mark_cell(c.0) {
                     self.gray.push(Gray::Cell(c));
                 }
             }
             V::Sym(s) => {
                 // La descripcion es una cadena plana o un rope: nunca otro simbolo.
-                if set_mark(self.syms, s.0)
+                if self.mark_sym(s.0)
                     && let Some(d) = self.sym_items[s.0 as usize].desc
-                    && set_mark(self.strs, d.0)
+                    && self.mark_str(d.0)
                     && matches!(self.str_items[d.0 as usize], Str::Rope(..))
                 {
                     self.gray.push(Gray::Str(d));
                 }
             }
             V::Big(b) => {
-                set_mark(self.bigs, b.0);
+                self.mark_big(b.0);
             }
             _ => {}
         }
@@ -963,19 +1093,26 @@ impl Marks<'_> {
     fn key(&mut self, k: PropKey) {
         match k {
             PropKey::Str(s) => {
-                set_mark(self.strs, s.0);
+                self.mark_str(s.0);
             }
             PropKey::Sym(s) => self.value(Value::sym(s)),
             PropKey::Index(_) => {}
         }
     }
     fn code(&mut self, c: CodeId) {
-        if set_mark(self.codes, c.0) {
+        if self.mark_code(c.0) {
             self.gray.push(Gray::Code(c));
         }
     }
     fn shape(&mut self, mut s: ShapeId) {
-        while set_mark(self.shapes, s.0) {
+        if self.minor {
+            // Las formas nuevas se recorren aparte; los diccionarios cambian en su sitio.
+            if self.shape_items[s.0 as usize].dict.is_some() {
+                self.shape_keys_minor(s);
+            }
+            return;
+        }
+        while self.mark_shape_bit(s.0) {
             let sh = &self.shape_items[s.0 as usize];
             if let Some(d) = &sh.dict {
                 for &k in d.order.iter().flatten() {
@@ -1000,6 +1137,12 @@ impl Marks<'_> {
         }
     }
     fn object(&mut self, ob: &Object) {
+        if !self.minor {
+            *self.bytes += obj_bytes(ob);
+            if let Some(w) = self.realms.get_mut(ob.realm as usize / 64) {
+                *w |= 1 << (ob.realm % 64);
+            }
+        }
         self.shape(ob.shape);
         self.value(ob.proto.value());
         for &v in &ob.slots {
@@ -1107,7 +1250,7 @@ impl Marks<'_> {
         }
     }
     fn code_body(&mut self, code: &Code, epoch: u32) {
-        set_mark(self.strs, code.name.0);
+        self.mark_str(code.name.0);
         for &k in code.keys.iter() {
             self.key(k);
         }
@@ -1117,9 +1260,9 @@ impl Marks<'_> {
         if let Some(r) = &code.rare {
             for &(a, b) in r.templates.iter().flatten() {
                 if let Some(a) = a {
-                    set_mark(self.strs, a.0);
+                    self.mark_str(a.0);
                 }
-                set_mark(self.strs, b.0);
+                self.mark_str(b.0);
             }
             for &v in r.tpl_cache.borrow().iter() {
                 self.value(v);
@@ -1189,6 +1332,21 @@ impl Heap {
             pinned: 0,
             finalize: Vec::new(),
             realm: 0,
+            minor: false,
+            minor_at: usize::MAX,
+            after_gc: 0,
+            growing: false,
+            want_full: false,
+            verify: false,
+            young_shapes: Vec::new(),
+            young_codes: Vec::new(),
+            young_syms: Vec::new(),
+            remembered: Vec::new(),
+            weak_all: Vec::new(),
+            saved_marks: None,
+            saved_weak: Vec::new(),
+            marked_bytes: 0,
+            seen_realms: vec![0; 4096 / 64],
         };
         for _ in 0..FIXED_SHAPES {
             h.shapes.alloc(Shape::default());
@@ -1200,7 +1358,7 @@ impl Heap {
     #[inline]
     pub fn charge(&mut self, n: usize) -> bool {
         self.bytes = self.bytes.saturating_add(n);
-        if self.bytes > self.threshold {
+        if self.bytes > self.threshold || self.bytes > self.minor_at {
             self.gc_pending = true;
         }
         self.bytes <= self.limit
@@ -1449,6 +1607,10 @@ impl Heap {
     /// los arrays corrientes si ni el ni los suyos tienen propiedades de indice.
     #[inline]
     pub fn put_elem(&mut self, o: ObjId, i: usize, v: Value, grow: ProtoRef) -> bool {
+        // Guardar un numero no crea referencias: la barrera solo hace falta con valores del heap.
+        if v.is_heap() {
+            self.objs.set_dirty(o.0);
+        }
         let x = &mut self.objs.items[o.0 as usize];
         match &mut x.kind {
             Kind::Array(elems) => {
@@ -1494,6 +1656,9 @@ impl Heap {
     /// Escribe el elemento `i` de un array creado con su longitud final que se llena en
     /// orden; false si requiere el camino general.
     pub fn fill_elem(&mut self, o: ObjId, i: usize, v: Value) -> bool {
+        if v.is_heap() {
+            self.objs.set_dirty(o.0);
+        }
         let x = &mut self.objs.items[o.0 as usize];
         if i >= x.len as usize || x.flags & (oflags::SPARSE | oflags::EXTENSIBLE) != oflags::EXTENSIBLE {
             return false;
@@ -1517,6 +1682,9 @@ impl Heap {
     /// Anade al final de un array denso; false si requiere el camino general.
     #[inline]
     pub fn push_elem(&mut self, o: ObjId, v: Value) -> bool {
+        if v.is_heap() {
+            self.objs.set_dirty(o.0);
+        }
         let x = &mut self.objs.items[o.0 as usize];
         let Kind::Array(elems) = &mut x.kind else { return false };
         if elems.len() != x.len as usize || x.flags & (oflags::SPARSE | oflags::LEN_RO) != 0 || x.len >= u32::MAX - 1 {
@@ -1718,7 +1886,7 @@ impl Heap {
         d.nslots = d.order.len() as u32;
         self.charge(d.order.len() * 48 + 96);
         let count = d.order.len() as u32;
-        let id = self.shapes.alloc(Shape { count, dict: Some(Box::new(d)), ..Shape::default() });
+        let id = self.alloc_shape(Shape { count, dict: Some(Box::new(d)), ..Shape::default() });
         self.objs.items[o.0 as usize].shape = ShapeId(id);
     }
     /// Antes de cambiar la estructura de un diccionario que nombra alguna entrada de cache, le
@@ -1733,7 +1901,7 @@ impl Heap {
         if let Some(d) = &mut sh.dict {
             d.observed = false;
         }
-        let id = self.shapes.alloc(sh);
+        let id = self.alloc_shape(sh);
         self.charge(96);
         self.objs.items[o.0 as usize].shape = ShapeId(id);
     }
@@ -1801,6 +1969,8 @@ impl Heap {
     }
     /// Anade una propiedad que no existe.
     pub fn add_prop(&mut self, o: ObjId, key: PropKey, attrs: u8, v: Value) {
+        // Tambien sin valor del heap: la clave puede ser nueva y el diccionario cambia.
+        self.objs.set_dirty(o.0);
         self.touch(o, key);
         let shape = self.objs.items[o.0 as usize].shape;
         let sh = &self.shapes.items[shape.0 as usize];
@@ -1817,7 +1987,7 @@ impl Heap {
                 Some(n) => n,
                 None => {
                     let count = sh.count + 1;
-                    let n = ShapeId(self.shapes.alloc(Shape { parent: shape, key: Some(key), attrs, count, ..Shape::default() }));
+                    let n = ShapeId(self.alloc_shape(Shape { parent: shape, key: Some(key), attrs, count, ..Shape::default() }));
                     self.charge(96);
                     let sh = &mut self.shapes.items[shape.0 as usize];
                     if let Some(m) = &mut sh.trans_map {
@@ -1928,15 +2098,31 @@ impl Heap {
         self.intern.shrink_to_fit();
         self.bytes = self.bytes.saturating_sub(freed);
     }
+    fn alloc_shape(&mut self, s: Shape) -> u32 {
+        let id = self.shapes.alloc(s);
+        self.young_shapes.push(id);
+        id
+    }
     pub fn alloc_obj(&mut self, mut o: Object) -> ObjId {
-        match o.kind {
-            Kind::Proxy(..) | Kind::Namespace(_) => o.shape = EXOTIC_SHAPE,
-            Kind::Typed(_) => o.shape = TYPED_SHAPE,
-            _ => {}
-        }
+        let weak = match o.kind {
+            Kind::Proxy(..) | Kind::Namespace(_) => {
+                o.shape = EXOTIC_SHAPE;
+                false
+            }
+            Kind::Typed(_) => {
+                o.shape = TYPED_SHAPE;
+                false
+            }
+            Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_) | Kind::Finalizer(_) => true,
+            _ => false,
+        };
         self.charge(64);
         o.realm = self.realm;
-        ObjId(self.objs.alloc(o))
+        let id = ObjId(self.objs.alloc(o));
+        if weak {
+            self.weak_all.push(id);
+        }
+        id
     }
     pub fn alloc_cell(&mut self, a: Value, b: Value) -> CellId {
         self.charge(16);
@@ -1944,7 +2130,9 @@ impl Heap {
     }
     pub fn alloc_sym(&mut self, s: Symbol) -> SymId {
         self.charge(16);
-        SymId(self.syms.alloc(s))
+        let id = self.syms.alloc(s);
+        self.young_syms.push(id);
+        SymId(id)
     }
     pub fn alloc_big(&mut self, b: Big) -> BigId {
         self.charge(32 + b.mag.len() * 4);
@@ -1952,11 +2140,14 @@ impl Heap {
     }
     pub fn alloc_code(&mut self, c: Rc<Code>) -> CodeId {
         self.charge(c.bytes());
-        CodeId(self.codes.alloc(Some(c)))
+        let id = self.codes.alloc(Some(c));
+        self.young_codes.push(id);
+        CodeId(id)
     }
     pub fn replace_code(&mut self, id: CodeId, c: Rc<Code>) {
         self.charge(c.bytes());
         self.codes.items[id.0 as usize] = Some(c);
+        self.young_codes.push(id.0);
     }
     #[inline]
     pub fn obj(&self, o: ObjId) -> &Object {
@@ -1971,7 +2162,20 @@ impl Heap {
     }
     #[inline]
     pub fn obj_mut(&mut self, o: ObjId) -> &mut Object {
+        self.objs.set_dirty(o.0);
         &mut self.objs.items[o.0 as usize]
+    }
+    /// Barrera de escritura de los accesos directos a `objs.items`.
+    #[inline(always)]
+    pub fn dirty(&mut self, o: ObjId) {
+        self.objs.set_dirty(o.0);
+    }
+    /// Barrera de escritura de lo que se guarda sin pasar por un objeto o una celda.
+    #[inline]
+    pub fn remember(&mut self, v: Value) {
+        if v.is_heap() {
+            self.remembered.push(v);
+        }
     }
     #[inline]
     pub fn cell(&self, c: CellId) -> Value {
@@ -1979,6 +2183,9 @@ impl Heap {
     }
     #[inline]
     pub fn set_cell(&mut self, c: CellId, v: Value) {
+        if v.is_heap() {
+            self.cells.set_dirty(c.0);
+        }
         self.cells.items[c.0 as usize].0 = v;
     }
 
@@ -1996,6 +2203,12 @@ impl Heap {
             sym_items: &self.syms.items,
             shape_items: &self.shapes.items,
             gray: &mut self.gray,
+            minor: self.minor,
+            old_objs: &self.objs.old,
+            old_strs: &self.strs.old,
+            old_cells: &self.cells.old,
+            bytes: &mut self.marked_bytes,
+            realms: &mut self.seen_realms,
         }
     }
     pub fn mark(&mut self, v: Value) {
@@ -2021,6 +2234,12 @@ impl Heap {
             sym_items: &self.syms.items,
             shape_items: &self.shapes.items,
             gray: &mut self.gray,
+            minor: self.minor,
+            old_objs: &self.objs.old,
+            old_strs: &self.strs.old,
+            old_cells: &self.cells.old,
+            bytes: &mut self.marked_bytes,
+            realms: &mut self.seen_realms,
         };
         while let Some(g) = m.gray.pop() {
             match g {
@@ -2052,21 +2271,28 @@ impl Heap {
     }
 
     fn is_marked(&self, v: Value) -> bool {
+        let m = self.minor;
         match v.v() {
-            V::Obj(o) => self.objs.is_marked(o.0),
-            V::Sym(s) => self.syms.is_marked(s.0),
-            V::Str(s) => self.strs.is_marked(s.0),
-            V::Big(b) => self.bigs.is_marked(b.0),
-            V::Cell(c) => self.cells.is_marked(c.0),
+            V::Obj(o) => self.objs.is_marked(o.0) || m && self.objs.is_old(o.0),
+            V::Str(s) => self.strs.is_marked(s.0) || m && self.strs.is_old(s.0),
+            V::Cell(c) => self.cells.is_marked(c.0) || m && self.cells.is_old(c.0),
+            V::Sym(s) => m || self.syms.is_marked(s.0),
+            V::Big(b) => m || self.bigs.is_marked(b.0),
             _ => true,
         }
     }
 
     /// Empieza un ciclo: tras esto se marcan las raices con `mark` y se llama a `finish_gc`.
-    pub fn begin_gc(&mut self) {
+    pub fn begin_gc(&mut self, minor: bool) {
+        self.minor = minor;
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.gray.clear();
         self.weak.clear();
+        self.marked_bytes = 0;
+        self.seen_realms.fill(0);
+        if minor {
+            self.seed_minor();
+        }
         for i in 0..self.pinned {
             self.strs.mark(i);
         }
@@ -2108,18 +2334,47 @@ impl Heap {
 
     /// Para cada realm de `want`, si alguno de sus objetos esta marcado.
     pub fn marked_realms(&self, want: &[bool]) -> Vec<bool> {
-        let mut out = vec![false; want.len()];
-        self.objs.each(|i, o| {
-            let r = o.realm as usize;
-            if want.get(r).copied().unwrap_or(false) && !out[r] && self.objs.is_marked(i) {
-                out[r] = true;
-            }
-        });
-        out
+        // Se anoto al marcar cada objeto.
+        (0..want.len()).map(|r| want[r] && self.seen_realms.get(r / 64).is_some_and(|w| w & (1 << (r % 64)) != 0)).collect()
     }
 
-    pub fn finish_gc(&mut self) {
-        self.trace();
+    /// Raices propias de una menor: lo viejo modificado, lo recordado y lo nuevo que no se
+    /// libera (formas, codigos, simbolos).
+    fn seed_minor(&mut self) {
+        let mut gray = std::mem::take(&mut self.gray);
+        self.objs.each_dirty_old(|i| gray.push(Gray::Obj(ObjId(i))));
+        self.cells.each_dirty_old(|i| gray.push(Gray::Cell(CellId(i))));
+        for &c in &self.young_codes {
+            gray.push(Gray::Code(CodeId(c)));
+        }
+        self.gray = gray;
+        let shapes = std::mem::take(&mut self.young_shapes);
+        let syms = std::mem::take(&mut self.young_syms);
+        let remembered = std::mem::take(&mut self.remembered);
+        {
+            let mut m = self.marks();
+            for &s in &shapes {
+                if (s as usize) < m.shape_items.len() {
+                    m.shape_keys_minor(ShapeId(s));
+                }
+            }
+            for &s in &syms {
+                if let Some(d) = m.sym_items.get(s as usize).and_then(|x| x.desc) {
+                    m.value(Value::str(d));
+                }
+            }
+            for &v in &remembered {
+                m.value(v);
+            }
+        }
+        self.young_shapes = shapes;
+        self.young_syms = syms;
+        self.remembered = remembered;
+    }
+
+    /// Resuelve las colecciones debiles recorridas y deja en `fin_ready` los registros con
+    /// valores pendientes.
+    fn resolve_weak(&mut self) {
         // El marcado de `weak` se consume aqui; `trace` pudo llamarse antes varias veces.
         for w in std::mem::take(&mut self.weak) {
             let mut kind = std::mem::take(&mut self.objs.items[w.0 as usize].kind);
@@ -2145,21 +2400,192 @@ impl Heap {
             }
             self.objs.items[w.0 as usize].kind = kind;
         }
+    }
+
+    /// Marcado de una recoleccion menor, tras sus raices.
+    pub fn trace_minor(&mut self) {
+        self.drain();
+        // Todas las colecciones debiles vivas, recorridas o no.
+        let mut weak: Vec<ObjId> =
+            self.weak_all.iter().copied().filter(|w| self.objs.is_live(w.0) && (self.objs.is_old(w.0) || self.objs.is_marked(w.0))).collect();
+        weak.extend_from_slice(&self.weak);
+        weak.sort_unstable_by_key(|w| w.0);
+        weak.dedup();
+        self.weak = weak;
+        self.trace();
+        self.weak.sort_unstable_by_key(|w| w.0);
+        self.weak.dedup();
+    }
+
+    /// Termina una recoleccion menor: libera lo nuevo inalcanzable y promociona el resto.
+    pub fn finish_minor(&mut self) {
+        self.resolve_weak();
+        // Cadenas: las internadas que mueren salen de la tabla.
+        let mut freed = 0usize;
+        let mut dead_keys = Vec::new();
+        let flags = &self.str_flags;
+        self.strs.sweep_young(|i, s| {
+            freed += 24 + s.ext_bytes();
+            if flags.get(i as usize).is_some_and(|f| f & 2 != 0) {
+                dead_keys.push(std::mem::take(s));
+            }
+        });
+        for s in dead_keys {
+            freed += 48;
+            self.intern.remove(&StrKey(s));
+        }
+        let mut dead_cells = 0;
+        self.cells.sweep_young(|_, _| dead_cells += 1);
+        freed += dead_cells * 16;
+        let (finalize, pool) = (&mut self.finalize, &mut self.pool);
+        let mut watched = false;
+        let mut iters: Vec<(ObjId, u32)> = Vec::new();
+        self.objs.sweep_young(|i, o| {
+            // Lo mismo que cuenta una completa.
+            freed += obj_bytes(o);
+            watched |= o.flags & oflags::WATCHED != 0;
+            match &o.kind {
+                Kind::Host(class, data) => finalize.push((*class, *data)),
+                Kind::HostFn(f) => finalize.push((u32::MAX, *f as u64)),
+                Kind::Iter(it) => {
+                    if let Some(t) = it.target.as_obj() {
+                        iters.push((t, i));
+                    }
+                }
+                _ => {}
+            }
+            let elems = if let Kind::Array(v) = &mut o.kind { Some(v) } else { None };
+            for v in std::iter::once(&mut o.slots).chain(elems) {
+                if v.capacity() == POOLED && pool.len() < MAX_POOL {
+                    v.clear();
+                    pool.push(std::mem::take(v));
+                }
+            }
+        });
+        // Un iterador liberado no puede quedarse en su coleccion: su hueco se reutiliza.
+        for (t, i) in iters {
+            if self.objs.is_live(t.0)
+                && let Kind::Map(m) | Kind::Set(m) = &mut self.objs.items[t.0 as usize].kind
+            {
+                m.iters.retain(|x| x.0 != i);
+            }
+        }
+        // Las entradas de cache que dependen de un objeto vigilado liberado caducan; las de
+        // formas siguen valiendo porque las menores no liberan formas.
+        if watched {
+            self.bump_all();
+        }
+        let objs = &self.objs;
+        self.weak_all.retain(|w| objs.is_live(w.0));
+        self.young_shapes.clear();
+        self.young_codes.clear();
+        self.young_syms.clear();
+        self.remembered.clear();
+        self.minor = false;
+        let young = self.bytes.saturating_sub(self.after_gc);
+        self.bytes = self.bytes.saturating_sub(freed);
+        // Si casi todo sobrevive, el heap esta creciendo y las menores no liberan: se espera a
+        // la completa.
+        let useless = freed < young / 4;
+        self.growing = useless;
+        self.after_gc = self.bytes;
+        self.minor_at = if useless { usize::MAX } else { self.bytes.saturating_add(self.young_budget()) };
+        self.gc_pending = self.stress;
+        self.gc_count += 1;
+    }
+
+    /// Bytes de objetos nuevos entre recolecciones menores: una fraccion del limite del heap
+    /// (el del renderer), entre 1 y 4 MiB, por debajo del margen de la completa.
+    pub fn young_budget(&self) -> usize {
+        (self.base_limit / 128).clamp(1 << 20, 4 << 20)
+    }
+
+    /// Verificacion: guarda las marcas de la menor y prepara un marcado completo.
+    pub fn verify_begin(&mut self) {
+        let saved = [std::mem::take(&mut self.objs.marks), std::mem::take(&mut self.strs.marks), std::mem::take(&mut self.cells.marks)];
+        self.objs.marks = vec![0; saved[0].len()];
+        self.strs.marks = vec![0; saved[1].len()];
+        self.cells.marks = vec![0; saved[2].len()];
+        self.saved_marks = Some(Box::new(saved));
+        self.saved_weak = std::mem::take(&mut self.weak);
+        self.seen_realms.fill(0);
+        self.minor = false;
+        self.gray.clear();
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        for i in 0..self.pinned {
+            self.strs.mark(i);
+        }
+        for i in 0..self.chars.len() {
+            if self.chars[i].0 != u32::MAX {
+                self.strs.mark(self.chars[i].0);
+            }
+        }
+    }
+    /// Verificacion: termina el marcado completo y comprueba que la menor no iba a liberar
+    /// nada alcanzable. Vuelve a dejar las marcas de la menor.
+    pub fn verify_end(&mut self) {
+        self.trace();
+        self.weak = std::mem::take(&mut self.saved_weak);
+        let Some(saved) = self.saved_marks.take() else { return };
+        let [mo, ms, mc] = *saved;
+        let check = |name: &str, live: &[u64], old: &[u64], minor: &[u64], full: &[u64]| {
+            for w in 0..live.len() {
+                let lost = live[w] & !old[w] & !minor.get(w).copied().unwrap_or(0) & full.get(w).copied().unwrap_or(0);
+                assert!(lost == 0, "recolector: la menor liberaria {name} vivos (palabra {w}, bits {lost:#x})");
+            }
+        };
+        check("objetos", &self.objs.live, &self.objs.old, &mo, &self.objs.marks);
+        check("cadenas", &self.strs.live, &self.strs.old, &ms, &self.strs.marks);
+        check("celdas", &self.cells.live, &self.cells.old, &mc, &self.cells.marks);
+        self.objs.marks = mo;
+        self.strs.marks = ms;
+        self.cells.marks = mc;
+        for a in [&mut self.syms.marks, &mut self.bigs.marks, &mut self.codes.marks, &mut self.shapes.marks] {
+            a.fill(0);
+        }
+        self.minor = true;
+    }
+
+    pub fn finish_gc(&mut self) {
+        let before = self.bytes;
+        self.trace();
+        let objs = &self.objs;
+        self.weak.extend(self.weak_all.iter().copied().filter(|w| objs.is_marked(w.0)));
+        self.weak.sort_unstable_by_key(|w| w.0);
+        self.weak.dedup();
+        self.resolve_weak();
         // Barrido.
         let mut bytes = 0usize;
         let strs = &self.strs;
         self.intern.retain(|_, id| strs.is_marked(id.0));
-        self.strs.sweep(|_| {});
-        self.strs.each(|_, s| bytes += 24 + s.ext_bytes());
+        self.strs.sweep(|_, _| {});
+        // Las cadenas y los objetos marcados se contaron al marcarlos; las fijas y las de un
+        // caracter se marcan sin pasar por ahi.
+        bytes += self.marked_bytes;
+        for i in 0..self.pinned {
+            bytes += 24 + self.strs.items.get(i as usize).map_or(0, |s| s.ext_bytes());
+        }
+        for c in &self.chars {
+            // Las fijas ya se contaron.
+            if let Some(s) = self.strs.items.get(c.0 as usize).filter(|_| c.0 >= self.pinned) {
+                bytes += 24 + s.ext_bytes();
+            }
+        }
         bytes += self.intern.len() * 48;
-        self.syms.sweep(|_| {});
-        self.bigs.sweep(|_| {});
-        self.cells.sweep(|_| {});
+        self.syms.sweep(|_, _| {});
+        self.bigs.sweep(|_, _| {});
+        self.cells.sweep(|_, _| {});
         bytes += self.syms.count() * 16 + self.cells.count() * 16;
         let (finalize, pool) = (&mut self.finalize, &mut self.pool);
         // Lo que sobro del ciclo anterior indica que hacen falta menos vectores de reserva.
         pool.truncate(pool.len() / 2);
-        self.objs.sweep(|o| {
+        let mut iters: Vec<(ObjId, u32)> = Vec::new();
+        self.objs.sweep(|i, o| {
+            if let Kind::Iter(it) = &o.kind
+                && let Some(t) = it.target.as_obj()
+            {
+                iters.push((t, i));
+            }
             let elems = if let Kind::Array(v) = &mut o.kind { Some(v) } else { None };
             for v in std::iter::once(&mut o.slots).chain(elems) {
                 if v.capacity() == POOLED && pool.len() < MAX_POOL {
@@ -2175,39 +2601,17 @@ impl Heap {
         });
         bytes += pool.len() * POOLED * 8;
         // Los iteradores muertos se retiran de sus colecciones.
-        let mut dead_iters: Vec<(u32, Vec<ObjId>)> = Vec::new();
-        self.objs.each(|i, o| {
-            bytes += 64 + o.slots.capacity() * 8;
-            bytes += match &o.kind {
-                Kind::Map(m) | Kind::Set(m) => {
-                    if m.iters.iter().any(|it| !self.objs.is_live(it.0)) {
-                        dead_iters.push((i, m.iters.iter().copied().filter(|it| self.objs.is_live(it.0)).collect()));
-                    }
-                    m.bytes()
-                }
-                Kind::Array(v) => v.capacity() * 8,
-                Kind::Arguments(a) => (a.elems.capacity() + a.map.capacity()) * 8 + 48,
-                Kind::Buffer(b) => b.data.capacity(),
-                Kind::Gen(g) => g.regs.capacity() * 8 + 96,
-                Kind::Func(f) => f.upvals.len() * 8 + 64,
-                Kind::WeakMap(m) | Kind::WeakSet(m) => m.capacity() * 24,
-                Kind::Promise(p) => p.reactions.capacity() * 40 + 48,
-                Kind::ForIn(f) => f.keys.capacity() * 8,
-                Kind::Bound(b) => b.2.capacity() * 8 + 40,
-                // Compartido entre objetos: se reparte.
-                Kind::RegExp(r) => r.re.bytes() / Rc::strong_count(&r.re).max(1) + 32,
-                _ => 0,
-            };
-        });
-        for (i, v) in dead_iters {
-            if let Kind::Map(m) | Kind::Set(m) = &mut self.objs.items[i as usize].kind {
-                m.iters = v;
+        for (t, i) in iters {
+            if self.objs.is_live(t.0)
+                && let Kind::Map(m) | Kind::Set(m) = &mut self.objs.items[t.0 as usize].kind
+            {
+                m.iters.retain(|x| x.0 != i);
             }
         }
         for b in self.bigs.items.iter() {
             bytes += 32 + b.mag.len() * 4;
         }
-        self.codes.sweep(|_| {});
+        self.codes.sweep(|_, _| {});
         let (mut units, mut sources): (IdSet<usize>, IdSet<usize>) = Default::default();
         for c in self.codes.items.iter().flatten() {
             if units.insert(Rc::as_ptr(&c.consts) as usize) {
@@ -2219,7 +2623,7 @@ impl Heap {
             }
             bytes += c.bytes();
         }
-        self.shapes.sweep(|_| {});
+        self.shapes.sweep(|_, _| {});
         // Los identificadores de formas y objetos liberados se reutilizan: se retiran las
         // entradas que nombran alguno. Las demas siguen valiendo: nada vivo ha cambiado.
         let (shapes, objs) = (&self.shapes, &self.objs);
@@ -2278,8 +2682,39 @@ impl Heap {
         let room = self.limit.saturating_sub(bytes);
         self.threshold = bytes + (bytes / 2).clamp(256 << 10, 64 << 20).min(room / 2).max(self.base_limit / 64);
         self.gc_pending = self.stress;
+        self.after_gc = bytes;
+        // Las menores vuelven tras cada completa. Si el heap esta creciendo (la ultima menor no
+        // libero y esta completa tampoco libero una cuarta parte), con mas espacio para lo nuevo.
+        let growing = std::mem::take(&mut self.growing) && bytes > before - before / 4;
+        self.minor_at = bytes.saturating_add(self.young_budget() * if growing { 4 } else { 1 });
+        self.young_shapes.clear();
+        self.young_codes.clear();
+        self.young_syms.clear();
+        self.remembered.clear();
+        let objs = &self.objs;
+        self.weak_all.retain(|w| objs.is_live(w.0));
         self.gc_count += 1;
     }
+}
+
+/// Memoria estimada de un objeto con lo que posee.
+fn obj_bytes(o: &Object) -> usize {
+    64 + o.slots.capacity() * 8
+        + match &o.kind {
+            Kind::Map(m) | Kind::Set(m) => m.bytes(),
+            Kind::Array(v) => v.capacity() * 8,
+            Kind::Arguments(a) => (a.elems.capacity() + a.map.capacity()) * 8 + 48,
+            Kind::Buffer(b) => b.data.capacity(),
+            Kind::Gen(g) => g.regs.capacity() * 8 + 96,
+            Kind::Func(f) => f.upvals.len() * 8 + 64,
+            Kind::WeakMap(m) | Kind::WeakSet(m) => m.capacity() * 24,
+            Kind::Promise(p) => p.reactions.capacity() * 40 + 48,
+            Kind::ForIn(f) => f.keys.capacity() * 8,
+            Kind::Bound(b) => b.2.capacity() * 8 + 40,
+            // Compartido entre objetos: se reparte.
+            Kind::RegExp(r) => r.re.bytes() / Rc::strong_count(&r.re).max(1) + 32,
+            _ => 0,
+        }
 }
 
 /// Claves de colecciones debiles: los bits del valor (objeto o simbolo).

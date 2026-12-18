@@ -288,7 +288,7 @@ pub(crate) fn elements_from_point(cx: &Cx, rt: &mut Runtime, call: &CallInfo) ->
             items.push(cx.wrap(rt, a)?);
         }
     }
-    Ok(array(rt, &items))
+    array(rt, &items)
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {

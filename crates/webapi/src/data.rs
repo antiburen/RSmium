@@ -111,11 +111,11 @@ pub(crate) fn host_stream(cx: &Cx, rt: &mut Runtime) -> HostResult {
     Ok(s)
 }
 fn init_stream(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()> {
-    let q = array(rt, &[]);
+    let q = array(rt, &[])?;
     cx.slot_set(rt, s, "queue", q)?;
-    let r = array(rt, &[]);
+    let r = array(rt, &[])?;
     cx.slot_set(rt, s, "reads", r)?;
-    let st = rt.string("readable");
+    let st = rt.string("readable")?;
     cx.slot_set(rt, s, "state", st)?;
     Ok(())
 }
@@ -171,7 +171,7 @@ pub(crate) fn stream_close(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()> {
     finish_close(cx, rt, s)
 }
 fn finish_close(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()> {
-    let st = rt.string("closed");
+    let st = rt.string("closed")?;
     cx.slot_set(rt, s, "state", st)?;
     let reads = cx.slot_get(rt, s, "reads")?;
     while arr_len(cx, rt, reads)? > 0 {
@@ -189,7 +189,7 @@ pub(crate) fn stream_error(cx: &Cx, rt: &mut Runtime, s: Value, e: Value) -> Res
     if stream_state(cx, rt, s)? != "readable" {
         return Ok(());
     }
-    let st = rt.string("errored");
+    let st = rt.string("errored")?;
     cx.slot_set(rt, s, "state", st)?;
     cx.slot_set(rt, s, "error", e)?;
     let reads = cx.slot_get(rt, s, "reads")?;
@@ -262,7 +262,7 @@ fn stream_cancel(cx: &Cx, rt: &mut Runtime, s: Value, reason: Value) -> HostResu
         return resolved(cx, rt, Err(e));
     }
     if state == "readable" {
-        let q = rt.array(&[]);
+        let q = rt.array(&[])?;
         cx.slot_set(rt, s, "queue", q)?;
         finish_close(cx, rt, s)?;
         let src = cx.slot_get(rt, s, "source")?;
@@ -670,16 +670,16 @@ fn read_as(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
                     let e = rsm_html::encoding::Encoding::for_label(label.trim().as_bytes()).unwrap_or(rsm_html::encoding::Encoding::Utf8);
                     let mut c = CodecData { encoding: e, fatal: false, ignore_bom: false, decoder: None, pending: Vec::new(), bom_seen: false };
                     let s = decode_text(&mut c, &b.bytes, false).unwrap_or_default();
-                    rt.string(&s)
+                    rt.string(&s)?
                 }
                 1 => rt.array_buffer(&b.bytes).map_err(|e| cx.jerr(e))?,
                 2 => {
                     let ty = if b.ty.is_empty() { "application/octet-stream".to_string() } else { b.ty.clone() };
-                    rt.string(&format!("data:{ty};base64,{}", crate::window_api::base64_encode(&b.bytes)))
+                    rt.string(&format!("data:{ty};base64,{}", crate::window_api::base64_encode(&b.bytes)))?
                 }
                 _ => {
                     let u: Vec<u16> = b.bytes.iter().map(|&x| x as u16).collect();
-                    rt.string_utf16(&u)
+                    rt.string_utf16(&u)?
                 }
             };
             if let Some(d) = cx.obj_data(rt, v)
@@ -738,7 +738,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("text", 0, |cx, rt, call| {
             let b = this_blob(cx, rt, call);
-            let r = b.map(|b| rt.string(&utf8_decode(&b.bytes)));
+            let r = b.and_then(|b| rt.string(&utf8_decode(&b.bytes)).map_err(Value::from));
             resolved(cx, rt, r)
         })
         .method("arrayBuffer", 0, |cx, rt, call| {
@@ -959,8 +959,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let d = this_params(cx, rt, call)?;
             let k = arg_str(cx, rt, call, 0)?;
             let all: Vec<String> = with_params(cx, d, |p| p.list.get_all(&k).into_iter().map(str::to_string).collect()).unwrap_or_default();
-            let vals: Vec<Value> = all.iter().map(|s| rt.string(s)).collect();
-            Ok(array(rt, &vals))
+            let vals: Vec<Value> = all.iter().map(|s| rt.string(s)).collect::<Result<_, _>>()?;
+            array(rt, &vals)
         })
         .method("has", 1, |cx, rt, call| {
             let d = this_params(cx, rt, call)?;
@@ -992,11 +992,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let pairs: Vec<(String, String)> = with_params(cx, d, |p| p.list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()).unwrap_or_default();
             let mut out = Vec::new();
             for (a, b) in pairs {
-                let av = rt.string(&a);
-                let bv = rt.string(&b);
-                out.push(array(rt, &[av, bv]));
+                let av = rt.string(&a)?;
+                let bv = rt.string(&b)?;
+                out.push(array(rt, &[av, bv])?);
             }
-            Ok(array(rt, &out))
+            array(rt, &out)
         })
         .obj(rt, reg);
     Cls::new(cx, "FormData")
@@ -1076,7 +1076,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             for v in &all {
                 out.push(fd_to_js(cx, rt, v)?);
             }
-            Ok(array(rt, &out))
+            array(rt, &out)
         })
         .method("has", 1, |cx, rt, call| {
             let d = this_fd(cx, rt, call)?;
@@ -1088,11 +1088,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let all: Vec<(String, FdValue)> = with_fd(cx, d, |e| e.clone()).unwrap_or_default();
             let mut out = Vec::new();
             for (k, v) in &all {
-                let kv = rt.string(k);
+                let kv = rt.string(k)?;
                 let vv = fd_to_js(cx, rt, v)?;
-                out.push(array(rt, &[kv, vv]));
+                out.push(array(rt, &[kv, vv])?);
             }
-            Ok(array(rt, &out))
+            array(rt, &out)
         })
         .obj(rt, reg);
     Cls::new(cx, "TextEncoder")
@@ -1230,7 +1230,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if rt.has_property(proto, name).map_err(|e| cx.jerr(e))? {
                 return Ok(None);
             }
-            Ok(storage_get(cx, rt, k, name)?.map(|v| rt.string(&v)))
+            Ok(storage_get(cx, rt, k, name)?.map(|v| rt.string(&v)).transpose()?)
         })
         .named_setter(|cx, rt, d, name, v| {
             let Some(k) = storage_kind(cx, d) else { return Ok(false) };

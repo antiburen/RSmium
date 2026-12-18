@@ -260,8 +260,8 @@ fn get_attribute_names(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
             })
             .unwrap_or_default()
     };
-    let vals: Vec<Value> = names.iter().map(|s| rt.string(s)).collect();
-    Ok(array(rt, &vals))
+    let vals: Vec<Value> = names.iter().map(|s| rt.string(s)).collect::<Result<_, _>>()?;
+    array(rt, &vals)
 }
 fn has_attributes(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;

@@ -455,13 +455,13 @@ fn save(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let stack = if stack.is_object() {
             stack
         } else {
-            let a = array(rt, &[]);
+            let a = array(rt, &[])?;
             cx.slot_set(rt, call.this, "stack", a)?;
             a
         };
         let fs = cx.slot_get(rt, call.this, "fs")?;
         let ss = cx.slot_get(rt, call.this, "ss")?;
-        let pair = array(rt, &[fs, ss]);
+        let pair = array(rt, &[fs, ss])?;
         let len = get(cx, rt, stack, "length")?.as_number().unwrap_or(0.0) as u32;
         rt.define_property(stack, &len.to_string(), pair, true).map_err(|e| cx.jerr(e))?;
     }
@@ -1847,7 +1847,7 @@ fn ctx_methods(c: Cls) -> Cls {
             let Some((a, wr, cs, ds)) = with_ctx(cx, d, |c| (c.alpha, c.will_read, c.color_space.clone(), c.desynchronized)) else { return UNDEF };
             let o = rt.object();
             define(cx, rt, o, "alpha", Value::boolean(a))?;
-            let s = rt.string(&cs);
+            let s = rt.string(&cs)?;
             define(cx, rt, o, "colorSpace", s)?;
             define(cx, rt, o, "desynchronized", Value::boolean(ds))?;
             define(cx, rt, o, "willReadFrequently", Value::boolean(wr))?;
@@ -1991,7 +1991,7 @@ fn ctx_methods(c: Cls) -> Cls {
             let d = this_ctx(cx, rt, call)?;
             let v = with_ctx(cx, d, |c| c.st.line.dashes.clone()).unwrap_or_default();
             let vals: Vec<Value> = v.iter().map(|x| Value::number(*x as f64)).collect();
-            Ok(array(rt, &vals))
+            array(rt, &vals)
         });
     let c = num_prop(c, "globalAlpha", |s| s.alpha as f64, |s, v| {
         if (0.0..=1.0).contains(&v) {

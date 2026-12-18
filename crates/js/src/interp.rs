@@ -317,6 +317,9 @@ impl Runtime {
     fn suspend(&mut self, pc: u32) -> Option<Frame> {
         let f = self.pop_frame()?;
         let base = f.base as usize;
+        if let Some(co) = f.co {
+            self.heap.dirty(co);
+        }
         if let Some(co) = f.co
             && let Kind::Gen(g) = &mut self.heap.objs.items[co.0 as usize].kind
         {
@@ -420,6 +423,7 @@ impl Runtime {
     // ---- bucle principal ----
     /// Ejecuta hasta que la pila de marcos vuelve a tener `stop` elementos.
     pub(crate) fn run(&mut self, stop: usize) -> Res<Value> {
+        self.runs += 1;
         let tmp_base = self.tmp.len();
         'frames: loop {
             match self.run_fast(stop, tmp_base) {
@@ -1161,6 +1165,7 @@ impl Runtime {
                             && let Some(fd) = self.heap.func(fo)
                         {
                             fd.home.set(home);
+                            self.heap.remember(home);
                         }
                     }
                     Op::NewClass(d, h, k) => {
@@ -1182,6 +1187,7 @@ impl Runtime {
                             && let Some(fd) = self.heap.func(co)
                         {
                             fd.class_data().fields.set(v);
+                            self.heap.remember(v);
                         }
                     }
                     Op::PrivMethod(c, k, f) => {
@@ -1196,6 +1202,8 @@ impl Runtime {
                             && let Some(fd) = self.heap.func(co)
                         {
                             fd.class_data().priv_methods.borrow_mut().push((s, v, fl as u8));
+                            self.heap.remember(v);
+                            self.heap.remember(Value::sym(s));
                         }
                     }
                     Op::InitFields(c, t) => {
@@ -2027,6 +2035,7 @@ impl Runtime {
         self.heap.obj_mut(ctor).proto = (ctor_parent).into();
         if let Some(fd) = self.heap.func(ctor) {
             fd.home.set(Value::obj(proto));
+            self.heap.remember(Value::obj(proto));
         }
         self.heap.add_prop(ctor, atom::PROTOTYPE, 0, Value::obj(proto));
         self.heap.add_prop(proto, atom::CONSTRUCTOR, A_WC, Value::obj(ctor));
@@ -2103,6 +2112,8 @@ impl Runtime {
             cache.resize(rare.templates.len(), Value::UNDEFINED);
         }
         cache[i] = Value::obj(c);
+        drop(cache);
+        self.heap.remember(Value::obj(c));
         Ok(Value::obj(c))
     }
 

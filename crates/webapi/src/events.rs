@@ -347,7 +347,7 @@ fn composed_path(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let f = cx.misc(rt, "arrayCopy");
         return call_fn(cx, rt, f, &[p]);
     }
-    Ok(array(rt, &[]))
+    array(rt, &[])
 }
 
 fn call_fn(cx: &Cx, rt: &mut Runtime, f: Value, args: &[Value]) -> HostResult {
@@ -643,7 +643,7 @@ pub(crate) fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Valu
         for v in path {
             tg.push((target_of(cx, rt, *v)?, *v));
         }
-        let pv = array(rt, path);
+        let pv = array(rt, path)?;
         cx.slot_set(rt, ev, "path", pv)?;
         let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
         let stopped = || with_event(cx, d, |e| e.stop).unwrap_or(true);
@@ -722,7 +722,7 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
     let composed = with_event(cx, d, |e| e.composed).unwrap_or(false);
     let path = event_path(cx, rt, target, target_val, &ty, composed)?;
     let vals: Vec<Value> = path.iter().map(|p| p.1).filter(|v| !v.is_undefined()).collect();
-    let pv = array(rt, &vals);
+    let pv = array(rt, &vals)?;
     cx.slot_set(rt, ev, "path", pv)?;
     let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
     // Objetivo que ve cada punto del camino (redirigido fuera de los arboles de sombra).
@@ -964,8 +964,8 @@ pub(crate) fn attribute_handler_changed(cx: &Cx, rt: &mut Runtime, el: NodeId, t
     let store = handler_store(cx, rt, owner)?;
     match value {
         Some(src) => {
+            let s = rt.string(src)?;
             rt.delete_property(store, ty).map_err(|e| cx.jerr(e))?;
-            let s = rt.string(src);
             define(cx, rt, store, &format!("src:{ty}"), s)?;
             // El elemento que da el codigo (body puede reflejar a la ventana).
             define(cx, rt, store, &format!("el:{ty}"), w)?;
@@ -1010,8 +1010,8 @@ fn ensure_attribute_handler(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, key: u
     if !get(cx, rt, store, &marker)?.is_undefined() {
         return Ok(());
     }
+    let s = rt.string(&src)?;
     define(cx, rt, store, &marker, Value::TRUE)?;
-    let s = rt.string(&src);
     define(cx, rt, store, &format!("src:{ty}"), s)?;
     let el = match t {
         Tgt::Window => {
@@ -1066,8 +1066,8 @@ fn compile_handler(cx: &Cx, rt: &mut Runtime, tv: Value, el: Value, ty: &str, co
         None => (Value::NULL, Value::NULL),
     };
     let f = cx.misc(rt, "compileHandler");
-    let a = rt.string(args);
-    let c = rt.string(code);
+    let a = rt.string(args)?;
+    let c = rt.string(code)?;
     let el_scope = if el.is_object() { el } else { Value::NULL };
     match rt.call_raw(f, Value::UNDEFINED, &[a, c, doc, form, el_scope]) {
         Ok(v) => Ok(v),
@@ -1091,8 +1091,8 @@ fn call_handler(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, f: Value, ev: Valu
         let line = with_event(cx, d, |e| e.num("lineno")).unwrap_or(0.0);
         let col = with_event(cx, d, |e| e.num("colno")).unwrap_or(0.0);
         let err = cx.slot_get(rt, ev, "error")?;
-        let m = rt.string(&msg);
-        let fv = rt.string(&file);
+        let m = rt.string(&msg)?;
+        let fv = rt.string(&file)?;
         cx.invoke(rt, f, tv, &[m, fv, Value::number(line), Value::number(col), err])?
     } else {
         cx.invoke(rt, f, tv, &[ev])?
@@ -1462,7 +1462,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 .getter("offsetX", mouse_offset(0))
                 .getter("offsetY", mouse_offset(1)),
             "KeyboardEvent" => c.method("initKeyboardEvent", 1, init_keyboard_event).method("getModifierState", 1, modifier_state),
-            "PointerEvent" => c.method("getCoalescedEvents", 0, |_, rt, _| Ok(array(rt, &[]))).method("getPredictedEvents", 0, |_, rt, _| Ok(array(rt, &[]))),
+            "PointerEvent" => c.method("getCoalescedEvents", 0, |_, rt, _| array(rt, &[])).method("getPredictedEvents", 0, |_, rt, _| array(rt, &[])),
             "BeforeUnloadEvent" => c.accessor(
                 "returnValue",
                 |cx, rt, call| {

@@ -32,7 +32,7 @@
 //!         .getter("id", |rt, call| Ok(Value::number(rt.host_data(call.this).map_or(0, |d| d.1) as f64)))
 //!         .method("describe", 0, |rt, call| {
 //!             let id = rt.host_data(call.this).map_or(0, |d| d.1);
-//!             Ok(rt.string(&format!("nodo {id}")))
+//!             rt.string(&format!("nodo {id}")).map_err(Value::from)
 //!         }),
 //! );
 //! let n = rt.new_host_object(node, 7);
@@ -96,7 +96,10 @@
 //! [`Value`] es un identificador de 8 bytes que no mantiene vivo lo que
 //! referencia. Un valor devuelto por el runtime es valido hasta la siguiente
 //! llamada al runtime que ejecute codigo; para conservarlo mas tiempo hay que
-//! enraizarlo con [`Runtime::root`]. Usar un valor caducado no compromete la
+//! enraizarlo con [`Runtime::root`]. Excepcion: si el anfitrion encadena muchas
+//! llamadas sin ejecutar codigo (mas de 16 384 valores entregados con el heap
+//! pidiendo recolectar, o mas de un millon en cualquier caso), las de antes dejan
+//! de estar protegidas. Usar un valor caducado no compromete la
 //! memoria (los accesos van por indice y estan comprobados), pero puede
 //! referirse a otro objeto.
 //!

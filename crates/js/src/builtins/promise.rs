@@ -184,6 +184,8 @@ impl Runtime {
                 return Err(e);
             }
         }
+        // Fin del punto de microtareas: los objetivos de `WeakRef` dejan de estar retenidos.
+        self.clear_kept();
         Ok(())
     }
     fn run_job(&mut self, job: Job) -> Res<()> {

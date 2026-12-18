@@ -96,8 +96,8 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             "rsm:idb-boot",
         )
         .map_err(|e| cx.jerr(e))?;
-    let names: Vec<Value> = NAMES.iter().map(|n| rt.string(n)).collect();
-    let arr = rt.array(&names);
+    let names: Vec<Value> = NAMES.iter().map(|n| rt.string(n)).collect::<Result<_, _>>()?;
+    let arr = rt.array(&names)?;
     call(cx, rt, boot, Value::UNDEFINED, &[inst, arr])?;
     Ok(())
 }
@@ -230,7 +230,7 @@ fn from_item(cx: &Cx, rt: &mut Runtime, it: &Item) -> Res<Value> {
             rt.set_property(o, "d", Value::number(*n)).map_err(|e| cx.jerr(e))?;
             o
         }
-        Item::Str(s) => rt.string_utf16(s),
+        Item::Str(s) => rt.string_utf16(s)?,
         Item::Bytes(b) => rt.array_buffer(b).map_err(|e| cx.jerr(e))?,
         Item::List(l) => {
             // Los elementos se crean como propios: sin pasar por setters del prototipo.
@@ -241,7 +241,7 @@ fn from_item(cx: &Cx, rt: &mut Runtime, it: &Item) -> Res<Value> {
                 keep.push(rt.root(v));
                 vals.push(v);
             }
-            let a = rt.array(&vals);
+            let a = rt.array(&vals)?;
             drop(keep);
             a
         }

@@ -296,10 +296,10 @@ fn mark_used(cx: &Cx, d: u64) {
 /// Convierte bytes en el valor que pide el lector (0 texto, 1 buffer, 2 json, 3 blob, 4 bytes, 5 formData).
 fn body_value(cx: &Cx, rt: &mut Runtime, this: Value, bytes: &[u8], how: u8) -> Res<Value> {
     match how {
-        0 => Ok(rt.string(&data::utf8_decode(bytes))),
+        0 => Ok(rt.string(&data::utf8_decode(bytes))?),
         1 => rt.array_buffer(bytes).map_err(|e| cx.jerr(e)),
         2 => {
-            let s = rt.string(&data::utf8_decode(bytes));
+            let s = rt.string(&data::utf8_decode(bytes))?;
             let f = cx.misc(rt, "jsonParse");
             call(cx, rt, f, Value::UNDEFINED, &[s])
         }
@@ -319,8 +319,8 @@ fn body_value(cx: &Cx, rt: &mut Runtime, this: Value, bytes: &[u8], how: u8) -> 
             let fd = rt.construct_object(c, &[]).map_err(|e| cx.jerr(e))?;
             let app = get(cx, rt, fd, "append")?;
             for (k, v) in rsm_url::form_urlencoded::parse(bytes) {
-                let kv = rt.string(&k);
-                let vv = rt.string(&v);
+                let kv = rt.string(&k)?;
+                let vv = rt.string(&v)?;
                 call(cx, rt, app, fd, &[kv, vv])?;
             }
             Ok(fd)
@@ -357,7 +357,7 @@ fn consume(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
     if let Some((s, _)) = taken {
         // Se lee el flujo entero; el resultado sale como el de una respuesta con esos bytes.
         let f = cx.misc(rt, "consumeStream");
-        let m = rt.string(["text", "arrayBuffer", "json", "blob", "bytes", "formData"][usize::from(how.min(5))]);
+        let m = rt.string(["text", "arrayBuffer", "json", "blob", "bytes", "formData"][usize::from(how.min(5))])?;
         let h = cx.slot_get(rt, call.this, "headers")?;
         return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s, m, h]);
     }
@@ -1272,7 +1272,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             UNDEF
         });
         let cb = rt.root(f);
-        let args = rt.array(&[]);
+        let args = rt.array(&[])?;
         let args = rt.root(args);
         let now = cx.now();
         let mut p = cx.page.borrow_mut();
@@ -1348,8 +1348,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("getSetCookie", 0, |cx, rt, call| {
             let Some(d) = headers_of(cx, rt, call.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };
             let v: Vec<String> = with_headers(cx, d, |h| h.list.iter().filter(|x| x.0 == "set-cookie").map(|x| x.1.clone()).collect()).unwrap_or_default();
-            let vals: Vec<Value> = v.iter().map(|s| rt.string(s)).collect();
-            Ok(array(rt, &vals))
+            let vals: Vec<Value> = v.iter().map(|s| rt.string(s)).collect::<Result<_, _>>()?;
+            array(rt, &vals)
         })
         .method("has", 1, |cx, rt, call| {
             let Some(d) = headers_of(cx, rt, call.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };
@@ -1364,11 +1364,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let pairs = with_headers(cx, d, |h| h.sorted()).unwrap_or_default();
             let mut out = Vec::new();
             for (k, v) in pairs {
-                let kv = rt.string(&k);
-                let vv = rt.string(&v);
-                out.push(array(rt, &[kv, vv]));
+                let kv = rt.string(&k)?;
+                let vv = rt.string(&v)?;
+                out.push(array(rt, &[kv, vv])?);
             }
-            Ok(array(rt, &out))
+            array(rt, &out)
         });
     hcls.obj(rt, reg);
     let req = Cls::new(cx, "Request")
@@ -1638,7 +1638,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     data::new_blob(cx, rt, BlobData { bytes: body.into(), ty: ct.to_ascii_lowercase(), file: None })
                 }
                 "json" => {
-                    let s = rt.string(&data::utf8_decode(&body));
+                    let s = rt.string(&data::utf8_decode(&body))?;
                     let f = cx.misc(rt, "jsonParse");
                     match rt.call_raw(f, Value::UNDEFINED, &[s]) {
                         Ok(v) => Ok(v),

@@ -175,7 +175,7 @@ fn deliver(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         if n == 0.0 {
             continue;
         }
-        let empty = rt.array(&[]);
+        let empty = rt.array(&[])?;
         cx.slot_set(rt, o, "buffer", empty)?;
         let entries = entry_list(cx, rt, buf)?;
         let cb = cx.slot_get(rt, o, "callback")?;
@@ -217,7 +217,7 @@ fn list_filter(cx: &Cx, rt: &mut Runtime, c: &CallInfo, by_name: bool, by_type: 
         }
         out.push(e);
     }
-    Ok(rt.array(&out))
+    Ok(rt.array(&out)?)
 }
 
 const ENTRY_TYPES: &[&str] = &["mark", "measure", "navigation"];
@@ -232,9 +232,9 @@ fn observer_ctor(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     let class = cx.c().get("PerformanceObserver");
     let o = cx.new_obj_for(rt, c, class, ObjData::Plain)?;
     cx.slot_set(rt, o, "callback", c.arg(0))?;
-    let b = rt.array(&[]);
+    let b = rt.array(&[])?;
     cx.slot_set(rt, o, "buffer", b)?;
-    let t = rt.string("");
+    let t = rt.string("")?;
     cx.slot_set(rt, o, "types", t)?;
     Ok(o)
 }
@@ -266,7 +266,7 @@ fn observe(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
             all.push(t.clone());
         }
     }
-    let joined = rt.string(&all.join(","));
+    let joined = rt.string(&all.join(","))?;
     cx.slot_set(rt, c.this, "types", joined)?;
     let list = perf_list(cx, rt)?;
     if rt.own_property_names(list).map_err(|e| cx.jerr(e))?.len() >= MAX_PERF_OBSERVERS {
@@ -309,9 +309,9 @@ pub(crate) fn nav_entry(cx: &Cx, rt: &mut Runtime) -> HostResult {
     let c = cx.c().get("PerformanceNavigationTiming");
     let v = cx.new_obj(rt, c, ObjData::Plain)?;
     let url = cx.page.borrow().url.as_str().to_string();
-    let n = rt.string(&url);
+    let n = rt.string(&url)?;
     cx.slot_set(rt, v, "name", n)?;
-    let t = rt.string("navigation");
+    let t = rt.string("navigation")?;
     cx.slot_set(rt, v, "entryType", t)?;
     cx.slot_set(rt, v, "startTime", Value::number(0.0))?;
     cx.slot_set(rt, v, "detail", Value::NULL)?;
@@ -471,9 +471,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let Some(key) = cx.obj_data(rt, c.this) else { return Err(cx.type_error(rt, "Illegal invocation")) };
             let list = perf_list(cx, rt)?;
             rt.delete_property(list, &format!("o{key}")).map_err(|e| cx.jerr(e))?;
-            let b = rt.array(&[]);
+            let b = rt.array(&[])?;
             cx.slot_set(rt, c.this, "buffer", b)?;
-            let t = rt.string("");
+            let t = rt.string("")?;
             cx.slot_set(rt, c.this, "types", t)?;
             UNDEF
         })
@@ -482,14 +482,14 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if !buf.is_object() {
                 return Err(cx.type_error(rt, "Illegal invocation"));
             }
-            let b = rt.array(&[]);
+            let b = rt.array(&[])?;
             cx.slot_set(rt, c.this, "buffer", b)?;
             Ok(buf)
         })
         .obj(rt, reg);
     let po = rt.class_constructor(po_id);
-    let types: Vec<Value> = ENTRY_TYPES.iter().map(|t| rt.string(t)).collect();
-    let arr = rt.array(&types);
+    let types: Vec<Value> = ENTRY_TYPES.iter().map(|t| rt.string(t)).collect::<Result<_, _>>()?;
+    let arr = rt.array(&types)?;
     let fr = cx.misc(rt, "freeze");
     let arr = call(cx, rt, fr, Value::UNDEFINED, &[arr])?;
     rt.define_property(po, "supportedEntryTypes", arr, false).map_err(|e| cx.jerr(e))?;
@@ -512,7 +512,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("responseStatus", |_, _, _| num(200.0))
         .getter("responseEnd", timing(|cx| cx.ex.interactive.get()))
         .getter("serverTiming", |cx, rt, _| {
-            let a = rt.array(&[]);
+            let a = rt.array(&[])?;
             let fr = cx.misc(rt, "freeze");
             call(cx, rt, fr, Value::UNDEFINED, &[a])
         });
@@ -551,7 +551,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             need(cx, rt, c, 1, "load")?;
             arg_str(cx, rt, c, 0)?;
             let p = rt.create_promise();
-            let a = rt.array(&[]);
+            let a = rt.array(&[])?;
             rt.fulfill_promise(p, a).map_err(|e| cx.jerr(e))?;
             Ok(p)
         })
@@ -597,11 +597,11 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let docp = rt.class_prototype(cx.c().get("Document"));
     let c3 = cx.clone();
     let g = rt.new_function("get fonts", 0, move |rt, _| fonts_obj(&c3, rt));
-    let k = rt.string("fonts");
+    let k = rt.string("fonts")?;
     call(cx, rt, def, Value::UNDEFINED, &[docp, k, g])?;
     let c4 = cx.clone();
     let g = rt.new_function("get visualViewport", 0, move |rt, _| viewport_obj(&c4, rt));
-    let k = rt.string("visualViewport");
+    let k = rt.string("visualViewport")?;
     call(cx, rt, def, Value::UNDEFINED, &[winp, k, g])?;
     let navp = rt.class_prototype(cx.c().get("Navigator"));
     let c5 = cx.clone();

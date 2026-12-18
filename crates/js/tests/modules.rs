@@ -25,7 +25,7 @@ impl Host {
             p.borrow_mut().push((d, root));
         });
         rt.set_import_meta_hook(|rt, _, meta| {
-            let v = rt.string("app:meta");
+            let v = rt.string("app:meta").unwrap();
             rt.set_property(meta, "url", v).unwrap();
         });
         Host { rt, files: files.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), known: HashMap::new(), pending }
@@ -62,7 +62,7 @@ impl Host {
                 return;
             }
             for (d, p) in list {
-                let m = if self.files.contains_key(&d.specifier) { self.load(&d.specifier).map_err(|e| e.value) } else { Err(self.rt.string("sin red")) };
+                let m = if self.files.contains_key(&d.specifier) { self.load(&d.specifier).map_err(|e| e.value) } else { Err(self.rt.string("sin red").unwrap()) };
                 let p = p.get(&self.rt);
                 self.rt.finish_dynamic_import(p, m).unwrap();
             }

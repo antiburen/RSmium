@@ -102,7 +102,7 @@ fn install_host(rt: &mut Runtime) {
     });
     let _ = rt.set_property(root.get(rt), "evalScript", eval);
     let create = rt.new_function("createRealm", 0, |rt, _| {
-        let Some(r) = rt.create_realm() else { return Err(rt.string("demasiados realms")) };
+        let Some(r) = rt.create_realm() else { return Err(rt.string("demasiados realms").map_err(Value::from)?) };
         let Some(prev) = rt.enter_realm(r) else { return Err(Value::UNDEFINED) };
         install_host(rt);
         let g = rt.global_object();
@@ -118,7 +118,7 @@ fn install_host(rt: &mut Runtime) {
     rt.register_function("print", 1, |rt, c| {
         let s = rt.value_to_string(c.arg(0)).unwrap_or_default();
         let g = rt.global_object();
-        let v = rt.string(&s);
+        let v = rt.string(&s).unwrap();
         let _ = rt.define_property(g, "__print", v, false);
         Ok(Value::UNDEFINED)
     });

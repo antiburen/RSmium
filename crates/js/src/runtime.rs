@@ -291,6 +291,18 @@ pub struct Runtime {
     pub(crate) frames: Vec<Frame>,
     /// Raices temporales: valores en uso por codigo nativo.
     pub(crate) tmp: Vec<Value>,
+    /// Objetivos de `WeakRef` creados o leidos en el trabajo en curso (KeepDuringJob): raices
+    /// hasta que acaba el trabajo.
+    pub(crate) kept: Vec<Value>,
+    /// Los mismos, para no repetirlos.
+    pub(crate) kept_set: IdSet<u64>,
+    /// Bytes por debajo de los que `enter` no repite la recoleccion por falta de memoria: la
+    /// anterior no libero bastante.
+    pub(crate) pressure_floor: usize,
+    /// Veces que se ha entrado en la maquina: dice si una llamada del anfitrion ejecuto codigo.
+    pub(crate) runs: u64,
+    /// `runs` y longitud de `tmp` al entrar desde el anfitrion.
+    pub(crate) entry: (u64, usize),
     pub(crate) roots: Vec<(Value, u32)>,
     pub(crate) free_roots: Rc<std::cell::RefCell<Vec<u32>>>,
     pub(crate) protos: [ObjId; P::Count as usize],
@@ -390,6 +402,11 @@ impl Runtime {
             stack: Vec::new(),
             frames: Vec::new(),
             tmp: Vec::new(),
+            kept: Vec::new(),
+            kept_set: IdSet::default(),
+            pressure_floor: 0,
+            runs: 0,
+            entry: (0, 0),
             roots: Vec::new(),
             free_roots: Rc::default(),
             protos: [dummy; P::Count as usize],
@@ -641,6 +658,14 @@ impl Runtime {
     /// raices del anfitrion y sus clases no cuentan, porque el anfitrion suele guardar ahi
     /// funciones que a su vez guardan su estado. Los que nadie alcanza se sueltan aqui.
     fn trace_detached(&mut self) {
+        let (want, reached) = self.reach_detached();
+        let n = self.realms.len();
+        self.retire_unreached(n, &want, &reached);
+    }
+
+    /// Marca los realms retirados alcanzables (y lo suyo) sin cambiar su estado: (retirados
+    /// que cuentan, alcanzados).
+    fn reach_detached(&mut self) -> (Vec<bool>, Vec<bool>) {
         let n = self.realms.len();
         let cur = self.heap.realm;
         let mut want = vec![false; n];
@@ -675,6 +700,11 @@ impl Runtime {
                 break;
             }
         }
+        (want, reached)
+    }
+
+    /// Los realms retirados que no se alcanzaron se sueltan.
+    fn retire_unreached(&mut self, n: usize, want: &[bool], reached: &[bool]) {
         for r in 0..n {
             if want[r] && !reached[r] {
                 self.realms[r] = RealmSlot::Gone;
@@ -705,10 +735,25 @@ impl Runtime {
         r.is_some_and(|r| self.detached.contains(&r) || matches!(self.realms.get(r as usize), Some(RealmSlot::Gone)))
     }
 
+    /// KeepDuringJob: el objetivo de un `WeakRef` sigue vivo hasta que acaba el trabajo.
+    pub(crate) fn keep_during_job(&mut self, v: Value) {
+        if v.is_heap() && self.kept_set.insert(v.bits()) {
+            self.kept.push(v);
+            self.heap.charge(24);
+        }
+    }
+    /// Fin del trabajo: los objetivos de `WeakRef` dejan de estar retenidos.
+    pub(crate) fn clear_kept(&mut self) {
+        self.kept.clear();
+        self.kept_set.clear();
+    }
+
     // ---- raices y recoleccion ----
     #[inline]
     pub(crate) fn keep(&mut self, v: Value) -> Value {
-        if v.is_heap() {
+        // El ultimo ya protegido no se repite: llamadas repetidas con el mismo valor no hacen
+        // crecer la lista.
+        if v.is_heap() && self.tmp.last() != Some(&v) {
             self.tmp.push(v);
         }
         v
@@ -721,12 +766,9 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn gc(&mut self) {
-        if self.in_gc {
-            return;
-        }
-        self.in_gc = true;
-        self.heap.begin_gc();
+    /// Marca las raices. Sin `precise` (recolecciones menores) cuentan tambien las de los
+    /// realms retirados: se conserva de mas, nunca de menos.
+    fn mark_roots(&mut self, precise: bool) {
         for i in 0..sym::NAMES.len() {
             self.heap.mark(Value::sym(SymId(i as u32)));
         }
@@ -735,6 +777,9 @@ impl Runtime {
         }
         for i in 0..self.tmp.len() {
             self.heap.mark(self.tmp[i]);
+        }
+        for i in 0..self.kept.len() {
+            self.heap.mark(self.kept[i]);
         }
         for f in &self.frames {
             self.heap.mark(Value::obj(f.func));
@@ -746,7 +791,7 @@ impl Runtime {
         }
         // Las raices de un realm retirado solo cuentan si el realm sigue alcanzable (ver
         // `trace_detached`).
-        let special = !self.detached.is_empty() || self.realms.iter().any(|r| matches!(r, RealmSlot::Gone));
+        let special = precise && (!self.detached.is_empty() || self.realms.iter().any(|r| matches!(r, RealmSlot::Gone)));
         for &(v, n) in &self.roots {
             if n > 0 && !(special && self.host_root_skipped(self.value_realm(v))) {
                 self.heap.mark(v);
@@ -772,8 +817,9 @@ impl Runtime {
         for &(v, _) in &self.lex_vals {
             self.heap.mark(v);
         }
+        // Una menor no decide que realms retirados siguen alcanzables: los conserva todos.
         for r in 0..self.realms.len() as u16 {
-            if !self.detached.contains(&r) {
+            if !precise || !self.detached.contains(&r) {
                 self.mark_realm(r);
             }
         }
@@ -809,11 +855,46 @@ impl Runtime {
         for &s in &self.small_ints {
             self.heap.mark(Value::str(s));
         }
+    }
+
+    pub(crate) fn gc(&mut self) {
+        if self.in_gc {
+            return;
+        }
+        self.in_gc = true;
+        // Menor si no toca la completa: la completa cuando el heap supera su umbral, cuando
+        // se pide y, en estres, una de cada tres.
+        let full = self.heap.want_full || self.heap.bytes > self.heap.threshold || self.heap.stress && self.heap.gc_count.is_multiple_of(3);
+        self.heap.want_full = false;
+        self.heap.begin_gc(!full);
+        self.mark_roots(full);
+        if !full {
+            self.heap.trace_minor();
+            if self.heap.verify {
+                // Con las raices exactas de una completa: un fallo de raices de la menor
+                // tambien aparece.
+                self.heap.verify_begin();
+                self.mark_roots(true);
+                if !self.detached.is_empty() {
+                    self.reach_detached();
+                }
+                self.heap.verify_end();
+            }
+            self.heap.finish_minor();
+            self.in_gc = false;
+            self.after_gc(false);
+            return;
+        }
         if !self.detached.is_empty() {
             self.trace_detached();
         }
         self.heap.finish_gc();
         self.in_gc = false;
+        self.after_gc(true);
+    }
+
+    /// Lo que se hace fuera del barrido: limpiezas pendientes y finalizadores.
+    fn after_gc(&mut self, full: bool) {
         // Limpieza de los `FinalizationRegistry` con objetivos recogidos: en una tarea aparte.
         for r in std::mem::take(&mut self.heap.fin_ready) {
             crate::builtins::schedule_cleanup(self, r);
@@ -834,7 +915,10 @@ impl Runtime {
             }
         }
         // Las clases de los realms soltados en esta recoleccion ya no tienen objetos: sus
-        // huecos quedan libres.
+        // huecos quedan libres. Solo lo sabe una completa.
+        if !full {
+            return;
+        }
         for i in std::mem::take(&mut self.dying_classes) {
             if let Some(c) = self.classes.get_mut(i as usize) {
                 c.finalizer = None;

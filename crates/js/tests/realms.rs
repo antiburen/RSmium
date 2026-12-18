@@ -144,7 +144,7 @@ fn realms_created_while_running_and_host_classes() {
     // Una clase del anfitrion registrada en otro realm se publica en su global.
     let r = rt.create_realm().unwrap();
     let prev = rt.enter_realm(r).unwrap();
-    rt.register_class(ClassBuilder::new("Cosa").method("hola", 0, |rt, _| Ok(rt.string("hola"))));
+    rt.register_class(ClassBuilder::new("Cosa").method("hola", 0, |rt, _| rt.string("hola").map_err(Value::from)));
     assert_eq!(ev_in(&mut rt, "typeof Cosa"), "function");
     let g = rt.global_object();
     rt.enter_realm(prev).unwrap();
@@ -275,7 +275,7 @@ fn un_objeto_vivo_mantiene_su_clase_y_su_realm() {
     let main = rt.current_realm();
     let r = rt.create_realm().unwrap();
     rt.enter_realm(r).unwrap();
-    let old = rt.register_class(ClassBuilder::new("Vieja").named_getter(|rt, d, _| Ok(Some(rt.string(&format!("vieja:{d}"))))));
+    let old = rt.register_class(ClassBuilder::new("Vieja").named_getter(|rt, d, _| rt.string(&format!("vieja:{d}")).map(Some).map_err(Value::from)));
     rt.enter_realm(main).unwrap();
     let x = rt.new_host_object(old, 7);
     assert_eq!(rt.realm_of(x), Some(r));
@@ -286,7 +286,7 @@ fn un_objeto_vivo_mantiene_su_clase_y_su_realm() {
     for _ in 0..1100 {
         let r2 = rt.create_realm().unwrap();
         rt.enter_realm(r2).unwrap();
-        let c = rt.register_class(ClassBuilder::new("Nueva").named_getter(|rt, _, _| Ok(Some(rt.string("nueva")))));
+        let c = rt.register_class(ClassBuilder::new("Nueva").named_getter(|rt, _, _| rt.string("nueva").map(Some).map_err(Value::from)));
         rt.enter_realm(main).unwrap();
         assert_ne!(rt.host_data(x).map(|d| d.0), Some(c));
         rt.remove_realm(r2);

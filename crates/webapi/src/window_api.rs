@@ -413,9 +413,9 @@ pub(crate) fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()> {
 fn perf_entry(cx: &Cx, rt: &mut Runtime, class: &str, name: &str, ty: &str, start: f64, dur: f64, detail: Value) -> HostResult {
     let c = cx.c().get(class);
     let v = cx.new_obj(rt, c, ObjData::Plain)?;
-    let n = rt.string(name);
+    let n = rt.string(name)?;
     cx.slot_set(rt, v, "name", n)?;
-    let t = rt.string(ty);
+    let t = rt.string(ty)?;
     cx.slot_set(rt, v, "entryType", t)?;
     cx.slot_set(rt, v, "startTime", Value::number(start))?;
     cx.slot_set(rt, v, "duration", Value::number(dur))?;
@@ -430,7 +430,7 @@ pub(crate) fn perf_entries(cx: &Cx, rt: &mut Runtime) -> Res<Value> {
     }
     // La entrada de navegacion va siempre la primera.
     let nav = crate::extras::nav_entry(cx, rt)?;
-    let a = array(rt, &[nav]);
+    let a = array(rt, &[nav])?;
     cx.slot_set(rt, g, "perfEntries", a)?;
     Ok(a)
 }
@@ -510,7 +510,7 @@ fn filter_entries(cx: &Cx, rt: &mut Runtime, name: Option<&str>, ty: Option<&str
         }
         out.push(e);
     }
-    Ok(array(rt, &out))
+    array(rt, &out)
 }
 fn clear_entries(cx: &Cx, rt: &mut Runtime, ty: &str, name: Option<String>) -> HostResult {
     let list = perf_entries(cx, rt)?;
@@ -525,7 +525,7 @@ fn clear_entries(cx: &Cx, rt: &mut Runtime, ty: &str, name: Option<String>) -> H
             keep.push(e);
         }
     }
-    let a = array(rt, &keep);
+    let a = array(rt, &keep)?;
     let g = rt.global_object();
     cx.slot_set(rt, g, "perfEntries", a)?;
     UNDEF
@@ -565,8 +565,8 @@ pub(crate) fn navigator_common(c: Cls) -> Cls {
         })
         .getter("languages", |cx, rt, _| {
             let l = cx.page.borrow().languages.clone();
-            let v: Vec<Value> = l.iter().map(|s| rt.string(s)).collect();
-            let a = array(rt, &v);
+            let v: Vec<Value> = l.iter().map(|s| rt.string(s)).collect::<Result<_, _>>()?;
+            let a = array(rt, &v)?;
             let f = cx.misc(rt, "freeze");
             crate::bind::call(cx, rt, f, Value::UNDEFINED, &[a])
         })
@@ -711,7 +711,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("removeListener", 1, |cx, rt, call| {
             let f = crate::bind::get(cx, rt, call.this, "removeEventListener")?;
-            let t = rt.string("change");
+            let t = rt.string("change")?;
             crate::bind::call(cx, rt, f, call.this, &[t, call.arg(0)])?;
             UNDEF
         });
@@ -1003,7 +1003,7 @@ pub(crate) fn atob(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     match base64_decode(&s) {
         Some(b) => {
             let u: Vec<u16> = b.iter().map(|&x| x as u16).collect();
-            Ok(rt.string_utf16(&u))
+            Ok(rt.string_utf16(&u)?)
         }
         None => Err(dom_err(cx, rt, "InvalidCharacterError", "The string to be decoded is not correctly encoded.")),
     }
