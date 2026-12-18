@@ -169,4 +169,5 @@ dependencies = [
  "rsm-webapi",
  "rsm-webgl",
  "rsm-webgl-gpu",
+ "rsmium",
 ]

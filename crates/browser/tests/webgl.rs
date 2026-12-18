@@ -369,6 +369,21 @@ fn quadrants_clip(tag: &str) -> Vec<u8> {
 /// de 64x64 y deja en el titulo los cuatro cuadrantes leidos con `readPixels`.
 const VIDEO_PAGE: &str = r#"<!doctype html><body style="margin:0"><video id=v src="/v.mp4" autoplay muted loop width=64 height=64></video><canvas id=c width=64 height=64></canvas><script>
 const v = document.getElementById('v');
+// `#bucle`: `drawImage` en cada cuadro mientras el proceso de GPU muere y se relanza.
+if (location.hash === '#bucle') {
+  const ctx = document.getElementById('c').getContext('2d');
+  let n = 0, drawn = 0;
+  const loop = () => {
+    if (v.readyState >= 2 && v.currentTime > 0.3) {
+      ctx.drawImage(v, 0, 0, 64, 64);
+      if (++drawn === 1) document.title = 'video:dibuja';
+    }
+    if (drawn >= 300) document.title = 'bucle-fin:' + drawn;
+    else if (++n < 20000) requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+  throw 'fin';
+}
 // `#2d`: por el lienzo 2D (`drawImage` y `getImageData`) en vez de WebGL.
 if (location.hash === '#2d') {
   const ctx = document.getElementById('c').getContext('2d');
@@ -399,7 +414,17 @@ gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texPara
 const px = (x, y) => { const b = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); return Array.from(b.slice(0, 3)).join(','); };
 let tries = 0;
 function step() {
-  if (v.readyState >= 2 && v.currentTime > 0.3) {
+  if (v.readyState >= 2 && v.currentTime > 0.3 && location.hash === '#entre') {
+    // Una copia de video entre dos dibujos (el estado de Direct3D se comparte con la composicion):
+    // cada mitad del lienzo es el video entero; se leen los cuatro cuadrantes desde los extremos.
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    gl.viewport(0, 0, 32, 64); gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.viewport(32, 0, 32, 64); gl.drawArrays(gl.TRIANGLES, 0, 6);
+    document.title = 'video:' + [px(4, 16), px(60, 16), px(4, 48), px(60, 48)].join('|') + '|' + gl.getError();
+  } else if (v.readyState >= 2 && v.currentTime > 0.3) {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     // Sin UNPACK_FLIP_Y la fila 0 del video (arriba) es t = 0 (abajo del lienzo).
@@ -508,6 +533,37 @@ fn video_decoded_on_the_gpu_uploads_as_a_texture() {
     video_upload("video-gpu", None, "");
 }
 
+/// `drawImage(video)` sin parar mientras el proceso de GPU muere y se relanza: las lecturas que
+/// esperan al proceso nuevo se resuelven entonces y el renderer (honrado) no se expulsa.
+#[test]
+fn video_reads_survive_a_gpu_relaunch() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_page_server(quadrants_clip("video-relanzar"));
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{port}/#bucle\nesperar_carga\nesperar_titulo video: 60\ngpu gpu.txt\ngpu_matar\nesperar_titulo bucle-fin 60\ntitulo titulos.txt\nsalir\n"
+    );
+    let o = run("video-relanzar", &s, None, false);
+    assert_eq!(o.code, 0);
+    let t = o.titles();
+    assert_eq!(t.first().map(String::as_str), Some("bucle-fin:300"), "{t:?}");
+    // Antes de matarlo, el video estaba en la GPU (si no, no habria lecturas que esperar).
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert!(gpu.contains("videos_gpu 1"), "{gpu}");
+}
+
+/// Copia de video en la GPU entre dos dibujos: el estado de Direct3D que comparte con la
+/// composicion queda como estaba y el segundo dibujo sale bien.
+#[test]
+fn video_copy_between_two_draws_keeps_the_gl_state() {
+    video_upload("video-gpu-entre", None, "#entre");
+}
+
 /// `drawImage(video)` en un lienzo 2D con el video en la GPU: el navegador lee el fotograma del
 /// proceso de GPU para el renderer.
 #[test]
@@ -521,6 +577,164 @@ fn video_decoded_on_the_gpu_draws_on_a_2d_canvas() {
 fn video_in_incognito_uploads_and_draws() {
     video_upload("video-incognito", None, "");
     video_upload("video-incognito-2d", None, "#2d");
+}
+
+/// Pagina de las pruebas de origen. Cada caso dibuja un video o una imagen en un lienzo 2D y lo
+/// lee, y lo sube a una textura WebGL; deja `caso=lectura,subida` (`lee`/`sube` o el error).
+const ORIGIN_PAGE: &str = r#"<!doctype html><body><script>
+const B = location.hash.slice(1);
+const check = (el) => {
+  const c = document.createElement('canvas'); c.width = c.height = 8;
+  const x = c.getContext('2d'); x.drawImage(el, 0, 0, 8, 8);
+  let r; try { x.getImageData(0, 0, 1, 1); r = 'lee'; } catch (e) { r = e.name; }
+  const g = document.createElement('canvas').getContext('webgl');
+  let u = 'sin-gl';
+  if (g) { g.bindTexture(g.TEXTURE_2D, g.createTexture()); try { g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, el); u = 'sube'; } catch (e) { u = e.name; } }
+  return r + ',' + u;
+};
+const video = (src) => { const v = document.createElement('video'); v.muted = true; v.loop = true; v.autoplay = true; v.width = v.height = 32; v.src = src; document.body.appendChild(v); return v; };
+const image = (src) => { const i = document.createElement('img'); i.src = src; document.body.appendChild(i); return i; };
+const vready = v => v.readyState >= 2 && v.currentTime > 0.3;
+const iready = i => i.complete && i.naturalWidth > 0;
+if (location.pathname === '/marco') {
+  // Marco con `sandbox`: su origen es opaco aunque la URL sea la del servidor.
+  const v = video('/v.mp4'), i = image('/i.gif');
+  let n = 0;
+  const step = () => {
+    if (vready(v) && iready(i)) parent.postMessage('marco-video=' + check(v) + '|marco-img=' + check(i), '*');
+    else if (++n < 3000) requestAnimationFrame(step);
+    else parent.postMessage('marco=sin-datos', '*');
+  };
+  requestAnimationFrame(step);
+} else {
+  const own = video('/v.mp4');
+  const changed = video('http://127.0.0.1:' + B + '/v.mp4');
+  const redir = video('/redir.mp4');
+  const ownImg = image('/i.gif');
+  const changedImg = image('http://127.0.0.1:' + B + '/i.gif');
+  const redirImg = image('/redir.gif');
+  let frame = null;
+  addEventListener('message', e => { frame = e.data; });
+  const f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.src = '/marco'; document.body.appendChild(f);
+  let n = 0;
+  const step = () => {
+    const ok = [own, changed, redir].every(vready) && [ownImg, changedImg, redirImg].every(iready) && frame;
+    if (ok) {
+      // Despues de cargar sin CORS se pide CORS: no cambia lo que ya se descargo.
+      changed.crossOrigin = 'anonymous';
+      changedImg.crossOrigin = 'anonymous';
+      const r = ['propio=' + check(own), 'cambiado=' + check(changed), 'redir=' + check(redir),
+                 'img-propia=' + check(ownImg), 'img-cambiada=' + check(changedImg), 'img-redir=' + check(redirImg), frame];
+      document.title = 'origen:' + r.join('|');
+    } else if (++n < 3000) requestAnimationFrame(step);
+    else document.title = 'origen:sin-datos ' + [own, changed, redir].map(v => v.readyState) + ' ' + !!frame;
+  };
+  requestAnimationFrame(step);
+}
+</script>"#;
+
+/// GIF de 1x1.
+const GIF: &[u8] = &[
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 0xff, 0, 0, 0, 0, 0, 0x21, 0xf9, 4, 0, 0, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44,
+    1, 0, 0x3b,
+];
+
+/// Dos servidores (dos origenes): el de la pagina (A) y otro (B) con el mismo video y la misma
+/// imagen, sin cabeceras CORS. A redirige `/redir.*` a B.
+fn origin_servers(video: Vec<u8>) -> (u16, u16) {
+    use std::io::{Read, Write};
+    let la = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let lb = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (a, b) = (la.local_addr().unwrap().port(), lb.local_addr().unwrap().port());
+    let video = std::sync::Arc::new(video);
+    for l in [la, lb] {
+        let video = video.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let video = video.clone();
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match s.read(&mut chunk) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf).to_string();
+                    let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let (ct, body): (&str, &[u8]) = match path.as_str() {
+                        "/v.mp4" => ("video/mp4", &video[..]),
+                        "/i.gif" => ("image/gif", GIF),
+                        p if p.starts_with("/redir.") => {
+                            let h = format!(
+                                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{b}/{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                if p.ends_with("mp4") { "v.mp4" } else { "i.gif" }
+                            );
+                            let _ = s.write_all(h.as_bytes());
+                            return;
+                        }
+                        _ => ("text/html; charset=utf-8", ORIGIN_PAGE.as_bytes()),
+                    };
+                    let h = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(h.as_bytes()).and_then(|_| s.write_all(body));
+                });
+            }
+        });
+    }
+    (a, b)
+}
+
+/// Reglas de origen de los lienzos con videos e imagenes (decodificados en la GPU o en el proceso
+/// de medios): se decide con la descarga, no con el atributo `crossorigin` de ahora; una
+/// redireccion a otro origen sin CORS ensucia; en un marco con `sandbox` (origen opaco) nada
+/// es del propio origen.
+fn origin_rules(tag: &str, mode: Option<&str>) {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let (a, b) = origin_servers(quadrants_clip(tag));
+    let s = format!("esperar_gpu\nnavegar http://127.0.0.1:{a}/#{b}\nesperar_carga\nesperar_titulo origen: 60\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n");
+    let o = run(tag, &s, mode, false);
+    assert_eq!(o.code, 0);
+    let t = o.titles().first().cloned().unwrap_or_default();
+    println!("{tag}: {t}");
+    let tainted = "SecurityError,SecurityError";
+    let want = [
+        ("propio", "lee,sube"),
+        ("cambiado", tainted),
+        ("redir", tainted),
+        ("img-propia", "lee,sube"),
+        ("img-cambiada", tainted),
+        ("img-redir", tainted),
+        ("marco-video", tainted),
+        ("marco-img", tainted),
+    ];
+    let got: Vec<(String, String)> =
+        t.strip_prefix("origen:").unwrap_or("").split('|').filter_map(|x| x.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    for (k, v) in want {
+        let found = got.iter().find(|g| g.0 == k).map(|g| g.1.as_str());
+        assert_eq!(found, Some(v), "{tag}: {k} en {t}");
+    }
+    // Sin el modo de prueba, los videos se decodificaban en la GPU (si no, no probaria ese camino).
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    let on_gpu = !gpu.contains("videos_gpu 0");
+    assert_eq!(on_gpu, mode.is_none(), "{tag}: {gpu}");
+}
+
+#[test]
+fn canvas_origin_rules_with_gpu_video() {
+    origin_rules("origen-gpu", None);
+}
+
+#[test]
+fn canvas_origin_rules_with_software_video() {
+    origin_rules("origen-medios", Some("sin-dxva"));
 }
 
 /// Aislamiento de los videos de la GPU: mientras una pagina reproduce un video que se decodifica

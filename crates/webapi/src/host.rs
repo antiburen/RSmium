@@ -717,7 +717,8 @@ pub trait Host {
         None
     }
     /// Reproductor de la pagina y tamano natural de un `<video>`, para copiar su fotograma a una
-    /// textura WebGL sin pasar por el renderer. `None` si no es un video con reproductor.
+    /// textura WebGL sin pasar por el renderer. `None` si no es un video con reproductor o si
+    /// su respuesta no permite leer los pixeles desde la pagina (otro origen sin CORS).
     fn video_player(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32, u32)> {
         let _ = (doc, node);
         None

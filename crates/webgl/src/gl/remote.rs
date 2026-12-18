@@ -94,6 +94,9 @@ fn flag(v: u32) -> Result<bool, Malformed> {
 /// Lado maximo de la lectura de un fotograma de video (`Request::VideoPixelsAt`): cabe en una
 /// respuesta (1280x720 en BGRA son 3,5 MiB); uno mayor se reduce manteniendo la proporcion.
 pub const MAX_VIDEO_PIXELS: u32 = 1280 * 720;
+/// Contexto por el que van las lecturas de fotogramas de video (`VideoPixels`), y solo ellas:
+/// asi el navegador sabe que cada respuesta de ese contexto es la de una lectura.
+pub const VIDEO_PIXELS_CTX: u32 = u32::MAX;
 
 impl Request {
     /// Lo que puede pedir un renderer (las variantes `*At` solo las crea el navegador).

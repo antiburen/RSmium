@@ -8,7 +8,7 @@
 
 use super::{HostMsg, PageEvent, Processes};
 use rsm_protocol::{PageId, ToRenderer};
-use rsm_webgl::gl::remote::{Reply, Request};
+use rsm_webgl::gl::remote::{Reply, Request, VIDEO_PIXELS_CTX};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,6 +28,8 @@ struct Client {
     incognito: bool,
     /// Proceso de GPU en que se abrio (cambia si muere y se relanza).
     epoch: u32,
+    /// Tiene una lectura de fotograma de video sin contestar.
+    video_pending: bool,
 }
 
 /// Correspondencia entre los contextos de los renderers y los del proceso de GPU.
@@ -41,33 +43,25 @@ pub(super) struct GlRoutes {
     waiting: Vec<(u32, PageId, u32, Vec<u8>, Instant)>,
 }
 
+impl GlRoutes {
+    /// La pagina tiene una lectura de fotograma de video sin contestar.
+    fn video_read_pending(&self, host: u32, page: PageId) -> bool {
+        self.by_gid.values().any(|c| c.host == host && c.page == page && c.video_pending)
+    }
+}
+
 impl Processes {
     pub(super) fn on_gl(&mut self, host: u32, page: PageId, ctx: u32, data: Vec<u8>, out: &mut Vec<PageEvent>) {
         if !self.pages.contains_key(&page) {
             return;
         }
-        // Video como textura o como pixeles: se resuelve aqui, solo con los videos de la pagina.
         // Las variantes resueltas (`*At`) solo las crea el navegador: si llegan del renderer, miente.
-        let mut data = data;
-        match data.first() {
-            Some(7 | 8) => return self.violation(host, "WebGL: peticion de video ya resuelta".into(), out),
-            Some(5 | 6) if ctx != 0 => {
-                let resolved = match Request::decode(&data) {
-                    Ok(Request::VideoTexture { player, target, level, flip }) => {
-                        self.media.gpu_frame(page, player).map(|(stream, frame)| Request::VideoTextureAt { stream, frame, target, level, flip })
-                    }
-                    Ok(Request::VideoPixels { player }) => self.media.gpu_frame(page, player).map(|(stream, frame)| Request::VideoPixelsAt { stream, frame }),
-                    _ => return self.violation(host, "WebGL: peticion de video mal formada".into(), out),
-                };
-                match resolved {
-                    Some(r) if !r.from_renderer() => data = r.encode(),
-                    _ => {
-                        self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::NoPixels.encode()) });
-                        return;
-                    }
-                }
-            }
-            _ => {}
+        if matches!(data.first(), Some(7 | 8)) {
+            return self.violation(host, "WebGL: peticion de video ya resuelta".into(), out);
+        }
+        // Las lecturas de video van por su contexto y solo ellas (ver `VIDEO_PIXELS_CTX`).
+        if (ctx == VIDEO_PIXELS_CTX) != (data.first() == Some(&6)) {
+            return self.violation(host, "WebGL: lectura de video fuera de su contexto".into(), out);
         }
         let Some(p) = self.pages.get(&page) else { return };
         let incognito = p.net.incognito;
@@ -87,8 +81,34 @@ impl Processes {
                 self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
                 return;
             }
+            // Se guarda sin resolver: el video se resuelve al reintentar (con el proceso nuevo).
             self.gl.waiting.push((host, page, ctx, data, Instant::now()));
             return;
+        }
+        // Video como textura o como pixeles: se resuelve aqui, solo con los videos de la pagina.
+        let mut data = data;
+        let mut video_read = false;
+        if matches!(data.first(), Some(5 | 6)) {
+            let resolved = match Request::decode(&data) {
+                Ok(Request::VideoTexture { player, target, level, flip }) => {
+                    self.media.gpu_frame(page, player).map(|(stream, frame)| Request::VideoTextureAt { stream, frame, target, level, flip })
+                }
+                Ok(Request::VideoPixels { player }) => {
+                    // Cada lectura cuesta un dibujo y una copia sincrona en la GPU compartida: como
+                    // mucho una en vuelo por pagina; un renderer honrado espera la respuesta.
+                    let busy = self.gl.video_read_pending(host, page);
+                    video_read = true;
+                    if busy { None } else { self.media.gpu_frame(page, player).map(|(stream, frame)| Request::VideoPixelsAt { stream, frame }) }
+                }
+                _ => return self.violation(host, "WebGL: peticion de video mal formada".into(), out),
+            };
+            match resolved {
+                Some(r) if !r.from_renderer() => data = r.encode(),
+                _ => {
+                    self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::NoPixels.encode()) });
+                    return;
+                }
+            }
         }
         let epoch = gpu.epoch();
         let key = (host, page, ctx);
@@ -113,10 +133,13 @@ impl Processes {
                 }
                 let gid = self.gl.next;
                 self.gl.by_client.insert(key, gid);
-                self.gl.by_gid.insert(gid, Client { host, page, ctx, incognito, epoch });
+                self.gl.by_gid.insert(gid, Client { host, page, ctx, incognito, epoch, video_pending: false });
                 gid
             }
         };
+        if video_read && let Some(c) = self.gl.by_gid.get_mut(&gid) {
+            c.video_pending = true;
+        }
         let inbox = self.inbox.clone();
         let sink: crate::host::gpu::GlSink = Arc::new(move |g, d| inbox.push(HostMsg::Gl { gid: g, data: d }));
         if !gpu.gl_send(gid, data, sink) {
@@ -127,7 +150,9 @@ impl Processes {
     }
 
     pub(super) fn on_gl_reply(&mut self, gid: u32, data: Vec<u8>, out: &mut Vec<PageEvent>) {
-        let Some(c) = self.gl.by_gid.get(&gid) else { return };
+        let Some(c) = self.gl.by_gid.get_mut(&gid) else { return };
+        // Por el contexto de las lecturas de video solo van lecturas: cada respuesta es la de una.
+        c.video_pending = false;
         let (host, page, ctx) = (c.host, c.page, c.ctx);
         let alive = self.pages.get(&page).is_some_and(|p| p.host == host);
         match Reply::decode(&data) {
@@ -187,5 +212,25 @@ impl Processes {
         for g in dead {
             self.close_gl(g);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Como mucho una lectura de video en vuelo por pagina: la siguiente no llega a la GPU.
+    #[test]
+    fn one_video_read_in_flight_per_page() {
+        let mut r = GlRoutes::default();
+        let client = |host, page, pending| Client { host, page, ctx: VIDEO_PIXELS_CTX, incognito: false, epoch: 1, video_pending: pending };
+        r.by_gid.insert(1, client(1, 10, false));
+        r.by_gid.insert(2, client(2, 20, true));
+        assert!(!r.video_read_pending(1, 10));
+        assert!(r.video_read_pending(2, 20));
+        // Otra pagina u otro renderer no se ven afectados.
+        assert!(!r.video_read_pending(1, 20) && !r.video_read_pending(2, 10));
+        r.by_gid.get_mut(&1).unwrap().video_pending = true;
+        assert!(r.video_read_pending(1, 10));
     }
 }

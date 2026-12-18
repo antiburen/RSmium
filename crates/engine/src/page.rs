@@ -1396,7 +1396,11 @@ impl Doc {
                 let (sid, head) = (*sid, crate::script::response_head(head));
                 self.js(move |w| w.fetch_response(sid, &head));
             }
-            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Image(_) | Fetch::Sprite(_)) => {
+            Some(Fetch::Image(key)) => {
+                self.view.shared.images.borrow_mut().set_opaque(key, head.opaque);
+                self.buffers.insert(id, (head.clone(), Vec::new()));
+            }
+            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Sprite(_)) => {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
             // De una fuente solo se recuerda la cabecera si la respuesta es un error.

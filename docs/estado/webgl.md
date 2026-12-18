@@ -45,8 +45,12 @@ composición, en el nivel de la textura) y los lectores en CPU (`drawImage(video
 una lectura acotada del fotograma (BGRA, como mucho 1280x720) leída en el proceso de GPU; si no, salen de los
 fotogramas del proceso de medios. El renderer nombra solo sus reproductores (`Request::VideoTexture`/`VideoPixels`);
 el navegador los resuelve a flujo y fotograma solo dentro de la página (`MediaHub::gpu_frame`), y las variantes
-resueltas que mande un renderer lo expulsan. Incógnito no decodifica en la GPU: lee por el proceso de medios. Las
-reglas de origen no cambian (vídeo de otro origen sin CORS: `SecurityError` en WebGL, lienzo 2D contaminado).
+resueltas que mande un renderer lo expulsan. Incógnito no decodifica en la GPU: lee por el proceso de medios.
+Reglas de origen (vídeo o imagen de otro origen sin CORS: `SecurityError` en WebGL, lienzo 2D contaminado): las decide
+la descarga, no el atributo `crossorigin` al dibujar. Las imágenes guardan si su respuesta fue opaca; de los vídeos, el
+navegador dice a la página si la primera respuesta quedó opaca (`MediaEvent::Origin`: algún salto a otro origen sin
+CORS, comparando con el origen real del documento, opaco en marcos con `sandbox`) y corta la descarga si un rango
+posterior cambia; hasta saberlo, el vídeo cuenta como de otro origen.
 
 Sin soporte en WebGL 2: retroalimentación de transformaciones (`beginTransformFeedback` da `INVALID_OPERATION`),
 texturas comprimidas, subir datos a texturas de profundidad e

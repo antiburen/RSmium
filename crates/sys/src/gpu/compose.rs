@@ -255,7 +255,7 @@ impl Compositor {
     /// en 0..1) si se da.
     pub fn draw(&self, dev: &Device, target: &Texture, clear: Option<[f32; 4]>, quads: &[Quad<'_>]) -> io::Result<()> {
         let rtv = dev.render_target(target)?;
-        self.draw_on(dev, rtv.as_ptr(), target.width(), target.height(), clear, quads)
+        self.draw_on(dev, &rtv, target.width(), target.height(), clear, quads)
     }
 
     /// Dibuja un fotograma de video (NV12) en una vista de destino de WebGL de `width`x`height`
@@ -266,12 +266,27 @@ impl Compositor {
         if width == 0 || height == 0 || width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE {
             return Err(invalid("destino de video invalido"));
         }
+        // La vista tiene que ser del mismo dispositivo que la composicion (WebGL lo comparte con
+        // `gl::Device::share`; uno propio no sirve).
+        let mut owner = std::ptr::null_mut();
+        // SAFETY: GetDevice es la posicion 3 de ID3D11DeviceChild (una vista lo es); deja una
+        // referencia que `from_raw` suelta al salir.
+        let owner = unsafe {
+            com_call!(target.0.as_ptr(), 3, fn(*mut *mut c_void), &mut owner);
+            ComPtr::from_raw(owner)
+        };
+        if owner.as_ref().map(ComPtr::as_ptr) != Some(dev.device.as_ptr()) {
+            return Err(invalid("vista de otro dispositivo"));
+        }
         let uv = if flip { [uv[0], uv[3], uv[2], uv[1]] } else { uv };
         let q = Quad { source: Source::Nv12(tex, m), uv, dst: [0.0, 0.0, width as f32, height as f32], clip: None, blend: false };
-        self.draw_on(dev, target.0.as_ptr(), width, height, None, &[q])
+        self.draw_on(dev, &target.0, width, height, None, &[q])
     }
 
-    fn draw_on(&self, dev: &Device, rtv_p: *mut c_void, width: u32, height: u32, clear: Option<[f32; 4]>, quads: &[Quad<'_>]) -> io::Result<()> {
+    /// `rtv`: vista de destino de `dev` (la crea `draw` o la comprueba `draw_video`), viva
+    /// mientras dura la llamada.
+    fn draw_on(&self, dev: &Device, rtv: &ComPtr, width: u32, height: u32, clear: Option<[f32; 4]>, quads: &[Quad<'_>]) -> io::Result<()> {
+        let rtv_p = rtv.as_ptr();
         let c = dev.context.as_ptr();
         let (tw, th) = (width as f32, height as f32);
         if let Some(rgba) = clear {
@@ -281,7 +296,8 @@ impl Compositor {
         let vp = VIEWPORT { x: 0.0, y: 0.0, w: tw, h: th, min_depth: 0.0, max_depth: 1.0 };
         let (smp, cb) = (self.sampler.as_ptr(), self.constants.as_ptr());
         let factor = [0.0f32; 4];
-        // SAFETY: estado comun: OMSetRenderTargets 33, RSSetViewports 44, RSSetState 43,
+        // SAFETY: estado comun: OMSetRenderTargets 33 (con `rtv`, vista viva del mismo dispositivo
+        // que el contexto: la referencia la mantiene durante toda la funcion), RSSetViewports 44, RSSetState 43,
         // IASetInputLayout 17, IASetPrimitiveTopology 24 (tira de triangulos), VSSetShader 11,
         // PSSetSamplers 10, VSSetConstantBuffers 7 y PSSetConstantBuffers 16.
         unsafe {

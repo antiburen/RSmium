@@ -735,6 +735,8 @@ fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
         E::Seeked { seq, ticks } => U::State(S::Seeked { seq, ticks }),
         E::Ended {} => U::State(S::Ended),
         E::Error { code, message } => U::State(S::Error { code, message }),
+        E::Origin { opaque } => U::Origin { opaque },
+        E::Decoder { gpu } => U::Decoder { gpu },
     })
 }
 
@@ -870,7 +872,9 @@ impl PageEngine for Engine {
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
-            // Solo pruebas: sonda de aislamiento de los videos (ver `webgl::ENV_PROBE`).
+            // Solo pruebas: sonda de aislamiento de los videos (ver `webgl::ENV_PROBE`). No se
+            // compila en el binario normal.
+            #[cfg(feature = "pruebas")]
             if response.url.ends_with("/sonda-video")
                 && std::env::var_os(super::webgl::ENV_PROBE).is_some()
                 && let Some(link) = super::webgl::link()

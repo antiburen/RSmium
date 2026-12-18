@@ -222,8 +222,12 @@ proceso de medios (demultiplexa, audio, decide cuándo toca cada fotograma)
 - **Lectura de fotogramas.** WebGL (`texImage2D(video)`) y los lectores en CPU (`drawImage`, `createImageBitmap`)
   piden el fotograma con `rsm_webgl::gl::remote::Request::VideoTexture`/`VideoPixels` por el canal de WebGL; el
   navegador comprueba que el reproductor es de la página y pasa `VideoTextureAt`/`VideoPixelsAt` (flujo y fotograma)
-  al proceso de GPU, que dibuja el fotograma en la textura de WebGL (`Compositor::draw_video`) o lo lee acotado
-  (`Videos::frame_for_read`: el pedido o el más cercano que quede).
+  al proceso de GPU, que dibuja el fotograma en la textura de WebGL (`Compositor::draw_video`, solo en vistas del
+  mismo dispositivo) o lo lee acotado (`Videos::frame_for_read`: el pedido o el más cercano que quede, en una
+  textura de destino que se reutiliza). La página solo pregunta si el navegador le dijo que ese vídeo está en la GPU
+  (`MediaEvent::Decoder`); con vídeo por software no hay ida y vuelta. Las lecturas van solo por su contexto
+  (`VIDEO_PIXELS_CTX`) y hay como mucho una en vuelo por página; lo que espera a que arranque el proceso de GPU se
+  guarda sin resolver y se resuelve al reintentar.
 
 **Punto de entrada para otro códec (VP9 del módulo de WebM)**, sin tocar el resto:
 

@@ -431,6 +431,12 @@ wire_enum! {
         Ended = 7 {},
         /// `code` como `MediaError.code` (2 red, 3 decodificacion, 4 fuente no admitida).
         Error = 8 { code: u8, message: String },
+        /// Como quedo la descarga: opaca si algun salto fue a otro origen sin CORS (o el
+        /// documento tiene origen opaco). Llega antes que los fotogramas; sin ella, la pagina
+        /// trata el video como de otro origen.
+        Origin = 9 { opaque: bool },
+        /// El video pasa a decodificarse en el proceso de GPU (`gpu`) o vuelve a software.
+        Decoder = 10 { gpu: bool },
     }
 }
 

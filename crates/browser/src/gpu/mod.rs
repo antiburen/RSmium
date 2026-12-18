@@ -111,7 +111,7 @@ fn child_main(test: Option<String>) -> ! {
         Some("caida-gl") => Mode::GlCrash,
         _ => Mode::Normal,
     };
-    let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), gl: HashMap::new(), mode };
+    let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), gl: HashMap::new(), mode, pixel_target: None };
     loop {
         let Ok(bytes) = chan.recv() else { std::process::exit(0) };
         // El navegador no deberia mandar nada invalido; si lo hace, se ignora.
@@ -163,6 +163,9 @@ struct Gpu {
     /// mismo hilo que la composicion.
     gl: HashMap<u32, rsm_webgl_gpu::Server>,
     mode: Mode,
+    /// Destino de la ultima lectura de un fotograma de video (se reutiliza si el tamano no
+    /// cambia: cada lectura no crea una textura nueva).
+    pixel_target: Option<(u32, u32, Texture)>,
 }
 
 impl Gpu {
@@ -271,11 +274,18 @@ impl Gpu {
         let h = ((uv[3] - uv[1]) * tex.height() as f32).round().max(1.0);
         let k = (MAX_VIDEO_PIXELS as f32 / (w * h)).sqrt().min(1.0);
         let (w, h) = (((w * k) as u32).max(1), ((h * k) as u32).max(1));
+        if self.pixel_target.as_ref().is_none_or(|t| (t.0, t.1) != (w, h)) {
+            self.pixel_target = None;
+            match self.device.create_texture(w, h) {
+                Ok(t) => self.pixel_target = Some((w, h, t)),
+                Err(_) => return Reply::NoPixels.encode(),
+            }
+        }
+        let Some((_, _, target)) = &self.pixel_target else { return Reply::NoPixels.encode() };
         let read = || -> std::io::Result<Vec<u8>> {
-            let target = self.device.create_texture(w, h)?;
             let q = Quad { source: Source::Nv12(tex, m), uv, dst: [0.0, 0.0, w as f32, h as f32], clip: None, blend: false };
-            self.compositor.draw(&self.device, &target, None, &[q])?;
-            self.device.read_back(&target)
+            self.compositor.draw(&self.device, target, None, &[q])?;
+            self.device.read_back(target)
         };
         match read() {
             Ok(px) if px.len() == w as usize * h as usize * 4 => {

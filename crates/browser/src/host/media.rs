@@ -127,6 +127,10 @@ pub(super) struct Player {
     gpu_active: AtomicBool,
     /// Ultimo cambio pedido entre GPU y software (para no alternar sin parar).
     gpu_switched: Mutex<Option<Instant>>,
+    /// La primera respuesta de la descarga fue opaca (otro origen sin CORS). Las siguientes
+    /// (rangos) tienen que ser iguales: si no, la pagina podria leer pixeles de otro origen
+    /// que creyo del suyo.
+    pub opaque: Mutex<Option<bool>>,
 }
 
 /// Ultimo valor de cada orden que llego antes de tiempo.
@@ -157,6 +161,18 @@ impl Player {
 
     pub fn closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// Marca si el video se decodifica en la GPU y, si cambia, se lo dice a la pagina (que asi
+    /// solo pide el fotograma al proceso de GPU cuando esta alli). Al dejarla se olvida el
+    /// fotograma. Devuelve si estaba activo o tenia fotograma.
+    fn set_gpu(&self, on: bool) -> bool {
+        let had_frame = if on { false } else { lock(&self.gpu_frame).take().is_some() };
+        let was = self.gpu_active.swap(on, Ordering::AcqRel);
+        if was != on {
+            self.tell(MediaEvent::Decoder { gpu: on });
+        }
+        was || had_frame
     }
 
     fn stop(&self) {
@@ -449,8 +465,7 @@ impl Inner {
             F::GpuDrain { generation, .. } => self.to_gpu(&p, ToGpu::VideoDrain { stream: key, generation }),
             F::GpuRelease { frame, .. } => self.to_gpu(&p, ToGpu::VideoRelease { stream: key, frame }),
             F::GpuClose { .. } => {
-                *lock(&p.gpu_frame) = None;
-                p.gpu_active.store(false, Ordering::Release);
+                p.set_gpu(false);
                 self.to_gpu(&p, ToGpu::VideoClose { stream: key });
             }
             F::GpuShow { frame, .. } => {
@@ -485,7 +500,7 @@ impl Inner {
         let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264()) else {
             return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
         };
-        p.gpu_active.store(true, Ordering::Release);
+        p.set_gpu(true);
         let weak = Arc::downgrade(p);
         let sink: super::gpu::VideoSink = Arc::new(move |m: FromGpu| {
             let Some(p) = weak.upgrade() else { return };
@@ -501,8 +516,7 @@ impl Inner {
                     count(3);
                     // Error del decodificador o proceso de GPU perdido: el reproductor sigue por
                     // software y este video deja de componerse desde la GPU.
-                    *lock(&p.gpu_frame) = None;
-                    p.gpu_active.store(false, Ordering::Release);
+                    p.set_gpu(false);
                     ToMedia::GpuLost { player }
                 }
             };
@@ -518,8 +532,7 @@ impl Inner {
     fn to_gpu(&self, p: &Arc<Player>, m: ToGpu) {
         let sent = p.gpu_ok && self.gpu().is_some_and(|g| g.video(m));
         if !sent {
-            *lock(&p.gpu_frame) = None;
-            p.gpu_active.store(false, Ordering::Release);
+            p.set_gpu(false);
             if let Some(proc) = &*lock(&p.process) {
                 let _ = proc.chan.send(ToMedia::GpuLost { player: p.key }.encode());
             }
@@ -528,7 +541,8 @@ impl Inner {
 
     fn close(&self, key: u32) {
         let Some(p) = lock(&self.players).remove(&key) else { return };
-        if lock(&p.gpu_frame).take().is_some()
+        // Tambien si aun no habia mostrado nada: el flujo de la GPU existe desde `gpu_open`.
+        if p.set_gpu(false)
             && let Some(g) = self.gpu()
         {
             g.video(ToGpu::VideoClose { stream: key });
@@ -587,7 +601,7 @@ impl MediaHub {
             return;
         }
         for p in players {
-            if lock(&p.gpu_frame).take().is_some() || p.gpu_active.swap(false, Ordering::AcqRel) {
+            if p.set_gpu(false) {
                 if let Some(g) = self.inner.gpu() {
                     g.video(ToGpu::VideoClose { stream: p.key });
                 }
@@ -624,8 +638,7 @@ impl MediaHub {
                     let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
                 }
             } else {
-                *lock(&p.gpu_frame) = None;
-                p.gpu_active.store(false, Ordering::Release);
+                p.set_gpu(false);
                 if let Some(g) = self.inner.gpu() {
                     g.video(ToGpu::VideoClose { stream: p.key });
                 }
@@ -738,6 +751,7 @@ impl MediaHub {
             gpu_frame: Mutex::new(None),
             gpu_active: AtomicBool::new(false),
             gpu_switched: Mutex::new(Some(Instant::now())),
+            opaque: Mutex::new(None),
         });
         {
             let mut g = lock(&inner.players);
@@ -787,6 +801,7 @@ impl MediaHub {
             gpu_frame: Mutex::new(None),
             gpu_active: AtomicBool::new(false),
             gpu_switched: Mutex::new(Some(Instant::now())),
+            opaque: Mutex::new(None),
         });
         {
             let mut g = lock(&inner.players);
@@ -796,6 +811,8 @@ impl MediaHub {
             }
             g.insert(key, p.clone());
         }
+        // Los datos los da la propia pagina: no hay respuesta de otro origen.
+        p.tell(MediaEvent::Origin { opaque: false });
         let i2 = inner.clone();
         let spawned = std::thread::Builder::new().name("rsm-medios-mse".into()).stack_size(512 << 10).spawn(move || {
             if let Err((code, why)) = mediastream::run_mse(&i2, &p, &rx)

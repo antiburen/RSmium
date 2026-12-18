@@ -58,6 +58,9 @@ pub struct Fake {
     /// Lo que no esta en `resources` se busca en disco: (origen, carpeta raiz).
     pub disk: Option<(String, std::path::PathBuf)>,
     served: usize,
+    /// URL del documento: las respuestas sin CORS de otro origen llegan opacas, como en el
+    /// navegador.
+    pub doc_url: String,
     /// Campos rellenables anunciados y formularios con contrasena enviados.
     pub autofill: Vec<Option<rsm_engine::autofill::FocusedField>>,
     pub submitted: Vec<rsm_engine::autofill::Submitted>,
@@ -278,6 +281,12 @@ pub struct Test {
     real: Instant,
 }
 
+/// `esquema://anfitrion:puerto` de una URL.
+fn origin_of(url: &str) -> &str {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    url[start..].find('/').map_or(url, |i| &url[..start + i])
+}
+
 pub fn head(url: &str, content_type: &str) -> ResponseHead {
     ResponseHead { url: url.into(), status: 200, content_type: content_type.into(), status_text: "OK".into(), ..ResponseHead::default() }
 }
@@ -382,6 +391,7 @@ impl Test {
     pub fn load_as(&mut self, url: &str, content_type: &str, body: &[u8]) -> &mut Self {
         let mut h = head(url, content_type);
         h.headers = self.headers.clone();
+        self.host.doc_url = url.into();
         self.page.load_document(&mut self.host, &h, self.script.clone());
         self.page.document_data(&mut self.host, body);
         self.page.document_end(&mut self.host, false);
@@ -400,7 +410,9 @@ impl Test {
             }
             match self.host.resources.get(&req.url).cloned().or_else(|| self.host.disk_resource(&req.url)) {
                 Some((ct, body)) => {
-                    self.page.fetch_response(&mut self.host, id, &head(&req.url, &ct));
+                    let mut h = head(&req.url, &ct);
+                    h.opaque = req.mode == RequestMode::NoCors && origin_of(&req.url) != origin_of(&self.host.doc_url);
+                    self.page.fetch_response(&mut self.host, id, &h);
                     for c in body.chunks(1000) {
                         self.page.fetch_data(&mut self.host, id, c);
                     }

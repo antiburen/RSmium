@@ -59,11 +59,13 @@ pub fn deliver(ctx: u32, data: Vec<u8>) {
 
 /// Solo pruebas (lo pone el navegador con `Options::renderer_env`): un documento cuya URL acaba
 /// en `/sonda-video` intenta leer videos nombrando reproductores que no son suyos, como haria
-/// un renderer comprometido, y deja el resultado en su titulo.
+/// un renderer comprometido, y deja el resultado en su titulo. Solo con la caracteristica
+/// `pruebas`, que activan las pruebas de integracion.
+#[cfg(feature = "pruebas")]
 pub const ENV_PROBE: &str = "RSM_PRUEBA_SONDA_VIDEO";
 
 /// Contexto reservado para las lecturas de fotogramas de video (no es de WebGL).
-const VIDEO_CTX: u32 = u32::MAX;
+const VIDEO_CTX: u32 = rsm_webgl::gl::remote::VIDEO_PIXELS_CTX;
 
 pub fn link() -> Option<Arc<GlLink>> {
     LINK.get().cloned()
@@ -113,10 +115,11 @@ impl GlLink {
         (w > 0 && h > 0 && px.len() as u64 == w as u64 * h as u64 * 4).then(|| (w, h, px.to_vec()))
     }
 
-    /// Prueba de aislamiento (ver [`ENV_PROBE`]): pide fotogramas de muchos reproductores por
+    /// Prueba de aislamiento (ver `ENV_PROBE`): pide fotogramas de muchos reproductores por
     /// los dos caminos y cuenta los que dieron pixeles y los que no contestaron a tiempo.
     /// Con `until_found` (el control, en una pagina con su propio video) repite unos segundos hasta
     /// leer algo: el video puede tardar en pasar a la GPU.
+    #[cfg(feature = "pruebas")]
     pub fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_found: bool) {
         let players: Vec<u32> = (0..=64).chain([u32::MAX, 0x7fff_ffff, 12_345, 987_654_321, 1 << 20]).collect();
         let (mut got, mut silent) = (0, 0);
@@ -134,6 +137,7 @@ impl GlLink {
         let _ = self.chan.send(&ToBrowser::TitleChanged { page, doc, title }.encode());
     }
 
+    #[cfg(feature = "pruebas")]
     fn probe_round(&self, page: PageId, doc: DocumentId, players: &[u32], got: &mut u32, silent: &mut u32) {
         use rsm_webgl::gl::remote::{Reply, Request};
         for &player in players {

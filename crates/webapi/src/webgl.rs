@@ -459,14 +459,8 @@ pub(super) fn video_gpu_upload(
     if w == 0 || h == 0 || level < 0 || format != RGBA || ty != UNSIGNED_BYTE || !matches!(internal, RGBA | RGBA8 | SRGB8_ALPHA8) {
         return false;
     }
-    // Reglas de origen: un video de otro origen sin CORS no se sube (lo dice la ruta normal).
-    let Some(url) = cx.with_host(|h, doc| h.media_state(doc, n)).map(|s| s.current_src) else { return false };
-    let page = cx.page.borrow().url.origin();
-    let cors = cx.doc().attr(n, "crossorigin").is_some();
-    let clean = cors || rsm_url::Url::parse(&url).is_ok_and(|u| u.scheme() == "data" || u.origin().same_origin(&page));
-    if !clean {
-        return false;
-    }
+    // Reglas de origen: `video_player` solo da videos cuya respuesta no fue opaca; los demas
+    // siguen la ruta normal, que da SecurityError.
     with(cx, d, |g| {
         if g.lost {
             return true;

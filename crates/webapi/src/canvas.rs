@@ -623,9 +623,7 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
         };
         if is_img || is_video {
             if let Some(src) = cx.with_host(|h, d| h.image_bitmap(d, n)) {
-                let page = cx.page.borrow().url.origin();
-                let clean = src.cors || rsm_url::Url::parse(&src.url).is_ok_and(|u| u.scheme() == "data" || u.origin().same_origin(&page));
-                return Ok(Source::Image(src.bitmap, clean));
+                return Ok(Source::Image(src.bitmap, src.clean));
             }
             let st = cx.with_host(|h, d| h.image_state(d, n));
             if is_img && st.complete && st.natural.is_none() && !st.current_src.is_empty() {
