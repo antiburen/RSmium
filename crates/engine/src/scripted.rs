@@ -214,8 +214,12 @@ impl Doc {
         }
         let at = s.window.next_wakeup().map(|ms| if ms <= 0.0 { now } else { s.instant(ms).max(now) });
         // Un fotograma pendiente lo pide `request_frame`; aqui solo la espera minima. Los
-        // callbacks de reposo y los observadores nuevos tambien corren en el fotograma.
-        let frame = (s.window.wants_animation_frame() || s.window.wants_idle() || s.window.has_new_observations()).then(|| self.frame_at.map_or(now, |f| (f + FRAME).max(now)));
+        // callbacks de reposo y los observadores nuevos tambien corren en el fotograma. Sin verse
+        // (pestana de fondo, marco con `display: none`) no hay fotogramas: pedir despertar
+        // dejaba el renderer dando vueltas sin parar (el marco oculto de anuncios de YouTube con
+        // `requestAnimationFrame` pendiente: 9 s de CPU en 24).
+        let wants = s.window.wants_animation_frame() || s.window.wants_idle() || s.window.has_new_observations();
+        let frame = (wants && self.view.env.visible).then(|| self.frame_at.map_or(now, |f| (f + FRAME).max(now)));
         [at, frame].into_iter().flatten().min()
     }
 

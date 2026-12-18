@@ -278,3 +278,40 @@ fn clones_of_template_contents_are_not_upgraded_until_connected() {
         "#,
     );
 }
+
+/// Muchas definiciones seguidas sin cambios en el documento (YouTube define cientos al arrancar)
+/// buscan los candidatos a mejora una sola vez, no recorriendo el documento en cada una. La mejora
+/// sigue el orden de arbol, sombras incluidas, y no toca lo desconectado.
+#[test]
+fn muchas_definiciones_buscan_candidatos_una_vez() {
+    let (mut w, s) = window();
+    check(
+        &mut w,
+        r#"
+        for (let i = 0; i < 300; i++) document.body.appendChild(document.createElement('div'));
+        const host = document.createElement('div');
+        document.body.prepend(host);
+        host.attachShadow({mode: 'open'}).innerHTML = '<x-b id=s1></x-b>';
+        host.innerHTML = '<x-b id=l1></x-b>';
+        document.body.insertAdjacentHTML('beforeend', '<x-b id=l2></x-b><p><x-b id=l3></x-b></p>');
+        document.createElement('x-b');
+        "#,
+    );
+    let before = rsm_webapi::candidate_scans();
+    check(
+        &mut w,
+        r#"
+        for (let i = 0; i < 100; i++) customElements.define('x-n' + i, class extends HTMLElement {});
+        "#,
+    );
+    assert_eq!(rsm_webapi::candidate_scans() - before, 1, "una busqueda para cien definiciones seguidas");
+    check(
+        &mut w,
+        r#"
+        const order = [];
+        customElements.define('x-b', class extends HTMLElement { constructor() { super(); order.push(this.id); } });
+        eq(order.join(), 's1,l1,l2,l3');
+        "#,
+    );
+    drop(s);
+}

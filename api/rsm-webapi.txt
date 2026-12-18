@@ -225,6 +225,7 @@ canvas_api: trait CanvasBackend: Send
 canvas_api: type Matrix = [f64; 6]
 canvas_path: const MAX_PATH_POINTS: usize
 csp: struct Policy
+custom: fn candidate_scans() -> u64
 cx: DocSlot::Owned(Box<Document>)
 cx: DocSlot::Parsing(Box<Parser>)
 cx: enum DocSlot
@@ -581,6 +582,7 @@ use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE}
 use canvas_api::*
 use canvas_path::MAX_PATH_POINTS
 use csp::Policy as CspPolicy
+use custom::candidate_scans
 use cx::DocSlot as Tree
 use frames::frame_key
 use host::*

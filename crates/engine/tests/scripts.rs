@@ -681,3 +681,25 @@ fn open_popovers_show_in_the_top_layer() {
     let px = raster(&t.paint(), W, H);
     assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0));
 }
+
+/// Una pagina que no se ve (pestana de fondo, marco oculto) con un `requestAnimationFrame`
+/// pendiente no pide que la despierten enseguida una y otra vez: no tiene fotogramas.
+#[test]
+fn a_hidden_page_with_pending_frames_does_not_spin() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>function f() { requestAnimationFrame(f); } f(); requestIdleCallback(() => {});</script>");
+    t.tick(50);
+    t.page.set_visible(&mut t.host, false);
+    let now = t.now;
+    let mut immediate = 0;
+    for i in 0..20 {
+        let at = now + std::time::Duration::from_millis(i * 20);
+        if t.page.tick(&mut t.host, at).is_some_and(|next| next <= at + std::time::Duration::from_millis(1)) {
+            immediate += 1;
+        }
+    }
+    assert_eq!(immediate, 0, "despertares inmediatos sin verse");
+    // Al volver a verse, los fotogramas siguen.
+    t.page.set_visible(&mut t.host, true);
+    assert!(t.page.tick(&mut t.host, now + std::time::Duration::from_millis(500)).is_some());
+}
