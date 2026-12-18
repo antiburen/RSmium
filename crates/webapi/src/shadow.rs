@@ -164,7 +164,7 @@ pub(crate) fn visible_path(cx: &Cx, rt: &mut Runtime, ev: rsm_js::Value, path: r
             None => out.push(v),
         }
     }
-    Ok(rt.array(&out))
+    Ok(rt.array(&out)?)
 }
 
 // ---- API ----
@@ -305,7 +305,7 @@ fn assigned_list(cx: &Cx, rt: &mut Runtime, c: &CallInfo, elements: bool) -> Hos
     for n in nodes {
         vals.push(cx.wrap(rt, n)?);
     }
-    Ok(rt.array(&vals))
+    Ok(rt.array(&vals)?)
 }
 
 fn slot_assign(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
@@ -404,13 +404,13 @@ pub(crate) fn install_members(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         };
         c2.wrap_opt(rt, r)
     });
-    let k = rt.string("shadowRoot");
+    let k = rt.string("shadowRoot")?;
     call(cx, rt, def, Value::UNDEFINED, &[ep, k, g, Value::UNDEFINED])?;
     for class in ["Element", "Text"] {
         let p = rt.class_prototype(cx.c().get(class));
         let c3 = cx.clone();
         let g = rt.new_function("get assignedSlot", 0, move |rt, call| assigned_slot(&c3, rt, call));
-        let k = rt.string("assignedSlot");
+        let k = rt.string("assignedSlot")?;
     call(cx, rt, def, Value::UNDEFINED, &[p, k, g, Value::UNDEFINED])?;
     }
     let c4 = cx.clone();
@@ -428,7 +428,7 @@ pub(crate) fn install_members(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             UNDEF
         })
     });
-    let k = rt.string("slot");
+    let k = rt.string("slot")?;
     call(cx, rt, def, Value::UNDEFINED, &[ep, k, g, s])?;
     install_adopted(cx, rt, def)
 }
@@ -614,7 +614,7 @@ fn adopted_set(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     let root = adopt_root(cx, rt, c)?;
     let items = crate::bind::list_from(cx, rt, c.arg(0), MAX_ADOPTED)?;
     // Se valida antes de tocar nada.
-    let tmp = rt.array(&items);
+    let tmp = rt.array(&items)?;
     set_adopted(cx, rt, root, tmp)?;
     let arr = adopted_get(cx, rt, c)?;
     let reset = cx.misc(rt, "observableReset");
@@ -661,7 +661,7 @@ pub(crate) fn install_adopted(cx: &Rc<Cx>, rt: &mut Runtime, def: Value) -> Res<
         let g = rt.new_function("get adoptedStyleSheets", 0, move |rt, call| adopted_get(&c1, rt, call));
         let c2 = cx.clone();
         let s = rt.new_function("set adoptedStyleSheets", 1, move |rt, call| adopted_set(&c2, rt, call));
-        let k = rt.string("adoptedStyleSheets");
+        let k = rt.string("adoptedStyleSheets")?;
         call(cx, rt, def, Value::UNDEFINED, &[p, k, g, s])?;
     }
     Ok(())

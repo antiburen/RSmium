@@ -120,14 +120,14 @@ fn set_timer(cx: &Cx, rt: &mut Runtime, call: &CallInfo, repeat: bool) -> HostRe
             return num(0.0);
         }
         let src = to_str(cx, rt, handler)?;
-        let s = rt.string(&src);
+        let s = rt.string(&src)?;
         let f = cx.misc(rt, "evalTimer");
         call_fn(cx, rt, f, &[s])?
     };
     let timeout = if call.arg(1).is_undefined() { 0.0 } else { to_num(cx, rt, call.arg(1))? };
     let mut timeout = if timeout.is_finite() && timeout > 0.0 { timeout.min(2_147_483_647.0) } else { 0.0 };
     let extra: Vec<Value> = call.args.iter().skip(2).copied().collect();
-    let args = array(rt, &extra);
+    let args = array(rt, &extra)?;
     let (nesting, hidden, count) = {
         let p = cx.page.borrow();
         (p.ev.nesting, p.hidden, p.ev.timers.len())
@@ -362,7 +362,7 @@ pub(crate) fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, da
     });
     cx.slot_set(rt, ev, "data", data)?;
     cx.slot_set(rt, ev, "source", source)?;
-    let ports = array(rt, ports);
+    let ports = array(rt, ports)?;
     let f = cx.misc(rt, "freeze");
     let ports = call_fn(cx, rt, f, &[ports])?;
     cx.slot_set(rt, ev, "ports", ports)?;
@@ -701,7 +701,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 UNDEF
             });
             let cb = rt.root(f);
-            let args = array(rt, &[]);
+            let args = array(rt, &[])?;
             let args = rt.root(args);
             let now = cx.now();
             let mut p = cx.page.borrow_mut();

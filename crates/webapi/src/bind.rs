@@ -156,7 +156,7 @@ impl Reg {
 // ---- conversiones ----
 
 pub(crate) fn sv(rt: &mut Runtime, v: &str) -> HostResult {
-    Ok(rt.string(v))
+    Ok(rt.string(v)?)
 }
 pub(crate) fn num(n: f64) -> HostResult {
     Ok(Value::number(n))
@@ -265,8 +265,8 @@ pub(crate) fn call(cx: &Cx, rt: &mut Runtime, f: Value, this: Value, args: &[Val
     r
 }
 /// Array JS a partir de valores.
-pub(crate) fn array(rt: &mut Runtime, items: &[Value]) -> Value {
-    rt.array(items)
+pub(crate) fn array(rt: &mut Runtime, items: &[Value]) -> Res<Value> {
+    Ok(rt.array(items)?)
 }
 /// Recorre un iterable o array-like sencillo (arrays y objetos con `length`).
 pub(crate) fn list_from(cx: &Cx, rt: &mut Runtime, v: Value, max: usize) -> Res<Vec<Value>> {

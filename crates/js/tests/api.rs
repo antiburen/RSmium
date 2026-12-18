@@ -29,7 +29,7 @@ fn funciones_con_estado() {
 fn clases_del_anfitrion() {
     let mut rt = runtime();
     let names: Rc<RefCell<BTreeMap<u64, String>>> = Rc::default();
-    let base = rt.register_class(ClassBuilder::new("Base").method("tipo", 0, |rt, _| Ok(rt.string("base"))));
+    let base = rt.register_class(ClassBuilder::new("Base").method("tipo", 0, |rt, _| rt.string("base").map_err(Value::from)));
     let (g, s, k) = (names.clone(), names.clone(), names.clone());
     let id = Rc::new(RefCell::new(None));
     let id2 = id.clone();
@@ -51,7 +51,7 @@ fn clases_del_anfitrion() {
                 move |rt, call| {
                     let Some((_, d)) = rt.host_data(call.this) else { return Err(rt.new_error(ErrorType::TypeError, "receptor invalido")) };
                     let s = g.borrow().get(&d).cloned().unwrap_or_default();
-                    Ok(rt.string(&s))
+                    rt.string(&s).map_err(Value::from)
                 },
                 move |rt, call| {
                     let v = rt.value_to_string(call.arg(0)).map_err(|e| e.value)?;
@@ -61,7 +61,7 @@ fn clases_del_anfitrion() {
                     Ok(Value::UNDEFINED)
                 },
             )
-            .static_method("crear", 0, |rt, _| Ok(rt.string("estatico"))),
+            .static_method("crear", 0, |rt, _| rt.string("estatico").map_err(Value::from)),
     );
     *id.borrow_mut() = Some(class);
     assert_eq!(ev_in(&mut rt, "var e = new Elemento('div'); e.nombre += '!'; e.nombre + e.tipo() + Elemento.crear()"), "div!baseestatico");
@@ -82,7 +82,7 @@ fn interceptores() {
     let (g, s, d, e) = (data.clone(), data.clone(), data.clone(), data.clone());
     let class = rt.register_class(
         ClassBuilder::new("Almacen")
-            .named_getter(move |rt, _, k| Ok(g.borrow().get(k).cloned().map(|v| rt.string(&v))))
+            .named_getter(move |rt, _, k| g.borrow().get(k).cloned().map(|v| rt.string(&v).map_err(Value::from)).transpose())
             .named_setter(move |rt, _, k, v| {
                 if k == "prohibido" {
                     return Err(rt.new_error(ErrorType::RangeError, "no"));
@@ -95,7 +95,7 @@ fn interceptores() {
             .named_enumerator(move |_, _| e.borrow().keys().cloned().collect())
             .indexed_getter(|_, d, i| Ok((i < 3).then(|| Value::from(i * 10 + d as u32))))
             .indexed_length(|_, _| 3)
-            .method("metodo", 0, |rt, _| Ok(rt.string("m"))),
+            .method("metodo", 0, |rt, _| rt.string("m").map_err(Value::from)),
     );
     let o = rt.new_host_object(class, 5);
     let global = rt.global_object();
@@ -131,7 +131,7 @@ fn errores_con_posicion() {
 #[test]
 fn valores() {
     let mut rt = runtime();
-    let arr = rt.array(&[Value::from(1), Value::TRUE, Value::NULL]);
+    let arr = rt.array(&[Value::from(1), Value::TRUE, Value::NULL]).unwrap();
     let o = rt.object();
     rt.set_property(o, "lista", arr).unwrap();
     rt.set_index(o, 7, Value::from(2.5)).unwrap();
@@ -142,7 +142,7 @@ fn valores() {
     assert!(rt.get_index(o, 7).unwrap().is_undefined());
     assert_eq!(rt.type_of(arr), ValueType::Object);
     assert!(rt.is_array_value(arr) && !rt.is_array_value(o));
-    let lone = rt.string_utf16(&[0xD800, 0x61]);
+    let lone = rt.string_utf16(&[0xD800, 0x61]).unwrap();
     assert_eq!(rt.value_to_utf16(lone).unwrap(), [0xD800, 0x61]);
     assert_eq!(rt.value_to_string(lone).unwrap(), "\u{FFFD}a");
     let big = rt.eval("10n ** 30n", "b.js").unwrap();

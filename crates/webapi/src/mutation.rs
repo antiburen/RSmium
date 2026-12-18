@@ -114,27 +114,27 @@ fn make_record(cx: &Cx, rt: &mut Runtime, target: NodeId, kind: &Kind<'_>, want_
     let (ty, added, removed, prev, next) = match kind {
         Kind::ChildList { added, removed, prev, next } => ("childList", added.to_vec(), removed.to_vec(), *prev, *next),
         Kind::Attributes { name, ns, old } => {
-            let n = rt.string(name);
+            let n = rt.string(name)?;
             cx.slot_set(rt, rec, "attributeName", n)?;
             if let Some(ns) = ns {
-                let n = rt.string(&ns.as_str());
+                let n = rt.string(&ns.as_str())?;
                 cx.slot_set(rt, rec, "attributeNamespace", n)?;
             }
             if want_old && let Some(o) = old {
-                let v = rt.string(o);
+                let v = rt.string(o)?;
                 cx.slot_set(rt, rec, "oldValue", v)?;
             }
             ("attributes", Vec::new(), Vec::new(), None, None)
         }
         Kind::CharacterData { old } => {
             if want_old {
-                let v = rt.string(old);
+                let v = rt.string(old)?;
                 cx.slot_set(rt, rec, "oldValue", v)?;
             }
             ("characterData", Vec::new(), Vec::new(), None, None)
         }
     };
-    let tv = rt.string(ty);
+    let tv = rt.string(ty)?;
     cx.slot_set(rt, rec, "type", tv)?;
     let a = crate::collections::static_list(cx, rt, &added)?;
     cx.slot_set(rt, rec, "addedNodes", a)?;
@@ -270,7 +270,7 @@ pub(crate) fn notify(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     for (obs, root) in pending {
         let ov = root.get(rt);
         let q = cx.slot_get(rt, ov, "q")?;
-        let empty = array(rt, &[]);
+        let empty = array(rt, &[])?;
         cx.slot_set(rt, ov, "q", empty)?;
         if let Some(ObjData::MutationObserver(o)) = cx.s.borrow_mut().objs.get_mut(obs) {
             o.pending = 0;
@@ -387,7 +387,7 @@ fn disconnect(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             }
         }
     }
-    let empty = array(rt, &[]);
+    let empty = array(rt, &[])?;
     cx.slot_set(rt, call.this, "q", empty)?;
     UNDEF
 }
@@ -395,7 +395,7 @@ fn disconnect(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn take_records(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let obs = this_obs(cx, rt, call)?;
     let q = cx.slot_get(rt, call.this, "q")?;
-    let empty = array(rt, &[]);
+    let empty = array(rt, &[])?;
     cx.slot_set(rt, call.this, "q", empty)?;
     if let Some(ObjData::MutationObserver(o)) = cx.s.borrow_mut().objs.get_mut(obs) {
         o.pending = 0;
@@ -423,7 +423,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let c = cx.c().get("MutationObserver");
             let v = cx.new_obj_for(rt, call, c, ObjData::MutationObserver(Box::new(ObserverData { nodes: Vec::new(), pending: 0 })))?;
             cx.slot_set(rt, v, "cb", call.arg(0))?;
-            let q = array(rt, &[]);
+            let q = array(rt, &[])?;
             cx.slot_set(rt, v, "q", q)?;
             Ok(v)
         })

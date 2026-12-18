@@ -24,7 +24,7 @@ Prepared:: fn module(text: Vec<u16>, name: &str, limits: &Limits) -> Prepared
 Prepared:: fn name(&self) -> &str
 Prepared:: fn script(text: Vec<u16>, name: &str, limits: &Limits) -> Prepared
 Rooted:: fn get(&self, rt: &Runtime) -> Value
-Runtime:: fn array(&mut self, items: &[Value]) -> Value
+Runtime:: fn array(&mut self, items: &[Value]) -> Result<Value, JsError>
 Runtime:: fn array_buffer(&mut self, bytes: &[u8]) -> Result<Value, JsError>
 Runtime:: fn buffer_bytes(&self, v: Value) -> Option<&[u8]>
 Runtime:: fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]>
@@ -102,8 +102,8 @@ Runtime:: fn set_time_budget(&mut self, budget: Option<Duration>)
 Runtime:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)
 Runtime:: fn strict_equals(&mut self, a: Value, b: Value) -> bool
-Runtime:: fn string(&mut self, s: &str) -> Value
-Runtime:: fn string_utf16(&mut self, s: &[u16]) -> Value
+Runtime:: fn string(&mut self, s: &str) -> Result<Value, JsError>
+Runtime:: fn string_utf16(&mut self, s: &[u16]) -> Result<Value, JsError>
 Runtime:: fn take_timeout_trace(&mut self) -> String
 Runtime:: fn take_unhandled_rejections(&mut self) -> Vec<Value>
 Runtime:: fn to_boolean(&self, v: Value) -> bool
@@ -180,6 +180,7 @@ impl Default for Limits
 impl Default for Value
 impl Drop for Rooted
 impl Drop for Runtime
+impl From<JsError> for Value
 impl From<bool> for Value
 impl From<f64> for Value
 impl From<i32> for Value

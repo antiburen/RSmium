@@ -38,7 +38,7 @@ pub(super) fn context_class(cx: &Rc<Cx>, name: &str) -> Cls {
                 ("xrCompatible", false),
             ] {
                 if k == "powerPreference" {
-                    let s = rt.string("default");
+                    let s = rt.string("default")?;
                     define(cx, rt, o, k, s)?;
                 } else {
                     define(cx, rt, o, k, Value::boolean(v))?;
@@ -57,7 +57,7 @@ pub(super) fn context_class(cx: &Rc<Cx>, name: &str) -> Cls {
             }
             let f = cx.misc(rt, "gl_list");
             let list = with(cx, d, |g| g.st.exts.offered()).unwrap_or(gl::EXTENSIONS);
-            let names: Vec<Value> = list.iter().map(|e| rt.string(e)).collect();
+            let names: Vec<Value> = list.iter().map(|e| rt.string(e)).collect::<Result<_, _>>()?;
             call_fn(cx, rt, f, &names)
         })
         .method("getExtension", 1, get_extension)

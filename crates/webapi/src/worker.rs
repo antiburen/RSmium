@@ -411,7 +411,7 @@ fn transfer_port(cx: &Cx, rt: &mut Runtime, v: Value, d: u64) -> Res<HostItem> {
         let v = data.get(rt);
         // Los puertos que llevaba cada mensaje viajan transferidos con el.
         let held: Vec<Value> = ports.iter().map(|r| r.get(rt)).collect();
-        let transfer = if held.is_empty() { Value::UNDEFINED } else { rt.array(&held) };
+        let transfer = if held.is_empty() { Value::UNDEFINED } else { rt.array(&held)? };
         let keep = rt.root(transfer);
         let items = serialize(cx, rt, v, transfer);
         drop(keep);
@@ -425,7 +425,7 @@ fn transfer_port(cx: &Cx, rt: &mut Runtime, v: Value, d: u64) -> Res<HostItem> {
 /// Reconstruye un mensaje en este runtime; devuelve tambien los puertos que llegaron.
 pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Value, Vec<Value>)> {
     let mut ports = Vec::new();
-    let arr = rt.array(&[]);
+    let arr = rt.array(&[])?;
     let keep = rt.root(arr);
     for (i, it) in items.into_iter().enumerate() {
         let v = match it {
@@ -433,7 +433,7 @@ pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> 
             Item::Null => Value::NULL,
             Item::Bool(b) => Value::boolean(b),
             Item::Num(n) => Value::number(n),
-            Item::Str(s) => rt.string_utf16(&s),
+            Item::Str(s) => rt.string_utf16(&s)?,
             Item::Bytes(b) => rt.array_buffer(&b).map_err(|e| cx.jerr(e))?,
             Item::Host(HostItem::Blob { bytes, ty, file }) => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file })?,
             Item::Host(HostItem::ImageData { width, height, rgba }) => crate::canvas::image_data_from(cx, rt, width, height, &rgba)?,

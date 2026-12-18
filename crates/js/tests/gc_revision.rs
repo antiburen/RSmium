@@ -231,14 +231,14 @@ fn api_sin_codigo_no_retiene() {
     let base = rt.memory_usage();
     for i in 0..400_000 {
         let items: Vec<rsm_js::Value> = (0..64).map(|j| rsm_js::Value::from((i + j) as f64)).collect();
-        let a = rt.array(&items);
+        let a = rt.array(&items).unwrap();
         let o = rt.object();
         rt.set_property(o, "a", a).unwrap();
     }
     assert!(rt.memory_usage() < base + (64 << 20), "retiene {} bytes", rt.memory_usage() - base);
     // Lo devuelto por la ultima llamada sigue valido.
     let o = rt.object();
-    let a = rt.array(&[rsm_js::Value::from(5.0)]);
+    let a = rt.array(&[rsm_js::Value::from(5.0)]).unwrap();
     rt.set_property(o, "a", a).unwrap();
     let back = rt.get_property(o, "a").unwrap();
     assert_eq!(rt.get_index(back, 0).unwrap().as_number(), Some(5.0));
@@ -269,19 +269,30 @@ fn kept_en_bucle_de_microtareas() {
     assert!(rt.memory_usage() <= rsm_js::Limits::default().heap_bytes * 2);
 }
 
-/// Pocos valores grandes creados por la API sin ejecutar codigo: al pasar del limite se sueltan
-/// los temporales anteriores y se recolecta.
+/// Cadenas grandes creadas por la API sin ejecutar codigo (escenario de la revision): lo
+/// entregado sigue valido, y cuando no cabe mas la reserva da un error de memoria en vez de
+/// hacer crecer el heap sin tope.
 #[test]
 fn api_cadenas_grandes_sin_codigo() {
     let mut rt = rsm_js::Runtime::new(rsm_js::Limits { heap_bytes: 32 << 20, ..rsm_js::Limits::default() });
     let o = rt.object();
     let o = rt.root(o);
     let big = "x".repeat(1 << 20);
-    for _ in 0..200 {
-        let s = rt.string(&big);
-        let ov = o.get(&rt);
-        rt.set_property(ov, "s", s).unwrap();
+    let (mut ok, mut err) = (0, 0);
+    for _ in 0..2000 {
+        match rt.string(&big) {
+            Ok(s) => {
+                let ov = o.get(&rt);
+                rt.set_property(ov, "s", s).unwrap();
+                ok += 1;
+            }
+            Err(e) => {
+                assert_eq!(e.name, "RangeError");
+                err += 1;
+            }
+        }
     }
+    assert!(ok > 0 && err > 0, "ok {ok} err {err}");
     assert!(rt.memory_usage() < 64 << 20, "{}", rt.memory_usage());
     let ov = o.get(&rt);
     let s = rt.get_property(ov, "s").unwrap();
@@ -305,4 +316,47 @@ fn api_tmp_sin_reservar() {
     let ov = o.get(&rt);
     let a = rt.get_property(ov, "a").unwrap();
     assert_eq!(a, v.get(&rt));
+}
+
+fn small_rt() -> rsm_js::Runtime {
+    let mut rt = rsm_js::Runtime::new(rsm_js::Limits { heap_bytes: 32 << 20, ..rsm_js::Limits::default() });
+    rt.set_time_budget(Some(std::time::Duration::from_secs(60)));
+    rt
+}
+
+/// Lo vivo de verdad pasa del limite: las reservas de la API no repiten una completa inutil cada
+/// vez (antes, miles de completas): sin sitio dan error de memoria.
+#[test]
+fn api_alloc_con_vivo_en_el_limite() {
+    let mut rt = small_rt();
+    ev_in(&mut rt, "var keep = []; try { for (;;) keep.push({ a: [1, 2, 3, 4], s: 'x' + keep.length }) } catch (e) { e.name }");
+    let g0 = rt.gc_count();
+    let chunk = "z".repeat(16 << 10);
+    let mut held = Vec::new();
+    // Sin sitio, error de memoria; lo que si se creo sigue enraizado y valido.
+    for _ in 0..3000 {
+        if let Ok(s) = rt.string(&chunk) {
+            held.push(rt.root(s));
+        }
+    }
+    assert!(rt.gc_count() - g0 < 100, "completas: {}", rt.gc_count() - g0);
+    if let Some(h) = held.first() {
+        assert_eq!(rt.value_to_utf16(h.get(&rt)).unwrap().len(), 16 << 10);
+    }
+}
+
+/// Un valor entregado dos llamadas antes, sin codigo por medio, sigue valido aunque el heap pase
+/// del limite.
+#[test]
+fn api_alloc_suelta_valor_reciente() {
+    let mut rt = small_rt();
+    ev_in(&mut rt, "var keep = []; try { for (;;) keep.push({ a: [1, 2, 3, 4] }) } catch (e) {} keep.length = keep.length - 2000; 0");
+    let a = rt.object();
+    rt.set_property(a, "marca", rsm_js::Value::from(42.0)).unwrap();
+    let big = "y".repeat(4 << 20);
+    for _ in 0..3 {
+        let _ = rt.string(&big);
+    }
+    let m = rt.get_property(a, "marca").unwrap();
+    assert_eq!(m.as_number(), Some(42.0));
 }

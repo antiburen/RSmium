@@ -102,7 +102,7 @@ pub(crate) fn fire_message(cx: &Cx, rt: &mut Runtime, obj: Value, ty: &str, data
     });
     cx.slot_set(rt, ev, "data", data)?;
     cx.slot_set(rt, ev, "source", Value::NULL)?;
-    let ports = rt.array(&[]);
+    let ports = rt.array(&[])?;
     let f = cx.misc(rt, "freeze");
     let ports = call(cx, rt, f, Value::UNDEFINED, &[ports])?;
     cx.slot_set(rt, ev, "ports", ports)?;
@@ -240,7 +240,7 @@ pub(crate) fn on_notice(cx: &Cx, rt: &mut Runtime, id: WsId, n: WsNotice) -> Res
             if ready != 1 {
                 return Ok(());
             }
-            let v = rt.string(&s);
+            let v = rt.string(&s)?;
             fire_message(cx, rt, root, "message", v, &origin, "")
         }
         WsNotice::Binary(b) => {

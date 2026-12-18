@@ -628,7 +628,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     _ => None,
                 };
                 let Some((el, attr)) = r else { return Ok(None) };
-                Ok(tokens(cx, el, attr).get(i as usize).map(|t| rt.string(t)))
+                Ok(tokens(cx, el, attr).get(i as usize).map(|t| rt.string(t)).transpose()?)
             },
             |cx, _, d| {
                 let r = match cx.s.borrow().objs.get(d) {
@@ -644,7 +644,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let Some(n) = dataset_el(cx, d) else { return Ok(None) };
             let Some(attr) = data_attr_name(name) else { return Ok(None) };
             let v = get_attr(&cx.doc(), n, &attr);
-            Ok(v.map(|s| rt.string(&s)))
+            Ok(v.map(|s| rt.string(&s)).transpose()?)
         })
         .named_setter(|cx, rt, d, name, v| {
             let Some(n) = dataset_el(cx, d) else { return Ok(false) };

@@ -95,7 +95,7 @@ fn modulos_preparados() {
         format!("{}\nexport const r = f7(7, 1) + ':' + import.meta.url;\nglobalThis.hecho = r;", big_source().split("for (let i").next().unwrap_or_default());
     let mut rt = Runtime::new(Limits::default());
     rt.set_import_meta_hook(|rt, _, meta| {
-        let v = rt.string("app:m");
+        let v = rt.string("app:m").unwrap();
         rt.set_property(meta, "url", v).unwrap();
     });
     let p = prepare_elsewhere(src.clone(), "m.js", true, true);
@@ -106,7 +106,7 @@ fn modulos_preparados() {
     let v = rt.eval("hecho", "c.js").unwrap();
     let mut other = Runtime::new(Limits::default());
     other.set_import_meta_hook(|rt, _, meta| {
-        let v = rt.string("app:m");
+        let v = rt.string("app:m").unwrap();
         rt.set_property(meta, "url", v).unwrap();
     });
     let m = other.compile_module(&src, "m.js").unwrap();

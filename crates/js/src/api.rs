@@ -189,6 +189,8 @@ pub(crate) const CLASS_INDEX_BITS: u32 = 22;
 const TMP_SOFT: usize = 1 << 14;
 /// Valores entregados sin ejecutar codigo a partir de los que se sueltan los anteriores siempre.
 const TMP_HARD: usize = 1 << 20;
+/// Reservas de la API de hasta este tamano (bytes estimados) que nunca dan error de memoria.
+const API_SMALL: usize = 512;
 const CLASS_INDEX_MASK: u32 = (1 << CLASS_INDEX_BITS) - 1;
 /// Generaciones por hueco. La ultima no se usa: `u32::MAX` marca las funciones del anfitrion
 /// en la lista de finalizacion.
@@ -268,6 +270,13 @@ pub struct JsError {
     pub stack: String,
     /// Valor lanzado; valido hasta la siguiente llamada al runtime.
     pub value: Value,
+}
+
+/// Para propagar con `?` un error del runtime desde una funcion del anfitrion: se lanza el valor.
+impl From<JsError> for Value {
+    fn from(e: JsError) -> Value {
+        e.value
+    }
 }
 impl std::fmt::Display for JsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -377,34 +386,68 @@ impl Runtime {
         // anfitrion que encadena muchas llamadas sin codigo cuando el heap ya pide recolectar
         // tambien suelta lo anterior (ver "Validez de los valores" en lib.rs).
         let ran = self.runs != self.entry.0;
-        // Sin codigo, se sueltan si hay demasiados, si el heap paso del limite o si ya pide
-        // recolectar y son muchos.
-        let over = self.tmp.len() > TMP_HARD || self.heap.bytes > self.heap.limit || self.tmp.len() > TMP_SOFT && self.heap.bytes > self.heap.threshold;
-        if top && (ran || over) {
+        if top && ran {
             let keep = self.entry.1.min(self.tmp.len());
             self.tmp.drain(..keep);
-            if ran && self.jobs.is_empty() {
+            if self.jobs.is_empty() {
                 self.clear_kept();
             }
-            if self.heap.gc_pending || over {
+            if self.heap.gc_pending {
                 // Los valores entregados al anfitrion siguen protegidos como temporales.
-                self.heap.want_full |= self.heap.bytes > self.heap.limit;
                 self.gc();
             }
+        } else if top {
+            let from = self.entry.1;
+            self.relieve(from);
         }
         out
     }
 
-    /// Reserva de la API fuera de `enter` (cadenas, objetos y arrays nuevos): si el heap pasa
-    /// del limite se sueltan los temporales anteriores y se recolecta, como en `leave`.
-    fn api_alloc(&mut self, v: Value) -> Value {
-        if self.frames.is_empty() && self.native_depth == 0 && self.heap.bytes > self.heap.limit {
-            self.tmp.clear();
-            self.tmp.push(v);
-            self.heap.want_full = true;
+    /// Sin ejecutar codigo, lo entregado antes sigue valido (ver "Validez de los valores" en
+    /// lib.rs): solo se suelta lo anterior a `from` cuando hay demasiados temporales. Pasado el
+    /// limite se recolecta sin soltar nada, y no se repite hasta que lo retenido crezca.
+    fn relieve(&mut self, from: usize) {
+        let many = self.tmp.len() > TMP_HARD || self.tmp.len() > TMP_SOFT && self.heap.bytes > self.heap.threshold;
+        if many {
+            let n = from.min(self.tmp.len());
+            self.tmp.drain(..n);
+        }
+        let over = self.heap.bytes > self.heap.limit && self.heap.bytes >= self.pressure_floor;
+        if many || over {
+            self.heap.want_full |= over;
             self.gc();
+            if over {
+                self.pressure_floor = self.heap.bytes + self.heap.base_limit / 16;
+            }
+        }
+    }
+
+    /// Reserva de la API fuera de `enter` (cadenas, objetos y arrays nuevos): como `leave` sin
+    /// codigo, conservando el valor recien creado.
+    fn api_alloc(&mut self, v: Value) -> Value {
+        if self.frames.is_empty() && self.native_depth == 0 && (self.heap.bytes > self.heap.limit || self.tmp.len() > TMP_SOFT) {
+            let from = self.tmp.len().saturating_sub(1);
+            self.relieve(from);
         }
         v
+    }
+    /// Antes de una reserva de la API de `n` bytes dictados por los datos: si con ella el heap
+    /// pasa del limite y recolectar (con freno) no deja sitio, error de memoria en vez de crecer.
+    fn api_room(&mut self, n: usize) -> Result<(), JsError> {
+        // Las pequenas (nombres, tipos, constantes) no fallan: su crecimiento lo acota el tope de
+        // temporales.
+        if n <= API_SMALL || self.heap.bytes.saturating_add(n) <= self.heap.limit {
+            return Ok(());
+        }
+        if self.frames.is_empty() && self.native_depth == 0 {
+            let from = self.tmp.len();
+            self.relieve(from);
+            if self.heap.bytes.saturating_add(n) <= self.heap.limit {
+                return Ok(());
+            }
+        }
+        let e = self.oom();
+        Err(self.to_js_error(e))
     }
 
     /// Convierte un valor lanzado en un error para el anfitrion.
@@ -558,25 +601,33 @@ impl Runtime {
     fn realm_current_gen(&self, realm: RealmId) -> bool {
         self.realm_gens.get(realm.0 as usize).copied().unwrap_or(0) == realm.1
     }
-    /// Cadena JS a partir de UTF-8.
-    pub fn string(&mut self, s: &str) -> Value {
+    /// Cadena JS a partir de UTF-8. Error de memoria (`RangeError`) si no cabe en el limite del
+    /// heap ni recolectando.
+    pub fn string(&mut self, s: &str) -> Result<Value, JsError> {
+        self.api_room(s.len() * 2 + 64)?;
         let v = self.str(s);
-        self.api_alloc(v)
+        Ok(self.api_alloc(v))
     }
-    /// Cadena JS a partir de unidades UTF-16 (admite surrogates sueltos).
-    pub fn string_utf16(&mut self, s: &[u16]) -> Value {
+    /// Cadena JS a partir de unidades UTF-16 (admite surrogates sueltos). Error de memoria como
+    /// [`Runtime::string`].
+    pub fn string_utf16(&mut self, s: &[u16]) -> Result<Value, JsError> {
+        self.api_room(s.len() * 2 + 64)?;
         let v = self.new_string(crate::strings::Str::from_u16(s));
-        self.api_alloc(v)
+        Ok(self.api_alloc(v))
     }
     /// Objeto vacio `{}`.
     pub fn object(&mut self) -> Value {
         let v = Value::obj(self.new_object());
         self.api_alloc(v)
     }
-    /// Array con los elementos dados.
-    pub fn array(&mut self, items: &[Value]) -> Value {
+    /// Array con los elementos dados. Error de memoria como [`Runtime::string`] (vacio nunca
+    /// falla).
+    pub fn array(&mut self, items: &[Value]) -> Result<Value, JsError> {
+        if !items.is_empty() {
+            self.api_room(items.len() * 8 + 64)?;
+        }
         let v = Value::obj(self.new_array(items.to_vec()));
-        self.api_alloc(v)
+        Ok(self.api_alloc(v))
     }
     /// Error integrado listo para devolverse como `Err` desde una funcion del anfitrion.
     pub fn new_error(&mut self, kind: ErrorType, message: &str) -> Value {

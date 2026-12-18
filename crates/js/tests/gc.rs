@@ -92,7 +92,7 @@ fn raices_y_finalizadores() {
     // Muchas raices: los huecos se reutilizan y los valores no se mezclan.
     let rs: Vec<_> = (0..1000)
         .map(|i| {
-            let s = rt.string(&format!("valor {i}"));
+            let s = rt.string(&format!("valor {i}")).unwrap();
             rt.root(s)
         })
         .collect();
@@ -111,7 +111,7 @@ fn valores_del_anfitrion_bajo_estres() {
     rt.set_gc_stress(true);
     rt.register_function("crea", 1, |rt, c| {
         let o = rt.object();
-        let s = rt.string("texto largo que no cabe en la celda");
+        let s = rt.string("texto largo que no cabe en la celda").unwrap();
         let r = rt.call_raw(c.arg(0), Value::UNDEFINED, &[])?;
         rt.set_property(o, "s", s).map_err(|e| e.value)?;
         rt.set_property(o, "r", r).map_err(|e| e.value)?;

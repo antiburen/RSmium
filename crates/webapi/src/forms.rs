@@ -764,8 +764,8 @@ fn validity_of(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Validity> {
     };
     if let Some(p) = pattern {
         let f = cx.misc(rt, "patternTest");
-        let pv = rt.string(&p);
-        let vv = rt.string(&value);
+        let pv = rt.string(&p)?;
+        let vv = rt.string(&value)?;
         let multiple = has_attr(&cx.doc(), n, "multiple");
         match rt.call_raw(f, Value::UNDEFINED, &[pv, vv, Value::boolean(multiple)]) {
             Ok(r) => v.pattern_mismatch = r == Value::FALSE,

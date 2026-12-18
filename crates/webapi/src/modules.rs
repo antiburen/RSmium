@@ -208,7 +208,7 @@ pub(crate) fn register_import_map(cx: &Cx, rt: &mut Runtime, text: &str) -> Res<
         return Ok(());
     }
     let parse = cx.misc(rt, "jsonParse");
-    let s = rt.string(text);
+    let s = rt.string(text)?;
     let top = match rt.call_raw(parse, Value::UNDEFINED, &[s]) {
         Ok(v) => v,
         Err(e) => return events::report_exception(cx, rt, e),
@@ -688,13 +688,13 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) {
     rt.set_import_meta_hook(move |rt, m, meta| {
         let Some((base, _)) = c.page.borrow().scripts.modules.info.get(&m).cloned() else { return };
         let root = rt.root(meta);
-        let url = rt.string(base.as_str());
+        let Ok(url) = rt.string(base.as_str()) else { return };
         let _ = rt.set_property(root.get(rt), "url", url);
         let c2 = c.clone();
         let resolve_fn = rt.new_function("resolve", 1, move |rt, call| {
             let spec = rt.value_to_string(call.arg(0)).map_err(|e| c2.jerr(e))?;
             match resolve(&c2, &spec, &base) {
-                Ok(u) => Ok(rt.string(u.as_str())),
+                Ok(u) => Ok(rt.string(u.as_str())?),
                 Err(msg) => Err(rt.new_error(ErrorType::TypeError, &msg)),
             }
         });

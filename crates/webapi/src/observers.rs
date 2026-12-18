@@ -122,7 +122,7 @@ fn disconnect(cx: &Cx, rt: &mut Runtime, call: &CallInfo, intersection: bool) ->
     }
     let n = cx.nobj(rt)?;
     cx.slot_set(rt, call.this, "t", n)?;
-    let q = array(rt, &[]);
+    let q = array(rt, &[])?;
     cx.slot_set(rt, call.this, "q", q)?;
     set_active(cx, rt, call.this, d, false)?;
     UNDEF
@@ -185,7 +185,7 @@ fn resize_round(cx: &Cx, rt: &mut Runtime) -> Res<bool> {
             cx.slot_set(rt, e, "contentRect", cr)?;
             for (k, s) in [("borderBoxSize", sizes.border_box), ("contentBoxSize", sizes.content_box), ("devicePixelContentBoxSize", sizes.device_pixel_content_box)] {
                 let so = size_obj(cx, rt, s.0, s.1)?;
-                let a = array(rt, &[so]);
+                let a = array(rt, &[so])?;
                 let f = cx.misc(rt, "freeze");
                 call(cx, rt, f, Value::UNDEFINED, &[a])?;
                 cx.slot_set(rt, e, k, a)?;
@@ -194,7 +194,7 @@ fn resize_round(cx: &Cx, rt: &mut Runtime) -> Res<bool> {
         }
         if !entries.is_empty() {
             any = true;
-            let a = array(rt, &entries);
+            let a = array(rt, &entries)?;
             let cb = cx.slot_get(rt, ov, "cb")?;
             cx.invoke(rt, cb, ov, &[a, ov])?;
         }
@@ -301,9 +301,9 @@ pub(crate) fn run_intersection(cx: &Cx, rt: &mut Runtime) -> Res<()> {
             let q = cx.slot_get(rt, ov, "q")?;
             let mut all = if q.is_object() { list_from(cx, rt, q, 1 << 20)? } else { Vec::new() };
             all.extend(entries);
-            let empty = array(rt, &[]);
+            let empty = array(rt, &[])?;
             cx.slot_set(rt, ov, "q", empty)?;
-            let a = array(rt, &all);
+            let a = array(rt, &all)?;
             let cb = cx.slot_get(rt, ov, "cb")?;
             cx.invoke(rt, cb, ov, &[a, ov])?;
         }
@@ -382,7 +382,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let v = cx.new_obj_for(rt, call, c, ObjData::Observer(Box::new(ObsData { intersection: true, targets: Vec::new(), root, margin, thresholds })))?;
             cx.slot_set(rt, v, "cb", call.arg(0))?;
             cx.slot_set(rt, v, "root", if root.is_some() { rootv } else { Value::NULL })?;
-            let q = array(rt, &[]);
+            let q = array(rt, &[])?;
             cx.slot_set(rt, v, "q", q)?;
             Ok(v)
         })
@@ -403,7 +403,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 _ => Vec::new(),
             };
             let vals: Vec<Value> = t.into_iter().map(Value::number).collect();
-            let a = array(rt, &vals);
+            let a = array(rt, &vals)?;
             let f = cx.misc(rt, "freeze");
             call_fn(cx, rt, f, a)
         })
@@ -413,9 +413,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("takeRecords", 0, |cx, rt, call| {
             this_obs(cx, rt, call, true)?;
             let q = cx.slot_get(rt, call.this, "q")?;
-            let empty = array(rt, &[]);
+            let empty = array(rt, &[])?;
             cx.slot_set(rt, call.this, "q", empty)?;
-            Ok(if q.is_object() { q } else { array(rt, &[]) })
+            Ok(if q.is_object() { q } else { array(rt, &[])? })
         })
         .obj(rt, reg);
     let mut ie = Cls::new(cx, "IntersectionObserverEntry");
