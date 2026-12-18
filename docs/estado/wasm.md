@@ -15,12 +15,19 @@
   Rust; memoria lineal con comprobacion de limites en cada acceso; trampas exactas; NaN segun la
   especificacion; excepciones entre WebAssembly y el anfitrion; relaxed SIMD con la semantica determinista
   de la version no relajada.
+- GC (`gc.rs`): estructuras, arrays (con datos del tamano de su elemento), `i31`, casts de todas las
+  jerarquias, `array.new_data/elem`, `array.copy/fill/init_*`, conversiones `any`/`extern` y expresiones
+  constantes de GC. Monton propio del almacen con recolector de marcado y barrido (lista de trabajo, sin
+  recursion): raices en la pila de valores viva (conservadora), globales, tablas, segmentos, excepciones y
+  raices del anfitrion (`Store::gc_root`/`gc_unroot`); campos recorridos con precision por su tipo. Tope de
+  1 GiB por almacen (`out of memory` antes de reservar). Referencias codificadas en la ranura: `i31` y objeto
+  con marca en los bits altos, valor del anfitrion sin marca (las conversiones `any`/`extern` son la identidad).
 - Interrupcion como el JS: cada vuelta de bucle gasta lo que mide su cuerpo y cada llamada lo que mide la
   funcion; cada 4 M de instrucciones se consulta al anfitrion (`Host::check_interrupt`).
 - Limites de ejecucion: 50 000 marcos, 64 MiB de pila de valores, 256 activaciones anidadas
   anfitrion-WebAssembly; marcos de hasta 65 535 ranuras (una funcion mayor no compila).
 - Suite oficial (`WebAssembly/spec`, commit de `pruebas/suites.txt`) con lector propio de `.wast`/WAT:
-  `test/core` 63 520 de 64 161 asertos (todo salvo GC) y `test/legacy` 164 de 164.
+  `test/core` 64 161 de 64 161 asertos (GC incluido) y `test/legacy` 164 de 164.
 - Rendimiento (minimo de 5 ejecuciones; `--features perfil` cuenta las instrucciones internas ejecutadas):
   - inflate de 1 MiB x20 compilado de Rust (`examples/bench.rs`): 492 M instrucciones (751 M antes de las
     fusiones), 1,66 s frente a 133 ms en Chrome (unas 12 veces);
@@ -30,9 +37,8 @@
 
 ## Pendiente
 - API JS de WebAssembly (fase 3, crate `rsm-wasm-js`) y CSP `wasm-unsafe-eval`.
-- Ejecucion de GC (`struct`, `array`, `i31`, conversiones `any`/`extern`, casts de la jerarquia `any`): un
-  modulo que las use (en cuerpos o en expresiones constantes) no compila ("GC instructions are not supported
-  yet") y `validate` tampoco lo da por valido, para que coincidan. Chrome tiene GC: es lo siguiente.
+- GC: ciclos entre objetos de JS y de WebAssembly (integracion con el recolector de JS, fase 3). Las
+  operaciones de GC pasan por el camino lento del interprete (fuera del bucle caliente).
 - Hilos (`shared` y atomicos, prefijo 0xfe): se rechazan los atomicos como opcode ilegal.
 - Los `exnref` y las excepciones creadas viven hasta que se libera el almacen (sin recoleccion propia).
 - `module quote` con texto mal formado (pruebas del formato de texto) no se cuenta: no es parte del navegador.

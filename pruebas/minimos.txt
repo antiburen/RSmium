@@ -16,8 +16,8 @@ wpt-webapi html/dom 59447
 codec-opus vectores 24
 
 # Suite oficial de WebAssembly (`cargo run --release -p rsm-wasm --example wast -- <repo>`, RSM_WASM_SPEC_DIR):
-# asertos superados de `test/core` y `test/legacy` (decodificacion, validacion y ejecucion; GC aun no).
-wasm-spec core 63520
+# asertos superados de `test/core` y `test/legacy` (decodificacion, validacion y ejecucion, GC incluido).
+wasm-spec core 64161
 wasm-spec legacy 164
 codec-vp9 vectores 303
 

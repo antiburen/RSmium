@@ -672,6 +672,12 @@ impl Store {
                             pc = t as usize;
                         }
                     }
+                    Ins::Gc { op, base: b, x, y } => {
+                        self.frames[depth - 1].pc = pc as u32;
+                        // Solo la parte viva de la pila (hasta el final de este marco) cuenta como raiz.
+                        self.gc_exec(op, inst_idx as u32, &mut stack[..base + fs], base + b as usize, x, y)?;
+                        continue 'outer;
+                    }
                     Ins::Simd { op, base: b, imm } => crate::simd::exec(op, r, b as usize, imm, &code.consts)?,
                     Ins::I32Eqz(u) => un!(r, u, u32, |a| a == 0),
                     Ins::I32Eq(x) => bin!(r, x, u32, |a, b| a == b),
@@ -1010,12 +1016,17 @@ impl Store {
         if v == 0 {
             return nullable;
         }
+        let want_func = |t: u32| {
+            let c = self.instances[inst].types[t as usize];
+            matches!(self.registry.types.get(c as usize).map(|t| &t.composite), Some(types::CompositeType::Func(_)))
+        };
         match heap {
-            H::Concrete(t) => {
+            H::Concrete(t) if want_func(t) => {
                 let want = self.instances[inst].types[t as usize];
                 let have = self.funcs.get((v - 1) as usize).map_or(NONE, |f| f.ty());
                 have == want || types::concrete_subtype(&self.registry.types, have, want)
             }
+            H::Concrete(_) | H::Eq | H::I31 | H::Struct | H::Array | H::Any => self.gc_test(inst, v, heap),
             H::NoFunc | H::NoExtern | H::NoExn | H::None => false,
             _ => true,
         }

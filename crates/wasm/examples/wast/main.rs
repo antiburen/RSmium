@@ -202,7 +202,7 @@ impl Runner {
                     let expects: Result<Vec<script::Expect>, String> = l[2..].iter().map(script::parse_expect).collect();
                     match (st.action(act), expects) {
                         (Ok(Ok(vals)), Ok(ex)) => {
-                            let ok = vals.len() == ex.len() && vals.iter().zip(&ex).all(|(v, e)| script::matches(v, e));
+                            let ok = vals.len() == ex.len() && vals.iter().zip(&ex).all(|(v, e)| script::matches(&st.store, v, e));
                             self.report(ok, line, &format!("assert_return: {vals:?} frente a {ex:?}"), &mut c);
                         }
                         (Ok(Err(t)), _) => self.report(false, line, &format!("assert_return: trampa {t}"), &mut c),

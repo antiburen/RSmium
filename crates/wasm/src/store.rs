@@ -20,44 +20,12 @@ pub struct CompiledModule {
 /// Decodifica, valida y traduce un modulo.
 pub fn compile(bytes: &[u8]) -> Result<Arc<CompiledModule>, Error> {
     let module = decode(bytes)?;
-    reject_gc_const_exprs(&module)?;
     let mut code = Vec::with_capacity(module.code.len());
     for (i, body) in module.code.iter().enumerate() {
         let f = module.num_imported_funcs + i as u32;
         code.push(compile_func(&module, f, body)?);
     }
     Ok(Arc::new(CompiledModule { module, code }))
-}
-
-/// Las expresiones constantes de GC (`struct.new`, `array.new*`, `ref.i31`, conversiones `any`/`extern`)
-/// aun no se ejecutan: el modulo no compila, igual que con esas instrucciones en un cuerpo.
-fn reject_gc_const_exprs(m: &Module) -> Result<(), Error> {
-    use crate::module::ConstExpr;
-    let gc = |e: &ConstExpr| {
-        e.ops.iter().any(|o| {
-            matches!(
-                o,
-                ConstOp::StructNew(_)
-                    | ConstOp::StructNewDefault(_)
-                    | ConstOp::ArrayNew(_)
-                    | ConstOp::ArrayNewDefault(_)
-                    | ConstOp::ArrayNewFixed(..)
-                    | ConstOp::RefI31
-                    | ConstOp::AnyConvertExtern
-                    | ConstOp::ExternConvertAny
-            )
-        })
-    };
-    let any = m.globals.iter().any(|g| gc(&g.init))
-        || m.tables.iter().any(|t| t.init.as_ref().is_some_and(gc))
-        || m.elems
-            .iter()
-            .any(|e| matches!(&e.mode, ElemMode::Active { offset, .. } if gc(offset)) || matches!(&e.items, ElemItems::Exprs(x) if x.iter().any(gc)))
-        || m.datas.iter().any(|d| matches!(&d.mode, DataMode::Active { offset, .. } if gc(offset)));
-    if any {
-        return Err(Error::invalid(0, "GC instructions are not supported yet"));
-    }
-    Ok(())
 }
 
 /// Valor de WebAssembly. Las referencias llevan el indice en el almacen (o el asa del anfitrion).
@@ -73,6 +41,9 @@ pub enum Val {
     /// Asa del anfitrion.
     ExternRef(Option<u32>),
     ExnRef(Option<u32>),
+    /// Referencia de las jerarquias `any`/`extern` que no es un valor del anfitrion (`i31` u objeto de GC),
+    /// codificada (ver [`Store::ref_kind`]). Un objeto se protege con [`Store::gc_root`].
+    AnyRef(u64),
 }
 
 /// Algo exportable o importable, por su indice en el almacen.
@@ -98,6 +69,11 @@ pub enum TrapKind {
     IndirectCallTypeMismatch,
     NullFunction,
     NullReference,
+    NullStruct,
+    NullArray,
+    NullI31,
+    ArrayOutOfBounds,
+    OutOfMemory,
     CastFailure,
     StackExhausted,
     /// Excepcion de WebAssembly sin atrapar (indice en el almacen).
@@ -137,6 +113,11 @@ impl fmt::Display for Trap {
             TrapKind::NullFunction => "null function reference",
             TrapKind::NullReference => "null reference",
             TrapKind::CastFailure => "cast failure",
+            TrapKind::NullStruct => "null structure reference",
+            TrapKind::NullArray => "null array reference",
+            TrapKind::NullI31 => "null i31 reference",
+            TrapKind::ArrayOutOfBounds => "out of bounds array access",
+            TrapKind::OutOfMemory => "out of memory",
             TrapKind::StackExhausted => "call stack exhausted",
             TrapKind::Exception(_) => "uncaught exception",
             TrapKind::Interrupted => "interrupted",
@@ -277,6 +258,7 @@ pub struct Store {
     pub(crate) frames: Vec<Frame>,
     pub(crate) fuel: i64,
     pub(crate) activations: u32,
+    pub(crate) heap: crate::gc::Heap,
     /// Instrucciones ejecutadas por clase (con una de muestra).
     #[cfg(feature = "perfil")]
     pub(crate) prof: HashMap<InsKind, (u64, crate::ins::Ins)>,
@@ -456,6 +438,7 @@ impl Store {
                 out.push((x >> 64) as u64);
             }
             Val::FuncRef(r) | Val::ExternRef(r) | Val::ExnRef(r) => out.push(r.map_or(0, |x| x as u64 + 1)),
+            Val::AnyRef(v) => out.push(v),
         }
     }
 
@@ -471,6 +454,7 @@ impl Store {
             ValType::Ref(rt) => match types::hierarchy(&self.registry.types, rt.heap) {
                 types::Hierarchy::Func => Val::FuncRef(r(s[0])),
                 types::Hierarchy::Exn => Val::ExnRef(r(s[0])),
+                _ if s[0] & crate::gc::TAG_MASK != 0 => Val::AnyRef(s[0]),
                 _ => Val::ExternRef(r(s[0])),
             },
         }
@@ -777,14 +761,28 @@ impl Store {
             };
             inst.exports.push((name.clone(), x));
         }
+        // Desplazamientos de los segmentos activos (con la instancia aun aparte).
+        let mut elem_off = Vec::with_capacity(m.elems.len());
+        for e in &m.elems {
+            elem_off.push(match &e.mode {
+                ElemMode::Active { offset, .. } => self.eval_const(&inst, &offset.ops).map_err(InstantiateError::Trap)?.0,
+                _ => 0,
+            });
+        }
+        let mut data_off = Vec::with_capacity(m.datas.len());
+        for d in &m.datas {
+            data_off.push(match &d.mode {
+                DataMode::Active { offset, .. } => self.eval_const(&inst, &offset.ops).map_err(InstantiateError::Trap)?.0,
+                _ => 0,
+            });
+        }
         self.instances.push(inst);
         // Segmentos activos: elementos y despues datos, en orden; una trampa detiene la instanciacion.
         for (i, e) in m.elems.iter().enumerate() {
             match &e.mode {
-                ElemMode::Active { table, offset } => {
-                    let inst = &self.instances[inst_idx as usize];
-                    let off = self.eval_const(inst, &offset.ops).map_err(InstantiateError::Trap)?.0;
-                    let n = inst.elems[i].len() as u64;
+                ElemMode::Active { table, .. } => {
+                    let off = elem_off[i];
+                    let n = self.instances[inst_idx as usize].elems[i].len() as u64;
                     self.table_init(inst_idx, *table, i as u32, off, 0, n).map_err(InstantiateError::Trap)?;
                     self.instances[inst_idx as usize].elems[i] = Vec::new();
                 }
@@ -793,8 +791,8 @@ impl Store {
             }
         }
         for (i, d) in m.datas.iter().enumerate() {
-            if let DataMode::Active { mem, offset } = &d.mode {
-                let off = self.eval_const(&self.instances[inst_idx as usize], &offset.ops).map_err(InstantiateError::Trap)?.0;
+            if let DataMode::Active { mem, .. } = &d.mode {
+                let off = data_off[i];
                 let n = d.range.len() as u64;
                 self.memory_init(inst_idx, *mem, i as u32, off, 0, n).map_err(InstantiateError::Trap)?;
                 self.instances[inst_idx as usize].data_dropped[i] = true;
@@ -808,7 +806,7 @@ impl Store {
     }
 
     /// Evalua una expresion constante: (bits bajos, bits altos de un v128).
-    fn eval_const(&self, inst: &Instance, ops: &[ConstOp]) -> Result<(u64, u64), Trap> {
+    fn eval_const(&mut self, inst: &Instance, ops: &[ConstOp]) -> Result<(u64, u64), Trap> {
         let mut st: Vec<(u64, u64)> = Vec::new();
         for op in ops {
             let v = match op {
@@ -839,7 +837,29 @@ impl Store {
                     };
                     (r, 0)
                 }
-                _ => return Err(Trap::new(TrapKind::Unsupported("GC constant expressions are not supported yet"))),
+                ConstOp::RefI31 => (crate::gc::TAG_I31 | (st.pop().unwrap_or_default().0 & 0x7fff_ffff), 0),
+                ConstOp::AnyConvertExtern | ConstOp::ExternConvertAny => st.pop().unwrap_or_default(),
+                ConstOp::StructNew(t) | ConstOp::StructNewDefault(t) => {
+                    let ty = inst.types[*t as usize];
+                    let n = match self.registry.types.get(ty as usize).map(|t| &t.composite) {
+                        Some(CompositeType::Struct(f)) => f.len(),
+                        _ => 0,
+                    };
+                    let default = matches!(op, ConstOp::StructNewDefault(_));
+                    let vals = if default { Vec::new() } else { st.split_off(st.len().saturating_sub(n)) };
+                    (self.const_struct(ty, &vals, default)?, 0)
+                }
+                ConstOp::ArrayNewFixed(t, n) => {
+                    let ty = inst.types[*t as usize];
+                    let vals = st.split_off(st.len().saturating_sub(*n as usize));
+                    (self.const_array(ty, &vals)?, 0)
+                }
+                ConstOp::ArrayNew(t) | ConstOp::ArrayNewDefault(t) => {
+                    let ty = inst.types[*t as usize];
+                    let n = st.pop().unwrap_or_default().0 as u32 as u64;
+                    let v = if matches!(op, ConstOp::ArrayNew(_)) { Some(st.pop().unwrap_or_default()) } else { None };
+                    (self.const_array_fill(ty, n, v)?, 0)
+                }
             };
             st.push(v);
         }

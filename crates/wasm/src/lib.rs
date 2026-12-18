@@ -14,6 +14,7 @@
 mod compile;
 mod decode;
 mod exec;
+mod gc;
 mod ins;
 pub mod limits;
 pub mod module;
@@ -25,6 +26,7 @@ mod store;
 pub mod types;
 mod validate;
 
+pub use gc::{MAX_GC_HEAP_BYTES, RefKind};
 pub use module::Module;
 use std::borrow::Cow;
 use std::fmt;

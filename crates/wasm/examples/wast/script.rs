@@ -38,6 +38,10 @@ pub enum Expect {
     RefFunc,
     RefExtern(Option<u32>),
     RefAny,
+    RefEq,
+    RefI31,
+    RefStruct,
+    RefArray,
     Either(Vec<Expect>),
 }
 
@@ -183,7 +187,11 @@ pub fn parse_expect(s: &Sexp) -> Result<Expect, String> {
         "ref.null" => Expect::RefNull,
         "ref.func" => Expect::RefFunc,
         "ref.extern" | "ref.host" => Expect::RefExtern(nums::parse_u32(arg)),
-        "ref.any" | "ref.eq" | "ref.i31" | "ref.struct" | "ref.array" | "ref.exn" => Expect::RefAny,
+        "ref.eq" => Expect::RefEq,
+        "ref.i31" => Expect::RefI31,
+        "ref.struct" => Expect::RefStruct,
+        "ref.array" => Expect::RefArray,
+        "ref.any" | "ref.exn" => Expect::RefAny,
         _ => Expect::Val(parse_val(s)?),
     })
 }
@@ -198,9 +206,19 @@ fn nan64(b: u64, canonical: bool) -> bool {
     f.is_nan() && (if canonical { b & 0x7fff_ffff_ffff_ffff == 0x7ff8_0000_0000_0000 } else { b & 0x0008_0000_0000_0000 != 0 })
 }
 
-pub fn matches(v: &Val, e: &Expect) -> bool {
+pub fn matches(store: &Store, v: &Val, e: &Expect) -> bool {
+    use rsm_wasm::RefKind;
+    let kind = |v: &Val| match v {
+        Val::AnyRef(x) => store.ref_kind(*x),
+        _ => RefKind::Null,
+    };
     match (e, v) {
-        (Expect::Either(es), _) => es.iter().any(|e| matches(v, e)),
+        (Expect::Either(es), _) => es.iter().any(|e| matches(store, v, e)),
+        (Expect::RefI31, _) => matches!(kind(v), RefKind::I31(_)),
+        (Expect::RefStruct, _) => kind(v) == RefKind::Struct,
+        (Expect::RefArray, _) => kind(v) == RefKind::Array,
+        (Expect::RefEq, _) => matches!(kind(v), RefKind::I31(_) | RefKind::Struct | RefKind::Array),
+        (Expect::RefAny, Val::AnyRef(_)) => true,
         (Expect::Val(Val::F32(a)), Val::F32(b)) => a == b,
         (Expect::Val(x), _) => x == v,
         (Expect::F32Nan(c), Val::F32(b)) => nan32(*b, *c),
@@ -208,6 +226,8 @@ pub fn matches(v: &Val, e: &Expect) -> bool {
         (Expect::RefNull, Val::FuncRef(None) | Val::ExternRef(None) | Val::ExnRef(None)) => true,
         (Expect::RefFunc, Val::FuncRef(Some(_))) => true,
         (Expect::RefExtern(n), Val::ExternRef(Some(x))) => n.is_none_or(|n| n == *x),
+        // Un valor interno externalizado (`extern.convert_any`): es un externref no nulo.
+        (Expect::RefExtern(None), Val::AnyRef(_)) => true,
         (Expect::RefAny, Val::ExternRef(Some(_)) | Val::ExnRef(Some(_))) => true,
         (Expect::V128(shape, lanes), Val::V128(x)) => {
             let bytes = x.to_le_bytes();

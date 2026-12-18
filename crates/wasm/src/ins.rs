@@ -227,6 +227,13 @@ pub(crate) enum Ins {
         t: u32,
     },
     // ---------- SIMD ----------
+    /// Operacion de GC con operandos desde `base` (`x`, `y`: tipo, campo, segmento, cuenta...).
+    Gc {
+        op: crate::gc::GcOp,
+        base: u32,
+        x: u32,
+        y: u32,
+    },
     /// Subopcode de 0xfd; operandos desde `base` (v128 en dos ranuras), resultado en `base`.
     Simd {
         op: u16,
