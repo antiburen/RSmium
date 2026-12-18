@@ -19,11 +19,44 @@ pub struct CallInfo {
     /// Valor de `this`.
     pub this: Value,
     /// Argumentos recibidos.
-    pub args: Vec<Value>,
+    pub args: HostArgs,
     /// `new.target` si la funcion se invoco con `new`.
     pub new_target: Option<Value>,
     /// La propia funcion invocada.
     pub callee: Value,
+}
+/// Argumentos de una llamada al anfitrion: hasta [`HostArgs::INLINE`] sin reservar memoria.
+/// Se usan como un `&[Value]`.
+pub struct HostArgs {
+    inline: [Value; HostArgs::INLINE],
+    len: usize,
+    more: Vec<Value>,
+}
+impl HostArgs {
+    /// Argumentos que caben sin reservar memoria.
+    pub const INLINE: usize = 4;
+    fn new(v: &[Value]) -> HostArgs {
+        let mut a = HostArgs { inline: [Value::UNDEFINED; HostArgs::INLINE], len: v.len(), more: Vec::new() };
+        if v.len() <= HostArgs::INLINE {
+            a.inline[..v.len()].copy_from_slice(v);
+        } else {
+            a.more = v.to_vec();
+        }
+        a
+    }
+}
+impl std::ops::Deref for HostArgs {
+    type Target = [Value];
+    fn deref(&self) -> &[Value] {
+        if self.len <= HostArgs::INLINE { &self.inline[..self.len] } else { &self.more }
+    }
+}
+impl<'a> IntoIterator for &'a HostArgs {
+    type Item = &'a Value;
+    type IntoIter = std::slice::Iter<'a, Value>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 impl CallInfo {
     /// Argumento `i` o `undefined` si no se paso.
@@ -191,6 +224,8 @@ const TMP_SOFT: usize = 1 << 14;
 const TMP_HARD: usize = 1 << 20;
 /// Reservas de la API de hasta este tamano (bytes estimados) que nunca dan error de memoria.
 const API_SMALL: usize = 512;
+/// Cadenas de la API de hasta este tamano que se internan.
+const API_INTERN: usize = 32;
 const CLASS_INDEX_MASK: u32 = (1 << CLASS_INDEX_BITS) - 1;
 /// Generaciones por hueco. La ultima no se usa: `u32::MAX` marca las funciones del anfitrion
 /// en la lista de finalizacion.
@@ -616,7 +651,14 @@ impl Runtime {
     /// heap ni recolectando.
     pub fn string(&mut self, s: &str) -> Result<Value, JsError> {
         self.api_room(s.len() * 2 + 64)?;
-        let v = self.str(s);
+        // Las cortas (nombres de etiqueta, atributos, tipos) se repiten mucho: se internan y no
+        // se crea una cadena nueva en cada llamada.
+        let v = if s.len() <= API_INTERN {
+            let id = self.heap.intern_str(s);
+            self.keep(Value::str(id))
+        } else {
+            self.str(s)
+        };
         Ok(self.api_alloc(v))
     }
     /// Cadena JS a partir de unidades UTF-16 (admite surrogates sueltos). Error de memoria como
@@ -972,7 +1014,7 @@ impl Runtime {
         let Some(f) = self.host_fns.get(i as usize).cloned().flatten() else { return Err(self.type_err("host function is gone")) };
         let info = CallInfo {
             this,
-            args: self.stack[args..args + argc].to_vec(),
+            args: HostArgs::new(&self.stack[args..args + argc]),
             new_target: if new_target.is_empty() { None } else { Some(new_target) },
             callee: Value::obj(callee),
         };

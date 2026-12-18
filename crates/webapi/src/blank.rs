@@ -199,10 +199,17 @@ pub(crate) fn descendants(cx: &Cx) -> Vec<Child> {
 /// su interfaz aunque venga de otro realm, asi que se atiende con la ventana duena del objeto; la
 /// comprobacion de interfaz la sigue haciendo el propio metodo. Solo realms de este runtime.
 pub(crate) fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)> {
+    owner_from(cx, rt, this, false)
+}
+
+/// Como [`owner_of`]; con `closed`, tambien desde una ventana cerrada (el `this` de sus metodos).
+fn owner_from(cx: &Cx, rt: &Runtime, this: Value, closed: bool) -> Option<(Rc<Cx>, RealmId)> {
     let mine = cx.realm.get()?;
     let r = rt.realm_of(this)?;
-    // Una ventana cerrada ya no alcanza a las demas, ni las demas a ella.
-    if r == mine || !rt.realm_is_alive(mine) || !rt.realm_is_alive(r) {
+    // Una ventana cerrada ya no alcanza a las demas, ni las demas a ella; salvo sus metodos sobre
+    // objetos de una abierta: un nodo creado en un marco y movido a la pagina conserva el
+    // prototipo del marco aunque este se quite (como en los demas navegadores).
+    if r == mine || !(closed || rt.realm_is_alive(mine)) || !rt.realm_is_alive(r) {
         return None;
     }
     let mut root = cx.self_rc();
@@ -217,7 +224,7 @@ pub(crate) fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, Re
 
 /// Ejecuta `f` con la ventana duena de `this` (ver [`owner_of`]) y su realm activo.
 pub(crate) fn as_owner(cx: &Rc<Cx>, rt: &mut Runtime, this: Value, f: impl FnOnce(&Cx, &mut Runtime) -> HostResult) -> HostResult {
-    match owner_of(cx, rt, this) {
+    match owner_from(cx, rt, this, true) {
         Some((other, realm)) => in_realm(rt, realm, |rt| f(&other, rt)),
         None => f(cx, rt),
     }
