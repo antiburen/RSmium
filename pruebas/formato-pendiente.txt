@@ -1,5 +1,6 @@
 # Archivos anteriores a la comprobacion de formato. La lista solo encoge: un archivo que se
 # formatea (`rustfmt --edition 2024 <archivo>`) sale de ella con `cargo x formato-pendiente`.
+crates/anim/src/anim.rs
 crates/browser/examples/formulario_prueba.rs
 crates/browser/examples/medios_prueba.rs
 crates/browser/src/app/autofill.rs
@@ -64,7 +65,6 @@ crates/dom/src/custom.rs
 crates/dom/src/lib.rs
 crates/dom/src/shadow.rs
 crates/dom/src/tree.rs
-crates/engine/src/anim.rs
 crates/engine/src/autofill.rs
 crates/engine/src/compose.rs
 crates/engine/src/controls.rs

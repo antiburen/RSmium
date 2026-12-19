@@ -55,8 +55,8 @@ pub const MAX_COPY: usize = 4 << 20;
 pub const MAX_LAYERS: usize = 32;
 /// Copias de una imagen de fondo que se dibujan una a una.
 pub const MAX_TILES: usize = 4096;
-/// Animaciones y transiciones en curso.
-pub const MAX_ANIMATIONS: usize = 2000;
+/// Animaciones y transiciones en curso (en `rsm-anim`).
+pub use rsm_anim::limits::MAX_ANIMATIONS;
 /// Enlaces visitados que se recuerdan.
 pub const MAX_VISITED: usize = 10_000;
 /// Longitud de una URL que se envia al anfitrion.

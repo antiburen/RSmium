@@ -15,7 +15,8 @@
 //! - `dom`, `script`, `scripted`: propiedad del documento, puente con `rsm-webapi` y ciclo de
 //!   vida de los scripts.
 
-mod anim;
+// Animaciones con su ruta de siempre (`crate::anim`).
+use rsm_anim::anim;
 pub mod autofill;
 // Rasterizador del lienzo 2D con su ruta de siempre (`crate::canvas2d`).
 use rsm_canvas::canvas2d;

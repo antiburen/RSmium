@@ -435,7 +435,6 @@ limits: const IMAGE_DATA_BUDGET: usize
 limits: const IMAGE_IDLE_BUDGET: usize
 limits: const IMAGE_PIXEL_BUDGET: usize
 limits: const LIST_BUDGET: usize
-limits: const MAX_ANIMATIONS: usize
 limits: const MAX_COPY: usize
 limits: const MAX_DOCUMENT: usize
 limits: const MAX_FETCHES: usize
@@ -466,6 +465,7 @@ limits: const MAX_UNDO: usize
 limits: const MAX_URL: usize
 limits: const MAX_VISITED: usize
 limits: const MAX_WEB_FONTS: usize
+limits: use rsm_anim::limits::MAX_ANIMATIONS
 media: MediaUpdate::Control(Box<dyn SharedBytes>)
 media: MediaUpdate::Decoder { gpu: bool }
 media: MediaUpdate::Frames { memory: Box<dyn SharedBytes>, width: u32, height: u32 }
