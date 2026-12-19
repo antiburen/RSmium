@@ -109,3 +109,77 @@ fn this_de_getters_y_metodos() {
          algorithm falsa Illegal invocation|algorithm objeto Illegal invocation|usages falsa Illegal invocation|usages objeto Illegal invocation|ajena secret 32"
     );
 }
+
+/// Lo costoso va a otros hilos: la llamada vuelve enseguida con la promesa pendiente, el resultado
+/// llega por el bucle de eventos y las promesas se resuelven en el orden en que se pidieron, aunque
+/// la segunda (barata) acabe antes.
+#[test]
+fn operaciones_en_hilos_en_orden() {
+    let (mut w, _) = secure();
+    js(
+        &mut w,
+        r#"
+        var log = [];
+        const s = crypto.subtle;
+        s.generateKey({ name: 'RSA-PSS', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, false, ['sign', 'verify'])
+          .then(k => { log.push('rsa ' + k.privateKey.type); return s.sign({ name: 'RSA-PSS', saltLength: 32 }, k.privateKey, new Uint8Array(1)); })
+          .then(sig => log.push('firma ' + sig.byteLength), e => log.push('error ' + e.name));
+        s.digest('SHA-256', new Uint8Array(1)).then(d => log.push('resumen ' + d.byteLength));
+        log.push('sincrono');
+        "#,
+    );
+    let r = pump(&mut w, 4);
+    assert_eq!(r, "sincrono|rsa private|resumen 32|firma 256");
+}
+
+/// Si nada esta pendiente, lo barato se resuelve en la misma llamada (sin esperar a otro hilo).
+#[test]
+fn lo_barato_no_espera() {
+    let (mut w, _) = secure();
+    js(&mut w, "var log = []; crypto.subtle.digest('SHA-256', new Uint8Array(1)).then(d => log.push(d.byteLength));");
+    assert_eq!(js(&mut w, "log.join()"), "32");
+}
+
+/// Hay un maximo de operaciones pendientes por ventana: la siguiente se rechaza con
+/// `OperationError`. Cerrar la ventana con operaciones en curso no deja nada colgado.
+#[test]
+fn limite_y_cierre_con_operaciones_en_curso() {
+    let (mut w, _) = secure();
+    js(
+        &mut w,
+        r#"
+        var log = [];
+        (async () => {
+          const k = await crypto.subtle.importKey('raw', new Uint8Array(8), 'PBKDF2', false, ['deriveBits']);
+          const alg = { name: 'PBKDF2', hash: 'SHA-1', salt: new Uint8Array(8), iterations: 10001 };
+          // Una RSA grande en curso al cerrar, y la cola llena detras.
+          crypto.subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 4096, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, false, ['decrypt']);
+          for (let i = 0; i < 4095; i++) crypto.subtle.deriveBits(alg, k, 64);
+          crypto.subtle.deriveBits(alg, k, 64).then(() => log.push('aceptada'), e => log.push(e.name + ': ' + e.message));
+        })();
+        "#,
+    );
+    let r = pump(&mut w, 1);
+    assert_eq!(r, "OperationError: Too many cryptographic operations in progress");
+    // Se suelta la ventana con miles de operaciones pendientes: los hilos tiran lo que tenian.
+    drop(w);
+}
+
+/// Tambien hay un tope de bytes retenidos por las operaciones pendientes (256 MiB): con datos de
+/// 8 MiB, la operacion 33 se rechaza con `OperationError`; las anteriores terminan bien.
+#[test]
+fn tope_de_bytes_pendientes() {
+    let (mut w, _) = secure();
+    js(
+        &mut w,
+        r#"
+        var log = [];
+        const big = new Uint8Array(8 << 20);
+        let ok = 0;
+        for (let i = 0; i < 32; i++) crypto.subtle.digest('SHA-256', big).then(() => { if (++ok === 32) log.push('32 bien'); });
+        crypto.subtle.digest('SHA-256', big).then(() => log.push('aceptada'), e => log.push(e.name + ': ' + e.message));
+        "#,
+    );
+    let r = pump(&mut w, 2);
+    assert_eq!(r, "OperationError: Too much data in pending cryptographic operations|32 bien");
+}

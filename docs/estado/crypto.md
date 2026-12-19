@@ -16,6 +16,12 @@ Ed25519 (CNG no lo tiene) y X25519 (el de CNG rechaza claves publicas que RFC 77
 (verificacion estricta de Ed25519, como Chrome). Los puntos comprimidos de ECDSA y ECDH se importan (se descomprimen en Rust y
 los valida CNG).
 
+Lo costoso (generar e importar RSA, operaciones con la privada RSA, PBKDF2 con mas de 10.000 iteraciones, datos de mas de
+1 MiB) se hace en hasta 4 hilos por ventana del propio renderer; lo barato, si no hay nada pendiente, en la misma llamada. Las
+promesas se resuelven en el hilo de la ventana, una por tarea y en el orden en que se pidieron. Como mucho 4096 operaciones
+pendientes por ventana (la siguiente, `OperationError`); al cerrar la ventana se descarta lo que no empezo y los hilos tiran
+lo que tenian a medias.
+
 Vectores de Wycheproof por la misma interfaz (`cargo x suites`, `crypto-vectores`): 6970 casos, todos conformes.
 
 Conformidad con web-platform-tests (`WebCryptoAPI`, por el motor; minimo en `pruebas/minimos.txt`): ver la cifra alli. Lo que
@@ -29,5 +35,5 @@ aplica las variantes `?1-1000` (`pbkdf2`, `hkdf`) y los workers del arnes agotan
   `DataCloneError`. WebIDL acepta cualquier objeto que implemente la interfaz sea cual sea su realm y Chrome acepta las claves
   de un iframe del mismo origen; se hara, con revision, cuando un sitio lo necesite. Como `this`, en cambio, una clave o un
   `SubtleCrypto` de otro realm se atienden con la ventana duena del objeto, como en el resto de interfaces.
-- Las operaciones son sincronas: se resuelven en la misma tarea y una generacion RSA grande bloquea la pagina mientras dura.
+- En workers y en documentos en blanco las operaciones se hacen en la llamada (sin hilos aparte).
 - Algoritmos modernos (ML-KEM, ML-DSA, AES-OCB, ChaCha20-Poly1305, SHA-3, Argon2, KMAC), Ed448 y X448, y `SubtleCrypto.supports`.
