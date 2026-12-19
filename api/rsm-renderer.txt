@@ -121,13 +121,13 @@ renderer::engine: FrameContext.base: String
 renderer::engine: FrameContext.cookies_blocked: bool
 renderer::engine: FrameContext.depth: u8
 renderer::engine: FrameContext.doc: DocumentId
+renderer::engine: FrameContext.look: rsm_protocol::FrameLook
 renderer::engine: FrameContext.name: String
-renderer::engine: FrameContext.no_scrollbars: bool
 renderer::engine: FrameContext.origin: String
 renderer::engine: FrameContext.sandbox: u32
 renderer::engine: FrameContext.tab: PageId
+renderer::engine: FrameNavigation.look: rsm_protocol::FrameLook
 renderer::engine: FrameNavigation.name: String
-renderer::engine: FrameNavigation.no_scrollbars: bool
 renderer::engine: FrameNavigation.referrer_policy: ReferrerPolicy
 renderer::engine: FrameNavigation.replace: bool
 renderer::engine: FrameNavigation.sandbox: u32

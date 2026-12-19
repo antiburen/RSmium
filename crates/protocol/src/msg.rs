@@ -99,8 +99,8 @@ wire_enum! {
         /// acceso con `requestStorageAccess` (un `PermissionRequest` de `StorageAccess`, que
         /// decide el navegador). `tab` agrupa los documentos de una pestana que
         /// comparten proceso, para sus limites.
-        /// `no_scrollbars`: el elemento del marco lleva `scrolling="no"`.
-        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, no_scrollbars: bool },
+        /// `look`: lo que el elemento del marco dice de como se ve (`scrolling`, margenes).
+        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, look: FrameLook },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -201,7 +201,7 @@ wire_enum! {
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
-            sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, no_scrollbars: bool,
+            sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook,
         },
         /// El elemento del marco salio del documento.
         FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 },
@@ -385,11 +385,11 @@ impl ToRenderer {
             }
             MediaEvent { event, .. } => check(event.is_valid(), "evento de medios"),
             MediaFormats { formats } => check(formats.len() <= 64 && formats.iter().all(|f| f.len() <= 64), "formatos de medios"),
-            FrameContext { origin, base, name, depth, sandbox, .. } => {
+            FrameContext { origin, base, name, depth, sandbox, look, .. } => {
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
                 max_len(base, limits::MAX_URL, "url base")?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
-                check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL, "marco")
+                check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL && look.is_valid(), "marco")
             }
             FrameMessage { origin, data, ports, source, .. } => {
                 check(source.is_valid(), "ventana")?;
@@ -509,11 +509,11 @@ impl ToBrowser {
             }
             MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
             MediaMse { op, .. } => check(op.is_valid(), "MediaSource"),
-            FrameNavigate { url, srcdoc, name, sandbox, .. } => {
+            FrameNavigate { url, srcdoc, name, sandbox, look, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
-                check(*sandbox <= crate::sandbox::ALL, "sandbox")
+                check(*sandbox <= crate::sandbox::ALL && look.is_valid(), "sandbox o margenes")
             }
             FramePlacements { frames, .. } => {
                 check(frames.len() <= limits::MAX_FRAMES_PER_DOCUMENT, "demasiados marcos")?;

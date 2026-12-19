@@ -357,6 +357,24 @@ pub mod sandbox {
 }
 
 wire_struct! {
+    /// Lo que el elemento de un marco dice de como se ve el documento que carga: lo unico suyo que
+    /// llega a ese documento, sea del origen que sea.
+    #[derive(Copy, Default, Eq)]
+    pub struct FrameLook {
+        /// `scrolling="no"`: el viewport no tiene barras.
+        pub no_scrollbars: bool,
+        /// `marginwidth` y `marginheight`: margenes del `body` del documento, en px CSS.
+        pub margin: (Option<u32>, Option<u32>),
+    }
+}
+
+impl FrameLook {
+    pub fn is_valid(&self) -> bool {
+        [self.margin.0, self.margin.1].iter().flatten().all(|m| *m <= crate::limits::MAX_FRAME_MARGIN)
+    }
+}
+
+wire_struct! {
     /// Donde muestra un documento a uno de sus marcos, en pixeles fisicos de su superficie.
     pub struct FramePlacement {
         /// Clave del marco.

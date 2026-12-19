@@ -428,7 +428,8 @@ fn frameset_frames_follow_the_iframe_policies() {
     let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
     let tell = "<!DOCTYPE html><body><script>
       let s = 'sin'; try { localStorage.setItem('k', '1'); s = localStorage.getItem('k'); } catch (e) { s = e.name; }
-      parent.postMessage(NOMBRE + ' origen=' + origin + ' almacen=' + s, '*');
+      const m = getComputedStyle(document.body);
+      parent.postMessage(NOMBRE + ' origen=' + origin + ' almacen=' + s + ' margen=' + m.marginLeft + ',' + m.marginTop, '*');
     </script>";
     b.page("/libre", &tell.replace("NOMBRE", "'libre'"));
     b.page("/con-sandbox", &tell.replace("NOMBRE", "'con-sandbox'"));
@@ -445,7 +446,7 @@ fn frameset_frames_follow_the_iframe_policies() {
             addEventListener('message', e => {{ dichos.push(e.data + ' visto=' + e.origin); pinta(); }});
             </script></head>
             <frameset cols='*,*,*,*,*'>
-            <frame src='{}' onload='cargas++; pinta()'>
+            <frame src='{}' marginwidth=0 marginheight=0 onload='cargas++; pinta()'>
             <frame sandbox src='{}' onload='cargas++; pinta()'>
             <frame src='{}' onload='cargas++; pinta()'>
             <frame src='{}' onload='cargas++; pinta()'>
@@ -471,8 +472,9 @@ fn frameset_frames_follow_the_iframe_policies() {
     // Cinco marcos para la ventana, como cinco `<iframe>`.
     assert!(t.starts_with("cargas=5 n=5 | "), "{t}");
     // Su origen y su almacenamiento son los del otro sitio; `sandbox` en un `<frame>` no aisla.
-    assert!(t.contains(&format!("libre origen={0} almacen=1 visto={0}", b.base)), "{t}");
-    assert!(t.contains(&format!("con-sandbox origen={0} almacen=1 visto={0}", b.base)), "{t}");
+    // `marginwidth`/`marginheight` llegan al `body` del documento de otro sitio, y nada mas.
+    assert!(t.contains(&format!("libre origen={0} almacen=1 margen=0px,0px visto={0}", b.base)), "{t}");
+    assert!(t.contains(&format!("con-sandbox origen={0} almacen=1 margen=8px,8px visto={0}", b.base)), "{t}");
     // Las politicas del destino se aplican: ni el `SECRETO` ni el `srcdoc` (que un `<frame>` no tiene).
     assert!(!t.contains("SECRETO") && !t.contains("SRCDOC"), "{t}");
     let console = p.console(page).join("\n");
@@ -493,6 +495,46 @@ fn frameset_frames_follow_the_iframe_policies() {
     assert!(p.frame_pages(page2).is_empty());
     assert!(b.requests("/prohibido-por-a").is_empty());
     assert!(p.console(page2).join("\n").contains("frame-src"));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// `marginwidth`/`marginheight` de un `<iframe>` llegan al `body` del documento del marco, sea del
+/// mismo sitio (mismo proceso) o de otro.
+#[test]
+fn frame_margins_reach_documents_of_any_site() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    let tell = "<!DOCTYPE html><body><script>
+      const m = getComputedStyle(document.body);
+      parent.postMessage(location.host + location.pathname + ' ' + m.marginLeft + ',' + m.marginTop, '*');
+    </script>";
+    a.page("/m", tell);
+    b.page("/m", tell);
+    b.page("/n", tell);
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><script>
+            let dichos = [];
+            addEventListener('message', e => {{ dichos.push(e.data); document.title = dichos.sort().join(' | '); }});
+            </script>
+            <iframe src='/m' marginwidth=0 marginheight=0></iframe>
+            <iframe src='{}' marginwidth=0 marginheight=5></iframe>
+            <iframe src='{}'></iframe>",
+            b.url("/m"),
+            b.url("/n")
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| s.title().matches(" | ").count() == 2);
+    let host = |s: &Site| s.base.trim_start_matches("http://").to_string();
+    let want = [format!("{}/m 0px,0px", host(&a)), format!("{}/m 0px,5px", host(&b)), format!("{}/n 8px,8px", host(&b))];
+    let mut want = want.to_vec();
+    want.sort();
+    assert_eq!(seen.title(), want.join(" | "), "consola: {:#?}", p.console(page));
+    assert_eq!(p.process_count(), 2);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
@@ -895,7 +937,7 @@ fn hostile_main() -> ! {
             sandbox: 0,
             referrer_policy: ReferrerPolicy::Default,
             replace: true,
-            no_scrollbars: false,
+            look: Default::default(),
         });
         send(&ToBrowser::FramePlacements {
             page,
@@ -958,7 +1000,7 @@ fn hostile_main() -> ! {
                     sandbox: 0,
                     referrer_policy: ReferrerPolicy::Default,
                     replace: true,
-                    no_scrollbars: false,
+                    look: Default::default(),
                 });
             }
             // Cookies sin permiso: leer, escribir (sin particion y particionada), pedir acceso

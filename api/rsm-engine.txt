@@ -218,9 +218,11 @@ host: FetchRequest.url: String
 host: FrameOptions.base: String
 host: FrameOptions.depth: u8
 host: FrameOptions.forms_blocked: bool
+host: FrameOptions.margin: (Option<u32>, Option<u32>)
 host: FrameOptions.name: String
 host: FrameOptions.no_scrollbars: bool
 host: FrameOptions.origin: String
+host: FrameRequest.margin: (Option<u32>, Option<u32>)
 host: FrameRequest.name: String
 host: FrameRequest.no_scrollbars: bool
 host: FrameRequest.referrer_policy: Option<ReferrerPolicy>

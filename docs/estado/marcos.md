@@ -24,9 +24,12 @@ el árbol al usarlos. Un hermano con nombre único es el mismo objeto como `pare
 `location`: lo demás lanza `SecurityError`. `scrolling="no"` quita las barras al documento del marco y el desplazamiento con la
 rueda (no el de los scripts), igual que `overflow: hidden` en la raíz, que ahora también impide el de la rueda.
 
-`<frameset>` reparte la ventana entre sus `<frame>` con una rejilla de CSS: `rows` y `cols` en píxeles, porcentajes y `*`
-relativos (sin ningún `*`, todas en proporción, como hacen los navegadores), anidados, con `border`, `frameborder` y
-`bordercolor` (los anidados heredan el borde), y los marcos de más quedan sin tamaño. Un `<frame>` es un marco como un
+`<frameset>` reparte la ventana entre sus `<frame>` con una rejilla de CSS: `rows` y `cols` en píxeles, porcentajes (de lo
+que dejan los bordes) y `*` relativos (sin ningún `*`, lo que sobra va a los porcentajes o, si no hay, a los píxeles, como
+en Chrome), anidados, con `border`, `frameborder` y `bordercolor` (los anidados heredan el borde), y los marcos de más
+quedan sin tamaño. Sus bordes se arrastran con el ratón, salvo junto a un marco con `noresize`; el tamaño nuevo no cambia
+los atributos. `marginwidth` y `marginheight` de un `<frame>` o un `<iframe>` dan los márgenes del `body` del documento
+que carga, sea del sitio que sea (por debajo de los estilos del documento); es lo único del elemento que le llega. Un `<frame>` es un marco como un
 `<iframe>`: la misma petición al navegador y las mismas comprobaciones (`frame-src`, `X-Frame-Options`, `frame-ancestors`,
 origen y proceso por sitio), cuenta en `frames` y `length`, tiene nombre para `target`, `load`, `contentWindow` y
 `HTMLFrameElement`; no tiene `sandbox`, `srcdoc` ni carga diferida (escritos en él no hacen nada). `<noframes>` no se ve.
@@ -56,9 +59,7 @@ No soportado o pendiente:
 - `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.
 - Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
 - Historial: navegar un marco no añade entradas. `<object>` y `<embed>` con documentos.
-- `<frameset>`: los bordes no se arrastran (`noresize` da igual), se pintan lisos y no en relieve, y los porcentajes se
-  calculan sobre el total con bordes (Chrome los descuenta antes: unos píxeles de diferencia). `marginwidth` y
-  `marginheight` de un `<frame>` o un `<iframe>` no llegan al documento del marco.
+- `<frameset>`: los bordes se pintan lisos y no en relieve; si los píxeles fijos no caben, se salen en vez de encogerse.
 - El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la
   página pinta encima de un marco se respeta por rectángulos.
 - La rueda no pasa a la página al llegar al final de un marco; el tabulador no cruza de un marco a otro; la búsqueda no entra en

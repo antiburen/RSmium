@@ -18,6 +18,7 @@ use rsm_dom::{Attribute, Document, Element, NodeId, QuirksMode};
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::hash::Hasher;
 use std::rc::Rc;
 
@@ -157,6 +158,8 @@ pub struct StyleEngine {
     inline: InlineCache,
     containers: FastMap<NodeId, (f32, f32)>,
     animated: FastMap<NodeId, Rc<[PropertyValue]>>,
+    /// Atributos de presentacion que pone el motor (los bordes arrastrados de un `<frameset>`).
+    extra_hints: FastMap<NodeId, Vec<(&'static str, String)>>,
     base: Rc<ComputedStyle>,
     stamp: u32,
     viewport_used: bool,
@@ -232,6 +235,7 @@ struct Pass<'a> {
     inline: &'a mut InlineCache,
     containers: &'a FastMap<NodeId, (f32, f32)>,
     animated: &'a FastMap<NodeId, Rc<[PropertyValue]>>,
+    extra_hints: &'a FastMap<NodeId, Vec<(&'static str, String)>>,
     filter: AncestorFilter,
     use_filter: bool,
     scratch: Scratch,
@@ -492,7 +496,10 @@ impl<'a> Pass<'a> {
         // celdas van aparte: dependen de los de su tabla.
         let plain = |a: &Attribute| [names.class, names.id, names.style, names.href].contains(&a.name);
         let cell = e.name == names.td || e.name == names.th;
-        let hints = if !cell && e.attributes.iter().all(plain) { String::new() } else { presentational_hints(self.doc, node, e) };
+        let mut hints = if !cell && e.attributes.iter().all(plain) { String::new() } else { presentational_hints(self.doc, node, e) };
+        for (prop, value) in self.extra_hints.get(&node).into_iter().flatten() {
+            let _ = write!(hints, "{prop}:{value};");
+        }
         if !hints.is_empty() {
             own.extend(author(self.inline.get(&hints, self.quirks), false, 0));
         }
@@ -679,6 +686,7 @@ impl StyleEngine {
             inline: InlineCache::default(),
             containers: FastMap::default(),
             animated: FastMap::default(),
+            extra_hints: FastMap::default(),
             stamp: 0,
             viewport_used: false,
             needs_sweep: false,
@@ -1240,6 +1248,9 @@ impl StyleEngine {
             if self.data.remove(&node).is_some() {
                 note(&mut self.removed, node);
             }
+            if !self.extra_hints.is_empty() {
+                self.extra_hints.retain(|n, _| *n != node && !doc.ancestors(*n).any(|a| a == node));
+            }
             let shadow = doc.has_shadow_trees();
             for d in doc.descendants(node) {
                 if self.data.remove(&d).is_some() {
@@ -1286,6 +1297,18 @@ impl StyleEngine {
         if changed {
             self.mark(node, true);
         }
+    }
+
+    /// Un atributo de presentacion que no esta en el documento: lo pone el motor y va despues de
+    /// los del elemento. `None` lo quita.
+    pub fn set_extra_hint(&mut self, node: NodeId, prop: &'static str, value: Option<String>) {
+        let list = self.extra_hints.entry(node).or_default();
+        list.retain(|(p, _)| *p != prop);
+        list.extend(value.map(|v| (prop, v)));
+        if list.is_empty() {
+            self.extra_hints.remove(&node);
+        }
+        self.mark(node, false);
     }
 
     /// Valores impuestos por animaciones o transiciones en curso sobre un elemento.
@@ -1388,6 +1411,7 @@ impl StyleEngine {
             inline: &mut self.inline,
             containers: &self.containers,
             animated: &self.animated,
+            extra_hints: &self.extra_hints,
             filter: AncestorFilter::default(),
             use_filter: true,
             scratch: Scratch::default(),
@@ -1707,6 +1731,7 @@ impl StyleEngine {
             inline: &mut self.inline,
             containers: &self.containers,
             animated: &self.animated,
+            extra_hints: &self.extra_hints,
             filter: AncestorFilter::default(),
             use_filter: false,
             scratch: Scratch::default(),

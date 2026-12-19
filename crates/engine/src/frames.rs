@@ -104,6 +104,7 @@ impl Doc {
             referrer_policy: e.attr("referrerpolicy").and_then(ReferrerPolicy::parse).or(self.policy),
             replace: !scripted || !self.frames.live.contains_key(&n),
             no_scrollbars: e.attr("scrolling").is_some_and(|s| trim(s).eq_ignore_ascii_case("no")),
+            margin: (margin(e.attr("marginwidth")), margin(e.attr("marginheight"))),
         };
         let rendered = self.frames.live.get(&n).is_none_or(|l| l.rendered);
         self.frames.live.insert(n, Live { wanted, loading: true, rendered });
@@ -193,4 +194,11 @@ impl Doc {
         }
         host.navigate(req);
     }
+}
+
+/// `marginwidth`/`marginheight`: entero no negativo (lo que sigue a las cifras no cuenta).
+fn margin(v: Option<&str>) -> Option<u32> {
+    let v = trim(v?).strip_prefix('+').unwrap_or(trim(v?));
+    let digits = v.find(|c: char| !c.is_ascii_digit()).map_or(v, |i| &v[..i]);
+    digits.parse::<u64>().ok().map(|m| m.min(10_000) as u32)
 }

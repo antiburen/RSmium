@@ -77,8 +77,8 @@ pub(super) struct Frame {
     received: usize,
     /// El documento que lo contiene espera el aviso de fin de carga.
     pending_load: bool,
-    /// Su elemento lleva `scrolling="no"`.
-    no_scrollbars: bool,
+    /// Lo que su elemento dice de como se ve (`scrolling`, margenes).
+    look: rsm_protocol::FrameLook,
 }
 
 /// Lo que una pagina sabe del arbol: su lugar y sus marcos.
@@ -421,11 +421,11 @@ impl Processes {
         key: u32,
         url: &str,
         srcdoc: Option<String>,
-        name: (String, bool),
+        name: (String, rsm_protocol::FrameLook),
         flags: u32,
         policy: ReferrerPolicy,
     ) {
-        let (name, no_scrollbars) = name;
+        let (name, look) = name;
         let Some(p) = self.pages.get(&page) else { return };
         if p.ctx.is_none() {
             return;
@@ -463,7 +463,7 @@ impl Processes {
                         nav: None,
                         received: 0,
                         pending_load: false,
-                        no_scrollbars,
+                        look,
                     },
                 );
                 if let Some(p) = self.pages.get_mut(&page) {
@@ -474,7 +474,7 @@ impl Processes {
         };
         if let Some(f) = self.frames.get_mut(&id) {
             f.name = name;
-            f.no_scrollbars = no_scrollbars;
+            f.look = look;
             f.sandbox = sandbox::inherit(parent_flags, flags);
             f.referrer_policy = policy;
             f.pending_load = true;
@@ -619,7 +619,7 @@ impl Processes {
         inherits_process: bool,
     ) -> Option<(PageId, DocumentId)> {
         let f = self.frames.get(&id)?;
-        let (parent, top, depth, flags, name, old, no_scrollbars) = (f.parent, f.top, f.depth, f.sandbox, f.name.clone(), f.page, f.no_scrollbars);
+        let (parent, top, depth, flags, name, old, look) = (f.parent, f.top, f.depth, f.sandbox, f.name.clone(), f.page, f.look);
         let isolated = flags & sandbox::ON != 0 && flags & sandbox::SAME_ORIGIN == 0;
         if isolated {
             ctx.origin = Origin::new_opaque();
@@ -704,10 +704,7 @@ impl Processes {
         }
         self.send_page(page, context);
         let name: String = name.chars().take(256).collect();
-        self.send_page(
-            page,
-            ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, no_scrollbars },
-        );
+        self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, look });
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some((page, doc))
     }
 
