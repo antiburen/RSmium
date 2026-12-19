@@ -103,6 +103,18 @@ impl Jwk {
         out
     }
 
+    /// Bytes de texto que lleva (miembros y `key_ops`), para acotar lo que se importa.
+    pub fn text_len(&self) -> usize {
+        self.entries()
+            .iter()
+            .map(|(_, v)| match v {
+                JwkValue::Str(s) => s.len(),
+                JwkValue::Bool(_) => 1,
+                JwkValue::List(l) => l.iter().map(String::len).sum(),
+            })
+            .sum()
+    }
+
     /// JSON de la clave (UTF-8), para `wrapKey`.
     pub fn to_json(&self) -> Vec<u8> {
         let mut o = String::from("{");

@@ -6,6 +6,7 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res};
 use crate::exc::dom_err;
+use crate::jobs::{Job, Out, Outcome, Wiped};
 use crate::obj::ObjData;
 use rsm_crypto::{self as c, AlgValue, Format, KeyData, Normalized, Op, Ty, Usages};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
@@ -39,23 +40,120 @@ fn type_err(msg: &'static str) -> Fail {
     Fail::C(c::Error::Type(msg))
 }
 
-/// Ejecuta el cuerpo y devuelve una promesa cumplida o rechazada con su resultado.
-fn promised(cx: &Cx, rt: &mut Runtime, f: impl FnOnce(&Cx, &mut Runtime) -> R<Value>) -> HostResult {
-    let p = rt.create_promise();
-    let r = match f(cx, rt) {
-        Ok(v) => Ok(v),
-        Err(Fail::Js(e)) if cx.is_term(e) => return Err(e),
-        Err(Fail::Js(e)) => Err(e),
-        Err(Fail::C(e)) => Err(match e.dom_name() {
+/// Valor con el que se rechaza una promesa por `f`.
+fn fail_value(cx: &Cx, rt: &mut Runtime, f: Fail) -> Value {
+    match f {
+        Fail::Js(e) => e,
+        Fail::C(e) => match e.dom_name() {
             Some(n) => dom_err(cx, rt, n, e.message()),
             None => cx.type_error(rt, e.message()),
-        }),
-    };
-    match r {
-        Ok(v) => rt.fulfill_promise(p, v).map_err(|e| cx.jerr(e))?,
-        Err(e) => rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?,
+        },
+    }
+}
+
+/// Hace los pasos sincronos (`f`: WebIDL y normalizacion) y devuelve la promesa; la operacion se
+/// ejecuta en la llamada o en otro hilo ([`crate::jobs`]).
+fn promised(cx: &Cx, rt: &mut Runtime, f: impl FnOnce(&Cx, &mut Runtime) -> R<Job>) -> HostResult {
+    let p = rt.create_promise();
+    match f(cx, rt) {
+        Ok(job) => crate::jobs::submit(cx, rt, p, job, settle)?,
+        Err(Fail::Js(e)) if cx.is_term(e) => return Err(e),
+        Err(f) => {
+            let e = fail_value(cx, rt, f);
+            rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
+        }
     }
     Ok(p)
+}
+
+/// Resuelve `p` con el resultado de una operacion (en el hilo de la ventana).
+fn settle(cx: &Cx, rt: &mut Runtime, p: Value, r: Outcome) -> Res<()> {
+    let v = match r {
+        Ok(out) => out_value(cx, rt, out),
+        Err(e) => Err(Fail::C(e)),
+    };
+    match v {
+        Ok(v) => rt.fulfill_promise(p, v).map_err(|e| cx.jerr(e)),
+        Err(Fail::Js(e)) if cx.is_term(e) => Err(e),
+        Err(f) => {
+            let e = fail_value(cx, rt, f);
+            rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))
+        }
+    }
+}
+
+fn out_value(cx: &Cx, rt: &mut Runtime, out: Out) -> R<Value> {
+    match out {
+        Out::Bytes(b) => buffer(cx, rt, &b.0),
+        Out::Bool(b) => Ok(Value::boolean(b)),
+        Out::Key(k) => new_key(cx, rt, *k),
+        Out::Generated(c::Generated::Key(k)) => new_key(cx, rt, *k),
+        Out::Generated(c::Generated::Pair { public, private }) => {
+            let o = rt.object();
+            let p = new_key(cx, rt, *public)?;
+            define(cx, rt, o, "publicKey", p)?;
+            let s = new_key(cx, rt, *private)?;
+            define(cx, rt, o, "privateKey", s)?;
+            Ok(o)
+        }
+        Out::Data(d) => exported(cx, rt, &d),
+    }
+}
+
+/// Datos de mas de esto van a otro hilo.
+const LARGE: usize = 1 << 20;
+/// PBKDF2 con mas iteraciones que esto va a otro hilo.
+const MANY_ITERATIONS: u32 = 10_000;
+
+fn is_rsa(a: c::Alg) -> bool {
+    matches!(a, c::Alg::RsassaPkcs1 | c::Alg::RsaPss | c::Alg::RsaOaep)
+}
+
+/// `bytes`: lo que la operacion retiene mientras espera (datos y parametros copiados).
+fn job(heavy: bool, bytes: usize, work: impl FnOnce() -> Outcome + Send + 'static) -> R<Job> {
+    Ok(Job { heavy, bytes, work: Box::new(work) })
+}
+
+/// Cota de lo que ocupa el resultado de generar una clave.
+fn generated_bytes(n: &Normalized) -> usize {
+    let num = |m: &str| n.members.iter().find(|(k, _)| *k == m).and_then(|(_, v)| if let c::Value::Num(x) = v { Some(*x as usize) } else { None });
+    match n.alg {
+        c::Alg::Hmac => num("length").map_or(128, |l| l.div_ceil(8)),
+        a if is_rsa(a) => num("modulusLength").map_or(0, |l| l.div_ceil(8) * 6),
+        // Un par EC u OKP (P-521: escalar y dos coordenadas de 66 bytes, y la publica) y su estado.
+        _ => 1024,
+    }
+}
+
+/// Cota del secreto que da `deriveBits` (o la clave derivada).
+fn derived_bytes(length: Option<u32>) -> usize {
+    length.map_or(256, |l| (l as usize).div_ceil(8))
+}
+
+/// Cota de la clave que deriva `deriveKey` (su `length` o el bloque del resumen de HMAC).
+fn derived_key_bytes(n: &Normalized) -> usize {
+    n.members
+        .iter()
+        .find(|(k, _)| *k == "length")
+        .and_then(|(_, v)| if let c::Value::Num(x) = v { Some(*x) } else { None })
+        .map_or(256, |l| derived_bytes(Some(l)))
+}
+
+/// Cota de lo que ocupa exportar una clave (en JWK, base64url de su material mas los miembros).
+fn exported_bytes(k: &c::Key) -> usize {
+    2 * k.material_len() + 4096
+}
+
+/// Resultados de tamano acotado pequeno (resumenes, firmas, claves exportadas): su cota.
+const SMALL_RESULT: usize = 16 * 1024;
+
+/// Bytes copiados en los parametros de un algoritmo (`iv`, `additionalData`, `label`...).
+fn n_bytes(n: &Normalized) -> usize {
+    n.members.iter().map(|(_, v)| if let c::Value::Bytes(b) = v { b.len() } else { 0 }).sum()
+}
+
+fn bytes_out(v: Vec<u8>) -> Out {
+    Out::Bytes(Wiped(v))
 }
 
 /// Comprobaciones de WebIDL antes de convertir argumentos: `this` es un `SubtleCrypto` de esta
@@ -191,11 +289,19 @@ fn key_data(cx: &Cx, rt: &mut Runtime, f: Format, v: Value) -> R<KeyData> {
                 j.oth = true;
             }
             n => {
+                // Un miembro de texto que ya pasa del tope no se copia.
+                if m.is_string() && get(cx, rt, m, "length").ok().and_then(|l| l.as_number()).is_some_and(|l| l > c::MAX_KEY_DATA as f64) {
+                    return Err(Fail::C(c::Error::Data("The key data is too large")));
+                }
                 let s = to_str(cx, rt, m)?;
                 if let Some(f) = j.field_mut(n) {
                     *f = Some(s);
                 }
             }
+        }
+        // No se retiene un JWK enorme: se rechaza en cuanto pasa del tope de importacion.
+        if j.text_len() > c::MAX_KEY_DATA {
+            return Err(Fail::C(c::Error::Data("The key data is too large")));
         }
     }
     Ok(KeyData::Jwk(Box::new(j)))
@@ -244,8 +350,11 @@ fn encrypt(cx: &Cx, rt: &mut Runtime, call: &CallInfo, decrypt: bool) -> HostRes
         let data = is_buffer(rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), if decrypt { Op::Decrypt } else { Op::Encrypt })?;
         let data = bytes(rt, data)?;
-        let out = if decrypt { c::decrypt(&n, &key, &data)? } else { c::encrypt(&n, &key, &data)? };
-        buffer(cx, rt, &out)
+        let heavy = (decrypt && is_rsa(n.alg)) || data.len() > LARGE;
+        job(heavy, 2 * data.len() + 16 + n_bytes(&n), move || {
+            let out = if decrypt { c::decrypt(&n, &key, &data) } else { c::encrypt(&n, &key, &data) };
+            out.map(bytes_out)
+        })
     })
 }
 
@@ -256,8 +365,7 @@ fn sign(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let data = is_buffer(rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), Op::Sign)?;
         let data = bytes(rt, data)?;
-        let out = c::sign(&n, &key, &data)?;
-        buffer(cx, rt, &out)
+        job(is_rsa(n.alg) || data.len() > LARGE, data.len() + SMALL_RESULT + n_bytes(&n), move || c::sign(&n, &key, &data).map(bytes_out))
     })
 }
 
@@ -269,7 +377,7 @@ fn verify(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let data = is_buffer(rt, call.arg(3))?;
         let n = normalize(cx, rt, call.arg(0), Op::Verify)?;
         let (sig, data) = (bytes(rt, sig)?, bytes(rt, data)?);
-        Ok(Value::boolean(c::verify(&n, &key, &sig, &data)?))
+        job(data.len() > LARGE, data.len() + sig.len() + n_bytes(&n), move || c::verify(&n, &key, &sig, &data).map(Out::Bool))
     })
 }
 
@@ -279,8 +387,7 @@ fn digest(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let data = is_buffer(rt, call.arg(1))?;
         let n = normalize(cx, rt, call.arg(0), Op::Digest)?;
         let data = bytes(rt, data)?;
-        let out = c::digest(&n, &data)?;
-        buffer(cx, rt, &out)
+        job(data.len() > LARGE, data.len() + SMALL_RESULT, move || c::digest(&n, &data).map(bytes_out))
     })
 }
 
@@ -290,17 +397,7 @@ fn generate_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let extractable = to_bool(rt, call.arg(1));
         let u = usages(cx, rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), Op::GenerateKey)?;
-        match c::generate_key(&n, extractable, u)? {
-            c::Generated::Key(k) => new_key(cx, rt, *k),
-            c::Generated::Pair { public, private } => {
-                let o = rt.object();
-                let p = new_key(cx, rt, *public)?;
-                define(cx, rt, o, "publicKey", p)?;
-                let s = new_key(cx, rt, *private)?;
-                define(cx, rt, o, "privateKey", s)?;
-                Ok(o)
-            }
-        }
+        job(is_rsa(n.alg), n_bytes(&n) + generated_bytes(&n), move || c::generate_key(&n, extractable, u).map(Out::Generated))
     })
 }
 
@@ -309,14 +406,18 @@ fn length_arg(cx: &Cx, rt: &mut Runtime, v: Value) -> R<Option<u32>> {
     if v.is_undefined() || v.is_null() { Ok(None) } else { enforce(cx, rt, v, u32::MAX as f64).map(Some) }
 }
 
+/// PBKDF2 con muchas iteraciones.
+fn slow_kdf(n: &Normalized) -> bool {
+    n.alg == c::Alg::Pbkdf2 && n.members.iter().any(|(m, v)| *m == "iterations" && matches!(v, c::Value::Num(i) if *i > MANY_ITERATIONS))
+}
+
 fn derive_bits(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
         args(cx, rt, call, 2)?;
         let key = key_arg(cx, rt, call.arg(1))?;
         let length = length_arg(cx, rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), Op::DeriveBits)?;
-        let out = c::derive_bits(&n, &key, length)?;
-        buffer(cx, rt, &out)
+        job(slow_kdf(&n), n_bytes(&n) + derived_bytes(length), move || c::derive_bits(&n, &key, length).map(bytes_out))
     })
 }
 
@@ -329,8 +430,9 @@ fn derive_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let n = normalize(cx, rt, call.arg(0), Op::DeriveBits)?;
         let import = normalize(cx, rt, call.arg(2), Op::ImportKey)?;
         let length = normalize(cx, rt, call.arg(2), Op::GetKeyLength)?;
-        let k = c::derive_key(&n, &base, &import, &length, extractable, u)?;
-        new_key(cx, rt, k)
+        job(slow_kdf(&n), n_bytes(&n) + n_bytes(&import) + derived_key_bytes(&length), move || {
+            c::derive_key(&n, &base, &import, &length, extractable, u).map(|k| Out::Key(Box::new(k)))
+        })
     })
 }
 
@@ -344,10 +446,20 @@ fn import_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let n = normalize(cx, rt, call.arg(2), Op::ImportKey)?;
         let data = match jwk {
             Some(j) => j,
-            None => KeyData::Bytes(bytes(rt, call.arg(1))?),
+            None => {
+                // Lo que pasa del tope no llega a copiarse ni a la cola.
+                if rt.buffer_bytes(call.arg(1)).map_or(0, <[u8]>::len) > c::MAX_KEY_DATA {
+                    return Err(Fail::C(c::Error::Data("The key data is too large")));
+                }
+                KeyData::Bytes(bytes(rt, call.arg(1))?)
+            }
         };
-        let k = c::import_key(f, &data, &n, extractable, u)?;
-        new_key(cx, rt, k)
+        let held = match &data {
+            KeyData::Bytes(b) => b.len(),
+            KeyData::Jwk(j) => j.text_len(),
+        };
+        // Importar una privada RSA la comprueba con una firma de prueba.
+        job(is_rsa(n.alg), 2 * held + SMALL_RESULT, move || c::import_key(f, &data, &n, extractable, u).map(|k| Out::Key(Box::new(k))))
     })
 }
 
@@ -356,8 +468,7 @@ fn export_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         args(cx, rt, call, 2)?;
         let f = format(cx, rt, call.arg(0))?;
         let key = key_arg(cx, rt, call.arg(1))?;
-        let d = c::export_key(f, &key)?;
-        exported(cx, rt, &d)
+        job(false, exported_bytes(&key), move || c::export_key(f, &key).map(Out::Data))
     })
 }
 
@@ -377,8 +488,7 @@ fn wrap_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let key = key_arg(cx, rt, call.arg(1))?;
         let wrapping = key_arg(cx, rt, call.arg(2))?;
         let n = normalize_wrap(cx, rt, call.arg(3), false)?;
-        let out = c::wrap_key(f, &key, &wrapping, &n)?;
-        buffer(cx, rt, &out)
+        job(false, n_bytes(&n) + 2 * exported_bytes(&key), move || c::wrap_key(f, &key, &wrapping, &n).map(bytes_out))
     })
 }
 
@@ -393,9 +503,21 @@ fn unwrap_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let n = normalize_wrap(cx, rt, call.arg(3), true)?;
         let import = normalize(cx, rt, call.arg(4), Op::ImportKey)?;
         let wrapped = bytes(rt, wrapped)?;
-        let k = c::unwrap_key(f, &wrapped, &unwrapping, &n, &import, extractable, u)?;
-        new_key(cx, rt, k)
+        let heavy = is_rsa(n.alg) || is_rsa(import.alg);
+        job(heavy, 2 * wrapped.len() + n_bytes(&n) + n_bytes(&import), move || {
+            c::unwrap_key(f, &wrapped, &unwrapping, &n, &import, extractable, u).map(|k| Out::Key(Box::new(k)))
+        })
     })
+}
+
+/// Entrega lo que acabaron los hilos de esta ventana (lo llama el bucle de eventos).
+pub fn pump(cx: &Cx) -> bool {
+    crate::jobs::pump(cx, settle)
+}
+
+/// Hay resultados de otros hilos por entregar.
+pub fn ready(cx: &Cx) -> bool {
+    crate::jobs::ready(cx)
 }
 
 /// Miembro de `CryptoKey` (`this` debe ser una).

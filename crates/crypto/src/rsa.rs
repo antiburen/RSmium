@@ -9,6 +9,8 @@ use crate::pkix::{self, BAD_DER, bad_usages, jwk_bytes, jwk_checks, key_ops};
 use crate::{Error, Hash, Secret, op_err};
 use rsm_sys::crypto::keys::{self as sys, RsaPrivate, RsaPublic, RsaSignPad};
 
+/// Mayor modulo que se genera, en bits.
+pub const MAX_GENERATE_BITS: u32 = 8192;
 /// Mayor modulo que se acepta, en bytes (16384 bits, como Chrome).
 const MAX_MODULUS: usize = 2048;
 /// Mayor exponente publico, en bytes.
@@ -60,8 +62,9 @@ pub fn generate(n: &Normalized, extractable: bool, usages: Usages) -> Result<Gen
     }
     let hash = n.hash()?;
     let len = n.num("modulusLength").unwrap_or(0);
-    // CNG genera modulos de 512 a 16384 bits en pasos de 64.
-    if !(512..=16384).contains(&len) || !len.is_multiple_of(64) {
+    // CNG genera modulos de 512 a 16384 bits en pasos de 64; mas de 8192 puede tardar minutos y no se
+    // puede interrumpir, asi que se generan hasta 8192 (se importan hasta 16384).
+    if !(512..=MAX_GENERATE_BITS).contains(&len) || !len.is_multiple_of(64) {
         return Err(Error::Operation("The modulus length is not supported"));
     }
     // CNG solo genera claves con exponente 65537.
