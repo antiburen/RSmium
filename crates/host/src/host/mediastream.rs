@@ -110,17 +110,17 @@ impl Download<'_> {
         if broker::filter_head(&head).1 {
             return Err((4, "respuesta bloqueada".into()));
         }
+        let later = self.final_url.is_some();
         if *self.final_url.get_or_insert_with(|| head.url.clone()) != head.url {
             return Err((2, "la respuesta cambio de URL".into()));
         }
-        let strong = head.headers.get("etag").filter(|e| !e.trim_start().starts_with("W/"));
-        let got = strong.or_else(|| head.headers.get("last-modified"));
+        let got = head.headers.get("etag").filter(|e| !e.trim_start().starts_with("W/")).or_else(|| head.headers.get("last-modified"));
         if head.content_range().is_some() && from > 0 && got.is_some() && self.validator.as_deref() != got {
             return Err((2, "el recurso cambio".into()));
         }
-        // Un 200 en lugar del rango empieza de nuevo por el byte 0: si es opaca, se vuelve a olfatear.
+        // Sin `Content-Range` (un 200) se empieza por el byte 0: opaca y no la primera, se olfatea otra vez.
         let mut first = Vec::new();
-        if opaque && from > 0 && head.content_range().is_none() {
+        if opaque && later && head.content_range().is_none() {
             first = sniff_start(p, &mut fetch)?;
         }
         let content_type = head.headers.get("content-type").unwrap_or("").to_string();

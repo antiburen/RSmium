@@ -15,6 +15,7 @@ use rsmium::host::{HostConfig, NetContext, PageEvent, PageOptions, Processes, Si
 use rsmium::storage::LocalStorage;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -264,8 +265,11 @@ fn html(path: &str) -> Option<String> {
             "const o = 'http://localhost:' + location.port;
              v.src = o + '/salta.mp4'; v.play().catch(() => {}); await when('ended'); say('salta entero');
              v.src = o + '/corte.mp4'; v.play().catch(() => {}); await when('ended'); say('corte entero');
-             v.src = o + '/disfrazado.mp4'; await when('error'); say('disfrazado ' + v.error.code);
+             v.src = o + '/disfrazado.mp4'; await when('error'); say('disfrazado ' + v.error.code + ' ' + v.error.message);
              v.src = o + '/cambia.mp4'; v.play().catch(() => {}); await Promise.race([when('error'), when('ended')]); say('cambia ' + (v.error ? 'error' : 'entero'));
+             for (const n of ['sinrango-corta', 'sinrango-cambia']) {
+               v.src = o + '/' + n + '.mp4'; v.play().catch(() => {}); await Promise.race([when('error'), when('ended')]); say(n + ' ' + (v.error ? 'error' : 'entero'));
+             }
              say('FIN');",
         ),
         "/controles" => page("<video controls muted src=/clip.mp4 width=320 height=180></video>", "await when('canplaythrough'); for (const n of ['play', 'pause', 'seeked']) v.addEventListener(n, () => say(n + ' ' + v.currentTime.toFixed(1))); say('LISTO');"),
@@ -333,6 +337,22 @@ fn server() -> Server {
                     let mut d = b"<!doctype html><title>x</title><p>SECRETO".to_vec();
                     d.resize(4096, b' ');
                     ("video/mp4", d, true)
+                } else if path == "/sinrango-corta.mp4" || path == "/sinrango-cambia.mp4" {
+                    // Sin rangos: la primera respuesta se corta a la mitad y hay que volver a pedir
+                    // desde el byte 0. La segunda es el video entero (`corta`) o el video con un
+                    // comienzo que ya no es video (`cambia`): habria que descartar justo ese comienzo.
+                    static SEEN: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+                    let i = usize::from(path == "/sinrango-cambia.mp4");
+                    let n = SEEN[i].fetch_add(1, Ordering::SeqCst);
+                    let c = clip();
+                    let mut body = c.to_vec();
+                    if n > 0 && i == 1 {
+                        body[..32].copy_from_slice(b"<!doctype html><p>OTRA COSA!!!!!");
+                    }
+                    let send = if n == 0 { c.len() / 2 } else { c.len() };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", c.len());
+                    let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(&body[..send]));
+                    return;
                 } else if path == "/corte.mp4" || path == "/cambia.mp4" {
                     // El primer rango llega cortado a la mitad: hace falta otro. `corte` lo da bien;
                     // `cambia` responde 200 con el video entero salvo el comienzo, que ya no es un
@@ -707,7 +727,10 @@ fn opaque_media_is_sniffed() {
     println!("{said:#?}");
     assert!(said.contains(&"salta entero".to_string()), "{said:?}");
     assert!(said.contains(&"corte entero".to_string()), "{said:?}");
-    assert!(said.contains(&"disfrazado 4".to_string()), "{said:?}");
+    // El mensaje es el de ORB, no el del decodificador (que tambien daria el codigo 4).
+    assert!(said.iter().any(|l| l.starts_with("disfrazado 4") && l.contains("respuesta bloqueada")), "{said:?}");
+    assert!(said.contains(&"sinrango-corta entero".to_string()), "{said:?}");
+    assert!(said.contains(&"sinrango-cambia error".to_string()), "{said:?}");
     assert!(said.contains(&"cambia error".to_string()), "{said:?}");
     let reqs = r.server.log.lock().unwrap().clone();
     let salta: Vec<&String> = reqs.iter().filter(|q| q.starts_with("GET /salta.mp4")).collect();
