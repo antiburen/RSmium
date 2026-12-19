@@ -41,7 +41,7 @@ desempaquetado no se les aplican) y, con `premultiplyAlpha: "none"`, sus píxele
 voltea la imagen entera antes de tomar el rectángulo de `UNPACK_SKIP_*`, y las imágenes del DOM valen para
 `texImage3D`. WebGL en `OffscreenCanvas`, en el hilo principal y en los workers (como fuente de imágenes, con
 `transferToImageBitmap` y, si viene de `transferControlToOffscreen`, dibujando su `<canvas>` al acabar cada tarea;
-sin eventos de pérdida). Vídeo como fuente (`crates/browser/tests/webgl.rs`, con un vídeo H.264 real): si lo decodifica la GPU,
+con sus eventos de pérdida y recuperación en el propio `OffscreenCanvas`). Vídeo como fuente (`crates/browser/tests/webgl.rs`, con un vídeo H.264 real): si lo decodifica la GPU,
 `texImage2D(video)` copia el fotograma de GPU a GPU dentro del proceso de GPU (NV12 a RGBA con el sombreador de la
 composición, en el nivel de la textura) y los lectores en CPU (`drawImage(video)`, `createImageBitmap`, captura) reciben
 una lectura acotada del fotograma (BGRA, como mucho 1280x720) leída en el proceso de GPU; si no, salen de los
@@ -67,7 +67,7 @@ imágenes del DOM a texturas 3D, `blitFramebuffer` de profundidad y plantilla y 
 consultas de oclusión dicen si hubo algún dibujo (no cuentan muestras).
 
 No soportado:
-eventos de pérdida de contexto en `OffscreenCanvas`, texturas comprimidas, multimuestreo del lienzo por defecto (`antialias` se informa falso), `gl_PointSize` (los
+texturas comprimidas, multimuestreo del lienzo por defecto (`antialias` se informa falso), `gl_PointSize` (los
 puntos miden un píxel y `gl_PointCoord` vale 0,5), muestrear texturas de profundidad en WebGL 1, `copyTexImage2D` a formatos de
 luminancia o alfa (copia RGBA tal cual), conversión de espacio de color al subir imágenes, y los objetos de GL viven
 hasta su `delete*` o hasta que desaparece el contexto (no los libera el recolector). El lienzo WebGL se compone leyendo

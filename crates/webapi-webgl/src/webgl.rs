@@ -436,7 +436,7 @@ fn to_bitmap(p: &GlPixels, a: Attrs) -> Option<crate::Bitmap> {
 
 /// Pierde el contexto y avisa (en una tarea).
 fn lose(cx: &Cx, _rt: &mut Runtime, d: u64, by_ext: bool) {
-    let canvas = with(cx, d, |g| {
+    let fresh = with(cx, d, |g| {
         if g.told {
             return None;
         }
@@ -447,17 +447,19 @@ fn lose(cx: &Cx, _rt: &mut Runtime, d: u64, by_ext: bool) {
         g.error = CONTEXT_LOST_WEBGL;
         g.epoch += 1;
         g.objs.clear();
-        g.canvas
+        Some(())
     })
     .flatten();
-    let Some(n) = canvas else { return };
+    if fresh.is_none() {
+        return;
+    }
     crate::eventloop::queue_task(
         cx,
         Box::new(move |cx, rt| {
-            let tv = cx.wrap(rt, n)?;
+            let Some((t, tv)) = event_target(cx, rt, d)? else { return Ok(()) };
             let (ev, ed) = crate::events::new_event(cx, rt, "WebGLContextEvent", "webglcontextlost", false, true)?;
             crate::events::with_event(cx, ed, |e| e.trusted = true);
-            let go_on = crate::events::dispatch(cx, rt, crate::events::Tgt::Node(n), tv, ev, ed)?;
+            let go_on = crate::events::dispatch(cx, rt, t, tv, ev, ed)?;
             // Cancelado: la pagina quiere que se restaure.
             let auto = with(cx, d, |g| {
                 g.restorable = !go_on;
@@ -492,18 +494,30 @@ fn restore(cx: &Cx, d: u64) {
                 let (attrs, w, h) = (g.attrs, g.width, g.height);
                 g.call(Cmd::Init { attrs, width: w, height: h }).ok()?;
                 g.dirty = true;
-                g.canvas
+                Some(())
             })
             .flatten();
-            if let Some(n) = ok {
-                let tv = cx.wrap(rt, n)?;
+            if ok.is_some()
+                && let Some((t, tv)) = event_target(cx, rt, d)?
+            {
                 let (ev, ed) = crate::events::new_event(cx, rt, "WebGLContextEvent", "webglcontextrestored", false, true)?;
                 crate::events::with_event(cx, ed, |e| e.trusted = true);
-                crate::events::dispatch(cx, rt, crate::events::Tgt::Node(n), tv, ev, ed)?;
+                crate::events::dispatch(cx, rt, t, tv, ev, ed)?;
             }
             Ok(())
         }),
     );
+}
+
+/// Donde van los eventos de perdida y recuperacion del contexto: su `<canvas>` o su
+/// `OffscreenCanvas` (tambien en un worker).
+fn event_target(cx: &Cx, rt: &mut Runtime, d: u64) -> Res<Option<(crate::events::Tgt, Value)>> {
+    let (canvas, off) = with(cx, d, |g| (g.canvas, g.offscreen.as_ref().map(|r| r.get(rt)))).unwrap_or((None, None));
+    Ok(match (canvas, off) {
+        (Some(n), _) => Some((crate::events::Tgt::Node(n), cx.wrap(rt, n)?)),
+        (None, Some(o)) => Some((crate::events::target_of(cx, rt, o)?, o)),
+        _ => None,
+    })
 }
 
 // ---- argumentos ----
