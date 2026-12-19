@@ -357,46 +357,54 @@ fn rect(r: IRect) -> p::Rect {
     p::Rect::new(r.x, r.y, r.w, r.h)
 }
 
+/// Peticion del motor en los terminos del protocolo.
+fn fetch_request(r: e::FetchRequest) -> FetchRequest {
+    let mut req = FetchRequest::get(
+        &r.url,
+        match r.destination {
+            e::Destination::Style => p::Destination::Style,
+            e::Destination::Image => p::Destination::Image,
+            e::Destination::Font => p::Destination::Font,
+            e::Destination::Script => p::Destination::Script,
+            e::Destination::Empty => p::Destination::Empty,
+        },
+    );
+    req.method = r.method;
+    req.headers = r.headers;
+    req.body = r.body;
+    req.cache = match r.cache {
+        e::CacheMode::Default => p::CacheMode::Default,
+        e::CacheMode::NoStore => p::CacheMode::NoStore,
+        e::CacheMode::Reload => p::CacheMode::Reload,
+        e::CacheMode::NoCache => p::CacheMode::NoCache,
+        e::CacheMode::ForceCache => p::CacheMode::ForceCache,
+        e::CacheMode::OnlyIfCached => p::CacheMode::OnlyIfCached,
+    };
+    req.redirect = match r.redirect {
+        e::RedirectMode::Follow => p::RedirectMode::Follow,
+        e::RedirectMode::Error => p::RedirectMode::Error,
+        e::RedirectMode::Manual => p::RedirectMode::Manual,
+    };
+    req.mode = match r.mode {
+        e::RequestMode::NoCors => p::RequestMode::NoCors,
+        e::RequestMode::Cors => p::RequestMode::Cors,
+        e::RequestMode::SameOrigin => p::RequestMode::SameOrigin,
+    };
+    req.credentials = match r.credentials {
+        e::Credentials::Omit => p::Credentials::Omit,
+        e::Credentials::SameOrigin => p::Credentials::SameOrigin,
+        e::Credentials::Include => p::Credentials::Include,
+    };
+    req.referrer_policy = referrer(r.referrer_policy);
+    req
+}
+
 impl e::Host for Bridge<'_> {
     fn fetch(&mut self, r: e::FetchRequest) -> e::RequestId {
-        let mut req = FetchRequest::get(
-            &r.url,
-            match r.destination {
-                e::Destination::Style => p::Destination::Style,
-                e::Destination::Image => p::Destination::Image,
-                e::Destination::Font => p::Destination::Font,
-                e::Destination::Script => p::Destination::Script,
-                e::Destination::Empty => p::Destination::Empty,
-            },
-        );
-        req.method = r.method;
-        req.headers = r.headers;
-        req.body = r.body;
-        req.cache = match r.cache {
-            e::CacheMode::Default => p::CacheMode::Default,
-            e::CacheMode::NoStore => p::CacheMode::NoStore,
-            e::CacheMode::Reload => p::CacheMode::Reload,
-            e::CacheMode::NoCache => p::CacheMode::NoCache,
-            e::CacheMode::ForceCache => p::CacheMode::ForceCache,
-            e::CacheMode::OnlyIfCached => p::CacheMode::OnlyIfCached,
-        };
-        req.redirect = match r.redirect {
-            e::RedirectMode::Follow => p::RedirectMode::Follow,
-            e::RedirectMode::Error => p::RedirectMode::Error,
-            e::RedirectMode::Manual => p::RedirectMode::Manual,
-        };
-        req.mode = match r.mode {
-            e::RequestMode::NoCors => p::RequestMode::NoCors,
-            e::RequestMode::Cors => p::RequestMode::Cors,
-            e::RequestMode::SameOrigin => p::RequestMode::SameOrigin,
-        };
-        req.credentials = match r.credentials {
-            e::Credentials::Omit => p::Credentials::Omit,
-            e::Credentials::SameOrigin => p::Credentials::SameOrigin,
-            e::Credentials::Include => p::Credentials::Include,
-        };
-        req.referrer_policy = referrer(r.referrer_policy);
-        self.0.fetch(req)
+        self.0.fetch(fetch_request(r))
+    }
+    fn fetch_keepalive(&mut self, r: e::FetchRequest) {
+        self.0.fetch_keepalive(fetch_request(r));
     }
     fn cancel_fetch(&mut self, id: e::RequestId) {
         self.0.cancel_fetch(id);

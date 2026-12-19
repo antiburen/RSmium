@@ -11,6 +11,8 @@ use rsm_url::Url;
 #[derive(Clone, Debug, Default)]
 pub struct Policy {
     directives: Vec<(String, Vec<String>)>,
+    /// El texto de la politica, para los avisos de violacion (`originalPolicy`).
+    text: String,
 }
 
 /// Tipo de comprobacion.
@@ -33,7 +35,7 @@ impl Policy {
             }
             directives.push((name, tokens.map(str::to_string).collect()));
         }
-        Policy { directives }
+        Policy { directives, text: header.trim().to_string() }
     }
 
     fn list(&self, kind: Kind) -> Option<&[String]> {
@@ -134,6 +136,65 @@ impl Policy {
         }
         list.iter().any(|s| source_matches(s, url, doc))
     }
+}
+
+/// Primera politica de la pagina cuyo `connect-src` (o `default-src`) niega `url`: `fetch`, XHR,
+/// `EventSource`, `sendBeacon` y `WebSocket`, tambien en los workers (que heredan las politicas).
+pub(crate) fn connect_blocked(cx: &crate::cx::Cx, url: &Url) -> Option<Policy> {
+    let doc = crate::page::policy_url(cx);
+    cx.page.borrow().scripts.policies.iter().find(|p| !p.allows_connect(url, &doc)).cloned()
+}
+
+/// Comprueba `url` con `connect-src`: si la niega, lo avisa (consola y `securitypolicyviolation`)
+/// y devuelve `false`.
+pub(crate) fn check_connect(cx: &crate::cx::Cx, url: &Url) -> bool {
+    match connect_blocked(cx, url) {
+        Some(p) => {
+            report_connect(cx, url, &p);
+            false
+        }
+        None => true,
+    }
+}
+
+/// Aviso de una conexion negada por `connect-src`: en la consola y, en una tarea, el evento
+/// `securitypolicyviolation` en el documento (o en el global de un worker).
+pub(crate) fn report_connect(cx: &crate::cx::Cx, url: &Url, policy: &Policy) {
+    let blocked = url.as_str().to_string();
+    cx.console(
+        crate::host::ConsoleLevel::Error,
+        &format!("Refused to connect to '{blocked}' because it violates the following Content Security Policy directive: \"connect-src\"."),
+    );
+    let original = policy.text.clone();
+    crate::eventloop::queue_task(cx, Box::new(move |cx, rt| fire_violation(cx, rt, "connect-src", &blocked, &original)));
+}
+
+/// `SecurityPolicyViolationEvent` (que sube y atraviesa sombras) en el documento o, en un worker,
+/// en su global.
+fn fire_violation(cx: &crate::cx::Cx, rt: &mut rsm_js::Runtime, directive: &'static str, blocked: &str, original: &str) -> crate::cx::Res<()> {
+    use crate::events::{Tgt, dispatch, new_event, with_event};
+    let doc_url = cx.page.borrow().url.as_str().to_string();
+    let (ev, d) = new_event(cx, rt, "SecurityPolicyViolationEvent", "securitypolicyviolation", true, false)?;
+    with_event(cx, d, |e| {
+        e.trusted = true;
+        e.composed = true;
+        let s = |v: &str| Some(std::rc::Rc::<str>::from(v));
+        e.set_str("documentURI", s(&doc_url));
+        e.set_str("blockedURI", s(blocked));
+        e.set_str("violatedDirective", s(directive));
+        e.set_str("effectiveDirective", s(directive));
+        e.set_str("originalPolicy", s(original));
+        e.set_str("disposition", s("enforce"));
+        e.set_num("statusCode", 200.0);
+    });
+    let (target, tv) = if crate::worker::is_worker(cx) {
+        (Tgt::Window, rt.global_object())
+    } else {
+        let root = cx.doc().root();
+        (Tgt::Node(root), cx.wrap(rt, root)?)
+    };
+    dispatch(cx, rt, target, tv, ev, d)?;
+    Ok(())
 }
 
 fn source_matches(src: &str, url: &Url, doc: &Url) -> bool {

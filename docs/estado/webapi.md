@@ -117,8 +117,11 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   contiene en el árbol o el de su botón (sin anclaje CSS ni `popovertarget` en marcos); no se devuelve el foco al cerrarlo
   ni se enfoca al abrirlo; `popoverTargetElement` guarda el `id` del elemento.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
-  mensaje de más de 4 MiB, enviado o recibido, hace fallar la conexión (límite de la IPC) y la CSP `connect-src` solo
-  se aplica a `WebSocket` (ni `fetch`, ni XHR, ni `EventSource` la comprueban en el renderer). `EventSource`: sin
+  mensaje de más de 4 MiB, enviado o recibido, hace fallar la conexión (límite de la IPC). La CSP `connect-src` (con
+  `default-src`) se aplica en el renderer a `fetch`, XHR, `EventSource` (que entonces cierra sin reintentar),
+  `sendBeacon`, `WebSocket` y los módulos JSON, con `securitypolicyviolation`; tras una redirección solo se comprueba
+  el destino final (la petición ya salió), y el navegador no la aplica. Los workers heredan la política de la página
+  en vez de usar la de su script. `EventSource`: sin
   reintento tras un 5xx (como la especificación: cualquier respuesta que no sea 200 `text/event-stream` cierra),
   `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
 - `SharedWorker`, service workers y la Cache API (`caches`, `Cache`: faltan de verdad). IndexedDB tiene su propia sección.

@@ -60,6 +60,7 @@ renderer::engine: EngineHost: fn context_menu(&mut self, info: ContextMenuInfo)
 renderer::engine: EngineHost: fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32
 renderer::engine: EngineHost: fn document(&self) -> DocumentId
 renderer::engine: EngineHost: fn fetch(&mut self, req: FetchRequest) -> RequestId
+renderer::engine: EngineHost: fn fetch_keepalive(&mut self, req: FetchRequest)
 renderer::engine: EngineHost: fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool)
 renderer::engine: EngineHost: fn fonts(&self) -> &Arc<FontDb>
 renderer::engine: EngineHost: fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm)

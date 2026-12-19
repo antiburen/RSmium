@@ -13,6 +13,7 @@ pub mod fonts;
 mod frames;
 pub mod gpu;
 mod idb;
+mod keepalive;
 pub mod media;
 mod mediastream;
 pub mod mixer;
@@ -351,6 +352,8 @@ enum HostMsg {
         page: PageId,
         request: RequestId,
     },
+    /// Termino una peticion con `keepalive` (ver [`keepalive`]).
+    KeepaliveDone(u64),
     /// Novedad de la descarga del documento de un marco.
     Frame {
         frame: rsm_protocol::FrameId,
@@ -466,6 +469,8 @@ pub struct Processes {
     ports: ports::Ports,
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     deferred: Vec<PageEvent>,
+    /// Peticiones con `keepalive` de documentos retirados, en vuelo.
+    keepalive: keepalive::Keepalive,
     pub media: media::MediaHub,
     /// Proceso de GPU (ver [`gpu`]).
     pub gpu: gpu::GpuHost,
@@ -540,6 +545,7 @@ impl Processes {
             next_frame: 1,
             ports: ports::Ports::default(),
             deferred: Vec::new(),
+            keepalive: keepalive::Keepalive::default(),
             media,
             gpu,
             gpu_incognito,
@@ -723,6 +729,7 @@ impl Processes {
     }
 
     fn shutdown_host(&mut self, id: u32) {
+        self.keepalive.close_host(id);
         if let Some(h) = self.hosts.remove(&id) {
             let _ = h.chan.send(ToRenderer::Shutdown {}.encode());
             if self.by_key.get(&h.key) == Some(&id) {
@@ -744,6 +751,7 @@ impl Processes {
     }
 
     fn kill_host(&mut self, id: u32, reason: GoneReason, out: &mut Vec<PageEvent>) {
+        self.keepalive.close_host(id);
         let Some(h) = self.hosts.remove(&id) else { return };
         self.idb.gone(|c| c.host == id);
         if self.by_key.get(&h.key) == Some(&id) {
@@ -1089,8 +1097,21 @@ impl Processes {
         self.hosts.len()
     }
 
+    /// Corta las peticiones con `keepalive` en vuelo del perfil (al cerrarse la ultima ventana de
+    /// incognito).
+    pub fn close_profile_requests(&mut self, incognito: bool) {
+        self.keepalive.close_profile(incognito);
+    }
+
+    /// Peticiones con `keepalive` en vuelo (diagnostico y pruebas).
+    pub fn keepalive_in_flight(&self) -> usize {
+        self.keepalive.in_flight()
+    }
+
     /// Termina todos los renderers.
     pub fn shutdown(&mut self) {
+        self.keepalive.close_profile(false);
+        self.keepalive.close_profile(true);
         let ids: Vec<u32> = self.hosts.keys().copied().collect();
         for id in ids {
             self.shutdown_host(id);
@@ -1142,6 +1163,7 @@ impl Processes {
                         }
                     }
                 }
+                HostMsg::KeepaliveDone(id) => self.keepalive.done(id),
                 HostMsg::FetchDone { host, page, request } => {
                     if let Some(p) = self.pages.get_mut(&page) {
                         p.fetches.remove(&request);
@@ -1270,6 +1292,48 @@ impl Processes {
         }
     }
 
+    /// Peticion con `keepalive` (`sendBeacon`) del documento recien retirado de `page`: sale con
+    /// lo que el navegador sabia de el, con la misma politica que las demas (contenido mixto, red
+    /// local) y sin respuesta al renderer. Fuera de sus topes se ignora.
+    fn retired_keepalive(&mut self, host_id: u32, page: PageId, doc: DocumentId, m: ToBrowser) {
+        let ToBrowser::Fetch { url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, keepalive: true, .. } = m else {
+            return;
+        };
+        let Some(p) = self.pages.get_mut(&page) else { return };
+        let size = body.as_ref().map_or(0, |b| b.0.len());
+        // Las que hay en vuelo, acotadas por renderer y por perfil (ver [`keepalive`]).
+        let incognito = p.net.incognito;
+        if !self.keepalive.fits(host_id, incognito, size) {
+            return;
+        }
+        let Some((ctx, access)) = p.retired.as_mut().and_then(|r| r.keepalive(host_id, doc, size)) else { return };
+        let Ok(mut req) =
+            broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy)
+        else {
+            return;
+        };
+        if access {
+            req.storage_access = Some(Site::from_origin(&ctx.origin));
+        }
+        req.timeout = Some(keepalive::TIMEOUT);
+        let fetch = p.net.client.fetch(req);
+        let id = self.keepalive.start(host_id, incognito, size, fetch.canceller());
+        let inbox = self.inbox.clone();
+        // Nadie espera la respuesta: basta con que la peticion salga; la descarga se corta al
+        // llegar la cabecera.
+        let spawned = std::thread::Builder::new().name("rsm-keepalive".into()).stack_size(256 << 10).spawn(move || {
+            for ev in fetch {
+                if !matches!(ev, rsm_net::Event::Progress { .. }) {
+                    break;
+                }
+            }
+            inbox.push(HostMsg::KeepaliveDone(id));
+        });
+        if spawned.is_err() {
+            self.keepalive.done(id);
+        }
+    }
+
     /// Mensajes de pagina: la pagina debe ser de este renderer y el documento el actual.
     fn on_page_message(&mut self, host_id: u32, m: ToBrowser, out: &mut Vec<PageEvent>) {
         use ToBrowser as B;
@@ -1339,7 +1403,10 @@ impl Processes {
             }
             if d < p.doc {
                 // Mensaje tardio de un documento anterior: solo cuentan las ultimas escrituras del
-                // recien retirado.
+                // recien retirado y lo que su script pidio con `keepalive`.
+                if matches!(m, B::Fetch { keepalive: true, .. }) {
+                    return self.retired_keepalive(host_id, page, d, m);
+                }
                 if let Some(p) = self.pages.get_mut(&page) {
                     storage_access::retired_write(p, host_id, d, &m);
                 }

@@ -131,8 +131,10 @@
       fire(es, s, 'open');
       if (s.ready === CLOSED) return;
       pump(es, s, ac, resp);
-    }, () => {
+    }, (e) => {
       if (s.ac !== ac || s.ready === CLOSED) return;
+      // Negada por la CSP (`connect-src`): no se reintenta.
+      if (e && e.message === '__RSM_CSP_FETCH_ERROR__') { fail(es, s); return; }
       reestablish(es, s);
     });
   };

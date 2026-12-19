@@ -12,6 +12,11 @@ use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext};
 use rsm_protocol::{DocumentId, PageId, RequestId, StorageOp, ToRenderer, limits, sandbox};
 use rsm_url::{Site, Url};
 
+/// Peticiones con `keepalive` de un documento retirado, y sus cuerpos en total (los topes del
+/// estandar).
+pub(super) const KEEPALIVE_REQUESTS: usize = 16;
+pub(super) const KEEPALIVE_BYTES: usize = 64 << 10;
+
 /// Plazo para las ultimas escrituras de un documento retirado (ver [`Retired`]).
 const RETIRED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -20,10 +25,11 @@ const RETIRED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 /// el renderer tenia en cola) llegan despues de que la pagina pase al documento nuevo: se
 /// aplican con lo que el navegador sabia de el, nunca con lo del nuevo.
 ///
-/// Solo escrituras (ni lecturas, ni red, ni mensajes, ni IndexedDB), solo de ese documento y de
-/// ese renderer, hasta [`limits::MAX_RETIRED_WRITES`] y [`RETIRED_FOR`], y hasta que llegue el
-/// primer mensaje del documento nuevo: el renderer envia todo lo del viejo antes. Es lo que ese
-/// mismo renderer podia escribir mientras el documento vivia.
+/// Solo escrituras (ni lecturas, ni mensajes, ni IndexedDB) y las peticiones que su script pidio
+/// con `keepalive` (`sendBeacon`), solo de ese documento y de ese renderer, hasta
+/// [`limits::MAX_RETIRED_WRITES`], [`KEEPALIVE_REQUESTS`] y [`KEEPALIVE_BYTES`] y [`RETIRED_FOR`],
+/// y hasta que llegue el primer mensaje del documento nuevo: el renderer envia todo lo del viejo
+/// antes. Es lo que ese mismo renderer podia hacer mientras el documento vivia.
 pub(super) struct Retired {
     doc: DocumentId,
     host: u32,
@@ -32,7 +38,23 @@ pub(super) struct Retired {
     access: bool,
     partition: String,
     left: usize,
+    /// Peticiones y bytes de cuerpo con `keepalive` que aun admite.
+    beacons: usize,
+    beacon_bytes: usize,
     until: std::time::Instant,
+}
+
+impl Retired {
+    /// Admite una peticion con `keepalive` de `size` bytes del documento `doc` desde `host` y la
+    /// descuenta: su contexto y si tenia acceso a sus cookies sin particionar.
+    pub(super) fn keepalive(&mut self, host: u32, doc: DocumentId, size: usize) -> Option<(&DocContext, bool)> {
+        if self.doc != doc || self.host != host || std::time::Instant::now() >= self.until || self.beacons == 0 || size > self.beacon_bytes {
+            return None;
+        }
+        self.beacons -= 1;
+        self.beacon_bytes -= size;
+        Some((&self.ctx, self.access))
+    }
 }
 
 /// Retira el documento actual de `p` (se queda sin contexto) y devuelve lo que hace falta para
@@ -41,7 +63,18 @@ pub(super) fn retire(p: &mut PageState, cross: bool) -> Option<Retired> {
     let access = has_access(p);
     let ctx = p.ctx.take()?;
     let partition = storage_partition(&ctx, &p.net);
-    Some(Retired { doc: p.doc, host: p.host, ctx, cross, access, partition, left: limits::MAX_RETIRED_WRITES, until: std::time::Instant::now() + RETIRED_FOR })
+    Some(Retired {
+        doc: p.doc,
+        host: p.host,
+        ctx,
+        cross,
+        access,
+        partition,
+        left: limits::MAX_RETIRED_WRITES,
+        beacons: KEEPALIVE_REQUESTS,
+        beacon_bytes: KEEPALIVE_BYTES,
+        until: std::time::Instant::now() + RETIRED_FOR,
+    })
 }
 
 /// Escritura del documento retirado `doc` de `p` desde el renderer `host`. Lo demas, o fuera de

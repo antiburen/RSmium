@@ -167,6 +167,8 @@ wire_enum! {
             page: PageId, doc: DocumentId, request: RequestId, url: String, method: String,
             headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode,
             credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy,
+            /// Del documento que se va (`sendBeacon`, `fetch` con `keepalive`): sin respuesta.
+            keepalive: bool,
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
         FontRequest = 20 { file: u32 },
