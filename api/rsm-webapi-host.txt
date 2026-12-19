@@ -14,6 +14,14 @@ Builder:: fn quad_to(&mut self, m: &Matrix, cx: f64, cy: f64, x: f64, y: f64)
 Builder:: fn rect(&mut self, m: &Matrix, x: f64, y: f64, w: f64, h: f64)
 Builder:: fn round_rect(&mut self, m: &Matrix, x: f64, y: f64, w: f64, h: f64, radii: [(f64, f64); 4])
 CompositeOp:: const NAMES: [(&'static str, CompositeOp); 26] = [("", CompositeOp::SourceOver), ("", CompositeOp::SourceIn), ("", CompositeOp::SourceOut), ("", CompositeOp::SourceAtop), ("", CompositeOp::DestinationOver), ("", CompositeOp::DestinationIn), ("", CompositeOp::DestinationOut), ("", CompositeOp::DestinationAtop), ("", CompositeOp::Lighter), ("", CompositeOp::Copy), ("", CompositeOp::Xor), ("", CompositeOp::Multiply), ("", CompositeOp::Screen), ("", CompositeOp::Overlay), ("", CompositeOp::Darken), ("", CompositeOp::Lighten), ("", CompositeOp::ColorDodge), ("", CompositeOp::ColorBurn), ("", CompositeOp::HardLight), ("", CompositeOp::SoftLight), ("", CompositeOp::Difference), ("", CompositeOp::Exclusion), ("", CompositeOp::Hue), ("", CompositeOp::Saturation), ("", CompositeOp::Color), ("", CompositeOp::Luminosity)]
+Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
+Policy:: fn allows_eval(&self) -> bool
+Policy:: fn allows_inline(&self, kind: Kind, nonce: &str, source: &str, host: &mut dyn Host) -> bool
+Policy:: fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool
+Policy:: fn allows_worker(&self, url: &Url, doc: &Url) -> bool
+Policy:: fn connect_list(&self) -> Option<&[String]>
+Policy:: fn parse(header: &str) -> Policy
+Policy:: fn text(&self) -> &str
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
@@ -167,6 +175,11 @@ canvas_path: fn mul(a: &Matrix, b: &Matrix) -> Matrix
 canvas_path: fn parse_svg(d: &str, b: &mut Builder)
 canvas_path: fn transformed(p: &CanvasPath, t: &Matrix) -> CanvasPath
 canvas_path: struct Builder
+csp: Kind::Attribute
+csp: Kind::Element
+csp: enum Kind
+csp: fn redirect_allowed(lists: &[Vec<String>], url: &Url, doc: &Url) -> bool
+csp: struct Policy
 gl_backend: GlPixelFormat::Raw(u8)
 gl_backend: GlPixelFormat::Rgba16F
 gl_backend: GlPixelFormat::Rgba32F
@@ -205,7 +218,7 @@ host: DigestAlgorithm::Sha1
 host: DigestAlgorithm::Sha256
 host: DigestAlgorithm::Sha384
 host: DigestAlgorithm::Sha512
-host: FetchRequest.body: Option<Rc<[u8]>>, pub mode: String, pub credentials: String, pub cache: String, pub redirect: String, pub referrer_policy: String, pub integrity: String, pub keepalive: bool, pub destination: Destination,
+host: FetchRequest.body: Option<Rc<[u8]>>, pub mode: String, pub credentials: String, pub cache: String, pub redirect: String, pub referrer_policy: String, pub integrity: String, pub keepalive: bool, pub destination: Destination, pub connect_src: Vec<Vec<String>>,
 host: FetchRequest.headers: Vec<(String, String)>
 host: FetchRequest.method: String
 host: FetchRequest.url: String
@@ -473,9 +486,11 @@ impl Builder
 impl CompositeOp
 impl Default for MediaState
 impl Default for Viewport
+impl Policy
 impl RemoteGl
 impl WebGlBackend for RemoteGl
 mod canvas_api
 mod canvas_path
+mod csp
 mod gl_backend
 mod host

@@ -685,6 +685,7 @@ pub struct NetRequest {
     integrity: String,
     keepalive: bool,
     destination: Destination,
+    connect_src: Vec<Vec<String>>,
 }
 impl From<FetchRequest> for NetRequest {
     fn from(r: FetchRequest) -> Self {
@@ -701,6 +702,7 @@ impl From<FetchRequest> for NetRequest {
             integrity: r.integrity,
             keepalive: r.keepalive,
             destination: r.destination,
+            connect_src: r.connect_src,
         }
     }
 }
@@ -719,6 +721,7 @@ impl From<NetRequest> for FetchRequest {
             integrity: r.integrity,
             keepalive: r.keepalive,
             destination: r.destination,
+            connect_src: r.connect_src,
         }
     }
 }
@@ -726,7 +729,7 @@ impl From<NetRequest> for FetchRequest {
 /// Del worker a la ventana.
 #[doc(hidden)] // interno de rsm-webapi
 pub enum Up {
-    Fetch(u64, NetRequest),
+    Fetch(u64, Box<NetRequest>),
     Abort(u64),
     /// Conexiones WebSocket: la ventana las abre y reparte lo que llega.
     WsOpen(u64, crate::host::WsOpen),
@@ -1236,7 +1239,7 @@ pub fn pump(cx: &Cx) -> bool {
         match m {
             Up::Fetch(wid, req) => {
                 let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
-                let rid = if alive { cx.host().fetch(req.into()) } else { None };
+                let rid = if alive { cx.host().fetch((*req).into()) } else { None };
                 let mut slot = cx.wk.parent.borrow_mut();
                 let Some(p) = slot.as_mut() else { continue };
                 match rid {
@@ -1545,7 +1548,7 @@ impl Host for WorkerHost {
             return None;
         }
         let id = self.child.next_id();
-        self.child.send(Up::Fetch(id, request.into()));
+        self.child.send(Up::Fetch(id, Box::new(request.into())));
         Some(id)
     }
     fn abort_fetch(&mut self, id: RequestId) {
@@ -1630,8 +1633,9 @@ pub fn fetch_sync(child: &Child, url: &str, destination: Destination, mode: &str
         integrity: String::new(),
         keepalive: false,
         destination,
+        connect_src: Vec::new(),
     };
-    child.send(Up::Fetch(id, req));
+    child.send(Up::Fetch(id, Box::new(req)));
     let (mut status, mut ct, mut bytes, mut too_big) = (0u16, None::<String>, Vec::new(), false);
     let failed = || Some(format!("Failed to load the worker script '{url}'."));
     loop {
@@ -1692,7 +1696,7 @@ pub(crate) struct BlockingResponse {
 pub(crate) fn fetch_blocking(cx: &Cx, request: crate::host::FetchRequest, limit: Duration, max_bytes: usize) -> Option<BlockingResponse> {
     let child = child(cx)?;
     let id = child.next_id();
-    child.send(Up::Fetch(id, request.into()));
+    child.send(Up::Fetch(id, Box::new(request.into())));
     let end = std::time::Instant::now() + limit;
     let mut out = BlockingResponse { head: None, body: Vec::new(), ok: false, timed_out: false };
     loop {

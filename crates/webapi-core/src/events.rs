@@ -151,6 +151,24 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("AnimationEvent", "Event", &[("animationName", F::S), ("elapsedTime", F::N), ("pseudoElement", F::S)]),
     ("TransitionEvent", "Event", &[("propertyName", F::S), ("elapsedTime", F::N), ("pseudoElement", F::S)]),
     ("WebGLContextEvent", "Event", &[("statusMessage", F::S)]),
+    (
+        "SecurityPolicyViolationEvent",
+        "Event",
+        &[
+            ("documentURI", F::S),
+            ("referrer", F::S),
+            ("blockedURI", F::S),
+            ("effectiveDirective", F::S),
+            ("violatedDirective", F::S),
+            ("originalPolicy", F::S),
+            ("sourceFile", F::S),
+            ("sample", F::S),
+            ("disposition", F::S),
+            ("statusCode", F::N),
+            ("lineNumber", F::N),
+            ("columnNumber", F::N),
+        ],
+    ),
 ];
 
 fn members_of(class: &str) -> Vec<(&'static str, F)> {

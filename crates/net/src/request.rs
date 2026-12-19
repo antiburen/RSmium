@@ -270,6 +270,19 @@ pub struct Request {
     /// Sitio cuyo documento obtuvo acceso a sus cookies sin particionar (Storage Access API):
     /// las peticiones a ese sitio las usan aunque sean de terceros. Lo pone el navegador.
     pub storage_access: Option<Site>,
+    /// Comprobacion de cada redireccion antes de abrir la conexion a su destino (CSP
+    /// `connect-src`): si niega, la peticion falla con [`crate::BlockReason::Csp`].
+    pub redirect_check: Option<RedirectCheck>,
+}
+
+/// Decide si se sigue una redireccion a una URL.
+#[derive(Clone)]
+pub struct RedirectCheck(pub std::sync::Arc<dyn Fn(&Url) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for RedirectCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RedirectCheck")
+    }
 }
 
 impl Request {
@@ -295,6 +308,7 @@ impl Request {
             allow_local_network: false,
             timeout: None,
             storage_access: None,
+            redirect_check: None,
         }
     }
 

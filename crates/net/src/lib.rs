@@ -35,7 +35,7 @@ pub use connect::address_space;
 pub use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase};
 pub use headers::Headers;
 pub use policy::{CHROME_MAJOR, compute_referrer, default_user_agent};
-pub use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request};
+pub use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectCheck, RedirectMode, ReferrerPolicy, Request};
 pub use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
 pub use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion};
 pub use schemes::{DataUrl, parse_data_url};

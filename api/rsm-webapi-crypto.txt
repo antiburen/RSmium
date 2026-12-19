@@ -1,6 +1,12 @@
 # Interfaz publica de rsm-webapi-crypto (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+jobs: fn executing() -> usize
+jobs: fn live_threads() -> usize
+jobs: fn max_process_threads() -> usize
+mod jobs
 mod subtle
 subtle: fn hide_if_insecure(cx: &Cx, rt: &mut Runtime) -> Res<()>
 subtle: fn key_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<Arc<c::Key>>
+subtle: fn pump(cx: &Cx) -> bool
+subtle: fn ready(cx: &Cx) -> bool
 subtle: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
 subtle: fn wrap_key_object(cx: &Cx, rt: &mut Runtime, k: Arc<c::Key>) -> Res<Value>

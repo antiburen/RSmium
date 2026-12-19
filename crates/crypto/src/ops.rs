@@ -7,6 +7,10 @@ use crate::jwk::Jwk;
 use crate::key::{Key, KeyType, Usage, Usages};
 use crate::{Error, aes, ec, hmac, okp, rsa};
 
+/// Mayor dato de clave que se importa (bytes, o texto de un JWK): 1 MiB. La mayor clave real (RSA de
+/// 16384 bits en JWK) ronda los 15 KiB; lo que pase de esto solo retendria memoria.
+pub const MAX_KEY_DATA: usize = 1 << 20;
+
 /// `KeyFormat`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -174,6 +178,13 @@ pub fn derive_key(n: &Normalized, base: &Key, import: &Normalized, length: &Norm
 
 /// `importKey`.
 pub fn import_key(format: Format, data: &KeyData, n: &Normalized, extractable: bool, usages: Usages) -> Result<Key, Error> {
+    let size = match data {
+        KeyData::Bytes(b) => b.len(),
+        KeyData::Jwk(j) => j.text_len(),
+    };
+    if size > MAX_KEY_DATA {
+        return Err(Error::Data("The key data is too large"));
+    }
     let key = import_any(format, data, n, extractable, usages)?;
     if key.ty != KeyType::Public && key.usages.is_empty() {
         return Err(Error::Syntax("Usages cannot be empty when creating a key"));

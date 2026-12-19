@@ -11,6 +11,7 @@ use crate::exc::dom_err;
 use crate::obj::ObjData;
 use rsm_css::StateFlags;
 use rsm_dom::{Document, Namespace, NodeId};
+use rsm_html::encoding::Encoding;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 
 fn html_is(d: &Document, n: NodeId, name: &str) -> bool {
@@ -972,7 +973,8 @@ pub(crate) enum Entry {
 }
 
 /// "constructing the entry list".
-pub(crate) fn entry_list(cx: &Cx, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, Entry)> {
+/// Lista de entradas de un formulario; `charset` es el valor de un `_charset_` oculto.
+pub(crate) fn entry_list(cx: &Cx, form: NodeId, submitter: Option<NodeId>, charset: &str) -> Vec<(String, Entry)> {
     let controls = form_controls(cx, form);
     let d = cx.doc();
     let s = cx.s.borrow();
@@ -1009,6 +1011,7 @@ pub(crate) fn entry_list(cx: &Cx, form: NodeId, submitter: Option<NodeId>) -> Ve
                 }
             }
             "input" if t == "file" => out.push((name.clone(), Entry::EmptyFile)),
+            "input" if t == "hidden" && name.eq_ignore_ascii_case("_charset_") => out.push((name.clone(), Entry::Str(charset.into()))),
             "textarea" => out.push((name.clone(), Entry::Str(control_value_in(&d, &s, n).replace('\n', "\r\n")))),
             _ => out.push((name.clone(), Entry::Str(control_value_in(&d, &s, n)))),
         }
@@ -1028,20 +1031,20 @@ fn entry_str(e: &Entry) -> &str {
     }
 }
 
-/// Cuerpo `multipart/form-data`.
-pub(crate) fn multipart(entries: &[(String, Entry)], boundary: &str) -> Vec<u8> {
+/// Cuerpo `multipart/form-data`, con nombres y valores en `enc` (`&#NNNN;` lo que no cabe).
+pub(crate) fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Vec<u8> {
     let esc = |s: &str| s.replace('\n', "%0A").replace('\r', "%0D").replace('"', "%22");
     let mut out = Vec::new();
     for (k, v) in entries {
         out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        out.extend_from_slice(b"Content-Disposition: form-data; name=\"");
+        out.extend_from_slice(&rsm_html::encoding::encode(enc, &esc(k)));
         match v {
             Entry::Str(s) => {
-                out.extend_from_slice(format!("Content-Disposition: form-data; name=\"{}\"\r\n\r\n", esc(k)).as_bytes());
-                out.extend_from_slice(s.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n").as_bytes());
+                out.extend_from_slice(b"\"\r\n\r\n");
+                out.extend_from_slice(&rsm_html::encoding::encode(enc, &s.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n")));
             }
-            Entry::EmptyFile => out.extend_from_slice(
-                format!("Content-Disposition: form-data; name=\"{}\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n", esc(k)).as_bytes(),
-            ),
+            Entry::EmptyFile => out.extend_from_slice(b"\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n"),
         }
         out.extend_from_slice(b"\r\n");
     }
@@ -1073,11 +1076,17 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             return Ok(());
         }
     }
-    let entries = entry_list(cx, form, submitter);
     let attr = |name: &str, button_attr: &str| -> Option<String> {
         let d = cx.doc();
         submitter.and_then(|s| get_attr(&d, s, button_attr)).or_else(|| get_attr(&d, form, name))
     };
+    // "Pick an encoding for the form": la primera etiqueta valida de `accept-charset` o la del documento.
+    let enc = match get_attr(&cx.doc(), form, "accept-charset") {
+        Some(list) => list.split(|c: char| c.is_ascii_whitespace()).find_map(|l| Encoding::for_label(l.as_bytes())).unwrap_or(Encoding::Utf8),
+        None => crate::page::doc_encoding(cx),
+    }
+    .output_encoding();
+    let entries = entry_list(cx, form, submitter, enc.name());
     let action = attr("action", "formaction").filter(|s| !s.is_empty());
     let url = match action {
         Some(a) => crate::page::resolve(cx, &a),
@@ -1096,7 +1105,9 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
         return Ok(());
     }
     let pairs: Vec<(String, String)> = entries.iter().map(|(k, v)| (k.clone(), entry_str(v).to_string())).collect();
-    let encoded = rsm_url::form_urlencoded::serialize(pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+    let encoded = rsm_url::form_urlencoded::serialize_encoded(pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())), &|s, sink| {
+        rsm_html::encoding::encode_or_fail(enc, s, sink)
+    });
     let scheme = url.scheme().to_string();
     let user_gesture = cx.page.borrow().user_activation;
     let req = if method == "post" && (scheme == "http" || scheme == "https") {
@@ -1105,9 +1116,12 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
                 let mut b = [0u8; 12];
                 cx.host().random_bytes(&mut b);
                 let boundary = format!("----RsmFormBoundary{}", b.iter().map(|x| format!("{:02x}", x)).collect::<String>());
-                (multipart(&entries, &boundary), format!("multipart/form-data; boundary={boundary}"))
+                (multipart(&entries, &boundary, enc), format!("multipart/form-data; boundary={boundary}"))
             }
-            "text/plain" => (pairs.iter().map(|(k, v)| format!("{k}={v}\r\n")).collect::<String>().into_bytes(), "text/plain".into()),
+            "text/plain" => {
+                let text: String = pairs.iter().map(|(k, v)| format!("{k}={v}\r\n")).collect();
+                (rsm_html::encoding::encode(enc, &text).into_owned(), "text/plain".into())
+            }
             _ => (encoded.into_bytes(), "application/x-www-form-urlencoded".into()),
         };
         crate::host::NavigationRequest {

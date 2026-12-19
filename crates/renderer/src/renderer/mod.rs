@@ -230,19 +230,8 @@ impl PageCtx {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
     }
-}
 
-impl EngineHost for PageCtx {
-    fn page(&self) -> PageId {
-        self.id
-    }
-    fn document(&self) -> DocumentId {
-        self.doc
-    }
-    fn fonts(&self) -> &Arc<FontDb> {
-        &self.fonts
-    }
-    fn fetch(&mut self, req: FetchRequest) -> RequestId {
+    fn send_fetch(&mut self, req: FetchRequest, keepalive: bool) -> RequestId {
         let request = self.id();
         self.out.push(ToBrowser::Fetch {
             page: self.id,
@@ -258,8 +247,34 @@ impl EngineHost for PageCtx {
             cache: req.cache,
             redirect: req.redirect,
             referrer_policy: req.referrer_policy,
+            keepalive,
+            // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto).
+            connect_src: req
+                .connect_src
+                .into_iter()
+                .take(limits::MAX_CSP_LISTS)
+                .map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect())
+                .collect(),
         });
         request
+    }
+}
+
+impl EngineHost for PageCtx {
+    fn page(&self) -> PageId {
+        self.id
+    }
+    fn document(&self) -> DocumentId {
+        self.doc
+    }
+    fn fonts(&self) -> &Arc<FontDb> {
+        &self.fonts
+    }
+    fn fetch(&mut self, req: FetchRequest) -> RequestId {
+        self.send_fetch(req, false)
+    }
+    fn fetch_keepalive(&mut self, req: FetchRequest) {
+        self.send_fetch(req, true);
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
@@ -588,6 +603,7 @@ impl Process {
             | T::NetResponse { page, .. }
             | T::NetData { page, .. }
             | T::NetEnd { page, .. }
+            | T::NetBlocked { page, .. }
             | T::Input { page, .. }
             | T::Resize { page, .. }
             | T::Screen { page, .. }
@@ -629,6 +645,7 @@ impl Process {
             T::NetResponse { request, head, .. } => e.fetch_response(h, request, &head),
             T::NetData { request, data, .. } => e.fetch_data(h, request, &data.0),
             T::NetEnd { request, error, .. } => e.fetch_end(h, request, error),
+            T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
             T::Input { event, .. } => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
                 e.resize(h, width, height, scale);
@@ -654,7 +671,7 @@ impl Process {
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
-            T::MediaEvent { player, event, .. } => e.media_event(h, player, event),
+            T::MediaEvent { doc, player, event, .. } => media_event(e.as_mut(), h, doc, player, event),
             T::WsOpened { doc, socket, protocol, extensions, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Opened { protocol, extensions }),
             T::WsMessage { doc, socket, binary, data, .. } if doc == h.doc => {
                 let n = if binary { WsNotice::Binary(data.0) } else { WsNotice::Text(String::from_utf8_lossy(&data.0).into_owned()) };
@@ -739,6 +756,14 @@ fn start_document(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, resp
     h.doc = doc;
     h.dirty = true;
     e.load_document(h, doc, response, secure_context);
+}
+
+/// Evento de un reproductor. Solo los del documento actual: los numeros de reproductor se
+/// repiten en cada documento, y uno tardio del anterior no debe llegar al del nuevo.
+fn media_event(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, player: PlayerId, event: rsm_protocol::MediaEvent) {
+    if doc == h.doc {
+        e.media_event(h, player, event);
+    }
 }
 
 #[cfg(test)]
@@ -878,6 +903,16 @@ mod tests {
             "en nombre del nuevo: {foreign:?}; consola {:?}",
             console(&h.out, 1).into_iter().chain(console(&h.out, 2)).collect::<Vec<_>>()
         );
+        // Sus escrituras salen en su nombre (el navegador las aplica con su origen): las de los
+        // tres oyentes, y ninguna peticion de acceso al almacenamiento.
+        for ev in ["beforeunload", "pagehide", "unload"] {
+            assert!(h.out.iter().any(|m| matches!(m, ToBrowser::SetCookie { doc: 1, line, .. } if *line == format!("z{ev}=viejo"))), "cookie de {ev}");
+            assert!(
+                h.out.iter().any(|m| matches!(m, ToBrowser::Storage { doc: 1, op: StorageOp::Set { key, .. }, .. } if *key == format!("w{ev}"))),
+                "almacenamiento de {ev}"
+            );
+        }
+        assert!(!h.out.iter().any(|m| matches!(m, ToBrowser::PermissionRequest { .. })));
         // El viejo solo vio lo suyo (y algo vio: los oyentes corrieron).
         let seen: Vec<String> = console(&h.out, 1).into_iter().chain(console(&h.out, 2)).filter(|m| m.starts_with("visto")).collect();
         assert!(!seen.is_empty(), "{:?}", h.out.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>());
@@ -889,6 +924,84 @@ mod tests {
         // Y el nuevo no ve lo que escribio el viejo al irse.
         let mine = console(&h.out, 2).into_iter().filter(|m| m.starts_with("nuevo")).collect::<Vec<_>>();
         assert_eq!(mine, ["nuevo y=nuevo|nuevo|null|null|null"]);
+    }
+
+    /// Un evento tardio de un reproductor del documento anterior no llega al reproductor con el
+    /// mismo numero del documento nuevo; uno del nuevo, si.
+    #[test]
+    fn media_events_of_a_previous_document_are_dropped() {
+        let (mut e, mut h) = engine();
+        e.set_media_formats(&["video/mp4".to_string()]);
+        let page = r#"<!DOCTYPE html><video src="v.mp4" muted></video><script>
+            document.querySelector('video').addEventListener('error', ev => console.log('error ' + ev.target.error.code));
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), page);
+        load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), page);
+        let opened = h.out.iter().find_map(|m| match m {
+            ToBrowser::MediaOpen { doc: 2, player, .. } => Some(*player),
+            _ => None,
+        });
+        let player = opened.unwrap_or_else(|| panic!("sin reproductor: {:?}", h.out.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>()));
+        let errors = |h: &PageCtx| console(&h.out, 2).iter().filter(|m| m.starts_with("error")).count();
+        let fail = || rsm_protocol::MediaEvent::Error { code: 4, message: "x".into() };
+        media_event(e.as_mut(), &mut h, 1, player, fail());
+        for _ in 0..5 {
+            e.tick(&mut h, Instant::now());
+        }
+        assert_eq!(errors(&h), 0, "el evento del documento anterior llego al nuevo");
+        media_event(e.as_mut(), &mut h, 2, player, fail());
+        for _ in 0..5 {
+            e.tick(&mut h, Instant::now());
+        }
+        assert_eq!(errors(&h), 1);
+    }
+
+    /// Lo que el documento pide con `keepalive` al irse (`sendBeacon`, `fetch`) sale en su nombre,
+    /// marcado, hasta 16 peticiones y 64 KiB de cuerpos; lo demas que pida entonces no sale. La
+    /// marca solo sale de lo que pidio el script: ni sus peticiones normales ni las del motor la
+    /// llevan, tampoco un `keepalive` mientras el documento sigue.
+    #[test]
+    fn keepalive_requests_leave_with_the_old_document() {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            fetch('/vivo', { keepalive: true });
+            addEventListener('pagehide', () => {
+                navigator.sendBeacon('/baliza', 'x');
+                fetch('/ka', { method: 'POST', body: 'y', keepalive: true });
+                fetch('/normal', { method: 'POST', body: 'z' });
+                fetch('/sin', { method: 'POST', body: 'z', keepalive: false });
+                new Image().src = '/imagen.png';
+                try { fetch('/grande', { method: 'POST', body: 'g'.repeat(70000), keepalive: true }); } catch (e) {}
+                for (let i = 0; i < 30; i++) navigator.sendBeacon('/muchas-' + i, 'x');
+            });
+        </script><img src="/al-cargar.png">"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        let alive: Vec<(String, bool)> = h
+            .out
+            .iter()
+            .filter_map(|m| match m {
+                ToBrowser::Fetch { url, keepalive, .. } => Some((url.clone(), *keepalive)),
+                _ => None,
+            })
+            .collect();
+        assert!(alive.iter().any(|(u, _)| u.ends_with("/vivo")), "{alive:?}");
+        assert!(alive.iter().all(|(_, k)| !k), "con el documento vivo nada sale marcado: {alive:?}");
+        h.out.clear();
+        load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), "<!DOCTYPE html>");
+        let gone: Vec<(String, u64, bool)> = h
+            .out
+            .iter()
+            .filter_map(|m| match m {
+                ToBrowser::Fetch { url, doc, keepalive, .. } => Some((url.clone(), *doc, *keepalive)),
+                _ => None,
+            })
+            .collect();
+        assert!(gone.iter().all(|(_, d, k)| *d == 1 && *k), "{gone:?}");
+        let urls: Vec<&str> = gone.iter().map(|(u, ..)| u.rsplit('/').next().unwrap()).collect();
+        let mut want = vec!["baliza", "ka"];
+        let many: Vec<String> = (0..14).map(|i| format!("muchas-{i}")).collect();
+        want.extend(many.iter().map(String::as_str));
+        assert_eq!(urls, want);
     }
 
     #[test]

@@ -394,6 +394,18 @@ pub struct Painted {
 /// Servicios del proceso para una pagina.
 pub trait Host {
     fn fetch(&mut self, req: FetchRequest) -> RequestId;
+    /// Como [`Host::fetch`], con las fuentes de `connect-src` del documento: el anfitrion no
+    /// sigue una redireccion a donde no dejan conectar (y lo avisa con
+    /// [`crate::Page::fetch_blocked`]). Solo restringen.
+    fn fetch_csp(&mut self, req: FetchRequest, connect_src: Vec<Vec<String>>) -> RequestId {
+        let _ = connect_src;
+        self.fetch(req)
+    }
+    /// Peticion que un script pidio con `keepalive` (`sendBeacon`, `fetch`) mientras su documento
+    /// se iba: sale sin respuesta. Solo la usa el motor, con lo que pidio el script.
+    fn fetch_keepalive(&mut self, req: FetchRequest, connect_src: Vec<Vec<String>>) {
+        let _ = (req, connect_src);
+    }
     fn cancel_fetch(&mut self, id: RequestId);
     /// Abre el WebSocket `socket` (numero unico en el documento). Lo que llegue de el entra
     /// con [`crate::Page::ws_notice`].

@@ -24,6 +24,7 @@ Page:: fn document_data(&mut self, host: &mut dyn Host, data: &[u8])
 Page:: fn document_end(&mut self, host: &mut dyn Host, failed: bool)
 Page:: fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>)
 Page:: fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>>
+Page:: fn fetch_blocked(&mut self, _host: &mut dyn Host, id: RequestId, blocked: &str)
 Page:: fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8])
 Page:: fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool)
 Page:: fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead)
@@ -235,6 +236,8 @@ host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &s
 host: Host: fn context_menu(&mut self, menu: ContextMenu)
 host: Host: fn digest(&mut self, alg: HashAlg, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn fetch(&mut self, req: FetchRequest) -> RequestId
+host: Host: fn fetch_csp(&mut self, req: FetchRequest, connect_src: Vec<Vec<String>>) -> RequestId
+host: Host: fn fetch_keepalive(&mut self, req: FetchRequest, connect_src: Vec<Vec<String>>)
 host: Host: fn find_result(&mut self, find_id: u32, matches: u32, active: u32)
 host: Host: fn form_submitted(&mut self, form: crate::autofill::Submitted)
 host: Host: fn frame_detach(&mut self, key: u32)

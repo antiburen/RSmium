@@ -179,7 +179,12 @@ fn json_y_date() {
         ("var c = {}; c.c = c; try { JSON.stringify(c) } catch (e) { e.name }", "TypeError"),
         ("new Date(2020, 0, 31, 12, 30, 15, 5).toISOString() + new Date('2020-02-30').getTime()", "2020-01-31T12:30:15.005ZNaN"),
         ("Date.UTC(2000, 1, 29) + ' ' + new Date(Date.UTC(2000, 1, 29)).toUTCString()", "951782400000 Tue, 29 Feb 2000 00:00:00 GMT"),
-        ("String(new Date(0)) + '|' + new Date(0).toDateString()", "Thu Jan 01 1970 00:00:00 GMT+0000|Thu Jan 01 1970"),
+        ("String(new Date(0)) + '|' + new Date(0).toDateString()", "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)|Thu Jan 01 1970"),
+        // El nombre de la zona entre parentesis no impide volver a leer la fecha.
+        (
+            "const d = new Date(2026, 6, 15, 10, 20, 30); Date.parse(d.toString()) === d.getTime() && Date.parse(d.toTimeString().replace(/^/, 'Jul 15 2026 ')) === d.getTime()",
+            "true",
+        ),
         (
             "Date.parse('Tue, 15 Dec 2026 10:20:30 GMT') === Date.UTC(2026, 11, 15, 10, 20, 30) && Date.parse('2026-12-15T10:20:30+02:00') === Date.UTC(2026, 11, 15, 8, 20, 30)",
             "true",

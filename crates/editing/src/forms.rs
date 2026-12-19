@@ -4,13 +4,14 @@
 //! guarda valores de controles.
 //!
 //! No soportado: `pattern` (exige el motor de expresiones regulares de los scripts), selectores
-//! de fecha, hora y archivo, `datalist`, `accept-charset` y `_charset_`.
+//! de fecha, hora y archivo y `datalist`.
 
 use crate::edit::TextEdit;
 use crate::limits::*;
 use crate::util::{collapse, trim};
 use rsm_css::StateFlags;
 use rsm_dom::{Document, NodeId};
+use rsm_encoding::Encoding;
 use rsm_url::{Url, form_urlencoded};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -560,7 +561,8 @@ impl Forms {
 
     // --- Envio ---
 
-    fn entries(&self, doc: &Document, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, Entry)> {
+    /// Lista de entradas; `charset` es el valor de un `_charset_` oculto.
+    fn entries(&self, doc: &Document, form: NodeId, submitter: Option<NodeId>, charset: &str) -> Vec<(String, Entry)> {
         let mut out = Vec::new();
         for n in self.controls_of(doc, form) {
             let Some(kind) = self.kind(n) else { continue };
@@ -591,27 +593,51 @@ impl Forms {
                     }
                 }
                 Kind::File => out.push((name, Entry::NoFile)),
+                Kind::Hidden if name.eq_ignore_ascii_case("_charset_") => out.push((name, Entry::Text(charset.into()))),
                 _ => out.push((name, Entry::Text(self.value(doc, n)))),
             }
         }
         out
     }
 
-    /// Prepara el envio de un formulario. `boundary` separa las partes en `multipart`.
+    /// Prepara el envio de un formulario de un documento en UTF-8. `boundary` separa las partes en
+    /// `multipart`.
     pub fn submission(&self, doc: &Document, base: &Url, form: NodeId, submitter: Option<NodeId>, boundary: &str) -> Option<Submission> {
+        self.submission_encoded(doc, base, form, submitter, boundary, Encoding::Utf8)
+    }
+
+    /// Como [`Forms::submission`], en un documento en `doc_encoding`: la URL de `action` y los datos
+    /// van en esa codificacion o en la primera valida de `accept-charset`.
+    pub fn submission_encoded(
+        &self,
+        doc: &Document,
+        base: &Url,
+        form: NodeId,
+        submitter: Option<NodeId>,
+        boundary: &str,
+        doc_encoding: Encoding,
+    ) -> Option<Submission> {
         // Los atributos `form*` del boton mandan sobre los del formulario.
         let attr = |own: &str, name: &str| submitter.and_then(|s| doc.attr(s, own)).or_else(|| doc.attr(form, name));
         let action = attr("formaction", "action").map(trim).filter(|a| !a.is_empty());
+        let doc_out = doc_encoding.output_encoding();
         let mut url = match action {
-            Some(a) => base.join(a).ok()?,
+            Some(a) if doc_out == Encoding::Utf8 => base.join(a).ok()?,
+            Some(a) => Url::parse_with_base_encoded(a, Some(base), &|q, sink| rsm_encoding::encode_or_fail_for_url(doc_out, q, sink)).ok()?,
             None => base.clone(),
         };
+        // "Pick an encoding for the form".
+        let enc = match doc.attr(form, "accept-charset") {
+            Some(list) => list.split(|c: char| c.is_ascii_whitespace()).find_map(|l| Encoding::for_label(l.as_bytes())).unwrap_or(Encoding::Utf8),
+            None => doc_encoding,
+        }
+        .output_encoding();
         let method = attr("formmethod", "method").map(|m| trim(m).to_ascii_lowercase()).unwrap_or_default();
         if method == "dialog" {
             return None;
         }
         let target = attr("formtarget", "target").map(str::to_string);
-        let entries = self.entries(doc, form, submitter);
+        let entries = self.entries(doc, form, submitter, enc.name());
         let pairs: Vec<(String, String)> = entries
             .iter()
             .map(|(n, v)| {
@@ -622,7 +648,8 @@ impl Forms {
                 (crlf(n).into_owned(), crlf(v).into_owned())
             })
             .collect();
-        let encoded = || form_urlencoded::serialize(pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+        let encoded =
+            || form_urlencoded::serialize_encoded(pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())), &|s, sink| rsm_encoding::encode_or_fail(enc, s, sink));
         if method != "post" {
             if matches!(url.scheme(), "http" | "https") {
                 url.set_search(&encoded());
@@ -635,12 +662,14 @@ impl Forms {
                 let mut b = Vec::new();
                 let quote = |s: &str| s.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A");
                 for ((n, e), (_, v)) in entries.iter().zip(&pairs) {
-                    b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"", quote(n)).as_bytes());
+                    b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"").as_bytes());
+                    b.extend_from_slice(&rsm_encoding::encode(enc, &quote(n)));
+                    b.push(b'"');
                     if matches!(e, Entry::NoFile) {
                         b.extend_from_slice(b"; filename=\"\"\r\nContent-Type: application/octet-stream");
                     }
                     b.extend_from_slice(b"\r\n\r\n");
-                    b.extend_from_slice(v.as_bytes());
+                    b.extend_from_slice(&rsm_encoding::encode(enc, v));
                     b.extend_from_slice(b"\r\n");
                 }
                 b.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
@@ -648,7 +677,7 @@ impl Forms {
             }
             "text/plain" => {
                 let t: String = pairs.iter().map(|(n, v)| format!("{n}={v}\r\n")).collect();
-                (t.into_bytes(), "text/plain".to_string())
+                (rsm_encoding::encode(enc, &t).into_owned(), "text/plain".to_string())
             }
             _ => (encoded().into_bytes(), "application/x-www-form-urlencoded".to_string()),
         };
@@ -756,6 +785,21 @@ mod tests {
         assert_eq!((s.method, s.body), ("GET", None));
         let go = doc.descendants(doc.root()).find(|n| doc.attr(*n, "name") == Some("go")).unwrap();
         assert!(f.submission(&doc, &base, form(&doc), Some(go), "B").unwrap().url.contains("&go=Ir"));
+    }
+
+    #[test]
+    fn submission_in_document_encoding() {
+        let (doc, f) = setup("<form action='/b?x=日'><input name=q value='日本 \u{1F600}'><input type=hidden name=_CHARSET_></form>");
+        let base = Url::parse("https://e.org/a/").unwrap();
+        let s = f.submission_encoded(&doc, &base, form(&doc), None, "B", Encoding::ShiftJis).unwrap();
+        assert_eq!(s.url, "https://e.org/b?q=%93%FA%96%7B+%26%23128512%3B&_CHARSET_=Shift_JIS");
+        // `accept-charset` manda; UTF-16 sale como UTF-8.
+        let (doc, f) = setup("<form accept-charset='nada utf-16 euc-kr'><input name=q value='한'><input type=hidden name=_charset_></form>");
+        let s = f.submission_encoded(&doc, &base, form(&doc), None, "B", Encoding::ShiftJis).unwrap();
+        assert_eq!(s.url, "https://e.org/a/?q=%ED%95%9C&_charset_=UTF-8");
+        let (doc, f) = setup("<form method=post enctype='multipart/form-data'><input name='日' value='日'></form>");
+        let s = f.submission_encoded(&doc, &base, form(&doc), None, "XX", Encoding::EucJp).unwrap();
+        assert_eq!(s.body.unwrap(), b"--XX\r\nContent-Disposition: form-data; name=\"\xC6\xFC\"\r\n\r\n\xC6\xFC\r\n--XX--\r\n");
     }
 
     #[test]

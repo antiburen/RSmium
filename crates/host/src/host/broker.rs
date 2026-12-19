@@ -98,8 +98,19 @@ pub fn build_request(
         return Err(Reject::Policy("esquema"));
     }
     let method = Method::parse(method).ok_or(Reject::Policy("metodo"))?;
+    // Fetch: una peticion `no-cors` solo admite los metodos CORS-safelisted.
+    let no_cors = mode == p::RequestMode::NoCors;
+    if no_cors && !matches!(method, Method::Get | Method::Head | Method::Post) {
+        return Err(Reject::Policy("metodo no-cors"));
+    }
     if body.is_some() && matches!(method, Method::Get | Method::Head) {
         return Err(Reject::Policy("cuerpo en GET"));
+    }
+    // Fetch: en modo same-origin, una URL de otro origen es un error de red (y `data:` cuenta como
+    // del mismo origen). Sin esto, un renderer pondria `same-origin` para saltarse las reglas de
+    // `no-cors` y mandar a otro origen, con cookies, cualquier metodo y cabecera sin preflight.
+    if mode == p::RequestMode::SameOrigin && url.scheme() != "data" && !doc.origin.same_origin(&url.origin()) {
+        return Err(Reject::Policy("same-origin a otro origen"));
     }
     let mut req = Request::subresource(url, &doc.url, destination(dest), doc.top_site.clone());
     req.method = method;
@@ -142,12 +153,72 @@ pub fn build_request(
         {
             continue;
         }
+        // `no-cors`: solo las cabeceras "no-CORS-safelisted" de Fetch (sin CORS no hay preflight
+        // que deje pasar otras hacia un servidor de otro origen); `Range` tampoco (en `cors` y
+        // `same-origin` Fetch si la admite). El valor que cuenta es el combinado de todas las
+        // apariciones de la cabecera, como al enviarla.
+        if no_cors {
+            let combined = headers.iter().filter(|(m, _)| m.eq_ignore_ascii_case(n)).map(|(_, x)| x.as_str()).collect::<Vec<_>>().join(", ");
+            if !is_no_cors_safelisted(&lower, &combined) {
+                continue;
+            }
+        }
         req.headers.append(n, v);
     }
     if let Some(b) = body {
         req.body = Body::from(b);
     }
     Ok(req)
+}
+
+/// Metodo, tipo y cuerpo de una navegacion pedida por un renderer (un enlace o el envio de un
+/// formulario). Solo GET y POST; en POST, solo los tres tipos de los formularios
+/// (`application/x-www-form-urlencoded`, `text/plain` y `multipart/form-data` con su `boundary`).
+/// Un GET va sin cuerpo ni tipo. `None`: la navegacion no se hace.
+pub fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)> {
+    if method.eq_ignore_ascii_case("GET") {
+        return Some((Method::Get, None, None));
+    }
+    if !method.eq_ignore_ascii_case("POST") {
+        return None;
+    }
+    let ct = content_type.unwrap_or("application/x-www-form-urlencoded");
+    if ct.len() > 256 || ct.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return None;
+    }
+    let ok = match mime_essence(ct).as_str() {
+        "application/x-www-form-urlencoded" | "text/plain" => {
+            !ct.contains(';') || ct.split(';').skip(1).all(|p| p.trim().to_ascii_lowercase().starts_with("charset="))
+        }
+        "multipart/form-data" => {
+            let params: Vec<&str> = ct.split(';').skip(1).map(str::trim).collect();
+            params.len() == 1
+                && params[0].len() > 9
+                && params[0][..9].eq_ignore_ascii_case("boundary=")
+                && (1..=70).contains(&params[0][9..].len())
+                && params[0][9..].bytes().all(|b| b.is_ascii_alphanumeric() || b"'()+_,-./:=?".contains(&b))
+        }
+        _ => false,
+    };
+    ok.then(|| (Method::Post, Some(ct.to_string()), Some(body.unwrap_or_default())))
+}
+
+/// Cabecera "no-CORS-safelisted" de Fetch: `accept`, `accept-language`, `content-language` y
+/// `content-type`, con un valor CORS-safelisted.
+fn is_no_cors_safelisted(lower_name: &str, value: &str) -> bool {
+    if value.len() > 128 {
+        return false;
+    }
+    let unsafe_byte = |c: char| (c < ' ' && c != '\t') || matches!(c, '"' | '(' | ')' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '{' | '}' | '\x7f');
+    match lower_name {
+        "accept" => !value.chars().any(unsafe_byte),
+        "accept-language" | "content-language" => value.chars().all(|c| c.is_ascii_alphanumeric() || " *,-.;=".contains(c)),
+        "content-type" => {
+            !value.chars().any(unsafe_byte)
+                && matches!(mime_essence(value).as_str(), "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain")
+        }
+        _ => false,
+    }
 }
 
 /// Esencia MIME en minusculas.
@@ -180,10 +251,63 @@ pub fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool) {
     let opaque = matches!(kind, p::ResponseKind::Opaque | p::ResponseKind::OpaqueRedirect);
     if opaque {
         let blocked = opaque_body_blocked(&content_type) || kind == p::ResponseKind::OpaqueRedirect;
+        let content_type = if blocked { "application/octet-stream".to_string() } else { opaque_content_class(&content_type) };
         let head = p::ResponseHead { url: String::new(), status: 0, status_text: String::new(), content_type, headers: Vec::new(), kind, redirected: false };
         return (head, blocked);
     }
     (to_document_head(h), false)
+}
+
+/// Tipo que ve el renderer de una respuesta opaca que se le entrega: solo su clase (script, hoja
+/// de estilo, imagen u otro), nunca el tipo real, que diria si es HTML o JSON. El `charset` se
+/// conserva normalizado (el nombre canonico de su codificacion, o nada si no es una etiqueta
+/// valida): hace falta para decodificar un script clasico.
+pub fn opaque_content_class(content_type: &str) -> String {
+    let m = mime_essence(content_type);
+    let charset = content_type
+        .split(';')
+        .skip(1)
+        .find_map(|p| p.split_once('=').filter(|(k, _)| k.trim().eq_ignore_ascii_case("charset")).map(|(_, v)| v.trim().trim_matches('"')))
+        .and_then(|c| rsm_encoding::Encoding::for_label(c.as_bytes()))
+        .map(|e| e.name());
+    let with_charset = |class: &str| match charset {
+        Some(c) => format!("{class}; charset={c}"),
+        None => class.to_string(),
+    };
+    if is_javascript_mime(&m) {
+        with_charset("text/javascript")
+    } else if m == "text/css" {
+        with_charset("text/css")
+    } else if m == "image/svg+xml" {
+        m
+    } else if m.starts_with("image/") {
+        "image/*".to_string()
+    } else {
+        with_charset("application/octet-stream")
+    }
+}
+
+/// Tipos MIME de JavaScript (MIME Sniffing).
+fn is_javascript_mime(m: &str) -> bool {
+    matches!(
+        m,
+        "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
 }
 
 /// Cabecera de un documento o respuesta no opaca: sin `Set-Cookie` y con limites.
@@ -217,6 +341,18 @@ pub fn error_code(e: &NetError) -> p::NetErrorCode {
     }
 }
 
+/// Comprobacion de las redirecciones de una peticion con `connect-src` (las listas de sus
+/// cabeceras y las del renderer). Al negar deja en `blocked` solo el origen del destino.
+pub fn csp_redirect_check(lists: Vec<Vec<String>>, own: Url, blocked: Arc<std::sync::Mutex<Option<String>>>) -> rsm_net::RedirectCheck {
+    rsm_net::RedirectCheck(Arc::new(move |u: &Url| {
+        let ok = super::embed::connect_allowed(&lists, u, &own);
+        if !ok && let Ok(mut b) = blocked.lock() {
+            *b = Some(u.origin().serialize());
+        }
+        ok
+    }))
+}
+
 /// Envia con reintentos si la cola del renderer esta llena (el renderer no lee: se corta).
 pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
     let bytes = m.encode();
@@ -239,8 +375,17 @@ pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option
 }
 
 /// Bombea los eventos de una peticion hacia el renderer. Se ejecuta en su propio hilo.
-/// Con `log`, deja la peticion en el registro de red de prueba al terminar.
-pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, mut log: Option<crate::netlog::Entry>) {
+/// `csp`: donde la comprobacion de las redirecciones deja el origen que nego, para avisar al
+/// renderer (`NetBlocked`) antes del `NetEnd`. Con `log`, deja la peticion en el registro de
+/// red de prueba al terminar.
+pub fn pump(
+    fetch: Fetch,
+    chan: Arc<AsyncChannel>,
+    page: p::PageId,
+    request: p::RequestId,
+    csp: Option<Arc<std::sync::Mutex<Option<String>>>>,
+    mut log: Option<crate::netlog::Entry>,
+) {
     let mut withhold = false;
     let mut deadline = None;
     for ev in fetch {
@@ -275,6 +420,11 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
                 break;
             }
             Event::Error(e) => {
+                if matches!(e, rsm_net::NetError::Blocked(rsm_net::BlockReason::Csp))
+                    && let Some(blocked) = csp.as_ref().and_then(|c| c.lock().ok()?.take())
+                {
+                    send(&chan, &p::ToRenderer::NetBlocked { page, request, blocked }, &mut deadline);
+                }
                 send(&chan, &p::ToRenderer::NetEnd { page, request, error: Some(error_code(&e)) }, &mut deadline);
                 break;
             }

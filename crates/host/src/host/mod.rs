@@ -8,11 +8,12 @@
 
 mod autofill;
 pub mod broker;
-pub mod embed;
+pub use crate::embed;
 pub mod fonts;
 mod frames;
 pub mod gpu;
 mod idb;
+use crate::keepalive;
 pub mod media;
 mod mediastream;
 pub mod mixer;
@@ -355,6 +356,8 @@ enum HostMsg {
         page: PageId,
         request: RequestId,
     },
+    /// Termino una peticion con `keepalive` (ver [`keepalive`]).
+    KeepaliveDone(u64),
     /// Novedad de la descarga del documento de un marco.
     Frame {
         frame: rsm_protocol::FrameId,
@@ -427,6 +430,8 @@ struct PageState {
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     tree: frames::Node,
+    /// El documento anterior, para sus ultimas escrituras.
+    retired: Option<storage_access::Retired>,
 }
 
 /// Opciones de una pagina nueva.
@@ -468,6 +473,8 @@ pub struct Processes {
     ports: ports::Ports,
     /// Eventos nacidos fuera de `poll`, que salen en el siguiente.
     deferred: Vec<PageEvent>,
+    /// Peticiones con `keepalive` de documentos retirados, en vuelo.
+    keepalive: keepalive::Keepalive,
     pub media: media::MediaHub,
     /// Proceso de GPU (ver [`gpu`]).
     pub gpu: gpu::GpuHost,
@@ -542,6 +549,7 @@ impl Processes {
             next_frame: 1,
             ports: ports::Ports::default(),
             deferred: Vec::new(),
+            keepalive: keepalive::Keepalive::default(),
             media,
             gpu,
             gpu_incognito,
@@ -684,6 +692,7 @@ impl Processes {
                 saa_prompt: None,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
+                retired: None,
             },
         );
         if let Some(h) = self.hosts.get_mut(&host) {
@@ -724,6 +733,7 @@ impl Processes {
     }
 
     fn shutdown_host(&mut self, id: u32) {
+        self.keepalive.close_host(id);
         if let Some(h) = self.hosts.remove(&id) {
             let _ = h.chan.send(ToRenderer::Shutdown {}.encode());
             if self.by_key.get(&h.key) == Some(&id) {
@@ -745,6 +755,7 @@ impl Processes {
     }
 
     fn kill_host(&mut self, id: u32, reason: GoneReason, out: &mut Vec<PageEvent>) {
+        self.keepalive.close_host(id);
         let Some(h) = self.hosts.remove(&id) else { return };
         self.idb.gone(|c| c.host == id);
         if self.by_key.get(&h.key) == Some(&id) {
@@ -894,6 +905,7 @@ impl Processes {
         self.drop_frames(page);
         self.ports.forget(page);
         self.idb.gone(|c| c.page == page);
+        let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         self.set_csp(page, head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect());
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
@@ -902,6 +914,7 @@ impl Processes {
         p.fetches.clear();
         self.media.close_page(page);
         self.sockets.close_page(page);
+        p.retired = storage_access::retire(p, false, old_csp);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;
@@ -1089,8 +1102,21 @@ impl Processes {
         self.hosts.len()
     }
 
+    /// Corta las peticiones con `keepalive` en vuelo del perfil (al cerrarse la ultima ventana de
+    /// incognito).
+    pub fn close_profile_requests(&mut self, incognito: bool) {
+        self.keepalive.close_profile(incognito);
+    }
+
+    /// Peticiones con `keepalive` en vuelo (diagnostico y pruebas).
+    pub fn keepalive_in_flight(&self) -> usize {
+        self.keepalive.in_flight()
+    }
+
     /// Termina todos los renderers.
     pub fn shutdown(&mut self) {
+        self.keepalive.close_profile(false);
+        self.keepalive.close_profile(true);
         let ids: Vec<u32> = self.hosts.keys().copied().collect();
         for id in ids {
             self.shutdown_host(id);
@@ -1142,6 +1168,7 @@ impl Processes {
                         }
                     }
                 }
+                HostMsg::KeepaliveDone(id) => self.keepalive.done(id),
                 HostMsg::FetchDone { host, page, request } => {
                     if let Some(p) = self.pages.get_mut(&page) {
                         p.fetches.remove(&request);
@@ -1270,6 +1297,61 @@ impl Processes {
         }
     }
 
+    /// Peticion con `keepalive` (`sendBeacon`) del documento recien retirado de `page`: sale con
+    /// lo que el navegador sabia de el, con la misma politica que las demas (contenido mixto, red
+    /// local) y sin respuesta al renderer. Fuera de sus topes se ignora.
+    fn retired_keepalive(&mut self, host_id: u32, page: PageId, doc: DocumentId, m: ToBrowser) {
+        let ToBrowser::Fetch {
+            url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, keepalive: true, connect_src, ..
+        } = m
+        else {
+            return;
+        };
+        let Some(p) = self.pages.get_mut(&page) else { return };
+        let size = body.as_ref().map_or(0, |b| b.0.len());
+        // Las que hay en vuelo, acotadas por renderer y por perfil (ver [`keepalive`]).
+        let incognito = p.net.incognito;
+        if !self.keepalive.fits(host_id, incognito, size) {
+            return;
+        }
+        let Some((ctx, access, csp)) = p.retired.as_mut().and_then(|r| r.keepalive(host_id, doc, size)) else { return };
+        // CSP `connect-src` del documento retirado (sus cabeceras) mas las que manda el renderer.
+        let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
+        let mut lists = embed::connect_lists(csp);
+        lists.extend(connect_src);
+        if Url::parse(&url).is_ok_and(|u| !embed::connect_allowed(&lists, &u, &own)) {
+            return;
+        }
+        let Ok(mut req) =
+            broker::build_request(ctx, &url, &method, &headers, body.map(|b| b.0), destination, mode, credentials, cache, redirect, referrer_policy)
+        else {
+            return;
+        };
+        if access {
+            req.storage_access = Some(Site::from_origin(&ctx.origin));
+        }
+        req.timeout = Some(keepalive::TIMEOUT);
+        if !lists.is_empty() {
+            req.redirect_check = Some(broker::csp_redirect_check(lists, own, Arc::new(Mutex::new(None))));
+        }
+        let fetch = p.net.client.fetch(req);
+        let id = self.keepalive.start(host_id, incognito, size, fetch.canceller());
+        let inbox = self.inbox.clone();
+        // Nadie espera la respuesta: basta con que la peticion salga; la descarga se corta al
+        // llegar la cabecera.
+        let spawned = std::thread::Builder::new().name("rsm-keepalive".into()).stack_size(256 << 10).spawn(move || {
+            for ev in fetch {
+                if !matches!(ev, rsm_net::Event::Progress { .. }) {
+                    break;
+                }
+            }
+            inbox.push(HostMsg::KeepaliveDone(id));
+        });
+        if spawned.is_err() {
+            self.keepalive.done(id);
+        }
+    }
+
     /// Mensajes de pagina: la pagina debe ser de este renderer y el documento el actual.
     fn on_page_message(&mut self, host_id: u32, m: ToBrowser, out: &mut Vec<PageEvent>) {
         use ToBrowser as B;
@@ -1338,10 +1420,25 @@ impl Processes {
                 return self.violation(host_id, format!("documento {d} desconocido"), out);
             }
             if d < p.doc {
-                // Mensaje tardio de un documento anterior.
+                // Mensaje tardio de un documento anterior: solo cuentan las ultimas escrituras del
+                // recien retirado y lo que su script pidio con `keepalive`.
+                if matches!(m, B::Fetch { keepalive: true, .. }) {
+                    return self.retired_keepalive(host_id, page, d, m);
+                }
+                if let Some(p) = self.pages.get_mut(&page) {
+                    storage_access::retired_write(p, host_id, d, &m);
+                }
                 return;
             }
         }
+        // El renderer envia todo lo del documento viejo antes que lo del nuevo.
+        if doc.is_some()
+            && p.retired.is_some()
+            && let Some(p) = self.pages.get_mut(&page)
+        {
+            p.retired = None;
+        }
+        let Some(p) = self.pages.get(&page) else { return };
         // Si la pagina es un marco, la interfaz solo oye hablar de su pestana (`top`), y lo
         // que es de la pestana entera (titulo, icono, busqueda) no sale de el.
         let framed = p.tree.link.is_some();
@@ -1566,11 +1663,20 @@ impl Processes {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
             }
-            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, .. } => {
+            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, connect_src, .. } => {
                 if p.fetches.contains_key(&request) {
                     return self.violation(host_id, format!("peticion {request} repetida"), out);
                 }
                 let Some(ctx) = &p.ctx else { return };
+                // CSP `connect-src`: las listas de sus cabeceras, que el navegador conoce, mas las que
+                // manda el renderer (las de `<meta>`). Todas solo restringen.
+                let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
+                let mut lists = embed::connect_lists(&p.tree.csp);
+                lists.extend(connect_src);
+                if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !embed::connect_allowed(&lists, &u, &own)) {
+                    let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked) });
+                    return;
+                }
                 let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code) };
                 let mut log = self.cfg.net_log.as_ref().map(|l| {
                     let who = format!("{} {page:?} {}", if framed { "marco" } else { "pagina" }, ctx.url.as_str().chars().take(300).collect::<String>());
@@ -1615,6 +1721,10 @@ impl Processes {
                 if storage_access::has_access(p) {
                     req.storage_access = Some(Site::from_origin(&ctx.origin));
                 }
+                let csp = (!lists.is_empty()).then(|| Arc::new(Mutex::new(None)));
+                if let Some(c) = &csp {
+                    req.redirect_check = Some(broker::csp_redirect_check(lists, own, c.clone()));
+                }
                 let fetch = p.net.client.fetch(req);
                 p.fetches.insert(request, fetch.canceller());
                 let Some(h) = self.hosts.get_mut(&host_id) else { return };
@@ -1622,7 +1732,7 @@ impl Processes {
                 let chan = h.chan.clone();
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
-                    broker::pump(fetch, chan, page, request, log);
+                    broker::pump(fetch, chan, page, request, csp, log);
                     inbox.push(HostMsg::FetchDone { host: host_id, page, request });
                 });
                 if spawned.is_err() {
@@ -1640,7 +1750,7 @@ impl Processes {
             B::WsSend { doc, socket, binary, data, .. } => self.sockets.send(page, doc, socket, binary, data.0),
             B::WsClose { doc, socket, code, reason, .. } => self.sockets.close(page, doc, socket, code, &reason),
             B::WsAbort { doc, socket, .. } => self.sockets.abort(page, doc, socket),
-            B::MediaOpen { player, url, cors, mime, .. } => {
+            B::MediaOpen { doc, player, url, cors, mime, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 use rsm_protocol::{CacheMode, Credentials, Destination, MediaCors, RedirectMode, ReferrerPolicy, RequestMode};
                 let (mode, credentials) = match cors {
@@ -1664,18 +1774,18 @@ impl Processes {
                 match req {
                     Ok(r) => {
                         let Some(h) = self.hosts.get(&host_id) else { return };
-                        self.media.open(host_id, page, player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, !p.net.incognito);
+                        self.media.open(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), p.net.client.clone(), r, mime, !p.net.incognito);
                     }
                     Err(broker::Reject::Policy(why)) => {
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
                         let event = rsm_protocol::MediaEvent::Error { code: 4, message: why.into() };
-                        let _ = self.send(host_id, ToRenderer::MediaEvent { page, player, event });
+                        let _ = self.send(host_id, ToRenderer::MediaEvent { page, doc, player, event });
                     }
                 }
             }
-            B::MediaOpenMse { player, .. } => {
+            B::MediaOpenMse { doc, player, .. } => {
                 let Some(h) = self.hosts.get(&host_id) else { return };
-                self.media.open_mse(host_id, page, player, h.process.clone(), h.chan.clone(), !p.net.incognito);
+                self.media.open_mse(host_id, (page, doc), player, h.process.clone(), h.chan.clone(), !p.net.incognito);
             }
             B::MediaMse { player, op, .. } => self.media.mse(page, player, op),
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),

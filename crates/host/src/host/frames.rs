@@ -91,7 +91,7 @@ pub(super) struct Node {
     /// Donde los muestra, segun su compositor.
     placements: Vec<FramePlacement>,
     /// Cabeceras `Content-Security-Policy` de su documento.
-    csp: Vec<String>,
+    pub(super) csp: Vec<String>,
     /// Ultimo cursor que pidio.
     cursor: Option<Cursor>,
     // --- Solo en la pagina de nivel superior ---
@@ -608,13 +608,15 @@ impl Processes {
                 // HTTPS primero tambien aqui: solo se vuelve a HTTP si la pestana ya es HTTP.
                 r.allow_http_fallback = self.pages.get(&top).and_then(|p| p.ctx.as_ref()).is_some_and(|c| c.url.scheme() == "http");
                 r.allow_local_network = false;
-                if let Some(m) = rsm_net::Method::parse(&method) {
-                    r.method = m;
-                }
-                if let Some(b) = body {
+                // Solo GET y POST con los tipos de un formulario: el renderer no elige otra cosa.
+                let Some((m, ct, b)) = broker::form_navigation(&method, content_type.as_deref(), body) else {
+                    return self.block_frame(id, url.as_str(), "metodo o tipo de la navegacion");
+                };
+                r.method = m;
+                if let Some(b) = b {
                     r.body = rsm_net::Body::from(b);
                 }
-                if let Some(ct) = &content_type {
+                if let Some(ct) = &ct {
                     r.headers.set("content-type", ct);
                 }
                 let log = self.cfg.net_log.as_ref().map(|l| {
@@ -702,11 +704,14 @@ impl Processes {
         let secure =
             ctx.origin.is_potentially_trustworthy() && self.pages.get(&top).and_then(|t| t.ctx.as_ref()).is_some_and(|c| c.origin.is_potentially_trustworthy());
         let base = if ctx.url.scheme() == "about" { parent_url.as_str().to_string() } else { String::new() };
+        let cross_before = self.cross_site(page);
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
             c.cancel();
         }
         p.fetches.clear();
+        let old_csp = p.tree.csp.clone();
+        p.retired = super::storage_access::retire(p, cross_before, old_csp);
         p.doc = doc;
         p.dialog_open = false;
         p.pending_edit = None;
