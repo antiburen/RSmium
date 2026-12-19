@@ -170,7 +170,7 @@ impl ReplacedContent for Shared {
         };
         match &*e.name.as_str() {
             "canvas" => Some(NaturalSize::fixed(dim("width", 300.0), dim("height", 150.0))),
-            "iframe" => Some(NaturalSize::control(300.0, 150.0, None)),
+            "iframe" | "frame" => Some(NaturalSize::control(300.0, 150.0, None)),
             "audio" => Some(NaturalSize::control(300.0, 54.0, None)),
             "video" if self.media.borrow().size(n).is_some() => self.media.borrow().size(n).map(|(w, h)| NaturalSize::fixed(w as f32, h as f32)),
             "video" => Some(self.node_image(n).and_then(|i| i.2).unwrap_or(NaturalSize::fixed(300.0, 150.0))),

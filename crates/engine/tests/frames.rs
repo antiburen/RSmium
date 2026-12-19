@@ -315,3 +315,70 @@ fn frames_without_scrollbars() {
         assert_eq!((wheel > 0.0, script.as_str()), (!no_scrollbars, "50"), "scrolling=no {no_scrollbars}");
     }
 }
+
+/// Un `<frameset>` reparte la ventana entre sus `<frame>` como una rejilla: `cols="18,82"` (sin
+/// `*`, en proporcion), `rows="100,*"` anidado, y el borde entre marcos (`border`).
+#[test]
+fn frameset_divides_the_window_between_its_frames() {
+    use rsm_engine::compose::Composer;
+    use rsm_gfx::IRect;
+    let place = |html: &str| {
+        let mut t = Test::scripted_composited();
+        open(&mut t, html);
+        let keys: Vec<u32> = t.host.frame_loads.iter().map(|f| f.0).collect();
+        let mut c = Composer::default();
+        c.commit(t.page.commit(&mut t.host).and_then(|c| c.frame).expect("fotograma"), None, std::time::Instant::now());
+        let rects: Vec<IRect> = keys.iter().map(|k| c.frames().iter().find(|f| f.key == *k).expect("marco colocado").rect).collect();
+        (t, rects)
+    };
+    let (mut t, rects) = place(
+        "<!DOCTYPE html><html><head><title>t</title></head>
+         <frameset cols='18,82' border=0><frame src='menu.html' name=menu>
+           <frameset rows='100,*'><frame src='arriba.html'><frame src='main.html' name=main></frameset>
+         </frameset><noframes><p>sin marcos</p></noframes></html>",
+    );
+    assert_eq!(rects, [IRect::new(0, 0, 144, 600), IRect::new(144, 0, 656, 100), IRect::new(144, 100, 656, 500)]);
+    let urls: Vec<&str> = (0..3).map(|i| frame_url(&t, i)).collect();
+    assert_eq!(urls, ["https://example.test/dir/menu.html", "https://example.test/dir/arriba.html", "https://example.test/dir/main.html"]);
+    // Son marcos para la ventana, con su nombre y su `load`; `<noframes>` no se ve.
+    assert_eq!(t.js("[length, frames[0] === document.querySelector('frame').contentWindow, document.querySelector('frame').contentWindow !== null, menu === frames[0], String(document.querySelector('frame'))].join()"), "3,true,true,true,[object HTMLFrameElement]");
+    assert_eq!(
+        t.js("const f = document.querySelector('frame'); f.noResize = true; [f.name, f.src, f.getAttribute('noresize'), f.contentDocument].join()"),
+        "menu,https://example.test/dir/menu.html,,"
+    );
+    t.js("window.cargas = []; for (const f of document.querySelectorAll('frame')) f.addEventListener('load', () => cargas.push(f.name || 'sin'));");
+    for k in t.host.frame_loads.iter().map(|f| f.0).collect::<Vec<_>>() {
+        t.page.frame_loaded(&mut t.host, k);
+    }
+    t.settle();
+    assert_eq!(t.js("cargas.join()"), "menu,sin,main");
+    // Un enlace con `target` lleva al marco por su nombre, como con un `<iframe>`.
+    let n = t.host.frame_navigations.len();
+    t.js("const a = document.createElement('a'); a.href = 'otra.html'; a.target = 'main'; document.body.append(a); a.click()");
+    let nav = t.host.frame_navigations.get(n).map(|(w, name, r)| (w.clone(), name.clone(), r.url.clone()));
+    let main = t.host.frame_loads[2].0;
+    assert!(
+        matches!(&nav, Some((w, name, url)) if url == "https://example.test/dir/otra.html" && (*w == Some(WindowRef::Child(main)) || name == "main")),
+        "{nav:?}"
+    );
+
+    // Sin `border`, 6 px entre marcos; los porcentajes y los `*` se reparten lo que queda.
+    let (_, rects) = place("<!DOCTYPE html><frameset rows='25%,*,2*'><frame><frame><frame></frameset>");
+    assert_eq!(rects, [IRect::new(0, 0, 800, 150), IRect::new(0, 156, 800, 146), IRect::new(0, 308, 800, 292)]);
+}
+
+/// Lo que un `<frame>` pide al anfitrion es lo mismo que pediria un `<iframe>` (asi pasa por las
+/// mismas politicas del navegador), salvo lo que un `<frame>` no tiene: `sandbox` y `srcdoc`.
+#[test]
+fn frame_asks_the_host_like_an_iframe() {
+    // En un documento normal `<frame>` no se crea (el analizador lo descarta); por DOM, si.
+    let mut t = Test::scripted();
+    open(&mut t, "<!DOCTYPE html><meta name=referrer content=origin><body>");
+    t.js("const f = document.createElement('frame'); for (const [k, v] of [['src', 'https://otro.test/x'], ['name', 'n'], ['sandbox', ''], ['srcdoc', '<p>no</p>'], ['referrerpolicy', 'no-referrer'], ['loading', 'lazy'], ['style', 'margin-top:5000px']]) f.setAttribute(k, v); document.body.append(f)");
+    assert_eq!(t.host.frame_loads.len(), 1);
+    let frame = format!("{:?}", t.host.frame_loads[0].1);
+    let mut plain = Test::scripted();
+    open(&mut plain, "<!DOCTYPE html><meta name=referrer content=origin><body><iframe src='https://otro.test/x' name=n referrerpolicy=no-referrer></iframe>");
+    assert_eq!(frame, format!("{:?}", plain.host.frame_loads[0].1), "frame frente a iframe sin sandbox ni srcdoc");
+    assert!(frame.contains("otro.test") && frame.contains("sandbox: None") && frame.contains("srcdoc: None"), "{frame}");
+}
