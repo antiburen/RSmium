@@ -965,7 +965,7 @@ impl Fetcher {
             security,
             content_length,
             referrer_policy: resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v)),
-            timing: self.rec.timing(resp.version, resp.from_cache),
+            timing: self.rec.timing(resp.version, resp.from_cache, matches!(response_type, ResponseType::Opaque | ResponseType::OpaqueRedirect)),
         }
     }
 

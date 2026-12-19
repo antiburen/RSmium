@@ -33,7 +33,9 @@ fn resource_timing_is_validated() {
         ResourceTiming { marks: vec![0, 0, 9, 2, 3, 4, 5, 0, 6, 0, 7], ..timing() },
         ResourceTiming { marks: vec![u32::MAX; 11], ..timing() },
         ResourceTiming { timing_allow_passed: false, ..timing() },
-        ResourceTiming { next_hop_protocol: "h2".into(), ..opaque },
+        ResourceTiming { next_hop_protocol: "h2".into(), ..opaque.clone() },
+        // Opaca no dice si vino de la cache.
+        ResourceTiming { from_cache: true, ..opaque },
     ] {
         assert!(msg(bad).validate().is_err());
     }

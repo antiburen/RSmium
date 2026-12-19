@@ -188,6 +188,24 @@ fn fetch_and_xhr_go_through_the_host() {
     assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
 }
 
+/// Resource Timing a traves del motor: las peticiones de `fetch()` y `XMLHttpRequest` tienen su
+/// entrada con los tiempos y tamanos que da el navegador; las que fallan, una opaca.
+#[test]
+fn fetch_and_xhr_have_resource_timing_entries() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/api/datos", "application/json", r#"{"n": 7}"#);
+    t.load("<!DOCTYPE html><script>
+        fetch('/api/datos').then(r => r.text()).then(() => { window.fin = (window.fin || 0) + 1; });
+        fetch('/api/no').catch(() => { window.fin = (window.fin || 0) + 1; });
+        var x = new XMLHttpRequest(); x.open('GET', '/api/datos'); x.onload = () => { window.enLoad = performance.getEntriesByName(x.responseURL || 'https://example.test/api/datos').length; window.fin = (window.fin || 0) + 1; }; x.send();</script>");
+    t.settle();
+    assert_eq!(t.js("fin"), "3");
+    assert_eq!(t.js("enLoad"), "2", "en `load` del XHR ya esta su entrada");
+    let r = t.js("performance.getEntriesByType('resource').map(e => [e.initiatorType, e.name.split('/').pop(), e.nextHopProtocol, e.transferSize, e.decodedBodySize, e.responseStatus, e.responseEnd >= e.responseStart && e.responseStart >= e.fetchStart && e.fetchStart >= e.startTime].join(' ')).sort().join('|')");
+    // La que fallo es opaca: sin `responseStart` (0) y sin tamanos.
+    assert_eq!(r, "fetch datos http/1.1 308 8 200 true|fetch no  0 0 0 false|xmlhttprequest datos http/1.1 308 8 200 true");
+}
+
 #[test]
 fn forms_validated_by_script() {
     let mut t = Test::scripted();

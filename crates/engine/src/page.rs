@@ -377,6 +377,20 @@ impl Page {
         }
     }
 
+    /// Tiempos de Resource Timing de una respuesta (para la linea de tiempo de la ventana).
+    pub fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming) {
+        if let Some(d) = &mut self.doc {
+            d.timing(id, move |w, sid| w.resource_timing(sid, &t));
+        }
+    }
+
+    /// Fin y tamanos del cuerpo de una respuesta (para la linea de tiempo de la ventana).
+    pub fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming) {
+        if let Some(d) = &mut self.doc {
+            d.timing(id, move |w, sid| w.body_timing(sid, &b));
+        }
+    }
+
     pub fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8]) {
         if let Some(d) = &mut self.doc {
             d.body(id, data);
@@ -1435,6 +1449,14 @@ impl Doc {
         self.buffers.clear();
         self.loading.clear();
         self.view.slots.iter_mut().for_each(|s| s.loading = false);
+    }
+
+    /// Pasa a la ventana los tiempos de una peticion suya (de los scripts), con su identificador.
+    pub(crate) fn timing(&mut self, id: RequestId, f: impl FnOnce(&mut rsm_webapi::Window, u64) + 'static) {
+        if let Some(Fetch::Script(sid, _, _)) = self.fetches.get(&id) {
+            let sid = *sid;
+            self.js(move |w| f(w, sid));
+        }
     }
 
     pub(crate) fn response(&mut self, _host: &mut dyn Host, id: RequestId, head: &ResponseHead) {

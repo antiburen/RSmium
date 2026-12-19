@@ -157,6 +157,7 @@ renderer::engine: PageEngine: fn memory_bytes(&self) -> usize
 renderer::engine: PageEngine: fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool)
 renderer::engine: PageEngine: fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)])
 renderer::engine: PageEngine: fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32)
+renderer::engine: PageEngine: fn resource_timing(&mut self, host: &mut dyn EngineHost, id: RequestId, timing: Option<&rsm_protocol::ResourceTiming>, body: Option<&rsm_protocol::BodyTiming>)
 renderer::engine: PageEngine: fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32)
 renderer::engine: PageEngine: fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext)
 renderer::engine: PageEngine: fn scrolled(&mut self, host: &mut dyn EngineHost, to: (f32, f32), serial: u32)

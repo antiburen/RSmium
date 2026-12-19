@@ -18,6 +18,7 @@ rsm-webapi-webgl.workspace = true
 rsm-webapi-idb.workspace = true
 rsm-webapi-media.workspace = true
 rsm-webapi-crypto.workspace = true
+rsm-webapi-perf.workspace = true
 
 [dev-dependencies]
 rsm-idb.workspace = true

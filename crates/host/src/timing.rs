@@ -11,7 +11,8 @@ pub fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming
         return p::ResourceTiming {
             marks: vec![0; p::limits::TIMING_MARKS],
             next_hop_protocol: String::new(),
-            from_cache: t.from_cache,
+            // Tampoco dice si vino de la cache (Fetch: seria un oraculo de visitas).
+            from_cache: false,
             timing_allow_passed: false,
         };
     }
@@ -52,6 +53,11 @@ mod tests {
         };
         let shown = resource_timing(&t, false);
         assert_eq!(shown.marks, vec![0, 0, 10, 10, 20, 20, 30, 0, 30, 0, 90]);
+        // De la cache pero retenida (ORB) o sin TAO: el estado de la cache no sale.
+        let cached = rsm_net::Timing { from_cache: true, ..t.clone() };
+        assert!(resource_timing(&cached, false).from_cache);
+        assert!(!resource_timing(&cached, true).from_cache);
+        assert!(!resource_timing(&rsm_net::Timing { timing_allow_passed: false, ..cached }, false).from_cache);
         let blocked = resource_timing(&t, true);
         assert!(!blocked.timing_allow_passed && blocked.marks.iter().all(|m| *m == 0) && blocked.next_hop_protocol.is_empty());
         let no_tao = resource_timing(&rsm_net::Timing { timing_allow_passed: false, ..t }, false);

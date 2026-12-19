@@ -289,7 +289,7 @@ fn check_timing(t: &ResourceTiming) -> Result<(), DecodeError> {
     check(t.marks.len() == limits::TIMING_MARKS, "marcas de tiempo")?;
     check(t.marks.iter().all(|m| *m <= limits::MAX_TIMING), "tiempo")?;
     // Opaca: todo a 0. Si no, de fetchStart a responseStart sin retroceder.
-    check(t.timing_allow_passed || (t.marks.iter().all(|m| *m == 0) && t.next_hop_protocol.is_empty()), "tiempos opacos")?;
+    check(t.timing_allow_passed || (t.marks.iter().all(|m| *m == 0) && t.next_hop_protocol.is_empty() && !t.from_cache), "tiempos opacos")?;
     let seq = [2, 3, 4, 5, 6, 8, 10].map(|i| t.marks[i]);
     check(seq.windows(2).all(|w| w[0] <= w[1]), "orden de los tiempos")?;
     max_len(&t.next_hop_protocol, 16, "protocolo")

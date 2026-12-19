@@ -242,7 +242,7 @@ pub fn to_i64(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<i64> {
 pub fn to_bool(rt: &Runtime, v: Value) -> bool {
     rt.to_boolean(v)
 }
-pub(crate) fn is_callable(rt: &Runtime, v: Value) -> bool {
+pub fn is_callable(rt: &Runtime, v: Value) -> bool {
     rt.type_of(v) == ValueType::Function
 }
 /// Lee un miembro de un diccionario (puede ejecutar getters del script).
@@ -258,11 +258,11 @@ pub fn dict_bool(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str, default: bo
     let v = dict_get(cx, rt, dict, name)?;
     Ok(if v.is_undefined() { default } else { rt.to_boolean(v) })
 }
-pub(crate) fn dict_str(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str) -> Res<Option<String>> {
+pub fn dict_str(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str) -> Res<Option<String>> {
     let v = dict_get(cx, rt, dict, name)?;
     opt_str(cx, rt, v)
 }
-pub(crate) fn dict_num(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str) -> Res<Option<f64>> {
+pub fn dict_num(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str) -> Res<Option<f64>> {
     let v = dict_get(cx, rt, dict, name)?;
     if v.is_undefined() { Ok(None) } else { to_num(cx, rt, v).map(Some) }
 }

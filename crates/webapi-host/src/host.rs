@@ -355,6 +355,28 @@ pub struct ResponseHead {
     pub redirected: bool,
 }
 
+/// Tiempos de Resource Timing de una respuesta, como los da el navegador (ya opacos si no paso
+/// `Timing-Allow-Origin`): milisegundos desde que empezo la peticion, sin acotar (la linea de
+/// tiempo los ancla a su reloj y los acota). `marks`, en el orden de la interfaz: redirectStart,
+/// redirectEnd, fetchStart, domainLookupStart, domainLookupEnd, connectStart, connectEnd,
+/// secureConnectionStart, requestStart, firstInterimResponseStart, responseStart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResourceTiming {
+    pub marks: Vec<f64>,
+    pub next_hop_protocol: String,
+    pub from_cache: bool,
+    pub timing_allow_passed: bool,
+}
+
+/// Fin del cuerpo (ms desde que empezo la peticion) y sus tamanos.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BodyTiming {
+    pub response_end: f64,
+    pub transfer_size: u64,
+    pub encoded_body_size: u64,
+    pub decoded_body_size: u64,
+}
+
 /// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador
 /// la resuelve contra el arbol que solo el conoce.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

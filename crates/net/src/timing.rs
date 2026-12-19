@@ -36,7 +36,9 @@ pub struct Timing {
     pub response_start: u64,
     /// `http/1.1` o `h2`; vacio sin red o si no pasa `Timing-Allow-Origin`.
     pub next_hop_protocol: String,
-    /// Servida de la cache sin ir a la red.
+    /// Servida de la cache sin ir a la red. Siempre falso si la respuesta es opaca o no paso
+    /// `Timing-Allow-Origin`: el estado de la cache de otro sitio no se cuenta (Fetch), o seria un
+    /// oraculo de visitas.
     pub from_cache: bool,
     /// Paso `Timing-Allow-Origin` (o no hacia falta) en todos los saltos.
     pub timing_allow_passed: bool,
@@ -178,12 +180,14 @@ impl Recorder {
         t.saturating_duration_since(self.start).as_micros().min(u64::MAX as u128) as u64
     }
 
-    /// Tiempos de la respuesta final. Sin `Timing-Allow-Origin`, opacos.
-    pub(crate) fn timing(&self, version: HttpVersion, from_cache: bool) -> Timing {
+    /// Tiempos de la respuesta final. Sin `Timing-Allow-Origin`, opacos; si la respuesta es
+    /// opaca, sin el estado de la cache.
+    pub(crate) fn timing(&self, version: HttpVersion, from_cache: bool, opaque: bool) -> Timing {
         let fetch_start = self.us(self.hop_start.get());
         if self.failed.get() {
-            return Timing { from_cache, ..Timing::default() };
+            return Timing::default();
         }
+        let from_cache = from_cache && !opaque;
         // Sin DNS ni conexion propia (conexion reutilizada, cache): valen fetchStart.
         let (dns_start, dns_end) = self.dns.get().map_or((fetch_start, fetch_start), |(a, b)| (self.us(a), self.us(b)));
         let (connect_start, connect_end) = self.connect.get().map_or((dns_end, dns_end), |(a, b)| (self.us(a), self.us(b)));
@@ -248,12 +252,12 @@ mod tests {
         // Mismo origen: no hace falta.
         let r = Recorder::new();
         r.check(o, &h(&[]), false, true);
-        assert!(r.timing(HttpVersion::Http11, false).timing_allow_passed);
+        assert!(r.timing(HttpVersion::Http11, false, false).timing_allow_passed);
         // Otro origen sin cabecera: opaco, y ya no se recupera aunque el salto siguiente la traiga.
         let r = Recorder::new();
         r.check(o, &h(&[]), false, false);
         r.check(o, &h(&["*"]), false, false);
-        let t = r.timing(HttpVersion::Http2, false);
+        let t = r.timing(HttpVersion::Http2, false, false);
         assert!(!t.timing_allow_passed);
         assert_eq!(t.next_hop_protocol, "");
         assert_eq!(t.marks(), [0; MARKS]);
@@ -261,16 +265,26 @@ mod tests {
         for (v, pass) in [("*", true), ("https://b.example, https://a.example", true), ("https://b.example", false), ("null", false)] {
             let r = Recorder::new();
             r.check(o, &h(&[v]), false, false);
-            assert_eq!(r.timing(HttpVersion::Http11, false).timing_allow_passed, pass, "{v}");
+            assert_eq!(r.timing(HttpVersion::Http11, false, false).timing_allow_passed, pass, "{v}");
         }
         // Navegacion a otro origen (un marco): mismo trato aunque el salto sea "basico".
         let r = Recorder::new();
         r.check(o, &h(&[]), true, true);
-        assert!(!r.timing(HttpVersion::Http11, false).timing_allow_passed);
+        assert!(!r.timing(HttpVersion::Http11, false, false).timing_allow_passed);
         // Sin origen (la pide el navegador): siempre.
         let r = Recorder::new();
         r.check(None, &h(&[]), true, false);
-        assert!(r.timing(HttpVersion::Http11, false).timing_allow_passed);
+        assert!(r.timing(HttpVersion::Http11, false, false).timing_allow_passed);
+    }
+
+    /// Regresion: el estado de la cache salia aunque la respuesta fuera opaca o no pasara TAO.
+    #[test]
+    fn cache_state_is_hidden_when_opaque() {
+        let r = Recorder::new();
+        assert!(r.timing(HttpVersion::None, true, false).from_cache);
+        assert!(!r.timing(HttpVersion::None, true, true).from_cache, "opaca");
+        r.check(Some("https://a.example"), &h(&[]), false, false);
+        assert!(!r.timing(HttpVersion::None, true, false).from_cache, "sin TAO");
     }
 
     #[test]
@@ -297,7 +311,7 @@ mod tests {
         r.connected(s);
         r.request_start();
         r.response_start();
-        let m = r.timing(HttpVersion::Http11, false).marks();
+        let m = r.timing(HttpVersion::Http11, false, false).marks();
         // fetchStart..responseStart sin bajar (salvo secureConnectionStart y la intermedia, 0).
         let seq = [m[2], m[3], m[4], m[5], m[6], m[8], m[10]];
         assert!(seq.windows(2).all(|w| w[0] <= w[1]), "{m:?}");
