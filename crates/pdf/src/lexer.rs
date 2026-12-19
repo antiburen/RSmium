@@ -179,7 +179,9 @@ impl<'a> Lexer<'a> {
                 Token::Keyword(&self.data[start..self.pos])
             }
             _ => {
-                while self.pos < self.data.len() && is_regular(self.data[self.pos]) {
+                // Una palabra clave o un numero no pasa de `max_token_bytes`: lo que sigue es otro token.
+                let end = self.pos.saturating_add(self.max_token.max(1)).min(self.data.len());
+                while self.pos < end && is_regular(self.data[self.pos]) {
                     self.pos += 1;
                 }
                 let run = &self.data[start..self.pos];

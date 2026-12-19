@@ -16,7 +16,7 @@ Diseño:
 Fases:
 - F0, hecha: crate, capas y `prohibido`, `Limits` y `Budget`, léxico, escritor de PDF de prueba, fuzz por
   mutación y suite `pdfjs`.
-- F1, hecha (pendiente de su revisión de seguridad): objetos y objetos indirectos; xref clásica, streams de
+- F1, hecha y revisada (hallazgos de la revisión corregidos, cada uno con su prueba en `tests/limites.rs`): objetos y objetos indirectos; xref clásica, streams de
   xref, híbridos y cadena `/Prev` (la sección más nueva gana); reparación recorriendo el archivo (sin tabla,
   posiciones falsas, `/Root` que no es el catálogo) y búsqueda del objeto en la tabla reconstruida cuando la
   original miente; object streams; filtros Flate, LZW, ASCIIHex, ASCII85, RunLength y Brotli (ISO/TS 32001)
@@ -25,11 +25,17 @@ Fases:
   con herencia y ciclos. Medido con el corpus de pdf.js (1 132 PDF): abren 1 120 (los 10 que faltan piden
   contraseña de verdad, más 2 dañados a propósito), dan páginas 1 115 y decodifican todos sus contenidos
   1 114; los 5 cifrados de contraseña conocida abren con ella (RC4 R3, R4 y AES-256 R6).
+  Profundidad común de carga y resolución para todo el documento, parámetros de filtro resueltos un solo
+  nivel, el diccionario de un object stream no depende de objetos comprimidos, los fallos de carga se
+  recuerdan, los recursos heredados se comparten entre páginas y la memoria de los objetos analizados se cobra
+  al presupuesto.
 - F2: pintura (trazados, color, imágenes, Form XObjects, sombreados, transparencia básica, fuentes estándar,
   TrueType y CFF, apariencias de anotaciones). Revisión de seguridad al final.
 - F3: integración (tipo MIME, proceso, visor, zoom, desplazamiento, descarga, marcos y `<embed>`, ajuste);
   aquí se anuncian los plugins.
 - F4: Type1, Type0/CID y CMaps, ToUnicode, búsqueda, selección, copia y enlaces.
+  Apuntado para F4: con cifrado parcial (`/Identity` en `/StmF` o `/StrF`, `/StrF` distinto de `/StmF`,
+  ataques tipo PDFex), lo que llega sin cifrar no podrá disparar enlaces, formularios ni envíos.
 - F5: impresión (diálogo del sistema) e índice. Revisión de seguridad al final.
 
 No soportado o pendiente:

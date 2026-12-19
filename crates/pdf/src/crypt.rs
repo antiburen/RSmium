@@ -249,14 +249,23 @@ fn legacy_key(enc: &Dict, id0: &[u8], pw: &[u8], r: i64, len: usize, em: bool) -
 }
 
 /// Algoritmo 2.B (revision 6) o SHA-256 simple (revision 5).
+/// Rondas como maximo del hash de la revision 6: la norma no pone tope (acaba en la practica
+/// tras unas 64), pero unos datos manipulados no deben alargar el bucle.
+const MAX_R6_ROUNDS: u32 = 2048;
+
 fn hash_r6(pw: &[u8], salt: &[u8], udata: &[u8], r: i64) -> Result<Vec<u8>, Error> {
+    hash_r6_capped(pw, salt, udata, r, MAX_R6_ROUNDS).map(|(k, _)| k)
+}
+
+/// [`hash_r6`] con `max_rounds` rondas como mucho; devuelve tambien las hechas.
+fn hash_r6_capped(pw: &[u8], salt: &[u8], udata: &[u8], r: i64, max_rounds: u32) -> Result<(Vec<u8>, u32), Error> {
     let mut input = Vec::with_capacity(pw.len() + salt.len() + udata.len());
     input.extend_from_slice(pw);
     input.extend_from_slice(salt);
     input.extend_from_slice(udata);
     let mut k = hash(HashAlg::Sha256, &input).map_err(crypto_err)?;
     if r == 5 {
-        return Ok(k);
+        return Ok((k, 0));
     }
     let mut round = 0u32;
     loop {
@@ -275,14 +284,13 @@ fn hash_r6(pw: &[u8], salt: &[u8], udata: &[u8], r: i64) -> Result<Vec<u8>, Erro
         };
         k = hash(alg, &e).map_err(crypto_err)?;
         round += 1;
-        // Al menos 64 rondas; termina cuando el ultimo byte de E no supera ronda - 32. El tope
-        // evita un bucle largo con datos manipulados (la norma no lo necesita: acaba en la practica).
-        if (round >= 64 && (*e.last().unwrap_or(&0) as u32) <= round - 32) || round >= 2048 {
+        // Al menos 64 rondas; termina cuando el ultimo byte de E no supera ronda - 32.
+        if (round >= 64 && (*e.last().unwrap_or(&0) as u32) <= round - 32) || round >= max_rounds {
             break;
         }
     }
     k.truncate(32);
-    Ok(k)
+    Ok((k, round))
 }
 
 /// Revisiones 5 y 6 (algoritmo 2.A): contrasena de usuario o de propietario, en UTF-8 y cortada a
@@ -314,6 +322,15 @@ fn aes256_key(enc: &Dict, pw: &[u8], r: i64) -> Result<Vec<u8>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hash_r6_rounds_are_capped() {
+        // Sin tope el bucle hace al menos 64 rondas; con tope 3 se para ahi.
+        let (_, free) = hash_r6_capped(b"x", b"saltsalt", &[], 6, MAX_R6_ROUNDS).unwrap();
+        assert!((64..=MAX_R6_ROUNDS).contains(&free));
+        let (_, capped) = hash_r6_capped(b"x", b"saltsalt", &[], 6, 3).unwrap();
+        assert_eq!(capped, 3);
+    }
 
     #[test]
     fn padding_follows_the_specification() {

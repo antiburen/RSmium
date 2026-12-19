@@ -1,0 +1,363 @@
+//! Imagenes (ISO 32000-1, 8.9 y 11.6.5): XObjects de imagen e imagenes en linea a RGBA, con
+//! `/Decode`, mascaras de bits (`/ImageMask`), mascaras por color y por imagen (`/Mask`) y mascaras
+//! suaves (`/SMask`). DCT va por `rsm-image`; JPX, JBIG2 y CCITT no estan en v1 y se pintan como
+//! un hueco gris.
+//!
+//! Las dimensiones se comprueban contra `Limits::max_image_pixels` antes de reservar nada, y una
+//! imagen mas grande que [`MAX_OUTPUT_PIXELS`] se reduce al convertirla. Datos cortos dan ceros
+//! (como los lectores reales), nunca un panico.
+
+use crate::Error;
+use crate::color::ColorSpace;
+use crate::document::Document;
+use crate::filters::{Decoded, ImageCodec};
+use crate::function::BitReader;
+use crate::object::{Dict, Object};
+
+/// Pixeles de la imagen que se entrega al pintor; por encima se reduce por un factor entero.
+pub const MAX_OUTPUT_PIXELS: u64 = 1 << 24;
+/// Lado maximo de una imagen (lo que acepta `rsm-gfx`).
+pub const MAX_SIDE: u32 = 32768;
+
+/// Imagen RGBA8 sin premultiplicar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raster {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Por que no se pudo pintar una imagen y se pinta un hueco.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// Codec fuera de v1 (JPX, JBIG2, CCITT).
+    Codec,
+}
+
+/// Dimensiones validadas de una imagen.
+fn dims(d: &Dict, doc: &Document) -> Result<(u32, u32), Error> {
+    let w = d.int("Width").unwrap_or(0);
+    let h = d.int("Height").unwrap_or(0);
+    if w <= 0 || h <= 0 || w > MAX_SIDE as i64 * 16 || h > MAX_SIDE as i64 * 16 {
+        return Err(Error::Syntax("dimensiones de imagen", 0));
+    }
+    if (w as u64).saturating_mul(h as u64) > doc.limits().max_image_pixels {
+        return Err(Error::Limit("pixeles de una imagen"));
+    }
+    Ok((w as u32, h as u32))
+}
+
+/// Factor de reduccion para no pasar de [`MAX_OUTPUT_PIXELS`] ni de [`MAX_SIDE`].
+fn reduction(w: u32, h: u32) -> u32 {
+    let mut f = 1u32;
+    while (w.div_ceil(f) as u64 * h.div_ceil(f) as u64) > MAX_OUTPUT_PIXELS || w.div_ceil(f) > MAX_SIDE || h.div_ceil(f) > MAX_SIDE {
+        f += 1;
+    }
+    f
+}
+
+/// Diccionario de imagen con los valores que importan resueltos.
+fn resolved(doc: &Document, d: &Dict) -> Result<Dict, Error> {
+    let mut out = Dict::default();
+    for (k, v) in &d.0 {
+        let v = match k.as_slice() {
+            // Se resuelven al usarse (pueden ser streams grandes).
+            b"SMask" | b"Mask" | b"ColorSpace" | b"CS" => v.clone(),
+            _ => doc.resolve(v)?,
+        };
+        out.0.push((k.clone(), v));
+    }
+    Ok(out)
+}
+
+/// Decodifica una imagen. `fill` es el color (RGBA 0..1) de las mascaras de bits.
+pub fn decode(doc: &Document, dict: &Dict, data: Decoded, res: Option<&Dict>, fill: [f32; 4]) -> Result<Result<Raster, Missing>, Error> {
+    let d = resolved(doc, dict)?;
+    let (w, h) = dims(&d, doc)?;
+    let is_mask = d.get("ImageMask").and_then(Object::as_bool).unwrap_or(false);
+    let decode_arr: Option<Vec<f64>> = d.get("Decode").and_then(Object::as_array).map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect());
+    if let Some((codec, _)) = &data.image
+        && *codec != ImageCodec::Dct
+    {
+        return Ok(Err(Missing::Codec));
+    }
+    let f = reduction(w, h);
+    let (ow, oh) = (w.div_ceil(f), h.div_ceil(f));
+    doc.budget().steps((ow as u64 * oh as u64) / 16)?;
+    let mut out = if is_mask {
+        let inverted = decode_arr.as_ref().is_some_and(|a| a.first() == Some(&1.0));
+        let bits = stencil(&data.data, w, h, f);
+        let c = fill.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let mut rgba = vec![0u8; bits.len() * 4];
+        for (i, &b) in bits.iter().enumerate() {
+            // Muestra 0 pinta (con Decode por defecto).
+            if (b == 0) != inverted {
+                rgba[i * 4..i * 4 + 4].copy_from_slice(&c);
+            }
+        }
+        Raster { width: ow, height: oh, rgba }
+    } else {
+        let cs_obj = d.get("ColorSpace").cloned();
+        let cs = match &cs_obj {
+            Some(o) => ColorSpace::parse(doc, o, res)?,
+            // Sin espacio: solo valido en JPX; DCT trae el suyo.
+            None => ColorSpace::Gray,
+        };
+        if let Some((ImageCodec::Dct, _)) = &data.image {
+            let mut r = jpeg(&data.data, f)?;
+            if cs.ncomps() == 1 && decode_arr.as_ref().is_some_and(|a| a.first() == Some(&1.0)) {
+                for p in r.rgba.as_chunks_mut::<4>().0 {
+                    p[0] = 255 - p[0];
+                    p[1] = 255 - p[1];
+                    p[2] = 255 - p[2];
+                }
+            }
+            r
+        } else {
+            let bpc = d.int("BitsPerComponent").unwrap_or(8);
+            if !matches!(bpc, 1 | 2 | 4 | 8 | 16) {
+                return Err(Error::Syntax("/BitsPerComponent", 0));
+            }
+            let bpc = bpc as u32;
+            let decode = decode_arr.filter(|a| a.len() >= 2 * cs.ncomps()).unwrap_or_else(|| cs.default_decode(bpc));
+            let mut r = samples(doc, &data.data, w, h, f, bpc, &cs, &decode)?;
+            // Mascara por color: muestras crudas dentro de los rangos -> transparente.
+            if let Some(Object::Array(ranges)) = d.get("Mask").map(|m| doc.resolve(m)).transpose()? {
+                color_key(&mut r, &data.data, w, h, f, bpc, cs.ncomps(), &ranges);
+            }
+            r
+        }
+    };
+    if !is_mask {
+        // `/SMask` manda sobre `/Mask`.
+        if let Some(sm) = d.get("SMask") {
+            let sm = doc.resolve(sm)?;
+            if let Some(s) = sm.as_stream()
+                && let Some(a) = alpha_of(doc, &s.dict, doc.stream_data(s)?, ow, oh, false)?
+            {
+                apply_alpha(&mut out, &a);
+            }
+        } else if let Some(m) = d.get("Mask") {
+            let m = doc.resolve(m)?;
+            if let Some(s) = m.as_stream()
+                && let Some(a) = alpha_of(doc, &s.dict, doc.stream_data(s)?, ow, oh, true)?
+            {
+                apply_alpha(&mut out, &a);
+            }
+        }
+    }
+    Ok(Ok(out))
+}
+
+fn apply_alpha(r: &mut Raster, a: &[u8]) {
+    for (p, &v) in r.rgba.as_chunks_mut::<4>().0.iter_mut().zip(a) {
+        p[3] = ((p[3] as u32 * v as u32 + 127) / 255) as u8;
+    }
+}
+
+/// Alfa de una mascara (suave, o de bits si `stencil`) reescalada a `ow` x `oh`.
+fn alpha_of(doc: &Document, dict: &Dict, data: Decoded, ow: u32, oh: u32, is_stencil: bool) -> Result<Option<Vec<u8>>, Error> {
+    let d = resolved(doc, dict)?;
+    let (w, h) = dims(&d, doc)?;
+    let decode: Option<Vec<f64>> = d.get("Decode").and_then(Object::as_array).map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect());
+    let f = reduction(w, h);
+    let (mw, mh) = (w.div_ceil(f), h.div_ceil(f));
+    let gray: Vec<u8> = if is_stencil {
+        let inverted = decode.as_ref().is_some_and(|a| a.first() == Some(&1.0));
+        // En `/Mask` de stream, la muestra 1 enmascara (no pinta) salvo Decode invertido.
+        stencil(&data.data, w, h, f).into_iter().map(|b| if (b == 0) != inverted { 255 } else { 0 }).collect()
+    } else {
+        let r = match &data.image {
+            Some((ImageCodec::Dct, _)) => jpeg(&data.data, f)?,
+            Some(_) => return Ok(None),
+            None => {
+                let bpc = d.int("BitsPerComponent").unwrap_or(8);
+                if !matches!(bpc, 1 | 2 | 4 | 8 | 16) {
+                    return Ok(None);
+                }
+                let dec = decode.filter(|a| a.len() >= 2).unwrap_or_else(|| vec![0.0, 1.0]);
+                samples(doc, &data.data, w, h, f, bpc as u32, &ColorSpace::Gray, &dec)?
+            }
+        };
+        r.rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect()
+    };
+    // Vecino mas cercano a las dimensiones de la imagen.
+    let mut out = vec![255u8; ow as usize * oh as usize];
+    for y in 0..oh as usize {
+        let sy = (y * mh as usize / oh as usize).min(mh as usize - 1);
+        for x in 0..ow as usize {
+            let sx = (x * mw as usize / ow as usize).min(mw as usize - 1);
+            out[y * ow as usize + x] = gray.get(sy * mw as usize + sx).copied().unwrap_or(255);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Bits de una mascara de 1 bit, reducida por `f` (se toma la muestra de arriba a la izquierda).
+fn stencil(data: &[u8], w: u32, h: u32, f: u32) -> Vec<u8> {
+    let (w, h, f) = (w as usize, h as usize, f as usize);
+    let row = w.div_ceil(8);
+    let (ow, oh) = (w.div_ceil(f), h.div_ceil(f));
+    let mut out = Vec::with_capacity(ow * oh);
+    for oy in 0..oh {
+        let y = oy * f;
+        for ox in 0..ow {
+            let x = ox * f;
+            let byte = data.get(y * row + x / 8).copied().unwrap_or(0);
+            out.push((byte >> (7 - x % 8)) & 1);
+        }
+    }
+    out
+}
+
+/// JPEG por `rsm-image`, reducido si hace falta.
+fn jpeg(data: &[u8], f: u32) -> Result<Raster, Error> {
+    let limits = rsm_image::Limits { max_pixels: MAX_OUTPUT_PIXELS * 64, max_bytes: 1 << 30, max_dimension: MAX_SIDE * 16 };
+    let denom = match f {
+        1 => 1,
+        2 => 2,
+        3 | 4 => 4,
+        _ => 8,
+    };
+    let img = rsm_image::decode_scaled(data, &limits, denom).map_err(|_| Error::Syntax("JPEG", 0))?;
+    let (w, h) = (img.width, img.height);
+    if w == 0 || h == 0 {
+        return Err(Error::Syntax("JPEG", 0));
+    }
+    // Si aun excede (factor > 8), se reduce por muestreo.
+    let g = reduction(w, h);
+    if g == 1 {
+        return Ok(Raster { width: w, height: h, rgba: img.rgba });
+    }
+    let (ow, oh) = (w.div_ceil(g), h.div_ceil(g));
+    let mut rgba = Vec::with_capacity(ow as usize * oh as usize * 4);
+    for y in 0..oh {
+        for x in 0..ow {
+            let i = ((y * g) as usize * w as usize + (x * g) as usize) * 4;
+            rgba.extend_from_slice(img.rgba.get(i..i + 4).unwrap_or(&[0, 0, 0, 255]));
+        }
+    }
+    Ok(Raster { width: ow, height: oh, rgba })
+}
+
+/// Muestras crudas a RGBA, con `/Decode` y el espacio de color, reducidas por `f`.
+#[allow(clippy::too_many_arguments)]
+fn samples(doc: &Document, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, cs: &ColorSpace, decode: &[f64]) -> Result<Raster, Error> {
+    let n = cs.ncomps();
+    if n == 0 {
+        return Err(Error::Syntax("imagen con espacio Pattern", 0));
+    }
+    let (wu, hu, fu) = (w as usize, h as usize, f as usize);
+    let (ow, oh) = (wu.div_ceil(fu), hu.div_ceil(fu));
+    let row_bits = wu * n * bpc as usize;
+    let row_bytes = row_bits.div_ceil(8);
+    let max = ((1u64 << bpc) - 1) as f64;
+    let mut rgba = vec![255u8; ow * oh * 4];
+    let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let dmap = |k: usize, raw: u32| -> f64 { decode[2 * k] + raw as f64 * (decode[2 * k + 1] - decode[2 * k]) / max };
+    // Tabla por valor crudo cuando el espacio tiene un componente y pocos bits.
+    let lut: Option<Vec<[u8; 3]>> = (n == 1 && bpc <= 8).then(|| (0..=max as u32).map(|v| cs.to_rgb(&[dmap(0, v)]).map(to8)).collect());
+    let fast = matches!(cs, ColorSpace::Rgb | ColorSpace::Cmyk) && bpc == 8 && decode.chunks(2).take(n).all(|p| p == [0.0, 1.0]);
+    // Cache de colores de espacios caros (DeviceN, Lab) por valor crudo.
+    let mut cache: std::collections::HashMap<[u32; 4], [u8; 3]> = std::collections::HashMap::new();
+    let mut comps = vec![0f64; n];
+    let mut raw = vec![0u32; n];
+    for oy in 0..oh {
+        let y = oy * fu;
+        let line = data.get(y * row_bytes..).unwrap_or(&[]);
+        for ox in 0..ow {
+            let x = ox * fu;
+            let o = (oy * ow + ox) * 4;
+            let px: [u8; 3] = if fast {
+                let i = x * n;
+                let g = |k: usize| line.get(i + k).copied().unwrap_or(0);
+                match cs {
+                    ColorSpace::Rgb => [g(0), g(1), g(2)],
+                    _ => {
+                        let k = 255 - g(3) as u32;
+                        let c = |v: u8| ((255 - v as u32) * k / 255) as u8;
+                        [c(g(0)), c(g(1)), c(g(2))]
+                    }
+                }
+            } else {
+                let mut br = BitReader { data: line, pos: x * n * bpc as usize };
+                for r in raw.iter_mut() {
+                    *r = if bpc == 16 { br.read(16) >> 8 } else { br.read(bpc) };
+                }
+                if let Some(l) = &lut {
+                    l[raw[0] as usize]
+                } else {
+                    let key = [raw[0], raw.get(1).copied().unwrap_or(0), raw.get(2).copied().unwrap_or(0), raw.get(3).copied().unwrap_or(0)];
+                    let cacheable = n <= 4;
+                    if let Some(c) = cacheable.then(|| cache.get(&key)).flatten() {
+                        *c
+                    } else {
+                        let m = if bpc == 16 { 255.0 } else { max };
+                        for k in 0..n {
+                            comps[k] = decode[2 * k] + raw[k] as f64 * (decode[2 * k + 1] - decode[2 * k]) / m;
+                        }
+                        let c = cs.to_rgb(&comps).map(to8);
+                        if cacheable && cache.len() < 65536 {
+                            cache.insert(key, c);
+                        } else {
+                            doc.budget().steps(8)?;
+                        }
+                        c
+                    }
+                }
+            };
+            rgba[o..o + 3].copy_from_slice(&px);
+        }
+    }
+    Ok(Raster { width: ow as u32, height: oh as u32, rgba })
+}
+
+/// `/Mask` como array de rangos de muestras crudas.
+#[allow(clippy::too_many_arguments)]
+fn color_key(r: &mut Raster, data: &[u8], w: u32, h: u32, f: u32, bpc: u32, n: usize, ranges: &[Object]) {
+    if ranges.len() < 2 * n || bpc > 16 {
+        return;
+    }
+    let rg: Vec<i64> = ranges.iter().map(|o| o.as_int().unwrap_or(-1)).collect();
+    let (wu, fu) = (w as usize, f as usize);
+    let row_bytes = (wu * n * bpc as usize).div_ceil(8);
+    let (ow, oh) = (r.width as usize, r.height as usize);
+    let _ = h;
+    for oy in 0..oh {
+        let line = data.get(oy * fu * row_bytes..).unwrap_or(&[]);
+        for ox in 0..ow {
+            let mut br = BitReader { data: line, pos: ox * fu * n * bpc as usize };
+            let inside = (0..n).all(|k| {
+                let v = br.read(bpc) as i64;
+                v >= rg[2 * k] && v <= rg[2 * k + 1]
+            });
+            if inside {
+                r.rgba[(oy * ow + ox) * 4 + 3] = 0;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduction_keeps_images_bounded() {
+        assert_eq!(reduction(100, 100), 1);
+        assert_eq!(reduction(4096, 4096), 1);
+        assert_eq!(reduction(4097, 4096), 2);
+        assert_eq!(reduction(100_000, 10), 4);
+        let f = reduction(1 << 19, 1 << 19);
+        assert!((1u64 << 19).div_ceil(f as u64).pow(2) <= MAX_OUTPUT_PIXELS);
+    }
+
+    #[test]
+    fn stencil_bits() {
+        // 3x2, 1 bit: filas de un byte.
+        let bits = stencil(&[0b1010_0000, 0b0100_0000], 3, 2, 1);
+        assert_eq!(bits, vec![1, 0, 1, 0, 1, 0]);
+        // Datos cortos: ceros.
+        assert_eq!(stencil(&[], 2, 1, 1), vec![0, 0]);
+    }
+}

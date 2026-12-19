@@ -351,14 +351,16 @@ fn predict(data: Vec<u8>, parms: &Dict, max: usize) -> Result<Vec<u8>, Error> {
         }
         10..=15 => {
             let mut out = Vec::with_capacity(data.len().min(max));
-            let mut prev = vec![0u8; row];
-            let mut cur = vec![0u8; row];
+            // Filas del tamano declarado, pero nunca mas de lo que hay: una fila enorme con pocos
+            // datos no reserva ni recorre lo declarado.
+            let width = row.min(data.len());
+            let mut prev = vec![0u8; width];
+            let mut cur = vec![0u8; width];
             for line in data.chunks(row + 1) {
                 let kind = line[0];
                 let src = &line[1..];
                 cur[..src.len()].copy_from_slice(src);
-                cur[src.len()..].fill(0);
-                for i in 0..row {
+                for i in 0..src.len() {
                     let a = if i >= bpp { cur[i - bpp] } else { 0 };
                     let b = prev[i];
                     let c = if i >= bpp { prev[i - bpp] } else { 0 };

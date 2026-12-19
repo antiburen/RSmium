@@ -5,6 +5,15 @@ Budget:: fn for_document(limits: &Limits) -> Budget
 Budget:: fn new(limits: &Limits, max_steps: u64) -> Budget
 Budget:: fn steps(&mut self, n: u64) -> Result<(), Error>
 Budget:: fn steps_total(&self) -> u64
+CffInfo:: fn glyph(&self, name: &[u8]) -> Option<u16>
+ColorSpace:: fn default_decode(&self, bpc: u32) -> Vec<f64>
+ColorSpace:: fn initial(&self) -> Vec<f64>
+ColorSpace:: fn ncomps(&self) -> usize
+ColorSpace:: fn paints_nothing(&self) -> bool
+ColorSpace:: fn parse(doc: &Document, o: &Object, res: Option<&Dict>) -> Result<ColorSpace, Error>
+ColorSpace:: fn to_rgb(&self, c: &[f64]) -> [f32; 3]
+Content:: fn new(data: &'a [u8], doc: &Document) -> Content<'a>
+Content:: fn next(&mut self, doc: &Document) -> Result<Option<Op<'a>>, Error>
 Dict:: fn contains(&self, key: &str) -> bool
 Dict:: fn get(&self, key: &str) -> Option<&Object>
 Dict:: fn insert(&mut self, key: &[u8], value: Object)
@@ -20,15 +29,21 @@ Document:: fn limits(&self) -> &Limits
 Document:: fn object_count(&self) -> usize
 Document:: fn open(data: Vec<u8>, limits: Limits) -> Result<Document, Error>
 Document:: fn open_with_password(data: Vec<u8>, limits: Limits, password: &[u8]) -> Result<Document, Error>
+Document:: fn page_size(&self, page: &Page, scale: f64) -> (u32, u32)
 Document:: fn pages(&self) -> Result<Vec<Page>, Error>
 Document:: fn raw_stream(&self, s: &Stream) -> &[u8]
 Document:: fn rect(&self, o: &Object) -> Option<[f64; 4]>
+Document:: fn render(&self, page: &Page, scale: f64, fonts: &dyn FontSource) -> Rendered
 Document:: fn resolve(&self, o: &Object) -> Result<Object, Error>
+Document:: fn resolve_shared(&self, o: &Rc<Object>) -> Result<Rc<Object>, Error>
 Document:: fn stream_bytes(&self, s: &Stream) -> Result<Vec<u8>, Error>
 Document:: fn stream_data(&self, s: &Stream) -> Result<Decoded, Error>
 Document:: fn trailer(&self) -> &Dict
 Document:: fn was_repaired(&self) -> bool
 Document:: fn work(&self) -> (u64, u64)
+Function:: fn eval(&self, input: &[f64], out: &mut Vec<f64>)
+Function:: fn outputs(&self) -> usize
+Function:: fn parse(doc: &Document, o: &Object) -> Result<Function, Error>
 Handler:: fn decrypt_object(&self, id: Ref, obj: &mut Object) -> Result<(), Error>
 Handler:: fn decrypt_stream(&self, id: Ref, data: &[u8], filter: Option<&[u8]>) -> Result<Vec<u8>, Error>
 Handler:: fn decrypt_string(&self, id: Ref, data: &[u8]) -> Result<Vec<u8>, Error>
@@ -60,7 +75,29 @@ Parser:: fn object(&mut self, budget: &mut Budget) -> Result<Object, Error>
 Parser:: fn peek(&mut self, budget: &mut Budget) -> Result<Option<&Token<'a>>, Error>
 Parser:: fn pos(&self) -> usize
 Parser:: fn seek(&mut self, pos: usize)
+PdfFont:: fn has_face(&self) -> bool
+PdfFont:: fn load(doc: &Document, d: &Dict, fonts: &dyn FontSource) -> Result<PdfFont, Error>
+PdfFont:: fn outline(&self, code: u8) -> Option<Arc<Path>>
+PdfFont:: fn width(&self, code: u8) -> f32
 Ref:: fn new(num: u32, generation: u16) -> Ref
+Shading:: fn parse(doc: &Document, o: &Object, res: Option<&Dict>) -> Result<Shading, Error>
+color: ColorSpace::Cmyk
+color: ColorSpace::Gray
+color: ColorSpace::Indexed { base: Box<ColorSpace>, hival: usize, lookup: Vec<u8> }
+color: ColorSpace::Lab { white: [f64; 3], range: [f64; 4] }
+color: ColorSpace::Pattern(Option<Box<ColorSpace>>),
+color: ColorSpace::Rgb
+color: ColorSpace::Separation { n: usize, alt: Box<ColorSpace>, func: Function, none: bool }
+color: const MAX_COMPONENTS: usize
+color: const MAX_DEPTH: usize
+color: enum ColorSpace
+color: fn cmyk_to_rgb(c: f64, m: f64, y: f64, k: f64) -> [f32; 3]
+content: Op::InlineImage(Dict, &'a [u8])
+content: Op::Op(&'a [u8], Vec<Object>)
+content: const MAX_INLINE_KEYS: usize
+content: const MAX_OPERANDS: usize
+content: enum Op<'a>
+content: struct Content<'a>
 crypt: Method::Aes128
 crypt: Method::Aes256
 crypt: Method::Identity
@@ -71,8 +108,9 @@ document: Page.crop_box: [f64; 4]
 document: Page.dict: Dict
 document: Page.id: Option<Ref>
 document: Page.media_box: [f64; 4]
-document: Page.resources: Option<Object>
+document: Page.resources: Option<Rc<Object>>,
 document: Page.rotate: i32
+document: const MAX_DEEP_NODES: usize
 document: struct Document
 document: struct Page
 error: Error::Limit(&'static str)
@@ -91,17 +129,114 @@ filters: enum ImageCodec
 filters: fn decode(input: &[u8], chain: &[(Vec<u8>, Dict)], limits: &Limits, budget: &mut Budget) -> Result<Decoded, Error>
 filters: fn filter_chain(dict: &Dict, limits: &Limits) -> Result<Vec<(Vec<u8>, Dict)>, Error>
 filters: struct Decoded
+font: FontSource: fn font(&self, family: &str, bold: bool, italic: bool) -> Option<Font>
+font: PdfFont.glyph_matrix: [f64; 6]
+font: PdfFont.type3: Option<Type3>
+font: Type3.matrix: [f64; 6]
+font: Type3.names: Vec<Option<Vec<u8>>>,
+font: Type3.procs: Dict
+font: Type3.resources: Option<Object>
+font: const MAX_CACHED_GLYPHS: usize
+font: const MAX_FONT_BYTES: usize
+font: const SUBSTITUTES: [&str; 5]
+font: fn glyph_unicode(name: &[u8]) -> Option<char>
+font: struct NoFonts
+font: struct PdfFont
+font: struct Type3
+font: trait FontSource
+fontfile: CffInfo.builtin: Option<Box<[u16; 256]>>,
+fontfile: CffInfo.cid: bool
+fontfile: CffInfo.glyphs: u16
+fontfile: CffInfo.matrix: [f64; 6]
+fontfile: fn cff_info(d: &[u8]) -> Option<CffInfo>
+fontfile: fn cmap_lookup(cmap: &[u8], off: usize, code: u32) -> Option<u16>
+fontfile: fn cmap_subtable(cmap: &[u8], platform: u16, encoding: u16) -> Option<usize>
+fontfile: fn wrap_cff(cff: &[u8], glyphs: u16) -> Vec<u8>
+fontfile: struct CffInfo
+function: Function::Exponential { domain: [f64; 2], c0: Vec<f64>, c1: Vec<f64>, n: f64, range: Option<Vec<f64>> }, Stitching { domain: [f64; 2], functions: Vec<Function>, bounds: Vec<f64>, encode: Vec<f64>, range: Option<Vec<f64>> }, PostScript { domain: Vec<f64>, range: Vec<f64>, code: Vec<Ps> }, Array(Vec<Function>),
+function: Function::Sampled(Sampled)
+function: Ps::Bool(bool)
+function: Ps::Jump(usize)
+function: Ps::JumpIfFalse(usize)
+function: Ps::Num(f64)
+function: Ps::Op(PsOp)
+function: PsOp::Abs
+function: PsOp::Add
+function: PsOp::And
+function: PsOp::Atan
+function: PsOp::Bitshift
+function: PsOp::Ceiling
+function: PsOp::Copy
+function: PsOp::Cos
+function: PsOp::Cvi
+function: PsOp::Cvr
+function: PsOp::Div
+function: PsOp::Dup
+function: PsOp::Eq
+function: PsOp::Exch
+function: PsOp::Exp
+function: PsOp::Floor
+function: PsOp::Ge
+function: PsOp::Gt
+function: PsOp::Idiv
+function: PsOp::Index
+function: PsOp::Le
+function: PsOp::Ln
+function: PsOp::Log
+function: PsOp::Lt
+function: PsOp::Mod
+function: PsOp::Mul
+function: PsOp::Ne
+function: PsOp::Neg
+function: PsOp::Not
+function: PsOp::Or
+function: PsOp::Pop
+function: PsOp::Roll
+function: PsOp::Round
+function: PsOp::Sin
+function: PsOp::Sqrt
+function: PsOp::Sub
+function: PsOp::Truncate
+function: PsOp::Xor
+function: const MAX_DEPTH: usize
+function: const MAX_IO: usize
+function: const MAX_PS_OPS: usize
+function: const MAX_PS_STEPS: usize
+function: const MAX_SAMPLED_INPUTS: usize
+function: const MAX_STACK: usize
+function: const MAX_STITCH: usize
+function: enum Function
+function: enum Ps
+function: enum PsOp
+function: struct Sampled
+image: Missing::Codec
+image: Raster.height: u32
+image: Raster.rgba: Vec<u8>
+image: Raster.width: u32
+image: const MAX_OUTPUT_PIXELS: u64
+image: const MAX_SIDE: u32
+image: enum Missing
+image: fn decode(doc: &Document, dict: &Dict, data: Decoded, res: Option<&Dict>, fill: [f32; 4]) -> Result<Result<Raster, Missing>, Error>
+image: struct Raster
 impl Budget
+impl CffInfo
+impl ColorSpace
 impl Default for Limits
 impl Dict
 impl Document
+impl FontSource for NoFonts
+impl Function
 impl Handler
 impl Object
+impl PdfFont
 impl Ref
+impl Sampled
+impl Shading
 impl Table
 impl fmt::Display for Error
 impl fmt::Display for Ref
 impl std::error::Error for Error
+impl<'a> Content<'a>
 impl<'a> Lexer<'a>
 impl<'a> Parser<'a>
 lexer: Token::ArrayClose
@@ -138,14 +273,22 @@ limits: Limits.max_token_bytes: usize
 limits: Limits.max_xref_sections: usize
 limits: struct Budget
 limits: struct Limits
+mod color
+mod content
 mod crypt
 mod document
 mod error
 mod filters
+mod font
+mod fontfile
+mod function
+mod image
 mod lexer
 mod limits
 mod object
 mod parser
+mod render
+mod shading
 mod xref
 object: Object::Array(Vec<Object>)
 object: Object::Bool(bool)
@@ -169,10 +312,41 @@ object: struct Ref
 object: struct Stream
 parser: fn find(data: &[u8], from: usize, needle: &[u8], budget: &mut Budget) -> Result<Option<usize>, Error>
 parser: struct Parser<'a>
+render: Rendered.error: Option<Error>
+render: Rendered.height: u32
+render: Rendered.list: DisplayList
+render: Rendered.skipped: u32
+render: Rendered.width: u32
+render: const MAX_ANNOTS: usize
+render: const MAX_ITEMS: usize
+render: const MAX_MASK_PIXELS: u64
+render: const MAX_OPEN: usize
+render: const MAX_PAGE_SIDE: u32
+render: const MAX_PATH_SEGMENTS: usize
+render: const MAX_SCALE: f64
+render: const MAX_SOFT_MASKS: usize
+render: const MAX_TILES: usize
+render: const PAGE_STEPS: u64
+render: struct Rendered
+shading: Shade::Gradient { gradient: Gradient, clip: Option<(Path, bool)> }
+shading: Shade::Image { raster: Raster, matrix: [f64; 6] }
+shading: Shade::Polys(Vec<(Vec<Point>, Color)>)
+shading: Shading.background: Option<Color>
+shading: Shading.bbox: Option<[f64; 4]>
+shading: Shading.shade: Shade
+shading: const FUNCTION_SIDE: u32
+shading: const MAX_POLYS: usize
+shading: const MAX_VERTICES: usize
+shading: const PATCH_STEPS: usize
+shading: const STOPS: usize
+shading: enum Shade
+shading: struct Shading
 use document::{Document, Page}
 use error::Error
+use font::{FontSource, NoFonts}
 use limits::{Budget, Limits}
 use object::{Dict, Object, Ref, Stream}
+use render::Rendered
 xref: Entry::Free
 xref: Entry::InFile { offset: usize, generation: u16 }
 xref: Entry::InStream { stream: u32, index: u32 }

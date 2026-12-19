@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod enc;
+pub mod raster;
 pub mod walk;
 
 use std::path::PathBuf;
@@ -35,6 +36,13 @@ impl PdfWriter {
         self.buf.extend_from_slice(format!("{num} 0 obj\n<< /Length {} {extra} >>\nstream\n", data.len()).as_bytes());
         self.buf.extend_from_slice(data);
         self.buf.extend_from_slice(b"\nendstream\nendobj\n");
+        self
+    }
+
+    /// Objeto `num` escrito tal cual (con su `obj` y `endobj`).
+    pub fn raw(&mut self, num: u32, bytes: &[u8]) -> &mut Self {
+        self.offsets.push((num, self.buf.len()));
+        self.buf.extend_from_slice(bytes);
         self
     }
 

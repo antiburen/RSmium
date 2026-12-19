@@ -234,11 +234,12 @@ pub fn repair(data: &[u8], base: usize, limits: &Limits, budget: &mut Budget) ->
     let mut pos = base;
     let mut trailers = Vec::new();
     while let Some(i) = find(data, pos, b"trailer", budget)? {
-        pos = i + 7;
-        p.seek(pos);
+        p.seek(i + 7);
         if let Ok(Object::Dict(d)) = p.object(budget) {
             trailers.push(d);
         }
+        // Se sigue tras lo analizado: un token largo o un comentario no se vuelve a leer.
+        pos = p.pos().max(i + 7);
     }
     for d in trailers.iter().rev() {
         t.merge_trailer(d);

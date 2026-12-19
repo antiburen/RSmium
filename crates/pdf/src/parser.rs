@@ -44,8 +44,12 @@ impl<'a> Parser<'a> {
 
     fn fill(&mut self, n: usize, budget: &mut Budget) -> Result<(), Error> {
         while self.ahead.len() < n {
-            budget.steps(1)?;
-            match self.lx.next_token()? {
+            let before = self.lx.pos();
+            let t = self.lx.next_token();
+            // Cada token cuesta un paso mas uno por cada 64 bytes leidos (blancos y comentarios
+            // incluidos).
+            budget.steps(1 + (self.lx.pos().saturating_sub(before) / 64) as u64)?;
+            match t? {
                 Some(t) => self.ahead.push_back(t),
                 None => break,
             }
@@ -86,6 +90,12 @@ impl<'a> Parser<'a> {
 
     fn value(&mut self, at: usize, tok: Token<'a>, depth: usize, budget: &mut Budget) -> Result<Object, Error> {
         self.count()?;
+        // La memoria de lo que se crea se cobra como bytes del documento.
+        let payload = match &tok {
+            Token::Str(s) | Token::Name(s) => s.len(),
+            _ => 0,
+        };
+        budget.decoded(std::mem::size_of::<Object>() + payload)?;
         Ok(match tok {
             Token::Int(a) => {
                 // `num gen R`: dos enteros seguidos de `R`.
