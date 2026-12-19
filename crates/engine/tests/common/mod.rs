@@ -487,14 +487,21 @@ impl Test {
 
     /// Lo que pidieron los medios de la pagina y el paso de sus relojes ([`player`]).
     fn pump_media(&mut self) -> usize {
+        let host = self.host.resources.clone();
+        let disk = self.host.disk.clone();
+        let doc = self.host.doc_url.clone();
+        let probe = Fake { disk, ..Fake::default() };
+        self.pump_media_with(&mut |url: &str, cors: MediaCors| {
+            let body = host.get(url).cloned().or_else(|| probe.disk_resource(url))?.1;
+            Some((body, cors == MediaCors::None && origin_of(url) != origin_of(&doc)))
+        })
+    }
+
+    /// Como [`Self::pump_media`], con los bytes de los medios de `fetch` (otro servidor).
+    pub fn pump_media_with(&mut self, fetch: &mut player::Fetch<'_>) -> usize {
         let calls = std::mem::take(&mut self.host.media_calls);
         let mut players = std::mem::take(&mut self.host.players);
-        let host = &self.host;
-        let mut fetch = |url: &str, cors: MediaCors| {
-            let body = host.resources.get(url).cloned().or_else(|| host.disk_resource(url))?.1;
-            Some((body, cors == MediaCors::None && origin_of(url) != origin_of(&host.doc_url)))
-        };
-        let updates = players.pump(calls, self.now, &mut fetch);
+        let updates = players.pump(calls, self.now, fetch);
         self.host.players = players;
         let n = updates.len();
         for (p, u) in updates {
