@@ -10,7 +10,8 @@ Ninguna. `#![forbid(unsafe_code)]`.
 - `cargo x comprobar [--sin-formato] [--sin-clippy]`:
   - formato (la lista `pruebas/formato-pendiente.txt` solo encoge) y clippy con `-D warnings`;
   - `unsafe` solo en `crates/sys`; dependencias solo por ruta (manifiestos y `Cargo.lock`);
-  - capas y dependencias permitidas, y presupuestos de lineas por crate y modulo (`pruebas/capas.txt`),
+  - capas y dependencias permitidas, aristas prohibidas tambien indirectas (`prohibido`), y presupuestos de
+    lineas por crate y modulo (`pruebas/capas.txt`),
     con los crates mas grandes y su crecimiento desde la medida anterior;
   - interfaces publicas iguales a `api/<crate>.txt`;
   - datos privados, etiquetas del protocolo, licencias, fichas de crates y archivos de mas de 2.000 lineas.

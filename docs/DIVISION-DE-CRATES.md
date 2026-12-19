@@ -137,6 +137,26 @@ storage, media, canvas, net, workers, cssom, forms, dom. `forms.rs` (2 500) y `c
 por modulos antes de moverlos.
 
 ## browser (22 000 -> 5 crates)
+
+**Plan en ejecucion (medido el 2026-12-19 con 26 200 lineas).** Pasos, una foto cada uno: 0) aristas
+prohibidas transitivas en `cargo x comprobar` (`prohibido` en `pruebas/capas.txt`); 1) `rsm-strings`
+(textos sin tipos del broker); 2) `rsm-mediaproc`; 3) `rsm-gpuproc` (`gpu/`, nuevo desde la propuesta);
+4) `rsm-renderer` (con la parte de `identity` que lee el renderer y el envoltorio `Shm` en un crate que
+ya usen ambos); 5) `rsm-profile`; 6) `rsm-host` (sobre `rsm-webapi` en vez de `rsm-engine`). Revision de
+seguridad independiente tras el 4 y el 6. Limite: sigue siendo un solo ejecutable, asi que el proceso
+renderer carga todo el binario; la division asegura al compilar que su codigo no llama al del broker.
+
+**Siguiente trabajo (apuntado, sin hacer):**
+- Ejecutables separados por proceso (renderer, medios, GPU), para que el codigo del broker ni siquiera
+  este cargado en los procesos aislados.
+- Sacar a `rsm-protocol` el contrato de arranque de `rsm-mediaproc` y `rsm-gpuproc` (argumentos, entorno,
+  limites del canal, version), para que `rsm-host` no dependa de esos crates.
+- Partir `rsm-sys`: el renderer lo enlaza por IPC, sandbox, ventanas y procesos, y con ello tambien TLS y
+  red. Hoy `rsm-engine` llega a `rsm-sys` por `rsm-webapi-core -> rsm-crypto`.
+- La hoja `rsm-clone` (formato del clonado estructurado), para que el broker valide mensajes y extraiga
+  claves de IndexedDB sin enlazar el nucleo de `rsm-webapi`.
+
+**Propuesta original:**
 Medido: `renderer/` solo usa `strings` y `media` del resto del crate; `media/` (proceso de medios) nada;
 `host/` usa `strings`, `media`, `storage`, `inbox`, `idb`; `app/` usa todo.
 

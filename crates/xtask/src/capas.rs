@@ -5,6 +5,10 @@
 //! estar en la lista. Asi una dependencia nueva es un cambio visible en este archivo, que revisa el
 //! coordinador, y la arquitectura no se erosiona en silencio.
 //!
+//! `prohibido <crate> <crates...>`: el crate no puede llegar a ninguno de esos ni directa ni
+//! indirectamente por dependencias normales (fronteras de seguridad: lo que corre en el renderer
+//! no enlaza el broker, ni al reves). Se comprueba sobre el cierre transitivo del grafo real.
+//!
 //! Presupuestos de lineas de `src/` (sin tablas generadas) por crate y por modulo de primer nivel:
 //! aviso desde el 90 %, error al pasarse salvo excepcion declarada con fecha de caducidad.
 
@@ -40,6 +44,8 @@ pub struct Declaracion {
     pub lineas_modulo: usize,
     /// `crate` o `crate/modulo` -> excepcion.
     pub excepciones: BTreeMap<String, Excepcion>,
+    /// Crate -> (crates a los que no puede llegar, linea).
+    pub prohibidas: BTreeMap<String, (BTreeSet<String>, usize)>,
 }
 
 fn fecha_valida(f: &str) -> bool {
@@ -85,6 +91,14 @@ pub fn leer(texto: &str) -> Result<Declaracion, String> {
                 }
                 d.excepciones.insert(que, Excepcion { limite, hasta, motivo, linea: n });
             }
+            "prohibido" => {
+                let que = p.get(1).ok_or(format!("linea {n}: falta el crate"))?.to_string();
+                if p.len() < 3 {
+                    return Err(format!("linea {n}: falta a que crates no puede llegar {que}"));
+                }
+                let e = d.prohibidas.entry(que).or_insert_with(|| (BTreeSet::new(), n));
+                e.0.extend(p[2..].iter().map(|x| x.to_string()));
+            }
             o => return Err(format!("linea {n}: orden desconocida `{o}`")),
         }
     }
@@ -128,6 +142,45 @@ pub fn comprobar_capas(d: &Declaracion, g: &Grafo) -> Vec<Problema> {
     for (nombre, decl) in &d.crates {
         if !g.crates.contains_key(nombre) {
             out.push((true, decl.linea, format!("{nombre} esta declarado pero no existe en el workspace")));
+        }
+    }
+    out.extend(comprobar_prohibidas(d, g));
+    out
+}
+
+/// Aristas prohibidas sobre el cierre transitivo de las dependencias normales. Un crate que aun no
+/// existe solo da aviso (la regla queda puesta para cuando se cree).
+pub fn comprobar_prohibidas(d: &Declaracion, g: &Grafo) -> Vec<Problema> {
+    let mut out = Vec::new();
+    for (nombre, (prohibidos, linea)) in &d.prohibidas {
+        if !g.crates.contains_key(nombre) {
+            out.push((false, *linea, format!("prohibido {nombre}: el crate aun no existe")));
+            continue;
+        }
+        // Anchura: el primer camino encontrado a cada crate, para explicarlo.
+        let mut previo: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut cola = std::collections::VecDeque::from([nombre.as_str()]);
+        while let Some(x) = cola.pop_front() {
+            let Some(c) = g.crates.get(x) else { continue };
+            for dep in &c.normales {
+                if dep != nombre && !previo.contains_key(dep.as_str()) {
+                    previo.insert(dep, x);
+                    cola.push_back(dep);
+                }
+            }
+        }
+        for p in prohibidos {
+            if previo.contains_key(p.as_str()) {
+                let mut camino = vec![p.as_str()];
+                while let Some(&a) = previo.get(camino[camino.len() - 1]) {
+                    camino.push(a);
+                    if a == nombre {
+                        break;
+                    }
+                }
+                camino.reverse();
+                out.push((true, *linea, format!("{nombre} no puede llegar a {p} y llega: {}", camino.join(" -> "))));
+            }
         }
     }
     out
@@ -312,6 +365,24 @@ mod pruebas {
         assert!(p3.iter().any(|x| x.0 && x.2.contains("a usa b en pruebas")));
         let g4 = grafo(&[("a", &[], &[]), ("b", &[], &[]), ("c", &["a", "b"], &[])]);
         assert!(comprobar_capas(&d, &g4).iter().any(|x| !x.0 && x.2.contains("permitido pero no se usa")));
+    }
+
+    #[test]
+    fn aristas_prohibidas_transitivas() {
+        let d = leer("crate a 0\ncrate b 1 a\ncrate c 2 b\nprohibido c a\nprohibido z a\n").unwrap();
+        assert!(d.prohibidas["c"].0.contains("a"));
+        assert!(leer("prohibido c").is_err());
+        // c llega a a solo a traves de b: error, con el camino.
+        let g = grafo(&[("a", &[], &[]), ("b", &["a"], &[]), ("c", &["b"], &[])]);
+        let p = comprobar_prohibidas(&d, &g);
+        assert!(p.iter().any(|x| x.0 && x.2 == "c no puede llegar a a y llega: c -> b -> a"), "{p:?}");
+        // Un crate que aun no existe solo avisa.
+        assert!(p.iter().any(|x| !x.0 && x.2.contains("prohibido z")), "{p:?}");
+        // Sin el camino (o solo en pruebas), nada.
+        let g2 = grafo(&[("a", &[], &[]), ("b", &[], &["a"]), ("c", &["b"], &[])]);
+        assert!(comprobar_prohibidas(&d, &g2).iter().all(|x| !x.0), "una dependencia de pruebas no cuenta");
+        // Tambien sale en la comprobacion general.
+        assert!(comprobar_capas(&d, &g).iter().any(|x| x.0 && x.2.contains("c no puede llegar a a")));
     }
 
     #[test]

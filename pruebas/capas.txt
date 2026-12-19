@@ -60,6 +60,16 @@ crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-
 # Capa 8: la aplicacion.
 crate rsmium         8  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb dev:rsmium
 
+# Aristas prohibidas: `prohibido <crate> <crates...>`. El crate no puede llegar a ninguno de esos ni
+# directa ni indirectamente (dependencias normales). Son fronteras de seguridad: lo que corre en un
+# proceso aislado no enlaza el broker, ni al reves. Un crate que aun no existe solo da aviso.
+prohibido rsm-engine     rsm-net rsm-protocol
+prohibido rsm-renderer   rsm-net rsm-host rsm-profile rsm-mediaproc rsm-gpuproc
+prohibido rsm-mediaproc  rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
+prohibido rsm-gpuproc    rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
+prohibido rsm-host       rsm-renderer rsm-engine
+prohibido rsm-profile    rsm-renderer rsm-engine rsm-webapi
+
 # Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.
 # Un modulo es el de primer nivel con sus submodulos (`rsm-js/builtins`).
 lineas-crate   25000
