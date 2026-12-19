@@ -743,6 +743,7 @@ impl App {
         }
         if win.incognito && !self.windows.iter().any(|x| x.incognito) {
             // Sin ventanas de incognito: se olvida todo su estado.
+            self.s.procs.close_profile_requests(true);
             self.s.incog = None;
             for d in self.s.downloads.iter_mut().filter(|d| d.incognito) {
                 if let Some(c) = d.cancel.take() {

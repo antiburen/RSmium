@@ -455,6 +455,23 @@ fn hostile_main() -> ! {
                 send(&ToBrowser::Console { page, doc: next, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
             }
         }
+        // Cada documento nuevo de la pagina: 16 peticiones con `keepalive` del anterior a un servidor
+        // que no contesta (`RSM_PUERTO2`).
+        "retenido" => {
+            let mut old = doc;
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::LoadDocument { doc: d, .. }) = ToRenderer::decode(&b) {
+                    for i in 0..16 {
+                        let mut m = fetch(page, old, 1000 + d as u32 * 32 + i, &format!("http://127.0.0.1:{port2}/retenida-{d}-{i}"), vec![]);
+                        if let ToBrowser::Fetch { keepalive, .. } = &mut m {
+                            *keepalive = true;
+                        }
+                        send(&m);
+                    }
+                    old = d;
+                }
+            }
+        }
         "doc_futuro" => {
             send(&fetch(page, doc + 5, 1, "https://example.org/", vec![]));
         }
@@ -645,17 +662,19 @@ fn retired_document_writes_with_its_own_origin() {
     assert!(!stored(&o2, "viejo"), "nunca con el del nuevo");
     let cookie = |name: &str| net.client.cookies().all().iter().any(|c| c.name == name);
     assert!(cookie("viejo"));
-    // Sus peticiones con `keepalive`: 16 como mucho, sin la de mas de 64 KiB ni la no marcada, y
-    // con lo que el navegador sabia del documento retirado (su URL como referente).
+    // Sus peticiones con `keepalive`: 16 como mucho por documento (y como mucho 4 en vuelo a la vez
+    // por renderer, asi que cuantas salen depende de lo que tarde el servidor), sin la de mas de
+    // 64 KiB ni la no marcada, y con lo que el navegador sabia del documento retirado (su URL como
+    // referente).
     let asked =
         |prefix: &str| log1.lock().unwrap().iter().filter(|l| l.split_whitespace().nth(1).is_some_and(|p| p.starts_with(prefix))).cloned().collect::<Vec<_>>();
     let end = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < end && asked("/ka-").len() < 16 {
+    while Instant::now() < end && asked("/ka-").is_empty() {
         pump_until(&mut p, Duration::from_millis(100), |_| false);
     }
     pump_until(&mut p, Duration::from_millis(500), |_| false);
     let ka = asked("/ka-");
-    assert_eq!(ka.len(), 16, "{ka:?}");
+    assert!((1..=16).contains(&ka.len()), "{ka:?}");
     assert!(ka.iter().any(|l| l.starts_with("POST /ka-1 ")), "{ka:?}");
     let referer = format!("referer: http://127.0.0.1:{port1}/");
     assert!(ka.iter().all(|l| l.to_ascii_lowercase().contains(&referer)), "{ka:?}");
@@ -687,6 +706,52 @@ fn retired_document_writes_with_its_own_origin() {
     assert!(!log1.lock().unwrap().iter().any(|l| l.contains("/retirado")), "{:?}", log1.lock().unwrap());
     assert_eq!(p.violations.len(), 1, "{:?}", p.violations);
     p.close_page(page);
+}
+
+/// Servidor que acepta conexiones y no contesta nunca; cuenta las que tiene abiertas.
+fn hanging_server() -> (u16, Arc<Mutex<Vec<std::net::TcpStream>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let h2 = held.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            h2.lock().unwrap().push(s);
+        }
+    });
+    (port, held)
+}
+
+/// Las peticiones con `keepalive` de documentos retirados no acaparan la red del perfil: aunque
+/// cada documento pida las suyas a un servidor que no contesta, en vuelo hay pocas, y la
+/// navegacion del mismo perfil sigue funcionando. Al terminar el renderer se cortan.
+#[test]
+fn retired_keepalive_cannot_starve_the_profile() {
+    let (hang, held) = hanging_server();
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "retenido".into()), ("RSM_PUERTO2".into(), hang.to_string().into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let (page, _) = load(&mut p, &net, &url);
+    for _ in 0..6 {
+        let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(p.document_data(page, doc, &body));
+        p.document_end(page, doc, None);
+        pump_until(&mut p, Duration::from_millis(300), |_| false);
+    }
+    pump_until(&mut p, Duration::from_secs(1), |_| false);
+    let in_flight = p.keepalive_in_flight();
+    assert!((1..=8).contains(&in_flight), "en vuelo: {in_flight}");
+    assert!(held.lock().unwrap().len() <= 8, "conexiones retenidas: {}", held.lock().unwrap().len());
+    // Otra navegacion del mismo perfil sale y termina.
+    let t = Instant::now();
+    let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("{url}dato.txt")).unwrap())).collect().unwrap();
+    assert_eq!(head.status, 200);
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    // Al cerrar la pagina (y con ella su renderer), las que quedaban se cortan.
+    p.close_page(page);
+    assert_eq!(p.keepalive_in_flight(), 0);
 }
 
 #[test]

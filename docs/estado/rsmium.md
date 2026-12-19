@@ -56,7 +56,9 @@ No soportado o pendiente:
   `pagehide` ni `unload`: su renderer suelta la página sin avisarle, y lo que guardaría al irse se pierde. En el mismo
   proceso sí los recibe: sus últimas escrituras de cookies y almacenamiento se aplican con su origen, y lo que pida
   entonces con `keepalive` (`sendBeacon`, `fetch`) sale en su nombre y sin respuesta, hasta 16 peticiones y 64 KiB de
-  cuerpos. Las que tenía en curso al irse se cancelan.
+  cuerpos por documento. En vuelo, como mucho 4 (64 KiB) por renderer y 8 (256 KiB) por perfil, con 30 s de plazo: lo que
+  no cabe se descarta, y se cortan al terminar su renderer o cerrarse el perfil. Las que tenía en curso al irse se
+  cancelan.
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
