@@ -102,6 +102,22 @@ fn serve(w: &mut Window, sh: &Shared, root: &Path, served: &mut usize) {
     }
 }
 
+/// Como el motor: el script bloqueante solo se ejecuta cuando tiene su codigo. Uno grande
+/// (`testharness.js`) se compila en otro hilo y llega con [`Window::run_tasks`].
+fn wait_blocking(w: &mut Window, sh: &Shared, root: &Path, served: &mut usize) {
+    let start = std::time::Instant::now();
+    loop {
+        serve(w, sh, root, served);
+        if w.blocking_script_ready() || start.elapsed() > Duration::from_secs(20) {
+            return;
+        }
+        w.run_tasks(0);
+        if !w.blocking_script_ready() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 /// IndexedDB: el motor del navegador, en el mismo hilo. Devuelve si hubo trafico.
 fn serve_idb(w: &mut Window, sh: &Shared, b: &mut rsm_idb::Backend, streams: &mut std::collections::HashMap<u32, rsm_idb::tlv::Stream>) -> bool {
     let msgs: Vec<(u32, Vec<u8>)> = std::mem::take(&mut *sh.idb.borrow_mut());
@@ -146,7 +162,7 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
         match ev {
             rsm_html::ParseEvent::Script(n) => {
                 if w.parser_script(n) == ScriptOutcome::Blocking {
-                    serve(&mut w, &shared, root, &mut served);
+                    wait_blocking(&mut w, &shared, root, &mut served);
                     w.run_blocking_script();
                 }
                 if let Some(mut p) = w.parser() {
@@ -257,4 +273,34 @@ fn web_platform_tests() {
         ok += dok;
     }
     eprintln!("TOTAL {p}/{t} subpruebas ({:.1} %), {ok}/{files} archivos con arnes completo", if t > 0 { p as f64 * 100.0 / t as f64 } else { 0.0 });
+}
+
+/// Regresion: un `testharness.js` grande (se compila en otro hilo) tiene que estar listo antes
+/// de ejecutarse como script bloqueante, o `setup` y `test` no existen y no hay resultados.
+#[test]
+fn testharness_grande_registra_sus_pruebas() {
+    let root = std::env::temp_dir().join(format!("rsm-wpt-grande-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("resources")).unwrap();
+    std::fs::create_dir_all(root.join("dom")).unwrap();
+    let mut harness = String::from("/* relleno para que pase de 200 KB */\n");
+    while harness.len() < 256 * 1024 {
+        harness.push_str("var relleno_de_prueba = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];\n");
+    }
+    harness.push_str(
+        r#"
+var __tests = [], __callbacks = [];
+function setup() {}
+function add_completion_callback(f) { __callbacks.push(f); }
+function test(f, name) {
+  try { f(); __tests.push({ name: name, status: 0 }); } catch (e) { __tests.push({ name: name, status: 1, message: String(e) }); }
+}
+addEventListener('load', function () { __callbacks.forEach(function (f) { f(__tests, { status: 0 }); }); });
+"#,
+    );
+    assert!(harness.len() >= 200 * 1024);
+    std::fs::write(root.join("resources/testharness.js"), &harness).unwrap();
+    std::fs::write(root.join("dom/a.window.js"), "test(function () {}, 'uno');\ntest(function () {}, 'dos');\n").unwrap();
+    let r = run_file(&root, &root.join("dom/a.window.js"));
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!((r.0, r.1), (2, 2), "{}", r.2);
 }
