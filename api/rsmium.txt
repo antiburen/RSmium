@@ -50,15 +50,6 @@ BrowserWindow:: fn tab(&self) -> &Tab
 BrowserWindow:: fn tab_mut(&mut self) -> &mut Tab
 BrowserWindow:: fn theme(&self) -> &'static Theme
 BrowserWindow:: fn toolbar_visible(&self, h: Hit) -> bool
-Cache:: fn close(&self)
-Cache:: fn closed(&self) -> bool
-Cache:: fn end(&self, number: u32, offset: u64, error: bool)
-Cache:: fn failed(&self) -> bool
-Cache:: fn length(&self) -> Option<u64>
-Cache:: fn new(player: u32, length: Option<u64>, seekable: bool, chan: Arc<Channel>, control: Arc<Control<Arc<Shm>>>) -> Cache
-Cache:: fn push(&self, number: u32, offset: u64, mut data: &[u8])
-Cache:: fn ranges(&self) -> Vec<(u64, u64)>
-Cache:: fn set_playing(&self)
 ClientHints:: fn brands(self) -> Vec<(String, String, String)>
 ClientHints:: fn header(self) -> String
 ClientHints:: fn parse(s: &str) -> Option<ClientHints>
@@ -303,14 +294,7 @@ Shared:: fn can_reopen(&self, incognito: bool) -> bool
 Shared:: fn ctx(&self, incognito: bool) -> &NetContext
 Shared:: fn dark(&self) -> bool
 Shared:: fn download_progress(&self, incognito: bool) -> Option<f32>
-Shared:: fn drained(&self, generation: u32)
-Shared:: fn frame(&self, f: GpuFrame)
 Shared:: fn has_downloads(&self, incognito: bool) -> bool
-Shared:: fn lost(&self)
-Shared:: fn opened(&self, ok: bool)
-Shared:: fn ready(&self)
-Shared:: fn take_ready(&self) -> bool
-Shared:: fn wait_ready(&self, timeout: Duration) -> bool
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
 Tab:: fn can_back(&self) -> bool
@@ -1052,8 +1036,6 @@ impl AddressBook
 impl App
 impl AutofillState
 impl BrowserWindow
-impl ByteSource for Cache
-impl Cache
 impl ClientHints
 impl Clipboard for System
 impl Compositor
@@ -1098,7 +1080,6 @@ impl ScriptPolicy
 impl SecretCopy
 impl Settings
 impl Shared
-impl SharedBytes for Shm
 impl SiteKey
 impl Tab
 impl TextEdit
@@ -1110,15 +1091,6 @@ inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
 locale: fn accept_language(preferred: &[String]) -> String
 locale: fn navigator_languages(preferred: &[String]) -> Vec<String>
-media: const ARG_EXTENSIONS: &str
-media: const ARG_STRICT: &str
-media: const ENV_PROFILE: &str
-media: const MAX_PLAYERS: usize
-media: fn channel_limits() -> Limits
-media: fn child_entry()
-media: struct Shm(pub SharedMemory)
-media::cache: const BUDGET: u64
-media::cache: struct Cache
 mod app
 mod app::autofill
 mod app::cmd
@@ -1141,8 +1113,6 @@ mod idb
 mod identity
 mod inbox
 mod locale
-mod media
-mod media::cache
 mod passwords
 mod passwords::addresses
 mod passwords::clipboard
@@ -1567,3 +1537,4 @@ ui::theme: const DARK: Theme
 ui::theme: const INCOGNITO: Theme
 ui::theme: const LIGHT: Theme
 ui::theme: struct Theme
+use rsm_mediaproc::media

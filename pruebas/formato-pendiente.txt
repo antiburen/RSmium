@@ -27,9 +27,6 @@ crates/browser/src/host/mod.rs
 crates/browser/src/host/scripts.rs
 crates/browser/src/host/sockets.rs
 crates/browser/src/lib.rs
-crates/browser/src/media/mod.rs
-crates/browser/src/media/player.rs
-crates/browser/src/media/remote.rs
 crates/browser/src/passwords/addresses.rs
 crates/browser/src/passwords/csv.rs
 crates/browser/src/passwords/store.rs
@@ -229,6 +226,9 @@ crates/media/src/mime.rs
 crates/media/src/scale.rs
 crates/media/src/shared.rs
 crates/media/src/yuv.rs
+crates/mediaproc/src/media/mod.rs
+crates/mediaproc/src/media/player.rs
+crates/mediaproc/src/media/remote.rs
 crates/net/src/cache.rs
 crates/net/src/clear.rs
 crates/net/src/client.rs

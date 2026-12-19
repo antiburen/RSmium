@@ -1,0 +1,15 @@
+[package]
+name = "rsm-mediaproc"
+description = "Proceso de medios aislado: decodificadores del sistema sobre datos hostiles"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-sys.workspace = true
+rsm-media.workspace = true
+rsm-protocol.workspace = true
+
+[lints]
+workspace = true

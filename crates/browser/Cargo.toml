@@ -22,6 +22,7 @@ rsm-media.workspace = true
 rsm-webapi.workspace = true
 rsm-idb.workspace = true
 rsm-strings.workspace = true
+rsm-mediaproc.workspace = true
 
 [features]
 # Solo para las pruebas de integracion (las activan con la dependencia de desarrollo de abajo):

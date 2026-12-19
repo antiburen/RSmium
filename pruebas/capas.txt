@@ -31,6 +31,7 @@ crate rsm-idb        1  rsm-codec
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys
+crate rsm-mediaproc  1  rsm-sys rsm-media rsm-protocol
 crate rsm-js-syntax  1  rsm-js-base
 
 # Capa 2: cascada, pintura y compilador de JS.
@@ -61,7 +62,7 @@ crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host 
 crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
 
 # Capa 8: la aplicacion.
-crate rsmium         8  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb rsm-strings dev:rsmium
+crate rsmium         8  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb rsm-strings rsm-mediaproc dev:rsmium
 
 # Aristas prohibidas: `prohibido <crate> <crates...>`. El crate no puede llegar a ninguno de esos ni
 # directa ni indirectamente (dependencias normales). Son fronteras de seguridad: lo que corre en un

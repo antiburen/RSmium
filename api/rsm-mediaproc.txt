@@ -1,0 +1,24 @@
+# Interfaz publica de rsm-mediaproc (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Cache:: fn close(&self)
+Cache:: fn closed(&self) -> bool
+Cache:: fn end(&self, number: u32, offset: u64, error: bool)
+Cache:: fn failed(&self) -> bool
+Cache:: fn length(&self) -> Option<u64>
+Cache:: fn new(player: u32, length: Option<u64>, seekable: bool, chan: Arc<Channel>, control: Arc<Control<Arc<Shm>>>) -> Cache
+Cache:: fn push(&self, number: u32, offset: u64, mut data: &[u8])
+Cache:: fn ranges(&self) -> Vec<(u64, u64)>
+Cache:: fn set_playing(&self)
+impl ByteSource for Cache
+impl Cache
+impl SharedBytes for Shm
+media: const ARG_EXTENSIONS: &str
+media: const ARG_STRICT: &str
+media: const ENV_PROFILE: &str
+media: const MAX_PLAYERS: usize
+media: fn channel_limits() -> Limits
+media: fn child_entry()
+media: struct Shm(pub SharedMemory)
+media::cache: const BUDGET: u64
+media::cache: struct Cache
+mod media
+mod media::cache
