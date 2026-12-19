@@ -1,0 +1,880 @@
+//! Estado compartido por todas las funciones del anfitrion de una ventana.
+//!
+//! # Vida de los envoltorios
+//!
+//! El motor JS no traza desde el anfitrion, asi que todo valor JS que deba
+//! seguir vivo mientras lo este un objeto del anfitrion se guarda en JS, en un
+//! campo privado del propio objeto (`#s`, un objeto sin prototipo que el script
+//! no puede ver ni alcanzar). Con eso:
+//!
+//! - Cada nodo con envoltorio pertenece a un *guardian*: un objeto JS por arbol
+//!   (la raiz del arbol separado, o el documento) que guarda todos los
+//!   envoltorios de ese arbol. Cada envoltorio guarda a su guardian. Si el script
+//!   alcanza cualquier nodo del arbol, alcanza todos; si no alcanza ninguno, el
+//!   GC recoge el ciclo entero y el finalizador del guardian libera los nodos.
+//! - Los oyentes, manejadores y observadores registrados en un objeto viven en
+//!   sus ranuras privadas: un oyente que captura su propio nodo forma un ciclo
+//!   JS normal y no impide liberar nada.
+//! - El guardian del documento principal esta enraizado mientras viva la ventana.
+//!
+//! El estado Rust de cada objeto (eventos, colecciones, rangos...) vive en una
+//! tabla con huecos reutilizables y se libera con el finalizador del objeto.
+
+use crate::host::{ConsoleLevel, Host};
+use crate::obj::ObjData;
+use rsm_dom::{Document, NodeData, NodeId};
+use rsm_html::Parser;
+use rsm_js::{ClassId, ErrorType, HostResult, Rooted, Runtime, Value};
+use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Resultado de las operaciones internas: `Err` lleva el valor JS lanzado.
+#[doc(hidden)] // interno de rsm-webapi
+pub type Res<T> = Result<T, Value>;
+
+/// Etiquetas del dato opaco de los objetos del anfitrion (8 bits altos).
+pub(crate) const TAG_NODE: u64 = 1;
+pub(crate) const TAG_KEEPER: u64 = 2;
+pub(crate) const TAG_OBJ: u64 = 3;
+
+pub(crate) fn pack(tag: u64, serial: u32, index: u32) -> u64 {
+    (tag << 56) | (((serial & 0x00FF_FFFF) as u64) << 32) | index as u64
+}
+#[doc(hidden)] // interno de rsm-webapi
+pub fn unpack(data: u64) -> (u64, u32, u32) {
+    (data >> 56, ((data >> 32) & 0x00FF_FFFF) as u32, data as u32)
+}
+
+/// Ranuras privadas de uso comun en `#s`.
+pub(crate) mod slot {
+    /// Guardian del arbol (envoltorios de nodo).
+    pub const KEEPER: &str = "k";
+    /// Funciones de los oyentes, por id.
+    pub const LISTENERS: &str = "l";
+    /// Valores de los manejadores `on*`, por tipo de evento.
+    pub const HANDLERS: &str = "h";
+}
+
+/// Arbol de una ventana: el documento, o el parser que lo esta construyendo.
+///
+/// Vive en la ventana mientras corre su codigo. Un integrador que necesite leerlo entre
+/// llamada y llamada sin pasar por [`crate::Window::document`] puede quedarselo y prestarselo
+/// a la ventana solo durante cada llamada, con [`crate::Window::swap_tree`].
+pub enum DocSlot {
+    Owned(Box<Document>),
+    Parsing(Box<Parser>),
+}
+impl DocSlot {
+    /// Arbol vacio, para intercambiarlo por el de una ventana.
+    pub fn empty() -> DocSlot {
+        DocSlot::Owned(Box::new(Document::new()))
+    }
+    /// El parser, mientras el documento se esta analizando.
+    pub fn parser(&mut self) -> Option<&mut Parser> {
+        match self {
+            DocSlot::Owned(_) => None,
+            DocSlot::Parsing(p) => Some(p),
+        }
+    }
+    pub fn get(&self) -> &Document {
+        match self {
+            DocSlot::Owned(d) => d,
+            DocSlot::Parsing(p) => p.document(),
+        }
+    }
+    pub fn get_mut(&mut self) -> &mut Document {
+        match self {
+            DocSlot::Owned(d) => d,
+            DocSlot::Parsing(p) => p.document_mut(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[doc(hidden)] // interno de rsm-webapi
+pub struct Wrap {
+    pub node: Option<NodeId>,
+    pub val: Value,
+    pub data: u64,
+}
+
+/// Tabla de objetos del anfitrion con huecos reutilizables.
+#[doc(hidden)] // interno de rsm-webapi
+pub struct Slab {
+    pub items: Vec<Option<(u32, ObjData)>>,
+    free: Vec<u32>,
+    serial: u32,
+}
+impl Slab {
+    fn new() -> Slab {
+        Slab { items: Vec::new(), free: Vec::new(), serial: 0 }
+    }
+    pub fn insert(&mut self, d: ObjData) -> u64 {
+        self.serial = self.serial.wrapping_add(1) & 0x00FF_FFFF;
+        let s = self.serial;
+        let i = match self.free.pop() {
+            Some(i) => {
+                self.items[i as usize] = Some((s, d));
+                i
+            }
+            None => {
+                self.items.push(Some((s, d)));
+                (self.items.len() - 1) as u32
+            }
+        };
+        pack(TAG_OBJ, s, i)
+    }
+    pub fn get(&self, data: u64) -> Option<&ObjData> {
+        let (t, s, i) = unpack(data);
+        match self.items.get(i as usize) {
+            Some(Some((ss, d))) if t == TAG_OBJ && *ss == s => Some(d),
+            _ => None,
+        }
+    }
+    pub fn get_mut(&mut self, data: u64) -> Option<&mut ObjData> {
+        let (t, s, i) = unpack(data);
+        match self.items.get_mut(i as usize) {
+            Some(Some((ss, d))) if t == TAG_OBJ && *ss == s => Some(d),
+            _ => None,
+        }
+    }
+    pub fn remove(&mut self, data: u64) -> Option<ObjData> {
+        let (t, s, i) = unpack(data);
+        match self.items.get_mut(i as usize) {
+            Some(slot @ Some(_)) if t == TAG_OBJ && slot.as_ref().is_some_and(|x| x.0 == s) => {
+                let d = slot.take().map(|x| x.1);
+                self.free.push(i);
+                d
+            }
+            _ => None,
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.items.len() - self.free.len()
+    }
+}
+
+/// Avisos de los finalizadores, que se atienden fuera del GC.
+#[derive(Default)]
+#[doc(hidden)] // interno de rsm-webapi
+pub struct Finalized {
+    pub wraps: Vec<u64>,
+    pub keepers: Vec<u64>,
+    pub objs: Vec<u64>,
+}
+
+/// Oyente de eventos registrado (la funcion vive en JS).
+#[derive(Clone)]
+#[doc(hidden)] // interno de rsm-webapi
+pub struct Listener {
+    pub id: u64,
+    pub ty: Rc<str>,
+    pub capture: bool,
+    pub once: bool,
+    pub passive: bool,
+    pub removed: Rc<Cell<bool>>,
+    /// Ranura del manejador `on*` (no es un oyente de `addEventListener`).
+    pub handler: bool,
+}
+
+#[doc(hidden)] // interno de rsm-webapi
+pub struct State {
+    pub wraps: Vec<Wrap>,
+    pub wrap_serial: u32,
+    pub keeper_serial: u32,
+    /// Guardian (dato) -> raiz.
+    pub keeper_root: HashMap<u64, NodeId>,
+    /// Raiz -> (guardian, dato).
+    pub root_keeper: HashMap<NodeId, (Value, u64)>,
+    pub pending_free: Vec<NodeId>,
+    pub objs: Slab,
+    /// Contenido de `<template>` -> la plantilla.
+    pub template_of: HashMap<NodeId, NodeId>,
+    /// Objetivo (dato del objeto, 0 para la ventana) -> oyentes.
+    pub listeners: HashMap<u64, Vec<Listener>>,
+    pub listener_serial: u64,
+    pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>,
+    /// Documentos secundarios (DOMParser, createHTMLDocument...): datos propios.
+    pub docs: HashMap<NodeId, crate::obj::DocInfo>,
+    /// Documento propietario de raices separadas que no son del principal.
+    pub owner_doc: HashMap<NodeId, NodeId>,
+}
+
+/// Funciones JS internas y valores fijos.
+#[doc(hidden)] // interno de rsm-webapi
+pub struct Helpers {
+    pub slots: Rooted,
+    pub nobj: Rooted,
+    pub terminate: Value,
+    pub trampoline: Rooted,
+    pub misc: RefCell<HashMap<&'static str, Rooted>>,
+}
+
+#[doc(hidden)] // interno de rsm-webapi
+pub struct Cx {
+    pub doc: RefCell<DocSlot>,
+    pub host: RefCell<Box<dyn Host>>,
+    pub s: RefCell<State>,
+    pub fin: Rc<RefCell<Finalized>>,
+    pub classes: OnceCell<crate::classes::Classes>,
+    pub h: OnceCell<Helpers>,
+    pub job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>,
+    pub terminated: Cell<bool>,
+    pub reporting: Cell<u32>,
+    pub page: RefCell<crate::page::PageState>,
+    pub ce: crate::custom::Ce,
+    pub sh: crate::shadow::ShadowState,
+    pub ex: crate::extras::Extras,
+    pub wk: crate::worker::Workers,
+    pub cv: crate::canvas::CanvasState,
+    pub me: RefCell<std::rc::Weak<Cx>>,
+    /// Realm de la ventana en su runtime: solo los objetos de este realm son suyos.
+    pub realm: Cell<Option<rsm_js::RealmId>>,
+    /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
+    pub blank: crate::blank::Blank,
+    pub idb: crate::areas::IdbState,
+}
+
+impl Cx {
+    pub fn new(doc: DocSlot, host: Box<dyn Host>, page: crate::page::PageState) -> Cx {
+        Cx {
+            doc: RefCell::new(doc),
+            host: RefCell::new(host),
+            s: RefCell::new(State {
+                wraps: Vec::new(),
+                wrap_serial: 0,
+                keeper_serial: 0,
+                keeper_root: HashMap::new(),
+                root_keeper: HashMap::new(),
+                pending_free: Vec::new(),
+                objs: Slab::new(),
+                template_of: HashMap::new(),
+                listeners: HashMap::new(),
+                listener_serial: 0,
+                node_extra: HashMap::new(),
+                docs: HashMap::new(),
+                owner_doc: HashMap::new(),
+            }),
+            fin: Rc::default(),
+            classes: OnceCell::new(),
+            h: OnceCell::new(),
+            job: RefCell::new(None),
+            terminated: Cell::new(false),
+            reporting: Cell::new(0),
+            page: RefCell::new(page),
+            ce: Default::default(),
+            sh: Default::default(),
+            ex: Default::default(),
+            wk: Default::default(),
+            cv: Default::default(),
+            me: RefCell::new(std::rc::Weak::new()),
+            realm: Cell::new(None),
+            blank: Default::default(),
+            idb: Default::default(),
+        }
+    }
+
+    /// El propio contexto como Rc (para cierres que lo necesiten).
+    pub fn self_rc(&self) -> Rc<Cx> {
+        self.me.borrow().upgrade().expect("contexto vivo mientras se ejecuta")
+    }
+    pub fn doc(&self) -> Ref<'_, Document> {
+        Ref::map(self.doc.borrow(), |d| d.get())
+    }
+    pub fn doc_mut(&self) -> RefMut<'_, Document> {
+        RefMut::map(self.doc.borrow_mut(), |d| d.get_mut())
+    }
+    pub fn host(&self) -> RefMut<'_, Box<dyn Host>> {
+        self.host.borrow_mut()
+    }
+    /// Llama al `Host` con el documento prestado.
+    pub fn with_host<R>(&self, f: impl FnOnce(&mut dyn Host, &Document) -> R) -> R {
+        let d = self.doc.borrow();
+        let mut h = self.host.borrow_mut();
+        f(&mut **h, d.get())
+    }
+    pub fn c(&self) -> &crate::classes::Classes {
+        self.classes.get().expect("clases registradas al crear la ventana")
+    }
+    pub fn hp(&self) -> &Helpers {
+        self.h.get().expect("ayudantes creados al crear la ventana")
+    }
+    pub fn now(&self) -> f64 {
+        self.host().now()
+    }
+    pub fn console(&self, level: ConsoleLevel, msg: &str) {
+        self.host().console(level, msg, "", 0)
+    }
+    pub fn misc(&self, rt: &Runtime, name: &str) -> Value {
+        self.hp().misc.borrow().get(name).map_or(Value::UNDEFINED, |r| r.get(rt))
+    }
+    pub fn set_misc(&self, rt: &mut Runtime, name: &'static str, v: Value) {
+        let r = rt.root(v);
+        self.hp().misc.borrow_mut().insert(name, r);
+    }
+
+    // ---- errores ----
+    pub fn is_term(&self, v: Value) -> bool {
+        v == self.hp().terminate
+    }
+    /// Convierte un error del API del motor en el valor a relanzar.
+    pub fn jerr(&self, e: rsm_js::JsError) -> Value {
+        match e.kind {
+            rsm_js::ErrorKind::Thrown => e.value,
+            _ => {
+                self.terminated.set(true);
+                self.hp().terminate
+            }
+        }
+    }
+
+    // ---- ranuras privadas ----
+    /// Marca un objeto con su almacen privado y lo devuelve.
+    pub fn stamp(&self, rt: &mut Runtime, o: Value) -> Res<Value> {
+        let (s, k) = (self.nobj(rt)?, self.hp().slots.get(rt));
+        if rt.set_host_slot(o, k, s) { Ok(s) } else { Err(self.type_error(rt, "Cannot initialize private member twice on the same object")) }
+    }
+    /// Almacen privado de un objeto (`undefined` si no tiene).
+    pub fn slots(&self, rt: &mut Runtime, o: Value) -> Res<Value> {
+        // Lectura directa del nombre privado de esta ventana: sin entrar en la maquina.
+        let k = self.hp().slots.get(rt);
+        Ok(rt.host_slot(o, k))
+    }
+    /// Almacen privado, creandolo si falta.
+    pub fn slots_or_stamp(&self, rt: &mut Runtime, o: Value) -> Res<Value> {
+        let s = self.slots(rt, o)?;
+        if s.is_object() { Ok(s) } else { self.stamp(rt, o) }
+    }
+    pub fn slot_get(&self, rt: &mut Runtime, o: Value, key: &str) -> Res<Value> {
+        let s = self.slots(rt, o)?;
+        if !s.is_object() {
+            return Ok(Value::UNDEFINED);
+        }
+        rt.get_property(s, key).map_err(|e| self.jerr(e))
+    }
+    pub fn slot_set(&self, rt: &mut Runtime, o: Value, key: &str, v: Value) -> Res<()> {
+        let s = self.slots_or_stamp(rt, o)?;
+        rt.define_property(s, key, v, true).map_err(|e| self.jerr(e))
+    }
+    /// Objeto sin prototipo, invisible para el script si no se le entrega.
+    pub fn nobj(&self, rt: &mut Runtime) -> Res<Value> {
+        let f = self.hp().nobj.get(rt);
+        rt.call_raw(f, Value::UNDEFINED, &[])
+    }
+    /// Objeto sin prototipo guardado en una ranura, creado si falta.
+    pub fn slot_obj(&self, rt: &mut Runtime, o: Value, key: &str) -> Res<Value> {
+        let v = self.slot_get(rt, o, key)?;
+        if v.is_object() {
+            return Ok(v);
+        }
+        let n = self.nobj(rt)?;
+        self.slot_set(rt, o, key, n)?;
+        Ok(n)
+    }
+
+    // ---- objetos del anfitrion con estado Rust ----
+    pub fn new_obj(&self, rt: &mut Runtime, class: ClassId, d: ObjData) -> Res<Value> {
+        let data = self.s.borrow_mut().objs.insert(d);
+        let v = rt.new_host_object(class, data);
+        self.stamp(rt, v)?;
+        Ok(v)
+    }
+    /// Como [`Cx::new_obj`] respetando `new.target` (subclases del script).
+    pub fn new_obj_for(&self, rt: &mut Runtime, call: &rsm_js::CallInfo, class: ClassId, d: ObjData) -> Res<Value> {
+        let data = self.s.borrow_mut().objs.insert(d);
+        let v = rt.new_host_object_for(call, class, data)?;
+        self.stamp(rt, v)?;
+        Ok(v)
+    }
+    /// Dato de un objeto del anfitrion creado en el realm de esta ventana. Los de otras ventanas
+    /// del mismo runtime tienen sus propias tablas: aqui no son nada.
+    pub fn own_data(&self, rt: &Runtime, v: Value) -> Option<(rsm_js::ClassId, u64)> {
+        let d = rt.host_data(v)?;
+        match self.realm.get() {
+            Some(r) if rt.realm_of(v) != Some(r) => None,
+            _ => Some(d),
+        }
+    }
+    pub fn obj_data(&self, rt: &Runtime, v: Value) -> Option<u64> {
+        let (_, d) = self.own_data(rt, v)?;
+        (unpack(d).0 == TAG_OBJ).then_some(d)
+    }
+
+    // ---- nodos y envoltorios ----
+    pub fn node_of(&self, rt: &Runtime, v: Value) -> Option<NodeId> {
+        let (_, data) = self.own_data(rt, v)?;
+        let (tag, _, idx) = unpack(data);
+        if tag != TAG_NODE {
+            return None;
+        }
+        let s = self.s.borrow();
+        let w = s.wraps.get(idx as usize)?;
+        if w.data == data { w.node } else { None }
+    }
+
+    fn live_wrapper(&self, rt: &Runtime, n: NodeId) -> Option<Value> {
+        let s = self.s.borrow();
+        let w = s.wraps.get(n.index())?;
+        if w.node != Some(n) {
+            return None;
+        }
+        match rt.host_data(w.val) {
+            Some((_, d)) if d == w.data => Some(w.val),
+            _ => None,
+        }
+    }
+    /// Envoltorio existente, sin crearlo.
+    pub fn existing_wrapper(&self, rt: &Runtime, n: NodeId) -> Option<Value> {
+        self.live_wrapper(rt, n)
+    }
+
+    /// Envoltorio del nodo: siempre el mismo objeto mientras viva.
+    pub fn wrap(&self, rt: &mut Runtime, n: NodeId) -> Res<Value> {
+        if let Some(v) = self.live_wrapper(rt, n) {
+            return Ok(v);
+        }
+        let class = {
+            let d = self.doc();
+            if d.get(n).is_none() {
+                return Ok(Value::NULL);
+            }
+            crate::classes::class_for_node(self, &d, n)
+        };
+        let data = {
+            let mut s = self.s.borrow_mut();
+            s.wrap_serial = s.wrap_serial.wrapping_add(1) & 0x00FF_FFFF;
+            let data = pack(TAG_NODE, s.wrap_serial, n.index() as u32);
+            if s.wraps.len() <= n.index() {
+                let len = n.index() + 1;
+                s.wraps.resize(len, Wrap { node: None, val: Value::UNDEFINED, data: 0 });
+            }
+            data
+        };
+        let v = rt.new_host_object(class, data);
+        let ws = self.stamp(rt, v)?;
+        {
+            let mut s = self.s.borrow_mut();
+            s.wraps[n.index()] = Wrap { node: Some(n), val: v, data };
+        }
+        let root = self.tree_root(n);
+        let k = self.keeper_for(rt, root)?;
+        self.keeper_add_with(rt, k, v, data, Some(ws))?;
+        Ok(v)
+    }
+    /// Hace de `v`, envoltorio de un nodo de otra ventana del runtime, el envoltorio de `n` en
+    /// esta: el mismo objeto pasa a ser de este realm, con su prototipo y sus propiedades.
+    pub(crate) fn rehome_wrapper(&self, rt: &mut Runtime, n: NodeId, v: Value) -> Res<bool> {
+        let Some(realm) = self.realm.get() else { return Ok(false) };
+        if self.live_wrapper(rt, n).is_some() {
+            return Ok(false);
+        }
+        let class = {
+            let d = self.doc();
+            if d.get(n).is_none() {
+                return Ok(false);
+            }
+            crate::classes::class_for_node(self, &d, n)
+        };
+        let data = {
+            let mut s = self.s.borrow_mut();
+            s.wrap_serial = s.wrap_serial.wrapping_add(1) & 0x00FF_FFFF;
+            pack(TAG_NODE, s.wrap_serial, n.index() as u32)
+        };
+        if !rt.rehome_host_object(v, class, data, realm) {
+            return Ok(false);
+        }
+        {
+            let mut s = self.s.borrow_mut();
+            if s.wraps.len() <= n.index() {
+                let len = n.index() + 1;
+                s.wraps.resize(len, Wrap { node: None, val: Value::UNDEFINED, data: 0 });
+            }
+            s.wraps[n.index()] = Wrap { node: Some(n), val: v, data };
+        }
+        // El almacen privado lo vacio la otra ventana (`forget_wrapper`); se reutiliza.
+        let ws = self.slots(rt, v)?;
+        let ws = if ws.is_object() { ws } else { self.stamp(rt, v)? };
+        let root = self.tree_root(n);
+        let k = self.keeper_for(rt, root)?;
+        self.keeper_add_with(rt, k, v, data, Some(ws))?;
+        Ok(true)
+    }
+    /// Olvida el envoltorio `v` de `n`, que se lleva otra ventana (ver `rehome_wrapper`): sale
+    /// de su guardian y de las tablas de esta, y se vacia su almacen privado.
+    pub(crate) fn forget_wrapper(&self, rt: &mut Runtime, n: NodeId, v: Value) -> Res<()> {
+        let d = {
+            let s = self.s.borrow();
+            match s.wraps.get(n.index()) {
+                Some(w) if w.node == Some(n) && w.val == v => w.data,
+                _ => return Ok(()),
+            }
+        };
+        let k = self.slot_get(rt, v, slot::KEEPER)?;
+        if k.is_object() {
+            self.keeper_del(rt, k, d)?;
+        }
+        let ws = self.slots(rt, v)?;
+        if ws.is_object() {
+            for key in rt.own_property_names(ws).map_err(|e| self.jerr(e))? {
+                rt.delete_property(ws, &key).map_err(|e| self.jerr(e))?;
+            }
+            // Y el campo privado que lo guarda, que retendria el realm de esta ventana.
+            rt.drop_private_holding(v, ws);
+        }
+        let mut s = self.s.borrow_mut();
+        s.wraps[n.index()] = Wrap { node: None, val: Value::UNDEFINED, data: 0 };
+        s.listeners.remove(&d);
+        if let Some(root) = s.keeper_root.remove(&d)
+            && s.root_keeper.get(&root).is_some_and(|x| x.1 == d)
+        {
+            s.root_keeper.remove(&root);
+        }
+        // Si hacia de guardian de su propio arbol, el arbol ya no lo tiene.
+        if s.root_keeper.get(&n).is_some_and(|x| x.1 == d) {
+            s.root_keeper.remove(&n);
+        }
+        Ok(())
+    }
+    pub fn wrap_opt(&self, rt: &mut Runtime, n: Option<NodeId>) -> Res<Value> {
+        match n {
+            Some(n) => self.wrap(rt, n),
+            None => Ok(Value::NULL),
+        }
+    }
+
+    /// Raiz del arbol al que pertenece el nodo, atravesando el contenido de las plantillas.
+    pub fn tree_root(&self, n: NodeId) -> NodeId {
+        let d = self.doc();
+        let s = self.s.borrow();
+        let mut cur = n;
+        // Cada salto de plantilla sube al menos un nivel; el limite evita ciclos imposibles.
+        for _ in 0..1_000_000 {
+            let mut top = cur;
+            while let Some(p) = d.get(top).and_then(|x| x.parent()) {
+                top = p;
+            }
+            match s.template_of.get(&top) {
+                Some(&t) if d.get(t).is_some() && t != cur => cur = t,
+                // Un arbol de sombra pertenece al arbol de su anfitrion.
+                _ => match d.shadow_host(top) {
+                    Some(h) if h != cur => cur = h,
+                    _ => return top,
+                },
+            }
+        }
+        cur
+    }
+
+    fn keeper_value(&self, rt: &Runtime, root: NodeId) -> Option<(Value, u64)> {
+        let s = self.s.borrow();
+        let &(v, d) = s.root_keeper.get(&root)?;
+        match rt.host_data(v) {
+            Some((_, dd)) if dd == d => Some((v, d)),
+            _ => None,
+        }
+    }
+    /// Guardian del arbol con esa raiz, creado si falta.
+    pub fn keeper_for(&self, rt: &mut Runtime, root: NodeId) -> Res<Value> {
+        if root == self.doc().root() {
+            return Ok(self.misc(rt, "docKeeper"));
+        }
+        if let Some((v, _)) = self.keeper_value(rt, root) {
+            return Ok(v);
+        }
+        // Si la raiz tiene envoltorio, el propio envoltorio hace de guardian.
+        if let Some(rw) = self.live_wrapper(rt, root) {
+            let d = self.s.borrow().wraps[root.index()].data;
+            let mut s = self.s.borrow_mut();
+            s.keeper_root.insert(d, root);
+            s.root_keeper.insert(root, (rw, d));
+            return Ok(rw);
+        }
+        let data = {
+            let mut s = self.s.borrow_mut();
+            s.keeper_serial = s.keeper_serial.wrapping_add(1) & 0x00FF_FFFF;
+            pack(TAG_KEEPER, s.keeper_serial, root.index() as u32)
+        };
+        let v = rt.new_host_object(self.c().keeper, data);
+        self.stamp(rt, v)?;
+        let mut s = self.s.borrow_mut();
+        s.keeper_root.insert(data, root);
+        s.root_keeper.insert(root, (v, data));
+        Ok(v)
+    }
+    fn keeper_add(&self, rt: &mut Runtime, k: Value, w: Value, wdata: u64) -> Res<()> {
+        self.keeper_add_with(rt, k, w, wdata, None)
+    }
+    /// El almacen privado del guardian es a la vez su conjunto de envoltorios.
+    fn keeper_add_with(&self, rt: &mut Runtime, k: Value, w: Value, wdata: u64, wslots: Option<Value>) -> Res<()> {
+        let ws = match wslots {
+            Some(s) => s,
+            None => self.slots_or_stamp(rt, w)?,
+        };
+        rt.define_property(ws, slot::KEEPER, k, true).map_err(|e| self.jerr(e))?;
+        let set = self.slots_or_stamp(rt, k)?;
+        rt.define_property(set, &format!("w{wdata}"), w, true).map_err(|e| self.jerr(e))
+    }
+    fn keeper_del(&self, rt: &mut Runtime, k: Value, wdata: u64) -> Res<()> {
+        let set = self.slots(rt, k)?;
+        if set.is_object() {
+            rt.delete_property(set, &format!("w{wdata}")).map_err(|e| self.jerr(e))?;
+        }
+        Ok(())
+    }
+    /// Envoltorios vivos del subarbol (incluido el contenido de plantillas).
+    fn wrappers_in(&self, rt: &Runtime, top: NodeId) -> Vec<(Value, u64)> {
+        let d = self.doc();
+        let s = self.s.borrow();
+        let mut out = Vec::new();
+        let mut stack = vec![top];
+        while let Some(n) = stack.pop() {
+            if let Some(w) = s.wraps.get(n.index())
+                && w.node == Some(n)
+                && rt.host_data(w.val).is_some_and(|x| x.1 == w.data)
+            {
+                out.push((w.val, w.data));
+            }
+            stack.extend(d.children(n));
+            if let Some(t) = d.element(n).and_then(|e| e.template_contents) {
+                stack.push(t);
+            }
+            stack.extend(d.shadow_root(n));
+        }
+        out
+    }
+
+    /// Tras mover `node` (con su subarbol) desde un arbol con raiz `old_root`.
+    /// Ajusta los guardianes: los envoltorios del subarbol pasan al guardian
+    /// de su arbol nuevo.
+    pub fn moved(&self, rt: &mut Runtime, node: NodeId, old_root: NodeId) -> Res<()> {
+        let new_root = self.tree_root(node);
+        if new_root == old_root {
+            return Ok(());
+        }
+        let main = self.doc().root();
+        // Raiz separada con guardian que entra entera en otro arbol: se le cambia la raiz.
+        if old_root == node && old_root != main
+            && let Some((kv, kd)) = self.keeper_value(rt, old_root) {
+                let target = if new_root == main { None } else { self.keeper_value(rt, new_root) };
+                if new_root != main && target.is_none() {
+                    let mut s = self.s.borrow_mut();
+                    s.root_keeper.remove(&old_root);
+                    s.root_keeper.insert(new_root, (kv, kd));
+                    s.keeper_root.insert(kd, new_root);
+                    return Ok(());
+                }
+                // Se funde en el guardian del destino.
+                let dest = self.keeper_for(rt, new_root)?;
+                self.merge_keeper(rt, kv, dest)?;
+                let mut s = self.s.borrow_mut();
+                s.root_keeper.remove(&old_root);
+                s.keeper_root.remove(&kd);
+                return Ok(());
+            }
+        let ws = self.wrappers_in(rt, node);
+        if ws.is_empty() {
+            if new_root == node && node != main {
+                // Subarbol separado sin envoltorios: nadie lo alcanza desde JS.
+                self.s.borrow_mut().pending_free.push(node);
+            }
+            return Ok(());
+        }
+        let dest = self.keeper_for(rt, new_root)?;
+        for (w, d) in ws {
+            let old = self.slot_get(rt, w, slot::KEEPER)?;
+            if old.is_object() && old != dest {
+                self.keeper_del(rt, old, d)?;
+            }
+            self.keeper_add(rt, dest, w, d)?;
+        }
+        Ok(())
+    }
+
+    fn merge_keeper(&self, rt: &mut Runtime, from: Value, to: Value) -> Res<()> {
+        if from == to {
+            return Ok(());
+        }
+        let set = self.slots(rt, from)?;
+        if !set.is_object() {
+            return Ok(());
+        }
+        let keys = rt.own_property_names(set).map_err(|e| self.jerr(e))?;
+        for k in keys {
+            let Some(num) = k.strip_prefix('w') else { continue };
+            let w = rt.get_property(set, &k).map_err(|e| self.jerr(e))?;
+            if let Ok(d) = num.parse::<u64>() {
+                self.keeper_add(rt, to, w, d)?;
+            }
+            rt.delete_property(set, &k).map_err(|e| self.jerr(e))?;
+        }
+        Ok(())
+    }
+
+    /// Atiende los avisos de los finalizadores y libera los arboles que ya
+    /// nadie alcanza. Solo se llama fuera de cualquier operacion del DOM.
+    pub fn collect(&self, rt: &mut Runtime) {
+        let fin = std::mem::take(&mut *self.fin.borrow_mut());
+        if !fin.objs.is_empty() {
+            crate::worker::finalized(self, &fin.objs);
+        }
+        {
+            let mut s = self.s.borrow_mut();
+            for d in fin.wraps {
+                let (_, _, idx) = unpack(d);
+                if let Some(w) = s.wraps.get_mut(idx as usize)
+                    && w.data == d
+                {
+                    *w = Wrap { node: None, val: Value::UNDEFINED, data: 0 };
+                }
+                s.listeners.remove(&d);
+                if let Some(root) = s.keeper_root.remove(&d) {
+                    if s.root_keeper.get(&root).is_some_and(|x| x.1 == d) {
+                        s.root_keeper.remove(&root);
+                    }
+                    s.pending_free.push(root);
+                }
+            }
+            for d in fin.objs {
+                if let Some(crate::obj::ObjData::Sheet(sd)) = s.objs.remove(d)
+                    && sd.id & crate::shadow::CONSTRUCTED != 0
+                {
+                    self.sh.forget_sheets(&[sd.id]);
+                }
+                s.listeners.remove(&d);
+            }
+            for d in fin.keepers {
+                if let Some(root) = s.keeper_root.remove(&d) {
+                    if s.root_keeper.get(&root).is_some_and(|x| x.1 == d) {
+                        s.root_keeper.remove(&root);
+                    }
+                    s.pending_free.push(root);
+                }
+            }
+        }
+        self.free_pending(rt);
+    }
+
+    fn free_pending(&self, rt: &mut Runtime) {
+        let list = std::mem::take(&mut self.s.borrow_mut().pending_free);
+        if list.is_empty() {
+            return;
+        }
+        let main = self.doc().root();
+        for root in list {
+            {
+                let d = self.doc();
+                let Some(node) = d.get(root) else { continue };
+                if node.parent().is_some() || root == main || d.is_shadow_root(root) {
+                    continue;
+                }
+            }
+            if self.s.borrow().template_of.contains_key(&root) {
+                continue;
+            }
+            if self.keeper_value(rt, root).is_some() {
+                continue;
+            }
+            // Si quedara algun envoltorio vivo (p. ej. un nodo que el parser
+            // volvio a colgar), se le da un guardian en vez de liberar.
+            if !self.wrappers_in(rt, root).is_empty() {
+                if let Ok(k) = self.keeper_for(rt, root) {
+                    for (w, d) in self.wrappers_in(rt, root) {
+                        let _ = self.keeper_add(rt, k, w, d);
+                    }
+                }
+                continue;
+            }
+            self.forget_subtree(root);
+            self.doc_mut().free_subtree(root);
+        }
+    }
+
+    /// Borra el estado lateral de un subarbol que se va a liberar.
+    fn forget_subtree(&self, root: NodeId) {
+        let d = self.doc();
+        let mut s = self.s.borrow_mut();
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            s.node_extra.remove(&n);
+            s.docs.remove(&n);
+            s.owner_doc.remove(&n);
+            self.ce.forget(n);
+            self.cv.forget(n);
+            self.sh.forget_root(n);
+            stack.extend(d.shadow_root(n));
+            if let Some(t) = d.element(n).and_then(|e| e.template_contents) {
+                s.template_of.remove(&t);
+                stack.push(t);
+            }
+            stack.extend(d.children(n));
+        }
+    }
+
+    // ---- llamadas a funciones del script ----
+    /// Llama a una funcion del script. Las excepciones se informan (evento
+    /// `error` y consola) y se devuelven como `Ok(None)`; solo una terminacion
+    /// (tiempo agotado, interrupcion) se propaga como `Err`.
+    pub fn invoke(&self, rt: &mut Runtime, f: Value, this: Value, args: &[Value]) -> Res<Option<Value>> {
+        match rt.call_raw(f, this, args) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if self.is_term(e) => {
+                self.terminated.set(true);
+                Err(e)
+            }
+            Err(e) => {
+                crate::events::report_exception(self, rt, e)?;
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn type_error(&self, rt: &mut Runtime, msg: &str) -> Value {
+        rt.new_error(ErrorType::TypeError, msg)
+    }
+    pub fn range_error(&self, rt: &mut Runtime, msg: &str) -> Value {
+        rt.new_error(ErrorType::RangeError, msg)
+    }
+}
+
+/// Recolector de la clase de nodo: avisa al estado (fuera del GC).
+pub(crate) fn wrap_finalizer(fin: Rc<RefCell<Finalized>>) -> impl FnMut(u64) + 'static {
+    move |d| {
+        if let Ok(mut f) = fin.try_borrow_mut() {
+            f.wraps.push(d)
+        }
+    }
+}
+pub(crate) fn obj_finalizer(fin: Rc<RefCell<Finalized>>) -> impl FnMut(u64) + 'static {
+    move |d| {
+        if let Ok(mut f) = fin.try_borrow_mut() {
+            f.objs.push(d)
+        }
+    }
+}
+pub(crate) fn keeper_finalizer(fin: Rc<RefCell<Finalized>>) -> impl FnMut(u64) + 'static {
+    move |d| {
+        if let Ok(mut f) = fin.try_borrow_mut() {
+            f.keepers.push(d)
+        }
+    }
+}
+
+/// Atajo para devolver `undefined`.
+#[doc(hidden)] // interno de rsm-webapi
+pub const UNDEF: HostResult = Ok(Value::UNDEFINED);
+
+
+/// Tipo de nodo DOM (`nodeType`).
+pub(crate) fn node_type(doc: &Document, n: NodeId) -> u16 {
+    match doc.get(n).map(|x| &x.data) {
+        Some(NodeData::Element(_)) => 1,
+        Some(NodeData::Text(_)) => 3,
+        Some(NodeData::ProcessingInstruction { .. }) => 7,
+        Some(NodeData::Comment(_)) => 8,
+        Some(NodeData::Document) => 9,
+        Some(NodeData::Doctype { .. }) => 10,
+        Some(NodeData::DocumentFragment) => 11,
+        None => 0,
+    }
+}

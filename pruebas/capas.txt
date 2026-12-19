@@ -42,14 +42,23 @@ crate rsm-layout     3  rsm-dom rsm-css rsm-text
 crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler
 crate rsm-webapi-host 3 rsm-dom rsm-css rsm-webgl
 
-# Capa 4: API web.
-crate rsm-webapi     4  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl rsm-crypto rsm-webapi-host dev:rsm-webgl-gpu dev:rsm-sys
+# Capa 4: nucleo de la API web.
+crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-webapi-host
 
-# Capa 5: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
-crate rsm-engine     5  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
+# Capa 5: areas de la API web que el nucleo llama por enganches.
+crate rsm-webapi-webgl 5 rsm-dom rsm-js rsm-webgl rsm-webapi-host rsm-webapi-core
+crate rsm-webapi-idb 5  rsm-idb rsm-js rsm-webapi-host rsm-webapi-core
+crate rsm-webapi-media 5 rsm-dom rsm-js rsm-media rsm-webapi-host rsm-webapi-core
+crate rsm-webapi-crypto 5 rsm-crypto rsm-js rsm-webapi-core
 
-# Capa 6: la aplicacion.
-crate rsmium         6  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb dev:rsmium
+# Capa 6: fachada de la API web.
+crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-idb rsm-webapi-media rsm-webapi-crypto dev:rsm-idb dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys
+
+# Capa 7: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
+crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
+
+# Capa 8: la aplicacion.
+crate rsmium         8  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb dev:rsmium
 
 # Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.
 # Un modulo es el de primer nivel con sus submodulos (`rsm-js/builtins`).
@@ -57,7 +66,7 @@ lineas-crate   25000
 lineas-modulo   6000
 
 # Excepciones: `excepcion <crate[/modulo]> <limite> <caduca AAAA-MM-DD> <motivo>`. Al caducar, error.
-excepcion rsm-webapi           45000  2027-06-30  division propuesta en docs/DIVISION-DE-CRATES.md
+excepcion rsm-webapi-core      36000  2027-06-30  segunda ronda de la division de webapi (docs/DIVISION-DE-CRATES.md)
 excepcion rsm-js               40000  2027-06-30  division propuesta en docs/DIVISION-DE-CRATES.md
 excepcion rsm-js/builtins       9500  2027-06-30  partir por familias de builtins al dividir rsm-js
 excepcion rsmium/host           8500  2027-06-30  rsm-host en docs/DIVISION-DE-CRATES.md

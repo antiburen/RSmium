@@ -1,0 +1,16 @@
+[package]
+name = "rsm-webapi-idb"
+description = "IndexedDB para scripts: API en JavaScript y clonado de valores"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-idb.workspace = true
+rsm-js.workspace = true
+rsm-webapi-host.workspace = true
+rsm-webapi-core.workspace = true
+
+[lints]
+workspace = true

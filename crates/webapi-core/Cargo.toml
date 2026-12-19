@@ -1,0 +1,20 @@
+[package]
+name = "rsm-webapi-core"
+description = "Nucleo de la API web: DOM, eventos, CSSOM, formularios, red, lienzo, workers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-url.workspace = true
+rsm-dom.workspace = true
+rsm-html.workspace = true
+rsm-css.workspace = true
+rsm-js.workspace = true
+rsm-idb.workspace = true
+rsm-crypto.workspace = true
+rsm-webapi-host.workspace = true
+
+[lints]
+workspace = true

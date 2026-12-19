@@ -48,65 +48,21 @@
 //! profundidad maxima de insercion por script [`limits::MAX_DEPTH`].
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
-// Modulos de rsm-webapi-host con sus rutas de siempre (`crate::host`...).
+// Modulos de los crates de debajo con sus rutas de siempre (`crate::cx`...): la fachada
+// reexporta su interfaz publica tal como era antes de la division.
+use rsm_webapi_core::{
+    areas, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message,
+    modules, net, observers, range, scripts, state, websocket, window_api, worker,
+};
+use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
+use rsm_webapi_idb::idb;
+use rsm_webapi_media::{media, mse};
+use rsm_webapi_webgl::webgl;
 
-mod animation;
-mod areas;
-mod attrs;
-mod bind;
-mod blank;
-mod canvas;
-mod canvas_style;
-mod webgl;
-mod classes;
-mod collections;
-mod csp;
-mod cssom;
-mod custom;
-mod cx;
-mod data;
-mod document;
-mod domcore;
-mod element;
-mod elements;
-mod events;
-mod eventloop;
-mod exc;
-mod extras;
-mod focus;
-mod forms;
-mod frames;
-mod geometry;
-mod idb;
-mod input;
-mod insertion;
-pub mod limits;
-mod markup;
-mod message;
-mod matrix;
-mod media;
-mod modules;
-mod mse;
-mod mutation;
-mod net;
-mod node;
-mod obj;
-mod observers;
-mod page;
-mod range;
-mod scripts;
-mod shadow;
-mod state;
-mod subtle;
-mod popover;
-mod svgdom;
-mod transplant;
-mod traversal;
-mod websocket;
+pub use rsm_webapi_core::limits;
 mod window;
-mod window_api;
-mod worker;
+mod worker_thread;
 
 pub use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE};
 pub use canvas_api::*;
@@ -122,6 +78,8 @@ pub use host::*;
 pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector};
 pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use scripts::ScriptOutcome;
-pub use window::{ControlState, Window, WindowOptions};
+pub use global::WindowOptions;
+pub use forms::ControlState;
+pub use window::Window;
 pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent};
 pub use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES};

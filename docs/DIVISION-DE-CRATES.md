@@ -1,7 +1,8 @@
 # Propuesta: division de los crates grandes
 
-Estado: propuesta; hechos los cortes de css (rsm-css-syntax, rsm-selectors, rsm-css-values) y de js
-(rsm-js-base, rsm-js-syntax, rsm-js-compiler). Cifras de diciembre de 2026 (lineas de `src/`, sin pruebas).
+Estado: propuesta; hechos los cortes de css (rsm-css-syntax, rsm-selectors, rsm-css-values), de js
+(rsm-js-base, rsm-js-syntax, rsm-js-compiler) y la primera ronda de webapi (rsm-webapi-host, -core,
+-webgl, -idb, -media, -crypto). Cifras de diciembre de 2026 (lineas de `src/`, sin pruebas).
 
 | Crate | Lineas | Problema |
 |---|---|---|
@@ -72,9 +73,12 @@ areas que el nucleo apenas nombra.
    panico, ninguna via nueva entre areas ni entre realms); una tabla de ganchos del nucleo hacia esas areas,
    rellenada una vez al crear la ventana e inaccesible desde JS; los `register` de esas areas pasan a la
    fachada en el mismo orden; los tipos de estado `IdbState` y `media::Pending` se quedan en el nucleo.
-3. Corte: `rsm-webapi-core` (unas 33 500, con excepcion hasta 2027-06-30), y por encima `rsm-webapi-webgl`
-   (4 100), `rsm-webapi-idb` (1 950 con `idb.js`), `rsm-webapi-media` (1 730), `rsm-webapi-crypto` (`subtle`,
-   480); `rsm-webapi` queda como fachada (`window.rs` y ganchos, unas 1 300).
+3. Corte (hecho): `rsm-webapi-core` (34 300, excepcion de 36 000 hasta 2027-06-30), y por encima
+   `rsm-webapi-webgl` (4 000), `rsm-webapi-idb` (1 950 con `idb.js`), `rsm-webapi-media` (1 770) y
+   `rsm-webapi-crypto` (500); `rsm-webapi` queda como fachada (1 000: `Window`, el hilo de los workers y la
+   tabla de enganches). La instalacion del global (`global.rs`) va al nucleo porque la usan los marcos en
+   blanco; el hilo de un worker crea su `Window`, asi que va a la fachada y el nucleo lo arranca por el
+   enganche `worker_main`.
 
 **Pendientes de sus areas (ya existian; vistos en la revision de la fase 0, no son de la division):**
 - WebGL: el estado de un objeto de extension (`GlExt`) guarda solo su contexto, no que extension es; los

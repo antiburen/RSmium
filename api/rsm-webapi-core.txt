@@ -1,0 +1,971 @@
+# Interfaz publica de rsm-webapi-core (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+CanvasState:: fn budget(&self) -> Arc<AtomicUsize>
+CanvasState:: fn forget(&self, n: NodeId)
+CanvasState:: fn set_budget(&self, b: Arc<AtomicUsize>)
+Ce:: fn forget(&self, n: NodeId)
+Child:: fn closing(&self) -> bool
+Child:: fn send(&self, m: Up)
+Classes:: fn get(&self, name: &str) -> ClassId
+Cls:: fn accessor(mut self, name: &str, g: impl Hf, s: impl Hf) -> Self
+Cls:: fn ctor(mut self, f: impl Hf) -> Self
+Cls:: fn finalizer(mut self, f: impl FnMut(u64) + 'static) -> Self
+Cls:: fn getter(mut self, name: &str, f: impl Hf) -> Self
+Cls:: fn indexed(mut self, get: impl Fn(&Cx, &mut Runtime, u64, u32) -> Result<Option<Value>, Value> + 'static, len: impl Fn(&Cx, &mut Runtime, u64) -> u32 + 'static) -> Self
+Cls:: fn indexed_setter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, u32, Value) -> Result<bool, Value> + 'static) -> Self
+Cls:: fn method(mut self, name: &str, arity: u32, f: impl Hf) -> Self
+Cls:: fn named_deleter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self
+Cls:: fn named_enum(mut self, f: impl Fn(&Cx, &mut Runtime, u64) -> Vec<String> + 'static) -> Self
+Cls:: fn named_getter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self
+Cls:: fn named_setter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str, Value) -> Result<bool, Value> + 'static) -> Self
+Cls:: fn new(cx: &Rc<Cx>, name: &str) -> Cls
+Cls:: fn node(self, rt: &mut Runtime, reg: &mut Reg) -> ClassId
+Cls:: fn obj(self, rt: &mut Runtime, reg: &mut Reg) -> ClassId
+Cls:: fn parent(mut self, p: ClassId) -> Self
+Cls:: fn plain(self, rt: &mut Runtime, reg: &mut Reg) -> ClassId
+Cls:: fn static_method(mut self, name: &str, arity: u32, f: impl Hf) -> Self
+Cx:: fn c(&self) -> &crate::classes::Classes
+Cx:: fn collect(&self, rt: &mut Runtime)
+Cx:: fn console(&self, level: ConsoleLevel, msg: &str)
+Cx:: fn doc(&self) -> Ref<'_, Document>
+Cx:: fn doc_mut(&self) -> RefMut<'_, Document>
+Cx:: fn existing_wrapper(&self, rt: &Runtime, n: NodeId) -> Option<Value>
+Cx:: fn host(&self) -> RefMut<'_, Box<dyn Host>>
+Cx:: fn hp(&self) -> &Helpers
+Cx:: fn invoke(&self, rt: &mut Runtime, f: Value, this: Value, args: &[Value]) -> Res<Option<Value>>
+Cx:: fn is_term(&self, v: Value) -> bool
+Cx:: fn jerr(&self, e: rsm_js::JsError) -> Value
+Cx:: fn keeper_for(&self, rt: &mut Runtime, root: NodeId) -> Res<Value>
+Cx:: fn misc(&self, rt: &Runtime, name: &str) -> Value
+Cx:: fn moved(&self, rt: &mut Runtime, node: NodeId, old_root: NodeId) -> Res<()>
+Cx:: fn new(doc: DocSlot, host: Box<dyn Host>, page: crate::page::PageState) -> Cx
+Cx:: fn new_obj(&self, rt: &mut Runtime, class: ClassId, d: ObjData) -> Res<Value>
+Cx:: fn new_obj_for(&self, rt: &mut Runtime, call: &rsm_js::CallInfo, class: ClassId, d: ObjData) -> Res<Value>
+Cx:: fn nobj(&self, rt: &mut Runtime) -> Res<Value>
+Cx:: fn node_of(&self, rt: &Runtime, v: Value) -> Option<NodeId>
+Cx:: fn now(&self) -> f64
+Cx:: fn obj_data(&self, rt: &Runtime, v: Value) -> Option<u64>
+Cx:: fn own_data(&self, rt: &Runtime, v: Value) -> Option<(rsm_js::ClassId, u64)>
+Cx:: fn range_error(&self, rt: &mut Runtime, msg: &str) -> Value
+Cx:: fn self_rc(&self) -> Rc<Cx>
+Cx:: fn set_misc(&self, rt: &mut Runtime, name: &'static str, v: Value)
+Cx:: fn slot_get(&self, rt: &mut Runtime, o: Value, key: &str) -> Res<Value>
+Cx:: fn slot_obj(&self, rt: &mut Runtime, o: Value, key: &str) -> Res<Value>
+Cx:: fn slot_set(&self, rt: &mut Runtime, o: Value, key: &str, v: Value) -> Res<()>
+Cx:: fn slots(&self, rt: &mut Runtime, o: Value) -> Res<Value>
+Cx:: fn slots_or_stamp(&self, rt: &mut Runtime, o: Value) -> Res<Value>
+Cx:: fn stamp(&self, rt: &mut Runtime, o: Value) -> Res<Value>
+Cx:: fn tree_root(&self, n: NodeId) -> NodeId
+Cx:: fn type_error(&self, rt: &mut Runtime, msg: &str) -> Value
+Cx:: fn with_host<R>(&self, f: impl FnOnce(&mut dyn Host, &Document) -> R) -> R
+Cx:: fn wrap(&self, rt: &mut Runtime, n: NodeId) -> Res<Value>
+Cx:: fn wrap_opt(&self, rt: &mut Runtime, n: Option<NodeId>) -> Res<Value>
+DocSlot:: fn empty() -> DocSlot
+DocSlot:: fn get(&self) -> &Document
+DocSlot:: fn get_mut(&mut self) -> &mut Document
+DocSlot:: fn parser(&mut self) -> Option<&mut Parser>
+EventData:: fn num(&self, k: &str) -> f64
+EventData:: fn set_num(&mut self, k: &'static str, v: f64)
+EventData:: fn set_str(&mut self, k: &'static str, v: Option<Rc<str>>)
+EventData:: fn str(&self, k: &str) -> Option<Rc<str>>
+HeadersData:: fn append(&mut self, name: &str, value: &str) -> Result<(), &'static str>
+HeadersData:: fn get(&self, name: &str) -> Option<String>
+HeadersData:: fn set(&mut self, name: &str, value: &str) -> Result<(), &'static str>
+HeadersData:: fn sorted(&self) -> Vec<(String, String)>
+ObjData:: fn area<T: Any>(&self) -> Option<&T>
+ObjData:: fn area_mut<T: Any>(&mut self) -> Option<&mut T>
+ObjData:: fn area_new<T: Any>(v: T) -> ObjData
+PageBudget:: fn shared(&self) -> bool
+PageState:: fn new(url: Url) -> PageState
+PageState:: fn origin(&self) -> rsm_url::Origin
+Policy:: fn parse(header: &str) -> Policy
+Reg:: fn get(&self, name: &str) -> ClassId
+ScriptState:: fn module_ready(&mut self, g: u32, outcome: Result<ModuleId, Fail>)
+ScriptState:: fn pending_count(&self) -> usize
+ShadowState:: fn forget_root(&self, root: NodeId)
+ShadowState:: fn forget_sheets(&self, ids: &[u64])
+Slab:: fn get(&self, data: u64) -> Option<&ObjData>
+Slab:: fn get_mut(&mut self, data: u64) -> Option<&mut ObjData>
+Slab:: fn insert(&mut self, d: ObjData) -> u64
+Slab:: fn len(&self) -> usize
+Slab:: fn remove(&mut self, data: u64) -> Option<ObjData>
+areas: Areas.crypto_register: Register
+areas: Areas.media_register: Register
+areas: Areas.mse_register: Register
+areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
+areas: Areas.webgl_register: Register
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub idb_is_global: fn(&str) -> bool, pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>,
+areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub broken: Cell<bool>,
+areas: Pending.next: u32
+areas: Pending.playing: HashMap<NodeId, Rooted>
+areas: Pending.promises: HashMap<u32, Rooted>
+areas: fn install(a: Areas)
+areas: struct Areas
+areas: struct IdbState
+areas: struct Pending
+bind: Cls.b: ClassBuilder
+bind: Reg.by_name: HashMap<String, ClassId>
+bind: fn arg_str(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize) -> Res<String>
+bind: fn array(rt: &mut Runtime, items: &[Value]) -> Res<Value>
+bind: fn boolean(b: bool) -> HostResult
+bind: fn call(cx: &Cx, rt: &mut Runtime, f: Value, this: Value, args: &[Value]) -> Res<Value>
+bind: fn define(cx: &Cx, rt: &mut Runtime, o: Value, name: &str, v: Value) -> Res<()>
+bind: fn dict_bool(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str, default: bool) -> Res<bool>
+bind: fn dict_get(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str) -> Res<Value>
+bind: fn get(cx: &Cx, rt: &mut Runtime, o: Value, name: &str) -> Res<Value>
+bind: fn list_from(cx: &Cx, rt: &mut Runtime, v: Value, max: usize) -> Res<Vec<Value>>
+bind: fn need(cx: &Cx, rt: &mut Runtime, call: &CallInfo, n: usize, what: &str) -> Res<()>
+bind: fn num(n: f64) -> HostResult
+bind: fn opt_str(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<String>>
+bind: fn sv(rt: &mut Runtime, v: &str) -> HostResult
+bind: fn to_bool(rt: &Runtime, v: Value) -> bool
+bind: fn to_i32(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<i32>
+bind: fn to_i64(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<i64>
+bind: fn to_num(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<f64>
+bind: fn to_str(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<String>
+bind: fn to_u32(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<u32>
+bind: struct Cls
+bind: struct Reg
+bind: trait Hf: Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult + 'static
+blank: Child.cx: Rc<Cx>
+blank: Child.realm: RealmId
+blank: fn descendants(cx: &Cx) -> Vec<Child>
+blank: fn in_realm<R>(rt: &mut Runtime, realm: RealmId, f: impl FnOnce(&mut Runtime) -> R) -> R
+blank: fn is_blank_frame(cx: &Cx) -> bool
+blank: fn prune(cx: &Cx, rt: &mut Runtime)
+blank: struct Blank
+blank: struct Child
+canvas: BitmapData.clean: bool
+canvas: BitmapData.image: Option<Bitmap>
+canvas: BitmapData.premul: Option<bool>
+canvas: BitmapData.straight: Option<Arc<Vec<u8>>>,
+canvas: const MAX_CANVAS_BYTES: usize
+canvas: const MAX_CANVAS_SIDE: u32
+canvas: const MAX_STATE_DEPTH: usize
+canvas: fn bitmap_premul(cx: &Cx, rt: &Runtime, v: Value) -> Option<(Option<bool>, Option<Arc<Vec<u8>>>)>
+canvas: fn canvas_size(cx: &Cx, n: NodeId) -> (u32, u32)
+canvas: fn flush(cx: &Cx)
+canvas: fn has_fresh_frames(cx: &Cx) -> bool
+canvas: fn has_placeholder(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
+canvas: fn hide_if_unsupported(cx: &Cx, rt: &mut Runtime) -> Res<()>
+canvas: fn image_data_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<(u32, u32, Vec<u8>)>>
+canvas: fn noise_key(cx: &Cx) -> Option<u64>
+canvas: fn offscreen_dims(cx: &Cx, rt: &mut Runtime, v: Value) -> Option<(u32, u32)>
+canvas: fn poll_placeholders(cx: &Cx)
+canvas: fn source_bitmap(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Option<(Bitmap, bool)>>
+canvas: fn to_placeholder(cx: &Cx, rt: &mut Runtime, v: Value, frame: Option<Bitmap>) -> bool
+canvas: struct BitmapData
+canvas: struct CanvasState
+canvas: struct Ctx2D
+canvas: struct Offscreen
+canvas: struct PatternData
+canvas: struct Placeholder
+canvas_style: fn perturb(rgba: &mut [u8], key: u64, x0: i32, y0: i32, width: u32)
+classes: Classes.keeper: ClassId
+classes: fn constants(rt: &mut Runtime, class: ClassId, list: &[(&str, u16)]) -> Res<()>
+classes: struct Classes
+collections: CollData.kind: CollKind
+collections: CollData.root: NodeId
+collections: CollKind::Children
+collections: CollKind::Tag(Rc<str>)
+collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>), Class(Rc<[String]>), Forms, Images, Links, Scripts, Embeds, Anchors, FormElements, Options, SelectedOptions, Rows, Bodies, Cells, Areas, DatalistOptions, FieldsetElements,
+collections: enum CollKind
+collections: struct CollData
+csp: struct Policy
+cssom: SheetData.href: Option<String>
+cssom: SheetData.id: u64
+cssom: SheetData.media: String
+cssom: SheetData.title: Option<String>
+cssom: StyleData::Computed { node: NodeId, pseudo: Option<String> }
+cssom: StyleData::Inline(NodeId)
+cssom: StyleData::Rule { sheet: u64, path: Vec<usize> }
+cssom: enum StyleData
+cssom: struct SheetData
+custom: Arg::Node(NodeId)
+custom: Arg::Null
+custom: Arg::Str(String)
+custom: Ce.on: Cell<bool>
+custom: Ce.st: RefCell<CeState>
+custom: CeState.def_of: HashMap<NodeId, usize>
+custom: CeState.defs: Vec<Def>
+custom: CeState.is_value: HashMap<NodeId, String>
+custom: CeState.queues: HashMap<NodeId, VecDeque<Reaction>>, pub stack: Vec<Vec<NodeId>>, pub backup: Vec<NodeId>, pub backup_scheduled: bool, pub defining: bool, pub watermark: usize, pub internals: HashSet<NodeId>, pub undefined: Option<(u64, HashMap<String, Vec<NodeId>>)>,
+custom: Def.disable_internals: bool
+custom: Def.disable_shadow: bool
+custom: Def.has: [bool; 8]
+custom: Def.local: String
+custom: Def.name: String
+custom: Def.observed: Vec<String>
+custom: Def.stack: Vec<Option<NodeId>>,
+custom: Reaction::Callback(usize, Vec<Arg>)
+custom: Reaction::Upgrade(usize)
+custom: const MAX_DEFINITIONS: usize
+custom: const MAX_OBSERVED: usize
+custom: const MAX_REACTIONS_PER_ELEMENT: usize
+custom: enum Arg
+custom: enum Reaction
+custom: fn candidate_scans() -> u64
+custom: fn catch_up(cx: &Cx, rt: &mut Runtime)
+custom: struct Ce
+custom: struct CeState
+custom: struct Def
+cx: Cx.doc: RefCell<DocSlot>
+cx: Cx.host: RefCell<Box<dyn Host>>, pub s: RefCell<State>, pub fin: Rc<RefCell<Finalized>>, pub classes: OnceCell<crate::classes::Classes>, pub h: OnceCell<Helpers>, pub job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>, pub terminated: Cell<bool>, pub reporting: Cell<u32>, pub page: RefCell<crate::page::PageState>, pub ce: crate::custom::Ce, pub sh: crate::shadow::ShadowState, pub ex: crate::extras::Extras, pub wk: crate::worker::Workers, pub cv: crate::canvas::CanvasState, pub me: RefCell<std::rc::Weak<Cx>>, pub realm: Cell<Option<rsm_js::RealmId>>, pub blank: crate::blank::Blank, pub idb: crate::areas::IdbState,
+cx: DocSlot::Owned(Box<Document>)
+cx: DocSlot::Parsing(Box<Parser>)
+cx: Finalized.keepers: Vec<u64>
+cx: Finalized.objs: Vec<u64>
+cx: Finalized.wraps: Vec<u64>
+cx: Helpers.misc: RefCell<HashMap<&'static str, Rooted>>,
+cx: Helpers.nobj: Rooted
+cx: Helpers.slots: Rooted
+cx: Helpers.terminate: Value
+cx: Helpers.trampoline: Rooted
+cx: Listener.capture: bool
+cx: Listener.id: u64
+cx: Listener.once: bool
+cx: Listener.passive: bool
+cx: Listener.removed: Rc<Cell<bool>>, pub handler: bool,
+cx: Listener.ty: Rc<str>
+cx: Slab.items: Vec<Option<(u32, ObjData)>>, free: Vec<u32>, serial: u32,
+cx: State.keeper_root: HashMap<u64, NodeId>
+cx: State.keeper_serial: u32
+cx: State.listeners: HashMap<u64, Vec<Listener>>, pub listener_serial: u64, pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>, pub docs: HashMap<NodeId, crate::obj::DocInfo>, pub owner_doc: HashMap<NodeId, NodeId>,
+cx: State.objs: Slab
+cx: State.pending_free: Vec<NodeId>
+cx: State.root_keeper: HashMap<NodeId, (Value, u64)>
+cx: State.template_of: HashMap<NodeId, NodeId>
+cx: State.wrap_serial: u32
+cx: State.wraps: Vec<Wrap>
+cx: Wrap.data: u64
+cx: Wrap.node: Option<NodeId>
+cx: Wrap.val: Value
+cx: const UNDEF: HostResult
+cx: enum DocSlot
+cx: fn unpack(data: u64) -> (u64, u32, u32)
+cx: struct Cx
+cx: struct Finalized
+cx: struct Helpers
+cx: struct Listener
+cx: struct Slab
+cx: struct State
+cx: struct Wrap
+cx: type Res<T> = Result<T, Value>
+data: BlobData.bytes: Rc<[u8]>
+data: BlobData.file: Option<(String, f64)>
+data: BlobData.ty: String
+data: CodecData.bom_seen: bool
+data: CodecData.decoder: Option<rsm_html::encoding::Decoder>
+data: CodecData.encoding: rsm_html::encoding::Encoding
+data: CodecData.fatal: bool
+data: CodecData.ignore_bom: bool
+data: CodecData.pending: Vec<u8>
+data: FdValue::File(BlobData)
+data: FdValue::Str(String)
+data: FormDataData.entries: Vec<(String, FdValue)>
+data: ParamsData.list: UrlSearchParams
+data: ParamsData.owner: Option<u64>
+data: ReaderData.generation: u32
+data: ReaderData.state: u8
+data: UrlData.url: Url
+data: enum FdValue
+data: fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Rc<[u8]>)>
+data: struct BlobData
+data: struct CodecData
+data: struct FormDataData
+data: struct ParamsData
+data: struct ReaderData
+data: struct UrlData
+document: fn storage_access_reply(cx: &Cx, id: u32, granted: bool)
+domcore: const MAX_DEPTH: usize
+domcore: const MAX_NODES: usize
+domcore: fn create_element(cx: &Cx, rt: &mut Runtime, ns: Namespace, name: &str) -> Res<NodeId>
+domcore: fn get_attr(doc: &Document, el: NodeId, name: &str) -> Option<String>
+domcore: fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, prefix: Option<rsm_dom::Atom>, local: &str, value: &str) -> Res<()>
+element: const HTML_NS: &str
+element: const MATHML_NS: &str
+element: const SVG_NS: &str
+element: fn this_element(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId>
+eventloop: AbortData.aborted: bool
+eventloop: AbortData.algos: Vec<Algo>
+eventloop: Algo::Callback(Box<dyn FnOnce(&Cx, &mut Runtime) -> Res<()>>),
+eventloop: Algo::Dependent(Rooted)
+eventloop: Algo::Listener(u64, u64)
+eventloop: LoopState.decode_waiters: Vec<(NodeId, Rooted)>
+eventloop: LoopState.dropped_tasks: u64
+eventloop: LoopState.frames: Vec<(u32, Rooted)>
+eventloop: LoopState.held_images: HashMap<NodeId, Rooted>
+eventloop: LoopState.idle: Vec<(u32, Rooted, Option<f64>)>
+eventloop: LoopState.iterators: Vec<u64>
+eventloop: LoopState.live_ranges: Vec<u64>
+eventloop: LoopState.nesting: u32
+eventloop: LoopState.next_frame: u32
+eventloop: LoopState.next_idle: u32
+eventloop: LoopState.next_timer: u32
+eventloop: LoopState.observing: bool
+eventloop: LoopState.selection_backward: bool
+eventloop: LoopState.selection_range: Option<u64>
+eventloop: LoopState.tasks: VecDeque<TaskFn>
+eventloop: LoopState.timers: BTreeMap<u32, Timer>
+eventloop: PortData.closed: bool
+eventloop: PortData.id: u64
+eventloop: PortData.queue: Vec<(Rooted, Vec<Rooted>)>
+eventloop: PortData.remote: Option<u64>
+eventloop: PortData.started: bool
+eventloop: Timer.args: Rooted
+eventloop: Timer.cb: Rooted
+eventloop: Timer.due: f64
+eventloop: Timer.interval: Option<f64>
+eventloop: Timer.nesting: u32
+eventloop: enum Algo
+eventloop: fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value, ports: &[Value]) -> Res<()>
+eventloop: fn next_wakeup(cx: &Cx) -> Option<f64>
+eventloop: fn queue_fire(cx: &Cx, rt: &mut Runtime, t: Tgt, ty: &str, bubbles: bool, cancelable: bool) -> Res<()>
+eventloop: fn queue_task(cx: &Cx, f: TaskFn)
+eventloop: fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()>
+eventloop: fn run_idle(cx: &Cx, rt: &mut Runtime, deadline: f64) -> Res<()>
+eventloop: fn settle_decodes(cx: &Cx, rt: &mut Runtime, node: NodeId, ok: bool)
+eventloop: fn take_task(cx: &Cx, now: f64) -> Option<TaskFn>
+eventloop: struct AbortData
+eventloop: struct LoopState
+eventloop: struct PortData
+eventloop: struct Timer
+events: EventData.bubbles: bool
+events: EventData.cancelable: bool
+events: EventData.canceled: bool
+events: EventData.composed: bool
+events: EventData.dispatching: bool
+events: EventData.in_passive: bool
+events: EventData.initialized: bool
+events: EventData.nums: Vec<(&'static str, f64)>
+events: EventData.phase: u8
+events: EventData.stop: bool
+events: EventData.stop_immediate: bool
+events: EventData.strs: Vec<(&'static str, Option<Rc<str>>)>,
+events: EventData.time: f64
+events: EventData.trusted: bool
+events: EventData.ty: Rc<str>
+events: Tgt::Node(NodeId)
+events: Tgt::Obj(u64)
+events: Tgt::Window
+events: const AT_TARGET: u8
+events: const BUBBLING: u8
+events: const CAPTURING: u8
+events: const NONE: u8
+events: enum Tgt
+events: fn anyone_listens(cx: &Cx, rt: &mut Runtime, path: &[Value], ty: &str) -> bool
+events: fn describe(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32)
+events: fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool>
+events: fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u64) -> Res<bool>
+events: fn fire(cx: &Cx, rt: &mut Runtime, target: Tgt, ty: &str, bubbles: bool, cancelable: bool, trusted: bool) -> Res<bool>
+events: fn fire_at(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, bubbles: bool, cancelable: bool) -> Res<bool>
+events: fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls
+events: fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool, cancelable: bool) -> Res<(Value, u64)>
+events: fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()>
+events: fn reported() -> u64
+events: fn target_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Tgt>
+events: fn unhandled_rejection(cx: &Cx, rt: &mut Runtime, promise: Value) -> Res<()>
+events: fn with_event<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut EventData) -> R) -> Option<R>
+events: struct EventData
+exc: fn dom_err(cx: &Cx, rt: &mut Runtime, name: &str, msg: &str) -> Value
+extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<rsm_css::SelectorList>>>, named: RefCell<Named>, pub interactive: Cell<f64>, pub complete: Cell<f64>, observer_task: Cell<bool>,
+extras: const MAX_BEACON_BYTES: usize
+extras: const MAX_PERF_OBSERVERS: usize
+extras: fn on_interactive(cx: &Cx)
+extras: fn on_load(cx: &Cx, rt: &mut Runtime) -> Res<()>
+extras: fn on_resize(cx: &Cx, rt: &mut Runtime) -> Res<()>
+extras: struct Extras
+focus: fn set_focus(cx: &Cx, rt: &mut Runtime, new: Option<NodeId>, trusted: bool) -> Res<()>
+forms: ControlState.checked: bool
+forms: ControlState.selected: Vec<NodeId>
+forms: ControlState.value: String
+forms: fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState>
+forms: fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()>
+forms: struct ControlState
+frames: FrameState.base: Option<rsm_url::Url>
+frames: FrameState.depth: u8
+frames: FrameState.origin: Option<rsm_url::Origin>
+frames: FrameState.remotes: Vec<(WindowRef, rsm_js::Rooted)>
+frames: fn frame_key(n: NodeId) -> u32
+frames: fn receive(cx: &Cx, rt: &mut Runtime, source: WindowRef, origin: &str, items: Option<Vec<crate::worker::Item>>) -> Res<()>
+frames: struct FrameState
+global: WindowOptions.base_url: Option<String>
+global: WindowOptions.budget: crate::PageBudget
+global: WindowOptions.canvas_noise: bool
+global: WindowOptions.charset: String
+global: WindowOptions.content_type: String
+global: WindowOptions.cookies_allowed: bool
+global: WindowOptions.csp: Vec<String>
+global: WindowOptions.frame_depth: u8
+global: WindowOptions.frame_name: String
+global: WindowOptions.languages: Vec<String>
+global: WindowOptions.limits: Limits
+global: WindowOptions.origin: Option<String>
+global: WindowOptions.referrer: String
+global: WindowOptions.task_time_limit: Duration
+global: WindowOptions.time_origin: f64
+global: WindowOptions.url: String
+global: fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, terminate: Option<Value>) -> Result<Rc<Cx>, String>
+global: struct WindowOptions
+impl CanvasState
+impl Ce
+impl CeState
+impl Child
+impl Classes
+impl Cls
+impl Cx
+impl Default for WindowOptions
+impl DocSlot
+impl Drop for ExitGuard
+impl EventData
+impl From<FetchRequest> for NetRequest
+impl HeadersData
+impl Host for WorkerHost
+impl Item
+impl ObjData
+impl PageBudget
+impl PageState
+impl Policy
+impl Reg
+impl ScriptState
+impl ShadowState
+impl Shared
+impl Slab
+impl crate::obj::ScriptFlags
+impl crate::page::PageState
+input: Modifiers.alt: bool
+input: Modifiers.ctrl: bool
+input: Modifiers.meta: bool
+input: Modifiers.shift: bool
+input: MouseData.button: i16
+input: MouseData.buttons: u16
+input: MouseData.client_x: f64
+input: MouseData.client_y: f64
+input: MouseData.detail: i32
+input: MouseData.modifiers: Modifiers
+input: MouseData.movement_x: f64
+input: MouseData.movement_y: f64
+input: MouseData.related: Option<NodeId>
+input: MouseData.screen_x: f64
+input: MouseData.screen_y: f64
+input: TrustedEvent::Animation { kind: String, name: String, elapsed: f64 }
+input: TrustedEvent::Input { kind: String, data: Option<String>, input_type: String, is_composing: bool }
+input: TrustedEvent::Keyboard { kind: String, key: String, code: String, location: u32, repeat: bool, is_composing: bool, modifiers: Modifiers, key_code: u32, char_code: u32 }
+input: TrustedEvent::Mouse { kind: String, data: MouseData }
+input: TrustedEvent::Pointer { kind: String, data: MouseData, pointer_id: i32, pointer_type: String, width: f64, height: f64, pressure: f64, is_primary: bool }
+input: TrustedEvent::Simple { kind: String, bubbles: bool, cancelable: bool }
+input: TrustedEvent::Transition { kind: String, property: String, elapsed: f64 }
+input: TrustedEvent::Wheel { data: MouseData, delta_x: f64, delta_y: f64, delta_z: f64, delta_mode: u32 }
+input: enum TrustedEvent
+input: fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &TrustedEvent) -> Res<bool>
+input: struct Modifiers
+input: struct MouseData
+limits: const MAX_BLOB_BYTES: usize
+limits: const MAX_CACHED_SELECTORS: usize
+limits: const MAX_CACHED_SELECTOR_BYTES: usize
+limits: const MAX_CLONE_ITEMS: usize
+limits: const MAX_COOKIE_BYTES: usize
+limits: const MAX_DISPATCH_DEPTH: u32
+limits: const MAX_FRAMES: usize
+limits: const MAX_FRAME_CALLBACKS: usize
+limits: const MAX_IMPORT_MAP_BYTES: usize
+limits: const MAX_IMPORT_MAP_ENTRIES: usize
+limits: const MAX_LISTENERS: usize
+limits: const MAX_MARKUP_BYTES: usize
+limits: const MAX_MODULES: usize
+limits: const MAX_MODULE_BYTES: usize
+limits: const MAX_MODULE_DEPTH: u32
+limits: const MAX_MODULE_TOTAL_BYTES: usize
+limits: const MAX_SELECTOR_BYTES: usize
+limits: const MAX_TASKS: usize
+limits: const MAX_TIMERS: usize
+limits: const MAX_WINDOW_MESSAGE: usize
+limits: const TIMER_NESTING: u32
+limits: const TIMER_RESOLUTION_MS: f64
+limits: use crate::domcore::{MAX_DEPTH, MAX_NODES}
+limits: use crate::mutation::MAX_PENDING_RECORDS
+markup: const MAX_XML_DEPTH: usize
+message: const MAX_MESSAGE_PORTS: usize
+message: fn decode(data: &[u8], ports: &[(u64, u64)]) -> Option<Vec<Item>>
+message: fn encode(items: &[Item], max: usize) -> Result<Encoded, &'static str>
+message: fn validate(data: &[u8], ports: usize) -> bool
+mod animation
+mod areas
+mod attrs
+mod bind
+mod blank
+mod canvas
+mod canvas_style
+mod classes
+mod collections
+mod csp
+mod cssom
+mod custom
+mod cx
+mod data
+mod document
+mod domcore
+mod element
+mod elements
+mod eventloop
+mod events
+mod exc
+mod extras
+mod focus
+mod forms
+mod frames
+mod geometry
+mod global
+mod input
+mod insertion
+mod limits
+mod markup
+mod matrix
+mod message
+mod modules
+mod mutation
+mod net
+mod node
+mod obj
+mod observers
+mod page
+mod popover
+mod range
+mod scripts
+mod shadow
+mod state
+mod svgdom
+mod transplant
+mod traversal
+mod websocket
+mod window_api
+mod worker
+modules: Fail::Error(Rc<Rooted>)
+modules: Fail::Fetch(String)
+modules: Options.include: bool
+modules: Options.nonce: String
+modules: Options.parser_inserted: bool
+modules: Options.referrer_policy: String
+modules: enum Fail
+modules: fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
+modules: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool>
+modules: fn fetch_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
+modules: fn preload(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()>
+modules: fn requests(cx: &Cx) -> Vec<RequestId>
+modules: fn run_worker_main(cx: &Cx, rt: &mut Runtime) -> Res<bool>
+modules: fn start_worker(cx: &Cx, rt: &mut Runtime, url: &Url, include: bool)
+modules: fn start_worker_inline(cx: &Cx, rt: &mut Runtime, source: &str, base: Url)
+modules: struct Options
+modules: struct State
+mutation: MoState.regs: HashMap<NodeId, Vec<Registration>>, pub pending: Vec<(u64, rsm_js::Rooted)>, pub microtask_queued: bool,
+mutation: ObserverData.nodes: Vec<NodeId>
+mutation: ObserverData.pending: usize
+mutation: Options.attribute_filter: Option<Rc<[String]>>,
+mutation: Options.attribute_old_value: bool
+mutation: Options.attributes: bool
+mutation: Options.character_data: bool
+mutation: Options.character_data_old_value: bool
+mutation: Options.child_list: bool
+mutation: Options.subtree: bool
+mutation: Registration.observer: u64
+mutation: Registration.options: Options
+mutation: Registration.source: Option<NodeId>
+mutation: const MAX_PENDING_RECORDS: usize
+mutation: struct MoState
+mutation: struct ObserverData
+mutation: struct Options
+mutation: struct Registration
+net: Body::Bytes(Rc<[u8]>)
+net: Body::Failed
+net: Body::None
+net: Body::Pending
+net: Guard::Immutable
+net: Guard::NoCors
+net: Guard::None
+net: Guard::Request
+net: Guard::Response
+net: HeadersData.guard: Guard
+net: HeadersData.list: Vec<(String, String)>
+net: Inflight.clones: Vec<Rooted>
+net: Inflight.promise: Option<Rooted>
+net: Inflight.response: Option<Rooted>
+net: Inflight.signal: Option<Rooted>
+net: Inflight.xhr: Option<Rooted>
+net: NetState.inflight: HashMap<RequestId, Inflight>
+net: NetState.waiters: Vec<(Rooted, Rooted, u8)>
+net: RequestData.body: Body
+net: RequestData.cache: String
+net: RequestData.credentials: String
+net: RequestData.integrity: String
+net: RequestData.keepalive: bool
+net: RequestData.method: String
+net: RequestData.mode: String
+net: RequestData.redirect: String
+net: RequestData.referrer: String
+net: RequestData.referrer_policy: String
+net: RequestData.url: String
+net: RequestData.used: bool
+net: ResponseData.body: Body
+net: ResponseData.partial: Vec<u8>
+net: ResponseData.redirected: bool
+net: ResponseData.status: u16
+net: ResponseData.status_text: String
+net: ResponseData.ty: String
+net: ResponseData.url: String
+net: ResponseData.used: bool
+net: XhrData.body: Vec<u8>
+net: XhrData.error: bool
+net: XhrData.headers: HeadersData
+net: XhrData.method: String
+net: XhrData.mime_override: Option<String>
+net: XhrData.request: Option<RequestId>
+net: XhrData.response_headers: Vec<(String, String)>
+net: XhrData.response_type: String
+net: XhrData.response_url: String
+net: XhrData.send_flag: bool
+net: XhrData.state: u8
+net: XhrData.status: u16
+net: XhrData.status_text: String
+net: XhrData.sync: bool
+net: XhrData.timeout: u32
+net: XhrData.url: String
+net: XhrData.with_credentials: bool
+net: enum Body
+net: enum Guard
+net: fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()>
+net: fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()>
+net: fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead) -> Res<()>
+net: struct HeadersData
+net: struct Inflight
+net: struct NetState
+net: struct RequestData
+net: struct ResponseData
+net: struct XhrData
+obj: AttrData.local: Atom
+obj: AttrData.namespace: Option<Atom>
+obj: AttrData.owner: Option<NodeId>
+obj: AttrData.prefix: Option<Atom>
+obj: AttrData.value: String
+obj: DocInfo.content_type: Rc<str>
+obj: DocInfo.html: bool
+obj: DocInfo.quirks: bool
+obj: DocInfo.url: Rc<str>
+obj: NodeExtra.checked: Option<bool>
+obj: NodeExtra.custom_validity: String
+obj: NodeExtra.dialog_modal: bool
+obj: NodeExtra.dirty_checked: bool
+obj: NodeExtra.dirty_selected: bool
+obj: NodeExtra.dirty_value: bool
+obj: NodeExtra.indeterminate: bool
+obj: NodeExtra.other_ns: Option<Rc<str>>, pub prefix: Option<Rc<str>>, pub flag: u32,
+obj: NodeExtra.popover_invoker: Option<NodeId>
+obj: NodeExtra.popover_open: bool
+obj: NodeExtra.popover_toggle: (u32, Option<&'static str>)
+obj: NodeExtra.return_value: Option<String>
+obj: NodeExtra.script: ScriptFlags
+obj: NodeExtra.sel_backward: bool
+obj: NodeExtra.sel_end: u32
+obj: NodeExtra.sel_start: u32
+obj: NodeExtra.selected: Option<bool>
+obj: NodeExtra.value: Option<String>
+obj: NodeListData::ByName(NodeId, Rc<str>)
+obj: NodeListData::Children(NodeId)
+obj: NodeListData::Empty
+obj: NodeListData::Labels(NodeId)
+obj: NodeListData::Static(Rc<[NodeId]>)
+obj: ObjData::Abort(Box<crate::eventloop::AbortData>)
+obj: ObjData::Area(Box<dyn Any>)
+obj: ObjData::Attr(Box<AttrData>)
+obj: ObjData::Attributes(NodeId)
+obj: ObjData::Bitmap(Box<crate::canvas::BitmapData>)
+obj: ObjData::Blob(Box<crate::data::BlobData>)
+obj: ObjData::Collection(Box<crate::collections::CollData>)
+obj: ObjData::Ctx2D(Box<crate::canvas::Ctx2D>)
+obj: ObjData::Dataset(NodeId)
+obj: ObjData::DomException { name: Rc<str>, message: String }
+obj: ObjData::Event(Box<crate::events::EventData>)
+obj: ObjData::FormData(Box<crate::data::FormDataData>)
+obj: ObjData::Gradient(std::sync::Arc<crate::canvas_api::GradientSpec>)
+obj: ObjData::Headers(Box<crate::net::HeadersData>)
+obj: ObjData::ImageData(u32, u32)
+obj: ObjData::Mql(Box<crate::window_api::MqlData>)
+obj: ObjData::MutationObserver(Box<crate::mutation::ObserverData>)
+obj: ObjData::MutationRecord
+obj: ObjData::NodeList(NodeListData)
+obj: ObjData::Observer(Box<crate::observers::ObsData>)
+obj: ObjData::Offscreen(Box<crate::canvas::Offscreen>)
+obj: ObjData::Params(Box<crate::data::ParamsData>)
+obj: ObjData::Path2D(Box<crate::canvas_path::Builder>)
+obj: ObjData::Pattern(Box<crate::canvas::PatternData>)
+obj: ObjData::Plain
+obj: ObjData::Port(Box<crate::eventloop::PortData>)
+obj: ObjData::Range(Box<crate::range::RangeData>)
+obj: ObjData::Reader(Box<crate::data::ReaderData>)
+obj: ObjData::Rects(Vec<crate::host::Rect>)
+obj: ObjData::Remote(crate::host::WindowRef)
+obj: ObjData::Request(Box<crate::net::RequestData>)
+obj: ObjData::Response(Box<crate::net::ResponseData>)
+obj: ObjData::Selection
+obj: ObjData::Sheet(Box<crate::cssom::SheetData>)
+obj: ObjData::Storage(crate::host::StorageKind)
+obj: ObjData::Style(Box<crate::cssom::StyleData>)
+obj: ObjData::TextCodec(Box<crate::data::CodecData>)
+obj: ObjData::TokenList { el: NodeId, attr: &'static str }
+obj: ObjData::Url(Box<crate::data::UrlData>)
+obj: ObjData::Validity(NodeId)
+obj: ObjData::Walker(Box<crate::traversal::WalkerData>)
+obj: ObjData::Ws(Box<crate::websocket::WsData>)
+obj: ObjData::Xhr(Box<crate::net::XhrData>)
+obj: ScriptFlags.already_started: bool
+obj: ScriptFlags.non_blocking: bool
+obj: ScriptFlags.parser_inserted: bool
+obj: enum NodeListData
+obj: enum ObjData
+obj: struct AttrData
+obj: struct DocInfo
+obj: struct NodeExtra
+obj: struct ScriptFlags
+observers: ObsData.intersection: bool
+observers: ObsData.margin: [String; 4]
+observers: ObsData.root: Option<NodeId>
+observers: ObsData.targets: Vec<Target>
+observers: ObsData.thresholds: Vec<f64>
+observers: Target.box_kind: u8
+observers: Target.last: (f64, f64)
+observers: Target.node: NodeId
+observers: const MAX_RESIZE_ROUNDS: u32
+observers: const MAX_TARGETS: usize
+observers: fn run_intersection(cx: &Cx, rt: &mut Runtime) -> Res<()>
+observers: fn run_resize(cx: &Cx, rt: &mut Runtime) -> Res<()>
+observers: struct ObsData
+observers: struct Target
+page: PageState.base_cache: Option<(u64, Url)>
+page: PageState.blob_urls: std::collections::HashMap<String, (String, std::rc::Rc<[u8]>)>
+page: PageState.charset: String
+page: PageState.console_counts: std::collections::HashMap<String, u32>
+page: PageState.console_group: u32
+page: PageState.console_timers: std::collections::HashMap<String, f64>
+page: PageState.content_type: String
+page: PageState.cookies_allowed: bool
+page: PageState.ev: crate::eventloop::LoopState
+page: PageState.focus_visible: bool
+page: PageState.focused: Option<NodeId>
+page: PageState.frame: crate::frames::FrameState
+page: PageState.hidden: bool
+page: PageState.history_len: u32
+page: PageState.history_pos: u32
+page: PageState.languages: Vec<String>
+page: PageState.last_modified: String
+page: PageState.media: crate::areas::Pending
+page: PageState.media_sources: std::collections::HashMap<String, rsm_js::Rooted>
+page: PageState.mo: crate::mutation::MoState
+page: PageState.net: crate::net::NetState
+page: PageState.popovers: Vec<NodeId>
+page: PageState.ready_state: &'static str
+page: PageState.referrer: String
+page: PageState.scripts: crate::scripts::ScriptState
+page: PageState.scroll_restoration_manual: bool
+page: PageState.storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>)
+page: PageState.time_origin: f64
+page: PageState.url: Url
+page: PageState.user_activation: bool
+page: PageState.window_name: String
+page: PageState.ws: crate::websocket::WsState
+page: fn secure_context(cx: &Cx) -> bool
+page: struct PageState
+range: RangeData.end: (NodeId, u32)
+range: RangeData.start: (NodeId, u32)
+range: const MAX_RANGE_DEPTH: usize
+range: fn selection_points(cx: &Cx) -> Option<((NodeId, u32), (NodeId, u32))>
+range: fn set_selection_points(cx: &Cx, rt: &mut Runtime, anchor: (NodeId, u32), focus: (NodeId, u32)) -> Res<()>
+range: struct RangeData
+scripts: Done::Module(usize, String, Prepared)
+scripts: Done::Script(RequestId, Prepared)
+scripts: Pending.failed: bool
+scripts: Pending.module: Option<(u32, Result<ModuleId, Fail>)>
+scripts: Pending.node: Rooted
+scripts: Pending.prepared: Option<Prepared>
+scripts: Pending.request: Option<RequestId>
+scripts: Pending.source: Option<String>
+scripts: Pending.url: String
+scripts: ScriptOutcome::Blocking
+scripts: ScriptOutcome::Continue
+scripts: ScriptState.async_set: Vec<Pending>
+scripts: ScriptState.blocking: Option<Pending>
+scripts: ScriptState.compiled: Compiled
+scripts: ScriptState.compiling: usize
+scripts: ScriptState.current: Option<NodeId>
+scripts: ScriptState.dcl_fired: bool
+scripts: ScriptState.defer: Vec<Pending>
+scripts: ScriptState.fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16)>
+scripts: ScriptState.in_order: Vec<Pending>
+scripts: ScriptState.module_nodes: Vec<NodeId>
+scripts: ScriptState.modules: crate::modules::State
+scripts: ScriptState.parsing: bool
+scripts: ScriptState.policies: Vec<Policy>
+scripts: ScriptState.write_depth: u32
+scripts: const MAX_SCRIPT_BYTES: usize
+scripts: enum Done
+scripts: enum ScriptOutcome
+scripts: fn blocking_ready(cx: &Cx) -> bool
+scripts: fn decode(bytes: &[u8], charset: Option<&str>, attr: Option<&str>) -> String
+scripts: fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
+scripts: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool>
+scripts: fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>) -> bool
+scripts: fn has_blocking(cx: &Cx) -> bool
+scripts: fn has_compiled(cx: &Cx) -> bool
+scripts: fn mark_parser_inserted(cx: &Cx, n: NodeId)
+scripts: fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<ScriptOutcome>
+scripts: fn pump_compiled(cx: &Cx) -> bool
+scripts: fn run_blocking(cx: &Cx, rt: &mut Runtime) -> Res<()>
+scripts: fn run_source(cx: &Cx, rt: &mut Runtime, source: &str, name: &str) -> Res<()>
+scripts: fn try_finish_defer(cx: &Cx, rt: &mut Runtime) -> Res<()>
+scripts: struct Pending
+scripts: struct ScriptState
+shadow: const MAX_ADOPTED: usize
+shadow: const MAX_CONSTRUCTED_SHEETS: usize
+shadow: struct ShadowState
+state: fn element_state(cx: &Cx, node: NodeId) -> StateFlags
+traversal: WalkerData.active: bool
+traversal: WalkerData.before: bool
+traversal: WalkerData.current: NodeId
+traversal: WalkerData.iterator: bool
+traversal: WalkerData.root: NodeId
+traversal: WalkerData.show: u32
+traversal: struct WalkerData
+use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE}
+use canvas_api::*
+use canvas_path::MAX_PATH_POINTS
+use csp::Policy as CspPolicy
+use custom::candidate_scans
+use cx::DocSlot as Tree
+use forms::ControlState
+use frames::frame_key
+use gl_backend::{GlPixelFormat, GlPixels, RemoteGl, WebGlBackend}
+use global::WindowOptions
+use host::*
+use input::{Modifiers, MouseData, TrustedEvent}
+use message::{MAX_MESSAGE_PORTS, validate as validate_message}
+use scripts::ScriptOutcome
+use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent}
+use worker::PageBudget
+use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
+websocket: WsData.blob: bool
+websocket: WsData.buffered: usize
+websocket: WsData.extensions: String
+websocket: WsData.id: Option<WsId>
+websocket: WsData.origin: String
+websocket: WsData.protocol: String
+websocket: WsData.ready: u8
+websocket: WsData.url: String
+websocket: fn on_notice(cx: &Cx, rt: &mut Runtime, id: WsId, n: WsNotice) -> Res<()>
+websocket: struct WsData
+websocket: struct WsState
+window_api: MqlData.matches: bool
+window_api: MqlData.media: String
+window_api: const HARDWARE_CONCURRENCY: u32
+window_api: const USER_AGENT: &str
+window_api: const WINDOW_CHROME_DEFAULT: bool
+window_api: fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()>
+window_api: fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str) -> Res<()>
+window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>)
+window_api: fn set_realm_prelude(source: String)
+window_api: fn user_agent() -> &'static str
+window_api: struct MqlData
+worker: Child.deferred: RefCell<VecDeque<Down>>, pub module: bool, pub name: String, pub closing: Cell<bool>, pub started: Cell<bool>, pub canvas_budget: Arc<AtomicUsize>,
+worker: Child.down: Receiver<Down>
+worker: Child.id: u32
+worker: Child.next_req: Cell<u64>
+worker: Child.pending: Arc<AtomicUsize>
+worker: Child.services: Arc<dyn ThreadServices>
+worker: Child.shared: Arc<Shared>
+worker: Child.up: Sender<(u32, Up)>
+worker: Down::Data(u64, Vec<u8>)
+worker: Down::Done(u64, bool)
+worker: Down::Head(u64, ResponseHead)
+worker: Down::Idb(Vec<u8>)
+worker: Down::Message(Vec<Item>, usize)
+worker: Down::Port(u64, Vec<Item>, usize)
+worker: Down::Terminate
+worker: Down::Ws(u64, crate::host::WsNotice)
+worker: ExitGuard.budget: Arc<Budget>
+worker: ExitGuard.heap: usize
+worker: ExitGuard.id: u32
+worker: ExitGuard.pending: Arc<AtomicUsize>
+worker: ExitGuard.services: Arc<dyn ThreadServices>
+worker: ExitGuard.up: Sender<(u32, Up)>
+worker: HostItem::Blob { bytes: Vec<u8>, ty: String, file: Option<(String, f64)> }
+worker: HostItem::Port { id: u64, peer: u64, pending: Vec<Vec<Item>> }, ImageData { width: u32, height: u32, rgba: Vec<u8> }, Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool }, Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> }, CryptoKey(Arc<rsm_crypto::Key>),
+worker: Init.credentials: String
+worker: Init.csp: Vec<crate::csp::Policy>
+worker: Init.id: u32
+worker: Init.languages: Vec<String>
+worker: Init.module: bool
+worker: Init.name: String
+worker: Init.origin: Option<String>
+worker: Init.source: Option<Vec<u8>>, pub heap: usize, pub up: Sender<(u32, Up)>, pub down: Receiver<Down>, pub shared: Arc<Shared>, pub budget: Arc<Budget>, pub pending: Arc<AtomicUsize>, pub services: Arc<dyn ThreadServices>, pub canvas_budget: Arc<AtomicUsize>, pub canvas_noise: bool,
+worker: Init.time_origin: f64
+worker: Init.time_zone: Vec<(i64, i32)>
+worker: Init.url: String
+worker: Item::Bool(bool)
+worker: Item::Bytes(Vec<u8>)
+worker: Item::Host(HostItem)
+worker: Item::Null
+worker: Item::Num(f64)
+worker: Item::Str(Vec<u16>)
+worker: Item::Undef
+worker: Shared.interrupt: Mutex<Option<InterruptHandle>>, pub(crate) up_bytes: AtomicUsize, pub(crate) up_count: AtomicUsize, pub down_bytes: AtomicUsize, pub down_count: AtomicUsize,
+worker: Up::Abort(u64)
+worker: Up::Console(ConsoleLevel, String, String, u32)
+worker: Up::Error(String, String, u32, u32)
+worker: Up::Exited
+worker: Up::Fetch(u64, NetRequest)
+worker: Up::Idb(Vec<u8>)
+worker: Up::LoadError(String)
+worker: Up::Message(Vec<Item>, usize)
+worker: Up::Port(u64, Vec<Item>, usize)
+worker: Up::WsAbort(u64)
+worker: Up::WsClose(u64, Option<u16>, String)
+worker: Up::WsOpen(u64, crate::host::WsOpen)
+worker: Up::WsSend(u64, crate::host::WsData)
+worker: WorkerHost.child: Rc<Child>
+worker: WorkerHost.start: Instant
+worker: const MAX_MESSAGE_BYTES: usize
+worker: const MAX_QUEUED_BYTES: usize
+worker: const MAX_QUEUED_MESSAGES: usize
+worker: const MAX_WORKERS: usize
+worker: const WORKERS_TOTAL_HEAP_BYTES: usize
+worker: const WORKER_HEAP_BYTES: usize
+worker: const WORKER_STACK_BYTES: usize
+worker: const WORKER_TASK_TIME: Duration
+worker: enum Down
+worker: enum HostItem
+worker: enum Item
+worker: enum Up
+worker: fn closing(cx: &Cx) -> bool
+worker: fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Value, Vec<Value>)>
+worker: fn fetch_sync(child: &Child, url: &str, destination: Destination, mode: &str, credentials: &str, check_mime: bool) -> Result<String, Option<String>>
+worker: fn global_names(rt: &mut Runtime) -> Result<Vec<String>, rsm_js::JsError>
+worker: fn has_pending(cx: &Cx) -> bool
+worker: fn idb_to_worker(cx: &Cx, id: u32, data: &[u8])
+worker: fn import(cx: &Cx, data: &[u8], ports: &[(u64, u64)]) -> Option<Vec<Item>>
+worker: fn live_threads(cx: &Cx) -> usize
+worker: fn load_failed(cx: &Cx, msg: &str)
+worker: fn port_from_window(cx: &Cx, target: u64, data: &[u8], ports: &[(u64, u64)])
+worker: fn port_incoming(cx: &Cx, rt: &mut Runtime, target: u64, items: Vec<Item>) -> Res<()>
+worker: fn pump(cx: &Cx) -> bool
+worker: fn retain(cx: &Cx, rt: &mut Runtime)
+worker: fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
+worker: fn route_done(cx: &Cx, id: RequestId, ok: bool) -> bool
+worker: fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
+worker: fn route_ws(cx: &Cx, id: crate::host::WsId, n: &crate::host::WsNotice) -> bool
+worker: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Vec<Item>>
+worker: fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>) -> Res<()>
+worker: struct Budget
+worker: struct Child
+worker: struct ExitGuard
+worker: struct Init
+worker: struct NetRequest
+worker: struct PageBudget
+worker: struct Shared
+worker: struct WorkerHost
+worker: struct Workers

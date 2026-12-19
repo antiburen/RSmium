@@ -1,0 +1,12 @@
+# Interfaz publica de rsm-webapi-idb (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+idb: const MAX_VALUE_BYTES: usize
+idb: fn after_task(cx: &Cx, rt: &mut Runtime)
+idb: fn extract(value: &[u8], path: &KeyPath, multi: bool) -> Extracted
+idb: fn extractor() -> rsm_idb::Extractor
+idb: fn inject(value: &[u8], path: &[u16], key: &Key) -> Option<Vec<u8>>
+idb: fn injectable(value: &[u8], path: &[u16]) -> bool
+idb: fn injector() -> rsm_idb::Injector
+idb: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+idb: fn is_global(name: &str) -> bool
+idb: fn receive(cx: &Cx, data: &[u8])
+mod idb

@@ -12,13 +12,16 @@ rsm-dom.workspace = true
 rsm-html.workspace = true
 rsm-css.workspace = true
 rsm-js.workspace = true
-rsm-idb.workspace = true
-rsm-media.workspace = true
-rsm-webgl.workspace = true
-rsm-crypto.workspace = true
 rsm-webapi-host.workspace = true
+rsm-webapi-core.workspace = true
+rsm-webapi-webgl.workspace = true
+rsm-webapi-idb.workspace = true
+rsm-webapi-media.workspace = true
+rsm-webapi-crypto.workspace = true
 
 [dev-dependencies]
+rsm-idb.workspace = true
+rsm-webgl.workspace = true
 rsm-webgl-gpu.workspace = true
 rsm-sys.workspace = true
 

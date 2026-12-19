@@ -182,18 +182,44 @@ version = "0.1.0"
 name = "rsm-webapi"
 version = "0.1.0"
 dependencies = [
+ "rsm-css",
+ "rsm-dom",
+ "rsm-html",
+ "rsm-idb",
+ "rsm-js",
+ "rsm-sys",
+ "rsm-url",
+ "rsm-webapi-core",
+ "rsm-webapi-crypto",
+ "rsm-webapi-host",
+ "rsm-webapi-idb",
+ "rsm-webapi-media",
+ "rsm-webapi-webgl",
+ "rsm-webgl",
+ "rsm-webgl-gpu",
+]
+
+[[package]]
+name = "rsm-webapi-core"
+version = "0.1.0"
+dependencies = [
  "rsm-crypto",
  "rsm-css",
  "rsm-dom",
  "rsm-html",
  "rsm-idb",
  "rsm-js",
- "rsm-media",
- "rsm-sys",
  "rsm-url",
  "rsm-webapi-host",
- "rsm-webgl",
- "rsm-webgl-gpu",
+]
+
+[[package]]
+name = "rsm-webapi-crypto"
+version = "0.1.0"
+dependencies = [
+ "rsm-crypto",
+ "rsm-js",
+ "rsm-webapi-core",
 ]
 
 [[package]]
@@ -202,6 +228,38 @@ version = "0.1.0"
 dependencies = [
  "rsm-css",
  "rsm-dom",
+ "rsm-webgl",
+]
+
+[[package]]
+name = "rsm-webapi-idb"
+version = "0.1.0"
+dependencies = [
+ "rsm-idb",
+ "rsm-js",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-media"
+version = "0.1.0"
+dependencies = [
+ "rsm-dom",
+ "rsm-js",
+ "rsm-media",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-webgl"
+version = "0.1.0"
+dependencies = [
+ "rsm-dom",
+ "rsm-js",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
  "rsm-webgl",
 ]
 

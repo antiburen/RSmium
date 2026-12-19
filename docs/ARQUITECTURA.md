@@ -18,14 +18,14 @@ la pestana en error sin afectar al resto.
 El árbol de marcos de cada pestaña solo existe en el navegador (`host/frames.rs`). El documento de un marco es una página más del
 renderer de su sitio; la clave de proceso es sitio, perfil y, si el marco es de otro sitio, sitio de nivel superior. Los documentos
 sin red (`srcdoc`, `data:`) van con quien los escribió. Cada documento cargado tiene su propio runtime de JavaScript; el documento
-inicial en blanco de un marco es otro realm del runtime de quien lo contiene (`rsm-webapi/blank.rs`), y cada ventana solo
+inicial en blanco de un marco es otro realm del runtime de quien lo contiene (`rsm-webapi-core/blank.rs`), y cada ventana solo
 reconoce como suyos los objetos de su realm.
 
 El navegador fija el origen de cada documento, su sitio de nivel superior y su aislamiento, y aplica la política de incrustación
 (`host/embed.rs`) antes de entregar nada. Un renderer nombra a otra ventana con una referencia relativa que el navegador
 resuelve; el origen de un mensaje lo pone él. Hablar en nombre de una página ajena expulsa al renderer.
 
-Los mensajes usan el formato de los workers (`webapi/worker.rs`), pasado a bytes por `webapi/message.rs`; el navegador comprueba su
+Los mensajes usan el formato de los workers (`webapi-core/worker.rs`), pasado a bytes por `webapi-core/message.rs`; el navegador comprueba su
 forma. Los puertos transferidos se identifican en cada documento con números que reparte el navegador (`host/ports.rs`): uno que
 nadie entregó a una página no existe para ella.
 
@@ -34,7 +34,7 @@ y reparte el ratón con esos mismos datos, de modo que recibe el clic lo que el 
 
 ## IndexedDB
 Los datos viven en el navegador (`rsm-idb`), con un motor por perfil: el normal escribe un registro por particion y origen,
-cifrado con DPAPI como el resto del perfil; el de incognito solo esta en memoria. El renderer tiene la API (`rsm-webapi/idb.js`,
+cifrado con DPAPI como el resto del perfil; el de incognito solo esta en memoria. El renderer tiene la API (`rsm-webapi-idb/idb.js`,
 sobre primitivas de `idb.rs`) y habla con el motor por una corriente asincrona de listas (`rsm_idb::tlv`) en mensajes `Idb`;
 los workers suben la suya por la ventana que los creo. La particion y el origen los pone el navegador; los identificadores de
 conexiones, transacciones y peticiones los elige el renderer y el motor los comprueba. Las claves de los indices y las generadas
@@ -79,7 +79,7 @@ worker --Up::Ws*--> pagina (reparte por identificador) --> igual que arriba
   el renderer se cortan sus conexiones.
 - `rsm_net::ws` es el cliente (RFC 6455 sobre HTTP/1.1); `wsframe` son las tramas y los mensajes, puros y probados con
   entradas hostiles. Un worker pide sus conexiones a la pagina que lo creo, como hace con `fetch`.
-- `EventSource` no tiene ruta propia: va en JavaScript (`webapi/eventsource.js`) sobre `fetch` con cuerpo en streaming,
+- `EventSource` no tiene ruta propia: va en JavaScript (`webapi-core/eventsource.js`) sobre `fetch` con cuerpo en streaming,
   en ventanas y workers.
 
 ## WebGL
@@ -127,7 +127,12 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | layout | dom, css, text | arbol de cajas y fragmentos |
 | codecs | (sys en pruebas) | decodificadores propios de WebM (Opus y VP9; VP8 y Vorbis en curso), solo para el proceso de medios |
 | webapi-host | dom, css, webgl | contratos de la API web con el integrador: rasgo `Host`, lienzo 2D (`CanvasBackend`, trazados), WebGL (`WebGlBackend`) |
-| webapi | url, dom, html, css, js, media, idb, webgl, crypto, webapi-host | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
+| webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | nucleo de la API web: DOM, eventos, CSSOM, formularios, red, lienzo 2D, workers, instalacion del global; llama a las areas por enganches (`areas.rs`) |
+| webapi-webgl | dom, js, webgl, webapi-host, webapi-core | WebGL 1 y 2 para scripts |
+| webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB para scripts (`idb.js`) |
+| webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, pistas de texto y Media Source Extensions |
+| webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
+| webapi | url, dom, html, css, js, webapi-host, webapi-core y las areas | fachada: `Window`, hilo de los workers, tabla de enganches; reexporta la interfaz de todos; geometria, red y almacenamiento los da el integrador |
 | webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
