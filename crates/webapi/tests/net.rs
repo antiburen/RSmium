@@ -427,3 +427,28 @@ fn consulta_iso_2022_jp_no_gana_parametros() {
         assert!(r.starts_with("a,b "), "{c}: {r}");
     }
 }
+
+/// La codificacion del documento solo vale donde el estandar la pide: `WebSocket`, `sendBeacon`,
+/// `fetch`, `Request` y `URL` codifican la consulta en UTF-8; `EventSource` y los enlaces, en la
+/// del documento.
+#[test]
+fn consultas_en_utf8_o_en_la_codificacion_del_documento() {
+    let (mut w, sh) =
+        window_with("<!DOCTYPE html>", WindowOptions { url: "https://example.test/".into(), charset: "windows-1252".into(), ..Default::default() });
+    check(
+        &mut w,
+        r#"
+        eq(new WebSocket('wss://example.test/s?€').url, 'wss://example.test/s?%E2%82%AC');
+        eq(new Request('/r?€').url, 'https://example.test/r?%E2%82%AC');
+        eq(new URL('/u?€', location.href).href, 'https://example.test/u?%E2%82%AC');
+        eq(new EventSource('/e?€').url, 'https://example.test/e?%80');
+        const a = document.createElement('a'); a.href = '/a?€'; eq(a.href, 'https://example.test/a?%80');
+        navigator.sendBeacon('/b?€', 'x'); fetch('/f?€');
+        "#,
+    );
+    w.run_tasks(5);
+    let urls: Vec<String> = sh.fetches.borrow().iter().map(|f| f.1.url.clone()).collect();
+    assert!(urls.iter().any(|u| u == "https://example.test/b?%E2%82%AC"), "{urls:?}");
+    assert!(urls.iter().any(|u| u == "https://example.test/f?%E2%82%AC"), "{urls:?}");
+    assert!(sh.ws.borrow().iter().any(|u| u.contains("s?%E2%82%AC")), "{:?}", sh.ws.borrow());
+}
