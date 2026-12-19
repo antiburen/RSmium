@@ -30,7 +30,7 @@ wpt-engine pointerevents 301
 wpt-engine uievents 80
 wpt-engine custom-elements 3061
 wpt-engine shadow-dom 690
-wpt-engine web-animations 2055
+wpt-engine web-animations 2188
 wpt-engine intersection-observer 149
 wpt-engine resize-observer 36
 wpt-engine html/webappapis 1283

@@ -290,8 +290,10 @@ eventloop: AbortData.algos: Vec<Algo>
 eventloop: Algo::Callback(Box<dyn FnOnce(&Cx, &mut Runtime) -> Res<()>>),
 eventloop: Algo::Dependent(Rooted)
 eventloop: Algo::Listener(u64, u64)
+eventloop: LoopState.anim_hook: Option<Rooted>
 eventloop: LoopState.decode_waiters: Vec<(NodeId, Rooted)>
 eventloop: LoopState.dropped_tasks: u64
+eventloop: LoopState.frame_time: Option<f64>
 eventloop: LoopState.frames: Vec<(u32, Rooted)>
 eventloop: LoopState.held_images: HashMap<NodeId, Rooted>
 eventloop: LoopState.idle: Vec<(u32, Rooted, Option<f64>)>
