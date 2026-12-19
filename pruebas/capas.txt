@@ -27,7 +27,7 @@ crate rsm-html       1  rsm-dom rsm-encoding
 crate rsm-selectors  1  rsm-css-syntax rsm-dom
 crate rsm-css-values 1  rsm-css-syntax
 crate rsm-image      1  rsm-codec
-crate rsm-idb        1  rsm-codec
+crate rsm-idb        1  rsm-codec dev:rsm-sys
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys
