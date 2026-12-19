@@ -7,7 +7,7 @@
 //! del navegador que el motor no tiene (`Origin`, consulta previa de CORS, redirecciones,
 //! respuestas opacas), con las reglas de Fetch. Un manejador que no esta aqui responde 404.
 
-use rsm_engine::host::{Credentials, FetchRequest, RedirectMode, ReferrerPolicy, RequestMode, ResponseHead};
+use rsm_engine::host::{Credentials, Destination, FetchRequest, RedirectMode, ReferrerPolicy, RequestMode, ResponseHead};
 use rsm_url::Url;
 use rsm_webapi::WsNotice;
 use std::cell::RefCell;
@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 /// Nombre de las maquinas de WPT: todas son esta copia.
 pub const HOST: &str = "web-platform.test";
+/// El otro sitio de WPT (`{{hosts[alt][]}}`): las mismas pruebas, pero de otro sitio.
+pub const ALT_HOST: &str = "not-web-platform.test";
 /// Redirecciones como mucho (Fetch: 20).
 const MAX_REDIRECTS: usize = 20;
 /// Repeticiones como mucho de `trickle.py`.
@@ -28,11 +30,13 @@ pub struct Reply {
     pub text: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// El cuerpo sigue sin fin tras `body`.
+    pub endless: Option<Endless>,
 }
 
 impl Reply {
     fn new(status: u16, text: &str) -> Reply {
-        Reply { status, text: text.into(), headers: Vec::new(), body: Vec::new() }
+        Reply { status, text: text.into(), headers: Vec::new(), body: Vec::new(), endless: None }
     }
 
     fn ok(body: impl Into<Vec<u8>>) -> Reply {
@@ -87,6 +91,16 @@ pub enum Outcome {
     NetworkError,
     /// No se siguio una redireccion porque `connect-src` niega su destino (su origen).
     CspBlocked(String),
+    /// Respuesta que no acaba nunca (`infinite-slow-response.py`): cabecera, primeros bytes y
+    /// claves del almacen para avisar de que se cerro y para pedir que se cierre.
+    Endless(ResponseHead, Vec<u8>, Endless),
+}
+
+/// Estado de una respuesta sin fin.
+#[derive(Clone, Debug, Default)]
+pub struct Endless {
+    pub state_key: Option<String>,
+    pub abort_key: Option<String>,
 }
 
 #[derive(Default)]
@@ -126,14 +140,20 @@ fn port(kind: &str, index: &str) -> String {
     .into()
 }
 
-/// Subdominio de `domains[...]` y `hosts[...][...]`; los no ASCII, en punycode como los da wptserve.
-fn subdomain(name: &str) -> String {
+/// Subdominio de `domains[...]` y `hosts[...][...]` en `base`; los no ASCII, en punycode como los
+/// da wptserve.
+fn subdomain(base: &str, name: &str) -> String {
     match name {
-        "" => HOST.into(),
-        "天気の良い日" => format!("xn--n8j6ds53lwwkrqhv28a.{HOST}"),
-        "élève" => format!("xn--lve-6lad.{HOST}"),
-        n => format!("{n}.{HOST}"),
+        "" => base.into(),
+        "天気の良い日" => format!("xn--n8j6ds53lwwkrqhv28a.{base}"),
+        "élève" => format!("xn--lve-6lad.{base}"),
+        n => format!("{n}.{base}"),
     }
+}
+
+/// Sitio (dominio registrable) de una maquina de WPT.
+fn site_of(host: &str) -> &'static str {
+    if host == ALT_HOST || host.ends_with(&format!(".{ALT_HOST}")) { ALT_HOST } else { HOST }
 }
 
 fn content_type(path: &str) -> &'static str {
@@ -190,7 +210,51 @@ fn form_encode(s: &str) -> String {
 }
 
 fn is_wpt_host(h: &str) -> bool {
-    h == HOST || h.ends_with(&format!(".{HOST}"))
+    [HOST, ALT_HOST].iter().any(|b| h == *b || h.ends_with(&format!(".{b}")))
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64(data: &[u8]) -> String {
+    let mut o = String::new();
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            o.push(if i <= c.len() { B64[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
+        }
+    }
+    o
+}
+
+fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let mut bits = 0u32;
+    let mut n = 0;
+    let mut out = Vec::new();
+    for c in s.trim().bytes().take_while(|c| *c != b'=') {
+        bits = (bits << 6) | B64.iter().position(|x| *x == c)? as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// `usuario:clave` de una URL (sin decodificar los `%`, como los manda el navegador).
+fn url_credentials(url: &Url) -> Option<String> {
+    let rest = url.as_str().split_once("://")?.1;
+    let auth = rest.split(['/', '?', '#']).next()?.rsplit_once('@')?.0;
+    Some(if auth.contains(':') { auth.to_string() } else { format!("{auth}:") })
+}
+
+/// `request.auth` de wptserve: usuario y clave de `Authorization: Basic`.
+fn basic_auth(req: &Request) -> Option<(String, String)> {
+    let v = req.header("Authorization")?;
+    let raw = unbase64(v.strip_prefix("Basic ")?)?;
+    let t = String::from_utf8_lossy(&raw).into_owned();
+    let (u, p) = t.split_once(':')?;
+    Some((u.to_string(), p.to_string()))
 }
 
 impl Server {
@@ -229,8 +293,8 @@ impl Server {
         let u = req.url;
         Some(match head {
             "host" => HOST.into(),
-            "domains" => subdomain(a.first()?),
-            "hosts" => subdomain(a.get(1)?),
+            "domains" => subdomain(HOST, a.first()?),
+            "hosts" => subdomain(if *a.first()? == "alt" { ALT_HOST } else { HOST }, a.get(1)?),
             "ports" => port(a.first()?, a.get(1).copied().unwrap_or("0")),
             "location" => match *a.first()? {
                 "host" => u.host_port(),
@@ -593,6 +657,305 @@ impl Server {
                 }
                 r.body = q("content").unwrap_or_else(|| "<b>hi</b>\n".into()).into_bytes();
             }
+            ("/fetch/metadata/resources/", "echo-as-json.py") => {
+                r.add("Content-Type", "application/json");
+                r.add("Access-Control-Allow-Credentials", "true");
+                if let Some(o) = req.header("origin") {
+                    r.add("Access-Control-Allow-Origin", o);
+                }
+                if method == "OPTIONS" {
+                    if req.header("sec-fetch-mode") != Some("cors") {
+                        return Some(Reply::new(403, "Failed"));
+                    }
+                    r.add("Access-Control-Allow-Methods", "*");
+                    r.add("Access-Control-Allow-Headers", "*");
+                } else {
+                    r.body = metadata_json(req).into_bytes();
+                }
+            }
+            ("/fetch/metadata/resources/", "record-headers.py") => {
+                if req.has("requireOPTIONS") && method != "OPTIONS" {
+                    return Some(r);
+                }
+                let key = format!("record-headers:{}", q("key").unwrap_or_default());
+                if req.has("retrieve") {
+                    return Some(match self.stash.borrow_mut().remove(&key) {
+                        Some(v) => Reply::ok(v),
+                        None => Reply::new(204, "No Content"),
+                    });
+                }
+                // Como `request.headers` de wptserve en JSON: nombre en minusculas y lista de valores.
+                let mut names: Vec<String> = Vec::new();
+                for (n, _) in &req.headers {
+                    let n = n.to_ascii_lowercase();
+                    if !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+                let fields: Vec<String> = names
+                    .iter()
+                    .map(|n| {
+                        let values: Vec<String> = req.headers.iter().filter(|h| h.0.eq_ignore_ascii_case(n)).map(|h| json_string(&h.1)).collect();
+                        format!("{}: [{}]", json_string(n), values.join(", "))
+                    })
+                    .collect();
+                self.stash.borrow_mut().insert(key, format!("{{{}}}", fields.join(", ")));
+                r.set("Access-Control-Allow-Origin", "*");
+                r.set("Cache-Control", "no-cache, no-store, must-revalidate");
+                if let Some(m) = q("mime") {
+                    r.set("Content-Type", m);
+                }
+                r.body = q("body").unwrap_or_default().into_bytes();
+            }
+            ("/fetch/metadata/resources/", "record-header.py") => {
+                let key = format!("record-header:{}", q("file").unwrap_or_default());
+                if req.has("retrieve") {
+                    let v = self.stash.borrow_mut().remove(&key);
+                    r.body = v.unwrap_or_else(|| "No header has been recorded".into()).into_bytes();
+                    return Some(r);
+                }
+                self.stash.borrow_mut().insert(key.clone(), metadata_json(req));
+                r.set("Access-Control-Allow-Origin", "*");
+                r.set("Cache-Control", "no-cache, no-store, must-revalidate");
+                let file = q("file").unwrap_or_default();
+                let read = |p: &str| std::fs::read(self.root.join(p)).unwrap_or_default();
+                if file.starts_with("image") {
+                    r.set("Content-Type", "image/png");
+                    r.body = read("media/1x1-green.png");
+                } else if file.starts_with("track") {
+                    r.body = b"WEBVTT".to_vec();
+                } else if file.starts_with("font") {
+                    r.set("Content-Type", "application/x-font-ttf");
+                    r.body = read("fonts/Ahem.ttf");
+                } else if file.starts_with("script") || file.starts_with("worker") {
+                    r.set("Content-Type", "application/javascript");
+                } else if file.starts_with("style") {
+                    r.set("Content-Type", "text/css");
+                }
+            }
+            ("/fetch/api/resources/", "authentication.py") => match basic_auth(req) {
+                Some((u, p)) if u == "user" && p == "password" => r.body = b"Authentication done".to_vec(),
+                _ => {
+                    r = Reply::new(401, "Unauthorized");
+                    r.add("WWW-Authenticate", format!("Basic realm=\"{}\"", q("realm").unwrap_or_else(|| "test".into())));
+                    r.body = b"Please login with credentials 'user' and 'password'".to_vec();
+                }
+            },
+            ("/xhr/resources/", "authentication.py") => {
+                let token = req.header("X-User").map(str::to_string);
+                match basic_auth(req) {
+                    None => {
+                        if token.as_ref().is_some_and(|t| self.stash.borrow_mut().remove(t).is_some()) {
+                            r.body = b"FAIL (did not authorize)".to_vec();
+                        } else {
+                            if let Some(t) = &token {
+                                self.stash.borrow_mut().insert(t.clone(), "1".into());
+                            }
+                            r = Reply::new(401, "Unauthorized");
+                            r.add("WWW-Authenticate", "Basic realm=\"test\"");
+                            r.body = b"FAIL (should be transparent)".to_vec();
+                        }
+                    }
+                    Some((u, p)) => {
+                        let challenged = token.as_ref().and_then(|t| self.stash.borrow_mut().remove(t)).is_some_and(|v| v == "1");
+                        r.add("XHR-USER", token.unwrap_or_default());
+                        r.add("SES-USER", u.clone());
+                        r.add("X-challenge", if challenged { "DID" } else { "DID-NOT" });
+                        r.body = format!("{u}\n{p}").into_bytes();
+                    }
+                }
+            }
+            ("/fetch/api/resources/", "infinite-slow-response.py") => {
+                let key = |k: Option<String>| k.filter(|k| !k.is_empty()).map(|k| format!("{dir}{k}"));
+                let state_key = key(q("stateKey"));
+                if let Some(k) = &state_key {
+                    self.stash.borrow_mut().insert(k.clone(), json_string("open"));
+                }
+                r.set("Content-type", "text/plain");
+                r.body = b".".repeat(2048);
+                r.endless = Some(Endless { state_key, abort_key: key(q("abortKey")) });
+            }
+            ("/resource-timing/resources/", "status-code.py") => {
+                r.status = q("status").and_then(|s| s.parse().ok()).unwrap_or(200);
+                r.text = String::new();
+                if let Some(v) = q("tao_value") {
+                    r.set("timing-allow-origin", v);
+                }
+                if let Some(v) = q("allow_origin") {
+                    r.set("access-control-allow-origin", v);
+                }
+            }
+            ("/resource-timing/resources/", "content-type.py") => {
+                if let Some(s) = q("status").and_then(|s| s.parse().ok()) {
+                    r.status = s;
+                }
+                for (param, header) in [("content_type", "content-type"), ("allow_origin", "access-control-allow-origin"), ("tao_value", "timing-allow-origin")]
+                {
+                    if let Some(v) = q(param) {
+                        r.set(header, v);
+                    }
+                }
+            }
+            ("/resource-timing/resources/", "empty.py") => r.set("Content-Type", "text/plain"),
+            ("/resource-timing/", "sleep.py") => {}
+            ("/resource-timing/resources/", "redirect-cors.py") => {
+                if let Some(v) = q("allow_origin") {
+                    r.set("Access-Control-Allow-Origin", v);
+                }
+                if let Some(v) = q("timing_allow_origin") {
+                    r.set("Timing-Allow-Origin", v);
+                }
+                if method == "OPTIONS" {
+                    r.status = 204;
+                    if let Some(m) = req.header("Access-Control-Request-Method") {
+                        r.set("Access-Control-Allow-Methods", m);
+                    }
+                    if let Some(h) = req.header("Access-Control-Request-Headers") {
+                        r.set("Access-Control-Allow-Headers", h);
+                    }
+                } else {
+                    r.status = 302;
+                    r.set("Location", q("location").unwrap_or_default());
+                }
+            }
+            ("/resource-timing/resources/", "multi_redirect.py") => {
+                let step: u32 = q("step").and_then(|s| s.parse().ok()).unwrap_or(1);
+                let page = q("page_origin").unwrap_or_default();
+                let cross = q("cross_origin").unwrap_or_default();
+                let fin = q("final_resource").unwrap_or_default();
+                let tao = q("tao_value").unwrap_or_else(|| "*".into());
+                let steps: i32 = q("tao_steps").and_then(|s| s.parse().ok()).unwrap_or(0);
+                let path = format!(
+                    "/resource-timing/resources/multi_redirect.py?page_origin={page}&cross_origin={cross}&final_resource={}&tao_value={tao}&tao_steps={}&step=",
+                    form_encode(&fin).replace("%2F", "/").replace('+', "%20"),
+                    steps - 1
+                );
+                if steps > 0 {
+                    r.set("timing-allow-origin", tao);
+                }
+                let location = match step {
+                    1 => format!("{cross}{path}2"),
+                    2 => format!("{page}{path}3"),
+                    _ => format!("{page}{fin}"),
+                };
+                r.status = 302;
+                r.set("Location", location);
+            }
+            ("/resource-timing/resources/", "TAOResponse.py") => {
+                let origin = req.header("origin").map(str::to_string);
+                if let Some(o) = &origin {
+                    r.set("Access-Control-Allow-Origin", o.clone());
+                }
+                let o = origin.unwrap_or_default();
+                match q("tao").unwrap_or_default().as_str() {
+                    "wildcard" => r.set("Timing-Allow-Origin", "*"),
+                    "null" => r.set("Timing-Allow-Origin", "null"),
+                    "Null" => r.set("Timing-Allow-Origin", "Null"),
+                    "origin" => r.set("Timing-Allow-Origin", o),
+                    "space" => r.set("Timing-Allow-Origin", format!("{o} *")),
+                    "multi" => {
+                        r.set("Timing-Allow-Origin", o);
+                        r.add("Timing-Allow-Origin", "*");
+                    }
+                    "multi_wildcard" => {
+                        r.set("Timing-Allow-Origin", "*");
+                        r.add("Timing-Allow-Origin", "*");
+                    }
+                    "match_origin" => {
+                        r.set("Timing-Allow-Origin", o);
+                        r.add("Timing-Allow-Origin", "fake");
+                    }
+                    "match_wildcard" => {
+                        r.set("Timing-Allow-Origin", "fake");
+                        r.add("Timing-Allow-Origin", "*");
+                    }
+                    "uppercase" => r.set("Timing-Allow-Origin", o.to_ascii_uppercase()),
+                    t if t.starts_with("origin_port_") => {
+                        let host = o.rsplitn(2, ':').last().unwrap_or("").to_string();
+                        let host = if o.matches(':').count() >= 2 { host } else { o.clone() };
+                        r.set("Timing-Allow-Origin", format!("{host}:{}", &t["origin_port_".len()..]));
+                    }
+                    _ => {}
+                }
+                if req.has("img") {
+                    r.set("Content-Type", "image/png");
+                    r.body = std::fs::read(self.root.join("resource-timing/resources/blue.png")).unwrap_or_default();
+                } else {
+                    r.set("Content-Type", "text/plain");
+                    r.body = b"TEST".to_vec();
+                }
+            }
+            ("/resource-timing/resources/", "fake_responses.py") => {
+                if method == "OPTIONS" {
+                    r = Reply::new(204, "No Content");
+                    r.set("Access-Control-Allow-Headers", "*");
+                    r.set("Access-Control-Allow-Origin", "*");
+                    return Some(r);
+                }
+                let tag = q("tag");
+                let date = q("date").unwrap_or_default();
+                r.set("Access-Control-Allow-Origin", "*");
+                r.set("Timing-Allow-Origin", "*");
+                if let Some(t) = &tag {
+                    r.set("ETag", format!("\"{t}\""));
+                } else if !date.is_empty() {
+                    r.set("Last-Modified", date.clone());
+                }
+                if let Some(loc) = q("redirect") {
+                    (r.status, r.text) = (302, "Moved".into());
+                    r.set("Location", loc);
+                    return Some(r);
+                }
+                if let Some(u) = q("url") {
+                    let name = u.split('?').next().unwrap_or("");
+                    if name.contains("..") {
+                        return Some(Reply::new(404, "Not Found"));
+                    }
+                    r.set("Content-Type", "text/javascript");
+                    r.body = std::fs::read(self.root.join("resource-timing/resources").join(name)).unwrap_or_default();
+                    return Some(r);
+                }
+                let matched = tag.as_ref().is_some_and(|t| req.header("If-None-Match") == Some(t.as_str()))
+                    || (!date.is_empty() && req.header("If-Modified-Since") == Some(date.as_str()));
+                if matched {
+                    (r.status, r.text) = (304, "SUPERCOOL".into());
+                } else {
+                    r.set("Content-Type", "text/plain");
+                    r.body = b"MAYBE NOT".to_vec();
+                }
+            }
+            ("/resource-timing/resources/", "compressed-js.py") => {
+                // El navegador entrega el cuerpo ya descomprimido: aqui se da el original.
+                r.set("Content-Type", "text/javascript");
+                if let Some(v) = q("allow_origin") {
+                    r.set("access-control-allow-origin", v);
+                }
+                if let Some(e) = q("content_encoding") {
+                    r.set("Content-Encoding", e);
+                    r.body = std::fs::read(self.root.join("resource-timing/resources/dummy.js")).unwrap_or_default();
+                }
+            }
+            ("/resource-timing/", "SyntheticResponse.py") => {
+                // Argumentos en orden: `redirect:`, `mime:`, `send:`, `status:` (las esperas no cuentan).
+                let query = req.url.query().unwrap_or("").to_string();
+                let unq = |v: &str| percent_decode(v);
+                for arg in query.split('&') {
+                    if arg.starts_with("ignored") || arg.ends_with("ms") {
+                        continue;
+                    } else if let Some(v) = arg.strip_prefix("redirect:") {
+                        let mut x = Reply::new(302, "WEBPERF MARKETING");
+                        x.add("Location", unq(v));
+                        x.body = b"TEST".to_vec();
+                        return Some(x);
+                    } else if let Some(v) = arg.strip_prefix("mime:") {
+                        r.add("Content-Type", unq(v));
+                    } else if let Some(v) = arg.strip_prefix("send:") {
+                        r.body.extend_from_slice(unq(v).as_bytes());
+                    } else if let Some(v) = arg.strip_prefix("status:") {
+                        r.status = unq(v).parse().unwrap_or(200);
+                    }
+                }
+            }
             _ => return Some(Reply::new(404, "Not Found")),
         }
         Some(r)
@@ -749,6 +1112,18 @@ impl Server {
         r
     }
 
+    /// La pagina corto una respuesta sin fin, o se pidio cerrarla: queda `closed` en el almacen.
+    pub fn endless_closed(&self, e: &Endless) {
+        if let Some(k) = &e.state_key {
+            self.stash.borrow_mut().insert(k.clone(), json_string("closed"));
+        }
+    }
+
+    /// Si alguien pidio cerrar la respuesta sin fin (`abortKey` en el almacen).
+    pub fn endless_should_close(&self, e: &Endless) -> bool {
+        e.abort_key.as_ref().is_some_and(|k| self.stash.borrow_mut().remove(k).is_some())
+    }
+
     // --- La parte de red del navegador ---
 
     /// La peticion de la pagina `page` (su URL), como la haria el navegador: anade `Origin` y
@@ -772,6 +1147,9 @@ impl Server {
         // pagina hace que `Origin` pase a ser "null" (y con el, la comprobacion CORS).
         let mut origin_tainted = false;
         let document = page_origin.to_string();
+        // Fetch Metadata: el peor `Sec-Fetch-Site` de todas las URL de la cadena.
+        let mut site_rank = 0usize;
+        let mut authorized = false;
         for _ in 0..=MAX_REDIRECTS {
             if !matches!(url.scheme(), "http" | "https") || !url.host_str().is_some_and(is_wpt_host) {
                 return Outcome::NetworkError;
@@ -794,6 +1172,35 @@ impl Server {
             if let Some(r) = referrer(policy, &doc, &url) {
                 sent.push(("Referer".into(), r));
             }
+            // Fetch Metadata: solo a URL de confianza (https).
+            let rank = if !cross {
+                0
+            } else if site_of(url.hostname()) == site_of(doc.hostname()) && url.scheme() == doc.scheme() {
+                1
+            } else {
+                2
+            };
+            site_rank = site_rank.max(rank);
+            if url.scheme() == "https" {
+                let dest = match req.destination {
+                    Destination::Style => "style",
+                    Destination::Image => "image",
+                    Destination::Font => "font",
+                    Destination::Script => "script",
+                    Destination::Empty => "empty",
+                };
+                let mode = match req.mode {
+                    RequestMode::Cors => "cors",
+                    RequestMode::NoCors => "no-cors",
+                    RequestMode::SameOrigin => "same-origin",
+                };
+                let site = ["same-origin", "same-site", "cross-site"][site_rank];
+                sent.extend([("Sec-Fetch-Dest".into(), dest.into()), ("Sec-Fetch-Mode".into(), mode.into()), ("Sec-Fetch-Site".into(), site.into())]);
+            }
+            // Autenticacion HTTP: si la URL lleva usuario y clave y ya hubo un 401, se repite con ellos.
+            if authorized && let Some(a) = url_credentials(&url) {
+                sent.push(("Authorization".into(), format!("Basic {}", base64(a.as_bytes()))));
+            }
             if cors && needs_preflight(&method, &sent) {
                 // Fetch, "CORS-preflight fetch": `Accept: */*`, el metodo, las cabeceras no seguras (si
                 // hay) y el mismo `Referer`.
@@ -813,6 +1220,29 @@ impl Server {
                 }
             }
             let r = self.respond(&Request { method: &method, url: &url, headers: sent, body: &body });
+            if r.status == 401
+                && !authorized
+                && req.credentials != Credentials::Omit
+                && url_credentials(&url).is_some()
+                && r.header("WWW-Authenticate").is_some_and(|v| v.to_ascii_lowercase().starts_with("basic"))
+            {
+                authorized = true;
+                continue;
+            }
+            if let Some(e) = r.endless.clone() {
+                let ct = r.header("Content-Type").unwrap_or("").to_string();
+                let head = ResponseHead {
+                    url: url.as_str().to_string(),
+                    status: r.status,
+                    content_type: ct,
+                    headers: r.headers.clone(),
+                    status_text: r.text.clone(),
+                    redirected,
+                    cors,
+                    ..ResponseHead::default()
+                };
+                return Outcome::Endless(head, r.body, e);
+            }
             if matches!(r.status, 301 | 302 | 303 | 307 | 308)
                 && let Some(loc) = r.header("Location")
             {
@@ -980,6 +1410,32 @@ fn referrer(policy: ReferrerPolicy, doc: &Url, target: &Url) -> Option<String> {
     }
 }
 
+/// Lo que ven de una peticion `echo-as-json.py` y `record-header.py`: sus `Sec-Fetch-*`.
+fn metadata_json(req: &Request) -> String {
+    let h = |n: &str| json_string(req.header(n).unwrap_or(""));
+    format!("{{\"dest\": {}, \"mode\": {}, \"site\": {}, \"user\": {}}}", h("sec-fetch-dest"), h("sec-fetch-mode"), h("sec-fetch-site"), h("sec-fetch-user"))
+}
+
+/// `%XX` a bytes (y despues a texto, UTF-8 con sustitucion).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("x"), 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Cadena JSON con su escapado minimo.
 fn json_string(s: &str) -> String {
     let mut o = String::from("\"");
@@ -1058,9 +1514,11 @@ mod pruebas {
         let s = server();
         let u = Url::parse("http://web-platform.test/a/b.sub.html?x=1").unwrap();
         let r = Request { method: "GET", url: &u, headers: vec![("Referer".into(), "r".into())], body: &[] };
-        let t =
-            s.substitute("{{host}}:{{ports[http][0]}} {{hosts[alt][www]}} {{domains[www1]}} {{location[path]}} {{GET[x]}} {{headers[referer]}} {{nada}}", &r);
-        assert_eq!(t, "web-platform.test:80 www.web-platform.test www1.web-platform.test /a/b.sub.html 1 r {{nada}}");
+        let t = s.substitute(
+            "{{host}}:{{ports[http][0]}} {{hosts[alt][www]}} {{hosts[][www]}} {{domains[www1]}} {{location[path]}} {{GET[x]}} {{headers[referer]}} {{nada}}",
+            &r,
+        );
+        assert_eq!(t, "web-platform.test:80 www.not-web-platform.test www.web-platform.test www1.web-platform.test /a/b.sub.html 1 r {{nada}}");
     }
 
     #[test]
