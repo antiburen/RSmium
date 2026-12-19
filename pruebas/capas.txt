@@ -31,6 +31,8 @@ crate rsm-idb        1  rsm-codec
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys
+crate rsm-cache-wire 2  rsm-idb
+crate rsm-cache      3  rsm-sys rsm-idb rsm-cache-wire
 crate rsm-mediaproc  1  rsm-sys rsm-media rsm-protocol
 crate rsm-profile    1  rsm-sys rsm-url rsm-protocol
 crate rsm-js-syntax  1  rsm-js-base
@@ -87,6 +89,10 @@ prohibido rsm-mediaproc  rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rs
 prohibido rsm-gpuproc    rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
 prohibido rsm-host       rsm-renderer rsm-engine rsm-layout
 prohibido rsm-profile    rsm-renderer rsm-engine rsm-webapi
+prohibido rsm-cache      rsm-js rsm-webapi rsm-webapi-core
+prohibido rsm-renderer   rsm-cache
+prohibido rsm-engine     rsm-cache
+prohibido rsm-webapi     rsm-cache
 
 # Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.
 # Un modulo es el de primer nivel con sus submodulos (`rsm-js/builtins`).

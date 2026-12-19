@@ -121,6 +121,8 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: claves, formato de mensajes y motor de almacenamiento del navegador |
 | crypto | sys | WebCrypto: algoritmos, formatos de claves (DER, JWK) y operaciones sobre las primitivas de CNG |
+| cache-wire | idb | Cache Storage: formato de los mensajes entre renderer y navegador (valida quien recibe) |
+| cache | sys, idb, cache-wire | Cache Storage del navegador: caches por particion, consultas, lotes, cuotas y relleno |
 | text | codec | TrueType/CFF, shaping, rasterizado de glifos |
 | gfx | text | display list y rasterizador |
 | media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |

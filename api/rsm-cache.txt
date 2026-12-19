@@ -1,0 +1,33 @@
+# Interfaz publica de rsm-cache (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Engine:: fn clear(&mut self, pred: impl Fn(&str, &str) -> bool)
+Engine:: fn clients_gone(&mut self, pred: impl Fn(&Client) -> bool)
+Engine:: fn handle(&mut self, client: Client, part: &OriginKey, msg: &Item) -> Result<Option<Item>, Violation>
+Engine:: fn new() -> Engine
+Engine:: fn set_other_usage(&mut self, f: OtherUsage)
+Engine:: fn set_quota(&mut self, q: Quota)
+Engine:: fn take_dirty(&mut self) -> Vec<OriginKey>
+Engine:: fn usage(&self, part: &OriginKey) -> u64
+Entry:: fn size(&self) -> u64
+engine: Entry.padding: u64
+engine: Entry.req: Request
+engine: Entry.resp: Response
+engine: Quota.per_partition: u64
+engine: Quota.total: u64
+engine: const MAX_CACHES: usize
+engine: const MAX_ENTRIES: usize
+engine: const MAX_HANDLES: usize
+engine: const MAX_REPLY_BYTES: usize
+engine: const PADDING_RANGE: u64
+engine: struct Engine
+engine: struct Entry
+engine: struct Quota
+engine: struct Violation(pub &'static str)
+engine: type OtherUsage = Box<dyn Fn(&OriginKey) -> u64 + Send>
+impl Default for Engine
+impl Default for Quota
+impl Engine
+impl Entry
+query: fn matches(query: &Request, req: &Request, resp: Option<&Response>, o: &Options) -> bool
+query: fn vary_star(r: &Response) -> bool
+use engine::{Engine, Entry, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_REPLY_BYTES, OtherUsage, PADDING_RANGE, Quota, Violation}
+use query::{matches, vary_star}

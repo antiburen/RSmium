@@ -13,6 +13,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-cache"
+version = "0.1.0"
+dependencies = [
+ "rsm-cache-wire",
+ "rsm-idb",
+ "rsm-sys",
+]
+
+[[package]]
+name = "rsm-cache-wire"
+version = "0.1.0"
+dependencies = [
+ "rsm-idb",
+]
+
+[[package]]
 name = "rsm-canvas"
 version = "0.1.0"
 dependencies = [
