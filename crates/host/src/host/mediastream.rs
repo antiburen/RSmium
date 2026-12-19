@@ -52,6 +52,8 @@ struct Download<'a> {
     skip: u64,
     ranges: bool,
     validator: Option<String>,
+    /// URL final de la primera respuesta (tras sus redirecciones): los rangos van solo a ella.
+    final_url: Option<rsm_url::Url>,
 }
 
 struct Head {
@@ -66,7 +68,13 @@ impl Download<'_> {
         self.fetch = None;
         let from = if self.ranges { offset } else { 0 };
         let validator = self.validator.as_deref().filter(|_| from > 0);
-        let mut fetch = self.client.fetch(self.request.clone().with_range(from, None, validator));
+        let mut req = self.request.clone();
+        if let Some(u) = &self.final_url {
+            // Los rangos siguientes, a la URL que se olfateo y sin redirecciones (ORB).
+            req.url = u.clone();
+            req.redirect = rsm_net::RedirectMode::Error;
+        }
+        let mut fetch = self.client.fetch(req.with_range(from, None, validator));
         // Antes de tener nada, un fallo es que la fuente no sirve; despues, que fallo la red.
         let code = if self.validator.is_none() && offset == 0 { 4 } else { 2 };
         let head = loop {
@@ -102,6 +110,19 @@ impl Download<'_> {
         if broker::filter_head(&head).1 {
             return Err((4, "respuesta bloqueada".into()));
         }
+        if *self.final_url.get_or_insert_with(|| head.url.clone()) != head.url {
+            return Err((2, "la respuesta cambio de URL".into()));
+        }
+        let strong = head.headers.get("etag").filter(|e| !e.trim_start().starts_with("W/"));
+        let got = strong.or_else(|| head.headers.get("last-modified"));
+        if head.content_range().is_some() && from > 0 && got.is_some() && self.validator.as_deref() != got {
+            return Err((2, "el recurso cambio".into()));
+        }
+        // Un 200 en lugar del rango empieza de nuevo por el byte 0: si es opaca, se vuelve a olfatear.
+        let mut first = Vec::new();
+        if opaque && from > 0 && head.content_range().is_none() {
+            first = sniff_start(p, &mut fetch)?;
+        }
         let content_type = head.headers.get("content-type").unwrap_or("").to_string();
         let encoded = head.headers.get("content-encoding").is_some_and(|e| !matches!(e.trim().to_ascii_lowercase().as_str(), "" | "identity"));
         let total = match head.content_range() {
@@ -116,6 +137,10 @@ impl Download<'_> {
         if self.ranges {
             self.skip = 0;
         }
+        let n = self.skip.min(first.len() as u64);
+        first.drain(..n as usize);
+        self.skip -= n;
+        self.rest = first;
         if self.validator.is_none() {
             let strong = head.headers.get("etag").filter(|e| !e.trim_start().starts_with("W/"));
             self.validator = strong.or_else(|| head.headers.get("last-modified")).map(str::to_string);
@@ -152,6 +177,25 @@ impl Download<'_> {
     }
 }
 
+/// Primeros bytes de una respuesta (hasta 64), para olfatearla: si no son audio ni video, una
+/// respuesta opaca no se decodifica (ORB).
+fn sniff_start(p: &Player, fetch: &mut Fetch) -> Result<Vec<u8>, Failure> {
+    let mut first = Vec::new();
+    while first.len() < 64 {
+        match fetch.recv_timeout(Duration::from_millis(100)) {
+            _ if p.closed() => return Err((2, String::new())),
+            Err(()) | Ok(Some(Event::Progress { .. } | Event::Head(_))) => {}
+            Ok(Some(Event::Data(d))) => first.extend_from_slice(&d),
+            Ok(Some(Event::Done { .. })) => break,
+            Ok(Some(Event::Error(_)) | None) => return Err((2, "descarga interrumpida".into())),
+        }
+    }
+    if !rsm_net::orb::is_media(&first) {
+        return Err((4, "respuesta bloqueada".into()));
+    }
+    Ok(first)
+}
+
 /// Envia al proceso de medios, esperando si su cola esta llena.
 fn send(p: &Player, proc: &Process, m: &ToMedia) -> bool {
     let bytes = m.encode();
@@ -169,7 +213,7 @@ fn send(p: &Player, proc: &Process, m: &ToMedia) -> bool {
 
 /// Abre el medio y atiende su descarga hasta que se cierre. Se ejecuta en su propio hilo.
 pub(super) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request: &Request, mime: &str) -> Result<(), Failure> {
-    let mut d = Download { client, request, fetch: None, pos: 0, rest: Vec::new(), skip: 0, ranges: true, validator: None };
+    let mut d = Download { client, request, fetch: None, pos: 0, rest: Vec::new(), skip: 0, ranges: true, validator: None, final_url: None };
     let head = d.start(p, 0)?;
     // Primeros bytes, para saber que es.
     let mut first = Vec::new();
@@ -183,6 +227,10 @@ pub(super) fn run(inner: &Arc<Inner>, p: &Arc<Player>, client: &Client, request:
             Step::End => break,
             Step::Broken => return Err((2, "descarga interrumpida".into())),
         }
+    }
+    // ORB: una respuesta opaca solo se decodifica si su comienzo es audio o video.
+    if lock(&p.opaque).unwrap_or(false) && !rsm_net::orb::is_media(&first) {
+        return Err((4, "respuesta bloqueada".into()));
     }
     let kind = Container::detect(&first, &head.content_type, mime).ok_or((4, "formato desconocido".to_string()))?;
     let total = head.total.or_else(|| d.fetch.is_none().then_some(first.len() as u64));

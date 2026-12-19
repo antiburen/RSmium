@@ -29,6 +29,10 @@ JSON, XML o texto y lo indeciso en esos tipos; las imagenes pasan (con firma fue
 texto; BMP validado; AVIF, HEIC y JPEG XL reconocidos). Sin tipo MIME tambien se olfatea. El destino de la peticion no
 interviene. Lo bloqueado llega con la cabecera opaca (`application/octet-stream`) y el cuerpo vacio; el cuerpo de una
 respuesta opaca no lo lee ningun script, asi que en `fetch()` es indistinguible de una vacia.
+Los medios opacos (`<video>`/`<audio>` de otro origen sin CORS) van por la descarga de medios del navegador, no por
+esta ruta: se decodifican solo si sus primeros bytes (en el byte 0) son audio o video; los rangos siguientes van a la
+URL final de la primera respuesta, sin seguir redirecciones y con su validador (`If-Range`; si el recurso cambio, se
+corta), y si un servidor responde 200 en lugar del rango, se vuelve a olfatear desde el byte 0.
 Riesgo aceptado, igual que Chrome (ORB v0.1): un HTML que empieza por texto, JSONP y un prefijo que refleje el servidor
 pasan. Pendiente: sustituir el olfateo final por el analisis de JavaScript que pide ORB, en un proceso aislado aparte
 (no en el navegador) y con limite de tamano.

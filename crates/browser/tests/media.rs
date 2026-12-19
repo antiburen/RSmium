@@ -258,6 +258,16 @@ fn html(path: &str) -> Option<String> {
              addEventListener('mousedown', async () => { v.muted = false; await v.play(); await when('ended'); say('FIN ' + v.currentTime.toFixed(1)); });
              say('LISTO');",
         ),
+        // Medios de otro origen sin CORS (opacos): ORB en la descarga de medios.
+        "/opaco" => page(
+            "<video muted width=320 height=180></video>",
+            "const o = 'http://localhost:' + location.port;
+             v.src = o + '/salta.mp4'; v.play().catch(() => {}); await when('ended'); say('salta entero');
+             v.src = o + '/corte.mp4'; v.play().catch(() => {}); await when('ended'); say('corte entero');
+             v.src = o + '/disfrazado.mp4'; await when('error'); say('disfrazado ' + v.error.code);
+             v.src = o + '/cambia.mp4'; v.play().catch(() => {}); await Promise.race([when('error'), when('ended')]); say('cambia ' + (v.error ? 'error' : 'entero'));
+             say('FIN');",
+        ),
         "/controles" => page("<video controls muted src=/clip.mp4 width=320 height=180></video>", "await when('canplaythrough'); for (const n of ['play', 'pause', 'seeked']) v.addEventListener(n, () => say(n + ' ' + v.currentTime.toFixed(1))); say('LISTO');"),
         "/marco" => Some("<!DOCTYPE html><body style='margin:0'><iframe id=f src=/politica style='border:0;width:320px;height:200px;display:block'></iframe><script>
             const v = { play() {} }; addEventListener('keydown', () => { f.style.display = 'none'; });</script>".to_string()),
@@ -316,6 +326,42 @@ fn server() -> Server {
                     let mut d = vec![0x1A, 0x45, 0xDF, 0xA3];
                     d.resize(4096, 0x55);
                     ("video/webm", d, true)
+                } else if path == "/salta.mp4" {
+                    let _ = s.write_all(b"HTTP/1.1 302 Found\r\nLocation: /corte.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                } else if path == "/disfrazado.mp4" {
+                    let mut d = b"<!doctype html><title>x</title><p>SECRETO".to_vec();
+                    d.resize(4096, b' ');
+                    ("video/mp4", d, true)
+                } else if path == "/corte.mp4" || path == "/cambia.mp4" {
+                    // El primer rango llega cortado a la mitad: hace falta otro. `corte` lo da bien;
+                    // `cambia` responde 200 con el video entero salvo el comienzo, que ya no es un
+                    // video: lo que se usaria (desde la mitad) es valido, pero ya no se debe entregar.
+                    let c = clip();
+                    let head = match range {
+                        Some(r) if r > 0 && path == "/cambia.mp4" => {
+                            let mut body = c.to_vec();
+                            body[..32].copy_from_slice(b"<!doctype html><p>OTRA COSA!!!!!");
+                            format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                                .into_bytes()
+                                .into_iter()
+                                .chain(body)
+                                .collect::<Vec<u8>>()
+                        }
+                        Some(r) if r > 0 => {
+                            let mut h = format!("HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {r}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", c.len() - 1, c.len(), c.len() - r).into_bytes();
+                            h.extend_from_slice(&c[r.min(c.len())..]);
+                            h
+                        }
+                        _ => {
+                            let half = c.len() / 2;
+                            let mut h = format!("HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {half}\r\nConnection: close\r\n\r\n", half - 1, c.len()).into_bytes();
+                            h.extend_from_slice(&c[..half]);
+                            h
+                        }
+                    };
+                    let _ = s.write_all(&head);
+                    return;
                 } else if path == "/sinrango.mp4" {
                     ("video/mp4", clip().to_vec(), false)
                 } else if let Some(n) = path.strip_prefix("/malo-corte-").and_then(|n| n.parse::<usize>().ok()) {
@@ -649,6 +695,24 @@ fn detached_audio_plays_with_its_volume() {
     println!("{m:?}");
     // A medio volumen, la cuarta parte de la energia del tono (0,067).
     assert!((0.008..0.022).contains(&m.mean_energy), "{m:?}");
+}
+
+/// Medios opacos (de otro origen sin CORS): solo se decodifica lo que empieza como audio o video;
+/// los rangos siguientes van a la URL final de la primera respuesta, y un 200 que llega en lugar de
+/// un rango se vuelve a olfatear.
+#[test]
+fn opaque_media_is_sniffed() {
+    let mut r = open("/opaco");
+    let said = r.until("FIN");
+    println!("{said:#?}");
+    assert!(said.contains(&"salta entero".to_string()), "{said:?}");
+    assert!(said.contains(&"corte entero".to_string()), "{said:?}");
+    assert!(said.contains(&"disfrazado 4".to_string()), "{said:?}");
+    assert!(said.contains(&"cambia error".to_string()), "{said:?}");
+    let reqs = r.server.log.lock().unwrap().clone();
+    let salta: Vec<&String> = reqs.iter().filter(|q| q.starts_with("GET /salta.mp4")).collect();
+    assert_eq!(salta.len(), 1, "solo la primera peticion pasa por la redireccion: {salta:?}");
+    assert!(reqs.iter().any(|q| q.starts_with("GET /cambia.mp4") && !q.to_ascii_lowercase().contains("range: bytes=0-")), "hubo un segundo rango");
 }
 
 #[test]
