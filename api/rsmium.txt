@@ -42,6 +42,7 @@ BrowserWindow:: fn tab_mut(&mut self) -> &mut Tab
 BrowserWindow:: fn theme(&self) -> &'static Theme
 BrowserWindow:: fn toolbar_visible(&self, h: Hit) -> bool
 Download:: fn resumable(&self) -> bool
+DownloadPrompt:: fn reject(self)
 Fonts:: fn carets(&self, s: &str, size: f32) -> Vec<(usize, f32)>
 Fonts:: fn ellipsize(&self, s: &str, size: f32, bold: bool, w: f32) -> String
 Fonts:: fn measure(&self, s: &str, size: f32, bold: bool) -> f32
@@ -214,6 +215,7 @@ app::cmd: Cmd::CloseTab(Option<usize>)
 app::cmd: Cmd::CloseWindow
 app::cmd: Cmd::CopyText(String)
 app::cmd: Cmd::DialogReply { accepted: bool, text: Option<String> }
+app::cmd: Cmd::DownloadsReply(bool)
 app::cmd: Cmd::DuplicateTab(usize)
 app::cmd: Cmd::Edit(EditCommand)
 app::cmd: Cmd::Exit
@@ -354,6 +356,7 @@ app::omnibox: struct Omnibox
 app::omnibox: struct Suggestion
 app::pages: fn civil(ts: i64) -> (i64, u32, u32, u32, u32)
 app::pages: fn local_civil(ts: i64) -> (i64, u32, u32, u32, u32)
+app::tab: Cached.address_space: rsm_net::AddressSpace
 app::tab: Cached.at: Instant
 app::tab: Cached.confirmed: bool
 app::tab: Cached.doc: DocumentId
@@ -361,6 +364,10 @@ app::tab: Cached.entry: usize
 app::tab: Cached.page: PageId
 app::tab: Cached.security: Security
 app::tab: Cached.zoom: f32
+app::tab: DownloadPrompt.cancel: Option<Canceller>
+app::tab: DownloadPrompt.decide: mpsc::Sender<Decision>
+app::tab: DownloadPrompt.head: Box<rsm_net::ResponseHead>
+app::tab: DownloadPrompt.origin: String
 app::tab: Entry.favicon: Option<Arc<rsm_gfx::Image>>, pub post: bool, pub doc: Option<(PageId, DocumentId)>,
 app::tab: Entry.title: String
 app::tab: Entry.url: Url
@@ -373,7 +380,7 @@ app::tab: Internal::NewTab
 app::tab: Internal::Passwords
 app::tab: Internal::Settings
 app::tab: NavInFlight.cancel: Option<Canceller>
-app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>, pub doc: Option<(PageId, DocumentId)>, pub replace: bool, pub started: Instant, pub referrer: Option<(Url, Option<rsm_net::ReferrerPolicy>)>,
+app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>, pub doc: Option<(PageId, DocumentId)>, pub replace: bool, pub started: Instant, pub referrer: Option<(Url, Option<rsm_net::ReferrerPolicy>)>, pub gesture: bool, pub initiator: Option<String>,
 app::tab: NavInFlight.id: u64
 app::tab: NavInFlight.transition: Transition
 app::tab: NavInFlight.url: Url
@@ -393,11 +400,14 @@ app::tab: Security::Insecure
 app::tab: Security::Internal
 app::tab: Security::None
 app::tab: Security::Secure(Box<ConnectionInfo>)
+app::tab: Tab.address_space: rsm_net::AddressSpace
 app::tab: Tab.audible: bool
+app::tab: Tab.auto_downloads: Vec<String>
 app::tab: Tab.bfcache: Vec<Cached>
 app::tab: Tab.cacheable: bool
 app::tab: Tab.cursor: Cursor
 app::tab: Tab.dialog: Option<PageDialog>
+app::tab: Tab.download_prompt: Option<DownloadPrompt>
 app::tab: Tab.entries: Vec<Entry>
 app::tab: Tab.find_id: u32
 app::tab: Tab.find_result: (u32, u32)
@@ -435,6 +445,7 @@ app::tab: enum Security
 app::tab: enum Transition
 app::tab: enum View
 app::tab: struct Cached
+app::tab: struct DownloadPrompt
 app::tab: struct Entry
 app::tab: struct NavInFlight
 app::tab: struct PageDialog
@@ -498,6 +509,8 @@ app::window: Hit::DialogCancel
 app::window: Hit::DialogField
 app::window: Hit::DialogOk
 app::window: Hit::Downloads
+app::window: Hit::DownloadsAllow
+app::window: Hit::DownloadsBlock
 app::window: Hit::FindClose
 app::window: Hit::FindField
 app::window: Hit::FindNext
@@ -614,6 +627,7 @@ impl App
 impl AutofillState
 impl BrowserWindow
 impl Download
+impl DownloadPrompt
 impl Fonts
 impl Internal
 impl MenuItem

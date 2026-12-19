@@ -90,6 +90,9 @@ impl BodySrc {
                     if let Some(l) = lease.take() {
                         let c = reader.take_reusable();
                         let ok = c.is_some();
+                        // Si no se puede reutilizar, se cierra ya: la plaza no queda libre con la
+                        // conexion aun abierta dentro del lector.
+                        let c = c.or_else(|| reader.conn.take());
                         l.release(c, ok);
                     }
                     Ok(None)

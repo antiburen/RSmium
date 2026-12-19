@@ -974,6 +974,7 @@ impl App {
         let incog = self.windows[w].incognito;
         let mut r = req.unwrap_or_else(|| Request::navigate(url.clone()));
         let referrer = r.referrer.clone().map(|u| (u, r.referrer_policy));
+        let (gesture, initiator) = (r.user_activated, r.initiator.as_ref().map(|o| o.serialize()));
         if tr == Transition::Reload {
             r.cache = rsm_net::CacheMode::NoCache;
         }
@@ -983,6 +984,14 @@ impl App {
         let tab_id = self.windows[w].tabs[t].id;
         let decide = nav::spawn(fetch, self.s.inbox.clone(), self.s.in_flight.clone(), tab_id, nav_id);
         let tab = &mut self.windows[w].tabs[t];
+        // Una navegacion del usuario descarta la descarga que esperaba permiso y devuelve a los
+        // sitios su descarga automatica. Las de la pagina no: no puede quitar la pregunta.
+        if gesture {
+            if let Some(p) = tab.download_prompt.take() {
+                p.reject();
+            }
+            tab.auto_downloads.clear();
+        }
         tab.nav = Some(NavInFlight {
             id: nav_id,
             url,
@@ -993,6 +1002,8 @@ impl App {
             replace: false,
             started: Instant::now(),
             referrer,
+            gesture,
+            initiator,
         });
         tab.loading = true;
         tab.progress = 0.05;
@@ -1222,7 +1233,7 @@ impl App {
             return;
         }
         if Self::should_download(&head) {
-            return self.start_download(w, t, &head, decide);
+            return self.automatic_download(w, t, head, decide);
         }
         // El documento que se deja, a la cache de ida y vuelta si puede (no al recargar ni al
         // sustituir la entrada).
@@ -1296,6 +1307,7 @@ impl App {
         tb.cacheable =
             matches!(url.scheme(), "http" | "https") && !head.headers.get_list("cache-control").iter().any(|d| d.trim().eq_ignore_ascii_case("no-store"));
         tb.view = View::Web;
+        tb.address_space = head.address_space;
         tb.security = match url.scheme() {
             "https" => head.security.tls.clone().map_or(Security::None, |i| Security::Secure(Box::new(i))),
             "http" => Security::Insecure,
@@ -1324,8 +1336,89 @@ impl App {
         self.prune_bfcache();
     }
 
-    fn start_download(&mut self, w: usize, t: usize, head: &rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
+    /// La navegacion en curso de la pestana acaba en descarga: deja de serlo y suelta su
+    /// cancelador.
+    fn detach_nav(&mut self, w: usize, t: usize) -> Option<Canceller> {
+        let tb = &mut self.windows[w].tabs[t];
+        let cancel = tb.nav.as_mut().and_then(|n| n.cancel.take());
+        tb.nav = None;
+        tb.loading = false;
+        cancel
+    }
+
+    /// Descarga que sale de una navegacion. Sin gesto del usuario, cada sitio tiene una por
+    /// pestana; las siguientes esperan su permiso («descargar varios archivos», recordado en el
+    /// perfil salvo en incognito), como en Chrome. Una pagina que navega sin parar a archivos
+    /// adjuntos no abre descargas sin limite.
+    fn automatic_download(&mut self, w: usize, t: usize, head: rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
+        let tb = &self.windows[w].tabs[t];
+        let Some(n) = tb.nav.as_ref() else { return };
+        let gesture = n.gesture;
+        let origin = tb
+            .url()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .map(|u| u.origin().serialize())
+            .or_else(|| n.initiator.clone())
+            .unwrap_or_else(|| head.url.origin().serialize());
+        let saved = self.s.profile.settings.permission(&origin, profile::PERMISSION_AUTO_DOWNLOADS);
+        let cancel = self.detach_nav(w, t);
+        let tb = &mut self.windows[w].tabs[t];
+        let first = !tb.auto_downloads.contains(&origin);
+        if gesture || saved == Some(true) || (saved.is_none() && first) {
+            if !gesture && first && tb.auto_downloads.len() < 64 {
+                tb.auto_downloads.push(origin);
+            }
+            return self.start_download(w, t, &head, decide, cancel);
+        }
+        let held = tab::DownloadPrompt { origin, head: Box::new(head), decide, cancel };
+        // Bloqueado, o ya hay una pregunta (o un permiso) en pantalla: se descarta.
+        if saved == Some(false) || tb.download_prompt.is_some() || tb.permission.is_some() {
+            held.reject();
+        } else {
+            tb.download_prompt = Some(held);
+        }
+        self.windows[w].redraw();
+    }
+
+    /// Respuesta del usuario a la pregunta de descargas automaticas de la pestana activa.
+    fn download_prompt_reply(&mut self, w: usize, allow: bool) {
         let incog = self.windows[w].incognito;
+        let t = self.windows[w].active;
+        let Some(p) = self.windows[w].tabs[t].download_prompt.take() else { return };
+        if !incog {
+            self.s.profile.settings.set_permission(&p.origin, profile::PERMISSION_AUTO_DOWNLOADS, Some(allow));
+            self.s.profile.dirty_settings = true;
+        }
+        if allow {
+            let tab::DownloadPrompt { head, decide, cancel, .. } = p;
+            self.start_download(w, t, &head, decide, cancel);
+        } else {
+            p.reject();
+        }
+        if let Some(win) = self.windows.get_mut(w) {
+            win.redraw();
+        }
+    }
+
+    /// Descargas en curso del perfil (normal o incognito) y cuantas puede haber a la vez: una
+    /// fraccion fija de los hilos de red, para que nunca los ocupen todos (cada una tiene uno
+    /// mientras dura).
+    fn download_slots(&self, incog: bool) -> (usize, usize) {
+        let active = self.s.downloads.iter().filter(|d| d.incognito == incog && d.rec.state == profile::DL_IN_PROGRESS).count();
+        (active, (self.s.ctx(incog).client.config().max_workers / 4).max(1))
+    }
+
+    fn start_download(&mut self, w: usize, t: usize, head: &rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>, cancel: Option<Canceller>) {
+        let incog = self.windows[w].incognito;
+        let (active, max) = self.download_slots(incog);
+        if active >= max {
+            // Sin plaza: no empieza (no ocupa otro hilo de red ni escribe nada).
+            let _ = decide.send(Decision::Cancel);
+            if let Some(c) = cancel {
+                c.cancel();
+            }
+            return;
+        }
         let mime = crate::host::broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
         let name = crate::downloads::suggested_name(head.headers.get("content-disposition"), &head.url, &mime);
         let dir = self.s.profile.download_dir(self.s.custom_profile);
@@ -1338,10 +1431,6 @@ impl App {
             let _ = std::fs::create_dir_all(&dir);
             Some(crate::downloads::unique_path(&dir, &name))
         };
-        let tb = &mut self.windows[w].tabs[t];
-        let cancel = tb.nav.as_mut().and_then(|n| n.cancel.take());
-        tb.nav = None;
-        tb.loading = false;
         let Some(path) = path else {
             let _ = decide.send(Decision::Cancel);
             return;
@@ -1375,6 +1464,9 @@ impl App {
     fn resume_download(&mut self, id: u64) {
         let Some(d) = self.s.downloads.iter().find(|d| d.id == id && d.resumable()) else { return };
         let (incog, path, validator) = (d.incognito, PathBuf::from(&d.rec.path), d.validator.clone());
+        if self.download_slots(incog).0 >= self.download_slots(incog).1 {
+            return;
+        }
         let Ok(url) = Url::parse(&d.rec.url) else { return };
         let offset = std::fs::metadata(crate::downloads::partial(&path)).map_or(0, |m| m.len());
         // Si se descargo por HTTP es que el usuario ya lo habia aceptado.
@@ -1515,6 +1607,8 @@ impl App {
                 r.initiator = Some(nav.initiator.clone());
                 r.referrer = Some(nav.referrer.clone());
                 r.user_activated = nav.user_gesture;
+                // Como las de sus marcos: la pagina pide desde la red de donde vino.
+                r.initiator_address_space = self.windows[w].tabs[t].address_space;
                 if let Some(m) = rsm_net::Method::parse(&nav.method) {
                     r.method = m;
                 }
@@ -1936,6 +2030,10 @@ impl App {
                 self.windows[w].focus = Focus::Content;
                 self.windows[w].redraw();
             }
+            // Sin otra pregunta de permiso en pantalla, la respuesta es para la de descargas.
+            Cmd::PermissionReply(g) if self.windows[w].tab().permission.is_none() && self.windows[w].tab().download_prompt.is_some() => {
+                self.download_prompt_reply(w, g)
+            }
             Cmd::PermissionReply(g) if self.windows[w].tab().permission.as_ref().is_some_and(|p| p.kind == rsm_protocol::PermissionKind::StorageAccess) => {
                 if let Some(pp) = self.windows[w].tab_mut().permission.take()
                     && let Some((embedded, top)) = self.s.procs.storage_access_reply(pp.page, pp.request, Some(g))
@@ -1956,6 +2054,7 @@ impl App {
                 }
                 self.windows[w].redraw();
             }
+            Cmd::DownloadsReply(allow) => self.download_prompt_reply(w, allow),
             Cmd::KillHung => {
                 if let Some(p) = page {
                     let mut evs = Vec::new();

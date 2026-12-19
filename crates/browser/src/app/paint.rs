@@ -11,6 +11,9 @@ use rsm_gfx::{Color, ImageQuality, Rect, Transform};
 use rsm_sys::window::{HitArea, Rect as SRect};
 use std::time::Instant;
 
+/// Lo que pide un sitio que quiere seguir descargando sin gesto del usuario.
+const MULTIPLE_DOWNLOADS: &str = "Descargar varios archivos automáticamente";
+
 type P<'a> = Painter<'a, Hit>;
 
 fn ring(p: &mut P, r: Rect, radius: f32, t: &Theme) {
@@ -773,6 +776,17 @@ impl BrowserWindow {
             }
             self.button(p, t, Rect::new(r.right() - 20.0 - 96.0, r.bottom() - 48.0, 96.0, 34.0), s::ALLOW, Hit::PermAllow, false);
             self.button(p, t, Rect::new(r.right() - 20.0 - 200.0, r.bottom() - 48.0, 96.0, 34.0), s::BLOCK, Hit::PermBlock, false);
+        } else if let Some(dp) = &tab.download_prompt {
+            let o = self.layout.omnibox;
+            let r = Rect::new(o.x, o.bottom() + 6.0, 340.0, 140.0);
+            p.shadow(r, 10.0, 18.0, t.shadow);
+            p.rrect(r, 10.0, t.menu);
+            p.hit(r, Hit::Overlay);
+            p.text_in(&s::wants(&dp.origin), Rect::new(r.x + 20.0, r.y + 14.0, r.w - 40.0, 22.0), 13.0, t.text, true, Align::Left);
+            p.icon(Icon::Info, Rect::new(r.x + 20.0, r.y + 48.0, 18.0, 18.0), t.icon);
+            p.text_in(MULTIPLE_DOWNLOADS, Rect::new(r.x + 46.0, r.y + 46.0, r.w - 66.0, 22.0), 13.0, t.text, false, Align::Left);
+            self.button(p, t, Rect::new(r.right() - 20.0 - 96.0, r.bottom() - 48.0, 96.0, 34.0), s::ALLOW, Hit::DownloadsAllow, false);
+            self.button(p, t, Rect::new(r.right() - 20.0 - 200.0, r.bottom() - 48.0, 96.0, 34.0), s::BLOCK, Hit::DownloadsBlock, false);
         }
     }
 

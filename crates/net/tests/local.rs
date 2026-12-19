@@ -669,3 +669,106 @@ fn many_parallel_requests_bounded() {
     }
     assert!(srv.conns.load(Ordering::SeqCst) <= 6, "maximo 6 conexiones por host");
 }
+
+/// Conexiones de un servidor de prueba que el cliente aun no ha cerrado: las cerradas leen 0 (o
+/// fallan) sin esperar.
+fn still_open(conns: &Mutex<Vec<TcpStream>>) -> usize {
+    let mut g = conns.lock().unwrap();
+    g.retain(|o| {
+        let _ = o.set_nonblocking(true);
+        let mut b = [0u8; 1];
+        let alive = match o.peek(&mut b) {
+            Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+            Ok(n) => n > 0,
+        };
+        let _ = o.set_nonblocking(false);
+        alive
+    });
+    g.len()
+}
+
+/// Espera a `what` (el plazo solo es un tope contra cuelgues de la prueba).
+fn wait_for(what: &mut dyn FnMut() -> bool, msg: &str) {
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !what() {
+        assert!(std::time::Instant::now() < end, "{msg}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// El tope de conexiones por host (6) se cumple con navegaciones que acaban en descargas largas
+/// y con peticiones de documentos del mismo sitio, tambien tras muchas cancelaciones (antes o
+/// despues de la cabecera): las canceladas se cierran todas, y despues el servidor nunca tiene
+/// mas de 6 abiertas a la vez. Se cuentan las conexiones que el cliente no ha cerrado, no los
+/// hilos del servidor (que tardan en enterarse del cierre y darian mas).
+#[test]
+fn per_host_limit_with_long_downloads_and_cancellations() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let conns = Arc::new(Mutex::new(Vec::<TcpStream>::new()));
+    let c2 = conns.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            c2.lock().unwrap().push(s.try_clone().unwrap());
+            std::thread::spawn(move || {
+                if read_req(&mut s).is_some() {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=x.bin\r\nContent-Length: 100000000\r\n\r\n");
+                    // Cuerpo lento hasta que el cliente cierre.
+                    let chunk = [b'a'; 1024];
+                    while s.write_all(&chunk).is_ok() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            });
+        }
+    });
+    let c = Client::new(Config { response_timeout: Duration::from_secs(5), max_workers: 64, ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let doc = Url::parse(&format!("http://{addr}/")).unwrap();
+    let fetch = |i: usize| {
+        let url = Url::parse(&format!("http://{addr}/d{i}")).unwrap();
+        if i % 3 == 2 { c.fetch(Request::subresource(url, &doc, Destination::Image, Site::from_url(&doc))) } else { c.fetch(Request::navigate(url)) }
+    };
+    let head = |f: &mut Fetch| {
+        while let Some(ev) = f.recv() {
+            if matches!(ev, Event::Head(_)) {
+                return;
+            }
+        }
+    };
+    // Cancelaciones: tras la cabecera (la siguiente navegacion la sustituye) y enseguida.
+    for i in 0..30 {
+        let mut f = fetch(i);
+        head(&mut f);
+        f.canceller().cancel();
+        drop(f);
+    }
+    for i in 30..60 {
+        let f = fetch(i);
+        f.canceller().cancel();
+        drop(f);
+    }
+    wait_for(&mut || still_open(&conns) == 0, "las canceladas se cierran");
+    // Muchas a la vez que se quedan descargando: 6 conexiones y las demas esperan.
+    let mut held: Vec<(Fetch, bool)> = (60..85).map(|i| (fetch(i), false)).collect();
+    let heads = |held: &mut Vec<(Fetch, bool)>| {
+        for (f, got) in held.iter_mut() {
+            while let Some(ev) = f.try_recv() {
+                *got |= matches!(ev, Event::Head(_));
+            }
+        }
+        held.iter().filter(|h| h.1).count()
+    };
+    wait_for(&mut || heads(&mut held) >= 6, "6 descargas empiezan");
+    // Si el tope no se aplicara, mas conexiones llegarian en este rato.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(heads(&mut held), 6, "solo 6 empiezan");
+    assert_eq!(still_open(&conns), 6, "6 conexiones abiertas");
+    // Se sueltan las que descargaban: entran otras 6, y siguen siendo 6.
+    held.retain(|h| !h.1);
+    wait_for(&mut || heads(&mut held) >= 6, "entran las que esperaban");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(heads(&mut held), 6, "otra vez 6");
+    assert_eq!(still_open(&conns), 6, "6 conexiones abiertas");
+}
