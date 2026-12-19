@@ -435,6 +435,7 @@ impl EngineHost for PageCtx {
             content_type: req.content_type,
             user_gesture: req.user_gesture,
             replace: req.replace,
+            form: req.form,
         });
     }
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str) {

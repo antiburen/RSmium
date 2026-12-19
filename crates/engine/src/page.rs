@@ -1486,8 +1486,9 @@ impl Doc {
     /// politicas de las que caben en el mensaje, una lista vacia (lo niega todo).
     fn preload_script_lists(&self, url: &Url, nonce: &str) -> Option<Vec<Vec<String>>> {
         // Las del documento y las de `<meta>` que el escaner vio antes que el parser (sin repetir
-        // las que el parser ya puso: el escaner tambien ve lo que el parser ya leyo).
-        let seen = |p: &rsm_webapi::CspPolicy| !self.csp_policies.iter().any(|q| q.text() == p.text());
+        // las que el parser ya puso: el escaner tambien ve lo que el parser ya leyo). Una de solo
+        // aviso con el mismo texto no es la misma.
+        let seen = |p: &rsm_webapi::CspPolicy| !self.csp_policies.iter().any(|q| q.text() == p.text() && q.disposition() == p.disposition());
         let enforcing =
             || self.csp_policies.iter().chain(self.scan_csp.iter().filter(|p| seen(p))).filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce);
         if !enforcing().all(|p| p.allows_url(url, &self.url, nonce, true)) {

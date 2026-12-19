@@ -88,6 +88,7 @@ impl Site {
                     let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                     let found = routes.lock().unwrap().get(path.split('?').next().unwrap_or("/")).cloned();
                     let (status, extra, body) = match found {
+                        Some((extra, body)) if extra.starts_with("Location:") => ("302 Found", extra, body),
                         Some((extra, body)) => ("200 OK", extra, body),
                         None => ("404 Not Found", String::new(), "no encontrado".to_string()),
                     };
@@ -786,6 +787,19 @@ fn hostile_main() -> ! {
         }
     }
     let say = |text: String| send(&ToBrowser::Console { page, doc, level: rsm_protocol::ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
+    let form_to = |name: &str, url: String, user_gesture: bool| ToBrowser::NavigateFrame {
+        page,
+        doc,
+        window: None,
+        name: name.into(),
+        url,
+        method: "GET".into(),
+        body: None,
+        content_type: None,
+        user_gesture,
+        replace: false,
+        form: true,
+    };
     let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage {
         page,
         doc,
@@ -799,7 +813,7 @@ fn hostile_main() -> ! {
             page,
             doc,
             frame: 7,
-            url: target,
+            url: target.clone(),
             srcdoc: None,
             name: "victima".into(),
             sandbox: 0,
@@ -831,6 +845,7 @@ fn hostile_main() -> ! {
                     content_type: None,
                     user_gesture: true,
                     replace: false,
+                    form: false,
                 });
                 send(&ToBrowser::NavigateFrame {
                     page,
@@ -843,6 +858,7 @@ fn hostile_main() -> ! {
                     content_type: None,
                     user_gesture: true,
                     replace: false,
+                    form: false,
                 });
             }
             // Mensajes en nombre de la pagina que lo contiene, que es de otro renderer.
@@ -895,6 +911,28 @@ fn hostile_main() -> ! {
                     csp_src: Vec::new(),
                 });
             }
+            // Envios de formulario del marco, que solo admite los de su origen. Las redirecciones
+            // de su sitio llevan a otro.
+            "csp_form_propio" => {
+                send(&ToBrowser::Navigate {
+                    page,
+                    doc,
+                    url: target.replace("/marco", "/redir"),
+                    method: "GET".into(),
+                    body: None,
+                    content_type: None,
+                    disposition: rsm_protocol::Disposition::CurrentTab,
+                    user_gesture: false,
+                    replace: false,
+                    form: true,
+                });
+            }
+            "csp_form_nombre" => {
+                send(&form_to("victima", target.replace("/marco", "/redir"), false));
+            }
+            "csp_form_top" => {
+                send(&form_to("_top", "http://127.0.0.3/directo".into(), false));
+            }
             "caida" => std::process::exit(9),
             "colgado" => std::thread::sleep(Duration::from_secs(120)),
             _ => {}
@@ -923,6 +961,9 @@ fn hostile_main() -> ! {
             // Con un gesto de verdad del usuario en el marco, pide acceso.
             Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if framed && scenario == "acceso" => {
                 send(&ToBrowser::PermissionRequest { page, doc, request: 5, kind: rsm_protocol::PermissionKind::StorageAccess });
+            }
+            Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if framed && scenario == "csp_form_top" => {
+                send(&form_to("_top", target.replace("/marco", "/redir"), true));
             }
             Ok(ToRenderer::Shutdown {}) | Err(_) => break,
             Ok(_) => {}
@@ -992,6 +1033,40 @@ fn hostile_frame_impersonating_its_parent_is_killed_and_the_tab_survives() {
         assert_eq!(p.process_count(), 1, "{scenario}");
         assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Navigate { .. })), "{scenario}: {:?}", seen.events);
     }
+}
+
+/// `form-action` en el navegador para los envios de un marco: a si mismo (`Navigate`) y por
+/// nombre (`NavigateFrame`), cada salto se comprueba y la redireccion de su sitio a otro se
+/// corta; hacia la pestana (`_top`), el envio directo a otro origen no sale y el que pasa por
+/// la redireccion lleva su comprobacion de saltos.
+#[test]
+fn form_action_for_frame_submissions() {
+    let other = Site::start("127.0.0.3");
+    for scenario in ["csp_form_propio", "csp_form_nombre"] {
+        let (mut p, page, _a, b) = hostile_in(scenario, &net(), |b| {
+            b.page_with("/marco", "Content-Security-Policy: form-action 'self'\r\n", "marco");
+            b.page_with("/redir", &format!("Location: {}\r\n", other.url("/robo")), "");
+        });
+        let mut seen = Seen::default();
+        assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |_, _| !b.requests("/redir").is_empty()), "{scenario}");
+        pump(&mut p, &mut seen, Duration::from_millis(1500), |_, _| false);
+        assert!(other.requests("/robo").is_empty(), "{scenario}: la redireccion no debe seguirse");
+        assert!(p.has_page(page), "{scenario}");
+    }
+    let (mut p, page, _a, b) = hostile_in("csp_form_top", &net(), |b| {
+        b.page_with("/marco", "Content-Security-Policy: form-action 'self'\r\n", "marco");
+    });
+    let mut seen = Seen::default();
+    assert!(console_has(&mut p, &mut seen, page, "CSP form-action"), "{:#?}", p.console(page));
+    click(&mut p, page, 50, 50);
+    let navigated = |_: &Processes, s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Navigate { .. }));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), navigated), "{:?} {:#?}", seen.events, p.console(page));
+    let navs: Vec<_> = seen.events.iter().filter_map(|e| if let PageEvent::Navigate { nav, .. } = e { Some(nav) } else { None }).collect();
+    assert_eq!(navs.len(), 1, "{navs:?}");
+    assert_eq!(navs[0].url.as_str(), b.url("/redir"));
+    let check = navs[0].form_check.clone().expect("con su comprobacion de saltos");
+    assert!(!(check.0)(&Url::parse(&other.url("/robo")).unwrap()));
+    assert!((check.0)(&Url::parse(&b.url("/otro")).unwrap()));
 }
 
 /// La caida o el bloqueo del renderer de un marco no se lleva la pestana.

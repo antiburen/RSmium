@@ -206,6 +206,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             content_type: None,
             user_gesture: true,
             replace: false,
+            form: true,
         },
         ToBrowser::WsOpen { page: 1, doc: 2, socket: 3, url: "wss://a.example/s".into(), protocols: vec!["a".into(), "b".into()] },
         ToBrowser::WsSend { page: 1, doc: 2, socket: 3, binary: false, data: Bytes(b"hola".to_vec()) },
