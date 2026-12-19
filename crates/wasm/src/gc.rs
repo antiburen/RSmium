@@ -644,6 +644,90 @@ impl Store {
     }
 }
 
+/// Referencia `i31` con el valor `n` (sus 31 bits bajos).
+pub fn i31_ref(n: i32) -> crate::Val {
+    crate::Val::AnyRef(TAG_I31 | (n as u32 as u64 & 0x7fff_ffff))
+}
+
+impl Store {
+    /// Si un valor de referencia es del tipo `t` (canonico, de [`Store::func_type`] o de una global, tabla
+    /// o etiqueta del almacen). Los numericos solo encajan con su tipo.
+    pub fn val_matches(&self, v: &crate::Val, t: ValType) -> bool {
+        use crate::Val;
+        use crate::types::{HeapType as H, Hierarchy, hierarchy};
+        let ValType::Ref(rt) = t else {
+            return matches!(
+                (v, t),
+                (Val::I32(_), ValType::I32)
+                    | (Val::I64(_), ValType::I64)
+                    | (Val::F32(_), ValType::F32)
+                    | (Val::F64(_), ValType::F64)
+                    | (Val::V128(_), ValType::V128)
+            );
+        };
+        let h = hierarchy(&self.registry.types, rt.heap);
+        match (v, h) {
+            (Val::FuncRef(None), Hierarchy::Func) | (Val::ExternRef(None), Hierarchy::Extern | Hierarchy::Any) | (Val::ExnRef(None), Hierarchy::Exn) => {
+                rt.nullable
+            }
+            (Val::AnyRef(0), Hierarchy::Extern | Hierarchy::Any) => rt.nullable,
+            (Val::FuncRef(Some(f)), Hierarchy::Func) => match rt.heap {
+                H::Func => true,
+                H::Concrete(c) => {
+                    self.funcs.get(*f as usize).is_some_and(|fi| fi.ty() == c || crate::types::concrete_subtype(&self.registry.types, fi.ty(), c))
+                }
+                _ => false,
+            },
+            (Val::ExternRef(Some(_)), Hierarchy::Extern) => rt.heap == H::Extern,
+            (Val::ExternRef(Some(_)), Hierarchy::Any) => rt.heap == H::Any,
+            (Val::AnyRef(_), Hierarchy::Extern) => rt.heap == H::Extern,
+            (Val::AnyRef(raw), Hierarchy::Any) => match rt.heap {
+                H::Any => true,
+                H::Eq => raw & TAG_MASK == TAG_I31 || self.obj(*raw).is_some(),
+                H::I31 => raw & TAG_MASK == TAG_I31,
+                H::Struct => matches!(self.obj(*raw).map(|o| &o.kind), Some(ObjKind::Struct(_))),
+                H::Array => matches!(self.obj(*raw).map(|o| &o.kind), Some(ObjKind::Array(_))),
+                H::Concrete(c) => self.obj(*raw).is_some_and(|o| o.ty == c || crate::types::concrete_subtype(&self.registry.types, o.ty, c)),
+                _ => false,
+            },
+            (Val::ExnRef(Some(_)), Hierarchy::Exn) => rt.heap == H::Exn,
+            _ => false,
+        }
+    }
+
+    /// Jerarquia de un tipo de monton canonico.
+    pub fn heap_hierarchy(&self, h: crate::types::HeapType) -> crate::types::Hierarchy {
+        crate::types::hierarchy(&self.registry.types, h)
+    }
+
+    /// Tipo de una global (canonico).
+    pub fn global_val_type(&self, g: u32) -> Option<ValType> {
+        self.globals.get(g as usize).map(|g| g.ty.val)
+    }
+
+    /// Tipo de los elementos de una tabla (canonico).
+    pub fn table_elem_type(&self, t: u32) -> Option<crate::types::RefType> {
+        self.tables.get(t as usize).map(|t| t.elem)
+    }
+
+    /// Parametros de una etiqueta.
+    pub fn tag_params(&self, t: u32) -> Option<Vec<ValType>> {
+        let ty = *self.tags.get(t as usize)?;
+        Some(self.registry.func(ty).params.clone())
+    }
+
+    /// Etiqueta de una excepcion.
+    pub fn exception_tag(&self, e: u32) -> Option<u32> {
+        self.exns.get(e as usize).map(|x| x.tag)
+    }
+
+    /// Paginas actuales y maximo de una memoria (y si es de 64 bits).
+    pub fn memory_info(&self, m: u32) -> Option<(u64, Option<u64>, bool)> {
+        let mi = self.memories.get(m as usize)?;
+        Some((mi.charged / crate::limits::PAGE_SIZE, if mi.declared { Some(mi.max_pages) } else { None }, mi.memory64))
+    }
+}
+
 /// Clase de una referencia `any`/`extern`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RefKind {

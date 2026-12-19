@@ -35,8 +35,27 @@
     antes), unos 75 ms frente a 10 ms en Chrome (unas 7,5 veces); compilar el modulo de 286 KB, 10 ms
     (Chrome, 4-5 ms).
 
+- API JS (`rsm-webapi-wasm`, area de la API web, en ventanas y workers): `Module`, `Instance`, `Memory`,
+  `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `compile`, `instantiate`, `validate`, `compileStreaming` e
+  `instantiateStreaming` (exigen `Content-Type: application/wasm`, respuesta CORS legible y estado correcto),
+  `CompileError`, `LinkError` y `RuntimeError`. Conversiones de valores con BigInt para i64, `externref` y
+  `anyref` (i31 como numero, objetos de GC opacos).
+- Memoria: los bytes viven en su `ArrayBuffer` (marcado de WebAssembly, no transferible: `DataCloneError` en
+  `postMessage` y `structuredClone` con transferencia) y se prestan al almacen mientras corre WebAssembly; las
+  importaciones de JS ven la memoria entera (tambien si crecio antes o crece dentro). Tope de memoria lineal
+  por proceso renderer: min(4 GiB, 1/4 de la RAM), cobrado al crear y al crecer, antes de reservar.
+- CSP: compilar e instanciar exigen `'wasm-unsafe-eval'` o `'unsafe-eval'` si hay `script-src`.
+- Trampas como `RuntimeError`; interrupciones y presupuesto de tiempo de JS cortan WebAssembly como a un script;
+  las excepciones de JS cruzan WebAssembly y vuelven intactas.
+
 ## Pendiente
-- API JS de WebAssembly (fase 3, crate `rsm-wasm-js`) y CSP `wasm-unsafe-eval`.
+- `Module` por `postMessage`: de momento siempre `DataCloneError` (deberia poder dentro del agent cluster).
+- Compilacion asincrona en otro hilo (ahora en una microtarea del hilo que la pide) y limite de 8 MB de la
+  compilacion sincrona en el hilo principal.
+- Realms distintos del mismo proceso (iframes del mismo sitio) tienen almacenes separados: un objeto de
+  WebAssembly de uno no sirve en otro.
+- Valores de JS guardados por WebAssembly (`externref`) y objetos de GC vistos por JS viven hasta que se suelta
+  el realm: falta el marcado cooperativo con el recolector de JS (paso 4).
 - GC: ciclos entre objetos de JS y de WebAssembly (integracion con el recolector de JS, fase 3). Las
   operaciones de GC pasan por el camino lento del interprete (fuera del bucle caliente).
 - Hilos (`shared` y atomicos, prefijo 0xfe): se rechazan los atomicos como opcode ilegal.

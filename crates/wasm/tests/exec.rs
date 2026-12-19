@@ -284,3 +284,50 @@ fn fused_loads_match_unfused_semantics() {
     let shladd = func(&s, i, "shladd");
     assert_eq!(s.call(shladd, &[Val::I32(1), Val::I32(i32::MIN)], &mut h), Ok(vec![Val::I32(1)]));
 }
+
+#[test]
+fn memory_budget_is_shared_charged_on_grow_and_released() {
+    use rsm_wasm::{InstantiateError, MemoryBudget};
+    use std::sync::Arc;
+    let page = 65536u64;
+    let budget = Arc::new(MemoryBudget::new(4 * page));
+    let mut h = TestHost::default();
+    let mut s = Store::new();
+    s.set_memory_budget(budget.clone());
+    let i = {
+        let cm =
+            rsm_wasm::compile(&wasm(r#"(module (memory 2) (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0))))"#)).expect("compila");
+        s.instantiate(&cm, &[], &mut h).expect("instancia")
+    };
+    assert_eq!(budget.used(), 2 * page);
+    let grow = func(&s, i, "grow");
+    assert_eq!(s.call(grow, &[Val::I32(1)], &mut h), Ok(vec![Val::I32(2)]));
+    assert_eq!(budget.used(), 3 * page);
+    // No cabe: -1, sin reservar nada ni abortar.
+    assert_eq!(s.call(grow, &[Val::I32(2)], &mut h), Ok(vec![Val::I32(-1)]));
+    assert_eq!(budget.used(), 3 * page);
+    // Otro almacen con el mismo presupuesto: solo queda una pagina.
+    let mut s2 = Store::new();
+    s2.set_memory_budget(budget.clone());
+    assert!(matches!(s2.alloc_memory(2, None, false, false), Err(InstantiateError::Resource(_))));
+    assert!(s2.alloc_memory(1, None, false, false).is_ok());
+    assert_eq!(budget.used(), 4 * page);
+    drop(s);
+    assert_eq!(budget.used(), page);
+    drop(s2);
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn asking_for_more_than_allowed_fails_cleanly() {
+    use rsm_wasm::{InstantiateError, MemoryBudget};
+    use std::sync::Arc;
+    let mut s = Store::new();
+    s.set_memory_budget(Arc::new(MemoryBudget::new(64 << 20)));
+    // 4 GiB de golpe y 16 GiB de memory64: se rechazan antes de reservar.
+    assert!(matches!(s.alloc_memory(65536, None, false, false), Err(InstantiateError::Resource(_))));
+    assert!(matches!(s.alloc_memory(262_144, None, true, false), Err(InstantiateError::Resource(_))));
+    let m = s.alloc_memory(1, None, false, false).expect("una pagina");
+    assert_eq!(s.memory_grow(m, 65535), None);
+    assert_eq!(s.memory_grow(m, 1), Some(1));
+}

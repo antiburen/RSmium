@@ -969,16 +969,90 @@ impl Runtime {
     }
 
     /// Presta los bytes de un buffer de memoria de WebAssembly mientras corre `f` y los devuelve siempre
-    /// al terminar, falle o no `f` (el `Vec` no sale de aqui: `f` solo lo toma prestado). Mientras tanto
-    /// el buffer se ve separado (longitud 0) y no se puede volver a prestar ni separar. `None` si no se
-    /// puede prestar (no es de WebAssembly, ya esta prestado o separado). Si `f` cambio la longitud (la
-    /// memoria crecio), el buffer queda separado para siempre y los bytes vuelven en el `Err` para
-    /// crear otro con [`Runtime::wasm_memory_buffer`].
-    pub fn with_wasm_buffer_lent<R>(&mut self, v: Value, f: impl FnOnce(&mut Runtime, &mut Vec<u8>) -> R) -> Option<(R, Result<(), Vec<u8>>)> {
-        let mut bytes = self.wasm_buffer_lend(v)?;
-        let r = f(self, &mut bytes);
-        let back = self.wasm_buffer_return(v, bytes);
+    /// al terminar, falle o no `f` (el prestamo no sale de aqui: `f` solo lo toma prestado). Mientras
+    /// tanto el buffer se ve separado (longitud 0) y no se puede volver a prestar ni separar. `None` si no
+    /// se puede prestar (no es de WebAssembly, ya esta prestado o separado). Al terminar los bytes vuelven
+    /// al buffer actual del prestamo (puede haber cambiado, ver [`Runtime::show_wasm_loan`]); si cambio
+    /// la longitud (la memoria crecio), ese buffer queda separado para siempre y los bytes vuelven en el
+    /// `Err` para crear otro con [`Runtime::wasm_memory_buffer`].
+    pub fn with_wasm_buffer_lent<R>(&mut self, v: Value, f: impl FnOnce(&mut Runtime, &mut WasmLoan) -> R) -> Option<(R, Result<(), Vec<u8>>)> {
+        let (r, mut back) = self.with_wasm_buffers_lent(&[v], |rt, loans| f(rt, &mut loans[0]))?;
+        Some((r, back.pop().unwrap_or(Err(Vec::new()))))
+    }
+
+    /// Como [`Runtime::with_wasm_buffer_lent`] para varios buffers (una instancia con varias memorias).
+    /// `None` si alguno no se puede prestar (los ya prestados se devuelven antes). Al terminar, un
+    /// resultado por buffer, en el mismo orden.
+    pub fn with_wasm_buffers_lent<R>(&mut self, vs: &[Value], f: impl FnOnce(&mut Runtime, &mut [WasmLoan]) -> R) -> Option<(R, Vec<Returned>)> {
+        let mut loans: Vec<WasmLoan> = Vec::with_capacity(vs.len());
+        for &v in vs {
+            match self.wasm_buffer_lend(v) {
+                Some(bytes) => loans.push(WasmLoan { buffer: v, bytes, lent: true }),
+                None => {
+                    for l in loans {
+                        let _ = self.wasm_buffer_return(l.buffer, l.bytes);
+                    }
+                    return None;
+                }
+            }
+        }
+        let r = f(self, &mut loans);
+        let back = loans.into_iter().map(|l| if l.lent { self.wasm_buffer_return(l.buffer, l.bytes) } else { Err(l.bytes) }).collect();
         Some((r, back))
+    }
+
+    /// Dentro de un prestamo, ensena la memoria a JS mientras corre `f` (una importacion de JS llamada
+    /// desde WebAssembly): los bytes vuelven al buffer y despues se vuelven a prestar.
+    ///
+    /// Si la memoria crecio desde que se presto (otra longitud), el buffer viejo queda separado y los
+    /// bytes van a uno nuevo, que `f` recibe para guardarlo como el actual de esa memoria. `f` devuelve el
+    /// buffer actual de la memoria al terminar (si JS la hizo crecer, el nuevo) y de el se vuelve a
+    /// prestar. Si no se puede (no es de WebAssembly o ya esta separado o prestado), el prestamo queda sin
+    /// bytes: estan en ese buffer o en manos de quien lo separo, nunca se pierden.
+    pub fn show_wasm_loan<R>(&mut self, loan: &mut WasmLoan, f: impl FnOnce(&mut Runtime, Option<Value>) -> (R, Value)) -> R {
+        self.show_wasm_loans(std::slice::from_mut(loan), |rt, nuevos| {
+            let (r, cur) = f(rt, nuevos[0]);
+            (r, vec![cur])
+        })
+    }
+
+    /// Como [`Runtime::show_wasm_loan`] para varios prestamos: `f` recibe el buffer nuevo de cada uno (si
+    /// lo hubo) y devuelve el buffer actual de cada uno, en el mismo orden.
+    pub fn show_wasm_loans<R>(&mut self, loans: &mut [WasmLoan], f: impl FnOnce(&mut Runtime, &[Option<Value>]) -> (R, Vec<Value>)) -> R {
+        let mut replaced = Vec::with_capacity(loans.len());
+        for loan in loans.iter_mut() {
+            let bytes = std::mem::take(&mut loan.bytes);
+            let mut nuevo = None;
+            if loan.lent {
+                loan.lent = false;
+                if let Err(bytes) = self.wasm_buffer_return(loan.buffer, bytes) {
+                    // Crecio mientras corria WebAssembly: buffer nuevo con los bytes; el viejo ya quedo separado.
+                    let nb = self.new_wasm_buffer_object(bytes);
+                    loan.buffer = nb;
+                    nuevo = Some(nb);
+                }
+            } else if !bytes.is_empty() {
+                let nb = self.new_wasm_buffer_object(bytes);
+                loan.buffer = nb;
+                nuevo = Some(nb);
+            }
+            replaced.push(nuevo);
+        }
+        let (r, current) = f(self, &replaced);
+        for (loan, cur) in loans.iter_mut().zip(current) {
+            loan.buffer = cur;
+            if let Some(b) = self.wasm_buffer_lend(cur) {
+                loan.bytes = b;
+                loan.lent = true;
+            }
+        }
+        r
+    }
+
+    fn new_wasm_buffer_object(&mut self, data: Vec<u8>) -> Value {
+        let proto = Value::obj(self.proto(P::ArrayBuffer));
+        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData { data, detached: false, wasm: true, lent: false, lent_len: 0 })));
+        Value::obj(o)
     }
 
     /// Presta los bytes a WebAssembly: el buffer se ve separado hasta [`Runtime::wasm_buffer_return`].
@@ -1544,5 +1618,24 @@ impl Runtime {
         // En estres cada menor se comprueba con un marcado completo.
         self.heap.verify = on;
         self.heap.gc_pending = on;
+    }
+}
+
+/// Resultado de devolver los bytes de un prestamo: `Err` con los bytes si el buffer no los admitio.
+type Returned = Result<(), Vec<u8>>;
+
+/// Prestamo de la memoria de un buffer de WebAssembly ([`Runtime::with_wasm_buffer_lent`]): el buffer
+/// actual y sus bytes, que el integrador usa como memoria lineal mientras corre WebAssembly.
+pub struct WasmLoan {
+    buffer: Value,
+    /// Bytes de la memoria (vacios si estan ahora en un buffer de JS).
+    pub bytes: Vec<u8>,
+    lent: bool,
+}
+
+impl WasmLoan {
+    /// Buffer actual de la memoria.
+    pub fn buffer(&self) -> Value {
+        self.buffer
     }
 }

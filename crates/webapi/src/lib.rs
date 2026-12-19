@@ -58,6 +58,7 @@ use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
 use rsm_webapi_idb::idb;
 use rsm_webapi_media::{media, mse};
+use rsm_webapi_wasm::wasm;
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
@@ -79,6 +80,7 @@ pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as id
 pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
 pub use scripts::ScriptOutcome;
+pub use wasm::{memory_in_use as wasm_memory_in_use, set_memory_cap as set_wasm_memory_cap};
 pub use window::Window;
 pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent};
 pub use worker::PageBudget;

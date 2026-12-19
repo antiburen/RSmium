@@ -88,6 +88,17 @@ impl ScriptState {
 pub(crate) fn eval_allowed(cx: &Cx) -> bool {
     cx.page.borrow().scripts.policies.iter().all(|p| p.allows_eval())
 }
+
+/// Compilar WebAssembly (`'wasm-unsafe-eval'` o `'unsafe-eval'` en `script-src`). Si no se permite, lo
+/// avisa en la consola.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn wasm_allowed(cx: &Cx) -> bool {
+    let ok = cx.page.borrow().scripts.policies.iter().all(|p| p.allows_wasm());
+    if !ok {
+        cx.console(ConsoleLevel::Error, "Refused to compile or instantiate WebAssembly module because 'wasm-unsafe-eval' is not an allowed source of script in the Content Security Policy.");
+    }
+    ok
+}
 fn csp_inline(cx: &Cx, kind: Kind, nonce: &str, source: &str) -> bool {
     let policies = cx.page.borrow().scripts.policies.clone();
     let mut h = cx.host();

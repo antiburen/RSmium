@@ -55,6 +55,14 @@ impl Policy {
         }
     }
 
+    /// Compilar WebAssembly: `'wasm-unsafe-eval'` o `'unsafe-eval'`.
+    pub(crate) fn allows_wasm(&self) -> bool {
+        match self.list(Kind::Element) {
+            Some(l) => Self::has(l, "'unsafe-eval'") || Self::has(l, "'wasm-unsafe-eval'"),
+            None => true,
+        }
+    }
+
     fn nonce_ok(list: &[String], nonce: &str) -> bool {
         !nonce.is_empty() && list.iter().any(|s| s.strip_prefix("'nonce-").and_then(|x| x.strip_suffix('\'')) == Some(nonce))
     }

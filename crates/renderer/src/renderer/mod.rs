@@ -67,6 +67,10 @@ pub fn child_main(factory: EngineFactory) -> ! {
 
 fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     crate::identity::apply_in_renderer();
+    // Tope de memoria lineal de WebAssembly de todo el proceso: min(4 GiB, 1/4 de la RAM fisica).
+    if let Ok(m) = rsm_sys::system::memory_status() {
+        rsm_webapi::set_wasm_memory_cap(m.total_physical / 4);
+    }
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }

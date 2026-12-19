@@ -182,6 +182,8 @@ pub(crate) struct Instance {
 #[derive(Debug)]
 pub(crate) struct MemInst {
     pub data: Vec<u8>,
+    /// Bytes cobrados al presupuesto (la memoria puede estar prestada fuera y `data` vacio).
+    pub charged: u64,
     pub max_pages: u64,
     /// Si el maximo se declaro (si no, `max_pages` es el limite del navegador).
     pub declared: bool,
@@ -259,6 +261,7 @@ pub struct Store {
     pub(crate) fuel: i64,
     pub(crate) activations: u32,
     pub(crate) heap: crate::gc::Heap,
+    budget: Option<Arc<MemoryBudget>>,
     /// Instrucciones ejecutadas por clase (con una de muestra).
     #[cfg(feature = "perfil")]
     pub(crate) prof: HashMap<InsKind, (u64, crate::ins::Ins)>,
@@ -421,7 +424,9 @@ pub(crate) fn canon_ref(map: &[u32], r: RefType) -> RefType {
 
 impl Store {
     pub fn new() -> Store {
-        Store { fuel: FUEL_CHECK, ..Store::default() }
+        let mut s = Store::default();
+        s.fuel = FUEL_CHECK;
+        s
     }
 
     // ---------- valores ----------
@@ -469,6 +474,31 @@ impl Store {
         self.funcs.len() as u32 - 1
     }
 
+    /// Identidad canonica de cada tipo de un modulo en este almacen (para crear funciones del anfitrion y
+    /// globales con los tipos exactos de sus importaciones).
+    pub fn module_types(&mut self, m: &Module) -> Vec<u32> {
+        self.registry.intern(m)
+    }
+
+    /// Tipo de valor de un modulo pasado a identidades canonicas (`map` de [`Store::module_types`]).
+    pub fn canonical_val(map: &[u32], v: ValType) -> ValType {
+        canon_val(map, v)
+    }
+
+    /// Funcion del anfitrion con un tipo canonico (de [`Store::module_types`]).
+    pub fn alloc_host_func_canonical(&mut self, ty: u32, id: u32) -> u32 {
+        self.funcs.push(FuncInst::Host { ty, id });
+        self.funcs.len() as u32 - 1
+    }
+
+    /// Indice de una funcion de WebAssembly dentro de su modulo, o el `id` de una del anfitrion.
+    pub fn func_origin(&self, f: u32) -> Option<Result<u32, u32>> {
+        Some(match self.funcs.get(f as usize)? {
+            FuncInst::Wasm { idx, .. } => Ok(*idx),
+            FuncInst::Host { id, .. } => Err(*id),
+        })
+    }
+
     /// Memoria nueva (tipos sin referencias a tipos del modulo).
     pub fn alloc_memory(&mut self, min: u64, max: Option<u64>, memory64: bool, shared: bool) -> Result<u32, InstantiateError> {
         let cap = if memory64 { limits::MAX_MEMORY64_PAGES } else { limits::MAX_MEMORY32_PAGES };
@@ -476,10 +506,16 @@ impl Store {
             return Err(InstantiateError::Resource("memory too large".into()));
         }
         let bytes = (min * limits::PAGE_SIZE) as usize;
+        if !self.charge(bytes as u64) {
+            return Err(InstantiateError::Resource("out of memory".into()));
+        }
         let mut data = Vec::new();
-        data.try_reserve_exact(bytes).map_err(|_| InstantiateError::Resource("out of memory".into()))?;
+        if data.try_reserve_exact(bytes).is_err() {
+            self.release(bytes as u64);
+            return Err(InstantiateError::Resource("out of memory".into()));
+        }
         data.resize(bytes, 0);
-        self.memories.push(MemInst { data, max_pages: max.unwrap_or(cap).min(cap), declared: max.is_some(), memory64, shared });
+        self.memories.push(MemInst { data, charged: bytes as u64, max_pages: max.unwrap_or(cap).min(cap), declared: max.is_some(), memory64, shared });
         Ok(self.memories.len() as u32 - 1)
     }
 
@@ -572,8 +608,53 @@ impl Store {
 
     /// Hace crecer una memoria `delta` paginas; devuelve las paginas anteriores o `None`.
     pub fn memory_grow(&mut self, m: u32, delta: u64) -> Option<u64> {
-        let mi = self.memories.get_mut(m as usize)?;
-        grow_memory(&mut mi.data, mi.max_pages, delta)
+        if m as usize >= self.memories.len() {
+            return None;
+        }
+        self.grow_mem(m as usize, delta)
+    }
+
+    /// Hace crecer la memoria `m` cobrando el presupuesto antes de reservar; `None` si no cabe.
+    pub(crate) fn grow_mem(&mut self, m: usize, delta: u64) -> Option<u64> {
+        let (len, max) = (self.memories[m].data.len() as u64, self.memories[m].max_pages);
+        let old = len / limits::PAGE_SIZE;
+        let new = old.checked_add(delta).filter(|n| *n <= max)?;
+        let add = (new - old) * limits::PAGE_SIZE;
+        if !self.charge(add) {
+            return None;
+        }
+        let mi = &mut self.memories[m];
+        match grow_memory(&mut mi.data, mi.max_pages, delta) {
+            Some(o) => {
+                mi.charged += add;
+                Some(o)
+            }
+            None => {
+                self.release(add);
+                None
+            }
+        }
+    }
+
+    /// Bytes de la memoria `m`, para que el integrador los cambie por los suyos (prestamo de la memoria
+    /// a un buffer de JS). La longitud solo debe cambiar por [`Store::memory_grow`].
+    pub fn memory_data_mut(&mut self, m: u32) -> Option<&mut Vec<u8>> {
+        self.memories.get_mut(m as usize).map(|m| &mut m.data)
+    }
+
+    /// Fija el presupuesto de memoria lineal (compartido con otros almacenes). Va antes de crear memorias.
+    pub fn set_memory_budget(&mut self, b: Arc<MemoryBudget>) {
+        self.budget = Some(b);
+    }
+
+    fn charge(&self, n: u64) -> bool {
+        self.budget.as_ref().is_none_or(|b| b.try_charge(n))
+    }
+
+    fn release(&self, n: u64) {
+        if let Some(b) = &self.budget {
+            b.release(n);
+        }
     }
 
     pub fn table_size(&self, t: u32) -> Option<u64> {
@@ -890,6 +971,51 @@ impl Store {
         }
         mm.data[d as usize..(d + n) as usize].copy_from_slice(&bytes[s as usize..(s + n) as usize]);
         Ok(())
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let total: u64 = self.memories.iter().map(|m| m.charged).sum();
+        self.release(total);
+    }
+}
+
+/// Presupuesto de memoria lineal compartido por varios almacenes (por ejemplo, todo un proceso): cada
+/// memoria se cobra al crearse y al crecer, antes de reservar, y se devuelve al soltar su almacen.
+#[derive(Debug, Default)]
+pub struct MemoryBudget {
+    used: std::sync::atomic::AtomicU64,
+    cap: std::sync::atomic::AtomicU64,
+}
+
+impl MemoryBudget {
+    pub fn new(cap: u64) -> MemoryBudget {
+        MemoryBudget { used: 0.into(), cap: cap.into() }
+    }
+
+    pub fn set_cap(&self, cap: u64) {
+        self.cap.store(cap, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn cap(&self) -> u64 {
+        self.cap.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn used(&self) -> u64 {
+        self.used.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Cobra `n` bytes si caben.
+    pub fn try_charge(&self, n: u64) -> bool {
+        use std::sync::atomic::Ordering;
+        let cap = self.cap();
+        self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |u| u.checked_add(n).filter(|t| *t <= cap)).is_ok()
+    }
+
+    pub fn release(&self, n: u64) {
+        use std::sync::atomic::Ordering;
+        let _ = self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |u| Some(u.saturating_sub(n)));
     }
 }
 

@@ -201,7 +201,7 @@ mod ops;
 mod perfil;
 mod runtime;
 
-pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType};
+pub use api::{CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan};
 pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile};
 pub use modules::{DynamicImport, ModuleId, ModuleRequest};
 pub use runtime::{Limits, MAX_REALMS, Runtime};

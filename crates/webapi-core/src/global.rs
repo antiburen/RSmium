@@ -104,6 +104,7 @@ function clone(v, transfer) {
     for (let i = 0; i < tl.length; i++) { const t = tl[i];
       if (tag(t) !== '[object ArrayBuffer]') throw dce('Value at index of transfer list is not a transferable.');
       if (apply(mapHas, memo, [t])) throw dce('ArrayBuffer is duplicated in the transfer list.');
+      if (noDetach && noDetach(t)) throw dce('ArrayBuffer at index ' + i + ' is not detachable and could not be transferred.');
       apply(mapSet, memo, [t, null]);
       push(transferred, t);
     }
@@ -168,7 +169,7 @@ function clone(v, transfer) {
 }
 const typedTags = create(null);
 for (const n in ctors) typedTags['[object ' + n + ']'] = true;
-let isHost = () => false, detach = null, cloneHost = null;
+let isHost = () => false, detach = null, cloneHost = null, noDetach = null;
 function inspect(v, depth) {
   depth = depth || 0;
   const t = typeof v;
@@ -226,7 +227,7 @@ return {
   copyBytes: (dst, src) => { apply(taSet, new U8(apply(taBuf, dst, []), apply(taOff, dst, []), apply(taLen, dst, [])), [new U8(src)]); },
   inspect: v => inspect(v, 0),
   clone,
-  setCloneHooks: (err, host, det, copy) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; },
+  setCloneHooks: (err, host, det, copy, nodet) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; },
   bufferLen: b => apply(abLen, b, []),
 };
 })()"#;
@@ -395,8 +396,10 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         Some(k) => (crate::areas::areas().crypto_wrap_key)(&c3, rt, k),
         None => Ok(Value::UNDEFINED),
     });
+    // La memoria de WebAssembly no es separable: no se puede transferir.
+    let nodet = rt.new_function("", 1, move |rt, call| Ok(Value::boolean(rt.is_wasm_memory_buffer(call.arg(0)))));
     let hooks = cx.misc(rt, "setCloneHooks");
-    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det, copy])?;
+    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det, copy, nodet])?;
     // Constructores con nombre propio.
     crate::forms::install_named_constructors(cx, rt)?;
     crate::matrix::install(cx, rt)?;
