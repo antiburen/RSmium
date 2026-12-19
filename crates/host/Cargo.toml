@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 rsm-sys.workspace = true
 rsm-url.workspace = true
+rsm-encoding.workspace = true
 rsm-net.workspace = true
 rsm-protocol.workspace = true
 rsm-media.workspace = true
@@ -24,7 +25,7 @@ rsm-gpuproc.workspace = true
 
 [features]
 # Ganchos de prueba (los activa `rsmium/pruebas` para sus pruebas de integracion); nunca en el binario.
-pruebas = []
+pruebas = ["rsm-net/pruebas"]
 
 [lints]
 workspace = true

@@ -1,0 +1,235 @@
+//! CSP en el navegador, como segunda barrera del renderer: con las cabeceras
+//! `Content-Security-Policy` que conoce de cada documento aplica a cada peticion la directiva de
+//! su destino, y comprueba cada redireccion antes de conectar con su destino. Las listas que
+//! manda el renderer (las de `<meta>`) se suman y solo restringen. Las de solo aviso
+//! (`-Report-Only`) nunca llegan aqui: el navegador no bloquea con ellas.
+//!
+//! La comparacion es la del renderer (`rsm_webapi::csp_redirect_allowed`), sin caminos.
+
+use rsm_protocol::{Destination, limits};
+use rsm_url::Url;
+use rsm_webapi::CspPolicy;
+use std::sync::{Arc, Mutex};
+
+/// Cabeceras CSP que se guardan de un documento.
+pub(crate) const MAX_HEADERS: usize = 16;
+/// Lo que se guarda en vez de unas cabeceras que no caben: lo niega todo (quitar una politica
+/// la relajaria).
+const DENY_ALL: &str = "default-src 'none'";
+
+/// Directiva efectiva (con sus respaldos) de una peticion segun su destino. Un destino que no
+/// tenga la suya cuenta como `connect-src`, nunca como «nada».
+pub(crate) fn directive(d: Destination) -> &'static [&'static str] {
+    match d {
+        Destination::Image => &["img-src", "default-src"],
+        Destination::Style => &["style-src-elem", "style-src", "default-src"],
+        Destination::Font => &["font-src", "default-src"],
+        Destination::Media => &["media-src", "default-src"],
+        Destination::Worker => &["worker-src", "child-src", "script-src", "default-src"],
+        Destination::Manifest => &["manifest-src", "default-src"],
+        Destination::Script => &["script-src-elem", "script-src", "default-src"],
+        Destination::Empty => &["connect-src", "default-src"],
+    }
+}
+
+/// Las cabeceras CSP de un documento tal como las guarda el navegador. Con mas de las que caben,
+/// una politica que lo niega todo.
+pub(crate) fn document_headers<'a>(headers: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let all: Vec<String> = headers.map(str::to_string).collect();
+    if all.len() > MAX_HEADERS { vec![DENY_ALL.to_string()] } else { all }
+}
+
+/// Cabeceras con las que un documento sin red recibe la politica que hereda. Si alguna no cabe
+/// en una cabecera, una que lo niega todo en vez de perderla.
+pub(crate) fn inherited_headers(csp: &[String]) -> Vec<(String, String)> {
+    let name = || "content-security-policy".to_string();
+    if csp.iter().any(|c| c.len() > limits::MAX_HEADER_VALUE) {
+        return vec![(name(), DENY_ALL.to_string())];
+    }
+    csp.iter().map(|c| (name(), c.clone())).collect()
+}
+
+/// Cabeceras de la respuesta de un documento para el renderer (sin `Set-Cookie`): las que caben
+/// en el mensaje. Si una `Content-Security-Policy` no cabe (demasiado larga o pasado el tope de
+/// cabeceras), va en su lugar una que lo niega todo: el renderer es el unico que aplica los
+/// scripts en linea y `eval`, y perderla los dejaria pasar.
+pub(crate) fn renderer_headers<N: AsRef<str>, V: AsRef<str>>(all: impl Iterator<Item = (N, V)>) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut lost = false;
+    for (n, v) in all {
+        let (n, v) = (n.as_ref(), v.as_ref());
+        if n.eq_ignore_ascii_case("set-cookie") || n.eq_ignore_ascii_case("set-cookie2") {
+            continue;
+        }
+        // Se guarda un hueco para la que lo niega todo.
+        if n.len() <= limits::MAX_HEADER_NAME && v.len() <= limits::MAX_HEADER_VALUE && out.len() < limits::MAX_HEADERS - 1 {
+            out.push((n.to_string(), v.to_string()));
+        } else if n.eq_ignore_ascii_case("content-security-policy") {
+            lost = true;
+        }
+    }
+    if lost {
+        out.push(("content-security-policy".to_string(), DENY_ALL.to_string()));
+    }
+    out
+}
+
+/// Listas de la CSP de una peticion: las de las cabeceras del documento para su destino mas
+/// las que manda el renderer. De los scripts solo cuentan las politicas sin nonces ni
+/// `'strict-dynamic'`: las demas admiten URL que el navegador no puede juzgar.
+pub(crate) fn lists(headers: &[String], dest: Destination, from_renderer: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    let names = directive(dest);
+    let mut out = Vec::new();
+    for p in headers.iter().flat_map(|h| CspPolicy::parse_list(h)) {
+        let Some(list) = p.effective(names) else { continue };
+        if dest == Destination::Script
+            && list.iter().any(|s| {
+                let s = s.to_ascii_lowercase();
+                s.starts_with("'nonce-") || s == "'strict-dynamic'"
+            })
+        {
+            continue;
+        }
+        out.push(list.to_vec());
+    }
+    out.extend(from_renderer);
+    out
+}
+
+/// `url` cumple todas las listas, comparadas como en el renderer, desde el documento `own`.
+pub(crate) fn allowed(lists: &[Vec<String>], url: &Url, own: &Url) -> bool {
+    rsm_webapi::csp_redirect_allowed(lists, url, own)
+}
+
+/// Comprobacion de las redirecciones de una peticion. Al negar deja en `blocked` solo el origen
+/// del destino.
+pub(crate) fn redirect_check(lists: Vec<Vec<String>>, own: Url, blocked: Arc<Mutex<Option<String>>>) -> rsm_net::RedirectCheck {
+    rsm_net::RedirectCheck(Arc::new(move |u: &Url| {
+        let ok = allowed(&lists, u, &own);
+        if !ok && let Ok(mut b) = blocked.lock() {
+            *b = Some(u.origin().serialize());
+        }
+        ok
+    }))
+}
+
+/// La peticion de un reproductor (`media-src`): negada con la cabecera, o con sus redirecciones
+/// comprobadas. `own`: la URL del documento.
+pub(crate) fn media(
+    req: Result<rsm_net::Request, crate::host::broker::Reject>,
+    headers: &[String],
+    own: Url,
+) -> Result<rsm_net::Request, crate::host::broker::Reject> {
+    let mut r = req?;
+    let lists = lists(headers, Destination::Media, Vec::new());
+    if lists.is_empty() {
+        return Ok(r);
+    }
+    if !allowed(&lists, &r.url, &own) {
+        return Err(crate::host::broker::Reject::Policy("CSP media-src"));
+    }
+    r.redirect_check = Some(redirect_check(lists, own, Arc::new(Mutex::new(None))));
+    Ok(r)
+}
+
+/// `form-action` de las cabeceras de un documento para el envio de un formulario a `url`:
+/// `Err` si lo niega; si no, la comprobacion de sus redirecciones (`None` sin la directiva). Un
+/// renderer comprometido puede no marcar el envio como formulario: es una segunda barrera.
+pub(crate) fn form_action(form: bool, headers: &[String], url: &Url, ctx: &crate::host::broker::DocContext) -> Result<Option<rsm_net::RedirectCheck>, ()> {
+    if !form {
+        return Ok(None);
+    }
+    let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
+    let lists: Vec<Vec<String>> =
+        headers.iter().flat_map(|h| CspPolicy::parse_list(h)).filter_map(|p| p.effective(&["form-action"]).map(<[String]>::to_vec)).collect();
+    if lists.is_empty() {
+        return Ok(None);
+    }
+    if !allowed(&lists, url, &own) {
+        return Err(());
+    }
+    Ok(Some(redirect_check(lists, own, Arc::new(Mutex::new(None)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    /// La comparacion es la del renderer: `'self'` admite la subida de http a https del mismo
+    /// servidor y puerto; `*` y `https://*` lo mismo que en el renderer.
+    #[test]
+    fn matching_is_the_renderers() {
+        let own = u("http://a.test/p");
+        let lists = lists(&["connect-src 'self'".to_string()], Destination::Empty, Vec::new());
+        assert!(allowed(&lists, &u("https://a.test/otra"), &own), "subida a https del mismo servidor");
+        assert!(allowed(&lists, &u("http://a.test/x"), &own));
+        assert!(!allowed(&lists, &u("https://b.test/"), &own));
+        assert!(allowed(&[vec!["*".into()]], &u("https://b.test/"), &own));
+        let https_any = vec![vec!["https://*".to_string()]];
+        assert!(allowed(&https_any, &u("https://b.c.test/"), &own));
+        assert!(!allowed(&https_any, &u("http://b.test/"), &own));
+        // La subida exige el mismo puerto, o los dos por defecto.
+        let own_port = u("http://a.test:9999/");
+        assert!(allowed(&lists, &u("https://a.test:9999/"), &own_port));
+        assert!(!allowed(&lists, &u("https://a.test:8443/"), &own));
+        assert!(!allowed(&lists, &u("https://a.test/"), &own_port));
+        // Una lista vacia lo niega todo.
+        assert!(!allowed(&[Vec::new()], &u("http://a.test/x"), &own));
+    }
+
+    /// Cada destino con su directiva (y `default-src`); un renderer que cambia el destino no se
+    /// salta la cabecera.
+    #[test]
+    fn each_destination_has_its_directive() {
+        let own = u("https://a.test/");
+        let h = vec!["img-src 'self'; style-src 'self'; font-src 'self'; media-src 'self'; worker-src 'self'; connect-src 'self'".to_string()];
+        let other = u("https://b.test/x");
+        for d in [Destination::Image, Destination::Style, Destination::Font, Destination::Media, Destination::Worker, Destination::Empty] {
+            assert!(!allowed(&lists(&h, d, Vec::new()), &other, &own), "{d:?}");
+        }
+        // `default-src` cubre lo que no se declara; el manifiesto y los scripts tambien.
+        let d = vec!["default-src 'self'".to_string()];
+        for dest in [Destination::Manifest, Destination::Script, Destination::Image] {
+            assert!(!allowed(&lists(&d, dest, Vec::new()), &other, &own), "{dest:?}");
+        }
+        // Scripts: las politicas con nonce o 'strict-dynamic' no se juzgan aqui.
+        let n = vec!["script-src 'nonce-x' https://ok.test".to_string(), "script-src 'strict-dynamic'".to_string()];
+        assert!(lists(&n, Destination::Script, Vec::new()).is_empty());
+        // Varias politicas en una cabecera, separadas por comas: cada una cuenta.
+        let c = vec!["connect-src *, img-src 'none'".to_string()];
+        assert!(!allowed(&lists(&c, Destination::Image, Vec::new()), &u("https://a.test/i"), &own));
+    }
+
+    /// Una CSP que no cabe en la cabecera que recibe el renderer (9 KB, o pasado el tope de
+    /// cabeceras) llega como una que lo niega todo, no desaparece.
+    #[test]
+    fn renderer_never_loses_a_csp() {
+        let long = "script-src 'self' ".to_string() + &"https://x.test ".repeat(9 * 1024 / 15);
+        assert!(long.len() > limits::MAX_HEADER_VALUE);
+        let got = renderer_headers([("Content-Type", "text/html"), ("Content-Security-Policy", long.as_str()), ("Set-Cookie", "a=1")].into_iter());
+        assert_eq!(got, [("Content-Type".to_string(), "text/html".to_string()), ("content-security-policy".to_string(), DENY_ALL.to_string())]);
+        let mut many: Vec<(String, String)> = (0..limits::MAX_HEADERS).map(|i| (format!("x-{i}"), "1".to_string())).collect();
+        many.push(("Content-Security-Policy".into(), "img-src *".into()));
+        let got = renderer_headers(many.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+        assert!(got.len() <= limits::MAX_HEADERS);
+        assert_eq!(got.last().unwrap().1, DENY_ALL);
+        // Lo que cabe pasa tal cual.
+        let ok = renderer_headers([("Content-Security-Policy", "img-src *")].into_iter());
+        assert_eq!(ok, [("Content-Security-Policy".to_string(), "img-src *".to_string())]);
+    }
+
+    /// Mas cabeceras de las que caben, o una que no cabe al heredarla: se niega todo.
+    #[test]
+    fn too_many_or_too_long_headers_deny() {
+        let many: Vec<String> = (0..=MAX_HEADERS).map(|_| "img-src *".to_string()).collect();
+        let kept = document_headers(many.iter().map(String::as_str));
+        assert_eq!(kept, [DENY_ALL]);
+        assert!(!allowed(&lists(&kept, Destination::Image, Vec::new()), &u("https://b.test/"), &u("https://a.test/")));
+        let long = vec!["img-src *".to_string() + &" https://x.test".repeat(limits::MAX_HEADER_VALUE / 10)];
+        assert_eq!(inherited_headers(&long), [("content-security-policy".to_string(), DENY_ALL.to_string())]);
+    }
+}

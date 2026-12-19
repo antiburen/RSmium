@@ -62,6 +62,8 @@ pub(crate) struct Env {
     pub formats: Option<rsm_media::mime::Formats>,
     /// El anfitrion compone los videos por debajo de la pagina ([`crate::compose::VideoLayer`]).
     pub video_overlay: bool,
+    /// Pantalla y ventana reales del navegador, si las dio ([`crate::Page::set_screen`]).
+    pub screen: Option<rsm_webapi::ScreenInfo>,
 }
 
 impl Env {
@@ -168,7 +170,7 @@ impl ReplacedContent for Shared {
         };
         match &*e.name.as_str() {
             "canvas" => Some(NaturalSize::fixed(dim("width", 300.0), dim("height", 150.0))),
-            "iframe" => Some(NaturalSize::control(300.0, 150.0, None)),
+            "iframe" | "frame" => Some(NaturalSize::control(300.0, 150.0, None)),
             "audio" => Some(NaturalSize::control(300.0, 54.0, None)),
             "video" if self.media.borrow().size(n).is_some() => self.media.borrow().size(n).map(|(w, h)| NaturalSize::fixed(w as f32, h as f32)),
             "video" => Some(self.node_image(n).and_then(|i| i.2).unwrap_or(NaturalSize::fixed(300.0, 150.0))),
@@ -338,8 +340,9 @@ fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
     Device {
         width,
         height,
-        screen_width: width.max(1280.0),
-        screen_height: height.max(720.0),
+        // `device-width` y `device-height` son las de `screen` (px CSS).
+        screen_width: env.screen.map_or(width.max(1280.0), |s| (s.screen.width as f32 / env.px()).round().max(1.0)),
+        screen_height: env.screen.map_or(height.max(720.0), |s| (s.screen.height as f32 / env.px()).round().max(1.0)),
         dppx: env.px(),
         prefers_dark: env.dark,
         prefers_reduced_motion: env.reduced_motion,

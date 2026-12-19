@@ -136,6 +136,31 @@ wire_struct! {
     }
 }
 
+wire_struct! {
+    /// Tiempos de una respuesta para Resource Timing, en decimas de milisegundo desde que empezo
+    /// la peticion. El navegador ya los da opacos (todo a 0) si no paso `Timing-Allow-Origin`: el
+    /// renderer no decide nada. `marks`, en el orden de la interfaz: redirectStart, redirectEnd,
+    /// fetchStart, domainLookupStart, domainLookupEnd, connectStart, connectEnd,
+    /// secureConnectionStart, requestStart, firstInterimResponseStart, responseStart.
+    pub struct ResourceTiming {
+        pub marks: Vec<u32>,
+        pub next_hop_protocol: String,
+        pub from_cache: bool,
+        pub timing_allow_passed: bool,
+    }
+}
+
+wire_struct! {
+    /// Fin (decimas de milisegundo desde que empezo la peticion) y tamanos del cuerpo; a 0 si la
+    /// respuesta es opaca o no paso `Timing-Allow-Origin`.
+    pub struct BodyTiming {
+        pub response_end: u32,
+        pub transfer_size: u64,
+        pub encoded_body_size: u64,
+        pub decoded_body_size: u64,
+    }
+}
+
 wire_unit_enum! {
     pub enum Disposition { CurrentTab = 0, NewForegroundTab = 1, NewBackgroundTab = 2, NewWindow = 3, NewPopup = 4 }
 }

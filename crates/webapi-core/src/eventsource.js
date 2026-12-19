@@ -8,8 +8,9 @@
   const ET = g.EventTarget, addListener = ET.prototype.addEventListener;
   const doFetch = g.fetch, URLc = g.URL, AC = g.AbortController, TD = g.TextDecoder, DE = g.DOMException;
   const setT = g.setTimeout, clearT = g.clearTimeout;
-  const nativeFire = g.__rsm_fire;
+  const nativeFire = g.__rsm_fire, nativeResolve = g.__rsm_resolve;
   delete g.__rsm_fire;
+  delete g.__rsm_resolve;
   // Cabecera con los bytes UTF-8 del texto, como la lleva Last-Event-ID.
   const utf8Header = s => unescape(encodeURIComponent(s));
   const CONNECTING = 0, OPEN = 1, CLOSED = 2;
@@ -131,8 +132,10 @@
       fire(es, s, 'open');
       if (s.ready === CLOSED) return;
       pump(es, s, ac, resp);
-    }, () => {
+    }, (e) => {
       if (s.ac !== ac || s.ready === CLOSED) return;
+      // Negada por la CSP (`connect-src`): no se reintenta.
+      if (e && e.message === '__RSM_CSP_FETCH_ERROR__') { fail(es, s); return; }
       reestablish(es, s);
     });
   };
@@ -146,9 +149,10 @@
         if (typeof init !== 'object' && typeof init !== 'function') throw new TypeError("Failed to construct 'EventSource': The provided value is not of type 'EventSourceInit'.");
         creds = !!init.withCredentials;
       }
-      const base = g.document !== undefined ? g.document.baseURI : g.location.href;
+      // Con la codificacion del documento en la consulta ("encoding-parse a URL").
+      const href = nativeResolve(String(url));
       let u;
-      try { u = new URLc(String(url), base); } catch (e) { throw new DE("Failed to construct 'EventSource': Cannot parse URL '" + String(url) + "'.", 'SyntaxError'); }
+      try { u = new URLc(href === null ? String(url) : href); } catch (e) { throw new DE("Failed to construct 'EventSource': Cannot parse URL '" + String(url) + "'.", 'SyntaxError'); }
       const s = { url: u.href, origin: u.origin, creds, ready: CONNECTING, retry: DEFAULT_RETRY, lastId: '', idBuf: '', ac: null, timer: null, buf: '', data: '', type: '', skipLF: false, handlers: { open: null, message: null, error: null }, wired: {} };
       ST.set(this, s);
       // Solo http(s), data y blob se piden; lo demas es un error de red, sin reintentos.

@@ -7,7 +7,7 @@ use rsm_dom::{Atom, Namespace, NodeId};
 use rsm_js::Runtime;
 
 fn is_resource(name: &str) -> bool {
-    matches!(name, "img" | "link" | "style" | "iframe" | "object" | "embed" | "video" | "audio" | "source" | "input" | "base" | "meta")
+    matches!(name, "img" | "link" | "style" | "iframe" | "frame" | "object" | "embed" | "video" | "audio" | "source" | "input" | "base" | "meta")
 }
 
 /// Tras insertar `nodes` en `parent`.

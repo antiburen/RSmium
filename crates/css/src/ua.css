@@ -442,7 +442,15 @@ marquee {
 
 /* --- Conjuntos de marcos --- */
 
-frameset, frame { display: block; }
+/* Marcos de un <frameset>: rejilla con las filas y columnas de sus atributos (ver hints.rs); lo que
+   no cabe en sus celdas no se ve. */
+frameset {
+  display: grid; box-sizing: border-box; width: 100%; height: 100%; overflow: hidden;
+  grid-template: 1fr / 1fr; grid-auto-rows: 0; grid-auto-columns: 0; gap: 6px; background-color: #e3e3e3;
+}
+/* Uno anidado hereda el borde y su color del que lo contiene. */
+frameset > frameset { min-width: 0; min-height: 0; gap: inherit; background-color: inherit; }
+frame { display: block; box-sizing: border-box; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: clip; }
 
 /* --- Impresion --- */
 

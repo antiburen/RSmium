@@ -43,6 +43,14 @@ pub struct Track {
     pub timescale: u32,
     pub codec: Codec,
     defaults: Defaults,
+    /// Desplazamiento de la lista de edicion (`elst`), en la escala de la pista: lo que se suma a
+    /// los tiempos de sus muestras.
+    pub shift: i64,
+    /// Idioma del `mdhd` (ISO 639-2, como `eng`; `und` si no se sabe).
+    pub language: String,
+    /// `elst` sin resolver: duracion de las ediciones vacias del principio (escala de la
+    /// pelicula) y `media_time` de la primera con contenido.
+    edit: (u64, i64),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -252,6 +260,10 @@ fn parse_init(moov: &[u8]) -> Res<Init> {
         if let Some((_, d)) = trex.iter().find(|x| x.0 == t.id) {
             t.defaults = *d;
         }
+        // Las ediciones vacias retrasan la pista; la primera con contenido recorta su principio.
+        let (empty, trim) = t.edit;
+        let empty = if movie_scale > 0 { (u128::from(empty) * u128::from(t.timescale) / u128::from(movie_scale)).min(i64::MAX as u128) as i64 } else { 0 };
+        t.shift = empty.saturating_sub(trim);
     }
     if movie_scale > 0 && movie_duration > 0 && movie_duration != u64::from(u32::MAX) && movie_duration != u64::MAX {
         init.duration = Some(movie_duration as f64 / f64::from(movie_scale));
@@ -260,6 +272,31 @@ fn parse_init(moov: &[u8]) -> Res<Init> {
         return Err(Error::Unsupported("sin pistas reproducibles"));
     }
     Ok(init)
+}
+
+/// Ediciones que se tienen en cuenta.
+const MAX_EDITS: usize = 64;
+
+/// Lo que dice la lista de edicion de una pista: duracion de las ediciones vacias del principio
+/// (escala de la pelicula) y `media_time` de la primera con contenido (escala de la pista). Sin
+/// lista, `(0, 0)`.
+fn edit_list(trak: &[u8]) -> Res<(u64, i64)> {
+    let Some(edts) = child(trak, b"edts")? else { return Ok((0, 0)) };
+    let Some(elst) = child(edts, b"elst")? else { return Ok((0, 0)) };
+    let mut r = Rd::new(elst);
+    let (v, _) = r.full()?;
+    let count = r.u32()? as usize;
+    let mut empty = 0u64;
+    for _ in 0..count.min(MAX_EDITS) {
+        let (duration, media_time) = if v == 1 { (r.u64()?, r.u64()? as i64) } else { (u64::from(r.u32()?), i64::from(r.u32()? as i32)) };
+        r.u32()?;
+        if media_time == -1 {
+            empty = empty.saturating_add(duration);
+            continue;
+        }
+        return Ok((empty, media_time.max(0)));
+    }
+    Ok((empty, 0))
 }
 
 /// Una pista de audio o video; `None` si es de otra clase (texto, metadatos).
@@ -278,6 +315,11 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
     if timescale == 0 {
         return Err(bad("escala de tiempo nula"));
     }
+    r.skip(if v == 1 { 8 } else { 4 })?;
+    // Tres letras de 5 bits (mas 0x60) tras un bit de relleno.
+    let code = r.u16().unwrap_or(0);
+    let letters: String = [10u16, 5, 0].iter().map(|s| char::from((((code >> s) & 0x1F) as u8).wrapping_add(0x60))).collect();
+    let language = if code != 0 && letters.chars().all(|c| c.is_ascii_lowercase()) { letters } else { "und".into() };
     let hdlr = need(mdia, b"hdlr", "pista sin hdlr")?;
     let handler = Rd::new(hdlr).take(12).map(|h| [h[8], h[9], h[10], h[11]])?;
     if &handler != b"vide" && &handler != b"soun" {
@@ -318,7 +360,7 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
         b"encv" | b"enca" => return Err(Error::Unsupported("contenido cifrado")),
         _ => return Err(Error::Unsupported("codec no admitido")),
     };
-    Ok(Some(Track { id, timescale, codec, defaults: Defaults::default() }))
+    Ok(Some(Track { id, timescale, codec, defaults: Defaults::default(), shift: 0, language, edit: edit_list(trak)? }))
 }
 
 /// Longitud de un descriptor MPEG-4 (hasta 4 bytes de 7 bits).
@@ -475,7 +517,8 @@ fn parse_moof(moof: &[u8], moof_len: usize, mdat_head: usize, total: usize, moof
                 let dts = next.by_track[slot].1;
                 // Sin dependencias (`sample_depends_on` = 2) o sin la marca de no sincronizable.
                 let key = !track.codec.is_video() || (sflags >> 24) & 0x3 == 2 || sflags & 0x0001_0000 == 0;
-                frames.push(Frame { track: id, dts, pts: dts.saturating_add(cto), duration: i64::from(duration), key, offset, size });
+                let at = dts.saturating_add(track.shift);
+                frames.push(Frame { track: id, dts: at, pts: at.saturating_add(cto), duration: i64::from(duration), key, offset, size });
                 next.by_track[slot].1 = dts.checked_add(i64::from(duration)).ok_or(bad("tiempo"))?;
                 data_at = end as i64;
             }
@@ -676,6 +719,35 @@ mod tests {
         let moof_len = bx(b"moof", &traf(0)).len();
         let moof = bx(b"moof", &traf(moof_len as u32 + 8));
         cat(&[&bx(b"styp", b"msdh"), &moof, &bx(b"mdat", &samples)])
+    }
+
+    /// Lista de edicion: una edicion vacia de 0,5 s (escala de la pelicula, 1000) retrasa la
+    /// pista y la primera con contenido recorta su principio (`media_time`, escala de la pista).
+    #[test]
+    fn edit_list_shifts_the_track() {
+        let elst = |entries: &[(u32, i32)]| {
+            let body: Vec<u8> = entries.iter().flat_map(|(d, m)| cat(&[&d.to_be_bytes(), &m.to_be_bytes(), &[0, 1, 0, 0]])).collect();
+            bx(b"edts", &bx(b"elst", &full(0, 0, &cat(&[&(entries.len() as u32).to_be_bytes(), &body]))))
+        };
+        for (entries, shift) in [(&[(500u32, -1i32)][..], 15_000i64), (&[(500, -1), (0, 1000)][..], 14_000), (&[(0, 1000)][..], -1000), (&[][..], 0)] {
+            let init = init_segment();
+            // La lista va justo detras del `tkhd` de la pista de video.
+            let at = init.windows(4).position(|w| w == b"tkhd").unwrap() - 4;
+            let tkhd_len = u32::from_be_bytes(init[at..at + 4].try_into().unwrap()) as usize;
+            let edts = elst(entries);
+            let mut patched = cat(&[&init[..at + tkhd_len], &edts, &init[at + tkhd_len..]]);
+            for kind in [b"moov", b"trak"] {
+                let i = patched.windows(4).position(|w| w == kind).unwrap() - 4;
+                let n = u32::from_be_bytes(patched[i..i + 4].try_into().unwrap()) + edts.len() as u32;
+                patched[i..i + 4].copy_from_slice(&n.to_be_bytes());
+            }
+            let mut p = Parser::default();
+            p.push(&cat(&[&patched, &media_segment(30_000)]));
+            let Some(Item::Init(i)) = p.next(None).unwrap() else { panic!("sin init") };
+            assert_eq!(i.track(1).unwrap().shift, shift, "{entries:?}");
+            let Some(Item::Media { frames, .. }) = p.next(Some(&i)).unwrap() else { panic!("sin muestras") };
+            assert_eq!((frames[0].dts, frames[0].pts), (30_000 + shift, 30_000 + shift), "{entries:?}");
+        }
     }
 
     #[test]

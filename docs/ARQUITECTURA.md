@@ -133,6 +133,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB para scripts (`idb.js`) |
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, pistas de texto y Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
+| webapi-perf | js, webapi-host, webapi-core | línea de tiempo de rendimiento: `performance`, `PerformanceObserver`, entradas de navegación y de recursos (Resource Timing) |
 | webapi | url, dom, html, css, js, webapi-host, webapi-core y las areas | fachada: `Window`, hilo de los workers, tabla de enganches; reexporta la interfaz de todos; geometria, red y almacenamiento los da el integrador |
 | webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |

@@ -59,6 +59,18 @@ impl Default for Viewport {
     }
 }
 
+/// Pantalla y ventana del navegador que contiene la pagina, en pixeles fisicos y coordenadas de
+/// pantalla. Es la misma para todos los marcos de una pestana.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScreenInfo {
+    /// Monitor de la ventana.
+    pub screen: Rect,
+    /// Su area de trabajo (sin la barra de tareas).
+    pub avail: Rect,
+    /// La ventana entera, con la interfaz del navegador.
+    pub window: Rect,
+}
+
 /// Geometria de un elemento de SVG en sus unidades de usuario.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SvgGeometry {
@@ -328,6 +340,9 @@ pub struct FetchRequest {
     pub integrity: String,
     pub keepalive: bool,
     pub destination: Destination,
+    /// Fuentes de `connect-src` (o `default-src`) de cada politica del documento, para que el
+    /// integrador compruebe cada redireccion antes de seguirla. Vacio si no aplica.
+    pub csp_src: Vec<Vec<String>>,
 }
 
 /// Cabecera de la respuesta, tal como el integrador la deja ver al script
@@ -341,6 +356,28 @@ pub struct ResponseHead {
     /// `basic`, `cors`, `opaque`, `opaqueredirect`, `default` o `error`.
     pub response_type: String,
     pub redirected: bool,
+}
+
+/// Tiempos de Resource Timing de una respuesta, como los da el navegador (ya opacos si no paso
+/// `Timing-Allow-Origin`): milisegundos desde que empezo la peticion, sin acotar (la linea de
+/// tiempo los ancla a su reloj y los acota). `marks`, en el orden de la interfaz: redirectStart,
+/// redirectEnd, fetchStart, domainLookupStart, domainLookupEnd, connectStart, connectEnd,
+/// secureConnectionStart, requestStart, firstInterimResponseStart, responseStart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResourceTiming {
+    pub marks: Vec<f64>,
+    pub next_hop_protocol: String,
+    pub from_cache: bool,
+    pub timing_allow_passed: bool,
+}
+
+/// Fin del cuerpo (ms desde que empezo la peticion) y sus tamanos.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BodyTiming {
+    pub response_end: f64,
+    pub transfer_size: u64,
+    pub encoded_body_size: u64,
+    pub decoded_body_size: u64,
 }
 
 /// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador
@@ -387,6 +424,8 @@ pub struct NavigationRequest {
     pub user_gesture: bool,
     /// Reemplazar la entrada actual del historial.
     pub replace: bool,
+    /// Envio de un formulario (`form-action`).
+    pub form: bool,
 }
 /// El integrador. Lo implementa `rsm-engine`; en las pruebas, un `Host` de mentira.
 ///
@@ -449,6 +488,11 @@ pub trait Host {
     // ---- geometria y desplazamiento ----
     fn viewport(&mut self) -> Viewport {
         Viewport::default()
+    }
+    /// Pantalla y ventana reales (`screen`, `outerWidth`, `screenX`...). Sin ella, la pagina ve
+    /// una pantalla y una ventana del tamano del viewport.
+    fn screen_info(&mut self) -> Option<ScreenInfo> {
+        None
     }
     /// Rectangulos de borde de las cajas del elemento, relativos al viewport.
     /// Vacio si no tiene caja.

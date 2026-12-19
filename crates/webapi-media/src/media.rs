@@ -152,6 +152,14 @@ pub fn element(c: Cls) -> Cls {
         let s = state(cx, rt, call)?;
         sv(rt, &s.current_src)
     })
+    .getter("audioTracks", |cx, rt, call| {
+        this_media(cx, rt, call)?;
+        crate::tracks::list(cx, rt, call.this, false)
+    })
+    .getter("videoTracks", |cx, rt, call| {
+        this_media(cx, rt, call)?;
+        crate::tracks::list(cx, rt, call.this, true)
+    })
     .getter("textTracks", |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
         text_tracks(cx, rt, n)
@@ -233,10 +241,18 @@ pub(crate) struct TextTracksData {
     pub added: Vec<u64>,
 }
 
-/// Enganche de `transplant`: una `TextTrackList` cita su elemento de medios.
+/// Enganche de `transplant`: los objetos de medios que citan nodos (una `TextTrackList` su
+/// elemento, una `TextTrack` su `<track>` o su elemento de medios, un `MediaSource` el elemento
+/// al que esta adjunto) impiden trasladarlos a otra ventana.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn cites_node(o: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool {
-    o.area::<TextTracksData>().is_some_and(|t| cites(&t.media))
+    if let Some(t) = o.area::<TextTracksData>() {
+        return cites(&t.media);
+    }
+    if let Some(t) = o.area::<TrackData>() {
+        return t.el.as_ref().is_some_and(cites) || t.media.as_ref().is_some_and(cites);
+    }
+    crate::mse::cites_node(o, cites) || crate::tracks::cites_node(o, cites)
 }
 
 /// Una `TextTrack`. Las de un `<track>` leen su tipo, etiqueta e idioma del elemento.
@@ -301,6 +317,14 @@ fn element_track(cx: &Cx, rt: &mut Runtime, el: NodeId) -> HostResult {
 }
 
 /// Pistas de una lista, en orden: las de los `<track>` hijos y despues las anadidas.
+/// El `this` de un metodo de `TextTrackList`, o `TypeError` si no lo es.
+fn this_tracks(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
+    match cx.obj_data(rt, call.this) {
+        Some(d) if cx.s.borrow().objs.get(d).and_then(ObjData::area::<TextTracksData>).is_some() => Ok(d),
+        _ => Err(cx.type_error(rt, "Illegal invocation")),
+    }
+}
+
 fn list_items(cx: &Cx, rt: &mut Runtime, d: u64) -> Res<Vec<Value>> {
     let Some((media, added)) = (match cx.s.borrow().objs.get(d).and_then(ObjData::area::<TextTracksData>) {
         Some(TextTracksData { media, added }) => Some((*media, added.clone())),
@@ -427,6 +451,7 @@ pub fn video(c: Cls) -> Cls {
 
 #[doc(hidden)] // interno de rsm-webapi
 pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    crate::tracks::register(cx, rt, reg)?;
     fn list(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Vec<(f64, f64)>> {
         let d = cx.obj_data(rt, call.this);
         match d.and_then(|d| cx.s.borrow().objs.get(d).and_then(ObjData::area::<TimeRangesData>).map(|r| r.0.clone())) {
@@ -448,13 +473,13 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let tracks = Cls::new(cx, "TextTrackList")
         .parent(reg.get("EventTarget"))
         .getter("length", |cx, rt, call| {
-            let d = cx.obj_data(rt, call.this).unwrap_or(0);
+            let d = this_tracks(cx, rt, call)?;
             num(list_items(cx, rt, d)?.len() as f64)
         })
         .method("getTrackById", 1, |cx, rt, call| {
+            let d = this_tracks(cx, rt, call)?;
             need(cx, rt, call, 1, "getTrackById")?;
             let id = arg_str(cx, rt, call, 0)?;
-            let d = cx.obj_data(rt, call.this).unwrap_or(0);
             for t in list_items(cx, rt, d)? {
                 let tid = crate::bind::get(cx, rt, t, "id")?;
                 if to_str(cx, rt, tid)? == id {

@@ -141,7 +141,7 @@ impl Doc {
             })
         })?;
         let href = doc.element(a)?.attributes.iter().find(|x| x.name == *"href").map(|x| &*x.value)?;
-        Some((a, self.base.join(trim(href)).ok()?))
+        Some((a, self.join_in_doc_encoding(&self.base, trim(href))?))
     }
 
     fn focusable(&self, n: NodeId) -> bool {
@@ -817,7 +817,16 @@ impl Doc {
         self.go(
             host,
             target,
-            NavigationRequest { url: url.into_string(), method: "GET", body: None, content_type: None, disposition, user_gesture: true, replace: false },
+            NavigationRequest {
+                url: url.into_string(),
+                method: "GET",
+                body: None,
+                content_type: None,
+                disposition,
+                user_gesture: true,
+                replace: false,
+                form: false,
+            },
         );
     }
 
@@ -869,6 +878,7 @@ impl Doc {
         if !self.dispatch(form, DomEvent::Simple("submit")) {
             return;
         }
+        let encoding = self.doc_encoding();
         let doc = self.dom.doc();
         // Separador impredecible sin criptografia propia: las claves del `HashMap` del sistema.
         let seed = {
@@ -878,12 +888,16 @@ impl Doc {
             h.finish()
         };
         let boundary = format!("----RSmiumFormBoundary{seed:016x}");
-        let Some(s) = self.view.shared.forms.borrow().submission(doc, &self.base, form, submitter, &boundary) else { return };
+        let Some(s) = self.view.shared.forms.borrow().submission_encoded(doc, &self.base, form, submitter, &boundary, encoding) else { return };
         if !Url::parse(&s.url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
             return;
         }
         if self.frame.as_ref().is_some_and(|f| f.forms_blocked) {
             return host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
+        }
+        // CSP `form-action` (sin respaldo de `default-src`), tambien sin JS: negada, no se envia.
+        if Url::parse(&s.url).is_ok_and(|u| !self.csp_allows(host, "form-action", crate::page::FORM_ACTION, &u)) {
+            return;
         }
         self.report_submission(host, form);
         let target = s.target.clone().or(self.default_target.clone());
@@ -896,6 +910,7 @@ impl Doc {
             disposition: if blank { Disposition::ForegroundTab } else { Disposition::CurrentTab },
             user_gesture: true,
             replace: false,
+            form: true,
         };
         self.go(host, target.as_deref(), req);
     }

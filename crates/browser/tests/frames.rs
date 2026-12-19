@@ -88,6 +88,7 @@ impl Site {
                     let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                     let found = routes.lock().unwrap().get(path.split('?').next().unwrap_or("/")).cloned();
                     let (status, extra, body) = match found {
+                        Some((extra, body)) if extra.starts_with("Location:") => ("302 Found", extra, body),
                         Some((extra, body)) => ("200 OK", extra, body),
                         None => ("404 Not Found", String::new(), "no encontrado".to_string()),
                     };
@@ -409,6 +410,82 @@ fn embedding_policies_are_enforced_by_the_browser() {
     let console = p.console(page).join("\n");
     assert_eq!(console.matches("Marco bloqueado").count(), 3, "{console}");
     assert!(console.contains("X-Frame-Options") && console.contains("frame-ancestors"), "{console}");
+
+    // `frame-src` de quien incrusta: la peticion ni sale.
+    let page2 = load(&mut p, &net, &a.url("/csp"));
+    wait_title(&mut p, &mut seen, "csp cargado");
+    assert!(p.frame_pages(page2).is_empty());
+    assert!(b.requests("/prohibido-por-a").is_empty());
+    assert!(p.console(page2).join("\n").contains("frame-src"));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un `<frame>` de un `<frameset>` va por los mismos caminos que un `<iframe>`: su proceso por
+/// sitio y su origen, `X-Frame-Options` y `frame-ancestors` del destino y `frame-src` de quien lo
+/// incrusta. Y no tiene `sandbox` ni `srcdoc`: escritos en un `<frame>`, no cambian nada.
+#[test]
+fn frameset_frames_follow_the_iframe_policies() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    let tell = "<!DOCTYPE html><body><script>
+      let s = 'sin'; try { localStorage.setItem('k', '1'); s = localStorage.getItem('k'); } catch (e) { s = e.name; }
+      parent.postMessage(NOMBRE + ' origen=' + origin + ' almacen=' + s, '*');
+    </script>";
+    b.page("/libre", &tell.replace("NOMBRE", "'libre'"));
+    b.page("/con-sandbox", &tell.replace("NOMBRE", "'con-sandbox'"));
+    let secret = "<!DOCTYPE html><body><script>parent.postMessage('SECRETO', '*')</script>";
+    b.page_with("/deny", "X-Frame-Options: DENY\r\n", secret);
+    b.page_with("/none", "Content-Security-Policy: frame-ancestors 'none'\r\n", secret);
+    b.page("/prohibido-por-a", secret);
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><html><head><title>espera</title><script>
+            let dichos = [], cargas = 0;
+            function pinta() {{ document.title = 'cargas=' + cargas + ' n=' + length + ' | ' + dichos.sort().join(' | '); }}
+            addEventListener('message', e => {{ dichos.push(e.data + ' visto=' + e.origin); pinta(); }});
+            </script></head>
+            <frameset cols='*,*,*,*,*'>
+            <frame src='{}' onload='cargas++; pinta()'>
+            <frame sandbox src='{}' onload='cargas++; pinta()'>
+            <frame src='{}' onload='cargas++; pinta()'>
+            <frame src='{}' onload='cargas++; pinta()'>
+            <frame srcdoc=\"<script>parent.postMessage('SRCDOC', '*')</script>\" onload='cargas++; pinta()'>
+            </frameset></html>",
+            b.url("/libre"),
+            b.url("/con-sandbox"),
+            b.url("/deny"),
+            b.url("/none")
+        ),
+    );
+    a.page_with(
+        "/csp",
+        "Content-Security-Policy: frame-src 'self'\r\n",
+        &format!("<!DOCTYPE html><html><head><title>espera</title></head><frameset rows='*'><frame src='{}' onload=\"document.title='csp cargado'\"></frameset></html>", b.url("/prohibido-por-a")),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| s.title().starts_with("cargas=5") && s.title().matches(" | ").count() == 2);
+    let t = seen.title().to_string();
+    // Cinco marcos para la ventana, como cinco `<iframe>`.
+    assert!(t.starts_with("cargas=5 n=5 | "), "{t}");
+    // Su origen y su almacenamiento son los del otro sitio; `sandbox` en un `<frame>` no aisla.
+    assert!(t.contains(&format!("libre origen={0} almacen=1 visto={0}", b.base)), "{t}");
+    assert!(t.contains(&format!("con-sandbox origen={0} almacen=1 visto={0}", b.base)), "{t}");
+    // Las politicas del destino se aplican: ni el `SECRETO` ni el `srcdoc` (que un `<frame>` no tiene).
+    assert!(!t.contains("SECRETO") && !t.contains("SRCDOC"), "{t}");
+    let console = p.console(page).join("\n");
+    assert_eq!(console.matches("Marco bloqueado").count(), 2, "{console}");
+    assert!(console.contains("X-Frame-Options") && console.contains("frame-ancestors"), "{console}");
+    // Otro sitio, otro proceso; los de un mismo sitio lo comparten.
+    assert_eq!(p.process_count(), 2);
+    let frames = p.frame_pages(page);
+    let libre = frames.iter().find(|f| f.2.ends_with("/libre")).expect("marco libre");
+    assert_ne!(p.page_pid(page), p.page_pid(libre.0));
+    assert_eq!(p.top_of(libre.0), page);
+    let req = b.requests("/libre").pop().expect("peticion del marco").to_ascii_lowercase();
+    assert!(req.contains("sec-fetch-site: cross-site") && req.contains(&format!("referer: {}/", a.base)), "{req}");
 
     // `frame-src` de quien incrusta: la peticion ni sale.
     let page2 = load(&mut p, &net, &a.url("/csp"));
@@ -786,6 +863,19 @@ fn hostile_main() -> ! {
         }
     }
     let say = |text: String| send(&ToBrowser::Console { page, doc, level: rsm_protocol::ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
+    let form_to = |name: &str, url: String, user_gesture: bool| ToBrowser::NavigateFrame {
+        page,
+        doc,
+        window: None,
+        name: name.into(),
+        url,
+        method: "GET".into(),
+        body: None,
+        content_type: None,
+        user_gesture,
+        replace: false,
+        form: true,
+    };
     let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage {
         page,
         doc,
@@ -799,7 +889,7 @@ fn hostile_main() -> ! {
             page,
             doc,
             frame: 7,
-            url: target,
+            url: target.clone(),
             srcdoc: None,
             name: "victima".into(),
             sandbox: 0,
@@ -831,6 +921,7 @@ fn hostile_main() -> ! {
                     content_type: None,
                     user_gesture: true,
                     replace: false,
+                    form: false,
                 });
                 send(&ToBrowser::NavigateFrame {
                     page,
@@ -843,6 +934,7 @@ fn hostile_main() -> ! {
                     content_type: None,
                     user_gesture: true,
                     replace: false,
+                    form: false,
                 });
             }
             // Mensajes en nombre de la pagina que lo contiene, que es de otro renderer.
@@ -891,7 +983,31 @@ fn hostile_main() -> ! {
                     cache: rsm_protocol::CacheMode::NoStore,
                     redirect: rsm_protocol::RedirectMode::Follow,
                     referrer_policy: ReferrerPolicy::Default,
+                    keepalive: false,
+                    csp_src: Vec::new(),
                 });
+            }
+            // Envios de formulario del marco, que solo admite los de su origen. Las redirecciones
+            // de su sitio llevan a otro.
+            "csp_form_propio" => {
+                send(&ToBrowser::Navigate {
+                    page,
+                    doc,
+                    url: target.replace("/marco", "/redir"),
+                    method: "GET".into(),
+                    body: None,
+                    content_type: None,
+                    disposition: rsm_protocol::Disposition::CurrentTab,
+                    user_gesture: false,
+                    replace: false,
+                    form: true,
+                });
+            }
+            "csp_form_nombre" => {
+                send(&form_to("victima", target.replace("/marco", "/redir"), false));
+            }
+            "csp_form_top" => {
+                send(&form_to("_top", "http://127.0.0.3/directo".into(), false));
             }
             "caida" => std::process::exit(9),
             "colgado" => std::thread::sleep(Duration::from_secs(120)),
@@ -921,6 +1037,9 @@ fn hostile_main() -> ! {
             // Con un gesto de verdad del usuario en el marco, pide acceso.
             Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if framed && scenario == "acceso" => {
                 send(&ToBrowser::PermissionRequest { page, doc, request: 5, kind: rsm_protocol::PermissionKind::StorageAccess });
+            }
+            Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if framed && scenario == "csp_form_top" => {
+                send(&form_to("_top", target.replace("/marco", "/redir"), true));
             }
             Ok(ToRenderer::Shutdown {}) | Err(_) => break,
             Ok(_) => {}
@@ -990,6 +1109,40 @@ fn hostile_frame_impersonating_its_parent_is_killed_and_the_tab_survives() {
         assert_eq!(p.process_count(), 1, "{scenario}");
         assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Navigate { .. })), "{scenario}: {:?}", seen.events);
     }
+}
+
+/// `form-action` en el navegador para los envios de un marco: a si mismo (`Navigate`) y por
+/// nombre (`NavigateFrame`), cada salto se comprueba y la redireccion de su sitio a otro se
+/// corta; hacia la pestana (`_top`), el envio directo a otro origen no sale y el que pasa por
+/// la redireccion lleva su comprobacion de saltos.
+#[test]
+fn form_action_for_frame_submissions() {
+    let other = Site::start("127.0.0.3");
+    for scenario in ["csp_form_propio", "csp_form_nombre"] {
+        let (mut p, page, _a, b) = hostile_in(scenario, &net(), |b| {
+            b.page_with("/marco", "Content-Security-Policy: form-action 'self'\r\n", "marco");
+            b.page_with("/redir", &format!("Location: {}\r\n", other.url("/robo")), "");
+        });
+        let mut seen = Seen::default();
+        assert!(pump(&mut p, &mut seen, Duration::from_secs(30), |_, _| !b.requests("/redir").is_empty()), "{scenario}");
+        pump(&mut p, &mut seen, Duration::from_millis(1500), |_, _| false);
+        assert!(other.requests("/robo").is_empty(), "{scenario}: la redireccion no debe seguirse");
+        assert!(p.has_page(page), "{scenario}");
+    }
+    let (mut p, page, _a, b) = hostile_in("csp_form_top", &net(), |b| {
+        b.page_with("/marco", "Content-Security-Policy: form-action 'self'\r\n", "marco");
+    });
+    let mut seen = Seen::default();
+    assert!(console_has(&mut p, &mut seen, page, "CSP form-action"), "{:#?}", p.console(page));
+    click(&mut p, page, 50, 50);
+    let navigated = |_: &Processes, s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Navigate { .. }));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(30), navigated), "{:?} {:#?}", seen.events, p.console(page));
+    let navs: Vec<_> = seen.events.iter().filter_map(|e| if let PageEvent::Navigate { nav, .. } = e { Some(nav) } else { None }).collect();
+    assert_eq!(navs.len(), 1, "{navs:?}");
+    assert_eq!(navs[0].url.as_str(), b.url("/redir"));
+    let check = navs[0].form_check.clone().expect("con su comprobacion de saltos");
+    assert!(!(check.0)(&Url::parse(&other.url("/robo")).unwrap()));
+    assert!((check.0)(&Url::parse(&b.url("/otro")).unwrap()));
 }
 
 /// La caida o el bloqueo del renderer de un marco no se lleva la pestana.

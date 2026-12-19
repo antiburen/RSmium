@@ -71,6 +71,8 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     if let Ok(m) = rsm_sys::system::memory_status() {
         rsm_webapi::set_wasm_memory_cap(m.total_physical / 4);
     }
+    // `navigator.deviceMemory`: la memoria real, que las paginas solo ven redondeada.
+    rsm_webapi::set_physical_memory_mb(rsm_sys::system::memory_status().map_or(0, |m| m.total_physical >> 20));
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }
@@ -234,19 +236,8 @@ impl PageCtx {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
     }
-}
 
-impl EngineHost for PageCtx {
-    fn page(&self) -> PageId {
-        self.id
-    }
-    fn document(&self) -> DocumentId {
-        self.doc
-    }
-    fn fonts(&self) -> &Arc<FontDb> {
-        &self.fonts
-    }
-    fn fetch(&mut self, req: FetchRequest) -> RequestId {
+    fn send_fetch(&mut self, req: FetchRequest, keepalive: bool) -> RequestId {
         let request = self.id();
         self.out.push(ToBrowser::Fetch {
             page: self.id,
@@ -262,8 +253,37 @@ impl EngineHost for PageCtx {
             cache: req.cache,
             redirect: req.redirect,
             referrer_policy: req.referrer_policy,
+            keepalive,
+            // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto); con mas
+            // politicas de las que caben, una lista vacia, que lo niega todo.
+            csp_src: if req.csp_src.len() > limits::MAX_CSP_LISTS {
+                vec![Vec::new()]
+            } else {
+                req.csp_src
+                    .into_iter()
+                    .map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect())
+                    .collect()
+            },
         });
         request
+    }
+}
+
+impl EngineHost for PageCtx {
+    fn page(&self) -> PageId {
+        self.id
+    }
+    fn document(&self) -> DocumentId {
+        self.doc
+    }
+    fn fonts(&self) -> &Arc<FontDb> {
+        &self.fonts
+    }
+    fn fetch(&mut self, req: FetchRequest) -> RequestId {
+        self.send_fetch(req, false)
+    }
+    fn fetch_keepalive(&mut self, req: FetchRequest) {
+        self.send_fetch(req, true);
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
@@ -313,6 +333,7 @@ impl EngineHost for PageCtx {
             disposition: req.disposition,
             user_gesture: req.user_gesture,
             replace: req.replace,
+            form: req.form,
         });
     }
     fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32 {
@@ -418,6 +439,7 @@ impl EngineHost for PageCtx {
             content_type: req.content_type,
             user_gesture: req.user_gesture,
             replace: req.replace,
+            form: req.form,
         });
     }
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str) {
@@ -592,8 +614,10 @@ impl Process {
             | T::NetResponse { page, .. }
             | T::NetData { page, .. }
             | T::NetEnd { page, .. }
+            | T::NetBlocked { page, .. }
             | T::Input { page, .. }
             | T::Resize { page, .. }
+            | T::Screen { page, .. }
             | T::Visibility { page, .. }
             | T::Find { page, .. }
             | T::StopFind { page, .. }
@@ -626,19 +650,27 @@ impl Process {
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
         let (e, h) = (&mut p.engine, &mut p.ctx);
         match m {
-            T::LoadDocument { doc, response, secure_context, .. } => {
-                h.doc = doc;
-                h.dirty = true;
-                e.load_document(h, doc, &response, secure_context);
-            }
+            T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
-            T::NetResponse { request, head, .. } => e.fetch_response(h, request, &head),
+            T::NetResponse { request, head, timing, .. } => {
+                e.resource_timing(h, request, Some(&timing), None);
+                e.fetch_response(h, request, &head)
+            }
             T::NetData { request, data, .. } => e.fetch_data(h, request, &data.0),
-            T::NetEnd { request, error, .. } => e.fetch_end(h, request, error),
+            T::NetEnd { request, error, body, .. } => {
+                e.resource_timing(h, request, None, body.as_ref());
+                e.fetch_end(h, request, error)
+            }
+            T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
             T::Input { event, .. } => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
                 e.resize(h, width, height, scale);
+                h.dirty = true;
+            }
+            T::Screen { screen, avail, window, .. } => {
+                let r = |r: Rect| rsm_webapi::Rect { x: f64::from(r.x), y: f64::from(r.y), width: f64::from(r.width), height: f64::from(r.height) };
+                e.set_screen(h, rsm_webapi::ScreenInfo { screen: r(screen), avail: r(avail), window: r(window) });
                 h.dirty = true;
             }
             T::Visibility { visible, .. } => {
@@ -656,7 +688,7 @@ impl Process {
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
-            T::MediaEvent { player, event, .. } => e.media_event(h, player, event),
+            T::MediaEvent { doc, player, event, .. } => media_event(e.as_mut(), h, doc, player, event),
             T::WsOpened { doc, socket, protocol, extensions, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Opened { protocol, extensions }),
             T::WsMessage { doc, socket, binary, data, .. } if doc == h.doc => {
                 let n = if binary { WsNotice::Binary(data.0) } else { WsNotice::Text(String::from_utf8_lossy(&data.0).into_owned()) };
@@ -730,5 +762,272 @@ impl Process {
                 let _ = self.comp.send(Msg::WantTick(*id));
             }
         }
+    }
+}
+
+/// Empieza el documento `doc` de una pagina. El anterior se retira antes, aun con su
+/// identidad: lo que pidan sus oyentes de `unload` sale en su nombre (y el navegador, que ya
+/// cambio de documento, lo descarta), nunca en el del nuevo.
+fn start_document(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, response: &rsm_protocol::ResponseHead, secure_context: bool) {
+    e.unload_document(h);
+    h.doc = doc;
+    h.dirty = true;
+    e.load_document(h, doc, response, secure_context);
+}
+
+/// Evento de un reproductor. Solo los del documento actual: los numeros de reproductor se
+/// repiten en cada documento, y uno tardio del anterior no debe llegar al del nuevo.
+fn media_event(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, player: PlayerId, event: rsm_protocol::MediaEvent) {
+    if doc == h.doc {
+        e.media_event(h, player, event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsm_protocol::{ResponseHead, ResponseKind};
+
+    const PAGE: PageId = 7;
+
+    fn engine() -> (Box<dyn PageEngine>, PageCtx) {
+        let fonts = Arc::new(FontDb::new(Vec::new(), Arc::new(rsm_text::db::DirSource::new(std::path::Path::new("."))), 1 << 20));
+        let e = page::create(EngineInit {
+            page: PAGE,
+            fonts: fonts.clone(),
+            width: 400,
+            height: 300,
+            scale: 1.0,
+            zoom: 1.0,
+            visible: true,
+            scheme: ColorScheme::Light,
+            waker: Arc::new(|| {}),
+            environment: Arc::default(),
+        });
+        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0 })
+    }
+
+    /// Carga `html` como documento `doc` de `url`, con lo que el navegador concede antes.
+    /// `data`: cookies y localStorage que el navegador concede al documento.
+    fn load(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, url: &str, framed: bool, data: (&str, &[(&str, &str)]), html: &str) {
+        let (cookies, local) = data;
+        let origin = rsm_url::Url::parse(url).unwrap().origin().serialize();
+        e.script_context(
+            h,
+            ScriptContext {
+                doc,
+                enabled: true,
+                cookies_allowed: true,
+                cookies: cookies.into(),
+                local: local.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                visited: Vec::new(),
+                referrer: String::new(),
+                history_length: 1,
+                time_origin_ms: 0,
+            },
+        );
+        if framed {
+            e.frame_context(
+                h,
+                engine::FrameContext {
+                    doc,
+                    tab: 1,
+                    depth: 1,
+                    origin,
+                    base: String::new(),
+                    sandbox: 0,
+                    name: String::new(),
+                    cookies_blocked: false,
+                    no_scrollbars: false,
+                },
+            );
+        }
+        let head = ResponseHead {
+            url: url.into(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            headers: Vec::new(),
+            kind: ResponseKind::Basic,
+            redirected: false,
+        };
+        start_document(e, h, doc, &head, true);
+        e.document_data(h, html.as_bytes());
+        e.document_end(h, None);
+    }
+
+    fn console(out: &[ToBrowser], doc: DocumentId) -> Vec<String> {
+        out.iter()
+            .filter_map(|m| match m {
+                ToBrowser::Console { doc: d, message, .. } if *d == doc => Some(message.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Al navegar a otro origen del mismo sitio (la misma pagina del renderer), lo que el
+    /// documento viejo hace al irse (`beforeunload`, `pagehide`, `unload`) ve sus propios datos y
+    /// nada sale en nombre del nuevo: ni cookies, ni almacenamiento, ni red, ni mensajes, ni IDB.
+    fn unload_keeps_its_identity(framed: bool) {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            sessionStorage.setItem('s', 'viejo');
+            function irse(ev) {
+                console.log('visto ' + ev + ' ' + document.cookie + '|' + localStorage.getItem('k') + '|' + sessionStorage.getItem('s'));
+                document.cookie = 'z' + ev + '=viejo';
+                localStorage.setItem('w' + ev, 'viejo');
+                sessionStorage.setItem('w' + ev, 'viejo');
+                navigator.sendBeacon('/baliza-' + ev, 'x');
+                fetch('/keepalive-' + ev, { method: 'POST', body: 'x', keepalive: true });
+                parent.postMessage('del viejo ' + ev, '*');
+                indexedDB.open('db-' + ev);
+                try { new WebSocket('wss://a.ejemplo.test/ws-' + ev); } catch (e) {}
+                try { document.requestStorageAccess(); } catch (e) {}
+                if (ev == 'unload') location.href = '/otra';
+            }
+            addEventListener('beforeunload', () => irse('beforeunload'));
+            addEventListener('pagehide', () => irse('pagehide'));
+            addEventListener('unload', () => irse('unload'));
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", framed, ("x=viejo", &[("k", "viejo")]), old);
+        h.out.clear();
+        let new = r#"<!DOCTYPE html><script>
+            console.log('nuevo ' + document.cookie + '|' + localStorage.getItem('k') + '|' + sessionStorage.getItem('s') + '|'
+                + localStorage.getItem('wunload') + '|' + sessionStorage.getItem('wunload'));
+        </script>"#;
+        load(e.as_mut(), &mut h, 2, "https://b.ejemplo.test/", framed, ("y=nuevo", &[("k", "nuevo")]), new);
+        // El documento nuevo no hace nada mas que escribir en la consola: lo demas que salga en su
+        // nombre seria del viejo.
+        let foreign: Vec<&ToBrowser> = h
+            .out
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m,
+                    ToBrowser::SetCookie { doc: 2, .. }
+                        | ToBrowser::Storage { doc: 2, .. }
+                        | ToBrowser::Fetch { doc: 2, .. }
+                        | ToBrowser::PostMessage { doc: 2, .. }
+                        | ToBrowser::Idb { doc: 2, .. }
+                        | ToBrowser::PermissionRequest { doc: 2, .. }
+                        | ToBrowser::Navigate { doc: 2, .. }
+                        | ToBrowser::WsOpen { doc: 2, .. }
+                )
+            })
+            .collect();
+        assert!(
+            foreign.is_empty(),
+            "en nombre del nuevo: {foreign:?}; consola {:?}",
+            console(&h.out, 1).into_iter().chain(console(&h.out, 2)).collect::<Vec<_>>()
+        );
+        // Sus escrituras salen en su nombre (el navegador las aplica con su origen): las de los
+        // tres oyentes, y ninguna peticion de acceso al almacenamiento.
+        for ev in ["beforeunload", "pagehide", "unload"] {
+            assert!(h.out.iter().any(|m| matches!(m, ToBrowser::SetCookie { doc: 1, line, .. } if *line == format!("z{ev}=viejo"))), "cookie de {ev}");
+            assert!(
+                h.out.iter().any(|m| matches!(m, ToBrowser::Storage { doc: 1, op: StorageOp::Set { key, .. }, .. } if *key == format!("w{ev}"))),
+                "almacenamiento de {ev}"
+            );
+        }
+        assert!(!h.out.iter().any(|m| matches!(m, ToBrowser::PermissionRequest { .. })));
+        // El viejo solo vio lo suyo (y algo vio: los oyentes corrieron).
+        let seen: Vec<String> = console(&h.out, 1).into_iter().chain(console(&h.out, 2)).filter(|m| m.starts_with("visto")).collect();
+        assert!(!seen.is_empty(), "{:?}", h.out.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>());
+        for m in &seen {
+            // Sus cookies (con las que el mismo escribio en un oyente anterior), su localStorage y
+            // su sessionStorage.
+            assert!(m.contains(" x=viejo") && !m.contains("nuevo") && m.ends_with("|viejo|viejo"), "{m}");
+        }
+        // Y el nuevo no ve lo que escribio el viejo al irse.
+        let mine = console(&h.out, 2).into_iter().filter(|m| m.starts_with("nuevo")).collect::<Vec<_>>();
+        assert_eq!(mine, ["nuevo y=nuevo|nuevo|null|null|null"]);
+    }
+
+    /// Un evento tardio de un reproductor del documento anterior no llega al reproductor con el
+    /// mismo numero del documento nuevo; uno del nuevo, si.
+    #[test]
+    fn media_events_of_a_previous_document_are_dropped() {
+        let (mut e, mut h) = engine();
+        e.set_media_formats(&["video/mp4".to_string()]);
+        let page = r#"<!DOCTYPE html><video src="v.mp4" muted></video><script>
+            document.querySelector('video').addEventListener('error', ev => console.log('error ' + ev.target.error.code));
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), page);
+        load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), page);
+        let opened = h.out.iter().find_map(|m| match m {
+            ToBrowser::MediaOpen { doc: 2, player, .. } => Some(*player),
+            _ => None,
+        });
+        let player = opened.unwrap_or_else(|| panic!("sin reproductor: {:?}", h.out.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>()));
+        let errors = |h: &PageCtx| console(&h.out, 2).iter().filter(|m| m.starts_with("error")).count();
+        let fail = || rsm_protocol::MediaEvent::Error { code: 4, message: "x".into() };
+        media_event(e.as_mut(), &mut h, 1, player, fail());
+        for _ in 0..5 {
+            e.tick(&mut h, Instant::now());
+        }
+        assert_eq!(errors(&h), 0, "el evento del documento anterior llego al nuevo");
+        media_event(e.as_mut(), &mut h, 2, player, fail());
+        for _ in 0..5 {
+            e.tick(&mut h, Instant::now());
+        }
+        assert_eq!(errors(&h), 1);
+    }
+
+    /// Lo que el documento pide con `keepalive` al irse (`sendBeacon`, `fetch`) sale en su nombre,
+    /// marcado, hasta 16 peticiones y 64 KiB de cuerpos; lo demas que pida entonces no sale. La
+    /// marca solo sale de lo que pidio el script: ni sus peticiones normales ni las del motor la
+    /// llevan, tampoco un `keepalive` mientras el documento sigue.
+    #[test]
+    fn keepalive_requests_leave_with_the_old_document() {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            fetch('/vivo', { keepalive: true });
+            addEventListener('pagehide', () => {
+                navigator.sendBeacon('/baliza', 'x');
+                fetch('/ka', { method: 'POST', body: 'y', keepalive: true });
+                fetch('/normal', { method: 'POST', body: 'z' });
+                fetch('/sin', { method: 'POST', body: 'z', keepalive: false });
+                new Image().src = '/imagen.png';
+                try { fetch('/grande', { method: 'POST', body: 'g'.repeat(70000), keepalive: true }); } catch (e) {}
+                for (let i = 0; i < 30; i++) navigator.sendBeacon('/muchas-' + i, 'x');
+            });
+        </script><img src="/al-cargar.png">"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        let alive: Vec<(String, bool)> = h
+            .out
+            .iter()
+            .filter_map(|m| match m {
+                ToBrowser::Fetch { url, keepalive, .. } => Some((url.clone(), *keepalive)),
+                _ => None,
+            })
+            .collect();
+        assert!(alive.iter().any(|(u, _)| u.ends_with("/vivo")), "{alive:?}");
+        assert!(alive.iter().all(|(_, k)| !k), "con el documento vivo nada sale marcado: {alive:?}");
+        h.out.clear();
+        load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), "<!DOCTYPE html>");
+        let gone: Vec<(String, u64, bool)> = h
+            .out
+            .iter()
+            .filter_map(|m| match m {
+                ToBrowser::Fetch { url, doc, keepalive, .. } => Some((url.clone(), *doc, *keepalive)),
+                _ => None,
+            })
+            .collect();
+        assert!(gone.iter().all(|(_, d, k)| *d == 1 && *k), "{gone:?}");
+        let urls: Vec<&str> = gone.iter().map(|(u, ..)| u.rsplit('/').next().unwrap()).collect();
+        let mut want = vec!["baliza", "ka"];
+        let many: Vec<String> = (0..14).map(|i| format!("muchas-{i}")).collect();
+        want.extend(many.iter().map(String::as_str));
+        assert_eq!(urls, want);
+    }
+
+    #[test]
+    fn unload_keeps_its_identity_top_level() {
+        unload_keeps_its_identity(false);
+    }
+
+    #[test]
+    fn unload_keeps_its_identity_in_a_frame() {
+        unload_keeps_its_identity(true);
     }
 }

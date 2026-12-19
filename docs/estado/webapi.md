@@ -105,9 +105,14 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Shadow DOM: `delegatesFocus` y la navegación con tabulador no entran en las sombras; `elementFromPoint` y
   `relatedTarget` no se redirigen; las `<link rel=stylesheet>` de un árbol de sombra no se cargan; no se clonan ni
   serializan raíces de sombra (`clonable`, `getHTML`). Con varios elementos del mismo nombre, la ventana da el primero.
-- `PerformanceObserver` solo conoce `mark`, `measure` y `navigation` (sin `paint` ni `resource`), y los tiempos de la
-  navegación son los del cambio de `readyState`; los de red de su petición (`fetchStart`, `requestStart`...) y los tamaños
-  valen 0. `document.fonts.check` responde según haya terminado la carga y
+- Resource Timing (`rsm-webapi-perf`): entradas `resource` de `fetch()`, XHR, `<script src>`, imágenes, hojas
+  (`link`), fuentes y archivos de `<use>`, también en los workers (con sus propios tiempos), con los tiempos y tamaños que
+  da la red (opacos sin `Timing-Allow-Origin`, decidido en el navegador), anclados al reloj del documento y acotados entre
+  su inicio y ahora; una imagen repetida da una entrada; el icono de la página no la tiene. Búfer de 250 con
+  `setResourceTimingBufferSize`, `clearResourceTimings` y `resourcetimingbufferfull`. Aún sin entradas para los módulos
+  ni los marcos, sin distinguir `css` de `img` en las imágenes de las hojas ni `@import` de `link`, y sin `serverTiming`. `PerformanceObserver`
+  no conoce `paint`, y los tiempos de la navegación son los del cambio de `readyState`; los de red de su petición
+  (`fetchStart`, `requestStart`...) y los tamaños valen 0. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
 - Web Animations: `Element.animate()`, `Animation` (reproducir, pausar, cancelar, terminar, invertir, velocidad, tiempos,
   `finished`, eventos y retirada de las tapadas), `KeyframeEffect`, `document.timeline` y `getAnimations()`. Falta la
@@ -117,8 +122,13 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   contiene en el árbol o el de su botón (sin anclaje CSS ni `popovertarget` en marcos); no se devuelve el foco al cerrarlo
   ni se enfoca al abrirlo; `popoverTargetElement` guarda el `id` del elemento.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
-  mensaje de más de 4 MiB, enviado o recibido, hace fallar la conexión (límite de la IPC) y la CSP `connect-src` solo
-  se aplica a `WebSocket` (ni `fetch`, ni XHR, ni `EventSource` la comprueban en el renderer). `EventSource`: sin
+  mensaje de más de 4 MiB, enviado o recibido, hace fallar la conexión (límite de la IPC). La CSP `connect-src` (con
+  `default-src`) se aplica en el renderer a `fetch`, XHR, `EventSource` (que entonces cierra sin reintentar),
+  `sendBeacon`, `WebSocket` y los módulos JSON, con `securitypolicyviolation`. Cada redirección la comprueba el
+  navegador antes de conectar con su destino, con las políticas de las cabeceras y las del renderer (las de
+  `<meta>`), también en `no-cors`, en las balizas y en las `keepalive` de un documento retirado; el aviso solo lleva
+  el origen del destino. Pendiente: la CSP propia del script de un worker (CSP3: los de red usan la de su
+  respuesta, los de `blob:` y `data:` heredan); hoy heredan la de la página, que es más estricto. `EventSource`: sin
   reintento tras un 5xx (como la especificación: cualquier respuesta que no sea 200 `text/event-stream` cierra),
   `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
 - `SharedWorker`, service workers y la Cache API (`caches`, `Cache`: faltan de verdad). IndexedDB tiene su propia sección.

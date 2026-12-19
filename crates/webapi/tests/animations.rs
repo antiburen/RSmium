@@ -5,9 +5,15 @@ use common::*;
 use rsm_css::values::{AnimationDirection, AnimationFillMode};
 use rsm_webapi::*;
 
+/// Pasa el tiempo como en una pagina que se ve: tareas y, si se pidio, un fotograma (los eventos
+/// de las animaciones salen en el paso "actualizar animaciones y enviar eventos" del fotograma).
 fn advance(w: &mut Window, sh: &Shared, ms: f64) {
     sh.now.set(sh.now.get() + ms);
     w.run_tasks(10_000);
+    if w.wants_animation_frame() {
+        w.run_animation_frame(sh.now.get());
+        w.run_tasks(10_000);
+    }
 }
 
 #[test]
@@ -114,4 +120,36 @@ fn las_tapadas_se_retiran() {
         "#,
     );
     assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}
+
+/// El tiempo actual fijado se lee tal cual, la linea de tiempo es la del fotograma en sus
+/// callbacks y los eventos de las animaciones salen al empezar el
+/// fotograma, antes de los `requestAnimationFrame`: antes el reloj se leia en directo (con saltos
+/// de 0,1 ms) y los eventos iban en un temporizador, y unas pruebas de web-platform-tests pasaban
+/// o no segun el instante.
+#[test]
+fn reloj_y_eventos_deterministas() {
+    let (mut w, sh) = window();
+    // Un reloj con decimales: restar y volver a sumar pierde bits.
+    sh.now.set(sh.now.get() + 98765.4321);
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<div id=a></div>';
+        const a = document.getElementById('a').animate(null, 100000);
+        for (const v of [-1000, 0, 0.1, 1234.567, 5000, 99999.9]) {
+          a.currentTime = v;
+          eq(a.currentTime, v); eq(a.effect.getComputedTiming().localTime, v);
+        }
+        window.order = [];
+        requestAnimationFrame(t => { order.push('raf'); order.push(document.timeline.currentTime === t); });
+        a.oncancel = () => order.push('cancel');
+        a.cancel();
+        "#,
+    );
+    sh.now.set(sh.now.get() + 1.0);
+    w.run_tasks(10_000);
+    check(&mut w, "eq(order.join(), '', 'sin fotograma no hay eventos ni callbacks');");
+    advance(&mut w, &sh, 16.0);
+    check(&mut w, "eq(order.join(), 'cancel,raf,true');");
 }

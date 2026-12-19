@@ -419,6 +419,14 @@ impl Inner {
                 }
             }
         }
+        // Por que se dejo de esperar, para el registro de caidas.
+        let waited = format!(
+            "{} de 2 mensajes, {} ms de CPU, {} ms sin avanzar, {} ms en total",
+            got.len(),
+            cpu.as_millis(),
+            last.elapsed().as_millis(),
+            start.elapsed().as_millis()
+        );
         let mut got = got.into_iter();
         let (hello, info) = (got.next().ok_or(()), got.next().ok_or(()));
         let (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error) = match (hello, info) {
@@ -429,7 +437,7 @@ impl Inner {
             }
             _ => {
                 let _ = process.kill();
-                return Err(("el proceso de GPU no arranco".into(), true));
+                return Err((format!("el proceso de GPU no arranco ({waited})"), true));
             }
         };
         let refuse = |why: String| {

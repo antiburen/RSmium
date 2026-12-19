@@ -203,6 +203,7 @@ profile: const HISTORY_MAX_AGE: i64
 profile: const MAX_BOOKMARKS: usize
 profile: const MAX_DOWNLOAD_RECORDS: usize
 profile: const MAX_HISTORY: usize
+profile: const PERMISSION_AUTO_DOWNLOADS: u32
 profile: const SEARCH_ENGINES: &[(&str, &str)]
 profile: const STARTUP_CONTINUE: u8
 profile: const STARTUP_NEW_TAB: u8

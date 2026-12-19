@@ -288,6 +288,47 @@ pub fn encode_or_fail(encoding: Encoding, input: &str, sink: &mut dyn FnMut(&[u8
     Encoder::new(encoding).encode_parts(input, true, sink);
 }
 
+/// Como [`encode_or_fail`], para la consulta de una URL (`rsm_url::QueryEncoder`). Mas estricto
+/// que el estandar en ISO-2022-JP: sus pares JIS y sus escapes usan bytes 0x21..=0x7E (`&`, `=`,
+/// `#`...) que el conjunto de la consulta no escapa y cambiarian la estructura de la URL; aqui
+/// salen ya como `%XX` (el `%` no se vuelve a escapar en la consulta). Solo los caracteres ASCII
+/// del texto quedan tal cual. No vale para formularios, cuyo conjunto escapa tambien el `%`.
+pub fn encode_or_fail_for_url(encoding: Encoding, input: &str, sink: &mut dyn FnMut(&[u8], Option<u32>)) {
+    let mut e = Encoder::new(encoding);
+    if e.encoding != Encoding::Iso2022Jp {
+        return e.encode_parts(input, true, sink);
+    }
+    let escape = |bytes: &[u8], out: &mut Vec<u8>| {
+        for b in bytes {
+            out.extend_from_slice(format!("%{b:02X}").as_bytes());
+        }
+    };
+    let mut out = Vec::with_capacity(input.len() * 3);
+    let mut tmp = Vec::new();
+    for c in input.chars() {
+        tmp.clear();
+        let r = e.code_point(u32::from(c), &mut tmp);
+        match (r, tmp.split_last()) {
+            // Un caracter ASCII del texto que sale como el mismo (en ASCII o en Roman, donde solo
+            // `\` y `~` cambian): tal cual; lo que lo precede (un escape), escapado.
+            (Ok(()), Some((&last, before))) if c.is_ascii() && last == c as u8 && (e.iso == Iso::Ascii || !matches!(c, '\\' | '~')) => {
+                escape(before, &mut out);
+                out.push(last);
+            }
+            (Ok(()), _) => escape(&tmp, &mut out),
+            (Err(cp), _) => {
+                escape(&tmp, &mut out);
+                sink(&out, Some(cp));
+                out.clear();
+            }
+        }
+    }
+    if e.iso != Iso::Ascii {
+        escape(b"\x1B(B", &mut out);
+    }
+    sink(&out, None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,6 +405,36 @@ mod tests {
         assert_eq!(parts(Encoding::Iso2022Jp, "日\u{1F600}本"), [(b"\x1B$BF|\x1B(B".to_vec(), Some(0x1F600)), (b"\x1B$BK\\\x1B(B".to_vec(), None)]);
         // En Roman, un error no cambia de estado.
         assert_eq!(parts(Encoding::Iso2022Jp, "\u{a5}\u{1F600}\u{a5}"), [(b"\x1B(J\\".to_vec(), Some(0x1F600)), (b"\\\x1B(B".to_vec(), None)]);
+    }
+
+    #[test]
+    fn url_query_iso_2022_jp_is_fully_escaped() {
+        let parts = |s: &str| {
+            let mut v: Vec<(String, Option<u32>)> = Vec::new();
+            encode_or_fail_for_url(Encoding::Iso2022Jp, s, &mut |b, err| v.push((String::from_utf8(b.to_vec()).unwrap(), err)));
+            v
+        };
+        // "α" y "襲" caben en jis0208 y sus bytes incluyen `&` (0x26) y `=` (0x3D).
+        let mut raw = Vec::new();
+        Encoder::new(Encoding::Iso2022Jp).encode_html("xα襲", true, &mut raw);
+        assert!(raw.contains(&b'&') && raw.contains(&b'='), "{raw:?}");
+        let p = parts("q=xα襲&y");
+        assert_eq!(p.len(), 1);
+        assert!(!p[0].0.contains(['\x1B', '$', '(']) && p[0].0.matches('&').count() == 1 && p[0].0.matches('=').count() == 1, "{p:?}");
+        assert!(p[0].0 == "q=x%1B%24%42%26%41%3D%31%1B%28%42&y", "{p:?}");
+        // Tras `¥` o `‾` (estado Roman) los `&` y `=` del autor siguen siendo literales.
+        for s in ["/b?a=\u{a5}&b=1", "/b?a=\u{203e}&b=1", "/b?a=\u{a5}\\~&b=1"] {
+            let p = parts(s);
+            assert!(p[0].0.ends_with("&b=1") || p[0].0.contains("&b=1"), "{s}: {p:?}");
+            assert_eq!(p[0].0.matches('&').count(), 1, "{s}: {p:?}");
+            assert_eq!(p[0].0.matches('=').count(), 2, "{s}: {p:?}");
+        }
+        assert_eq!(parts("a=\u{a5}&b=1")[0].0, "a=%1B%28%4A%5C&b=1%1B%28%42");
+        // Lo que no cabe se notifica, y otras codificaciones van como `encode_or_fail`.
+        assert_eq!(parts("\u{1F600}"), [(String::new(), Some(0x1F600)), (String::new(), None)]);
+        let mut v = Vec::new();
+        encode_or_fail_for_url(Encoding::ShiftJis, "日", &mut |b, e| v.push((b.to_vec(), e)));
+        assert_eq!(v, [(b"\x93\xFA".to_vec(), None)]);
     }
 
     #[test]

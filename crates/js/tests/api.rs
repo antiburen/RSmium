@@ -297,3 +297,42 @@ fn almacen_oculto() {
         "0,0,{},0"
     );
 }
+
+/// Perfil con funciones del anfitrion que vuelven a entrar en JS: el tiempo de Rust va a la
+/// funcion del anfitrion y el del JS que llama, a ese JS.
+#[test]
+fn perfil_con_anfitrion_anidado() {
+    let mut rt = runtime();
+    rt.set_js_profiling(true);
+    rt.register_function("lento", 1, |rt, call| {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_millis(30) {}
+        rt.call_function(call.arg(0), Value::UNDEFINED, &[]).map_err(Value::from)
+    });
+    // Llamada desde Rust, sin JS debajo: como el trampolin de tareas de una ventana.
+    let f = rt.eval("function devuelta() { let s = 0; for (let i = 0; i < 2e6; i++) s += i; return s }\nlento", "anid.js").unwrap();
+    let d = rt.eval("devuelta", "anid.js").unwrap();
+    rt.call_function(f, Value::UNDEFINED, &[d]).unwrap();
+    let r = rt.js_profile_report(20);
+    let ms = |name: &str| -> f64 {
+        r.lines().find(|l| l.split('\t').nth(3) == Some(name)).and_then(|l| l.split('\t').next()?.parse().ok()).unwrap_or_else(|| panic!("{name}: {r}"))
+    };
+    assert!(ms("lento") >= 25.0, "{r}");
+    assert!(ms("devuelta") > 0.0, "{r}");
+    assert!(ms("lento") < 1000.0, "{r}");
+}
+
+/// El perfil no confunde una funcion liberada con otra nueva que reutilice su memoria.
+#[test]
+fn perfil_sin_confundir_funciones_liberadas() {
+    let mut rt = runtime();
+    rt.set_js_profiling(true);
+    for i in 0..40 {
+        rt.eval(&format!("(function f{i}() {{ let s = 0; for (let j = 0; j < 2e5; j++) s += j; return s }})()"), "f.js").unwrap();
+        rt.collect_garbage();
+    }
+    let r = rt.js_profile_report(1000);
+    for i in 0..40 {
+        assert!(r.lines().any(|l| l.split('\t').nth(3) == Some(format!("f{i}").as_str())), "f{i}: {r}");
+    }
+}

@@ -92,6 +92,8 @@ pub const ALLOWED: &str = "permitido";
 pub const BLOCKED: &str = "bloqueado";
 pub const ALLOW: &str = "Permitir";
 pub const BLOCK: &str = "Bloquear";
+/// Lo que pide un sitio que quiere seguir descargando sin gesto del usuario.
+pub const MULTIPLE_DOWNLOADS: &str = "Descargar varios archivos automáticamente";
 
 pub fn omnibox_placeholder(engine: &str) -> String {
     format!("Busca con {engine} o escribe una URL")

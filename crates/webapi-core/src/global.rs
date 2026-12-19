@@ -26,7 +26,8 @@ pub struct WindowOptions {
     /// Tiempo maximo de cada tarea (script, temporizador, evento...): un script
     /// colgado se corta al superarlo.
     pub task_time_limit: Duration,
-    /// Cabeceras `Content-Security-Policy` del documento.
+    /// Cabeceras `Content-Security-Policy` del documento. (Las de solo aviso, con
+    /// `Window::add_csp_report_only`.)
     pub csp: Vec<String>,
     /// El navegador permite `document.cookie` a este documento.
     pub cookies_allowed: bool,
@@ -270,7 +271,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     page.window_name = o.frame_name.clone();
     page.frame.base = o.base_url.as_deref().and_then(|b| Url::parse(b).ok());
     page.frame.origin = o.origin.as_deref().map(|s| Url::parse(s).map_or_else(|_| rsm_url::Origin::new_opaque(), |u| u.origin()));
-    page.scripts.policies = o.csp.iter().map(|h| crate::csp::Policy::parse(h)).collect();
+    page.scripts.policies = o.csp.iter().flat_map(|h| crate::csp::Policy::parse_list(h)).collect();
     let cx = Rc::new(Cx::new(doc, host, page));
     cx.cv.no_noise.set(!o.canvas_noise);
     *cx.me.borrow_mut() = Rc::downgrade(&cx);

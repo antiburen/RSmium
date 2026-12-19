@@ -14,6 +14,22 @@ Builder:: fn quad_to(&mut self, m: &Matrix, cx: f64, cy: f64, x: f64, y: f64)
 Builder:: fn rect(&mut self, m: &Matrix, x: f64, y: f64, w: f64, h: f64)
 Builder:: fn round_rect(&mut self, m: &Matrix, x: f64, y: f64, w: f64, h: f64, radii: [(f64, f64); 4])
 CompositeOp:: const NAMES: [(&'static str, CompositeOp); 26] = [("", CompositeOp::SourceOver), ("", CompositeOp::SourceIn), ("", CompositeOp::SourceOut), ("", CompositeOp::SourceAtop), ("", CompositeOp::DestinationOver), ("", CompositeOp::DestinationIn), ("", CompositeOp::DestinationOut), ("", CompositeOp::DestinationAtop), ("", CompositeOp::Lighter), ("", CompositeOp::Copy), ("", CompositeOp::Xor), ("", CompositeOp::Multiply), ("", CompositeOp::Screen), ("", CompositeOp::Overlay), ("", CompositeOp::Darken), ("", CompositeOp::Lighten), ("", CompositeOp::ColorDodge), ("", CompositeOp::ColorBurn), ("", CompositeOp::HardLight), ("", CompositeOp::SoftLight), ("", CompositeOp::Difference), ("", CompositeOp::Exclusion), ("", CompositeOp::Hue), ("", CompositeOp::Saturation), ("", CompositeOp::Color), ("", CompositeOp::Luminosity)]
+Policy:: fn allows(&self, names: &[&str], url: &Url, doc: &Url) -> bool
+Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
+Policy:: fn allows_eval(&self) -> bool
+Policy:: fn allows_inline(&self, kind: Kind, nonce: &str, source: &str, host: &mut dyn Host) -> bool
+Policy:: fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool
+Policy:: fn allows_wasm(&self) -> bool
+Policy:: fn allows_worker(&self, url: &Url, doc: &Url) -> bool
+Policy:: fn connect_list(&self) -> Option<&[String]>
+Policy:: fn disposition(&self) -> Disposition
+Policy:: fn effective(&self, names: &[&str]) -> Option<&[String]>
+Policy:: fn parse(header: &str) -> Policy
+Policy:: fn parse_list(header: &str) -> Vec<Policy>
+Policy:: fn parse_report_only(header: &str) -> Policy
+Policy:: fn parse_report_only_list(header: &str) -> Vec<Policy>
+Policy:: fn script_url_list(&self, nonce: &str) -> Option<&[String]>
+Policy:: fn text(&self) -> &str
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
@@ -167,6 +183,25 @@ canvas_path: fn mul(a: &Matrix, b: &Matrix) -> Matrix
 canvas_path: fn parse_svg(d: &str, b: &mut Builder)
 canvas_path: fn transformed(p: &CanvasPath, t: &Matrix) -> CanvasPath
 canvas_path: struct Builder
+csp: Disposition::Enforce
+csp: Disposition::Report
+csp: Kind::Attribute
+csp: Kind::Element
+csp: Kind::Eval
+csp: Verdict.allowed: bool
+csp: Verdict.violated: Vec<&'a Policy>
+csp: const CONNECT: &[&str]
+csp: const SCRIPT: &[&str]
+csp: const WORKER: &[&str]
+csp: enum Disposition
+csp: enum Kind
+csp: fn blocking_policy<'a>(policies: &'a [Policy], names: &[&str], url: &Url, doc: &Url) -> Option<&'a Policy>
+csp: fn enforced_lists<'a>(policies: &'a [Policy], pick: impl FnMut(&'a Policy) -> Option<&'a [String]>) -> Vec<Vec<String>>
+csp: fn evaluate<'a>(policies: &'a [Policy], mut ok: impl FnMut(&Policy) -> bool) -> Verdict<'a>
+csp: fn redirect_allowed(lists: &[Vec<String>], url: &Url, doc: &Url) -> bool
+csp: fn violation_message(directive: &str, blocked: &str, report_only: bool) -> String
+csp: struct Policy
+csp: struct Verdict<'a>
 gl_backend: GlPixelFormat::Raw(u8)
 gl_backend: GlPixelFormat::Rgba16F
 gl_backend: GlPixelFormat::Rgba32F
@@ -186,6 +221,10 @@ gl_backend: enum GlPixelFormat
 gl_backend: struct GlPixels
 gl_backend: struct RemoteGl
 gl_backend: trait WebGlBackend
+host: BodyTiming.decoded_body_size: u64
+host: BodyTiming.encoded_body_size: u64
+host: BodyTiming.response_end: f64
+host: BodyTiming.transfer_size: u64
 host: BoxSizes.border_box: (f64, f64)
 host: BoxSizes.content: Rect
 host: BoxSizes.content_box: (f64, f64)
@@ -205,7 +244,7 @@ host: DigestAlgorithm::Sha1
 host: DigestAlgorithm::Sha256
 host: DigestAlgorithm::Sha384
 host: DigestAlgorithm::Sha512
-host: FetchRequest.body: Option<Rc<[u8]>>, pub mode: String, pub credentials: String, pub cache: String, pub redirect: String, pub referrer_policy: String, pub integrity: String, pub keepalive: bool, pub destination: Destination,
+host: FetchRequest.body: Option<Rc<[u8]>>, pub mode: String, pub credentials: String, pub cache: String, pub redirect: String, pub referrer_policy: String, pub integrity: String, pub keepalive: bool, pub destination: Destination, pub csp_src: Vec<Vec<String>>,
 host: FetchRequest.headers: Vec<(String, String)>
 host: FetchRequest.method: String
 host: FetchRequest.url: String
@@ -263,6 +302,7 @@ host: Host: fn reload(&mut self)
 host: Host: fn request_animation_frame(&mut self)
 host: Host: fn request_storage_access(&mut self, id: u32) -> Option<bool>
 host: Host: fn resource_element_changed(&mut self, doc: &Document, node: NodeId)
+host: Host: fn screen_info(&mut self) -> Option<ScreenInfo>
 host: Host: fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&ScriptAnimation>)
 host: Host: fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior)
 host: Host: fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics
@@ -347,7 +387,7 @@ host: NamedBase::Child(u32)
 host: NamedBase::Frame(u32)
 host: NamedBase::Parent
 host: NamedBase::Top
-host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: String, pub user_gesture: bool, pub replace: bool,
+host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: String, pub user_gesture: bool, pub replace: bool, pub form: bool,
 host: NavigationRequest.method: String
 host: NavigationRequest.url: String
 host: OffsetBox.height: f64
@@ -359,12 +399,19 @@ host: Rect.height: f64
 host: Rect.width: f64
 host: Rect.x: f64
 host: Rect.y: f64
+host: ResourceTiming.from_cache: bool
+host: ResourceTiming.marks: Vec<f64>
+host: ResourceTiming.next_hop_protocol: String
+host: ResourceTiming.timing_allow_passed: bool
 host: ResponseHead.headers: Vec<(String, String)>
 host: ResponseHead.redirected: bool
 host: ResponseHead.response_type: String
 host: ResponseHead.status: u16
 host: ResponseHead.status_text: String
 host: ResponseHead.url: String
+host: ScreenInfo.avail: Rect
+host: ScreenInfo.screen: Rect
+host: ScreenInfo.window: Rect
 host: ScriptAnimation.current_time: f32
 host: ScriptAnimation.delay: f32
 host: ScriptAnimation.direction: rsm_css::values::AnimationDirection
@@ -442,6 +489,7 @@ host: enum StorageKind
 host: enum WindowRef
 host: enum WsData
 host: enum WsNotice
+host: struct BodyTiming
 host: struct BoxSizes
 host: struct FetchRequest
 host: struct ImageState
@@ -452,7 +500,9 @@ host: struct MseTrackInfo
 host: struct NavigationRequest
 host: struct OffsetBox
 host: struct Rect
+host: struct ResourceTiming
 host: struct ResponseHead
+host: struct ScreenInfo
 host: struct ScriptAnimation
 host: struct ScrollMetrics
 host: struct SheetInfo
@@ -468,9 +518,11 @@ impl Builder
 impl CompositeOp
 impl Default for MediaState
 impl Default for Viewport
+impl Policy
 impl RemoteGl
 impl WebGlBackend for RemoteGl
 mod canvas_api
 mod canvas_path
+mod csp
 mod gl_backend
 mod host

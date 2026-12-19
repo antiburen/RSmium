@@ -894,6 +894,10 @@ impl Worker {
                 self.reset_stream(b.stream, ErrorCode::Protocol, "trailers sin END_STREAM");
                 return Ok(());
             }
+            if fields.len() > crate::h1::MAX_HEADER_FIELDS {
+                self.reset_stream(b.stream, ErrorCode::Protocol, "demasiados trailers");
+                return Ok(());
+            }
             let mut trailers = Headers::new();
             for (n, v) in &fields {
                 match validate_field(n, v) {
@@ -941,6 +945,10 @@ fn validate_field(n: &[u8], v: &[u8]) -> Option<(String, String)> {
 }
 
 fn parse_response_fields(fields: &[(Vec<u8>, Vec<u8>)]) -> Result<(u16, Headers), &'static str> {
+    // El mismo tope de campos que en HTTP/1.1 (aqui solo habia tope de bytes).
+    if fields.len() > crate::h1::MAX_HEADER_FIELDS + 1 {
+        return Err("demasiadas cabeceras");
+    }
     let mut status = None;
     let mut headers = Headers::new();
     let mut regular_seen = false;
@@ -1057,6 +1065,20 @@ pub(crate) mod tests {
             (b":authority".to_vec(), b"x".to_vec()),
             (b":path".to_vec(), b"/".to_vec()),
         ]
+    }
+
+    /// Una respuesta HTTP/2 tiene el mismo tope de campos que una HTTP/1.1 (antes solo habia
+    /// tope de bytes y cabian miles).
+    #[test]
+    fn header_field_count_is_capped() {
+        let fields = |n: usize| {
+            let mut f = vec![(b":status".to_vec(), b"200".to_vec())];
+            f.extend((0..n).map(|i| (format!("x-{i}").into_bytes(), b"v".to_vec())));
+            f
+        };
+        assert!(parse_response_fields(&fields(crate::h1::MAX_HEADER_FIELDS)).is_ok());
+        assert!(parse_response_fields(&fields(crate::h1::MAX_HEADER_FIELDS + 1)).is_err());
+        assert!(parse_response_fields(&fields(5000)).is_err());
     }
 
     #[test]

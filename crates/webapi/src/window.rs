@@ -216,6 +216,10 @@ impl Window {
             if let DocSlot::Parsing(_) = &*slot {
                 let old = std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new())));
                 if let DocSlot::Parsing(p) = old {
+                    // La codificacion que decidio el parser queda como la del documento.
+                    if let Some(e) = p.encoding() {
+                        self.cx.page.borrow_mut().charset = e.name().into();
+                    }
                     *slot = DocSlot::Owned(Box::new(p.into_document()));
                 }
             }
@@ -281,10 +285,28 @@ impl Window {
     }
     /// Anade una politica CSP (por ejemplo, de un `<meta http-equiv>`).
     pub fn add_csp(&mut self, header: &str) {
-        self.cx.page.borrow_mut().scripts.policies.push(crate::csp::Policy::parse(header));
+        self.cx.page.borrow_mut().scripts.policies.extend(crate::csp::Policy::parse_list(header));
+    }
+    /// Politica `Content-Security-Policy-Report-Only` del documento: avisa y no bloquea.
+    pub fn add_csp_report_only(&mut self, header: &str) {
+        self.cx.page.borrow_mut().scripts.policies.extend(crate::csp::Policy::parse_report_only_list(header));
+    }
+    /// Aviso de algo que el integrador nego (o, con `report_only`, negaria) por la CSP: consola
+    /// y `securitypolicyviolation`. `original`: el texto de la politica.
+    pub fn report_csp(&mut self, directive: &str, blocked: &str, original: &str, report_only: bool) {
+        crate::csp::report_raw(&self.cx, directive.to_string(), blocked.to_string(), original.to_string(), report_only);
     }
 
     // ---- red ----
+
+    /// El integrador no siguio una redireccion de la peticion `id` porque la CSP (`connect-src`)
+    /// niega su destino; `blocked` es su origen. Despues llega su [`Window::fetch_finished`].
+    pub fn fetch_blocked(&mut self, id: crate::RequestId, blocked: &str) {
+        let blocked = blocked.to_string();
+        self.run(move |cx, rt| {
+            let _ = crate::net::on_blocked(cx, rt, id, &blocked);
+        });
+    }
 
     /// Cabecera de una respuesta pedida con [`Host::fetch`].
     pub fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead) {
@@ -292,12 +314,55 @@ impl Window {
             return;
         }
         let ct = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| h.1.clone());
-        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref()) || crate::modules::fetch_head(&self.cx, id, head) {
+        let final_url = head.redirected.then_some(head.url.as_str()).filter(|u| !u.is_empty());
+        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref(), final_url) || crate::modules::fetch_head(&self.cx, id, head) {
             return;
         }
         let head = head.clone();
         self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::status(cx, rt, id, head.status, head.response_type == "opaque");
             let _ = crate::net::on_response(cx, rt, id, &head);
+        });
+    }
+    /// Tiempos de Resource Timing de una respuesta (antes de su [`Window::fetch_response`]).
+    pub fn resource_timing(&mut self, id: crate::RequestId, timing: &crate::ResourceTiming) {
+        if crate::worker::route_timing(&self.cx, id, timing) {
+            return;
+        }
+        let t = timing.clone();
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::timing(cx, rt, id, &t);
+        });
+    }
+    /// Fin y tamanos del cuerpo (antes de su [`Window::fetch_finished`]).
+    pub fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming) {
+        if crate::worker::route_body(&self.cx, id, body) {
+            return;
+        }
+        let b = body.clone();
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::body(cx, rt, id, &b);
+        });
+    }
+    /// Un recurso que pide el integrador por su cuenta (imagenes, hojas, fuentes) y que tendra
+    /// su entrada de Resource Timing: `key` lo identifica en las llamadas siguientes y no debe
+    /// coincidir con ninguna peticion de [`Host::fetch`].
+    pub fn resource_started(&mut self, key: u64, url: &str, initiator: &'static str) {
+        let url = url.to_string();
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::request(cx, rt, key, &url, initiator);
+        });
+    }
+    /// Estado de la respuesta de un recurso de [`Window::resource_started`].
+    pub fn resource_status(&mut self, key: u64, status: u16, opaque: bool) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::status(cx, rt, key, status, opaque);
+        });
+    }
+    /// Fin de un recurso de [`Window::resource_started`]: crea su entrada.
+    pub fn resource_finished(&mut self, key: u64, ok: bool) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::finished(cx, rt, key, ok);
         });
     }
     /// Datos del cuerpo de una respuesta.
@@ -319,6 +384,8 @@ impl Window {
             return;
         }
         self.run(move |cx, rt| {
+            // La entrada de Resource Timing existe antes de que los scripts sepan del fin.
+            let _ = rsm_webapi_perf::resource::finished(cx, rt, id, ok);
             if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true) && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true) {
                 let _ = crate::net::on_finished(cx, rt, id, ok);
             }
@@ -347,7 +414,11 @@ impl Window {
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
     pub fn next_wakeup(&self) -> Option<f64> {
-        if crate::worker::has_pending(&self.cx) || crate::canvas::has_fresh_frames(&self.cx) || crate::scripts::has_compiled(&self.cx) {
+        if crate::worker::has_pending(&self.cx)
+            || crate::canvas::has_fresh_frames(&self.cx)
+            || crate::scripts::has_compiled(&self.cx)
+            || crate::subtle::ready(&self.cx)
+        {
             return Some(0.0);
         }
         // Tambien lo de los documentos en blanco de sus marcos.
@@ -358,7 +429,8 @@ impl Window {
     /// tiempo y su punto de control de microtareas). Devuelve cuantas corrio.
     pub fn run_tasks(&mut self, max: usize) -> usize {
         // Lo que mandaron los workers (red, mensajes, errores) entra como tareas.
-        let pumped = crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx);
+        let pumped =
+            crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx) | crate::subtle::pump(&self.cx);
         crate::canvas::poll_placeholders(&self.cx);
         let mut n = 0;
         while n < max {
@@ -714,6 +786,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     webgl_register: crate::webgl::register,
     crypto_register: crate::subtle::register,
     wasm_register: crate::wasm::register,
+    uadata_register: crate::uadata::register,
     webgl_context: crate::webgl::get_context,
     webgl_snapshot: crate::webgl::canvas_snapshot,
     webgl_is_global: crate::webgl::is_global,
@@ -728,4 +801,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     worker_main: crate::worker_thread::thread_main,
     crypto_key_of: crate::subtle::key_of,
     crypto_wrap_key: crate::subtle::wrap_key_object,
+    perf_register: rsm_webapi_perf::timeline::register,
+    perf_register_observers: rsm_webapi_perf::observer::register_observers,
+    perf_install: rsm_webapi_perf::observer::install,
+    perf_request: rsm_webapi_perf::resource::request,
 };

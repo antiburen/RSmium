@@ -85,6 +85,10 @@ impl Dom {
             p.feed_str(text);
         }
     }
+    /// Codificacion que decidio el parser, mientras exista.
+    pub fn encoding(&mut self) -> Option<rsm_html::Encoding> {
+        self.tree.parser().and_then(|p| p.encoding())
+    }
     pub fn finish(&mut self) {
         if let Some(p) = self.tree.parser() {
             p.finish();

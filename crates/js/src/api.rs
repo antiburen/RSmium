@@ -691,7 +691,11 @@ impl Runtime {
     pub fn host_slot(&mut self, o: Value, key: Value) -> Value {
         let (Some(ob), V::Sym(k)) = (o.as_obj(), key.v()) else { return Value::UNDEFINED };
         match self.heap.lookup(self.heap.obj(ob).shape, PropKey::Sym(k)) {
-            Some((slot, _)) => self.heap.obj(ob).slots.get(slot as usize).copied().unwrap_or(Value::UNDEFINED),
+            Some((slot, _)) => {
+                let v = self.heap.obj(ob).slots.get(slot as usize).copied().unwrap_or(Value::UNDEFINED);
+                // Como lo que devuelve `get_property`: vale hasta la siguiente llamada con codigo.
+                self.keep(v)
+            }
             None => Value::UNDEFINED,
         }
     }
@@ -1186,7 +1190,9 @@ impl Runtime {
     pub fn new_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value {
         let origin = std::any::type_name_of_val(&f);
         let o = self.host_fn_object(name, arity, Rc::new(f), false);
-        if let Some(p) = self.prof.as_mut() {
+        if let Some(p) = self.prof.as_mut()
+            && p.host_origin.len() < crate::perfil::MAX_FUNCS
+        {
             p.host_origin.insert(o.0, origin);
         }
         Value::obj(o)
@@ -1208,7 +1214,7 @@ impl Runtime {
             callee: Value::obj(callee),
         };
         if self.prof.is_some() {
-            self.prof_host_enter(callee);
+            self.prof_host_enter(callee, &f);
         }
         let r = f(self, &info);
         if self.prof.is_some() {
@@ -1581,6 +1587,7 @@ impl Runtime {
     /// este de UTC (sin horario de verano). Por defecto, UTC.
     pub fn set_timezone_offset(&mut self, minutes_east: i32) {
         self.tz_offset_min = minutes_east.clamp(-24 * 60, 24 * 60);
+        self.tz_labels.clear();
     }
     /// Fija la zona horaria local de `Date` como una tabla de cambios de desplazamiento:
     /// desde cada instante UTC (ms desde 1970) rigen esos minutos al este de UTC, hasta el
@@ -1590,12 +1597,14 @@ impl Runtime {
         let mut t: Vec<(i64, i32)> = changes.iter().take(4096).map(|c| (c.0, c.1.clamp(-24 * 60, 24 * 60))).collect();
         t.sort_by_key(|c| c.0);
         self.tz_table = t;
+        self.tz_labels.clear();
     }
     /// Fija el idioma por defecto de `Intl` y de los metodos `toLocale*` (una etiqueta BCP 47,
     /// la que el anfitrion anuncie a las paginas). Si no es valida o no hay datos para ella rige
     /// el idioma incluido mas cercano y, en ultimo termino, `en-US`.
     pub fn set_default_locale(&mut self, tag: &str) {
         self.default_locale = tag.chars().take(64).collect();
+        self.tz_labels.clear();
     }
     /// Manejador para interrumpir la ejecucion desde otro hilo.
     pub fn interrupt_handle(&self) -> InterruptHandle {

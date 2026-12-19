@@ -2,7 +2,7 @@
 //! medios para los `<audio>` y `<video>` de la pagina.
 //!
 //! No inventa nada del medio: duracion, dimensiones y pistas salen de los demultiplexores de
-//! `rsm-media` (`fmp4` para MP4, `webm` para WebM) sobre los bytes reales del recurso, y con
+//! `rsm-media` (`fmp4` para MP4, `webm` para WebM, `mp3` para MPEG audio) sobre los bytes reales del recurso, y con
 //! Media Source Extensions, de lo que la pagina anadio a su `MediaSource` (las muestras y lo que
 //! quita, tal como llegan al reproductor de verdad). Lo simulado es solo decodificar (todo lo
 //! que hay se da por decodificado al instante) y el reloj, que avanza con el reloj simulado de la
@@ -81,7 +81,11 @@ fn probe(bytes: &Vec<u8>) -> Option<Meta> {
     // El `moov` basta; lo que siga (un `mdat` sin `moof`) no hace falta.
     let init = match p.next(None) {
         Ok(Some(fmp4::Item::Init(i))) => i,
-        _ => return None,
+        // Ni WebM ni MP4: MPEG audio (MP3), si lo es.
+        _ => {
+            let m = rsm_media::mp3::probe(bytes)?;
+            return Some(Meta { duration: rsm_media::to_ticks(m.duration), width: 0, height: 0, audio: true, video: false });
+        }
     };
     let video = init.tracks.iter().find_map(|t| match t.codec {
         fmp4::Codec::Avc { width, height, .. } => Some((width, height)),
@@ -148,6 +152,9 @@ impl Player {
 #[derive(Default)]
 pub struct Players {
     players: BTreeMap<u32, Player>,
+    /// Lo pedido desde la ultima apertura, para la vuelta siguiente: un reproductor de verdad no
+    /// contesta en el mismo instante en que se abre (la pagina ve antes `loadstart`).
+    later: Vec<Call>,
 }
 
 impl Players {
@@ -155,7 +162,17 @@ impl Players {
     /// para el motor. `fetch` da los bytes de una URL (y si la respuesta es opaca).
     pub fn pump(&mut self, calls: Vec<Call>, now: Instant, fetch: &mut Fetch<'_>) -> Vec<(u32, MediaUpdate)> {
         let mut out = Vec::new();
-        for c in calls {
+        let mut now_calls = std::mem::take(&mut self.later);
+        let mut calls = calls.into_iter();
+        for c in calls.by_ref() {
+            if matches!(c, Call::Open { .. } | Call::OpenMse { .. }) {
+                self.later.push(c);
+                break;
+            }
+            now_calls.push(c);
+        }
+        self.later.extend(calls);
+        for c in now_calls {
             match c {
                 Call::Open { player, url, cors } => {
                     let mut p = Player { rate: 1.0, ..Player::default() };

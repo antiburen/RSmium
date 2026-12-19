@@ -55,6 +55,8 @@ pub(crate) fn thread_main(init: Init) {
         canvas_noise: init.canvas_noise,
         ..crate::WindowOptions::default()
     };
+    // Las redirecciones del script principal cumplen el `worker-src` de quien lo creo.
+    let worker_lists = crate::csp::policy_lists(&init.csp, crate::csp::WORKER);
     let mut w = match crate::Window::new_worker(Box::new(host), options, child.clone(), init.csp) {
         Ok(w) => w,
         Err(e) => {
@@ -82,7 +84,7 @@ pub(crate) fn thread_main(init: Init) {
     } else {
         let src = match init.source {
             Some(b) => Ok(crate::scripts::decode(&b, None, None)),
-            None => fetch_sync(&child, &init.url, Destination::Script, "same-origin", &credentials, true),
+            None => fetch_sync(&child, &init.url, Destination::Script, ("same-origin", &credentials), true, worker_lists),
         };
         match src {
             Ok(s) => {
@@ -155,6 +157,8 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>) {
                     });
                 }
                 Down::Head(id, head) => w.fetch_response(id, &head),
+                Down::Timing(id, t) => w.resource_timing(id, &t),
+                Down::Body(id, b) => w.body_timing(id, &b),
                 Down::Data(id, data) => w.fetch_data(id, &data),
                 Down::Done(id, ok) => w.fetch_finished(id, ok),
                 Down::Idb(data) => w.idb_message(0, &data),

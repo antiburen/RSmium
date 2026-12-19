@@ -357,46 +357,57 @@ fn rect(r: IRect) -> p::Rect {
     p::Rect::new(r.x, r.y, r.w, r.h)
 }
 
+/// Peticion del motor en los terminos del protocolo.
+fn fetch_request(r: e::FetchRequest) -> FetchRequest {
+    let mut req = FetchRequest::get(
+        &r.url,
+        match r.destination {
+            e::Destination::Style => p::Destination::Style,
+            e::Destination::Image => p::Destination::Image,
+            e::Destination::Font => p::Destination::Font,
+            e::Destination::Script => p::Destination::Script,
+            e::Destination::Empty => p::Destination::Empty,
+        },
+    );
+    req.method = r.method;
+    req.headers = r.headers;
+    req.body = r.body;
+    req.cache = match r.cache {
+        e::CacheMode::Default => p::CacheMode::Default,
+        e::CacheMode::NoStore => p::CacheMode::NoStore,
+        e::CacheMode::Reload => p::CacheMode::Reload,
+        e::CacheMode::NoCache => p::CacheMode::NoCache,
+        e::CacheMode::ForceCache => p::CacheMode::ForceCache,
+        e::CacheMode::OnlyIfCached => p::CacheMode::OnlyIfCached,
+    };
+    req.redirect = match r.redirect {
+        e::RedirectMode::Follow => p::RedirectMode::Follow,
+        e::RedirectMode::Error => p::RedirectMode::Error,
+        e::RedirectMode::Manual => p::RedirectMode::Manual,
+    };
+    req.mode = match r.mode {
+        e::RequestMode::NoCors => p::RequestMode::NoCors,
+        e::RequestMode::Cors => p::RequestMode::Cors,
+        e::RequestMode::SameOrigin => p::RequestMode::SameOrigin,
+    };
+    req.credentials = match r.credentials {
+        e::Credentials::Omit => p::Credentials::Omit,
+        e::Credentials::SameOrigin => p::Credentials::SameOrigin,
+        e::Credentials::Include => p::Credentials::Include,
+    };
+    req.referrer_policy = referrer(r.referrer_policy);
+    req
+}
+
 impl e::Host for Bridge<'_> {
     fn fetch(&mut self, r: e::FetchRequest) -> e::RequestId {
-        let mut req = FetchRequest::get(
-            &r.url,
-            match r.destination {
-                e::Destination::Style => p::Destination::Style,
-                e::Destination::Image => p::Destination::Image,
-                e::Destination::Font => p::Destination::Font,
-                e::Destination::Script => p::Destination::Script,
-                e::Destination::Empty => p::Destination::Empty,
-            },
-        );
-        req.method = r.method;
-        req.headers = r.headers;
-        req.body = r.body;
-        req.cache = match r.cache {
-            e::CacheMode::Default => p::CacheMode::Default,
-            e::CacheMode::NoStore => p::CacheMode::NoStore,
-            e::CacheMode::Reload => p::CacheMode::Reload,
-            e::CacheMode::NoCache => p::CacheMode::NoCache,
-            e::CacheMode::ForceCache => p::CacheMode::ForceCache,
-            e::CacheMode::OnlyIfCached => p::CacheMode::OnlyIfCached,
-        };
-        req.redirect = match r.redirect {
-            e::RedirectMode::Follow => p::RedirectMode::Follow,
-            e::RedirectMode::Error => p::RedirectMode::Error,
-            e::RedirectMode::Manual => p::RedirectMode::Manual,
-        };
-        req.mode = match r.mode {
-            e::RequestMode::NoCors => p::RequestMode::NoCors,
-            e::RequestMode::Cors => p::RequestMode::Cors,
-            e::RequestMode::SameOrigin => p::RequestMode::SameOrigin,
-        };
-        req.credentials = match r.credentials {
-            e::Credentials::Omit => p::Credentials::Omit,
-            e::Credentials::SameOrigin => p::Credentials::SameOrigin,
-            e::Credentials::Include => p::Credentials::Include,
-        };
-        req.referrer_policy = referrer(r.referrer_policy);
-        self.0.fetch(req)
+        self.0.fetch(fetch_request(r))
+    }
+    fn fetch_csp(&mut self, r: e::FetchRequest, csp_src: Vec<Vec<String>>) -> e::RequestId {
+        self.0.fetch(FetchRequest { csp_src, ..fetch_request(r) })
+    }
+    fn fetch_keepalive(&mut self, r: e::FetchRequest, csp_src: Vec<Vec<String>>) {
+        self.0.fetch_keepalive(FetchRequest { csp_src, ..fetch_request(r) });
     }
     fn cancel_fetch(&mut self, id: e::RequestId) {
         self.0.cancel_fetch(id);
@@ -443,6 +454,7 @@ impl e::Host for Bridge<'_> {
             },
             user_gesture: r.user_gesture,
             replace: r.replace,
+            form: r.form,
         });
     }
     fn context_menu(&mut self, m: e::ContextMenu) {
@@ -653,6 +665,7 @@ impl e::Host for Bridge<'_> {
             disposition: p::Disposition::CurrentTab,
             user_gesture: r.user_gesture,
             replace: r.replace,
+            form: r.form,
         };
         self.0.navigate_frame(window.map(window_ref), name, req);
     }
@@ -901,6 +914,29 @@ impl PageEngine for Engine {
         }
         self.environment = env;
     }
+    fn unload_document(&mut self, host: &mut dyn EngineHost) {
+        // Con los servicios aun del documento que se va: sus oyentes ven sus propios datos.
+        self.page.unload_document(&mut Bridge(host));
+        // Sus escrituras (las de los oyentes y las que esperaban turno) salen ya, aun en su
+        // nombre, sin esperar al ritmo: el navegador las acepta del documento recien retirado
+        // hasta un tope. Lo demas que quede se descarta al preparar los servicios del siguiente.
+        let mut s = self.services.borrow_mut();
+        let mut sent = 0;
+        while let Some(m) = s.out.pop_front() {
+            if sent == p::limits::MAX_RETIRED_WRITES {
+                break;
+            }
+            match m {
+                Out::SetCookie(line) => host.set_cookie(&line),
+                Out::Storage(op) => {
+                    host.storage(op);
+                }
+                Out::StorageAccess(_) => continue,
+            }
+            sent += 1;
+        }
+        s.out.clear();
+    }
     fn load_document(&mut self, host: &mut dyn EngineHost, doc: p::DocumentId, response: &p::ResponseHead, _secure_context: bool) {
         self.timing = Some((Instant::now(), false));
         // Lo que quedara del documento anterior ya no se envia en nombre del nuevo.
@@ -996,9 +1032,34 @@ impl PageEngine for Engine {
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: p::RequestId, data: &[u8]) {
         self.page.fetch_data(&mut Bridge(host), id, data);
     }
+    fn resource_timing(&mut self, _host: &mut dyn EngineHost, id: p::RequestId, timing: Option<&p::ResourceTiming>, body: Option<&p::BodyTiming>) {
+        // Decimas de milisegundo a milisegundos; la linea de tiempo los acota a su reloj.
+        if let Some(t) = timing {
+            let marks = t.marks.iter().map(|m| f64::from(*m) / 10.0).collect();
+            let t = rsm_webapi::ResourceTiming {
+                marks,
+                next_hop_protocol: t.next_hop_protocol.clone(),
+                from_cache: t.from_cache,
+                timing_allow_passed: t.timing_allow_passed,
+            };
+            self.page.resource_timing(id, t);
+        }
+        if let Some(b) = body {
+            let b = rsm_webapi::BodyTiming {
+                response_end: f64::from(b.response_end) / 10.0,
+                transfer_size: b.transfer_size,
+                encoded_body_size: b.encoded_body_size,
+                decoded_body_size: b.decoded_body_size,
+            };
+            self.page.body_timing(id, b);
+        }
+    }
     fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: e::WsNotice) {
         self.page.ws_notice(&mut Bridge(host), socket, notice);
         self.after(host);
+    }
+    fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: p::RequestId, blocked: &str) {
+        self.page.fetch_blocked(&mut Bridge(host), id, blocked);
     }
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: p::RequestId, error: Option<p::NetErrorCode>) {
         // La respuesta pudo fijar cookies.
@@ -1048,6 +1109,9 @@ impl PageEngine for Engine {
     }
     fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32) {
         self.page.set_zoom(&mut Bridge(host), zoom);
+    }
+    fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {
+        self.page.set_screen(&mut Bridge(host), screen);
     }
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {
         self.page.set_visible(&mut Bridge(host), visible);

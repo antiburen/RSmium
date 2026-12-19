@@ -38,6 +38,12 @@ pub struct LoopState {
     pub next_timer: u32,
     pub nesting: u32,
     pub frames: Vec<(u32, Rooted)>,
+    /// Instante del fotograma de animacion en curso, mientras corren sus callbacks: la linea de
+    /// tiempo del documento no avanza dentro de un fotograma.
+    pub frame_time: Option<f64>,
+    /// Paso "actualizar animaciones y enviar eventos" de Web Animations: corre al empezar cada
+    /// fotograma, antes de los callbacks de `requestAnimationFrame`.
+    pub anim_hook: Option<Rooted>,
     pub next_frame: u32,
     pub idle: Vec<(u32, Rooted, Option<f64>)>,
     pub next_idle: u32,
@@ -254,15 +260,27 @@ fn cancel_frame(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()> {
     let list = std::mem::take(&mut cx.page.borrow_mut().ev.frames);
-    let t = Value::number(crate::window_api::coarse(now));
+    let ms = crate::window_api::coarse(now);
+    let t = Value::number(ms);
     let g = rt.global_object();
+    cx.page.borrow_mut().ev.frame_time = Some(ms);
+    let hook = cx.page.borrow().ev.anim_hook.as_ref().map(|h| h.get(rt));
+    if let Some(h) = hook {
+        // Un fallo aqui no deja sin fotograma a los demas callbacks.
+        let _ = cx.invoke(rt, h, g, &[t]);
+    }
+    let mut r = Ok(());
     for (id, cb) in list {
         // Un callback cancelado por otro anterior del mismo fotograma no corre.
         let _ = id;
         let f = cb.get(rt);
-        cx.invoke(rt, f, g, &[t])?;
+        if let Err(e) = cx.invoke(rt, f, g, &[t]) {
+            r = Err(e);
+            break;
+        }
     }
-    Ok(())
+    cx.page.borrow_mut().ev.frame_time = None;
+    r
 }
 
 fn request_idle(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -355,7 +373,7 @@ fn port_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
 }
 
 /// Clona un valor con el algoritmo de clonado estructurado.
-pub(crate) fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult {
+pub fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult {
     let f = cx.misc(rt, "clone");
     call_fn(cx, rt, f, &[v, transfer])
 }

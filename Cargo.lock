@@ -72,6 +72,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-css",
  "rsm-dom",
+ "rsm-encoding",
  "rsm-html",
  "rsm-layout",
  "rsm-text",
@@ -125,6 +126,7 @@ dependencies = [
 name = "rsm-host"
 version = "0.1.0"
 dependencies = [
+ "rsm-encoding",
  "rsm-gfx",
  "rsm-gpuproc",
  "rsm-idb",
@@ -154,6 +156,7 @@ name = "rsm-idb"
 version = "0.1.0"
 dependencies = [
  "rsm-codec",
+ "rsm-sys",
 ]
 
 [[package]]
@@ -218,6 +221,7 @@ name = "rsm-net"
 version = "0.1.0"
 dependencies = [
  "rsm-codec",
+ "rsm-net",
  "rsm-sys",
  "rsm-url",
 ]
@@ -299,6 +303,7 @@ dependencies = [
  "rsm-webapi-host",
  "rsm-webapi-idb",
  "rsm-webapi-media",
+ "rsm-webapi-perf",
  "rsm-webapi-wasm",
  "rsm-webapi-webgl",
  "rsm-webgl",
@@ -334,6 +339,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-css",
  "rsm-dom",
+ "rsm-url",
  "rsm-webgl",
 ]
 
@@ -354,6 +360,15 @@ dependencies = [
  "rsm-dom",
  "rsm-js",
  "rsm-media",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-perf"
+version = "0.1.0"
+dependencies = [
+ "rsm-js",
  "rsm-webapi-core",
  "rsm-webapi-host",
 ]

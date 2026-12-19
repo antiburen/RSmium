@@ -7,12 +7,25 @@
   'use strict';
   const g = globalThis, H = g.RsmAnimHost;
   delete g.RsmAnimHost;
-  const hostSet = H.set, apply = Reflect.apply, TE = TypeError, P = Promise, DE = g.DOMException;
+  const hostSet = H.set, hostFrame = H.frameTime, apply = Reflect.apply, TE = TypeError, P = Promise, DE = g.DOMException;
   // Los globales de la ventana aun no existen al cargar esto: se toman al usarlos por primera vez.
   const W = {};
   const win = k => W[k] || (W[k] = g[k]);
   const perfNow = g.Performance.prototype.now;
-  const now = () => apply(perfNow, win('performance'), []);
+  // Tiempo de la linea de tiempo del documento: el del fotograma de animacion en curso y, fuera
+  // de el, uno fijo hasta el siguiente punto de microtareas. Leido en directo, dos lecturas del
+  // mismo script podian caer en saltos distintos del reloj (0,1 ms) y las comparaciones exactas
+  // de los tiempos de inicio y actual salian unas veces si y otras no.
+  let held = null;
+  const now = () => {
+    const f = apply(hostFrame, H, []);
+    if (f !== null) return f;
+    if (held === null) {
+      held = apply(perfNow, win('performance'), []);
+      qM(() => { held = null; });
+    }
+    return held;
+  };
   const sT = (f, ms) => apply(win('setTimeout'), g, [f, ms]), cT = id => apply(win('clearTimeout'), g, [id]), qM = f => apply(win('queueMicrotask'), g, [f]);
   const def = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: false });
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -213,7 +226,20 @@
   let seq = 0;
   const st = o => { const s = A.get(o); if (!s) throw new TE('Illegal invocation'); return s; };
   const effEnd = s => s.effect ? endTime(E.get(s.effect).timing) : 0;
-  const currentTime = s => s.hold !== null ? s.hold : s.start === null ? null : (now() - s.start) * s.rate;
+  // Tiempo de inicio que da el tiempo actual `v` ahora. Mientras el reloj no avance se devuelve
+  // `v` tal cual: restar y volver a sumar el reloj perdia el ultimo bit y una lectura exacta justo
+  // despues de fijarlo fallaba segun el valor del reloj.
+  const startFor = (s, v) => {
+    const t = now();
+    s.start = t - v / s.rate;
+    s.exact = { at: t, start: s.start, rate: s.rate, v };
+  };
+  const runTime = s => {
+    const x = s.exact, t = now();
+    if (x && x.at === t && x.start === s.start && x.rate === s.rate) return x.v;
+    return (t - s.start) * s.rate;
+  };
+  const currentTime = s => (s.hold !== null ? s.hold : s.start === null ? null : runTime(s));
   const playState = s => {
     const ct = currentTime(s);
     if (ct === null) return 'idle';
@@ -221,10 +247,19 @@
     if ((s.rate > 0 && ct >= effEnd(s)) || (s.rate < 0 && ct <= 0)) return 'finished';
     return 'running';
   };
-  const later = f => sT(f, 0);
+  // Los eventos esperan al paso "actualizar animaciones y enviar eventos" del siguiente
+  // fotograma, que corre antes que los `requestAnimationFrame` (antes iban en un temporizador y,
+  // segun quien llegara antes, salian antes o despues del fotograma).
+  const pending = [];
+  const raf = f => apply(win('requestAnimationFrame'), g, [f]);
+  const noop = () => {};
+  apply(H.onFrame, H, [() => {
+    const list = pending.splice(0);
+    for (const [s, ev] of list) s.self.dispatchEvent(ev);
+  }]);
   const fire = (s, type) => {
     const ev = new AnimationPlaybackEvent(type, { currentTime: currentTime(s), timelineTime: now() });
-    later(() => s.self.dispatchEvent(ev));
+    if (pending.push([s, ev]) === 1) raf(noop);
   };
   // Los que ya acabaron y rellenan, si otro posterior del mismo elemento tapa todas sus propiedades.
   const replaced = s => {
@@ -249,10 +284,10 @@
     cT(s.timer);
     s.timer = 0;
     if (s.start !== null && !s.paused) {
-      const ct = s.hold !== null && seek ? s.hold : (s.start === null ? s.hold : (now() - s.start) * s.rate), end = effEnd(s);
+      const ct = s.hold !== null && seek ? s.hold : s.start === null ? s.hold : runTime(s), end = effEnd(s);
       if (s.rate > 0 && ct >= end) s.hold = seek ? ct : end;
       else if (s.rate < 0 && ct <= 0) s.hold = seek ? ct : 0;
-      else if (s.rate !== 0) { if (seek && s.hold !== null) s.start = now() - s.hold / s.rate; s.hold = null; }
+      else if (s.rate !== 0) { if (seek && s.hold !== null) startFor(s, s.hold); s.hold = null; }
     }
     const state = playState(s);
     if (state === 'finished') {
@@ -295,7 +330,7 @@
   };
   const setCurrent = (s, v) => {
     if (s.paused || s.start === null || s.rate === 0) { s.hold = v; if (s.start === null) s.paused = true; }
-    else { s.start = now() - v / s.rate; s.hold = null; }
+    else { startFor(s, v); s.hold = null; }
   };
   class Animation extends g.EventTarget {
     constructor(effect, tl) {
@@ -364,7 +399,7 @@
       } else if (s.rate === 0 && ct === null) at = 0;
       const t = at === null ? ct : at;
       s.paused = false;
-      if (s.rate !== 0) { s.start = now() - t / s.rate; s.hold = null; }
+      if (s.rate !== 0) { startFor(s, t); s.hold = null; }
       else { s.start = now(); s.hold = t; }
       track(this);
       update(s, at !== null);
@@ -404,7 +439,7 @@
       if (s.rate === 0 || (s.rate > 0 && end === Infinity)) throw new DE("Failed to execute 'finish' on 'Animation': Cannot finish Animation with a playbackRate of 0 or an infinite target effect end.", 'InvalidStateError');
       const limit = s.rate > 0 ? end : 0;
       s.paused = false;
-      s.start = now() - limit / s.rate;
+      startFor(s, limit);
       s.hold = limit;
       track(this);
       update(s, true);

@@ -403,6 +403,35 @@ fn redirects_follow_fetch_rules() {
     assert!(matches!(c.fetch(er).collect(), Err(NetError::RedirectNotAllowed)));
 }
 
+/// `redirect_check` decide antes de conectar con el destino de cada salto: el destino negado no
+/// recibe ni una conexion; uno permitido, si.
+#[test]
+fn redirect_check_runs_before_connecting() {
+    let target = serve(|s, _, _| respond(s, "200 OK", &[], b"destino"));
+    let to = target.url("/dato");
+    let srv = serve(move |s, _, _| respond(s, "302 Found", &[("Location", to.as_str())], b""));
+    let c = http_client();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let deny = |allow: bool, seen: Arc<Mutex<Vec<String>>>| {
+        RedirectCheck(Arc::new(move |u: &Url| {
+            seen.lock().unwrap().push(u.as_str().to_string());
+            allow
+        }))
+    };
+    let mut r = Request::get(srv.url("/r"));
+    r.redirect_check = Some(deny(false, seen.clone()));
+    let e = c.fetch(r).collect().unwrap_err();
+    assert!(matches!(e, NetError::Blocked(BlockReason::Csp)), "{e:?}");
+    assert_eq!(*seen.lock().unwrap(), [target.url("/dato").as_str()]);
+    assert_eq!(target.conns.load(Ordering::SeqCst), 0, "el destino negado recibio una conexion");
+    assert_eq!(target.count(), 0);
+    let mut r = Request::get(srv.url("/r"));
+    r.redirect_check = Some(deny(true, seen.clone()));
+    let (_, body, _) = c.fetch(r).collect().unwrap();
+    assert_eq!(body, b"destino");
+    assert_eq!(target.count(), 1);
+}
+
 #[test]
 fn cookies_roundtrip_and_third_party_block() {
     let srv = serve(|s, req, _| {
@@ -476,6 +505,43 @@ fn local_network_protection() {
     // Autorizacion del integrador.
     c.allow_local_network(&doc.origin());
     assert!(c.fetch(r).collect().is_ok());
+}
+
+/// Regresion: el espacio de direcciones de un documento no se pierde. Una pagina publica que se
+/// carga de la cache sigue siendo publica (antes pasaba a local y alcanzaba la red local: CSRF
+/// contra el router), y `data:` hereda el de quien lo crea (publico si nadie).
+#[test]
+fn cached_and_inherited_documents_keep_their_address_space() {
+    let public = serve(|s, _, _| respond(s, "200 OK", &[("Content-Type", "text/html"), ("Cache-Control", "max-age=600")], b"<p>publica"));
+    rsm_net::test_public_port(public.addr.port());
+    let router = serve(|s, _, _| respond(s, "200 OK", &[], b"router"));
+    let c = http_client();
+    let page = public.url("/");
+    let (first, _, _) = c.fetch(Request::navigate(page.clone())).collect().unwrap();
+    assert!(!first.from_cache);
+    assert_eq!(first.address_space, AddressSpace::Public);
+    let (cached, _, _) = c.fetch(Request::navigate(page.clone())).collect().unwrap();
+    assert!(cached.from_cache, "segunda carga de la cache");
+    assert_eq!(cached.address_space, AddressSpace::Public);
+    // Lo que esa pagina pide a la red local no sale (POST sin CORS incluido).
+    let mut post = Request::subresource(router.url("/"), &page, Destination::Empty, Site::from_url(&page));
+    post.method = Method::Post;
+    post.body = Body::from(b"x".to_vec());
+    post.initiator_address_space = cached.address_space;
+    let e = c.fetch(post).collect().unwrap_err();
+    assert!(matches!(e, NetError::Blocked(BlockReason::LocalNetwork)), "{e:?}");
+    assert_eq!(router.count(), 0, "no sale ni una peticion");
+    // `data:` y `about:blank`: el de quien los crea.
+    let data = Url::parse("data:text/html,x").unwrap();
+    let blank = Url::parse("about:blank").unwrap();
+    for (url, creator) in [(data.clone(), AddressSpace::Public), (blank, AddressSpace::Public), (data.clone(), AddressSpace::Local)] {
+        let mut r = Request::navigate(url);
+        r.initiator = Some(page.origin());
+        r.initiator_address_space = creator;
+        assert_eq!(c.fetch(r).collect().unwrap().0.address_space, creator);
+    }
+    // Sin nadie que lo cree (escrito por el usuario): publico, nunca local.
+    assert_eq!(c.fetch(Request::navigate(data)).collect().unwrap().0.address_space, AddressSpace::Public);
 }
 
 #[test]
@@ -668,4 +734,188 @@ fn many_parallel_requests_bounded() {
         assert_eq!(f.collect().unwrap().1, b"p");
     }
     assert!(srv.conns.load(Ordering::SeqCst) <= 6, "maximo 6 conexiones por host");
+}
+
+/// Conexiones de un servidor de prueba que el cliente aun no ha cerrado: las cerradas leen 0 (o
+/// fallan) sin esperar.
+fn still_open(conns: &Mutex<Vec<TcpStream>>) -> usize {
+    let mut g = conns.lock().unwrap();
+    g.retain(|o| {
+        let _ = o.set_nonblocking(true);
+        let mut b = [0u8; 1];
+        let alive = match o.peek(&mut b) {
+            Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+            Ok(n) => n > 0,
+        };
+        let _ = o.set_nonblocking(false);
+        alive
+    });
+    g.len()
+}
+
+/// Espera a `what` (el plazo solo es un tope contra cuelgues de la prueba).
+fn wait_for(what: &mut dyn FnMut() -> bool, msg: &str) {
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !what() {
+        assert!(std::time::Instant::now() < end, "{msg}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// El tope de conexiones por host (6) se cumple con navegaciones que acaban en descargas largas
+/// y con peticiones de documentos del mismo sitio, tambien tras muchas cancelaciones (antes o
+/// despues de la cabecera): las canceladas se cierran todas, y despues el servidor nunca tiene
+/// mas de 6 abiertas a la vez. Se cuentan las conexiones que el cliente no ha cerrado, no los
+/// hilos del servidor (que tardan en enterarse del cierre y darian mas).
+#[test]
+fn per_host_limit_with_long_downloads_and_cancellations() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let conns = Arc::new(Mutex::new(Vec::<TcpStream>::new()));
+    let c2 = conns.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            c2.lock().unwrap().push(s.try_clone().unwrap());
+            std::thread::spawn(move || {
+                if read_req(&mut s).is_some() {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=x.bin\r\nContent-Length: 100000000\r\n\r\n");
+                    // Cuerpo lento hasta que el cliente cierre.
+                    let chunk = [b'a'; 1024];
+                    while s.write_all(&chunk).is_ok() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            });
+        }
+    });
+    let c = Client::new(Config { response_timeout: Duration::from_secs(5), max_workers: 64, ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let doc = Url::parse(&format!("http://{addr}/")).unwrap();
+    let fetch = |i: usize| {
+        let url = Url::parse(&format!("http://{addr}/d{i}")).unwrap();
+        if i % 3 == 2 { c.fetch(Request::subresource(url, &doc, Destination::Image, Site::from_url(&doc))) } else { c.fetch(Request::navigate(url)) }
+    };
+    let head = |f: &mut Fetch| {
+        while let Some(ev) = f.recv() {
+            if matches!(ev, Event::Head(_)) {
+                return;
+            }
+        }
+    };
+    // Cancelaciones: tras la cabecera (la siguiente navegacion la sustituye) y enseguida.
+    for i in 0..30 {
+        let mut f = fetch(i);
+        head(&mut f);
+        f.canceller().cancel();
+        drop(f);
+    }
+    for i in 30..60 {
+        let f = fetch(i);
+        f.canceller().cancel();
+        drop(f);
+    }
+    wait_for(&mut || still_open(&conns) == 0, "las canceladas se cierran");
+    // Muchas a la vez que se quedan descargando: 6 conexiones y las demas esperan.
+    let mut held: Vec<(Fetch, bool)> = (60..85).map(|i| (fetch(i), false)).collect();
+    let heads = |held: &mut Vec<(Fetch, bool)>| {
+        for (f, got) in held.iter_mut() {
+            while let Some(ev) = f.try_recv() {
+                *got |= matches!(ev, Event::Head(_));
+            }
+        }
+        held.iter().filter(|h| h.1).count()
+    };
+    wait_for(&mut || heads(&mut held) >= 6, "6 descargas empiezan");
+    // Si el tope no se aplicara, mas conexiones llegarian en este rato.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(heads(&mut held), 6, "solo 6 empiezan");
+    assert_eq!(still_open(&conns), 6, "6 conexiones abiertas");
+    // Se sueltan las que descargaban: entran otras 6, y siguen siendo 6.
+    held.retain(|h| !h.1);
+    wait_for(&mut || heads(&mut held) >= 6, "entran las que esperaban");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(heads(&mut held), 6, "otra vez 6");
+    assert_eq!(still_open(&conns), 6, "6 conexiones abiertas");
+}
+
+/// Cabecera y fin (tiempos y tamanos) de una peticion.
+fn timed(c: &Client, r: Request) -> (ResponseHead, BodyTiming) {
+    let mut f = c.fetch(r);
+    let mut head = None;
+    while let Some(ev) = f.recv() {
+        match ev {
+            Event::Head(h) => head = Some(*h),
+            Event::Done { timing, .. } => return (head.unwrap(), timing),
+            Event::Error(e) => panic!("{e:?}"),
+            _ => {}
+        }
+    }
+    panic!("sin fin")
+}
+
+/// Resource Timing desde la red: tiempos en orden y tamanos del estandar en el mismo origen;
+/// de otro origen, solo con `Timing-Allow-Origin` (tambien en cada salto de una redireccion); si
+/// no, opacos y con los tamanos a 0. La cache da `transferSize` 0.
+#[test]
+fn resource_timing_and_timing_allow_origin() {
+    let srv = serve(|s, req, _| {
+        let line = req.line().to_string();
+        if line.contains("/redir-sin-tao") {
+            return respond(s, "302 Found", &[("Location", "/tao")], b"");
+        }
+        if line.contains("/redir-tao") {
+            return respond(s, "302 Found", &[("Location", "/tao"), ("Timing-Allow-Origin", "*")], b"");
+        }
+        let gz = rsm_codec::deflate::gzip_compress(&b"comprimido ".repeat(1000));
+        let mut h = vec![("Content-Encoding", "gzip"), ("Cache-Control", "max-age=600")];
+        if line.contains("/tao") {
+            h.push(("Timing-Allow-Origin", "https://otro.example, https://pagina.example"));
+        }
+        respond(s, "200 OK", &h, &gz)
+    });
+    let c = http_client();
+    let same = srv.url("/");
+    let req = |path: &str, initiator: &Url| {
+        let mut r = Request::subresource(srv.url(path), initiator, Destination::Script, Site::from_url(initiator));
+        r.initiator_address_space = AddressSpace::Local;
+        r.cache = CacheMode::NoStore;
+        r
+    };
+    let gz_len = rsm_codec::deflate::gzip_compress(&b"comprimido ".repeat(1000)).len() as u64;
+    // Mismo origen.
+    let (h, b) = timed(&c, req("/a", &same));
+    assert!(h.timing.timing_allow_passed);
+    assert_eq!(h.timing.next_hop_protocol, "http/1.1");
+    let m = h.timing.marks();
+    let seq = [m[2], m[3], m[4], m[5], m[6], m[8], m[10]];
+    assert!(seq.windows(2).all(|w| w[0] <= w[1]), "{m:?}");
+    assert!(b.response_end >= h.timing.response_start);
+    assert_eq!((b.encoded_body_size, b.decoded_body_size, b.transfer_size), (gz_len, 11_000, gz_len + 300));
+    // Otro origen sin TAO: opaco; con TAO (en una lista): detalle.
+    let other = Url::parse("https://pagina.example/").unwrap();
+    let (h, b) = timed(&c, req("/a", &other));
+    assert!(!h.timing.timing_allow_passed);
+    assert_eq!(h.timing.marks(), [0; rsm_net::timing::MARKS]);
+    assert_eq!(h.timing.next_hop_protocol, "");
+    assert_eq!((b.encoded_body_size, b.decoded_body_size, b.transfer_size), (0, 0, 0));
+    let (h, _) = timed(&c, req("/tao", &other));
+    assert!(h.timing.timing_allow_passed);
+    // La respuesta opaca (sin CORS) no mide su cuerpo aunque pase TAO.
+    let (_, b) = timed(&c, req("/tao", &other));
+    assert_eq!(b.encoded_body_size, 0);
+    // Una redireccion sin TAO lo estropea para siempre; con TAO en todos los saltos, no.
+    let (h, _) = timed(&c, req("/redir-sin-tao", &other));
+    assert!(!h.timing.timing_allow_passed);
+    let (h, _) = timed(&c, req("/redir-tao", &other));
+    assert!(h.timing.timing_allow_passed);
+    assert!(h.timing.redirect_start <= h.timing.redirect_end && h.timing.redirect_end <= h.timing.fetch_start && h.timing.redirect_end > 0);
+    // De la cache: sin transferencia.
+    let mut cached = Request::get(srv.url("/cache"));
+    cached.cache = CacheMode::Default;
+    let _ = timed(&c, cached.clone());
+    let (h, b) = timed(&c, cached);
+    assert!(h.timing.from_cache && h.from_cache);
+    assert_eq!(b.transfer_size, 0);
+    assert_eq!(b.decoded_body_size, 11_000);
 }

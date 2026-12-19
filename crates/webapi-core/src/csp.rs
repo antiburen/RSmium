@@ -1,216 +1,133 @@
-//! Content Security Policy basica para scripts: `script-src`
-//! (`script-src-elem`, `script-src-attr`, `default-src`), `'self'`, `'none'`,
-//! esquemas, hosts con comodin, `'unsafe-inline'`, `'unsafe-hashes'`,
-//! `'unsafe-eval'` (solo para temporizadores con cadena), `'strict-dynamic'`,
-//! nonces y hashes, y `worker-src` (con `child-src` de respaldo) para los workers.
-//! Solo sirve para negar: el navegador aplica el resto.
+//! Lo de la Content Security Policy que toca la ventana: comprobar lo que pide la pagina con sus
+//! politicas y avisar de lo que niegan (consola y `securitypolicyviolation`). Las de solo aviso
+//! (`Content-Security-Policy-Report-Only`) avisan y nunca bloquean. Las politicas y su
+//! comparacion estan en `rsm-webapi-host` (`csp.rs`).
 
-use crate::host::{DigestAlgorithm, Host};
+use crate::cx::Cx;
 use rsm_url::Url;
+pub use rsm_webapi_host::csp::{Disposition, Kind, Policy};
 
-#[derive(Clone, Debug, Default)]
-pub struct Policy {
-    directives: Vec<(String, Vec<String>)>,
+pub use rsm_webapi_host::csp::{CONNECT, SCRIPT, WORKER};
+
+/// Comprueba algo con las politicas de la pagina (`ok` dice si una politica lo admite) y avisa
+/// de cada una que lo niega. `directive`: la que se nombra en el aviso; `blocked`: lo negado
+/// (`blockedURI`). Devuelve si se permite: solo bloquean las politicas que no son de solo aviso.
+pub(crate) fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool {
+    let policies = cx.page.borrow().scripts.policies.clone();
+    let verdict = rsm_webapi_host::csp::evaluate(&policies, ok);
+    for p in &verdict.violated {
+        report(cx, directive, blocked.to_string(), p);
+    }
+    verdict.allowed
 }
 
-/// Tipo de comprobacion.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Element,
-    Attribute,
-    /// `eval`, temporizadores con cadena y WebAssembly: `script-src` y `default-src` (no `script-src-elem`).
-    Eval,
+/// Fuentes de la directiva `names` de las politicas que bloquean, para que el integrador
+/// compruebe cada redireccion de una peticion (ver [`crate::host::FetchRequest::csp_src`]).
+pub(crate) fn source_lists(cx: &Cx, names: &[&str]) -> Vec<Vec<String>> {
+    rsm_webapi_host::csp::enforced_lists(&cx.page.borrow().scripts.policies, |p| p.effective(names))
 }
 
-impl Policy {
-    /// Analiza el valor de una cabecera `Content-Security-Policy` (o `<meta>`).
-    pub fn parse(header: &str) -> Policy {
-        let mut directives = Vec::new();
-        for part in header.split(';') {
-            let mut tokens = part.split_ascii_whitespace();
-            let Some(name) = tokens.next() else { continue };
-            let name = name.to_ascii_lowercase();
-            if directives.iter().any(|(n, _): &(String, Vec<String>)| *n == name) {
-                continue;
-            }
-            directives.push((name, tokens.map(str::to_string).collect()));
-        }
-        Policy { directives }
-    }
-
-    fn list(&self, kind: Kind) -> Option<&[String]> {
-        let order: &[&str] = match kind {
-            Kind::Element => &["script-src-elem", "script-src", "default-src"],
-            Kind::Attribute => &["script-src-attr", "script-src", "default-src"],
-            Kind::Eval => &["script-src", "default-src"],
-        };
-        order.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice()))
-    }
-    fn has(list: &[String], kw: &str) -> bool {
-        list.iter().any(|s| s.eq_ignore_ascii_case(kw))
-    }
-
-    /// `eval` y temporizadores con cadena.
-    pub(crate) fn allows_eval(&self) -> bool {
-        match self.list(Kind::Eval) {
-            Some(l) => Self::has(l, "'unsafe-eval'"),
-            None => true,
-        }
-    }
-
-    /// Compilar WebAssembly: `'wasm-unsafe-eval'` o `'unsafe-eval'`.
-    pub(crate) fn allows_wasm(&self) -> bool {
-        match self.list(Kind::Eval) {
-            Some(l) => Self::has(l, "'unsafe-eval'") || Self::has(l, "'wasm-unsafe-eval'"),
-            None => true,
-        }
-    }
-
-    fn nonce_ok(list: &[String], nonce: &str) -> bool {
-        !nonce.is_empty() && list.iter().any(|s| s.strip_prefix("'nonce-").and_then(|x| x.strip_suffix('\'')) == Some(nonce))
-    }
-    fn hash_ok(list: &[String], source: &str, host: &mut dyn Host) -> bool {
-        for s in list {
-            let Some(inner) = s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) else { continue };
-            let (alg, want) = match inner.split_once('-') {
-                Some(("sha256", v)) => (DigestAlgorithm::Sha256, v),
-                Some(("sha384", v)) => (DigestAlgorithm::Sha384, v),
-                Some(("sha512", v)) => (DigestAlgorithm::Sha512, v),
-                _ => continue,
-            };
-            if let Some(h) = host.digest(alg, source.as_bytes()) {
-                let got = crate::window_api::base64_encode(&h);
-                let norm = |x: &str| x.replace('-', "+").replace('_', "/").trim_end_matches('=').to_string();
-                if norm(&got) == norm(want) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-    fn has_nonce_or_hash(list: &[String]) -> bool {
-        list.iter().any(|s| {
-            let l = s.to_ascii_lowercase();
-            l.starts_with("'nonce-") || l.starts_with("'sha256-") || l.starts_with("'sha384-") || l.starts_with("'sha512-")
-        })
-    }
-
-    /// Script en linea (`<script>` sin `src`) o manejador `on*`.
-    pub(crate) fn allows_inline(&self, kind: Kind, nonce: &str, source: &str, host: &mut dyn Host) -> bool {
-        let Some(list) = self.list(kind) else { return true };
-        if kind == Kind::Element && Self::nonce_ok(list, nonce) {
-            return true;
-        }
-        if (kind == Kind::Element || Self::has(list, "'unsafe-hashes'")) && Self::hash_ok(list, source, host) {
-            return true;
-        }
-        // Con nonce, hash o strict-dynamic, 'unsafe-inline' se ignora.
-        Self::has(list, "'unsafe-inline'") && !Self::has_nonce_or_hash(list) && !Self::has(list, "'strict-dynamic'")
-    }
-
-    /// Script de un worker: `worker-src`, con `child-src`, `script-src` y `default-src` de respaldo.
-    /// Las URL `blob:` y `data:` solo pasan si la lista nombra su esquema.
-    pub(crate) fn allows_worker(&self, url: &Url, doc: &Url) -> bool {
-        let order = ["worker-src", "child-src", "script-src", "default-src"];
-        let Some(list) = order.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice())) else { return true };
-        if matches!(url.scheme(), "blob" | "data") {
-            let want = format!("{}:", url.scheme());
-            return list.iter().any(|s| s.eq_ignore_ascii_case(&want));
-        }
-        list.iter().any(|s| source_matches(s, url, doc))
-    }
-
-    /// Conexiones de red de la pagina (`WebSocket`): `connect-src`, con `default-src` de respaldo.
-    /// `ws:` equivale a `http:` y `wss:` a `https:` al comparar con las fuentes.
-    pub(crate) fn allows_connect(&self, url: &Url, doc: &Url) -> bool {
-        let order = ["connect-src", "default-src"];
-        let Some(list) = order.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice())) else { return true };
-        let mut web = url.clone();
-        let _ = web.set_scheme(match url.scheme() {
-            "ws" => "http",
-            "wss" => "https",
-            s => s,
-        });
-        list.iter().any(|s| source_matches(s, url, doc) || source_matches(s, &web, doc))
-    }
-
-    /// Script externo.
-    pub(crate) fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool {
-        let Some(list) = self.list(Kind::Element) else { return true };
-        if Self::nonce_ok(list, nonce) {
-            return true;
-        }
-        if Self::has(list, "'strict-dynamic'") {
-            return !parser_inserted;
-        }
-        list.iter().any(|s| source_matches(s, url, doc))
-    }
+/// Como [`source_lists`] con unas politicas sueltas (las que hereda un worker).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn policy_lists(policies: &[Policy], names: &[&str]) -> Vec<Vec<String>> {
+    rsm_webapi_host::csp::enforced_lists(policies, |p| p.effective(names))
 }
 
-fn source_matches(src: &str, url: &Url, doc: &Url) -> bool {
-    let s = src.to_ascii_lowercase();
-    if s == "'none'" {
-        return false;
-    }
-    if s == "'self'" {
-        let o = url.origin();
-        let d = doc.origin();
-        return o.same_origin(&d) || (d.scheme() == Some("http") && url.scheme() == "https" && url.host_str() == doc.host_str());
-    }
-    if s.starts_with('\'') {
-        return false;
-    }
-    if s == "*" {
-        return matches!(url.scheme(), "http" | "https" | "ws" | "wss") || url.scheme() == doc.scheme();
-    }
-    if let Some(scheme) = s.strip_suffix(':')
-        && !scheme.contains('/')
-    {
-        return url.scheme() == scheme || (scheme == "http" && url.scheme() == "https") || (scheme == "ws" && url.scheme() == "wss");
-    }
-    // host-source: [esquema://]host[:puerto][/ruta]
-    let (scheme, rest) = match s.split_once("://") {
-        Some((a, b)) => (Some(a), b),
-        None => (None, s.as_str()),
+/// `script-src` de un script externo con `nonce`, para sus redirecciones (las politicas que lo
+/// admiten por su nonce o con `'strict-dynamic'` no lo juzgan por la URL).
+pub(crate) fn script_lists(cx: &Cx, nonce: &str) -> Vec<Vec<String>> {
+    rsm_webapi_host::csp::enforced_lists(&cx.page.borrow().scripts.policies, |p| p.script_url_list(nonce))
+}
+
+/// `connect-src` para las redirecciones de una peticion.
+pub(crate) fn connect_lists(cx: &Cx) -> Vec<Vec<String>> {
+    source_lists(cx, CONNECT)
+}
+
+/// Comprueba `url` con `connect-src` (`fetch`, XHR, `EventSource`, `sendBeacon`, `WebSocket`,
+/// tambien en los workers, que heredan las politicas): si la niega, lo avisa y devuelve `false`.
+pub(crate) fn check_connect(cx: &Cx, url: &Url) -> bool {
+    let doc = crate::page::policy_url(cx);
+    check(cx, "connect-src", url.as_str(), |p| p.allows_connect(url, &doc))
+}
+
+/// Como [`check_connect`] para el destino de una redireccion desde `requested`: si cambia de
+/// origen, el aviso solo lleva el origen del destino (`blockedURI`), como el estandar.
+pub(crate) fn check_redirect(cx: &Cx, url: &Url, requested: &str) -> bool {
+    let doc = crate::page::policy_url(cx);
+    let same = Url::parse(requested).is_ok_and(|r| r.origin().same_origin(&url.origin()));
+    let blocked = if same { url.as_str().to_string() } else { url.origin().serialize() };
+    check(cx, "connect-src", &blocked, |p| p.allows_connect(url, &doc))
+}
+
+/// La URL final de un script externo (o modulo) redirigido cumple `script-src` con el nonce de
+/// su elemento: las politicas que lo admiten por nonce o con `'strict-dynamic'` no miran la URL;
+/// las demas la comparan sin camino, como tras cualquier redireccion. Si no, avisa (con el
+/// origen del destino) y devuelve `false`.
+pub(crate) fn check_script_redirect(cx: &Cx, url: &str, nonce: &str) -> bool {
+    let Ok(u) = Url::parse(url) else { return true };
+    let doc = crate::page::policy_url(cx);
+    check(cx, "script-src-elem", &u.origin().serialize(), |p| {
+        p.script_url_list(nonce).is_none_or(|l| rsm_webapi_host::csp::redirect_allowed(&[l.to_vec()], &u, &doc))
+    })
+}
+
+/// Aviso de una redireccion que el integrador no siguio por `connect-src`. `blocked` llega del
+/// navegador y solo puede ser un origen: si trae mas (camino, consulta), se queda en su origen.
+pub(crate) fn report_redirect_blocked(cx: &Cx, blocked: &str) {
+    report_blocked_as(cx, blocked, "connect-src", CONNECT);
+}
+
+/// Como [`report_redirect_blocked`] con otra directiva (`names`, la efectiva y sus respaldos).
+pub(crate) fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str, names: &[&str]) {
+    let origin = match Url::parse(blocked) {
+        Ok(u) if matches!(u.scheme(), "http" | "https" | "ws" | "wss") => u.origin().serialize(),
+        _ => return,
     };
-    if let Some(sc) = scheme {
-        if !(url.scheme() == sc || (sc == "http" && url.scheme() == "https")) {
-            return false;
-        }
-    } else if !(url.scheme() == doc.scheme() || (doc.scheme() == "http" && url.scheme() == "https")) {
-        return false;
-    }
-    let (hostport, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], Some(&rest[i..])),
-        None => (rest, None),
-    };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && !h.ends_with(']') || p.chars().all(|c| c.is_ascii_digit() || c == '*') => (h, Some(p)),
-        _ => (hostport, None),
-    };
-    let uh = url.host_str().unwrap_or("").to_ascii_lowercase();
-    let host_ok = if let Some(suffix) = host.strip_prefix("*.") { uh.ends_with(&format!(".{suffix}")) } else { uh == host };
-    if !host_ok {
-        return false;
-    }
-    match port {
-        Some("*") => {}
-        Some(p) => {
-            if url.port_or_default().map(|x| x.to_string()).as_deref() != Some(p) {
-                return false;
-            }
-        }
-        None => {
-            let default_ok = url.port().is_none() || (url.scheme() == "https" && url.port() == Some(443));
-            if !default_ok {
-                return false;
-            }
-        }
-    }
-    if let Some(p) = path.filter(|p| *p != "/") {
-        let up = url.path();
-        if p.ends_with('/') { up.starts_with(p) } else { up == p }
+    let Ok(url) = Url::parse(&origin) else { return };
+    let policies = cx.page.borrow().scripts.policies.clone();
+    let p = rsm_webapi_host::csp::blocking_policy(&policies, names, &url, &crate::page::policy_url(cx));
+    report(cx, directive, origin, &p.cloned().unwrap_or_default());
+}
+
+/// Aviso de lo que niega una politica: en la consola y, en una tarea, el evento
+/// `securitypolicyviolation` en el documento (o en el global de un worker).
+pub(crate) fn report(cx: &Cx, directive: &'static str, blocked: String, policy: &Policy) {
+    report_raw(cx, directive.to_string(), blocked, policy.text().to_string(), policy.disposition() == Disposition::Report);
+}
+
+/// Como [`report`], con los datos sueltos (lo que comprueba el motor con sus propias copias de
+/// las politicas).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool) {
+    cx.console(crate::host::ConsoleLevel::Error, &rsm_webapi_host::csp::violation_message(&directive, &blocked, report_only));
+    crate::eventloop::queue_task(cx, Box::new(move |cx, rt| fire_violation(cx, rt, &directive, &blocked, &original, report_only)));
+}
+
+/// `SecurityPolicyViolationEvent` (que sube y atraviesa sombras) en el documento o, en un worker,
+/// en su global.
+fn fire_violation(cx: &Cx, rt: &mut rsm_js::Runtime, directive: &str, blocked: &str, original: &str, report_only: bool) -> crate::cx::Res<()> {
+    use crate::events::{Tgt, dispatch, new_event, with_event};
+    let doc_url = cx.page.borrow().url.as_str().to_string();
+    let (ev, d) = new_event(cx, rt, "SecurityPolicyViolationEvent", "securitypolicyviolation", true, false)?;
+    with_event(cx, d, |e| {
+        e.trusted = true;
+        e.composed = true;
+        let s = |v: &str| Some(std::rc::Rc::<str>::from(v));
+        e.set_str("documentURI", s(&doc_url));
+        e.set_str("blockedURI", s(blocked));
+        e.set_str("violatedDirective", s(directive));
+        e.set_str("effectiveDirective", s(directive));
+        e.set_str("originalPolicy", s(original));
+        e.set_str("disposition", s(if report_only { "report" } else { "enforce" }));
+        e.set_num("statusCode", 200.0);
+    });
+    let (target, tv) = if crate::worker::is_worker(cx) {
+        (Tgt::Window, rt.global_object())
     } else {
-        true
-    }
+        let root = cx.doc().root();
+        (Tgt::Node(root), cx.wrap(rt, root)?)
+    };
+    dispatch(cx, rt, target, tv, ev, d)?;
+    Ok(())
 }

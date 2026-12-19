@@ -153,7 +153,7 @@ pub(crate) fn maybe_replaced(e: &Element) -> bool {
         Namespace::MathMl => false,
         Namespace::Html => match &*e.name.as_str() {
             "input" => button_label(e).is_none(),
-            n => matches!(n, "img" | "video" | "audio" | "canvas" | "iframe" | "embed" | "object" | "textarea" | "select" | "meter" | "progress"),
+            n => matches!(n, "img" | "video" | "audio" | "canvas" | "iframe" | "frame" | "embed" | "object" | "textarea" | "select" | "meter" | "progress"),
         },
     }
 }
