@@ -172,6 +172,7 @@ name = "rsm-idb"
 version = "0.1.0"
 dependencies = [
  "rsm-codec",
+ "rsm-sys",
 ]
 
 [[package]]

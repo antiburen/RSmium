@@ -18,8 +18,11 @@ use std::time::{Duration, Instant};
 const E_IDB: &[u8] = b"rsmium-indexeddb-v1";
 /// Cada cuanto se escribe en disco lo confirmado (durabilidad relajada, como Chrome).
 const FLUSH_EVERY: Duration = Duration::from_secs(1);
-/// Bytes de un elemento a medias por cliente (un valor grande que llega troceado).
+/// Bytes a medias por renderer, sumando todos sus documentos y workers (un valor grande que llega
+/// troceado): el limite es del proceso, no de cada `ctx`, que elige el renderer.
 const MAX_PARTIAL: usize = rsm_idb::tlv::MAX_FRAME + 8;
+/// Corrientes abiertas por renderer como mucho (documentos y workers).
+const MAX_STREAMS: usize = 4096;
 
 /// Servidor de un origen o sitio serializado (`https://a.example:8080` -> `a.example`).
 pub fn host_of(origin: &str) -> &str {
@@ -82,10 +85,15 @@ impl IdbHub {
 
     /// Trozo de la corriente de un cliente. `Err`: violacion del protocolo.
     pub fn receive(&mut self, incognito: bool, client: Client, origin: &OriginKey, data: &[u8]) -> Result<(), String> {
-        let (st, fixed) = self.streams.entry((incognito, client)).or_insert_with(|| (Stream::default(), origin.clone()));
-        if st.pending() + data.len() > MAX_PARTIAL {
+        let mine = self.streams.keys().filter(|(_, c)| c.host == client.host);
+        let (count, pending) = mine.fold((0usize, 0usize), |(n, p), k| (n + 1, p + self.streams.get(k).map_or(0, |s| s.0.pending())));
+        if !self.streams.contains_key(&(incognito, client)) && count >= MAX_STREAMS {
+            return Err("IndexedDB: demasiadas corrientes".into());
+        }
+        if pending + data.len() > MAX_PARTIAL {
             return Err("IndexedDB: elemento demasiado grande".into());
         }
+        let (st, fixed) = self.streams.entry((incognito, client)).or_insert_with(|| (Stream::default(), origin.clone()));
         let frames = st.push(data).map_err(|_| "IndexedDB: corriente mal formada".to_string())?;
         let origin = fixed.clone();
         let b = self.of(incognito);
@@ -137,5 +145,66 @@ impl IdbHub {
     /// Bytes que ocupan los datos de IndexedDB cargados en memoria.
     pub fn memory(&self) -> u64 {
         self.normal.memory() + self.incognito.memory()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(host: u32, ctx: u32) -> Client {
+        Client { host, page: 1, doc: 1, ctx }
+    }
+
+    fn origin() -> OriginKey {
+        ("https://a.example".into(), "https://a.example".into())
+    }
+
+    /// Una lista de 32 MiB de NULL por la corriente de IndexedDB: violacion, sin reservar un
+    /// elemento por byte.
+    #[test]
+    fn lista_enorme_es_violacion() {
+        let mut hub = IdbHub::new();
+        let n = 32 << 20;
+        let mut item = vec![8u8];
+        item.extend_from_slice(&(n as u32).to_le_bytes());
+        item.resize(5 + n, 1);
+        let mut data = (item.len() as u32).to_le_bytes().to_vec();
+        data.extend_from_slice(&item);
+        assert!(hub.receive(false, c(1, 0), &origin(), &data).is_err());
+    }
+
+    /// Los bytes a medias y las corrientes se cuentan por renderer, no por `ctx`: repartir un
+    /// elemento grande entre muchos `ctx` no da mas memoria.
+    #[test]
+    fn limites_por_renderer() {
+        let mut hub = IdbHub::new();
+        // La cabecera de un elemento casi maximo y luego trozos en otros ctx.
+        let partial = |len: usize| {
+            let mut d = ((rsm_idb::tlv::MAX_FRAME - 1) as u32).to_le_bytes().to_vec();
+            d.resize(len, 0);
+            d
+        };
+        let chunk = MAX_PARTIAL / 4;
+        let mut res = Ok(());
+        for ctx in 0..8 {
+            res = hub.receive(false, c(1, ctx), &origin(), &partial(chunk));
+            if res.is_err() {
+                break;
+            }
+        }
+        assert!(res.is_err(), "un renderer no puede tener mas de MAX_PARTIAL a medias");
+        // Otro renderer no se ve afectado.
+        assert!(hub.receive(false, c(2, 0), &origin(), &partial(1024)).is_ok());
+        // Corrientes por renderer.
+        let mut hub = IdbHub::new();
+        let mut last = Ok(());
+        for ctx in 0..(MAX_STREAMS as u32 + 1) {
+            last = hub.receive(false, c(3, ctx), &origin(), &[0, 0]);
+            if last.is_err() {
+                break;
+            }
+        }
+        assert!(last.is_err(), "demasiadas corrientes");
     }
 }
