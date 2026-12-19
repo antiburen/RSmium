@@ -163,6 +163,38 @@ pub fn reserve_download_path(dir: &std::path::Path, name: &str) -> std::io::Resu
     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
+/// Da a la descarga terminada su nombre final sin sustituir nunca un archivo que ya este ahi
+/// (aunque haya aparecido mientras se descargaba): enlace duro, que falla si el destino existe,
+/// y despues se borra el temporal. Si el nombre esta ocupado, el siguiente libre.
+pub fn finish_download(part: &std::path::Path, path: &std::path::Path) -> std::io::Result<PathBuf> {
+    let dir = path.parent().unwrap_or(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name.as_str(), ""),
+    };
+    for i in 0..10_000u32 {
+        let dest = if i == 0 { path.to_path_buf() } else { dir.join(format!("{stem} ({i}){ext}")) };
+        // El nombre reservado por otra descarga en curso tampoco se toma.
+        if i > 0 && crate::downloads::partial(&dest).exists() {
+            continue;
+        }
+        match std::fs::hard_link(part, &dest) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(part);
+                return Ok(dest);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || dest.exists() => continue,
+            // Sin enlaces duros (FAT): se renombra comprobando antes que no exista.
+            Err(_) => {
+                std::fs::rename(part, &dest)?;
+                return Ok(dest);
+            }
+        }
+    }
+    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+}
+
 /// Escribe el cuerpo en el archivo temporal (a partir de `offset`, si se reanuda) y lo pasa a
 /// su nombre final al terminar. Si se cancela, el temporal se borra; si falla la red, se
 /// conserva para reanudar.
@@ -197,12 +229,7 @@ fn write_download(fetch: Fetch, inbox: &Inbox<AppMsg>, id: u64, path: &std::path
                 Event::Done { .. } => {
                     f.flush().map_err(|e| e.to_string())?;
                     drop(f);
-                    let dest = if path.exists() {
-                        crate::downloads::unique_path(path.parent().unwrap_or(path), &path.file_name().unwrap_or_default().to_string_lossy())
-                    } else {
-                        path.to_path_buf()
-                    };
-                    std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+                    let dest = finish_download(&part, path).map_err(|e| e.to_string())?;
                     let _ = crate::downloads::mark_of_the_web(&dest);
                     inbox.push(AppMsg::DlProgress { id, received, total: Some(received) });
                     return Ok(dest);
@@ -316,6 +343,30 @@ mod tests {
     /// Regresion: dos descargas con el mismo nombre que empiezan antes de que ninguna escriba
     /// tenian el mismo archivo (el nombre solo se comprobaba, sin reservarlo). Ahora cada una
     /// reserva el suyo, tambien desde varios hilos a la vez.
+    /// Regresion: el nombre final se comprobaba y despues se renombraba, asi que un archivo que
+    /// apareciera entre medias quedaba sustituido. Ahora nunca se sustituye: se toma otro nombre.
+    #[test]
+    fn finished_download_never_replaces_a_file() {
+        let dir = std::env::temp_dir().join(format!("rsmium-final-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.txt");
+        let part = crate::downloads::partial(&path);
+        std::fs::write(&part, b"descargado").unwrap();
+        // Aparece un archivo con ese nombre mientras se descargaba.
+        std::fs::write(&path, b"del usuario").unwrap();
+        let dest = finish_download(&part, &path).unwrap();
+        assert_eq!(dest.file_name().unwrap(), "doc (1).txt");
+        assert_eq!(std::fs::read(&path).unwrap(), b"del usuario");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"descargado");
+        assert!(!part.exists());
+        // Con el nombre libre, el suyo.
+        let other = dir.join("otro.txt");
+        std::fs::write(crate::downloads::partial(&other), b"y").unwrap();
+        assert_eq!(finish_download(&crate::downloads::partial(&other), &other).unwrap(), other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn download_names_are_reserved_atomically() {
         let dir = std::env::temp_dir().join(format!("rsmium-reserva-{}", std::process::id()));

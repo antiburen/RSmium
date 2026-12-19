@@ -220,7 +220,8 @@ if (location.pathname.startsWith('/emergente')) {
   document.title = 'emergente';
 } else {
   document.addEventListener('mousedown', () => {
-    for (let i = 0; i < 3; i++) window.open('/emergente' + i);
+    // Con `#nombres`, cada una con un nombre de ventana distinto (otro camino del navegador).
+    for (let i = 0; i < 3; i++) location.hash === '#nombres' ? window.open('/emergente' + i, 'ventana' + i) : window.open('/emergente' + i);
   });
   document.title = 'cargada';
 }
@@ -236,6 +237,22 @@ fn a_click_opens_one_popup() {
         "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_titulo emergente 120\ntitulo titulos.txt\nsalir\n"
     );
     let (dir, titles) = run("emergentes", &script, |_| {});
+    assert_eq!(titles, ["emergente"]);
+    assert_eq!(c.popups.load(Ordering::SeqCst), 1, "una pulsacion, una ventana");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Lo mismo con `window.open(url, nombre)` y nombres que no existen: una sola.
+#[test]
+fn a_click_opens_one_named_popup() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, c) = server(PAGE_POPUPS);
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/#nombres\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_titulo emergente 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (dir, titles) = run("emergentes-nombres", &script, |_| {});
     assert_eq!(titles, ["emergente"]);
     assert_eq!(c.popups.load(Ordering::SeqCst), 1, "una pulsacion, una ventana");
     let _ = std::fs::remove_dir_all(&dir);

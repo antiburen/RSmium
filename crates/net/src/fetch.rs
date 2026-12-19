@@ -565,10 +565,18 @@ impl Fetcher {
         if let Some(entry) = revalidate
             && resp.status == 304
         {
-            let mut updated = entry.updated_with(&resp.headers, request_time, response_time);
+            // Si la fusion pasaria del tope de cabeceras, la entrada se descarta y se sirve la
+            // guardada tal cual (con sus cabeceras completas), sin volver a guardarla.
+            let (mut updated, merged) = match entry.updated_with(&resp.headers, request_time, response_time) {
+                Some(u) => (u, true),
+                None => {
+                    self.inner.cache.remove(&key);
+                    ((*entry).clone(), false)
+                }
+            };
             // Lo que vale es de donde vino la revalidacion.
             updated.address_space = resp.space();
-            if cache::is_storable(updated.status, &self.author_headers, &updated.headers, false) {
+            if merged && cache::is_storable(updated.status, &self.author_headers, &updated.headers, false) {
                 self.inner.cache.store(&key, updated.clone());
             }
             let mut r = Resp::from_cache(&updated);

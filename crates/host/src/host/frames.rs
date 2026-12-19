@@ -1041,7 +1041,7 @@ impl Processes {
                     if !sandbox::allows(flags, sandbox::POPUPS) || !sandbox::allows(flags, sandbox::POPUPS_ESCAPE) {
                         return blocked(self, "sandbox sin allow-popups");
                     }
-                    if !gesture {
+                    if self.pages.get_mut(&page).filter(|p| gesture && p.popup_input != p.last_input).map(|p| p.popup_input = p.last_input).is_none() {
                         out.push(PageEvent::PopupBlocked { page: top, url });
                         return;
                     }

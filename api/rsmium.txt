@@ -330,6 +330,7 @@ app::nav: enum ErrorKind
 app::nav: enum Input
 app::nav: fn classify(text: &str) -> Option<Input>
 app::nav: fn error_kind(e: &NetError, url: &Url, hsts: bool) -> ErrorKind
+app::nav: fn finish_download(part: &std::path::Path, path: &std::path::Path) -> std::io::Result<PathBuf>
 app::nav: fn reserve_download_path(dir: &std::path::Path, name: &str) -> std::io::Result<PathBuf>
 app::nav: fn spawn(fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, in_flight: InFlight, tab: u64, nav: u64) -> mpsc::Sender<Decision>
 app::nav: fn spawn_resume(fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, id: u64, path: PathBuf, offset: u64)

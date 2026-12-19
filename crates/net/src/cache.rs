@@ -159,8 +159,10 @@ impl CachedResponse {
         v
     }
 
-    /// Combina las cabeceras de un 304 (RFC 9111, 3.2).
-    pub fn updated_with(&self, fresh: &Headers, request_time: i64, response_time: i64) -> CachedResponse {
+    /// Combina las cabeceras de un 304 (RFC 9111, 3.2). `None` si el resultado pasa del tope de
+    /// cabeceras de una respuesta: recortarlo podria dejar fuera `Content-Security-Policy` o
+    /// `X-Frame-Options` (y la pagina quedaria sin ellas), asi que no se fusiona.
+    pub fn updated_with(&self, fresh: &Headers, request_time: i64, response_time: i64) -> Option<CachedResponse> {
         let mut headers = self.headers.clone();
         for (n, _) in fresh.iter() {
             if matches!(n, "content-length" | "content-encoding" | "transfer-encoding" | "content-range" | "set-cookie") {
@@ -172,13 +174,12 @@ impl CachedResponse {
             if matches!(n, "content-length" | "content-encoding" | "transfer-encoding" | "content-range" | "set-cookie") {
                 continue;
             }
-            // Mismo tope que una respuesta: los 304 no las acumulan sin fin.
-            if headers.len() >= crate::h1::MAX_HEADER_FIELDS {
-                break;
-            }
             headers.push_raw(n.to_string(), v.to_string());
         }
-        CachedResponse { headers, request_time, response_time, ..self.clone() }
+        if headers.len() > crate::h1::MAX_HEADER_FIELDS {
+            return None;
+        }
+        Some(CachedResponse { headers, request_time, response_time, ..self.clone() })
     }
 }
 
@@ -699,13 +700,13 @@ mod tests {
         let r = CachedResponse { address_space: AddressSpace::Public, ..resp(spoof(1024), b"x") };
         // Con mas de las que se admiten, la entrada se descarta; nunca sale local.
         assert!(decode_entry(&encode_entry("k", &r)).is_none_or(|e| e.address_space == AddressSpace::Public));
-        // Tras dos 304 que traen cientos de cabeceras cada uno: se acotan y sigue publica.
+        // Tras dos 304 que caben, sigue publica; uno que pasaria del tope no se fusiona.
         let base = CachedResponse { address_space: AddressSpace::Public, ..resp(spoof(10), b"x") };
-        let once = base.updated_with(&spoof(600), 1, 1);
-        let twice = once.updated_with(&spoof(900), 2, 2);
-        assert!(twice.headers.len() <= crate::h1::MAX_HEADER_FIELDS, "{}", twice.headers.len());
+        let once = base.updated_with(&spoof(200), 1, 1).unwrap();
+        let twice = once.updated_with(&spoof(300), 2, 2).unwrap();
         let back = decode_entry(&encode_entry("k", &twice)).expect("cabe en una entrada");
         assert_eq!(back.address_space, AddressSpace::Public);
+        assert!(twice.updated_with(&spoof(900), 3, 3).is_none());
         // Basura tras las cabeceras: se descarta.
         let mut enc = encode_entry("k", &base);
         let hl = u64::from_le_bytes(enc[DISK_MAGIC.len()..DISK_MAGIC.len() + 8].try_into().unwrap());
@@ -713,6 +714,25 @@ mod tests {
         enc.splice(at..at, b"local\n".iter().copied());
         enc[DISK_MAGIC.len()..DISK_MAGIC.len() + 8].copy_from_slice(&(hl + 6).to_le_bytes());
         assert!(decode_entry(&enc).is_none());
+    }
+
+    /// Regresion: la fusion de un 304 quitaba las cabeceras que repetia y volvia a anadir solo
+    /// hasta 512, asi que con 512 `x-*` delante perdia `Content-Security-Policy` y
+    /// `X-Frame-Options`. Ahora, si pasaria del tope, no hay fusion (la entrada se descarta).
+    #[test]
+    fn oversized_304_merge_never_drops_security_headers() {
+        let stored = resp(h(&[("content-security-policy", "default-src 'self'"), ("x-frame-options", "DENY"), ("etag", "\"1\"")]), b"x");
+        let mut fresh = Headers::new();
+        for i in 0..512 {
+            fresh.push_raw(format!("x-{i}"), "v".into());
+        }
+        fresh.push_raw("content-security-policy".into(), "default-src 'self'".into());
+        fresh.push_raw("x-frame-options".into(), "DENY".into());
+        assert!(stored.updated_with(&fresh, 1, 2).is_none(), "no se fusiona");
+        // Un 304 normal si se fusiona, con sus cabeceras de seguridad.
+        let ok = stored.updated_with(&h(&[("content-security-policy", "default-src 'none'")]), 1, 2).unwrap();
+        assert_eq!(ok.headers.get("content-security-policy"), Some("default-src 'none'"));
+        assert_eq!(ok.headers.get("x-frame-options"), Some("DENY"));
     }
 
     #[test]
@@ -825,7 +845,7 @@ mod tests {
         r.vary = vary_values(&r.headers, &h(&[("accept-language", "en")])).unwrap();
         assert!(vary_matches(&r, &h(&[("accept-language", "en")])));
         assert!(!vary_matches(&r, &h(&[("accept-language", "es")])));
-        let u = r.updated_with(&h(&[("etag", "\"2\""), ("content-length", "0")]), 1, 2);
+        let u = r.updated_with(&h(&[("etag", "\"2\""), ("content-length", "0")]), 1, 2).unwrap();
         assert_eq!(u.headers.get("etag"), Some("\"2\""));
         assert_eq!(u.headers.get("content-length"), Some("4"));
         assert_eq!(r.conditional_headers()[0].0, "if-none-match");

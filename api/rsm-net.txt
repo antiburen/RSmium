@@ -7,7 +7,7 @@ CachedResponse:: fn current_age(&self, now: i64) -> i64
 CachedResponse:: fn freshness_lifetime(&self) -> i64
 CachedResponse:: fn has_validator(&self) -> bool
 CachedResponse:: fn is_fresh(&self, now: i64, req_cc: &CacheControl) -> bool
-CachedResponse:: fn updated_with(&self, fresh: &Headers, request_time: i64, response_time: i64) -> CachedResponse
+CachedResponse:: fn updated_with(&self, fresh: &Headers, request_time: i64, response_time: i64) -> Option<CachedResponse>
 Canceller:: fn cancel(&self)
 ClearFilter:: fn all() -> ClearFilter
 ClearFilter:: fn is_everything(&self) -> bool
