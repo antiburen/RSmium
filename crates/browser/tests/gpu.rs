@@ -676,8 +676,10 @@ fn video_box_never_shows_other_content() {
 
 /// Un arranque lento no es una caida mientras el proceso avance (gasta CPU): con el equipo
 /// saturado o el antivirus revisando el binario puede tardar decenas de segundos, y contarlo
-/// desactivaria la GPU toda la sesion. Uno que no avanza (duerme) si cuenta. En estas pruebas el
-/// plazo sin avanzar es de 2 s y los dos tardan 6 s en saludar.
+/// desactivaria la GPU toda la sesion. Uno que no avanza (duerme) si cuenta. Con el plazo sin
+/// avanzar de siempre (15 s): `lento` trabaja 20 s antes de saludar y `dormido` duerme 60 s.
+/// Regla 9: antes el plazo de la prueba era de 2 s y, con el equipo cargado, crear el dispositivo
+/// tras el saludo ya pasaba 2 s sin gastar CPU (esperando al controlador): se contaba como caida.
 #[test]
 fn slow_gpu_start_is_not_a_crash_but_a_stuck_one_is() {
     if sandbox::is_sandboxed_child() {
