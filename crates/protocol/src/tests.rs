@@ -156,6 +156,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             redirect: RedirectMode::Follow,
             referrer_policy: ReferrerPolicy::Default,
             keepalive: false,
+            connect_src: Vec::new(),
         },
         ToBrowser::CancelFetch { page: 1, request: 1 },
         ToBrowser::FontRequest { file: 3 },

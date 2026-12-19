@@ -13,6 +13,7 @@ Window:: fn element_loaded(&mut self, node: NodeId, ok: bool)
 Window:: fn element_state(&self, node: NodeId) -> rsm_css::StateFlags
 Window:: fn eval(&mut self, source: &str, name: &str) -> Result<String, String>
 Window:: fn fail_pending_fetches(&mut self)
+Window:: fn fetch_blocked(&mut self, id: crate::RequestId, blocked: &str)
 Window:: fn fetch_data(&mut self, id: crate::RequestId, data: &[u8])
 Window:: fn fetch_finished(&mut self, id: crate::RequestId, ok: bool)
 Window:: fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead)
@@ -85,6 +86,7 @@ use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_in
 use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use rsm_webapi_core::limits
+use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
 use scripts::ScriptOutcome
 use window::Window
 use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent}

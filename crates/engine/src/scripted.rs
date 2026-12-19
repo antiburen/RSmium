@@ -207,7 +207,7 @@ impl Doc {
                 }
                 if Url::parse(&r.url).is_ok_and(|u| crate::view::allowed(&u) && matches!(u.scheme(), "http" | "https")) {
                     (n, bytes) = (n + 1, bytes + size);
-                    host.fetch_keepalive(script::fetch_request(&r));
+                    host.fetch_keepalive(script::fetch_request(&r), r.connect_src.clone());
                 }
             }
         }
@@ -542,6 +542,9 @@ impl Doc {
         let blocks = r.destination == w::Destination::Script;
         let integrity = Some(r.integrity.clone()).filter(|i| !trim(i).is_empty());
         let req = script::fetch_request(&r);
+        if !r.connect_src.is_empty() {
+            self.script_csp.insert(sid, r.connect_src.clone());
+        }
         self.start(host, req, Fetch::Script(sid, blocks, integrity));
     }
 

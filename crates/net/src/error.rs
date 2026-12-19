@@ -49,6 +49,8 @@ pub enum BlockReason {
     Scheme,
     /// Credenciales incrustadas en la URL donde Fetch no las admite.
     UrlCredentials,
+    /// Una redireccion lleva a donde la CSP del documento (`connect-src`) no deja conectar.
+    Csp,
 }
 
 /// Error de una peticion.

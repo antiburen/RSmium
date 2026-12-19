@@ -334,6 +334,7 @@ version = "0.1.0"
 dependencies = [
  "rsm-css",
  "rsm-dom",
+ "rsm-url",
  "rsm-webgl",
 ]
 

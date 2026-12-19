@@ -148,7 +148,7 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut (usize, usize)) -
         let local = t.host.resources.get(req.url.split(['?', '#']).next().unwrap_or("")).cloned();
         let outcome = match local {
             Some((ct, body)) => wptserve::Outcome::Response(head(&req.url, &ct), body),
-            None => server.fetch(&t.host.doc_url, &req),
+            None => server.fetch(&t.host.doc_url, &req, t.host.connect_src.get(&id).map_or(&[][..], Vec::as_slice)),
         };
         match outcome {
             wptserve::Outcome::Response(h, body) => {
@@ -159,6 +159,10 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut (usize, usize)) -
                 t.page.fetch_end(&mut t.host, id, true);
             }
             wptserve::Outcome::NetworkError => t.page.fetch_end(&mut t.host, id, false),
+            wptserve::Outcome::CspBlocked(origin) => {
+                t.page.fetch_blocked(&mut t.host, id, &origin);
+                t.page.fetch_end(&mut t.host, id, false);
+            }
         }
     }
     while served.1 < t.host.sockets.len() {

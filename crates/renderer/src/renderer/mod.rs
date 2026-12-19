@@ -248,6 +248,13 @@ impl PageCtx {
             redirect: req.redirect,
             referrer_policy: req.referrer_policy,
             keepalive,
+            // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto).
+            connect_src: req
+                .connect_src
+                .into_iter()
+                .take(limits::MAX_CSP_LISTS)
+                .map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect())
+                .collect(),
         });
         request
     }
@@ -596,6 +603,7 @@ impl Process {
             | T::NetResponse { page, .. }
             | T::NetData { page, .. }
             | T::NetEnd { page, .. }
+            | T::NetBlocked { page, .. }
             | T::Input { page, .. }
             | T::Resize { page, .. }
             | T::Screen { page, .. }
@@ -637,6 +645,7 @@ impl Process {
             T::NetResponse { request, head, .. } => e.fetch_response(h, request, &head),
             T::NetData { request, data, .. } => e.fetch_data(h, request, &data.0),
             T::NetEnd { request, error, .. } => e.fetch_end(h, request, error),
+            T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
             T::Input { event, .. } => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
                 e.resize(h, width, height, scale);

@@ -217,6 +217,18 @@ pub fn error_code(e: &NetError) -> p::NetErrorCode {
     }
 }
 
+/// Comprobacion de las redirecciones de una peticion con `connect-src` (las listas de sus
+/// cabeceras y las del renderer). Al negar deja en `blocked` solo el origen del destino.
+pub fn csp_redirect_check(lists: Vec<Vec<String>>, own: Url, blocked: Arc<std::sync::Mutex<Option<String>>>) -> rsm_net::RedirectCheck {
+    rsm_net::RedirectCheck(Arc::new(move |u: &Url| {
+        let ok = super::embed::connect_allowed(&lists, u, &own);
+        if !ok && let Ok(mut b) = blocked.lock() {
+            *b = Some(u.origin().serialize());
+        }
+        ok
+    }))
+}
+
 /// Envia con reintentos si la cola del renderer esta llena (el renderer no lee: se corta).
 pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
     let bytes = m.encode();
@@ -239,7 +251,9 @@ pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option
 }
 
 /// Bombea los eventos de una peticion hacia el renderer. Se ejecuta en su propio hilo.
-pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId) {
+/// `csp`: donde la comprobacion de las redirecciones deja el origen que nego, para avisar al
+/// renderer (`NetBlocked`) antes del `NetEnd`.
+pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>) {
     let mut withhold = false;
     let mut deadline = None;
     for ev in fetch {
@@ -258,6 +272,11 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
                 break;
             }
             Event::Error(e) => {
+                if matches!(e, rsm_net::NetError::Blocked(rsm_net::BlockReason::Csp))
+                    && let Some(blocked) = csp.as_ref().and_then(|c| c.lock().ok()?.take())
+                {
+                    send(&chan, &p::ToRenderer::NetBlocked { page, request, blocked }, &mut deadline);
+                }
                 send(&chan, &p::ToRenderer::NetEnd { page, request, error: Some(error_code(&e)) }, &mut deadline);
                 break;
             }

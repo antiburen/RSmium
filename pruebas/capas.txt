@@ -44,7 +44,7 @@ crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 # Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
 crate rsm-layout     3  rsm-dom rsm-css rsm-text
 crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler
-crate rsm-webapi-host 3 rsm-dom rsm-css rsm-webgl
+crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl
 
 # Capa 4: nucleo de la API web y piezas del motor sin JavaScript.
 crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host

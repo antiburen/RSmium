@@ -289,6 +289,8 @@ pub struct Inflight {
     pub signal: Option<Rooted>,
     /// Copias de `response` hechas con `clone()` mientras llegaba el cuerpo: reciben lo mismo.
     pub clones: Vec<Rooted>,
+    /// URL pedida (para el aviso de una redireccion negada por la CSP).
+    pub url: String,
 }
 
 #[derive(Default)]
@@ -297,7 +299,13 @@ pub struct NetState {
     pub inflight: HashMap<RequestId, Inflight>,
     /// Lectores de cuerpos pendientes: (respuesta, promesa, forma).
     pub waiters: Vec<(Rooted, Rooted, u8)>,
+    /// Ultimas balizas (`sendBeacon`) enviadas: nadie espera su respuesta, pero una redireccion
+    /// negada por la CSP se avisa igual.
+    pub beacons: std::collections::VecDeque<RequestId>,
 }
+
+/// Balizas que se recuerdan para avisar de sus redirecciones negadas.
+pub(crate) const MAX_BEACONS: usize = 64;
 
 fn response_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
     let d = cx.obj_data(rt, v)?;
@@ -840,6 +848,7 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         integrity,
         keepalive,
         destination: Destination::Empty,
+        connect_src: crate::csp::connect_lists(cx),
     });
     let Some(id) = id else {
         let e = network_error(cx, rt);
@@ -848,7 +857,11 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     };
     let sr = rt.root(signal);
     let pr = rt.root(p);
-    cx.page.borrow_mut().net.inflight.insert(id, Inflight { promise: Some(pr), response: None, xhr: None, signal: Some(sr), clones: Vec::new() });
+    cx.page
+        .borrow_mut()
+        .net
+        .inflight
+        .insert(id, Inflight { promise: Some(pr), response: None, xhr: None, signal: Some(sr), clones: Vec::new(), url: u.as_str().to_string() });
     let cx2 = cx.self_rc();
     let _ = cx2;
     crate::eventloop::add_algo(
@@ -909,18 +922,10 @@ fn fail_body(cx: &Cx, rt: &mut Runtime, resp: Value, reason: Value) -> Res<()> {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead) -> Res<()> {
     // Redirigida a un destino que `connect-src` niega: error de red, sin cabecera ni cuerpo.
-    if head.redirected && cx.page.borrow().net.inflight.contains_key(&id) && !redirect_allowed(cx, &head.url) {
+    let requested = cx.page.borrow().net.inflight.get(&id).map(|i| i.url.clone());
+    if head.redirected && requested.as_ref().is_some_and(|r| !redirect_allowed(cx, &head.url, r)) {
         cx.host().abort_fetch(id);
-        let Some(inf) = cx.page.borrow_mut().net.inflight.remove(&id) else { return Ok(()) };
-        if let Some(x) = inf.xhr {
-            let x = x.get(rt);
-            return xhr_done(cx, rt, x, false);
-        }
-        if let Some(p) = inf.promise {
-            let (p, e) = (p.get(rt), csp_error(cx, rt));
-            return rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e));
-        }
-        return Ok(());
+        return fail_by_csp(cx, rt, id);
     }
     let (promise, xhr) = {
         let mut p = cx.page.borrow_mut();
@@ -962,10 +967,44 @@ pub fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead
     rt.fulfill_promise(p, resp).map_err(|e| cx.jerr(e))
 }
 
+/// La peticion `id` falla por la CSP: error de red (con el mensaje que distingue `EventSource`).
+fn fail_by_csp(cx: &Cx, rt: &mut Runtime, id: RequestId) -> Res<()> {
+    let Some(inf) = cx.page.borrow_mut().net.inflight.remove(&id) else { return Ok(()) };
+    if let Some(x) = inf.xhr {
+        let x = x.get(rt);
+        return xhr_done(cx, rt, x, false);
+    }
+    if let Some(p) = inf.promise {
+        let (p, e) = (p.get(rt), csp_error(cx, rt));
+        return rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e));
+    }
+    Ok(())
+}
+
+/// El integrador no siguio una redireccion de la peticion `id` porque `connect-src` niega su
+/// destino (`blocked`, solo su origen): se avisa y la peticion falla.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Res<()> {
+    let beacon = {
+        let mut p = cx.page.borrow_mut();
+        let i = p.net.beacons.iter().position(|b| *b == id);
+        i.and_then(|i| p.net.beacons.remove(i)).is_some()
+    };
+    if beacon {
+        crate::csp::report_redirect_blocked(cx, blocked);
+        return Ok(());
+    }
+    if !cx.page.borrow().net.inflight.contains_key(&id) {
+        return Ok(());
+    }
+    crate::csp::report_redirect_blocked(cx, blocked);
+    fail_by_csp(cx, rt, id)
+}
+
 /// El destino final de una peticion redirigida cumple `connect-src` (si no, lo avisa). Una URL
 /// vacia (respuesta opaca) no se puede comprobar aqui.
-fn redirect_allowed(cx: &Cx, url: &str) -> bool {
-    Url::parse(url).map_or(true, |u| crate::csp::check_connect(cx, &u))
+fn redirect_allowed(cx: &Cx, url: &str, requested: &str) -> bool {
+    Url::parse(url).map_or(true, |u| crate::csp::check_redirect(cx, &u, requested))
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -1260,6 +1299,7 @@ fn xhr_send_sync(
             integrity: String::new(),
             keepalive: false,
             destination: Destination::Empty,
+            connect_src: crate::csp::connect_lists(cx),
         };
         let limit = if timeout > 0 { std::time::Duration::from_millis(u64::from(timeout)).min(MAX_SYNC_XHR_WAIT) } else { MAX_SYNC_XHR_WAIT };
         let Some(r) = crate::worker::fetch_blocking(cx, req, limit, MAX_BLOB_BYTES) else {
@@ -1273,7 +1313,7 @@ fn xhr_send_sync(
         (None, Vec::new(), false)
     };
     // Tras una redireccion, el destino tambien tiene que estar permitido.
-    let redirect_ok = head.as_ref().is_none_or(|h| !h.redirected || redirect_allowed(cx, &h.url));
+    let redirect_ok = head.as_ref().is_none_or(|h| !h.redirected || redirect_allowed(cx, &h.url, &url));
     let usable = ok && redirect_ok && head.as_ref().is_some_and(|h| h.response_type != "error" && h.response_type != "opaque");
     let Some(head) = head.filter(|_| usable) else {
         return fail(cx, rt, "NetworkError", &format!("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '{url}'."));
@@ -1404,6 +1444,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             integrity: String::new(),
             keepalive: false,
             destination: Destination::Empty,
+            connect_src: crate::csp::connect_lists(cx),
         })
     } else {
         None
@@ -1421,7 +1462,17 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     };
     with_xhr(cx, d, |r| r.request = Some(id));
     let me = rt.root(call.this);
-    cx.page.borrow_mut().net.inflight.insert(id, Inflight { promise: None, response: None, xhr: Some(me), signal: None, clones: Vec::new() });
+    cx.page.borrow_mut().net.inflight.insert(
+        id,
+        Inflight {
+            promise: None,
+            response: None,
+            xhr: Some(me),
+            signal: None,
+            clones: Vec::new(),
+            url: u.as_ref().map(|u| u.as_str().to_string()).unwrap_or_default(),
+        },
+    );
     if timeout > 0 {
         let me = rt.root(call.this);
         let c2 = cx.self_rc();
