@@ -34,9 +34,10 @@ wire_enum! {
         LoadDocument = 6 { page: PageId, doc: DocumentId, response: ResponseHead, secure_context: bool },
         DocumentData = 7 { page: PageId, doc: DocumentId, data: Bytes },
         DocumentEnd = 8 { page: PageId, doc: DocumentId, error: Option<NetErrorCode> },
-        NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead },
+        NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead, timing: ResourceTiming },
         NetData = 10 { page: PageId, request: RequestId, data: Bytes },
-        NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode> },
+        /// `body`: fin y tamanos (Resource Timing) si termino bien.
+        NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode>, body: Option<BodyTiming> },
         Input = 12 { page: PageId, event: InputEvent },
         Resize = 13 { page: PageId, width: u32, height: u32, scale: f32 },
         Visibility = 14 { page: PageId, visible: bool },
@@ -284,6 +285,16 @@ fn check_head(h: &ResponseHead) -> Result<(), DecodeError> {
     check_headers(&h.headers)
 }
 
+fn check_timing(t: &ResourceTiming) -> Result<(), DecodeError> {
+    check(t.marks.len() == limits::TIMING_MARKS, "marcas de tiempo")?;
+    check(t.marks.iter().all(|m| *m <= limits::MAX_TIMING), "tiempo")?;
+    // Opaca: todo a 0. Si no, de fetchStart a responseStart sin retroceder.
+    check(t.timing_allow_passed || (t.marks.iter().all(|m| *m == 0) && t.next_hop_protocol.is_empty()), "tiempos opacos")?;
+    let seq = [2, 3, 4, 5, 6, 8, 10].map(|i| t.marks[i]);
+    check(seq.windows(2).all(|w| w[0] <= w[1]), "orden de los tiempos")?;
+    max_len(&t.next_hop_protocol, 16, "protocolo")
+}
+
 fn check_input(e: &InputEvent) -> Result<(), DecodeError> {
     match e {
         InputEvent::Text { text } | InputEvent::ImeCommit { text } => max_len(text, limits::MAX_INPUT_TEXT, "texto"),
@@ -331,7 +342,12 @@ impl ToRenderer {
             }
             Surface { width, height, .. } => check(SurfaceLayout::new(*width, *height).is_some(), "superficie"),
             SurfaceAck { buffer, .. } => check(*buffer < SurfaceLayout::BUFFERS, "buffer"),
-            LoadDocument { response, .. } | NetResponse { head: response, .. } => check_head(response),
+            LoadDocument { response, .. } => check_head(response),
+            NetResponse { head, timing, .. } => {
+                check_head(head)?;
+                check_timing(timing)
+            }
+            NetEnd { body: Some(b), .. } => check(b.response_end <= limits::MAX_TIMING, "fin"),
             DocumentData { data, .. } | NetData { data, .. } => check(data.0.len() <= limits::MAX_DATA_CHUNK, "trozo"),
             Input { event, .. } => check_input(event),
             Resize { width, height, scale, .. } => check_size(*width, *height, *scale),

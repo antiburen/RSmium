@@ -200,6 +200,8 @@ struct Fetcher {
     manual_redirect: bool,
     /// Limite del intento de subida a HTTPS en curso.
     upgrade_deadline: Option<Instant>,
+    /// Tiempos para Resource Timing.
+    rec: crate::timing::Recorder,
 }
 
 /// Hosts que HTTPS primero deja ir por HTTP: `localhost`, `*.localhost` y direcciones de
@@ -255,6 +257,7 @@ impl Fetcher {
             security: SecurityInfo::default(),
             manual_redirect: false,
             upgrade_deadline: None,
+            rec: crate::timing::Recorder::new(),
         }
     }
 
@@ -567,6 +570,7 @@ impl Fetcher {
         {
             // Si la fusion pasaria del tope de cabeceras, la entrada se descarta y se sirve la
             // guardada tal cual (con sus cabeceras completas), sin volver a guardarla.
+            self.rec.revalidated();
             let (mut updated, merged) = match entry.updated_with(&resp.headers, request_time, response_time) {
                 Some(u) => (u, true),
                 None => {
@@ -738,8 +742,11 @@ impl Fetcher {
             Some(p) => (p.host.clone(), p.port),
             None => (bare.clone(), port),
         };
+        let dns_start = Instant::now();
         let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &self.ctx.cancel)?;
+        self.rec.dns(dns_start);
         let ip_ok = |addr: SocketAddr| proxy.is_some() || self.ip_allowed(addr);
+        let connect_start = self.rec.connect_start();
         let tcp = connect::connect(addrs, self.limit(cfg.connect_timeout), &self.ctx.cancel, &ip_ok)?;
         let handshake = self.limit(cfg.connect_timeout);
         let _ = tcp.set_read_timeout(Some(handshake));
@@ -749,10 +756,13 @@ impl Fetcher {
             proxy_connect(&mut tcp, &url.host_port())?;
         }
         if !https {
+            self.rec.connected(connect_start);
             return Ok(Stream::Plain(tcp));
         }
         self.ctx.check()?;
+        self.rec.tls_start();
         let tls = TlsStream::connect(tcp, &bare, ALPN).map_err(NetError::from_tls)?;
+        self.rec.connected(connect_start);
         // La conexion puede reutilizarse despues: recupera los plazos normales.
         let _ = tls.get_ref().set_read_timeout(Some(cfg.connect_timeout));
         let _ = tls.get_ref().set_write_timeout(Some(cfg.read_timeout));
@@ -776,8 +786,10 @@ impl Fetcher {
             let r = reused && e.is_stale_connection();
             (e, r)
         };
+        self.rec.request_start();
         conn.write_all(&data).map_err(retry)?;
         let head = h1::read_head(&mut conn, &self.ctx, self.limit(self.inner.config.response_timeout)).map_err(retry)?;
+        self.rec.response_start();
         let (framing, reusable) = h1::framing(&head, *method == Method::Head).map_err(|e| (e, false))?;
         let remote = conn.stream.tcp().peer_addr().ok();
         let tls = match &conn.stream {
@@ -816,8 +828,10 @@ impl Fetcher {
             fields.push((b"content-length".to_vec(), body.len().to_string().into_bytes()));
         }
         let data: Arc<[u8]> = Arc::from(body.bytes());
+        self.rec.request_start();
         let mut stream = conn.open(fields, data).map_err(|e| (e, true))?;
         let (status, headers) = stream.wait_head(&self.ctx, self.limit(self.inner.config.response_timeout)).map_err(|e| (e.error, e.retryable))?;
+        self.rec.response_start();
         Ok(Resp {
             status,
             reason: String::new(),
@@ -852,6 +866,11 @@ impl Fetcher {
     /// Procesa un salto: cookies, HSTS y redirecciones. `Some` si es la respuesta final.
     fn process(&mut self, resp: Resp) -> Result<Option<Resp>, NetError> {
         let url = self.url.clone();
+        // `Timing-Allow-Origin` de este salto (redirecciones incluidas).
+        let origin = self.req.initiator.as_ref().map(|o| o.serialize());
+        let navigate_cross = self.req.mode == Mode::Navigate && self.req.initiator.as_ref().is_some_and(|o| !o.same_origin(&url.origin()));
+        let basic = self.response_tainting(&url) == ResponseType::Basic;
+        self.rec.check(origin.as_deref(), &resp.headers, navigate_cross, basic);
         if !resp.from_cache && matches!(url.scheme(), "http" | "https") {
             if self.include_credentials(&url) {
                 let top = self.top_site(&url);
@@ -922,6 +941,7 @@ impl Fetcher {
         }
         self.fetch_site = policy::worse_site(self.fetch_site, policy::fetch_site(self.req.initiator.as_ref(), &next));
         drop(resp);
+        self.rec.redirected();
         self.url = next.clone();
         self.url_list.push(next);
         Ok(None)
@@ -945,6 +965,7 @@ impl Fetcher {
             security,
             content_length,
             referrer_policy: resp.headers.get_combined("referrer-policy").and_then(|v| ReferrerPolicy::from_header(&v)),
+            timing: self.rec.timing(resp.version, resp.from_cache),
         }
     }
 
@@ -956,7 +977,7 @@ impl Fetcher {
             let head = self.head(&resp, ResponseType::OpaqueRedirect);
             drop(resp);
             sink.send(Event::Head(Box::new(head)))?;
-            return sink.send(Event::Done { trailers: Headers::new() });
+            return sink.send(Event::Done { trailers: Headers::new(), timing: self.rec.body(0, 0, false, true) });
         }
         let tainting = self.response_tainting(&url);
         if self.req.mode == Mode::SameOrigin && tainting != ResponseType::Basic {
@@ -979,7 +1000,11 @@ impl Fetcher {
         let mut received: u64 = 0;
         let mut tee: Option<Vec<u8>> = resp.store.as_ref().map(|_| Vec::new());
         let max_entry = self.inner.cache.max_entry;
-        let mut emit = |v: Vec<u8>| sink.send(Event::Data(v));
+        let mut decoded: u64 = 0;
+        let mut emit = |v: Vec<u8>| {
+            decoded += v.len() as u64;
+            sink.send(Event::Data(v))
+        };
         let body_ctx = Ctx { idle: self.inner.config.read_timeout, ..self.ctx.clone() };
         loop {
             let chunk = resp.body.next(&body_ctx)?;
@@ -1020,7 +1045,8 @@ impl Fetcher {
                 },
             );
         }
-        sink.send(Event::Done { trailers })
+        let timing = self.rec.body(received, decoded, resp.from_cache, tainting == ResponseType::Opaque);
+        sink.send(Event::Done { trailers, timing })
     }
 }
 

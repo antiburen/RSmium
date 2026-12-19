@@ -809,3 +809,84 @@ fn per_host_limit_with_long_downloads_and_cancellations() {
     assert_eq!(heads(&mut held), 6, "otra vez 6");
     assert_eq!(still_open(&conns), 6, "6 conexiones abiertas");
 }
+
+/// Cabecera y fin (tiempos y tamanos) de una peticion.
+fn timed(c: &Client, r: Request) -> (ResponseHead, BodyTiming) {
+    let mut f = c.fetch(r);
+    let mut head = None;
+    while let Some(ev) = f.recv() {
+        match ev {
+            Event::Head(h) => head = Some(*h),
+            Event::Done { timing, .. } => return (head.unwrap(), timing),
+            Event::Error(e) => panic!("{e:?}"),
+            _ => {}
+        }
+    }
+    panic!("sin fin")
+}
+
+/// Resource Timing desde la red: tiempos en orden y tamanos del estandar en el mismo origen;
+/// de otro origen, solo con `Timing-Allow-Origin` (tambien en cada salto de una redireccion); si
+/// no, opacos y con los tamanos a 0. La cache da `transferSize` 0.
+#[test]
+fn resource_timing_and_timing_allow_origin() {
+    let srv = serve(|s, req, _| {
+        let line = req.line().to_string();
+        if line.contains("/redir-sin-tao") {
+            return respond(s, "302 Found", &[("Location", "/tao")], b"");
+        }
+        if line.contains("/redir-tao") {
+            return respond(s, "302 Found", &[("Location", "/tao"), ("Timing-Allow-Origin", "*")], b"");
+        }
+        let gz = rsm_codec::deflate::gzip_compress(&b"comprimido ".repeat(1000));
+        let mut h = vec![("Content-Encoding", "gzip"), ("Cache-Control", "max-age=600")];
+        if line.contains("/tao") {
+            h.push(("Timing-Allow-Origin", "https://otro.example, https://pagina.example"));
+        }
+        respond(s, "200 OK", &h, &gz)
+    });
+    let c = http_client();
+    let same = srv.url("/");
+    let req = |path: &str, initiator: &Url| {
+        let mut r = Request::subresource(srv.url(path), initiator, Destination::Script, Site::from_url(initiator));
+        r.initiator_address_space = AddressSpace::Local;
+        r.cache = CacheMode::NoStore;
+        r
+    };
+    let gz_len = rsm_codec::deflate::gzip_compress(&b"comprimido ".repeat(1000)).len() as u64;
+    // Mismo origen.
+    let (h, b) = timed(&c, req("/a", &same));
+    assert!(h.timing.timing_allow_passed);
+    assert_eq!(h.timing.next_hop_protocol, "http/1.1");
+    let m = h.timing.marks();
+    let seq = [m[2], m[3], m[4], m[5], m[6], m[8], m[10]];
+    assert!(seq.windows(2).all(|w| w[0] <= w[1]), "{m:?}");
+    assert!(b.response_end >= h.timing.response_start);
+    assert_eq!((b.encoded_body_size, b.decoded_body_size, b.transfer_size), (gz_len, 11_000, gz_len + 300));
+    // Otro origen sin TAO: opaco; con TAO (en una lista): detalle.
+    let other = Url::parse("https://pagina.example/").unwrap();
+    let (h, b) = timed(&c, req("/a", &other));
+    assert!(!h.timing.timing_allow_passed);
+    assert_eq!(h.timing.marks(), [0; rsm_net::timing::MARKS]);
+    assert_eq!(h.timing.next_hop_protocol, "");
+    assert_eq!((b.encoded_body_size, b.decoded_body_size, b.transfer_size), (0, 0, 0));
+    let (h, _) = timed(&c, req("/tao", &other));
+    assert!(h.timing.timing_allow_passed);
+    // La respuesta opaca (sin CORS) no mide su cuerpo aunque pase TAO.
+    let (_, b) = timed(&c, req("/tao", &other));
+    assert_eq!(b.encoded_body_size, 0);
+    // Una redireccion sin TAO lo estropea para siempre; con TAO en todos los saltos, no.
+    let (h, _) = timed(&c, req("/redir-sin-tao", &other));
+    assert!(!h.timing.timing_allow_passed);
+    let (h, _) = timed(&c, req("/redir-tao", &other));
+    assert!(h.timing.timing_allow_passed);
+    assert!(h.timing.redirect_start <= h.timing.redirect_end && h.timing.redirect_end <= h.timing.fetch_start && h.timing.redirect_end > 0);
+    // De la cache: sin transferencia.
+    let mut cached = Request::get(srv.url("/cache"));
+    cached.cache = CacheMode::Default;
+    let _ = timed(&c, cached.clone());
+    let (h, b) = timed(&c, cached);
+    assert!(h.timing.from_cache && h.from_cache);
+    assert_eq!(b.transfer_size, 0);
+    assert_eq!(b.decoded_body_size, 11_000);
+}

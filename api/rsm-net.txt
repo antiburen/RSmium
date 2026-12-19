@@ -1,6 +1,7 @@
 # Interfaz publica de rsm-net (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Body:: fn is_empty(&self) -> bool
 Body:: fn len(&self) -> usize
+BodyTiming:: fn response_end_tenths(&self) -> u32
 CacheControl:: fn parse(h: &Headers) -> CacheControl
 CachedResponse:: fn conditional_headers(&self) -> Vec<(&'static str, String)>
 CachedResponse:: fn current_age(&self, now: i64) -> i64
@@ -98,6 +99,7 @@ Request:: fn navigate(url: Url) -> Request
 Request:: fn subresource(url: Url, document: &Url, destination: Destination, top_level_site: Site) -> Request
 Request:: fn with_range(mut self, start: u64, end: Option<u64>, validator: Option<&str>) -> Request
 ResponseHead:: fn content_range(&self) -> Option<ContentRange>
+Timing:: fn marks(&self) -> [u32; MARKS]
 WebSocket:: fn abort(&self)
 WebSocket:: fn close(&self, code: Option<u16>, reason: &str)
 WebSocket:: fn controller(&self) -> WsController
@@ -247,6 +249,7 @@ hsts: const MAX_ENTRIES: usize
 hsts: fn parse_header(v: &str) -> Option<(i64, bool)>
 hsts: struct HstsStore
 impl Body
+impl BodyTiming
 impl CacheControl
 impl CachedResponse
 impl Canceller
@@ -271,6 +274,7 @@ impl NetError
 impl ReferrerPolicy
 impl Request
 impl ResponseHead
+impl Timing
 impl WebSocket
 impl WsController
 impl WsRequest
@@ -281,6 +285,7 @@ mod cookies
 mod headers
 mod hsts
 mod time
+mod timing
 mod ws
 policy: fn compute_referrer(referrer: Option<&Url>, target: &Url, policy: Option<ReferrerPolicy>) -> Option<String>
 policy: fn default_user_agent() -> String
@@ -364,7 +369,7 @@ response: ContentRange.end: u64
 response: ContentRange.start: u64
 response: ContentRange.total: Option<u64>
 response: Event::Data(Vec<u8>)
-response: Event::Done { trailers: Headers }
+response: Event::Done { trailers: Headers, timing: crate::timing::BodyTiming }
 response: Event::Error(NetError)
 response: Event::Head(Box<ResponseHead>)
 response: Event::Progress { received: u64, total: Option<u64> }
@@ -381,6 +386,7 @@ response: ResponseHead.response_type: ResponseType
 response: ResponseHead.security: SecurityInfo
 response: ResponseHead.status: u16
 response: ResponseHead.status_text: String
+response: ResponseHead.timing: crate::timing::Timing
 response: ResponseHead.url: Url
 response: ResponseHead.url_list: Vec<Url>
 response: ResponseHead.version: HttpVersion
@@ -408,6 +414,28 @@ time: fn format_http_date(t: i64) -> String
 time: fn now() -> i64
 time: fn parse_cookie_date(s: &str) -> Option<i64>
 time: fn parse_http_date(s: &str) -> Option<i64>
+timing: BodyTiming.decoded_body_size: u64
+timing: BodyTiming.encoded_body_size: u64
+timing: BodyTiming.response_end: u64
+timing: BodyTiming.transfer_size: u64
+timing: Timing.connect_end: u64
+timing: Timing.connect_start: u64
+timing: Timing.domain_lookup_end: u64
+timing: Timing.domain_lookup_start: u64
+timing: Timing.fetch_start: u64
+timing: Timing.first_interim_response_start: u64
+timing: Timing.from_cache: bool
+timing: Timing.next_hop_protocol: String
+timing: Timing.redirect_end: u64
+timing: Timing.redirect_start: u64
+timing: Timing.request_start: u64
+timing: Timing.response_start: u64
+timing: Timing.secure_connection_start: u64
+timing: Timing.timing_allow_passed: bool
+timing: const HEADER_ESTIMATE: u64
+timing: const MARKS: usize
+timing: struct BodyTiming
+timing: struct Timing
 use clear::ClearFilter
 use client::{Client, Config, Proxy}
 use connect::address_space
@@ -419,6 +447,7 @@ use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Metho
 use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo}
 use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion}
 use schemes::{DataUrl, parse_data_url}
+use timing::{BodyTiming, Timing}
 use ws::{ MAX_MESSAGE as WS_MAX_MESSAGE, MAX_QUEUED_OUT as WS_MAX_QUEUED_OUT, SendError as WsSendError, WebSocket, WsController, WsEvent, WsRequest, valid_close_code as ws_valid_close_code }
 ws: SendError::Closed
 ws: SendError::Full

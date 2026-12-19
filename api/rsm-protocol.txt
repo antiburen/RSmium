@@ -178,6 +178,7 @@ limits: const MAX_SRCDOC: usize
 limits: const MAX_STORAGE_ITEM: usize
 limits: const MAX_TEST_CODE: usize
 limits: const MAX_TIME_CHANGES: usize
+limits: const MAX_TIMING: u32
 limits: const MAX_TITLE: usize
 limits: const MAX_TO_BROWSER: usize
 limits: const MAX_TO_RENDERER: usize
@@ -189,6 +190,7 @@ limits: const MAX_WS_REASON: usize
 limits: const MAX_ZOOM: f32
 limits: const MIN_SCALE: f32
 limits: const MIN_ZOOM: f32
+limits: const TIMING_MARKS: usize
 macro wire_enum!
 macro wire_struct!
 macro wire_unit_enum!
@@ -318,8 +320,8 @@ msg: ToRenderer::LoadDocument = 6 { page: PageId, doc: DocumentId, response: Res
 msg: ToRenderer::MediaEvent = 32 { page: PageId, doc: DocumentId, player: PlayerId, event: MediaEvent }
 msg: ToRenderer::MediaFormats = 33 { formats: Vec<String> }
 msg: ToRenderer::NetData = 10 { page: PageId, request: RequestId, data: Bytes }
-msg: ToRenderer::NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode> }
-msg: ToRenderer::NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead }
+msg: ToRenderer::NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode>, body: Option<BodyTiming> }
+msg: ToRenderer::NetResponse = 9 { page: PageId, request: RequestId, head: ResponseHead, timing: ResourceTiming }
 msg: ToRenderer::PermissionReply = 22 { page: PageId, request: RequestId, granted: bool }
 msg: ToRenderer::Ping = 27 { seq: u32 }
 msg: ToRenderer::PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> }
@@ -345,6 +347,10 @@ msg: ToRenderer::WsSent = 102 { page: PageId, doc: DocumentId, socket: u32, byte
 msg: ToRenderer::Zoom = 17 { page: PageId, factor: f32 }
 msg: enum ToBrowser
 msg: enum ToRenderer
+types: BodyTiming.decoded_body_size: u64
+types: BodyTiming.encoded_body_size: u64
+types: BodyTiming.response_end: u32
+types: BodyTiming.transfer_size: u64
 types: CacheMode::Default = 0
 types: CacheMode::ForceCache = 4
 types: CacheMode::NoCache = 3
@@ -513,6 +519,10 @@ types: ReferrerPolicy::UnsafeUrl = 8
 types: RequestMode::Cors = 2
 types: RequestMode::NoCors = 1
 types: RequestMode::SameOrigin = 0
+types: ResourceTiming.from_cache: bool
+types: ResourceTiming.marks: Vec<u32>
+types: ResourceTiming.next_hop_protocol: String
+types: ResourceTiming.timing_allow_passed: bool
 types: ResponseHead.content_type: String
 types: ResponseHead.headers: Vec<(String, String)>
 types: ResponseHead.kind: ResponseKind
@@ -582,12 +592,14 @@ types: enum StopFindAction
 types: enum StorageOp
 types: enum StorageResult
 types: enum WindowRef
+types: struct BodyTiming
 types: struct ContextMenuInfo
 types: struct FramePlacement
 types: struct Modifiers
 types: struct MseFrame
 types: struct MseTrack
 types: struct Rect
+types: struct ResourceTiming
 types: struct ResponseHead
 types: struct SurfaceLayout
 types: struct VideoRect

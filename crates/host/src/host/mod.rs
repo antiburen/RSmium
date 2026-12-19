@@ -1591,7 +1591,7 @@ impl Processes {
                     return self.violation(host_id, format!("peticion {request} repetida"), out);
                 }
                 let Some(ctx) = &p.ctx else { return };
-                let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code) };
+                let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code), body: None };
                 if p.fetches.len() >= broker::MAX_FETCHES_PER_PAGE {
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;

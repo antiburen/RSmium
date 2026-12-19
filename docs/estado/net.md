@@ -10,6 +10,11 @@ servidor; una respuesta de la caché conserva el que tenía (también en disco);
 los crea, y sin espacio conocido (escritos por el usuario, `file:`) cuentan como públicos. **Con proxy no hay protección de
 red local**: la IP que se ve es la del proxy.
 
+Resource Timing (`timing.rs`): cada respuesta lleva sus tiempos (DNS, conexión, TLS, petición, primer byte, redirecciones)
+y el fin lleva los tamaños (`transferSize` = cuerpo codificado + 300, la constante del estándar; 0 si vino de la caché).
+`Timing-Allow-Origin` se comprueba en cada salto contra el origen de quien pide: si falla, o la respuesta es opaca o la
+bloqueó ORB, todo sale opaco desde aquí (solo inicio y fin, tamaños a 0). Al renderer llegan en décimas de milisegundo.
+
 WebSocket (RFC 6455, `ws:` y `wss:`; `ws.rs` y `wsframe.rs`): un hilo por conexión, sobre HTTP/1.1 (ALPN `http/1.1`, sin
 proxy HTTP/2). Apretón de manos con `Sec-WebSocket-Key` aleatoria de CNG y comprobación de `Accept` (SHA-1 de CNG),
 subprotocolos (el servidor solo puede elegir uno pedido), tramas de texto y binarias con fragmentación (los mensajes

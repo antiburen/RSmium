@@ -1,0 +1,77 @@
+//! Resource Timing hacia el renderer: los tiempos y tamanos que mide `rsm-net` (ya opacos si no
+//! paso `Timing-Allow-Origin`; eso lo decide la red, aqui no se cambia) pasados al protocolo, en
+//! decimas de milisegundo (la resolucion de `performance.now()`).
+
+use rsm_protocol as p;
+
+/// Tiempos de la cabecera de una respuesta. `withheld`: su cuerpo no llegara al renderer
+/// (bloqueado por ORB o por tipo): cuenta como un error de red, con los tiempos opacos.
+pub fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming {
+    if withheld || !t.timing_allow_passed {
+        return p::ResourceTiming {
+            marks: vec![0; p::limits::TIMING_MARKS],
+            next_hop_protocol: String::new(),
+            from_cache: t.from_cache,
+            timing_allow_passed: false,
+        };
+    }
+    p::ResourceTiming {
+        marks: t.marks().map(|m| m.min(p::limits::MAX_TIMING)).to_vec(),
+        next_hop_protocol: t.next_hop_protocol.clone(),
+        from_cache: t.from_cache,
+        timing_allow_passed: true,
+    }
+}
+
+/// Fin y tamanos del cuerpo. `withheld`: el cuerpo no llego al renderer (bloqueado por ORB o
+/// por tipo): como un error de red, sin tamanos.
+pub fn body_timing(b: &rsm_net::BodyTiming, withheld: bool) -> p::BodyTiming {
+    let (transfer_size, encoded_body_size, decoded_body_size) = if withheld { (0, 0, 0) } else { (b.transfer_size, b.encoded_body_size, b.decoded_body_size) };
+    p::BodyTiming { response_end: b.response_end_tenths().min(p::limits::MAX_TIMING), transfer_size, encoded_body_size, decoded_body_size }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lo que se bloquea (ORB) o no pasa TAO sale opaco, y lo demas tal cual, validado por el
+    /// protocolo.
+    #[test]
+    fn opaque_when_blocked_or_without_tao() {
+        let t = rsm_net::Timing {
+            fetch_start: 1000,
+            domain_lookup_start: 1000,
+            domain_lookup_end: 2000,
+            connect_start: 2000,
+            connect_end: 3000,
+            request_start: 3000,
+            response_start: 9000,
+            next_hop_protocol: "h2".into(),
+            timing_allow_passed: true,
+            ..Default::default()
+        };
+        let shown = resource_timing(&t, false);
+        assert_eq!(shown.marks, vec![0, 0, 10, 10, 20, 20, 30, 0, 30, 0, 90]);
+        let blocked = resource_timing(&t, true);
+        assert!(!blocked.timing_allow_passed && blocked.marks.iter().all(|m| *m == 0) && blocked.next_hop_protocol.is_empty());
+        let no_tao = resource_timing(&rsm_net::Timing { timing_allow_passed: false, ..t }, false);
+        assert!(!no_tao.timing_allow_passed);
+        for timing in [shown, blocked, no_tao] {
+            let head = p::ResponseHead {
+                url: "https://a.example/".into(),
+                status: 200,
+                status_text: "OK".into(),
+                content_type: String::new(),
+                headers: vec![],
+                kind: p::ResponseKind::Basic,
+                redirected: false,
+            };
+            assert!(p::ToRenderer::NetResponse { page: 1, request: 1, head, timing }.validate().is_ok());
+        }
+        let b = rsm_net::BodyTiming { response_end: 12_345, transfer_size: 1300, encoded_body_size: 1000, decoded_body_size: 4000 };
+        assert_eq!(body_timing(&b, false).encoded_body_size, 1000);
+        assert_eq!(body_timing(&b, false).response_end, 123);
+        let w = body_timing(&b, true);
+        assert_eq!((w.transfer_size, w.encoded_body_size, w.decoded_body_size), (0, 0, 0));
+    }
+}

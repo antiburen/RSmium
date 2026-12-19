@@ -63,6 +63,8 @@ pub struct ResponseHead {
     pub content_length: Option<u64>,
     /// `Referrer-Policy` de la respuesta, si la hay.
     pub referrer_policy: Option<crate::request::ReferrerPolicy>,
+    /// Tiempos para Resource Timing (opacos si no pasa `Timing-Allow-Origin`).
+    pub timing: crate::timing::Timing,
 }
 
 /// `Content-Range` de una respuesta 206: bytes `start..=end` de un total de `total`.
@@ -115,8 +117,8 @@ pub enum Event {
     Data(Vec<u8>),
     /// Progreso en bytes recibidos de la red (comprimidos) y total si se conoce.
     Progress { received: u64, total: Option<u64> },
-    /// Fin correcto; trailers si los hubo.
-    Done { trailers: Headers },
+    /// Fin correcto; trailers si los hubo, y el fin y los tamanos para Resource Timing.
+    Done { trailers: Headers, timing: crate::timing::BodyTiming },
     /// Fin con error. Puede llegar antes o despues de `Head`.
     Error(NetError),
 }
@@ -200,7 +202,7 @@ impl Fetch {
                 Event::Head(h) => head = Some(*h),
                 Event::Data(d) => body.extend_from_slice(&d),
                 Event::Progress { .. } => {}
-                Event::Done { trailers } => {
+                Event::Done { trailers, .. } => {
                     return head.map(|h| (h, body, trailers)).ok_or(NetError::ConnectionClosed);
                 }
                 Event::Error(e) => return Err(e),

@@ -247,18 +247,19 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
             Event::Head(h) => {
                 let (head, blocked) = filter_head(&h);
                 withhold = blocked;
-                send(&chan, &p::ToRenderer::NetResponse { page, request, head }, &mut deadline)
+                send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing: crate::timing::resource_timing(&h.timing, blocked) }, &mut deadline)
             }
             Event::Data(d) if !withhold => {
                 d.chunks(p::limits::MAX_DATA_CHUNK).all(|c| send(&chan, &p::ToRenderer::NetData { page, request, data: p::Bytes(c.to_vec()) }, &mut deadline))
             }
             Event::Data(_) | Event::Progress { .. } => true,
-            Event::Done { .. } => {
-                send(&chan, &p::ToRenderer::NetEnd { page, request, error: None }, &mut deadline);
+            Event::Done { timing, .. } => {
+                let body = Some(crate::timing::body_timing(&timing, withhold));
+                send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body }, &mut deadline);
                 break;
             }
             Event::Error(e) => {
-                send(&chan, &p::ToRenderer::NetEnd { page, request, error: Some(error_code(&e)) }, &mut deadline);
+                send(&chan, &p::ToRenderer::NetEnd { page, request, error: Some(error_code(&e)), body: None }, &mut deadline);
                 break;
             }
         };

@@ -359,3 +359,6 @@ mod host::scripts
 mod host::storage_access
 mod idb
 mod inbox
+mod timing
+timing: fn body_timing(b: &rsm_net::BodyTiming, withheld: bool) -> p::BodyTiming
+timing: fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming
