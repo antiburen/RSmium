@@ -1,0 +1,21 @@
+//! Lo que rsm-webapi pide al integrador y no necesita JavaScript: el rasgo `Host` y sus tipos,
+//! el contrato del lienzo 2D con su rasterizador (`CanvasBackend`, comandos y trazados) y el del
+//! contexto WebGL con el proceso de GPU (`WebGlBackend`).
+//!
+//! Interno de rsm-webapi: los integradores usan `rsm-webapi`, que lo reexporta todo.
+
+// Los mismos permisos de clippy que rsm-webapi, de donde salen estos archivos.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
+// Nombres que `host` usa desde la raiz (`crate::CanvasBackend`...), como en rsm-webapi.
+use canvas_api::{Bitmap, CanvasBackend, ImageSource};
+use gl_backend::WebGlBackend;
+
+#[doc(hidden)]
+pub mod canvas_api;
+#[doc(hidden)]
+pub mod canvas_path;
+#[doc(hidden)]
+pub mod gl_backend;
+#[doc(hidden)]
+pub mod host;

@@ -126,7 +126,8 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | media | - | estado de `HTMLMediaElement`, formatos, MP4 fragmentado, YUV a BGRA, composicion, memoria compartida |
 | layout | dom, css, text | arbol de cajas y fragmentos |
 | codecs | (sys en pruebas) | decodificadores propios de WebM (Opus y VP9; VP8 y Vorbis en curso), solo para el proceso de medios |
-| webapi | url, dom, html, css, js, media, idb, crypto | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
+| webapi-host | dom, css, webgl | contratos de la API web con el integrador: rasgo `Host`, lienzo 2D (`CanvasBackend`, trazados), WebGL (`WebGlBackend`) |
+| webapi | url, dom, html, css, js, media, idb, webgl, crypto, webapi-host | bindings JS-DOM; geometria, red y almacenamiento los da el integrador |
 | webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |

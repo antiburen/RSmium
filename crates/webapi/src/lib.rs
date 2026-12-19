@@ -48,13 +48,14 @@
 //! profundidad maxima de insercion por script [`limits::MAX_DEPTH`].
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
+// Modulos de rsm-webapi-host con sus rutas de siempre (`crate::host`...).
+use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
+
 mod animation;
 mod attrs;
 mod bind;
 mod blank;
 mod canvas;
-mod canvas_api;
-mod canvas_path;
 mod canvas_style;
 mod webgl;
 mod classes;
@@ -76,7 +77,6 @@ mod focus;
 mod forms;
 mod frames;
 mod geometry;
-mod host;
 mod idb;
 mod input;
 mod insertion;
@@ -109,7 +109,7 @@ mod worker;
 
 pub use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE};
 pub use canvas_api::*;
-pub use webgl::{GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};
+pub use gl_backend::{GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};
 pub use canvas_path::MAX_PATH_POINTS;
 pub use csp::Policy as CspPolicy;
 pub use cx::DocSlot as Tree;

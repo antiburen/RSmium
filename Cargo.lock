@@ -191,8 +191,18 @@ dependencies = [
  "rsm-media",
  "rsm-sys",
  "rsm-url",
+ "rsm-webapi-host",
  "rsm-webgl",
  "rsm-webgl-gpu",
+]
+
+[[package]]
+name = "rsm-webapi-host"
+version = "0.1.0"
+dependencies = [
+ "rsm-css",
+ "rsm-dom",
+ "rsm-webgl",
 ]
 
 [[package]]

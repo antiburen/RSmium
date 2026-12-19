@@ -1,0 +1,15 @@
+[package]
+name = "rsm-webapi-host"
+description = "Contratos de rsm-webapi con el integrador: Host, lienzo 2D y WebGL"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-dom.workspace = true
+rsm-css.workspace = true
+rsm-webgl.workspace = true
+
+[lints]
+workspace = true

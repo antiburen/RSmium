@@ -7,14 +7,17 @@ use std::f64::consts::{PI, TAU};
 /// Puntos maximos de un trazado: a partir de ahi se ignoran las ordenes que anaden mas.
 pub const MAX_PATH_POINTS: usize = 1 << 22;
 
-pub(crate) const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+#[doc(hidden)] // interno de rsm-webapi
+pub const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
-pub(crate) fn apply(m: &Matrix, x: f64, y: f64) -> (f64, f64) {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn apply(m: &Matrix, x: f64, y: f64) -> (f64, f64) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 
 /// `a * b`: primero `b`, despues `a`.
-pub(crate) fn mul(a: &Matrix, b: &Matrix) -> Matrix {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn mul(a: &Matrix, b: &Matrix) -> Matrix {
     [
         a[0] * b[0] + a[2] * b[1],
         a[1] * b[0] + a[3] * b[1],
@@ -25,7 +28,8 @@ pub(crate) fn mul(a: &Matrix, b: &Matrix) -> Matrix {
     ]
 }
 
-pub(crate) fn invert(m: &Matrix) -> Option<Matrix> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn invert(m: &Matrix) -> Option<Matrix> {
     let det = m[0] * m[3] - m[1] * m[2];
     if det == 0.0 || !det.is_finite() {
         return None;
@@ -36,7 +40,8 @@ pub(crate) fn invert(m: &Matrix) -> Option<Matrix> {
 
 /// Constructor de trazados: los puntos se guardan ya transformados con la matriz del momento.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Builder {
+#[doc(hidden)] // interno de rsm-webapi
+pub struct Builder {
     pub path: CanvasPath,
     /// Hay un subtrazado abierto (tras `moveTo` o un dibujo).
     open: bool,
@@ -316,7 +321,8 @@ impl Builder {
 }
 
 /// Trazado transformado.
-pub(crate) fn transformed(p: &CanvasPath, t: &Matrix) -> CanvasPath {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn transformed(p: &CanvasPath, t: &Matrix) -> CanvasPath {
     if *t == IDENTITY {
         return p.clone();
     }
@@ -324,7 +330,8 @@ pub(crate) fn transformed(p: &CanvasPath, t: &Matrix) -> CanvasPath {
 }
 
 /// Aplana un trazado en poligonos (cerrados implicitamente para rellenar).
-pub(crate) fn flatten(p: &CanvasPath, tol: f64) -> Vec<Vec<(f64, f64)>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn flatten(p: &CanvasPath, tol: f64) -> Vec<Vec<(f64, f64)>> {
     let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut cur: Vec<(f64, f64)> = Vec::new();
     let mut i = 0;
@@ -386,7 +393,8 @@ pub(crate) fn flatten(p: &CanvasPath, tol: f64) -> Vec<Vec<(f64, f64)>> {
 }
 
 /// `isPointInPath`: punto en pixeles del lienzo.
-pub(crate) fn contains(p: &CanvasPath, even_odd: bool, x: f64, y: f64) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn contains(p: &CanvasPath, even_odd: bool, x: f64, y: f64) -> bool {
     let polys = flatten(p, 0.1);
     let mut winding = 0i32;
     for poly in &polys {
@@ -412,7 +420,8 @@ pub(crate) fn contains(p: &CanvasPath, even_odd: bool, x: f64, y: f64) -> bool {
 
 /// Datos de trazado SVG (`new Path2D('M 0 0 L 10 10 Z')`). Ante un error se queda con lo
 /// leido hasta ahi, como el estandar de SVG.
-pub(crate) fn parse_svg(d: &str, b: &mut Builder) {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn parse_svg(d: &str, b: &mut Builder) {
     let m = &IDENTITY;
     let s = d.as_bytes();
     let mut i = 0;

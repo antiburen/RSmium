@@ -31,6 +31,7 @@ rsm-gfx = { path = "crates/gfx" }
 rsm-layout = { path = "crates/layout" }
 rsm-engine = { path = "crates/engine" }
 rsm-protocol = { path = "crates/protocol" }
+rsm-webapi-host = { path = "crates/webapi-host" }
 rsm-webapi = { path = "crates/webapi" }
 rsm-media = { path = "crates/media" }
 rsm-webgl = { path = "crates/webgl" }

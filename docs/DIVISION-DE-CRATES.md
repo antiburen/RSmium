@@ -1,6 +1,7 @@
 # Propuesta: division de los crates grandes
 
-Estado: propuesta, sin ejecutar. Cifras de diciembre de 2026 (lineas de `src/`, sin pruebas).
+Estado: propuesta; hechos los cortes de css (rsm-css-syntax, rsm-selectors, rsm-css-values) y de js
+(rsm-js-base, rsm-js-syntax, rsm-js-compiler). Cifras de diciembre de 2026 (lineas de `src/`, sin pruebas).
 
 | Crate | Lineas | Problema |
 |---|---|---|
@@ -47,12 +48,41 @@ archivo de `intl/` la parte pura (calculo) de la que registra objetos en el runt
 `datetime.rs` usan `builtins`); la parte de registro se queda en la VM. `heap.rs` usa `intl` y `regexp` solo
 para tipos de objetos internos: queda igual porque esos crates estan por debajo.
 
+**Pendiente: `rsm-intl`.** Aplazado tras el corte de compiler: `rsm-js` quedo en 26 000 lineas (excepcion de
+40 000) y separar calculo y registro en `intl/` ya no es solo mover archivos. Se retoma cuando `rsm-js` lo
+necesite o haya que bajar su excepcion.
+
 Siguiente nivel, cuando haga falta: `builtins/` en su propio crate exige una interfaz entre builtins y VM
 (registro de funciones nativas por tabla), que hoy no existe; no se propone aun. `parser.rs` (3 082 lineas) y
 `interp.rs` (2 324) se parten por modulos dentro de su crate (expresiones / sentencias / clases; bucle /
 llamadas / excepciones) antes o despues del corte, en cambios separados.
 
 ## webapi (37 400 -> fachada + 9 crates)
+
+**Plan en ejecucion (medido el 2026-12-19 con 44 900 lineas, 2 170 de ellas de JS propio).** La fase 0 de mas
+abajo no sirve tal cual: ademas de `cx.rs` y `obj.rs`, `bind`, `events`, `eventloop` y `classes` dependen de
+`forms`, `scripts`, `worker`, `window_api`, `document` y `shadow`, asi que una base por debajo de las areas se
+llevaria casi todo el nucleo del DOM. Se hace al reves: el grueso queda como nucleo y suben por encima las
+areas que el nucleo apenas nombra.
+
+1. `rsm-webapi-host` (hoja, solo mover): `host.rs`, `canvas_api.rs`, `canvas_path.rs` y los tipos del backend
+   de WebGL (`gl_backend.rs`: `GlPixels`, `WebGlBackend`, `RemoteGl`). Unas 1 950 lineas.
+2. Fase 0 minima, sin cambiar comportamiento: las variantes de `ObjData` de webgl, media/mse y `CryptoKey` pasan
+   a una generica con acceso comprobado (mismo error que hoy si el objeto no es del tipo esperado, nunca
+   panico, ninguna via nueva entre areas ni entre realms); una tabla de ganchos del nucleo hacia esas areas,
+   rellenada una vez al crear la ventana e inaccesible desde JS; los `register` de esas areas pasan a la
+   fachada en el mismo orden; los tipos de estado `IdbState` y `media::Pending` se quedan en el nucleo.
+3. Corte: `rsm-webapi-core` (unas 33 500, con excepcion hasta 2027-06-30), y por encima `rsm-webapi-webgl`
+   (4 100), `rsm-webapi-idb` (1 950 con `idb.js`), `rsm-webapi-media` (1 730), `rsm-webapi-crypto` (`subtle`,
+   480); `rsm-webapi` queda como fachada (`window.rs` y ganchos, unas 1 300).
+
+**Segunda ronda (planificada, sin ejecutar):** con el mismo patron de ganchos, sacar de `rsm-webapi-core`
+`net` + `websocket` + `eventsource.js` (unas 2 400), `canvas.rs` (2 431; muy enlazado con `worker` y webgl),
+`forms` (2 511) y los workers (`worker`, `modules`, `scripts`, unas 3 600), hasta dejar el nucleo por debajo
+de 25 000 y quitar su excepcion. Sacar el JS propio a un crate de datos bajaria la cifra sin desatar nada: no
+se hace.
+
+**Propuesta original (sustituida por lo anterior):**
 `cx.rs` (contexto de la ventana) y `obj.rs` (enum de todos los tipos de objeto) dependen de casi todos los
 modulos y casi todos dependen de ellos. Partir sin resolver eso solo traslada el ciclo. Por eso hay una fase 0
 dentro del crate:
@@ -145,7 +175,7 @@ declaraciones para `style=""`); esa funcion pasa a `rsm-css-values` junto a `dec
 
 ## Orden global
 1. **css** (sin fase previa; valida el procedimiento de congelar, mover, reexportar y liberar).
-2. **js** base -> syntax -> compiler (sin fase previa); intl despues de separar calculo y registro.
+2. **js** base -> syntax -> compiler (hecho); intl pendiente de separar calculo y registro.
 3. **engine** hojas (canvas, anim, editing), luego svg y resources.
 4. **browser**: mediaproc y renderer (ganancia de seguridad), luego profile y host.
 5. **webapi**: fase 0 en cambios pequenos; despues fases 1 y 2. Es la mas larga y la que mas trabajo en curso

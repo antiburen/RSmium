@@ -316,10 +316,11 @@ crates/url/src/search_params.rs
 crates/url/src/url.rs
 crates/url/tests/api.rs
 crates/url/tests/wpt.rs
+crates/webapi-host/src/canvas_api.rs
+crates/webapi-host/src/host.rs
 crates/webapi/src/animation.rs
 crates/webapi/src/attrs.rs
 crates/webapi/src/canvas.rs
-crates/webapi/src/canvas_api.rs
 crates/webapi/src/canvas_style.rs
 crates/webapi/src/classes.rs
 crates/webapi/src/collections.rs
@@ -338,7 +339,6 @@ crates/webapi/src/focus.rs
 crates/webapi/src/forms.rs
 crates/webapi/src/frames.rs
 crates/webapi/src/geometry.rs
-crates/webapi/src/host.rs
 crates/webapi/src/idb.rs
 crates/webapi/src/input.rs
 crates/webapi/src/lib.rs

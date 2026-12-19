@@ -21,13 +21,14 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::exc::dom_err;
+use crate::gl_backend::{GlPixelFormat, GlPixels, WebGlBackend};
 use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
 use rsm_webgl::caps;
 use rsm_webgl::gl::consts::*;
 use rsm_webgl::gl::consts2::*;
-use rsm_webgl::gl::{self as gl, Attrs, Cmd, GlError, State, UKind, remote};
+use rsm_webgl::gl::{self as gl, Attrs, Cmd, GlError, State, UKind};
 use rsm_webgl::glsl::ir::{Kind, Scalar};
 pub(crate) use rsm_webgl::pixels::*;
 use std::collections::{HashMap, HashSet};
@@ -44,162 +45,6 @@ use upload::*;
 
 /// Bytes de ordenes pendientes a partir de los que se envian sin esperar al final de la tarea.
 const FLUSH_BYTES: usize = 8 << 20;
-
-/// Formato de los pixeles leidos.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GlPixelFormat {
-    Rgba8,
-    Rgba16F,
-    Rgba32F,
-    /// El almacenamiento de la textura tal cual (WebGL 2), con sus bytes por pixel.
-    Raw(u8),
-}
-
-/// Pixeles RGBA, filas seguidas de abajo arriba (orden de GL).
-#[derive(Clone, Debug)]
-pub struct GlPixels {
-    pub width: u32,
-    pub height: u32,
-    pub format: GlPixelFormat,
-    pub data: Vec<u8>,
-}
-
-/// Lo que el contexto WebGL pide al integrador: un ejecutor de ordenes en el proceso de GPU.
-pub trait WebGlBackend {
-    /// Ejecuta un bloque de ordenes. Falso si el contexto se perdio (dispositivo perdido o
-    /// el proceso de GPU rechazo las ordenes).
-    fn submit(&mut self, cmds: &[u8]) -> bool;
-    /// Rectangulo del destino de lectura actual (tras ejecutar lo enviado).
-    fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>;
-    /// Imagen del lienzo por defecto, para componer (RGBA8). Sin `preserveDrawingBuffer`, el
-    /// lienzo queda borrado.
-    fn frame(&mut self) -> Option<GlPixels>;
-    /// Empieza de cero tras una perdida (restauracion). Falso si no es posible.
-    fn reset(&mut self) -> bool;
-    /// Bytes de un buffer por su serie (`getBufferSubData`), tras ejecutar lo enviado.
-    fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>> {
-        None
-    }
-    /// Copia el fotograma actual del video `player` de la pagina al nivel `level` de la textura
-    /// enlazada a `target` (ya definido con el tamano del video), de GPU a GPU. Falso si no se
-    /// puede (el video no se decodifica en la GPU): entonces se suben sus pixeles.
-    fn video_copy(&mut self, _player: u32, _target: u32, _level: u32, _flip: bool) -> bool {
-        false
-    }
-    /// Imagen actual del lienzo por defecto sin presentarla (no se borra): para usar el lienzo
-    /// como fuente de una imagen en la misma tarea en que se dibujo.
-    fn peek_frame(&mut self) -> Option<GlPixels> {
-        None
-    }
-}
-
-/// [`WebGlBackend`] que habla con un contexto del proceso de GPU por mensajes
-/// (`ToGpu::GlCommands` / `FromGpu::GlReply`, formato de `rsm_webgl::gl::remote`). `send` entrega
-/// un mensaje y espera la respuesta; `None` si el canal se cerro.
-pub struct RemoteGl {
-    send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>,
-}
-
-impl RemoteGl {
-    pub fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl {
-        RemoteGl { send }
-    }
-    fn ask(&mut self, r: &remote::Request) -> Option<remote::Reply> {
-        let bytes = (self.send)(&r.encode())?;
-        remote::Reply::decode(&bytes).ok()
-    }
-}
-
-fn pixel_format(f: remote::PixelFormat) -> GlPixelFormat {
-    match f {
-        remote::PixelFormat::Rgba8 => GlPixelFormat::Rgba8,
-        remote::PixelFormat::Rgba16F => GlPixelFormat::Rgba16F,
-        remote::PixelFormat::Rgba32F => GlPixelFormat::Rgba32F,
-        remote::PixelFormat::Raw(b) => GlPixelFormat::Raw(b),
-    }
-}
-
-impl WebGlBackend for RemoteGl {
-    fn submit(&mut self, cmds: &[u8]) -> bool {
-        for m in remote::command_messages(cmds) {
-            match (self.send)(&m).and_then(|b| remote::Reply::decode(&b).ok()) {
-                Some(remote::Reply::Ok) => {}
-                _ => return false,
-            }
-        }
-        true
-    }
-    fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels> {
-        // Por franjas que caben en una respuesta (formato de peor caso).
-        let rows = remote::rows_per_message(w, remote::PixelFormat::Rgba32F);
-        let mut out = GlPixels { width: w, height: 0, format: GlPixelFormat::Rgba8, data: Vec::new() };
-        let mut done = 0u32;
-        while done < h {
-            let n = rows.min(h - done);
-            let yy = (y as i64 + done as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-            match self.ask(&remote::Request::ReadPixels { x, y: yy, w, h: n })? {
-                remote::Reply::Pixels { width, height, format, data } if width == w && height == n => {
-                    out.format = pixel_format(format);
-                    out.data.extend_from_slice(&data);
-                }
-                _ => return None,
-            }
-            done += n;
-        }
-        out.height = h;
-        Some(out)
-    }
-    fn frame(&mut self) -> Option<GlPixels> {
-        let out = self.peek_frame();
-        // Cierra la presentacion (borra si no se preserva).
-        let _ = self.ask(&remote::Request::Frame { y: u32::MAX, h: 0, last: true });
-        out
-    }
-    fn peek_frame(&mut self) -> Option<GlPixels> {
-        let mut out: Option<GlPixels> = None;
-        let mut y = 0u32;
-        loop {
-            let w = out.as_ref().map_or(16384, |o| o.width);
-            let n = remote::rows_per_message(w, remote::PixelFormat::Rgba8);
-            match self.ask(&remote::Request::Frame { y, h: n, last: false })? {
-                remote::Reply::Pixels { width, height, data, .. } if height > 0 && height <= n => {
-                    let o = out.get_or_insert(GlPixels { width, height: 0, format: GlPixelFormat::Rgba8, data: Vec::new() });
-                    if o.width != width {
-                        return None;
-                    }
-                    o.data.extend_from_slice(&data);
-                    o.height += height;
-                    y += height;
-                    if height < n || o.height >= gl::MAX_CANVAS_SIDE {
-                        break;
-                    }
-                }
-                remote::Reply::NoPixels => break,
-                _ => return None,
-            }
-        }
-        out
-    }
-    fn reset(&mut self) -> bool {
-        matches!(self.ask(&remote::Request::Reset), Some(remote::Reply::Ok))
-    }
-    fn video_copy(&mut self, player: u32, target: u32, level: u32, flip: bool) -> bool {
-        matches!(self.ask(&remote::Request::VideoTexture { player, target, level, flip }), Some(remote::Reply::Ok))
-    }
-    fn read_buffer(&mut self, serial: u64, offset: u32, len: u32) -> Option<Vec<u8>> {
-        let mut out = Vec::with_capacity(len as usize);
-        let mut done = 0u32;
-        while done < len {
-            let n = (len - done).min(remote::MAX_PIXELS as u32);
-            match self.ask(&remote::Request::ReadBuffer { serial, offset: offset + done, len: n })? {
-                remote::Reply::Bytes(b) if b.len() == n as usize => out.extend_from_slice(&b),
-                _ => return None,
-            }
-            done += n;
-        }
-        Some(out)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum GlKind {

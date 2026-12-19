@@ -37,12 +37,13 @@ crate rsm-css        2  rsm-css-syntax rsm-selectors rsm-css-values rsm-dom
 crate rsm-gfx        2  rsm-text
 crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 
-# Capa 3: layout y maquina virtual de JS.
+# Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
 crate rsm-layout     3  rsm-dom rsm-css rsm-text
 crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler
+crate rsm-webapi-host 3 rsm-dom rsm-css rsm-webgl
 
 # Capa 4: API web.
-crate rsm-webapi     4  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl rsm-crypto dev:rsm-webgl-gpu dev:rsm-sys
+crate rsm-webapi     4  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-media rsm-webgl rsm-crypto rsm-webapi-host dev:rsm-webgl-gpu dev:rsm-sys
 
 # Capa 5: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
 crate rsm-engine     5  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
