@@ -274,3 +274,64 @@ fn navigations_only_get_or_form_post() {
     }
     assert_eq!(form_navigation("post", None, None), Some((Method::Post, Some("application/x-www-form-urlencoded".into()), Some(Vec::new()))));
 }
+
+/// Lo que recibe el renderer de una peticion `no-cors` de otro origen: (clase del tipo, cuerpo
+/// entregado, error).
+fn through_pump(ct: &'static str, body: &'static [u8]) -> (String, Vec<u8>, Option<p::NetErrorCode>) {
+    let (port, _) = recording_server(ct, body);
+    let doc = local_doc(port);
+    let req = no_cors(&doc, &format!("http://localhost:{port}/r"), "GET", &[]).unwrap();
+    let (a, b) = rsm_sys::ipc::Channel::pair().unwrap();
+    let chan = std::sync::Arc::new(a.spawn(|_| {}).unwrap());
+    let page: p::PageId = 1;
+    // El canal sigue vivo hasta leerlo todo (al cerrarlo se pierde lo que quede en cola).
+    let sender = chan.clone();
+    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, page, 7));
+    let (mut class, mut got) = (None, Vec::new());
+    let error;
+    loop {
+        match p::ToRenderer::decode(&b.recv().unwrap()).unwrap() {
+            p::ToRenderer::NetResponse { head, .. } => {
+                assert!(class.is_none(), "una sola cabecera");
+                class = Some(head.content_type);
+            }
+            p::ToRenderer::NetData { data, .. } => {
+                assert!(class.is_some(), "datos antes de la cabecera");
+                got.extend_from_slice(&data.0);
+            }
+            p::ToRenderer::NetEnd { error: e, .. } => {
+                error = e;
+                break;
+            }
+            _ => {}
+        }
+    }
+    pumping.join().unwrap();
+    drop(chan);
+    (class.unwrap_or_default(), got, error)
+}
+
+/// ORB de punta a punta: lo bloqueado llega con la cabecera opaca y sin cuerpo; lo demas,
+/// entero.
+#[test]
+fn orb_through_the_pump() {
+    let (class, body, err) = through_pump("text/html; charset=utf-8", b"<!doctype html><p>SECRETO</p>");
+    assert_eq!((class.as_str(), body.as_slice(), err), ("application/octet-stream", &b""[..], None));
+    let (_, body, _) = through_pump("application/json", b"{\"token\": \"SECRETO\"}");
+    assert!(body.is_empty());
+    let (_, body, _) = through_pump("text/plain", b")]}'\n[\"SECRETO\"]");
+    assert!(body.is_empty());
+    // JavaScript servido como HTML (como `servertime.php` de jjwxc), mas largo que lo que se olfatea.
+    let js: &'static [u8] = Box::leak(format!("serverTime_new=1797669160188.6;{}", " ".repeat(3000)).into_bytes().into_boxed_slice());
+    let (class, body, err) = through_pump("text/html", js);
+    assert_eq!((class.as_str(), err), ("application/octet-stream", None));
+    assert_eq!(body, js);
+    // Una imagen con tipo equivocado y un script corto, enteros.
+    let (_, body, _) = through_pump("text/html", b"\x89PNG\r\n\x1A\n\0\0\0\rIHDR");
+    assert_eq!(body.len(), 16);
+    let (class, body, _) = through_pump("text/javascript; charset=gbk", b"var a = 1;");
+    assert_eq!((class.as_str(), body.as_slice()), ("text/javascript; charset=GBK", &b"var a = 1;"[..]));
+    // Bloqueada tras olfatear un `text/plain` con `charset`: el tipo no dice nada.
+    let (class, body, _) = through_pump("text/plain; charset=utf-8", b"{\"a\": 1}");
+    assert_eq!((class.as_str(), body.as_slice()), ("application/octet-stream", &b""[..]));
+}

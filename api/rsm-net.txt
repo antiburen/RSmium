@@ -90,6 +90,8 @@ Method:: fn as_str(&self) -> &str
 Method:: fn is_safe(&self) -> bool
 Method:: fn parse(s: &str) -> Option<Method>
 NetError:: fn is_certificate_error(&self) -> bool
+Orb:: fn feed(&mut self, data: &[u8]) -> Option<bool>
+Orb:: fn finish(&mut self) -> bool
 ReferrerPolicy:: fn from_header(v: &str) -> Option<ReferrerPolicy>
 ReferrerPolicy:: fn parse(s: &str) -> Option<ReferrerPolicy>
 Request:: fn cors(method: Method, url: Url, document: &Url, top_level_site: Site) -> Request
@@ -267,6 +269,7 @@ impl HttpCache
 impl Iterator for Fetch
 impl Method
 impl NetError
+impl Orb
 impl ReferrerPolicy
 impl Request
 impl ResponseHead
@@ -279,8 +282,16 @@ mod cache
 mod cookies
 mod headers
 mod hsts
+mod orb
 mod time
 mod ws
+orb: Start::Allow
+orb: Start::Block
+orb: Start::Sniff(Orb)
+orb: const SNIFF_BYTES: usize
+orb: enum Start
+orb: fn start(status: u16, headers: &crate::Headers) -> Start
+orb: struct Orb
 policy: fn compute_referrer(referrer: Option<&Url>, target: &Url, policy: Option<ReferrerPolicy>) -> Option<String>
 policy: fn default_user_agent() -> String
 request: AddressSpace::Local

@@ -18,12 +18,27 @@ salida y de entrada (con la de entrada llena se deja de leer del socket), 512 co
 5 s de espera del cierre y plazos de DNS, conexión y respuesta de `Config`. Probado contra un servidor local propio con
 tramas hostiles (enmascaradas, reservadas, longitudes absurdas, UTF-8 inválido, cierre inválido, bomba de descompresión).
 
+ORB (Opaque Response Blocking, `rsm_net::orb`, aplicado por el intermediario de `rsm-host` en la ruta de los renderers):
+una respuesta opaca solo llega a un renderer si puede ser un script, una hoja de estilo o una imagen. Se decide con la
+cabecera (JavaScript, CSS y SVG pasan; la lista que nunca se olfatea, audio, video, todo 206, codificaciones de contenido
+desconocidas y, con `nosniff`, HTML, JSON, XML y `text/plain` se bloquean) y, si no basta, olfateando como mucho 1024
+bytes del cuerpo ya descomprimido, acumulados entre trozos: hasta decidir no se envia ni la cabecera. Se bloquean
+UTF-16/32, audio y video, lo que empieza por `<` en cualquier tipo, cualquier valor JSON o `/*-secure-` en JSON, un objeto
+JSON (con blancos y escapes) o un prefijo anti-XSSI (con blancos) en cualquier tipo, los binarios declarados como HTML,
+JSON, XML o texto y lo indeciso en esos tipos; las imagenes pasan (con firma fuerte si el tipo dice HTML, JSON, XML o
+texto; BMP validado; AVIF, HEIC y JPEG XL reconocidos). Sin tipo MIME tambien se olfatea. El destino de la peticion no
+interviene. Lo bloqueado llega con la cabecera opaca (`application/octet-stream`) y el cuerpo vacio; el cuerpo de una
+respuesta opaca no lo lee ningun script, asi que en `fetch()` es indistinguible de una vacia.
+Riesgo aceptado, igual que Chrome (ORB v0.1): un HTML que empieza por texto, JSONP y un prefijo que refleje el servidor
+pasan. Pendiente: sustituir el olfateo final por el analisis de JavaScript que pide ORB, en un proceso aislado aparte
+(no en el navegador) y con limite de tamano.
+
 No soportado o pendiente:
 - HTTP/3 y autenticación HTTP. Las respuestas 206 no se guardan en caché.
 - Prioridades: se envía la cabecera `priority` (RFC 9218) como Chrome (documento, hojas y fuentes antes que scripts, y
   estos antes que imágenes), pero el cliente no reordena sus propias peticiones ni las conexiones HTTP/1.1.
 - Cuerpos de subida en streaming y progreso de subida.
-- Lista de precarga HSTS, ORB/CORB y Client Hints.
+- Lista de precarga HSTS y Client Hints.
 - Cookies particionadas (CHIPS): la clave es solo el sitio de nivel superior, sin el bit de antecesor de otro sitio que
   añadió Chrome. Tope de 180 cookies y 10 KiB por sitio en cada partición.
 - Proxy del sistema: solo proxy HTTP explícito, y con proxy no se aplica la protección de red local.
