@@ -10,7 +10,6 @@ use rsm_pdf::object::Dict;
 use rsm_pdf::parser::{Parser, find};
 use rsm_pdf::{Budget, Document, Error, Limits, Object, Ref, xref};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 fn chain(dict: &str, l: &Limits) -> Vec<(Vec<u8>, Dict)> {
     let mut p = Parser::new(dict.as_bytes(), l);
@@ -69,12 +68,11 @@ fn png_predictor_walks_the_data_not_the_declared_row() {
     // Fila declarada de 256 MB con 2 bytes de datos: no se reserva ni se recorre la fila entera.
     let z = rsm_codec::deflate::zlib_compress(&[2u8, 7]);
     let dict = "<< /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 4194304 /Colors 32 /BitsPerComponent 16 >> >>";
-    let t = Instant::now();
-    for _ in 0..8 {
-        assert_eq!(run(&z, dict, &Limits::default()).unwrap(), [7]);
-    }
-    // Sin el arreglo son 8 recorridos de 268 millones de bytes (segundos en depuracion).
-    assert!(t.elapsed() < Duration::from_millis(1500), "{:?}", t.elapsed());
+    let l = Limits::default();
+    let mut b = Budget::new(&l, 1_000);
+    assert_eq!(decode(&z, &chain(dict, &l), &l, &mut b).unwrap().data, [7]);
+    // Lo reservado y recorrido se cobra en pasos: sin el arreglo serian millones.
+    assert!(b.steps_total() < 100, "{}", b.steps_total());
 }
 
 #[test]
@@ -94,18 +92,24 @@ fn find_charges_steps() {
     assert_eq!(find(&data, 0, b"trailer", &mut b), Err(Error::Limit("trabajo del documento")));
     let mut b = Budget::new(&l, 1 << 20);
     assert_eq!(find(&data, 0, b"trailer", &mut b), Ok(None));
+    // Todo `t`: cada posicion empieza como la aguja y cuesta su paso.
+    let ts = b"t".repeat(1 << 20);
+    assert_eq!(find(&ts, 0, b"trailer", &mut Budget::new(&l, 1000)), Err(Error::Limit("trabajo del documento")));
+    let mut b = Budget::new(&l, 2 << 20);
+    assert_eq!(find(&ts, 0, b"trailer", &mut b), Ok(None));
+    assert!(b.steps_total() >= (1 << 20) - 8);
 }
 
 #[test]
 fn lexer_charges_the_bytes_it_reads() {
-    // Un megabyte de comentario antes del objeto cuesta un paso por cada 64 bytes.
+    // Un megabyte de comentario antes del objeto cuesta un paso por cada 16 bytes.
     let l = Limits::default();
     let mut data = b"%".to_vec();
     data.extend(vec![b'c'; 1 << 20]);
     data.extend(b"\n1");
     let mut b = Budget::for_document(&l);
     assert_eq!(Parser::new(&data, &l).object(&mut b), Ok(Object::Int(1)));
-    assert!(b.steps_total() >= (1 << 20) / 64, "{}", b.steps_total());
+    assert!(b.steps_total() >= (1 << 20) / 16, "{}", b.steps_total());
 }
 
 #[test]
@@ -300,35 +304,105 @@ fn filter_parameters_resolve_one_level() {
     assert_eq!(doc.stream_bytes(c.as_stream().unwrap()).unwrap(), b"abc");
 }
 
-#[test]
-fn deep_resolution_counts_nodes() {
-    // Un /Encrypt con un grafo que reutiliza referencias: 8 a la 7 nodos si se expande.
+/// Documento con `/Encrypt 5 0 R` (`enc`) y objetos extra.
+fn encrypt_doc(enc: &str, objs: &[(u32, String)]) -> Vec<u8> {
     let mut w = PdfWriter::new("1.4");
     w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
     w.obj(2, "<< /Type /Pages /Kids [] /Count 0 >>");
-    w.obj(5, "<< /Filter /Standard /V 2 /R 3 /X 10 0 R >>");
-    for l in 0..7u32 {
-        let refs: Vec<String> = (0..8).map(|_| format!("{} 0 R", 11 + l)).collect();
-        w.obj(10 + l, &format!("[{}]", refs.join(" ")));
+    w.obj(5, enc);
+    for (n, o) in objs {
+        w.obj(*n, o);
     }
-    w.obj(17, "1");
-    let pdf = w.finish("/Root 1 0 R /Encrypt 5 0 R");
-    assert_eq!(Document::open(pdf, Limits::default()).err(), Some(Error::Limit("nodos de un objeto resuelto")));
+    w.finish("/Root 1 0 R /Encrypt 5 0 R")
 }
 
 #[test]
-fn deep_resolution_depth_is_capped() {
-    // /Encrypt con 150 arrays anidados por referencias (cada uno con poco anidado propio).
+fn encrypt_dictionary_is_copied_shallowly() {
+    // Un array con 4000 referencias a una cadena de 64 KB (256 MB si se copiara entero) y un grafo
+    // de arrays que se reutilizan: los arrays no se copian.
+    let l = Limits { max_decoded_total: 16 << 20, ..Limits::default() };
+    let mut objs = vec![(10, format!("[{}]", "11 0 R ".repeat(4000))), (11, format!("({})", "x".repeat(64 << 10)))];
+    for i in 0..7u32 {
+        objs.push((20 + i, format!("[{}]", format!("{} 0 R ", 21 + i).repeat(8))));
+    }
+    objs.push((27, "1".into()));
+    let pdf = encrypt_doc("<< /Filter /Standard /V 2 /R 3 /X 10 0 R /Y 20 0 R /O <00> /U <00> /P -4 >>", &objs);
+    assert_eq!(Document::open(pdf, l.clone()).err(), Some(Error::Password));
+    // Las cadenas que si se copian se cobran: 64 claves con la misma cadena de 1 MB.
+    let keys: String = (0..64).map(|i| format!("/K{i} 11 0 R ")).collect();
+    let big = vec![(11, format!("({})", "x".repeat(1 << 20)))];
+    let pdf = encrypt_doc(&format!("<< /Filter /Standard /V 4 /R 4 /CF << /StdCF << {keys} >> >> >>"), &big);
+    assert_eq!(Document::open(pdf, l).err(), Some(Error::Limit("bytes decodificados del documento")));
+}
+
+#[test]
+fn filter_parameters_are_not_copied() {
+    // 8 parametros que apuntan a un diccionario de 64 claves, todas al mismo array de 20 000
+    // numeros: copiado serian 8 x 64 x 20 000 objetos.
+    let mut extra: Vec<(u32, String)> = vec![(11, format!("[{}]", "0 ".repeat(20_000)))];
+    extra.push((10, format!("<< {} >>", (0..64).map(|i| format!("/K{i} 11 0 R")).collect::<Vec<_>>().join(" "))));
+    let (doc, c) = stream_doc(&format!("[{}]", "10 0 R ".repeat(8)), &extra);
+    // Analizar el array se cobra una vez; aqui se mide solo lo que se copia.
+    doc.get(Ref::new(11, 0)).unwrap();
+    let (_, d0) = doc.work();
+    assert_eq!(doc.stream_bytes(c.as_stream().unwrap()).unwrap(), b"abc");
+    assert!(doc.work().1 - d0 < 64 << 10, "{}", doc.work().1 - d0);
+}
+
+#[test]
+fn page_boxes_are_not_copied() {
+    // Un /MediaBox heredado de 20 000 elementos: no se copia en cada pagina.
+    let pages = 200;
+    let mut w = PdfWriter::new("1.4");
+    w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", 10 + i)).collect();
+    w.obj(2, &format!("<< /Type /Pages /Kids [{}] /Count {pages} /MediaBox 5 0 R /CropBox 5 0 R /Rotate 5 0 R >>", kids.join(" ")));
+    w.obj(5, &format!("[{}]", "0 ".repeat(20_000)));
+    for i in 0..pages {
+        w.obj(10 + i as u32, "<< /Type /Page >>");
+    }
+    let doc = Document::open(w.finish("/Root 1 0 R"), Limits::default()).unwrap();
+    doc.get(Ref::new(5, 0)).unwrap();
+    let (_, d0) = doc.work();
+    let p = doc.pages().unwrap();
+    assert_eq!(p.len(), pages);
+    assert_eq!((p[0].media_box, p[0].rotate), ([0.0, 0.0, 612.0, 792.0], 0));
+    assert!(doc.work().1 - d0 < 1 << 20, "{}", doc.work().1 - d0);
+}
+
+#[test]
+fn resolved_copies_are_charged() {
     let mut w = PdfWriter::new("1.4");
     w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
     w.obj(2, "<< /Type /Pages /Kids [] /Count 0 >>");
-    w.obj(5, "<< /Filter /Standard /V 2 /R 3 /X 10 0 R >>");
-    for i in 0..150u32 {
-        w.obj(10 + i, &format!("[{} 0 R]", 11 + i));
-    }
-    w.obj(160, "1");
-    let pdf = w.finish("/Root 1 0 R /Encrypt 5 0 R");
-    assert_eq!(Document::open(pdf, Limits::default()).err(), Some(Error::Limit("profundidad de objetos")));
+    w.obj(3, &format!("[{}]", "0 ".repeat(10_000)));
+    let doc = Document::open(w.finish("/Root 1 0 R"), Limits::default()).unwrap();
+    let r = Object::Ref(Ref::new(3, 0));
+    doc.get(Ref::new(3, 0)).unwrap();
+    let (_, d0) = doc.work();
+    assert_eq!(doc.resolve(&r).unwrap().as_array().unwrap().len(), 10_000);
+    assert!(doc.work().1 - d0 >= 10_000 * std::mem::size_of::<Object>() as u64);
+}
+
+#[test]
+fn context_failures_are_not_cached() {
+    // X esta en el object stream S1, cuyo /DecodeParms apunta a Y, comprimido en S2. Pedir X antes
+    // que Y falla; despues, X se carga bien.
+    let build = || {
+        let mut w = PdfWriter::new("1.5");
+        w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.obj(2, "<< /Type /Pages /Kids [] /Count 0 >>");
+        let h1 = "100 0 ";
+        w.stream(50, &format!("/Type /ObjStm /N 1 /First {} /DecodeParms 200 0 R", h1.len()), format!("{h1}<< /A 1 >>\n").as_bytes());
+        let h2 = "200 0 ";
+        w.stream(60, &format!("/Type /ObjStm /N 1 /First {}", h2.len()), format!("{h2}<< /Predictor 1 >>\n").as_bytes());
+        w.finish_xref_stream(9000, &[(100, 50, 0), (200, 60, 0)], "/Root 1 0 R")
+    };
+    let (x, y) = (Ref::new(100, 0), Ref::new(200, 0));
+    let d = Document::open(build(), Limits::default()).unwrap();
+    assert!(matches!(d.get(x), Err(Error::Context(_))));
+    assert!(d.get(y).is_ok());
+    assert!(d.get(x).is_ok());
 }
 
 /// Ejecuta `f` en un hilo con 1 MB de pila: un desbordamiento aborta la prueba.
@@ -364,7 +438,7 @@ fn chained_object_streams_do_not_overflow_the_stack() {
             assert_eq!(r, Ok(true));
         } else {
             // El diccionario de un object stream no puede depender de un objeto comprimido.
-            assert_eq!(r, Err(Error::Syntax("objeto comprimido en el diccionario de un object stream", 0)));
+            assert_eq!(r, Err(Error::Context("objeto comprimido en el diccionario de un object stream")));
         }
     }
 }

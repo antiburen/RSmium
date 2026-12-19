@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod enc;
+pub mod fonts;
 pub mod raster;
 pub mod walk;
 

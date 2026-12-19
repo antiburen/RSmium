@@ -3,13 +3,17 @@
 //! Cada archivo debe procesarse sin panico y dentro de su presupuesto. Imprime lineas
 //! `SUITE pdfjs <clave> <valor>` para `cargo x suites`: `lexico` (todos los tokens), `abiertos`,
 //! `paginas` (al menos una), `contenidos` (todas las paginas decodificadas), `con_contrasena` y
-//! `contrasena_correcta` (los cifrados de contrasena conocida, que la norma obliga a abrir con ella).
+//! `contrasena_correcta` (los cifrados de contrasena conocida, que la norma obliga a abrir con ella) y
+//! `pintados` (documentos cuyas primeras paginas se pintan sin error, a media escala y rasterizadas).
 
 mod common;
 
 use rsm_pdf::lexer::Lexer;
 use rsm_pdf::{Budget, Limits};
 use std::collections::BTreeMap;
+
+/// Paginas que se pintan de cada documento.
+const PAINTED_PAGES: usize = 3;
 
 #[test]
 fn pdfjs_corpus() {
@@ -19,7 +23,9 @@ fn pdfjs_corpus() {
         return;
     }
     let limits = Limits::default();
-    let (mut lexed, mut opened, mut paged, mut contents, mut password) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut lexed, mut opened, mut paged, mut contents, mut password, mut painted) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut inked, mut skipped) = (0u64, 0u64);
+    let fonts = common::raster::system_fonts();
     let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for p in &files {
         let data = std::fs::read(p).unwrap();
@@ -40,7 +46,21 @@ fn pdfjs_corpus() {
         };
         assert!(finished, "{}: el lexico no termino dentro de su presupuesto", p.display());
         lexed += 1;
-        let w = common::walk::walk(data, limits.clone(), 64);
+        let w = common::walk::walk(data.clone(), limits.clone(), 64);
+        let pw = common::walk::walk_with(data, limits.clone(), PAINTED_PAGES, Some(common::walk::Paint { scale: 0.5, fonts }));
+        painted += u64::from(pw.pages > 0 && pw.painted == pw.pages.min(PAINTED_PAGES));
+        inked += u64::from(pw.inked > 0);
+        skipped += pw.skipped;
+        if pw.skipped > 0 && std::env::var_os("RSM_PDF_TODOS").is_some() {
+            eprintln!("{} cosas sin pintar: {}", pw.skipped, p.display());
+        }
+        if pw.pages > 0
+            && pw.painted < pw.pages.min(PAINTED_PAGES)
+            && let Some(e) = &pw.error
+        {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            errors.entry(format!("al pintar: {e}")).or_default().push(name);
+        }
         opened += u64::from(w.opened);
         paged += u64::from(w.pages > 0);
         contents += u64::from(w.contents_ok);
@@ -65,6 +85,9 @@ fn pdfjs_corpus() {
     println!("SUITE pdfjs paginas {paged}");
     println!("SUITE pdfjs contenidos {contents}");
     println!("SUITE pdfjs con_contrasena {password}");
+    println!("SUITE pdfjs pintados {painted}");
+    println!("SUITE pdfjs con_tinta {inked}");
+    eprintln!("{skipped} cosas sin pintar en total");
     // Contrasenas de `test/test_manifest.json` y `test/unit/api_spec.js` de pdf.js (las ASCII): con
     // ellas, los documentos deben abrir y dar sus paginas. Comprueba el cifrado contra archivos reales.
     let known: [(&str, &[u8]); 5] = [

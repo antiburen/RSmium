@@ -53,7 +53,9 @@ impl Default for Limits {
             max_filters: 8,
             max_token_bytes: 32 << 20,
             max_parsed_items: 1 << 22,
-            max_steps: 400_000_000,
+            // 1,5·10^8 pasos a 16 bytes por paso: el lexico recorre como mucho 2,4 GB, unas cinco
+            // pasadas sobre un archivo del tamano maximo.
+            max_steps: 150_000_000,
             max_ops_per_page: 20_000_000,
             max_gstate_depth: 256,
             max_form_depth: 16,

@@ -47,6 +47,15 @@ impl ColorSpace {
             return Err(Error::Limit("espacios de color anidados"));
         }
         let o = doc.resolve(o)?;
+        // Las abreviaturas de las imagenes en linea (`/G`, `/RGB`, `/CMYK`, `/I`) pueden ser tambien
+        // nombres de recursos: los recursos van antes.
+        if let Object::Name(n) = &o
+            && matches!(n.as_slice(), b"G" | b"RGB" | b"CMYK" | b"I")
+            && let Some(res) = res
+            && let Some(v) = doc.get_key(res, "ColorSpace")?.and_then(|d| d.as_dict().and_then(|d| d.get(&String::from_utf8_lossy(n)).cloned()))
+        {
+            return ColorSpace::parse_at(doc, &v, None, depth + 1);
+        }
         match &o {
             Object::Name(n) => match n.as_slice() {
                 b"DeviceGray" | b"G" | b"CalGray" => Ok(ColorSpace::Gray),

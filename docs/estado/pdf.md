@@ -1,8 +1,8 @@
 # pdf
 
 **Resumen:** visor de PDF propio en construcción (`rsm-pdf`). Hecho: F0 (léxico, límites, presupuesto y
-arneses de fuzz y del corpus de pdf.js) y F1 (objetos, xref, reparación, object streams, filtros y cifrado
-estándar). Hasta que el visor exista y funcione (fin de F3),
+arneses de fuzz y del corpus de pdf.js), F1 (objetos, xref, reparación, object streams, filtros y cifrado
+estándar) y F2 (pintura de páginas a una display list de `rsm-gfx`). Hasta que el visor exista y funcione (fin de F3),
 `navigator.plugins` y `navigator.mimeTypes` siguen vacíos y `navigator.pdfViewerEnabled` es false, como
 manda HTML para un navegador sin visor de PDF.
 
@@ -25,12 +25,41 @@ Fases:
   con herencia y ciclos. Medido con el corpus de pdf.js (1 132 PDF): abren 1 120 (los 10 que faltan piden
   contraseña de verdad, más 2 dañados a propósito), dan páginas 1 115 y decodifican todos sus contenidos
   1 114; los 5 cifrados de contraseña conocida abren con ella (RC4 R3, R4 y AES-256 R6).
-  Profundidad común de carga y resolución para todo el documento, parámetros de filtro resueltos un solo
-  nivel, el diccionario de un object stream no depende de objetos comprimidos, los fallos de carga se
-  recuerdan, los recursos heredados se comparten entre páginas y la memoria de los objetos analizados se cobra
-  al presupuesto.
-- F2: pintura (trazados, color, imágenes, Form XObjects, sombreados, transparencia básica, fuentes estándar,
-  TrueType y CFF, apariencias de anotaciones). Revisión de seguridad al final.
+  Tras las dos revisiones: profundidad común de carga para todo el documento; parámetros de filtro, cajas de
+  página, `/Rotate` y `/Encrypt` (con su `/CF`) se leen sin copiar lo grande (solo escalares y cadenas, 64
+  claves por diccionario como mucho); toda copia que hace `resolve` se cobra al presupuesto, igual que la
+  memoria de los objetos analizados; el diccionario de un object stream no depende de objetos comprimidos;
+  los fallos de carga se recuerdan salvo los que dependen del contexto (`Error::Context`); los recursos
+  heredados se comparten entre páginas. El léxico cobra un paso por token y uno por cada 16 bytes, con
+  1,5·10⁸ pasos por documento: unas cinco pasadas sobre un archivo de 512 MB.
+- F2, hecha (pendiente de su revisión de seguridad): `Document::render(página, escala, fuentes)` interpreta
+  el contenido y graba una display list de `rsm-gfx` en píxeles de dispositivo (recorte, `/Rotate` y escala).
+  - Trazados, relleno no nulo y par-impar, trazos con grosor, extremos, uniones y discontinuas, recortes,
+    pila `q`/`Q` y `cm`.
+  - Color: gris, RGB, CMYK (conversión ingenua), Lab, ICCBased por su número de componentes o su
+    `/Alternate`, Indexed, Separation y DeviceN con funciones de tipo 0, 2, 3 y 4 (la calculadora
+    PostScript se aplana a saltos, sin recursión).
+  - Imágenes de 1 a 16 bits con `/Decode`, máscaras de stencil, `/Mask` por clave de color y por imagen,
+    `/SMask`, imágenes en línea y DCT por `rsm-image`; se reducen a 16 Mpx como mucho.
+  - Form XObjects con su `/BBox` y `/Matrix`, grupos de transparencia, modos de fusión, alfa constante y
+    máscaras suaves de luminosidad y de alfa (se rasterizan aparte).
+  - Sombreados 1 a 7 (`sh` y patrones): axiales y radiales como degradados de `rsm-gfx`, de función como
+    imagen y mallas como polígonos planos; patrones de teselas, pintados una vez y repetidos.
+  - Texto: modos de pintura 0 a 7 (el recorte con glifos de contorno), `Tc`, `Tw`, `Tz`, `TL`, `Ts` y
+    `TJ`; fuentes Type3, TrueType y CFF incrustadas (el CFF desnudo se envuelve en un sfnt mínimo) y las 14
+    estándar y no incrustadas sustituidas por fuentes del sistema (Arial, Times New Roman, Courier New,
+    Symbol y Segoe UI Symbol) a través de `FontSource`. Las codificaciones estándar y la lista de glifos
+    salen de ISO 32000-2 anexo D, Adobe TN 5176 y la Adobe Glyph List (BSD); las genera
+    `crates/pdf/tools/gen_nombres.py` a partir de las tablas de pdf.js (Apache 2.0).
+  - Contenido opcional (`/OCProperties` con `/OFF`, `/OC` en `BDC` y en XObjects, `/OCMD` con `/P`) y
+    apariencias `/AP /N` de las anotaciones (sin las ocultas).
+  - Límites (constantes en `render.rs`): escala 64, lado 32 768 px, 2 M elementos de display list, 200
+    recortes y capas abiertos, 1 M segmentos por trazado, 16 384 teselas por relleno, 32 máscaras suaves por
+    página de 4 Mpx, 4 096 anotaciones y 2·10⁸ pasos por página, con un presupuesto propio por pintada (volver
+    a pintar no gasta el del documento). Al pasarse, la página se queda con lo pintado y lo dice en
+    `Rendered::error`; lo que no se pudo pintar se cuenta en `Rendered::skipped`.
+  - Corpus de pdf.js (3 primeras páginas a media escala): se pintan sin error 1 114 documentos y 874 dejan
+    tinta.
 - F3: integración (tipo MIME, proceso, visor, zoom, desplazamiento, descarga, marcos y `<embed>`, ajuste);
   aquí se anuncian los plugins.
 - F4: Type1, Type0/CID y CMaps, ToUnicode, búsqueda, selección, copia y enlaces.
@@ -39,7 +68,12 @@ Fases:
 - F5: impresión (diálogo del sistema) e índice. Revisión de seguridad al final.
 
 No soportado o pendiente:
-- Todo lo de F2 a F5.
+- Todo lo de F3 a F5.
+- Pintura: Type1 incrustada y Type0/CID (F4: hasta entonces su texto no se pinta); acentos por `seac` en
+  CFF (falta en `rsm-text`); los glifos Type3 no recortan en los modos 4 a 7; el trazo con patrón pinta
+  color liso; los radiales sin `/Extend` de círculos no concéntricos son aproximados; JPX, JBIG2 y CCITT se
+  ven como un hueco gris; CMYK y espacios ICC sin gestión de color (v2); sin sobreimpresión ni grupos
+  aislados y knockout exactos.
 - Cifrado: manejadores de clave pública y contraseñas no ASCII en R6 (sin SASLprep: dos archivos del corpus,
   `issue21579.pdf` y `saslprep-r6.pdf`); los adjuntos cifrados con `/EFOpen` no se abren (el documento sí).
 - PDF de más de 512 MB (se ofrecerá descargarlos); carga progresiva de linealizados.

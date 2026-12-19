@@ -30,7 +30,7 @@ fn glyf_contour(pts: &[(i32, i32)]) -> Vec<u8> {
 }
 
 fn sfnt(tag0: &[u8; 4], mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
-    tables.sort_by(|a, b| a.0.cmp(&b.0));
+    tables.sort_by_key(|t| t.0);
     let mut out = tag0.to_vec();
     out.extend_from_slice(&(tables.len() as u16).to_be_bytes());
     out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);

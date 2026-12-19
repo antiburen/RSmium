@@ -46,9 +46,9 @@ impl<'a> Parser<'a> {
         while self.ahead.len() < n {
             let before = self.lx.pos();
             let t = self.lx.next_token();
-            // Cada token cuesta un paso mas uno por cada 64 bytes leidos (blancos y comentarios
-            // incluidos).
-            budget.steps(1 + (self.lx.pos().saturating_sub(before) / 64) as u64)?;
+            // Cada token cuesta un paso mas uno por cada 16 bytes leidos (blancos y comentarios
+            // incluidos): con `max_steps` acota los bytes que el lexico puede recorrer.
+            budget.steps(1 + (self.lx.pos().saturating_sub(before) / 16) as u64)?;
             match t? {
                 Some(t) => self.ahead.push_back(t),
                 None => break,

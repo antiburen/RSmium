@@ -69,12 +69,12 @@ pub fn decode(input: &[u8], chain: &[(Vec<u8>, Dict)], limits: &Limits, budget: 
         }
         let max = limits.max_stream_bytes;
         let out = match name.as_slice() {
-            b"FlateDecode" | b"Fl" => predict(flate(&data, max, rsm_codec::Format::HttpDeflate)?, parms, max)?,
+            b"FlateDecode" | b"Fl" => predict(flate(&data, max, rsm_codec::Format::HttpDeflate)?, parms, max, budget)?,
             // Brotli: anadido a PDF 2.0 por ISO/TS 32001; mismos parametros que Flate.
-            b"BrotliDecode" => predict(flate(&data, max, rsm_codec::Format::Brotli)?, parms, max)?,
+            b"BrotliDecode" => predict(flate(&data, max, rsm_codec::Format::Brotli)?, parms, max, budget)?,
             b"LZWDecode" | b"LZW" => {
                 let early = parms.int("EarlyChange").unwrap_or(1) != 0;
-                predict(lzw(&data, early, max)?, parms, max)?
+                predict(lzw(&data, early, max)?, parms, max, budget)?
             }
             b"ASCIIHexDecode" | b"AHx" => ascii_hex(&data),
             b"ASCII85Decode" | b"A85" => ascii85(&data, max)?,
@@ -292,7 +292,8 @@ fn run_length(data: &[u8], max: usize) -> Result<Vec<u8>, Error> {
 }
 
 /// Predictores de Flate y LZW (7.4.4.4): 2 es TIFF; 10 a 15, PNG (el filtro va en cada fila).
-fn predict(data: Vec<u8>, parms: &Dict, max: usize) -> Result<Vec<u8>, Error> {
+/// Cobra al presupuesto un paso por cada 64 bytes de filas reservadas y recorridas.
+fn predict(data: Vec<u8>, parms: &Dict, max: usize, budget: &mut Budget) -> Result<Vec<u8>, Error> {
     let predictor = parms.int("Predictor").unwrap_or(1);
     if predictor <= 1 {
         return Ok(data);
@@ -354,13 +355,16 @@ fn predict(data: Vec<u8>, parms: &Dict, max: usize) -> Result<Vec<u8>, Error> {
             // Filas del tamano declarado, pero nunca mas de lo que hay: una fila enorme con pocos
             // datos no reserva ni recorre lo declarado.
             let width = row.min(data.len());
+            budget.steps(1 + 2 * width as u64 / 64)?;
             let mut prev = vec![0u8; width];
             let mut cur = vec![0u8; width];
             for line in data.chunks(row + 1) {
                 let kind = line[0];
                 let src = &line[1..];
                 cur[..src.len()].copy_from_slice(src);
-                for i in 0..src.len() {
+                let walk = src.len();
+                budget.steps(1 + walk as u64 / 64)?;
+                for i in 0..walk {
                     let a = if i >= bpp { cur[i - bpp] } else { 0 };
                     let b = prev[i];
                     let c = if i >= bpp { prev[i - bpp] } else { 0 };

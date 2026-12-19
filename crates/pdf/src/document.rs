@@ -41,10 +41,33 @@ pub struct Document {
     depth: Cell<usize>,
     /// Objetos que no se pudieron cargar: no se vuelven a leer.
     failed: RefCell<HashMap<u32, Error>>,
+    /// Lo que cuesta copiar cada objeto de la cache (se cobra en [`Document::resolve`]).
+    sizes: RefCell<HashMap<u32, usize>>,
 }
 
-/// Nodos que expande una resolucion profunda (`/Encrypt` con su `/CF`).
-pub const MAX_DEEP_NODES: usize = 4096;
+/// Entradas de un diccionario que se copia (parametros de filtro, `/Encrypt` y su `/CF`).
+pub const MAX_COPIED_KEYS: usize = 64;
+
+/// Bytes que ocupa una copia de `o`: lo que se cobra al presupuesto al copiar un objeto.
+fn copy_size(o: &Object) -> usize {
+    let mut n = 0usize;
+    let mut stack = vec![o];
+    while let Some(o) = stack.pop() {
+        n = n.saturating_add(std::mem::size_of::<Object>());
+        match o {
+            Object::Str(s) | Object::Name(s) => n = n.saturating_add(s.len()),
+            Object::Array(a) => stack.extend(a.iter()),
+            Object::Dict(d) | Object::Stream(Stream { dict: d, .. }) => {
+                for (k, v) in &d.0 {
+                    n = n.saturating_add(k.len());
+                    stack.push(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    n
+}
 
 /// Una pagina con sus atributos heredados ya resueltos (7.7.3.4).
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +112,7 @@ impl Document {
             encrypt_ref: None,
             depth: Cell::new(0),
             failed: RefCell::new(HashMap::new()),
+            sizes: RefCell::new(HashMap::new()),
         };
         // Un catalogo sin `/Pages` tambien delata una tabla que no lleva al documento. Primero la
         // tabla y el trailer reconstruidos; los object streams se leen ya con la clave de cifrado.
@@ -161,6 +185,7 @@ impl Document {
         self.cache.borrow_mut().clear();
         self.objstms.borrow_mut().clear();
         self.failed.borrow_mut().clear();
+        self.sizes.borrow_mut().clear();
     }
 
     /// Sustituye la tabla por la reconstruida (objetos en el archivo y trailers).
@@ -235,8 +260,9 @@ impl Document {
     fn setup_crypt(&mut self, password: &[u8]) -> Result<(), Error> {
         let Some(enc) = self.table.trailer.get("Encrypt").cloned() else { return Ok(()) };
         self.encrypt_ref = enc.as_ref();
-        // El diccionario de cifrado no esta cifrado; se resuelve entero (con su /CF).
-        let enc = self.resolve_deep(&enc, &mut 0)?;
+        // El diccionario de cifrado no esta cifrado. Se copia lo que usa el manejador: sus valores,
+        // y los de `/CF` y sus filtros (dos niveles de diccionarios); los arrays no.
+        let enc = self.follow(&enc, false, |o| self.shallow_copy(o, 2))?;
         let Some(enc) = enc.as_dict() else { return Err(Error::Syntax("/Encrypt", 0)) };
         let id0 = self
             .table
@@ -252,25 +278,53 @@ impl Document {
         Ok(())
     }
 
-    /// Resuelve un objeto y todo lo que contiene. Cuenta en la profundidad comun y cobra un paso
-    /// por nodo, con tope de [`MAX_DEEP_NODES`] (un grafo que reutiliza referencias no se expande
-    /// sin limite).
-    fn resolve_deep(&self, o: &Object, nodes: &mut usize) -> Result<Object, Error> {
-        *nodes += 1;
-        if *nodes > MAX_DEEP_NODES {
-            return Err(Error::Limit("nodos de un objeto resuelto"));
-        }
-        self.budget.borrow_mut().steps(1)?;
-        let o = self.resolve(o)?;
-        if !matches!(o, Object::Dict(_) | Object::Array(_)) {
-            return Ok(o);
+    /// Copia superficial de un diccionario: sus valores escalares y cadenas (cobradas), y los
+    /// diccionarios que contenga hasta `levels` niveles. Arrays y streams quedan en null.
+    fn shallow_copy(&self, o: &Object, levels: usize) -> Result<Object, Error> {
+        let Object::Dict(d) = o else { return Ok(self.scalar(o)?.unwrap_or(Object::Null)) };
+        if d.len() > MAX_COPIED_KEYS {
+            return Err(Error::Limit("claves de un diccionario copiado"));
         }
         let _g = self.enter()?;
+        let mut out = Dict::default();
+        for (k, v) in &d.0 {
+            let v = self.follow(v, false, |x| match x {
+                Object::Dict(_) if levels > 0 => self.shallow_copy(x, levels - 1),
+                _ => Ok(self.scalar(x)?.unwrap_or(Object::Null)),
+            })?;
+            out.0.push((k.clone(), v));
+        }
+        Ok(Object::Dict(out))
+    }
+
+    /// Copia de un valor escalar o una cadena (cobrada); `None` para arrays, diccionarios y streams.
+    fn scalar(&self, o: &Object) -> Result<Option<Object>, Error> {
         Ok(match o {
-            Object::Dict(d) => Object::Dict(Dict(d.0.iter().map(|(k, v)| Ok((k.clone(), self.resolve_deep(v, nodes)?))).collect::<Result<_, Error>>()?)),
-            Object::Array(a) => Object::Array(a.iter().map(|v| self.resolve_deep(v, nodes)).collect::<Result<_, Error>>()?),
-            o => o,
+            Object::Str(s) => {
+                self.budget.borrow_mut().decoded(s.len())?;
+                Some(o.clone())
+            }
+            Object::Array(_) | Object::Dict(_) | Object::Stream(_) | Object::Ref(_) => None,
+            _ => Some(o.clone()),
         })
+    }
+
+    /// Llama a `f` con el objeto al que lleva `o` (siguiendo referencias), sin copiarlo. Con
+    /// `file_only`, una referencia a un objeto comprimido aun no cargado es un error de contexto: el
+    /// diccionario de un object stream no puede depender de otro object stream.
+    fn follow<R>(&self, o: &Object, file_only: bool, f: impl FnOnce(&Object) -> Result<R, Error>) -> Result<R, Error> {
+        let Object::Ref(mut r) = *o else { return f(o) };
+        for _ in 0..=self.limits.max_ref_depth {
+            if file_only && matches!(self.entry(r.num), Some(Entry::InStream { .. })) && !self.cache.borrow().contains_key(&r.num) {
+                return Err(Error::Context("objeto comprimido en el diccionario de un object stream"));
+            }
+            let cur = self.get(r)?;
+            match *cur {
+                Object::Ref(n) => r = n,
+                _ => return f(&cur),
+            }
+        }
+        Err(Error::Limit("cadena de referencias"))
     }
 
     /// Entra un nivel en la profundidad comun; el guardia lo deshace.
@@ -283,50 +337,46 @@ impl Document {
         Ok(DepthGuard(&self.depth))
     }
 
-    /// Sigue referencias como [`Document::resolve`]; con `file_only`, una referencia a un objeto
-    /// comprimido es un error (el diccionario de un object stream no puede depender de otro).
-    fn resolve_in(&self, o: &Object, file_only: bool) -> Result<Object, Error> {
-        let mut cur = o.clone();
-        for _ in 0..=self.limits.max_ref_depth {
-            match cur {
-                Object::Ref(r) => {
-                    if file_only && matches!(self.entry(r.num), Some(Entry::InStream { .. })) && !self.cache.borrow().contains_key(&r.num) {
-                        return Err(Error::Syntax("objeto comprimido en el diccionario de un object stream", 0));
-                    }
-                    cur = (*self.get(r)?).clone()
-                }
-                o => return Ok(o),
-            }
+    /// Diccionario minimo para decodificar un stream: `/Type` y los filtros y sus parametros
+    /// resueltos un solo nivel, sin copiar nada grande. De los parametros quedan los valores
+    /// escalares y, si llevan a otra cosa (`/JBIG2Globals`), la referencia tal cual.
+    fn filter_dict(&self, d: &Dict, file_only: bool) -> Result<Dict, Error> {
+        let mut out = Dict::default();
+        if let Some(t) = d.get("Type") {
+            out.insert(b"Type", self.follow(t, file_only, |x| Ok(if x.as_name().is_some() { x.clone() } else { Object::Null }))?);
         }
-        Err(Error::Limit("cadena de referencias"))
-    }
-
-    /// Parametros de filtro resueltos un solo nivel: el valor, los elementos de un array y los
-    /// valores de sus diccionarios (`/DecodeParms [<< /Predictor 12 >>]`).
-    fn resolve_params(&self, o: &Object, file_only: bool) -> Result<Object, Error> {
-        let shallow = |d: &Dict| -> Result<Dict, Error> {
-            if d.len() > 64 {
+        let parms = |p: &Object| -> Result<Object, Error> {
+            let Object::Dict(p) = p else { return Ok(Object::Null) };
+            if p.len() > MAX_COPIED_KEYS {
                 return Err(Error::Limit("claves de parametros de filtro"));
             }
-            Ok(Dict(d.0.iter().map(|(k, v)| Ok((k.clone(), self.resolve_in(v, file_only)?))).collect::<Result<_, Error>>()?))
-        };
-        Ok(match self.resolve_in(o, file_only)? {
-            Object::Array(a) => {
-                if a.len() > self.limits.max_filters {
-                    return Err(Error::Limit("filtros encadenados"));
-                }
-                let mut v = Vec::with_capacity(a.len());
-                for x in &a {
-                    v.push(match self.resolve_in(x, file_only)? {
-                        Object::Dict(d) => Object::Dict(shallow(&d)?),
-                        o => o,
-                    });
-                }
-                Object::Array(v)
+            let mut q = Dict::default();
+            for (k, v) in &p.0 {
+                let x = match self.follow(v, file_only, |x| self.scalar(x))? {
+                    Some(x) => x,
+                    None if matches!(v, Object::Ref(_)) => v.clone(),
+                    None => Object::Null,
+                };
+                q.0.push((k.clone(), x));
             }
-            Object::Dict(d) => Object::Dict(shallow(&d)?),
-            o => o,
-        })
+            Ok(Object::Dict(q))
+        };
+        for (key, is_filter) in [("Filter", true), ("F", true), ("DecodeParms", false), ("DP", false)] {
+            let Some(v) = d.get(key) else { continue };
+            let one =
+                |x: &Object| -> Result<Object, Error> { if is_filter { Ok(if x.as_name().is_some() { x.clone() } else { Object::Null }) } else { parms(x) } };
+            let v = self.follow(v, file_only, |x| match x {
+                Object::Array(a) => {
+                    if a.len() > self.limits.max_filters {
+                        return Err(Error::Limit("filtros encadenados"));
+                    }
+                    a.iter().map(|e| self.follow(e, file_only, one)).collect::<Result<Vec<_>, Error>>().map(Object::Array)
+                }
+                x => one(x),
+            })?;
+            out.insert(key.as_bytes(), v);
+        }
+        Ok(out)
     }
 
     /// Catalogo del documento (`/Root`).
@@ -336,12 +386,20 @@ impl Document {
     }
 
     /// Sigue una referencia (y referencias a referencias) hasta un objeto directo.
+    ///
+    /// Devuelve una copia: lo que cuesta copiar el objeto se cobra al presupuesto (bytes
+    /// decodificados). Para no copiar, [`Document::resolve_shared`] o [`Document::get`].
     pub fn resolve(&self, o: &Object) -> Result<Object, Error> {
-        let mut cur = o.clone();
+        let Object::Ref(mut r) = *o else { return Ok(o.clone()) };
         for _ in 0..=self.limits.max_ref_depth {
-            match cur {
-                Object::Ref(r) => cur = (*self.get(r)?).clone(),
-                o => return Ok(o),
+            let cur = self.get(r)?;
+            match *cur {
+                Object::Ref(n) => r = n,
+                _ => {
+                    let size = self.sizes.borrow().get(&r.num).copied().unwrap_or(0);
+                    self.budget.borrow_mut().decoded(size)?;
+                    return Ok((*cur).clone());
+                }
             }
         }
         Err(Error::Limit("cadena de referencias"))
@@ -376,7 +434,7 @@ impl Document {
         {
             let mut l = self.loading.borrow_mut();
             if l.contains(&r.num) {
-                return Err(Error::Syntax("referencia circular", 0));
+                return Err(Error::Context("referencia circular"));
             }
             if l.len() >= self.limits.max_ref_depth {
                 return Err(Error::Limit("referencias anidadas"));
@@ -390,12 +448,17 @@ impl Document {
             Err(e) => {
                 // Los fallos de presupuesto o de profundidad dependen de quien pide; el resto se
                 // guarda para no volver a leer el objeto.
-                if !matches!(e, Error::Limit(_)) && e != Error::Syntax("referencia circular", 0) {
+                if !matches!(e, Error::Limit(_) | Error::Context(_)) {
                     self.failed.borrow_mut().insert(r.num, e.clone());
                 }
                 return Err(e);
             }
         };
+        // Lo que costara copiarlo (solo si es grande: lo pequeno no merece la cuenta).
+        let size = copy_size(&o);
+        if size > 256 {
+            self.sizes.borrow_mut().insert(r.num, size);
+        }
         self.cache.borrow_mut().insert(r.num, o.clone());
         Ok(o)
     }
@@ -538,14 +601,7 @@ impl Document {
     }
 
     fn stream_data_in(&self, s: &Stream, file_only: bool) -> Result<Decoded, Error> {
-        let mut d = s.dict.clone();
-        for k in ["Filter", "DecodeParms", "F", "DP"] {
-            if let Some(v) = s.dict.get(k) {
-                let v = self.resolve_params(v, file_only)?;
-                d.0.retain(|(kk, _)| kk != k.as_bytes());
-                d.0.push((k.as_bytes().to_vec(), v));
-            }
-        }
+        let d = self.filter_dict(&s.dict, file_only)?;
         let chain = filters::filter_chain(&d, &self.limits)?;
         let raw = self.raw_stream(s);
         let data = match (&self.crypt, s.id) {
@@ -630,7 +686,9 @@ impl Document {
                     }
                     let media = here.media.as_ref().and_then(|m| self.rect(m)).unwrap_or([0.0, 0.0, 612.0, 792.0]);
                     let crop = here.crop.as_ref().and_then(|c| self.rect(c)).map(|c| intersect(c, media)).unwrap_or(media);
-                    let rotate = here.rotate.as_ref().and_then(|r| self.resolve(r).ok()).and_then(|r| r.as_int()).unwrap_or(0).rem_euclid(360) as i32 / 90 * 90;
+                    let rotate =
+                        here.rotate.as_ref().and_then(|r| self.follow(r, false, |x| Ok(x.as_int())).ok().flatten()).unwrap_or(0).rem_euclid(360) as i32 / 90
+                            * 90;
                     let resources = here.resources.as_ref().and_then(|r| self.resolve_shared(r).ok());
                     out.push(Page { id, dict: d.clone(), media_box: media, crop_box: crop, rotate, resources });
                 }
@@ -646,15 +704,20 @@ impl Document {
 
     /// Rectangulo `[a b c d]` normalizado; `None` si no es valido o es degenerado.
     pub fn rect(&self, o: &Object) -> Option<[f64; 4]> {
-        let o = self.resolve(o).ok()?;
-        let a = o.as_array()?;
-        if a.len() != 4 {
-            return None;
-        }
-        let mut v = [0.0; 4];
-        for (i, x) in a.iter().enumerate() {
-            v[i] = self.resolve(x).ok()?.as_f64()?;
-        }
+        // Sin copiar: un /MediaBox enorme heredado por muchas paginas no se copia en cada una.
+        let v = self
+            .follow(o, false, |o| {
+                let Some(a) = o.as_array().filter(|a| a.len() == 4) else { return Ok(None) };
+                let mut v = [0.0; 4];
+                for (i, x) in a.iter().enumerate() {
+                    match self.follow(x, false, |x| Ok(x.as_f64()))? {
+                        Some(f) => v[i] = f,
+                        None => return Ok(None),
+                    }
+                }
+                Ok(Some(v))
+            })
+            .ok()??;
         let r = [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])];
         (r[2] - r[0] > 0.0 && r[3] - r[1] > 0.0).then_some(r)
     }

@@ -81,3 +81,7 @@ pdfjs abiertos 1120
 pdfjs paginas 1115
 pdfjs contenidos 1114
 pdfjs contrasena_correcta 5
+# Pintura (F2): documentos cuyas 3 primeras paginas se pintan sin error a media escala, y los que
+# dejan tinta (sin fuentes compuestas ni JPX/JBIG2/CCITT hasta F4 y v2, muchos quedan en blanco).
+pdfjs pintados 1114
+pdfjs con_tinta 874

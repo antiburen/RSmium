@@ -110,9 +110,10 @@ document: Page.id: Option<Ref>
 document: Page.media_box: [f64; 4]
 document: Page.resources: Option<Rc<Object>>,
 document: Page.rotate: i32
-document: const MAX_DEEP_NODES: usize
+document: const MAX_COPIED_KEYS: usize
 document: struct Document
 document: struct Page
+error: Error::Context(&'static str)
 error: Error::Limit(&'static str)
 error: Error::Password
 error: Error::Syntax(&'static str, usize)
