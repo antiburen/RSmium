@@ -107,6 +107,9 @@ pub struct Options {
     /// `--client-hints=rsmium|rsmium-chromium` (oculta, para medir): `Sec-CH-UA*` y
     /// `navigator.userAgentData` con esas marcas.
     pub client_hints: Option<crate::identity::ClientHints>,
+    /// `--registro-red=<archivo>`: registro de red de diagnostico, solo con `--prueba=`
+    /// (ver [`crate::testmode::net_log`]).
+    pub net_log: Option<PathBuf>,
 }
 
 /// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
@@ -145,6 +148,8 @@ pub fn parse_args(args: &[String]) -> Options {
                 "no" => Some(false),
                 _ => None,
             };
+        } else if let Some(v) = a.strip_prefix("--registro-red=") {
+            o.net_log = Some(PathBuf::from(v));
         } else if a == "--consola" {
             o.log_console = true;
         } else if a == "--perfil-js" {
@@ -316,6 +321,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
         launch_failures: opts.renderer_launch_failures,
+        net_log: crate::testmode::net_log(&opts),
         launch_env: {
             let mut env = opts.renderer_env.clone();
             if opts.no_webgl2 {

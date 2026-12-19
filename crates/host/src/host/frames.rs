@@ -188,14 +188,34 @@ fn blit(dst: &mut [u8], dw: u32, dh: u32, src: &rsm_gfx::Image, at: (i32, i32), 
     }
 }
 
-fn pump(mut fetch: Fetch, inbox: Arc<crate::inbox::Inbox<HostMsg>>, frame: FrameId, nav: u64) {
+fn pump(mut fetch: Fetch, inbox: Arc<crate::inbox::Inbox<HostMsg>>, frame: FrameId, nav: u64, mut log: Option<crate::netlog::Entry>) {
+    pump_events(&mut fetch, &inbox, frame, nav, &mut log);
+    if let Some(e) = log {
+        e.finish();
+    }
+}
+
+fn pump_events(fetch: &mut Fetch, inbox: &crate::inbox::Inbox<HostMsg>, frame: FrameId, nav: u64, log: &mut Option<crate::netlog::Entry>) {
     let mut sent = 0usize;
     loop {
-        let ev = match fetch.recv() {
+        let next = fetch.recv();
+        if let Some(e) = log.as_mut() {
+            match &next {
+                Some(Event::Head(h)) => e.response(h),
+                Some(Event::Data(d)) => e.data(d.len()),
+                Some(Event::Error(rsm_net::NetError::Blocked(r))) => e.blocked(format!("{r:?}")),
+                Some(Event::Error(err)) => e.error(err),
+                _ => {}
+            }
+        }
+        let ev = match next {
             Some(Event::Head(h)) => FrameEv::Head(h),
             Some(Event::Data(d)) => {
                 sent += d.len();
                 if sent > MAX_FRAME_DOCUMENT {
+                    if let Some(e) = log.as_mut() {
+                        e.error("documento demasiado grande");
+                    }
                     inbox.push(HostMsg::Frame { frame, nav, ev: FrameEv::Done });
                     return;
                 }
@@ -510,6 +530,11 @@ impl Processes {
         if self.cfg.log_console {
             eprintln!("marco bloqueado: {why}");
         }
+        if let Some(l) = &self.cfg.net_log {
+            let mut e = l.begin("", url, format!("marco {id:?} (pagina {top:?})"), "Iframe".into());
+            e.blocked(format!("marco: {why}"));
+            e.finish();
+        }
         self.notify_loaded(id);
     }
 
@@ -592,6 +617,12 @@ impl Processes {
                 if let Some(ct) = &content_type {
                     r.headers.set("content-type", ct);
                 }
+                let log = self.cfg.net_log.as_ref().map(|l| {
+                    let who = format!("marco {id:?} pedido por {initiator:?} {}", ictx.url.as_str().chars().take(300).collect::<String>());
+                    let mut e = l.begin(r.method.as_str(), r.url.as_str(), who, "Iframe".into());
+                    e.request(&r.headers, r.body.len());
+                    e
+                });
                 let fetch = net.client.fetch(r);
                 let nav = self.next_doc;
                 self.next_doc += 1;
@@ -599,7 +630,7 @@ impl Processes {
                     f.nav = Some((nav, fetch.canceller()));
                 }
                 let inbox = self.inbox.clone();
-                let spawned = std::thread::Builder::new().name("rsm-marco".into()).stack_size(256 << 10).spawn(move || pump(fetch, inbox, id, nav));
+                let spawned = std::thread::Builder::new().name("rsm-marco".into()).stack_size(256 << 10).spawn(move || pump(fetch, inbox, id, nav, log));
                 if spawned.is_err() {
                     self.block_frame(id, url.as_str(), "sin hilos");
                 }

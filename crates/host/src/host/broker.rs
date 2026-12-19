@@ -239,14 +239,31 @@ pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option
 }
 
 /// Bombea los eventos de una peticion hacia el renderer. Se ejecuta en su propio hilo.
-pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId) {
+/// Con `log`, deja la peticion en el registro de red de prueba al terminar.
+pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, mut log: Option<crate::netlog::Entry>) {
     let mut withhold = false;
     let mut deadline = None;
     for ev in fetch {
+        if let Some(e) = log.as_mut() {
+            match &ev {
+                Event::Head(h) => e.response(h),
+                Event::Data(d) => e.data(d.len()),
+                Event::Error(NetError::Blocked(r)) => e.blocked(format!("{r:?}")),
+                Event::Error(err) => e.error(err),
+                _ => {}
+            }
+        }
         let ok = match ev {
             Event::Head(h) => {
                 let (head, blocked) = filter_head(&h);
                 withhold = blocked;
+                if blocked && let Some(e) = log.as_mut() {
+                    e.blocked(if head.kind == p::ResponseKind::OpaqueRedirect {
+                        "redireccion opaca (redirect: manual)"
+                    } else {
+                        "ORB: respuesta opaca no entregada"
+                    });
+                }
                 send(&chan, &p::ToRenderer::NetResponse { page, request, head }, &mut deadline)
             }
             Event::Data(d) if !withhold => {
@@ -263,8 +280,14 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
             }
         };
         if !ok {
+            if let Some(e) = log.as_mut() {
+                e.error("el renderer no recibe");
+            }
             break;
         }
+    }
+    if let Some(e) = log {
+        e.finish();
     }
 }
 

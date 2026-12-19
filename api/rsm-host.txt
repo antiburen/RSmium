@@ -1,6 +1,12 @@
 # Interfaz publica de rsm-host (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
+Entry:: fn blocked(&mut self, why: impl Into<String>)
+Entry:: fn data(&mut self, len: usize)
+Entry:: fn error(&mut self, e: impl std::fmt::Display)
+Entry:: fn finish(self)
+Entry:: fn request(&mut self, headers: &Headers, body_len: usize)
+Entry:: fn response(&mut self, head: &ResponseHead)
 FontServer:: fn new(source: Arc<DirSource>, files: u32) -> FontServer
 FontServer:: fn request(&self, file: u32, process: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>)
 FontShare:: fn system() -> FontShare
@@ -87,6 +93,8 @@ Mixer:: fn set_rate(&self, player: u32, rate: f32)
 Mixer:: fn set_tab_muted(&self, player: u32, muted: bool)
 Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
 Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
+NetLog:: fn begin(self: &Arc<Self>, method: &str, url: &str, initiator: String, destination: String) -> Entry
+NetLog:: fn create(path: &Path) -> std::io::Result<Arc<NetLog>>
 Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u32, origin: &Origin, values: Vec<(FieldRole, String)>) -> bool
 Processes:: fn close_page(&mut self, page: PageId)
 Processes:: fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
@@ -162,6 +170,7 @@ host: HostConfig.media: media::MediaConfig
 host: HostConfig.memory_limit: usize
 host: HostConfig.message_burst: u32
 host: HostConfig.message_rate: u32
+host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>,
 host: HostConfig.ping_interval: Duration
 host: HostConfig.soft_memory_limit: u64
 host: NetContext.client: Client
@@ -234,7 +243,7 @@ host::broker: fn destination(d: p::Destination) -> Destination
 host::broker: fn error_code(e: &NetError) -> p::NetErrorCode
 host::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool)
 host::broker: fn mime_essence(content_type: &str) -> String
-host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId)
+host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, mut log: Option<crate::netlog::Entry>)
 host::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 host::broker: struct DocContext
 host::embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
@@ -334,6 +343,7 @@ impl Drop for GpuWindow
 impl Drop for MediaHub
 impl Drop for Mixer
 impl Drop for Processes
+impl Entry
 impl FontServer
 impl FontShare
 impl GpuHost
@@ -342,9 +352,11 @@ impl GpuWindow
 impl IdbHub
 impl MediaHub
 impl Mixer
+impl NetLog
 impl Processes
 impl ScriptPolicy
 impl SiteKey
+impl std::fmt::Debug for NetLog
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
@@ -359,3 +371,6 @@ mod host::scripts
 mod host::storage_access
 mod idb
 mod inbox
+mod netlog
+netlog: struct Entry
+netlog: struct NetLog

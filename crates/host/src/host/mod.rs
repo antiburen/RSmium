@@ -75,6 +75,9 @@ pub struct HostConfig {
     /// Pruebas (caracteristica `pruebas`): cuantos lanzamientos de renderer fallan a proposito,
     /// con un error que el aislamiento no reconoce como pasajero.
     pub launch_failures: u32,
+    /// Registro de red de diagnostico (`--registro-red=`, solo en modo de prueba). Sin el, no
+    /// se registra nada.
+    pub net_log: Option<Arc<crate::netlog::NetLog>>,
 }
 
 /// Intentos de lanzar un renderer (esperas de 100, 200 y 400 ms entre ellos).
@@ -98,6 +101,7 @@ impl Default for HostConfig {
             autofill_loopback_http: false,
             gpu: gpu::GpuConfig::default(),
             launch_failures: 0,
+            net_log: None,
         }
     }
 }
@@ -1568,7 +1572,15 @@ impl Processes {
                 }
                 let Some(ctx) = &p.ctx else { return };
                 let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code) };
+                let mut log = self.cfg.net_log.as_ref().map(|l| {
+                    let who = format!("{} {page:?} {}", if framed { "marco" } else { "pagina" }, ctx.url.as_str().chars().take(300).collect::<String>());
+                    l.begin(&method, &url, who, format!("{destination:?} {mode:?} {credentials:?} {redirect:?}"))
+                });
                 if p.fetches.len() >= broker::MAX_FETCHES_PER_PAGE {
+                    if let Some(mut e) = log {
+                        e.blocked("demasiadas peticiones");
+                        e.finish();
+                    }
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
                 }
@@ -1587,11 +1599,18 @@ impl Processes {
                 ) {
                     Ok(r) => r,
                     Err(broker::Reject::Policy(why)) => {
+                        if let Some(mut e) = log {
+                            e.blocked(format!("politica: {why}"));
+                            e.finish();
+                        }
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
                         let _ = self.send(host_id, reply_err(NetErrorCode::Rejected));
                         return;
                     }
                 };
+                if let Some(e) = log.as_mut() {
+                    e.request(&req.headers, req.body.len());
+                }
                 // Con acceso concedido, sus peticiones a su propio sitio llevan sus cookies.
                 if storage_access::has_access(p) {
                     req.storage_access = Some(Site::from_origin(&ctx.origin));
@@ -1603,7 +1622,7 @@ impl Processes {
                 let chan = h.chan.clone();
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
-                    broker::pump(fetch, chan, page, request);
+                    broker::pump(fetch, chan, page, request, log);
                     inbox.push(HostMsg::FetchDone { host: host_id, page, request });
                 });
                 if spawned.is_err() {

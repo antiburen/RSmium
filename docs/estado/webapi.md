@@ -109,6 +109,8 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   navegación son los del cambio de `readyState`; los de red de su petición (`fetchStart`, `requestStart`...) y los tamaños
   valen 0. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
+- Falta Resource Timing: `performance.getEntriesByType('resource')` da 0 entradas y no hay `PerformanceResourceTiming`.
+  Es un hueco de compatibilidad real (algunas páginas y bibliotecas de analítica lo leen); queda para más adelante.
 - Web Animations: `Element.animate()`, `Animation` (reproducir, pausar, cancelar, terminar, invertir, velocidad, tiempos,
   `finished`, eventos y retirada de las tapadas), `KeyframeEffect`, `document.timeline` y `getAnimations()`. Falta la
   composición `add`/`accumulate`, `iterationStart` al pintar, otras líneas de tiempo y que `getAnimations()` incluya las de

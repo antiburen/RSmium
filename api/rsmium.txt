@@ -131,6 +131,7 @@ app: Options.gpu_block_vendor: Option<u32>
 app: Options.gpu_test: Option<String>
 app: Options.incognito: bool
 app: Options.log_console: bool
+app: Options.net_log: Option<PathBuf>
 app: Options.no_gpu: bool
 app: Options.no_webgl2: bool
 app: Options.profile_dir: Option<PathBuf>
@@ -646,6 +647,7 @@ strings: fn internal_title(i: Internal) -> &'static str
 strings: fn permission_name(k: PermissionKind) -> &'static str
 strings: use rsm_strings::*
 testmode: fn memory_report(app: &App, label: &str) -> String
+testmode: fn net_log(opts: &crate::app::Options) -> Option<std::sync::Arc<rsm_host::netlog::NetLog>>
 testmode: struct Runner
 ui: Align::Center
 ui: Align::Left
