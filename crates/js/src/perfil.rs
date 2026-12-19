@@ -4,18 +4,31 @@
 //! Se activa con `RSM_JS_PERFIL` en el entorno o con [`Runtime::set_js_profiling`]; apagado
 //! solo cuesta mirar un `Option` en esa comprobacion, en las entradas y en el recolector.
 
-use crate::runtime::Runtime;
+use crate::heap::Code;
+use crate::runtime::{HostFn, Runtime};
 use crate::value::ObjId;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Instant;
 
-/// Funciones distintas como mucho: lo demas va a una entrada comun.
-const MAX_FUNCS: usize = 1 << 16;
+/// Funciones distintas como mucho (y entradas de las tablas): lo demas va a una entrada comun.
+pub(crate) const MAX_FUNCS: usize = 1 << 16;
 /// Marcos de la pila que cuentan para el tiempo inclusivo.
 const MAX_STACK: usize = 256;
 
+type HostWeak = Weak<dyn Fn(&mut Runtime, &crate::CallInfo) -> Result<crate::Value, crate::Value>>;
+
+/// Lo que identifica una entrada: se guarda una referencia debil para que la direccion que sirve
+/// de clave no se reutilice mientras el perfil la recuerde (un codigo o un cierre liberado y otro
+/// nuevo en el mismo sitio se confundirian).
+enum Pin {
+    Code(#[allow(dead_code)] Weak<Code>),
+    Host(#[allow(dead_code)] HostWeak),
+    None,
+}
+
 struct Func {
+    _pin: Pin,
     name: String,
     place: String,
     own: u64,
@@ -30,8 +43,8 @@ pub(crate) struct Profiler {
     funcs: Vec<Func>,
     gc_ns: u64,
     gc_count: u64,
-    /// Funciones del anfitrion en curso (las mas internas al final).
-    host: Vec<ObjId>,
+    /// Funciones del anfitrion en curso (las mas internas al final), con su cierre.
+    host: Vec<(ObjId, HostFn)>,
     /// Cierre de Rust de cada funcion del anfitrion creada con el perfil activo.
     pub(crate) host_origin: HashMap<u32, &'static str>,
 }
@@ -58,16 +71,21 @@ impl Runtime {
         for f in v.into_iter().take(top) {
             out.push_str(&format!("{:.2}\t{:.2}\t{}\t{}\t{}\n", ms(f.own), ms(f.incl), f.samples, f.name, f.place));
         }
-        let origin = std::mem::take(&mut p.host_origin);
-        **p = Profiler { host_origin: origin, ..Profiler::default() };
+        // Lo que sigue en curso (funciones del anfitrion abiertas, como la que pide el informe) se conserva.
+        let (origin, host) = (std::mem::take(&mut p.host_origin), std::mem::take(&mut p.host));
+        **p = Profiler { host_origin: origin, host, last: Some(Instant::now()), ..Profiler::default() };
         out
     }
 
     /// Entrada desde el anfitrion: el tiempo de fuera no es de ninguna funcion.
     #[inline]
     pub(crate) fn prof_enter(&mut self) {
-        if let Some(p) = self.prof.as_mut() {
-            p.last = Some(Instant::now());
+        match self.prof.as_mut() {
+            // Dentro de una funcion del anfitrion (una tarea que vuelve a entrar en la maquina),
+            // el tiempo hasta aqui es suyo.
+            Some(p) if !p.host.is_empty() => self.prof_host_charge(),
+            Some(p) => p.last = Some(Instant::now()),
+            None => {}
         }
     }
 
@@ -89,6 +107,7 @@ impl Runtime {
                     None => {
                         let i = if p.funcs.len() < MAX_FUNCS { p.funcs.len() as u32 } else { MAX_FUNCS as u32 - 1 };
                         if (i as usize) == p.funcs.len() {
+                            let pin = if (i as usize) < MAX_FUNCS - 1 { Pin::Code(Rc::downgrade(code)) } else { Pin::None };
                             let src = &code.consts.source;
                             let (l, c) = src.line_col(code.src.0);
                             let name = match self.heap.str_flat(code.name) {
@@ -96,9 +115,12 @@ impl Runtime {
                                 _ => "<anonima>".into(),
                             };
                             let name = if i as usize == MAX_FUNCS - 1 { "(otras)".into() } else { name };
-                            p.funcs.push(Func { name, place: format!("{}:{l}:{c}", src.name), own: 0, incl: 0, samples: 0 });
+                            p.funcs.push(Func { _pin: pin, name, place: format!("{}:{l}:{c}", src.name), own: 0, incl: 0, samples: 0 });
                         }
-                        p.index.insert(key, i);
+                        // Llena, la tabla no crece: lo nuevo va a "(otras)".
+                        if (i as usize) < MAX_FUNCS - 1 {
+                            p.index.insert(key, i);
+                        }
                         i
                     }
                 };
@@ -118,10 +140,10 @@ impl Runtime {
 
     /// Entrada en una funcion del anfitrion (el DOM): hasta aqui, de la funcion JS en curso.
     #[cold]
-    pub(crate) fn prof_host_enter(&mut self, callee: ObjId) {
+    pub(crate) fn prof_host_enter(&mut self, callee: ObjId, f: &HostFn) {
         self.prof_sample();
         if let Some(p) = self.prof.as_mut() {
-            p.host.push(callee);
+            p.host.push((callee, f.clone()));
         }
     }
     /// Salida de la funcion del anfitrion: su tiempo (sin el JS que llamo) va a su entrada.
@@ -142,9 +164,10 @@ impl Runtime {
         }
         let Some(mut p) = self.prof.take() else { return };
         let now = Instant::now();
-        if let (Some(&f), Some(l)) = (p.host.last(), p.last) {
+        if let (Some((f, clo)), Some(l)) = (p.host.last().cloned(), p.last) {
             let dt = now.duration_since(l).as_nanos() as u64;
-            let key = f.0 as usize | 1 << 62;
+            // La clave es el cierre (no el objeto, cuyo hueco se reutiliza).
+            let key = Rc::as_ptr(&clo) as *const () as usize;
             let i = match p.index.get(&key) {
                 Some(&i) => i,
                 None if p.funcs.len() < MAX_FUNCS - 1 => {
@@ -164,7 +187,7 @@ impl Runtime {
                         }
                         _ => "(anfitrion)".into(),
                     };
-                    p.funcs.push(Func { name, place, own: 0, incl: 0, samples: 0 });
+                    p.funcs.push(Func { _pin: Pin::Host(Rc::downgrade(&clo)), name, place, own: 0, incl: 0, samples: 0 });
                     p.index.insert(key, p.funcs.len() as u32 - 1);
                     p.funcs.len() as u32 - 1
                 }

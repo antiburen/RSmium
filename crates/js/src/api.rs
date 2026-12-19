@@ -691,7 +691,11 @@ impl Runtime {
     pub fn host_slot(&mut self, o: Value, key: Value) -> Value {
         let (Some(ob), V::Sym(k)) = (o.as_obj(), key.v()) else { return Value::UNDEFINED };
         match self.heap.lookup(self.heap.obj(ob).shape, PropKey::Sym(k)) {
-            Some((slot, _)) => self.heap.obj(ob).slots.get(slot as usize).copied().unwrap_or(Value::UNDEFINED),
+            Some((slot, _)) => {
+                let v = self.heap.obj(ob).slots.get(slot as usize).copied().unwrap_or(Value::UNDEFINED);
+                // Como lo que devuelve `get_property`: vale hasta la siguiente llamada con codigo.
+                self.keep(v)
+            }
             None => Value::UNDEFINED,
         }
     }
@@ -1010,7 +1014,9 @@ impl Runtime {
     pub fn new_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value {
         let origin = std::any::type_name_of_val(&f);
         let o = self.host_fn_object(name, arity, Rc::new(f), false);
-        if let Some(p) = self.prof.as_mut() {
+        if let Some(p) = self.prof.as_mut()
+            && p.host_origin.len() < crate::perfil::MAX_FUNCS
+        {
             p.host_origin.insert(o.0, origin);
         }
         Value::obj(o)
@@ -1032,7 +1038,7 @@ impl Runtime {
             callee: Value::obj(callee),
         };
         if self.prof.is_some() {
-            self.prof_host_enter(callee);
+            self.prof_host_enter(callee, &f);
         }
         let r = f(self, &info);
         if self.prof.is_some() {
