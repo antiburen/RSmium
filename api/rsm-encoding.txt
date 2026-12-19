@@ -64,13 +64,16 @@ decode: fn decode_bytes(bytes: &[u8], fallback: Encoding) -> (String, Encoding)
 decode: fn decode_without_bom(bytes: &[u8], encoding: Encoding) -> String
 decode: struct DecodeError
 decode: struct Decoder
-detect: Detection.allow_utf8: bool
+detect: Detection.local: bool
 detect: Detection.tld_hint: Option<Encoding>
+detect: const MIN_CHARS: usize
+detect: const MIN_CHARS_WITH_HINT: usize
 detect: fn detect(bytes: &[u8], complete: bool, opts: Detection) -> Option<Encoding>
 detect: struct Detection
 encode: EncodeError.code_point: u32
 encode: fn encode(encoding: Encoding, input: &str) -> Cow<'_, [u8]>
 encode: fn encode_or_fail(encoding: Encoding, input: &str, sink: &mut dyn FnMut(&[u8], Option<u32>))
+encode: fn encode_or_fail_for_url(encoding: Encoding, input: &str, sink: &mut dyn FnMut(&[u8], Option<u32>))
 encode: struct EncodeError
 encode: struct Encoder
 enum Encoding
@@ -82,7 +85,7 @@ impl Encoding
 index: fn reverse_bytes() -> usize
 prescan: fn prescan(bytes: &[u8]) -> Option<Encoding>
 use decode::{Bom, DecodeError, Decoder, decode_bytes, decode_without_bom}
-use detect::{Detection, detect}
-use encode::{EncodeError, Encoder, encode, encode_or_fail}
+use detect::{Detection, MIN_CHARS, MIN_CHARS_WITH_HINT, detect}
+use encode::{EncodeError, Encoder, encode, encode_or_fail, encode_or_fail_for_url}
 use index::reverse_bytes as encoder_table_bytes
 use prescan::prescan

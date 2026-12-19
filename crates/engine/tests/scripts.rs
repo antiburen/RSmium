@@ -735,3 +735,126 @@ fn a_hidden_page_with_pending_frames_does_not_spin() {
     t.page.set_visible(&mut t.host, true);
     assert!(t.page.tick(&mut t.host, now + std::time::Duration::from_millis(500)).is_some());
 }
+
+/// Documentos en codificaciones heredadas: deteccion sin declaracion, `<meta>`, `characterSet`,
+/// URL y texto de las hojas en la codificacion del documento.
+#[test]
+fn legacy_encoded_documents() {
+    use rsm_html::encoding::{Encoding, encode};
+    // Con la pista del dominio `.jp` bastan `MIN_CHARS_WITH_HINT` caracteres.
+    let text = "日本語のページです。文字コードの判定をためします。ひらがなとカタカナと漢字。".repeat(5);
+    let text = text.as_str();
+    let mut page = b"<!doctype html><title>t</title><link rel=stylesheet href=s.css><p id=p>".to_vec();
+    page.extend_from_slice(&encode(Encoding::ShiftJis, text));
+    let mut t = Test::scripted();
+    t.resource("https://example.jp/s.css", "text/css", encode(Encoding::ShiftJis, "#p::before { content: '日' }"));
+    t.load_as("https://example.jp/p.html", "text/html", &page);
+    assert_eq!(t.js("document.characterSet"), "Shift_JIS");
+    assert_eq!(t.js("document.getElementById('p').textContent"), text);
+    assert_eq!(t.js("const a = document.createElement('a'); a.href = '/x?日'; a.href"), "https://example.jp/x?%93%FA");
+    assert_eq!(t.js("document.styleSheets[0].cssRules[0].style.content"), "\"日\"");
+    // Con `<meta>`, en otro dominio.
+    let mut page = b"<!doctype html><meta charset=euc-kr><p id=p>".to_vec();
+    page.extend_from_slice(&encode(Encoding::EucKr, "한국어"));
+    let mut t = Test::scripted();
+    t.load_as("https://example.test/p.html", "text/html", &page);
+    assert_eq!(t.js("document.characterSet"), "EUC-KR");
+    assert_eq!(t.js("document.getElementById('p').textContent"), "한국어");
+}
+
+/// Un `<meta charset>` tardio no vuelve a analizar el documento si ya corrio algun script: sus
+/// efectos no se repiten. Sin scripts ejecutados, si se reinicia con la codificacion nueva.
+#[test]
+fn late_meta_never_reruns_scripts() {
+    let mut body = b"<!DOCTYPE html><script>console.log('una vez'); fetch('/efecto')</script><!--".to_vec();
+    body.extend(std::iter::repeat_n(b'x', 3000));
+    body.extend_from_slice(b"--><p>\xe1</p><meta charset=iso-8859-5><title>\xd0\xd1</title>");
+    let mut t = Test::scripted();
+    t.load_as("https://example.test/", "text/html", &body);
+    assert_eq!(t.logs(), ["una vez"]);
+    assert_eq!(t.host.requests.iter().filter(|r| r.1.url.ends_with("/efecto")).count(), 1);
+    assert_eq!(t.js("document.title"), "\u{d0}\u{d1}");
+    // El mismo documento sin el script se rehace en ISO-8859-5.
+    let mut raw = b"<!DOCTYPE html><!--".to_vec();
+    raw.extend(std::iter::repeat_n(b'x', 3000));
+    raw.extend_from_slice(b"--><p>\xe1</p><meta charset=iso-8859-5><title>\xd0\xd1</title>");
+    let mut t = Test::scripted();
+    t.load_as("https://example.test/", "text/html", &raw);
+    assert_eq!(t.js("document.title"), "\u{430}\u{431}");
+}
+
+/// Los scripts grandes (compilados en otro hilo) sin `charset` en la respuesta usan el atributo
+/// `charset` del elemento o la codificacion del documento, igual que los pequenos.
+#[test]
+fn large_legacy_scripts_use_element_or_document_charset() {
+    use rsm_html::encoding::{Encoding, encode};
+    let pad = format!("/*{}*/", "x".repeat(6000));
+    let mut t = Test::scripted();
+    t.resource("https://example.test/a.js", "text/javascript", encode(Encoding::ShiftJis, &format!("{pad}window.a = '日本';")));
+    t.resource("https://example.test/b.js", "text/javascript", encode(Encoding::EucKr, &format!("{pad}window.b = '한국';")));
+    t.load_as(
+        "https://example.test/p.html",
+        "text/html",
+        b"<!doctype html><meta charset=shift_jis><script src=a.js></script><script src=b.js charset=euc-kr></script>",
+    );
+    assert_eq!(t.js("a + b"), "日本한국");
+}
+
+/// Tampoco se rehace si ya corrio JS que no viene de un `<script>`: un `onerror` de una imagen
+/// que falla entre dos trozos de datos se ejecuta una sola vez.
+#[test]
+fn late_meta_never_reruns_event_handlers() {
+    let mut t = Test::scripted();
+    let url = "https://example.test/p.html";
+    t.host.doc_url = url.into();
+    let h = head(url, "text/html");
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    let mut first = b"<!DOCTYPE html><img src=/no-existe.png onerror=\"console.log('onerror')\"><!--".to_vec();
+    // Mas de lo que espera la deteccion: el analisis avanza con lo recibido.
+    first.extend(std::iter::repeat_n(b'x', 20_000));
+    first.extend_from_slice(b"-->\xe1");
+    t.page.document_data(&mut t.host, &first);
+    t.settle();
+    assert_eq!(t.logs(), ["onerror"]);
+    t.page.document_data(&mut t.host, b"<meta charset=iso-8859-5><title>\xd0\xd1</title>");
+    t.page.document_end(&mut t.host, false);
+    t.settle();
+    assert_eq!(t.logs(), ["onerror"]);
+    assert_eq!(t.js("document.title"), "\u{d0}\u{d1}");
+}
+
+/// Al rehacer el documento por un `<meta charset>` tardio, sus marcos dejan de existir.
+#[test]
+fn late_meta_restart_detaches_frames() {
+    let mut body = b"<!DOCTYPE html><iframe src=/marco.html></iframe><!--".to_vec();
+    body.extend(std::iter::repeat_n(b'x', 20_000));
+    body.extend_from_slice(b"--><p>\xe1</p><meta charset=iso-8859-5><title>\xd0\xd1</title>");
+    let mut t = Test::new();
+    t.load_as("https://example.test/", "text/html", &body);
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("\u{430}\u{431}"));
+    assert!(!t.host.frame_detached.is_empty(), "el marco del documento descartado sigue vivo");
+}
+
+/// El analisis especulativo pide las mismas URL que luego pide el parser: en la codificacion del
+/// documento (la precarga no se desperdicia).
+#[test]
+fn preload_uses_document_encoding() {
+    use rsm_html::encoding::{Encoding, encode};
+    let mut t = Test::scripted();
+    t.resource("https://example.test/i.png?%93%FA", "image/png", png(2, 2, [0, 0, 0, 255]));
+    let mut page = b"<!doctype html><meta charset=shift_jis><!--".to_vec();
+    // Mas de lo que mira el prescan, para que el analisis empiece sin esperar al final.
+    page.extend(std::iter::repeat_n(b'x', 2000));
+    page.extend_from_slice(b"--><script src=lento.js></script><img src='i.png?");
+    page.extend_from_slice(&encode(Encoding::ShiftJis, "日"));
+    page.extend_from_slice(b"'>");
+    let url = "https://example.test/p.html";
+    t.host.doc_url = url.into();
+    let h = head(url, "text/html");
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    t.page.document_data(&mut t.host, &page);
+    // El script sigue sin llegar: lo que se ha pedido es lo especulativo.
+    let asked: Vec<String> = t.host.requests.iter().map(|r| r.1.url.clone()).collect();
+    assert!(asked.iter().any(|u| u == "https://example.test/i.png?%93%FA"), "{asked:?}");
+    assert!(!asked.iter().any(|u| u.contains("%EF%BF%BD") || u.contains("%E6%97%A5") || u.contains("65533")), "{asked:?}");
+}

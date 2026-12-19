@@ -47,6 +47,11 @@ impl Doc {
     /// Ejecuta `f` con la ventana de scripts, con el documento y la vista prestados. `None`
     /// si el documento no tiene scripts.
     pub(crate) fn js<R>(&mut self, f: impl FnOnce(&mut w::Window) -> R) -> Option<R> {
+        // Desde que la ventana puede ejecutar JS (scripts, manejadores, temporizadores), un
+        // `<meta charset>` tardio ya no rehace el documento: repetiria sus efectos.
+        if self.dom.scripted() {
+            self.raw = None;
+        }
         let ahead = self.ahead;
         let view = &mut self.view;
         let (r, controls) = self.dom.lend(|s| {

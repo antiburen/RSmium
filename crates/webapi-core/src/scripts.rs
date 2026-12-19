@@ -448,10 +448,10 @@ pub fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<boo
         false => (bytes, charset),
     };
     {
-        let mut p = cx.page.borrow_mut();
         // Sin `charset` en la respuesta vale el atributo `charset` del elemento y, si no, la
         // codificacion del documento.
-        let doc_charset = p.charset.clone();
+        let doc_charset = crate::page::doc_encoding(cx).name().to_string();
+        let mut p = cx.page.borrow_mut();
         let st = &mut p.scripts;
         let all = st.blocking.iter_mut().chain(st.defer.iter_mut()).chain(st.in_order.iter_mut()).chain(st.async_set.iter_mut());
         for s in all {
@@ -507,19 +507,23 @@ pub(crate) fn spawn_compile(
 /// Decodifica y compila en un hilo de compilacion el script de la peticion `id`, si lo espera un
 /// solo elemento: hasta que termine, el script no esta listo. Si no se puede, devuelve los datos.
 fn compile_off_thread(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: Vec<u8>, charset: Option<String>) -> Result<(), (Vec<u8>, Option<String>)> {
-    let url = {
+    let doc_charset = crate::page::doc_encoding(cx).name().to_string();
+    let (url, node) = {
         let p = cx.page.borrow();
         let st = &p.scripts;
         let mut waiting = st.blocking.iter().chain(&st.defer).chain(&st.in_order).chain(&st.async_set).filter(|s| s.request == Some(id));
         match (waiting.next(), waiting.next()) {
-            (Some(s), None) => s.url.clone(),
+            (Some(s), None) => (s.url.clone(), s.node.get(rt)),
             _ => return Err((bytes, charset)),
         }
     };
+    // Sin `charset` en la respuesta, el del elemento o la codificacion del documento (como en el hilo principal).
+    let own = cx.node_of(rt, node).and_then(|n| cx.doc().attr(n, "charset").map(str::to_string));
+    let attr = own.filter(|c| rsm_html::encoding::Encoding::for_label(c.trim().as_bytes()).is_some()).unwrap_or(doc_charset);
     let Some(ctx) = off_thread(cx) else { return Err((bytes, charset)) };
     let limits = rt.limits().clone();
     let compile = move || {
-        let text: Vec<u16> = decode(&bytes, charset.as_deref(), None).encode_utf16().collect();
+        let text: Vec<u16> = decode(&bytes, charset.as_deref(), Some(&attr)).encode_utf16().collect();
         drop(bytes);
         Done::Script(id, Prepared::script(text, &url, &limits))
     };

@@ -216,6 +216,10 @@ impl Window {
             if let DocSlot::Parsing(_) = &*slot {
                 let old = std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new())));
                 if let DocSlot::Parsing(p) = old {
+                    // La codificacion que decidio el parser queda como la del documento.
+                    if let Some(e) = p.encoding() {
+                        self.cx.page.borrow_mut().charset = e.name().into();
+                    }
                     *slot = DocSlot::Owned(Box::new(p.into_document()));
                 }
             }
