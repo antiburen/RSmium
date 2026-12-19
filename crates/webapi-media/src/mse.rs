@@ -52,6 +52,11 @@ pub fn is_media_source(o: &ObjData) -> bool {
     o.area::<MsData>().is_some()
 }
 
+/// Enganche de `transplant`: un `MediaSource` adjunto cita su elemento.
+pub(crate) fn cites_node(o: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool {
+    o.area::<MsData>().is_some_and(|m| m.media.as_ref().is_some_and(cites))
+}
+
 /// `sourceBuffers` o `activeSourceBuffers` (indices como propiedades propias).
 pub(crate) struct SbListData {
     source: u64,
