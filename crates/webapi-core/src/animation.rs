@@ -13,7 +13,7 @@ const MAX_KEYFRAMES: u32 = 256;
 const MAX_KEYFRAME_TEXT: usize = 64 << 10;
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
-    Cls::new(cx, "RsmAnimHost").static_method("set", 3, set).plain(rt, reg);
+    Cls::new(cx, "RsmAnimHost").static_method("set", 3, set).static_method("frameTime", 0, frame_time).static_method("onFrame", 1, on_frame).plain(rt, reg);
     rt.eval(include_str!("animations.js"), "rsm:animations").map_err(|e| cx.jerr(e))?;
     Ok(())
 }
@@ -28,6 +28,21 @@ fn prop_num(cx: &Cx, rt: &mut Runtime, o: Value, k: &str) -> Res<f32> {
 fn prop_str(cx: &Cx, rt: &mut Runtime, o: Value, k: &str) -> Res<String> {
     let v = prop(cx, rt, o, k)?;
     Ok(opt_str(cx, rt, v)?.unwrap_or_default())
+}
+
+/// `RsmAnimHost.frameTime()`: instante del fotograma de animacion en curso, o `null` fuera de el.
+fn frame_time(cx: &Cx, _: &mut Runtime, _: &CallInfo) -> HostResult {
+    Ok(cx.page.borrow().ev.frame_time.map_or(Value::NULL, Value::number))
+}
+
+/// `RsmAnimHost.onFrame(f)`: `f` corre al empezar cada fotograma (ver `Ev::anim_hook`).
+fn on_frame(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let f = call.arg(0);
+    if rt.type_of(f) == rsm_js::ValueType::Function {
+        let r = rt.root(f);
+        cx.page.borrow_mut().ev.anim_hook = Some(r);
+    }
+    UNDEF
 }
 
 /// `RsmAnimHost.set(elemento, id, descripcion | null)`, solo para `animations.js`.

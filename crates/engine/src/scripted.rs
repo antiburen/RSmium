@@ -52,7 +52,9 @@ impl Doc {
         let (r, controls) = self.dom.lend(|s| {
             s.set_ahead(ahead);
             let loan = s.loan.clone();
+            let held = s.hold_clock();
             let r = view.lend(&loan, || f(&mut s.window));
+            s.release_clock(held);
             // Controles cuyo valor o marca cambiaron los scripts, leidos con el arbol aun prestado.
             let mut seen = HashSet::new();
             let changed = std::mem::take(&mut s.q.borrow_mut().controls);
