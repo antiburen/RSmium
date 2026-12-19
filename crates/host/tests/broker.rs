@@ -335,3 +335,54 @@ fn orb_through_the_pump() {
     let (class, body, _) = through_pump("text/plain; charset=utf-8", b"{\"a\": 1}");
     assert_eq!((class.as_str(), body.as_slice()), ("application/octet-stream", &b""[..]));
 }
+
+/// Al bloquear se corta la descarga (como Chrome) y el renderer recibe lo mismo que con una
+/// respuesta vacia: la cabecera opaca y el fin sin error, sin datos.
+#[test]
+fn blocked_download_is_cancelled() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let written = std::sync::Arc::new(AtomicUsize::new(0));
+    let w = written.clone();
+    const TOTAL: usize = 64 << 20;
+    std::thread::spawn(move || {
+        if let Some(mut s) = l.incoming().flatten().next() {
+            let mut b = [0u8; 4096];
+            let _ = s.read(&mut b);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {TOTAL}\r\nConnection: close\r\n\r\n<!doctype html>");
+            if s.write_all(head.as_bytes()).is_err() {
+                return;
+            }
+            let chunk = vec![b'x'; 64 << 10];
+            while w.load(Ordering::SeqCst) < TOTAL - 15 {
+                if s.write_all(&chunk).is_err() {
+                    return;
+                }
+                w.fetch_add(chunk.len(), Ordering::SeqCst);
+            }
+        }
+    });
+    let doc = local_doc(port);
+    let req = no_cors(&doc, &format!("http://localhost:{port}/grande"), "GET", &[]).unwrap();
+    let (a, b) = rsm_sys::ipc::Channel::pair().unwrap();
+    let chan = std::sync::Arc::new(a.spawn(|_| {}).unwrap());
+    let sender = chan.clone();
+    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, 1, 9));
+    let mut seen = Vec::new();
+    loop {
+        let m = p::ToRenderer::decode(&b.recv().unwrap()).unwrap();
+        let end = matches!(m, p::ToRenderer::NetEnd { .. });
+        seen.push(m);
+        if end {
+            break;
+        }
+    }
+    pumping.join().unwrap();
+    drop(chan);
+    assert!(matches!(seen.as_slice(), [p::ToRenderer::NetResponse { .. }, p::ToRenderer::NetEnd { error: None, .. }]), "{seen:?}");
+    // El servidor deja de poder escribir mucho antes del final: la descarga se corto.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(written.load(Ordering::SeqCst) < TOTAL / 2, "{} de {TOTAL}", written.load(Ordering::SeqCst));
+}

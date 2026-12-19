@@ -123,6 +123,22 @@ pub fn start(status: u16, headers: &crate::Headers) -> Start {
     if status == 206 {
         return Start::Block;
     }
+    // Texto en UTF-16 o UTF-32: los olfateos de bytes no lo ven (un JSON seria `{\0"\0...`).
+    let wide = headers.get("content-type").is_some_and(|ct| {
+        ct.split(';').skip(1).filter_map(|p| p.split_once('=')).any(|(k, v)| {
+            let v = v.trim().trim_matches('"').to_ascii_lowercase();
+            k.trim().eq_ignore_ascii_case("charset")
+                && (v.starts_with("utf-16")
+                    || v.starts_with("utf-32")
+                    || v.starts_with("utf16")
+                    || v.starts_with("utf32")
+                    || v.starts_with("ucs-")
+                    || matches!(v.as_str(), "unicode" | "csunicode" | "iso-10646-ucs-2" | "unicodefeff" | "unicodefffe"))
+        })
+    });
+    if wide {
+        return Start::Block;
+    }
     let nosniff = headers.get_list("x-content-type-options").first().is_some_and(|v| v.trim().eq_ignore_ascii_case("nosniff"));
     let kind = match essence(headers.get("content-type")) {
         None => Kind::None,
@@ -194,7 +210,8 @@ impl Orb {
             Some(Strength::Weak) if !self.kind.sensitive() => return true,
             _ => {}
         }
-        if self.nosniff || !self.ok_status || self.kind == Kind::Image {
+        // Un 0 en lo olfateado: binario o texto en UTF-16/32 sin BOM; nunca un script.
+        if self.nosniff || !self.ok_status || self.kind == Kind::Image || b.contains(&0) {
             return false;
         }
         let text = b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b);
@@ -210,7 +227,7 @@ impl Orb {
         if self.kind.sensitive() && (t[0] < 0x20 || t[0] == 0x7F) {
             return false;
         }
-        if self.kind == Kind::Json && (b"{[\"-0123456789tfn".contains(&t[0]) || t.starts_with(b"/*-secure-")) {
+        if self.kind == Kind::Json && (b"{[\"-0123456789".contains(&t[0]) || t.starts_with(b"/*-secure-") || json_literal(t, complete) != Tri::No) {
             return false;
         }
         for r in [xssi(t, complete), json_object(t, complete)] {
@@ -225,8 +242,17 @@ impl Orb {
     }
 }
 
-/// Firma de audio o video (MIME Sniffing, "audio or video type pattern matching").
-fn is_media(b: &[u8]) -> bool {
+/// Firma de audio o video (MIME Sniffing, "audio or video type pattern matching", con MP3 sin
+/// ID3 y AAC en ADTS). La usa tambien la descarga de medios: una respuesta opaca solo se
+/// decodifica si su comienzo pasa esta prueba.
+pub fn is_media(b: &[u8]) -> bool {
+    if let [0xFF, b1, b2, ..] = *b {
+        let mp3 = b1 & 0xE0 == 0xE0 && (b1 >> 1) & 3 != 0 && b2 >> 4 != 0x0F && b2 >> 4 != 0 && (b2 >> 2) & 3 != 3;
+        let adts = b1 & 0xF6 == 0xF0 && (b2 >> 2) & 0x0F < 13;
+        if mp3 || adts {
+            return true;
+        }
+    }
     let at = |i: usize, s: &[u8]| b.get(i..i + s.len()) == Some(s);
     if at(0, b"FORM") && at(8, b"AIFF") || at(0, b"ID3") || at(0, b"OggS\0") || at(0, b"MThd\0\0\0\x06") {
         return true;
@@ -327,6 +353,22 @@ fn tokens(t: &[u8], pieces: &[&[u8]], complete: bool) -> Tri {
         }
     }
     Tri::Yes
+}
+
+/// `true`, `false` o `null` seguidos de algo que no continua un identificador (`trueValue(...)`,
+/// `nullish()` o `fn123(...)` son JSONP legitimo).
+fn json_literal(t: &[u8], complete: bool) -> Tri {
+    for lit in [&b"true"[..], b"false", b"null"] {
+        if t.starts_with(lit) {
+            return match t.get(lit.len()) {
+                None if complete => Tri::Yes,
+                None => Tri::Unknown,
+                Some(&c) if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80 => Tri::No,
+                Some(_) => Tri::Yes,
+            };
+        }
+    }
+    Tri::No
 }
 
 /// Objeto JSON: `{` y, tras blancos, `}` o una cadena (con escapes) seguida de `:`.
@@ -444,8 +486,14 @@ mod tests {
         for body in [&b"{\"a\":1}"[..], b" [1,2]", b"\"cadena\"", b"-1", b"42", b"true", b"false", b"null", b"/*-secure-\n{\"a\":1}*/", b"{ }"] {
             assert!(!allowed(Some("application/json"), body), "{:?}", String::from_utf8_lossy(body));
         }
-        // JSONP: riesgo aceptado (como Chrome).
+        // JSONP: riesgo aceptado (como Chrome); tambien el que empieza por t, f o n.
         assert!(allowed(Some("application/json"), b"callback({\"a\":1})"));
+        for jsonp in [&b"typeof cb === 'function' && cb({\"a\":1})"[..], b"fn123({})", b"nullish()", b"trueValue = 1", b"false_ = 0", b"null$(1)"] {
+            assert!(allowed(Some("application/json"), jsonp), "{:?}", String::from_utf8_lossy(jsonp));
+        }
+        for lit in [&b"true"[..], b"false", b"null", b"true ", b"null,", b"false]", b" null\n"] {
+            assert!(!allowed(Some("application/json"), lit), "{:?}", String::from_utf8_lossy(lit));
+        }
         // Objeto JSON en cualquier tipo, con blancos y escapes en la clave.
         for ct in [None, Some("text/plain"), Some("application/octet-stream"), Some("text/html")] {
             assert!(!allowed(ct, b"{ \"cla\\\"ve\" \n : 1}"), "{ct:?}");
@@ -493,9 +541,16 @@ mod tests {
         // Un tipo de imagen con algo que no es una imagen, se bloquea.
         assert!(!allowed(Some("image/png"), b"var a = 1;"));
         // Medios: nunca por esta ruta.
-        for m in
-            [&b"ID3\x04\0\0"[..], b"OggS\0\x02", b"\x1A\x45\xDF\xA3\x9F", b"RIFF\0\0\0\0WAVEfmt ", b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2", b"fLaC\0\0\0\x22"]
-        {
+        for m in [
+            &b"\xFF\xFB\x90\x64"[..],
+            b"\xFF\xF1\x50\x80",
+            b"ID3\x04\0\0",
+            b"OggS\0\x02",
+            b"\x1A\x45\xDF\xA3\x9F",
+            b"RIFF\0\0\0\0WAVEfmt ",
+            b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2",
+            b"fLaC\0\0\0\x22",
+        ] {
             assert!(!allowed(None, m), "{:?}", &m[..4]);
             assert!(!allowed(Some("application/octet-stream"), m), "{:?}", &m[..4]);
         }
@@ -503,6 +558,15 @@ mod tests {
 
     #[test]
     fn utf16_and_status() {
+        // UTF-16 o UTF-32 sin BOM: por el `charset` o por los ceros.
+        assert!(!allowed(Some("application/json"), b"{\0\"\0a\0\"\0:\0"));
+        assert!(!allowed(Some("text/plain"), b"v\0a\0r\0 \0"));
+        assert!(!allowed(None, b"x\0"));
+        for cs in ["utf-16", "UTF-16LE", "\"utf-16be\"", "utf-32", "UTF32", "ucs-2", "unicode"] {
+            let ct = format!("text/plain; charset={cs}");
+            assert!(!verdict(200, Some(&ct), &[], b"var a;", 100), "{cs}");
+        }
+        assert!(verdict(200, Some("text/plain; charset=utf-8"), &[], b"var a;", 100));
         assert!(!allowed(Some("text/plain"), b"\xFF\xFEv\0a\0r\0"));
         assert!(!allowed(None, b"\xFE\xFF\0v\0a"));
         assert!(!allowed(Some("application/octet-stream"), b"\0\0\xFE\xFF"));

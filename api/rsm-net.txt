@@ -290,6 +290,7 @@ orb: Start::Block
 orb: Start::Sniff(Orb)
 orb: const SNIFF_BYTES: usize
 orb: enum Start
+orb: fn is_media(b: &[u8]) -> bool
 orb: fn start(status: u16, headers: &crate::Headers) -> Start
 orb: struct Orb
 policy: fn compute_referrer(referrer: Option<&Url>, target: &Url, policy: Option<ReferrerPolicy>) -> Option<String>

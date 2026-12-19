@@ -385,9 +385,17 @@ fn decided_head(mut head: p::ResponseHead, raw_type: &str, allow: bool) -> p::Re
 ///
 /// Las respuestas opacas pasan por ORB ([`rsm_net::orb`]): hasta decidir no se envia ni la cabecera, y si
 /// se bloquean el renderer recibe la cabecera opaca y un cuerpo vacio, igual que una respuesta
-/// vacia (el cuerpo de una respuesta opaca no lo puede leer ningun script).
+/// vacia (el cuerpo de una respuesta opaca no lo puede leer ningun script). La descarga bloqueada
+/// se cancela, como en Chrome; el renderer recibe lo mismo que con una respuesta vacia: la
+/// cabecera y el fin sin error.
 pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId) {
-    let mut gate = Gate::Open;
+    let cancel = fetch.canceller();
+    let end = |deadline: &mut Option<Instant>| {
+        send(&chan, &p::ToRenderer::NetEnd { page, request, error: None }, deadline);
+        cancel.cancel();
+    };
+    // Hasta la cabecera no se entrega nada.
+    let mut gate = Gate::Withhold;
     let mut deadline = None;
     let data = |d: &[u8], deadline: &mut Option<Instant>| {
         d.chunks(p::limits::MAX_DATA_CHUNK).all(|c| send(&chan, &p::ToRenderer::NetData { page, request, data: p::Bytes(c.to_vec()) }, deadline))
@@ -418,7 +426,11 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
                         let allow = d == rsm_net::orb::Start::Allow;
                         gate = if allow { Gate::Open } else { Gate::Withhold };
                         let head = decided_head(head, &raw_type, allow);
-                        send(&chan, &p::ToRenderer::NetResponse { page, request, head }, &mut deadline)
+                        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head }, &mut deadline);
+                        if !allow {
+                            return if ok { end(&mut deadline) } else { cancel.cancel() };
+                        }
+                        ok
                     }
                 }
             }
@@ -429,7 +441,8 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
                     let verdict = orb.feed(&d);
                     held.push(d);
                     match verdict {
-                        Some(allow) => release(&mut gate, allow, &mut deadline),
+                        Some(false) => return if release(&mut gate, false, &mut deadline) { end(&mut deadline) } else { cancel.cancel() },
+                        Some(true) => release(&mut gate, true, &mut deadline),
                         None => true,
                     }
                 }
