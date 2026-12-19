@@ -1147,6 +1147,24 @@ fn resolved_options(rt: &mut Runtime, a: Args) -> Res<Value> {
     rt.plain(&props)
 }
 
+/// Nombre largo de la zona local en `t`, en el idioma por defecto: el que Chrome pone entre
+/// parentesis en `Date.prototype.toString` ("hora estandar de Europa central"). Sin nombre en los
+/// datos, `GMT+hh:mm`. Se guarda por desplazamiento.
+pub(crate) fn local_zone_label(rt: &mut Runtime, t: f64) -> String {
+    let off = rt.tz_min_at(t);
+    if let Some((_, s)) = rt.tz_labels.iter().find(|(o, _)| *o == off) {
+        return s.clone();
+    }
+    let long = rt.str("long");
+    let found = rt.plain(&[("timeZoneName", long)]).and_then(|o| create(rt, Value::UNDEFINED, o, 2, 2)).ok();
+    let label =
+        found.and_then(|f| f.parts(rt, t).into_iter().find(|p| p.0 == "timeZoneName").map(|p| p.1)).unwrap_or_else(|| format!("GMT{}", offset_name(off)));
+    if rt.tz_labels.len() < 8 {
+        rt.tz_labels.push((off, label.clone()));
+    }
+    label
+}
+
 /// `Date.prototype.toLocaleString` (2), `toLocaleDateString` (0) y `toLocaleTimeString` (1).
 pub(crate) fn to_locale_string(rt: &mut Runtime, t: f64, locales: Value, options: Value, what: u8) -> Res<Value> {
     let f = create(rt, locales, options, what, what)?;

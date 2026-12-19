@@ -1405,6 +1405,7 @@ impl Runtime {
     /// este de UTC (sin horario de verano). Por defecto, UTC.
     pub fn set_timezone_offset(&mut self, minutes_east: i32) {
         self.tz_offset_min = minutes_east.clamp(-24 * 60, 24 * 60);
+        self.tz_labels.clear();
     }
     /// Fija la zona horaria local de `Date` como una tabla de cambios de desplazamiento:
     /// desde cada instante UTC (ms desde 1970) rigen esos minutos al este de UTC, hasta el
@@ -1414,12 +1415,14 @@ impl Runtime {
         let mut t: Vec<(i64, i32)> = changes.iter().take(4096).map(|c| (c.0, c.1.clamp(-24 * 60, 24 * 60))).collect();
         t.sort_by_key(|c| c.0);
         self.tz_table = t;
+        self.tz_labels.clear();
     }
     /// Fija el idioma por defecto de `Intl` y de los metodos `toLocale*` (una etiqueta BCP 47,
     /// la que el anfitrion anuncie a las paginas). Si no es valida o no hay datos para ella rige
     /// el idioma incluido mas cercano y, en ultimo termino, `en-US`.
     pub fn set_default_locale(&mut self, tag: &str) {
         self.default_locale = tag.chars().take(64).collect();
+        self.tz_labels.clear();
     }
     /// Manejador para interrumpir la ejecucion desde otro hilo.
     pub fn interrupt_handle(&self) -> InterruptHandle {
