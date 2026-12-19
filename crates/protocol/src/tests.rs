@@ -117,6 +117,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             disposition: Disposition::NewBackgroundTab,
             user_gesture: true,
             replace: false,
+            form: true,
         },
         ToBrowser::Dialog { page: 1, doc: 2, dialog: 1, kind: DialogKind::Prompt, message: "?".into(), default_text: "x".into() },
         ToBrowser::ContextMenu {
@@ -277,6 +278,7 @@ fn semantic_validation() {
             disposition: Disposition::CurrentTab,
             user_gesture: false,
             replace: false,
+            form: false,
         },
     ];
     for m in bad {

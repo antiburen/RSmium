@@ -188,6 +188,8 @@ pub struct PageNavigation {
     pub disposition: Disposition,
     pub user_gesture: bool,
     pub replace: bool,
+    /// Envio de un formulario: `form-action` de sus cabeceras en cada redireccion.
+    pub form_check: Option<rsm_net::RedirectCheck>,
 }
 
 /// Eventos hacia la interfaz.
@@ -1537,7 +1539,7 @@ impl Processes {
                     out.push(PageEvent::HoverLink { page: top, url });
                 }
             }
-            B::Navigate { url, method, body, content_type, disposition, user_gesture, replace, .. } => {
+            B::Navigate { url, method, body, content_type, disposition, user_gesture, replace, form, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 let Ok(url) = Url::parse(&url) else { return };
                 if !matches!(url.scheme(), "http" | "https") {
@@ -1549,6 +1551,7 @@ impl Processes {
                 if !matches!(method.as_str(), "GET" | "POST") {
                     return;
                 }
+                let Ok(form_check) = crate::csp::form_action(form, &p.tree.csp, &url, ctx) else { return push_console(p, "CSP form-action".into()) };
                 let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
                 if framed {
                     if disposition == Disposition::CurrentTab {
@@ -1580,6 +1583,7 @@ impl Processes {
                     disposition,
                     user_gesture: gesture,
                     replace,
+                    form_check,
                 };
                 out.push(PageEvent::Navigate { page: top, nav: Box::new(nav) });
             }

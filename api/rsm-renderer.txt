@@ -132,7 +132,7 @@ renderer::engine: FrameNavigation.replace: bool
 renderer::engine: FrameNavigation.sandbox: u32
 renderer::engine: FrameNavigation.srcdoc: Option<String>
 renderer::engine: FrameNavigation.url: String
-renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool,
+renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool,
 renderer::engine: NavigationRequest.method: String
 renderer::engine: NavigationRequest.url: String
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])

@@ -468,7 +468,16 @@ impl Doc {
             host.idb_send(ctx, data);
         }
         for (target, url, replace, user_gesture) in q.window_navs {
-            let req = NavigationRequest { url, method: "GET", body: None, content_type: None, disposition: Disposition::CurrentTab, user_gesture, replace };
+            let req = NavigationRequest {
+                url,
+                method: "GET",
+                body: None,
+                content_type: None,
+                disposition: Disposition::CurrentTab,
+                user_gesture,
+                replace,
+                form: false,
+            };
             host.navigate_frame(Some(target), "", req);
         }
         if q.reload {
@@ -502,8 +511,16 @@ impl Doc {
                 host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
                 continue;
             }
-            let req =
-                NavigationRequest { url: n.url, method, body, content_type: n.content_type, disposition, user_gesture: n.user_gesture, replace: n.replace };
+            let req = NavigationRequest {
+                url: n.url,
+                method,
+                body,
+                content_type: n.content_type,
+                disposition,
+                user_gesture: n.user_gesture,
+                replace: n.replace,
+                form: n.form,
+            };
             self.go(host, Some(&target), req);
         }
         if q.scrolled {

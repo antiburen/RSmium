@@ -156,6 +156,9 @@ wire_enum! {
         Navigate = 8 {
             page: PageId, doc: DocumentId, url: String, method: String, body: Option<Bytes>,
             content_type: Option<String>, disposition: Disposition, user_gesture: bool, replace: bool,
+            /// Envio de un formulario (lo rige `form-action`). Un renderer comprometido puede
+            /// callarlo: es una segunda barrera; la primera la pone el renderer.
+            form: bool,
         },
         Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String },
         ContextMenu = 10 { page: PageId, doc: DocumentId, info: ContextMenuInfo },

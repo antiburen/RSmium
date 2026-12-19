@@ -1517,6 +1517,8 @@ impl App {
                     return;
                 };
                 let mut r = Request::navigate(nav.url.clone());
+                // `form-action` del documento en cada redireccion del envio (ver `PageNavigation`).
+                r.redirect_check = nav.form_check.clone();
                 r.initiator = Some(nav.initiator.clone());
                 r.referrer = Some(nav.referrer.clone());
                 r.user_activated = nav.user_gesture;

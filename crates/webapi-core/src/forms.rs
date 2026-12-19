@@ -1132,6 +1132,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             target,
             user_gesture,
             replace: false,
+            form: true,
         }
     } else {
         if scheme == "http" || scheme == "https" || scheme == "file" {
@@ -1145,8 +1146,14 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             target,
             user_gesture,
             replace: false,
+            form: true,
         }
     };
+    // CSP `form-action` (sin respaldo de `default-src`): negada, no se envia.
+    let doc = crate::page::policy_url(cx);
+    if !crate::csp::check(cx, "form-action", url.as_str(), |p| p.allows(&["form-action"], &url, &doc)) {
+        return Ok(());
+    }
     cx.host().form_submitted(form);
     cx.host().navigate(req);
     Ok(())

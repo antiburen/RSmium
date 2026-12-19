@@ -1065,6 +1065,7 @@ impl Processes {
                     disposition: if new_tab { Disposition::NewForegroundTab } else { Disposition::CurrentTab },
                     user_gesture: gesture,
                     replace,
+                    form_check: None,
                 };
                 out.push(PageEvent::Navigate { page: top, nav: Box::new(nav) });
             }

@@ -107,6 +107,8 @@ pub struct NavigationRequest {
     /// Lo comprueba el navegador contra la entrada real que envio.
     pub user_gesture: bool,
     pub replace: bool,
+    /// Envio de un formulario (`form-action`).
+    pub form: bool,
 }
 
 /// Servicios del proceso renderer para el motor. Todo es asincrono: las respuestas llegan

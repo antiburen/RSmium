@@ -197,7 +197,7 @@ host: PageEvent::TextInput { page: PageId, editable: bool, caret: Rect }
 host: PageEvent::Title { page: PageId, title: String }
 host: PageEvent::Unresponsive { page: PageId, hung: bool }
 host: PageEvent::VideoFrame { page: PageId }
-host: PageNavigation.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool,
+host: PageNavigation.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form_check: Option<rsm_net::RedirectCheck>,
 host: PageNavigation.initiator: Origin
 host: PageNavigation.method: String
 host: PageNavigation.referrer: Url
