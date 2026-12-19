@@ -86,6 +86,7 @@ use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use rsm_webapi_core::limits
 use scripts::ScriptOutcome
+use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests}
 use wasm::{memory_in_use as wasm_memory_in_use, set_memory_cap as set_wasm_memory_cap}
 use window::Window
 use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent}

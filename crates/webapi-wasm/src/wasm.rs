@@ -622,20 +622,38 @@ fn compile(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if st.borrow().modules.len() >= MAX_MODULES {
         return err(rt, "G:WebAssembly.Module(): too many modules");
     }
+    // El modulo compilado vive lo que el realm y se cobra al presupuesto del proceso: antes de compilar,
+    // una estimacion por el tamano de la entrada; despues, lo que ocupa de verdad.
+    let guess = estimate_before_compiling(bytes.len());
+    if !budget().try_charge(guess) {
+        return err(rt, "G:WebAssembly.Module(): Out of memory");
+    }
     match rsm_wasm::compile(&bytes) {
         Ok(m) => {
-            // El modulo compilado vive lo que el realm: se cobra al presupuesto del proceso.
             let cost = m.memory_estimate() as u64;
-            if !budget().try_charge(cost) {
+            if cost > guess && !budget().try_charge(cost - guess) {
+                budget().release(guess);
                 return err(rt, "G:WebAssembly.Module(): Out of memory");
+            }
+            if cost < guess {
+                budget().release(guess - cost);
             }
             let mut s = st.borrow_mut();
             s.module_bytes += cost;
             s.modules.push(m);
             Ok(Value::number((s.modules.len() - 1) as f64))
         }
-        Err(e) => err(rt, &format!("C:WebAssembly.Module(): {e}")),
+        Err(e) => {
+            budget().release(guess);
+            err(rt, &format!("C:WebAssembly.Module(): {e}"))
+        }
     }
+}
+
+/// Lo que se cobra antes de compilar `n` bytes: el binario guardado mas el codigo traducido, que suele
+/// ocupar algo mas que el original.
+fn estimate_before_compiling(n: usize) -> u64 {
+    (n as u64).saturating_mul(2).saturating_add(4096)
 }
 
 fn module(st: &S, call: &CallInfo, i: usize) -> Option<Arc<CompiledModule>> {
@@ -1072,12 +1090,13 @@ fn tag_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
 }
 
-/// Codigos de conversion de los parametros de una etiqueta.
+/// `[codigos de conversion]` de los parametros de una etiqueta.
 fn tag_sig(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let Some(t) = exposed(st, call.arg(0), Ext::Tag) else { return err(rt, "T:invalid tag") };
     let Some(Some(p)) = with_store(st, |s| s.tag_params(t)) else { return err(rt, "T:invalid tag") };
-    let s = codes(&p);
-    rt.string(&s).map_err(|e| cx.jerr(e))
+    // En un array: una cadena suelta es un error para `wasm.js` (y "" o "i" son firmas validas).
+    let s = rt.string(&codes(&p)).map_err(|e| cx.jerr(e))?;
+    rt.array(&[s]).map_err(|e| cx.jerr(e))
 }
 
 /// `Exception(etiqueta, carga plana, objeto)`: crea la excepcion y anota el objeto que la representa.
@@ -1133,10 +1152,33 @@ fn exn_info(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     rt.array(&[Value::number(tag as f64), a]).map_err(|e| cx.jerr(e))
 }
 
+thread_local! {
+    /// Objetos de nativas guardados para las pruebas (solo si [`keep_natives_for_tests`] lo pidio).
+    static TEST_NATIVES: RefCell<Option<Vec<Rooted>>> = const { RefCell::new(None) };
+}
+
+/// Pruebas: guarda el objeto de nativas de los realms que se creen despues en este hilo, para llamarlas
+/// sin pasar por `wasm.js`. Nunca en el navegador.
+#[doc(hidden)]
+pub fn keep_natives_for_tests() {
+    TEST_NATIVES.with(|n| *n.borrow_mut() = Some(Vec::new()));
+}
+
+/// Pruebas: el objeto de nativas del ultimo realm creado tras [`keep_natives_for_tests`].
+#[doc(hidden)]
+pub fn natives_for_tests(rt: &Runtime) -> Option<Value> {
+    TEST_NATIVES.with(|n| n.borrow().as_ref().and_then(|v| v.last().map(|r| r.get(rt))))
+}
+
 /// Instala `WebAssembly` en el global del realm.
 pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> Res<()> {
     let st: S = Rc::new(RefCell::new(St::new()));
     let natives = rt.object();
+    TEST_NATIVES.with(|n| {
+        if let Some(v) = n.borrow_mut().as_mut() {
+            v.push(rt.root(natives));
+        }
+    });
     type Native = fn(&Cx, &S, &mut Runtime, &CallInfo) -> HostResult;
     let list: [(&str, Native); 21] = [
         ("compile", compile),

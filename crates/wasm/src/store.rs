@@ -781,6 +781,32 @@ impl Store {
 
     /// Instancia un modulo con sus importaciones (en el orden del modulo).
     pub fn instantiate(&mut self, cm: &Arc<CompiledModule>, imports: &[Extern], host: &mut dyn Host) -> Result<u32, InstantiateError> {
+        let marks = (self.funcs.len(), self.tables.len(), self.memories.len(), self.globals.len(), self.tags.len(), self.instances.len());
+        let mut escaped = false;
+        let r = self.instantiate_inner(cm, imports, host, &mut escaped);
+        if r.is_err() && !escaped {
+            self.roll_back(marks);
+        }
+        r
+    }
+
+    /// Deshace una instanciacion fallida que no dejo escapar nada: suelta (y devuelve al presupuesto) sus
+    /// tablas y memorias y quita sus funciones, globales, etiquetas e instancia, que estan al final.
+    fn roll_back(&mut self, (f, t, m, g, tg, i): (usize, usize, usize, usize, usize, usize)) {
+        let charged: u64 = self.tables[t..].iter().map(|x| x.charged).sum::<u64>() + self.memories[m..].iter().map(|x| x.charged).sum::<u64>();
+        self.release(charged);
+        self.funcs.truncate(f);
+        self.tables.truncate(t);
+        self.memories.truncate(m);
+        self.globals.truncate(g);
+        self.tags.truncate(tg);
+        self.instances.truncate(i);
+    }
+
+    /// `escaped` pasa a `true` en cuanto algo de la instancia puede quedar al alcance de fuera aunque
+    /// falle (un segmento que escribe en una tabla importada, o la funcion de inicio): desde ahi no se
+    /// deshace.
+    fn instantiate_inner(&mut self, cm: &Arc<CompiledModule>, imports: &[Extern], host: &mut dyn Host, escaped: &mut bool) -> Result<u32, InstantiateError> {
         let m = &cm.module;
         let tmap = self.registry.intern(m);
         if imports.len() != m.imports.len() {
@@ -926,6 +952,9 @@ impl Store {
                 ElemMode::Active { table, .. } => {
                     let off = elem_off[i];
                     let n = self.instances[inst_idx as usize].elems[i].len() as u64;
+                    if *table < m.num_imported_tables {
+                        *escaped = true;
+                    }
                     self.table_init(inst_idx, *table, i as u32, off, 0, n).map_err(InstantiateError::Trap)?;
                     self.instances[inst_idx as usize].elems[i] = Vec::new();
                 }
@@ -942,6 +971,7 @@ impl Store {
             }
         }
         if let Some(s) = m.start {
+            *escaped = true;
             let f = self.instances[inst_idx as usize].funcs[s as usize];
             self.call(f, &[], host).map_err(InstantiateError::Trap)?;
         }

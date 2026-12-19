@@ -16,7 +16,8 @@ es interno de rsm-webapi.
 - La superficie WebIDL va en JS (`src/wasm.js`), sobre funciones nativas que solo recibe ese codigo y que la
   pagina no ve.
 - Un presupuesto por proceso (min(4 GiB, 1/4 de la RAM), lo fija el renderer) cubre memorias, tablas, el
-  monton de GC y los modulos compilados; se cobra antes de reservar y, si no cabe, `grow` devuelve -1 (o
+  monton de GC y los modulos compilados (antes de compilar, el doble del tamano de la entrada; despues, lo
+  que ocupan); se cobra antes de reservar y, si no cabe, `grow` devuelve -1 (o
   `RangeError` desde JS, sin separar el buffer) y crear, compilar o instanciar da `RangeError`. Por realm, como
   mucho 10 000 modulos y 10 000 instancias.
 - Los bytes de una memoria viven en su `ArrayBuffer` (marcado de WebAssembly) y se prestan al almacen mientras

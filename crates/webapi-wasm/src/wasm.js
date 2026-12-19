@@ -134,20 +134,20 @@
   });
   method(Module, 'exports', 1, { exports(m) {
     const h = need(m, 'M', 'WebAssembly.Module.exports(): Argument 0 must be a WebAssembly.Module').h;
-    const info = N.moduleInfo(h)[1], r = [];
+    const info = check(N.moduleInfo(h))[1], r = [];
     for (let i = 0; i < info.length; i++) push(r, { name: info[i][0], kind: info[i][1] });
     return r;
   } }.exports);
   method(Module, 'imports', 1, { imports(m) {
     const h = need(m, 'M', 'WebAssembly.Module.imports(): Argument 0 must be a WebAssembly.Module').h;
-    const info = N.moduleInfo(h)[0], r = [];
+    const info = check(N.moduleInfo(h))[0], r = [];
     for (let i = 0; i < info.length; i++) push(r, { module: info[i][0], name: info[i][1], kind: info[i][2] });
     return r;
   } }.imports);
   method(Module, 'customSections', 2, { customSections(m, name) {
     const h = need(m, 'M', 'WebAssembly.Module.customSections(): Argument 0 must be a WebAssembly.Module').h;
     if (arguments.length < 2) throw new TypeErrorC('WebAssembly.Module.customSections(): Argument 1 is required');
-    return N.customSections(h, StringC(name));
+    return check(N.customSections(h, StringC(name)));
   } }.customSections);
   const moduleObj = (h) => mark(create(Module.prototype), { k: 'M', h });
 
@@ -183,7 +183,7 @@
     const d = enforce(delta, 'WebAssembly.Memory.grow(): Argument 0');
     return check(N.memGrow(h, d));
   } }.grow);
-  getter(Memory.prototype, 'buffer', gopd({ get buffer() { return N.memBuffer(memH(this, 'buffer')); } }, 'buffer').get, undefined);
+  getter(Memory.prototype, 'buffer', gopd({ get buffer() { return check(N.memBuffer(memH(this, 'buffer'))); } }, 'buffer').get, undefined);
 
   // ---------- Table ----------
   const Table = iface('Table', 1, (o, args) => {
@@ -206,7 +206,7 @@
     return remember('Table', mark(o, { k: 'Tab', h }), h);
   });
   const tabH = (t, what) => need(t, 'Tab', 'WebAssembly.Table.' + what + ': Receiver is not a WebAssembly.Table').h;
-  getter(Table.prototype, 'length', gopd({ get length() { return N.tabInfo(tabH(this, 'length'))[0]; } }, 'length').get, undefined);
+  getter(Table.prototype, 'length', gopd({ get length() { return check(N.tabInfo(tabH(this, 'length')))[0]; } }, 'length').get, undefined);
   method(Table.prototype, 'get', 1, { get(index) {
     const h = tabH(this, 'get()');
     const i = enforce(index, 'WebAssembly.Table.get(): Argument 0');
@@ -215,13 +215,13 @@
   method(Table.prototype, 'set', 1, { set(index, value) {
     const h = tabH(this, 'set()');
     const i = enforce(index, 'WebAssembly.Table.set(): Argument 0');
-    const v = arguments.length > 1 ? value : defaultValue(N.tabInfo(h)[1]);
+    const v = arguments.length > 1 ? value : defaultValue(check(N.tabInfo(h))[1]);
     check(N.tabSet(h, i, [v]));
   } }.set);
   method(Table.prototype, 'grow', 1, { grow(delta, value) {
     const h = tabH(this, 'grow()');
     const d = enforce(delta, 'WebAssembly.Table.grow(): Argument 0');
-    const v = arguments.length > 1 ? value : defaultValue(N.tabInfo(h)[1]);
+    const v = arguments.length > 1 ? value : defaultValue(check(N.tabInfo(h))[1]);
     return check(N.tabGrow(h, d, [v]));
   } }.grow);
 
@@ -241,7 +241,7 @@
   });
   const globH = (g, what) => need(g, 'Glob', 'WebAssembly.Global.' + what + ': Receiver is not a WebAssembly.Global').h;
   function globalValue(h) {
-    const t = N.globType(h);
+    const t = check(N.globType(h));
     return out(t[0], check(N.globGet(h)))[0];
   }
   getter(Global.prototype, 'value',
@@ -249,7 +249,7 @@
     gopd({ set value(v) {
       const h = globH(this, 'value');
       if (arguments.length < 1) throw new TypeErrorC('WebAssembly.Global.value: Argument 0 is required');
-      const t = N.globType(h);
+      const t = check(N.globType(h));
       if (!t[1]) throw new TypeErrorC("WebAssembly.Global.value: Can't set the value of an immutable global.");
       const flat = [];
       into(t[0], v, flat);
@@ -272,7 +272,7 @@
     const t = need(args[0], 'Tag', 'WebAssembly.Exception(): Argument 0 must be a WebAssembly tag');
     if (!isObject(args[1])) throw new TypeErrorC('WebAssembly.Exception(): Argument 1 must be an iterable object');
     const payload = list(args[1]);
-    const sig = check(N.tagSig(t.h));
+    const sig = check(N.tagSig(t.h))[0];
     if (payload.length !== sig.length) throw new TypeErrorC('WebAssembly.Exception(): Number of exception values does not match signature length');
     const flat = [];
     for (let i = 0; i < sig.length; i++) into(sig[i], payload[i], flat);
@@ -291,7 +291,7 @@
     const i = enforce(index, 'WebAssembly.Exception.getArg(): Argument 1');
     const info = check(N.exnInfo(r.e));
     if (info[0] !== t.h) throw new TypeErrorC('WebAssembly.Exception.getArg(): First argument does not match the exception tag');
-    const vals = out(check(N.tagSig(t.h)), info[1]);
+    const vals = out(check(N.tagSig(t.h))[0], info[1]);
     if (i >= vals.length) throw new RangeErrorC('WebAssembly.Exception.getArg(): Index out of range');
     return vals[i];
   } }.getArg);
@@ -303,7 +303,7 @@
 
   // ---------- Instance ----------
   function readImports(h, io) {
-    const info = N.moduleInfo(h)[0];
+    const info = check(N.moduleInfo(h))[0];
     if (info.length > 0 && io === undefined) throw new TypeErrorC('WebAssembly.Instance(): Imports argument must be present and must be an object');
     if (io !== undefined && !isObject(io)) throw new TypeErrorC('WebAssembly.Instance(): Argument 1 must be an object');
     const items = [];

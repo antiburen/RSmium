@@ -80,6 +80,8 @@ pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as id
 pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
 pub use scripts::ScriptOutcome;
+#[doc(hidden)] // solo para pruebas
+pub use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests};
 pub use wasm::{memory_in_use as wasm_memory_in_use, set_memory_cap as set_wasm_memory_cap};
 pub use window::Window;
 pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent};

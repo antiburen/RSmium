@@ -48,7 +48,7 @@ wasm-spec legacy 164
 # web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): WebCryptoAPI. Medido 32269 (ventana 17048, workers
 # 15221); el minimo deja margen porque los workers del arnes agotan su plazo segun la carga de la maquina.
 wpt-engine WebCryptoAPI 27000
-wpt-engine wasm/jsapi 1882
+wpt-engine wasm/jsapi 1900
 
 # Wycheproof por la interfaz de WebCrypto de rsm-crypto (crates/crypto/tests/wycheproof.rs): casos conformes por familia.
 crypto-vectores aes-cbc 216

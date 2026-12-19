@@ -531,3 +531,81 @@ fn desvios_del_estandar_corregidos() {
         ),
     );
 }
+
+#[test]
+fn excepciones_con_etiquetas_de_js() {
+    let mut w = win();
+    check(
+        &mut w,
+        &format!(
+            r#"
+        // Firma "i" (y la vacia): no son errores.
+        const tag = new WebAssembly.Tag({{ parameters: ['i32'] }});
+        const e = new WebAssembly.Exception(tag, [42]);
+        eq(e.getArg(tag, 0), 42);
+        eq(e.is(tag), true);
+        const empty = new WebAssembly.Tag({{ parameters: [] }});
+        eq(new WebAssembly.Exception(empty, []).is(empty), true);
+        eq(e.is(empty), false);
+        throws(() => e.getArg(empty, 0), 'TypeError');
+        throws(() => e.getArg(tag, 1), 'RangeError');
+        // Lanzada desde WebAssembly y atrapada en JS; y lanzada desde JS y atrapada en WebAssembly.
+        const i = new WebAssembly.Instance(new WebAssembly.Module({m}), {{ js: {{ tag, thrower: () => {{ throw new WebAssembly.Exception(tag, [7]); }} }} }});
+        try {{ i.exports.throw(5); assert(false); }} catch (x) {{
+          eq(x instanceof WebAssembly.Exception, true);
+          eq(x.is(tag), true);
+          eq(x.getArg(tag, 0), 5);
+        }}
+        eq(i.exports.catch_it(), 7);
+        "#,
+            m = bytes(
+                r#"(module (import "js" "tag" (tag $t (param i32))) (import "js" "thrower" (func $thrower))
+                (func (export "throw") (param i32) (throw $t (local.get 0)))
+                (func (export "catch_it") (result i32) (block $h (result i32) (try_table (catch $t $h) (call $thrower)) (i32.const -1))))"#
+            )
+        ),
+    );
+}
+
+#[test]
+fn las_nativas_rechazan_asas_no_expuestas() {
+    // Las nativas se llaman directamente, sin `wasm.js`: con asas de objetos que existen en el almacen pero
+    // que JS no ha recibido, con asas de otro tipo y con asas que no son enteros exactos.
+    rsm_webapi::wasm_keep_natives_for_tests();
+    let mut w = win();
+    let n = rsm_webapi::wasm_natives_for_tests(w.runtime()).expect("nativas");
+    let g = w.runtime().global_object();
+    w.runtime().set_property(g, "N", n).expect("N");
+    check(
+        &mut w,
+        &format!(
+            r#"
+        const bad = (r) => typeof r === 'string' && (r[0] === 'T' || r[0] === 'L') && r[1] === ':';
+        // Tabla 0 y global 0 expuestas; despues una instancia con memoria 0, tabla 1, global 1, etiqueta 1
+        // y funcion 0 privadas.
+        const t = new WebAssembly.Table({{ element: 'anyfunc', initial: 1 }});
+        const gl = new WebAssembly.Global({{ value: 'i32', mutable: true }}, 0);
+        new WebAssembly.Instance(new WebAssembly.Module({private}));
+        for (const r of [N.memBuffer(0), N.memGrow(0, 1), N.memInfo(0),
+                         N.tabInfo(1), N.tabGet(1, 0), N.tabSet(1, 0, [null]), N.tabGrow(1, 1, [null]),
+                         N.globGet(1), N.globSet(1, [5]), N.globType(1),
+                         N.tagSig(1), N.exnNew(1, [], {{}}), N.exnInfo(0), N.call(0, [])]) {{
+          eq(bad(r), true, String(r));
+        }}
+        // Asas inexactas.
+        for (const h of [0.5, -1, NaN, Infinity, '0', 4294967296, null, undefined]) eq(bad(N.tabInfo(h)), true, String(h));
+        // Las expuestas si valen.
+        eq(Array.isArray(N.tabInfo(0)), true);
+        eq(Array.isArray(N.globType(0)), true);
+        // Importar por asa: solo objetos expuestos del tipo que pide el modulo.
+        const m = N.compile({imp});
+        eq(typeof m, 'number');
+        eq(bad(N.instantiate(m, [0])), true);
+        const mem = new WebAssembly.Memory({{ initial: 1 }});
+        eq(Array.isArray(N.instantiate(m, [1])), true);
+        "#,
+            private = bytes(r#"(module (memory 1) (table 1 funcref) (global (mut i32) (i32.const 0)) (tag) (func))"#),
+            imp = bytes(r#"(module (import "js" "m" (memory 1)))"#)
+        ),
+    );
+}

@@ -368,3 +368,29 @@ fn tables_and_gc_heap_are_charged_to_the_budget() {
     drop(s);
     assert_eq!(budget.used(), 0, "todo se devuelve al soltar el almacen");
 }
+
+#[test]
+fn failed_instantiation_returns_its_budget() {
+    use rsm_wasm::MemoryBudget;
+    use std::sync::Arc;
+    let budget = Arc::new(MemoryBudget::new(64 << 20));
+    let mut h = TestHost::default();
+    let mut s = Store::new();
+    s.set_memory_budget(budget.clone());
+    // 160 paginas (10 MiB) y una tabla; el segmento de datos se sale: trampa al instanciar.
+    let bad = rsm_wasm::compile(&wasm(r#"(module (memory 160) (table 1000 funcref) (data (i32.const 10485760) "x"))"#)).expect("compila");
+    // Mas memoria de la que cabe a la vez: sin deshacer, la septima ya no cabria.
+    for _ in 0..20 {
+        assert!(s.instantiate(&bad, &[], &mut h).is_err());
+        assert_eq!(budget.used(), 0);
+    }
+    // Una que falla al reservar la segunda memoria devuelve tambien la primera.
+    let big = rsm_wasm::compile(&wasm(r#"(module (memory 160) (memory 2000))"#)).expect("compila");
+    assert!(s.instantiate(&big, &[], &mut h).is_err());
+    assert_eq!(budget.used(), 0);
+    // El almacen sigue sano: una buena funciona y cobra lo suyo.
+    let good = rsm_wasm::compile(&wasm(r#"(module (memory 1) (func (export "size") (result i32) (memory.size)))"#)).expect("compila");
+    let i = s.instantiate(&good, &[], &mut h).expect("instancia");
+    assert_eq!(s.call(func(&s, i, "size"), &[], &mut h), Ok(vec![Val::I32(1)]));
+    assert_eq!(budget.used(), 65536);
+}

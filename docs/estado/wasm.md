@@ -47,10 +47,10 @@
   monton de GC y modulos compilados, cobrado antes de reservar; 10 000 modulos y 10 000 instancias por realm.
 - CSP: compilar e instanciar exigen `'wasm-unsafe-eval'` o `'unsafe-eval'` en `script-src` (o `default-src`).
   Los temporizadores con cadena miran tambien `script-src`, no `script-src-elem`.
-- WPT `wasm/jsapi` por el motor (`crates/engine/tests/wpt.rs`, ventana y worker dedicado): 1 882 de 2 233
+- WPT `wasm/jsapi` por el motor (`crates/engine/tests/wpt.rs`, ventana y worker dedicado): 1 900 de 2 233
   subpruebas (84 %). Lo que falta, sobre todo: `function/` (type reflection), `js-string/` (builtins de cadenas),
   `jspi/`, `esm-integration/` (modulos ES de wasm), `memory/` (`toFixedLengthBuffer`/`toResizableBuffer`, memory64
-  por la API JS) y parte de `exception/`.
+  por la API JS) y algo de `exception/`.
 - Trampas como `RuntimeError`; interrupciones y presupuesto de tiempo de JS cortan WebAssembly como a un script;
   las excepciones de JS cruzan WebAssembly y vuelven intactas.
 
