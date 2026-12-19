@@ -2111,6 +2111,16 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         }
         UNDEF
     });
+    // Y resuelve su URL con la codificacion del documento ("encoding-parse a URL"), como pide HTML.
+    let c3 = cx.clone();
+    rt.register_function("__rsm_resolve", 1, move |rt, call| {
+        let cx = &*c3;
+        let s = arg_str(cx, rt, call, 0)?;
+        match crate::page::resolve(cx, &s) {
+            Some(u) => sv(rt, u.as_str()),
+            None => Ok(Value::NULL),
+        }
+    });
     let src = include_str!("eventsource.js").replace("__RSM_CSP_FETCH_ERROR__", CSP_FETCH_ERROR);
     rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;
     Ok(())

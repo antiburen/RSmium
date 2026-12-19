@@ -182,7 +182,8 @@ pub fn on_interactive(cx: &Cx) {
 fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     need(cx, rt, c, 1, "sendBeacon")?;
     let s = arg_str(cx, rt, c, 0)?;
-    let Some(url) = crate::page::resolve(cx, &s) else {
+    // Beacon: el parser de URL, siempre en UTF-8 (no la codificacion del documento).
+    let Some(url) = crate::page::resolve_utf8(cx, &s) else {
         return Err(crate::exc::dom_err(cx, rt, "TypeError", &format!("Failed to execute 'sendBeacon' on 'Navigator': Invalid URL '{s}'.")));
     };
     if !matches!(url.scheme(), "http" | "https") {

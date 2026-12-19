@@ -147,7 +147,8 @@ fn construct(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     need(cx, rt, call, 1, "WebSocket")?;
     let raw = arg_str(cx, rt, call, 0)?;
-    let Some(mut url) = crate::page::resolve(cx, &raw) else {
+    // WebSocket: el parser de URL, siempre en UTF-8 (no la codificacion del documento).
+    let Some(mut url) = crate::page::resolve_utf8(cx, &raw) else {
         return Err(dom_err(cx, rt, "SyntaxError", &format!("The URL '{raw}' is invalid.")));
     };
     match url.scheme() {
