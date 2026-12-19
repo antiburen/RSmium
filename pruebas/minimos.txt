@@ -10,34 +10,34 @@ test262 intl402 1007
 
 # web-platform-tests en el arnes de rsm-webapi (subpruebas superadas por carpeta).
 wpt-webapi IndexedDB 1328
-wpt-webapi dom 5599
+wpt-webapi dom 5617
 wpt-webapi domparsing 243
-wpt-webapi html/dom 59447
+wpt-webapi html/dom 59591
 
 # web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): subpruebas superadas por carpeta en los
 # archivos que terminan (los que se cuelgan no cuentan: lo que suman antes depende de la maquina), con el servidor
 # de WPT del arnes (crates/engine/tests/wptserve). Medido dos veces con 24 hilos; se fija el menor.
-wpt-engine media-source 54
+wpt-engine media-source 204
 wpt-engine html/semantics/embedded-content/media-elements 270
-wpt-engine fetch 3007
+wpt-engine fetch 3209
 wpt-engine streams 417
 wpt-engine xhr 847
 wpt-engine url 9806
-wpt-engine encoding 22665
+wpt-engine encoding 23656
 wpt-engine css/cssom 2309
-wpt-engine css/cssom-view 963
+wpt-engine css/cssom-view 964
 wpt-engine pointerevents 301
 wpt-engine uievents 80
 wpt-engine custom-elements 3061
 wpt-engine shadow-dom 690
-wpt-engine web-animations 2055
+wpt-engine web-animations 2040
 wpt-engine intersection-observer 149
 wpt-engine resize-observer 36
-wpt-engine html/webappapis 1283
+wpt-engine html/webappapis 1284
 wpt-engine websockets 1384
-wpt-engine workers 650
+wpt-engine workers 654
 wpt-engine webstorage 1179
-wpt-engine FileAPI 798
+wpt-engine FileAPI 800
 wpt-engine infrastructure 63
 codec-opus vectores 24
 
