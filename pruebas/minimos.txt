@@ -23,7 +23,7 @@ wpt-engine fetch 3007
 wpt-engine streams 417
 wpt-engine xhr 847
 wpt-engine url 9806
-wpt-engine encoding 240511
+wpt-engine encoding 240502
 wpt-engine css/cssom 2309
 wpt-engine css/cssom-view 963
 wpt-engine pointerevents 301

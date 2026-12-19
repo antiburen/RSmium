@@ -623,7 +623,7 @@ impl Forms {
         let doc_out = doc_encoding.output_encoding();
         let mut url = match action {
             Some(a) if doc_out == Encoding::Utf8 => base.join(a).ok()?,
-            Some(a) => Url::parse_with_base_encoded(a, Some(base), &|q, sink| rsm_encoding::encode_or_fail(doc_out, q, sink)).ok()?,
+            Some(a) => Url::parse_with_base_encoded(a, Some(base), &|q, sink| rsm_encoding::encode_or_fail_for_url(doc_out, q, sink)).ok()?,
             None => base.clone(),
         };
         // "Pick an encoding for the form".

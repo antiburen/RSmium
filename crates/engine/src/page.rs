@@ -108,7 +108,7 @@ pub(crate) struct Doc {
     visited: Rc<std::collections::HashSet<String>>,
     kind: DocKind,
     decoder: Option<Decoder>,
-    raw: Option<Vec<u8>>,
+    pub(crate) raw: Option<Vec<u8>>,
     charset: Option<String>,
     /// Codificacion que decidio el parser (queda cuando el parser ya no existe).
     encoding: Option<Encoding>,
@@ -356,6 +356,7 @@ impl Page {
         let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
         d.cancel_all(host);
         d.media_close(host);
+        d.detach_all_frames(host);
         let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.ahead, self.frame.clone());
         n.visited = self.visited.clone();
         n.begin(host, &head);
@@ -958,7 +959,7 @@ impl Doc {
         let enc = self.encoding.or_else(|| self.charset.as_deref().and_then(|c| Encoding::for_label(c.as_bytes()))).unwrap_or(Encoding::Utf8);
         match enc.output_encoding() {
             Encoding::Utf8 => base.join(href).ok(),
-            e => Url::parse_with_base_encoded(href, Some(base), &|q, sink| rsm_html::encoding::encode_or_fail(e, q, sink)).ok(),
+            e => Url::parse_with_base_encoded(href, Some(base), &|q, sink| rsm_html::encoding::encode_or_fail_for_url(e, q, sink)).ok(),
         }
     }
 
@@ -1302,7 +1303,9 @@ impl Doc {
     /// Mira por delante lo recibido mientras el parser espera a un script, y adelanta las
     /// peticiones de lo que encuentra.
     fn speculate(&mut self, host: &mut dyn Host, data: &[u8]) {
+        let encoding = self.encoding;
         let Some(scanner) = &mut self.scanner else { return };
+        scanner.encoding = encoding;
         let mut found = Vec::new();
         scanner.feed(data, &mut found);
         // Sin espera, el parser ya ha visto estos mismos bytes y pedido lo suyo.
@@ -1323,12 +1326,13 @@ impl Doc {
                     if media.as_deref().is_some_and(|m| !MediaList::parse_str(m).matches(self.view.styles.device())) {
                         continue;
                     }
-                    (base.join(trim(&href)), Destination::Style, cors)
+                    (self.join_in_doc_encoding(base, trim(&href)), Destination::Style, cors)
                 }
-                Found::Script { src, cors } => (base.join(trim(&src)), Destination::Script, cors),
-                Found::Image { src, cors } => (base.join(trim(&src)), Destination::Image, cors),
+                Found::Script { src, cors } => (self.join_in_doc_encoding(base, trim(&src)), Destination::Script, cors),
+                Found::Image { src, cors } => (self.join_in_doc_encoding(base, trim(&src)), Destination::Image, cors),
             };
-            let Some(mut url) = url.ok().filter(allowed).filter(|u| matches!(u.scheme(), "http" | "https")) else { continue };
+            // En la codificacion del documento, como la pedira despues el parser.
+            let Some(mut url) = url.filter(allowed).filter(|u| matches!(u.scheme(), "http" | "https")) else { continue };
             if dest == Destination::Image {
                 url.set_fragment(None);
             }

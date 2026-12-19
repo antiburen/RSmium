@@ -2,17 +2,28 @@
 //! cabecera y sin `<meta>`: lo que Chrome hace con su detector antes de caer en la codificacion
 //! por defecto de la configuracion regional.
 //!
-//! Detector propio y sencillo. Cada candidata de varios bytes (Shift_JIS, EUC-JP, ISO-2022-JP,
-//! gb18030, Big5 y EUC-KR) se descarta si los bytes no son validos en ella; a las que quedan se les
+//! Detector propio y sencillo. Cada candidata de varios bytes (Shift_JIS, EUC-JP, gb18030, Big5 y
+//! EUC-KR) se descarta si los bytes no son validos en ella; a las que quedan se les
 //! da una puntuacion segun los caracteres que salen (kana para el japones, hangul para el coreano,
 //! ideogramas comunes y signos de puntuacion de anchura completa para el chino, y penalizaciones
 //! por uso privado, formas de compatibilidad y letras que no pegan con la lengua). Despues se
 //! prueba el cirilico (windows-1251 y KOI8-R, por la proporcion de minusculas). Como Chrome, UTF-8
 //! solo se detecta si quien llama lo permite (en Chrome, solo en `file:`): las paginas web deben
 //! declararlo. Sin pruebas suficientes devuelve `None` y manda la codificacion por defecto.
+//!
+//! Seguridad: cambiar la codificacion de una pagina que solo tiene unos pocos bytes de un
+//! atacante es un ataque conocido (en Shift_JIS, GBK, Big5 o EUC-KR un byte alto se come el `\`
+//! que le sigue; en ISO-2022-JP `ESC ( J` convierte `\` en `¥`). Por eso ISO-2022-JP nunca se
+//! detecta (Chrome tambien lo quito) y las demas solo con mucho texto: [`MIN_CHARS_WITH_HINT`]
+//! caracteres si la codificacion es la del dominio y [`MIN_CHARS`] si no.
 
 use crate::decode::Bom;
 use crate::{Decoder, Encoding};
+
+/// Caracteres no ASCII que hacen falta para detectar sin pista del dominio.
+pub const MIN_CHARS: usize = 512;
+/// Caracteres no ASCII que hacen falta cuando la codificacion es la que sugiere el dominio.
+pub const MIN_CHARS_WITH_HINT: usize = 128;
 
 /// Opciones de la deteccion.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -104,6 +115,17 @@ fn weight(e: Encoding, c: Class) -> i32 {
     }
 }
 
+/// Lengua de una codificacion, para comparar con la pista del dominio.
+fn family(e: Encoding) -> u8 {
+    match e {
+        Encoding::ShiftJis | Encoding::EucJp => 1,
+        Encoding::Gbk | Encoding::Gb18030 => 2,
+        Encoding::Big5 => 3,
+        Encoding::EucKr => 4,
+        _ => 0,
+    }
+}
+
 /// Decodifica en modo `fatal`; una secuencia cortada al final no cuenta como error si la
 /// entrada no esta completa.
 fn decode_fatal(e: Encoding, bytes: &[u8], complete: bool) -> Option<String> {
@@ -116,9 +138,9 @@ fn decode_fatal(e: Encoding, bytes: &[u8], complete: bool) -> Option<String> {
 /// suficientes. `complete`: no llegaran mas bytes.
 pub fn detect(bytes: &[u8], complete: bool, opts: Detection) -> Option<Encoding> {
     let high = bytes.iter().filter(|&&b| b >= 0x80).count();
+    // Sin bytes altos no hay nada que detectar (ni ISO-2022-JP, que es ASCII de 7 bits: nunca).
     if high == 0 {
-        let escaped = bytes.windows(3).any(|w| matches!(w, [0x1B, b'$', b'@' | b'B'] | [0x1B, b'(', b'J' | b'I']));
-        return (escaped && decode_fatal(Encoding::Iso2022Jp, bytes, complete).is_some()).then_some(Encoding::Iso2022Jp);
+        return None;
     }
     // Texto UTF-8 valido: como Chrome, o se detecta como tal (si se permite) o no se detecta nada
     // (la pagina debe declararlo); nunca se lee como otra codificacion.
@@ -146,11 +168,13 @@ pub fn detect(bytes: &[u8], complete: bool, opts: Detection) -> Option<Encoding>
         if e == Encoding::EucKr && han * 4 > hangul {
             score /= 4;
         }
-        // Hacen falta unos cuantos caracteres y que la mayoria pinten bien.
-        if chars < 4 || score < chars * 5 {
+        // Hace falta mucho texto (menos si el dominio sugiere esta lengua) y que pinte bien.
+        let hinted = opts.tld_hint.is_some_and(|h| family(h) == family(e));
+        let needed = if hinted { MIN_CHARS_WITH_HINT } else { MIN_CHARS };
+        if (chars as usize) < needed || score < chars * 5 {
             continue;
         }
-        if opts.tld_hint == Some(e) || (opts.tld_hint == Some(Encoding::Gbk) && e == Encoding::Gb18030) {
+        if hinted {
             score += score / 10;
         }
         if best.is_none_or(|(s, _)| score > s) {
@@ -167,7 +191,8 @@ pub fn detect(bytes: &[u8], complete: bool, opts: Detection) -> Option<Encoding>
 /// latinas, como en windows-1252) y, en la buena, la mayoria son minusculas.
 fn cyrillic(bytes: &[u8], high: usize, opts: Detection) -> Option<Encoding> {
     let letters = bytes.iter().filter(|&&b| b >= 0xC0).count();
-    if letters < 8 || letters * 10 < high * 8 {
+    let needed = if opts.tld_hint == Some(Encoding::Windows1251) { MIN_CHARS_WITH_HINT } else { MIN_CHARS };
+    if letters < needed || letters * 10 < high * 8 {
         return None;
     }
     // Bytes altos dentro de tramos de al menos tres.
@@ -206,13 +231,23 @@ mod tests {
     const KO: &str = "이것은 문자 인코딩 감지를 시험하기 위한 한국어 문장입니다. 한글이 대부분이고 가끔 공백이 있습니다.";
     const RU: &str = "Это предложение на русском языке для проверки определения кодировки текста в документе без метки.";
 
-    fn html(body: &str, e: Encoding) -> Vec<u8> {
+    /// Pagina con `body` en el titulo y en `n` parrafos.
+    fn page(body: &str, e: Encoding, n: usize) -> Vec<u8> {
         let mut b = b"<!doctype html><html><head><title>".to_vec();
         b.extend_from_slice(&encode(e, body));
-        b.extend_from_slice(b"</title></head><body><p>");
-        b.extend_from_slice(&encode(e, body));
-        b.extend_from_slice(b"</p></body></html>");
+        b.extend_from_slice(b"</title></head><body>");
+        for _ in 0..n {
+            b.extend_from_slice(b"<p>");
+            b.extend_from_slice(&encode(e, body));
+            b.extend_from_slice(b"</p>\n");
+        }
+        b.extend_from_slice(b"</body></html>");
         b
+    }
+
+    /// Pagina con texto de sobra para detectar sin pista del dominio.
+    fn html(body: &str, e: Encoding) -> Vec<u8> {
+        page(body, e, 12)
     }
 
     #[test]
@@ -228,8 +263,47 @@ mod tests {
             (RU, Encoding::Koi8R),
         ] {
             assert_eq!(detect(&html(text, e), true, o), Some(e), "{e:?}");
+            // Con poco texto solo si el dominio sugiere esa lengua.
+            let short = page(text, e, 3);
+            assert_eq!(detect(&short, true, o), None, "{e:?} corto sin pista");
+            let hint = if e == Encoding::Koi8R { Encoding::Windows1251 } else { e };
+            let hinted = Detection { allow_utf8: false, tld_hint: Some(hint) };
+            let expect = if e == Encoding::Koi8R || e == Encoding::Windows1251 { None } else { Some(e) };
+            if expect.is_some() {
+                assert_eq!(detect(&short, true, hinted), expect, "{e:?} corto con pista");
+            }
         }
-        assert_eq!(detect(&html(JA, Encoding::Iso2022Jp), true, o), Some(Encoding::Iso2022Jp));
+        // ISO-2022-JP nunca se detecta, ni con un documento entero en ella.
+        assert_eq!(detect(&html(JA, Encoding::Iso2022Jp), true, o), None);
+        assert_eq!(detect(&html(JA, Encoding::Iso2022Jp), true, Detection { allow_utf8: true, tld_hint: Some(Encoding::ShiftJis) }), None);
+    }
+
+    /// Un atacante que controla unos pocos bytes de una pagina ASCII no puede cambiar su
+    /// codificacion (diferencial de codificacion para saltarse el escapado de `\`).
+    #[test]
+    fn injected_bytes_cannot_force_an_encoding() {
+        let hints = [None, Some(Encoding::ShiftJis), Some(Encoding::Gbk), Some(Encoding::Big5), Some(Encoding::EucKr), Some(Encoding::Windows1251)];
+        let reviewer: &[u8] = b"<!doctype html><p>texto normal \x1b(J y nada mas</p>";
+        let mut pages: Vec<Vec<u8>> = vec![reviewer.to_vec()];
+        let ascii = b"<!doctype html><script>var s = \"dato\\\"; alert(s)</script><p>texto normal de una pagina en ASCII</p>".repeat(40);
+        for inject in [&b"\x81"[..], b"\x82\xa0", b"\x93\xfa\x96\x7b", b"\xb0\xa1\xb0\xa1\xb0\xa1\xb0\xa1", b"\xc7\xd1\xb1\xb9", b"\xe0\xe1\xe2\xe3\xe4"] {
+            for copies in [1, 4, 8] {
+                let mut p = ascii.clone();
+                for i in 0..copies {
+                    let at = (p.len() / (copies + 1)) * (i + 1);
+                    p.splice(at..at, inject.iter().copied());
+                }
+                pages.push(p);
+            }
+        }
+        for p in &pages {
+            for hint in hints {
+                for complete in [true, false] {
+                    let o = Detection { allow_utf8: false, tld_hint: hint };
+                    assert_eq!(detect(p, complete, o), None, "{:?} con pista {hint:?}", String::from_utf8_lossy(&p[..p.len().min(60)]));
+                }
+            }
+        }
     }
 
     #[test]
@@ -264,17 +338,8 @@ mod tests {
     fn never_picks_dangerous_encodings() {
         // Solo puede salir una de estas: nunca UTF-16 sin BOM, `replacement` ni `x-user-defined`
         // (UTF-7 y demas no existen en el Encoding Standard ni en `Encoding`).
-        let allowed = [
-            Encoding::Utf8,
-            Encoding::ShiftJis,
-            Encoding::EucJp,
-            Encoding::Iso2022Jp,
-            Encoding::Gbk,
-            Encoding::Big5,
-            Encoding::EucKr,
-            Encoding::Windows1251,
-            Encoding::Koi8R,
-        ];
+        let allowed =
+            [Encoding::Utf8, Encoding::ShiftJis, Encoding::EucJp, Encoding::Gbk, Encoding::Big5, Encoding::EucKr, Encoding::Windows1251, Encoding::Koi8R];
         let utf16: Vec<u8> = "<html><body>日本語のテキスト、ひらがな。</body></html>".encode_utf16().flat_map(u16::to_le_bytes).collect();
         let utf16be: Vec<u8> = "<p>Привет мир, это текст</p>".encode_utf16().flat_map(u16::to_be_bytes).collect();
         let utf7 = b"<p>+ZeVnLIqe-+MG4wxjCtMLkwyA-</p>".to_vec();

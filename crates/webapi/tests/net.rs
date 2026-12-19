@@ -405,3 +405,15 @@ fn consulta_no_representable_no_cambia_la_url() {
         assert_eq!(rest, "#f con b", "{charset}");
     }
 }
+
+/// En un documento ISO-2022-JP, los caracteres que si caben (cuyos bytes JIS incluyen `&` y `=`)
+/// salen escapados enteros en la consulta: la URL no gana parametros.
+#[test]
+fn consulta_iso_2022_jp_no_gana_parametros() {
+    let (mut w, _) = window_with("<!DOCTYPE html>", WindowOptions { url: "https://example.test/".into(), charset: "ISO-2022-JP".into(), ..Default::default() });
+    let r = js(
+        &mut w,
+        "const a = document.createElement('a'); a.href = '/p?q=x\u{3b1}\u{8972}&r=1'; a.search + ' ' + [...new URLSearchParams(a.search).keys()].join(',')",
+    );
+    assert_eq!(r, "?q=x%1B%24%42%26%41%3D%31%1B%28%42&r=1 q,r");
+}

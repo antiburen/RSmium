@@ -154,7 +154,7 @@ pub(crate) fn resolve(cx: &Cx, s: &str) -> Option<Url> {
     let s = s.trim_matches(|c: char| c.is_ascii_whitespace());
     match doc_encoding(cx).output_encoding() {
         Encoding::Utf8 => Url::parse_with_base(s, Some(&b)).ok(),
-        e => Url::parse_with_base_encoded(s, Some(&b), &|q, sink| rsm_html::encoding::encode_or_fail(e, q, sink)).ok(),
+        e => Url::parse_with_base_encoded(s, Some(&b), &|q, sink| rsm_html::encoding::encode_or_fail_for_url(e, q, sink)).ok(),
     }
 }
 

@@ -191,7 +191,9 @@ fn encoding_detection() {
 #[test]
 fn legacy_cjk_documents() {
     use rsm_html::encoding::{Detection, encode};
-    let text = "日本語のページです。文字コードの判定をためします。ひらがなとカタカナと漢字。";
+    // La deteccion sin pista del dominio pide mucho texto (`MIN_CHARS`).
+    let text = "日本語のページです。文字コードの判定をためします。ひらがなとカタカナと漢字。".repeat(16);
+    let text = text.as_str();
     let sjis = encode(Encoding::ShiftJis, text).into_owned();
     let mut page = b"<!doctype html><title>t</title><p>".to_vec();
     page.extend_from_slice(&sjis);
@@ -215,6 +217,14 @@ fn legacy_cjk_documents() {
         let doc = p.document();
         assert_eq!(doc.text_content(body(doc)), text);
     }
+    // Poco texto sin pista del dominio: no basta.
+    let mut short = b"<!doctype html><title>t</title><p>".to_vec();
+    short.extend_from_slice(&encode(Encoding::ShiftJis, "日本語のページです。ひらがな。"));
+    let mut p = Parser::for_bytes(None, detect);
+    p.feed(&short);
+    p.finish();
+    run_to_end(&mut p);
+    assert_eq!(p.encoding(), Some(Encoding::Windows1252));
     // Sin deteccion: la codificacion por defecto.
     let mut p = Parser::for_bytes(None, opts());
     p.feed(&page);
