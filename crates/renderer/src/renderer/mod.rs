@@ -67,6 +67,8 @@ pub fn child_main(factory: EngineFactory) -> ! {
 
 fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     crate::identity::apply_in_renderer();
+    // `navigator.deviceMemory`: la memoria real, que las paginas solo ven redondeada.
+    rsm_webapi::set_physical_memory_mb(rsm_sys::system::memory_status().map_or(0, |m| m.total_physical >> 20));
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }

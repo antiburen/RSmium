@@ -846,7 +846,7 @@ use host::*
 use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use scripts::ScriptOutcome
-use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent}
+use window_api::{ HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, set_realm_prelude, user_agent }
 use worker::PageBudget
 use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
 websocket: WsData.blob: bool
@@ -865,9 +865,11 @@ window_api: MqlData.media: String
 window_api: const HARDWARE_CONCURRENCY: u32
 window_api: const USER_AGENT: &str
 window_api: const WINDOW_CHROME_DEFAULT: bool
+window_api: fn approximated_device_memory(physical_mb: u64) -> f64
 window_api: fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()>
 window_api: fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str) -> Res<()>
 window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>)
+window_api: fn set_physical_memory_mb(mb: u64)
 window_api: fn set_realm_prelude(source: String)
 window_api: fn user_agent() -> &'static str
 window_api: struct MqlData
