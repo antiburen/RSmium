@@ -23,14 +23,14 @@ wpt-engine fetch 3007
 wpt-engine streams 417
 wpt-engine xhr 847
 wpt-engine url 9806
-wpt-engine encoding 22665
+wpt-engine encoding 240502
 wpt-engine css/cssom 2309
 wpt-engine css/cssom-view 963
 wpt-engine pointerevents 301
 wpt-engine uievents 80
 wpt-engine custom-elements 3061
 wpt-engine shadow-dom 690
-wpt-engine web-animations 2055
+wpt-engine web-animations 2188
 wpt-engine intersection-observer 149
 wpt-engine resize-observer 36
 wpt-engine html/webappapis 1283
@@ -39,15 +39,18 @@ wpt-engine workers 650
 wpt-engine webstorage 1179
 wpt-engine FileAPI 798
 wpt-engine infrastructure 63
+# CSP `connect-src` (37 subpruebas). Las que faltan: XHR sincrono en la ventana, modulos `text`, `SharedWorker`,
+# `WebTransport`, los `.asis` del arnes y la CSP propia del script de un worker.
+wpt-engine content-security-policy/connect-src 22
 codec-opus vectores 24
 
 # Suite oficial de WebAssembly (`cargo run --release -p rsm-wasm --example wast -- <repo>`, RSM_WASM_SPEC_DIR):
 # asertos superados de `test/core` y `test/legacy` (decodificacion, validacion y ejecucion, GC incluido).
 wasm-spec core 64161
 wasm-spec legacy 164
-# web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): WebCryptoAPI. Medido 32269 (ventana 17048, workers
-# 15221); el minimo deja margen porque los workers del arnes agotan su plazo segun la carga de la maquina.
-wpt-engine WebCryptoAPI 27000
+# web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): WebCryptoAPI. Medido 51272 con las operaciones en
+# hilos y las variantes del arnes; el minimo deja margen por los plazos de los workers del arnes segun la carga.
+wpt-engine WebCryptoAPI 48000
 
 # Wycheproof por la interfaz de WebCrypto de rsm-crypto (crates/crypto/tests/wycheproof.rs): casos conformes por familia.
 crypto-vectores aes-cbc 216
@@ -67,7 +70,7 @@ codec-vp9 vectores 303
 
 # Suites de Khronos de WebGL a traves del motor, en WARP (crates/engine/tests/webgl_cts.rs):
 # comprobaciones superadas y archivos sin fallos.
-webgl-khronos comprobaciones 71913
-webgl-khronos archivos 628
-webgl2-khronos comprobaciones 265562
-webgl2-khronos archivos 828
+webgl-khronos comprobaciones 72885
+webgl-khronos archivos 635
+webgl2-khronos comprobaciones 269166
+webgl2-khronos archivos 896

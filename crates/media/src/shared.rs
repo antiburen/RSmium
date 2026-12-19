@@ -156,8 +156,10 @@ const C_LEVEL: usize = 48;
 const C_STATS: usize = 56;
 
 /// Contadores del bucle del reproductor (diagnostico de CPU): vueltas, vueltas sin esperar,
-/// lecturas de muestras y fotogramas de video decodificados.
-pub const STATS: usize = 4;
+/// lecturas de muestras, fotogramas de video decodificados, y microsegundos (de reloj) dentro de
+/// la lectura de muestras, de la entrega al decodificador, de la recogida de fotogramas y de su
+/// publicacion.
+pub const STATS: usize = 8;
 
 /// El reloj avanza (reproduciendo y con datos).
 pub const CLOCK_RUNNING: u32 = 1;
@@ -240,9 +242,14 @@ impl<M: SharedBytes> Control<M> {
 
     /// Suma uno al contador `which` (`< STATS`). Lo escribe solo el proceso de medios.
     pub fn count(&self, which: usize) {
+        self.add(which, 1);
+    }
+
+    /// Suma `n` al contador `which` (`< STATS`).
+    pub fn add(&self, which: usize, n: u32) {
         if which < STATS {
             let at = C_STATS + which * 4;
-            self.0.store_u32(at, self.0.load_u32(at).wrapping_add(1));
+            self.0.store_u32(at, self.0.load_u32(at).wrapping_add(n));
         }
     }
 

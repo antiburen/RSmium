@@ -7,4 +7,6 @@
 use rsm_webapi_core::{bind, cx, exc, obj, page};
 
 #[doc(hidden)]
+pub mod jobs;
+#[doc(hidden)]
 pub mod subtle;

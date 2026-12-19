@@ -52,6 +52,13 @@ Historial y cache de ida y vuelta:
 No soportado o pendiente:
 - `document.referrer` sale de la navegación con su política (vacío al volver atrás o recargar); `history.length` es el
   de la pestaña, con un máximo de 50. `sessionStorage` se pierde si la pestaña cambia de sitio.
+- Al navegar a otro sitio (otro proceso) sin pasar por la cache de ida y vuelta, el documento que se deja no recibe
+  `pagehide` ni `unload`: su renderer suelta la página sin avisarle, y lo que guardaría al irse se pierde. En el mismo
+  proceso sí los recibe: sus últimas escrituras de cookies y almacenamiento se aplican con su origen, y lo que pida
+  entonces con `keepalive` (`sendBeacon`, `fetch`) sale en su nombre y sin respuesta, hasta 16 peticiones y 64 KiB de
+  cuerpos por documento. En vuelo, como mucho 4 (64 KiB) por renderer y 8 (256 KiB) por perfil, con 30 s de plazo: lo que
+  no cabe se descarta, y se cortan al terminar su renderer o cerrarse el perfil. Las que tenía en curso al irse se
+  cancelan.
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.

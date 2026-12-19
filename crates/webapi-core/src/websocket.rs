@@ -204,7 +204,7 @@ fn construct(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if url.port().is_some_and(|p| BAD_PORTS.contains(&p)) {
         return Err(dom_err(cx, rt, "SecurityError", &format!("The port {} is not allowed.", url.port().unwrap_or(0))));
     }
-    let allowed = cx.page.borrow().scripts.policies.iter().all(|p| p.allows_connect(&url, &doc));
+    let allowed = crate::csp::check_connect(cx, &url);
     let c = cx.c().get("WebSocket");
     let origin = {
         let o = url.origin().serialize();

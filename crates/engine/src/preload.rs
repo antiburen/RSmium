@@ -37,6 +37,8 @@ pub(crate) struct Scanner {
     pending: Vec<u8>,
     /// Dentro de `<picture>`: la imagen la elige un `<source>`.
     picture: u32,
+    /// Codificacion del documento, si ya se sabe: con ella se leen los valores de los atributos.
+    pub encoding: Option<rsm_html::Encoding>,
 }
 
 impl Scanner {
@@ -108,7 +110,7 @@ impl Scanner {
             }
             return;
         }
-        let attrs = attributes(&body[name_len..]);
+        let attrs = attributes(&body[name_len..], self.encoding.filter(|e| e.is_ascii_compatible()));
         let get = |n: &str| attrs.iter().find(|a| a.0 == n).map(|a| a.1.clone());
         match &*name {
             "base" => {
@@ -213,7 +215,7 @@ fn tag_len(s: &[u8]) -> Option<usize> {
     None
 }
 
-fn attributes(mut s: &[u8]) -> Vec<(String, String)> {
+fn attributes(mut s: &[u8], encoding: Option<rsm_html::Encoding>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     while out.len() < 64 {
         while let [b, rest @ ..] = s
@@ -250,7 +252,10 @@ fn attributes(mut s: &[u8]) -> Vec<(String, String)> {
                     (&s[..e], &s[e..])
                 }
             };
-            value = String::from_utf8_lossy(v);
+            value = match encoding {
+                Some(e) if !v.is_ascii() => Cow::Owned(rsm_html::encoding::decode_without_bom(v, e)),
+                _ => String::from_utf8_lossy(v),
+            };
             s = rest;
         }
         if !out.iter().any(|a: &(String, String)| a.0 == name) {

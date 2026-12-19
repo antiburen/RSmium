@@ -148,7 +148,7 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut (usize, usize)) -
         let local = t.host.resources.get(req.url.split(['?', '#']).next().unwrap_or("")).cloned();
         let outcome = match local {
             Some((ct, body)) => wptserve::Outcome::Response(head(&req.url, &ct), body),
-            None => server.fetch(&t.host.doc_url, &req),
+            None => server.fetch(&t.host.doc_url, &req, t.host.connect_src.get(&id).map_or(&[][..], Vec::as_slice)),
         };
         match outcome {
             wptserve::Outcome::Response(h, body) => {
@@ -159,6 +159,10 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut (usize, usize)) -
                 t.page.fetch_end(&mut t.host, id, true);
             }
             wptserve::Outcome::NetworkError => t.page.fetch_end(&mut t.host, id, false),
+            wptserve::Outcome::CspBlocked(origin) => {
+                t.page.fetch_blocked(&mut t.host, id, &origin);
+                t.page.fetch_end(&mut t.host, id, false);
+            }
         }
     }
     while served.1 < t.host.sockets.len() {
@@ -178,7 +182,14 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut (usize, usize)) -
             t.page.ws_notice(&mut t.host, socket, notice);
         }
     }
-    n
+    // Los medios de la pagina (`common::player`), con los bytes de este servidor.
+    let doc = t.host.doc_url.clone();
+    n + t.pump_media_with(&mut |url: &str, cors: rsm_engine::host::MediaCors| {
+        let u = rsm_url::Url::parse(url).ok()?;
+        let r = server.respond(&wptserve::Request::get_url(&u));
+        let cross = u.origin().serialize() != rsm_url::Url::parse(&doc).ok()?.origin().serialize();
+        (r.status == 200).then_some((r.body, cors == rsm_engine::host::MediaCors::None && cross))
+    })
 }
 
 fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, String)]) -> (usize, usize, String) {

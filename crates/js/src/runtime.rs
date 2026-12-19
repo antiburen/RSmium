@@ -362,6 +362,8 @@ pub struct Runtime {
     pub(crate) tz_offset_min: i32,
     /// Cambios de desplazamiento de la zona local: (instante UTC en ms, minutos al este).
     pub(crate) tz_table: Vec<(i64, i32)>,
+    /// Nombres de la zona local ya calculados para `Date.prototype.toString`, por desplazamiento.
+    pub(crate) tz_labels: Vec<(i32, String)>,
     /// Idioma por defecto de `Intl`, tal como lo dio el anfitrion.
     pub(crate) default_locale: String,
     pub(crate) modules: crate::modules::Modules,
@@ -450,6 +452,7 @@ impl Runtime {
             fn_shapes: [None; 2],
             tz_offset_min: 0,
             tz_table: Vec::new(),
+            tz_labels: Vec::new(),
             default_locale: String::new(),
             modules: Default::default(),
             realms: vec![RealmSlot::Active],

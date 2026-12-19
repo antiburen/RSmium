@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 rsm-sys.workspace = true
 rsm-url.workspace = true
+rsm-encoding.workspace = true
 rsm-net.workspace = true
 rsm-protocol.workspace = true
 rsm-media.workspace = true

@@ -141,7 +141,7 @@ impl Doc {
             })
         })?;
         let href = doc.element(a)?.attributes.iter().find(|x| x.name == *"href").map(|x| &*x.value)?;
-        Some((a, self.base.join(trim(href)).ok()?))
+        Some((a, self.join_in_doc_encoding(&self.base, trim(href))?))
     }
 
     fn focusable(&self, n: NodeId) -> bool {
@@ -869,6 +869,7 @@ impl Doc {
         if !self.dispatch(form, DomEvent::Simple("submit")) {
             return;
         }
+        let encoding = self.doc_encoding();
         let doc = self.dom.doc();
         // Separador impredecible sin criptografia propia: las claves del `HashMap` del sistema.
         let seed = {
@@ -878,7 +879,7 @@ impl Doc {
             h.finish()
         };
         let boundary = format!("----RSmiumFormBoundary{seed:016x}");
-        let Some(s) = self.view.shared.forms.borrow().submission(doc, &self.base, form, submitter, &boundary) else { return };
+        let Some(s) = self.view.shared.forms.borrow().submission_encoded(doc, &self.base, form, submitter, &boundary, encoding) else { return };
         if !Url::parse(&s.url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
             return;
         }

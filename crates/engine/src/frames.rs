@@ -105,6 +105,14 @@ impl Doc {
         host.frame_navigate(key(n), req);
     }
 
+    /// Todos los marcos del documento dejan de existir (el documento se descarta o se rehace).
+    pub(crate) fn detach_all_frames(&mut self, host: &mut dyn Host) {
+        self.frames.lazy.clear();
+        for (n, _) in std::mem::take(&mut self.frames.live) {
+            host.frame_detach(key(n));
+        }
+    }
+
     /// Los marcos cuyo elemento ya no esta en el documento dejan de existir.
     pub(crate) fn sweep_frames(&mut self, host: &mut dyn Host) {
         if self.frames.live.is_empty() && self.frames.lazy.is_empty() {

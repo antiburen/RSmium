@@ -19,10 +19,19 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 15;
+pub const PROTOCOL_VERSION: u16 = 19;
 
 /// Limites semanticos de los mensajes.
 pub mod limits {
+    /// `connect-src` que el renderer manda con una peticion: politicas, fuentes por politica y
+    /// longitud de cada fuente. Lo que pase de ahi el renderer lo acota antes (menos fuentes es
+    /// mas estricto).
+    pub const MAX_CSP_LISTS: usize = 8;
+    pub const MAX_CSP_SOURCES: usize = 64;
+    pub const MAX_CSP_SOURCE: usize = 256;
+    /// Escrituras de cookies y almacenamiento que el navegador acepta aun de un documento recien
+    /// retirado (las de sus oyentes de `pagehide` y `unload` y las que tenia en cola).
+    pub const MAX_RETIRED_WRITES: usize = 256;
     /// Mensaje maximo del renderer al navegador.
     pub const MAX_TO_BROWSER: usize = 8 << 20;
     /// Mensaje maximo del navegador al renderer (las fuentes van en memoria compartida).

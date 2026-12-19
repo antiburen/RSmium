@@ -1,0 +1,101 @@
+//! Medios en el motor (sin procesos): Media Source Extensions con el reproductor del anfitrion de
+//! pruebas ([`common::player`]). La reproduccion de verdad se prueba en `crates/browser/tests`.
+
+mod common;
+use common::*;
+
+fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+    v.extend_from_slice(kind);
+    v.extend_from_slice(body);
+    v
+}
+
+fn full(rest: &[u8]) -> Vec<u8> {
+    [&[0u8; 4][..], rest].concat()
+}
+
+/// Pista de un segmento de inicializacion: `language` en el `mdhd` (ISO 639-2 empaquetado).
+fn trak(id: u32, handler: &[u8; 4], language: &[u8; 3], entry: Vec<u8>) -> Vec<u8> {
+    let tkhd = bx(b"tkhd", &full(&[&[0; 8][..], &id.to_be_bytes(), &[0; 68]].concat()));
+    let code = language.iter().fold(0u16, |a, c| (a << 5) | u16::from(c - 0x60));
+    let mdhd = bx(b"mdhd", &full(&[&[0; 8][..], &1000u32.to_be_bytes(), &[0; 4], &code.to_be_bytes(), &[0; 2]].concat()));
+    let hdlr = bx(b"hdlr", &full(&[&[0; 4][..], handler, &[0; 13]].concat()));
+    let stsd = bx(b"stsd", &full(&[&1u32.to_be_bytes()[..], &entry].concat()));
+    let minf = bx(b"minf", &bx(b"stbl", &stsd));
+    bx(b"trak", &[tkhd, bx(b"mdia", &[mdhd, hdlr, minf].concat())].concat())
+}
+
+/// `ftyp` + `moov` con una pista de video H.264 y una de audio AAC, las dos en ingles.
+fn init_segment() -> Vec<u8> {
+    let avcc = bx(b"avcC", &[1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 3, 0x67, 1, 2, 1, 0, 2, 0x68, 3]);
+    let avc1 = bx(b"avc1", &[&[0; 24][..], &320u16.to_be_bytes(), &180u16.to_be_bytes(), &[0; 50], &avcc].concat());
+    let dsi = [0x05, 2, 0x11, 0x90];
+    let dcd = [&[0x04, (13 + dsi.len()) as u8, 0x40, 0x15][..], &[0; 11], &dsi].concat();
+    let es = [&[0x03, (3 + dcd.len()) as u8, 0, 1, 0][..], &dcd].concat();
+    let mp4a = bx(b"mp4a", &[&[0; 16][..], &2u16.to_be_bytes(), &[0; 6], &(48_000u32 << 16).to_be_bytes(), &bx(b"esds", &full(&es))].concat());
+    let mvhd = bx(b"mvhd", &full(&[&[0; 8][..], &1000u32.to_be_bytes(), &0u32.to_be_bytes(), &[0; 80]].concat()));
+    let trex =
+        |id: u32| bx(b"trex", &full(&[id.to_be_bytes(), 1u32.to_be_bytes(), 1000u32.to_be_bytes(), 0u32.to_be_bytes(), 0x0001_0000u32.to_be_bytes()].concat()));
+    let mvex = bx(b"mvex", &[trex(1), trex(2)].concat());
+    let moov = bx(b"moov", &[mvhd, trak(1, b"vide", b"eng", avc1), trak(2, b"soun", b"eng", mp4a), mvex].concat());
+    [bx(b"ftyp", b"iso6\0\0\0\0"), moov].concat()
+}
+
+/// `audioTracks` y `videoTracks` del `SourceBuffer` y del elemento: aparecen con el segmento de
+/// inicializacion (la primera de audio activada y la de video seleccionada, con el idioma del
+/// `mdhd`), cambiar `enabled`/`selected` avisa en las dos listas y decide `activeSourceBuffers`,
+/// y al quitar el `SourceBuffer` desaparecen de las dos.
+#[test]
+fn mse_audio_and_video_tracks() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/init.mp4", "video/mp4", init_segment());
+    t.load(
+        "<!DOCTYPE html><body><video></video><script>
+        const v = document.querySelector('video'), ms = new MediaSource(), log = [];
+        const watch = (l, name) => ['addtrack', 'removetrack', 'change'].forEach(e => l.addEventListener(e, () => log.push(name + ':' + e)));
+        watch(v.audioTracks, 'va'); watch(v.videoTracks, 'vv');
+        ms.activeSourceBuffers.addEventListener('addsourcebuffer', () => log.push('activo+'));
+        ms.activeSourceBuffers.addEventListener('removesourcebuffer', () => log.push('activo-'));
+        ms.addEventListener('sourceopen', async () => {
+          const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.640028, mp4a.40.2\"');
+          watch(sb.audioTracks, 'sa'); watch(sb.videoTracks, 'sv');
+          sb.appendBuffer(await (await fetch('init.mp4')).arrayBuffer());
+          await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+          await new Promise(r => setTimeout(r, 0));
+          const a = sb.audioTracks[0], vt = sb.videoTracks[0];
+          log.push('pistas ' + [sb.audioTracks.length, sb.videoTracks.length, v.audioTracks.length, a.language, a.kind, a.enabled, vt.selected, v.videoTracks.selectedIndex, a.id !== vt.id, a.sourceBuffer === sb, v.audioTracks[0] === a, ms.activeSourceBuffers.length].join());
+          a.enabled = false; vt.selected = false;
+          await new Promise(r => setTimeout(r, 0));
+          log.push('apagadas ' + ms.activeSourceBuffers.length + ' ' + v.videoTracks.selectedIndex);
+          a.enabled = true;
+          await new Promise(r => setTimeout(r, 0));
+          ms.removeSourceBuffer(sb);
+          await new Promise(r => setTimeout(r, 0));
+          log.push('quitado ' + [sb.audioTracks.length, v.audioTracks.length, v.videoTracks.length, a.sourceBuffer].join());
+          try { Object.getOwnPropertyDescriptor(AudioTrackList.prototype, 'length').get.call({}); } catch (e) { log.push(e.name); }
+          document.title = log.join('|');
+        });
+        v.src = URL.createObjectURL(ms);
+        </script>",
+    );
+    for _ in 0..200 {
+        if t.host.titles.last().is_some_and(|s| s.contains("TypeError")) {
+            break;
+        }
+        t.serve();
+        t.tick(10);
+    }
+    let title = t.host.titles.last().cloned().unwrap_or_default();
+    let want = [
+        "sv:addtrack|vv:addtrack|sa:addtrack|va:addtrack|activo+",
+        "pistas 1,1,1,eng,main,true,true,0,true,true,true,1",
+        "va:change|sa:change|vv:change|sv:change|activo-",
+        "apagadas 0 -1",
+        "va:change|sa:change|activo+",
+        "sa:removetrack|va:removetrack|va:change|sv:removetrack|vv:removetrack|activo-",
+        "quitado 0,0,0,",
+        "TypeError",
+    ];
+    assert_eq!(title, want.join("|"));
+}

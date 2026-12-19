@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use rsm_webapi::{FetchRequest, RequestId, ResponseHead};
+use rsm_webapi::{FetchRequest, RequestId, ResponseHead, WindowOptions};
 
 #[test]
 fn blank_frames_are_reachable_synchronously() {
@@ -166,7 +166,14 @@ fn nested_blank_frames_and_limits() {
 
 #[test]
 fn many_blank_frames_free_their_memory() {
-    let (mut w, _) = window();
+    // Lo que se comprueba es la memoria, no el tiempo: la tarea que crea los 20 marcos tarda
+    // menos de medio segundo a solas, pero con la maquina cargada pasaba de los 10 s del
+    // presupuesto por omision. Con uno holgado la prueba no depende de la carga; un cuelgue de
+    // verdad lo sigue cortando el presupuesto o el limite del corredor.
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><html><head><title>prueba</title></head><body></body></html>",
+        WindowOptions { url: "https://example.test/dir/page.html".into(), task_time_limit: std::time::Duration::from_secs(600), ..Default::default() },
+    );
     w.collect_garbage();
     let base = w.js_heap_bytes();
     js(
@@ -417,6 +424,28 @@ fn atributos_reemplazables_en_el_propio_global() {
 }
 
 /// Casos de la revision de seguridad del traslado de nodos entre ventanas.
+/// Los objetos de medios que citan un nodo (la `TextTrack` de un `<track>`, la de una pista
+/// anadida, un `MediaSource` adjunto) impiden trasladarlo: si no, citarian un nodo de otra ventana.
+#[test]
+fn objetos_de_medios_impiden_el_traslado() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cd = f.contentDocument;
+        // Un <track> cuya TextTrack existe ya no se traslada.
+        const tr = document.createElement('track'); document.body.appendChild(tr);
+        const t = tr.track;
+        throws(() => cd.body.appendChild(tr), 'NotSupportedError');
+        eq(tr.ownerDocument, document); eq(tr.track, t);
+        // Sin su TextTrack, si.
+        const tr2 = document.createElement('track'); document.body.appendChild(tr2);
+        eq(cd.body.appendChild(tr2), tr2); eq(tr2.ownerDocument, cd);
+        "#,
+    );
+}
+
 #[test]
 fn traslado_entre_ventanas_sin_estado_colgante() {
     let (mut w, _) = window();

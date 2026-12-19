@@ -53,6 +53,39 @@ r.onsuccess = async () => {
 r.onerror = () => { document.title = 'error ' + r.error; };
 </script>";
 
+/// Guarda una `CryptoKey` no extraible con un material conocido y su firma de referencia.
+const WRITE_KEY: &str = "<!DOCTYPE html><title>empezando</title><script>
+(async () => {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode('clave secreta de prueba 32 bytes'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = Array.from(new Uint8Array(await crypto.subtle.sign('HMAC', k, new Uint8Array([1, 2, 3])))).join(',');
+  const r = indexedDB.open('claves', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('s');
+  r.onsuccess = () => {
+    const t = r.result.transaction('s', 'readwrite');
+    t.objectStore('s').put({ k, sig }, 1);
+    t.oncomplete = () => { document.title = 'escrito'; };
+  };
+  r.onerror = () => { document.title = 'error ' + r.error; };
+})().catch(e => { document.title = 'error ' + e; });
+</script>";
+
+/// Lee la clave: sigue sin ser extraible, con sus usos, y firma igual.
+const READ_KEY: &str = "<!DOCTYPE html><title>empezando</title><script>
+const r = indexedDB.open('claves');
+r.onsuccess = () => {
+  const g = r.result.transaction('s').objectStore('s').get(1);
+  g.onsuccess = async () => {
+    try {
+      const { k, sig } = g.result;
+      const again = Array.from(new Uint8Array(await crypto.subtle.sign('HMAC', k, new Uint8Array([1, 2, 3])))).join(',');
+      let exp;
+      try { await crypto.subtle.exportKey('raw', k); exp = 'exportada'; } catch (e) { exp = e.name; }
+      document.title = 'leida ' + k.extractable + ' ' + k.usages.join('+') + ' ' + exp + ' ' + (again === sig ? 'igual' : 'distinta');
+    } catch (e) { document.title = 'error ' + e; }
+  };
+};
+</script>";
+
 const LIST: &str = "<!DOCTYPE html><title>empezando</title><script>
 indexedDB.databases().then(l => { document.title = 'bases ' + l.map(d => d.name).join(','); }, e => { document.title = 'error ' + e; });
 </script>";
@@ -83,6 +116,8 @@ fn server() -> u16 {
                     "/escribir" => WRITE,
                     "/leer" => READ,
                     "/listar" => LIST,
+                    "/clave-escribir" => WRITE_KEY,
+                    "/clave-leer" => READ_KEY,
                     _ => "<!DOCTYPE html><title>vacia</title>",
                 };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -196,6 +231,35 @@ fn persists_across_restart_and_is_partitioned() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     let (page, _) = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}/listar"));
     assert_eq!(title_of(&mut p, page), "bases");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    drop(p);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Una `CryptoKey` guardada en IndexedDB lleva su material, como en Chrome: en el disco solo aparece
+/// dentro de los registros cifrados con DPAPI, y al volver sigue sin ser extraible.
+#[test]
+fn crypto_key_is_sealed_on_disk_and_stays_non_extractable() {
+    let port = server();
+    let dir = std::env::temp_dir().join(format!("rsm-idb-clave-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    {
+        let mut p = processes("engine_child_entry", vec![]);
+        p.idb.open_profile(&dir, true);
+        let (page, _) = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}/clave-escribir"));
+        assert_eq!(title_of(&mut p, page), "escrito");
+        assert!(p.violations.is_empty(), "{:?}", p.violations);
+        p.close_page(page);
+        p.idb.flush();
+    }
+    for f in std::fs::read_dir(&dir).unwrap().flatten() {
+        let raw = std::fs::read(f.path()).unwrap();
+        assert!(!raw.windows(32).any(|w| w == b"clave secreta de prueba 32 bytes"), "material de la clave en claro en {:?}", f.path());
+    }
+    let mut p = processes("engine_child_entry", vec![]);
+    p.idb.open_profile(&dir, true);
+    let (page, _) = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}/clave-leer"));
+    assert_eq!(title_of(&mut p, page), "leida false sign InvalidAccessError igual");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     drop(p);
     let _ = std::fs::remove_dir_all(&dir);

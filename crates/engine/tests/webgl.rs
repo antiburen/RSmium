@@ -299,3 +299,43 @@ fn webgl_in_worker_and_placeholder() {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+
+/// La perdida y la recuperacion de un contexto de `OffscreenCanvas` se anuncian en el propio
+/// `OffscreenCanvas` (antes no se anunciaban), en el hilo principal y en un worker.
+#[test]
+fn offscreen_canvas_loss_events() {
+    use std::time::{Duration, Instant};
+    let mut t = gl2();
+    t.js(
+        "window.ev = []; window.oc = new OffscreenCanvas(4, 4); window.og = oc.getContext('webgl'); window.lc = og.getExtension('WEBGL_lose_context');
+         oc.addEventListener('webglcontextlost', e => { ev.push('lost:' + (e instanceof WebGLContextEvent) + ':' + (e.target === oc)); });
+         oc.addEventListener('webglcontextrestored', () => { og.clearColor(0, 1, 0, 1); og.clear(og.COLOR_BUFFER_BIT); const b = new Uint8Array(4); og.readPixels(0, 0, 1, 1, og.RGBA, og.UNSIGNED_BYTE, b); ev.push('restored:' + b.join('-')); });
+         lc.loseContext(); 'ok'",
+    );
+    t.settle();
+    assert_eq!(t.js("ev.join() + ' ' + og.isContextLost()"), "lost:true:true true");
+    t.js("lc.restoreContext(); 'ok'");
+    t.settle();
+    assert_eq!(t.js("ev.join() + ' ' + og.isContextLost()"), "lost:true:true,restored:0-255-0-255 false");
+
+    // En un worker, con un `OffscreenCanvas` transferido.
+    t.js("const src = `onmessage = e => { const o = e.data; const g = o.getContext('webgl');
+           o.addEventListener('webglcontextlost', ev => postMessage('lost:' + (ev instanceof WebGLContextEvent) + ':' + (ev.target === o)));
+           g.getExtension('WEBGL_lose_context').loseContext(); };`;
+         window.wr = '';
+         const w = new Worker(URL.createObjectURL(new Blob([src])));
+         w.onmessage = e => { wr = e.data; };
+         const c2 = document.createElement('canvas'); const off = c2.transferControlToOffscreen(); w.postMessage(off, [off]); 'ok'");
+    // El plazo solo es un tope contra cuelgues de la prueba.
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        t.tick(0);
+        let r = t.js("wr");
+        if !r.is_empty() {
+            assert_eq!(r, "lost:true:true");
+            break;
+        }
+        assert!(Instant::now() < end, "{:?}", t.host.console);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

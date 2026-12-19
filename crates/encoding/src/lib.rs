@@ -20,8 +20,8 @@ mod prescan;
 mod tables;
 
 pub use decode::{Bom, DecodeError, Decoder, decode_bytes, decode_without_bom};
-pub use detect::{Detection, detect};
-pub use encode::{EncodeError, Encoder, encode, encode_or_fail};
+pub use detect::{Detection, MIN_CHARS, MIN_CHARS_WITH_HINT, detect};
+pub use encode::{EncodeError, Encoder, encode, encode_or_fail, encode_or_fail_for_url};
 pub use index::reverse_bytes as encoder_table_bytes;
 pub use prescan::prescan;
 

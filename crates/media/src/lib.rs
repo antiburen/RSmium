@@ -10,6 +10,7 @@
 //! - [`fmp4`]: MP4 fragmentado para Media Source Extensions.
 //! - [`hevc`]: analisis de HEVC y estado del decodificador para decodificar por hardware (DXVA).
 //! - [`webm`]: demultiplexor WebM propio, para los decodificadores propios.
+//! - [`mp3`]: formato y duracion de un MP3 (para quien no tiene el demultiplexor del sistema).
 //! - [`yuv`]: conversion de 4:2:0 a BGRA.
 //! - [`scale`]: coloca un fotograma en su rectangulo de destino, fila a fila.
 //! - [`shared`]: formato de la memoria compartida (reloj, fotogramas y audio).
@@ -20,6 +21,7 @@ pub mod element;
 pub mod fmp4;
 pub mod hevc;
 pub mod mime;
+pub mod mp3;
 pub mod ranges;
 pub mod scale;
 pub mod shared;

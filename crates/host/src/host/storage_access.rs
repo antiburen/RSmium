@@ -9,8 +9,104 @@
 
 use super::{DocContext, NetContext, PageEvent, PageState, Processes, USER_ACTIVATION};
 use rsm_net::cookies::{CookieContext, CookieJar, SameSiteContext};
-use rsm_protocol::{PageId, RequestId, ToRenderer, sandbox};
+use rsm_protocol::{DocumentId, PageId, RequestId, StorageOp, ToRenderer, limits, sandbox};
 use rsm_url::{Site, Url};
+
+/// Peticiones con `keepalive` de un documento retirado, y sus cuerpos en total (los topes del
+/// estandar).
+pub(super) const KEEPALIVE_REQUESTS: usize = 16;
+pub(super) const KEEPALIVE_BYTES: usize = 64 << 10;
+
+/// Plazo para las ultimas escrituras de un documento retirado (ver [`Retired`]).
+const RETIRED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Documento recien retirado de una pagina que sigue en el mismo renderer. Sus ultimas
+/// escrituras de cookies y almacenamiento (las de sus oyentes de `pagehide` y `unload` y las que
+/// el renderer tenia en cola) llegan despues de que la pagina pase al documento nuevo: se
+/// aplican con lo que el navegador sabia de el, nunca con lo del nuevo.
+///
+/// Solo escrituras (ni lecturas, ni mensajes, ni IndexedDB) y las peticiones que su script pidio
+/// con `keepalive` (`sendBeacon`), solo de ese documento y de ese renderer, hasta
+/// [`limits::MAX_RETIRED_WRITES`], [`KEEPALIVE_REQUESTS`] y [`KEEPALIVE_BYTES`] y [`RETIRED_FOR`],
+/// y hasta que llegue el primer mensaje del documento nuevo: el renderer envia todo lo del viejo
+/// antes. Es lo que ese mismo renderer podia hacer mientras el documento vivia.
+pub(super) struct Retired {
+    doc: DocumentId,
+    host: u32,
+    ctx: DocContext,
+    cross: bool,
+    access: bool,
+    partition: String,
+    /// Sus cabeceras `Content-Security-Policy` (para `connect-src` de sus ultimas peticiones).
+    csp: Vec<String>,
+    left: usize,
+    /// Peticiones y bytes de cuerpo con `keepalive` que aun admite.
+    beacons: usize,
+    beacon_bytes: usize,
+    until: std::time::Instant,
+}
+
+impl Retired {
+    /// Admite una peticion con `keepalive` de `size` bytes del documento `doc` desde `host` y la
+    /// descuenta: su contexto y si tenia acceso a sus cookies sin particionar.
+    pub(super) fn keepalive(&mut self, host: u32, doc: DocumentId, size: usize) -> Option<(&DocContext, bool, &[String])> {
+        if self.doc != doc || self.host != host || std::time::Instant::now() >= self.until || self.beacons == 0 || size > self.beacon_bytes {
+            return None;
+        }
+        self.beacons -= 1;
+        self.beacon_bytes -= size;
+        Some((&self.ctx, self.access, &self.csp))
+    }
+}
+
+/// Retira el documento actual de `p` (se queda sin contexto) y devuelve lo que hace falta para
+/// sus ultimas escrituras. `cross`: la pagina es un marco con otro sitio por medio.
+/// `csp`: las cabeceras `Content-Security-Policy` del documento que se retira.
+pub(super) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>) -> Option<Retired> {
+    let access = has_access(p);
+    let ctx = p.ctx.take()?;
+    let partition = storage_partition(&ctx, &p.net);
+    Some(Retired {
+        doc: p.doc,
+        host: p.host,
+        ctx,
+        cross,
+        access,
+        partition,
+        csp,
+        left: limits::MAX_RETIRED_WRITES,
+        beacons: KEEPALIVE_REQUESTS,
+        beacon_bytes: KEEPALIVE_BYTES,
+        until: std::time::Instant::now() + RETIRED_FOR,
+    })
+}
+
+/// Escritura del documento retirado `doc` de `p` desde el renderer `host`. Lo demas, o fuera de
+/// plazo o de presupuesto, se ignora.
+pub(super) fn retired_write(p: &mut PageState, host: u32, doc: DocumentId, m: &rsm_protocol::ToBrowser) {
+    use rsm_protocol::ToBrowser as B;
+    let Some(r) = p.retired.as_mut() else { return };
+    if r.doc != doc || r.host != host || r.left == 0 || std::time::Instant::now() >= r.until {
+        return;
+    }
+    match m {
+        B::SetCookie { line, .. } => {
+            r.left -= 1;
+            if let Some(url) = r.ctx.network_url() {
+                let same_site = if r.cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite };
+                let cc = CookieContext { url: &url, top_level_site: &r.ctx.top_site, same_site, http_api: false, storage_access: r.access };
+                p.net.client.cookies().set_from_script(&cc, line);
+            }
+        }
+        B::Storage { op: op @ (StorageOp::Set { .. } | StorageOp::Remove { .. } | StorageOp::Clear {}), .. } => {
+            r.left -= 1;
+            if !r.ctx.origin.is_opaque() {
+                let _ = p.net.storage.apply(&r.partition, &r.ctx.origin.serialize(), op);
+            }
+        }
+        _ => {}
+    }
+}
 
 /// El documento actual de la pagina tiene acceso concedido a sus cookies sin particionar
 /// (y el usuario no lo ha revocado desde entonces).

@@ -216,6 +216,10 @@ impl Window {
             if let DocSlot::Parsing(_) = &*slot {
                 let old = std::mem::replace(&mut *slot, DocSlot::Owned(Box::new(Document::new())));
                 if let DocSlot::Parsing(p) = old {
+                    // La codificacion que decidio el parser queda como la del documento.
+                    if let Some(e) = p.encoding() {
+                        self.cx.page.borrow_mut().charset = e.name().into();
+                    }
                     *slot = DocSlot::Owned(Box::new(p.into_document()));
                 }
             }
@@ -286,6 +290,15 @@ impl Window {
 
     // ---- red ----
 
+    /// El integrador no siguio una redireccion de la peticion `id` porque la CSP (`connect-src`)
+    /// niega su destino; `blocked` es su origen. Despues llega su [`Window::fetch_finished`].
+    pub fn fetch_blocked(&mut self, id: crate::RequestId, blocked: &str) {
+        let blocked = blocked.to_string();
+        self.run(move |cx, rt| {
+            let _ = crate::net::on_blocked(cx, rt, id, &blocked);
+        });
+    }
+
     /// Cabecera de una respuesta pedida con [`Host::fetch`].
     pub fn fetch_response(&mut self, id: crate::RequestId, head: &crate::ResponseHead) {
         if crate::worker::route_head(&self.cx, id, head) {
@@ -347,7 +360,11 @@ impl Window {
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
     pub fn next_wakeup(&self) -> Option<f64> {
-        if crate::worker::has_pending(&self.cx) || crate::canvas::has_fresh_frames(&self.cx) || crate::scripts::has_compiled(&self.cx) {
+        if crate::worker::has_pending(&self.cx)
+            || crate::canvas::has_fresh_frames(&self.cx)
+            || crate::scripts::has_compiled(&self.cx)
+            || crate::subtle::ready(&self.cx)
+        {
             return Some(0.0);
         }
         // Tambien lo de los documentos en blanco de sus marcos.
@@ -358,7 +375,8 @@ impl Window {
     /// tiempo y su punto de control de microtareas). Devuelve cuantas corrio.
     pub fn run_tasks(&mut self, max: usize) -> usize {
         // Lo que mandaron los workers (red, mensajes, errores) entra como tareas.
-        let pumped = crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx);
+        let pumped =
+            crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx) | crate::subtle::pump(&self.cx);
         crate::canvas::poll_placeholders(&self.cx);
         let mut n = 0;
         while n < max {

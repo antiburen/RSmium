@@ -208,6 +208,7 @@ cookies: struct CookieJar
 error: BlockReason::BadPort
 error: BlockReason::Corp
 error: BlockReason::Cors(String)
+error: BlockReason::Csp
 error: BlockReason::FileNotAllowed
 error: BlockReason::LocalNetwork
 error: BlockReason::MixedContent
@@ -275,6 +276,7 @@ impl WsController
 impl WsRequest
 impl fmt::Display for NetError
 impl std::error::Error for NetError
+impl std::fmt::Debug for RedirectCheck
 mod cache
 mod cookies
 mod headers
@@ -342,6 +344,7 @@ request: Request.initiator_address_space: AddressSpace
 request: Request.method: Method
 request: Request.mode: Mode
 request: Request.redirect: RedirectMode
+request: Request.redirect_check: Option<RedirectCheck>
 request: Request.referrer: Option<Url>
 request: Request.referrer_policy: Option<ReferrerPolicy>
 request: Request.storage_access: Option<Site>
@@ -358,6 +361,7 @@ request: enum Method
 request: enum Mode
 request: enum RedirectMode
 request: enum ReferrerPolicy
+request: struct RedirectCheck(pub std::sync::Arc<dyn Fn(&Url) -> bool + Send + Sync>)
 request: struct Request
 response: ContentRange.end: u64
 response: ContentRange.start: u64
@@ -413,7 +417,7 @@ use connect::address_space
 use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
 use headers::Headers
 use policy::{CHROME_MAJOR, compute_referrer, default_user_agent}
-use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request}
+use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectCheck, RedirectMode, ReferrerPolicy, Request}
 use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo}
 use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion}
 use schemes::{DataUrl, parse_data_url}

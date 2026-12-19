@@ -10,8 +10,8 @@ use crate::tree_builder::{Notification, TreeBuilder};
 /// Bytes que se esperan antes de decidir la codificacion sin informacion externa.
 const SNIFF_BYTES: usize = 1024;
 /// Con deteccion por el contenido y sin BOM, cabecera ni `<meta>`, se espera a tener al menos
-/// estos bytes no ASCII...
-const DETECT_HIGH_BYTES: usize = 64;
+/// estos bytes no ASCII (los que necesita la deteccion sin pista del dominio)...
+const DETECT_HIGH_BYTES: usize = 2 * crate::encoding::MIN_CHARS;
 /// ...o, como mucho, estos bytes.
 const DETECT_MAX_BYTES: usize = 16 * 1024;
 
