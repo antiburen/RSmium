@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "rsm-canvas"
+version = "0.1.0"
+dependencies = [
+ "rsm-gfx",
+ "rsm-image",
+ "rsm-text",
+ "rsm-webapi-host",
+]
+
+[[package]]
 name = "rsm-codec"
 version = "0.1.0"
 
@@ -54,6 +64,7 @@ version = "0.1.0"
 name = "rsm-engine"
 version = "0.1.0"
 dependencies = [
+ "rsm-canvas",
  "rsm-css",
  "rsm-dom",
  "rsm-gfx",

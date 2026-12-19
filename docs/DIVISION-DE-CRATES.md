@@ -157,7 +157,9 @@ renderer carga todo el binario; la division asegura al compilar que su codigo no
 - Partir `rsm-sys`: el renderer lo enlaza por IPC, sandbox, ventanas y procesos, y con ello tambien TLS y
   red. Hoy `rsm-engine` llega a `rsm-sys` por `rsm-webapi-core -> rsm-crypto`.
 - La hoja `rsm-clone` (formato del clonado estructurado), para que el broker valide mensajes y extraiga
-  claves de IndexedDB sin enlazar el nucleo de `rsm-webapi`.
+  claves de IndexedDB sin enlazar el nucleo de `rsm-webapi`. Hasta entonces, `rsm-host` puede usar
+  `rsm-webapi-core` (y el area de IndexedDB) en lugar de la fachada `rsm-webapi` para `validate_message`,
+  y asi reducir superficie (no hecho).
 
 **Propuesta original:**
 Medido: `renderer/` solo usa `strings` y `media` del resto del crate; `media/` (proceso de medios) nada;

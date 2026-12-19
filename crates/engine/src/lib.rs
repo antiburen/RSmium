@@ -17,7 +17,8 @@
 
 mod anim;
 pub mod autofill;
-mod canvas2d;
+// Rasterizador del lienzo 2D con su ruta de siempre (`crate::canvas2d`).
+use rsm_canvas::canvas2d;
 pub mod compose;
 mod controls;
 mod display;

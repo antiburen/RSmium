@@ -46,7 +46,8 @@ crate rsm-layout     3  rsm-dom rsm-css rsm-text
 crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler
 crate rsm-webapi-host 3 rsm-dom rsm-css rsm-webgl
 
-# Capa 4: nucleo de la API web.
+# Capa 4: nucleo de la API web y piezas del motor sin JavaScript.
+crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host
 crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-webapi-host
 
 # Capa 5: areas de la API web que el nucleo llama por enganches.
@@ -61,7 +62,7 @@ crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host 
 # Capa 7: motor de paginas (nunca net ni el protocolo: no conoce procesos ni red; ver `prohibido`). No depende
 # de sys directamente, pero lo alcanza por rsm-webapi-core -> rsm-crypto -> rsm-sys: pendiente de partir
 # rsm-sys (docs/DIVISION-DE-CRATES.md).
-crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
+crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas dev:rsm-webgl-gpu
 
 # Capa 7 (con el motor): broker (ver `prohibido`).
 crate rsm-host       7  rsm-sys rsm-url rsm-net rsm-protocol rsm-media rsm-idb rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc
@@ -76,10 +77,11 @@ crate rsmium         9  rsm-sys rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-p
 # directa ni indirectamente (dependencias normales). Son fronteras de seguridad: lo que corre en un
 # proceso aislado no enlaza el broker, ni al reves. Un crate que aun no existe solo da aviso.
 prohibido rsm-engine     rsm-net rsm-protocol
+prohibido rsm-canvas     rsm-js rsm-webapi rsm-net
 prohibido rsm-renderer   rsm-net rsm-host rsm-profile rsm-mediaproc rsm-gpuproc
 prohibido rsm-mediaproc  rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
 prohibido rsm-gpuproc    rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
-prohibido rsm-host       rsm-renderer rsm-engine
+prohibido rsm-host       rsm-renderer rsm-engine rsm-layout
 prohibido rsm-profile    rsm-renderer rsm-engine rsm-webapi
 
 # Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.

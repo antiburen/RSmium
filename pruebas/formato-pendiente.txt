@@ -21,6 +21,7 @@ crates/browser/tests/gpu.rs
 crates/browser/tests/idb.rs
 crates/browser/tests/media.rs
 crates/browser/tests/processes.rs
+crates/canvas/src/canvas2d.rs
 crates/codec/src/brotli.rs
 crates/codec/src/brotli_tables.rs
 crates/codec/src/container.rs
@@ -65,7 +66,6 @@ crates/dom/src/shadow.rs
 crates/dom/src/tree.rs
 crates/engine/src/anim.rs
 crates/engine/src/autofill.rs
-crates/engine/src/canvas2d.rs
 crates/engine/src/compose.rs
 crates/engine/src/controls.rs
 crates/engine/src/display.rs

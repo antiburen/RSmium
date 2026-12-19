@@ -135,6 +135,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | webapi | url, dom, html, css, js, webapi-host, webapi-core y las areas | fachada: `Window`, hilo de los workers, tabla de enganches; reexporta la interfaz de todos; geometria, red y almacenamiento los da el integrador |
 | webgl | - | GLSL ES a HLSL, estado de GL de WebGL validado, órdenes y mensajes con el proceso de GPU |
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |
+| canvas | gfx, image, text, webapi-host | rasterizador del lienzo 2D (sin JavaScript; la contaminacion la decide webapi) |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
 | host | sys, url, net, protocol, media, idb, gfx, text, webgl, webapi, strings, profile, mediaproc, gpuproc | broker: orquestacion de renderers y de los procesos de medios y GPU, intermediario de red, marcos, puertos, sockets, IndexedDB del navegador; nunca el renderer ni el motor (`prohibido`) |

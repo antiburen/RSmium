@@ -13,7 +13,7 @@ use rsm_gfx::path::stroke_polygons;
 use rsm_gfx::{BlendMode, Builder, Color, FillRule, Filter, Gradient, Image, ImageQuality, LineCap, LineJoin, Paint, Path, Point, Rect, Renderer, Stroke, Transform};
 use rsm_text::font::OutlineSink;
 use rsm_text::{FamilyName, FontDb, FontQuery, FontStyle, TextShaper, TextStyle};
-use rsm_webapi as w;
+use rsm_webapi_host::canvas_api as w;
 use std::sync::Arc;
 
 /// Desenfoque maximo (desviacion tipica) de sombras y filtros.
@@ -22,7 +22,8 @@ const MAX_SIGMA: f32 = 100.0;
 const MAX_TILES: usize = 16_384;
 
 /// Lo que comparten los lienzos de una pagina (o de un worker).
-pub(crate) struct CanvasKit {
+#[doc(hidden)] // interno de rsm-engine
+pub struct CanvasKit {
     renderer: Renderer,
     shaper: TextShaper,
 }
@@ -35,7 +36,8 @@ impl CanvasKit {
 }
 
 /// Lienzo de pixeles BGRA premultiplicados.
-pub(crate) struct GfxCanvas {
+#[doc(hidden)] // interno de rsm-engine
+pub struct GfxCanvas {
     kit: Arc<CanvasKit>,
     image: Option<Arc<Image>>,
     width: u32,
@@ -151,7 +153,8 @@ fn gradient(g: &w::GradientSpec) -> Option<Paint> {
 }
 
 /// Imagen de `rsm-gfx` sobre los pixeles de un `Bitmap` (sin copia).
-pub(crate) fn image_of(b: &w::Bitmap) -> Option<Arc<Image>> {
+#[doc(hidden)] // interno de rsm-engine
+pub fn image_of(b: &w::Bitmap) -> Option<Arc<Image>> {
     Image::from_shared(b.width, b.height, b.data.clone())
 }
 
@@ -797,7 +800,8 @@ impl w::CanvasBackend for GfxCanvas {
 }
 
 /// Decodifica una imagen a `Bitmap` (`createImageBitmap(blob)`).
-pub(crate) fn decode(bytes: &[u8]) -> Option<w::Bitmap> {
+#[doc(hidden)] // interno de rsm-engine
+pub fn decode(bytes: &[u8]) -> Option<w::Bitmap> {
     let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, ..rsm_image::Limits::default() };
     let mut img = rsm_image::decode(bytes, &limits).ok()?;
     for p in img.rgba.as_chunks_mut::<4>().0 {
