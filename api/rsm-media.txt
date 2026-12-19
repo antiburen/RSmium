@@ -220,6 +220,7 @@ fmp4: Item::Init(Init)
 fmp4: Item::Media { frames: Vec<Frame>, data: Vec<u8> }
 fmp4: Track.codec: Codec
 fmp4: Track.id: u32
+fmp4: Track.shift: i64
 fmp4: Track.timescale: u32
 fmp4: const MAX_BOX: u64
 fmp4: const MAX_CONFIG: usize
