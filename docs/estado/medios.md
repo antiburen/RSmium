@@ -84,7 +84,10 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
 - Si el audio añadido va por delante del vídeo, el reloj se para al acabarse la imagen (`waiting`), como en Chrome, y
   sigue cuando llega el resto.
 - Los eventos de cada `appendBuffer` y `remove` salen en una sola tarea. El audio que cruza la ventana de añadido se descarta
-  entero, sin recortar. El modo `sequence` solo encadena grupos. Todas las pistas con datos cuentan como activas.
+  entero, sin recortar. El modo `sequence` solo encadena grupos. `audioTracks`/`videoTracks` (del
+  `SourceBuffer` y del elemento, con idioma del `mdhd`) deciden `activeSourceBuffers`, pero desactivar una pista no la
+  deja de reproducir. Con archivos (sin MSE) las listas existen y estan vacias. Se aplica la lista de edicion (`elst`).
+  MSE con `audio/mpeg` y `audio/aac` (ADTS), que generan sus tiempos, no se admite.
 - La expulsión por cuota solo quita lo que queda más de 10 s por detrás del instante actual. `setLiveSeekableRange` no cambia
   `seekable`.
 - Un segmento de inicialización nuevo (cambio de calidad o de codec) no afecta a lo ya añadido: cada muestra guarda su

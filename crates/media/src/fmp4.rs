@@ -46,6 +46,8 @@ pub struct Track {
     /// Desplazamiento de la lista de edicion (`elst`), en la escala de la pista: lo que se suma a
     /// los tiempos de sus muestras.
     pub shift: i64,
+    /// Idioma del `mdhd` (ISO 639-2, como `eng`; `und` si no se sabe).
+    pub language: String,
     /// `elst` sin resolver: duracion de las ediciones vacias del principio (escala de la
     /// pelicula) y `media_time` de la primera con contenido.
     edit: (u64, i64),
@@ -313,6 +315,11 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
     if timescale == 0 {
         return Err(bad("escala de tiempo nula"));
     }
+    r.skip(if v == 1 { 8 } else { 4 })?;
+    // Tres letras de 5 bits (mas 0x60) tras un bit de relleno.
+    let code = r.u16().unwrap_or(0);
+    let letters: String = [10u16, 5, 0].iter().map(|s| char::from((((code >> s) & 0x1F) as u8).wrapping_add(0x60))).collect();
+    let language = if code != 0 && letters.chars().all(|c| c.is_ascii_lowercase()) { letters } else { "und".into() };
     let hdlr = need(mdia, b"hdlr", "pista sin hdlr")?;
     let handler = Rd::new(hdlr).take(12).map(|h| [h[8], h[9], h[10], h[11]])?;
     if &handler != b"vide" && &handler != b"soun" {
@@ -353,7 +360,7 @@ fn parse_trak(trak: &[u8]) -> Res<Option<Track>> {
         b"encv" | b"enca" => return Err(Error::Unsupported("contenido cifrado")),
         _ => return Err(Error::Unsupported("codec no admitido")),
     };
-    Ok(Some(Track { id, timescale, codec, defaults: Defaults::default(), shift: 0, edit: edit_list(trak)? }))
+    Ok(Some(Track { id, timescale, codec, defaults: Defaults::default(), shift: 0, language, edit: edit_list(trak)? }))
 }
 
 /// Longitud de un descriptor MPEG-4 (hasta 4 bytes de 7 bits).

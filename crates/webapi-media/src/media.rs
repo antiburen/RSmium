@@ -152,6 +152,14 @@ pub fn element(c: Cls) -> Cls {
         let s = state(cx, rt, call)?;
         sv(rt, &s.current_src)
     })
+    .getter("audioTracks", |cx, rt, call| {
+        this_media(cx, rt, call)?;
+        crate::tracks::list(cx, rt, call.this, false)
+    })
+    .getter("videoTracks", |cx, rt, call| {
+        this_media(cx, rt, call)?;
+        crate::tracks::list(cx, rt, call.this, true)
+    })
     .getter("textTracks", |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
         text_tracks(cx, rt, n)
@@ -244,7 +252,7 @@ pub fn cites_node(o: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool {
     if let Some(t) = o.area::<TrackData>() {
         return t.el.as_ref().is_some_and(cites) || t.media.as_ref().is_some_and(cites);
     }
-    crate::mse::cites_node(o, cites)
+    crate::mse::cites_node(o, cites) || crate::tracks::cites_node(o, cites)
 }
 
 /// Una `TextTrack`. Las de un `<track>` leen su tipo, etiqueta e idioma del elemento.
@@ -443,6 +451,7 @@ pub fn video(c: Cls) -> Cls {
 
 #[doc(hidden)] // interno de rsm-webapi
 pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    crate::tracks::register(cx, rt, reg)?;
     fn list(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Vec<(f64, f64)>> {
         let d = cx.obj_data(rt, call.this);
         match d.and_then(|d| cx.s.borrow().objs.get(d).and_then(ObjData::area::<TimeRangesData>).map(|r| r.0.clone())) {
