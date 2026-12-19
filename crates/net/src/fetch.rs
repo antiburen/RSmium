@@ -259,6 +259,15 @@ impl Fetcher {
         loop {
             self.ctx.check()?;
             let url = self.url.clone();
+            // Fetch, "main fetch": en modo same-origin, una URL de otro origen es un error de red
+            // antes de enviar nada (tambien tras cada redireccion); `data:` es del mismo origen.
+            if self.req.mode == Mode::SameOrigin
+                && let Some(init) = &self.req.initiator
+                && url.scheme() != "data"
+                && (self.tainted || !init.same_origin(&url.origin()))
+            {
+                return Err(NetError::Blocked(BlockReason::Cors("modo same-origin".into())));
+            }
             let resp = match url.scheme() {
                 "about" => {
                     if url.path() != "blank" {

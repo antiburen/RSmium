@@ -581,13 +581,15 @@ impl Processes {
                 // HTTPS primero tambien aqui: solo se vuelve a HTTP si la pestana ya es HTTP.
                 r.allow_http_fallback = self.pages.get(&top).and_then(|p| p.ctx.as_ref()).is_some_and(|c| c.url.scheme() == "http");
                 r.allow_local_network = false;
-                if let Some(m) = rsm_net::Method::parse(&method) {
-                    r.method = m;
-                }
-                if let Some(b) = body {
+                // Solo GET y POST con los tipos de un formulario: el renderer no elige otra cosa.
+                let Some((m, ct, b)) = broker::form_navigation(&method, content_type.as_deref(), body) else {
+                    return self.block_frame(id, url.as_str(), "metodo o tipo de la navegacion");
+                };
+                r.method = m;
+                if let Some(b) = b {
                     r.body = rsm_net::Body::from(b);
                 }
-                if let Some(ct) = &content_type {
+                if let Some(ct) = &ct {
                     r.headers.set("content-type", ct);
                 }
                 let fetch = net.client.fetch(r);
