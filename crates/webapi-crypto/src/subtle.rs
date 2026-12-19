@@ -58,7 +58,13 @@ fn promised(cx: &Cx, rt: &mut Runtime, f: impl FnOnce(&Cx, &mut Runtime) -> R<Va
     Ok(p)
 }
 
-fn args(call: &CallInfo, n: usize) -> R<()> {
+/// Comprobaciones de WebIDL antes de convertir argumentos: `this` es un `SubtleCrypto` de esta
+/// ventana (si no, «Illegal invocation») y hay al menos `n` argumentos.
+fn args(cx: &Cx, rt: &Runtime, call: &CallInfo, n: usize) -> R<()> {
+    let class = cx.c().get("SubtleCrypto");
+    if !cx.own_data(rt, call.this).is_some_and(|(c, _)| c == class) {
+        return Err(type_err("Illegal invocation"));
+    }
     if call.args.len() < n { Err(type_err("Not enough arguments")) } else { Ok(()) }
 }
 
@@ -233,7 +239,7 @@ fn buffer(cx: &Cx, rt: &mut Runtime, b: &[u8]) -> R<Value> {
 
 fn encrypt(cx: &Cx, rt: &mut Runtime, call: &CallInfo, decrypt: bool) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 3)?;
+        args(cx, rt, call, 3)?;
         let key = key_arg(cx, rt, call.arg(1))?;
         let data = is_buffer(rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), if decrypt { Op::Decrypt } else { Op::Encrypt })?;
@@ -245,7 +251,7 @@ fn encrypt(cx: &Cx, rt: &mut Runtime, call: &CallInfo, decrypt: bool) -> HostRes
 
 fn sign(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 3)?;
+        args(cx, rt, call, 3)?;
         let key = key_arg(cx, rt, call.arg(1))?;
         let data = is_buffer(rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), Op::Sign)?;
@@ -257,7 +263,7 @@ fn sign(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn verify(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 4)?;
+        args(cx, rt, call, 4)?;
         let key = key_arg(cx, rt, call.arg(1))?;
         let sig = is_buffer(rt, call.arg(2))?;
         let data = is_buffer(rt, call.arg(3))?;
@@ -269,7 +275,7 @@ fn verify(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn digest(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 2)?;
+        args(cx, rt, call, 2)?;
         let data = is_buffer(rt, call.arg(1))?;
         let n = normalize(cx, rt, call.arg(0), Op::Digest)?;
         let data = bytes(rt, data)?;
@@ -280,7 +286,7 @@ fn digest(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn generate_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 3)?;
+        args(cx, rt, call, 3)?;
         let extractable = to_bool(rt, call.arg(1));
         let u = usages(cx, rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), Op::GenerateKey)?;
@@ -305,7 +311,7 @@ fn length_arg(cx: &Cx, rt: &mut Runtime, v: Value) -> R<Option<u32>> {
 
 fn derive_bits(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 2)?;
+        args(cx, rt, call, 2)?;
         let key = key_arg(cx, rt, call.arg(1))?;
         let length = length_arg(cx, rt, call.arg(2))?;
         let n = normalize(cx, rt, call.arg(0), Op::DeriveBits)?;
@@ -316,7 +322,7 @@ fn derive_bits(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn derive_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 5)?;
+        args(cx, rt, call, 5)?;
         let base = key_arg(cx, rt, call.arg(1))?;
         let extractable = to_bool(rt, call.arg(3));
         let u = usages(cx, rt, call.arg(4))?;
@@ -330,7 +336,7 @@ fn derive_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn import_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 5)?;
+        args(cx, rt, call, 5)?;
         let f = format(cx, rt, call.arg(0))?;
         let jwk = if f == Format::Jwk { Some(key_data(cx, rt, f, call.arg(1))?) } else { is_buffer(rt, call.arg(1)).map(|_| None)? };
         let extractable = to_bool(rt, call.arg(3));
@@ -347,7 +353,7 @@ fn import_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn export_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 2)?;
+        args(cx, rt, call, 2)?;
         let f = format(cx, rt, call.arg(0))?;
         let key = key_arg(cx, rt, call.arg(1))?;
         let d = c::export_key(f, &key)?;
@@ -366,7 +372,7 @@ fn normalize_wrap(cx: &Cx, rt: &mut Runtime, v: Value, unwrap: bool) -> R<Normal
 
 fn wrap_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 4)?;
+        args(cx, rt, call, 4)?;
         let f = format(cx, rt, call.arg(0))?;
         let key = key_arg(cx, rt, call.arg(1))?;
         let wrapping = key_arg(cx, rt, call.arg(2))?;
@@ -378,7 +384,7 @@ fn wrap_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn unwrap_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     promised(cx, rt, |cx, rt| {
-        args(call, 7)?;
+        args(cx, rt, call, 7)?;
         let f = format(cx, rt, call.arg(0))?;
         let wrapped = is_buffer(rt, call.arg(1))?;
         let unwrapping = key_arg(cx, rt, call.arg(2))?;
