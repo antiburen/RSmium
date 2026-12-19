@@ -804,6 +804,13 @@ pub trait Host {
         let _ = (doc, node);
         None
     }
+    /// Un `<video>` con fotograma actual (`readyState` de 2 en adelante) que no es del mismo
+    /// origen. Lo usa un lienzo cuando [`Host::image_bitmap`] no tiene sus pixeles a mano (en la
+    /// GPU sin respuesta, o al cambiar de decodificador): no dibuja nada, pero queda contaminado.
+    fn video_tainted(&mut self, doc: &Document, node: NodeId) -> bool {
+        let _ = (doc, node);
+        false
+    }
     /// Nuevo contenido de un `<canvas>` (`None`: sin pixeles).
     fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>) {
         let _ = (doc, node, frame);
