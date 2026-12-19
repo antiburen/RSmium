@@ -256,3 +256,123 @@ fn text_added_by_script_requests_fonts_after_a_layout_query() {
     t.tick(0).paint();
     assert_eq!(t.urls(), ["https://example.test/dir/cir.woff2"]);
 }
+
+// ------------------------------------------------------------------------------------------
+// CSP: img-src, style-src (hojas externas) y font-src
+// ------------------------------------------------------------------------------------------
+
+/// Peticiones a un servidor.
+fn to(t: &Test, host: &str) -> Vec<String> {
+    t.urls().iter().filter(|u| u.starts_with(host)).map(|u| u.to_string()).collect()
+}
+
+/// Sin JavaScript, el motor no pide imagenes (del elemento, del CSS y el icono), hojas de
+/// estilo (`<link>` e `@import`) ni fuentes que la CSP niega, y avisa en la consola; lo
+/// permitido sale.
+#[test]
+fn csp_blocks_images_sheets_and_fonts() {
+    let mut t = Test::new();
+    t.headers = vec![("Content-Security-Policy".into(), "img-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'".into())];
+    t.resource("https://example.test/dir/a.css", "text/css", "@import url(https://evil.test/i.css); #c{background:url(https://evil.test/fondo.png)}");
+    t.load(
+        "<!DOCTYPE html><link rel=icon href=https://evil.test/icono.png><link rel=stylesheet href=a.css><link rel=stylesheet href=https://evil.test/s.css>\
+         <style>@font-face{font-family:Mala;src:url(https://evil.test/f.woff2)} @font-face{font-family:Buena;src:url(f.woff2)} #p{font-family:Mala} #q{font-family:Buena}</style>\
+         <img src=https://evil.test/a.png><img src=bien.png><p id=p>x</p><p id=q>y</p><p id=c>z</p>",
+    );
+    t.paint();
+    assert!(to(&t, "https://evil.test").is_empty(), "{:?}", t.urls());
+    for u in ["https://example.test/dir/a.css", "https://example.test/dir/bien.png", "https://example.test/dir/f.woff2"] {
+        assert!(t.urls().contains(&u), "{u}: {:?}", t.urls());
+    }
+    let errs = t.errors().join("\n");
+    for (what, directive) in [
+        ("icono.png", "img-src"),
+        ("a.png", "img-src"),
+        ("fondo.png", "img-src"),
+        ("s.css", "style-src-elem"),
+        ("i.css", "style-src-elem"),
+        ("f.woff2", "font-src"),
+    ] {
+        assert!(
+            errs.contains(&format!(
+                "Refused to load 'https://evil.test/{what}' because it violates the following Content Security Policy directive: \"{directive}\""
+            )),
+            "{what}: {errs}"
+        );
+    }
+}
+
+/// Una de solo aviso avisa y no bloquea; un `<link>` con el nonce de `style-src` pasa (y el
+/// navegador no lo juzga: no lleva listas); sin el, no sale.
+#[test]
+fn csp_report_only_and_style_nonces() {
+    let mut t = Test::new();
+    t.headers = vec![("Content-Security-Policy-Report-Only".into(), "img-src 'none'".into())];
+    t.load("<!DOCTYPE html><img src=https://cdn.test/a.png>");
+    assert_eq!(t.urls(), ["https://cdn.test/a.png"]);
+    assert!(t.errors().iter().any(|e| e.starts_with("[Report Only] Refused to load 'https://cdn.test/a.png'")), "{:?}", t.errors());
+    let mut t = Test::new();
+    t.headers = vec![("Content-Security-Policy".into(), "style-src 'nonce-abc' https://ok.test".into())];
+    t.load("<!DOCTYPE html><link rel=stylesheet nonce=abc href=https://cdn.test/s.css><link rel=stylesheet href=https://cdn.test/t.css><link rel=stylesheet href=https://ok.test/u.css>");
+    assert_eq!(t.urls(), ["https://cdn.test/s.css", "https://ok.test/u.css"]);
+    let lists = |u: &str| t.host.requests.iter().find(|r| r.1.url == u).and_then(|r| t.host.csp_src.get(&r.0)).cloned();
+    assert_eq!(lists("https://cdn.test/s.css"), None);
+    assert_eq!(lists("https://ok.test/u.css"), Some(vec![vec!["'nonce-abc'".to_string(), "https://ok.test".to_string()]]));
+}
+
+/// Lo permitido sale con sus listas (cabeceras y `<meta>`): una redireccion a donde la CSP no
+/// deja se corta y se avisa como si se hubiera pedido alli.
+#[test]
+fn csp_lists_travel_with_images_for_redirects() {
+    let mut t = Test::new();
+    t.host.redirects.insert("https://ok.test/a.png".into(), "https://evil.test/a.png".into());
+    t.resource("https://evil.test/a.png", "image/png", png(10, 10, [9, 9, 9, 255]));
+    t.load("<!DOCTYPE html><head><meta http-equiv=Content-Security-Policy content=\"img-src https://ok.test\"></head><img id=i src=https://ok.test/a.png>");
+    let id = t.host.requests.iter().find(|r| r.1.url == "https://ok.test/a.png").expect("pedida").0;
+    assert_eq!(t.host.csp_src.get(&id), Some(&vec![vec!["https://ok.test".to_string()]]));
+    assert_ne!(&t.rect("i")[2..], [10.0, 10.0], "la imagen no llega");
+    assert!(t.errors().iter().any(|e| e.contains("Refused to load 'https://evil.test/'") && e.contains("img-src")), "{:?}", t.errors());
+}
+
+/// `data:` es un esquema mas: solo pasa si la lista lo nombra. Con scripts, `new Image()` y el
+/// aviso `securitypolicyviolation`.
+#[test]
+fn csp_data_urls_and_scripted_images() {
+    const PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let mut t = Test::new();
+    t.headers = vec![("Content-Security-Policy".into(), "img-src 'self'".into())];
+    t.load(&format!("<!DOCTYPE html><img id=i src='{PIXEL}'>"));
+    assert_ne!(&t.rect("i")[2..], [1.0, 1.0]);
+    assert!(t.errors().iter().any(|e| e.contains("Refused to load 'data:image/png")), "{:?}", t.errors());
+    let mut t = Test::new();
+    t.headers = vec![("Content-Security-Policy".into(), "img-src 'self' data:".into())];
+    t.load(&format!("<!DOCTYPE html><img id=i src='{PIXEL}'>"));
+    assert_eq!(&t.rect("i")[2..], [1.0, 1.0]);
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "img-src 'self'".into())];
+    t.load(
+        "<!DOCTYPE html><script>addEventListener('securitypolicyviolation', e => console.log(e.violatedDirective + ' ' + e.blockedURI));\
+         const i = new Image(); i.onerror = () => console.log('error'); i.src = 'https://evil.test/x.png?secreto=1';</script>",
+    );
+    t.tick(10);
+    assert!(to(&t, "https://evil.test").is_empty(), "{:?}", t.urls());
+    let mut logs = t.logs();
+    logs.sort_unstable();
+    assert_eq!(logs, ["error", "img-src https://evil.test/x.png?secreto=1"]);
+}
+
+/// Mientras el parser espera a un script, el escaner no adelanta imagenes ni hojas que la CSP
+/// negaria (tampoco por un `<meta>` que aun no aplico el parser); lo que adelanta lleva las
+/// listas de su elemento y este lo adopta sin pedirlo de nuevo.
+#[test]
+fn csp_applies_to_preloaded_images_and_sheets() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "img-src 'self'; script-src 'self'".into())];
+    t.resource("https://example.test/dir/a.js", "text/javascript", "console.log('a')");
+    t.load(
+        "<!DOCTYPE html><head><script src=a.js></script><meta http-equiv=Content-Security-Policy content=\"style-src 'self'\">\
+         <link rel=stylesheet href=https://evil.test/s.css?secreto=1></head><img src=https://evil.test/x.png?secreto=1><img src=bien.png>",
+    );
+    assert!(to(&t, "https://evil.test").is_empty(), "{:?}", t.urls());
+    assert_eq!(t.urls().iter().filter(|u| u.ends_with("bien.png")).count(), 1, "{:?}", t.urls());
+}

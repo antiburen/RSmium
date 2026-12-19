@@ -1,0 +1,114 @@
+//! CSP de lo que pide el motor, tambien sin scripts: imagenes (`img-src`), hojas de estilo
+//! externas (`style-src-elem`) y fuentes (`font-src`), cuando las pide y cuando las adelanta el
+//! escaner. Lo negado no sale; lo permitido lleva sus listas para que el navegador compruebe cada
+//! redireccion. Las de solo aviso avisan y nunca bloquean.
+
+use super::{Doc, Fetch};
+use crate::host::{ConsoleLevel, Destination, FetchRequest, Host};
+use rsm_url::Url;
+use rsm_webapi::{CspDisposition, CspPolicy};
+
+/// La directiva de un recurso que pide el motor (`None`: no es suyo juzgarlo aqui). Los scripts
+/// los juzga la ventana; los `<use>` externos son siempre del propio origen.
+fn directive(what: &Fetch) -> Option<(&'static str, &'static [&'static str])> {
+    match what {
+        Fetch::Image(_) | Fetch::Icon => Some(("img-src", rsm_webapi::CSP_IMG)),
+        Fetch::Sheet(_) => Some(("style-src-elem", rsm_webapi::CSP_STYLE)),
+        Fetch::Font(_) => Some(("font-src", rsm_webapi::CSP_FONT)),
+        Fetch::Script(..) | Fetch::Sprite(_) => None,
+    }
+}
+
+/// Listas que caben en una peticion (ver `rsm_webapi::csp_enforced_lists`) de las politicas que
+/// bloquean de `policies`, para `names` con `nonce`.
+fn lists(policies: &[CspPolicy], names: &[&str], nonce: &str) -> Vec<Vec<String>> {
+    rsm_webapi::csp_enforced_lists(policies, |p| p.url_list(names, nonce))
+}
+
+impl Doc {
+    /// El `nonce` del elemento de una hoja de estilo (vacio en lo demas).
+    fn nonce_of(&self, what: &Fetch) -> String {
+        match what {
+            Fetch::Sheet(id) => self.loading.get(id).map(|l| l.nonce.clone()).unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    /// Comprueba `url` con la directiva efectiva `names` (p. ej. `["img-src", "default-src"]`) de
+    /// las politicas del documento, tambien sin scripts, y avisa de cada una que lo niega (con
+    /// scripts, `securitypolicyviolation`; sin ellos, la consola). Las de solo aviso no bloquean.
+    /// `nonce`: el del elemento, si lo tiene (hojas de estilo).
+    pub(crate) fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &Url, nonce: &str) -> bool {
+        if self.csp_policies.is_empty() {
+            return true;
+        }
+        let (allowed, notices) = {
+            let verdict = rsm_webapi::csp_evaluate(&self.csp_policies, |p| p.allows_nonced(names, url, &self.url, nonce));
+            let notices: Vec<(String, bool)> = verdict.violated.iter().map(|p| (p.text().to_string(), p.disposition() == CspDisposition::Report)).collect();
+            (verdict.allowed, notices)
+        };
+        for (original, report_only) in notices {
+            if self.dom.scripted() {
+                self.js(|w| w.report_csp(directive, url.as_str(), &original, report_only));
+            } else {
+                let prefix = if report_only { "[Report Only] " } else { "" };
+                let msg =
+                    format!("{prefix}Refused to load '{}' because it violates the following Content Security Policy directive: \"{directive}\".", url.as_str());
+                host.console(ConsoleLevel::Error, &msg, "", 0);
+            }
+        }
+        allowed
+    }
+
+    /// CSP de un recurso que pide el motor: `Err` si lo niega (ya avisado); si no, las listas con
+    /// las que sale, para sus redirecciones (`None` sin ninguna).
+    pub(super) fn resource_csp(&mut self, host: &mut dyn Host, req: &FetchRequest, what: &Fetch) -> Result<Option<Vec<Vec<String>>>, ()> {
+        let Some((directive, names)) = directive(what) else { return Ok(None) };
+        let Ok(url) = Url::parse(&req.url) else { return Ok(None) };
+        if self.csp_policies.is_empty() {
+            return Ok(None);
+        }
+        let nonce = self.nonce_of(what);
+        if !self.csp_allows(host, directive, names, &url, &nonce) {
+            return Err(());
+        }
+        let lists = lists(&self.csp_policies, names, &nonce);
+        Ok((!lists.is_empty()).then_some(lists))
+    }
+
+    /// El navegador nego una redireccion de la peticion `id` a `blocked` (un origen): se avisa
+    /// con las politicas que lo niegan, como si se hubiera pedido alli.
+    pub(super) fn redirect_blocked(&mut self, host: &mut dyn Host, what: &Fetch, blocked: &str) {
+        let (Some((directive, names)), Ok(url)) = (directive(what), Url::parse(blocked)) else { return };
+        let nonce = self.nonce_of(what);
+        self.csp_allows(host, directive, names, &url, &nonce);
+    }
+
+    /// Las listas con las que sale lo que adelanta el escaner (las mismas que llevaria su
+    /// elemento), o `None` si la CSP se lo negaria al elemento y no hay que pedirlo: la peticion
+    /// misma podria filtrar datos. Cuentan las del documento y las de `<meta>` que el escaner vio
+    /// antes que el parser (sin repetir las que el parser ya puso: el escaner tambien ve lo que
+    /// el parser ya leyo; una de solo aviso con el mismo texto no es la misma).
+    pub(super) fn preload_lists(&self, dest: Destination, url: &Url, nonce: &str) -> Option<Vec<Vec<String>>> {
+        let seen = |p: &CspPolicy| !self.csp_policies.iter().any(|q| q.text() == p.text() && q.disposition() == p.disposition());
+        let enforcing = || self.csp_policies.iter().chain(self.scan_csp.iter().filter(|p| seen(p))).filter(|p| p.disposition() == CspDisposition::Enforce);
+        let names = match dest {
+            Destination::Image => rsm_webapi::CSP_IMG,
+            Destination::Style => rsm_webapi::CSP_STYLE,
+            Destination::Script => {
+                // Sin su nonce, o por `'strict-dynamic'` (no admite los del parser sin nonce).
+                if !enforcing().all(|p| p.allows_url(url, &self.url, nonce, true)) {
+                    return None;
+                }
+                let lists: Vec<Vec<String>> = enforcing().filter_map(|p| p.script_url_list(nonce)).map(<[String]>::to_vec).collect();
+                return Some(if lists.len() > 8 { vec![Vec::new()] } else { lists });
+            }
+            _ => return Some(Vec::new()),
+        };
+        if !enforcing().all(|p| p.allows_nonced(names, url, &self.url, nonce)) {
+            return None;
+        }
+        let all: Vec<CspPolicy> = enforcing().cloned().collect();
+        Some(lists(&all, names, nonce))
+    }
+}

@@ -896,7 +896,7 @@ impl Doc {
             return host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
         }
         // CSP `form-action` (sin respaldo de `default-src`), tambien sin JS: negada, no se envia.
-        if Url::parse(&s.url).is_ok_and(|u| !self.csp_allows(host, "form-action", crate::page::FORM_ACTION, &u)) {
+        if Url::parse(&s.url).is_ok_and(|u| !self.csp_allows(host, "form-action", crate::page::FORM_ACTION, &u, "")) {
             return;
         }
         self.report_submission(host, form);

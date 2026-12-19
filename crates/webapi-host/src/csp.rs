@@ -54,7 +54,17 @@ impl Policy {
     }
     /// `url` cumple las fuentes de la primera directiva de `names` (sin ella, no restringe).
     pub fn allows(&self, names: &[&str], url: &Url, doc: &Url) -> bool {
-        self.effective(names).is_none_or(|l| l.iter().any(|s| source_matches(s, url, doc)))
+        self.allows_nonced(names, url, doc, "")
+    }
+    /// Como [`Policy::allows`], para un elemento con `nonce` (una hoja de estilo): si la lista lo
+    /// nombra, pasa sin mirar la URL.
+    pub fn allows_nonced(&self, names: &[&str], url: &Url, doc: &Url, nonce: &str) -> bool {
+        self.url_list(names, nonce).is_none_or(|l| l.iter().any(|s| source_matches(s, url, doc)))
+    }
+    /// Fuentes con las que se juzga por su URL (y la de cada redireccion) un recurso de `names`
+    /// con `nonce`: `None` si no restringe o si su nonce lo admite.
+    pub fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]> {
+        self.effective(names).filter(|l| !Self::nonce_ok(l, nonce))
     }
 }
 
@@ -323,6 +333,10 @@ fn base64(data: &[u8]) -> String {
 pub const CONNECT: &[&str] = &["connect-src", "default-src"];
 pub const SCRIPT: &[&str] = &["script-src-elem", "script-src", "default-src"];
 pub const WORKER: &[&str] = &["worker-src", "child-src", "script-src", "default-src"];
+/// Imagenes, hojas de estilo externas y fuentes que pide el motor.
+pub const IMG: &[&str] = &["img-src", "default-src"];
+pub const STYLE: &[&str] = &["style-src-elem", "style-src", "default-src"];
+pub const FONT: &[&str] = &["font-src", "default-src"];
 
 /// Politicas, fuentes por politica y longitud de fuente que caben en una peticion al
 /// integrador (los topes del mensaje).

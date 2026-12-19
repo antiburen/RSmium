@@ -18,6 +18,7 @@ Policy:: fn allows(&self, names: &[&str], url: &Url, doc: &Url) -> bool
 Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_eval(&self) -> bool
 Policy:: fn allows_inline(&self, kind: Kind, nonce: &str, source: &str, host: &mut dyn Host) -> bool
+Policy:: fn allows_nonced(&self, names: &[&str], url: &Url, doc: &Url, nonce: &str) -> bool
 Policy:: fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool
 Policy:: fn allows_worker(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn connect_list(&self) -> Option<&[String]>
@@ -29,6 +30,7 @@ Policy:: fn parse_report_only(header: &str) -> Policy
 Policy:: fn parse_report_only_list(header: &str) -> Vec<Policy>
 Policy:: fn script_url_list(&self, nonce: &str) -> Option<&[String]>
 Policy:: fn text(&self) -> &str
+Policy:: fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]>
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
@@ -189,7 +191,10 @@ csp: Kind::Element
 csp: Verdict.allowed: bool
 csp: Verdict.violated: Vec<&'a Policy>
 csp: const CONNECT: &[&str]
+csp: const FONT: &[&str]
+csp: const IMG: &[&str]
 csp: const SCRIPT: &[&str]
+csp: const STYLE: &[&str]
 csp: const WORKER: &[&str]
 csp: enum Disposition
 csp: enum Kind

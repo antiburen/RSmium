@@ -79,7 +79,8 @@ pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as id
 pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
 pub use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed;
-pub use rsm_webapi_host::csp::{Disposition as CspDisposition, evaluate as csp_evaluate};
+pub use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate};
+pub use rsm_webapi_host::csp::{FONT as CSP_FONT, IMG as CSP_IMG, STYLE as CSP_STYLE};
 pub use scripts::ScriptOutcome;
 pub use window::Window;
 pub use window_api::{

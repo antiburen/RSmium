@@ -75,14 +75,15 @@ pub(crate) fn renderer_headers<N: AsRef<str>, V: AsRef<str>>(all: impl Iterator<
 }
 
 /// Listas de la CSP de una peticion: las de las cabeceras del documento para su destino mas
-/// las que manda el renderer. De los scripts solo cuentan las politicas sin nonces ni
-/// `'strict-dynamic'`: las demas admiten URL que el navegador no puede juzgar.
+/// las que manda el renderer. De los scripts y las hojas de estilo solo cuentan las politicas sin
+/// nonces ni `'strict-dynamic'`: las demas admiten URL que el navegador no puede juzgar (la del
+/// elemento con su nonce; el renderer manda entonces las suyas).
 pub(crate) fn lists(headers: &[String], dest: Destination, from_renderer: Vec<Vec<String>>) -> Vec<Vec<String>> {
     let names = directive(dest);
     let mut out = Vec::new();
     for p in headers.iter().flat_map(|h| CspPolicy::parse_list(h)) {
         let Some(list) = p.effective(names) else { continue };
-        if dest == Destination::Script
+        if matches!(dest, Destination::Script | Destination::Style)
             && list.iter().any(|s| {
                 let s = s.to_ascii_lowercase();
                 s.starts_with("'nonce-") || s == "'strict-dynamic'"
@@ -199,6 +200,12 @@ mod tests {
         // Scripts: las politicas con nonce o 'strict-dynamic' no se juzgan aqui.
         let n = vec!["script-src 'nonce-x' https://ok.test".to_string(), "script-src 'strict-dynamic'".to_string()];
         assert!(lists(&n, Destination::Script, Vec::new()).is_empty());
+        // Hojas de estilo igual: un `<link nonce>` que la politica admite no se niega aqui.
+        let s = vec!["style-src 'nonce-x'".to_string()];
+        assert!(lists(&s, Destination::Style, Vec::new()).is_empty());
+        // Las imagenes no llevan nonce: esa politica las sigue negando.
+        let dn = vec!["default-src 'nonce-x'".to_string()];
+        assert!(!allowed(&lists(&dn, Destination::Image, Vec::new()), &other, &own));
         // Varias politicas en una cabecera, separadas por comas: cada una cuenta.
         let c = vec!["connect-src *, img-src 'none'".to_string()];
         assert!(!allowed(&lists(&c, Destination::Image, Vec::new()), &u("https://a.test/i"), &own));
