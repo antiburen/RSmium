@@ -1348,6 +1348,7 @@ impl Doc {
         }
         use crate::preload::Found;
         for f in found {
+            let mut nonce_of = String::new();
             let base = self.scan_base.as_ref().unwrap_or(&self.base);
             let (url, dest, cors) = match f {
                 Found::Base(h) => {
@@ -1362,7 +1363,10 @@ impl Doc {
                     }
                     (base.join(trim(&href)), Destination::Style, cors)
                 }
-                Found::Script { src, cors } => (base.join(trim(&src)), Destination::Script, cors),
+                Found::Script { src, cors, nonce } => {
+                    nonce_of = nonce;
+                    (base.join(trim(&src)), Destination::Script, cors)
+                }
                 Found::Image { src, cors } => (base.join(trim(&src)), Destination::Image, cors),
             };
             let Some(mut url) = url.ok().filter(allowed).filter(|u| matches!(u.scheme(), "http" | "https")) else { continue };
@@ -1380,30 +1384,32 @@ impl Doc {
             // Un script adelantado lleva su `script-src` (cabeceras y `<meta>`) para las
             // redirecciones; de las politicas con nonce o `'strict-dynamic'`, nada (no se sabe su
             // nonce: la ventana comprueba la URL final antes de ejecutarlo).
-            let lists = if dest == Destination::Script { self.preload_script_lists() } else { Vec::new() };
+            // Un script que la CSP del documento negaria a su elemento (sin su nonce, o por
+            // `'strict-dynamic'`, que no admite los del parser sin nonce) no se adelanta: la
+            // peticion misma podria filtrar datos.
+            let lists = if dest == Destination::Script {
+                match self.preload_script_lists(&url, &nonce_of) {
+                    Some(l) => l,
+                    None => continue,
+                }
+            } else {
+                Vec::new()
+            };
             let id = if lists.is_empty() { host.fetch(req.clone()) } else { host.fetch_csp(req.clone(), lists.clone()) };
             self.preloads.push(Preload { req, lists, id, head: None, body: Vec::new(), done: None });
         }
     }
 
-    /// `script-src` de las politicas del documento que juzgan por la URL, para un script
-    /// adelantado. Con mas de las que caben en el mensaje, una lista vacia (lo niega todo).
-    fn preload_script_lists(&self) -> Vec<Vec<String>> {
-        const SCRIPT: &[&str] = &["script-src-elem", "script-src", "default-src"];
-        let lists: Vec<Vec<String>> = self
-            .csp_policies
-            .iter()
-            .filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce)
-            .filter_map(|p| p.effective(SCRIPT))
-            .filter(|l| {
-                !l.iter().any(|s| {
-                    let s = s.to_ascii_lowercase();
-                    s.starts_with("'nonce-") || s == "'strict-dynamic'"
-                })
-            })
-            .map(<[String]>::to_vec)
-            .collect();
-        if lists.len() > 8 { vec![Vec::new()] } else { lists }
+    /// `script-src` con el que sale un script adelantado con `nonce` (las mismas listas que llevaria
+    /// su elemento), o `None` si la CSP del documento se lo negaria y no hay que pedirlo. Con mas
+    /// politicas de las que caben en el mensaje, una lista vacia (lo niega todo).
+    fn preload_script_lists(&self, url: &Url, nonce: &str) -> Option<Vec<Vec<String>>> {
+        let enforcing = || self.csp_policies.iter().filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce);
+        if !enforcing().all(|p| p.allows_url(url, &self.url, nonce, true)) {
+            return None;
+        }
+        let lists: Vec<Vec<String>> = enforcing().filter_map(|p| p.script_url_list(nonce)).map(<[String]>::to_vec).collect();
+        Some(if lists.len() > 8 { vec![Vec::new()] } else { lists })
     }
 
     /// Cancela y olvida lo adelantado que nadie reclamo.

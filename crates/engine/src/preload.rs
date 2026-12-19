@@ -17,9 +17,21 @@ const MAX_PENDING: usize = 16 << 10;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Found {
     Base(String),
-    Sheet { href: String, media: Option<String>, cors: Option<String> },
-    Script { src: String, cors: Option<String> },
-    Image { src: String, cors: Option<String> },
+    Sheet {
+        href: String,
+        media: Option<String>,
+        cors: Option<String>,
+    },
+    /// `nonce`: el del elemento (para decidir con la CSP si se adelanta y con que listas).
+    Script {
+        src: String,
+        cors: Option<String>,
+        nonce: String,
+    },
+    Image {
+        src: String,
+        cors: Option<String>,
+    },
 }
 
 #[derive(Default)]
@@ -132,7 +144,7 @@ impl Scanner {
             "script" => {
                 let classic = get("type").is_none_or(|t| is_js(&t)) && get("nomodule").is_none();
                 if classic && let Some(src) = get("src").filter(|s| !s.trim().is_empty()) {
-                    out.push(Found::Script { src, cors: get("crossorigin") });
+                    out.push(Found::Script { src, cors: get("crossorigin"), nonce: get("nonce").unwrap_or_default() });
                 }
                 self.mode = Mode::Raw("script");
             }
@@ -327,7 +339,7 @@ mod tests {
         let want = vec![
             Found::Base("/b/".into()),
             Found::Sheet { href: "a.css?x=1&y=2".into(), media: Some("print".into()), cors: None },
-            Found::Script { src: "b.js".into(), cors: Some(String::new()) },
+            Found::Script { src: "b.js".into(), cors: Some(String::new()), nonce: String::new() },
             Found::Image { src: "c.png".into(), cors: None },
             Found::Image { src: "d.png".into(), cors: None },
         ];

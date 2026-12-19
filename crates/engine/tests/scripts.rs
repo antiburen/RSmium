@@ -450,10 +450,11 @@ fn preloaded_script_redirected_to_a_blocked_origin_does_not_run() {
     assert!(logs.contains(&"csp script-src-elem https://evil.test") && logs.contains(&"error b"), "{logs:?}");
 }
 
-/// Con `script-src 'nonce-n' https://ok.test`, la precarga de un script sin nonce sale sin
-/// listas (no se sabe su nonce). El elemento no la adopta: no salio con las listas que el
-/// llevaria, asi que se pide de nuevo con ellas y el navegador corta la redireccion a evil.test.
-/// (La respuesta es opaca: la URL final no se ve en la ventana.)
+/// Con `script-src 'nonce-n' https://ok.test`, un script sin nonce se adelanta con las mismas
+/// listas que llevaria su elemento (el escaner conoce su nonce), el elemento adopta la
+/// precarga y el navegador corta la redireccion a evil.test. Si la precarga no hubiera salido
+/// con esas listas, el elemento no la adoptaria y la pediria de nuevo con las suyas (ver
+/// `Doc::adopt`). La respuesta es opaca: la ventana no ve la URL final.
 #[test]
 fn preload_without_the_elements_lists_is_not_adopted() {
     let mut t = Test::scripted();
@@ -467,12 +468,34 @@ fn preload_without_the_elements_lists_is_not_adopted() {
          <script nonce=n src=a.js></script><script src=https://ok.test/redir></script>",
     );
     let asked: Vec<_> = t.host.requests.iter().filter(|r| r.1.url == "https://ok.test/redir").map(|r| t.host.csp_src.get(&r.0).cloned()).collect();
-    // La precarga (sin listas) y la peticion del elemento (con las suyas).
-    assert_eq!(asked.len(), 2, "{asked:?}");
+    // Una sola peticion, la precarga con las listas del elemento, que este adopto.
+    assert_eq!(asked.len(), 1, "{asked:?}");
     assert!(asked.iter().any(|l| l.as_ref().is_some_and(|l| l.iter().any(|x| x.iter().any(|s| s == "https://ok.test")))), "{asked:?}");
     let logs = t.logs();
     assert!(logs.contains(&"a") && !logs.contains(&"malo"), "{logs:?}");
     assert!(logs.contains(&"csp script-src-elem https://evil.test") && logs.contains(&"error"), "{logs:?}");
+}
+
+/// Un script inyectado sin nonce (marcado colgante) que la CSP negaria no se adelanta mientras
+/// el parser espera: ni con nonces ni con `'strict-dynamic'` sale ninguna peticion a evil.test.
+/// Los que si valdrian (con su nonce) se siguen adelantando, con las listas de su elemento.
+#[test]
+fn directo_evil() {
+    for policy in ["script-src 'nonce-n' https://ok.test", "script-src 'nonce-n' 'strict-dynamic'"] {
+        let mut t = Test::scripted();
+        t.headers = vec![("Content-Security-Policy".into(), policy.into())];
+        t.resource("https://example.test/dir/a.js", "text/javascript", "console.log('a')");
+        t.resource("https://ok.test/b.js", "text/javascript", "console.log('b')");
+        t.load(
+            "<!DOCTYPE html><script nonce=n src=a.js></script>\
+             <script src=\"https://evil.test/x.js?secreto=1\"></script><script nonce=n src=https://ok.test/b.js></script>",
+        );
+        let evil: Vec<_> = t.host.requests.iter().filter(|r| r.1.url.starts_with("https://evil.test")).map(|r| r.1.url.clone()).collect();
+        assert!(evil.is_empty(), "{policy}: {evil:?}");
+        // El de nonce se adelanto una sola vez (el elemento adopto la precarga) y se ejecuto.
+        assert_eq!(t.host.requests.iter().filter(|r| r.1.url == "https://ok.test/b.js").count(), 1, "{policy}");
+        assert_eq!(t.logs(), ["a", "b"], "{policy}");
+    }
 }
 
 #[test]
