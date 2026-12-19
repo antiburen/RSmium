@@ -12,7 +12,6 @@ crates/browser/src/app/pages.rs
 crates/browser/src/app/pages/passwords.rs
 crates/browser/src/app/paint.rs
 crates/browser/src/app/window.rs
-crates/browser/src/downloads.rs
 crates/browser/src/host/broker.rs
 crates/browser/src/host/embed.rs
 crates/browser/src/host/fonts.rs
@@ -25,10 +24,6 @@ crates/browser/src/host/mod.rs
 crates/browser/src/host/scripts.rs
 crates/browser/src/host/sockets.rs
 crates/browser/src/lib.rs
-crates/browser/src/passwords/addresses.rs
-crates/browser/src/passwords/csv.rs
-crates/browser/src/passwords/store.rs
-crates/browser/src/profile.rs
 crates/browser/src/strings.rs
 crates/browser/src/testmode.rs
 crates/browser/tests/autofill.rs
@@ -246,6 +241,11 @@ crates/net/src/time.rs
 crates/net/src/ws.rs
 crates/net/src/ws_tests.rs
 crates/net/tests/local.rs
+crates/profile/src/downloads.rs
+crates/profile/src/passwords/addresses.rs
+crates/profile/src/passwords/csv.rs
+crates/profile/src/passwords/store.rs
+crates/profile/src/profile.rs
 crates/protocol/src/autofill.rs
 crates/protocol/src/gpu.rs
 crates/protocol/src/media.rs

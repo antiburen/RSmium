@@ -24,7 +24,8 @@ perfil o los procesos de medios y de GPU (`prohibido rsm-renderer` en `pruebas/c
   `rsmium`; el binario normal no los lleva.
 
 ## Como probarlo
-Por `rsmium`: `cargo test -p rsmium` (`processes`, `frames`, `webgl`, `identity`...).
+`cargo test -p rsm-renderer` (unitarias de `compositor`, `page`, `provisional`...). El proceso entero, por
+`rsmium`: `cargo test -p rsmium` (`processes`, `frames`, `webgl`, `identity`...).
 
 ## Archivos clave
 `src/renderer/mod.rs`, `src/renderer/page.rs`, `src/renderer/compositor.rs`, `src/renderer/engine.rs`,

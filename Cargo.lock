@@ -168,6 +168,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-profile"
+version = "0.1.0"
+dependencies = [
+ "rsm-protocol",
+ "rsm-sys",
+ "rsm-url",
+]
+
+[[package]]
 name = "rsm-protocol"
 version = "0.1.0"
 
@@ -336,6 +345,7 @@ dependencies = [
  "rsm-media",
  "rsm-mediaproc",
  "rsm-net",
+ "rsm-profile",
  "rsm-protocol",
  "rsm-renderer",
  "rsm-strings",

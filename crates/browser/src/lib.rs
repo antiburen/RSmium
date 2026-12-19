@@ -8,18 +8,18 @@
 //! - [`strings`]: textos de la interfaz.
 
 pub mod app;
-pub mod downloads;
+pub use rsm_profile::downloads;
 pub use rsm_gpuproc::gpu;
 pub mod host;
 pub mod identity;
 pub mod idb;
 pub mod inbox;
-pub mod locale;
-pub mod passwords;
+pub use rsm_profile::locale;
+pub use rsm_profile::passwords;
 pub use rsm_mediaproc::media;
-pub mod profile;
+pub use rsm_profile::profile;
 pub use rsm_renderer::renderer;
-pub mod storage;
+pub use rsm_profile::storage;
 pub mod strings;
 pub mod testmode;
 pub mod ui;

@@ -1,13 +1,4 @@
 # Interfaz publica de rsmium (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
-Address:: fn fields(&self) -> [&String; 9]
-Address:: fn fields_mut(&mut self) -> [&mut String; 9]
-Address:: fn is_empty(&self) -> bool
-Address:: fn summary(&self) -> String
-Address:: fn values(&self) -> Vec<(FieldRole, String)>
-AddressBook:: fn add(&mut self, a: Address) -> bool
-AddressBook:: fn open(dir: Option<&Path>) -> AddressBook
-AddressBook:: fn remove(&mut self, i: usize)
-AddressBook:: fn save(&mut self)
 App:: fn activate_tab(&mut self, w: usize, i: usize)
 App:: fn clear_data(&mut self, incognito: bool, range: u8, flags: u8)
 App:: fn close_tab(&mut self, w: usize, i: usize)
@@ -88,13 +79,6 @@ GpuWindow:: fn draw(&mut self, width: u32, height: u32, changed: &[SRect], video
 GpuWindow:: fn has_surface(&self, width: u32, height: u32) -> bool
 GpuWindow:: fn pid(&self) -> u32
 GpuWindow:: fn wants_redraw(&self) -> bool
-History:: fn add_visit(&mut self, url: &str, title: &str, typed: bool)
-History:: fn clear_since(&mut self, since: i64)
-History:: fn entries(&self) -> &[HistoryEntry]
-History:: fn from_entries(mut entries: Vec<HistoryEntry>) -> History
-History:: fn remove(&mut self, url: &str)
-History:: fn set_title(&mut self, url: &str, title: &str)
-History:: fn top_sites(&self, n: usize) -> Vec<&HistoryEntry>
 IdbHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool)
 IdbHub:: fn flush(&mut self)
 IdbHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
@@ -114,13 +98,6 @@ Inbox:: fn wait(&self, timeout: Duration)
 Inbox:: fn wake(&self)
 Internal:: fn from_url(u: &Url) -> Option<Internal>
 Internal:: fn url(self) -> &'static str
-LocalStorage:: fn apply(&self, partition: &str, origin: &str, op: &StorageOp) -> StorageResult
-LocalStorage:: fn bytes(&self) -> usize
-LocalStorage:: fn clear(&self)
-LocalStorage:: fn clear_host(&self, host: &str)
-LocalStorage:: fn load(&self, items: Vec<(String, String, String, String)>)
-LocalStorage:: fn new() -> LocalStorage
-LocalStorage:: fn take_dirty(&self) -> Option<Vec<(String, String, String, String)>>
 MediaHub:: fn close(&self, page: PageId, id: PlayerId)
 MediaHub:: fn close_host(&self, host: u32)
 MediaHub:: fn close_page(&self, page: PageId)
@@ -167,8 +144,6 @@ Mixer:: fn set_rate(&self, player: u32, rate: f32)
 Mixer:: fn set_tab_muted(&self, player: u32, muted: bool)
 Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
 Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
-Offer:: fn origin(&self) -> &str
-Offer:: fn username(&self) -> &str
 PageUi:: fn field(&mut self) -> &mut TextEdit
 Painter:: fn baseline(&self, r: Rect, size: f32) -> f32
 Painter:: fn circle(&mut self, cx: f32, cy: f32, radius: f32, c: Color)
@@ -182,27 +157,6 @@ Painter:: fn shadow(&mut self, r: Rect, radius: f32, blur: f32, c: Color)
 Painter:: fn stroke_rrect(&mut self, r: Rect, radius: f32, width: f32, c: Color)
 Painter:: fn text(&mut self, s: &str, x: f32, baseline: f32, size: f32, c: Color, bold: bool) -> f32
 Painter:: fn text_in(&mut self, s: &str, r: Rect, size: f32, c: Color, bold: bool, align: Align) -> f32
-PasswordStore:: fn accept(&mut self, offer: &Offer)
-PasswordStore:: fn all(&self) -> &[Credential]
-PasswordStore:: fn clear(&mut self)
-PasswordStore:: fn edit(&mut self, i: usize, username: &str, password: &str) -> bool
-PasswordStore:: fn for_origin(&self, origin: &Origin) -> Vec<usize>
-PasswordStore:: fn get(&self, i: usize) -> Option<&Credential>
-PasswordStore:: fn is_empty(&self) -> bool
-PasswordStore:: fn is_never(&self, origin: &str) -> bool
-PasswordStore:: fn len(&self) -> usize
-PasswordStore:: fn memory() -> PasswordStore
-PasswordStore:: fn never_list(&self) -> &[String]
-PasswordStore:: fn offer(&self, origin: &Origin, form: &SubmittedForm) -> Option<Offer>
-PasswordStore:: fn open(dir: Option<&Path>) -> PasswordStore
-PasswordStore:: fn pref(&self, bit: u32) -> bool
-PasswordStore:: fn remove(&mut self, i: usize) -> Option<Credential>
-PasswordStore:: fn save(&mut self)
-PasswordStore:: fn search(&self, query: &str) -> Vec<usize>
-PasswordStore:: fn set_never(&mut self, origin: &str, never: bool)
-PasswordStore:: fn set_pref(&mut self, bit: u32, on: bool)
-PasswordStore:: fn upsert(&mut self, origin: &Origin, username: &str, password: &str) -> bool
-PasswordStore:: fn used(&mut self, i: usize)
 Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u32, origin: &Origin, values: Vec<(FieldRole, String)>) -> bool
 Processes:: fn close_page(&mut self, page: PageId)
 Processes:: fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
@@ -248,16 +202,6 @@ Processes:: fn thaw(&mut self, page: PageId)
 Processes:: fn top_of(&self, page: PageId) -> PageId
 Processes:: fn videos(&self, page: PageId) -> &[rsm_protocol::VideoRect]
 Processes:: fn wait(&self, timeout: Duration)
-Profile:: fn download_dir(&self, custom_profile: bool) -> PathBuf
-Profile:: fn is_bookmarked(&self, url: &str) -> bool
-Profile:: fn load_storage(&self) -> Vec<(String, String, String, String)>
-Profile:: fn memory() -> Profile
-Profile:: fn net_dir(&self) -> Option<PathBuf>
-Profile:: fn open(dir: &Path) -> Profile
-Profile:: fn save(&mut self)
-Profile:: fn save_session(&mut self, windows: Vec<SessionWindow>)
-Profile:: fn save_storage(&self, items: Vec<(String, String, String, String)>)
-Profile:: fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool
 Runner:: fn load(path: &Path) -> std::io::Result<Runner>
 Runner:: fn mouse_allowed(&self, ev: &WindowEvent) -> bool
 Runner:: fn step(&mut self, app: &mut App, el: &EventLoop) -> bool
@@ -270,15 +214,6 @@ ScriptPolicy:: fn load(&mut self, permissions: &[(String, u32)], languages: &[St
 ScriptPolicy:: fn set_enabled(&mut self, permissions: &mut Vec<(String, u32)>, enabled: bool)
 ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host: &str, allow: bool)
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
-SecretCopy:: fn copy(&mut self, cb: &mut dyn Clipboard, text: &str, now: Instant) -> bool
-SecretCopy:: fn deadline(&self) -> Option<Instant>
-SecretCopy:: fn tick(&mut self, cb: &mut dyn Clipboard, now: Instant) -> bool
-Settings:: fn engine(&self) -> (String, String)
-Settings:: fn permission(&self, origin: &str, kind: u32) -> Option<bool>
-Settings:: fn search_url(&self, query: &str) -> String
-Settings:: fn set_permission(&mut self, origin: &str, kind: u32, granted: Option<bool>)
-Settings:: fn set_zoom(&mut self, host: &str, z: f32)
-Settings:: fn zoom_for(&self, host: &str) -> f32
 Shared:: fn can_reopen(&self, incognito: bool) -> bool
 Shared:: fn ctx(&self, incognito: bool) -> &NetContext
 Shared:: fn dark(&self) -> bool
@@ -811,14 +746,6 @@ app::window: struct Layout
 app::window: struct Menu
 app::window: struct PageUi
 app::window: struct TabDrag
-downloads: const PARTIAL_EXT: &str
-downloads: fn disposition_filename(v: &str) -> Option<String>
-downloads: fn is_attachment(v: &str) -> bool
-downloads: fn mark_of_the_web(p: &Path) -> std::io::Result<()>
-downloads: fn partial(p: &Path) -> PathBuf
-downloads: fn sanitize(name: &str) -> String
-downloads: fn suggested_name(content_disposition: Option<&str>, url: &rsm_url::Url, mime: &str) -> String
-downloads: fn unique_path(dir: &Path, name: &str) -> PathBuf
 fn main_entry()
 host: GoneReason::Crashed(Option<u32>)
 host: GoneReason::Killed(String)
@@ -1008,17 +935,12 @@ identity: UaVariant::Own
 identity: enum UaVariant
 identity: fn renderer_env(ua: Option<UaVariant>, window_chrome: Option<bool>, hints: Option<ClientHints>) -> Vec<(OsString, OsString)>
 identity: use rsm_renderer::identity::{ClientHints, ENV_CLIENT_HINTS, ENV_USER_AGENT, ENV_WINDOW_CHROME, apply_in_renderer}
-impl Address
-impl AddressBook
 impl App
 impl AutofillState
 impl BrowserWindow
-impl Clipboard for System
 impl Default for HostConfig
 impl Default for IdbHub
-impl Default for PasswordStore
 impl Default for ScriptPolicy
-impl Default for Settings
 impl DocContext
 impl Download
 impl Download<'_>
@@ -1033,22 +955,15 @@ impl Fonts
 impl GpuHost
 impl GpuPending
 impl GpuWindow
-impl History
 impl IdbHub
 impl Internal
-impl LocalStorage
 impl MediaHub
 impl MenuItem
 impl Mixer
-impl Offer
 impl PageUi
-impl PasswordStore
 impl Processes
-impl Profile
 impl Runner
 impl ScriptPolicy
-impl SecretCopy
-impl Settings
 impl Shared
 impl SiteKey
 impl Tab
@@ -1058,8 +973,6 @@ impl<'a, H: Copy> Painter<'a, H>
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
-locale: fn accept_language(preferred: &[String]) -> String
-locale: fn navigator_languages(preferred: &[String]) -> Vec<String>
 mod app
 mod app::autofill
 mod app::cmd
@@ -1067,7 +980,6 @@ mod app::nav
 mod app::omnibox
 mod app::tab
 mod app::window
-mod downloads
 mod host
 mod host::broker
 mod host::embed
@@ -1080,149 +992,12 @@ mod host::storage_access
 mod idb
 mod identity
 mod inbox
-mod locale
-mod passwords
-mod passwords::addresses
-mod passwords::clipboard
-mod passwords::csv
-mod passwords::generator
-mod passwords::store
-mod profile
-mod storage
 mod strings
 mod testmode
 mod ui
 mod ui::edit
 mod ui::icons
 mod ui::theme
-passwords: use store::{Credential, Offer, PasswordStore}
-passwords::addresses: Address.city: String
-passwords::addresses: Address.country: String
-passwords::addresses: Address.email: String
-passwords::addresses: Address.name: String
-passwords::addresses: Address.organization: String
-passwords::addresses: Address.postal_code: String
-passwords::addresses: Address.region: String
-passwords::addresses: Address.street: String
-passwords::addresses: Address.tel: String
-passwords::addresses: AddressBook.dirty: bool
-passwords::addresses: AddressBook.list: Vec<Address>
-passwords::addresses: const MAX_ADDRESSES: usize
-passwords::addresses: struct Address
-passwords::addresses: struct AddressBook
-passwords::clipboard: Clipboard: fn clear(&mut self)
-passwords::clipboard: Clipboard: fn sequence(&mut self) -> Option<u32>
-passwords::clipboard: Clipboard: fn set_secret(&mut self, text: &str) -> Option<u32>
-passwords::clipboard: const CLEAR_AFTER: Duration
-passwords::clipboard: struct SecretCopy
-passwords::clipboard: struct System
-passwords::clipboard: trait Clipboard
-passwords::csv: Imported.added: usize
-passwords::csv: Imported.skipped: usize
-passwords::csv: const MAX_IMPORT_BYTES: usize
-passwords::csv: const MAX_ROWS: usize
-passwords::csv: fn export(creds: &[Credential]) -> String
-passwords::csv: fn import(store: &mut PasswordStore, data: &[u8]) -> Option<Imported>
-passwords::csv: fn parse(text: &str) -> Option<Vec<Vec<String>>>
-passwords::csv: struct Imported
-passwords::generator: const DEFAULT_LEN: usize
-passwords::generator: fn generate() -> Option<String>
-passwords::generator: fn generate_with(len: usize, mut rng: impl FnMut(&mut [u8]) -> bool) -> Option<String>
-passwords::store: Credential.created: i64
-passwords::store: Credential.last_used: i64
-passwords::store: Credential.origin: String
-passwords::store: Credential.password: String
-passwords::store: Credential.times_used: u32
-passwords::store: Credential.username: String
-passwords::store: Offer::Save { origin: String, username: String, password: String }
-passwords::store: Offer::Update { origin: String, username: String, password: String }
-passwords::store: PasswordStore.dirty: bool
-passwords::store: PasswordStore.prefs: u32
-passwords::store: const DEFAULT_PREFS: u32
-passwords::store: const MAX_CREDENTIALS: usize
-passwords::store: const MAX_NEVER: usize
-passwords::store: const PREF_ADDRESSES: u32
-passwords::store: const PREF_INCOGNITO: u32
-passwords::store: const PREF_OFFER_SAVE: u32
-passwords::store: enum Offer
-passwords::store: fn display_origin(origin: &str) -> String
-passwords::store: struct Credential
-passwords::store: struct PasswordStore
-profile: Bookmark.added: i64
-profile: Bookmark.title: String
-profile: Bookmark.url: String
-profile: DownloadRecord.id: u64
-profile: DownloadRecord.name: String
-profile: DownloadRecord.path: String
-profile: DownloadRecord.received: u64
-profile: DownloadRecord.started: i64
-profile: DownloadRecord.state: u8
-profile: DownloadRecord.total: u64
-profile: DownloadRecord.url: String
-profile: HistoryEntry.last_visit: i64
-profile: HistoryEntry.title: String
-profile: HistoryEntry.typed: u32
-profile: HistoryEntry.url: String
-profile: HistoryEntry.visits: u32
-profile: Profile.bookmarks: Vec<Bookmark>
-profile: Profile.dir: Option<PathBuf>
-profile: Profile.dirty_bookmarks: bool
-profile: Profile.dirty_downloads: bool
-profile: Profile.dirty_history: bool
-profile: Profile.dirty_settings: bool
-profile: Profile.downloads: Vec<DownloadRecord>
-profile: Profile.history: History
-profile: Profile.session: Vec<SessionWindow>
-profile: Profile.settings: Settings
-profile: SessionTab.pinned: bool
-profile: SessionTab.title: String
-profile: SessionTab.url: String
-profile: SessionWindow.active: u32
-profile: SessionWindow.bounds: (i32, i32)
-profile: SessionWindow.maximized: bool
-profile: SessionWindow.size: (i32, i32)
-profile: SessionWindow.tabs: Vec<SessionTab>
-profile: Settings.ask_download_location: bool
-profile: Settings.custom_search: String
-profile: Settings.download_dir: String
-profile: Settings.permissions: Vec<(String, u32)>
-profile: Settings.search_engine: u8
-profile: Settings.show_bookmarks_bar: bool
-profile: Settings.show_home_button: bool
-profile: Settings.startup: u8
-profile: Settings.theme: u8
-profile: Settings.zoom_levels: Vec<(String, f32)>
-profile: const DL_CANCELLED: u8
-profile: const DL_COMPLETE: u8
-profile: const DL_FAILED: u8
-profile: const DL_IN_PROGRESS: u8
-profile: const E_STORAGE: &[u8]
-profile: const F_STORAGE: &str
-profile: const HISTORY_MAX_AGE: i64
-profile: const MAX_BOOKMARKS: usize
-profile: const MAX_DOWNLOAD_RECORDS: usize
-profile: const MAX_HISTORY: usize
-profile: const SEARCH_ENGINES: &[(&str, &str)]
-profile: const STARTUP_CONTINUE: u8
-profile: const STARTUP_NEW_TAB: u8
-profile: const THEME_DARK: u8
-profile: const THEME_LIGHT: u8
-profile: const THEME_SYSTEM: u8
-profile: fn default_dir() -> Option<PathBuf>
-profile: fn load_file(path: &Path, entropy: Option<&[u8]>) -> Option<Vec<u8>>
-profile: fn now() -> i64
-profile: fn save_file(path: &Path, entropy: Option<&[u8]>, payload: &[u8]) -> std::io::Result<()>
-profile: struct Bookmark
-profile: struct DownloadRecord
-profile: struct History
-profile: struct HistoryEntry
-profile: struct Profile
-profile: struct SessionTab
-profile: struct SessionWindow
-profile: struct Settings
-storage: const MAX_AREAS: usize
-storage: const QUOTA: usize
-storage: struct LocalStorage
 strings: fn cert_code(k: CertErrorKind) -> &'static str
 strings: fn cert_lines(c: &CertificateInfo) -> Vec<String>
 strings: fn crash_text(r: &GoneReason) -> String
@@ -1332,4 +1107,9 @@ ui::theme: const LIGHT: Theme
 ui::theme: struct Theme
 use rsm_gpuproc::gpu
 use rsm_mediaproc::media
+use rsm_profile::downloads
+use rsm_profile::locale
+use rsm_profile::passwords
+use rsm_profile::profile
+use rsm_profile::storage
 use rsm_renderer::renderer
