@@ -263,10 +263,6 @@ fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig 
     let mut c = crate::host::gpu::GpuConfig { enabled: !opts.no_gpu && crate::host::scripts::gpu_enabled(&profile.settings.permissions), ..Default::default() };
     if opts.test_script.is_some() {
         if let Some(v) = opts.gpu_test.clone().or_else(|| std::env::var(crate::gpu::ENV_TEST).ok()) {
-            // Los arranques lentos de prueba duran segundos: el plazo sin avanzar, tambien.
-            if v == "lento" || v == "dormido" {
-                c.start_stall = Some(Duration::from_secs(2));
-            }
             c.launch_env.push((crate::gpu::ENV_TEST.into(), v.into()));
         }
         let env_block = std::env::var("RSM_GPU_BLOQUEO").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok());
