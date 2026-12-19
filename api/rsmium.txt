@@ -144,7 +144,7 @@ app: Options.window_chrome: Option<bool>
 app: Options.window_size: Option<(u32, u32)>
 app: Shared.custom_profile: bool
 app: Shared.fonts: Arc<FontShare>
-app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_hevc: bool, pub clipboard: bool, pub test: bool, pub window_size: Option<(u32, u32)>, pub user_agent: Option<String>, pub client_hints: Option<String>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState,
+app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_hevc: bool, pub clipboard: bool, pub test: bool, pub window_size: Option<(u32, u32)>, pub user_agent: Option<String>, pub client_hints: Option<rsm_net::ClientHints>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState,
 app: Shared.incog: Option<NetContext>
 app: Shared.normal: NetContext
 app: Shared.procs: Processes
@@ -608,8 +608,9 @@ identity: UaVariant::Hybrid
 identity: UaVariant::Minimal
 identity: UaVariant::Own
 identity: enum UaVariant
+identity: fn net_client_hints(h: ClientHints) -> rsm_net::ClientHints
 identity: fn renderer_env(ua: Option<UaVariant>, window_chrome: Option<bool>, hints: Option<ClientHints>) -> Vec<(OsString, OsString)>
-identity: use rsm_renderer::identity::{ClientHints, ENV_CLIENT_HINTS, ENV_USER_AGENT, ENV_WINDOW_CHROME, apply_in_renderer}
+identity: use rsm_renderer::identity::{ClientHints, ENV_CLIENT_HINTS, ENV_USER_AGENT, ENV_WINDOW_CHROME, apply_in_renderer, platform_version}
 impl App
 impl AutofillState
 impl BrowserWindow

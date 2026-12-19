@@ -44,28 +44,36 @@ pub fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>) {
     }
 }
 
-/// JavaScript del integrador que se ejecuta en cada realm seguro (ventanas, marcos y workers) tras
-/// registrar las clases; lo fija una vez el proceso al arrancar (p. ej. `navigator.userAgentData`).
-static REALM_PRELUDE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-pub fn set_realm_prelude(source: String) {
-    let _ = REALM_PRELUDE.set(source);
-}
-pub(crate) fn run_realm_prelude(cx: &Cx, rt: &mut Runtime) -> Res<()> {
-    if !crate::page::secure_context(cx) || PHYSICAL_MEMORY_MB.load(std::sync::atomic::Ordering::Relaxed) == 0 {
-        // `deviceMemory` es `[SecureContext]`: fuera de ellos (o sin saber la memoria) no existe.
-        let g = rt.global_object();
-        for class in ["Navigator", "WorkerNavigator"] {
-            let ctor = rt.get_property(g, class).map_err(|e| cx.jerr(e))?;
-            if ctor.is_object() {
-                let proto = rt.get_property(ctor, "prototype").map_err(|e| cx.jerr(e))?;
-                if proto.is_object() {
-                    rt.delete_property(proto, "deviceMemory").map_err(|e| cx.jerr(e))?;
-                }
+/// Al terminar de registrar un realm: quita lo que es `[SecureContext]` fuera de un contexto
+/// seguro (`deviceMemory`, `userAgentData`), y lo que el proceso no sabe o no anuncia.
+pub(crate) fn finish_realm(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let secure = crate::page::secure_context(cx);
+    let mut gone = Vec::new();
+    if !secure || PHYSICAL_MEMORY_MB.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        gone.push("deviceMemory");
+    }
+    let g = rt.global_object();
+    // Su interfaz solo se registra si el proceso fijo los datos.
+    let no_uad = !secure || !rt.has_property(g, "NavigatorUAData").map_err(|e| cx.jerr(e))?;
+    if no_uad {
+        gone.push("userAgentData");
+    }
+    for class in ["Navigator", "WorkerNavigator"] {
+        let ctor = rt.get_property(g, class).map_err(|e| cx.jerr(e))?;
+        if !ctor.is_object() {
+            continue;
+        }
+        let proto = rt.get_property(ctor, "prototype").map_err(|e| cx.jerr(e))?;
+        if proto.is_object() {
+            for name in &gone {
+                rt.delete_property(proto, name).map_err(|e| cx.jerr(e))?;
             }
         }
     }
-    let src = REALM_PRELUDE.get().filter(|_| crate::page::secure_context(cx));
-    src.map_or(Ok(()), |s| rt.eval(s, "rsm:preludio").map(drop).map_err(|e| cx.jerr(e)))
+    if no_uad {
+        rt.delete_property(g, "NavigatorUAData").map_err(|e| cx.jerr(e))?;
+    }
+    Ok(())
 }
 
 /// Memoria fisica del equipo en MiB; la fija el proceso al arrancar (0: no se sabe).
@@ -706,6 +714,7 @@ pub(crate) fn navigator_common(c: Cls) -> Cls {
         .getter("onLine", |_, _, _| boolean(true))
         .getter("hardwareConcurrency", |_, _, _| num(HARDWARE_CONCURRENCY as f64))
         .getter("deviceMemory", |_, _, _| num(approximated_device_memory(PHYSICAL_MEMORY_MB.load(std::sync::atomic::Ordering::Relaxed))))
+        .getter("userAgentData", win_obj("NavigatorUAData", "userAgentData"))
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
@@ -1054,6 +1063,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("clear", 0, |_, _, _| UNDEF);
     con.obj(rt, reg);
     (crate::areas::areas().crypto_register)(cx, rt, reg)?;
+    (crate::areas::areas().uadata_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")
         .method("getRandomValues", 1, get_random_values)
         .method("randomUUID", 0, random_uuid)

@@ -10,6 +10,7 @@
 pub mod cache;
 mod clear;
 mod client;
+mod client_hints;
 mod connect;
 pub mod cookies;
 mod decode;
@@ -32,6 +33,7 @@ mod wsframe;
 
 pub use clear::ClearFilter;
 pub use client::{Client, Config, Proxy};
+pub use client_hints::ClientHints;
 pub use connect::address_space;
 pub use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase};
 pub use headers::Headers;
