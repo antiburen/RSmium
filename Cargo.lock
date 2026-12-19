@@ -87,6 +87,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-host"
+version = "0.1.0"
+dependencies = [
+ "rsm-gfx",
+ "rsm-gpuproc",
+ "rsm-idb",
+ "rsm-media",
+ "rsm-mediaproc",
+ "rsm-net",
+ "rsm-profile",
+ "rsm-protocol",
+ "rsm-strings",
+ "rsm-sys",
+ "rsm-text",
+ "rsm-url",
+ "rsm-webapi",
+ "rsm-webgl",
+]
+
+[[package]]
 name = "rsm-html"
 version = "0.1.0"
 dependencies = [
@@ -340,6 +360,7 @@ dependencies = [
  "rsm-engine",
  "rsm-gfx",
  "rsm-gpuproc",
+ "rsm-host",
  "rsm-idb",
  "rsm-image",
  "rsm-media",
@@ -354,6 +375,5 @@ dependencies = [
  "rsm-url",
  "rsm-webapi",
  "rsm-webgl",
- "rsm-webgl-gpu",
  "rsmium",
 ]

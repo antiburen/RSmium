@@ -16,6 +16,7 @@ rsm-mediaproc = { path = "crates/mediaproc" }
 rsm-gpuproc = { path = "crates/gpuproc" }
 rsm-renderer = { path = "crates/renderer" }
 rsm-profile = { path = "crates/profile" }
+rsm-host = { path = "crates/host" }
 rsm-codec = { path = "crates/codec" }
 rsm-url = { path = "crates/url" }
 rsm-encoding = { path = "crates/encoding" }

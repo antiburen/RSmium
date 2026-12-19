@@ -63,11 +63,14 @@ crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host 
 # rsm-sys (docs/DIVISION-DE-CRATES.md).
 crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
 
+# Capa 7 (con el motor): broker (ver `prohibido`).
+crate rsm-host       7  rsm-sys rsm-url rsm-net rsm-protocol rsm-media rsm-idb rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc
+
 # Capa 8: proceso renderer (en sandbox; ver `prohibido`).
 crate rsm-renderer   8  rsm-sys rsm-url rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-webgl rsm-strings
 
 # Capa 9: la aplicacion.
-crate rsmium         9  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb rsm-strings rsm-mediaproc rsm-gpuproc rsm-renderer rsm-profile dev:rsmium
+crate rsmium         9  rsm-sys rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-strings rsm-mediaproc rsm-gpuproc rsm-renderer rsm-profile rsm-host dev:rsm-codec dev:rsm-idb dev:rsm-webapi dev:rsm-webgl dev:rsmium
 
 # Aristas prohibidas: `prohibido <crate> <crates...>`. El crate no puede llegar a ninguno de esos ni
 # directa ni indirectamente (dependencias normales). Son fronteras de seguridad: lo que corre en un
@@ -88,6 +91,6 @@ lineas-modulo   6000
 excepcion rsm-webapi-core      36000  2027-06-30  segunda ronda de la division de webapi (docs/DIVISION-DE-CRATES.md)
 excepcion rsm-js               40000  2027-06-30  division propuesta en docs/DIVISION-DE-CRATES.md
 excepcion rsm-js/builtins       9500  2027-06-30  partir por familias de builtins al dividir rsm-js
-excepcion rsmium/host           8500  2027-06-30  rsm-host en docs/DIVISION-DE-CRATES.md
 excepcion rsmium/app            8500  2027-06-30  interfaz y orquestacion; partir con rsmium
+excepcion rsm-host/host         8500  2027-06-30  el broker es un solo modulo (host/); partir host/mod.rs y frames por modulos
 excepcion rsm-webgl/glsl        8000  2027-06-30  compilador GLSL propio; candidato a crate aparte

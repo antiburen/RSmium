@@ -8,9 +8,6 @@ license.workspace = true
 
 [dependencies]
 rsm-sys.workspace = true
-rsm-webgl.workspace = true
-rsm-webgl-gpu.workspace = true
-rsm-codec.workspace = true
 rsm-url.workspace = true
 rsm-net.workspace = true
 rsm-image.workspace = true
@@ -19,21 +16,24 @@ rsm-gfx.workspace = true
 rsm-protocol.workspace = true
 rsm-engine.workspace = true
 rsm-media.workspace = true
-rsm-webapi.workspace = true
-rsm-idb.workspace = true
 rsm-strings.workspace = true
 rsm-mediaproc.workspace = true
 rsm-gpuproc.workspace = true
 rsm-renderer.workspace = true
 rsm-profile.workspace = true
+rsm-host.workspace = true
 
 [features]
 # Solo para las pruebas de integracion (las activan con la dependencia de desarrollo de abajo):
 # compila ganchos de prueba, como la sonda de aislamiento de los videos, que el binario normal
 # no lleva.
-pruebas = ["rsm-renderer/pruebas"]
+pruebas = ["rsm-renderer/pruebas", "rsm-host/pruebas"]
 
 [dev-dependencies]
+rsm-codec.workspace = true
+rsm-idb.workspace = true
+rsm-webapi.workspace = true
+rsm-webgl.workspace = true
 rsmium = { path = ".", features = ["pruebas"] }
 
 [lints]

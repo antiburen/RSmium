@@ -10,10 +10,10 @@
 pub mod app;
 pub use rsm_profile::downloads;
 pub use rsm_gpuproc::gpu;
-pub mod host;
+pub use rsm_host::host;
 pub mod identity;
-pub mod idb;
-pub mod inbox;
+pub use rsm_host::idb;
+pub use rsm_host::inbox;
 pub use rsm_profile::locale;
 pub use rsm_profile::passwords;
 pub use rsm_mediaproc::media;

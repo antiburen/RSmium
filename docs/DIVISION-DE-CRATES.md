@@ -1,6 +1,7 @@
 # Propuesta: division de los crates grandes
 
-Estado: propuesta; hechos los cortes de css (rsm-css-syntax, rsm-selectors, rsm-css-values), de js
+Estado: propuesta; hecha la division de browser (rsm-strings, -mediaproc, -gpuproc, -renderer, -profile,
+-host) y los cortes de css (rsm-css-syntax, rsm-selectors, rsm-css-values), de js
 (rsm-js-base, rsm-js-syntax, rsm-js-compiler) y la primera ronda de webapi (rsm-webapi-host, -core,
 -webgl, -idb, -media, -crypto). Cifras de diciembre de 2026 (lineas de `src/`, sin pruebas).
 
@@ -143,7 +144,9 @@ prohibidas transitivas en `cargo x comprobar` (`prohibido` en `pruebas/capas.txt
 (textos sin tipos del broker); 2) `rsm-mediaproc`; 3) `rsm-gpuproc` (`gpu/`, nuevo desde la propuesta);
 4) `rsm-renderer` (con la parte de `identity` que lee el renderer y el envoltorio `Shm` en un crate que
 ya usen ambos); 5) `rsm-profile`; 6) `rsm-host` (sobre `rsm-webapi` en vez de `rsm-engine`). Revision de
-seguridad independiente tras el 4 y el 6. Limite: sigue siendo un solo ejecutable, asi que el proceso
+seguridad independiente tras el 4 y el 6. Hecho hasta el 6: rsmium queda en unas 9 100 lineas (app/, ui/,
+testmode, `UaVariant`, `main_entry`); `rsm-host` lleva la excepcion de modulo `rsm-host/host` (antes
+`rsmium/host`) hasta partir `host/mod.rs` y `frames`. Limite: sigue siendo un solo ejecutable, asi que el proceso
 renderer carga todo el binario; la division asegura al compilar que su codigo no llama al del broker.
 
 **Siguiente trabajo (apuntado, sin hacer):**
