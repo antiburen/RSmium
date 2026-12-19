@@ -122,9 +122,8 @@ Runtime:: fn value_to_number(&mut self, v: Value) -> Result<f64, JsError>
 Runtime:: fn value_to_string(&mut self, v: Value) -> Result<String, JsError>
 Runtime:: fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError>
 Runtime:: fn wasm_buffer_detach(&mut self, v: Value) -> Option<Vec<u8>>
-Runtime:: fn wasm_buffer_lend(&mut self, v: Value) -> Option<Vec<u8>>
-Runtime:: fn wasm_buffer_return(&mut self, v: Value, data: Vec<u8>) -> Result<(), Vec<u8>>
 Runtime:: fn wasm_memory_buffer(&mut self, data: Vec<u8>) -> Result<Value, JsError>
+Runtime:: fn with_wasm_buffer_lent<R>(&mut self, v: Value, f: impl FnOnce(&mut Runtime, &mut Vec<u8>) -> R) -> Option<(R, Result<(), Vec<u8>>)>
 api: CallInfo.args: HostArgs
 api: CallInfo.callee: Value
 api: CallInfo.new_target: Option<Value>

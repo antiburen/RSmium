@@ -1,5 +1,5 @@
 //! Buffers de memoria de WebAssembly: sin copia, prestados mientras corre WebAssembly (JS los ve
-//! separados), no separables por JS y fuera del montón de JS; y `poll_interrupt`.
+//! separados), siempre devueltos, no separables por JS y fuera del montón de JS; y `poll_interrupt`.
 
 mod common;
 use common::{ev_in, runtime};
@@ -20,21 +20,42 @@ fn prestado_se_ve_separado_y_vuelve_con_los_cambios() {
     let b = global_buffer(&mut rt, vec![1, 2, 3, 4]);
     assert!(rt.is_wasm_memory_buffer(b));
     assert_eq!(ev_in(&mut rt, "globalThis.v = new Uint8Array(mem); v[0] + v[3] + mem.byteLength"), "9");
-    let mut bytes = rt.wasm_buffer_lend(b).expect("prestamo");
-    assert_eq!(bytes, [1, 2, 3, 4]);
-    // Mientras esta prestado, ningun camino de JS ve sus bytes.
-    assert_eq!(ev_in(&mut rt, "mem.byteLength + ':' + v.length + ':' + v[0]"), "0:0:undefined");
-    assert_eq!(ev_in(&mut rt, "try { mem.slice(0); 'si' } catch (e) { e.name }"), "TypeError");
-    assert_eq!(ev_in(&mut rt, "try { new Uint8Array(mem); 'si' } catch (e) { e.name }"), "TypeError");
-    assert!(rt.buffer_bytes(b).is_none());
-    assert!(rt.buffer_bytes_mut(b).is_none());
-    // Ni se puede volver a prestar ni separar.
-    assert!(rt.wasm_buffer_lend(b).is_none());
-    assert!(rt.wasm_buffer_detach(b).is_none());
-    assert!(rt.detach_array_buffer(b).is_none());
-    bytes[0] = 40;
-    rt.wasm_buffer_return(b, bytes).expect("devolucion");
+    let (_, back) = rt
+        .with_wasm_buffer_lent(b, |rt, bytes| {
+            assert_eq!(bytes[..], [1, 2, 3, 4]);
+            // Mientras esta prestado, ningun camino de JS ve sus bytes.
+            assert_eq!(ev_in(rt, "mem.byteLength + ':' + v.length + ':' + v[0]"), "0:0:undefined");
+            assert_eq!(ev_in(rt, "try { mem.slice(0); 'si' } catch (e) { e.name }"), "TypeError");
+            assert_eq!(ev_in(rt, "try { new Uint8Array(mem); 'si' } catch (e) { e.name }"), "TypeError");
+            assert!(rt.buffer_bytes(b).is_none());
+            assert!(rt.buffer_bytes_mut(b).is_none());
+            // Ni se puede volver a prestar ni separar.
+            assert!(rt.with_wasm_buffer_lent(b, |_, _| ()).is_none());
+            assert!(rt.wasm_buffer_detach(b).is_none());
+            assert!(rt.detach_array_buffer(b).is_none());
+            bytes[0] = 40;
+        })
+        .expect("prestamo");
+    assert!(back.is_ok());
     assert_eq!(ev_in(&mut rt, "v[0] + v[3] + mem.byteLength"), "48");
+}
+
+#[test]
+fn se_devuelve_aunque_falle() {
+    let mut rt = runtime();
+    let b = global_buffer(&mut rt, vec![9; 8]);
+    // El integrador sale con error a mitad (como un `?` dentro del cierre): los bytes vuelven igual.
+    let (r, back) = rt
+        .with_wasm_buffer_lent(b, |_, bytes| -> Result<(), &str> {
+            bytes[1] = 1;
+            Err("trampa")
+        })
+        .expect("prestamo");
+    assert_eq!(r, Err("trampa"));
+    assert!(back.is_ok());
+    assert_eq!(ev_in(&mut rt, "new Uint8Array(mem)[1] + mem.byteLength"), "9");
+    // Y se puede volver a prestar.
+    assert!(rt.with_wasm_buffer_lent(b, |_, _| ()).is_some());
 }
 
 #[test]
@@ -47,38 +68,39 @@ fn js_no_puede_separarlo() {
     let n = rt.array_buffer(&[1, 2]).expect("buffer");
     assert!(!rt.is_wasm_memory_buffer(n));
     assert_eq!(rt.detach_array_buffer(n), Some(vec![1, 2]));
+    assert!(rt.with_wasm_buffer_lent(n, |_, _| ()).is_none());
 }
 
 #[test]
 fn al_crecer_el_buffer_viejo_queda_separado() {
     let mut rt = runtime();
     let b = global_buffer(&mut rt, vec![0; 8]);
-    let mut bytes = rt.wasm_buffer_lend(b).expect("prestamo");
-    bytes.resize(16, 0);
-    // Volvio con otra longitud: se rechaza y el buffer queda separado para siempre.
-    let bytes = rt.wasm_buffer_return(b, bytes).expect_err("crecio");
+    // La memoria crece mientras esta prestada: vuelve con otra longitud, el buffer queda separado para
+    // siempre y los bytes se devuelven al integrador.
+    let (_, back) = rt.with_wasm_buffer_lent(b, |_, bytes| bytes.resize(16, 0)).expect("prestamo");
+    let bytes = back.expect_err("crecio");
     assert_eq!(bytes.len(), 16);
     assert_eq!(ev_in(&mut rt, "mem.byteLength"), "0");
-    assert!(rt.wasm_buffer_lend(b).is_none());
+    assert!(rt.with_wasm_buffer_lent(b, |_, _| ()).is_none());
     let nb = global_buffer(&mut rt, bytes);
     assert_eq!(ev_in(&mut rt, "mem.byteLength"), "16");
     // Crecer desde JS, sin prestamo: se separa y devuelve los bytes.
     assert_eq!(rt.wasm_buffer_detach(nb).map(|x| x.len()), Some(16));
     assert_eq!(ev_in(&mut rt, "mem.byteLength"), "0");
-    // Devolver a un buffer que no esta prestado no hace nada.
-    assert!(rt.wasm_buffer_return(nb, vec![0; 16]).is_err());
+    assert!(rt.wasm_buffer_detach(nb).is_none());
 }
 
 #[test]
 fn no_cuenta_en_el_monton_de_js_y_sobrevive_al_recolector() {
     let mut rt = runtime();
+    rt.collect_garbage();
     let antes = rt.memory_usage();
     let b = global_buffer(&mut rt, vec![5; 64 << 20]);
-    assert!(rt.memory_usage() < antes + (1 << 20), "64 MiB de memoria de wasm no cuentan en el montón de JS");
-    let bytes = rt.wasm_buffer_lend(b).expect("prestamo");
+    rt.with_wasm_buffer_lent(b, |rt, _| rt.collect_garbage()).expect("prestamo").1.expect("devuelto");
+    // Tras una recoleccion completa con el buffer devuelto (la que recalcula lo vivo objeto a objeto),
+    // los 64 MiB de memoria de wasm siguen sin contar en el montón de JS.
     rt.collect_garbage();
-    rt.wasm_buffer_return(b, bytes).expect("devolucion");
-    rt.collect_garbage();
+    assert!(rt.memory_usage() < antes + (1 << 20), "64 MiB de memoria de wasm no cuentan en el montón de JS: {} -> {}", antes, rt.memory_usage());
     assert_eq!(ev_in(&mut rt, "new Uint8Array(mem)[12345]"), "5");
 }
 

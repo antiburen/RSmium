@@ -968,8 +968,21 @@ impl Runtime {
         v.as_obj().is_some_and(|o| matches!(&self.heap.obj(o).kind, Kind::Buffer(d) if d.wasm))
     }
 
+    /// Presta los bytes de un buffer de memoria de WebAssembly mientras corre `f` y los devuelve siempre
+    /// al terminar, falle o no `f` (el `Vec` no sale de aqui: `f` solo lo toma prestado). Mientras tanto
+    /// el buffer se ve separado (longitud 0) y no se puede volver a prestar ni separar. `None` si no se
+    /// puede prestar (no es de WebAssembly, ya esta prestado o separado). Si `f` cambio la longitud (la
+    /// memoria crecio), el buffer queda separado para siempre y los bytes vuelven en el `Err` para
+    /// crear otro con [`Runtime::wasm_memory_buffer`].
+    pub fn with_wasm_buffer_lent<R>(&mut self, v: Value, f: impl FnOnce(&mut Runtime, &mut Vec<u8>) -> R) -> Option<(R, Result<(), Vec<u8>>)> {
+        let mut bytes = self.wasm_buffer_lend(v)?;
+        let r = f(self, &mut bytes);
+        let back = self.wasm_buffer_return(v, bytes);
+        Some((r, back))
+    }
+
     /// Presta los bytes a WebAssembly: el buffer se ve separado hasta [`Runtime::wasm_buffer_return`].
-    pub fn wasm_buffer_lend(&mut self, v: Value) -> Option<Vec<u8>> {
+    fn wasm_buffer_lend(&mut self, v: Value) -> Option<Vec<u8>> {
         match &mut self.heap.obj_mut(v.as_obj()?).kind {
             Kind::Buffer(d) if d.wasm && !d.lent && !d.detached => {
                 d.lent = true;
@@ -983,7 +996,7 @@ impl Runtime {
 
     /// Devuelve los bytes prestados. Si la longitud cambio (la memoria crecio), el buffer queda separado
     /// para siempre y se devuelven los bytes (`Err`) para crear otro con [`Runtime::wasm_memory_buffer`].
-    pub fn wasm_buffer_return(&mut self, v: Value, data: Vec<u8>) -> Result<(), Vec<u8>> {
+    fn wasm_buffer_return(&mut self, v: Value, data: Vec<u8>) -> Result<(), Vec<u8>> {
         let Some(o) = v.as_obj() else { return Err(data) };
         match &mut self.heap.obj_mut(o).kind {
             Kind::Buffer(d) if d.wasm && d.lent => {
