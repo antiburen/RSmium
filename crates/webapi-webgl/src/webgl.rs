@@ -86,8 +86,9 @@ pub(crate) struct GlInfo(pub String, pub i32, pub u32);
 /// `WebGLShaderPrecisionFormat`: rangeMin, rangeMax, precision.
 pub(crate) struct GlPrec(pub [i32; 3]);
 
-/// Objeto de una extension: contexto.
-pub(crate) struct GlExt(pub u64);
+/// Objeto de una extension: contexto y nombre de la extension (cada metodo solo acepta como
+/// `this` un objeto de su propia extension).
+pub(crate) struct GlExt(pub u64, pub &'static str);
 
 /// Un objeto de GL visto desde la pagina.
 pub(crate) struct GlObj {
@@ -1300,19 +1301,21 @@ fn get_extension(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Ok(Value::NULL);
     }
     let c = cx.c().get(canon);
-    let o = cx.new_obj(rt, c, ObjData::area_new(GlExt(d)))?;
+    let o = cx.new_obj(rt, c, ObjData::area_new(GlExt(d, canon)))?;
     let r = rt.root(o);
     with(cx, d, |g| g.exts.push((canon, r)));
     Ok(o)
 }
 
-fn ext_ctx(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
-    let d = cx.obj_data(rt, call.this).and_then(|od| cx.s.borrow().objs.get(od).and_then(ObjData::area::<GlExt>).map(|c| c.0));
+/// Contexto del objeto de la extension `name` que es `this`; si no lo es (otra extension u otro
+/// objeto), `TypeError`.
+fn ext_ctx(cx: &Cx, rt: &mut Runtime, call: &CallInfo, name: &str) -> Res<u64> {
+    let d = cx.obj_data(rt, call.this).and_then(|od| cx.s.borrow().objs.get(od).and_then(ObjData::area::<GlExt>).filter(|c| c.1 == name).map(|c| c.0));
     d.ok_or_else(|| cx.type_error(rt, "Illegal invocation"))
 }
 
 fn draw_instanced(cx: &Cx, rt: &mut Runtime, call: &CallInfo, elements: bool) -> HostResult {
-    let d = ext_ctx(cx, rt, call)?;
+    let d = ext_ctx(cx, rt, call, "ANGLE_instanced_arrays")?;
     let what = if elements { "drawElementsInstancedANGLE" } else { "drawArraysInstancedANGLE" };
     need(cx, rt, call, if elements { 5 } else { 4 }, what)?;
     let mode = a_u32(cx, rt, call, 0)?;
