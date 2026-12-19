@@ -1,4 +1,5 @@
 # Interfaz publica de rsm-webapi-crypto (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+jobs: fn executing() -> usize
 jobs: fn live_threads() -> usize
 jobs: fn max_process_threads() -> usize
 mod jobs

@@ -37,10 +37,10 @@ pub fn max_process_threads() -> usize {
     (cores() / 2).clamp(2, 8)
 }
 
-/// Operaciones en curso a la vez de una misma ventana: hasta 4 (menos si hay menos nucleos), para
-/// que una ventana no ocupe todo el grupo.
+/// Operaciones en curso a la vez de una misma ventana: hasta 4 y siempre menos que el grupo (salvo
+/// con un grupo de 1), para que una ventana no lo ocupe entero.
 fn max_window_threads() -> usize {
-    cores().clamp(1, 4)
+    4.min(max_process_threads() - 1).max(1)
 }
 
 fn cores() -> usize {
@@ -103,9 +103,15 @@ struct Shared {
 struct Pool {
     windows: VecDeque<Arc<Shared>>,
     threads: usize,
+    /// Hilos con una operacion entre manos (los demas estan buscando trabajo).
+    busy: usize,
 }
 
-static POOL: Mutex<Pool> = Mutex::new(Pool { windows: VecDeque::new(), threads: 0 });
+static POOL: Mutex<Pool> = Mutex::new(Pool { windows: VecDeque::new(), threads: 0, busy: 0 });
+
+/// Operaciones ejecutandose ahora mismo en el proceso (contado alrededor de la operacion, aparte de
+/// los contadores que deciden; para las pruebas).
+static EXECUTING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn pool() -> std::sync::MutexGuard<'static, Pool> {
     POOL.lock().unwrap_or_else(|e| e.into_inner())
@@ -115,6 +121,12 @@ fn pool() -> std::sync::MutexGuard<'static, Pool> {
 #[doc(hidden)]
 pub fn live_threads() -> usize {
     pool().threads
+}
+
+/// Operaciones de WebCrypto ejecutandose ahora mismo en el proceso (para las pruebas).
+#[doc(hidden)]
+pub fn executing() -> usize {
+    EXECUTING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Estado de una ventana (en `Cx::crypto`).
@@ -169,6 +181,7 @@ fn next_job() -> Option<(Arc<Shared>, u64, Work)> {
         }
         let Some((id, work)) = q.jobs.pop_front() else { continue };
         q.running += 1;
+        p.busy += 1;
         q.scheduled = !q.jobs.is_empty();
         let again = q.scheduled;
         drop(q);
@@ -186,8 +199,11 @@ fn run() {
     while let Some((w, id, work)) = next_job() {
         // Con `panic = "abort"` (perfil de release) un panico termina el proceso: esto solo sirve en
         // las pruebas y en depuracion, donde evita que la promesa se quede sin resolver.
+        EXECUTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
             .unwrap_or(Err(c::Error::Operation("The operation failed for an operation-specific reason")));
+        EXECUTING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        pool().busy -= 1;
         let mut q = lock(&w);
         q.running -= 1;
         if q.closed {
@@ -254,7 +270,19 @@ pub(crate) fn submit(cx: &Cx, rt: &mut Runtime, p: Value, job: Job, settle: fn(&
             pl.windows.push_back(shared.clone());
         }
         drop(q);
-        let more = pl.threads < max_process_threads();
+        // Un hilo nuevo solo si hay trabajo que ningun hilo libre vaya a recoger: operaciones en cola
+        // de ventanas que aun pueden tener mas en curso.
+        let maxw = max_window_threads();
+        let runnable: usize = pl
+            .windows
+            .iter()
+            .map(|w| {
+                let q = lock(w);
+                if q.closed { 0 } else { q.jobs.len().min(maxw.saturating_sub(q.running)) }
+            })
+            .sum();
+        let free = pl.threads - pl.busy;
+        let more = pl.threads < max_process_threads() && runnable > free;
         if more {
             pl.threads += 1;
         }

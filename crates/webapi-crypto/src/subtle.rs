@@ -120,7 +120,8 @@ fn generated_bytes(n: &Normalized) -> usize {
     match n.alg {
         c::Alg::Hmac => num("length").map_or(128, |l| l.div_ceil(8)),
         a if is_rsa(a) => num("modulusLength").map_or(0, |l| l.div_ceil(8) * 6),
-        _ => 256,
+        // Un par EC u OKP (P-521: escalar y dos coordenadas de 66 bytes, y la publica) y su estado.
+        _ => 1024,
     }
 }
 
@@ -288,6 +289,10 @@ fn key_data(cx: &Cx, rt: &mut Runtime, f: Format, v: Value) -> R<KeyData> {
                 j.oth = true;
             }
             n => {
+                // Un miembro de texto que ya pasa del tope no se copia.
+                if m.is_string() && get(cx, rt, m, "length").ok().and_then(|l| l.as_number()).is_some_and(|l| l > c::MAX_KEY_DATA as f64) {
+                    return Err(Fail::C(c::Error::Data("The key data is too large")));
+                }
                 let s = to_str(cx, rt, m)?;
                 if let Some(f) = j.field_mut(n) {
                     *f = Some(s);
@@ -441,7 +446,13 @@ fn import_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let n = normalize(cx, rt, call.arg(2), Op::ImportKey)?;
         let data = match jwk {
             Some(j) => j,
-            None => KeyData::Bytes(bytes(rt, call.arg(1))?),
+            None => {
+                // Lo que pasa del tope no llega a copiarse ni a la cola.
+                if rt.buffer_bytes(call.arg(1)).map_or(0, <[u8]>::len) > c::MAX_KEY_DATA {
+                    return Err(Fail::C(c::Error::Data("The key data is too large")));
+                }
+                KeyData::Bytes(bytes(rt, call.arg(1))?)
+            }
         };
         let held = match &data {
             KeyData::Bytes(b) => b.len(),
