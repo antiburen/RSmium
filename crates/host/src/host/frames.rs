@@ -132,11 +132,6 @@ fn inside(r: &Rect, x: i32, y: i32) -> bool {
     x >= r.x && y >= r.y && x < r.x.saturating_add(r.width) && y < r.y.saturating_add(r.height)
 }
 
-/// Cabeceras con las que un documento sin red recibe la politica que hereda.
-fn csp_headers(csp: &[String]) -> Vec<(String, String)> {
-    csp.iter().filter(|c| c.len() <= limits::MAX_HEADER_VALUE).map(|c| ("content-security-policy".to_string(), c.clone())).collect()
-}
-
 /// Copia `src` (BGRA premultiplicado) sobre `dst` en `at`, dentro de `clip` y fuera de `holes`.
 #[allow(clippy::too_many_arguments)]
 fn blit(dst: &mut [u8], dw: u32, dh: u32, src: &rsm_gfx::Image, at: (i32, i32), clip: rsm_gfx::IRect, holes: &[rsm_gfx::IRect]) {
@@ -536,7 +531,7 @@ impl Processes {
                     status: 200,
                     status_text: "OK".into(),
                     content_type: "text/html; charset=utf-8".into(),
-                    headers: csp_headers(&csp),
+                    headers: crate::csp::inherited_headers(&csp),
                     kind: rsm_protocol::ResponseKind::Basic,
                     redirected: false,
                 };
@@ -747,7 +742,7 @@ impl Processes {
                 // Los documentos `data:` van en el proceso de quien los escribio, con su politica.
                 let inherits = url.scheme() == "data";
                 if inherits {
-                    doc_head.headers.extend(csp_headers(&parent_csp));
+                    doc_head.headers.extend(crate::csp::inherited_headers(&parent_csp));
                     doc_head.headers.truncate(limits::MAX_HEADERS);
                     csp = parent_csp;
                 }

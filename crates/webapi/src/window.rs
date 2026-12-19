@@ -281,11 +281,11 @@ impl Window {
     }
     /// Anade una politica CSP (por ejemplo, de un `<meta http-equiv>`).
     pub fn add_csp(&mut self, header: &str) {
-        self.cx.page.borrow_mut().scripts.policies.push(crate::csp::Policy::parse(header));
+        self.cx.page.borrow_mut().scripts.policies.extend(crate::csp::Policy::parse_list(header));
     }
     /// Politica `Content-Security-Policy-Report-Only` del documento: avisa y no bloquea.
     pub fn add_csp_report_only(&mut self, header: &str) {
-        self.cx.page.borrow_mut().scripts.policies.push(crate::csp::Policy::parse_report_only(header));
+        self.cx.page.borrow_mut().scripts.policies.extend(crate::csp::Policy::parse_report_only_list(header));
     }
     /// Aviso de algo que el integrador nego (o, con `report_only`, negaria) por la CSP: consola
     /// y `securitypolicyviolation`. `original`: el texto de la politica.

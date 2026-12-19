@@ -217,36 +217,6 @@ pub fn error_code(e: &NetError) -> p::NetErrorCode {
     }
 }
 
-/// Directiva de las cabeceras CSP que el navegador aplica por su cuenta a una peticion de una
-/// pagina, segun su destino. Los scripts no: una politica con nonces o `'strict-dynamic'` admite
-/// URL que el navegador no puede juzgar (sus listas las manda el renderer cuando valen).
-pub(super) fn header_directive(d: p::Destination) -> Option<&'static [&'static str]> {
-    match d {
-        p::Destination::Empty => Some(&["connect-src", "default-src"]),
-        _ => None,
-    }
-}
-
-/// Listas de la CSP de una peticion: las de las cabeceras que conoce el navegador (segun su
-/// destino) mas las que manda el renderer.
-pub(super) fn csp_lists(headers: &[String], dest: p::Destination, from_renderer: Vec<Vec<String>>) -> Vec<Vec<String>> {
-    let mut lists = header_directive(dest).map(|n| super::embed::source_lists(headers, n)).unwrap_or_default();
-    lists.extend(from_renderer);
-    lists
-}
-
-/// Comprobacion de las redirecciones de una peticion con `connect-src` (las listas de sus
-/// cabeceras y las del renderer). Al negar deja en `blocked` solo el origen del destino.
-pub fn csp_redirect_check(lists: Vec<Vec<String>>, own: Url, blocked: Arc<std::sync::Mutex<Option<String>>>) -> rsm_net::RedirectCheck {
-    rsm_net::RedirectCheck(Arc::new(move |u: &Url| {
-        let ok = rsm_webapi::csp_redirect_allowed(&lists, u, &own);
-        if !ok && let Ok(mut b) = blocked.lock() {
-            *b = Some(u.origin().serialize());
-        }
-        ok
-    }))
-}
-
 /// Envia con reintentos si la cola del renderer esta llena (el renderer no lee: se corta).
 pub(super) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
     let bytes = m.encode();
@@ -308,31 +278,6 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// El navegador compara la CSP como el renderer (CSP3): `'self'` admite la subida de http a
-    /// https del mismo servidor, y `*` y `https://*` lo mismo que en el renderer. Las cabeceras
-    /// solo cuentan para el destino que les toca, y las listas del renderer siempre se suman.
-    #[test]
-    fn csp_lists_match_like_the_renderer() {
-        let own = Url::parse("http://a.test/p").unwrap();
-        let u = |s: &str| Url::parse(s).unwrap();
-        let headers = vec!["connect-src 'self'".to_string()];
-        let lists = csp_lists(&headers, p::Destination::Empty, Vec::new());
-        assert!(rsm_webapi::csp_redirect_allowed(&lists, &u("https://a.test/otra"), &own), "subida a https del mismo servidor");
-        assert!(rsm_webapi::csp_redirect_allowed(&lists, &u("http://a.test/x"), &own));
-        assert!(!rsm_webapi::csp_redirect_allowed(&lists, &u("https://b.test/"), &own));
-        let star = vec![vec!["*".to_string()]];
-        assert!(rsm_webapi::csp_redirect_allowed(&star, &u("https://b.test/"), &own));
-        let https_any = vec![vec!["https://*".to_string()]];
-        assert!(rsm_webapi::csp_redirect_allowed(&https_any, &u("https://b.c.test/"), &own));
-        assert!(!rsm_webapi::csp_redirect_allowed(&https_any, &u("http://b.test/"), &own));
-        // Una imagen no se juzga con `connect-src` de las cabeceras (aun); lo del renderer, si.
-        assert!(csp_lists(&headers, p::Destination::Image, Vec::new()).is_empty());
-        let r = vec![vec!["https://ok.test".to_string()]];
-        assert_eq!(csp_lists(&headers, p::Destination::Script, r.clone()), r);
-        // Una lista vacia lo niega todo (mas politicas de las que caben en el mensaje).
-        assert!(!rsm_webapi::csp_redirect_allowed(&[Vec::new()], &u("http://a.test/x"), &own));
-    }
 
     fn doc() -> DocContext {
         let url = Url::parse("https://a.example/pagina").unwrap();

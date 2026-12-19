@@ -86,6 +86,14 @@ pub(crate) fn check_redirect(cx: &Cx, url: &Url, requested: &str) -> bool {
 /// Aviso de una redireccion que el integrador no siguio por `connect-src`. `blocked` llega del
 /// navegador y solo puede ser un origen: si trae mas (camino, consulta), se queda en su origen.
 pub(crate) fn report_redirect_blocked(cx: &Cx, blocked: &str) {
+    report_blocked_as(cx, blocked, "connect-src", CONNECT);
+}
+
+/// `script-src` de un script externo, para los avisos de sus redirecciones negadas.
+pub(crate) const SCRIPT: &[&str] = &["script-src-elem", "script-src", "default-src"];
+
+/// Como [`report_redirect_blocked`] con otra directiva (`names`, la efectiva y sus respaldos).
+pub(crate) fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str, names: &[&str]) {
     let origin = match Url::parse(blocked) {
         Ok(u) if matches!(u.scheme(), "http" | "https" | "ws" | "wss") => u.origin().serialize(),
         _ => return,
@@ -96,8 +104,8 @@ pub(crate) fn report_redirect_blocked(cx: &Cx, blocked: &str) {
     // o, sin camino que comparar, la primera que restringe.
     let policies = cx.page.borrow().scripts.policies.clone();
     let enforcing = || policies.iter().filter(|p| p.disposition() == Disposition::Enforce);
-    let p = enforcing().find(|p| !p.allows_connect(&url, &doc)).or_else(|| enforcing().find(|p| p.effective(CONNECT).is_some()));
-    report(cx, "connect-src", origin, &p.cloned().unwrap_or_default());
+    let p = enforcing().find(|p| !p.allows(names, &url, &doc)).or_else(|| enforcing().find(|p| p.effective(names).is_some()));
+    report(cx, directive, origin, &p.cloned().unwrap_or_default());
 }
 
 /// Aviso de lo que niega una politica: en la consola y, en una tarea, el evento

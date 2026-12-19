@@ -93,7 +93,7 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                 }
                 // Documento con su CSP en la cabecera, que el navegador conoce.
                 let csp = match path.as_str() {
-                    "/csp" => "Content-Security-Policy: connect-src 'self'\r\n",
+                    "/csp" => "Content-Security-Policy: connect-src 'self'; img-src 'self'\r\n",
                     "/csp-ro" => "Content-Security-Policy-Report-Only: connect-src 'self'\r\n",
                     _ => "",
                 };
@@ -513,8 +513,9 @@ fn hostile_main() -> ! {
             // Sin listas del renderer: rige la cabecera del documento, que el navegador conoce.
             send(&mk(3, doc, "sin-listas", false, Vec::new()));
             let mut direct = fetch(page, doc, 4, &format!("{target}/directa"), vec![]);
+            // Un renderer que miente: sin listas y como imagen. Rige `img-src` de la cabecera.
             if let ToBrowser::Fetch { mode, destination, .. } = &mut direct {
-                *destination = Destination::Empty;
+                *destination = Destination::Image;
                 *mode = RequestMode::NoCors;
             }
             send(&direct);

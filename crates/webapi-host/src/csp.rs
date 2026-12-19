@@ -36,6 +36,15 @@ impl Policy {
     pub fn parse_report_only(header: &str) -> Policy {
         Policy { disposition: Disposition::Report, ..Policy::parse(header) }
     }
+    /// Una cabecera (o `<meta>`) puede traer varias politicas separadas por comas: cada una
+    /// restringe por su cuenta. Las vacias no cuentan.
+    pub fn parse_list(header: &str) -> Vec<Policy> {
+        header.split(',').filter(|p| !p.trim().is_empty()).map(Policy::parse).collect()
+    }
+    /// Como [`Policy::parse_list`], de solo aviso.
+    pub fn parse_report_only_list(header: &str) -> Vec<Policy> {
+        header.split(',').filter(|p| !p.trim().is_empty()).map(Policy::parse_report_only).collect()
+    }
     pub fn disposition(&self) -> Disposition {
         self.disposition
     }
@@ -217,7 +226,10 @@ fn source_matches_with(src: &str, url: &Url, doc: &Url, paths: bool) -> bool {
     if s == "'self'" {
         let o = url.origin();
         let d = doc.origin();
-        return o.same_origin(&d) || (d.scheme() == Some("http") && url.scheme() == "https" && url.host_str() == doc.host_str());
+        // CSP3: tambien la subida de http a https del mismo servidor, con el mismo puerto o los
+        // dos por defecto (80 y 443).
+        let ports = url.port() == doc.port() || (url.port().is_none_or(|p| p == 443) && doc.port().is_none_or(|p| p == 80));
+        return o.same_origin(&d) || (d.scheme() == Some("http") && url.scheme() == "https" && url.host_str() == doc.host_str() && ports);
     }
     if s.starts_with('\'') {
         return false;
@@ -251,9 +263,9 @@ fn source_matches_with(src: &str, url: &Url, doc: &Url, paths: bool) -> bool {
         _ => (hostport, None),
     };
     let uh = url.host_str().unwrap_or("").to_ascii_lowercase();
-    // `*` como servidor (`https://*`, `*:8080`): cualquiera.
+    // `*` como servidor (`https://*`, `*:8080`): cualquiera que tenga servidor.
     let host_ok = if host == "*" {
-        true
+        url.host_str().is_some_and(|h| !h.is_empty())
     } else if let Some(suffix) = host.strip_prefix("*.") {
         uh.ends_with(&format!(".{suffix}"))
     } else {
@@ -305,4 +317,28 @@ fn base64(data: &[u8]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `*` como servidor solo casa URL que tienen servidor.
+    #[test]
+    fn host_wildcard_needs_a_host() {
+        let doc = Url::parse("data:text/html,x").unwrap();
+        let blob = Url::parse("data:text/plain,y").unwrap();
+        assert!(!source_matches("*:*", &blob, &doc));
+        let web = Url::parse("https://a.test/").unwrap();
+        assert!(source_matches("https://*", &Url::parse("https://b.test/").unwrap(), &web));
+    }
+
+    /// Una cabecera con varias politicas separadas por comas: cada una cuenta.
+    #[test]
+    fn comma_separated_policies() {
+        let ps = Policy::parse_list("connect-src 'self', script-src 'none'");
+        assert_eq!(ps.len(), 2);
+        assert!(!ps[1].allows_eval());
+        assert_eq!(Policy::parse_report_only_list("img-src *,").len(), 1);
+    }
 }

@@ -726,6 +726,13 @@ fn essence(content_type: &str) -> String {
 }
 
 /// Cabecera de una respuesta: devuelve si era de un modulo.
+/// Si `id` es la descarga de un modulo: si es JSON.
+pub(crate) fn transfer_is_json(cx: &Cx, id: RequestId) -> Option<bool> {
+    let p = cx.page.borrow();
+    let t = p.scripts.modules.transfers.get(&id)?;
+    p.scripts.modules.entries.get(t.entry).map(|e| e.json)
+}
+
 #[doc(hidden)] // interno de rsm-webapi
 pub fn fetch_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool {
     let mut p = cx.page.borrow_mut();

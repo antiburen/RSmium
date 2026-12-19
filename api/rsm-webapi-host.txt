@@ -24,7 +24,9 @@ Policy:: fn connect_list(&self) -> Option<&[String]>
 Policy:: fn disposition(&self) -> Disposition
 Policy:: fn effective(&self, names: &[&str]) -> Option<&[String]>
 Policy:: fn parse(header: &str) -> Policy
+Policy:: fn parse_list(header: &str) -> Vec<Policy>
 Policy:: fn parse_report_only(header: &str) -> Policy
+Policy:: fn parse_report_only_list(header: &str) -> Vec<Policy>
 Policy:: fn script_url_list(&self, nonce: &str) -> Option<&[String]>
 Policy:: fn text(&self) -> &str
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl

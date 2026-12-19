@@ -902,7 +902,7 @@ impl Processes {
         self.ports.forget(page);
         self.idb.gone(|c| c.page == page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
-        self.set_csp(page, head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect());
+        self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
             c.cancel();
@@ -1311,8 +1311,8 @@ impl Processes {
         let Some((ctx, access, csp)) = p.retired.as_mut().and_then(|r| r.keepalive(host_id, doc, size)) else { return };
         // CSP `connect-src` del documento retirado (sus cabeceras) mas las que manda el renderer.
         let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
-        let lists = broker::csp_lists(csp, destination, csp_src);
-        if Url::parse(&url).is_ok_and(|u| !rsm_webapi::csp_redirect_allowed(&lists, &u, &own)) {
+        let lists = crate::csp::lists(csp, destination, csp_src);
+        if Url::parse(&url).is_ok_and(|u| !crate::csp::allowed(&lists, &u, &own)) {
             return;
         }
         let Ok(mut req) =
@@ -1325,7 +1325,7 @@ impl Processes {
         }
         req.timeout = Some(keepalive::TIMEOUT);
         if !lists.is_empty() {
-            req.redirect_check = Some(broker::csp_redirect_check(lists, own, Arc::new(Mutex::new(None))));
+            req.redirect_check = Some(crate::csp::redirect_check(lists, own, Arc::new(Mutex::new(None))));
         }
         let fetch = p.net.client.fetch(req);
         let id = self.keepalive.start(host_id, incognito, size, fetch.canceller());
@@ -1664,10 +1664,8 @@ impl Processes {
                 // CSP: las listas de sus cabeceras, que el navegador conoce, mas las que manda el
                 // renderer (las de `<meta>`). Todas solo restringen.
                 let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
-                let lists = broker::csp_lists(&p.tree.csp, destination, csp_src);
-                if !lists.is_empty()
-                    && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !rsm_webapi::csp_redirect_allowed(&lists, &u, &own))
-                {
+                let lists = crate::csp::lists(&p.tree.csp, destination, csp_src);
+                if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::csp::allowed(&lists, &u, &own)) {
                     let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked) });
                     return;
                 }
@@ -1702,7 +1700,7 @@ impl Processes {
                 }
                 let csp = (!lists.is_empty()).then(|| Arc::new(Mutex::new(None)));
                 if let Some(c) = &csp {
-                    req.redirect_check = Some(broker::csp_redirect_check(lists, own, c.clone()));
+                    req.redirect_check = Some(crate::csp::redirect_check(lists, own, c.clone()));
                 }
                 let fetch = p.net.client.fetch(req);
                 p.fetches.insert(request, fetch.canceller());
@@ -1737,18 +1735,22 @@ impl Processes {
                     MediaCors::Anonymous => (RequestMode::Cors, Credentials::SameOrigin),
                     MediaCors::UseCredentials => (RequestMode::Cors, Credentials::Include),
                 };
-                let req = broker::build_request(
-                    ctx,
-                    &url,
-                    "GET",
-                    &[],
-                    None,
-                    Destination::Media,
-                    mode,
-                    credentials,
-                    CacheMode::Default,
-                    RedirectMode::Follow,
-                    ReferrerPolicy::Default,
+                let req = crate::csp::media(
+                    broker::build_request(
+                        ctx,
+                        &url,
+                        "GET",
+                        &[],
+                        None,
+                        Destination::Media,
+                        mode,
+                        credentials,
+                        CacheMode::Default,
+                        RedirectMode::Follow,
+                        ReferrerPolicy::Default,
+                    ),
+                    &p.tree.csp,
+                    ctx.network_url().unwrap_or_else(|| ctx.url.clone()),
                 );
                 match req {
                     Ok(r) => {

@@ -10,6 +10,7 @@ use rsm_mediaproc::media;
 use rsm_profile::storage;
 use rsm_strings as strings;
 
+mod csp;
 pub mod host;
 pub mod idb;
 pub mod inbox;

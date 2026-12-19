@@ -254,3 +254,29 @@ fn too_many_policies_deny_instead_of_dropping() {
     let lists = sh.fetches.borrow()[0].1.csp_src.clone();
     assert_eq!(lists, vec![Vec::<String>::new()]);
 }
+
+/// Una cabecera con varias politicas separadas por comas: la segunda tambien rige.
+#[test]
+fn comma_separated_policies_all_apply() {
+    let (mut w, _) = page("connect-src 'self', script-src 'none'");
+    js(&mut w, "setTimeout('log.push(\"ejecutada\")', 0)");
+    w.run_tasks(10);
+    let log = js(&mut w, "log.join('|')");
+    assert!(!log.contains("ejecutada") && log.contains("csp:script-src:script-src:eval:true:enforce"), "{log}");
+}
+
+/// Un script que el integrador no deja seguir por la CSP en una redireccion tambien se avisa,
+/// con su directiva; su error llega con el fin de la peticion.
+#[test]
+fn blocked_script_redirects_are_reported() {
+    let (mut w, sh) = page("script-src 'self' https://ok.test 'unsafe-inline'");
+    js(&mut w, "const s = document.createElement('script'); s.src = 'https://ok.test/s.js'; s.onerror = () => log.push('error'); document.body.append(s)");
+    let (id, lists) = sh.fetches.borrow().iter().map(|f| (f.0, f.1.csp_src.clone())).next().unwrap();
+    // El script lleva su `script-src` para los saltos.
+    assert_eq!(lists, vec![vec!["'self'".to_string(), "https://ok.test".to_string(), "'unsafe-inline'".to_string()]]);
+    w.fetch_blocked(id, "https://evil.test/x.js");
+    w.fetch_finished(id, false);
+    w.run_tasks(10);
+    let log = js(&mut w, "log.join('|')");
+    assert!(log.contains("csp:script-src-elem:script-src-elem:https://evil.test:true:enforce") && log.contains("error"), "{log}");
+}

@@ -995,6 +995,15 @@ pub fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Re
         return Ok(());
     }
     if !cx.page.borrow().net.inflight.contains_key(&id) {
+        // Un script (o un modulo) de la pagina: se avisa con su directiva; su error llega con el
+        // fin de la peticion, que sigue.
+        let script = cx.page.borrow().scripts.fetches.contains_key(&id);
+        match crate::modules::transfer_is_json(cx, id) {
+            Some(true) => crate::csp::report_redirect_blocked(cx, blocked),
+            Some(false) => crate::csp::report_blocked_as(cx, blocked, "script-src-elem", crate::csp::SCRIPT),
+            None if script => crate::csp::report_blocked_as(cx, blocked, "script-src-elem", crate::csp::SCRIPT),
+            None => {}
+        }
         return Ok(());
     }
     crate::csp::report_redirect_blocked(cx, blocked);

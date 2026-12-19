@@ -840,8 +840,11 @@ impl Doc {
         let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
         let csp_report_only: Vec<String> =
             head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy-report-only")).map(|h| h.1.clone()).collect();
-        let csp_policies =
-            csp.iter().map(|h| rsm_webapi::CspPolicy::parse(h)).chain(csp_report_only.iter().map(|h| rsm_webapi::CspPolicy::parse_report_only(h))).collect();
+        let csp_policies = csp
+            .iter()
+            .flat_map(|h| rsm_webapi::CspPolicy::parse_list(h))
+            .chain(csp_report_only.iter().flat_map(|h| rsm_webapi::CspPolicy::parse_report_only_list(h)))
+            .collect();
         let window = script.as_ref().and_then(|o| {
             let content_type = if mime.is_empty() { "text/html" } else { &mime };
             Script::new(
@@ -1202,7 +1205,7 @@ impl Doc {
                     let head = doc.ancestors(n).any(|a| doc.element(a).is_some_and(|e| e.is_html("head")));
                     if head && !scripted {
                         // Tambien sin scripts: la CSP rige lo que pide el motor.
-                        self.csp_policies.push(rsm_webapi::CspPolicy::parse(&content));
+                        self.csp_policies.extend(rsm_webapi::CspPolicy::parse_list(&content));
                         self.js(move |w| w.add_csp(&content));
                     }
                 } else if e.attr("name").is_some_and(|h| trim(h).eq_ignore_ascii_case("referrer")) {

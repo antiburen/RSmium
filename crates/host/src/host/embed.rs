@@ -96,22 +96,6 @@ fn source_matches(source: &str, url: &Url, own: &Url) -> bool {
     }
 }
 
-/// Fuentes de la primera directiva de `names` que declara cada politica de las cabeceras
-/// `Content-Security-Policy` de un documento (p. ej. `connect-src` con `default-src` de
-/// respaldo). Las que no la declaran no restringen. Se comparan con
-/// [`rsm_webapi::csp_redirect_allowed`], la misma comparacion que el renderer.
-pub fn source_lists(policies: &[String], names: &[&str]) -> Vec<Vec<String>> {
-    let mut out = Vec::new();
-    for header in policies {
-        for policy in header.split(',') {
-            if let Some(list) = names.iter().find_map(|d| directive(policy, d)) {
-                out.push(list.into_iter().map(str::to_string).collect());
-            }
-        }
-    }
-    out
-}
-
 /// URL con la que se compara un ancestro: solo importan su esquema, servidor y puerto.
 fn origin_url(o: &Origin) -> Option<Url> {
     if o.is_opaque() { None } else { Url::parse(&o.serialize()).ok() }
