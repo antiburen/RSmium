@@ -59,6 +59,18 @@ impl Default for Viewport {
     }
 }
 
+/// Pantalla y ventana del navegador que contiene la pagina, en pixeles fisicos y coordenadas de
+/// pantalla. Es la misma para todos los marcos de una pestana.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScreenInfo {
+    /// Monitor de la ventana.
+    pub screen: Rect,
+    /// Su area de trabajo (sin la barra de tareas).
+    pub avail: Rect,
+    /// La ventana entera, con la interfaz del navegador.
+    pub window: Rect,
+}
+
 /// Geometria de un elemento de SVG en sus unidades de usuario.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SvgGeometry {
@@ -449,6 +461,11 @@ pub trait Host {
     // ---- geometria y desplazamiento ----
     fn viewport(&mut self) -> Viewport {
         Viewport::default()
+    }
+    /// Pantalla y ventana reales (`screen`, `outerWidth`, `screenX`...). Sin ella, la pagina ve
+    /// una pantalla y una ventana del tamano del viewport.
+    fn screen_info(&mut self) -> Option<ScreenInfo> {
+        None
     }
     /// Rectangulos de borde de las cajas del elemento, relativos al viewport.
     /// Vacio si no tiene caja.

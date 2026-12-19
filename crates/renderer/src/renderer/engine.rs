@@ -221,6 +221,9 @@ pub struct FrameContext {
 #[allow(unused_variables)]
 pub trait PageEngine {
     /// Empieza un documento. Le seguiran `document_data` y `document_end`.
+    /// Retira el documento actual antes de empezar otro: se llama con `host` aun en nombre del
+    /// documento que se va.
+    fn unload_document(&mut self, host: &mut dyn EngineHost) {}
     fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool);
     fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8]);
     fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>);
@@ -231,6 +234,8 @@ pub trait PageEngine {
     fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice) {}
     fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32);
     fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32) {}
+    /// Pantalla y ventana del navegador (ver `ToRenderer::Screen`).
+    fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {}
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {}
     fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: ColorScheme) {}
     fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent) {}

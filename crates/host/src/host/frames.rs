@@ -105,6 +105,8 @@ pub(super) struct Node {
     dialog: Option<PageId>,
     /// El usuario silencio la pestana.
     muted: bool,
+    /// Pantalla, area de trabajo y ventana de la pestana (ver `ToRenderer::Screen`).
+    screen: Option<(Rect, Rect, Rect)>,
     // --- En cualquier pagina ---
     /// Esta sonando.
     audible: bool,
@@ -648,6 +650,9 @@ impl Processes {
                 if self.pages.get(&top).is_some_and(|t| t.tree.muted) {
                     self.media.set_page_muted(page, true);
                 }
+                if let Some((screen, avail, window)) = self.pages.get(&top).and_then(|t| t.tree.screen) {
+                    self.send_page(page, ToRenderer::Screen { page, screen, avail, window });
+                }
                 self.layout_children(parent);
                 page
             }
@@ -915,6 +920,19 @@ impl Processes {
         self.media.set_page_muted(top, muted);
         for p in self.frames.values().filter(|f| f.top == top).filter_map(|f| f.page) {
             self.media.set_page_muted(p, muted);
+        }
+    }
+
+    /// Pantalla, area de trabajo y ventana de una pestana, en pixeles fisicos de pantalla: van a
+    /// su pagina y a todos sus marcos, presentes y futuros, para que todos vean las mismas. Solo
+    /// se envian si cambian.
+    pub fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect) {
+        let now = Some((screen, avail, window));
+        let Some(t) = self.pages.get_mut(&top).filter(|t| t.tree.screen != now) else { return };
+        t.tree.screen = now;
+        let frames: Vec<PageId> = self.frames.values().filter(|f| f.top == top).filter_map(|f| f.page).collect();
+        for page in std::iter::once(top).chain(frames) {
+            self.send_page(page, ToRenderer::Screen { page, screen, avail, window });
         }
     }
 

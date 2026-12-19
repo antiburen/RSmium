@@ -25,5 +25,9 @@ aplica las variantes `?1-1000` (`pbkdf2`, `hkdf`) y los workers del arnes agotan
 ## No soportado
 - `generateKey` de RSA con exponente distinto de 65537 (CNG no genera otros) y modulos que no son multiplo de 64 bits entre
   512 y 16384: `OperationError`. Importar claves con otros exponentes si funciona.
+- `CryptoKey` de otro realm (un marco en blanco del mismo runtime) como argumento o al clonarla: hoy `TypeError` y
+  `DataCloneError`. WebIDL acepta cualquier objeto que implemente la interfaz sea cual sea su realm y Chrome acepta las claves
+  de un iframe del mismo origen; se hara, con revision, cuando un sitio lo necesite. Como `this`, en cambio, una clave o un
+  `SubtleCrypto` de otro realm se atienden con la ventana duena del objeto, como en el resto de interfaces.
 - Las operaciones son sincronas: se resuelven en la misma tarea y una generacion RSA grande bloquea la pagina mientras dura.
 - Algoritmos modernos (ML-KEM, ML-DSA, AES-OCB, ChaCha20-Poly1305, SHA-3, Argon2, KMAC), Ed448 y X448, y `SubtleCrypto.supports`.

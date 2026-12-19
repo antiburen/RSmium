@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use rsm_webapi::{FetchRequest, RequestId, ResponseHead};
+use rsm_webapi::{FetchRequest, RequestId, ResponseHead, WindowOptions};
 
 #[test]
 fn blank_frames_are_reachable_synchronously() {
@@ -166,7 +166,14 @@ fn nested_blank_frames_and_limits() {
 
 #[test]
 fn many_blank_frames_free_their_memory() {
-    let (mut w, _) = window();
+    // Lo que se comprueba es la memoria, no el tiempo: la tarea que crea los 20 marcos tarda
+    // menos de medio segundo a solas, pero con la maquina cargada pasaba de los 10 s del
+    // presupuesto por omision. Con uno holgado la prueba no depende de la carga; un cuelgue de
+    // verdad lo sigue cortando el presupuesto o el limite del corredor.
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><html><head><title>prueba</title></head><body></body></html>",
+        WindowOptions { url: "https://example.test/dir/page.html".into(), task_time_limit: std::time::Duration::from_secs(600), ..Default::default() },
+    );
     w.collect_garbage();
     let base = w.js_heap_bytes();
     js(

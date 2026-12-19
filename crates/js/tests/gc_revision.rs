@@ -360,3 +360,27 @@ fn api_alloc_suelta_valor_reciente() {
     let m = rt.get_property(a, "marca").unwrap();
     assert_eq!(m.as_number(), Some(42.0));
 }
+
+/// Lo que devuelve `host_slot` sigue valido sin codigo por medio aunque el objeto que lo guardaba
+/// deje de ser alcanzable, como lo de `get_property`.
+#[test]
+fn host_slot_conserva_lo_devuelto() {
+    let mut rt = small_rt();
+    let k = rt.new_host_slot_key();
+    let k = rt.root(k);
+    let o = rt.eval("var holder = { o: {} }; holder.o", "a.js").unwrap();
+    let a = rt.array(&[rsm_js::Value::from(7.0)]).unwrap();
+    assert!(rt.set_host_slot(o, k.get(&rt), a));
+    // Ejecutar codigo suelta los temporales anteriores: `o` y `a` viven solo por `holder`.
+    let holder = rt.eval("let g = []; for (let i = 0; i < 1e5; i++) g.push({ a: [1, 2, 3, 4] }); g = null; holder", "a.js").unwrap();
+    let v = rt.host_slot(o, k.get(&rt));
+    rt.set_property(holder, "o", rsm_js::Value::NULL).unwrap();
+    // Una reserva sin sitio recolecta (y falla: no cabe ni tras recolectar).
+    let g0 = rt.gc_count();
+    let _ = rt.string(&"z".repeat(48 << 20));
+    assert!(rt.gc_count() > g0);
+    for i in 0..2000 {
+        let _ = rt.array(&[rsm_js::Value::from(i as f64)]);
+    }
+    assert_eq!(rt.get_index(v, 0).unwrap().as_number(), Some(7.0));
+}

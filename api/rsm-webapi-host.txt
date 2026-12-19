@@ -263,6 +263,7 @@ host: Host: fn reload(&mut self)
 host: Host: fn request_animation_frame(&mut self)
 host: Host: fn request_storage_access(&mut self, id: u32) -> Option<bool>
 host: Host: fn resource_element_changed(&mut self, doc: &Document, node: NodeId)
+host: Host: fn screen_info(&mut self) -> Option<ScreenInfo>
 host: Host: fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&ScriptAnimation>)
 host: Host: fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior)
 host: Host: fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics
@@ -365,6 +366,9 @@ host: ResponseHead.response_type: String
 host: ResponseHead.status: u16
 host: ResponseHead.status_text: String
 host: ResponseHead.url: String
+host: ScreenInfo.avail: Rect
+host: ScreenInfo.screen: Rect
+host: ScreenInfo.window: Rect
 host: ScriptAnimation.current_time: f32
 host: ScriptAnimation.delay: f32
 host: ScriptAnimation.direction: rsm_css::values::AnimationDirection
@@ -453,6 +457,7 @@ host: struct NavigationRequest
 host: struct OffsetBox
 host: struct Rect
 host: struct ResponseHead
+host: struct ScreenInfo
 host: struct ScriptAnimation
 host: struct ScrollMetrics
 host: struct SheetInfo

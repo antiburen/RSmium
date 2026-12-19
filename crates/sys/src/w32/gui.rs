@@ -288,6 +288,7 @@ dll_api! { pub struct Gdi32 from "gdi32.dll" {
 dll_api! { pub struct Dwm from "dwmapi.dll" {
     fn DwmExtendFrameIntoClientArea(h: HWND, m: *const MARGINS) -> HRESULT;
     fn DwmSetWindowAttribute(h: HWND, attr: u32, v: *const c_void, size: u32) -> HRESULT;
+    fn DwmGetWindowAttribute(h: HWND, attr: u32, v: *mut c_void, size: u32) -> HRESULT;
     fn DwmFlush() -> HRESULT;
 }}
 
