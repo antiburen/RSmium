@@ -146,6 +146,10 @@ ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
+embed: fn connect_allowed(lists: &[Vec<String>], url: &Url, own: &Url) -> bool
+embed: fn connect_lists(policies: &[String]) -> Vec<Vec<String>>
+embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
+embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 host: GoneReason::Crashed(Option<u32>)
 host: GoneReason::Killed(String)
 host: GoneReason::LaunchFailed(String)
@@ -224,6 +228,7 @@ host: struct PageOptions
 host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
+host: use crate::embed
 host::broker: DocContext.address_space: rsm_net::AddressSpace
 host::broker: DocContext.origin: Origin
 host::broker: DocContext.top_site: Site
@@ -242,10 +247,6 @@ host::broker: fn opaque_content_class(content_type: &str) -> String
 host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>)
 host::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 host::broker: struct DocContext
-host::embed: fn connect_allowed(lists: &[Vec<String>], url: &Url, own: &Url) -> bool
-host::embed: fn connect_lists(policies: &[String]) -> Vec<Vec<String>>
-host::embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
-host::embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 host::fonts: FontShare.db: Arc<FontDb>
 host::fonts: FontShare.index: Arc<Vec<u8>>, pub files: u32,
 host::fonts: FontShare.source: Arc<DirSource>
@@ -355,9 +356,9 @@ impl SiteKey
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
+mod embed
 mod host
 mod host::broker
-mod host::embed
 mod host::fonts
 mod host::gpu
 mod host::media
