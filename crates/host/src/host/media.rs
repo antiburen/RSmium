@@ -21,7 +21,7 @@ use rsm_net::{Client, Request};
 use rsm_protocol::VideoRect;
 use rsm_protocol::gpu::{FromGpu, ToGpu};
 use rsm_protocol::media::{FromMedia, ToMedia};
-use rsm_protocol::{MediaCommand, MediaEvent, PageId, PlayerId, ToRenderer};
+use rsm_protocol::{DocumentId, MediaCommand, MediaEvent, PageId, PlayerId, ToRenderer};
 use rsm_sys::ipc::{AsyncChannel, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, MediaProfile, SandboxedProcess};
 use std::collections::HashMap;
@@ -102,6 +102,8 @@ pub(super) struct Want {
 pub(super) struct Player {
     pub key: u32,
     pub page: PageId,
+    /// Documento que lo abrio: sus eventos solo valen para el.
+    doc: DocumentId,
     id: PlayerId,
     pub host: u32,
     pub renderer: Arc<SandboxedProcess>,
@@ -158,8 +160,10 @@ pub(super) struct Early {
 
 impl Player {
     pub fn tell(&self, event: MediaEvent) {
+        // Lleva el documento que abrio el reproductor: el renderer descarta lo que llegue tarde
+        // de uno anterior. (`closed` no sirve aqui: un reproductor parado aun avisa de su error.)
         if event.is_valid() {
-            let _ = self.chan.send(ToRenderer::MediaEvent { page: self.page, player: self.id, event }.encode());
+            let _ = self.chan.send(ToRenderer::MediaEvent { page: self.page, doc: self.doc, player: self.id, event }.encode());
         }
     }
 
@@ -798,7 +802,7 @@ impl MediaHub {
     pub fn open(
         &self,
         host: u32,
-        page: PageId,
+        (page, doc): (PageId, DocumentId),
         id: PlayerId,
         renderer: Arc<SandboxedProcess>,
         chan: Arc<AsyncChannel>,
@@ -812,6 +816,7 @@ impl MediaHub {
         let p = Arc::new(Player {
             key,
             page,
+            doc,
             id,
             host,
             renderer,
@@ -859,13 +864,14 @@ impl MediaHub {
     }
 
     /// Abre un reproductor alimentado por un `MediaSource` de la pagina.
-    pub fn open_mse(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool) {
+    pub fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool) {
         let inner = &self.inner;
         let key = inner.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
         let p = Arc::new(Player {
             key,
             page,
+            doc,
             id,
             host,
             renderer,

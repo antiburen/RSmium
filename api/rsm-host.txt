@@ -64,8 +64,8 @@ MediaHub:: fn kill_processes(&self)
 MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
 MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
 MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
-MediaHub:: fn open(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, gpu_ok: bool)
-MediaHub:: fn open_mse(&self, host: u32, page: PageId, id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool)
+MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, gpu_ok: bool)
+MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool)
 MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
 MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)

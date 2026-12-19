@@ -654,7 +654,7 @@ impl Process {
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
-            T::MediaEvent { player, event, .. } => e.media_event(h, player, event),
+            T::MediaEvent { doc, player, event, .. } => media_event(e.as_mut(), h, doc, player, event),
             T::WsOpened { doc, socket, protocol, extensions, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Opened { protocol, extensions }),
             T::WsMessage { doc, socket, binary, data, .. } if doc == h.doc => {
                 let n = if binary { WsNotice::Binary(data.0) } else { WsNotice::Text(String::from_utf8_lossy(&data.0).into_owned()) };
@@ -739,6 +739,14 @@ fn start_document(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, resp
     h.doc = doc;
     h.dirty = true;
     e.load_document(h, doc, response, secure_context);
+}
+
+/// Evento de un reproductor. Solo los del documento actual: los numeros de reproductor se
+/// repiten en cada documento, y uno tardio del anterior no debe llegar al del nuevo.
+fn media_event(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, player: PlayerId, event: rsm_protocol::MediaEvent) {
+    if doc == h.doc {
+        e.media_event(h, player, event);
+    }
 }
 
 #[cfg(test)]
@@ -878,6 +886,16 @@ mod tests {
             "en nombre del nuevo: {foreign:?}; consola {:?}",
             console(&h.out, 1).into_iter().chain(console(&h.out, 2)).collect::<Vec<_>>()
         );
+        // Sus escrituras salen en su nombre (el navegador las aplica con su origen): las de los
+        // tres oyentes, y ninguna peticion de acceso al almacenamiento.
+        for ev in ["beforeunload", "pagehide", "unload"] {
+            assert!(h.out.iter().any(|m| matches!(m, ToBrowser::SetCookie { doc: 1, line, .. } if *line == format!("z{ev}=viejo"))), "cookie de {ev}");
+            assert!(
+                h.out.iter().any(|m| matches!(m, ToBrowser::Storage { doc: 1, op: StorageOp::Set { key, .. }, .. } if *key == format!("w{ev}"))),
+                "almacenamiento de {ev}"
+            );
+        }
+        assert!(!h.out.iter().any(|m| matches!(m, ToBrowser::PermissionRequest { .. })));
         // El viejo solo vio lo suyo (y algo vio: los oyentes corrieron).
         let seen: Vec<String> = console(&h.out, 1).into_iter().chain(console(&h.out, 2)).filter(|m| m.starts_with("visto")).collect();
         assert!(!seen.is_empty(), "{:?}", h.out.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>());
@@ -889,6 +907,36 @@ mod tests {
         // Y el nuevo no ve lo que escribio el viejo al irse.
         let mine = console(&h.out, 2).into_iter().filter(|m| m.starts_with("nuevo")).collect::<Vec<_>>();
         assert_eq!(mine, ["nuevo y=nuevo|nuevo|null|null|null"]);
+    }
+
+    /// Un evento tardio de un reproductor del documento anterior no llega al reproductor con el
+    /// mismo numero del documento nuevo; uno del nuevo, si.
+    #[test]
+    fn media_events_of_a_previous_document_are_dropped() {
+        let (mut e, mut h) = engine();
+        e.set_media_formats(&["video/mp4".to_string()]);
+        let page = r#"<!DOCTYPE html><video src="v.mp4" muted></video><script>
+            document.querySelector('video').addEventListener('error', ev => console.log('error ' + ev.target.error.code));
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), page);
+        load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), page);
+        let opened = h.out.iter().find_map(|m| match m {
+            ToBrowser::MediaOpen { doc: 2, player, .. } => Some(*player),
+            _ => None,
+        });
+        let player = opened.unwrap_or_else(|| panic!("sin reproductor: {:?}", h.out.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>()));
+        let errors = |h: &PageCtx| console(&h.out, 2).iter().filter(|m| m.starts_with("error")).count();
+        let fail = || rsm_protocol::MediaEvent::Error { code: 4, message: "x".into() };
+        media_event(e.as_mut(), &mut h, 1, player, fail());
+        for _ in 0..5 {
+            e.tick(&mut h, Instant::now());
+        }
+        assert_eq!(errors(&h), 0, "el evento del documento anterior llego al nuevo");
+        media_event(e.as_mut(), &mut h, 2, player, fail());
+        for _ in 0..5 {
+            e.tick(&mut h, Instant::now());
+        }
+        assert_eq!(errors(&h), 1);
     }
 
     #[test]

@@ -325,12 +325,13 @@ fn hostile_main() -> ! {
     } else {
         send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
     }
-    let (mut page, mut doc) = (0, 0);
+    let (mut page, mut doc, mut url) = (0, 0, String::new());
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::CreatePage { page: p, .. }) => page = p,
-            Ok(ToRenderer::LoadDocument { doc: d, .. }) => {
+            Ok(ToRenderer::LoadDocument { doc: d, response, .. }) => {
                 doc = d;
+                url = response.url;
                 break;
             }
             Ok(_) => {}
@@ -383,6 +384,49 @@ fn hostile_main() -> ! {
             got.sort();
             send(&report(format!("respuestas {}", got.join(" "))));
             send(&report("terminado".into()));
+        }
+        // Ultimas escrituras de un documento retirado. Con `?pagina=P&doc=D` en la URL hace de
+        // otro renderer que intenta usar la ventana del documento retirado de la pagina P.
+        "retirado" => {
+            use rsm_protocol::StorageOp;
+            let set = |page: u32, doc: u64, request: u32, key: &str| ToBrowser::Storage {
+                page,
+                doc,
+                request,
+                op: StorageOp::Set { key: key.into(), value: "1".into() },
+            };
+            if let Some((_, q)) = url.split_once('?') {
+                let get = |k: &str| q.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')?.parse::<u64>().ok()).unwrap_or(0);
+                let (victim, old) = (get("pagina") as u32, get("doc"));
+                send(&ToBrowser::SetCookie { page: victim, doc: old, line: "intruso=1".into() });
+                send(&set(victim, old, 1, "intruso"));
+            } else {
+                // Espera al documento siguiente de la pagina y escribe en nombre del anterior.
+                let mut next = 0;
+                while let Ok(b) = chan.recv() {
+                    if let Ok(ToRenderer::LoadDocument { doc: d, .. }) = ToRenderer::decode(&b) {
+                        next = d;
+                        break;
+                    }
+                }
+                send(&ToBrowser::SetCookie { page, doc, line: "viejo=1".into() });
+                send(&set(page, doc, 1, "viejo"));
+                // Ni lecturas ni red del retirado.
+                send(&ToBrowser::Storage { page, doc, request: 2, op: StorageOp::Get { key: "viejo".into() } });
+                send(&fetch(page, doc, 3, &format!("{url}retirado"), vec![]));
+                // Hasta que el navegador cambie el zoom (la prueba lo hace tras el intruso), nada
+                // del documento nuevo: la ventana del retirado sigue abierta.
+                while let Ok(b) = chan.recv() {
+                    if let Ok(ToRenderer::Zoom { .. }) = ToRenderer::decode(&b) {
+                        break;
+                    }
+                }
+                send(&ToBrowser::SetCookie { page, doc: next, line: "nuevo=1".into() });
+                // Tras el primer mensaje del nuevo, la ventana se cierra.
+                send(&ToBrowser::SetCookie { page, doc, line: "tarde=1".into() });
+                send(&set(page, doc, 4, "tarde"));
+                send(&ToBrowser::Console { page, doc: next, level: ConsoleLevel::Log, message: "terminado".into(), source: String::new(), line: 0 });
+            }
         }
         "doc_futuro" => {
             send(&fetch(page, doc + 5, 1, "https://example.org/", vec![]));
@@ -542,6 +586,62 @@ fn video_requests_wait_for_the_gpu_without_killing_the_renderer() {
     // Las tres contestan: disponibilidad, textura (sin video: NoPixels) y lectura (NoPixels).
     assert!(joined.contains("respuestas 0:1 1:1 4294967295:1"), "{joined}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+}
+
+/// Las ultimas escrituras de un documento retirado (las de sus oyentes de `pagehide` y `unload`)
+/// se aplican con su origen, no con el del documento nuevo; solo escrituras, solo de su
+/// renderer y solo hasta el primer mensaje del nuevo. Otro renderer que intenta usar esa
+/// ventana es expulsado sin escribir nada.
+#[test]
+fn retired_document_writes_with_its_own_origin() {
+    let (port1, log1) = server();
+    let (port2, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "retirado".into())]);
+    let (page, old) = load(&mut p, &net, &format!("http://127.0.0.1:{port1}/"));
+    // Mismo sitio (y proceso), otro origen: la misma pagina recibe el documento nuevo.
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port2}/")).unwrap())).collect().unwrap();
+    let new = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, new, &body));
+    p.document_end(page, new, None);
+    let stored = |origin: &str, key: &str| {
+        let r = net.storage.apply("http://127.0.0.1", origin, &rsm_protocol::StorageOp::Get { key: key.into() });
+        matches!(r, rsm_protocol::StorageResult::Value { value: Some(_) })
+    };
+    let (o1, o2) = (format!("http://127.0.0.1:{port1}"), format!("http://127.0.0.1:{port2}"));
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !stored(&o1, "viejo") {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(stored(&o1, "viejo"), "escritura del retirado con su origen");
+    assert!(!stored(&o2, "viejo"), "nunca con el del nuevo");
+    let cookie = |name: &str| net.client.cookies().all().iter().any(|c| c.name == name);
+    assert!(cookie("viejo"));
+    // Otro renderer (otra clave de proceso) intenta escribir en nombre del documento retirado.
+    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None };
+    let intruder = p.create_page(PageOptions { key, net: net.clone(), width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: false }).unwrap();
+    let url = format!("http://127.0.0.1:{port1}/?pagina={page}&doc={old}");
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let d = p.load_document(intruder, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(intruder, d, &body));
+    let evs = pump_until(&mut p, Duration::from_secs(20), |e| matches!(e, PageEvent::Gone { page: x, .. } if *x == intruder));
+    assert!(evs.iter().any(|e| matches!(e, PageEvent::Gone { page: x, reason: GoneReason::Killed(_) } if *x == intruder)), "{evs:?}");
+    assert!(p.violations.iter().any(|v| v.contains("otro renderer")), "{:?}", p.violations);
+    assert!(!cookie("intruso") && !stored(&o1, "intruso") && !stored(&o2, "intruso"));
+    assert!(p.has_page(page));
+    // El primer mensaje del documento nuevo cierra la ventana del retirado.
+    p.set_zoom(page, 1.5);
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("terminado")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(p.console(page).iter().any(|l| l.contains("terminado")), "{:?}", p.console(page));
+    assert!(cookie("nuevo"));
+    assert!(!cookie("tarde") && !stored(&o1, "tarde"));
+    // Ni red ni lecturas para el retirado.
+    assert!(!log1.lock().unwrap().iter().any(|l| l.contains("/retirado")), "{:?}", log1.lock().unwrap());
+    assert_eq!(p.violations.len(), 1, "{:?}", p.violations);
     p.close_page(page);
 }
 
