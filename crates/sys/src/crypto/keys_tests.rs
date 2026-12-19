@@ -34,6 +34,35 @@ fn aes_cbc_ida_y_vuelta_y_relleno() {
 }
 
 #[test]
+fn aes_cbc_raw_sp800_38a() {
+    // NIST SP 800-38A, F.2.1 y F.2.2 (CBC-AES128), dos bloques.
+    let k = hex("2b7e151628aed2a6abf7158809cf4f3c");
+    let iv = hex("000102030405060708090a0b0c0d0e0f");
+    let p = hex("6bc1bee22e409f96e93d7e117393172a ae2d8a571e03ac9c9eb76fac45af8e51");
+    let c = hex("7649abac8119b246cee98e9b12e9197d 5086cb9b507219ee95db113a917678b2");
+    assert_eq!(aes_cbc_raw(&k, &iv, &p, true).unwrap(), c);
+    assert_eq!(aes_cbc_raw(&k, &iv, &c, false).unwrap(), p);
+    assert_eq!(aes_cbc_raw(&k, &iv, &[], false).unwrap(), Vec::<u8>::new());
+    assert!(aes_cbc_raw(&k, &iv, &p[..17], false).is_err());
+    assert!(aes_cbc_raw(&k, &iv[..15], &p, false).is_err());
+}
+
+#[test]
+fn rc4_legacy_rfc6229() {
+    // RFC 6229, clave de 40 bits 0x0102030405: los primeros 16 bytes del flujo.
+    let ks = rc4_legacy_pdf(&hex("0102030405"), &[0u8; 16]).unwrap();
+    assert_eq!(ks, hex("b2396305f03dc027ccc3524a0a1118a8"));
+    // Clave de 128 bits 0x0102...10: desplazamiento 0.
+    let k: Vec<u8> = (1..=16).collect();
+    assert_eq!(rc4_legacy_pdf(&k, &[0u8; 16]).unwrap(), hex("9ac7cc9a609d1ef7b2932899cde41b97"));
+    // Simetrico, y claves fuera de rango rechazadas.
+    let c = rc4_legacy_pdf(&k, b"texto").unwrap();
+    assert_eq!(rc4_legacy_pdf(&k, &c).unwrap(), b"texto");
+    assert!(rc4_legacy_pdf(&k[..4], b"x").is_err());
+    assert!(rc4_legacy_pdf(&[0; 17], b"x").is_err());
+}
+
+#[test]
 fn aes_gcm_vector_nist() {
     // Caso 4 de la especificacion de GCM (McGrew y Viega).
     let k = hex("feffe9928665731c6d6a8f9467308308");

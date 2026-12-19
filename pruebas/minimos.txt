@@ -77,3 +77,7 @@ webgl2-khronos archivos 896
 
 # Corpus de pdf.js (crates/pdf/tests/corpus.rs, RSM_PDFJS_DIR): archivos que pasan cada etapa sin panico y dentro de su presupuesto.
 pdfjs lexico 1132
+pdfjs abiertos 1120
+pdfjs paginas 1115
+pdfjs contenidos 1114
+pdfjs contrasena_correcta 5

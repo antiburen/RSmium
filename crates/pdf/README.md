@@ -4,11 +4,12 @@ Interprete de PDF (ISO 32000-1/2) para el visor de documentos: lexico, y por fas
 filtros, cifrado estandar, pintura y texto. Plan y estado: `docs/estado/pdf.md`.
 
 ## Dependencias permitidas
-`rsm-codec`; mas adelante `rsm-image`, `rsm-text`, `rsm-gfx` y `rsm-sys` (CNG para el cifrado). Nunca red,
+`rsm-codec` y `rsm-sys` (solo CNG para el cifrado); en F2 `rsm-image`, `rsm-text` y `rsm-gfx`. Nunca red,
 DOM, JavaScript, protocolo ni broker (`prohibido rsm-pdf` en `pruebas/capas.txt`).
 
 ## Interfaz publica
-`Limits`, `Budget`, `Error`, `lexer::{Lexer, Token, parse_number}`.
+`Document` (`open`, `open_with_password`, `get`, `resolve`, `stream_data`, `pages`), `Page`, `Object`, `Dict`, `Ref`,
+`Stream`, `Limits`, `Budget`, `Error`; por modulos `lexer`, `parser`, `xref`, `filters` y `crypt`.
 
 ## Invariantes de seguridad
 - Corre en un renderer con sandbox, nunca en el navegador.
@@ -21,4 +22,5 @@ las iteraciones). Corpus externo de pdf.js con `RSM_PDFJS_DIR` (suite `pdfjs`, `
 prueba se generan en `tests/common/mod.rs`. No esta en el humo.
 
 ## Archivos clave
-`src/lexer.rs`, `src/limits.rs`, `tests/common/mod.rs`.
+`src/document.rs`, `src/xref.rs`, `src/parser.rs`, `src/filters.rs`, `src/crypt.rs`, `src/lexer.rs`, `src/limits.rs`,
+`tests/common/mod.rs` (escritor de PDF), `tests/common/enc.rs` (cifrado de prueba).

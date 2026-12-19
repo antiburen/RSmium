@@ -12,6 +12,8 @@ pub enum Error {
     Limit(&'static str),
     /// Funcion de PDF que esta version no implementa (se declara en `docs/estado/pdf.md`).
     Unsupported(&'static str),
+    /// Documento cifrado y la contrasena dada (o la vacia) no lo abre.
+    Password,
 }
 
 impl fmt::Display for Error {
@@ -21,6 +23,7 @@ impl fmt::Display for Error {
             Error::Truncated(at) => write!(f, "PDF truncado en el byte {at}"),
             Error::Limit(m) => write!(f, "limite superado: {m}"),
             Error::Unsupported(m) => write!(f, "no soportado: {m}"),
+            Error::Password => write!(f, "hace falta la contrasena del documento"),
         }
     }
 }

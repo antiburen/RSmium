@@ -1,0 +1,518 @@
+//! Documento: carga perezosa de objetos (del archivo o de object streams), cifrado, streams y arbol
+//! de paginas (ISO 32000-1, 7.5, 7.7.3).
+//!
+//! Los objetos se cargan al pedirlos y se guardan resueltos. Una referencia circular, una
+//! profundidad excesiva o un objeto ilegible no tumban el documento: el objeto vale lo que se pudo
+//! leer o es un error que el visor muestra en su pagina.
+
+use crate::crypt::Handler;
+use crate::filters::{self, Decoded};
+use crate::object::{Dict, Object, Ref, Stream};
+use crate::parser::Parser;
+use crate::xref::{self, Entry, Table};
+use crate::{Budget, Error, Limits};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// Object stream ya decodificado: sus datos y donde empieza cada objeto.
+struct ObjStm {
+    data: Vec<u8>,
+    objects: Vec<(u32, usize)>,
+}
+
+pub struct Document {
+    data: Vec<u8>,
+    /// Donde empieza `%PDF`: las posiciones de las tablas son relativas a ella.
+    base: usize,
+    limits: Limits,
+    budget: RefCell<Budget>,
+    table: Table,
+    cache: RefCell<HashMap<u32, Rc<Object>>>,
+    objstms: RefCell<HashMap<u32, Rc<ObjStm>>>,
+    /// Objetos que se estan cargando (para detectar ciclos).
+    loading: RefCell<Vec<u32>>,
+    /// Tabla reconstruida, si la original no sirvio para algun objeto.
+    repaired: RefCell<Option<HashMap<u32, Entry>>>,
+    crypt: Option<Handler>,
+    encrypt_ref: Option<Ref>,
+}
+
+/// Una pagina con sus atributos heredados ya resueltos (7.7.3.4).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    pub id: Option<Ref>,
+    pub dict: Dict,
+    /// `[x0 y0 x1 y1]` normalizado.
+    pub media_box: [f64; 4],
+    pub crop_box: [f64; 4],
+    /// Grados: 0, 90, 180 o 270.
+    pub rotate: i32,
+    pub resources: Option<Object>,
+}
+
+impl Document {
+    /// Abre un documento con la contrasena vacia.
+    pub fn open(data: Vec<u8>, limits: Limits) -> Result<Document, Error> {
+        Document::open_with_password(data, limits, b"")
+    }
+
+    pub fn open_with_password(data: Vec<u8>, limits: Limits, password: &[u8]) -> Result<Document, Error> {
+        if data.len() > limits.max_file_bytes {
+            return Err(Error::Limit("tamano del archivo"));
+        }
+        let head = &data[..data.len().min(1024)];
+        let base = head.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
+        let mut budget = Budget::for_document(&limits);
+        // Tabla de la cadena `startxref`; si falla o no lleva a un catalogo, reconstruida.
+        let table = xref::startxref(&data).and_then(|s| xref::read(&data, base, s, &limits, &mut budget).ok());
+        let mut doc = Document {
+            data,
+            base,
+            limits,
+            budget: RefCell::new(budget),
+            table: table.unwrap_or_default(),
+            cache: RefCell::new(HashMap::new()),
+            objstms: RefCell::new(HashMap::new()),
+            loading: RefCell::new(Vec::new()),
+            repaired: RefCell::new(None),
+            crypt: None,
+            encrypt_ref: None,
+        };
+        // Un catalogo sin `/Pages` tambien delata una tabla que no lleva al documento.
+        if !doc.catalog().is_ok_and(|c| c.contains("Pages")) {
+            doc.rebuild()?;
+        }
+        doc.setup_crypt(password)?;
+        // Ya con la clave: lo cargado antes estaba sin descifrar.
+        doc.cache.borrow_mut().clear();
+        doc.objstms.borrow_mut().clear();
+        doc.catalog()?;
+        Ok(doc)
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    pub fn trailer(&self) -> &Dict {
+        &self.table.trailer
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.crypt.is_some()
+    }
+
+    /// La tabla original no servia y se reconstruyo recorriendo el archivo.
+    pub fn was_repaired(&self) -> bool {
+        self.repaired.borrow().is_some()
+    }
+
+    /// Numero de objetos de la tabla.
+    pub fn object_count(&self) -> usize {
+        self.table.entries.len()
+    }
+
+    /// Trabajo hecho hasta ahora (pasos y bytes decodificados).
+    pub fn work(&self) -> (u64, u64) {
+        let b = self.budget.borrow();
+        (b.steps_total(), b.decoded_total())
+    }
+
+    /// Sustituye la tabla por la reconstruida y completa trailer, object streams y catalogo.
+    fn rebuild(&mut self) -> Result<(), Error> {
+        let mut t = {
+            let mut b = self.budget.borrow_mut();
+            xref::repair(&self.data, self.base, &self.limits, &mut b)?
+        };
+        // Lo que la tabla original sabia del trailer (cifrado, /ID...) se conserva si falta.
+        let old = std::mem::take(&mut self.table);
+        for (k, v) in &old.trailer.0 {
+            t.trailer.insert(k, v.clone());
+        }
+        self.table = t;
+        self.cache.borrow_mut().clear();
+        *self.repaired.borrow_mut() = Some(HashMap::new());
+        // Object streams y streams de xref de la tabla reconstruida; el catalogo si falta /Root.
+        let nums: Vec<u32> = {
+            let mut v: Vec<u32> = self.table.entries.keys().copied().collect();
+            v.sort_unstable();
+            v
+        };
+        let mut catalog = None;
+        let mut extra = Vec::new();
+        for num in nums {
+            let Some(Entry::InFile { generation, .. }) = self.table.entries.get(&num).copied() else { continue };
+            let Ok(o) = self.get(Ref::new(num, generation)) else { continue };
+            let Some(d) = o.as_dict() else { continue };
+            match d.name("Type") {
+                Some(b"ObjStm") => {
+                    if let Ok(stm) = self.objstm(num) {
+                        for (i, &(n, _)) in stm.objects.iter().enumerate() {
+                            extra.push((n, Entry::InStream { stream: num, index: i as u32 }));
+                        }
+                    }
+                }
+                Some(b"XRef") => {
+                    for k in ["Root", "Info", "Encrypt", "ID"] {
+                        if let Some(v) = d.get(k) {
+                            self.table.trailer.insert(k.as_bytes(), v.clone());
+                        }
+                    }
+                }
+                Some(b"Catalog") if catalog.is_none() => catalog = Some(Ref::new(num, generation)),
+                _ => {}
+            }
+        }
+        for (n, e) in extra {
+            if self.table.entries.len() >= self.limits.max_objects {
+                break;
+            }
+            self.table.entries.entry(n).or_insert(e);
+        }
+        let root_ok = self
+            .table
+            .trailer
+            .get("Root")
+            .and_then(Object::as_ref)
+            .is_some_and(|r| self.get(r).is_ok_and(|o| o.as_dict().is_some_and(|d| d.contains("Pages"))));
+        if !root_ok && let Some(c) = catalog {
+            self.table.trailer.0.retain(|(k, _)| k != b"Root");
+            self.table.trailer.insert(b"Root", Object::Ref(c));
+        }
+        self.cache.borrow_mut().clear();
+        Ok(())
+    }
+
+    fn setup_crypt(&mut self, password: &[u8]) -> Result<(), Error> {
+        let Some(enc) = self.table.trailer.get("Encrypt").cloned() else { return Ok(()) };
+        self.encrypt_ref = enc.as_ref();
+        // El diccionario de cifrado no esta cifrado; se resuelve entero (con su /CF).
+        let enc = self.resolve_deep(&enc, 0)?;
+        let Some(enc) = enc.as_dict() else { return Err(Error::Syntax("/Encrypt", 0)) };
+        let id0 = self
+            .table
+            .trailer
+            .get("ID")
+            .and_then(Object::as_array)
+            .and_then(|a| a.first())
+            .map(|o| self.resolve(o))
+            .transpose()?
+            .and_then(|o| o.as_str().map(<[u8]>::to_vec))
+            .unwrap_or_default();
+        self.crypt = Some(Handler::new(enc, &id0, password)?);
+        Ok(())
+    }
+
+    fn resolve_deep(&self, o: &Object, depth: usize) -> Result<Object, Error> {
+        if depth > self.limits.max_nesting {
+            return Err(Error::Limit("anidado de objetos"));
+        }
+        let o = self.resolve(o)?;
+        Ok(match o {
+            Object::Dict(d) => Object::Dict(Dict(d.0.iter().map(|(k, v)| Ok((k.clone(), self.resolve_deep(v, depth + 1)?))).collect::<Result<_, Error>>()?)),
+            Object::Array(a) => Object::Array(a.iter().map(|v| self.resolve_deep(v, depth + 1)).collect::<Result<_, Error>>()?),
+            o => o,
+        })
+    }
+
+    /// Catalogo del documento (`/Root`).
+    pub fn catalog(&self) -> Result<Dict, Error> {
+        let root = self.table.trailer.get("Root").ok_or(Error::Syntax("falta /Root", 0))?;
+        self.resolve(root)?.as_dict().cloned().ok_or(Error::Syntax("/Root no es un diccionario", 0))
+    }
+
+    /// Sigue una referencia (y referencias a referencias) hasta un objeto directo.
+    pub fn resolve(&self, o: &Object) -> Result<Object, Error> {
+        let mut cur = o.clone();
+        for _ in 0..=self.limits.max_ref_depth {
+            match cur {
+                Object::Ref(r) => cur = (*self.get(r)?).clone(),
+                o => return Ok(o),
+            }
+        }
+        Err(Error::Limit("cadena de referencias"))
+    }
+
+    /// Valor de una clave de un diccionario, resuelto.
+    pub fn get_key(&self, d: &Dict, key: &str) -> Result<Option<Object>, Error> {
+        d.get(key).map(|o| self.resolve(o)).transpose()
+    }
+
+    /// Objeto indirecto `r`. Un objeto libre o ausente vale null (7.3.10).
+    pub fn get(&self, r: Ref) -> Result<Rc<Object>, Error> {
+        if let Some(o) = self.cache.borrow().get(&r.num) {
+            return Ok(o.clone());
+        }
+        {
+            let mut l = self.loading.borrow_mut();
+            if l.contains(&r.num) {
+                return Err(Error::Syntax("referencia circular", 0));
+            }
+            if l.len() >= self.limits.max_ref_depth {
+                return Err(Error::Limit("referencias anidadas"));
+            }
+            l.push(r.num);
+        }
+        let res = self.load(r);
+        self.loading.borrow_mut().retain(|&n| n != r.num);
+        let o = Rc::new(res?);
+        self.cache.borrow_mut().insert(r.num, o.clone());
+        Ok(o)
+    }
+
+    fn entry(&self, num: u32) -> Option<Entry> {
+        self.table.entries.get(&num).copied()
+    }
+
+    fn load(&self, r: Ref) -> Result<Object, Error> {
+        match self.entry(r.num) {
+            None | Some(Entry::Free) => Ok(Object::Null),
+            Some(Entry::InStream { stream, index }) => self.load_compressed(r.num, stream, index),
+            Some(Entry::InFile { offset, .. }) => match self.load_at(r, offset) {
+                Ok(o) => Ok(o),
+                // La tabla mentia: se busca el objeto en la reconstruida, una sola vez por documento.
+                Err(e) => match self.repaired_offset(r.num)? {
+                    Some(off) if off != offset => self.load_at(r, off),
+                    _ => Err(e),
+                },
+            },
+        }
+    }
+
+    fn repaired_offset(&self, num: u32) -> Result<Option<usize>, Error> {
+        if self.repaired.borrow().is_none() {
+            let t = {
+                let mut b = self.budget.borrow_mut();
+                xref::repair(&self.data, self.base, &self.limits, &mut b)?
+            };
+            let map = t.entries;
+            *self.repaired.borrow_mut() = Some(map);
+        }
+        Ok(self.repaired.borrow().as_ref().and_then(|m| m.get(&num)).and_then(|e| match e {
+            Entry::InFile { offset, .. } => Some(*offset),
+            _ => None,
+        }))
+    }
+
+    fn load_at(&self, r: Ref, offset: usize) -> Result<Object, Error> {
+        let abs = self.base.checked_add(offset).filter(|&a| a < self.data.len()).ok_or(Error::Syntax("posicion de objeto", offset))?;
+        let mut p = Parser::new(&self.data, &self.limits);
+        p.seek(abs);
+        let (id, mut obj) = {
+            // El presupuesto se presta al analizador; un `/Length` indirecto se carga aparte.
+            let mut b = self.budget.borrow_mut();
+            let mut lengths = Vec::new();
+            let first = p.indirect(&mut b, &mut |lr, _| {
+                lengths.push(lr);
+                None
+            });
+            drop(b);
+            match first {
+                // Con `/Length` indirecto se vuelve a leer ya con su valor.
+                Ok((_, Object::Stream(_))) if !lengths.is_empty() => {
+                    let lens: Vec<Option<i64>> = lengths.iter().map(|&lr| self.get(lr).ok().and_then(|o| o.as_int())).collect();
+                    p.seek(abs);
+                    let mut b = self.budget.borrow_mut();
+                    let mut i = 0;
+                    p.indirect(&mut b, &mut |_, _| {
+                        let v = lens.get(i).copied().flatten();
+                        i += 1;
+                        v
+                    })?
+                }
+                other => other?,
+            }
+        };
+        if id.num != r.num {
+            return Err(Error::Syntax("el objeto no es el de la tabla", offset));
+        }
+        if let Some(c) = &self.crypt
+            && self.encrypt_ref != Some(r)
+        {
+            c.decrypt_object(r, &mut obj)?;
+        }
+        if let Object::Stream(s) = &mut obj {
+            s.id = Some(r);
+        }
+        Ok(obj)
+    }
+
+    fn objstm(&self, num: u32) -> Result<Rc<ObjStm>, Error> {
+        if let Some(s) = self.objstms.borrow().get(&num) {
+            return Ok(s.clone());
+        }
+        // Un object stream esta siempre en el archivo, nunca dentro de otro (7.5.7).
+        let Some(Entry::InFile { generation, .. }) = self.entry(num) else { return Err(Error::Syntax("object stream", 0)) };
+        let o = self.get(Ref::new(num, generation))?;
+        let s = o.as_stream().ok_or(Error::Syntax("object stream", 0))?;
+        let n = s.dict.int("N").unwrap_or(0);
+        let first = s.dict.int("First").unwrap_or(0);
+        let data = self.stream_bytes(s)?;
+        if n < 0 || first < 0 || first as usize > data.len() || n as usize > data.len() / 2 + 1 {
+            return Err(Error::Syntax("cabecera de object stream", 0));
+        }
+        let mut objects = Vec::with_capacity(n as usize);
+        let mut p = Parser::new(&data[..first as usize], &self.limits);
+        {
+            let mut b = self.budget.borrow_mut();
+            for _ in 0..n {
+                let (Ok(Object::Int(on)), Ok(Object::Int(off))) = (p.object(&mut b), p.object(&mut b)) else { break };
+                if (0..=u32::MAX as i64).contains(&on) && off >= 0 {
+                    objects.push((on as u32, first as usize + off as usize));
+                }
+            }
+        }
+        let stm = Rc::new(ObjStm { data, objects });
+        self.objstms.borrow_mut().insert(num, stm.clone());
+        Ok(stm)
+    }
+
+    fn load_compressed(&self, num: u32, stream: u32, index: u32) -> Result<Object, Error> {
+        if stream == num {
+            return Err(Error::Syntax("object stream que se contiene", 0));
+        }
+        let stm = self.objstm(stream)?;
+        let at = match stm.objects.get(index as usize) {
+            Some(&(n, at)) if n == num => at,
+            _ => stm.objects.iter().find(|(n, _)| *n == num).map(|&(_, at)| at).ok_or(Error::Syntax("objeto ausente del object stream", 0))?,
+        };
+        if at >= stm.data.len() {
+            return Err(Error::Syntax("posicion en object stream", at));
+        }
+        let mut p = Parser::new(&stm.data, &self.limits);
+        p.seek(at);
+        let mut b = self.budget.borrow_mut();
+        let o = p.object(&mut b)?;
+        // Dentro de un object stream no hay streams, y sus cadenas no van cifradas aparte.
+        Ok(o)
+    }
+
+    /// Bytes crudos de un stream en el archivo.
+    pub fn raw_stream(&self, s: &Stream) -> &[u8] {
+        self.data.get(s.start..s.start.saturating_add(s.len)).unwrap_or(&[])
+    }
+
+    /// Descifra y decodifica un stream. Los filtros de imagen se dejan para la pintura.
+    pub fn stream_data(&self, s: &Stream) -> Result<Decoded, Error> {
+        let mut d = s.dict.clone();
+        for k in ["Filter", "DecodeParms", "F", "DP"] {
+            if let Some(v) = s.dict.get(k) {
+                let v = self.resolve_deep(v, 0)?;
+                d.0.retain(|(kk, _)| kk != k.as_bytes());
+                d.0.push((k.as_bytes().to_vec(), v));
+            }
+        }
+        let chain = filters::filter_chain(&d, &self.limits)?;
+        let raw = self.raw_stream(s);
+        let data = match (&self.crypt, s.id) {
+            (Some(c), Some(id)) if !self.skip_decrypt(&d) => {
+                let own = chain.iter().find(|(n, _)| n == b"Crypt").map(|(_, p)| p.name("Name").unwrap_or(b"Identity").to_vec());
+                c.decrypt_stream(id, raw, own.as_deref())?
+            }
+            _ => raw.to_vec(),
+        };
+        let mut b = self.budget.borrow_mut();
+        filters::decode(&data, &chain, &self.limits, &mut b)
+    }
+
+    /// Streams que no se cifran: los de xref y, si asi se declara, los metadatos (7.6.2).
+    fn skip_decrypt(&self, d: &Dict) -> bool {
+        match d.name("Type") {
+            Some(b"XRef") => true,
+            Some(b"Metadata") => self.crypt.as_ref().is_some_and(|c| !c.encrypt_metadata()),
+            _ => false,
+        }
+    }
+
+    /// Bytes decodificados de un stream sin filtros de imagen.
+    pub fn stream_bytes(&self, s: &Stream) -> Result<Vec<u8>, Error> {
+        let d = self.stream_data(s)?;
+        if d.image.is_some() {
+            return Err(Error::Unsupported("stream con filtro de imagen donde se esperaban datos"));
+        }
+        Ok(d.data)
+    }
+
+    /// Paginas en orden, con lo heredado resuelto. Recorre el arbol sin recursion, ignora nodos
+    /// repetidos (ciclos) y se para en `max_objects` paginas.
+    pub fn pages(&self) -> Result<Vec<Page>, Error> {
+        let cat = self.catalog()?;
+        let Some(root) = cat.get("Pages") else { return Ok(Vec::new()) };
+        #[derive(Clone, Default)]
+        struct Inherited {
+            resources: Option<Object>,
+            media: Option<Object>,
+            crop: Option<Object>,
+            rotate: Option<Object>,
+        }
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut stack = vec![(root.clone(), Inherited::default(), 0usize)];
+        while let Some((node, inh, depth)) = stack.pop() {
+            self.budget.borrow_mut().steps(1)?;
+            if let Object::Ref(r) = node
+                && !seen.insert(r)
+            {
+                continue;
+            }
+            if depth > self.limits.max_nesting * 4 {
+                return Err(Error::Limit("profundidad del arbol de paginas"));
+            }
+            let id = node.as_ref();
+            let Ok(o) = self.resolve(&node) else { continue };
+            let Some(d) = o.as_dict() else { continue };
+            let pick = |k: &str, prev: &Option<Object>| d.get(k).cloned().or_else(|| prev.clone());
+            let here = Inherited {
+                resources: pick("Resources", &inh.resources),
+                media: pick("MediaBox", &inh.media),
+                crop: pick("CropBox", &inh.crop),
+                rotate: pick("Rotate", &inh.rotate),
+            };
+            let kids = match d.get("Kids") {
+                Some(k) => self.resolve(k).ok().and_then(|k| k.as_array().map(<[Object]>::to_vec)),
+                None => None,
+            };
+            match (d.name("Type"), kids) {
+                // Un nodo `/Pages` con `/Kids` invalido no aporta paginas.
+                (Some(b"Pages"), None) => {}
+                (Some(b"Page"), _) | (_, None) => {
+                    if out.len() >= self.limits.max_objects {
+                        return Err(Error::Limit("paginas"));
+                    }
+                    let media = here.media.as_ref().and_then(|m| self.rect(m)).unwrap_or([0.0, 0.0, 612.0, 792.0]);
+                    let crop = here.crop.as_ref().and_then(|c| self.rect(c)).map(|c| intersect(c, media)).unwrap_or(media);
+                    let rotate = here.rotate.as_ref().and_then(|r| self.resolve(r).ok()).and_then(|r| r.as_int()).unwrap_or(0).rem_euclid(360) as i32 / 90 * 90;
+                    let resources = here.resources.as_ref().and_then(|r| self.resolve(r).ok());
+                    out.push(Page { id, dict: d.clone(), media_box: media, crop_box: crop, rotate, resources });
+                }
+                (_, Some(kids)) => {
+                    for k in kids.into_iter().rev() {
+                        stack.push((k, here.clone(), depth + 1));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Rectangulo `[a b c d]` normalizado; `None` si no es valido o es degenerado.
+    pub fn rect(&self, o: &Object) -> Option<[f64; 4]> {
+        let o = self.resolve(o).ok()?;
+        let a = o.as_array()?;
+        if a.len() != 4 {
+            return None;
+        }
+        let mut v = [0.0; 4];
+        for (i, x) in a.iter().enumerate() {
+            v[i] = self.resolve(x).ok()?.as_f64()?;
+        }
+        let r = [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])];
+        (r[2] - r[0] > 0.0 && r[3] - r[1] > 0.0).then_some(r)
+    }
+}
+
+fn intersect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    let r = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+    if r[2] > r[0] && r[3] > r[1] { r } else { b }
+}

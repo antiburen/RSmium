@@ -26,6 +26,10 @@ pub struct Limits {
     pub max_filters: usize,
     /// Longitud de una cadena o un nombre.
     pub max_token_bytes: usize,
+    /// Objetos que crea el analisis de un solo objeto (todos sus elementos anidados).
+    pub max_parsed_items: usize,
+    /// Pasos de trabajo de analisis de todo el documento (tokens, entradas de xref...).
+    pub max_steps: u64,
     /// Operadores de contenido por pagina (F2).
     pub max_ops_per_page: u64,
     /// Pila de estados graficos `q`/`Q` (F2).
@@ -48,6 +52,8 @@ impl Default for Limits {
             max_decoded_total: 1 << 30,
             max_filters: 8,
             max_token_bytes: 32 << 20,
+            max_parsed_items: 1 << 22,
+            max_steps: 400_000_000,
             max_ops_per_page: 20_000_000,
             max_gstate_depth: 256,
             max_form_depth: 16,
@@ -70,6 +76,11 @@ impl Budget {
     /// `max_steps` acota el trabajo de analisis (tokens, objetos, entradas de xref...).
     pub fn new(limits: &Limits, max_steps: u64) -> Budget {
         Budget { decoded: 0, max_decoded: limits.max_decoded_total, steps: 0, max_steps }
+    }
+
+    /// Presupuesto de un documento con los limites dados.
+    pub fn for_document(limits: &Limits) -> Budget {
+        Budget::new(limits, limits.max_steps)
     }
 
     /// Cobra `n` bytes decodificados.

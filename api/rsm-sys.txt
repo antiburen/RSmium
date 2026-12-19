@@ -290,6 +290,7 @@ crypto::keys: enum Curve
 crypto::keys: enum RsaSignPad
 crypto::keys: fn aes_cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn aes_cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn aes_cbc_raw(key: &[u8], iv: &[u8], data: &[u8], encrypt: bool) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn aes_gcm_decrypt(key: &[u8], iv: &[u8], aad: &[u8], data: &[u8], tag: &[u8; 16]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn aes_gcm_encrypt(key: &[u8], iv: &[u8], aad: &[u8], data: &[u8]) -> Result<(Vec<u8>, [u8; 16]), CryptoError>
 crypto::keys: fn ec_generate(curve: Curve) -> Result<EcPrivate, CryptoError>
@@ -300,6 +301,7 @@ crypto::keys: fn ecdsa_sign(curve: Curve, key: &EcPrivate, digest: &[u8]) -> Res
 crypto::keys: fn ecdsa_verify(curve: Curve, x: &[u8], y: &[u8], digest: &[u8], sig: &[u8]) -> Result<bool, CryptoError>
 crypto::keys: fn hmac(alg: HashAlg, key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn pbkdf2(alg: HashAlg, password: &[u8], salt: &[u8], iterations: u64, out: &mut [u8]) -> Result<(), CryptoError>
+crypto::keys: fn rc4_legacy_pdf(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn rsa_generate(bits: u32) -> Result<RsaPrivate, CryptoError>
 crypto::keys: fn rsa_oaep_decrypt(key: &RsaPrivate, hash: HashAlg, label: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn rsa_oaep_encrypt(key: &RsaPublic, hash: HashAlg, label: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>

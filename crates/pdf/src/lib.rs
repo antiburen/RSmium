@@ -9,9 +9,17 @@
 //! F2 pintura; F3 visor; F4 texto; F5 impresion. JavaScript de PDF: fuera de v1 (punto de extension
 //! apuntado en `docs/estado/pdf.md`, sin codigo).
 
+pub mod crypt;
+pub mod document;
 pub mod error;
+pub mod filters;
 pub mod lexer;
 pub mod limits;
+pub mod object;
+pub mod parser;
+pub mod xref;
 
+pub use document::{Document, Page};
 pub use error::Error;
 pub use limits::{Budget, Limits};
+pub use object::{Dict, Object, Ref, Stream};

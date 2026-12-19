@@ -2,6 +2,9 @@
 //! no se guardan en el repositorio), un generador pseudoaleatorio fijo y el corpus externo.
 #![allow(dead_code)]
 
+pub mod enc;
+pub mod walk;
+
 use std::path::PathBuf;
 
 /// Escribe un PDF con tabla xref clasica. Los objetos se numeran a mano para poder construir
@@ -48,6 +51,54 @@ impl PdfWriter {
         }
         t.push_str(&format!("trailer\n<< /Size {size} {trailer} >>\nstartxref\n{xref}\n%%EOF\n"));
         self.buf.extend_from_slice(t.as_bytes());
+        std::mem::take(&mut self.buf)
+    }
+}
+
+impl PdfWriter {
+    /// Object stream `num` con los objetos dados (sin `obj`/`endobj`), comprimido con Flate.
+    pub fn objstm(&mut self, num: u32, objs: &[(u32, &str)]) -> &mut Self {
+        let mut head = String::new();
+        let mut body = String::new();
+        for (n, o) in objs {
+            head.push_str(&format!("{n} {} ", body.len()));
+            body.push_str(o);
+            body.push('\n');
+        }
+        let data = format!("{head}{body}");
+        let z = rsm_codec::deflate::zlib_compress(data.as_bytes());
+        self.stream(num, &format!("/Type /ObjStm /N {} /First {} /Filter /FlateDecode", objs.len(), head.len()), &z)
+    }
+
+    /// Termina con un stream de xref (objeto `num`) en vez de tabla. `compressed` dice que objetos
+    /// estan en que object stream: (objeto, stream, indice).
+    pub fn finish_xref_stream(&mut self, num: u32, compressed: &[(u32, u32, u32)], trailer: &str) -> Vec<u8> {
+        let size = self.offsets.iter().map(|&(n, _)| n).chain(compressed.iter().map(|c| c.0)).chain([num]).max().unwrap_or(0) + 1;
+        let xref = self.buf.len();
+        let mut rows = Vec::new();
+        for n in 0..size {
+            if n == num {
+                rows.extend_from_slice(&[1]);
+                rows.extend_from_slice(&(xref as u32).to_be_bytes());
+                rows.push(0);
+            } else if let Some(&(_, off)) = self.offsets.iter().find(|&&(m, _)| m == n) {
+                rows.push(1);
+                rows.extend_from_slice(&(off as u32).to_be_bytes());
+                rows.push(0);
+            } else if let Some(&(_, st, ix)) = compressed.iter().find(|c| c.0 == n) {
+                rows.push(2);
+                rows.extend_from_slice(&st.to_be_bytes());
+                rows.push(ix as u8);
+            } else {
+                rows.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+            }
+        }
+        let z = rsm_codec::deflate::zlib_compress(&rows);
+        self.buf.extend_from_slice(
+            format!("{num} 0 obj\n<< /Type /XRef /Size {size} /W [1 4 1] /Filter /FlateDecode /Length {} {trailer} >>\nstream\n", z.len()).as_bytes(),
+        );
+        self.buf.extend_from_slice(&z);
+        self.buf.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{xref}\n%%EOF\n").as_bytes());
         std::mem::take(&mut self.buf)
     }
 }

@@ -1,25 +1,109 @@
 # Interfaz publica de rsm-pdf (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Budget:: fn decoded(&mut self, n: usize) -> Result<(), Error>
 Budget:: fn decoded_total(&self) -> u64
+Budget:: fn for_document(limits: &Limits) -> Budget
 Budget:: fn new(limits: &Limits, max_steps: u64) -> Budget
 Budget:: fn steps(&mut self, n: u64) -> Result<(), Error>
 Budget:: fn steps_total(&self) -> u64
+Dict:: fn contains(&self, key: &str) -> bool
+Dict:: fn get(&self, key: &str) -> Option<&Object>
+Dict:: fn insert(&mut self, key: &[u8], value: Object)
+Dict:: fn int(&self, key: &str) -> Option<i64>
+Dict:: fn is_empty(&self) -> bool
+Dict:: fn len(&self) -> usize
+Dict:: fn name(&self, key: &str) -> Option<&[u8]>
+Document:: fn catalog(&self) -> Result<Dict, Error>
+Document:: fn get(&self, r: Ref) -> Result<Rc<Object>, Error>
+Document:: fn get_key(&self, d: &Dict, key: &str) -> Result<Option<Object>, Error>
+Document:: fn is_encrypted(&self) -> bool
+Document:: fn limits(&self) -> &Limits
+Document:: fn object_count(&self) -> usize
+Document:: fn open(data: Vec<u8>, limits: Limits) -> Result<Document, Error>
+Document:: fn open_with_password(data: Vec<u8>, limits: Limits, password: &[u8]) -> Result<Document, Error>
+Document:: fn pages(&self) -> Result<Vec<Page>, Error>
+Document:: fn raw_stream(&self, s: &Stream) -> &[u8]
+Document:: fn rect(&self, o: &Object) -> Option<[f64; 4]>
+Document:: fn resolve(&self, o: &Object) -> Result<Object, Error>
+Document:: fn stream_bytes(&self, s: &Stream) -> Result<Vec<u8>, Error>
+Document:: fn stream_data(&self, s: &Stream) -> Result<Decoded, Error>
+Document:: fn trailer(&self) -> &Dict
+Document:: fn was_repaired(&self) -> bool
+Document:: fn work(&self) -> (u64, u64)
+Handler:: fn decrypt_object(&self, id: Ref, obj: &mut Object) -> Result<(), Error>
+Handler:: fn decrypt_stream(&self, id: Ref, data: &[u8], filter: Option<&[u8]>) -> Result<Vec<u8>, Error>
+Handler:: fn decrypt_string(&self, id: Ref, data: &[u8]) -> Result<Vec<u8>, Error>
+Handler:: fn encrypt_metadata(&self) -> bool
+Handler:: fn new(enc: &Dict, id0: &[u8], password: &[u8]) -> Result<Handler, Error>
 Lexer:: fn data(&self) -> &'a [u8]
 Lexer:: fn new(data: &'a [u8], limits: &Limits) -> Lexer<'a>
 Lexer:: fn next_token(&mut self) -> Result<Option<(usize, Token<'a>)>, Error>
 Lexer:: fn pos(&self) -> usize
 Lexer:: fn set_pos(&mut self, pos: usize)
 Lexer:: fn skip_white(&mut self)
+Object:: fn as_array(&self) -> Option<&[Object]>
+Object:: fn as_bool(&self) -> Option<bool>
+Object:: fn as_dict(&self) -> Option<&Dict>
+Object:: fn as_f64(&self) -> Option<f64>
+Object:: fn as_int(&self) -> Option<i64>
+Object:: fn as_name(&self) -> Option<&[u8]>
+Object:: fn as_ref(&self) -> Option<Ref>
+Object:: fn as_str(&self) -> Option<&[u8]>
+Object:: fn as_stream(&self) -> Option<&Stream>
+Object:: fn is_name(&self, n: &str) -> bool
+Object:: fn is_null(&self) -> bool
+Parser:: fn data(&self) -> &'a [u8]
+Parser:: fn eat_keyword(&mut self, k: &[u8], budget: &mut Budget) -> Result<bool, Error>
+Parser:: fn indirect(&mut self, budget: &mut Budget, length: &mut dyn FnMut(Ref, &mut Budget) -> Option<i64>) -> Result<(Ref, Object), Error>
+Parser:: fn new(data: &'a [u8], limits: &Limits) -> Parser<'a>
+Parser:: fn next(&mut self, budget: &mut Budget) -> Result<Option<(usize, Token<'a>)>, Error>
+Parser:: fn object(&mut self, budget: &mut Budget) -> Result<Object, Error>
+Parser:: fn peek(&mut self, budget: &mut Budget) -> Result<Option<&Token<'a>>, Error>
+Parser:: fn pos(&self) -> usize
+Parser:: fn seek(&mut self, pos: usize)
+Ref:: fn new(num: u32, generation: u16) -> Ref
+crypt: Method::Aes128
+crypt: Method::Aes256
+crypt: Method::Identity
+crypt: Method::Rc4
+crypt: enum Method
+crypt: struct Handler
+document: Page.crop_box: [f64; 4]
+document: Page.dict: Dict
+document: Page.id: Option<Ref>
+document: Page.media_box: [f64; 4]
+document: Page.resources: Option<Object>
+document: Page.rotate: i32
+document: struct Document
+document: struct Page
 error: Error::Limit(&'static str)
+error: Error::Password
 error: Error::Syntax(&'static str, usize)
 error: Error::Truncated(usize)
 error: Error::Unsupported(&'static str)
 error: enum Error
+filters: Decoded.data: Vec<u8>
+filters: Decoded.image: Option<(ImageCodec, Dict)>
+filters: ImageCodec::Ccitt
+filters: ImageCodec::Dct
+filters: ImageCodec::Jbig2
+filters: ImageCodec::Jpx
+filters: enum ImageCodec
+filters: fn decode(input: &[u8], chain: &[(Vec<u8>, Dict)], limits: &Limits, budget: &mut Budget) -> Result<Decoded, Error>
+filters: fn filter_chain(dict: &Dict, limits: &Limits) -> Result<Vec<(Vec<u8>, Dict)>, Error>
+filters: struct Decoded
 impl Budget
 impl Default for Limits
+impl Dict
+impl Document
+impl Handler
+impl Object
+impl Ref
+impl Table
 impl fmt::Display for Error
+impl fmt::Display for Ref
 impl std::error::Error for Error
 impl<'a> Lexer<'a>
+impl<'a> Parser<'a>
 lexer: Token::ArrayClose
 lexer: Token::ArrayOpen
 lexer: Token::BraceClose
@@ -46,14 +130,56 @@ limits: Limits.max_image_pixels: u64
 limits: Limits.max_nesting: usize
 limits: Limits.max_objects: usize
 limits: Limits.max_ops_per_page: u64
+limits: Limits.max_parsed_items: usize
 limits: Limits.max_ref_depth: usize
+limits: Limits.max_steps: u64
 limits: Limits.max_stream_bytes: usize
 limits: Limits.max_token_bytes: usize
 limits: Limits.max_xref_sections: usize
 limits: struct Budget
 limits: struct Limits
+mod crypt
+mod document
 mod error
+mod filters
 mod lexer
 mod limits
+mod object
+mod parser
+mod xref
+object: Object::Array(Vec<Object>)
+object: Object::Bool(bool)
+object: Object::Dict(Dict)
+object: Object::Int(i64)
+object: Object::Name(Vec<u8>)
+object: Object::Null
+object: Object::Real(f64)
+object: Object::Ref(Ref)
+object: Object::Str(Vec<u8>)
+object: Object::Stream(Stream)
+object: Ref.generation: u16
+object: Ref.num: u32
+object: Stream.dict: Dict
+object: Stream.id: Option<Ref>
+object: Stream.len: usize
+object: Stream.start: usize
+object: enum Object
+object: struct Dict(pub Vec<(Vec<u8>, Object)>)
+object: struct Ref
+object: struct Stream
+parser: fn find(data: &[u8], from: usize, needle: &[u8], budget: &mut Budget) -> Result<Option<usize>, Error>
+parser: struct Parser<'a>
+use document::{Document, Page}
 use error::Error
 use limits::{Budget, Limits}
+use object::{Dict, Object, Ref, Stream}
+xref: Entry::Free
+xref: Entry::InFile { offset: usize, generation: u16 }
+xref: Entry::InStream { stream: u32, index: u32 }
+xref: Table.entries: HashMap<u32, Entry>
+xref: Table.trailer: Dict
+xref: enum Entry
+xref: fn read(data: &[u8], base: usize, start: usize, limits: &Limits, budget: &mut Budget) -> Result<Table, Error>
+xref: fn repair(data: &[u8], base: usize, limits: &Limits, budget: &mut Budget) -> Result<Table, Error>
+xref: fn startxref(data: &[u8]) -> Option<usize>
+xref: struct Table

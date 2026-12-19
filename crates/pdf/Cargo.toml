@@ -7,6 +7,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+rsm-codec.workspace = true
+rsm-sys.workspace = true
 
 [lints]
 workspace = true
