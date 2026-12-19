@@ -2454,7 +2454,7 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
         }),
         "HTMLMeterElement" => meter_progress(c, true),
         "HTMLProgressElement" => meter_progress(c, false),
-        "HTMLIFrameElement" => c
+        "HTMLIFrameElement" | "HTMLFrameElement" => c
             .getter("contentDocument", |cx, rt, call| {
                 let n = this_element(cx, rt, call)?;
                 crate::blank::content_document(cx, rt, n)

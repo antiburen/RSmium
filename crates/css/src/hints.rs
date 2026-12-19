@@ -246,7 +246,47 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
             }
         }
         "pre" if attr("wrap").is_some() => put("white-space", Some("pre-wrap".into())),
+        "frameset" => {
+            put("grid-template-rows", attr("rows").map(frameset_tracks));
+            put("grid-template-columns", attr("cols").map(frameset_tracks));
+            // Ancho del borde entre marcos: `border`, o 0 con `frameborder=0|no`; sin ninguno, el
+            // del `<frameset>` que lo contiene (o 6px, ver `ua.css`).
+            let off = matches!(lower("frameborder").as_deref(), Some("0" | "no"));
+            let width = attr("border").and_then(integer).filter(|v| *v >= 0).or(off.then_some(0));
+            put("gap", width.map(|w| format!("{w}px")));
+            put("background-color", color("bordercolor"));
+            // El de nivel superior ocupa la ventana entera.
+            if doc.ancestors(node).next().and_then(|p| doc.element(p)).is_some_and(|p| p.is_html("html")) {
+                put("position", Some("fixed".into()));
+                put("inset", Some("0".into()));
+            }
+        }
         _ => {}
     }
     css
+}
+
+/// Lista de dimensiones de `rows`/`cols` de un `<frameset>` como pistas de grid: `N` pixeles,
+/// `N%` porcentaje y `N*` relativa (`*` = 1). Sin ninguna relativa, HTML escala todas para llenar
+/// el espacio: se reparten en proporcion a su valor.
+fn frameset_tracks(list: &str) -> String {
+    let items: Vec<&str> = list.split(',').map(str::trim).filter(|s| !s.is_empty()).take(100).collect();
+    let relative = items.iter().any(|s| s.ends_with('*'));
+    let number = |s: &str| s.trim_end_matches(['%', '*']).trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    let tracks: Vec<String> = items
+        .iter()
+        .map(|s| {
+            let n = number(s);
+            if s.ends_with('*') {
+                format!("minmax(0,{}fr)", n.unwrap_or(1.0))
+            } else if !relative {
+                format!("minmax(0,{}fr)", n.unwrap_or(0.0))
+            } else if s.ends_with('%') {
+                format!("{}%", n.unwrap_or(0.0))
+            } else {
+                format!("{}px", n.unwrap_or(0.0))
+            }
+        })
+        .collect();
+    if tracks.is_empty() { "1fr".into() } else { tracks.join(" ") }
 }

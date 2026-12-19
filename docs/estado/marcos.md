@@ -1,4 +1,4 @@
-# Marcos (`<iframe>`)
+# Marcos (`<iframe>` y `<frame>`)
 
 Funcionan `src`, `srcdoc`, `data:`, `name` y `target`, marcos creados y quitados por script, `loading=lazy`, evento `load`,
 navegación dentro del marco, `postMessage` con clonado estructurado y puertos y buffers transferibles (hasta 4 MiB), vídeo y audio
@@ -24,6 +24,13 @@ el árbol al usarlos. Un hermano con nombre único es el mismo objeto como `pare
 `location`: lo demás lanza `SecurityError`. `scrolling="no"` quita las barras al documento del marco y el desplazamiento con la
 rueda (no el de los scripts), igual que `overflow: hidden` en la raíz, que ahora también impide el de la rueda.
 
+`<frameset>` reparte la ventana entre sus `<frame>` con una rejilla de CSS: `rows` y `cols` en píxeles, porcentajes y `*`
+relativos (sin ningún `*`, todas en proporción, como hacen los navegadores), anidados, con `border`, `frameborder` y
+`bordercolor` (los anidados heredan el borde), y los marcos de más quedan sin tamaño. Un `<frame>` es un marco como un
+`<iframe>`: la misma petición al navegador y las mismas comprobaciones (`frame-src`, `X-Frame-Options`, `frame-ancestors`,
+origen y proceso por sitio), cuenta en `frames` y `length`, tiene nombre para `target`, `load`, `contentWindow` y
+`HTMLFrameElement`; no tiene `sandbox`, `srcdoc` ni carga diferida (escritos en él no hacen nada). `<noframes>` no se ve.
+
 Medido en release con 5 cargas alternas: una página sin marcos carga en 26-39 ms (25-36 ms antes; una carga de las cinco tardó
 82 ms) y su renderer ocupa lo mismo (10,4-10,6 MB; antes 10,4-10,7 MB). Un marco de otro sitio sencillo añade de 2 a 7 MB de
 memoria privada.
@@ -48,7 +55,10 @@ No soportado o pendiente:
   por nombre, o por su identificador como `e.source` si su nombre se repite, son objetos distintos.
 - `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.
 - Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
-- Historial: navegar un marco no añade entradas. `<frame>`, `<object>` y `<embed>` con documentos.
+- Historial: navegar un marco no añade entradas. `<object>` y `<embed>` con documentos.
+- `<frameset>`: los bordes no se arrastran (`noresize` da igual), se pintan lisos y no en relieve, y los porcentajes se
+  calculan sobre el total con bordes (Chrome los descuenta antes: unos píxeles de diferencia). `marginwidth` y
+  `marginheight` de un `<frame>` o un `<iframe>` no llegan al documento del marco.
 - El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la
   página pinta encima de un marco se respeta por rectángulos.
 - La rueda no pasa a la página al llegar al final de un marco; el tabulador no cruza de un marco a otro; la búsqueda no entra en

@@ -419,6 +419,82 @@ fn embedding_policies_are_enforced_by_the_browser() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Un `<frame>` de un `<frameset>` va por los mismos caminos que un `<iframe>`: su proceso por
+/// sitio y su origen, `X-Frame-Options` y `frame-ancestors` del destino y `frame-src` de quien lo
+/// incrusta. Y no tiene `sandbox` ni `srcdoc`: escritos en un `<frame>`, no cambian nada.
+#[test]
+fn frameset_frames_follow_the_iframe_policies() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    let tell = "<!DOCTYPE html><body><script>
+      let s = 'sin'; try { localStorage.setItem('k', '1'); s = localStorage.getItem('k'); } catch (e) { s = e.name; }
+      parent.postMessage(NOMBRE + ' origen=' + origin + ' almacen=' + s, '*');
+    </script>";
+    b.page("/libre", &tell.replace("NOMBRE", "'libre'"));
+    b.page("/con-sandbox", &tell.replace("NOMBRE", "'con-sandbox'"));
+    let secret = "<!DOCTYPE html><body><script>parent.postMessage('SECRETO', '*')</script>";
+    b.page_with("/deny", "X-Frame-Options: DENY\r\n", secret);
+    b.page_with("/none", "Content-Security-Policy: frame-ancestors 'none'\r\n", secret);
+    b.page("/prohibido-por-a", secret);
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><html><head><title>espera</title><script>
+            let dichos = [], cargas = 0;
+            function pinta() {{ document.title = 'cargas=' + cargas + ' n=' + length + ' | ' + dichos.sort().join(' | '); }}
+            addEventListener('message', e => {{ dichos.push(e.data + ' visto=' + e.origin); pinta(); }});
+            </script></head>
+            <frameset cols='*,*,*,*,*'>
+            <frame src='{}' onload='cargas++; pinta()'>
+            <frame sandbox src='{}' onload='cargas++; pinta()'>
+            <frame src='{}' onload='cargas++; pinta()'>
+            <frame src='{}' onload='cargas++; pinta()'>
+            <frame srcdoc=\"<script>parent.postMessage('SRCDOC', '*')</script>\" onload='cargas++; pinta()'>
+            </frameset></html>",
+            b.url("/libre"),
+            b.url("/con-sandbox"),
+            b.url("/deny"),
+            b.url("/none")
+        ),
+    );
+    a.page_with(
+        "/csp",
+        "Content-Security-Policy: frame-src 'self'\r\n",
+        &format!("<!DOCTYPE html><html><head><title>espera</title></head><frameset rows='*'><frame src='{}' onload=\"document.title='csp cargado'\"></frameset></html>", b.url("/prohibido-por-a")),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| s.title().starts_with("cargas=5") && s.title().matches(" | ").count() == 2);
+    let t = seen.title().to_string();
+    // Cinco marcos para la ventana, como cinco `<iframe>`.
+    assert!(t.starts_with("cargas=5 n=5 | "), "{t}");
+    // Su origen y su almacenamiento son los del otro sitio; `sandbox` en un `<frame>` no aisla.
+    assert!(t.contains(&format!("libre origen={0} almacen=1 visto={0}", b.base)), "{t}");
+    assert!(t.contains(&format!("con-sandbox origen={0} almacen=1 visto={0}", b.base)), "{t}");
+    // Las politicas del destino se aplican: ni el `SECRETO` ni el `srcdoc` (que un `<frame>` no tiene).
+    assert!(!t.contains("SECRETO") && !t.contains("SRCDOC"), "{t}");
+    let console = p.console(page).join("\n");
+    assert_eq!(console.matches("Marco bloqueado").count(), 2, "{console}");
+    assert!(console.contains("X-Frame-Options") && console.contains("frame-ancestors"), "{console}");
+    // Otro sitio, otro proceso; los de un mismo sitio lo comparten.
+    assert_eq!(p.process_count(), 2);
+    let frames = p.frame_pages(page);
+    let libre = frames.iter().find(|f| f.2.ends_with("/libre")).expect("marco libre");
+    assert_ne!(p.page_pid(page), p.page_pid(libre.0));
+    assert_eq!(p.top_of(libre.0), page);
+    let req = b.requests("/libre").pop().expect("peticion del marco").to_ascii_lowercase();
+    assert!(req.contains("sec-fetch-site: cross-site") && req.contains(&format!("referer: {}/", a.base)), "{req}");
+
+    // `frame-src` de quien incrusta: la peticion ni sale.
+    let page2 = load(&mut p, &net, &a.url("/csp"));
+    wait_title(&mut p, &mut seen, "csp cargado");
+    assert!(p.frame_pages(page2).is_empty());
+    assert!(b.requests("/prohibido-por-a").is_empty());
+    assert!(p.console(page2).join("\n").contains("frame-src"));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// `sandbox` y `srcdoc`: el origen de cada documento lo fija el navegador.
 #[test]
 fn sandbox_and_srcdoc_origins() {
