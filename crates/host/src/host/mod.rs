@@ -417,6 +417,9 @@ struct PageState {
     next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
     fetches: HashMap<RequestId, Canceller>,
     last_input: Option<Instant>,
+    /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
+    /// una, como el bloqueador de Chrome.
+    popup_input: Option<Instant>,
     pending_edit: Option<(u32, Instant)>,
     dialog_open: bool,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
@@ -682,6 +685,7 @@ impl Processes {
                 next_videos: None,
                 fetches: HashMap::new(),
                 last_input: None,
+                popup_input: None,
                 pending_edit: None,
                 dialog_open: false,
                 storage_access: None,
@@ -1561,9 +1565,13 @@ impl Processes {
                         return;
                     }
                 }
-                if disposition != Disposition::CurrentTab && !gesture {
-                    out.push(PageEvent::PopupBlocked { page: top, url });
-                    return;
+                if disposition != Disposition::CurrentTab {
+                    // Una pulsacion, una ventana: las demas de la misma se bloquean (y se avisa).
+                    if !gesture || p.popup_input == p.last_input {
+                        out.push(PageEvent::PopupBlocked { page: top, url });
+                        return;
+                    }
+                    p.popup_input = p.last_input;
                 }
                 if gesture && !p.net.incognito {
                     // El sitio llevo al usuario a este enlace: ya lo sabe, y es lo unico que
@@ -1666,10 +1674,10 @@ impl Processes {
                 let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
                 let lists = crate::csp::lists(&p.tree.csp, destination, csp_src);
                 if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::csp::allowed(&lists, &u, &own)) {
-                    let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked) });
+                    let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked), body: None });
                     return;
                 }
-                let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code) };
+                let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code), body: None };
                 if p.fetches.len() >= broker::MAX_FETCHES_PER_PAGE {
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;

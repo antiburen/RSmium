@@ -54,6 +54,13 @@ pub struct Areas {
     pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>,
     /// `CryptoKey` de este realm para una clave.
     pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>,
+    /// Linea de tiempo de rendimiento: `performance` y sus entradas; `PerformanceObserver` y las
+    /// entradas de navegacion (cada uno en su punto del registro); sus ayudantes en la ventana.
+    pub perf_register: Register,
+    pub perf_register_observers: Register,
+    pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
+    pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -94,6 +101,10 @@ static SIN_AREAS: Areas = Areas {
     worker_main: |_| {},
     crypto_key_of: |_, _, _| None,
     crypto_wrap_key: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),
+    perf_register: |_, _, _| Ok(()),
+    perf_register_observers: |_, _, _| Ok(()),
+    perf_install: |_, _| Ok(()),
+    perf_request: |_, _, _, _, _| Ok(()),
 };
 
 // ---- estado de las areas que guarda el nucleo ----

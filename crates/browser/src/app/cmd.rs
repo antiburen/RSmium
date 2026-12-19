@@ -107,6 +107,8 @@ pub enum Cmd {
         text: Option<String>,
     },
     PermissionReply(bool),
+    /// Respuesta a la pregunta de descargas automaticas de la pestana activa.
+    DownloadsReply(bool),
     KillHung,
     WaitHung,
     Page(PageAction),

@@ -64,6 +64,9 @@ pub enum Hit {
     DialogField,
     PermAllow,
     PermBlock,
+    /// Pregunta de descargas automaticas: permitir o bloquear.
+    DownloadsAllow,
+    DownloadsBlock,
     HangKill,
     HangWait,
     BubbleClose,
@@ -972,6 +975,8 @@ impl BrowserWindow {
             Hit::DialogCancel => out.push(Cmd::DialogReply { accepted: false, text: None }),
             Hit::PermAllow => out.push(Cmd::PermissionReply(true)),
             Hit::PermBlock => out.push(Cmd::PermissionReply(false)),
+            Hit::DownloadsAllow => out.push(Cmd::DownloadsReply(true)),
+            Hit::DownloadsBlock => out.push(Cmd::DownloadsReply(false)),
             Hit::HangKill => out.push(Cmd::KillHung),
             Hit::HangWait => out.push(Cmd::WaitHung),
             Hit::BubbleClose => self.close_overlay(),

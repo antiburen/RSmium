@@ -7,7 +7,6 @@ use crate::error::{NetError, TimeoutPhase};
 use crate::h1::Conn;
 use crate::h2::H2Conn;
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -82,7 +81,7 @@ impl Pool {
         fresh_only: bool,
         cancel: &AtomicBool,
         deadline: Instant,
-        ip_ok: &dyn Fn(IpAddr) -> bool,
+        ip_ok: &dyn Fn(std::net::SocketAddr) -> bool,
     ) -> Result<Acquired, NetError> {
         let mut st = self.lock();
         loop {
@@ -95,7 +94,7 @@ impl Pool {
             if !fresh_only {
                 if let Some(h2) = st.h2.get(key) {
                     if h2.is_usable() {
-                        if h2.remote.is_none_or(|a| ip_ok(a.ip())) {
+                        if h2.remote.is_none_or(ip_ok) {
                             return Ok(Acquired::H2(h2.clone()));
                         }
                     } else {
@@ -109,7 +108,7 @@ impl Pool {
                     while i > 0 {
                         i -= 1;
                         let expired = list[i].idle_since.elapsed() >= self.idle_timeout;
-                        let ip_allowed = list[i].stream.tcp().peer_addr().map(|a| ip_ok(a.ip())).unwrap_or(false);
+                        let ip_allowed = list[i].stream.tcp().peer_addr().map(ip_ok).unwrap_or(false);
                         if expired || list[i].stream.is_stale() {
                             let mut c = list.remove(i);
                             c.stream.shutdown();

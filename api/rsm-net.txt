@@ -1,13 +1,14 @@
 # Interfaz publica de rsm-net (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Body:: fn is_empty(&self) -> bool
 Body:: fn len(&self) -> usize
+BodyTiming:: fn response_end_tenths(&self) -> u32
 CacheControl:: fn parse(h: &Headers) -> CacheControl
 CachedResponse:: fn conditional_headers(&self) -> Vec<(&'static str, String)>
 CachedResponse:: fn current_age(&self, now: i64) -> i64
 CachedResponse:: fn freshness_lifetime(&self) -> i64
 CachedResponse:: fn has_validator(&self) -> bool
 CachedResponse:: fn is_fresh(&self, now: i64, req_cc: &CacheControl) -> bool
-CachedResponse:: fn updated_with(&self, fresh: &Headers, request_time: i64, response_time: i64) -> CachedResponse
+CachedResponse:: fn updated_with(&self, fresh: &Headers, request_time: i64, response_time: i64) -> Option<CachedResponse>
 Canceller:: fn cancel(&self)
 ClearFilter:: fn all() -> ClearFilter
 ClearFilter:: fn is_everything(&self) -> bool
@@ -100,6 +101,7 @@ Request:: fn navigate(url: Url) -> Request
 Request:: fn subresource(url: Url, document: &Url, destination: Destination, top_level_site: Site) -> Request
 Request:: fn with_range(mut self, start: u64, end: Option<u64>, validator: Option<&str>) -> Request
 ResponseHead:: fn content_range(&self) -> Option<ContentRange>
+Timing:: fn marks(&self) -> [u32; MARKS]
 WebSocket:: fn abort(&self)
 WebSocket:: fn close(&self, code: Option<u16>, reason: &str)
 WebSocket:: fn controller(&self) -> WsController
@@ -124,7 +126,7 @@ cache: CacheControl.no_store: bool
 cache: CacheControl.only_if_cached: bool
 cache: CacheControl.private: bool
 cache: CacheControl.public: bool
-cache: CachedResponse.body: Arc<Vec<u8>>, pub request_time: i64, pub response_time: i64, pub vary: Vec<(String, Option<String>)>,
+cache: CachedResponse.body: Arc<Vec<u8>>, pub request_time: i64, pub response_time: i64, pub vary: Vec<(String, Option<String>)>, pub address_space: crate::request::AddressSpace,
 cache: CachedResponse.headers: Headers
 cache: CachedResponse.reason: String
 cache: CachedResponse.status: u16
@@ -173,6 +175,7 @@ client_hints: ClientHints.full_version_list: String
 client_hints: ClientHints.platform_version: String
 client_hints: struct ClientHints
 connect: fn address_space(ip: IpAddr) -> AddressSpace
+connect: fn test_public_port(port: u16)
 cookies: Cookie.creation: i64
 cookies: Cookie.domain: String
 cookies: Cookie.expires: Option<i64>
@@ -254,6 +257,7 @@ hsts: const MAX_ENTRIES: usize
 hsts: fn parse_header(v: &str) -> Option<(i64, bool)>
 hsts: struct HstsStore
 impl Body
+impl BodyTiming
 impl CacheControl
 impl CachedResponse
 impl Canceller
@@ -279,6 +283,7 @@ impl Orb
 impl ReferrerPolicy
 impl Request
 impl ResponseHead
+impl Timing
 impl WebSocket
 impl WsController
 impl WsRequest
@@ -291,6 +296,7 @@ mod headers
 mod hsts
 mod orb
 mod time
+mod timing
 mod ws
 orb: Start::Allow
 orb: Start::Block
@@ -384,7 +390,7 @@ response: ContentRange.end: u64
 response: ContentRange.start: u64
 response: ContentRange.total: Option<u64>
 response: Event::Data(Vec<u8>)
-response: Event::Done { trailers: Headers }
+response: Event::Done { trailers: Headers, timing: crate::timing::BodyTiming }
 response: Event::Error(NetError)
 response: Event::Head(Box<ResponseHead>)
 response: Event::Progress { received: u64, total: Option<u64> }
@@ -401,6 +407,7 @@ response: ResponseHead.response_type: ResponseType
 response: ResponseHead.security: SecurityInfo
 response: ResponseHead.status: u16
 response: ResponseHead.status_text: String
+response: ResponseHead.timing: crate::timing::Timing
 response: ResponseHead.url: Url
 response: ResponseHead.url_list: Vec<Url>
 response: ResponseHead.version: HttpVersion
@@ -428,10 +435,33 @@ time: fn format_http_date(t: i64) -> String
 time: fn now() -> i64
 time: fn parse_cookie_date(s: &str) -> Option<i64>
 time: fn parse_http_date(s: &str) -> Option<i64>
+timing: BodyTiming.decoded_body_size: u64
+timing: BodyTiming.encoded_body_size: u64
+timing: BodyTiming.response_end: u64
+timing: BodyTiming.transfer_size: u64
+timing: Timing.connect_end: u64
+timing: Timing.connect_start: u64
+timing: Timing.domain_lookup_end: u64
+timing: Timing.domain_lookup_start: u64
+timing: Timing.fetch_start: u64
+timing: Timing.first_interim_response_start: u64
+timing: Timing.from_cache: bool
+timing: Timing.next_hop_protocol: String
+timing: Timing.redirect_end: u64
+timing: Timing.redirect_start: u64
+timing: Timing.request_start: u64
+timing: Timing.response_start: u64
+timing: Timing.secure_connection_start: u64
+timing: Timing.timing_allow_passed: bool
+timing: const HEADER_ESTIMATE: u64
+timing: const MARKS: usize
+timing: struct BodyTiming
+timing: struct Timing
 use clear::ClearFilter
 use client::{Client, Config, Proxy}
 use client_hints::ClientHints
 use connect::address_space
+use connect::test_public_port
 use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
 use headers::Headers
 use policy::{CHROME_MAJOR, compute_referrer, default_user_agent}
@@ -439,6 +469,7 @@ use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Metho
 use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo}
 use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion}
 use schemes::{DataUrl, parse_data_url}
+use timing::{BodyTiming, Timing}
 use ws::{ MAX_MESSAGE as WS_MAX_MESSAGE, MAX_QUEUED_OUT as WS_MAX_QUEUED_OUT, SendError as WsSendError, WebSocket, WsController, WsEvent, WsRequest, valid_close_code as ws_valid_close_code }
 ws: SendError::Closed
 ws: SendError::Full

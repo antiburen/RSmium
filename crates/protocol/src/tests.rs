@@ -16,6 +16,31 @@ fn head() -> ResponseHead {
     }
 }
 
+fn timing() -> ResourceTiming {
+    ResourceTiming { marks: vec![0, 0, 1, 2, 3, 4, 5, 0, 6, 0, 7], next_hop_protocol: "h2".into(), from_cache: false, timing_allow_passed: true }
+}
+
+/// Los tiempos de Resource Timing se validan: once marcas, acotadas, en orden, y todo a 0 si son
+/// opacos (el navegador ya decidio que lo son).
+#[test]
+fn resource_timing_is_validated() {
+    let msg = |t: ResourceTiming| ToRenderer::NetResponse { page: 1, request: 4, head: head(), timing: t };
+    assert!(msg(timing()).validate().is_ok());
+    let opaque = ResourceTiming { marks: vec![0; 11], next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false };
+    assert!(msg(opaque.clone()).validate().is_ok());
+    for bad in [
+        ResourceTiming { marks: vec![0; 10], ..timing() },
+        ResourceTiming { marks: vec![0, 0, 9, 2, 3, 4, 5, 0, 6, 0, 7], ..timing() },
+        ResourceTiming { marks: vec![u32::MAX; 11], ..timing() },
+        ResourceTiming { timing_allow_passed: false, ..timing() },
+        ResourceTiming { next_hop_protocol: "h2".into(), ..opaque.clone() },
+        // Opaca no dice si vino de la cache.
+        ResourceTiming { from_cache: true, ..opaque },
+    ] {
+        assert!(msg(bad).validate().is_err());
+    }
+}
+
 fn samples_to_renderer() -> Vec<ToRenderer> {
     vec![
         ToRenderer::Init { version: PROTOCOL_VERSION, font_index: Bytes(vec![1, 2, 3]), font_files: 3, scheme: ColorScheme::Dark, locale: "es".into() },
@@ -27,9 +52,14 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::LoadDocument { page: 1, doc: 9, response: head(), secure_context: true },
         ToRenderer::DocumentData { page: 1, doc: 9, data: Bytes(b"<p>hola</p>".to_vec()) },
         ToRenderer::DocumentEnd { page: 1, doc: 9, error: Some(NetErrorCode::Aborted) },
-        ToRenderer::NetResponse { page: 1, request: 4, head: head() },
+        ToRenderer::NetResponse { page: 1, request: 4, head: head(), timing: timing() },
         ToRenderer::NetData { page: 1, request: 4, data: Bytes(vec![0; 10]) },
-        ToRenderer::NetEnd { page: 1, request: 4, error: None },
+        ToRenderer::NetEnd {
+            page: 1,
+            request: 4,
+            error: None,
+            body: Some(BodyTiming { response_end: 90, transfer_size: 1300, encoded_body_size: 1000, decoded_body_size: 4000 }),
+        },
         ToRenderer::Input { page: 1, event: InputEvent::MouseDown { button: MouseButton::Left, x: 3, y: -4, clicks: 2, mods: mods() } },
         ToRenderer::Input { page: 1, event: InputEvent::Wheel { x: 1, y: 2, dx: 0.0, dy: -1.5, precise: true, mods: mods() } },
         ToRenderer::Input { page: 1, event: InputEvent::ImePreedit { text: "ñá".into(), cursor: Some(2) } },

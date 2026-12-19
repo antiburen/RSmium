@@ -1030,6 +1030,28 @@ impl PageEngine for Engine {
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: p::RequestId, data: &[u8]) {
         self.page.fetch_data(&mut Bridge(host), id, data);
     }
+    fn resource_timing(&mut self, _host: &mut dyn EngineHost, id: p::RequestId, timing: Option<&p::ResourceTiming>, body: Option<&p::BodyTiming>) {
+        // Decimas de milisegundo a milisegundos; la linea de tiempo los acota a su reloj.
+        if let Some(t) = timing {
+            let marks = t.marks.iter().map(|m| f64::from(*m) / 10.0).collect();
+            let t = rsm_webapi::ResourceTiming {
+                marks,
+                next_hop_protocol: t.next_hop_protocol.clone(),
+                from_cache: t.from_cache,
+                timing_allow_passed: t.timing_allow_passed,
+            };
+            self.page.resource_timing(id, t);
+        }
+        if let Some(b) = body {
+            let b = rsm_webapi::BodyTiming {
+                response_end: f64::from(b.response_end) / 10.0,
+                transfer_size: b.transfer_size,
+                encoded_body_size: b.encoded_body_size,
+                decoded_body_size: b.decoded_body_size,
+            };
+            self.page.body_timing(id, b);
+        }
+    }
     fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: e::WsNotice) {
         self.page.ws_notice(&mut Bridge(host), socket, notice);
         self.after(host);

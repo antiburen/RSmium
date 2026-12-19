@@ -93,7 +93,7 @@ areas: Areas.mse_register: Register
 areas: Areas.uadata_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub idb_is_global: fn(&str) -> bool, pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub idb_is_global: fn(&str) -> bool, pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.next: u32
 areas: Pending.playing: HashMap<NodeId, Rooted>
@@ -111,7 +111,10 @@ bind: fn call(cx: &Cx, rt: &mut Runtime, f: Value, this: Value, args: &[Value]) 
 bind: fn define(cx: &Cx, rt: &mut Runtime, o: Value, name: &str, v: Value) -> Res<()>
 bind: fn dict_bool(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str, default: bool) -> Res<bool>
 bind: fn dict_get(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str) -> Res<Value>
+bind: fn dict_num(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str) -> Res<Option<f64>>
+bind: fn dict_str(cx: &Cx, rt: &mut Runtime, dict: Value, name: &str) -> Res<Option<String>>
 bind: fn get(cx: &Cx, rt: &mut Runtime, o: Value, name: &str) -> Res<Value>
+bind: fn is_callable(rt: &Runtime, v: Value) -> bool
 bind: fn list_from(cx: &Cx, rt: &mut Runtime, v: Value, max: usize) -> Res<Vec<Value>>
 bind: fn need(cx: &Cx, rt: &mut Runtime, call: &CallInfo, n: usize, what: &str) -> Res<()>
 bind: fn num(n: f64) -> HostResult
@@ -327,6 +330,7 @@ eventloop: fn queue_task(cx: &Cx, f: TaskFn)
 eventloop: fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()>
 eventloop: fn run_idle(cx: &Cx, rt: &mut Runtime, deadline: f64) -> Res<()>
 eventloop: fn settle_decodes(cx: &Cx, rt: &mut Runtime, node: NodeId, ok: bool)
+eventloop: fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult
 eventloop: fn take_task(cx: &Cx, now: f64) -> Option<TaskFn>
 eventloop: struct AbortData
 eventloop: struct LoopState
@@ -370,9 +374,8 @@ events: fn unhandled_rejection(cx: &Cx, rt: &mut Runtime, promise: Value) -> Res
 events: fn with_event<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut EventData) -> R) -> Option<R>
 events: struct EventData
 exc: fn dom_err(cx: &Cx, rt: &mut Runtime, name: &str, msg: &str) -> Value
-extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<rsm_css::SelectorList>>>, named: RefCell<Named>, pub interactive: Cell<f64>, pub complete: Cell<f64>, observer_task: Cell<bool>,
+extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<rsm_css::SelectorList>>>, named: RefCell<Named>, pub interactive: Cell<f64>, pub complete: Cell<f64>, pub observer_task: Cell<bool>,
 extras: const MAX_BEACON_BYTES: usize
-extras: const MAX_PERF_OBSERVERS: usize
 extras: fn on_interactive(cx: &Cx)
 extras: fn on_load(cx: &Cx, rt: &mut Runtime) -> Res<()>
 extras: fn on_resize(cx: &Cx, rt: &mut Runtime) -> Res<()>
@@ -871,6 +874,8 @@ window_api: const HARDWARE_CONCURRENCY: u32
 window_api: const USER_AGENT: &str
 window_api: const WINDOW_CHROME_DEFAULT: bool
 window_api: fn approximated_device_memory(physical_mb: u64) -> f64
+window_api: fn coarse(ms: f64) -> f64
+window_api: fn coarse_now(cx: &Cx) -> f64
 window_api: fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()>
 window_api: fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str) -> Res<()>
 window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>)
@@ -885,6 +890,7 @@ worker: Child.pending: Arc<AtomicUsize>
 worker: Child.services: Arc<dyn ThreadServices>
 worker: Child.shared: Arc<Shared>
 worker: Child.up: Sender<(u32, Up)>
+worker: Down::Body(u64, crate::host::BodyTiming)
 worker: Down::Data(u64, Vec<u8>)
 worker: Down::Done(u64, bool)
 worker: Down::Head(u64, ResponseHead)
@@ -892,6 +898,7 @@ worker: Down::Idb(Vec<u8>)
 worker: Down::Message(Vec<Item>, usize)
 worker: Down::Port(u64, Vec<Item>, usize)
 worker: Down::Terminate
+worker: Down::Timing(u64, crate::host::ResourceTiming)
 worker: Down::Ws(u64, crate::host::WsNotice)
 worker: ExitGuard.budget: Arc<Budget>
 worker: ExitGuard.heap: usize
@@ -960,9 +967,11 @@ worker: fn port_from_window(cx: &Cx, target: u64, data: &[u8], ports: &[(u64, u6
 worker: fn port_incoming(cx: &Cx, rt: &mut Runtime, target: u64, items: Vec<Item>) -> Res<()>
 worker: fn pump(cx: &Cx) -> bool
 worker: fn retain(cx: &Cx, rt: &mut Runtime)
+worker: fn route_body(cx: &Cx, id: RequestId, b: &crate::host::BodyTiming) -> bool
 worker: fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
 worker: fn route_done(cx: &Cx, id: RequestId, ok: bool) -> bool
 worker: fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
+worker: fn route_timing(cx: &Cx, id: RequestId, t: &crate::host::ResourceTiming) -> bool
 worker: fn route_ws(cx: &Cx, id: crate::host::WsId, n: &crate::host::WsNotice) -> bool
 worker: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Vec<Item>>
 worker: fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>) -> Res<()>

@@ -1,0 +1,20 @@
+# Interfaz publica de rsm-webapi-perf (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+mod observer
+mod resource
+mod timeline
+observer: const MAX_PERF_OBSERVERS: usize
+observer: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+observer: fn register_observers(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+resource: const DEFAULT_BUFFER: u32
+resource: const MARK_NAMES: [&str; 11]
+resource: const MAX_BUFFER: u32
+resource: const MAX_PENDING: usize
+resource: fn body(cx: &Cx, rt: &mut Runtime, id: RequestId, b: &BodyTiming) -> Res<()>
+resource: fn clear(cx: &Cx, rt: &mut Runtime, _: &CallInfo) -> HostResult
+resource: fn entries(cx: &Cx, rt: &mut Runtime) -> Res<Vec<Value>>
+resource: fn finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()>
+resource: fn request(cx: &Cx, rt: &mut Runtime, id: RequestId, url: &str, initiator: &'static str) -> Res<()>
+resource: fn set_buffer_size(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
+resource: fn status(cx: &Cx, rt: &mut Runtime, id: RequestId, status: u16, opaque: bool) -> Res<()>
+resource: fn timing(cx: &Cx, rt: &mut Runtime, id: RequestId, t: &ResourceTiming) -> Res<()>
+timeline: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>

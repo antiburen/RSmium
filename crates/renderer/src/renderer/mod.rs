@@ -647,9 +647,15 @@ impl Process {
             T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
-            T::NetResponse { request, head, .. } => e.fetch_response(h, request, &head),
+            T::NetResponse { request, head, timing, .. } => {
+                e.resource_timing(h, request, Some(&timing), None);
+                e.fetch_response(h, request, &head)
+            }
             T::NetData { request, data, .. } => e.fetch_data(h, request, &data.0),
-            T::NetEnd { request, error, .. } => e.fetch_end(h, request, error),
+            T::NetEnd { request, error, body, .. } => {
+                e.resource_timing(h, request, None, body.as_ref());
+                e.fetch_end(h, request, error)
+            }
             T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
             T::Input { event, .. } => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {

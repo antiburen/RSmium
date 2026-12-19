@@ -237,6 +237,16 @@ pub trait PageEngine {
     fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead) {}
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8]) {}
     fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>) {}
+    /// Tiempos de Resource Timing de una respuesta (antes de `fetch_response`) o el fin de su
+    /// cuerpo (antes de `fetch_end`).
+    fn resource_timing(
+        &mut self,
+        host: &mut dyn EngineHost,
+        id: RequestId,
+        timing: Option<&rsm_protocol::ResourceTiming>,
+        body: Option<&rsm_protocol::BodyTiming>,
+    ) {
+    }
     /// El navegador no siguio una redireccion de `id` por la CSP; `blocked`: el origen negado.
     fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: RequestId, blocked: &str) {}
     /// Novedad de un WebSocket del documento actual.

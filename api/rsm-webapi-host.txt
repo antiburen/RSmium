@@ -219,6 +219,10 @@ gl_backend: enum GlPixelFormat
 gl_backend: struct GlPixels
 gl_backend: struct RemoteGl
 gl_backend: trait WebGlBackend
+host: BodyTiming.decoded_body_size: u64
+host: BodyTiming.encoded_body_size: u64
+host: BodyTiming.response_end: f64
+host: BodyTiming.transfer_size: u64
 host: BoxSizes.border_box: (f64, f64)
 host: BoxSizes.content: Rect
 host: BoxSizes.content_box: (f64, f64)
@@ -393,6 +397,10 @@ host: Rect.height: f64
 host: Rect.width: f64
 host: Rect.x: f64
 host: Rect.y: f64
+host: ResourceTiming.from_cache: bool
+host: ResourceTiming.marks: Vec<f64>
+host: ResourceTiming.next_hop_protocol: String
+host: ResourceTiming.timing_allow_passed: bool
 host: ResponseHead.headers: Vec<(String, String)>
 host: ResponseHead.redirected: bool
 host: ResponseHead.response_type: String
@@ -479,6 +487,7 @@ host: enum StorageKind
 host: enum WindowRef
 host: enum WsData
 host: enum WsNotice
+host: struct BodyTiming
 host: struct BoxSizes
 host: struct FetchRequest
 host: struct ImageState
@@ -489,6 +498,7 @@ host: struct MseTrackInfo
 host: struct NavigationRequest
 host: struct OffsetBox
 host: struct Rect
+host: struct ResourceTiming
 host: struct ResponseHead
 host: struct ScreenInfo
 host: struct ScriptAnimation

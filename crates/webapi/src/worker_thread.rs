@@ -157,6 +157,8 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>) {
                     });
                 }
                 Down::Head(id, head) => w.fetch_response(id, &head),
+                Down::Timing(id, t) => w.resource_timing(id, &t),
+                Down::Body(id, b) => w.body_timing(id, &b),
                 Down::Data(id, data) => w.fetch_data(id, &data),
                 Down::Done(id, ok) => w.fetch_finished(id, ok),
                 Down::Idb(data) => w.idb_message(0, &data),
