@@ -18,9 +18,11 @@ No soportado o pendiente:
 - El workflow nocturno no descarga html5lib-tests, y no hay minimos de conformidad por codec (no existe aun un
   ejecutor de vectores externos).
 - WPT: el arnes del motor imita el servidor de WPT en el mismo proceso, sin red (`crates/engine/tests/wptserve`):
-  archivos con su tipo y sus `.headers`, `.sub.`, `?pipe=` (`status`, `header`, `sub`), unos treinta manejadores
-  `.py` reescritos, WebSocket de eco y la parte de red del navegador (`Origin`, `Referer`, CORS, redirecciones).
-  Los demas manejadores responden 404; las maquinas de otro origen son la misma copia. Los reftests y las pruebas
+  archivos con su tipo y sus `.headers`, `.sub.`, `?pipe=` (`status`, `header`, `sub`), unos cincuenta manejadores
+  `.py` reescritos (tambien los de `fetch/metadata` y `resource-timing`), respuestas sin fin, WebSocket de eco y la
+  parte de red del navegador (`Origin`, `Referer`, `Sec-Fetch-*`, CORS, autenticacion Basic, redirecciones). Hay dos
+  sitios: `web-platform.test` y `not-web-platform.test` (`{{hosts[alt][...]}}`), con sus subdominios; todos sirven
+  la misma copia. Los demas manejadores responden 404, no hay cookies ni compresion, y los reftests y las pruebas
   manuales no se ejecutan.
 - `vigilar-pruebas` mira el diff linea a linea: no ve un debilitamiento repartido entre trozos lejanos ni el que
   se hace en codigo de producto que solo usan las pruebas.
