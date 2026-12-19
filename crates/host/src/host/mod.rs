@@ -13,7 +13,7 @@ pub mod fonts;
 mod frames;
 pub mod gpu;
 mod idb;
-mod keepalive;
+use crate::keepalive;
 pub mod media;
 mod mediastream;
 pub mod mixer;
