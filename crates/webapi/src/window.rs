@@ -303,6 +303,9 @@ impl Window {
     }
     /// Tiempos de Resource Timing de una respuesta (antes de su [`Window::fetch_response`]).
     pub fn resource_timing(&mut self, id: crate::RequestId, timing: &crate::ResourceTiming) {
+        if crate::worker::route_timing(&self.cx, id, timing) {
+            return;
+        }
         let t = timing.clone();
         self.run(move |cx, rt| {
             let _ = rsm_webapi_perf::resource::timing(cx, rt, id, &t);
@@ -310,9 +313,33 @@ impl Window {
     }
     /// Fin y tamanos del cuerpo (antes de su [`Window::fetch_finished`]).
     pub fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming) {
+        if crate::worker::route_body(&self.cx, id, body) {
+            return;
+        }
         let b = body.clone();
         self.run(move |cx, rt| {
             let _ = rsm_webapi_perf::resource::body(cx, rt, id, &b);
+        });
+    }
+    /// Un recurso que pide el integrador por su cuenta (imagenes, hojas, fuentes) y que tendra
+    /// su entrada de Resource Timing: `key` lo identifica en las llamadas siguientes y no debe
+    /// coincidir con ninguna peticion de [`Host::fetch`].
+    pub fn resource_started(&mut self, key: u64, url: &str, initiator: &'static str) {
+        let url = url.to_string();
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::request(cx, rt, key, &url, initiator);
+        });
+    }
+    /// Estado de la respuesta de un recurso de [`Window::resource_started`].
+    pub fn resource_status(&mut self, key: u64, status: u16, opaque: bool) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::status(cx, rt, key, status, opaque);
+        });
+    }
+    /// Fin de un recurso de [`Window::resource_started`]: crea su entrada.
+    pub fn resource_finished(&mut self, key: u64, ok: bool) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::resource::finished(cx, rt, key, ok);
         });
     }
     /// Datos del cuerpo de una respuesta.

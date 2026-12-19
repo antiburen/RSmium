@@ -752,6 +752,9 @@ pub enum Down {
     Message(Vec<Item>, usize),
     Port(u64, Vec<Item>, usize),
     Head(u64, ResponseHead),
+    /// Tiempos de Resource Timing de una respuesta y fin de su cuerpo.
+    Timing(u64, crate::host::ResourceTiming),
+    Body(u64, crate::host::BodyTiming),
     Data(u64, Vec<u8>),
     Done(u64, bool),
     /// Respuestas de IndexedDB.
@@ -1501,6 +1504,14 @@ pub fn route_ws(cx: &Cx, id: crate::host::WsId, n: &crate::host::WsNotice) -> bo
 #[doc(hidden)] // interno de rsm-webapi
 pub fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool {
     route(cx, id, false, |wid| Down::Head(wid, head.clone()))
+}
+#[doc(hidden)] // interno de rsm-webapi
+pub fn route_timing(cx: &Cx, id: RequestId, t: &crate::host::ResourceTiming) -> bool {
+    route(cx, id, false, |wid| Down::Timing(wid, t.clone()))
+}
+#[doc(hidden)] // interno de rsm-webapi
+pub fn route_body(cx: &Cx, id: RequestId, b: &crate::host::BodyTiming) -> bool {
+    route(cx, id, false, |wid| Down::Body(wid, b.clone()))
 }
 #[doc(hidden)] // interno de rsm-webapi
 pub fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {

@@ -165,6 +165,8 @@ pub fn finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()> {
         let v = cx.slot_get(rt, p, k)?;
         cx.slot_set(rt, e, k, v)?;
     }
+    // Sin tiempos del navegador (no los hubo): como opaca.
+    let timed = !cx.slot_get(rt, p, "fetchStart")?.is_undefined();
     let end = if ok { cx.slot_get(rt, p, "responseEnd")?.as_number() } else { None };
     let end = end.unwrap_or_else(|| coarse_now(cx).max(start));
     cx.slot_set(rt, e, "responseEnd", Value::number(end))?;
@@ -179,8 +181,10 @@ pub fn finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()> {
             }
         }
     } else {
-        cx.slot_set(rt, e, "fetchStart", Value::number(start))?;
         cx.slot_set(rt, e, "responseStatus", Value::number(0.0))?;
+    }
+    if !ok || !timed {
+        cx.slot_set(rt, e, "fetchStart", Value::number(start))?;
     }
     add(cx, rt, e)?;
     crate::observer::perf_notify(cx, rt, e)

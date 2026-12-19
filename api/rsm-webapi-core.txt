@@ -886,6 +886,7 @@ worker: Child.pending: Arc<AtomicUsize>
 worker: Child.services: Arc<dyn ThreadServices>
 worker: Child.shared: Arc<Shared>
 worker: Child.up: Sender<(u32, Up)>
+worker: Down::Body(u64, crate::host::BodyTiming)
 worker: Down::Data(u64, Vec<u8>)
 worker: Down::Done(u64, bool)
 worker: Down::Head(u64, ResponseHead)
@@ -893,6 +894,7 @@ worker: Down::Idb(Vec<u8>)
 worker: Down::Message(Vec<Item>, usize)
 worker: Down::Port(u64, Vec<Item>, usize)
 worker: Down::Terminate
+worker: Down::Timing(u64, crate::host::ResourceTiming)
 worker: Down::Ws(u64, crate::host::WsNotice)
 worker: ExitGuard.budget: Arc<Budget>
 worker: ExitGuard.heap: usize
@@ -961,9 +963,11 @@ worker: fn port_from_window(cx: &Cx, target: u64, data: &[u8], ports: &[(u64, u6
 worker: fn port_incoming(cx: &Cx, rt: &mut Runtime, target: u64, items: Vec<Item>) -> Res<()>
 worker: fn pump(cx: &Cx) -> bool
 worker: fn retain(cx: &Cx, rt: &mut Runtime)
+worker: fn route_body(cx: &Cx, id: RequestId, b: &crate::host::BodyTiming) -> bool
 worker: fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
 worker: fn route_done(cx: &Cx, id: RequestId, ok: bool) -> bool
 worker: fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
+worker: fn route_timing(cx: &Cx, id: RequestId, t: &crate::host::ResourceTiming) -> bool
 worker: fn route_ws(cx: &Cx, id: crate::host::WsId, n: &crate::host::WsNotice) -> bool
 worker: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Vec<Item>>
 worker: fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>) -> Res<()>

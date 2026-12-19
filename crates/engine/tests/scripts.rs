@@ -206,6 +206,32 @@ fn fetch_and_xhr_have_resource_timing_entries() {
     assert_eq!(r, "fetch datos http/1.1 308 8 200 true|fetch no  0 0 0 false|xmlhttprequest datos http/1.1 308 8 200 true");
 }
 
+/// Resource Timing de lo que pide el motor (imagenes, hojas) y de los scripts, y en los workers
+/// (con sus propios tiempos, en su linea de tiempo). Una imagen repetida da una sola entrada.
+#[test]
+fn loader_and_worker_resource_timing() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/a.png", "image/png", b"x");
+    t.resource("https://example.test/e.css", "text/css", "p { color: red }");
+    t.resource("https://example.test/s.js", "text/javascript", "window.cargado = 1;");
+    t.resource("https://example.test/api/datos", "application/json", "{}");
+    t.load("<!DOCTYPE html><link rel=stylesheet href=/e.css><img src=/a.png><img src=/a.png><script src=/s.js></script><script>
+        const w = new Worker(URL.createObjectURL(new Blob([`fetch('https://example.test/api/datos').then(r => r.text()).then(() =>
+          postMessage(performance.getEntriesByType('resource').map(e => e.initiatorType + ' ' + e.nextHopProtocol + ' ' + (e.requestStart >= e.fetchStart)).join()))`])));
+        w.onmessage = e => { window.enWorker = e.data; };</script>");
+    // El worker va en su hilo: se espera a su mensaje (el plazo solo es un tope).
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while t.js("String(window.enWorker)") == "undefined" && std::time::Instant::now() < end {
+        t.settle();
+        t.tick(0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(t.js("enWorker"), "fetch http/1.1 true");
+    let r =
+        t.js("performance.getEntriesByType('resource').map(e => e.initiatorType + ' ' + e.name.split('/').pop() + ' ' + e.nextHopProtocol).sort().join('|')");
+    assert_eq!(r, "img a.png http/1.1|link e.css http/1.1|script s.js http/1.1");
+}
+
 #[test]
 fn forms_validated_by_script() {
     let mut t = Test::scripted();
