@@ -698,6 +698,13 @@ fn network_error(cx: &Cx, rt: &mut Runtime) -> Value {
     cx.type_error(rt, "Failed to fetch")
 }
 
+/// Error de red por CSP. El mensaje lo distingue `EventSource`, que entonces cierra en vez de
+/// reintentar (como los navegadores).
+pub(crate) const CSP_FETCH_ERROR: &str = "Failed to fetch: refused by the Content Security Policy (connect-src).";
+fn csp_error(cx: &Cx, rt: &mut Runtime) -> Value {
+    cx.type_error(rt, CSP_FETCH_ERROR)
+}
+
 pub(crate) fn local_response(cx: &Cx, rt: &mut Runtime, url: &Url) -> Res<Option<(Vec<u8>, String)>> {
     match url.scheme() {
         "data" => {
@@ -767,6 +774,12 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
         return Ok(p);
     };
+    // CSP `connect-src` (tambien para `data:` y `blob:`): negada, error de red.
+    if !crate::csp::check_connect(cx, &u) {
+        let e = csp_error(cx, rt);
+        rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
+        return Ok(p);
+    }
     if matches!(u.scheme(), "data" | "blob") {
         let r = local_response(cx, rt, &u)?;
         match r {
@@ -895,6 +908,20 @@ fn fail_body(cx: &Cx, rt: &mut Runtime, resp: Value, reason: Value) -> Res<()> {
 
 #[doc(hidden)] // interno de rsm-webapi
 pub fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead) -> Res<()> {
+    // Redirigida a un destino que `connect-src` niega: error de red, sin cabecera ni cuerpo.
+    if head.redirected && cx.page.borrow().net.inflight.contains_key(&id) && !redirect_allowed(cx, &head.url) {
+        cx.host().abort_fetch(id);
+        let Some(inf) = cx.page.borrow_mut().net.inflight.remove(&id) else { return Ok(()) };
+        if let Some(x) = inf.xhr {
+            let x = x.get(rt);
+            return xhr_done(cx, rt, x, false);
+        }
+        if let Some(p) = inf.promise {
+            let (p, e) = (p.get(rt), csp_error(cx, rt));
+            return rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e));
+        }
+        return Ok(());
+    }
     let (promise, xhr) = {
         let mut p = cx.page.borrow_mut();
         let Some(inf) = p.net.inflight.get_mut(&id) else { return Ok(()) };
@@ -933,6 +960,12 @@ pub fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead
         inf.response = Some(rt.root(resp));
     }
     rt.fulfill_promise(p, resp).map_err(|e| cx.jerr(e))
+}
+
+/// El destino final de una peticion redirigida cumple `connect-src` (si no, lo avisa). Una URL
+/// vacia (respuesta opaca) no se puede comprobar aqui.
+fn redirect_allowed(cx: &Cx, url: &str) -> bool {
+    Url::parse(url).map_or(true, |u| crate::csp::check_connect(cx, &u))
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -1194,6 +1227,9 @@ fn xhr_send_sync(
         Err(dom_err(cx, rt, name, msg))
     };
     let u = Url::parse(&url).ok();
+    if u.as_ref().is_some_and(|u| !crate::csp::check_connect(cx, u)) {
+        return fail(cx, rt, "NetworkError", &format!("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '{url}'."));
+    }
     let (head, bytes, ok) = if let Some(u) = u.as_ref().filter(|u| matches!(u.scheme(), "data" | "blob")) {
         match local_response(cx, rt, u)? {
             Some((bytes, mime)) => (
@@ -1236,7 +1272,9 @@ fn xhr_send_sync(
     } else {
         (None, Vec::new(), false)
     };
-    let usable = ok && head.as_ref().is_some_and(|h| h.response_type != "error" && h.response_type != "opaque");
+    // Tras una redireccion, el destino tambien tiene que estar permitido.
+    let redirect_ok = head.as_ref().is_none_or(|h| !h.redirected || redirect_allowed(cx, &h.url));
+    let usable = ok && redirect_ok && head.as_ref().is_some_and(|h| h.response_type != "error" && h.response_type != "opaque");
     let Some(head) = head.filter(|_| usable) else {
         return fail(cx, rt, "NetworkError", &format!("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '{url}'."));
     };
@@ -1323,6 +1361,8 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     xhr_progress(cx, rt, call.this, "loadstart", 0, 0)?;
     let u = Url::parse(&url).ok();
+    // CSP `connect-src`: negada, error de red (como una URL que no se puede pedir).
+    let u = u.filter(|u| crate::csp::check_connect(cx, u));
     if let Some(u) = u.as_ref().filter(|u| matches!(u.scheme(), "data" | "blob")) {
         let r = local_response(cx, rt, u)?;
         let me = rt.root(call.this);
@@ -1997,6 +2037,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         }
         UNDEF
     });
-    rt.eval(include_str!("eventsource.js"), "rsm:eventsource").map_err(|e| cx.jerr(e))?;
+    let src = include_str!("eventsource.js").replace("__RSM_CSP_FETCH_ERROR__", CSP_FETCH_ERROR);
+    rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;
     Ok(())
 }

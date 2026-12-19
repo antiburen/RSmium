@@ -341,7 +341,12 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         return refuse(format!("Module '{}' was not loaded: the page has too many modules.", url.as_str()));
     }
     let doc_url = crate::page::policy_url(cx);
-    if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(url, &doc_url, &options.nonce, options.parser_inserted)) {
+    // Un modulo JSON es un dato, no codigo: lo rige `connect-src` (destino `json`), no `script-src`.
+    if json {
+        if !crate::csp::check_connect(cx, url) {
+            return refuse(format!("Refused to load the JSON module '{}' because it violates the Content Security Policy.", url.as_str()));
+        }
+    } else if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(url, &doc_url, &options.nonce, options.parser_inserted)) {
         return refuse(format!("Refused to load the script '{}' because it violates the Content Security Policy.", url.as_str()));
     }
     let integrity = integrity.or_else(|| cx.page.borrow().scripts.modules.import_map.integrity.get(url.as_str()).cloned()).unwrap_or_default();

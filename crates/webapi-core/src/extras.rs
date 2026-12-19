@@ -409,6 +409,10 @@ fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     if body.as_ref().is_some_and(|b| b.len() > MAX_BEACON_BYTES) {
         return boolean(false);
     }
+    // CSP `connect-src`: no sale, pero se acepto (como en el estandar, la negativa llega despues).
+    if !crate::csp::check_connect(cx, &url) {
+        return boolean(true);
+    }
     let mut headers = Vec::new();
     if let Some(t) = ctype {
         headers.push(("content-type".to_string(), t.to_string()));
