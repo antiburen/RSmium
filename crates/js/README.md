@@ -13,12 +13,16 @@ reexporta `Value`.
 - `Runtime` con `Limits`: `eval`, modulos (`compile_module`, `link_module`, `evaluate_module`), realms,
   microtareas, presupuesto de tiempo e `InterruptHandle`.
 - `Value`, `Rooted`, `ClassBuilder`, `CallInfo`, `JsError`, `DynamicImport`, `ModuleId`.
+- Memoria de WebAssembly: `wasm_memory_buffer`, `wasm_buffer_lend`/`wasm_buffer_return`,
+  `wasm_buffer_detach`, `is_wasm_memory_buffer`; `poll_interrupt` para el codigo del anfitrion que corre mucho.
 
 ## Invariantes de seguridad
 - Todo script es hostil: limites de memoria, pila, anidamiento y realms; RegExp con presupuesto de
   pasos; interrupcion por tiempo o desde otro hilo. Nunca un panico por entrada de la pagina.
 - Sin JIT ni codigo generado en ejecucion (el renderer lo prohibe).
 - El GC solo libera lo que no alcanza ninguna raiz; lo que guarda el anfitrion va en `Rooted`.
+- Un ArrayBuffer de memoria de WebAssembly no lo separa JS (transferencia); mientras sus bytes estan
+  prestados a WebAssembly se ve separado (longitud 0) por todos los caminos, y no cuenta en el montón de JS.
 
 ## Como probarlo
 `cargo test -p rsm-js` (`tests/hostile.rs` tarda unos 30 s). test262: `cargo x suites --solo test262`

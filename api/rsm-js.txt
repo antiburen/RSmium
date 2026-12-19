@@ -66,6 +66,7 @@ Runtime:: fn host_data(&self, v: Value) -> Option<(ClassId, u64)>
 Runtime:: fn host_slot(&mut self, o: Value, key: Value) -> Value
 Runtime:: fn interrupt_handle(&self) -> InterruptHandle
 Runtime:: fn is_array_value(&self, v: Value) -> bool
+Runtime:: fn is_wasm_memory_buffer(&self, v: Value) -> bool
 Runtime:: fn js_profile_report(&mut self, top: usize) -> String
 Runtime:: fn limits(&self) -> &Limits
 Runtime:: fn link_module(&mut self, module: ModuleId) -> Result<(), JsError>
@@ -81,6 +82,7 @@ Runtime:: fn new_host_slot_key(&mut self) -> Value
 Runtime:: fn object(&mut self) -> Value
 Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Result<Value, Value>) + 'static)
 Runtime:: fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, JsError>
+Runtime:: fn poll_interrupt(&mut self) -> Result<(), Value>
 Runtime:: fn promise_state(&self, promise: Value) -> Option<Result<Value, Value>>
 Runtime:: fn realm_global(&self, realm: RealmId) -> Option<Value>
 Runtime:: fn realm_is_alive(&self, realm: RealmId) -> bool
@@ -119,6 +121,10 @@ Runtime:: fn typed_array_type(&self, v: Value) -> Option<&'static str>
 Runtime:: fn value_to_number(&mut self, v: Value) -> Result<f64, JsError>
 Runtime:: fn value_to_string(&mut self, v: Value) -> Result<String, JsError>
 Runtime:: fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError>
+Runtime:: fn wasm_buffer_detach(&mut self, v: Value) -> Option<Vec<u8>>
+Runtime:: fn wasm_buffer_lend(&mut self, v: Value) -> Option<Vec<u8>>
+Runtime:: fn wasm_buffer_return(&mut self, v: Value, data: Vec<u8>) -> Result<(), Vec<u8>>
+Runtime:: fn wasm_memory_buffer(&mut self, data: Vec<u8>) -> Result<Value, JsError>
 api: CallInfo.args: HostArgs
 api: CallInfo.callee: Value
 api: CallInfo.new_target: Option<Value>

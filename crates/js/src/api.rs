@@ -936,15 +936,87 @@ impl Runtime {
             _ => None,
         }
     }
-    /// Separa un ArrayBuffer (transferencia): queda vacio y devuelve sus bytes.
+    /// Separa un ArrayBuffer (transferencia): queda vacio y devuelve sus bytes. La memoria de
+    /// WebAssembly no se separa asi (`None`): solo al crecer, con [`Runtime::wasm_buffer_detach`].
     pub fn detach_array_buffer(&mut self, v: Value) -> Option<Vec<u8>> {
         match &mut self.heap.obj_mut(v.as_obj()?).kind {
-            Kind::Buffer(d) if !d.detached => {
+            Kind::Buffer(d) if !d.detached && !d.wasm => {
                 d.detached = true;
                 Some(std::mem::take(&mut d.data))
             }
             _ => None,
         }
+    }
+
+    // ---- memoria de WebAssembly ----
+    //
+    // Los bytes de una memoria lineal viven en un ArrayBuffer marcado (`wasm`): sin copia y sin contar en
+    // el montón de JS. Mientras corre WebAssembly se le prestan moviendo el `Vec` (nada se copia) y el
+    // buffer se ve separado, con longitud 0, por todos los caminos que ya miran `detached`: ningun JS
+    // puede leerlos ni separarlos mientras tanto. El integrador debe tener el buffer como raiz.
+
+    /// ArrayBuffer de memoria de WebAssembly que se queda con `data` (sin copiarlo).
+    pub fn wasm_memory_buffer(&mut self, data: Vec<u8>) -> Result<Value, JsError> {
+        self.enter();
+        let proto = Value::obj(self.proto(P::ArrayBuffer));
+        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData { data, detached: false, wasm: true, lent: false, lent_len: 0 })));
+        self.leave(Ok(Value::obj(o)))
+    }
+
+    /// Si `v` es un ArrayBuffer de memoria de WebAssembly.
+    pub fn is_wasm_memory_buffer(&self, v: Value) -> bool {
+        v.as_obj().is_some_and(|o| matches!(&self.heap.obj(o).kind, Kind::Buffer(d) if d.wasm))
+    }
+
+    /// Presta los bytes a WebAssembly: el buffer se ve separado hasta [`Runtime::wasm_buffer_return`].
+    pub fn wasm_buffer_lend(&mut self, v: Value) -> Option<Vec<u8>> {
+        match &mut self.heap.obj_mut(v.as_obj()?).kind {
+            Kind::Buffer(d) if d.wasm && !d.lent && !d.detached => {
+                d.lent = true;
+                d.detached = true;
+                d.lent_len = d.data.len();
+                Some(std::mem::take(&mut d.data))
+            }
+            _ => None,
+        }
+    }
+
+    /// Devuelve los bytes prestados. Si la longitud cambio (la memoria crecio), el buffer queda separado
+    /// para siempre y se devuelven los bytes (`Err`) para crear otro con [`Runtime::wasm_memory_buffer`].
+    pub fn wasm_buffer_return(&mut self, v: Value, data: Vec<u8>) -> Result<(), Vec<u8>> {
+        let Some(o) = v.as_obj() else { return Err(data) };
+        match &mut self.heap.obj_mut(o).kind {
+            Kind::Buffer(d) if d.wasm && d.lent => {
+                d.lent = false;
+                if data.len() == d.lent_len {
+                    d.detached = false;
+                    d.data = data;
+                    Ok(())
+                } else {
+                    Err(data)
+                }
+            }
+            _ => Err(data),
+        }
+    }
+
+    /// Separa un buffer de memoria de WebAssembly que no esta prestado (al crecer la memoria desde JS) y
+    /// devuelve sus bytes.
+    pub fn wasm_buffer_detach(&mut self, v: Value) -> Option<Vec<u8>> {
+        match &mut self.heap.obj_mut(v.as_obj()?).kind {
+            Kind::Buffer(d) if d.wasm && !d.lent && !d.detached => {
+                d.detached = true;
+                Some(std::mem::take(&mut d.data))
+            }
+            _ => None,
+        }
+    }
+
+    /// Consulta la interrupcion y el presupuesto de tiempo sin ejecutar JS (para el codigo del anfitrion
+    /// que corre mucho, como WebAssembly). `Err` es el valor que debe devolver la funcion del anfitrion
+    /// para terminar el script como lo haria una interrupcion.
+    pub fn poll_interrupt(&mut self) -> Result<(), Value> {
+        self.check_interrupt()
     }
 
     // ---- llamadas ----
