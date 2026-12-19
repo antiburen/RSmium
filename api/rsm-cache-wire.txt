@@ -30,12 +30,16 @@ Reply:: fn encode(&self) -> Item
 Request.headers: Headers
 Request.method: String
 Request.url: String
+Request:: fn from_item(i: &Item) -> Option<Request>
+Request:: fn to_item(&self) -> Item
 Response.body: Vec<u8>
 Response.headers: Headers
 Response.kind: ResponseType
 Response.status: u16
 Response.status_text: String
 Response.url_list: Vec<String>
+Response:: fn from_item(i: &Item) -> Option<Response>
+Response:: fn to_item(&self) -> Item
 ResponseType:: fn is_opaque(self) -> bool
 ResponseType::Basic
 ResponseType::Cors

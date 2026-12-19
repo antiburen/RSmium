@@ -53,6 +53,7 @@ rsm-webgl-gpu = { path = "crates/webgl-gpu" }
 rsm-idb = { path = "crates/idb" }
 rsm-crypto = { path = "crates/crypto" }
 rsm-cache-wire = { path = "crates/cache-wire" }
+rsm-cache = { path = "crates/cache" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

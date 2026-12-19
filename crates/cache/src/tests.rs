@@ -209,7 +209,7 @@ fn borrar_datos_del_sitio() {
     let (c, a) = (cl(1), part("https://a.example"));
     let h = t.open(c, &a, "c");
     t.put(c, &a, h, "https://a.example/1", b"x");
-    t.e.clear(|_, o| o == "https://a.example");
+    t.e.clear(|_, o, _| o == "https://a.example");
     assert_eq!(t.e.usage(&a), 0);
     assert_eq!(t.call(c, &a, Call::Names), Outcome::Names(vec![]));
     // El manejador abierto sigue valiendo (cache vacia y sin nombre).
@@ -266,4 +266,146 @@ fn mensajes_al_azar_sin_panico() {
         ]);
         let _ = t.e.handle(cl(1), &p, &item);
     }
+}
+
+// ---- disco ----
+
+struct Xor;
+impl rsm_idb::disk::Cipher for Xor {
+    fn seal(&self, plain: &[u8]) -> Option<Vec<u8>> {
+        let mut v: Vec<u8> = plain.iter().map(|b| b ^ 0x5A).collect();
+        v.insert(0, 0xC5);
+        Some(v)
+    }
+    fn open(&self, sealed: &[u8]) -> Option<Vec<u8>> {
+        let (h, rest) = sealed.split_first()?;
+        (*h == 0xC5).then(|| rest.iter().map(|b| b ^ 0x5A).collect())
+    }
+}
+
+fn dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("rsm-cache-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+fn disk(d: &std::path::Path) -> T {
+    T { e: Engine::with_store(Box::new(DiskStore::open(d, Some(std::sync::Arc::new(Xor))))) }
+}
+
+fn files(d: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for sub in std::fs::read_dir(d).unwrap().flatten() {
+        for f in std::fs::read_dir(sub.path()).unwrap().flatten() {
+            out.push(f.path());
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn persiste_sellado_y_con_la_misma_clave_de_relleno() {
+    let d = dir("persiste");
+    let p = part("https://a.example");
+    let (u, body_plain);
+    {
+        let mut t = disk(&d);
+        let h = t.open(cl(1), &p, "v1");
+        body_plain = b"contenido-que-no-debe-verse-en-claro".to_vec();
+        t.put(cl(1), &p, h, "https://a.example/x", &body_plain);
+        let mut opaque = rs(b"");
+        opaque.kind = ResponseType::Opaque;
+        t.call(cl(1), &p, Call::Batch { handle: h, ops: vec![BatchOp::Put(rq("https://otro.example/i"), opaque)] });
+        u = t.e.usage(&p);
+        t.e.flush();
+    }
+    // Sellado: ni el cuerpo ni la URL aparecen en claro.
+    for f in files(&d) {
+        let raw = std::fs::read(&f).unwrap();
+        assert!(!raw.windows(body_plain.len()).any(|w| w == body_plain), "{f:?}");
+        assert!(!raw.windows(9).any(|w| w == b"a.example"), "{f:?}");
+    }
+    // Otro motor sobre la misma carpeta: lo mismo, con el mismo uso (la clave del relleno persiste).
+    let mut t = disk(&d);
+    assert_eq!(t.call(cl(2), &p, Call::Names), Outcome::Names(vec![name("v1")]));
+    let m = t.find(cl(2), &p, Target::Storage { cache_name: None }, Some("https://a.example/x"), Options::default(), Mode::First);
+    assert_eq!(m[0].1.as_ref().unwrap().body, body_plain);
+    assert_eq!(t.e.usage(&p), u);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn disco_hostil_y_cuerpos_huerfanos() {
+    let d = dir("hostil");
+    let (a, b) = (part("https://a.example"), part("https://b.example"));
+    {
+        let mut t = disk(&d);
+        let ha = t.open(cl(1), &a, "c");
+        t.put(cl(1), &a, ha, "https://a.example/1", b"uno");
+        t.put(cl(1), &a, ha, "https://a.example/2", b"dos");
+        let hb = t.open(cl(1), &b, "c");
+        t.put(cl(1), &b, hb, "https://b.example/1", b"de b");
+        t.e.flush();
+    }
+    let dir_of = |t: &str| {
+        std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| std::fs::read(p.join("index")).ok().is_some_and(|raw| Xor_open(&raw).windows(t.len()).any(|w| w == t.as_bytes())))
+            .unwrap()
+    };
+    let (da, db) = (dir_of("https://a.example"), dir_of("https://b.example"));
+    // Un cuerpo huerfano (escritura interrumpida) se borra al cargar.
+    std::fs::write(da.join("b999"), b"basura").unwrap();
+    // Un cuerpo alterado: la entrada no se devuelve.
+    let bodies: Vec<_> =
+        std::fs::read_dir(&da).unwrap().flatten().map(|e| e.path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("b1")).collect();
+    let mut raw = std::fs::read(&bodies[0]).unwrap();
+    let n = raw.len();
+    raw[n - 1] ^= 0xFF;
+    raw.truncate(n - 2);
+    std::fs::write(&bodies[0], raw).unwrap();
+    // El indice de b copiado a la carpeta de a no se acepta como de a.
+    let mut t = disk(&d);
+    let all = t.find(cl(2), &a, Target::Storage { cache_name: None }, None, Options::default(), Mode::All);
+    assert_eq!(all.len(), 1, "solo la entrada con el cuerpo intacto");
+    assert!(!da.join("b999").exists());
+    std::fs::copy(db.join("index"), da.join("index")).unwrap();
+    let mut t = disk(&d);
+    assert_eq!(t.call(cl(2), &a, Call::Names), Outcome::Names(vec![]));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[allow(non_snake_case)]
+fn Xor_open(raw: &[u8]) -> Vec<u8> {
+    use rsm_idb::disk::Cipher;
+    Xor.open(raw).unwrap_or_default()
+}
+
+#[test]
+fn borrar_del_disco_y_descargar_por_memoria() {
+    let d = dir("borrar");
+    let mut t = disk(&d);
+    t.e.set_memory_budget(1);
+    let parts: Vec<_> = (0..5).map(|i| part(&format!("https://s{i}.example"))).collect();
+    for (i, p) in parts.iter().enumerate() {
+        let h = t.open(cl(i as u64), p, "c");
+        t.put(cl(i as u64), p, h, &format!("{}/x", p.1), b"cuerpo");
+        t.e.handle(cl(i as u64), p, &Call::Release { handle: h }.encode(1)).unwrap();
+    }
+    t.e.flush();
+    // Sin manejadores ni cambios pendientes, por encima del presupuesto se descargan.
+    assert!(t.e.loaded() <= 1, "{}", t.e.loaded());
+    // Y se vuelven a cargar al usarse.
+    let m = t.find(cl(9), &parts[2], Target::Storage { cache_name: None }, Some("https://s2.example/x"), Options::default(), Mode::First);
+    assert_eq!(m[0].1.as_ref().unwrap().body, b"cuerpo");
+    // Borrar datos de un sitio llega tambien a lo que no esta cargado.
+    t.e.clear(|_, o, _| o == "https://s3.example" || o == "https://s2.example");
+    assert_eq!(files(&d).len(), 3 * 2);
+    let mut t2 = disk(&d);
+    assert_eq!(t2.call(cl(1), &parts[3], Call::Names), Outcome::Names(vec![]));
+    assert_eq!(t2.call(cl(1), &parts[4], Call::Names), Outcome::Names(vec![name("c")]));
+    let _ = std::fs::remove_dir_all(&d);
 }

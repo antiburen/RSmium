@@ -1,4 +1,14 @@
 # Interfaz publica de rsm-host (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+CacheHub:: fn clear(&mut self, incognito: bool, pred: impl Fn(&str, &str, i64) -> bool)
+CacheHub:: fn flush(&mut self)
+CacheHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
+CacheHub:: fn has_out(&self) -> bool
+CacheHub:: fn memory(&self) -> u64
+CacheHub:: fn messages(&mut self) -> Vec<(Client, rsm_protocol::ToRenderer)>
+CacheHub:: fn new() -> CacheHub
+CacheHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
+CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8]) -> Result<(), String>
+CacheHub:: fn tick(&mut self)
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
 FontServer:: fn new(source: Arc<DirSource>, files: u32) -> FontServer
@@ -144,6 +154,7 @@ ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
+cache: struct CacheHub
 host: GoneReason::Crashed(Option<u32>)
 host: GoneReason::Killed(String)
 host: GoneReason::LaunchFailed(String)
@@ -325,6 +336,8 @@ host::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, e
 host::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
+impl CacheHub
+impl Default for CacheHub
 impl Default for HostConfig
 impl Default for IdbHub
 impl Default for ScriptPolicy
@@ -348,6 +361,7 @@ impl SiteKey
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
+mod cache
 mod host
 mod host::broker
 mod host::embed

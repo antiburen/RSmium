@@ -147,6 +147,7 @@ impl fmt::Debug for Bytes
 impl fmt::Display for DecodeError
 impl std::error::Error for DecodeError
 impl<'a> Reader<'a>
+limits: const MAX_CACHE_CHUNK: usize
 limits: const MAX_CLIPBOARD_TEXT: usize
 limits: const MAX_CONSOLE_TEXT: usize
 limits: const MAX_COOKIE_LINE: usize
@@ -244,6 +245,7 @@ mod types::sandbox
 mod types::window_base
 mod wire
 msg: ToBrowser::AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> }
+msg: ToBrowser::Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }
 msg: ToBrowser::CancelFetch = 19 { page: PageId, request: RequestId }
 msg: ToBrowser::ClipboardWrite = 21 { page: PageId, command_id: u32, text: String }
 msg: ToBrowser::Console = 16 { page: PageId, doc: DocumentId, level: ConsoleLevel, message: String, source: String, line: u32 }
@@ -294,6 +296,7 @@ msg: ToBrowser::WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code
 msg: ToBrowser::WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> }
 msg: ToBrowser::WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes }
 msg: ToRenderer::AutofillFill = 90 { page: PageId, doc: DocumentId, field: u32, values: Vec<(FieldRole, String)> }
+msg: ToRenderer::Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }
 msg: ToRenderer::ClosePage = 3 { page: PageId }
 msg: ToRenderer::CookieReply = 23 { page: PageId, request: RequestId, cookies: String }
 msg: ToRenderer::CreatePage = 2 { page: PageId, width: u32, height: u32, scale: f32, zoom: f32, visible: bool }

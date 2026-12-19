@@ -26,6 +26,29 @@ impl Processes {
         self.deliver_idb();
     }
 
+    /// Cache Storage: como IndexedDB, con la misma particion (el motor esta en `crate::cache`).
+    pub(super) fn on_cache(&mut self, host: u32, page: PageId, doc: DocumentId, ctx: u32, data: &[u8], out: &mut Vec<PageEvent>) {
+        let Some(p) = self.pages.get(&page) else { return };
+        let Some(c) = p.ctx.as_ref() else { return };
+        if c.origin.is_opaque() {
+            return self.violation(host, "Cache Storage desde un origen opaco".into(), out);
+        }
+        let (part, incognito) = (origin_key(c, &p.net), p.net.incognito);
+        if let Err(e) = self.cache.receive(incognito, rsm_idb::Client { host, page, doc, ctx }, &part, data) {
+            return self.violation(host, e, out);
+        }
+        self.deliver_cache();
+    }
+
+    /// Entrega las respuestas de Cache Storage a cada documento que sigue vivo.
+    pub(super) fn deliver_cache(&mut self) {
+        for (c, m) in self.cache.messages() {
+            if self.pages.get(&c.page).is_some_and(|p| p.host == c.host && p.doc == c.doc) {
+                self.send(c.host, m);
+            }
+        }
+    }
+
     /// Entrega lo que el motor tiene para cada documento que sigue vivo.
     pub(super) fn deliver_idb(&mut self) {
         for (c, bytes) in self.idb.take_out() {

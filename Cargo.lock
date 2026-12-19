@@ -141,6 +141,8 @@ dependencies = [
 name = "rsm-host"
 version = "0.1.0"
 dependencies = [
+ "rsm-cache",
+ "rsm-cache-wire",
  "rsm-gfx",
  "rsm-gpuproc",
  "rsm-idb",
@@ -407,6 +409,7 @@ version = "0.1.0"
 name = "rsmium"
 version = "0.1.0"
 dependencies = [
+ "rsm-cache-wire",
  "rsm-codec",
  "rsm-engine",
  "rsm-gfx",

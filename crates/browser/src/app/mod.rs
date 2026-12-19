@@ -325,6 +325,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
     if let Some(d) = &profile.dir {
         procs.idb.open_profile(&d.join("IndexedDB"), true);
+        procs.cache.open_profile(&d.join("Cache Storage"), true);
     }
     let languages = crate::locale::navigator_languages(&rsm_sys::system::preferred_languages().unwrap_or_default());
     procs.scripts.load(&profile.settings.permissions, &languages);
@@ -593,6 +594,7 @@ impl App {
     pub fn save(&mut self, force_session: bool) {
         self.s.profile.save();
         self.s.procs.idb.flush();
+        self.s.procs.cache.flush();
         self.s.autofill.save();
         if let Some(items) = self.s.normal.storage.take_dirty() {
             self.s.profile.save_storage(items);
@@ -1986,6 +1988,7 @@ impl App {
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
+                    self.s.procs.cache.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
                     self.s.profile.dirty_settings = true;
                 }
@@ -2208,6 +2211,7 @@ impl App {
             // cada origen.
             ctx.storage.clear();
             self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
+            self.s.procs.cache.clear(incognito, |_, _, modified| modified >= since);
             if !incognito {
                 self.s.procs.scripts.clear_visited();
             }

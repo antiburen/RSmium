@@ -236,12 +236,32 @@ fn headers_item(h: &Headers) -> Item {
 }
 
 impl Request {
+    /// Como elemento de `tlv` (tambien para guardarla en disco).
+    pub fn to_item(&self) -> Item {
+        self.item()
+    }
+
+    /// Lee una peticion validandola (de un mensaje o del disco).
+    pub fn from_item(i: &Item) -> Option<Request> {
+        request(i)
+    }
+
     fn item(&self) -> Item {
         Item::List(vec![s(&self.url), s(&self.method), headers_item(&self.headers)])
     }
 }
 
 impl Response {
+    /// Como elemento de `tlv` (tambien para guardarla en disco).
+    pub fn to_item(&self) -> Item {
+        self.item()
+    }
+
+    /// Lee una respuesta validandola (de un mensaje o del disco).
+    pub fn from_item(i: &Item) -> Option<Response> {
+        response(i)
+    }
+
     fn item(&self) -> Item {
         Item::List(vec![
             num(self.kind.code()),
