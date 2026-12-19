@@ -394,3 +394,42 @@ fn failed_instantiation_returns_its_budget() {
     assert_eq!(s.call(func(&s, i, "size"), &[], &mut h), Ok(vec![Val::I32(1)]));
     assert_eq!(budget.used(), 65536);
 }
+
+/// Tabla exportada y una funcion que llama a lo que haya en su elemento 0.
+const TABLE_HOLDER: &str = r#"(module (table (export "t") 1 funcref) (type $r (func (result i32)))
+  (func (export "call0") (result i32) (call_indirect (type $r) (i32.const 0))))"#;
+
+/// Tras una instanciacion fallida que dejo escapar una funcion a la tabla, otra instancia que reutilizaria
+/// sus huecos (funcion que devuelve 7, memoria con 7) no cambia lo que la tabla llama.
+fn escaped_function_survives(failing: &str) {
+    let mut h = TestHost::default();
+    let mut s = Store::new();
+    let holder = instance(&mut s, &mut h, TABLE_HOLDER, &[]);
+    let Some(t @ Extern::Table(_)) = s.export(holder, "t") else { panic!("sin tabla") };
+    let cm = rsm_wasm::compile(&wasm(failing)).expect("compila");
+    assert!(s.instantiate(&cm, &[t], &mut h).is_err(), "la instanciacion tiene que fallar");
+    instance(&mut s, &mut h, r#"(module (memory 1) (data (i32.const 0) "\07") (func (export "seven") (result i32) (i32.const 7)))"#, &[]);
+    let call0 = func(&s, holder, "call0");
+    assert_eq!(s.call(call0, &[], &mut h), Ok(vec![Val::I32(42)]));
+}
+
+#[test]
+fn segment_into_imported_table_then_failing_data_keeps_the_function() {
+    escaped_function_survives(
+        r#"(module (import "x" "t" (table 1 funcref)) (memory 1)
+          (func $f (result i32) (i32.const 42))
+          (elem (i32.const 0) $f)
+          (data (i32.const 65536) "x"))"#,
+    );
+}
+
+#[test]
+fn start_that_stores_a_reference_and_traps_keeps_it_alive() {
+    escaped_function_survives(
+        r#"(module (import "x" "t" (table 1 funcref)) (memory 1) (data (i32.const 0) "\2a")
+          (func $g (result i32) (i32.load8_u (i32.const 0)))
+          (elem declare func $g)
+          (func $start (table.set 0 (i32.const 0) (ref.func $g)) unreachable)
+          (start $start))"#,
+    );
+}

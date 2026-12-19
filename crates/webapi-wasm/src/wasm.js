@@ -22,6 +22,9 @@
   const H = new WM();
   const brand = (o) => (o !== null && (typeof o === 'object' || typeof o === 'function')) ? apply(wmGet, H, [o]) : undefined;
   const mark = (o, rec) => { setProto(rec, null); apply(wmSet, H, [o, rec]); return o; };
+  // Argumento `i` de una lista de argumentos: los que faltan son `undefined`, no lo que haya en
+  // Array.prototype.
+  const arg = (a, i) => i < a.length ? a[i] : undefined;
   const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
   function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
   function list(it) {
@@ -130,7 +133,7 @@
   function newModule(obj, bytes) { return mark(obj, { k: 'M', h: check(N.compile(bytes)) }); }
   const Module = iface('Module', 1, (o, args) => {
     if (args.length < 1) throw new TypeErrorC('WebAssembly.Module(): Argument 0 must be a buffer source');
-    return newModule(o, copyOf(args[0]));
+    return newModule(o, copyOf(arg(args, 0)));
   });
   method(Module, 'exports', 1, { exports(m) {
     const h = need(m, 'M', 'WebAssembly.Module.exports(): Argument 0 must be a WebAssembly.Module').h;
@@ -163,7 +166,7 @@
 
   // ---------- Memory ----------
   const Memory = iface('Memory', 1, (o, args) => {
-    const d = args[0];
+    const d = arg(args, 0);
     if (!isObject(d)) throw new TypeErrorC('WebAssembly.Memory(): Argument 0 must be a memory descriptor');
     const iv = d.initial;
     const mv = d.maximum;
@@ -187,7 +190,7 @@
 
   // ---------- Table ----------
   const Table = iface('Table', 1, (o, args) => {
-    const d = args[0];
+    const d = arg(args, 0);
     if (!isObject(d)) throw new TypeErrorC('WebAssembly.Table(): Argument 0 must be a table descriptor');
     const ev = d.element;
     const iv = d.initial;
@@ -201,7 +204,7 @@
     const maximum = mv === undefined ? undefined : enforce(mv, "WebAssembly.Table(): Property 'maximum'");
     if (initial > 10000000) throw new RangeErrorC("WebAssembly.Table(): Property 'initial': value " + initial + ' is above the upper bound 10000000');
     if (maximum !== undefined && maximum < initial) throw new RangeErrorC("WebAssembly.Table(): Property 'maximum': value " + maximum + ' is below the lower bound ' + initial);
-    const v = args.length > 1 ? args[1] : defaultValue(element);
+    const v = args.length > 1 ? arg(args, 1) : defaultValue(element);
     const h = check(N.tabNew(element, initial, maximum, [v]));
     return remember('Table', mark(o, { k: 'Tab', h }), h);
   });
@@ -227,13 +230,13 @@
 
   // ---------- Global ----------
   const Global = iface('Global', 1, (o, args) => {
-    const d = args[0];
+    const d = arg(args, 0);
     if (!isObject(d)) throw new TypeErrorC('WebAssembly.Global(): Argument 0 must be a global descriptor');
     const mutable = !!d.mutable;
     const type = StringC(d.value);
     if (!(type in VALUE_TYPES)) throw new TypeErrorC("WebAssembly.Global(): Descriptor property 'value' must be a WebAssembly type");
     if (type === 'v128') throw new TypeErrorC('WebAssembly.Global(): Descriptor property \'value\' must not be v128');
-    const v = args.length > 1 && args[1] !== undefined ? args[1] : defaultValue(type);
+    const v = args.length > 1 && arg(args, 1) !== undefined ? arg(args, 1) : defaultValue(type);
     const flat = [];
     into(typeCode(type), v, flat);
     const h = check(N.globNew(type, mutable, flat));
@@ -259,7 +262,7 @@
 
   // ---------- Tag y Exception ----------
   const Tag = iface('Tag', 1, (o, args) => {
-    const d = args[0];
+    const d = arg(args, 0);
     if (!isObject(d)) throw new TypeErrorC('WebAssembly.Tag(): Argument 0 must be a tag type');
     const ps = d.parameters;
     if (!isObject(ps)) throw new TypeErrorC("WebAssembly.Tag(): Argument 0 must be a tag type with 'parameters'");
@@ -269,14 +272,14 @@
     return remember('Tag', mark(o, { k: 'Tag', h }), h);
   });
   const Exception = iface('Exception', 2, (o, args) => {
-    const t = need(args[0], 'Tag', 'WebAssembly.Exception(): Argument 0 must be a WebAssembly tag');
-    if (!isObject(args[1])) throw new TypeErrorC('WebAssembly.Exception(): Argument 1 must be an iterable object');
-    const payload = list(args[1]);
+    const t = need(arg(args, 0), 'Tag', 'WebAssembly.Exception(): Argument 0 must be a WebAssembly tag');
+    if (!isObject(arg(args, 1))) throw new TypeErrorC('WebAssembly.Exception(): Argument 1 must be an iterable object');
+    const payload = list(arg(args, 1));
     const sig = check(N.tagSig(t.h))[0];
     if (payload.length !== sig.length) throw new TypeErrorC('WebAssembly.Exception(): Number of exception values does not match signature length');
     const flat = [];
     for (let i = 0; i < sig.length; i++) into(sig[i], payload[i], flat);
-    const opts = args[2];
+    const opts = arg(args, 2);
     if (opts !== undefined && opts !== null && !isObject(opts)) throw new TypeErrorC('WebAssembly.Exception(): Argument 2 must be an object');
     mark(o, { k: 'Exn', e: 0, tag: t.h });
     const e = check(N.exnNew(t.h, flat, o));
@@ -367,8 +370,8 @@
     return mark(obj, { k: 'I', exports: ex });
   }
   const Instance = iface('Instance', 1, (o, args) => {
-    const m = need(args[0], 'M', 'WebAssembly.Instance(): Argument 0 must be a WebAssembly.Module');
-    return instantiateCore(m.h, readImports(m.h, args[1]), o);
+    const m = need(arg(args, 0), 'M', 'WebAssembly.Instance(): Argument 0 must be a WebAssembly.Module');
+    return instantiateCore(m.h, readImports(m.h, arg(args, 1)), o);
   });
   getter(Instance.prototype, 'exports', gopd({ get exports() { return need(this, 'I', 'WebAssembly.Instance.exports: Receiver is not a WebAssembly.Instance').exports; } }, 'exports').get, undefined);
 

@@ -609,3 +609,36 @@ fn las_nativas_rechazan_asas_no_expuestas() {
         ),
     );
 }
+
+#[test]
+fn los_argumentos_que_faltan_no_salen_de_array_prototype() {
+    let mut w = win();
+    check(
+        &mut w,
+        &format!(
+            r#"
+        const m = new WebAssembly.Module({mem});
+        const tag = new WebAssembly.Tag({{ parameters: [] }});
+        Object.defineProperty(Array.prototype, '0', {{ get() {{ return {{ initial: 1, element: 'anyfunc', value: 'i32', parameters: [] }}; }}, configurable: true }});
+        Object.defineProperty(Array.prototype, '1', {{ get() {{ return {{ js: {{ peek: () => 1, grow() {{}} }} }}; }}, configurable: true }});
+        Object.defineProperty(Array.prototype, '2', {{ get() {{ return {{ traceStack: true }}; }}, configurable: true }});
+        // Sin push: con el getter de '0' en Array.prototype, asignar indices lanza.
+        let r = '';
+        const t = (f) => {{ try {{ f(); r += 'si,'; }} catch (e) {{ r += e.name + ','; }} }};
+        t(() => new WebAssembly.Instance(m));
+        t(() => new WebAssembly.Memory());
+        t(() => new WebAssembly.Table());
+        t(() => new WebAssembly.Global());
+        t(() => new WebAssembly.Tag());
+        t(() => new WebAssembly.Module());
+        const e = new WebAssembly.Exception(tag, []);
+        delete Array.prototype[0];
+        delete Array.prototype[1];
+        delete Array.prototype[2];
+        eq(r, 'TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,');
+        eq(Object.prototype.hasOwnProperty.call(e, 'stack'), false);
+        "#,
+            mem = bytes(MEM)
+        ),
+    );
+}
