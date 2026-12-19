@@ -685,7 +685,7 @@ pub struct NetRequest {
     integrity: String,
     keepalive: bool,
     destination: Destination,
-    connect_src: Vec<Vec<String>>,
+    csp_src: Vec<Vec<String>>,
 }
 impl From<FetchRequest> for NetRequest {
     fn from(r: FetchRequest) -> Self {
@@ -702,7 +702,7 @@ impl From<FetchRequest> for NetRequest {
             integrity: r.integrity,
             keepalive: r.keepalive,
             destination: r.destination,
-            connect_src: r.connect_src,
+            csp_src: r.csp_src,
         }
     }
 }
@@ -721,7 +721,7 @@ impl From<NetRequest> for FetchRequest {
             integrity: r.integrity,
             keepalive: r.keepalive,
             destination: r.destination,
-            connect_src: r.connect_src,
+            csp_src: r.csp_src,
         }
     }
 }
@@ -990,7 +990,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             &format!("Failed to construct 'Worker': Script at '{}' cannot be accessed from origin '{}'.", url.as_str(), origin.serialize()),
         ));
     }
-    if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_worker(&url, &doc)) {
+    if !crate::csp::check(cx, "worker-src", url.as_str(), |p| p.allows_worker(&url, &doc)) {
         return Err(dom_err(
             cx,
             rt,
@@ -1618,7 +1618,15 @@ impl Drop for ExitGuard {
 /// Descarga sincrona a traves de la ventana (script principal e `importScripts`). `Err(None)`
 /// si el worker se cierra mientras espera.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn fetch_sync(child: &Child, url: &str, destination: Destination, mode: &str, credentials: &str, check_mime: bool) -> Result<String, Option<String>> {
+/// `csp_src`: las fuentes de la CSP que cada redireccion tiene que cumplir.
+pub fn fetch_sync(
+    child: &Child,
+    url: &str,
+    destination: Destination,
+    (mode, credentials): (&str, &str),
+    check_mime: bool,
+    csp_src: Vec<Vec<String>>,
+) -> Result<String, Option<String>> {
     let id = child.next_id();
     let req = NetRequest {
         url: url.to_string(),
@@ -1633,7 +1641,7 @@ pub fn fetch_sync(child: &Child, url: &str, destination: Destination, mode: &str
         integrity: String::new(),
         keepalive: false,
         destination,
-        connect_src: Vec::new(),
+        csp_src,
     };
     child.send(Up::Fetch(id, Box::new(req)));
     let (mut status, mut ct, mut bytes, mut too_big) = (0u16, None::<String>, Vec::new(), false);
@@ -1779,7 +1787,7 @@ fn import_scripts(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{}' failed to load.", u.as_str()),
             )
         };
-        if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(&u, &doc, "", false)) {
+        if !crate::csp::check(cx, "script-src-elem", u.as_str(), |p| p.allows_url(&u, &doc, "", false)) {
             return Err(net_err(cx, rt));
         }
         let src = if matches!(u.scheme(), "data" | "blob") {
@@ -1788,7 +1796,7 @@ fn import_scripts(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 None => return Err(net_err(cx, rt)),
             }
         } else {
-            match fetch_sync(&c, u.as_str(), Destination::Script, "no-cors", "same-origin", true) {
+            match fetch_sync(&c, u.as_str(), Destination::Script, ("no-cors", "same-origin"), true, crate::csp::script_lists(cx, "")) {
                 Ok(s) => s,
                 Err(Some(_)) => return Err(net_err(cx, rt)),
                 Err(None) => {

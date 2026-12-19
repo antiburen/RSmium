@@ -170,7 +170,7 @@ wire_enum! {
             keepalive: bool,
             /// Fuentes de `connect-src` (o `default-src`) de cada politica del documento, para
             /// comprobar cada redireccion. Solo restringen: el navegador las suma a las que conoce.
-            connect_src: Vec<Vec<String>>,
+            csp_src: Vec<Vec<String>>,
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
         FontRequest = 20 { file: u32 },
@@ -463,10 +463,10 @@ impl ToBrowser {
                 max_len(message, limits::MAX_CONSOLE_TEXT, "consola")?;
                 max_len(source, limits::MAX_URL, "origen")
             }
-            Fetch { url, method, headers, body, connect_src, .. } => {
+            Fetch { url, method, headers, body, csp_src, .. } => {
                 check_url(url)?;
-                check(connect_src.len() <= limits::MAX_CSP_LISTS, "politicas")?;
-                for l in connect_src {
+                check(csp_src.len() <= limits::MAX_CSP_LISTS, "politicas")?;
+                for l in csp_src {
                     check(
                         l.len() <= limits::MAX_CSP_SOURCES && l.iter().all(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE),
                         "fuentes de connect-src",

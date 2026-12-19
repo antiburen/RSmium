@@ -395,6 +395,36 @@ fn content_security_policy_restricts_scripts() {
     assert_eq!(t.logs(), ["antes"]);
 }
 
+/// El motor conoce la CSP del documento tambien sin JavaScript (cabeceras y `<meta>`), para lo
+/// que pide el mismo; las de solo aviso (`Content-Security-Policy-Report-Only`) avisan y no
+/// bloquean. Con scripts, el aviso es `securitypolicyviolation`.
+#[test]
+fn csp_applies_without_scripts_and_report_only_never_blocks() {
+    const IMG: &[&str] = &["img-src", "default-src"];
+    // Sin JavaScript: la de `<meta>` vale; la de solo aviso, no bloquea.
+    let mut t = Test::new();
+    t.headers = vec![("Content-Security-Policy-Report-Only".into(), "img-src 'none'".into())];
+    t.load("<!DOCTYPE html><head><meta http-equiv=Content-Security-Policy content=\"img-src https://ok.test\"></head><p>x</p>");
+    assert!(t.page.csp_allows(&mut t.host, "img-src", IMG, "https://ok.test/a.png"));
+    assert!(!t.page.csp_allows(&mut t.host, "img-src", IMG, "https://otro.test/b.png"));
+    let errs = t.errors().join("\n");
+    assert!(errs.contains("Refused to load 'https://otro.test/b.png'") && errs.contains("[Report Only] Refused to load 'https://ok.test/a.png'"), "{errs}");
+    // Solo de aviso: nunca bloquea.
+    let mut t = Test::new();
+    t.headers = vec![("Content-Security-Policy-Report-Only".into(), "img-src 'none'".into())];
+    t.load("<!DOCTYPE html><p>x</p>");
+    assert!(t.page.csp_allows(&mut t.host, "img-src", IMG, "https://otro.test/b.png"));
+    // Con scripts, el aviso llega a la pagina con su disposicion.
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "img-src 'self'".into()), ("Content-Security-Policy-Report-Only".into(), "img-src 'none'".into())];
+    t.load("<!DOCTYPE html><script>addEventListener('securitypolicyviolation', e => console.log(e.disposition + ' ' + e.violatedDirective + ' ' + e.blockedURI))</script>");
+    assert!(!t.page.csp_allows(&mut t.host, "img-src", IMG, "https://otro.test/b.png"));
+    t.tick(10);
+    let mut logs = t.logs();
+    logs.sort_unstable();
+    assert_eq!(logs, ["enforce img-src https://otro.test/b.png", "report img-src https://otro.test/b.png"]);
+}
+
 #[test]
 fn runaway_scripts_are_stopped_and_heap_is_bounded() {
     let mut t = Test::scripted();

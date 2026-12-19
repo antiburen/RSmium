@@ -248,13 +248,16 @@ impl PageCtx {
             redirect: req.redirect,
             referrer_policy: req.referrer_policy,
             keepalive,
-            // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto).
-            connect_src: req
-                .connect_src
-                .into_iter()
-                .take(limits::MAX_CSP_LISTS)
-                .map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect())
-                .collect(),
+            // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto); con mas
+            // politicas de las que caben, una lista vacia, que lo niega todo.
+            csp_src: if req.csp_src.len() > limits::MAX_CSP_LISTS {
+                vec![Vec::new()]
+            } else {
+                req.csp_src
+                    .into_iter()
+                    .map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect())
+                    .collect()
+            },
         });
         request
     }

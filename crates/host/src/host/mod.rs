@@ -1297,9 +1297,7 @@ impl Processes {
     /// lo que el navegador sabia de el, con la misma politica que las demas (contenido mixto, red
     /// local) y sin respuesta al renderer. Fuera de sus topes se ignora.
     fn retired_keepalive(&mut self, host_id: u32, page: PageId, doc: DocumentId, m: ToBrowser) {
-        let ToBrowser::Fetch {
-            url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, keepalive: true, connect_src, ..
-        } = m
+        let ToBrowser::Fetch { url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, keepalive: true, csp_src, .. } = m
         else {
             return;
         };
@@ -1313,9 +1311,8 @@ impl Processes {
         let Some((ctx, access, csp)) = p.retired.as_mut().and_then(|r| r.keepalive(host_id, doc, size)) else { return };
         // CSP `connect-src` del documento retirado (sus cabeceras) mas las que manda el renderer.
         let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
-        let mut lists = embed::connect_lists(csp);
-        lists.extend(connect_src);
-        if Url::parse(&url).is_ok_and(|u| !embed::connect_allowed(&lists, &u, &own)) {
+        let lists = broker::csp_lists(csp, destination, csp_src);
+        if Url::parse(&url).is_ok_and(|u| !rsm_webapi::csp_redirect_allowed(&lists, &u, &own)) {
             return;
         }
         let Ok(mut req) =
@@ -1659,17 +1656,18 @@ impl Processes {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
             }
-            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, connect_src, .. } => {
+            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, csp_src, .. } => {
                 if p.fetches.contains_key(&request) {
                     return self.violation(host_id, format!("peticion {request} repetida"), out);
                 }
                 let Some(ctx) = &p.ctx else { return };
-                // CSP `connect-src`: las listas de sus cabeceras, que el navegador conoce, mas las que
-                // manda el renderer (las de `<meta>`). Todas solo restringen.
+                // CSP: las listas de sus cabeceras, que el navegador conoce, mas las que manda el
+                // renderer (las de `<meta>`). Todas solo restringen.
                 let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
-                let mut lists = embed::connect_lists(&p.tree.csp);
-                lists.extend(connect_src);
-                if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !embed::connect_allowed(&lists, &u, &own)) {
+                let lists = broker::csp_lists(&p.tree.csp, destination, csp_src);
+                if !lists.is_empty()
+                    && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !rsm_webapi::csp_redirect_allowed(&lists, &u, &own))
+                {
                     let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked) });
                     return;
                 }

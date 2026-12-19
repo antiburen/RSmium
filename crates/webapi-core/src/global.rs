@@ -26,7 +26,8 @@ pub struct WindowOptions {
     /// Tiempo maximo de cada tarea (script, temporizador, evento...): un script
     /// colgado se corta al superarlo.
     pub task_time_limit: Duration,
-    /// Cabeceras `Content-Security-Policy` del documento.
+    /// Cabeceras `Content-Security-Policy` del documento. (Las de solo aviso, con
+    /// `Window::add_csp_report_only`.)
     pub csp: Vec<String>,
     /// El navegador permite `document.cookie` a este documento.
     pub cookies_allowed: bool,

@@ -169,7 +169,10 @@ collections: CollKind::Tag(Rc<str>)
 collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>), Class(Rc<[String]>), Forms, Images, Links, Scripts, Embeds, Anchors, FormElements, Options, SelectedOptions, Rows, Bodies, Cells, Areas, DatalistOptions, FieldsetElements,
 collections: enum CollKind
 collections: struct CollData
-csp: use rsm_webapi_host::csp::{Kind, Policy}
+csp: const WORKER: &[&str]
+csp: fn policy_lists(policies: &[Policy], names: &[&str]) -> Vec<Vec<String>>
+csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
+csp: use rsm_webapi_host::csp::{Disposition, Kind, Policy}
 cssom: SheetData.href: Option<String>
 cssom: SheetData.id: u64
 cssom: SheetData.media: String
@@ -944,7 +947,7 @@ worker: enum Item
 worker: enum Up
 worker: fn closing(cx: &Cx) -> bool
 worker: fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Value, Vec<Value>)>
-worker: fn fetch_sync(child: &Child, url: &str, destination: Destination, mode: &str, credentials: &str, check_mime: bool) -> Result<String, Option<String>>
+worker: fn fetch_sync(child: &Child, url: &str, destination: Destination, (mode, credentials): (&str, &str), check_mime: bool, csp_src: Vec<Vec<String>>) -> Result<String, Option<String>>
 worker: fn global_names(rt: &mut Runtime) -> Result<Vec<String>, rsm_js::JsError>
 worker: fn has_pending(cx: &Cx) -> bool
 worker: fn idb_to_worker(cx: &Cx, id: u32, data: &[u8])

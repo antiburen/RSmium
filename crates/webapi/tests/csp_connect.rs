@@ -180,7 +180,7 @@ fn integrator_blocked_redirects() {
         navigator.sendBeacon('https://ok.test/b', 'x');
         "#,
     );
-    let reqs: Vec<(u64, Vec<Vec<String>>)> = sh.fetches.borrow().iter().map(|f| (f.0, f.1.connect_src.clone())).collect();
+    let reqs: Vec<(u64, Vec<Vec<String>>)> = sh.fetches.borrow().iter().map(|f| (f.0, f.1.csp_src.clone())).collect();
     assert_eq!(reqs.len(), 3);
     // Cada peticion lleva las fuentes de `connect-src` para que el integrador compruebe los saltos.
     for (_, lists) in &reqs {
@@ -199,4 +199,58 @@ fn integrator_blocked_redirects() {
     assert!(log.contains("fetch negado") && log.contains("xhr error"), "{log}");
     assert_eq!(log.matches("csp:connect-src:connect-src:https://evil.test:true").count(), 3, "{log}");
     assert!(!log.contains("camino") && !log.contains("secreto"), "{log}");
+}
+
+/// `Content-Security-Policy-Report-Only`: avisa (con `disposition` "report") y nunca bloquea, ni
+/// se manda al integrador para las redirecciones.
+#[test]
+fn report_only_reports_and_never_blocks() {
+    let (mut w, sh) = page("connect-src 'self' https://ok.test");
+    w.add_csp_report_only("connect-src 'none'");
+    js(&mut w, "fetch('https://ok.test/a').then(() => log.push('ok')); fetch('https://evil.test/b').catch(() => log.push('negada'))");
+    w.run_tasks(10);
+    // La de solo aviso no bloquea ok.test; la que bloquea niega evil.test.
+    assert_eq!(urls(&sh), ["https://ok.test/a"]);
+    let log = js(&mut w, "log.join('|')");
+    assert!(log.contains("csp:connect-src:connect-src:https://ok.test/a:true:report"), "{log}");
+    assert!(log.contains("csp:connect-src:connect-src:https://evil.test/b:true:enforce"), "{log}");
+    assert!(log.contains("csp:connect-src:connect-src:https://evil.test/b:true:report"), "{log}");
+    assert!(errors(&sh).iter().any(|e| e.starts_with("[Report Only] Refused to connect to 'https://ok.test/a'")), "{:?}", errors(&sh));
+    // Al integrador solo van las listas de las que bloquean.
+    let lists = sh.fetches.borrow()[0].1.csp_src.clone();
+    assert_eq!(lists, vec![vec!["'self'".to_string(), "https://ok.test".to_string()]]);
+    // Solo de aviso: nada se bloquea.
+    let (mut w, sh) = page("script-src 'self' 'unsafe-inline'");
+    w.add_csp_report_only("connect-src 'none'");
+    js(&mut w, "fetch('https://evil.test/c')");
+    w.run_tasks(10);
+    assert_eq!(urls(&sh), ["https://evil.test/c"]);
+}
+
+/// Lo que niega `script-src` tambien se avisa con `securitypolicyviolation`, y la de solo aviso
+/// no impide ejecutar.
+#[test]
+fn script_src_violations_are_reported() {
+    let (mut w, sh) = page("script-src 'nonce-n' 'unsafe-eval'");
+    w.add_csp_report_only("script-src 'none'");
+    js(&mut w, "setTimeout('log.push(\"cadena\")', 0)");
+    w.run_tasks(10);
+    let log = js(&mut w, "log.join('|')");
+    // La cadena se ejecuta ('unsafe-eval' en la que bloquea) y la de solo aviso la avisa.
+    assert!(log.contains("cadena") && log.contains("csp:script-src:script-src:eval:true:report"), "{log}");
+    let _ = sh;
+}
+
+/// Con mas politicas de las que caben en el mensaje, al integrador va una lista vacia (lo niega
+/// todo) en vez de recortar politicas, que quitaria restricciones.
+#[test]
+fn too_many_policies_deny_instead_of_dropping() {
+    let (mut w, sh) = page("connect-src https://ok.test");
+    for _ in 0..8 {
+        w.add_csp("connect-src https://ok.test");
+    }
+    js(&mut w, "fetch('https://ok.test/a')");
+    w.run_tasks(10);
+    let lists = sh.fetches.borrow()[0].1.csp_src.clone();
+    assert_eq!(lists, vec![Vec::<String>::new()]);
 }

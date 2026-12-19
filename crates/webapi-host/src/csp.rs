@@ -8,11 +8,22 @@
 use crate::host::{DigestAlgorithm, Host};
 use rsm_url::Url;
 
+/// Que se hace con lo que una politica niega.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Disposition {
+    /// `Content-Security-Policy`: se bloquea y se avisa.
+    #[default]
+    Enforce,
+    /// `Content-Security-Policy-Report-Only`: solo se avisa; nunca bloquea.
+    Report,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Policy {
     directives: Vec<(String, Vec<String>)>,
     /// El texto de la politica, para los avisos de violacion (`originalPolicy`).
     text: String,
+    disposition: Disposition,
 }
 
 impl Policy {
@@ -20,6 +31,36 @@ impl Policy {
     pub fn text(&self) -> &str {
         &self.text
     }
+    /// Una cabecera `Content-Security-Policy-Report-Only`: avisa de lo que negaria, sin
+    /// bloquear nada. (En un `<meta>` no vale: el estandar la ignora.)
+    pub fn parse_report_only(header: &str) -> Policy {
+        Policy { disposition: Disposition::Report, ..Policy::parse(header) }
+    }
+    pub fn disposition(&self) -> Disposition {
+        self.disposition
+    }
+    /// Fuentes de la primera directiva de `names` que declara (`None`: no restringe).
+    pub fn effective(&self, names: &[&str]) -> Option<&[String]> {
+        names.iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d).map(|x| x.1.as_slice()))
+    }
+    /// `url` cumple las fuentes de la primera directiva de `names` (sin ella, no restringe).
+    pub fn allows(&self, names: &[&str], url: &Url, doc: &Url) -> bool {
+        self.effective(names).is_none_or(|l| l.iter().any(|s| source_matches(s, url, doc)))
+    }
+}
+
+/// Lo que dicen unas politicas de algo: si se permite (solo cuentan las que bloquean) y cuales
+/// lo niegan, para avisar (las de solo aviso tambien).
+pub struct Verdict<'a> {
+    pub allowed: bool,
+    pub violated: Vec<&'a Policy>,
+}
+
+/// Comprueba `ok` con cada politica. Las de solo aviso nunca hacen que se bloquee.
+pub fn evaluate<'a>(policies: &'a [Policy], mut ok: impl FnMut(&Policy) -> bool) -> Verdict<'a> {
+    let violated: Vec<&Policy> = policies.iter().filter(|p| !ok(p)).collect();
+    let allowed = violated.iter().all(|p| p.disposition == Disposition::Report);
+    Verdict { allowed, violated }
 }
 
 /// Tipo de comprobacion.
@@ -42,7 +83,18 @@ impl Policy {
             }
             directives.push((name, tokens.map(str::to_string).collect()));
         }
-        Policy { directives, text: header.trim().to_string() }
+        Policy { directives, text: header.trim().to_string(), disposition: Disposition::Enforce }
+    }
+
+    /// Fuentes con las que se juzga por su URL un script externo (y cada redireccion suya), o
+    /// `None` si esta politica no lo juzga por la URL: no restringe scripts, el script lleva su
+    /// nonce, o hay `'strict-dynamic'` (el script ya paso o ya se nego antes de pedirlo).
+    pub fn script_url_list(&self, nonce: &str) -> Option<&[String]> {
+        let list = self.list(Kind::Element)?;
+        if Self::nonce_ok(list, nonce) || Self::has(list, "'strict-dynamic'") {
+            return None;
+        }
+        Some(list)
     }
 
     fn list(&self, kind: Kind) -> Option<&[String]> {
@@ -199,7 +251,14 @@ fn source_matches_with(src: &str, url: &Url, doc: &Url, paths: bool) -> bool {
         _ => (hostport, None),
     };
     let uh = url.host_str().unwrap_or("").to_ascii_lowercase();
-    let host_ok = if let Some(suffix) = host.strip_prefix("*.") { uh.ends_with(&format!(".{suffix}")) } else { uh == host };
+    // `*` como servidor (`https://*`, `*:8080`): cualquiera.
+    let host_ok = if host == "*" {
+        true
+    } else if let Some(suffix) = host.strip_prefix("*.") {
+        uh.ends_with(&format!(".{suffix}"))
+    } else {
+        uh == host
+    };
     if !host_ok {
         return false;
     }

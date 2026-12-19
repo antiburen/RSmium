@@ -92,9 +92,13 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                     return;
                 }
                 // Documento con su CSP en la cabecera, que el navegador conoce.
-                let csp = if path == "/csp" { "Content-Security-Policy: connect-src 'self'\r\n" } else { "" };
+                let csp = match path.as_str() {
+                    "/csp" => "Content-Security-Policy: connect-src 'self'\r\n",
+                    "/csp-ro" => "Content-Security-Policy-Report-Only: connect-src 'self'\r\n",
+                    _ => "",
+                };
                 let (ct, body): (&str, Vec<u8>) = match path.as_str() {
-                    "/csp" => ("text/html; charset=utf-8", b"<html><title>csp</title></html>".to_vec()),
+                    "/csp" | "/csp-ro" => ("text/html; charset=utf-8", b"<html><title>csp</title></html>".to_vec()),
                     "/" => (
                         "text/html; charset=utf-8",
                         b"<html><head><title>Prueba local</title></head><body>Hola RSmium desde el servidor local</body></html>".to_vec(),
@@ -319,7 +323,7 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
         redirect: RedirectMode::Follow,
         referrer_policy: ReferrerPolicy::UnsafeUrl,
         keepalive: false,
-        connect_src: Vec::new(),
+        csp_src: Vec::new(),
     }
 }
 
@@ -491,10 +495,12 @@ fn hostile_main() -> ! {
             let own = vec![vec!["'self'".to_string()]];
             let mk = |request: u32, doc: u64, to: &str, keepalive: bool, lists: Vec<Vec<String>>| {
                 let mut m = fetch(page, doc, request, &format!("{base}redir?a={target}/{to}"), vec![]);
-                if let ToBrowser::Fetch { mode, keepalive: k, connect_src, method, body, .. } = &mut m {
+                if let ToBrowser::Fetch { mode, keepalive: k, csp_src, method, body, destination, .. } = &mut m {
+                    // Como un `fetch` de la pagina: lo rige `connect-src`.
+                    *destination = Destination::Empty;
                     *mode = RequestMode::NoCors;
                     *k = keepalive;
-                    *connect_src = lists;
+                    *csp_src = lists;
                     if keepalive {
                         *method = "POST".into();
                         *body = Some(rsm_protocol::Bytes(b"x".to_vec()));
@@ -507,7 +513,8 @@ fn hostile_main() -> ! {
             // Sin listas del renderer: rige la cabecera del documento, que el navegador conoce.
             send(&mk(3, doc, "sin-listas", false, Vec::new()));
             let mut direct = fetch(page, doc, 4, &format!("{target}/directa"), vec![]);
-            if let ToBrowser::Fetch { mode, .. } = &mut direct {
+            if let ToBrowser::Fetch { mode, destination, .. } = &mut direct {
+                *destination = Destination::Empty;
                 *mode = RequestMode::NoCors;
             }
             send(&direct);
@@ -530,6 +537,21 @@ fn hostile_main() -> ! {
             blocked.sort();
             let message = format!("negadas {} fin {ended}", blocked.join(","));
             send(&ToBrowser::Console { page, doc: next, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
+        }
+        // Un documento con CSP de solo aviso: el navegador no bloquea nada con ella.
+        "csp_ro" => {
+            let target = format!("http://127.0.0.1:{port2}");
+            let base = url.trim_end_matches("csp-ro").to_string();
+            let mut a = fetch(page, doc, 1, &format!("{base}redir?a={target}/ro-salto"), vec![]);
+            let mut b = fetch(page, doc, 2, &format!("{target}/ro-directa"), vec![]);
+            for m in [&mut a, &mut b] {
+                if let ToBrowser::Fetch { mode, destination, .. } = m {
+                    *destination = Destination::Empty;
+                    *mode = RequestMode::NoCors;
+                }
+            }
+            send(&a);
+            send(&b);
         }
         "doc_futuro" => {
             send(&fetch(page, doc + 5, 1, "https://example.org/", vec![]));
@@ -794,6 +816,25 @@ fn connect_src_blocks_redirects_before_connecting() {
     let origin = format!("http://127.0.0.1:{target}");
     assert!(said.contains(&format!("negadas 1:{origin},2:{origin},3:{origin} fin 4")), "{said}");
     assert!(target_log.lock().unwrap().is_empty(), "el destino negado recibio: {:?}", target_log.lock().unwrap());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+}
+
+/// `Content-Security-Policy-Report-Only` nunca bloquea en el navegador: ni la peticion directa ni
+/// la redireccion a un destino que negaria.
+#[test]
+fn report_only_csp_never_blocks_in_the_browser() {
+    let (target, target_log) = server();
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_ro".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/csp-ro"));
+    let asked = |path: &str| target_log.lock().unwrap().iter().any(|l| l.starts_with(&format!("GET {path} ")));
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !(asked("/ro-salto") && asked("/ro-directa")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(asked("/ro-salto") && asked("/ro-directa"), "{:?}", target_log.lock().unwrap());
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(page);
 }

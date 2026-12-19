@@ -86,19 +86,21 @@ impl ScriptState {
 
 /// `eval` y temporizadores con cadena.
 pub(crate) fn eval_allowed(cx: &Cx) -> bool {
-    cx.page.borrow().scripts.policies.iter().all(|p| p.allows_eval())
+    crate::csp::check(cx, "script-src", "eval", |p| p.allows_eval())
 }
 fn csp_inline(cx: &Cx, kind: Kind, nonce: &str, source: &str) -> bool {
+    // Los hashes necesitan al integrador: se decide primero, se avisa despues.
     let policies = cx.page.borrow().scripts.policies.clone();
-    let mut h = cx.host();
-    policies.iter().all(|p| p.allows_inline(kind, nonce, source, &mut **h))
+    let oks: Vec<bool> = {
+        let mut h = cx.host();
+        policies.iter().map(|p| p.allows_inline(kind, nonce, source, &mut **h)).collect()
+    };
+    let mut it = oks.into_iter();
+    let directive = if kind == Kind::Attribute { "script-src-attr" } else { "script-src-elem" };
+    crate::csp::check(cx, directive, "inline", |_| it.next().unwrap_or(true))
 }
 pub(crate) fn inline_handler_allowed(cx: &Cx, _rt: &mut Runtime, _el: Option<NodeId>, code: &str) -> Res<bool> {
-    let ok = csp_inline(cx, Kind::Attribute, "", code);
-    if !ok {
-        cx.console(ConsoleLevel::Error, "Refused to execute inline event handler because it violates the Content Security Policy.");
-    }
-    Ok(ok)
+    Ok(csp_inline(cx, Kind::Attribute, "", code))
 }
 
 /// Hasta ahora no hay politicas que restrinjan atributos concretos.
@@ -215,7 +217,6 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
     };
     if !has_src {
         if !csp_inline(cx, Kind::Element, &nonce, &text) {
-            cx.console(ConsoleLevel::Error, "Refused to execute inline script because it violates the Content Security Policy.");
             return Ok(ScriptOutcome::Continue);
         }
         match ty {
@@ -236,9 +237,8 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         return Ok(ScriptOutcome::Continue);
     }
     let doc_url = crate::page::policy_url(cx);
-    let csp_ok = cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(&url, &doc_url, &nonce, parser));
+    let csp_ok = crate::csp::check(cx, "script-src-elem", url.as_str(), |p| p.allows_url(&url, &doc_url, &nonce, parser));
     if !csp_ok {
-        cx.console(ConsoleLevel::Error, &format!("Refused to load the script '{}' because it violates the Content Security Policy.", url.as_str()));
         crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "error", false, false)?;
         return Ok(ScriptOutcome::Continue);
     }
@@ -256,7 +256,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         integrity: crate::domcore::get_attr(&cx.doc(), n, "integrity").unwrap_or_default(),
         keepalive: false,
         destination: Destination::Script,
-        connect_src: Vec::new(),
+        csp_src: crate::csp::script_lists(cx, &nonce),
     };
     let id = cx.host().fetch(req);
     let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None, prepared: None };

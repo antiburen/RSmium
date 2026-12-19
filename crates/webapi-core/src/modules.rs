@@ -346,7 +346,7 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         if !crate::csp::check_connect(cx, url) {
             return refuse(format!("Refused to load the JSON module '{}' because it violates the Content Security Policy.", url.as_str()));
         }
-    } else if !cx.page.borrow().scripts.policies.iter().all(|p| p.allows_url(url, &doc_url, &options.nonce, options.parser_inserted)) {
+    } else if !crate::csp::check(cx, "script-src-elem", url.as_str(), |p| p.allows_url(url, &doc_url, &options.nonce, options.parser_inserted)) {
         return refuse(format!("Refused to load the script '{}' because it violates the Content Security Policy.", url.as_str()));
     }
     let integrity = integrity.or_else(|| cx.page.borrow().scripts.modules.import_map.integrity.get(url.as_str()).cloned()).unwrap_or_default();
@@ -364,7 +364,7 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         keepalive: false,
         destination: Destination::Module,
         // Los modulos JSON los rige `connect-src`, tambien en cada redireccion.
-        connect_src: if json { crate::csp::connect_lists(cx) } else { Vec::new() },
+        csp_src: if json { crate::csp::connect_lists(cx) } else { crate::csp::script_lists(cx, &options.nonce) },
     };
     let Some(id) = cx.host().fetch(req) else { return refuse(format!("Failed to fetch module '{}'.", url.as_str())) };
     let entry = push_entry(cx, Load::Loading, depth, json, options);

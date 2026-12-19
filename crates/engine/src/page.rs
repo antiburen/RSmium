@@ -93,6 +93,11 @@ pub(crate) struct Doc {
     pub(crate) frame: Option<FrameOptions>,
     /// Cabeceras `Content-Security-Policy` de la respuesta.
     csp: Vec<String>,
+    /// Cabeceras `Content-Security-Policy-Report-Only` de la respuesta.
+    csp_report_only: Vec<String>,
+    /// Politicas del documento (cabeceras y `<meta>`), tambien sin scripts: lo que pide el motor
+    /// (imagenes, hojas, fuentes...) se comprueba con ellas (ver [`Doc::csp_allows`]).
+    pub(crate) csp_policies: Vec<rsm_webapi::CspPolicy>,
     /// Elementos cuyo recurso termino: falta avisar a los scripts con `load` o `error`.
     pub(crate) loads: Vec<(NodeId, bool)>,
     /// Ultimo fotograma ofrecido a `requestAnimationFrame`.
@@ -401,6 +406,14 @@ impl Page {
             let sid = *sid;
             d.js(|w| w.fetch_blocked(sid, blocked));
         }
+    }
+
+    /// Comprueba `url` con la directiva efectiva `names` de la CSP del documento (cabeceras y
+    /// `<meta>`, tambien sin scripts) y avisa de lo que niega; `false` si alguna politica que
+    /// bloquea lo niega. `directive`: la que se nombra en el aviso.
+    pub fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &str) -> bool {
+        let (Some(d), Ok(u)) = (&mut self.doc, Url::parse(url)) else { return true };
+        d.csp_allows(host, directive, names, &u)
     }
 
     pub fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool) {
@@ -825,6 +838,10 @@ impl Doc {
         };
         let now = Instant::now() + ahead;
         let csp: Vec<String> = head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy")).map(|h| h.1.clone()).collect();
+        let csp_report_only: Vec<String> =
+            head.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-security-policy-report-only")).map(|h| h.1.clone()).collect();
+        let csp_policies =
+            csp.iter().map(|h| rsm_webapi::CspPolicy::parse(h)).chain(csp_report_only.iter().map(|h| rsm_webapi::CspPolicy::parse_report_only(h))).collect();
         let window = script.as_ref().and_then(|o| {
             let content_type = if mime.is_empty() { "text/html" } else { &mime };
             Script::new(
@@ -839,7 +856,12 @@ impl Doc {
             .ok()
         });
         let dom = match window {
-            Some(s) => Dom::scripted_with(s),
+            Some(mut s) => {
+                for h in &csp_report_only {
+                    s.window.add_csp_report_only(h);
+                }
+                Dom::scripted_with(s)
+            }
             None => Dom::plain(parser(false)),
         };
         env.scripting = dom.scripted();
@@ -849,6 +871,8 @@ impl Doc {
             frames: Default::default(),
             frame,
             csp,
+            csp_report_only,
+            csp_policies,
             loads: Vec::new(),
             frame_at: None,
             scroll_seen: (0.0, 0.0),
@@ -909,9 +933,40 @@ impl Doc {
         }
     }
 
+    /// Comprueba `url` con la directiva efectiva `names` (p. ej. `["img-src", "default-src"]`) de
+    /// las politicas del documento, tambien sin scripts, y avisa de cada una que lo niega (con
+    /// scripts, `securitypolicyviolation`; sin ellos, la consola). Las de solo aviso no bloquean.
+    pub(crate) fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, names: &[&str], url: &Url) -> bool {
+        if self.csp_policies.is_empty() {
+            return true;
+        }
+        let (allowed, notices) = {
+            let verdict = rsm_webapi::csp_evaluate(&self.csp_policies, |p| p.allows(names, url, &self.url));
+            let notices: Vec<(String, bool)> =
+                verdict.violated.iter().map(|p| (p.text().to_string(), p.disposition() == rsm_webapi::CspDisposition::Report)).collect();
+            (verdict.allowed, notices)
+        };
+        for (original, report_only) in notices {
+            if self.dom.scripted() {
+                self.js(|w| w.report_csp(directive, url.as_str(), &original, report_only));
+            } else {
+                let prefix = if report_only { "[Report Only] " } else { "" };
+                let msg =
+                    format!("{prefix}Refused to load '{}' because it violates the following Content Security Policy directive: \"{directive}\".", url.as_str());
+                host.console(ConsoleLevel::Error, &msg, "", 0);
+            }
+        }
+        allowed
+    }
+
     /// Cabecera con la que se puede volver a crear el documento.
     fn head(&self) -> ResponseHead {
-        let headers = self.csp.iter().map(|c| ("content-security-policy".to_string(), c.clone())).collect();
+        let headers = self
+            .csp
+            .iter()
+            .map(|c| ("content-security-policy".to_string(), c.clone()))
+            .chain(self.csp_report_only.iter().map(|c| ("content-security-policy-report-only".to_string(), c.clone())))
+            .collect();
         ResponseHead { url: self.url.as_str().into(), status: 200, content_type: "text/html".into(), headers, ..ResponseHead::default() }
     }
 
@@ -1146,6 +1201,8 @@ impl Doc {
                     // Solo vale la que el parser encuentra dentro de `<head>`.
                     let head = doc.ancestors(n).any(|a| doc.element(a).is_some_and(|e| e.is_html("head")));
                     if head && !scripted {
+                        // Tambien sin scripts: la CSP rige lo que pide el motor.
+                        self.csp_policies.push(rsm_webapi::CspPolicy::parse(&content));
                         self.js(move |w| w.add_csp(&content));
                     }
                 } else if e.attr("name").is_some_and(|h| trim(h).eq_ignore_ascii_case("referrer")) {

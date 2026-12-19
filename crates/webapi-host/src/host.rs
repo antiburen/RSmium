@@ -330,7 +330,7 @@ pub struct FetchRequest {
     pub destination: Destination,
     /// Fuentes de `connect-src` (o `default-src`) de cada politica del documento, para que el
     /// integrador compruebe cada redireccion antes de seguirla. Vacio si no aplica.
-    pub connect_src: Vec<Vec<String>>,
+    pub csp_src: Vec<Vec<String>>,
 }
 
 /// Cabecera de la respuesta, tal como el integrador la deja ver al script

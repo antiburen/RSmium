@@ -618,9 +618,9 @@ impl Server {
     /// La peticion de la pagina `page` (su URL), como la haria el navegador: anade `Origin` y
     /// `Referer`, hace la consulta previa si CORS la exige, sigue redirecciones segun `redirect` y
     /// filtra segun el tipo.
-    /// `connect_src`: las fuentes de `connect-src` del documento, que cada redireccion tiene que
+    /// `csp_src`: las fuentes de `connect-src` del documento, que cada redireccion tiene que
     /// cumplir antes de pedir su destino (como hace el navegador).
-    pub fn fetch(&self, page: &str, req: &FetchRequest, connect_src: &[Vec<String>]) -> Outcome {
+    pub fn fetch(&self, page: &str, req: &FetchRequest, csp_src: &[Vec<String>]) -> Outcome {
         let Ok(doc) = Url::parse(page) else { return Outcome::NetworkError };
         let doc_origin = doc.origin().serialize();
         let page_origin = doc_origin.as_str();
@@ -689,7 +689,7 @@ impl Server {
                     return Outcome::NetworkError;
                 }
                 let Ok(next) = url.join(loc) else { return Outcome::NetworkError };
-                if !rsm_webapi::csp_redirect_allowed(connect_src, &next, &doc) {
+                if !rsm_webapi::csp_redirect_allowed(csp_src, &next, &doc) {
                     return Outcome::CspBlocked(next.origin().serialize());
                 }
                 // Fetch: la politica que diga la redireccion vale para lo que sigue.

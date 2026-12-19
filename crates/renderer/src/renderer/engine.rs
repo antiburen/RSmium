@@ -75,7 +75,7 @@ pub struct FetchRequest {
     pub redirect: RedirectMode,
     pub referrer_policy: ReferrerPolicy,
     /// Fuentes de `connect-src` del documento para las redirecciones (ver `ToBrowser::Fetch`).
-    pub connect_src: Vec<Vec<String>>,
+    pub csp_src: Vec<Vec<String>>,
 }
 
 impl FetchRequest {
@@ -91,7 +91,7 @@ impl FetchRequest {
             cache: CacheMode::Default,
             redirect: RedirectMode::Follow,
             referrer_policy: ReferrerPolicy::Default,
-            connect_src: Vec::new(),
+            csp_src: Vec::new(),
         }
     }
 }

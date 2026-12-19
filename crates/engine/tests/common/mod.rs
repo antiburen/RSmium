@@ -36,7 +36,7 @@ pub struct Fake {
     pub next: RequestId,
     pub requests: Vec<(RequestId, FetchRequest)>,
     /// `connect-src` de las peticiones que lo llevan (para las redirecciones), por su numero.
-    pub connect_src: std::collections::HashMap<RequestId, Vec<Vec<String>>>,
+    pub csp_src: std::collections::HashMap<RequestId, Vec<Vec<String>>>,
     pub cancelled: Vec<RequestId>,
     pub titles: Vec<String>,
     pub favicons: Vec<(u32, u32)>,
@@ -132,13 +132,13 @@ impl Host for Fake {
         self.requests.push((self.next, req));
         self.next
     }
-    fn fetch_csp(&mut self, req: FetchRequest, connect_src: Vec<Vec<String>>) -> RequestId {
+    fn fetch_csp(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>) -> RequestId {
         let id = self.fetch(req);
-        self.connect_src.insert(id, connect_src);
+        self.csp_src.insert(id, csp_src);
         id
     }
-    fn fetch_keepalive(&mut self, req: FetchRequest, connect_src: Vec<Vec<String>>) {
-        let _ = self.fetch_csp(req, connect_src);
+    fn fetch_keepalive(&mut self, req: FetchRequest, csp_src: Vec<Vec<String>>) {
+        let _ = self.fetch_csp(req, csp_src);
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.cancelled.push(id);

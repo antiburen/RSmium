@@ -96,25 +96,20 @@ fn source_matches(source: &str, url: &Url, own: &Url) -> bool {
     }
 }
 
-/// Fuentes de `connect-src` (o, sin ella, `default-src`) de cada politica de las cabeceras
-/// `Content-Security-Policy` de un documento. Las que no la declaran no restringen.
-pub fn connect_lists(policies: &[String]) -> Vec<Vec<String>> {
+/// Fuentes de la primera directiva de `names` que declara cada politica de las cabeceras
+/// `Content-Security-Policy` de un documento (p. ej. `connect-src` con `default-src` de
+/// respaldo). Las que no la declaran no restringen. Se comparan con
+/// [`rsm_webapi::csp_redirect_allowed`], la misma comparacion que el renderer.
+pub fn source_lists(policies: &[String], names: &[&str]) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     for header in policies {
         for policy in header.split(',') {
-            if let Some(list) = ["connect-src", "default-src"].iter().find_map(|d| directive(policy, d)) {
+            if let Some(list) = names.iter().find_map(|d| directive(policy, d)) {
                 out.push(list.into_iter().map(str::to_string).collect());
             }
         }
     }
     out
-}
-
-/// `url` cumple todas las listas de `connect-src` del documento `own` (las de sus cabeceras y
-/// las que manda su renderer: todas restringen, ninguna amplia). Sin caminos: tras una
-/// redireccion la CSP no los compara, y en la primera peticion los comprueba el renderer.
-pub fn connect_allowed(lists: &[Vec<String>], url: &Url, own: &Url) -> bool {
-    lists.iter().all(|l| l.iter().any(|s| source_matches(s, url, own)))
 }
 
 /// URL con la que se compara un ancestro: solo importan su esquema, servidor y puerto.

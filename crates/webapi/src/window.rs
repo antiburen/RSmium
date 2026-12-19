@@ -283,6 +283,15 @@ impl Window {
     pub fn add_csp(&mut self, header: &str) {
         self.cx.page.borrow_mut().scripts.policies.push(crate::csp::Policy::parse(header));
     }
+    /// Politica `Content-Security-Policy-Report-Only` del documento: avisa y no bloquea.
+    pub fn add_csp_report_only(&mut self, header: &str) {
+        self.cx.page.borrow_mut().scripts.policies.push(crate::csp::Policy::parse_report_only(header));
+    }
+    /// Aviso de algo que el integrador nego (o, con `report_only`, negaria) por la CSP: consola
+    /// y `securitypolicyviolation`. `original`: el texto de la politica.
+    pub fn report_csp(&mut self, directive: &str, blocked: &str, original: &str, report_only: bool) {
+        crate::csp::report_raw(&self.cx, directive.to_string(), blocked.to_string(), original.to_string(), report_only);
+    }
 
     // ---- red ----
 
