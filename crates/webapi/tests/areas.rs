@@ -878,3 +878,52 @@ idb: true secret true true
 idb falsa: undefined
 sign falsa: TypeError
 "#;
+
+/// Regresion: el objeto de una extension solo vale como `this` de los metodos de su propia
+/// extension. Antes bastaba con ser una extension del mismo contexto: `loseContext` llamado
+/// con el objeto de `OES_vertex_array_object` perdia el contexto.
+#[test]
+fn extension_con_this_de_otra_extension() {
+    let shared = std::rc::Rc::new(Shared { seed: std::cell::Cell::new(0x9e3779b97f4a7c15), webgl: std::cell::Cell::new(true), ..Default::default() });
+    let (mut w, _) = window_with_shared(
+        "<!DOCTYPE html><html><head></head><body></body></html>",
+        rsm_webapi::WindowOptions { url: "https://example.test/".into(), ..Default::default() },
+        shared,
+    );
+    let got = js(
+        &mut w,
+        r#"
+        (function () {
+          const c = document.createElement('canvas'); document.body.appendChild(c);
+          const gl = c.getContext('webgl');
+          const E = {};
+          for (const n of ['ANGLE_instanced_arrays', 'OES_vertex_array_object', 'WEBGL_lose_context', 'WEBGL_draw_buffers']) E[n] = gl.getExtension(n);
+          const calls = {
+            ANGLE_instanced_arrays: [['vertexAttribDivisorANGLE', [0, 1]], ['drawArraysInstancedANGLE', [gl.TRIANGLES, 0, 3, 1]], ['drawElementsInstancedANGLE', [gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0, 1]]],
+            OES_vertex_array_object: [['createVertexArrayOES', []], ['isVertexArrayOES', [null]], ['bindVertexArrayOES', [null]], ['deleteVertexArrayOES', [null]]],
+            WEBGL_lose_context: [['loseContext', []], ['restoreContext', []]],
+            WEBGL_draw_buffers: [['drawBuffersWEBGL', [[gl.BACK]]]],
+          };
+          const out = [];
+          for (const owner of Object.keys(calls)) {
+            if (!E[owner]) { out.push(owner + ' sin extension'); continue; }
+            for (const [m, args] of calls[owner]) {
+              const f = Object.getPrototypeOf(E[owner])[m];
+              for (const other of Object.keys(E)) {
+                if (other === owner || !E[other]) continue;
+                let s;
+                try { f.apply(E[other], args); s = 'aceptado'; } catch (e) { s = e.name; }
+                if (s !== 'TypeError') out.push(owner + '.' + m + ' this=' + other + ' -> ' + s);
+              }
+            }
+          }
+          out.push('perdido ' + gl.isContextLost());
+          // Con su propio objeto, sigue funcionando.
+          E.WEBGL_lose_context.loseContext();
+          out.push('perdido ' + gl.isContextLost());
+          return out.join('\n');
+        })()
+        "#,
+    );
+    assert_eq!(got, "perdido false\nperdido true");
+}
