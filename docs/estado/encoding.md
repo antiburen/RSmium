@@ -10,6 +10,19 @@ decodificadores y codificadores, modos `replacement`, `fatal` y `html`, decodifi
   128 KB si se usan todos.
 - Deteccion de la codificacion de documentos sin BOM, cabecera ni `<meta>`: detector propio para Shift_JIS,
   EUC-JP, ISO-2022-JP, GBK, Big5, EUC-KR, windows-1251 y KOI8-R; UTF-8 solo en `file:` (como Chrome).
+- Uso: el analizador HTML (BOM, cabecera, `<meta>` y deteccion con la pista del dominio de nivel superior;
+  por defecto windows-1252), `document.characterSet`, `TextDecoder` (modos `fatal` e `ignoreBOM`, por trozos),
+  `FileReader.readAsText` y XHR (`charset` de la respuesta o de `overrideMimeType`; la BOM manda), la consulta
+  de las URL del documento (enlaces, `a.href`, XHR, `location`...; `fetch` siempre en UTF-8), los formularios
+  (`accept-charset`, `_charset_`, los tres `enctype`, con y sin scripts), los scripts clasicos y las hojas de
+  estilo sin `charset` (la codificacion del documento). `TextEncoder` y `fetch().text()` siguen en UTF-8, como
+  manda el estandar.
+- Seguridad: la deteccion solo puede elegir Shift_JIS, EUC-JP, ISO-2022-JP, GBK, Big5, EUC-KR, windows-1251,
+  KOI8-R o (en `file:`) UTF-8; nunca UTF-16 sin BOM ni nada fuera del estandar, y un texto UTF-8 valido nunca se
+  lee como otra. Un `<meta charset>` tardio solo rehace el documento si aun no ha corrido ningun script. Lo que
+  no cabe en la codificacion de una consulta sale como `%26%23NNNN%3B`.
+- Probado con paginas reales frente a Chrome: aozora.gr.jp (Shift_JIS por `<meta>`), zol.com.cn (GBK por
+  cabecera) y jjwxc.net (gb18030, con scripts grandes en GBK por su atributo `charset`).
 
 No soportado:
 - La deteccion no reconoce otras codificaciones de un byte (griego, hebreo, arabe, centroeuropeas...): esas

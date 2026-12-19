@@ -253,12 +253,10 @@ cx: type Res<T> = Result<T, Value>
 data: BlobData.bytes: Rc<[u8]>
 data: BlobData.file: Option<(String, f64)>
 data: BlobData.ty: String
-data: CodecData.bom_seen: bool
 data: CodecData.decoder: Option<rsm_html::encoding::Decoder>
 data: CodecData.encoding: rsm_html::encoding::Encoding
 data: CodecData.fatal: bool
 data: CodecData.ignore_bom: bool
-data: CodecData.pending: Vec<u8>
 data: FdValue::File(BlobData)
 data: FdValue::Str(String)
 data: FormDataData.entries: Vec<(String, FdValue)>

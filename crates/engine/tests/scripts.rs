@@ -735,3 +735,65 @@ fn a_hidden_page_with_pending_frames_does_not_spin() {
     t.page.set_visible(&mut t.host, true);
     assert!(t.page.tick(&mut t.host, now + std::time::Duration::from_millis(500)).is_some());
 }
+
+/// Documentos en codificaciones heredadas: deteccion sin declaracion, `<meta>`, `characterSet`,
+/// URL y texto de las hojas en la codificacion del documento.
+#[test]
+fn legacy_encoded_documents() {
+    use rsm_html::encoding::{Encoding, encode};
+    let text = "日本語のページです。文字コードの判定をためします。ひらがなとカタカナと漢字。";
+    let mut page = b"<!doctype html><title>t</title><link rel=stylesheet href=s.css><p id=p>".to_vec();
+    page.extend_from_slice(&encode(Encoding::ShiftJis, text));
+    let mut t = Test::scripted();
+    t.resource("https://example.jp/s.css", "text/css", encode(Encoding::ShiftJis, "#p::before { content: '日' }"));
+    t.load_as("https://example.jp/p.html", "text/html", &page);
+    assert_eq!(t.js("document.characterSet"), "Shift_JIS");
+    assert_eq!(t.js("document.getElementById('p').textContent"), text);
+    assert_eq!(t.js("const a = document.createElement('a'); a.href = '/x?日'; a.href"), "https://example.jp/x?%93%FA");
+    assert_eq!(t.js("document.styleSheets[0].cssRules[0].style.content"), "\"日\"");
+    // Con `<meta>`, en otro dominio.
+    let mut page = b"<!doctype html><meta charset=euc-kr><p id=p>".to_vec();
+    page.extend_from_slice(&encode(Encoding::EucKr, "한국어"));
+    let mut t = Test::scripted();
+    t.load_as("https://example.test/p.html", "text/html", &page);
+    assert_eq!(t.js("document.characterSet"), "EUC-KR");
+    assert_eq!(t.js("document.getElementById('p').textContent"), "한국어");
+}
+
+/// Un `<meta charset>` tardio no vuelve a analizar el documento si ya corrio algun script: sus
+/// efectos no se repiten. Sin scripts ejecutados, si se reinicia con la codificacion nueva.
+#[test]
+fn late_meta_never_reruns_scripts() {
+    let mut body = b"<!DOCTYPE html><script>console.log('una vez'); fetch('/efecto')</script><!--".to_vec();
+    body.extend(std::iter::repeat_n(b'x', 3000));
+    body.extend_from_slice(b"--><p>\xe1</p><meta charset=iso-8859-5><title>\xd0\xd1</title>");
+    let mut t = Test::scripted();
+    t.load_as("https://example.test/", "text/html", &body);
+    assert_eq!(t.logs(), ["una vez"]);
+    assert_eq!(t.host.requests.iter().filter(|r| r.1.url.ends_with("/efecto")).count(), 1);
+    assert_eq!(t.js("document.title"), "\u{d0}\u{d1}");
+    // El mismo documento sin el script se rehace en ISO-8859-5.
+    let mut raw = b"<!DOCTYPE html><!--".to_vec();
+    raw.extend(std::iter::repeat_n(b'x', 3000));
+    raw.extend_from_slice(b"--><p>\xe1</p><meta charset=iso-8859-5><title>\xd0\xd1</title>");
+    let mut t = Test::scripted();
+    t.load_as("https://example.test/", "text/html", &raw);
+    assert_eq!(t.js("document.title"), "\u{430}\u{431}");
+}
+
+/// Los scripts grandes (compilados en otro hilo) sin `charset` en la respuesta usan el atributo
+/// `charset` del elemento o la codificacion del documento, igual que los pequenos.
+#[test]
+fn large_legacy_scripts_use_element_or_document_charset() {
+    use rsm_html::encoding::{Encoding, encode};
+    let pad = format!("/*{}*/", "x".repeat(6000));
+    let mut t = Test::scripted();
+    t.resource("https://example.test/a.js", "text/javascript", encode(Encoding::ShiftJis, &format!("{pad}window.a = '日本';")));
+    t.resource("https://example.test/b.js", "text/javascript", encode(Encoding::EucKr, &format!("{pad}window.b = '한국';")));
+    t.load_as(
+        "https://example.test/p.html",
+        "text/html",
+        b"<!doctype html><meta charset=shift_jis><script src=a.js></script><script src=b.js charset=euc-kr></script>",
+    );
+    assert_eq!(t.js("a + b"), "日本한국");
+}

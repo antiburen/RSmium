@@ -500,85 +500,21 @@ pub struct CodecData {
     pub encoding: rsm_html::encoding::Encoding,
     pub fatal: bool,
     pub ignore_bom: bool,
+    /// Decodificador entre llamadas con `stream`; sin el, la siguiente llamada empieza de cero.
     pub decoder: Option<rsm_html::encoding::Decoder>,
-    pub pending: Vec<u8>,
-    pub bom_seen: bool,
 }
 
+/// `TextDecoder.decode`: `None` si hay un error en modo `fatal` (el decodificador vuelve a empezar).
 fn decode_text(c: &mut CodecData, input: &[u8], stream: bool) -> Option<String> {
-    use rsm_html::encoding::{Decoder, Encoding};
-    if c.encoding == Encoding::Utf8 {
-        let mut data = std::mem::take(&mut c.pending);
-        data.extend_from_slice(input);
-        let mut cut = data.len();
-        if stream {
-            // Retiene una secuencia UTF-8 incompleta al final.
-            let mut i = data.len();
-            let mut back = 0;
-            while i > 0 && back < 4 {
-                i -= 1;
-                back += 1;
-                let b = data[i];
-                if b & 0xC0 != 0x80 {
-                    let need = if b >= 0xF0 {
-                        4
-                    } else if b >= 0xE0 {
-                        3
-                    } else if b >= 0xC0 {
-                        2
-                    } else {
-                        1
-                    };
-                    if need > back {
-                        cut = i;
-                    }
-                    break;
-                }
-            }
-        }
-        let (now, rest) = data.split_at(cut);
-        c.pending = rest.to_vec();
-        let mut bytes = now;
-        if !c.ignore_bom && !c.bom_seen && !bytes.is_empty() {
-            if bytes.starts_with(b"\xEF\xBB\xBF") {
-                bytes = &bytes[3..];
-            }
-            c.bom_seen = bytes.len() >= 3 || !now.is_empty();
-        }
-        if c.fatal {
-            let s = std::str::from_utf8(bytes).ok()?.to_string();
-            if !stream && !c.pending.is_empty() {
-                return None;
-            }
-            if !stream {
-                c.bom_seen = false;
-            }
-            return Some(s);
-        }
-        let mut s = String::from_utf8_lossy(bytes).into_owned();
-        if !stream {
-            if !c.pending.is_empty() {
-                s.push('\u{FFFD}');
-                c.pending.clear();
-            }
-            c.bom_seen = false;
-        }
-        return Some(s);
-    }
-    let d = c.decoder.get_or_insert_with(|| Decoder::new(c.encoding));
-    let mut out = String::new();
-    d.decode(input, !stream, &mut out);
-    if !stream {
+    use rsm_html::encoding::{Bom, Decoder};
+    let bom = if c.ignore_bom { Bom::Keep } else { Bom::Strip };
+    let d = c.decoder.get_or_insert_with(|| Decoder::with_options(c.encoding, c.fatal, bom));
+    let mut out = String::with_capacity(input.len());
+    let r = d.try_decode(input, !stream, &mut out);
+    if !stream || r.is_err() {
         c.decoder = None;
     }
-    if !c.ignore_bom && out.starts_with('\u{FEFF}') && !c.bom_seen {
-        out.remove(0);
-    }
-    c.bom_seen = stream;
-    if c.fatal && out.contains('\u{FFFD}') && !input.windows(3).any(|w| w == [0xEF, 0xBF, 0xBD]) {
-        return None;
-    }
-    Some(out)
+    r.ok().map(|_| out)
 }
 
 // ---- Storage ----
@@ -683,10 +619,9 @@ fn read_as(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
                 Ok(match how {
                     0 => {
                         let label = enc.as_deref().unwrap_or("utf-8");
-                        let e = rsm_html::encoding::Encoding::for_label(label.trim().as_bytes()).unwrap_or(rsm_html::encoding::Encoding::Utf8);
-                        let mut c = CodecData { encoding: e, fatal: false, ignore_bom: false, decoder: None, pending: Vec::new(), bom_seen: false };
-                        let s = decode_text(&mut c, &b.bytes, false).unwrap_or_default();
-                        rt.string(&s)?
+                        // "Decode": la BOM manda sobre la etiqueta.
+                        let e = rsm_html::encoding::Encoding::for_label(label.as_bytes()).unwrap_or(rsm_html::encoding::Encoding::Utf8);
+                        rt.string(&rsm_html::encoding::decode_bytes(&b.bytes, e).0)?
                     }
                     1 => rt.array_buffer(&b.bytes).map_err(|e| cx.jerr(e))?,
                     2 => {
@@ -1031,7 +966,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     return Err(cx.type_error(rt, "Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'."));
                 };
                 let sub = if call.arg(1).is_nullish() { None } else { cx.node_of(rt, call.arg(1)) };
-                for (k, v) in crate::forms::entry_list(cx, f, sub) {
+                for (k, v) in crate::forms::entry_list(cx, f, sub, "UTF-8") {
                     entries.push((
                         k,
                         match v {
@@ -1166,12 +1101,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let fatal = dict_bool(cx, rt, call.arg(1), "fatal", false)?;
             let ignore_bom = dict_bool(cx, rt, call.arg(1), "ignoreBOM", false)?;
             let c = cx.c().get("TextDecoder");
-            cx.new_obj_for(
-                rt,
-                call,
-                c,
-                ObjData::TextCodec(Box::new(CodecData { encoding: enc, fatal, ignore_bom, decoder: None, pending: Vec::new(), bom_seen: false })),
-            )
+            cx.new_obj_for(rt, call, c, ObjData::TextCodec(Box::new(CodecData { encoding: enc, fatal, ignore_bom, decoder: None })))
         })
         .getter("encoding", |cx, rt, call| {
             let d = cx.obj_data(rt, call.this);

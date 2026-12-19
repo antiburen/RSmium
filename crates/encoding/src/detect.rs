@@ -120,8 +120,10 @@ pub fn detect(bytes: &[u8], complete: bool, opts: Detection) -> Option<Encoding>
         let escaped = bytes.windows(3).any(|w| matches!(w, [0x1B, b'$', b'@' | b'B'] | [0x1B, b'(', b'J' | b'I']));
         return (escaped && decode_fatal(Encoding::Iso2022Jp, bytes, complete).is_some()).then_some(Encoding::Iso2022Jp);
     }
-    if opts.allow_utf8 && decode_fatal(Encoding::Utf8, bytes, complete).is_some() {
-        return Some(Encoding::Utf8);
+    // Texto UTF-8 valido: como Chrome, o se detecta como tal (si se permite) o no se detecta nada
+    // (la pagina debe declararlo); nunca se lee como otra codificacion.
+    if decode_fatal(Encoding::Utf8, bytes, complete).is_some() {
+        return opts.allow_utf8.then_some(Encoding::Utf8);
     }
     let candidates = [Encoding::ShiftJis, Encoding::EucJp, Encoding::Gbk, Encoding::Big5, Encoding::EucKr];
     let mut best: Option<(i64, Encoding)> = None;
@@ -242,7 +244,9 @@ mod tests {
     fn utf8_only_when_allowed() {
         let b = html(JA, Encoding::Utf8);
         assert_eq!(detect(&b, true, Detection { allow_utf8: true, tld_hint: None }), Some(Encoding::Utf8));
-        assert_ne!(detect(&b, true, Detection::default()), Some(Encoding::Utf8));
+        assert_eq!(detect(&b, true, Detection::default()), None);
+        // Tampoco con poco texto que en GBK tambien seria valido (WPT encoding/sniffing.html).
+        assert_eq!(detect("\u{20ac}\u{20ac} Hello World! \u{20ac}\u{20ac}".as_bytes(), true, Detection::default()), None);
         assert!(Detection::for_url("file", "").allow_utf8);
         assert_eq!(Detection::for_url("https", "www.example.co.jp").tld_hint, Some(Encoding::ShiftJis));
     }
@@ -254,6 +258,49 @@ mod tests {
         assert_eq!(detect(&html("Caf\u{e9} cr\u{e8}me br\u{fb}l\u{e9}e, \u{e0} la carte", Encoding::Windows1252), true, o), None);
         assert_eq!(detect(&[0xFF; 3], true, o), None);
         assert_eq!(detect(b"", true, o), None);
+    }
+
+    #[test]
+    fn never_picks_dangerous_encodings() {
+        // Solo puede salir una de estas: nunca UTF-16 sin BOM, `replacement` ni `x-user-defined`
+        // (UTF-7 y demas no existen en el Encoding Standard ni en `Encoding`).
+        let allowed = [
+            Encoding::Utf8,
+            Encoding::ShiftJis,
+            Encoding::EucJp,
+            Encoding::Iso2022Jp,
+            Encoding::Gbk,
+            Encoding::Big5,
+            Encoding::EucKr,
+            Encoding::Windows1251,
+            Encoding::Koi8R,
+        ];
+        let utf16: Vec<u8> = "<html><body>日本語のテキスト、ひらがな。</body></html>".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let utf16be: Vec<u8> = "<p>Привет мир, это текст</p>".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let utf7 = b"<p>+ZeVnLIqe-+MG4wxjCtMLkwyA-</p>".to_vec();
+        let mut x: u32 = 7;
+        let mut random = || -> Vec<u8> {
+            (0..4096)
+                .map(|_| {
+                    x = x.wrapping_mul(1103515245).wrapping_add(12345);
+                    (x >> 16) as u8
+                })
+                .collect()
+        };
+        let mut inputs = vec![utf16.clone(), utf16be, utf7, vec![0; 100]];
+        for _ in 0..50 {
+            inputs.push(random());
+        }
+        for b in &inputs {
+            for opts in [Detection::default(), Detection { allow_utf8: true, tld_hint: Some(Encoding::ShiftJis) }] {
+                for complete in [true, false] {
+                    if let Some(e) = detect(b, complete, opts) {
+                        assert!(allowed.contains(&e), "{e:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(detect(&utf16, true, Detection { allow_utf8: true, tld_hint: None }).map(|e| e.name()), None);
     }
 
     #[test]

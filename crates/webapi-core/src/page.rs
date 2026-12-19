@@ -2,6 +2,7 @@
 
 use crate::cx::Cx;
 use rsm_dom::NodeId;
+use rsm_html::encoding::Encoding;
 use rsm_url::Url;
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -128,8 +129,37 @@ pub(crate) fn base_url(cx: &Cx) -> Url {
     base
 }
 
-/// Resuelve una URL contra la base del documento.
+/// Codificacion del documento: la que decidio el parser (se guarda para cuando termine) o, si aun
+/// no ha decidido, la de la cabecera.
+pub(crate) fn doc_encoding(cx: &Cx) -> Encoding {
+    let decided = cx.doc.try_borrow().ok().and_then(|d| match &*d {
+        crate::cx::DocSlot::Parsing(p) => p.encoding(),
+        crate::cx::DocSlot::Owned(_) => None,
+    });
+    if let Some(e) = decided {
+        if let Ok(mut p) = cx.page.try_borrow_mut()
+            && p.charset != e.name()
+        {
+            p.charset = e.name().into();
+        }
+        return e;
+    }
+    Encoding::for_label(cx.page.borrow().charset.as_bytes()).unwrap_or(Encoding::Utf8)
+}
+
+/// Resuelve una URL contra la base del documento, con la consulta en la codificacion del
+/// documento ("encoding-parse a URL").
 pub(crate) fn resolve(cx: &Cx, s: &str) -> Option<Url> {
+    let b = base_url(cx);
+    let s = s.trim_matches(|c: char| c.is_ascii_whitespace());
+    match doc_encoding(cx).output_encoding() {
+        Encoding::Utf8 => Url::parse_with_base(s, Some(&b)).ok(),
+        e => Url::parse_with_base_encoded(s, Some(&b), &|q, sink| rsm_html::encoding::encode_or_fail(e, q, sink)).ok(),
+    }
+}
+
+/// Resuelve una URL siempre en UTF-8 ("parse a URL"), como `fetch` y `Response.redirect`.
+pub(crate) fn resolve_utf8(cx: &Cx, s: &str) -> Option<Url> {
     let b = base_url(cx);
     Url::parse_with_base(s.trim_matches(|c: char| c.is_ascii_whitespace()), Some(&b)).ok()
 }
