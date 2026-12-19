@@ -172,6 +172,10 @@ impl CachedResponse {
             if matches!(n, "content-length" | "content-encoding" | "transfer-encoding" | "content-range" | "set-cookie") {
                 continue;
             }
+            // Mismo tope que una respuesta: los 304 no las acumulan sin fin.
+            if headers.len() >= crate::h1::MAX_HEADER_FIELDS {
+                break;
+            }
             headers.push_raw(n.to_string(), v.to_string());
         }
         CachedResponse { headers, request_time, response_time, ..self.clone() }
@@ -497,7 +501,12 @@ impl HttpCache {
     }
 }
 
-const DISK_MAGIC: &[u8] = b"RSMC1\n";
+/// Version 2: el espacio de direcciones va en una linea fija, antes de `Vary` y las cabeceras.
+/// Las entradas de la version 1 no se leen (se descartan).
+const DISK_MAGIC: &[u8] = b"RSMC2\n";
+/// Cabeceras y valores de `Vary` que puede tener una entrada; si dice mas, se descarta.
+const MAX_ENTRY_HEADERS: usize = 1024;
+const MAX_ENTRY_VARY: usize = 64;
 
 fn encode_entry(key: &str, r: &CachedResponse) -> Vec<u8> {
     use crate::store::escape;
@@ -505,6 +514,7 @@ fn encode_entry(key: &str, r: &CachedResponse) -> Vec<u8> {
     head.push_str(&escape(key));
     head.push('\n');
     head.push_str(&format!("{}\n{}\n{}\n{}\n", r.status, escape(&r.reason), r.request_time, r.response_time));
+    head.push_str(&format!("{}\n", space_code(r.address_space)));
     head.push_str(&format!("{}\n", r.vary.len()));
     for (n, v) in &r.vary {
         match v {
@@ -516,8 +526,6 @@ fn encode_entry(key: &str, r: &CachedResponse) -> Vec<u8> {
     for (n, v) in r.headers.iter() {
         head.push_str(&format!("{}\t{}\n", n, escape(v)));
     }
-    // Al final, para que las entradas anteriores (sin el) se sigan leyendo: como publicas.
-    head.push_str(&format!("espacio\t{}\n", space_code(r.address_space)));
     let hb = head.into_bytes();
     let mut out = Vec::with_capacity(DISK_MAGIC.len() + 8 + hb.len() + r.body.len());
     out.extend_from_slice(DISK_MAGIC);
@@ -564,9 +572,14 @@ fn decode_entry(data: &[u8]) -> Option<CachedResponse> {
     let reason = unescape(lines.next()?);
     let request_time: i64 = lines.next()?.parse().ok()?;
     let response_time: i64 = lines.next()?.parse().ok()?;
+    // Posicion fija, antes de lo que manda el servidor: ninguna cabecera la puede suplantar.
+    let address_space = space_from_code(lines.next()?)?;
     let nv: usize = lines.next()?.parse().ok()?;
+    if nv > MAX_ENTRY_VARY {
+        return None;
+    }
     let mut vary = Vec::new();
-    for _ in 0..nv.min(64) {
+    for _ in 0..nv {
         let l = lines.next()?;
         let f: Vec<&str> = l.splitn(3, '\t').collect();
         if f.len() != 3 {
@@ -575,14 +588,19 @@ fn decode_entry(data: &[u8]) -> Option<CachedResponse> {
         vary.push((unescape(f[0]), if f[1] == "1" { Some(unescape(f[2])) } else { None }));
     }
     let nh: usize = lines.next()?.parse().ok()?;
+    if nh > MAX_ENTRY_HEADERS {
+        return None;
+    }
     let mut headers = Headers::new();
-    for _ in 0..nh.min(1024) {
+    for _ in 0..nh {
         let l = lines.next()?;
         let (n, v) = l.split_once('\t')?;
         headers.push_raw(n.to_string(), unescape(v));
     }
-    // Sin la linea del espacio (entrada antigua) o con un valor desconocido: publico.
-    let address_space = lines.next().and_then(|l| l.strip_prefix("espacio\t")).map_or(AddressSpace::Public, space_from_code);
+    // Nada despues de las cabeceras (la cabecera acaba en salto de linea).
+    if lines.next() != Some("") || lines.next().is_some() {
+        return None;
+    }
     // La URL no se guarda aparte: la clave lleva particion + URL.
     let url = key;
     Some(CachedResponse { url, status, reason, headers, body: Arc::new(body), request_time, response_time, vary, address_space })
@@ -598,11 +616,12 @@ fn space_code(s: AddressSpace) -> &'static str {
     }
 }
 
-fn space_from_code(c: &str) -> AddressSpace {
+fn space_from_code(c: &str) -> Option<AddressSpace> {
     match c {
-        "local" => AddressSpace::Local,
-        "privada" => AddressSpace::Private,
-        _ => AddressSpace::Public,
+        "local" => Some(AddressSpace::Local),
+        "privada" => Some(AddressSpace::Private),
+        "publica" => Some(AddressSpace::Public),
+        _ => None,
     }
 }
 
@@ -650,22 +669,50 @@ mod tests {
         }
     }
 
-    /// El espacio de direcciones se guarda en disco; una entrada sin el (de antes) es publica.
+    /// El espacio de direcciones se guarda en disco; las entradas del formato anterior (sin el)
+    /// se descartan.
     #[test]
-    fn address_space_persists_and_defaults_to_public() {
+    fn address_space_persists() {
         for s in [AddressSpace::Local, AddressSpace::Private, AddressSpace::Public] {
             let r = CachedResponse { address_space: s, ..resp(h(&[("cache-control", "max-age=60")]), b"x") };
             let back = decode_entry(&encode_entry("k", &r)).unwrap();
             assert_eq!(back.address_space, s);
         }
-        let r = CachedResponse { address_space: AddressSpace::Local, ..resp(h(&[]), b"x") };
-        let enc = encode_entry("k", &r);
-        let old = String::from_utf8_lossy(&enc).replace("espacio\tlocal\n", "");
-        let hl = u64::from_le_bytes(enc[DISK_MAGIC.len()..DISK_MAGIC.len() + 8].try_into().unwrap()) as usize - "espacio\tlocal\n".len();
-        let mut bytes = DISK_MAGIC.to_vec();
-        bytes.extend_from_slice(&(hl as u64).to_le_bytes());
-        bytes.extend_from_slice(&old.as_bytes()[DISK_MAGIC.len() + 8..]);
-        assert_eq!(decode_entry(&bytes).unwrap().address_space, AddressSpace::Public);
+        let mut old = encode_entry("k", &resp(h(&[]), b"x"));
+        old[..DISK_MAGIC.len()].copy_from_slice(b"RSMC1\n");
+        assert!(decode_entry(&old).is_none());
+    }
+
+    /// Regresion: el espacio iba detras de las cabeceras y la lectura solo tomaba 1024; con mas,
+    /// una cabecera del servidor (`espacio: local`) ocupaba su lugar y la pagina publica pasaba a
+    /// local al leerla del disco. Ni con muchas cabeceras ni tras fusionar 304 deja de ser publica.
+    #[test]
+    fn many_headers_cannot_forge_the_address_space() {
+        let spoof = |n: usize| {
+            let mut x = Headers::new();
+            for i in 0..n {
+                x.push_raw(format!("x-{i}"), "v".into());
+            }
+            x.push_raw("espacio".into(), "local".into());
+            x
+        };
+        let r = CachedResponse { address_space: AddressSpace::Public, ..resp(spoof(1024), b"x") };
+        // Con mas de las que se admiten, la entrada se descarta; nunca sale local.
+        assert!(decode_entry(&encode_entry("k", &r)).is_none_or(|e| e.address_space == AddressSpace::Public));
+        // Tras dos 304 que traen cientos de cabeceras cada uno: se acotan y sigue publica.
+        let base = CachedResponse { address_space: AddressSpace::Public, ..resp(spoof(10), b"x") };
+        let once = base.updated_with(&spoof(600), 1, 1);
+        let twice = once.updated_with(&spoof(900), 2, 2);
+        assert!(twice.headers.len() <= crate::h1::MAX_HEADER_FIELDS, "{}", twice.headers.len());
+        let back = decode_entry(&encode_entry("k", &twice)).expect("cabe en una entrada");
+        assert_eq!(back.address_space, AddressSpace::Public);
+        // Basura tras las cabeceras: se descarta.
+        let mut enc = encode_entry("k", &base);
+        let hl = u64::from_le_bytes(enc[DISK_MAGIC.len()..DISK_MAGIC.len() + 8].try_into().unwrap());
+        let at = DISK_MAGIC.len() + 8 + hl as usize;
+        enc.splice(at..at, b"local\n".iter().copied());
+        enc[DISK_MAGIC.len()..DISK_MAGIC.len() + 8].copy_from_slice(&(hl + 6).to_le_bytes());
+        assert!(decode_entry(&enc).is_none());
     }
 
     #[test]

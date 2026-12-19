@@ -71,6 +71,7 @@ struct Counters {
     closed: AtomicUsize,
     slow: AtomicUsize,
     slow_closed: AtomicUsize,
+    popups: AtomicUsize,
 }
 
 fn read_head(s: &mut TcpStream) -> Option<String> {
@@ -140,6 +141,9 @@ fn server_on(l: TcpListener, page: String) -> Arc<Counters> {
                         c.slow_closed.fetch_add(1, Ordering::SeqCst);
                         return;
                     }
+                    if path.starts_with("/emergente") {
+                        c.popups.fetch_add(1, Ordering::SeqCst);
+                    }
                     let ok = match path.as_str() {
                         "/estado?cerradas" => reply(&mut s, "text/plain", "", c.closed.load(Ordering::SeqCst).to_string().as_bytes()),
                         "/estado?escritas" => reply(&mut s, "text/plain", "", c.written.load(Ordering::SeqCst).to_string().as_bytes()),
@@ -192,29 +196,50 @@ fn downloaded(dir: &std::path::Path) -> Vec<String> {
     v
 }
 
-/// Una pulsacion vale para una sola navegacion con gesto: la pagina que, en un clic, abre tres
-/// pestanas que descargan solo consigue la primera descarga (antes, todas las navegaciones de
-/// los segundos siguientes al clic contaban como del usuario, y cada pestana nueva tenia ademas
-/// su propia descarga gratis).
+/// Una pulsacion vale para una sola navegacion con gesto: la pagina que, en un clic, abre una
+/// pestana que descarga y ademas descarga en la suya solo consigue la primera descarga (antes,
+/// todas las navegaciones de los segundos siguientes al clic contaban como del usuario). La
+/// pestana abierta para la descarga se cierra y la de la pagina vuelve a estar activa.
 const PAGE_CLICK: &str = r#"<!doctype html><title>lista</title><body style="margin:0;height:100vh"><script>
 const n = async (q) => +(await (await fetch('/estado?' + q)).text());
 const pause = () => new Promise(r => setTimeout(r, 20));
-// La cuarta pestana (activa) espera a que las tres respuestas esten escritas y la primera
-// descarga terminada, y lo dice en su titulo.
-if (location.pathname === '/fin') {
-  (async () => {
-    while (await n('escritas') < 3) await pause();
-    while (await n('cerradas') < 1) await pause();
-    document.title = 'hecho';
-  })();
+document.addEventListener('mousedown', async () => {
+  window.open('/dl0');
+  location.href = '/dl1';
+  while (await n('escritas') < 2) await pause();
+  while (await n('cerradas') < 1) await pause();
+  document.title = 'hecho';
+});
+document.title = 'cargada';
+</script>"#;
+
+/// Una pulsacion abre como mucho una ventana emergente (como el bloqueador de Chrome): de tres
+/// `window.open` en un clic solo llega la primera.
+const PAGE_POPUPS: &str = r#"<!doctype html><title>lista</title><body style="margin:0;height:100vh"><script>
+if (location.pathname.startsWith('/emergente')) {
+  document.title = 'emergente';
 } else {
   document.addEventListener('mousedown', () => {
-    for (let i = 0; i < 3; i++) window.open('/dl' + i);
-    window.open('/fin');
+    for (let i = 0; i < 3; i++) window.open('/emergente' + i);
   });
   document.title = 'cargada';
 }
 </script>"#;
+
+#[test]
+fn a_click_opens_one_popup() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, c) = server(PAGE_POPUPS);
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_titulo emergente 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (dir, titles) = run("emergentes", &script, |_| {});
+    assert_eq!(titles, ["emergente"]);
+    assert_eq!(c.popups.load(Ordering::SeqCst), 1, "una pulsacion, una ventana");
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn a_click_is_one_gesture() {
@@ -337,5 +362,33 @@ fn simultaneous_downloads_are_capped() {
     assert_eq!(code, 0);
     let titles = std::fs::read_to_string(dir.join("titulos.txt")).unwrap_or_default();
     assert_eq!(titles.trim(), "hecho 8", "8 descargas a la vez como mucho");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// La descarga automatica gratis de cada sitio se cuenta aparte en incognito: lo que hizo el
+/// perfil normal no se nota alli (ni al reves).
+const PAGE_ONE: &str = r#"<!doctype html><title>lista</title><script>
+const n = async (q) => +(await (await fetch('/estado?' + q)).text());
+const pause = () => new Promise(r => setTimeout(r, 20));
+(async () => {
+  const base = await n('cerradas');
+  location.href = '/dl';
+  while (await n('cerradas') <= base) await pause();
+  document.title = 'hecho';
+})();
+</script>"#;
+
+#[test]
+fn incognito_counts_automatic_downloads_apart() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, _) = server(PAGE_ONE);
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo hecho 300\ntitulo titulos.txt\ntecla ctrl+shift+n\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo hecho 300\ntitulo titulos.txt\nsalir\n"
+    );
+    let (dir, titles) = run("incognito", &script, |_| {});
+    assert_eq!(titles, ["hecho", "hecho"]);
+    assert_eq!(downloaded(&dir).len(), 2, "una en cada perfil");
     let _ = std::fs::remove_dir_all(&dir);
 }

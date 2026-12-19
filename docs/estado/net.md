@@ -4,6 +4,12 @@
 
 Probado con servidores locales hostiles (cabeceras infinitas, bombas de compresión, HTTP/2 malformado).
 
+Protección de red local (como Private Network Access): una petición no llega a una IP más privada que la del documento
+que la pide (pública, privada, loopback), comprobada sobre la IP ya resuelta. El espacio del documento es el de su
+servidor; una respuesta de la caché conserva el que tenía (también en disco); `data:` y `about:blank` heredan el de quien
+los crea, y sin espacio conocido (escritos por el usuario, `file:`) cuentan como públicos. **Con proxy no hay protección de
+red local**: la IP que se ve es la del proxy.
+
 WebSocket (RFC 6455, `ws:` y `wss:`; `ws.rs` y `wsframe.rs`): un hilo por conexión, sobre HTTP/1.1 (ALPN `http/1.1`, sin
 proxy HTTP/2). Apretón de manos con `Sec-WebSocket-Key` aleatoria de CNG y comprobación de `Accept` (SHA-1 de CNG),
 subprotocolos (el servidor solo puede elegir uno pedido), tramas de texto y binarias con fragmentación (los mensajes

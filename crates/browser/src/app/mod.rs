@@ -190,9 +190,9 @@ pub struct Shared {
     /// Gestor de contrasenas y direcciones.
     pub autofill: autofill::AutofillState,
     /// Origenes que ya hicieron su descarga automatica (sin gesto) desde el ultimo gesto del
-    /// usuario hacia ellos. Para todas las pestanas: las que abre una pagina no le dan descargas
-    /// gratis de nuevo.
-    pub auto_downloads: Vec<String>,
+    /// usuario hacia ellos, del perfil normal y del de incognito (por separado). Para todas las
+    /// pestanas: las que abre una pagina no le dan descargas gratis de nuevo.
+    pub auto_downloads: [Vec<String>; 2],
     /// Gesto de la proxima navegacion de una pagina, ya gastado o no (ver `PageEvent::Navigate`).
     next_nav_gesture: Option<bool>,
 }
@@ -350,7 +350,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         inbox: Inbox::new(waker.clone()),
         in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         downloads: Vec::new(),
-        auto_downloads: Vec::new(),
+        auto_downloads: [Vec::new(), Vec::new()],
         next_nav_gesture: None,
         closed: Vec::new(),
         next_id: 0,
@@ -1007,7 +1007,7 @@ impl App {
                 p.reject();
             }
             if let Some(o) = &initiator {
-                self.s.auto_downloads.retain(|a| a != o);
+                self.s.auto_downloads[incog as usize].retain(|a| a != o);
             }
         }
         tab.nav = Some(NavInFlight {
@@ -1380,13 +1380,15 @@ impl App {
             .unwrap_or_else(|| head.url.origin().serialize());
         let saved = self.s.profile.settings.permission(&origin, profile::PERMISSION_AUTO_DOWNLOADS);
         let cancel = self.detach_nav(w, t);
+        let incog = self.windows[w].incognito;
         let tb = &mut self.windows[w].tabs[t];
         // Con la lista llena, un origen nuevo ya no tiene descarga gratis: pregunta.
-        let first = !self.s.auto_downloads.contains(&origin) && self.s.auto_downloads.len() < MAX_AUTO_DOWNLOAD_SITES;
+        let list = &mut self.s.auto_downloads[incog as usize];
+        let first = !list.contains(&origin) && list.len() < MAX_AUTO_DOWNLOAD_SITES;
         if gesture || saved == Some(true) || (saved.is_none() && first) {
             // Tambien con gesto: despues, el sitio necesita otro gesto (o permiso), como en Chrome.
             if first {
-                self.s.auto_downloads.push(origin);
+                list.push(origin);
             }
             return self.start_download(w, t, &head, decide, cancel);
         }
@@ -1449,7 +1451,7 @@ impl App {
             }
         } else {
             let _ = std::fs::create_dir_all(&dir);
-            Some(crate::downloads::unique_path(&dir, &name))
+            nav::reserve_download_path(&dir, &name).ok()
         };
         let Some(path) = path else {
             let _ = decide.send(Decision::Cancel);
@@ -1468,7 +1470,11 @@ impl App {
             started: profile::now(),
         };
         let validator = download_validator(head);
-        let _ = decide.send(Decision::Download { id, path });
+        if decide.send(Decision::Download { id, path: path.clone() }).is_err() {
+            // La navegacion ya no existe: se suelta el nombre reservado.
+            let _ = std::fs::remove_file(crate::downloads::partial(&path));
+            return;
+        }
         self.s.downloads.push(Download { id, incognito: incog, rec, cancel, validator, partial: None });
         // Una pestana abierta solo para la descarga se cierra.
         if self.windows[w].tabs[t].entries.is_empty() && self.windows[w].tabs.len() > 1 {
