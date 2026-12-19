@@ -81,12 +81,12 @@ fn enforce(cx: &Cx, rt: &mut Runtime, v: Value, max: f64) -> R<u32> {
     Ok(n.trunc() as u32)
 }
 
+/// `CryptoKey`: su material se borra al soltarse la ultima referencia.
+pub(crate) struct CryptoKeyData(pub Arc<c::Key>);
+
 pub(crate) fn key_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<Arc<c::Key>> {
     let d = cx.obj_data(rt, v)?;
-    match cx.s.borrow().objs.get(d) {
-        Some(ObjData::CryptoKey(k)) => Some(k.clone()),
-        _ => None,
-    }
+    cx.s.borrow().objs.get(d).and_then(ObjData::area::<CryptoKeyData>).map(|k| k.0.clone())
 }
 
 fn key_arg(cx: &Cx, rt: &Runtime, v: Value) -> R<Arc<c::Key>> {
@@ -201,7 +201,7 @@ fn new_key(cx: &Cx, rt: &mut Runtime, k: c::Key) -> R<Value> {
 /// `CryptoKey` de este realm para una clave (tambien al recibirla por clonado estructurado).
 pub(crate) fn wrap_key_object(cx: &Cx, rt: &mut Runtime, k: Arc<c::Key>) -> Res<Value> {
     let class = cx.c().get("CryptoKey");
-    cx.new_obj(rt, class, ObjData::CryptoKey(k))
+    cx.new_obj(rt, class, ObjData::area_new(CryptoKeyData(k)))
 }
 
 fn exported(cx: &Cx, rt: &mut Runtime, d: &KeyData) -> R<Value> {

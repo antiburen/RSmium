@@ -23,11 +23,9 @@ use crate::bind::*;
 use crate::cx::{Cx, Res};
 use crate::exc::dom_err;
 use crate::worker::{HostItem, Item as CItem};
-use rsm_idb::tlv::{Item, Stream, frame};
+use rsm_idb::tlv::{Item, frame};
 use rsm_idb::{Extracted, Key, KeyPath};
 use rsm_js::{Runtime, Value, ValueType};
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 /// Bytes de un valor guardado como mucho (el clon ya en bytes).
@@ -57,25 +55,6 @@ const NAMES: &[&str] = &[
 /// Nombre global de IndexedDB (tambien existe en los workers).
 pub(crate) fn is_global(name: &str) -> bool {
     NAMES.contains(&name) || name == "IDBVersionChangeEvent"
-}
-
-#[derive(Default)]
-pub(crate) struct IdbState {
-    /// Corriente de salida pendiente de entregar al integrador.
-    out: RefCell<Vec<u8>>,
-    stream: RefCell<Stream>,
-    inbox: RefCell<VecDeque<Item>>,
-    /// Hay una tarea encolada que atiende `inbox` y los pasos del JavaScript.
-    queued: Cell<bool>,
-    /// El JavaScript pidio despertar (tiene pasos pendientes).
-    woken: Cell<bool>,
-    /// Hay transacciones que desactivar al final de la tarea.
-    cleanup: Cell<bool>,
-    installed: Cell<bool>,
-    /// Tiene conexiones abiertas o peticiones en curso (al final de la ultima tarea).
-    pub busy: Cell<bool>,
-    /// La corriente de entrada se rompio: el navegador no habla bien; se deja de escuchar.
-    broken: Cell<bool>,
 }
 
 // ---- instalacion ----

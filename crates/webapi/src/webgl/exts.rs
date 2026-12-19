@@ -50,7 +50,7 @@ pub(super) fn register_exts(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res
                 if ok == Some(true) {
                     with(cx, d, |g| g.objs.remove(&(GlKind::VertexArray, id)));
                     if let Some(od) = cx.obj_data(rt, call.arg(0))
-                        && let Some(ObjData::GlObj(o)) = cx.s.borrow_mut().objs.get_mut(od)
+                        && let Some(o) = cx.s.borrow_mut().objs.get_mut(od).and_then(ObjData::area_mut::<GlObj>)
                     {
                         o.deleted = true;
                     }

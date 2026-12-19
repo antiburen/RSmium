@@ -1,0 +1,127 @@
+//! Enganches del nucleo hacia las areas que pueden vivir en su propio crate: WebGL, IndexedDB,
+//! medios y MSE, y WebCrypto. El nucleo no nombra sus modulos ni sus tipos; los llama por esta
+//! tabla, que la ventana rellena una sola vez (la primera que se crea; las siguientes ya la
+//! encuentran puesta) y que despues no cambia. Son punteros a funciones de Rust: nada de esto es
+//! accesible desde JavaScript.
+
+use crate::bind::{Cls, Reg};
+use crate::cx::{Cx, Res};
+use crate::obj::ObjData;
+use rsm_dom::NodeId;
+use rsm_idb::tlv::{Item, Stream};
+use rsm_js::Rooted;
+use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+
+/// Registro de clases de un area, en el punto del registro general donde estaba.
+pub(crate) type Register = fn(&Rc<Cx>, &mut Runtime, &mut Reg) -> Res<()>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Areas {
+    pub media_register: Register,
+    pub mse_register: Register,
+    pub webgl_register: Register,
+    pub crypto_register: Register,
+    /// `getContext('webgl' | 'webgl2')` de un `<canvas>` (con su nodo) o de un `OffscreenCanvas`.
+    pub webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult,
+    /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
+    pub webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>,
+    pub webgl_is_global: fn(&str) -> bool,
+    pub idb_is_global: fn(&str) -> bool,
+    pub idb_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    pub media_element: fn(Cls) -> Cls,
+    pub media_video: fn(Cls) -> Cls,
+    pub media_track_element: fn(Cls) -> Cls,
+    pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    /// El estado es el de un `MediaSource`.
+    pub is_media_source: fn(&ObjData) -> bool,
+    /// El estado de area cita el nodo (para `transplant`).
+    pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool,
+    /// Clave de un `CryptoKey` de este realm.
+    pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>,
+    /// `CryptoKey` de este realm para una clave.
+    pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>,
+}
+
+static AREAS: OnceLock<Areas> = OnceLock::new();
+
+/// Pone la tabla si aun no esta puesta; si ya lo esta, no cambia nada.
+pub(crate) fn install(a: Areas) {
+    let _ = AREAS.set(a);
+}
+
+/// La tabla. Antes de crear la primera ventana no hay areas: se comportan como si faltaran.
+pub(crate) fn areas() -> &'static Areas {
+    AREAS.get().unwrap_or(&SIN_AREAS)
+}
+
+static SIN_AREAS: Areas = Areas {
+    media_register: |_, _, _| Ok(()),
+    mse_register: |_, _, _| Ok(()),
+    webgl_register: |_, _, _| Ok(()),
+    crypto_register: |_, _, _| Ok(()),
+    webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
+    webgl_snapshot: |_, _, _| Ok(None),
+    webgl_is_global: |_| false,
+    idb_is_global: |_| false,
+    idb_install: |_, _| Ok(()),
+    media_element: |c| c,
+    media_video: |c| c,
+    media_track_element: |c| c,
+    media_audio_ctor: |cx, rt, _| Err(cx.type_error(rt, "Illegal constructor")),
+    is_media_source: |_| false,
+    cites_node: |_, _| false,
+    crypto_key_of: |_, _, _| None,
+    crypto_wrap_key: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),
+};
+
+// ---- estado de las areas que guarda el nucleo ----
+
+/// Promesas de `play()` sin resolver y elementos en reproduccion (los usa `media`).
+#[derive(Default)]
+pub(crate) struct Pending {
+    pub(crate) promises: HashMap<u32, Rooted>,
+    pub(crate) next: u32,
+    /// Elementos en reproduccion: no se recogen aunque ningun script los recuerde.
+    pub(crate) playing: HashMap<NodeId, Rooted>,
+}
+
+/// Estado de IndexedDB de un contexto (lo usa `idb`).
+#[derive(Default)]
+pub(crate) struct IdbState {
+    /// Corriente de salida pendiente de entregar al integrador.
+    pub(crate) out: RefCell<Vec<u8>>,
+    pub(crate) stream: RefCell<Stream>,
+    pub(crate) inbox: RefCell<VecDeque<Item>>,
+    /// Hay una tarea encolada que atiende `inbox` y los pasos del JavaScript.
+    pub(crate) queued: Cell<bool>,
+    /// El JavaScript pidio despertar (tiene pasos pendientes).
+    pub(crate) woken: Cell<bool>,
+    /// Hay transacciones que desactivar al final de la tarea.
+    pub(crate) cleanup: Cell<bool>,
+    pub(crate) installed: Cell<bool>,
+    /// Tiene conexiones abiertas o peticiones en curso (al final de la ultima tarea).
+    pub busy: Cell<bool>,
+    /// La corriente de entrada se rompio: el navegador no habla bien; se deja de escuchar.
+    pub(crate) broken: Cell<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_tabla_solo_se_pone_una_vez() {
+        fn otra(_: &str) -> bool {
+            true
+        }
+        install(Areas { webgl_is_global: |_| false, ..SIN_AREAS });
+        let antes = areas().webgl_is_global as usize;
+        install(Areas { webgl_is_global: otra, ..SIN_AREAS });
+        assert_eq!(areas().webgl_is_global as usize, antes, "una segunda tabla no sustituye a la primera");
+        assert_ne!(antes, otra as fn(&str) -> bool as usize);
+    }
+}

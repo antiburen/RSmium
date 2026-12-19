@@ -824,7 +824,7 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             .flatten();
             let Some(info) = r else { return Ok(Value::NULL) };
             let c = cx.c().get("WebGLActiveInfo");
-            cx.new_obj(rt, c, ObjData::GlInfo(Box::new(info)))
+            cx.new_obj(rt, c, ObjData::area_new(GlInfo(info.0, info.1, info.2)))
         })
         // Objetos de matrices de vertices.
         .method("createVertexArray", 0, |cx, rt, call| create(cx, rt, call, GlKind::VertexArray))

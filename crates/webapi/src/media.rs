@@ -18,19 +18,10 @@ use crate::host::{MediaAction, MediaNotice, MediaRanges, MediaState};
 use crate::obj::ObjData;
 use rsm_dom::{Namespace, NodeId};
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Promesas de `play()` sin resolver.
 const MAX_PROMISES: usize = 4096;
-
-#[derive(Default)]
-pub(crate) struct Pending {
-    promises: HashMap<u32, Rooted>,
-    next: u32,
-    /// Elementos en reproduccion: no se recogen aunque ningun script los recuerde.
-    playing: HashMap<NodeId, Rooted>,
-}
 
 fn state(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<MediaState> {
     let n = this_media(cx, rt, call)?;
@@ -62,7 +53,7 @@ fn ranges(kind: MediaRanges) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostRes
             None => cx.with_host(|h, d| h.media_ranges(d, n, kind)),
         };
         let c = cx.c().get("TimeRanges");
-        cx.new_obj(rt, c, ObjData::TimeRanges(r))
+        cx.new_obj(rt, c, ObjData::area_new(TimeRangesData(r)))
     }
 }
 
@@ -171,10 +162,10 @@ pub(crate) fn element(c: Cls) -> Cls {
         let language = opt_str(cx, rt, call.arg(2))?.unwrap_or_default();
         let list = text_tracks(cx, rt, n)?;
         let c = cx.c().get("TextTrack");
-        let t = cx.new_obj(rt, c, ObjData::TextTrack(Box::new(TrackData { el: None, media: Some(n), kind, label, language, mode: Mode::Hidden })))?;
+        let t = cx.new_obj(rt, c, ObjData::area_new(TrackData { el: None, media: Some(n), kind, label, language, mode: Mode::Hidden }))?;
         let (Some(ld), Some(td)) = (cx.obj_data(rt, list), cx.obj_data(rt, t)) else { return Ok(t) };
-        let count = match cx.s.borrow_mut().objs.get_mut(ld) {
-            Some(ObjData::TextTracks { added, .. }) if added.len() < MAX_ADDED_TRACKS => {
+        let count = match cx.s.borrow_mut().objs.get_mut(ld).and_then(ObjData::area_mut::<TextTracksData>) {
+            Some(TextTracksData { added, .. }) if added.len() < MAX_ADDED_TRACKS => {
                 added.push(td);
                 added.len()
             }
@@ -191,7 +182,7 @@ pub(crate) fn element(c: Cls) -> Cls {
     .getter("error", |cx, rt, call| match state(cx, rt, call)?.error {
         Some((code, message)) => {
             let c = cx.c().get("MediaError");
-            cx.new_obj(rt, c, ObjData::MediaError(code, message))
+            cx.new_obj(rt, c, ObjData::area_new(MediaErrorData(code, message)))
         }
         None => Ok(Value::NULL),
     })
@@ -218,6 +209,23 @@ impl Mode {
             Mode::Showing => "showing",
         }
     }
+}
+
+/// `TimeRanges`: intervalos de tiempo.
+pub(crate) struct TimeRangesData(pub Vec<(f64, f64)>);
+
+/// Codigo y mensaje de `MediaError`.
+pub(crate) struct MediaErrorData(pub u8, pub String);
+
+/// `TextTrackList` de un elemento de medios y las pistas que se le anadieron por script.
+pub(crate) struct TextTracksData {
+    pub media: NodeId,
+    pub added: Vec<u64>,
+}
+
+/// Enganche de `transplant`: una `TextTrackList` cita su elemento de medios.
+pub(crate) fn cites_node(o: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool {
+    o.area::<TextTracksData>().is_some_and(|t| cites(&t.media))
 }
 
 /// Una `TextTrack`. Las de un `<track>` leen su tipo, etiqueta e idioma del elemento.
@@ -248,7 +256,7 @@ fn text_tracks(cx: &Cx, rt: &mut Runtime, n: NodeId) -> HostResult {
         return Ok(v);
     }
     let c = cx.c().get("TextTrackList");
-    let list = cx.new_obj(rt, c, ObjData::TextTracks { media: n, added: Vec::new() })?;
+    let list = cx.new_obj(rt, c, ObjData::area_new(TextTracksData { media: n, added: Vec::new() }))?;
     cx.slot_set(rt, list, "el", w)?;
     cx.slot_set(rt, w, "textTracks", list)?;
     Ok(list)
@@ -271,7 +279,7 @@ fn element_track(cx: &Cx, rt: &mut Runtime, el: NodeId) -> HostResult {
         }
     };
     let c = cx.c().get("TextTrack");
-    let t = cx.new_obj(rt, c, ObjData::TextTrack(Box::new(TrackData { el: Some(el), media: None, kind: String::new(), label: String::new(), language: String::new(), mode })))?;
+    let t = cx.new_obj(rt, c, ObjData::area_new(TrackData { el: Some(el), media: None, kind: String::new(), label: String::new(), language: String::new(), mode }))?;
     cx.slot_set(rt, t, "el", w)?;
     cx.slot_set(rt, w, "track", t)?;
     Ok(t)
@@ -279,8 +287,8 @@ fn element_track(cx: &Cx, rt: &mut Runtime, el: NodeId) -> HostResult {
 
 /// Pistas de una lista, en orden: las de los `<track>` hijos y despues las anadidas.
 fn list_items(cx: &Cx, rt: &mut Runtime, d: u64) -> Res<Vec<Value>> {
-    let Some((media, added)) = (match cx.s.borrow().objs.get(d) {
-        Some(ObjData::TextTracks { media, added }) => Some((*media, added.clone())),
+    let Some((media, added)) = (match cx.s.borrow().objs.get(d).and_then(ObjData::area::<TextTracksData>) {
+        Some(TextTracksData { media, added }) => Some((*media, added.clone())),
         _ => None,
     }) else {
         return Ok(Vec::new());
@@ -327,10 +335,7 @@ fn queue_track_event(cx: &Cx, rt: &mut Runtime, list: Value, ty: &'static str, t
 
 fn track_data<R>(cx: &Cx, rt: &mut Runtime, call: &CallInfo, f: impl FnOnce(&TrackData) -> R) -> Res<R> {
     let d = cx.obj_data(rt, call.this);
-    match d.and_then(|d| match cx.s.borrow().objs.get(d) {
-        Some(ObjData::TextTrack(t)) => Some(f(t)),
-        _ => None,
-    }) {
+    match d.and_then(|d| cx.s.borrow().objs.get(d).and_then(ObjData::area::<TrackData>).map(f)) {
         Some(r) => Ok(r),
         None => Err(cx.type_error(rt, "Illegal invocation")),
     }
@@ -405,7 +410,7 @@ pub(crate) fn video(c: Cls) -> Cls {
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     fn list(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Vec<(f64, f64)>> {
         let d = cx.obj_data(rt, call.this);
-        match d.and_then(|d| cx.s.borrow().objs.get(d).and_then(|o| if let ObjData::TimeRanges(r) = o { Some(r.clone()) } else { None })) {
+        match d.and_then(|d| cx.s.borrow().objs.get(d).and_then(ObjData::area::<TimeRangesData>).map(|r| r.0.clone())) {
             Some(r) => Ok(r),
             None => Err(cx.type_error(rt, "Illegal invocation")),
         }
@@ -465,12 +470,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 // Un valor que no es del enumerado se ignora, como manda WebIDL para atributos.
                 let Some(mode) = [Mode::Disabled, Mode::Hidden, Mode::Showing].into_iter().find(|m| m.name() == v) else { return UNDEF };
                 let d = cx.obj_data(rt, call.this).unwrap_or(0);
-                let changed = match cx.s.borrow_mut().objs.get_mut(d) {
-                    Some(ObjData::TextTrack(t)) if t.mode != mode => {
+                let changed = match cx.s.borrow_mut().objs.get_mut(d).and_then(ObjData::area_mut::<TrackData>) {
+                    Some(t) if t.mode != mode => {
                         t.mode = mode;
                         Some((t.media, t.el))
                     }
-                    Some(ObjData::TextTrack(_)) => None,
+                    Some(_) => None,
                     _ => return Err(cx.type_error(rt, "Illegal invocation")),
                 };
                 // La lista que avisa: la del elemento de medios de la pista.
@@ -505,7 +510,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
 
     fn error(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<(u8, String)> {
         let d = cx.obj_data(rt, call.this);
-        match d.and_then(|d| cx.s.borrow().objs.get(d).and_then(|o| if let ObjData::MediaError(c, m) = o { Some((*c, m.clone())) } else { None })) {
+        match d.and_then(|d| cx.s.borrow().objs.get(d).and_then(ObjData::area::<MediaErrorData>).map(|e| (e.0, e.1.clone()))) {
             Some(r) => Ok(r),
             None => Err(cx.type_error(rt, "Illegal invocation")),
         }

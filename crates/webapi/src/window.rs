@@ -273,6 +273,7 @@ impl Window {
     }
 
     fn build(host: Box<dyn Host>, o: WindowOptions, doc: DocSlot, worker: Option<Rc<crate::worker::Child>>) -> Result<Window, String> {
+        crate::areas::install(AREAS);
         let mut rt = Runtime::new(o.limits.clone());
         rt.set_time_budget(Some(o.task_time_limit));
         // Nombres del lenguaje en el global, para quitar despues lo que no existe en un worker.
@@ -1090,3 +1091,24 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     crate::matrix::install(cx, rt)?;
     Ok(())
 }
+
+/// Las areas que el nucleo llama por enganche (ver `areas`).
+const AREAS: crate::areas::Areas = crate::areas::Areas {
+    media_register: crate::media::register,
+    mse_register: crate::mse::register,
+    webgl_register: crate::webgl::register,
+    crypto_register: crate::subtle::register,
+    webgl_context: crate::webgl::get_context,
+    webgl_snapshot: crate::webgl::canvas_snapshot,
+    webgl_is_global: crate::webgl::is_global,
+    idb_is_global: crate::idb::is_global,
+    idb_install: crate::idb::install,
+    media_element: crate::media::element,
+    media_video: crate::media::video,
+    media_track_element: crate::media::track_element,
+    media_audio_ctor: crate::media::audio_ctor,
+    is_media_source: crate::mse::is_media_source,
+    cites_node: crate::media::cites_node,
+    crypto_key_of: crate::subtle::key_of,
+    crypto_wrap_key: crate::subtle::wrap_key_object,
+};

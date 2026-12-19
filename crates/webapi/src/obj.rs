@@ -1,6 +1,7 @@
 //! Estado Rust de los objetos del anfitrion y datos laterales de los nodos.
 
 use rsm_dom::{Atom, NodeId};
+use std::any::Any;
 use std::rc::Rc;
 
 /// Estado de un objeto del anfitrion (los valores JS que necesite van en sus
@@ -52,28 +53,34 @@ pub(crate) enum ObjData {
     ImageData(u32, u32),
     Bitmap(Box<crate::canvas::BitmapData>),
     Offscreen(Box<crate::canvas::Offscreen>),
-    TimeRanges(Vec<(f64, f64)>),
-    /// Codigo y mensaje de `MediaError`.
-    MediaError(u8, String),
-    /// `TextTrackList` de un elemento de medios y las pistas que se le anadieron por script.
-    TextTracks { media: NodeId, added: Vec<u64> },
-    TextTrack(Box<crate::media::TrackData>),
-    MediaSource(Box<crate::mse::MsData>),
-    SourceBuffer(Box<crate::mse::SbData>),
-    /// `sourceBuffers` o `activeSourceBuffers` (indices como propiedades propias).
-    SbList { source: u64 },
-    /// Contexto WebGL y sus objetos (`webgl`).
-    WebGl(Box<crate::webgl::GlCtx>),
-    GlObj(crate::webgl::GlObj),
-    GlLoc(crate::webgl::GlLoc),
-    /// `WebGLActiveInfo`: nombre, tamano y tipo.
-    GlInfo(Box<(String, i32, u32)>),
-    /// `WebGLShaderPrecisionFormat`: rangeMin, rangeMax, precision.
-    GlPrec([i32; 3]),
-    /// Objeto de una extension: contexto.
-    GlExt(u64),
-    /// `CryptoKey`: su material se borra al soltarse la ultima referencia.
-    CryptoKey(std::sync::Arc<rsm_crypto::Key>),
+    /// Estado de un area que se puede separar del nucleo (WebGL, medios y MSE, WebCrypto): el
+    /// nucleo no conoce su tipo. Se lee con [`ObjData::area`], que solo lo devuelve si es
+    /// exactamente del tipo pedido; cada area usa tipos propios, asi que un objeto de un area
+    /// nunca pasa por otro.
+    Area(Box<dyn Any>),
+}
+
+impl ObjData {
+    /// Estado de un area (ver [`ObjData::Area`]).
+    pub(crate) fn area_new<T: Any>(v: T) -> ObjData {
+        ObjData::Area(Box::new(v))
+    }
+
+    /// El estado de area si este objeto lo tiene y es exactamente de tipo `T`.
+    pub(crate) fn area<T: Any>(&self) -> Option<&T> {
+        match self {
+            ObjData::Area(b) => b.downcast_ref::<T>(),
+            _ => None,
+        }
+    }
+
+    /// Como [`ObjData::area`], para modificarlo.
+    pub(crate) fn area_mut<T: Any>(&mut self) -> Option<&mut T> {
+        match self {
+            ObjData::Area(b) => b.downcast_mut::<T>(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]

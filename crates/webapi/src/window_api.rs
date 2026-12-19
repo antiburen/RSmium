@@ -923,7 +923,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("clear", 0, |_, _, _| UNDEF);
     con.obj(rt, reg);
-    crate::subtle::register(cx, rt, reg)?;
+    (crate::areas::areas().crypto_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")
         .method("getRandomValues", 1, get_random_values)
         .method("randomUUID", 0, random_uuid)

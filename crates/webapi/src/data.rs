@@ -886,7 +886,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             }
         })
         .static_method("createObjectURL", 1, |cx, rt, call| {
-            let source = cx.obj_data(rt, call.arg(0)).is_some_and(|d| matches!(cx.s.borrow().objs.get(d), Some(ObjData::MediaSource(_))));
+            let source = cx.obj_data(rt, call.arg(0)).is_some_and(|d| cx.s.borrow().objs.get(d).is_some_and(crate::areas::areas().is_media_source));
             let blob = blob_of(cx, rt, call.arg(0));
             if blob.is_none() && !source {
                 return Err(cx.type_error(rt, "Failed to execute 'createObjectURL' on 'URL': Overload resolution failed."));

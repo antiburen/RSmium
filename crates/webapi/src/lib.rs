@@ -52,6 +52,7 @@
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
 
 mod animation;
+mod areas;
 mod attrs;
 mod bind;
 mod blank;

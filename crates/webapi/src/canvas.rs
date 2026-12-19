@@ -654,7 +654,7 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
                 return Err(dom_err(cx, rt, "InvalidStateError", &format!("Failed to execute '{what}': The image argument is a canvas element with a width or height of 0.")));
             }
             // Lienzo WebGL: su dibujo (el lienzo WebGL nunca queda contaminado).
-            if let Some(b) = crate::webgl::canvas_snapshot(cx, rt, v)? {
+            if let Some(b) = (crate::areas::areas().webgl_snapshot)(cx, rt, v)? {
                 return Ok(Source::Image(b, true));
             }
             let s = cx.cv.elements.borrow().get(&n).cloned();
@@ -671,7 +671,7 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
     if let Some(d) = cx.obj_data(rt, v) {
         // `OffscreenCanvas` con contexto WebGL: su dibujo.
         if matches!(cx.s.borrow().objs.get(d), Some(ObjData::Offscreen(_)))
-            && let Some(b) = crate::webgl::canvas_snapshot(cx, rt, v)?
+            && let Some(b) = (crate::areas::areas().webgl_snapshot)(cx, rt, v)?
         {
             return Ok(Source::Image(b, true));
         }
@@ -1384,10 +1384,10 @@ fn get_context(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen."));
     }
     if matches!(kind.as_str(), "webgl" | "experimental-webgl") {
-        return crate::webgl::get_context(cx, rt, Some(n), el, existing, mode, call.arg(1), false);
+        return (crate::areas::areas().webgl_context)(cx, rt, Some(n), el, existing, mode, call.arg(1), false);
     }
     if kind == "webgl2" {
-        return crate::webgl::get_context(cx, rt, Some(n), el, existing, mode, call.arg(1), true);
+        return (crate::areas::areas().webgl_context)(cx, rt, Some(n), el, existing, mode, call.arg(1), true);
     }
     if kind != "2d" || mode.as_number().is_some_and(|m| m >= 3.0) {
         return Ok(Value::NULL);
@@ -1567,7 +1567,7 @@ fn offscreen_get_context(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResu
     let existing = cx.slot_get(rt, call.this, "ctx")?;
     let mode = cx.slot_get(rt, call.this, "mode")?;
     if matches!(kind.as_str(), "webgl" | "webgl2") {
-        return crate::webgl::get_context(cx, rt, None, call.this, existing, mode, call.arg(1), kind == "webgl2");
+        return (crate::areas::areas().webgl_context)(cx, rt, None, call.this, existing, mode, call.arg(1), kind == "webgl2");
     }
     if kind != "2d" || mode.as_number().is_some_and(|m| m >= 3.0) {
         return Ok(Value::NULL);
@@ -1626,7 +1626,7 @@ fn transfer_to_image_bitmap(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostR
         return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': Cannot transfer an ImageBitmap from an OffscreenCanvas with no context or that is detached."));
     }
     // Contexto WebGL: su dibujo.
-    if let Some(b) = crate::webgl::canvas_snapshot(cx, rt, call.this)? {
+    if let Some(b) = (crate::areas::areas().webgl_snapshot)(cx, rt, call.this)? {
         return new_bitmap(cx, rt, Some(b), true);
     }
     let (img, clean) = {

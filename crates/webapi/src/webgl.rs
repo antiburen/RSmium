@@ -80,6 +80,15 @@ impl GlKind {
     }
 }
 
+/// `WebGLActiveInfo`: nombre, tamano y tipo.
+pub(crate) struct GlInfo(pub String, pub i32, pub u32);
+
+/// `WebGLShaderPrecisionFormat`: rangeMin, rangeMax, precision.
+pub(crate) struct GlPrec(pub [i32; 3]);
+
+/// Objeto de una extension: contexto.
+pub(crate) struct GlExt(pub u64);
+
 /// Un objeto de GL visto desde la pagina.
 pub(crate) struct GlObj {
     ctx: u64,
@@ -133,14 +142,11 @@ pub(crate) struct GlCtx {
 
 fn ctx_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
     let d = cx.obj_data(rt, v)?;
-    matches!(cx.s.borrow().objs.get(d), Some(ObjData::WebGl(_))).then_some(d)
+    cx.s.borrow().objs.get(d).and_then(ObjData::area::<GlCtx>).is_some().then_some(d)
 }
 
 fn with<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut GlCtx) -> R) -> Option<R> {
-    match cx.s.borrow_mut().objs.get_mut(d) {
-        Some(ObjData::WebGl(c)) => Some(f(c)),
-        _ => None,
-    }
+    cx.s.borrow_mut().objs.get_mut(d).and_then(ObjData::area_mut::<GlCtx>).map(f)
 }
 
 impl GlCtx {
@@ -259,7 +265,7 @@ pub(crate) fn get_context(cx: &Cx, rt: &mut Runtime, n: Option<NodeId>, el: Valu
     }
     g.call(Cmd::Clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT | STENCIL_BUFFER_BIT)).ok();
     let c = cx.c().get(if webgl2 { "WebGL2RenderingContext" } else { "WebGLRenderingContext" });
-    let o = cx.new_obj(rt, c, ObjData::WebGl(Box::new(g)))?;
+    let o = cx.new_obj(rt, c, ObjData::area_new(g))?;
     if let Some(d) = cx.obj_data(rt, o) {
         CONTEXTS.with(|c| c.borrow_mut().push((cx as *const Cx as usize, d)));
     }
@@ -361,7 +367,7 @@ pub(crate) fn flush(cx: &Cx, rt: &mut Runtime) {
     let key = cx as *const Cx as usize;
     let ids: Vec<u64> = CONTEXTS.with(|c| {
         let mut c = c.borrow_mut();
-        c.retain(|(k, d)| *k != key || matches!(cx.s.borrow().objs.get(*d), Some(ObjData::WebGl(_))));
+        c.retain(|(k, d)| *k != key || cx.s.borrow().objs.get(*d).and_then(ObjData::area::<GlCtx>).is_some());
         c.iter().filter(|(k, _)| *k == key).map(|(_, d)| *d).collect()
     });
     let mut placed = false;
@@ -528,8 +534,8 @@ fn obj_arg(cx: &Cx, rt: &mut Runtime, v: Value, d: u64, kind: GlKind, what: &str
     if v.is_nullish() {
         return Ok(ObjArg::Null);
     }
-    let info = cx.obj_data(rt, v).and_then(|od| match cx.s.borrow().objs.get(od) {
-        Some(ObjData::GlObj(o)) if o.kind == kind => Some((o.ctx, o.id, o.epoch, o.deleted)),
+    let info = cx.obj_data(rt, v).and_then(|od| match cx.s.borrow().objs.get(od).and_then(ObjData::area::<GlObj>) {
+        Some(o) if o.kind == kind => Some((o.ctx, o.id, o.epoch, o.deleted)),
         _ => None,
     });
     let Some((ctx, id, epoch, deleted)) = info else {
@@ -664,7 +670,7 @@ fn create(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: GlKind) -> HostResul
 fn new_wrapper(cx: &Cx, rt: &mut Runtime, d: u64, kind: GlKind, id: u32) -> HostResult {
     let (epoch, v2) = with(cx, d, |g| (g.epoch, g.st.exts.webgl2)).unwrap_or((0, false));
     let c = cx.c().get(if kind == GlKind::VertexArray && v2 { "WebGLVertexArrayObject" } else { kind.class() });
-    let o = cx.new_obj(rt, c, ObjData::GlObj(GlObj { ctx: d, kind, id, epoch, deleted: false }))?;
+    let o = cx.new_obj(rt, c, ObjData::area_new(GlObj { ctx: d, kind, id, epoch, deleted: false }))?;
     let r = rt.root(o);
     with(cx, d, |g| g.objs.insert((kind, id), r));
     Ok(o)
@@ -706,7 +712,7 @@ fn delete(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: GlKind, what: &str) 
             });
             if ok == Some(true)
                 && let Some(od) = cx.obj_data(rt, v)
-                && let Some(ObjData::GlObj(o)) = cx.s.borrow_mut().objs.get_mut(od)
+                && let Some(o) = cx.s.borrow_mut().objs.get_mut(od).and_then(ObjData::area_mut::<GlObj>)
             {
                 o.deleted = true;
             }
@@ -738,7 +744,7 @@ fn delete(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: GlKind, what: &str) 
     });
     if ok == Some(true)
         && let Some(od) = cx.obj_data(rt, v)
-        && let Some(ObjData::GlObj(o)) = cx.s.borrow_mut().objs.get_mut(od)
+        && let Some(o) = cx.s.borrow_mut().objs.get_mut(od).and_then(ObjData::area_mut::<GlObj>)
     {
         o.deleted = true;
     }
@@ -860,10 +866,9 @@ fn uniform(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: UKind, vector: bool
     if loc.is_nullish() {
         return UNDEF;
     }
-    let l = cx.obj_data(rt, loc).and_then(|od| match cx.s.borrow().objs.get(od) {
-        Some(ObjData::GlLoc(l)) => Some((l.ctx, l.program, l.link, l.leaf, l.elem, l.epoch)),
-        _ => None,
-    });
+    let l = cx
+        .obj_data(rt, loc)
+        .and_then(|od| cx.s.borrow().objs.get(od).and_then(ObjData::area::<GlLoc>).map(|l| (l.ctx, l.program, l.link, l.leaf, l.elem, l.epoch)));
     let Some((lctx, program, link, leaf, elem, epoch)) = l else {
         return Err(cx.type_error(rt, &format!("Failed to execute '{what}' on 'WebGLRenderingContext': parameter 1 is not of type 'WebGLUniformLocation'.")));
     };
@@ -1080,7 +1085,7 @@ fn active_info(cx: &Cx, rt: &mut Runtime, call: &CallInfo, uniform: bool) -> Hos
     .flatten();
     let Some((name, size, ty)) = r else { return Ok(Value::NULL) };
     let c = cx.c().get("WebGLActiveInfo");
-    cx.new_obj(rt, c, ObjData::GlInfo(Box::new((name, size, ty))))
+    cx.new_obj(rt, c, ObjData::area_new(GlInfo(name, size, ty)))
 }
 
 fn uniform_location(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -1122,17 +1127,16 @@ fn uniform_location(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     .flatten();
     let Some((program, link, leaf, elem, epoch)) = r else { return Ok(Value::NULL) };
     let c = cx.c().get("WebGLUniformLocation");
-    cx.new_obj(rt, c, ObjData::GlLoc(GlLoc { ctx: d, program, link, leaf, elem, epoch }))
+    cx.new_obj(rt, c, ObjData::area_new(GlLoc { ctx: d, program, link, leaf, elem, epoch }))
 }
 
 fn get_uniform(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this(cx, rt, call)?;
     need_n(cx, rt, call, 2, "getUniform")?;
     let a = obj_arg(cx, rt, call.arg(0), d, GlKind::Program, "getUniform")?;
-    let l = cx.obj_data(rt, call.arg(1)).and_then(|od| match cx.s.borrow().objs.get(od) {
-        Some(ObjData::GlLoc(l)) => Some((l.ctx, l.program, l.link, l.leaf, l.elem)),
-        _ => None,
-    });
+    let l = cx
+        .obj_data(rt, call.arg(1))
+        .and_then(|od| cx.s.borrow().objs.get(od).and_then(ObjData::area::<GlLoc>).map(|l| (l.ctx, l.program, l.link, l.leaf, l.elem)));
     let Some((lctx, lprog, link, leaf, elem)) = l else {
         return Err(cx.type_error(rt, "Failed to execute 'getUniform' on 'WebGLRenderingContext': parameter 2 is not of type 'WebGLUniformLocation'."));
     };
@@ -1293,17 +1297,14 @@ fn get_extension(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Ok(Value::NULL);
     }
     let c = cx.c().get(canon);
-    let o = cx.new_obj(rt, c, ObjData::GlExt(d))?;
+    let o = cx.new_obj(rt, c, ObjData::area_new(GlExt(d)))?;
     let r = rt.root(o);
     with(cx, d, |g| g.exts.push((canon, r)));
     Ok(o)
 }
 
 fn ext_ctx(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
-    let d = cx.obj_data(rt, call.this).and_then(|od| match cx.s.borrow().objs.get(od) {
-        Some(ObjData::GlExt(c)) => Some(*c),
-        _ => None,
-    });
+    let d = cx.obj_data(rt, call.this).and_then(|od| cx.s.borrow().objs.get(od).and_then(ObjData::area::<GlExt>).map(|c| c.0));
     d.ok_or_else(|| cx.type_error(rt, "Illegal invocation"))
 }
 
@@ -1360,10 +1361,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .obj(rt, reg);
     let prec = |i: usize| {
-        move |cx: &Cx, rt: &mut Runtime, call: &CallInfo| match cx.obj_data(rt, call.this).and_then(|d| match cx.s.borrow().objs.get(d) {
-            Some(ObjData::GlPrec(p)) => Some(p[i]),
-            _ => None,
-        }) {
+        move |cx: &Cx, rt: &mut Runtime, call: &CallInfo| match cx
+            .obj_data(rt, call.this)
+            .and_then(|d| cx.s.borrow().objs.get(d).and_then(ObjData::area::<GlPrec>).map(|p| p.0[i]))
+        {
             Some(v) => num(v as f64),
             None => Err(cx.type_error(rt, "Illegal invocation")),
         }
@@ -1430,10 +1431,7 @@ pub(crate) fn is_global(name: &str) -> bool {
 
 fn info_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<(String, i32, u32)> {
     let d = cx.obj_data(rt, v)?;
-    match cx.s.borrow().objs.get(d) {
-        Some(ObjData::GlInfo(b)) => Some((**b).clone()),
-        _ => None,
-    }
+    cx.s.borrow().objs.get(d).and_then(ObjData::area::<GlInfo>).map(|b| (b.0.clone(), b.1, b.2))
 }
 
 fn one_obj(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: GlKind, what: &str, mk: fn(u32) -> Cmd) -> HostResult {

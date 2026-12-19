@@ -46,6 +46,16 @@ impl State {
     }
 }
 
+/// Enganche de `URL.createObjectURL`: el estado es el de un `MediaSource`.
+pub(crate) fn is_media_source(o: &ObjData) -> bool {
+    o.area::<MsData>().is_some()
+}
+
+/// `sourceBuffers` o `activeSourceBuffers` (indices como propiedades propias).
+pub(crate) struct SbListData {
+    source: u64,
+}
+
 pub(crate) struct MsData {
     state: State,
     duration: f64,
@@ -105,17 +115,11 @@ pub(crate) struct SbData {
 }
 
 fn ms_data<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut MsData) -> R) -> Option<R> {
-    match cx.s.borrow_mut().objs.get_mut(d) {
-        Some(ObjData::MediaSource(m)) => Some(f(m)),
-        _ => None,
-    }
+    cx.s.borrow_mut().objs.get_mut(d).and_then(ObjData::area_mut::<MsData>).map(f)
 }
 
 fn sb_data<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut SbData) -> R) -> Option<R> {
-    match cx.s.borrow_mut().objs.get_mut(d) {
-        Some(ObjData::SourceBuffer(b)) => Some(f(b)),
-        _ => None,
-    }
+    cx.s.borrow_mut().objs.get_mut(d).and_then(ObjData::area_mut::<SbData>).map(f)
 }
 
 fn this_ms(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
@@ -511,8 +515,8 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
     loop {
         let item = {
             let mut s = cx.s.borrow_mut();
-            match s.objs.get_mut(b) {
-                Some(ObjData::SourceBuffer(x)) => {
+            match s.objs.get_mut(b).and_then(ObjData::area_mut::<SbData>) {
+                Some(x) => {
                     let init = x.init.clone();
                     x.parser.next(init.as_ref())
                 }
@@ -727,12 +731,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .parent(reg.get("EventTarget"))
         .ctor(|cx, rt, call| {
             let c = cx.c().get("MediaSource");
-            let v = cx.new_obj_for(rt, call, c, ObjData::MediaSource(Box::new(MsData { state: State::Closed, duration: f64::NAN, media: None, buffers: Vec::new(), sent_tracks: false, next_track: 1, live: None })))?;
+            let v = cx.new_obj_for(rt, call, c, ObjData::area_new(MsData { state: State::Closed, duration: f64::NAN, media: None, buffers: Vec::new(), sent_tracks: false, next_track: 1, live: None }))?;
             // Las dos listas, siempre las mismas.
             let lc = cx.c().get("SourceBufferList");
             for slot in ["list", "active"] {
                 let d = cx.obj_data(rt, v).unwrap_or(0);
-                let l = cx.new_obj(rt, lc, ObjData::SbList { source: d })?;
+                let l = cx.new_obj(rt, lc, ObjData::area_new(SbListData { source: d }))?;
                 cx.slot_set(rt, l, "ms", v)?;
                 cx.slot_set(rt, l, "isActive", Value::from(slot == "active"))?;
                 cx.slot_set(rt, v, slot, l)?;
@@ -820,7 +824,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 active: false,
                 removing: false,
             };
-            let sb = cx.new_obj(rt, c, ObjData::SourceBuffer(Box::new(data)))?;
+            let sb = cx.new_obj(rt, c, ObjData::area_new(data))?;
             let b = cx.obj_data(rt, sb).unwrap_or(0);
             cx.slot_set(rt, sb, "ms", call.this)?;
             cx.slot_set(rt, call.this, &format!("sb{b}"), sb)?;
@@ -898,7 +902,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     rt.define_property(ctor, "canConstructInDedicatedWorker", Value::FALSE, false).map_err(|e| e.value)?;
 
     let list = Cls::new(cx, "SourceBufferList").parent(reg.get("EventTarget")).getter("length", |cx, rt, call| {
-        let source = match cx.obj_data(rt, call.this).and_then(|d| cx.s.borrow().objs.get(d).map(|o| if let ObjData::SbList { source } = o { Some(*source) } else { None })) {
+        let source = match cx.obj_data(rt, call.this).and_then(|d| cx.s.borrow().objs.get(d).map(|o| o.area::<SbListData>().map(|l| l.source))) {
             Some(Some(s)) => s,
             _ => return Err(cx.type_error(rt, "Illegal invocation")),
         };
@@ -945,7 +949,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let ended = ms_data(cx, d, |m| m.state == State::Ended).unwrap_or(false);
             let r = sb_data(cx, b, |x| sb_ranges(x, ended)).unwrap_or_default();
             let c = cx.c().get("TimeRanges");
-            cx.new_obj(rt, c, ObjData::TimeRanges(r))
+            cx.new_obj(rt, c, ObjData::area_new(crate::media::TimeRangesData(r)))
         })
         .accessor(
             "timestampOffset",

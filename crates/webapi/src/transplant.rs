@@ -186,7 +186,7 @@ fn movable(owner: &Cx, rt: &mut Runtime, root: NodeId, nodes: &[NodeId]) -> bool
                     crate::cssom::StyleData::Rule { .. } => false,
                 },
                 ObjData::Observer(ob) => ob.targets.iter().any(|t| cites(&t.node)) || ob.root.as_ref().is_some_and(cites),
-                ObjData::TextTracks { media, .. } => cites(media),
+                o @ ObjData::Area(_) => (crate::areas::areas().cites_node)(o, &cites),
                 _ => false,
             };
             if hit {

@@ -468,7 +468,7 @@ pub(super) fn context_class(cx: &Rc<Cx>, name: &str) -> Cls {
             match r {
                 Some(v) => {
                     let c = cx.c().get("WebGLShaderPrecisionFormat");
-                    cx.new_obj(rt, c, ObjData::GlPrec(v))
+                    cx.new_obj(rt, c, ObjData::area_new(GlPrec(v)))
                 }
                 None => Ok(Value::NULL),
             }

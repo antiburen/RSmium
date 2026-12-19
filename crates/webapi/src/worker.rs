@@ -256,13 +256,18 @@ fn kind_of(cx: &Cx, rt: &Runtime, v: Value) -> i32 {
     let Some(d) = cx.obj_data(rt, v) else {
         return if rt.host_data(v).is_some() { -1 } else { 0 };
     };
-    match cx.s.borrow().objs.get(d) {
-        Some(ObjData::Blob(_) | ObjData::ImageData(..) | ObjData::CryptoKey(_)) => 1,
+    let kind = match cx.s.borrow().objs.get(d) {
+        Some(ObjData::Blob(_) | ObjData::ImageData(..)) => 1,
         Some(ObjData::Port(_)) => 2,
         Some(ObjData::Bitmap(_)) => 4,
         Some(ObjData::Offscreen(_)) => 5,
         _ => -1,
+    };
+    // `CryptoKey` (area de WebCrypto): serializable.
+    if kind == -1 && (crate::areas::areas().crypto_key_of)(cx, rt, v).is_some() {
+        return 1;
     }
+    kind
 }
 
 /// Serializa `v` con su lista de transferencia. Los `ArrayBuffer` transferidos quedan separados.
@@ -353,7 +358,7 @@ fn host_item(cx: &Cx, rt: &mut Runtime, v: Value, transferred: bool) -> Res<Host
     if let Some(d) = port_data(cx, rt, v) {
         return transfer_port(cx, rt, v, d);
     }
-    if let Some(k) = crate::subtle::key_of(cx, rt, v) {
+    if let Some(k) = (crate::areas::areas().crypto_key_of)(cx, rt, v) {
         return Ok(HostItem::CryptoKey(k));
     }
     Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned."))
@@ -443,7 +448,7 @@ pub(crate) fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> 
             Item::Host(HostItem::Blob { bytes, ty, file }) => crate::data::new_blob(cx, rt, crate::data::BlobData { bytes: bytes.into(), ty, file })?,
             Item::Host(HostItem::ImageData { width, height, rgba }) => crate::canvas::image_data_from(cx, rt, width, height, &rgba)?,
             Item::Host(HostItem::Bitmap { image, clean }) => crate::canvas::bitmap_from(cx, rt, image, clean)?,
-            Item::Host(HostItem::CryptoKey(k)) => crate::subtle::wrap_key_object(cx, rt, k)?,
+            Item::Host(HostItem::CryptoKey(k)) => (crate::areas::areas().crypto_wrap_key)(cx, rt, k)?,
             Item::Host(HostItem::Offscreen { backend, width, height, clean, placeholder }) => crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)?,
             Item::Host(HostItem::Port { id, peer, pending }) => {
                 let mut queue = Vec::with_capacity(pending.len());
@@ -2022,13 +2027,13 @@ pub(crate) fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc
     call(cx, rt, f, Value::UNDEFINED, &[g, proto])?;
     let now = global_names(rt).map_err(|e| cx.jerr(e))?;
     for name in now {
-        if before.contains(&name) || WORKER_GLOBALS.contains(&name.as_str()) || crate::idb::is_global(&name) || crate::webgl::is_global(&name) {
+        if before.contains(&name) || WORKER_GLOBALS.contains(&name.as_str()) || (crate::areas::areas().idb_is_global)(&name) || (crate::areas::areas().webgl_is_global)(&name) {
             continue;
         }
         rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;
     }
     // IndexedDB se instala en el prototipo del global, que acaba de cambiar.
-    crate::idb::install(&cx.self_rc(), rt)?;
+    (crate::areas::areas().idb_install)(&cx.self_rc(), rt)?;
     cx.cv.set_budget(link.canvas_budget.clone());
     *cx.wk.child.borrow_mut() = Some(link);
     Ok(())
