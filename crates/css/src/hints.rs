@@ -247,13 +247,10 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
         }
         "pre" if attr("wrap").is_some() => put("white-space", Some("pre-wrap".into())),
         "frameset" => {
-            put("grid-template-rows", attr("rows").map(frameset_tracks));
-            put("grid-template-columns", attr("cols").map(frameset_tracks));
-            // Ancho del borde entre marcos: `border`, o 0 con `frameborder=0|no`; sin ninguno, el
-            // del `<frameset>` que lo contiene (o 6px, ver `ua.css`).
-            let off = matches!(lower("frameborder").as_deref(), Some("0" | "no"));
-            let width = attr("border").and_then(integer).filter(|v| *v >= 0).or(off.then_some(0));
-            put("gap", width.map(|w| format!("{w}px")));
+            let gap = frameset_border(doc, node);
+            put("grid-template-rows", attr("rows").map(|l| frameset_template(&frameset_tracks(l), gap)));
+            put("grid-template-columns", attr("cols").map(|l| frameset_template(&frameset_tracks(l), gap)));
+            put("gap", Some(format!("{gap}px")));
             put("background-color", color("bordercolor"));
             // El de nivel superior ocupa la ventana entera.
             if doc.ancestors(node).next().and_then(|p| doc.element(p)).is_some_and(|p| p.is_html("html")) {
@@ -266,27 +263,72 @@ pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) ->
     css
 }
 
-/// Lista de dimensiones de `rows`/`cols` de un `<frameset>` como pistas de grid: `N` pixeles,
-/// `N%` porcentaje y `N*` relativa (`*` = 1). Sin ninguna relativa, HTML escala todas para llenar
-/// el espacio: se reparten en proporcion a su valor.
-fn frameset_tracks(list: &str) -> String {
-    let items: Vec<&str> = list.split(',').map(str::trim).filter(|s| !s.is_empty()).take(100).collect();
-    let relative = items.iter().any(|s| s.ends_with('*'));
+/// Ancho del borde entre los marcos de un `<frameset>`: `border`, o 0 con `frameborder=0|no`; sin
+/// ninguno, el del `<frameset>` que lo contiene, o 6px.
+fn frameset_border(doc: &Document, node: NodeId) -> u32 {
+    for n in std::iter::once(node).chain(doc.ancestors(node)) {
+        let Some(e) = doc.element(n).filter(|e| e.is_html("frameset")) else { break };
+        if let Some(b) = e.attr("border").and_then(integer).filter(|v| *v >= 0) {
+            return (b as u32).min(10_000);
+        }
+        if e.attr("frameborder").is_some_and(|v| matches!(v.trim(), "0") || v.trim().eq_ignore_ascii_case("no")) {
+            return 0;
+        }
+    }
+    6
+}
+
+/// Pista de `rows`/`cols` de un `<frameset>`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FrameTrack {
+    Px(f64),
+    Percent(f64),
+    /// `N*`: parte de lo que queda.
+    Relative(f64),
+}
+
+/// Lista de dimensiones de `rows`/`cols`: `N` pixeles, `N%` porcentaje y `N*` relativa (`*` = 1).
+/// Sin ninguna relativa, lo que sobra se reparte como hace Chrome: entre los porcentajes en
+/// proporcion a su valor, o si no hay, entre los pixeles.
+pub fn frameset_tracks(list: &str) -> Vec<FrameTrack> {
     let number = |s: &str| s.trim_end_matches(['%', '*']).trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
-    let tracks: Vec<String> = items
-        .iter()
-        .map(|s| {
-            let n = number(s);
-            if s.ends_with('*') {
-                format!("minmax(0,{}fr)", n.unwrap_or(1.0))
-            } else if !relative {
-                format!("minmax(0,{}fr)", n.unwrap_or(0.0))
-            } else if s.ends_with('%') {
-                format!("{}%", n.unwrap_or(0.0))
-            } else {
-                format!("{}px", n.unwrap_or(0.0))
-            }
+    let mut tracks: Vec<FrameTrack> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(100)
+        .map(|s| match s.chars().last() {
+            Some('*') => FrameTrack::Relative(number(s).unwrap_or(1.0)),
+            Some('%') => FrameTrack::Percent(number(s).unwrap_or(0.0)),
+            _ => FrameTrack::Px(number(s).unwrap_or(0.0)),
         })
         .collect();
-    if tracks.is_empty() { "1fr".into() } else { tracks.join(" ") }
+    if !tracks.iter().any(|t| matches!(t, FrameTrack::Relative(_))) {
+        let percent = tracks.iter().any(|t| matches!(t, FrameTrack::Percent(_)));
+        for t in &mut tracks {
+            *t = match *t {
+                FrameTrack::Percent(n) => FrameTrack::Relative(n),
+                FrameTrack::Px(n) if !percent => FrameTrack::Relative(n),
+                t => t,
+            };
+        }
+    }
+    tracks
+}
+
+/// Las pistas como `grid-template-*`. Los porcentajes son de lo que dejan los bordes (`gap`).
+pub fn frameset_template(tracks: &[FrameTrack], gap: u32) -> String {
+    if tracks.is_empty() {
+        return "minmax(0,1fr)".into();
+    }
+    let borders = gap as usize * (tracks.len() - 1);
+    let list: Vec<String> = tracks
+        .iter()
+        .map(|t| match *t {
+            FrameTrack::Px(n) => format!("{n}px"),
+            FrameTrack::Percent(n) => format!("calc((100% - {borders}px) * {})", n / 100.0),
+            FrameTrack::Relative(n) => format!("minmax(0,{n}fr)"),
+        })
+        .collect();
+    list.join(" ")
 }

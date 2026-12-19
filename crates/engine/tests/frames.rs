@@ -247,7 +247,7 @@ fn a_page_that_is_a_frame() {
         base: "https://padre.test/dir/pagina".into(),
         name: "caja".into(),
         forms_blocked: true,
-        no_scrollbars: false,
+        ..FrameOptions::default()
     });
     t.load_as("about:srcdoc", "text/html", b"<!DOCTYPE html><a id=a href='rel'>x</a><form id=fo method=post action='/envio'><button id=bo>enviar</button></form><a id=arriba target=_top href='/fuera'>salir</a><script>parent.postMessage('hola', '*'); top.postMessage('arriba', 'https://cima.test');</script>");
     assert_eq!(
@@ -307,6 +307,7 @@ fn frames_without_scrollbars() {
             name: String::new(),
             forms_blocked: false,
             no_scrollbars,
+            ..FrameOptions::default()
         });
         t.load("<!DOCTYPE html><body style='margin:0'><div style='width:3000px;height:3000px'></div>");
         t.input(InputEvent::Wheel { x: 100, y: 100, dx: 0.0, dy: -1.0, precise: true, mods: Default::default() });
@@ -364,7 +365,7 @@ fn frameset_divides_the_window_between_its_frames() {
 
     // Sin `border`, 6 px entre marcos; los porcentajes y los `*` se reparten lo que queda.
     let (_, rects) = place("<!DOCTYPE html><frameset rows='25%,*,2*'><frame><frame><frame></frameset>");
-    assert_eq!(rects, [IRect::new(0, 0, 800, 150), IRect::new(0, 156, 800, 146), IRect::new(0, 308, 800, 292)]);
+    assert_eq!(rects, [IRect::new(0, 0, 800, 147), IRect::new(0, 153, 800, 147), IRect::new(0, 306, 800, 294)]);
 }
 
 /// Lo que un `<frame>` pide al anfitrion es lo mismo que pediria un `<iframe>` (asi pasa por las
@@ -381,4 +382,69 @@ fn frame_asks_the_host_like_an_iframe() {
     open(&mut plain, "<!DOCTYPE html><meta name=referrer content=origin><body><iframe src='https://otro.test/x' name=n referrerpolicy=no-referrer></iframe>");
     assert_eq!(frame, format!("{:?}", plain.host.frame_loads[0].1), "frame frente a iframe sin sandbox ni srcdoc");
     assert!(frame.contains("otro.test") && frame.contains("sandbox: None") && frame.contains("srcdoc: None"), "{frame}");
+}
+
+/// `marginwidth`/`marginheight`: el elemento del marco los pide al anfitrion y el documento del
+/// marco los aplica a su `body`, por debajo de los estilos del documento.
+#[test]
+fn frame_margins_reach_the_body() {
+    let mut t = Test::scripted();
+    open(&mut t, "<!DOCTYPE html><iframe src=a marginwidth=0 marginheight=' 12px'></iframe><iframe src=b marginwidth=-3></iframe><iframe src=c></iframe>");
+    let margins: Vec<_> = t.host.frame_loads.iter().map(|f| f.1.margin).collect();
+    assert_eq!(margins, [(Some(0), Some(12)), (None, None), (None, None)]);
+    let body = |margin: (Option<u32>, Option<u32>), html: &str| {
+        let mut t = Test::scripted();
+        t.page.set_frame(FrameOptions { depth: 1, origin: "https://padre.test".into(), margin, ..FrameOptions::default() });
+        t.load(html);
+        t.js("const s = getComputedStyle(document.body); [s.marginTop, s.marginRight, s.marginBottom, s.marginLeft].join(' ')")
+    };
+    assert_eq!(body((Some(0), Some(0)), "<p>x"), "0px 0px 0px 0px");
+    assert_eq!(body((Some(3), None), "<p>x"), "8px 3px 8px 3px");
+    assert_eq!(body((None, None), "<p>x"), "8px 8px 8px 8px");
+    // Los estilos del documento mandan.
+    assert_eq!(body((Some(0), Some(0)), "<style>body { margin: 20px }</style><p>x"), "20px 20px 20px 20px");
+}
+
+/// Los bordes de un `<frameset>` se arrastran (columnas y filas, anidados) salvo junto a un marco
+/// con `noresize`; los atributos no cambian y lo relativo sigue siendolo.
+#[test]
+fn frameset_borders_can_be_dragged() {
+    let drag = |t: &mut Test, from: (i32, i32), to: (i32, i32)| {
+        let m = Modifiers::default();
+        t.move_to(from.0, from.1);
+        t.input(InputEvent::MouseDown { button: MouseButton::Left, x: from.0, y: from.1, clicks: 1, mods: m });
+        t.input(InputEvent::MouseMove { x: to.0, y: to.1, left: true, mods: m });
+        t.input(InputEvent::MouseUp { button: MouseButton::Left, x: to.0, y: to.1, mods: m });
+    };
+    let mut t = Test::scripted();
+    open(
+        &mut t,
+        "<!DOCTYPE html><html><frameset cols='200,*'><frame id=a>
+         <frameset rows='50%,*'><frame id=b><frame id=c></frameset></frameset></html>",
+    );
+    assert_eq!(t.rect("a"), [0.0, 0.0, 200.0, 600.0]);
+    assert_eq!(t.rect("b"), [206.0, 0.0, 594.0, 297.0]);
+    // Sobre el borde, el cursor de cambiar el tamano.
+    t.host.cursors.clear();
+    t.move_to(203, 300);
+    assert_eq!(t.host.cursors.last(), Some(&Cursor::ResizeEW));
+    drag(&mut t, (203, 300), (303, 320));
+    assert_eq!(t.rect("a"), [0.0, 0.0, 300.0, 600.0]);
+    assert_eq!(t.rect("b"), [306.0, 0.0, 494.0, 297.0]);
+    drag(&mut t, (500, 300), (500, 100));
+    // El porcentaje nuevo da la fila con decimales.
+    let round = |r: [f32; 4]| r.map(f32::round);
+    assert_eq!((round(t.rect("b")), round(t.rect("c"))), ([306.0, 0.0, 494.0, 97.0], [306.0, 103.0, 494.0, 497.0]));
+    // No se sale de los marcos de los lados.
+    drag(&mut t, (303, 300), (900, 300));
+    assert_eq!(t.rect("a")[2], 794.0);
+    assert_eq!(t.js("document.querySelector('frameset').cols + ' ' + document.querySelectorAll('frameset')[1].rows"), "200,* 50%,*");
+
+    let mut t = Test::scripted();
+    open(&mut t, "<!DOCTYPE html><html><frameset cols='200,*'><frame id=a><frame id=b noresize></frameset></html>");
+    t.host.cursors.clear();
+    t.move_to(203, 300);
+    assert_ne!(t.host.cursors.last(), Some(&Cursor::ResizeEW));
+    drag(&mut t, (203, 300), (303, 300));
+    assert_eq!(t.rect("a"), [0.0, 0.0, 200.0, 600.0]);
 }

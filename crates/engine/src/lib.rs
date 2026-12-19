@@ -28,6 +28,7 @@ mod display;
 mod dom;
 mod fonts;
 mod frames;
+mod frameset;
 mod hooks;
 pub mod host;
 mod images;

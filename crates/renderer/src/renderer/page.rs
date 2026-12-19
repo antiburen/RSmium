@@ -633,7 +633,7 @@ impl e::Host for Bridge<'_> {
                 sandbox,
                 referrer_policy: policy,
                 replace: r.replace,
-                no_scrollbars: r.no_scrollbars,
+                look: p::FrameLook { no_scrollbars: r.no_scrollbars, margin: r.margin },
             },
         );
     }
@@ -956,7 +956,8 @@ impl PageEngine for Engine {
                 base: f.base,
                 name: f.name,
                 forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS),
-                no_scrollbars: f.no_scrollbars,
+                no_scrollbars: f.look.no_scrollbars,
+                margin: f.look.margin,
             });
         }
         let script = {

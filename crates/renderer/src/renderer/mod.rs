@@ -395,8 +395,8 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, no_scrollbars });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look } = req;
+        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look });
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -697,8 +697,8 @@ impl Process {
                 h.dirty = true;
                 p.next_tick = Some(Instant::now());
             }
-            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars, .. } => {
-                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, no_scrollbars })
+            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, .. } => {
+                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
             }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
@@ -826,7 +826,7 @@ mod tests {
                     sandbox: 0,
                     name: String::new(),
                     cookies_blocked: false,
-                    no_scrollbars: false,
+                    look: Default::default(),
                 },
             );
         }

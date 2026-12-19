@@ -76,7 +76,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             sandbox: sandbox::ON | sandbox::SCRIPTS,
             name: "mapa".into(),
             cookies_blocked: true,
-            no_scrollbars: true,
+            look: FrameLook { no_scrollbars: true, margin: (Some(0), None) },
         },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
@@ -177,7 +177,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             sandbox: sandbox::parse(Some("allow-scripts allow-forms")),
             referrer_policy: ReferrerPolicy::NoReferrer,
             replace: false,
-            no_scrollbars: true,
+            look: FrameLook { no_scrollbars: true, margin: (None, Some(7)) },
         },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
@@ -396,7 +396,7 @@ fn frame_messages_are_bounded() {
         sandbox,
         referrer_policy: ReferrerPolicy::Default,
         replace: false,
-        no_scrollbars: false,
+        look: FrameLook::default(),
     };
     assert!(nav("ok", 0).validate().is_ok());
     assert!(nav(&"n".repeat(limits::MAX_FRAME_NAME + 1), 0).validate().is_err());

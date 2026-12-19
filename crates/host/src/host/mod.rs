@@ -1452,8 +1452,8 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, no_scrollbars, .. } => {
-                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, no_scrollbars), sandbox, referrer_policy);
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, .. } => {
+                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look), sandbox, referrer_policy);
             }
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),

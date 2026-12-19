@@ -248,6 +248,7 @@ impl Page {
             composited: o.composited,
             subframe: false,
             no_scrollbars: false,
+            frame_margin: (None, None),
             formats: None,
             video_overlay: false,
             screen: None,
@@ -260,6 +261,7 @@ impl Page {
     pub fn set_frame(&mut self, frame: FrameOptions) {
         self.env.subframe = true;
         self.env.no_scrollbars = frame.no_scrollbars;
+        self.env.frame_margin = frame.margin;
         self.frame = Some(frame);
     }
 

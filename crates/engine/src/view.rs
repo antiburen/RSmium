@@ -58,6 +58,8 @@ pub(crate) struct Env {
     pub subframe: bool,
     /// Marco con `scrolling="no"`: el viewport no tiene barras.
     pub no_scrollbars: bool,
+    /// `marginwidth` y `marginheight` del elemento del marco (ver [`crate::FrameOptions`]).
+    pub frame_margin: (Option<u32>, Option<u32>),
     /// Formatos de medios que el sistema decodifica, si ya se sabe.
     pub formats: Option<rsm_media::mime::Formats>,
     /// El anfitrion compone los videos por debajo de la pagina ([`crate::compose::VideoLayer`]).
@@ -404,7 +406,22 @@ impl View {
             env,
         };
         v.size_layout();
+        v.frame_margin();
         v
+    }
+
+    /// Los margenes que da el elemento del marco al `body`: por encima de la hoja del agente de
+    /// usuario y por debajo de las del documento, como si los llevara el propio `body`.
+    fn frame_margin(&mut self) {
+        let (w, h) = self.env.frame_margin;
+        let css: String = [("left", w), ("right", w), ("top", h), ("bottom", h)]
+            .iter()
+            .filter_map(|(side, m)| m.map(|m| format!("margin-{side}:{}px;", m.min(10_000))))
+            .collect();
+        if !css.is_empty() {
+            let sheet = rsm_css::StyleSheet::parse(&format!("body{{{css}}}"), ParseOptions::default());
+            self.styles.add_sheet(Rc::new(sheet), rsm_css::Origin::UserAgent);
+        }
     }
 
     fn size_layout(&mut self) {
@@ -656,6 +673,13 @@ impl View {
         // `:modal` tambien: `showModal` y `close` avisan por aqui.
         let all = StateFlags::CHECKED | StateFlags::HAS_VALUE | StateFlags::INVALID | StateFlags::USER_INTERACTED | StateFlags::UNDEFINED | StateFlags::MODAL;
         self.styles.state_changed(doc, n, all);
+        self.dirty = true;
+        self.canvas.stale = true;
+    }
+
+    /// Estilo que pone el motor a un elemento (ver [`StyleEngine::set_extra_hint`]).
+    pub(crate) fn set_extra_hint(&mut self, n: NodeId, prop: &'static str, value: String) {
+        self.styles.set_extra_hint(n, prop, Some(value));
         self.dirty = true;
         self.canvas.stale = true;
     }
