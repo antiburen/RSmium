@@ -416,4 +416,14 @@ fn consulta_iso_2022_jp_no_gana_parametros() {
         "const a = document.createElement('a'); a.href = '/p?q=x\u{3b1}\u{8972}&r=1'; a.search + ' ' + [...new URLSearchParams(a.search).keys()].join(',')",
     );
     assert_eq!(r, "?q=x%1B%24%42%26%41%3D%31%1B%28%42&r=1 q,r");
+    // Tras `¥` o `‾` (estado Roman de ISO-2022-JP) los parametros del autor se conservan.
+    for c in ["\u{a5}", "\u{203e}"] {
+        let r = js(
+            &mut w,
+            &format!(
+                "(() => {{ const b = document.createElement('a'); b.href = '/b?a={c}&b=1'; return [...new URLSearchParams(b.search).keys()].join(',') + ' ' + new URLSearchParams(b.search).get('b') }})()"
+            ),
+        );
+        assert!(r.starts_with("a,b "), "{c}: {r}");
+    }
 }

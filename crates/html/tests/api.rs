@@ -191,7 +191,7 @@ fn encoding_detection() {
 #[test]
 fn legacy_cjk_documents() {
     use rsm_html::encoding::{Detection, encode};
-    // La deteccion sin pista del dominio pide mucho texto (`MIN_CHARS`).
+    // Mucho texto: en `file:` se detecta sin pista del dominio (`MIN_CHARS`).
     let text = "日本語のページです。文字コードの判定をためします。ひらがなとカタカナと漢字。".repeat(16);
     let text = text.as_str();
     let sjis = encode(Encoding::ShiftJis, text).into_owned();
@@ -204,8 +204,8 @@ fn legacy_cjk_documents() {
     assert_eq!(doc.text_content(body(&doc)), text);
     let doc = parse_bytes(&page, Some("x-sjis"), opts());
     assert_eq!(doc.text_content(body(&doc)), text);
-    // Sin nada: la deteccion, si esta activa, troceado de cualquier forma.
-    let detect = ParserOptions { detection: Some(Detection::default()), ..opts() };
+    // Sin nada: la deteccion, si esta activa, troceado de cualquier forma (documento de `.jp`).
+    let detect = ParserOptions { detection: Some(Detection::for_url("https", "www.example.jp")), ..opts() };
     for size in [1, 7, 100, 100_000] {
         let mut p = Parser::for_bytes(None, detect);
         for c in page.chunks(size) {
@@ -217,11 +217,17 @@ fn legacy_cjk_documents() {
         let doc = p.document();
         assert_eq!(doc.text_content(body(doc)), text);
     }
-    // Poco texto sin pista del dominio: no basta.
+    // Poco texto: no basta ni con la pista del dominio.
     let mut short = b"<!doctype html><title>t</title><p>".to_vec();
     short.extend_from_slice(&encode(Encoding::ShiftJis, "日本語のページです。ひらがな。"));
     let mut p = Parser::for_bytes(None, detect);
     p.feed(&short);
+    p.finish();
+    run_to_end(&mut p);
+    assert_eq!(p.encoding(), Some(Encoding::Windows1252));
+    // Un documento de red de otro dominio: sin pista no se detecta CJK, por mucho texto que tenga.
+    let mut p = Parser::for_bytes(None, ParserOptions { detection: Some(Detection::for_url("https", "example.com")), ..opts() });
+    p.feed(&page);
     p.finish();
     run_to_end(&mut p);
     assert_eq!(p.encoding(), Some(Encoding::Windows1252));

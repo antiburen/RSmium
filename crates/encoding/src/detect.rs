@@ -14,13 +14,15 @@
 //! Seguridad: cambiar la codificacion de una pagina que solo tiene unos pocos bytes de un
 //! atacante es un ataque conocido (en Shift_JIS, GBK, Big5 o EUC-KR un byte alto se come el `\`
 //! que le sigue; en ISO-2022-JP `ESC ( J` convierte `\` en `¥`). Por eso ISO-2022-JP nunca se
-//! detecta (Chrome tambien lo quito) y las demas solo con mucho texto: [`MIN_CHARS_WITH_HINT`]
-//! caracteres si la codificacion es la del dominio y [`MIN_CHARS`] si no.
+//! detecta (Chrome tambien lo quito). En documentos de red, una codificacion CJK solo se detecta si
+//! es la del dominio de nivel superior (`.jp`, `.cn`...) y con [`MIN_CHARS_WITH_HINT`] caracteres;
+//! sin pista que coincida, nunca (la codificacion por defecto). En `file:` tambien sin pista, con
+//! [`MIN_CHARS`] caracteres.
 
 use crate::decode::Bom;
 use crate::{Decoder, Encoding};
 
-/// Caracteres no ASCII que hacen falta para detectar sin pista del dominio.
+/// Caracteres no ASCII que hacen falta para detectar sin pista del dominio (solo en `file:`).
 pub const MIN_CHARS: usize = 512;
 /// Caracteres no ASCII que hacen falta cuando la codificacion es la que sugiere el dominio.
 pub const MIN_CHARS_WITH_HINT: usize = 128;
@@ -28,8 +30,10 @@ pub const MIN_CHARS_WITH_HINT: usize = 128;
 /// Opciones de la deteccion.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Detection {
-    /// Se puede detectar UTF-8 (Chrome solo lo hace con documentos locales).
-    pub allow_utf8: bool,
+    /// Documento local (`file:`): se puede detectar UTF-8 (Chrome solo lo hace con estos) y las
+    /// codificaciones CJK sin pista del dominio. En los de red, una codificacion CJK solo se
+    /// detecta si es la del dominio: sin pista que coincida, la codificacion por defecto.
+    pub local: bool,
     /// Preferencia por el dominio de nivel superior, para desempatar (Shift_JIS en `.jp`...).
     pub tld_hint: Option<Encoding>,
 }
@@ -46,7 +50,7 @@ impl Detection {
             "ru" | "by" | "ua" | "bg" | "rs" | "kz" => Some(Encoding::Windows1251),
             _ => None,
         };
-        Detection { allow_utf8: scheme == "file", tld_hint }
+        Detection { local: scheme == "file", tld_hint }
     }
 }
 
@@ -145,7 +149,7 @@ pub fn detect(bytes: &[u8], complete: bool, opts: Detection) -> Option<Encoding>
     // Texto UTF-8 valido: como Chrome, o se detecta como tal (si se permite) o no se detecta nada
     // (la pagina debe declararlo); nunca se lee como otra codificacion.
     if decode_fatal(Encoding::Utf8, bytes, complete).is_some() {
-        return opts.allow_utf8.then_some(Encoding::Utf8);
+        return opts.local.then_some(Encoding::Utf8);
     }
     let candidates = [Encoding::ShiftJis, Encoding::EucJp, Encoding::Gbk, Encoding::Big5, Encoding::EucKr];
     let mut best: Option<(i64, Encoding)> = None;
@@ -170,6 +174,11 @@ pub fn detect(bytes: &[u8], complete: bool, opts: Detection) -> Option<Encoding>
         }
         // Hace falta mucho texto (menos si el dominio sugiere esta lengua) y que pinte bien.
         let hinted = opts.tld_hint.is_some_and(|h| family(h) == family(e));
+        // En la red, sin la pista del dominio no se detecta CJK: con unos cientos de bytes
+        // reflejados un atacante podria forzarla.
+        if !hinted && !opts.local {
+            continue;
+        }
         let needed = if hinted { MIN_CHARS_WITH_HINT } else { MIN_CHARS };
         if (chars as usize) < needed || score < chars * 5 {
             continue;
@@ -245,14 +254,16 @@ mod tests {
         b
     }
 
-    /// Pagina con texto de sobra para detectar sin pista del dominio.
+    /// Pagina con texto de sobra para detectar sin pista del dominio (en `file:`).
     fn html(body: &str, e: Encoding) -> Vec<u8> {
         page(body, e, 12)
     }
 
     #[test]
     fn detects_legacy_cjk() {
-        let o = Detection::default();
+        // Sin pista del dominio solo en documentos locales.
+        let o = Detection { local: true, tld_hint: None };
+        let net = Detection::default();
         for (text, e) in [
             (JA, Encoding::ShiftJis),
             (JA, Encoding::EucJp),
@@ -263,11 +274,20 @@ mod tests {
             (RU, Encoding::Koi8R),
         ] {
             assert_eq!(detect(&html(text, e), true, o), Some(e), "{e:?}");
+            // En la red, sin la pista del dominio, nunca CJK aunque haya mucho texto (520 y mas
+            // caracteres): la codificacion por defecto.
+            if !matches!(e, Encoding::Windows1251 | Encoding::Koi8R) {
+                assert_eq!(detect(&html(text, e), true, net), None, "{e:?} en la red sin pista");
+                let other = if e == Encoding::Gbk { Encoding::ShiftJis } else { Encoding::Gbk };
+                // Con la pista de otra lengua solo puede salir la de la pista (o nada).
+                let got = detect(&html(text, e), true, Detection { local: false, tld_hint: Some(other) });
+                assert!(got.is_none_or(|g| family(g) == family(other)), "{e:?} con otra pista: {got:?}");
+            }
             // Con poco texto solo si el dominio sugiere esa lengua.
             let short = page(text, e, 3);
             assert_eq!(detect(&short, true, o), None, "{e:?} corto sin pista");
             let hint = if e == Encoding::Koi8R { Encoding::Windows1251 } else { e };
-            let hinted = Detection { allow_utf8: false, tld_hint: Some(hint) };
+            let hinted = Detection { local: false, tld_hint: Some(hint) };
             let expect = if e == Encoding::Koi8R || e == Encoding::Windows1251 { None } else { Some(e) };
             if expect.is_some() {
                 assert_eq!(detect(&short, true, hinted), expect, "{e:?} corto con pista");
@@ -275,7 +295,7 @@ mod tests {
         }
         // ISO-2022-JP nunca se detecta, ni con un documento entero en ella.
         assert_eq!(detect(&html(JA, Encoding::Iso2022Jp), true, o), None);
-        assert_eq!(detect(&html(JA, Encoding::Iso2022Jp), true, Detection { allow_utf8: true, tld_hint: Some(Encoding::ShiftJis) }), None);
+        assert_eq!(detect(&html(JA, Encoding::Iso2022Jp), true, Detection { local: true, tld_hint: Some(Encoding::ShiftJis) }), None);
     }
 
     /// Un atacante que controla unos pocos bytes de una pagina ASCII no puede cambiar su
@@ -299,7 +319,7 @@ mod tests {
         for p in &pages {
             for hint in hints {
                 for complete in [true, false] {
-                    let o = Detection { allow_utf8: false, tld_hint: hint };
+                    let o = Detection { local: false, tld_hint: hint };
                     assert_eq!(detect(p, complete, o), None, "{:?} con pista {hint:?}", String::from_utf8_lossy(&p[..p.len().min(60)]));
                 }
             }
@@ -311,17 +331,17 @@ mod tests {
         let b = html(JA, Encoding::ShiftJis);
         // Cortado a mitad de un caracter de dos bytes.
         let cut = b.iter().rposition(|&x| x >= 0x81).unwrap();
-        assert_eq!(detect(&b[..cut], false, Detection::default()), Some(Encoding::ShiftJis));
+        assert_eq!(detect(&b[..cut], false, Detection { local: false, tld_hint: Some(Encoding::ShiftJis) }), Some(Encoding::ShiftJis));
     }
 
     #[test]
     fn utf8_only_when_allowed() {
         let b = html(JA, Encoding::Utf8);
-        assert_eq!(detect(&b, true, Detection { allow_utf8: true, tld_hint: None }), Some(Encoding::Utf8));
+        assert_eq!(detect(&b, true, Detection { local: true, tld_hint: None }), Some(Encoding::Utf8));
         assert_eq!(detect(&b, true, Detection::default()), None);
         // Tampoco con poco texto que en GBK tambien seria valido (WPT encoding/sniffing.html).
         assert_eq!(detect("\u{20ac}\u{20ac} Hello World! \u{20ac}\u{20ac}".as_bytes(), true, Detection::default()), None);
-        assert!(Detection::for_url("file", "").allow_utf8);
+        assert!(Detection::for_url("file", "").local);
         assert_eq!(Detection::for_url("https", "www.example.co.jp").tld_hint, Some(Encoding::ShiftJis));
     }
 
@@ -357,7 +377,7 @@ mod tests {
             inputs.push(random());
         }
         for b in &inputs {
-            for opts in [Detection::default(), Detection { allow_utf8: true, tld_hint: Some(Encoding::ShiftJis) }] {
+            for opts in [Detection::default(), Detection { local: true, tld_hint: Some(Encoding::ShiftJis) }] {
                 for complete in [true, false] {
                     if let Some(e) = detect(b, complete, opts) {
                         assert!(allowed.contains(&e), "{e:?}");
@@ -365,7 +385,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(detect(&utf16, true, Detection { allow_utf8: true, tld_hint: None }).map(|e| e.name()), None);
+        assert_eq!(detect(&utf16, true, Detection { local: true, tld_hint: None }).map(|e| e.name()), None);
     }
 
     #[test]
@@ -379,6 +399,6 @@ mod tests {
             })
             .collect();
         let _ = detect(&data, true, Detection::default());
-        let _ = detect(&data, false, Detection { allow_utf8: true, tld_hint: Some(Encoding::Big5) });
+        let _ = detect(&data, false, Detection { local: true, tld_hint: Some(Encoding::Big5) });
     }
 }

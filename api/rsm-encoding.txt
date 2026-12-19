@@ -64,7 +64,7 @@ decode: fn decode_bytes(bytes: &[u8], fallback: Encoding) -> (String, Encoding)
 decode: fn decode_without_bom(bytes: &[u8], encoding: Encoding) -> String
 decode: struct DecodeError
 decode: struct Decoder
-detect: Detection.allow_utf8: bool
+detect: Detection.local: bool
 detect: Detection.tld_hint: Option<Encoding>
 detect: const MIN_CHARS: usize
 detect: const MIN_CHARS_WITH_HINT: usize

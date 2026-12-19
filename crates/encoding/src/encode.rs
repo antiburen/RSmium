@@ -309,8 +309,9 @@ pub fn encode_or_fail_for_url(encoding: Encoding, input: &str, sink: &mut dyn Fn
         tmp.clear();
         let r = e.code_point(u32::from(c), &mut tmp);
         match (r, tmp.split_last()) {
-            // Un caracter ASCII del texto en estado ASCII: tal cual; lo que lo precede, escapado.
-            (Ok(()), Some((&last, before))) if c.is_ascii() && e.iso == Iso::Ascii => {
+            // Un caracter ASCII del texto que sale como el mismo (en ASCII o en Roman, donde solo
+            // `\` y `~` cambian): tal cual; lo que lo precede (un escape), escapado.
+            (Ok(()), Some((&last, before))) if c.is_ascii() && last == c as u8 && (e.iso == Iso::Ascii || !matches!(c, '\\' | '~')) => {
                 escape(before, &mut out);
                 out.push(last);
             }
@@ -421,6 +422,14 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert!(!p[0].0.contains(['\x1B', '$', '(']) && p[0].0.matches('&').count() == 1 && p[0].0.matches('=').count() == 1, "{p:?}");
         assert!(p[0].0 == "q=x%1B%24%42%26%41%3D%31%1B%28%42&y", "{p:?}");
+        // Tras `¥` o `‾` (estado Roman) los `&` y `=` del autor siguen siendo literales.
+        for s in ["/b?a=\u{a5}&b=1", "/b?a=\u{203e}&b=1", "/b?a=\u{a5}\\~&b=1"] {
+            let p = parts(s);
+            assert!(p[0].0.ends_with("&b=1") || p[0].0.contains("&b=1"), "{s}: {p:?}");
+            assert_eq!(p[0].0.matches('&').count(), 1, "{s}: {p:?}");
+            assert_eq!(p[0].0.matches('=').count(), 2, "{s}: {p:?}");
+        }
+        assert_eq!(parts("a=\u{a5}&b=1")[0].0, "a=%1B%28%4A%5C&b=1%1B%28%42");
         // Lo que no cabe se notifica, y otras codificaciones van como `encode_or_fail`.
         assert_eq!(parts("\u{1F600}"), [(String::new(), Some(0x1F600)), (String::new(), None)]);
         let mut v = Vec::new();
