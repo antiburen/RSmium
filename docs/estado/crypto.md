@@ -17,14 +17,15 @@ Ed25519 (CNG no lo tiene) y X25519 (el de CNG rechaza claves publicas que RFC 77
 los valida CNG).
 
 Lo costoso (generar e importar RSA, operaciones con la privada RSA, PBKDF2 con mas de 10.000 iteraciones, datos de mas de
-1 MiB) se hace en un grupo de hasta 4 hilos para todo el renderer, que atiende las ventanas por turnos; lo demas espera en
-cola. Las promesas se resuelven en el hilo de la ventana, en el orden en que se pidieron. Por ventana, como mucho 4096
+1 MiB) se hace en un grupo de hilos para todo el renderer (la mitad de los nucleos, entre 2 y 8; como mucho 4 a la vez de
+una misma ventana), que atiende las ventanas por turnos; lo demas espera en cola. Las promesas se resuelven en el hilo de la ventana, en el orden en que se pidieron. Por ventana, como mucho 4096
 operaciones pendientes y 256 MiB retenidos por ellas (datos, parametros y la cota de su resultado); lo que se pase da
-`OperationError`. Al cerrar la ventana se descarta lo que no empezo y los hilos tiran lo que tenian a medias. Como CNG hace
+`OperationError`, salvo la primera pendiente de la ventana, que siempre pasa. Al cerrar la ventana se descarta lo que no empezo y los hilos tiran lo que tenian a medias. Como CNG hace
 cada operacion de una vez y no se puede interrumpir, el trabajo de cada una esta acotado: claves HMAC de hasta 64 KiB
 (generadas o derivadas), PBKDF2 con salida de hasta 64 KiB e iteraciones por bloques de salida hasta 2^24 (600.000
 iteraciones de un bloque, lo de los gestores de contrasenas, caben de sobra) y generacion RSA hasta 8192 bits; por encima,
-`OperationError`. Chrome no tiene estos topes.
+`OperationError`. Al importar, claves HMAC de hasta 64 KiB y datos de clave (bytes o texto de un JWK) de hasta 1 MiB; por
+encima, `DataError`. Chrome no tiene estos topes.
 
 Vectores de Wycheproof por la misma interfaz (`cargo x suites`, `crypto-vectores`): 6970 casos, todos conformes.
 

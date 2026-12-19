@@ -138,6 +138,11 @@ fn derived_key_bytes(n: &Normalized) -> usize {
         .map_or(256, |l| derived_bytes(Some(l)))
 }
 
+/// Cota de lo que ocupa exportar una clave (en JWK, base64url de su material mas los miembros).
+fn exported_bytes(k: &c::Key) -> usize {
+    2 * k.material_len() + 4096
+}
+
 /// Resultados de tamano acotado pequeno (resumenes, firmas, claves exportadas): su cota.
 const SMALL_RESULT: usize = 16 * 1024;
 
@@ -289,6 +294,10 @@ fn key_data(cx: &Cx, rt: &mut Runtime, f: Format, v: Value) -> R<KeyData> {
                 }
             }
         }
+        // No se retiene un JWK enorme: se rechaza en cuanto pasa del tope de importacion.
+        if j.text_len() > c::MAX_KEY_DATA {
+            return Err(Fail::C(c::Error::Data("The key data is too large")));
+        }
     }
     Ok(KeyData::Jwk(Box::new(j)))
 }
@@ -436,7 +445,7 @@ fn import_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         };
         let held = match &data {
             KeyData::Bytes(b) => b.len(),
-            KeyData::Jwk(_) => 0,
+            KeyData::Jwk(j) => j.text_len(),
         };
         // Importar una privada RSA la comprueba con una firma de prueba.
         job(is_rsa(n.alg), 2 * held + SMALL_RESULT, move || c::import_key(f, &data, &n, extractable, u).map(|k| Out::Key(Box::new(k))))
@@ -448,7 +457,7 @@ fn export_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         args(cx, rt, call, 2)?;
         let f = format(cx, rt, call.arg(0))?;
         let key = key_arg(cx, rt, call.arg(1))?;
-        job(false, SMALL_RESULT, move || c::export_key(f, &key).map(Out::Data))
+        job(false, exported_bytes(&key), move || c::export_key(f, &key).map(Out::Data))
     })
 }
 
@@ -468,7 +477,7 @@ fn wrap_key(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         let key = key_arg(cx, rt, call.arg(1))?;
         let wrapping = key_arg(cx, rt, call.arg(2))?;
         let n = normalize_wrap(cx, rt, call.arg(3), false)?;
-        job(false, n_bytes(&n) + SMALL_RESULT, move || c::wrap_key(f, &key, &wrapping, &n).map(bytes_out))
+        job(false, n_bytes(&n) + 2 * exported_bytes(&key), move || c::wrap_key(f, &key, &wrapping, &n).map(bytes_out))
     })
 }
 

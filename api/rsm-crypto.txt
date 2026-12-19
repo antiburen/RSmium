@@ -19,11 +19,13 @@ Hash::Sha512
 Jwk:: fn entries(&self) -> Vec<(&'static str, JwkValue<'_>)>
 Jwk:: fn field_mut(&mut self, name: &str) -> Option<&mut Option<String>>
 Jwk:: fn from_json(data: &[u8]) -> Option<Jwk>
+Jwk:: fn text_len(&self) -> usize
 Jwk:: fn to_json(&self) -> Vec<u8>
 Key:: fn algorithm(&self) -> &KeyAlgorithm
 Key:: fn deserialize(b: &[u8]) -> Option<Key>
 Key:: fn extractable(&self) -> bool
 Key:: fn key_type(&self) -> KeyType
+Key:: fn material_len(&self) -> usize
 Key:: fn serialize(&self) -> Option<Vec<u8>>
 Key:: fn usages(&self) -> Usages
 KeyAlgorithm:: fn alg(&self) -> Alg
@@ -203,6 +205,7 @@ ops: Generated::Key(Box<Key>)
 ops: Generated::Pair { public: Box<Key>, private: Box<Key> }
 ops: KeyData::Bytes(Vec<u8>)
 ops: KeyData::Jwk(Box<Jwk>)
+ops: const MAX_KEY_DATA: usize
 ops: enum Format
 ops: enum Generated
 ops: enum KeyData
@@ -223,5 +226,5 @@ use alg::{Alg, Member, Normalized, Op, Ty, Value, dictionary}
 use hmac::{MAX_HMAC_BITS, MAX_PBKDF2_BYTES, MAX_PBKDF2_WORK}
 use jwk::Jwk
 use key::{AlgValue, Key, KeyAlgorithm, KeyType, Usage, Usages}
-use ops::{ Format, Generated, KeyData, decrypt, derive_bits, derive_key, digest, encrypt, export_key, generate_key, import_key, sign, unwrap_key, verify, wrap_key }
+use ops::{ Format, Generated, KeyData, MAX_KEY_DATA, decrypt, derive_bits, derive_key, digest, encrypt, export_key, generate_key, import_key, sign, unwrap_key, verify, wrap_key }
 use rsa::MAX_GENERATE_BITS

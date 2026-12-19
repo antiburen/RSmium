@@ -86,6 +86,9 @@ pub fn import(format: Format, data: &KeyData, n: &Normalized, extractable: bool,
     if bits == 0 {
         return Err(Error::Data("The key length must not be zero"));
     }
+    if bits > MAX_HMAC_BITS as u64 {
+        return Err(Error::Data("The HMAC key is too large"));
+    }
     let length = match n.num("length") {
         None => bits,
         Some(l) if l as u64 > bits || (l as u64) + 8 <= bits => return Err(Error::Data("The key length is inconsistent with the key data")),
@@ -234,6 +237,15 @@ mod tests {
         let p = |it: u32| {
             norm(Op::DeriveBits, "PBKDF2", vec![("hash", Value::Hash(Hash::Sha1)), ("iterations", Value::Num(it)), ("salt", Value::Bytes(vec![2; 8]))])
         };
+        // Importar: HMAC de mas de 64 KiB y cualquier dato de mas de 1 MiB, `DataError`.
+        let imp = norm(Op::ImportKey, "HMAC", vec![("hash", Value::Hash(Hash::Sha256))]);
+        let raw = |n: usize| crate::ops::import_key(Format::Raw, &KeyData::Bytes(vec![1; n]), &imp, false, Usages::of(&[Usage::Sign]));
+        assert!(raw(MAX_HMAC_BITS as usize / 8).is_ok());
+        assert!(matches!(raw(MAX_HMAC_BITS as usize / 8 + 1), Err(Error::Data(_))));
+        let pb =
+            |n: usize| crate::ops::import_key(Format::Raw, &KeyData::Bytes(vec![1; n]), &Normalized::new(Alg::Pbkdf2), false, Usages::of(&[Usage::DeriveBits]));
+        assert!(pb(crate::ops::MAX_KEY_DATA).is_ok());
+        assert!(matches!(pb(crate::ops::MAX_KEY_DATA + 1), Err(Error::Data(_))));
         assert!(matches!(derive(&p(u32::MAX), &k, Some(160)), Err(Error::Operation(_))));
         assert!(derive(&p(1 << 23), &k, Some(320)).is_ok());
         assert!(matches!(derive(&p(1 << 23), &k, Some(480)), Err(Error::Operation(_))));

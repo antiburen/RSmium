@@ -220,3 +220,89 @@ fn resultados_cuentan_y_claves_hmac_acotadas() {
     let first: i64 = it.next().and_then(|x| x.strip_prefix("rechazo en ")).and_then(|x| x.parse().ok()).unwrap_or(-1);
     assert!((200..=256).contains(&first), "{r}");
 }
+
+/// Generacion RSA lenta delante: todo lo que se pide detras va por los hilos (no por la llamada).
+const LENTA: &str =
+    "crypto.subtle.generateKey({ name: 'RSA-PSS', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, false, ['sign']);";
+
+/// Importar un JWK cuenta el texto que retiene y lo que pasa de 1 MiB se rechaza; una clave HMAC
+/// en bruto de mas de 64 KiB tambien. Por el camino de los hilos.
+#[test]
+fn importar_jwk_y_hmac_grandes() {
+    let (mut w, _) = secure();
+    js(
+        &mut w,
+        &format!(
+            r#"
+        var log = [];
+        {LENTA}
+        const alg = {{ name: 'HMAC', hash: 'SHA-256' }};
+        const enorme = 'A'.repeat(2 << 20);
+        crypto.subtle.importKey('jwk', {{ kty: 'oct', k: enorme }}, alg, false, ['sign']).then(() => log.push('jwk enorme aceptado'), e => log.push('jwk enorme ' + e.name));
+        crypto.subtle.importKey('raw', new Uint8Array((64 << 10) + 1), alg, false, ['sign']).then(() => log.push('hmac grande aceptada'), e => log.push('hmac grande ' + e.name));
+        const medio = 'A'.repeat(900 << 10);
+        let first = -1;
+        for (let i = 0; i < 400; i++) {{
+          crypto.subtle.importKey('jwk', {{ kty: 'oct', k: medio }}, alg, false, ['sign']).then(() => {{}}, e => {{ if (first < 0 && e.message.includes('Too much data')) first = i; }});
+        }}
+        Promise.resolve().then(() => log.push('rechazo en ' + first));
+        "#
+        ),
+    );
+    let r = pump(&mut w, 3);
+    let mut parts: Vec<&str> = r.split('|').collect();
+    parts.sort();
+    assert_eq!(&parts[..2], ["hmac grande DataError", "jwk enorme DataError"], "{r}");
+    let first: i64 = parts[2].strip_prefix("rechazo en ").and_then(|x| x.parse().ok()).unwrap_or(-1);
+    // Cada uno retiene unos 1,8 MiB de los 256: entre 130 y 150 caben.
+    assert!((130..=150).contains(&first), "{r}");
+}
+
+/// Exportar cuenta el tamano real de la clave: con una HMAC de 64 KiB, unas 1980 exportaciones
+/// pendientes llenan los 256 MiB (antes contaba 16 KiB y llegaba al tope de 4096 operaciones).
+#[test]
+fn exportar_cuenta_el_tamano_de_la_clave() {
+    let (mut w, _) = secure();
+    js(
+        &mut w,
+        &format!(
+            r#"
+        var log = [];
+        (async () => {{
+          const k = await crypto.subtle.importKey('raw', new Uint8Array(64 << 10), {{ name: 'HMAC', hash: 'SHA-256' }}, true, ['sign']);
+          {LENTA}
+          let first = -1, msg = '';
+          for (let i = 0; i < 4000; i++) {{
+            crypto.subtle.exportKey('jwk', k).then(() => {{}}, e => {{ if (first < 0) {{ first = i; msg = e.message; }} }});
+          }}
+          await null;
+          log.push(first + ' ' + msg);
+        }})();
+        "#
+        ),
+    );
+    let r = pump(&mut w, 1);
+    let (n, msg) = r.split_once(' ').unwrap_or(("", ""));
+    let n: i64 = n.parse().unwrap_or(-1);
+    assert!((1900..=2000).contains(&n) && msg.contains("Too much data"), "{r}");
+}
+
+/// La primera operacion pendiente pasa aunque supere el tope de bytes (como sin hilos): una PBKDF2
+/// cuya salida pedida pasa de 256 MiB llega a `rsm-crypto`, que la rechaza por su propio tope, en vez
+/// de rechazarse por el de bytes pendientes.
+#[test]
+fn la_primera_pendiente_siempre_pasa() {
+    let (mut w, _) = secure();
+    js(
+        &mut w,
+        r#"
+        var log = [];
+        (async () => {
+          const k = await crypto.subtle.importKey('raw', new Uint8Array(8), 'PBKDF2', false, ['deriveBits']);
+          const alg = { name: 'PBKDF2', hash: 'SHA-256', salt: new Uint8Array(8), iterations: 20000 };
+          try { await crypto.subtle.deriveBits(alg, k, 0xFFFFFFF8); log.push('aceptada'); } catch (e) { log.push(e.name + ': ' + e.message); }
+        })();
+        "#,
+    );
+    assert_eq!(pump(&mut w, 1), "OperationError: The PBKDF2 parameters are too large");
+}

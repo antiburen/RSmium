@@ -2,14 +2,16 @@
 //!
 //! Los pasos sincronos (WebIDL y normalizacion) se hacen en la llamada; lo costoso (generar RSA,
 //! operaciones con la privada RSA, PBKDF2 con muchas iteraciones, datos grandes) va a un grupo de
-//! hasta [`MAX_PROCESS_THREADS`] hilos compartido por todas las ventanas del proceso, que atiende las
-//! ventanas por turnos (una operacion de cada una). Las promesas se resuelven en el hilo de la ventana,
+//! hilos compartido por todas las ventanas del proceso ([`max_process_threads`]: la mitad de los nucleos,
+//! entre 2 y 8), que atiende las ventanas por turnos (una operacion de cada una, y como mucho 4 a la vez de
+//! la misma). Las promesas se resuelven en el hilo de la ventana,
 //! cada una en su tarea y en el orden en que se pidieron: una operacion rapida que llega detras de una
 //! lenta espera a que esta acabe. Lo barato, si no hay nada pendiente, se resuelve en la misma llamada.
 //!
 //! Por ventana hay un tope de operaciones pendientes ([`MAX_IN_FLIGHT`]) y de bytes que retienen
 //! ([`MAX_PENDING_BYTES`]: datos y parametros copiados mas una cota del resultado, que se cuenta al
-//! encolar y se libera al entregar); lo que se pase se rechaza con `OperationError`. Cada operacion
+//! encolar y se libera al entregar); lo que se pase se rechaza con `OperationError`, salvo la primera
+//! pendiente de la ventana, que siempre pasa (una sola operacion grande funciona como sin hilos). Cada operacion
 //! tiene ademas su trabajo acotado en `rsm-crypto` (claves HMAC, PBKDF2, generacion RSA), porque CNG
 //! las hace de una vez y no se pueden interrumpir.
 //!
@@ -27,8 +29,24 @@ use rsm_js::{Rooted, Runtime, Value};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-/// Hilos de WebCrypto en todo el proceso como mucho; con todos ocupados, lo nuevo espera en cola.
-const MAX_PROCESS_THREADS: usize = 4;
+/// Hilos de WebCrypto en todo el proceso como mucho: la mitad de los nucleos, entre 2 y 8 (el resto
+/// queda para el hilo de las paginas, la composicion y los workers). Con todos ocupados, lo nuevo
+/// espera en cola.
+#[doc(hidden)]
+pub fn max_process_threads() -> usize {
+    (cores() / 2).clamp(2, 8)
+}
+
+/// Operaciones en curso a la vez de una misma ventana: hasta 4 (menos si hay menos nucleos), para
+/// que una ventana no ocupe todo el grupo.
+fn max_window_threads() -> usize {
+    cores().clamp(1, 4)
+}
+
+fn cores() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::thread::available_parallelism().map_or(2, |n| n.get()))
+}
 /// Operaciones pendientes por ventana como mucho (en cola, en curso o esperando su turno para
 /// resolverse); las siguientes se rechazan con `OperationError`.
 pub(crate) const MAX_IN_FLIGHT: usize = 4096;
@@ -70,6 +88,8 @@ struct Queue {
     done: Vec<(u64, Outcome)>,
     /// Esta ventana esta en la cola del grupo.
     scheduled: bool,
+    /// Operaciones de esta ventana en curso en el grupo.
+    running: usize,
     closed: bool,
 }
 
@@ -134,18 +154,28 @@ fn lock(s: &Shared) -> std::sync::MutexGuard<'_, Queue> {
 /// al final. Orden de cerrojos: grupo y despues ventana.
 fn next_job() -> Option<(Arc<Shared>, u64, Work)> {
     let mut p = pool();
-    while let Some(w) = p.windows.pop_front() {
+    // Una vuelta como mucho: las ventanas que ya tienen su maximo en curso siguen en la cola.
+    for _ in 0..p.windows.len() {
+        let Some(w) = p.windows.pop_front() else { break };
         let mut q = lock(&w);
-        let job = if q.closed { None } else { q.jobs.pop_front() };
-        let more = !q.closed && !q.jobs.is_empty();
-        q.scheduled = more;
-        drop(q);
-        if let Some((id, work)) = job {
-            if more {
-                p.windows.push_back(w.clone());
-            }
-            return Some((w, id, work));
+        if q.closed || q.jobs.is_empty() {
+            q.scheduled = false;
+            continue;
         }
+        if q.running >= max_window_threads() {
+            drop(q);
+            p.windows.push_back(w);
+            continue;
+        }
+        let Some((id, work)) = q.jobs.pop_front() else { continue };
+        q.running += 1;
+        q.scheduled = !q.jobs.is_empty();
+        let again = q.scheduled;
+        drop(q);
+        if again {
+            p.windows.push_back(w.clone());
+        }
+        return Some((w, id, work));
     }
     p.threads -= 1;
     None
@@ -159,6 +189,7 @@ fn run() {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
             .unwrap_or(Err(c::Error::Operation("The operation failed for an operation-specific reason")));
         let mut q = lock(&w);
+        q.running -= 1;
         if q.closed {
             drop(q);
             drop(r);
@@ -194,7 +225,7 @@ pub(crate) fn submit(cx: &Cx, rt: &mut Runtime, p: Value, job: Job, settle: fn(&
     };
     let mut slot = cx.crypto.borrow_mut();
     if slot.as_ref().is_none_or(|b| !b.is::<Jobs>()) {
-        let shared = Arc::new(Shared { q: Mutex::new(Queue { jobs: VecDeque::new(), done: Vec::new(), scheduled: false, closed: false }), wake });
+        let shared = Arc::new(Shared { q: Mutex::new(Queue { jobs: VecDeque::new(), done: Vec::new(), scheduled: false, running: 0, closed: false }), wake });
         *slot = Some(Box::new(Jobs { shared, order: VecDeque::new(), pending_bytes: 0, results: HashMap::new(), next: 0, queued: 0 }));
     }
     let Some(jobs) = slot.as_mut().and_then(|b| b.downcast_mut::<Jobs>()) else { return Ok(()) };
@@ -202,7 +233,8 @@ pub(crate) fn submit(cx: &Cx, rt: &mut Runtime, p: Value, job: Job, settle: fn(&
         drop(slot);
         return settle(cx, rt, p, Err(c::Error::Operation("Too many cryptographic operations in progress")));
     }
-    if jobs.pending_bytes.saturating_add(job.bytes) > MAX_PENDING_BYTES {
+    // La primera pendiente siempre pasa: una sola operacion grande funciona como sin hilos.
+    if !jobs.order.is_empty() && jobs.pending_bytes.saturating_add(job.bytes) > MAX_PENDING_BYTES {
         drop(slot);
         drop(job);
         return settle(cx, rt, p, Err(c::Error::Operation("Too much data in pending cryptographic operations")));
@@ -222,7 +254,7 @@ pub(crate) fn submit(cx: &Cx, rt: &mut Runtime, p: Value, job: Job, settle: fn(&
             pl.windows.push_back(shared.clone());
         }
         drop(q);
-        let more = pl.threads < MAX_PROCESS_THREADS;
+        let more = pl.threads < max_process_threads();
         if more {
             pl.threads += 1;
         }
