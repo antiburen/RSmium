@@ -901,6 +901,11 @@ impl PageEngine for Engine {
         }
         self.environment = env;
     }
+    fn unload_document(&mut self, host: &mut dyn EngineHost) {
+        // Con los servicios aun del documento que se va: sus oyentes ven sus propios datos. Lo
+        // que pidan (cookies, almacenamiento) se descarta al preparar los del siguiente.
+        self.page.unload_document(&mut Bridge(host));
+    }
     fn load_document(&mut self, host: &mut dyn EngineHost, doc: p::DocumentId, response: &p::ResponseHead, _secure_context: bool) {
         self.timing = Some((Instant::now(), false));
         // Lo que quedara del documento anterior ya no se envia en nombre del nuevo.

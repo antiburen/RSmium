@@ -173,6 +173,7 @@ renderer::engine: PageEngine: fn storage_reply(&mut self, host: &mut dyn EngineH
 renderer::engine: PageEngine: fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str)
 renderer::engine: PageEngine: fn thaw(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant>
+renderer::engine: PageEngine: fn unload_document(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
 renderer::engine: PageEngine: fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice)
 renderer::engine: ScriptContext.cookies: String

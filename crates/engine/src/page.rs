@@ -321,14 +321,21 @@ impl Page {
         self.visited = Rc::new(urls.into_iter().take(MAX_VISITED).collect());
     }
 
-    /// Empieza un documento. `script` permite ejecutar sus scripts; sin el, la pagina se
-    /// comporta como con JavaScript desactivado.
-    pub fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>) {
+    /// Retira el documento actual (cancela lo suyo y le avisa con `beforeunload`, `pagehide` y
+    /// `unload`). El anfitrion debe llamarlo mientras aun habla en nombre de ese documento: lo
+    /// que hagan sus oyentes es suyo, no del siguiente.
+    pub fn unload_document(&mut self, host: &mut dyn Host) {
         if let Some(mut old) = self.doc.take() {
             old.cancel_all(host);
             old.media_close(host);
             old.unload(host);
         }
+    }
+
+    /// Empieza un documento. `script` permite ejecutar sus scripts; sin el, la pagina se
+    /// comporta como con JavaScript desactivado.
+    pub fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>) {
+        self.unload_document(host);
         host.set_cursor(Cursor::Arrow);
         let mut d = Doc::new(self.env.clone(), head, script, None, self.ahead, self.frame.clone());
         d.visited = self.visited.clone();

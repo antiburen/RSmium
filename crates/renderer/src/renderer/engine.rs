@@ -221,6 +221,9 @@ pub struct FrameContext {
 #[allow(unused_variables)]
 pub trait PageEngine {
     /// Empieza un documento. Le seguiran `document_data` y `document_end`.
+    /// Retira el documento actual antes de empezar otro: se llama con `host` aun en nombre del
+    /// documento que se va.
+    fn unload_document(&mut self, host: &mut dyn EngineHost) {}
     fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool);
     fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8]);
     fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>);
