@@ -590,6 +590,7 @@ impl Process {
             | T::NetEnd { page, .. }
             | T::Input { page, .. }
             | T::Resize { page, .. }
+            | T::Screen { page, .. }
             | T::Visibility { page, .. }
             | T::Find { page, .. }
             | T::StopFind { page, .. }
@@ -635,6 +636,11 @@ impl Process {
             T::Input { event, .. } => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
                 e.resize(h, width, height, scale);
+                h.dirty = true;
+            }
+            T::Screen { screen, avail, window, .. } => {
+                let r = |r: Rect| rsm_webapi::Rect { x: f64::from(r.x), y: f64::from(r.y), width: f64::from(r.width), height: f64::from(r.height) };
+                e.set_screen(h, rsm_webapi::ScreenInfo { screen: r(screen), avail: r(avail), window: r(window) });
                 h.dirty = true;
             }
             T::Visibility { visible, .. } => {

@@ -1049,6 +1049,9 @@ impl PageEngine for Engine {
     fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32) {
         self.page.set_zoom(&mut Bridge(host), zoom);
     }
+    fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {
+        self.page.set_screen(&mut Bridge(host), screen);
+    }
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {
         self.page.set_visible(&mut Bridge(host), visible);
     }

@@ -1544,6 +1544,27 @@ impl Window {
         self.st.dark.get()
     }
 
+    /// Rectangulo visible de la ventana en pantalla: sin los bordes invisibles de redimension que
+    /// incluye [`Window::outer_rect`] (lo que la composicion pinta de verdad).
+    pub fn frame_rect(&self) -> Rect {
+        const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+        if let Some(d) = self.st.lp.gui.dwm {
+            let mut r = RECT::default();
+            // SAFETY: ventana valida; `r` es un RECT escribible del tamano que se indica.
+            let hr = unsafe { (d.DwmGetWindowAttribute)(self.hwnd(), DWMWA_EXTENDED_FRAME_BOUNDS, (&mut r as *mut RECT).cast(), size_of::<RECT>() as u32) };
+            if hr >= 0 && r.right > r.left && r.bottom > r.top {
+                return Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
+            }
+        }
+        self.outer_rect()
+    }
+
+    /// Monitor de la ventana entero, en pantalla.
+    pub fn monitor_rect(&self) -> Rect {
+        let (monitor, _, _) = monitor_info(self.u(), self.hwnd());
+        monitor
+    }
+
     /// Area de trabajo del monitor de la ventana (sin barra de tareas), en pantalla.
     pub fn monitor_work_area(&self) -> Rect {
         let (_, work, _) = monitor_info(self.u(), self.hwnd());

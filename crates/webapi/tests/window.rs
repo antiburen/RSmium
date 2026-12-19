@@ -225,3 +225,24 @@ fn intl_coherente_con_navigator() {
         assert_eq!(common::js(&mut w, "new Intl.DateTimeFormat().resolvedOptions().timeZone"), "UTC");
     }
 }
+
+/// Con la pantalla y la ventana del navegador, `screen`, `outerWidth`, `screenX` y
+/// `device-width` dicen lo mismo, en px CSS (fisicos entre `devicePixelRatio`), como Chrome. Antes
+/// la ventana tenia el tamano del viewport (`outerHeight == innerHeight`) y la pantalla era el
+/// viewport redondeado.
+#[test]
+fn pantalla_y_ventana_reales() {
+    let (mut w, sh) = window();
+    let r = |x, y, width, height| Rect { x, y, width, height };
+    sh.viewport.set(Some(Viewport { width: 1280.0, height: 640.0, scroll_x: 0.0, scroll_y: 0.0, device_pixel_ratio: 1.5 }));
+    sh.screen.set(Some(ScreenInfo { screen: r(0.0, 0.0, 2880.0, 1620.0), avail: r(0.0, 0.0, 2880.0, 1548.0), window: r(150.0, 75.0, 1950.0, 1200.0) }));
+    check(
+        &mut w,
+        r#"
+        eq(screen.width, 1920); eq(screen.height, 1080); eq(screen.availWidth, 1920); eq(screen.availHeight, 1032);
+        eq(screen.availLeft, 0); eq(screen.availTop, 0); eq(screen.orientation.type, 'landscape-primary');
+        eq(outerWidth, 1300); eq(outerHeight, 800); eq(screenX, 100); eq(screenY, 50); eq(screenLeft, 100); eq(screenTop, 50);
+        eq(innerWidth, 1280); eq(innerHeight, 640); eq(outerHeight > innerHeight, true);
+        "#,
+    );
+}

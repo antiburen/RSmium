@@ -1,8 +1,9 @@
 //! `Window` y sus objetos: `location`, `history`, `navigator`, `screen`,
 //! `matchMedia`, `performance`, `console`, dialogos, `btoa`/`atob` y `crypto`.
 //!
-//! Antihuellas: `navigator` y `screen` dan valores genericos y redondeados; no
-//! se enumeran plugins, fuentes ni hardware real.
+//! Antihuellas: `navigator` da valores genericos; no se enumeran plugins, fuentes ni hardware
+//! real. `screen` y la ventana (`outerWidth`, `screenX`...) son los reales que da el integrador,
+//! como en Chrome, para que no contradigan al viewport; sin ellos, los del viewport.
 
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
@@ -612,11 +613,35 @@ fn entry_get(k: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostRe
     move |cx, rt, call| cx.slot_get(rt, call.this, k)
 }
 
-fn screen_size(cx: &Cx) -> (f64, f64) {
-    // Pantalla generica: el viewport redondeado hacia arriba a multiplos de 100.
+/// Pantalla, area de trabajo y ventana en px CSS (pixeles fisicos entre `devicePixelRatio`, como
+/// Chrome). Sin datos del integrador: una pantalla del viewport redondeado hacia arriba a
+/// multiplos de 100 y una ventana del tamano del viewport.
+struct Geometry {
+    screen: crate::host::Rect,
+    avail: crate::host::Rect,
+    window: crate::host::Rect,
+}
+
+fn geometry(cx: &Cx) -> Geometry {
+    use crate::host::Rect;
     let vp = cx.host().viewport();
-    let r = |v: f64| ((v.max(1.0) / 100.0).ceil() * 100.0).min(7680.0);
-    (r(vp.width), r(vp.height))
+    let info = cx.host().screen_info();
+    let dpr = if vp.device_pixel_ratio.is_finite() && vp.device_pixel_ratio > 0.0 { vp.device_pixel_ratio } else { 1.0 };
+    let css =
+        |r: Rect| Rect { x: (r.x / dpr).round(), y: (r.y / dpr).round(), width: (r.width / dpr).round().max(0.0), height: (r.height / dpr).round().max(0.0) };
+    match info {
+        Some(s) => Geometry { screen: css(s.screen), avail: css(s.avail), window: css(s.window) },
+        None => {
+            let r = |v: f64| ((v.max(1.0) / 100.0).ceil() * 100.0).min(7680.0);
+            let screen = Rect { x: 0.0, y: 0.0, width: r(vp.width), height: r(vp.height) };
+            Geometry { screen, avail: screen, window: Rect { x: 0.0, y: 0.0, width: vp.width.floor(), height: vp.height.floor() } }
+        }
+    }
+}
+
+fn screen_size(cx: &Cx) -> (f64, f64) {
+    let s = geometry(cx).screen;
+    (s.width, s.height)
 }
 pub(crate) fn rounded_dpr(v: f64) -> f64 {
     const STEPS: &[f64] = &[1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
@@ -739,10 +764,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     Cls::new(cx, "Screen")
         .getter("width", |cx, _, _| num(screen_size(cx).0))
         .getter("height", |cx, _, _| num(screen_size(cx).1))
-        .getter("availWidth", |cx, _, _| num(screen_size(cx).0))
-        .getter("availHeight", |cx, _, _| num(screen_size(cx).1))
-        .getter("availLeft", |_, _, _| num(0.0))
-        .getter("availTop", |_, _, _| num(0.0))
+        .getter("availWidth", |cx, _, _| num(geometry(cx).avail.width))
+        .getter("availHeight", |cx, _, _| num(geometry(cx).avail.height))
+        .getter("availLeft", |cx, _, _| num(geometry(cx).avail.x))
+        .getter("availTop", |cx, _, _| num(geometry(cx).avail.y))
         .getter("colorDepth", |_, _, _| num(24.0))
         .getter("pixelDepth", |_, _, _| num(24.0))
         .getter("orientation", win_obj("ScreenOrientation", "screenOrientation"))
@@ -1151,13 +1176,13 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         })
         .getter("innerWidth", |cx, _, _| num(cx.host().viewport().width.floor()))
         .getter("innerHeight", |cx, _, _| num(cx.host().viewport().height.floor()))
-        .getter("outerWidth", |cx, _, _| num(cx.host().viewport().width.floor()))
-        .getter("outerHeight", |cx, _, _| num(cx.host().viewport().height.floor()))
+        .getter("outerWidth", |cx, _, _| num(geometry(cx).window.width))
+        .getter("outerHeight", |cx, _, _| num(geometry(cx).window.height))
         .getter("devicePixelRatio", |cx, _, _| num(rounded_dpr(cx.host().viewport().device_pixel_ratio)))
-        .getter("screenX", |_, _, _| num(0.0))
-        .getter("screenY", |_, _, _| num(0.0))
-        .getter("screenLeft", |_, _, _| num(0.0))
-        .getter("screenTop", |_, _, _| num(0.0))
+        .getter("screenX", |cx, _, _| num(geometry(cx).window.x))
+        .getter("screenY", |cx, _, _| num(geometry(cx).window.y))
+        .getter("screenLeft", |cx, _, _| num(geometry(cx).window.x))
+        .getter("screenTop", |cx, _, _| num(geometry(cx).window.y))
         .getter("scrollX", |cx, _, _| num(cx.host().viewport().scroll_x))
         .getter("scrollY", |cx, _, _| num(cx.host().viewport().scroll_y))
         .getter("pageXOffset", |cx, _, _| num(cx.host().viewport().scroll_x))
