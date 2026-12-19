@@ -442,9 +442,37 @@ fn preloaded_script_redirected_to_a_blocked_origin_does_not_run() {
     // El adelantado salio con su lista (del `<meta>`).
     let lists: Vec<_> = t.host.requests.iter().filter(|r| r.1.url == "https://ok.test/b.js").map(|r| t.host.csp_src.get(&r.0).cloned()).collect();
     assert!(!lists.is_empty() && lists.iter().all(|l| l.as_ref().is_some_and(|l| l.iter().any(|x| x.iter().any(|s| s == "https://ok.test")))), "{lists:?}");
+    // Una sola peticion: el elemento adopto la precarga, que el navegador corto con sus listas (la
+    // respuesta es opaca: la ventana no ve la URL final).
+    assert_eq!(lists.len(), 1, "{lists:?}");
     let logs = t.logs();
     assert!(logs.contains(&"a") && !logs.contains(&"malo"), "{logs:?}");
     assert!(logs.contains(&"csp script-src-elem https://evil.test") && logs.contains(&"error b"), "{logs:?}");
+}
+
+/// Con `script-src 'nonce-n' https://ok.test`, la precarga de un script sin nonce sale sin
+/// listas (no se sabe su nonce). El elemento no la adopta: no salio con las listas que el
+/// llevaria, asi que se pide de nuevo con ellas y el navegador corta la redireccion a evil.test.
+/// (La respuesta es opaca: la URL final no se ve en la ventana.)
+#[test]
+fn preload_without_the_elements_lists_is_not_adopted() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "script-src 'nonce-n' https://ok.test".into())];
+    t.resource("https://example.test/dir/a.js", "text/javascript", "console.log('a')");
+    t.resource("https://evil.test/x.js", "text/javascript", "console.log('malo')");
+    t.host.redirects.insert("https://ok.test/redir".into(), "https://evil.test/x.js".into());
+    t.load(
+        "<!DOCTYPE html><script nonce=n>addEventListener('securitypolicyviolation', e => console.log('csp ' + e.violatedDirective + ' ' + e.blockedURI));\
+         document.addEventListener('error', e => console.log('error'), true)</script>\
+         <script nonce=n src=a.js></script><script src=https://ok.test/redir></script>",
+    );
+    let asked: Vec<_> = t.host.requests.iter().filter(|r| r.1.url == "https://ok.test/redir").map(|r| t.host.csp_src.get(&r.0).cloned()).collect();
+    // La precarga (sin listas) y la peticion del elemento (con las suyas).
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked.iter().any(|l| l.as_ref().is_some_and(|l| l.iter().any(|x| x.iter().any(|s| s == "https://ok.test")))), "{asked:?}");
+    let logs = t.logs();
+    assert!(logs.contains(&"a") && !logs.contains(&"malo"), "{logs:?}");
+    assert!(logs.contains(&"csp script-src-elem https://evil.test") && logs.contains(&"error"), "{logs:?}");
 }
 
 #[test]

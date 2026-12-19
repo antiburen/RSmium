@@ -176,6 +176,8 @@ pub(crate) struct Doc {
 /// Peticion adelantada y lo que ha llegado de ella.
 struct Preload {
     req: FetchRequest,
+    /// Las listas de la CSP con las que salio (ver [`Doc::adopt`]).
+    lists: Vec<Vec<String>>,
     id: RequestId,
     head: Option<ResponseHead>,
     body: Vec<u8>,
@@ -1379,8 +1381,8 @@ impl Doc {
             // redirecciones; de las politicas con nonce o `'strict-dynamic'`, nada (no se sabe su
             // nonce: la ventana comprueba la URL final antes de ejecutarlo).
             let lists = if dest == Destination::Script { self.preload_script_lists() } else { Vec::new() };
-            let id = if lists.is_empty() { host.fetch(req.clone()) } else { host.fetch_csp(req.clone(), lists) };
-            self.preloads.push(Preload { req, id, head: None, body: Vec::new(), done: None });
+            let id = if lists.is_empty() { host.fetch(req.clone()) } else { host.fetch_csp(req.clone(), lists.clone()) };
+            self.preloads.push(Preload { req, lists, id, head: None, body: Vec::new(), done: None });
         }
     }
 
@@ -1414,9 +1416,14 @@ impl Doc {
     }
 
     /// Lo adelantado para `req`, si lo hay: pasa a ser la peticion de `what`.
-    fn adopt(&mut self, host: &mut dyn Host, req: &FetchRequest, what: Fetch) -> Result<(), Fetch> {
-        let same = |p: &FetchRequest| {
-            p.url == req.url
+    /// Reclama lo que se adelanto con la misma peticion. Solo si salio con las mismas listas de la
+    /// CSP que llevaria `req` (`lists`): una precarga sin ellas (no sabia el nonce del elemento)
+    /// pudo seguir redirecciones que el elemento no podria; entonces se pide de nuevo.
+    fn adopt(&mut self, host: &mut dyn Host, req: &FetchRequest, lists: &[Vec<String>], what: Fetch) -> Result<(), Fetch> {
+        let same = |p: &Preload| {
+            let (l, p) = (&p.lists, &p.req);
+            l.as_slice() == lists
+                && p.url == req.url
                 && p.destination == req.destination
                 && p.mode == req.mode
                 && p.credentials == req.credentials
@@ -1424,7 +1431,7 @@ impl Doc {
                 && req.body.is_none()
                 && req.headers.is_empty()
         };
-        let Some(i) = self.preloads.iter().position(|p| same(&p.req)) else { return Err(what) };
+        let Some(i) = self.preloads.iter().position(same) else { return Err(what) };
         let p = self.preloads.swap_remove(i);
         self.fetches.insert(p.id, what);
         if let Some(h) = &p.head {
@@ -1472,7 +1479,7 @@ impl Doc {
         if self.asked.len() < 4096 {
             self.asked.insert(req.url.as_str().into());
         }
-        let what = match self.adopt(host, &req, what) {
+        let what = match self.adopt(host, &req, csp.as_deref().unwrap_or(&[]), what) {
             Ok(()) => return,
             Err(what) => what,
         };

@@ -483,11 +483,26 @@ impl Test {
             }
             let to = self.host.redirects.get(&req.url).cloned();
             let url = to.clone().unwrap_or_else(|| req.url.clone());
+            // Como el navegador: una redireccion se comprueba con las listas de la CSP de la
+            // peticion antes de seguirla; negada, `fetch_blocked` con el origen y fallo.
+            if let (Some(t), Some(lists)) = (&to, self.host.csp_src.get(&id))
+                && let (Ok(t), Ok(doc)) = (rsm_url::Url::parse(t), rsm_url::Url::parse(&self.host.doc_url))
+                && !rsm_webapi::csp_redirect_allowed(lists, &t, &doc)
+            {
+                self.page.fetch_blocked(&mut self.host, id, &t.origin().serialize());
+                self.page.fetch_end(&mut self.host, id, false);
+                continue;
+            }
             match self.host.resources.get(&url).cloned().or_else(|| self.host.disk_resource(&url)) {
                 Some((ct, body)) => {
                     let mut h = head(&url, &ct);
                     h.redirected = to.is_some();
                     h.opaque = req.mode == RequestMode::NoCors && origin_of(&req.url) != origin_of(&self.host.doc_url);
+                    // Como el navegador: una respuesta opaca no deja ver su URL ni si se redirigio.
+                    if h.opaque {
+                        h.url.clear();
+                        h.redirected = false;
+                    }
                     self.page.fetch_response(&mut self.host, id, &h);
                     for c in body.chunks(1000) {
                         self.page.fetch_data(&mut self.host, id, c);
