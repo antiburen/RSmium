@@ -181,7 +181,7 @@ pub struct Shared {
     /// Agente de usuario de la red si se pidio uno con `--ua` (si no, el de `rsm_net`).
     pub user_agent: Option<String>,
     /// `Sec-CH-UA` si se pidieron Client Hints con `--client-hints`.
-    pub client_hints: Option<String>,
+    pub client_hints: Option<rsm_net::ClientHints>,
     pub started: Instant,
     pub first_paint: Option<Duration>,
     pub waker: Waker,
@@ -238,14 +238,14 @@ pub struct App {
     pub exiting: bool,
 }
 
-fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, client_hints: Option<&str>) -> NetContext {
+fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, client_hints: Option<&rsm_net::ClientHints>) -> NetContext {
     let languages = rsm_sys::system::preferred_languages().unwrap_or_default();
     let cfg = Config {
         incognito,
         profile_dir: if incognito { None } else { profile.net_dir() },
         accept_language: crate::locale::accept_language(&languages),
         user_agent: user_agent.map_or_else(rsm_net::default_user_agent, str::to_string),
-        client_hints: client_hints.map(str::to_string),
+        client_hints: client_hints.cloned(),
         ..Config::default()
     };
     let client = Client::new(cfg.clone()).unwrap_or_else(|_| Client::new(Config { profile_dir: None, incognito: true, ..cfg }).expect("cliente en memoria"));
@@ -296,8 +296,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         None => Profile::memory(),
     };
     let user_agent = opts.user_agent.map(crate::identity::UaVariant::user_agent);
-    let client_hints = opts.client_hints.map(crate::identity::ClientHints::header);
-    let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_deref());
+    let client_hints = opts.client_hints.map(crate::identity::net_client_hints);
+    let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_ref());
     crate::host::storage_access::load(&profile.settings.permissions, normal.client.cookies());
     let cfg = HostConfig {
         log_console: opts.log_console,
@@ -645,7 +645,7 @@ impl App {
 
     fn create_window(&mut self, el: &EventLoop, incognito: bool) -> Option<usize> {
         if incognito && self.s.incog.is_none() {
-            self.s.incog = Some(net_context(&self.s.profile, true, self.s.user_agent.as_deref(), self.s.client_hints.as_deref()));
+            self.s.incog = Some(net_context(&self.s.profile, true, self.s.user_agent.as_deref(), self.s.client_hints.as_ref()));
         }
         let dark = self.s.dark();
         let (dw, dh) = self.s.window_size.unwrap_or((1200, 800));

@@ -188,6 +188,6 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::extras::register(cx, rt, &mut reg)?;
     crate::frames::register(cx, rt, &mut reg)?;
     crate::animation::register(cx, rt, &mut reg)?;
-    crate::window_api::run_realm_prelude(cx, rt)?;
+    crate::window_api::finish_realm(cx, rt)?;
     Ok(Classes { keeper, by_name: reg.by_name, tags })
 }

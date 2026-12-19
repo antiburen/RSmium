@@ -141,7 +141,7 @@ clear: ClearFilter.until: i64
 clear: struct ClearFilter
 client: Config.accept_language: String
 client: Config.block_third_party_cookies: bool
-client: Config.client_hints: Option<String>
+client: Config.client_hints: Option<crate::ClientHints>
 client: Config.connect_timeout: Duration
 client: Config.disk_cache_bytes: u64
 client: Config.dns_timeout: Duration
@@ -165,6 +165,11 @@ client: Proxy.port: u16
 client: struct Client
 client: struct Config
 client: struct Proxy
+client_hints: ClientHints.brands: String
+client_hints: ClientHints.full_version: String
+client_hints: ClientHints.full_version_list: String
+client_hints: ClientHints.platform_version: String
+client_hints: struct ClientHints
 connect: fn address_space(ip: IpAddr) -> AddressSpace
 cookies: Cookie.creation: i64
 cookies: Cookie.domain: String
@@ -413,6 +418,7 @@ time: fn parse_cookie_date(s: &str) -> Option<i64>
 time: fn parse_http_date(s: &str) -> Option<i64>
 use clear::ClearFilter
 use client::{Client, Config, Proxy}
+use client_hints::ClientHints
 use connect::address_space
 use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
 use headers::Headers

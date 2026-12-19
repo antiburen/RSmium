@@ -71,6 +71,11 @@ Window:: fn worker_threads(&self) -> usize
 Window:: fn wrapper_count(&self) -> usize
 Window:: fn ws_notice(&mut self, id: crate::WsId, notice: crate::WsNotice)
 impl Window
+uadata: UaData.brands: Vec<(String, String, String)>
+uadata: UaData.full_version: String
+uadata: UaData.platform_version: String
+uadata: fn set_ua_data(d: UaData) -> bool
+uadata: struct UaData
 use canvas::{MAX_CANVAS_BYTES, MAX_CANVAS_SIDE}
 use canvas_api::*
 use canvas_path::MAX_PATH_POINTS
@@ -88,8 +93,9 @@ use message::{MAX_MESSAGE_PORTS, validate as validate_message}
 use rsm_webapi_core::limits
 use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
 use scripts::ScriptOutcome
+use uadata::{UaData, set_ua_data}
 use window::Window
-use window_api::{ HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, set_realm_prelude, user_agent }
+use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, user_agent}
 use worker::PageBudget
 use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
 window: struct Window

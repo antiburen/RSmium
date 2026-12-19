@@ -2,7 +2,7 @@
 ClientHints:: fn brands(self) -> Vec<(String, String, String)>
 ClientHints:: fn header(self) -> String
 ClientHints:: fn parse(s: &str) -> Option<ClientHints>
-ClientHints:: fn prelude(self) -> String
+ClientHints:: fn ua_data(self, platform_version: &str) -> rsm_webapi::UaData
 FetchRequest:: fn get(url: &str, destination: Destination) -> FetchRequest
 FontReplies:: fn deliver(&self, file: u32, shared: Option<(u64, u64)>)
 GlLink:: fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
@@ -17,6 +17,7 @@ identity: const ENV_USER_AGENT: &str
 identity: const ENV_WINDOW_CHROME: &str
 identity: enum ClientHints
 identity: fn apply_in_renderer()
+identity: fn platform_version() -> &'static str
 impl ClientHints
 impl Compositor
 impl FetchRequest

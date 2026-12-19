@@ -68,36 +68,20 @@ impl ClientHints {
         self.brands().iter().map(|(b, v, _)| format!("\"{b}\";v=\"{v}\"")).collect::<Vec<_>>().join(", ")
     }
 
-    /// Preludio que instala `navigator.userAgentData` en cada realm del renderer.
-    ///
-    /// Datos de alta entropia reducidos y genericos, como la reduccion del agente de usuario de
-    /// Chrome: version completa `<mayor>.0.0.0`, `platformVersion` fija `10.0.0` (lo mismo que ya
-    /// dice `Windows NT 10.0` del agente: no distingue Windows 10 de 11), `x86` de 64 bits (lo que
-    /// dice `Win64; x64`), sin modelo y sin WoW64.
-    pub fn prelude(self) -> String {
-        let brands: Vec<String> = self.brands().iter().map(|(b, v, f)| format!("[{},{},{}]", js_str(b), js_str(v), js_str(f))).collect();
-        format!(
-            "({})({{brands:[{}],platform:'Windows',platformVersion:'10.0.0',architecture:'x86',bitness:'64',uaFullVersion:'{}.0.0.0'}});",
-            include_str!("uadata.js").trim_end(),
-            brands.join(","),
-            rsm_url::ua::CHROME_MAJOR
-        )
+    /// Datos de `navigator.userAgentData`: estas marcas, la version completa reducida de Chrome
+    /// (`<mayor>.0.0.0`) y la `platformVersion` de este Windows.
+    pub fn ua_data(self, platform_version: &str) -> rsm_webapi::UaData {
+        rsm_webapi::UaData {
+            brands: self.brands(),
+            platform_version: platform_version.to_string(),
+            full_version: format!("{}.0.0.0", rsm_url::ua::CHROME_MAJOR),
+        }
     }
 }
 
-fn js_str(s: &str) -> String {
-    let mut o = String::from("'");
-    for c in s.chars() {
-        match c {
-            '\'' | '\\' => {
-                o.push('\\');
-                o.push(c);
-            }
-            _ => o.push(c),
-        }
-    }
-    o.push('\'');
-    o
+/// `platformVersion` de este equipo (ver [`rsm_url::ua::windows_platform_version`]).
+pub fn platform_version() -> &'static str {
+    rsm_sys::system::windows_version().map_or("0.0.0", |(major, _, build)| rsm_url::ua::windows_platform_version(major, build))
 }
 
 /// En el renderer, al arrancar: aplica lo que el navegador puso en el entorno.
@@ -110,6 +94,6 @@ pub fn apply_in_renderer() {
     };
     rsm_webapi::set_identity(ua.as_deref(), chrome);
     if let Some(h) = std::env::var(ENV_CLIENT_HINTS).ok().as_deref().and_then(ClientHints::parse) {
-        rsm_webapi::set_realm_prelude(h.prelude());
+        rsm_webapi::set_ua_data(h.ua_data(platform_version()));
     }
 }
