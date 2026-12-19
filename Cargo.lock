@@ -126,6 +126,7 @@ dependencies = [
 name = "rsm-host"
 version = "0.1.0"
 dependencies = [
+ "rsm-encoding",
  "rsm-gfx",
  "rsm-gpuproc",
  "rsm-idb",

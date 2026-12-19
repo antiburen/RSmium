@@ -1002,8 +1002,10 @@ fn hostile_requests_are_mediated() {
     assert!(!clip, "el portapapeles solo se escribe tras una orden del navegador");
     // file: rechazado sin respuesta.
     assert!(joined.contains("fin 1 Some(Rejected)"), "{joined}");
-    // Otro origen sin CORS: respuesta opaca, sin cabeceras y sin el cuerpo HTML.
-    assert!(joined.contains("respuesta 2 estado 0 tipo text/html cabeceras 0"), "{joined}");
+    // Otro origen sin CORS: respuesta opaca, sin cabeceras, sin el cuerpo HTML y sin decir que es
+    // HTML (solo su clase).
+    assert!(joined.contains("respuesta 2 estado 0 tipo application/octet-stream cabeceras 0"), "{joined}");
+    assert!(!joined.contains("text/html"), "{joined}");
     assert!(!joined.contains("SECRETO"), "{joined}");
     // Texto de otro origen: opaco pero entregable (como una imagen).
     assert!(joined.contains("datos 3 dato publico"), "{joined}");

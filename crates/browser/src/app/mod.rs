@@ -1512,17 +1512,19 @@ impl App {
                 win.damage(rsm_gfx::Rect::new(c.x, c.bottom() - 30.0, c.w, 30.0));
             }
             PageEvent::Navigate { nav, .. } => {
+                // Solo GET y POST con los tipos de un formulario: el renderer no elige otra cosa.
+                let Some((method, ct, body)) = crate::host::broker::form_navigation(&nav.method, nav.content_type.as_deref(), nav.body.clone()) else {
+                    return;
+                };
                 let mut r = Request::navigate(nav.url.clone());
                 r.initiator = Some(nav.initiator.clone());
                 r.referrer = Some(nav.referrer.clone());
                 r.user_activated = nav.user_gesture;
-                if let Some(m) = rsm_net::Method::parse(&nav.method) {
-                    r.method = m;
-                }
-                if let Some(b) = nav.body.clone() {
+                r.method = method;
+                if let Some(b) = body {
                     r.body = rsm_net::Body::from(b);
                 }
-                if let Some(ct) = &nav.content_type {
+                if let Some(ct) = &ct {
                     r.headers.set("content-type", ct);
                 }
                 use rsm_protocol::Disposition as D;

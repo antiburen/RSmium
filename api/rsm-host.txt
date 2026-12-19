@@ -236,7 +236,9 @@ host::broker: fn csp_redirect_check(lists: Vec<Vec<String>>, own: Url, blocked: 
 host::broker: fn destination(d: p::Destination) -> Destination
 host::broker: fn error_code(e: &NetError) -> p::NetErrorCode
 host::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool)
+host::broker: fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)>
 host::broker: fn mime_essence(content_type: &str) -> String
+host::broker: fn opaque_content_class(content_type: &str) -> String
 host::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>)
 host::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 host::broker: struct DocContext
