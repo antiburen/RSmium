@@ -188,6 +188,8 @@ pub struct PageNavigation {
     pub disposition: Disposition,
     pub user_gesture: bool,
     pub replace: bool,
+    /// Envio de un formulario: `form-action` de sus cabeceras en cada redireccion.
+    pub form_check: Option<rsm_net::RedirectCheck>,
 }
 
 /// Eventos hacia la interfaz.
@@ -1472,8 +1474,8 @@ impl Processes {
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             // Los marcos aun no tienen pantalla completa: su video ocupa el marco.
             B::Fullscreen { .. } if framed => return,
-            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, .. } => {
-                return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, user_gesture, replace, out);
+            B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, .. } => {
+                return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, (user_gesture, replace, form), out);
             }
             B::AutofillFocus { doc, field, .. } => return self.on_autofill_focus(page, doc, field, out),
             B::FormSubmitted { form, .. } => return self.on_form_submitted(page, form, out),
@@ -1541,7 +1543,7 @@ impl Processes {
                     out.push(PageEvent::HoverLink { page: top, url });
                 }
             }
-            B::Navigate { url, method, body, content_type, disposition, user_gesture, replace, .. } => {
+            B::Navigate { url, method, body, content_type, disposition, user_gesture, replace, form, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 let Ok(url) = Url::parse(&url) else { return };
                 if !matches!(url.scheme(), "http" | "https") {
@@ -1553,11 +1555,12 @@ impl Processes {
                 if !matches!(method.as_str(), "GET" | "POST") {
                     return;
                 }
+                let Ok(check) = crate::csp::form_action(form, &p.tree.csp, &url, ctx) else { return push_console(p, "CSP form-action".into()) };
                 let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
                 if framed {
                     if disposition == Disposition::CurrentTab {
                         // Un marco que navega se navega a si mismo: la pestana no se entera.
-                        return self.navigate_own_frame(page, url, method, body.map(|b| b.0), content_type, gesture);
+                        return self.navigate_own_frame(page, frames::Source::Net { url, method, body: body.map(|b| b.0), content_type, check }, gesture);
                     }
                     if !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS)
                         || !rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::POPUPS_ESCAPE)
@@ -1588,6 +1591,7 @@ impl Processes {
                     disposition,
                     user_gesture: gesture,
                     replace,
+                    form_check: check,
                 };
                 out.push(PageEvent::Navigate { page: top, nav: Box::new(nav) });
             }

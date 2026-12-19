@@ -454,6 +454,7 @@ impl e::Host for Bridge<'_> {
             },
             user_gesture: r.user_gesture,
             replace: r.replace,
+            form: r.form,
         });
     }
     fn context_menu(&mut self, m: e::ContextMenu) {
@@ -664,6 +665,7 @@ impl e::Host for Bridge<'_> {
             disposition: p::Disposition::CurrentTab,
             user_gesture: r.user_gesture,
             replace: r.replace,
+            form: r.form,
         };
         self.0.navigate_frame(window.map(window_ref), name, req);
     }

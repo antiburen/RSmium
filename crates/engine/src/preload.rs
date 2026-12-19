@@ -17,6 +17,9 @@ const MAX_PENDING: usize = 16 << 10;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Found {
     Base(String),
+    /// `<meta http-equiv=Content-Security-Policy>`: rige lo que se adelante despues, como en
+    /// Chrome (aunque el parser aun no haya llegado).
+    Csp(String),
     Sheet {
         href: String,
         media: Option<String>,
@@ -128,6 +131,13 @@ impl Scanner {
             "base" => {
                 if let Some(h) = get("href") {
                     out.push(Found::Base(h));
+                }
+            }
+            "meta" => {
+                if get("http-equiv").is_some_and(|h| h.trim().eq_ignore_ascii_case("content-security-policy"))
+                    && let Some(c) = get("content")
+                {
+                    out.push(Found::Csp(c));
                 }
             }
             "link" => {

@@ -157,6 +157,9 @@ wire_enum! {
         Navigate = 8 {
             page: PageId, doc: DocumentId, url: String, method: String, body: Option<Bytes>,
             content_type: Option<String>, disposition: Disposition, user_gesture: bool, replace: bool,
+            /// Envio de un formulario (lo rige `form-action`). Un renderer comprometido puede
+            /// callarlo: es una segunda barrera; la primera la pone el renderer.
+            form: bool,
         },
         Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String },
         ContextMenu = 10 { page: PageId, doc: DocumentId, info: ContextMenuInfo },
@@ -209,10 +212,11 @@ wire_enum! {
         /// navegador los sustituye por los que valen en el destino.
         PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> },
         /// Navegacion de otra ventana: `window` (por referencia) o, si falta, la que se llame
-        /// `name` (`_parent`, `_top` o el nombre de un marco).
+        /// `name` (`_parent`, `_top` o el nombre de un marco). `form`: es el envio de un
+        /// formulario, y el navegador aplica `form-action` (ver `Navigate`).
         NavigateFrame = 64 {
             page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String,
-            body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool,
+            body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool,
         },
         /// Mensaje para un puerto que este documento entrego a otra ventana (o cuyo par recibio).
         PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },

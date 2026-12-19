@@ -424,6 +424,8 @@ pub struct NavigationRequest {
     pub user_gesture: bool,
     /// Reemplazar la entrada actual del historial.
     pub replace: bool,
+    /// Envio de un formulario (`form-action`).
+    pub form: bool,
 }
 /// El integrador. Lo implementa `rsm-engine`; en las pruebas, un `Host` de mentira.
 ///

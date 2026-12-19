@@ -817,7 +817,16 @@ impl Doc {
         self.go(
             host,
             target,
-            NavigationRequest { url: url.into_string(), method: "GET", body: None, content_type: None, disposition, user_gesture: true, replace: false },
+            NavigationRequest {
+                url: url.into_string(),
+                method: "GET",
+                body: None,
+                content_type: None,
+                disposition,
+                user_gesture: true,
+                replace: false,
+                form: false,
+            },
         );
     }
 
@@ -886,6 +895,10 @@ impl Doc {
         if self.frame.as_ref().is_some_and(|f| f.forms_blocked) {
             return host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
         }
+        // CSP `form-action` (sin respaldo de `default-src`), tambien sin JS: negada, no se envia.
+        if Url::parse(&s.url).is_ok_and(|u| !self.csp_allows(host, "form-action", crate::page::FORM_ACTION, &u)) {
+            return;
+        }
         self.report_submission(host, form);
         let target = s.target.clone().or(self.default_target.clone());
         let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
@@ -897,6 +910,7 @@ impl Doc {
             disposition: if blank { Disposition::ForegroundTab } else { Disposition::CurrentTab },
             user_gesture: true,
             replace: false,
+            form: true,
         };
         self.go(host, target.as_deref(), req);
     }

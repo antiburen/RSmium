@@ -147,6 +147,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             disposition: Disposition::NewBackgroundTab,
             user_gesture: true,
             replace: false,
+            form: true,
         },
         ToBrowser::Dialog { page: 1, doc: 2, dialog: 1, kind: DialogKind::Prompt, message: "?".into(), default_text: "x".into() },
         ToBrowser::ContextMenu {
@@ -235,6 +236,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             content_type: None,
             user_gesture: true,
             replace: false,
+            form: true,
         },
         ToBrowser::WsOpen { page: 1, doc: 2, socket: 3, url: "wss://a.example/s".into(), protocols: vec!["a".into(), "b".into()] },
         ToBrowser::WsSend { page: 1, doc: 2, socket: 3, binary: false, data: Bytes(b"hola".to_vec()) },
@@ -307,6 +309,7 @@ fn semantic_validation() {
             disposition: Disposition::CurrentTab,
             user_gesture: false,
             replace: false,
+            form: false,
         },
     ];
     for m in bad {

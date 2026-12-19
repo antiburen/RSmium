@@ -303,3 +303,32 @@ fn redirected_module_to_a_blocked_origin_fails() {
     let log = js(&mut w, "log.join('|') + '|' + (globalThis.malo === undefined)");
     assert!(log.contains("fallo") && log.contains("csp:script-src-elem:script-src-elem:https://evil.test") && log.ends_with("|true"), "{log}");
 }
+
+/// `form-action` y `base-uri` en la ventana: un envio negado no navega (y se avisa); un `<base>`
+/// negado no cambia `document.baseURI`.
+#[test]
+fn form_action_and_base_uri() {
+    let (mut w, sh) = page("form-action 'self'; base-uri 'self'; script-src 'unsafe-inline' 'unsafe-eval'");
+    js(
+        &mut w,
+        r#"
+        const f = document.createElement('form');
+        f.action = 'https://evil.test/robar';
+        document.body.append(f);
+        f.submit();
+        const g = document.createElement('form');
+        g.action = '/ok';
+        document.body.append(g);
+        g.submit();
+        const b = document.createElement('base');
+        b.href = 'https://evil.test/';
+        document.head.append(b);
+        log.push(document.baseURI);
+        "#,
+    );
+    w.run_tasks(10);
+    let navs: Vec<(String, bool)> = sh.navigations.borrow().iter().map(|n| (n.url.clone(), n.form)).collect();
+    assert_eq!(navs, [("https://example.test/ok".to_string(), true)], "{navs:?}");
+    let log = js(&mut w, "log.join('|')");
+    assert!(log.starts_with("https://example.test/p") && log.contains("csp:form-action:form-action:https://evil.test/robar"), "{log}");
+}

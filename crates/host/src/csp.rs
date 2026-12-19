@@ -132,6 +132,25 @@ pub(crate) fn media(
     Ok(r)
 }
 
+/// `form-action` de las cabeceras de un documento para el envio de un formulario a `url`:
+/// `Err` si lo niega; si no, la comprobacion de sus redirecciones (`None` sin la directiva). Un
+/// renderer comprometido puede no marcar el envio como formulario: es una segunda barrera.
+pub(crate) fn form_action(form: bool, headers: &[String], url: &Url, ctx: &crate::host::broker::DocContext) -> Result<Option<rsm_net::RedirectCheck>, ()> {
+    if !form {
+        return Ok(None);
+    }
+    let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
+    let lists: Vec<Vec<String>> =
+        headers.iter().flat_map(|h| CspPolicy::parse_list(h)).filter_map(|p| p.effective(&["form-action"]).map(<[String]>::to_vec)).collect();
+    if lists.is_empty() {
+        return Ok(None);
+    }
+    if !allowed(&lists, url, &own) {
+        return Err(());
+    }
+    Ok(Some(redirect_check(lists, own, Arc::new(Mutex::new(None)))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

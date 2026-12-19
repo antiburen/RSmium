@@ -189,6 +189,7 @@ pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &
         target: target.to_string(),
         user_gesture,
         replace,
+        form: false,
     });
     Ok(())
 }
