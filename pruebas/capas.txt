@@ -94,7 +94,7 @@ lineas-crate   25000
 lineas-modulo   6000
 
 # Excepciones: `excepcion <crate[/modulo]> <limite> <caduca AAAA-MM-DD> <motivo>`. Al caducar, error.
-excepcion rsm-webapi-core      36500  2027-01-31  temporal: mover Policy de CSP a rsm-webapi-host y volver a 36000 (segunda ronda en docs/DIVISION-DE-CRATES.md)
+excepcion rsm-webapi-core      36000  2027-06-30  segunda ronda de la division de webapi (docs/DIVISION-DE-CRATES.md)
 excepcion rsm-js               40000  2027-06-30  division propuesta en docs/DIVISION-DE-CRATES.md
 excepcion rsm-js/builtins       9500  2027-06-30  partir por familias de builtins al dividir rsm-js
 excepcion rsmium/app            8500  2027-06-30  interfaz y orquestacion; partir con rsmium
