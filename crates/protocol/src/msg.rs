@@ -39,7 +39,7 @@ wire_enum! {
         NetEnd = 11 { page: PageId, request: RequestId, error: Option<NetErrorCode> },
         /// La peticion `request` no siguio una redireccion porque la CSP (`connect-src`) no deja
         /// conectar con su destino. `blocked`: solo el origen de ese destino. Le sigue su `NetEnd`.
-        NetBlocked = 34 { page: PageId, request: RequestId, blocked: String },
+        NetBlocked = 35 { page: PageId, request: RequestId, blocked: String },
         Input = 12 { page: PageId, event: InputEvent },
         Resize = 13 { page: PageId, width: u32, height: u32, scale: f32 },
         Visibility = 14 { page: PageId, visible: bool },
