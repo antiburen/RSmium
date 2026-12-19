@@ -81,6 +81,8 @@ pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
 pub use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed;
 pub use scripts::ScriptOutcome;
 pub use window::Window;
-pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, set_identity, set_realm_prelude, user_agent};
+pub use window_api::{
+    HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, set_realm_prelude, user_agent,
+};
 pub use worker::PageBudget;
 pub use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES};

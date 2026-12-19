@@ -51,8 +51,37 @@ pub fn set_realm_prelude(source: String) {
     let _ = REALM_PRELUDE.set(source);
 }
 pub(crate) fn run_realm_prelude(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    if !crate::page::secure_context(cx) || PHYSICAL_MEMORY_MB.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        // `deviceMemory` es `[SecureContext]`: fuera de ellos (o sin saber la memoria) no existe.
+        let g = rt.global_object();
+        for class in ["Navigator", "WorkerNavigator"] {
+            let ctor = rt.get_property(g, class).map_err(|e| cx.jerr(e))?;
+            if ctor.is_object() {
+                let proto = rt.get_property(ctor, "prototype").map_err(|e| cx.jerr(e))?;
+                if proto.is_object() {
+                    rt.delete_property(proto, "deviceMemory").map_err(|e| cx.jerr(e))?;
+                }
+            }
+        }
+    }
     let src = REALM_PRELUDE.get().filter(|_| crate::page::secure_context(cx));
     src.map_or(Ok(()), |s| rt.eval(s, "rsm:preludio").map(drop).map_err(|e| cx.jerr(e)))
+}
+
+/// Memoria fisica del equipo en MiB; la fija el proceso al arrancar (0: no se sabe).
+static PHYSICAL_MEMORY_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn set_physical_memory_mb(mb: u64) {
+    PHYSICAL_MEMORY_MB.store(mb, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `navigator.deviceMemory` como Chrome (`ApproximatedDeviceMemory`): la potencia de dos de MiB
+/// mas cercana a la memoria real, en GiB y entre 0,25 y 8. Con 16 GiB o mas, 8.
+pub fn approximated_device_memory(physical_mb: u64) -> f64 {
+    let mb = physical_mb.clamp(1, 1 << 40);
+    let power = 63 - mb.leading_zeros();
+    let (lower, upper) = (1u64 << power, 2u64 << power);
+    let near = if mb - lower <= upper - mb { lower } else { upper };
+    (near as f64 / 1024.0).clamp(0.25, 8.0)
 }
 
 /// Agente de usuario que ven las paginas de este proceso.
@@ -676,6 +705,7 @@ pub(crate) fn navigator_common(c: Cls) -> Cls {
         })
         .getter("onLine", |_, _, _| boolean(true))
         .getter("hardwareConcurrency", |_, _, _| num(HARDWARE_CONCURRENCY as f64))
+        .getter("deviceMemory", |_, _, _| num(approximated_device_memory(PHYSICAL_MEMORY_MB.load(std::sync::atomic::Ordering::Relaxed))))
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
