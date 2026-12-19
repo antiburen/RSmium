@@ -76,6 +76,14 @@ areas que el nucleo apenas nombra.
    (4 100), `rsm-webapi-idb` (1 950 con `idb.js`), `rsm-webapi-media` (1 730), `rsm-webapi-crypto` (`subtle`,
    480); `rsm-webapi` queda como fachada (`window.rs` y ganchos, unas 1 300).
 
+**Pendientes de sus areas (ya existian; vistos en la revision de la fase 0, no son de la division):**
+- WebGL: el estado de un objeto de extension (`GlExt`) guarda solo su contexto, no que extension es; los
+  metodos de una extension aceptan como `this` el objeto de otra del mismo contexto.
+- `transplant::movable` solo mira, de las areas, la `TextTrackList` (`TextTracksData`): no ve los nodos que
+  citan `TrackData` (`<track>` y elemento de medios) ni `MsData` (elemento al que esta adjunto).
+- `TextTrackList.length` no comprueba su `this`; el `MediaSource` y el `CryptoKey` de un marco en blanco valen
+  en los metodos de la ventana (mismo `Cx`). Lo fija `crates/webapi/tests/areas.rs`.
+
 **Segunda ronda (planificada, sin ejecutar):** con el mismo patron de ganchos, sacar de `rsm-webapi-core`
 `net` + `websocket` + `eventsource.js` (unas 2 400), `canvas.rs` (2 431; muy enlazado con `worker` y webgl),
 `forms` (2 511) y los workers (`worker`, `modules`, `scripts`, unas 3 600), hasta dejar el nucleo por debajo

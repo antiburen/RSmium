@@ -43,6 +43,10 @@ pub struct Shared {
     pub animations: RefCell<BTreeMap<u64, Option<ScriptAnimation>>>,
     /// Corrientes de IndexedDB enviadas: (contexto, bytes).
     pub idb: RefCell<Vec<(u32, Vec<u8>)>>,
+    /// Error de todos los elementos multimedia (`MediaError`): codigo y mensaje.
+    pub media_error: RefCell<Option<(u8, String)>>,
+    /// `canPlayType` contesta "probably" a todo (para crear `SourceBuffer`).
+    pub can_play: Cell<bool>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -92,6 +96,13 @@ fn gl_format(s: rsm_webgl::gl::formats::Storage) -> GlPixelFormat {
 }
 
 impl Host for TestHost {
+    fn media_state(&mut self, _doc: &Document, _node: NodeId) -> Option<MediaState> {
+        let error = self.0.media_error.borrow().clone()?;
+        Some(MediaState { error: Some(error), ..Default::default() })
+    }
+    fn can_play_type(&mut self, _mime: &str) -> &'static str {
+        if self.0.can_play.get() { "probably" } else { "" }
+    }
     fn webgl_supported(&mut self) -> bool {
         self.0.webgl.get()
     }

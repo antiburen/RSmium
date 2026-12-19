@@ -19,6 +19,11 @@ use std::sync::{Arc, OnceLock};
 /// Registro de clases de un area, en el punto del registro general donde estaba.
 pub(crate) type Register = fn(&Rc<Cx>, &mut Runtime, &mut Reg) -> Res<()>;
 
+/// Tabla de enganches del nucleo hacia las areas.
+///
+/// Contrato de los enganches que reciben un `&ObjData` (`is_media_source`, `cites_node`): se
+/// llaman con `cx.s` prestado, asi que no pueden tocar `cx.s` (ni nada que lo pida prestado) ni
+/// volver a entrar en JavaScript; solo miran el estado que reciben.
 #[derive(Clone, Copy)]
 pub(crate) struct Areas {
     pub media_register: Register,
@@ -50,7 +55,12 @@ static AREAS: OnceLock<Areas> = OnceLock::new();
 
 /// Pone la tabla si aun no esta puesta; si ya lo esta, no cambia nada.
 pub(crate) fn install(a: Areas) {
-    let _ = AREAS.set(a);
+    poner_una_vez(&AREAS, a);
+}
+
+/// La primera tabla que llega se queda; las siguientes se descartan.
+fn poner_una_vez(celda: &OnceLock<Areas>, a: Areas) {
+    let _ = celda.set(a);
 }
 
 /// La tabla. Antes de crear la primera ventana no hay areas: se comportan como si faltaran.
@@ -118,10 +128,12 @@ mod tests {
         fn otra(_: &str) -> bool {
             true
         }
-        install(Areas { webgl_is_global: |_| false, ..SIN_AREAS });
-        let antes = areas().webgl_is_global as usize;
-        install(Areas { webgl_is_global: otra, ..SIN_AREAS });
-        assert_eq!(areas().webgl_is_global as usize, antes, "una segunda tabla no sustituye a la primera");
-        assert_ne!(antes, otra as fn(&str) -> bool as usize);
+        // Una celda propia: la global del proceso no se toca (otras pruebas crean ventanas).
+        let celda = OnceLock::new();
+        poner_una_vez(&celda, Areas { webgl_is_global: |_| false, ..SIN_AREAS });
+        let primera = celda.get().map(|a| a.webgl_is_global as usize);
+        poner_una_vez(&celda, Areas { webgl_is_global: otra, ..SIN_AREAS });
+        assert_eq!(celda.get().map(|a| a.webgl_is_global as usize), primera, "una segunda tabla no sustituye a la primera");
+        assert_ne!(primera, Some(otra as fn(&str) -> bool as usize));
     }
 }
