@@ -622,11 +622,7 @@ impl Process {
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
         let (e, h) = (&mut p.engine, &mut p.ctx);
         match m {
-            T::LoadDocument { doc, response, secure_context, .. } => {
-                h.doc = doc;
-                h.dirty = true;
-                e.load_document(h, doc, &response, secure_context);
-            }
+            T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
             T::NetResponse { request, head, .. } => e.fetch_response(h, request, &head),
@@ -726,5 +722,176 @@ impl Process {
                 let _ = self.comp.send(Msg::WantTick(*id));
             }
         }
+    }
+}
+
+/// Empieza el documento `doc` de una pagina. El anterior se retira antes, aun con su
+/// identidad: lo que pidan sus oyentes de `unload` sale en su nombre (y el navegador, que ya
+/// cambio de documento, lo descarta), nunca en el del nuevo.
+fn start_document(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, response: &rsm_protocol::ResponseHead, secure_context: bool) {
+    e.unload_document(h);
+    h.doc = doc;
+    h.dirty = true;
+    e.load_document(h, doc, response, secure_context);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsm_protocol::{ResponseHead, ResponseKind};
+
+    const PAGE: PageId = 7;
+
+    fn engine() -> (Box<dyn PageEngine>, PageCtx) {
+        let fonts = Arc::new(FontDb::new(Vec::new(), Arc::new(rsm_text::db::DirSource::new(std::path::Path::new("."))), 1 << 20));
+        let e = page::create(EngineInit {
+            page: PAGE,
+            fonts: fonts.clone(),
+            width: 400,
+            height: 300,
+            scale: 1.0,
+            zoom: 1.0,
+            visible: true,
+            scheme: ColorScheme::Light,
+            waker: Arc::new(|| {}),
+            environment: Arc::default(),
+        });
+        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0 })
+    }
+
+    /// Carga `html` como documento `doc` de `url`, con lo que el navegador concede antes.
+    /// `data`: cookies y localStorage que el navegador concede al documento.
+    fn load(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, url: &str, framed: bool, data: (&str, &[(&str, &str)]), html: &str) {
+        let (cookies, local) = data;
+        let origin = rsm_url::Url::parse(url).unwrap().origin().serialize();
+        e.script_context(
+            h,
+            ScriptContext {
+                doc,
+                enabled: true,
+                cookies_allowed: true,
+                cookies: cookies.into(),
+                local: local.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                visited: Vec::new(),
+                referrer: String::new(),
+                history_length: 1,
+                time_origin_ms: 0,
+            },
+        );
+        if framed {
+            e.frame_context(
+                h,
+                engine::FrameContext {
+                    doc,
+                    tab: 1,
+                    depth: 1,
+                    origin,
+                    base: String::new(),
+                    sandbox: 0,
+                    name: String::new(),
+                    cookies_blocked: false,
+                    no_scrollbars: false,
+                },
+            );
+        }
+        let head = ResponseHead {
+            url: url.into(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            headers: Vec::new(),
+            kind: ResponseKind::Basic,
+            redirected: false,
+        };
+        start_document(e, h, doc, &head, true);
+        e.document_data(h, html.as_bytes());
+        e.document_end(h, None);
+    }
+
+    fn console(out: &[ToBrowser], doc: DocumentId) -> Vec<String> {
+        out.iter()
+            .filter_map(|m| match m {
+                ToBrowser::Console { doc: d, message, .. } if *d == doc => Some(message.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Al navegar a otro origen del mismo sitio (la misma pagina del renderer), lo que el
+    /// documento viejo hace al irse (`beforeunload`, `pagehide`, `unload`) ve sus propios datos y
+    /// nada sale en nombre del nuevo: ni cookies, ni almacenamiento, ni red, ni mensajes, ni IDB.
+    fn unload_keeps_its_identity(framed: bool) {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            sessionStorage.setItem('s', 'viejo');
+            function irse(ev) {
+                console.log('visto ' + ev + ' ' + document.cookie + '|' + localStorage.getItem('k') + '|' + sessionStorage.getItem('s'));
+                document.cookie = 'z' + ev + '=viejo';
+                localStorage.setItem('w' + ev, 'viejo');
+                sessionStorage.setItem('w' + ev, 'viejo');
+                navigator.sendBeacon('/baliza-' + ev, 'x');
+                fetch('/keepalive-' + ev, { method: 'POST', body: 'x', keepalive: true });
+                parent.postMessage('del viejo ' + ev, '*');
+                indexedDB.open('db-' + ev);
+                try { new WebSocket('wss://a.ejemplo.test/ws-' + ev); } catch (e) {}
+                try { document.requestStorageAccess(); } catch (e) {}
+                if (ev == 'unload') location.href = '/otra';
+            }
+            addEventListener('beforeunload', () => irse('beforeunload'));
+            addEventListener('pagehide', () => irse('pagehide'));
+            addEventListener('unload', () => irse('unload'));
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", framed, ("x=viejo", &[("k", "viejo")]), old);
+        h.out.clear();
+        let new = r#"<!DOCTYPE html><script>
+            console.log('nuevo ' + document.cookie + '|' + localStorage.getItem('k') + '|' + sessionStorage.getItem('s') + '|'
+                + localStorage.getItem('wunload') + '|' + sessionStorage.getItem('wunload'));
+        </script>"#;
+        load(e.as_mut(), &mut h, 2, "https://b.ejemplo.test/", framed, ("y=nuevo", &[("k", "nuevo")]), new);
+        // El documento nuevo no hace nada mas que escribir en la consola: lo demas que salga en su
+        // nombre seria del viejo.
+        let foreign: Vec<&ToBrowser> = h
+            .out
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m,
+                    ToBrowser::SetCookie { doc: 2, .. }
+                        | ToBrowser::Storage { doc: 2, .. }
+                        | ToBrowser::Fetch { doc: 2, .. }
+                        | ToBrowser::PostMessage { doc: 2, .. }
+                        | ToBrowser::Idb { doc: 2, .. }
+                        | ToBrowser::PermissionRequest { doc: 2, .. }
+                        | ToBrowser::Navigate { doc: 2, .. }
+                        | ToBrowser::WsOpen { doc: 2, .. }
+                )
+            })
+            .collect();
+        assert!(
+            foreign.is_empty(),
+            "en nombre del nuevo: {foreign:?}; consola {:?}",
+            console(&h.out, 1).into_iter().chain(console(&h.out, 2)).collect::<Vec<_>>()
+        );
+        // El viejo solo vio lo suyo (y algo vio: los oyentes corrieron).
+        let seen: Vec<String> = console(&h.out, 1).into_iter().chain(console(&h.out, 2)).filter(|m| m.starts_with("visto")).collect();
+        assert!(!seen.is_empty(), "{:?}", h.out.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>());
+        for m in &seen {
+            // Sus cookies (con las que el mismo escribio en un oyente anterior), su localStorage y
+            // su sessionStorage.
+            assert!(m.contains(" x=viejo") && !m.contains("nuevo") && m.ends_with("|viejo|viejo"), "{m}");
+        }
+        // Y el nuevo no ve lo que escribio el viejo al irse.
+        let mine = console(&h.out, 2).into_iter().filter(|m| m.starts_with("nuevo")).collect::<Vec<_>>();
+        assert_eq!(mine, ["nuevo y=nuevo|nuevo|null|null|null"]);
+    }
+
+    #[test]
+    fn unload_keeps_its_identity_top_level() {
+        unload_keeps_its_identity(false);
+    }
+
+    #[test]
+    fn unload_keeps_its_identity_in_a_frame() {
+        unload_keeps_its_identity(true);
     }
 }

@@ -65,6 +65,7 @@ Page:: fn storage_access_reply(&mut self, host: &mut dyn Host, id: u32, granted:
 Page:: fn style_scans(&self) -> (usize, usize)
 Page:: fn thaw(&mut self, host: &mut dyn Host)
 Page:: fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant>
+Page:: fn unload_document(&mut self, host: &mut dyn Host)
 Page:: fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent)
 Page:: fn ws_notice(&mut self, host: &mut dyn Host, socket: u32, notice: rsm_webapi::WsNotice)
 ReferrerPolicy:: fn parse(s: &str) -> Option<ReferrerPolicy>
