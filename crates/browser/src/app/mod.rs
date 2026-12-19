@@ -754,6 +754,8 @@ impl App {
         if win.incognito && !self.windows.iter().any(|x| x.incognito) {
             // Sin ventanas de incognito: se olvida todo su estado.
             self.s.incog = None;
+            self.s.procs.idb.forget_incognito();
+            self.s.procs.cache.forget_incognito();
             for d in self.s.downloads.iter_mut().filter(|d| d.incognito) {
                 if let Some(c) = d.cancel.take() {
                     c.cancel();
@@ -1988,7 +1990,8 @@ impl App {
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
-                    self.s.procs.cache.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
+                    let h = host.clone();
+                    self.s.procs.cache.clear(incog, move |p, o, _| crate::idb::host_of(p) == h || crate::idb::host_of(o) == h);
                     self.s.profile.settings.permissions.retain(|(o, _)| *o != origin);
                     self.s.profile.dirty_settings = true;
                 }
@@ -2211,7 +2214,7 @@ impl App {
             // cada origen.
             ctx.storage.clear();
             self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
-            self.s.procs.cache.clear(incognito, |_, _, modified| modified >= since);
+            self.s.procs.cache.clear(incognito, move |_, _, modified| modified >= since);
             if !incognito {
                 self.s.procs.scripts.clear_visited();
             }

@@ -32,7 +32,7 @@ crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
 crate rsm-crypto     1  rsm-sys
 crate rsm-cache-wire 2  rsm-idb
-crate rsm-cache      3  rsm-sys rsm-idb rsm-cache-wire
+crate rsm-cache      3  rsm-sys rsm-url rsm-idb rsm-cache-wire
 crate rsm-mediaproc  1  rsm-sys rsm-media rsm-protocol
 crate rsm-profile    1  rsm-sys rsm-url rsm-protocol
 crate rsm-js-syntax  1  rsm-js-base

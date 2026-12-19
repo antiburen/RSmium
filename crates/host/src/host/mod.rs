@@ -513,6 +513,9 @@ impl Processes {
     pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
         let inbox = Inbox::new(waker.clone());
+        let mut cache = crate::cache::CacheHub::new();
+        let woken = inbox.clone();
+        cache.set_waker(Arc::new(move || woken.wake()));
         let events = inbox.clone();
         let media = media::MediaHub::new(cfg.media.clone(), Arc::new(move |e| events.push(HostMsg::Media(e))));
         media.probe();
@@ -545,8 +548,8 @@ impl Processes {
             media,
             gpu,
             gpu_incognito,
-            idb: crate::idb::IdbHub::new(),
-            cache: crate::cache::CacheHub::new(),
+            idb: crate::idb::IdbHub::with_usage(cache.usage(false), cache.usage(true)),
+            cache,
             sockets: sockets::Sockets::default(),
             gl: webgl::GlRoutes::default(),
         }
@@ -1115,9 +1118,8 @@ impl Processes {
         if self.idb.has_out() {
             self.deliver_idb();
         }
-        self.cache.tick();
         if self.cache.has_out() {
-            self.deliver_cache();
+            self.deliver_cache(out);
         }
         self.retry_gl(out);
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);

@@ -19,6 +19,7 @@ dependencies = [
  "rsm-cache-wire",
  "rsm-idb",
  "rsm-sys",
+ "rsm-url",
 ]
 
 [[package]]

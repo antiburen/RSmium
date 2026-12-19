@@ -156,23 +156,45 @@ fn lotes_atomicos_y_estado_invalido() {
 }
 
 #[test]
-fn cuotas() {
+fn cuotas_por_sitio() {
     let mut t = t();
-    t.e.set_quota(Quota { per_partition: 10_000, total: 15_000 });
-    let (c, a, b) = (cl(1), part("https://a.example"), part("https://b.example"));
+    t.e.set_quota(Quota { per_site: 10_000, total: 1 << 30 });
+    let (c, a, sub) = (cl(1), part("https://a.example"), part("https://sub.a.example"));
     let ha = t.open(c, &a, "c");
     assert_eq!(t.put(c, &a, ha, "https://a.example/1", &[0; 9000]), Outcome::Batch(vec![true]));
-    assert_eq!(t.put(c, &a, ha, "https://a.example/2", &[0; 2000]), Outcome::Failed(Failure::Quota));
+    // Los subdominios comparten la cuota del sitio: no sirven para agotar la del perfil.
+    let hs = t.open(c, &sub, "c");
+    assert_eq!(t.put(c, &sub, hs, "https://sub.a.example/1", &[0; 2000]), Outcome::Failed(Failure::Quota));
     // Reemplazar por algo mas pequeno si cabe.
     assert_eq!(t.put(c, &a, ha, "https://a.example/1", &[0; 100]), Outcome::Batch(vec![true]));
-    // La cuota total la comparten las particiones.
-    t.put(c, &a, ha, "https://a.example/1", &[0; 9000]);
+    assert_eq!(t.put(c, &sub, hs, "https://sub.a.example/1", &[0; 2000]), Outcome::Batch(vec![true]));
+    // El uso de otras APIs (IndexedDB) del sitio cuenta en la misma cuota.
+    let b = part("https://b.example");
     let hb = t.open(cl(2), &b, "c");
-    assert_eq!(t.put(cl(2), &b, hb, "https://b.example/1", &[0; 7000]), Outcome::Failed(Failure::Quota));
-    // El uso de otras APIs (IndexedDB) cuenta en la misma cuota por particion.
-    t.e.set_other_usage(Box::new(|p: &OriginKey| if p.1 == "https://b.example" { 9_500 } else { 0 }));
+    t.e.set_other_usage(Box::new(|site: &str| if site == "https://b.example" { 9_500 } else { 0 }));
     assert_eq!(t.put(cl(2), &b, hb, "https://b.example/1", &[0; 600]), Outcome::Failed(Failure::Quota));
     assert_eq!(t.put(cl(2), &b, hb, "https://b.example/1", &[0; 100]), Outcome::Batch(vec![true]));
+}
+
+#[test]
+fn la_cuota_total_desaloja_a_los_menos_usados() {
+    let mut t = t();
+    t.e.set_quota(Quota { per_site: 1 << 30, total: 15_000 });
+    let (a, b, c) = (part("https://a.example"), part("https://b.example"), part("https://c.example"));
+    let ha = t.open(cl(1), &a, "c");
+    assert_eq!(t.put(cl(1), &a, ha, "https://a.example/1", &[0; 6000]), Outcome::Batch(vec![true]));
+    let hb = t.open(cl(2), &b, "c");
+    assert_eq!(t.put(cl(2), &b, hb, "https://b.example/1", &[0; 6000]), Outcome::Batch(vec![true]));
+    // Con a y b abiertas no hay a quien desalojar: falla, sin decir nada del uso ajeno.
+    let hc = t.open(cl(3), &c, "c");
+    assert_eq!(t.put(cl(3), &c, hc, "https://c.example/1", &[0; 6000]), Outcome::Failed(Failure::Quota));
+    // Se cierra a (la menos usada) y b sigue abierta: se desaloja a, no b, y c cabe.
+    t.e.handle(cl(1), &a, &Call::Release { handle: ha }.encode(1)).unwrap();
+    t.e.usage(&b);
+    assert_eq!(t.put(cl(3), &c, hc, "https://c.example/1", &[0; 6000]), Outcome::Batch(vec![true]));
+    assert_eq!(t.e.usage(&a), 0);
+    assert!(t.e.usage(&b) > 6000);
+    assert!(t.find(cl(2), &b, Target::Handle(hb), Some("https://b.example/1"), Options::default(), Mode::First).len() == 1);
 }
 
 #[test]
@@ -408,4 +430,165 @@ fn borrar_del_disco_y_descargar_por_memoria() {
     assert_eq!(t2.call(cl(1), &parts[3], Call::Names), Outcome::Names(vec![]));
     assert_eq!(t2.call(cl(1), &parts[4], Call::Names), Outcome::Names(vec![name("c")]));
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Directorio de la particion cuyo indice nombra `origin`.
+fn dir_of(d: &std::path::Path, origin: &str) -> std::path::PathBuf {
+    std::fs::read_dir(d)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| std::fs::read(p.join("index")).ok().is_some_and(|raw| Xor_open(&raw).windows(origin.len()).any(|w| w == origin.as_bytes())))
+        .unwrap()
+}
+
+/// Un cuerpo copiado de otra particion (mismo numero de archivo) no se acepta.
+#[test]
+fn cuerpo_de_otra_particion() {
+    let d = dir("ajeno");
+    let (a, b) = (part("https://a.example"), part("https://b.example"));
+    {
+        let mut t = disk(&d);
+        let ha = t.open(cl(1), &a, "c");
+        t.put(cl(1), &a, ha, "https://a.example/1", b"de a");
+        let hb = t.open(cl(1), &b, "c");
+        t.put(cl(1), &b, hb, "https://b.example/1", b"de b");
+        t.e.flush();
+    }
+    let (da, db) = (dir_of(&d, "https://a.example"), dir_of(&d, "https://b.example"));
+    std::fs::copy(db.join("b1"), da.join("b1")).unwrap();
+    let mut t = disk(&d);
+    let m = t.find(cl(2), &a, Target::Storage { cache_name: None }, Some("https://a.example/1"), Options::default(), Mode::All);
+    assert!(m.is_empty(), "{m:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Un indice que no se puede leer no se pisa: la particion no se usa en esta sesion.
+#[test]
+fn indice_ilegible_no_se_sobrescribe() {
+    let d = dir("ilegible");
+    let a = part("https://a.example");
+    {
+        let mut t = disk(&d);
+        let h = t.open(cl(1), &a, "c");
+        t.put(cl(1), &a, h, "https://a.example/1", b"uno");
+        t.e.flush();
+    }
+    let da = dir_of(&d, "https://a.example");
+    let mut raw = std::fs::read(da.join("index")).unwrap();
+    raw[0] ^= 0xFF;
+    std::fs::write(da.join("index"), &raw).unwrap();
+    let before = files(&d);
+    let mut t = disk(&d);
+    assert_eq!(t.call(cl(2), &a, Call::Open { name: name("c") }), Outcome::Failed(Failure::Unknown));
+    assert_eq!(t.call(cl(2), &a, Call::Open { name: name("otra") }), Outcome::Failed(Failure::Unknown));
+    t.e.flush();
+    drop(t);
+    assert_eq!(std::fs::read(da.join("index")).unwrap(), raw, "el indice sigue intacto");
+    assert_eq!(files(&d), before, "y sus cuerpos tambien");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// El borrado por intervalo usa el ultimo cambio guardado, no la hora a la que se cargo.
+#[test]
+fn borrado_por_intervalo_tras_cargar() {
+    let d = dir("intervalo");
+    let a = part("https://a.example");
+    {
+        let mut t = disk(&d);
+        let h = t.open(cl(1), &a, "c");
+        t.put(cl(1), &a, h, "https://a.example/1", b"uno");
+        t.e.flush();
+    }
+    let idx = dir_of(&d, "https://a.example").join("index");
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    std::fs::File::options().write(true).open(&idx).unwrap().set_modified(old).unwrap();
+    let mut t = disk(&d);
+    assert!(t.e.usage(&a) > 0, "cargada");
+    // Borrar lo de la ultima hora no la toca.
+    let since = super::engine::now() - 3600;
+    t.e.clear(move |_, _, m| m >= since);
+    assert_eq!(t.call(cl(2), &a, Call::Names), Outcome::Names(vec![name("c")]));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Tras borrar con caches abiertas: siguen sirviendo, en memoria, sin escribir nada en disco, y la
+/// particion estrena clave de relleno.
+#[test]
+fn borrar_con_caches_abiertas() {
+    let d = dir("abiertas");
+    let a = part("https://a.example");
+    let mut t = disk(&d);
+    let h = t.open(cl(1), &a, "c");
+    let opaque_put = |t: &mut T| {
+        let mut o = rs(b"");
+        o.kind = ResponseType::Opaque;
+        assert_eq!(t.call(cl(1), &a, Call::Batch { handle: h, ops: vec![BatchOp::Put(rq("https://otro.example/i"), o)] }), Outcome::Batch(vec![true]));
+        let u = t.e.usage(&a);
+        assert_eq!(
+            t.call(cl(1), &a, Call::Batch { handle: h, ops: vec![BatchOp::Delete(rq("https://otro.example/i"), Options::default())] }),
+            Outcome::Batch(vec![true])
+        );
+        u
+    };
+    let before = opaque_put(&mut t);
+    t.put(cl(1), &a, h, "https://a.example/1", b"uno");
+    t.e.flush();
+    t.e.clear(|_, _, _| true);
+    assert!(std::fs::read_dir(&d).unwrap().next().is_none(), "borrado del disco");
+    assert_eq!(t.put(cl(1), &a, h, "https://a.example/2", b"dos"), Outcome::Batch(vec![true]));
+    let m = t.find(cl(1), &a, Target::Handle(h), Some("https://a.example/2"), Options::default(), Mode::First);
+    assert_eq!(m[0].1.as_ref().unwrap().body, b"dos");
+    t.e.flush();
+    assert!(std::fs::read_dir(&d).unwrap().next().is_none(), "nada vuelve al disco: {:?}", files(&d));
+    let after = opaque_put(&mut t);
+    assert_ne!(before, after, "otra clave de relleno");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Por encima del doble del presupuesto se descargan tambien particiones con caches abiertas (con
+/// nombre: se recargan sin perder nada), y sus manejadores siguen valiendo.
+#[test]
+fn descarga_con_tope_duro() {
+    let d = dir("tope");
+    let mut t = disk(&d);
+    t.e.set_memory_budget(1);
+    let parts: Vec<_> = (0..5).map(|i| part(&format!("https://s{i}.example"))).collect();
+    let mut hs = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        let h = t.open(cl(i as u64), p, "c");
+        t.put(cl(i as u64), p, h, &format!("{}/x", p.1), b"cuerpo");
+        hs.push(h);
+    }
+    t.e.flush();
+    assert!(t.e.loaded() <= 1, "{}", t.e.loaded());
+    // El manejador de una descargada sigue valiendo, y la cache sigue viva tras borrarla por nombre.
+    let (c0, p0, h0) = (cl(0), &parts[0], hs[0]);
+    assert_eq!(t.call(c0, p0, Call::Delete { name: name("c") }), Outcome::Bool(true));
+    assert_eq!(t.put(c0, p0, h0, "https://s0.example/y", b"otro"), Outcome::Batch(vec![true]));
+    assert_eq!(t.find(c0, p0, Target::Handle(h0), None, Options::default(), Mode::All).len(), 2);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Un lote que falla deja la cache como estaba, en el mismo orden.
+#[test]
+fn lote_fallido_conserva_el_orden() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    for u in ["1", "2", "3"] {
+        t.put(c, &p, h, &format!("https://a.example/{u}"), u.as_bytes());
+    }
+    let mut post = rq("https://a.example/9");
+    post.method = "POST".into();
+    let ops = vec![
+        BatchOp::Delete(rq("https://a.example/2"), Options::default()),
+        BatchOp::Put(rq("https://a.example/1"), rs(b"nuevo")),
+        BatchOp::Put(post, rs(b"x")),
+    ];
+    assert_eq!(t.call(c, &p, Call::Batch { handle: h, ops }), Outcome::Failed(Failure::Type));
+    let all = t.find(c, &p, Target::Handle(h), None, Options::default(), Mode::All);
+    let got: Vec<_> = all.iter().map(|(q, r)| (q.url.clone(), r.as_ref().unwrap().body.clone())).collect();
+    let want: Vec<_> = ["1", "2", "3"].iter().map(|u| (format!("https://a.example/{u}"), u.as_bytes().to_vec())).collect();
+    assert_eq!(got, want);
 }

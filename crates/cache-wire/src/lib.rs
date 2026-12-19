@@ -28,6 +28,13 @@ pub const MAX_BODY: usize = 128 << 20;
 pub const MAX_BATCH: usize = 1000;
 /// Entradas de una respuesta de `matchAll` o `keys` como mucho (el resto se pide despues).
 pub const MAX_RESULTS: usize = 1000;
+/// Mayor llamada enmarcada en la corriente, en bytes: cabe el mayor `put` valido (un cuerpo de
+/// [`MAX_BODY`] con su peticion y sus cabeceras). Un lote mayor no se manda: el renderer lo
+/// rechaza antes (`QuotaExceededError`), y el navegador expulsa al que lo manda.
+pub const MAX_CALL: usize = MAX_BODY + (16 << 20);
+/// Bytes de llamadas sin respuesta de un renderer como mucho (sumando sus documentos y workers):
+/// el renderer espera respuestas antes de mandar mas; pasarse expulsa.
+pub const MAX_IN_FLIGHT: usize = 2 * MAX_CALL;
 
 /// Codigos de operacion (renderer -> navegador).
 mod op {

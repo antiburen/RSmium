@@ -37,14 +37,19 @@ impl Processes {
         if let Err(e) = self.cache.receive(incognito, rsm_idb::Client { host, page, doc, ctx }, &part, data) {
             return self.violation(host, e, out);
         }
-        self.deliver_cache();
+        self.deliver_cache(out);
     }
 
     /// Entrega las respuestas de Cache Storage a cada documento que sigue vivo.
-    pub(super) fn deliver_cache(&mut self) {
+    /// Una violacion que detecto el hilo de E/S expulsa al renderer.
+    pub(super) fn deliver_cache(&mut self, out: &mut Vec<PageEvent>) {
         for (c, m) in self.cache.messages() {
-            if self.pages.get(&c.page).is_some_and(|p| p.host == c.host && p.doc == c.doc) {
-                self.send(c.host, m);
+            match m {
+                Err(e) => self.violation(c.host, e, out),
+                Ok(m) if self.pages.get(&c.page).is_some_and(|p| p.host == c.host && p.doc == c.doc) => {
+                    self.send(c.host, m);
+                }
+                Ok(_) => {}
             }
         }
     }

@@ -31,7 +31,7 @@ pub fn encode(part: &OriginKey, p: &Part) -> Item {
         .filter_map(|(name, id)| {
             let c = p.caches.get(id)?;
             let entries =
-                c.entries.iter().map(|e| Item::List(vec![e.req.to_item(), e.resp.to_item(), num(e.padding), num(e.body_id), num(e.body_len)])).collect();
+                c.entries.values().map(|e| Item::List(vec![e.req.to_item(), e.resp.to_item(), num(e.padding), num(e.body_id), num(e.body_len)])).collect();
             Some(Item::List(vec![num(*id), Item::Str(name.clone()), Item::List(entries)]))
         })
         .collect();
@@ -87,7 +87,7 @@ pub fn decode(part: &OriginKey, it: &Item) -> Option<Part> {
                 return None;
             }
             p.usage += entry.size();
-            data.entries.push(entry);
+            data.insert(entry);
         }
         p.names.push((name, id));
         p.caches.insert(id, data);

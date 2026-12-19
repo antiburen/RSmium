@@ -5,13 +5,16 @@ Backend:: fn dirty(&self) -> bool
 Backend:: fn flush(&mut self)
 Backend:: fn handle(&mut self, client: Client, origin: &OriginKey, msg: Item) -> Result<(), Violation>
 Backend:: fn has_out(&self) -> bool
+Backend:: fn known_usage(&self, ok: &OriginKey) -> u64
 Backend:: fn live(&self) -> (usize, usize)
 Backend:: fn memory(&self) -> u64
 Backend:: fn new(extract: Extractor) -> Backend
 Backend:: fn set_injector(&mut self, f: Injector)
+Backend:: fn set_other_usage(&mut self, f: OtherUsage)
 Backend:: fn set_quota(&mut self, q: Quota)
 Backend:: fn take_out(&mut self) -> Vec<(Client, Vec<u8>)>
 Backend:: fn usage(&mut self, ok: &OriginKey) -> u64
+Backend:: fn usages(&self) -> Vec<(OriginKey, u64)>
 Backend:: fn with_disk(extract: Extractor, disk: Disk) -> Backend
 Disk:: fn known(&self) -> Vec<(OriginKey, u64)>
 Disk:: fn listing(&self) -> Vec<(OriginKey, i64)>
@@ -76,6 +79,7 @@ engine: struct Quota
 engine: type Extractor = Arc<dyn Fn(&[u8], &KeyPath, bool) -> Extracted + Send + Sync>
 engine: type Injector = Arc<dyn Fn(&[u8], &[u16], &Key) -> Option<Vec<u8>> + Send + Sync>
 engine: type OriginKey = (String, String)
+engine: type OtherUsage = Box<dyn Fn(&OriginKey) -> u64 + Send>
 engine: type Violation = &'static str
 engine::op: const ABORT: u32
 engine::op: const BEGIN: u32
@@ -159,6 +163,6 @@ tlv: fn chunks(data: &[u8], max: usize) -> impl Iterator<Item = &[u8]>
 tlv: fn frame(item: &Item, out: &mut Vec<u8>)
 tlv: struct BadStream
 tlv: struct Stream
-use engine::{Backend, Client, Extracted, Extractor, Injector, OriginKey, Quota}
+use engine::{Backend, Client, Extracted, Extractor, Injector, OriginKey, OtherUsage, Quota}
 use key::{Key, KeyPath, Range}
 use tlv::Item

@@ -3,6 +3,11 @@
 
 use rsm_cache_wire::{Headers, Options, Request, Response};
 
+/// URL sin consulta ni fragmento: la clave del indice de cada cache.
+pub fn base_url(url: &str) -> &str {
+    key_url(url, true)
+}
+
 /// URL sin fragmento y, si `ignore_search`, sin consulta.
 fn key_url(url: &str, ignore_search: bool) -> &str {
     let u = url.split('#').next().unwrap_or(url);

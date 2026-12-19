@@ -11,6 +11,7 @@ Engine:: fn new() -> Engine
 Engine:: fn set_memory_budget(&mut self, bytes: u64)
 Engine:: fn set_other_usage(&mut self, f: OtherUsage)
 Engine:: fn set_quota(&mut self, q: Quota)
+Engine:: fn set_usage_sink(&mut self, f: UsageSink)
 Engine:: fn usage(&mut self, part: &OriginKey) -> u64
 Engine:: fn with_store(store: Box<dyn Store>) -> Engine
 Entry:: fn size(&self) -> u64
@@ -19,19 +20,23 @@ engine: Entry.body_len: u64
 engine: Entry.padding: u64
 engine: Entry.req: Request
 engine: Entry.resp: Response
-engine: Quota.per_partition: u64
+engine: Quota.per_site: u64
 engine: Quota.total: u64
 engine: const MAX_CACHES: usize
 engine: const MAX_ENTRIES: usize
 engine: const MAX_HANDLES: usize
+engine: const MAX_INDEX_BYTES: u64
+engine: const MAX_PART_ENTRIES: usize
 engine: const MAX_REPLY_BYTES: usize
 engine: const MEMORY_BUDGET: u64
 engine: const PADDING_RANGE: u64
+engine: fn site_of(origin: &str) -> String
 engine: struct Engine
 engine: struct Entry
 engine: struct Quota
 engine: struct Violation(pub &'static str)
-engine: type OtherUsage = Box<dyn Fn(&OriginKey) -> u64 + Send>
+engine: type OtherUsage = Box<dyn Fn(&str) -> u64 + Send>
+engine: type UsageSink = Box<dyn Fn(&OriginKey, u64) + Send>
 impl Default for Engine
 impl Default for Quota
 impl DiskStore
@@ -40,9 +45,11 @@ impl Entry
 impl Store for DiskStore
 query: fn matches(query: &Request, req: &Request, resp: Option<&Response>, o: &Options) -> bool
 query: fn vary_star(r: &Response) -> bool
+store: Store: fn exists(&self, _part: &OriginKey) -> bool
 store: Store: fn get_body(&mut self, part: &OriginKey, id: u64) -> Option<Vec<u8>>
 store: Store: fn list(&mut self) -> Vec<(OriginKey, i64)>
 store: Store: fn load(&mut self, part: &OriginKey) -> Option<Item>
+store: Store: fn modified(&self, _part: &OriginKey) -> Option<i64>
 store: Store: fn put_body(&mut self, part: &OriginKey, id: u64, body: &[u8]) -> bool
 store: Store: fn remove(&mut self, part: &OriginKey)
 store: Store: fn remove_body(&mut self, part: &OriginKey, id: u64)
@@ -51,6 +58,6 @@ store: Store: fn size(&self, part: Option<&OriginKey>) -> u64
 store: Store: fn sweep(&mut self, part: &OriginKey, keep: &HashSet<u64>)
 store: struct DiskStore
 store: trait Store: Send
-use engine::{Engine, Entry, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_REPLY_BYTES, MEMORY_BUDGET, OtherUsage, PADDING_RANGE, Quota, Violation}
+use engine::{ Engine, Entry, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_INDEX_BYTES, MAX_PART_ENTRIES, MAX_REPLY_BYTES, MEMORY_BUDGET, OtherUsage, PADDING_RANGE, Quota, UsageSink, Violation, site_of }
 use query::{matches, vary_star}
 use store::{DiskStore, Store}

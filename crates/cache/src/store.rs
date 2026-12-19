@@ -40,16 +40,20 @@ pub trait Store: Send {
     fn list(&mut self) -> Vec<(OriginKey, i64)>;
     /// Bytes que ocupa en disco una particion (o todas).
     fn size(&self, part: Option<&OriginKey>) -> u64;
+    /// Hay un indice de la particion (aunque no se pueda leer).
+    fn exists(&self, _part: &OriginKey) -> bool {
+        false
+    }
+    /// Ultimo cambio guardado de la particion, en segundos desde 1970.
+    fn modified(&self, _part: &OriginKey) -> Option<i64> {
+        None
+    }
 }
 
 /// Disco sellado.
 pub struct DiskStore {
     root: PathBuf,
     cipher: Option<Arc<dyn Cipher>>,
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -128,6 +132,12 @@ impl DiskStore {
     }
 }
 
+/// Fecha de cambio de un archivo, en segundos desde 1970.
+fn file_time(p: &Path) -> Option<i64> {
+    let t = std::fs::metadata(p).and_then(|m| m.modified()).ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
 fn bytes(i: &Item) -> Option<&[u8]> {
     match i {
         Item::Bytes(b) => Some(b),
@@ -189,6 +199,14 @@ impl Store for DiskStore {
         let _ = std::fs::remove_dir_all(self.dir(part));
     }
 
+    fn exists(&self, part: &OriginKey) -> bool {
+        self.dir(part).join(INDEX).exists()
+    }
+
+    fn modified(&self, part: &OriginKey) -> Option<i64> {
+        file_time(&self.dir(part).join(INDEX))
+    }
+
     fn list(&mut self) -> Vec<(OriginKey, i64)> {
         let Ok(rd) = std::fs::read_dir(&self.root) else { return Vec::new() };
         let mut out = Vec::new();
@@ -197,11 +215,7 @@ impl Store for DiskStore {
             if !p.is_dir() {
                 continue;
             }
-            let modified = std::fs::metadata(p.join(INDEX))
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or_else(now, |d| d.as_secs() as i64);
+            let Some(modified) = file_time(&p.join(INDEX)) else { continue };
             // Solo las carpetas cuyo indice se lee y corresponde a su nombre (una que no se puede
             // abrir se deja: quiza el sellado falla ahora y no despues).
             if let Some(k) = self.index_part(&p)

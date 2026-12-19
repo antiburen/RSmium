@@ -13,6 +13,9 @@
 //! En el perfil normal todo va a disco ([`DiskStore`]): una carpeta por particion con su indice y un
 //! archivo por cuerpo, sellados con el `Cipher` del perfil (DPAPI). Las particiones se cargan al
 //! usarse y se descargan las menos usadas por encima de un presupuesto de memoria.
+//!
+//! La cuota es por sitio (dominio registrable, como Chrome) y se comparte con IndexedDB; al llegar a
+//! la total se desalojan las particiones menos usadas que no esten abiertas.
 #![forbid(unsafe_code)]
 
 mod engine;
@@ -20,7 +23,10 @@ mod persist;
 mod query;
 mod store;
 
-pub use engine::{Engine, Entry, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_REPLY_BYTES, MEMORY_BUDGET, OtherUsage, PADDING_RANGE, Quota, Violation};
+pub use engine::{
+    Engine, Entry, MAX_CACHES, MAX_ENTRIES, MAX_HANDLES, MAX_INDEX_BYTES, MAX_PART_ENTRIES, MAX_REPLY_BYTES, MEMORY_BUDGET, OtherUsage, PADDING_RANGE, Quota,
+    UsageSink, Violation, site_of,
+};
 pub use query::{matches, vary_star};
 pub use store::{DiskStore, Store};
 
