@@ -188,14 +188,7 @@ pub fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool) {
 
 /// Cabecera de un documento o respuesta no opaca: sin `Set-Cookie` y con limites.
 pub fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead {
-    let headers = h
-        .headers
-        .iter()
-        .filter(|(n, _)| !n.eq_ignore_ascii_case("set-cookie") && !n.eq_ignore_ascii_case("set-cookie2"))
-        .filter(|(n, v)| n.len() <= p::limits::MAX_HEADER_NAME && v.len() <= p::limits::MAX_HEADER_VALUE)
-        .take(p::limits::MAX_HEADERS)
-        .map(|(n, v)| (n.to_string(), v.to_string()))
-        .collect();
+    let headers = crate::csp::renderer_headers(h.headers.iter());
     p::ResponseHead {
         url: h.url.as_str().chars().take(p::limits::MAX_URL).collect(),
         status: h.status,

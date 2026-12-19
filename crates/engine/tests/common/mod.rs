@@ -37,6 +37,8 @@ pub struct Fake {
     pub requests: Vec<(RequestId, FetchRequest)>,
     /// `connect-src` de las peticiones que lo llevan (para las redirecciones), por su numero.
     pub csp_src: std::collections::HashMap<RequestId, Vec<Vec<String>>>,
+    /// Redirecciones que sigue `serve` (URL pedida -> URL final).
+    pub redirects: std::collections::HashMap<String, String>,
     pub cancelled: Vec<RequestId>,
     pub titles: Vec<String>,
     pub favicons: Vec<(u32, u32)>,
@@ -479,9 +481,12 @@ impl Test {
             if self.host.cancelled.contains(&id) {
                 continue;
             }
-            match self.host.resources.get(&req.url).cloned().or_else(|| self.host.disk_resource(&req.url)) {
+            let to = self.host.redirects.get(&req.url).cloned();
+            let url = to.clone().unwrap_or_else(|| req.url.clone());
+            match self.host.resources.get(&url).cloned().or_else(|| self.host.disk_resource(&url)) {
                 Some((ct, body)) => {
-                    let mut h = head(&req.url, &ct);
+                    let mut h = head(&url, &ct);
+                    h.redirected = to.is_some();
                     h.opaque = req.mode == RequestMode::NoCors && origin_of(&req.url) != origin_of(&self.host.doc_url);
                     self.page.fetch_response(&mut self.host, id, &h);
                     for c in body.chunks(1000) {

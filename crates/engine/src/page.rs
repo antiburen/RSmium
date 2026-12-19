@@ -1375,9 +1375,33 @@ impl Doc {
                 // Como los pide la ventana (ver `rsm_webapi`).
                 req.credentials = Credentials::SameOrigin;
             }
-            let id = host.fetch(req.clone());
+            // Un script adelantado lleva su `script-src` (cabeceras y `<meta>`) para las
+            // redirecciones; de las politicas con nonce o `'strict-dynamic'`, nada (no se sabe su
+            // nonce: la ventana comprueba la URL final antes de ejecutarlo).
+            let lists = if dest == Destination::Script { self.preload_script_lists() } else { Vec::new() };
+            let id = if lists.is_empty() { host.fetch(req.clone()) } else { host.fetch_csp(req.clone(), lists) };
             self.preloads.push(Preload { req, id, head: None, body: Vec::new(), done: None });
         }
+    }
+
+    /// `script-src` de las politicas del documento que juzgan por la URL, para un script
+    /// adelantado. Con mas de las que caben en el mensaje, una lista vacia (lo niega todo).
+    fn preload_script_lists(&self) -> Vec<Vec<String>> {
+        const SCRIPT: &[&str] = &["script-src-elem", "script-src", "default-src"];
+        let lists: Vec<Vec<String>> = self
+            .csp_policies
+            .iter()
+            .filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce)
+            .filter_map(|p| p.effective(SCRIPT))
+            .filter(|l| {
+                !l.iter().any(|s| {
+                    let s = s.to_ascii_lowercase();
+                    s.starts_with("'nonce-") || s == "'strict-dynamic'"
+                })
+            })
+            .map(<[String]>::to_vec)
+            .collect();
+        if lists.len() > 8 { vec![Vec::new()] } else { lists }
     }
 
     /// Cancela y olvida lo adelantado que nadie reclamo.

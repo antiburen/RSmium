@@ -800,7 +800,7 @@ scripts: ScriptState.compiling: usize
 scripts: ScriptState.current: Option<NodeId>
 scripts: ScriptState.dcl_fired: bool
 scripts: ScriptState.defer: Vec<Pending>
-scripts: ScriptState.fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16)>
+scripts: ScriptState.fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16, String)>
 scripts: ScriptState.in_order: Vec<Pending>
 scripts: ScriptState.module_nodes: Vec<NodeId>
 scripts: ScriptState.modules: crate::modules::State
@@ -814,7 +814,7 @@ scripts: fn blocking_ready(cx: &Cx) -> bool
 scripts: fn decode(bytes: &[u8], charset: Option<&str>, attr: Option<&str>) -> String
 scripts: fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
 scripts: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool>
-scripts: fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>) -> bool
+scripts: fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>, final_url: Option<&str>) -> bool
 scripts: fn has_blocking(cx: &Cx) -> bool
 scripts: fn has_compiled(cx: &Cx) -> bool
 scripts: fn mark_parser_inserted(cx: &Cx, n: NodeId)

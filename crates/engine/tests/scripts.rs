@@ -425,6 +425,28 @@ fn csp_applies_without_scripts_and_report_only_never_blocks() {
     assert_eq!(logs, ["enforce img-src https://otro.test/b.png", "report img-src https://otro.test/b.png"]);
 }
 
+/// Un script adelantado mientras el parser espera lleva su `script-src` (aqui de un `<meta>`)
+/// para las redirecciones, y si una redireccion lo lleva a donde la politica no deja, el
+/// elemento que lo adopta no lo ejecuta: la ventana comprueba la URL final y avisa.
+#[test]
+fn preloaded_script_redirected_to_a_blocked_origin_does_not_run() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.js", "text/javascript", "console.log('a')");
+    t.resource("https://evil.test/b.js", "text/javascript", "console.log('malo')");
+    t.host.redirects.insert("https://ok.test/b.js".into(), "https://evil.test/b.js".into());
+    t.load(
+        "<!DOCTYPE html><head><meta http-equiv=Content-Security-Policy content=\"script-src 'self' https://ok.test 'unsafe-inline'\"></head>\
+         <script>addEventListener('securitypolicyviolation', e => console.log('csp ' + e.violatedDirective + ' ' + e.blockedURI))</script>\
+         <script src=a.js></script><script src=https://ok.test/b.js onerror=\"console.log('error b')\"></script>",
+    );
+    // El adelantado salio con su lista (del `<meta>`).
+    let lists: Vec<_> = t.host.requests.iter().filter(|r| r.1.url == "https://ok.test/b.js").map(|r| t.host.csp_src.get(&r.0).cloned()).collect();
+    assert!(!lists.is_empty() && lists.iter().all(|l| l.as_ref().is_some_and(|l| l.iter().any(|x| x.iter().any(|s| s == "https://ok.test")))), "{lists:?}");
+    let logs = t.logs();
+    assert!(logs.contains(&"a") && !logs.contains(&"malo"), "{logs:?}");
+    assert!(logs.contains(&"csp script-src-elem https://evil.test") && logs.contains(&"error b"), "{logs:?}");
+}
+
 #[test]
 fn runaway_scripts_are_stopped_and_heap_is_bounded() {
     let mut t = Test::scripted();

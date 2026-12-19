@@ -280,3 +280,26 @@ fn blocked_script_redirects_are_reported() {
     let log = js(&mut w, "log.join('|')");
     assert!(log.contains("csp:script-src-elem:script-src-elem:https://evil.test:true:enforce") && log.contains("error"), "{log}");
 }
+
+/// Un modulo redirigido a donde `script-src` no deja no se evalua: la ventana comprueba la URL
+/// final, avisa y el import falla.
+#[test]
+fn redirected_module_to_a_blocked_origin_fails() {
+    let (mut w, sh) = page("script-src 'self' https://ok.test 'unsafe-inline'");
+    js(&mut w, "import('https://ok.test/m.js').then(() => log.push('cargado'), () => log.push('fallo'))");
+    let id = sh.fetches.borrow().iter().find(|f| f.1.url == "https://ok.test/m.js").map(|f| f.0).unwrap();
+    let head = ResponseHead {
+        url: "https://evil.test/m.js".into(),
+        status: 200,
+        status_text: "OK".into(),
+        headers: vec![("content-type".into(), "text/javascript".into())],
+        response_type: "cors".into(),
+        redirected: true,
+    };
+    w.fetch_response(id, &head);
+    w.fetch_data(id, b"globalThis.malo = 1");
+    w.fetch_finished(id, true);
+    w.run_tasks(20);
+    let log = js(&mut w, "log.join('|') + '|' + (globalThis.malo === undefined)");
+    assert!(log.contains("fallo") && log.contains("csp:script-src-elem:script-src-elem:https://evil.test") && log.ends_with("|true"), "{log}");
+}

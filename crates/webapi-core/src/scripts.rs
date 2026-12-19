@@ -54,7 +54,9 @@ pub struct ScriptState {
     pub in_order: Vec<Pending>,
     pub async_set: Vec<Pending>,
     /// Peticion -> (bytes recibidos, charset de la respuesta, estado HTTP).
-    pub fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16)>,
+    /// Descargas de scripts clasicos: cuerpo, `charset`, estado y el nonce del elemento (para
+    /// comprobar la URL final tras una redireccion).
+    pub fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16, String)>,
     pub modules: crate::modules::State,
     /// Elementos `<script type=module>` preparados.
     pub module_nodes: Vec<NodeId>,
@@ -261,7 +263,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
     let id = cx.host().fetch(req);
     let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None, prepared: None };
     if let Some(id) = id {
-        cx.page.borrow_mut().scripts.fetches.insert(id, (Vec::new(), None, 0));
+        cx.page.borrow_mut().scripts.fetches.insert(id, (Vec::new(), None, 0, nonce.clone()));
     }
     let mut p = cx.page.borrow_mut();
     let st = &mut p.scripts;
@@ -411,11 +413,19 @@ pub fn decode(bytes: &[u8], charset: Option<&str>, attr: Option<&str>) -> String
 
 /// Respuesta de red para un script: devuelve si la peticion era de un script.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>) -> bool {
+pub fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>, final_url: Option<&str>) -> bool {
+    // Tras una redireccion (tambien la de una precarga que el elemento adopto), la URL final
+    // tiene que estar permitida antes de ejecutar nada.
+    let nonce = cx.page.borrow().scripts.fetches.get(&id).map(|f| f.3.clone());
+    let blocked = match (nonce, final_url) {
+        (Some(nonce), Some(u)) => !crate::csp::check_script_redirect(cx, u, &nonce),
+        _ => false,
+    };
     let mut p = cx.page.borrow_mut();
     match p.scripts.fetches.get_mut(&id) {
         Some(f) => {
-            f.2 = status;
+            // Negada: como una respuesta de error (el elemento recibe `error`).
+            f.2 = if blocked { u16::MAX } else { status };
             f.1 = content_type.and_then(|ct| ct.split(';').find_map(|x| x.trim().strip_prefix("charset=").map(|c| c.trim_matches('"').to_string())));
             true
         }
@@ -439,7 +449,7 @@ pub fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {
 }
 #[doc(hidden)] // interno de rsm-webapi
 pub fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool> {
-    let Some((bytes, charset, status)) = cx.page.borrow_mut().scripts.fetches.remove(&id) else { return Ok(false) };
+    let Some((bytes, charset, status, _)) = cx.page.borrow_mut().scripts.fetches.remove(&id) else { return Ok(false) };
     let good = ok && (status == 0 || (200..300).contains(&status));
     let (bytes, charset) = match good && bytes.len() >= OFF_THREAD_BYTES {
         true => match compile_off_thread(cx, rt, id, bytes, charset) {

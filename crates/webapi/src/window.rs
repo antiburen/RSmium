@@ -310,7 +310,8 @@ impl Window {
             return;
         }
         let ct = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| h.1.clone());
-        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref()) || crate::modules::fetch_head(&self.cx, id, head) {
+        let final_url = head.redirected.then_some(head.url.as_str()).filter(|u| !u.is_empty());
+        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref(), final_url) || crate::modules::fetch_head(&self.cx, id, head) {
             return;
         }
         let head = head.clone();

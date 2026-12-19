@@ -49,6 +49,31 @@ pub(crate) fn inherited_headers(csp: &[String]) -> Vec<(String, String)> {
     csp.iter().map(|c| (name(), c.clone())).collect()
 }
 
+/// Cabeceras de la respuesta de un documento para el renderer (sin `Set-Cookie`): las que caben
+/// en el mensaje. Si una `Content-Security-Policy` no cabe (demasiado larga o pasado el tope de
+/// cabeceras), va en su lugar una que lo niega todo: el renderer es el unico que aplica los
+/// scripts en linea y `eval`, y perderla los dejaria pasar.
+pub(crate) fn renderer_headers<N: AsRef<str>, V: AsRef<str>>(all: impl Iterator<Item = (N, V)>) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut lost = false;
+    for (n, v) in all {
+        let (n, v) = (n.as_ref(), v.as_ref());
+        if n.eq_ignore_ascii_case("set-cookie") || n.eq_ignore_ascii_case("set-cookie2") {
+            continue;
+        }
+        // Se guarda un hueco para la que lo niega todo.
+        if n.len() <= limits::MAX_HEADER_NAME && v.len() <= limits::MAX_HEADER_VALUE && out.len() < limits::MAX_HEADERS - 1 {
+            out.push((n.to_string(), v.to_string()));
+        } else if n.eq_ignore_ascii_case("content-security-policy") {
+            lost = true;
+        }
+    }
+    if lost {
+        out.push(("content-security-policy".to_string(), DENY_ALL.to_string()));
+    }
+    out
+}
+
 /// Listas de la CSP de una peticion: las de las cabeceras del documento para su destino mas
 /// las que manda el renderer. De los scripts solo cuentan las politicas sin nonces ni
 /// `'strict-dynamic'`: las demas admiten URL que el navegador no puede juzgar.
@@ -158,6 +183,24 @@ mod tests {
         // Varias politicas en una cabecera, separadas por comas: cada una cuenta.
         let c = vec!["connect-src *, img-src 'none'".to_string()];
         assert!(!allowed(&lists(&c, Destination::Image, Vec::new()), &u("https://a.test/i"), &own));
+    }
+
+    /// Una CSP que no cabe en la cabecera que recibe el renderer (9 KB, o pasado el tope de
+    /// cabeceras) llega como una que lo niega todo, no desaparece.
+    #[test]
+    fn renderer_never_loses_a_csp() {
+        let long = "script-src 'self' ".to_string() + &"https://x.test ".repeat(9 * 1024 / 15);
+        assert!(long.len() > limits::MAX_HEADER_VALUE);
+        let got = renderer_headers([("Content-Type", "text/html"), ("Content-Security-Policy", long.as_str()), ("Set-Cookie", "a=1")].into_iter());
+        assert_eq!(got, [("Content-Type".to_string(), "text/html".to_string()), ("content-security-policy".to_string(), DENY_ALL.to_string())]);
+        let mut many: Vec<(String, String)> = (0..limits::MAX_HEADERS).map(|i| (format!("x-{i}"), "1".to_string())).collect();
+        many.push(("Content-Security-Policy".into(), "img-src *".into()));
+        let got = renderer_headers(many.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+        assert!(got.len() <= limits::MAX_HEADERS);
+        assert_eq!(got.last().unwrap().1, DENY_ALL);
+        // Lo que cabe pasa tal cual.
+        let ok = renderer_headers([("Content-Security-Policy", "img-src *")].into_iter());
+        assert_eq!(ok, [("Content-Security-Policy".to_string(), "img-src *".to_string())]);
     }
 
     /// Mas cabeceras de las que caben, o una que no cabe al heredarla: se niega todo.

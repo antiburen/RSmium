@@ -83,6 +83,18 @@ pub(crate) fn check_redirect(cx: &Cx, url: &Url, requested: &str) -> bool {
     check(cx, "connect-src", &blocked, |p| p.allows_connect(url, &doc))
 }
 
+/// La URL final de un script externo (o modulo) redirigido cumple `script-src` con el nonce de
+/// su elemento: las politicas que lo admiten por nonce o con `'strict-dynamic'` no miran la URL;
+/// las demas la comparan sin camino, como tras cualquier redireccion. Si no, avisa (con el
+/// origen del destino) y devuelve `false`.
+pub(crate) fn check_script_redirect(cx: &Cx, url: &str, nonce: &str) -> bool {
+    let Ok(u) = Url::parse(url) else { return true };
+    let doc = crate::page::policy_url(cx);
+    check(cx, "script-src-elem", &u.origin().serialize(), |p| {
+        p.script_url_list(nonce).is_none_or(|l| rsm_webapi_host::csp::redirect_allowed(&[l.to_vec()], &u, &doc))
+    })
+}
+
 /// Aviso de una redireccion que el integrador no siguio por `connect-src`. `blocked` llega del
 /// navegador y solo puede ser un origen: si trae mas (camino, consulta), se queda en su origen.
 pub(crate) fn report_redirect_blocked(cx: &Cx, blocked: &str) {
