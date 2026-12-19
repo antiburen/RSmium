@@ -667,6 +667,9 @@ enum Source {
     Image(Bitmap, bool),
     /// Aun no disponible: no se dibuja nada.
     NotReady,
+    /// Video de otro origen con fotograma, sin sus pixeles a mano: no se dibuja nada, pero el
+    /// lienzo queda contaminado igual (la decision es del origen, no de si hubo pixeles).
+    Tainted,
 }
 
 /// Imagen de un `CanvasImageSource` (sin copiar sus pixeles).
@@ -685,6 +688,9 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
         if is_img || is_video {
             if let Some(src) = cx.with_host(|h, d| h.image_bitmap(d, n)) {
                 return Ok(Source::Image(src.bitmap, src.clean));
+            }
+            if is_video && cx.with_host(|h, d| h.video_tainted(d, n)) {
+                return Ok(Source::Tainted);
             }
             let st = cx.with_host(|h, d| h.image_state(d, n));
             if is_img && st.complete && st.natural.is_none() && !st.current_src.is_empty() {
@@ -756,6 +762,8 @@ fn image_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> 
 pub fn source_bitmap(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Option<(Bitmap, bool)>> {
     Ok(match image_source(cx, rt, v, what)? {
         Source::Image(b, clean) => Some((b, clean)),
+        // Sin pixeles: quien la usa rechaza la fuente por `clean` antes de leer el mapa.
+        Source::Tainted => blank(1, 1).map(|b| (b, false)),
         Source::NotReady => None,
     })
 }
@@ -795,7 +803,16 @@ fn draw_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     for i in 1..n {
         a.push(to_num(cx, rt, call.arg(i))?);
     }
-    let Source::Image(img, clean) = src else { return UNDEF };
+    let (img, clean) = match src {
+        Source::Image(img, clean) => (img, clean),
+        Source::Tainted => {
+            if a.iter().all(|v| v.is_finite()) {
+                taint(cx, d);
+            }
+            return UNDEF;
+        }
+        Source::NotReady => return UNDEF,
+    };
     if a.iter().any(|v| !v.is_finite()) {
         return UNDEF;
     }
@@ -1910,7 +1927,7 @@ fn create_image_bitmap_inner(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<
         straight_src = bitmap_premul(cx, rt, src).and_then(|b| b.1).map(|v| v.as_ref().clone());
         match image_source(cx, rt, src, "createImageBitmap")? {
             Source::Image(b, c) => (b, c),
-            Source::NotReady => return Ok(None),
+            Source::NotReady | Source::Tainted => return Ok(None),
         }
     };
     let (src_w, src_h) = (img.width, img.height);
