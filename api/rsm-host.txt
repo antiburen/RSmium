@@ -120,6 +120,7 @@ Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool
 Processes:: fn set_color_scheme(&mut self, dark: bool)
 Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
+Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect)
 Processes:: fn set_visible(&mut self, page: PageId, visible: bool)
 Processes:: fn set_zoom(&mut self, page: PageId, factor: f32)
 Processes:: fn shutdown(&mut self)

@@ -237,6 +237,7 @@ impl Page {
             no_scrollbars: false,
             formats: None,
             video_overlay: false,
+            screen: None,
         };
         Page { env, ahead: Duration::ZERO, visited: Rc::default(), frame: None, doc: None, laid: None }
     }
@@ -398,6 +399,16 @@ impl Page {
             d.js(|w| w.resized());
         }
         self.sync(host);
+    }
+
+    /// Pantalla y ventana reales del navegador (`screen`, `outerWidth`, `screenX`,
+    /// `device-width`...). Las de todos los marcos de una pestana son las de su ventana.
+    pub fn set_screen(&mut self, host: &mut dyn Host, screen: rsm_webapi::ScreenInfo) {
+        if self.env.screen == Some(screen) {
+            return;
+        }
+        self.env.screen = Some(screen);
+        self.env_changed(host);
     }
 
     /// Preferencia de movimiento reducido del usuario.

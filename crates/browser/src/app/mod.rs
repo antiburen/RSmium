@@ -453,6 +453,7 @@ impl App {
                 self.windows[w].redraw();
             }
             WindowEvent::ThemeChanged { dark } if self.s.profile.settings.theme == profile::THEME_SYSTEM => self.apply_theme(Some(*dark)),
+            WindowEvent::Moved { .. } => self.push_screen(w),
             _ => {}
         }
         if let WindowEvent::Resized { state, .. } = &ev
@@ -482,6 +483,16 @@ impl App {
         }
     }
 
+    /// Pantalla, area de trabajo y ventana reales para la pestana activa de la ventana `w` y sus
+    /// marcos (`screen`, `outerWidth`, `screenX`...). El anfitrion solo los envia si cambian.
+    fn push_screen(&mut self, w: usize) {
+        let win = &self.windows[w];
+        let Some(page) = win.tab().page else { return };
+        let r = |r: rsm_sys::window::Rect| rsm_protocol::Rect::new(r.x, r.y, r.width, r.height);
+        let (screen, avail, window) = (r(win.win.monitor_rect()), r(win.win.monitor_work_area()), r(win.win.frame_rect()));
+        self.s.procs.set_tab_screen(page, screen, avail, window);
+    }
+
     /// Ajusta el tamano de la pagina activa y pinta.
     fn paint(&mut self, w: usize) {
         let bm = self.s.profile.settings.show_bookmarks_bar;
@@ -493,6 +504,7 @@ impl App {
             let (_, _, cw, ch) = win.layout.content_px;
             self.s.procs.resize(page, cw, ch, win.scale);
         }
+        self.push_screen(w);
         self.windows[w].paint(&self.s);
         if self.s.first_paint.is_none() {
             self.s.first_paint = Some(self.s.started.elapsed());

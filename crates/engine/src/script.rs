@@ -382,6 +382,9 @@ impl w::Host for Bridge {
         None
     }
 
+    fn screen_info(&mut self) -> Option<w::ScreenInfo> {
+        self.view(None, |v, _| v.env.screen)
+    }
     fn viewport(&mut self) -> w::Viewport {
         self.view(w::Viewport::default(), |v, _| {
             let (width, height) = v.env.css_size();

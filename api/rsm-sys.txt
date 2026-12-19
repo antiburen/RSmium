@@ -220,6 +220,7 @@ Window:: fn capture(&self) -> io::Result<Image>
 Window:: fn client_to_screen(&self, x: i32, y: i32) -> (i32, i32)
 Window:: fn dpi(&self) -> u32
 Window:: fn draw(&self, width: u32, height: u32, changed: &[Rect], paint: impl FnOnce(&mut [u8])) -> io::Result<()>
+Window:: fn frame_rect(&self) -> Rect
 Window:: fn has_surface(&self, width: u32, height: u32) -> bool
 Window:: fn hide(&self)
 Window:: fn id(&self) -> WindowId
@@ -231,6 +232,7 @@ Window:: fn is_minimized(&self) -> bool
 Window:: fn is_visible(&self) -> bool
 Window:: fn maximize(&self)
 Window:: fn minimize(&self)
+Window:: fn monitor_rect(&self) -> Rect
 Window:: fn monitor_work_area(&self) -> Rect
 Window:: fn new(el: &EventLoop, attrs: &WindowAttributes) -> io::Result<Window>
 Window:: fn new_popup(el: &EventLoop, owner: &Window, rect: Rect, background: u32) -> io::Result<Window>
