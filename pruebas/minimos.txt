@@ -34,7 +34,7 @@ wpt-engine web-animations 2188
 wpt-engine intersection-observer 149
 wpt-engine resize-observer 36
 wpt-engine html/webappapis 1284
-wpt-engine websockets 1383
+wpt-engine websockets 1384
 wpt-engine workers 655
 wpt-engine webstorage 1179
 wpt-engine FileAPI 806
