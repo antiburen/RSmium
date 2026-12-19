@@ -259,6 +259,7 @@ crates/protocol/src/tests.rs
 crates/protocol/src/types.rs
 crates/selectors/src/matching.rs
 crates/selectors/src/selector.rs
+crates/strings/src/lib.rs
 crates/sys/examples/frame.rs
 crates/sys/examples/medir_gpu.rs
 crates/sys/src/crypto.rs

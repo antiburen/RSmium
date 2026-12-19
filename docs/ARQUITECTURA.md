@@ -137,6 +137,7 @@ pagina --WebGLRenderingContext (webapi)--> State::apply (webgl) --ordenes valida
 | webgl-gpu | sys, webgl | ejecutor de órdenes de WebGL sobre Direct3D 11 y servidor de contextos (proceso de GPU) |
 | engine | los del renderer | ciclo de vida de la pagina, estilo, layout y pintura |
 | protocol | - | mensajes navegador-renderer, con decodificacion que valida todo |
+| strings | - | textos de la interfaz (sin tipos del broker); los usan renderer, broker y aplicacion |
 | rsmium | todos | aplicacion, interfaz y orquestacion de procesos |
 | xtask | - | herramientas del proyecto (`cargo x`): comprobaciones, niveles de prueba y minimos de suites |
 

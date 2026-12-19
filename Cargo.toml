@@ -11,6 +11,7 @@ license = "GPL-3.0-only"
 # Regla del proyecto: aqui solo puede haber dependencias `path` internas.
 [workspace.dependencies]
 rsm-sys = { path = "crates/sys" }
+rsm-strings = { path = "crates/strings" }
 rsm-codec = { path = "crates/codec" }
 rsm-url = { path = "crates/url" }
 rsm-encoding = { path = "crates/encoding" }

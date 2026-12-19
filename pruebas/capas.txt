@@ -7,6 +7,7 @@
 
 # Capa 0: sin dependencias del workspace.
 crate rsm-sys        0
+crate rsm-strings    0
 crate rsm-codec      0
 crate rsm-url        0
 crate rsm-encoding   0
@@ -54,11 +55,13 @@ crate rsm-webapi-crypto 5 rsm-crypto rsm-js rsm-webapi-core
 # Capa 6: fachada de la API web.
 crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-idb rsm-webapi-media rsm-webapi-crypto dev:rsm-idb dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys
 
-# Capa 7: motor de paginas (nunca sys, net ni el protocolo: no conoce procesos ni red).
+# Capa 7: motor de paginas (nunca net ni el protocolo: no conoce procesos ni red; ver `prohibido`). No depende
+# de sys directamente, pero lo alcanza por rsm-webapi-core -> rsm-crypto -> rsm-sys: pendiente de partir
+# rsm-sys (docs/DIVISION-DE-CRATES.md).
 crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media dev:rsm-webgl-gpu
 
 # Capa 8: la aplicacion.
-crate rsmium         8  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb dev:rsmium
+crate rsmium         8  rsm-sys rsm-webgl rsm-webgl-gpu rsm-codec rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-idb rsm-strings dev:rsmium
 
 # Aristas prohibidas: `prohibido <crate> <crates...>`. El crate no puede llegar a ninguno de esos ni
 # directa ni indirectamente (dependencias normales). Son fronteras de seguridad: lo que corre en un

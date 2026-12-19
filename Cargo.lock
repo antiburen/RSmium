@@ -160,6 +160,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-strings"
+version = "0.1.0"
+
+[[package]]
 name = "rsm-sys"
 version = "0.1.0"
 
@@ -294,6 +298,7 @@ dependencies = [
  "rsm-media",
  "rsm-net",
  "rsm-protocol",
+ "rsm-strings",
  "rsm-sys",
  "rsm-text",
  "rsm-url",

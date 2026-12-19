@@ -1,0 +1,10 @@
+[package]
+name = "rsm-strings"
+description = "Textos de la interfaz del navegador, sin dependencias (renderer, broker y aplicacion)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
